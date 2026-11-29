@@ -1,17 +1,18 @@
-# 飞牛 NAS（fnOS，推荐配置参考 N150 + 16G）生产级单容器部署编排
-# 架构：单容器 + 单端口（/、/collab、/rt、/health）+ Next standalone + SQLite WAL + 3 持久化目录
+# OA 生产级单容器部署编排（适用于飞牛 NAS / fnOS 及各类 Linux Docker 宿主机）
+# 架构：单容器 + 单端口（/、/collab、/rt、/health）+ Next standalone + SQLite WAL + 持久化目录
 #
 # 使用步骤：
-#   1. 复制 .env.nas.example 为 .env.nas，并至少修改 AUTH_SECRET、OA_PUBLIC_BASE_URL 与 3 个宿主机目录路径
-#   2. 电脑端构建并导入镜像 oa-suite:latest（或取消下方 build 注释在 NAS 直接构建）
-#   3. 执行：docker compose -f docker-compose.nas.yml --env-file .env.nas up -d
+#   1. 将本目录的 docker-compose.yml、.env.example 与 update-oa.sh 复制到宿主机部署目录（如 /vol1/1000/docker/oa/）
+#   2. 复制 .env.example 为 .env，至少修改 AUTH_SECRET、OA_PUBLIC_BASE_URL、双镜像源地址与宿主机目录路径
+#   3. 执行：docker compose up -d（无需额外传 -f 或 --env-file）
+#   4. 日常更新：执行 ./update-oa.sh（自动在主源 Forgejo 与备源 GHCR 间择优拉取并平滑重建）
 
 services:
   oa:
     image: ${OA_IMAGE:-oa-suite:latest}
-    # 如需直接在飞牛 NAS 本地构建（构建期峰值内存约 2GB，N150 预计 3~6 分钟），取消下方 3 行注释：
+    # 如需在宿主机本地直接构建（构建期峰值内存约 2GB，N150 预计 3~6 分钟），取消下方 3 行注释：
     # build:
-    #   context: .
+    #   context: ..
     #   dockerfile: Dockerfile
     container_name: oa-suite
     restart: unless-stopped
@@ -21,7 +22,7 @@ services:
     ports:
       - "${OA_HOST_PORT:-3000}:3000"
     env_file:
-      - .env.nas
+      - ${OA_ENV_FILE:-.env}
     environment:
       # 固定容器内部标准路径，与下方 volumes 一一对应
       OA_PORT: "3000"

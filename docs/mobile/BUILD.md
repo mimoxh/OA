@@ -124,7 +124,7 @@ pnpm mobile:publish --dir <发布目录> --notes "· 更新内容一`n· 更新�
 
 | 部署方式 | 目录 | 说明 |
 | --- | --- | --- |
-| NAS Docker | 宿主机 `OA_MOBILE_DIR`（`.env.nas`，默认 `./nas-data/mobile`） | `docker-compose.nas.yml` 只读挂载到容器 `/data/mobile`。在电脑上发布到共享目录，或把 `release.json` 和 APK 复制过去。**不需要重建镜像，也不需要重启容器** |
+| NAS Docker | 宿主机 `OA_MOBILE_DIR`（`deploy/.env`，默认 `./nas-data/mobile`） | `deploy/docker-compose.yml` 只读挂载到容器 `/data/mobile`。在电脑上发布到共享目录，或把 `release.json` 和 APK 复制过去。**不需要重建镜像，也不需要重启容器** |
 | 桌面一体包 | `<数据目录>\mobile` | 服务端默认读 `OA_DATA_DIR/mobile` |
 | 源码运行 | `data/mobile` | 或设置 `MOBILE_RELEASE_DIR` |
 

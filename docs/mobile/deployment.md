@@ -23,7 +23,7 @@ release 包的 `network_security_config.xml` 只信任**系统 CA**（`<certific
                                  └─ /collab、/rt 为同源 WebSocket，必须透传 Upgrade
 ```
 
-OA 容器端 `.env.nas`：
+OA 容器端 `.env`（参考 `deploy/.env.example`）：
 
 ```dotenv
 SESSION_COOKIE_SECURE=true
@@ -93,6 +93,6 @@ App 不上架应用商店，由 OA 服务端自带的下载页分发：
 - `/download/android/<文件名>.apk`、`/download/android/latest.apk`：安装包下载，支持断点续传（Range）。
 - `/api/mobile/version?current=<versionCode>`：App 检查更新用，无需登录，返回最新版本、最低支持版本、下载地址和 `update: none | optional | required`。
 
-安装包放在**发布目录**（`release.json` + 最近两个版本的 APK），不打进镜像：NAS 上由 `docker-compose.nas.yml` 把宿主机 `OA_MOBILE_DIR`（默认 `./nas-data/mobile`）只读挂载到 `/data/mobile`；桌面一体包用 `<数据目录>/mobile`。发布方法见 `docs/mobile/BUILD.md` §5，发布后立即生效，不用重启容器。
+安装包放在**发布目录**（`release.json` + 最近两个版本的 APK），不打进镜像：NAS 上由 `deploy/docker-compose.yml` 把宿主机 `OA_MOBILE_DIR`（默认 `./nas-data/mobile`）只读挂载到 `/data/mobile`；桌面一体包用 `<数据目录>/mobile`。发布方法见 `docs/mobile/BUILD.md` §5，发布后立即生效，不用重启容器。
 
 下载页与二维码按访问者的请求地址生成。经反代访问时必须透传 `X-Forwarded-Host` / `X-Forwarded-Proto`（§2 已要求）；用 `127.0.0.1` 打开下载页时页面会提示改用局域网 IP 或域名。
