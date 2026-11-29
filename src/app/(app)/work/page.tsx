@@ -81,8 +81,9 @@ function SectionTitle({ children, className }: { children: ReactNode; className?
 }
 
 /** 等宽换行网格：不满一行时居中（CSS grid 做不到最后一行居中） */
-const CENTER_ROW = "flex flex-wrap justify-center gap-3 *:min-w-0 *:shrink-0 *:grow-0";
-const COLS_2_4 = "*:basis-[calc((100%_-_12px)/2)] sm:*:basis-[calc((100%_-_36px)/4)]";
+const CENTER_ROW = "flex flex-wrap justify-center [--work-gap:12px] lg:[--work-gap:16px] gap-[var(--work-gap)] *:min-w-0 *:shrink-0 *:grow-0";
+const COLS_2_3_4 = "*:basis-[calc((100%_-_var(--work-gap))/2)] sm:*:basis-[calc((100%_-_var(--work-gap)*2)/3)] lg:*:basis-[calc((100%_-_var(--work-gap)*3)/4)]";
+const COLS_TODOS = "*:basis-full md:*:basis-[calc((100%_-_var(--work-gap)*2)/3)]";
 
 function AppTile({
   href,
@@ -311,7 +312,7 @@ export default async function WorkPage() {
   return (
     <>
       <TopBar crumbs={[{ label: "工作台" }]} />
-      <Page>
+      <Page className="max-w-[1600px] sm:px-8 xl:px-10 max-md:px-4">
         <header className="pt-14 pb-2 text-center max-md:pt-6">
           <div className="mb-3 text-[44px] leading-none max-md:text-[36px]">{g.icon}</div>
           <h1 className="text-[30px] font-bold tracking-tight text-ink max-md:text-2xl">
@@ -372,12 +373,7 @@ export default async function WorkPage() {
         </div>
 
         <SectionTitle className="max-md:mt-6">应用</SectionTitle>
-        <div
-          className={cn(
-            CENTER_ROW,
-            "*:basis-[calc((100%_-_12px)/2)] sm:*:basis-[calc((100%_-_24px)/3)] lg:*:basis-[calc((100%_-_36px)/4)] xl:*:basis-[calc((100%_-_60px)/6)]",
-          )}
-        >
+        <div className={cn(CENTER_ROW, COLS_2_3_4)}>
           {perm.docs && (
             <AppTile href="/docs" color="#2383e2" icon={<FileText className="size-5" />} label="云文档" description={MODULES.find((m) => m.key === "docs")!.description} />
           )}
@@ -403,7 +399,7 @@ export default async function WorkPage() {
 
         {/* 手机上待办已放到页面顶部的横滑卡片里 */}
         <SectionTitle className="max-md:hidden">待办</SectionTitle>
-        <div className={cn(CENTER_ROW, "*:basis-full md:*:basis-[calc((100%_-_24px)/3)] max-md:hidden")}>{todoBlocks}</div>
+        <div className={cn(CENTER_ROW, COLS_TODOS, "max-md:hidden")}>{todoBlocks}</div>
 
         {perm.docs && (
           <>
@@ -411,7 +407,7 @@ export default async function WorkPage() {
             {docs.length === 0 ? (
               <div className="rounded-xl border border-dashed border-line-strong py-8 text-center text-[13px] text-ink-3">还没有文档</div>
             ) : (
-              <div className={cn(CENTER_ROW, COLS_2_4)}>
+              <div className={cn(CENTER_ROW, COLS_2_3_4)}>
                 {docs.map((d) => (
                   <Link key={d.id} href={`/docs/${d.id}`} className="group overflow-hidden rounded-xl border border-line bg-white transition-shadow hover:shadow-pop">
                     <div className="relative h-12 bg-sidebar">
@@ -419,7 +415,7 @@ export default async function WorkPage() {
                     </div>
                     <div className="px-3 pt-5 pb-3">
                       <div className="truncate text-sm font-medium text-ink">{d.title || "无标题"}</div>
-                      <div className="mt-0.5 line-clamp-1 h-4 text-[11px] text-ink-3">{d.text.slice(0, 60)}</div>
+                      <div className="mt-0.5 line-clamp-1 h-4 text-[11px] text-ink-3">{d.text.slice(0, 100)}</div>
                       <div className="mt-2 flex items-center gap-1 text-[11px] text-ink-3">
                         {d.updatedBy && <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={14} />}
                         <span className="truncate">
@@ -436,7 +432,7 @@ export default async function WorkPage() {
 
         {/* 手机工作台不显示应用概览和最新公告（各模块首页有概览，公告有单独入口） */}
         <SectionTitle className="max-md:hidden">应用概览</SectionTitle>
-        <div className={cn(CENTER_ROW, COLS_2_4, "max-md:hidden")}>
+        <div className={cn(CENTER_ROW, COLS_2_3_4, "max-md:hidden")}>
           {perm.docs && (
             <Link href="/docs" className="rounded-xl border border-line bg-white p-4 transition-colors hover:bg-sidebar">
               <div className="flex items-center gap-2 text-sm font-medium text-ink">
