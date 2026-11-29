@@ -59,7 +59,7 @@
 - `/download/android`（`src/app/download/android/page.tsx`）：版本信息、二维码（`uqr`，服务端生成 SVG）、安装步骤、常见机型提示、升级说明、安装包与证书指纹。从 `127.0.0.1` 打开时提示改用局域网地址。没有发布时显示「管理员还没有发布 Android 安装包」。
 - `/download/android/<文件>.apk`、`latest.apk`（`[file]/route.ts`）：只提供 `release.json` 登记的文件，支持 Range 和 HEAD，带 ETag（SHA-256）。
 - `src/proxy.ts` 的 `PUBLIC_PATHS` 加入 `/api/mobile/version`、`/download/android`。
-- 发布目录：`MOBILE_RELEASE_DIR` → `OA_DATA_DIR/mobile` → `./data/mobile`（`src/lib/mobile-release.ts`）。Docker：`ENV MOBILE_RELEASE_DIR=/data/mobile`，`docker-compose.nas.yml` 把 `${OA_MOBILE_DIR:-./nas-data/mobile}` 只读挂载进去。它不是 `VOLUME`，镜像里也没有 APK；`.dockerignore` 本来就排除了 `data/` 和 `mobile/*`。桌面一体包用 `<数据目录>/mobile`。
+- 发布目录：`MOBILE_RELEASE_DIR` → `OA_DATA_DIR/mobile` → `./data/mobile`（`src/lib/mobile-release.ts`）。Docker：`ENV MOBILE_RELEASE_DIR=/data/mobile`，`deploy/docker-compose.yml` 把 `${OA_MOBILE_DIR:-./nas-data/mobile}` 只读挂载进去。它不是 `VOLUME`，镜像里也没有 APK；`.dockerignore` 本来就排除了 `data/` 和 `mobile/*`。桌面一体包用 `<数据目录>/mobile`。
 
 ### 4.3 App 内更新
 
@@ -73,7 +73,7 @@
 | `docs/mobile/BUILD.md` | 构建环境、版本号规则、签名密钥（位置、备份、丢失后果、首次生成）、构建、发布参数、测试旧版本、常见问题 |
 | `docs/mobile/USER_GUIDE.md` | 员工用：安装（扫码、未知来源、各品牌拦截）、首次使用、通知与电池设置、升级、常见问题 |
 | `docs/mobile/device-checklist.md` | M0–M4 合并的真机清单，按 P0 / P1 / P2 排列；旧的 M0 / M2 / M3 清单顶部加了指向说明 |
-| `docs/mobile/deployment.md` §6、`docs/NAS_DEPLOY.md`、`mobile/README.md`、`.env.nas.example` | 下载页与发布目录、`OA_MOBILE_DIR`、release 包说明 |
+| `docs/mobile/deployment.md` §6、`docs/NAS_DEPLOY.md`、`mobile/README.md`、`deploy/.env.example` | 下载页与发布目录、`OA_MOBILE_DIR`、release 包说明 |
 
 ## 6. 截图（`docs/mobile/m4-screenshots/`）
 
