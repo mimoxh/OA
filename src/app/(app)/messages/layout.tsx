@@ -6,7 +6,7 @@ import { MessagesShell } from "@/components/im/messages-shell";
 
 export default async function MessagesLayout({ children }: LayoutProps<"/messages">) {
   const user = await requireUser();
-  const members = await getMemberOptions({ includeBots: true });
+  const members = await getMemberOptions({ botOwnerId: user.id });
   return (
     <MessagesShell
       panel={

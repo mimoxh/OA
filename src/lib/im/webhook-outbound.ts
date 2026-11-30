@@ -208,6 +208,8 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
         enabled: true,
         botUserId: { not: msg.senderId },
         botUser: { active: true, isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } },
+        // 单聊中的私有机器人只响应创建者本人（兜底隔离前由他人发起的存量单聊）；群聊由创建者主动拉入后对群成员开放
+        ...(conv.type === "DIRECT" ? { createdById: msg.senderId } : {}),
       },
       include: { botUser: { select: { id: true, name: true } } },
     });
@@ -292,10 +294,13 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
   }
 }
 
-/** 连通性测试：发送 webhook.ping */
-export async function pingConnector(connectorId: string, client: DbClient = db): Promise<DeliveryResult> {
-  const c = await client.webhookConnector.findUnique({ where: { id: connectorId }, include: { botUser: { select: { name: true } } } });
-  if (!c) throw new Error("Webhook 机器人不存在");
+/** 连通性测试：发送 webhook.ping（严格校验 createdById === ownerId，超级管理员亦无例外） */
+export async function pingConnector(connectorId: string, ownerId: string, client: DbClient = db): Promise<DeliveryResult> {
+  const c = await client.webhookConnector.findFirst({
+    where: { id: connectorId, createdById: ownerId },
+    include: { botUser: { select: { name: true } } },
+  });
+  if (!c) throw new Error("Webhook 机器人不存在或无权访问");
   const result = await deliverWebhook(c, {
     event: "webhook.ping",
     deliveryId: randomUUID(),

@@ -63,6 +63,9 @@ before(async () => {
   bob = await mk("bob@push.test", "Bob");
   carol = await mk("carol@push.test", "Carol");
   botUser = await mk("bot@push.test", "Echo", true);
+  await db.webhookConnector.create({
+    data: { botUserId: botUser.id, outboundUrl: "x", inboundTokenHash: "h", inboundTokenPrefix: "p", createdById: alice.id },
+  });
   directId = (await getOrCreateDirect(db, alice.id, bob.id)).id;
   groupId = (await run((tx) => createGroup(tx, alice.id, "项目群", [bob.id, carol.id, botUser.id]))).id;
 });

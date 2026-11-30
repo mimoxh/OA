@@ -55,8 +55,41 @@ function encryptHeaders(raw: string | undefined): string | null {
   return Object.keys(headers).length ? encryptSecret(JSON.stringify(headers)) : null;
 }
 
-/** 单事务创建 User(isBot) + WebhookConnector；返回仅此一次可见的明文 Token */
-export async function createWebhookBot(client: DbClient, actorId: string | null, v: CreateBotInput) {
+/** 某用户可见的已启用私有 Webhook 机器人过滤条件（供通讯录 / 搜索 / IM 选人共用） */
+export function visibleWebhookBotWhere(ownerId: string) {
+  return {
+    active: true,
+    isBot: true,
+    webhookConnector: { is: { enabled: true, createdById: ownerId } },
+  } as const;
+}
+
+/** 查询当前用户自己创建的 Webhook 机器人及最近投递日志（严格按 createdById 隔离，超管同样隔离） */
+export async function listOwnedWebhookConnectors(client: DbClient, ownerId: string) {
+  return client.webhookConnector.findMany({
+    where: { createdById: ownerId },
+    orderBy: { createdAt: "asc" },
+    include: {
+      botUser: { select: { id: true, name: true, avatarColor: true, title: true, active: true } },
+      logs: { orderBy: { createdAt: "desc" }, take: 15 },
+    },
+  });
+}
+
+/** 按创建者归属查询单个 Webhook 机器人及投递日志 */
+export async function getOwnedWebhookConnector(client: DbClient, id: string, ownerId: string) {
+  return client.webhookConnector.findFirst({
+    where: { id, createdById: ownerId },
+    include: {
+      botUser: { select: { id: true, name: true, avatarColor: true, title: true, active: true } },
+      logs: { orderBy: { createdAt: "desc" }, take: 15 },
+    },
+  });
+}
+
+/** 单事务创建 User(isBot) + WebhookConnector；强制写入 createdById，返回仅此一次可见的明文 Token */
+export async function createWebhookBot(client: DbClient, actorId: string, v: CreateBotInput) {
+  if (!actorId?.trim()) throw new Error("缺少创建者信息");
   const url = validateOutboundUrl(v.outboundUrl);
   const headers = encryptHeaders(v.outboundHeaders);
   const role = await ensureBotRole(client);
@@ -91,14 +124,18 @@ export async function createWebhookBot(client: DbClient, actorId: string | null,
   return { connectorId: connector.id, botUserId: user.id, token: token.token };
 }
 
-async function requireConnector(client: DbClient, id: string) {
-  const c = await client.webhookConnector.findUnique({ where: { id } });
-  if (!c) throw new Error("Webhook 机器人不存在");
+/** 严格归属校验：仅创建者本人可访问/操作（超级管理员亦无例外），不存在与越权返回同一提示避免探测 */
+export async function requireOwnedConnector(client: DbClient, id: string, ownerId: string) {
+  const c = await client.webhookConnector.findFirst({
+    where: { id, createdById: ownerId },
+    include: { botUser: { select: { name: true } } },
+  });
+  if (!c) throw new Error("Webhook 机器人不存在或无权访问");
   return c;
 }
 
-export async function updateWebhookBot(client: DbClient, v: UpdateBotInput) {
-  const c = await requireConnector(client, v.id);
+export async function updateWebhookBot(client: DbClient, ownerId: string, v: UpdateBotInput) {
+  const c = await requireOwnedConnector(client, v.id, ownerId);
   const data: Record<string, unknown> = { description: v.description || null, triggerMode: v.triggerMode };
   if (v.defaultAgent !== undefined) data.defaultAgent = v.defaultAgent;
   if (v.defaultModel !== undefined) data.defaultModel = v.defaultModel;
@@ -116,25 +153,25 @@ export async function updateWebhookBot(client: DbClient, v: UpdateBotInput) {
 }
 
 /** 启停联动：连接器 enabled 与影子账号 active 同步，停用后不再出现在通讯录/选人中 */
-export async function setWebhookBotEnabled(client: DbClient, id: string, enabled: boolean) {
-  const c = await requireConnector(client, id);
+export async function setWebhookBotEnabled(client: DbClient, ownerId: string, id: string, enabled: boolean) {
+  const c = await requireOwnedConnector(client, id, ownerId);
   await client.webhookConnector.update({ where: { id: c.id }, data: { enabled } });
   await client.user.update({ where: { id: c.botUserId }, data: { active: enabled } });
 }
 
-export async function rotateWebhookToken(client: DbClient, id: string) {
-  const c = await requireConnector(client, id);
+export async function rotateWebhookToken(client: DbClient, ownerId: string, id: string) {
+  const c = await requireOwnedConnector(client, id, ownerId);
   const token = generateInboundToken();
   await client.webhookConnector.update({ where: { id: c.id }, data: { inboundTokenHash: token.hash, inboundTokenPrefix: token.prefix } });
-  return { connectorId: c.id, token: token.token };
+  return { connectorId: c.id, botName: c.botUser.name, token: token.token };
 }
 
 /**
  * 删除连接器（级联删除投递日志）。影子账号保留为停用状态，
  * 使历史消息仍能显示机器人名称与头像。
  */
-export async function deleteWebhookBot(client: DbClient, id: string) {
-  const c = await requireConnector(client, id);
+export async function deleteWebhookBot(client: DbClient, ownerId: string, id: string) {
+  const c = await requireOwnedConnector(client, id, ownerId);
   await client.webhookConnector.delete({ where: { id: c.id } });
   await client.user.update({ where: { id: c.botUserId }, data: { active: false } });
   return { botUserId: c.botUserId };

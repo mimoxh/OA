@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { contactsDeptScope } from "@/lib/contacts";
+import { visibleWebhookBotWhere } from "@/lib/im/webhook-admin";
 import { groupByPinyin, INDEX_LETTERS, letterAnchorId } from "@/lib/pinyin";
 import { cn } from "@/lib/utils";
 import { LetterIndex } from "./letter-index";
@@ -33,17 +34,18 @@ function DeptLink({ href, label, count, depth = 0, active }: { href: string; lab
 }
 
 export default async function ContactsPage({ searchParams }: PageProps<"/contacts">) {
-  await requireUser();
+  const user = await requireUser();
   const sp = await searchParams;
   const deptId = typeof sp.dept === "string" ? sp.dept : "";
   const q = typeof sp.q === "string" ? sp.q.trim() : "";
 
   const BOTS_KEY = "bots";
   const showBotsOnly = deptId === BOTS_KEY;
+  const botWhere = visibleWebhookBotWhere(user.id);
   const [depts, counts, botCount] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
     db.user.groupBy({ by: ["departmentId"], where: { active: true, isBot: false }, _count: { _all: true } }),
-    db.user.count({ where: { active: true, isBot: true, webhookConnector: { is: { enabled: true } } } }),
+    db.user.count({ where: botWhere }),
   ]);
   const countMap = new Map(counts.map((c) => [c.departmentId, c._count._all]));
   const total = counts.reduce((s, c) => s + c._count._all, 0);
@@ -63,14 +65,12 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           include: { department: { select: { name: true } }, role: { select: { name: true } } },
           orderBy: { name: "asc" },
         }),
-    // 机器人无部门：在「全部成员」与「Webhook 机器人」分组下展示
+    // 机器人无部门且严格个人私有：仅在「全部成员」与「Webhook 机器人」分组下展示当前用户自己创建的机器人
     deptIds
       ? Promise.resolve([])
       : db.user.findMany({
           where: {
-            active: true,
-            isBot: true,
-            webhookConnector: { is: { enabled: true } },
+            ...botWhere,
             ...(q ? { OR: [{ name: { contains: q } }, { title: { contains: q } }] } : {}),
           },
           include: { webhookConnector: { select: { description: true } } },

@@ -82,15 +82,37 @@ export async function getConversationRunConfig(client: DbClient, conversationId:
 }
 
 /**
+ * 校验用户是否有权修改会话级 Webhook 运行配置：
+ * 1) 必须是会话成员；
+ * 2) 会话中存在已启用的 Webhook 机器人；
+ * 3) 该会话中所有已启用的 Webhook 机器人均由该用户本人创建（超管同样遵循 createdById 严格隔离）。
+ */
+export async function assertCanManageConversationRunConfig(
+  client: DbClient,
+  conversationId: string,
+  userId: string,
+): Promise<ChatRunBot[]> {
+  const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
+  if (!member) throw new Error("你不在该会话中");
+  const bots = await listConversationWebhookBots(client, conversationId);
+  if (!bots.length) throw new Error("该会话中没有已启用的 Webhook 机器人");
+  if (!bots.every((b) => b.createdById === userId)) {
+    throw new Error("仅该机器人的创建者可以修改运行配置");
+  }
+  return bots;
+}
+
+/**
  * 局部更新会话级覆盖：undefined 保持不变，null / 空白清除该字段。
  * 合并后全部为空时删除记录（等价于恢复机器人默认）。
  */
 export async function saveConversationRunConfig(
   client: DbClient,
   conversationId: string,
-  userId: string | null,
+  userId: string,
   patch: RunConfigPatch,
 ): Promise<RunMetadata> {
+  await assertCanManageConversationRunConfig(client, conversationId, userId);
   const v = parseInput(runConfigPatchSchema, patch);
   const current = await getConversationRunConfig(client, conversationId);
   const next: RunMetadata = {
@@ -110,12 +132,20 @@ export async function saveConversationRunConfig(
   return next;
 }
 
-export async function resetConversationRunConfig(client: DbClient, conversationId: string): Promise<RunMetadata> {
+export async function resetConversationRunConfig(client: DbClient, conversationId: string, userId: string): Promise<RunMetadata> {
+  await assertCanManageConversationRunConfig(client, conversationId, userId);
   await client.webhookConversationConfig.deleteMany({ where: { conversationId } });
   return { ...EMPTY_RUN_METADATA };
 }
 
-export type ChatRunBot = { connectorId: string; botUserId: string; name: string; avatarColor: string; defaults: RunMetadata };
+export type ChatRunBot = {
+  connectorId: string;
+  botUserId: string;
+  name: string;
+  avatarColor: string;
+  createdById: string | null;
+  defaults: RunMetadata;
+};
 export type ChatRunConfigContext = { bots: ChatRunBot[]; override: RunMetadata };
 
 /** 会话中已启用的 Webhook 机器人；仅单聊 / 群聊 */
@@ -132,13 +162,18 @@ export async function listConversationWebhookBots(client: DbClient, conversation
     botUserId: c.botUserId,
     name: c.botUser.name,
     avatarColor: c.botUser.avatarColor,
+    createdById: c.createdById,
     defaults: resolveRunMetadata(c),
   }));
 }
 
-/** 聊天页选择器上下文；会话内没有已启用的 Webhook 机器人时返回 null（不显示选择器） */
-export async function getChatRunConfigContext(client: DbClient, conversationId: string): Promise<ChatRunConfigContext | null> {
+/** 聊天页选择器上下文；仅对会话内 Webhook 机器人的创建者返回（其他成员与非创建者管理员不展示） */
+export async function getChatRunConfigContext(
+  client: DbClient,
+  conversationId: string,
+  userId: string,
+): Promise<ChatRunConfigContext | null> {
   const bots = await listConversationWebhookBots(client, conversationId);
-  if (!bots.length) return null;
+  if (!bots.length || !bots.every((b) => b.createdById === userId)) return null;
   return { bots, override: await getConversationRunConfig(client, conversationId) };
 }
