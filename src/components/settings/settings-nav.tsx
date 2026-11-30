@@ -2,22 +2,28 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Building, KeyRound, LayoutGrid, UserRound, Users } from "lucide-react";
+import { Bot, Building, KeyRound, LayoutGrid, ScrollText, UserRound, Users } from "lucide-react";
 import type { ReactNode } from "react";
+import { hasPermission, SETTINGS_ADMIN_PAGES, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
-const ITEMS: { href: string; label: string; icon: ReactNode; admin?: boolean; group: string }[] = [
+const ICONS: Record<string, ReactNode> = {
+  "/settings/members": <Users />,
+  "/settings/departments": <Building />,
+  "/settings/roles": <KeyRound />,
+  "/settings/apps": <LayoutGrid />,
+  "/settings/audit": <ScrollText />,
+};
+
+const ITEMS: { href: string; label: string; icon: ReactNode; perm?: Permission; group: string }[] = [
   { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
-  { href: "/settings/webhooks", label: "我的 Webhook 机器人", icon: <Bot />, group: "账号" },
-  { href: "/settings/members", label: "成员", icon: <Users />, admin: true, group: "组织管理" },
-  { href: "/settings/departments", label: "部门", icon: <Building />, admin: true, group: "组织管理" },
-  { href: "/settings/roles", label: "角色权限", icon: <KeyRound />, admin: true, group: "组织管理" },
-  { href: "/settings/apps", label: "应用管理", icon: <LayoutGrid />, admin: true, group: "系统" },
+  { href: "/settings/webhooks", label: "我的 Webhook 机器人", icon: <Bot />, perm: "webhook:use", group: "账号" },
+  ...SETTINGS_ADMIN_PAGES.map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], perm: p.perm, group: p.group })),
 ];
 
-export function SettingsNav({ isAdmin }: { isAdmin: boolean }) {
+export function SettingsNav({ permissions }: { permissions: string[] }) {
   const pathname = usePathname();
-  const items = ITEMS.filter((i) => !i.admin || isAdmin);
+  const items = ITEMS.filter((i) => !i.perm || hasPermission(permissions, i.perm));
   const groups = [...new Set(items.map((i) => i.group))];
   return (
     <nav className="sticky top-0 hidden h-app w-[200px] shrink-0 border-r border-line px-2 pt-4 md:block">

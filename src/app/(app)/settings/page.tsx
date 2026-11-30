@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
-import { can, requireUser } from "@/lib/auth/dal";
+import { requireUser } from "@/lib/auth/dal";
+import { firstAdminPage } from "@/lib/permissions";
 
 export default async function SettingsIndex() {
   const user = await requireUser();
-  redirect(can(user, "admin") ? "/settings/members" : "/settings/profile");
+  redirect(firstAdminPage(user.permissions) ?? "/settings/profile");
 }

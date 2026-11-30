@@ -22,7 +22,7 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuLabel, MenuTrigger } from "@/components/ui/menu";
 import { NAV_MODULES } from "@/lib/nav";
-import { hasPermission, type Permission } from "@/lib/permissions";
+import { firstAdminPage, hasPermission, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { logout } from "@/app/login/actions";
 import { openCommandPalette } from "./command-palette";
@@ -165,9 +165,8 @@ export function AppRail({
   const pathname = usePathname();
   const unread = useUnreadCount();
   const imUnread = useTotalUnread();
-  const isAdmin = hasPermission(user.permissions, "admin");
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
-  const settingsHref = isAdmin ? "/settings/members" : "/settings/profile";
+  const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
   // 未读消息数同步到标签页标题与桌面托盘
   useEffect(() => {

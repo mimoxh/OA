@@ -75,12 +75,18 @@ export function MembersTable({
                   </span>
                 </span>
               </TD>
-              <TD className="text-ink-2">{m.departmentName ?? "—"}</TD>
+              <TD className="whitespace-nowrap text-ink-2">{m.departmentName ?? "—"}</TD>
               <TD>
-                <Badge color={m.roleName === "系统管理员" ? "purple" : "gray"}>{m.roleName}</Badge>
+                <span className="flex flex-wrap gap-1">
+                  {m.roles.map((r, i) => (
+                    <Badge key={r.id} color={r.superAdmin ? "purple" : i === 0 ? "blue" : "gray"}>
+                      {r.name}
+                    </Badge>
+                  ))}
+                </span>
               </TD>
-              <TD className="text-ink-2">{m.title ?? "—"}</TD>
-              <TD className="tabular-nums text-ink-2">{m.phone ?? "—"}</TD>
+              <TD className="whitespace-nowrap text-ink-2">{m.title ?? "—"}</TD>
+              <TD className="whitespace-nowrap tabular-nums text-ink-2">{m.phone ?? "—"}</TD>
               <TD>{m.active ? <Badge color="green">正常</Badge> : <Badge color="red">已停用</Badge>}</TD>
             </TR>
           ))}
