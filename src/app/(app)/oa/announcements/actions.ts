@@ -19,7 +19,7 @@ const schema = z.object({
 export type AnnouncementInput = z.input<typeof schema>;
 
 export async function saveAnnouncement(input: AnnouncementInput) {
-  return runAction("oa:edit", async (user) => {
+  return runAction("oa:announcement", async (user) => {
     const v = parseInput(schema, input);
     const id = await db.$transaction(async (tx) => {
       const data = { title: v.title, content: v.content, category: v.category, pinned: v.pinned };
@@ -48,14 +48,14 @@ export async function saveAnnouncement(input: AnnouncementInput) {
 }
 
 export async function setAnnouncementPinned(id: string, pinned: boolean) {
-  return runAction("oa:edit", async () => {
+  return runAction("oa:announcement", async () => {
     await db.announcement.update({ where: { id: parseInput(z.string().min(1), id) }, data: { pinned: !!pinned } });
     revalidatePath("/oa/announcements");
   });
 }
 
 export async function deleteAnnouncement(id: string) {
-  return runAction("oa:edit", async (user) => {
+  return runAction("oa:announcement", async (user) => {
     const a = await db.announcement.findUnique({ where: { id: parseInput(z.string().min(1), id) } });
     if (!a) throw new Error("公告不存在");
     await db.$transaction(async (tx) => {

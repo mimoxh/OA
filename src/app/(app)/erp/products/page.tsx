@@ -17,7 +17,8 @@ import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-
 
 export default async function ProductsPage({ searchParams }: PageProps<"/erp/products">) {
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:product");
+  const canCost = can(user, "erp:cost_view");
   const sp = await searchParams;
   const q = str(sp.q);
   const category = str(sp.category);
@@ -113,7 +114,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
                 <TH>分类</TH>
                 <TH>单位</TH>
                 <TH className="text-right">售价</TH>
-                <TH className="text-right">成本</TH>
+                {canCost && <TH className="text-right">成本</TH>}
                 <TH className="text-right">总库存 / 可用</TH>
                 <TH className="text-right">安全库存</TH>
                 <TH>状态</TH>
@@ -121,7 +122,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
               </TR>
             </THead>
             <TBody>
-              {products.length === 0 && <TEmpty colSpan={canEdit ? 10 : 9}>没有符合条件的产品</TEmpty>}
+              {products.length === 0 && <TEmpty colSpan={8 + (canEdit ? 1 : 0) + (canCost ? 1 : 0)}>没有符合条件的产品</TEmpty>}
               {products.map((p) => {
                 const s = stockMap.get(p.id);
                 const qty = s?.quantity ?? 0;
@@ -139,7 +140,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
                     <TD>{p.category ? <Badge>{p.category}</Badge> : <span className="text-ink-3">—</span>}</TD>
                     <TD className="text-ink-2">{p.unit}</TD>
                     <TD className="text-right tabular-nums">{formatMoney(p.price)}</TD>
-                    <TD className="text-right tabular-nums text-ink-2">{formatMoney(p.cost)}</TD>
+                    {canCost && <TD className="text-right tabular-nums text-ink-2">{formatMoney(p.cost)}</TD>}
                     <TD className="text-right tabular-nums">
                       <span className={low ? "font-medium text-danger" : undefined}>{formatNumber(qty)}</span>
                       <span className="mx-1 text-ink-3">/</span>

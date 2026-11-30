@@ -5,6 +5,7 @@ import type { ModuleKey } from "@/lib/permissions";
 import { hasPermission } from "@/lib/permissions";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { railPinProjectId } from "@/lib/nav";
+import { projectScopeWhere } from "@/lib/auth/data-scope";
 
 export type RailProject = { id: string; name: string; icon: string; color: string };
 export type RailRecentDoc = { id: string; title: string; icon: string | null; kind: string };
@@ -16,7 +17,7 @@ export async function getRailData(user: CurrentUser, enabled: Set<ModuleKey>) {
   const canDocs = enabled.has("docs") && hasPermission(user.permissions, "docs:view");
   const [projects, recents] = await Promise.all([
     canPms && projectIds.length
-      ? db.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, name: true, icon: true, color: true } })
+      ? db.project.findMany({ where: { AND: [{ id: { in: projectIds } }, await projectScopeWhere(db, user)] }, select: { id: true, name: true, icon: true, color: true } })
       : Promise.resolve([] as RailProject[]),
     canDocs
       ? db.documentRecent.findMany({

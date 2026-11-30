@@ -17,7 +17,8 @@ import { voidInvoice } from "@/app/(app)/finance/actions";
 export default async function InvoiceDetailPage({ params }: PageProps<"/finance/invoices/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "finance:edit");
+  const canPay = can(user, "finance:payment");
+  const canVoid = can(user, "finance:void");
   const inv = await db.invoice.findUnique({
     where: { id },
     include: {
@@ -64,9 +65,9 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
           { label: inv.no },
         ]}
         actions={
-          canEdit && (
+          (canPay || canVoid) && (
             <>
-              {inv.status === "UNPAID" && inv.payments.length === 0 && (
+              {canVoid && inv.status === "UNPAID" && inv.payments.length === 0 && (
                 <ActionButton
                   action={voidInvoice.bind(null, inv.id)}
                   success="发票已作废，已生成冲销凭证"
@@ -82,7 +83,7 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
                   作废
                 </ActionButton>
               )}
-              {open && <PaymentDialog invoiceId={inv.id} invoiceNo={inv.no} type={inv.type} remaining={remaining} />}
+              {canPay && open && <PaymentDialog invoiceId={inv.id} invoiceNo={inv.no} type={inv.type} remaining={remaining} />}
             </>
           )
         }

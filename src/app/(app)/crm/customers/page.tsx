@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { customerScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -20,14 +21,16 @@ const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "
 
 export default async function CustomersPage({ searchParams }: PageProps<"/crm/customers">) {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
+  const canEdit = can(user, "crm:write");
   const sp = await searchParams;
   const q = str(sp.q).trim();
   const status = str(sp.status);
   const level = str(sp.level);
   const owner = str(sp.owner);
 
+  const scope = await customerScopeWhere(db, user);
   const where: Prisma.CustomerWhereInput = {
+    AND: [scope],
     ...(q ? { OR: [{ name: { contains: q } }, { code: { contains: q } }, { phone: { contains: q } }, { industry: { contains: q } }] } : {}),
     ...(status in CUSTOMER_STATUS ? { status: status as keyof typeof CUSTOMER_STATUS } : {}),
     ...(level ? { level } : {}),
@@ -43,7 +46,7 @@ export default async function CustomersPage({ searchParams }: PageProps<"/crm/cu
         _count: { select: { opportunities: true, contacts: true } },
       },
     }),
-    db.customer.count(),
+    db.customer.count({ where: scope }),
     getActiveUsers(),
   ]);
   const filtered = !!(q || status || level || owner);

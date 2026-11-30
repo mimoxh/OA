@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { transportScopeWhere } from "@/lib/auth/data-scope";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { TRANSPORT_STATUS } from "@/lib/labels";
 import { getDriverByUser } from "@/lib/tms/queries";
@@ -19,7 +20,7 @@ const PAGE_SIZE = 20;
 
 export default async function TransportOrdersPage({ searchParams }: PageProps<"/tms/orders">) {
   const user = await requireUser();
-  const canDispatch = can(user, "tms:edit");
+  const canDispatch = can(user, "tms:write");
   const sp = await searchParams;
   const q = str(sp.q).trim();
   const status = str(sp.status);
@@ -27,7 +28,9 @@ export default async function TransportOrdersPage({ searchParams }: PageProps<"/
   const page = pageNum(sp.page);
   const me = await getDriverByUser(user.id);
 
+  const scope = await transportScopeWhere(db, user);
   const base: Prisma.TransportOrderWhereInput = {
+    ...scope,
     ...(mine && me ? { driverId: me.id } : {}),
     ...(q
       ? {

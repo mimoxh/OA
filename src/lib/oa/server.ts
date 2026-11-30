@@ -1,9 +1,10 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
-import { can, type CurrentUser } from "@/lib/auth/dal";
-import { APPROVER_TYPE_LABELS, parseFormSchema, type ApprovalStep } from "@/lib/services/approval";
-import { parseFormData } from "@/lib/oa/form";
+import type { CurrentUser } from "@/lib/auth/dal";
+import { usersWithRoleKeyWhere, SUPER_ADMIN_ROLE_KEY } from "@/lib/auth/access";
+import { APPROVER_TYPE_LABELS, type ApprovalStep } from "@/lib/services/approval";
+import { canSeeAllApprovals as canSeeAll, canViewApprovalInstance, type ApprovalVisibilityTarget } from "@/lib/oa/visibility";
 import type { MemberOption } from "@/lib/oa/types";
 
 /** 业务选人默认不含 Webhook 机器人；IM 选人/建群传 botOwnerId 仅包含该用户本人创建的已启用机器人 */
@@ -49,20 +50,19 @@ export function approvalTabWhere(tab: ApprovalTab, userId: string): Prisma.Appro
   }
 }
 
+/** 拥有「全员审批查看」权限 */
 export function canSeeAllApprovals(user: CurrentUser) {
-  return can(user, "oa:edit") || can(user, "admin");
+  return canSeeAll(user);
 }
 
-/** 申请人、审批人、表单中被引用的成员（如知会人）以及 OA 管理员可以查看审批单 */
-export function canViewApproval(
-  user: CurrentUser,
-  instance: { applicantId: string; formData: string; tasks: { approverId: string }[]; flow: { formSchema: string } },
-) {
-  if (canSeeAllApprovals(user)) return true;
-  if (instance.applicantId === user.id) return true;
-  if (instance.tasks.some((t) => t.approverId === user.id)) return true;
-  const data = parseFormData(instance.formData);
-  return parseFormSchema(instance.flow.formSchema).some((f) => f.type === "user" && data[f.name] === user.id);
+/** 「全部」审批标签页：全员审批查看，或 OA 数据范围不是「仅本人」 */
+export function canSeeApprovalList(user: CurrentUser) {
+  return canSeeAll(user) || user.dataScopes.oa !== "SELF";
+}
+
+/** 申请人、审批人、表单中被引用的成员（如知会人）、全员审批查看者与数据范围内的成员可以查看审批单 */
+export function canViewApproval(user: CurrentUser, instance: ApprovalVisibilityTarget) {
+  return canViewApprovalInstance(db, user, instance);
 }
 
 export type StepPreview = {
@@ -91,7 +91,7 @@ export async function previewSteps(steps: ApprovalStep[], applicantId: string): 
       detail = `指定成员：${u?.name ?? "（成员不存在）"}`;
     } else if (step.approverType === "role" && step.roleKey) {
       const role = await db.role.findUnique({ where: { key: step.roleKey } });
-      approvers = await db.user.findMany({ where: { active: true, isBot: false, role: { key: step.roleKey } }, select: userSelect });
+      approvers = await db.user.findMany({ where: { active: true, isBot: false, ...usersWithRoleKeyWhere(step.roleKey) }, select: userSelect });
       detail = `角色「${role?.name ?? step.roleKey}」${approvers.length > 1 ? "（或签，任一人处理即可）" : ""}`;
     } else if (step.approverType === "manager") {
       const dept = applicant?.department;
@@ -110,7 +110,7 @@ export async function previewSteps(steps: ApprovalStep[], applicantId: string): 
     let fallback = false;
     if (!approvers.length) {
       fallback = true;
-      approvers = await db.user.findMany({ where: { active: true, isBot: false, role: { key: "admin" } }, select: userSelect });
+      approvers = await db.user.findMany({ where: { active: true, isBot: false, ...usersWithRoleKeyWhere(SUPER_ADMIN_ROLE_KEY) }, select: userSelect });
     }
     out.push({ name: step.name, typeLabel: APPROVER_TYPE_LABELS[step.approverType], detail, approvers, fallback });
   }

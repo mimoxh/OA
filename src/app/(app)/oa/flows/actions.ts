@@ -88,7 +88,7 @@ function normalizeFields(fields: z.output<typeof fieldSchema>[]): FormField[] {
 }
 
 export async function saveFlow(input: FlowInput) {
-  return runAction("oa:edit", async (user) => {
+  return runAction("oa:flow", async (user) => {
     const v = parseInput(flowSchema, input);
     const steps = JSON.stringify(await normalizeSteps(v.steps));
     if (v.id) {
@@ -133,7 +133,7 @@ export async function saveFlow(input: FlowInput) {
 }
 
 export async function setFlowEnabled(id: string, enabled: boolean) {
-  return runAction("oa:edit", async (user) => {
+  return runAction("oa:flow", async (user) => {
     const flowId = parseInput(z.string().min(1), id);
     await db.approvalFlow.update({ where: { id: flowId }, data: { enabled: !!enabled } });
     await audit(db, { entityType: "approval_flow", entityId: flowId, action: enabled ? "enable" : "disable", userId: user.id });
@@ -142,7 +142,7 @@ export async function setFlowEnabled(id: string, enabled: boolean) {
 }
 
 export async function deleteFlow(id: string) {
-  return runAction("oa:edit", async (user) => {
+  return runAction("oa:flow", async (user) => {
     const flow = await db.approvalFlow.findUnique({ where: { id: parseInput(z.string().min(1), id) }, include: { _count: { select: { instances: true } } } });
     if (!flow) throw new Error("流程不存在");
     if (flow.system) throw new Error("业务单据专用流程不能删除");

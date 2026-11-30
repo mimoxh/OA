@@ -30,7 +30,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/finance
 
   return (
     <>
-      <TopBar crumbs={[{ label: "财务", href: "/finance" }, { label: "科目余额" }]} actions={can(user, "finance:edit") && <AccountDialog />} />
+      <TopBar crumbs={[{ label: "财务", href: "/finance" }, { label: "科目余额" }]} actions={can(user, "finance:voucher") && <AccountDialog />} />
       <Page wide>
         <PageHeader icon="⚖️" title="科目余额表" description={`试算平衡 · ${rangeLabel}`} />
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">

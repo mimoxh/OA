@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { MessageSquarePlus, Pencil, Plus, ShoppingCart } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { canAccessCustomer } from "@/lib/auth/scope-guard";
 import { TopBar, Page, PageHeader, Section, Card, StatCard } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button, LinkButton } from "@/components/ui/button";
@@ -25,8 +26,9 @@ const TABS = ["overview", "contacts", "opportunities", "followups", "orders", "r
 
 export default async function CustomerDetailPage({ params, searchParams }: PageProps<"/crm/customers/[id]">) {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
-  const canOrder = can(user, "erp:edit");
+  const canEdit = can(user, "crm:write");
+  const canDelete = can(user, "crm:manage");
+  const canOrder = can(user, "erp:sales");
   const { id } = await params;
   const sp = await searchParams;
   const tab = (TABS as readonly string[]).includes(String(sp.tab)) ? (sp.tab as (typeof TABS)[number]) : "overview";
@@ -47,7 +49,7 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
       transportOrders: { orderBy: { createdAt: "desc" } },
     },
   });
-  if (!customer) notFound();
+  if (!customer || !(await canAccessCustomer(db, user, id))) notFound();
   const [users, bizGroup] = await Promise.all([
     getActiveUsers(),
     db.conversation.findUnique({ where: { directKey: bizDirectKey("customer", id) }, select: { id: true } }),
@@ -128,7 +130,7 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
               </LinkButton>
             )}
             {editButton}
-            {canEdit && <DeleteCustomerButton id={c.id} name={c.name} />}
+            {canDelete && <DeleteCustomerButton id={c.id} name={c.name} />}
           </>
         }
         actions={
@@ -142,7 +144,7 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
               </LinkButton>
             )}
             {editButton}
-            {canEdit && <DeleteCustomerButton id={c.id} name={c.name} />}
+            {canDelete && <DeleteCustomerButton id={c.id} name={c.name} />}
           </>
         }
       />

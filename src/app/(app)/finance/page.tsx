@@ -64,7 +64,7 @@ export default async function FinanceOverviewPage() {
         mobileTitle="财务"
         crumbs={[{ label: "财务", href: "/finance" }, { label: "财务概览" }]}
         actions={
-          can(user, "finance:edit") && (
+          can(user, "finance:voucher") && (
             <LinkButton href="/finance/vouchers/new" variant="primary">
               手工凭证
             </LinkButton>

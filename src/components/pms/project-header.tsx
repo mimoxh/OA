@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, CalendarDays, FolderOpen, FolderPlus, Pencil, Trash2, Users, UserRound, Wallet, CircleDot, BarChart3 } from "lucide-react";
+import { Building2, CalendarDays, Eye, FolderOpen, FolderPlus, Pencil, Trash2, Users, UserRound, Wallet, CircleDot, BarChart3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { AvatarStack, UserChip } from "@/components/ui/avatar";
@@ -27,6 +27,7 @@ export type HeaderProject = {
   startDate: Date | null;
   endDate: Date | null;
   budget: number;
+  visibility: "PRIVATE" | "PUBLIC";
   members: { name: string; avatarColor: string }[];
   total: number;
   done: number;
@@ -94,6 +95,17 @@ export function ProjectProperties({
       </Property>
       <Property label="预算" icon={<Wallet />}>
         <span className="tabular-nums">{p.budget ? formatMoney(p.budget) : <span className="text-ink-3">未设置</span>}</span>
+      </Property>
+      <Property label="可见性" icon={<Eye />}>
+        <InlineSelect
+          readOnly={!canManage}
+          value={p.visibility}
+          options={[
+            { value: "PRIVATE", label: "私有" },
+            { value: "PUBLIC", label: "公开（全员可见）" },
+          ]}
+          onSave={(v) => updateProject(p.id, { visibility: v as "PUBLIC" })}
+        />
       </Property>
       <Property label="项目文档" icon={<FolderOpen />}>
         {p.spaceId ? (

@@ -15,7 +15,7 @@ import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-
 
 export default async function VehiclesPage({ searchParams }: PageProps<"/tms/vehicles">) {
   const user = await requireUser();
-  const canEdit = can(user, "tms:edit");
+  const canEdit = can(user, "tms:manage");
   const sp = await searchParams;
   const q = str(sp.q).trim();
   const status = str(sp.status);

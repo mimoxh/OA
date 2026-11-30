@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import type { Prisma, SalesStatus } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { salesScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate, formatMoney } from "@/lib/format";
 import { SALES_STATUS } from "@/lib/labels";
 import { oneOf, str } from "@/lib/erp/params";
@@ -18,11 +19,12 @@ const STATUSES = Object.keys(SALES_STATUS) as SalesStatus[];
 
 export default async function SalesListPage({ searchParams }: PageProps<"/erp/sales">) {
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:sales");
   const sp = await searchParams;
   const q = str(sp.q);
   const status = oneOf(str(sp.status), STATUSES);
-  const search: Prisma.SalesOrderWhereInput = q
+  const scope = await salesScopeWhere(db, user);
+  const keyword: Prisma.SalesOrderWhereInput = q
     ? {
         OR: [
           { no: { contains: q } },
@@ -32,6 +34,7 @@ export default async function SalesListPage({ searchParams }: PageProps<"/erp/sa
         ],
       }
     : {};
+  const search: Prisma.SalesOrderWhereInput = { AND: [scope, keyword] };
   const [orders, groups, total] = await Promise.all([
     db.salesOrder.findMany({
       where: { ...search, ...(status ? { status } : {}) },
@@ -45,7 +48,7 @@ export default async function SalesListPage({ searchParams }: PageProps<"/erp/sa
       orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }],
     }),
     db.salesOrder.groupBy({ by: ["status"], where: search, _count: { _all: true } }),
-    db.salesOrder.count(),
+    db.salesOrder.count({ where: scope }),
   ]);
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count._all])) as Partial<Record<SalesStatus, number>>;
 

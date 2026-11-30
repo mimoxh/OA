@@ -30,7 +30,7 @@ const paymentSchema = z.object({
 });
 
 export async function recordInvoicePayment(input: z.input<typeof paymentSchema>) {
-  return runAction("finance:edit", async (user) => {
+  return runAction("finance:payment", async (user) => {
     const v = parseInput(paymentSchema, input);
     const paidAt = parseDateInput(v.paidAt);
     if (paidAt && paidAt.getTime() > Date.now() + 864e5) throw new Error("收付款日期不能晚于今天");
@@ -56,7 +56,7 @@ export async function recordInvoicePayment(input: z.input<typeof paymentSchema>)
 }
 
 export async function voidInvoice(id: string) {
-  return runAction("finance:edit", async (user) => {
+  return runAction("finance:void", async (user) => {
     await db.$transaction(async (tx) => {
       const inv = await tx.invoice.findUnique({ where: { id }, include: { _count: { select: { payments: true } } } });
       if (!inv) throw new Error("发票不存在");
@@ -101,7 +101,7 @@ const voucherSchema = z.object({
 });
 
 export async function createManualVoucher(input: z.input<typeof voucherSchema>) {
-  return runAction("finance:edit", async (user) => {
+  return runAction("finance:voucher", async (user) => {
     const v = parseInput(voucherSchema, input);
     const date = parseDateInput(v.date);
     if (!date) throw new Error("凭证日期不正确");
@@ -136,7 +136,7 @@ const accountSchema = z.object({
 });
 
 export async function createAccount(input: z.input<typeof accountSchema>) {
-  return runAction("finance:edit", async () => {
+  return runAction("finance:voucher", async () => {
     const v = parseInput(accountSchema, input);
     const dup = await db.account.findUnique({ where: { code: v.code } });
     if (dup) throw new Error(`科目编码 ${v.code} 已被「${dup.name}」使用`);
@@ -147,7 +147,7 @@ export async function createAccount(input: z.input<typeof accountSchema>) {
 }
 
 export async function renameAccount(id: string, name: string) {
-  return runAction("finance:edit", async () => {
+  return runAction("finance:voucher", async () => {
     const n = name.trim();
     if (!n) throw new Error("请填写科目名称");
     if (n.length > 40) throw new Error("名称不能超过 40 个字");

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AlertTriangle, ClipboardList, PackageCheck, ShoppingCart, TrendingUp } from "lucide-react";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
+import { purchaseScopeWhere, salesScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { PURCHASE_STATUS, SALES_STATUS } from "@/lib/labels";
 import { bucketIndex, lastMonths, round2 } from "@/lib/erp/params";
@@ -18,25 +19,26 @@ export default async function ErpOverviewPage() {
   const months = lastMonths(6);
   const from = months[0].start;
   const thisMonth = months[months.length - 1];
+  const [sw, pw] = await Promise.all([salesScopeWhere(db, user), purchaseScopeWhere(db, user)]);
   const [sales, purchases, soGroups, poGroups, soldItems, products, stock, recentSales, recentPurchases] = await Promise.all([
     db.salesOrder.findMany({
-      where: { status: { notIn: ["DRAFT", "CANCELLED"] }, orderDate: { gte: from } },
+      where: { AND: [sw, { status: { notIn: ["DRAFT", "CANCELLED"] }, orderDate: { gte: from } }] },
       select: { orderDate: true, totalAmount: true },
     }),
     db.purchaseOrder.findMany({
-      where: { status: { notIn: ["DRAFT", "CANCELLED", "REJECTED", "PENDING_APPROVAL"] }, createdAt: { gte: from } },
+      where: { AND: [pw, { status: { notIn: ["DRAFT", "CANCELLED", "REJECTED", "PENDING_APPROVAL"] }, createdAt: { gte: from } }] },
       select: { createdAt: true, totalAmount: true },
     }),
-    db.salesOrder.groupBy({ by: ["status"], _count: { _all: true } }),
-    db.purchaseOrder.groupBy({ by: ["status"], _count: { _all: true } }),
+    db.salesOrder.groupBy({ by: ["status"], where: sw, _count: { _all: true } }),
+    db.purchaseOrder.groupBy({ by: ["status"], where: pw, _count: { _all: true } }),
     db.salesOrderItem.findMany({
-      where: { order: { status: { notIn: ["DRAFT", "CANCELLED"] } } },
+      where: { order: { AND: [sw, { status: { notIn: ["DRAFT", "CANCELLED"] } }] } },
       select: { productId: true, quantity: true, price: true },
     }),
     db.product.findMany({ where: { active: true }, orderBy: { sku: "asc" } }),
     db.inventory.groupBy({ by: ["productId"], _sum: { quantity: true, reservedQty: true } }),
-    db.salesOrder.findMany({ orderBy: { createdAt: "desc" }, take: 5, include: { customer: { select: { name: true } } } }),
-    db.purchaseOrder.findMany({ orderBy: { createdAt: "desc" }, take: 5, include: { supplier: { select: { name: true } } } }),
+    db.salesOrder.findMany({ where: sw, orderBy: { createdAt: "desc" }, take: 5, include: { customer: { select: { name: true } } } }),
+    db.purchaseOrder.findMany({ where: pw, orderBy: { createdAt: "desc" }, take: 5, include: { supplier: { select: { name: true } } } }),
   ]);
 
   const trend = months.map((m) => ({ label: m.label, sales: 0, purchase: 0 }));

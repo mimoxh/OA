@@ -7,7 +7,7 @@ import { SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { REF_LABEL } from "./biz-meta";
 import { extractLinks, parseMessageContent } from "./content";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "./queries";
-import { resolveRefs } from "./refs";
+import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 
@@ -536,7 +536,7 @@ export async function sendBotReplyMessage(
  */
 export async function shareRefMessage(
   client: DbClient,
-  actor: { id: string; permissions: string[] },
+  actor: RefViewer,
   input: {
     conversationId?: string | null;
     targetUserId?: string | null;

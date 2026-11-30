@@ -5,7 +5,7 @@ import { requirePermission } from "@/lib/auth/dal";
 import { Avatar } from "@/components/ui/avatar";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
+import { canPurgeTrash, spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { EmptyTrashButton, TrashRowActions } from "@/components/docs/trash-actions";
 
 export default async function TrashPage() {
@@ -39,11 +39,11 @@ export default async function TrashPage() {
     while (sameBatch(cur)) cur = byId.get(cur.parentId!)!;
     childCount.set(cur.id, (childCount.get(cur.id) ?? 0) + 1);
   }
-  const anyEditable = roots.some((r) => spaceAccess(r.space, user).canEdit);
+  const purgeable = rows.filter((r) => canPurgeTrash(r.space, user)).length;
 
   return (
     <>
-      <TopBar crumbs={[{ label: "文档", href: "/docs" }, { label: "回收站" }]} actions={anyEditable ? <EmptyTrashButton count={rows.length} /> : undefined} />
+      <TopBar crumbs={[{ label: "文档", href: "/docs" }, { label: "回收站" }]} actions={purgeable ? <EmptyTrashButton count={purgeable} /> : undefined} />
       <Page>
         <PageHeader icon="🗑️" title="回收站" description="删除的页面会保留在这里，可以随时恢复；删除父页面或多维表格时，子页面与记录会一起移入回收站" />
         {roots.length === 0 ? (
@@ -52,6 +52,7 @@ export default async function TrashPage() {
           <div className="overflow-hidden rounded-lg border border-line">
             {roots.map((r) => {
               const canEdit = spaceAccess(r.space, user).canEdit;
+              const canPurge = canPurgeTrash(r.space, user);
               const n = childCount.get(r.id) ?? 0;
               return (
                 <div key={r.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0 hover:bg-hover/40">
@@ -84,7 +85,7 @@ export default async function TrashPage() {
                   <span className="hidden shrink-0 text-xs text-ink-3 sm:block" title={formatDateTime(r.deletedAt)}>
                     删除于 {formatRelative(r.deletedAt)}
                   </span>
-                  {canEdit && <TrashRowActions id={r.id} title={r.title || "无标题"} childCount={n} />}
+                  {canEdit && <TrashRowActions id={r.id} title={r.title || "无标题"} childCount={n} canPurge={canPurge} />}
                 </div>
               );
             })}

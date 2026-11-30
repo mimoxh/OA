@@ -10,6 +10,7 @@ import { startApproval, withdrawApproval } from "@/lib/services/approval";
 import { calcTotal, cancelSalesOrder, confirmSalesOrder, createSalesOrderFromOpportunity } from "@/lib/services/flows";
 import { formatDate, formatMoney, parseDateInput } from "@/lib/format";
 import { parseInput } from "@/lib/erp/validate";
+import { assertOpportunityAccess, assertPurchaseAccess, assertSalesAccess } from "@/lib/auth/scope-guard";
 
 function refresh() {
   revalidatePath("/erp", "layout");
@@ -45,7 +46,7 @@ const productSchema = z.object({
 });
 
 export async function saveProduct(input: z.input<typeof productSchema>) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:product", async (user) => {
     const v = parseInput(productSchema, input);
     const dup = await db.product.findFirst({ where: { sku: v.sku, ...(v.id ? { id: { not: v.id } } : {}) } });
     if (dup) throw new Error(`SKU「${v.sku}」已被产品「${dup.name}」使用`);
@@ -60,7 +61,7 @@ export async function saveProduct(input: z.input<typeof productSchema>) {
 }
 
 export async function setProductActive(id: string, active: boolean) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:product", async (user) => {
     const p = await db.product.findUnique({ where: { id } });
     if (!p) throw new Error("产品不存在");
     await db.product.update({ where: { id }, data: { active } });
@@ -88,7 +89,7 @@ const supplierSchema = z.object({
 });
 
 export async function saveSupplier(input: z.input<typeof supplierSchema>) {
-  return runAction("erp:edit", async () => {
+  return runAction("erp:supplier", async () => {
     const v = parseInput(supplierSchema, input);
     const { id, ...data } = v;
     const dup = await db.supplier.findFirst({ where: { name: data.name, ...(id ? { id: { not: id } } : {}) } });
@@ -104,7 +105,7 @@ export async function saveSupplier(input: z.input<typeof supplierSchema>) {
 }
 
 export async function deleteSupplier(id: string) {
-  return runAction("erp:edit", async () => {
+  return runAction("erp:supplier", async () => {
     const s = await db.supplier.findUnique({
       where: { id },
       include: { _count: { select: { purchaseOrders: true, invoices: true } } },
@@ -180,8 +181,9 @@ async function submitPurchase(tx: Tx, id: string, userId: string) {
 }
 
 export async function savePurchaseOrder(input: z.input<typeof purchaseSchema>) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:purchase", async (user) => {
     const v = parseInput(purchaseSchema, input);
+    if (v.id) await assertPurchaseAccess(db, user, v.id);
     const id = await db.$transaction(async (tx) => {
       await assertProducts(tx, v.items.map((i) => i.productId));
       const data = {
@@ -216,14 +218,16 @@ export async function savePurchaseOrder(input: z.input<typeof purchaseSchema>) {
 }
 
 export async function submitPurchaseOrder(id: string) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:purchase", async (user) => {
+    await assertPurchaseAccess(db, user, id);
     await db.$transaction((tx) => submitPurchase(tx, id, user.id));
     refresh();
   });
 }
 
 export async function withdrawPurchaseOrder(id: string) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:purchase", async (user) => {
+    await assertPurchaseAccess(db, user, id);
     await db.$transaction(async (tx) => {
       const po = await tx.purchaseOrder.findUnique({ where: { id } });
       if (!po) throw new Error("采购单不存在");
@@ -236,7 +240,8 @@ export async function withdrawPurchaseOrder(id: string) {
 }
 
 export async function cancelPurchaseOrder(id: string) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:purchase", async (user) => {
+    await assertPurchaseAccess(db, user, id);
     await db.$transaction(async (tx) => {
       const po = await tx.purchaseOrder.findUnique({ where: { id }, include: { inboundOrders: true } });
       if (!po) throw new Error("采购单不存在");
@@ -253,7 +258,8 @@ export async function cancelPurchaseOrder(id: string) {
 }
 
 export async function deletePurchaseOrder(id: string) {
-  return runAction("erp:edit", async () => {
+  return runAction("erp:purchase", async (user) => {
+    await assertPurchaseAccess(db, user, id);
     const po = await db.purchaseOrder.findUnique({ where: { id }, include: { _count: { select: { inboundOrders: true, invoices: true } } } });
     if (!po) throw new Error("采购单不存在");
     if (po.status !== "DRAFT" && po.status !== "CANCELLED") throw new Error("只有草稿或已取消的采购单可以删除");
@@ -283,9 +289,11 @@ const salesSchema = z.object({
 });
 
 export async function saveSalesOrder(input: z.input<typeof salesSchema>) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:sales", async (user) => {
     const v = parseInput(salesSchema, input);
     if (v.confirm && !v.shippingAddress) throw new Error("确认订单前请填写收货地址");
+    if (v.id) await assertSalesAccess(db, user, v.id);
+    else if (v.opportunityId) await assertOpportunityAccess(db, user, v.opportunityId);
     const id = await db.$transaction(async (tx) => {
       await assertProducts(tx, v.items.map((i) => i.productId));
       const orderDate = parseDateInput(v.orderDate) ?? undefined;
@@ -343,7 +351,8 @@ export async function saveSalesOrder(input: z.input<typeof salesSchema>) {
 }
 
 export async function confirmSales(id: string) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:sales", async (user) => {
+    await assertSalesAccess(db, user, id);
     await db.$transaction(async (tx) => {
       const so = await tx.salesOrder.findUnique({ where: { id } });
       if (!so) throw new Error("销售订单不存在");
@@ -355,14 +364,16 @@ export async function confirmSales(id: string) {
 }
 
 export async function cancelSales(id: string) {
-  return runAction("erp:edit", async (user) => {
+  return runAction("erp:sales", async (user) => {
+    await assertSalesAccess(db, user, id);
     await db.$transaction((tx) => cancelSalesOrder(tx, { salesOrderId: id, userId: user.id }));
     refresh();
   });
 }
 
 export async function deleteSalesOrder(id: string) {
-  return runAction("erp:edit", async () => {
+  return runAction("erp:sales", async (user) => {
+    await assertSalesAccess(db, user, id);
     const so = await db.salesOrder.findUnique({
       where: { id },
       include: { _count: { select: { outboundOrders: true, invoices: true, transportOrders: true } } },

@@ -6,7 +6,7 @@ import { ConfirmButton } from "@/components/ui/common";
 import { useAction } from "@/components/ui/use-action";
 import { deleteDocumentForever, emptyTrash, restoreDocument } from "@/app/(app)/docs/actions";
 
-export function TrashRowActions({ id, title, childCount }: { id: string; title: string; childCount: number }) {
+export function TrashRowActions({ id, title, childCount, canPurge }: { id: string; title: string; childCount: number; canPurge: boolean }) {
   const { run, pending } = useAction();
   return (
     <div className="flex shrink-0 items-center gap-1">
@@ -14,6 +14,7 @@ export function TrashRowActions({ id, title, childCount }: { id: string; title: 
         {!pending && <RotateCcw className="size-3.5" />}
         恢复
       </Button>
+      {canPurge && (
       <ConfirmButton
         size="sm"
         variant="ghost"
@@ -26,6 +27,7 @@ export function TrashRowActions({ id, title, childCount }: { id: string; title: 
         <Trash2 className="size-3.5" />
         彻底删除
       </ConfirmButton>
+      )}
     </div>
   );
 }

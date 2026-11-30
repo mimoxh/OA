@@ -3,6 +3,7 @@ import { ChevronRight, LayoutGrid, ListTodo, List, Plus } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -47,9 +48,13 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
   const status = str(sp.status);
   const q = str(sp.q).trim();
 
+  const scope = await projectScopeWhere(db, user);
   const where: Prisma.ProjectWhereInput = {
-    ...(status in PROJECT_STATUS ? { status: status as keyof typeof PROJECT_STATUS } : {}),
-    ...(q ? { OR: [{ name: { contains: q } }, { code: { contains: q } }] } : {}),
+    AND: [
+      scope,
+      status in PROJECT_STATUS ? { status: status as keyof typeof PROJECT_STATUS } : {},
+      q ? { OR: [{ name: { contains: q } }, { code: { contains: q } }] } : {},
+    ],
   };
   const [projects, statusCounts, taskCounts, users, customers] = await Promise.all([
     db.project.findMany({
@@ -61,8 +66,8 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
         members: { include: { user: { select: { name: true, avatarColor: true } } }, orderBy: { id: "asc" } },
       },
     }),
-    db.project.groupBy({ by: ["status"], _count: { _all: true } }),
-    db.task.groupBy({ by: ["projectId", "status"], where: { parentId: null }, _count: { _all: true } }),
+    db.project.groupBy({ by: ["status"], where: scope, _count: { _all: true } }),
+    db.task.groupBy({ by: ["projectId", "status"], where: { parentId: null, project: scope }, _count: { _all: true } }),
     getActiveUsers(),
     db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
   ]);
@@ -75,7 +80,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
     };
   };
   const total = statusCounts.reduce((s, r) => s + r._count._all, 0);
-  const canCreate = can(user, "pms:edit");
+  const canCreate = can(user, "pms:write");
   const filtered = !!(status || q);
   const createButton = canCreate && (
     <ProjectDialog

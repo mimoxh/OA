@@ -5,7 +5,8 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { APPROVAL_STATUS } from "@/lib/labels";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { approvalTabWhere, canSeeAllApprovals, type ApprovalTab } from "@/lib/oa/server";
+import { approvalTabWhere, canSeeAllApprovals, canSeeApprovalList, type ApprovalTab } from "@/lib/oa/server";
+import { approvalScopeWhere } from "@/lib/auth/data-scope";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { LinkButton } from "@/components/ui/button";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -27,7 +28,7 @@ const EMPTY: Record<ApprovalTab, string> = {
 export default async function ApprovalsPage({ searchParams }: PageProps<"/oa/approvals">) {
   const user = await requireUser();
   const sp = await searchParams;
-  const showAll = canSeeAllApprovals(user);
+  const showAll = canSeeApprovalList(user);
   let tab = (str(sp.tab) || "todo") as ApprovalTab;
   if (!["todo", "done", "mine", "all"].includes(tab) || (tab === "all" && !showAll)) tab = "todo";
   const q = str(sp.q).trim();
@@ -38,6 +39,7 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/oa/app
   const where: Prisma.ApprovalInstanceWhereInput = {
     AND: [
       approvalTabWhere(tab, user.id),
+      tab === "all" ? await approvalScopeWhere(db, user, { all: canSeeAllApprovals(user) }) : {},
       q ? { OR: [{ title: { contains: q } }, { no: { contains: q } }, { applicant: { name: { contains: q } } }] } : {},
       flowKey ? { flow: { key: flowKey } } : {},
       validStatus ? { status: validStatus } : {},

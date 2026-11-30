@@ -45,7 +45,7 @@ export type UpdateBotInput = z.output<typeof updateBotSchema>;
 async function ensureBotRole(client: DbClient) {
   return client.role.upsert({
     where: { key: BOT_ROLE_KEY },
-    create: { key: BOT_ROLE_KEY, name: "Webhook 机器人", description: "Webhook 机器人影子账号专用，无任何业务权限", permissions: "[]", system: true },
+    create: { key: BOT_ROLE_KEY, name: "Webhook 机器人", description: "Webhook 机器人影子账号专用，无任何业务权限", permissions: "[]", permVersion: 2, system: true },
     update: {},
   });
 }

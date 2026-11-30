@@ -3,14 +3,19 @@ import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { formatMoney } from "@/lib/format";
 import { CUSTOMER_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS } from "@/lib/labels";
-import { hasPermission } from "@/lib/permissions";
+import { hasPermission, type ModuleKey } from "@/lib/permissions";
+import { getDisabledApps } from "@/lib/apps-store";
+import type { ScopeSubject } from "@/lib/auth/data-scope";
+import { canAccessCustomer, canAccessOpportunity, canAccessProject } from "@/lib/auth/scope-guard";
 import { queueEvent } from "@/lib/realtime/buffer";
 import { BIZ_META } from "./biz-meta";
 import { conversationUserIds } from "./queries";
 import { appendMessage } from "./service";
 import type { BizType, Card } from "./types";
 
-type Actor = { id: string; name: string; permissions: string[] };
+type Actor = ScopeSubject & { name: string; permissions: string[] };
+
+const BIZ_APP: Record<BizType, ModuleKey> = { project: "pms", customer: "crm", opportunity: "crm", event: "oa" };
 
 function formatEventTime(start: Date, end: Date, allDay: boolean) {
   if (allDay) {
@@ -33,7 +38,9 @@ type BizDescriptor = {
   card: Card;
 };
 
+/** 业务群只对真正能访问该业务记录的成员开放：应用启用 + 功能权限 + 记录级数据范围 */
 async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizType, bizId: string): Promise<BizDescriptor> {
+  if ((await getDisabledApps(client)).has(BIZ_APP[bizType])) throw new Error("该应用已停用");
   switch (bizType) {
     case "project": {
       if (!hasPermission(actor.permissions, "pms:view")) throw new Error("你没有权限访问该项目");
@@ -46,6 +53,7 @@ async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizTyp
         },
       });
       if (!p) throw new Error("项目不存在");
+      if (!(await canAccessProject(client, actor, p.id))) throw new Error("你没有权限访问该项目");
       const memberIds = [...new Set([p.ownerId, ...p.members.map((m) => m.userId), actor.id])];
       const st = PROJECT_STATUS[p.status];
       return {
@@ -77,6 +85,7 @@ async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizTyp
         },
       });
       if (!c) throw new Error("客户不存在");
+      if (!(await canAccessCustomer(client, actor, c.id))) throw new Error("你没有权限访问该客户");
       const memberIds = [
         ...new Set([c.ownerId, ...c.opportunities.map((o) => o.ownerId), actor.id].filter((x): x is string => !!x)),
       ];
@@ -112,6 +121,7 @@ async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizTyp
         },
       });
       if (!o) throw new Error("商机不存在");
+      if (!(await canAccessOpportunity(client, actor, o.id))) throw new Error("你没有权限访问该商机");
       const memberIds = [...new Set([o.ownerId, o.customer.ownerId, actor.id].filter((x): x is string => !!x))];
       const st = OPPORTUNITY_STAGE[o.stage];
       return {

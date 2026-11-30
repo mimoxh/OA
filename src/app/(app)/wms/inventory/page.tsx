@@ -16,7 +16,7 @@ import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-
 
 export default async function InventoryPage({ searchParams }: PageProps<"/wms/inventory">) {
   const user = await requireUser();
-  const canEdit = can(user, "wms:edit");
+  const canEdit = can(user, "wms:write");
   const sp = await searchParams;
   const q = str(sp.q).trim();
   const warehouseId = str(sp.warehouse);

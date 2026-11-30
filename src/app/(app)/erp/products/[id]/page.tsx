@@ -17,7 +17,8 @@ import { setProductActive } from "@/app/(app)/erp/actions";
 export default async function ProductDetailPage({ params }: PageProps<"/erp/products/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:product");
+  const canCost = can(user, "erp:cost_view");
   const product = await db.product.findUnique({
     where: { id },
     include: {
@@ -83,8 +84,8 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
             <Property label="分类">{product.category ?? "—"}</Property>
             <Property label="单位">{product.unit}</Property>
             <Property label="售价">{formatMoney(product.price)}</Property>
-            <Property label="成本（加权平均）">{formatMoney(product.cost)}</Property>
-            <Property label="毛利率">{product.price > 0 ? `${margin}%` : "—"}</Property>
+            {canCost && <Property label="成本（加权平均）">{formatMoney(product.cost)}</Property>}
+            {canCost && <Property label="毛利率">{product.price > 0 ? `${margin}%` : "—"}</Property>}
             <Property label="单位重量">{product.weight} kg</Property>
             <Property label="安全库存">
               {formatNumber(product.safetyStock)} {product.unit}
@@ -96,7 +97,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
               ["总库存", qty],
               ["可用", qty - reserved],
               ["已预占", reserved],
-              ["库存金额", null],
+              ...(canCost ? [["库存金额", null]] : []),
             ].map(([label, v]) => (
               <div key={label as string} className="rounded-lg border border-line p-3">
                 <div className="text-xs text-ink-2">{label}</div>

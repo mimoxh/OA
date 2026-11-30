@@ -1,19 +1,20 @@
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
+import { canAccessSales } from "@/lib/auth/scope-guard";
 import { toDateInput } from "@/lib/format";
 import { salesFormOptions } from "@/lib/erp/options";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { SalesForm } from "@/components/erp/sales-form";
 
 export default async function EditSalesPage({ params }: PageProps<"/erp/sales/[id]/edit">) {
-  await requirePermission("erp:edit");
+  const user = await requirePermission("erp:sales");
   const { id } = await params;
   const so = await db.salesOrder.findUnique({
     where: { id },
     include: { items: { orderBy: { id: "asc" } }, customer: { include: { contacts: { where: { isPrimary: true }, take: 1 } } }, opportunity: true },
   });
-  if (!so) notFound();
+  if (!so || !(await canAccessSales(db, user, id))) notFound();
   if (so.status !== "DRAFT") redirect(`/erp/sales/${id}`);
   const opts = await salesFormOptions();
   if (!opts.customers.some((c) => c.id === so.customerId)) {

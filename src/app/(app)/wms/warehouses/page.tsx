@@ -11,7 +11,7 @@ import { WarehouseDialog } from "@/components/wms/warehouse-forms";
 
 export default async function WarehousesPage() {
   const user = await requireUser();
-  const canEdit = can(user, "wms:edit");
+  const canEdit = can(user, "wms:manage");
   const [warehouses, users] = await Promise.all([
     db.warehouse.findMany({
       orderBy: { code: "asc" },

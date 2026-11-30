@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { can } from "@/lib/auth/dal";
+import { canAccessProject } from "@/lib/auth/scope-guard";
 import { isRailOrderId, isRailPinKey, parseRailPins, RAIL_ORDER_MAX, railPinProjectId } from "@/lib/nav";
 import { parseInput } from "@/lib/oa/validate";
 
@@ -18,8 +19,7 @@ export async function setRailPin(key: string, pinned: boolean) {
     const projectId = railPinProjectId(k);
     if (projectId && pinned) {
       if (!can(user, "pms:view")) throw new Error("没有项目管理的访问权限");
-      const exists = await db.project.findUnique({ where: { id: projectId }, select: { id: true } });
-      if (!exists) throw new Error("项目不存在");
+      if (!(await canAccessProject(db, user, projectId))) throw new Error("项目不存在");
     }
     const u = await db.user.findUniqueOrThrow({ where: { id: user.id }, select: { railPins: true } });
     const pins = parseRailPins(u.railPins).filter((p) => p !== k);

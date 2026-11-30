@@ -86,7 +86,7 @@ export async function addApprovalComment(input: z.input<typeof commentSchema>) {
       where: { id: v.instanceId },
       include: { tasks: { select: { approverId: true } }, flow: { select: { formSchema: true } } },
     });
-    if (!instance || !canViewApproval(user, instance)) throw new Error("审批单不存在或无权访问");
+    if (!instance || !(await canViewApproval(user, instance))) throw new Error("审批单不存在或无权访问");
     await db.$transaction(async (tx) => {
       await tx.comment.create({
         data: { targetType: "approval", targetId: instance.id, authorId: user.id, content: v.content },

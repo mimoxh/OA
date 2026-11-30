@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Globe, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Field, Input, Textarea } from "@/components/ui/input";
+import { Checkbox, Field, Input, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
 import { createSpace, updateSpace } from "@/app/(app)/docs/actions";
@@ -17,6 +17,8 @@ export type SpaceFormValue = {
   icon: string;
   description: string | null;
   visibility: "PUBLIC" | "PRIVATE";
+  /** 公开空间只读：非成员只能阅读 */
+  publicReadOnly?: boolean;
   personal?: boolean;
 };
 
@@ -40,9 +42,18 @@ export function SpaceFormDialog({
 export function SpaceSettingsForm({ space }: { space: SpaceFormValue & { id: string } }) {
   const { run, pending } = useAction();
   const [v, setV] = useState<SpaceFormValue>(space);
-  const dirty = v.name !== space.name || v.icon !== space.icon || (v.description ?? "") !== (space.description ?? "") || v.visibility !== space.visibility;
+  const dirty =
+    v.name !== space.name ||
+    v.icon !== space.icon ||
+    (v.description ?? "") !== (space.description ?? "") ||
+    v.visibility !== space.visibility ||
+    !!v.publicReadOnly !== !!space.publicReadOnly;
   const submit = () =>
-    run(() => updateSpace({ id: space.id, name: v.name, icon: v.icon, description: v.description, visibility: v.visibility }), { success: "空间已更新" });
+    run(
+      () =>
+        updateSpace({ id: space.id, name: v.name, icon: v.icon, description: v.description, visibility: v.visibility, publicReadOnly: !!v.publicReadOnly }),
+      { success: "空间已更新" },
+    );
   return (
     <form
       className="space-y-4"
@@ -69,7 +80,7 @@ function SpaceForm({ space, onDone }: { space?: SpaceFormValue; onDone: () => vo
   const { run, pending } = useAction();
   const [v, setV] = useState<SpaceFormValue>(space ?? { name: "", icon: "📁", description: "", visibility: "PUBLIC" });
   const submit = () => {
-    const payload = { name: v.name, icon: v.icon, description: v.description, visibility: v.visibility };
+    const payload = { name: v.name, icon: v.icon, description: v.description, visibility: v.visibility, publicReadOnly: !!v.publicReadOnly };
     if (space?.id) {
       run(() => updateSpace({ ...payload, id: space.id! }), { success: "空间已更新", onSuccess: onDone });
     } else {
@@ -159,6 +170,14 @@ function SpaceFields({ v, setV, autoFocus }: { v: SpaceFormValue; setV: (v: Spac
               </button>
             ))}
           </div>
+          {v.visibility === "PUBLIC" && (
+            <Checkbox
+              className="mt-2"
+              checked={!!v.publicReadOnly}
+              onChange={(e) => setV({ ...v, publicReadOnly: e.target.checked })}
+              label="公开只读：非空间成员只能阅读，编辑需被加为空间编辑者"
+            />
+          )}
         </div>
         )}
     </>

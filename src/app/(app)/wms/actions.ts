@@ -10,6 +10,8 @@ import { adjustStock, transferStock } from "@/lib/services/inventory";
 import { receiveInbound, shipOutbound, startPicking } from "@/lib/services/flows";
 import { audit } from "@/lib/services/notify";
 import { parse } from "@/lib/wms/parse";
+import { assertWarehouseWritable } from "@/lib/auth/data-scope";
+import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 
 function refresh() {
   revalidatePath("/", "layout");
@@ -36,8 +38,9 @@ export async function transferInventory(input: {
   quantity: number | string;
   memo?: string;
 }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     const d = parse(transferSchema, input);
+    await assertWarehouseWritable(db, user, [d.fromWarehouseId, d.toWarehouseId]);
     await db.$transaction((tx) =>
       transferStock(tx, {
         productId: d.productId,
@@ -60,8 +63,9 @@ const adjustSchema = z.object({
 });
 
 export async function adjustInventory(input: { productId: string; warehouseId: string; newQuantity: number | string; memo: string }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:manage", async (user) => {
     const d = parse(adjustSchema, input);
+    await assertWarehouseWritable(db, user, [d.warehouseId]);
     const balance = await db.$transaction((tx) =>
       adjustStock(tx, { productId: d.productId, warehouseId: d.warehouseId, newQuantity: d.newQuantity, userId: user.id, memo: `盘点：${d.memo}` }),
     );
@@ -92,8 +96,9 @@ export async function createInbound(input: {
   remark?: string;
   items: { productId: string; quantity: number | string }[];
 }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     const d = parse(createInboundSchema, input);
+    await assertWarehouseWritable(db, user, [d.warehouseId]);
     const order = await db.$transaction(async (tx) => {
       const inbound = await tx.inboundOrder.create({
         data: {
@@ -129,10 +134,11 @@ export async function confirmReceive(input: {
   inboundId: string;
   items: { id: string; receivedQty: number | string; locationId?: string | null }[];
 }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     const d = parse(receiveSchema, input);
     const inbound = await db.inboundOrder.findUnique({ where: { id: d.inboundId }, select: { warehouseId: true } });
     if (!inbound) throw new Error("入库单不存在");
+    await assertWarehouseWritable(db, user, [inbound.warehouseId]);
     const locationIds = [...new Set(d.items.map((i) => i.locationId).filter((x): x is string => !!x))];
     if (locationIds.length) {
       const valid = await db.location.count({ where: { id: { in: locationIds }, warehouseId: inbound.warehouseId } });
@@ -150,10 +156,11 @@ export async function confirmReceive(input: {
 }
 
 export async function cancelInbound(inboundId: string) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     await db.$transaction(async (tx) => {
       const inbound = await tx.inboundOrder.findUnique({ where: { id: inboundId } });
       if (!inbound) throw new Error("入库单不存在");
+      await assertWarehouseWritable(tx, user, [inbound.warehouseId]);
       if (inbound.status !== "PENDING") throw new Error("只有待收货的入库单可以取消");
       await tx.inboundOrder.update({ where: { id: inbound.id }, data: { status: "CANCELLED" } });
       await audit(tx, { entityType: "inbound", entityId: inbound.id, action: "cancelled", userId: user.id });
@@ -175,8 +182,9 @@ export async function createOutbound(input: {
   remark?: string;
   items: { productId: string; quantity: number | string }[];
 }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     const d = parse(createOutboundSchema, input);
+    await assertWarehouseWritable(db, user, [d.warehouseId]);
     const order = await db.$transaction(async (tx) => {
       for (const item of d.items) {
         const inv = await tx.inventory.findUnique({
@@ -208,17 +216,21 @@ export async function createOutbound(input: {
 }
 
 export async function startPick(outboundId: string) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
+    const ob = await db.outboundOrder.findUnique({ where: { id: outboundId }, select: { warehouseId: true } });
+    if (!ob) throw new Error("出库单不存在");
+    await assertWarehouseWritable(db, user, [ob.warehouseId]);
     await db.$transaction((tx) => startPicking(tx, { outboundId, userId: user.id }));
     refresh();
   });
 }
 
 export async function confirmShip(outboundId: string) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     const transport = await db.$transaction(async (tx) => {
       const ob = await tx.outboundOrder.findUnique({ where: { id: outboundId }, include: { items: { include: { product: true } } } });
       if (!ob) throw new Error("出库单不存在");
+      await assertWarehouseWritable(tx, user, [ob.warehouseId]);
       // 手工出库不预占库存，发货时需要避免占用销售订单已预占的数量
       if (ob.type === "OTHER") {
         for (const item of ob.items) {
@@ -237,10 +249,11 @@ export async function confirmShip(outboundId: string) {
 }
 
 export async function cancelOutbound(outboundId: string) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:write", async (user) => {
     await db.$transaction(async (tx) => {
       const ob = await tx.outboundOrder.findUnique({ where: { id: outboundId } });
       if (!ob) throw new Error("出库单不存在");
+      await assertWarehouseWritable(tx, user, [ob.warehouseId]);
       if (ob.type === "SALES") throw new Error("销售出库单请在销售订单中取消");
       if (ob.status !== "PENDING" && ob.status !== "PICKING") throw new Error("只有待拣货或拣货中的出库单可以取消");
       await tx.outboundOrder.update({ where: { id: ob.id }, data: { status: "CANCELLED" } });
@@ -274,8 +287,10 @@ export async function saveWarehouse(input: {
   managerId?: string | null;
   active?: boolean;
 }) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:manage", async (user) => {
     const d = parse(warehouseSchema, input);
+    if (d.id) await assertWarehouseWritable(db, user, [d.id]);
+    await assertOwnerInScope(db, user, "wms", d.managerId || null);
     const code = d.code.toUpperCase();
     const dup = await db.warehouse.findFirst({ where: { code, ...(d.id ? { NOT: { id: d.id } } : {}) } });
     if (dup) throw new Error(`仓库编码 ${code} 已存在`);
@@ -288,7 +303,8 @@ export async function saveWarehouse(input: {
 }
 
 export async function deleteWarehouse(warehouseId: string) {
-  return runAction("wms:edit", async (user) => {
+  return runAction("wms:manage", async (user) => {
+    await assertWarehouseWritable(db, user, [warehouseId]);
     const wh = await db.warehouse.findUnique({
       where: { id: warehouseId },
       include: { _count: { select: { inventories: true, inboundOrders: true, outboundOrders: true, purchaseOrders: true, salesOrders: true, stockMovements: true } } },
@@ -313,8 +329,9 @@ const locationSchema = z.object({
 });
 
 export async function saveLocation(input: { id?: string | null; warehouseId: string; code: string; zone?: string; type: string }) {
-  return runAction("wms:edit", async () => {
+  return runAction("wms:manage", async (user) => {
     const d = parse(locationSchema, input);
+    await assertWarehouseWritable(db, user, [d.warehouseId]);
     const code = d.code.toUpperCase();
     const dup = await db.location.findFirst({ where: { warehouseId: d.warehouseId, code, ...(d.id ? { NOT: { id: d.id } } : {}) } });
     if (dup) throw new Error(`库位编码 ${code} 在该仓库中已存在`);
@@ -331,9 +348,10 @@ export async function saveLocation(input: { id?: string | null; warehouseId: str
 }
 
 export async function deleteLocation(locationId: string) {
-  return runAction("wms:edit", async () => {
+  return runAction("wms:manage", async (user) => {
     const loc = await db.location.findUnique({ where: { id: locationId } });
     if (!loc) throw new Error("库位不存在");
+    await assertWarehouseWritable(db, user, [loc.warehouseId]);
     await db.location.delete({ where: { id: loc.id } });
     refresh();
   });

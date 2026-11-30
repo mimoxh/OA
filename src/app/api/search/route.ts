@@ -5,6 +5,17 @@ import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { visibleWebhookBotWhere } from "@/lib/im/webhook-admin";
 import type { SearchHit } from "@/components/shell/command-palette";
+import { visibleSpaceWhere } from "@/lib/docs/access";
+import { canSeeAllApprovals } from "@/lib/oa/visibility";
+import {
+  approvalScopeWhere,
+  customerScopeWhere,
+  opportunityScopeWhere,
+  projectScopeWhere,
+  purchaseScopeWhere,
+  salesScopeWhere,
+  transportScopeWhere,
+} from "@/lib/auth/data-scope";
 
 const LIMIT = 6;
 
@@ -35,7 +46,7 @@ export async function GET(req: NextRequest) {
             deletedAt: null,
             isTemplate: false,
             OR: [{ title: { contains: q } }, { text: { contains: q } }],
-            space: { OR: [{ visibility: "PUBLIC" }, { members: { some: { userId: user.id } } }] },
+            space: visibleSpaceWhere(user),
           },
           select: { id: true, title: true, icon: true, text: true, space: { select: { name: true } } },
           orderBy: { updatedAt: "desc" },
@@ -55,12 +66,13 @@ export async function GET(req: NextRequest) {
     );
   }
   if (can("oa:view")) {
+    const approvalScope = await approvalScopeWhere(db, user, { all: canSeeAllApprovals(user) });
     tasks.push(
       db.approvalInstance
         .findMany({
           where: {
             OR: [{ title: { contains: q } }, { no: { contains: q } }],
-            AND: [{ OR: [{ applicantId: user.id }, { tasks: { some: { approverId: user.id } } }] }],
+            AND: [approvalScope],
           },
           select: { id: true, title: true, no: true },
           take: LIMIT,
@@ -72,29 +84,31 @@ export async function GET(req: NextRequest) {
     );
   }
   if (can("crm:view")) {
+    const [customerScope, opportunityScope] = await Promise.all([customerScopeWhere(db, user), opportunityScopeWhere(db, user)]);
     tasks.push(
       db.customer
         .findMany({
-          where: { OR: [{ name: { contains: q } }, { code: { contains: q } }, { phone: { contains: q } }] },
+          where: { AND: [customerScope, { OR: [{ name: { contains: q } }, { code: { contains: q } }, { phone: { contains: q } }] }] },
           select: { id: true, name: true, code: true, industry: true },
           take: LIMIT,
         })
         .then((rows) => rows.map((r) => ({ type: "customer", group: "客户", id: r.id, title: r.name, subtitle: [r.code, r.industry].filter(Boolean).join(" · "), href: `/crm/customers/${r.id}`, icon: "🏢" }))),
       db.opportunity
-        .findMany({ where: { name: { contains: q } }, select: { id: true, name: true, customer: { select: { name: true } } }, take: LIMIT })
+        .findMany({ where: { AND: [opportunityScope, { name: { contains: q } }] }, select: { id: true, name: true, customer: { select: { name: true } } }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "opportunity", group: "商机", id: r.id, title: r.name, subtitle: r.customer.name, href: `/crm/opportunities/${r.id}`, icon: "💡" }))),
     );
   }
   if (can("erp:view")) {
+    const [purchaseScope, salesScope] = await Promise.all([purchaseScopeWhere(db, user), salesScopeWhere(db, user)]);
     tasks.push(
       db.product
         .findMany({ where: { OR: [{ name: { contains: q } }, { sku: { contains: q } }] }, select: { id: true, name: true, sku: true }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "product", group: "产品", id: r.id, title: r.name, subtitle: r.sku, href: `/erp/products/${r.id}`, icon: "📦" }))),
       db.purchaseOrder
-        .findMany({ where: { OR: [{ no: { contains: q } }, { supplier: { name: { contains: q } } }] }, select: { id: true, no: true, supplier: { select: { name: true } } }, take: LIMIT })
+        .findMany({ where: { AND: [purchaseScope, { OR: [{ no: { contains: q } }, { supplier: { name: { contains: q } } }] }] }, select: { id: true, no: true, supplier: { select: { name: true } } }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "po", group: "采购订单", id: r.id, title: r.no, subtitle: r.supplier.name, href: `/erp/purchase/${r.id}`, icon: "🛒" }))),
       db.salesOrder
-        .findMany({ where: { OR: [{ no: { contains: q } }, { customer: { name: { contains: q } } }] }, select: { id: true, no: true, customer: { select: { name: true } } }, take: LIMIT })
+        .findMany({ where: { AND: [salesScope, { OR: [{ no: { contains: q } }, { customer: { name: { contains: q } } }] }] }, select: { id: true, no: true, customer: { select: { name: true } } }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "so", group: "销售订单", id: r.id, title: r.no, subtitle: r.customer.name, href: `/erp/sales/${r.id}`, icon: "🧾" }))),
       db.supplier
         .findMany({ where: { OR: [{ name: { contains: q } }, { code: { contains: q } }] }, select: { id: true, name: true, code: true }, take: LIMIT })
@@ -112,10 +126,11 @@ export async function GET(req: NextRequest) {
     );
   }
   if (can("tms:view")) {
+    const transportScope = await transportScopeWhere(db, user);
     tasks.push(
       db.transportOrder
         .findMany({
-          where: { OR: [{ no: { contains: q } }, { destination: { contains: q } }, { consignee: { contains: q } }] },
+          where: { AND: [transportScope, { OR: [{ no: { contains: q } }, { destination: { contains: q } }, { consignee: { contains: q } }] }] },
           select: { id: true, no: true, destination: true },
           take: LIMIT,
         })
@@ -123,13 +138,14 @@ export async function GET(req: NextRequest) {
     );
   }
   if (can("pms:view")) {
+    const projectScope = await projectScopeWhere(db, user);
     tasks.push(
       db.project
-        .findMany({ where: { OR: [{ name: { contains: q } }, { code: { contains: q } }] }, select: { id: true, name: true, code: true, icon: true }, take: LIMIT })
+        .findMany({ where: { AND: [projectScope, { OR: [{ name: { contains: q } }, { code: { contains: q } }] }] }, select: { id: true, name: true, code: true, icon: true }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "project", group: "项目", id: r.id, title: r.name, subtitle: "项目", href: `/pms/projects/${r.id}`, icon: r.icon }))),
       db.task
         .findMany({
-          where: { title: { contains: q } },
+          where: { title: { contains: q }, project: projectScope },
           select: { id: true, title: true, projectId: true, project: { select: { name: true } } },
           take: LIMIT,
         })
@@ -205,7 +221,7 @@ export async function GET(req: NextRequest) {
           id: r.id,
           title: r.name,
           subtitle: [r.title, r.email].filter(Boolean).join(" · "),
-          href: `/settings/members?user=${r.id}`,
+          href: hasPermission(user.permissions, "settings:members") ? `/settings/members?user=${r.id}` : `/messages?to=${r.id}`,
           icon: "👤",
         })),
       ),

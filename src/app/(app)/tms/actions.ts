@@ -10,6 +10,7 @@ import { parseDateInput } from "@/lib/format";
 import { addTransportEvent, assignTransport, cancelTransport, deliverTransport, departTransport } from "@/lib/services/flows";
 import { audit } from "@/lib/services/notify";
 import { parse } from "@/lib/wms/parse";
+import { assertTransportAccess } from "@/lib/auth/scope-guard";
 
 function refresh() {
   revalidatePath("/", "layout");
@@ -17,11 +18,14 @@ function refresh() {
 
 const optText = (max = 200) => z.string().trim().max(max, `内容不能超过 ${max} 字`).optional().nullable();
 
-/** 调度员（tms:edit）可操作全部运输单；司机只能操作指派给自己的运输单 */
+/** 调度员（tms:write）可操作数据范围内的运输单；司机只能操作指派给自己的运输单 */
 async function assertOperator(user: CurrentUser, orderId: string) {
   const order = await db.transportOrder.findUnique({ where: { id: orderId }, include: { driver: { select: { userId: true } } } });
   if (!order) throw new Error("运输单不存在");
-  if (can(user, "tms:edit")) return order;
+  if (can(user, "tms:write")) {
+    await assertTransportAccess(db, user, orderId);
+    return order;
+  }
   if (!order.driver?.userId || order.driver.userId !== user.id) throw new Error("只能操作指派给自己的运输任务");
   return order;
 }
@@ -47,7 +51,7 @@ export async function createTransport(input: {
   customerId?: string | null;
   remark?: string;
 }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:write", async (user) => {
     const d = parse(createSchema, input);
     const order = await db.$transaction(async (tx) => {
       const o = await tx.transportOrder.create({
@@ -88,8 +92,9 @@ export async function dispatchTransport(input: {
   plannedAt?: string | null;
   freightCost: number | string;
 }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:write", async (user) => {
     const d = parse(assignSchema, input);
+    await assertTransportAccess(db, user, d.orderId);
     await db.$transaction((tx) =>
       assignTransport(tx, {
         orderId: d.orderId,
@@ -140,8 +145,9 @@ export async function signOrder(input: { orderId: string; note?: string }) {
 }
 
 export async function cancelOrder(input: { orderId: string; reason?: string }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:write", async (user) => {
     const d = parse(z.object({ orderId: z.string().min(1), reason: optText(300) }), input);
+    await assertTransportAccess(db, user, d.orderId);
     await db.$transaction(async (tx) => {
       await cancelTransport(tx, { orderId: d.orderId, userId: user.id, reason: d.reason || undefined });
       await audit(tx, { entityType: "transport", entityId: d.orderId, action: "cancelled", detail: d.reason ?? undefined, userId: user.id });
@@ -169,7 +175,7 @@ export async function saveVehicle(input: {
   status: string;
   remark?: string;
 }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const d = parse(vehicleSchema, input);
     const plateNo = d.plateNo.toUpperCase();
     const dup = await db.vehicle.findFirst({ where: { plateNo, ...(d.id ? { NOT: { id: d.id } } : {}) } });
@@ -191,7 +197,7 @@ export async function saveVehicle(input: {
 }
 
 export async function deleteVehicle(vehicleId: string) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const v = await db.vehicle.findUnique({ where: { id: vehicleId }, include: { _count: { select: { orders: true } } } });
     if (!v) throw new Error("车辆不存在");
     if (v._count.orders) throw new Error("车辆已有运输记录，不能删除，可设置为维修保养");
@@ -224,7 +230,7 @@ export async function saveDriver(input: {
   status: string;
   userId?: string | null;
 }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const d = parse(driverSchema, input);
     const userId = d.userId || null;
     if (userId) {
@@ -243,7 +249,7 @@ export async function saveDriver(input: {
 }
 
 export async function deleteDriver(driverId: string) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const drv = await db.driver.findUnique({ where: { id: driverId }, include: { _count: { select: { orders: true } } } });
     if (!drv) throw new Error("司机不存在");
     if (drv._count.orders) throw new Error("司机已有运输记录，不能删除，可设置为休息");
@@ -274,7 +280,7 @@ export async function saveRoute(input: {
   estimatedHours: number | string;
   stops: string[];
 }) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const d = parse(routeSchema, input);
     const data = {
       name: d.name,
@@ -291,7 +297,7 @@ export async function saveRoute(input: {
 }
 
 export async function deleteRoute(routeId: string) {
-  return runAction("tms:edit", async (user) => {
+  return runAction("tms:manage", async (user) => {
     const r = await db.route.findUnique({ where: { id: routeId } });
     if (!r) throw new Error("线路不存在");
     const active = await db.transportOrder.count({ where: { routeId, status: { in: ["ASSIGNED", "IN_TRANSIT"] } } });

@@ -4,7 +4,7 @@ import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { VoucherForm } from "@/components/finance/voucher-form";
 
 export default async function NewVoucherPage() {
-  await requirePermission("finance:edit");
+  await requirePermission("finance:voucher");
   const accounts = await db.account.findMany({ orderBy: { code: "asc" }, select: { code: true, name: true, type: true } });
   return (
     <>

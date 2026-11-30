@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { MessageSquarePlus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, isAppEnabled, requireUser } from "@/lib/auth/dal";
+import { canAccessOpportunity } from "@/lib/auth/scope-guard";
 import { TopBar, Page, PageHeader, Section } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -27,8 +28,9 @@ const ACTION_LABEL: Record<string, string> = {
 
 export default async function OpportunityDetailPage({ params }: PageProps<"/crm/opportunities/[id]">) {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
-  const canConvert = can(user, "erp:edit") && (await isAppEnabled("erp"));
+  const canEdit = can(user, "crm:write");
+  const canDelete = can(user, "crm:manage");
+  const canConvert = can(user, "erp:sales") && (await isAppEnabled("erp"));
   const { id } = await params;
   const opp = await db.opportunity.findUnique({
     where: { id },
@@ -41,7 +43,7 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
       salesOrders: { orderBy: { createdAt: "desc" }, include: { warehouse: { select: { name: true } } } },
     },
   });
-  if (!opp) notFound();
+  if (!opp || !(await canAccessOpportunity(db, user, id))) notFound();
 
   const [users, logs, warehouses, products, inventories, bizGroup] = await Promise.all([
     getActiveUsers(),
@@ -99,14 +101,14 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
           <>
             {bizGroupButton}
             {convertButton}
-            {canEdit && <DeleteOpportunityButton id={opp.id} name={opp.name} />}
+            {canDelete && <DeleteOpportunityButton id={opp.id} name={opp.name} />}
           </>
         }
         actions={
           <>
             {bizGroupButton}
             {followUpButton}
-            {canEdit && <DeleteOpportunityButton id={opp.id} name={opp.name} />}
+            {canDelete && <DeleteOpportunityButton id={opp.id} name={opp.name} />}
             {convertButton}
           </>
         }

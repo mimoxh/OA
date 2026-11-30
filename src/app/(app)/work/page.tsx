@@ -10,6 +10,8 @@ import { MODULES, type ModuleKey } from "@/lib/permissions";
 import { TASK_PRIORITY } from "@/lib/labels";
 import { formatMoney, formatRelative } from "@/lib/format";
 import { approvalTabWhere } from "@/lib/oa/server";
+import { visibleSpaceWhere } from "@/lib/docs/access";
+import { customerScopeWhere, projectScopeWhere, purchaseScopeWhere, salesScopeWhere, transportScopeWhere } from "@/lib/auth/data-scope";
 import { CATEGORY_COLOR } from "@/lib/oa/types";
 import { Page, TopBar } from "@/components/ui/page";
 import { Avatar } from "@/components/ui/avatar";
@@ -136,7 +138,7 @@ export default async function WorkPage() {
     tms: enabled.has("tms") && can(user, "tms:view"),
     pms: enabled.has("pms") && can(user, "pms:view"),
   };
-  const visibleSpace = { OR: [{ visibility: "PUBLIC" as const }, { members: { some: { userId: user.id } } }] };
+  const visibleSpace = visibleSpaceWhere(user);
   const none = <T,>(v: T) => Promise.resolve(v);
 
   const [approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
@@ -199,10 +201,17 @@ export default async function WorkPage() {
   ]);
 
   const monthStart = startOfMonth(now);
+  const [crmScope, salesScope, purchaseScope, tmsScope, pmsScope] = await Promise.all([
+    customerScopeWhere(db, user),
+    salesScopeWhere(db, user),
+    purchaseScopeWhere(db, user),
+    transportScopeWhere(db, user),
+    projectScopeWhere(db, user),
+  ]);
   const [newCustomers, pendingSales, pendingPurchase, receivables, lowStock, inTransit, activeProjects, docCount] = await Promise.all([
-    perm.crm ? db.customer.count({ where: { createdAt: { gte: monthStart } } }) : none(0),
-    perm.erp ? db.salesOrder.count({ where: { status: { in: ["DRAFT", "CONFIRMED"] } } }) : none(0),
-    perm.erp ? db.purchaseOrder.count({ where: { status: { in: ["PENDING_APPROVAL", "APPROVED", "PARTIAL_RECEIVED"] } } }) : none(0),
+    perm.crm ? db.customer.count({ where: { ...crmScope, createdAt: { gte: monthStart } } }) : none(0),
+    perm.erp ? db.salesOrder.count({ where: { ...salesScope, status: { in: ["DRAFT", "CONFIRMED"] } } }) : none(0),
+    perm.erp ? db.purchaseOrder.count({ where: { ...purchaseScope, status: { in: ["PENDING_APPROVAL", "APPROVED", "PARTIAL_RECEIVED"] } } }) : none(0),
     perm.finance
       ? db.invoice.findMany({ where: { type: "RECEIVABLE", status: { in: ["UNPAID", "PARTIAL"] } }, select: { amount: true, paidAmount: true } })
       : none([] as { amount: number; paidAmount: number }[]),
@@ -216,8 +225,8 @@ export default async function WorkPage() {
           return products.filter((p) => (qty.get(p.id) ?? 0) < p.safetyStock).length;
         })()
       : none(0),
-    perm.tms ? db.transportOrder.count({ where: { status: "IN_TRANSIT" } }) : none(0),
-    perm.pms ? db.project.count({ where: { status: "ACTIVE" } }) : none(0),
+    perm.tms ? db.transportOrder.count({ where: { ...tmsScope, status: "IN_TRANSIT" } }) : none(0),
+    perm.pms ? db.project.count({ where: { AND: [pmsScope, { status: "ACTIVE" }] } }) : none(0),
     perm.docs ? db.document.count({ where: { deletedAt: null, isTemplate: false, kind: { not: "row" }, space: visibleSpace } }) : none(0),
   ]);
   const receivable = receivables.reduce((s, i) => s + i.amount - i.paidAmount, 0);

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { addHours } from "date-fns";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { canAccessTransport } from "@/lib/auth/scope-guard";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { DRIVER_STATUS, OUTBOUND_STATUS, SALES_STATUS, TRANSPORT_STATUS, VEHICLE_STATUS } from "@/lib/labels";
 import { getDispatchOptions } from "@/lib/tms/queries";
@@ -16,7 +17,7 @@ import { TransportActions } from "@/components/tms/transport-actions";
 export default async function TransportDetailPage({ params }: PageProps<"/tms/orders/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canDispatch = can(user, "tms:edit");
+  const canDispatch = can(user, "tms:write");
   const order = await db.transportOrder.findUnique({
     where: { id },
     include: {
@@ -29,7 +30,7 @@ export default async function TransportDetailPage({ params }: PageProps<"/tms/or
       events: { orderBy: { createdAt: "desc" }, include: { user: { select: { name: true, avatarColor: true } } } },
     },
   });
-  if (!order) notFound();
+  if (!order || !(await canAccessTransport(db, user, id))) notFound();
   const options = canDispatch ? await getDispatchOptions() : null;
   const isMine = !!order.driver?.userId && order.driver.userId === user.id;
   const canOperate = canDispatch || isMine;
