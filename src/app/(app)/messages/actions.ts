@@ -29,7 +29,6 @@ import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import {
-  listConversationWebhookBots,
   resetConversationRunConfig,
   runConfigPatchSchema,
   saveConversationRunConfig,
@@ -146,16 +145,10 @@ export async function updateConversationPrefs(input: z.input<typeof prefsSchema>
 
 const runConfigSchema = runConfigPatchSchema.extend({ conversationId: id });
 
-async function requireRunConfigTarget(conversationId: string, userId: string) {
-  await requireMember(db, conversationId, userId);
-  if (!(await listConversationWebhookBots(db, conversationId)).length) throw new Error("该会话中没有已启用的 Webhook 机器人");
-}
-
-/** 会话级 Webhook 运行配置（基座 / 模型 / 思考强度）；仅传入的字段会被修改 */
+/** 会话级 Webhook 运行配置（基座 / 模型 / 思考强度）；仅传入的字段会被修改，且仅机器人创建者本人可改 */
 export async function updateConversationRunConfig(input: z.input<typeof runConfigSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(runConfigSchema, input);
-    await requireRunConfigTarget(v.conversationId, user.id);
     return saveConversationRunConfig(db, v.conversationId, user.id, { agent: v.agent, model: v.model, effort: v.effort });
   });
 }
@@ -163,8 +156,7 @@ export async function updateConversationRunConfig(input: z.input<typeof runConfi
 export async function resetConversationRunConfigAction(conversationId: string) {
   return runAction(null, async (user) => {
     const cid = parseInput(id, conversationId);
-    await requireRunConfigTarget(cid, user.id);
-    return resetConversationRunConfig(db, cid);
+    return resetConversationRunConfig(db, cid, user.id);
   });
 }
 

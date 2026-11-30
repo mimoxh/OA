@@ -9,8 +9,15 @@ export default async function MessagesPage({ searchParams }: PageProps<"/message
   const { to } = await searchParams;
   const user = await requireUser();
   if (typeof to === "string" && to && to !== user.id) {
-    // 目标成员存在且未停用时直达单聊；否则回落到空态
-    const target = await db.user.findFirst({ where: { id: to, active: true }, select: { id: true } });
+    // 目标成员存在且未停用时直达单聊（Webhook 机器人仅创建者本人可直达）；否则回落到空态
+    const target = await db.user.findFirst({
+      where: {
+        id: to,
+        active: true,
+        OR: [{ isBot: false }, { isBot: true, webhookConnector: { is: { enabled: true, createdById: user.id } } }],
+      },
+      select: { id: true },
+    });
     if (target) {
       const conv = await db.$transaction((tx) => getOrCreateDirect(tx, user.id, to));
       redirect(`/messages/${conv.id}`);

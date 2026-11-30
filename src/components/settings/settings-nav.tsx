@@ -8,11 +8,11 @@ import { cn } from "@/lib/utils";
 
 const ITEMS: { href: string; label: string; icon: ReactNode; admin?: boolean; group: string }[] = [
   { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
+  { href: "/settings/webhooks", label: "我的 Webhook 机器人", icon: <Bot />, group: "账号" },
   { href: "/settings/members", label: "成员", icon: <Users />, admin: true, group: "组织管理" },
   { href: "/settings/departments", label: "部门", icon: <Building />, admin: true, group: "组织管理" },
   { href: "/settings/roles", label: "角色权限", icon: <KeyRound />, admin: true, group: "组织管理" },
   { href: "/settings/apps", label: "应用管理", icon: <LayoutGrid />, admin: true, group: "系统" },
-  { href: "/settings/webhooks", label: "Webhook 机器人", icon: <Bot />, admin: true, group: "系统" },
 ];
 
 export function SettingsNav({ isAdmin }: { isAdmin: boolean }) {

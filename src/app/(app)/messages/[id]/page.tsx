@@ -16,8 +16,8 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
   const res = await getConversation(user.id, id);
   if (!res) notFound();
   const [memberOptions, runConfig] = await Promise.all([
-    getMemberOptions({ includeBots: true }),
-    getChatRunConfigContext(db, res.conversation.id),
+    getMemberOptions({ botOwnerId: user.id }),
+    getChatRunConfigContext(db, res.conversation.id, user.id),
   ]);
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
   return (

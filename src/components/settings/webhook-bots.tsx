@@ -201,13 +201,13 @@ function RunConfigFields({ form, setForm }: { form: FormState; setForm: (f: Form
   const effort = form.defaultEffort.trim().toLowerCase();
   const historyEffort = effort && !efforts.some((e) => e.value === effort) ? effort : null;
   return (
-    <div className="col-span-2 rounded-md border border-line p-3">
+    <div className="col-span-1 rounded-md border border-line p-3 sm:col-span-2">
       <div className="mb-1 text-xs font-medium text-ink-2">默认运行配置</div>
       <p className="mb-2.5 text-xs text-ink-3">
         随每条出站消息写入 <code>payload.metadata</code>（agent / model / effort）；聊天中可按会话切换，未指定的项由外部 Bot 自行决定。
-        基座、模型与思考强度选项来自本机 Orca，或运行 Orca 的电脑同步上来的目录（见下方「Orca 模型目录」）。
+        基座、模型与思考强度选项来自本机 Orca 或已同步的目录（可在页面顶部「Orca 模型目录」中查看）。
       </p>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label={<RunFieldLabel field="agent" />}>
           <AgentPicker form={form} setForm={setForm} orca={orca} />
           {form.customAgent && (
@@ -281,20 +281,20 @@ function copy(text: string, label = "已复制") {
 function BotFields({ form, setForm, editing }: { form: FormState; setForm: (f: FormState) => void; editing?: WebhookBotRow }) {
   const keep = "已配置，留空则保持不变";
   return (
-    <div className="grid grid-cols-2 gap-3 pb-2">
+    <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
       <Field label="名称" required>
         <Input value={form.name} maxLength={30} placeholder="例如：Orca 助手" onChange={(e) => setForm({ ...form, name: e.target.value })} />
       </Field>
       <Field label="副标题">
         <Input value={form.title} maxLength={30} placeholder="Webhook 机器人" onChange={(e) => setForm({ ...form, title: e.target.value })} />
       </Field>
-      <Field label="简介" className="col-span-2">
+      <Field label="简介" className="sm:col-span-2">
         <Input value={form.description} maxLength={200} placeholder="在通讯录名片中展示" onChange={(e) => setForm({ ...form, description: e.target.value })} />
       </Field>
       <Field
         label="Outbound URL"
         required={!editing}
-        className="col-span-2"
+        className="sm:col-span-2"
         hint={editing ? `当前：${editing.outboundUrlMasked}（留空则不修改）` : "OA 会把消息 POST 到该地址，例如 Orca webhook.call 的接收地址"}
       >
         <Input
@@ -304,7 +304,7 @@ function BotFields({ form, setForm, editing }: { form: FormState; setForm: (f: F
           onChange={(e) => setForm({ ...form, outboundUrl: e.target.value })}
         />
       </Field>
-      <Field label="签名 Secret（可选）" className="col-span-2" hint="配置后请求头附带 X-OA-Signature: sha256=HMAC-SHA256(secret, 原始请求体)">
+      <Field label="签名 Secret（可选）" className="sm:col-span-2" hint="配置后请求头附带 X-OA-Signature: sha256=HMAC-SHA256(secret, 原始请求体)">
         <Input
           type="password"
           autoComplete="new-password"
@@ -316,11 +316,11 @@ function BotFields({ form, setForm, editing }: { form: FormState; setForm: (f: F
         />
       </Field>
       {editing?.hasSecret && (
-        <Checkbox className="col-span-2 -mt-1" label="清除已配置的 Secret" checked={form.clearSecret} onChange={(e) => setForm({ ...form, clearSecret: e.target.checked })} />
+        <Checkbox className="-mt-1 sm:col-span-2" label="清除已配置的 Secret" checked={form.clearSecret} onChange={(e) => setForm({ ...form, clearSecret: e.target.checked })} />
       )}
       <Field
         label="自定义 Header（可选，JSON）"
-        className="col-span-2"
+        className="sm:col-span-2"
         hint={editing?.headerNames.length ? `已配置：${editing.headerNames.join("、")}（留空则不修改）` : '例如 {"Authorization":"Bearer xxx"}'}
       >
         <Textarea
@@ -333,16 +333,16 @@ function BotFields({ form, setForm, editing }: { form: FormState; setForm: (f: F
         />
       </Field>
       {!!editing?.headerNames.length && (
-        <Checkbox className="col-span-2 -mt-1" label="清除已配置的自定义 Header" checked={form.clearHeaders} onChange={(e) => setForm({ ...form, clearHeaders: e.target.checked })} />
+        <Checkbox className="-mt-1 sm:col-span-2" label="清除已配置的自定义 Header" checked={form.clearHeaders} onChange={(e) => setForm({ ...form, clearHeaders: e.target.checked })} />
       )}
-      <Field label="群聊触发方式" className="col-span-2" hint="单聊消息始终触发；机器人自己或其他机器人发送的消息永不触发">
+      <Field label="群聊触发方式" className="sm:col-span-2" hint="单聊消息始终触发；机器人自己或其他机器人发送的消息永不触发">
         <Select value={form.triggerMode} onChange={(e) => setForm({ ...form, triggerMode: e.target.value as TriggerMode })}>
           <option value="mention_only">仅 @ 机器人（含 @所有人）或回复机器人消息时触发（推荐）</option>
           <option value="all">群内所有消息都触发</option>
         </Select>
       </Field>
       <RunConfigFields form={form} setForm={setForm} />
-      <div className="col-span-2">
+      <div className="sm:col-span-2">
         <span className="mb-1 block text-xs font-medium text-ink-2">头像颜色</span>
         <div className="flex items-center gap-3">
           <Avatar name={form.name || "?"} color={form.avatarColor} size={36} />
@@ -432,15 +432,17 @@ export function NewWebhookBotButton() {
         }}
       >
         <DialogTrigger asChild>
-          <Button variant="primary">
+          <Button variant="primary" aria-label="新建 Webhook 机器人">
             <Plus className="size-3.5" />
-            新建机器人
+            <span>
+              新建<span className="max-sm:hidden">机器人</span>
+            </span>
           </Button>
         </DialogTrigger>
         <DialogContent
           size="lg"
           title="新建 Webhook 机器人"
-          description="机器人会作为联系人出现在通讯录中，可单聊或被拉入群聊。"
+          description="该机器人仅对你自己可见与管理，可发起单聊或由你主动拉入群聊。"
           footer={
             <>
               <Button onClick={() => setOpen(false)}>取消</Button>
@@ -712,7 +714,7 @@ export function WebhookBotList({ bots }: { bots: WebhookBotRow[] }) {
   if (!bots.length) {
     return (
       <Card className="p-4">
-        <EmptyState icon={<Bot />} title="还没有 Webhook 机器人" description="点击右上角「新建机器人」，把 Orca Bot 等外部服务接入为联系人。" />
+        <EmptyState icon={<Bot />} title="还没有我的 Webhook 机器人" description="点击右上角「新建机器人」，把 Orca Bot 等外部服务接入为仅你可见的私有联系人。" />
       </Card>
     );
   }

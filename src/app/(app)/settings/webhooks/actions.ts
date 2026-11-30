@@ -30,7 +30,7 @@ function revalidate() {
 export type WebhookSecretReveal = { connectorId: string; botName: string; token: string; replyUrl: string; typingUrl: string };
 
 export async function createWebhookBotAction(input: z.input<typeof createBotSchema>) {
-  return runAction("admin", async (user): Promise<WebhookSecretReveal> => {
+  return runAction(null, async (user): Promise<WebhookSecretReveal> => {
     const v = parseInput(createBotSchema, input);
     const res = await db.$transaction((tx) => createWebhookBot(tx, user.id, v));
     await audit(db, { entityType: "webhook_connector", entityId: res.connectorId, action: "create", detail: v.name, userId: user.id });
@@ -40,47 +40,46 @@ export async function createWebhookBotAction(input: z.input<typeof createBotSche
 }
 
 export async function updateWebhookBotAction(input: z.input<typeof updateBotSchema>) {
-  return runAction("admin", async (user) => {
+  return runAction(null, async (user) => {
     const v = parseInput(updateBotSchema, input);
-    await db.$transaction((tx) => updateWebhookBot(tx, v));
+    await db.$transaction((tx) => updateWebhookBot(tx, user.id, v));
     await audit(db, { entityType: "webhook_connector", entityId: v.id, action: "update", userId: user.id });
     revalidate();
   });
 }
 
 export async function setWebhookBotEnabledAction(connectorId: string, enabled: boolean) {
-  return runAction("admin", async (user) => {
+  return runAction(null, async (user) => {
     const cid = parseInput(id, connectorId);
-    await db.$transaction((tx) => setWebhookBotEnabled(tx, cid, !!enabled));
+    await db.$transaction((tx) => setWebhookBotEnabled(tx, user.id, cid, !!enabled));
     await audit(db, { entityType: "webhook_connector", entityId: cid, action: enabled ? "enable" : "disable", userId: user.id });
     revalidate();
   });
 }
 
 export async function rotateWebhookTokenAction(connectorId: string) {
-  return runAction("admin", async (user): Promise<WebhookSecretReveal> => {
+  return runAction(null, async (user): Promise<WebhookSecretReveal> => {
     const cid = parseInput(id, connectorId);
-    const res = await db.$transaction((tx) => rotateWebhookToken(tx, cid));
-    const c = await db.webhookConnector.findUniqueOrThrow({ where: { id: cid }, include: { botUser: { select: { name: true } } } });
+    const res = await db.$transaction((tx) => rotateWebhookToken(tx, user.id, cid));
     await audit(db, { entityType: "webhook_connector", entityId: cid, action: "rotate_token", userId: user.id });
     revalidate();
-    return { connectorId: cid, botName: c.botUser.name, token: res.token, replyUrl: replyEndpoint(cid), typingUrl: typingEndpoint(cid) };
+    return { connectorId: cid, botName: res.botName, token: res.token, replyUrl: replyEndpoint(cid), typingUrl: typingEndpoint(cid) };
   });
 }
 
 export async function deleteWebhookBotAction(connectorId: string) {
-  return runAction("admin", async (user) => {
+  return runAction(null, async (user) => {
     const cid = parseInput(id, connectorId);
-    await db.$transaction((tx) => deleteWebhookBot(tx, cid));
+    await db.$transaction((tx) => deleteWebhookBot(tx, user.id, cid));
     await audit(db, { entityType: "webhook_connector", entityId: cid, action: "delete", userId: user.id });
     revalidate();
   });
 }
 
 export async function pingWebhookBotAction(connectorId: string) {
-  return runAction("admin", async () => {
+  return runAction(null, async (user) => {
     const cid = parseInput(id, connectorId);
-    const res = await pingConnector(cid);
+    const res = await pingConnector(cid, user.id);
     revalidatePath("/settings/webhooks");
     return res;
   });

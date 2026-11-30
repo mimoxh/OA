@@ -6,10 +6,21 @@ import { APPROVER_TYPE_LABELS, parseFormSchema, type ApprovalStep } from "@/lib/
 import { parseFormData } from "@/lib/oa/form";
 import type { MemberOption } from "@/lib/oa/types";
 
-/** 业务选人默认不含 Webhook 机器人；IM 选人/建群传 includeBots: true */
-export async function getMemberOptions(opts: { includeInactive?: boolean; includeBots?: boolean } = {}): Promise<MemberOption[]> {
+/** 业务选人默认不含 Webhook 机器人；IM 选人/建群传 botOwnerId 仅包含该用户本人创建的已启用机器人 */
+export async function getMemberOptions(opts: { includeInactive?: boolean; botOwnerId?: string } = {}): Promise<MemberOption[]> {
+  const where: Prisma.UserWhereInput = {
+    ...(opts.includeInactive ? {} : { active: true }),
+    ...(opts.botOwnerId
+      ? {
+          OR: [
+            { isBot: false },
+            { isBot: true, webhookConnector: { is: { enabled: true, createdById: opts.botOwnerId } } },
+          ],
+        }
+      : { isBot: false }),
+  };
   const users = await db.user.findMany({
-    where: { ...(opts.includeInactive ? {} : { active: true }), ...(opts.includeBots ? {} : { isBot: false }) },
+    where,
     select: { id: true, name: true, avatarColor: true, title: true, isBot: true, department: { select: { name: true } } },
     orderBy: { createdAt: "asc" },
   });

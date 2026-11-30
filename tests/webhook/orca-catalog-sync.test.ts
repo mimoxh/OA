@@ -213,12 +213,12 @@ describe("POST /api/im/webhooks/orca-catalog/sync", () => {
   it("已启用 Webhook 机器人的回调 Token 也可推送；机器人停用后拒绝", async () => {
     const ok = await handleCatalogSync(syncRequest(snapshotBody(), { token: bot.token }), { client: db, session: noSession });
     assert.equal(ok.status, 200);
-    await db.$transaction((tx) => setWebhookBotEnabled(tx, bot.connectorId, false));
+    await db.$transaction((tx) => setWebhookBotEnabled(tx, userId, bot.connectorId, false));
     try {
       const denied = await handleCatalogSync(syncRequest(snapshotBody(), { token: bot.token }), { client: db, session: noSession });
       assert.equal(denied.status, 401);
     } finally {
-      await db.$transaction((tx) => setWebhookBotEnabled(tx, bot.connectorId, true));
+      await db.$transaction((tx) => setWebhookBotEnabled(tx, userId, bot.connectorId, true));
     }
   });
 

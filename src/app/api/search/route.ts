@@ -3,6 +3,7 @@ import { getCurrentUser, getEnabledApps } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
+import { visibleWebhookBotWhere } from "@/lib/im/webhook-admin";
 import type { SearchHit } from "@/components/shell/command-palette";
 
 const LIMIT = 6;
@@ -192,8 +193,42 @@ export async function GET(req: NextRequest) {
         }),
       ),
     db.user
-      .findMany({ where: { active: true, OR: [{ name: { contains: q } }, { email: { contains: q } }] }, select: { id: true, name: true, email: true, title: true }, take: LIMIT })
-      .then((rows) => rows.map((r) => ({ type: "user", group: "成员", id: r.id, title: r.name, subtitle: [r.title, r.email].filter(Boolean).join(" · "), href: `/settings/members?user=${r.id}`, icon: "👤" }))),
+      .findMany({
+        where: { active: true, isBot: false, OR: [{ name: { contains: q } }, { email: { contains: q } }] },
+        select: { id: true, name: true, email: true, title: true },
+        take: LIMIT,
+      })
+      .then((rows) =>
+        rows.map((r) => ({
+          type: "user",
+          group: "成员",
+          id: r.id,
+          title: r.name,
+          subtitle: [r.title, r.email].filter(Boolean).join(" · "),
+          href: `/settings/members?user=${r.id}`,
+          icon: "👤",
+        })),
+      ),
+    db.user
+      .findMany({
+        where: {
+          ...visibleWebhookBotWhere(user.id),
+          OR: [{ name: { contains: q } }, { title: { contains: q } }],
+        },
+        select: { id: true, name: true, title: true, webhookConnector: { select: { description: true } } },
+        take: LIMIT,
+      })
+      .then((rows) =>
+        rows.map((r) => ({
+          type: "webhook_bot",
+          group: "Webhook 机器人",
+          id: r.id,
+          title: r.name,
+          subtitle: r.webhookConnector?.description ?? r.title ?? "Webhook 机器人",
+          href: `/messages?to=${r.id}`,
+          icon: "🤖",
+        })),
+      ),
   );
 
   const results = (await Promise.all(tasks)).flat();
