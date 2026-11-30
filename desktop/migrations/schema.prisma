@@ -10,15 +10,35 @@ datasource db {
 // ───────────────────────────── 平台：组织 / 权限 / 通知 / 评论 ─────────────────────────────
 
 model Role {
-  id          String   @id @default(cuid())
-  key         String   @unique
+  id          String     @id @default(cuid())
+  key         String     @unique
   name        String
   description String?
-  // JSON 字符串数组，例如 ["crm:view","crm:edit","admin"]
-  permissions String   @default("[]")
-  system      Boolean  @default(false)
+  // JSON 字符串数组，例如 ["crm:view","crm:write","admin"]
+  permissions String     @default("[]")
+  // 权限点格式：1 = 旧版 <module>:view|edit / admin（运行时按兼容映射展开为细粒度权限），2 = 细粒度权限点
+  permVersion Int        @default(1)
+  // 模块级数据范围 JSON，例如 {"crm":"SELF","pms":"DEPT_AND_CHILDREN"}；未配置的模块使用默认档位
+  dataScopes  String     @default("{}")
+  system      Boolean    @default(false)
+  // 主角色（User.roleId，向后兼容）
   users       User[]
-  createdAt   DateTime @default(now())
+  // 一人多角色关联（含主角色）
+  userRoles   UserRole[]
+  createdAt   DateTime   @default(now())
+}
+
+/// 一人多角色：用户与角色的多对多关联。User.roleId 作为主角色保留，并始终同步存在于本表
+model UserRole {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId    String
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, roleId])
+  @@index([roleId])
 }
 
 model Department {
@@ -47,6 +67,7 @@ model User {
   isBot        Boolean     @default(false)
   roleId       String
   role         Role        @relation(fields: [roleId], references: [id])
+  userRoles    UserRole[]
   departmentId String?
   department   Department? @relation("DeptMembers", fields: [departmentId], references: [id])
   // 固定到左侧导航栏的应用 key，JSON 字符串数组（按固定顺序），例如 ["crm","erp"]
@@ -62,11 +83,11 @@ model User {
   comments           Comment[]
   auditLogs          AuditLog[]
 
-  spacesCreated   Space[]            @relation("SpaceCreator")
-  personalSpace   Space?             @relation("PersonalSpace")
-  spaceMembers    SpaceMember[]
-  docsCreated     Document[]         @relation("DocCreator")
-  docsUpdated     Document[]         @relation("DocUpdater")
+  spacesCreated          Space[]                 @relation("SpaceCreator")
+  personalSpace          Space?                  @relation("PersonalSpace")
+  spaceMembers           SpaceMember[]
+  docsCreated            Document[]              @relation("DocCreator")
+  docsUpdated            Document[]              @relation("DocUpdater")
   docFavorites           DocumentFavorite[]
   docRecents             DocumentRecent[]
   docVersions            DocumentVersion[]
@@ -103,9 +124,9 @@ model User {
   tasksReported  Task[]          @relation("TaskReporter")
   timeLogs       TimeLog[]
 
-  imMemberships   ConversationMember[]
-  imMessages      Message[]           @relation("MessageSender")
-  attachments     Attachment[]
+  imMemberships    ConversationMember[]
+  imMessages       Message[]            @relation("MessageSender")
+  attachments      Attachment[]
   messageReactions MessageReaction[]
   callSessions     CallSession[]
 
@@ -161,6 +182,8 @@ model AuditLog {
   createdAt  DateTime @default(now())
 
   @@index([entityType, entityId])
+  @@index([createdAt])
+  @@index([userId])
 }
 
 // 单据编号序列
@@ -185,23 +208,25 @@ enum SpaceVisibility {
 }
 
 model Space {
-  id          String          @id @default(cuid())
-  name        String
-  icon        String          @default("📁")
-  description String?
-  visibility  SpaceVisibility @default(PUBLIC)
-  sortOrder   Int             @default(0)
-  createdById String
-  createdBy   User            @relation("SpaceCreator", fields: [createdById], references: [id])
+  id             String               @id @default(cuid())
+  name           String
+  icon           String               @default("📁")
+  description    String?
+  visibility     SpaceVisibility      @default(PUBLIC)
+  // 公开空间只读：非空间成员仅可查看，空间成员按成员角色编辑
+  publicReadOnly Boolean              @default(false)
+  sortOrder      Int                  @default(0)
+  createdById    String
+  createdBy      User                 @relation("SpaceCreator", fields: [createdById], references: [id])
   // 个人空间（「我的文档空间」）的主人：每人一个，仅本人可见，管理员也不可访问
-  ownerId     String?         @unique
-  owner       User?           @relation("PersonalSpace", fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId        String?              @unique
+  owner          User?                @relation("PersonalSpace", fields: [ownerId], references: [id], onDelete: Cascade)
   // 项目文档空间对应的项目（成员与项目成员同步）
-  project     Project?        @relation("ProjectSpace")
-  members     SpaceMember[]
-  documents   Document[]
-  attachments DocumentAttachment[]
-  createdAt   DateTime        @default(now())
+  project        Project?             @relation("ProjectSpace")
+  members        SpaceMember[]
+  documents      Document[]
+  attachments    DocumentAttachment[]
+  createdAt      DateTime             @default(now())
 }
 
 model SpaceMember {
@@ -736,11 +761,11 @@ enum AccountType {
 }
 
 model Account {
-  id     String        @id @default(cuid())
-  code   String        @unique
-  name   String
-  type   AccountType
-  lines  JournalLine[]
+  id    String        @id @default(cuid())
+  code  String        @unique
+  name  String
+  type  AccountType
+  lines JournalLine[]
 }
 
 model JournalEntry {
@@ -837,14 +862,14 @@ model Warehouse {
 }
 
 model Location {
-  id          String        @id @default(cuid())
-  warehouseId String
-  warehouse   Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
-  code        String
-  zone        String?
+  id           String        @id @default(cuid())
+  warehouseId  String
+  warehouse    Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  code         String
+  zone         String?
   // storage | picking | staging
-  type        String        @default("storage")
-  inventories Inventory[]
+  type         String        @default("storage")
+  inventories  Inventory[]
   inboundItems InboundItem[]
 
   @@unique([warehouseId, code])
@@ -898,17 +923,17 @@ model InboundOrder {
 }
 
 model InboundItem {
-  id          String       @id @default(cuid())
-  inboundId   String
-  inbound     InboundOrder @relation(fields: [inboundId], references: [id], onDelete: Cascade)
-  productId   String
-  product     Product      @relation(fields: [productId], references: [id])
-  expectedQty Int
-  receivedQty Int          @default(0)
+  id             String       @id @default(cuid())
+  inboundId      String
+  inbound        InboundOrder @relation(fields: [inboundId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product      @relation(fields: [productId], references: [id])
+  expectedQty    Int
+  receivedQty    Int          @default(0)
   // 采购单行，用于回写已收数量
   purchaseItemId String?
-  locationId  String?
-  location    Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  locationId     String?
+  location       Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
 }
 
 enum OutboundType {
@@ -1093,34 +1118,41 @@ enum ProjectStatus {
   CANCELLED
 }
 
+enum ProjectVisibility {
+  PRIVATE
+  PUBLIC
+}
+
 model Project {
-  id          String          @id @default(cuid())
-  code        String          @unique
-  name        String
-  description String?
-  icon        String          @default("🚀")
-  color       String          @default("#2383e2")
-  status      ProjectStatus   @default(PLANNING)
-  ownerId     String
-  owner       User            @relation(fields: [ownerId], references: [id])
-  customerId  String?
-  customer    Customer?       @relation(fields: [customerId], references: [id])
+  id             String            @id @default(cuid())
+  code           String            @unique
+  name           String
+  description    String?
+  icon           String            @default("🚀")
+  color          String            @default("#2383e2")
+  status         ProjectStatus     @default(PLANNING)
+  // 项目可见性：PRIVATE 仅负责人与成员（及 PMS 数据范围覆盖者）可见；PUBLIC 对所有有 PMS 查看权限的成员可见
+  visibility     ProjectVisibility @default(PRIVATE)
+  ownerId        String
+  owner          User              @relation(fields: [ownerId], references: [id])
+  customerId     String?
+  customer       Customer?         @relation(fields: [customerId], references: [id])
   // 旧版关联的单篇项目文档（打开项目时会迁移进项目文档空间）
-  documentId  String?
+  documentId     String?
   // 项目文档空间（私有，成员与项目成员同步）
-  spaceId     String?         @unique
-  space       Space?          @relation("ProjectSpace", fields: [spaceId], references: [id], onDelete: SetNull)
+  spaceId        String?           @unique
+  space          Space?            @relation("ProjectSpace", fields: [spaceId], references: [id], onDelete: SetNull)
   // 是否已初始化默认任务类型（老项目首次打开时补建）
-  taskTypesReady Boolean      @default(false)
-  taskTypes   TaskType[]
-  startDate   DateTime?
-  endDate     DateTime?
-  budget      Float           @default(0)
-  members     ProjectMember[]
-  milestones  Milestone[]
-  tasks       Task[]
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  taskTypesReady Boolean           @default(false)
+  taskTypes      TaskType[]
+  startDate      DateTime?
+  endDate        DateTime?
+  budget         Float             @default(0)
+  members        ProjectMember[]
+  milestones     Milestone[]
+  tasks          Task[]
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 }
 
 model ProjectMember {
@@ -1248,22 +1280,22 @@ enum MessageType {
 }
 
 model Conversation {
-  id            String               @id @default(cuid())
-  type          ConversationType
-  name          String?
-  ownerId       String?
-  directKey     String?              @unique // DIRECT: "uidA:uidB" | BOT: "bot:<key>:<uid>" | BIZ: "biz:<type>:<id>"
-  botKey        String?              // BOT: approval|project|docs|system
-  bizType       String?              // project | customer | opportunity | event
-  bizId         String?
-  lastSeq       Int                  @default(0)
-  lastMessageAt DateTime?
-  members       ConversationMember[]
-  messages      Message[]
-  attachments   Attachment[]
-  calls         CallSession[]
+  id               String                     @id @default(cuid())
+  type             ConversationType
+  name             String?
+  ownerId          String?
+  directKey        String?                    @unique // DIRECT: "uidA:uidB" | BOT: "bot:<key>:<uid>" | BIZ: "biz:<type>:<id>"
+  botKey           String? // BOT: approval|project|docs|system
+  bizType          String? // project | customer | opportunity | event
+  bizId            String?
+  lastSeq          Int                        @default(0)
+  lastMessageAt    DateTime?
+  members          ConversationMember[]
+  messages         Message[]
+  attachments      Attachment[]
+  calls            CallSession[]
   webhookRunConfig WebhookConversationConfig?
-  createdAt     DateTime             @default(now())
+  createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
   @@index([botKey])
@@ -1286,21 +1318,21 @@ model ConversationMember {
 }
 
 model Message {
-  id             String       @id @default(cuid())
+  id             String            @id @default(cuid())
   conversationId String
-  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversation   Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   seq            Int
   senderId       String?
-  sender         User?        @relation("MessageSender", fields: [senderId], references: [id])
+  sender         User?             @relation("MessageSender", fields: [senderId], references: [id])
   clientMsgId    String?
   type           MessageType
   // JSON: Tiptap doc (TEXT) | Card (CARD) | {"text":...} (SYSTEM) | ImageContent (IMAGE) | FileContent (FILE)
   content        String
-  text           String       @default("")
+  text           String            @default("")
   // userIds 或 ["all"]
-  mentions       String       @default("[]")
+  mentions       String            @default("[]")
   // [{type,id}] 发送时从正文解析
-  links          String       @default("[]")
+  links          String            @default("[]")
   // CARD 业务引用，如 "approval"
   refType        String?
   refId          String?
