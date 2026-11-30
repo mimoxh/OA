@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { KeyRound, Power, Plus } from "lucide-react";
+import { Check, KeyRound, Power, Plus, ShieldCheck } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Field, Input, Select } from "@/components/ui/input";
+import { Field, Input, Label, Select } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
@@ -25,19 +26,22 @@ export type MemberRow = {
   active: boolean;
   departmentId: string | null;
   departmentName: string | null;
-  roleId: string;
-  roleName: string;
+  /** 全部角色，第一个为主角色 */
+  roles: { id: string; name: string; superAdmin: boolean }[];
+  superAdmin: boolean;
+  /** 当前操作者能否修改该成员（分级管理员不能修改超级管理员） */
+  manageable: boolean;
   createdAt: string;
 };
 
 export type DeptOption = { id: string; name: string; depth: number };
-export type RoleOption = { id: string; name: string };
+export type RoleOption = { id: string; name: string; superAdmin: boolean; grantable: boolean };
 
 type FormState = {
   name: string;
   email: string;
   departmentId: string;
-  roleId: string;
+  roleIds: string[];
   title: string;
   phone: string;
   avatarColor: string;
@@ -74,15 +78,12 @@ function MemberFields({
           ))}
         </Select>
       </Field>
-      <Field label="角色" required>
-        <Select value={form.roleId} onChange={(e) => setForm({ ...form, roleId: e.target.value })}>
-          {roles.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.name}
-            </option>
-          ))}
-        </Select>
-      </Field>
+      {/* 不用 <label>：点击标签文字会触发第一个角色按钮（超级管理员） */}
+      <div className="col-span-2">
+        <Label required>角色（可多选）</Label>
+        <RolePicker value={form.roleIds} onChange={(roleIds) => setForm({ ...form, roleIds })} roles={roles} />
+        <span className="mt-1 block text-xs text-ink-3">多个角色的权限取并集、数据范围取最宽；第一个为主角色（用于审批「指定角色」与列表显示）</span>
+      </div>
       <Field label="职位">
         <Input value={form.title} maxLength={30} onChange={(e) => setForm({ ...form, title: e.target.value })} />
       </Field>
@@ -101,10 +102,53 @@ function MemberFields({
   );
 }
 
+/** 角色多选：点击切换，选中的第一个为主角色；不可授予的角色（超级管理员 / 超出自身后台权限）不能新增 */
+export function RolePicker({ value, onChange, roles }: { value: string[]; onChange: (v: string[]) => void; roles: RoleOption[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5" role="group" aria-label="角色">
+      {roles.map((r) => {
+        const idx = value.indexOf(r.id);
+        const on = idx >= 0;
+        const locked = !on && !r.grantable;
+        return (
+          <span key={r.id} className="inline-flex items-center">
+            <button
+              type="button"
+              disabled={locked}
+              title={locked ? (r.superAdmin ? "只有超级管理员可以授予该角色" : "该角色包含你没有的后台权限") : undefined}
+              aria-pressed={on}
+              onClick={() => onChange(on ? value.filter((x) => x !== r.id) : [...value, r.id])}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[13px] transition-colors",
+                on ? (r.superAdmin ? "border-[#9065b0] bg-tag-purple text-tag-purple-ink" : "border-accent bg-accent-soft text-accent") : "border-line text-ink-2 hover:bg-hover",
+                locked && "cursor-not-allowed opacity-40 hover:bg-transparent",
+              )}
+            >
+              {r.superAdmin && <ShieldCheck className="size-3.5" />}
+              {r.name}
+              {idx === 0 && <span className="rounded bg-white/70 px-1 text-[10px] font-medium">主</span>}
+              {on && <Check className="size-3" />}
+            </button>
+            {on && idx > 0 && (
+              <button
+                type="button"
+                className="ml-0.5 rounded px-1 text-[11px] text-ink-3 hover:bg-hover hover:text-ink"
+                onClick={() => onChange([r.id, ...value.filter((x) => x !== r.id)])}
+              >
+                设为主
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function NewMemberButton({ departments, roles, defaultRoleId }: { departments: DeptOption[]; roles: RoleOption[]; defaultRoleId: string }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
-  const blank: FormState = { name: "", email: "", departmentId: "", roleId: defaultRoleId, title: "", phone: "", avatarColor: PALETTE[0] };
+  const blank: FormState = { name: "", email: "", departmentId: "", roleIds: defaultRoleId ? [defaultRoleId] : [], title: "", phone: "", avatarColor: PALETTE[0] };
   const [form, setForm] = useState(blank);
   const [password, setPassword] = useState("123456");
   return (
@@ -216,12 +260,13 @@ export function MemberDialog({
     name: member.name,
     email: member.email,
     departmentId: member.departmentId ?? "",
-    roleId: member.roleId,
+    roleIds: member.roles.map((r) => r.id),
     title: member.title ?? "",
     phone: member.phone ?? "",
     avatarColor: member.avatarColor,
   });
   const self = member.id === meId;
+  const locked = !member.manageable;
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
@@ -234,6 +279,7 @@ export function MemberDialog({
                 {member.name}
                 {!member.active && <Badge color="red">已停用</Badge>}
                 {self && <Badge color="blue">我</Badge>}
+                {member.superAdmin && <Badge color="purple">超级管理员</Badge>}
               </span>
               <span className="block text-xs font-normal text-ink-3">
                 {member.email} · 加入于 {formatDateTime(member.createdAt)}
@@ -244,8 +290,8 @@ export function MemberDialog({
         footer={
           <>
             <div className="mr-auto flex items-center gap-1">
-              <ResetPasswordButton member={member} />
-              {!self && (
+              {!locked && <ResetPasswordButton member={member} />}
+              {!self && !locked && (
                 <ConfirmButton
                   variant="ghost"
                   danger={member.active}
@@ -265,6 +311,7 @@ export function MemberDialog({
             <Button
               variant="primary"
               loading={pending}
+              disabled={locked}
               onClick={() => run(() => updateMember({ id: member.id, ...form }), { success: "成员信息已保存", onSuccess: onClose })}
             >
               保存
@@ -272,7 +319,12 @@ export function MemberDialog({
           </>
         }
       >
-        <MemberFields form={form} setForm={setForm} departments={departments} roles={roles} />
+        {locked && (
+          <p className="mb-3 rounded-md bg-tag-purple/50 px-3 py-2 text-[13px] text-ink-2">该成员是超级管理员，只有超级管理员可以修改其资料、角色、密码与账号状态。</p>
+        )}
+        <fieldset disabled={locked} className={cn(locked && "pointer-events-none opacity-70")}>
+          <MemberFields form={form} setForm={setForm} departments={departments} roles={roles} />
+        </fieldset>
       </DialogContent>
     </Dialog>
   );

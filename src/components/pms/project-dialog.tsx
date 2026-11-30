@@ -25,6 +25,7 @@ export type ProjectFormValue = {
   startDate: string;
   endDate: string;
   budget: string;
+  visibility: string;
 };
 
 export function ProjectDialog({
@@ -54,6 +55,7 @@ export function ProjectDialog({
     startDate: "",
     endDate: "",
     budget: "",
+    visibility: "PRIVATE",
   };
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ProjectFormValue>(blank);
@@ -70,6 +72,7 @@ export function ProjectDialog({
       startDate: form.startDate || null,
       endDate: form.endDate || null,
       budget: form.budget || 0,
+      visibility: form.visibility === "PUBLIC" ? ("PUBLIC" as const) : ("PRIVATE" as const),
     };
     if (projectId) {
       run(() => updateProject(projectId, payload), { success: "项目已更新", onSuccess: () => setOpen(false) });
@@ -179,6 +182,12 @@ export function ProjectDialog({
           </Field>
           <Field label="预算（元）">
             <Input type="number" min={0} value={form.budget} onChange={set("budget")} />
+          </Field>
+          <Field label="可见性" className="col-span-2" hint="公开项目对全员可见（只读），不受 PMS 数据范围限制；编辑仍需项目成员身份">
+            <Select value={form.visibility} onChange={set("visibility")}>
+              <option value="PRIVATE">私有：仅成员与数据范围内可见</option>
+              <option value="PUBLIC">公开：全员可见</option>
+            </Select>
           </Field>
           {!projectId && (
             <>

@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 export default async function InboundDetailPage({ params }: PageProps<"/wms/inbound/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "wms:edit");
+  const canEdit = can(user, "wms:write");
   const order = await db.inboundOrder.findUnique({
     where: { id },
     include: {

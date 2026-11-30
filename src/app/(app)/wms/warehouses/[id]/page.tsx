@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 export default async function WarehouseDetailPage({ params }: PageProps<"/wms/warehouses/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "wms:edit");
+  const canEdit = can(user, "wms:manage");
   const wh = await db.warehouse.findUnique({
     where: { id },
     include: {

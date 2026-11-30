@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { canAccessPurchase } from "@/lib/auth/scope-guard";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS, INBOUND_STATUS, PURCHASE_STATUS } from "@/lib/labels";
 import { ERP_AUDIT_ACTION, PURCHASE_STEPS } from "@/lib/erp/labels";
@@ -26,7 +27,7 @@ import {
 export default async function PurchaseDetailPage({ params }: PageProps<"/erp/purchase/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:purchase");
   const po = await db.purchaseOrder.findUnique({
     where: { id },
     include: {
@@ -41,7 +42,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
       },
     },
   });
-  if (!po) notFound();
+  if (!po || !(await canAccessPurchase(db, user, id))) notFound();
   const [instances, logs] = await Promise.all([
     db.approvalInstance.findMany({
       where: { bizType: "purchase_order", bizId: po.id },
@@ -308,7 +309,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
         </Section>
 
         <Section title="应付发票与付款">
-          <InvoicePayments invoices={po.invoices} canPay={can(user, "finance:edit")} empty="仓库收货入库后自动生成应付发票" />
+          <InvoicePayments invoices={po.invoices} canPay={can(user, "finance:payment")} empty="仓库收货入库后自动生成应付发票" />
         </Section>
 
         <Section title="操作日志">

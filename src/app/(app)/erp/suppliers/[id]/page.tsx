@@ -19,7 +19,7 @@ import { deleteSupplier } from "@/app/(app)/erp/actions";
 export default async function SupplierDetailPage({ params }: PageProps<"/erp/suppliers/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:supplier");
   const supplier = await db.supplier.findUnique({
     where: { id },
     include: {

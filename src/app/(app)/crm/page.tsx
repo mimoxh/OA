@@ -3,6 +3,7 @@ import { startOfMonth, startOfQuarter } from "date-fns";
 import { BellRing, Plus, Target, TrendingUp, Trophy, Users } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, Section, StatCard, Card } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -21,26 +22,28 @@ const FUNNEL_COLORS = ["#9b9a97", "#337ea9", "#9065b0", "#d9730d", "#448361"];
 
 export default async function CrmOverviewPage() {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
+  const canEdit = can(user, "crm:write");
   const now = new Date();
+  const [cw, ow, fw] = await Promise.all([customerScopeWhere(db, user), opportunityScopeWhere(db, user), followUpScopeWhere(db, user)]);
   const [customerCount, newThisMonth, opps, recent, upcoming, users, customers, customersByOwner] = await Promise.all([
-    db.customer.count(),
-    db.customer.count({ where: { createdAt: { gte: startOfMonth(now) } } }),
-    db.opportunity.findMany({ select: { id: true, stage: true, amount: true, probability: true, ownerId: true, updatedAt: true, customerId: true, name: true } }),
+    db.customer.count({ where: cw }),
+    db.customer.count({ where: { AND: [cw, { createdAt: { gte: startOfMonth(now) } }] } }),
+    db.opportunity.findMany({ where: ow, select: { id: true, stage: true, amount: true, probability: true, ownerId: true, updatedAt: true, customerId: true, name: true } }),
     db.followUp.findMany({
+      where: fw,
       orderBy: { createdAt: "desc" },
       take: 8,
       include: { user: { select: { name: true, avatarColor: true } }, customer: { select: { id: true, name: true } }, opportunity: { select: { id: true, name: true } } },
     }),
     db.followUp.findMany({
-      where: { nextAt: { gte: new Date(now.getTime() - 3 * 864e5) } },
+      where: { AND: [fw, { nextAt: { gte: new Date(now.getTime() - 3 * 864e5) } }] },
       orderBy: { nextAt: "asc" },
       take: 10,
       include: { user: { select: { name: true, avatarColor: true } }, customer: { select: { id: true, name: true } } },
     }),
     getActiveUsers(),
-    db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
-    db.customer.groupBy({ by: ["ownerId"], _count: { _all: true } }),
+    db.customer.findMany({ where: cw, select: { id: true, name: true }, orderBy: { code: "asc" } }),
+    db.customer.groupBy({ by: ["ownerId"], where: cw, _count: { _all: true } }),
   ]);
 
   const open = opps.filter((o) => o.stage !== "WON" && o.stage !== "LOST");

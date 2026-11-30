@@ -7,7 +7,7 @@ import { runAction } from "@/lib/action";
 import { db } from "@/lib/db";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { notify } from "@/lib/services/notify";
-import { getDocAccess, getSpaceAccess, isDocsAdmin, spaceAccess } from "@/lib/docs/access";
+import { canPurgeTrash, getDocAccess, getSpaceAccess, isDocsAdmin } from "@/lib/docs/access";
 import { attachmentPath } from "@/lib/docs/attachments";
 import { broadcastToDoc, callCollab } from "@/lib/docs/collab-client";
 import { EMPTY_DOC, extractText, parseContent, type JSONNode } from "@/lib/docs/content";
@@ -313,7 +313,7 @@ async function purge(ids: string[]) {
 export async function deleteDocumentForever(id: string) {
   return runAction("docs:edit", async (user) => {
     const r = await requireDocRead(user, id);
-    if (!r.access.canEdit) throw new Error("没有在该空间中编辑的权限");
+    if (!canPurgeTrash(r.doc.space, user)) throw new Error("只有空间管理者且拥有「清空回收站」权限的成员可以彻底删除");
     if (!r.doc.deletedAt) throw new Error("请先将页面移到回收站");
     const desc = await collectDescendantIds(db, id);
     await purge([id, ...desc]);
@@ -328,7 +328,7 @@ export async function emptyTrash() {
       where: { deletedAt: { not: null } },
       select: { id: true, space: { include: { members: { select: { userId: true, role: true } } } } },
     });
-    const ids = rows.filter((r) => spaceAccess(r.space, user).canEdit).map((r) => r.id);
+    const ids = rows.filter((r) => canPurgeTrash(r.space, user)).map((r) => r.id);
     const all = new Set(ids);
     for (const id of ids) (await collectDescendantIds(db, id)).forEach((d) => all.add(d));
     if (all.size) await purge([...all]);
@@ -411,10 +411,11 @@ const spaceSchema = z.object({
   icon: z.string().min(1).max(16).default("📁"),
   description: z.string().max(200).nullish(),
   visibility: z.enum(["PUBLIC", "PRIVATE"]),
+  publicReadOnly: z.boolean().optional(),
 });
 
 export async function createSpace(input: z.input<typeof spaceSchema>) {
-  return runAction("docs:edit", async (user) => {
+  return runAction("docs:space_create", async (user) => {
     const v = spaceSchema.parse(input);
     const last = await db.space.findFirst({ orderBy: { sortOrder: "desc" }, select: { sortOrder: true } });
     const space = await db.space.create({
@@ -423,6 +424,7 @@ export async function createSpace(input: z.input<typeof spaceSchema>) {
         icon: v.icon,
         description: v.description || null,
         visibility: v.visibility,
+        publicReadOnly: v.visibility === "PUBLIC" && !!v.publicReadOnly,
         createdById: user.id,
         sortOrder: (last?.sortOrder ?? -1) + 1,
         members: { create: { userId: user.id, role: "owner" } },
@@ -440,7 +442,13 @@ export async function updateSpace(input: z.input<typeof spaceSchema> & { id: str
     if (space.ownerId && v.visibility !== "PRIVATE") throw new Error("个人空间仅自己可见，不能设为公开");
     await db.space.update({
       where: { id: input.id },
-      data: { name: v.name, icon: v.icon, description: v.description || null, visibility: v.visibility },
+      data: {
+        name: v.name,
+        icon: v.icon,
+        description: v.description || null,
+        visibility: v.visibility,
+        ...(v.publicReadOnly !== undefined || v.visibility === "PRIVATE" ? { publicReadOnly: v.visibility === "PUBLIC" && !!v.publicReadOnly } : {}),
+      },
     });
     revalidateDocs();
     return null;

@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
-import { hasPermission, parsePermissions } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
+import { USER_ACCESS_SELECT, userAccessOf } from "@/lib/auth/access";
 import { spaceAccess, visibleSpaceWhere, type DocUser, type SpaceLike } from "./access";
 import { ensurePersonalSpace } from "./personal";
 
@@ -85,18 +86,18 @@ export async function getAncestors(parentId: string | null) {
 export async function getMentionableUsers(space: SpaceLike): Promise<MemberOption[]> {
   const users = await db.user.findMany({
     where: { active: true, isBot: false },
-    select: { id: true, name: true, avatarColor: true, title: true, role: { select: { permissions: true } } },
+    select: { id: true, name: true, avatarColor: true, title: true, ...USER_ACCESS_SELECT },
     orderBy: { createdAt: "asc" },
   });
   return users
-    .filter((u) => spaceAccess(space, { id: u.id, permissions: parsePermissions(u.role.permissions) }).canView)
+    .filter((u) => spaceAccess(space, { id: u.id, permissions: userAccessOf(u).permissions }).canView)
     .map((u) => ({ id: u.id, name: u.name, avatarColor: u.avatarColor, title: u.title }));
 }
 
 export async function getAllActiveUsers(): Promise<(MemberOption & { canDocs: boolean })[]> {
   const users = await db.user.findMany({
     where: { active: true, isBot: false },
-    select: { id: true, name: true, avatarColor: true, title: true, role: { select: { permissions: true } } },
+    select: { id: true, name: true, avatarColor: true, title: true, ...USER_ACCESS_SELECT },
     orderBy: { createdAt: "asc" },
   });
   return users.map((u) => ({
@@ -104,6 +105,6 @@ export async function getAllActiveUsers(): Promise<(MemberOption & { canDocs: bo
     name: u.name,
     avatarColor: u.avatarColor,
     title: u.title,
-    canDocs: hasPermission(parsePermissions(u.role.permissions), "docs:view"),
+    canDocs: hasPermission(userAccessOf(u).permissions, "docs:view"),
   }));
 }

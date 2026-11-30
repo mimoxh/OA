@@ -8,5 +8,5 @@ export async function DocsSidebar({ userId }: { userId: string }) {
   const user = await getCurrentUser();
   if (!user || user.id !== userId) return null;
   const nav = await getDocsNav(user);
-  return <DocsTree {...nav} canCreateSpace={hasPermission(user.permissions, "docs:edit")} />;
+  return <DocsTree {...nav} canCreateSpace={hasPermission(user.permissions, "docs:space_create")} />;
 }

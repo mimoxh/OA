@@ -51,7 +51,7 @@ export default async function VouchersPage({ searchParams }: PageProps<"/finance
       <TopBar
         crumbs={[{ label: "财务", href: "/finance" }, { label: "记账凭证" }]}
         actions={
-          can(user, "finance:edit") && (
+          can(user, "finance:voucher") && (
             <LinkButton href="/finance/vouchers/new" variant="primary">
               <Plus className="size-3.5" />
               手工凭证

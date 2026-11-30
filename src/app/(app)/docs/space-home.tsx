@@ -97,6 +97,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
     icon: space.icon,
     description: space.description,
     visibility: space.visibility,
+    publicReadOnly: space.publicReadOnly,
     personal,
   };
 

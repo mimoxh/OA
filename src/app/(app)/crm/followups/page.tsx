@@ -5,6 +5,7 @@ import { Plus } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/common";
@@ -42,7 +43,7 @@ function rangeWhere(range: string, now: Date): Prisma.FollowUpWhereInput {
 
 export default async function FollowUpsPage({ searchParams }: PageProps<"/crm/followups">) {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
+  const canEdit = can(user, "crm:write");
   const sp = await searchParams;
   const type = str(sp.type);
   const owner = str(sp.user);
@@ -50,7 +51,9 @@ export default async function FollowUpsPage({ searchParams }: PageProps<"/crm/fo
   const q = str(sp.q).trim();
   const now = new Date();
 
+  const [fw, cw, ow] = await Promise.all([followUpScopeWhere(db, user), customerScopeWhere(db, user), opportunityScopeWhere(db, user)]);
   const where: Prisma.FollowUpWhereInput = {
+    AND: [fw],
     ...(type ? { type } : {}),
     ...(owner === "mine" ? { userId: user.id } : owner ? { userId: owner } : {}),
     ...rangeWhere(range, now),
@@ -68,8 +71,8 @@ export default async function FollowUpsPage({ searchParams }: PageProps<"/crm/fo
       },
     }),
     getActiveUsers(),
-    db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
-    db.opportunity.findMany({ where: { stage: { not: "LOST" } }, select: { id: true, name: true, customerId: true } }),
+    db.customer.findMany({ where: cw, select: { id: true, name: true }, orderBy: { code: "asc" } }),
+    db.opportunity.findMany({ where: { AND: [ow, { stage: { not: "LOST" } }] }, select: { id: true, name: true, customerId: true } }),
   ]);
 
   const groups: { key: string; label: string; items: typeof rows }[] = [];

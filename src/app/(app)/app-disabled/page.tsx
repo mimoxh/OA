@@ -18,7 +18,7 @@ export default async function AppDisabledPage({ searchParams }: PageProps<"/app-
         <Link href="/work" className={buttonClass("default", "md")}>
           返回工作台
         </Link>
-        {can(user, "admin") && (
+        {can(user, "settings:apps") && (
           <Link href="/settings/apps" className={buttonClass("primary", "md")}>
             前往应用管理
           </Link>

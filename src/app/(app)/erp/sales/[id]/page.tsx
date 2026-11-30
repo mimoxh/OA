@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { canAccessSales } from "@/lib/auth/scope-guard";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { OPPORTUNITY_STAGE, OUTBOUND_STATUS, SALES_STATUS, TRANSPORT_STATUS } from "@/lib/labels";
 import { ERP_AUDIT_ACTION, SALES_STEPS } from "@/lib/erp/labels";
@@ -20,7 +21,7 @@ import { cancelSales, confirmSales, deleteSalesOrder } from "@/app/(app)/erp/act
 export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/[id]">) {
   const { id } = await params;
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:sales");
   const so = await db.salesOrder.findUnique({
     where: { id },
     include: {
@@ -37,7 +38,7 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
       },
     },
   });
-  if (!so) notFound();
+  if (!so || !(await canAccessSales(db, user, id))) notFound();
   const [logs, inventories] = await Promise.all([
     db.auditLog.findMany({ where: { entityType: "sales_order", entityId: so.id }, include: { user: true }, orderBy: { createdAt: "desc" } }),
     so.status === "DRAFT"
@@ -274,7 +275,7 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
         </Section>
 
         <Section title="应收发票与收款">
-          <InvoicePayments invoices={so.invoices} canPay={can(user, "finance:edit")} empty="客户签收后自动生成应收发票" />
+          <InvoicePayments invoices={so.invoices} canPay={can(user, "finance:payment")} empty="客户签收后自动生成应收发票" />
         </Section>
 
         <Section title="操作日志">

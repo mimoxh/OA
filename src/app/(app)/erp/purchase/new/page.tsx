@@ -5,7 +5,7 @@ import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { PurchaseForm } from "@/components/erp/purchase-form";
 
 export default async function NewPurchasePage({ searchParams }: PageProps<"/erp/purchase/new">) {
-  await requirePermission("erp:edit");
+  await requirePermission("erp:purchase");
   const sp = await searchParams;
   const opts = await purchaseFormOptions();
   const supplierId = str(sp.supplierId);

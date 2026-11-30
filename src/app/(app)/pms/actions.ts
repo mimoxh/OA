@@ -11,7 +11,8 @@ import { audit, notify } from "@/lib/services/notify";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate, parseDateInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
-import { assertEditTasks, assertManageProject } from "@/lib/pms/access";
+import { assertEditTasks, assertManageProject, assertViewProject } from "@/lib/pms/access";
+import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { DEFAULT_TASK_TYPES, PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";
 import { createProjectSpace, syncProjectSpaceMember } from "@/lib/pms/space";
 
@@ -53,6 +54,7 @@ const projectFields = z.object({
     startDate: optDate,
     endDate: optDate,
     budget: z.coerce.number({ error: "预算必须是数字" }).min(0, "预算不能为负数").default(0),
+    visibility: z.enum(["PRIVATE", "PUBLIC"]).default("PRIVATE"),
 });
 // 带 refine 的 schema 不能再 .partial()，因此更新时用 projectFields.partial() 并手动校验日期
 const projectSchema = projectFields.refine((v) => !v.startDate || !v.endDate || v.startDate <= v.endDate, "结束日期不能早于开始日期");
@@ -60,8 +62,9 @@ const projectSchema = projectFields.refine((v) => !v.startDate || !v.endDate || 
 export type ProjectInput = z.input<typeof projectSchema> & { memberIds?: string[]; createDoc?: boolean };
 
 export async function createProject(input: ProjectInput) {
-  return runAction("pms:edit", async (user) => {
+  return runAction("pms:write", async (user) => {
     const data = parseInput(projectSchema, input);
+    await assertOwnerInScope(db, user, "pms", data.ownerId);
     const memberIds = [...new Set((input.memberIds ?? []).filter((id) => id && id !== data.ownerId))];
     const project = await db.$transaction(async (tx) => {
       const code = await nextCode(tx, "PRJ", 3);
@@ -99,6 +102,7 @@ export async function updateProject(id: string, input: Partial<z.input<typeof pr
     const patch = pickProvided(data, input);
     const before = await db.project.findUnique({ where: { id } });
     if (!before) throw new Error("项目不存在");
+    if (patch.ownerId && patch.ownerId !== before.ownerId) await assertOwnerInScope(db, user, "pms", patch.ownerId);
     const start = patch.startDate !== undefined ? patch.startDate : before.startDate;
     const end = patch.endDate !== undefined ? patch.endDate : before.endDate;
     if (start && end && start > end) throw new Error("结束日期不能早于开始日期");
@@ -133,9 +137,10 @@ export async function updateProject(id: string, input: Partial<z.input<typeof pr
 }
 
 export async function deleteProject(id: string) {
-  return runAction("pms:edit", async (user) => {
+  return runAction("pms:manage", async (user) => {
     const p = await db.project.findUnique({ where: { id } });
     if (!p) throw new Error("项目不存在");
+    await assertViewProject(user, id);
     await db.$transaction(async (tx) => {
       const taskIds = (await tx.task.findMany({ where: { projectId: id }, select: { id: true } })).map((t) => t.id);
       await tx.comment.deleteMany({ where: { targetType: "task", targetId: { in: taskIds } } });

@@ -281,7 +281,7 @@ export async function openBizGroup(input: z.input<typeof bizGroupSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(bizGroupSchema, input);
     const res = await db.$transaction((tx) =>
-      getOrCreateBizGroup(tx, { id: user.id, name: user.name, permissions: user.permissions }, v.bizType, v.bizId),
+      getOrCreateBizGroup(tx, user, v.bizType, v.bizId),
     );
     if (v.bizType === "event") revalidatePath("/oa/calendar");
     if (v.bizType === "project") revalidatePath(`/pms/projects/${v.bizId}`);
@@ -307,7 +307,7 @@ export async function shareRefToChat(input: z.input<typeof shareRefSchema>) {
     const res = await db.$transaction((tx) =>
       shareRefMessage(
         tx,
-        { id: user.id, permissions: user.permissions },
+        user,
         {
           conversationId: v.conversationId ?? null,
           targetUserId: v.targetUserId ?? null,

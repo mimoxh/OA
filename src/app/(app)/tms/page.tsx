@@ -3,6 +3,7 @@ import { startOfDay } from "date-fns";
 import { CircleCheck, Clock, Navigation, Truck, UserRound } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { transportScopeWhere } from "@/lib/auth/data-scope";
 import { TRANSPORT_STATUS } from "@/lib/labels";
 import { getDispatchOptions, getDriverByUser } from "@/lib/tms/queries";
 import { Dot } from "@/components/ui/badge";
@@ -14,19 +15,20 @@ import { ModuleEntries } from "@/components/mobile/module-entries";
 
 export default async function DispatchBoardPage() {
   const user = await requireUser();
-  const canDispatch = can(user, "tms:edit");
+  const canDispatch = can(user, "tms:write");
   const today = startOfDay(new Date());
+  const scope = await transportScopeWhere(db, user);
   const [me, pending, assigned, inTransit, delivered, deliveredToday, idleVehicles, idleDrivers, options] = await Promise.all([
     getDriverByUser(user.id),
     db.transportOrder.findMany({
-      where: { status: "PENDING" },
+      where: { ...scope, status: "PENDING" },
       orderBy: { createdAt: "asc" },
       select: { ...boardOrderSelect, vehicleId: true, driverId: true, routeId: true, freightCost: true },
     }),
-    db.transportOrder.findMany({ where: { status: "ASSIGNED" }, orderBy: [{ plannedAt: "asc" }], select: boardOrderSelect }),
-    db.transportOrder.findMany({ where: { status: "IN_TRANSIT" }, orderBy: { departedAt: "desc" }, select: boardOrderSelect }),
-    db.transportOrder.findMany({ where: { status: "DELIVERED" }, orderBy: { deliveredAt: "desc" }, take: 8, select: boardOrderSelect }),
-    db.transportOrder.count({ where: { status: "DELIVERED", deliveredAt: { gte: today } } }),
+    db.transportOrder.findMany({ where: { ...scope, status: "ASSIGNED" }, orderBy: [{ plannedAt: "asc" }], select: boardOrderSelect }),
+    db.transportOrder.findMany({ where: { ...scope, status: "IN_TRANSIT" }, orderBy: { departedAt: "desc" }, select: boardOrderSelect }),
+    db.transportOrder.findMany({ where: { ...scope, status: "DELIVERED" }, orderBy: { deliveredAt: "desc" }, take: 8, select: boardOrderSelect }),
+    db.transportOrder.count({ where: { ...scope, status: "DELIVERED", deliveredAt: { gte: today } } }),
     db.vehicle.count({ where: { status: "AVAILABLE" } }),
     db.driver.count({ where: { status: "AVAILABLE" } }),
     canDispatch ? getDispatchOptions() : Promise.resolve(null),

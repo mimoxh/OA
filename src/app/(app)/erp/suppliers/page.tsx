@@ -14,7 +14,7 @@ import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-
 
 export default async function SuppliersPage({ searchParams }: PageProps<"/erp/suppliers">) {
   const user = await requireUser();
-  const canEdit = can(user, "erp:edit");
+  const canEdit = can(user, "erp:supplier");
   const sp = await searchParams;
   const q = str(sp.q);
   const rating = Number(str(sp.rating)) || 0;

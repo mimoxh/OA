@@ -3,7 +3,7 @@ import type { Product, User } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { DEFAULT_ACCOUNTS, ACCOUNT, postJournal } from "@/lib/services/ledger";
 import { moveStock } from "@/lib/services/inventory";
-import { APPROVAL_FLOW_TEMPLATES, ROLE_TEMPLATES } from "@/lib/setup/defaults";
+import { APPROVAL_FLOW_TEMPLATES, ROLE_TEMPLATES, roleTemplateData } from "@/lib/setup/defaults";
 import { createPersonalSpace } from "@/lib/docs/personal";
 
 export type SeedContext = Awaited<ReturnType<typeof seedBase>>;
@@ -37,9 +37,7 @@ export async function seedBase() {
   const roleDefs = ROLE_TEMPLATES;
   const roles: Record<string, { id: string }> = {};
   for (const r of roleDefs) {
-    roles[r.key] = await db.role.create({
-      data: { key: r.key, name: r.name, permissions: JSON.stringify(r.permissions), system: r.system ?? false },
-    });
+    roles[r.key] = await db.role.create({ data: roleTemplateData(r) });
   }
 
   // ── 用户 ──
@@ -60,7 +58,16 @@ export async function seedBase() {
   const users = {} as Record<(typeof userDefs)[number]["key"], User>;
   for (const u of userDefs) {
     users[u.key] = await db.user.create({
-      data: { email: u.email, name: u.name, title: u.title, roleId: roles[u.role].id, avatarColor: u.color, passwordHash, phone: "138" + String(Math.floor(Math.random() * 1e8)).padStart(8, "0") },
+      data: {
+        email: u.email,
+        name: u.name,
+        title: u.title,
+        roleId: roles[u.role].id,
+        userRoles: { create: { roleId: roles[u.role].id } },
+        avatarColor: u.color,
+        passwordHash,
+        phone: "138" + String(Math.floor(Math.random() * 1e8)).padStart(8, "0"),
+      },
     });
     await createPersonalSpace(db, users[u.key].id);
   }

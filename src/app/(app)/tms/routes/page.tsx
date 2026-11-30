@@ -9,7 +9,7 @@ import { RouteDialog, RouteRowActions } from "@/components/tms/master-forms";
 
 export default async function RoutesPage() {
   const user = await requireUser();
-  const canEdit = can(user, "tms:edit");
+  const canEdit = can(user, "tms:manage");
   const routes = await db.route.findMany({ orderBy: { createdAt: "asc" }, include: { _count: { select: { orders: true } } } });
 
   return (

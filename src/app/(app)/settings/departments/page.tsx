@@ -7,7 +7,7 @@ import { DepartmentTree } from "@/components/settings/department-tree";
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
 export default async function DepartmentsPage({ searchParams }: PageProps<"/settings/departments">) {
-  await requirePermission("admin");
+  await requirePermission("settings:departments");
   const sp = await searchParams;
   const [departments, users, members] = await Promise.all([
     db.department.findMany({ include: { _count: { select: { members: true } } } }),

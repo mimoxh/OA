@@ -3,6 +3,7 @@ import { KanbanSquare, List, Plus } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { customerScopeWhere, opportunityScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
@@ -22,14 +23,16 @@ const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "
 
 export default async function OpportunitiesPage({ searchParams }: PageProps<"/crm/opportunities">) {
   const user = await requireUser();
-  const canEdit = can(user, "crm:edit");
+  const canEdit = can(user, "crm:write");
   const sp = await searchParams;
   const view = str(sp.view) === "list" ? "list" : "board";
   const q = str(sp.q).trim();
   const owner = str(sp.owner);
   const stage = str(sp.stage);
 
+  const [ow, cw] = await Promise.all([opportunityScopeWhere(db, user), customerScopeWhere(db, user)]);
   const where: Prisma.OpportunityWhereInput = {
+    AND: [ow],
     ...(q ? { OR: [{ name: { contains: q } }, { customer: { name: { contains: q } } }] } : {}),
     ...(owner === "mine" ? { ownerId: user.id } : owner ? { ownerId: owner } : {}),
     ...(view === "list" && stage in OPPORTUNITY_STAGE ? { stage: stage as keyof typeof OPPORTUNITY_STAGE } : {}),
@@ -41,7 +44,7 @@ export default async function OpportunitiesPage({ searchParams }: PageProps<"/cr
       include: { customer: { select: { id: true, name: true } }, owner: { select: { name: true, avatarColor: true } } },
     }),
     getActiveUsers(),
-    db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
+    db.customer.findMany({ where: cw, select: { id: true, name: true }, orderBy: { code: "asc" } }),
   ]);
   const open = rows.filter((o) => o.stage !== "WON" && o.stage !== "LOST");
   const path = "/crm/opportunities";

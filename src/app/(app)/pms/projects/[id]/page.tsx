@@ -6,7 +6,7 @@ import { can, requirePermission } from "@/lib/auth/dal";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/crm/queries";
-import { canEditProjectTasks, canManageProject } from "@/lib/pms/access";
+import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
 import { toDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { hrefWith } from "@/components/crm/view-switch";
@@ -45,7 +45,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const taskId = typeof sp.task === "string" ? sp.task : null;
 
   const found = await db.project.findUnique({ where: { id } });
-  if (!found) notFound();
+  if (!found || !(await canViewProject(user, id))) notFound();
   await upgradeProject(found);
 
   const project = await db.project.findUnique({
@@ -172,6 +172,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     startDate: project.startDate,
     endDate: project.endDate,
     budget: project.budget,
+    visibility: project.visibility,
     members: memberUsers,
     total: top.length,
     done: top.filter((t) => t.status === "DONE").length,
@@ -186,6 +187,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       startDate: toDateInput(project.startDate),
       endDate: toDateInput(project.endDate),
       budget: project.budget ? String(project.budget) : "",
+      visibility: project.visibility,
     },
   };
 
@@ -220,7 +222,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               users={users}
               customers={customers}
               canManage={canManage}
-              canDelete={can(user, "pms:edit")}
+              canDelete={can(user, "pms:manage")}
               currentUserId={user.id}
               labeled
             />
@@ -236,7 +238,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               users={users}
               customers={customers}
               canManage={canManage}
-              canDelete={can(user, "pms:edit")}
+              canDelete={can(user, "pms:manage")}
               currentUserId={user.id}
             />
             {canEdit && (

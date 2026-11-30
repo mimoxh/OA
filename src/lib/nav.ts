@@ -38,7 +38,7 @@ export const NAV_MODULES: NavModule[] = [
       { href: "/oa/approvals", label: "审批中心" },
       { href: "/oa/announcements", label: "公告通知" },
       { href: "/oa/calendar", label: "日程会议" },
-      { href: "/oa/flows", label: "流程管理", perm: "oa:edit" },
+      { href: "/oa/flows", label: "流程管理", perm: "oa:flow" },
     ],
   },
   {

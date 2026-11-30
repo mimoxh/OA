@@ -27,7 +27,7 @@ export default async function AnnouncementPage({ params }: PageProps<"/oa/announ
     data: { read: true },
   });
 
-  const editable = can(user, "oa:edit");
+  const editable = can(user, "oa:announcement");
   const showReaders = a.authorId === user.id || can(user, "admin");
   const [reads, users] = await Promise.all([
     db.announcementRead.findMany({ where: { announcementId: a.id }, orderBy: { readAt: "asc" } }),

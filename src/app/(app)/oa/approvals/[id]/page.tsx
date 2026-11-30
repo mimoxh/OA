@@ -50,13 +50,13 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
     },
   });
   if (!inst) notFound();
-  if (!canViewApproval(user, inst)) {
+  if (!(await canViewApproval(user, inst))) {
     return (
       <>
         <TopBar crumbs={[{ label: "OA 办公", href: "/oa" }, { label: "审批中心", href: "/oa/approvals" }, { label: "无权查看" }]} />
         <Page>
           <div className="pt-16">
-            <EmptyState icon="🔒" title="你无权查看该审批单" description="只有申请人、审批人和 OA 管理员可以查看" />
+            <EmptyState icon="🔒" title="你无权查看该审批单" description="只有申请人、审批人、知会人以及数据范围内的管理者可以查看" />
           </div>
         </Page>
       </>

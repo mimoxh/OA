@@ -1,4 +1,4 @@
-import { can, requireUser } from "@/lib/auth/dal";
+import { can, requirePermission } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { listOwnedWebhookConnectors } from "@/lib/im/webhook-admin";
 import { decryptOptional, decryptSecret, maskTokenPrefix, maskUrl, parseHeadersJson } from "@/lib/im/webhook-crypto";
@@ -33,8 +33,8 @@ function runDefaults(c: ConnectorRunDefaults) {
 }
 
 export default async function WebhooksPage() {
-  const user = await requireUser();
-  const isAdmin = can(user, "admin");
+  const user = await requirePermission("webhook:use");
+  const isAdmin = can(user, "settings:orca_catalog");
   const [connectors, snapshots, customModels, syncKey] = await Promise.all([
     listOwnedWebhookConnectors(db, user.id),
     db.orcaCatalogSnapshot.findMany({

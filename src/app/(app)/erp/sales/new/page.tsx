@@ -7,7 +7,7 @@ import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { SalesForm } from "@/components/erp/sales-form";
 
 export default async function NewSalesPage({ searchParams }: PageProps<"/erp/sales/new">) {
-  await requirePermission("erp:edit");
+  await requirePermission("erp:sales");
   const sp = await searchParams;
   const opts = await salesFormOptions();
   let customerId = str(sp.customerId);

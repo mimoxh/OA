@@ -55,7 +55,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
               <GitFork className="size-3.5" />
               关系图
             </Link>
-            {can(user, "docs:edit") && <NewSpaceButton />}
+            {can(user, "docs:space_create") && <NewSpaceButton />}
             {editableSpace && <NewDatabaseButton spaceId={editableSpace.id} />}
             {editableSpace && <NewPageButton spaceId={editableSpace.id} />}
           </>

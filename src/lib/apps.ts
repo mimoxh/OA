@@ -1,4 +1,4 @@
-import { MODULES, type ModuleKey } from "@/lib/permissions";
+import { MODULES, permissionModule, type ModuleKey } from "@/lib/permissions";
 
 /** 应用硬依赖：ERP 依赖 OA 审批、WMS 出库、TMS 运输与财务收付款；其余应用无依赖 */
 export const APP_REQUIRES: Record<ModuleKey, ModuleKey[]> = {
@@ -26,8 +26,7 @@ export function missingRequirements(key: ModuleKey, enabled: ReadonlySet<ModuleK
   return APP_REQUIRES[key].filter((r) => !enabled.has(r));
 }
 
-/** 权限点 `<module>:view|edit` 对应的模块，非模块权限返回 null */
+/** 权限点 `<module>:<action>` 对应的应用模块，系统后台 / 个人工具等非应用权限返回 null */
 export function moduleOfPermission(p: string): ModuleKey | null {
-  const key = p.split(":")[0];
-  return MODULES.some((m) => m.key === key) && /:(view|edit)$/.test(p) ? (key as ModuleKey) : null;
+  return permissionModule(p);
 }

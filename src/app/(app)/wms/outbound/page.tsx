@@ -19,7 +19,7 @@ const PAGE_SIZE = 20;
 
 export default async function OutboundListPage({ searchParams }: PageProps<"/wms/outbound">) {
   const user = await requireUser();
-  const canEdit = can(user, "wms:edit");
+  const canEdit = can(user, "wms:write");
   const sp = await searchParams;
   const q = str(sp.q).trim();
   const status = str(sp.status);

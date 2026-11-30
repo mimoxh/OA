@@ -50,7 +50,7 @@ export default async function AnnouncementsPage({ searchParams }: PageProps<"/oa
   const categories = [...new Set([...ANNOUNCEMENT_CATEGORIES, ...categoryRows.map((c) => c.category)])].filter((c) =>
     categoryRows.some((r) => r.category === c),
   );
-  const editable = can(user, "oa:edit");
+  const editable = can(user, "oa:announcement");
 
   return (
     <>

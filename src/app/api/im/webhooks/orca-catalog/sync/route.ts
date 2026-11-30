@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
     client: db,
     session: async () => {
       const user = await getCurrentUser();
-      return user ? { id: user.id, isAdmin: hasPermission(user.permissions, "admin") } : null;
+      return user ? { id: user.id, isAdmin: hasPermission(user.permissions, "settings:orca_catalog") } : null;
     },
     onSaved: invalidateOrcaCatalogCache,
   });

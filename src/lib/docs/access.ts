@@ -1,6 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
-import { hasPermission, parsePermissions } from "@/lib/permissions";
+import { hasPermission } from "@/lib/permissions";
+import { USER_ACCESS_INCLUDE, collectUserRoles, mergeRoleAccess } from "@/lib/auth/access";
 import { getDisabledApps } from "@/lib/apps-store";
 
 /** 文档权限判断所需的最小用户信息（Next 页面与协同服务共用，因此不依赖 next/*） */
@@ -8,6 +9,8 @@ export type DocUser = { id: string; permissions: string[] };
 
 export type SpaceLike = {
   visibility: "PUBLIC" | "PRIVATE";
+  /** 公开空间只读：非空间成员只能阅读，编辑需被加为空间编辑者 / 所有者 */
+  publicReadOnly?: boolean;
   createdById: string;
   /** 个人空间的主人；非空时只有本人可以访问 */
   ownerId: string | null;
@@ -32,7 +35,7 @@ export function spaceAccess(space: SpaceLike, user: DocUser): SpaceAccess {
   if (!hasPermission(user.permissions, "docs:view")) return { canView: false, canEdit: false, canManage: false, role };
   if (space.visibility === "PRIVATE" && !member) return { canView: false, canEdit: false, canManage: false, role };
   const canEditPerm = hasPermission(user.permissions, "docs:edit");
-  const canEdit = canEditPerm && (member ? member.role !== "viewer" : true);
+  const canEdit = canEditPerm && (member ? member.role !== "viewer" : !space.publicReadOnly || space.createdById === user.id);
   const canManage = canEditPerm && (member?.role === "owner" || space.createdById === user.id);
   return { canView: true, canEdit, canManage, role };
 }
@@ -46,9 +49,16 @@ export function visibleSpaceWhere(user: DocUser): Prisma.SpaceWhereInput {
 }
 
 export async function loadDocUser(userId: string, client: DbClient = db) {
-  const u = await client.user.findUnique({ where: { id: userId }, include: { role: true } });
+  const u = await client.user.findUnique({ where: { id: userId }, include: USER_ACCESS_INCLUDE });
   if (!u || !u.active) return null;
-  return { id: u.id, name: u.name, avatarColor: u.avatarColor, permissions: parsePermissions(u.role.permissions) };
+  return { id: u.id, name: u.name, avatarColor: u.avatarColor, permissions: mergeRoleAccess(collectUserRoles(u)).permissions };
+}
+
+/** 可以彻底删除（清空回收站 / 永久删除）该空间文档：个人空间的主人，或有「清空回收站」权限且对空间有管理权 */
+export function canPurgeTrash(space: SpaceLike, user: DocUser) {
+  const access = spaceAccess(space, user);
+  if (space.ownerId) return access.canManage;
+  return hasPermission(user.permissions, "docs:trash_empty") && access.canManage;
 }
 
 export async function getDocAccess(user: DocUser, documentId: string, client: DbClient = db) {
