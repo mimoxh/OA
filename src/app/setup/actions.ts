@@ -32,7 +32,7 @@ export async function setupWorkspace(_prev: SetupState, formData: FormData): Pro
       await ensureWorkspaceDefaults(tx);
       const role = await tx.role.findUniqueOrThrow({ where: { key: "admin" }, select: { id: true } });
       const admin = await tx.user.create({
-        data: { email, name, passwordHash, title: "系统管理员", roleId: role.id, avatarColor: "#2383e2" },
+        data: { email, name, passwordHash, title: "系统管理员", roleId: role.id, userRoles: { create: { roleId: role.id } }, avatarColor: "#2383e2" },
       });
       await createPersonalSpace(tx, admin.id);
       return admin.id;

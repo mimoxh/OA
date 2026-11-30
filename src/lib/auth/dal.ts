@@ -3,7 +3,9 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
-import { hasPermission, parsePermissions, type ModuleKey, type Permission } from "@/lib/permissions";
+import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
+import { USER_ACCESS_INCLUDE, collectUserRoles, mergeRoleAccess, type RoleSummary } from "./access";
+import type { DataScopeMap } from "./data-scope";
 import { moduleOfPermission } from "@/lib/apps";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import { parseRailOrder, parseRailPins } from "@/lib/nav";
@@ -15,11 +17,17 @@ export type CurrentUser = {
   email: string;
   avatarColor: string;
   title: string | null;
+  /** 主角色 */
   roleKey: string;
   roleName: string;
+  /** 全部角色（主角色在前） */
+  roles: RoleSummary[];
   departmentId: string | null;
   departmentName: string | null;
+  /** 多角色合并后的有效细粒度权限（超级管理员为 ["admin"]） */
   permissions: string[];
+  dataScopes: DataScopeMap;
+  superAdmin: boolean;
   railPins: string[];
   railOrder: string[];
 };
@@ -30,9 +38,10 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   if (!session) return null;
   const user = await db.user.findUnique({
     where: { id: session.userId },
-    include: { role: true, department: true },
+    include: { ...USER_ACCESS_INCLUDE, department: true },
   });
   if (!user || !user.active || user.isBot) return null;
+  const access = mergeRoleAccess(collectUserRoles(user));
   return {
     id: user.id,
     name: user.name,
@@ -41,9 +50,12 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     title: user.title,
     roleKey: user.role.key,
     roleName: user.role.name,
+    roles: access.roles,
     departmentId: user.departmentId,
     departmentName: user.department?.name ?? null,
-    permissions: parsePermissions(user.role.permissions),
+    permissions: access.permissions,
+    dataScopes: access.dataScopes,
+    superAdmin: access.superAdmin,
     railPins: parseRailPins(user.railPins),
     railOrder: parseRailOrder(user.railOrder),
   };

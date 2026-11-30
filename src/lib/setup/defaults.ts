@@ -1,7 +1,17 @@
 import { DEFAULT_ACCOUNTS } from "@/lib/services/ledger";
 import type { DbClient } from "@/lib/db";
+import type { Permission } from "@/lib/permissions";
+import type { DataScopeMap } from "@/lib/auth/data-scope";
 
-export type RoleTemplate = { key: string; name: string; permissions: string[]; system?: boolean };
+/** 模板使用细粒度权限点（permVersion = 2）；dataScopes 未列出的模块使用默认档位 */
+export type RoleTemplate = {
+  key: string;
+  name: string;
+  description?: string;
+  permissions: Permission[];
+  dataScopes?: Partial<DataScopeMap>;
+  system?: boolean;
+};
 
 export type ApprovalFlowTemplate = {
   key: string;
@@ -14,23 +24,90 @@ export type ApprovalFlowTemplate = {
   steps: { name: string; approverType: string; roleKey?: string }[];
 };
 
-/** 内置角色：admin / member 为系统角色，其余为可修改的岗位模板（审批流程按 roleKey 引用） */
+const DOCS_WRITER: Permission[] = ["docs:view", "docs:edit", "docs:space_create"];
+
+/**
+ * 内置角色：admin（超级管理员）/ member 为系统角色，其余为可修改的岗位模板（审批流程按 roleKey 引用）。
+ * 销售只做销售单、采购只做采购单与供应商，不再共用 ERP 全部权限。
+ */
 export const ROLE_TEMPLATES: RoleTemplate[] = [
-  { key: "admin", name: "系统管理员", permissions: ["admin"], system: true },
+  { key: "admin", name: "超级管理员", description: "拥有全部权限，系统内置且不可修改", permissions: ["admin"], system: true },
   {
     key: "manager",
     name: "总经理",
-    permissions: ["docs:edit", "oa:edit", "crm:view", "erp:view", "finance:view", "wms:view", "tms:view", "pms:edit"],
+    permissions: [
+      ...DOCS_WRITER,
+      "docs:trash_empty",
+      "oa:view",
+      "oa:announcement",
+      "oa:flow",
+      "oa:approval_all",
+      "crm:view",
+      "erp:view",
+      "erp:cost_view",
+      "finance:view",
+      "wms:view",
+      "tms:view",
+      "pms:view",
+      "pms:write",
+      "pms:manage",
+      "webhook:use",
+    ],
   },
-  { key: "sales", name: "销售", permissions: ["docs:edit", "oa:view", "crm:edit", "erp:edit", "wms:view", "tms:view", "pms:view"] },
-  { key: "buyer", name: "采购", permissions: ["docs:edit", "oa:view", "erp:edit", "wms:view"] },
-  { key: "warehouse", name: "仓库管理员", permissions: ["docs:edit", "oa:view", "erp:view", "wms:edit", "tms:view"] },
-  { key: "dispatcher", name: "运输调度", permissions: ["docs:edit", "oa:view", "wms:view", "tms:edit"] },
-  { key: "driver", name: "司机", permissions: ["docs:view", "oa:view", "tms:view"] },
-  { key: "pm", name: "项目经理", permissions: ["docs:edit", "oa:view", "crm:view", "pms:edit"] },
-  { key: "finance", name: "财务", permissions: ["docs:edit", "oa:view", "erp:view", "finance:edit"] },
-  { key: "member", name: "普通员工", permissions: ["docs:edit", "oa:view", "pms:view"], system: true },
+  {
+    key: "sales",
+    name: "销售",
+    permissions: [...DOCS_WRITER, "oa:view", "crm:view", "crm:write", "erp:view", "erp:sales", "wms:view", "tms:view", "pms:view", "webhook:use"],
+    dataScopes: { crm: "SELF", erp: "SELF" },
+  },
+  {
+    key: "buyer",
+    name: "采购",
+    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "erp:cost_view", "erp:product", "erp:supplier", "erp:purchase", "wms:view", "webhook:use"],
+    dataScopes: { erp: "DEPT_AND_CHILDREN" },
+  },
+  {
+    key: "warehouse",
+    name: "仓库管理员",
+    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "wms:view", "wms:write", "wms:manage", "tms:view", "webhook:use"],
+  },
+  {
+    key: "dispatcher",
+    name: "运输调度",
+    permissions: [...DOCS_WRITER, "oa:view", "wms:view", "tms:view", "tms:write", "tms:manage", "webhook:use"],
+  },
+  { key: "driver", name: "司机", permissions: ["docs:view", "oa:view", "tms:view", "webhook:use"], dataScopes: { tms: "SELF" } },
+  {
+    key: "pm",
+    name: "项目经理",
+    permissions: [...DOCS_WRITER, "oa:view", "crm:view", "pms:view", "pms:write", "pms:manage", "webhook:use"],
+  },
+  {
+    key: "finance",
+    name: "财务",
+    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "erp:cost_view", "finance:view", "finance:payment", "finance:voucher", "finance:void", "webhook:use"],
+  },
+  {
+    key: "member",
+    name: "普通员工",
+    permissions: [...DOCS_WRITER, "oa:view", "pms:view", "webhook:use"],
+    dataScopes: { pms: "SELF" },
+    system: true,
+  },
 ];
+
+/** 角色模板的建表数据 */
+export function roleTemplateData(r: RoleTemplate) {
+  return {
+    key: r.key,
+    name: r.name,
+    description: r.description ?? null,
+    permissions: JSON.stringify(r.permissions),
+    permVersion: 2,
+    dataScopes: JSON.stringify(r.dataScopes ?? {}),
+    system: r.system ?? false,
+  };
+}
 
 /** 内置审批流程；purchase_order 由 ERP 采购单自动发起 */
 export const APPROVAL_FLOW_TEMPLATES: ApprovalFlowTemplate[] = [
@@ -120,7 +197,7 @@ export async function ensureWorkspaceDefaults(client: DbClient) {
     await client.role.upsert({
       where: { key: r.key },
       update: {},
-      create: { key: r.key, name: r.name, permissions: JSON.stringify(r.permissions), system: r.system ?? false },
+      create: roleTemplateData(r),
     });
   }
   for (const a of DEFAULT_ACCOUNTS) {
