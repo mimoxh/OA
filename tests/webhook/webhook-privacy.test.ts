@@ -358,9 +358,9 @@ describe("Orca 模型目录读写权限分层与页面折叠接线", () => {
     assert.match((await res.json()).error, /仅管理员/);
   });
 
-  it("Server Actions 权限接线：个人机器人 Action 面向登录成员，Orca 目录写/密钥 Action 严格限制 admin", () => {
+  it("Server Actions 权限接线：个人机器人 Action 需要 webhook:use，Orca 目录写/密钥 Action 需要 settings:orca_catalog", () => {
     const src = fs.readFileSync(path.join(root, "src/app/(app)/settings/webhooks/actions.ts"), "utf8");
-    const assertPerm = (fnName: string, expectedPerm: "null" | '"admin"') => {
+    const assertPerm = (fnName: string, expectedPerm: '"webhook:use"' | '"settings:orca_catalog"') => {
       const re = new RegExp(`export async function ${fnName}\\b[\\s\\S]*?return runAction\\(([^,]+),`);
       const m = src.match(re);
       assert.ok(m, `未找到 ${fnName}`);
@@ -374,7 +374,7 @@ describe("Orca 模型目录读写权限分层与页面折叠接线", () => {
       "deleteWebhookBotAction",
       "pingWebhookBotAction",
     ]) {
-      assertPerm(fn, "null");
+      assertPerm(fn, '"webhook:use"');
     }
     for (const fn of [
       "rotateOrcaSyncKeyAction",
@@ -383,13 +383,16 @@ describe("Orca 模型目录读写权限分层与页面折叠接线", () => {
       "removeOrcaCustomModelAction",
       "deleteOrcaSnapshotAction",
     ]) {
-      assertPerm(fn, '"admin"');
+      assertPerm(fn, '"settings:orca_catalog"');
     }
   });
 
   it("设置页接线：普通成员不传 syncKey，且主视图使用折叠按钮 OrcaCatalogButton 而非平铺面板", () => {
     const pageSrc = fs.readFileSync(path.join(root, "src/app/(app)/settings/webhooks/page.tsx"), "utf8");
-    assert.match(pageSrc, /await requireUser\(\)/);
+    // 旧版角色按兼容映射都带 webhook:use，普通成员仍可进入；机器人数据仍只按 createdById 返回本人的
+    assert.match(pageSrc, /await requirePermission\("webhook:use"\)/);
+    assert.match(pageSrc, /listOwnedWebhookConnectors\(db, user\.id\)/);
+    assert.match(pageSrc, /isAdmin = can\(user, "settings:orca_catalog"\)/);
     assert.ok(!pageSrc.includes('requirePermission("admin")'), "页面不应再仅限 admin 进入");
     assert.match(pageSrc, /isAdmin \? getSyncKeyInfo\(db\) : Promise\.resolve\(null\)/);
     assert.match(pageSrc, /<OrcaCatalogButton\b/);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { moduleSubPages, NAV_MODULES } from "@/lib/nav";
+import { expandRolePermissions } from "@/lib/permissions";
 import { parentRoutes, resolveBack } from "@/components/mobile/route-parent";
 
 const WORK_APPS = ["oa", "crm", "erp", "finance", "wms", "tms"];
@@ -15,12 +16,13 @@ describe("moduleSubPages（手机模块首页的子页面入口）", () => {
     }
   });
 
-  it("按权限过滤：没有 oa:edit 看不到流程管理", () => {
+  it("按权限过滤：没有 oa:flow 看不到流程管理（旧版 oa:edit 展开后包含 oa:flow）", () => {
     assert.deepEqual(
       moduleSubPages("oa", ["oa:view"]).map((i) => i.href),
       ["/oa/approvals", "/oa/announcements", "/oa/calendar"],
     );
-    assert.ok(moduleSubPages("oa", ["oa:edit"]).some((i) => i.href === "/oa/flows"));
+    assert.ok(moduleSubPages("oa", ["oa:view", "oa:flow"]).some((i) => i.href === "/oa/flows"));
+    assert.ok(moduleSubPages("oa", expandRolePermissions(["oa:edit"], 1)).some((i) => i.href === "/oa/flows"));
   });
 
   it("未知模块返回空", () => {
