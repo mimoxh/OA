@@ -1,14 +1,15 @@
-import { requirePermission } from "@/lib/auth/dal";
+import { can, requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
+import { listOwnedWebhookConnectors } from "@/lib/im/webhook-admin";
 import { decryptOptional, decryptSecret, maskTokenPrefix, maskUrl, parseHeadersJson } from "@/lib/im/webhook-crypto";
 import { normalizeTriggerMode, publicBaseUrl, replyEndpoint } from "@/lib/im/webhook-outbound";
 import { resolveRunMetadata, type ConnectorRunDefaults } from "@/lib/im/webhook-run-config";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { NewWebhookBotButton, WebhookBotList, type WebhookBotRow } from "@/components/settings/webhook-bots";
-import { OrcaCatalogPanel } from "@/components/settings/orca-catalog-panel";
+import { OrcaCatalogButton } from "@/components/settings/orca-catalog-panel";
 import { getSyncKeyInfo, listCustomModels } from "@/lib/im/orca-catalog-sync";
 
-export const metadata = { title: "Webhook 机器人" };
+export const metadata = { title: "我的 Webhook 机器人" };
 
 function safeMask(cipher: string): string {
   try {
@@ -32,21 +33,16 @@ function runDefaults(c: ConnectorRunDefaults) {
 }
 
 export default async function WebhooksPage() {
-  await requirePermission("admin");
-  const connectors = await db.webhookConnector.findMany({
-    orderBy: { createdAt: "asc" },
-    include: {
-      botUser: { select: { id: true, name: true, avatarColor: true, title: true, active: true } },
-      logs: { orderBy: { createdAt: "desc" }, take: 15 },
-    },
-  });
-  const [snapshots, customModels, syncKey] = await Promise.all([
+  const user = await requireUser();
+  const isAdmin = can(user, "admin");
+  const [connectors, snapshots, customModels, syncKey] = await Promise.all([
+    listOwnedWebhookConnectors(db, user.id),
     db.orcaCatalogSnapshot.findMany({
       orderBy: { syncedAt: "desc" },
       select: { sourceHost: true, sourceLabel: true, agentCount: true, modelCount: true, syncedAt: true, syncedVia: true },
     }),
     listCustomModels(db),
-    getSyncKeyInfo(db),
+    isAdmin ? getSyncKeyInfo(db) : Promise.resolve(null),
   ]);
   const rows: WebhookBotRow[] = connectors.map((c) => ({
     id: c.id,
@@ -77,31 +73,40 @@ export default async function WebhooksPage() {
     })),
   }));
 
+  const snapshotRows = snapshots.map((s) => ({
+    host: s.sourceHost,
+    label: s.sourceLabel,
+    agentCount: s.agentCount,
+    modelCount: s.modelCount,
+    syncedAt: s.syncedAt.toISOString(),
+    via: s.syncedVia,
+  }));
+
   return (
     <>
-      <TopBar crumbs={[{ label: "设置", href: "/settings" }, { label: "Webhook 机器人" }]} actions={<NewWebhookBotButton />} />
+      <TopBar
+        crumbs={[{ label: "设置", href: "/settings" }, { label: "我的 Webhook 机器人" }]}
+        mobileTitle="Webhook 机器人"
+        actions={
+          <>
+            <OrcaCatalogButton
+              isAdmin={isAdmin}
+              snapshots={snapshotRows}
+              customModels={customModels}
+              syncKey={syncKey}
+              fallbackBaseUrl={publicBaseUrl()}
+            />
+            <NewWebhookBotButton />
+          </>
+        }
+      />
       <Page wide>
         <PageHeader
           icon="🤖"
-          title="Webhook 机器人"
-          description={`把外部服务（如 Orca Bot）接入为通讯录联系人：单聊消息、群聊中 @ 它或回复它的消息会 POST 到 Outbound URL，外部服务再通过 Inbound Reply URL 回复。回调地址基于 ${publicBaseUrl()}（OA_PUBLIC_BASE_URL）。`}
+          title="我的 Webhook 机器人"
+          description={`管理仅你自己可见与使用的私有 Webhook 机器人（如 Orca Bot）：单聊消息、群聊中 @ 它或回复它的消息会 POST 到 Outbound URL，外部服务再通过 Inbound Reply URL 回复。回调地址基于 ${publicBaseUrl()}（OA_PUBLIC_BASE_URL）。`}
         />
         <WebhookBotList bots={rows} />
-        <div className="mt-6">
-          <OrcaCatalogPanel
-            snapshots={snapshots.map((s) => ({
-              host: s.sourceHost,
-              label: s.sourceLabel,
-              agentCount: s.agentCount,
-              modelCount: s.modelCount,
-              syncedAt: s.syncedAt.toISOString(),
-              via: s.syncedVia,
-            }))}
-            customModels={customModels}
-            syncKey={syncKey}
-            fallbackBaseUrl={publicBaseUrl()}
-          />
-        </div>
       </Page>
     </>
   );

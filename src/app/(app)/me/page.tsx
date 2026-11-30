@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ChevronRight, Settings, UserRound } from "lucide-react";
+import { Bot, ChevronRight, Settings, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import { requireUser } from "@/lib/auth/dal";
 import { hasPermission } from "@/lib/permissions";
@@ -7,7 +7,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { MeAppSection, MeLogout } from "./me-client";
 import { meLinks } from "./me-links";
 
-const ICONS = { profile: <UserRound />, admin: <Settings /> };
+const ICONS = { profile: <UserRound />, webhooks: <Bot />, admin: <Settings /> };
 
 export const metadata = { title: "我的" };
 
