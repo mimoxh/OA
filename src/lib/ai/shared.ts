@@ -63,12 +63,12 @@ export function botKindOf(user: {
 
 /** 内置工具：只读、按当前提问人的权限与数据范围执行 */
 export const AI_TOOL_DEFS = [
-  { name: "get_my_workbench_summary", label: "我的工作台摘要", description: "待我审批、我的任务、今日日程、未读公告" },
-  { name: "search_accessible_docs", label: "搜索可见文档", description: "按关键词搜索我有权查看的云文档" },
-  { name: "read_accessible_doc", label: "读取可见文档", description: "读取我有权查看的某篇文档正文" },
-  { name: "query_accessible_approvals", label: "查询可见审批", description: "按数据范围查询审批单" },
-  { name: "query_accessible_crm", label: "查询可见客户 / 商机", description: "按 CRM 数据范围查询客户、商机与跟进" },
-  { name: "query_accessible_projects", label: "查询可见项目", description: "按项目可见范围查询项目" },
+  { name: "get_my_workbench_summary", label: "我的工作台摘要", emoji: "📋", description: "待我审批、我的任务、今日日程、未读公告" },
+  { name: "search_accessible_docs", label: "搜索可见文档", emoji: "🔍", description: "按关键词搜索我有权查看的云文档" },
+  { name: "read_accessible_doc", label: "读取可见文档", emoji: "📖", description: "读取我有权查看的某篇文档正文" },
+  { name: "query_accessible_approvals", label: "查询可见审批", emoji: "📝", description: "按数据范围查询审批单" },
+  { name: "query_accessible_crm", label: "查询可见客户 / 商机", emoji: "👥", description: "按 CRM 数据范围查询客户、商机与跟进" },
+  { name: "query_accessible_projects", label: "查询可见项目", emoji: "📁", description: "按项目可见范围查询项目" },
 ] as const;
 
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
@@ -76,6 +76,87 @@ export const AI_TOOL_NAMES: AiToolName[] = AI_TOOL_DEFS.map((t) => t.name);
 
 export function aiToolLabel(name: string): string {
   return AI_TOOL_DEFS.find((t) => t.name === name)?.label ?? name;
+}
+
+export function aiToolEmoji(name: string): string {
+  return AI_TOOL_DEFS.find((t) => t.name === name)?.emoji ?? "⚙️";
+}
+
+const TOOL_PREVIEW_MAX = 40;
+
+/** 工具进度行，与 Hermes 消息网关的格式一致：`{emoji} {tool}` 或 `{emoji} {tool}："{preview}"`（预览截断到 40 字） */
+export function formatToolProgress(emoji: string, tool: string, preview?: string | null): string {
+  const p = (preview ?? "").replace(/\s+/g, " ").trim();
+  if (!p || p === tool) return `${emoji} ${tool}`;
+  return `${emoji} ${tool}："${p.length > TOOL_PREVIEW_MAX ? p.slice(0, TOOL_PREVIEW_MAX - 1) + "…" : p}"`;
+}
+
+// ── AI 回复消息 ──
+
+/**
+ * AI 机器人消息的 Tiptap doc 带 attrs：正文按 Markdown 渲染；progress 是工具进度行；
+ * pending 表示仍在生成（显示输入中动画）；notice 是命令回执等提示，不计入对话历史。
+ */
+export type AiReplyAttrs = { format: "markdown"; progress?: string[]; pending?: boolean; notice?: boolean };
+
+export function buildAiReplyDoc(text: string, extra: Omit<AiReplyAttrs, "format"> = {}) {
+  const attrs: AiReplyAttrs = { format: "markdown" };
+  if (extra.progress?.length) attrs.progress = extra.progress;
+  if (extra.pending) attrs.pending = true;
+  if (extra.notice) attrs.notice = true;
+  return {
+    type: "doc",
+    attrs,
+    content: text ? text.split("\n").map((line) => ({ type: "paragraph", ...(line ? { content: [{ type: "text", text: line }] } : {}) })) : [],
+  };
+}
+
+/** 会话列表等单行预览：去掉 AI 回复里的 Markdown 标记 */
+export function markdownPreview(text: string): string {
+  return text
+    .replace(/^\s*```.*$/gm, "")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*]|\d+[.)])\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
+    .replace(/\s*\n+\s*/g, " ")
+    .trim();
+}
+
+export function aiReplyAttrs(content: unknown): AiReplyAttrs | null {
+  const attrs = (content as { attrs?: unknown } | null)?.attrs as AiReplyAttrs | undefined;
+  return attrs && attrs.format === "markdown" ? attrs : null;
+}
+
+// ── 聊天中的斜杠命令（对齐 Hermes 消息网关的命名与回执） ──
+
+export const AI_CHAT_COMMANDS = [
+  { name: "new", args: "", description: "开启新会话，之前的对话不再作为上下文" },
+  { name: "reset", args: "", description: "重置会话（同 /new）" },
+  { name: "stop", args: "", description: "停止正在生成的回复" },
+  { name: "model", args: "[模型 | reset]", description: "查看或切换本会话使用的模型" },
+  { name: "help", args: "", description: "显示可用命令" },
+] as const;
+
+export type AiChatCommandName = (typeof AI_CHAT_COMMANDS)[number]["name"];
+
+/** Hermes 在飞书等平台支持、但 OA 无法经由 API Server 实现的命令：给出明确提示而不是当作普通消息 */
+export const HERMES_UNSUPPORTED_COMMANDS = new Set([
+  "retry", "undo", "status", "compress", "title", "resume", "usage", "insights", "personality", "reasoning", "voice",
+  "rollback", "bg", "btw", "approve", "deny", "always", "cancel", "sethome", "set-home", "whoami", "reload", "update",
+  "branch", "fast", "goal", "queue", "agents", "verbose", "yolo", "skills", "topic", "restart", "discard", "diff",
+  "footer", "copy", "tools", "toolsets", "platforms", "version", "debug", "billing", "login", "cron", "kanban", "skin",
+]);
+
+/** `/name args`：命令名必须紧跟斜杠，后面是空白或结尾（`/usr/bin` 这类路径不算命令） */
+export function parseAiCommand(text: string): { name: string; args: string } | null {
+  const m = /^\/([a-z][\w-]{0,31})(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  return m ? { name: m[1].toLowerCase(), args: (m[2] ?? "").trim() } : null;
+}
+
+export function aiHelpText(kind: "hermes" | "ai"): string {
+  const lines = AI_CHAT_COMMANDS.map((c) => `\`/${c.name}${c.args ? " " + c.args : ""}\` — ${c.description}`);
+  return [kind === "hermes" ? "📖 **Hermes 命令**" : "📖 **可用命令**", "", ...lines.map((l) => `- ${l}`)].join("\n");
 }
 
 export function parseStringArray(json: string | null | undefined): string[] {

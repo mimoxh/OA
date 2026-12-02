@@ -12,11 +12,22 @@ import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { queueMessagePush } from "@/lib/push/dispatch";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
-import { appendMessage, buildPlainTiptapDoc, requireMember, sendBotReplyMessage } from "@/lib/im/service";
+import { requireMember, sendBotReplyMessage } from "@/lib/im/service";
 import { streamChatCompletion, AiServiceError, type AiChatMessage, type AiEndpointConfig, type AiToolSpec } from "./client";
 import { hermesSessionHeaders } from "./hermes";
 import { decryptApiKey } from "./secret";
-import { aiToolLabel, HERMES_DEFAULT_MODEL, parseStringArray } from "./shared";
+import {
+  aiHelpText,
+  aiReplyAttrs,
+  aiToolEmoji,
+  aiToolLabel,
+  buildAiReplyDoc,
+  formatToolProgress,
+  HERMES_DEFAULT_MODEL,
+  HERMES_UNSUPPORTED_COMMANDS,
+  parseAiCommand,
+  parseStringArray,
+} from "./shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 
@@ -104,10 +115,13 @@ function clip(text: string): string {
   return text.length > MAX_REPLY_CHARS ? text.slice(0, MAX_REPLY_CHARS - 20) + "…（内容过长已截断）" : text;
 }
 
-async function writeBotMessage(client: DbClient, conversationId: string, messageId: string, text: string, userIds: string[]) {
+/** 回复的可见状态：正文（Markdown）、工具进度行、是否仍在生成 */
+type ReplyState = { text: string; progress: string[]; pending: boolean };
+
+async function writeBotMessage(client: DbClient, conversationId: string, messageId: string, s: ReplyState, userIds: string[]) {
   const updated = await client.message.update({
     where: { id: messageId },
-    data: { content: JSON.stringify(buildPlainTiptapDoc(text)), text },
+    data: { content: JSON.stringify(buildAiReplyDoc(s.text, { progress: s.progress, pending: s.pending })), text: s.text || PLACEHOLDER },
     include: { sender: { select: userLiteSelect } },
   });
   const dto = await toMessageDTO(client, updated);
@@ -117,30 +131,50 @@ async function writeBotMessage(client: DbClient, conversationId: string, message
 
 /** 节流写库 + 推送；写入按顺序串行，final() 等待最后一次写入完成 */
 function createUpdater(client: DbClient, conversationId: string, messageId: string, userIds: string[]) {
-  let latest = "";
-  let written = "";
+  let latest: ReplyState = { text: "", progress: [], pending: true };
+  let written = JSON.stringify(latest);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let chain: Promise<unknown> = Promise.resolve();
   const flush = () => {
     timer = null;
-    const text = latest;
-    if (text === written) return chain;
-    written = text;
-    chain = chain.then(() => writeBotMessage(client, conversationId, messageId, text, userIds)).catch((e) => console.error("[ai] 更新回复失败", e instanceof Error ? e.message : e));
+    const s = latest;
+    const key = JSON.stringify(s);
+    if (key === written) return chain;
+    written = key;
+    chain = chain.then(() => writeBotMessage(client, conversationId, messageId, s, userIds)).catch((e) => console.error("[ai] 更新回复失败", e instanceof Error ? e.message : e));
     return chain;
   };
   return {
-    set(text: string) {
-      latest = clip(text);
+    set(s: ReplyState) {
+      latest = { ...s, text: clip(s.text), progress: [...s.progress] };
       if (!timer) timer = setTimeout(flush, UPDATE_THROTTLE_MS);
     },
-    async final(text: string) {
-      latest = clip(text);
+    async final(s: ReplyState) {
+      latest = { ...s, text: clip(s.text), progress: [...s.progress] };
       if (timer) clearTimeout(timer);
       await flush();
-      return latest;
+      return latest.text;
     },
   };
+}
+
+/** 群聊里 `@机器人 /new` 这类消息：去掉开头对该机器人的 @ 后再识别命令 */
+function stripBotMention(text: string, botName: string): string {
+  let t = text.trim();
+  const prefix = `@${botName}`;
+  while (t.startsWith(prefix)) t = t.slice(prefix.length).trim();
+  return t;
+}
+
+const PREVIEW_ARGS = ["query", "keyword", "keywords", "q", "search", "title", "name"];
+
+/** 工具参数里适合展示的预览：关键词类参数（枚举值、ID 对用户没有意义） */
+function toolArgPreview(args: string): string | null {
+  try {
+    const v = JSON.parse(args) as Record<string, unknown>;
+    for (const k of PREVIEW_ARGS) if (typeof v?.[k] === "string" && (v[k] as string).trim()) return v[k] as string;
+  } catch {}
+  return null;
 }
 
 async function buildHistory(
@@ -168,11 +202,23 @@ async function buildHistory(
     },
     orderBy: { seq: "desc" },
     take: HISTORY_LIMIT,
-    select: { senderId: true, text: true, sender: { select: { name: true } } },
+    select: { senderId: true, text: true, content: true, sender: { select: { name: true } } },
   });
+  const isNotice = (content: string) => {
+    try {
+      return !!aiReplyAttrs(JSON.parse(content))?.notice;
+    } catch {
+      return false;
+    }
+  };
   return rows
     .reverse()
-    .filter((r) => r.text.trim() && !(r.senderId === agent.botUserId && (r.text.startsWith(ERROR_PREFIX) || r.text === PLACEHOLDER)))
+    .filter((r) => {
+      if (!r.text.trim()) return false;
+      // 命令与命令回执、失败提示、占位不作为对话上下文
+      if (r.senderId === agent.botUserId) return !(r.text.startsWith(ERROR_PREFIX) || r.text === PLACEHOLDER || isNotice(r.content));
+      return !parseAiCommand(stripBotMention(r.text, agent.botUser.name));
+    })
     .map((r): AiChatMessage =>
       r.senderId === agent.botUserId
         ? { role: "assistant", content: r.text }
@@ -189,21 +235,109 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: bo
   return base + ctx + tools;
 }
 
+async function sendNotice(client: DbClient, msg: TriggerMessage, botUserId: string, convType: string, text: string) {
+  const { flush } = await withRealtimeBuffer(() =>
+    client.$transaction((tx) =>
+      sendBotReplyMessage(tx, {
+        conversationId: msg.conversationId,
+        botUserId,
+        text,
+        doc: buildAiReplyDoc(text, { notice: true }),
+        replyToId: convType === "GROUP" ? msg.id : null,
+        threadRootId: msg.threadRootId,
+      }),
+    ),
+  );
+  await flush();
+}
+
+function abortRun(conversationId: string, botUserId: string): boolean {
+  const r = runs.get(runKey(conversationId, botUserId));
+  r?.controller.abort();
+  return !!r;
+}
+
+/** 开启新会话：Hermes 会话代次 +1（新的 Hermes session），此刻之前的消息不再带入 OpenAI 兼容接口的历史 */
+async function startNewSession(client: DbClient, conversationId: string, botUserId: string) {
+  abortRun(conversationId, botUserId);
+  const now = new Date();
+  await client.aiConversationState.upsert({
+    where: { conversationId_botUserId: { conversationId, botUserId } },
+    create: { conversationId, botUserId, sessionEpoch: 2, contextResetAt: now },
+    update: { sessionEpoch: { increment: 1 }, contextResetAt: now },
+  });
+}
+
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * 聊天中的斜杠命令，命名与回执对齐 Hermes 消息网关（飞书等平台）。
+ * 返回 null 表示不是 OA 处理的命令：Hermes 原样转发（可能是 Hermes 侧的技能命令），内置 AI 不会走到这里。
+ */
+async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, name: string, args: string): Promise<string | null> {
+  const { conversationId } = msg;
+  const { botUserId } = agent;
+  const hermes = agent.provider.kind === "HERMES";
+  switch (name) {
+    case "new":
+    case "reset":
+      await startNewSession(client, conversationId, botUserId);
+      return name === "new" ? "✨ 新会话已启动！" : "✨ 会话已重置！重新开始。";
+    case "stop":
+      return abortRun(conversationId, botUserId) ? "⚡ 已停止。你可以继续此会话。" : "没有可停止的活跃任务。";
+    case "help":
+      return aiHelpText(hermes ? "hermes" : "ai");
+    case "model": {
+      if (!args) {
+        const state = await getConversationState(client, conversationId, botUserId);
+        const current = effectiveModel(agent, agent.provider, state.modelOverride);
+        const models = parseStringArray(agent.provider.models);
+        const lines = [`当前：\`${current ?? "未指定"}\``];
+        if (models.length > 1) lines.push("", `可用：${models.map((m) => `\`${m}\``).join("、")}`, "", "发送 `/model 模型名` 切换，`/model reset` 恢复默认。");
+        return lines.join("\n");
+      }
+      try {
+        const reset = args.toLowerCase() === "reset";
+        const r = await setAiConversationModel(client, conversationId, botUserId, msg.sender!.id, reset ? null : args);
+        return reset ? `已清除本会话的模型覆盖 — 现在使用 \`${r.effective ?? "默认模型"}\`` : `已切换模型为 \`${r.model}\``;
+      } catch (e) {
+        return `${ERROR_PREFIX}${errorMessage(e)}`;
+      }
+    }
+  }
+  if (hermes) return HERMES_UNSUPPORTED_COMMANDS.has(name) ? `\`/${name}\` 需要 Hermes 消息网关，在 OA 中暂不支持。输入 /help 查看可用命令。` : null;
+  return `未知命令 \`/${name}\`。输入 /help 查看可用命令。`;
+}
+
 async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, viewer: AiViewer, convType: string) {
   const conversationId = msg.conversationId;
   const botUserId = agent.botUserId;
+  const disabled = !agent.enabled || !agent.provider.enabled || !agent.botUser.active;
+
+  if (!disabled) {
+    const cmd = parseAiCommand(stripBotMention(msg.text, agent.botUser.name));
+    if (cmd) {
+      const reply = await runChatCommand(client, agent, msg, cmd.name, cmd.args);
+      if (reply !== null) {
+        await sendNotice(client, msg, botUserId, convType, reply);
+        return;
+      }
+    }
+  }
+
   const userIds = await conversationUserIds(client, conversationId);
   const key = runKey(conversationId, botUserId);
+  // 生成中收到新消息：中断上一条，回复新消息（与 Hermes 网关默认的 interrupt 行为一致）
   runs.get(key)?.controller.abort();
 
-  const disabled = !agent.enabled || !agent.provider.enabled || !agent.botUser.active;
-  const placeholderText = disabled ? `${ERROR_PREFIX}该 AI Agent 已停用，暂时无法回复` : PLACEHOLDER;
+  const disabledText = `${ERROR_PREFIX}该 AI Agent 已停用，暂时无法回复`;
   const { result: placeholder, flush } = await withRealtimeBuffer(() =>
     client.$transaction((tx) =>
       sendBotReplyMessage(tx, {
         conversationId,
         botUserId,
-        text: placeholderText,
+        text: disabled ? disabledText : PLACEHOLDER,
+        doc: disabled ? buildAiReplyDoc(disabledText) : buildAiReplyDoc("", { pending: true }),
         replyToId: convType === "GROUP" ? msg.id : null,
         threadRootId: msg.threadRootId,
         silentPush: !disabled,
@@ -219,12 +353,13 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
   const updater = createUpdater(client, conversationId, messageId, userIds);
   const state = await getConversationState(client, conversationId, botUserId);
   const model = effectiveModel(agent, agent.provider, state.modelOverride);
+  // 不再额外发 typing：气泡里的输入中动画就是提示，单次 typing 事件 5 秒后过期反而会和已完成的回复同时出现
   await publishStatus(userIds, { conversationId, botUserId, messageId, status: "generating", model });
-  await publish([{ userIds: userIds.filter((u) => u !== botUserId), event: { type: "typing", conversationId, userId: botUserId } }]);
 
-  const toolLines: string[] = [];
+  const progress: string[] = [];
+  const seenToolCalls = new Set<string>();
   let content = "";
-  const compose = (suffix = "") => [toolLines.join("\n"), content.trim() ? content : "", suffix].filter(Boolean).join("\n\n") || PLACEHOLDER;
+  const push = () => updater.set({ text: content.trim() ? content : "", progress, pending: true });
   let status: AiRunStatus = "done";
   let errorText: string | undefined;
 
@@ -254,7 +389,17 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
         signal: entry.controller.signal,
         onDelta: (d) => {
           content += d;
-          updater.set(compose());
+          push();
+        },
+        // Hermes 在服务端执行自己的工具，只通过自定义 SSE 事件告知进度
+        onToolProgress: (p) => {
+          if (p.status === "completed") return;
+          if (p.toolCallId) {
+            if (seenToolCalls.has(p.toolCallId)) return;
+            seenToolCalls.add(p.toolCallId);
+          }
+          progress.push(formatToolProgress(p.emoji ?? "⚙️", p.tool, p.label));
+          push();
         },
       });
       if (!res.toolCalls.length || !offerTools || !toolCtx) {
@@ -265,12 +410,14 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
       content = roundStart;
       messages.push({ role: "assistant", content: res.content || null, tool_calls: res.toolCalls });
       for (const call of res.toolCalls) {
-        const label = aiToolLabel(call.function.name);
-        toolLines.push(`🔧 正在调用：${label}…`);
-        updater.set(compose());
+        const line = formatToolProgress(aiToolEmoji(call.function.name), aiToolLabel(call.function.name), toolArgPreview(call.function.arguments));
+        progress.push(line);
+        push();
         const outcome = await executeToolCall(call, enabledTools, toolCtx);
-        toolLines[toolLines.length - 1] = `🔧 ${outcome.ok ? "已调用" : "调用失败"}：${label}`;
-        updater.set(compose());
+        if (!outcome.ok) {
+          progress[progress.length - 1] = `${line}（失败）`;
+          push();
+        }
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(outcome.result).slice(0, 12000) });
       }
       if (entry.controller.signal.aborted) break;
@@ -281,18 +428,20 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
       status = "stopped";
     } else {
       status = "error";
-      errorText = e instanceof AiServiceError ? e.message : `AI 回复失败：${e instanceof Error ? e.message : String(e)}`;
-      if (!(e instanceof AiServiceError)) console.error("[ai] 生成失败", e instanceof Error ? e.message : e);
+      errorText = e instanceof AiServiceError ? e.message : `AI 回复失败：${errorMessage(e)}`;
+      if (!(e instanceof AiServiceError)) console.error("[ai] 生成失败", errorMessage(e));
     }
   } finally {
     if (runs.get(key) === entry) runs.delete(key);
   }
 
+  const body = content.trim() ? content : "";
+  const withSuffix = (suffix: string) => [body, suffix].filter(Boolean).join("\n\n");
   let finalText: string;
-  if (status === "stopped") finalText = compose(STOPPED_SUFFIX);
-  else if (status === "error") finalText = compose(`${ERROR_PREFIX}${errorText}`);
-  else finalText = content.trim() ? compose() : compose("（模型没有返回内容）");
-  finalText = await updater.final(finalText);
+  if (status === "stopped") finalText = withSuffix(STOPPED_SUFFIX);
+  else if (status === "error") finalText = withSuffix(`${ERROR_PREFIX}${errorText}`);
+  else finalText = body || "（模型没有返回内容）";
+  finalText = await updater.final({ text: finalText, progress, pending: false });
 
   await publishStatus(userIds, { conversationId, botUserId, messageId, status, model, ...(errorText ? { error: errorText } : {}) });
   try {
@@ -303,11 +452,11 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
       await flushPush();
     }
   } catch (e) {
-    console.error("[ai] 推送提醒失败", e instanceof Error ? e.message : e);
+    console.error("[ai] 推送提醒失败", errorMessage(e));
   }
 }
 
-// ── 会话级操作（停止 / 清空上下文 / 切换模型） ──
+// ── 会话级操作（停止 / 新会话 / 切换模型） ──
 
 type ChatAgent = AgentWithProvider;
 
@@ -337,22 +486,17 @@ export async function stopAiGeneration(client: DbClient, conversationId: string,
   return n;
 }
 
-/** 清空上下文：Hermes session 代次 +1（开启新 session），并且此刻之前的消息不再带入 OpenAI 兼容接口的历史 */
-export async function clearAiContext(client: DbClient, conversationId: string, botUserId: string, actorId: string) {
-  const { agent } = await requireChatAgent(client, conversationId, botUserId, actorId);
-  const actor = await client.user.findUnique({ where: { id: actorId }, select: { name: true } });
-  runs.get(runKey(conversationId, botUserId))?.controller.abort();
-  const now = new Date();
-  const state = await client.aiConversationState.upsert({
-    where: { conversationId_botUserId: { conversationId, botUserId } },
-    create: { conversationId, botUserId, sessionEpoch: 2, contextResetAt: now },
-    update: { sessionEpoch: { increment: 1 }, contextResetAt: now },
-  });
-  const text = `${actor?.name ?? "成员"} 清空了「${agent.botUser.name}」的上下文，之后的对话将重新开始`;
-  await appendMessage(client, { conversationId, senderId: null, type: "SYSTEM", content: { text }, text, readBy: actorId });
-  return { sessionEpoch: state.sessionEpoch, contextResetAt: now.toISOString() };
+/** 工具栏「新会话」：与聊天中发送 /new 效果相同，机器人回一条「新会话已启动」 */
+export async function clearAiContext(client: DbClient, conversationId: string, botUserId: string, actorId: string): Promise<{ ok: true }> {
+  await requireChatAgent(client, conversationId, botUserId, actorId);
+  await startNewSession(client, conversationId, botUserId);
+  const text = "✨ 新会话已启动！";
+  const { flush } = await withRealtimeBuffer(() =>
+    client.$transaction((tx) => sendBotReplyMessage(tx, { conversationId, botUserId, text, doc: buildAiReplyDoc(text, { notice: true }) })),
+  );
+  await flush();
+  return { ok: true };
 }
-
 /**
  * 切换本会话使用的模型：私有 Agent 仅创建者本人（即唯一可见者）可切换；
  * 共享 Agent 的可见成员只能在模型服务的模型列表内切换。传 null 恢复 Agent 默认。
@@ -369,14 +513,17 @@ export async function setAiConversationModel(client: DbClient, conversationId: s
     create: { conversationId, botUserId, modelOverride: value },
     update: { modelOverride: value },
   });
-  return { model: value, effective: effectiveModel(agent, agent.provider, value) };
+  const effective = effectiveModel(agent, agent.provider, value);
+  // 聊天里用 /model 切换时同步其他已打开的工具栏
+  const userIds = await conversationUserIds(client, conversationId);
+  await publish([{ userIds, event: { type: "ai.model", conversationId, botUserId, currentModel: effective, overridden: !!value } }]);
+  return { model: value, effective };
 }
 
 export type AiChatBot = {
   botUserId: string;
   name: string;
   kind: "hermes" | "ai";
-  providerName: string;
   models: string[];
   defaultModel: string | null;
   currentModel: string | null;
@@ -384,10 +531,9 @@ export type AiChatBot = {
   canSwitchModel: boolean;
   enabled: boolean;
   generating: boolean;
-  sessionEpoch: number;
 };
 
-/** IM 输入框上方 AI 工具栏的数据：只包含当前用户可见的、在该会话中的 AI Agent */
+/** IM 输入框上方 AI 工具栏的数据：只包含当前用户可见的、在该会话中的 AI Agent；不含会话标识等内部状态 */
 export async function getAiChatContext(client: DbClient, conversationId: string, viewerId: string): Promise<AiChatBot[]> {
   const agents = (await client.aiAgent.findMany({
     where: { botUser: { isBot: true, imMemberships: { some: { conversationId } } } },
@@ -409,15 +555,14 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
       botUserId: a.botUserId,
       name: a.botUser.name,
       kind: a.provider.kind === "HERMES" ? "hermes" : "ai",
-      providerName: a.provider.name,
       models: models.length ? models : defaultModel ? [defaultModel] : [],
       defaultModel,
       currentModel: effectiveModel(a, a.provider, st?.modelOverride ?? null),
       overridden: !!st?.modelOverride,
-      canSwitchModel: a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1,
+      // Hermes 通常只暴露一个 hermes-agent，没有可选模型时不显示切换入口
+      canSwitchModel: (a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1) && (a.provider.kind !== "HERMES" || models.length > 1),
       enabled: a.enabled && a.provider.enabled && a.botUser.active,
       generating: active.has(a.botUserId),
-      sessionEpoch: st?.sessionEpoch ?? 1,
     };
   });
 }

@@ -508,6 +508,8 @@ export async function sendBotReplyMessage(
     replyToId?: string | null;
     threadRootId?: string | null;
     silentPush?: boolean;
+    /** 自定义 Tiptap 文档（如带 attrs 的 AI 回复）；缺省时由 text 生成纯文本文档 */
+    doc?: object | null;
   },
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
   const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true } });
@@ -540,7 +542,7 @@ export async function sendBotReplyMessage(
   return appendMessage(client, {
     ...base,
     type: "TEXT",
-    content: buildPlainTiptapDoc(text),
+    content: input.doc ?? buildPlainTiptapDoc(text),
     text,
     links: extractLinks(text),
   });

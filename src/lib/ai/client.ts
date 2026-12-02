@@ -195,7 +195,23 @@ export type ChatRequest = {
   signal?: AbortSignal;
   timeoutMs?: number;
   onDelta?: (text: string) => void;
+  /** Hermes API Server 的自定义 SSE 事件 `hermes.tool.progress`（工具开始 / 结束） */
+  onToolProgress?: (p: HermesToolProgress) => void;
 };
+
+export type HermesToolProgress = { tool: string; emoji: string | null; label: string | null; toolCallId: string | null; status: string | null };
+
+function parseToolProgress(data: string): HermesToolProgress | null {
+  try {
+    const v = JSON.parse(data) as Record<string, unknown>;
+    const str = (x: unknown) => (typeof x === "string" && x ? x : null);
+    const tool = str(v.tool) ?? str(v.name);
+    if (!tool) return null;
+    return { tool, emoji: str(v.emoji), label: str(v.label) ?? str(v.preview), toolCallId: str(v.toolCallId) ?? str(v.tool_call_id), status: str(v.status) };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 调用 /v1/chat/completions：请求 SSE 流式返回，服务端不支持流式（返回 JSON）时自动回退。
@@ -233,12 +249,21 @@ export async function streamChatCompletion(cfg: AiEndpointConfig, req: ChatReque
   const toolCalls: AiToolCall[] = [];
   let done = false;
   const handleEvent = (raw: string) => {
-    const data = raw
-      .split(/\r?\n/)
+    const lines = raw.split(/\r?\n/);
+    const event = lines.find((l) => l.startsWith("event:"))?.slice(6).trim() ?? "";
+    const data = lines
       .filter((l) => l.startsWith("data:"))
       .map((l) => l.slice(5).trimStart())
       .join("\n");
     if (!data) return;
+    // Hermes 的自定义事件不是 chat.completion.chunk，不能按增量解析
+    if (event.startsWith("hermes.")) {
+      if (event === "hermes.tool.progress") {
+        const p = parseToolProgress(data);
+        if (p) req.onToolProgress?.(p);
+      }
+      return;
+    }
     if (data === "[DONE]") {
       done = true;
       return;
