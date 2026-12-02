@@ -132,6 +132,11 @@ model User {
 
   webhookConnector         WebhookConnector?  @relation("WebhookBot")
   webhookConnectorsCreated WebhookConnector[] @relation("WebhookCreator")
+
+  aiAgent            AiAgent?              @relation("AiAgentBot")
+  aiAgentsCreated    AiAgent[]             @relation("AiAgentCreator")
+  aiProvidersCreated AiProvider[]          @relation("AiProviderCreator")
+  aiConversationBots AiConversationState[] @relation("AiConversationBot")
 }
 
 model Notification {
@@ -1295,6 +1300,7 @@ model Conversation {
   attachments      Attachment[]
   calls            CallSession[]
   webhookRunConfig WebhookConversationConfig?
+  aiStates         AiConversationState[]
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -1461,6 +1467,78 @@ model WebhookDeliveryLog {
   createdAt      DateTime         @default(now())
 
   @@index([connectorId, createdAt])
+}
+
+// ───────────────────────────── IM：内置 AI Agent（Hermes / OpenAI 兼容） ─────────────────────────────
+
+// AI 模型服务：SYSTEM 由 settings:ai 管理员维护、全员可被共享 Agent 使用；PERSONAL 严格仅创建者本人可见
+model AiProvider {
+  id                  String    @id @default(cuid())
+  name                String
+  // HERMES | OPENAI_COMPATIBLE
+  kind                String
+  // 规范化后的根地址（不含末尾 / 与 /v1）
+  baseUrl             String
+  // AES-256-GCM 密文（src/lib/im/webhook-crypto.ts），明文永不返回前端
+  apiKeyEncrypted     String?
+  // JSON 字符串数组：可用模型 id
+  models              String    @default("[]")
+  defaultModel        String?
+  // 是否允许连接内网 / 本机地址（云元数据与链路本地地址始终拦截）
+  allowPrivateNetwork Boolean   @default(false)
+  enabled             Boolean   @default(true)
+  // SYSTEM | PERSONAL
+  scope               String    @default("PERSONAL")
+  createdById         String?
+  createdBy           User?     @relation("AiProviderCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  agents              AiAgent[]
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([scope])
+  @@index([createdById])
+}
+
+// AI Agent：以 isBot 影子账号出现在 IM 中
+model AiAgent {
+  id             String     @id @default(cuid())
+  botUserId      String     @unique
+  botUser        User       @relation("AiAgentBot", fields: [botUserId], references: [id], onDelete: Cascade)
+  providerId     String
+  provider       AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  // null 表示使用模型服务的默认模型
+  modelOverride  String?
+  systemPrompt   String?
+  temperature    Float?
+  // JSON 字符串数组：启用的内置工具名
+  enabledTools   String     @default("[]")
+  // PRIVATE（仅创建者）| ALL（全员）| ROLES（指定角色）
+  visibility     String     @default("PRIVATE")
+  // JSON 字符串数组：visibility = ROLES 时可见的角色 id
+  visibleRoleIds String     @default("[]")
+  enabled        Boolean    @default(true)
+  createdById    String?
+  createdBy      User?      @relation("AiAgentCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@index([providerId])
+  @@index([createdById])
+}
+
+// 会话 × AI 机器人的运行状态：模型切换与「清空上下文」（sessionEpoch 递增，contextResetAt 之前的消息不再带入）
+model AiConversationState {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId      String
+  botUser        User         @relation("AiConversationBot", fields: [botUserId], references: [id], onDelete: Cascade)
+  modelOverride  String?
+  sessionEpoch   Int          @default(1)
+  contextResetAt DateTime?
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([conversationId, botUserId])
 }
 
 // ───────────────────────────── IM：Orca 模型目录同步 ─────────────────────────────

@@ -585,7 +585,7 @@ export function NewRoleButton({
                       key: form.key,
                       name: form.name,
                       description: form.description,
-                      permissions: ["oa:view", "docs:view", "webhook:use"],
+                      permissions: ["oa:view", "docs:view", "webhook:use", "ai:use"],
                       copyFromId: form.copyFrom || null,
                     }),
                   {

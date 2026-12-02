@@ -43,11 +43,12 @@ describe("权限点兼容层：旧版 17 点展开", () => {
     }
   });
 
-  it("<m>:view 保持只读语义，<m>:edit 展开为模块全部动作，并附带 webhook:use", () => {
+  it("<m>:view 保持只读语义，<m>:edit 展开为模块全部动作，并附带 webhook:use 与 ai:use", () => {
     const view = expandRolePermissions(["crm:view"], 1);
-    assert.deepEqual(view.sort(), ["crm:view", "webhook:use"].sort());
+    assert.deepEqual(view.sort(), ["crm:view", "webhook:use", "ai:use"].sort());
     const edit = expandRolePermissions(["crm:edit"], 1);
-    for (const p of ["crm:view", "crm:write", "crm:manage", "webhook:use"]) assert.ok(edit.includes(p as never), p);
+    for (const p of ["crm:view", "crm:write", "crm:manage", "webhook:use", "ai:use"]) assert.ok(edit.includes(p as never), p);
+    assert.ok(!edit.includes("settings:ai" as never));
     assert.ok(!edit.includes("settings:members" as never));
   });
 
@@ -66,6 +67,7 @@ describe("权限点兼容层：旧版 17 点展开", () => {
     assert.deepEqual(expandRolePermissions(["crm:edit"], 2), []);
     assert.deepEqual(expandRolePermissions(["crm:manage"], 2), ["crm:view", "crm:manage"]);
     assert.ok(!expandRolePermissions(["crm:view"], 2).includes("webhook:use"));
+    assert.ok(!expandRolePermissions(["crm:view"], 2).includes("ai:use"));
   });
 
   it("normalizePermissions 去重、丢弃未知点、admin 独占", () => {
@@ -123,6 +125,7 @@ describe("多角色合并：权限取并集，数据范围取最宽", () => {
     const a = mergeRoleAccess([role(["crm:edit", "oa:view"], { permVersion: 1 })]);
     assert.ok(a.permissions.includes("crm:manage"));
     assert.ok(a.permissions.includes("webhook:use"));
+    assert.ok(a.permissions.includes("ai:use"));
   });
 
   it("任一角色含 admin 即为超级管理员，数据范围全部", () => {

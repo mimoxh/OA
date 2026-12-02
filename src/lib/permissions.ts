@@ -143,6 +143,11 @@ export const PERMISSION_GROUPS = [
         label: "我的 Webhook 机器人",
         description: "使用「我的 Webhook 机器人」与 Orca 模型目录按钮；机器人与密钥严格仅创建者本人可见",
       },
+      {
+        key: "ai:use",
+        label: "内置 AI 助手",
+        description: "使用可见的 AI Agent（Hermes / OpenAI 兼容），创建个人模型服务与私有 Agent；个人配置与密钥严格仅本人可见",
+      },
     ],
   },
   {
@@ -157,6 +162,12 @@ export const PERMISSION_GROUPS = [
       { key: "settings:apps", label: "应用管理", description: "全局启用 / 停用应用（建议仅超级管理员或受控授权）", danger: true },
       { key: "settings:audit", label: "操作审计", description: "查看全站操作审计日志" },
       { key: "settings:orca_catalog", label: "Orca 模型目录管理", description: "管理 Orca 目录同步密钥、自定义模型与快照" },
+      {
+        key: "settings:ai",
+        label: "AI 服务与共享 Agent 管理",
+        description: "管理系统级 AI 模型服务（Hermes / OpenAI 兼容）与全员 / 指定角色可见的共享 Agent；看不到他人的个人配置",
+        danger: true,
+      },
     ],
   },
 ] as const satisfies readonly PermissionGroup[];
@@ -181,7 +192,7 @@ const groupItems = (key: string) => (PERMISSION_GROUPS.find((g) => g.key === key
 /**
  * 旧权限点 → 细粒度权限点的兼容映射：
  * `<m>:view` 保持原来的「只读」语义（ERP 旧版查看可见成本价），`<m>:edit` 展开为该模块全部动作，
- * 旧版所有成员都能使用个人 Webhook 机器人，因此任何非空的旧角色都附带 `webhook:use`。
+ * 旧版所有成员都能使用个人 Webhook 机器人与内置 AI 助手，因此任何非空的旧角色都附带 `webhook:use` 与 `ai:use`。
  */
 export const LEGACY_MAP: Record<LegacyPermission, Permission[]> = {
   ...(Object.fromEntries(
@@ -235,7 +246,10 @@ export function expandRolePermissions(raw: readonly string[], version = 1): Perm
     else if (FINE_SET.has(p)) set.add(p as Permission);
   }
   if (set.has("admin")) return ["admin"];
-  if (version < 2 && raw.length > 0) set.add("webhook:use");
+  if (version < 2 && raw.length > 0) {
+    set.add("webhook:use");
+    set.add("ai:use");
+  }
   withImplied(set);
   return ALL_PERMISSIONS.filter((p) => set.has(p));
 }

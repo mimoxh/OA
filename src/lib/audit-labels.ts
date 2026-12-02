@@ -6,6 +6,8 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   app: "应用",
   webhook_connector: "Webhook 机器人",
   orca_catalog: "Orca 模型目录",
+  ai_provider: "AI 模型服务",
+  ai_agent: "AI Agent",
   document: "文档",
   approval: "审批",
   approval_flow: "审批流程",
