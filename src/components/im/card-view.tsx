@@ -2,13 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { AlertTriangle, ArrowUpRight, Sparkles } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import type { Card } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { cardAction } from "@/app/(app)/messages/actions";
+import { cancelAiDraftAction, confirmAiDraftAction } from "@/app/(app)/messages/ai-actions";
 
 const STRIP: Record<string, string> = {
   blue: "#2383e2",
@@ -27,7 +29,12 @@ const STATUS_CLS: Record<string, string> = {
 };
 
 /** 机器人/业务卡片 */
-export function CardView({ messageId, card }: { messageId: string; card: Card }) {
+export function CardView({ messageId, card, meId }: { messageId: string; card: Card; meId: string }) {
+  if (card.template === "ai_draft" && card.draft) return <DraftCardView card={card} meId={meId} />;
+  return <BizCardView messageId={messageId} card={card} />;
+}
+
+function BizCardView({ messageId, card }: { messageId: string; card: Card }) {
   const { run, pending } = useAction();
   const [rejectOpen, setRejectOpen] = useState(false);
   const [comment, setComment] = useState("");
@@ -138,6 +145,118 @@ export function CardView({ messageId, card }: { messageId: string; card: Card })
           />
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+const DRAFT_CONFIRM_LABEL: Record<string, string> = { create_doc: "确认创建", create_task: "确认创建", approval_draft: "确认并填写" };
+const DRAFT_LINK_LABEL: Record<string, string> = { create_doc: "打开文档", create_task: "查看任务", approval_draft: "继续填写并提交" };
+const DRAFT_DONE_LABEL: Record<string, string> = { create_doc: "已创建文档", create_task: "已创建任务", approval_draft: "已保存草稿" };
+
+type DraftOverride = { status: string; error?: string | null; href?: string | null };
+
+/** AI 写操作的待确认卡片：只有发起人本人看到确认 / 取消按钮，其他成员只能查看 */
+function DraftCardView({ card, meId }: { card: Card; meId: string }) {
+  const router = useRouter();
+  const draft = card.draft!;
+  const { run, pending } = useAction();
+  // 实时事件到达前先用操作结果刷新卡片；卡片内容更新后以服务端为准
+  const [override, setOverride] = useState<{ base: Card; v: DraftOverride } | null>(null);
+  const local = override?.base === card ? override.v : null;
+  const status = local?.status ?? draft.status;
+  const error = local ? local.error : draft.error;
+  const href = local?.href ?? card.link;
+  const isOwner = draft.ownerId === meId;
+  const actionable = status === "PENDING" || status === "FAILED";
+  const color = status === "CONFIRMED" ? "green" : status === "FAILED" ? "red" : status === "CANCELLED" ? "gray" : "blue";
+  const statusLabel = local
+    ? status === "CONFIRMED"
+      ? (DRAFT_DONE_LABEL[draft.kind] ?? "已确认")
+      : status === "FAILED"
+        ? "失败"
+        : status === "CANCELLED"
+          ? "已取消"
+          : "待确认"
+    : (card.status?.label ?? "待确认");
+
+  const confirm = () =>
+    run(() => confirmAiDraftAction({ draftId: draft.id }), {
+      refresh: false,
+      success: draft.kind === "approval_draft" ? "已保存审批草稿" : "已创建",
+      onSuccess: (r) => {
+        setOverride({ base: card, v: { status: r.status, error: r.error, href: r.result?.href ?? null } });
+        if (draft.kind === "approval_draft" && r.result?.href) router.push(r.result.href);
+      },
+    }).then((r) => {
+      if (!r.ok) setOverride({ base: card, v: { status: "FAILED", error: r.error } });
+    });
+  const cancel = () =>
+    run(() => cancelAiDraftAction({ draftId: draft.id }), {
+      refresh: false,
+      success: "已取消",
+      onSuccess: (r) => setOverride({ base: card, v: { status: r.status, error: null } }),
+    });
+
+  return (
+    <div className="w-[320px] max-w-[80vw] overflow-hidden rounded-lg border border-line bg-white shadow-card max-md:max-w-full" data-ai-draft={draft.kind}>
+      <div className="h-1" style={{ backgroundColor: STRIP[color] }} />
+      <div className="p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1 text-[11px] text-ink-3">
+            <Sparkles className="size-3 shrink-0 text-accent" />
+            <span className="truncate">AI 草稿 · {draft.kindLabel}</span>
+          </span>
+          <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", STATUS_CLS[color])}>{statusLabel}</span>
+        </div>
+        <div className="mt-1 break-words text-[14px] font-semibold leading-snug text-ink">{card.title}</div>
+        {card.body && <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2">{card.body}</div>}
+        {!!card.fields?.length && (
+          <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-sidebar p-2">
+            {card.fields.map((f, i) => (
+              <div key={i} className="contents">
+                <span className="text-xs text-ink-3">{f.label}</span>
+                <span className="truncate text-xs text-ink">{f.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {status === "FAILED" && error && (
+          <div className="mt-2 flex items-start gap-1.5 rounded-md bg-tag-red px-2 py-1.5 text-xs text-tag-red-ink">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">执行失败：{error}</span>
+          </div>
+        )}
+        {actionable && !isOwner && <div className="mt-2.5 border-t border-line pt-2.5 text-xs text-ink-3">仅 {draft.ownerName} 本人可以确认</div>}
+        {actionable && isOwner && (
+          <div className="mt-2.5 flex items-center gap-2 border-t border-line pt-2.5">
+            <button
+              disabled={pending}
+              onClick={confirm}
+              className="h-7 flex-1 rounded-md bg-accent px-3 text-[13px] font-medium text-white hover:bg-accent-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+            >
+              {status === "FAILED" ? "重新确认" : (DRAFT_CONFIRM_LABEL[draft.kind] ?? "确认")}
+            </button>
+            <button
+              disabled={pending}
+              onClick={cancel}
+              className="h-7 flex-1 rounded-md border border-line-strong px-3 text-[13px] text-ink hover:bg-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+            >
+              取消
+            </button>
+          </div>
+        )}
+        {status === "CONFIRMED" && href && (
+          <div className="mt-2.5 flex items-center border-t border-line pt-2.5">
+            <Link
+              href={href}
+              className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-line-strong px-3 text-[13px] text-ink-2 hover:bg-hover pointer-coarse:h-10 pointer-coarse:text-sm"
+            >
+              {DRAFT_LINK_LABEL[draft.kind] ?? "查看详情"}
+              <ArrowUpRight className="size-3.5" />
+            </Link>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

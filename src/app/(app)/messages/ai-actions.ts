@@ -1,10 +1,13 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { parseInput } from "@/lib/oa/validate";
 import { clearAiContext, getAiChatContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
+import { cancelDraft, confirmDraft } from "@/lib/ai/drafts";
+import { listAssistAgents } from "@/lib/ai/assist";
 
 const id = z.string().min(1);
 
@@ -38,4 +41,30 @@ export async function stopAiGenerationAction(input: z.input<typeof stopSchema>) 
 
 export async function fetchAiChatContextAction(conversationId: string) {
   return runAction(null, async (user) => getAiChatContext(db, parseInput(id, conversationId), user.id));
+}
+
+const draftSchema = z.object({ draftId: id });
+
+/** 确认 AI 待确认卡片：只有草稿发起人本人可以确认，按其当前权限执行；失败原因写回卡片并提示 */
+export async function confirmAiDraftAction(input: z.input<typeof draftSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(draftSchema, input);
+    const r = await confirmDraft(db, v.draftId, user.id);
+    if (r.status === "FAILED") throw new Error(r.error ?? "执行失败");
+    // 新文档要出现在侧栏文档树、新任务要出现在项目看板
+    revalidatePath("/", "layout");
+    return r;
+  });
+}
+
+export async function cancelAiDraftAction(input: z.input<typeof draftSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(draftSchema, input);
+    return cancelDraft(db, v.draftId, user.id);
+  });
+}
+
+/** 编辑器内联 AI 与工作台日报可选的 AI 助手（只含名称与类型） */
+export async function listAssistAgentsAction() {
+  return runAction(null, async (user) => listAssistAgents(db, user.id));
 }

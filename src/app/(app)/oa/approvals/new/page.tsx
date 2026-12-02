@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Flag, Send } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Flag, Send, Sparkles } from "lucide-react";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { parseFormSchema, parseSteps } from "@/lib/services/approval";
 import { parseFormData, toFormValues } from "@/lib/oa/form";
 import { getMemberOptions, previewSteps } from "@/lib/oa/server";
+import { approvalDraftPrefill } from "@/lib/ai/drafts";
 import { Card, EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Avatar } from "@/components/ui/avatar";
 import { NewApprovalForm } from "./new-approval-form";
@@ -75,6 +76,17 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
       defaultTitle = src.title;
     }
   }
+  const aiDraftId = str(sp.aiDraft);
+  let aiPrefilled = false;
+  if (aiDraftId && !fromId) {
+    const prefill = await approvalDraftPrefill(db, aiDraftId, user.id, flow.key);
+    if (prefill) {
+      const known = new Set(fields.map((f) => f.name));
+      initialValues = Object.fromEntries(Object.entries(prefill.formData).filter(([k]) => known.has(k)));
+      defaultTitle = prefill.title;
+      aiPrefilled = true;
+    }
+  }
 
   return (
     <>
@@ -95,6 +107,13 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
         {!flow.enabled ? (
           <EmptyState icon="⏸️" title="该流程已停用" description="请选择其他流程，或联系 OA 管理员启用" />
         ) : (
+          <>
+          {aiPrefilled && (
+            <div className="mb-5 flex items-start gap-2 rounded-md border border-line bg-sidebar px-3 py-2 text-[13px] text-ink-2">
+              <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent" />
+              已根据 AI 草稿预填表单，请核对并补全后再提交；提交前不会产生审批单。
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_300px]">
             <NewApprovalForm
               flowKey={flow.key}
@@ -155,6 +174,7 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
               </Card>
             </aside>
           </div>
+          </>
         )}
       </Page>
     </>

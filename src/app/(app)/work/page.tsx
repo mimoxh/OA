@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { RailPinButton } from "./rail-pin-button";
 import { TodoDeck } from "./todo-deck";
 import { WebFullLink } from "./web-full-link";
+import { DailyReportCard } from "./daily-report-card";
 
 function greeting(h: number) {
   if (h < 6) return { text: "夜深了", icon: "🌙" };
@@ -333,6 +334,8 @@ export default async function WorkPage() {
             {todoTotal > 0 ? ` · 你有 ${todoTotal} 项待办` : " · 今天没有待办事项"}
           </p>
         </header>
+
+        {(perm.oa || perm.pms) && <DailyReportCard canUseAi={can(user, "ai:use")} />}
 
         {/* 手机：待办（审批、任务、日程）放在最上方，左右滑动切换 */}
         {todoBlocks.length > 0 && (

@@ -532,7 +532,7 @@ export async function sendBotReplyMessage(
     silentPush: input.silentPush,
   };
   if (input.card) {
-    const card: Card = { ...input.card, template: "generic", actions: [] };
+    const card: Card = { ...input.card, template: "generic", actions: [], draft: null };
     const text = [card.title, card.body].filter(Boolean).join("\n").slice(0, 5000);
     return appendMessage(client, { ...base, type: "CARD", content: card, text, links: card.ref ? [card.ref] : [] });
   }

@@ -5,8 +5,11 @@ import { useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { NodeSelection } from "@tiptap/pm/state";
 import { CellSelection } from "@tiptap/pm/tables";
-import { Bold, Check, ChevronDown, Code, Highlighter, Italic, Link2, MessageSquarePlus, Strikethrough, Trash2, Underline, Unlink } from "lucide-react";
+import { Bold, Check, ChevronDown, Code, Highlighter, Italic, Link2, MessageSquarePlus, Sparkles, Strikethrough, Trash2, Underline, Unlink } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { INLINE_AI_ACTIONS, INLINE_AI_MAX_INPUT, type InlineAiAction } from "@/lib/ai/shared";
+import { selectionText } from "./inline-ai";
 
 function Btn({ active, onClick, title, children, className }: { active?: boolean; onClick: () => void; title: string; children: ReactNode; className?: string }) {
   return (
@@ -40,9 +43,19 @@ const BLOCK_TYPES = [
   { key: "code", label: "代码块", run: (e: Editor) => e.chain().focus().toggleCodeBlock().run() },
 ];
 
+export type AiSelection = { action: InlineAiAction; from: number; to: number; text: string };
+
 /** 选中文字时弹出的格式工具栏 */
-export function BubbleToolbar({ editor, onComment }: { editor: Editor; onComment: (sel: { from: number; to: number; quote: string }) => void }) {
-  const [mode, setMode] = useState<"main" | "link" | "turn">("main");
+export function BubbleToolbar({
+  editor,
+  onComment,
+  onAi,
+}: {
+  editor: Editor;
+  onComment: (sel: { from: number; to: number; quote: string }) => void;
+  onAi?: (sel: AiSelection) => void;
+}) {
+  const [mode, setMode] = useState<"main" | "link" | "turn" | "ai">("main");
   const [href, setHref] = useState("");
   const s = useEditorState({
     editor,
@@ -77,6 +90,17 @@ export function BubbleToolbar({ editor, onComment }: { editor: Editor; onComment
   const comment = () => {
     const { from, to } = editor.state.selection;
     onComment({ from, to, quote: editor.state.doc.textBetween(from, to, " ").slice(0, 500) });
+  };
+
+  const askAi = (action: InlineAiAction) => {
+    const { from, to } = editor.state.selection;
+    const text = selectionText(editor, from, to);
+    setMode("main");
+    if (text.length > INLINE_AI_MAX_INPUT) {
+      toast.error(`选中的文字过长，AI 一次最多处理 ${INLINE_AI_MAX_INPUT} 字`);
+      return;
+    }
+    onAi?.({ action, from, to, text });
   };
 
   const applyLink = () => {
@@ -133,6 +157,33 @@ export function BubbleToolbar({ editor, onComment }: { editor: Editor; onComment
           </div>
         ) : (
           <>
+            {onAi && (
+              <>
+                <div className="relative">
+                  <Btn title="AI 助手" active={mode === "ai"} onClick={() => setMode(mode === "ai" ? "main" : "ai")} className="px-2 text-accent hover:text-accent">
+                    <Sparkles />
+                    AI
+                    <ChevronDown className="!size-3" />
+                  </Btn>
+                  {mode === "ai" && (
+                    <div className="absolute left-0 top-full z-50 mt-1 w-32 rounded-md bg-white p-1 shadow-pop" data-inline-ai-menu>
+                      {INLINE_AI_ACTIONS.map((a) => (
+                        <button
+                          key={a.key}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => askAi(a.key)}
+                          className="flex h-7 w-full items-center rounded px-2 text-left text-[13px] hover:bg-hover pointer-coarse:h-9"
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <Sep />
+              </>
+            )}
             {s.editable && (
               <>
                 <div className="relative">

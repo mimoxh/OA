@@ -116,8 +116,19 @@ export type RefType =
   | "transport"
   | "event";
 
+/** AI 写操作的待确认卡片：只有 ownerId 本人可以确认 / 取消（服务端同样校验） */
+export type CardDraft = {
+  id: string;
+  kind: string;
+  kindLabel: string;
+  ownerId: string;
+  ownerName: string;
+  status: string;
+  error?: string | null;
+};
+
 export type Card = {
-  template: "approval" | "generic";
+  template: "approval" | "generic" | "ai_draft";
   title: string;
   body?: string | null;
   link?: string | null;
@@ -126,6 +137,7 @@ export type Card = {
   fields?: { label: string; value: string }[];
   status?: { label: string; color: "blue" | "green" | "red" | "gray" | "orange" } | null;
   actions?: { key: "approve" | "reject"; label: string }[];
+  draft?: CardDraft | null;
 };
 
 export type RefPreview = { type: RefType; id: string } & (

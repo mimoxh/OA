@@ -25,6 +25,7 @@ import {
   formatToolProgress,
   HERMES_DEFAULT_MODEL,
   HERMES_UNSUPPORTED_COMMANDS,
+  isAiWriteTool,
   parseAiCommand,
   parseStringArray,
 } from "./shared";
@@ -226,12 +227,15 @@ async function buildHistory(
     );
 }
 
-function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: boolean): string {
+function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: boolean, hasWriteTools: boolean): string {
   const base =
     agent.systemPrompt?.trim() ||
     `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
   const ctx = `\n\n当前提问人：${senderName}；当前时间：${new Date().toISOString()}。`;
-  const tools = hasTools ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" : "";
+  const tools = hasTools
+    ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" +
+      (hasWriteTools ? "\n起草文档、生成任务、预填审批这类写操作只会生成待确认卡片，必须由提问人本人在卡片上确认后才执行，不要说已经完成。" : "")
+    : "";
   return base + ctx + tools;
 }
 
@@ -368,13 +372,14 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const cfg = providerEndpoint(agent.provider);
     const enabledTools = parseStringArray(agent.enabledTools);
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
+    if (toolCtx) toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
     const tools: AiToolSpec[] = toolCtx ? toolSpecsFor(enabledTools, toolCtx) : [];
     const hermes = agent.provider.kind === "HERMES";
     const sender = msg.sender!;
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
-    const messages: AiChatMessage[] = [{ role: "system", content: systemPrompt(agent, sender.name, tools.length > 0) }, ...history, current];
+    const messages: AiChatMessage[] = [{ role: "system", content: systemPrompt(agent, sender.name, tools.length > 0, tools.some((t) => isAiWriteTool(t.function.name))) }, ...history, current];
     const headers = hermes ? hermesSessionHeaders(conversationId, botUserId, state.sessionEpoch) : undefined;
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {

@@ -137,6 +137,7 @@ model User {
   aiAgentsCreated    AiAgent[]             @relation("AiAgentCreator")
   aiProvidersCreated AiProvider[]          @relation("AiProviderCreator")
   aiConversationBots AiConversationState[] @relation("AiConversationBot")
+  aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
 }
 
 model Notification {
@@ -1301,6 +1302,7 @@ model Conversation {
   calls            CallSession[]
   webhookRunConfig WebhookConversationConfig?
   aiStates         AiConversationState[]
+  aiActionDrafts   AiActionDraft[]
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -1539,6 +1541,34 @@ model AiConversationState {
   updatedAt      DateTime     @updatedAt
 
   @@unique([conversationId, botUserId])
+}
+
+// AI 写操作的待确认卡片：AI 只生成草稿，提问人本人在卡片上确认后才以其身份与权限落库
+model AiActionDraft {
+  id             String        @id @default(cuid())
+  // create_doc | create_task | approval_draft
+  kind           String
+  // PENDING | CONFIRMED | CANCELLED | FAILED
+  status         String        @default("PENDING")
+  // JSON：AI 生成的草稿内容
+  payload        String        @default("{}")
+  // JSON：确认后的结果 { title, href }
+  result         String?
+  // 最近一次确认失败的原因（如无权限）
+  error          String?
+  userId         String
+  user           User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId      String?
+  // 展示该草稿的 CARD 消息
+  messageId      String?
+  decidedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([userId, status])
+  @@index([messageId])
 }
 
 // ───────────────────────────── IM：Orca 模型目录同步 ─────────────────────────────

@@ -571,23 +571,30 @@ function AgentFields({
         <Checkbox label="启用" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
       </div>
       <div className="rounded-md border border-line p-3 sm:col-span-2">
-        <div className="mb-1 text-xs font-medium text-ink-2">内置工具（只读）</div>
-        <p className="mb-2 text-xs text-ink-3">工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。</p>
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          {AI_TOOL_DEFS.map((t) => (
-            <Checkbox
-              key={t.name}
-              label={
-                <span>
-                  {t.label}
-                  <span className="ml-1 text-xs text-ink-3">{t.description}</span>
-                </span>
-              }
-              checked={form.enabledTools.includes(t.name)}
-              onChange={() => setForm({ ...form, enabledTools: toggle(form.enabledTools, t.name) })}
-            />
-          ))}
-        </div>
+        <div className="mb-1 text-xs font-medium text-ink-2">内置工具</div>
+        <p className="mb-2 text-xs text-ink-3">
+          工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
+        </p>
+        {(["read", "write"] as const).map((access) => (
+          <div key={access} className="mt-2 first:mt-0">
+            <div className="mb-1 text-[11px] text-ink-3">{access === "read" ? "只读查询" : "写操作（需本人确认）"}</div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {AI_TOOL_DEFS.filter((t) => t.access === access).map((t) => (
+                <Checkbox
+                  key={t.name}
+                  label={
+                    <span>
+                      {t.label}
+                      <span className="ml-1 text-xs text-ink-3">{t.description}</span>
+                    </span>
+                  }
+                  checked={form.enabledTools.includes(t.name)}
+                  onChange={() => setForm({ ...form, enabledTools: toggle(form.enabledTools, t.name) })}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
       <div className="sm:col-span-2">
         <span className="mb-1 block text-xs font-medium text-ink-2">头像颜色</span>
