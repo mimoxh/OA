@@ -30,6 +30,7 @@ import { BIZ_META } from "@/lib/im/biz-meta";
 import { getDesktopNotifyState, subscribeDesktopNotify, toggleDesktopNotify } from "@/lib/im/desktop-notify";
 import type { ConversationDTO } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
+import { markdownPreview } from "@/lib/ai/shared";
 import { useAction } from "@/components/ui/use-action";
 import { createGroupChat, openDirect, updateConversationPrefs } from "@/app/(app)/messages/actions";
 import { useConversations, useOnline } from "./store";
@@ -83,6 +84,7 @@ function previewText(conv: ConversationDTO): string {
   let body: string;
   if (lm.type === "CARD") body = `[卡片] ${lm.text}`;
   else if (lm.type === "IMAGE") body = "[图片]";
+  else if (conv.peerIsBot && (conv.peerBotKind === "hermes" || conv.peerBotKind === "ai")) body = markdownPreview(lm.text);
   else body = lm.text.replace(/\n/g, " ");
   if (conv.type === "GROUP" && lm.senderName && lm.type !== "SYSTEM") return `${lm.senderName}：${body}`;
   return body;

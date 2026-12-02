@@ -64,7 +64,7 @@ import { SearchDrawer } from "./search-drawer";
 import { WebhookRunConfigBar } from "./webhook-run-config-bar";
 import { AiChatToolbar } from "./ai-chat-toolbar";
 import type { AiChatBot } from "@/lib/ai/runtime";
-import { BOT_KIND_BADGE, BOT_KIND_TITLE } from "@/lib/ai/shared";
+import { AI_CHAT_COMMANDS, BOT_KIND_BADGE, BOT_KIND_TITLE } from "@/lib/ai/shared";
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MOBILE_DRAWER } from "./drawer";
@@ -328,6 +328,7 @@ export function ChatView({
             me={me}
             replyTo={replyTo}
             onClearReply={() => setReplyTo(null)}
+            commands={conv.type === "DIRECT" && liveAiBots.length > 0 ? AI_CHAT_COMMANDS : undefined}
             topBar={
               (runConfig && runBots.length > 0) || liveAiBots.length > 0 ? (
                 <>

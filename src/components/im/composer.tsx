@@ -33,7 +33,9 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
  * 每个输入框一条最新闭包：编辑器实例在 key 变化前不重建，PM 插件（suggestion/快捷键）
  * 通过此表拿到最新的成员列表与发送函数，避免在渲染期读写 ref。
  */
-const liveComposers = new Map<string, { items: () => MentionItem[]; send: () => void }>();
+const liveComposers = new Map<string, { items: () => MentionItem[]; send: () => void; key: (e: KeyboardEvent) => boolean }>();
+
+export type ComposerCommand = { name: string; args: string; description: string };
 
 type DocNode = { type?: string; text?: string; attrs?: { label?: string }; content?: DocNode[] };
 
@@ -49,10 +51,10 @@ function plainText(doc: DocNode): string {
     .join("\n");
 }
 
-const SendKey = Extension.create<{ onSend: () => void }>({
+const SendKey = Extension.create<{ onSend: () => void; onKey: (e: KeyboardEvent) => boolean }>({
   name: "imSend",
   addOptions() {
-    return { onSend: () => {} };
+    return { onSend: () => {}, onKey: () => false };
   },
   addProseMirrorPlugins() {
     return [
@@ -60,6 +62,10 @@ const SendKey = Extension.create<{ onSend: () => void }>({
         key: new PluginKey("imSend"),
         props: {
           handleKeyDown: (view, event) => {
+            if (!event.isComposing && !view.composing && this.options.onKey(event)) {
+              event.preventDefault();
+              return true;
+            }
             if (event.key !== "Enter" || event.shiftKey || event.isComposing || view.composing || event.keyCode === 229) {
               return false;
             }
@@ -81,6 +87,7 @@ export function Composer({
   threadRootId = null,
   compact = false,
   topBar,
+  commands,
 }: {
   conv: ConversationDTO;
   me: UserLite;
@@ -90,6 +97,8 @@ export function Composer({
   compact?: boolean;
   /** 显示在圆角输入框正上方的会话级控件条（如 Webhook 运行配置），窄屏放不下时横向滚动 */
   topBar?: ReactNode;
+  /** 输入 / 时提示的斜杠命令（如 AI 机器人单聊） */
+  commands?: readonly ComposerCommand[];
 }) {
   const convId = conv.id;
   const composerKey = threadRootId ? `${convId}:thread:${threadRootId}` : convId;
@@ -99,6 +108,9 @@ export function Composer({
   const lastTyping = useRef(0);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [slash, setSlash] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
 
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (conv.type === "GROUP") {
@@ -146,13 +158,15 @@ export function Composer({
             ? "回复话题…"
             : conv.type === "GROUP"
               ? "输入消息，@ 提及成员，可粘贴或拖入图片/文件"
-              : "输入消息，可粘贴或拖入图片/文件",
+              : commands?.length
+                ? "发消息，输入 / 查看命令"
+                : "输入消息，可粘贴或拖入图片/文件",
         }),
         Mention.configure({
           HTMLAttributes: { class: "doc-mention" },
           suggestion: mentionSuggestion(() => liveComposers.get(composerKey)?.items() ?? [], () => {}) as MentionOptions["suggestion"],
         }),
-        SendKey.configure({ onSend: () => liveComposers.get(composerKey)?.send() }),
+        SendKey.configure({ onSend: () => liveComposers.get(composerKey)?.send(), onKey: (e) => liveComposers.get(composerKey)?.key(e) ?? false }),
       ],
       editorProps: {
         attributes: {
@@ -163,6 +177,10 @@ export function Composer({
       },
       onUpdate: ({ editor: ed }) => {
         setEmpty(ed.isEmpty);
+        const m = /^\/([\w-]*)$/.exec(ed.getText());
+        setSlash(m ? m[1].toLowerCase() : null);
+        setSlashIndex(0);
+        if (!m) setSlashDismissed(false);
         if (!threadRootId) {
           const now = Date.now();
           if (now - lastTyping.current > 3000) {
@@ -252,9 +270,37 @@ export function Composer({
     setDraft(composerKey, null);
   };
 
+  const slashMatches = commands && slash !== null && !slashDismissed ? commands.filter((c) => c.name.startsWith(slash)) : [];
+  const activeSlash = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : 0;
+
+  const completeCommand = (c: ComposerCommand) => {
+    if (!editor || editor.isDestroyed) return;
+    editor.chain().focus().setContent(`/${c.name}${c.args ? " " : ""}`).focus("end").run();
+  };
+
+  /** 命令提示打开时接管方向键 / Tab / Enter / Esc；输入已是完整命令名时 Enter 直接发送 */
+  const onCommandKey = (e: KeyboardEvent): boolean => {
+    if (!slashMatches.length) return false;
+    const n = slashMatches.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      setSlashIndex((activeSlash + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+      return true;
+    }
+    if (e.key === "Escape") {
+      setSlashDismissed(true);
+      return true;
+    }
+    const c = slashMatches[activeSlash];
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && slash !== c.name)) {
+      completeCommand(c);
+      return true;
+    }
+    return false;
+  };
+
   // 每次渲染后刷新最新闭包，供创建期的 PM 插件回调使用
   useEffect(() => {
-    liveComposers.set(composerKey, { items: () => mentionItems, send });
+    liveComposers.set(composerKey, { items: () => mentionItems, send, key: onCommandKey });
     return () => {
       liveComposers.delete(composerKey);
     };
@@ -312,10 +358,37 @@ export function Composer({
       )}
       <div
         className={cn(
-          "rounded-lg border transition-colors focus-within:border-accent",
+          "relative rounded-lg border transition-colors focus-within:border-accent",
           dragging ? "border-accent bg-accent-soft/40" : "border-line-strong",
         )}
       >
+        {slashMatches.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="命令"
+            className="absolute bottom-full left-0 z-20 mb-1.5 w-80 max-w-full overflow-hidden rounded-lg border border-line bg-white p-1 shadow-card"
+            data-command-menu
+          >
+            {slashMatches.map((c, i) => (
+              <button
+                key={c.name}
+                type="button"
+                role="option"
+                aria-selected={i === activeSlash}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setSlashIndex(i)}
+                onClick={() => completeCommand(c)}
+                className={cn("flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1.5 text-left", i === activeSlash ? "bg-hover" : "")}
+              >
+                <span className="shrink-0 text-[13px] font-medium text-ink">
+                  /{c.name}
+                  {c.args && <span className="ml-1 font-normal text-ink-3">{c.args}</span>}
+                </span>
+                <span className="min-w-0 truncate text-xs text-ink-3">{c.description}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="max-h-36 overflow-y-auto">
           <EditorContent editor={editor} />
         </div>

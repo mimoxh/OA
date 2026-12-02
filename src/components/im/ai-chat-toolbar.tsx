@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Bot, ChevronDown, Cpu, Eraser, Loader2, Sparkles, Square } from "lucide-react";
+import { Bot, ChevronDown, Cpu, Loader2, MessageSquarePlus, Sparkles, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
-import { ConfirmButton } from "@/components/ui/common";
 import { useAction } from "@/components/ui/use-action";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
@@ -18,11 +17,11 @@ const PILL =
   "inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-xs outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-accent/15 disabled:cursor-default";
 const POPOVER_FIT = "max-h-(--radix-popover-content-available-height) max-w-[calc(100vw-16px)] overflow-y-auto";
 
-type StatusEvent = { conversationId?: unknown; botUserId?: unknown; status?: unknown; model?: unknown };
+type AiEvent = { conversationId?: unknown; botUserId?: unknown; status?: unknown; currentModel?: unknown; overridden?: unknown };
 
 /**
- * IM 输入框正上方的内置 AI 工具栏：选择 Agent（群里有多个时）、切换本会话模型、清空上下文、停止生成。
- * 生成状态来自实时事件 ai.status。
+ * IM 输入框正上方的 AI 工具栏，保持和普通联系人聊天一样简洁：选择 Agent（群里有多个时）、切换模型（可切换时）、
+ * 新会话（同 /new）、停止生成。生成状态来自实时事件 ai.status，聊天里 /model 切换来自 ai.model。
  */
 export function AiChatToolbar({ conversationId, bots: initialBots }: { conversationId: string; bots: AiChatBot[] }) {
   const { run, pending } = useAction();
@@ -37,11 +36,15 @@ export function AiChatToolbar({ conversationId, bots: initialBots }: { conversat
   useEffect(
     () =>
       subscribeRealtime((e) => {
-        if (e.type !== "ai.status") return;
-        const ev = e as StatusEvent;
+        if (e.type !== "ai.status" && e.type !== "ai.model") return;
+        const ev = e as AiEvent;
         if (ev.conversationId !== conversationId || typeof ev.botUserId !== "string") return;
         const botUserId = ev.botUserId;
-        setPatches((prev) => ({ ...prev, [botUserId]: { ...prev[botUserId], generating: ev.status === "generating" } }));
+        const p: Partial<AiChatBot> =
+          e.type === "ai.status"
+            ? { generating: ev.status === "generating" }
+            : { currentModel: typeof ev.currentModel === "string" ? ev.currentModel : null, overridden: ev.overridden === true };
+        setPatches((prev) => ({ ...prev, [botUserId]: { ...prev[botUserId], ...p } }));
       }),
     [conversationId],
   );
@@ -104,13 +107,9 @@ export function AiChatToolbar({ conversationId, bots: initialBots }: { conversat
             ))}
           </PopoverContent>
         </Popover>
-      ) : (
-        <span className="inline-flex h-7 max-w-36 shrink-0 items-center gap-1 px-1.5 text-xs text-ink-2" title={`${bot.name} · ${bot.providerName}`}>
-          {kindIcon(bot.kind)}
-          <span className="truncate">{BOT_KIND_BADGE[bot.kind]}</span>
-        </span>
-      )}
+      ) : null}
 
+      {bot.canSwitchModel && (
       <Popover
         open={open === "model"}
         onOpenChange={(v) => {
@@ -121,8 +120,8 @@ export function AiChatToolbar({ conversationId, bots: initialBots }: { conversat
         <PopoverTrigger asChild>
           <button
             type="button"
-            disabled={pending || !bot.canSwitchModel}
-            title={bot.canSwitchModel ? `本会话模型：${bot.currentModel ?? "默认"}${bot.overridden ? "（已切换）" : "（Agent 默认）"}` : `模型：${bot.currentModel ?? "默认"}（不可切换）`}
+            disabled={pending}
+            title="切换模型（也可以发送 /model）"
             aria-label="切换模型"
             className={cn(
               PILL,
@@ -131,15 +130,12 @@ export function AiChatToolbar({ conversationId, bots: initialBots }: { conversat
             )}
           >
             <Cpu className={cn("size-3.5 shrink-0", bot.overridden ? "text-accent" : "text-ink-3")} />
-            <span className="truncate font-mono text-[11px]">{bot.currentModel ?? "默认模型"}</span>
-            {bot.canSwitchModel && <ChevronDown className="size-3 shrink-0 opacity-50" />}
+            <span className="truncate text-xs">{bot.currentModel ?? "默认模型"}</span>
+            <ChevronDown className="size-3 shrink-0 opacity-50" />
           </button>
         </PopoverTrigger>
         <PopoverContent side="top" align="start" className={cn("w-72 p-1", POPOVER_FIT)} onKeyDown={onRunListKeyDown} onOpenAutoFocus={keepSoftKeyboardClosed}>
-          <div className="flex items-baseline justify-between gap-2 px-2 pb-1 pt-0.5">
-            <span className="text-xs font-medium text-ink-2">模型</span>
-            <span className="truncate text-[11px] text-ink-3">{bot.providerName}</span>
-          </div>
+          <div className="px-2 pb-1 pt-0.5 text-xs font-medium text-ink-2">模型</div>
           <RunOption selected={!bot.overridden} meta={bot.defaultModel ?? "未指定"} onSelect={() => chooseModel(null)}>
             跟随 Agent 默认
           </RunOption>
@@ -167,36 +163,30 @@ export function AiChatToolbar({ conversationId, bots: initialBots }: { conversat
           )}
         </PopoverContent>
       </Popover>
+      )}
 
-      <ConfirmButton
-        variant="ghost"
-        size="xs"
-        title={`清空「${bot.name}」的上下文？`}
-        description={
-          bot.kind === "hermes"
-            ? "将为本会话开启新的 Hermes session，之前的对话不再作为上下文。聊天记录本身不会删除。"
-            : "之后的提问不再携带此前的聊天记录作为上下文。聊天记录本身不会删除。"
-        }
-        confirmText="清空上下文"
+      <button
+        type="button"
         disabled={pending}
-        onConfirm={() => run(() => clearAiContextAction({ conversationId, botUserId: bot.botUserId }), { refresh: false, success: "已清空上下文" })}
-        className="h-7 shrink-0 px-1.5 text-xs font-normal text-ink-2"
-        aria-label="清空上下文"
+        onClick={() => void run(() => clearAiContextAction({ conversationId, botUserId: bot.botUserId }), { refresh: false })}
+        className={cn(PILL, "shrink-0 text-ink-2 hover:bg-hover hover:text-ink")}
+        title="开启新会话（也可以发送 /new），之前的对话不再作为上下文，聊天记录保留"
+        aria-label="新会话"
       >
-        <Eraser className="size-3.5 text-ink-3" />
-        <span className="max-sm:hidden">清空上下文</span>
-      </ConfirmButton>
+        <MessageSquarePlus className="size-3.5 text-ink-3" />
+        新会话
+      </button>
 
       {anyGenerating && (
         <button
           type="button"
           onClick={stop}
           className={cn(PILL, "shrink-0 bg-tag-red text-tag-red-ink hover:opacity-85")}
-          title="停止生成"
+          title="停止生成（也可以发送 /stop）"
           aria-label="停止生成"
         >
           {pending ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3 fill-current" />}
-          停止生成
+          停止
         </button>
       )}
     </div>
