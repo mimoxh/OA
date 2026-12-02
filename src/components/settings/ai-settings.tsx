@@ -1,0 +1,870 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { Bot, Download, MessageSquare, Pencil, Plus, Power, PlugZap, Server, Sparkles, Trash2 } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button, LinkButton } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/common";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
+import { Card, EmptyState, Section } from "@/components/ui/page";
+import { useAction } from "@/components/ui/use-action";
+import { ColorPicker } from "@/components/oa/color-picker";
+import { PALETTE } from "@/lib/oa/types";
+import { cn } from "@/lib/utils";
+import {
+  AI_PROVIDER_KIND_LABELS,
+  AI_TOOL_DEFS,
+  AI_VISIBILITY_LABELS,
+  BOT_KIND_BADGE,
+  BOT_KIND_BADGE_COLOR,
+  HERMES_DEFAULT_MODEL,
+  HERMES_DEFAULT_PORT,
+  aiToolLabel,
+  type AiAgentVisibility,
+  type AiProviderKind,
+  type AiProviderScope,
+  type AiToolName,
+} from "@/lib/ai/shared";
+import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } from "@/lib/ai/admin";
+import type { AiConnectionResult } from "@/lib/ai/client";
+import {
+  createAiAgentAction,
+  createAiProviderAction,
+  deleteAiAgentAction,
+  deleteAiProviderAction,
+  setAiAgentEnabledAction,
+  testAiProviderAction,
+  updateAiAgentAction,
+  updateAiProviderAction,
+} from "@/app/(app)/settings/ai/actions";
+
+const kindOf = (k: AiProviderKind): "hermes" | "ai" => (k === "HERMES" ? "hermes" : "ai");
+
+function KindBadge({ kind }: { kind: AiProviderKind }) {
+  const k = kindOf(kind);
+  return (
+    <Badge color={BOT_KIND_BADGE_COLOR[k]}>
+      {k === "hermes" ? <Bot className="mr-0.5 size-3" /> : <Sparkles className="mr-0.5 size-3" />}
+      {BOT_KIND_BADGE[k]}
+    </Badge>
+  );
+}
+
+function DL({ children }: { children: ReactNode }) {
+  return <dl className="mt-3 grid grid-cols-[96px_1fr] gap-x-3 gap-y-1 text-xs sm:grid-cols-[110px_1fr]">{children}</dl>;
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-ink-3">{label}</dt>
+      <dd className="min-w-0 break-words text-ink-2">{children}</dd>
+    </>
+  );
+}
+
+// ── 模型服务 ──
+
+type ProviderForm = {
+  name: string;
+  kind: AiProviderKind;
+  scope: AiProviderScope;
+  baseUrl: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  models: string;
+  defaultModel: string;
+  allowPrivateNetwork: boolean;
+  enabled: boolean;
+};
+
+const PRESETS: { kind: AiProviderKind; title: string; description: string; baseUrl: string; name: string }[] = [
+  {
+    kind: "HERMES",
+    title: "Hermes Agent（1Panel / 网关）",
+    description: "连接自建的 Hermes Agent API Server，带会话记忆与工具能力；同机 / 内网地址默认允许。",
+    baseUrl: `http://127.0.0.1:${HERMES_DEFAULT_PORT}`,
+    name: "Hermes Agent",
+  },
+  {
+    kind: "OPENAI_COMPATIBLE",
+    title: "OpenAI 兼容",
+    description: "OpenAI、DeepSeek、通义、Moonshot、Ollama、vLLM 等提供 /v1/chat/completions 的服务。",
+    baseUrl: "https://api.openai.com/v1",
+    name: "OpenAI 兼容服务",
+  },
+];
+
+function blankProvider(kind: AiProviderKind = "HERMES"): ProviderForm {
+  const preset = PRESETS.find((p) => p.kind === kind)!;
+  return {
+    name: preset.name,
+    kind,
+    scope: "PERSONAL",
+    baseUrl: preset.baseUrl,
+    apiKey: "",
+    clearApiKey: false,
+    models: kind === "HERMES" ? HERMES_DEFAULT_MODEL : "",
+    defaultModel: kind === "HERMES" ? HERMES_DEFAULT_MODEL : "",
+    allowPrivateNetwork: kind === "HERMES",
+    enabled: true,
+  };
+}
+
+const modelList = (s: string) =>
+  s
+    .split(/[\n,]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+function HermesHint() {
+  return (
+    <div className="rounded-md border border-line bg-sidebar px-3 py-2 text-xs leading-relaxed text-ink-2 sm:col-span-2" data-hermes-hint>
+      <div className="mb-0.5 font-medium text-ink">1Panel 部署 Hermes Agent 提示</div>
+      <ul className="list-disc space-y-0.5 pl-4">
+        <li>
+          在 1Panel 应用的环境变量中开启 API Server：<code>API_SERVER_ENABLED=true</code>，并设置 <code>API_SERVER_KEY</code>（即下方 API Key）。
+        </li>
+        <li>
+          默认端口 <code>{HERMES_DEFAULT_PORT}</code>：同机部署填 <code>http://127.0.0.1:{HERMES_DEFAULT_PORT}</code>，同一 Docker 网络可填{" "}
+          <code>http://hermes:{HERMES_DEFAULT_PORT}</code>；地址末尾的 <code>/v1</code> 可写可不写。
+        </li>
+        <li>OA 为每个会话使用独立的 Hermes session（X-Hermes-Session-Id），「清空上下文」会开启新 session。</li>
+      </ul>
+    </div>
+  );
+}
+
+function ProviderFields({
+  form,
+  setForm,
+  editing,
+  canManageShared,
+}: {
+  form: ProviderForm;
+  setForm: (f: ProviderForm) => void;
+  editing?: AiProviderView;
+  canManageShared: boolean;
+}) {
+  const { run, pending } = useAction();
+  const [result, setResult] = useState<AiConnectionResult | null>(null);
+  const models = modelList(form.models);
+  const test = (fill: boolean) =>
+    run(
+      () =>
+        testAiProviderAction({
+          id: editing?.id,
+          kind: form.kind,
+          baseUrl: form.baseUrl,
+          apiKey: form.clearApiKey ? undefined : form.apiKey || undefined,
+          allowPrivateNetwork: form.allowPrivateNetwork,
+        }),
+      {
+        refresh: false,
+        onSuccess: (r) => {
+          setResult(r);
+          if (!r.ok) return void toast.error(r.message);
+          if (fill && r.models.length) {
+            const def = form.defaultModel && r.models.includes(form.defaultModel) ? form.defaultModel : r.models[0];
+            setForm({ ...form, models: r.models.join("\n"), defaultModel: def });
+            toast.success(`已拉取 ${r.models.length} 个模型`);
+          } else toast.success(r.message);
+        },
+      },
+    );
+  return (
+    <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
+      {!editing && (
+        <div className="grid grid-cols-1 gap-2 sm:col-span-2 sm:grid-cols-2" role="radiogroup" aria-label="服务类型">
+          {PRESETS.map((p) => (
+            <button
+              key={p.kind}
+              type="button"
+              role="radio"
+              aria-checked={form.kind === p.kind}
+              data-preset={p.kind}
+              onClick={() => {
+                if (form.kind !== p.kind) setForm({ ...blankProvider(p.kind), scope: form.scope });
+                setResult(null);
+              }}
+              className={cn(
+                "rounded-lg border p-3 text-left transition-colors",
+                form.kind === p.kind ? "border-accent bg-accent-soft/60 ring-[3px] ring-accent/10" : "border-line hover:bg-hover",
+              )}
+            >
+              <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
+                {p.kind === "HERMES" ? <Bot className="size-4 text-tag-purple-ink" /> : <Sparkles className="size-4 text-tag-blue-ink" />}
+                {p.title}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-ink-3">{p.description}</p>
+            </button>
+          ))}
+        </div>
+      )}
+      {form.kind === "HERMES" && <HermesHint />}
+      <Field label="名称" required>
+        <Input value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+      </Field>
+      {canManageShared && !editing ? (
+        <Field label="归属" hint="系统级服务可供共享 Agent 使用；个人服务与密钥仅你本人可见">
+          <Select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value as AiProviderScope })}>
+            <option value="PERSONAL">个人（仅自己）</option>
+            <option value="SYSTEM">系统级（管理员维护）</option>
+          </Select>
+        </Field>
+      ) : (
+        <Field label="归属">
+          <Input value={(editing?.scope ?? form.scope) === "SYSTEM" ? "系统级" : "个人（仅自己）"} disabled />
+        </Field>
+      )}
+      <Field
+        label="服务地址"
+        required
+        className="sm:col-span-2"
+        hint={form.kind === "HERMES" ? `Hermes API Server 地址，例如 http://127.0.0.1:${HERMES_DEFAULT_PORT}` : "Base URL，例如 https://api.openai.com/v1"}
+      >
+        <Input value={form.baseUrl} className="font-mono" placeholder="https://…" onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
+      </Field>
+      <Field
+        label={form.kind === "HERMES" ? "API Key（API_SERVER_KEY）" : "API Key"}
+        className="sm:col-span-2"
+        hint={editing?.apiKeyMask ? `${editing.apiKeyMask}，留空则保持不变；明文不会再次显示` : "加密保存，保存后不再显示明文"}
+      >
+        <Input
+          type="password"
+          autoComplete="new-password"
+          value={form.apiKey}
+          disabled={form.clearApiKey}
+          className="font-mono"
+          placeholder={editing?.apiKeyMask ? "已配置，留空则保持不变" : "未配置"}
+          onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+        />
+      </Field>
+      {editing?.apiKeyMask && (
+        <Checkbox className="-mt-1 sm:col-span-2" label="清除已保存的 API Key" checked={form.clearApiKey} onChange={(e) => setForm({ ...form, clearApiKey: e.target.checked })} />
+      )}
+      <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+        <Button type="button" loading={pending} onClick={() => test(false)}>
+          <PlugZap className="size-3.5" />
+          测试连接
+        </Button>
+        <Button type="button" loading={pending} onClick={() => test(true)}>
+          <Download className="size-3.5" />
+          拉取模型
+        </Button>
+        {result && (
+          <span className={cn("text-xs", result.ok ? "text-emerald-700" : "text-danger")} data-test-result={result.ok ? "ok" : "fail"}>
+            {result.ok ? "✓ " : "✗ "}
+            {result.message}
+            {result.latencyMs ? ` · ${result.latencyMs}ms` : ""}
+          </span>
+        )}
+      </div>
+      <Field label="可用模型" className="sm:col-span-2" hint="每行一个；共享 Agent 的成员只能在此列表内切换模型">
+        <Textarea rows={3} value={form.models} className="font-mono text-xs" onChange={(e) => setForm({ ...form, models: e.target.value })} />
+      </Field>
+      <Field label="默认模型">
+        {models.length ? (
+          <Select value={form.defaultModel} onChange={(e) => setForm({ ...form, defaultModel: e.target.value })}>
+            <option value="">列表中的第一个</option>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Input value={form.defaultModel} className="font-mono" placeholder="例如 gpt-4o-mini" onChange={(e) => setForm({ ...form, defaultModel: e.target.value })} />
+        )}
+      </Field>
+      <div className="flex flex-col justify-end gap-1.5 pb-1">
+        <Checkbox
+          label="允许内网 / 本机地址"
+          checked={form.allowPrivateNetwork}
+          onChange={(e) => setForm({ ...form, allowPrivateNetwork: e.target.checked })}
+        />
+        <Checkbox label="启用" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+      </div>
+      <p className="text-xs text-ink-3 sm:col-span-2">云元数据地址（169.254.169.254 等链路本地地址）始终被拦截，且不跟随重定向。</p>
+    </div>
+  );
+}
+
+function providerPayload(form: ProviderForm) {
+  return {
+    name: form.name,
+    kind: form.kind,
+    baseUrl: form.baseUrl,
+    apiKey: form.clearApiKey ? undefined : form.apiKey || undefined,
+    models: modelList(form.models),
+    defaultModel: form.defaultModel || null,
+    allowPrivateNetwork: form.allowPrivateNetwork,
+    enabled: form.enabled,
+  };
+}
+
+export function NewProviderButton({ canManageShared, label = "添加模型服务" }: { canManageShared: boolean; label?: string }) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState(blankProvider());
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setForm(blankProvider());
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="primary" aria-label="添加模型服务">
+          <Plus className="size-3.5" />
+          <span>{label}</span>
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="lg"
+        title="添加模型服务"
+        description="选择服务类型，填写地址与 API Key 后可测试连接并拉取模型列表。"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={pending}
+              onClick={() =>
+                run(() => createAiProviderAction({ ...providerPayload(form), scope: form.scope }), {
+                  success: `已添加「${form.name}」`,
+                  onSuccess: () => setOpen(false),
+                })
+              }
+            >
+              保存
+            </Button>
+          </>
+        }
+      >
+        <ProviderFields form={form} setForm={setForm} canManageShared={canManageShared} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditProviderButton({ provider, canManageShared }: { provider: AiProviderView; canManageShared: boolean }) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const initial: ProviderForm = {
+    name: provider.name,
+    kind: provider.kind,
+    scope: provider.scope,
+    baseUrl: provider.baseUrl,
+    apiKey: "",
+    clearApiKey: false,
+    models: provider.models.join("\n"),
+    defaultModel: provider.defaultModel ?? "",
+    allowPrivateNetwork: provider.allowPrivateNetwork,
+    enabled: provider.enabled,
+  };
+  const [form, setForm] = useState(initial);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setForm(initial);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="ghost">
+          <Pencil className="size-3.5" />
+          编辑
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="lg"
+        title={`编辑「${provider.name}」`}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={pending}
+              onClick={() =>
+                run(() => updateAiProviderAction({ ...providerPayload(form), id: provider.id, clearApiKey: form.clearApiKey }), {
+                  success: "已保存",
+                  onSuccess: () => setOpen(false),
+                })
+              }
+            >
+              保存
+            </Button>
+          </>
+        }
+      >
+        <ProviderFields form={form} setForm={setForm} editing={provider} canManageShared={canManageShared} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ProviderCard({ provider, canManageShared }: { provider: AiProviderView; canManageShared: boolean }) {
+  const { run, pending } = useAction();
+  return (
+    <Card className="p-4" data-provider-card={provider.name}>
+      <div className="flex items-start gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-sidebar text-ink-2">
+          <Server className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-ink">{provider.name}</span>
+            <KindBadge kind={provider.kind} />
+            <Badge color={provider.scope === "SYSTEM" ? "orange" : "gray"}>{provider.scope === "SYSTEM" ? "系统级" : "个人"}</Badge>
+            {provider.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
+          </div>
+          <DL>
+            <Row label="类型">{AI_PROVIDER_KIND_LABELS[provider.kind]}</Row>
+            <Row label="服务地址">
+              <span className="font-mono">{provider.baseUrl}</span>
+            </Row>
+            <Row label="API Key">
+              <span data-api-key-mask>{provider.apiKeyMask ?? "未配置"}</span>
+            </Row>
+            <Row label="默认模型">
+              <span className="font-mono">{provider.defaultModel ?? "—"}</span>
+            </Row>
+            <Row label="可用模型">{provider.models.length ? `${provider.models.length} 个：${provider.models.slice(0, 6).join("、")}${provider.models.length > 6 ? "…" : ""}` : "—"}</Row>
+            <Row label="内网地址">{provider.allowPrivateNetwork ? "允许" : "不允许"}</Row>
+            <Row label="使用中的 Agent">{provider.agentCount}</Row>
+          </DL>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
+        <EditProviderButton provider={provider} canManageShared={canManageShared} />
+        <Button
+          variant="ghost"
+          loading={pending}
+          onClick={() =>
+            run(() => testAiProviderAction({ id: provider.id, kind: provider.kind, baseUrl: provider.baseUrl }), {
+              refresh: false,
+              onSuccess: (r) => (r.ok ? toast.success(`${r.message} · ${r.latencyMs}ms`) : toast.error(r.message)),
+            })
+          }
+        >
+          <PlugZap className="size-3.5" />
+          测试连接
+        </Button>
+        <ConfirmButton
+          variant="ghost"
+          danger
+          title={`删除「${provider.name}」`}
+          description={provider.agentCount ? `仍有 ${provider.agentCount} 个 Agent 在使用该服务，需先删除或改用其他服务。` : "删除后 API Key 一并销毁，此操作不可撤销。"}
+          confirmText="删除"
+          onConfirm={() => run(() => deleteAiProviderAction(provider.id), { success: "已删除" })}
+        >
+          <Trash2 className="size-3.5" />
+          删除
+        </ConfirmButton>
+      </div>
+    </Card>
+  );
+}
+
+// ── Agent ──
+
+type AgentForm = {
+  name: string;
+  title: string;
+  avatarColor: string;
+  providerId: string;
+  modelOverride: string;
+  systemPrompt: string;
+  temperature: string;
+  enabledTools: AiToolName[];
+  visibility: AiAgentVisibility;
+  visibleRoleIds: string[];
+  enabled: boolean;
+};
+
+function AgentFields({
+  form,
+  setForm,
+  data,
+}: {
+  form: AgentForm;
+  setForm: (f: AgentForm) => void;
+  data: Pick<AiSettingsData, "providerOptions" | "canManageShared" | "roles">;
+}) {
+  const shared = form.visibility !== "PRIVATE";
+  const options: AiProviderOption[] = data.providerOptions.filter((p) => !shared || p.scope === "SYSTEM");
+  const provider = data.providerOptions.find((p) => p.id === form.providerId);
+  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  return (
+    <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
+      <Field label="名称" required>
+        <Input value={form.name} maxLength={30} placeholder="例如：Hermes 助手" onChange={(e) => setForm({ ...form, name: e.target.value })} />
+      </Field>
+      <Field label="副标题">
+        <Input value={form.title} maxLength={30} placeholder="在通讯录与会话头展示" onChange={(e) => setForm({ ...form, title: e.target.value })} />
+      </Field>
+      {data.canManageShared && (
+        <Field label="可见范围" className="sm:col-span-2" hint={shared ? "共享 Agent 只能使用系统级模型服务；成员按自己的权限使用工具" : "仅你本人可见与使用（管理员也看不到）"}>
+          <Select
+            value={form.visibility}
+            onChange={(e) => {
+              const visibility = e.target.value as AiAgentVisibility;
+              const keep = visibility === "PRIVATE" || data.providerOptions.find((p) => p.id === form.providerId)?.scope === "SYSTEM";
+              setForm({ ...form, visibility, providerId: keep ? form.providerId : "", modelOverride: keep ? form.modelOverride : "" });
+            }}
+          >
+            {(["PRIVATE", "ALL", "ROLES"] as const).map((v) => (
+              <option key={v} value={v}>
+                {AI_VISIBILITY_LABELS[v]}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {form.visibility === "ROLES" && (
+        <div className="sm:col-span-2">
+          <span className="mb-1 block text-xs font-medium text-ink-2">可见角色</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+            {data.roles.map((r) => (
+              <Checkbox key={r.id} label={r.name} checked={form.visibleRoleIds.includes(r.id)} onChange={() => setForm({ ...form, visibleRoleIds: toggle(form.visibleRoleIds, r.id) })} />
+            ))}
+          </div>
+        </div>
+      )}
+      <Field label="模型服务" required hint={options.length ? undefined : shared ? "还没有系统级模型服务，请先在「模型服务」中添加" : "请先在「模型服务」中添加"}>
+        <Select value={form.providerId} onChange={(e) => setForm({ ...form, providerId: e.target.value, modelOverride: "" })}>
+          <option value="">请选择</option>
+          {options.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}（{AI_PROVIDER_KIND_LABELS[p.kind]} · {p.scope === "SYSTEM" ? "系统" : "个人"}）
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="模型" hint="成员可在聊天中按会话切换（共享 Agent 限服务的模型列表）">
+        {provider?.models.length ? (
+          <Select value={form.modelOverride} onChange={(e) => setForm({ ...form, modelOverride: e.target.value })}>
+            <option value="">跟随服务默认（{provider.defaultModel ?? provider.models[0]}）</option>
+            {provider.models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Input value={form.modelOverride} className="font-mono" placeholder="跟随服务默认" onChange={(e) => setForm({ ...form, modelOverride: e.target.value })} />
+        )}
+      </Field>
+      <Field label="系统提示词" className="sm:col-span-2" hint={provider?.kind === "HERMES" ? "Hermes 会话本身已有人设，这里的内容会作为附加 system 消息发送" : undefined}>
+        <Textarea rows={3} value={form.systemPrompt} maxLength={4000} placeholder="例如：你是公司内部助手，回答简洁，使用中文。" onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} />
+      </Field>
+      <Field label="温度" hint="0–2，留空使用服务默认">
+        <Input type="number" min={0} max={2} step={0.1} value={form.temperature} onChange={(e) => setForm({ ...form, temperature: e.target.value })} />
+      </Field>
+      <div className="flex items-end pb-1">
+        <Checkbox label="启用" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+      </div>
+      <div className="rounded-md border border-line p-3 sm:col-span-2">
+        <div className="mb-1 text-xs font-medium text-ink-2">内置工具（只读）</div>
+        <p className="mb-2 text-xs text-ink-3">工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。</p>
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {AI_TOOL_DEFS.map((t) => (
+            <Checkbox
+              key={t.name}
+              label={
+                <span>
+                  {t.label}
+                  <span className="ml-1 text-xs text-ink-3">{t.description}</span>
+                </span>
+              }
+              checked={form.enabledTools.includes(t.name)}
+              onChange={() => setForm({ ...form, enabledTools: toggle(form.enabledTools, t.name) })}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="sm:col-span-2">
+        <span className="mb-1 block text-xs font-medium text-ink-2">头像颜色</span>
+        <div className="flex items-center gap-3">
+          <Avatar name={form.name || "?"} color={form.avatarColor} size={36} />
+          <ColorPicker value={form.avatarColor} onChange={(c) => setForm({ ...form, avatarColor: c })} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function agentPayload(form: AgentForm) {
+  const t = form.temperature.trim();
+  return {
+    name: form.name,
+    title: form.title,
+    avatarColor: form.avatarColor,
+    providerId: form.providerId,
+    modelOverride: form.modelOverride || null,
+    systemPrompt: form.systemPrompt || null,
+    temperature: t ? Number(t) : null,
+    enabledTools: form.enabledTools,
+    visibility: form.visibility,
+    visibleRoleIds: form.visibility === "ROLES" ? form.visibleRoleIds : [],
+    enabled: form.enabled,
+  };
+}
+
+type AgentFormData = Pick<AiSettingsData, "providerOptions" | "canManageShared" | "roles">;
+
+export function NewAgentButton({ data }: { data: AgentFormData }) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const blank = (): AgentForm => ({
+    name: "",
+    title: "",
+    avatarColor: PALETTE[7],
+    providerId: data.providerOptions[0]?.id ?? "",
+    modelOverride: "",
+    systemPrompt: "",
+    temperature: "",
+    enabledTools: [],
+    visibility: "PRIVATE",
+    visibleRoleIds: [],
+    enabled: true,
+  });
+  const [form, setForm] = useState(blank);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setForm(blank());
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="primary" aria-label="新建 Agent">
+          <Plus className="size-3.5" />
+          <span>
+            新建<span className="max-sm:hidden"> Agent</span>
+          </span>
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="lg"
+        title="新建 AI Agent"
+        description="Agent 会作为联系人出现在通讯录与 IM 中：单聊直接对话，群聊中 @ 它或回复它的消息时回复。"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={pending}
+              onClick={() => run(() => createAiAgentAction(agentPayload(form)), { success: `已创建「${form.name}」`, onSuccess: () => setOpen(false) })}
+            >
+              创建
+            </Button>
+          </>
+        }
+      >
+        <AgentFields form={form} setForm={setForm} data={data} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormData }) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const initial: AgentForm = {
+    name: agent.name,
+    title: agent.title ?? "",
+    avatarColor: agent.avatarColor,
+    providerId: agent.providerId,
+    modelOverride: agent.modelOverride ?? "",
+    systemPrompt: agent.systemPrompt ?? "",
+    temperature: agent.temperature != null ? String(agent.temperature) : "",
+    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t)),
+    visibility: agent.visibility,
+    visibleRoleIds: agent.visibleRoleIds,
+    enabled: agent.enabled,
+  };
+  const [form, setForm] = useState(initial);
+  // 编辑时保留当前服务（即使它不在可选列表中，例如已停用的系统服务）
+  const withCurrent: AgentFormData = data.providerOptions.some((p) => p.id === agent.providerId)
+    ? data
+    : { ...data, providerOptions: [...data.providerOptions, { id: agent.providerId, name: agent.providerName, kind: agent.providerKind, scope: agent.providerScope, models: [], defaultModel: null }] };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setForm(initial);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="ghost">
+          <Pencil className="size-3.5" />
+          编辑
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="lg"
+        title={`编辑「${agent.name}」`}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={pending}
+              onClick={() => run(() => updateAiAgentAction({ ...agentPayload(form), id: agent.id }), { success: "已保存", onSuccess: () => setOpen(false) })}
+            >
+              保存
+            </Button>
+          </>
+        }
+      >
+        <AgentFields form={form} setForm={setForm} data={withCurrent} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData }) {
+  const { run } = useAction();
+  const roleNames = agent.visibleRoleIds.map((id) => data.roles.find((r) => r.id === id)?.name ?? "（已删除角色）");
+  return (
+    <Card className="p-4" data-agent-card={agent.name}>
+      <div className="flex items-start gap-3">
+        <Avatar name={agent.name} color={agent.avatarColor} size={40} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-ink">{agent.name}</span>
+            <KindBadge kind={agent.providerKind} />
+            <Badge color={agent.visibility === "PRIVATE" ? "gray" : "orange"}>{AI_VISIBILITY_LABELS[agent.visibility]}</Badge>
+            {agent.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
+          </div>
+          <div className="mt-0.5 text-xs text-ink-3">{agent.title || "—"}</div>
+          <DL>
+            <Row label="模型服务">
+              {agent.providerName}（{agent.providerScope === "SYSTEM" ? "系统" : "个人"}）
+            </Row>
+            <Row label="模型">
+              <span className="font-mono">{agent.effectiveModel ?? "—"}</span>
+              {!agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
+            </Row>
+            <Row label="内置工具">{agent.enabledTools.length ? agent.enabledTools.map(aiToolLabel).join("、") : "未启用"}</Row>
+            {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
+          </DL>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
+        {agent.manageable && (
+          <>
+            <EditAgentButton agent={agent} data={data} />
+            <ConfirmButton
+              variant="ghost"
+              danger={agent.enabled}
+              title={agent.enabled ? `停用「${agent.name}」` : `启用「${agent.name}」`}
+              description={agent.enabled ? "停用后不再回复，并从通讯录与选人中隐藏。" : "启用后恢复回复。"}
+              confirmText={agent.enabled ? "停用" : "启用"}
+              onConfirm={() => run(() => setAiAgentEnabledAction(agent.id, !agent.enabled), { success: agent.enabled ? "已停用" : "已启用" })}
+            >
+              <Power className="size-3.5" />
+              {agent.enabled ? "停用" : "启用"}
+            </ConfirmButton>
+            <ConfirmButton
+              variant="ghost"
+              danger
+              title={`删除「${agent.name}」`}
+              description="删除 Agent 配置与会话上下文，机器人账号保留为停用状态以显示历史消息。此操作不可撤销。"
+              confirmText="删除"
+              onConfirm={() => run(() => deleteAiAgentAction(agent.id), { success: "已删除" })}
+            >
+              <Trash2 className="size-3.5" />
+              删除
+            </ConfirmButton>
+          </>
+        )}
+        <span className="flex-1" />
+        {agent.enabled && (
+          <LinkButton variant="default" href={`/messages?to=${agent.botUserId}`}>
+            <MessageSquare className="size-3.5" />
+            发消息
+          </LinkButton>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function CardList({ children, empty }: { children: ReactNode[]; empty: ReactNode }) {
+  return children.length ? <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{children}</div> : <Card className="p-4">{empty}</Card>;
+}
+
+export function AiAgentsTab({ data }: { data: AiSettingsData }) {
+  const managedIds = new Set([...data.myAgents, ...data.sharedAgents].map((a) => a.id));
+  const available = data.availableAgents.filter((a) => !managedIds.has(a.id));
+  return (
+    <>
+      <Section title="我的 Agent">
+        <CardList
+          empty={
+            <EmptyState
+              icon={<Sparkles />}
+              title="还没有我的 Agent"
+              description={data.providerOptions.length ? "点击右上角「新建 Agent」，创建仅你可见的 AI 助手。" : "先在「模型服务」中添加 Hermes Agent 或 OpenAI 兼容服务，再创建 Agent。"}
+            />
+          }
+        >
+          {data.myAgents.map((a) => (
+            <AgentCard key={a.id} agent={a} data={data} />
+          ))}
+        </CardList>
+      </Section>
+      {data.canManageShared && (
+        <Section title="共享 Agent（全员 / 指定角色）">
+          <CardList empty={<EmptyState icon={<Bot />} title="暂无共享 Agent" description="新建 Agent 时将可见范围设为「全员可用」或「指定角色」。" />}>
+            {data.sharedAgents.map((a) => (
+              <AgentCard key={a.id} agent={a} data={data} />
+            ))}
+          </CardList>
+        </Section>
+      )}
+      {available.length > 0 && (
+        <Section title="对我开放的 Agent">
+          <CardList empty={null}>
+            {available.map((a) => (
+              <AgentCard key={a.id} agent={a} data={data} />
+            ))}
+          </CardList>
+        </Section>
+      )}
+    </>
+  );
+}
+
+export function AiProvidersTab({ data }: { data: AiSettingsData }) {
+  return (
+    <>
+      <Section title="我的模型服务">
+        <CardList empty={<EmptyState icon={<Server />} title="还没有个人模型服务" description="添加后仅你本人可见，API Key 加密保存且不会再次显示明文。" />}>
+          {data.personalProviders.map((p) => (
+            <ProviderCard key={p.id} provider={p} canManageShared={data.canManageShared} />
+          ))}
+        </CardList>
+      </Section>
+      {data.canManageShared && (
+        <Section title="系统级模型服务">
+          <CardList empty={<EmptyState icon={<Server />} title="暂无系统级模型服务" description="系统级服务可供共享 Agent 使用，成员看不到地址与密钥。" />}>
+            {data.systemProviders.map((p) => (
+              <ProviderCard key={p.id} provider={p} canManageShared />
+            ))}
+          </CardList>
+        </Section>
+      )}
+    </>
+  );
+}

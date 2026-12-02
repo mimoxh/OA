@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bot, Users } from "lucide-react";
+import { Bot, Sparkles, Users } from "lucide-react";
 import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { flattenDepartments } from "@/components/settings/dept-utils";
@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { contactsDeptScope } from "@/lib/contacts";
-import { visibleWebhookBotWhere } from "@/lib/im/webhook-admin";
+import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR, BOT_KIND_TITLE, botKindOf, type BotKind } from "@/lib/ai/shared";
 import { groupByPinyin, INDEX_LETTERS, letterAnchorId } from "@/lib/pinyin";
 import { cn } from "@/lib/utils";
 import { LetterIndex } from "./letter-index";
@@ -41,7 +42,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
 
   const BOTS_KEY = "bots";
   const showBotsOnly = deptId === BOTS_KEY;
-  const botWhere = visibleWebhookBotWhere(user.id);
+  const botWhere = visibleBotUserWhere(user);
   const [depts, counts, botCount] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
     db.user.groupBy({ by: ["departmentId"], where: { active: true, isBot: false }, _count: { _all: true } }),
@@ -65,15 +66,15 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           include: { department: { select: { name: true } }, role: { select: { name: true } } },
           orderBy: { name: "asc" },
         }),
-    // 机器人无部门且严格个人私有：仅在「全部成员」与「Webhook 机器人」分组下展示当前用户自己创建的机器人
+    // 机器人无部门：仅在「全部成员」与「机器人」分组下展示当前用户可见的机器人（自己的 Webhook 机器人 + 对自己开放的 AI Agent）
     deptIds
       ? Promise.resolve([])
       : db.user.findMany({
-          where: {
-            ...botWhere,
-            ...(q ? { OR: [{ name: { contains: q } }, { title: { contains: q } }] } : {}),
+          where: { AND: [botWhere, ...(q ? [{ OR: [{ name: { contains: q } }, { title: { contains: q } }] }] : [])] },
+          include: {
+            webhookConnector: { select: { description: true } },
+            aiAgent: { select: { provider: { select: { kind: true } } } },
           },
-          include: { webhookConnector: { select: { description: true } } },
           orderBy: { name: "asc" },
         }),
   ]);
@@ -89,7 +90,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const groups = groupByPinyin(users, (u) => u.name);
   const subDepts = scope ? flat.filter((d) => scope.children.some((c) => c.id === d.id)) : [];
 
-  const selectedName = showBotsOnly ? "Webhook 机器人" : deptId ? flat.find((d) => d.id === deptId)?.name ?? "部门" : "全部成员";
+  const selectedName = showBotsOnly ? "机器人" : deptId ? flat.find((d) => d.id === deptId)?.name ?? "部门" : "全部成员";
 
   return (
     <div className="flex min-h-app">
@@ -99,7 +100,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           {flat.map((d) => (
             <DeptLink key={d.id} href={hrefFor(d.id)} label={d.name} count={countMap.get(d.id) ?? 0} depth={d.depth} active={deptId === d.id} />
           ))}
-          {botCount > 0 && <DeptLink href={hrefFor(BOTS_KEY)} label="Webhook 机器人" count={botCount} active={showBotsOnly} />}
+          {botCount > 0 && <DeptLink href={hrefFor(BOTS_KEY)} label="机器人" count={botCount} active={showBotsOnly} />}
         </nav>
       </ContextPanel>
       <div className="min-w-0 flex-1">
@@ -110,7 +111,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
             {[
               { id: null, label: "全部成员", count: total },
               ...flat.map((d) => ({ id: d.id, label: d.name, count: countMap.get(d.id) ?? 0 })),
-              ...(botCount > 0 ? [{ id: BOTS_KEY, label: "Webhook 机器人", count: botCount }] : []),
+              ...(botCount > 0 ? [{ id: BOTS_KEY, label: "机器人", count: botCount }] : []),
             ].map((d) => {
               const active = (d.id ?? "") === deptId;
               return (
@@ -183,38 +184,43 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                 )),
               ])
             )}
-            {bots.map((b) => (
-              <MemberCard
-                key={b.id}
-                member={{
-                  id: b.id,
-                  name: b.name,
-                  email: "",
-                  phone: null,
-                  title: b.title ?? "Webhook 机器人",
-                  avatarColor: b.avatarColor,
-                  departmentName: null,
-                  roleName: "Webhook 机器人",
-                  isBot: true,
-                  description: b.webhookConnector?.description ?? null,
-                }}
-              >
-                <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-                  <Avatar name={b.name} color={b.avatarColor} size={36} />
-                  <span className="w-44 min-w-0 shrink-0">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-medium text-ink">{b.name}</span>
-                      <Badge color="purple">
-                        <Bot className="mr-0.5 size-3" />
-                        机器人
-                      </Badge>
+            {bots.map((b) => {
+              const kind: BotKind = botKindOf(b) ?? "webhook";
+              const description = kind === "webhook" ? (b.webhookConnector?.description ?? null) : b.title;
+              return (
+                <MemberCard
+                  key={b.id}
+                  member={{
+                    id: b.id,
+                    name: b.name,
+                    email: "",
+                    phone: null,
+                    title: b.title ?? BOT_KIND_TITLE[kind],
+                    avatarColor: b.avatarColor,
+                    departmentName: null,
+                    roleName: BOT_KIND_TITLE[kind],
+                    isBot: true,
+                    botKind: kind,
+                    description,
+                  }}
+                >
+                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
+                    <Avatar name={b.name} color={b.avatarColor} size={36} />
+                    <span className="w-44 min-w-0 shrink-0">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-ink">{b.name}</span>
+                        <Badge color={BOT_KIND_BADGE_COLOR[kind]}>
+                          {kind === "webhook" ? <Bot className="mr-0.5 size-3" /> : <Sparkles className="mr-0.5 size-3" />}
+                          {BOT_KIND_BADGE[kind]}
+                        </Badge>
+                      </span>
+                      <span className="block truncate text-xs text-ink-3">{BOT_KIND_TITLE[kind]}</span>
                     </span>
-                    <span className="block truncate text-xs text-ink-3">{b.title ?? "Webhook 机器人"}</span>
-                  </span>
-                  <span className="hidden min-w-0 flex-1 truncate text-sm text-ink-2 sm:block">{b.webhookConnector?.description ?? "—"}</span>
-                </button>
-              </MemberCard>
-            ))}
+                    <span className="hidden min-w-0 flex-1 truncate text-sm text-ink-2 sm:block">{description ?? "—"}</span>
+                  </button>
+                </MemberCard>
+              );
+            })}
           </div>
         </Page>
         <LetterIndex letters={INDEX_LETTERS} available={groups.map((g) => g.letter)} />

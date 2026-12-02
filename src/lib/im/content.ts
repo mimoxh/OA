@@ -104,5 +104,6 @@ export function parseMessageContent(input: unknown): ParsedMessageContent {
 
   const text = parts.join("\n");
   if (!text.trim() && mentionIds.size === 0) throw new Error("消息不能为空");
-  return { content, text, mentions: [...mentionIds], links: extractLinks(text) };
+  // 不保留 doc 级 attrs：AI 回复用它标记 Markdown / 工具进度，用户消息不能伪造
+  return { content: { type: "doc", content: content.content }, text, mentions: [...mentionIds], links: extractLinks(text) };
 }

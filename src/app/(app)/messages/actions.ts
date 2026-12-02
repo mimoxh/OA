@@ -28,6 +28,7 @@ import {
 import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
+import { dispatchAiReplies } from "@/lib/ai/runtime";
 import {
   resetConversationRunConfig,
   runConfigPatchSchema,
@@ -40,6 +41,12 @@ const id = z.string().min(1);
 function scheduleWebhooks(messageId: string, created: boolean) {
   if (!created) return;
   after(() => dispatchMessageWebhooks(messageId).then(() => undefined));
+}
+
+/** 同上：内置 AI Agent 的流式回复在响应结束后异步生成 */
+function scheduleAiReplies(messageId: string, created: boolean) {
+  if (!created) return;
+  after(() => dispatchAiReplies(messageId));
 }
 
 export async function openDirect(userId: string) {
@@ -85,6 +92,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
       }),
     );
     scheduleWebhooks(dto.id, created);
+    scheduleAiReplies(dto.id, created);
     return dto;
   });
 }

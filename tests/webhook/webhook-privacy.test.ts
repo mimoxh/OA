@@ -247,14 +247,16 @@ describe("通讯录 / 搜索 / IM 会话可见性与调用隔离", () => {
     assert.ok(members.some((m) => m.userId === aliceBot.botUserId));
   });
 
-  it("IM 选人（getMemberOptions botOwnerId）只包含真人与本人机器人；业务选人不含任何机器人", async () => {
+  it("IM 选人（getMemberOptions botViewer）只包含真人与本人机器人；业务选人不含任何机器人", async () => {
     const { getMemberOptions } = await import("@/lib/oa/server");
+    const { loadAiViewer } = await import("@/lib/ai/visibility");
+    const viewer = async (id: string) => (await loadAiViewer(db, id))!;
     const botsOf = async (opts: Parameters<typeof getMemberOptions>[0]) =>
       (await getMemberOptions(opts)).filter((m) => m.isBot).map((m) => m.id);
-    assert.deepEqual(await botsOf({ botOwnerId: alice.id }), [aliceBot.botUserId]);
-    assert.deepEqual(await botsOf({ botOwnerId: adminUser.id }), [adminBot.botUserId]);
+    assert.deepEqual(await botsOf({ botViewer: await viewer(alice.id) }), [aliceBot.botUserId]);
+    assert.deepEqual(await botsOf({ botViewer: await viewer(adminUser.id) }), [adminBot.botUserId]);
     assert.deepEqual(await botsOf({}), []);
-    const humans = (await getMemberOptions({ botOwnerId: bob.id })).filter((m) => !m.isBot).map((m) => m.id);
+    const humans = (await getMemberOptions({ botViewer: await viewer(bob.id) })).filter((m) => !m.isBot).map((m) => m.id);
     assert.ok([alice.id, bob.id, adminUser.id].every((id) => humans.includes(id)));
   });
 

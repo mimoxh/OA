@@ -6,6 +6,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { LinkButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Properties, Property } from "@/components/ui/page";
+import { BOT_KIND_TITLE, type BotKind } from "@/lib/ai/shared";
 
 export type ContactMember = {
   id: string;
@@ -17,6 +18,7 @@ export type ContactMember = {
   departmentName: string | null;
   roleName: string;
   isBot?: boolean;
+  botKind?: BotKind;
   description?: string | null;
 };
 
@@ -44,9 +46,13 @@ export function MemberCard({ member, children }: { member: ContactMember; childr
         </div>
         {member.isBot ? (
           <Properties>
-            <Property label="类型">Webhook 机器人</Property>
+            <Property label="类型">{BOT_KIND_TITLE[member.botKind ?? "webhook"]}</Property>
             <Property label="简介">{member.description || "—"}</Property>
-            <Property label="说明">单聊消息或群聊中 @ 它时，消息会转发给外部服务并由其自动回复</Property>
+            <Property label="说明">
+              {member.botKind && member.botKind !== "webhook"
+                ? "单聊消息或群聊中 @ 它时，由系统内置 AI 按你的权限自动回复"
+                : "单聊消息或群聊中 @ 它时，消息会转发给外部服务并由其自动回复"}
+            </Property>
           </Properties>
         ) : (
           <Properties>

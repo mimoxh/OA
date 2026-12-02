@@ -1,0 +1,425 @@
+/**
+ * 内置 AI 工具（OpenAI function calling）：全部只读，按「当前提问的真人用户」的权限、数据范围与应用启停执行，
+ * 不使用机器人账号或 Agent 创建者的身份，从而不会越权。
+ */
+import { endOfDay, startOfDay } from "date-fns";
+import type { Prisma } from "@/generated/prisma/client";
+import type { DbClient } from "@/lib/db";
+import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
+import { loadUserAccess } from "@/lib/auth/access";
+import {
+  approvalScopeWhere,
+  customerScopeWhere,
+  followUpScopeWhere,
+  opportunityScopeWhere,
+  projectScopeWhere,
+  type DataScopeMap,
+} from "@/lib/auth/data-scope";
+import { visibleSpaceWhere } from "@/lib/docs/access";
+import { canSeeAllApprovals } from "@/lib/oa/visibility";
+import { getDisabledApps } from "@/lib/apps-store";
+import type { AiToolCall, AiToolSpec } from "../client";
+import { AI_TOOL_DEFS, AI_TOOL_NAMES, type AiToolName } from "../shared";
+
+export type AiToolUser = {
+  id: string;
+  name: string;
+  permissions: string[];
+  dataScopes: DataScopeMap;
+  departmentId: string | null;
+  superAdmin: boolean;
+};
+
+export type AiToolContext = {
+  client: DbClient;
+  user: AiToolUser;
+  disabledApps: Set<ModuleKey>;
+  now?: Date;
+};
+
+export const MAX_TOOL_ROUNDS = 5;
+export const TOOL_TIMEOUT_MS = 10_000;
+const MAX_LIMIT = 20;
+
+/** 以真人用户身份加载工具上下文（停用账号 / 机器人返回 null） */
+export async function loadToolContext(client: DbClient, userId: string): Promise<AiToolContext | null> {
+  const [u, access, disabledApps] = await Promise.all([
+    client.user.findUnique({ where: { id: userId }, select: { id: true, name: true, active: true, isBot: true, departmentId: true } }),
+    loadUserAccess(client, userId),
+    getDisabledApps(client),
+  ]);
+  if (!u || !u.active || u.isBot || !access) return null;
+  return {
+    client,
+    disabledApps,
+    user: {
+      id: u.id,
+      name: u.name,
+      permissions: access.permissions,
+      dataScopes: access.dataScopes,
+      departmentId: u.departmentId,
+      superAdmin: access.superAdmin,
+    },
+  };
+}
+
+function allowed(ctx: AiToolContext, perm: Permission, app: ModuleKey): boolean {
+  return !ctx.disabledApps.has(app) && hasPermission(ctx.user.permissions, perm);
+}
+
+class ToolDenied extends Error {}
+
+function requireAccess(ctx: AiToolContext, perm: Permission, app: ModuleKey, label: string) {
+  if (ctx.disabledApps.has(app)) throw new ToolDenied(`「${label}」应用已停用`);
+  if (!hasPermission(ctx.user.permissions, perm)) throw new ToolDenied(`当前用户没有「${label}」的查看权限`);
+}
+
+type Args = Record<string, unknown>;
+
+const str = (v: unknown, max = 100) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const limitOf = (v: unknown, def = 10) => {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(n))) : def;
+};
+const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+const snippet = (text: string, q: string, len = 160) => {
+  const t = text.replace(/\s+/g, " ").trim();
+  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  const start = i > 40 ? i - 40 : 0;
+  return (start > 0 ? "…" : "") + t.slice(start, start + len) + (t.length > start + len ? "…" : "");
+};
+
+type ToolImpl = {
+  parameters: Record<string, unknown>;
+  /** 至少满足其一才向模型提供该工具 */
+  available: (ctx: AiToolContext) => boolean;
+  run: (ctx: AiToolContext, args: Args) => Promise<unknown>;
+};
+
+const docWhere = (ctx: AiToolContext): Prisma.DocumentWhereInput => ({
+  deletedAt: null,
+  isTemplate: false,
+  kind: { not: "row" },
+  space: visibleSpaceWhere(ctx.user),
+});
+
+const IMPLS: Record<AiToolName, ToolImpl> = {
+  get_my_workbench_summary: {
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    available: (ctx) => allowed(ctx, "oa:view", "oa") || allowed(ctx, "pms:view", "pms"),
+    async run(ctx) {
+      const { client, user } = ctx;
+      const now = ctx.now ?? new Date();
+      const out: Record<string, unknown> = { user: user.name, now: now.toISOString() };
+      if (allowed(ctx, "oa:view", "oa")) {
+        const todoWhere: Prisma.ApprovalInstanceWhereInput = { status: "PENDING", tasks: { some: { approverId: user.id, status: "PENDING" } } };
+        const [todoCount, todos, events, unreadCount, announcements] = await Promise.all([
+          client.approvalInstance.count({ where: todoWhere }),
+          client.approvalInstance.findMany({
+            where: todoWhere,
+            orderBy: { createdAt: "desc" },
+            take: 5,
+            select: { id: true, no: true, title: true, createdAt: true, flow: { select: { name: true } }, applicant: { select: { name: true } } },
+          }),
+          client.calendarEvent.findMany({
+            where: {
+              AND: [
+                { OR: [{ organizerId: user.id }, { attendees: { some: { userId: user.id } } }] },
+                { startAt: { lte: endOfDay(now) } },
+                { endAt: { gte: startOfDay(now) } },
+              ],
+            },
+            orderBy: { startAt: "asc" },
+            take: 10,
+            select: { title: true, startAt: true, endAt: true, location: true, allDay: true },
+          }),
+          client.announcement.count({ where: { reads: { none: { userId: user.id } } } }),
+          client.announcement.findMany({
+            where: { reads: { none: { userId: user.id } } },
+            orderBy: [{ pinned: "desc" }, { publishedAt: "desc" }],
+            take: 3,
+            select: { id: true, title: true, category: true, publishedAt: true },
+          }),
+        ]);
+        out.approvalsTodo = {
+          count: todoCount,
+          items: todos.map((a) => ({ no: a.no, title: a.title, flow: a.flow.name, applicant: a.applicant.name, createdAt: iso(a.createdAt), href: `/oa/approvals/${a.id}` })),
+        };
+        out.todayEvents = events.map((e) => ({ title: e.title, startAt: iso(e.startAt), endAt: iso(e.endAt), location: e.location, allDay: e.allDay }));
+        out.unreadAnnouncements = {
+          count: unreadCount,
+          items: announcements.map((a) => ({ title: a.title, category: a.category, publishedAt: iso(a.publishedAt), href: `/oa/announcements/${a.id}` })),
+        };
+      }
+      if (allowed(ctx, "pms:view", "pms")) {
+        const where: Prisma.TaskWhereInput = { assigneeId: user.id, status: { not: "DONE" } };
+        const [count, tasks] = await Promise.all([
+          client.task.count({ where }),
+          client.task.findMany({
+            where,
+            orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+            take: 8,
+            select: { title: true, status: true, priority: true, dueDate: true, project: { select: { name: true } } },
+          }),
+        ]);
+        out.myTasks = {
+          count,
+          items: tasks.map((t) => ({ title: t.title, status: t.status, priority: t.priority, dueDate: iso(t.dueDate), project: t.project.name })),
+        };
+      }
+      return out;
+    },
+  },
+
+  search_accessible_docs: {
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "搜索关键词（标题或正文）" },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    available: (ctx) => allowed(ctx, "docs:view", "docs"),
+    async run(ctx, args) {
+      requireAccess(ctx, "docs:view", "docs", "云文档");
+      const q = str(args.query);
+      if (!q) throw new ToolDenied("请提供搜索关键词");
+      const docs = await ctx.client.document.findMany({
+        where: { AND: [docWhere(ctx), { OR: [{ title: { contains: q } }, { text: { contains: q } }] }] },
+        orderBy: { updatedAt: "desc" },
+        take: limitOf(args.limit),
+        select: { id: true, title: true, text: true, updatedAt: true, space: { select: { name: true } } },
+      });
+      return {
+        count: docs.length,
+        items: docs.map((d) => ({ id: d.id, title: d.title || "无标题", space: d.space.name, snippet: snippet(d.text, q), updatedAt: iso(d.updatedAt), href: `/docs/${d.id}` })),
+      };
+    },
+  },
+
+  read_accessible_doc: {
+    parameters: {
+      type: "object",
+      properties: { documentId: { type: "string", description: "文档 id（来自 search_accessible_docs）" } },
+      required: ["documentId"],
+      additionalProperties: false,
+    },
+    available: (ctx) => allowed(ctx, "docs:view", "docs"),
+    async run(ctx, args) {
+      requireAccess(ctx, "docs:view", "docs", "云文档");
+      const id = str(args.documentId, 64);
+      const doc = id
+        ? await ctx.client.document.findFirst({
+            where: { AND: [docWhere(ctx), { id }] },
+            select: { id: true, title: true, text: true, updatedAt: true, space: { select: { name: true } } },
+          })
+        : null;
+      // 不存在与无权查看返回同一结果，避免探测
+      if (!doc) throw new ToolDenied("文档不存在或当前用户无权查看");
+      const MAX = 6000;
+      return {
+        id: doc.id,
+        title: doc.title || "无标题",
+        space: doc.space.name,
+        updatedAt: iso(doc.updatedAt),
+        href: `/docs/${doc.id}`,
+        text: doc.text.slice(0, MAX),
+        truncated: doc.text.length > MAX,
+      };
+    },
+  },
+
+  query_accessible_approvals: {
+    parameters: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["todo", "applied", "visible"], description: "todo=待我审批，applied=我发起的，visible=我可见的全部" },
+        status: { type: "string", enum: ["PENDING", "APPROVED", "REJECTED", "WITHDRAWN"] },
+        keyword: { type: "string", description: "按标题或单号过滤" },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
+      },
+      additionalProperties: false,
+    },
+    available: (ctx) => allowed(ctx, "oa:view", "oa"),
+    async run(ctx, args) {
+      requireAccess(ctx, "oa:view", "oa", "OA 审批");
+      const { client, user } = ctx;
+      const and: Prisma.ApprovalInstanceWhereInput[] = [await approvalScopeWhere(client, user, { all: canSeeAllApprovals(user) })];
+      const scope = str(args.scope, 20) || "visible";
+      if (scope === "todo") and.push({ status: "PENDING", tasks: { some: { approverId: user.id, status: "PENDING" } } });
+      if (scope === "applied") and.push({ applicantId: user.id });
+      const status = str(args.status, 20);
+      if (["PENDING", "APPROVED", "REJECTED", "WITHDRAWN"].includes(status)) and.push({ status: status as "PENDING" });
+      const kw = str(args.keyword);
+      if (kw) and.push({ OR: [{ title: { contains: kw } }, { no: { contains: kw } }] });
+      const where = { AND: and };
+      const [count, rows] = await Promise.all([
+        client.approvalInstance.count({ where }),
+        client.approvalInstance.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          take: limitOf(args.limit),
+          select: { id: true, no: true, title: true, status: true, createdAt: true, flow: { select: { name: true } }, applicant: { select: { name: true } } },
+        }),
+      ]);
+      return {
+        count,
+        items: rows.map((a) => ({ no: a.no, title: a.title, status: a.status, flow: a.flow.name, applicant: a.applicant.name, createdAt: iso(a.createdAt), href: `/oa/approvals/${a.id}` })),
+      };
+    },
+  },
+
+  query_accessible_crm: {
+    parameters: {
+      type: "object",
+      properties: {
+        entity: { type: "string", enum: ["customers", "opportunities", "followups"] },
+        keyword: { type: "string", description: "客户 / 商机名称关键词" },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
+      },
+      required: ["entity"],
+      additionalProperties: false,
+    },
+    available: (ctx) => allowed(ctx, "crm:view", "crm"),
+    async run(ctx, args) {
+      requireAccess(ctx, "crm:view", "crm", "CRM 客户");
+      const { client, user } = ctx;
+      const kw = str(args.keyword);
+      const take = limitOf(args.limit);
+      const entity = str(args.entity, 20);
+      if (entity === "opportunities") {
+        const where: Prisma.OpportunityWhereInput = {
+          AND: [await opportunityScopeWhere(client, user), ...(kw ? [{ OR: [{ name: { contains: kw } }, { customer: { name: { contains: kw } } }] }] : [])],
+        };
+        const [count, rows] = await Promise.all([
+          client.opportunity.count({ where }),
+          client.opportunity.findMany({
+            where,
+            orderBy: { updatedAt: "desc" },
+            take,
+            select: { id: true, name: true, amount: true, stage: true, probability: true, expectedCloseDate: true, customer: { select: { name: true } }, owner: { select: { name: true } } },
+          }),
+        ]);
+        return {
+          count,
+          items: rows.map((o) => ({ name: o.name, customer: o.customer.name, amount: o.amount, stage: o.stage, probability: o.probability, expectedCloseDate: iso(o.expectedCloseDate), owner: o.owner?.name ?? null, href: `/crm/opportunities/${o.id}` })),
+        };
+      }
+      if (entity === "followups") {
+        const where: Prisma.FollowUpWhereInput = {
+          AND: [await followUpScopeWhere(client, user), ...(kw ? [{ customer: { name: { contains: kw } } }] : [])],
+        };
+        const rows = await client.followUp.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          take,
+          select: { type: true, content: true, nextAt: true, createdAt: true, customer: { select: { name: true } }, user: { select: { name: true } } },
+        });
+        return { count: rows.length, items: rows.map((f) => ({ customer: f.customer.name, type: f.type, content: f.content.slice(0, 300), by: f.user.name, createdAt: iso(f.createdAt), nextAt: iso(f.nextAt) })) };
+      }
+      const where: Prisma.CustomerWhereInput = {
+        AND: [await customerScopeWhere(client, user), ...(kw ? [{ OR: [{ name: { contains: kw } }, { code: { contains: kw } }] }] : [])],
+      };
+      const [count, rows] = await Promise.all([
+        client.customer.count({ where }),
+        client.customer.findMany({
+          where,
+          orderBy: { updatedAt: "desc" },
+          take,
+          select: { id: true, code: true, name: true, industry: true, level: true, status: true, owner: { select: { name: true } } },
+        }),
+      ]);
+      return {
+        count,
+        items: rows.map((c) => ({ code: c.code, name: c.name, industry: c.industry, level: c.level, status: c.status, owner: c.owner?.name ?? null, href: `/crm/customers/${c.id}` })),
+      };
+    },
+  },
+
+  query_accessible_projects: {
+    parameters: {
+      type: "object",
+      properties: {
+        keyword: { type: "string", description: "项目名称或编号关键词" },
+        status: { type: "string", enum: ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
+      },
+      additionalProperties: false,
+    },
+    available: (ctx) => allowed(ctx, "pms:view", "pms"),
+    async run(ctx, args) {
+      requireAccess(ctx, "pms:view", "pms", "PMS 项目");
+      const { client, user } = ctx;
+      const and: Prisma.ProjectWhereInput[] = [await projectScopeWhere(client, user)];
+      const kw = str(args.keyword);
+      if (kw) and.push({ OR: [{ name: { contains: kw } }, { code: { contains: kw } }] });
+      const status = str(args.status, 20);
+      if (["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"].includes(status)) and.push({ status: status as "ACTIVE" });
+      const where = { AND: and };
+      const [count, rows] = await Promise.all([
+        client.project.count({ where }),
+        client.project.findMany({
+          where,
+          orderBy: { updatedAt: "desc" },
+          take: limitOf(args.limit),
+          select: { id: true, code: true, name: true, status: true, endDate: true, owner: { select: { name: true } }, _count: { select: { tasks: true } } },
+        }),
+      ]);
+      return {
+        count,
+        items: rows.map((p) => ({ code: p.code, name: p.name, status: p.status, owner: p.owner.name, endDate: iso(p.endDate), taskCount: p._count.tasks, href: `/pms/projects/${p.id}` })),
+      };
+    },
+  },
+};
+
+export function isAiToolName(name: string): name is AiToolName {
+  return (AI_TOOL_NAMES as string[]).includes(name);
+}
+
+/** 按 Agent 启用的工具与提问人的权限生成要发给模型的 tools 列表 */
+export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): AiToolSpec[] {
+  return AI_TOOL_DEFS.filter((d) => enabled.includes(d.name) && IMPLS[d.name].available(ctx)).map((d) => ({
+    type: "function",
+    function: { name: d.name, description: `${d.label}：${d.description}（仅返回当前用户有权查看的数据）`, parameters: IMPLS[d.name].parameters },
+  }));
+}
+
+export type ToolOutcome = { name: string; ok: boolean; result: unknown };
+
+/**
+ * 执行一次工具调用：工具必须在 Agent 的启用列表中；参数非法、无权限、超时都作为结果返回给模型，不抛出。
+ */
+export async function executeToolCall(
+  call: AiToolCall,
+  enabled: readonly string[],
+  ctx: AiToolContext,
+  timeoutMs = TOOL_TIMEOUT_MS,
+): Promise<ToolOutcome> {
+  const name = call.function.name;
+  if (!isAiToolName(name) || !enabled.includes(name)) return { name, ok: false, result: { error: `工具 ${name} 未启用` } };
+  let args: Args = {};
+  try {
+    const parsed = call.function.arguments?.trim() ? JSON.parse(call.function.arguments) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Args;
+  } catch {
+    return { name, ok: false, result: { error: "工具参数不是合法的 JSON" } };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      IMPLS[name].run(ctx, args),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`工具执行超时（${Math.round(timeoutMs / 1000)} 秒）`)), timeoutMs);
+      }),
+    ]);
+    return { name, ok: true, result };
+  } catch (e) {
+    if (!(e instanceof ToolDenied)) console.error(`[ai] 工具 ${name} 执行失败`, e instanceof Error ? e.message : e);
+    return { name, ok: false, result: { error: e instanceof Error ? e.message : "工具执行失败" } };
+  } finally {
+    clearTimeout(timer);
+  }
+}

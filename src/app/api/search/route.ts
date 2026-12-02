@@ -3,7 +3,8 @@ import { getCurrentUser, getEnabledApps } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
-import { visibleWebhookBotWhere } from "@/lib/im/webhook-admin";
+import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import type { SearchHit } from "@/components/shell/command-palette";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
@@ -227,23 +228,40 @@ export async function GET(req: NextRequest) {
       ),
     db.user
       .findMany({
-        where: {
-          ...visibleWebhookBotWhere(user.id),
-          OR: [{ name: { contains: q } }, { title: { contains: q } }],
+        where: { AND: [visibleBotUserWhere(user), { OR: [{ name: { contains: q } }, { title: { contains: q } }] }] },
+        select: {
+          id: true,
+          name: true,
+          title: true,
+          isBot: true,
+          webhookConnector: { select: { description: true } },
+          aiAgent: { select: { provider: { select: { kind: true } } } },
         },
-        select: { id: true, name: true, title: true, webhookConnector: { select: { description: true } } },
         take: LIMIT,
       })
       .then((rows) =>
-        rows.map((r) => ({
-          type: "webhook_bot",
-          group: "Webhook 机器人",
-          id: r.id,
-          title: r.name,
-          subtitle: r.webhookConnector?.description ?? r.title ?? "Webhook 机器人",
-          href: `/messages?to=${r.id}`,
-          icon: "🤖",
-        })),
+        rows.map((r) => {
+          const kind = botKindOf(r) ?? "webhook";
+          return kind === "webhook"
+            ? {
+                type: "webhook_bot",
+                group: "Webhook 机器人",
+                id: r.id,
+                title: r.name,
+                subtitle: r.webhookConnector?.description ?? r.title ?? BOT_KIND_TITLE.webhook,
+                href: `/messages?to=${r.id}`,
+                icon: "🤖",
+              }
+            : {
+                type: "ai_agent",
+                group: "AI 助手",
+                id: r.id,
+                title: r.name,
+                subtitle: [BOT_KIND_TITLE[kind], r.title].filter(Boolean).join(" · "),
+                href: `/messages?to=${r.id}`,
+                icon: "✨",
+              };
+        }),
       ),
   );
 

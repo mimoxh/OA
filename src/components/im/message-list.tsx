@@ -103,10 +103,19 @@ export function MessageList({
       if (h !== lastHeight && atBottom) box.scrollTop = box.scrollHeight;
       lastHeight = h;
     });
+    // AI 流式回复会原地增长消息内容：增长前停在底部时继续贴底（用增长前的高度判断，避免误伤翻看历史）
+    let lastScrollHeight = box.scrollHeight;
+    const mo = new MutationObserver(() => {
+      const sh = box.scrollHeight;
+      if (sh > lastScrollHeight && lastScrollHeight - box.scrollTop - box.clientHeight < 24) box.scrollTop = sh;
+      lastScrollHeight = sh;
+    });
     box.addEventListener("scroll", onScroll, { passive: true });
     ro.observe(box);
+    mo.observe(box, { childList: true, subtree: true, characterData: true });
     return () => {
       ro.disconnect();
+      mo.disconnect();
       box.removeEventListener("scroll", onScroll);
     };
   }, []);

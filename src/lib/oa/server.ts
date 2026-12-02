@@ -6,33 +6,42 @@ import { usersWithRoleKeyWhere, SUPER_ADMIN_ROLE_KEY } from "@/lib/auth/access";
 import { APPROVER_TYPE_LABELS, type ApprovalStep } from "@/lib/services/approval";
 import { canSeeAllApprovals as canSeeAll, canViewApprovalInstance, type ApprovalVisibilityTarget } from "@/lib/oa/visibility";
 import type { MemberOption } from "@/lib/oa/types";
+import { visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
+import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 
-/** 业务选人默认不含 Webhook 机器人；IM 选人/建群传 botOwnerId 仅包含该用户本人创建的已启用机器人 */
-export async function getMemberOptions(opts: { includeInactive?: boolean; botOwnerId?: string } = {}): Promise<MemberOption[]> {
+/**
+ * 业务选人默认不含机器人；IM 选人/建群传 botViewer 时额外包含该用户可见的机器人：
+ * 本人创建的已启用 Webhook 机器人 + 对其可见的 AI Agent。
+ */
+export async function getMemberOptions(opts: { includeInactive?: boolean; botViewer?: AiViewer } = {}): Promise<MemberOption[]> {
   const where: Prisma.UserWhereInput = {
     ...(opts.includeInactive ? {} : { active: true }),
-    ...(opts.botOwnerId
-      ? {
-          OR: [
-            { isBot: false },
-            { isBot: true, webhookConnector: { is: { enabled: true, createdById: opts.botOwnerId } } },
-          ],
-        }
-      : { isBot: false }),
+    ...(opts.botViewer ? { OR: [{ isBot: false }, visibleBotUserWhere(opts.botViewer)] } : { isBot: false }),
   };
   const users = await db.user.findMany({
     where,
-    select: { id: true, name: true, avatarColor: true, title: true, isBot: true, department: { select: { name: true } } },
+    select: {
+      id: true,
+      name: true,
+      avatarColor: true,
+      title: true,
+      isBot: true,
+      department: { select: { name: true } },
+      aiAgent: { select: { provider: { select: { kind: true } } } },
+    },
     orderBy: { createdAt: "asc" },
   });
-  return users.map((u) => ({
-    id: u.id,
-    name: u.name,
-    avatarColor: u.avatarColor,
-    title: u.isBot ? (u.title ?? "Webhook 机器人") : u.title,
-    department: u.department?.name ?? null,
-    ...(u.isBot ? { isBot: true } : {}),
-  }));
+  return users.map((u) => {
+    const botKind = botKindOf(u);
+    return {
+      id: u.id,
+      name: u.name,
+      avatarColor: u.avatarColor,
+      title: botKind ? (u.title ?? BOT_KIND_TITLE[botKind]) : u.title,
+      department: u.department?.name ?? null,
+      ...(botKind ? { isBot: true, botKind } : {}),
+    };
+  });
 }
 
 export type ApprovalTab = "todo" | "done" | "mine" | "all";

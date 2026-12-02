@@ -12,11 +12,12 @@ describe("Webhook 运行配置条与输入框排版", () => {
   const bar = read("src/components/im/webhook-run-config-bar.tsx");
 
   it("配置条通过 topBar 渲染在圆角输入框之前（外部），不再进入输入框工具栏", () => {
-    assert.match(chat, /topBar=\{\s*runConfig && runBots\.length > 0 \? \(\s*<WebhookRunConfigBar /);
+    assert.match(chat, /topBar=\{\s*\(runConfig && runBots\.length > 0\) \|\| liveAiBots\.length > 0 \? \(/);
+    assert.match(chat, /topBar=\{[\s\S]*?<AiChatToolbar [\s\S]*?<WebhookRunConfigBar [\s\S]*?\) : undefined\s*\}/);
     assert.doesNotMatch(chat, /toolbar=/);
     assert.doesNotMatch(composer, /\{toolbar\}/);
     const top = composer.indexOf("{topBar && (");
-    const box = composer.indexOf('"rounded-lg border transition-colors');
+    const box = composer.indexOf('"relative rounded-lg border transition-colors');
     assert.ok(top > 0 && box > top, "topBar 应在圆角输入框之前");
   });
 

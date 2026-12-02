@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Building, KeyRound, LayoutGrid, ScrollText, UserRound, Users } from "lucide-react";
+import { Bot, Building, KeyRound, LayoutGrid, ScrollText, Sparkles, UserRound, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { hasPermission, SETTINGS_ADMIN_PAGES, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,7 @@ const ICONS: Record<string, ReactNode> = {
 const ITEMS: { href: string; label: string; icon: ReactNode; perm?: Permission; group: string }[] = [
   { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
   { href: "/settings/webhooks", label: "我的 Webhook 机器人", icon: <Bot />, perm: "webhook:use", group: "账号" },
+  { href: "/settings/ai", label: "AI 助手", icon: <Sparkles />, perm: "ai:use", group: "账号" },
   ...SETTINGS_ADMIN_PAGES.map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], perm: p.perm, group: p.group })),
 ];
 
