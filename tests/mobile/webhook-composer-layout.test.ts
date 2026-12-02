@@ -17,7 +17,7 @@ describe("Webhook 运行配置条与输入框排版", () => {
     assert.doesNotMatch(chat, /toolbar=/);
     assert.doesNotMatch(composer, /\{toolbar\}/);
     const top = composer.indexOf("{topBar && (");
-    const box = composer.indexOf('"rounded-lg border transition-colors');
+    const box = composer.indexOf('"relative rounded-lg border transition-colors');
     assert.ok(top > 0 && box > top, "topBar 应在圆角输入框之前");
   });
 

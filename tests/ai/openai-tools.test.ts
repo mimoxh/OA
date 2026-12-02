@@ -9,7 +9,7 @@ import { createAgent, createAgentSchema, createProvider, createProviderSchema } 
 import { loadAiViewer } from "@/lib/ai/visibility";
 import { clearAiContext, dispatchAiReplies } from "@/lib/ai/runtime";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor, type AiToolContext } from "@/lib/ai/tools";
-import { AI_TOOL_NAMES } from "@/lib/ai/shared";
+import { AI_TOOL_NAMES, aiReplyAttrs } from "@/lib/ai/shared";
 import type { AiToolCall } from "@/lib/ai/client";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 
@@ -133,6 +133,27 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
     assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["第三句"]);
   });
 
+  it("斜杠命令：/new 之后不带入旧历史；命令与回执不进入上下文；未知命令提示 /help", async () => {
+    scenario = "plain";
+    await ask("pat", "/new");
+    await new Promise((r) => setTimeout(r, 5));
+    await ask("pat", "命令前");
+    const { reply: help } = await ask("pat", "/help");
+    assert.match(help.text, /可用命令/);
+    assert.equal(requests.length, 0, "命令不调用模型");
+    const { reply: unknown } = await ask("pat", "/foo");
+    assert.equal(unknown.text, "未知命令 `/foo`。输入 /help 查看可用命令。");
+    const { reply: model } = await ask("pat", "/model");
+    assert.equal(model.text, "当前：`gpt-test`");
+    await ask("pat", "命令后");
+    assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["命令前", "收到", "命令后"]);
+    const { reply: fresh } = await ask("pat", "/new");
+    assert.equal(fresh.text, "✨ 新会话已启动！");
+    await new Promise((r) => setTimeout(r, 5));
+    await ask("pat", "新会话第一句");
+    assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["新会话第一句"]);
+  });
+
   it("工具按提问人的权限提供：无 crm:view / docs:view 的成员拿不到对应工具", async () => {
     scenario = "plain";
     await ask("pat", "你能做什么");
@@ -150,13 +171,14 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
     assert.deepEqual(result.items.map((i) => i.name), ["Sam 的客户"]);
     assert.equal(result.count, 1);
     assert.ok(!toolMsg.content!.includes("Sue 的客户"));
-    assert.match(reply.text, /已调用：查询可见客户/);
-    assert.match(reply.text, /查到：Sam 的客户$/);
+    assert.deepEqual(aiReplyAttrs(JSON.parse(reply.content))?.progress, ["👥 查询可见客户 / 商机"]);
+    assert.equal(reply.text, "查到：Sam 的客户", "工具进度不写进正文");
   });
 
   it("文档工具：私有空间与他人个人空间的文档对非成员不可见", async () => {
     scenario = "docs";
-    await ask("sam", "搜一下机密");
+    const { reply } = await ask("sam", "搜一下机密");
+    assert.deepEqual(aiReplyAttrs(JSON.parse(reply.content))?.progress, ['🔍 搜索可见文档："机密"']);
     const toolMsg = requests[1].body.messages.find((m) => m.role === "tool")!;
     const result = JSON.parse(toolMsg.content!) as { items: { title: string }[] };
     assert.deepEqual(result.items.map((i) => i.title), ["公开制度"]);
@@ -169,7 +191,7 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
     assert.ok(requests.slice(0, MAX_TOOL_ROUNDS).every((r) => r.body.tools?.length));
     assert.equal(requests[MAX_TOOL_ROUNDS].body.tools, undefined);
     assert.equal(requests[MAX_TOOL_ROUNDS].body.messages.filter((m) => m.role === "tool").length, MAX_TOOL_ROUNDS);
-    assert.equal((reply.text.match(/已调用：我的工作台摘要/g) ?? []).length, MAX_TOOL_ROUNDS);
+    assert.deepEqual(aiReplyAttrs(JSON.parse(reply.content))?.progress, Array(MAX_TOOL_ROUNDS).fill("📋 我的工作台摘要"));
   });
 });
 

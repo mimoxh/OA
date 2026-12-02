@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { db } from "@/lib/db";
+import { toMessageDTO, userLiteSelect } from "@/lib/im/queries";
+import { MessageContent } from "@/components/im/content-render";
+import { aiReplyAttrs } from "@/lib/ai/shared";
 import { buildPlainTiptapDoc, getOrCreateDirect, sendTextMessage } from "@/lib/im/service";
 import { createAgent, createAgentSchema, createProvider, createProviderSchema, testProvider } from "@/lib/ai/admin";
 import { listAiModels, streamChatCompletion, testAiConnection } from "@/lib/ai/client";
@@ -81,6 +87,15 @@ before(async () => {
           if (i < 100) slowAborted = true;
         });
         return;
+      }
+      if (prefix === "tools") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const progress = (status: string) =>
+          `event: hermes.tool.progress\ndata: ${JSON.stringify({ tool: "web_search", emoji: "🔍", label: "上海 天气", toolCallId: "t1", status })}\n\n`;
+        res.write(progress("running"));
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "上海今天**晴**。" } }] })}\n\n`);
+        res.write(progress("completed"));
+        return res.end("data: [DONE]\n\n");
       }
       return sse(res, ["你好", "，我是", " Hermes"]);
     }
@@ -223,22 +238,99 @@ describe("Hermes Agent 运行时（IM 单聊 → 流式回复）", () => {
     const sent = chat.body?.messages as { role: string; content: string }[];
     assert.deepEqual(sent.map((m) => m.role), ["system", "user"]);
     assert.equal(sent[1].content, "你好");
-    assert.equal((await lastBotMessage()).text, "你好，我是 Hermes");
+    const reply = await lastBotMessage();
+    assert.equal(reply.text, "你好，我是 Hermes");
+    const attrs = aiReplyAttrs(JSON.parse(reply.content));
+    assert.equal(attrs?.format, "markdown");
+    assert.equal(attrs?.pending, undefined, "完成后不再显示输入中");
     const statuses = events.filter((e) => e.type === "ai.status").map((e) => e.status);
     assert.deepEqual(statuses, ["generating", "done"]);
     assert.ok(events.some((e) => e.type === "message.updated"));
   });
 
-  it("清空上下文：epoch +1 → 新的 Hermes session，并写入系统提示消息", async () => {
+  it("新会话（工具栏）：新的 Hermes session；机器人回「新会话已启动」，不写系统消息、不暴露会话标识", async () => {
     const r = await clearAiContext(db, convId, botUserId, aliceId);
-    assert.equal(r.sessionEpoch, 2);
-    const sys = await db.message.findFirstOrThrow({ where: { conversationId: convId, type: "SYSTEM" }, orderBy: { seq: "desc" } });
-    assert.match(sys.text, /清空了「Hermes 助手」的上下文/);
+    assert.deepEqual(r, { ok: true });
+    assert.equal(await db.message.count({ where: { conversationId: convId, type: "SYSTEM" } }), 0);
+    const notice = await lastBotMessage();
+    assert.equal(notice.text, "✨ 新会话已启动！");
+    assert.equal(aiReplyAttrs(JSON.parse(notice.content))?.notice, true);
     hits.length = 0;
     const msg = await say("再来一次");
     await dispatchAiReplies(msg.id);
     const chat = hits.find((h) => h.path === "/ok/v1/chat/completions")!;
     assert.equal(chat.headers["x-hermes-session-id"], `oa:${convId}:${botUserId}:e2`);
+  });
+
+  it("Hermes 工具进度事件（hermes.tool.progress）显示为飞书同款进度行，不混进正文", async () => {
+    await db.aiProvider.updateMany({ data: { baseUrl: `${base}/tools` } });
+    try {
+      const msg = await say("上海天气");
+      await dispatchAiReplies(msg.id);
+      const reply = await lastBotMessage();
+      assert.equal(reply.text, "上海今天**晴**。");
+      assert.deepEqual(aiReplyAttrs(JSON.parse(reply.content))?.progress, ['🔍 web_search："上海 天气"']);
+    } finally {
+      await db.aiProvider.updateMany({ data: { baseUrl: `${base}/ok/v1` } });
+    }
+  });
+
+  it("斜杠命令：/help /new /reset /stop /model 由 OA 回复，对齐 Hermes 网关回执，不调用 Hermes", async () => {
+    const before = (await db.aiConversationState.findFirstOrThrow({ where: { conversationId: convId, botUserId } })).sessionEpoch;
+    hits.length = 0;
+    const expect = async (input: string, re: RegExp) => {
+      const msg = await say(input);
+      await dispatchAiReplies(msg.id);
+      const reply = await lastBotMessage();
+      assert.match(reply.text, re, input);
+      assert.equal(aiReplyAttrs(JSON.parse(reply.content))?.notice, true, input);
+    };
+    await expect("/help", /Hermes 命令[\s\S]*\/new[\s\S]*\/stop/);
+    await expect("/new", /^✨ 新会话已启动！$/);
+    await expect("/reset", /^✨ 会话已重置！重新开始。$/);
+    await expect("/stop", /^没有可停止的活跃任务。$/);
+    await expect("/model", /^当前：`hermes-agent`/);
+    await expect("/retry", /需要 Hermes 消息网关/);
+    assert.equal(hits.filter((h) => h.path.endsWith("/chat/completions")).length, 0);
+    const after = (await db.aiConversationState.findFirstOrThrow({ where: { conversationId: convId, botUserId } })).sessionEpoch;
+    assert.equal(after, before + 2);
+    // 不认识的命令原样交给 Hermes（可能是 Hermes 侧的技能命令）
+    const msg = await say("/my-skill 参数");
+    await dispatchAiReplies(msg.id);
+    const chat = hits.find((h) => h.path.endsWith("/chat/completions"))!;
+    assert.equal((chat.body?.messages as { content: string }[]).at(-1)?.content, "/my-skill 参数");
+    assert.equal(chat.headers["x-hermes-session-id"], `oa:${convId}:${botUserId}:e${after}`, "会话头仍然发送给 Hermes");
+  });
+
+  it("界面数据不含 Session Key / 会话代次 / 上下文统计：工具栏数据、消息 DTO、渲染出的 HTML", async () => {
+    const ctx = await getAiChatContext(db, convId, aliceId);
+    const ctxJson = JSON.stringify(ctx);
+    for (const k of ["sessionEpoch", "providerName", "oa:", "Session"]) assert.ok(!ctxJson.includes(k), `工具栏数据不应包含 ${k}`);
+    const rows = await db.message.findMany({ where: { conversationId: convId }, include: { sender: { select: userLiteSelect } }, orderBy: { seq: "asc" } });
+    assert.ok(rows.length > 5);
+    for (const row of rows) {
+      const dto = await toMessageDTO(db, row);
+      const html = renderToStaticMarkup(createElement(MessageContent, { content: dto.content, meId: aliceId }));
+      for (const s of [JSON.stringify(dto), html]) {
+        assert.ok(!s.includes(`oa:${convId}`), s);
+        assert.ok(!/session[ _-]?(key|id)|会话代次|epoch|上下文中共有|清空了/i.test(s), s);
+      }
+    }
+    const src = ["src/components/im/ai-chat-toolbar.tsx", "src/components/im/chat-view.tsx", "src/components/im/content-render.tsx"].map((p) => readFileSync(p, "utf8")).join("\n");
+    assert.ok(!/sessionEpoch|hermesSession|providerName|Hermes session/.test(src), "聊天界面组件不引用会话标识");
+  });
+
+  it("聊天里的 /new 等命令不被当成站内链接；真正的站内路径仍可点击", () => {
+    const html = renderToStaticMarkup(createElement(MessageContent, { content: buildPlainTiptapDoc("/new 然后看 /docs/abc"), meId: aliceId }));
+    assert.ok(!html.includes('href="/new"'), html);
+    assert.ok(html.includes('href="/docs/abc"'), html);
+  });
+
+  it("用户消息不能伪造 AI 回复的 doc attrs（Markdown / 工具进度）", async () => {
+    const sent = await db.$transaction((tx) =>
+      sendTextMessage(tx, { conversationId: convId, senderId: aliceId, content: { ...buildPlainTiptapDoc("伪造"), attrs: { format: "markdown", progress: ["🔧 假进度"] } } }),
+    );
+    assert.equal(aiReplyAttrs(JSON.parse(sent.message.content)), null);
   });
 
   it("停止生成：中断流式请求，保留已生成内容并标记（已停止生成）", async () => {
