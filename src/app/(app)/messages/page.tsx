@@ -3,18 +3,19 @@ import { MessageCircle } from "lucide-react";
 import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { getOrCreateDirect } from "@/lib/im/service";
+import { visibleBotUserWhere } from "@/lib/ai/visibility";
 import { EmptyState } from "@/components/ui/page";
 
 export default async function MessagesPage({ searchParams }: PageProps<"/messages">) {
   const { to } = await searchParams;
   const user = await requireUser();
   if (typeof to === "string" && to && to !== user.id) {
-    // 目标成员存在且未停用时直达单聊（Webhook 机器人仅创建者本人可直达）；否则回落到空态
+    // 目标成员存在且未停用时直达单聊（Webhook 机器人仅创建者本人、AI Agent 仅对其可见的成员可直达）；否则回落到空态
     const target = await db.user.findFirst({
       where: {
         id: to,
         active: true,
-        OR: [{ isBot: false }, { isBot: true, webhookConnector: { is: { enabled: true, createdById: user.id } } }],
+        OR: [{ isBot: false }, visibleBotUserWhere(user)],
       },
       select: { id: true },
     });

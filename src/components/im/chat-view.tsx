@@ -62,6 +62,9 @@ import { Composer } from "./composer";
 import { ThreadDrawer } from "./thread-drawer";
 import { SearchDrawer } from "./search-drawer";
 import { WebhookRunConfigBar } from "./webhook-run-config-bar";
+import { AiChatToolbar } from "./ai-chat-toolbar";
+import type { AiChatBot } from "@/lib/ai/runtime";
+import { BOT_KIND_BADGE, BOT_KIND_TITLE } from "@/lib/ai/shared";
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MOBILE_DRAWER } from "./drawer";
@@ -78,6 +81,7 @@ export function ChatView({
   initialFocusSeq = null,
   initialThreadRootId = null,
   runConfig = null,
+  aiBots = [],
 }: {
   initialConversation: ConversationDTO;
   initialMembers: GroupMember[] | null;
@@ -88,6 +92,8 @@ export function ChatView({
   initialThreadRootId?: string | null;
   /** 会话内有已启用的 Webhook 机器人时由服务端提供，否则为 null（不显示选择器） */
   runConfig?: ChatRunConfigContext | null;
+  /** 会话中对当前用户可见的内置 AI Agent（为空时不显示 AI 工具栏） */
+  aiBots?: AiChatBot[];
 }) {
   const router = useRouter();
   const convId = initialConversation.id;
@@ -120,6 +126,10 @@ export function ChatView({
     if (conv.type === "GROUP" && liveMembers) return runConfig.bots.filter((b) => liveMembers.some((m) => m.id === b.botUserId));
     return runConfig.bots;
   }, [runConfig, conv.type, liveMembers]);
+  const liveAiBots = useMemo(() => {
+    if (conv.type === "GROUP" && liveMembers) return aiBots.filter((b) => liveMembers.some((m) => m.id === b.botUserId));
+    return aiBots;
+  }, [aiBots, conv.type, liveMembers]);
   const online = useOnline(conv.peerId);
   const activeCallEntry = useConversationActiveCall(convId);
   const { active: myActiveCall } = useCallStore();
@@ -156,10 +166,11 @@ export function ChatView({
     [mobile],
   );
 
+  const peerKind = conv.peerIsBot ? (conv.peerBotKind ?? "webhook") : null;
   const subtitle =
     conv.type === "DIRECT"
-      ? conv.peerIsBot
-        ? ["Webhook 机器人", peerTitle && peerTitle !== "Webhook 机器人" ? peerTitle : null].filter(Boolean).join(" · ")
+      ? peerKind
+        ? [BOT_KIND_TITLE[peerKind], peerTitle && peerTitle !== BOT_KIND_TITLE[peerKind] ? peerTitle : null].filter(Boolean).join(" · ")
         : [online ? "在线" : "离线", peerTitle].filter(Boolean).join(" · ")
       : conv.type === "GROUP"
         ? [conv.bizType ? BIZ_META[conv.bizType].groupLabel : null, `${conv.memberCount} 人`].filter(Boolean).join(" · ")
@@ -187,8 +198,16 @@ export function ChatView({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <div className="truncate text-[15px] font-semibold text-ink">{conv.name}</div>
-              {conv.peerIsBot && (
-                <span className="shrink-0 rounded bg-tag-purple px-1.5 py-0.5 text-[10px] font-medium text-tag-purple-ink">机器人</span>
+              {peerKind && (
+                <span
+                  className={cn(
+                    "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                    peerKind === "hermes" ? "bg-tag-purple text-tag-purple-ink" : peerKind === "ai" ? "bg-tag-blue text-tag-blue-ink" : "bg-tag-gray text-tag-gray-ink",
+                  )}
+                  data-bot-kind={peerKind}
+                >
+                  {BOT_KIND_BADGE[peerKind]}
+                </span>
               )}
               {conv.bizType && (
                 <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] font-medium text-tag-blue-ink">
@@ -310,8 +329,14 @@ export function ChatView({
             replyTo={replyTo}
             onClearReply={() => setReplyTo(null)}
             topBar={
-              runConfig && runBots.length > 0 ? (
-                <WebhookRunConfigBar key={convId} conversationId={convId} bots={runBots} initialOverride={runConfig.override} />
+              (runConfig && runBots.length > 0) || liveAiBots.length > 0 ? (
+                <>
+                  {liveAiBots.length > 0 && <AiChatToolbar key={`ai-${convId}`} conversationId={convId} bots={liveAiBots} />}
+                  {liveAiBots.length > 0 && runConfig && runBots.length > 0 && <span className="mx-1 h-4 w-px shrink-0 bg-line" />}
+                  {runConfig && runBots.length > 0 && (
+                    <WebhookRunConfigBar key={convId} conversationId={convId} bots={runBots} initialOverride={runConfig.override} />
+                  )}
+                </>
               ) : undefined
             }
           />

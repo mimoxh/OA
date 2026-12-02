@@ -4,7 +4,9 @@ import { useMemo, useState } from "react";
 import { Check, ChevronDown, Plus, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
+import { Badge } from "@/components/ui/badge";
 import type { MemberOption } from "@/lib/oa/types";
+import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/ai/shared";
 import { cn } from "@/lib/utils";
 
 function MemberList({
@@ -43,7 +45,14 @@ function MemberList({
           >
             <Avatar name={m.name} color={m.avatarColor} size={24} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] text-ink">{m.name}</span>
+              <span className="flex items-center gap-1">
+                <span className="truncate text-[13px] text-ink">{m.name}</span>
+                {m.botKind && (
+                  <Badge color={BOT_KIND_BADGE_COLOR[m.botKind]} className="h-4 shrink-0 px-1 text-[10px]">
+                    {BOT_KIND_BADGE[m.botKind]}
+                  </Badge>
+                )}
+              </span>
               <span className="block truncate text-[11px] text-ink-3">{[m.department, m.title].filter(Boolean).join(" · ") || "—"}</span>
             </span>
             {selected.includes(m.id) && <Check className="size-3.5 shrink-0 text-accent" />}

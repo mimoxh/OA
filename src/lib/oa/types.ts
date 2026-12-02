@@ -1,3 +1,5 @@
+import type { BotKind } from "@/lib/ai/shared";
+
 export type MemberOption = {
   id: string;
   name: string;
@@ -5,6 +7,7 @@ export type MemberOption = {
   title: string | null;
   department: string | null;
   isBot?: boolean;
+  botKind?: BotKind;
 };
 
 export const PALETTE = [

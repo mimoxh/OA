@@ -5,6 +5,7 @@ import { getConversation } from "@/lib/im/queries";
 import { getChatRunConfigContext } from "@/lib/im/webhook-run-config";
 import { getMemberOptions } from "@/lib/oa/server";
 import { ChatView } from "@/components/im/chat-view";
+import { getAiChatContext } from "@/lib/ai/runtime";
 
 export default async function ChatPage({ params, searchParams }: PageProps<"/messages/[id]">) {
   const { id } = await params;
@@ -15,9 +16,10 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
   const user = await requireUser();
   const res = await getConversation(user.id, id);
   if (!res) notFound();
-  const [memberOptions, runConfig] = await Promise.all([
-    getMemberOptions({ botOwnerId: user.id }),
+  const [memberOptions, runConfig, aiBots] = await Promise.all([
+    getMemberOptions({ botViewer: user }),
     getChatRunConfigContext(db, res.conversation.id, user.id),
+    getAiChatContext(db, res.conversation.id, user.id),
   ]);
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
   return (
@@ -31,6 +33,7 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
       peerTitle={peer?.title ?? null}
       memberOptions={memberOptions}
       runConfig={runConfig}
+      aiBots={aiBots}
     />
   );
 }
