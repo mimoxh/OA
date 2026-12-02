@@ -9,6 +9,7 @@ import { extractLinks, parseMessageContent } from "./content";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "./queries";
 import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
+import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 
 const RECALL_WINDOW_MS = 2 * 60 * 1000;
@@ -58,6 +59,8 @@ export type AppendMessageInput = {
   createdAt?: Date;
   /** 发送后将其 lastReadSeq 推进到新 seq（默认 senderId；系统消息传操作者，机器人卡片传 null 表示无人已读） */
   readBy?: string | null;
+  /** 不产生手机 / 桌面推送提醒（AI 流式回复的占位消息，生成完成后再单独提醒） */
+  silentPush?: boolean;
 };
 
 /** 追加消息：原子分配 seq、更新会话摘要、唤醒隐藏成员、派发 message.new（幂等 clientMsgId） */
@@ -115,7 +118,7 @@ export async function appendMessage(
     const dto = await toMessageDTO(client, msg);
     const ids = await conversationUserIds(client, input.conversationId);
     queueEvent(ids, { type: "message.new", conversationId: input.conversationId, message: dto });
-    if (!input.createdAt) await queueMessagePush(client, input.conversationId, dto, input.senderId);
+    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId);
 
     // 若为话题回复：更新根消息回复计数与最后回复时间，并推送根消息刷新事件
     if (input.threadRootId) {
@@ -158,8 +161,9 @@ function directKeyOf(a: string, b: string) {
 }
 
 /**
- * 校验目标用户列表中的 Webhook 机器人（isBot: true）均由当前操作者本人创建。
- * 防止非创建者（含超级管理员）直接传他人 botUserId 发起单聊或拉入群聊。
+ * 校验目标用户列表中的机器人（isBot: true）当前操作者都可以使用：
+ * Webhook 机器人必须由本人创建；AI Agent 必须对本人可见（私有 Agent 仅创建者，共享 Agent 按 ai:use 与可见角色）。
+ * 防止直接传他人 botUserId 发起单聊或拉入群聊（超级管理员同样受限）。
  */
 async function assertBotOwnership(
   client: DbClient,
@@ -170,9 +174,20 @@ async function assertBotOwnership(
   if (!targetUserIds.length) return;
   const bots = await client.user.findMany({
     where: { id: { in: targetUserIds }, isBot: true },
-    select: { id: true, webhookConnector: { select: { enabled: true, createdById: true } } },
+    select: {
+      id: true,
+      webhookConnector: { select: { enabled: true, createdById: true } },
+      aiAgent: { select: { enabled: true, createdById: true, visibility: true, visibleRoleIds: true, provider: { select: { enabled: true } } } },
+    },
   });
+  let viewer: AiViewer | null | undefined;
   for (const bot of bots) {
+    if (bot.aiAgent) {
+      if (viewer === undefined) viewer = await loadAiViewer(client, actorId);
+      if (!viewer || !isAgentVisibleTo(bot.aiAgent, viewer)) throw new Error("只能使用自己创建或对你开放的 AI Agent");
+      if (opts.requireEnabled !== false && (!bot.aiAgent.enabled || !bot.aiAgent.provider.enabled)) throw new Error("AI Agent 已停用");
+      continue;
+    }
     if (!bot.webhookConnector || bot.webhookConnector.createdById !== actorId) {
       throw new Error("只能使用自己创建的 Webhook 机器人");
     }
@@ -183,7 +198,7 @@ async function assertBotOwnership(
 }
 
 /**
- * 单聊中的 Webhook 机器人仅创建者本人可使用：存量单聊（隔离前由他人发起）不能再继续发送消息。
+ * 单聊中的 Webhook 机器人仅创建者本人可使用、AI Agent 仅可见者可使用：存量单聊（隔离前由他人发起 / 可见范围收窄后）不能再继续发送消息。
  * 机器人自身的回复不经过此处（入站回调走 sendBotMessage）。
  */
 async function assertDirectBotUsable(client: DbClient, conversationId: string, senderId: string) {
@@ -492,6 +507,7 @@ export async function sendBotReplyMessage(
     clientMsgId?: string | null;
     replyToId?: string | null;
     threadRootId?: string | null;
+    silentPush?: boolean;
   },
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
   const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true } });
@@ -511,6 +527,7 @@ export async function sendBotReplyMessage(
     clientMsgId: input.clientMsgId ?? null,
     replyToId: input.replyToId ?? null,
     threadRootId: input.threadRootId ?? null,
+    silentPush: input.silentPush,
   };
   if (input.card) {
     const card: Card = { ...input.card, template: "generic", actions: [] };

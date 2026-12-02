@@ -2,13 +2,14 @@ import type { Conversation, ConversationMember, Message, User } from "@/generate
 import { db, type DbClient } from "@/lib/db";
 import { BIZ_META, isBizType } from "./biz-meta";
 import { BOTS, type BotKey } from "./bots";
+import { botKindOf, type BotKind } from "@/lib/ai/shared";
 import type { ConversationDTO, MessageDTO, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
 const liteUser = { id: true, name: true, avatarColor: true } as const;
 export const userLiteSelect = liteUser;
-const peerSelect = { ...liteUser, isBot: true } as const;
+const peerSelect = { ...liteUser, isBot: true, aiAgent: { select: { provider: { select: { kind: true } } } } } as const;
 
 export type MemberRow = ConversationMember & { user?: Pick<User, "id" | "name" | "avatarColor"> };
 export type MessageRow = Message & { sender?: Pick<User, "id" | "name" | "avatarColor"> | null };
@@ -24,7 +25,7 @@ export function toConversationDTO(
   conv: Conversation,
   info: {
     memberCount: number;
-    peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean }) | null;
+    peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean; aiAgent?: { provider: { kind: string } } | null }) | null;
     peerLastReadSeq?: number | null;
   },
   lastMessage: (Message & { sender?: Pick<User, "name"> | null }) | null,
@@ -35,9 +36,11 @@ export function toConversationDTO(
   let peerId: string | null = null;
   let peerLastReadSeq: number | null = null;
   let peerIsBot = false;
+  let peerBotKind: BotKind | null = null;
   if (conv.type === "DIRECT") {
     peerId = info.peer?.id ?? null;
     peerIsBot = !!info.peer?.isBot;
+    peerBotKind = info.peer ? botKindOf(info.peer) : null;
     peerLastReadSeq = info.peerLastReadSeq ?? 0;
     name = info.peer?.name ?? "已注销用户";
     avatarColor = info.peer?.avatarColor ?? "#787774";
@@ -63,6 +66,7 @@ export function toConversationDTO(
     peerId,
     peerLastReadSeq,
     peerIsBot,
+    peerBotKind,
     memberCount: info.memberCount,
     role: member.role,
     lastSeq: conv.lastSeq,

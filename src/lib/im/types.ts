@@ -1,5 +1,7 @@
 // IM 数据传输类型：可在客户端组件中 import type（不得引入服务端依赖）
 
+import type { BotKind } from "@/lib/ai/shared";
+
 export type UserLite = { id: string; name: string; avatarColor: string };
 
 export type MessageKind = "TEXT" | "CARD" | "SYSTEM" | "IMAGE" | "FILE";
@@ -44,8 +46,10 @@ export type ConversationDTO = {
   peerId: string | null;
   /** 单聊对端已读位置（用于已读回执） */
   peerLastReadSeq: number | null;
-  /** 单聊对端为 Webhook 机器人 */
+  /** 单聊对端为机器人（Webhook / AI Agent） */
   peerIsBot: boolean;
+  /** 单聊对端机器人类型：webhook | hermes | ai；非机器人为 null */
+  peerBotKind: BotKind | null;
   memberCount: number;
   role: "OWNER" | "ADMIN" | "MEMBER";
   lastSeq: number;
