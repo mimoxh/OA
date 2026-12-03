@@ -21,6 +21,8 @@ import { RailPinButton } from "./rail-pin-button";
 import { TodoDeck } from "./todo-deck";
 import { WebFullLink } from "./web-full-link";
 import { DailyReportCard } from "./daily-report-card";
+import { loadToolContext } from "@/lib/ai/tools";
+import { collectDailyReport } from "@/lib/ai/daily-report";
 
 function greeting(h: number) {
   if (h < 6) return { text: "夜深了", icon: "🌙" };
@@ -142,7 +144,10 @@ export default async function WorkPage() {
   const visibleSpace = visibleSpaceWhere(user);
   const none = <T,>(v: T) => Promise.resolve(v);
 
-  const [approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
+  const [dailyReport, approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
+    perm.oa || perm.pms
+      ? loadToolContext(db, user.id).then((ctx) => (ctx ? collectDailyReport({ ...ctx, now }) : null))
+      : none(null),
     perm.oa
       ? db.approvalInstance.findMany({
           where: approvalTabWhere("todo", user.id),
@@ -335,7 +340,7 @@ export default async function WorkPage() {
           </p>
         </header>
 
-        {(perm.oa || perm.pms) && <DailyReportCard canUseAi={can(user, "ai:use")} />}
+        {dailyReport && <DailyReportCard data={dailyReport} canUseAi={can(user, "ai:use")} />}
 
         {/* 手机：待办（审批、任务、日程）放在最上方，左右滑动切换 */}
         {todoBlocks.length > 0 && (
