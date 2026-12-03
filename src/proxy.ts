@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, renewSessionToken, sessionCookieOptions, verifySessionToken } from "@/lib/auth/token";
 
-// /api/im/webhooks 由路由内部校验（回调用 Bearer Token；orca-catalog 校验登录会话）
+// /api/im/webhooks 由路由内部校验（回调用 Bearer Token；orca-catalog 校验登录会话）；/api/ai/mcp 校验 MCP 连接密钥
 // /download/android 与 /api/mobile/version：安装 App 之前、未登录的旧版 App 都要能访问
 const PUBLIC_PATHS = [
   "/login",
@@ -9,6 +9,7 @@ const PUBLIC_PATHS = [
   "/manifest.webmanifest",
   "/sw.js",
   "/api/im/webhooks",
+  "/api/ai/mcp",
   "/api/mobile/version",
   "/download/android",
 ];

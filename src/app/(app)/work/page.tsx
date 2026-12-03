@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { endOfDay, format, isBefore, startOfDay, startOfMonth } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import { ArrowRight, BookOpen, FileText, Inbox, Megaphone, Pin, Stamp } from "lucide-react";
@@ -20,6 +21,11 @@ import { cn } from "@/lib/utils";
 import { RailPinButton } from "./rail-pin-button";
 import { TodoDeck } from "./todo-deck";
 import { WebFullLink } from "./web-full-link";
+import { DailyReportCard } from "./daily-report-card";
+import { LegacyTodos } from "./daily-report-collapse";
+import { loadToolContext } from "@/lib/ai/tools";
+import { collectDailyReport } from "@/lib/ai/daily-report";
+import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
 
 function greeting(h: number) {
   if (h < 6) return { text: "夜深了", icon: "🌙" };
@@ -141,7 +147,10 @@ export default async function WorkPage() {
   const visibleSpace = visibleSpaceWhere(user);
   const none = <T,>(v: T) => Promise.resolve(v);
 
-  const [approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
+  const [dailyReport, approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
+    perm.oa || perm.pms
+      ? loadToolContext(db, user.id).then((ctx) => (ctx ? collectDailyReport({ ...ctx, now }) : null))
+      : none(null),
     perm.oa
       ? db.approvalInstance.findMany({
           where: approvalTabWhere("todo", user.id),
@@ -317,6 +326,9 @@ export default async function WorkPage() {
       </Block>
     ),
   ].filter(Boolean);
+  const reportCollapsed = isDailyReportCollapsed((await cookies()).get(DAILY_REPORT_COLLAPSED_COOKIE)?.value);
+  /** 有日报时，原有「待办」区与日报内容重复：只在日报收起时显示 */
+  const legacyTodos = (node: ReactNode) => (dailyReport ? <LegacyTodos initialCollapsed={reportCollapsed}>{node}</LegacyTodos> : node);
 
   return (
     <>
@@ -334,12 +346,15 @@ export default async function WorkPage() {
           </p>
         </header>
 
+        {dailyReport && <DailyReportCard data={dailyReport} canUseAi={can(user, "ai:use")} initialCollapsed={reportCollapsed} />}
+
         {/* 手机：待办（审批、任务、日程）放在最上方，左右滑动切换 */}
-        {todoBlocks.length > 0 && (
-          <div className="mt-5 md:hidden" data-mobile-todos>
-            <TodoDeck>{todoBlocks}</TodoDeck>
-          </div>
-        )}
+        {todoBlocks.length > 0 &&
+          legacyTodos(
+            <div className="mt-5 md:hidden" data-mobile-todos>
+              <TodoDeck>{todoBlocks}</TodoDeck>
+            </div>,
+          )}
 
         {/* 手机：待办卡片与应用之间是收件箱（手机布局没有侧边栏）、审批、公告入口 */}
         <div className="mt-4 space-y-2 md:hidden" data-mobile-work-entries>
@@ -407,8 +422,12 @@ export default async function WorkPage() {
         </div>
 
         {/* 手机上待办已放到页面顶部的横滑卡片里 */}
-        <SectionTitle className="max-md:hidden">待办</SectionTitle>
-        <div className={cn(CENTER_ROW, COLS_TODOS, "max-md:hidden")}>{todoBlocks}</div>
+        {legacyTodos(
+          <div data-legacy-todos>
+            <SectionTitle className="max-md:hidden">待办</SectionTitle>
+            <div className={cn(CENTER_ROW, COLS_TODOS, "max-md:hidden")}>{todoBlocks}</div>
+          </div>,
+        )}
 
         {perm.docs && (
           <>

@@ -2,7 +2,7 @@
  * 内置 AI Agent 的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）。
  */
 
-export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE"] as const;
+export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE", "ANTHROPIC", "GEMINI"] as const;
 export type AiProviderKind = (typeof AI_PROVIDER_KINDS)[number];
 
 export const AI_PROVIDER_SCOPES = ["SYSTEM", "PERSONAL"] as const;
@@ -14,6 +14,15 @@ export type AiAgentVisibility = (typeof AI_AGENT_VISIBILITIES)[number];
 export const AI_PROVIDER_KIND_LABELS: Record<AiProviderKind, string> = {
   HERMES: "Hermes Agent",
   OPENAI_COMPATIBLE: "OpenAI 兼容",
+  ANTHROPIC: "Anthropic（Claude）",
+  GEMINI: "Google Gemini",
+};
+
+/** 各协议的默认服务根地址（不含版本路径） */
+export const AI_PROVIDER_DEFAULT_BASE_URL: Record<Exclude<AiProviderKind, "HERMES">, string> = {
+  OPENAI_COMPATIBLE: "https://api.openai.com/v1",
+  ANTHROPIC: "https://api.anthropic.com",
+  GEMINI: "https://generativelanguage.googleapis.com",
 };
 
 export const AI_VISIBILITY_LABELS: Record<AiAgentVisibility, string> = {
@@ -61,18 +70,115 @@ export function botKindOf(user: {
   return "webhook";
 }
 
-/** 内置工具：只读、按当前提问人的权限与数据范围执行 */
+/**
+ * 内置工具：按当前提问人的权限与数据范围执行。
+ * read 只读；write 只生成「待确认卡片」，提问人本人在卡片上确认后才以其身份落库。
+ */
 export const AI_TOOL_DEFS = [
-  { name: "get_my_workbench_summary", label: "我的工作台摘要", emoji: "📋", description: "待我审批、我的任务、今日日程、未读公告" },
-  { name: "search_accessible_docs", label: "搜索可见文档", emoji: "🔍", description: "按关键词搜索我有权查看的云文档" },
-  { name: "read_accessible_doc", label: "读取可见文档", emoji: "📖", description: "读取我有权查看的某篇文档正文" },
-  { name: "query_accessible_approvals", label: "查询可见审批", emoji: "📝", description: "按数据范围查询审批单" },
-  { name: "query_accessible_crm", label: "查询可见客户 / 商机", emoji: "👥", description: "按 CRM 数据范围查询客户、商机与跟进" },
-  { name: "query_accessible_projects", label: "查询可见项目", emoji: "📁", description: "按项目可见范围查询项目" },
+  { name: "get_my_workbench_summary", label: "我的工作台摘要", emoji: "📋", access: "read", description: "待我审批、我的任务、今日日程、未读公告" },
+  { name: "search_accessible_docs", label: "搜索可见文档", emoji: "🔍", access: "read", description: "按关键词搜索我有权查看的云文档" },
+  { name: "read_accessible_doc", label: "读取可见文档", emoji: "📖", access: "read", description: "读取我有权查看的某篇文档正文" },
+  { name: "query_accessible_approvals", label: "查询可见审批", emoji: "📝", access: "read", description: "按数据范围查询审批单" },
+  { name: "query_accessible_crm", label: "查询可见客户 / 商机", emoji: "👥", access: "read", description: "按 CRM 数据范围查询客户、商机与跟进" },
+  { name: "query_accessible_projects", label: "查询可见项目", emoji: "📁", access: "read", description: "按项目可见范围查询项目" },
+  { name: "draft_cloud_doc", label: "起草云文档", emoji: "📄", access: "write", description: "生成文档草稿卡片，确认后创建云文档" },
+  { name: "draft_todo_task", label: "生成待办任务", emoji: "✅", access: "write", description: "生成任务草稿卡片，确认后在项目中创建任务" },
+  { name: "draft_approval", label: "预填审批草稿", emoji: "📮", access: "write", description: "生成审批草稿卡片，确认后保存为预填好的审批申请" },
+  { name: "draft_calendar_event", label: "新建日程", emoji: "📅", access: "write", description: "生成日程卡片（时间、地点、参与人），确认后创建日程并邀请参与人" },
+  { name: "draft_crm_followup", label: "记录客户跟进", emoji: "🤝", access: "write", description: "生成 CRM 跟进记录卡片（客户 / 商机、方式、内容、下次跟进），确认后写入" },
 ] as const;
 
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
 export const AI_TOOL_NAMES: AiToolName[] = AI_TOOL_DEFS.map((t) => t.name);
+
+export function isAiWriteTool(name: string): boolean {
+  return AI_TOOL_DEFS.some((t) => t.name === name && t.access === "write");
+}
+
+// ── 写操作待确认卡片 ──
+
+export const AI_DRAFT_KINDS = ["create_doc", "create_task", "approval_draft", "create_event", "crm_followup"] as const;
+export type AiDraftKind = (typeof AI_DRAFT_KINDS)[number];
+
+export const AI_DRAFT_KIND_LABELS: Record<AiDraftKind, string> = {
+  create_doc: "起草云文档",
+  create_task: "生成待办任务",
+  approval_draft: "预填审批草稿",
+  create_event: "新建日程",
+  crm_followup: "记录客户跟进",
+};
+
+export const AI_DRAFT_STATUSES = ["PENDING", "CONFIRMED", "CANCELLED", "FAILED"] as const;
+export type AiDraftStatus = (typeof AI_DRAFT_STATUSES)[number];
+
+export const AI_DRAFT_STATUS_META: Record<AiDraftStatus, { label: string; color: "blue" | "green" | "gray" | "red" }> = {
+  PENDING: { label: "待确认", color: "blue" },
+  CONFIRMED: { label: "已确认", color: "green" },
+  CANCELLED: { label: "已取消", color: "gray" },
+  FAILED: { label: "失败", color: "red" },
+};
+
+/** 确认 / 取消只在这两个状态下可用：失败后（如补齐权限）可以再次确认 */
+export function isDraftActionable(status: string): boolean {
+  return status === "PENDING" || status === "FAILED";
+}
+
+// ── 编辑器内联 AI ──
+
+export const INLINE_AI_ACTIONS = [
+  { key: "summarize", label: "总结" },
+  { key: "polish", label: "润色" },
+  { key: "continue", label: "续写" },
+  { key: "translate", label: "翻译" },
+] as const;
+
+export type InlineAiAction = (typeof INLINE_AI_ACTIONS)[number]["key"];
+export const INLINE_AI_ACTION_KEYS = INLINE_AI_ACTIONS.map((a) => a.key) as [InlineAiAction, ...InlineAiAction[]];
+
+export const INLINE_AI_MAX_INPUT = 8000;
+
+export function inlineAiLabel(action: string): string {
+  return INLINE_AI_ACTIONS.find((a) => a.key === action)?.label ?? action;
+}
+
+/** 汉字占非空白字符的比例超过 30% 视为中文 */
+export function isMostlyChinese(text: string): boolean {
+  const chars = text.replace(/\s+/g, "");
+  if (!chars) return false;
+  const han = chars.match(/\p{Script=Han}/gu)?.length ?? 0;
+  return han / chars.length > 0.3;
+}
+
+export type AssistMessage = { role: "system" | "user"; content: string };
+
+const INLINE_RULES = "只输出结果本身，不要任何开场白、解释或额外说明，不要用代码块包裹。可以使用 Markdown（标题、列表、粗体）。";
+
+/** 选中文字的内联 AI 提示词（翻译为中英互译：原文以中文为主则译为英文，否则译为简体中文） */
+export function buildInlineAiMessages(action: InlineAiAction, text: string, docTitle?: string | null): AssistMessage[] {
+  const source = text.slice(0, INLINE_AI_MAX_INPUT);
+  const ctx = docTitle?.trim() ? `（所在文档：《${docTitle.trim().slice(0, 100)}》）` : "";
+  let task: string;
+  switch (action) {
+    case "summarize":
+      task = "请用与原文相同的语言总结下面的内容，提炼 3~6 条要点，用 Markdown 列表输出。";
+      break;
+    case "polish":
+      task = "请润色下面的文本：修正错别字和语病，让表达更通顺、专业，保持原意、语言和大致篇幅，保留原有的 Markdown 结构。";
+      break;
+    case "continue":
+      task = "请根据下面的内容自然地续写一到两段（约 100~200 字），保持相同的语言、语气和风格，不要重复原文。";
+      break;
+    case "translate":
+      task = isMostlyChinese(source)
+        ? "请把下面的中文翻译成自然、地道的英文，保留原有的 Markdown 结构。"
+        : "请把下面的内容翻译成自然、流畅的简体中文，保留原有的 Markdown 结构。";
+      break;
+  }
+  return [
+    { role: "system", content: `你是企业 OA 云文档里的写作助手${ctx}。${INLINE_RULES}` },
+    { role: "user", content: `${task}\n\n<<<原文\n${source}\n原文>>>` },
+  ];
+}
 
 export function aiToolLabel(name: string): string {
   return AI_TOOL_DEFS.find((t) => t.name === name)?.label ?? name;
@@ -80,6 +186,34 @@ export function aiToolLabel(name: string): string {
 
 export function aiToolEmoji(name: string): string {
   return AI_TOOL_DEFS.find((t) => t.name === name)?.emoji ?? "⚙️";
+}
+
+/** Hermes 把 MCP 工具注册为 `mcp_<server>_<tool>`：识别出 OA 自己的工具，进度行用中文名展示 */
+export function oaToolFromMcpName(name: string): AiToolName | null {
+  if (!name.startsWith("mcp_") && !name.startsWith("mcp__")) return null;
+  return AI_TOOL_DEFS.find((t) => name.endsWith(`_${t.name}`))?.name ?? null;
+}
+
+// ── MCP（Hermes 回调 OA 工具） ──
+
+/** MCP 工具的会话凭据参数名：OA 每轮签发，Hermes 原样传回 */
+export const MCP_SESSION_ARG = "oa_session";
+export const MCP_ENDPOINT_PATH = "/api/ai/mcp";
+/** Hermes config.yaml 中建议使用的服务名（工具注册为 mcp_oa_<tool>） */
+export const MCP_SERVER_NAME = "oa";
+export const MCP_KEY_ENV = "OA_MCP_KEY";
+
+/** 可复制到 Hermes config.yaml 的配置片段；密钥放在 ~/.hermes/.env，这里只引用环境变量 */
+export function hermesMcpConfigSnippet(endpoint: string): string {
+  return [
+    "mcp_servers:",
+    `  ${MCP_SERVER_NAME}:`,
+    `    url: "${endpoint}"`,
+    "    headers:",
+    `      Authorization: "Bearer \${${MCP_KEY_ENV}}"`,
+    "    timeout: 60",
+    "    connect_timeout: 30",
+  ].join("\n");
 }
 
 const TOOL_PREVIEW_MAX = 40;

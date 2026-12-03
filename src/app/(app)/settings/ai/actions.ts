@@ -23,6 +23,8 @@ import {
   updateProviderSchema,
 } from "@/lib/ai/admin";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
+import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProviderGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
+import { hermesMcpConfigSnippet, MCP_KEY_ENV } from "@/lib/ai/shared";
 import { agentAuditDetail as agentDetail, providerAuditDetail as providerDetail } from "@/lib/ai/shared";
 
 const id = z.string().min(1);
@@ -117,5 +119,48 @@ export async function deleteAiAgentAction(agentId: string) {
     const a = await db.$transaction((tx) => deleteAgent(tx, user, parseInput(id, agentId)));
     await audit(db, { entityType: "ai_agent", entityId: a.id, action: "delete", detail: agentDetail(a.botUser.name, a.visibility), userId: user.id });
     revalidate();
+  });
+}
+
+// ── Hermes MCP 接入（连接密钥只在生成时返回一次；审计只记录服务名称，不记录密钥） ──
+
+export type McpKeyReveal = { providerName: string; token: string; envLine: string; endpoint: string; snippet: string; rotated: boolean };
+
+export async function issueMcpKeyAction(providerId: string) {
+  return runAction(null, async (user): Promise<McpKeyReveal> => {
+    requireAi(user);
+    const r = await issueMcpCredential(db, user, parseInput(id, providerId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: r.rotated ? "rotate_token" : "issue_key", detail: providerDetail(r.provider), userId: user.id });
+    revalidatePath("/settings/ai");
+    const endpoint = mcpEndpoint();
+    return { providerName: r.provider.name, token: r.token, envLine: `${MCP_KEY_ENV}=${r.token}`, endpoint, snippet: hermesMcpConfigSnippet(endpoint), rotated: r.rotated };
+  });
+}
+
+export async function setMcpEnabledAction(providerId: string, enabled: boolean) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const r = await setMcpCredentialEnabled(db, user, parseInput(id, providerId), !!enabled);
+    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: enabled ? "enable" : "disable", detail: providerDetail(r.provider), userId: user.id });
+    revalidatePath("/settings/ai");
+  });
+}
+
+export async function revokeMcpKeyAction(providerId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const r = await revokeMcpCredential(db, user, parseInput(id, providerId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: "revoke", detail: `${providerDetail(r.provider)}，撤销 ${r.grants} 个会话授权`, userId: user.id });
+    revalidatePath("/settings/ai");
+  });
+}
+
+export async function revokeMcpGrantsAction(providerId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const r = await revokeMcpProviderGrants(db, user, parseInput(id, providerId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: "revoke_grants", detail: `${providerDetail(r.provider)}，${r.grants} 个`, userId: user.id });
+    revalidatePath("/settings/ai");
+    return { count: r.grants };
   });
 }

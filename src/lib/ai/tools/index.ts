@@ -1,73 +1,44 @@
 /**
- * 内置 AI 工具（OpenAI function calling）：全部只读，按「当前提问的真人用户」的权限、数据范围与应用启停执行，
+ * 内置 AI 工具（OpenAI function calling）：按「当前提问的真人用户」的权限、数据范围与应用启停执行，
  * 不使用机器人账号或 Agent 创建者的身份，从而不会越权。
+ * 读工具直接返回数据；写工具只生成待确认卡片（见 ../drafts），用户本人确认后才落库。
  */
 import { endOfDay, startOfDay } from "date-fns";
 import type { Prisma } from "@/generated/prisma/client";
-import type { DbClient } from "@/lib/db";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
-import { loadUserAccess } from "@/lib/auth/access";
 import {
   approvalScopeWhere,
   customerScopeWhere,
   followUpScopeWhere,
   opportunityScopeWhere,
   projectScopeWhere,
-  type DataScopeMap,
 } from "@/lib/auth/data-scope";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
-import { getDisabledApps } from "@/lib/apps-store";
 import type { AiToolCall, AiToolSpec } from "../client";
-import { AI_TOOL_DEFS, AI_TOOL_NAMES, type AiToolName } from "../shared";
+import { AI_TOOL_DEFS, AI_TOOL_NAMES, isAiWriteTool, type AiDraftKind, type AiToolName } from "../shared";
+import {
+  createDraftCard,
+  FOLLOWUP_TYPES,
+  prepareApprovalDraft,
+  prepareDocDraft,
+  prepareEventDraft,
+  prepareFollowUpDraft,
+  prepareTaskDraft,
+  TASK_PRIORITIES,
+  type DraftPayload,
+} from "../drafts";
+import { ToolDenied, type AiToolContext } from "./context";
 
-export type AiToolUser = {
-  id: string;
-  name: string;
-  permissions: string[];
-  dataScopes: DataScopeMap;
-  departmentId: string | null;
-  superAdmin: boolean;
-};
-
-export type AiToolContext = {
-  client: DbClient;
-  user: AiToolUser;
-  disabledApps: Set<ModuleKey>;
-  now?: Date;
-};
+export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
 
 export const MAX_TOOL_ROUNDS = 5;
 export const TOOL_TIMEOUT_MS = 10_000;
 const MAX_LIMIT = 20;
 
-/** 以真人用户身份加载工具上下文（停用账号 / 机器人返回 null） */
-export async function loadToolContext(client: DbClient, userId: string): Promise<AiToolContext | null> {
-  const [u, access, disabledApps] = await Promise.all([
-    client.user.findUnique({ where: { id: userId }, select: { id: true, name: true, active: true, isBot: true, departmentId: true } }),
-    loadUserAccess(client, userId),
-    getDisabledApps(client),
-  ]);
-  if (!u || !u.active || u.isBot || !access) return null;
-  return {
-    client,
-    disabledApps,
-    user: {
-      id: u.id,
-      name: u.name,
-      permissions: access.permissions,
-      dataScopes: access.dataScopes,
-      departmentId: u.departmentId,
-      superAdmin: access.superAdmin,
-    },
-  };
-}
-
 function allowed(ctx: AiToolContext, perm: Permission, app: ModuleKey): boolean {
   return !ctx.disabledApps.has(app) && hasPermission(ctx.user.permissions, perm);
 }
-
-class ToolDenied extends Error {}
 
 function requireAccess(ctx: AiToolContext, perm: Permission, app: ModuleKey, label: string) {
   if (ctx.disabledApps.has(app)) throw new ToolDenied(`「${label}」应用已停用`);
@@ -102,6 +73,21 @@ const docWhere = (ctx: AiToolContext): Prisma.DocumentWhereInput => ({
   kind: { not: "row" },
   space: visibleSpaceWhere(ctx.user),
 });
+
+/** 写工具：以提问人身份解析参数，发出待确认卡片，不直接落库 */
+async function draftTool(ctx: AiToolContext, kind: AiDraftKind, prepare: (ctx: AiToolContext, args: Args) => Promise<DraftPayload>, args: Args) {
+  if (!ctx.chat) throw new ToolDenied("只能在聊天中生成待确认卡片");
+  const payload = await prepare(ctx, args);
+  const draft = await createDraftCard(ctx, kind, payload);
+  const extra = "missingRequired" in payload && payload.missingRequired.length ? { missingRequired: payload.missingRequired } : {};
+  return {
+    status: "pending_confirmation",
+    draftId: draft.id,
+    title: payload.title,
+    ...extra,
+    note: "已在会话中发出待确认卡片。只有用户本人点击卡片上的「确认」后才会执行；请简短告知用户核对卡片内容后确认，不要声称已经创建。",
+  };
+}
 
 const IMPLS: Record<AiToolName, ToolImpl> = {
   get_my_workbench_summary: {
@@ -373,6 +359,89 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
       };
     },
   },
+
+  draft_cloud_doc: {
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "文档标题" },
+        content: { type: "string", description: "文档正文，Markdown 格式" },
+        space: { type: "string", description: "目标空间名称；不填则放在用户的个人空间" },
+      },
+      required: ["title", "content"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "docs:edit", "docs"),
+    run: (ctx, args) => draftTool(ctx, "create_doc", prepareDocDraft, args),
+  },
+
+  draft_todo_task: {
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "任务标题" },
+        project: { type: "string", description: "所属项目的名称或编号（必须是用户可见的项目）" },
+        description: { type: "string", description: "任务说明" },
+        priority: { type: "string", enum: [...TASK_PRIORITIES] },
+        dueDate: { type: "string", description: "截止日期，YYYY-MM-DD" },
+      },
+      required: ["title", "project"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "pms:view", "pms"),
+    run: (ctx, args) => draftTool(ctx, "create_task", prepareTaskDraft, args),
+  },
+
+  draft_approval: {
+    parameters: {
+      type: "object",
+      properties: {
+        flow: { type: "string", description: "审批流程名称，如「请假申请」" },
+        title: { type: "string", description: "审批标题" },
+        fields: { type: "object", description: "表单字段，键为字段中文名，值为填写内容（日期用 YYYY-MM-DD）", additionalProperties: { type: "string" } },
+      },
+      required: ["flow"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "oa:view", "oa"),
+    run: (ctx, args) => draftTool(ctx, "approval_draft", prepareApprovalDraft, args),
+  },
+
+  draft_calendar_event: {
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "日程标题" },
+        startAt: { type: "string", description: "开始时间，YYYY-MM-DD HH:mm（全天日程可只写日期）" },
+        endAt: { type: "string", description: "结束时间，YYYY-MM-DD HH:mm；不填默认 1 小时" },
+        allDay: { type: "boolean", description: "是否全天" },
+        location: { type: "string", description: "地点" },
+        attendees: { type: "array", items: { type: "string" }, description: "参与人姓名（不含自己）" },
+        description: { type: "string", description: "备注" },
+      },
+      required: ["title", "startAt"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "oa:view", "oa"),
+    run: (ctx, args) => draftTool(ctx, "create_event", prepareEventDraft, args),
+  },
+
+  draft_crm_followup: {
+    parameters: {
+      type: "object",
+      properties: {
+        customer: { type: "string", description: "客户名称或编号（必须在用户的 CRM 数据范围内）" },
+        opportunity: { type: "string", description: "关联商机名称（可选，须属于该客户）" },
+        type: { type: "string", enum: [...FOLLOWUP_TYPES], description: "跟进方式：call 电话 / visit 拜访 / email 邮件 / meeting 会议 / wechat 微信" },
+        content: { type: "string", description: "跟进内容" },
+        nextAt: { type: "string", description: "下次跟进时间，YYYY-MM-DD HH:mm（可选）" },
+      },
+      required: ["customer", "content"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "crm:write", "crm"),
+    run: (ctx, args) => draftTool(ctx, "crm_followup", prepareFollowUpDraft, args),
+  },
 };
 
 export function isAiToolName(name: string): name is AiToolName {
@@ -383,8 +452,35 @@ export function isAiToolName(name: string): name is AiToolName {
 export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): AiToolSpec[] {
   return AI_TOOL_DEFS.filter((d) => enabled.includes(d.name) && IMPLS[d.name].available(ctx)).map((d) => ({
     type: "function",
-    function: { name: d.name, description: `${d.label}：${d.description}（仅返回当前用户有权查看的数据）`, parameters: IMPLS[d.name].parameters },
+    function: {
+      name: d.name,
+      description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前用户有权查看的数据）"}`,
+      parameters: IMPLS[d.name].parameters,
+    },
   }));
+}
+
+export type McpToolDef = { name: AiToolName; title: string; description: string; inputSchema: Record<string, unknown> };
+
+/**
+ * MCP tools/list：与 OpenAI tools 同一套参数定义，另加必填的会话凭据参数。
+ * Hermes 在连接时拉取一次工具列表（此时没有提问人），具体能否调用在每次 tools/call 时按提问人校验。
+ */
+export function mcpToolDefs(names: readonly string[], sessionArg: string): McpToolDef[] {
+  return AI_TOOL_DEFS.filter((d) => names.includes(d.name)).map((d) => {
+    const params = IMPLS[d.name].parameters as { properties?: Record<string, unknown>; required?: string[] };
+    return {
+      name: d.name,
+      title: d.label,
+      description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只在当前 OA 会话中生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前提问人有权查看的数据）"}。必须传入 ${sessionArg}（OA 在本轮系统提示中提供）。`,
+      inputSchema: {
+        ...params,
+        type: "object",
+        properties: { ...(params.properties ?? {}), [sessionArg]: { type: "string", description: "OA 本轮会话凭据，原样填写系统提示中给出的值" } },
+        required: [...(params.required ?? []), sessionArg],
+      },
+    };
+  });
 }
 
 export type ToolOutcome = { name: string; ok: boolean; result: unknown };

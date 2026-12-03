@@ -565,7 +565,7 @@ export function MessageItem({
         />
       ) : isCard ? (
         card ? (
-          <CardView messageId={msg.id} card={card} />
+          <CardView messageId={msg.id} card={card} meId={me.id} />
         ) : (
           <div className="rounded-md border border-line bg-white p-3 text-xs text-ink-3">卡片内容不可用</div>
         )

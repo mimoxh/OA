@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { allowedHostPatterns, isMetadataAddress, isPrivateAddress, validateOutboundUrl, type ResolveHost } from "@/lib/im/webhook-crypto";
 
 /**
- * 规范化 AI 服务根地址：去掉首尾空白、查询串、末尾的 `/` 与 `/v1`（用户常把 `http://host:8642/v1` 整段粘进来）。
+ * 规范化 AI 服务根地址：去掉首尾空白、查询串、末尾的 `/` 与 `/v1`、`/v1beta`（用户常把 `http://host:8642/v1` 整段粘进来）。
  * 返回不带末尾斜杠的根地址，例如 `http://10.0.0.5:8642`。
  */
 export function normalizeAiBaseUrl(raw: string): string {
@@ -16,11 +16,12 @@ export function normalizeAiBaseUrl(raw: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("服务地址仅支持 http 或 https");
   if (url.username || url.password) throw new Error("服务地址不能包含账号密码，请改用 API Key");
   let path = url.pathname.replace(/\/+$/, "");
-  while (/\/v1$/i.test(path)) path = path.slice(0, -3).replace(/\/+$/, "");
+  for (let m: RegExpExecArray | null; (m = /\/v1(?:beta)?$/i.exec(path)); ) path = path.slice(0, m.index).replace(/\/+$/, "");
   return `${url.protocol}//${url.host}${path}`;
 }
 
-export type AiEndpointPath = "/v1/chat/completions" | "/v1/models" | "/health";
+/** OpenAI 兼容 / Hermes：/v1/chat/completions、/v1/models；Anthropic：/v1/messages、/v1/models；Gemini：/v1beta/models… */
+export type AiEndpointPath = "/v1/chat/completions" | "/v1/models" | "/health" | "/v1/messages" | `/v1beta/models${string}`;
 
 export function aiEndpoint(baseUrl: string, path: AiEndpointPath): string {
   return normalizeAiBaseUrl(baseUrl) + path;

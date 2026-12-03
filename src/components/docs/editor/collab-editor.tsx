@@ -1,7 +1,7 @@
 "use client";
 
 import "./editor.css";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { Range } from "@tiptap/core";
@@ -14,6 +14,7 @@ import { COLLAB_FIELD, createSchemaExtensions } from "@/lib/docs/schema";
 import { SlashCommand, buildSlashItems, mentionSuggestion, type MentionItem } from "./suggestion";
 import { WikiLinkSuggestion } from "./wikilink-suggestion";
 import { BubbleToolbar, TableToolbar } from "./toolbars";
+import { InlineAiPanel, type InlineAiRequest } from "./inline-ai";
 import { FileAttachmentView } from "./file-attachment";
 import { DatabaseViewExtension } from "./database-view-node";
 import { WhiteboardViewExtension } from "./whiteboard-view-node";
@@ -79,6 +80,8 @@ export function CollabEditor({
   onReady: (editor: Editor | null) => void;
 }) {
   const cb = useRef(callbacks);
+  const [aiReq, setAiReq] = useState<InlineAiRequest | null>(null);
+  const closeAi = useCallback(() => setAiReq(null), []);
   const linkClick = useLinkClick();
   const linkRef = useRef(linkClick);
   useEffect(() => {
@@ -163,8 +166,9 @@ export function CollabEditor({
   return (
     <>
       <EditorContent editor={editor} />
-      <BubbleToolbar editor={editor} onComment={(sel) => cb.current.onAddComment(sel)} />
+      <BubbleToolbar editor={editor} onComment={(sel) => cb.current.onAddComment(sel)} onAi={(sel) => setAiReq({ ...sel, key: Date.now() })} />
       {editable && <TableToolbar editor={editor} />}
+      {aiReq && <InlineAiPanel key={aiReq.key} editor={editor} docId={docId} request={aiReq} editable={editable} onClose={closeAi} />}
     </>
   );
 }

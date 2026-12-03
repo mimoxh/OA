@@ -137,6 +137,8 @@ model User {
   aiAgentsCreated    AiAgent[]             @relation("AiAgentCreator")
   aiProvidersCreated AiProvider[]          @relation("AiProviderCreator")
   aiConversationBots AiConversationState[] @relation("AiConversationBot")
+  aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
+  aiMcpGrants        AiMcpGrant[]          @relation("AiMcpGrantUser")
 }
 
 model Notification {
@@ -1301,6 +1303,8 @@ model Conversation {
   calls            CallSession[]
   webhookRunConfig WebhookConversationConfig?
   aiStates         AiConversationState[]
+  aiActionDrafts   AiActionDraft[]
+  aiMcpGrants      AiMcpGrant[]
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -1475,7 +1479,7 @@ model WebhookDeliveryLog {
 model AiProvider {
   id                  String    @id @default(cuid())
   name                String
-  // HERMES | OPENAI_COMPATIBLE
+  // HERMES | OPENAI_COMPATIBLE | ANTHROPIC | GEMINI
   kind                String
   // 规范化后的根地址（不含末尾 / 与 /v1）
   baseUrl             String
@@ -1492,6 +1496,8 @@ model AiProvider {
   createdById         String?
   createdBy           User?     @relation("AiProviderCreator", fields: [createdById], references: [id], onDelete: Cascade)
   agents              AiAgent[]
+  mcpCredential       AiMcpCredential?
+  mcpGrants           AiMcpGrant[]
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -1539,6 +1545,72 @@ model AiConversationState {
   updatedAt      DateTime     @updatedAt
 
   @@unique([conversationId, botUserId])
+}
+
+// AI 写操作的待确认卡片：AI 只生成草稿，提问人本人在卡片上确认后才以其身份与权限落库
+model AiActionDraft {
+  id             String        @id @default(cuid())
+  // create_doc | create_task | approval_draft | create_event | crm_followup
+  kind           String
+  // PENDING | CONFIRMED | CANCELLED | FAILED
+  status         String        @default("PENDING")
+  // JSON：AI 生成的草稿内容
+  payload        String        @default("{}")
+  // JSON：确认后的结果 { title, href }
+  result         String?
+  // 最近一次确认失败的原因（如无权限）
+  error          String?
+  userId         String
+  user           User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId      String?
+  // 展示该草稿的 CARD 消息
+  messageId      String?
+  decidedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([userId, status])
+  @@index([messageId])
+}
+
+// Hermes 通过 MCP 回调 OA 工具时使用的连接密钥：每个 Hermes 模型服务一把，只保存 SHA-256 哈希（明文只在生成时显示一次）
+model AiMcpCredential {
+  id          String     @id @default(cuid())
+  providerId  String     @unique
+  provider    AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  tokenHash   String     @unique
+  // 末 4 位，供页面识别是哪一把密钥
+  tokenHint   String
+  enabled     Boolean    @default(true)
+  createdById String?
+  lastUsedAt  DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+// 每次 OA 调用 Hermes 时为提问人签发的会话令牌：只在本轮回复期间有效，绑定提问人、会话、机器人与模型服务，只保存哈希
+model AiMcpGrant {
+  id             String       @id @default(cuid())
+  tokenHash      String       @unique
+  providerId     String
+  provider       AiProvider   @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation("AiMcpGrantUser", fields: [userId], references: [id], onDelete: Cascade)
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId      String
+  replyToId      String?
+  threadRootId   String?
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastUsedAt     DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([providerId, revokedAt])
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 // ───────────────────────────── IM：Orca 模型目录同步 ─────────────────────────────

@@ -41,7 +41,7 @@ function rolePerms(db: Database.Database) {
 }
 
 describe("迁移 0007：内置 AI Agent（AiProvider / AiAgent / AiConversationState + ai:use 回填）", () => {
-  it("迁移文件存在且是最新一份", () => {
+  it("迁移文件存在", () => {
     assert.ok(aiIdx > 0);
     assert.match(files[aiIdx], /^0007_/);
   });
@@ -54,7 +54,8 @@ describe("迁移 0007：内置 AI Agent（AiProvider / AiAgent / AiConversationS
       const db = new Database(dbFile);
       try {
         const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'Ai%' ORDER BY name`).pluck().all() as string[]);
-        assert.deepEqual(tables, ["AiAgent", "AiConversationState", "AiProvider"]);
+        // 升级会一并执行之后的迁移（0008 新增 AiActionDraft，0009 新增 AiMcpCredential / AiMcpGrant）
+        assert.deepEqual(tables, ["AiActionDraft", "AiAgent", "AiConversationState", "AiMcpCredential", "AiMcpGrant", "AiProvider"]);
         assert.deepEqual(rolePerms(db), {
           r_admin: ["admin"],
           r_bot: [],
