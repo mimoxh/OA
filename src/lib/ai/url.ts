@@ -23,8 +23,13 @@ export function normalizeAiBaseUrl(raw: string): string {
 /** OpenAI 兼容 / Hermes：/v1/chat/completions、/v1/models；Anthropic：/v1/messages、/v1/models；Gemini：/v1beta/models… */
 export type AiEndpointPath = "/v1/chat/completions" | "/v1/models" | "/health" | "/v1/messages" | `/v1beta/models${string}`;
 
+/** 拼接任意接口路径（管理接口如 Dashboard 的 /api/status 不在固定联合类型里） */
+export function joinAiUrl(baseUrl: string, path: string): string {
+  return normalizeAiBaseUrl(baseUrl) + (path.startsWith("/") ? path : `/${path}`);
+}
+
 export function aiEndpoint(baseUrl: string, path: AiEndpointPath): string {
-  return normalizeAiBaseUrl(baseUrl) + path;
+  return joinAiUrl(baseUrl, path);
 }
 
 /** 链路本地地址（169.254.0.0/16、fe80::/10，含 IPv4 映射形式）：即使放行内网也一律拦截 */

@@ -35,7 +35,11 @@ describe("迁移 0009：Hermes MCP 接入（AiMcpCredential / AiMcpGrant）", ()
         .run(now);
       seed.close();
 
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), files.slice(idx));
+      // 只放本迁移（含）之前的文件：UNIQUE(providerId) 等约束在 0010 中重建，这里只验证 0009 本身
+      const nextDir = path.join(dir, "next");
+      fs.mkdirSync(nextDir);
+      for (const f of files.slice(0, idx + 1)) fs.copyFileSync(path.join(MIGRATIONS_DIR, f), path.join(nextDir, f));
+      assert.deepEqual(migrate(dbFile, nextDir, path.join(dir, "backups")), [files[idx]]);
       const db = new Database(dbFile);
       try {
         db.pragma("foreign_keys = ON");
@@ -55,7 +59,7 @@ describe("迁移 0009：Hermes MCP 接入（AiMcpCredential / AiMcpGrant）", ()
       } finally {
         db.close();
       }
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), []);
+      assert.deepEqual(migrate(dbFile, nextDir, path.join(dir, "backups")), []);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

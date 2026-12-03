@@ -1,21 +1,23 @@
 /**
  * OA 作为 MCP Server（Streamable HTTP，JSON 响应），供 Hermes Agent 回调 OA 内置工具。
  * 两层凭据，都只保存 SHA-256 哈希，明文不写日志、不写审计：
- * - 连接密钥（AiMcpCredential）：每个 Hermes 模型服务一把，放在 Hermes 的 ~/.hermes/.env，由 config.yaml 的 headers 引用。
- *   它只证明「请求来自哪个 Hermes」，不代表任何用户，单凭它调用不了任何工具；
- * - 会话令牌（AiMcpGrant）：OA 每次把用户消息转给 Hermes 时为提问人签发，绑定提问人 / 会话 / 机器人 / 模型服务，
+ * - 连接密钥（AiMcpCredential）：每个 Hermes profile 一把（profile 各自有自己的 API_SERVER_KEY 与配置目录），
+ *   放在 Hermes 的 `~/.hermes/.env`（默认 profile）或 `~/.hermes/profiles/<name>/.env`，由 config.yaml 的 headers 引用。
+ *   它只证明「请求来自哪个 profile」，不代表任何用户，单凭它调用不了任何工具；也不能跨 profile 使用。
+ * - 会话令牌（AiMcpGrant）：OA 每次把用户消息转给 Hermes 时为提问人签发，绑定提问人 / 会话 / 机器人 / 连接 / profile，
  *   本轮回复结束即撤销（最长 10 分钟）。工具调用必须以 oa_session 参数带上，执行身份始终是该提问人。
  * Hermes 的 MCP 请求头是静态配置（无法按会话传递用户身份），所以用户身份只能放在工具参数里。
  */
 import { randomBytes } from "node:crypto";
-import type { AiMcpGrant, AiProvider } from "@/generated/prisma/client";
+import type { AiHermesProfile, AiMcpGrant, AiProvider } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { requireMember } from "@/lib/im/service";
 import { audit } from "@/lib/services/notify";
-import { canManageProvider, type AiActor } from "./admin";
+import { ensureHermesProfiles, requireManageableProfile, type AiActor } from "./admin";
 import { canManageSharedAi, canUseAi, isAgentVisibleTo, loadAiViewer } from "./visibility";
+import { hermesProfileConfigDir, isDefaultHermesProfile } from "./hermes";
 import { executeToolCall, isAiToolName, loadToolContext, mcpToolDefs, type AiToolChat } from "./tools";
 import { hitRateLimit } from "./rate-limit";
 import {
@@ -52,59 +54,68 @@ export function mcpEndpoint(): string {
   return publicBaseUrl() + MCP_ENDPOINT_PATH;
 }
 
-// ── 连接密钥管理（settings:ai 管理系统级 Hermes；个人 Hermes 仅创建者本人） ──
+// ── 连接密钥管理（跟着 profile 走：系统级连接仅 settings:ai，个人连接仅创建者本人） ──
 
-const NOT_FOUND = "Hermes 模型服务不存在或无权访问";
+const NOT_FOUND = "Hermes profile 不存在或无权访问";
 
-async function requireMcpProvider(client: DbClient, actor: AiActor, providerId: string): Promise<AiProvider> {
-  const p = await client.aiProvider.findUnique({ where: { id: providerId } });
-  if (!p || p.kind !== "HERMES" || !canManageProvider(p, actor)) throw new Error(NOT_FOUND);
-  return p;
+async function requireMcpProfile(client: DbClient, actor: AiActor, profileId: string): Promise<AiHermesProfile & { provider: AiProvider }> {
+  try {
+    return await requireManageableProfile(client, actor, profileId);
+  } catch {
+    throw new Error(NOT_FOUND);
+  }
 }
 
-async function revokeActiveGrants(client: DbClient, providerId: string, now = new Date()): Promise<number> {
-  const r = await client.aiMcpGrant.updateMany({ where: { providerId, revokedAt: null, expiresAt: { gt: now } }, data: { revokedAt: now } });
+async function revokeActiveGrants(client: DbClient, profileId: string, now = new Date()): Promise<number> {
+  const r = await client.aiMcpGrant.updateMany({ where: { profileId, revokedAt: null, expiresAt: { gt: now } }, data: { revokedAt: now } });
   return r.count;
 }
 
 /** 生成或轮换连接密钥：旧密钥立即失效；明文只在返回值中出现这一次 */
-export async function issueMcpCredential(client: DbClient, actor: AiActor, providerId: string) {
-  const p = await requireMcpProvider(client, actor, providerId);
+export async function issueMcpCredential(client: DbClient, actor: AiActor, profileId: string) {
+  const profile = await requireMcpProfile(client, actor, profileId);
   const token = newToken(MCP_KEY_PREFIX, 32);
-  const data = { tokenHash: hashInboundToken(token), tokenHint: token.slice(-4), enabled: true, createdById: actor.id, lastUsedAt: null };
-  const existing = await client.aiMcpCredential.findUnique({ where: { providerId: p.id }, select: { id: true } });
-  await client.aiMcpCredential.upsert({ where: { providerId: p.id }, create: { providerId: p.id, ...data }, update: data });
-  return { token, provider: p, rotated: !!existing };
+  const data = { providerId: profile.providerId, tokenHash: hashInboundToken(token), tokenHint: token.slice(-4), enabled: true, createdById: actor.id, lastUsedAt: null };
+  const existing = await client.aiMcpCredential.findFirst({ where: { profileId: profile.id }, select: { id: true } });
+  if (existing) await client.aiMcpCredential.update({ where: { id: existing.id }, data });
+  else await client.aiMcpCredential.create({ data: { profileId: profile.id, ...data } });
+  return { token, profile, provider: profile.provider, rotated: !!existing };
 }
 
 /** 停用后连接密钥与所有进行中的会话令牌立即失效；重新启用后无需改 Hermes 配置 */
-export async function setMcpCredentialEnabled(client: DbClient, actor: AiActor, providerId: string, enabled: boolean) {
-  const p = await requireMcpProvider(client, actor, providerId);
-  const n = await client.aiMcpCredential.updateMany({ where: { providerId: p.id }, data: { enabled } });
+export async function setMcpCredentialEnabled(client: DbClient, actor: AiActor, profileId: string, enabled: boolean) {
+  const profile = await requireMcpProfile(client, actor, profileId);
+  const n = await client.aiMcpCredential.updateMany({ where: { profileId: profile.id }, data: { enabled } });
   if (!n.count) throw new Error("尚未生成连接密钥");
-  const grants = enabled ? 0 : await revokeActiveGrants(client, p.id);
-  return { provider: p, grants };
+  const grants = enabled ? 0 : await revokeActiveGrants(client, profile.id);
+  return { profile, provider: profile.provider, grants };
 }
 
 /** 吊销：删除连接密钥并撤销所有未过期的会话令牌（之后需重新生成密钥并更新 Hermes 配置） */
-export async function revokeMcpCredential(client: DbClient, actor: AiActor, providerId: string) {
-  const p = await requireMcpProvider(client, actor, providerId);
-  await client.aiMcpCredential.deleteMany({ where: { providerId: p.id } });
-  const grants = await revokeActiveGrants(client, p.id);
-  return { provider: p, grants };
+export async function revokeMcpCredential(client: DbClient, actor: AiActor, profileId: string) {
+  const profile = await requireMcpProfile(client, actor, profileId);
+  await client.aiMcpCredential.deleteMany({ where: { profileId: profile.id } });
+  const grants = await revokeActiveGrants(client, profile.id);
+  return { profile, provider: profile.provider, grants };
 }
 
 /** 只撤销进行中的会话令牌（连接密钥保留） */
-export async function revokeMcpProviderGrants(client: DbClient, actor: AiActor, providerId: string) {
-  const p = await requireMcpProvider(client, actor, providerId);
-  return { provider: p, grants: await revokeActiveGrants(client, p.id) };
+export async function revokeMcpProfileGrants(client: DbClient, actor: AiActor, profileId: string) {
+  const profile = await requireMcpProfile(client, actor, profileId);
+  return { profile, provider: profile.provider, grants: await revokeActiveGrants(client, profile.id) };
 }
 
-export type McpProviderView = {
-  providerId: string;
-  providerName: string;
+export type McpProfileView = {
+  profileId: string;
+  profileName: string;
+  isDefault: boolean;
+  /** 该 profile 的 Hermes 配置目录：~/.hermes/ 或 ~/.hermes/profiles/<name>/ */
+  configDir: string;
+  connectionId: string;
+  connectionName: string;
   scope: AiProviderScope;
-  providerEnabled: boolean;
+  connectionEnabled: boolean;
+  profileEnabled: boolean;
   configured: boolean;
   enabled: boolean;
   /** 「••••abcd」；明文永不返回 */
@@ -113,13 +124,21 @@ export type McpProviderView = {
   keyCreatedAt: string | null;
   activeGrants: number;
   agentCount: number;
-  /** 通过 MCP 暴露的工具（该服务下 Agent 启用工具的并集） */
+  /** 通过 MCP 暴露的工具（该 profile 下 Agent 启用工具的并集） */
   tools: string[];
 };
 
-export type McpSettingsData = { endpoint: string; snippet: string; keyEnv: string; serverName: string; sessionArg: string; providers: McpProviderView[] };
+export type McpSettingsData = {
+  endpoint: string;
+  snippet: string;
+  keyEnv: string;
+  serverName: string;
+  sessionArg: string;
+  profiles: McpProfileView[];
+};
 
 export async function loadMcpSettings(client: DbClient, actor: AiActor, now = new Date()): Promise<McpSettingsData> {
+  await ensureHermesProfiles(client);
   const or: { scope: string; createdById?: string }[] = [];
   if (canUseAi(actor)) or.push({ scope: "PERSONAL", createdById: actor.id });
   if (canManageSharedAi(actor)) or.push({ scope: "SYSTEM" });
@@ -127,53 +146,63 @@ export async function loadMcpSettings(client: DbClient, actor: AiActor, now = ne
     ? await client.aiProvider.findMany({
         where: { kind: "HERMES", OR: or },
         orderBy: { createdAt: "asc" },
-        include: { mcpCredential: true, agents: { select: { enabledTools: true } } },
+        include: {
+          hermesProfiles: {
+            orderBy: { createdAt: "asc" },
+            include: { mcpCredential: true, agents: { select: { enabledTools: true, enabled: true } } },
+          },
+        },
       })
     : [];
-  const counts = rows.length
-    ? await client.aiMcpGrant.groupBy({ by: ["providerId"], where: { providerId: { in: rows.map((r) => r.id) }, revokedAt: null, expiresAt: { gt: now } }, _count: { _all: true } })
+  const profileIds = rows.flatMap((r) => r.hermesProfiles.map((p) => p.id));
+  const counts = profileIds.length
+    ? await client.aiMcpGrant.groupBy({ by: ["profileId"], where: { profileId: { in: profileIds }, revokedAt: null, expiresAt: { gt: now } }, _count: { _all: true } })
     : [];
   const endpoint = mcpEndpoint();
-  return {
-    endpoint,
-    snippet: hermesMcpConfigSnippet(endpoint),
-    keyEnv: MCP_KEY_ENV,
-    serverName: MCP_SERVER_NAME,
-    sessionArg: MCP_SESSION_ARG,
-    providers: rows.map((p) => {
+  const profiles: McpProfileView[] = [];
+  for (const conn of rows) {
+    for (const p of conn.hermesProfiles) {
       const c = p.mcpCredential;
       const tools = AI_TOOL_NAMES.filter((n) => p.agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
-      return {
-        providerId: p.id,
-        providerName: p.name,
-        scope: p.scope as AiProviderScope,
-        providerEnabled: p.enabled,
+      profiles.push({
+        profileId: p.id,
+        profileName: p.name,
+        isDefault: isDefaultHermesProfile(p.name),
+        configDir: hermesProfileConfigDir(p.name),
+        connectionId: conn.id,
+        connectionName: conn.name,
+        scope: conn.scope as AiProviderScope,
+        connectionEnabled: conn.enabled,
+        profileEnabled: p.enabled,
         configured: !!c,
         enabled: !!c?.enabled,
         keyMask: c ? `••••${c.tokenHint}` : null,
         lastUsedAt: c?.lastUsedAt?.toISOString() ?? null,
         keyCreatedAt: c?.updatedAt.toISOString() ?? null,
-        activeGrants: counts.find((x) => x.providerId === p.id)?._count._all ?? 0,
+        activeGrants: counts.find((x) => x.profileId === p.id)?._count._all ?? 0,
         agentCount: p.agents.length,
         tools: tools.map(aiToolLabel),
-      };
-    }),
-  };
+      });
+    }
+  }
+  return { endpoint, snippet: hermesMcpConfigSnippet(endpoint), keyEnv: MCP_KEY_ENV, serverName: MCP_SERVER_NAME, sessionArg: MCP_SESSION_ARG, profiles };
 }
 
 // ── 会话令牌 ──
 
-export type McpGrantInput = { providerId: string; userId: string; chat: AiToolChat };
+export type McpGrantInput = { providerId: string; profileId: string | null; userId: string; chat: AiToolChat };
 
-/** 为本轮 Hermes 调用签发会话令牌；该 Hermes 未生成或已停用连接密钥时返回 null */
+/** 为本轮 Hermes 调用签发会话令牌；该 profile 未生成或已停用连接密钥时返回 null */
 export async function issueMcpGrant(client: DbClient, input: McpGrantInput, now = new Date()): Promise<string | null> {
-  const cred = await client.aiMcpCredential.findUnique({ where: { providerId: input.providerId }, select: { enabled: true } });
+  if (!input.profileId) return null;
+  const cred = await client.aiMcpCredential.findFirst({ where: { profileId: input.profileId }, select: { enabled: true } });
   if (!cred?.enabled) return null;
   const token = newToken(MCP_GRANT_PREFIX, 24);
   await client.aiMcpGrant.create({
     data: {
       tokenHash: hashInboundToken(token),
       providerId: input.providerId,
+      profileId: input.profileId,
       userId: input.userId,
       conversationId: input.chat.conversationId,
       botUserId: input.chat.botUserId,
@@ -201,13 +230,13 @@ const GRANT_ERRORS: Record<GrantReason, string> = {
   revoked: "会话凭据已撤销",
 };
 
-/** 会话令牌必须由同一个 Hermes（同一把连接密钥对应的模型服务）使用 */
-export async function verifyMcpGrant(client: DbClient, providerId: string, token: unknown, now = new Date()): Promise<McpGrantCheck> {
+/** 会话令牌必须由同一个 profile（同一把连接密钥）使用：跨 profile 复用一律拒绝 */
+export async function verifyMcpGrant(client: DbClient, auth: { providerId: string; profileId: string | null }, token: unknown, now = new Date()): Promise<McpGrantCheck> {
   if (typeof token !== "string" || !token.trim()) return { ok: false, reason: "missing" };
   const t = token.trim();
   if (!t.startsWith(MCP_GRANT_PREFIX) || t.length > 200) return { ok: false, reason: "invalid" };
   const grant = await client.aiMcpGrant.findUnique({ where: { tokenHash: hashInboundToken(t) } });
-  if (!grant || grant.providerId !== providerId) return { ok: false, reason: "invalid" };
+  if (!grant || grant.providerId !== auth.providerId || !auth.profileId || grant.profileId !== auth.profileId) return { ok: false, reason: "invalid" };
   if (grant.revokedAt) return { ok: false, reason: "revoked" };
   if (grant.expiresAt <= now) return { ok: false, reason: "expired" };
   return { ok: true, grant };
@@ -215,17 +244,20 @@ export async function verifyMcpGrant(client: DbClient, providerId: string, token
 
 // ── 请求处理 ──
 
-export type McpAuth = { providerId: string; credentialId: string };
+export type McpAuth = { providerId: string; profileId: string | null; credentialId: string };
 
 export async function authenticateMcpKey(client: DbClient, authorization: string | null | undefined): Promise<McpAuth | null> {
   const token = parseBearer(authorization);
   if (!token || !token.startsWith(MCP_KEY_PREFIX) || token.length > 200) return null;
   const cred = await client.aiMcpCredential.findUnique({
     where: { tokenHash: hashInboundToken(token) },
-    include: { provider: { select: { enabled: true, kind: true } } },
+    include: { provider: { select: { enabled: true, kind: true } }, profile: { select: { enabled: true } } },
   });
-  if (!cred || !verifyInboundToken(token, cred.tokenHash) || !cred.enabled || !cred.provider.enabled || cred.provider.kind !== "HERMES") return null;
-  return { providerId: cred.providerId, credentialId: cred.id };
+  if (!cred || !verifyInboundToken(token, cred.tokenHash) || !cred.enabled) return null;
+  if (!cred.provider.enabled || cred.provider.kind !== "HERMES") return null;
+  // 连接密钥必须归属具体 profile；迁移 / ensureHermesProfiles 会把旧密钥绑过去，没有 profileId 的说明来源异常
+  if (!cred.profileId || !cred.profile?.enabled) return null;
+  return { providerId: cred.providerId, profileId: cred.profileId, credentialId: cred.id };
 }
 
 export type McpToolResult = { content: { type: "text"; text: string }[]; isError: boolean };
@@ -236,9 +268,10 @@ const textResult = (value: unknown, isError: boolean): McpToolResult => ({
 });
 const errorResult = (message: string) => textResult({ error: message }, true);
 
-/** 该 Hermes 下所有 Agent 启用工具的并集；具体某个 Agent 未启用的工具在调用时拒绝 */
-export async function listMcpTools(client: DbClient, providerId: string) {
-  const agents = await client.aiAgent.findMany({ where: { providerId }, select: { enabledTools: true } });
+/** 该 profile 下所有 Agent 启用工具的并集；具体某个 Agent 未启用的工具在调用时拒绝 */
+export async function listMcpTools(client: DbClient, auth: McpAuth) {
+  if (!auth.profileId) return [];
+  const agents = await client.aiAgent.findMany({ where: { hermesProfileId: auth.profileId }, select: { enabledTools: true } });
   const names = AI_TOOL_NAMES.filter((n) => agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
   return mcpToolDefs(names, MCP_SESSION_ARG);
 }
@@ -255,9 +288,9 @@ export async function callMcpTool(client: DbClient, auth: McpAuth, params: unkno
   delete args[MCP_SESSION_ARG];
   const label = isAiToolName(name) ? aiToolLabel(name) : name.slice(0, 60) || "未知工具";
 
-  const check = await verifyMcpGrant(client, auth.providerId, token, now);
+  const check = await verifyMcpGrant(client, auth, token, now);
   if (!check.ok) {
-    await audit(client, { entityType: "ai_mcp", entityId: auth.providerId, action: "rejected", detail: `${label}：${GRANT_ERRORS[check.reason]}`, userId: null });
+    await audit(client, { entityType: "ai_mcp", entityId: auth.profileId ?? auth.providerId, action: "rejected", detail: `${label}：${GRANT_ERRORS[check.reason]}`, userId: null });
     return errorResult(GRANT_ERRORS[check.reason]);
   }
   const grant = check.grant;
@@ -266,13 +299,16 @@ export async function callMcpTool(client: DbClient, auth: McpAuth, params: unkno
   }
   if (!isAiToolName(name)) return errorResult(`未知工具 ${label}`);
 
+  // 令牌必须由「同一连接 + 同一 profile」的助手使用：换 profile 就是另一个记忆与人设，不能借用
   const agent = await client.aiAgent.findUnique({
     where: { botUserId: grant.botUserId },
-    include: { provider: { select: { enabled: true } }, botUser: { select: { active: true } } },
+    include: { provider: { select: { enabled: true } }, hermesProfile: { select: { enabled: true, name: true } }, botUser: { select: { active: true } } },
   });
-  if (!agent || agent.providerId !== grant.providerId || !agent.enabled || !agent.provider.enabled || !agent.botUser.active) return errorResult("该 AI Agent 已停用");
+  if (!agent || agent.providerId !== grant.providerId || agent.hermesProfileId !== grant.profileId) return errorResult("会话凭据与当前 Hermes profile 不匹配");
+  if (!agent.hermesProfile?.enabled) return errorResult("该 Hermes profile 已停用");
   const viewer = await loadAiViewer(client, grant.userId);
   if (!viewer || !isAgentVisibleTo(agent, viewer)) return errorResult("提问人已无权使用该 AI Agent");
+  if (!agent.enabled || !agent.provider.enabled || !agent.botUser.active) return errorResult("该 AI Agent 已停用");
   const ctx = await loadToolContext(client, grant.userId);
   if (!ctx) return errorResult("提问人账号不可用");
   try {
@@ -322,7 +358,7 @@ export async function handleMcpMessage(client: DbClient, auth: McpAuth, raw: unk
     case "ping":
       return rpcResult(id, {});
     case "tools/list":
-      return rpcResult(id, { tools: await listMcpTools(client, auth.providerId) });
+      return rpcResult(id, { tools: await listMcpTools(client, auth) });
     case "tools/call":
       return rpcResult(id, await callMcpTool(client, auth, msg.params, now));
     case "resources/list":

@@ -17,7 +17,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { copyText } from "@/lib/clipboard";
+import { copyText, showCopyFallback } from "@/lib/clipboard";
 import { Avatar } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
@@ -497,6 +497,7 @@ export function MessageItem({
     void copyText(msg.text).then((ok) => {
       if (!ok) {
         toast.error("当前连接不允许写入剪贴板，请长按文字手动复制");
+        showCopyFallback(msg.text, "消息");
         return;
       }
       setCopied(true);

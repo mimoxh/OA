@@ -21,10 +21,9 @@ import {
   AI_VISIBILITY_LABELS,
   BOT_KIND_BADGE,
   BOT_KIND_BADGE_COLOR,
-  HERMES_DEFAULT_MODEL,
-  HERMES_DEFAULT_PORT,
   aiToolLabel,
   type AiAgentVisibility,
+  type AiModelProviderKind,
   type AiProviderKind,
   type AiProviderScope,
   type AiToolName,
@@ -71,7 +70,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 type ProviderForm = {
   name: string;
-  kind: AiProviderKind;
+  kind: AiModelProviderKind;
   scope: AiProviderScope;
   baseUrl: string;
   apiKey: string;
@@ -82,14 +81,8 @@ type ProviderForm = {
   enabled: boolean;
 };
 
-const PRESETS: { kind: AiProviderKind; title: string; description: string; baseUrl: string; name: string }[] = [
-  {
-    kind: "HERMES",
-    title: "Hermes Agent（1Panel / 网关）",
-    description: "连接自建的 Hermes Agent API Server，带会话记忆与工具能力；同机 / 内网地址默认允许。",
-    baseUrl: `http://127.0.0.1:${HERMES_DEFAULT_PORT}`,
-    name: "Hermes Agent",
-  },
+/** 模型服务页只放 OpenAI 兼容 / Anthropic / Gemini：Hermes 是「连接 + profile」，在单独的页签里管理 */
+const PRESETS: { kind: AiModelProviderKind; title: string; description: string; baseUrl: string; name: string }[] = [
   {
     kind: "OPENAI_COMPATIBLE",
     title: "OpenAI 兼容",
@@ -113,21 +106,19 @@ const PRESETS: { kind: AiProviderKind; title: string; description: string; baseU
   },
 ];
 
-const URL_HINT: Record<AiProviderKind, string> = {
-  HERMES: `Hermes API Server 地址，例如 http://127.0.0.1:${HERMES_DEFAULT_PORT}`,
+const URL_HINT: Record<AiModelProviderKind, string> = {
   OPENAI_COMPATIBLE: "Base URL，例如 https://api.openai.com/v1",
   ANTHROPIC: "默认 https://api.anthropic.com；使用代理网关时填写网关根地址",
   GEMINI: "默认 https://generativelanguage.googleapis.com；末尾的 /v1beta 可写可不写",
 };
 
-const MODEL_PLACEHOLDER: Record<AiProviderKind, string> = {
-  HERMES: HERMES_DEFAULT_MODEL,
+const MODEL_PLACEHOLDER: Record<AiModelProviderKind, string> = {
   OPENAI_COMPATIBLE: "例如 gpt-4o-mini",
   ANTHROPIC: "例如 claude-sonnet-4-5",
   GEMINI: "例如 gemini-2.5-flash",
 };
 
-function blankProvider(kind: AiProviderKind = "HERMES"): ProviderForm {
+function blankProvider(kind: AiModelProviderKind = "OPENAI_COMPATIBLE"): ProviderForm {
   const preset = PRESETS.find((p) => p.kind === kind)!;
   return {
     name: preset.name,
@@ -136,9 +127,9 @@ function blankProvider(kind: AiProviderKind = "HERMES"): ProviderForm {
     baseUrl: preset.baseUrl,
     apiKey: "",
     clearApiKey: false,
-    models: kind === "HERMES" ? HERMES_DEFAULT_MODEL : "",
-    defaultModel: kind === "HERMES" ? HERMES_DEFAULT_MODEL : "",
-    allowPrivateNetwork: kind === "HERMES",
+    models: "",
+    defaultModel: "",
+    allowPrivateNetwork: false,
     enabled: true,
   };
 }
@@ -148,24 +139,6 @@ const modelList = (s: string) =>
     .split(/[\n,]/)
     .map((x) => x.trim())
     .filter(Boolean);
-
-function HermesHint() {
-  return (
-    <div className="rounded-md border border-line bg-sidebar px-3 py-2 text-xs leading-relaxed text-ink-2 sm:col-span-2" data-hermes-hint>
-      <div className="mb-0.5 font-medium text-ink">1Panel 部署 Hermes Agent 提示</div>
-      <ul className="list-disc space-y-0.5 pl-4">
-        <li>
-          在 1Panel 应用的环境变量中开启 API Server：<code>API_SERVER_ENABLED=true</code>，并设置 <code>API_SERVER_KEY</code>（即下方 API Key）。
-        </li>
-        <li>
-          默认端口 <code>{HERMES_DEFAULT_PORT}</code>：同机部署填 <code>http://127.0.0.1:{HERMES_DEFAULT_PORT}</code>，同一 Docker 网络可填{" "}
-          <code>http://hermes:{HERMES_DEFAULT_PORT}</code>；地址末尾的 <code>/v1</code> 可写可不写。
-        </li>
-        <li>OA 为每个会话使用独立的 Hermes session（X-Hermes-Session-Id），「清空上下文」会开启新 session。</li>
-      </ul>
-    </div>
-  );
-}
 
 function ProviderFields({
   form,
@@ -225,7 +198,7 @@ function ProviderFields({
               )}
             >
               <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
-                {p.kind === "HERMES" ? <Bot className="size-4 text-tag-purple-ink" /> : <Sparkles className="size-4 text-tag-blue-ink" />}
+                <Sparkles className="size-4 text-tag-blue-ink" />
                 {p.title}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-ink-3">{p.description}</p>
@@ -233,7 +206,6 @@ function ProviderFields({
           ))}
         </div>
       )}
-      {form.kind === "HERMES" && <HermesHint />}
       <Field label="名称" required>
         <Input value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} />
       </Field>
@@ -258,7 +230,7 @@ function ProviderFields({
         <Input value={form.baseUrl} className="font-mono" placeholder="https://…" onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
       </Field>
       <Field
-        label={form.kind === "HERMES" ? "API Key（API_SERVER_KEY）" : "API Key"}
+        label="API Key"
         className="sm:col-span-2"
         hint={editing?.apiKeyMask ? `${editing.apiKeyMask}，留空则保持不变；明文不会再次显示` : "加密保存，保存后不再显示明文"}
       >
@@ -386,7 +358,7 @@ function EditProviderButton({ provider, canManageShared }: { provider: AiProvide
   const [open, setOpen] = useState(false);
   const initial: ProviderForm = {
     name: provider.name,
-    kind: provider.kind,
+    kind: provider.kind as AiModelProviderKind,
     scope: provider.scope,
     baseUrl: provider.baseUrl,
     apiKey: "",
@@ -508,6 +480,8 @@ type AgentForm = {
   title: string;
   avatarColor: string;
   providerId: string;
+  /** Hermes Agent：绑定的 profile（人设 / 记忆 / 模型由它决定） */
+  hermesProfileId: string;
   modelOverride: string;
   systemPrompt: string;
   temperature: string;
@@ -521,14 +495,21 @@ function AgentFields({
   form,
   setForm,
   data,
+  editing,
 }: {
   form: AgentForm;
   setForm: (f: AgentForm) => void;
-  data: Pick<AiSettingsData, "providerOptions" | "canManageShared" | "roles">;
+  data: AiSettingsData | Pick<AiSettingsData, "providerOptions" | "canManageShared" | "roles">;
+  /** 正在编辑的 Agent：共享记忆提示只数「其他」助手，不把自己算进去 */
+  editing?: Pick<AiAgentView, "id" | "hermesProfileId">;
 }) {
   const shared = form.visibility !== "PRIVATE";
   const options: AiProviderOption[] = data.providerOptions.filter((p) => !shared || p.scope === "SYSTEM");
   const provider = data.providerOptions.find((p) => p.id === form.providerId);
+  const hermes = provider?.kind === "HERMES";
+  const profiles = provider?.hermesProfiles ?? [];
+  const profile = profiles.find((p) => p.id === form.hermesProfileId) ?? profiles[0] ?? null;
+  const otherAgentsOnProfile = profile ? profile.agentCount - (editing && editing.hermesProfileId === profile.id ? 1 : 0) : 0;
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   return (
     <div className="grid grid-cols-1 gap-3 pb-2 sm:grid-cols-2">
@@ -539,13 +520,13 @@ function AgentFields({
         <Input value={form.title} maxLength={30} placeholder="在通讯录与会话头展示" onChange={(e) => setForm({ ...form, title: e.target.value })} />
       </Field>
       {data.canManageShared && (
-        <Field label="可见范围" className="sm:col-span-2" hint={shared ? "共享 Agent 只能使用系统级模型服务；成员按自己的权限使用工具" : "仅你本人可见与使用（管理员也看不到）"}>
+        <Field label="可见范围" className="sm:col-span-2" hint={shared ? "共享 Agent 只能使用系统级服务；成员按自己的权限使用工具" : "仅你本人可见与使用（管理员也看不到）"}>
           <Select
             value={form.visibility}
             onChange={(e) => {
               const visibility = e.target.value as AiAgentVisibility;
               const keep = visibility === "PRIVATE" || data.providerOptions.find((p) => p.id === form.providerId)?.scope === "SYSTEM";
-              setForm({ ...form, visibility, providerId: keep ? form.providerId : "", modelOverride: keep ? form.modelOverride : "" });
+              setForm({ ...form, visibility, providerId: keep ? form.providerId : "", modelOverride: "", hermesProfileId: keep ? form.hermesProfileId : "" });
             }}
           >
             {(["PRIVATE", "ALL", "ROLES"] as const).map((v) => (
@@ -566,8 +547,19 @@ function AgentFields({
           </div>
         </div>
       )}
-      <Field label="模型服务" required hint={options.length ? undefined : shared ? "还没有系统级模型服务，请先在「模型服务」中添加" : "请先在「模型服务」中添加"}>
-        <Select value={form.providerId} onChange={(e) => setForm({ ...form, providerId: e.target.value, modelOverride: "" })}>
+      <Field
+        label={hermes ? "Hermes 连接" : "模型服务"}
+        required
+        hint={options.length ? undefined : shared ? "还没有可用的系统级服务，请先在「Hermes 连接」或「模型服务」中添加" : "请先在「Hermes 连接」或「模型服务」中添加"}
+      >
+        <Select
+          value={form.providerId}
+          onChange={(e) => {
+            const next = data.providerOptions.find((p) => p.id === e.target.value);
+            const firstProfile = next?.hermesProfiles.find((p) => p.name === "default") ?? next?.hermesProfiles[0];
+            setForm({ ...form, providerId: e.target.value, modelOverride: "", hermesProfileId: next?.kind === "HERMES" ? (firstProfile?.id ?? "") : "" });
+          }}
+        >
           <option value="">请选择</option>
           {options.map((p) => (
             <option key={p.id} value={p.id}>
@@ -576,26 +568,63 @@ function AgentFields({
           ))}
         </Select>
       </Field>
-      <Field label="模型" hint="成员可在聊天中按会话切换（共享 Agent 限服务的模型列表）">
-        {provider?.models.length ? (
-          <Select value={form.modelOverride} onChange={(e) => setForm({ ...form, modelOverride: e.target.value })}>
-            <option value="">跟随服务默认（{provider.defaultModel ?? provider.models[0]}）</option>
-            {provider.models.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </Select>
-        ) : (
-          <Input value={form.modelOverride} className="font-mono" placeholder="跟随服务默认" onChange={(e) => setForm({ ...form, modelOverride: e.target.value })} />
-        )}
-      </Field>
-      <Field label="系统提示词" className="sm:col-span-2" hint={provider?.kind === "HERMES" ? "Hermes 会话本身已有人设，这里的内容会作为附加 system 消息发送" : undefined}>
-        <Textarea rows={3} value={form.systemPrompt} maxLength={4000} placeholder="例如：你是公司内部助手，回答简洁，使用中文。" onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} />
-      </Field>
-      <Field label="温度" hint="0–2，留空使用服务默认">
-        <Input type="number" min={0} max={2} step={0.1} value={form.temperature} onChange={(e) => setForm({ ...form, temperature: e.target.value })} />
-      </Field>
+      {hermes ? (
+        <Field label="profile" required hint="人设、记忆与模型都由 profile 决定，OA 中不显示模型切换">
+          {profiles.length ? (
+            <Select value={profile?.id ?? ""} onChange={(e) => setForm({ ...form, hermesProfileId: e.target.value, modelOverride: "" })}>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.enabled}>
+                  {p.name}（{p.modelName}
+                  {p.enabled ? "" : " · 已停用"}）
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <Input value="" disabled placeholder="该连接还没有 profile，请先添加" />
+          )}
+        </Field>
+      ) : (
+        <Field label="模型" hint="成员可在聊天中按会话切换（共享 Agent 限服务的模型列表）">
+          {provider?.models.length ? (
+            <Select value={form.modelOverride} onChange={(e) => setForm({ ...form, modelOverride: e.target.value })}>
+              <option value="">跟随服务默认（{provider.defaultModel ?? provider.models[0]}）</option>
+              {provider.models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <Input value={form.modelOverride} className="font-mono" placeholder="跟随服务默认" onChange={(e) => setForm({ ...form, modelOverride: e.target.value })} />
+          )}
+        </Field>
+      )}
+      {hermes && (
+        <div className="rounded-md border border-line bg-sidebar px-3 py-2 text-xs leading-relaxed text-ink-2 sm:col-span-2" data-hermes-agent-note>
+          <div className="mb-0.5 font-medium text-ink">Hermes 助手由 profile 决定</div>
+          <ul className="list-disc space-y-0.5 pl-4">
+            <li>人设、记忆、模型都在 Hermes 侧：OA 不再发送系统提示词、温度，也不提供模型切换。</li>
+            <li>绑定同一个 profile 的多个助手共享该 profile 的 Hermes 长期记忆、技能与人设；每个助手在每个 OA 会话中的对话上下文仍各自独立。</li>
+            <li>需要互不干扰的记忆时，在 Hermes 中新建 profile（<code>hermes profile create &lt;name&gt;</code>），在 OA 添加同名 profile 再建助手。</li>
+          </ul>
+        </div>
+      )}
+      {hermes && profile && otherAgentsOnProfile > 0 && (
+        <p className="rounded-md border border-tag-orange bg-tag-orange/40 px-3 py-2 text-xs leading-relaxed text-ink-2 sm:col-span-2" data-hermes-shared-warning>
+          profile「{profile.name}」下已有 {otherAgentsOnProfile} 个助手（其他）。它们共享这个 profile 的 Hermes 长期记忆、技能与人设；每个助手在每个 OA
+          会话中的对话上下文仍各自独立。
+        </p>
+      )}
+      {!hermes && (
+        <>
+          <Field label="系统提示词" className="sm:col-span-2">
+            <Textarea rows={3} value={form.systemPrompt} maxLength={4000} placeholder="例如：你是公司内部助手，回答简洁，使用中文。" onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} />
+          </Field>
+          <Field label="温度" hint="0–2，留空使用服务默认">
+            <Input type="number" min={0} max={2} step={0.1} value={form.temperature} onChange={(e) => setForm({ ...form, temperature: e.target.value })} />
+          </Field>
+        </>
+      )}
       <div className="flex items-end pb-1">
         <Checkbox label="启用" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
       </div>
@@ -604,9 +633,9 @@ function AgentFields({
         <p className="mb-2 text-xs text-ink-3">
           工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
         </p>
-        {provider?.kind === "HERMES" && (
+        {hermes && (
           <p className="mb-2 text-xs text-ink-3" data-hermes-mcp-hint>
-            Hermes 通过 MCP 回调这些工具：需要在「Hermes 接入」中为该服务生成连接密钥并写入 Hermes 配置。
+            Hermes 通过 MCP 回调这些工具：需要在「Hermes 接入」中为该 profile 生成连接密钥并写入它自己的目录（<code>~/.hermes/</code> 或 <code>~/.hermes/profiles/&lt;name&gt;/</code>）。
           </p>
         )}
         {(["read", "write"] as const).map((access) => (
@@ -648,6 +677,7 @@ function agentPayload(form: AgentForm) {
     title: form.title,
     avatarColor: form.avatarColor,
     providerId: form.providerId,
+    hermesProfileId: form.hermesProfileId || null,
     modelOverride: form.modelOverride || null,
     systemPrompt: form.systemPrompt || null,
     temperature: t ? Number(t) : null,
@@ -663,19 +693,24 @@ type AgentFormData = Pick<AiSettingsData, "providerOptions" | "canManageShared" 
 export function NewAgentButton({ data }: { data: AgentFormData }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
-  const blank = (): AgentForm => ({
-    name: "",
-    title: "",
-    avatarColor: PALETTE[7],
-    providerId: data.providerOptions[0]?.id ?? "",
-    modelOverride: "",
+  const blank = (): AgentForm => {
+    const first = data.providerOptions[0];
+    const firstProfile = first?.hermesProfiles.find((p) => p.name === "default") ?? first?.hermesProfiles[0];
+    return {
+      name: "",
+      title: "",
+      avatarColor: PALETTE[7],
+      providerId: first?.id ?? "",
+      hermesProfileId: first?.kind === "HERMES" ? (firstProfile?.id ?? "") : "",
+      modelOverride: "",
     systemPrompt: "",
     temperature: "",
-    enabledTools: [],
-    visibility: "PRIVATE",
-    visibleRoleIds: [],
-    enabled: true,
-  });
+      enabledTools: [],
+      visibility: "PRIVATE",
+      visibleRoleIds: [],
+      enabled: true,
+    };
+  };
   const [form, setForm] = useState(blank);
   return (
     <Dialog
@@ -724,6 +759,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
     title: agent.title ?? "",
     avatarColor: agent.avatarColor,
     providerId: agent.providerId,
+    hermesProfileId: agent.hermesProfileId ?? "",
     modelOverride: agent.modelOverride ?? "",
     systemPrompt: agent.systemPrompt ?? "",
     temperature: agent.temperature != null ? String(agent.temperature) : "",
@@ -736,7 +772,23 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
   // 编辑时保留当前服务（即使它不在可选列表中，例如已停用的系统服务）
   const withCurrent: AgentFormData = data.providerOptions.some((p) => p.id === agent.providerId)
     ? data
-    : { ...data, providerOptions: [...data.providerOptions, { id: agent.providerId, name: agent.providerName, kind: agent.providerKind, scope: agent.providerScope, models: [], defaultModel: null }] };
+    : {
+        ...data,
+        providerOptions: [
+          ...data.providerOptions,
+          {
+            id: agent.providerId,
+            name: agent.providerName,
+            kind: agent.providerKind,
+            scope: agent.providerScope,
+            models: [],
+            defaultModel: null,
+            hermesProfiles: agent.hermesProfileId
+              ? [{ id: agent.hermesProfileId, name: agent.hermesProfileName ?? agent.hermesProfileId, modelName: agent.effectiveModel ?? "", enabled: true, agentCount: agent.profileAgentCount }]
+              : [],
+          },
+        ],
+      };
   return (
     <Dialog
       open={open}
@@ -767,7 +819,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
           </>
         }
       >
-        <AgentFields form={form} setForm={setForm} data={withCurrent} />
+        <AgentFields form={form} setForm={setForm} data={withCurrent} editing={agent} />
       </DialogContent>
     </Dialog>
   );
@@ -792,9 +844,16 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
             <Row label="模型服务">
               {agent.providerName}（{agent.providerScope === "SYSTEM" ? "系统" : "个人"}）
             </Row>
+            {agent.providerKind === "HERMES" && (
+              <Row label="Hermes profile">
+                <span className="font-mono">{agent.hermesProfileName ?? "—"}</span>
+                {agent.profileAgentCount > 1 && <span className="ml-1 text-ink-3">（{agent.profileAgentCount} 个助手共享记忆）</span>}
+              </Row>
+            )}
             <Row label="模型">
               <span className="font-mono">{agent.effectiveModel ?? "—"}</span>
-              {!agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
+              {agent.providerKind !== "HERMES" && !agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
+              {agent.providerKind === "HERMES" && <span className="ml-1 text-ink-3">（由 profile 决定）</span>}
             </Row>
             <Row label="内置工具">{agent.enabledTools.length ? agent.enabledTools.map(aiToolLabel).join("、") : "未启用"}</Row>
             {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}

@@ -5,7 +5,8 @@ import { Copy, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
-import { copyTextNative, useIsMobileApp } from "@/lib/mobile-bridge";
+import { useIsMobileApp } from "@/lib/mobile-bridge";
+import { copyText, showCopyFallback } from "@/lib/clipboard";
 import { downloadWhiteboardFile } from "@/lib/docs/whiteboard/canvas";
 import { parseWhiteboard, type WhiteboardElement, type WhiteboardPayload, type WhiteboardScene } from "@/lib/docs/whiteboard/content";
 import { randomId } from "@/lib/client-id";
@@ -222,10 +223,12 @@ function WhiteboardSession({
   // App 的 WebView 不支持 blob 下载，改为把草稿 JSON 复制到剪贴板
   const copyDraft = async () => {
     const json = JSON.stringify({ version: 1, revision: sync.current.revision, elements }, null, 2);
-    const ok = await copyTextNative(json) ||
-      await navigator.clipboard?.writeText(json).then(() => true, () => false);
+    const ok = await copyText(json);
     if (ok) toast.success("草稿已复制到剪贴板");
-    else toast.error("复制失败，草稿仍保留在本机");
+    else {
+      toast.error("复制失败，草稿仍保留在本机");
+      showCopyFallback(json, "白板草稿");
+    }
   };
   const saveDraft = mobileApp ? () => { void copyDraft(); } : downloadDraft;
   const saveDraftLabel = mobileApp ? "复制草稿" : "下载草稿";

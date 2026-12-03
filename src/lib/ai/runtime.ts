@@ -6,7 +6,7 @@
  * - 「停止生成」通过进程内 AbortController 实现，已生成的内容保留并标记已停止。
  *   多实例部署时停止请求需落在执行生成的实例上（同一会话的请求通常由同一实例处理）。
  */
-import type { AiAgent, AiProvider, Message } from "@/generated/prisma/client";
+import type { AiAgent, AiHermesProfile, AiProvider, Message } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
@@ -14,7 +14,7 @@ import { queueMessagePush } from "@/lib/push/dispatch";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import { requireMember, sendBotReplyMessage } from "@/lib/im/service";
 import { streamChatCompletion, AiServiceError, type AiChatMessage, type AiEndpointConfig, type AiToolSpec } from "./client";
-import { hermesSessionHeaders } from "./hermes";
+import { hermesProfileBaseUrl, hermesProfileModel, hermesSessionHeaders } from "./hermes";
 import { decryptApiKey } from "./secret";
 import {
   aiHelpText,
@@ -31,6 +31,7 @@ import {
   parseStringArray,
 } from "./shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
+import { ensureHermesProfiles } from "./admin";
 import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 
@@ -41,7 +42,8 @@ const PLACEHOLDER = "正在思考…";
 export const STOPPED_SUFFIX = "（已停止生成）";
 const ERROR_PREFIX = "⚠️ ";
 
-type AgentWithProvider = AiAgent & { provider: AiProvider; botUser: { id: string; name: string; active: boolean } };
+type HermesProfileRef = Pick<AiHermesProfile, "id" | "name" | "modelName" | "baseUrlOverride" | "apiKeyEncrypted">;
+type AgentWithProvider = AiAgent & { provider: AiProvider; hermesProfile: HermesProfileRef | null; botUser: { id: string; name: string; active: boolean } };
 
 type RunEntry = { controller: AbortController; messageId: string; conversationId: string; botUserId: string };
 const runs = new Map<string, RunEntry>();
@@ -58,12 +60,31 @@ async function publishStatus(userIds: string[], e: { conversationId: string; bot
   await publish([{ userIds, event: { type: "ai.status", ...e } }]);
 }
 
-export function effectiveModel(agent: Pick<AiAgent, "modelOverride">, provider: Pick<AiProvider, "defaultModel" | "models" | "kind">, override?: string | null): string | null {
-  return override || agent.modelOverride || provider.defaultModel || parseStringArray(provider.models)[0] || (provider.kind === "HERMES" ? HERMES_DEFAULT_MODEL : null);
+/** 本轮实际使用的模型：Hermes 由 profile 决定（模型名必须与 /v1/models 一致），其他协议按会话覆盖 → Agent → 服务默认 */
+export function effectiveModel(
+  agent: Pick<AiAgent, "modelOverride"> & { hermesProfile?: Pick<AiHermesProfile, "modelName"> | null },
+  provider: Pick<AiProvider, "defaultModel" | "models" | "kind">,
+  override?: string | null,
+): string | null {
+  if (provider.kind === "HERMES") return hermesProfileModel(agent.hermesProfile ?? null) || HERMES_DEFAULT_MODEL;
+  return override || agent.modelOverride || provider.defaultModel || parseStringArray(provider.models)[0] || null;
 }
 
-export function providerEndpoint(p: AiProvider): AiEndpointConfig {
-  return { kind: p.kind, baseUrl: p.baseUrl, apiKey: decryptApiKey(p.apiKeyEncrypted), allowPrivateNetwork: p.allowPrivateNetwork };
+/**
+ * 调用地址与密钥：Hermes Agent 用 profile 的地址（默认根路径 / 其他 `/p/<name>/` 或覆盖地址）与 profile 自己的 Key，
+ * 其他协议用服务本身。profile 的 Key 缺失时回落到连接上的旧 Key（升级前保存的）。
+ */
+export function agentEndpoint(agent: { provider: AiProvider; hermesProfile?: Pick<AiHermesProfile, "name" | "baseUrlOverride" | "apiKeyEncrypted"> | null }): AiEndpointConfig {
+  const p = agent.provider;
+  if (p.kind !== "HERMES") return { kind: p.kind, baseUrl: p.baseUrl, apiKey: decryptApiKey(p.apiKeyEncrypted), allowPrivateNetwork: p.allowPrivateNetwork };
+  const profile = agent.hermesProfile;
+  if (!profile) throw new AiServiceError("该 Hermes Agent 还没有绑定 profile，请在「设置 → AI 助手」中重新选择");
+  return {
+    kind: "HERMES",
+    baseUrl: hermesProfileBaseUrl(p.baseUrl, profile),
+    apiKey: decryptApiKey(profile.apiKeyEncrypted) ?? decryptApiKey(p.apiKeyEncrypted),
+    allowPrivateNetwork: p.allowPrivateNetwork,
+  };
 }
 
 export async function getConversationState(client: DbClient, conversationId: string, botUserId: string) {
@@ -96,7 +117,7 @@ export async function dispatchAiReplies(messageId: string, client: DbClient = db
     if (!msg || !msg.sender || msg.sender.isBot || !msg.sender.active || msg.recalledAt || msg.type !== "TEXT") return;
     const agents = (await client.aiAgent.findMany({
       where: { botUser: { isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } } },
-      include: { provider: true, botUser: { select: { id: true, name: true, active: true } } },
+      include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
     })) as AgentWithProvider[];
     if (!agents.length) return;
     const viewer = await loadAiViewer(client, msg.sender.id);
@@ -230,9 +251,11 @@ async function buildHistory(
 }
 
 function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: boolean, hasWriteTools: boolean): string {
+  // Hermes 的人设由 profile（SOUL 等）决定：即使库里还留着旧的 systemPrompt 也不再发送，只交代 OA 侧上下文
   const base =
-    agent.systemPrompt?.trim() ||
-    `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
+    agent.provider.kind === "HERMES"
+      ? `你正在通过企业 OA 的 IM 回复成员（在 OA 中显示为「${agent.botUser.name}」）。`
+      : agent.systemPrompt?.trim() || `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
   const ctx = `\n\n当前提问人：${senderName}；当前时间：${new Date().toISOString()}。`;
   const tools = hasTools
     ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" +
@@ -294,6 +317,15 @@ async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: T
     case "help":
       return aiHelpText(hermes ? "hermes" : "ai");
     case "model": {
+      // Hermes 的模型由 profile 决定（/v1/models 里就是该 profile 的名字），OA 侧不提供切换
+      if (hermes) {
+        const profileName = agent.hermesProfile?.name ?? "default";
+        return [
+          `模型由 Hermes profile \`${profileName}\` 决定，OA 中不能切换。`,
+          "",
+          `当前模型：\`${effectiveModel(agent, agent.provider)}\`。需要使用别的模型（或别的人设 / 记忆）时，请让管理员在「设置 → AI 助手 → Hermes 连接」中添加对应的 profile，并新建一个绑定该 profile 的助手。`,
+        ].join("\n");
+      }
       if (!args) {
         const state = await getConversationState(client, conversationId, botUserId);
         const current = effectiveModel(agent, agent.provider, state.modelOverride);
@@ -374,7 +406,16 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
 
   try {
     if (!model) throw new AiServiceError("该模型服务没有可用模型，请在 AI 设置中拉取或填写模型列表");
-    const cfg = providerEndpoint(agent.provider);
+    // db:push 升级的库里 Hermes Agent 可能没有 profile：先按 0010 迁移口径补建并重读绑定
+    if (agent.provider.kind === "HERMES" && !agent.hermesProfile) {
+      await ensureHermesProfiles(client);
+      const fresh = await client.aiAgent.findUnique({ where: { id: agent.id }, include: { hermesProfile: true } });
+      if (fresh?.hermesProfile) {
+        agent.hermesProfile = fresh.hermesProfile;
+        agent.hermesProfileId = fresh.hermesProfileId;
+      }
+    }
+    const cfg = agentEndpoint(agent);
     const enabledTools = parseStringArray(agent.enabledTools);
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
     if (toolCtx) toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
@@ -382,13 +423,14 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools
     const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
     const sender = msg.sender!;
-    if (hermes && toolCtx?.chat) grant = await issueMcpGrant(client, { providerId: agent.providerId, userId: sender.id, chat: toolCtx.chat });
+    if (hermes && toolCtx?.chat) grant = await issueMcpGrant(client, { providerId: agent.providerId, profileId: agent.hermesProfileId, userId: sender.id, chat: toolCtx.chat });
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
     const system = systemPrompt(agent, sender.name, tools.length > 0, tools.some((t) => isAiWriteTool(t.function.name))) + (grant ? mcpSessionPrompt(grant) : "");
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, current];
-    const headers = hermes ? hermesSessionHeaders(conversationId, botUserId, state.sessionEpoch) : undefined;
+    // 会话头带 profile 维度：不同 profile 的 Hermes 记忆互不影响，同一 profile 下不同助手也各自隔离（botUserId）
+    const headers = hermes ? hermesSessionHeaders(agent.hermesProfile?.name ?? "default", conversationId, botUserId, state.sessionEpoch) : undefined;
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
       const offerTools = tools.length > 0 && round < MAX_TOOL_ROUNDS;
@@ -397,7 +439,7 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
         model,
         messages,
         tools: offerTools ? tools : undefined,
-        temperature: agent.temperature,
+        temperature: hermes ? null : agent.temperature,
         headers,
         signal: entry.controller.signal,
         onDelta: (d) => {
@@ -484,7 +526,7 @@ async function requireChatAgent(client: DbClient, conversationId: string, botUse
   });
   const agent = (await client.aiAgent.findUnique({
     where: { botUserId },
-    include: { provider: true, botUser: { select: { id: true, name: true, active: true } } },
+    include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
   })) as ChatAgent | null;
   const viewer = await loadAiViewer(client, actorId);
   if (!agent || !viewer || !isAgentVisibleTo(agent, viewer)) throw new Error("AI Agent 不存在或无权使用");
@@ -520,6 +562,7 @@ export async function clearAiContext(client: DbClient, conversationId: string, b
  */
 export async function setAiConversationModel(client: DbClient, conversationId: string, botUserId: string, actorId: string, model: string | null) {
   const { agent } = await requireChatAgent(client, conversationId, botUserId, actorId);
+  if (agent.provider.kind === "HERMES") throw new Error("Hermes 的模型由 profile 决定，不能在 OA 中切换；如需其他模型请新建绑定其他 profile 的助手");
   if (agent.visibility === "PRIVATE" && agent.createdById !== actorId) throw new Error("只有 Agent 创建者可以切换模型");
   const value = model?.trim() || null;
   const models = parseStringArray(agent.provider.models);
@@ -541,6 +584,7 @@ export type AiChatBot = {
   botUserId: string;
   name: string;
   kind: "hermes" | "ai";
+  /** Hermes 由 profile 决定模型，这里始终是空列表（工具栏隐藏切换入口） */
   models: string[];
   defaultModel: string | null;
   currentModel: string | null;
@@ -554,7 +598,7 @@ export type AiChatBot = {
 export async function getAiChatContext(client: DbClient, conversationId: string, viewerId: string): Promise<AiChatBot[]> {
   const agents = (await client.aiAgent.findMany({
     where: { botUser: { isBot: true, imMemberships: { some: { conversationId } } } },
-    include: { provider: true, botUser: { select: { id: true, name: true, active: true } } },
+    include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
     orderBy: { createdAt: "asc" },
   })) as ChatAgent[];
   if (!agents.length) return [];
@@ -566,18 +610,19 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
   const active = new Set(activeAiRuns(conversationId).map((r) => r.botUserId));
   return visible.map((a) => {
     const st = states.find((s) => s.botUserId === a.botUserId);
-    const models = parseStringArray(a.provider.models);
+    const hermes = a.provider.kind === "HERMES";
+    const models = hermes ? [] : parseStringArray(a.provider.models);
     const defaultModel = effectiveModel(a, a.provider, null);
     return {
       botUserId: a.botUserId,
       name: a.botUser.name,
-      kind: a.provider.kind === "HERMES" ? "hermes" : "ai",
-      models: models.length ? models : defaultModel ? [defaultModel] : [],
+      kind: hermes ? "hermes" : "ai",
+      models: hermes ? [] : models.length ? models : defaultModel ? [defaultModel] : [],
       defaultModel,
       currentModel: effectiveModel(a, a.provider, st?.modelOverride ?? null),
-      overridden: !!st?.modelOverride,
-      // Hermes 通常只暴露一个 hermes-agent，没有可选模型时不显示切换入口
-      canSwitchModel: (a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1) && (a.provider.kind !== "HERMES" || models.length > 1),
+      overridden: !hermes && !!st?.modelOverride,
+      // Hermes 的模型由 profile 决定：始终不显示模型切换入口
+      canSwitchModel: !hermes && (a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1),
       enabled: a.enabled && a.provider.enabled && a.botUser.active,
       generating: active.has(a.botUserId),
     };

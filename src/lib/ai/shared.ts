@@ -5,6 +5,10 @@
 export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE", "ANTHROPIC", "GEMINI"] as const;
 export type AiProviderKind = (typeof AI_PROVIDER_KINDS)[number];
 
+/** 「模型服务」页里的服务类型：Hermes 作为「连接 + profile」单独管理，不再和模型服务混在一起 */
+export const AI_MODEL_PROVIDER_KINDS = ["OPENAI_COMPATIBLE", "ANTHROPIC", "GEMINI"] as const;
+export type AiModelProviderKind = (typeof AI_MODEL_PROVIDER_KINDS)[number];
+
 export const AI_PROVIDER_SCOPES = ["SYSTEM", "PERSONAL"] as const;
 export type AiProviderScope = (typeof AI_PROVIDER_SCOPES)[number];
 
@@ -12,14 +16,14 @@ export const AI_AGENT_VISIBILITIES = ["PRIVATE", "ALL", "ROLES"] as const;
 export type AiAgentVisibility = (typeof AI_AGENT_VISIBILITIES)[number];
 
 export const AI_PROVIDER_KIND_LABELS: Record<AiProviderKind, string> = {
-  HERMES: "Hermes Agent",
+  HERMES: "Hermes 连接",
   OPENAI_COMPATIBLE: "OpenAI 兼容",
   ANTHROPIC: "Anthropic（Claude）",
   GEMINI: "Google Gemini",
 };
 
 /** 各协议的默认服务根地址（不含版本路径） */
-export const AI_PROVIDER_DEFAULT_BASE_URL: Record<Exclude<AiProviderKind, "HERMES">, string> = {
+export const AI_PROVIDER_DEFAULT_BASE_URL: Record<AiModelProviderKind, string> = {
   OPENAI_COMPATIBLE: "https://api.openai.com/v1",
   ANTHROPIC: "https://api.anthropic.com",
   GEMINI: "https://generativelanguage.googleapis.com",

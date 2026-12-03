@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { buildPlainTiptapDoc, getOrCreateDirect, sendTextMessage } from "@/lib/im/service";
-import { createAgent, createAgentSchema, createProvider, createProviderSchema } from "@/lib/ai/admin";
+import { createAgent, createAgentSchema, createHermesProfile, createHermesProfileSchema, createProvider, createProviderSchema, ensureHermesProfiles } from "@/lib/ai/admin";
 import { loadAiViewer } from "@/lib/ai/visibility";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { resetRateLimits } from "@/lib/ai/rate-limit";
@@ -20,11 +20,12 @@ import {
   MCP_KEY_RATE_PER_MINUTE,
   revokeMcpCredential,
   revokeMcpGrant,
-  revokeMcpProviderGrants,
+  revokeMcpProfileGrants,
   setMcpCredentialEnabled,
   type McpToolResult,
 } from "@/lib/ai/mcp";
 import { AI_TOOL_NAMES, aiReplyAttrs, hermesMcpConfigSnippet } from "@/lib/ai/shared";
+import { hashInboundToken } from "@/lib/im/webhook-crypto";
 import { GET, POST } from "@/app/api/ai/mcp/route";
 import type { Card } from "@/lib/im/types";
 
@@ -119,13 +120,28 @@ before(async () => {
   const baseUrl = `http://127.0.0.1:${(hermes.address() as AddressInfo).port}/v1`;
   const p = await createProvider(db, admin, createProviderSchema.parse({ name: "公司 Hermes", kind: "HERMES", scope: "SYSTEM", baseUrl, apiKey: HERMES_KEY }));
   ids.provider = p.id;
+  ids.profile = (await db.aiHermesProfile.findFirstOrThrow({ where: { providerId: p.id, name: "default" } })).id;
+  // 第二条 profile：用于验证密钥 / 会话凭据不能跨 profile 使用
+  ids.profile2 = (await createHermesProfile(db, admin, createHermesProfileSchema.parse({ providerId: p.id, name: "research", apiKey: HERMES_KEY }))).id;
+  const a3 = await db.$transaction((tx) =>
+    createAgent(tx, admin, createAgentSchema.parse({ name: "研究助手", avatarColor: "#b09065", providerId: p.id, hermesProfileId: ids.profile2, visibility: "ALL", enabledTools: AI_TOOL_NAMES })),
+  );
+  ids.agent3 = a3.id;
+  ids.bot3 = a3.botUserId;
   const a = await db.$transaction((tx) =>
-    createAgent(tx, admin, createAgentSchema.parse({ name: "Hermes 助手", avatarColor: "#9065b0", providerId: p.id, visibility: "ALL", enabledTools: AI_TOOL_NAMES })),
+    createAgent(tx, admin, createAgentSchema.parse({ name: "Hermes 助手", avatarColor: "#9065b0", providerId: p.id, hermesProfileId: ids.profile, visibility: "ALL", enabledTools: AI_TOOL_NAMES })),
   );
   systemBot = a.botUserId;
   ids.agent = a.id;
+  // 同一 profile 下的第二个助手：记忆共享，但会话凭据互不影响
+  const a2 = await db.$transaction((tx) =>
+    createAgent(tx, admin, createAgentSchema.parse({ name: "Hermes 助手二号", avatarColor: "#65b090", providerId: p.id, hermesProfileId: ids.profile, visibility: "ALL", enabledTools: AI_TOOL_NAMES })),
+  );
+  ids.agent2 = a2.id;
+  ids.bot2 = a2.botUserId;
   const carol = (await loadAiViewer(db, ids.carol))!;
   ids.carolProvider = (await createProvider(db, carol, createProviderSchema.parse({ name: "我的 Hermes", kind: "HERMES", baseUrl, apiKey: HERMES_KEY }))).id;
+  ids.carolProfile = (await db.aiHermesProfile.findFirstOrThrow({ where: { providerId: ids.carolProvider, name: "default" } })).id;
   ids.openai = (await createProvider(db, admin, createProviderSchema.parse({ name: "OpenAI", kind: "OPENAI_COMPATIBLE", scope: "SYSTEM", baseUrl, models: ["m"], allowPrivateNetwork: true }))).id;
 });
 
@@ -142,29 +158,30 @@ const chatOf = async (userKey: string) => {
   const conv = await db.$transaction((tx) => getOrCreateDirect(tx, ids[userKey], systemBot));
   return { conversationId: conv.id, botUserId: systemBot, replyToId: null, threadRootId: null };
 };
-const grantFor = async (userKey: string, providerId = ids.provider, now?: Date) => (await issueMcpGrant(db, { providerId, userId: ids[userKey], chat: await chatOf(userKey) }, now))!;
+const grantFor = async (userKey: string, profileId = ids.profile, now?: Date, botUserId = systemBot) =>
+  (await issueMcpGrant(db, { providerId: ids.provider, profileId, userId: ids[userKey], chat: { ...(await chatOf(userKey)), botUserId } }, now))!;
 
 describe("MCP 连接密钥管理与设置页数据", () => {
   it("系统级 Hermes：需要 settings:ai；明文只返回一次，数据库只存哈希", async () => {
-    await assert.rejects(issueMcpCredential(db, await viewer("carol"), ids.provider), /不存在或无权访问/);
-    await assert.rejects(issueMcpCredential(db, await viewer("dave"), ids.provider), /不存在或无权访问/);
-    await assert.rejects(issueMcpCredential(db, await viewer("admin"), ids.openai), /不存在或无权访问/, "只有 Hermes 才能接入 MCP");
-    const r = await issueMcpCredential(db, await viewer("admin"), ids.provider);
+    await assert.rejects(issueMcpCredential(db, await viewer("carol"), ids.profile), /不存在或无权访问/);
+    await assert.rejects(issueMcpCredential(db, await viewer("dave"), ids.profile), /不存在或无权访问/);
+    await assert.rejects(issueMcpCredential(db, await viewer("admin"), ids.openai), /不存在或无权访问/, "只有 Hermes profile 才能接入 MCP");
+    const r = await issueMcpCredential(db, await viewer("admin"), ids.profile);
     systemKey = r.token;
     assert.match(r.token, /^oamcp_[A-Za-z0-9_-]{40,}$/);
     assert.equal(r.rotated, false);
-    const row = await db.aiMcpCredential.findUniqueOrThrow({ where: { providerId: ids.provider } });
+    const row = await db.aiMcpCredential.findUniqueOrThrow({ where: { profileId: ids.profile } });
     assert.notEqual(row.tokenHash, r.token);
     assert.ok(!row.tokenHash.includes(r.token));
     assert.equal(row.tokenHint, r.token.slice(-4));
   });
 
   it("个人 Hermes：只有创建者本人（有 ai:use）可以管理", async () => {
-    await assert.rejects(issueMcpCredential(db, await viewer("alice"), ids.carolProvider), /不存在或无权访问/);
-    const r = await issueMcpCredential(db, await viewer("carol"), ids.carolProvider);
+    await assert.rejects(issueMcpCredential(db, await viewer("alice"), ids.carolProfile), /不存在或无权访问/);
+    const r = await issueMcpCredential(db, await viewer("carol"), ids.carolProfile);
     ids.carolKey = r.token;
-    // 管理员也不能管理别人的个人服务
-    await assert.rejects(revokeMcpCredential(db, await viewer("admin"), ids.carolProvider), /不存在或无权访问/);
+    // 管理员也不能管理别人的个人连接
+    await assert.rejects(revokeMcpCredential(db, await viewer("admin"), ids.carolProfile), /不存在或无权访问/);
   });
 
   it("设置页数据不含任何明文密钥 / 令牌，只显示末 4 位；按权限只列出可管理的服务", async () => {
@@ -173,8 +190,11 @@ describe("MCP 连接密钥管理与设置页数据", () => {
     const json = JSON.stringify(adminView);
     assert.ok(!json.includes(systemKey) && !json.includes(ids.carolKey) && !json.includes(g));
     assert.ok(!/oamcp_|oas_/.test(json));
-    assert.deepEqual(adminView.providers.map((p) => p.providerName), ["公司 Hermes"], "管理员看不到别人的个人 Hermes");
-    const sys = adminView.providers[0];
+    assert.deepEqual(adminView.profiles.map((p) => p.profileName), ["default", "research"], "管理员看不到别人的个人 Hermes");
+    const sys = adminView.profiles[0];
+    assert.equal(sys.connectionName, "公司 Hermes");
+    assert.equal(sys.configDir, "~/.hermes/");
+    assert.equal(adminView.profiles[1].configDir, "~/.hermes/profiles/research/");
     assert.equal(sys.keyMask, `••••${systemKey.slice(-4)}`);
     assert.equal(sys.enabled, true);
     assert.equal(sys.activeGrants, 1);
@@ -182,8 +202,8 @@ describe("MCP 连接密钥管理与设置页数据", () => {
     assert.equal(adminView.endpoint, "http://127.0.0.1:3000/api/ai/mcp");
     assert.equal(adminView.snippet, hermesMcpConfigSnippet(adminView.endpoint));
     assert.match(adminView.snippet, /Authorization: "Bearer \$\{OA_MCP_KEY\}"/);
-    assert.deepEqual((await loadMcpSettings(db, await viewer("carol"))).providers.map((p) => p.providerName), ["我的 Hermes"]);
-    assert.deepEqual((await loadMcpSettings(db, await viewer("dave"))).providers, []);
+    assert.deepEqual((await loadMcpSettings(db, await viewer("carol"))).profiles.map((p) => p.connectionName), ["我的 Hermes"]);
+    assert.deepEqual((await loadMcpSettings(db, await viewer("dave"))).profiles, []);
     await revokeMcpGrant(db, g);
   });
 });
@@ -196,6 +216,36 @@ describe("MCP HTTP 端点鉴权", () => {
       const r = await mcp(key, init);
       assert.equal(r.status, 401, String(key));
       assert.equal(r.headers.get("www-authenticate"), 'Bearer realm="oa-mcp"');
+    }
+  });
+
+  it("没有 profileId 的遗留连接密钥一律拒绝；迁移 / 补建绑定后照常可用", async () => {
+    // profile 下已有一把密钥时不能再补第二把（每 profile 至多一把）：保持未绑定、仍然 401，不抛唯一约束
+    const clashToken = `oamcp_${"C".repeat(43)}`;
+    const clash = await db.aiMcpCredential.create({ data: { providerId: ids.provider, profileId: null, tokenHash: hashInboundToken(clashToken), tokenHint: clashToken.slice(-4) } });
+    await ensureHermesProfiles(db);
+    assert.equal((await db.aiMcpCredential.findUniqueOrThrow({ where: { id: clash.id } })).profileId, null);
+    assert.equal((await mcp(clashToken, init)).status, 401);
+    await db.aiMcpCredential.delete({ where: { id: clash.id } });
+
+    // 目标 profile 没有密钥：补建把旧密钥绑过去，升级后继续有效
+    const legacyToken = `oamcp_${"L".repeat(43)}`;
+    const admin = await viewer("admin");
+    const legacy = await createProvider(
+      db,
+      admin,
+      createProviderSchema.parse({ name: "旧 Hermes", kind: "HERMES", scope: "SYSTEM", baseUrl: `http://127.0.0.1:${(hermes.address() as AddressInfo).port}/v1`, apiKey: HERMES_KEY }),
+    );
+    const legacyProfile = (await db.aiHermesProfile.findFirstOrThrow({ where: { providerId: legacy.id, name: "default" } })).id;
+    const cred = await db.aiMcpCredential.create({ data: { providerId: legacy.id, profileId: null, tokenHash: hashInboundToken(legacyToken), tokenHint: legacyToken.slice(-4) } });
+    try {
+      assert.equal((await mcp(legacyToken, init)).status, 401, "未绑定 profile 的密钥来源异常，拒绝");
+      await ensureHermesProfiles(db);
+      assert.equal((await db.aiMcpCredential.findUniqueOrThrow({ where: { id: cred.id } })).profileId, legacyProfile, "补建把旧密钥绑到默认 profile");
+      assert.equal((await mcp(legacyToken, init)).status, 200, "旧密钥升级后继续有效");
+    } finally {
+      await db.aiMcpCredential.delete({ where: { id: cred.id } }).catch(() => {});
+      await db.aiProvider.delete({ where: { id: legacy.id } }).catch(() => {});
     }
   });
 
@@ -253,7 +303,7 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
     assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { ...args, oa_session: "oas_forgedforgedforged" })).error, /无效/);
     assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { ...args, oa_session: systemKey })).error, /无效/, "连接密钥不能当会话凭据用");
 
-    const expired = await grantFor("alice", ids.provider, new Date(Date.now() - MCP_GRANT_TTL_MS - 1000));
+    const expired = await grantFor("alice", ids.profile, new Date(Date.now() - MCP_GRANT_TTL_MS - 1000));
     const r1 = await callTool(systemKey, "query_accessible_crm", { ...args, oa_session: expired });
     assert.equal(r1.isError, true);
     assert.match(payloadOf(r1).error, /已过期/);
@@ -272,6 +322,37 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
     const r = await callTool(ids.carolKey, "query_accessible_crm", { entity: "customers", oa_session: g });
     assert.equal(r.isError, true);
     assert.match(payloadOf(r).error, /无效/);
+    await revokeMcpGrant(db, g);
+  });
+
+  it("连接密钥与会话凭据都按 profile 隔离：research profile 的密钥用不了默认 profile 的凭据", async () => {
+    const researchKey = (await issueMcpCredential(db, await viewer("admin"), ids.profile2)).token;
+    const g1 = await grantFor("alice");
+    // 默认 profile 签发的凭据 + research profile 的密钥 → 拒绝
+    assert.match(payloadOf(await callTool(researchKey, "query_accessible_crm", { entity: "customers", oa_session: g1 })).error, /无效/);
+    // research profile 签发的凭据 + 默认 profile 的密钥 → 拒绝
+    const g2 = await grantFor("alice", ids.profile2, undefined, ids.bot3);
+    assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g2 })).error, /无效/);
+    // 凭据与密钥的 profile 一致，但助手属于别的 profile → 拒绝（不能借用别人的助手身份）
+    const g3 = await grantFor("alice", ids.profile2, undefined, systemBot);
+    assert.match(payloadOf(await callTool(researchKey, "query_accessible_crm", { entity: "customers", oa_session: g3 })).error, /不匹配/);
+    // 完整匹配（research 密钥 + research 助手的凭据）才可用
+    assert.equal((await callTool(researchKey, "query_accessible_crm", { entity: "customers", oa_session: g2 })).isError, false);
+    for (const g of [g1, g2, g3]) await revokeMcpGrant(db, g);
+  });
+
+  it("同一 profile 下两个助手的会话凭据互不通用", async () => {
+    const g = await grantFor("alice"); // 绑定「Hermes 助手」
+    // 换个助手的 botUserId 重放同一凭据：会话凭据绑定签发时的机器人，仍然只能查提问人自己的数据
+    const forged = await db.aiMcpGrant.create({
+      data: { tokenHash: hashInboundToken(g), providerId: ids.provider, profileId: ids.profile, userId: ids.alice, conversationId: (await chatOf("alice")).conversationId, botUserId: ids.bot2, expiresAt: new Date(Date.now() + 60_000) },
+    }).catch(() => null);
+    assert.equal(forged, null, "tokenHash 唯一：不能把凭据改挂到另一个助手");
+    // 为二号助手单独签发凭据：两者各自的工具调用都按提问人身份执行，互不影响
+    const g2 = await grantFor("alice", ids.profile, undefined, ids.bot2);
+    assert.notEqual(g2, g);
+    assert.equal((await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g2 })).isError, false);
+    await revokeMcpGrant(db, g2);
     await revokeMcpGrant(db, g);
   });
 
@@ -294,7 +375,7 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
 
   it("提问人没有模块权限时，同一工具返回无权限", async () => {
     const carolChat = { conversationId: (await db.$transaction((tx) => getOrCreateDirect(tx, ids.carol, systemBot))).id, botUserId: systemBot, replyToId: null, threadRootId: null };
-    const g = (await issueMcpGrant(db, { providerId: ids.provider, userId: ids.carol, chat: carolChat }))!;
+    const g = (await issueMcpGrant(db, { providerId: ids.provider, profileId: ids.profile, userId: ids.carol, chat: carolChat }))!;
     const r = await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g });
     assert.equal(r.isError, true);
     assert.match(payloadOf(r).error, /CRM/);
@@ -329,7 +410,8 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
 
   it("Agent 未启用的工具、已停用的 Agent 都拒绝调用", async () => {
     const g = await grantFor("alice");
-    await db.aiAgent.update({ where: { id: ids.agent }, data: { enabledTools: JSON.stringify(["query_accessible_crm"]) } });
+    // tools/list 是该 profile 下所有 Agent 工具的并集：两个默认 profile 的助手一起收窄
+    await db.aiAgent.updateMany({ where: { id: { in: [ids.agent, ids.agent2] } }, data: { enabledTools: JSON.stringify(["query_accessible_crm"]) } });
     try {
       assert.match(payloadOf(await callTool(systemKey, "draft_crm_followup", { customer: "甲公司", content: "x", oa_session: g })).error, /未启用/);
       const list = await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -337,7 +419,8 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
       await db.aiAgent.update({ where: { id: ids.agent }, data: { enabled: false } });
       assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g })).error, /已停用/);
     } finally {
-      await db.aiAgent.update({ where: { id: ids.agent }, data: { enabled: true, enabledTools: JSON.stringify(AI_TOOL_NAMES) } });
+      await db.aiAgent.updateMany({ where: { id: { in: [ids.agent, ids.agent2] } }, data: { enabledTools: JSON.stringify(AI_TOOL_NAMES) } });
+      await db.aiAgent.update({ where: { id: ids.agent }, data: { enabled: true } });
       await revokeMcpGrant(db, g);
     }
   });
@@ -353,20 +436,20 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
 
   it("停用：连接密钥与进行中的会话凭据立即失效；重新启用后原密钥恢复可用", async () => {
     const g = await grantFor("alice");
-    const r = await setMcpCredentialEnabled(db, await viewer("admin"), ids.provider, false);
+    const r = await setMcpCredentialEnabled(db, await viewer("admin"), ids.profile, false);
     assert.equal(r.grants, 1);
     assert.equal((await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
-    assert.equal(await issueMcpGrant(db, { providerId: ids.provider, userId: ids.alice, chat: await chatOf("alice") }), null, "停用期间不再签发会话凭据");
-    await setMcpCredentialEnabled(db, await viewer("admin"), ids.provider, true);
+    assert.equal(await issueMcpGrant(db, { providerId: ids.provider, profileId: ids.profile, userId: ids.alice, chat: await chatOf("alice") }), null, "停用期间不再签发会话凭据");
+    await setMcpCredentialEnabled(db, await viewer("admin"), ids.profile, true);
     assert.equal((await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200);
     assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g })).error, /已撤销/);
   });
 
   it("撤销会话授权只影响会话凭据；轮换密钥后旧密钥立即失效", async () => {
     const g = await grantFor("alice");
-    assert.equal((await revokeMcpProviderGrants(db, await viewer("admin"), ids.provider)).grants, 1);
+    assert.equal((await revokeMcpProfileGrants(db, await viewer("admin"), ids.profile)).grants, 1);
     assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g })).error, /已撤销/);
-    const rotated = await issueMcpCredential(db, await viewer("admin"), ids.provider);
+    const rotated = await issueMcpCredential(db, await viewer("admin"), ids.profile);
     assert.equal(rotated.rotated, true);
     assert.equal((await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
     systemKey = rotated.token;
@@ -424,13 +507,13 @@ describe("Hermes 对话中通过 MCP 回调 OA（端到端）", () => {
   });
 
   it("没有配置连接密钥的 Hermes 不签发凭据，系统提示里也没有 MCP 说明", async () => {
-    await revokeMcpCredential(db, await viewer("admin"), ids.provider);
+    await revokeMcpCredential(db, await viewer("admin"), ids.profile);
     try {
       await ask("bob", "你好");
       assert.ok(!/oas_|oa_session/.test(hermesRequests[0].system));
       assert.equal((await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401, "吊销后旧密钥失效");
     } finally {
-      systemKey = (await issueMcpCredential(db, await viewer("admin"), ids.provider)).token;
+      systemKey = (await issueMcpCredential(db, await viewer("admin"), ids.profile)).token;
     }
   });
 

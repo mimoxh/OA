@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Toaster } from "sonner";
+import { CopyFallbackHost } from "@/components/ui/copy-fallback";
 import { WindowControls } from "@/components/desktop/window-controls";
 import { AppRuntime } from "@/components/mobile/app-runtime";
 import { AppUpdate } from "@/components/mobile/app-update";
@@ -28,6 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full">
         {children}
         <Toaster position="bottom-right" toastOptions={{ className: "!text-sm" }} />
+        <CopyFallbackHost />
         <WindowControls />
         <AppRuntime />
         <AppUpdate />

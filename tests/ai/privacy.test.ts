@@ -96,19 +96,22 @@ async function visibleBotIds(key: string) {
 }
 
 describe("内置 AI：创建者隔离与 API Key 保护", () => {
-  it("数据库只保存密文；Hermes 地址去掉 /v1 并默认允许内网", async () => {
+  it("数据库只保存密文；Hermes 地址去掉 /v1 并默认允许内网；Key 保存在默认 profile 上", async () => {
     const row = await db.aiProvider.findUniqueOrThrow({ where: { id: aliceProvider.id } });
-    assert.ok(row.apiKeyEncrypted && !row.apiKeyEncrypted.includes(ALICE_KEY));
+    assert.equal(row.apiKeyEncrypted, null, "Hermes 连接本身不再保存 Key");
+    const profile = await db.aiHermesProfile.findFirstOrThrow({ where: { providerId: aliceProvider.id, name: "default" } });
+    assert.ok(profile.apiKeyEncrypted && !profile.apiKeyEncrypted.includes(ALICE_KEY));
+    assert.equal(profile.modelName, "hermes-agent");
     assert.equal(row.baseUrl, "http://127.0.0.1:8642");
     assert.equal(row.allowPrivateNetwork, true);
     assert.equal(row.scope, "PERSONAL");
-    assert.deepEqual(JSON.parse(row.models), ["hermes-agent"]);
   });
 
-  it("设置页数据：A 只看到自己的服务（脱敏），B 与超级管理员都看不到 A 的个人服务和私有 Agent", async () => {
+  it("设置页数据：A 只看到自己的连接（脱敏），B 与超级管理员都看不到 A 的个人连接和私有 Agent", async () => {
     const a = await loadAiSettings(db, await v("alice"));
-    assert.deepEqual(a.personalProviders.map((p) => p.id), [aliceProvider.id]);
-    assert.equal(a.personalProviders[0].apiKeyMask, "已配置 (••••ALIC)");
+    assert.deepEqual(a.personalProviders, [], "Hermes 连接不在「模型服务」列表中");
+    assert.deepEqual(a.hermesConnections.map((p) => p.id), [aliceProvider.id]);
+    assert.equal(a.hermesConnections[0].apiKeyMask, "已配置 (••••ALIC)");
     assert.deepEqual(a.myAgents.map((x) => x.id), [alicePrivate.id]);
     assert.deepEqual(a.systemProviders, [], "普通成员不返回系统服务的地址与密钥信息");
     assert.ok(a.providerOptions.some((p) => p.id === systemProvider.id));
@@ -127,7 +130,7 @@ describe("内置 AI：创建者隔离与 API Key 保护", () => {
   });
 
   it("任何视图都不含 API Key 明文或密文", async () => {
-    const cipherA = (await db.aiProvider.findUniqueOrThrow({ where: { id: aliceProvider.id } })).apiKeyEncrypted!;
+    const cipherA = (await db.aiHermesProfile.findFirstOrThrow({ where: { providerId: aliceProvider.id } })).apiKeyEncrypted!;
     const cipherS = (await db.aiProvider.findUniqueOrThrow({ where: { id: systemProvider.id } })).apiKeyEncrypted!;
     for (const key of ["alice", "bob", "admin", "sam", "carl"]) {
       const json = JSON.stringify(await loadAiSettings(db, await v(key)));

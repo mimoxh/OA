@@ -1,5 +1,5 @@
 import { AI_PROVIDER_DEFAULT_BASE_URL, HERMES_DEFAULT_MODEL, HERMES_DEFAULT_PORT, type AiProviderKind } from "./shared";
-import { aiEndpoint, assertAiUrlAllowed, type AiEndpointPath } from "./url";
+import { assertAiUrlAllowed, joinAiUrl, type AiEndpointPath } from "./url";
 
 /**
  * 模型服务客户端：OpenAI 兼容（含 Hermes API Server）、Anthropic Messages、Google Gemini（generateContent）。
@@ -111,7 +111,15 @@ export function diagnoseAiError(kind: string, e: unknown, status: number | null 
   return `${who}请求失败：${msg}`;
 }
 
-type FetchOpts = { method?: string; body?: unknown; timeoutMs: number; signal?: AbortSignal; headers?: Record<string, string> };
+type FetchOpts = {
+  method?: string;
+  body?: unknown;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+  /** true：不把 4xx / 5xx 当成异常抛出（探测 profile 是否存在、是否缺 Key 时需要状态码） */
+  raw?: boolean;
+};
 
 /** 各协议的鉴权头：OpenAI 兼容用 Bearer，Anthropic 用 x-api-key + anthropic-version，Gemini 用 x-goog-api-key */
 function authHeaders(cfg: AiEndpointConfig): Record<string, string> {
@@ -120,8 +128,8 @@ function authHeaders(cfg: AiEndpointConfig): Record<string, string> {
   return cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {};
 }
 
-async function aiFetch(cfg: AiEndpointConfig, path: AiEndpointPath, opts: FetchOpts): Promise<Response> {
-  const url = aiEndpoint(cfg.baseUrl, path);
+async function aiFetch(cfg: AiEndpointConfig, path: AiEndpointPath | string, opts: FetchOpts): Promise<Response> {
+  const url = joinAiUrl(cfg.baseUrl, path);
   await assertAiUrlAllowed(url, { allowPrivate: cfg.allowPrivateNetwork });
   const headers: Record<string, string> = { Accept: "application/json, text/event-stream", ...(opts.headers ?? {}), ...authHeaders(cfg) };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -146,10 +154,28 @@ async function aiFetch(cfg: AiEndpointConfig, path: AiEndpointPath, opts: FetchO
     throw new AiServiceError(`模型服务返回重定向（${res.status}），出于安全原因不跟随，请直接填写最终地址`, res.status);
   }
   if (!res.ok) {
+    if (opts.raw) return res;
     const body = await res.text().catch(() => "");
     throw new AiServiceError(diagnoseAiError(cfg.kind, null, res.status, body), res.status);
   }
   return res;
+}
+
+/** 探测结果：不抛异常，保留 HTTP 状态码（401 = 该 profile 需要自己的 Key，404 = profile 未被网关服务） */
+export type ServiceProbe = { ok: boolean; status: number | null; json: unknown; error: string | null };
+
+export async function probeServiceJson(cfg: AiEndpointConfig, path: string, timeoutMs = TEST_TIMEOUT_MS): Promise<ServiceProbe> {
+  try {
+    const res = await aiFetch(cfg, path, { timeoutMs, raw: true });
+    const text = await res.text().catch(() => "");
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+    return { ok: res.ok, status: res.status, json, error: res.ok ? null : diagnoseAiError(cfg.kind, null, res.status, text) };
+  } catch (e) {
+    return { ok: false, status: null, json: null, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 const uniq = (ids: unknown[]) => [...new Set(ids.filter((x): x is string => typeof x === "string" && !!x.trim()))];
