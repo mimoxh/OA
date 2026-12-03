@@ -3,17 +3,17 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { loadToolContext } from "@/lib/ai/tools";
-import { collectDailyReport, dailyReportMarkdown, dailyReportMessages } from "@/lib/ai/daily-report";
+import { collectDailyReport, dailyReportMessages } from "@/lib/ai/daily-report";
 import { AssistError, resolveAssistAgent, runAssist } from "@/lib/ai/assist";
 import { isSameOriginRequest, ndjsonResponse } from "@/lib/ai/stream-response";
 
 const err = (error: string, status: number, extra?: object) => NextResponse.json({ error, ...extra }, { status });
 
-const schema = z.object({ agentId: z.string().max(64).nullish(), basic: z.boolean().optional() });
+const schema = z.object({ agentId: z.string().max(64).nullish() });
 
 /**
- * 工作台智能日报：以当前用户本人的权限与数据范围取数。
- * basic=true 或无法使用 AI 时返回不经模型的基础版（JSON），否则 NDJSON 流式返回 AI 整理的日报。
+ * 工作台智能日报的「AI 总结 / 今日建议」：以当前用户本人的权限与数据范围取数，NDJSON 流式返回。
+ * 日报的数字与明细由工作台服务端直接渲染，不经过这里。
  */
 export async function POST(req: NextRequest) {
   if (!isSameOriginRequest(req)) return err("请求来源无效", 403);
@@ -27,15 +27,13 @@ export async function POST(req: NextRequest) {
   }
   const ctx = await loadToolContext(db, user.id);
   if (!ctx) return err("当前账号不可用", 403);
-  const data = await collectDailyReport(ctx);
-  if (body.basic) return NextResponse.json({ markdown: dailyReportMarkdown(data) });
   let agent: Awaited<ReturnType<typeof resolveAssistAgent>>;
   try {
     agent = await resolveAssistAgent(db, user.id, body.agentId);
   } catch (e) {
-    if (e instanceof AssistError) return err(e.message, e.status, { code: e.code, fallback: dailyReportMarkdown(data) });
+    if (e instanceof AssistError) return err(e.message, e.status, { code: e.code });
     throw e;
   }
-  const messages = dailyReportMessages(data);
+  const messages = dailyReportMessages(await collectDailyReport(ctx));
   return ndjsonResponse(req.signal, (emit, signal) => runAssist(agent, messages, { signal, onDelta: emit }));
 }
