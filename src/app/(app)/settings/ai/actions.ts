@@ -10,20 +10,30 @@ import { audit } from "@/lib/services/notify";
 import {
   createAgent,
   createAgentSchema,
+  createHermesProfile,
+  createHermesProfileSchema,
   createProvider,
   createProviderSchema,
   deleteAgent,
+  deleteHermesProfile,
   deleteProvider,
+  discoverHermesProfiles,
+  discoverHermesProfilesSchema,
   setAgentEnabled,
+  testHermesProfile,
+  testHermesProfileSchema,
   testProvider,
   testProviderSchema,
   updateAgent,
   updateAgentSchema,
+  updateHermesProfile,
+  updateHermesProfileSchema,
   updateProvider,
   updateProviderSchema,
 } from "@/lib/ai/admin";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
-import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProviderGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
+import { hermesProfileConfigDir } from "@/lib/ai/hermes";
+import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProfileGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
 import { hermesMcpConfigSnippet, MCP_KEY_ENV } from "@/lib/ai/shared";
 import { agentAuditDetail as agentDetail, providerAuditDetail as providerDetail } from "@/lib/ai/shared";
 
@@ -81,6 +91,53 @@ export async function testAiProviderAction(input: z.input<typeof testProviderSch
   });
 }
 
+// ── Hermes 连接下的 profile ──
+
+export async function createHermesProfileAction(input: z.input<typeof createHermesProfileSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const v = parseInput(createHermesProfileSchema, input);
+    const p = await createHermesProfile(db, user, v);
+    await audit(db, { entityType: "ai_provider", entityId: p.providerId, action: "create_profile", detail: `Hermes profile ${p.name}`, userId: user.id });
+    revalidate();
+    return { id: p.id, name: p.name };
+  });
+}
+
+export async function updateHermesProfileAction(input: z.input<typeof updateHermesProfileSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const v = parseInput(updateHermesProfileSchema, input);
+    const p = await updateHermesProfile(db, user, v);
+    await audit(db, { entityType: "ai_provider", entityId: p.providerId, action: "update_profile", detail: `Hermes profile ${p.name}`, userId: user.id });
+    revalidate();
+    return { id: p.id, name: p.name };
+  });
+}
+
+export async function deleteHermesProfileAction(profileId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const p = await deleteHermesProfile(db, user, parseInput(id, profileId));
+    await audit(db, { entityType: "ai_provider", entityId: p.providerId, action: "delete_profile", detail: `Hermes profile ${p.name}`, userId: user.id });
+    revalidate();
+  });
+}
+
+export async function testHermesProfileAction(input: z.input<typeof testHermesProfileSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return testHermesProfile(db, user, parseInput(testHermesProfileSchema, input));
+  });
+}
+
+export async function discoverHermesProfilesAction(input: z.input<typeof discoverHermesProfilesSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return discoverHermesProfiles(db, user, parseInput(discoverHermesProfilesSchema, input));
+  });
+}
+
 // ── Agent ──
 
 export async function createAiAgentAction(input: z.input<typeof createAgentSchema>) {
@@ -122,44 +179,63 @@ export async function deleteAiAgentAction(agentId: string) {
   });
 }
 
-// ── Hermes MCP 接入（连接密钥只在生成时返回一次；审计只记录服务名称，不记录密钥） ──
+// ── Hermes MCP 接入（每个 profile 一把连接密钥；明文只在生成时返回一次；审计只记录 profile 名） ──
 
-export type McpKeyReveal = { providerName: string; token: string; envLine: string; endpoint: string; snippet: string; rotated: boolean };
+export type McpKeyReveal = {
+  profileName: string;
+  connectionName: string;
+  /** 该 profile 的 Hermes 配置目录：~/.hermes/ 或 ~/.hermes/profiles/<name>/ */
+  configDir: string;
+  token: string;
+  envLine: string;
+  endpoint: string;
+  snippet: string;
+  rotated: boolean;
+};
 
-export async function issueMcpKeyAction(providerId: string) {
+export async function issueMcpKeyAction(profileId: string) {
   return runAction(null, async (user): Promise<McpKeyReveal> => {
     requireAi(user);
-    const r = await issueMcpCredential(db, user, parseInput(id, providerId));
-    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: r.rotated ? "rotate_token" : "issue_key", detail: providerDetail(r.provider), userId: user.id });
+    const r = await issueMcpCredential(db, user, parseInput(id, profileId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.profile.id, action: r.rotated ? "rotate_token" : "issue_key", detail: `Hermes profile ${r.profile.name}`, userId: user.id });
     revalidatePath("/settings/ai");
     const endpoint = mcpEndpoint();
-    return { providerName: r.provider.name, token: r.token, envLine: `${MCP_KEY_ENV}=${r.token}`, endpoint, snippet: hermesMcpConfigSnippet(endpoint), rotated: r.rotated };
+    return {
+      profileName: r.profile.name,
+      connectionName: r.provider.name,
+      configDir: hermesProfileConfigDir(r.profile.name),
+      token: r.token,
+      envLine: `${MCP_KEY_ENV}=${r.token}`,
+      endpoint,
+      snippet: hermesMcpConfigSnippet(endpoint),
+      rotated: r.rotated,
+    };
   });
 }
 
-export async function setMcpEnabledAction(providerId: string, enabled: boolean) {
+export async function setMcpEnabledAction(profileId: string, enabled: boolean) {
   return runAction(null, async (user) => {
     requireAi(user);
-    const r = await setMcpCredentialEnabled(db, user, parseInput(id, providerId), !!enabled);
-    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: enabled ? "enable" : "disable", detail: providerDetail(r.provider), userId: user.id });
+    const r = await setMcpCredentialEnabled(db, user, parseInput(id, profileId), !!enabled);
+    await audit(db, { entityType: "ai_mcp", entityId: r.profile.id, action: enabled ? "enable" : "disable", detail: `Hermes profile ${r.profile.name}`, userId: user.id });
     revalidatePath("/settings/ai");
   });
 }
 
-export async function revokeMcpKeyAction(providerId: string) {
+export async function revokeMcpKeyAction(profileId: string) {
   return runAction(null, async (user) => {
     requireAi(user);
-    const r = await revokeMcpCredential(db, user, parseInput(id, providerId));
-    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: "revoke", detail: `${providerDetail(r.provider)}，撤销 ${r.grants} 个会话授权`, userId: user.id });
+    const r = await revokeMcpCredential(db, user, parseInput(id, profileId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.profile.id, action: "revoke", detail: `Hermes profile ${r.profile.name}，撤销 ${r.grants} 个会话授权`, userId: user.id });
     revalidatePath("/settings/ai");
   });
 }
 
-export async function revokeMcpGrantsAction(providerId: string) {
+export async function revokeMcpGrantsAction(profileId: string) {
   return runAction(null, async (user) => {
     requireAi(user);
-    const r = await revokeMcpProviderGrants(db, user, parseInput(id, providerId));
-    await audit(db, { entityType: "ai_mcp", entityId: r.provider.id, action: "revoke_grants", detail: `${providerDetail(r.provider)}，${r.grants} 个`, userId: user.id });
+    const r = await revokeMcpProfileGrants(db, user, parseInput(id, profileId));
+    await audit(db, { entityType: "ai_mcp", entityId: r.profile.id, action: "revoke_grants", detail: `Hermes profile ${r.profile.name}，${r.grants} 个`, userId: user.id });
     revalidatePath("/settings/ai");
     return { count: r.grants };
   });

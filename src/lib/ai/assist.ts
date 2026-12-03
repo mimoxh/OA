@@ -3,16 +3,17 @@
  * 可用范围与 IM 一致：需要 `ai:use`，只能用自己可见且已启用的 Agent（私有 Agent 仅创建者本人，个人模型服务的密钥不出服务端）。
  * 不依赖 next/*，路由与单元测试共用。
  */
-import type { AiAgent, AiProvider } from "@/generated/prisma/client";
-import type { DbClient } from "@/lib/db";
+import type { AiAgent, AiHermesProfile, AiProvider } from "@/generated/prisma/client";
+import { db, type DbClient } from "@/lib/db";
 import { streamChatCompletion, AiServiceError } from "./client";
-import { effectiveModel, providerEndpoint } from "./runtime";
+import { ensureHermesProfiles } from "./admin";
+import { agentEndpoint, effectiveModel } from "./runtime";
 import type { AssistMessage } from "./shared";
 import { canUseAi, loadAiViewer, visibleAiAgentWhere } from "./visibility";
 
 export type AssistAgent = { id: string; name: string; kind: "hermes" | "ai" };
 
-type AgentRow = AiAgent & { provider: AiProvider; botUser: { name: string; active: boolean } };
+type AgentRow = AiAgent & { provider: AiProvider; hermesProfile: Pick<AiHermesProfile, "name" | "modelName" | "baseUrlOverride" | "apiKeyEncrypted"> | null; botUser: { name: string; active: boolean } };
 
 export type AssistErrorCode = "no_permission" | "no_agent" | "agent_unavailable";
 
@@ -35,7 +36,7 @@ async function usableAgents(client: DbClient, userId: string): Promise<{ allowed
   if (!viewer || !canUseAi(viewer)) return { allowed: false, agents: [] };
   const rows = (await client.aiAgent.findMany({
     where: { AND: [visibleAiAgentWhere(viewer), { botUser: { active: true } }] },
-    include: { provider: true, botUser: { select: { name: true, active: true } } },
+    include: { provider: true, hermesProfile: true, botUser: { select: { name: true, active: true } } },
     orderBy: { createdAt: "asc" },
   })) as AgentRow[];
   // 先列 OpenAI 兼容（无状态补全更适合改写类任务），再列 Hermes；同类按创建时间
@@ -62,14 +63,25 @@ export async function resolveAssistAgent(client: DbClient, userId: string, agent
 
 /** 流式生成：onDelta 收到增量文本；被 signal 取消时抛出 AbortError */
 export async function runAssist(agent: AgentRow, messages: AssistMessage[], opts: { signal?: AbortSignal; onDelta: (d: string) => void }) {
+  const hermes = agent.provider.kind === "HERMES";
+  // db:push 升级的库里 Hermes Agent 可能没有 profile：先按 0010 迁移口径补建并重读绑定
+  if (hermes && !agent.hermesProfile) {
+    await ensureHermesProfiles(db);
+    const fresh = await db.aiAgent.findUnique({ where: { id: agent.id }, include: { hermesProfile: true } });
+    if (fresh?.hermesProfile) {
+      agent.hermesProfile = fresh.hermesProfile;
+      agent.hermesProfileId = fresh.hermesProfileId;
+    }
+  }
   const model = effectiveModel(agent, agent.provider);
   if (!model) throw new AiServiceError("该 AI 助手的模型服务没有可用模型，请在 AI 设置中拉取或填写模型列表");
-  const system = agent.systemPrompt?.trim();
-  const res = await streamChatCompletion(providerEndpoint(agent.provider), {
+  // Hermes 的人设与采样参数都由 profile 决定：不发 Agent 的 systemPrompt / temperature
+  const system = hermes ? null : agent.systemPrompt?.trim();
+  const res = await streamChatCompletion(agentEndpoint(agent), {
     model,
     // Agent 自己的系统提示词放在任务说明之前，任务说明优先
     messages: system ? [{ role: "system", content: system }, ...messages] : messages,
-    temperature: agent.temperature,
+    temperature: hermes ? null : agent.temperature,
     signal: opts.signal,
     onDelta: opts.onDelta,
   });

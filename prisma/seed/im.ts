@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { db } from "@/lib/db";
+import { ensureHermesProfiles } from "@/lib/ai/admin";
 import { botForNotifyType } from "@/lib/im/bots";
 import { buildApprovalCard } from "@/lib/im/cards";
 import { appendMessage, getOrCreateBotConversation } from "@/lib/im/service";
@@ -134,6 +135,10 @@ async function main() {
     readFixed += r.count;
   }
   if (readFixed) console.log(`→ 已修正 ${readFixed} 个成员的已读位置`);
+
+  // 3) 通过 `prisma db push` 升级的库没有 profile 数据迁移：为 Hermes 连接补建 profile 并补绑 Agent / MCP 凭据
+  const hermesFixed = await ensureHermesProfiles(db);
+  if (hermesFixed) console.log(`→ 已为 Hermes 连接补建 profile / 补绑旧数据（${hermesFixed} 行）`);
 
   console.log(`✓ 完成：会话 ${await db.conversation.count()} 个，消息 ${await db.message.count()} 条`);
 }

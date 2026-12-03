@@ -1476,6 +1476,7 @@ model WebhookDeliveryLog {
 // ───────────────────────────── IM：内置 AI Agent（Hermes / OpenAI 兼容） ─────────────────────────────
 
 // AI 模型服务：SYSTEM 由 settings:ai 管理员维护、全员可被共享 Agent 使用；PERSONAL 严格仅创建者本人可见
+// kind = HERMES 的行是「Hermes 连接」（一台 Hermes API Server），具体对话目标是其下的 AiHermesProfile
 model AiProvider {
   id                  String    @id @default(cuid())
   name                String
@@ -1495,8 +1496,11 @@ model AiProvider {
   scope               String    @default("PERSONAL")
   createdById         String?
   createdBy           User?     @relation("AiProviderCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  // Hermes 连接：Dashboard 地址（可选，用于自动发现 profile；留空时尝试同主机 9119 端口）
+  hermesDashboardUrl  String?
   agents              AiAgent[]
-  mcpCredential       AiMcpCredential?
+  hermesProfiles      AiHermesProfile[]
+  mcpCredentials      AiMcpCredential[]
   mcpGrants           AiMcpGrant[]
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
@@ -1512,7 +1516,10 @@ model AiAgent {
   botUser        User       @relation("AiAgentBot", fields: [botUserId], references: [id], onDelete: Cascade)
   providerId     String
   provider       AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  // null 表示使用模型服务的默认模型
+  // Hermes Agent 对话的 profile（模型由 profile 决定）；非 Hermes Agent 为 null
+  hermesProfileId String?
+  hermesProfile  AiHermesProfile? @relation(fields: [hermesProfileId], references: [id], onDelete: SetNull)
+  // null 表示使用模型服务的默认模型（Hermes Agent 不使用）
   modelOverride  String?
   systemPrompt   String?
   temperature    Float?
@@ -1529,7 +1536,33 @@ model AiAgent {
   updatedAt      DateTime   @updatedAt
 
   @@index([providerId])
+  @@index([hermesProfileId])
   @@index([createdById])
+}
+
+// Hermes profile：同一 Hermes 连接下的独立 Agent（各自的人设、记忆、技能与 API_SERVER_KEY）。
+// name = "default" 为默认 profile（根路径）；其他 profile 通过 /p/<name>/ 路由，或使用 baseUrlOverride 指向独立端口
+model AiHermesProfile {
+  id              String           @id @default(cuid())
+  providerId      String
+  provider        AiProvider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  name            String
+  // 该 profile 的 API_SERVER_KEY（AES-256-GCM 密文），明文永不返回前端
+  apiKeyEncrypted String?
+  // 可选：该 profile 独立监听的地址（旧式每个 profile 一个网关端口）；设置后不再拼接 /p/<name>/
+  baseUrlOverride String?
+  // /v1/models 返回的模型 id（默认等于 profile 名，default 为 hermes-agent），请求时原样作为 model 字段
+  modelName       String?
+  enabled         Boolean          @default(true)
+  lastTestedAt    DateTime?
+  lastTestOk      Boolean?
+  agents          AiAgent[]
+  mcpCredential   AiMcpCredential?
+  mcpGrants       AiMcpGrant[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([providerId, name])
 }
 
 // 会话 × AI 机器人的运行状态：模型切换与「清空上下文」（sessionEpoch 递增，contextResetAt 之前的消息不再带入）
@@ -1575,19 +1608,23 @@ model AiActionDraft {
   @@index([messageId])
 }
 
-// Hermes 通过 MCP 回调 OA 工具时使用的连接密钥：每个 Hermes 模型服务一把，只保存 SHA-256 哈希（明文只在生成时显示一次）
+// Hermes 通过 MCP 回调 OA 工具时使用的连接密钥：每个 Hermes profile 一把，只保存 SHA-256 哈希（明文只在生成时显示一次）
 model AiMcpCredential {
-  id          String     @id @default(cuid())
-  providerId  String     @unique
-  provider    AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  id          String           @id @default(cuid())
+  providerId  String
+  provider    AiProvider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  profileId   String?          @unique
+  profile     AiHermesProfile? @relation(fields: [profileId], references: [id], onDelete: Cascade)
   tokenHash   String     @unique
   // 末 4 位，供页面识别是哪一把密钥
   tokenHint   String
   enabled     Boolean    @default(true)
   createdById String?
   lastUsedAt  DateTime?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@index([providerId])
 }
 
 // 每次 OA 调用 Hermes 时为提问人签发的会话令牌：只在本轮回复期间有效，绑定提问人、会话、机器人与模型服务，只保存哈希
@@ -1596,6 +1633,8 @@ model AiMcpGrant {
   tokenHash      String       @unique
   providerId     String
   provider       AiProvider   @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  profileId      String?
+  profile        AiHermesProfile? @relation(fields: [profileId], references: [id], onDelete: Cascade)
   userId         String
   user           User         @relation("AiMcpGrantUser", fields: [userId], references: [id], onDelete: Cascade)
   conversationId String
@@ -1609,6 +1648,7 @@ model AiMcpGrant {
   createdAt      DateTime     @default(now())
 
   @@index([providerId, revokedAt])
+  @@index([profileId, revokedAt])
   @@index([userId])
   @@index([expiresAt])
 }

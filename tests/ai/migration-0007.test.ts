@@ -49,13 +49,16 @@ describe("迁移 0007：内置 AI Agent（AiProvider / AiAgent / AiConversationS
   it("已有数据卷升级：建表、无损保留数据、给细粒度非空角色回填 ai:use，再次执行幂等", () => {
     const { dir, dbFile } = prepareOldVolume();
     try {
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), files.slice(aiIdx));
+      // 只放本迁移（含）之前的文件：这里只断言 0007 建出的表，之后的迁移在各自的用例里验证
+      const nextDir = path.join(dir, "next");
+      fs.mkdirSync(nextDir);
+      for (const f of files.slice(0, aiIdx + 1)) fs.copyFileSync(path.join(MIGRATIONS_DIR, f), path.join(nextDir, f));
+      assert.deepEqual(migrate(dbFile, nextDir, path.join(dir, "backups")), [files[aiIdx]]);
       assert.ok(fs.readdirSync(path.join(dir, "backups")).length > 0, "升级前应自动备份");
       const db = new Database(dbFile);
       try {
         const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'Ai%' ORDER BY name`).pluck().all() as string[]);
-        // 升级会一并执行之后的迁移（0008 新增 AiActionDraft，0009 新增 AiMcpCredential / AiMcpGrant）
-        assert.deepEqual(tables, ["AiActionDraft", "AiAgent", "AiConversationState", "AiMcpCredential", "AiMcpGrant", "AiProvider"]);
+        assert.deepEqual(tables, ["AiAgent", "AiConversationState", "AiProvider"]);
         assert.deepEqual(rolePerms(db), {
           r_admin: ["admin"],
           r_bot: [],
@@ -81,7 +84,7 @@ describe("迁移 0007：内置 AI Agent（AiProvider / AiAgent / AiConversationS
       } finally {
         db.close();
       }
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), []);
+      assert.deepEqual(migrate(dbFile, nextDir, path.join(dir, "backups")), []);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

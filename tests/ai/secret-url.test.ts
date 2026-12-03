@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { decryptApiKey, encryptApiKey, maskApiKey, maskStoredApiKey } from "@/lib/ai/secret";
 import { aiEndpoint, assertAiUrlAllowed, isLinkLocalAddress, normalizeAiBaseUrl, validateAiUrl } from "@/lib/ai/url";
-import { hermesSessionHeaders, hermesSessionKey } from "@/lib/ai/hermes";
+import {
+  defaultHermesDashboardUrl,
+  hermesProfileBaseUrl,
+  hermesProfileConfigDir,
+  hermesProfilePrefix,
+  hermesSessionHeaders,
+  hermesSessionKey,
+  validateHermesProfileName,
+} from "@/lib/ai/hermes";
 import { agentAuditDetail, botKindOf, normalizeModelList, providerAuditDetail } from "@/lib/ai/shared";
 
 // 测试用占位 Key：运行时拼接，不含任何真实服务商前缀
@@ -85,10 +93,44 @@ describe("服务地址规范化与 SSRF 防护", () => {
 });
 
 describe("Hermes 会话键与其他纯函数", () => {
-  it("会话键按 会话 × 机器人 × 代次 区分", () => {
-    assert.equal(hermesSessionKey("c1", "b1", 1), "oa:c1:b1:e1");
-    assert.notEqual(hermesSessionKey("c1", "b1", 1), hermesSessionKey("c1", "b1", 2));
-    assert.deepEqual(hermesSessionHeaders("c1", "b1", 3), { "X-Hermes-Session-Key": "oa:c1:b1:e3", "X-Hermes-Session-Id": "oa:c1:b1:e3" });
+  it("会话键按 profile × 会话 × 机器人 × 代次 区分", () => {
+    assert.equal(hermesSessionKey("default", "c1", "b1", 1), "oa:default:c1:b1:e1");
+    assert.notEqual(hermesSessionKey("default", "c1", "b1", 1), hermesSessionKey("default", "c1", "b1", 2));
+    // 同一会话在不同 profile 下必须是不同的 Hermes session：记忆各自独立
+    assert.notEqual(hermesSessionKey("default", "c1", "b1", 1), hermesSessionKey("research", "c1", "b1", 1));
+    // 同一 profile 下的两个助手也各自一条
+    assert.notEqual(hermesSessionKey("research", "c1", "b1", 1), hermesSessionKey("research", "c1", "b2", 1));
+    assert.deepEqual(hermesSessionHeaders("research", "c1", "b1", 3), {
+      "X-Hermes-Session-Key": "oa:research:c1:b1:e3",
+      "X-Hermes-Session-Id": "oa:research:c1:b1:e3",
+    });
+    assert.ok(hermesSessionKey("x".repeat(40), "c".repeat(40), "b".repeat(40), 1).length <= 256);
+  });
+
+  it("profile 路由：默认 profile 走根路径，其他拼 /p/<name>/；可覆盖为独立端口", () => {
+    assert.equal(hermesProfilePrefix("default"), "");
+    assert.equal(hermesProfilePrefix("research"), "/p/research");
+    assert.equal(hermesProfileBaseUrl("http://192.168.1.10:8642/", { name: "default" }), "http://192.168.1.10:8642");
+    assert.equal(hermesProfileBaseUrl("http://192.168.1.10:8642", { name: "research" }), "http://192.168.1.10:8642/p/research");
+    assert.equal(
+      hermesProfileBaseUrl("http://192.168.1.10:8642", { name: "legacy", baseUrlOverride: "http://192.168.1.10:8643/v1" }),
+      "http://192.168.1.10:8643/v1",
+      "旧式独立端口的 profile 用它自己的地址",
+    );
+    assert.equal(hermesProfileConfigDir("default"), "~/.hermes/");
+    assert.equal(hermesProfileConfigDir("research"), "~/.hermes/profiles/research/");
+    assert.equal(defaultHermesDashboardUrl("http://192.168.1.10:8642"), "http://192.168.1.10:9119");
+    assert.equal(defaultHermesDashboardUrl("https://hermes.example.com:9119"), "https://hermes.example.com:9119");
+    assert.equal(defaultHermesDashboardUrl("not a url"), null);
+  });
+
+  it("profile 名规范化：小写、限字符集；hermes 是默认 profile 的别名，不能占用", () => {
+    assert.equal(validateHermesProfileName("  Research "), "research");
+    assert.throws(() => validateHermesProfileName(""), /请填写/);
+    assert.throws(() => validateHermesProfileName("has space"), /只能用/);
+    assert.throws(() => validateHermesProfileName("-x"), /只能用/);
+    assert.throws(() => validateHermesProfileName("研究"), /只能用/);
+    assert.throws(() => validateHermesProfileName("hermes"), /别名/);
   });
 
   it("机器人类型标识：Hermes / 内置 AI / Webhook", () => {
