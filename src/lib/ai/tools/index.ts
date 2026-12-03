@@ -17,7 +17,17 @@ import { visibleSpaceWhere } from "@/lib/docs/access";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import type { AiToolCall, AiToolSpec } from "../client";
 import { AI_TOOL_DEFS, AI_TOOL_NAMES, isAiWriteTool, type AiDraftKind, type AiToolName } from "../shared";
-import { createDraftCard, prepareApprovalDraft, prepareDocDraft, prepareTaskDraft, TASK_PRIORITIES, type DraftPayload } from "../drafts";
+import {
+  createDraftCard,
+  FOLLOWUP_TYPES,
+  prepareApprovalDraft,
+  prepareDocDraft,
+  prepareEventDraft,
+  prepareFollowUpDraft,
+  prepareTaskDraft,
+  TASK_PRIORITIES,
+  type DraftPayload,
+} from "../drafts";
 import { ToolDenied, type AiToolContext } from "./context";
 
 export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
@@ -396,6 +406,42 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
     available: (ctx) => !!ctx.chat && allowed(ctx, "oa:view", "oa"),
     run: (ctx, args) => draftTool(ctx, "approval_draft", prepareApprovalDraft, args),
   },
+
+  draft_calendar_event: {
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "日程标题" },
+        startAt: { type: "string", description: "开始时间，YYYY-MM-DD HH:mm（全天日程可只写日期）" },
+        endAt: { type: "string", description: "结束时间，YYYY-MM-DD HH:mm；不填默认 1 小时" },
+        allDay: { type: "boolean", description: "是否全天" },
+        location: { type: "string", description: "地点" },
+        attendees: { type: "array", items: { type: "string" }, description: "参与人姓名（不含自己）" },
+        description: { type: "string", description: "备注" },
+      },
+      required: ["title", "startAt"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "oa:view", "oa"),
+    run: (ctx, args) => draftTool(ctx, "create_event", prepareEventDraft, args),
+  },
+
+  draft_crm_followup: {
+    parameters: {
+      type: "object",
+      properties: {
+        customer: { type: "string", description: "客户名称或编号（必须在用户的 CRM 数据范围内）" },
+        opportunity: { type: "string", description: "关联商机名称（可选，须属于该客户）" },
+        type: { type: "string", enum: [...FOLLOWUP_TYPES], description: "跟进方式：call 电话 / visit 拜访 / email 邮件 / meeting 会议 / wechat 微信" },
+        content: { type: "string", description: "跟进内容" },
+        nextAt: { type: "string", description: "下次跟进时间，YYYY-MM-DD HH:mm（可选）" },
+      },
+      required: ["customer", "content"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat && allowed(ctx, "crm:write", "crm"),
+    run: (ctx, args) => draftTool(ctx, "crm_followup", prepareFollowUpDraft, args),
+  },
 };
 
 export function isAiToolName(name: string): name is AiToolName {
@@ -412,6 +458,29 @@ export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): Ai
       parameters: IMPLS[d.name].parameters,
     },
   }));
+}
+
+export type McpToolDef = { name: AiToolName; title: string; description: string; inputSchema: Record<string, unknown> };
+
+/**
+ * MCP tools/list：与 OpenAI tools 同一套参数定义，另加必填的会话凭据参数。
+ * Hermes 在连接时拉取一次工具列表（此时没有提问人），具体能否调用在每次 tools/call 时按提问人校验。
+ */
+export function mcpToolDefs(names: readonly string[], sessionArg: string): McpToolDef[] {
+  return AI_TOOL_DEFS.filter((d) => names.includes(d.name)).map((d) => {
+    const params = IMPLS[d.name].parameters as { properties?: Record<string, unknown>; required?: string[] };
+    return {
+      name: d.name,
+      title: d.label,
+      description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只在当前 OA 会话中生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前提问人有权查看的数据）"}。必须传入 ${sessionArg}（OA 在本轮系统提示中提供）。`,
+      inputSchema: {
+        ...params,
+        type: "object",
+        properties: { ...(params.properties ?? {}), [sessionArg]: { type: "string", description: "OA 本轮会话凭据，原样填写系统提示中给出的值" } },
+        required: [...(params.required ?? []), sessionArg],
+      },
+    };
+  });
 }
 
 export type ToolOutcome = { name: string; ok: boolean; result: unknown };

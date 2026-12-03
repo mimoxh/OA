@@ -15,6 +15,7 @@ import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
 import {
+  AI_PROVIDER_DEFAULT_BASE_URL,
   AI_PROVIDER_KIND_LABELS,
   AI_TOOL_DEFS,
   AI_VISIBILITY_LABELS,
@@ -93,10 +94,38 @@ const PRESETS: { kind: AiProviderKind; title: string; description: string; baseU
     kind: "OPENAI_COMPATIBLE",
     title: "OpenAI 兼容",
     description: "OpenAI、DeepSeek、通义、Moonshot、Ollama、vLLM 等提供 /v1/chat/completions 的服务。",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl: AI_PROVIDER_DEFAULT_BASE_URL.OPENAI_COMPATIBLE,
     name: "OpenAI 兼容服务",
   },
+  {
+    kind: "ANTHROPIC",
+    title: "Anthropic（Claude）",
+    description: "Anthropic Messages API（/v1/messages），支持流式输出与工具调用。",
+    baseUrl: AI_PROVIDER_DEFAULT_BASE_URL.ANTHROPIC,
+    name: "Anthropic Claude",
+  },
+  {
+    kind: "GEMINI",
+    title: "Google Gemini",
+    description: "Gemini API（generateContent / streamGenerateContent），支持流式输出与函数调用。",
+    baseUrl: AI_PROVIDER_DEFAULT_BASE_URL.GEMINI,
+    name: "Google Gemini",
+  },
 ];
+
+const URL_HINT: Record<AiProviderKind, string> = {
+  HERMES: `Hermes API Server 地址，例如 http://127.0.0.1:${HERMES_DEFAULT_PORT}`,
+  OPENAI_COMPATIBLE: "Base URL，例如 https://api.openai.com/v1",
+  ANTHROPIC: "默认 https://api.anthropic.com；使用代理网关时填写网关根地址",
+  GEMINI: "默认 https://generativelanguage.googleapis.com；末尾的 /v1beta 可写可不写",
+};
+
+const MODEL_PLACEHOLDER: Record<AiProviderKind, string> = {
+  HERMES: HERMES_DEFAULT_MODEL,
+  OPENAI_COMPATIBLE: "例如 gpt-4o-mini",
+  ANTHROPIC: "例如 claude-sonnet-4-5",
+  GEMINI: "例如 gemini-2.5-flash",
+};
 
 function blankProvider(kind: AiProviderKind = "HERMES"): ProviderForm {
   const preset = PRESETS.find((p) => p.kind === kind)!;
@@ -224,7 +253,7 @@ function ProviderFields({
         label="服务地址"
         required
         className="sm:col-span-2"
-        hint={form.kind === "HERMES" ? `Hermes API Server 地址，例如 http://127.0.0.1:${HERMES_DEFAULT_PORT}` : "Base URL，例如 https://api.openai.com/v1"}
+        hint={URL_HINT[form.kind]}
       >
         <Input value={form.baseUrl} className="font-mono" placeholder="https://…" onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />
       </Field>
@@ -277,7 +306,7 @@ function ProviderFields({
             ))}
           </Select>
         ) : (
-          <Input value={form.defaultModel} className="font-mono" placeholder="例如 gpt-4o-mini" onChange={(e) => setForm({ ...form, defaultModel: e.target.value })} />
+          <Input value={form.defaultModel} className="font-mono" placeholder={MODEL_PLACEHOLDER[form.kind]} onChange={(e) => setForm({ ...form, defaultModel: e.target.value })} />
         )}
       </Field>
       <div className="flex flex-col justify-end gap-1.5 pb-1">
@@ -575,6 +604,11 @@ function AgentFields({
         <p className="mb-2 text-xs text-ink-3">
           工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
         </p>
+        {provider?.kind === "HERMES" && (
+          <p className="mb-2 text-xs text-ink-3" data-hermes-mcp-hint>
+            Hermes 通过 MCP 回调这些工具：需要在「Hermes 接入」中为该服务生成连接密钥并写入 Hermes 配置。
+          </p>
+        )}
         {(["read", "write"] as const).map((access) => (
           <div key={access} className="mt-2 first:mt-0">
             <div className="mb-1 text-[11px] text-ink-3">{access === "read" ? "只读查询" : "写操作（需本人确认）"}</div>
@@ -822,7 +856,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
             <EmptyState
               icon={<Sparkles />}
               title="还没有我的 Agent"
-              description={data.providerOptions.length ? "点击右上角「新建 Agent」，创建仅你可见的 AI 助手。" : "先在「模型服务」中添加 Hermes Agent 或 OpenAI 兼容服务，再创建 Agent。"}
+              description={data.providerOptions.length ? "点击右上角「新建 Agent」，创建仅你可见的 AI 助手。" : "先在「模型服务」中添加 Hermes Agent、OpenAI 兼容、Anthropic 或 Gemini 服务，再创建 Agent。"}
             />
           }
         >

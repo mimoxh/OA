@@ -149,9 +149,27 @@ function BizCardView({ messageId, card }: { messageId: string; card: Card }) {
   );
 }
 
-const DRAFT_CONFIRM_LABEL: Record<string, string> = { create_doc: "确认创建", create_task: "确认创建", approval_draft: "确认并填写" };
-const DRAFT_LINK_LABEL: Record<string, string> = { create_doc: "打开文档", create_task: "查看任务", approval_draft: "继续填写并提交" };
-const DRAFT_DONE_LABEL: Record<string, string> = { create_doc: "已创建文档", create_task: "已创建任务", approval_draft: "已保存草稿" };
+const DRAFT_CONFIRM_LABEL: Record<string, string> = {
+  create_doc: "确认创建",
+  create_task: "确认创建",
+  approval_draft: "确认并填写",
+  create_event: "确认创建",
+  crm_followup: "确认记录",
+};
+const DRAFT_LINK_LABEL: Record<string, string> = {
+  create_doc: "打开文档",
+  create_task: "查看任务",
+  approval_draft: "继续填写并提交",
+  create_event: "查看日程",
+  crm_followup: "查看客户",
+};
+const DRAFT_DONE_LABEL: Record<string, string> = {
+  create_doc: "已创建文档",
+  create_task: "已创建任务",
+  approval_draft: "已保存草稿",
+  create_event: "已创建日程",
+  crm_followup: "已记录跟进",
+};
 
 type DraftOverride = { status: string; error?: string | null; href?: string | null };
 
@@ -182,7 +200,7 @@ function DraftCardView({ card, meId }: { card: Card; meId: string }) {
   const confirm = () =>
     run(() => confirmAiDraftAction({ draftId: draft.id }), {
       refresh: false,
-      success: draft.kind === "approval_draft" ? "已保存审批草稿" : "已创建",
+      success: draft.kind === "approval_draft" ? "已保存审批草稿" : draft.kind === "crm_followup" ? "已记录" : "已创建",
       onSuccess: (r) => {
         setOverride({ base: card, v: { status: r.status, error: r.error, href: r.result?.href ?? null } });
         if (draft.kind === "approval_draft" && r.result?.href) router.push(r.result.href);

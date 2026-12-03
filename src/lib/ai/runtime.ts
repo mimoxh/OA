@@ -26,10 +26,12 @@ import {
   HERMES_DEFAULT_MODEL,
   HERMES_UNSUPPORTED_COMMANDS,
   isAiWriteTool,
+  oaToolFromMcpName,
   parseAiCommand,
   parseStringArray,
 } from "./shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
+import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 
 const HISTORY_LIMIT = 20;
@@ -363,7 +365,10 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
   const progress: string[] = [];
   const seenToolCalls = new Set<string>();
   let content = "";
-  const push = () => updater.set({ text: content.trim() ? content : "", progress, pending: true });
+  // 模型偶尔会复述系统提示里的 MCP 会话凭据：展示前一律抹掉
+  const visible = () => (content.trim() ? redactMcpTokens(content) : "");
+  const push = () => updater.set({ text: visible(), progress, pending: true });
+  let grant: string | null = null;
   let status: AiRunStatus = "done";
   let errorText: string | undefined;
 
@@ -373,13 +378,16 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const enabledTools = parseStringArray(agent.enabledTools);
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
     if (toolCtx) toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
-    const tools: AiToolSpec[] = toolCtx ? toolSpecsFor(enabledTools, toolCtx) : [];
     const hermes = agent.provider.kind === "HERMES";
+    // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools
+    const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
     const sender = msg.sender!;
+    if (hermes && toolCtx?.chat) grant = await issueMcpGrant(client, { providerId: agent.providerId, userId: sender.id, chat: toolCtx.chat });
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
-    const messages: AiChatMessage[] = [{ role: "system", content: systemPrompt(agent, sender.name, tools.length > 0, tools.some((t) => isAiWriteTool(t.function.name))) }, ...history, current];
+    const system = systemPrompt(agent, sender.name, tools.length > 0, tools.some((t) => isAiWriteTool(t.function.name))) + (grant ? mcpSessionPrompt(grant) : "");
+    const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, current];
     const headers = hermes ? hermesSessionHeaders(conversationId, botUserId, state.sessionEpoch) : undefined;
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
@@ -403,7 +411,10 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
             if (seenToolCalls.has(p.toolCallId)) return;
             seenToolCalls.add(p.toolCallId);
           }
-          progress.push(formatToolProgress(p.emoji ?? "⚙️", p.tool, p.label));
+          const oa = oaToolFromMcpName(p.tool);
+          const label = p.label ? redactMcpTokens(p.label) : null;
+          const preview = label?.includes("[已隐藏]") ? null : label;
+          progress.push(oa ? formatToolProgress(aiToolEmoji(oa), aiToolLabel(oa), preview) : formatToolProgress(p.emoji ?? "⚙️", p.tool, preview));
           push();
         },
       });
@@ -438,9 +449,10 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     }
   } finally {
     if (runs.get(key) === entry) runs.delete(key);
+    if (grant) await revokeMcpGrant(client, grant).catch((e) => console.error("[ai] 撤销 MCP 会话凭据失败", errorMessage(e)));
   }
 
-  const body = content.trim() ? content : "";
+  const body = visible();
   const withSuffix = (suffix: string) => [body, suffix].filter(Boolean).join("\n\n");
   let finalText: string;
   if (status === "stopped") finalText = withSuffix(STOPPED_SUFFIX);

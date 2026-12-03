@@ -2,7 +2,7 @@
  * 内置 AI Agent 的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）。
  */
 
-export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE"] as const;
+export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE", "ANTHROPIC", "GEMINI"] as const;
 export type AiProviderKind = (typeof AI_PROVIDER_KINDS)[number];
 
 export const AI_PROVIDER_SCOPES = ["SYSTEM", "PERSONAL"] as const;
@@ -14,6 +14,15 @@ export type AiAgentVisibility = (typeof AI_AGENT_VISIBILITIES)[number];
 export const AI_PROVIDER_KIND_LABELS: Record<AiProviderKind, string> = {
   HERMES: "Hermes Agent",
   OPENAI_COMPATIBLE: "OpenAI 兼容",
+  ANTHROPIC: "Anthropic（Claude）",
+  GEMINI: "Google Gemini",
+};
+
+/** 各协议的默认服务根地址（不含版本路径） */
+export const AI_PROVIDER_DEFAULT_BASE_URL: Record<Exclude<AiProviderKind, "HERMES">, string> = {
+  OPENAI_COMPATIBLE: "https://api.openai.com/v1",
+  ANTHROPIC: "https://api.anthropic.com",
+  GEMINI: "https://generativelanguage.googleapis.com",
 };
 
 export const AI_VISIBILITY_LABELS: Record<AiAgentVisibility, string> = {
@@ -75,6 +84,8 @@ export const AI_TOOL_DEFS = [
   { name: "draft_cloud_doc", label: "起草云文档", emoji: "📄", access: "write", description: "生成文档草稿卡片，确认后创建云文档" },
   { name: "draft_todo_task", label: "生成待办任务", emoji: "✅", access: "write", description: "生成任务草稿卡片，确认后在项目中创建任务" },
   { name: "draft_approval", label: "预填审批草稿", emoji: "📮", access: "write", description: "生成审批草稿卡片，确认后保存为预填好的审批申请" },
+  { name: "draft_calendar_event", label: "新建日程", emoji: "📅", access: "write", description: "生成日程卡片（时间、地点、参与人），确认后创建日程并邀请参与人" },
+  { name: "draft_crm_followup", label: "记录客户跟进", emoji: "🤝", access: "write", description: "生成 CRM 跟进记录卡片（客户 / 商机、方式、内容、下次跟进），确认后写入" },
 ] as const;
 
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
@@ -86,13 +97,15 @@ export function isAiWriteTool(name: string): boolean {
 
 // ── 写操作待确认卡片 ──
 
-export const AI_DRAFT_KINDS = ["create_doc", "create_task", "approval_draft"] as const;
+export const AI_DRAFT_KINDS = ["create_doc", "create_task", "approval_draft", "create_event", "crm_followup"] as const;
 export type AiDraftKind = (typeof AI_DRAFT_KINDS)[number];
 
 export const AI_DRAFT_KIND_LABELS: Record<AiDraftKind, string> = {
   create_doc: "起草云文档",
   create_task: "生成待办任务",
   approval_draft: "预填审批草稿",
+  create_event: "新建日程",
+  crm_followup: "记录客户跟进",
 };
 
 export const AI_DRAFT_STATUSES = ["PENDING", "CONFIRMED", "CANCELLED", "FAILED"] as const;
@@ -173,6 +186,34 @@ export function aiToolLabel(name: string): string {
 
 export function aiToolEmoji(name: string): string {
   return AI_TOOL_DEFS.find((t) => t.name === name)?.emoji ?? "⚙️";
+}
+
+/** Hermes 把 MCP 工具注册为 `mcp_<server>_<tool>`：识别出 OA 自己的工具，进度行用中文名展示 */
+export function oaToolFromMcpName(name: string): AiToolName | null {
+  if (!name.startsWith("mcp_") && !name.startsWith("mcp__")) return null;
+  return AI_TOOL_DEFS.find((t) => name.endsWith(`_${t.name}`))?.name ?? null;
+}
+
+// ── MCP（Hermes 回调 OA 工具） ──
+
+/** MCP 工具的会话凭据参数名：OA 每轮签发，Hermes 原样传回 */
+export const MCP_SESSION_ARG = "oa_session";
+export const MCP_ENDPOINT_PATH = "/api/ai/mcp";
+/** Hermes config.yaml 中建议使用的服务名（工具注册为 mcp_oa_<tool>） */
+export const MCP_SERVER_NAME = "oa";
+export const MCP_KEY_ENV = "OA_MCP_KEY";
+
+/** 可复制到 Hermes config.yaml 的配置片段；密钥放在 ~/.hermes/.env，这里只引用环境变量 */
+export function hermesMcpConfigSnippet(endpoint: string): string {
+  return [
+    "mcp_servers:",
+    `  ${MCP_SERVER_NAME}:`,
+    `    url: "${endpoint}"`,
+    "    headers:",
+    `      Authorization: "Bearer \${${MCP_KEY_ENV}}"`,
+    "    timeout: 60",
+    "    connect_timeout: 30",
+  ].join("\n");
 }
 
 const TOOL_PREVIEW_MAX = 40;
