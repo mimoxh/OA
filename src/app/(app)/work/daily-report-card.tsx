@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -27,6 +27,7 @@ import { TASK_PRIORITY, TASK_STATUS, type StatusMeta, type TagColor } from "@/li
 import { CATEGORY_COLOR } from "@/lib/oa/types";
 import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
+import { setDailyReportCollapsed, useDailyReportCollapsed } from "./daily-report-collapse";
 
 const ENDPOINT = "/api/ai/daily-report";
 /** 每个分区最多显示的条目数，其余通过「查看全部」进入列表页 */
@@ -44,45 +45,20 @@ const SECTIONS: Record<SectionKey, { title: string; icon: LucideIcon; color: str
 
 const anchorId = (k: SectionKey) => `daily-report-${k}`;
 
-const COLLAPSE_KEY = "oa.dailyReport.collapsed";
-const collapseListeners = new Set<() => void>();
-function subscribeCollapsed(cb: () => void) {
-  collapseListeners.add(cb);
-  window.addEventListener("storage", cb);
-  return () => {
-    collapseListeners.delete(cb);
-    window.removeEventListener("storage", cb);
-  };
-}
-function readCollapsed() {
-  try {
-    return localStorage.getItem(COLLAPSE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-function writeCollapsed(v: boolean) {
-  try {
-    if (v) localStorage.setItem(COLLAPSE_KEY, "1");
-    else localStorage.removeItem(COLLAPSE_KEY);
-  } catch {}
-  collapseListeners.forEach((l) => l());
-}
-
 const metaOf = (map: Record<string, StatusMeta>, key: string, label: string): StatusMeta => map[key] ?? { label, color: "gray" };
 
 /**
  * 工作台智能日报：数字概览与各分区明细由服务端按本人权限取数后直接渲染；
  * 有 AI 权限且有可用助手时，额外提供流式生成的「AI 总结 / 今日建议」。
  */
-export function DailyReportCard({ data, canUseAi }: { data: DailyReportData; canUseAi: boolean }) {
+export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: DailyReportData; canUseAi: boolean; initialCollapsed: boolean }) {
   const ai = useAiStream();
-  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
+  const collapsed = useDailyReportCollapsed(initialCollapsed);
   const [flash, setFlash] = useState<SectionKey | null>(null);
   const flashTimer = useRef<number | undefined>(undefined);
 
   const jump = (k: SectionKey) => {
-    if (collapsed) writeCollapsed(false);
+    if (collapsed) setDailyReportCollapsed(false);
     requestAnimationFrame(() => document.getElementById(anchorId(k))?.scrollIntoView({ behavior: "smooth", block: "start" }));
     setFlash(k);
     window.clearTimeout(flashTimer.current);
@@ -229,7 +205,7 @@ export function DailyReportCard({ data, canUseAi }: { data: DailyReportData; can
     });
 
   return (
-    <section className="mt-8 rounded-xl border border-line bg-white max-md:mt-5" data-daily-report>
+    <section className="mt-8 rounded-xl border border-line bg-white max-md:mt-5" data-daily-report={collapsed ? "collapsed" : "expanded"}>
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
           <Sparkles className="size-4" />
@@ -244,7 +220,7 @@ export function DailyReportCard({ data, canUseAi }: { data: DailyReportData; can
           <Btn onClick={copy} icon={<Copy className="size-3.5" />}>
             复制
           </Btn>
-          <Btn onClick={() => writeCollapsed(!collapsed)} icon={<ChevronUp className={cn("size-3.5 transition-transform", collapsed && "rotate-180")} />}>
+          <Btn onClick={() => setDailyReportCollapsed(!collapsed)} icon={<ChevronUp className={cn("size-3.5 transition-transform", collapsed && "rotate-180")} />}>
             {collapsed ? "展开" : "收起"}
           </Btn>
         </div>
