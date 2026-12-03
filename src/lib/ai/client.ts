@@ -528,6 +528,10 @@ function toolResponseObject(content: string): Record<string, unknown> {
   }
 }
 
+/** Gemini 没给 functionCall.id 时由 OA 生成的占位 id：不回传给 Gemini */
+const GEMINI_LOCAL_ID = "oa_call_";
+const geminiCallId = (id: string) => (id && !id.startsWith(GEMINI_LOCAL_ID) ? { id } : {});
+
 /** OpenAI 风格消息 → Gemini contents：assistant → model；工具结果是 user 角色的 functionResponse（按调用 id 找回函数名） */
 export function toGeminiContents(messages: AiChatMessage[]): { system: string; contents: GeminiContent[] } {
   const out: GeminiContent[] = [];
@@ -542,12 +546,15 @@ export function toGeminiContents(messages: AiChatMessage[]): { system: string; c
     if (m.role === "system") continue;
     if (m.role === "user") add("user", m.content ? [{ text: m.content }] : []);
     else if (m.role === "tool") {
-      add("user", [{ functionResponse: { name: names.get(m.tool_call_id) ?? "tool", response: toolResponseObject(m.content) } }]);
+      add("user", [{ functionResponse: { ...geminiCallId(m.tool_call_id), name: names.get(m.tool_call_id) ?? "tool", response: toolResponseObject(m.content) } }]);
     } else if (m.role === "assistant") {
       const parts: GeminiPart[] = m.content ? [{ text: m.content }] : [];
       for (const c of m.tool_calls ?? []) {
         names.set(c.id, c.function.name);
-        parts.push({ functionCall: { name: c.function.name, args: parseArgs(c.function.arguments) }, ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}) });
+        parts.push({
+          functionCall: { ...geminiCallId(c.id), name: c.function.name, args: parseArgs(c.function.arguments) },
+          ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}),
+        });
       }
       add("model", parts);
     }
@@ -600,7 +607,7 @@ async function streamGemini(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
     for (const part of cand?.content?.parts ?? []) {
       if (part.functionCall?.name) {
         toolCalls.push({
-          id: part.functionCall.id || `call_${toolCalls.length}`,
+          id: part.functionCall.id || `${GEMINI_LOCAL_ID}${toolCalls.length}`,
           type: "function",
           function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args ?? {}) },
           ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
