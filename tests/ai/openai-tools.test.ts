@@ -158,7 +158,7 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
     scenario = "plain";
     await ask("pat", "你能做什么");
     const names = (requests[0].body.tools ?? []).map((t) => t.function.name).sort();
-    assert.deepEqual(names, ["draft_approval", "get_my_workbench_summary", "query_accessible_approvals"]);
+    assert.deepEqual(names, ["draft_approval", "draft_calendar_event", "get_my_workbench_summary", "query_accessible_approvals"]);
   });
 
   it("CRM 工具：销售（仅本人数据范围）只能查到自己的客户，即使 Agent 由超级管理员创建", async () => {
