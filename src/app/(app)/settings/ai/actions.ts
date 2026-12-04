@@ -41,6 +41,7 @@ import {
   revokeHermesPairToken,
 } from "@/lib/ai/hermes-pair";
 import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProfileGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
+import { loadPushConfigView, savePushConfig, type PushConfigInput } from "@/lib/ai/hermes-push";
 import { hermesMcpConfigSnippet, MCP_KEY_ENV } from "@/lib/ai/shared";
 import { agentAuditDetail as agentDetail, providerAuditDetail as providerDetail } from "@/lib/ai/shared";
 
@@ -278,5 +279,24 @@ export async function revokeMcpGrantsAction(profileId: string) {
     await audit(db, { entityType: "ai_mcp", entityId: r.profile.id, action: "revoke_grants", detail: `Hermes profile ${r.profile.name}，${r.grants} 个`, userId: user.id });
     revalidatePath("/settings/ai");
     return { count: r.grants };
+  });
+}
+
+// ── Hermes 主动推送（可管理性与连接密钥一致：系统级 settings:ai，个人连接仅创建者本人；审计在 lib 内记录） ──
+
+export async function getHermesPushConfigAction(profileId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return loadPushConfigView(db, user, parseInput(id, profileId));
+  });
+}
+
+export async function saveHermesPushConfigAction(profileId: string, input: PushConfigInput) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    // 保存时可能把发言助手拉进白名单群：runAction 的实时缓冲在写库完成后再下发群消息与会话刷新事件
+    const r = await savePushConfig(db, user, parseInput(id, profileId), input);
+    revalidate();
+    return r;
   });
 }
