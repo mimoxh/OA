@@ -26,6 +26,7 @@ import {
   transferGroupOwner,
 } from "@/lib/im/service";
 import { getOrCreateBizGroup } from "@/lib/im/biz";
+import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
 import { listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
@@ -148,6 +149,22 @@ export async function updateConversationPrefs(input: z.input<typeof prefsSchema>
   return runAction(null, async (user) => {
     const v = parseInput(prefsSchema, input);
     await db.$transaction((tx) => setConversationPrefs(tx, user.id, v.conversationId, v));
+  });
+}
+
+const remarkSchema = z.object({
+  targetId: id,
+  // 规范化（去控制字符、压缩空白）后再按 CONTACT_REMARK_MAX 校验，这里只挡住明显超长的输入
+  remark: z.string().max(CONTACT_REMARK_MAX * 4, `备注不能超过 ${CONTACT_REMARK_MAX} 个字`).nullable(),
+});
+
+/** 设置 / 清除联系人备注（空串或 null 即清除），只对当前用户本人生效 */
+export async function setContactRemarkAction(input: z.input<typeof remarkSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(remarkSchema, input);
+    const res = await setContactRemark(db, user, v.targetId, v.remark);
+    revalidatePath("/contacts");
+    return res;
   });
 }
 

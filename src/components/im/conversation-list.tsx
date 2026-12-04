@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { markdownPreview } from "@/lib/ai/shared";
 import { useAction } from "@/components/ui/use-action";
 import { createGroupChat, openDirect, updateConversationPrefs } from "@/app/(app)/messages/actions";
-import { useConversations, useOnline } from "./store";
+import { convTitle, displayName, useConversations, useOnline, useRemarks } from "./store";
 import { convTime } from "./time";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { useLongPress } from "@/components/mobile/use-long-press";
@@ -51,7 +51,7 @@ export function ConvAvatar({ conv, size = 36, showPresence }: { conv: Conversati
   if (conv.type === "DIRECT") {
     return (
       <span className="relative shrink-0">
-        <Avatar name={conv.name} color={conv.avatarColor} size={size} />
+        <Avatar name={convTitle(conv)} color={conv.avatarColor} size={size} />
         {showPresence && online && (
           <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar bg-green-500" />
         )}
@@ -77,16 +77,17 @@ export function ConvAvatar({ conv, size = 36, showPresence }: { conv: Conversati
   );
 }
 
-function previewText(conv: ConversationDTO): string {
+function previewText(conv: ConversationDTO, remarks: Readonly<Record<string, string>>): string {
   const lm = conv.lastMessage;
   if (!lm) return "暂无消息";
-  if (lm.recalled) return `${lm.senderName ?? ""} 撤回了一条消息`;
+  const senderName = lm.senderName ? displayName(remarks, lm.senderId, lm.senderName) : null;
+  if (lm.recalled) return `${senderName ?? ""} 撤回了一条消息`;
   let body: string;
   if (lm.type === "CARD") body = `[卡片] ${lm.text}`;
   else if (lm.type === "IMAGE") body = "[图片]";
   else if (conv.peerIsBot && (conv.peerBotKind === "hermes" || conv.peerBotKind === "ai")) body = markdownPreview(lm.text);
   else body = lm.text.replace(/\n/g, " ");
-  if (conv.type === "GROUP" && lm.senderName && lm.type !== "SYSTEM") return `${lm.senderName}：${body}`;
+  if (conv.type === "GROUP" && senderName && lm.type !== "SYSTEM") return `${senderName}：${body}`;
   return body;
 }
 
@@ -103,8 +104,8 @@ function RowSheet({ conv, open, onOpenChange }: { conv: ConversationDTO; open: b
     <ActionSheet
       open={open}
       onOpenChange={onOpenChange}
-      title={`会话操作：${conv.name}`}
-      header={<div className="truncate text-center text-[13px] text-ink-3">{conv.name}</div>}
+      title={`会话操作：${convTitle(conv)}`}
+      header={<div className="truncate text-center text-[13px] text-ink-3">{convTitle(conv)}</div>}
       actions={[
         { key: "pin", label: conv.pinned ? "取消置顶" : "置顶", icon: conv.pinned ? <PinOff /> : <Pin />, onSelect: () => set({ pinned: !conv.pinned }) },
         { key: "mute", label: conv.muted ? "取消免打扰" : "免打扰", icon: <BellOff />, onSelect: () => set({ muted: !conv.muted }) },
@@ -149,7 +150,8 @@ export function ConversationList() {
   const filtered = useMemo(() => {
     const k = q.trim().toLowerCase();
     if (!k) return list;
-    return list.filter((c) => c.name.toLowerCase().includes(k));
+    // 单聊同时按备注与原名匹配
+    return list.filter((c) => c.name.toLowerCase().includes(k) || convTitle(c).toLowerCase().includes(k));
   }, [list, q]);
 
   return (
@@ -173,6 +175,7 @@ export function ConversationList() {
 }
 
 function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
+  const remarks = useRemarks();
   const [sheetOpen, setSheetOpen] = useState(false);
   const longPress = useLongPress(() => setSheetOpen(true));
   return (
@@ -190,7 +193,9 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1">
-              <span className="truncate text-[13.5px] font-medium text-ink max-md:text-[15px]">{conv.name}</span>
+              <span className="truncate text-[13.5px] font-medium text-ink max-md:text-[15px]" title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
+                {convTitle(conv)}
+              </span>
               {conv.bizType && (
                 <span className="shrink-0 rounded bg-tag-blue px-1 py-px text-[10px] font-medium text-tag-blue-ink">
                   {BIZ_META[conv.bizType].tag}
@@ -200,7 +205,7 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
             <span className="shrink-0 text-[11px] text-ink-3">{convTime(conv.lastMessageAt)}</span>
           </span>
           <span className="mt-0.5 flex items-center gap-1">
-            <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv)}</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
             {conv.muted && <BellOff className="size-3 shrink-0 text-ink-3" />}
             {conv.unread > 0 && (
               <span

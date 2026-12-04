@@ -5,7 +5,7 @@ import { File as FileIcon, Image as ImageIcon, Link2, MessageSquareText, Search,
 import { Avatar } from "@/components/ui/avatar";
 import type { ConversationDTO, MessageSearchHit } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
-import { useGroupMembers } from "./store";
+import { convTitle, displayName, useGroupMembers, useRemarks } from "./store";
 import { convTime } from "./time";
 import { MOBILE_DRAWER } from "./drawer";
 
@@ -42,6 +42,7 @@ export function SearchDrawer({
   onClose: () => void;
 }) {
   const members = useGroupMembers(conv.id);
+  const remarks = useRemarks();
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<SearchKind>("all");
   const [senderId, setSenderId] = useState("");
@@ -128,7 +129,7 @@ export function SearchDrawer({
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索消息关键词…"
+            placeholder="搜索消息关键词或发送人…"
             className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-7 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
           />
           {q && (
@@ -168,7 +169,7 @@ export function SearchDrawer({
             <option value="">全部发送人</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.name}
+                {remarks[m.id] ? `${remarks[m.id]}（${m.name}）` : m.name}
               </option>
             ))}
           </select>
@@ -197,13 +198,13 @@ export function SearchDrawer({
               className="flex w-full items-start gap-2 rounded-lg border border-transparent bg-white p-2.5 text-left transition-colors hover:border-line hover:bg-hover/60"
             >
               <Avatar
-                name={hit.sender?.name ?? conv.name}
+                name={hit.sender ? displayName(remarks, hit.sender.id, hit.sender.name) : convTitle(conv)}
                 color={hit.sender?.avatarColor ?? conv.avatarColor}
                 size={28}
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-medium text-ink">{hit.sender?.name ?? conv.name}</span>
+                  <span className="truncate text-xs font-medium text-ink">{hit.sender ? displayName(remarks, hit.sender.id, hit.sender.name) : convTitle(conv)}</span>
                   <span className="shrink-0 text-[11px] text-ink-3">{convTime(hit.createdAt)}</span>
                 </div>
                 <div className="mt-0.5 line-clamp-2 break-words text-[13px] text-ink-2">

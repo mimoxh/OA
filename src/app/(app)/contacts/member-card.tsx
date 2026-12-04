@@ -1,11 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { MessageSquare } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { MessageSquare, Tag } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
-import { LinkButton } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Properties, Property } from "@/components/ui/page";
+import { RemarkDialog } from "@/components/im/remark-dialog";
 import { BOT_KIND_TITLE, type BotKind } from "@/lib/ai/shared";
 
 export type ContactMember = {
@@ -20,30 +22,46 @@ export type ContactMember = {
   isBot?: boolean;
   botKind?: BotKind;
   description?: string | null;
+  /** 当前用户给对方设置的私有备注 */
+  remark?: string | null;
 };
 
 export function MemberCard({ member, children }: { member: ContactMember; children: ReactNode }) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const remark = member.remark ?? null;
+  const shown = remark || member.name;
   return (
     <Dialog>
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent
         size="sm"
-        title={member.name}
+        title={shown}
         description={[member.title, member.departmentName].filter(Boolean).join(" · ") || undefined}
         footer={
-          <LinkButton variant="primary" size="md" href={`/messages?to=${member.id}`}>
-            <MessageSquare className="size-4" />
-            发消息
-          </LinkButton>
+          <>
+            <Button size="md" onClick={() => setEditing(true)} data-testid="contact-remark-edit">
+              <Tag className="size-4" />
+              {remark ? "修改备注" : "设置备注"}
+            </Button>
+            <LinkButton variant="primary" size="md" href={`/messages?to=${member.id}`}>
+              <MessageSquare className="size-4" />
+              发消息
+            </LinkButton>
+          </>
         }
       >
         <div className="flex items-center gap-3 py-2">
-          <Avatar name={member.name} color={member.avatarColor} size={48} />
+          <Avatar name={shown} color={member.avatarColor} size={48} />
           <div className="min-w-0">
-            <div className="truncate text-[15px] font-medium text-ink">{member.name}</div>
-            <div className="truncate text-[13px] text-ink-3">{member.roleName}</div>
+            <div className="truncate text-[15px] font-medium text-ink">{shown}</div>
+            <div className="truncate text-[13px] text-ink-3">{remark ? `${member.name} · ${member.roleName}` : member.roleName}</div>
           </div>
         </div>
+        <Properties>
+          <Property label="备注">{remark ? <span className="break-all">{remark}</span> : <span className="text-ink-3">未设置（仅自己可见）</span>}</Property>
+          {remark && <Property label="原名">{member.name}</Property>}
+        </Properties>
         {member.isBot ? (
           <Properties>
             <Property label="类型">{BOT_KIND_TITLE[member.botKind ?? "webhook"]}</Property>
@@ -62,6 +80,7 @@ export function MemberCard({ member, children }: { member: ContactMember; childr
             <Property label="电话">{member.phone ?? "—"}</Property>
           </Properties>
         )}
+        <RemarkDialog open={editing} onOpenChange={setEditing} targetId={member.id} name={member.name} remark={remark} onSaved={() => router.refresh()} />
       </DialogContent>
     </Dialog>
   );

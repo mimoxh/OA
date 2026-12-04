@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { AI_CHAT_COMMANDS, aiReplyAttrs, HERMES_UNSUPPORTED_COMMANDS, type AiReplyAttrs } from "@/lib/ai/shared";
+import { useRemarks } from "./store";
 
 type Node = { type?: string; text?: string; attrs?: { id?: string; label?: string }; content?: Node[] };
 
@@ -97,6 +98,8 @@ function AiReplyContent({ attrs, text }: { attrs: AiReplyAttrs; text: string }) 
  * 不实例化编辑器；mention 命中自己或 all 时高亮。AI 回复（doc.attrs.format = markdown）按 Markdown 渲染。
  */
 export function MessageContent({ content, meId }: { content: unknown; meId: string | null }) {
+  // 提及节点里存的是发送时的原名；按当前用户自己的备注显示
+  const remarks = useRemarks();
   const doc = content as { type?: string; content?: Node[] } | null;
   if (!doc || doc.type !== "doc" || !Array.isArray(doc.content)) return null;
   const ai = aiReplyAttrs(doc);
@@ -118,7 +121,7 @@ export function MessageContent({ content, meId }: { content: unknown; meId: stri
                   hit && "bg-accent-soft",
                 )}
               >
-                @{n.attrs?.label ?? "成员"}
+                @{(id && remarks[id]) || n.attrs?.label || "成员"}
               </span>
             );
           }

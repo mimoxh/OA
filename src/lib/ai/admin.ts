@@ -5,7 +5,8 @@
  * - SYSTEM 服务与连接、ALL / ROLES 共享 Agent 由 `settings:ai` 管理；共享 Agent 只能使用 SYSTEM 服务；
  * - API Key 只保存密文，视图中只返回脱敏后的末 4 位。
  * Hermes 的特点：一条连接下有多个 profile，各自有自己的 API_SERVER_KEY 与记忆；Agent 必须绑定到具体 profile，
- * 模型由 profile 决定（不能像 OpenAI 兼容服务那样在 OA 里切换模型或设置系统提示词 / 温度）。
+ * 模型由 profile 决定（不能像 OpenAI 兼容服务那样在 OA 里切换模型或设置系统提示词 / 温度）；
+ * 但每个 Hermes 助手可以有自己的人设提示词（personaPrompt），每轮请求作为 system 消息注入。
  */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import { validateAiUrl } from "./url";
 import { probeServiceJson, testAiConnection, type AiConnectionResult, type AiEndpointConfig } from "./client";
 import { canManageSharedAi, canUseAi, isAgentVisibleTo, visibleAiAgentWhere, type AiViewer } from "./visibility";
 import { visibleProfileAgents } from "./hermes-profile-agents";
+import { HERMES_PERSONA_MAX, normalizePersonaPrompt } from "./persona";
 import {
   defaultHermesDashboardUrl,
   hermesProfileBaseUrl,
@@ -125,11 +127,13 @@ const agentFields = {
   avatarColor: color,
   title: optionalText(30, "副标题"),
   providerId: id,
-  /** Hermes Agent 必填：使用哪条连接下的哪个 profile（决定人设、记忆与模型） */
+  /** Hermes Agent 必填：使用哪条连接下的哪个 profile（决定默认人设、记忆与模型） */
   hermesProfileId: z.string().trim().max(40).nullish(),
   modelOverride: z.string().trim().max(200).nullish(),
   systemPrompt: z.string().max(4000, "系统提示词不能超过 4000 字").nullish(),
   temperature: z.number().min(0, "温度范围 0–2").max(2, "温度范围 0–2").nullish(),
+  /** Hermes 助手的人设提示词；不传表示保持不变，空串 / null 表示清除 */
+  personaPrompt: z.string().max(HERMES_PERSONA_MAX * 2, `人设提示词不能超过 ${HERMES_PERSONA_MAX} 字`).nullish(),
   enabledTools: z.array(z.enum(AI_TOOL_NAMES as [AiToolName, ...AiToolName[]])).max(20).default([]),
   visibility: z.enum(AI_AGENT_VISIBILITIES).default("PRIVATE"),
   visibleRoleIds: z.array(id).max(50).default([]),
@@ -703,17 +707,19 @@ async function validateAgentInput(client: DbClient, actor: AiActor, v: CreateAge
     const profile = wanted ? provider.hermesProfiles.find((p) => p.id === wanted) : provider.hermesProfiles.find((p) => isDefaultHermesProfile(p.name));
     if (!profile) throw new Error("请选择该 Hermes 连接下的 profile");
     if (!profile.enabled) throw new Error("该 Hermes profile 已停用，请先在「Hermes 连接」中启用");
-    // Hermes 的人设、记忆与模型都由 profile 决定：这三项在 OA 侧清空，避免出现「看起来生效但 Hermes 忽略」的配置
-    return { provider, profile, modelOverride: null, systemPrompt: null, temperature: null, roleIds, visibility };
+    // Hermes 的记忆与模型由 profile 决定：这三项在 OA 侧清空，避免出现「看起来生效但 Hermes 忽略」的配置；
+    // 人设提示词按助手单独保存，每轮注入
+    const personaPrompt = v.personaPrompt === undefined ? (current?.personaPrompt ?? null) : normalizePersonaPrompt(v.personaPrompt);
+    return { provider, profile, modelOverride: null, systemPrompt: null, temperature: null, personaPrompt, roleIds, visibility };
   }
   const models = parseStringArray(provider.models);
   const modelOverride = v.modelOverride?.trim() || null;
   if (modelOverride && models.length && !models.includes(modelOverride)) throw new Error(`模型「${modelOverride}」不在该模型服务的模型列表中`);
-  return { provider, profile: null, modelOverride, systemPrompt: v.systemPrompt?.trim() || null, temperature: v.temperature ?? null, roleIds, visibility };
+  return { provider, profile: null, modelOverride, systemPrompt: v.systemPrompt?.trim() || null, temperature: v.temperature ?? null, personaPrompt: null, roleIds, visibility };
 }
 
 export async function createAgent(client: DbClient, actor: AiActor, v: CreateAgentInput) {
-  const { provider, profile, modelOverride, systemPrompt, temperature, roleIds, visibility } = await validateAgentInput(client, actor, v);
+  const { provider, profile, modelOverride, systemPrompt, temperature, personaPrompt, roleIds, visibility } = await validateAgentInput(client, actor, v);
   const role = await ensureAiBotRole(client);
   const user = await client.user.create({
     data: {
@@ -735,6 +741,7 @@ export async function createAgent(client: DbClient, actor: AiActor, v: CreateAge
       modelOverride,
       systemPrompt,
       temperature,
+      personaPrompt,
       enabledTools: JSON.stringify([...new Set(v.enabledTools)]),
       visibility,
       visibleRoleIds: JSON.stringify(roleIds),
@@ -746,7 +753,7 @@ export async function createAgent(client: DbClient, actor: AiActor, v: CreateAge
 
 export async function updateAgent(client: DbClient, actor: AiActor, v: UpdateAgentInput) {
   const a = await requireManageableAgent(client, actor, v.id);
-  const { provider, profile, modelOverride, systemPrompt, temperature, roleIds, visibility } = await validateAgentInput(client, actor, v, a);
+  const { provider, profile, modelOverride, systemPrompt, temperature, personaPrompt, roleIds, visibility } = await validateAgentInput(client, actor, v, a);
   await client.user.update({
     where: { id: a.botUserId },
     data: { name: v.name, avatarColor: v.avatarColor, title: v.title || BOT_KIND_TITLE[provider.kind === "HERMES" ? "hermes" : "ai"], active: v.enabled },
@@ -759,12 +766,27 @@ export async function updateAgent(client: DbClient, actor: AiActor, v: UpdateAge
       modelOverride,
       systemPrompt,
       temperature,
+      personaPrompt,
       enabledTools: JSON.stringify([...new Set(v.enabledTools)]),
       visibility,
       visibleRoleIds: JSON.stringify(roleIds),
       enabled: v.enabled,
     },
   });
+}
+
+/**
+ * 只修改 Hermes 助手的人设（聊天页快捷入口）：权限与编辑助手相同——
+ * 私有助手仅创建者本人（超级管理员也不行），共享助手需要 `settings:ai`。
+ */
+export async function setAgentPersona(client: DbClient, actor: AiActor, botUserId: string, raw: string | null) {
+  const a = await client.aiAgent.findUnique({ where: { botUserId }, include: { provider: { select: { kind: true } }, botUser: { select: { id: true, name: true } } } });
+  if (!a || !canManageAgent(a, actor)) throw new Error(NOT_FOUND_AGENT);
+  if (a.provider.kind !== "HERMES") throw new Error("只有 Hermes 助手支持设置人设");
+  const personaPrompt = normalizePersonaPrompt(raw);
+  // 不换 Hermes 会话代次：人设每轮随 system 消息下发，修改立即生效且保留已有对话记忆
+  if ((a.personaPrompt ?? null) !== personaPrompt) await client.aiAgent.update({ where: { id: a.id }, data: { personaPrompt } });
+  return { agent: a, personaPrompt };
 }
 
 export async function setAgentEnabled(client: DbClient, actor: AiActor, agentId: string, enabled: boolean) {
@@ -855,6 +877,8 @@ export type AiAgentView = {
   effectiveModel: string | null;
   /** 仅可管理者可见 */
   systemPrompt: string | null;
+  /** Hermes 助手的人设提示词，仅可管理者可见 */
+  personaPrompt: string | null;
   temperature: number | null;
   enabledTools: string[];
   visibility: AiAgentVisibility;
@@ -949,6 +973,7 @@ export function agentView(a: AgentRow, actor: AiActor): AiAgentView {
     modelOverride: a.modelOverride,
     effectiveModel: hermes ? hermesProfileModel(a.hermesProfile) : (a.modelOverride ?? a.provider.defaultModel ?? parseStringArray(a.provider.models)[0] ?? null),
     systemPrompt: manageable ? a.systemPrompt : null,
+    personaPrompt: manageable && hermes ? a.personaPrompt : null,
     temperature: a.temperature,
     enabledTools: parseStringArray(a.enabledTools),
     visibility: a.visibility as AiAgentVisibility,

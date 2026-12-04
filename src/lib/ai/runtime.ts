@@ -31,7 +31,8 @@ import {
   parseStringArray,
 } from "./shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
-import { ensureHermesProfiles } from "./admin";
+import { canManageAgent, ensureHermesProfiles } from "./admin";
+import { withPersona } from "./persona";
 import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 
@@ -251,7 +252,8 @@ async function buildHistory(
 }
 
 function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: boolean, hasWriteTools: boolean): string {
-  // Hermes 的人设由 profile（SOUL 等）决定：即使库里还留着旧的 systemPrompt 也不再发送，只交代 OA 侧上下文
+  // Hermes 的默认人设由 profile（SOUL 等）决定：即使库里还留着旧的 systemPrompt 也不再发送，只交代 OA 侧上下文；
+  // 助手自己的人设（personaPrompt）每轮都放在 system 消息最前面，避免 Hermes 会话缓存让修改迟迟不生效
   const base =
     agent.provider.kind === "HERMES"
       ? `你正在通过企业 OA 的 IM 回复成员（在 OA 中显示为「${agent.botUser.name}」）。`
@@ -261,7 +263,7 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: bo
     ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" +
       (hasWriteTools ? "\n起草文档、生成任务、预填审批这类写操作只会生成待确认卡片，必须由提问人本人在卡片上确认后才执行，不要说已经完成。" : "")
     : "";
-  return base + ctx + tools;
+  return agent.provider.kind === "HERMES" ? withPersona(agent.personaPrompt, base + ctx + tools) : base + ctx + tools;
 }
 
 async function sendNotice(client: DbClient, msg: TriggerMessage, botUserId: string, convType: string, text: string) {
@@ -592,6 +594,10 @@ export type AiChatBot = {
   canSwitchModel: boolean;
   enabled: boolean;
   generating: boolean;
+  /** Hermes 助手：当前用户可否修改人设（与编辑助手的权限一致） */
+  canEditPersona: boolean;
+  /** 人设提示词，只返回给可修改的人 */
+  personaPrompt: string | null;
 };
 
 /** IM 输入框上方 AI 工具栏的数据：只包含当前用户可见的、在该会话中的 AI Agent；不含会话标识等内部状态 */
@@ -625,6 +631,8 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
       canSwitchModel: !hermes && (a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1),
       enabled: a.enabled && a.provider.enabled && a.botUser.active,
       generating: active.has(a.botUserId),
+      canEditPersona: hermes && canManageAgent(a, viewer),
+      personaPrompt: hermes && canManageAgent(a, viewer) ? a.personaPrompt : null,
     };
   });
 }

@@ -13,6 +13,7 @@ import type { ConversationDTO, RefType } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import { shareRefToChat } from "@/app/(app)/messages/actions";
 import { ConvAvatar } from "./conversation-list";
+import { convTitle, displayName, useRemarks } from "./store";
 
 type ShareUser = { id: string; name: string; avatarColor: string; title: string | null; department: string | null };
 type Target = { kind: "conv"; id: string; label: string } | { kind: "user"; id: string; label: string };
@@ -39,6 +40,7 @@ export function ShareToChatButton({
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<Target | null>(null);
   const [note, setNote] = useState("");
+  const remarks = useRemarks();
 
   useEffect(() => {
     if (!open) return;
@@ -66,7 +68,7 @@ export function ShareToChatButton({
   const filteredConvs = useMemo(() => {
     const k = q.trim().toLowerCase();
     if (!k) return convs;
-    return convs.filter((c) => c.name.toLowerCase().includes(k));
+    return convs.filter((c) => c.name.toLowerCase().includes(k) || convTitle(c).toLowerCase().includes(k));
   }, [convs, q]);
 
   const filteredUsers = useMemo(() => {
@@ -77,10 +79,11 @@ export function ShareToChatButton({
     return base.filter(
       (u) =>
         u.name.toLowerCase().includes(k) ||
+        (remarks[u.id] ?? "").toLowerCase().includes(k) ||
         (u.title ?? "").toLowerCase().includes(k) ||
         (u.department ?? "").toLowerCase().includes(k),
     );
-  }, [users, directPeerIds, q]);
+  }, [users, directPeerIds, q, remarks]);
 
   const close = () => {
     setOpen(false);
@@ -188,7 +191,7 @@ export function ShareToChatButton({
                           <button
                             key={c.id}
                             type="button"
-                            onClick={() => setSelected({ kind: "conv", id: c.id, label: c.name })}
+                            onClick={() => setSelected({ kind: "conv", id: c.id, label: convTitle(c) })}
                             className={cn(
                               "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
                               active ? "bg-accent-soft" : "hover:bg-hover",
@@ -197,7 +200,7 @@ export function ShareToChatButton({
                             <ConvAvatar conv={c} size={28} />
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5">
-                                <span className="truncate text-[13px] font-medium text-ink">{c.name}</span>
+                                <span className="truncate text-[13px] font-medium text-ink">{convTitle(c)}</span>
                                 {c.bizType && (
                                   <span className="shrink-0 rounded bg-tag-blue px-1 py-px text-[10px] text-tag-blue-ink">
                                     {BIZ_META[c.bizType].tag}
@@ -223,15 +226,15 @@ export function ShareToChatButton({
                           <button
                             key={u.id}
                             type="button"
-                            onClick={() => setSelected({ kind: "user", id: u.id, label: u.name })}
+                            onClick={() => setSelected({ kind: "user", id: u.id, label: displayName(remarks, u.id, u.name) })}
                             className={cn(
                               "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
                               active ? "bg-accent-soft" : "hover:bg-hover",
                             )}
                           >
-                            <Avatar name={u.name} color={u.avatarColor} size={28} />
+                            <Avatar name={displayName(remarks, u.id, u.name)} color={u.avatarColor} size={28} />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-[13px] font-medium text-ink">{u.name}</span>
+                              <span className="block truncate text-[13px] font-medium text-ink">{displayName(remarks, u.id, u.name)}</span>
                               {(u.department || u.title) && (
                                 <span className="block truncate text-[11px] text-ink-3">
                                   {[u.department, u.title].filter(Boolean).join(" · ")}
