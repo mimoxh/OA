@@ -33,6 +33,7 @@ import {
 } from "@/lib/ai/admin";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 import { hermesProfileConfigDir } from "@/lib/ai/hermes";
+import { openHermesProfileChat } from "@/lib/ai/hermes-chat";
 import {
   createHermesPairTokenSchema,
   getHermesPairTokenStatus,
@@ -164,6 +165,16 @@ export async function revokeHermesPairTokenAction(tokenId: string) {
   return runAction(null, async (user) => {
     requireAi(user);
     return revokeHermesPairToken(db, user, parseInput(id, tokenId));
+  });
+}
+
+/** profile 卡片「建助手并开聊 / 去聊天」：复用可见助手或新建仅自己可见的默认助手，确保私聊后返回会话 ID 供跳转 */
+export async function openHermesProfileChatAction(profileId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const r = await db.$transaction((tx) => openHermesProfileChat(tx, user, parseInput(id, profileId)));
+    revalidate();
+    return r;
   });
 }
 

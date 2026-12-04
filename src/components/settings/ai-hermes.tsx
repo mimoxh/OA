@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bot, ChevronDown, ChevronRight, Download, KeyRound, Pencil, PlugZap, Plus, Power, Radar, Server, Trash2, UserRound } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Download, KeyRound, MessageSquare, MessageSquarePlus, Pencil, PlugZap, Plus, Power, Radar, Server, Trash2, UserRound } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
@@ -21,6 +22,7 @@ import {
   deleteAiProviderAction,
   deleteHermesProfileAction,
   discoverHermesProfilesAction,
+  openHermesProfileChatAction,
   testHermesProfileAction,
   updateAiProviderAction,
   updateHermesProfileAction,
@@ -419,7 +421,61 @@ function EditProfileButton({ connection, profile }: { connection: AiProviderView
   );
 }
 
-function ProfileRow({ connection, profile }: { connection: AiProviderView; profile: AiProviderView["hermesProfiles"][number] }) {
+/**
+ * profile 卡片的快捷开聊：有可见助手时「去聊天」（复用首个启用的助手），没有时「建助手并开聊」（新建仅自己可见的默认助手）；
+ * 两者都在服务端确保私聊会话后跳转到该会话。
+ */
+function ProfileChatButton({ connection, profile, canUseAi }: { connection: AiProviderView; profile: AiProviderView["hermesProfiles"][number]; canUseAi: boolean }) {
+  const router = useRouter();
+  const { run, pending } = useAction();
+  const agent = profile.chatAgents[0] ?? null;
+  const blocked = !canUseAi
+    ? "需要 AI 助手使用权限（ai:use）"
+    : !connection.enabled
+      ? "连接已停用，启用后才能开聊"
+      : !profile.enabled
+        ? "profile 已停用，启用后才能开聊"
+        : agent && !agent.enabled
+          ? `助手「${agent.name}」已停用，可在「Agent」页启用`
+          : null;
+  const label = agent ? "去聊天" : "建助手并开聊";
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-hermes-profile-chat={agent ? "chat" : "create"}>
+      <Button
+        variant={agent ? "default" : "primary"}
+        loading={pending}
+        disabled={!!blocked}
+        title={blocked ?? (agent ? `与「${agent.name}」私聊` : "新建仅自己可见的默认助手，并直接进入私聊")}
+        aria-label={`${label}：profile ${profile.name}`}
+        onClick={() =>
+          run(() => openHermesProfileChatAction(profile.id), {
+            refresh: false,
+            onSuccess: (r) => {
+              toast.success(r.created ? `已创建助手「${r.agentName}」，正在进入聊天` : `正在打开与「${r.agentName}」的聊天`);
+              router.push(`/messages/${r.conversationId}`);
+            },
+          })
+        }
+      >
+        {agent ? <MessageSquare className="size-3.5" /> : <MessageSquarePlus className="size-3.5" />}
+        {label}
+      </Button>
+      {agent && !blocked && (
+        <span className="min-w-0 truncate text-xs text-ink-3" data-hermes-profile-chat-agent>
+          {agent.name}
+          {profile.chatAgents.length > 1 ? `（另有 ${profile.chatAgents.length - 1} 个助手，见「Agent」页）` : ""}
+        </span>
+      )}
+      {blocked && (
+        <span className="min-w-0 text-xs text-ink-3" data-hermes-profile-chat-blocked>
+          {blocked}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function ProfileRow({ connection, profile, canUseAi }: { connection: AiProviderView; profile: AiProviderView["hermesProfiles"][number]; canUseAi: boolean }) {
   const { run, pending } = useAction();
   const [result, setResult] = useState<HermesProfileTestResult | null>(null);
   return (
@@ -446,6 +502,7 @@ function ProfileRow({ connection, profile }: { connection: AiProviderView; profi
         <dd className="text-ink-2">{profile.agentCount} 个助手</dd>
       </dl>
       <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-line pt-2">
+        <ProfileChatButton connection={connection} profile={profile} canUseAi={canUseAi} />
         <Button
           variant="ghost"
           loading={pending}
@@ -491,7 +548,7 @@ function ProfileRow({ connection, profile }: { connection: AiProviderView; profi
   );
 }
 
-function ConnectionCard({ connection }: { connection: AiProviderView }) {
+function ConnectionCard({ connection, canUseAi }: { connection: AiProviderView; canUseAi: boolean }) {
   const { run, pending } = useAction();
   const [discovery, setDiscovery] = useState<HermesDiscovery | null>(null);
   const [showProfiles, setShowProfiles] = useState(true);
@@ -561,7 +618,7 @@ function ConnectionCard({ connection }: { connection: AiProviderView }) {
         {showProfiles && (
           <div className="space-y-2" data-hermes-profile-list>
             {connection.hermesProfiles.length ? (
-              connection.hermesProfiles.map((p) => <ProfileRow key={p.id} connection={connection} profile={p} />)
+              connection.hermesProfiles.map((p) => <ProfileRow key={p.id} connection={connection} profile={p} canUseAi={canUseAi} />)
             ) : (
               <p className="text-xs text-ink-3">还没有 profile：点击「发现 profile」或手动添加。</p>
             )}
@@ -606,7 +663,7 @@ export function AiHermesTab({ data }: { data: AiSettingsData }) {
         {data.hermesConnections.length ? (
           <div className="grid grid-cols-1 gap-3">
             {data.hermesConnections.map((c) => (
-              <ConnectionCard key={c.id} connection={c} />
+              <ConnectionCard key={c.id} connection={c} canUseAi={data.canUseAi} />
             ))}
           </div>
         ) : (

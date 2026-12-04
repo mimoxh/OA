@@ -95,6 +95,9 @@ export const AI_TOOL_DEFS = [
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
 export const AI_TOOL_NAMES: AiToolName[] = AI_TOOL_DEFS.map((t) => t.name);
 
+/** 新建 Agent（含一键同步 / 一键开聊自动创建的默认助手）默认开启的只读查询工具 */
+export const AI_DEFAULT_AGENT_TOOLS: AiToolName[] = AI_TOOL_DEFS.filter((t) => t.access === "read").map((t) => t.name);
+
 export function isAiWriteTool(name: string): boolean {
   return AI_TOOL_DEFS.some((t) => t.name === name && t.access === "write");
 }

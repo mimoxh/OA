@@ -1674,6 +1674,10 @@ model AiHermesPairToken {
   // 同步完成后保存脱敏结果摘要 JSON（绝不含任何密钥明文），供前端弹窗轮询展示
   resultSummary    String?
   createdAt        DateTime   @default(now())
+  // 同步时为尚无可见助手的 profile 自动创建默认助手，并为签发人建立 IM 单聊；旧令牌默认关闭以保持原行为
+  autoCreateAgents       Boolean @default(false)
+  // 自动创建的助手可见范围：PRIVATE | ALL（个人连接只能 PRIVATE，同步时服务端再次收窄）
+  defaultAgentVisibility String  @default("PRIVATE")
 
   @@index([providerId, createdAt])
   @@index([createdById])

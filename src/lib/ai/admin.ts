@@ -16,6 +16,7 @@ import { decryptApiKey, encryptApiKey, maskStoredApiKey } from "./secret";
 import { validateAiUrl } from "./url";
 import { probeServiceJson, testAiConnection, type AiConnectionResult, type AiEndpointConfig } from "./client";
 import { canManageSharedAi, canUseAi, isAgentVisibleTo, visibleAiAgentWhere, type AiViewer } from "./visibility";
+import { visibleProfileAgents } from "./hermes-profile-agents";
 import {
   defaultHermesDashboardUrl,
   hermesProfileBaseUrl,
@@ -797,6 +798,8 @@ export type AiHermesProfileView = {
   enabled: boolean;
   /** 该 profile 下已创建的助手数量（>1 时界面提示共享记忆） */
   agentCount: number;
+  /** 当前用户可见、绑定该 profile 的助手（只含名称与启用状态）：首个用于 profile 卡片的「去聊天」 */
+  chatAgents: { name: string; enabled: boolean }[];
   lastTestOk: boolean | null;
   lastTestedAt: string | null;
 };
@@ -876,6 +879,7 @@ export function hermesProfileView(connection: Pick<AiProvider, "baseUrl">, p: Pr
     apiKeyMask: maskStoredApiKey(p.apiKeyEncrypted),
     enabled: p.enabled,
     agentCount: p._count?.agents ?? 0,
+    chatAgents: [],
     lastTestOk: p.lastTestOk,
     lastTestedAt: p.lastTestedAt?.toISOString() ?? null,
   };
@@ -958,6 +962,8 @@ export function agentView(a: AgentRow, actor: AiActor): AiAgentView {
 
 export type AiSettingsData = {
   canManageShared: boolean;
+  /** 有 ai:use：可以创建私有助手并与助手对话 */
+  canUseAi: boolean;
   /** 「模型服务」页：只有 OpenAI 兼容 / Anthropic / Gemini */
   personalProviders: AiProviderView[];
   systemProviders: AiProviderView[];
@@ -1004,11 +1010,21 @@ export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<
   const usableSystem = system.filter((p) => p.enabled);
   const personalHermes = personal.filter((p) => p.kind === "HERMES");
   const systemHermes = system.filter((p) => p.kind === "HERMES");
+  const hermesConnections = [...personalHermes, ...systemHermes].map(providerView);
+  const chatAgents = await visibleProfileAgents(
+    client,
+    actor,
+    hermesConnections.flatMap((c) => c.hermesProfiles.map((p) => p.id)),
+  );
+  for (const c of hermesConnections) {
+    for (const p of c.hermesProfiles) p.chatAgents = (chatAgents.get(p.id) ?? []).map((a) => ({ name: a.name, enabled: a.enabled }));
+  }
   return {
     canManageShared: admin,
+    canUseAi: use,
     personalProviders: personal.filter((p) => p.kind !== "HERMES").map(providerView),
     systemProviders: admin ? system.filter((p) => p.kind !== "HERMES").map(providerView) : [],
-    hermesConnections: [...personalHermes, ...systemHermes].map(providerView),
+    hermesConnections,
     providerOptions: [...personal, ...usableSystem].map(providerOption),
     myAgents: mine.map((a) => agentView(a, actor)),
     sharedAgents: shared.map((a) => agentView(a, actor)),

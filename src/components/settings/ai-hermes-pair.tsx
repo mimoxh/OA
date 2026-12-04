@@ -3,16 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Ban, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, PlugZap, RefreshCw, RotateCcw, TerminalSquare, TriangleAlert } from "lucide-react";
+import { Ban, Bot, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, MessageSquare, PlugZap, RefreshCw, RotateCcw, TerminalSquare, TriangleAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Checkbox, Field, Input } from "@/components/ui/input";
+import { Checkbox, Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import type { AiProviderView, HermesProfileTestResult } from "@/lib/ai/admin";
-import type { HermesPairSyncSummary, HermesPairTokenStatus, IssuedHermesPairToken } from "@/lib/ai/hermes-pair";
+import type { HermesPairAgentSummary, HermesPairSyncSummary, HermesPairTokenStatus, IssuedHermesPairToken } from "@/lib/ai/hermes-pair";
+import type { HermesAutoAgentVisibility } from "@/lib/ai/hermes-chat";
+import { AI_VISIBILITY_LABELS } from "@/lib/ai/shared";
 import {
   createHermesPairTokenAction,
   getHermesPairTokenStatusAction,
@@ -20,8 +22,9 @@ import {
   testHermesProfileAction,
 } from "@/app/(app)/settings/ai/actions";
 
-type Options = { autoGenerateKeys: boolean; syncMcp: boolean; hermesDir: string };
-const DEFAULT_OPTIONS: Options = { autoGenerateKeys: true, syncMcp: true, hermesDir: "" };
+type Options = { autoGenerateKeys: boolean; syncMcp: boolean; hermesDir: string; autoCreateAgents: boolean; agentVisibility: HermesAutoAgentVisibility };
+// 默认「仅自己」：避免把还没调好的助手直接公开给全员；系统级连接可一键切到「全员可用」
+const DEFAULT_OPTIONS: Options = { autoGenerateKeys: true, syncMcp: true, hermesDir: "", autoCreateAgents: true, agentVisibility: "PRIVATE" };
 const POLL_MS = 3000;
 
 function formatLeft(ms: number) {
@@ -79,6 +82,49 @@ function NameList({ title, names, color, testId }: { title: string; names: strin
   );
 }
 
+const AGENT_STATUS: Record<HermesPairAgentSummary["status"], { label: string; color: "green" | "blue" | "gray" }> = {
+  created: { label: "新建助手", color: "green" },
+  reused: { label: "沿用助手", color: "blue" },
+  skipped: { label: "未创建", color: "gray" },
+};
+
+/** 每个 profile 的助手结果与「去聊天」入口（会话 ID 只用于链接，不显示） */
+function AgentResults({ summary }: { summary: HermesPairSyncSummary }) {
+  const agents = summary.agents ?? [];
+  if (!summary.autoCreateAgents) return <p className="text-ink-3" data-pair-agents-off>本次未开启自动创建助手。需要与 profile 对话时，可在「Hermes 连接」的 profile 卡片上点击「建助手并开聊」。</p>;
+  if (!agents.length) return null;
+  const created = agents.filter((a) => a.status === "created").length;
+  const chats = agents.filter((a) => a.conversationId).length;
+  return (
+    <div className="space-y-2 rounded-md border border-line p-3" data-pair-agents>
+      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+        <Bot className="size-4 text-tag-purple-ink" />
+        助手与聊天框
+        <span className="text-xs font-normal text-ink-3">
+          新建 {created} 个 · 可直接对话 {chats} 个 · {AI_VISIBILITY_LABELS[summary.agentVisibility ?? "PRIVATE"]}
+        </span>
+      </div>
+      <ul className="space-y-1.5">
+        {agents.map((a) => (
+          <li key={a.profileName} className="flex flex-wrap items-center gap-x-2 gap-y-1" data-pair-agent={a.profileName} data-pair-agent-status={a.status}>
+            <span className="min-w-0 max-w-full truncate font-mono text-ink">{a.profileName}</span>
+            <Badge color={AGENT_STATUS[a.status].color}>{AGENT_STATUS[a.status].label}</Badge>
+            {a.agentName && <span className="min-w-0 max-w-full truncate text-ink">{a.agentName}</span>}
+            {a.reason && <span className="w-full text-ink-3 sm:w-auto">{a.reason}</span>}
+            {a.conversationId && (
+              <LinkButton size="xs" variant="default" className="ml-auto" href={`/messages/${a.conversationId}`} data-pair-go-chat={a.profileName}>
+                <MessageSquare className="size-3" />
+                去聊天
+              </LinkButton>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="text-ink-3">打开「消息」即可在左侧会话列表看到这些聊天框；名称、头像、可见范围与开放工具可在「Agent」页修改。</p>
+    </div>
+  );
+}
+
 function SyncResult({ summary, connection }: { summary: HermesPairSyncSummary; connection: AiProviderView }) {
   const { run, pending } = useAction();
   const [tests, setTests] = useState<Record<string, HermesProfileTestResult | { ok: false; message: string }>>({});
@@ -129,6 +175,7 @@ function SyncResult({ summary, connection }: { summary: HermesPairSyncSummary; c
         <NameList title="未配置 MCP" names={summary.mcpSkipped} color="gray" testId="mcp-skipped" />
         <NameList title="已跳过" names={summary.skippedProfiles.map((s) => s.name)} color="red" testId="skipped" />
       </div>
+      <AgentResults summary={summary} />
       {summary.skippedProfiles.length > 0 && (
         <ul className="list-disc space-y-0.5 pl-4 text-ink-3">
           {summary.skippedProfiles.map((s) => (
@@ -187,6 +234,7 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
   const [offset, setOffset] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const announced = useRef<string | null>(null);
+  const personal = connection.scope !== "SYSTEM";
 
   const state = status?.status ?? (issued ? "pending" : null);
   const expiresAt = issued ? new Date(issued.expiresAt).getTime() : 0;
@@ -207,6 +255,8 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
           announced.current = tokenId;
           toast.success("Hermes 同步完成");
           router.refresh();
+          // 新建的私聊不会经实时通道推送：主动刷新消息页的会话列表，「去聊天」后侧栏能看到全部新会话
+          if (r.data.summary?.agents?.some((a) => a.conversationId)) void import("@/components/im/store").then((m) => m.bootstrap());
         }
         setStatus(r.data);
         if (manual && r.data.status === "pending") toast.message("还在等待 NAS 上执行同步命令");
@@ -237,6 +287,8 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
           autoGenerateKeys: opts.autoGenerateKeys,
           syncMcp: opts.syncMcp,
           hermesDir: opts.hermesDir.trim() || null,
+          autoCreateAgents: opts.autoCreateAgents,
+          defaultAgentVisibility: personal ? "PRIVATE" : opts.agentVisibility,
           revokePrevious,
         }),
       {
@@ -288,11 +340,17 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
       <DialogContent
         size="lg"
         title={`一键同步 Profile：${connection.name}`}
-        description="在 Hermes 所在的服务器上执行一条命令，自动把所有 profile 及其 API_SERVER_KEY 同步到 OA，并为每个 profile 配好 OA 的 MCP。"
+        description="在 Hermes 所在的服务器上执行一条命令，自动把所有 profile 及其 API_SERVER_KEY 同步到 OA、为每个 profile 配好 OA 的 MCP，并可自动建好默认助手与聊天框。"
         footer={
           effective === "consumed" ? (
             <>
               <Button onClick={reset}>再次同步</Button>
+              {status?.summary?.agents?.some((a) => a.conversationId) && (
+                <LinkButton href="/messages" data-pair-open-messages>
+                  <MessageSquare className="size-3.5" />
+                  打开消息
+                </LinkButton>
+              )}
               <Button variant="primary" onClick={() => setOpen(false)}>
                 完成
               </Button>
@@ -337,6 +395,33 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
                 <p className="-mt-1 pl-5.5 text-ink-3">
                   OA 为尚未接入 MCP 的 profile 各签发一把 OA_MCP_KEY，脚本写入该 profile 的 .env 与 config.yaml（mcp_servers.oa）；已在 OA 配置过 MCP 的 profile 保持原状，不轮换。
                 </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 rounded-md border border-line p-3" data-pair-agent-opts>
+                <Checkbox
+                  label="自动为新 profile 创建默认助手并在消息页建立聊天框"
+                  checked={opts.autoCreateAgents}
+                  onChange={(e) => setOpts({ ...opts, autoCreateAgents: e.target.checked })}
+                  data-pair-opt="agents"
+                />
+                <p className="-mt-1 pl-5.5 text-ink-3">
+                  同步后为每个已启用、还没有你可见助手的 profile 新建一个默认助手（默认开启只读查询类内置工具），并为你建立私聊；已有绑定助手的 profile 不会重复创建。名称、头像、可见范围与开放工具之后都可以在「Agent」页修改。
+                </p>
+                {opts.autoCreateAgents && (
+                  <div className="pl-5.5" data-pair-visibility={personal ? "fixed" : "select"}>
+                    {personal ? (
+                      <p className="text-ink-3">
+                        可见范围：<strong className="text-ink">仅自己</strong>。这是个人 Hermes 连接，其 Key 只属于你，助手不能共享给其他成员。
+                      </p>
+                    ) : (
+                      <Field label="默认可见范围" hint="建议先「仅自己」调好再公开；也可以之后在「Agent」页改为全员可用">
+                        <Select value={opts.agentVisibility} onChange={(e) => setOpts({ ...opts, agentVisibility: e.target.value as HermesAutoAgentVisibility })} data-pair-opt="visibility">
+                          <option value="PRIVATE">仅自己（PRIVATE）</option>
+                          <option value="ALL">全员可用（ALL）</option>
+                        </Select>
+                      </Field>
+                    )}
+                  </div>
+                )}
               </div>
               <Field label="Hermes 数据目录（可选）" hint="留空自动探测：1Panel Hermes 容器挂载 /opt/data 的宿主机目录 → 容器内 /opt/data → $HERMES_HOME → ~/.hermes">
                 <Input
@@ -406,6 +491,9 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
                   <div className="flex flex-wrap gap-1.5">
                     <Badge color={issued.autoGenerateKeys ? "green" : "gray"}>{issued.autoGenerateKeys ? "自动补全 Key" : "不补全 Key"}</Badge>
                     <Badge color={issued.syncMcp ? "green" : "gray"}>{issued.syncMcp ? "双向配置 MCP" : "不配置 MCP"}</Badge>
+                    <Badge color={issued.autoCreateAgents ? "green" : "gray"}>
+                      {issued.autoCreateAgents ? `自动建助手 · ${AI_VISIBILITY_LABELS[issued.defaultAgentVisibility]}` : "不自动建助手"}
+                    </Badge>
                     <Badge color="gray" className="max-w-full truncate font-mono">
                       {issued.hermesDir ?? "自动探测目录"}
                     </Badge>
