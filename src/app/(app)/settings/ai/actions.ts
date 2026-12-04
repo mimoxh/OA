@@ -33,6 +33,12 @@ import {
 } from "@/lib/ai/admin";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 import { hermesProfileConfigDir } from "@/lib/ai/hermes";
+import {
+  createHermesPairTokenSchema,
+  getHermesPairTokenStatus,
+  issueHermesPairToken,
+  revokeHermesPairToken,
+} from "@/lib/ai/hermes-pair";
 import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProfileGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
 import { hermesMcpConfigSnippet, MCP_KEY_ENV } from "@/lib/ai/shared";
 import { agentAuditDetail as agentDetail, providerAuditDetail as providerDetail } from "@/lib/ai/shared";
@@ -135,6 +141,29 @@ export async function discoverHermesProfilesAction(input: z.input<typeof discove
   return runAction(null, async (user) => {
     requireAi(user);
     return discoverHermesProfiles(db, user, parseInput(discoverHermesProfilesSchema, input));
+  });
+}
+
+// ── Hermes 一键配对自动同步 ──
+
+export async function createHermesPairTokenAction(input: z.input<typeof createHermesPairTokenSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return issueHermesPairToken(db, user, parseInput(createHermesPairTokenSchema, input));
+  });
+}
+
+export async function getHermesPairTokenStatusAction(tokenId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return getHermesPairTokenStatus(db, user, parseInput(id, tokenId));
+  });
+}
+
+export async function revokeHermesPairTokenAction(tokenId: string) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return revokeHermesPairToken(db, user, parseInput(id, tokenId));
   });
 }
 

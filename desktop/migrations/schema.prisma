@@ -139,6 +139,7 @@ model User {
   aiConversationBots AiConversationState[] @relation("AiConversationBot")
   aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
   aiMcpGrants        AiMcpGrant[]          @relation("AiMcpGrantUser")
+  aiHermesPairTokens AiHermesPairToken[]   @relation("AiHermesPairTokenCreator")
 }
 
 model Notification {
@@ -1500,6 +1501,7 @@ model AiProvider {
   hermesDashboardUrl  String?
   agents              AiAgent[]
   hermesProfiles      AiHermesProfile[]
+  hermesPairTokens    AiHermesPairToken[]
   mcpCredentials      AiMcpCredential[]
   mcpGrants           AiMcpGrant[]
   createdAt           DateTime  @default(now())
@@ -1650,6 +1652,31 @@ model AiMcpGrant {
   @@index([providerId, revokedAt])
   @@index([profileId, revokedAt])
   @@index([userId])
+  @@index([expiresAt])
+}
+
+// Hermes 一键配对同步令牌：短期有效、仅保存 SHA-256 哈希、真正 POST 同步时原子消费（防并发 / 重放）
+model AiHermesPairToken {
+  id               String     @id @default(cuid())
+  providerId       String
+  provider         AiProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  tokenHash        String     @unique
+  // 脱敏末 4 位，便于识别，绝不保存明文
+  tokenHint        String
+  autoGenerateKeys Boolean    @default(true)
+  syncMcp          Boolean    @default(true)
+  hermesDir        String?
+  createdById      String
+  createdBy        User       @relation("AiHermesPairTokenCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  revokedAt        DateTime?
+  // 同步完成后保存脱敏结果摘要 JSON（绝不含任何密钥明文），供前端弹窗轮询展示
+  resultSummary    String?
+  createdAt        DateTime   @default(now())
+
+  @@index([providerId, createdAt])
+  @@index([createdById])
   @@index([expiresAt])
 }
 
