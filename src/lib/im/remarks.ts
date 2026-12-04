@@ -1,6 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { queueEvent } from "@/lib/realtime/buffer";
 import { visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
+import { cleanContactRemark } from "./remark-text";
 import { CONTACT_REMARK_MAX } from "./types";
 
 export { CONTACT_REMARK_MAX };
@@ -14,10 +15,7 @@ export type RemarkMap = Record<string, string>;
 export function normalizeContactRemark(raw: unknown): string {
   if (raw == null) return "";
   if (typeof raw !== "string") throw new Error("备注格式不正确");
-  const value = raw
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const value = cleanContactRemark(raw);
   if (Array.from(value).length > CONTACT_REMARK_MAX) throw new Error(`备注不能超过 ${CONTACT_REMARK_MAX} 个字`);
   return value;
 }

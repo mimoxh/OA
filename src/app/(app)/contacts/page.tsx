@@ -165,6 +165,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                 ...items.map((u) => (
                 <MemberCard
                   key={u.id}
+                  canRemark={u.id !== user.id}
                   member={{
                     id: u.id,
                     name: u.name,

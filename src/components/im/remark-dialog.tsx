@@ -6,10 +6,9 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { setContactRemarkAction } from "@/app/(app)/messages/actions";
+import { remarkDraft } from "@/lib/im/remark-text";
 import { CONTACT_REMARK_MAX } from "@/lib/im/types";
 import { applyRemark } from "./store";
-
-const charCount = (s: string) => Array.from(s.trim()).length;
 
 /** 设置联系人备注：只对自己生效；留空保存即清除 */
 export function RemarkDialog({
@@ -51,8 +50,7 @@ function RemarkForm({
 }) {
   const { run, pending } = useAction();
   const [value, setValue] = useState(remark ?? "");
-  const count = charCount(value);
-  const tooLong = count > CONTACT_REMARK_MAX;
+  const { count, tooLong } = remarkDraft(value, remark);
 
   const save = (next: string | null) =>
     run(() => setContactRemarkAction({ targetId, remark: next }), {
