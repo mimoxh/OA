@@ -52,8 +52,11 @@ describe("迁移 0011：Hermes 一键配对令牌（AiHermesPairToken）", () =>
       const db = new Database(dbFile);
       try {
         db.pragma("foreign_keys = ON");
-        const cols = (db.prepare(`PRAGMA table_info("AiHermesPairToken")`).all() as { name: string }[]).map((c) => c.name).sort();
-        assert.deepEqual(cols, ["autoGenerateKeys", "consumedAt", "createdAt", "createdById", "expiresAt", "hermesDir", "id", "providerId", "resultSummary", "revokedAt", "syncMcp", "tokenHash", "tokenHint"]);
+        const cols = (db.prepare(`PRAGMA table_info("AiHermesPairToken")`).all() as { name: string }[]).map((c) => c.name);
+        // 后续迁移（如 0012）会继续给该表加列：这里只断言 0011 建立的列都在
+        for (const c of ["autoGenerateKeys", "consumedAt", "createdAt", "createdById", "expiresAt", "hermesDir", "id", "providerId", "resultSummary", "revokedAt", "syncMcp", "tokenHash", "tokenHint"]) {
+          assert.ok(cols.includes(c), `缺少列 ${c}`);
+        }
         const idxNames = (db.prepare(`PRAGMA index_list("AiHermesPairToken")`).all() as { name: string }[]).map((i) => i.name);
         for (const n of ["AiHermesPairToken_tokenHash_key", "AiHermesPairToken_providerId_createdAt_idx", "AiHermesPairToken_createdById_idx", "AiHermesPairToken_expiresAt_idx"]) {
           assert.ok(idxNames.includes(n), `缺少索引 ${n}`);

@@ -15,6 +15,7 @@ import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
 import {
+  AI_DEFAULT_AGENT_TOOLS,
   AI_PROVIDER_DEFAULT_BASE_URL,
   AI_PROVIDER_KIND_LABELS,
   AI_TOOL_DEFS,
@@ -705,7 +706,7 @@ export function NewAgentButton({ data }: { data: AgentFormData }) {
       modelOverride: "",
     systemPrompt: "",
     temperature: "",
-      enabledTools: [],
+      enabledTools: [...AI_DEFAULT_AGENT_TOOLS],
       visibility: "PRIVATE",
       visibleRoleIds: [],
       enabled: true,

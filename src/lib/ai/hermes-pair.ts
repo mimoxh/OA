@@ -18,12 +18,22 @@ import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
 import { canManageProvider, requireManageableProvider, type AiActor } from "./admin";
 import { isDefaultHermesProfile, validateHermesProfileName } from "./hermes";
+import {
+  ensureProfileChat,
+  HERMES_AUTO_AGENT_VISIBILITIES,
+  pickDefaultAgentName,
+  resolveAutoAgentVisibility,
+  takenAgentNames,
+  type HermesAutoAgentVisibility,
+  type ProfileChatResult,
+} from "./hermes-chat";
+import { visibleProfileAgents } from "./hermes-profile-agents";
 import { buildHermesPairCommand, buildHermesPairScript, buildHermesPairScriptPreview, isLoopbackBaseUrl, maskPairToken } from "./hermes-pair-script";
 import { MCP_KEY_PREFIX, mcpEndpoint } from "./mcp";
 import { hitRateLimit } from "./rate-limit";
 import { decryptApiKey, encryptApiKey, maskApiKey, maskStoredApiKey } from "./secret";
-import { HERMES_DEFAULT_MODEL, MCP_KEY_ENV, MCP_SERVER_NAME, providerAuditDetail } from "./shared";
-import { loadAiViewer } from "./visibility";
+import { AI_VISIBILITY_LABELS, HERMES_DEFAULT_MODEL, MCP_KEY_ENV, MCP_SERVER_NAME, providerAuditDetail } from "./shared";
+import { canManageSharedAi, canUseAi, loadAiViewer, type AiViewer } from "./visibility";
 
 export const HERMES_PAIR_TOKEN_PREFIX = "hpair_";
 export const HERMES_PAIR_TTL_MS = 15 * 60_000;
@@ -45,6 +55,10 @@ export const createHermesPairTokenSchema = z.object({
     .transform((v) => v?.trim() || null)
     .refine((v) => !v || !/[\r\n\0]/.test(v), "Hermes 目录不能包含换行符")
     .refine((v) => !v || v.startsWith("/") || v.startsWith("~"), "Hermes 目录请填写绝对路径，例如 /vol1/1000/docker/hermes/data"),
+  /** 同步后为尚无（签发人可见）助手的已启用 profile 自动创建默认助手，并为签发人建立私聊 */
+  autoCreateAgents: z.boolean().default(true),
+  /** 自动创建的助手可见范围：个人连接只能 PRIVATE；ALL 仅限系统级连接（签发时与同步时都会校验） */
+  defaultAgentVisibility: z.enum(HERMES_AUTO_AGENT_VISIBILITIES).default("PRIVATE"),
   /** 重新生成：同时作废本人此前为该连接签发、尚未使用的令牌 */
   revokePrevious: z.boolean().optional().default(false),
 });
@@ -86,6 +100,9 @@ export type HermesPairSyncProfileSummary = {
   localMcpKeyMissing: boolean;
 };
 
+/** 每个 profile 的默认助手处理结果；conversationId 只给签发人本人（用于「去聊天」），界面不展示 */
+export type HermesPairAgentSummary = ProfileChatResult;
+
 export type HermesPairSyncSummary = {
   syncedAt: string;
   hermesDir: string | null;
@@ -100,6 +117,12 @@ export type HermesPairSyncSummary = {
   /** 本次有 .env 变更（新生成 API_SERVER_KEY 或写入 OA_MCP_KEY），需要重启 Hermes 生效 */
   restartRequired: boolean;
   profiles: HermesPairSyncProfileSummary[];
+  /** 以下为自动建助手结果；旧版本的摘要没有这些字段 */
+  autoCreateAgents?: boolean;
+  agentVisibility?: HermesAutoAgentVisibility;
+  agentsCreated?: string[];
+  agentsReused?: string[];
+  agents?: HermesPairAgentSummary[];
 };
 
 export type IssuedHermesPairToken = {
@@ -110,6 +133,8 @@ export type IssuedHermesPairToken = {
   autoGenerateKeys: boolean;
   syncMcp: boolean;
   hermesDir: string | null;
+  autoCreateAgents: boolean;
+  defaultAgentVisibility: HermesAutoAgentVisibility;
   expiresAt: string;
   /** 服务器当前时间：前端据此校正倒计时，避免本机时钟偏差 */
   serverNow: string;
@@ -168,6 +193,9 @@ function parseSummary(raw: string | null | undefined): HermesPairSyncSummary | n
 /** 签发一次性配对令牌：只保存哈希；revokePrevious 时作废本人此前为该连接签发的未使用令牌 */
 export async function issueHermesPairToken(client: DbClient, actor: AiActor, input: CreateHermesPairTokenInput, now = new Date()): Promise<IssuedHermesPairToken> {
   const provider = await requireManageableHermesConnection(client, actor, input.providerId);
+  if (input.defaultAgentVisibility === "ALL" && (provider.scope !== "SYSTEM" || !canManageSharedAi(actor))) {
+    throw new Error("个人 Hermes 连接只能创建仅自己可见的助手，不能设为全员可用");
+  }
   if (input.revokePrevious) {
     await client.aiHermesPairToken.updateMany({
       where: { providerId: provider.id, createdById: actor.id, consumedAt: null, revokedAt: null },
@@ -184,6 +212,8 @@ export async function issueHermesPairToken(client: DbClient, actor: AiActor, inp
       autoGenerateKeys: input.autoGenerateKeys,
       syncMcp: input.syncMcp,
       hermesDir: input.hermesDir,
+      autoCreateAgents: input.autoCreateAgents,
+      defaultAgentVisibility: input.defaultAgentVisibility,
       createdById: actor.id,
       expiresAt: new Date(now.getTime() + HERMES_PAIR_TTL_MS),
     },
@@ -191,7 +221,12 @@ export async function issueHermesPairToken(client: DbClient, actor: AiActor, inp
   // 过期 7 天以上的历史令牌顺手清理（只剩哈希，留着没有用处）
   await client.aiHermesPairToken.deleteMany({ where: { expiresAt: { lt: new Date(now.getTime() - 7 * 86_400_000) } } }).catch(() => undefined);
 
-  const opts = [input.autoGenerateKeys ? "自动补全 API_SERVER_KEY" : "不自动补全 Key", input.syncMcp ? "双向配置 MCP" : "不配置 MCP", input.hermesDir ? "指定目录" : "自动探测目录"];
+  const opts = [
+    input.autoGenerateKeys ? "自动补全 API_SERVER_KEY" : "不自动补全 Key",
+    input.syncMcp ? "双向配置 MCP" : "不配置 MCP",
+    input.hermesDir ? "指定目录" : "自动探测目录",
+    input.autoCreateAgents ? `自动建助手（${AI_VISIBILITY_LABELS[input.defaultAgentVisibility]}）` : "不自动建助手",
+  ];
   await audit(client, {
     entityType: "ai_hermes_pair",
     entityId: provider.id,
@@ -210,6 +245,8 @@ export async function issueHermesPairToken(client: DbClient, actor: AiActor, inp
     autoGenerateKeys: row.autoGenerateKeys,
     syncMcp: row.syncMcp,
     hermesDir: row.hermesDir,
+    autoCreateAgents: row.autoCreateAgents,
+    defaultAgentVisibility: row.defaultAgentVisibility === "ALL" ? "ALL" : "PRIVATE",
     expiresAt: row.expiresAt.toISOString(),
     serverNow: now.toISOString(),
     publicBaseUrl: base,
@@ -248,7 +285,16 @@ export async function getHermesPairTokenStatus(client: DbClient, actor: AiActor,
     serverNow: now.toISOString(),
     consumedAt: row.consumedAt?.toISOString() ?? null,
     revokedAt: row.revokedAt?.toISOString() ?? null,
-    summary: status === "consumed" ? parseSummary(row.resultSummary) : null,
+    summary: status === "consumed" ? summaryFor(parseSummary(row.resultSummary), actor.id === row.createdById) : null,
+  };
+}
+
+/** 私聊会话属于签发人：其他能管理该连接的管理员看到的摘要里去掉会话 ID 与私有助手的名字 */
+function summaryFor(summary: HermesPairSyncSummary | null, isIssuer: boolean): HermesPairSyncSummary | null {
+  if (!summary?.agents || isIssuer) return summary;
+  return {
+    ...summary,
+    agents: summary.agents.map((a) => ({ ...a, conversationId: null, agentName: a.visibility === "PRIVATE" ? null : a.agentName })),
   };
 }
 
@@ -296,7 +342,7 @@ const scriptError = (status: number, message: string, headers: Record<string, st
 const isTokenShape = (t: string | null | undefined): t is string => typeof t === "string" && t.startsWith(HERMES_PAIR_TOKEN_PREFIX) && t.length >= 40 && t.length <= 120;
 
 type PairCheck =
-  | { ok: true; row: NonNullable<Awaited<ReturnType<typeof findPairToken>>>; token: string }
+  | { ok: true; row: NonNullable<Awaited<ReturnType<typeof findPairToken>>>; token: string; creator: AiViewer }
   | { ok: false; status: number; error: string };
 
 function findPairToken(client: DbClient, tokenHash: string) {
@@ -312,7 +358,7 @@ async function checkPairToken(client: DbClient, raw: string | null | undefined, 
   if (row.expiresAt <= now) return { ok: false, status: 410, error: "配对令牌已过期，请在 OA 中重新生成" };
   const creator = await loadAiViewer(client, row.createdById);
   if (!creator || !canManageProvider(row.provider, creator)) return { ok: false, status: 403, error: "签发人已无权管理该 Hermes 连接" };
-  return { ok: true, row, token: raw };
+  return { ok: true, row, token: raw, creator };
 }
 
 /** 只对「令牌格式不对 / 不存在」计入失败限流（防暴力猜测），过期 / 已使用属于正常的用户操作 */
@@ -397,9 +443,39 @@ async function authorizePost(req: Request, client: DbClient, now: Date): Promise
   return check;
 }
 
+type PairRow = NonNullable<Awaited<ReturnType<typeof findPairToken>>>;
+
+/** 自动建助手的前置条件：返回跳过原因，null 表示可以创建或沿用 */
+function agentSkipReason(row: PairRow, creator: AiViewer, profileEnabled: boolean): string | null {
+  if (!canUseAi(creator)) return "签发人没有 AI 助手使用权限（ai:use），未创建助手";
+  if (!row.provider.enabled) return "Hermes 连接已停用，未创建助手";
+  if (!profileEnabled) return "profile 已停用，未创建助手";
+  return null;
+}
+
+export type HermesPairAgentPlan = { action: "create" | "reuse" | "skip"; agentName: string | null; reason: string | null };
+
+/** --dry-run 预览：哪些 profile 会新建默认助手（含拟用名称）、哪些沿用已有助手；只读 */
+async function planAgents(client: DbClient, row: PairRow, creator: AiViewer, names: string[]): Promise<Map<string, HermesPairAgentPlan>> {
+  const out = new Map<string, HermesPairAgentPlan>();
+  const profiles = await client.aiHermesProfile.findMany({ where: { providerId: row.providerId, name: { in: names } }, select: { id: true, name: true, enabled: true } });
+  const byName = new Map(profiles.map((p) => [p.name, p]));
+  const agents = await visibleProfileAgents(client, creator, profiles.map((p) => p.id));
+  const taken = await takenAgentNames(client, creator);
+  for (const name of names) {
+    const profile = byName.get(name);
+    const skip = agentSkipReason(row, creator, profile ? profile.enabled : true);
+    const pick = profile ? agents.get(profile.id)?.[0] : undefined;
+    if (skip) out.set(name, { action: "skip", agentName: null, reason: skip });
+    else if (pick) out.set(name, { action: "reuse", agentName: pick.name, reason: pick.enabled ? null : "助手已停用，不会建立聊天框" });
+    else out.set(name, { action: "create", agentName: pickDefaultAgentName(row.provider.name, name, taken), reason: null });
+  }
+  return out;
+}
+
 /**
- * POST /api/ai/hermes/pair/plan（--dry-run）：只上报 profile 名称，返回将新增 / 更新哪些 profile、各自的 MCP 处理方式。
- * 不消耗令牌、不写数据库、不接收任何 Key。
+ * POST /api/ai/hermes/pair/plan（--dry-run）：只上报 profile 名称，返回将新增 / 更新哪些 profile、各自的 MCP 处理方式，
+ * 以及开启自动建助手时每个 profile 将新建还是沿用助手。不消耗令牌、不写数据库、不接收任何 Key。
  */
 export async function handleHermesPairPlanPost(req: Request, client: DbClient, now = new Date()): Promise<Response> {
   const check = await authorizePost(req, client, now);
@@ -415,15 +491,20 @@ export async function handleHermesPairPlanPost(req: Request, client: DbClient, n
     select: { name: true, mcpCredential: { select: { enabled: true } } },
   });
   const byName = new Map(existing.map((p) => [p.name, p]));
+  const agentPlan = check.row.autoCreateAgents ? await planAgents(client, check.row, check.creator, profiles.map((p) => p.name)) : null;
   return jsonResponse(200, {
     ok: true,
     connectionName: check.row.provider.name,
     syncMcp,
+    autoCreateAgents: check.row.autoCreateAgents,
+    agentVisibility: resolveAutoAgentVisibility(check.row.provider, check.creator, check.row.defaultAgentVisibility),
     expiresAt: check.row.expiresAt.toISOString(),
     profiles: profiles.map((p) => {
       const row = byName.get(p.name);
       const cred = row?.mcpCredential;
-      return { name: p.name, exists: !!row, mcp: !syncMcp ? "skip" : !cred ? "issue" : cred.enabled ? "keep_existing" : "keep_disabled" };
+      const mcp = !syncMcp ? "skip" : !cred ? "issue" : cred.enabled ? "keep_existing" : "keep_disabled";
+      const agent = agentPlan?.get(p.name);
+      return agent ? { name: p.name, exists: !!row, mcp, agent } : { name: p.name, exists: !!row, mcp };
     }),
     skippedProfiles: skipped,
   });
@@ -457,6 +538,7 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
   const { row } = check;
   const syncMcp = row.syncMcp && parsed.data.syncMcp !== false;
   try {
+    // 自动建助手会给每个 profile 多出数次写入：放宽交互式事务默认的 5 秒超时
     const result = await client.$transaction(async (tx) => {
       // 条件 UPDATE 原子消费：并发 / 重放的请求中只有一个 count === 1；其余事务内的写入随异常一起回滚
       const claimed = await tx.aiHermesPairToken.updateMany({
@@ -480,6 +562,7 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
         profiles: [],
       };
       const mcpConfigs: { profileName: string; action: HermesPairMcpAction; mcpKey?: string; keyMask: string | null }[] = [];
+      const synced: { id: string; name: string; enabled: boolean }[] = [];
 
       for (const item of profiles) {
         const existing = await tx.aiHermesProfile.findUnique({
@@ -508,6 +591,7 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
           });
           summary.createdProfiles.push(item.name);
         }
+        synced.push({ id: saved.id, name: item.name, enabled: saved.enabled });
         if (item.apiKeyGenerated) {
           summary.apiKeysGenerated.push(item.name);
           summary.restartRequired = true;
@@ -550,6 +634,29 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
         });
       }
 
+      if (row.autoCreateAgents) {
+        // 与 profile 写入同一事务：任何一步失败都整体回滚、令牌不消耗，重跑结果一致
+        const visibility = resolveAutoAgentVisibility(row.provider, check.creator, row.defaultAgentVisibility);
+        Object.assign(summary, { autoCreateAgents: true, agentVisibility: visibility, agentsCreated: [], agentsReused: [], agents: [] });
+        const existingAgents = await visibleProfileAgents(tx, check.creator, synced.map((p) => p.id));
+        const taken = await takenAgentNames(tx, check.creator);
+        for (const p of synced) {
+          const skip = agentSkipReason(row, check.creator, p.enabled);
+          const r: ProfileChatResult = skip
+            ? { profileName: p.name, status: "skipped", agentName: null, visibility: null, conversationId: null, dmCreated: false, reason: skip }
+            : await ensureProfileChat(tx, check.creator, {
+                profile: { id: p.id, name: p.name, enabled: p.enabled, provider: row.provider },
+                visibility,
+                existing: existingAgents.get(p.id) ?? [],
+                taken,
+                auditSource: "一键同步自动创建",
+              });
+          summary.agents!.push(r);
+          if (r.status === "created") summary.agentsCreated!.push(p.name);
+          if (r.status === "reused") summary.agentsReused!.push(p.name);
+        }
+      }
+
       await tx.aiHermesPairToken.update({ where: { id: row.id }, data: { resultSummary: JSON.stringify(summary) } });
 
       const parts = [
@@ -560,6 +667,9 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
         summary.mcpKeptExisting.length ? `MCP 保留已有：${summary.mcpKeptExisting.join("、")}` : "",
         summary.mcpKeptDisabled.length ? `MCP 保持停用：${summary.mcpKeptDisabled.join("、")}` : "",
         syncMcp ? "" : "未配置 MCP",
+        summary.agentsCreated?.length ? `自动新建助手：${summary.agentsCreated.join("、")}` : "",
+        summary.agentsReused?.length ? `沿用已有助手：${summary.agentsReused.length} 个` : "",
+        summary.agents?.some((a) => a.dmCreated) ? `为签发人新建聊天框 ${summary.agents.filter((a) => a.dmCreated).length} 个` : "",
         skipped.length ? `跳过 ${skipped.length} 个不合法名称` : "",
       ].filter(Boolean);
       await audit(tx, {
@@ -573,14 +683,17 @@ export async function handleHermesPairSyncPost(req: Request, client: DbClient, n
         await audit(tx, { entityType: "ai_mcp", entityId: row.providerId, action: "issue_key", detail: `Hermes profile ${name}（一键配对自动签发）`, userId: row.createdById });
       }
       return { summary, mcpConfigs };
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
     return jsonResponse(200, {
       ok: true,
       connectionName: row.provider.name,
       mcpUrl: mcpEndpoint(),
       mcpServerName: MCP_SERVER_NAME,
       mcpKeyEnv: MCP_KEY_ENV,
-      summary: result.summary,
+      // 脚本只需要助手名称与是否已建好聊天框，会话 ID 不下发到服务器终端
+      summary: result.summary.agents
+        ? { ...result.summary, agents: result.summary.agents.map(({ conversationId, ...a }) => ({ ...a, hasChat: !!conversationId })) }
+        : result.summary,
       mcpConfigs: result.mcpConfigs,
     });
   } catch (err) {

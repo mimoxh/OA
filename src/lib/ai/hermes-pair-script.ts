@@ -690,11 +690,28 @@ MCP_PLAN = {
 }
 
 
+VISIBILITY_LABEL = {"PRIVATE": "仅自己可见", "ALL": "全员可用"}
+
+
+def agent_plan_text(agent):
+    name = str(agent.get("agentName") or "")
+    action = agent.get("action")
+    if action == "create":
+        return "将新建默认助手「" + name + "」并在 OA「消息」中建立聊天框"
+    if action == "reuse":
+        return "沿用已有助手「" + name + "」" + ("（" + str(agent.get("reason")) + "）" if agent.get("reason") else "，确保 OA「消息」中有聊天框")
+    return "不创建助手（" + str(agent.get("reason") or "") + "）"
+
+
 def cmd_preview(tmp):
     plan = load_json(os.path.join(tmp, "plan.json")).get("profiles") or {}
     resp = load_json(os.path.join(tmp, "resp.json"))
     print("")
     print("同步计划（连接：" + str(resp.get("connectionName") or "") + "）：")
+    if resp.get("autoCreateAgents"):
+        print("  自动创建默认助手：已开启（" + VISIBILITY_LABEL.get(resp.get("agentVisibility"), "仅自己可见") + "），已有助手的 profile 不会重复创建")
+    else:
+        print("  自动创建默认助手：未开启")
     for item in resp.get("profiles") or []:
         name = item.get("name")
         local = plan.get(name) or {}
@@ -704,6 +721,8 @@ def cmd_preview(tmp):
         parts.append(MCP_PLAN.get(item.get("mcp"), "不配置 MCP"))
         if item.get("mcp") == "keep_existing" and not local.get("hasLocalMcpKey"):
             parts.append("注意：本地 .env 没有 OA_MCP_KEY，如需重新接入请在 OA「Hermes 接入」页轮换密钥")
+        if isinstance(item.get("agent"), dict):
+            parts.append(agent_plan_text(item["agent"]))
         print("  - " + str(name) + "：" + "；".join(parts))
     for s in resp.get("skippedProfiles") or []:
         print("  - " + str(s.get("name")) + "：将跳过（" + str(s.get("reason")) + "）")
@@ -763,6 +782,15 @@ def cmd_apply(tmp):
     s = resp.get("summary") or {}
     print("")
     print("汇总：新增 " + str(len(s.get("createdProfiles") or [])) + " 个、更新 " + str(len(s.get("updatedProfiles") or [])) + " 个 profile；MCP 新配置 " + str(len(s.get("mcpIssued") or [])) + " 个、保留已有 " + str(len(s.get("mcpKeptExisting") or [])) + " 个。")
+    if s.get("autoCreateAgents"):
+        agents = [a for a in (s.get("agents") or []) if isinstance(a, dict)]
+        created = [str(a.get("agentName")) for a in agents if a.get("status") == "created"]
+        reused = [a for a in agents if a.get("status") == "reused"]
+        chats = len([a for a in agents if a.get("hasChat")])
+        print("助手：新建 " + str(len(created)) + " 个" + ("（" + "、".join(created) + "）" if created else "") + "、沿用 " + str(len(reused)) + " 个；OA「消息」中已为签发人准备好 " + str(chats) + " 个聊天框，打开即可对话。")
+        for a in agents:
+            if a.get("reason"):
+                print("  - " + str(a.get("profileName")) + "：" + str(a.get("reason")))
     if any_changed:
         save_json(os.path.join(tmp, "files-changed"), True)
     if failed:
@@ -1037,17 +1065,29 @@ const MCP_PLAN = {
   skip: "不配置 MCP",
 };
 
+const VISIBILITY_LABEL = { PRIVATE: "仅自己可见", ALL: "全员可用" };
+
+function agentPlanText(agent) {
+  const name = agent.agentName || "";
+  if (agent.action === "create") return "将新建默认助手「" + name + "」并在 OA「消息」中建立聊天框";
+  if (agent.action === "reuse") return "沿用已有助手「" + name + "」" + (agent.reason ? "（" + agent.reason + "）" : "，确保 OA「消息」中有聊天框");
+  return "不创建助手（" + (agent.reason || "") + "）";
+}
+
 function preview(tmp) {
   const plan = loadJson(path.join(tmp, "plan.json")).profiles || {};
   const resp = loadJson(path.join(tmp, "resp.json"));
   console.log("");
   console.log("同步计划（连接：" + (resp.connectionName || "") + "）：");
+  if (resp.autoCreateAgents) console.log("  自动创建默认助手：已开启（" + (VISIBILITY_LABEL[resp.agentVisibility] || "仅自己可见") + "），已有助手的 profile 不会重复创建");
+  else console.log("  自动创建默认助手：未开启");
   for (const item of resp.profiles || []) {
     const local = plan[item.name] || {};
     const parts = ["OA 中" + (item.exists ? "已存在，将更新" : "不存在，将新增")];
     if (local.willGenerateKey) parts.push("将生成 API_SERVER_KEY 并写入 .env");
     parts.push(MCP_PLAN[item.mcp] || "不配置 MCP");
     if (item.mcp === "keep_existing" && !local.hasLocalMcpKey) parts.push("注意：本地 .env 没有 OA_MCP_KEY，如需重新接入请在 OA「Hermes 接入」页轮换密钥");
+    if (item.agent && typeof item.agent === "object") parts.push(agentPlanText(item.agent));
     console.log("  - " + item.name + "：" + parts.join("；"));
   }
   for (const s of resp.skippedProfiles || []) console.log("  - " + s.name + "：将跳过（" + s.reason + "）");
@@ -1100,6 +1140,14 @@ function apply(tmp) {
   const n = (a) => (a || []).length;
   console.log("");
   console.log("汇总：新增 " + n(s.createdProfiles) + " 个、更新 " + n(s.updatedProfiles) + " 个 profile；MCP 新配置 " + n(s.mcpIssued) + " 个、保留已有 " + n(s.mcpKeptExisting) + " 个。");
+  if (s.autoCreateAgents) {
+    const agents = (s.agents || []).filter((a) => a && typeof a === "object");
+    const created = agents.filter((a) => a.status === "created").map((a) => a.agentName);
+    const reused = agents.filter((a) => a.status === "reused").length;
+    const chats = agents.filter((a) => a.hasChat).length;
+    console.log("助手：新建 " + created.length + " 个" + (created.length ? "（" + created.join("、") + "）" : "") + "、沿用 " + reused + " 个；OA「消息」中已为签发人准备好 " + chats + " 个聊天框，打开即可对话。");
+    for (const a of agents) if (a.reason) console.log("  - " + a.profileName + "：" + a.reason);
+  }
   if (anyChanged) saveJson(path.join(tmp, "files-changed"), true);
   if (failed) process.exit(1);
 }
