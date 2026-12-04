@@ -90,6 +90,8 @@ export const AI_TOOL_DEFS = [
   { name: "draft_approval", label: "预填审批草稿", emoji: "📮", access: "write", description: "生成审批草稿卡片，确认后保存为预填好的审批申请" },
   { name: "draft_calendar_event", label: "新建日程", emoji: "📅", access: "write", description: "生成日程卡片（时间、地点、参与人），确认后创建日程并邀请参与人" },
   { name: "draft_crm_followup", label: "记录客户跟进", emoji: "🤝", access: "write", description: "生成 CRM 跟进记录卡片（客户 / 商机、方式、内容、下次跟进），确认后写入" },
+  { name: "send_im_message", label: "主动发送消息", emoji: "📨", access: "write", description: "以助手身份发到白名单内的私聊 / 群聊；不在白名单时生成待确认的发送卡片" },
+  { name: "schedule_im_reminder", label: "设置定时提醒", emoji: "⏰", access: "write", description: "创建一次性 / 每天 / 每周 / 间隔提醒，到点由助手发送（默认发到与提问人的私聊）" },
 ] as const;
 
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
@@ -98,13 +100,20 @@ export const AI_TOOL_NAMES: AiToolName[] = AI_TOOL_DEFS.map((t) => t.name);
 /** 新建 Agent（含一键同步 / 一键开聊自动创建的默认助手）默认开启的只读查询工具 */
 export const AI_DEFAULT_AGENT_TOOLS: AiToolName[] = AI_TOOL_DEFS.filter((t) => t.access === "read").map((t) => t.name);
 
+/** 只在 IM 内置助手里可用、不通过 MCP 暴露给 Hermes 的工具（Hermes 主动推送走 oa_push_* 工具） */
+export const AI_BUILTIN_ONLY_TOOLS: readonly AiToolName[] = ["send_im_message", "schedule_im_reminder"];
+
+export function isBuiltinOnlyTool(name: string): boolean {
+  return (AI_BUILTIN_ONLY_TOOLS as readonly string[]).includes(name);
+}
+
 export function isAiWriteTool(name: string): boolean {
   return AI_TOOL_DEFS.some((t) => t.name === name && t.access === "write");
 }
 
 // ── 写操作待确认卡片 ──
 
-export const AI_DRAFT_KINDS = ["create_doc", "create_task", "approval_draft", "create_event", "crm_followup"] as const;
+export const AI_DRAFT_KINDS = ["create_doc", "create_task", "approval_draft", "create_event", "crm_followup", "send_message"] as const;
 export type AiDraftKind = (typeof AI_DRAFT_KINDS)[number];
 
 export const AI_DRAFT_KIND_LABELS: Record<AiDraftKind, string> = {
@@ -113,6 +122,7 @@ export const AI_DRAFT_KIND_LABELS: Record<AiDraftKind, string> = {
   approval_draft: "预填审批草稿",
   create_event: "新建日程",
   crm_followup: "记录客户跟进",
+  send_message: "发送消息",
 };
 
 export const AI_DRAFT_STATUSES = ["PENDING", "CONFIRMED", "CANCELLED", "FAILED"] as const;

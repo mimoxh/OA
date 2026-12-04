@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { loadAiSettings } from "@/lib/ai/admin";
 import { loadMcpSettings } from "@/lib/ai/mcp";
+import { loadProactiveSummaries } from "@/lib/ai/agent-proactive";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { TabsNav } from "@/components/ui/tabs";
@@ -20,6 +21,14 @@ export default async function AiSettingsPage({ searchParams }: PageProps<"/setti
   const sp = await searchParams;
   const tab = TABS.find((t) => t === sp.tab) ?? "agents";
   const [data, mcp] = await Promise.all([loadAiSettings(db, user), loadMcpSettings(db, user)]);
+  const proactive =
+    tab === "agents"
+      ? await loadProactiveSummaries(
+          db,
+          user,
+          [...data.myAgents, ...data.sharedAgents, ...data.availableAgents].map((a) => ({ id: a.id, manageable: a.manageable, providerKind: a.providerKind })),
+        )
+      : {};
   const formData = { providerOptions: data.providerOptions, canManageShared: data.canManageShared, roles: data.roles };
   const agentCount = data.myAgents.length + new Set([...data.sharedAgents, ...data.availableAgents].map((a) => a.id)).size;
   const action =
@@ -55,7 +64,7 @@ export default async function AiSettingsPage({ searchParams }: PageProps<"/setti
         ) : tab === "mcp" ? (
           <AiMcpTab data={mcp} />
         ) : (
-          <AiAgentsTab data={data} />
+          <AiAgentsTab data={data} proactive={proactive} />
         )}
       </Page>
     </>

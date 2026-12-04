@@ -584,6 +584,7 @@ export async function setAiConversationModel(client: DbClient, conversationId: s
 
 export type AiChatBot = {
   botUserId: string;
+  agentId: string;
   name: string;
   kind: "hermes" | "ai";
   /** Hermes 由 profile 决定模型，这里始终是空列表（工具栏隐藏切换入口） */
@@ -621,6 +622,7 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
     const defaultModel = effectiveModel(a, a.provider, null);
     return {
       botUserId: a.botUserId,
+      agentId: a.id,
       name: a.botUser.name,
       kind: hermes ? "hermes" : "ai",
       models: hermes ? [] : models.length ? models : defaultModel ? [defaultModel] : [],

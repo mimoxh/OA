@@ -24,7 +24,7 @@ import {
   setMcpCredentialEnabled,
   type McpToolResult,
 } from "@/lib/ai/mcp";
-import { AI_TOOL_NAMES, aiReplyAttrs, hermesMcpConfigSnippet } from "@/lib/ai/shared";
+import { AI_BUILTIN_ONLY_TOOLS, AI_TOOL_NAMES, aiReplyAttrs, hermesMcpConfigSnippet, isBuiltinOnlyTool } from "@/lib/ai/shared";
 import { PUSH_TOOL_NAMES } from "@/lib/ai/hermes-push-shared";
 import { hashInboundToken } from "@/lib/im/webhook-crypto";
 import { GET, POST } from "@/app/api/ai/mcp/route";
@@ -271,7 +271,8 @@ describe("MCP HTTP 端点鉴权", () => {
     ]);
     const [list, ping, nope] = batch.body as unknown as Record<string, any>[];
     const tools = list.result.tools as { name: string; inputSchema: { required: string[]; properties: Record<string, unknown> } }[];
-    assert.deepEqual(tools.map((t) => t.name), [...AI_TOOL_NAMES, ...PUSH_TOOL_NAMES], "主动推送工具始终列出");
+    assert.deepEqual(tools.map((t) => t.name), [...AI_TOOL_NAMES.filter((n) => !isBuiltinOnlyTool(n)), ...PUSH_TOOL_NAMES], "主动推送工具始终列出");
+    for (const name of AI_BUILTIN_ONLY_TOOLS) assert.ok(!tools.some((t) => t.name === name), `内置助手专用工具 ${name} 不通过 MCP 暴露`);
     for (const t of tools.filter((x) => !(PUSH_TOOL_NAMES as readonly string[]).includes(x.name))) {
       assert.ok(t.inputSchema.required.includes("oa_session"), t.name);
       assert.ok(t.inputSchema.properties.oa_session, t.name);

@@ -28,6 +28,7 @@ import {
   AI_TOOL_NAMES,
   aiToolLabel,
   hermesMcpConfigSnippet,
+  isBuiltinOnlyTool,
   MCP_ENDPOINT_PATH,
   MCP_KEY_ENV,
   MCP_SERVER_NAME,
@@ -170,7 +171,7 @@ export async function loadMcpSettings(client: DbClient, actor: AiActor, now = ne
   for (const conn of rows) {
     for (const p of conn.hermesProfiles) {
       const c = p.mcpCredential;
-      const tools = AI_TOOL_NAMES.filter((n) => p.agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
+      const tools = AI_TOOL_NAMES.filter((n) => !isBuiltinOnlyTool(n) && p.agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
       profiles.push({
         profileId: p.id,
         profileName: p.name,
@@ -283,7 +284,7 @@ const errorResult = (message: string) => textResult({ error: message }, true);
 export async function listMcpTools(client: DbClient, auth: McpAuth) {
   if (!auth.profileId) return [];
   const agents = await client.aiAgent.findMany({ where: { hermesProfileId: auth.profileId }, select: { enabledTools: true } });
-  const names = AI_TOOL_NAMES.filter((n) => agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
+  const names = AI_TOOL_NAMES.filter((n) => !isBuiltinOnlyTool(n) && agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
   return [...mcpToolDefs(names, MCP_SESSION_ARG), ...pushToolDefs()];
 }
 
@@ -310,7 +311,7 @@ export async function callMcpTool(client: typeof db, auth: McpAuth, params: unkn
   if (hitRateLimit(`mcp-grant:${grant.id}`, MCP_GRANT_MAX_CALLS, MCP_GRANT_TTL_MS, now.getTime())) {
     return errorResult(`本轮工具调用次数超过上限（${MCP_GRANT_MAX_CALLS} 次）`);
   }
-  if (!isAiToolName(name)) return errorResult(`未知工具 ${label}`);
+  if (!isAiToolName(name) || isBuiltinOnlyTool(name)) return errorResult(`未知工具 ${label}`);
 
   // 令牌必须由「同一连接 + 同一 profile」的助手使用：换 profile 就是另一个记忆与人设，不能借用
   const agent = await client.aiAgent.findUnique({

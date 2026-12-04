@@ -33,6 +33,8 @@ import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } fr
 import type { AiConnectionResult } from "@/lib/ai/client";
 import { PersonaEditor } from "@/components/ai/persona-editor";
 import { HERMES_PERSONA_MAX, personaLength } from "@/lib/ai/persona";
+import type { ProactiveSummary } from "@/lib/ai/agent-proactive-shared";
+import { AgentProactiveButton, ProactiveBadge } from "@/components/settings/ai-agent-proactive";
 import {
   createAiAgentAction,
   createAiProviderAction,
@@ -840,7 +842,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
   );
 }
 
-function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData }) {
+function AgentCard({ agent, data, proactive }: { agent: AiAgentView; data: AgentFormData; proactive?: ProactiveSummary }) {
   const { run } = useAction();
   const roleNames = agent.visibleRoleIds.map((id) => data.roles.find((r) => r.id === id)?.name ?? "（已删除角色）");
   return (
@@ -853,6 +855,7 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
             <KindBadge kind={agent.providerKind} />
             <Badge color={agent.visibility === "PRIVATE" ? "gray" : "orange"}>{AI_VISIBILITY_LABELS[agent.visibility]}</Badge>
             {agent.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
+            <ProactiveBadge summary={proactive} />
           </div>
           <div className="mt-0.5 text-xs text-ink-3">{agent.title || "—"}</div>
           <DL>
@@ -914,6 +917,7 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
             </ConfirmButton>
           </>
         )}
+        {agent.providerKind !== "HERMES" && <AgentProactiveButton agentId={agent.id} agentName={agent.name} />}
         <span className="flex-1" />
         {agent.enabled && (
           <LinkButton variant="default" href={`/messages?to=${agent.botUserId}`}>
@@ -930,7 +934,7 @@ function CardList({ children, empty }: { children: ReactNode[]; empty: ReactNode
   return children.length ? <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{children}</div> : <Card className="p-4">{empty}</Card>;
 }
 
-export function AiAgentsTab({ data }: { data: AiSettingsData }) {
+export function AiAgentsTab({ data, proactive = {} }: { data: AiSettingsData; proactive?: Record<string, ProactiveSummary> }) {
   const managedIds = new Set([...data.myAgents, ...data.sharedAgents].map((a) => a.id));
   const available = data.availableAgents.filter((a) => !managedIds.has(a.id));
   return (
@@ -946,7 +950,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
           }
         >
           {data.myAgents.map((a) => (
-            <AgentCard key={a.id} agent={a} data={data} />
+            <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
           ))}
         </CardList>
       </Section>
@@ -954,7 +958,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
         <Section title="共享 Agent（全员 / 指定角色）">
           <CardList empty={<EmptyState icon={<Bot />} title="暂无共享 Agent" description="新建 Agent 时将可见范围设为「全员可用」或「指定角色」。" />}>
             {data.sharedAgents.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} />
+              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
             ))}
           </CardList>
         </Section>
@@ -963,7 +967,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
         <Section title="对我开放的 Agent">
           <CardList empty={null}>
             {available.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} />
+              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
             ))}
           </CardList>
         </Section>

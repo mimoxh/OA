@@ -5,6 +5,7 @@ import type { Redis as RedisClient } from "ioredis";
 import { WebSocketServer, WebSocket } from "ws";
 import { db } from "@/lib/db";
 import { verifyScopedToken } from "@/lib/auth/token";
+import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
 import { STALE_CALL_MS, type CallPeerInfo } from "@/lib/im/types";
 import {
   countsForPresence,
@@ -559,6 +560,9 @@ const heartbeat = setInterval(() => {
 }, 30_000);
 heartbeat.unref();
 
+// 内置 AI 助手的定时主动推送：多实例同时轮询时由数据库条件更新抢占，同一任务只会执行一次
+const stopProactiveScheduler = process.env.AI_PROACTIVE_SCHEDULER === "off" ? () => {} : startProactiveScheduler({ log });
+
 // ── Redis 总线（多实例）：事件投递 + 跨实例在线状态 ──
 let presenceSyncTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -615,6 +619,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(heartbeat);
+  stopProactiveScheduler();
   if (presenceSyncTimer) clearInterval(presenceSyncTimer);
   await Promise.allSettled([...allSockets].map((client) => leaveCallRoom(client)));
   if (redisReady && redisPub) {

@@ -1802,3 +1802,105 @@ model AiHermesPushLog {
   @@unique([profileId, dedupSlot])
   @@index([profileId, createdAt])
 }
+
+// ───────────────────────────── IM：内置 AI 助手主动发消息与定时推送 ─────────────────────────────
+// 只作用于非 Hermes 的内置 AI 助手（OPENAI_COMPATIBLE / ANTHROPIC / GEMINI）。agentId / ownerId / refId 都是普通字符串，
+// 不在 AiAgent / User / Conversation 上加反向关系：助手被删除、用户离职、群解散时投递前逐项校验并拒绝（见 src/lib/ai/agent-proactive.ts）
+
+// 每个内置助手一份主动发消息授权：共享助手由 settings:ai 管理员配置，私有助手仅创建者本人
+model AiAgentProactiveConfig {
+  agentId                String                   @id
+  // 白名单免确认主动发送总开关，默认关闭
+  enabled                Boolean                  @default(false)
+  // 共享助手是否允许可见成员给自己建「与我的私聊」提醒任务
+  allowPersonalReminders Boolean                  @default(true)
+  ratePerMinute          Int                      @default(20)
+  ratePerHour            Int                      @default(120)
+  updatedById            String?
+  targets                AiAgentProactiveTarget[]
+  tasks                  AiAgentProactiveTask[]
+  logs                   AiAgentProactiveLog[]
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+}
+
+// 免确认目标白名单：DM 的 refId 是接收人 userId，GROUP 的 refId 是群聊 conversationId
+model AiAgentProactiveTarget {
+  id          String                 @id @default(cuid())
+  agentId     String
+  config      AiAgentProactiveConfig @relation(fields: [agentId], references: [agentId], onDelete: Cascade)
+  // DM | GROUP
+  kind        String
+  refId       String
+  isDefault   Boolean                @default(false)
+  // 加入白名单的配置人：助手不在群里时以其身份把助手拉进群
+  createdById String?
+  createdAt   DateTime               @default(now())
+
+  @@unique([agentId, kind, refId])
+}
+
+// 定时 / 一次性主动推送任务：以 ownerId 的实时权限运行助手（只读工具）生成内容，或直接发送固定文本
+model AiAgentProactiveTask {
+  id                 String                 @id @default(cuid())
+  agentId            String
+  config             AiAgentProactiveConfig @relation(fields: [agentId], references: [agentId], onDelete: Cascade)
+  // 授权执行人：生成内容时使用其权限与数据范围
+  ownerId            String
+  name               String
+  enabled            Boolean                @default(true)
+  // ONCE | DAILY | WEEKLY | INTERVAL
+  scheduleKind       String
+  // ONCE：触发时间
+  runAt              DateTime?
+  // DAILY / WEEKLY：HH:mm（按 timezone）
+  timeOfDay          String?
+  // WEEKLY：JSON 数组，1=周一 … 7=周日
+  weekdays           String                 @default("[]")
+  // INTERVAL：每 N 分钟（>= 5）
+  intervalMinutes    Int?
+  timezone           String                 @default("Asia/Shanghai")
+  // SELF（ownerId 与助手的私聊）| DM | GROUP（必须在白名单内）
+  targetKind         String                 @default("SELF")
+  targetRefId        String?
+  // PROMPT（调用模型生成）| TEXT（直接发送固定内容）
+  mode               String                 @default("PROMPT")
+  prompt             String
+  title              String?
+  // 模型只回复 NO_PUSH 时记为跳过，不发送
+  skipIfEmpty        Boolean                @default(false)
+  nextRunAt          DateTime?
+  lastRunAt          DateTime?
+  // SENT | SKIPPED | FAILED | DENIED | MISSED
+  lastStatus         String?
+  lastError          String?
+  lastMessageId      String?
+  lastConversationId String?
+  runCount           Int                    @default(0)
+  // 运行中的抢占锁：多进程 / 手动试跑互斥
+  lockedUntil        DateTime?
+  createdById        String?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  @@index([enabled, nextRunAt])
+  @@index([agentId])
+  @@index([ownerId])
+}
+
+// 已投递的主动消息：按助手限流与 dedupKey 幂等（dedupSlot = 目标 + dedupKey，24 小时窗口）
+model AiAgentProactiveLog {
+  id             String                 @id @default(cuid())
+  agentId        String
+  config         AiAgentProactiveConfig @relation(fields: [agentId], references: [agentId], onDelete: Cascade)
+  // manual | task | tool | draft
+  source         String
+  taskId         String?
+  dedupSlot      String?
+  conversationId String?
+  messageId      String?
+  createdAt      DateTime               @default(now())
+
+  @@unique([agentId, dedupSlot])
+  @@index([agentId, createdAt])
+}

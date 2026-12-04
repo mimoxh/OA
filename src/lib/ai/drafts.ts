@@ -25,6 +25,7 @@ import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/quer
 import type { Card } from "@/lib/im/types";
 import { loadToolContext, ToolDenied, type AiToolContext } from "./tools/context";
 import { AI_DRAFT_KIND_LABELS, AI_DRAFT_STATUS_META, isDraftActionable, markdownPreview, type AiDraftKind, type AiDraftStatus } from "./shared";
+import { executeSendMessageDraft, type SendMessageDraftPayload } from "./agent-proactive";
 
 export const TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
@@ -64,7 +65,7 @@ export type FollowUpDraftPayload = {
   /** ISO 时间，可空 */
   nextAt: string | null;
 };
-export type DraftPayload = DocDraftPayload | TaskDraftPayload | ApprovalDraftPayload | EventDraftPayload | FollowUpDraftPayload;
+export type DraftPayload = DocDraftPayload | TaskDraftPayload | ApprovalDraftPayload | EventDraftPayload | FollowUpDraftPayload | SendMessageDraftPayload;
 export type DraftResult = { title: string; href: string };
 
 /** 确认 / 取消时的业务错误：原因直接展示给用户 */
@@ -332,6 +333,7 @@ const CONFIRMED_LABEL: Record<AiDraftKind, string> = {
   approval_draft: "已保存草稿",
   create_event: "已创建日程",
   crm_followup: "已记录跟进",
+  send_message: "已发送",
 };
 
 const clip = (s: string, n = 160) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -370,6 +372,16 @@ export function buildDraftCard(d: Pick<AiActionDraft, "id" | "kind" | "status" |
       ...(p.location ? [{ label: "地点", value: p.location }] : []),
       { label: "组织者", value: ownerName },
       { label: "参与人", value: p.attendees.length ? clip(p.attendees.map((a) => a.name).join("、"), 60) : "仅自己" },
+    ];
+  } else if (kind === "send_message") {
+    const p = parseJson<SendMessageDraftPayload>(d.payload)!;
+    title = p.title;
+    body = clip(markdownPreview(p.content));
+    fields = [
+      { label: "发送到", value: p.targetLabel },
+      { label: "发送身份", value: p.agentName },
+      ...(p.messageTitle ? [{ label: "标题", value: p.messageTitle }] : []),
+      { label: "发起人", value: ownerName },
     ];
   } else if (kind === "crm_followup") {
     const p = parseJson<FollowUpDraftPayload>(d.payload)!;
@@ -569,6 +581,10 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
       link,
     });
     return { title: ev.title, href: link };
+  },
+
+  async send_message(ctx, draft) {
+    return executeSendMessageDraft(ctx, parseJson<SendMessageDraftPayload>(draft.payload)!);
   },
 
   async crm_followup(ctx, draft) {
