@@ -25,6 +25,7 @@ import {
   updateAiProviderAction,
   updateHermesProfileAction,
 } from "@/app/(app)/settings/ai/actions";
+import { HermesPairSyncButton } from "./ai-hermes-pair";
 
 type ConnectionForm = {
   name: string;
@@ -518,6 +519,7 @@ function ConnectionCard({ connection }: { connection: AiProviderView }) {
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
+        <HermesPairSyncButton connection={connection} />
         <Button
           variant="default"
           loading={pending}

@@ -64,7 +64,7 @@ describe("迁移 0010：Hermes 连接 → 多 profile（AiHermesProfile + 绑定
         .run(new Date(Date.now() + 3600_000).toISOString());
       seed.close();
 
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), [files[idx]]);
+      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, path.join(dir, "backups")), files.slice(idx));
 
       const db = new Database(dbFile);
       try {
