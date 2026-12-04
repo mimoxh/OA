@@ -3,6 +3,7 @@ import { db, type DbClient } from "@/lib/db";
 import { BIZ_META, isBizType } from "./biz-meta";
 import { BOTS, type BotKey } from "./bots";
 import { botKindOf, type BotKind } from "@/lib/ai/shared";
+import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
@@ -27,6 +28,7 @@ export function toConversationDTO(
     memberCount: number;
     peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean; aiAgent?: { provider: { kind: string } } | null }) | null;
     peerLastReadSeq?: number | null;
+    peerRemark?: string | null;
   },
   lastMessage: (Message & { sender?: Pick<User, "name"> | null }) | null,
 ): ConversationDTO {
@@ -34,6 +36,7 @@ export function toConversationDTO(
   let name = conv.name ?? "群聊";
   let avatarColor = groupColor(conv.id);
   let peerId: string | null = null;
+  let peerRemark: string | null = null;
   let peerLastReadSeq: number | null = null;
   let peerIsBot = false;
   let peerBotKind: BotKind | null = null;
@@ -42,6 +45,7 @@ export function toConversationDTO(
     peerIsBot = !!info.peer?.isBot;
     peerBotKind = info.peer ? botKindOf(info.peer) : null;
     peerLastReadSeq = info.peerLastReadSeq ?? 0;
+    peerRemark = info.peer ? (info.peerRemark ?? null) : null;
     name = info.peer?.name ?? "已注销用户";
     avatarColor = info.peer?.avatarColor ?? "#787774";
   } else if (conv.type === "BOT") {
@@ -57,6 +61,7 @@ export function toConversationDTO(
     id: conv.id,
     type: conv.type,
     name,
+    peerRemark,
     avatarColor,
     botKey: conv.botKey,
     bizType,
@@ -79,6 +84,7 @@ export function toConversationDTO(
           seq: lm.seq,
           type: lm.type,
           text: lm.recalledAt ? "" : lm.text,
+          senderId: lm.senderId ?? null,
           senderName: lm.sender?.name ?? null,
           recalled: !!lm.recalledAt,
           createdAt: lm.createdAt.toISOString(),
@@ -89,7 +95,7 @@ export function toConversationDTO(
   };
 }
 
-type ReplyRow = { id: string; seq: number; text: string; recalledAt: Date | null; sender: { name: string } | null };
+type ReplyRow = { id: string; seq: number; senderId: string | null; text: string; recalledAt: Date | null; sender: { name: string } | null };
 
 export function messageDTO(
   msg: MessageRow,
@@ -146,7 +152,7 @@ export async function hydrateMessages(client: DbClient, rows: MessageRow[]): Pro
     replyIds.length
       ? client.message.findMany({
           where: { id: { in: replyIds } },
-          select: { id: true, seq: true, text: true, recalledAt: true, sender: { select: { name: true } } },
+          select: { id: true, seq: true, senderId: true, text: true, recalledAt: true, sender: { select: { name: true } } },
         })
       : Promise.resolve([]),
     client.messageReaction.findMany({
@@ -198,7 +204,7 @@ export async function hydrateMessages(client: DbClient, rows: MessageRow[]): Pro
   return rows.map((r) => {
     const t = r.replyToId ? replyMap.get(r.replyToId) : undefined;
     const replyTo = t
-      ? { id: t.id, seq: t.seq, senderName: t.sender?.name ?? null, text: t.recalledAt ? "" : t.text, recalled: !!t.recalledAt }
+      ? { id: t.id, seq: t.seq, senderId: t.senderId ?? null, senderName: t.sender?.name ?? null, text: t.recalledAt ? "" : t.text, recalled: !!t.recalledAt }
       : null;
     return messageDTO(r, replyTo, {
       reactions: reactionMap.get(r.id) ?? [],
@@ -219,6 +225,7 @@ export async function conversationUserIds(client: DbClient, conversationId: stri
 }
 
 export async function listConversations(userId: string, client: DbClient = db): Promise<ConversationDTO[]> {
+  const remarksP = getRemarkMap(client, userId);
   const rows = await client.conversationMember.findMany({
     where: { userId },
     include: {
@@ -232,6 +239,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
       },
     },
   });
+  const remarks = await remarksP;
   const list = rows.map((m) => {
     const peerMember = m.conversation.members[0];
     return {
@@ -244,6 +252,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
           memberCount: m.conversation._count.members,
           peer: peerMember?.user ?? null,
           peerLastReadSeq: peerMember?.lastReadSeq ?? null,
+          peerRemark: peerMember ? (remarks[peerMember.userId] ?? null) : null,
         },
         m.conversation.messages[0] ?? null,
       ),
@@ -279,6 +288,7 @@ export async function getConversation(
   if (!member) return null;
   const conv = member.conversation;
   const peerMember = conv.members.find((m) => m.userId !== userId) ?? null;
+  const peerRemark = conv.type === "DIRECT" ? await getRemark(client, userId, peerMember?.userId) : null;
   const dto = toConversationDTO(
     member,
     conv,
@@ -286,6 +296,7 @@ export async function getConversation(
       memberCount: conv.members.length,
       peer: peerMember?.user ?? null,
       peerLastReadSeq: peerMember?.lastReadSeq ?? null,
+      peerRemark,
     },
     conv.messages[0] ?? null,
   );
@@ -422,7 +433,16 @@ export async function searchConversationMessages(
       { text: { contains: "https://" } },
     ];
   }
-  if (q) where.text = { contains: q };
+  if (q) {
+    // 关键词同时匹配发送人：原名或当前用户给对方的备注
+    const [named, remarked] = await Promise.all([
+      client.conversationMember.findMany({ where: { conversationId, user: { name: { contains: q } } }, select: { userId: true } }),
+      remarkTargetIdsMatching(client, userId, q),
+    ]);
+    const senderIds = [...new Set([...named.map((m) => m.userId), ...remarked])];
+    const textOrSender = senderIds.length ? { OR: [{ text: { contains: q } }, { senderId: { in: senderIds } }] } : { text: { contains: q } };
+    where.AND = [textOrSender];
+  }
 
   const raw = await client.message.findMany({
     where,

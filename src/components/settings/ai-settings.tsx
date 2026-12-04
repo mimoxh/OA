@@ -31,6 +31,8 @@ import {
 } from "@/lib/ai/shared";
 import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } from "@/lib/ai/admin";
 import type { AiConnectionResult } from "@/lib/ai/client";
+import { PersonaEditor } from "@/components/ai/persona-editor";
+import { HERMES_PERSONA_MAX, personaLength } from "@/lib/ai/persona";
 import {
   createAiAgentAction,
   createAiProviderAction,
@@ -485,6 +487,8 @@ type AgentForm = {
   hermesProfileId: string;
   modelOverride: string;
   systemPrompt: string;
+  /** Hermes 助手的人设提示词 */
+  personaPrompt: string;
   temperature: string;
   enabledTools: AiToolName[];
   visibility: AiAgentVisibility;
@@ -570,7 +574,7 @@ function AgentFields({
         </Select>
       </Field>
       {hermes ? (
-        <Field label="profile" required hint="人设、记忆与模型都由 profile 决定，OA 中不显示模型切换">
+        <Field label="profile" required hint="默认人设、记忆与模型由 profile 决定，OA 中不显示模型切换；下方可为这个助手单独加人设">
           {profiles.length ? (
             <Select value={profile?.id ?? ""} onChange={(e) => setForm({ ...form, hermesProfileId: e.target.value, modelOverride: "" })}>
               {profiles.map((p) => (
@@ -604,7 +608,7 @@ function AgentFields({
         <div className="rounded-md border border-line bg-sidebar px-3 py-2 text-xs leading-relaxed text-ink-2 sm:col-span-2" data-hermes-agent-note>
           <div className="mb-0.5 font-medium text-ink">Hermes 助手由 profile 决定</div>
           <ul className="list-disc space-y-0.5 pl-4">
-            <li>人设、记忆、模型都在 Hermes 侧：OA 不再发送系统提示词、温度，也不提供模型切换。</li>
+            <li>记忆、模型都在 Hermes 侧：OA 不发送温度，也不提供模型切换；下方的「人设提示词」只作用于这个助手。</li>
             <li>绑定同一个 profile 的多个助手共享该 profile 的 Hermes 长期记忆、技能与人设；每个助手在每个 OA 会话中的对话上下文仍各自独立。</li>
             <li>需要互不干扰的记忆时，在 Hermes 中新建 profile（<code>hermes profile create &lt;name&gt;</code>），在 OA 添加同名 profile 再建助手。</li>
           </ul>
@@ -615,6 +619,11 @@ function AgentFields({
           profile「{profile.name}」下已有 {otherAgentsOnProfile} 个助手（其他）。它们共享这个 profile 的 Hermes 长期记忆、技能与人设；每个助手在每个 OA
           会话中的对话上下文仍各自独立。
         </p>
+      )}
+      {hermes && (
+        <div className="sm:col-span-2">
+          <PersonaEditor value={form.personaPrompt} onChange={(personaPrompt) => setForm({ ...form, personaPrompt })} />
+        </div>
       )}
       {!hermes && (
         <>
@@ -681,6 +690,7 @@ function agentPayload(form: AgentForm) {
     hermesProfileId: form.hermesProfileId || null,
     modelOverride: form.modelOverride || null,
     systemPrompt: form.systemPrompt || null,
+    personaPrompt: form.personaPrompt.trim() || null,
     temperature: t ? Number(t) : null,
     enabledTools: form.enabledTools,
     visibility: form.visibility,
@@ -704,8 +714,9 @@ export function NewAgentButton({ data }: { data: AgentFormData }) {
       providerId: first?.id ?? "",
       hermesProfileId: first?.kind === "HERMES" ? (firstProfile?.id ?? "") : "",
       modelOverride: "",
-    systemPrompt: "",
-    temperature: "",
+      systemPrompt: "",
+      personaPrompt: "",
+      temperature: "",
       enabledTools: [...AI_DEFAULT_AGENT_TOOLS],
       visibility: "PRIVATE",
       visibleRoleIds: [],
@@ -739,6 +750,7 @@ export function NewAgentButton({ data }: { data: AgentFormData }) {
             <Button
               variant="primary"
               loading={pending}
+              disabled={personaLength(form.personaPrompt) > HERMES_PERSONA_MAX}
               onClick={() => run(() => createAiAgentAction(agentPayload(form)), { success: `已创建「${form.name}」`, onSuccess: () => setOpen(false) })}
             >
               创建
@@ -763,6 +775,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
     hermesProfileId: agent.hermesProfileId ?? "",
     modelOverride: agent.modelOverride ?? "",
     systemPrompt: agent.systemPrompt ?? "",
+    personaPrompt: agent.personaPrompt ?? "",
     temperature: agent.temperature != null ? String(agent.temperature) : "",
     enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t)),
     visibility: agent.visibility,
@@ -813,6 +826,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
             <Button
               variant="primary"
               loading={pending}
+              disabled={personaLength(form.personaPrompt) > HERMES_PERSONA_MAX}
               onClick={() => run(() => updateAiAgentAction({ ...agentPayload(form), id: agent.id }), { success: "已保存", onSuccess: () => setOpen(false) })}
             >
               保存
@@ -856,6 +870,17 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
               {agent.providerKind !== "HERMES" && !agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
               {agent.providerKind === "HERMES" && <span className="ml-1 text-ink-3">（由 profile 决定）</span>}
             </Row>
+            {agent.providerKind === "HERMES" && agent.manageable && (
+              <Row label="人设">
+                {agent.personaPrompt ? (
+                  <span className="line-clamp-2" title={agent.personaPrompt} data-agent-persona>
+                    {agent.personaPrompt}
+                  </span>
+                ) : (
+                  <span className="text-ink-3">未设置（沿用 profile 人设）</span>
+                )}
+              </Row>
+            )}
             <Row label="内置工具">{agent.enabledTools.length ? agent.enabledTools.map(aiToolLabel).join("、") : "未启用"}</Row>
             {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
           </DL>

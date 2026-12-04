@@ -15,6 +15,8 @@ import {
   Pin,
   PinOff,
   Search,
+  Tag,
+  UserCog,
   UserPlus,
   UserRound,
   Users,
@@ -40,6 +42,8 @@ import {
   updateConversationPrefs,
 } from "@/app/(app)/messages/actions";
 import {
+  convTitle,
+  displayName,
   loadMembers,
   seedConversation,
   seedMembers,
@@ -47,8 +51,11 @@ import {
   useConversation,
   useGroupMembers,
   useOnline,
+  useRemarks,
   type GroupMember,
 } from "./store";
+import { RemarkDialog } from "./remark-dialog";
+import { HermesPersonaDialog } from "@/components/ai/persona-editor";
 import {
   setCallMinimized,
   startOrJoinConversationCall,
@@ -71,6 +78,7 @@ import { MOBILE_DRAWER } from "./drawer";
 
 type Me = UserLite;
 type RightPanel = null | { kind: "settings" } | { kind: "search" } | { kind: "thread"; rootId: string };
+type RemarkTarget = { id: string; name: string; remark: string | null };
 
 export function ChatView({
   initialConversation,
@@ -126,10 +134,15 @@ export function ChatView({
     if (conv.type === "GROUP" && liveMembers) return runConfig.bots.filter((b) => liveMembers.some((m) => m.id === b.botUserId));
     return runConfig.bots;
   }, [runConfig, conv.type, liveMembers]);
+  // 聊天页修改人设后本地覆盖，再次打开弹窗时显示新值
+  const [personaOverrides, setPersonaOverrides] = useState<Record<string, string | null>>({});
   const liveAiBots = useMemo(() => {
-    if (conv.type === "GROUP" && liveMembers) return aiBots.filter((b) => liveMembers.some((m) => m.id === b.botUserId));
-    return aiBots;
-  }, [aiBots, conv.type, liveMembers]);
+    const list = conv.type === "GROUP" && liveMembers ? aiBots.filter((b) => liveMembers.some((m) => m.id === b.botUserId)) : aiBots;
+    return list.map((b) => (b.botUserId in personaOverrides ? { ...b, personaPrompt: personaOverrides[b.botUserId] } : b));
+  }, [aiBots, conv.type, liveMembers, personaOverrides]);
+  const personaBot = conv.type === "DIRECT" ? liveAiBots.find((b) => b.kind === "hermes" && b.canEditPersona) : undefined;
+  const [personaOpen, setPersonaOpen] = useState(false);
+  const [remarkTarget, setRemarkTarget] = useState<RemarkTarget | null>(null);
   const online = useOnline(conv.peerId);
   const activeCallEntry = useConversationActiveCall(convId);
   const { active: myActiveCall } = useCallStore();
@@ -170,8 +183,8 @@ export function ChatView({
   const subtitle =
     conv.type === "DIRECT"
       ? peerKind
-        ? [BOT_KIND_TITLE[peerKind], peerTitle && peerTitle !== BOT_KIND_TITLE[peerKind] ? peerTitle : null].filter(Boolean).join(" · ")
-        : [online ? "在线" : "离线", peerTitle].filter(Boolean).join(" · ")
+        ? [conv.peerRemark ? conv.name : null, BOT_KIND_TITLE[peerKind], peerTitle && peerTitle !== BOT_KIND_TITLE[peerKind] ? peerTitle : null].filter(Boolean).join(" · ")
+        : [conv.peerRemark ? conv.name : null, online ? "在线" : "离线", peerTitle].filter(Boolean).join(" · ")
       : conv.type === "GROUP"
         ? [conv.bizType ? BIZ_META[conv.bizType].groupLabel : null, `${conv.memberCount} 人`].filter(Boolean).join(" · ")
         : "机器人";
@@ -197,7 +210,9 @@ export function ChatView({
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <div className="truncate text-[15px] font-semibold text-ink">{conv.name}</div>
+              <div className="truncate text-[15px] font-semibold text-ink" data-chat-title title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
+                {convTitle(conv)}
+              </div>
               {peerKind && (
                 <span
                   className={cn(
@@ -248,6 +263,17 @@ export function ChatView({
               </button>
             </>
           )}
+          {personaBot && (
+            <button
+              type="button"
+              onClick={() => setPersonaOpen(true)}
+              className={cn("rounded-md p-2", personaBot.personaPrompt ? "text-accent hover:bg-hover" : "text-ink-2 hover:bg-hover")}
+              aria-label="设置人设"
+              title={personaBot.personaPrompt ? "人设：已设置（点击修改）" : "设置助手人设"}
+            >
+              <UserCog className="size-4.5" />
+            </button>
+          )}
           <button
             onClick={() => setPanel((p) => (p?.kind === "search" ? null : { kind: "search" }))}
             className={cn("rounded-md p-2", panel?.kind === "search" ? "bg-active text-accent" : "text-ink-2 hover:bg-hover")}
@@ -279,9 +305,38 @@ export function ChatView({
               <MenuItem icon={<BellOff />} onSelect={() => set({ muted: !conv.muted })}>
                 {conv.muted ? "取消免打扰" : "免打扰"}
               </MenuItem>
+              {conv.type === "DIRECT" && conv.peerId && (
+                <MenuItem icon={<Tag />} onSelect={() => setRemarkTarget({ id: conv.peerId!, name: conv.name, remark: conv.peerRemark })}>
+                  {conv.peerRemark ? "修改备注" : "设置备注"}
+                </MenuItem>
+              )}
+              {personaBot && (
+                <MenuItem icon={<UserCog />} onSelect={() => setPersonaOpen(true)}>
+                  设置人设
+                </MenuItem>
+              )}
             </MenuContent>
           </Menu>
         </div>
+        {remarkTarget && (
+          <RemarkDialog
+            open
+            onOpenChange={(o) => !o && setRemarkTarget(null)}
+            targetId={remarkTarget.id}
+            name={remarkTarget.name}
+            remark={remarkTarget.remark}
+          />
+        )}
+        {personaBot && (
+          <HermesPersonaDialog
+            open={personaOpen}
+            onOpenChange={setPersonaOpen}
+            botUserId={personaBot.botUserId}
+            name={personaBot.name}
+            personaPrompt={personaBot.personaPrompt}
+            onSaved={(p) => setPersonaOverrides((prev) => ({ ...prev, [personaBot.botUserId]: p }))}
+          />
+        )}
 
         {/* 进行中的通话横幅 */}
         {activeCallEntry && (
@@ -345,7 +400,7 @@ export function ChatView({
       </div>
 
       {panel?.kind === "settings" && conv.type === "GROUP" && (
-        <GroupSettings conv={conv} me={me} memberOptions={memberOptions} onClose={() => setPanel(null)} />
+        <GroupSettings conv={conv} me={me} memberOptions={memberOptions} onClose={() => setPanel(null)} onRemark={setRemarkTarget} />
       )}
       {panel?.kind === "search" && (
         <SearchDrawer conv={conv} onSelectHit={handleSelectSearchHit} onClose={() => setPanel(null)} />
@@ -364,14 +419,17 @@ function GroupSettings({
   me,
   memberOptions,
   onClose,
+  onRemark,
 }: {
   conv: ConversationDTO;
   me: Me;
   memberOptions: MemberOption[];
   onClose: () => void;
+  onRemark: (target: RemarkTarget) => void;
 }) {
   const router = useRouter();
   const members = useGroupMembers(conv.id);
+  const remarks = useRemarks();
   const { run, pending } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(conv.name);
@@ -462,17 +520,19 @@ function GroupSettings({
           {(members ?? []).map((m) => {
             const isMe = m.id === me.id;
             const removable = canManage && !isMe && m.role !== "OWNER";
+            const remark = remarks[m.id] ?? null;
             return (
               <div key={m.id} className="group/member flex items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-hover">
-                <Avatar name={m.name} color={m.avatarColor} size={28} />
-                <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
-                  {m.name}
+                <Avatar name={displayName(remarks, m.id, m.name)} color={m.avatarColor} size={28} />
+                <span className="min-w-0 flex-1 truncate text-[13px] text-ink" title={remark ? `${remark}（${m.name}）` : undefined}>
+                  {remark ?? m.name}
+                  {remark && <span className="text-ink-3">（{m.name}）</span>}
                   {isMe && <span className="text-ink-3">（我）</span>}
                 </span>
                 {ROLE_LABEL[m.role] && (
                   <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] text-tag-blue-ink">{ROLE_LABEL[m.role]}</span>
                 )}
-                {removable && (
+                {!isMe && (
                   <Menu>
                     <MenuTrigger asChild>
                       <button className="hidden shrink-0 rounded p-1 text-ink-3 hover:bg-active hover:text-ink group-hover/member:block pointer-coarse:block" aria-label="成员操作">
@@ -480,14 +540,19 @@ function GroupSettings({
                       </button>
                     </MenuTrigger>
                     <MenuContent align="end">
-                      {myRole === "OWNER" && (
+                      <MenuItem icon={<Tag />} onSelect={() => onRemark({ id: m.id, name: m.name, remark })}>
+                        {remark ? "修改备注" : "设置备注"}
+                      </MenuItem>
+                      {removable && myRole === "OWNER" && (
                         <MenuItem icon={<UserRound />} onSelect={() => run(() => transferChatOwner({ conversationId: conv.id, userId: m.id }), { refresh: false })}>
                           转让群主
                         </MenuItem>
                       )}
-                      <MenuItem icon={<X />} onSelect={() => run(() => removeChatMember({ conversationId: conv.id, userId: m.id }), { refresh: false })}>
-                        移出群聊
-                      </MenuItem>
+                      {removable && (
+                        <MenuItem icon={<X />} onSelect={() => run(() => removeChatMember({ conversationId: conv.id, userId: m.id }), { refresh: false })}>
+                          移出群聊
+                        </MenuItem>
+                      )}
                     </MenuContent>
                   </Menu>
                 )}

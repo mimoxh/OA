@@ -1,7 +1,9 @@
 import { cn } from "@/lib/utils";
 
 function initials(name?: string | null) {
-  const n = (name ?? "").trim();
+  // 忽略标点与符号（备注名常带括号等），避免头像显示成「板）」
+  const raw = (name ?? "").trim();
+  const n = raw.replace(/[^\p{L}\p{N}\s]/gu, "").trim() || raw;
   if (!n) return "?";
   // 中文名取最后两个字（飞书风格），英文名取首字母
   if (/[\u4e00-\u9fa5]/.test(n)) return n.length > 2 ? n.slice(-2) : n;

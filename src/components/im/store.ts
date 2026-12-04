@@ -73,6 +73,8 @@ type ImState = {
   typing: Map<string, Map<string, number>>;
   online: Set<string>;
   drafts: Map<string, unknown>;
+  /** 当前用户给联系人设置的私有备注：userId → 备注（整体替换，保证快照引用稳定） */
+  remarks: Readonly<Record<string, string>>;
   loaded: boolean;
 };
 
@@ -86,6 +88,7 @@ const state: ImState = {
   typing: new Map(),
   online: new Set(),
   drafts: new Map(),
+  remarks: {},
   loaded: false,
 };
 
@@ -198,6 +201,7 @@ function summarize(conv: ConversationDTO, msg: MessageDTO, meId: string | null):
       seq: msg.seq,
       type: msg.type,
       text: msg.recalled ? "" : msg.text,
+      senderId: msg.sender?.id ?? null,
       senderName: msg.sender?.name ?? null,
       recalled: msg.recalled,
       createdAt: msg.createdAt,
@@ -230,9 +234,10 @@ export async function fetchConversation(convId: string): Promise<ConversationDTO
 
 export async function bootstrap() {
   const meId = state.meId;
-  const r = await fetchJson<{ conversations: ConversationDTO[] }>("/api/im/conversations");
+  const r = await fetchJson<{ conversations: ConversationDTO[]; remarks?: Record<string, string> }>("/api/im/conversations");
   // 响应回来前已退出/切换用户：丢弃过期结果
   if (!r || state.meId !== meId) return;
+  if (r.remarks) state.remarks = r.remarks;
   for (const c of r.conversations) state.convs.set(c.id, c);
   sortConvs();
   state.loaded = true;
@@ -644,8 +649,9 @@ function maybeNotifyMessage(convId: string, msg: MessageDTO) {
   const hidden = typeof document !== "undefined" && document.hidden;
   if (!hidden && state.activeConvId === convId) return;
 
-  const title = conv ? conv.name : (msg.sender?.name ?? "新消息");
-  const prefix = conv?.type === "GROUP" && msg.sender?.name ? `${msg.sender.name}：` : "";
+  const senderName = msg.sender ? displayName(state.remarks, msg.sender.id, msg.sender.name) : null;
+  const title = conv ? convTitle(conv) : (senderName ?? "新消息");
+  const prefix = conv?.type === "GROUP" && senderName ? `${senderName}：` : "";
   const body = `${mentionedMe ? "[有人@你] " : ""}${prefix}${msg.text || "发来一条消息"}`;
   showDesktopNotification({
     title,
@@ -739,6 +745,10 @@ function handleEvent(e: RealtimeEvent) {
           }
         });
       }
+      break;
+    }
+    case "contact.remark": {
+      if (typeof e.targetId === "string") applyRemark(e.targetId, typeof e.remark === "string" ? e.remark : null);
       break;
     }
     case "conversation.removed": {
@@ -869,6 +879,7 @@ export function resetIm() {
   typingLists.clear();
   state.online = new Set();
   state.drafts.clear();
+  state.remarks = {};
   state.loaded = false;
   sortConvs();
   emit();
@@ -911,4 +922,39 @@ export function useTotalUnread(): number {
 
 export function getMeId(): string | null {
   return state.meId;
+}
+
+// ── 联系人备注（仅当前用户本人可见） ──
+
+/** 有备注时显示备注，否则显示原名 */
+export function displayName(remarks: Readonly<Record<string, string>>, userId: string | null | undefined, name: string): string {
+  return (userId && remarks[userId]) || name;
+}
+
+/** 会话标题：单聊优先显示给对方设置的备注 */
+export function convTitle(conv: ConversationDTO): string {
+  return (conv.type === "DIRECT" && conv.peerRemark) || conv.name;
+}
+
+/** 本地立即应用备注变更（保存成功后 / 收到其他设备的 contact.remark 事件） */
+export function applyRemark(targetId: string, remark: string | null) {
+  const next = { ...state.remarks };
+  if (remark) next[targetId] = remark;
+  else delete next[targetId];
+  state.remarks = next;
+  for (const c of state.convs.values()) {
+    if (c.type === "DIRECT" && c.peerId === targetId) state.convs.set(c.id, { ...c, peerRemark: remark });
+  }
+  sortConvs();
+  emit();
+}
+
+const NO_REMARKS: Readonly<Record<string, string>> = {};
+
+export function useRemarks(): Readonly<Record<string, string>> {
+  return useSyncExternalStore(subscribe, () => state.remarks, () => NO_REMARKS);
+}
+
+export function useRemark(userId: string | null | undefined): string | null {
+  return useSyncExternalStore(subscribe, () => (userId ? (state.remarks[userId] ?? null) : null), () => null);
 }

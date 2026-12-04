@@ -21,7 +21,9 @@ import {
   sendThreadAttachment,
   sendThreadText,
   setDraft,
+  displayName,
   useGroupMembers,
+  useRemarks,
 } from "./store";
 import "@/components/docs/editor/editor.css";
 
@@ -103,6 +105,7 @@ export function Composer({
   const convId = conv.id;
   const composerKey = threadRootId ? `${convId}:thread:${threadRootId}` : convId;
   const members = useGroupMembers(convId);
+  const remarks = useRemarks();
   const [empty, setEmpty] = useState(true);
   const [dragging, setDragging] = useState(false);
   const lastTyping = useRef(0);
@@ -118,14 +121,15 @@ export function Composer({
         { id: "all", label: "所有人", color: "#2383e2", title: "通知群内所有人" },
         ...(members ?? [])
           .filter((m) => m.id !== me.id)
-          .map((m) => ({ id: m.id, label: m.name, color: m.avatarColor, title: null })),
+          // 插入的提及用原名（会被其他成员看到）；候选列表显示并可搜索自己设置的备注
+          .map((m) => ({ id: m.id, label: m.name, alias: remarks[m.id] ?? null, color: m.avatarColor, title: null })),
       ];
     }
     if (conv.type === "DIRECT" && conv.peerId) {
-      return [{ id: conv.peerId, label: conv.name, color: conv.avatarColor, title: null }];
+      return [{ id: conv.peerId, label: conv.name, alias: conv.peerRemark, color: conv.avatarColor, title: null }];
     }
     return [];
-  }, [conv.type, conv.peerId, conv.name, conv.avatarColor, members, me.id]);
+  }, [conv.type, conv.peerId, conv.name, conv.peerRemark, conv.avatarColor, members, me.id, remarks]);
 
   const editor = useEditor(
     {
@@ -348,7 +352,7 @@ export function Composer({
         <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-sidebar px-2.5 py-1.5 text-xs text-ink-2">
           <CornerUpLeft className="size-3.5 shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate">
-            回复 <span className="font-medium">{replyTo.sender?.name ?? "消息"}</span>：
+            回复 <span className="font-medium">{replyTo.sender ? displayName(remarks, replyTo.sender.id, replyTo.sender.name) : "消息"}</span>：
             {replyTo.recalled ? "消息已撤回" : replyTo.text.slice(0, 60)}
           </span>
           <button onClick={onClearReply} className="rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink" aria-label="取消回复">

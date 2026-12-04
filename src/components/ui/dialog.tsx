@@ -2,7 +2,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export const Dialog = D.Root;
@@ -16,6 +16,7 @@ export function DialogContent({
   footer,
   className,
   size = "md",
+  onEscapeKeyDown,
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -23,12 +24,14 @@ export function DialogContent({
   footer?: ReactNode;
   className?: string;
   size?: "sm" | "md" | "lg" | "xl";
+  onEscapeKeyDown?: ComponentProps<typeof D.Content>["onEscapeKeyDown"];
 }) {
   const w = { sm: "max-w-sm", md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" }[size];
   return (
     <D.Portal>
       <D.Overlay className="fixed inset-0 z-50 bg-black/30 animate-fade-in" />
       <D.Content
+        onEscapeKeyDown={onEscapeKeyDown}
         className={cn(
           "fixed left-1/2 top-[12vh] z-50 flex max-h-[76vh] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-lg bg-white shadow-pop animate-pop-in focus:outline-none",
           w,

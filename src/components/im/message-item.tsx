@@ -27,7 +27,7 @@ import type { Card, ConversationDTO, FileContent, ImageContent, MessageDTO, User
 import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { recallMessageAction } from "@/app/(app)/messages/actions";
-import { editMsg, toggleReactionAction, type GroupMember } from "./store";
+import { displayName, editMsg, toggleReactionAction, useRemarks, type GroupMember } from "./store";
 import { ConvAvatar } from "./conversation-list";
 import { MessageContent } from "./content-render";
 import { CardView } from "./card-view";
@@ -358,6 +358,7 @@ function GroupReceiptStatus({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<ReceiptData | null>(null);
+  const remarks = useRemarks();
 
   const others = (members ?? []).filter((m) => m.id !== meId);
   const totalOthers = others.length > 0 ? others.length : Math.max(0, conv.memberCount - 1);
@@ -406,8 +407,8 @@ function GroupReceiptStatus({
                   ) : (
                     data.read.map((u) => (
                       <div key={u.id} className="flex items-center gap-2 text-[13px] text-ink">
-                        <Avatar name={u.name} color={u.avatarColor} size={22} />
-                        <span className="truncate">{u.name}</span>
+                        <Avatar name={displayName(remarks, u.id, u.name)} color={u.avatarColor} size={22} />
+                        <span className="truncate">{displayName(remarks, u.id, u.name)}</span>
                       </div>
                     ))
                   )}
@@ -421,8 +422,8 @@ function GroupReceiptStatus({
                   ) : (
                     data.unread.map((u) => (
                       <div key={u.id} className="flex items-center gap-2 text-[13px] text-ink-2">
-                        <Avatar name={u.name} color={u.avatarColor} size={22} />
-                        <span className="truncate">{u.name}</span>
+                        <Avatar name={displayName(remarks, u.id, u.name)} color={u.avatarColor} size={22} />
+                        <span className="truncate">{displayName(remarks, u.id, u.name)}</span>
                       </div>
                     ))
                   )}
@@ -465,6 +466,8 @@ export function MessageItem({
   const [editing, setEditing] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const longPress = useLongPress(() => setSheetOpen(true));
+  const remarks = useRemarks();
+  const senderName = msg.sender ? displayName(remarks, msg.sender.id, msg.sender.name) : null;
 
   if (msg.type === "SYSTEM") {
     return (
@@ -476,7 +479,7 @@ export function MessageItem({
   if (msg.recalled) {
     return (
       <div className="px-4 py-1 text-center text-xs text-ink-3" id={`msg-${msg.id}`} data-seq={msg.seq}>
-        {msg.sender?.id === me.id ? "你" : (msg.sender?.name ?? "对方")} 撤回了一条消息
+        {msg.sender?.id === me.id ? "你" : (senderName ?? "对方")} 撤回了一条消息
       </div>
     );
   }
@@ -551,7 +554,7 @@ export function MessageItem({
             frameless && "rounded-md bg-white p-2",
           )}
         >
-          <span className="font-medium">{msg.replyTo.senderName ?? "消息"}：</span>
+          <span className="font-medium">{msg.replyTo.senderName ? displayName(remarks, msg.replyTo.senderId, msg.replyTo.senderName) : "消息"}：</span>
           {msg.replyTo.recalled ? "消息已撤回" : msg.replyTo.text.slice(0, 80)}
         </button>
       )}
@@ -671,12 +674,14 @@ export function MessageItem({
             (isBotMsg ? (
               <ConvAvatar conv={conv} size={32} />
             ) : (
-              <Avatar name={msg.sender?.name ?? conv.name} color={msg.sender?.avatarColor ?? conv.avatarColor} size={32} />
+              <Avatar name={senderName ?? conv.name} color={msg.sender?.avatarColor ?? conv.avatarColor} size={32} />
             ))}
         </div>
         <div className={cn("min-w-0", mine && "flex flex-col items-end")}>
           {!grouped && !mine && (conv.type === "GROUP" || inThread) && (
-            <div className="mb-0.5 px-0.5 text-xs text-ink-3">{msg.sender?.name ?? "系统"}</div>
+            <div className="mb-0.5 truncate px-0.5 text-xs text-ink-3" data-sender-name>
+              {senderName ?? "系统"}
+            </div>
           )}
           {bubble}
 
@@ -690,7 +695,7 @@ export function MessageItem({
                     key={r.emoji}
                     type="button"
                     onClick={() => void toggleReactionAction(conv.id, msg.id, r.emoji)}
-                    title={r.users.map((u) => u.name).join("、")}
+                    title={r.users.map((u) => displayName(remarks, u.id, u.name)).join("、")}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors",
                       reactedByMe
@@ -716,7 +721,7 @@ export function MessageItem({
               {msg.threadParticipants && msg.threadParticipants.length > 0 && (
                 <span className="flex -space-x-1">
                   {msg.threadParticipants.slice(0, 3).map((u) => (
-                    <Avatar key={u.id} name={u.name} color={u.avatarColor} size={16} />
+                    <Avatar key={u.id} name={displayName(remarks, u.id, u.name)} color={u.avatarColor} size={16} />
                   ))}
                 </span>
               )}

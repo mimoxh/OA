@@ -272,7 +272,8 @@ export const SlashCommand = Extension.create<{ items: () => SlashItem[] }>({
 
 // ───────────── @ 提及 ─────────────
 
-export type MentionItem = { id: string; label: string; color: string; title: string | null };
+/** label 是插入到消息里的名字；alias 是当前用户自己设置的备注，只用于候选列表显示与搜索 */
+export type MentionItem = { id: string; label: string; alias?: string | null; color: string; title: string | null };
 
 export const MentionList = forwardRef<ListHandle, ListProps<MentionItem>>(function MentionList({ items, command }, ref) {
   const { index, setIndex, handle } = useListKeys(items, command);
@@ -290,8 +291,11 @@ export const MentionList = forwardRef<ListHandle, ListProps<MentionItem>>(functi
           onClick={() => command(m)}
           className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left", i === index && "bg-hover")}
         >
-          <Avatar name={m.label} color={m.color} size={22} />
-          <span className="min-w-0 flex-1 truncate text-sm text-ink">{m.label}</span>
+          <Avatar name={m.alias || m.label} color={m.color} size={22} />
+          <span className="min-w-0 flex-1 truncate text-sm text-ink">
+            {m.alias || m.label}
+            {m.alias && <span className="ml-1 text-xs text-ink-3">{m.label}</span>}
+          </span>
           {m.title && <span className="shrink-0 text-xs text-ink-3">{m.title}</span>}
         </button>
       ))}
@@ -309,7 +313,7 @@ export function mentionSuggestion(
     items: ({ query }) => {
       const q = query.trim().toLowerCase();
       return getMembers()
-        .filter((m) => !q || m.label.toLowerCase().includes(q) || (m.title ?? "").toLowerCase().includes(q))
+        .filter((m) => !q || m.label.toLowerCase().includes(q) || (m.alias ?? "").toLowerCase().includes(q) || (m.title ?? "").toLowerCase().includes(q))
         .slice(0, 8);
     },
     command: ({ editor, range, props }) => {

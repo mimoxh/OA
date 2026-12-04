@@ -4,6 +4,9 @@ import type { BotKind } from "@/lib/ai/shared";
 
 export type UserLite = { id: string; name: string; avatarColor: string };
 
+/** 联系人备注昵称上限（按字符计，中英文都算 1 个） */
+export const CONTACT_REMARK_MAX = 50;
+
 export type MessageKind = "TEXT" | "CARD" | "SYSTEM" | "IMAGE" | "FILE";
 
 export type BizType = "project" | "customer" | "opportunity" | "event";
@@ -36,6 +39,8 @@ export type ConversationDTO = {
   type: "DIRECT" | "GROUP" | "BOT";
   /** 群名 | 对方姓名 | 机器人名称 */
   name: string;
+  /** 单聊：当前用户给对方设置的私有备注（仅本人可见），显示时优先于 name */
+  peerRemark: string | null;
   /** 对方颜色 | 机器人颜色 | 群会话按 id 派生 */
   avatarColor: string;
   botKey: string | null;
@@ -62,6 +67,7 @@ export type ConversationDTO = {
     seq: number;
     type: MessageKind;
     text: string;
+    senderId: string | null;
     senderName: string | null;
     recalled: boolean;
     createdAt: string;
@@ -82,7 +88,7 @@ export type MessageDTO = {
   text: string;
   mentions: string[];
   links: { type: RefType; id: string }[];
-  replyTo: { id: string; seq: number; senderName: string | null; text: string; recalled: boolean } | null;
+  replyTo: { id: string; seq: number; senderId: string | null; senderName: string | null; text: string; recalled: boolean } | null;
   clientMsgId: string | null;
   recalled: boolean;
   editedAt: string | null;

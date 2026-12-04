@@ -15,7 +15,10 @@ import {
   reloadLatestMessages,
   retryPending,
   useConvMessages,
+  convTitle,
+  displayName,
   useGroupMembers,
+  useRemarks,
   useTypingIds,
 } from "./store";
 import { MessageItem, PendingItem } from "./message-item";
@@ -46,6 +49,7 @@ export function MessageList({
   const ms = useConvMessages(conv.id);
   const typingIds = useTypingIds(conv.id);
   const members = useGroupMembers(conv.id);
+  const remarks = useRemarks();
   const boxRef = useRef<HTMLDivElement>(null);
   const [newCount, setNewCount] = useState(0);
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
@@ -224,8 +228,11 @@ export function MessageList({
   const typingNames = useMemo(() => {
     return typingIds
       .filter((id) => id !== me.id)
-      .map((id) => members?.find((m) => m.id === id)?.name ?? (conv.type === "DIRECT" ? conv.name : "对方"));
-  }, [typingIds, members, me.id, conv.type, conv.name]);
+      .map((id) => {
+        const m = members?.find((x) => x.id === id);
+        return m ? displayName(remarks, m.id, m.name) : conv.type === "DIRECT" ? convTitle(conv) : "对方";
+      });
+  }, [typingIds, members, me.id, conv, remarks]);
 
   return (
     <div className="relative min-h-0 flex-1">

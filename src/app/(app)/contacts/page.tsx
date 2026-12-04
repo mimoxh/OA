@@ -10,6 +10,7 @@ import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { contactsDeptScope } from "@/lib/contacts";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { getRemarkMap } from "@/lib/im/remarks";
 import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR, BOT_KIND_TITLE, botKindOf, type BotKind } from "@/lib/ai/shared";
 import { groupByPinyin, INDEX_LETTERS, letterAnchorId } from "@/lib/pinyin";
 import { cn } from "@/lib/utils";
@@ -43,11 +44,15 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const BOTS_KEY = "bots";
   const showBotsOnly = deptId === BOTS_KEY;
   const botWhere = visibleBotUserWhere(user);
-  const [depts, counts, botCount] = await Promise.all([
+  const [depts, counts, botCount, remarks] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
     db.user.groupBy({ by: ["departmentId"], where: { active: true, isBot: false }, _count: { _all: true } }),
     db.user.count({ where: botWhere }),
+    getRemarkMap(db, user.id),
   ]);
+  // 搜索同时匹配自己设置的备注
+  const remarkHitIds = q ? Object.entries(remarks).filter(([, r]) => r.toLowerCase().includes(q.toLowerCase())).map(([id]) => id) : [];
+  const byRemark = remarkHitIds.length ? [{ id: { in: remarkHitIds } }] : [];
   const countMap = new Map(counts.map((c) => [c.departmentId, c._count._all]));
   const total = counts.reduce((s, c) => s + c._count._all, 0);
   const flat = flattenDepartments(depts);
@@ -56,7 +61,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const deptIds = scope?.memberDeptIds ?? null;
 
   const search = q
-    ? { OR: [{ name: { contains: q } }, { email: { contains: q } }, { title: { contains: q } }, { phone: { contains: q } }] }
+    ? { OR: [{ name: { contains: q } }, { email: { contains: q } }, { title: { contains: q } }, { phone: { contains: q } }, ...byRemark] }
     : {};
   const [users, bots] = await Promise.all([
     showBotsOnly
@@ -70,7 +75,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
     deptIds
       ? Promise.resolve([])
       : db.user.findMany({
-          where: { AND: [botWhere, ...(q ? [{ OR: [{ name: { contains: q } }, { title: { contains: q } }] }] : [])] },
+          where: { AND: [botWhere, ...(q ? [{ OR: [{ name: { contains: q } }, { title: { contains: q } }, ...byRemark] }] : [])] },
           include: {
             webhookConnector: { select: { description: true } },
             aiAgent: { select: { provider: { select: { kind: true } } } },
@@ -87,7 +92,8 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
     return s ? `/contacts?${s}` : "/contacts";
   };
 
-  const groups = groupByPinyin(users, (u) => u.name);
+  const shownName = (u: { id: string; name: string }) => remarks[u.id] || u.name;
+  const groups = groupByPinyin(users, shownName);
   const subDepts = scope ? flat.filter((d) => scope.children.some((c) => c.id === d.id)) : [];
 
   const selectedName = showBotsOnly ? "机器人" : deptId ? flat.find((d) => d.id === deptId)?.name ?? "部门" : "全部成员";
@@ -104,7 +110,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
         </nav>
       </ContextPanel>
       <div className="min-w-0 flex-1">
-        <TopBar mobileTitle="通讯录" crumbs={[{ label: "通讯录" }, { label: selectedName }]} actions={<SearchInput placeholder="搜索姓名、邮箱、职位、电话…" />} />
+        <TopBar mobileTitle="通讯录" crumbs={[{ label: "通讯录" }, { label: selectedName }]} actions={<SearchInput placeholder="搜索姓名、备注、邮箱、职位、电话…" />} />
         <Page wide className="max-md:px-3">
           {/* 手机布局没有左侧部门栏，用横向滚动的部门标签代替 */}
           <div className="-mx-3 flex gap-1.5 overflow-x-auto px-3 pt-1 [scrollbar-width:none] md:hidden">
@@ -159,6 +165,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                 ...items.map((u) => (
                 <MemberCard
                   key={u.id}
+                  canRemark={u.id !== user.id}
                   member={{
                     id: u.id,
                     name: u.name,
@@ -168,13 +175,14 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                     avatarColor: u.avatarColor,
                     departmentName: u.department?.name ?? null,
                     roleName: u.role.name,
+                    remark: remarks[u.id] ?? null,
                   }}
                 >
-                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-                    <Avatar name={u.name} color={u.avatarColor} size={36} />
-                    <span className="w-44 min-w-0 shrink-0">
-                      <span className="block truncate text-sm font-medium text-ink">{u.name}</span>
-                      <span className="block truncate text-xs text-ink-3">{u.title ?? "—"}</span>
+                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-id={u.id}>
+                    <Avatar name={shownName(u)} color={u.avatarColor} size={36} />
+                    <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
+                      <span className="block truncate text-sm font-medium text-ink" data-contact-name>{shownName(u)}</span>
+                      <span className="block truncate text-xs text-ink-3">{remarks[u.id] ? [u.name, u.title].filter(Boolean).join(" · ") : (u.title ?? "—")}</span>
                     </span>
                     <span className="hidden w-32 truncate text-sm text-ink-2 sm:block">{u.department?.name ?? "—"}</span>
                     <span className="hidden min-w-0 flex-1 truncate text-sm text-ink-2 md:block">{u.email}</span>
@@ -202,19 +210,20 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                     isBot: true,
                     botKind: kind,
                     description,
+                    remark: remarks[b.id] ?? null,
                   }}
                 >
-                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-                    <Avatar name={b.name} color={b.avatarColor} size={36} />
-                    <span className="w-44 min-w-0 shrink-0">
+                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-id={b.id}>
+                    <Avatar name={shownName(b)} color={b.avatarColor} size={36} />
+                    <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
                       <span className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-ink">{b.name}</span>
+                        <span className="truncate text-sm font-medium text-ink" data-contact-name>{shownName(b)}</span>
                         <Badge color={BOT_KIND_BADGE_COLOR[kind]}>
                           {kind === "webhook" ? <Bot className="mr-0.5 size-3" /> : <Sparkles className="mr-0.5 size-3" />}
                           {BOT_KIND_BADGE[kind]}
                         </Badge>
                       </span>
-                      <span className="block truncate text-xs text-ink-3">{BOT_KIND_TITLE[kind]}</span>
+                      <span className="block truncate text-xs text-ink-3">{remarks[b.id] ? `${b.name} · ${BOT_KIND_TITLE[kind]}` : BOT_KIND_TITLE[kind]}</span>
                     </span>
                     <span className="hidden min-w-0 flex-1 truncate text-sm text-ink-2 sm:block">{description ?? "—"}</span>
                   </button>

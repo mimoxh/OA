@@ -8,6 +8,10 @@ import { parseInput } from "@/lib/oa/validate";
 import { clearAiContext, getAiChatContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
 import { cancelDraft, confirmDraft } from "@/lib/ai/drafts";
 import { listAssistAgents } from "@/lib/ai/assist";
+import { setAgentPersona } from "@/lib/ai/admin";
+import { HERMES_PERSONA_MAX } from "@/lib/ai/persona";
+import { agentAuditDetail } from "@/lib/ai/shared";
+import { audit } from "@/lib/services/notify";
 
 const id = z.string().min(1);
 
@@ -27,6 +31,22 @@ export async function clearAiContextAction(input: z.input<typeof botSchema>) {
   return runAction("ai:use", async (user) => {
     const v = parseInput(botSchema, input);
     return clearAiContext(db, v.conversationId, v.botUserId, user.id);
+  });
+}
+
+const personaSchema = z.object({
+  botUserId: id,
+  personaPrompt: z.string().max(HERMES_PERSONA_MAX * 2, `人设提示词不能超过 ${HERMES_PERSONA_MAX} 字`).nullable(),
+});
+
+/** 聊天页快捷修改 Hermes 助手人设：权限同「编辑助手」（私有仅创建者，共享需 settings:ai） */
+export async function setHermesPersonaAction(input: z.input<typeof personaSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(personaSchema, input);
+    const { agent, personaPrompt } = await db.$transaction((tx) => setAgentPersona(tx, user, v.botUserId, v.personaPrompt));
+    await audit(db, { entityType: "ai_agent", entityId: agent.id, action: "update", detail: agentAuditDetail(agent.botUser.name, agent.visibility), userId: user.id });
+    revalidatePath("/settings/ai");
+    return { personaPrompt };
   });
 }
 

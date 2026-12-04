@@ -140,6 +140,9 @@ model User {
   aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
   aiMcpGrants        AiMcpGrant[]          @relation("AiMcpGrantUser")
   aiHermesPairTokens AiHermesPairToken[]   @relation("AiHermesPairTokenCreator")
+
+  contactRemarks ContactRemark[] @relation("ContactRemarkOwner")
+  remarkedBy     ContactRemark[] @relation("ContactRemarkTarget")
 }
 
 model Notification {
@@ -1412,6 +1415,20 @@ model CallSession {
   @@index([status])
 }
 
+// 联系人个人备注昵称：owner 给 target（同事 / AI 助手 / Webhook 机器人影子账号）设置的私有备注，只对 owner 本人生效
+model ContactRemark {
+  ownerId   String
+  owner     User     @relation("ContactRemarkOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  targetId  String
+  target    User     @relation("ContactRemarkTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  remark    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([ownerId, targetId])
+  @@index([targetId])
+}
+
 // ───────────────────────────── IM：Webhook 机器人连接器 ─────────────────────────────
 
 model WebhookConnector {
@@ -1523,7 +1540,10 @@ model AiAgent {
   hermesProfile  AiHermesProfile? @relation(fields: [hermesProfileId], references: [id], onDelete: SetNull)
   // null 表示使用模型服务的默认模型（Hermes Agent 不使用）
   modelOverride  String?
+  // 非 Hermes Agent 的系统提示词；Hermes Agent 不使用（历史遗留值也不发送）
   systemPrompt   String?
+  // Hermes Agent 的人格设定 / 提示词：每轮请求作为 system 消息实时注入，null 表示沿用 profile 原生人设
+  personaPrompt  String?
   temperature    Float?
   // JSON 字符串数组：启用的内置工具名
   enabledTools   String     @default("[]")

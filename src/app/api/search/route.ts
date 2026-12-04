@@ -5,6 +5,7 @@ import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
+import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
@@ -38,6 +39,13 @@ export async function GET(req: NextRequest) {
     return hasPermission(user.permissions, p) && (!app || enabled.has(app));
   };
   const tasks: Promise<SearchHit[]>[] = [];
+  // 备注只属于当前用户：联系人 / 消息发送人既按原名也按备注匹配，展示时备注优先
+  const remarks = await getRemarkMap(db, user.id);
+  const lq = q.toLowerCase();
+  const remarkIds = Object.entries(remarks)
+    .filter(([, r]) => r.toLowerCase().includes(lq))
+    .map(([id]) => id);
+  const nameOf = (u: { id: string; name: string } | null | undefined) => (u ? (remarks[u.id] ?? u.name) : undefined);
 
   if (can("docs:view")) {
     tasks.push(
@@ -169,7 +177,11 @@ export async function GET(req: NextRequest) {
         where: {
           recalledAt: null,
           type: { not: "SYSTEM" },
-          text: { contains: q },
+          OR: [
+            { text: { contains: q } },
+            { sender: { name: { contains: q } } },
+            ...(remarkIds.length ? [{ senderId: { in: remarkIds } }] : []),
+          ],
           conversation: { members: { some: { userId: user.id } } },
         },
         select: {
@@ -178,12 +190,12 @@ export async function GET(req: NextRequest) {
           seq: true,
           threadRootId: true,
           text: true,
-          sender: { select: { name: true } },
+          sender: { select: { id: true, name: true } },
           conversation: {
             select: {
               type: true,
               name: true,
-              members: { where: { userId: { not: user.id } }, take: 1, select: { user: { select: { name: true } } } },
+              members: { where: { userId: { not: user.id } }, take: 1, select: { user: { select: { id: true, name: true } } } },
             },
           },
         },
@@ -194,14 +206,14 @@ export async function GET(req: NextRequest) {
         rows.map((m) => {
           const convName =
             m.conversation.type === "DIRECT"
-              ? (m.conversation.members[0]?.user.name ?? "单聊")
+              ? (nameOf(m.conversation.members[0]?.user) ?? "单聊")
               : (m.conversation.name ?? "群聊");
           return {
             type: "message",
             group: "聊天消息",
             id: m.id,
             title: snippet(m.text, q, 64),
-            subtitle: [m.sender?.name, convName, m.threadRootId ? "话题回复" : null].filter(Boolean).join(" · "),
+            subtitle: [nameOf(m.sender), convName, m.threadRootId ? "话题回复" : null].filter(Boolean).join(" · "),
             href: m.threadRootId
               ? `/messages/${m.conversationId}?thread=${m.threadRootId}`
               : `/messages/${m.conversationId}?seq=${m.seq}`,
@@ -211,7 +223,11 @@ export async function GET(req: NextRequest) {
       ),
     db.user
       .findMany({
-        where: { active: true, isBot: false, OR: [{ name: { contains: q } }, { email: { contains: q } }] },
+        where: {
+          active: true,
+          isBot: false,
+          OR: [{ name: { contains: q } }, { email: { contains: q } }, ...(remarkIds.length ? [{ id: { in: remarkIds } }] : [])],
+        },
         select: { id: true, name: true, email: true, title: true },
         take: LIMIT,
       })
@@ -220,15 +236,20 @@ export async function GET(req: NextRequest) {
           type: "user",
           group: "成员",
           id: r.id,
-          title: r.name,
-          subtitle: [r.title, r.email].filter(Boolean).join(" · "),
+          title: remarks[r.id] ?? r.name,
+          subtitle: [remarks[r.id] ? r.name : null, r.title, r.email].filter(Boolean).join(" · "),
           href: hasPermission(user.permissions, "settings:members") ? `/settings/members?user=${r.id}` : `/messages?to=${r.id}`,
           icon: "👤",
         })),
       ),
     db.user
       .findMany({
-        where: { AND: [visibleBotUserWhere(user), { OR: [{ name: { contains: q } }, { title: { contains: q } }] }] },
+        where: {
+          AND: [
+            visibleBotUserWhere(user),
+            { OR: [{ name: { contains: q } }, { title: { contains: q } }, ...(remarkIds.length ? [{ id: { in: remarkIds } }] : [])] },
+          ],
+        },
         select: {
           id: true,
           name: true,
@@ -247,8 +268,8 @@ export async function GET(req: NextRequest) {
                 type: "webhook_bot",
                 group: "Webhook 机器人",
                 id: r.id,
-                title: r.name,
-                subtitle: r.webhookConnector?.description ?? r.title ?? BOT_KIND_TITLE.webhook,
+                title: remarks[r.id] ?? r.name,
+                subtitle: [remarks[r.id] ? r.name : null, r.webhookConnector?.description ?? r.title ?? BOT_KIND_TITLE.webhook].filter(Boolean).join(" · "),
                 href: `/messages?to=${r.id}`,
                 icon: "🤖",
               }
@@ -256,8 +277,8 @@ export async function GET(req: NextRequest) {
                 type: "ai_agent",
                 group: "AI 助手",
                 id: r.id,
-                title: r.name,
-                subtitle: [BOT_KIND_TITLE[kind], r.title].filter(Boolean).join(" · "),
+                title: remarks[r.id] ?? r.name,
+                subtitle: [remarks[r.id] ? r.name : null, BOT_KIND_TITLE[kind], r.title].filter(Boolean).join(" · "),
                 href: `/messages?to=${r.id}`,
                 icon: "✨",
               };
