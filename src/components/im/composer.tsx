@@ -25,6 +25,8 @@ import {
   useGroupMembers,
   useRemarks,
 } from "./store";
+import { VoiceInputButton } from "./voice-input-button";
+import { insertTranscript } from "@/lib/ai/voice-insert";
 import "@/components/docs/editor/editor.css";
 
 const MAX_CHARS = 5000;
@@ -274,6 +276,19 @@ export function Composer({
     setDraft(composerKey, null);
   };
 
+  /** 语音识别结果插在光标处（有选区时插在选区之后），不覆盖草稿 */
+  const insertVoiceText = (text: string) => {
+    const ed = editor;
+    if (!ed || ed.isDestroyed) return;
+    const to = ed.state.selection.to;
+    const size = ed.state.doc.content.size;
+    const before = ed.state.doc.textBetween(Math.max(0, to - 1), to, "\n", " ");
+    const after = ed.state.doc.textBetween(to, Math.min(size, to + 1), "\n", " ");
+    const r = insertTranscript(before + after, before.length, before.length, text);
+    const inserted = r.value.slice(before.length, r.value.length - after.length);
+    ed.chain().insertContentAt(to, inserted).focus().run();
+  };
+
   const slashMatches = commands && slash !== null && !slashDismissed ? commands.filter((c) => c.name.startsWith(slash)) : [];
   const activeSlash = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : 0;
 
@@ -421,6 +436,7 @@ export function Composer({
             >
               <Paperclip className="size-4" />
             </button>
+            <VoiceInputButton onText={insertVoiceText} />
           </div>
           <button
             type="button"

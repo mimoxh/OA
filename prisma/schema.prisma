@@ -293,6 +293,7 @@ model Document {
   databaseSchemaVersions DatabaseSchemaVersion[]
   rowLinksOut            DatabaseRowLink[]       @relation("RowLinksOut")
   rowLinksIn             DatabaseRowLink[]       @relation("RowLinksIn")
+  aiEmbeddings           AiDocEmbedding[]
 
   @@index([spaceId, parentId])
   @@index([spaceId, kind])
@@ -1521,6 +1522,7 @@ model AiProvider {
   hermesPairTokens    AiHermesPairToken[]
   mcpCredentials      AiMcpCredential[]
   mcpGrants           AiMcpGrant[]
+  capabilityModels    AiModelCapability[]
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -1750,4 +1752,66 @@ model OrcaCatalogSyncKey {
   lastUsedAt  DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+}
+
+// ───────────────────────────── AI：语音识别 / 嵌入 / 重排序模型 ─────────────────────────────
+
+// 模型服务下的非对话模型（STT 语音识别 / EMBEDDING 嵌入 / RERANK 重排序）。对话模型仍保存在 AiProvider.models，
+// 这里的模型不会出现在 Agent 与聊天的模型下拉框中；可见性与密钥完全沿用所属模型服务（PERSONAL 仅创建者本人）
+model AiModelCapability {
+  id              String           @id @default(cuid())
+  providerId      String
+  provider        AiProvider       @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  model           String
+  // STT | EMBEDDING | RERANK
+  capability      String
+  enabled         Boolean          @default(true)
+  // 嵌入模型实测的向量维度
+  dimensions      Int?
+  lastTestOk      Boolean?
+  lastTestedAt    DateTime?
+  lastTestMessage String?
+  defaults        AiModelDefault[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([providerId, model])
+  @@index([capability])
+}
+
+// 默认能力模型：ownerKey = "SYSTEM" 为系统默认（settings:ai 管理，只能指向系统级服务的模型）；
+// 否则 ownerKey 为用户 id 的个人偏好（本人的个人服务或已启用的系统服务）。运行时个人偏好优先，不可用时回落到系统默认
+model AiModelDefault {
+  id          String            @id @default(cuid())
+  // STT | EMBEDDING | RERANK
+  capability  String
+  // SYSTEM | PERSONAL
+  scope       String
+  ownerKey    String
+  modelId     String
+  model       AiModelCapability @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  updatedById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([ownerKey, capability])
+  @@index([modelId])
+}
+
+// 云文档语义检索索引：按文档分块缓存嵌入向量（Float32 小端）。modelKey = 模型服务 id + 模型名，不同模型 / 维度的向量互不混用；
+// 文档内容变化（contentHash 不一致）时在下次检索时重建。检索时先按用户的空间可见范围筛出文档，只读取这些文档的向量
+model AiDocEmbedding {
+  id          String   @id @default(cuid())
+  documentId  String
+  document    Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  modelKey    String
+  dimensions  Int
+  chunkIndex  Int
+  contentHash String
+  content     String
+  vector      Bytes
+  createdAt   DateTime @default(now())
+
+  @@unique([documentId, modelKey, chunkIndex])
+  @@index([modelKey, documentId])
 }

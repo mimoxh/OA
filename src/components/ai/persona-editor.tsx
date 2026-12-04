@@ -9,18 +9,22 @@ import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
 import { HERMES_PERSONA_MAX, HERMES_PERSONA_PRESETS, personaLength } from "@/lib/ai/persona";
 import { setHermesPersonaAction } from "@/app/(app)/messages/ai-actions";
+import { useTextareaVoice, VoiceInputButton } from "@/components/im/voice-input-button";
 
 /** Hermes 助手人设编辑：多行输入、字数统计、清空与预设模板（设置页表单与聊天页弹窗共用） */
 export function PersonaEditor({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   const inputId = useId();
   const count = personaLength(value);
   const over = count > HERMES_PERSONA_MAX;
+  const voice = useTextareaVoice(inputId, value, onChange);
   return (
     <div className="min-w-0" data-persona-editor>
-      <div className="mb-1 flex items-center justify-between gap-2">
+      <div className="relative mb-1 flex items-center justify-between gap-2">
         <label htmlFor={inputId} className="text-xs font-medium text-ink-2">
           人设提示词
         </label>
+        <span className="flex-1" />
+        <VoiceInputButton onText={voice.onText} disabled={disabled} className="p-1" barClassName="bottom-auto top-full mb-0 mt-1" />
         <button
           type="button"
           disabled={disabled || !value}
@@ -50,6 +54,7 @@ export function PersonaEditor({ value, onChange, disabled }: { value: string; on
       </div>
       <Textarea
         id={inputId}
+        onFocus={voice.onFocus}
         rows={6}
         value={value}
         disabled={disabled}

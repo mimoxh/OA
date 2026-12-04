@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { loadAiSettings } from "@/lib/ai/admin";
 import { loadMcpSettings } from "@/lib/ai/mcp";
+import { loadCapabilitySettings } from "@/lib/ai/model-registry";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { TabsNav } from "@/components/ui/tabs";
@@ -19,7 +20,11 @@ export default async function AiSettingsPage({ searchParams }: PageProps<"/setti
   if (!canUseAi(user) && !canManageSharedAi(user)) redirect(`/forbidden?p=${encodeURIComponent("ai:use")}`);
   const sp = await searchParams;
   const tab = TABS.find((t) => t === sp.tab) ?? "agents";
-  const [data, mcp] = await Promise.all([loadAiSettings(db, user), loadMcpSettings(db, user)]);
+  const [data, mcp, caps] = await Promise.all([
+    loadAiSettings(db, user),
+    loadMcpSettings(db, user),
+    tab === "providers" ? loadCapabilitySettings(db, user) : Promise.resolve(null),
+  ]);
   const formData = { providerOptions: data.providerOptions, canManageShared: data.canManageShared, roles: data.roles };
   const agentCount = data.myAgents.length + new Set([...data.sharedAgents, ...data.availableAgents].map((a) => a.id)).size;
   const action =
@@ -50,8 +55,8 @@ export default async function AiSettingsPage({ searchParams }: PageProps<"/setti
         />
         {tab === "hermes" ? (
           <AiHermesTab data={data} />
-        ) : tab === "providers" ? (
-          <AiProvidersTab data={data} />
+        ) : tab === "providers" && caps ? (
+          <AiProvidersTab data={data} caps={caps} />
         ) : tab === "mcp" ? (
           <AiMcpTab data={mcp} />
         ) : (

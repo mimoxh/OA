@@ -715,6 +715,9 @@ async function validateAgentInput(client: DbClient, actor: AiActor, v: CreateAge
   const models = parseStringArray(provider.models);
   const modelOverride = v.modelOverride?.trim() || null;
   if (modelOverride && models.length && !models.includes(modelOverride)) throw new Error(`模型「${modelOverride}」不在该模型服务的模型列表中`);
+  const extraModels = await client.aiModelCapability.findMany({ where: { providerId: provider.id }, select: { model: true } });
+  if (!models.length && extraModels.length) throw new Error("该模型服务只登记了语音识别 / 嵌入 / 重排序模型，没有可用于对话的模型");
+  if (modelOverride && extraModels.some((m) => m.model === modelOverride)) throw new Error(`模型「${modelOverride}」不是对话模型，不能用于 Agent`);
   return { provider, profile: null, modelOverride, systemPrompt: v.systemPrompt?.trim() || null, temperature: v.temperature ?? null, personaPrompt: null, roleIds, visibility };
 }
 
@@ -930,6 +933,15 @@ export function providerView(p: ProviderRow): AiProviderView {
   };
 }
 
+/**
+ * Agent 表单与聊天只用对话模型：只登记了语音识别 / 嵌入 / 重排序模型、没有任何对话模型的服务不出现在 Agent 的服务下拉框里。
+ * 没有登记任何模型的服务保持原样可选（手动填写模型名）。
+ */
+function isChatProvider(p: AiProvider & { _count?: { capabilityModels?: number } }): boolean {
+  if (p.kind === "HERMES") return true;
+  return parseStringArray(p.models).length > 0 || !(p._count?.capabilityModels ?? 0);
+}
+
 function providerOption(p: ProviderRow): AiProviderOption {
   return {
     id: p.id,
@@ -1007,7 +1019,7 @@ export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<
   const admin = canManageSharedAi(actor);
   const use = canUseAi(actor);
   const providerInclude = {
-    _count: { select: { agents: true } },
+    _count: { select: { agents: true, capabilityModels: true } },
     hermesProfiles: { orderBy: { createdAt: "asc" }, include: { _count: { select: { agents: true } } } },
   } as const;
   const [personal, system, mine, shared, available, roles] = await Promise.all([
@@ -1050,7 +1062,7 @@ export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<
     personalProviders: personal.filter((p) => p.kind !== "HERMES").map(providerView),
     systemProviders: admin ? system.filter((p) => p.kind !== "HERMES").map(providerView) : [],
     hermesConnections,
-    providerOptions: [...personal, ...usableSystem].map(providerOption),
+    providerOptions: [...personal, ...usableSystem].filter(isChatProvider).map(providerOption),
     myAgents: mine.map((a) => agentView(a, actor)),
     sharedAgents: shared.map((a) => agentView(a, actor)),
     availableAgents: available.filter((a) => isAgentVisibleTo(a, actor)).map((a) => agentView(a, actor)),

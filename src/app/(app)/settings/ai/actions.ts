@@ -42,6 +42,16 @@ import {
 } from "@/lib/ai/hermes-pair";
 import { issueMcpCredential, mcpEndpoint, revokeMcpCredential, revokeMcpProfileGrants, setMcpCredentialEnabled } from "@/lib/ai/mcp";
 import { hermesMcpConfigSnippet, MCP_KEY_ENV } from "@/lib/ai/shared";
+import {
+  capabilityModelListSchema,
+  setModelDefault,
+  setModelDefaultSchema,
+  syncProviderCapabilityModels,
+  testCapabilityModel,
+  testCapabilityModelSchema,
+  type CapabilityModelEntryInput,
+} from "@/lib/ai/model-registry";
+import { AI_CAPABILITY_LABELS } from "@/lib/ai/model-capabilities";
 import { agentAuditDetail as agentDetail, providerAuditDetail as providerDetail } from "@/lib/ai/shared";
 
 const id = z.string().min(1);
@@ -59,22 +69,35 @@ function requireAi(user: CurrentUser) {
 
 // ── 模型服务（API Key 只写不读；审计日志只记录名称，不记录地址与密钥） ──
 
-export async function createAiProviderAction(input: z.input<typeof createProviderSchema>) {
+/** 语音识别 / 嵌入 / 重排序模型随模型服务一起保存；不传表示不修改 */
+type CapabilityModelsInput = { capabilityModels?: CapabilityModelEntryInput[] };
+
+export async function createAiProviderAction(input: z.input<typeof createProviderSchema> & CapabilityModelsInput) {
   return runAction(null, async (user) => {
     requireAi(user);
     const v = parseInput(createProviderSchema, input);
-    const p = await createProvider(db, user, v);
+    const extra = input.capabilityModels === undefined ? undefined : parseInput(capabilityModelListSchema, input.capabilityModels);
+    const p = await db.$transaction(async (tx) => {
+      const created = await createProvider(tx, user, v);
+      if (extra?.length) await syncProviderCapabilityModels(tx, user, created.id, extra);
+      return created;
+    });
     await audit(db, { entityType: "ai_provider", entityId: p.id, action: "create", detail: providerDetail(p), userId: user.id });
     revalidate();
     return { id: p.id };
   });
 }
 
-export async function updateAiProviderAction(input: z.input<typeof updateProviderSchema>) {
+export async function updateAiProviderAction(input: z.input<typeof updateProviderSchema> & CapabilityModelsInput) {
   return runAction(null, async (user) => {
     requireAi(user);
     const v = parseInput(updateProviderSchema, input);
-    const p = await updateProvider(db, user, v);
+    const extra = input.capabilityModels === undefined ? undefined : parseInput(capabilityModelListSchema, input.capabilityModels);
+    const p = await db.$transaction(async (tx) => {
+      const updated = await updateProvider(tx, user, v);
+      if (extra) await syncProviderCapabilityModels(tx, user, updated.id, extra);
+      return updated;
+    });
     const keyChange = v.clearApiKey ? "，清除 API Key" : v.apiKey?.trim() ? "，更新 API Key" : "";
     await audit(db, { entityType: "ai_provider", entityId: p.id, action: "update", detail: `${providerDetail(p)}${keyChange}`, userId: user.id });
     revalidate();
@@ -95,6 +118,30 @@ export async function testAiProviderAction(input: z.input<typeof testProviderSch
   return runAction(null, async (user) => {
     requireAi(user);
     return testProvider(db, user, parseInput(testProviderSchema, input));
+  });
+}
+
+// ── 语音识别 / 嵌入 / 重排序：默认模型与测试 ──
+
+/** 系统默认需要 settings:ai 且只能选系统级服务的模型；个人偏好只影响本人 */
+export async function setAiModelDefaultAction(input: z.input<typeof setModelDefaultSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    const v = parseInput(setModelDefaultSchema, input);
+    const d = await setModelDefault(db, user, v);
+    if (v.scope === "SYSTEM") {
+      const detail = `系统默认${AI_CAPABILITY_LABELS[v.capability]}模型${d ? "已设置" : "已清除"}`;
+      await audit(db, { entityType: "ai_model_default", entityId: d?.id ?? v.capability, action: d ? "set" : "clear", detail, userId: user.id });
+    }
+    revalidatePath("/settings/ai");
+  });
+}
+
+/** 测试语音识别 / 嵌入 / 重排序模型；结果不含 API Key */
+export async function testAiCapabilityModelAction(input: z.input<typeof testCapabilityModelSchema>) {
+  return runAction(null, async (user) => {
+    requireAi(user);
+    return testCapabilityModel(db, user, parseInput(testCapabilityModelSchema, input));
   });
 }
 

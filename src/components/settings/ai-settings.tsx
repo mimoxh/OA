@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Bot, Download, MessageSquare, Pencil, Plus, Power, PlugZap, Server, Sparkles, Trash2 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
@@ -31,7 +31,21 @@ import {
 } from "@/lib/ai/shared";
 import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } from "@/lib/ai/admin";
 import type { AiConnectionResult } from "@/lib/ai/client";
+import type { CapabilityModelView, CapabilitySettingsData } from "@/lib/ai/model-registry";
+import { splitTypedModels } from "@/lib/ai/model-capabilities";
+import {
+  CapabilityBadge,
+  CapabilityDefaultsSection,
+  CapabilityModelList,
+  ENDPOINT_PRESETS,
+  EndpointPresetPicker,
+  TypedModelEditor,
+  mergeFetchedModels,
+  summarizeCapabilities,
+  type TypedModelRow,
+} from "@/components/settings/ai-capabilities";
 import { PersonaEditor } from "@/components/ai/persona-editor";
+import { useTextareaVoice, VoiceInputButton } from "@/components/im/voice-input-button";
 import { HERMES_PERSONA_MAX, personaLength } from "@/lib/ai/persona";
 import {
   createAiAgentAction,
@@ -78,8 +92,10 @@ type ProviderForm = {
   baseUrl: string;
   apiKey: string;
   clearApiKey: boolean;
-  models: string;
+  /** 对话模型与语音识别 / 嵌入 / 重排序模型放在同一个列表里，按类型区分 */
+  models: TypedModelRow[];
   defaultModel: string;
+  endpointPreset: string | null;
   allowPrivateNetwork: boolean;
   enabled: boolean;
 };
@@ -89,7 +105,7 @@ const PRESETS: { kind: AiModelProviderKind; title: string; description: string; 
   {
     kind: "OPENAI_COMPATIBLE",
     title: "OpenAI 兼容",
-    description: "OpenAI、DeepSeek、通义、Moonshot、Ollama、vLLM 等提供 /v1/chat/completions 的服务。",
+    description: "OpenAI、硅基流动、通义、Ollama、vLLM 等 OpenAI 兼容服务；也可接入语音识别、嵌入与重排序模型。",
     baseUrl: AI_PROVIDER_DEFAULT_BASE_URL.OPENAI_COMPATIBLE,
     name: "OpenAI 兼容服务",
   },
@@ -130,18 +146,13 @@ function blankProvider(kind: AiModelProviderKind = "OPENAI_COMPATIBLE"): Provide
     baseUrl: preset.baseUrl,
     apiKey: "",
     clearApiKey: false,
-    models: "",
+    models: [],
     defaultModel: "",
+    endpointPreset: null,
     allowPrivateNetwork: false,
     enabled: true,
   };
 }
-
-const modelList = (s: string) =>
-  s
-    .split(/[\n,]/)
-    .map((x) => x.trim())
-    .filter(Boolean);
 
 function ProviderFields({
   form,
@@ -156,7 +167,8 @@ function ProviderFields({
 }) {
   const { run, pending } = useAction();
   const [result, setResult] = useState<AiConnectionResult | null>(null);
-  const models = modelList(form.models);
+  const allowExtra = form.kind === "OPENAI_COMPATIBLE";
+  const models = form.models.filter((m) => m.capability === "CHAT").map((m) => m.model);
   const test = (fill: boolean) =>
     run(
       () =>
@@ -173,9 +185,12 @@ function ProviderFields({
           setResult(r);
           if (!r.ok) return void toast.error(r.message);
           if (fill && r.models.length) {
-            const def = form.defaultModel && r.models.includes(form.defaultModel) ? form.defaultModel : r.models[0];
-            setForm({ ...form, models: r.models.join("\n"), defaultModel: def });
-            toast.success(`已拉取 ${r.models.length} 个模型`);
+            const merged = mergeFetchedModels(form.models, r.models, allowExtra);
+            const chat = merged.filter((m) => m.capability === "CHAT").map((m) => m.model);
+            const def = form.defaultModel && chat.includes(form.defaultModel) ? form.defaultModel : (chat[0] ?? "");
+            setForm({ ...form, models: merged, defaultModel: def });
+            const fetched = merged.filter((m) => r.models.includes(m.model));
+            toast.success(`已拉取 ${r.models.length} 个模型：${summarizeCapabilities(fetched)}`);
           } else toast.success(r.message);
         },
       },
@@ -208,6 +223,27 @@ function ProviderFields({
             </button>
           ))}
         </div>
+      )}
+      {!editing && allowExtra && (
+        <EndpointPresetPicker
+          active={form.endpointPreset}
+          onPick={(p) => {
+            // 换预设时去掉上一个预设带进来的示例模型，保留用户自己添加的
+            const prev = new Set(ENDPOINT_PRESETS.find((x) => x.key === form.endpointPreset)?.models.map((m) => m.model) ?? []);
+            const kept = form.models.filter((m) => !prev.has(m.model));
+            const models = [...kept, ...p.models.filter((m) => !kept.some((x) => x.model === m.model)).map((m) => ({ ...m, enabled: true }))];
+            const chat = models.filter((m) => m.capability === "CHAT").map((m) => m.model);
+            setForm({
+              ...form,
+              endpointPreset: p.key,
+              name: p.name,
+              baseUrl: p.baseUrl,
+              allowPrivateNetwork: p.allowPrivateNetwork ?? false,
+              models,
+              defaultModel: chat.includes(form.defaultModel) ? form.defaultModel : (chat[0] ?? ""),
+            });
+          }}
+        />
       )}
       <Field label="名称" required>
         <Input value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -267,10 +303,21 @@ function ProviderFields({
           </span>
         )}
       </div>
-      <Field label="可用模型" className="sm:col-span-2" hint="每行一个；共享 Agent 的成员只能在此列表内切换模型">
-        <Textarea rows={3} value={form.models} className="font-mono text-xs" onChange={(e) => setForm({ ...form, models: e.target.value })} />
-      </Field>
-      <Field label="默认模型">
+      <TypedModelEditor
+        rows={form.models}
+        allowExtra={allowExtra}
+        endpoint={{
+          providerId: editing?.id,
+          baseUrl: form.baseUrl,
+          apiKey: form.clearApiKey ? undefined : form.apiKey || undefined,
+          allowPrivateNetwork: form.allowPrivateNetwork,
+        }}
+        onChange={(rows) => {
+          const chat = rows.filter((m) => m.capability === "CHAT").map((m) => m.model);
+          setForm({ ...form, models: rows, defaultModel: chat.includes(form.defaultModel) ? form.defaultModel : (chat[0] ?? "") });
+        }}
+      />
+      <Field label="默认对话模型">
         {models.length ? (
           <Select value={form.defaultModel} onChange={(e) => setForm({ ...form, defaultModel: e.target.value })}>
             <option value="">列表中的第一个</option>
@@ -298,12 +345,15 @@ function ProviderFields({
 }
 
 function providerPayload(form: ProviderForm) {
+  const allowExtra = form.kind === "OPENAI_COMPATIBLE";
+  const { chat, extra } = splitTypedModels(allowExtra ? form.models : form.models.map((m) => ({ ...m, capability: "CHAT" as const })));
   return {
     name: form.name,
     kind: form.kind,
     baseUrl: form.baseUrl,
     apiKey: form.clearApiKey ? undefined : form.apiKey || undefined,
-    models: modelList(form.models),
+    models: chat,
+    capabilityModels: extra.map((e) => ({ ...e, enabled: form.models.find((m) => m.model === e.model)?.enabled ?? true })),
     defaultModel: form.defaultModel || null,
     allowPrivateNetwork: form.allowPrivateNetwork,
     enabled: form.enabled,
@@ -356,7 +406,7 @@ export function NewProviderButton({ canManageShared, label = "添加模型服务
   );
 }
 
-function EditProviderButton({ provider, canManageShared }: { provider: AiProviderView; canManageShared: boolean }) {
+function EditProviderButton({ provider, canManageShared, capabilityModels }: { provider: AiProviderView; canManageShared: boolean; capabilityModels: CapabilityModelView[] }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
   const initial: ProviderForm = {
@@ -366,8 +416,12 @@ function EditProviderButton({ provider, canManageShared }: { provider: AiProvide
     baseUrl: provider.baseUrl,
     apiKey: "",
     clearApiKey: false,
-    models: provider.models.join("\n"),
+    models: [
+      ...provider.models.map((model): TypedModelRow => ({ model, capability: "CHAT", enabled: true })),
+      ...capabilityModels.map((m): TypedModelRow => ({ model: m.model, capability: m.capability, enabled: m.enabled })),
+    ],
     defaultModel: provider.defaultModel ?? "",
+    endpointPreset: null,
     allowPrivateNetwork: provider.allowPrivateNetwork,
     enabled: provider.enabled,
   };
@@ -413,8 +467,9 @@ function EditProviderButton({ provider, canManageShared }: { provider: AiProvide
   );
 }
 
-function ProviderCard({ provider, canManageShared }: { provider: AiProviderView; canManageShared: boolean }) {
+function ProviderCard({ provider, canManageShared, capabilityModels }: { provider: AiProviderView; canManageShared: boolean; capabilityModels: CapabilityModelView[] }) {
   const { run, pending } = useAction();
+  const extraCaps = [...new Set(capabilityModels.map((m) => m.capability))];
   return (
     <Card className="p-4" data-provider-card={provider.name}>
       <div className="flex items-start gap-3">
@@ -428,6 +483,12 @@ function ProviderCard({ provider, canManageShared }: { provider: AiProviderView;
             <Badge color={provider.scope === "SYSTEM" ? "orange" : "gray"}>{provider.scope === "SYSTEM" ? "系统级" : "个人"}</Badge>
             {provider.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
           </div>
+          <div className="mt-1.5 flex flex-wrap gap-1" data-provider-capabilities>
+            {provider.models.length > 0 && <CapabilityBadge capability="CHAT" />}
+            {extraCaps.map((c) => (
+              <CapabilityBadge key={c} capability={c} />
+            ))}
+          </div>
           <DL>
             <Row label="类型">{AI_PROVIDER_KIND_LABELS[provider.kind]}</Row>
             <Row label="服务地址">
@@ -436,17 +497,23 @@ function ProviderCard({ provider, canManageShared }: { provider: AiProviderView;
             <Row label="API Key">
               <span data-api-key-mask>{provider.apiKeyMask ?? "未配置"}</span>
             </Row>
-            <Row label="默认模型">
+            <Row label="默认对话模型">
               <span className="font-mono">{provider.defaultModel ?? "—"}</span>
             </Row>
-            <Row label="可用模型">{provider.models.length ? `${provider.models.length} 个：${provider.models.slice(0, 6).join("、")}${provider.models.length > 6 ? "…" : ""}` : "—"}</Row>
+            <Row label="对话模型">{provider.models.length ? `${provider.models.length} 个：${provider.models.slice(0, 6).join("、")}${provider.models.length > 6 ? "…" : ""}` : "—"}</Row>
             <Row label="内网地址">{provider.allowPrivateNetwork ? "允许" : "不允许"}</Row>
             <Row label="使用中的 Agent">{provider.agentCount}</Row>
           </DL>
+          {capabilityModels.length > 0 && (
+            <div className="mt-2 border-t border-dashed border-line pt-2">
+              <div className="text-xs text-ink-3">语音识别 / 嵌入 / 重排序模型</div>
+              <CapabilityModelList providerId={provider.id} baseUrl={provider.baseUrl} models={capabilityModels} />
+            </div>
+          )}
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
-        <EditProviderButton provider={provider} canManageShared={canManageShared} />
+        <EditProviderButton provider={provider} canManageShared={canManageShared} capabilityModels={capabilityModels} />
         <Button
           variant="ghost"
           loading={pending}
@@ -627,9 +694,7 @@ function AgentFields({
       )}
       {!hermes && (
         <>
-          <Field label="系统提示词" className="sm:col-span-2">
-            <Textarea rows={3} value={form.systemPrompt} maxLength={4000} placeholder="例如：你是公司内部助手，回答简洁，使用中文。" onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} />
-          </Field>
+          <SystemPromptField value={form.systemPrompt} onChange={(systemPrompt) => setForm({ ...form, systemPrompt })} />
           <Field label="温度" hint="0–2，留空使用服务默认">
             <Input type="number" min={0} max={2} step={0.1} value={form.temperature} onChange={(e) => setForm({ ...form, temperature: e.target.value })} />
           </Field>
@@ -676,6 +741,30 @@ function AgentFields({
           <ColorPicker value={form.avatarColor} onChange={(c) => setForm({ ...form, avatarColor: c })} />
         </div>
       </div>
+    </div>
+  );
+}
+
+function SystemPromptField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const id = useId();
+  const voice = useTextareaVoice(id, value, onChange);
+  return (
+    <div className="sm:col-span-2">
+      <div className="relative mb-1 flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-xs font-medium text-ink-2">
+          系统提示词
+        </label>
+        <VoiceInputButton onText={voice.onText} className="p-1" barClassName="bottom-auto top-full mb-0 mt-1" />
+      </div>
+      <Textarea
+        id={id}
+        onFocus={voice.onFocus}
+        rows={3}
+        value={value}
+        maxLength={4000}
+        placeholder="例如：你是公司内部助手，回答简洁，使用中文。"
+        onChange={(e) => onChange(e.target.value)}
+      />
     </div>
   );
 }
@@ -972,13 +1061,16 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
   );
 }
 
-export function AiProvidersTab({ data }: { data: AiSettingsData }) {
+export function AiProvidersTab({ data, caps }: { data: AiSettingsData; caps: CapabilitySettingsData }) {
   return (
     <>
+      <Section title="语音识别 / 嵌入 / 重排序默认模型">
+        <CapabilityDefaultsSection caps={caps} canManageShared={data.canManageShared} canUseAi={data.canUseAi} />
+      </Section>
       <Section title="我的模型服务">
         <CardList empty={<EmptyState icon={<Server />} title="还没有个人模型服务" description="添加后仅你本人可见，API Key 加密保存且不会再次显示明文。" />}>
           {data.personalProviders.map((p) => (
-            <ProviderCard key={p.id} provider={p} canManageShared={data.canManageShared} />
+            <ProviderCard key={p.id} provider={p} canManageShared={data.canManageShared} capabilityModels={caps.byProvider[p.id] ?? []} />
           ))}
         </CardList>
       </Section>
@@ -986,7 +1078,7 @@ export function AiProvidersTab({ data }: { data: AiSettingsData }) {
         <Section title="系统级模型服务">
           <CardList empty={<EmptyState icon={<Server />} title="暂无系统级模型服务" description="系统级服务可供共享 Agent 使用，成员看不到地址与密钥。" />}>
             {data.systemProviders.map((p) => (
-              <ProviderCard key={p.id} provider={p} canManageShared />
+              <ProviderCard key={p.id} provider={p} canManageShared capabilityModels={caps.byProvider[p.id] ?? []} />
             ))}
           </CardList>
         </Section>
