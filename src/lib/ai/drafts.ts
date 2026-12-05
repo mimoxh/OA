@@ -32,6 +32,7 @@ import {
   type SendMessageDraftPayload,
 } from "./agent-proactive";
 import { aiActionMeta } from "./actions/catalog";
+import { publishAiPending } from "./actions/changed";
 import { confirmActionDraft, refreshActionCard } from "./actions/gateway";
 import type { ConfirmOptions } from "./actions/types";
 
@@ -450,7 +451,16 @@ export async function createDraftCard(ctx: AiToolContext, kind: AiDraftKind, pay
     ctx.client.$transaction(async (tx) => {
       await requireMember(tx, chat.conversationId, chat.botUserId);
       const draft = await tx.aiActionDraft.create({
-        data: { kind, payload: JSON.stringify(payload), userId: ctx.user.id, conversationId: chat.conversationId, botUserId: chat.botUserId },
+        data: {
+          kind,
+          payload: JSON.stringify(payload),
+          userId: ctx.user.id,
+          conversationId: chat.conversationId,
+          botUserId: chat.botUserId,
+          source: ctx.source ?? "im",
+          agentId: ctx.agentId ?? null,
+          reminderId: ctx.proactiveRun?.taskId ?? null,
+        },
       });
       const card = buildDraftCard(draft, ctx.user.name);
       const { message } = await appendMessage(tx, {
@@ -468,6 +478,7 @@ export async function createDraftCard(ctx: AiToolContext, kind: AiDraftKind, pay
     }),
   );
   await flush();
+  await publishAiPending(ctx.user.id);
   return result;
 }
 
@@ -688,6 +699,7 @@ export async function confirmDraft(client: DbClient, draftId: string, actorId: s
     next = await client.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } });
   }
   await refreshDraftCard(client, next);
+  await publishAiPending(actorId);
   return outcome(next);
 }
 
@@ -702,6 +714,7 @@ export async function cancelDraft(client: DbClient, draftId: string, actorId: st
   await audit(client, { entityType: "ai_draft", entityId: draft.id, action: "cancelled", detail: kindLabel, userId: actorId });
   const next = await client.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } });
   await refreshDraftCard(client, next);
+  await publishAiPending(actorId);
   return outcome(next);
 }
 

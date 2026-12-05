@@ -139,6 +139,7 @@ model User {
   aiConversationBots AiConversationState[] @relation("AiConversationBot")
   aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
   aiActionPlans      AiActionPlan[]        @relation("AiActionPlanOwner")
+  aiTrustPolicies    AiTrustPolicy[]       @relation("AiTrustPolicyOwner")
   aiMcpGrants        AiMcpGrant[]          @relation("AiMcpGrantUser")
   aiHermesPairTokens AiHermesPairToken[]   @relation("AiHermesPairTokenCreator")
 
@@ -1628,7 +1629,7 @@ model AiActionDraft {
   actionName        String?
   // L1 | L2 | L3（L0 只读不落库）
   riskLevel         String        @default("L2")
-  // im（内置助手 / IM）| mcp（Hermes MCP）
+  // 来源：im（IM 对话）| studio（AI Studio 侧栏）| schedule（定时巡检，无人值守，只生成待拍板卡）| mcp（Hermes MCP）
   source            String        @default("im")
   // direct（L1 直接执行 + 回执）| confirm（L2 Diff 确认）| strong（L3 强确认）
   executionMode     String        @default("confirm")
@@ -1643,6 +1644,10 @@ model AiActionDraft {
   // 复合计划（AiActionPlan）中执行的步骤：所属计划与步骤序号（从 0 开始）；单步动作为 null
   planId            String?
   planStep          Int?
+  // 定时巡检（AiAgentProactiveTask）后台生成的待拍板卡：来源任务 id；其他来源为 null
+  reminderId        String?
+  // 交互态 L2 动作按本人信任策略（AiTrustPolicy）免确认直接执行的回执
+  autoApproved      Boolean       @default(false)
   userId            String
   user              User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
   conversationId    String?
@@ -1658,6 +1663,8 @@ model AiActionDraft {
   @@index([userId, status, createdAt])
   @@index([messageId])
   @@index([planId])
+  @@index([userId, actionName, createdAt])
+  @@index([reminderId])
 }
 
 // AI 多步复合执行计划（propose_action_plan）：AI 一次提交 2~8 个有序步骤，提问人本人在计划卡上勾选并批准后按序执行；
@@ -1672,9 +1679,11 @@ model AiActionPlan {
   steps          String        @default("[]")
   // 正在执行或最近一次失败的步骤序号
   currentStep    Int?
-  // im（内置助手 / AI Studio）| mcp（Hermes MCP）
+  // 来源：im（IM 对话）| studio（AI Studio 侧栏）| schedule（定时巡检，无人值守）| mcp（Hermes MCP）
   source         String        @default("im")
   agentId        String?
+  // 定时巡检后台生成的计划：来源任务（AiAgentProactiveTask）id
+  reminderId     String?
   userId         String
   user           User          @relation("AiActionPlanOwner", fields: [userId], references: [id], onDelete: Cascade)
   conversationId String?
@@ -1693,6 +1702,23 @@ model AiActionPlan {
   @@index([userId, status, createdAt])
   @@index([conversationId])
   @@index([messageId])
+  @@index([reminderId])
+}
+
+// 个人 L2 动作信任策略（免确认）：本人在交互会话（IM / AI Studio 侧栏 / 本人会话态 Hermes MCP）中触发该 L2 动作时，
+// 以本人实时权限二次鉴权后直接执行并发回执卡；每分钟最多 maxPerMinute 次，超出退回待确认卡。
+// L3 动作永远不能开启（写入与执行两层拒绝），定时巡检等无人值守上下文一律不生效，也绝不放大本人的 RBAC 与数据范围
+model AiTrustPolicy {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation("AiTrustPolicyOwner", fields: [userId], references: [id], onDelete: Cascade)
+  actionName   String
+  autoApprove  Boolean  @default(false)
+  maxPerMinute Int      @default(10)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, actionName])
 }
 
 // Hermes 通过 MCP 回调 OA 工具时使用的连接密钥：每个 Hermes profile 一把，只保存 SHA-256 哈希（明文只在生成时显示一次）

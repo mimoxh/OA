@@ -27,6 +27,7 @@ import { loadToolContext } from "@/lib/ai/tools";
 import { collectDailyReport } from "@/lib/ai/daily-report";
 import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
+import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
 
 function greeting(h: number) {
   if (h < 6) return { text: "夜深了", icon: "🌙" };
@@ -376,6 +377,7 @@ export default async function WorkPage() {
             )}
             <ArrowRight className="size-4 text-ink-3" />
           </Link>
+          {can(user, "ai:use") && <AiStudioMobileEntry />}
           {perm.oa && (
             <>
               <MobileEntry

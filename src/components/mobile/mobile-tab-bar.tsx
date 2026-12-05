@@ -32,8 +32,8 @@ function Tab({ href, icon, label, active, badge }: { href: string; icon: ReactNo
   );
 }
 
-/** 手机布局（< md）的底部标签栏：只在四个一级页面显示，进入二级页面后隐藏 */
-export function MobileTabBar({ imUnread, inboxUnread }: { imUnread: number; inboxUnread: number }) {
+/** 手机布局（< md）的底部标签栏：只在四个一级页面显示，进入二级页面后隐藏；「工作」角标 = 收件箱未读 + AI 待拍板 */
+export function MobileTabBar({ imUnread, inboxUnread, aiPending = 0 }: { imUnread: number; inboxUnread: number; aiPending?: number }) {
   const pathname = usePathname();
   const visible = isTabRoot(pathname);
 
@@ -51,7 +51,7 @@ export function MobileTabBar({ imUnread, inboxUnread }: { imUnread: number; inbo
     >
       <Tab href="/messages" icon={<MessageCircle />} label="消息" active={pathname === "/messages"} badge={imUnread} />
       <Tab href="/contacts" icon={<BookUser />} label="通讯录" active={pathname === "/contacts"} />
-      <Tab href="/work" icon={<LayoutGrid />} label="工作" active={pathname === "/work"} badge={inboxUnread} />
+      <Tab href="/work" icon={<LayoutGrid />} label="工作" active={pathname === "/work"} badge={inboxUnread + aiPending} />
       <Tab href="/me" icon={<UserRound />} label="我的" active={pathname === "/me"} />
     </nav>
   );

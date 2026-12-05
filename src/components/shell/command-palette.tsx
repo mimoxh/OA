@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { Dialog as D } from "radix-ui";
-import { BookUser, CornerDownLeft, FileText, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
+import { BookUser, BotMessageSquare, CornerDownLeft, FileText, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
 import { NAV_MODULES } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
 import { looksLikeInstruction } from "@/lib/ai/studio/shared";
@@ -99,6 +99,7 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
   const pages = [
     { href: "/messages", label: "消息", module: "导航", color: "#2383e2", Icon: MessageCircle },
     { href: "/inbox", label: "收件箱", module: "导航", color: "#787774", Icon: Inbox },
+    ...(hasPermission(permissions, "ai:use") ? [{ href: "/studio", label: "AI 协作中心", module: "导航", color: "#9065b0", Icon: BotMessageSquare }] : []),
     { href: "/work", label: "工作台", module: "导航", color: "#787774", Icon: LayoutGrid },
     { href: "/contacts", label: "通讯录", module: "导航", color: "#787774", Icon: BookUser },
     ...NAV_MODULES.filter((m) => enabledApps.includes(m.key) && hasPermission(permissions, m.perm)).flatMap((m) =>

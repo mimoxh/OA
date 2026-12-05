@@ -2,8 +2,10 @@
  * Unified Action Gateway：内置 AI（function calling）与 Hermes MCP 调用业务动作的唯一入口。
  * - L0 只读：直接返回数据；
  * - L1 低风险个人可逆：直接执行（同一事务内落执行记录 + 审计 + 回执卡），10 分钟内可一键撤销；
- * - L2 跨人协作 / 重要变更：生成 Diff 待确认卡，发起人本人确认后执行；
- * - L3 高危：生成强确认卡，服务端硬校验必须带卡片上的二次确认（strong），任何路径都不能免确认执行。
+ * - L2 跨人协作 / 重要变更：生成 Diff 待确认卡，发起人本人确认后执行；本人为该动作开启了个人信任策略（AiTrustPolicy）时，
+ *   交互态下以本人当前权限二次鉴权后直接执行并发「⚡ 已按个人信任策略自动执行」回执（每分钟限流，超出退回待确认卡）；
+ * - L3 高危：生成强确认卡，服务端硬校验必须带卡片上的二次确认（strong），任何路径（含信任策略）都不能免确认执行；
+ * - 无人值守（定时巡检 source = schedule）：任何写动作（含 L1 与已开启信任策略的 L2）一律只生成待拍板卡片，绝不静默写库。
  * prepare 以提问人身份校验实时权限 / 数据范围 / 应用启停并判级；确认（或 L1 直执）时以确认人当前身份再次校验后执行。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
@@ -13,14 +15,15 @@ import { appendMessage, requireMember } from "@/lib/im/service";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
-import { loadToolContext, ToolDenied, type AiToolChat } from "../tools/context";
+import { isUnattendedContext, loadToolContext, ToolDenied, type AiToolChat } from "../tools/context";
 import { actionCardText, buildActionCard, undoDeadline } from "./card";
-import { publishAiChanged } from "./changed";
+import { publishAiChanged, publishAiPending } from "./changed";
 import { AI_ACTION_UNDO_WINDOW_MS, aiActionMeta, type AiActionName } from "./catalog";
 import { isBusinessError } from "./domains/common";
 import { actionDef, parseActionInput } from "./registry";
+import { activeTrustRule, countTrustedRuns, TrustRateLimited, type TrustRule } from "./trust";
 import { applyUndo, isExternalUndo } from "./undo";
-import { isReadShortcut, RISK_MODE, type ActionContext, type ActionPlan, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
+import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
 
 /** 确认 / 撤销时的业务错误：原因直接展示给用户 */
 export class ActionGatewayError extends Error {}
@@ -52,30 +55,60 @@ export async function runActionCall(ctx: ActionContext, name: AiActionName, rawA
   if (!ctx.chat) throw new ToolDenied("只能在聊天中执行写操作（需要在会话中生成回执或待确认卡片）");
   // L1 只能由动作自己按目标归属判定；未知值一律按确认处理，L3 永远走强确认
   const risk = plan.risk === "L1" || plan.risk === "L3" ? plan.risk : "L2";
+  // 无人值守铁律：定时巡检等后台上下文中任何写动作都只生成待拍板卡（L1 不直执、信任策略不生效），由本人确认后才执行
+  if (isUnattendedContext(ctx)) {
+    const run = ctx.proactiveRun;
+    const notice = `⏰ 来自定时巡检${run?.name ? `「${run.name}」` : ""}：后台巡检只生成建议，不会自动修改业务数据，需你确认后才执行`;
+    const draft = await createPendingCard(ctx, ctx.chat, def, { ...plan, risk }, notice);
+    return {
+      status: "pending_confirmation",
+      risk,
+      draftId: draft.id,
+      title: plan.preview.title,
+      note: "这是无人值守的定时巡检：写操作没有执行，已生成待拍板卡片（发到任务所有人与你的私聊，并汇聚到「AI 协作中心」）。请在回复中简要说明你提出了哪些待拍板建议，不要声称已经完成。",
+    };
+  }
   if (risk === "L1") return executeDirect(ctx, ctx.chat, def, plan);
-  const draft = await createPendingCard(ctx, ctx.chat, def, { ...plan, risk });
+  let notice: string | null = null;
+  if (risk === "L2") {
+    // 个人信任策略：只对本人开启了免确认的 L2 动作生效（L3 / 不可信任的动作即使查到记录也强制忽略）
+    const rule = await activeTrustRule(ctx, def.name);
+    if (rule) {
+      try {
+        return await executeDirect(ctx, ctx.chat, def, plan, rule);
+      } catch (e) {
+        if (!(e instanceof TrustRateLimited)) throw e;
+        notice = `⚠️ 已触发信任策略限流保护：该动作 1 分钟内已自动执行 ${e.count} 次（上限 ${e.max} 次），本次转为待确认`;
+      }
+    }
+  }
+  const draft = await createPendingCard(ctx, ctx.chat, def, { ...plan, risk }, notice);
   return {
     status: "pending_confirmation",
     risk,
     draftId: draft.id,
     title: plan.preview.title,
+    ...(notice ? { trustRateLimited: true } : {}),
     note:
       risk === "L3"
         ? "已在会话中发出高风险强确认卡片。只有用户本人在卡片上二次确认后才会执行；请提醒用户核对单据后自行确认，不要声称已经完成，也不要尝试替用户确认。"
-        : "已在会话中发出待确认卡片（含变更对比）。只有用户本人点击「确认」后才会执行；请简短提示用户核对后确认，不要声称已经完成。",
+        : notice
+          ? "用户对该动作开启了免确认信任策略，但 1 分钟内自动执行次数已达上限，本次已转为待确认卡片（含变更对比）；请提示用户核对后确认，不要声称已经完成。"
+          : "已在会话中发出待确认卡片（含变更对比）。只有用户本人点击「确认」后才会执行；请简短提示用户核对后确认，不要声称已经完成。",
   };
 }
 
-function draftData(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan, risk: "L1" | "L2" | "L3") {
+function draftData(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan, risk: "L1" | "L2" | "L3", mode: ActionMode = RISK_MODE[risk], notice: string | null = null) {
   return {
     kind: def.name,
     actionName: def.name,
     riskLevel: risk,
-    executionMode: RISK_MODE[risk],
+    executionMode: mode,
     source: ctx.source ?? "im",
     agentId: ctx.agentId ?? null,
+    reminderId: ctx.proactiveRun?.taskId ?? null,
     payload: JSON.stringify(plan.payload ?? {}),
-    diffJson: JSON.stringify(plan.preview),
+    diffJson: JSON.stringify(notice ? { ...plan.preview, notice } : plan.preview),
     contextEntityType: plan.context?.entityType ?? null,
     contextEntityId: plan.context?.entityId ?? null,
     userId: ctx.user.id,
@@ -101,36 +134,64 @@ async function postCard(tx: DbClient, chat: AiToolChat, draft: AiActionDraft, ow
   return tx.aiActionDraft.update({ where: { id: draft.id }, data: { messageId: message.id } });
 }
 
-async function createPendingCard(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan & { risk: "L2" | "L3" }) {
+/** 待确认 / 待拍板卡：L3 为强确认；无人值守上下文中判为 L1 的动作同样只生成待确认卡（executionMode = confirm） */
+async function createPendingCard(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan & { risk: "L1" | "L2" | "L3" }, notice: string | null = null) {
+  const mode: ActionMode = plan.risk === "L3" ? "strong" : "confirm";
+  const why = isUnattendedContext(ctx) ? "，定时巡检生成" : notice ? "，信任策略限流" : "";
   const { result, flush } = await withRealtimeBuffer(() =>
     (ctx.client as typeof Db).$transaction(async (tx) => {
       await requireMember(tx, chat.conversationId, chat.botUserId);
-      const draft = await tx.aiActionDraft.create({ data: draftData(ctx, chat, def, plan, plan.risk) });
-      await audit(tx, { entityType: "ai_draft", entityId: draft.id, action: "drafted", detail: `${label(def.name)}「${plan.preview.title}」（${plan.risk} 待确认）`, userId: ctx.user.id });
+      const draft = await tx.aiActionDraft.create({ data: draftData(ctx, chat, def, plan, plan.risk, mode, notice) });
+      await audit(tx, { entityType: "ai_draft", entityId: draft.id, action: "drafted", detail: `${label(def.name)}「${plan.preview.title}」（${plan.risk} 待确认${why}）`, userId: ctx.user.id });
       return postCard(tx, chat, draft, ctx.user.name);
     }),
   );
   await flush();
+  // 「AI 协作中心」待拍板角标实时 +1
+  await publishAiPending(ctx.user.id);
   return result;
 }
 
-/** L1：直接执行 + 执行回执卡；执行失败时什么都不落库，原因返回给模型 */
-async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan) {
+/**
+ * 直接执行 + 执行回执卡（L1；或本人开启了信任策略的 L2，trust 不为空）。执行失败时什么都不落库，原因返回给模型。
+ * 信任策略：先占位再计数（与执行同一事务），1 分钟内自动执行次数超过上限时抛 TrustRateLimited（整个事务回滚，调用方退回待确认卡）；
+ * 执行前以本人当前身份再次 guard（二次鉴权），prepare / execute 内的权限与数据范围校验照常进行，绝不放大本人原有权限。
+ */
+async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan, trust: TrustRule | null = null) {
   const client = ctx.client as typeof Db;
   const now = new Date();
+  const risk = trust ? "L2" : "L1";
+  const data = { ...draftData(ctx, chat, def, plan, risk, "direct"), status: "CONFIRMED", decidedAt: now, autoApproved: !!trust };
+  const how = trust ? "L2 · 个人信任策略免确认" : "L1 直接执行";
   const record = async (tx: DbClient, draftId: string, out: ExecuteOutput) => {
-    await audit(tx, { entityType: "ai_draft", entityId: draftId, action: "executed", detail: `${label(def.name)}「${out.result.title}」（L1 直接执行）`, userId: ctx.user.id });
+    await audit(tx, { entityType: "ai_draft", entityId: draftId, action: trust ? "trust_executed" : "executed", detail: `${label(def.name)}「${out.result.title}」（${how}）`, userId: ctx.user.id });
     return tx.aiActionDraft.update({ where: { id: draftId }, data: { result: JSON.stringify(out.result), undoJson: out.undo ? JSON.stringify(out.undo) : null } });
+  };
+  const claim = async (tx: DbClient) => {
+    const created = await tx.aiActionDraft.create({ data });
+    if (trust) {
+      const n = await countTrustedRuns(tx, ctx.user.id, def.name, now);
+      if (n > trust.maxPerMinute) throw new TrustRateLimited(n - 1, trust.maxPerMinute);
+      def.guard(ctx);
+    }
+    return created;
   };
   let draft: AiActionDraft;
   if (def.mode === "external") {
-    // 协同服务在另一个连接里写库：先在事务外执行，成功后再落执行记录与回执卡
+    // 协同服务在另一个连接里写库：先在事务外执行，成功后再落执行记录与回执卡；信任策略先在短事务里占位计数，执行失败时删除占位
     await requireMember(client, chat.conversationId, chat.botUserId);
-    const exec = await withRealtimeBuffer(() => def.execute(ctx, plan.payload, { draftId: "" }));
+    const reserved = trust ? await client.$transaction((tx) => claim(tx)) : null;
+    let exec: { result: ExecuteOutput; flush: () => Promise<void> };
+    try {
+      exec = await withRealtimeBuffer(() => def.execute(ctx, plan.payload, { draftId: reserved?.id ?? "" }));
+    } catch (e) {
+      if (reserved) await client.aiActionDraft.delete({ where: { id: reserved.id } }).catch(() => undefined);
+      throw e;
+    }
     await exec.flush();
     const { result, flush } = await withRealtimeBuffer(() =>
       client.$transaction(async (tx) => {
-        const created = await tx.aiActionDraft.create({ data: { ...draftData(ctx, chat, def, plan, "L1"), status: "CONFIRMED", decidedAt: now } });
+        const created = reserved ?? (await tx.aiActionDraft.create({ data }));
         return postCard(tx, chat, await record(tx, created.id, exec.result), ctx.user.name);
       }),
     );
@@ -140,7 +201,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     const { result, flush } = await withRealtimeBuffer(() =>
       client.$transaction(async (tx) => {
         await requireMember(tx, chat.conversationId, chat.botUserId);
-        const created = await tx.aiActionDraft.create({ data: { ...draftData(ctx, chat, def, plan, "L1"), status: "CONFIRMED", decidedAt: now } });
+        const created = await claim(tx);
         const out = await def.execute({ ...ctx, client: tx }, plan.payload, { draftId: created.id });
         return postCard(tx, chat, await record(tx, created.id, out), ctx.user.name);
       }),
@@ -152,18 +213,18 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
   const undoable = !!draft.undoJson;
   // 左侧画布（文档 / 任务 / 日程…）实时刷新
   await publishAiChanged(ctx.user.id, { action: def.name, status: "executed", href: res?.href ?? null, entityType: draft.contextEntityType, entityId: draft.contextEntityId });
+  const told = trust ? "已按用户的个人信任策略免确认直接执行（L2），并在会话中发出带「⚡ 已按个人信任策略自动执行」标识的回执卡" : "已直接执行，并在会话中发出执行回执卡";
   return {
     status: "executed",
-    risk: "L1",
+    risk,
+    ...(trust ? { trusted: true } : {}),
     draftId: draft.id,
     title: res?.title ?? plan.preview.title,
     href: res?.href ?? null,
     ...(res?.summary ? { summary: res.summary } : {}),
     ...(res?.data ? { data: res.data } : {}),
     undoableUntil: undoable ? new Date(now.getTime() + AI_ACTION_UNDO_WINDOW_MS).toISOString() : null,
-    note: undoable
-      ? "已直接执行，并在会话中发出执行回执卡；用户可在 10 分钟内点击卡片上的「撤销」恢复。请简短告知结果，不要重复卡片内容。"
-      : "已直接执行，并在会话中发出执行回执卡。请简短告知结果。",
+    note: undoable ? `${told}；用户可在 10 分钟内点击卡片上的「撤销」恢复。请简短告知结果，不要重复卡片内容。` : `${told}。请简短告知结果。`,
   };
 }
 
@@ -225,7 +286,8 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
       detail: `${label(def.name)}「${out.result.title}」（${draft.riskLevel}${draft.executionMode === "strong" ? " 强确认" : ""}）`,
       userId: actorId,
     });
-    return tx.aiActionDraft.update({ where: { id: draft.id }, data: { result: JSON.stringify(out.result) } });
+    // 定时巡检生成的 L1 待拍板卡确认后与 L1 直执一致：10 分钟内可撤销（L2 / L3 确认后仍不可撤销）
+    return tx.aiActionDraft.update({ where: { id: draft.id }, data: { result: JSON.stringify(out.result), ...(draft.riskLevel === "L1" && out.undo ? { undoJson: JSON.stringify(out.undo) } : {}) } });
   };
   let next: AiActionDraft;
   try {
@@ -267,6 +329,7 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
     const res = parse<{ href?: string | null }>(next.result);
     await publishAiChanged(actorId, { action: def.name, status: "executed", href: res?.href ?? null, entityType: next.contextEntityType, entityId: next.contextEntityId });
   }
+  await publishAiPending(actorId);
   return next;
 }
 

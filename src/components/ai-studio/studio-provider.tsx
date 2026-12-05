@@ -10,7 +10,8 @@ export const AI_STUDIO_EVENT = "oa:ai-studio";
 /** AI 写操作生效 / 撤销后派发的全局变更通知（页面里有客户端缓存的组件可以据此自行重新拉取） */
 export const AI_CHANGED_EVENT = "oa:ai-changed";
 
-export type AiStudioCommand = { action: "open" | "close" | "toggle" | "run"; prompt?: string };
+/** agentId / conversationId：打开时切换到指定助手（与其指定话题），如从「AI 协作中心」唤起某个助手或跳回原话题 */
+export type AiStudioCommand = { action: "open" | "close" | "toggle" | "run"; prompt?: string; agentId?: string; conversationId?: string | null };
 
 export function openAiStudio(cmd: AiStudioCommand = { action: "open" }) {
   window.dispatchEvent(new CustomEvent<AiStudioCommand>(AI_STUDIO_EVENT, { detail: cmd }));
@@ -26,6 +27,11 @@ type Ctx = {
   /** 待侧栏发送的指令（侧栏取走后清空） */
   pending: { id: number; text: string } | null;
   takePending: (id: number) => void;
+  /** 打开侧栏并切换到指定助手（可指定话题） */
+  openAgent: (agentId: string, conversationId?: string | null) => void;
+  /** 待侧栏切换的助手 / 话题（侧栏取走后清空） */
+  target: { id: number; agentId: string; conversationId: string | null } | null;
+  takeTarget: (id: number) => void;
 };
 
 const StudioContext = createContext<Ctx | null>(null);
@@ -45,6 +51,7 @@ export function AiStudioProvider({ enabled, children }: { enabled: boolean; chil
   const router = useRouter();
   const [open, setOpenState] = useState(false);
   const [pending, setPending] = useState<{ id: number; text: string } | null>(null);
+  const [target, setTarget] = useState<{ id: number; agentId: string; conversationId: string | null } | null>(null);
   const seq = useRef(0);
 
   useEffect(() => {
@@ -73,6 +80,14 @@ export function AiStudioProvider({ enabled, children }: { enabled: boolean; chil
     [setOpen],
   );
   const takePending = useCallback((id: number) => setPending((p) => (p?.id === id ? null : p)), []);
+  const openAgent = useCallback(
+    (agentId: string, conversationId: string | null = null) => {
+      setOpen(true);
+      setTarget({ id: ++seq.current, agentId, conversationId });
+    },
+    [setOpen],
+  );
+  const takeTarget = useCallback((id: number) => setTarget((t) => (t?.id === id ? null : t)), []);
 
   useEffect(() => {
     if (!enabled) return;
@@ -86,6 +101,7 @@ export function AiStudioProvider({ enabled, children }: { enabled: boolean; chil
       const cmd = (e as CustomEvent<AiStudioCommand>).detail ?? { action: "open" };
       if (cmd.action === "run" && cmd.prompt) run(cmd.prompt);
       else if (cmd.action === "toggle") toggle();
+      else if (cmd.action === "open" && cmd.agentId) openAgent(cmd.agentId, cmd.conversationId ?? null);
       else setOpen(cmd.action !== "close");
     };
     window.addEventListener("keydown", onKey);
@@ -94,7 +110,7 @@ export function AiStudioProvider({ enabled, children }: { enabled: boolean; chil
       window.removeEventListener("keydown", onKey);
       window.removeEventListener(AI_STUDIO_EVENT, onCmd);
     };
-  }, [enabled, toggle, run, setOpen]);
+  }, [enabled, toggle, run, setOpen, openAgent]);
 
   // 画布联动：AI 在侧栏 / 聊天 / Hermes 中执行或撤销后，左侧当前页面重新拉取服务端数据（云文档正文另经 Yjs 实时同步）
   useEffect(() => {
@@ -114,6 +130,9 @@ export function AiStudioProvider({ enabled, children }: { enabled: boolean; chil
     };
   }, [router]);
 
-  const value = useMemo<Ctx>(() => ({ enabled, open: enabled && open, setOpen, toggle, run, pending, takePending }), [enabled, open, setOpen, toggle, run, pending, takePending]);
+  const value = useMemo<Ctx>(
+    () => ({ enabled, open: enabled && open, setOpen, toggle, run, pending, takePending, openAgent, target, takeTarget }),
+    [enabled, open, setOpen, toggle, run, pending, takePending, openAgent, target, takeTarget],
+  );
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
 }

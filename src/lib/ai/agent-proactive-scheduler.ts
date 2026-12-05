@@ -4,13 +4,17 @@
  * - 停机恢复不补发：计划时间已过去超过 PROACTIVE_MISS_GRACE_MS 的任务记为 MISSED 并跳到下一个未来时间点；
  *   宽限期内的只执行一次，下一次按计划对齐到未来；
  * - 同一任务同一计划时间的投递带 dedupKey，即使锁过期被重复抢占也不会发两条；
- * - 生成内容以任务所有人的实时权限运行助手，只开放只读工具与受限的跟进提醒工具，不在任何会话中生成草稿卡片。
+ * - 生成内容以任务所有人的实时权限运行助手：只读工具照常可用；助手启用的 Unified Action Gateway 写动作（含 propose_action_plan）
+ *   在无人值守上下文（source = schedule）中一律只生成待拍板卡片（单步卡 / 复合计划卡），发到任务所有人与助手的私聊并汇聚到
+ *   「AI 协作中心」，由所有人本人确认后才执行，绝不在后台静默修改业务数据；另有受限的跟进提醒工具。
  */
 import type { AiAgentProactiveTask } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
 import { AiServiceError, streamChatCompletion, type AiChatMessage, type AiToolSpec } from "./client";
 import { agentEndpoint, effectiveModel } from "./runtime";
 import { isAiWriteTool, isBuiltinOnlyTool, parseStringArray } from "./shared";
+import { aiActionMeta, isAiActionName } from "./actions/catalog";
+import { ensureDirectChat } from "./hermes-chat";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 import type { AiActor } from "./admin";
 import {
@@ -67,8 +71,17 @@ const kindText = (t: Pick<Task, "targetKind">) => (t.targetKind === "SELF" ? "�
 
 const FOLLOWUP_TOOL = "schedule_followup_reminder";
 
+/** 定时任务可调用的工具：只读工具（旧工具 + 网关 L0 动作）、网关写动作（只生成待拍板卡）；内置专属工具与旧的起草类写工具不提供 */
+export function scheduledToolNames(enabledTools: readonly string[], followUp: boolean): string[] {
+  const picked = enabledTools.filter((n) => !isBuiltinOnlyTool(n) && (!isAiWriteTool(n) || isAiActionName(n)));
+  return [...picked, ...(followUp ? [FOLLOWUP_TOOL] : [])];
+}
+
+const isGatewayWrite = (n: string) => isAiActionName(n) && aiActionMeta(n)?.access === "write";
+
 function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: string, target: DeliverTarget, now: Date, toolNames: readonly string[]): string {
   const hasTools = toolNames.some((n) => n !== FOLLOWUP_TOOL);
+  const writes = toolNames.some(isGatewayWrite);
   const base = agent.systemPrompt?.trim() || `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
   const lines = [
     base,
@@ -77,31 +90,44 @@ function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: str
     `你的回复会以你的身份直接发送到「${target.label.replace(/^(私聊|群聊)：/, "")}」${target.kind === "group" ? "群聊" : "私聊"}，请直接给出要发送的正文，不要寒暄或解释你在执行任务。`,
   ];
   if (hasTools) lines.push("你可以调用只读工具查询 OA 数据，工具只返回任务设置人有权查看的数据，请以工具结果为准，不要编造。");
+  if (writes) {
+    lines.push(
+      `这是无人值守的后台巡检：你可以调用写操作工具（多步需求用 propose_action_plan）提出修改建议，但任何写操作都不会被直接执行，` +
+        `只会生成待拍板卡片，发到 ${ownerName} 与你的私聊并汇聚到「AI 协作中心」，由 ${ownerName} 本人确认后才执行。` +
+        "请在回复中简要列出你提出了哪些待拍板建议，不要声称已经修改了数据。",
+    );
+  }
   if (toolNames.includes(FOLLOWUP_TOOL)) {
     lines.push(
-      `除 ${FOLLOWUP_TOOL}（本次最多 1 条、至少 ${PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES} 分钟后的一次性跟进提醒，发到同一目标）外不能执行任何写操作；只在确有需要稍后再次跟进时使用，不要为了重复本任务而创建。`,
+      writes
+        ? `${FOLLOWUP_TOOL} 可创建 1 条至少 ${PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES} 分钟后的一次性跟进提醒（发到同一目标）；只在确有需要稍后再次跟进时使用，不要为了重复本任务而创建。`
+        : `除 ${FOLLOWUP_TOOL}（本次最多 1 条、至少 ${PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES} 分钟后的一次性跟进提醒，发到同一目标）外不能执行任何写操作；只在确有需要稍后再次跟进时使用，不要为了重复本任务而创建。`,
     );
-  } else {
+  } else if (!writes) {
     lines.push("本次不能执行任何写操作。");
   }
   if (task.skipIfEmpty) lines.push(`如果没有需要发送的内容，只回复 ${PROACTIVE_NO_PUSH}（不要附加其他文字），本次将不发送消息。`);
   return lines.join("\n");
 }
 
-/** 以任务所有人的权限运行助手（非流式、只读工具、总时长 60 秒） */
+/** 以任务所有人的权限运行助手（非流式、总时长 60 秒）；写动作只生成待拍板卡片（见 ./actions/gateway 的无人值守铁律） */
 async function generateContent(client: DbClient, agent: ProactiveAgent, task: Task, owner: { id: string; name: string }, target: DeliverTarget, now: Date): Promise<string> {
   const model = effectiveModel(agent, agent.provider, null);
   if (!model) throw new AiServiceError("该模型服务没有可用模型，请在 AI 设置中拉取或填写模型列表");
   const cfg = agentEndpoint(agent);
   // 跟进提醒工具不受「内置工具」勾选影响；跟进链到达深度上限后不再提供
-  const allowed = [
-    ...parseStringArray(agent.enabledTools).filter((n) => !isAiWriteTool(n) && !isBuiltinOnlyTool(n)),
-    ...(task.followUpDepth < PROACTIVE_FOLLOWUP_MAX_DEPTH ? [FOLLOWUP_TOOL] : []),
-  ];
+  const allowed = scheduledToolNames(parseStringArray(agent.enabledTools), task.followUpDepth < PROACTIVE_FOLLOWUP_MAX_DEPTH);
   const toolCtx = allowed.length ? await loadToolContext(client, owner.id) : null;
   if (toolCtx) {
     toolCtx.now = now;
-    toolCtx.proactiveRun = { taskId: task.id, created: 0 };
+    toolCtx.proactiveRun = { taskId: task.id, created: 0, name: task.name };
+    toolCtx.source = "schedule";
+    toolCtx.agentId = agent.id;
+    // 待拍板卡片只发到所有人本人与助手的私聊（发到群 / 同事的共享任务也一样），不把所有人数据范围内的变更详情暴露给其他人
+    if (allowed.some(isGatewayWrite)) {
+      const dm = await ensureDirectChat(client, owner.id, agent.botUserId);
+      toolCtx.chat = { conversationId: dm.conversationId, botUserId: agent.botUserId, replyToId: null, threadRootId: null };
+    }
   }
   const tools: AiToolSpec[] = toolCtx ? toolSpecsFor(allowed, toolCtx) : [];
   const messages: AiChatMessage[] = [

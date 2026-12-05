@@ -29,6 +29,8 @@ export type AiActionMeta = {
   /** 默认风险等级；dynamic 表示按目标归属动态判级（见 riskHint） */
   risk: AiRiskLevel | "dynamic";
   riskHint?: string;
+  /** dynamic 动作可能判出的写风险等级（个人信任策略据此决定能否开启免确认，见 ./trust-shared） */
+  riskRange?: readonly Exclude<AiRiskLevel, "L0">[];
   description: string;
   /** 被本动作取代的旧工具名：存量 Agent 的 enabledTools 与模型调用旧名时平滑映射 */
   legacyAliases: readonly string[];
@@ -47,6 +49,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "内置助手：白名单直发，否则 L2 确认；Hermes：L2 确认后以本人身份发到本人所在会话",
+    riskRange: ["L2"],
     description: "向我所在的会话发送消息",
     legacyAliases: ["send_im_message"],
   },
@@ -63,6 +66,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "个人空间 L1 直接执行（可撤销）；团队空间 L2 确认",
+    riskRange: ["L1", "L2"],
     description: "在可编辑空间中新建页面或子页面（Markdown 正文）",
     legacyAliases: ["draft_cloud_doc"],
   },
@@ -74,6 +78,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "个人空间 L1 直接执行（版本快照一键撤销）；团队空间 L2 Diff 确认",
+    riskRange: ["L1", "L2"],
     description: "以文末追加 / 文首插入 / 替换章节 / 整篇替换修订文档，协同编辑实时同步",
     legacyAliases: [],
   },
@@ -100,6 +105,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "未指定项目时放入本人私有「个人待办」并指派本人：L1 直接执行（可撤销）；团队项目 / 指派他人 / 批量：L2 确认",
+    riskRange: ["L1", "L2"],
     description: "创建任务、子任务或批量拆解任务",
     legacyAliases: ["draft_todo_task"],
   },
@@ -111,6 +117,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "本人负责任务的状态 / 排期 / 优先级等：L1 直接执行（可撤销）；指派他人或修改他人任务：L2 Diff 确认",
+    riskRange: ["L1", "L2"],
     description: "更新任务状态、优先级、截止日期、标题描述、里程碑或负责人",
     legacyAliases: [],
   },
@@ -122,6 +129,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "本人参与的项目：L1 直接执行（可撤销）；其他：L2 确认",
+    riskRange: ["L1", "L2"],
     description: "在有权访问的任务下发表进展评论",
     legacyAliases: [],
   },
@@ -141,6 +149,7 @@ export const AI_ACTION_DEFS = [
     access: "write",
     risk: "dynamic",
     riskHint: "查询为只读；标记已读 L1 直接执行，10 分钟内可撤销",
+    riskRange: ["L1"],
     description: "查询我的收件箱通知，按单条或条件标记已读",
     legacyAliases: [],
   },
@@ -193,6 +202,27 @@ export const AI_PLAN_STEP_ACTIONS = AI_ACTION_DEFS.filter((d) => d.access === "w
 
 /** L1 执行回执卡的撤销时限 */
 export const AI_ACTION_UNDO_WINDOW_MS = 10 * 60_000;
+
+/**
+ * 动作草稿 / 复合计划的来源（AiActionDraft.source、AiActionPlan.source）：im 为 IM 对话（Phase 3 之前的内置助手记录都是 im，
+ * 其中 AI Studio 侧栏会话里的按会话的 studio 标记识别）；schedule 为定时巡检（无人值守，写动作只生成待拍板卡）。
+ */
+export const AI_ACTION_SOURCES = [
+  { key: "studio", label: "AI Studio 侧栏", emoji: "✨" },
+  { key: "im", label: "IM 对话", emoji: "💬" },
+  { key: "schedule", label: "定时巡检", emoji: "⏰" },
+  { key: "mcp", label: "Hermes MCP", emoji: "🟣" },
+] as const;
+
+export type AiActionSource = (typeof AI_ACTION_SOURCES)[number]["key"];
+
+export function isAiActionSource(v: unknown): v is AiActionSource {
+  return typeof v === "string" && AI_ACTION_SOURCES.some((s) => s.key === v);
+}
+
+export function aiActionSourceMeta(key: string | null | undefined): (typeof AI_ACTION_SOURCES)[number] {
+  return AI_ACTION_SOURCES.find((s) => s.key === key) ?? AI_ACTION_SOURCES[1];
+}
 
 export const AI_RISK_META: Record<AiRiskLevel, { label: string; short: string; color: "gray" | "green" | "blue" | "red" }> = {
   L0: { label: "只读", short: "L0", color: "gray" },

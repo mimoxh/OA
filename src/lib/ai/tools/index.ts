@@ -567,7 +567,8 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
       required: ["name"],
       additionalProperties: false,
     },
-    available: (ctx) => !!ctx.proactiveRun && !ctx.chat,
+    // 只在定时任务执行中可用（定时巡检为待拍板卡提供了所有人私聊作为会话，聊天中的上下文没有 proactiveRun）
+    available: (ctx) => !!ctx.proactiveRun,
     run: (ctx, args) => scheduleFollowUpReminderTool(ctx, args),
   },
 };

@@ -145,6 +145,24 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
     void open(agentId, { conversationId: store.get(sessionKey(agentId)) });
   }, [agentId, open]);
 
+  // 「AI 协作中心」唤起指定助手 / 跳回原话题：助手列表就绪后切换（话题不存在或无权访问时回到该助手最近的话题）
+  const target = studio.target;
+  useEffect(() => {
+    if (!target || !agents) return;
+    studio.takeTarget(target.id);
+    if (!agents.some((a) => a.id === target.agentId)) {
+      toast.error("该 AI 助手不可用或无权使用");
+      return;
+    }
+    if (target.agentId === agentId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (target.conversationId) void open(target.agentId, { conversationId: target.conversationId });
+      return;
+    }
+    if (target.conversationId) store.set(sessionKey(target.agentId), target.conversationId);
+    setAgentId(target.agentId);
+  }, [target, agents, agentId, open, studio]);
+
   // 情境胶囊：指针变化时由服务端按当前用户权限重验（无权 / 不存在时不显示）
   const pointerKey = pointer ? `${pointer.entityType}:${pointer.entityId ?? ""}:${pointer.route}` : "";
   useEffect(() => {

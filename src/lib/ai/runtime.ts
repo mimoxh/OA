@@ -118,8 +118,8 @@ export async function dispatchAiReplies(messageId: string, client: DbClient = db
   try {
     const msg = (await client.message.findUnique({
       where: { id: messageId },
-      include: { sender: { select: { id: true, name: true, isBot: true, active: true } }, conversation: { select: { type: true } } },
-    })) as (TriggerMessage & { conversation: { type: string } }) | null;
+      include: { sender: { select: { id: true, name: true, isBot: true, active: true } }, conversation: { select: { type: true, studio: true } } },
+    })) as (TriggerMessage & { conversation: { type: string; studio: boolean } }) | null;
     if (!msg || !msg.sender || msg.sender.isBot || !msg.sender.active || msg.recalledAt || msg.type !== "TEXT") return;
     const agents = (await client.aiAgent.findMany({
       where: { botUser: { isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } } },
@@ -133,7 +133,7 @@ export async function dispatchAiReplies(messageId: string, client: DbClient = db
       if (!(await shouldTrigger(client, msg, msg.conversation.type, agent.botUserId))) continue;
       // 看不到该 Agent 的成员（群聊中的其他人 / 可见范围外）发消息不触发
       if (!isAgentVisibleTo(agent, viewer)) continue;
-      jobs.push(runAgentReply(client, agent, msg, viewer, msg.conversation.type));
+      jobs.push(runAgentReply(client, agent, msg, viewer, msg.conversation.type, msg.conversation.studio));
     }
     await Promise.all(jobs);
   } catch (e) {
@@ -365,7 +365,7 @@ async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: T
   return `未知命令 \`/${name}\`。输入 /help 查看可用命令。`;
 }
 
-async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, viewer: AiViewer, convType: string) {
+async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, viewer: AiViewer, convType: string, studio = false) {
   const conversationId = msg.conversationId;
   const botUserId = agent.botUserId;
   const disabled = !agent.enabled || !agent.provider.enabled || !agent.botUser.active;
@@ -440,7 +440,8 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
     if (toolCtx) {
       toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
-      toolCtx.source = "im";
+      // 来源追溯：AI Studio 侧栏话题里的卡片记为 studio，便于在「AI 协作中心」按来源筛选
+      toolCtx.source = studio ? "studio" : "im";
       toolCtx.agentId = agent.id;
     }
     // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools

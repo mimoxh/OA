@@ -2,6 +2,7 @@
  * 多步复合执行计划（AiActionPlan）的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）：
  * 计划 / 步骤状态文案，以及后续步骤引用前序步骤产出的占位解析（{{$step.N.字段}}，N 从 0 开始）。
  */
+import { CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { AI_ACTION_OUTPUTS, type AiActionName } from "./catalog";
 
 export const PLAN_MIN_STEPS = 2;
@@ -115,4 +116,131 @@ export function checkStepRefs(index: number, args: unknown, actions: readonly st
     deps.add(ref.step);
   }
   return [...deps].sort((a, b) => a - b);
+}
+
+// ── 计划卡：依赖前序产出的未决步骤的参数摘要（中文标签） ──
+
+/** 写动作参数名 → 中文标签（覆盖全部写动作的顶层参数；同名参数在不同动作里含义不同时见 PLAN_ARG_LABELS_BY_ACTION） */
+export const PLAN_ARG_LABELS: Record<string, string> = {
+  title: "标题",
+  summary: "摘要",
+  description: "描述",
+  content: "内容",
+  heading: "章节标题",
+  mode: "修订方式",
+  documentId: "文档",
+  spaceId: "文档空间",
+  space: "文档空间",
+  parentId: "上级页面",
+  target: "发送对象",
+  conversationId: "会话",
+  eventId: "日程",
+  startAt: "开始时间",
+  endAt: "结束时间",
+  durationMinutes: "时长（分钟）",
+  allDay: "全天",
+  location: "地点",
+  attendees: "参会人",
+  addAttendees: "新增参会人",
+  removeAttendees: "移除参会人",
+  cancel: "取消日程",
+  status: "状态",
+  flow: "审批流程",
+  formData: "表单内容",
+  instanceId: "审批单",
+  decision: "审批决定",
+  comment: "审批意见",
+  reason: "理由",
+  project: "项目",
+  projectId: "项目",
+  taskId: "任务",
+  priority: "优先级",
+  dueDate: "截止日期",
+  startDate: "开始日期",
+  assignee: "负责人",
+  milestone: "里程碑",
+  subtasks: "子任务",
+  customer: "客户",
+  customerId: "客户",
+  name: "名称",
+  industry: "行业",
+  level: "客户等级",
+  source: "客户来源",
+  phone: "电话",
+  email: "邮箱",
+  address: "地址",
+  remark: "备注",
+  owner: "负责人",
+  contact: "联系人",
+  opportunity: "商机",
+  opportunityId: "商机",
+  amount: "金额（元）",
+  expectedCloseDate: "预计成交日期",
+  probability: "赢率（%）",
+  stage: "阶段",
+  type: "类型",
+  nextAt: "下次跟进",
+  action: "操作",
+  ids: "通知",
+  unreadOnly: "只看未读",
+  all: "全部",
+  limit: "条数",
+};
+
+export const PLAN_ARG_LABELS_BY_ACTION: Partial<Record<AiActionName, Record<string, string>>> = {
+  pms_create_task: { parentId: "父任务", description: "任务描述" },
+  pms_update_task: { status: "任务状态", description: "任务描述" },
+  pms_add_task_comment: { content: "评论内容" },
+  docs_create_page: { content: "页面正文", title: "页面标题" },
+  docs_patch_content: { content: "修订内容" },
+  im_send_message: { content: "消息正文" },
+  calendar_create_event: { title: "日程标题", description: "日程说明" },
+  calendar_update_event: { description: "日程说明" },
+  calendar_respond_event: { status: "回复" },
+  crm_upsert_customer: { status: "客户状态", name: "客户名称" },
+  crm_upsert_opportunity: { name: "商机名称" },
+  crm_change_opportunity_stage: { reason: "赢输单说明" },
+  crm_create_followup: { type: "跟进方式", content: "跟进内容" },
+  oa_withdraw_approval: { reason: "撤回原因" },
+  inbox_triage_notifications: { type: "通知类型" },
+};
+
+/** 参数名的中文标签；未知参数名返回 undefined（调用方回退到 Schema 描述或原名） */
+export function planArgLabel(key: string, action?: string | null): string | undefined {
+  return (action ? PLAN_ARG_LABELS_BY_ACTION[action as AiActionName]?.[key] : undefined) ?? PLAN_ARG_LABELS[key];
+}
+
+const PATCH_MODES: Record<string, string> = { append: "文末追加", prepend: "文首插入", replace_section: "替换章节", replace_all: "整篇替换" };
+const RSVP: Record<string, string> = { accepted: "接受", tentative: "待定", declined: "拒绝" };
+const DECISIONS: Record<string, string> = { approve: "同意", reject: "驳回" };
+const NOTIFY_ACTIONS: Record<string, string> = { list: "查询", mark_read: "标记已读" };
+const labelsOf = (m: Record<string, { label: string }>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.label]));
+
+/** 枚举参数值的中文（整串就是枚举代码时才替换；含占位引用或自由文本的原样返回） */
+export function planArgValue(key: string, value: string, action?: string | null): string {
+  const v = value.trim();
+  if (v === "true" || v === "false") return v === "true" ? "是" : "否";
+  const dict: Record<string, string> | null =
+    key === "priority"
+      ? labelsOf(TASK_PRIORITY)
+      : key === "stage"
+        ? labelsOf(OPPORTUNITY_STAGE)
+        : key === "decision"
+          ? DECISIONS
+          : key === "mode" && action === "docs_patch_content"
+            ? PATCH_MODES
+            : key === "level"
+              ? labelsOf(CUSTOMER_LEVEL)
+              : key === "action" && action === "inbox_triage_notifications"
+                ? NOTIFY_ACTIONS
+                : key === "type" && action === "crm_create_followup"
+                  ? FOLLOWUP_TYPE
+                  : key === "status"
+                    ? action === "calendar_respond_event"
+                      ? RSVP
+                      : action === "crm_upsert_customer"
+                        ? labelsOf(CUSTOMER_STATUS)
+                        : labelsOf(TASK_STATUS)
+                    : null;
+  return dict?.[v] ?? value;
 }

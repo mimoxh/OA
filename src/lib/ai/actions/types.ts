@@ -33,6 +33,8 @@ export type ActionPreview = {
   confirmLabel?: string | null;
   /** 执行前即可打开的目标链接（已有单据） */
   href?: string | null;
+  /** 卡片上的来源 / 治理提示：定时巡检生成的建议、个人信任策略触发限流后转为待确认等 */
+  notice?: string | null;
 };
 
 export type ActionPlan<P = unknown> = {
@@ -74,7 +76,15 @@ export type UndoSpec =
   | { type: "task_snapshot"; taskId: string; before: TaskSnapshot; after: TaskSnapshot }
   | { type: "event_rsvp"; eventId: string; before: string; after: string }
   | { type: "notification_read"; ids: string[] }
-  | { type: "comment_delete"; commentId: string };
+  | { type: "comment_delete"; commentId: string }
+  | {
+      type: "opportunity_stage";
+      opportunityId: string;
+      before: { stage: string; probability: number; lostReason: string | null };
+      after: { stage: string };
+      /** 赢单时客户状态被改为「成交客户」：撤销时恢复原状态 */
+      customer?: { id: string; before: string; after: string } | null;
+    };
 
 /** 确认时卡片上的附加输入（L3 审批决定可以改选同意 / 驳回并填写意见）；draftId 供生成预填链接等使用 */
 export type ExecuteOptions = { draftId: string; reason?: string | null; decision?: "approve" | "reject" | null };

@@ -389,14 +389,24 @@ const changeStage = defineWriteAction({
     };
   },
   async execute(ctx, p: { opportunityId: string; name: string; stage: (typeof crm.STAGES)[number]; reason: string | null }) {
+    const customer = await ctx.client.opportunity.findUnique({ where: { id: p.opportunityId }, select: { customer: { select: { id: true, status: true } } } });
     const r = await crm.changeOpportunityStage(ctx.client, actorOf(ctx), p.opportunityId, p.stage, p.reason);
     if (!r) throw new ToolDenied(`商机已处于「${stageLabel(p.stage)}」阶段`);
+    const won = p.stage === "WON" && customer && customer.customer.status !== "CUSTOMER";
     return {
       result: {
         title: p.name,
         href: oppHref(p.opportunityId),
         summary: `${stageLabel(r.before.stage)} → ${stageLabel(r.after.stage)}`,
         data: { id: p.opportunityId, opportunityId: p.opportunityId, customerId: r.after.customerId, stage: r.after.stage },
+      },
+      // 只有直接执行（个人信任策略免确认）的回执才会记录撤销信息；人工确认的 L2 不可撤销
+      undo: {
+        type: "opportunity_stage",
+        opportunityId: p.opportunityId,
+        before: { stage: r.before.stage, probability: r.before.probability, lostReason: r.before.lostReason },
+        after: { stage: r.after.stage },
+        customer: won ? { id: customer.customer.id, before: customer.customer.status, after: "CUSTOMER" } : null,
       },
     };
   },
