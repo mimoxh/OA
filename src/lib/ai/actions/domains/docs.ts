@@ -5,12 +5,13 @@
  */
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
-import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
+import { listSpaceMembers, spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { extractText, parseContent, type JSONNode } from "@/lib/docs/content";
 import { checkDoc, markdownToDoc } from "@/lib/docs/markdown";
 import { DOC_PATCH_MODE_LABELS, DOC_PATCH_MODES, listHeadings, markdownToNodes, type DocPatchMode } from "@/lib/docs/patch";
 import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import * as docs from "@/lib/docs/service";
+import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
 import { buildPlainTiptapDoc } from "@/lib/im/service";
 import { searchDocsHybrid } from "../../doc-semantic-search";
 import { TOOL_TIMEOUT_MS } from "../../tools/limits";
@@ -326,4 +327,233 @@ const patchContent = defineWriteAction({
   },
 });
 
-export const docsActions = [listSpaces, listTree, searchDocs, readDoc, createPage, patchContent];
+// ── 目录整理：移动 / 回收站 / 恢复 ──
+
+/** 协同编辑中的客户端：文档被移入回收站 / 恢复后刷新（尽力而为） */
+async function broadcastTrashed(userId: string, documentId: string) {
+  await (await import("@/lib/docs/collab-client")).broadcastToDoc(userId, documentId, { type: "trashed" });
+}
+
+const docSelect = { id: true, title: true, kind: true, parentId: true, spaceId: true, space: { select: { id: true, name: true, ownerId: true } } } as const;
+
+async function findVisibleDoc(ctx: ActionContext, id: string, what = "文档") {
+  const doc = await ctx.client.document.findFirst({ where: { AND: [visibleDocWhere(ctx), { id: id.trim() }] }, select: docSelect });
+  if (!doc) throw new ToolDenied(`${what}不存在或当前用户无权查看`);
+  return doc;
+}
+
+const spaceLabel = (ctx: ActionContext, space: { name: string; ownerId: string | null }) => (space.ownerId === ctx.user.id ? PERSONAL_SPACE_NAME : space.name);
+
+async function locationLabel(ctx: ActionContext, space: { name: string; ownerId: string | null }, parentId: string | null) {
+  const parent = parentId ? await ctx.client.document.findUnique({ where: { id: parentId }, select: { title: true } }) : null;
+  return `${spaceLabel(ctx, space)} / ${parent ? parent.title || "无标题" : "根目录"}`;
+}
+
+type MovePayload = { documentId: string; title: string; move: docs.MoveDocumentInput };
+
+const moveDoc = defineWriteAction({
+  name: "docs_move_document",
+  access: "write",
+  schema: z
+    .object({
+      documentId: z.string().min(1).max(100).describe("要移动的文档 id（页面 / 多维表格 / 白板 / 上传文件）"),
+      parentId: z.string().max(100).optional().describe("新的父页面 id；不填或空字符串表示移到空间根目录"),
+      spaceId: z.string().max(100).optional().describe("移到空间根目录时的目标空间 id 或名称（默认文档当前所在的空间）"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  guard: editGuard,
+  async prepare(ctx, input) {
+    editGuard(ctx);
+    const doc = await findVisibleDoc(ctx, input.documentId);
+    await asDenied(() => docs.requireDocWrite(ctx.client, ctx.user, doc.id));
+    const parentId = input.parentId?.trim() || null;
+    let target: { id: string; name: string; ownerId: string | null };
+    let move: docs.MoveDocumentInput;
+    if (parentId) {
+      const parent = await findVisibleDoc(ctx, parentId, "目标父页面");
+      await asDenied(() => docs.requirePageContainer(ctx.client, parent.spaceId, parent.id));
+      if (parent.id === doc.id || (await isDescendant(ctx.client, doc.id, parent.id))) throw new ToolDenied("不能移动到自己或自己的子页面下");
+      target = parent.space;
+      move = { id: doc.id, targetId: parent.id, spaceId: parent.spaceId, position: "inside" };
+    } else {
+      const want = input.spaceId?.trim();
+      const spaces = (await visibleSpaces(ctx)).filter((sp) => spaceAccess(sp, ctx.user).canEdit);
+      const sp = want ? (spaces.find((x) => x.id === want || x.name === want) ?? (want === PERSONAL_SPACE_NAME ? spaces.find((x) => x.ownerId === ctx.user.id) : undefined)) : spaces.find((x) => x.id === doc.spaceId);
+      if (!sp) throw new ToolDenied(want ? `没有找到你可编辑的空间「${want}」` : "你没有在该空间中编辑的权限");
+      target = sp;
+      move = { id: doc.id, spaceId: sp.id, position: "end" };
+    }
+    if (move.spaceId !== doc.spaceId) await asDenied(() => docs.requireSpaceEdit(ctx.client, ctx.user, move.spaceId));
+    if ((doc.parentId ?? null) === parentId && move.spaceId === doc.spaceId) throw new ToolDenied("文档已经在该位置");
+    const personal = doc.space.ownerId === ctx.user.id && target.ownerId === ctx.user.id;
+    const title = doc.title || "无标题";
+    return {
+      risk: personal ? "L1" : "L2",
+      payload: { documentId: doc.id, title, move } satisfies MovePayload,
+      preview: {
+        title: `移动「${title}」`,
+        diff: [{ label: "位置", before: await locationLabel(ctx, doc.space, doc.parentId), after: await locationLabel(ctx, target, parentId) }],
+        warning: move.spaceId !== doc.spaceId ? "跨空间移动：子页面与附件一起迁移，原空间的成员可能无法再访问" : null,
+        href: docHref(doc.id),
+        confirmLabel: "确认移动",
+      },
+      context: { entityType: "document", entityId: doc.id },
+    };
+  },
+  async execute(ctx, p: MovePayload) {
+    const r = await asDenied(() => docs.moveDocument(ctx.client, ctx.user, p.move));
+    return {
+      result: { title: `已移动「${p.title}」`, href: docHref(p.documentId), data: { id: p.documentId, documentId: p.documentId, parentId: r.to.parentId, spaceId: r.to.spaceId } },
+      undo: { type: "doc_move", documentId: p.documentId, from: r.from, to: r.to },
+    };
+  },
+});
+
+const trashDoc = defineWriteAction({
+  name: "docs_trash_document",
+  access: "write",
+  mode: "external",
+  schema: z.object({ documentId: z.string().min(1).max(100).describe("要移入回收站的文档 id（子页面一并移入）") }).strict(),
+  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  guard: editGuard,
+  async prepare(ctx, input) {
+    editGuard(ctx);
+    const doc = await findVisibleDoc(ctx, input.documentId);
+    await asDenied(() => docs.requireDocWrite(ctx.client, ctx.user, doc.id));
+    const children = (await collectDescendantIds(ctx.client, doc.id, { deletedAt: null })).length;
+    const personal = doc.space.ownerId === ctx.user.id;
+    const title = doc.title || "无标题";
+    return {
+      risk: personal ? "L1" : "L2",
+      payload: { documentId: doc.id, title },
+      preview: {
+        title: `「${title}」移入回收站`,
+        fields: [
+          { label: "位置", value: await locationLabel(ctx, doc.space, doc.parentId) },
+          ...(children ? [{ label: "子页面", value: `${children} 个一并移入` }] : []),
+        ],
+        warning: personal ? null : "移入回收站后空间成员将无法再打开（可从回收站恢复；彻底删除只能由本人在回收站手动操作）",
+        href: docHref(doc.id),
+        confirmLabel: "确认移入回收站",
+      },
+      context: { entityType: "document", entityId: doc.id },
+    };
+  },
+  async execute(ctx, p: { documentId: string; title: string }) {
+    const r = await asDenied(() => docs.trashDocument(ctx.client, ctx.user, p.documentId));
+    await broadcastTrashed(ctx.user.id, p.documentId);
+    return {
+      result: { title: `「${p.title}」已移入回收站`, href: "/docs/trash", summary: r.ids.length > 1 ? `连同 ${r.ids.length - 1} 个子页面` : null, data: { id: p.documentId, documentId: p.documentId } },
+      undo: { type: "doc_untrash", documentId: p.documentId, deletedAt: r.deletedAt.toISOString() },
+    };
+  },
+});
+
+const restoreDoc = defineWriteAction({
+  name: "docs_restore_document",
+  access: "write",
+  mode: "external",
+  schema: z
+    .object({
+      documentId: z.string().max(100).optional().describe("回收站中文档的 id"),
+      query: z.string().max(100).optional().describe("不知道 id 时按标题在回收站中查找"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  guard: editGuard,
+  async prepare(ctx, input) {
+    editGuard(ctx);
+    const q = (input.documentId ?? input.query ?? "").trim();
+    if (!q) throw new ToolDenied("请提供回收站中文档的 documentId 或标题 query");
+    const trashed = { deletedAt: { not: null }, isTemplate: false, kind: { not: "row" }, space: visibleSpaceWhere(ctx.user) } satisfies Prisma.DocumentWhereInput;
+    const rows = await ctx.client.document.findMany({ where: { AND: [trashed, { OR: [{ id: q }, { title: { contains: q } }] }] }, orderBy: { deletedAt: "desc" }, take: 8, select: { ...docSelect, deletedAt: true } });
+    const exact = rows.filter((r) => r.id === q || r.title === q);
+    const doc = exact.length === 1 ? exact[0] : !exact.length && rows.length === 1 ? rows[0] : null;
+    if (!doc) throw new ToolDenied(rows.length ? `回收站中匹配到多篇文档：${names(rows.map((r) => r.title || "无标题"))}，请指定 id` : `回收站中没有你可见的文档「${q}」`);
+    const r = await asDenied(() => docs.requireDocRead(ctx.client, ctx.user, doc.id));
+    if (!r.access.canEdit) throw new ToolDenied("没有在该空间中编辑的权限");
+    const parent = doc.parentId ? await ctx.client.document.findUnique({ where: { id: doc.parentId }, select: { title: true, deletedAt: true } }) : null;
+    const personal = doc.space.ownerId === ctx.user.id;
+    const title = doc.title || "无标题";
+    return {
+      risk: personal ? "L1" : "L2",
+      payload: { documentId: doc.id, title },
+      preview: {
+        title: `从回收站恢复「${title}」`,
+        fields: [{ label: "恢复到", value: `${spaceLabel(ctx, doc.space)} / ${parent && !parent.deletedAt ? parent.title || "无标题" : "根目录"}` }],
+        confirmLabel: "确认恢复",
+      },
+      context: { entityType: "document", entityId: doc.id },
+    };
+  },
+  async execute(ctx, p: { documentId: string; title: string }) {
+    const run = (tx: typeof ctx.client) => docs.restoreDocument(tx, ctx.user, p.documentId);
+    const client = ctx.client as typeof import("@/lib/db").db;
+    const restored = await asDenied(() => ("$transaction" in client ? client.$transaction((tx) => run(tx)) : run(ctx.client)));
+    if (!restored) throw new ToolDenied("文档已不在回收站中");
+    await broadcastTrashed(ctx.user.id, p.documentId);
+    return {
+      result: { title: `已恢复「${p.title}」`, href: docHref(p.documentId), data: { id: p.documentId, documentId: p.documentId } },
+      undo: { type: "doc_trash", documentId: p.documentId, restored: true },
+    };
+  },
+});
+
+// ── 评论 ──
+
+type CommentPayload = { documentId: string; title: string; content: string; quote: string | null; replyTo: string | null; mentionIds: string[] };
+
+const addComment = defineWriteAction({
+  name: "docs_add_comment",
+  access: "write",
+  schema: z
+    .object({
+      documentId: z.string().min(1).max(100).describe("文档 id"),
+      content: z.string().trim().min(1).max(4000).describe("评论内容，可用 @姓名 提及同事"),
+      quote: z.string().max(500).optional().describe("引用的原文片段（可选）"),
+      replyTo: z.string().max(100).optional().describe("回复某条评论时填该评论 id"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canView(ctx),
+  guard: (ctx) => requireAccess(ctx, "docs:view", "docs", "云文档"),
+  async prepare(ctx, input) {
+    requireAccess(ctx, "docs:view", "docs", "云文档");
+    const doc = await findVisibleDoc(ctx, input.documentId);
+    const r = await asDenied(() => docs.requireDocRead(ctx.client, ctx.user, doc.id));
+    if (input.replyTo) {
+      const parent = await ctx.client.comment.findUnique({ where: { id: input.replyTo }, select: { targetType: true, targetId: true } });
+      if (!parent || parent.targetType !== "document" || parent.targetId !== doc.id) throw new ToolDenied("要回复的评论不存在");
+    }
+    const members = await listSpaceMembers(r.doc.space, ctx.client);
+    const mentioned = members.filter((m) => m.id !== ctx.user.id && input.content.includes(`@${m.name}`));
+    const personal = doc.space.ownerId === ctx.user.id;
+    const title = doc.title || "无标题";
+    return {
+      risk: personal ? "L1" : "L2",
+      payload: { documentId: doc.id, title, content: input.content.trim(), quote: input.quote?.trim() || null, replyTo: input.replyTo ?? null, mentionIds: mentioned.map((m) => m.id) } satisfies CommentPayload,
+      preview: {
+        title: `评论「${title}」`,
+        summary: clip(input.content, 300),
+        fields: [
+          { label: "位置", value: spaceLabel(ctx, doc.space) + (personal ? "（仅自己可见）" : "") },
+          ...(input.quote?.trim() ? [{ label: "引用", value: clip(input.quote, 120) }] : []),
+          ...(mentioned.length ? [{ label: "提及", value: names(mentioned.map((m) => m.name)) }] : []),
+          ...(input.replyTo ? [{ label: "回复", value: "讨论串中的评论" }] : []),
+        ],
+        href: docHref(doc.id),
+        confirmLabel: "确认发表",
+      },
+      context: { entityType: "document", entityId: doc.id },
+    };
+  },
+  async execute(ctx, p: CommentPayload) {
+    const r = await asDenied(() => docs.addDocComment(ctx.client, ctx.user, { documentId: p.documentId, content: p.content, quote: p.quote, parentId: p.replyTo, mentionIds: p.mentionIds }));
+    return {
+      result: { title: `评论「${p.title}」`, href: `/docs/${p.documentId}?comment=${r.threadId}`, data: { id: r.comment.id, commentId: r.comment.id, documentId: p.documentId } },
+      undo: { type: "doc_comment_delete", commentId: r.comment.id },
+    };
+  },
+});
+
+export const docsActions = [listSpaces, listTree, searchDocs, readDoc, createPage, patchContent, moveDoc, trashDoc, restoreDoc, addComment];

@@ -12,6 +12,9 @@ import { PendingInboxPanel } from "@/components/ai-studio/center/inbox-panel";
 import { AgentsPanel } from "@/components/ai-studio/center/agents-panel";
 import { ActivityPanel } from "@/components/ai-studio/center/activity-panel";
 import { TrustPanel } from "@/components/ai-studio/center/trust-panel";
+import { StudioPlaybooksSection } from "@/components/ai-studio/playbooks";
+import { availablePlaybooks } from "@/lib/ai/studio/playbooks";
+import { getDisabledApps } from "@/lib/apps-store";
 
 /**
  * AI 协作中心：待我拍板收件箱、多智能体与定时巡检、执行轨迹与撤销流、个人信任策略。
@@ -24,7 +27,8 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
   const tab = parseStudioTab(one(sp.tab));
   const source = one(sp.source);
   const me = { id: user.id, name: user.name };
-  const overview = await loadStudioOverview(db, user.id);
+  const [overview, disabledApps] = await Promise.all([loadStudioOverview(db, user.id), getDisabledApps(db)]);
+  const playbooks = availablePlaybooks(user.permissions, disabledApps).map((p) => p.key);
 
   let panel: ReactNode;
   if (tab === "inbox") {
@@ -55,6 +59,7 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
           description="待拍板变更、多智能体巡检、执行轨迹撤销与个人信任治理，一站式掌控 AI 在 OA 中的每一次写操作"
         />
         <StudioOverviewCards overview={overview} />
+        <StudioPlaybooksSection keys={playbooks} />
         <StudioTabs current={tab} pending={overview.pending} />
         <div className="mt-4 min-w-0" data-studio-panel={tab}>
           {panel}

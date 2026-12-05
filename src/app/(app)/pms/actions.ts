@@ -4,30 +4,15 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
-import { nextCode } from "@/lib/sequence";
 import { audit, notify } from "@/lib/services/notify";
-import { MILESTONE_STATUS, PROJECT_STATUS } from "@/lib/labels";
-import { parseDateInput } from "@/lib/format";
+import { PROJECT_STATUS } from "@/lib/labels";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
-import { assertEditTasks, assertManageProject, assertViewProject } from "@/lib/pms/access";
+import { assertManageProject, assertViewProject } from "@/lib/pms/access";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
-import { DEFAULT_TASK_TYPES, PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";
+import { PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";
 import { createProjectSpace, syncProjectSpaceMember } from "@/lib/pms/space";
 import * as pmsService from "@/lib/pms/service";
 
-const optStr = (max = 500) =>
-  z
-    .string()
-    .trim()
-    .max(max, `内容不能超过 ${max} 个字符`)
-    .nullish()
-    .transform((v) => (v ? v : null));
-const optDate = z
-  .string()
-  .nullish()
-  .transform((v) => parseDateInput(v ?? null));
-
-const PROJECT_STATUSES = ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] as const;
 const ROLES = ["owner", "member", "viewer"] as const;
 
 function revalidatePms() {
@@ -36,53 +21,13 @@ function revalidatePms() {
 
 // ───────────── 项目 ─────────────
 
-const projectFields = z.object({
-    name: z.string().trim().min(1, "请填写项目名称").max(100, "项目名称过长"),
-    description: optStr(2000),
-    icon: z.string().trim().min(1).max(8).default("🚀"),
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "颜色格式不正确").default("#2383e2"),
-    status: z.enum(PROJECT_STATUSES).default("PLANNING"),
-    ownerId: z.string().min(1, "请选择项目负责人"),
-    customerId: optStr(50),
-    startDate: optDate,
-    endDate: optDate,
-    budget: z.coerce.number({ error: "预算必须是数字" }).min(0, "预算不能为负数").default(0),
-    visibility: z.enum(["PRIVATE", "PUBLIC"]).default("PRIVATE"),
-});
-// 带 refine 的 schema 不能再 .partial()，因此更新时用 projectFields.partial() 并手动校验日期
-const projectSchema = projectFields.refine((v) => !v.startDate || !v.endDate || v.startDate <= v.endDate, "结束日期不能早于开始日期");
+const projectFields = pmsService.projectFields;
 
-export type ProjectInput = z.input<typeof projectSchema> & { memberIds?: string[]; createDoc?: boolean };
+export type ProjectInput = pmsService.ProjectInput;
 
 export async function createProject(input: ProjectInput) {
   return runAction("pms:write", async (user) => {
-    const data = parseInput(projectSchema, input);
-    await assertOwnerInScope(db, user, "pms", data.ownerId);
-    const memberIds = [...new Set((input.memberIds ?? []).filter((id) => id && id !== data.ownerId))];
-    const project = await db.$transaction(async (tx) => {
-      const code = await nextCode(tx, "PRJ", 3);
-      const p = await tx.project.create({
-        data: {
-          ...data,
-          code,
-          taskTypesReady: true,
-          taskTypes: { create: DEFAULT_TASK_TYPES.map((t, i) => ({ name: t.name, color: t.color, sortOrder: i })) },
-          members: {
-            create: [{ userId: data.ownerId, role: "owner" }, ...memberIds.map((userId) => ({ userId, role: "member" }))],
-          },
-        },
-      });
-      if (input.createDoc) await createProjectSpace(tx, p, { actorId: user.id, createOverview: true });
-      await audit(tx, { entityType: "project", entityId: p.id, action: "created", detail: p.name, userId: user.id });
-      await notify(tx, {
-        userIds: [data.ownerId, ...memberIds],
-        actorId: user.id,
-        type: "task",
-        title: `${user.name} 邀请你加入项目「${p.name}」`,
-        link: `/pms/projects/${p.id}`,
-      });
-      return p;
-    });
+    const project = await db.$transaction((tx) => pmsService.createProject(tx, user, input));
     revalidatePms();
     return { id: project.id };
   });
@@ -214,42 +159,18 @@ export async function removeProjectMember(memberId: string) {
 
 // ───────────── 里程碑 ─────────────
 
-const milestoneSchema = z.object({
-  name: z.string().trim().min(1, "请填写里程碑名称").max(100),
-  description: optStr(1000),
-  dueDate: optDate,
-  status: z.enum(["OPEN", "DONE"]).optional(),
-});
-export type MilestoneInput = z.input<typeof milestoneSchema>;
+export type MilestoneInput = pmsService.MilestoneInput;
 
 export async function createMilestone(projectId: string, input: MilestoneInput) {
   return runAction("pms:view", async (user) => {
-    await assertManageProject(user, projectId);
-    const data = parseInput(milestoneSchema, input);
-    await db.milestone.create({ data: { ...data, projectId } });
+    await db.$transaction((tx) => pmsService.createMilestone(tx, user, projectId, input));
     revalidatePms();
   });
 }
 
 export async function updateMilestone(id: string, input: Partial<MilestoneInput>) {
   return runAction("pms:view", async (user) => {
-    const m = await db.milestone.findUnique({ where: { id } });
-    if (!m) throw new Error("里程碑不存在");
-    await assertManageProject(user, m.projectId);
-    const data = parseInput(milestoneSchema.partial(), input);
-    const patch = pickProvided(data, input);
-    await db.$transaction(async (tx) => {
-      await tx.milestone.update({ where: { id }, data: patch });
-      if (patch.status && patch.status !== m.status) {
-        await audit(tx, {
-          entityType: "project",
-          entityId: m.projectId,
-          action: "milestone",
-          detail: `里程碑「${m.name}」${MILESTONE_STATUS[patch.status].label}`,
-          userId: user.id,
-        });
-      }
-    });
+    await db.$transaction((tx) => pmsService.updateMilestone(tx, user, id, input));
     revalidatePms();
   });
 }
@@ -348,35 +269,16 @@ export async function deleteTaskType(id: string) {
 
 // ───────────── 工时 ─────────────
 
-const timeLogSchema = z.object({
-  hours: z.coerce.number({ error: "请输入工时" }).positive("工时必须大于 0").max(24, "单次登记不能超过 24 小时"),
-  date: z
-    .string()
-    .nullish()
-    .transform((v) => parseDateInput(v ?? null) ?? new Date()),
-  note: optStr(500),
-});
-
-export async function addTimeLog(taskId: string, input: z.input<typeof timeLogSchema>) {
+export async function addTimeLog(taskId: string, input: pmsService.TimeLogInput) {
   return runAction("pms:view", async (user) => {
-    const t = await db.task.findUnique({ where: { id: taskId } });
-    if (!t) throw new Error("任务不存在");
-    await assertEditTasks(user, t.projectId);
-    const data = parseInput(timeLogSchema, input);
-    await db.$transaction(async (tx) => {
-      await tx.timeLog.create({ data: { ...data, taskId, userId: user.id } });
-      await audit(tx, { entityType: "task", entityId: taskId, action: "timelog", detail: `登记了 ${data.hours} 小时工时`, userId: user.id });
-    });
+    await db.$transaction((tx) => pmsService.addTimeLog(tx, user, taskId, input));
     revalidatePms();
   });
 }
 
 export async function deleteTimeLog(id: string) {
   return runAction("pms:view", async (user) => {
-    const log = await db.timeLog.findUnique({ where: { id }, include: { task: true } });
-    if (!log) throw new Error("工时记录不存在");
-    if (log.userId !== user.id) await assertManageProject(user, log.task.projectId);
-    await db.timeLog.delete({ where: { id } });
+    await pmsService.deleteTimeLog(db, user, id);
     revalidatePms();
   });
 }

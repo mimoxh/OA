@@ -51,6 +51,7 @@ import { BoardView } from "./views/board-view";
 import { CalendarView } from "./views/calendar-view";
 import { GalleryView } from "./views/gallery-view";
 import { TableView } from "./views/table-view";
+import { AI_CHANGED_EVENT } from "@/components/ai-studio/studio-provider";
 
 function ViewTypeIcon({ type, className = "size-3.5" }: { type: DatabaseViewType; className?: string }) {
   switch (type) {
@@ -111,6 +112,16 @@ export function DatabaseWorkspace({
       setLoading(false);
     }
   }, [databaseId]);
+
+  // AI 在侧栏 / 聊天中新增、修改、删除或撤销本表记录后（实时事件 ai.changed），免手动刷新重新拉取
+  useEffect(() => {
+    const onAiChanged = (e: Event) => {
+      const d = (e as CustomEvent<{ entityId?: unknown }>).detail;
+      if (d?.entityId === databaseId) void reload();
+    };
+    window.addEventListener(AI_CHANGED_EVENT, onAiChanged);
+    return () => window.removeEventListener(AI_CHANGED_EVENT, onAiChanged);
+  }, [databaseId, reload]);
 
   useEffect(() => {
     if (initialData) return;

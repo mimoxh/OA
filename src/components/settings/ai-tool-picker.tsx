@@ -5,7 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { AI_ACTION_DOMAIN_EXTRAS, AI_ACTION_DOMAINS, AI_RISK_META, actionsOfDomain, type AiActionDomain } from "@/lib/ai/actions/catalog";
-import { AI_TOOL_DEFS, type AiCapabilityName } from "@/lib/ai/shared";
+import { AI_STANDARD_AGENT_TOOLS, AI_TOOL_DEFS, missingStandardTools, type AiCapabilityName } from "@/lib/ai/shared";
 
 type Item = { name: AiCapabilityName; label: string; emoji: string; description: string; risk: string; riskColor: "gray" | "green" | "blue" | "red" | "orange"; riskTitle: string };
 
@@ -27,8 +27,34 @@ export function AiToolPicker({ value, onChange }: { value: readonly string[]; on
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const set = new Set(value);
   const emit = (next: Set<string>) => onChange([...next] as AiCapabilityName[]);
+  const missing = missingStandardTools(value);
+  const enabledStandard = AI_STANDARD_AGENT_TOOLS.length - missing.length;
   return (
     <div className="space-y-2" data-ai-tool-picker>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md bg-sidebar px-2.5 py-2" data-tool-picker-toolbar>
+        <span className="min-w-0 flex-1 text-xs text-ink-2" data-tool-count>
+          已启用 <b className="tabular-nums text-ink">{enabledStandard}</b> / {AI_STANDARD_AGENT_TOOLS.length} 个标准业务工具
+        </span>
+        <button
+          type="button"
+          onClick={() => onChange([...AI_STANDARD_AGENT_TOOLS])}
+          className="shrink-0 rounded-md border border-line-strong bg-white px-2 py-1 text-xs text-ink hover:bg-hover pointer-coarse:py-1.5"
+          title="启用全模块标准工具集：全部业务动作 + 工作台摘要（写操作仍按 L1 / L2 / L3 治理）"
+          data-tool-select-recommended
+        >
+          一键全选推荐工具
+        </button>
+        <button
+          type="button"
+          disabled={!missing.length}
+          onClick={() => onChange([...value, ...missing] as AiCapabilityName[])}
+          className="shrink-0 rounded-md bg-accent px-2 py-1 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-40 pointer-coarse:py-1.5"
+          title={missing.length ? `补齐尚未启用的 ${missing.length} 个业务工具（保留已勾选的其他工具）` : "已启用全部标准业务工具"}
+          data-tool-sync-new
+        >
+          同步新增业务工具{missing.length ? `（+${missing.length}）` : ""}
+        </button>
+      </div>
       {AI_ACTION_DOMAINS.map((d) => {
         const items = itemsOf(d.key);
         const picked = items.filter((i) => set.has(i.name)).length;

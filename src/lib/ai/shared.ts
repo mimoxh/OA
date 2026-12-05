@@ -135,6 +135,17 @@ export function isBuiltinOnlyTool(name: string): boolean {
 /** 新建 Agent（含一键同步 / 一键开聊自动创建的默认助手）默认开启的只读查询能力：工作台摘要 + 各业务域 L0 动作 */
 export const AI_DEFAULT_AGENT_TOOLS: AiCapabilityName[] = ["get_my_workbench_summary", ...AI_ACTION_DEFS.filter((d) => d.access === "read").map((d) => d.name)];
 
+/**
+ * 全模块标准工具集（新建助手默认勾选、设置页「一键全选推荐工具」）：工作台摘要 + 全部 Unified Action Gateway 业务动作。
+ * 写动作始终按 L1 / L2 / L3 治理（L3 永远需要本人二次强确认），且只在提问人本人的权限与数据范围内执行。
+ */
+export const AI_STANDARD_AGENT_TOOLS: AiCapabilityName[] = ["get_my_workbench_summary", ...AI_ACTION_NAMES];
+
+/** 存量助手尚未启用的标准业务工具（设置页「同步新增业务工具」一键补齐） */
+export function missingStandardTools(enabled: readonly string[]): AiCapabilityName[] {
+  return AI_STANDARD_AGENT_TOOLS.filter((n) => !enabled.includes(n));
+}
+
 /** 对话中实际可用的工具：内置助手在勾选的业务工具之外始终带上主动发消息 / 定时任务工具（不含仅调度期可用的跟进工具） */
 export function chatToolNames(enabled: readonly string[], hermes: boolean): string[] {
   const picked = enabled.filter((n) => !isBuiltinOnlyTool(n));

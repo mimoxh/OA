@@ -1,8 +1,8 @@
 import "server-only";
-import { db } from "@/lib/db";
+import { db, type DbClient } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { USER_ACCESS_SELECT, userAccessOf } from "@/lib/auth/access";
-import { spaceAccess, visibleSpaceWhere, type DocUser, type SpaceLike } from "./access";
+import { listSpaceMembers, spaceAccess, visibleSpaceWhere, type DocUser, type SpaceLike } from "./access";
 import { ensurePersonalSpace } from "./personal";
 import { parseFileMeta, uploadFormatOf } from "./upload-formats";
 
@@ -95,15 +95,8 @@ export async function getAncestors(parentId: string | null) {
 }
 
 /** 可以在该空间文档中 @ 的成员：私有空间为空间成员与管理员，公开空间为所有有文档权限的成员 */
-export async function getMentionableUsers(space: SpaceLike): Promise<MemberOption[]> {
-  const users = await db.user.findMany({
-    where: { active: true, isBot: false },
-    select: { id: true, name: true, avatarColor: true, title: true, ...USER_ACCESS_SELECT },
-    orderBy: { createdAt: "asc" },
-  });
-  return users
-    .filter((u) => spaceAccess(space, { id: u.id, permissions: userAccessOf(u).permissions }).canView)
-    .map((u) => ({ id: u.id, name: u.name, avatarColor: u.avatarColor, title: u.title }));
+export async function getMentionableUsers(space: SpaceLike, client: DbClient = db): Promise<MemberOption[]> {
+  return listSpaceMembers(space, client);
 }
 
 export async function getAllActiveUsers(): Promise<(MemberOption & { canDocs: boolean })[]> {

@@ -13,9 +13,10 @@ import { oaActions } from "./domains/oa";
 import { pmsActions } from "./domains/pms";
 import { crmActions } from "./domains/crm";
 import { orgActions } from "./domains/org";
+import { databaseActions } from "./domains/database";
 import { planActions } from "./domains/plan";
 
-const ALL: ActionDef[] = [...imActions, ...docsActions, ...calendarActions, ...oaActions, ...pmsActions, ...crmActions, ...orgActions, ...planActions];
+const ALL: ActionDef[] = [...imActions, ...docsActions, ...databaseActions, ...calendarActions, ...oaActions, ...pmsActions, ...crmActions, ...orgActions, ...planActions];
 
 const REGISTRY = new Map<string, ActionDef>(ALL.map((d) => [d.name, d]));
 
@@ -84,6 +85,8 @@ export function normalizeArgs(name: AiActionName, raw: Record<string, unknown>):
 
 /** 对象数组的元素（如复合计划的 steps）：没有 properties 的对象字段被 Gemini 当作 JSON 字符串传来时解析回对象 */
 function normalizeObjectItem(schema: JsonSchema, item: unknown): unknown {
+  // Gemini 把没有 properties 的对象元素（如多维表格的一行记录）当作 JSON 字符串传来
+  if (typeof item === "string" && item.trim().startsWith("{")) return safeJson(item.trim()) ?? item;
   if (!item || typeof item !== "object" || Array.isArray(item) || !schema.properties) return item;
   const out: Record<string, unknown> = { ...(item as Record<string, unknown>) };
   for (const [k, ps] of Object.entries(schema.properties)) {

@@ -14,7 +14,7 @@ import { EMPTY_DOC, parseContent, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { createDatabaseRecord } from "@/lib/docs/database/server";
 import { findTemplate } from "@/lib/docs/templates";
-import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
+import { collectDescendantIds } from "@/lib/docs/tree";
 import * as docService from "@/lib/docs/service";
 import { restoreFileVersion, UploadError } from "@/lib/docs/upload";
 import { cleanupDocFiles, fileKeysOfDocs } from "@/lib/docs/upload-storage";
@@ -167,49 +167,7 @@ const moveSchema = z.object({
 export async function moveDocument(input: z.input<typeof moveSchema>) {
   return runAction("docs:edit", async (user) => {
     const v = moveSchema.parse(input);
-    const { doc } = await requireDocWrite(user, v.id);
-    if (doc.kind === "row") throw new Error("多维表格的记录行不支持在目录树中移动");
-    let spaceId = v.spaceId;
-    let parentId: string | null = null;
-    let target: { id: string; parentId: string | null; spaceId: string; kind: string } | null = null;
-    if (v.position !== "end") {
-      if (!v.targetId) throw new Error("缺少目标页面");
-      if (v.targetId === v.id) return null;
-      target = await db.document.findUnique({ where: { id: v.targetId }, select: { id: true, parentId: true, spaceId: true, kind: true } });
-      if (!target) throw new Error("目标页面不存在");
-      if (v.position === "inside" && target.kind === "database") {
-        throw new Error("不能将页面移入多维表格中");
-      }
-      if (v.position === "inside" && target.kind === "whiteboard") throw new Error("不能将页面移入白板");
-      if (v.position === "inside" && target.kind === "file") throw new Error("不能将页面移入文件");
-      spaceId = target.spaceId;
-      parentId = v.position === "inside" ? target.id : target.parentId;
-    }
-    if (parentId && (await isDescendant(db, v.id, parentId))) throw new Error("不能移动到自己的子页面下");
-    if (spaceId !== doc.spaceId) await requireSpaceEdit(user, spaceId);
-
-    const siblings = await db.document.findMany({
-      where: { spaceId, parentId, deletedAt: null, isTemplate: false, kind: { not: "row" }, id: { not: v.id } },
-      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-      select: { id: true },
-    });
-    const ids = siblings.map((s) => s.id);
-    let index = ids.length;
-    if (target && (v.position === "before" || v.position === "after")) {
-      const i = ids.indexOf(target.id);
-      index = i < 0 ? ids.length : v.position === "before" ? i : i + 1;
-    }
-    ids.splice(index, 0, v.id);
-
-    await db.$transaction(async (tx) => {
-      await tx.document.update({ where: { id: v.id }, data: { parentId, spaceId } });
-      for (const [i, id] of ids.entries()) await tx.document.update({ where: { id }, data: { sortOrder: i } });
-      if (spaceId !== doc.spaceId) {
-        const desc = await collectDescendantIds(tx, v.id);
-        if (desc.length) await tx.document.updateMany({ where: { id: { in: desc } }, data: { spaceId } });
-        await tx.documentAttachment.updateMany({ where: { documentId: { in: [v.id, ...desc] } }, data: { spaceId } });
-      }
-    });
+    await db.$transaction((tx) => docService.moveDocument(tx, user, v));
     revalidateDocs();
     return null;
   });
@@ -484,66 +442,15 @@ const commentSchema = z.object({
 export async function addComment(input: z.input<typeof commentSchema>) {
   return runAction("docs:view", async (user) => {
     const v = commentSchema.parse(input);
-    const { doc } = await requireDocRead(user, v.documentId);
-    let root: { id: string; authorId: string } | null = null;
-    if (v.parentId) {
-      const parent = await db.comment.findUnique({ where: { id: v.parentId } });
-      if (!parent || parent.targetType !== "document" || parent.targetId !== doc.id) throw new Error("评论不存在");
-      root = parent.parentId ? await db.comment.findUnique({ where: { id: parent.parentId }, select: { id: true, authorId: true } }) : parent;
-    }
-    const title = doc.title || "无标题";
-    const comment = await db.$transaction(async (tx) => {
-      const c = await tx.comment.create({
-        data: {
-          targetType: "document",
-          targetId: doc.id,
-          authorId: user.id,
-          content: v.content,
-          quote: root ? null : v.quote || null,
-          parentId: root?.id ?? null,
-        },
-      });
-      const threadId = root?.id ?? c.id;
-      const link = `/docs/${doc.id}?comment=${threadId}`;
-      const participants = root
-        ? [root.authorId, ...(await tx.comment.findMany({ where: { parentId: root.id }, select: { authorId: true } })).map((r) => r.authorId)]
-        : [];
-      const mentioned = [...new Set(v.mentionIds)];
-      await notify(tx, {
-        userIds: [doc.createdById, ...participants].filter((id) => !mentioned.includes(id)),
-        actorId: user.id,
-        type: "comment",
-        title: root ? `${user.name} 回复了「${title}」中的评论` : `${user.name} 评论了「${title}」`,
-        body: v.content.slice(0, 200),
-        link,
-      });
-      if (mentioned.length) {
-        await notify(tx, {
-          userIds: mentioned,
-          actorId: user.id,
-          type: "mention",
-          title: `${user.name} 在「${title}」的评论中提到了你`,
-          body: v.content.slice(0, 200),
-          link,
-        });
-      }
-      return c;
-    });
+    const { comment, doc } = await db.$transaction((tx) => docService.addDocComment(tx, user, v));
     revalidatePath(`/docs/${doc.id}`);
     return { id: comment.id };
   });
 }
 
-async function loadComment(user: CurrentUser, id: string) {
-  const c = await db.comment.findUnique({ where: { id } });
-  if (!c || c.targetType !== "document") throw new Error("评论不存在");
-  const r = await requireDocRead(user, c.targetId);
-  return { comment: c, ...r };
-}
-
 export async function setCommentResolved(input: { id: string; resolved: boolean }) {
   return runAction("docs:view", async (user) => {
-    const { comment, access } = await loadComment(user, input.id);
+    const { comment, access } = await docService.loadDocComment(db, user, input.id);
     if (comment.authorId !== user.id && !access.canEdit) throw new Error("没有权限");
     await db.comment.update({ where: { id: comment.id }, data: { resolved: !!input.resolved } });
     revalidatePath(`/docs/${comment.targetId}`);
@@ -553,10 +460,8 @@ export async function setCommentResolved(input: { id: string; resolved: boolean 
 
 export async function deleteComment(id: string) {
   return runAction("docs:view", async (user) => {
-    const { comment } = await loadComment(user, id);
-    if (comment.authorId !== user.id && !isDocsAdmin(user)) throw new Error("只能删除自己的评论");
-    await db.comment.delete({ where: { id } });
-    revalidatePath(`/docs/${comment.targetId}`);
+    const { documentId } = await docService.deleteDocComment(db, user, id);
+    revalidatePath(`/docs/${documentId}`);
     return null;
   });
 }

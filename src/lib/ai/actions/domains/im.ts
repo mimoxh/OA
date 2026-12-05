@@ -6,11 +6,11 @@
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { BOTS, type BotKey } from "@/lib/im/bots";
-import { buildPlainTiptapDoc, sendTextMessage } from "@/lib/im/service";
+import { addGroupMembers, buildPlainTiptapDoc, createGroup, renameGroup, sendTextMessage, setConversationPrefs } from "@/lib/im/service";
 import { sendImMessageTool } from "../../agent-proactive-tools";
 import { isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
-import { clip, iso, limitField, limitOf, names, snippet, ToolDenied } from "./common";
+import { asDenied, clip, iso, limitField, limitOf, names, resolveUser, snippet, ToolDenied } from "./common";
 
 const CONTENT_MAX = 4000;
 const always = () => true;
@@ -259,4 +259,205 @@ const sendMessage = defineWriteAction({
   },
 });
 
-export const imActions = [listConversations, readMessages, searchMessages, sendMessage];
+// ── 群聊协同：建群 / 拉人 / 改群名与群公告（L2），会话置顶与免打扰（L1） ──
+
+const MEMBERS_MAX = 50;
+const membersField = z.array(z.string().trim().min(1).max(100)).min(1).max(MEMBERS_MAX);
+
+/** 按姓名 / 邮箱解析在职同事（机器人与停用账号不可选），去重并去掉本人 */
+async function resolveMembers(ctx: ActionContext, list: string[]) {
+  const out: { id: string; name: string }[] = [];
+  for (const raw of list) {
+    const u = await resolveUser(ctx, raw, "成员");
+    if (u.id !== ctx.user.id && !out.some((x) => x.id === u.id)) out.push(u);
+  }
+  return out;
+}
+
+/** 本人所在的群聊（id 或群名）；manage 时要求本人是群主或管理员 */
+async function findGroup(ctx: ActionContext, ref: string, manage: boolean) {
+  const q = ref.trim();
+  const rows = await ctx.client.conversationMember.findMany({
+    where: { userId: ctx.user.id, conversation: { type: "GROUP", studio: false, OR: [{ id: q }, { name: { contains: q } }] } },
+    select: { role: true, conversation: { select: { id: true, name: true, bizType: true } } },
+    take: 8,
+  });
+  const exact = rows.filter((r) => r.conversation.id === q || r.conversation.name === q);
+  const pick = exact.length === 1 ? exact[0] : !exact.length && rows.length === 1 ? rows[0] : null;
+  if (!pick) throw new ToolDenied(rows.length ? `匹配到多个群聊：${names(rows.map((r) => r.conversation.name ?? "群聊"))}，请指定其中一个` : `没有找到你所在的群聊「${q}」`);
+  if (manage && pick.role !== "OWNER" && pick.role !== "ADMIN") throw new ToolDenied(`只有群主或管理员可以通过 AI 管理群聊「${pick.conversation.name ?? "群聊"}」`);
+  return { id: pick.conversation.id, name: pick.conversation.name ?? "群聊", role: pick.role };
+}
+
+type CreateGroupPayload = { name: string; memberIds: string[]; memberNames: string[]; intro: string | null };
+
+const createGroupAction = defineWriteAction({
+  name: "im_create_group",
+  access: "write",
+  schema: z
+    .object({
+      name: z.string().trim().min(1).max(40).describe("群名称"),
+      members: membersField.describe(`初始成员：同事姓名或邮箱（1~${MEMBERS_MAX} 人，不含自己）`),
+      intro: z.string().trim().max(2000).optional().describe("可选：建群后由你本人发送的首条开场说明"),
+    })
+    .strict(),
+  available: (ctx) => !!ctx.chat,
+  guard: () => {},
+  async prepare(ctx, input) {
+    const members = await resolveMembers(ctx, input.members);
+    if (!members.length) throw new ToolDenied("群聊至少需要 1 位其他成员");
+    return {
+      risk: "L2",
+      payload: { name: input.name.trim(), memberIds: members.map((m) => m.id), memberNames: members.map((m) => m.name), intro: input.intro?.trim() || null } satisfies CreateGroupPayload,
+      preview: {
+        title: `创建群聊「${input.name.trim()}」`,
+        summary: input.intro?.trim() ? `开场说明：${clip(input.intro, 200)}` : null,
+        fields: [
+          { label: "群主", value: `${ctx.user.name}（本人）` },
+          { label: "初始成员", value: `${members.length} 人：${names(members.map((m) => m.name))}` },
+        ],
+        confirmLabel: "确认建群",
+      },
+      context: { entityType: "conversation", entityId: null },
+    };
+  },
+  async execute(ctx, p: CreateGroupPayload) {
+    const conv = await asDenied(() => createGroup(ctx.client, ctx.user.id, p.name, p.memberIds));
+    if (p.intro) await sendTextMessage(ctx.client, { conversationId: conv.id, senderId: ctx.user.id, content: buildPlainTiptapDoc(p.intro) });
+    return { result: { title: `已创建群聊「${conv.name ?? p.name}」`, href: `/messages/${conv.id}`, summary: `${p.memberIds.length + 1} 位成员`, data: { id: conv.id, conversationId: conv.id } } };
+  },
+});
+
+const addMembersAction = defineWriteAction({
+  name: "im_add_group_members",
+  access: "write",
+  schema: z
+    .object({
+      group: z.string().min(1).max(100).describe("群聊 id 或群名（本人须为群主 / 管理员）"),
+      members: membersField.describe("要邀请的同事姓名或邮箱"),
+    })
+    .strict(),
+  available: (ctx) => !!ctx.chat,
+  guard: () => {},
+  async prepare(ctx, input) {
+    const g = await findGroup(ctx, input.group, true);
+    const existing = new Set((await ctx.client.conversationMember.findMany({ where: { conversationId: g.id }, select: { userId: true } })).map((m) => m.userId));
+    const members = (await resolveMembers(ctx, input.members)).filter((m) => !existing.has(m.id));
+    if (!members.length) throw new ToolDenied("所选成员都已在群聊中");
+    return {
+      risk: "L2",
+      payload: { conversationId: g.id, group: g.name, memberIds: members.map((m) => m.id), memberNames: members.map((m) => m.name) },
+      preview: { title: `邀请 ${members.length} 人加入「${g.name}」`, fields: [{ label: "新成员", value: names(members.map((m) => m.name)) }, { label: "当前人数", value: `${existing.size} 人` }], confirmLabel: "确认邀请" },
+      context: { entityType: "conversation", entityId: g.id },
+    };
+  },
+  async execute(ctx, p: { conversationId: string; group: string; memberIds: string[]; memberNames: string[] }) {
+    await findGroup(ctx, p.conversationId, true);
+    await asDenied(() => addGroupMembers(ctx.client, p.conversationId, ctx.user.id, p.memberIds));
+    return { result: { title: `已邀请 ${p.memberIds.length} 人加入「${p.group}」`, href: `/messages/${p.conversationId}`, data: { id: p.conversationId, conversationId: p.conversationId, count: String(p.memberIds.length) } } };
+  },
+});
+
+type UpdateGroupPayload = { conversationId: string; group: string; name: string | null; notice: string | null };
+
+const updateGroupAction = defineWriteAction({
+  name: "im_update_group",
+  access: "write",
+  schema: z
+    .object({
+      group: z.string().min(1).max(100).describe("群聊 id 或群名（本人须为群主 / 管理员）"),
+      name: z.string().trim().max(40).optional().describe("新的群名称"),
+      notice: z.string().trim().max(2000).optional().describe("群公告：以你本人身份在群里发出「📢 群公告」消息"),
+    })
+    .strict(),
+  available: (ctx) => !!ctx.chat,
+  guard: () => {},
+  async prepare(ctx, input) {
+    const g = await findGroup(ctx, input.group, true);
+    const name = input.name?.trim() && input.name.trim() !== g.name ? input.name.trim() : null;
+    const notice = input.notice?.trim() || null;
+    if (!name && !notice) throw new ToolDenied("请提供新的群名称 name 或群公告 notice");
+    return {
+      risk: "L2",
+      payload: { conversationId: g.id, group: g.name, name, notice } satisfies UpdateGroupPayload,
+      preview: {
+        title: `修改群聊「${g.name}」`,
+        diff: [...(name ? [{ label: "群名称", before: g.name, after: name }] : []), ...(notice ? [{ label: "群公告", before: null, after: clip(notice, 300) }] : [])],
+        confirmLabel: "确认修改",
+      },
+      context: { entityType: "conversation", entityId: g.id },
+    };
+  },
+  async execute(ctx, p: UpdateGroupPayload) {
+    await findGroup(ctx, p.conversationId, true);
+    if (p.name) await asDenied(() => renameGroup(ctx.client, p.conversationId, ctx.user.id, p.name!));
+    if (p.notice) await sendTextMessage(ctx.client, { conversationId: p.conversationId, senderId: ctx.user.id, content: buildPlainTiptapDoc(`📢 群公告\n${p.notice}`) });
+    return { result: { title: `已更新群聊「${p.name ?? p.group}」`, href: `/messages/${p.conversationId}`, summary: [p.name && "已改名", p.notice && "已发布群公告"].filter(Boolean).join("，"), data: { id: p.conversationId, conversationId: p.conversationId } } };
+  },
+});
+
+type Prefs = { pinned?: boolean; muted?: boolean };
+
+const prefAction = defineWriteAction({
+  name: "im_update_conversation_pref",
+  access: "write",
+  schema: z
+    .object({
+      conversation: z.string().min(1).max(100).describe("会话 id、群名或单聊对方姓名（只能是你所在的会话）"),
+      pinned: z.boolean().optional().describe("true 置顶 / false 取消置顶"),
+      muted: z.boolean().optional().describe("true 免打扰 / false 取消免打扰"),
+    })
+    .strict(),
+  available: (ctx) => !!ctx.chat,
+  guard: () => {},
+  async prepare(ctx, input) {
+    if (input.pinned === undefined && input.muted === undefined) throw new ToolDenied("请指定 pinned（置顶）或 muted（免打扰）");
+    const q = input.conversation.trim();
+    const members = await ctx.client.conversationMember.findMany({
+      where: { userId: ctx.user.id, conversation: { studio: false } },
+      select: { pinned: true, muted: true, conversation: { select: { id: true, type: true, name: true, botKey: true } } },
+      take: 500,
+    });
+    const labels = await conversationNames(ctx, members.map((m) => m.conversation));
+    const hits = members.filter((m) => {
+      const l = labels.get(m.conversation.id)!;
+      return m.conversation.id === q || l.name === q || l.remark === q || l.name.includes(q);
+    });
+    const exact = hits.filter((m) => m.conversation.id === q || labels.get(m.conversation.id)!.name === q || labels.get(m.conversation.id)!.remark === q);
+    const pick = exact.length === 1 ? exact[0] : !exact.length && hits.length === 1 ? hits[0] : null;
+    if (!pick) throw new ToolDenied(hits.length ? `「${q}」匹配到多个会话：${names(hits.slice(0, 8).map((h) => labels.get(h.conversation.id)!.name))}，请指定其中一个` : "会话不存在或你不是该会话的成员");
+    const before: Prefs = {};
+    const after: Prefs = {};
+    for (const k of ["pinned", "muted"] as const) {
+      if (input[k] === undefined || input[k] === pick[k]) continue;
+      before[k] = pick[k];
+      after[k] = input[k];
+    }
+    if (!Object.keys(after).length) throw new ToolDenied("会话已是该状态");
+    const label = labels.get(pick.conversation.id)!.name;
+    const yes = (v: boolean | undefined, on: string, off: string) => (v === undefined ? null : v ? on : off);
+    return {
+      risk: "L1",
+      payload: { conversationId: pick.conversation.id, label, before, after },
+      preview: {
+        title: `「${label}」${[yes(after.pinned, "置顶", "取消置顶"), yes(after.muted, "开启免打扰", "关闭免打扰")].filter(Boolean).join("、")}`,
+        diff: [
+          ...(after.pinned !== undefined ? [{ label: "置顶", before: before.pinned ? "是" : "否", after: after.pinned ? "是" : "否" }] : []),
+          ...(after.muted !== undefined ? [{ label: "免打扰", before: before.muted ? "是" : "否", after: after.muted ? "是" : "否" }] : []),
+        ],
+        href: `/messages/${pick.conversation.id}`,
+      },
+      context: { entityType: "conversation", entityId: pick.conversation.id },
+    };
+  },
+  async execute(ctx, p: { conversationId: string; label: string; before: Prefs; after: Prefs }) {
+    await requireOwnConversation(ctx, p.conversationId);
+    await setConversationPrefs(ctx.client, ctx.user.id, p.conversationId, p.after);
+    return {
+      result: { title: `已更新「${p.label}」的会话设置`, href: `/messages/${p.conversationId}`, data: { id: p.conversationId, conversationId: p.conversationId } },
+      undo: { type: "conversation_pref", conversationId: p.conversationId, before: p.before, after: p.after },
+    };
+  },
+});
+
+export const imActions = [listConversations, readMessages, searchMessages, sendMessage, createGroupAction, addMembersAction, updateGroupAction, prefAction];

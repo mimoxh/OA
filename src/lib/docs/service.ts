@@ -2,14 +2,15 @@
  * 云文档业务服务（不依赖 next/*）：页面操作（人工 UI 的 Server Action）与 AI 动作网关共用同一份权限校验与写库逻辑。
  * 协同文档的正文修改一律经协同服务（Yjs）写入；协同服务未运行时，只允许直接写入「从未打开过协同编辑」（ydoc 为空）的文档。
  */
-import type { Document } from "@/generated/prisma/client";
+import type { Comment, Document } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
-import { getDocAccess, getSpaceAccess, type DocUser } from "@/lib/docs/access";
+import { getDocAccess, getSpaceAccess, isDocsAdmin, type DocUser } from "@/lib/docs/access";
 import { CollabUnavailableError } from "@/lib/docs/collab-errors";
 import { extractText, parseContent, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { applyDocPatch, docTextHash, type DocPatch } from "@/lib/docs/patch";
-import { collectDescendantIds } from "@/lib/docs/tree";
+import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
+import { notify } from "@/lib/services/notify";
 
 /** 协同服务客户端（server-only，签发协同令牌）按需加载 */
 const callCollab: typeof import("@/lib/docs/collab-client").callCollab = async (...args) => (await import("@/lib/docs/collab-client")).callCollab(...args);
@@ -204,4 +205,124 @@ export async function restoreDocVersion(client: DbClient, user: DocUser, version
   await writeContent(client, doc, parseContent(v.content), user.id);
   if (doc.title !== v.title) await client.document.update({ where: { id: doc.id }, data: { title: v.title } });
   return { via: "db" };
+}
+
+// ── 目录整理：移动页面 ──
+
+export type MovePosition = "before" | "after" | "inside" | "end";
+export type MoveDocumentInput = { id: string; targetId?: string | null; spaceId: string; position: MovePosition };
+/** 移动前后的位置；nextSiblingId 为移动前紧随其后的同级页面（撤销时据此放回原位） */
+export type MoveDocumentResult = {
+  moved: boolean;
+  from: { spaceId: string; parentId: string | null; nextSiblingId: string | null };
+  to: { spaceId: string; parentId: string | null };
+};
+
+const treeSiblings = (client: DbClient, spaceId: string, parentId: string | null, exceptId: string) =>
+  client.document.findMany({
+    where: { spaceId, parentId, deletedAt: null, isTemplate: false, kind: { not: "row" }, id: { not: exceptId } },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    select: { id: true },
+  });
+
+/**
+ * 移动页面（目录树拖拽与 AI 整理目录共用）：校验编辑权、目标容器（不能移入多维表格 / 白板 / 文件 / 回收站中的页面）与环路，
+ * 重排同级顺序；跨空间时连同子页面与附件一起迁移并校验目标空间的编辑权。写操作较多，调用方应放在事务中。
+ */
+export async function moveDocument(client: DbClient, user: DocUser, input: MoveDocumentInput): Promise<MoveDocumentResult> {
+  const { doc } = await requireDocWrite(client, user, input.id);
+  if (doc.kind === "row") throw new DocServiceError("多维表格的记录行不支持在目录树中移动");
+  const original = await client.document.findMany({
+    where: { spaceId: doc.spaceId, parentId: doc.parentId, deletedAt: null, isTemplate: false, kind: { not: "row" } },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    select: { id: true },
+  });
+  const at = original.findIndex((d) => d.id === doc.id);
+  const from = { spaceId: doc.spaceId, parentId: doc.parentId, nextSiblingId: at >= 0 ? (original[at + 1]?.id ?? null) : null };
+  let spaceId = input.spaceId;
+  let parentId: string | null = null;
+  let target: { id: string; parentId: string | null; spaceId: string; kind: string } | null = null;
+  if (input.position !== "end") {
+    if (!input.targetId) throw new DocServiceError("缺少目标页面");
+    if (input.targetId === input.id) return { moved: false, from, to: { spaceId: doc.spaceId, parentId: doc.parentId } };
+    target = await client.document.findUnique({ where: { id: input.targetId }, select: { id: true, parentId: true, spaceId: true, kind: true } });
+    if (!target) throw new DocServiceError("目标页面不存在");
+    if (input.position === "inside" && target.kind === "database") throw new DocServiceError("不能将页面移入多维表格中");
+    if (input.position === "inside" && target.kind === "whiteboard") throw new DocServiceError("不能将页面移入白板");
+    if (input.position === "inside" && target.kind === "file") throw new DocServiceError("不能将页面移入文件");
+    spaceId = target.spaceId;
+    parentId = input.position === "inside" ? target.id : target.parentId;
+    await requirePageContainer(client, spaceId, parentId);
+  }
+  if (parentId && (await isDescendant(client, input.id, parentId))) throw new DocServiceError("不能移动到自己的子页面下");
+  if (spaceId !== doc.spaceId) await requireSpaceEdit(client, user, spaceId);
+
+  const ids = (await treeSiblings(client, spaceId, parentId, input.id)).map((s) => s.id);
+  let index = ids.length;
+  if (target && (input.position === "before" || input.position === "after")) {
+    const i = ids.indexOf(target.id);
+    index = i < 0 ? ids.length : input.position === "before" ? i : i + 1;
+  }
+  ids.splice(index, 0, input.id);
+  await client.document.update({ where: { id: input.id }, data: { parentId, spaceId } });
+  for (const [i, id] of ids.entries()) await client.document.update({ where: { id }, data: { sortOrder: i } });
+  if (spaceId !== doc.spaceId) {
+    const desc = await collectDescendantIds(client, input.id);
+    if (desc.length) await client.document.updateMany({ where: { id: { in: desc } }, data: { spaceId } });
+    await client.documentAttachment.updateMany({ where: { documentId: { in: [input.id, ...desc] } }, data: { spaceId } });
+  }
+  return { moved: true, from, to: { spaceId, parentId } };
+}
+
+// ── 评论 ──
+
+export type DocCommentInput = { documentId: string; content: string; quote?: string | null; parentId?: string | null; mentionIds?: string[] };
+
+/** 发表文档评论 / 回复（页面评论区与 AI 共用）：只需查看权；通知文档创建者与同一讨论串的参与者，@ 提及单独通知 */
+export async function addDocComment(client: DbClient, user: DocUser & { name: string }, input: DocCommentInput): Promise<{ comment: Comment; doc: Document; threadId: string }> {
+  const content = input.content.trim();
+  if (!content) throw new DocServiceError("评论内容不能为空");
+  if (content.length > 4000) throw new DocServiceError("评论内容不能超过 4000 个字");
+  const { doc } = await requireDocRead(client, user, input.documentId);
+  let root: { id: string; authorId: string } | null = null;
+  if (input.parentId) {
+    const parent = await client.comment.findUnique({ where: { id: input.parentId } });
+    if (!parent || parent.targetType !== "document" || parent.targetId !== doc.id) throw new DocServiceError("评论不存在");
+    root = parent.parentId ? await client.comment.findUnique({ where: { id: parent.parentId }, select: { id: true, authorId: true } }) : parent;
+  }
+  const title = doc.title || "无标题";
+  const comment = await client.comment.create({
+    data: { targetType: "document", targetId: doc.id, authorId: user.id, content, quote: root ? null : input.quote || null, parentId: root?.id ?? null },
+  });
+  const threadId = root?.id ?? comment.id;
+  const link = `/docs/${doc.id}?comment=${threadId}`;
+  const participants = root ? [root.authorId, ...(await client.comment.findMany({ where: { parentId: root.id }, select: { authorId: true } })).map((r) => r.authorId)] : [];
+  const mentioned = [...new Set(input.mentionIds ?? [])];
+  await notify(client, {
+    userIds: [doc.createdById, ...participants].filter((id) => !mentioned.includes(id)),
+    actorId: user.id,
+    type: "comment",
+    title: root ? `${user.name} 回复了「${title}」中的评论` : `${user.name} 评论了「${title}」`,
+    body: content.slice(0, 200),
+    link,
+  });
+  if (mentioned.length) {
+    await notify(client, { userIds: mentioned, actorId: user.id, type: "mention", title: `${user.name} 在「${title}」的评论中提到了你`, body: content.slice(0, 200), link });
+  }
+  return { comment, doc, threadId };
+}
+
+export async function loadDocComment(client: DbClient, user: DocUser, id: string) {
+  const c = await client.comment.findUnique({ where: { id } });
+  if (!c || c.targetType !== "document") throw new DocServiceError("评论不存在");
+  const r = await requireDocRead(client, user, c.targetId);
+  return { comment: c, ...r };
+}
+
+/** 删除文档评论：本人或文档管理员 */
+export async function deleteDocComment(client: DbClient, user: DocUser, id: string): Promise<{ documentId: string }> {
+  const { comment } = await loadDocComment(client, user, id);
+  if (comment.authorId !== user.id && !isDocsAdmin(user)) throw new DocServiceError("只能删除自己的评论");
+  await client.comment.delete({ where: { id } });
+  return { documentId: comment.targetId };
 }

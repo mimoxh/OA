@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Dialog as D } from "radix-ui";
-import { ArrowUp, Bot, ChevronLeft, History, Loader2, MessageSquarePlus, PanelRightClose, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, Bot, ChevronLeft, History, LayoutGrid, Loader2, MessageSquarePlus, PanelRightClose, Sparkles, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import type { Card, ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { AiChatBot } from "@/lib/ai/runtime";
@@ -21,6 +21,7 @@ import { openStudioSessionAction, resolveStudioContextAction, studioAgentsAction
 import { stopAiGenerationAction } from "@/app/(app)/messages/ai-actions";
 import { useAiStudio } from "./studio-provider";
 import { useCurrentPagePointer } from "./page-context";
+import { PlaybookGrid } from "./playbooks";
 
 const AGENT_KEY = "oa.aiStudio.agent";
 const CARRY_KEY = "oa.aiStudio.carry";
@@ -95,7 +96,8 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   const [agentId, setAgentId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [view, setView] = useState<"chat" | "history">("chat");
+  const [view, setView] = useState<"chat" | "history" | "templates">("chat");
+  const [playbooks, setPlaybooks] = useState<string[]>([]);
   const [carry, setCarry] = useState(() => store.get(CARRY_KEY) !== "0");
   const [chip, setChip] = useState<{ pointer: PagePointer; chip: PageContextChip | null } | null>(null);
   const [opening, setOpening] = useState(false);
@@ -110,6 +112,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
       }
       setAllowed(r.data.allowed);
       setAgents(r.data.agents);
+      setPlaybooks(r.data.playbooks);
       const saved = store.get(AGENT_KEY);
       setAgentId(r.data.agents.find((a) => a.id === saved)?.id ?? r.data.agents[0]?.id ?? null);
     });
@@ -214,14 +217,14 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ai-studio-body>
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-line px-2">
-        {view === "history" ? (
+        {view !== "chat" ? (
           <button type="button" onClick={() => setView("chat")} className="rounded-md p-1.5 text-ink-2 hover:bg-hover" aria-label="返回对话">
             <ChevronLeft className="size-4" />
           </button>
         ) : (
           <Sparkles className="ml-1 size-4 shrink-0 text-accent" />
         )}
-        <span className="shrink-0 text-sm font-semibold text-ink">{view === "history" ? "历史对话" : "AI Studio"}</span>
+        <span className="shrink-0 text-sm font-semibold text-ink">{view === "history" ? "历史对话" : view === "templates" ? "场景模板" : "AI Studio"}</span>
         {agents && agents.length > 0 && view === "chat" && (
           <select
             aria-label="选择 AI 助手"
@@ -241,6 +244,11 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
         <span className="min-w-0 flex-1" />
         {agentId && view === "chat" && (
           <>
+            {playbooks.length > 0 && (
+              <button type="button" onClick={() => setView("templates")} className="rounded-md p-1.5 text-ink-2 hover:bg-hover" title="高频协作场景模板" aria-label="场景模板" data-studio-templates>
+                <LayoutGrid className="size-4" />
+              </button>
+            )}
             <button
               type="button"
               disabled={opening}
@@ -280,8 +288,20 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
         </div>
       ) : view === "history" && session ? (
         <SessionList sessions={session.sessions} current={session.conversation.id} onPick={(id) => agentId && void open(agentId, { conversationId: id })} />
+      ) : view === "templates" && session ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3" data-studio-template-panel>
+          <p className="mb-2 text-xs leading-relaxed text-ink-3">选择一个场景，助手会结合{liveChip ? `「${liveChip.title}」` : "当前页面"}读取数据并生成多步复合计划卡，由你勾选批准后才执行。</p>
+          <PlaybookGrid
+            compact
+            keys={playbooks}
+            onPick={(p) => {
+              setView("chat");
+              void send(p.prompt);
+            }}
+          />
+        </div>
       ) : session ? (
-        <StudioChat key={session.conversation.id} session={session} me={me} agent={agent} chip={liveChip} carry={carry} onToggleCarry={toggleCarry} onSend={send} />
+        <StudioChat key={session.conversation.id} session={session} me={me} agent={agent} chip={liveChip} carry={carry} onToggleCarry={toggleCarry} onSend={send} playbooks={playbooks} />
       ) : (
         <div className="flex flex-1 items-center justify-center">
           <Loader2 className="size-5 animate-spin text-ink-3" />
@@ -321,6 +341,7 @@ function StudioChat({
   carry,
   onToggleCarry,
   onSend,
+  playbooks,
 }: {
   session: Session;
   me: UserLite;
@@ -329,6 +350,7 @@ function StudioChat({
   carry: boolean;
   onToggleCarry: () => void;
   onSend: (text: string) => Promise<boolean>;
+  playbooks: readonly string[];
 }) {
   const convId = session.conversation.id;
   const conv = useConversation(convId) ?? session.conversation;
@@ -406,6 +428,12 @@ function StudioChat({
             <div className="mt-1 text-xs leading-relaxed text-ink-3">
               {agent?.name ?? "AI 助手"}会结合{chip ? `「${chip.title}」` : "当前页面"}理解你的指令；低风险操作直接执行并可撤销，重要变更会先请你确认。
             </div>
+            {playbooks.length > 0 && (
+              <div className="mt-4 text-left">
+                <div className="mb-1.5 text-[11px] font-medium text-ink-3">⚡ 高频协作场景</div>
+                <PlaybookGrid compact keys={playbooks} disabled={disabled} onPick={(p) => void submit(p.prompt)} />
+              </div>
+            )}
           </div>
         )}
         {items?.map((m) => <StudioMessage key={m.id} msg={m} me={me} />)}

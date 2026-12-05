@@ -27,71 +27,17 @@ import {
   type PropertyValue,
   type RelationCell,
   type RollupFunction,
-  type RowProperties,
   type SchemaHistoryDetail,
   type SchemaHistorySummary,
   type TargetDatabaseSummary,
 } from "./types";
+import { insertRows, NEW_ROW_CONTENT, requireDatabase, trashRows, updateRow } from "./rows";
+import { DatabaseError, parseRowPropsJson, parseSchemaJson } from "./schema-json";
 
-const NEW_ROW_CONTENT = JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] });
+export { DatabaseError, parseRowPropsJson, parseSchemaJson };
 
-export class DatabaseError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-    public readonly code?: string,
-    public readonly details?: unknown,
-  ) {
-    super(message);
-  }
-}
-
-export function parseSchemaJson(rawProps: string, rawViews: string): {
-  properties: PropertyDefinition[];
-  views: DatabaseView[];
-} {
-  try {
-    const properties = JSON.parse(rawProps);
-    const views = JSON.parse(rawViews);
-    return {
-      properties: Array.isArray(properties) ? (properties as PropertyDefinition[]) : [],
-      views: Array.isArray(views) ? (views as DatabaseView[]) : [],
-    };
-  } catch {
-    return defaultDatabaseSchema();
-  }
-}
-
-export function parseRowPropsJson(raw: string): RowProperties {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as RowProperties) : {};
-  } catch {
-    return {};
-  }
-}
-
-async function requireDatabaseAccess(user: DocUser, databaseId: string, needWrite: boolean) {
-  const r = await getDocAccess(user, databaseId);
-  if (!r || !r.access.canView || r.doc.deletedAt || r.doc.kind !== "database") {
-    throw new DatabaseError(404, "多维表格不存在或没有访问权限");
-  }
-  if (needWrite && !r.access.canEdit) {
-    throw new DatabaseError(403, "没有编辑该多维表格的权限");
-  }
-  const schemaRow = await db.databaseSchema.findUnique({ where: { documentId: databaseId } });
-  if (!schemaRow) {
-    throw new DatabaseError(404, "多维表格结构不存在");
-  }
-  const parsed = parseSchemaJson(schemaRow.properties, schemaRow.views);
-  return {
-    doc: r.doc,
-    access: r.access,
-    revision: schemaRow.revision,
-    properties: parsed.properties,
-    views: parsed.views,
-  };
-}
+/** 访问校验与结构解析：与 AI 动作网关共用 ./rows 的同一实现 */
+const requireDatabaseAccess = (user: DocUser, databaseId: string, needWrite: boolean) => requireDatabase(db, user, databaseId, needWrite);
 
 /**
  * Cross-database dependency graph checker for formulas & rollups.
@@ -993,49 +939,9 @@ export async function createDatabaseRow(
   databaseId: string,
   input: { title?: string; icon?: string | null; properties?: Record<string, PropertyValue | null> },
 ) {
-  const meta = await requireDatabaseAccess(user, databaseId, true);
-  const count = await db.document.count({ where: { parentId: databaseId, kind: "row", deletedAt: null } });
-  if (count >= DATABASE_LIMITS.rows) {
-    throw new DatabaseError(422, `单个多维表格最多支持 ${DATABASE_LIMITS.rows} 行`);
-  }
-
-  const propsById = new Map(meta.properties.map((p) => [p.id, p]));
-  const rawPatch = input.properties ?? {};
-  for (const [propId, val] of Object.entries(rawPatch)) {
-    const def = propsById.get(propId);
-    if (!def || def.deletedAt) continue;
-    const err = validatePropertyValue(def, val);
-    if (err) throw new DatabaseError(422, err, "PROPERTY_INVALID");
-  }
-
-  const rowProps = applyRowPatch({}, rawPatch);
-  const last = await db.document.findFirst({
-    where: { parentId: databaseId, kind: "row", deletedAt: null },
-    orderBy: { sortOrder: "desc" },
-    select: { sortOrder: true },
-  });
-
-  const members = await getMentionableUsers(meta.doc.space);
-  const text = rowSearchText(meta.properties, rowProps, new Map(members.map((m) => [m.id, m])));
-
-  const created = await db.document.create({
-    data: {
-      spaceId: meta.doc.spaceId,
-      parentId: databaseId,
-      kind: "row",
-      title: (input.title ?? "").trim(),
-      icon: input.icon ?? null,
-      content: NEW_ROW_CONTENT,
-      text,
-      properties: JSON.stringify(rowProps),
-      sortOrder: (last?.sortOrder ?? -1) + 1,
-      createdById: user.id,
-      updatedById: user.id,
-    },
-  });
-
+  const [id] = await insertRows(db, user, databaseId, [input]);
   const payload = await getDatabasePayload(user, databaseId, { includeRows: true });
-  return payload.rows.find((r) => r.id === created.id)!;
+  return payload.rows.find((r) => r.id === id)!;
 }
 
 export async function updateDatabaseRow(
@@ -1044,57 +950,13 @@ export async function updateDatabaseRow(
   rowId: string,
   input: { title?: string; icon?: string | null; cover?: string | null; properties?: Record<string, PropertyValue | null> },
 ) {
-  const meta = await requireDatabaseAccess(user, databaseId, true);
-  const existing = await db.document.findFirst({
-    where: { id: rowId, parentId: databaseId, kind: "row", deletedAt: null },
-    select: { id: true, title: true, icon: true, cover: true, content: true, properties: true },
-  });
-  if (!existing) throw new DatabaseError(404, "记录不存在");
-
-  const propsById = new Map(meta.properties.map((p) => [p.id, p]));
-  const currentProps = parseRowPropsJson(existing.properties);
-  let nextProps = currentProps;
-
-  if (input.properties) {
-    for (const [propId, val] of Object.entries(input.properties)) {
-      const def = propsById.get(propId);
-      if (!def || def.deletedAt) continue;
-      const err = validatePropertyValue(def, val);
-      if (err) throw new DatabaseError(422, err, "PROPERTY_INVALID");
-    }
-    nextProps = applyRowPatch(currentProps, input.properties);
-  }
-
-  const members = await getMentionableUsers(meta.doc.space);
-  const bodyText = extractText(parseContent(existing.content));
-  const propText = rowSearchText(meta.properties, nextProps, new Map(members.map((m) => [m.id, m])));
-
-  await db.document.update({
-    where: { id: rowId },
-    data: {
-      ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-      ...(input.icon !== undefined ? { icon: input.icon || null } : {}),
-      ...(input.cover !== undefined ? { cover: input.cover || null } : {}),
-      ...(input.properties !== undefined ? { properties: JSON.stringify(nextProps) } : {}),
-      text: [bodyText, propText].filter(Boolean).join("\n"),
-      updatedById: user.id,
-    },
-  });
-
+  await updateRow(db, user, databaseId, rowId, input);
   const payload = await getDatabasePayload(user, databaseId, { includeRows: true });
   return payload.rows.find((r) => r.id === rowId)!;
 }
 
 export async function trashDatabaseRows(user: DocUser, databaseId: string, rowIds: string[]) {
-  await requireDatabaseAccess(user, databaseId, true);
-  const unique = [...new Set(rowIds)].slice(0, DATABASE_LIMITS.bulk);
-  if (unique.length === 0) return { deleted: 0 };
-  const now = new Date();
-  const res = await db.document.updateMany({
-    where: { id: { in: unique }, parentId: databaseId, kind: "row", deletedAt: null },
-    data: { deletedAt: now, updatedById: user.id },
-  });
-  return { deleted: res.count };
+  return { deleted: await trashRows(db, user, databaseId, rowIds) };
 }
 
 export async function duplicateDatabaseRows(user: DocUser, databaseId: string, rowIds: string[]) {

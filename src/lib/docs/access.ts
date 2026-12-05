@@ -1,7 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { USER_ACCESS_INCLUDE, collectUserRoles, mergeRoleAccess } from "@/lib/auth/access";
+import { USER_ACCESS_INCLUDE, USER_ACCESS_SELECT, collectUserRoles, mergeRoleAccess, userAccessOf } from "@/lib/auth/access";
 import { getDisabledApps } from "@/lib/apps-store";
 
 /** 文档权限判断所需的最小用户信息（Next 页面与协同服务共用，因此不依赖 next/*） */
@@ -84,4 +84,16 @@ export async function getSpaceAccess(user: DocUser, spaceId: string, client: DbC
   });
   if (!space) return null;
   return { space, access: spaceAccess(space, user) };
+}
+
+/** 可以在该空间文档中 @ / 选择的成员：能查看该空间的在职真人成员（多维表格人员字段、文档评论提及共用） */
+export async function listSpaceMembers(space: SpaceLike, client: DbClient = db): Promise<{ id: string; name: string; avatarColor: string; title: string | null }[]> {
+  const users = await client.user.findMany({
+    where: { active: true, isBot: false },
+    select: { id: true, name: true, avatarColor: true, title: true, ...USER_ACCESS_SELECT },
+    orderBy: { createdAt: "asc" },
+  });
+  return users
+    .filter((u) => spaceAccess(space, { id: u.id, permissions: userAccessOf(u).permissions }).canView)
+    .map((u) => ({ id: u.id, name: u.name, avatarColor: u.avatarColor, title: u.title }));
 }

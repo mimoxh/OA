@@ -189,6 +189,8 @@ export function studioSuggestions(chip: Pick<PageContextChip, "entityType" | "do
   if (!chip) return STUDIO_GENERIC_SUGGESTIONS;
   if (chip.entityType === "doc" && chip.docKind === "database") {
     return [
+      { label: "批量录入记录", prompt: "请先读取当前多维表格的字段结构，然后根据我接下来提供的内容批量新增记录（按字段类型填写，单选 / 多选只用已有选项）。" },
+      { label: "按条件筛选分析", prompt: "请按当前多维表格的字段筛选出需要关注的记录（如未完成、已逾期或负责人为我），并给出统计与分析结论。" },
       { label: "汇总这张表", prompt: "请汇总当前多维表格的数据，给出关键统计与发现。" },
       { label: "从表格拆解待办", prompt: "请从当前多维表格中找出需要跟进的记录，并为我创建个人待办。" },
     ];

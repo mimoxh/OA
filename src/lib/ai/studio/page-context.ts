@@ -62,11 +62,12 @@ async function resolveDoc(ctx: AiToolContext, id: string): Promise<Resolved | nu
       ctx.client.document.findMany({ where: { parentId: doc.id, kind: "row", deletedAt: null }, orderBy: { sortOrder: "asc" }, take: 10, select: { title: true } }),
       ctx.client.document.count({ where: { parentId: doc.id, kind: "row", deletedAt: null } }),
     ]);
-    let props: { name?: string; type?: string }[] = [];
+    let props: { name?: string; type?: string; deletedAt?: string | null; options?: { name?: string }[] }[] = [];
     try {
       const v = JSON.parse(schema?.properties ?? "[]");
-      if (Array.isArray(v)) props = v;
+      if (Array.isArray(v)) props = v.filter((p) => p && !p.deletedAt);
     } catch {}
+    const choices = props.filter((p) => (p.type === "select" || p.type === "multi_select") && p.options?.length).slice(0, 8);
     return {
       title,
       href: `/docs/${doc.id}`,
@@ -74,7 +75,9 @@ async function resolveDoc(ctx: AiToolContext, id: string): Promise<Resolved | nu
       summary: lines([
         head,
         props.length ? `字段：${props.slice(0, 30).map((p) => `${p.name ?? "未命名"}（${p.type ?? "text"}）`).join("、")}` : null,
+        choices.length ? `选项：${choices.map((p) => `${p.name ?? "未命名"} = ${(p.options ?? []).slice(0, 12).map((o) => o.name).join(" / ")}`).join("；")}` : null,
         `共 ${count} 条记录${rows.length ? `，前 ${rows.length} 条：${rows.map((x) => x.title || "未命名").join("、")}` : ""}`,
+        `结构化操作：docs_get_database_schema 读取完整结构，docs_query_database_rows 按条件筛选，docs_insert_database_rows 批量录入（按字段名填写），docs_update_database_row / docs_delete_database_row 修改或删除记录（databaseId: ${doc.id}）。`,
       ]),
     };
   }
