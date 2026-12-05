@@ -25,11 +25,13 @@ import {
   formatToolProgress,
   HERMES_DEFAULT_MODEL,
   HERMES_UNSUPPORTED_COMMANDS,
+  chatToolNames,
   isAiWriteTool,
   oaToolFromMcpName,
   parseAiCommand,
   parseStringArray,
 } from "./shared";
+import { formatZoned } from "./agent-proactive-shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
 import { canManageAgent, ensureHermesProfiles } from "./admin";
 import { withPersona } from "./persona";
@@ -251,7 +253,9 @@ async function buildHistory(
     );
 }
 
-function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: boolean, hasWriteTools: boolean): string {
+function systemPrompt(agent: AgentWithProvider, senderName: string, toolNames: readonly string[]): string {
+  const hasTools = toolNames.length > 0;
+  const hasWriteTools = toolNames.some((n) => isAiWriteTool(n));
   // Hermes 的默认人设由 profile（SOUL 等）决定：即使库里还留着旧的 systemPrompt 也不再发送，只交代 OA 侧上下文；
   // 助手自己的人设（personaPrompt）每轮都放在 system 消息最前面，避免 Hermes 会话缓存让修改迟迟不生效
   const base =
@@ -261,7 +265,10 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, hasTools: bo
   const ctx = `\n\n当前提问人：${senderName}；当前时间：${new Date().toISOString()}。`;
   const tools = hasTools
     ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" +
-      (hasWriteTools ? "\n起草文档、生成任务、预填审批这类写操作只会生成待确认卡片，必须由提问人本人在卡片上确认后才执行，不要说已经完成。" : "")
+      (hasWriteTools ? "\n起草文档、生成任务、预填审批这类写操作只会生成待确认卡片，必须由提问人本人在卡片上确认后才执行，不要说已经完成。" : "") +
+      (toolNames.includes("schedule_im_reminder")
+        ? `\n用户要求「提醒我 / 定时 / 每天 / 每周 / 每隔…」时用 schedule_im_reminder 创建定时任务（时间一律按北京时间，当前北京时间 ${formatZoned(new Date())}；固定文本提醒用 text，需要到点实时查询 OA 数据或动态生成内容用 prompt）；查看、修改、暂停 / 恢复、删除前先用 list_im_reminders 找到任务 id。以工具返回结果为准告知用户。`
+        : "")
     : "";
   return agent.provider.kind === "HERMES" ? withPersona(agent.personaPrompt, base + ctx + tools) : base + ctx + tools;
 }
@@ -418,10 +425,11 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
       }
     }
     const cfg = agentEndpoint(agent);
-    const enabledTools = parseStringArray(agent.enabledTools);
+    const hermes = agent.provider.kind === "HERMES";
+    // 内置助手始终带上主动发消息 / 定时任务工具（不受「内置工具」勾选影响），Hermes 只用勾选的业务工具
+    const enabledTools = chatToolNames(parseStringArray(agent.enabledTools), hermes);
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
     if (toolCtx) toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
-    const hermes = agent.provider.kind === "HERMES";
     // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools
     const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
     const sender = msg.sender!;
@@ -429,7 +437,7 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
-    const system = systemPrompt(agent, sender.name, tools.length > 0, tools.some((t) => isAiWriteTool(t.function.name))) + (grant ? mcpSessionPrompt(grant) : "");
+    const system = systemPrompt(agent, sender.name, tools.map((t) => t.function.name)) + (grant ? mcpSessionPrompt(grant) : "");
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, current];
     // 会话头带 profile 维度：不同 profile 的 Hermes 记忆互不影响，同一 profile 下不同助手也各自隔离（botUserId）
     const headers = hermes ? hermesSessionHeaders(agent.hermesProfile?.name ?? "default", conversationId, botUserId, state.sessionEpoch) : undefined;

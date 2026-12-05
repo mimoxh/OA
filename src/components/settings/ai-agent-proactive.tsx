@@ -408,7 +408,9 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
     { value: "SELF", label: "与我的私聊（个人提醒）" },
     ...(view.manageable ? view.targets.map((t) => ({ value: `${t.kind === "dm" ? "DM" : "GROUP"}:${t.refId}`, label: `${proactiveTargetDisplay(t)}（白名单）` })) : []),
   ];
-  if (!targetOptions.some((o) => o.value === d.target) && task) targetOptions.push({ value: d.target, label: `${task.targetLabel}（已不在白名单）` });
+  if (!targetOptions.some((o) => o.value === d.target) && task) {
+    targetOptions.push({ value: d.target, label: `${task.targetLabel}（${task.ownerConfirmed ? "经确认授权" : "已不在白名单"}）` });
+  }
 
   const submit = () => {
     const [kind, refId] = d.target === "SELF" ? ["SELF", null] : d.target.split(":");
@@ -540,7 +542,7 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
         />
       </Field>
       {d.mode === "PROMPT" && (
-        <p className="-mt-1 text-xs leading-relaxed text-ink-3">以你的权限运行助手，只能使用只读查询工具，最长 60 秒。</p>
+        <p className="-mt-1 text-xs leading-relaxed text-ink-3">以你的权限运行助手，只能使用只读查询工具（确有需要时最多创建 1 条一次性跟进提醒），最长 60 秒。</p>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="消息标题" hint="可选，以三级标题显示在正文前">
@@ -563,7 +565,19 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
   );
 }
 
-function TaskRow({ task, onChanged, onEdit, refresh }: { task: ProactiveTaskView; onChanged: () => void; onEdit: () => void; refresh: boolean }) {
+function TaskRow({
+  task,
+  canDelete,
+  onChanged,
+  onEdit,
+  refresh,
+}: {
+  task: ProactiveTaskView;
+  canDelete: boolean;
+  onChanged: () => void;
+  onEdit: () => void;
+  refresh: boolean;
+}) {
   const { run, pending } = useAction();
   const { run: runToggle } = useAction();
   const status = task.lastStatus ? PROACTIVE_STATUS_META[task.lastStatus] : null;
@@ -573,7 +587,10 @@ function TaskRow({ task, onChanged, onEdit, refresh }: { task: ProactiveTaskView
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="min-w-0 break-words text-sm font-medium text-ink">{task.name}</span>
-            <Badge color={task.personal ? "blue" : "purple"}>{task.personal ? "个人提醒" : "共享任务"}</Badge>
+            <Badge color={task.personal ? "blue" : task.ownerConfirmed ? "green" : "purple"}>
+              {task.personal ? "个人提醒" : task.ownerConfirmed ? "确认授权" : "共享任务"}
+            </Badge>
+            {task.followUp && <Badge color="orange">跟进提醒</Badge>}
             {!task.enabled && <Badge color="gray">已停用</Badge>}
           </div>
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-2">
@@ -614,44 +631,50 @@ function TaskRow({ task, onChanged, onEdit, refresh }: { task: ProactiveTaskView
           />
         )}
       </div>
-      {task.editable && (
+      {(task.editable || canDelete) && (
         <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-line pt-2">
-          <Button
-            variant="ghost"
-            size="xs"
-            loading={pending}
-            onClick={() =>
-              void run(() => runProactiveTaskNowAction(task.id), {
-                refresh,
-                onSuccess: (r) => {
-                  if (r.status === "SENT") toast.success(r.deduplicated ? "相同内容已发送过" : "已执行并发送");
-                  else if (r.status === "SKIPPED") toast.info(`助手回复 ${PROACTIVE_NO_PUSH}，本次未发送`);
-                  else toast.error(r.error ?? "执行失败");
-                  onChanged();
-                },
-              })
-            }
-            data-proactive-run-now
-          >
-            <Play className="size-3" />
-            立即执行一次
-          </Button>
-          <Button variant="ghost" size="xs" onClick={onEdit} data-proactive-edit>
-            <Pencil className="size-3" />
-            编辑
-          </Button>
-          <ConfirmButton
-            variant="ghost"
-            size="xs"
-            danger
-            title={`删除任务「${task.name}」`}
-            description="删除后不再发送，此操作不可撤销。"
-            confirmText="删除"
-            onConfirm={() => run(() => deleteProactiveTaskAction(task.id), { refresh, success: "已删除", onSuccess: onChanged })}
-          >
-            <Trash2 className="size-3" />
-            删除
-          </ConfirmButton>
+          {task.editable && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                loading={pending}
+                onClick={() =>
+                  void run(() => runProactiveTaskNowAction(task.id), {
+                    refresh,
+                    onSuccess: (r) => {
+                      if (r.status === "SENT") toast.success(r.deduplicated ? "相同内容已发送过" : "已执行并发送");
+                      else if (r.status === "SKIPPED") toast.info(`助手回复 ${PROACTIVE_NO_PUSH}，本次未发送`);
+                      else toast.error(r.error ?? "执行失败");
+                      onChanged();
+                    },
+                  })
+                }
+                data-proactive-run-now
+              >
+                <Play className="size-3" />
+                立即执行一次
+              </Button>
+              <Button variant="ghost" size="xs" onClick={onEdit} data-proactive-edit>
+                <Pencil className="size-3" />
+                编辑
+              </Button>
+            </>
+          )}
+          {canDelete && (
+            <ConfirmButton
+              variant="ghost"
+              size="xs"
+              danger
+              title={`删除任务「${task.name}」`}
+              description="删除后不再发送，此操作不可撤销。"
+              confirmText="删除"
+              onConfirm={() => run(() => deleteProactiveTaskAction(task.id), { refresh, success: "已删除", onSuccess: onChanged })}
+            >
+              <Trash2 className="size-3" />
+              删除
+            </ConfirmButton>
+          )}
         </div>
       )}
     </li>
@@ -693,12 +716,19 @@ function TasksPanel({ view, reload, refresh }: { view: ProactiveConfigView; relo
       {view.tasks.length ? (
         <ul className="space-y-2">
           {view.tasks.map((t) => (
-            <TaskRow key={t.id} task={t} refresh={refresh} onChanged={reload} onEdit={() => setEditing(t)} />
+            <TaskRow
+              key={t.id}
+              task={t}
+              canDelete={t.editable || (view.manageable && !t.personal)}
+              refresh={refresh}
+              onChanged={reload}
+              onEdit={() => setEditing(t)}
+            />
           ))}
         </ul>
       ) : (
         <div className="rounded-md border border-dashed border-line px-3 py-6 text-center text-xs text-ink-3">
-          还没有定时任务。也可以直接在私聊里对助手说「每天 9 点提醒我看日报」。
+          还没有定时任务。也可以直接在聊天里对助手说「每天 9 点提醒我看日报」或「每周五 17 点帮我汇总进展发到群里」。
         </div>
       )}
     </div>

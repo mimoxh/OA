@@ -37,6 +37,9 @@ import {
   PROACTIVE_DEFAULT_RATE_PER_HOUR,
   PROACTIVE_DEFAULT_RATE_PER_MINUTE,
   PROACTIVE_DEFAULT_TIMEZONE,
+  PROACTIVE_FOLLOWUP_MAX_DEPTH,
+  PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES,
+  PROACTIVE_FOLLOWUP_PER_RUN,
   PROACTIVE_MAX_INTERVAL_MINUTES,
   PROACTIVE_MAX_RATE_PER_HOUR,
   PROACTIVE_MAX_RATE_PER_MINUTE,
@@ -428,6 +431,17 @@ export async function askerTarget(client: DbClient, agent: ProactiveAgent, asker
   return { kind: "group", refId, label, personal: false, adders: [asker.id] };
 }
 
+/**
+ * 经待确认卡片授权（不在白名单）的定时任务目标：群聊要求所有人在群内；发给同事的私聊要求所有人是该助手的管理员，
+ * 避免普通成员借助手给同事定时发消息。创建、确认与每次执行时都按所有人的当前身份重新校验。
+ */
+export async function confirmedTaskTarget(client: DbClient, agent: ProactiveAgent, owner: AiViewer, kind: "DM" | "GROUP", refId: string): Promise<DeliverTarget> {
+  if (kind === "DM" && refId !== owner.id && !canManageAgent(agent, owner)) {
+    throw new ProactiveDenied("普通成员只能给自己或自己所在的群设置定时任务；发给同事需要助手管理员操作，或由管理员把对方加入主动推送白名单");
+  }
+  return askerTarget(client, agent, owner, kind === "DM" ? "dm" : "group", refId);
+}
+
 /** 任务所有人：在职、仍有 ai:use、能看到该助手；共享任务还要求仍可管理该助手 */
 export async function requireTaskOwner(client: DbClient, agent: ProactiveAgent, ownerId: string, needManage: boolean): Promise<AiViewer & { name: string }> {
   const u = await client.user.findUnique({ where: { id: ownerId }, select: { name: true, active: true, isBot: true } });
@@ -514,13 +528,15 @@ async function taskViews(client: DbClient, actor: AiActor, agent: ProactiveAgent
       ownerName: nameOf(t.ownerId),
       mine,
       personal,
-      editable: personal ? mine : manageable,
+      editable: personal || t.ownerConfirmed ? mine : manageable,
+      followUp: !!t.followUpOfId,
+      ownerConfirmed: t.ownerConfirmed,
     };
   });
 }
 
 /** 个人提醒只有所有人本人可见；共享任务（发到白名单目标）对可管理者可见 */
-function visibleTasksWhere(agentId: string, actor: AiActor, manageable: boolean): Prisma.AiAgentProactiveTaskWhereInput {
+export function visibleTasksWhere(agentId: string, actor: AiActor, manageable: boolean): Prisma.AiAgentProactiveTaskWhereInput {
   return { agentId, OR: [{ ownerId: actor.id }, ...(manageable ? [{ targetKind: { in: ["DM", "GROUP"] } }] : [])] };
 }
 
@@ -530,7 +546,7 @@ export async function loadProactiveView(client: DbClient, actor: AiActor, agentI
   const [config, tasks, myActive] = await Promise.all([
     loadConfig(client, agent.id),
     client.aiAgentProactiveTask.findMany({ where: visibleTasksWhere(agent.id, actor, manageable), orderBy: { createdAt: "asc" } }),
-    client.aiAgentProactiveTask.count({ where: { ownerId: actor.id, targetKind: "SELF", enabled: true } }),
+    client.aiAgentProactiveTask.count({ where: personalCapWhere(actor.id) }),
   ]);
   let userOptions: ProactiveUserOption[] = [];
   let groupOptions: ProactiveGroupOption[] = [];
@@ -807,14 +823,30 @@ async function checkTaskTarget(
   return refId;
 }
 
-async function assertTaskCaps(client: DbClient, agentId: string, ownerId: string, kind: ProactiveTaskTarget, excludeId?: string) {
-  if (kind === "SELF") {
-    const n = await client.aiAgentProactiveTask.count({ where: { ownerId, targetKind: "SELF", enabled: true, ...(excludeId ? { id: { not: excludeId } } : {}) } });
+/** 每人上限：发到与自己私聊的个人提醒 + 经确认卡片授权发到群聊 / 同事的任务，跨所有助手合计 */
+const personalCapWhere = (ownerId: string): Prisma.AiAgentProactiveTaskWhereInput => ({ ownerId, enabled: true, OR: [{ targetKind: "SELF" }, { ownerConfirmed: true }] });
+
+export async function assertTaskCaps(client: DbClient, agentId: string, ownerId: string, kind: ProactiveTaskTarget, excludeId?: string, ownerConfirmed = false) {
+  const exclude = excludeId ? { id: { not: excludeId } } : {};
+  if (kind === "SELF" || ownerConfirmed) {
+    const n = await client.aiAgentProactiveTask.count({ where: { AND: [personalCapWhere(ownerId), exclude] } });
     if (n >= PROACTIVE_PERSONAL_TASK_LIMIT) throw new Error(`每人最多同时启用 ${PROACTIVE_PERSONAL_TASK_LIMIT} 个个人提醒，请先停用或删除不需要的提醒`);
-  } else {
-    const n = await client.aiAgentProactiveTask.count({ where: { agentId, targetKind: { not: "SELF" }, ...(excludeId ? { id: { not: excludeId } } : {}) } });
+  }
+  if (kind !== "SELF") {
+    const n = await client.aiAgentProactiveTask.count({ where: { agentId, targetKind: { not: "SELF" }, ...exclude } });
     if (n >= PROACTIVE_SHARED_TASK_LIMIT) throw new Error(`每个助手最多 ${PROACTIVE_SHARED_TASK_LIMIT} 个共享任务`);
   }
+}
+
+/** 经确认卡片授权的目标：ProactiveDenied 转成普通错误（设置页 / 草稿卡片直接展示原因） */
+async function checkConfirmedTarget(client: DbClient, agent: ProactiveAgent, owner: AiViewer, kind: ProactiveTaskTarget, refId: string | null): Promise<string> {
+  if (kind === "SELF" || !refId) throw new Error("请选择发送目标");
+  try {
+    await confirmedTaskTarget(client, agent, owner, kind, refId);
+  } catch (e) {
+    throw new Error(e instanceof Error ? e.message : String(e));
+  }
+  return refId;
 }
 
 async function oneTaskView(client: DbClient, actor: AiActor, agent: ProactiveAgent, manageable: boolean, taskId: string) {
@@ -824,14 +856,29 @@ async function oneTaskView(client: DbClient, actor: AiActor, agent: ProactiveAge
 
 const taskKindText = (t: { targetKind: string }) => (t.targetKind === "SELF" ? "个人提醒" : "共享任务");
 
-export async function createProactiveTask(client: DbClient, actor: AiActor, agentId: string, raw: unknown, now = new Date(), via = "设置页"): Promise<ProactiveTaskView> {
+/**
+ * 新建任务。ownerConfirmed：提问人在聊天中确认了「创建定时任务」卡片，目标不必在白名单内，
+ * 但须满足 confirmedTaskTarget（群聊本人在群内；发给同事须是助手管理员）。
+ */
+export async function createProactiveTask(
+  client: DbClient,
+  actor: AiActor,
+  agentId: string,
+  raw: unknown,
+  now = new Date(),
+  via = "设置页",
+  ownerConfirmed = false,
+): Promise<ProactiveTaskView> {
   const { agent, manageable } = await requireAgentAccess(client, actor, agentId);
   if (!agentUsable(agent)) throw new Error(`助手「${agent.botUser.name}」已停用，不能创建任务`);
   if (!isAgentVisibleTo(agent, actor)) throw new Error(NOT_FOUND);
   const v = parseTask(raw);
   const config = await loadConfig(client, agent.id);
-  const targetRefId = await checkTaskTarget(client, agent, manageable, config, v.targetKind, v.targetRefId);
-  if (v.enabled || v.targetKind !== "SELF") await assertTaskCaps(client, agent.id, actor.id, v.targetKind);
+  const confirmed = ownerConfirmed && v.targetKind !== "SELF";
+  const targetRefId = confirmed
+    ? await checkConfirmedTarget(client, agent, actor, v.targetKind, v.targetRefId)
+    : await checkTaskTarget(client, agent, manageable, config, v.targetKind, v.targetRefId);
+  if (v.enabled || v.targetKind !== "SELF") await assertTaskCaps(client, agent.id, actor.id, v.targetKind, undefined, confirmed);
   const sched = normalizeSchedule(v, now);
   await client.aiAgentProactiveConfig.upsert({ where: { agentId: agent.id }, create: { agentId: agent.id }, update: {} });
   const task = await client.aiAgentProactiveTask.create({
@@ -848,6 +895,7 @@ export async function createProactiveTask(client: DbClient, actor: AiActor, agen
       prompt: v.prompt,
       title: v.title || null,
       skipIfEmpty: v.mode === "PROMPT" && v.skipIfEmpty,
+      ownerConfirmed: confirmed,
       nextRunAt: v.enabled ? sched.nextRunAt : null,
     },
   });
@@ -862,7 +910,7 @@ export async function requireEditableTask(client: DbClient, actor: AiActor, task
   const { agent, manageable } = await requireAgentAccess(client, actor, task.agentId).catch(() => {
     throw new Error("任务不存在或无权访问");
   });
-  const ok = task.targetKind === "SELF" ? task.ownerId === actor.id : manageable;
+  const ok = task.targetKind === "SELF" || task.ownerConfirmed ? task.ownerId === actor.id : manageable;
   if (!ok) throw new Error("任务不存在或无权访问");
   return { task, agent, manageable };
 }
@@ -873,8 +921,12 @@ export async function updateProactiveTask(client: DbClient, actor: AiActor, task
   if (v.targetKind === "SELF" && task.targetKind !== "SELF" && task.ownerId !== actor.id) throw new Error("不能把他人的共享任务改为个人提醒");
   if (v.targetKind !== "SELF" && task.targetKind === "SELF" && !manageable) throw new Error("普通成员只能给自己设置提醒");
   const config = await loadConfig(client, agent.id);
-  const targetRefId = await checkTaskTarget(client, agent, manageable, config, v.targetKind, v.targetRefId);
-  if (v.enabled) await assertTaskCaps(client, agent.id, actor.id, v.targetKind, task.id);
+  // 经确认授权的目标保持不变时沿用授权（按修改人重新校验）；换目标则按白名单规则
+  const keepConfirmed = task.ownerConfirmed && v.targetKind === task.targetKind && (v.targetRefId ?? null) === task.targetRefId;
+  const targetRefId = keepConfirmed
+    ? await checkConfirmedTarget(client, agent, actor, v.targetKind, v.targetRefId)
+    : await checkTaskTarget(client, agent, manageable, config, v.targetKind, v.targetRefId);
+  if (v.enabled) await assertTaskCaps(client, agent.id, actor.id, v.targetKind, task.id, keepConfirmed);
   const sched = normalizeSchedule(v, now);
   // 共享任务被其他管理员修改后改以修改人的权限运行：不能借他人的数据范围生成内容
   await client.aiAgentProactiveTask.update({
@@ -890,6 +942,7 @@ export async function updateProactiveTask(client: DbClient, actor: AiActor, task
       prompt: v.prompt,
       title: v.title || null,
       skipIfEmpty: v.mode === "PROMPT" && v.skipIfEmpty,
+      ownerConfirmed: keepConfirmed,
       nextRunAt: v.enabled ? sched.nextRunAt : null,
     },
   });
@@ -902,7 +955,7 @@ export async function setProactiveTaskEnabled(client: DbClient, actor: AiActor, 
   let nextRunAt: Date | null = null;
   if (enabled) {
     if (!agentUsable(agent)) throw new Error(`助手「${agent.botUser.name}」已停用，不能启用任务`);
-    await assertTaskCaps(client, agent.id, task.ownerId, task.targetKind as ProactiveTaskTarget, task.id);
+    await assertTaskCaps(client, agent.id, task.ownerId, task.targetKind as ProactiveTaskTarget, task.id, task.ownerConfirmed);
     nextRunAt = nextRunAfter(specOf(task), now, now);
     if (!nextRunAt) throw new Error(task.scheduleKind === "ONCE" ? "触发时间已过，请修改时间后再启用" : "定时设置无效，请修改后再启用");
   }
@@ -915,8 +968,9 @@ export async function deleteProactiveTask(client: DbClient, actor: AiActor, task
   const task = await client.aiAgentProactiveTask.findUnique({ where: { id: taskId } });
   if (!task) throw new Error("任务不存在或无权访问");
   const agent = await loadProactiveAgent(client, task.agentId);
-  // 所有人本人随时可以删除自己的任务（即使已失去该助手的使用权限）；共享任务需可管理该助手
-  const ok = task.ownerId === actor.id && task.targetKind === "SELF" ? true : !!agent && task.targetKind !== "SELF" && canManageAgent(agent, actor);
+  // 所有人本人随时可以删除自己的个人任务（即使已失去该助手的使用权限）；发到白名单 / 经确认目标的任务，助手管理员也可以删除
+  const own = task.ownerId === actor.id && (task.targetKind === "SELF" || task.ownerConfirmed);
+  const ok = own || (!!agent && task.targetKind !== "SELF" && canManageAgent(agent, actor));
   if (!ok) throw new Error("任务不存在或无权访问");
   await client.aiAgentProactiveTask.delete({ where: { id: task.id } });
   await auditProactive(client, task.agentId, "task_delete", `助手 ${agent?.botUser.name ?? task.agentId}：删除${taskKindText(task)}「${task.name}」`, actor.id);
@@ -959,4 +1013,104 @@ export async function executeSendMessageDraft(ctx: AiToolContext, payload: SendM
     }
     throw e;
   }
+}
+
+// ── 「创建定时任务」待确认卡片（schedule_im_reminder 的目标不在白名单 / 提问人未获授权时） ──
+
+export type ReminderDraftPayload = {
+  /** 卡片标题（任务名称） */
+  title: string;
+  agentId: string;
+  agentName: string;
+  targetLabel: string;
+  scheduleText: string;
+  /** 已规整的任务参数：一次性任务的相对时间已换算成绝对时间 */
+  input: ProactiveTaskInput;
+};
+
+/** 确认人（草稿发起人本人）以当前身份重新校验后创建并启用任务；群聊目标若助手未入群则按规则自动拉入 */
+export async function executeReminderDraft(ctx: AiToolContext, payload: ReminderDraftPayload, conversationId: string | null, now = new Date()): Promise<{ title: string; href: string }> {
+  const viewer = await loadAiViewer(ctx.client, ctx.user.id);
+  if (!viewer || !canUseAi(viewer)) throw new ToolDenied("你已不再拥有 AI 使用权限（ai:use）");
+  try {
+    const task = await createProactiveTask(ctx.client, viewer, payload.agentId, { ...payload.input, enabled: true }, now, "聊天中确认", true);
+    if (task.targetKind === "GROUP" && task.targetRefId) {
+      const agent = await loadProactiveAgent(ctx.client, payload.agentId);
+      if (agent && agentUsable(agent)) await ensureBotInGroup(ctx.client, task.targetRefId, agent, [viewer.id]);
+    }
+    const href = task.targetKind === "GROUP" && task.targetRefId ? `/messages/${task.targetRefId}` : conversationId ? `/messages/${conversationId}` : "/settings/ai";
+    return { title: `已创建定时任务「${task.name}」`, href };
+  } catch (e) {
+    if (e instanceof ToolDenied) throw e;
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  }
+}
+
+// ── 定时任务执行中助手创建的跟进提醒 ──
+
+export type FollowUpInput = { name: string; delayMinutes: number | null; runAt: string | null; mode: ProactiveTaskMode; prompt: string; title: string | null };
+
+/**
+ * 跟进提醒：一次性、发到与来源任务相同的目标、所有人不变；每次执行最多 PROACTIVE_FOLLOWUP_PER_RUN 条，
+ * 至少 PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES 分钟后、7 天内，跟进链最深 PROACTIVE_FOLLOWUP_MAX_DEPTH 层，并计入所有人 / 助手的任务上限。
+ * run.created 由调用方按次执行维护（先占位再创建）。
+ */
+export async function createFollowUpTask(client: DbClient, run: { taskId: string; created: number }, input: FollowUpInput, now = new Date()) {
+  if (run.created >= PROACTIVE_FOLLOWUP_PER_RUN) throw new ToolDenied(`每次执行最多创建 ${PROACTIVE_FOLLOWUP_PER_RUN} 条跟进提醒，本次已创建`);
+  const parent = await client.aiAgentProactiveTask.findUnique({ where: { id: run.taskId } });
+  if (!parent) throw new ToolDenied("来源任务不存在");
+  if (parent.followUpDepth >= PROACTIVE_FOLLOWUP_MAX_DEPTH) throw new ToolDenied(`跟进提醒最多连续 ${PROACTIVE_FOLLOWUP_MAX_DEPTH} 层，本任务不能再创建跟进`);
+  const agent = await loadProactiveAgent(client, parent.agentId);
+  if (!agent || !agentUsable(agent)) throw new ToolDenied("助手不可用");
+  const owner = await requireTaskOwner(client, agent, parent.ownerId, parent.targetKind !== "SELF" && !parent.ownerConfirmed).catch((e: unknown) => {
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  });
+  let v: TaskValues;
+  let sched: ReturnType<typeof normalizeSchedule>;
+  try {
+    v = parseTask({
+      name: input.name,
+      scheduleKind: "ONCE",
+      runAt: input.runAt,
+      delayMinutes: input.delayMinutes,
+      timezone: parent.timezone,
+      targetKind: parent.targetKind,
+      targetRefId: parent.targetRefId,
+      mode: input.mode,
+      prompt: input.prompt,
+      title: input.title,
+    });
+    sched = normalizeSchedule(v, now);
+  } catch (e) {
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  }
+  const at = sched.nextRunAt!;
+  const minutes = (at.getTime() - now.getTime()) / 60_000;
+  if (minutes < PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES - 0.01) throw new ToolDenied(`跟进提醒至少要在 ${PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES} 分钟之后`);
+  if (minutes > PROACTIVE_MAX_INTERVAL_MINUTES) throw new ToolDenied("跟进提醒只能设在 7 天之内");
+  await assertTaskCaps(client, agent.id, owner.id, parent.targetKind as ProactiveTaskTarget, undefined, parent.ownerConfirmed).catch((e: unknown) => {
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  });
+  run.created++;
+  const task = await client.aiAgentProactiveTask.create({
+    data: {
+      agentId: agent.id,
+      ownerId: owner.id,
+      createdById: owner.id,
+      name: v.name,
+      enabled: true,
+      ...sched.data,
+      targetKind: parent.targetKind,
+      targetRefId: parent.targetRefId,
+      ownerConfirmed: parent.ownerConfirmed,
+      mode: v.mode,
+      prompt: v.prompt,
+      title: v.title || null,
+      followUpOfId: parent.id,
+      followUpDepth: parent.followUpDepth + 1,
+      nextRunAt: at,
+    },
+  });
+  await auditProactive(client, agent.id, "task_followup", `助手 ${agent.botUser.name}：任务「${parent.name}」执行中创建跟进提醒「${task.name}」（${formatZoned(at)}）`, owner.id);
+  return task;
 }

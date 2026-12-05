@@ -71,6 +71,10 @@ export const PROACTIVE_POLL_MS = 15_000;
 export const PROACTIVE_LOCK_MS = 2 * 60_000;
 /** 超过该时长仍未执行的计划（如服务停机）记为「已错过」并顺延到下一次，不补发积压 */
 export const PROACTIVE_MISS_GRACE_MS = 15 * 60_000;
+/** 定时任务执行中助手创建的跟进提醒：每次执行最多 1 条、至少 N 分钟后、跟进链最深 3 层（跟进的跟进…） */
+export const PROACTIVE_FOLLOWUP_PER_RUN = 1;
+export const PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES = 5;
+export const PROACTIVE_FOLLOWUP_MAX_DEPTH = 3;
 /** 生成型任务：模型只回复该标记时不发送 */
 export const PROACTIVE_NO_PUSH = "NO_PUSH";
 
@@ -111,6 +115,10 @@ export type ProactiveTaskView = {
   /** 个人提醒（发到所有人与助手的私聊），仅所有人本人可见 */
   personal: boolean;
   editable: boolean;
+  /** 定时任务执行中由助手创建的跟进提醒 */
+  followUp: boolean;
+  /** 目标不在白名单，由所有人在聊天中确认卡片授权（只有所有人本人可修改） */
+  ownerConfirmed: boolean;
 };
 
 export type ProactiveUserOption = { id: string; name: string; isSelf: boolean };

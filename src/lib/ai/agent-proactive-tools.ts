@@ -1,41 +1,61 @@
 /**
- * 内置 AI 的主动发消息工具（聊天中由模型调用，以提问人的身份校验）：
+ * 内置 AI 的主动发消息 / 定时任务工具（聊天中由模型调用，以提问人的身份校验；不受 Agent「内置工具」勾选影响）：
  * - send_im_message：白名单目标 + 已开启 + 提问人已获授权 → 直接发送；否则提问人自己能发的目标 → 生成「发送消息」待确认卡片；其余拒绝；
- * - schedule_im_reminder：给提问人自己建个人提醒（默认），或由助手管理员建发到白名单目标的共享任务。
- * Hermes 助手不提供这两个工具的实现（Hermes 走 MCP 主动推送）。
+ * - schedule_im_reminder：给提问人自己建个人定时任务（默认，不要求开启主动推送）；白名单目标且提问人是助手管理员 → 直接建共享任务；
+ *   其余群聊（提问人在群内）/ 同事私聊（提问人是助手管理员）→ 生成「创建定时任务」待确认卡片，确认后创建并启用；
+ * - list / update / delete_im_reminders：只能看到 / 修改当前助手下提问人可见、可编辑的任务；
+ * - schedule_followup_reminder：只在定时任务执行中提供（见 ./agent-proactive-scheduler）。
+ * Hermes 助手不提供这些工具的实现（Hermes 走 MCP 主动推送）。
  */
 import type { AiAgentProactiveTarget } from "@/generated/prisma/client";
 import { canManageAgent } from "./admin";
 import { createDraftCard } from "./drafts";
-import { loadAiViewer, type AiViewer } from "./visibility";
+import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
 import { ToolDenied, type AiToolContext } from "./tools/context";
 import {
   agentUsable,
   askerTarget,
+  assertTaskCaps,
   auditProactive,
+  confirmedTaskTarget,
+  createFollowUpTask,
   createProactiveTask,
+  deleteProactiveTask,
   deliverProactive,
   describeTargets,
   isBuiltinAgent,
   loadConfig,
   loadProactiveAgentByBot,
+  normalizeSchedule,
+  proactiveTaskSchema,
+  proactiveTaskViews,
   ProactiveDenied,
   requireAgentReady,
+  setProactiveTaskEnabled,
+  updateProactiveTask,
+  visibleTasksWhere,
   whitelistTarget,
   type ProactiveAgent,
+  type ProactiveTaskInput,
+  type ReminderDraftPayload,
   type SendMessageDraftPayload,
 } from "./agent-proactive";
 import {
   composeProactiveText,
+  describeSchedule,
   formatZoned,
   PROACTIVE_CONTENT_MAX,
   PROACTIVE_DEFAULT_TIMEZONE,
   PROACTIVE_NAME_MAX,
   PROACTIVE_PROMPT_MAX,
   PROACTIVE_SCHEDULE_KINDS,
+  PROACTIVE_STATUS_META,
   PROACTIVE_TITLE_MAX,
+  parseWeekdays,
+  type ProactiveRunStatus,
   type ProactiveScheduleKind,
   type ProactiveTargetKind,
+  type ProactiveTaskView,
 } from "./agent-proactive-shared";
 
 type Args = Record<string, unknown>;
@@ -59,6 +79,8 @@ async function chatAgentContext(ctx: AiToolContext): Promise<ChatAgentCtx> {
   if (!agentUsable(agent)) throw new ToolDenied(`助手「${agent.botUser.name}」已停用`);
   const asker = await loadAiViewer(ctx.client, ctx.user.id);
   if (!asker) throw new ToolDenied("当前账号不可用");
+  // isAgentVisibleTo 同时要求 ai:use；私有助手只对创建者可见
+  if (!isAgentVisibleTo(agent, asker)) throw new ToolDenied(`你无权使用助手「${agent.botUser.name}」`);
   return { agent, asker, config: await loadConfig(ctx.client, agent.id) };
 }
 
@@ -205,6 +227,7 @@ const num = (v: unknown) => {
 export async function scheduleImReminderTool(ctx: AiToolContext, args: Args) {
   const c = await chatAgentContext(ctx);
   const { agent, asker, config } = c;
+  const now = ctx.now ?? new Date();
   const text = str(args.text, PROACTIVE_PROMPT_MAX + 1);
   const prompt = str(args.prompt, PROACTIVE_PROMPT_MAX + 1);
   const body = text || prompt;
@@ -213,52 +236,304 @@ export async function scheduleImReminderTool(ctx: AiToolContext, args: Args) {
   const name = str(args.name, PROACTIVE_NAME_MAX) || Array.from(body.replace(/\s+/g, " ")).slice(0, 20).join("");
 
   const resolved = await resolveTarget(ctx, c, str(args.target, 200), true);
-  let targetKind: "SELF" | "DM" | "GROUP" = "SELF";
-  let targetRefId: string | null = null;
-  if (!(resolved.kind === "dm" && resolved.refId === asker.id)) {
-    if (!resolved.row || !config?.enabled || !canManageAgent(agent, asker)) {
-      throw new ToolDenied("只能给提问人自己设置提醒（发到与助手的私聊）。发到群聊或他人需要助手管理员先把目标加入该助手的主动推送白名单，并由管理员本人设置。");
-    }
-    targetKind = resolved.kind === "dm" ? "DM" : "GROUP";
-    targetRefId = resolved.refId;
-  }
+  const isSelf = resolved.kind === "dm" && resolved.refId === asker.id;
+  const targetKind: "SELF" | "DM" | "GROUP" = isSelf ? "SELF" : resolved.kind === "dm" ? "DM" : "GROUP";
+  const targetRefId: string | null = isSelf ? null : resolved.refId;
   const weekdays = Array.isArray(args.weekdays) ? args.weekdays.map(num).filter((d): d is number => d !== null) : [];
+  const input: ProactiveTaskInput = {
+    name,
+    scheduleKind: inferKind(args),
+    runAt: str(args.runAt, 40) || null,
+    delayMinutes: num(args.delayMinutes),
+    timeOfDay: str(args.timeOfDay, 5) || null,
+    weekdays,
+    intervalMinutes: num(args.intervalMinutes),
+    timezone: PROACTIVE_DEFAULT_TIMEZONE,
+    targetKind,
+    targetRefId,
+    mode,
+    prompt: body,
+    title: str(args.title, PROACTIVE_TITLE_MAX) || null,
+    skipIfEmpty: mode === "PROMPT" && args.skipIfEmpty === true,
+  };
+
+  // 本人私聊（SELF）或白名单目标 + 总开关开启 + 助手管理员 → 直接创建并启用
+  const directAllowed = isSelf || (!!resolved.row && !!config?.enabled && canManageAgent(agent, asker));
+  if (directAllowed) {
+    try {
+      const task = await createProactiveTask(ctx.client, asker, agent.id, input, now, "聊天中");
+      return {
+        ok: true,
+        mode: "created",
+        taskId: task.id,
+        name: task.name,
+        taskMode: task.mode,
+        schedule: task.scheduleText,
+        nextRunAt: task.nextRunAt,
+        nextRunText: task.nextRunAt ? `${formatZoned(task.nextRunAt, task.timezone)}（北京时间）` : null,
+        target: task.targetLabel === "与我的私聊" ? "与提问人的私聊" : task.targetLabel,
+        note: "定时任务已创建并启用。到点后由助手自动发送；用户可在私聊顶部的「主动推送」入口或「设置 → AI 助手」中查看、修改、停用或删除。",
+      };
+    } catch (e) {
+      if (e instanceof ToolDenied) throw e;
+      throw new ToolDenied(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // 非白名单群聊 / 同事私聊：先校验提问人对该目标的授权，合法则生成「创建定时任务」待确认卡片
+  let target;
   try {
-    const task = await createProactiveTask(
-      ctx.client,
-      asker,
-      agent.id,
-      {
-        name,
-        scheduleKind: inferKind(args),
-        runAt: str(args.runAt, 40) || null,
-        delayMinutes: num(args.delayMinutes),
-        timeOfDay: str(args.timeOfDay, 5) || null,
-        weekdays,
-        intervalMinutes: num(args.intervalMinutes),
-        timezone: PROACTIVE_DEFAULT_TIMEZONE,
-        targetKind,
-        targetRefId,
-        mode,
-        prompt: body,
-        title: str(args.title, PROACTIVE_TITLE_MAX) || null,
-        skipIfEmpty: args.skipIfEmpty === true,
-      },
-      ctx.now ?? new Date(),
-      "聊天中",
+    target = await confirmedTaskTarget(ctx.client, agent, asker, targetKind as "DM" | "GROUP", resolved.refId);
+  } catch (e) {
+    if (e instanceof ProactiveDenied) await auditProactive(ctx.client, agent.id, e.action, `助手 ${agent.botUser.name} 经工具创建定时任务：${e.message}`, asker.id);
+    return denied(e);
+  }
+
+  const parsed = proactiveTaskSchema.safeParse(input);
+  if (!parsed.success) throw new ToolDenied(parsed.error.issues[0]?.message ?? "参数错误");
+  let sched: ReturnType<typeof normalizeSchedule>;
+  try {
+    sched = normalizeSchedule(parsed.data, now);
+    await assertTaskCaps(ctx.client, agent.id, asker.id, parsed.data.targetKind, undefined, true);
+  } catch (e) {
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  }
+
+  // 一次性任务的相对延时换算为绝对时间，确保卡片展示与确认落库一致
+  const normalizedInput: ProactiveTaskInput = {
+    ...input,
+    scheduleKind: parsed.data.scheduleKind,
+    runAt: sched.data.runAt ? sched.data.runAt.toISOString() : null,
+    delayMinutes: null,
+    timeOfDay: sched.data.timeOfDay,
+    weekdays: parseWeekdays(sched.data.weekdays),
+    intervalMinutes: sched.data.intervalMinutes,
+    timezone: sched.data.timezone,
+    skipIfEmpty: parsed.data.mode === "PROMPT" && parsed.data.skipIfEmpty,
+  };
+  const scheduleText = describeSchedule(sched.spec);
+  const payload: ReminderDraftPayload = {
+    title: parsed.data.name,
+    agentId: agent.id,
+    agentName: agent.botUser.name,
+    targetLabel: target.label,
+    scheduleText,
+    input: normalizedInput,
+  };
+  const draft = await createDraftCard(ctx, "create_reminder", payload);
+  return {
+    ok: true,
+    mode: "pending_confirmation",
+    draftId: draft.id,
+    name: parsed.data.name,
+    targetLabel: target.label,
+    schedule: scheduleText,
+    nextRunAt: sched.nextRunAt?.toISOString() ?? null,
+    nextRunText: sched.nextRunAt ? `${formatZoned(sched.nextRunAt, sched.data.timezone)}（北京时间）` : null,
+    note: "该目标不在免确认白名单内（或尚未开启主动推送），已在会话中发出「创建定时任务」待确认卡片。只有用户本人点击「确认创建」后才会正式创建并启用；请简短告知用户核对卡片内容后确认，不要声称已经创建。",
+  };
+}
+
+function summarizeTask(t: ProactiveTaskView) {
+  const meta = t.lastStatus ? PROACTIVE_STATUS_META[t.lastStatus as ProactiveRunStatus] : null;
+  return {
+    id: t.id,
+    name: t.name,
+    enabled: t.enabled,
+    scheduleKind: t.scheduleKind,
+    schedule: t.scheduleText,
+    target: t.targetLabel === "与我的私聊" ? "与提问人的私聊" : t.targetLabel,
+    mode: t.mode,
+    prompt: t.prompt.length > 200 ? `${t.prompt.slice(0, 199)}…` : t.prompt,
+    title: t.title,
+    nextRunAt: t.nextRunAt,
+    nextRunText: t.nextRunAt ? `${formatZoned(t.nextRunAt, t.timezone)}（北京时间）` : null,
+    lastStatus: t.lastStatus,
+    lastStatusLabel: meta?.label ?? null,
+    lastRunText: t.lastRunAt ? `${formatZoned(t.lastRunAt, t.timezone)}（北京时间）` : null,
+    lastError: t.lastError,
+    editable: t.editable,
+    personal: t.personal,
+    ownerConfirmed: t.ownerConfirmed,
+    followUp: t.followUp,
+  };
+}
+
+export async function listImRemindersTool(ctx: AiToolContext, args: Args) {
+  const c = await chatAgentContext(ctx);
+  const { agent, asker } = c;
+  const manageable = canManageAgent(agent, asker);
+  const rows = await ctx.client.aiAgentProactiveTask.findMany({
+    where: visibleTasksWhere(agent.id, asker, manageable),
+    orderBy: { createdAt: "asc" },
+  });
+  let views = await proactiveTaskViews(ctx.client, asker, agent, manageable, rows);
+  if (typeof args.enabled === "boolean") views = views.filter((t) => t.enabled === args.enabled);
+  const kw = str(args.keyword, 100).toLowerCase();
+  if (kw) {
+    views = views.filter(
+      (t) =>
+        t.name.toLowerCase().includes(kw) ||
+        t.prompt.toLowerCase().includes(kw) ||
+        t.targetLabel.toLowerCase().includes(kw),
     );
+  }
+  const tasks = views.map(summarizeTask);
+  return { ok: true, count: tasks.length, tasks };
+}
+
+const CONTENT_UPDATE_KEYS = [
+  "name",
+  "scheduleKind",
+  "delayMinutes",
+  "runAt",
+  "timeOfDay",
+  "weekdays",
+  "intervalMinutes",
+  "text",
+  "prompt",
+  "title",
+  "skipIfEmpty",
+] as const;
+
+function resolveUpdatedScheduleKind(existingKind: string, args: Args): ProactiveScheduleKind {
+  const explicit = str(args.scheduleKind, 20).toUpperCase();
+  if ((PROACTIVE_SCHEDULE_KINDS as readonly string[]).includes(explicit)) return explicit as ProactiveScheduleKind;
+  if (args.delayMinutes !== undefined || args.runAt !== undefined) return "ONCE";
+  if (args.intervalMinutes !== undefined) return "INTERVAL";
+  if (args.weekdays !== undefined) return "WEEKLY";
+  if (args.timeOfDay !== undefined) return existingKind === "WEEKLY" ? "WEEKLY" : "DAILY";
+  return existingKind as ProactiveScheduleKind;
+}
+
+export async function updateImReminderTool(ctx: AiToolContext, args: Args) {
+  const c = await chatAgentContext(ctx);
+  const { agent, asker } = c;
+  const now = ctx.now ?? new Date();
+  const taskId = str(args.taskId, 64);
+  if (!taskId) throw new ToolDenied("请提供要修改的任务 taskId（可先调用 list_im_reminders 获取）");
+  const existing = await ctx.client.aiAgentProactiveTask.findUnique({ where: { id: taskId } });
+  if (!existing || existing.agentId !== agent.id) throw new ToolDenied("任务不存在或无权访问");
+
+  const hasContentChanges = CONTENT_UPDATE_KEYS.some((k) => args[k] !== undefined);
+  try {
+    let updated: ProactiveTaskView;
+    if (!hasContentChanges && typeof args.enabled === "boolean") {
+      updated = await setProactiveTaskEnabled(ctx.client, asker, existing.id, args.enabled, now);
+    } else {
+      if (!hasContentChanges && typeof args.enabled !== "boolean") throw new ToolDenied("请至少提供一个要修改的字段（如时间、内容、名称或 enabled）");
+      const scheduleKind = resolveUpdatedScheduleKind(existing.scheduleKind, args);
+      const nextText = args.text !== undefined ? str(args.text, PROACTIVE_PROMPT_MAX + 1) : "";
+      const nextPrompt = args.prompt !== undefined ? str(args.prompt, PROACTIVE_PROMPT_MAX + 1) : "";
+      const mode = nextText ? "TEXT" : nextPrompt ? "PROMPT" : (existing.mode as "PROMPT" | "TEXT");
+      const prompt = nextText || nextPrompt || existing.prompt;
+      const weekdays =
+        args.weekdays !== undefined
+          ? Array.isArray(args.weekdays)
+            ? args.weekdays.map(num).filter((d): d is number => d !== null)
+            : []
+          : parseWeekdays(existing.weekdays);
+      const delayMinutes = args.delayMinutes !== undefined ? num(args.delayMinutes) : null;
+      const runAt =
+        delayMinutes !== null
+          ? null
+          : args.runAt !== undefined
+            ? str(args.runAt, 40) || null
+            : existing.runAt
+              ? existing.runAt.toISOString()
+              : null;
+      updated = await updateProactiveTask(
+        ctx.client,
+        asker,
+        existing.id,
+        {
+          name: args.name !== undefined ? str(args.name, PROACTIVE_NAME_MAX) || existing.name : existing.name,
+          enabled: typeof args.enabled === "boolean" ? args.enabled : existing.enabled,
+          scheduleKind,
+          runAt,
+          delayMinutes,
+          timeOfDay: args.timeOfDay !== undefined ? str(args.timeOfDay, 5) || null : existing.timeOfDay,
+          weekdays,
+          intervalMinutes: args.intervalMinutes !== undefined ? num(args.intervalMinutes) : existing.intervalMinutes,
+          timezone: existing.timezone,
+          targetKind: existing.targetKind as "SELF" | "DM" | "GROUP",
+          targetRefId: existing.targetRefId,
+          mode,
+          prompt,
+          title: args.title !== undefined ? str(args.title, PROACTIVE_TITLE_MAX) || null : existing.title,
+          skipIfEmpty: typeof args.skipIfEmpty === "boolean" ? args.skipIfEmpty : existing.skipIfEmpty,
+        },
+        now,
+      );
+    }
     return {
       ok: true,
-      taskId: task.id,
-      name: task.name,
-      schedule: task.scheduleText,
-      nextRunAt: task.nextRunAt,
-      nextRunText: task.nextRunAt ? `${formatZoned(task.nextRunAt)}（北京时间）` : null,
-      target: task.targetLabel === "与我的私聊" ? "与提问人的私聊" : task.targetLabel,
-      note: "提醒已创建。到点后由助手发送；用户可在私聊顶部的「主动推送」入口或「设置 → AI 助手」中查看、停用或删除。",
+      taskId: updated.id,
+      name: updated.name,
+      enabled: updated.enabled,
+      taskMode: updated.mode,
+      schedule: updated.scheduleText,
+      nextRunAt: updated.nextRunAt,
+      nextRunText: updated.nextRunAt ? `${formatZoned(updated.nextRunAt, updated.timezone)}（北京时间）` : null,
+      target: updated.targetLabel === "与我的私聊" ? "与提问人的私聊" : updated.targetLabel,
+      note: updated.enabled ? "定时任务已更新。" : "定时任务已暂停（停用）。",
     };
   } catch (e) {
     if (e instanceof ToolDenied) throw e;
     throw new ToolDenied(e instanceof Error ? e.message : String(e));
   }
+}
+
+export async function deleteImReminderTool(ctx: AiToolContext, args: Args) {
+  const c = await chatAgentContext(ctx);
+  const { agent, asker } = c;
+  const taskId = str(args.taskId, 64);
+  if (!taskId) throw new ToolDenied("请提供要删除的任务 taskId（可先调用 list_im_reminders 获取）");
+  const existing = await ctx.client.aiAgentProactiveTask.findUnique({ where: { id: taskId } });
+  if (!existing || existing.agentId !== agent.id) throw new ToolDenied("任务不存在或无权访问");
+  try {
+    await deleteProactiveTask(ctx.client, asker, existing.id);
+    return {
+      ok: true,
+      deleted: true,
+      taskId: existing.id,
+      name: existing.name,
+      note: `定时任务「${existing.name}」已删除。`,
+    };
+  } catch (e) {
+    if (e instanceof ToolDenied) throw e;
+    throw new ToolDenied(e instanceof Error ? e.message : String(e));
+  }
+}
+
+export async function scheduleFollowUpReminderTool(ctx: AiToolContext, args: Args) {
+  if (!ctx.proactiveRun) throw new ToolDenied("只能在定时任务执行中调用该工具");
+  const text = str(args.text, PROACTIVE_PROMPT_MAX + 1);
+  const prompt = str(args.prompt, PROACTIVE_PROMPT_MAX + 1);
+  const body = text || prompt;
+  if (!body) throw new ToolDenied("请提供跟进提醒内容：固定文本用 text，到点再生成内容用 prompt");
+  const mode = text ? "TEXT" : "PROMPT";
+  const name = str(args.name, PROACTIVE_NAME_MAX) || Array.from(body.replace(/\s+/g, " ")).slice(0, 20).join("");
+  const task = await createFollowUpTask(
+    ctx.client,
+    ctx.proactiveRun,
+    {
+      name,
+      delayMinutes: num(args.delayMinutes),
+      runAt: str(args.runAt, 40) || null,
+      mode,
+      prompt: body,
+      title: str(args.title, PROACTIVE_TITLE_MAX) || null,
+    },
+    ctx.now ?? new Date(),
+  );
+  return {
+    ok: true,
+    taskId: task.id,
+    name: task.name,
+    followUpDepth: task.followUpDepth,
+    nextRunAt: task.nextRunAt?.toISOString() ?? null,
+    nextRunText: task.nextRunAt ? `${formatZoned(task.nextRunAt, task.timezone)}（北京时间）` : null,
+    note: "一次性跟进提醒已创建，将在设定时间发到同一目标。",
+  };
 }

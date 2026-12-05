@@ -4,17 +4,18 @@
  * - 停机恢复不补发：计划时间已过去超过 PROACTIVE_MISS_GRACE_MS 的任务记为 MISSED 并跳到下一个未来时间点；
  *   宽限期内的只执行一次，下一次按计划对齐到未来；
  * - 同一任务同一计划时间的投递带 dedupKey，即使锁过期被重复抢占也不会发两条；
- * - 生成内容以任务所有人的实时权限运行助手，只开放只读工具，不在任何会话中生成草稿卡片。
+ * - 生成内容以任务所有人的实时权限运行助手，只开放只读工具与受限的跟进提醒工具，不在任何会话中生成草稿卡片。
  */
 import type { AiAgentProactiveTask } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
 import { AiServiceError, streamChatCompletion, type AiChatMessage, type AiToolSpec } from "./client";
 import { agentEndpoint, effectiveModel } from "./runtime";
-import { isAiWriteTool, parseStringArray } from "./shared";
+import { isAiWriteTool, isBuiltinOnlyTool, parseStringArray } from "./shared";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 import type { AiActor } from "./admin";
 import {
   auditProactive,
+  confirmedTaskTarget,
   deliverProactive,
   loadConfig,
   loadProactiveAgent,
@@ -33,6 +34,8 @@ import {
   formatZoned,
   isNoPushReply,
   nextRunAfter,
+  PROACTIVE_FOLLOWUP_MAX_DEPTH,
+  PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES,
   PROACTIVE_LOCK_MS,
   PROACTIVE_MISS_GRACE_MS,
   PROACTIVE_NO_PUSH,
@@ -62,7 +65,10 @@ const kindText = (t: Pick<Task, "targetKind">) => (t.targetKind === "SELF" ? "�
 
 // ── 生成 ──
 
-function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: string, target: DeliverTarget, now: Date, hasTools: boolean): string {
+const FOLLOWUP_TOOL = "schedule_followup_reminder";
+
+function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: string, target: DeliverTarget, now: Date, toolNames: readonly string[]): string {
+  const hasTools = toolNames.some((n) => n !== FOLLOWUP_TOOL);
   const base = agent.systemPrompt?.trim() || `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
   const lines = [
     base,
@@ -70,7 +76,14 @@ function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: str
     `这是一次定时任务「${task.name}」，由 ${ownerName} 设置；当前时间（${task.timezone}）：${formatZoned(now, task.timezone)}。`,
     `你的回复会以你的身份直接发送到「${target.label.replace(/^(私聊|群聊)：/, "")}」${target.kind === "group" ? "群聊" : "私聊"}，请直接给出要发送的正文，不要寒暄或解释你在执行任务。`,
   ];
-  if (hasTools) lines.push("你可以调用只读工具查询 OA 数据，工具只返回任务设置人有权查看的数据，请以工具结果为准，不要编造。本次不能执行任何写操作。");
+  if (hasTools) lines.push("你可以调用只读工具查询 OA 数据，工具只返回任务设置人有权查看的数据，请以工具结果为准，不要编造。");
+  if (toolNames.includes(FOLLOWUP_TOOL)) {
+    lines.push(
+      `除 ${FOLLOWUP_TOOL}（本次最多 1 条、至少 ${PROACTIVE_FOLLOWUP_MIN_DELAY_MINUTES} 分钟后的一次性跟进提醒，发到同一目标）外不能执行任何写操作；只在确有需要稍后再次跟进时使用，不要为了重复本任务而创建。`,
+    );
+  } else {
+    lines.push("本次不能执行任何写操作。");
+  }
   if (task.skipIfEmpty) lines.push(`如果没有需要发送的内容，只回复 ${PROACTIVE_NO_PUSH}（不要附加其他文字），本次将不发送消息。`);
   return lines.join("\n");
 }
@@ -80,11 +93,19 @@ async function generateContent(client: DbClient, agent: ProactiveAgent, task: Ta
   const model = effectiveModel(agent, agent.provider, null);
   if (!model) throw new AiServiceError("该模型服务没有可用模型，请在 AI 设置中拉取或填写模型列表");
   const cfg = agentEndpoint(agent);
-  const readTools = parseStringArray(agent.enabledTools).filter((n) => !isAiWriteTool(n));
-  const toolCtx = readTools.length ? await loadToolContext(client, owner.id) : null;
-  const tools: AiToolSpec[] = toolCtx ? toolSpecsFor(readTools, toolCtx) : [];
+  // 跟进提醒工具不受「内置工具」勾选影响；跟进链到达深度上限后不再提供
+  const allowed = [
+    ...parseStringArray(agent.enabledTools).filter((n) => !isAiWriteTool(n) && !isBuiltinOnlyTool(n)),
+    ...(task.followUpDepth < PROACTIVE_FOLLOWUP_MAX_DEPTH ? [FOLLOWUP_TOOL] : []),
+  ];
+  const toolCtx = allowed.length ? await loadToolContext(client, owner.id) : null;
+  if (toolCtx) {
+    toolCtx.now = now;
+    toolCtx.proactiveRun = { taskId: task.id, created: 0 };
+  }
+  const tools: AiToolSpec[] = toolCtx ? toolSpecsFor(allowed, toolCtx) : [];
   const messages: AiChatMessage[] = [
-    { role: "system", content: scheduledSystemPrompt(agent, task, owner.name, target, now, tools.length > 0) },
+    { role: "system", content: scheduledSystemPrompt(agent, task, owner.name, target, now, tools.map((t) => t.function.name)) },
     { role: "user", content: task.prompt },
   ];
   const deadline = Date.now() + PROACTIVE_RUN_TIMEOUT_MS;
@@ -101,7 +122,7 @@ async function generateContent(client: DbClient, agent: ProactiveAgent, task: Ta
     }
     messages.push({ role: "assistant", content: res.content || null, tool_calls: res.toolCalls });
     for (const call of res.toolCalls) {
-      const outcome = await executeToolCall(call, readTools, toolCtx);
+      const outcome = await executeToolCall(call, allowed, toolCtx);
       messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(outcome.result).slice(0, 12000) });
     }
     if (signal.aborted) throw new AiServiceError(`生成超时（超过 ${PROACTIVE_RUN_TIMEOUT_MS / 1000} 秒）`);
@@ -114,6 +135,7 @@ async function generateContent(client: DbClient, agent: ProactiveAgent, task: Ta
 async function resolveTarget(client: DbClient, agent: ProactiveAgent, task: Task, owner: Awaited<ReturnType<typeof requireTaskOwner>>) {
   const config = await loadConfig(client, agent.id);
   if (task.targetKind === "SELF") return { config, target: await selfTarget(client, agent, config, owner) };
+  if (task.ownerConfirmed && task.targetRefId) return { config, target: await confirmedTaskTarget(client, agent, owner, task.targetKind as "DM" | "GROUP", task.targetRefId) };
   const row = config?.targets.find((t) => t.kind === task.targetKind && t.refId === task.targetRefId);
   if (!row) throw new ProactiveDenied("目标已不在该助手的主动推送白名单中");
   return { config, target: await whitelistTarget(client, agent, config, row) };
@@ -126,7 +148,7 @@ export async function executeProactiveTask(client: Client, task: Task, now: Date
   try {
     if (!agent) throw new ProactiveDenied("助手不存在或已删除", "proactive_disabled");
     await requireAgentReady(client, agent);
-    const owner = await requireTaskOwner(client, agent, task.ownerId, task.targetKind !== "SELF");
+    const owner = await requireTaskOwner(client, agent, task.ownerId, task.targetKind !== "SELF" && !task.ownerConfirmed);
     const { config, target } = await resolveTarget(client, agent, task, owner);
     let body: string;
     if (task.mode === "TEXT") {

@@ -23,6 +23,7 @@ import {
   BOT_KIND_BADGE,
   BOT_KIND_BADGE_COLOR,
   aiToolLabel,
+  isBuiltinOnlyTool,
   type AiAgentVisibility,
   type AiModelProviderKind,
   type AiProviderKind,
@@ -645,16 +646,20 @@ function AgentFields({
         <p className="mb-2 text-xs text-ink-3">
           工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
         </p>
-        {hermes && (
+        {hermes ? (
           <p className="mb-2 text-xs text-ink-3" data-hermes-mcp-hint>
             Hermes 通过 MCP 回调这些工具：需要在「Hermes 接入」中为该 profile 生成连接密钥并写入它自己的目录（<code>~/.hermes/</code> 或 <code>~/.hermes/profiles/&lt;name&gt;/</code>）。
+          </p>
+        ) : (
+          <p className="mb-2 text-xs text-ink-3" data-builtin-proactive-hint>
+            内置助手默认自带「主动发消息」与「定时任务（创建 / 查看 / 修改 / 删除）」能力，无需在此勾选；白名单与个人提醒可在助手卡片的「主动推送」中配置。
           </p>
         )}
         {(["read", "write"] as const).map((access) => (
           <div key={access} className="mt-2 first:mt-0">
             <div className="mb-1 text-[11px] text-ink-3">{access === "read" ? "只读查询" : "写操作（需本人确认）"}</div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {AI_TOOL_DEFS.filter((t) => t.access === access).map((t) => (
+              {AI_TOOL_DEFS.filter((t) => t.access === access && !isBuiltinOnlyTool(t.name)).map((t) => (
                 <Checkbox
                   key={t.name}
                   label={
@@ -779,7 +784,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
     systemPrompt: agent.systemPrompt ?? "",
     personaPrompt: agent.personaPrompt ?? "",
     temperature: agent.temperature != null ? String(agent.temperature) : "",
-    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t)),
+    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t) && !isBuiltinOnlyTool(t)),
     visibility: agent.visibility,
     visibleRoleIds: agent.visibleRoleIds,
     enabled: agent.enabled,
@@ -884,7 +889,13 @@ function AgentCard({ agent, data, proactive }: { agent: AiAgentView; data: Agent
                 )}
               </Row>
             )}
-            <Row label="内置工具">{agent.enabledTools.length ? agent.enabledTools.map(aiToolLabel).join("、") : "未启用"}</Row>
+            <Row label="内置工具">
+              {(() => {
+                const biz = agent.enabledTools.filter((t) => !isBuiltinOnlyTool(t));
+                const list = biz.length ? biz.map(aiToolLabel).join("、") : "未启用";
+                return agent.providerKind !== "HERMES" ? `${list}（自带主动发消息与定时任务）` : list;
+              })()}
+            </Row>
             {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
           </DL>
         </div>

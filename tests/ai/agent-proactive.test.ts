@@ -12,6 +12,7 @@ import { confirmDraft } from "@/lib/ai/drafts";
 import { loadToolContext, toolSpecsFor } from "@/lib/ai/tools";
 import { AI_TOOL_DEFS, AI_TOOL_NAMES, isAiWriteTool } from "@/lib/ai/shared";
 import {
+  createFollowUpTask,
   createProactiveTask,
   deleteProactiveTask,
   loadProactiveSummaries,
@@ -24,11 +25,18 @@ import {
   type ProactiveTaskInput,
 } from "@/lib/ai/agent-proactive";
 import { executeProactiveTask, runDueProactiveTasks, runProactiveTaskNow } from "@/lib/ai/agent-proactive-scheduler";
-import { PROACTIVE_MAX_RATE_PER_HOUR, PROACTIVE_MAX_RATE_PER_MINUTE, PROACTIVE_PERSONAL_TASK_LIMIT } from "@/lib/ai/agent-proactive-shared";
+import {
+  PROACTIVE_FOLLOWUP_MAX_DEPTH,
+  PROACTIVE_MAX_RATE_PER_HOUR,
+  PROACTIVE_MAX_RATE_PER_MINUTE,
+  PROACTIVE_PERSONAL_TASK_LIMIT,
+} from "@/lib/ai/agent-proactive-shared";
+import type { Card } from "@/lib/im/types";
 
 type ChatBody = { messages: { role: string; content: string | null }[]; tools?: { function: { name: string } }[] };
 const requests: ChatBody[] = [];
 let toolCall: { name: string; args: object } | null = null;
+let toolCalls: { name: string; args: object }[] | null = null;
 let llmReply = "好的";
 let llm: Server;
 let rt: Server;
@@ -85,8 +93,8 @@ async function opsConfig(patch: Partial<ProactiveConfigInput> = {}) {
 }
 
 /** 在与助手的私聊中让模型调用一次工具，返回工具结果 */
-async function askTool(userKey: string, name: string, args: object) {
-  const conv = await db.$transaction((tx) => getOrCreateDirect(tx, ids[userKey], ids.bot));
+async function askTool(userKey: string, name: string, args: object, bot = ids.bot) {
+  const conv = await db.$transaction((tx) => getOrCreateDirect(tx, ids[userKey], bot));
   const sent = await db.$transaction((tx) => sendTextMessage(tx, { conversationId: conv.id, senderId: ids[userKey], content: buildPlainTiptapDoc("请帮我处理") }));
   requests.length = 0;
   toolCall = { name, args };
@@ -97,7 +105,7 @@ async function askTool(userKey: string, name: string, args: object) {
   }
   const toolMsg = requests.flatMap((r) => r.messages).find((m) => m.role === "tool");
   assert.ok(toolMsg, "模型调用了工具");
-  return { conv, result: JSON.parse(toolMsg!.content!) as Record<string, unknown> };
+  return { conv, result: JSON.parse(toolMsg!.content!) as Record<string, unknown>, offered: (requests[0]?.tools ?? []).map((t) => t.function.name) };
 }
 
 before(async () => {
@@ -106,9 +114,23 @@ before(async () => {
     for await (const c of req) raw += c;
     const body = JSON.parse(raw) as ChatBody;
     requests.push(body);
-    if (toolCall && !body.messages.some((m) => m.role === "tool")) {
+    const pendingCalls = toolCalls ?? (toolCall ? [toolCall] : null);
+    if (pendingCalls?.length && !body.messages.some((m) => m.role === "tool")) {
       return sse(res, [
-        { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_p", type: "function", function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) } }] } }] },
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: pendingCalls.map((c, idx) => ({
+                  index: idx,
+                  id: `call_p_${idx}`,
+                  type: "function",
+                  function: { name: c.name, arguments: JSON.stringify(c.args) },
+                })),
+              },
+            },
+          ],
+        },
         { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
       ]);
     }
@@ -361,7 +383,8 @@ describe("调度：到期执行、抢占、停机不补发、NO_PUSH", () => {
     assert.equal(requests.length, 2, "一轮工具调用 + 一轮生成");
     const offered = requests[0].tools?.map((t) => t.function.name) ?? [];
     assert.ok(offered.includes(READ_TOOL));
-    assert.ok(offered.every((n) => !isAiWriteTool(n)), `不提供写工具：${offered.join(",")}`);
+    assert.ok(offered.includes("schedule_followup_reminder"), "定时执行（深度 < 上限）提供受控跟进工具");
+    assert.ok(offered.every((n) => n === "schedule_followup_reminder" || !isAiWriteTool(n)), `不提供其他写工具：${offered.join(",")}`);
     assert.match(requests[0].messages[0].content!, /定时任务「群日报」/);
     assert.equal(requests[0].messages.at(-1)?.content, SECRET);
     assert.equal((await botMessages(ids.opsGroup)).at(-1)?.text, "## 今日要点\n- 发布顺利");
@@ -572,10 +595,11 @@ describe("IM 工具：send_im_message / schedule_im_reminder", () => {
     assert.ok(await lastAudit("proactive_denied"));
   });
 
-  it("schedule_im_reminder：普通成员给自己建提醒；发到群被拒绝；管理员可建白名单群的共享任务", async () => {
+  it("schedule_im_reminder：普通成员给自己建提醒；无权群被拒；管理员可建白名单群的共享任务", async () => {
     const t0 = Date.now();
     const { result } = await askTool("alice", "schedule_im_reminder", { name: "开会提醒", delayMinutes: 30, text: "该去开会了" });
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.mode, "created");
     const task = await reloadTask(String(result.taskId));
     assert.equal(task.ownerId, ids.alice);
     assert.equal(task.targetKind, "SELF");
@@ -584,14 +608,302 @@ describe("IM 工具：send_im_message / schedule_im_reminder", () => {
     assert.ok(Math.abs(task.nextRunAt!.getTime() - (t0 + 30 * 60_000)) < 60_000);
 
     const denied = await askTool("alice", "schedule_im_reminder", { name: "群提醒", scheduleKind: "DAILY", timeOfDay: "18:00", text: "下班", target: "项目群" });
-    assert.match(String(denied.result.error), /只能给提问人自己设置提醒/);
+    assert.match(String(denied.result.error), /你不在群聊：项目群中/);
 
     const shared = await askTool("ops", "schedule_im_reminder", { name: "群周报", scheduleKind: "WEEKLY", weekdays: [5], timeOfDay: "17:00", prompt: "汇总本周进展", target: "项目群" });
     assert.equal(shared.result.ok, true, JSON.stringify(shared.result));
+    assert.equal(shared.result.mode, "created");
     const st = await reloadTask(String(shared.result.taskId));
     assert.equal(st.targetKind, "GROUP");
     assert.equal(st.targetRefId, ids.opsGroup);
+    assert.equal(st.ownerConfirmed, false);
     assert.equal(st.weekdays, "[5]");
+  });
+
+  it("存量内置助手（enabledTools 为空 / 未开主动推送）开箱自主创建 TEXT 与 PROMPT 定时任务并到点触发", async () => {
+    const ops = await viewer("ops");
+    // 模拟存量旧助手：只带一个只读业务工具（或空列表），从未配置过主动推送白名单
+    const legacy = await db.$transaction((tx) =>
+      createAgent(tx, ops, createAgentSchema.parse({ name: "存量助手", avatarColor: "#448361", providerId: ids.provider, visibility: "ALL", enabledTools: [READ_TOOL] })),
+    );
+    try {
+      const textRes = await askTool("alice", "schedule_im_reminder", { name: "存量文本提醒", delayMinutes: 10, text: "记得提交周报" }, legacy.botUserId);
+      assert.equal(textRes.result.ok, true, JSON.stringify(textRes.result));
+      assert.ok(textRes.offered.includes("schedule_im_reminder"));
+      assert.ok(textRes.offered.includes("list_im_reminders"));
+      assert.ok(textRes.offered.includes("update_im_reminder"));
+      assert.ok(textRes.offered.includes("delete_im_reminder"));
+      assert.ok(!textRes.offered.includes("schedule_followup_reminder"), "聊天中不暴露跟进工具");
+
+      const promptRes = await askTool("alice", "schedule_im_reminder", { name: "存量智能汇总", scheduleKind: "DAILY", timeOfDay: "09:30", prompt: "查询我的待办并总结" }, legacy.botUserId);
+      assert.equal(promptRes.result.ok, true, JSON.stringify(promptRes.result));
+
+      const dm = await dmOf("alice", legacy.botUserId);
+      const before = (await botMessages(dm, legacy.botUserId)).length;
+      await dueNow([String(textRes.result.taskId), String(promptRes.result.taskId)]);
+      requests.length = 0;
+      toolCall = { name: READ_TOOL, args: {} };
+      llmReply = "今日待办：2 项";
+      try {
+        const ran = await runDueProactiveTasks(db, new Date());
+        assert.deepEqual(ran.map((r) => r.status), ["SENT", "SENT"]);
+      } finally {
+        toolCall = null;
+        llmReply = "好的";
+      }
+      const msgs = await botMessages(dm, legacy.botUserId);
+      assert.equal(msgs.length, before + 2);
+      assert.ok(msgs.some((m) => m.text === "记得提交周报"));
+      assert.ok(msgs.some((m) => m.text === "今日待办：2 项"));
+      assert.ok(requests[0]?.tools?.some((t) => t.function.name === READ_TOOL), "PROMPT 任务到点可调只读业务工具");
+    } finally {
+      await deleteAgent(db, ops, legacy.id);
+    }
+  });
+
+  it("list / update / delete_im_reminders 工具闭环与跨用户、跨助手隔离", async () => {
+    const created = await askTool("alice", "schedule_im_reminder", { name: "晨间站会", scheduleKind: "DAILY", timeOfDay: "09:00", text: "准备站会" });
+    const tid = String(created.result.taskId);
+
+    const listed = await askTool("alice", "list_im_reminders", { keyword: "晨间" });
+    assert.equal(listed.result.ok, true);
+    const tasks = listed.result.tasks as { id: string; name: string; enabled: boolean }[];
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].id, tid);
+
+    // alice 看不到 ops 的共享任务
+    const allAlice = await askTool("alice", "list_im_reminders", {});
+    assert.ok(!(allAlice.result.tasks as { id: string }[]).some((t) => t.id === ids.groupTask), "普通成员看不到共享任务");
+
+    // 修改时间规则与模式
+    const updated = await askTool("alice", "update_im_reminder", { taskId: tid, name: "站会智能提醒", scheduleKind: "INTERVAL", intervalMinutes: 45, prompt: "整理今日待办" });
+    assert.equal(updated.result.ok, true, JSON.stringify(updated.result));
+    const row = await reloadTask(tid);
+    assert.equal(row.name, "站会智能提醒");
+    assert.equal(row.scheduleKind, "INTERVAL");
+    assert.equal(row.intervalMinutes, 45);
+    assert.equal(row.mode, "PROMPT");
+
+    // 暂停与恢复
+    const paused = await askTool("alice", "update_im_reminder", { taskId: tid, enabled: false });
+    assert.equal(paused.result.enabled, false);
+    assert.equal((await reloadTask(tid)).enabled, false);
+    const onlyDisabled = await askTool("alice", "list_im_reminders", { enabled: false });
+    assert.ok((onlyDisabled.result.tasks as { id: string }[]).some((t) => t.id === tid));
+    const resumed = await askTool("alice", "update_im_reminder", { taskId: tid, enabled: true });
+    assert.equal(resumed.result.enabled, true);
+    assert.ok((await reloadTask(tid)).nextRunAt);
+
+    // 跨用户隔离：bob 不能修改或删除 alice 的任务；alice 不能修改或删除 ops 的共享任务
+    assert.match(String((await askTool("bob", "update_im_reminder", { taskId: tid, enabled: false })).result.error), /不存在或无权访问/);
+    assert.match(String((await askTool("bob", "delete_im_reminder", { taskId: tid })).result.error), /不存在或无权访问/);
+    assert.match(String((await askTool("alice", "update_im_reminder", { taskId: ids.groupTask, enabled: false })).result.error), /不存在或无权访问/);
+    assert.match(String((await askTool("alice", "delete_im_reminder", { taskId: ids.groupTask })).result.error), /不存在或无权访问/);
+
+    // 跨助手隔离：在私有助手会话中不能通过 id 操作共享助手的任务
+    assert.match(String((await askTool("alice", "update_im_reminder", { taskId: tid, enabled: false }, ids.privateBot)).result.error), /不存在或无权访问/);
+    assert.match(String((await askTool("alice", "delete_im_reminder", { taskId: tid }, ids.privateBot)).result.error), /不存在或无权访问/);
+
+    // 正常删除
+    const deleted = await askTool("alice", "delete_im_reminder", { taskId: tid });
+    assert.equal(deleted.result.deleted, true);
+    assert.equal(await db.aiAgentProactiveTask.findUnique({ where: { id: tid } }), null);
+  });
+
+  it("非白名单群聊定时任务：生成 create_reminder 待确认卡片 → 确认后落库并自动拉群 → 到点推送与离群实时复核", async () => {
+    // 创建一个全新非白名单群（bob 建群、alice 在群内，助手尚未入群）
+    const g = await db.$transaction((tx) => createGroup(tx, ids.bob, "非白名单讨论群", [ids.alice]));
+    const draftsBefore = await db.aiActionDraft.count();
+    const { result } = await askTool("alice", "schedule_im_reminder", {
+      name: "群每日同步",
+      scheduleKind: "DAILY",
+      timeOfDay: "10:00",
+      prompt: "汇总今日群内关注事项",
+      target: "非白名单讨论群",
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.mode, "pending_confirmation");
+    assert.equal(await db.aiActionDraft.count(), draftsBefore + 1);
+
+    const draft = await db.aiActionDraft.findUniqueOrThrow({ where: { id: String(result.draftId) } });
+    assert.equal(draft.kind, "create_reminder");
+    assert.equal(draft.status, "PENDING");
+    const msg = await db.message.findUniqueOrThrow({ where: { id: draft.messageId! } });
+    const card = JSON.parse(msg.content) as Card;
+    assert.equal(card.draft?.kind, "create_reminder");
+    assert.equal(card.draft?.kindLabel, "创建定时任务");
+    assert.equal(card.title, "群每日同步");
+    assert.ok(card.fields?.some((f) => f.label === "执行助手" && f.value === "OA 助手"));
+    assert.ok(card.fields?.some((f) => f.label === "发送到" && f.value === "群聊：非白名单讨论群"));
+    assert.ok(card.fields?.some((f) => f.label === "执行规则" && /每天 10:00/.test(f.value)));
+    assert.equal(await db.aiAgentProactiveTask.count({ where: { targetRefId: g.id } }), 0, "确认前不落库");
+    assert.equal(await db.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: g.id, userId: ids.bot } } }), null, "确认前不拉助手进群");
+
+    // 他人不可确认
+    await assert.rejects(confirmDraft(db, draft.id, ids.bob), /只有草稿发起人本人/);
+    // 本人确认 → 正式落库并自动拉助手进群
+    const confirmed = await confirmDraft(db, draft.id, ids.alice);
+    assert.equal(confirmed.status, "CONFIRMED", confirmed.error ?? "");
+    assert.equal(confirmed.result?.href, `/messages/${g.id}`);
+    assert.ok(await db.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: g.id, userId: ids.bot } } }), "确认后自动拉助手进群");
+
+    const task = await db.aiAgentProactiveTask.findFirstOrThrow({ where: { targetRefId: g.id } });
+    assert.equal(task.ownerId, ids.alice);
+    assert.equal(task.ownerConfirmed, true);
+    assert.equal(task.enabled, true);
+
+    // 权限隔离：alice 可改，bob 不可见不可改，ops 可见但不可改（editable=false）
+    const opsView = await loadProactiveView(db, await viewer("ops"), ids.agent);
+    const opsItem = opsView.tasks.find((t) => t.id === task.id);
+    assert.ok(opsItem, "管理员可见群聊确认任务");
+    assert.equal(opsItem!.editable, false, "管理员不能修改他人确认授权的任务");
+    assert.equal(opsItem!.ownerConfirmed, true);
+    assert.equal((await loadProactiveView(db, await viewer("bob"), ids.agent)).tasks.some((t) => t.id === task.id), false);
+    await assert.rejects(updateProactiveTask(db, await viewer("ops"), task.id, baseTask({ targetKind: "GROUP", targetRefId: g.id })), /不存在或无权访问/);
+
+    // 到点成功推送到群聊
+    await dueNow([task.id]);
+    llmReply = "讨论群今日同步：一切正常";
+    try {
+      const [r] = await runDueProactiveTasks(db, new Date());
+      assert.equal(r.status, "SENT", r.error ?? "");
+    } finally {
+      llmReply = "好的";
+    }
+    assert.equal((await botMessages(g.id)).at(-1)?.text, "讨论群今日同步：一切正常");
+
+    // 实时复核：alice 离群后，到点拒绝投递
+    await db.$transaction((tx) => leaveGroup(tx, g.id, ids.alice));
+    await dueNow([task.id]);
+    const [afterLeave] = await runDueProactiveTasks(db, new Date());
+    assert.equal(afterLeave.status, "DENIED");
+    assert.match(afterLeave.error!, /不在群聊/);
+
+    // 管理员可以清理该群聊任务
+    await deleteProactiveTask(db, await viewer("ops"), task.id);
+    assert.equal(await db.aiAgentProactiveTask.findUnique({ where: { id: task.id } }), null);
+  });
+
+  it("非白名单同事定时任务：普通成员被拒；管理员走待确认卡片，目标离职后拒绝", async () => {
+    const draftsBefore = await db.aiActionDraft.count();
+    // 普通成员试图给非白名单同事 carol 设定时 → 直接拒绝不发卡片
+    const memDenied = await askTool("alice", "schedule_im_reminder", { name: "骚扰提醒", scheduleKind: "DAILY", timeOfDay: "09:00", text: "hi", target: "carol" });
+    assert.match(String(memDenied.result.error), /普通成员只能给自己或自己所在的群设置定时任务/);
+    assert.equal(await db.aiActionDraft.count(), draftsBefore);
+
+    // 管理员给非白名单在职同事 carol 设定时 → 走待确认卡片
+    const adminDraft = await askTool("ops", "schedule_im_reminder", { name: "提醒 Carol", scheduleKind: "DAILY", timeOfDay: "11:00", text: "请确认周计划", target: "carol" });
+    assert.equal(adminDraft.result.mode, "pending_confirmation", JSON.stringify(adminDraft.result));
+    const confirmed = await confirmDraft(db, String(adminDraft.result.draftId), ids.ops);
+    assert.equal(confirmed.status, "CONFIRMED", confirmed.error ?? "");
+    const task = await db.aiAgentProactiveTask.findFirstOrThrow({ where: { targetKind: "DM", targetRefId: ids.carol, ownerConfirmed: true } });
+
+    await dueNow([task.id]);
+    const [sent] = await runDueProactiveTasks(db, new Date());
+    assert.equal(sent.status, "SENT", sent.error ?? "");
+    assert.equal((await botMessages(await dmOf("carol"))).at(-1)?.text, "请确认周计划");
+
+    // 目标离职后拒绝
+    await db.user.update({ where: { id: ids.carol }, data: { active: false } });
+    try {
+      await dueNow([task.id]);
+      const [denied] = await runDueProactiveTasks(db, new Date());
+      assert.equal(denied.status, "DENIED");
+      assert.match(denied.error!, /已停用或离职/);
+      // 新建发给离职成员也直接拒绝
+      const res2 = await askTool("ops", "schedule_im_reminder", { name: "发给离职者", scheduleKind: "DAILY", timeOfDay: "11:00", text: "hi", target: ids.carol });
+      assert.match(String(res2.result.error), /已停用或离职/);
+    } finally {
+      await db.user.update({ where: { id: ids.carol }, data: { active: true } });
+      await deleteProactiveTask(db, await viewer("ops"), task.id);
+    }
+  });
+
+  it("后台定时运行受控自我跟进：单次最多 1 条、延时 >= 5m、链深度上限拦截与任务上限校验", async () => {
+    const parent = await newTask("alice", { name: "根监控任务", mode: "PROMPT", prompt: "检查审批并在需要时跟进" });
+    try {
+      // ① 同一轮同时尝试创建 2 条跟进：第 1 条成功，第 2 条被拦截
+      await dueNow([parent.id]);
+      requests.length = 0;
+      toolCalls = [
+        { name: "schedule_followup_reminder", args: { name: "跟进 1", delayMinutes: 10, text: "10 分钟后复查" } },
+        { name: "schedule_followup_reminder", args: { name: "跟进 2", delayMinutes: 15, text: "不应创建" } },
+      ];
+      llmReply = "已检查完毕，已安排 10 分钟后跟进。";
+      try {
+        const [r] = await runDueProactiveTasks(db, new Date());
+        assert.equal(r.status, "SENT", r.error ?? "");
+      } finally {
+        toolCalls = null;
+        llmReply = "好的";
+      }
+      const toolResults = requests[1].messages.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content!) as Record<string, unknown>);
+      assert.equal(toolResults.length, 2);
+      assert.equal(toolResults[0].ok, true);
+      assert.equal(toolResults[0].followUpDepth, 1);
+      assert.match(String(toolResults[1].error), /每次执行最多创建 1 条跟进提醒/);
+
+      const depth1 = await reloadTask(String(toolResults[0].taskId));
+      assert.equal(depth1.followUpOfId, parent.id);
+      assert.equal(depth1.followUpDepth, 1);
+      assert.equal(depth1.scheduleKind, "ONCE");
+      assert.equal(depth1.targetKind, "SELF");
+      assert.ok(await lastAudit("task_followup"));
+
+      // ② 延时 < 5 分钟被拦截
+      await assert.rejects(
+        createFollowUpTask(db, { taskId: parent.id, created: 0 }, { name: "太短", delayMinutes: 3, runAt: null, mode: "TEXT", prompt: "hi", title: null }),
+        /至少要在 5 分钟之后/,
+      );
+
+      // ③ 链深度达到上限（3 层）：执行时不再向模型提供 schedule_followup_reminder，且直接调用也拒绝
+      const depth2 = await createFollowUpTask(db, { taskId: depth1.id, created: 0 }, { name: "跟进 2 层", delayMinutes: 10, runAt: null, mode: "PROMPT", prompt: "继续检查", title: null });
+      assert.equal(depth2.followUpDepth, 2);
+      const depth3 = await createFollowUpTask(db, { taskId: depth2.id, created: 0 }, { name: "跟进 3 层", delayMinutes: 10, runAt: null, mode: "PROMPT", prompt: "最后复查", title: null });
+      assert.equal(depth3.followUpDepth, PROACTIVE_FOLLOWUP_MAX_DEPTH);
+
+      await assert.rejects(
+        createFollowUpTask(db, { taskId: depth3.id, created: 0 }, { name: "超深跟进", delayMinutes: 10, runAt: null, mode: "TEXT", prompt: "hi", title: null }),
+        /最多连续 3 层/,
+      );
+      await dueNow([depth3.id]);
+      requests.length = 0;
+      const [r3] = await runDueProactiveTasks(db, new Date());
+      assert.equal(r3.status, "SENT", r3.error ?? "");
+      const offeredAtDepth3 = (requests[0]?.tools ?? []).map((t) => t.function.name);
+      assert.ok(!offeredAtDepth3.includes("schedule_followup_reminder"), "达到深度上限后不再暴露跟进工具");
+
+      // ④ 聊天中不能调用 schedule_followup_reminder
+      const inChat = await askTool("alice", "schedule_followup_reminder", { name: "非法调用", delayMinutes: 10, text: "hi" });
+      assert.match(String(inChat.result.error), /未启用/);
+
+      // ⑤ 计入用户活跃个人任务上限
+      const carolParent = await newTask("carol", { name: "Carol 根任务", mode: "PROMPT", prompt: "check" });
+      const fillers: string[] = [];
+      for (let i = 1; i < PROACTIVE_PERSONAL_TASK_LIMIT; i++) fillers.push((await newTask("carol", { name: `占位 ${i}` })).id);
+      await assert.rejects(
+        createFollowUpTask(db, { taskId: carolParent.id, created: 0 }, { name: "超上限跟进", delayMinutes: 10, runAt: null, mode: "TEXT", prompt: "hi", title: null }),
+        /最多同时启用 20 个/,
+      );
+      for (const id of [carolParent.id, ...fillers]) await deleteProactiveTask(db, await viewer("carol"), id);
+      for (const id of [depth1.id, depth2.id, depth3.id]) await deleteProactiveTask(db, await viewer("alice"), id);
+    } finally {
+      await deleteProactiveTask(db, await viewer("alice"), parent.id);
+    }
+  });
+
+  it("私有助手聊天工具严格隔离：仅创建者本人可用，且不能给他人设私聊定时任务", async () => {
+    // 创建者 alice 可在私有助手中自主创建 / 查询 / 删除个人定时任务
+    const created = await askTool("alice", "schedule_im_reminder", { name: "私有提醒", delayMinutes: 20, text: "私有测试" }, ids.privateBot);
+    assert.equal(created.result.ok, true, JSON.stringify(created.result));
+    const listed = await askTool("alice", "list_im_reminders", {}, ids.privateBot);
+    assert.ok((listed.result.tasks as { id: string }[]).some((t) => t.id === created.result.taskId));
+    // 私有助手不能发给其他同事私聊
+    const dmDenied = await askTool("alice", "schedule_im_reminder", { name: "发给他人", scheduleKind: "DAILY", timeOfDay: "09:00", text: "hi", target: "bob" }, ids.privateBot);
+    assert.match(String(dmDenied.result.error), /私有助手只能发给其创建者本人/);
+    // 超级管理员无法查看或操作私有助手的定时任务
+    await assert.rejects(deleteProactiveTask(db, await viewer("root"), String(created.result.taskId)), /不存在或无权访问/);
+    await askTool("alice", "delete_im_reminder", { taskId: created.result.taskId }, ids.privateBot);
   });
 
   it("删除助手时一并删除其主动推送配置与任务", async () => {

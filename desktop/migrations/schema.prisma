@@ -1869,6 +1869,11 @@ model AiAgentProactiveTask {
   title              String?
   // 模型只回复 NO_PUSH 时记为跳过，不发送
   skipIfEmpty        Boolean                @default(false)
+  // 定时任务执行中由助手创建的一次性跟进提醒：来源任务与链深度（限制自我繁殖）
+  followUpOfId       String?
+  followUpDepth      Int                    @default(0)
+  // DM / GROUP 任务：true = 所有人在聊天中经待确认卡片授权（不在白名单），每次执行按所有人能否发到该目标校验
+  ownerConfirmed     Boolean                @default(false)
   nextRunAt          DateTime?
   lastRunAt          DateTime?
   // SENT | SKIPPED | FAILED | DENIED | MISSED

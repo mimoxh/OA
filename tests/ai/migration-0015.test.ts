@@ -100,8 +100,8 @@ describe("迁移 0015：内置 AI 助手主动推送（AiAgentProactiveConfig / 
 
         const task = db.prepare(`INSERT INTO "AiAgentProactiveTask" (id, agentId, ownerId, name, scheduleKind, prompt, updatedAt) VALUES (?, 'a1', 'u1', '提醒', 'DAILY', '内容', ?)`);
         task.run("k1", now);
-        const t = db.prepare(`SELECT enabled, targetKind, mode, timezone, weekdays, skipIfEmpty, runCount, nextRunAt, lockedUntil FROM "AiAgentProactiveTask" WHERE id = 'k1'`).get();
-        assert.deepEqual(t, { enabled: 1, targetKind: "SELF", mode: "PROMPT", timezone: "Asia/Shanghai", weekdays: "[]", skipIfEmpty: 0, runCount: 0, nextRunAt: null, lockedUntil: null });
+        const t = db.prepare(`SELECT enabled, targetKind, mode, timezone, weekdays, skipIfEmpty, followUpOfId, followUpDepth, ownerConfirmed, runCount, nextRunAt, lockedUntil FROM "AiAgentProactiveTask" WHERE id = 'k1'`).get();
+        assert.deepEqual(t, { enabled: 1, targetKind: "SELF", mode: "PROMPT", timezone: "Asia/Shanghai", weekdays: "[]", skipIfEmpty: 0, followUpOfId: null, followUpDepth: 0, ownerConfirmed: 0, runCount: 0, nextRunAt: null, lockedUntil: null });
         const taskIdx = (db.prepare(`PRAGMA index_list("AiAgentProactiveTask")`).all() as { name: string }[]).map((i) => i.name);
         assert.ok(taskIdx.includes("AiAgentProactiveTask_enabled_nextRunAt_idx"), "调度查询走索引");
 
