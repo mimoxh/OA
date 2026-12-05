@@ -1,8 +1,26 @@
 "use client";
 
-import { useState, type DragEvent, type MouseEvent } from "react";
-import { ArrowDown, ArrowUp, EyeOff, GripVertical, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { useMemo, useState, type DragEvent, type MouseEvent } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Eraser,
+  ExternalLink,
+  EyeOff,
+  Filter,
+  GripVertical,
+  Link2,
+  MoreHorizontal,
+  PanelRightOpen,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { copyWithToast } from "@/lib/clipboard";
+import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { ActionSheet } from "@/components/mobile/action-sheet";
 import { cn } from "@/lib/utils";
 import { aggregateColumn, aggregatesFor, viewColumns } from "@/lib/docs/database/engine";
 import {
@@ -18,6 +36,32 @@ import {
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
 import { DatabaseCell, PropertyTypeIcon } from "../cells";
+import {
+  buildColumnMenuItems,
+  buildDatabaseRowMenuItems,
+  formatDatabaseCellText,
+} from "../db-menu-helpers";
+
+const COL_MENU_ICONS = {
+  edit: <Pencil />,
+  sortAsc: <ArrowUp />,
+  sortDesc: <ArrowDown />,
+  filter: <Filter />,
+  copy: <Copy />,
+  hide: <EyeOff />,
+  delete: <Trash2 />,
+};
+
+const ROW_MENU_ICONS = {
+  openDrawer: <PanelRightOpen />,
+  openTab: <ExternalLink />,
+  copyLink: <Link2 />,
+  copyCell: <Copy />,
+  clearCell: <Eraser />,
+  duplicate: <Copy />,
+  createBelow: <Plus />,
+  delete: <Trash2 />,
+};
 
 export function TableView({
   properties,
@@ -31,6 +75,9 @@ export function TableView({
   onToggleSelectAll,
   onOpenRow,
   onCreateRow,
+  onCreateRowAfter,
+  onDuplicateRows,
+  onDeleteRows,
   onUpdateTitle,
   onUpdateProperty,
   onUpdateRelation,
@@ -40,6 +87,7 @@ export function TableView({
   onDeleteProperty,
   onHideProperty,
   onSortProperty,
+  onFilterProperty,
   onResizeColumn,
   onChangeAggregate,
 }: {
@@ -54,6 +102,9 @@ export function TableView({
   onToggleSelectAll: () => void;
   onOpenRow: (rowId: string) => void;
   onCreateRow: () => void;
+  onCreateRowAfter: (afterRowId: string) => void;
+  onDuplicateRows: (rowIds: string[]) => void;
+  onDeleteRows: (rowIds: string[]) => void;
   onUpdateTitle: (rowId: string, title: string) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
   onUpdateRelation: (rowId: string, propertyId: string, add: string[], remove: string[]) => void;
@@ -63,13 +114,16 @@ export function TableView({
   onDeleteProperty: (propId: string) => void;
   onHideProperty: (propId: string) => void;
   onSortProperty: (propId: string, dir: "asc" | "desc") => void;
+  onFilterProperty: (prop: PropertyDefinition) => void;
   onResizeColumn: (propId: string, width: number) => void;
   onChangeAggregate: (propId: string, fn: AggregateFunction | null) => void;
 }) {
   const columns = viewColumns(properties, view);
+  const membersById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
   const [dragRowId, setDragRowId] = useState<string | null>(null);
   const [dropRowId, setDropRowId] = useState<string | null>(null);
   const [resizingWidth, setResizingWidth] = useState<Record<string, number>>({});
+  const [sheetRow, setSheetRow] = useState<DatabaseRow | null>(null);
   const canDragReorder = canWrite && view.sorts.length === 0;
   const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
 
@@ -119,6 +173,51 @@ export function TableView({
     onReorderRows(ids);
   };
 
+  const getColMenuItems = (col: PropertyDefinition) =>
+    buildColumnMenuItems(
+      col,
+      { canWrite },
+      {
+        onEdit: () => onEditProperty(col),
+        onSortAsc: () => onSortProperty(col.id, "asc"),
+        onSortDesc: () => onSortProperty(col.id, "desc"),
+        onFilter: () => onFilterProperty(col),
+        onHide: () => onHideProperty(col.id),
+        onDelete: () => onDeleteProperty(col.id),
+        onCopyName: () => {
+          void copyWithToast(col.name, "已复制列名");
+        },
+      },
+      COL_MENU_ICONS,
+    );
+
+  const getRowMenuItems = (row: DatabaseRow, col?: PropertyDefinition) =>
+    buildDatabaseRowMenuItems(
+      {
+        row,
+        canWrite,
+        selectedIds,
+        cell: col
+          ? { col, formattedText: formatDatabaseCellText(row, col, membersById) }
+          : null,
+      },
+      {
+        onOpenDrawer: () => onOpenRow(row.id),
+        onOpenNewTab: () => window.open(`/docs/${row.id}`, "_blank", "noopener,noreferrer"),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs/${row.id}`, "记录链接已复制");
+        },
+        onCopyCellText: (text) => {
+          void copyWithToast(text, "已复制单元格文本");
+        },
+        onClearCell: col ? () => onUpdateProperty(row.id, col.id, null) : undefined,
+        onDuplicateRows,
+        onCreateBelow: () => onCreateRowAfter(row.id),
+        onDeleteRows,
+      },
+      ROW_MENU_ICONS,
+    );
+
   return (
     <div className="overflow-x-auto rounded-lg border border-line bg-white">
       <table className="w-max min-w-full border-collapse text-left text-xs">
@@ -137,59 +236,50 @@ export function TableView({
             )}
             {columns.map((col) => {
               const w = getWidth(col);
+              const buildColItems = () => getColMenuItems(col);
               return (
-                <th
+                <ContextMenuArea
                   key={col.id}
-                  style={{ width: w, minWidth: w }}
-                  className="group/th relative select-none border-r border-line/70 px-2.5 py-2 font-medium"
+                  asChild
+                  getItems={buildColItems}
+                  options={{ contentClassName: "w-44" }}
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <PropertyTypeIcon type={col.type} className="size-3.5 shrink-0 text-ink-3" />
-                      <span className="truncate text-ink">{col.name}</span>
+                  <th
+                    data-db-col={col.id}
+                    style={{ width: w, minWidth: w }}
+                    className="group/th relative select-none border-r border-line/70 px-2.5 py-2 font-medium"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <PropertyTypeIcon type={col.type} className="size-3.5 shrink-0 text-ink-3" />
+                        <span className="truncate text-ink">{col.name}</span>
+                      </div>
+                      {canWrite && (
+                        <ActionDropdownMenu
+                          items={buildColItems}
+                          contentClassName="w-44"
+                          preventCloseAutoFocus
+                          trigger={
+                            <button
+                              type="button"
+                              aria-label={`列操作：${col.name}`}
+                              data-db-col-more={col.id}
+                              className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 opacity-0 hover:bg-active hover:text-ink group-hover/th:opacity-100 data-[state=open]:opacity-100"
+                            >
+                              <MoreHorizontal className="size-3.5" />
+                            </button>
+                          }
+                        />
+                      )}
                     </div>
                     {canWrite && (
-                      <Menu>
-                        <MenuTrigger asChild>
-                          <button
-                            type="button"
-                            className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 opacity-0 hover:bg-active hover:text-ink group-hover/th:opacity-100 data-[state=open]:opacity-100"
-                          >
-                            <MoreHorizontal className="size-3.5" />
-                          </button>
-                        </MenuTrigger>
-                        <MenuContent className="w-40">
-                          <MenuItem icon={<Pencil />} onSelect={() => onEditProperty(col)}>
-                            编辑字段
-                          </MenuItem>
-                          <MenuItem icon={<ArrowUp />} onSelect={() => onSortProperty(col.id, "asc")}>
-                            升序排列
-                          </MenuItem>
-                          <MenuItem icon={<ArrowDown />} onSelect={() => onSortProperty(col.id, "desc")}>
-                            降序排列
-                          </MenuItem>
-                          {col.type !== "title" && (
-                            <>
-                              <MenuItem icon={<EyeOff />} onSelect={() => onHideProperty(col.id)}>
-                                隐藏列
-                              </MenuItem>
-                              <MenuSeparator />
-                              <MenuItem icon={<Trash2 />} danger onSelect={() => onDeleteProperty(col.id)}>
-                                删除字段
-                              </MenuItem>
-                            </>
-                          )}
-                        </MenuContent>
-                      </Menu>
+                      <div
+                        onMouseDown={(e) => startResize(e, col)}
+                        className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-accent/40"
+                      />
                     )}
-                  </div>
-                  {canWrite && (
-                    <div
-                      onMouseDown={(e) => startResize(e, col)}
-                      className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-accent/40"
-                    />
-                  )}
-                </th>
+                  </th>
+                </ContextMenuArea>
               );
             })}
             {canWrite && (
@@ -215,50 +305,51 @@ export function TableView({
             </tr>
           ) : (
             rows.map((row) => (
-              <tr
+              <ContextMenuArea
                 key={row.id}
-                draggable={canDragReorder}
-                onDragStart={() => setDragRowId(row.id)}
-                onDragEnd={() => {
-                  setDragRowId(null);
-                  setDropRowId(null);
-                }}
-                onDragOver={(e) => {
-                  if (!canDragReorder || !dragRowId || dragRowId === row.id) return;
-                  e.preventDefault();
-                  if (dropRowId !== row.id) setDropRowId(row.id);
-                }}
-                onDrop={(e) => canDragReorder && handleRowDrop(e, row.id)}
-                className={cn(
-                  "group/tr transition-colors hover:bg-hover/40",
-                  selectedIds.has(row.id) && "bg-accent-soft/40",
-                  dropRowId === row.id && "border-t-2 border-t-accent",
-                )}
+                asChild
+                getItems={() => getRowMenuItems(row)}
+                options={{ selectionPolicy: "include-copy", contentClassName: "w-52" }}
               >
-                {canWrite && (
-                  <td className="border-r border-line/60 px-1.5 py-1.5 text-center">
-                    <div className="flex items-center justify-center gap-0.5">
-                      {canDragReorder && (
-                        <GripVertical className="size-3.5 cursor-grab text-ink-3 opacity-0 group-hover/tr:opacity-100" />
-                      )}
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(row.id)}
-                        onChange={() => onToggleSelect(row.id)}
-                        className="size-3.5 cursor-pointer accent-accent"
-                        aria-label="选择行"
-                      />
-                    </div>
-                  </td>
-                )}
-                {columns.map((col) => {
-                  const w = getWidth(col);
-                  return (
-                    <td
-                      key={col.id}
-                      style={{ width: w, maxWidth: w }}
-                      className="border-r border-line/60 px-2.5 py-1.5 align-middle"
-                    >
+                <tr
+                  data-db-row={row.id}
+                  draggable={canDragReorder}
+                  onDragStart={() => setDragRowId(row.id)}
+                  onDragEnd={() => {
+                    setDragRowId(null);
+                    setDropRowId(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (!canDragReorder || !dragRowId || dragRowId === row.id) return;
+                    e.preventDefault();
+                    if (dropRowId !== row.id) setDropRowId(row.id);
+                  }}
+                  onDrop={(e) => canDragReorder && handleRowDrop(e, row.id)}
+                  className={cn(
+                    "group/tr transition-colors hover:bg-hover/40",
+                    selectedIds.has(row.id) && "bg-accent-soft/40",
+                    dropRowId === row.id && "border-t-2 border-t-accent",
+                  )}
+                >
+                  {canWrite && (
+                    <td className="border-r border-line/60 px-1.5 py-1.5 text-center">
+                      <div className="flex items-center justify-center gap-0.5">
+                        {canDragReorder && (
+                          <GripVertical className="size-3.5 cursor-grab text-ink-3 opacity-0 group-hover/tr:opacity-100" />
+                        )}
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(row.id)}
+                          onChange={() => onToggleSelect(row.id)}
+                          className="size-3.5 cursor-pointer accent-accent"
+                          aria-label="选择行"
+                        />
+                      </div>
+                    </td>
+                  )}
+                  {columns.map((col) => {
+                    const w = getWidth(col);
+                    const cellNode = (
                       <DatabaseCell
                         row={row}
                         def={col}
@@ -270,11 +361,45 @@ export function TableView({
                         onUpdateRelation={(propId, add, rem) => onUpdateRelation(row.id, propId, add, rem)}
                         onOpenRow={onOpenRow}
                       />
-                    </td>
-                  );
-                })}
-                {canWrite && <td />}
-              </tr>
+                    );
+                    return (
+                      <ContextMenuArea
+                        key={col.id}
+                        asChild
+                        getItems={() => getRowMenuItems(row, col)}
+                        options={{ selectionPolicy: "include-copy", contentClassName: "w-52" }}
+                      >
+                        <td
+                          data-db-cell={`${row.id}:${col.id}`}
+                          style={{ width: w, maxWidth: w }}
+                          className="border-r border-line/60 px-2.5 py-1.5 align-middle"
+                        >
+                          {col.type === "title" ? (
+                            <div className="flex items-center gap-1">
+                              <div className="min-w-0 flex-1">{cellNode}</div>
+                              <button
+                                type="button"
+                                aria-label="更多记录操作"
+                                data-db-row-more={row.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSheetRow(row);
+                                }}
+                                className="flex size-7 shrink-0 items-center justify-center rounded text-ink-3 active:bg-active md:hidden"
+                              >
+                                <MoreHorizontal className="size-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            cellNode
+                          )}
+                        </td>
+                      </ContextMenuArea>
+                    );
+                  })}
+                  {canWrite && <td />}
+                </tr>
+              </ContextMenuArea>
             ))
           )}
         </tbody>
@@ -336,6 +461,13 @@ export function TableView({
           </tr>
         </tfoot>
       </table>
+
+      <ActionSheet
+        open={!!sheetRow}
+        onOpenChange={(o) => !o && setSheetRow(null)}
+        title={sheetRow?.title || "记录操作"}
+        actions={sheetRow ? toSheetActions(getRowMenuItems(sheetRow), () => setSheetRow(null)).actions : []}
+      />
     </div>
   );
 }

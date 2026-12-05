@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { useEffect, useState, type MouseEvent as ReactMouseEvent, type SyntheticEvent } from "react";
 import Link from "next/link";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { ExternalLink, Table2, Trash2 } from "lucide-react";
+import { ExternalLink, Link2, Table2, Trash2 } from "lucide-react";
+import { copyWithToast } from "@/lib/clipboard";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { DatabaseViewNode } from "@/lib/docs/schema";
 import { DatabaseWorkspace } from "../database/database-workspace";
+import { buildEditorEmbedMenuItems } from "./editor-menu-helpers";
 
 function DatabaseViewBlock({ node, editor, updateAttributes, deleteNode }: NodeViewProps) {
   const databaseId = String(node.attrs.databaseId ?? "");
@@ -25,11 +28,41 @@ function DatabaseViewBlock({ node, editor, updateAttributes, deleteNode }: NodeV
     );
   }
 
+  const handleEmbedContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!editable || e.shiftKey) return;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return;
+    if (shouldBypassContextMenu(e, { allowInsideEditable: false, selectionPolicy: "native" })) return;
+    const items = buildEditorEmbedMenuItems(
+      { kind: "database-view", editable },
+      {
+        onOpenPrimary: () => window.open(`/docs/${databaseId}`, "_blank", "noopener,noreferrer"),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs/${databaseId}`, "链接已复制");
+        },
+        onDelete: () => deleteNode(),
+      },
+      { primary: <ExternalLink />, copyLink: <Link2 />, delete: <Trash2 /> },
+    );
+    const opened = openGlobalContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items,
+      contentClassName: "w-48",
+      preventCloseAutoFocus: true,
+    });
+    if (opened) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   return (
     <NodeViewWrapper
       className="my-4 rounded-xl border border-line bg-white p-3 shadow-2xs"
       data-type="database-view"
       contentEditable={false}
+      onContextMenu={handleEmbedContextMenu}
       onKeyDown={stop}
       onMouseDown={stop}
       onClick={stop}

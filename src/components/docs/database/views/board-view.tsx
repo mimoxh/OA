@@ -1,7 +1,20 @@
 "use client";
 
 import { useState, type DragEvent } from "react";
-import { Plus } from "lucide-react";
+import {
+  Copy,
+  ExternalLink,
+  FolderInput,
+  Link2,
+  MoreHorizontal,
+  PanelRightOpen,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { copyWithToast } from "@/lib/clipboard";
+import { toSheetActions } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { ActionSheet } from "@/components/mobile/action-sheet";
 import { cn } from "@/lib/utils";
 import {
   cellValue,
@@ -21,6 +34,17 @@ import {
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
 import { DatabaseCell } from "../cells";
+import { buildDatabaseRowMenuItems } from "../db-menu-helpers";
+
+const CARD_MENU_ICONS = {
+  openDrawer: <PanelRightOpen />,
+  openTab: <ExternalLink />,
+  copyLink: <Link2 />,
+  moveGroup: <FolderInput />,
+  duplicate: <Copy />,
+  createBelow: <Plus />,
+  delete: <Trash2 />,
+};
 
 export function BoardView({
   properties,
@@ -31,6 +55,8 @@ export function BoardView({
   canWrite,
   onOpenRow,
   onCreateRowWithProps,
+  onDuplicateRows,
+  onDeleteRows,
   onUpdateProperty,
   onUpdateRelation,
 }: {
@@ -42,11 +68,14 @@ export function BoardView({
   canWrite: boolean;
   onOpenRow: (rowId: string) => void;
   onCreateRowWithProps: (initialProps: Record<string, PropertyValue | null>) => void;
+  onDuplicateRows: (rowIds: string[]) => void;
+  onDeleteRows: (rowIds: string[]) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
   onUpdateRelation: (rowId: string, propertyId: string, add: string[], remove: string[]) => void;
 }) {
   const [dragInfo, setDragInfo] = useState<{ rowId: string; fromKey: string | null } | null>(null);
   const [overKey, setOverKey] = useState<string | null | "__none">("__none");
+  const [sheetState, setSheetState] = useState<{ row: DatabaseRow; groupKey: string | null } | null>(null);
 
   const groupDef =
     properties.find((p) => p.id === view.groupPropertyId && isGroupableProperty(p)) ??
@@ -61,7 +90,14 @@ export function BoardView({
   }
 
   const groups = groupRows(rows, groupDef, members);
+  const groupOptions = groups.map((g) => ({ key: g.key, label: g.label }));
   const cardFields = viewColumns(properties, view).filter((c) => c.type !== "title" && c.id !== groupDef.id);
+
+  const moveRowToGroup = (row: DatabaseRow, fromKey: string | null, toKey: string | null) => {
+    if (!canWrite || fromKey === toKey) return;
+    const nextVal = groupMoveValue(groupDef, cellValue(row, groupDef), fromKey, toKey);
+    onUpdateProperty(row.id, groupDef.id, nextVal);
+  };
 
   const handleDrop = (e: DragEvent, toKey: string | null) => {
     e.preventDefault();
@@ -72,8 +108,7 @@ export function BoardView({
     if (fromKey === toKey) return;
     const row = rows.find((r) => r.id === rowId);
     if (!row) return;
-    const nextVal = groupMoveValue(groupDef, cellValue(row, groupDef), fromKey, toKey);
-    onUpdateProperty(rowId, groupDef.id, nextVal);
+    moveRowToGroup(row, fromKey, toKey);
   };
 
   const initialPropsForGroup = (key: string | null): Record<string, PropertyValue | null> => {
@@ -82,6 +117,30 @@ export function BoardView({
     if (groupDef.type === "multi_select") return { [groupDef.id]: [key] };
     return { [groupDef.id]: key };
   };
+
+  const getCardMenuItems = (row: DatabaseRow, groupKey: string | null) =>
+    buildDatabaseRowMenuItems(
+      {
+        row,
+        canWrite,
+        boardGroups: {
+          currentKey: groupKey,
+          options: groupOptions,
+        },
+      },
+      {
+        onOpenDrawer: () => onOpenRow(row.id),
+        onOpenNewTab: () => window.open(`/docs/${row.id}`, "_blank", "noopener,noreferrer"),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs/${row.id}`, "记录链接已复制");
+        },
+        onMoveToGroup: (toKey) => moveRowToGroup(row, groupKey, toKey),
+        onDuplicateRows,
+        onCreateBelow: () => onCreateRowWithProps(initialPropsForGroup(groupKey)),
+        onDeleteRows,
+      },
+      CARD_MENU_ICONS,
+    );
 
   return (
     <div className="flex items-start gap-3 overflow-x-auto pb-3">
@@ -92,6 +151,7 @@ export function BoardView({
         return (
           <div
             key={colKey}
+            data-board-col={colKey}
             onDragOver={(e) => {
               if (!dragInfo || !canWrite) return;
               e.preventDefault();
@@ -124,43 +184,62 @@ export function BoardView({
 
             <div className="space-y-2">
               {g.rows.map((row) => (
-                <div
+                <ContextMenuArea
                   key={`${colKey}:${row.id}`}
-                  draggable={canWrite}
-                  onDragStart={() => setDragInfo({ rowId: row.id, fromKey: g.key })}
-                  onDragEnd={() => {
-                    setDragInfo(null);
-                    setOverKey("__none");
-                  }}
-                  onClick={() => onOpenRow(row.id)}
-                  className="cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-2xs transition-shadow hover:border-line-strong hover:shadow-xs"
+                  asChild
+                  getItems={() => getCardMenuItems(row, g.key)}
+                  options={{ selectionPolicy: "include-copy", contentClassName: "w-52" }}
                 >
-                  <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-                    {row.icon && <span>{row.icon}</span>}
-                    <span className="truncate">{row.title || "无标题"}</span>
-                  </div>
-                  {cardFields.length > 0 && (
-                    <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
-                      {cardFields.slice(0, 5).map((f) => (
-                        <div key={f.id} className="flex items-center gap-2 text-[11px]">
-                          <span className="w-16 shrink-0 truncate text-ink-3">{f.name}</span>
-                          <div className="min-w-0 flex-1">
-                            <DatabaseCell
-                              row={row}
-                              def={f}
-                              members={members}
-                              relatedDatabases={relatedDatabases}
-                              canWrite={canWrite}
-                              compact
-                              onUpdateProperty={(propId, val) => onUpdateProperty(row.id, propId, val)}
-                              onUpdateRelation={(propId, add, rem) => onUpdateRelation(row.id, propId, add, rem)}
-                            />
-                          </div>
-                        </div>
-                      ))}
+                  <div
+                    data-board-card={row.id}
+                    draggable={canWrite}
+                    onDragStart={() => setDragInfo({ rowId: row.id, fromKey: g.key })}
+                    onDragEnd={() => {
+                      setDragInfo(null);
+                      setOverKey("__none");
+                    }}
+                    onClick={() => onOpenRow(row.id)}
+                    className="cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-2xs transition-shadow hover:border-line-strong hover:shadow-xs"
+                  >
+                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                      {row.icon && <span>{row.icon}</span>}
+                      <span className="min-w-0 flex-1 truncate">{row.title || "无标题"}</span>
+                      <button
+                        type="button"
+                        aria-label="更多操作"
+                        data-board-card-more={row.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSheetState({ row, groupKey: g.key });
+                        }}
+                        className="flex size-7 shrink-0 items-center justify-center rounded text-ink-3 active:bg-active md:hidden"
+                      >
+                        <MoreHorizontal className="size-4" />
+                      </button>
                     </div>
-                  )}
-                </div>
+                    {cardFields.length > 0 && (
+                      <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                        {cardFields.slice(0, 5).map((f) => (
+                          <div key={f.id} className="flex items-center gap-2 text-[11px]">
+                            <span className="w-16 shrink-0 truncate text-ink-3">{f.name}</span>
+                            <div className="min-w-0 flex-1">
+                              <DatabaseCell
+                                row={row}
+                                def={f}
+                                members={members}
+                                relatedDatabases={relatedDatabases}
+                                canWrite={canWrite}
+                                compact
+                                onUpdateProperty={(propId, val) => onUpdateProperty(row.id, propId, val)}
+                                onUpdateRelation={(propId, add, rem) => onUpdateRelation(row.id, propId, add, rem)}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </ContextMenuArea>
               ))}
             </div>
 
@@ -177,6 +256,17 @@ export function BoardView({
           </div>
         );
       })}
+
+      <ActionSheet
+        open={!!sheetState}
+        onOpenChange={(o) => !o && setSheetState(null)}
+        title={sheetState?.row.title || "记录操作"}
+        actions={
+          sheetState
+            ? toSheetActions(getCardMenuItems(sheetState.row, sheetState.groupKey), () => setSheetState(null)).actions
+            : []
+        }
+      />
     </div>
   );
 }

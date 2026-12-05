@@ -11,6 +11,7 @@ import {
   History,
   Kanban,
   LayoutGrid,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -21,11 +22,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 import {
   activeProperties,
   evaluateView,
+  filterOperatorsFor,
   isCalendarProperty,
   isGroupableProperty,
   makeId,
@@ -33,6 +37,7 @@ import {
 import {
   DATABASE_VIEW_TYPES,
   VIEW_TYPE_LABEL,
+  effectiveType,
   flatFilters,
   type AggregateFunction,
   type DatabasePayload,
@@ -43,6 +48,7 @@ import {
   type PropertyValue,
 } from "@/lib/docs/database/types";
 import { CsvImportDialog, downloadDatabaseCsv } from "./csv-dialogs";
+import { buildViewTabMenuItems, cloneDatabaseView } from "./db-menu-helpers";
 import { PropertyEditorDialog } from "./property-dialogs";
 import { RowDrawer } from "./row-drawer";
 import { SchemaHistoryDialog } from "./schema-history-dialog";
@@ -95,6 +101,7 @@ export function DatabaseWorkspace({
   });
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -263,14 +270,36 @@ export function DatabaseWorkspace({
     } catch {}
   };
 
-  const handleRenameView = async (v: DatabaseView) => {
+  const handleRenameView = (v: DatabaseView) => {
     if (!data || !data.canWrite) return;
-    const next = window.prompt("重命名视图", v.name)?.trim();
-    if (!next || next === v.name) return;
+    setRenamingView({ id: v.id, name: v.name });
+  };
+
+  const submitRenameView = async () => {
+    if (!data || !data.canWrite || !renamingView) return;
+    const next = renamingView.name.trim();
+    const target = data.views.find((v) => v.id === renamingView.id);
+    setRenamingView(null);
+    if (!target || !next || next === target.name) return;
     await persistSchema(
       data.properties,
-      data.views.map((x) => (x.id === v.id ? { ...x, name: next } : x)),
-    ).catch(() => {});
+      data.views.map((x) => (x.id === target.id ? { ...x, name: next } : x)),
+    )
+      .then(() => toast.success("视图已重命名"))
+      .catch(() => {});
+  };
+
+  const handleDuplicateView = async (v: DatabaseView) => {
+    if (!data || !data.canWrite) return;
+    const copy = cloneDatabaseView(v, makeId("view"));
+    const idx = data.views.findIndex((x) => x.id === v.id);
+    const nextViews = [...data.views];
+    nextViews.splice(idx >= 0 ? idx + 1 : nextViews.length, 0, copy);
+    try {
+      await persistSchema(data.properties, nextViews);
+      handleSelectView(copy.id);
+      toast.success(`已复制视图「${copy.name}」`);
+    } catch {}
   };
 
   const handleDeleteView = async (viewId: string) => {
@@ -282,7 +311,21 @@ export function DatabaseWorkspace({
     } catch {}
   };
 
-  const handleCreateRow = async (initialProps?: Record<string, PropertyValue | null>) => {
+  const handleFilterByProperty = (prop: PropertyDefinition) => {
+    if (!activeView) return;
+    const ops = filterOperatorsFor(effectiveType(prop));
+    const existing = flatFilters(activeView.filters);
+    updateActiveView((v) => ({
+      ...v,
+      filters: [...existing, { propertyId: prop.id, operator: ops[0], value: "" }],
+    }));
+    setOpenPopover("filter");
+  };
+
+  const handleCreateRow = async (
+    initialProps?: Record<string, PropertyValue | null>,
+    afterRowId?: string,
+  ) => {
     if (!data || !data.canWrite) return;
     try {
       const res = await fetch(`/api/docs/databases/${databaseId}/rows`, {
@@ -292,7 +335,19 @@ export function DatabaseWorkspace({
       });
       const json = (await res.json()) as { row?: DatabaseRow; error?: string };
       if (!res.ok || !json.row) throw new Error(json.error ?? "新建记录失败");
-      setData((prev) => (prev ? { ...prev, rows: [...prev.rows, json.row!] } : prev));
+      const created = json.row;
+      if (afterRowId && activeView && activeView.sorts.length === 0) {
+        const ids = data.rows.map((r) => r.id);
+        const idx = ids.indexOf(afterRowId);
+        if (idx >= 0) {
+          const nextRows = [...data.rows];
+          nextRows.splice(idx + 1, 0, created);
+          setData((prev) => (prev ? { ...prev, rows: nextRows } : prev));
+          await handleReorderRows(nextRows.map((r) => r.id));
+          return;
+        }
+      }
+      setData((prev) => (prev ? { ...prev, rows: [...prev.rows, created] } : prev));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "新建记录失败");
     }
@@ -469,18 +524,35 @@ export function DatabaseWorkspace({
             const active = v.id === activeView.id;
             return (
               <div key={v.id} className="group/tab flex items-center">
-                <button
-                  type="button"
-                  onClick={() => handleSelectView(v.id)}
-                  onDoubleClick={() => data.canWrite && void handleRenameView(v)}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                    active ? "bg-active text-ink" : "text-ink-2 hover:bg-hover hover:text-ink",
-                  )}
+                <ContextMenuArea
+                  asChild
+                  options={{ disabled: !data.canWrite, contentClassName: "w-44" }}
+                  getItems={() =>
+                    buildViewTabMenuItems(
+                      { canWrite: data.canWrite, totalViews: data.views.length },
+                      {
+                        onRename: () => handleRenameView(v),
+                        onDuplicate: () => void handleDuplicateView(v),
+                        onDelete: () => void handleDeleteView(v.id),
+                      },
+                      { rename: <Pencil />, duplicate: <Copy />, delete: <Trash2 /> },
+                    )
+                  }
                 >
-                  <ViewTypeIcon type={v.type} className="size-3.5" />
-                  <span>{v.name}</span>
-                </button>
+                  <button
+                    type="button"
+                    data-view-tab={v.id}
+                    onClick={() => handleSelectView(v.id)}
+                    onDoubleClick={() => data.canWrite && handleRenameView(v)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+                      active ? "bg-active text-ink" : "text-ink-2 hover:bg-hover hover:text-ink",
+                    )}
+                  >
+                    <ViewTypeIcon type={v.type} className="size-3.5" />
+                    <span>{v.name}</span>
+                  </button>
+                </ContextMenuArea>
                 {data.canWrite && data.views.length > 1 && active && (
                   <button
                     type="button"
@@ -758,6 +830,9 @@ export function DatabaseWorkspace({
           }
           onOpenRow={(id) => setDrawerRowId(id)}
           onCreateRow={() => void handleCreateRow()}
+          onCreateRowAfter={(afterId) => void handleCreateRow(undefined, afterId)}
+          onDuplicateRows={(ids) => void handleDuplicateRows(ids)}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateTitle={(id, title) => void handleUpdateRow(id, { title })}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
           onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
@@ -779,6 +854,7 @@ export function DatabaseWorkspace({
               sorts: [{ propertyId: propId, direction }, ...v.sorts.filter((s) => s.propertyId !== propId)],
             }))
           }
+          onFilterProperty={handleFilterByProperty}
           onResizeColumn={(propId, width) =>
             updateActiveView((v) => ({ ...v, widths: { ...v.widths, [propId]: width } }))
           }
@@ -803,6 +879,8 @@ export function DatabaseWorkspace({
           canWrite={data.canWrite}
           onOpenRow={(id) => setDrawerRowId(id)}
           onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onDuplicateRows={(ids) => void handleDuplicateRows(ids)}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
           onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
         />
@@ -816,6 +894,8 @@ export function DatabaseWorkspace({
           canWrite={data.canWrite}
           onOpenRow={(id) => setDrawerRowId(id)}
           onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onDuplicateRows={(ids) => void handleDuplicateRows(ids)}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
         />
       )}
 
@@ -829,6 +909,8 @@ export function DatabaseWorkspace({
           canWrite={data.canWrite}
           onOpenRow={(id) => setDrawerRowId(id)}
           onCreateRow={() => void handleCreateRow()}
+          onDuplicateRows={(ids) => void handleDuplicateRows(ids)}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
           onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
         />
@@ -894,6 +976,43 @@ export function DatabaseWorkspace({
           onRestored={reload}
         />
       )}
+
+      {/* Rename View Dialog */}
+      <Dialog open={!!renamingView} onOpenChange={(o) => !o && setRenamingView(null)}>
+        {renamingView && (
+          <DialogContent
+            size="sm"
+            title="重命名视图"
+            footer={
+              <>
+                <Button onClick={() => setRenamingView(null)}>取消</Button>
+                <Button
+                  variant="primary"
+                  disabled={!renamingView.name.trim()}
+                  onClick={() => void submitRenameView()}
+                >
+                  保存
+                </Button>
+              </>
+            }
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitRenameView();
+              }}
+            >
+              <input
+                autoFocus
+                value={renamingView.name}
+                onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
+                placeholder="输入视图名称"
+                className="h-9 w-full rounded-md border border-line-strong px-2.5 text-sm text-ink outline-none focus:border-accent"
+              />
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 }

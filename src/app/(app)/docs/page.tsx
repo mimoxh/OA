@@ -1,12 +1,13 @@
 import Link from "next/link";
-import { GitFork, Lock, Star } from "lucide-react";
+import { GitFork, Star } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requirePermission } from "@/lib/auth/dal";
 import { EmptyState, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
-import { formatRelative } from "@/lib/format";
+import { formatDateTime, formatRelative } from "@/lib/format";
 import { spaceAccess } from "@/lib/docs/access";
 import { listVisibleSpaces } from "@/lib/docs/queries";
 import { DocCard } from "@/components/docs/doc-card";
+import { DocHomeFavoriteRow, DocHomeSpaceCard } from "@/components/docs/docs-home-items";
 import { NewDatabaseButton, NewPageButton, NewSpaceButton } from "@/components/docs/buttons";
 import { UploadDocsButton } from "@/components/docs/upload-dialog";
 import { SpaceHome } from "./space-home";
@@ -14,6 +15,9 @@ import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const cardSelect = {
   id: true,
+  kind: true,
+  spaceId: true,
+  parentId: true,
   title: true,
   icon: true,
   cover: true,
@@ -39,7 +43,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
   const spaces = await listVisibleSpaces(user);
   const spaceIds = spaces.map((s) => s.id);
   const live = { deletedAt: null, isTemplate: false, kind: { not: "row" }, spaceId: { in: spaceIds } };
-  const [recent, favorites, counts] = await Promise.all([
+  const [recent, favorites, counts, navDocs] = await Promise.all([
     db.document.findMany({ where: live, orderBy: { updatedAt: "desc" }, take: 9, select: cardSelect }),
     db.documentFavorite.findMany({
       where: { userId: user.id, document: live },
@@ -47,9 +51,22 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
       select: { document: { select: cardSelect } },
     }),
     db.document.groupBy({ by: ["spaceId"], where: live, _count: { _all: true } }),
+    db.document.findMany({
+      where: live,
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+      select: { id: true, title: true, icon: true, parentId: true, spaceId: true, kind: true },
+    }),
   ]);
   const countBy = new Map(counts.map((c) => [c.spaceId, c._count._all]));
-  const editableSpace = spaces.find((s) => spaceAccess(s, user).canEdit);
+  const canEditBySpace = new Map(spaces.map((s) => [s.id, spaceAccess(s, user).canEdit]));
+  const favoriteSet = new Set(favorites.map((f) => f.document.id));
+  const moveSpaces = spaces.map((s) => ({
+    id: s.id,
+    name: s.name,
+    icon: s.icon,
+    canEdit: canEditBySpace.get(s.id) ?? false,
+  }));
+  const editableSpace = spaces.find((s) => canEditBySpace.get(s.id));
 
   return (
     <>
@@ -83,7 +100,16 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {recent.map((d) => (
-                <DocCard key={d.id} doc={d} />
+                <DocCard
+                  key={d.id}
+                  doc={d}
+                  canEdit={canEditBySpace.get(d.spaceId) ?? false}
+                  favorite={favoriteSet.has(d.id)}
+                  updatedRelative={formatRelative(d.updatedAt)}
+                  updatedDateTime={formatDateTime(d.updatedAt)}
+                  moveSpaces={moveSpaces}
+                  moveDocs={navDocs}
+                />
               ))}
             </div>
           )}
@@ -98,14 +124,16 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
           ) : (
             <div className="divide-y divide-line rounded-lg border border-line">
               {favorites.map(({ document: d }) => (
-                <Link key={d.id} href={`/docs/${d.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-hover/60">
-                  <span className="text-lg leading-none">{d.icon || "📄"}</span>
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{d.title || "无标题"}</span>
-                  <span className="shrink-0 text-xs text-ink-3">
-                    {d.space.icon} {d.space.name}
-                  </span>
-                  <span className="w-20 shrink-0 text-right text-xs text-ink-3">{formatRelative(d.updatedAt)}</span>
-                </Link>
+                <DocHomeFavoriteRow
+                  key={d.id}
+                  doc={{ id: d.id, title: d.title, icon: d.icon, kind: d.kind, spaceId: d.spaceId, parentId: d.parentId }}
+                  spaceName={d.space.name}
+                  spaceIcon={d.space.icon}
+                  updatedRelative={formatRelative(d.updatedAt)}
+                  canEdit={canEditBySpace.get(d.spaceId) ?? false}
+                  moveSpaces={moveSpaces}
+                  moveDocs={navDocs}
+                />
               ))}
             </div>
           )}
@@ -114,23 +142,15 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
         <Section title="空间">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {spaces.map((s) => (
-              <Link
+              <DocHomeSpaceCard
                 key={s.id}
-                href={`/docs?space=${s.id}`}
-                className="flex gap-3 rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar"
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-hover text-2xl">{s.icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
-                    <span className="truncate">{s.name}</span>
-                    {s.visibility === "PRIVATE" && <Lock className="size-3.5 shrink-0 text-ink-3" />}
-                  </span>
-                  <span className="mt-0.5 line-clamp-2 block text-[13px] text-ink-2">{s.description || "暂无描述"}</span>
-                  <span className="mt-2 block text-xs text-ink-3">
-                    {countBy.get(s.id) ?? 0} 个页面 · {s.ownerId ? "仅自己可见" : `${s.members.length} 位成员`}
-                  </span>
-                </span>
-              </Link>
+                space={{ id: s.id, name: s.name, icon: s.icon, canEdit: canEditBySpace.get(s.id) ?? false }}
+                description={s.description}
+                visibility={s.visibility}
+                personal={!!s.ownerId}
+                pageCount={countBy.get(s.id) ?? 0}
+                memberCount={s.members.length}
+              />
             ))}
           </div>
         </Section>

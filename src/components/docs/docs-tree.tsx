@@ -3,10 +3,37 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ChevronRight, Copy, Download, FilePlus2, FileText, FileUp, GitFork, Link2, Lock, MoreHorizontal, Palette, Pencil, Plus, Settings2, Star, StarOff, Table2, Trash2, Upload } from "lucide-react";
+import {
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileDown,
+  FilePlus2,
+  FileText,
+  FileUp,
+  FolderInput,
+  GitFork,
+  Link2,
+  Lock,
+  MoreHorizontal,
+  Palette,
+  Pencil,
+  Plus,
+  Settings2,
+  Share2,
+  Star,
+  StarOff,
+  Table2,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
 import { copyWithToast } from "@/lib/clipboard";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { ActionDropdownMenu, toSheetActions, type ActionMenuItem } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { ActionSheet } from "@/components/mobile/action-sheet";
+import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
 import type { NavSpace, TreeDoc } from "@/lib/docs/queries";
@@ -15,9 +42,43 @@ import { SpaceFormDialog } from "./space-dialog";
 import { ImportDialog } from "./import-dialog";
 import { FormatBadge, hasDraggedFiles, UploadDialog, type UploadTarget } from "./upload-dialog";
 import { DOC_META_EVENT, type DocMetaDetail } from "./events";
+import { buildDocNodeMenuItems, buildSpaceContextMenuItems, type DocMenuIcons, type SpaceMenuIcons } from "./doc-menu-helpers";
+import { MoveDocDialog } from "./move-doc-dialog";
+import { ShareDocDialog, type ShareDocTarget } from "./share-doc-dialog";
 
 const EXPANDED_KEY = "docs:tree:expanded";
 type DropPos = "before" | "after" | "inside";
+
+const SPACE_MENU_ICONS: SpaceMenuIcons = {
+  newPage: <FilePlus2 />,
+  newDatabase: <Table2 />,
+  newWhiteboard: <Palette />,
+  upload: <Upload />,
+  importMd: <FileUp />,
+  graph: <GitFork />,
+  exportSpace: <FileDown />,
+  copyLink: <Link2 />,
+  settings: <Settings2 />,
+};
+
+const DOC_MENU_ICONS: DocMenuIcons = {
+  openTab: <ExternalLink />,
+  rename: <Pencil />,
+  favorite: <Star />,
+  unfavorite: <StarOff />,
+  copyLink: <Link2 />,
+  share: <Share2 />,
+  newPage: <FilePlus2 />,
+  newDatabase: <Table2 />,
+  newWhiteboard: <Palette />,
+  upload: <Upload />,
+  importMd: <FileUp />,
+  duplicate: <Copy />,
+  move: <FolderInput />,
+  exportMd: <FileDown />,
+  downloadFile: <Download />,
+  trash: <Trash2 />,
+};
 
 export function DocsTree({
   spaces,
@@ -41,6 +102,8 @@ export function DocsTree({
   const [spaceDialog, setSpaceDialog] = useState(false);
   const [importTarget, setImportTarget] = useState<{ spaceId: string; parentId: string | null } | null>(null);
   const [uploadTarget, setUploadTarget] = useState<(UploadTarget & { files?: File[] }) | null>(null);
+  const [moveDoc, setMoveDoc] = useState<TreeDoc | null>(null);
+  const [shareDoc, setShareDoc] = useState<ShareDocTarget | null>(null);
   // 从系统拖入文件时高亮的目标（页面行 id 或 space:<id>）
   const [fileDrop, setFileDrop] = useState<string | null>(null);
 
@@ -189,6 +252,70 @@ export function DocsTree({
     });
   };
 
+  const getDocMenuItems = (d: TreeDoc, canEdit: boolean): ActionMenuItem[] => {
+    const space = spaceById.get(d.spaceId);
+    const favorite = favoriteIds.includes(d.id);
+    return buildDocNodeMenuItems(
+      d,
+      { canEdit, favorite, mode: "tree" },
+      {
+        onOpenNewTab: () => window.open(`/docs/${d.id}`, "_blank", "noopener,noreferrer"),
+        onRename: () => setTimeout(() => setRenaming(d.id), 0),
+        onFavorite: () =>
+          run(() => toggleFavorite(d.id), {
+            onSuccess: (r) => toast.success(r.favorite ? "已添加到收藏" : "已取消收藏"),
+          }),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs/${d.id}`, "链接已复制");
+        },
+        onShare: () =>
+          setShareDoc({
+            id: d.id,
+            title: titleOf(d),
+            subtitle: space ? `${space.icon} ${space.name}` : undefined,
+          }),
+        onNewPage: () => void newPage(d.spaceId, d.id),
+        onNewDatabase: () => void newDatabase(d.spaceId, d.id),
+        onNewWhiteboard: () => void newWhiteboard(d.spaceId, d.id),
+        onUpload: () => setUploadTarget(uploadTargetOf(d)),
+        onImport: () => setImportTarget({ spaceId: d.spaceId, parentId: d.id }),
+        onDuplicate: () =>
+          run(() => duplicateDocument(d.id), {
+            success: "已创建副本",
+            onSuccess: (r) => router.push(`/docs/${r.id}`),
+          }),
+        onMove: () => setMoveDoc(d),
+        onExportMarkdown: () => window.open(`/api/docs/${d.id}/export`, "_blank", "noopener"),
+        onDownloadFile: () => window.open(`/api/docs/${d.id}/file?download=1`, "_blank", "noopener"),
+        onTrash: () =>
+          run(() => trashDocument(d.id), {
+            success: "已移到回收站",
+            onSuccess: () => {
+              if (currentId === d.id || (currentId && isAncestorOf(d.id, currentId))) router.push("/docs");
+            },
+          }),
+      },
+      DOC_MENU_ICONS,
+    );
+  };
+
+  const getSpaceMenuItems = (s: NavSpace): ActionMenuItem[] =>
+    buildSpaceContextMenuItems(
+      s,
+      {
+        onNewPage: () => void newPage(s.id),
+        onNewDatabase: () => void newDatabase(s.id),
+        onNewWhiteboard: () => void newWhiteboard(s.id),
+        onUpload: () => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` }),
+        onImport: () => setImportTarget({ spaceId: s.id, parentId: null }),
+        onExportSpace: () => window.open(`/api/docs/spaces/${s.id}/export`, "_blank", "noopener"),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs?space=${s.id}`, "空间链接已复制");
+        },
+      },
+      SPACE_MENU_ICONS,
+    );
+
   const renderDoc = (d: TreeDoc, depth: number, prefix: string, dnd: boolean): ReactNode => {
     const key = prefix + d.id;
     const isLeaf = d.kind === "database" || d.kind === "whiteboard" || d.kind === "file";
@@ -198,96 +325,84 @@ export function DocsTree({
     const space = spaceById.get(d.spaceId);
     const canEdit = !!space?.canEdit;
     const dropHere = dnd && drop?.id === d.id ? drop.pos : null;
+    const buildItems = () => getDocMenuItems(d, canEdit);
     return (
       <div key={key}>
-        <div
-          draggable={dnd && canEdit && renaming !== d.id}
-          onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", d.id);
-            setDragId(d.id);
-          }}
-          onDragEnd={finishDrag}
-          onDragOver={dnd ? (e) => onRowDragOver(e, d) : undefined}
-          onDragLeave={dnd ? () => (drop?.id === d.id && setDrop(null), fileDrop === d.id && setFileDrop(null)) : undefined}
-          onDrop={dnd ? (e) => onRowDrop(e, d) : undefined}
-          data-doc-id={d.id}
-          className={cn(
-            "group/row relative flex h-[30px] items-center gap-1 rounded-md pr-1 text-sm text-ink-2 transition-colors hover:bg-active/70",
-            active && "bg-active/80 font-medium text-ink",
-            (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-accent/60",
-            dragId === d.id && "opacity-40",
-          )}
-          style={{ paddingLeft: 4 + depth * 14 }}
+        <ContextMenuArea
+          asChild
+          getItems={buildItems}
+          options={{ disabled: renaming === d.id, preventCloseAutoFocus: true, contentClassName: "w-52" }}
         >
-          {dropHere === "before" && <span className="pointer-events-none absolute inset-x-1 -top-px h-0.5 rounded bg-accent" />}
-          {dropHere === "after" && <span className="pointer-events-none absolute inset-x-1 -bottom-px h-0.5 rounded bg-accent" />}
-          {isLeaf ? (
-            <span className="flex size-5 shrink-0 items-center justify-center text-ink-3">
-              {d.kind === "whiteboard" ? <Palette className="size-3" /> : d.kind === "file" ? <FileText className="size-3" /> : <Table2 className="size-3" />}
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setOpen(key, !open)}
-              className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-              aria-label={open ? "收起" : "展开"}
-            >
-              <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
-            </button>
-          )}
-          {renaming === d.id ? (
-            <RenameInput
-              initial={titleOf(d) === "无标题" ? "" : titleOf(d)}
-              onDone={(title) => {
-                setRenaming(null);
-                if (title === null || title === d.title) return;
-                setMeta((m) => ({ ...m, [d.id]: { ...m[d.id], id: d.id, title } }));
-                run(() => updateDocument({ id: d.id, title }), { success: "已重命名" });
-              }}
-            />
-          ) : (
-            <Link href={`/docs/${d.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" draggable={false}>
-              <span className="shrink-0 text-[15px] leading-none">{iconOf(d)}</span>
-              <span className={cn("truncate", !(meta[d.id]?.title ?? d.title) && "text-ink-3")}>{titleOf(d)}</span>
-              {d.kind === "file" && d.badge && <FormatBadge family={null} label={d.badge} className="h-4 bg-hover px-1 text-[9px] text-ink-3" />}
-            </Link>
-          )}
-          {renaming !== d.id && (
-            <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/row:opacity-100 has-[[data-state=open]]:opacity-100">
-              <RowMenu
-                doc={d}
-                canEdit={canEdit}
-                favorite={favoriteIds.includes(d.id)}
-                onRename={() => setRenaming(d.id)}
-                onFavorite={() => run(() => toggleFavorite(d.id), { onSuccess: (r) => toast.success(r.favorite ? "已添加到收藏" : "已取消收藏") })}
-                onDuplicate={() => run(() => duplicateDocument(d.id), { success: "已创建副本", onSuccess: (r) => router.push(`/docs/${r.id}`) })}
-                onTrash={() =>
-                  run(() => trashDocument(d.id), {
-                    success: "已移到回收站",
-                    onSuccess: () => {
-                      if (currentId === d.id || (currentId && isAncestorOf(d.id, currentId))) router.push("/docs");
-                    },
-                  })
-                }
-                onImport={() => setImportTarget({ spaceId: d.spaceId, parentId: d.id })}
-                onUpload={() => setUploadTarget(uploadTargetOf(d))}
-                onNewDatabase={() => newDatabase(d.spaceId, d.id)}
-                onNewWhiteboard={() => newWhiteboard(d.spaceId, d.id)}
+          <div
+            draggable={dnd && canEdit && renaming !== d.id}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", d.id);
+              setDragId(d.id);
+            }}
+            onDragEnd={finishDrag}
+            onDragOver={dnd ? (e) => onRowDragOver(e, d) : undefined}
+            onDragLeave={dnd ? () => (drop?.id === d.id && setDrop(null), fileDrop === d.id && setFileDrop(null)) : undefined}
+            onDrop={dnd ? (e) => onRowDrop(e, d) : undefined}
+            data-doc-id={d.id}
+            className={cn(
+              "group/row relative flex h-[30px] items-center gap-1 rounded-md pr-1 text-sm text-ink-2 transition-colors hover:bg-active/70",
+              active && "bg-active/80 font-medium text-ink",
+              (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-accent/60",
+              dragId === d.id && "opacity-40",
+            )}
+            style={{ paddingLeft: 4 + depth * 14 }}
+          >
+            {dropHere === "before" && <span className="pointer-events-none absolute inset-x-1 -top-px h-0.5 rounded bg-accent" />}
+            {dropHere === "after" && <span className="pointer-events-none absolute inset-x-1 -bottom-px h-0.5 rounded bg-accent" />}
+            {isLeaf ? (
+              <span className="flex size-5 shrink-0 items-center justify-center text-ink-3">
+                {d.kind === "whiteboard" ? <Palette className="size-3" /> : d.kind === "file" ? <FileText className="size-3" /> : <Table2 className="size-3" />}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setOpen(key, !open)}
+                className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                aria-label={open ? "收起" : "展开"}
+              >
+                <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+              </button>
+            )}
+            {renaming === d.id ? (
+              <RenameInput
+                initial={titleOf(d) === "无标题" ? "" : titleOf(d)}
+                onDone={(title) => {
+                  setRenaming(null);
+                  if (title === null || title === d.title) return;
+                  setMeta((m) => ({ ...m, [d.id]: { ...m[d.id], id: d.id, title } }));
+                  run(() => updateDocument({ id: d.id, title }), { success: "已重命名" });
+                }}
               />
-              {canEdit && !isLeaf && (
-                <button
-                  type="button"
-                  title="新建子页面"
-                  onClick={() => newPage(d.spaceId, d.id)}
-                  className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                >
-                  <Plus className="size-3.5" />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            ) : (
+              <Link href={`/docs/${d.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" draggable={false}>
+                <span className="shrink-0 text-[15px] leading-none">{iconOf(d)}</span>
+                <span className={cn("truncate", !(meta[d.id]?.title ?? d.title) && "text-ink-3")}>{titleOf(d)}</span>
+                {d.kind === "file" && d.badge && <FormatBadge family={null} label={d.badge} className="h-4 bg-hover px-1 text-[9px] text-ink-3" />}
+              </Link>
+            )}
+            {renaming !== d.id && (
+              <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/row:opacity-100 has-[[data-state=open]]:opacity-100 max-md:opacity-100">
+                <RowMenu title={titleOf(d)} getItems={buildItems} />
+                {canEdit && !isLeaf && (
+                  <button
+                    type="button"
+                    title="新建子页面"
+                    onClick={() => newPage(d.spaceId, d.id)}
+                    className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink max-md:hidden"
+                  >
+                    <Plus className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </ContextMenuArea>
         {open && (
           <div>
             {kids.length ? (
@@ -349,123 +464,133 @@ export function DocsTree({
           const dropEnd = drop?.id === `space:${s.id}`;
           return (
             <div key={s.id}>
-              <div
-                onDragOver={(e) => {
-                  if (!dragId && hasDraggedFiles(e) && s.canEdit) {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "copy";
-                    if (fileDrop !== `space:${s.id}`) setFileDrop(`space:${s.id}`);
-                    return;
-                  }
-                  if (!dragId || !s.canEdit) return;
-                  e.preventDefault();
-                  if (!dropEnd) setDrop({ id: `space:${s.id}`, pos: "end" });
-                }}
-                onDragLeave={() => (dropEnd && setDrop(null), fileDrop === `space:${s.id}` && setFileDrop(null))}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (!dragId && hasDraggedFiles(e)) {
-                    setFileDrop(null);
-                    const files = Array.from(e.dataTransfer.files);
-                    if (files.length && s.canEdit) setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}`, files });
-                    return;
-                  }
-                  const id = dragId;
-                  finishDrag();
-                  if (id) run(() => moveDocument({ id, spaceId: s.id, position: "end" }), { success: `已移动到「${s.name}」` });
-                }}
-                className={cn(
-                  "group/row flex h-[30px] items-center gap-1 rounded-md pl-1 pr-1 text-sm text-ink-2 hover:bg-active/70",
-                  (dropEnd || fileDrop === `space:${s.id}`) && "bg-accent-soft ring-1 ring-accent/60",
-                )}
+              <ContextMenuArea
+                asChild
+                getItems={() => getSpaceMenuItems(s)}
+                options={{ contentClassName: "w-52" }}
               >
-                <button
-                  type="button"
-                  onClick={() => setOpen(`space:${s.id}`, !open)}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                  aria-label={open ? "收起" : "展开"}
+                <div
+                  data-space-id={s.id}
+                  onDragOver={(e) => {
+                    if (!dragId && hasDraggedFiles(e) && s.canEdit) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "copy";
+                      if (fileDrop !== `space:${s.id}`) setFileDrop(`space:${s.id}`);
+                      return;
+                    }
+                    if (!dragId || !s.canEdit) return;
+                    e.preventDefault();
+                    if (!dropEnd) setDrop({ id: `space:${s.id}`, pos: "end" });
+                  }}
+                  onDragLeave={() => (dropEnd && setDrop(null), fileDrop === `space:${s.id}` && setFileDrop(null))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!dragId && hasDraggedFiles(e)) {
+                      setFileDrop(null);
+                      const files = Array.from(e.dataTransfer.files);
+                      if (files.length && s.canEdit) setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}`, files });
+                      return;
+                    }
+                    const id = dragId;
+                    finishDrag();
+                    if (id) run(() => moveDocument({ id, spaceId: s.id, position: "end" }), { success: `已移动到「${s.name}」` });
+                  }}
+                  className={cn(
+                    "group/row flex h-[30px] items-center gap-1 rounded-md pl-1 pr-1 text-sm text-ink-2 hover:bg-active/70",
+                    (dropEnd || fileDrop === `space:${s.id}`) && "bg-accent-soft ring-1 ring-accent/60",
+                  )}
                 >
-                  <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
-                </button>
-                <Link href={`/docs?space=${s.id}`} className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
-                  <span className="shrink-0 text-[15px] leading-none">{s.icon}</span>
-                  <span className="truncate">{s.name}</span>
-                  {s.visibility === "PRIVATE" && <Lock className="size-3 shrink-0 text-ink-3" />}
-                </Link>
-                <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/row:opacity-100">
-                  <Link
-                    href={`/docs?space=${s.id}&settings=1`}
-                    title="空间设置与成员"
-                    className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                  >
-                    <Settings2 className="size-3.5" />
-                  </Link>
-                  {s.canEdit && (
-                    <button
-                      type="button"
-                      title="上传 / 导入文档…"
-                      onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
-                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                      data-upload-space={s.id}
-                    >
-                      <Upload className="size-3.5" />
-                    </button>
-                  )}
-                  {s.canEdit && (
-                    <button
-                      type="button"
-                      title="导入 Markdown…"
-                      onClick={() => setImportTarget({ spaceId: s.id, parentId: null })}
-                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                    >
-                      <FileUp className="size-3.5" />
-                    </button>
-                  )}
-                  {s.canEdit && (
-                    <button
-                      type="button"
-                      title="在此空间新建多维表格"
-                      onClick={() => newDatabase(s.id)}
-                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                    >
-                      <Table2 className="size-3.5" />
-                    </button>
-                  )}
-                  {s.canEdit && (
-                    <button
-                      type="button"
-                      title="在此空间新建白板"
-                      onClick={() => newWhiteboard(s.id)}
-                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                    >
-                      <Palette className="size-3.5" />
-                    </button>
-                  )}
-                  {s.canEdit && (
-                    <button
-                      type="button"
-                      title="在此空间新建页面"
-                      onClick={() => newPage(s.id)}
-                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
-                    >
-                      <Plus className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-                {/* 手机上没有悬停：单独常显一个上传入口 */}
-                {s.canEdit && (
                   <button
                     type="button"
-                    title="上传 / 导入文档…"
-                    aria-label="上传 / 导入文档"
-                    onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
-                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 active:bg-active md:hidden"
-                    data-upload-space-mobile={s.id}
+                    onClick={() => setOpen(`space:${s.id}`, !open)}
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                    aria-label={open ? "收起" : "展开"}
                   >
-                    <Upload className="size-4" />
+                    <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
                   </button>
-                )}
-              </div>
+                  <Link href={`/docs?space=${s.id}`} className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
+                    <span className="shrink-0 text-[15px] leading-none">{s.icon}</span>
+                    <span className="truncate">{s.name}</span>
+                    {s.visibility === "PRIVATE" && <Lock className="size-3 shrink-0 text-ink-3" />}
+                  </Link>
+                  <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/row:opacity-100 max-md:hidden">
+                    <Link
+                      href={`/docs?space=${s.id}&settings=1`}
+                      title="空间设置与成员"
+                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                    >
+                      <Settings2 className="size-3.5" />
+                    </Link>
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="上传 / 导入文档…"
+                        onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
+                        className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                        data-upload-space={s.id}
+                      >
+                        <Upload className="size-3.5" />
+                      </button>
+                    )}
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="导入 Markdown…"
+                        onClick={() => setImportTarget({ spaceId: s.id, parentId: null })}
+                        className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                      >
+                        <FileUp className="size-3.5" />
+                      </button>
+                    )}
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="在此空间新建多维表格"
+                        onClick={() => newDatabase(s.id)}
+                        className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                      >
+                        <Table2 className="size-3.5" />
+                      </button>
+                    )}
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="在此空间新建白板"
+                        onClick={() => newWhiteboard(s.id)}
+                        className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                      >
+                        <Palette className="size-3.5" />
+                      </button>
+                    )}
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="在此空间新建页面"
+                        onClick={() => newPage(s.id)}
+                        className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                      >
+                        <Plus className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {/* 手机上没有悬停：单独常显上传和更多操作入口 */}
+                  <div className="flex shrink-0 items-center md:hidden">
+                    {s.canEdit && (
+                      <button
+                        type="button"
+                        title="上传 / 导入文档…"
+                        aria-label="上传 / 导入文档"
+                        onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 active:bg-active"
+                        data-upload-space-mobile={s.id}
+                      >
+                        <Upload className="size-4" />
+                      </button>
+                    )}
+                    <RowMenu title={s.name} getItems={() => getSpaceMenuItems(s)} mobileOnly />
+                  </div>
+                </div>
+              </ContextMenuArea>
               {open && (
                 <div>
                   {roots.map((d) => renderDoc(d, 1, "", true))}
@@ -496,6 +621,18 @@ export function DocsTree({
       {uploadTarget && (
         <UploadDialog target={uploadTarget} initialFiles={uploadTarget.files} open onOpenChange={(v) => !v && setUploadTarget(null)} />
       )}
+      <MoveDocDialog
+        open={!!moveDoc}
+        onOpenChange={(v) => !v && setMoveDoc(null)}
+        doc={moveDoc}
+        spaces={spaces}
+        docs={docs}
+        onMoved={(spaceId, parentId) => {
+          setOpen(`space:${spaceId}`, true);
+          if (parentId) setOpen(parentId, true);
+        }}
+      />
+      <ShareDocDialog target={shareDoc} onClose={() => setShareDoc(null)} />
     </div>
   );
 }
@@ -539,6 +676,13 @@ function Section({
 function RenameInput({ initial, onDone }: { initial: string; onDone: (v: string | null) => void }) {
   const [v, setV] = useState(initial);
   const done = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, []);
   const finish = (val: string | null) => {
     if (done.current) return;
     done.current = true;
@@ -546,7 +690,9 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (v: string 
   };
   return (
     <input
+      ref={inputRef}
       autoFocus
+      data-doc-rename-input=""
       value={v}
       onChange={(e) => setV(e.target.value)}
       onFocus={(e) => e.currentTarget.select()}
@@ -562,94 +708,64 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (v: string 
 }
 
 function RowMenu({
-  doc,
-  canEdit,
-  favorite,
-  onRename,
-  onFavorite,
-  onDuplicate,
-  onTrash,
-  onImport,
-  onUpload,
-  onNewDatabase,
-  onNewWhiteboard,
+  title,
+  getItems,
+  mobileOnly = false,
 }: {
-  doc: TreeDoc;
-  canEdit: boolean;
-  favorite: boolean;
-  onRename: () => void;
-  onFavorite: () => void;
-  onDuplicate: () => void;
-  onTrash: () => void;
-  onImport: () => void;
-  onUpload: () => void;
-  onNewDatabase: () => void;
-  onNewWhiteboard: () => void;
+  title: string;
+  getItems: () => ActionMenuItem[];
+  mobileOnly?: boolean;
 }) {
-  const canCreateUnder = canEdit && doc.kind === "page";
+  const mobile = useIsMobileLayout();
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  if (mobile) {
+    const sheet = sheetOpen ? toSheetActions(getItems(), () => setSheetOpen(false)) : null;
+    return (
+      <>
+        <button
+          type="button"
+          title="更多"
+          aria-label={`更多操作：${title}`}
+          data-tree-more-btn=""
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setSheetOpen(true);
+          }}
+          className="flex size-7 items-center justify-center rounded-md text-ink-3 active:bg-active"
+        >
+          <MoreHorizontal className="size-4" />
+        </button>
+        <ActionSheet
+          open={sheetOpen}
+          onOpenChange={setSheetOpen}
+          title={title}
+          header={sheet?.header}
+          actions={sheet?.actions ?? []}
+        />
+      </>
+    );
+  }
+
+  if (mobileOnly) return null;
+
   return (
-    <Menu>
-      <MenuTrigger asChild>
-        <button type="button" title="更多" className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink">
+    <ActionDropdownMenu
+      items={getItems}
+      contentClassName="w-52"
+      preventCloseAutoFocus
+      trigger={
+        <button
+          type="button"
+          title="更多"
+          aria-label={`更多操作：${title}`}
+          data-tree-more-btn=""
+          className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+        >
           <MoreHorizontal className="size-3.5" />
         </button>
-      </MenuTrigger>
-      <MenuContent className="w-48">
-        {canEdit && (
-          <MenuItem icon={<Pencil />} onSelect={() => setTimeout(onRename, 0)}>
-            重命名
-          </MenuItem>
-        )}
-        <MenuItem icon={favorite ? <StarOff /> : <Star />} onSelect={onFavorite}>
-          {favorite ? "取消收藏" : "添加到收藏"}
-        </MenuItem>
-        <MenuItem
-          icon={<Link2 />}
-          onSelect={() => {
-            void copyWithToast(`${location.origin}/docs/${doc.id}`, "链接已复制");
-          }}
-        >
-          复制链接
-        </MenuItem>
-        {canCreateUnder && (
-          <MenuItem icon={<Table2 />} onSelect={onNewDatabase}>
-            新建子多维表格
-          </MenuItem>
-        )}
-        {canCreateUnder && (
-          <MenuItem icon={<Palette />} onSelect={onNewWhiteboard}>
-            新建子白板
-          </MenuItem>
-        )}
-        {canCreateUnder && (
-          <MenuItem icon={<Copy />} onSelect={onDuplicate}>
-            创建副本
-          </MenuItem>
-        )}
-        {canCreateUnder && (
-          <MenuItem icon={<Upload />} onSelect={onUpload}>
-            上传文件到此页面下
-          </MenuItem>
-        )}
-        {canCreateUnder && (
-          <MenuItem icon={<FileUp />} onSelect={onImport}>
-            导入到此页面下
-          </MenuItem>
-        )}
-        {doc.kind === "file" && (
-          <MenuItem icon={<Download />} onSelect={() => window.open(`/api/docs/${doc.id}/file?download=1`, "_blank", "noopener")}>
-            下载原文件
-          </MenuItem>
-        )}
-        {canEdit && (
-          <>
-            <MenuSeparator />
-            <MenuItem icon={<Trash2 />} danger onSelect={onTrash}>
-              移到回收站
-            </MenuItem>
-          </>
-        )}
-      </MenuContent>
-    </Menu>
+      }
+    />
   );
 }
