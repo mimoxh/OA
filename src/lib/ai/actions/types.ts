@@ -1,0 +1,119 @@
+/**
+ * Unified Action Gateway 的服务端类型：动作定义、执行计划、回执与撤销信息。
+ * 动作始终以「当前提问的真人用户」身份执行（见 ../tools/context），不依赖 next/*。
+ */
+import type { z } from "zod";
+import type { AiToolContext } from "../tools/context";
+import type { AiActionName, AiRiskLevel } from "./catalog";
+
+export type ActionContext = AiToolContext;
+
+export type WriteRisk = Exclude<AiRiskLevel, "L0">;
+
+/** direct：L1 直接执行 + 回执卡；confirm：L2 Diff 待确认；strong：L3 强确认 */
+export type ActionMode = "direct" | "confirm" | "strong";
+
+export const RISK_MODE: Record<WriteRisk, ActionMode> = { L1: "direct", L2: "confirm", L3: "strong" };
+
+export type DiffRow = { label: string; before: string | null; after: string | null };
+
+/** 卡片展示内容（存入 AiActionDraft.diffJson） */
+export type ActionPreview = {
+  title: string;
+  summary?: string | null;
+  fields?: { label: string; value: string }[];
+  /** 字段级对比：字段：旧值 → 新值 */
+  diff?: DiffRow[];
+  /** 文档修订片段对比 */
+  textDiff?: { label?: string | null; before: string; after: string } | null;
+  /** L3 / 取消等醒目提示 */
+  warning?: string | null;
+  /** 审批决定类动作：AI 建议的决定；驳回必须填写理由 */
+  decision?: { suggested: "approve" | "reject" } | null;
+  confirmLabel?: string | null;
+  /** 执行前即可打开的目标链接（已有单据） */
+  href?: string | null;
+};
+
+export type ActionPlan<P = unknown> = {
+  risk: WriteRisk;
+  /** 可 JSON 序列化的规范化参数：确认时按它执行 */
+  payload: P;
+  preview: ActionPreview;
+  /** 目标对象，写入 contextEntityType / contextEntityId */
+  context?: { entityType: string; entityId: string | null } | null;
+};
+
+/** prepare 的只读分支（如 inbox_triage_notifications 的查询）：直接把数据返回给模型，不生成卡片 */
+export type ActionReadShortcut = { read: unknown };
+
+export type ActionResult = { title: string; href: string | null; summary?: string | null };
+
+export type TaskSnapshot = Partial<{
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  assigneeId: string | null;
+  startDate: string | null;
+  dueDate: string | null;
+  milestoneId: string | null;
+}>;
+
+/** L1 撤销信息（存入 AiActionDraft.undoJson） */
+export type UndoSpec =
+  | { type: "doc_version"; documentId: string; versionId: string }
+  | { type: "doc_trash"; documentId: string }
+  | { type: "task_delete"; taskIds: string[]; projectId: string }
+  | { type: "task_snapshot"; taskId: string; before: TaskSnapshot; after: TaskSnapshot }
+  | { type: "event_rsvp"; eventId: string; before: string; after: string }
+  | { type: "notification_read"; ids: string[] }
+  | { type: "comment_delete"; commentId: string };
+
+/** 确认时卡片上的附加输入（L3 审批决定可以改选同意 / 驳回并填写意见）；draftId 供生成预填链接等使用 */
+export type ExecuteOptions = { draftId: string; reason?: string | null; decision?: "approve" | "reject" | null };
+
+/** 卡片确认的输入：L3 必须带 strong = true（卡片上的二次确认），服务端硬校验 */
+export type ConfirmOptions = { reason?: string | null; decision?: "approve" | "reject" | null; strong?: boolean };
+
+export type ExecuteOutput = { result: ActionResult; undo?: UndoSpec | null };
+
+export type ReadActionDef<S extends z.ZodType = z.ZodType> = {
+  name: AiActionName;
+  access: "read";
+  schema: S;
+  /** 不满足时不向模型提供该动作（调用时仍会在 run 内再次校验） */
+  available: (ctx: ActionContext) => boolean;
+  run: (ctx: ActionContext, input: z.output<S>) => Promise<unknown>;
+};
+
+export type WriteActionDef<S extends z.ZodType = z.ZodType, P = unknown> = {
+  name: AiActionName;
+  access: "write";
+  schema: S;
+  available: (ctx: ActionContext) => boolean;
+  /** 实时校验模块启用与权限点：prepare 前与确认执行前（以确认人当前身份）各校验一次，不满足时抛出 ToolDenied */
+  guard: (ctx: ActionContext) => void;
+  /** tx（默认）：网关在同一事务内占位 + 执行 + 审计；external：执行中有跨进程调用（协同服务），不能包在数据库事务里 */
+  mode?: "tx" | "external";
+  /** 内置助手等特殊路径完全接管（返回非 null 时直接作为工具结果），例如 im_send_message 沿用白名单直发 */
+  override?: (ctx: ActionContext, input: z.output<S>) => Promise<unknown | null>;
+  /** 以提问人身份校验实时权限 / 数据范围 / 模块启用、解析参数并动态判级；不落库 */
+  prepare: (ctx: ActionContext, input: z.output<S>) => Promise<ActionPlan<P> | ActionReadShortcut>;
+  /** 确认（或 L1 直接执行）时再次实时校验权限与数据范围后执行；mode = tx 时 ctx.client 是事务 */
+  execute: (ctx: ActionContext, payload: P, opts: ExecuteOptions) => Promise<ExecuteOutput>;
+};
+
+export type ActionDef = ReadActionDef | WriteActionDef;
+
+export function defineReadAction<S extends z.ZodType>(def: ReadActionDef<S>): ActionDef {
+  return def as unknown as ActionDef;
+}
+
+export function defineWriteAction<S extends z.ZodType, P>(def: WriteActionDef<S, P>): ActionDef {
+  return def as unknown as ActionDef;
+}
+
+export function isReadShortcut(v: ActionPlan | ActionReadShortcut): v is ActionReadShortcut {
+  return "read" in v;
+}

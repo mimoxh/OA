@@ -38,11 +38,14 @@ import {
   updateImReminderTool,
 } from "../agent-proactive-tools";
 import { searchDocsHybrid } from "../doc-semantic-search";
+import { AI_ACTION_DEFS, actionForLegacyTool, aiActionMeta, isAiActionName, type AiActionName } from "../actions/catalog";
+import { actionDef, actionDescription, actionParameters } from "../actions/registry";
+import { runActionCall } from "../actions/gateway";
+import { TOOL_TIMEOUT_MS } from "./limits";
 
 export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
 
-export const MAX_TOOL_ROUNDS = 5;
-export const TOOL_TIMEOUT_MS = 10_000;
+export { MAX_TOOL_ROUNDS, TOOL_TIMEOUT_MS } from "./limits";
 const MAX_LIMIT = 20;
 
 function allowed(ctx: AiToolContext, perm: Permission, app: ModuleKey): boolean {
@@ -582,9 +585,43 @@ export function isAiToolName(name: string): name is AiToolName {
   return (AI_TOOL_NAMES as string[]).includes(name);
 }
 
+/** 内置旧工具或网关动作 */
+export function isKnownToolName(name: string): boolean {
+  return isAiToolName(name) || isAiActionName(name);
+}
+
+type CallTarget = { kind: "tool"; name: AiToolName } | { kind: "action"; name: AiActionName };
+
+/**
+ * 调用名 → 执行者：启用了的旧工具照旧执行；网关动作在启用列表中（或启用了它取代的旧工具）时可调用；
+ * 旧工具名已被启用的新动作取代时（如模型沿用旧工具名），映射到新动作执行。
+ */
+export function resolveToolCall(name: string, enabled: readonly string[]): CallTarget | null {
+  if (isAiToolName(name) && enabled.includes(name)) return { kind: "tool", name };
+  if (isAiActionName(name) && (enabled.includes(name) || aiActionMeta(name)!.legacyAliases.some((a) => enabled.includes(a)))) return { kind: "action", name };
+  const next = isAiToolName(name) ? actionForLegacyTool(name) : null;
+  return next && enabled.includes(next) ? { kind: "action", name: next } : null;
+}
+
+/** 旧工具名映射到新动作时的参数差异 */
+function adaptLegacyArgs(called: string, args: Args): Args {
+  if (called === "draft_approval" && args.fields !== undefined && args.formData === undefined) {
+    const { fields, ...rest } = args;
+    return { ...rest, formData: fields };
+  }
+  return args;
+}
+
+/** 已列出的网关动作取代的旧工具不再重复提供（如同时启用了 draft_cloud_doc 与 docs_create_page） */
+function enabledActions(enabled: readonly string[]) {
+  return AI_ACTION_DEFS.filter((d) => enabled.includes(d.name));
+}
+
 /** 按 Agent 启用的工具与提问人的权限生成要发给模型的 tools 列表 */
 export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): AiToolSpec[] {
-  return AI_TOOL_DEFS.filter((d) => enabled.includes(d.name) && IMPLS[d.name].available(ctx)).map((d) => ({
+  const actions = enabledActions(enabled).filter((d) => actionDef(d.name)!.available(ctx));
+  const replaced = new Set<string>(actions.flatMap((d) => d.legacyAliases));
+  const legacy: AiToolSpec[] = AI_TOOL_DEFS.filter((d) => enabled.includes(d.name) && !replaced.has(d.name) && IMPLS[d.name].available(ctx)).map((d) => ({
     type: "function",
     function: {
       name: d.name,
@@ -592,29 +629,40 @@ export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): Ai
       parameters: IMPLS[d.name].parameters,
     },
   }));
+  return [...legacy, ...actions.map((d): AiToolSpec => ({ type: "function", function: { name: d.name, description: actionDescription(d.name), parameters: actionParameters(d.name) } }))];
 }
 
-export type McpToolDef = { name: AiToolName; title: string; description: string; inputSchema: Record<string, unknown> };
+export type McpToolDef = { name: string; title: string; description: string; inputSchema: Record<string, unknown> };
+
+const withSession = (params: { properties?: Record<string, unknown>; required?: string[] }, sessionArg: string) => ({
+  ...params,
+  type: "object",
+  properties: { ...(params.properties ?? {}), [sessionArg]: { type: "string", description: "OA 本轮会话凭据，原样填写系统提示中给出的值" } },
+  required: [...(params.required ?? []), sessionArg],
+});
 
 /**
- * MCP tools/list：与 OpenAI tools 同一套参数定义，另加必填的会话凭据参数。
+ * MCP tools/list：与 OpenAI tools 同一套参数定义（网关动作由 Zod Schema 单源导出），另加必填的会话凭据参数。
  * Hermes 在连接时拉取一次工具列表（此时没有提问人），具体能否调用在每次 tools/call 时按提问人校验。
  */
 export function mcpToolDefs(names: readonly string[], sessionArg: string): McpToolDef[] {
-  return AI_TOOL_DEFS.filter((d) => names.includes(d.name)).map((d) => {
-    const params = IMPLS[d.name].parameters as { properties?: Record<string, unknown>; required?: string[] };
-    return {
+  const actions = enabledActions(names);
+  const replaced = new Set<string>(actions.flatMap((d) => d.legacyAliases));
+  const legacy = AI_TOOL_DEFS.filter((d) => names.includes(d.name) && !replaced.has(d.name)).map((d) => ({
+    name: d.name,
+    title: d.label,
+    description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只在当前 OA 会话中生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前提问人有权查看的数据）"}。必须传入 ${sessionArg}（OA 在本轮系统提示中提供）。`,
+    inputSchema: withSession(IMPLS[d.name].parameters as { properties?: Record<string, unknown>; required?: string[] }, sessionArg),
+  }));
+  return [
+    ...legacy,
+    ...actions.map((d) => ({
       name: d.name,
       title: d.label,
-      description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只在当前 OA 会话中生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前提问人有权查看的数据）"}。必须传入 ${sessionArg}（OA 在本轮系统提示中提供）。`,
-      inputSchema: {
-        ...params,
-        type: "object",
-        properties: { ...(params.properties ?? {}), [sessionArg]: { type: "string", description: "OA 本轮会话凭据，原样填写系统提示中给出的值" } },
-        required: [...(params.required ?? []), sessionArg],
-      },
-    };
-  });
+      description: `${actionDescription(d.name)}。必须传入 ${sessionArg}（OA 在本轮系统提示中提供）。`,
+      inputSchema: withSession(actionParameters(d.name), sessionArg),
+    })),
+  ];
 }
 
 export type ToolOutcome = { name: string; ok: boolean; result: unknown };
@@ -629,7 +677,8 @@ export async function executeToolCall(
   timeoutMs = TOOL_TIMEOUT_MS,
 ): Promise<ToolOutcome> {
   const name = call.function.name;
-  if (!isAiToolName(name) || !enabled.includes(name)) return { name, ok: false, result: { error: `工具 ${name} 未启用` } };
+  const target = resolveToolCall(name, enabled);
+  if (!target) return { name, ok: false, result: { error: `工具 ${name} 未启用` } };
   let args: Args = {};
   try {
     const parsed = call.function.arguments?.trim() ? JSON.parse(call.function.arguments) : {};
@@ -640,7 +689,7 @@ export async function executeToolCall(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
-      IMPLS[name].run(ctx, args),
+      target.kind === "tool" ? IMPLS[target.name].run(ctx, args) : runActionCall(ctx, target.name, adaptLegacyArgs(name, args)),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`工具执行超时（${Math.round(timeoutMs / 1000)} 秒）`)), timeoutMs);
       }),

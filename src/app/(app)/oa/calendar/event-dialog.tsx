@@ -337,7 +337,7 @@ function EditForm({
           {event && event.attendees.length > 0 && (
             <div className="mt-2 rounded-md bg-sidebar p-2">
               <div className="mb-1.5 text-xs text-ink-3">
-                {counts?.accepted ?? 0} 人接受 · {counts?.declined ?? 0} 人拒绝 · {counts?.pending ?? 0} 人待回复
+                {counts?.accepted ?? 0} 人接受 · {counts?.tentative ?? 0} 人待定 · {counts?.declined ?? 0} 人拒绝 · {counts?.pending ?? 0} 人待回复
               </div>
               <AttendeeList attendees={event.attendees} />
             </div>

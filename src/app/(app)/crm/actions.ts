@@ -5,19 +5,17 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { hasPermission } from "@/lib/permissions";
-import { nextCode } from "@/lib/sequence";
 import { audit, notify } from "@/lib/services/notify";
 import { createSalesOrderFromOpportunity } from "@/lib/services/flows";
-import { OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY } from "@/lib/labels";
-import { parseDateInput } from "@/lib/format";
-import { parseInput, pickProvided } from "@/lib/crm/validate";
+import { parseInput } from "@/lib/crm/validate";
 import {
   assertContactAccess,
   assertCustomerAccess,
   assertFollowUpAccess,
   assertOpportunityAccess,
-  assertOwnerInScope,
 } from "@/lib/auth/scope-guard";
+import * as crmService from "@/lib/crm/service";
+import type { ContactInput } from "@/lib/crm/service";
 
 const optStr = (max = 500) =>
   z
@@ -27,28 +25,7 @@ const optStr = (max = 500) =>
     .nullish()
     .transform((v) => (v ? v : null));
 
-const optDate = z
-  .string()
-  .nullish()
-  .transform((v) => parseDateInput(v ?? null));
-
-const STAGES = ["QUALIFY", "NEEDS", "PROPOSAL", "NEGOTIATION", "WON", "LOST"] as const;
-const FOLLOWUP_TYPES = ["call", "visit", "email", "meeting", "wechat"] as const;
-
-const customerSchema = z.object({
-  name: z.string().trim().min(1, "请填写客户名称").max(100, "客户名称过长"),
-  industry: optStr(50),
-  level: z.enum(["A", "B", "C"], { error: "请选择客户等级" }),
-  status: z.enum(["LEAD", "PROSPECT", "CUSTOMER", "LOST"], { error: "请选择客户状态" }),
-  source: optStr(50),
-  phone: optStr(50),
-  email: optStr(100).refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确"),
-  address: optStr(200),
-  remark: optStr(2000),
-  ownerId: optStr(50),
-});
-
-export type CustomerInput = z.input<typeof customerSchema>;
+export type { CustomerInput, ContactInput, FollowUpInput, OpportunityInput, OpportunityPatchInput } from "@/lib/crm/service";
 
 function revalidateCrm() {
   revalidatePath("/crm", "layout");
@@ -56,55 +33,19 @@ function revalidateCrm() {
 
 // ───────────── 客户 ─────────────
 
-export async function createCustomer(input: CustomerInput) {
+export async function createCustomer(input: crmService.CustomerInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(customerSchema, input);
-    await assertOwnerInScope(db, user, "crm", data.ownerId);
-    const exists = await db.customer.findFirst({ where: { name: data.name } });
-    if (exists) throw new Error(`客户「${data.name}」已存在（${exists.code}）`);
-    const customer = await db.$transaction(async (tx) => {
-      const code = await nextCode(tx, "CUS");
-      const c = await tx.customer.create({ data: { ...data, code } });
-      await audit(tx, { entityType: "customer", entityId: c.id, action: "created", detail: c.name, userId: user.id });
-      await notify(tx, {
-        userIds: [c.ownerId],
-        actorId: user.id,
-        type: "system",
-        title: `${user.name} 将客户「${c.name}」指派给你`,
-        link: `/crm/customers/${c.id}`,
-      });
-      return c;
-    });
+    const customer = await db.$transaction((tx) => crmService.createCustomer(tx, user, input));
     revalidateCrm();
     return { id: customer.id };
   });
 }
-
-export async function updateCustomer(id: string, input: Partial<CustomerInput>) {
+export async function updateCustomer(id: string, input: Partial<crmService.CustomerInput>) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(customerSchema.partial(), input);
-    const before = await db.customer.findUnique({ where: { id } });
-    if (!before) throw new Error("客户不存在");
-    await assertCustomerAccess(db, user, id);
-    const patch = pickProvided(data, input);
-    if ("ownerId" in patch && patch.ownerId !== before.ownerId) await assertOwnerInScope(db, user, "crm", patch.ownerId);
-    await db.$transaction(async (tx) => {
-      const c = await tx.customer.update({ where: { id }, data: patch });
-      await audit(tx, { entityType: "customer", entityId: id, action: "updated", detail: Object.keys(patch).join(","), userId: user.id });
-      if (patch.ownerId && patch.ownerId !== before.ownerId) {
-        await notify(tx, {
-          userIds: [c.ownerId],
-          actorId: user.id,
-          type: "system",
-          title: `${user.name} 将客户「${c.name}」指派给你`,
-          link: `/crm/customers/${c.id}`,
-        });
-      }
-    });
+    await db.$transaction((tx) => crmService.updateCustomer(tx, user, id, input));
     revalidateCrm();
   });
 }
-
 export async function deleteCustomer(id: string) {
   return runAction("crm:manage", async (user) => {
     const c = await db.customer.findUnique({ where: { id }, include: { _count: { select: { salesOrders: true } } } });
@@ -128,7 +69,6 @@ const contactSchema = z.object({
   email: optStr(100).refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确"),
   isPrimary: z.boolean().optional(),
 });
-export type ContactInput = z.input<typeof contactSchema>;
 
 export async function createContact(customerId: string, input: ContactInput) {
   return runAction("crm:write", async (user) => {
@@ -187,34 +127,13 @@ export async function deleteContact(id: string) {
 
 // ───────────── 跟进记录 ─────────────
 
-const followUpSchema = z.object({
-  customerId: z.string().min(1, "请选择客户"),
-  opportunityId: optStr(50),
-  type: z.enum(FOLLOWUP_TYPES, { error: "请选择跟进方式" }),
-  content: z.string().trim().min(1, "请填写跟进内容").max(2000, "跟进内容过长"),
-  nextAt: optDate,
-});
-export type FollowUpInput = z.input<typeof followUpSchema>;
 
-export async function createFollowUp(input: FollowUpInput) {
+export async function createFollowUp(input: crmService.FollowUpInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(followUpSchema, input);
-    const customer = await db.customer.findUnique({ where: { id: data.customerId } });
-    if (!customer) throw new Error("客户不存在");
-    await assertCustomerAccess(db, user, customer.id);
-    if (data.opportunityId) {
-      const opp = await db.opportunity.findUnique({ where: { id: data.opportunityId } });
-      if (!opp || opp.customerId !== customer.id) throw new Error("关联商机不属于该客户");
-    }
-    await db.$transaction(async (tx) => {
-      await tx.followUp.create({ data: { ...data, userId: user.id } });
-      if (customer.status === "LEAD") await tx.customer.update({ where: { id: customer.id }, data: { status: "PROSPECT" } });
-      await tx.customer.update({ where: { id: customer.id }, data: { updatedAt: new Date() } });
-    });
+    await db.$transaction((tx) => crmService.createFollowUp(tx, user, input));
     revalidateCrm();
   });
 }
-
 export async function deleteFollowUp(id: string) {
   return runAction("crm:write", async (user) => {
     const f = await db.followUp.findUnique({ where: { id } });
@@ -230,104 +149,26 @@ export async function deleteFollowUp(id: string) {
 
 // ───────────── 商机 ─────────────
 
-const opportunitySchema = z.object({
-  name: z.string().trim().min(1, "请填写商机名称").max(100),
-  customerId: z.string().min(1, "请选择客户"),
-  amount: z.coerce.number({ error: "请输入正确的金额" }).min(0, "金额不能为负数"),
-  stage: z.enum(STAGES),
-  expectedCloseDate: optDate,
-  ownerId: optStr(50),
-});
-export type OpportunityInput = z.input<typeof opportunitySchema>;
 
-export async function createOpportunity(input: OpportunityInput) {
+export async function createOpportunity(input: crmService.OpportunityInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(opportunitySchema, input);
-    if (data.stage === "LOST") throw new Error("新建商机不能直接为输单状态");
-    await assertCustomerAccess(db, user, data.customerId);
-    await assertOwnerInScope(db, user, "crm", data.ownerId);
-    const opp = await db.$transaction(async (tx) => {
-      const max = await tx.opportunity.aggregate({ where: { stage: data.stage }, _max: { sortOrder: true } });
-      const o = await tx.opportunity.create({
-        data: { ...data, probability: OPPORTUNITY_STAGE_PROBABILITY[data.stage], sortOrder: (max._max.sortOrder ?? 0) + 1 },
-      });
-      await tx.customer.updateMany({ where: { id: data.customerId, status: "LEAD" }, data: { status: "PROSPECT" } });
-      await audit(tx, { entityType: "opportunity", entityId: o.id, action: "created", detail: o.name, userId: user.id });
-      await notify(tx, {
-        userIds: [o.ownerId],
-        actorId: user.id,
-        type: "system",
-        title: `${user.name} 将商机「${o.name}」指派给你`,
-        link: `/crm/opportunities/${o.id}`,
-      });
-      return o;
-    });
+    const opp = await db.$transaction((tx) => crmService.createOpportunity(tx, user, input));
     revalidateCrm();
     return { id: opp.id };
   });
 }
-
-const opportunityPatchSchema = opportunitySchema.omit({ stage: true }).partial().extend({
-  probability: z.coerce.number().int().min(0, "赢率范围 0-100").max(100, "赢率范围 0-100").optional(),
-});
-
-export async function updateOpportunity(id: string, input: z.input<typeof opportunityPatchSchema>) {
+export async function updateOpportunity(id: string, input: crmService.OpportunityPatchInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(opportunityPatchSchema, input);
-    const patch = pickProvided(data, input);
-    await assertOpportunityAccess(db, user, id);
-    if (patch.customerId) await assertCustomerAccess(db, user, patch.customerId);
-    if ("ownerId" in patch) await assertOwnerInScope(db, user, "crm", patch.ownerId);
-    await db.$transaction(async (tx) => {
-      await tx.opportunity.update({ where: { id }, data: patch });
-      await audit(tx, { entityType: "opportunity", entityId: id, action: "updated", detail: Object.keys(patch).join(","), userId: user.id });
-    });
+    await db.$transaction((tx) => crmService.updateOpportunity(tx, user, id, input));
     revalidateCrm();
   });
 }
-
-export async function changeOpportunityStage(id: string, stage: (typeof STAGES)[number], lostReason?: string) {
+export async function changeOpportunityStage(id: string, stage: (typeof crmService.STAGES)[number], lostReason?: string) {
   return runAction("crm:write", async (user) => {
-    const s = parseInput(z.enum(STAGES), stage);
-    await assertOpportunityAccess(db, user, id);
-    const reason = (lostReason ?? "").trim();
-    if (s === "LOST" && !reason) throw new Error("请填写输单原因");
-    const opp = await db.opportunity.findUnique({ where: { id } });
-    if (!opp) throw new Error("商机不存在");
-    if (opp.stage === s) return;
-    await db.$transaction(async (tx) => {
-      const max = await tx.opportunity.aggregate({ where: { stage: s }, _max: { sortOrder: true } });
-      await tx.opportunity.update({
-        where: { id },
-        data: {
-          stage: s,
-          probability: OPPORTUNITY_STAGE_PROBABILITY[s],
-          lostReason: s === "LOST" ? reason : null,
-          sortOrder: (max._max.sortOrder ?? 0) + 1,
-        },
-      });
-      if (s === "WON") await tx.customer.update({ where: { id: opp.customerId }, data: { status: "CUSTOMER" } });
-      await audit(tx, {
-        entityType: "opportunity",
-        entityId: id,
-        action: "stage_changed",
-        detail: `${OPPORTUNITY_STAGE[opp.stage].label} → ${OPPORTUNITY_STAGE[s].label}${reason ? `：${reason}` : ""}`,
-        userId: user.id,
-      });
-      if (opp.ownerId && opp.ownerId !== user.id) {
-        await notify(tx, {
-          userIds: [opp.ownerId],
-          actorId: user.id,
-          type: "system",
-          title: `商机「${opp.name}」阶段变更为「${OPPORTUNITY_STAGE[s].label}」`,
-          link: `/crm/opportunities/${opp.id}`,
-        });
-      }
-    });
+    await db.$transaction((tx) => crmService.changeOpportunityStage(tx, user, id, stage, lostReason));
     revalidateCrm();
   });
 }
-
 export async function deleteOpportunity(id: string) {
   return runAction("crm:manage", async (user) => {
     const opp = await db.opportunity.findUnique({ where: { id }, include: { _count: { select: { salesOrders: true } } } });

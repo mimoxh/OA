@@ -38,7 +38,8 @@ describe("迁移 0008：AI 待确认卡片（AiActionDraft）", () => {
         db.prepare(`INSERT INTO "AiActionDraft" (id, kind, userId, conversationId, updatedAt) VALUES ('d1', 'create_task', 'u1', 'c1', ?)`).run(now);
         assert.deepEqual(db.prepare(`SELECT status, payload, result, error FROM "AiActionDraft"`).get(), { status: "PENDING", payload: "{}", result: null, error: null });
         const indexes = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'AiActionDraft' AND name NOT LIKE 'sqlite_%' ORDER BY name`).pluck().all();
-        assert.deepEqual(indexes, ["AiActionDraft_messageId_idx", "AiActionDraft_userId_status_idx"]);
+        // 0008 建的两个索引；后续迁移（如 0017）可能继续加索引
+        for (const name of ["AiActionDraft_messageId_idx", "AiActionDraft_userId_status_idx"]) assert.ok(indexes.includes(name), name);
         db.prepare(`DELETE FROM "Conversation" WHERE id = 'c1'`).run();
         assert.equal(db.prepare(`SELECT COUNT(*) FROM "AiActionDraft"`).pluck().get(), 0, "会话删除后草稿随之删除");
         assert.equal(db.prepare(`SELECT COUNT(*) FROM "User"`).pluck().get(), 1);

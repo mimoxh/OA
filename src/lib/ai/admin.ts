@@ -33,7 +33,7 @@ import {
   AI_AGENT_VISIBILITIES,
   AI_PROVIDER_KINDS,
   AI_PROVIDER_SCOPES,
-  AI_TOOL_NAMES,
+  AI_CAPABILITY_NAMES,
   BOT_KIND_TITLE,
   HERMES_DEFAULT_MODEL,
   normalizeModelList,
@@ -41,7 +41,7 @@ import {
   type AiAgentVisibility,
   type AiProviderKind,
   type AiProviderScope,
-  type AiToolName,
+  type AiCapabilityName,
 } from "./shared";
 
 export const AI_BOT_ROLE_KEY = "ai_bot";
@@ -134,7 +134,8 @@ const agentFields = {
   temperature: z.number().min(0, "温度范围 0–2").max(2, "温度范围 0–2").nullish(),
   /** Hermes 助手的人设提示词；不传表示保持不变，空串 / null 表示清除 */
   personaPrompt: z.string().max(HERMES_PERSONA_MAX * 2, `人设提示词不能超过 ${HERMES_PERSONA_MAX} 字`).nullish(),
-  enabledTools: z.array(z.enum(AI_TOOL_NAMES as [AiToolName, ...AiToolName[]])).max(20).default([]),
+  // 内置旧工具与网关动作：按业务域分组勾选，最多 80 项（全部能力约 50 项）
+  enabledTools: z.array(z.enum(AI_CAPABILITY_NAMES as [AiCapabilityName, ...AiCapabilityName[]])).max(80).default([]),
   visibility: z.enum(AI_AGENT_VISIBILITIES).default("PRIVATE"),
   visibleRoleIds: z.array(id).max(50).default([]),
   enabled: z.boolean().default(true),

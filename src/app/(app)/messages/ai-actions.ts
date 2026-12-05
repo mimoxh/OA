@@ -7,6 +7,7 @@ import { runAction } from "@/lib/action";
 import { parseInput } from "@/lib/oa/validate";
 import { clearAiContext, getAiChatContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
 import { cancelDraft, confirmDraft } from "@/lib/ai/drafts";
+import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { listAssistAgents } from "@/lib/ai/assist";
 import { setAgentPersona } from "@/lib/ai/admin";
 import { HERMES_PERSONA_MAX } from "@/lib/ai/persona";
@@ -65,11 +66,20 @@ export async function fetchAiChatContextAction(conversationId: string) {
 
 const draftSchema = z.object({ draftId: id });
 
+const confirmSchema = z.object({
+  draftId: id,
+  /** L3 强确认卡上的二次确认；服务端对 L3 动作硬校验 */
+  strong: z.boolean().optional(),
+  /** 审批决定卡：可改选同意 / 驳回，驳回必须填写理由 */
+  decision: z.enum(["approve", "reject"]).optional(),
+  reason: z.string().trim().max(1000, "意见不能超过 1000 字").optional(),
+});
+
 /** 确认 AI 待确认卡片：只有草稿发起人本人可以确认，按其当前权限执行；失败原因写回卡片并提示 */
-export async function confirmAiDraftAction(input: z.input<typeof draftSchema>) {
+export async function confirmAiDraftAction(input: z.input<typeof confirmSchema>) {
   return runAction(null, async (user) => {
-    const v = parseInput(draftSchema, input);
-    const r = await confirmDraft(db, v.draftId, user.id);
+    const v = parseInput(confirmSchema, input);
+    const r = await confirmDraft(db, v.draftId, user.id, { strong: v.strong, decision: v.decision, reason: v.reason });
     if (r.status === "FAILED") throw new Error(r.error ?? "执行失败");
     // 新文档要出现在侧栏文档树、新任务要出现在项目看板
     revalidatePath("/", "layout");
@@ -81,6 +91,16 @@ export async function cancelAiDraftAction(input: z.input<typeof draftSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(draftSchema, input);
     return cancelDraft(db, v.draftId, user.id);
+  });
+}
+
+/** 撤销 L1 执行回执：仅发起人本人、执行后 10 分钟内，按其当前权限恢复原状 */
+export async function undoAiActionAction(input: z.input<typeof draftSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(draftSchema, input);
+    const r = await undoActionDraft(db, v.draftId, user.id);
+    revalidatePath("/", "layout");
+    return r;
   });
 }
 

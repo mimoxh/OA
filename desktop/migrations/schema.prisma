@@ -1607,29 +1607,46 @@ model AiConversationState {
 
 // AI 写操作的待确认卡片：AI 只生成草稿，提问人本人在卡片上确认后才以其身份与权限落库
 model AiActionDraft {
-  id             String        @id @default(cuid())
-  // create_doc | create_task | approval_draft | create_event | crm_followup
-  kind           String
-  // PENDING | CONFIRMED | CANCELLED | FAILED
-  status         String        @default("PENDING")
+  id                String        @id @default(cuid())
+  // create_doc | create_task | approval_draft | create_event | crm_followup；Unified Action Gateway 的动作草稿 kind 也写动作名
+  kind              String
+  // PENDING | CONFIRMED | CANCELLED | FAILED | UNDONE
+  status            String        @default("PENDING")
   // JSON：AI 生成的草稿内容
-  payload        String        @default("{}")
+  payload           String        @default("{}")
   // JSON：确认后的结果 { title, href }
-  result         String?
+  result            String?
   // 最近一次确认失败的原因（如无权限）
-  error          String?
-  userId         String
-  user           User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
-  conversationId String?
-  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  botUserId      String?
+  error             String?
+  // Unified Action Gateway 动作名（旧 7 类草稿为 null；动作草稿的 kind 也写动作名）
+  actionName        String?
+  // L1 | L2 | L3（L0 只读不落库）
+  riskLevel         String        @default("L2")
+  // im（内置助手 / IM）| mcp（Hermes MCP）
+  source            String        @default("im")
+  // direct（L1 直接执行 + 回执）| confirm（L2 Diff 确认）| strong（L3 强确认）
+  executionMode     String        @default("confirm")
+  // JSON：卡片展示（字段 Diff / 文档修订片段 / 警示）
+  diffJson          String?
+  // JSON：L1 撤销信息
+  undoJson          String?
+  undoneAt          DateTime?
+  agentId           String?
+  contextEntityType String?
+  contextEntityId   String?
+  userId            String
+  user              User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
+  conversationId    String?
+  conversation      Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId         String?
   // 展示该草稿的 CARD 消息
-  messageId      String?
-  decidedAt      DateTime?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  messageId         String?
+  decidedAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
 
   @@index([userId, status])
+  @@index([userId, status, createdAt])
   @@index([messageId])
 }
 

@@ -390,7 +390,9 @@ describe("配对脚本端到端：真实执行 curl | bash（模拟 HERMES_DATA�
     assert.ok(!Object.keys(now).some((k) => k.includes(".oa-tmp-")), "没有残留临时文件");
 
     // 权限：修改的文件保留原权限，新建的 .env 为 600
-    const modes = shell!.sh(`cd '${root.posix}/data' && stat -c '%a %n' .env profiles/writer/.env profiles/coder/.env .env.oa-bak-*`);
+    const modes = shell!.sh(
+      `cd '${root.posix}/data' && python3 -c "import os,sys; print('\\n'.join('%o %s' % (os.stat(f).st_mode & 0o777, f) for f in sys.argv[1:]))" .env profiles/writer/.env profiles/coder/.env .env.oa-bak-*`,
+    );
     assert.equal(modes.code, 0, modes.stderr);
     assert.match(modes.stdout, /^640 \.env$/m);
     assert.match(modes.stdout, /^600 profiles\/writer\/\.env$/m);
