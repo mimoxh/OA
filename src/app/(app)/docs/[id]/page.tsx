@@ -8,6 +8,8 @@ import { getAncestors, getMentionableUsers } from "@/lib/docs/queries";
 import { DocView } from "@/components/docs/doc-view";
 import { DatabasePageView } from "@/components/docs/database/database-page-view";
 import { WhiteboardPageView } from "@/components/docs/whiteboard/whiteboard-page-view";
+import { FileDocView } from "@/components/docs/file-doc-viewer";
+import { fileDocPageData } from "@/lib/docs/upload";
 import { RecentDocTracker } from "@/components/docs/recent-doc-tracker";
 import type { CommentThread } from "@/components/docs/types";
 
@@ -35,6 +37,46 @@ export default async function DocPage({ params, searchParams }: PageProps<"/docs
       favorite={!!favorite}
       canWrite={r.canWrite}
     /></>;
+  }
+
+  if (doc.kind === "file") {
+    const [data, ancestors, favorite, updatedBy] = await Promise.all([
+      fileDocPageData(doc),
+      getAncestors(doc.parentId),
+      db.documentFavorite.findUnique({ where: { userId_documentId: { userId: user.id, documentId: id } } }),
+      doc.updatedById ? db.user.findUnique({ where: { id: doc.updatedById }, select: { name: true, avatarColor: true } }) : Promise.resolve(null),
+    ]);
+    if (!data) notFound();
+    const { meta } = data;
+    return (
+      <>
+        {tracker}
+        <FileDocView
+          key={`${id}:${meta.version}`}
+          doc={{ id, title: doc.title, icon: doc.icon, spaceId: doc.spaceId, spaceName: doc.space.name, spaceIcon: doc.space.icon, updatedAt: doc.updatedAt.toISOString(), updatedBy }}
+          file={{
+            fileName: meta.fileName,
+            ext: meta.ext,
+            family: meta.family,
+            mediaType: meta.mediaType,
+            size: meta.size,
+            version: meta.version,
+            uploadedAt: meta.uploadedAt,
+            textStatus: meta.textStatus,
+            textChars: meta.textChars,
+            badge: data.badge,
+            label: data.label,
+            convert: data.convert,
+            uploadedBy: data.uploadedBy,
+            versions: data.versions,
+          }}
+          reading={data.reading}
+          ancestors={ancestors}
+          favorite={!!favorite}
+          canWrite={r.canWrite}
+        />
+      </>
+    );
   }
 
   if (doc.kind === "database") {

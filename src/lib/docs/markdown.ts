@@ -556,7 +556,11 @@ export function finalizeImportedDoc(input: JSONNode, resolvers: ImportResolvers,
       const next = { ...n, content: inline(content, inCallout) };
       return inCallout ? [next] : hoistImages(next);
     }
-    if (n.type === "image") return [resolveImage(n)];
+    if (n.type === "image") {
+      // 被拒绝的块级图片回退成文字，需要包进段落，否则文档结构不合法
+      const resolved = resolveImage(n);
+      return [resolved.type === "image" ? resolved : { type: "paragraph", content: [resolved] }];
+    }
     if (n.content) {
       const innerAllowAtt = n.type === "blockquote";
       const childInCallout = inCallout || n.type === "callout";

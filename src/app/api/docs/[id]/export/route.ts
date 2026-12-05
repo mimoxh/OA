@@ -6,6 +6,7 @@ import { parseContent } from "@/lib/docs/content";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { buildDocsZip, collectAttachmentIds, safeFileName, ZipExportError, zipFileName, type ZipPage } from "@/lib/docs/export-zip";
 import { parseWhiteboard } from "@/lib/docs/whiteboard/content";
+import { docFileResponse } from "@/lib/docs/upload";
 
 import { getDatabasePayload } from "@/lib/docs/database/server";
 import { serializeDatabaseCsv } from "@/lib/docs/database/csv";
@@ -22,6 +23,11 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/docs/[id]/ex
   if (!res || !res.canRead) return err("没有权限访问该文档", 403);
 
   const title = res.doc.title || "无标题";
+
+  // 上传的原文件：直接下载原文件；含子页面导出时走下方 ZIP（原文件打包在 files/ 下）
+  if (res.doc.kind === "file" && req.nextUrl.searchParams.get("subtree") !== "1") {
+    return docFileResponse(user, id, { download: true });
+  }
 
   if (res.doc.kind === "whiteboard") {
     const scene = parseWhiteboard(res.doc.content);

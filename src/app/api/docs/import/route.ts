@@ -251,6 +251,7 @@ export async function POST(req: NextRequest) {
     const parent = await db.document.findUnique({ where: { id: parentId }, select: { spaceId: true, deletedAt: true, kind: true } });
     if (!parent || parent.spaceId !== spaceId || parent.deletedAt) return err("父页面不存在", 400);
     if (parent.kind === "whiteboard") return err("白板下不能导入子页面", 400);
+    if (parent.kind === "file") return err("文件下不能导入子页面", 400);
   }
 
   // ── 解包 ──

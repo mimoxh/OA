@@ -68,6 +68,9 @@ export default async function TrashPage() {
                       {r.kind === "row" && (
                         <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] font-medium text-ink-3">表格记录</span>
                       )}
+                      {r.kind === "file" && (
+                        <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] font-medium text-ink-3">上传文件</span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-ink-3">
                       <span>

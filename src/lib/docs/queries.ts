@@ -4,6 +4,7 @@ import { hasPermission } from "@/lib/permissions";
 import { USER_ACCESS_SELECT, userAccessOf } from "@/lib/auth/access";
 import { spaceAccess, visibleSpaceWhere, type DocUser, type SpaceLike } from "./access";
 import { ensurePersonalSpace } from "./personal";
+import { parseFileMeta, uploadFormatOf } from "./upload-formats";
 
 export type TreeDoc = {
   id: string;
@@ -12,6 +13,8 @@ export type TreeDoc = {
   parentId: string | null;
   spaceId: string;
   kind: string;
+  /** kind = "file" 时的格式徽标（PDF / DOCX / XLSX …） */
+  badge?: string | null;
 };
 export type NavSpace = {
   id: string;
@@ -62,7 +65,16 @@ export async function getDocsNav(user: DocUser) {
       canManage: a.canManage,
     };
   });
-  return { spaces: navSpaces, docs: docs as TreeDoc[], favoriteIds: favorites.map((f) => f.documentId) };
+  const fileIds = docs.filter((d) => d.kind === "file").map((d) => d.id);
+  const badges = new Map<string, string>();
+  if (fileIds.length) {
+    for (const f of await db.document.findMany({ where: { id: { in: fileIds } }, select: { id: true, content: true } })) {
+      const meta = parseFileMeta(f.content);
+      if (meta) badges.set(f.id, uploadFormatOf(meta.fileName)?.badge ?? meta.ext.toUpperCase());
+    }
+  }
+  const tree: TreeDoc[] = docs.map((d) => (d.kind === "file" ? { ...d, badge: badges.get(d.id) ?? null } : d));
+  return { spaces: navSpaces, docs: tree, favoriteIds: favorites.map((f) => f.documentId) };
 }
 
 export async function getAncestors(parentId: string | null) {

@@ -8,6 +8,7 @@ import { spaceAccess } from "@/lib/docs/access";
 import { listVisibleSpaces } from "@/lib/docs/queries";
 import { DocCard } from "@/components/docs/doc-card";
 import { NewDatabaseButton, NewPageButton, NewSpaceButton } from "@/components/docs/buttons";
+import { UploadDocsButton } from "@/components/docs/upload-dialog";
 import { SpaceHome } from "./space-home";
 
 const cardSelect = {
@@ -64,7 +65,10 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
       <Page>
         <PageHeader icon="📚" title="文档" description="团队知识库：记录想法、实时协作、沉淀经验" />
 
-        <Section title="最近编辑">
+        <Section
+          title="最近编辑"
+          actions={editableSpace ? <UploadDocsButton target={{ spaceId: editableSpace.id, parentId: null, label: `${editableSpace.icon} ${editableSpace.name}` }} variant="ghost" /> : undefined}
+        >
           {recent.length === 0 ? (
             <EmptyState icon="📝" title="还没有文档" description="在左侧空间中新建第一个页面吧" />
           ) : (
