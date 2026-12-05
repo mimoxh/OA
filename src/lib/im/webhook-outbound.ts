@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db, type DbClient } from "@/lib/db";
+import { conversationUserIds } from "./queries";
+import { activateOutboundBotStatus, settleOutboundBotStatus } from "./webhook-bot-status";
 import { assertResolvedPublic, decryptOptional, decryptSecret, parseHeadersJson, signPayload } from "./webhook-crypto";
 import { getConversationRunConfig, resolveRunMetadata } from "./webhook-run-config";
 
@@ -211,7 +213,7 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
         // 单聊中的私有机器人只响应创建者本人（兜底隔离前由他人发起的存量单聊）；群聊由创建者主动拉入后对群成员开放
         ...(conv.type === "DIRECT" ? { createdById: msg.senderId } : {}),
       },
-      include: { botUser: { select: { id: true, name: true } } },
+      include: { botUser: { select: { id: true, name: true, avatarColor: true } } },
     });
     if (!connectors.length) return [];
 
@@ -236,13 +238,29 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
       }),
     );
     if (!targets.length) return [];
-    const runOverride = await getConversationRunConfig(client, conv.id);
+    const [runOverride, memberIds] = await Promise.all([
+      getConversationRunConfig(client, conv.id),
+      conversationUserIds(client, conv.id),
+    ]);
 
     return await Promise.all(
       targets.map(async (c) => {
+        const deliveryId = randomUUID();
+        const recipients = memberIds.filter((id) => id !== c.botUserId);
+        await activateOutboundBotStatus({
+          conversationId: conv.id,
+          threadRootId: msg.threadRootId ?? null,
+          botUserId: c.botUserId,
+          botName: c.botUser.name,
+          botAvatar: c.botUser.avatarColor,
+          botOwnerId: c.createdById ?? null,
+          triggerMessageId: msg.id,
+          runToken: deliveryId,
+          recipientUserIds: recipients,
+        });
         const payload = {
           event: "im.message.created",
-          deliveryId: randomUUID(),
+          deliveryId,
           timestamp: new Date().toISOString(),
           connector: { id: c.id, botUserId: c.botUserId, botName: c.botUser.name },
           metadata: resolveRunMetadata(c, runOverride),
@@ -267,12 +285,23 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
           sender: { id: msg.sender!.id, name: msg.sender!.name, email: msg.sender!.email, title: msg.sender!.title },
           reply: {
             endpoint: replyEndpoint(c.id),
+            typingEndpoint: typingEndpoint(c.id),
             conversationId: conv.id,
             threadRootId: msg.threadRootId,
             replyToId: msg.id,
           },
         };
         const result = await deliverWebhook(c, payload);
+        await settleOutboundBotStatus({
+          conversationId: conv.id,
+          threadRootId: msg.threadRootId ?? null,
+          botUserId: c.botUserId,
+          runToken: deliveryId,
+          ok: result.ok,
+          httpStatus: result.httpStatus,
+          rawError: result.error,
+          recipientUserIds: recipients,
+        });
         await writeDeliveryLog(client, {
           connectorId: c.id,
           direction: "OUTBOUND",
@@ -307,7 +336,7 @@ export async function pingConnector(connectorId: string, ownerId: string, client
     timestamp: new Date().toISOString(),
     connector: { id: c.id, botUserId: c.botUserId, botName: c.botUser.name },
     metadata: resolveRunMetadata(c),
-    reply: { endpoint: replyEndpoint(c.id) },
+    reply: { endpoint: replyEndpoint(c.id), typingEndpoint: typingEndpoint(c.id) },
   });
   await writeDeliveryLog(client, {
     connectorId: c.id,

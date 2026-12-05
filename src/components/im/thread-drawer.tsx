@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { MessageSquareText, X } from "lucide-react";
 import type { ConversationDTO, UserLite } from "@/lib/im/types";
-import { loadOlderThread, loadThread, useThread } from "./store";
+import { loadOlderThread, loadThread, useBotStatuses, useThread } from "./store";
 import { MessageItem } from "./message-item";
 import { Composer } from "./composer";
+import { WebhookBotTypingIndicator } from "./webhook-typing-indicator";
 import { MOBILE_DRAWER } from "./drawer";
 import { cn } from "@/lib/utils";
 
@@ -23,16 +24,23 @@ export function ThreadDrawer({
   onClose: () => void;
 }) {
   const ts = useThread(rootId);
+  const botStatuses = useBotStatuses(conv.id, rootId);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
   const prevLenRef = useRef(0);
 
   useEffect(() => {
     prevLenRef.current = 0;
+    nearBottomRef.current = true;
     void loadThread(conv.id, rootId);
   }, [conv.id, rootId]);
 
   const items = ts?.items ?? [];
   const root = ts?.root ?? null;
+  const botStatusSig = useMemo(
+    () => botStatuses.map((s) => `${s.botUserId}:${s.state}:${s.timedOut ? 1 : 0}:${s.statusText}`).join("|"),
+    [botStatuses],
+  );
 
   useEffect(() => {
     if (items.length > prevLenRef.current) {
@@ -46,6 +54,16 @@ export function ThreadDrawer({
     prevLenRef.current = items.length;
   }, [items.length]);
 
+  useEffect(() => {
+    if (!botStatusSig || !nearBottomRef.current) return;
+    const box = scrollRef.current;
+    if (!box) return;
+    const raf = requestAnimationFrame(() => {
+      box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [botStatusSig]);
+
   return (
     <aside className={cn("flex h-full w-[360px] shrink-0 flex-col border-l border-line bg-canvas", MOBILE_DRAWER)}>
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-white px-4">
@@ -58,7 +76,14 @@ export function ThreadDrawer({
         </button>
       </div>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pb-4">
+      <div
+        ref={scrollRef}
+        onScroll={() => {
+          const box = scrollRef.current;
+          if (box) nearBottomRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto pb-4"
+      >
         {ts?.loading && !root && (
           <div className="flex h-24 items-center justify-center">
             <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
@@ -102,6 +127,7 @@ export function ThreadDrawer({
             new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < GROUP_MS;
           return <MessageItem key={m.id} msg={m} conv={conv} me={me} grouped={grouped} inThread />;
         })}
+        <WebhookBotTypingIndicator conversationId={conv.id} threadRootId={rootId} meId={me.id} inThread />
       </div>
 
       {conv.type !== "BOT" && <Composer conv={conv} me={me} threadRootId={rootId} compact />}

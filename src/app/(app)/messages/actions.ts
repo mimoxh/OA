@@ -27,8 +27,9 @@ import {
 } from "@/lib/im/service";
 import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
-import { listMessages } from "@/lib/im/queries";
+import { conversationUserIds, listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
+import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
@@ -352,5 +353,27 @@ export async function shareRefToChat(input: z.input<typeof shareRefSchema>) {
     );
     scheduleWebhooks(res.dto.id, true);
     return res;
+  });
+}
+
+const dismissBotStatusSchema = z.object({
+  conversationId: id,
+  botUserId: id,
+  threadRootId: z.string().min(1).max(64).nullish(),
+});
+
+/** 关闭 Webhook 机器人投递失败提示条（仅清理 failed 状态，避免误关运行中任务） */
+export async function dismissWebhookBotStatusAction(input: z.input<typeof dismissBotStatusSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(dismissBotStatusSchema, input);
+    await requireMember(db, v.conversationId, user.id);
+    const ids = (await conversationUserIds(db, v.conversationId)).filter((uid) => uid !== v.botUserId);
+    await clearBotWorkingStatusAndPublish({
+      conversationId: v.conversationId,
+      threadRootId: v.threadRootId ?? null,
+      botUserId: v.botUserId,
+      recipientUserIds: ids,
+      onlyIfFailed: true,
+    });
   });
 }

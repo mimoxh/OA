@@ -30,7 +30,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
 import { BIZ_META } from "@/lib/im/biz-meta";
-import type { ConversationDTO, MessageDTO, MessageSearchHit, UserLite } from "@/lib/im/types";
+import type { BotWorkingState, ConversationDTO, MessageDTO, MessageSearchHit, UserLite } from "@/lib/im/types";
 import type { ChatRunConfigContext } from "@/lib/im/webhook-run-config";
 import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
@@ -46,10 +46,12 @@ import {
   convTitle,
   displayName,
   loadMembers,
+  seedBotStatuses,
   seedConversation,
   seedMembers,
   setActiveConversation,
   useConversation,
+  useConversationActiveBotStatuses,
   useGroupMembers,
   useOnline,
   useRemarks,
@@ -85,6 +87,7 @@ type RemarkTarget = { id: string; name: string; remark: string | null };
 export function ChatView({
   initialConversation,
   initialMembers,
+  initialBotStatuses,
   me,
   peerTitle,
   memberOptions,
@@ -95,6 +98,7 @@ export function ChatView({
 }: {
   initialConversation: ConversationDTO;
   initialMembers: GroupMember[] | null;
+  initialBotStatuses?: BotWorkingState[];
   me: Me;
   peerTitle: string | null;
   memberOptions: MemberOption[];
@@ -111,8 +115,9 @@ export function ChatView({
   useEffect(() => {
     seedConversation(initialConversation);
     if (initialMembers) seedMembers(convId, initialMembers);
+    if (initialBotStatuses?.length) seedBotStatuses(initialBotStatuses);
     if (initialConversation.type === "GROUP") void loadMembers(convId);
-  }, [convId, initialConversation, initialMembers]);
+  }, [convId, initialConversation, initialMembers, initialBotStatuses]);
 
   useEffect(() => {
     setActiveConversation(convId);
@@ -235,7 +240,7 @@ export function ChatView({
                 </span>
               )}
             </div>
-            <div className="truncate text-xs text-ink-3">{subtitle}</div>
+            <ChatHeaderSubtitle conv={conv} fallback={subtitle} />
           </div>
           {conv.bizHref && conv.bizLabel && (
             <Link
@@ -428,6 +433,23 @@ export function ChatView({
       {panel?.kind === "thread" && (
         <ThreadDrawer conv={conv} me={me} rootId={panel.rootId} onClose={() => setPanel(null)} />
       )}
+    </div>
+  );
+}
+
+function ChatHeaderSubtitle({ conv, fallback }: { conv: ConversationDTO; fallback: string }) {
+  const remarks = useRemarks();
+  const activeBotStatuses = useConversationActiveBotStatuses(conv.id);
+  const workingBot = activeBotStatuses.find((s) => s.state === "dispatching" || s.state === "working");
+  if (!workingBot) return <div className="truncate text-xs text-ink-3">{fallback}</div>;
+  const text =
+    conv.type === "GROUP"
+      ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ${workingBot.statusText}`
+      : workingBot.statusText;
+  return (
+    <div className="flex items-center gap-1.5 truncate text-xs font-medium text-accent" data-chat-subtitle-live>
+      <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+      <span className="truncate">{text}</span>
     </div>
   );
 }
