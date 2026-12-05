@@ -8,6 +8,7 @@ import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
 import { visibleSpaceWhere } from "@/lib/docs/access";
+import { searchDocsHybrid } from "@/lib/ai/doc-semantic-search";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import {
   approvalScopeWhere,
@@ -20,6 +21,8 @@ import {
 } from "@/lib/auth/data-scope";
 
 const LIMIT = 6;
+/** 搜索框边输边搜：语义检索超过这个时间就先返回关键词结果 */
+const DOC_SEMANTIC_BUDGET_MS = 2_500;
 
 function snippet(text: string, q: string, len = 60) {
   const i = text.toLowerCase().indexOf(q.toLowerCase());
@@ -48,30 +51,31 @@ export async function GET(req: NextRequest) {
   const nameOf = (u: { id: string; name: string } | null | undefined) => (u ? (remarks[u.id] ?? u.name) : undefined);
 
   if (can("docs:view")) {
+    // 关键词 + 语义 + Rerank 混合检索（只在当前用户可见的空间内）；没有嵌入模型或模型出错时与原来的关键词搜索一致
     tasks.push(
-      db.document
-        .findMany({
-          where: {
-            deletedAt: null,
-            isTemplate: false,
-            OR: [{ title: { contains: q } }, { text: { contains: q } }],
-            space: visibleSpaceWhere(user),
-          },
-          select: { id: true, title: true, icon: true, text: true, space: { select: { name: true } } },
-          orderBy: { updatedAt: "desc" },
-          take: 8,
-        })
-        .then((rows) =>
-          rows.map((d) => ({
-            type: "doc",
-            group: "文档",
-            id: d.id,
-            title: d.title || "无标题",
-            subtitle: d.title.includes(q) ? d.space.name : snippet(d.text, q),
-            href: `/docs/${d.id}`,
-            icon: d.icon ?? "📄",
-          })),
-        ),
+      searchDocsHybrid(db, user, q, {
+        where: { deletedAt: null, isTemplate: false, space: visibleSpaceWhere(user) },
+        limit: 8,
+        signal: req.signal,
+        budgetMs: DOC_SEMANTIC_BUDGET_MS,
+      }).then((r) =>
+        r.hits.map((d) => ({
+          type: "doc",
+          group: "文档",
+          id: d.id,
+          title: d.title || "无标题",
+          subtitle:
+            d.matchedBy === "semantic"
+              ? `${d.spaceName} · 语义匹配：${(d.passage ?? d.text).replace(/^[^\n]*\n/, "").replace(/\s+/g, " ").slice(0, 48)}`
+              : d.title.includes(q)
+                ? d.spaceName
+                : snippet(d.text, q),
+          href: `/docs/${d.id}`,
+          icon: d.icon ?? "📄",
+        })),
+      )
+        // 只有请求被取消（继续输入）时才会走到这里：结果已无人接收
+        .catch(() => []),
     );
   }
   if (can("oa:view")) {

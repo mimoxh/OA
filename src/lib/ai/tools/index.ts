@@ -37,6 +37,7 @@ import {
   sendImMessageTool,
   updateImReminderTool,
 } from "../agent-proactive-tools";
+import { searchDocsHybrid } from "../doc-semantic-search";
 
 export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
 
@@ -169,7 +170,7 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "搜索关键词（标题或正文）" },
+        query: { type: "string", description: "搜索内容：关键词或一句自然语言问题（配置了嵌入模型时按语义检索）" },
         limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
       },
       required: ["query"],
@@ -180,15 +181,20 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
       requireAccess(ctx, "docs:view", "docs", "云文档");
       const q = str(args.query);
       if (!q) throw new ToolDenied("请提供搜索关键词");
-      const docs = await ctx.client.document.findMany({
-        where: { AND: [docWhere(ctx), { OR: [{ title: { contains: q } }, { text: { contains: q } }] }] },
-        orderBy: { updatedAt: "desc" },
-        take: limitOf(args.limit),
-        select: { id: true, title: true, text: true, updatedAt: true, space: { select: { name: true } } },
-      });
+      // 关键词 + 语义 + Rerank 混合检索，只在提问人可见的空间内；没有嵌入模型或模型出错时就是原来的关键词搜索
+      const r = await searchDocsHybrid(ctx.client, ctx.user, q, { where: docWhere(ctx), limit: limitOf(args.limit), budgetMs: TOOL_TIMEOUT_MS - 2_000 });
       return {
-        count: docs.length,
-        items: docs.map((d) => ({ id: d.id, title: d.title || "无标题", space: d.space.name, snippet: snippet(d.text, q), updatedAt: iso(d.updatedAt), href: `/docs/${d.id}` })),
+        count: r.hits.length,
+        mode: r.mode === "hybrid" ? (r.reranked ? "语义检索 + 重排序" : "语义检索") : "关键词",
+        items: r.hits.map((d) => ({
+          id: d.id,
+          title: d.title || "无标题",
+          space: d.spaceName,
+          snippet: d.matchedBy === "semantic" && d.passage ? snippet(d.passage.slice(d.passage.indexOf("\n") + 1), "") : snippet(d.text, q),
+          updatedAt: iso(d.updatedAt),
+          href: `/docs/${d.id}`,
+          ...(d.rerankScore !== null ? { relevance: Number(d.rerankScore.toFixed(4)) } : d.similarity !== null ? { similarity: Number(d.similarity.toFixed(4)) } : {}),
+        })),
       };
     },
   },

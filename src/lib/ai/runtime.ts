@@ -578,6 +578,9 @@ export async function setAiConversationModel(client: DbClient, conversationId: s
   const models = parseStringArray(agent.provider.models);
   if (value && models.length && !models.includes(value)) throw new Error(`模型「${value}」不在该 Agent 可用的模型列表中`);
   if (value && !models.length && agent.visibility !== "PRIVATE") throw new Error("该共享 Agent 未配置可切换的模型列表");
+  if (value && (await client.aiModelCapability.count({ where: { providerId: agent.providerId, model: value } }))) {
+    throw new Error(`模型「${value}」是语音识别 / 嵌入 / 重排序模型，不能用于对话`);
+  }
   await client.aiConversationState.upsert({
     where: { conversationId_botUserId: { conversationId, botUserId } },
     create: { conversationId, botUserId, modelOverride: value },

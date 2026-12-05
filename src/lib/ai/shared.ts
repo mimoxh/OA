@@ -80,7 +80,7 @@ export function botKindOf(user: {
  */
 export const AI_TOOL_DEFS = [
   { name: "get_my_workbench_summary", label: "我的工作台摘要", emoji: "📋", access: "read", description: "待我审批、我的任务、今日日程、未读公告" },
-  { name: "search_accessible_docs", label: "搜索可见文档", emoji: "🔍", access: "read", description: "按关键词搜索我有权查看的云文档" },
+  { name: "search_accessible_docs", label: "搜索可见文档", emoji: "🔍", access: "read", description: "按关键词或语义搜索我有权查看的云文档" },
   { name: "read_accessible_doc", label: "读取可见文档", emoji: "📖", access: "read", description: "读取我有权查看的某篇文档正文" },
   { name: "query_accessible_approvals", label: "查询可见审批", emoji: "📝", access: "read", description: "按数据范围查询审批单" },
   { name: "query_accessible_crm", label: "查询可见客户 / 商机", emoji: "👥", access: "read", description: "按 CRM 数据范围查询客户、商机与跟进" },
