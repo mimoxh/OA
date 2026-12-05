@@ -1,12 +1,15 @@
 import { z } from "zod";
-import type { Prisma, Task, Comment } from "@/generated/prisma/client";
-import type { DbClient } from "@/lib/db";
+import type { Comment, Milestone, Prisma, Project, Task, TimeLog } from "@/generated/prisma/client";
+import type { DbClient, Tx } from "@/lib/db";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
-import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
+import { MILESTONE_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate, parseDateInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
 import { audit, notify } from "@/lib/services/notify";
+import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { assertEditTasks, assertManageProject } from "@/lib/pms/access";
+import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
+import { nextCode } from "@/lib/sequence";
 
 export type ServiceActor = ScopeSubject & { name: string; permissions: readonly string[] };
 
@@ -260,4 +263,112 @@ export async function deleteTaskComment(client: DbClient, user: ServiceActor, co
     await assertManageProject(user, t.projectId, client);
   }
   await client.comment.delete({ where: { id: commentId } });
+}
+
+// ── 项目（新建）：项目页与 AI 动作共用 ──
+
+export const PROJECT_STATUSES = ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] as const;
+
+export const projectFields = z.object({
+  name: z.string().trim().min(1, "请填写项目名称").max(100, "项目名称过长"),
+  description: optStr(2000),
+  icon: z.string().trim().min(1).max(8).default("🚀"),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "颜色格式不正确").default("#2383e2"),
+  status: z.enum(PROJECT_STATUSES).default("PLANNING"),
+  ownerId: z.string().min(1, "请选择项目负责人"),
+  customerId: optStr(50),
+  startDate: optDate,
+  endDate: optDate,
+  budget: z.coerce.number({ error: "预算必须是数字" }).min(0, "预算不能为负数").default(0),
+  visibility: z.enum(["PRIVATE", "PUBLIC"]).default("PRIVATE"),
+});
+// 带 refine 的 schema 不能再 .partial()，因此更新时用 projectFields.partial() 并手动校验日期
+export const projectSchema = projectFields.refine((v) => !v.startDate || !v.endDate || v.startDate <= v.endDate, "结束日期不能早于开始日期");
+
+export type ProjectInput = z.input<typeof projectSchema> & { memberIds?: string[]; createDoc?: boolean };
+
+/** 新建项目（调用方校验 pms:write 并放在事务中）：负责人须在数据范围内，带默认任务类型与成员，可选同时建项目文档空间 */
+export async function createProject(client: DbClient, user: ServiceActor, input: ProjectInput): Promise<Project> {
+  const data = parseInput(projectSchema, input);
+  await assertOwnerInScope(client, user, "pms", data.ownerId);
+  const memberIds = [...new Set((input.memberIds ?? []).filter((id) => id && id !== data.ownerId))];
+  if (memberIds.length && (await client.user.count({ where: { id: { in: memberIds }, active: true } })) !== memberIds.length) throw new Error("有成员不存在或已停用");
+  const code = await nextCode(client, "PRJ", 3);
+  const p = await client.project.create({
+    data: {
+      ...data,
+      code,
+      taskTypesReady: true,
+      taskTypes: { create: DEFAULT_TASK_TYPES.map((t, i) => ({ name: t.name, color: t.color, sortOrder: i })) },
+      members: { create: [{ userId: data.ownerId, role: "owner" }, ...memberIds.map((userId) => ({ userId, role: "member" }))] },
+    },
+  });
+  if (input.createDoc) await (await import("@/lib/pms/space")).createProjectSpace(client as Tx, p, { actorId: user.id, createOverview: true });
+  await audit(client, { entityType: "project", entityId: p.id, action: "created", detail: p.name, userId: user.id });
+  await notify(client, { userIds: [data.ownerId, ...memberIds], actorId: user.id, type: "task", title: `${user.name} 邀请你加入项目「${p.name}」`, link: `/pms/projects/${p.id}` });
+  return p;
+}
+
+// ── 里程碑 ──
+
+export const milestoneSchema = z.object({
+  name: z.string().trim().min(1, "请填写里程碑名称").max(100),
+  description: optStr(1000),
+  dueDate: optDate,
+  status: z.enum(["OPEN", "DONE"]).optional(),
+});
+export type MilestoneInput = z.input<typeof milestoneSchema>;
+
+/** 新建里程碑：项目负责人或项目管理员 */
+export async function createMilestone(client: DbClient, user: ServiceActor, projectId: string, input: MilestoneInput): Promise<Milestone> {
+  await assertManageProject(user, projectId, client);
+  const data = parseInput(milestoneSchema, input);
+  const m = await client.milestone.create({ data: { ...data, projectId } });
+  await audit(client, { entityType: "project", entityId: projectId, action: "milestone", detail: `新建里程碑「${m.name}」`, userId: user.id });
+  return m;
+}
+
+/** 修改里程碑（只改传入的字段）：项目负责人或项目管理员；状态变化写项目动态 */
+export async function updateMilestone(client: DbClient, user: ServiceActor, id: string, input: Partial<MilestoneInput>): Promise<{ before: Milestone; after: Milestone }> {
+  const before = await client.milestone.findUnique({ where: { id } });
+  if (!before) throw new Error("里程碑不存在");
+  await assertManageProject(user, before.projectId, client);
+  const data = parseInput(milestoneSchema.partial(), input);
+  const patch = pickProvided(data, input);
+  const after = await client.milestone.update({ where: { id }, data: patch });
+  if (patch.status && patch.status !== before.status) {
+    await audit(client, { entityType: "project", entityId: before.projectId, action: "milestone", detail: `里程碑「${before.name}」${MILESTONE_STATUS[patch.status].label}`, userId: user.id });
+  }
+  return { before, after };
+}
+
+// ── 工时 ──
+
+export const timeLogSchema = z.object({
+  hours: z.coerce.number({ error: "请输入工时" }).positive("工时必须大于 0").max(24, "单次登记不能超过 24 小时"),
+  date: z
+    .string()
+    .nullish()
+    .transform((v) => parseDateInput(v ?? null) ?? new Date()),
+  note: optStr(500),
+});
+export type TimeLogInput = z.input<typeof timeLogSchema>;
+
+/** 登记工时：项目成员（只读成员除外）在任务上登记本人工时 */
+export async function addTimeLog(client: DbClient, user: ServiceActor, taskId: string, input: TimeLogInput): Promise<TimeLog> {
+  const t = await client.task.findUnique({ where: { id: taskId } });
+  if (!t) throw new Error("任务不存在");
+  await assertEditTasks(user, t.projectId, client);
+  const data = parseInput(timeLogSchema, input);
+  const log = await client.timeLog.create({ data: { ...data, taskId, userId: user.id } });
+  await audit(client, { entityType: "task", entityId: taskId, action: "timelog", detail: `登记了 ${data.hours} 小时工时`, userId: user.id });
+  return log;
+}
+
+/** 删除工时记录：本人登记的，或项目负责人 / 管理员 */
+export async function deleteTimeLog(client: DbClient, user: ServiceActor, id: string): Promise<void> {
+  const log = await client.timeLog.findUnique({ where: { id }, include: { task: true } });
+  if (!log) throw new Error("工时记录不存在");
+  if (log.userId !== user.id) await assertManageProject(user, log.task.projectId, client);
+  await client.timeLog.delete({ where: { id } });
 }

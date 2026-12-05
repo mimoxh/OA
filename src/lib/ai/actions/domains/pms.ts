@@ -6,13 +6,13 @@
 import { startOfDay } from "date-fns";
 import { z } from "zod";
 import type { Prisma, Task } from "@/generated/prisma/client";
-import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { canEditProjectTasks, canViewProject } from "@/lib/pms/access";
+import { customerScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
+import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
 import * as pms from "@/lib/pms/service";
 import { ensurePersonalTodoProject, findPersonalTodoProject, isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
-import { PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
+import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
-import { actorOf, allowed, dateInput, dateText, inChat, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, ToolDenied } from "./common";
+import { actorOf, allowed, asDenied, clip, dateInput, dateText, inChat, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, ToolDenied } from "./common";
 import type { ActionContext } from "../types";
 
 const STATUSES = pms.TASK_STATUSES;
@@ -516,4 +516,265 @@ const addComment = defineWriteAction({
   },
 });
 
-export const pmsActions = [listTasks, projectDetail, createTask, updateTask, addComment];
+// ── 新建项目（L2，需要「新建项目」权限） ──
+
+const canCreateProject = (ctx: ActionContext) => allowed(ctx, "pms:write", "pms");
+const projectGuard = (ctx: ActionContext) => requireAccess(ctx, "pms:write", "pms", "项目管理", "新建项目");
+const projectHref = (id: string) => `/pms/projects/${id}`;
+
+type ProjectPayload = { input: pms.ProjectInput; ownerName: string; memberNames: string[]; customerName: string | null };
+
+const createProject = defineWriteAction({
+  name: "pms_create_project",
+  access: "write",
+  schema: z
+    .object({
+      name: z.string().trim().min(1).max(100).describe("项目名称"),
+      description: z.string().max(2000).optional(),
+      owner: z.string().max(100).optional().describe("项目负责人姓名；不填为自己"),
+      members: z.array(z.string().max(100)).max(50).optional().describe("项目成员姓名"),
+      status: z.enum(["PLANNING", "ACTIVE"]).optional().describe("PLANNING 规划中（默认）/ ACTIVE 进行中"),
+      visibility: z.enum(["PRIVATE", "PUBLIC"]).optional().describe("PRIVATE 仅成员可见（默认）/ PUBLIC 公开"),
+      startDate: z.string().max(10).optional().describe("开始日期 YYYY-MM-DD"),
+      endDate: z.string().max(10).optional().describe("结束日期 YYYY-MM-DD"),
+      customer: z.string().max(100).optional().describe("关联客户名称（须在你的 CRM 数据范围内）"),
+      budget: z.number().min(0).optional().describe("预算（元）"),
+      createDocSpace: z.boolean().optional().describe("同时创建项目文档空间"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canCreateProject(ctx),
+  guard: projectGuard,
+  async prepare(ctx, input) {
+    projectGuard(ctx);
+    const owner = input.owner ? await resolveUser(ctx, input.owner, "项目负责人") : { id: ctx.user.id, name: ctx.user.name };
+    const members: { id: string; name: string }[] = [];
+    for (const m of input.members ?? []) {
+      const u = await resolveUser(ctx, m, "项目成员");
+      if (u.id !== owner.id && !members.some((x) => x.id === u.id)) members.push(u);
+    }
+    const startDate = dateInput(input.startDate, "开始日期") ?? null;
+    const endDate = dateInput(input.endDate, "结束日期") ?? null;
+    if (startDate && endDate && startDate > endDate) throw new ToolDenied("结束日期不能早于开始日期");
+    let customer: { id: string; name: string } | null = null;
+    if (input.customer) {
+      if (!allowed(ctx, "crm:view", "crm")) throw new ToolDenied("你没有 CRM 查看权限，不能关联客户");
+      const rows = await ctx.client.customer.findMany({ where: { AND: [await customerScopeWhere(ctx.client, ctx.user), { OR: [{ id: input.customer }, { name: { contains: input.customer.trim() } }] }] }, take: 8, select: { id: true, name: true } });
+      customer = pickOne(rows, input.customer.trim(), "客户");
+    }
+    const status = input.status ?? "PLANNING";
+    const visibility = input.visibility ?? "PRIVATE";
+    const data: pms.ProjectInput = {
+      name: input.name.trim(),
+      description: input.description?.trim() || null,
+      ownerId: owner.id,
+      memberIds: members.map((m) => m.id),
+      status,
+      visibility,
+      startDate,
+      endDate,
+      customerId: customer?.id ?? null,
+      budget: input.budget ?? 0,
+      createDoc: !!input.createDocSpace,
+    };
+    return {
+      risk: "L2",
+      payload: { input: data, ownerName: owner.name, memberNames: members.map((m) => m.name), customerName: customer?.name ?? null } satisfies ProjectPayload,
+      preview: {
+        title: `新建项目「${data.name}」`,
+        summary: data.description ? clip(data.description, 200) : null,
+        fields: [
+          { label: "负责人", value: owner.name },
+          { label: "成员", value: members.length ? names(members.map((m) => m.name)) : "（仅负责人）" },
+          { label: "状态", value: PROJECT_STATUS[status].label },
+          { label: "可见范围", value: visibility === "PUBLIC" ? "公开" : "仅成员可见" },
+          ...(startDate || endDate ? [{ label: "起止日期", value: `${startDate ?? "未定"} ~ ${endDate ?? "未定"}` }] : []),
+          ...(customer ? [{ label: "关联客户", value: customer.name }] : []),
+          ...(data.createDoc ? [{ label: "文档空间", value: "同时创建项目文档空间" }] : []),
+        ],
+        confirmLabel: "确认新建项目",
+      },
+      context: { entityType: "project", entityId: null },
+    };
+  },
+  async execute(ctx, p: ProjectPayload) {
+    const project = await asDenied(() => pms.createProject(ctx.client, actorOf(ctx), p.input));
+    return { result: { title: project.name, href: projectHref(project.id), summary: `已新建项目 ${project.code}`, data: { id: project.id, projectId: project.id, code: project.code } } };
+  },
+});
+
+// ── 里程碑（L2，项目负责人 / 项目管理员） ──
+
+async function requireManage(ctx: ActionContext, projectId: string, projectName: string) {
+  if (!(await canManageProject(ctx.user, projectId, ctx.client))) throw new ToolDenied(`只有项目「${projectName}」的负责人或项目管理员可以管理里程碑`);
+}
+
+const milestoneLabel = (s: string) => MILESTONE_STATUS[s as keyof typeof MILESTONE_STATUS]?.label ?? s;
+
+const createMilestone = defineWriteAction({
+  name: "pms_create_milestone",
+  access: "write",
+  schema: z
+    .object({
+      project: z.string().min(1).max(100).describe("项目名称 / 编号 / id"),
+      name: z.string().trim().min(1).max(100).describe("里程碑名称"),
+      description: z.string().max(1000).optional(),
+      dueDate: z.string().max(10).optional().describe("截止日期 YYYY-MM-DD"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canView(ctx),
+  guard: need,
+  async prepare(ctx, input) {
+    need(ctx);
+    const project = await findProject(ctx, input.project.trim());
+    if (isPersonalTodoProject(project)) throw new ToolDenied(`「${PERSONAL_TODO_PROJECT_NAME}」不支持里程碑`);
+    await requireManage(ctx, project.id, project.name);
+    const dueDate = dateInput(input.dueDate, "截止日期") ?? null;
+    return {
+      risk: "L2",
+      payload: { projectId: project.id, projectName: project.name, input: { name: input.name.trim(), description: input.description?.trim() || null, dueDate } satisfies pms.MilestoneInput },
+      preview: {
+        title: `新建里程碑「${input.name.trim()}」`,
+        fields: [{ label: "项目", value: project.name }, { label: "截止日期", value: dueDate ?? "未设置" }, ...(input.description?.trim() ? [{ label: "说明", value: clip(input.description, 120) }] : [])],
+        href: projectHref(project.id),
+        confirmLabel: "确认新建",
+      },
+      context: { entityType: "project", entityId: project.id },
+    };
+  },
+  async execute(ctx, p: { projectId: string; projectName: string; input: pms.MilestoneInput }) {
+    const m = await asDenied(() => pms.createMilestone(ctx.client, actorOf(ctx), p.projectId, p.input));
+    return { result: { title: m.name, href: projectHref(p.projectId), summary: `已在「${p.projectName}」新建里程碑`, data: { id: m.id, milestoneId: m.id, projectId: p.projectId } } };
+  },
+});
+
+type MilestoneSnap = { name?: string; description?: string | null; dueDate?: string | null; status?: string };
+type MilestonePayload = { milestoneId: string; projectId: string; name: string; patch: Partial<pms.MilestoneInput>; before: MilestoneSnap };
+
+const updateMilestone = defineWriteAction({
+  name: "pms_update_milestone",
+  access: "write",
+  schema: z
+    .object({
+      milestone: z.string().min(1).max(100).describe("里程碑名称或 id"),
+      project: z.string().max(100).optional().describe("所属项目（里程碑重名时用于区分）"),
+      name: z.string().trim().min(1).max(100).optional().describe("新的里程碑名称"),
+      description: z.string().max(1000).optional().describe("新的说明；空字符串清除"),
+      dueDate: z.string().max(10).optional().describe("新的截止日期 YYYY-MM-DD；空字符串清除"),
+      status: z.enum(["OPEN", "DONE"]).optional().describe("OPEN 进行中 / DONE 已完成"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canView(ctx),
+  guard: need,
+  async prepare(ctx, input) {
+    need(ctx);
+    const q = input.milestone.trim();
+    const project = input.project ? await findProject(ctx, input.project.trim()) : null;
+    const scope = await projectScopeWhere(ctx.client, ctx.user);
+    const rows = await ctx.client.milestone.findMany({
+      where: { AND: [{ project: scope }, project ? { projectId: project.id } : {}, { OR: [{ id: q }, { name: { contains: q } }] }] },
+      take: 8,
+      include: { project: { select: { id: true, name: true } } },
+    });
+    const m = pickOne(rows.map((r) => ({ ...r, name: r.name })), q, "里程碑", "可用 project 参数指定所属项目");
+    await requireManage(ctx, m.projectId, m.project.name);
+    const patch: Partial<pms.MilestoneInput> = {};
+    const before: MilestoneSnap = {};
+    const diff: DiffRow[] = [];
+    if (input.name !== undefined && input.name.trim() !== m.name) {
+      patch.name = input.name.trim();
+      before.name = m.name;
+      diff.push({ label: "名称", before: m.name, after: patch.name });
+    }
+    if (input.description !== undefined && (input.description.trim() || null) !== m.description) {
+      patch.description = input.description.trim() || null;
+      before.description = m.description;
+      diff.push({ label: "说明", before: m.description ? clip(m.description, 80) : "无", after: patch.description ? clip(patch.description, 80) : "（清除）" });
+    }
+    if (input.dueDate !== undefined) {
+      const v = dateInput(input.dueDate, "截止日期") ?? null;
+      if (v !== dateText(m.dueDate)) {
+        patch.dueDate = v;
+        before.dueDate = iso(m.dueDate);
+        diff.push({ label: "截止日期", before: dateText(m.dueDate) ?? "未设置", after: v ?? "（清除）" });
+      }
+    }
+    if (input.status && input.status !== m.status) {
+      patch.status = input.status;
+      before.status = m.status;
+      diff.push({ label: "状态", before: milestoneLabel(m.status), after: milestoneLabel(input.status) });
+    }
+    if (!diff.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
+    return {
+      risk: "L2",
+      payload: { milestoneId: m.id, projectId: m.projectId, name: m.name, patch, before } satisfies MilestonePayload,
+      preview: { title: `更新里程碑「${m.name}」`, summary: m.project.name, diff, href: projectHref(m.projectId), confirmLabel: "确认更新" },
+      context: { entityType: "project", entityId: m.projectId },
+    };
+  },
+  async execute(ctx, p: MilestonePayload) {
+    const cur = await ctx.client.milestone.findUnique({ where: { id: p.milestoneId } });
+    if (!cur) throw new ToolDenied("里程碑不存在或已删除");
+    const same =
+      (p.before.name === undefined || cur.name === p.before.name) &&
+      (p.before.description === undefined || cur.description === p.before.description) &&
+      (p.before.dueDate === undefined || iso(cur.dueDate) === p.before.dueDate) &&
+      (p.before.status === undefined || cur.status === p.before.status);
+    if (!same) throw new ToolDenied("里程碑在生成卡片后已被修改，请重新生成");
+    const { after } = await asDenied(() => pms.updateMilestone(ctx.client, actorOf(ctx), p.milestoneId, p.patch));
+    return { result: { title: after.name, href: projectHref(p.projectId), summary: "已更新里程碑", data: { id: after.id, milestoneId: after.id, projectId: p.projectId } } };
+  },
+});
+
+// ── 登记工时（本人负责的任务 L1 可撤销，其他 L2） ──
+
+type HoursPayload = { taskId: string; projectId: string; title: string; hours: number; date: string; note: string | null };
+
+const logHours = defineWriteAction({
+  name: "pms_log_work_hours",
+  access: "write",
+  schema: z
+    .object({
+      taskId: z.string().min(1).max(100).describe("任务 id 或「项目编号-序号」"),
+      hours: z.number().positive().max(24).describe("工时（小时），单次最多 24"),
+      date: z.string().max(10).optional().describe("工作日期 YYYY-MM-DD，默认今天"),
+      note: z.string().max(500).optional().describe("工作说明"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canView(ctx),
+  guard: need,
+  async prepare(ctx, input) {
+    need(ctx);
+    const t = await findTask(ctx, input.taskId);
+    await requireEdit(ctx, t.projectId, t.project.name);
+    const now = ctx.now ?? new Date();
+    const date = dateInput(input.date, "工作日期") ?? dateText(now)!;
+    if (date > dateText(new Date(now.getTime() + 86_400_000))!) throw new ToolDenied("工作日期不能晚于今天");
+    const hours = Math.round(input.hours * 100) / 100;
+    const own = t.assigneeId === ctx.user.id;
+    return {
+      risk: own ? "L1" : "L2",
+      payload: { taskId: t.id, projectId: t.projectId, title: t.title, hours, date, note: input.note?.trim() || null } satisfies HoursPayload,
+      preview: {
+        title: `登记工时：${hours} 小时`,
+        summary: input.note?.trim() ? clip(input.note, 200) : null,
+        fields: [
+          { label: "任务", value: `${t.project.code}-${t.no} ${t.title}` },
+          { label: "负责人", value: t.assignee?.name ?? "未指派" },
+          { label: "日期", value: date },
+        ],
+        href: taskHref(t.projectId, t.id),
+        confirmLabel: "确认登记",
+      },
+      context: { entityType: "task", entityId: t.id },
+    };
+  },
+  async execute(ctx, p: HoursPayload) {
+    const log = await asDenied(() => pms.addTimeLog(ctx.client, actorOf(ctx), p.taskId, { hours: p.hours, date: p.date, note: p.note }));
+    return {
+      result: { title: `已登记 ${p.hours} 小时工时`, href: taskHref(p.projectId, p.taskId), summary: `「${p.title}」${p.date}`, data: { id: log.id, timeLogId: log.id, taskId: p.taskId, projectId: p.projectId } },
+      undo: { type: "timelog_delete", timeLogId: log.id },
+    };
+  },
+});
+
+export const pmsActions = [listTasks, projectDetail, createTask, updateTask, addComment, createProject, createMilestone, updateMilestone, logHours];

@@ -40,11 +40,12 @@ after(() => f.close());
 
 describe("信任策略分组（trust-shared）", () => {
   it("L3 永久锁定、L2 / 动态 L2 可开启、L1 与复合计划不参与；7 大业务模块；每分钟上限规整到 1~60", () => {
-    for (const n of ["oa_decide_approval", "oa_withdraw_approval"]) {
+    for (const n of ["oa_decide_approval", "oa_publish_announcement", "crm_convert_opportunity_to_order", "crm_record_payment"]) {
       assert.equal(isTrustLockedAction(n), true, n);
       assert.equal(isTrustableAction(n), false, n);
     }
-    for (const n of ["crm_change_opportunity_stage", "calendar_update_event", "crm_create_followup", "pms_update_task", "docs_patch_content", "im_send_message"]) assert.equal(isTrustableAction(n), true, n);
+    // Phase 4：撤回本人待审批的单据按需求调整为 L2 确认卡（可开启免确认）
+    for (const n of ["oa_withdraw_approval", "crm_change_opportunity_stage", "calendar_update_event", "crm_create_followup", "pms_update_task", "docs_patch_content", "im_send_message"]) assert.equal(isTrustableAction(n), true, n);
     for (const n of ["calendar_respond_event", "inbox_triage_notifications", "propose_action_plan", "docs_read", "not_an_action"]) assert.equal(isTrustableAction(n), false, n);
     assert.equal(trustTierOf(aiActionMeta("calendar_respond_event")!), "L1");
     assert.equal(trustTierOf(aiActionMeta("pms_create_task")!), "L2");
@@ -145,12 +146,12 @@ describe("交互态 L2 免确认直执", () => {
 
 describe("L3 永久强门禁与权限边界", () => {
   it("L3 动作不能写入信任策略（API 拒绝），L1 动作无需信任策略", async () => {
-    for (const n of ["oa_decide_approval", "oa_withdraw_approval"]) {
+    for (const n of ["oa_decide_approval", "crm_record_payment"]) {
       await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: n, autoApprove: true }), (e: unknown) => e instanceof TrustPolicyError && /L3 高危动作，永久强确认门禁/.test((e as Error).message));
     }
     await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "calendar_respond_event", autoApprove: true }), /默认已直接执行/);
     await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "docs_read", autoApprove: true }), /未知的 AI 写动作/);
-    assert.equal(await db.aiTrustPolicy.count({ where: { userId: ids.alice, actionName: { in: ["oa_decide_approval", "oa_withdraw_approval", "calendar_respond_event"] } } }), 0);
+    assert.equal(await db.aiTrustPolicy.count({ where: { userId: ids.alice, actionName: { in: ["oa_decide_approval", "crm_record_payment", "calendar_respond_event"] } } }), 0);
   });
 
   it("即使库里被强行写入 L3 的免确认记录，执行层也强制忽略：审批决定仍只生成强确认卡", async () => {

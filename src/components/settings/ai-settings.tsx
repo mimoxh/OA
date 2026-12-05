@@ -15,7 +15,7 @@ import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
 import {
-  AI_DEFAULT_AGENT_TOOLS,
+  AI_STANDARD_AGENT_TOOLS,
   AI_PROVIDER_DEFAULT_BASE_URL,
   AI_PROVIDER_KIND_LABELS,
   AI_BUILTIN_ONLY_TOOLS,
@@ -797,7 +797,7 @@ export function NewAgentButton({ data }: { data: AgentFormData }) {
       systemPrompt: "",
       personaPrompt: "",
       temperature: "",
-      enabledTools: [...AI_DEFAULT_AGENT_TOOLS],
+      enabledTools: [...AI_STANDARD_AGENT_TOOLS],
       visibility: "PRIVATE",
       visibleRoleIds: [],
       enabled: true,
@@ -966,7 +966,7 @@ function AgentCard({ agent, data, proactive }: { agent: AiAgentView; data: Agent
             <Row label="内置工具">
               {(() => {
                 const biz = agent.enabledTools.filter((t) => !isBuiltinOnlyTool(t));
-                const list = biz.length ? biz.map(aiToolLabel).join("、") : "未启用";
+                const list = !biz.length ? "未启用" : biz.length > 8 ? `共 ${biz.length} 个：${biz.slice(0, 6).map(aiToolLabel).join("、")} 等` : biz.map(aiToolLabel).join("、");
                 return agent.providerKind !== "HERMES" ? `${list}（自带主动发消息与定时任务）` : list;
               })()}
             </Row>

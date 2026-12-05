@@ -7,11 +7,13 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { Tx } from "@/lib/db";
 import { approvalScopeWhere } from "@/lib/auth/data-scope";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
+import { announcementAudience, announcementExcerpt, listAnnouncements, saveAnnouncement } from "@/lib/oa/announcement-service";
 import { validateFormData } from "@/lib/oa/form";
+import { ANNOUNCEMENT_CATEGORIES } from "@/lib/oa/types";
 import { canSeeAllApprovals, canViewApprovalInstance } from "@/lib/oa/visibility";
 import { actOnApproval, parseFormSchema, parseSteps, startApproval, withdrawApproval, type FormField } from "@/lib/services/approval";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
-import { allowed, clip, inChat, iso, limitField, limitOf, names, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
+import { allowed, asDenied, clip, inChat, iso, limitField, limitOf, names, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
 
 const canUse = (ctx: ActionContext) => allowed(ctx, "oa:view", "oa");
 const guard = (ctx: ActionContext) => requireAccess(ctx, "oa:view", "oa", "OA 审批", "使用");
@@ -227,7 +229,7 @@ const submitApproval = defineWriteAction({
   },
 });
 
-// ── 撤回（L3） ──
+// ── 撤回（L2：申请人本人、仍在审批中） ──
 
 const withdraw = defineWriteAction({
   name: "oa_withdraw_approval",
@@ -246,7 +248,7 @@ const withdraw = defineWriteAction({
     if (inst.status !== "PENDING") throw new ToolDenied(`审批单${APPROVAL_STATUS[inst.status].label}，无法撤回`);
     const current = inst.tasks.filter((t) => t.status === "PENDING");
     return {
-      risk: "L3",
+      risk: "L2",
       payload: { instanceId: inst.id, title: inst.title, no: inst.no, reason: input.reason?.trim() || null },
       preview: {
         title: inst.title,
@@ -332,4 +334,109 @@ const decide = defineWriteAction({
   },
 });
 
-export const oaActions = [listFlows, approvalDetail, submitApproval, withdraw, decide];
+// ── 公告：查询（L0）与发布（L3） ──
+
+const announcementHref = (id: string) => `/oa/announcements/${id}`;
+const canPublish = (ctx: ActionContext) => allowed(ctx, "oa:announcement", "oa");
+const publishGuard = (ctx: ActionContext) => requireAccess(ctx, "oa:announcement", "oa", "公告管理", "发布");
+
+const listAnnouncementsAction = defineReadAction({
+  name: "oa_list_announcements",
+  access: "read",
+  schema: z
+    .object({
+      announcementId: z.string().max(100).optional().describe("公告 id：返回该公告正文与已读情况；不填则按条件列出"),
+      keyword: z.string().max(100).optional().describe("按标题或正文过滤"),
+      category: z.string().max(20).optional().describe(`分类：${ANNOUNCEMENT_CATEGORIES.join(" / ")}`),
+      unreadOnly: z.boolean().optional().describe("只看我未读的公告"),
+      limit: limitField(10),
+    })
+    .strict(),
+  available: canUse,
+  async run(ctx, input) {
+    guard(ctx);
+    if (input.announcementId) {
+      const a = await ctx.client.announcement.findUnique({
+        where: { id: input.announcementId.trim() },
+        include: { author: { select: { name: true } }, reads: { where: { userId: ctx.user.id }, select: { id: true } }, _count: { select: { reads: true } } },
+      });
+      if (!a) throw new ToolDenied("公告不存在");
+      const total = await ctx.client.user.count({ where: { active: true, isBot: false } });
+      return { id: a.id, title: a.title, category: a.category, pinned: a.pinned, author: a.author.name, publishedAt: iso(a.publishedAt), read: a.reads.length > 0, readCount: a._count.reads, audience: total, content: clip(a.content, 6000), href: announcementHref(a.id) };
+    }
+    const { total, rows } = await listAnnouncements(ctx.client, ctx.user.id, { keyword: input.keyword, category: input.category, unreadOnly: input.unreadOnly, limit: limitOf(input.limit) });
+    return {
+      count: total,
+      items: rows.map((a) => ({ id: a.id, title: a.title, category: a.category, pinned: a.pinned, author: a.author.name, publishedAt: iso(a.publishedAt), read: a.reads.length > 0, readCount: a._count.reads, excerpt: announcementExcerpt(a.content, 120), href: announcementHref(a.id) })),
+    };
+  },
+});
+
+type PublishPayload = { id: string | null; title: string; content: string; category: string; pinned: boolean; notifyAll: boolean };
+
+const publishAnnouncement = defineWriteAction({
+  name: "oa_publish_announcement",
+  access: "write",
+  schema: z
+    .object({
+      title: z.string().trim().min(1).max(100).describe("公告标题"),
+      content: z.string().trim().min(1).max(20000).describe("公告正文（Markdown）"),
+      category: z.string().trim().max(20).optional().describe(`分类，默认「通知」：${ANNOUNCEMENT_CATEGORIES.join(" / ")}`),
+      pinned: z.boolean().optional().describe("是否置顶，默认否"),
+      notifyAll: z.boolean().optional().describe("是否给全体在职成员发站内通知，默认是"),
+      announcementId: z.string().max(100).optional().describe("更新已有公告时填公告 id"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canPublish(ctx),
+  guard: publishGuard,
+  async prepare(ctx, input) {
+    publishGuard(ctx);
+    const existing = input.announcementId ? await ctx.client.announcement.findUnique({ where: { id: input.announcementId.trim() } }) : null;
+    if (input.announcementId && !existing) throw new ToolDenied("要更新的公告不存在");
+    const p: PublishPayload = {
+      id: existing?.id ?? null,
+      title: input.title.trim(),
+      content: input.content.trim(),
+      category: input.category?.trim() || existing?.category || "通知",
+      pinned: input.pinned ?? existing?.pinned ?? false,
+      notifyAll: input.notifyAll ?? true,
+    };
+    const audience = (await announcementAudience(ctx.client)).filter((u) => u.id !== ctx.user.id).length;
+    const diff = existing
+      ? [
+          ...(existing.title !== p.title ? [{ label: "标题", before: existing.title, after: p.title }] : []),
+          ...(existing.category !== p.category ? [{ label: "分类", before: existing.category, after: p.category }] : []),
+          ...(existing.pinned !== p.pinned ? [{ label: "置顶", before: existing.pinned ? "是" : "否", after: p.pinned ? "是" : "否" }] : []),
+          ...(existing.content !== p.content ? [{ label: "正文", before: clip(existing.content, 120), after: clip(p.content, 120) }] : []),
+        ]
+      : [];
+    if (existing && !diff.length && !p.notifyAll) throw new ToolDenied("公告内容没有变化");
+    return {
+      risk: "L3",
+      payload: p,
+      preview: {
+        title: existing ? `更新公告「${existing.title}」` : `发布公告「${p.title}」`,
+        summary: clip(p.content, 300),
+        fields: [
+          { label: "分类", value: p.category },
+          { label: "置顶", value: p.pinned ? "是" : "否" },
+          { label: "可见范围", value: "全体成员（公告没有草稿，保存即发布）" },
+          { label: "站内通知", value: p.notifyAll ? `通知全体在职成员（${audience} 人）` : "不发送通知" },
+        ],
+        diff,
+        warning: `高风险：公告${existing ? "更新" : "发布"}后立即对全体成员可见${p.notifyAll ? `，并向 ${audience} 位同事发送站内通知` : ""}。请核对标题、正文与通知范围后二次确认，防止误发全员通知。`,
+        confirmLabel: existing ? "确认更新公告" : "确认发布公告",
+        href: existing ? announcementHref(existing.id) : null,
+      },
+      context: { entityType: "announcement", entityId: existing?.id ?? null },
+    };
+  },
+  async execute(ctx, p: PublishPayload) {
+    const r = await asDenied(() => saveAnnouncement(ctx.client, ctx.user, { id: p.id ?? undefined, title: p.title, content: p.content, category: p.category, pinned: p.pinned, notifyAll: p.notifyAll }));
+    return {
+      result: { title: p.title, href: announcementHref(r.id), summary: `${r.created ? "已发布" : "已更新"}${r.notified ? `，已通知 ${r.notified} 人` : ""}`, data: { id: r.id, announcementId: r.id } },
+    };
+  },
+});
+
+export const oaActions = [listFlows, approvalDetail, submitApproval, withdraw, decide, listAnnouncementsAction, publishAnnouncement];

@@ -4,9 +4,10 @@
  */
 import { z } from "zod";
 import type { Customer, Opportunity, Prisma } from "@/generated/prisma/client";
-import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere, salesScopeWhere } from "@/lib/auth/data-scope";
+import { contactScopeWhere, customerScopeWhere, followUpScopeWhere, opportunityScopeWhere, salesScopeWhere } from "@/lib/auth/data-scope";
 import { assertOwnerInScope, canAccessOpportunity } from "@/lib/auth/scope-guard";
 import * as crm from "@/lib/crm/service";
+import { registerInvoicePayment } from "@/lib/finance/service";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, INVOICE_STATUS, OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY, SALES_STATUS } from "@/lib/labels";
 import { prepareFollowUpDraft, type FollowUpDraftPayload } from "../../drafts";
 import { defineReadAction, defineWriteAction, type ActionContext, type DiffRow } from "../types";
@@ -456,4 +457,292 @@ const createFollowUp = defineWriteAction({
   },
 });
 
-export const crmActions = [customer360, upsertCustomer, upsertOpportunity, changeStage, createFollowUp];
+// ── 联系人（L2 字段 Diff 确认） ──
+
+const CONTACT_FIELDS = [
+  ["name", "姓名"],
+  ["title", "职位"],
+  ["phone", "电话"],
+  ["email", "邮箱"],
+] as const;
+
+const contactSchemaFields = {
+  name: z.string().trim().min(1).max(50),
+  title: z.string().max(50).optional().describe("职位"),
+  phone: z.string().max(50).optional(),
+  email: z.string().max(100).optional(),
+  isPrimary: z.boolean().optional().describe("设为主联系人"),
+};
+
+const createContact = defineWriteAction({
+  name: "crm_create_contact",
+  access: "write",
+  schema: z
+    .object({
+      customer: z.string().min(1).max(100).describe("客户名称 / 编号 / id（须在你的 CRM 数据范围内）"),
+      ...contactSchemaFields,
+      name: contactSchemaFields.name.describe("联系人姓名"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  guard: writeGuard,
+  async prepare(ctx, input) {
+    const c = await findCustomer(ctx, input.customer.trim());
+    const data: crm.ContactInput = { name: input.name.trim(), title: input.title?.trim() || null, phone: input.phone?.trim() || null, email: input.email?.trim() || null, isPrimary: !!input.isPrimary };
+    const count = await ctx.client.contact.count({ where: { customerId: c.id } });
+    const primary = data.isPrimary || count === 0;
+    return {
+      risk: "L2",
+      payload: { customerId: c.id, customerName: c.name, contact: data },
+      preview: {
+        title: `新建联系人「${data.name}」`,
+        summary: c.name,
+        diff: [
+          ...CONTACT_FIELDS.filter(([k]) => data[k]).map(([k, label]) => ({ label, before: null, after: String(data[k]) })),
+          { label: "主联系人", before: null, after: primary ? "是" : "否" },
+        ],
+        href: customerHref(c.id),
+        confirmLabel: "确认新建",
+      },
+      context: { entityType: "customer", entityId: c.id },
+    };
+  },
+  async execute(ctx, p: { customerId: string; customerName: string; contact: crm.ContactInput }) {
+    const x = await asDenied(() => crm.createContact(ctx.client, actorOf(ctx), p.customerId, p.contact));
+    return { result: { title: `联系人「${x.name}」`, href: customerHref(p.customerId), summary: `已添加到「${p.customerName}」`, data: { id: x.id, contactId: x.id, customerId: p.customerId } } };
+  },
+});
+
+const updateContact = defineWriteAction({
+  name: "crm_update_contact",
+  access: "write",
+  schema: z
+    .object({
+      contact: z.string().min(1).max(100).describe("联系人 id 或姓名"),
+      customer: z.string().max(100).optional().describe("所属客户（联系人重名时用于区分）"),
+      name: z.string().trim().min(1).max(50).optional().describe("新的姓名"),
+      title: contactSchemaFields.title,
+      phone: contactSchemaFields.phone,
+      email: contactSchemaFields.email,
+      isPrimary: contactSchemaFields.isPrimary,
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  guard: writeGuard,
+  async prepare(ctx, input) {
+    const q = input.contact.trim();
+    const customer = input.customer ? await findCustomer(ctx, input.customer.trim()) : null;
+    const rows = await ctx.client.contact.findMany({
+      where: { AND: [await contactScopeWhere(ctx.client, ctx.user), customer ? { customerId: customer.id } : {}, { OR: [{ id: q }, { name: { contains: q } }] }] },
+      take: 8,
+      include: { customer: { select: { name: true } } },
+    });
+    const ct = pickOne(rows, q, "联系人", "可用 customer 参数指定所属客户");
+    const next: crm.ContactInput = { name: ct.name, title: ct.title, phone: ct.phone, email: ct.email, isPrimary: ct.isPrimary };
+    const diff: DiffRow[] = [];
+    for (const [k, label] of CONTACT_FIELDS) {
+      const v = input[k];
+      if (v === undefined) continue;
+      const val = v.trim() || null;
+      if (k === "name" && !val) continue;
+      if ((ct[k] ?? null) === val) continue;
+      (next as Record<string, unknown>)[k] = val;
+      diff.push({ label, before: ct[k] ?? "无", after: val ?? "（清除）" });
+    }
+    if (input.isPrimary !== undefined && input.isPrimary !== ct.isPrimary) {
+      if (!input.isPrimary) throw new ToolDenied("请把另一位联系人设为主联系人来替换当前主联系人");
+      next.isPrimary = true;
+      diff.push({ label: "主联系人", before: "否", after: "是" });
+    }
+    if (!diff.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
+    return {
+      risk: "L2",
+      payload: { contactId: ct.id, customerId: ct.customerId, before: { name: ct.name, title: ct.title, phone: ct.phone, email: ct.email }, contact: next },
+      preview: { title: `更新联系人「${ct.name}」`, summary: ct.customer.name, diff, href: customerHref(ct.customerId), confirmLabel: "确认更新" },
+      context: { entityType: "customer", entityId: ct.customerId },
+    };
+  },
+  async execute(ctx, p: { contactId: string; customerId: string; before: { name: string; title: string | null; phone: string | null; email: string | null }; contact: crm.ContactInput }) {
+    const cur = await ctx.client.contact.findUnique({ where: { id: p.contactId } });
+    if (!cur) throw new ToolDenied("联系人不存在或已删除");
+    if (cur.name !== p.before.name || cur.title !== p.before.title || cur.phone !== p.before.phone || cur.email !== p.before.email) throw new ToolDenied("联系人在生成卡片后已被修改，请重新生成");
+    const { after } = await asDenied(() => crm.updateContact(ctx.client, actorOf(ctx), p.contactId, p.contact));
+    return { result: { title: `联系人「${after.name}」`, href: customerHref(p.customerId), summary: "已更新联系人", data: { id: after.id, contactId: after.id, customerId: p.customerId } } };
+  },
+});
+
+// ── 商机转销售单（L3 永久强确认） ──
+
+const canSell = (ctx: ActionContext) => allowed(ctx, "erp:sales", "erp") && allowed(ctx, "crm:view", "crm");
+const sellGuard = (ctx: ActionContext) => {
+  requireAccess(ctx, "crm:view", "crm", "CRM 客户");
+  requireAccess(ctx, "erp:sales", "erp", "ERP 销售订单", "新建");
+};
+
+type ConvertPayload = { input: crm.ConvertInput; opportunity: string; customer: string; total: number };
+
+const convertToOrder = defineWriteAction({
+  name: "crm_convert_opportunity_to_order",
+  access: "write",
+  schema: z
+    .object({
+      opportunity: z.string().min(1).max(100).describe("商机 id 或名称"),
+      items: z
+        .array(
+          z
+            .object({
+              product: z.string().min(1).max(100).describe("产品名称 / SKU / id"),
+              quantity: z.number().int().positive().max(1_000_000).describe("数量"),
+              price: z.number().min(0).optional().describe("单价（元），默认产品售价"),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(20)
+        .describe("订单明细（1~20 行，同一产品合并为一行）"),
+      warehouse: z.string().max(100).optional().describe("发货仓库名称 / 编码；只有一个可用仓库时可不填"),
+      shippingAddress: z.string().max(200).optional().describe("收货地址，默认客户地址"),
+      consignee: z.string().max(50).optional().describe("收货人，默认主联系人"),
+      consigneePhone: z.string().max(50).optional(),
+      remark: z.string().max(500).optional(),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canSell(ctx),
+  guard: sellGuard,
+  async prepare(ctx, input) {
+    sellGuard(ctx);
+    const o = await findOpportunity(ctx, input.opportunity.trim());
+    if (o.stage === "LOST") throw new ToolDenied("已输单的商机不能转销售订单");
+    const warehouses = await ctx.client.warehouse.findMany({ where: { active: true }, select: { id: true, name: true, code: true } });
+    const wq = input.warehouse?.trim();
+    const wh = wq ? pickOne(warehouses.filter((w) => w.id === wq || w.code === wq || w.name.includes(wq)), wq, "仓库") : warehouses.length === 1 ? warehouses[0] : null;
+    if (!wh) throw new ToolDenied(`请指定发货仓库 warehouse：${names(warehouses.map((w) => w.name))}`);
+    const items: { productId: string; quantity: number; price: number; label: string }[] = [];
+    for (const it of input.items) {
+      const q = it.product.trim();
+      const rows = await ctx.client.product.findMany({ where: { active: true, OR: [{ id: q }, { sku: q }, { name: { contains: q } }] }, take: 8, select: { id: true, name: true, sku: true, price: true, unit: true } });
+      const p = pickOne(rows.map((r) => ({ ...r, code: r.sku })), q, "在售产品");
+      if (items.some((x) => x.productId === p.id)) throw new ToolDenied(`产品「${p.name}」重复，请合并为一行`);
+      const price = it.price ?? p.price;
+      items.push({ productId: p.id, quantity: it.quantity, price, label: `${p.name}（${p.sku}）× ${it.quantity}${p.unit} @ ${money(price)} = ${money(price * it.quantity)}` });
+    }
+    const total = Math.round(items.reduce((n, i) => n + i.quantity * i.price, 0) * 100) / 100;
+    const existing = await ctx.client.salesOrder.count({ where: { opportunityId: o.id, status: { not: "CANCELLED" } } });
+    const data: crm.ConvertInput = {
+      opportunityId: o.id,
+      warehouseId: wh.id,
+      items: items.map(({ productId, quantity, price }) => ({ productId, quantity, price })),
+      shippingAddress: input.shippingAddress?.trim() || null,
+      consignee: input.consignee?.trim() || null,
+      consigneePhone: input.consigneePhone?.trim() || null,
+      remark: input.remark?.trim() || null,
+    };
+    return {
+      risk: "L3",
+      payload: { input: data, opportunity: o.name, customer: o.customer.name, total } satisfies ConvertPayload,
+      preview: {
+        title: `商机「${o.name}」转销售订单`,
+        summary: `${o.customer.name} · 订单总额 ${money(total)}`,
+        fields: [
+          { label: "客户", value: o.customer.name },
+          { label: "商机", value: `${o.name}（${stageLabel(o.stage)}，${money(o.amount)}）` },
+          { label: "发货仓库", value: wh.name },
+          ...items.map((i, n) => ({ label: `明细 ${n + 1}`, value: i.label })),
+          { label: "订单总额", value: money(total) },
+          ...(data.shippingAddress ? [{ label: "收货地址", value: data.shippingAddress }] : []),
+          ...(data.consignee ? [{ label: "收货人", value: `${data.consignee}${data.consigneePhone ? ` ${data.consigneePhone}` : ""}` }] : []),
+        ],
+        warning: `高风险：将正式生成销售订单（草稿），商机记为赢单、客户转为成交客户${existing ? `；该商机已有 ${existing} 张销售订单，请确认不是重复下单` : ""}。请逐项核对产品、数量与单价后二次确认。`,
+        confirmLabel: "确认生成销售订单",
+        href: oppHref(o.id),
+      },
+      context: { entityType: "opportunity", entityId: o.id },
+    };
+  },
+  async execute(ctx, p: ConvertPayload) {
+    const order = await asDenied(() => crm.convertOpportunityToOrder(ctx.client, actorOf(ctx), p.input));
+    return {
+      result: { title: `销售订单 ${order.no}`, href: `/erp/sales/${order.id}`, summary: `「${p.opportunity}」已转为销售订单，总额 ${money(order.totalAmount)}`, data: { id: order.id, salesOrderId: order.id, no: order.no, opportunityId: p.input.opportunityId, customerId: order.customerId } },
+    };
+  },
+});
+
+// ── 登记回款（L3 永久强确认） ──
+
+const canCollect = (ctx: ActionContext) => allowed(ctx, "finance:payment", "finance");
+const collectGuard = (ctx: ActionContext) => requireAccess(ctx, "finance:payment", "finance", "财务收付款", "登记");
+
+type PaymentPayload = { invoiceId: string; invoiceNo: string; customer: string; amount: number; method: string; paidAt: string | null; memo: string | null; paidBefore: number };
+
+const recordPayment = defineWriteAction({
+  name: "crm_record_payment",
+  access: "write",
+  schema: z
+    .object({
+      invoice: z.string().max(100).optional().describe("应收发票号或 id"),
+      salesOrder: z.string().max(100).optional().describe("销售订单号（按订单找未结清的应收发票）"),
+      customer: z.string().max(100).optional().describe("客户名称（该客户只有一张未结清应收发票时可只填客户）"),
+      amount: z.number().positive().optional().describe("本次收款金额（元），默认未结清余额"),
+      method: z.string().max(20).optional().describe("收款方式，默认「银行转账」"),
+      paidAt: z.string().max(10).optional().describe("收款日期 YYYY-MM-DD，默认今天"),
+      memo: z.string().max(200).optional().describe("备注"),
+    })
+    .strict(),
+  available: (ctx) => inChat(ctx) && canCollect(ctx),
+  guard: collectGuard,
+  async prepare(ctx, input) {
+    collectGuard(ctx);
+    const scope = await customerScopeWhere(ctx.client, ctx.user);
+    const and: Prisma.InvoiceWhereInput[] = [{ type: "RECEIVABLE", status: { in: ["UNPAID", "PARTIAL"] }, customer: scope }];
+    if (input.invoice) and.push({ OR: [{ id: input.invoice.trim() }, { no: input.invoice.trim() }] });
+    if (input.salesOrder) and.push({ salesOrder: { no: input.salesOrder.trim() } });
+    if (input.customer) and.push({ customer: { OR: [{ id: input.customer.trim() }, { name: { contains: input.customer.trim() } }] } });
+    if (and.length === 1) throw new ToolDenied("请提供应收发票号 invoice、销售订单号 salesOrder 或客户 customer");
+    const rows = await ctx.client.invoice.findMany({ where: { AND: and }, take: 8, orderBy: { createdAt: "asc" }, include: { customer: { select: { name: true } }, salesOrder: { select: { no: true } } } });
+    if (!rows.length) throw new ToolDenied("没有找到你数据范围内未结清的应收发票（已结清 / 已作废的发票不能登记回款）");
+    if (rows.length > 1) throw new ToolDenied(`匹配到多张未结清的应收发票：${names(rows.map((r) => `${r.no}（${r.customer?.name ?? ""}，未收 ${money(r.amount - r.paidAmount)}）`))}，请指定发票号`);
+    const inv = rows[0];
+    const remaining = Math.round((inv.amount - inv.paidAmount) * 100) / 100;
+    const amount = Math.round((input.amount ?? remaining) * 100) / 100;
+    if (amount > remaining) throw new ToolDenied(`收款金额不能超过未结清余额 ${money(remaining)}`);
+    const paidAt = dateInput(input.paidAt, "收款日期") ?? null;
+    const today = new Date().toISOString().slice(0, 10);
+    if (paidAt && paidAt > today) throw new ToolDenied("收款日期不能晚于今天");
+    const after = Math.round((inv.paidAmount + amount) * 100) / 100;
+    return {
+      risk: "L3",
+      payload: { invoiceId: inv.id, invoiceNo: inv.no, customer: inv.customer?.name ?? "", amount, method: input.method?.trim() || "银行转账", paidAt, memo: input.memo?.trim() || null, paidBefore: inv.paidAmount } satisfies PaymentPayload,
+      preview: {
+        title: `登记回款 ${money(amount)}`,
+        summary: `${inv.customer?.name ?? ""} · 发票 ${inv.no}`,
+        fields: [
+          { label: "应收发票", value: inv.no },
+          { label: "客户", value: inv.customer?.name ?? "—" },
+          ...(inv.salesOrder ? [{ label: "销售订单", value: inv.salesOrder.no }] : []),
+          { label: "发票金额", value: money(inv.amount) },
+          { label: "收款方式", value: input.method?.trim() || "银行转账" },
+          { label: "收款日期", value: paidAt ?? today },
+        ],
+        diff: [
+          { label: "已收金额", before: money(inv.paidAmount), after: money(after) },
+          { label: "发票状态", before: INVOICE_STATUS[inv.status]?.label ?? inv.status, after: after >= inv.amount ? (INVOICE_STATUS.PAID?.label ?? "已结清") : (INVOICE_STATUS.PARTIAL?.label ?? "部分收款") },
+        ],
+        warning: "高风险：资金入账后自动生成收款凭证（借：银行存款，贷：应收账款），登记后不可撤销，如有误需财务手工冲销。请核对金额与发票后二次确认。",
+        confirmLabel: "确认登记回款",
+      },
+      context: { entityType: "invoice", entityId: inv.id },
+    };
+  },
+  async execute(ctx, p: PaymentPayload) {
+    const inv = await ctx.client.invoice.findUnique({ where: { id: p.invoiceId }, select: { paidAmount: true, customerId: true } });
+    if (!inv) throw new ToolDenied("发票不存在");
+    if (inv.paidAmount !== p.paidBefore) throw new ToolDenied("发票在生成卡片后已有新的收款记录，请重新生成");
+    if (!inv.customerId || !(await ctx.client.customer.count({ where: { AND: [{ id: inv.customerId }, await customerScopeWhere(ctx.client, ctx.user)] } }))) throw new ToolDenied("该发票的客户已不在你的数据范围内");
+    const pay = await asDenied(() => registerInvoicePayment(ctx.client, ctx.user, { invoiceId: p.invoiceId, amount: p.amount, method: p.method, paidAt: p.paidAt, memo: p.memo }));
+    return {
+      result: { title: `已登记回款 ${money(pay.amount)}`, href: `/finance/invoices/${p.invoiceId}`, summary: `${p.customer} · ${p.invoiceNo} · 收款单 ${pay.no}`, data: { id: pay.id, paymentId: pay.id, no: pay.no, invoiceId: p.invoiceId } },
+    };
+  },
+});
+
+export const crmActions = [customer360, upsertCustomer, upsertOpportunity, changeStage, createFollowUp, createContact, updateContact, convertToOrder, recordPayment];

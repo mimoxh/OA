@@ -10,12 +10,17 @@ import { loadToolContext } from "@/lib/ai/tools/context";
 import { listStudioAgents, listStudioSessions, openStudioSession } from "@/lib/ai/studio/sessions";
 import { resolvePageContext, toPageContextChip } from "@/lib/ai/studio/page-context";
 import { normalizePagePointer } from "@/lib/ai/studio/shared";
+import { availablePlaybooks } from "@/lib/ai/studio/playbooks";
 
 const id = z.string().min(1).max(100);
 
 /** AI Studio 侧栏：当前用户可用的 AI 助手（内置 AI 与 Hermes，按 IM 相同的可见范围） */
 export async function studioAgentsAction() {
-  return runAction(null, async (user) => listStudioAgents(db, user.id));
+  return runAction(null, async (user) => {
+    const [r, ctx] = await Promise.all([listStudioAgents(db, user.id), loadToolContext(db, user.id)]);
+    // 场景模板按当前用户实际拥有的模块权限与应用启停筛选
+    return { ...r, playbooks: ctx ? availablePlaybooks(ctx.user.permissions, ctx.disabledApps).map((p) => p.key) : [] };
+  });
 }
 
 const openSchema = z.object({ agentId: id, conversationId: id.nullable().optional(), fresh: z.boolean().optional() });

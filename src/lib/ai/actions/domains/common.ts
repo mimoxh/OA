@@ -7,6 +7,8 @@ import { hasPermission, type ModuleKey, type Permission } from "@/lib/permission
 import { CollabRequestError } from "@/lib/docs/collab-errors";
 import { DocPatchError } from "@/lib/docs/patch";
 import { DocServiceError } from "@/lib/docs/service";
+import { DatabaseError } from "@/lib/docs/database/schema-json";
+import { CellInputError } from "@/lib/docs/database/typed-input";
 import { ToolDenied } from "../../tools/context";
 import type { ActionContext } from "../types";
 
@@ -104,7 +106,7 @@ export async function resolveUser(ctx: ActionContext, raw: string, label = "成�
 
 /** 业务服务抛出的业务错误（普通 Error，如「只有项目成员可以…」）：原因返回给模型 / 卡片，不当作程序错误 */
 export function isBusinessError(e: unknown): e is Error {
-  if (e instanceof ToolDenied) return true;
+  if (e instanceof ToolDenied || e instanceof DatabaseError || e instanceof CellInputError) return true;
   if (!(e instanceof Error) || (e as { code?: unknown }).code !== undefined) return false;
   return Object.getPrototypeOf(e) === Error.prototype || e instanceof DocServiceError || e instanceof DocPatchError || e instanceof CollabRequestError;
 }

@@ -71,12 +71,29 @@ export type TaskSnapshot = Partial<{
 /** L1 撤销信息（存入 AiActionDraft.undoJson） */
 export type UndoSpec =
   | { type: "doc_version"; documentId: string; versionId: string }
-  | { type: "doc_trash"; documentId: string }
+  | { type: "doc_trash"; documentId: string; restored?: boolean }
   | { type: "task_delete"; taskIds: string[]; projectId: string }
   | { type: "task_snapshot"; taskId: string; before: TaskSnapshot; after: TaskSnapshot }
   | { type: "event_rsvp"; eventId: string; before: string; after: string }
   | { type: "notification_read"; ids: string[] }
   | { type: "comment_delete"; commentId: string }
+  /** 文档移入回收站的撤销：仍是同一批删除时从回收站恢复 */
+  | { type: "doc_untrash"; documentId: string; deletedAt: string }
+  /** 移动文档的撤销：仍在移动后的位置时放回原父页面（原来紧随其后的同级页面之前） */
+  | { type: "doc_move"; documentId: string; from: { spaceId: string; parentId: string | null; nextSiblingId: string | null }; to: { spaceId: string; parentId: string | null } }
+  | { type: "doc_comment_delete"; commentId: string }
+  /** 多维表格新增记录的撤销：把新增的行移入回收站 */
+  | { type: "db_rows_trash"; databaseId: string; rowIds: string[] }
+  /** 多维表格修改记录的撤销：字段仍是修改后的值时恢复修改前的值（null 为空） */
+  | {
+      type: "db_row_values";
+      databaseId: string;
+      rowId: string;
+      before: { title?: string; properties: Record<string, unknown> };
+      after: { title?: string; properties: Record<string, unknown> };
+    }
+  | { type: "conversation_pref"; conversationId: string; before: { pinned?: boolean; muted?: boolean }; after: { pinned?: boolean; muted?: boolean } }
+  | { type: "timelog_delete"; timeLogId: string }
   | {
       type: "opportunity_stage";
       opportunityId: string;

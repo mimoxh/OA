@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { audit } from "@/lib/services/notify";
 import { ACCOUNT, postJournal } from "@/lib/services/ledger";
-import { recordPayment } from "@/lib/services/flows";
+import { registerInvoicePayment, type PaymentInput } from "@/lib/finance/service";
 import { parseDateInput } from "@/lib/format";
 import { parseInput } from "@/lib/erp/validate";
 import { round2 } from "@/lib/erp/params";
@@ -16,40 +16,9 @@ function refresh() {
   revalidatePath("/erp", "layout");
 }
 
-const paymentSchema = z.object({
-  invoiceId: z.string().min(1),
-  amount: z.number({ error: "金额必须是数字" }).positive("金额必须大于 0"),
-  method: z.string().trim().min(1, "请选择收付款方式").max(20),
-  paidAt: z.string().nullish(),
-  memo: z
-    .string()
-    .trim()
-    .max(200, "备注不能超过 200 个字")
-    .nullish()
-    .transform((v) => v || undefined),
-});
-
-export async function recordInvoicePayment(input: z.input<typeof paymentSchema>) {
+export async function recordInvoicePayment(input: PaymentInput) {
   return runAction("finance:payment", async (user) => {
-    const v = parseInput(paymentSchema, input);
-    const paidAt = parseDateInput(v.paidAt);
-    if (paidAt && paidAt.getTime() > Date.now() + 864e5) throw new Error("收付款日期不能晚于今天");
-    const payment = await db.$transaction(async (tx) => {
-      const p = await recordPayment(tx, {
-        invoiceId: v.invoiceId,
-        amount: v.amount,
-        method: v.method,
-        memo: v.memo,
-        paidAt: paidAt ?? undefined,
-        userId: user.id,
-      });
-      // 凭证日期与实际收付款日期保持一致
-      if (paidAt) {
-        await tx.journalEntry.updateMany({ where: { sourceType: "payment", sourceId: p.id }, data: { date: paidAt } });
-      }
-      await audit(tx, { entityType: "invoice", entityId: v.invoiceId, action: "payment", detail: `${p.no} ${p.amount}`, userId: user.id });
-      return p;
-    });
+    const payment = await db.$transaction((tx) => registerInvoicePayment(tx, user, input));
     refresh();
     return { id: payment.id, no: payment.no };
   });

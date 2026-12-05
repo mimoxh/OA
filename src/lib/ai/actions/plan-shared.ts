@@ -2,7 +2,7 @@
  * 多步复合执行计划（AiActionPlan）的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）：
  * 计划 / 步骤状态文案，以及后续步骤引用前序步骤产出的占位解析（{{$step.N.字段}}，N 从 0 开始）。
  */
-import { CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
+import { CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, MILESTONE_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { AI_ACTION_OUTPUTS, type AiActionName } from "./catalog";
 
 export const PLAN_MIN_STEPS = 2;
@@ -185,6 +185,41 @@ export const PLAN_ARG_LABELS: Record<string, string> = {
   unreadOnly: "只看未读",
   all: "全部",
   limit: "条数",
+  databaseId: "多维表格",
+  rows: "记录",
+  row: "记录",
+  values: "字段值",
+  query: "查找关键词",
+  quote: "引用原文",
+  replyTo: "回复评论",
+  members: "成员",
+  intro: "开场说明",
+  group: "群聊",
+  notice: "群公告",
+  conversation: "会话",
+  pinned: "置顶",
+  muted: "免打扰",
+  announcementId: "公告",
+  category: "公告分类",
+  notifyAll: "通知全员",
+  visibility: "可见范围",
+  endDate: "结束日期",
+  budget: "预算（元）",
+  createDocSpace: "创建项目文档空间",
+  hours: "工时（小时）",
+  date: "日期",
+  note: "工作说明",
+  isPrimary: "主联系人",
+  items: "订单明细",
+  warehouse: "发货仓库",
+  shippingAddress: "收货地址",
+  consignee: "收货人",
+  consigneePhone: "收货电话",
+  invoice: "应收发票",
+  salesOrder: "销售订单",
+  method: "收款方式",
+  paidAt: "收款日期",
+  memo: "备注",
 };
 
 export const PLAN_ARG_LABELS_BY_ACTION: Partial<Record<AiActionName, Record<string, string>>> = {
@@ -203,6 +238,15 @@ export const PLAN_ARG_LABELS_BY_ACTION: Partial<Record<AiActionName, Record<stri
   crm_create_followup: { type: "跟进方式", content: "跟进内容" },
   oa_withdraw_approval: { reason: "撤回原因" },
   inbox_triage_notifications: { type: "通知类型" },
+  docs_add_comment: { content: "评论内容" },
+  im_create_group: { name: "群名称" },
+  im_update_group: { name: "新群名称" },
+  oa_publish_announcement: { content: "公告正文", title: "公告标题" },
+  pms_create_project: { name: "项目名称", status: "项目状态", description: "项目说明" },
+  pms_create_milestone: { name: "里程碑名称", description: "里程碑说明" },
+  pms_update_milestone: { name: "里程碑名称", status: "里程碑状态", description: "里程碑说明" },
+  crm_create_contact: { name: "联系人姓名", title: "职位" },
+  crm_update_contact: { name: "联系人姓名", title: "职位" },
 };
 
 /** 参数名的中文标签；未知参数名返回 undefined（调用方回退到 Schema 描述或原名） */
@@ -214,6 +258,7 @@ const PATCH_MODES: Record<string, string> = { append: "文末追加", prepend: "
 const RSVP: Record<string, string> = { accepted: "接受", tentative: "待定", declined: "拒绝" };
 const DECISIONS: Record<string, string> = { approve: "同意", reject: "驳回" };
 const NOTIFY_ACTIONS: Record<string, string> = { list: "查询", mark_read: "标记已读" };
+const VISIBILITY: Record<string, string> = { PRIVATE: "仅成员可见", PUBLIC: "公开" };
 const labelsOf = (m: Record<string, { label: string }>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.label]));
 
 /** 枚举参数值的中文（整串就是枚举代码时才替换；含占位引用或自由文本的原样返回） */
@@ -240,7 +285,13 @@ export function planArgValue(key: string, value: string, action?: string | null)
                       ? RSVP
                       : action === "crm_upsert_customer"
                         ? labelsOf(CUSTOMER_STATUS)
-                        : labelsOf(TASK_STATUS)
-                    : null;
+                        : action === "pms_update_milestone"
+                          ? labelsOf(MILESTONE_STATUS)
+                          : action === "pms_create_project"
+                            ? labelsOf(PROJECT_STATUS)
+                            : labelsOf(TASK_STATUS)
+                    : key === "visibility"
+                      ? VISIBILITY
+                      : null;
   return dict?.[v] ?? value;
 }

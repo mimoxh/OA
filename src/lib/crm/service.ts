@@ -1,8 +1,10 @@
 import { z } from "zod";
-import type { Contact, Customer, FollowUp, Opportunity } from "@/generated/prisma/client";
-import type { DbClient } from "@/lib/db";
+import type { Contact, Customer, FollowUp, Opportunity, SalesOrder } from "@/generated/prisma/client";
+import type { DbClient, Tx } from "@/lib/db";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
-import { assertCustomerAccess, assertOpportunityAccess, assertOwnerInScope } from "@/lib/auth/scope-guard";
+import { assertContactAccess, assertCustomerAccess, assertOpportunityAccess, assertOwnerInScope } from "@/lib/auth/scope-guard";
+import { hasPermission } from "@/lib/permissions";
+import { createSalesOrderFromOpportunity } from "@/lib/services/flows";
 import { OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY } from "@/lib/labels";
 import { parseDateInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
@@ -211,4 +213,82 @@ export async function changeOpportunityStage(client: DbClient, user: ServiceActo
     });
   }
   return { before, after };
+}
+
+// ── 联系人：客户详情页与 AI 动作共用 ──
+
+/** 新建联系人（数据范围内的客户）；第一位联系人或设为主联系人时取消其他人的主联系人 */
+export async function createContact(client: DbClient, user: ServiceActor, customerId: string, input: ContactInput): Promise<Contact> {
+  const data = parseInput(contactSchema, input);
+  await assertCustomerAccess(client, user, customerId);
+  const count = await client.contact.count({ where: { customerId } });
+  const isPrimary = data.isPrimary || count === 0;
+  if (isPrimary) await client.contact.updateMany({ where: { customerId }, data: { isPrimary: false } });
+  return client.contact.create({ data: { ...data, customerId, isPrimary } });
+}
+
+/** 修改联系人（整体覆盖姓名 / 职位 / 电话 / 邮箱；isPrimary 不传时保持原值） */
+export async function updateContact(client: DbClient, user: ServiceActor, id: string, input: ContactInput): Promise<{ before: Contact; after: Contact }> {
+  const data = parseInput(contactSchema, input);
+  await assertContactAccess(client, user, id);
+  const before = await client.contact.findUnique({ where: { id } });
+  if (!before) throw new Error("联系人不存在");
+  if (data.isPrimary) await client.contact.updateMany({ where: { customerId: before.customerId }, data: { isPrimary: false } });
+  const after = await client.contact.update({ where: { id }, data: { ...data, isPrimary: data.isPrimary ?? before.isPrimary } });
+  return { before, after };
+}
+
+// ── 商机转销售订单：商机页与 AI 动作（L3 强确认）共用 ──
+
+export const convertSchema = z.object({
+  opportunityId: z.string().min(1),
+  warehouseId: z.string().min(1, "请选择发货仓库"),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1, "请选择产品"),
+        quantity: z.coerce.number().int("数量必须为整数").positive("数量必须大于 0"),
+        price: z.coerce.number().min(0, "单价不能为负数"),
+      }),
+    )
+    .min(1, "请至少添加一个产品"),
+  shippingAddress: optStr(200),
+  consignee: optStr(50),
+  consigneePhone: optStr(50),
+  remark: optStr(500),
+});
+export type ConvertInput = z.input<typeof convertSchema>;
+
+/**
+ * 商机转销售订单（草稿）：需要「销售订单」与 CRM 查看权限、商机在数据范围内、发货仓库可用、产品不重复且在售；
+ * 订单经 flows.createSalesOrderFromOpportunity 生成（商机赢单、客户转成交），并通知商机负责人。须在事务中调用。
+ */
+export async function convertOpportunityToOrder(client: DbClient, user: ServiceActor, input: ConvertInput): Promise<SalesOrder> {
+  if (!hasPermission(user.permissions, "erp:sales") || !hasPermission(user.permissions, "crm:view")) throw new Error("没有权限执行该操作");
+  const data = parseInput(convertSchema, input);
+  await assertOpportunityAccess(client, user, data.opportunityId);
+  const ids = data.items.map((i) => i.productId);
+  if (new Set(ids).size !== ids.length) throw new Error("同一产品请合并为一行");
+  const products = await client.product.count({ where: { id: { in: ids }, active: true } });
+  if (products !== ids.length) throw new Error("有产品不存在或已下架");
+  const warehouse = await client.warehouse.findUnique({ where: { id: data.warehouseId } });
+  if (!warehouse || !warehouse.active) throw new Error("发货仓库不可用");
+  const o = await createSalesOrderFromOpportunity(client as Tx, {
+    opportunityId: data.opportunityId,
+    warehouseId: data.warehouseId,
+    userId: user.id,
+    items: data.items,
+    shippingAddress: data.shippingAddress ?? undefined,
+    consignee: data.consignee ?? undefined,
+    consigneePhone: data.consigneePhone ?? undefined,
+    remark: data.remark ?? undefined,
+  });
+  await notify(client, {
+    userIds: [(await client.opportunity.findUnique({ where: { id: data.opportunityId } }))?.ownerId],
+    actorId: user.id,
+    type: "order",
+    title: `商机已转为销售订单 ${o.no}`,
+    link: `/erp/sales/${o.id}`,
+  });
+  return o;
 }

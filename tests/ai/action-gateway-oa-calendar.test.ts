@@ -221,14 +221,15 @@ describe("OA 审批域", () => {
     ids.inst3 = i3.id;
   });
 
-  it("oa_withdraw_approval 判 L3：只有申请人可以撤回，强确认后撤回并触发回调", async () => {
+  it("oa_withdraw_approval 判 L2（Phase 4）：只有申请人可以撤回，确认后撤回并触发回调", async () => {
     const bob = await f.call(await f.ctx("bob"), "oa_withdraw_approval", { instanceId: ids.inst3 });
     assert.equal(bob.ok, false);
     const r = await f.call(await f.ctx("alice"), "oa_withdraw_approval", { instanceId: ids.inst3 });
-    assert.equal(r.result.risk, "L3");
-    assert.match((await f.card(r.result.draftId)).draft!.action!.warning!, /立即终止/);
-    await assert.rejects(confirmDraft(db, r.result.draftId, ids.alice), /二次确认/);
-    assert.equal((await confirmDraft(db, r.result.draftId, ids.alice, { strong: true })).status, "CONFIRMED");
+    assert.equal(r.result.risk, "L2");
+    const card = await f.card(r.result.draftId);
+    assert.equal(card.draft!.action!.mode, "confirm");
+    assert.match(card.draft!.action!.warning!, /立即终止/);
+    assert.equal((await confirmDraft(db, r.result.draftId, ids.alice)).status, "CONFIRMED");
     assert.equal((await db.approvalInstance.findUniqueOrThrow({ where: { id: ids.inst3 } })).status, "WITHDRAWN");
     assert.deepEqual(hookCalls.at(-1), { status: "WITHDRAWN", id: ids.inst3 });
   });

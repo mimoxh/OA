@@ -5,17 +5,23 @@
  */
 import type { CustomerStatus } from "@/generated/prisma/client";
 import * as crm from "@/lib/crm/service";
+import * as dbRows from "@/lib/docs/database/rows";
 import * as docs from "@/lib/docs/service";
+import { setConversationPrefs } from "@/lib/im/service";
 import * as inbox from "@/lib/inbox/service";
 import * as cal from "@/lib/oa/calendar-service";
 import * as pms from "@/lib/pms/service";
+import type { db as Db } from "@/lib/db";
 import { actorOf, ToolDenied } from "./domains/common";
+import { rowMatches } from "./domains/database";
 import { taskMatches } from "./domains/pms";
 import type { ActionContext, UndoSpec } from "./types";
 
 export function isExternalUndo(spec: UndoSpec): boolean {
-  return spec.type === "doc_version" || spec.type === "doc_trash";
+  return spec.type === "doc_version" || spec.type === "doc_trash" || spec.type === "doc_untrash";
 }
+
+const broadcastTrashed = async (userId: string, documentId: string) => (await import("@/lib/docs/collab-client")).broadcastToDoc(userId, documentId, { type: "trashed" });
 
 /** 执行撤销，返回给用户看的结果说明 */
 export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<string> {
@@ -26,8 +32,63 @@ export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<str
       return "文档已恢复到修订前的版本";
     case "doc_trash":
       await docs.trashDocument(client, user, spec.documentId);
-      await (await import("@/lib/docs/collab-client")).broadcastToDoc(user.id, spec.documentId, { type: "trashed" });
-      return "新建的文档已移入回收站";
+      await broadcastTrashed(user.id, spec.documentId);
+      return spec.restored ? "恢复的文档已重新移入回收站" : "新建的文档已移入回收站";
+    case "doc_untrash": {
+      const d = await client.document.findUnique({ where: { id: spec.documentId }, select: { deletedAt: true } });
+      if (!d) throw new ToolDenied("文档已被彻底删除，无法撤销");
+      if (!d.deletedAt || d.deletedAt.toISOString() !== spec.deletedAt) throw new ToolDenied("文档已不在这次移入的回收站状态，无法撤销");
+      const restored = await (client as typeof Db).$transaction((tx) => docs.restoreDocument(tx, user, spec.documentId));
+      if (!restored) throw new ToolDenied("文档已不在回收站中");
+      await broadcastTrashed(user.id, spec.documentId);
+      return "文档已从回收站恢复";
+    }
+    case "doc_move": {
+      const d = await client.document.findUnique({ where: { id: spec.documentId }, select: { spaceId: true, parentId: true, deletedAt: true } });
+      if (!d || d.deletedAt) throw new ToolDenied("文档已被删除，无法撤销");
+      if (d.spaceId !== spec.to.spaceId || (d.parentId ?? null) !== spec.to.parentId) throw new ToolDenied("文档在移动后又被调整过位置，无法撤销");
+      const { from } = spec;
+      const next = from.nextSiblingId
+        ? await client.document.findFirst({ where: { id: from.nextSiblingId, spaceId: from.spaceId, parentId: from.parentId, deletedAt: null }, select: { id: true } })
+        : null;
+      const back: docs.MoveDocumentInput = next
+        ? { id: spec.documentId, targetId: next.id, spaceId: from.spaceId, position: "before" }
+        : from.parentId
+          ? { id: spec.documentId, targetId: from.parentId, spaceId: from.spaceId, position: "inside" }
+          : { id: spec.documentId, spaceId: from.spaceId, position: "end" };
+      await docs.moveDocument(client, user, back);
+      return "文档已放回原来的位置";
+    }
+    case "doc_comment_delete": {
+      if (!(await client.comment.findUnique({ where: { id: spec.commentId }, select: { id: true } }))) throw new ToolDenied("评论已被删除");
+      await docs.deleteDocComment(client, user, spec.commentId);
+      return "评论已删除";
+    }
+    case "db_rows_trash": {
+      const n = await dbRows.trashRows(client, user, spec.databaseId, spec.rowIds);
+      if (!n) throw new ToolDenied("新增的记录已被删除");
+      return `新增的 ${n} 条记录已移入回收站`;
+    }
+    case "db_row_values": {
+      const row = (await dbRows.liveRows(client, spec.databaseId, { ids: [spec.rowId] }))[0];
+      if (!row) throw new ToolDenied("记录已被删除，无法撤销");
+      if (!rowMatches(row, spec.after)) throw new ToolDenied("记录在修改后又被改动过，无法撤销");
+      await dbRows.updateRow(client, user, spec.databaseId, spec.rowId, { title: spec.before.title, properties: spec.before.properties as dbRows.RowPatchInput["properties"] });
+      return "记录已恢复为修改前的值";
+    }
+    case "conversation_pref": {
+      const m = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: spec.conversationId, userId: user.id } }, select: { pinned: true, muted: true } });
+      if (!m) throw new ToolDenied("你已不在该会话中，无法撤销");
+      const changed = (Object.keys(spec.after) as ("pinned" | "muted")[]).some((k) => m[k] !== spec.after[k]);
+      if (changed) throw new ToolDenied("会话设置在执行后又被修改过，无法撤销");
+      await setConversationPrefs(client, user.id, spec.conversationId, spec.before);
+      return "会话置顶 / 免打扰已恢复";
+    }
+    case "timelog_delete": {
+      if (!(await client.timeLog.findUnique({ where: { id: spec.timeLogId }, select: { id: true } }))) throw new ToolDenied("工时记录已被删除");
+      await pms.deleteTimeLog(client, actorOf(ctx), spec.timeLogId);
+      return "登记的工时已删除";
+    }
     case "task_delete": {
       let n = 0;
       for (const id of spec.taskIds) {

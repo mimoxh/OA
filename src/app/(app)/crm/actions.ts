@@ -1,13 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { hasPermission } from "@/lib/permissions";
-import { audit, notify } from "@/lib/services/notify";
-import { createSalesOrderFromOpportunity } from "@/lib/services/flows";
-import { parseInput } from "@/lib/crm/validate";
+import { audit } from "@/lib/services/notify";
 import {
   assertContactAccess,
   assertCustomerAccess,
@@ -16,14 +13,6 @@ import {
 } from "@/lib/auth/scope-guard";
 import * as crmService from "@/lib/crm/service";
 import type { ContactInput } from "@/lib/crm/service";
-
-const optStr = (max = 500) =>
-  z
-    .string()
-    .trim()
-    .max(max, `内容不能超过 ${max} 个字符`)
-    .nullish()
-    .transform((v) => (v ? v : null));
 
 export type { CustomerInput, ContactInput, FollowUpInput, OpportunityInput, OpportunityPatchInput } from "@/lib/crm/service";
 
@@ -62,38 +51,16 @@ export async function deleteCustomer(id: string) {
 
 // ───────────── 联系人 ─────────────
 
-const contactSchema = z.object({
-  name: z.string().trim().min(1, "请填写联系人姓名").max(50),
-  title: optStr(50),
-  phone: optStr(50),
-  email: optStr(100).refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "邮箱格式不正确"),
-  isPrimary: z.boolean().optional(),
-});
-
 export async function createContact(customerId: string, input: ContactInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(contactSchema, input);
-    await assertCustomerAccess(db, user, customerId);
-    await db.$transaction(async (tx) => {
-      const count = await tx.contact.count({ where: { customerId } });
-      const isPrimary = data.isPrimary || count === 0;
-      if (isPrimary) await tx.contact.updateMany({ where: { customerId }, data: { isPrimary: false } });
-      await tx.contact.create({ data: { ...data, customerId, isPrimary } });
-    });
+    await db.$transaction((tx) => crmService.createContact(tx, user, customerId, input));
     revalidateCrm();
   });
 }
 
 export async function updateContact(id: string, input: ContactInput) {
   return runAction("crm:write", async (user) => {
-    const data = parseInput(contactSchema, input);
-    await assertContactAccess(db, user, id);
-    await db.$transaction(async (tx) => {
-      const c = await tx.contact.findUnique({ where: { id } });
-      if (!c) throw new Error("联系人不存在");
-      if (data.isPrimary) await tx.contact.updateMany({ where: { customerId: c.customerId }, data: { isPrimary: false } });
-      await tx.contact.update({ where: { id }, data: { ...data, isPrimary: data.isPrimary ?? c.isPrimary } });
-    });
+    await db.$transaction((tx) => crmService.updateContact(tx, user, id, input));
     revalidateCrm();
   });
 }
@@ -183,54 +150,11 @@ export async function deleteOpportunity(id: string) {
   });
 }
 
-const convertSchema = z.object({
-  opportunityId: z.string().min(1),
-  warehouseId: z.string().min(1, "请选择发货仓库"),
-  items: z
-    .array(
-      z.object({
-        productId: z.string().min(1, "请选择产品"),
-        quantity: z.coerce.number().int("数量必须为整数").positive("数量必须大于 0"),
-        price: z.coerce.number().min(0, "单价不能为负数"),
-      }),
-    )
-    .min(1, "请至少添加一个产品"),
-  shippingAddress: optStr(200),
-  consignee: optStr(50),
-  consigneePhone: optStr(50),
-  remark: optStr(500),
-});
-export type ConvertInput = z.input<typeof convertSchema>;
+export type ConvertInput = crmService.ConvertInput;
 
 export async function convertOpportunityToOrder(input: ConvertInput) {
   return runAction("erp:sales", async (user) => {
-    if (!hasPermission(user.permissions, "crm:view")) throw new Error("没有权限执行该操作");
-    const data = parseInput(convertSchema, input);
-    await assertOpportunityAccess(db, user, data.opportunityId);
-    const ids = data.items.map((i) => i.productId);
-    if (new Set(ids).size !== ids.length) throw new Error("同一产品请合并为一行");
-    const warehouse = await db.warehouse.findUnique({ where: { id: data.warehouseId } });
-    if (!warehouse || !warehouse.active) throw new Error("发货仓库不可用");
-    const order = await db.$transaction(async (tx) => {
-      const o = await createSalesOrderFromOpportunity(tx, {
-        opportunityId: data.opportunityId,
-        warehouseId: data.warehouseId,
-        userId: user.id,
-        items: data.items,
-        shippingAddress: data.shippingAddress ?? undefined,
-        consignee: data.consignee ?? undefined,
-        consigneePhone: data.consigneePhone ?? undefined,
-        remark: data.remark ?? undefined,
-      });
-      await notify(tx, {
-        userIds: [(await tx.opportunity.findUnique({ where: { id: data.opportunityId } }))?.ownerId],
-        actorId: user.id,
-        type: "order",
-        title: `商机已转为销售订单 ${o.no}`,
-        link: `/erp/sales/${o.id}`,
-      });
-      return o;
-    });
+    const order = await db.$transaction((tx) => crmService.convertOpportunityToOrder(tx, user, input));
     revalidateCrm();
     revalidatePath("/erp", "layout");
     return { id: order.id, no: order.no };

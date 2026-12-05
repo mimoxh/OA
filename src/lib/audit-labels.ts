@@ -31,6 +31,8 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   route: "线路",
   project: "项目",
   task: "任务",
+  contact: "联系人",
+  conversation: "会话",
 };
 
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
