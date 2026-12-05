@@ -15,12 +15,12 @@ import type { Card, CardPlanStep } from "@/lib/im/types";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
-import { loadToolContext, ToolDenied } from "../tools/context";
+import { isUnattendedContext, loadToolContext, ToolDenied } from "../tools/context";
 import { undoDeadline } from "./card";
 import { AI_ACTION_DOMAINS, AI_PLAN_ACTION, aiActionMeta, type AiActionName } from "./catalog";
-import { publishAiChanged } from "./changed";
+import { publishAiChanged, publishAiPending } from "./changed";
 import { isBusinessError } from "./domains/common";
-import { checkStepRefs, describeStepRefs, PLAN_STATUS_META, resolveStepRefs, StepRefError, type PlanStatus, type PlanStepStatus } from "./plan-shared";
+import { checkStepRefs, describeStepRefs, PLAN_STATUS_META, planArgLabel, planArgValue, resolveStepRefs, StepRefError, type PlanStatus, type PlanStepStatus } from "./plan-shared";
 import { actionDef, actionParameters, parseActionInput } from "./registry";
 import { isReadShortcut, RISK_MODE, type ActionContext, type ActionPreview, type ActionResult, type WriteActionDef, type WriteRisk } from "./types";
 
@@ -67,7 +67,13 @@ export type PlanRunOptions = {
   reasons?: Record<string, string>;
 };
 
-type Audit = { proposedAt: string; approvals: { at: string; kind: "approve" | "retry"; selected: number[]; strong: boolean }[]; canceledAt?: string | null };
+type Audit = {
+  proposedAt: string;
+  approvals: { at: string; kind: "approve" | "retry"; selected: number[]; strong: boolean }[];
+  canceledAt?: string | null;
+  /** 计划卡上的来源提示（定时巡检生成的计划） */
+  notice?: string | null;
+};
 
 const label = (name: string) => aiActionMeta(name)?.label ?? name;
 const where = (i: number, action: string) => `第 ${i + 1} 步（${label(action)}）`;
@@ -145,7 +151,9 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
   const now = new Date();
   const title = input.title.trim();
   const hasL3 = steps.some(isL3);
-  const auditJson: Audit = { proposedAt: now.toISOString(), approvals: [] };
+  const run = ctx.proactiveRun;
+  const notice = isUnattendedContext(ctx) ? `⏰ 来自定时巡检${run?.name ? `「${run.name}」` : ""}：后台巡检只生成计划，不会自动执行，需你批准后才按序执行` : null;
+  const auditJson: Audit = { proposedAt: now.toISOString(), approvals: [], ...(notice ? { notice } : {}) };
   const { result: plan, flush } = await withRealtimeBuffer(() =>
     client.$transaction(async (tx) => {
       await requireMember(tx, chat.conversationId, chat.botUserId);
@@ -156,13 +164,20 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
           steps: JSON.stringify(steps),
           source: ctx.source ?? "im",
           agentId: ctx.agentId ?? null,
+          reminderId: run?.taskId ?? null,
           userId: ctx.user.id,
           conversationId: chat.conversationId,
           botUserId: chat.botUserId,
           auditJson: JSON.stringify(auditJson),
         },
       });
-      await audit(tx, { entityType: "ai_plan", entityId: created.id, action: "proposed", detail: `复合计划「${title}」（${steps.length} 步${hasL3 ? "，含 L3 高风险步骤" : ""}）`, userId: ctx.user.id });
+      await audit(tx, {
+        entityType: "ai_plan",
+        entityId: created.id,
+        action: "proposed",
+        detail: `复合计划「${title}」（${steps.length} 步${hasL3 ? "，含 L3 高风险步骤" : ""}${notice ? "，定时巡检生成" : ""}）`,
+        userId: ctx.user.id,
+      });
       const card = buildPlanCard(created, [], ctx.user.name);
       const { message } = await appendMessage(tx, {
         conversationId: chat.conversationId,
@@ -178,6 +193,7 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
     }),
   );
   await flush();
+  await publishAiPending(ctx.user.id);
   return {
     status: "pending_confirmation",
     planId: plan.id,
@@ -304,6 +320,7 @@ export async function cancelActionPlan(dbClient: DbClient, planId: string, actor
     userId: actorId,
   });
   await refreshPlanCard(client, plan.id);
+  await publishAiPending(actorId);
   return client.aiActionPlan.findUniqueOrThrow({ where: { id: plan.id } });
 }
 
@@ -340,8 +357,10 @@ async function executeStep(client: typeof Db, ctx: ActionContext, plan: AiAction
     actionName: def.name,
     riskLevel: risk,
     executionMode: RISK_MODE[risk],
-    source: ctx.source ?? "im",
+    // 步骤执行记录沿用计划的来源（AI Studio / 定时巡检 / Hermes MCP），便于在执行轨迹中按来源筛选
+    source: plan.source,
     agentId: ctx.agentId ?? null,
+    reminderId: plan.reminderId,
     payload: JSON.stringify(prepared.payload ?? {}),
     diffJson: JSON.stringify(prepared.preview),
     contextEntityType: prepared.context?.entityType ?? null,
@@ -462,6 +481,7 @@ async function runPlan(client: typeof Db, planId: string, actorId: string, opts:
     userId: actorId,
   });
   await refreshPlanCard(client, planId);
+  await publishAiPending(actorId);
   return client.aiActionPlan.findUniqueOrThrow({ where: { id: planId } });
 }
 
@@ -480,11 +500,16 @@ function argsSummary(action: AiActionName, args: Record<string, unknown>): { lab
     .map(([k, v]) => {
       const desc = props[k]?.description?.split(/[（(；;，,：:]/)[0]?.trim();
       const raw = typeof v === "string" ? v : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("、") : JSON.stringify(v);
-      return { label: desc && desc.length <= 12 ? desc : k, value: clipText(describeStepRefs(raw)) };
+      // 常见参数名一律显示中文标签（description / startAt / customerId…），其次取 Schema 描述，最后才回退到原参数名
+      return { label: planArgLabel(k, action) ?? (desc && desc.length <= 12 ? desc : k), value: clipText(describeStepRefs(planArgValue(k, raw, action))) };
     });
 }
 
-export function buildPlanCard(plan: Pick<AiActionPlan, "id" | "title" | "summary" | "status" | "steps" | "userId" | "currentStep" | "error">, drafts: DraftLite[], ownerName: string): Card {
+export function buildPlanCard(
+  plan: Pick<AiActionPlan, "id" | "title" | "summary" | "status" | "steps" | "userId" | "currentStep" | "error"> & Partial<Pick<AiActionPlan, "source" | "auditJson">>,
+  drafts: DraftLite[],
+  ownerName: string,
+): Card {
   const byId = new Map(drafts.map((d) => [d.id, d]));
   const steps: CardPlanStep[] = planSteps(plan).map((s) => {
     const meta = aiActionMeta(s.action);
@@ -524,7 +549,19 @@ export function buildPlanCard(plan: Pick<AiActionPlan, "id" | "title" | "summary
     title: plan.title,
     body: plan.summary ?? null,
     status: PLAN_STATUS_META[status],
-    plan: { id: plan.id, title: plan.title, summary: plan.summary ?? null, status, ownerId: plan.userId, ownerName, steps, currentStep: plan.currentStep ?? null, error: plan.error ?? null },
+    plan: {
+      id: plan.id,
+      title: plan.title,
+      summary: plan.summary ?? null,
+      status,
+      ownerId: plan.userId,
+      ownerName,
+      steps,
+      currentStep: plan.currentStep ?? null,
+      error: plan.error ?? null,
+      source: plan.source ?? null,
+      notice: parse<Partial<Audit>>(plan.auditJson ?? null, {}).notice ?? null,
+    },
   };
 }
 

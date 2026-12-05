@@ -8,6 +8,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { BOTS, type BotKey } from "@/lib/im/bots";
 import { buildPlainTiptapDoc, sendTextMessage } from "@/lib/im/service";
 import { sendImMessageTool } from "../../agent-proactive-tools";
+import { isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
 import { clip, iso, limitField, limitOf, names, snippet, ToolDenied } from "./common";
 
@@ -202,8 +203,9 @@ const sendMessage = defineWriteAction({
     .strict(),
   available: (ctx) => !!ctx.chat,
   guard: () => {},
-  // 内置助手：沿用主动发消息工具（白名单 + 授权时直发，否则生成待确认卡片）
-  override: async (ctx, input) => (ctx.source === "mcp" ? null : sendImMessageTool(ctx, { content: input.content, title: input.title, target: input.target ?? "" })),
+  // 内置助手：沿用主动发消息工具（白名单 + 授权时直发，否则生成待确认卡片）；定时巡检（无人值守）不走直发，只生成待拍板卡
+  override: async (ctx, input) =>
+    ctx.source === "mcp" || isUnattendedContext(ctx) ? null : sendImMessageTool(ctx, { content: input.content, title: input.title, target: input.target ?? "" }),
   async prepare(ctx, input) {
     let conversationId = input.conversationId?.trim() || "";
     const target = input.target?.trim() ?? "";

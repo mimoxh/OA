@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, ArrowUpRight, CheckCircle2, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowRight, ArrowUpRight, CheckCircle2, Info, RotateCcw, ShieldAlert, Sparkles, Zap } from "lucide-react";
 import type { Card, CardAction } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
@@ -97,12 +97,21 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
     });
 
   const diff = action.diff ?? [];
+  // 定时巡检生成的 L1 卡不直接执行，需本人确认（徽标不再写「直接执行」）；按个人信任策略免确认执行的 L2 回执单独标识
+  const riskBadge =
+    action.risk === "L1" && action.mode !== "direct"
+      ? { text: "L1 · 待拍板", cls: RISK_BADGE.L1.cls }
+      : action.trusted
+        ? { text: "L2 · 信任直执", cls: "bg-tag-purple text-tag-purple-ink" }
+        : RISK_BADGE[action.risk];
   return (
     <div
       className={cn("overflow-hidden rounded-lg border border-line bg-white shadow-card", fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full")}
       data-ai-action={action.name}
       data-ai-risk={action.risk}
       data-ai-status={status}
+      data-ai-trusted={action.trusted ? "" : undefined}
+      data-ai-source={action.source ?? undefined}
     >
       <div className="h-1" style={{ backgroundColor: STRIP[color] }} />
       <div className="p-3">
@@ -110,13 +119,25 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
           <span className="flex min-w-0 items-center gap-1 text-[11px] text-ink-3">
             <Sparkles className="size-3 shrink-0 text-accent" />
             <span className="truncate">AI · {draft.kindLabel}</span>
-            <span className={cn("shrink-0 rounded px-1 py-px text-[10px]", RISK_BADGE[action.risk].cls)}>{RISK_BADGE[action.risk].text}</span>
+            <span className={cn("shrink-0 rounded px-1 py-px text-[10px]", riskBadge.cls)}>{riskBadge.text}</span>
           </span>
           <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", STATUS_CLS[color])} data-ai-status-label>
             {statusLabel}
           </span>
         </div>
         <div className="mt-1 break-words text-[14px] font-semibold leading-snug text-ink">{card.title}</div>
+        {action.trusted && (
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-tag-purple px-2 py-1 text-xs text-tag-purple-ink" data-ai-trusted-badge>
+            <Zap className="mt-px size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">⚡ 已按个人信任策略自动执行（L2 免确认，执行前已按你的当前权限二次校验）</span>
+          </div>
+        )}
+        {action.notice && (
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-sidebar px-2 py-1 text-xs text-ink-2" data-ai-notice>
+            <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
+            <span className="min-w-0 break-words">{action.notice}</span>
+          </div>
+        )}
         {card.body && <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2">{card.body}</div>}
         {!!card.fields?.length && (
           <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-sidebar p-2">

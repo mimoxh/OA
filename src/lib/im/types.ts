@@ -150,6 +150,12 @@ export type CardAction = {
   undoneAt?: string | null;
   /** 执行结果摘要 */
   resultSummary?: string | null;
+  /** 按本人个人信任策略（AiTrustPolicy）免确认自动执行的 L2 回执 */
+  trusted?: boolean;
+  /** 来源 / 治理提示（定时巡检生成的建议、信任策略限流转为待确认等） */
+  notice?: string | null;
+  /** 来源：im | studio | schedule | mcp */
+  source?: string | null;
 };
 
 /** AI 写操作的待确认卡片：只有 ownerId 本人可以确认 / 取消（服务端同样校验） */
@@ -205,6 +211,10 @@ export type CardPlan = {
   steps: CardPlanStep[];
   currentStep?: number | null;
   error?: string | null;
+  /** 来源：im | studio | schedule | mcp */
+  source?: string | null;
+  /** 来源 / 治理提示（如定时巡检生成的计划） */
+  notice?: string | null;
 };
 
 export type Card = {

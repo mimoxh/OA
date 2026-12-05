@@ -1,5 +1,6 @@
 /**
- * 动作草稿 → IM 卡片（纯函数）：L1 执行回执卡（10 分钟内可撤销）、L2 Diff 待确认卡、L3 强确认卡。
+ * 动作草稿 → IM 卡片（纯函数）：L1 执行回执卡（10 分钟内可撤销）、L2 Diff 待确认卡、L3 强确认卡，
+ * 以及按个人信任策略免确认执行的 L2 回执（⚡ 标识）与定时巡检生成的待拍板卡（来源提示）。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { Card, CardAction } from "@/lib/im/types";
@@ -9,7 +10,8 @@ import type { ActionMode, ActionPreview, ActionResult, WriteRisk } from "./types
 export type ActionDraftLike = Pick<
   AiActionDraft,
   "id" | "kind" | "status" | "payload" | "result" | "error" | "userId" | "actionName" | "riskLevel" | "executionMode" | "diffJson" | "undoJson" | "undoneAt" | "decidedAt"
->;
+> &
+  Partial<Pick<AiActionDraft, "source" | "autoApproved">>;
 
 function parse<T>(json: string | null | undefined): T | null {
   try {
@@ -19,9 +21,13 @@ function parse<T>(json: string | null | undefined): T | null {
   }
 }
 
-/** L1 回执的撤销截止时间：只有直接执行、记录了撤销信息且尚未撤销的回执才可撤销 */
-export function undoDeadline(d: Pick<ActionDraftLike, "status" | "executionMode" | "undoJson" | "decidedAt" | "undoneAt">): Date | null {
-  if (d.status !== "CONFIRMED" || d.executionMode !== "direct" || !d.undoJson || !d.decidedAt || d.undoneAt) return null;
+/**
+ * 回执的撤销截止时间：直接执行（L1 / 信任策略免确认的 L2）或定时巡检生成、本人确认后执行的 L1 卡，
+ * 且记录了撤销信息、尚未撤销的才可撤销；人工确认的 L2 / L3 不可撤销。
+ */
+export function undoDeadline(d: Pick<ActionDraftLike, "status" | "executionMode" | "undoJson" | "decidedAt" | "undoneAt"> & { riskLevel?: string | null }): Date | null {
+  const direct = d.executionMode === "direct" || (d.executionMode === "confirm" && d.riskLevel === "L1");
+  if (d.status !== "CONFIRMED" || !direct || !d.undoJson || !d.decidedAt || d.undoneAt) return null;
   return new Date(d.decidedAt.getTime() + AI_ACTION_UNDO_WINDOW_MS);
 }
 
@@ -62,6 +68,9 @@ export function buildActionCard(d: ActionDraftLike, ownerName: string): Card {
     undoUntil: deadline ? deadline.toISOString() : null,
     undoneAt: d.undoneAt ? d.undoneAt.toISOString() : null,
     resultSummary: status === "UNDONE" ? (result?.undoSummary ?? "已撤销，已恢复执行前的状态") : status === "CONFIRMED" ? (result?.summary ?? null) : null,
+    trusted: !!d.autoApproved,
+    notice: preview.notice ?? null,
+    source: d.source ?? null,
   };
   return {
     template: "ai_draft",

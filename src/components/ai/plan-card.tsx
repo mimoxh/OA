@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, ArrowUpRight, Check, CircleDashed, Link2, Loader2, RotateCcw, ShieldAlert, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, ArrowUpRight, Check, CircleDashed, Info, Link2, Loader2, RotateCcw, ShieldAlert, Sparkles, X } from "lucide-react";
 import type { Card, CardPlanStep } from "@/lib/im/types";
-import { PLAN_STEP_STATUS_META } from "@/lib/ai/actions/plan-shared";
+import { PLAN_STEP_STATUS_META, planArgLabel } from "@/lib/ai/actions/plan-shared";
 import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { approveAiPlanAction, cancelAiPlanAction, retryAiPlanAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
@@ -139,6 +139,12 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
           </span>
         </div>
         <div className="mt-1 break-words text-[14px] font-semibold leading-snug text-ink">{plan.title}</div>
+        {plan.notice && (
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-sidebar px-2 py-1 text-xs text-ink-2" data-plan-notice>
+            <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
+            <span className="min-w-0 break-words">{plan.notice}</span>
+          </div>
+        )}
         {plan.summary && <div className="mt-1 break-words text-[13px] leading-relaxed text-ink-2">{plan.summary}</div>}
         <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
           {(["L1", "L2", "L3"] as const).map((r) =>
@@ -238,7 +244,10 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                       <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded bg-sidebar px-1.5 py-1 text-[11px]" data-step-args>
                         {s.args.map((a, i) => (
                           <span key={i} className="contents">
-                            <span className="text-ink-3">{a.label}</span>
+                            {/* 旧卡片里的英文参数名（如 description / startAt）同样显示为中文标签 */}
+                            <span className="text-ink-3" data-step-arg-label>
+                              {planArgLabel(a.label, s.action) ?? a.label}
+                            </span>
                             <span className="break-words text-ink">{a.value}</span>
                           </span>
                         ))}

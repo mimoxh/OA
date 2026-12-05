@@ -542,7 +542,9 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
         />
       </Field>
       {d.mode === "PROMPT" && (
-        <p className="-mt-1 text-xs leading-relaxed text-ink-3">以你的权限运行助手，只能使用只读查询工具（确有需要时最多创建 1 条一次性跟进提醒），最长 60 秒。</p>
+        <p className="-mt-1 text-xs leading-relaxed text-ink-3">
+          以你的权限运行助手：可调用只读查询工具；助手启用的写动作只生成待拍板卡片（发到与你的私聊并汇聚到「AI 协作中心」），确认后才执行；确有需要时最多创建 1 条一次性跟进提醒，最长 60 秒。
+        </p>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="消息标题" hint="可选，以三级标题显示在正文前">

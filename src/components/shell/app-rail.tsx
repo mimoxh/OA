@@ -7,6 +7,7 @@ import { ContextMenu as CM } from "radix-ui";
 import { toast } from "sonner";
 import {
   BookUser,
+  BotMessageSquare,
   CalendarDays,
   FileText,
   Inbox,
@@ -39,6 +40,7 @@ import type { RailProject, RailRecentDoc } from "@/lib/shell/rail";
 import { RECENT_DOC_EVENT } from "./rail-events";
 import { MobileTabBar } from "@/components/mobile/mobile-tab-bar";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
+import { useAiPendingCount } from "@/components/ai-studio/pending-count";
 
 export type ShellUser = {
   id: string;
@@ -168,6 +170,8 @@ export function AppRail({
   const studio = useAiStudio();
   const unread = useUnreadCount();
   const imUnread = useTotalUnread();
+  // 「AI 协作」角标：本人待拍板的单步卡 + 复合计划卡（ai.pending / ai.changed 实时刷新）
+  const aiPending = useAiPendingCount(!!studio?.enabled);
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
   const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
@@ -229,6 +233,7 @@ export function AppRail({
   const builtins = [
     { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), badge: badgeNode(imUnread) },
     { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), badge: badgeNode(unread) },
+    { id: "@studio", label: "AI 协作", href: "/studio", icon: <BotMessageSquare />, show: !!studio?.enabled, active: pathname.startsWith("/studio"), badge: badgeNode(aiPending) },
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },
@@ -284,7 +289,7 @@ export function AppRail({
   };
   return (
     <>
-    <MobileTabBar imUnread={imUnread} inboxUnread={unread} />
+    <MobileTabBar imUnread={imUnread} inboxUnread={unread} aiPending={aiPending} />
       <aside data-tauri-drag-region className="sticky top-0 flex h-screen w-16 shrink-0 flex-col items-center border-r border-line bg-sidebar max-md:hidden">
         <div className="pt-2">
           <Menu>
