@@ -56,6 +56,7 @@ export async function requirePageContainer(client: DbClient, spaceId: string, pa
   if (!parent || parent.spaceId !== spaceId || parent.deletedAt) throw new DocServiceError("父页面不存在");
   if (parent.kind === "database") throw new DocServiceError("请直接在多维表格中新建记录");
   if (parent.kind === "whiteboard") throw new DocServiceError("白板下不能创建子页面");
+  if (parent.kind === "file") throw new DocServiceError("文件下不能创建子页面");
 }
 
 /** 个人空间：只有主人本人可见，AI 在这里的写操作按低风险（L1）处理 */
@@ -122,12 +123,17 @@ export async function restoreDocument(client: DbClient, user: DocUser, id: strin
   return true;
 }
 
+function requirePatchable(doc: Pick<Document, "kind">) {
+  if (doc.kind === "file") throw new DocServiceError("上传的文件不支持修订正文，可先另存为在线文档后再修订");
+  if (doc.kind === "whiteboard" || doc.kind === "database") throw new DocServiceError("该类型的文档不支持修订正文");
+}
+
 export type DocPatchPreview = { before: string; after: string; baseHash: string };
 
 /** 预览修订（不落库）：返回修订前后片段与当前正文指纹（执行时作为乐观锁） */
 export async function previewDocPatch(client: DbClient, user: DocUser, documentId: string, patch: DocPatch): Promise<DocPatchPreview & { doc: Document }> {
   const { doc } = await requireDocWrite(client, user, documentId);
-  if (doc.kind === "whiteboard" || doc.kind === "database") throw new DocServiceError("该类型的文档不支持修订正文");
+  requirePatchable(doc);
   const current = parseContent(doc.content);
   const { before, after } = applyDocPatch(current, patch);
   return { doc, before, after, baseHash: docTextHash(current) };
@@ -161,7 +167,7 @@ async function writeContent(client: DbClient, doc: Pick<Document, "id" | "isTemp
  * 不能在数据库事务中调用（协同服务会在另一个连接里写库）。
  */
 export async function patchDocContent(client: DbClient, user: DocUser, documentId: string, patch: DocPatch, expectedHash: string | null = null): Promise<DocPatchResult> {
-  await requireDocWrite(client, user, documentId);
+  requirePatchable((await requireDocWrite(client, user, documentId)).doc);
   try {
     const r = await callCollab<{ ok: boolean; versionId: string; before: string; after: string }>("/apply-content", user.id, {
       documentId,
@@ -183,6 +189,7 @@ export async function restoreDocVersion(client: DbClient, user: DocUser, version
   if (!v) throw new DocServiceError("版本不存在");
   const { doc } = await requireDocWrite(client, user, v.documentId);
   if (doc.kind === "whiteboard") throw new DocServiceError("请通过白板历史版本恢复");
+  if (doc.kind === "file") throw new DocServiceError("上传的文件请通过文件历史版本恢复");
   try {
     await callCollab("/restore", user.id, { documentId: v.documentId, versionId });
     await client.aiDocEmbedding.deleteMany({ where: { documentId: doc.id } });

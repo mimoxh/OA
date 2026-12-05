@@ -6,6 +6,8 @@ import { db } from "@/lib/db";
 import { attachmentPath, parseAttachmentUrl } from "./attachments";
 import { parseContent, type JSONNode } from "./content";
 import { docToMarkdown } from "./markdown";
+import { parseFileMeta } from "./upload-formats";
+import { docFilePath } from "./upload-storage";
 import { parseWhiteboard, whiteboardAttachmentIds, whiteboardLinkContent, whiteboardText } from "./whiteboard/content";
 
 export class ZipExportError extends Error {
@@ -112,7 +114,19 @@ export async function buildDocsZip(spaceId: string, pages: ZipPage[], rootIds: s
   const refIds = new Set<string>();
   const parsed = new Map<string, JSONNode>();
   const whiteboardPaths = new Map<string, string>();
+  // 上传的原文件：放在 files/<文档 id>/<原文件名>，页面里保留提取的正文与原文件链接
+  const filePaths = new Map<string, { path: string; fileName: string; mediaType: string; bytes: Uint8Array }>();
   for (const p of ordered) {
+    if (p.kind === "file") {
+      const meta = parseFileMeta(p.content);
+      if (!meta) throw new ZipExportError("文件信息已损坏", 422);
+      const bytes = await readFile(docFilePath(meta.key)).catch(() => {
+        throw new ZipExportError(`原文件缺失：${meta.fileName}`, 503);
+      });
+      filePaths.set(p.id, { path: `files/${p.id}/${safeFileName(meta.fileName)}`, fileName: meta.fileName, mediaType: meta.mediaType, bytes });
+      parsed.set(p.id, { type: "doc", content: [] });
+      continue;
+    }
     if (p.kind === "whiteboard") {
       const scene = parseWhiteboard(p.content);
       if (!scene) throw new ZipExportError("白板内容无法读取", 422);
@@ -152,6 +166,11 @@ export async function buildDocsZip(spaceId: string, pages: ZipPage[], rootIds: s
   for (const att of attEntries.values()) {
     files[att.path] = att.bytes;
   }
+  for (const f of filePaths.values()) {
+    files[f.path] = f.bytes;
+    total += f.bytes.byteLength;
+    if (total > ZIP_MAX_BYTES) throw new ZipExportError("导出内容超过 200MB 限制", 413);
+  }
 
   const manifest = {
     format: EXPORT_FORMAT,
@@ -163,6 +182,7 @@ export async function buildDocsZip(spaceId: string, pages: ZipPage[], rootIds: s
         const path = whiteboardPaths.get(p.id);
         return path ? [{ path, fileName: `${safeFileName(p.title)}.whiteboard.json`, mediaType: "application/json" }] : [];
       }),
+      ...[...filePaths.values()].map((f) => ({ path: f.path, fileName: f.fileName, mediaType: f.mediaType })),
     ],
   };
 
@@ -185,7 +205,14 @@ export async function buildDocsZip(spaceId: string, pages: ZipPage[], rootIds: s
       files[whiteboardPath] = enc.encode(p.content);
       total += files[whiteboardPath].byteLength;
     }
-    const mdBytes = enc.encode(whiteboardPath ? `${md}\n[白板源数据](${rel(file, whiteboardPath)})\n` : md);
+    const original = filePaths.get(p.id);
+    const mdBytes = enc.encode(
+      whiteboardPath
+        ? `${md}\n[白板源数据](${rel(file, whiteboardPath)})\n`
+        : original
+          ? `${md}\n[原文件：${original.fileName.replace(/[[\]]/g, "")}](${rel(file, original.path)})\n`
+          : md,
+    );
     total += mdBytes.byteLength;
     if (total > ZIP_MAX_BYTES) throw new ZipExportError("导出内容超过 200MB 限制", 413);
     files[file] = mdBytes;

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ChevronRight, Copy, FilePlus2, FileUp, GitFork, Link2, Lock, MoreHorizontal, Palette, Pencil, Plus, Settings2, Star, StarOff, Table2, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Download, FilePlus2, FileText, FileUp, GitFork, Link2, Lock, MoreHorizontal, Palette, Pencil, Plus, Settings2, Star, StarOff, Table2, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { copyWithToast } from "@/lib/clipboard";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
@@ -13,6 +13,7 @@ import type { NavSpace, TreeDoc } from "@/lib/docs/queries";
 import { createDatabase, createDocument, createWhiteboard, duplicateDocument, moveDocument, toggleFavorite, trashDocument, updateDocument } from "@/app/(app)/docs/actions";
 import { SpaceFormDialog } from "./space-dialog";
 import { ImportDialog } from "./import-dialog";
+import { FormatBadge, hasDraggedFiles, UploadDialog, type UploadTarget } from "./upload-dialog";
 import { DOC_META_EVENT, type DocMetaDetail } from "./events";
 
 const EXPANDED_KEY = "docs:tree:expanded";
@@ -39,6 +40,9 @@ export function DocsTree({
   const [drop, setDrop] = useState<{ id: string; pos: DropPos | "end" } | null>(null);
   const [spaceDialog, setSpaceDialog] = useState(false);
   const [importTarget, setImportTarget] = useState<{ spaceId: string; parentId: string | null } | null>(null);
+  const [uploadTarget, setUploadTarget] = useState<(UploadTarget & { files?: File[] }) | null>(null);
+  // 从系统拖入文件时高亮的目标（页面行 id 或 space:<id>）
+  const [fileDrop, setFileDrop] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -102,6 +106,14 @@ export function DocsTree({
   const iconOf = (d: TreeDoc) =>
     (meta[d.id] && "icon" in meta[d.id] ? meta[d.id].icon : d.icon) || (d.kind === "database" ? "🗃️" : "📄");
 
+  /** 上传目标：拖到页面上传为其子文档；拖到多维表格 / 白板 / 文件上传到同一级 */
+  const uploadTargetOf = (d: TreeDoc): UploadTarget => {
+    const parentId = d.kind === "page" ? d.id : d.parentId;
+    const parent = parentId ? byId.get(parentId) : null;
+    const space = spaceById.get(d.spaceId);
+    return { spaceId: d.spaceId, parentId, label: [space ? `${space.icon} ${space.name}` : "", parent ? titleOf(parent) : ""].filter(Boolean).join(" / ") };
+  };
+
   const newPage = (spaceId: string, parentId?: string) =>
     run(() => createDocument({ spaceId, parentId }), {
       onSuccess: (d) => {
@@ -127,13 +139,21 @@ export function DocsTree({
     });
 
   const onRowDragOver = (e: DragEvent<HTMLDivElement>, d: TreeDoc) => {
+    if (!dragId && hasDraggedFiles(e)) {
+      if (!spaceById.get(d.spaceId)?.canEdit) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      const key = d.kind === "page" ? d.id : (d.parentId ?? `space:${d.spaceId}`);
+      if (fileDrop !== key) setFileDrop(key);
+      return;
+    }
     if (!dragId || dragId === d.id || isAncestorOf(dragId, d.id) || !spaceById.get(d.spaceId)?.canEdit) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     const r = e.currentTarget.getBoundingClientRect();
     const y = e.clientY - r.top;
     const pos: DropPos =
-      d.kind === "database" || d.kind === "whiteboard"
+      d.kind === "database" || d.kind === "whiteboard" || d.kind === "file"
         ? y < r.height * 0.5
           ? "before"
           : "after"
@@ -152,6 +172,12 @@ export function DocsTree({
 
   const onRowDrop = (e: DragEvent<HTMLDivElement>, d: TreeDoc) => {
     e.preventDefault();
+    if (!dragId && hasDraggedFiles(e)) {
+      setFileDrop(null);
+      const files = Array.from(e.dataTransfer.files);
+      if (files.length && spaceById.get(d.spaceId)?.canEdit) setUploadTarget({ ...uploadTargetOf(d), files });
+      return;
+    }
     const id = dragId;
     const pos = drop?.id === d.id ? drop.pos : null;
     finishDrag();
@@ -165,7 +191,7 @@ export function DocsTree({
 
   const renderDoc = (d: TreeDoc, depth: number, prefix: string, dnd: boolean): ReactNode => {
     const key = prefix + d.id;
-    const isLeaf = d.kind === "database" || d.kind === "whiteboard";
+    const isLeaf = d.kind === "database" || d.kind === "whiteboard" || d.kind === "file";
     const kids = isLeaf ? [] : (childrenMap.get(d.id) ?? []);
     const open = !isLeaf && isOpen(key, !prefix && currentAncestors.has(d.id));
     const active = currentId === d.id;
@@ -183,13 +209,13 @@ export function DocsTree({
           }}
           onDragEnd={finishDrag}
           onDragOver={dnd ? (e) => onRowDragOver(e, d) : undefined}
-          onDragLeave={dnd ? () => drop?.id === d.id && setDrop(null) : undefined}
+          onDragLeave={dnd ? () => (drop?.id === d.id && setDrop(null), fileDrop === d.id && setFileDrop(null)) : undefined}
           onDrop={dnd ? (e) => onRowDrop(e, d) : undefined}
           data-doc-id={d.id}
           className={cn(
             "group/row relative flex h-[30px] items-center gap-1 rounded-md pr-1 text-sm text-ink-2 transition-colors hover:bg-active/70",
             active && "bg-active/80 font-medium text-ink",
-            dropHere === "inside" && "bg-accent-soft ring-1 ring-accent/60",
+            (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-accent/60",
             dragId === d.id && "opacity-40",
           )}
           style={{ paddingLeft: 4 + depth * 14 }}
@@ -198,7 +224,7 @@ export function DocsTree({
           {dropHere === "after" && <span className="pointer-events-none absolute inset-x-1 -bottom-px h-0.5 rounded bg-accent" />}
           {isLeaf ? (
             <span className="flex size-5 shrink-0 items-center justify-center text-ink-3">
-              {d.kind === "whiteboard" ? <Palette className="size-3" /> : <Table2 className="size-3" />}
+              {d.kind === "whiteboard" ? <Palette className="size-3" /> : d.kind === "file" ? <FileText className="size-3" /> : <Table2 className="size-3" />}
             </span>
           ) : (
             <button
@@ -224,6 +250,7 @@ export function DocsTree({
             <Link href={`/docs/${d.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" draggable={false}>
               <span className="shrink-0 text-[15px] leading-none">{iconOf(d)}</span>
               <span className={cn("truncate", !(meta[d.id]?.title ?? d.title) && "text-ink-3")}>{titleOf(d)}</span>
+              {d.kind === "file" && d.badge && <FormatBadge family={null} label={d.badge} className="h-4 bg-hover px-1 text-[9px] text-ink-3" />}
             </Link>
           )}
           {renaming !== d.id && (
@@ -244,6 +271,7 @@ export function DocsTree({
                   })
                 }
                 onImport={() => setImportTarget({ spaceId: d.spaceId, parentId: d.id })}
+                onUpload={() => setUploadTarget(uploadTargetOf(d))}
                 onNewDatabase={() => newDatabase(d.spaceId, d.id)}
                 onNewWhiteboard={() => newWhiteboard(d.spaceId, d.id)}
               />
@@ -323,20 +351,32 @@ export function DocsTree({
             <div key={s.id}>
               <div
                 onDragOver={(e) => {
+                  if (!dragId && hasDraggedFiles(e) && s.canEdit) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    if (fileDrop !== `space:${s.id}`) setFileDrop(`space:${s.id}`);
+                    return;
+                  }
                   if (!dragId || !s.canEdit) return;
                   e.preventDefault();
                   if (!dropEnd) setDrop({ id: `space:${s.id}`, pos: "end" });
                 }}
-                onDragLeave={() => dropEnd && setDrop(null)}
+                onDragLeave={() => (dropEnd && setDrop(null), fileDrop === `space:${s.id}` && setFileDrop(null))}
                 onDrop={(e) => {
                   e.preventDefault();
+                  if (!dragId && hasDraggedFiles(e)) {
+                    setFileDrop(null);
+                    const files = Array.from(e.dataTransfer.files);
+                    if (files.length && s.canEdit) setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}`, files });
+                    return;
+                  }
                   const id = dragId;
                   finishDrag();
                   if (id) run(() => moveDocument({ id, spaceId: s.id, position: "end" }), { success: `已移动到「${s.name}」` });
                 }}
                 className={cn(
                   "group/row flex h-[30px] items-center gap-1 rounded-md pl-1 pr-1 text-sm text-ink-2 hover:bg-active/70",
-                  dropEnd && "bg-accent-soft ring-1 ring-accent/60",
+                  (dropEnd || fileDrop === `space:${s.id}`) && "bg-accent-soft ring-1 ring-accent/60",
                 )}
               >
                 <button
@@ -360,6 +400,17 @@ export function DocsTree({
                   >
                     <Settings2 className="size-3.5" />
                   </Link>
+                  {s.canEdit && (
+                    <button
+                      type="button"
+                      title="上传 / 导入文档…"
+                      onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
+                      className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                      data-upload-space={s.id}
+                    >
+                      <Upload className="size-3.5" />
+                    </button>
+                  )}
                   {s.canEdit && (
                     <button
                       type="button"
@@ -401,6 +452,19 @@ export function DocsTree({
                     </button>
                   )}
                 </div>
+                {/* 手机上没有悬停：单独常显一个上传入口 */}
+                {s.canEdit && (
+                  <button
+                    type="button"
+                    title="上传 / 导入文档…"
+                    aria-label="上传 / 导入文档"
+                    onClick={() => setUploadTarget({ spaceId: s.id, parentId: null, label: `${s.icon} ${s.name}` })}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 active:bg-active md:hidden"
+                    data-upload-space-mobile={s.id}
+                  >
+                    <Upload className="size-4" />
+                  </button>
+                )}
               </div>
               {open && (
                 <div>
@@ -428,6 +492,9 @@ export function DocsTree({
       <SpaceFormDialog open={spaceDialog} onOpenChange={setSpaceDialog} />
       {importTarget && (
         <ImportDialog spaceId={importTarget.spaceId} parentId={importTarget.parentId} open onOpenChange={(v) => !v && setImportTarget(null)} />
+      )}
+      {uploadTarget && (
+        <UploadDialog target={uploadTarget} initialFiles={uploadTarget.files} open onOpenChange={(v) => !v && setUploadTarget(null)} />
       )}
     </div>
   );
@@ -503,6 +570,7 @@ function RowMenu({
   onDuplicate,
   onTrash,
   onImport,
+  onUpload,
   onNewDatabase,
   onNewWhiteboard,
 }: {
@@ -514,6 +582,7 @@ function RowMenu({
   onDuplicate: () => void;
   onTrash: () => void;
   onImport: () => void;
+  onUpload: () => void;
   onNewDatabase: () => void;
   onNewWhiteboard: () => void;
 }) {
@@ -558,8 +627,18 @@ function RowMenu({
           </MenuItem>
         )}
         {canCreateUnder && (
+          <MenuItem icon={<Upload />} onSelect={onUpload}>
+            上传文件到此页面下
+          </MenuItem>
+        )}
+        {canCreateUnder && (
           <MenuItem icon={<FileUp />} onSelect={onImport}>
             导入到此页面下
+          </MenuItem>
+        )}
+        {doc.kind === "file" && (
+          <MenuItem icon={<Download />} onSelect={() => window.open(`/api/docs/${doc.id}/file?download=1`, "_blank", "noopener")}>
+            下载原文件
           </MenuItem>
         )}
         {canEdit && (

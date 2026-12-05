@@ -16,6 +16,8 @@ import { createDatabaseRecord } from "@/lib/docs/database/server";
 import { findTemplate } from "@/lib/docs/templates";
 import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
 import * as docService from "@/lib/docs/service";
+import { restoreFileVersion, UploadError } from "@/lib/docs/upload";
+import { cleanupDocFiles, fileKeysOfDocs } from "@/lib/docs/upload-storage";
 import { EMPTY_WHITEBOARD, WHITEBOARD_ICON } from "@/lib/docs/whiteboard/content";
 import { getWhiteboardReferences, requireWhiteboardScene, writeWhiteboard } from "@/lib/docs/whiteboard/server";
 
@@ -65,6 +67,7 @@ export async function createDocument(input: z.input<typeof createSchema>) {
     } else if (v.templateDocId) {
       const t = await requireDocRead(user, v.templateDocId);
       if (t.doc.kind === "whiteboard") throw new Error("白板不能作为页面模板");
+      if (t.doc.kind === "file") throw new Error("上传的文件不能作为页面模板");
       title = title || t.doc.title;
       icon = t.doc.icon;
       content = t.doc.content;
@@ -137,7 +140,7 @@ export async function updateDocument(input: z.input<typeof updateSchema>) {
     if (v.cover !== undefined) data.cover = v.cover || null;
     if (v.fullWidth !== undefined) data.fullWidth = v.fullWidth;
     await db.document.update({ where: { id: v.id }, data: { ...data, updatedById: user.id } });
-    if (!v.silent && doc.kind !== "whiteboard") await broadcastToDoc(user.id, v.id, { type: "meta", ...data });
+    if (!v.silent && doc.kind !== "whiteboard" && doc.kind !== "file") await broadcastToDoc(user.id, v.id, { type: "meta", ...data });
     revalidateDocs();
     return null;
   });
@@ -178,6 +181,7 @@ export async function moveDocument(input: z.input<typeof moveSchema>) {
         throw new Error("不能将页面移入多维表格中");
       }
       if (v.position === "inside" && target.kind === "whiteboard") throw new Error("不能将页面移入白板");
+      if (v.position === "inside" && target.kind === "file") throw new Error("不能将页面移入文件");
       spaceId = target.spaceId;
       parentId = v.position === "inside" ? target.id : target.parentId;
     }
@@ -230,11 +234,14 @@ export async function restoreDocument(id: string) {
 }
 
 async function purge(ids: string[]) {
+  // 上传的原文件（含历史版本）在彻底删除后清理，仍被其他文档引用的文件保留
+  const fileKeys = await fileKeysOfDocs(db, ids);
   await db.$transaction(async (tx) => {
     await tx.comment.deleteMany({ where: { targetType: "document", targetId: { in: ids } } });
     await tx.document.updateMany({ where: { parentId: { in: ids } }, data: { parentId: null } });
     await tx.document.deleteMany({ where: { id: { in: ids } } });
   });
+  await cleanupDocFiles(db, fileKeys);
 }
 
 export async function deleteDocumentForever(id: string) {
@@ -267,6 +274,7 @@ export async function emptyTrash() {
 export async function duplicateDocument(id: string) {
   return runAction("docs:edit", async (user) => {
     const { doc } = await requireDocRead(user, id);
+    if (doc.kind === "file") throw new Error("上传的文件不支持创建副本，可下载后重新上传");
     if (doc.kind !== "page") throw new Error("多维表格和记录行请使用表格内复制功能");
     await requireSpaceEdit(user, doc.spaceId);
     const copy = await db.$transaction(async (tx) => {
@@ -302,6 +310,7 @@ export async function saveAsTemplate(id: string) {
   return runAction("docs:edit", async (user) => {
     const { doc } = await requireDocRead(user, id);
     if (doc.kind === "whiteboard") throw new Error("白板不能作为页面模板");
+    if (doc.kind === "file") throw new Error("上传的文件不能保存为模板");
     await requireSpaceEdit(user, doc.spaceId);
     await db.document.create({
       data: {
@@ -390,6 +399,7 @@ export async function deleteSpace(id: string) {
       db.document.findMany({ where: { spaceId: id }, select: { id: true } }),
       db.documentAttachment.findMany({ where: { spaceId: id }, select: { id: true } }),
     ]);
+    const fileKeys = await fileKeysOfDocs(db, docs.map((d) => d.id));
     await db.$transaction(async (tx) => {
       if (docs.length) {
         const ids = docs.map((d) => d.id);
@@ -399,6 +409,7 @@ export async function deleteSpace(id: string) {
       await tx.space.delete({ where: { id } });
     });
     await Promise.all(atts.map((a) => unlink(attachmentPath(a.id)).catch(() => {})));
+    await cleanupDocFiles(db, fileKeys);
     revalidateDocs();
     return null;
   });
@@ -606,6 +617,7 @@ export async function saveVersion(input: z.input<typeof saveVersionSchema>) {
   return runAction("docs:edit", async (user) => {
     const v = saveVersionSchema.parse(input);
     const { doc } = await requireDocWrite(user, v.documentId);
+    if (doc.kind === "file") throw new Error("上传的文件请使用「上传新版本」保存历史版本");
     if (doc.kind === "whiteboard") {
       requireWhiteboardScene(doc.content);
       await db.documentVersion.create({
@@ -628,7 +640,13 @@ export async function restoreVersion(versionId: string) {
     const v = await db.documentVersion.findUnique({ where: { id: versionId } });
     if (!v) throw new Error("版本不存在");
     const { doc } = await requireDocWrite(user, v.documentId);
-    if (doc.kind === "whiteboard") {
+    if (doc.kind === "file") {
+      try {
+        await restoreFileVersion(user, doc.id, versionId);
+      } catch (e) {
+        throw e instanceof UploadError ? new Error(e.message) : e;
+      }
+    } else if (doc.kind === "whiteboard") {
       const current = requireWhiteboardScene(doc.content);
       const previous = requireWhiteboardScene(v.content);
       await writeWhiteboard(user, doc, current.revision, previous.elements, v.title);

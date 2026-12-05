@@ -99,6 +99,7 @@ async function restoreVersion(instance: Hocuspocus, body: Record<string, unknown
   const { user, doc, canWrite } = await authorize(body.token, body.documentId);
   if (!canWrite) throw new HttpError(403, "没有编辑权限");
   if (doc.kind === "whiteboard") throw new HttpError(400, "请通过白板历史版本恢复");
+  if (doc.kind === "file") throw new HttpError(400, "上传的文件请通过文件历史版本恢复");
   const version = await db.documentVersion.findUnique({ where: { id: String(body.versionId ?? "") } });
   if (!version || version.documentId !== doc.id) throw new HttpError(404, "版本不存在");
 
@@ -132,7 +133,7 @@ async function restoreVersion(instance: Hocuspocus, body: Record<string, unknown
 async function applyContent(instance: Hocuspocus, body: Record<string, unknown>) {
   const { user, doc, canWrite } = await authorize(body.token, body.documentId);
   if (!canWrite) throw new HttpError(403, "没有编辑权限");
-  if (doc.kind === "whiteboard" || doc.kind === "database") throw new HttpError(400, "该类型的文档不支持修订正文");
+  if (doc.kind === "whiteboard" || doc.kind === "database" || doc.kind === "file") throw new HttpError(400, "该类型的文档不支持修订正文");
   const mode = String(body.mode ?? "") as DocPatchMode;
   if (!DOC_PATCH_MODES.includes(mode)) throw new HttpError(400, "不支持的修订方式");
   const patch = { mode, markdown: typeof body.markdown === "string" ? body.markdown : "", heading: typeof body.heading === "string" ? body.heading : null };

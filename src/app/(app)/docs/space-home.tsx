@@ -12,6 +12,8 @@ import { getAllActiveUsers } from "@/lib/docs/queries";
 import { NewDatabaseButton, NewPageButton, NewWhiteboardButton } from "@/components/docs/buttons";
 import { SpaceActions, SpaceDeleteButton, SpaceExportButton, SpaceMembers, TemplateGallery } from "@/components/docs/space-manage";
 import { SpaceSettingsForm } from "@/components/docs/space-dialog";
+import { FormatBadge, UploadDocsButton, UploadDropZone } from "@/components/docs/upload-dialog";
+import { parseFileMeta, uploadFormatOf } from "@/lib/docs/upload-formats";
 
 export async function SpaceHome({ user, spaceId, settings = false }: { user: CurrentUser; spaceId: string; settings?: boolean }) {
   const r = await getSpaceAccess(user, spaceId);
@@ -45,6 +47,16 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
     access.canManage && !personal ? getAllActiveUsers() : Promise.resolve([]),
     db.project.findUnique({ where: { spaceId }, select: { id: true, name: true } }),
   ]);
+
+  const fileIds = docs.filter((d) => d.kind === "file").map((d) => d.id);
+  const fileFormats = new Map(
+    (fileIds.length ? await db.document.findMany({ where: { id: { in: fileIds } }, select: { id: true, content: true } }) : []).map((f) => {
+      const meta = parseFileMeta(f.content);
+      const format = meta ? uploadFormatOf(meta.fileName) : null;
+      return [f.id, { family: format?.family ?? null, badge: format?.badge ?? meta?.ext.toUpperCase() ?? "FILE" }] as const;
+    }),
+  );
+  const uploadTarget = { spaceId: space.id, parentId: null, label: `${space.icon} ${space.name}` };
 
   const ROLE_ORDER: Record<string, number> = { owner: 0, editor: 1, viewer: 2 };
   members.sort((a, b) => (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9));
@@ -194,12 +206,13 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
 
         <div className="grid grid-cols-1 gap-x-10 lg:grid-cols-[1fr_300px]">
           <div className="min-w-0">
-            <Section title="页面" className="mt-0">
+            <Section title="页面" className="mt-0" actions={access.canEdit ? <UploadDocsButton target={uploadTarget} variant="ghost" /> : undefined}>
+              <UploadDropZone target={uploadTarget} disabled={!access.canEdit}>
               {ordered.length === 0 ? (
                 <EmptyState
                   icon="📄"
                   title="空间里还没有页面"
-                  description={access.canEdit ? "新建一个页面，或者从下方模板开始" : undefined}
+                  description={access.canEdit ? "新建一个页面、从下方模板开始，或把文件拖到这里上传" : undefined}
                   action={access.canEdit ? <NewPageButton spaceId={space.id} /> : undefined}
                 />
               ) : (
@@ -215,6 +228,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
                       <span className="min-w-0 flex-1 truncate text-sm text-ink">{d.title || "无标题"}</span>
                       {d.kind === "database" && <Badge color="blue">多维表格</Badge>}
                       {d.kind === "whiteboard" && <Badge color="blue">白板</Badge>}
+                      {d.kind === "file" && <FormatBadge family={fileFormats.get(d.id)?.family} label={fileFormats.get(d.id)?.badge ?? "FILE"} />}
                       {d.updatedBy && (
                         <span className="hidden shrink-0 items-center gap-1 text-xs text-ink-3 sm:flex">
                           <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={16} />
@@ -228,6 +242,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
                   ))}
                 </div>
               )}
+              </UploadDropZone>
             </Section>
 
             <Section title="模板">

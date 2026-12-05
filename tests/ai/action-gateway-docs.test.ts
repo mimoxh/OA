@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- 断言工具返回的任意 JSON */
 import "./setup-db";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { createPersonalSpace } from "@/lib/docs/personal";
 import { extractText, parseContent } from "@/lib/docs/content";
 import { applyDocPatch, docTextHash, findSection } from "@/lib/docs/patch";
+import * as docService from "@/lib/docs/service";
 import { markdownJson } from "@/lib/ai/actions/domains/docs";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { confirmDraft, cancelDraft } from "@/lib/ai/drafts";
@@ -222,6 +224,61 @@ describe("云文档域：修订正文 docs_patch_content", () => {
     await assert.rejects(undoActionDraft(db, r.result.draftId, ids.bob), /只有发起人本人/);
     await assert.rejects(undoActionDraft(db, r.result.draftId, ids.alice, new Date(Date.now() + 11 * 60_000)), /已超过 10 分钟/);
     assert.match((await db.document.findUniqueOrThrow({ where: { id: ids.note } })).text, /置顶/, "超时撤销不改动文档");
+  });
+});
+
+describe("云文档域：上传的原文件（kind = file）", () => {
+  const meta = (version: number, fileName: string) =>
+    JSON.stringify({ type: "oa-file", v: 1, key: randomUUID(), fileName, ext: "pdf", family: "pdf", mediaType: "application/pdf", size: 1024, sha256: "", version, uploadedById: ids.alice, uploadedAt: new Date().toISOString(), textStatus: "ok", textChars: 22 });
+
+  before(async () => {
+    ids.file = (await db.document.create({ data: { spaceId: ids.alicePersonal, kind: "file", title: "合同扫描件.pdf", content: meta(2, "合同扫描件.pdf"), text: "甲方乙方回款条款 FILEUNIQUE2468", createdById: ids.alice } })).id;
+    ids.fileVersion = (await db.documentVersion.create({ data: { documentId: ids.file, title: "合同扫描件.pdf", content: meta(1, "合同扫描件-v1.pdf"), createdById: ids.alice } })).id;
+  });
+
+  it("docs_list_tree / docs_search / docs_read 正常列出、检索与读取文件（提取的全文）", async () => {
+    const ctx = await f.ctx("alice");
+    const tree = await f.call(ctx, "docs_list_tree");
+    assert.equal(tree.ok, true, JSON.stringify(tree.result));
+    assert.equal(tree.result.tree.find((n: any) => n.id === ids.file)?.kind, "file");
+    const hit = await f.call(ctx, "docs_search", { query: "FILEUNIQUE2468" });
+    assert.deepEqual(hit.result.items.map((d: any) => d.id), [ids.file]);
+    const read = await f.call(ctx, "docs_read", { documentId: ids.file });
+    assert.equal(read.ok, true, JSON.stringify(read.result));
+    assert.equal(read.result.kind, "file");
+    assert.match(read.result.text, /回款条款/);
+    assert.deepEqual(read.result.outline, []);
+  });
+
+  it("不能在文件下新建页面，也不能修订文件正文或经正文版本恢复：文件元数据与历史版本保持不变", async () => {
+    const ctx = await f.ctx("alice");
+    const before = await db.document.findUniqueOrThrow({ where: { id: ids.file } });
+    const drafts = await db.aiActionDraft.count();
+    const versions = await db.documentVersion.count({ where: { documentId: ids.file } });
+    const child = await f.call(ctx, "docs_create_page", { title: "附件说明", content: "说明", parentId: ids.file });
+    assert.equal(child.ok, false);
+    assert.match(child.result.error, /文件下不能创建子页面/);
+    const patch = await f.call(ctx, "docs_patch_content", { documentId: ids.file, mode: "append", content: "不应写入" });
+    assert.equal(patch.ok, false);
+    assert.match(patch.result.error, /上传的文件不支持修订正文/);
+    await assert.rejects(docService.patchDocContent(db, ctx.user, ids.file, { mode: "replace_all", markdown: "不应写入" }), /上传的文件不支持修订正文/);
+    await assert.rejects(docService.restoreDocVersion(db, ctx.user, ids.fileVersion), /文件历史版本/);
+    const after = await db.document.findUniqueOrThrow({ where: { id: ids.file } });
+    assert.equal(after.content, before.content, "文件元数据未被覆盖");
+    assert.equal(after.text, before.text);
+    assert.equal(after.ydoc, null);
+    assert.equal(await db.aiActionDraft.count(), drafts);
+    assert.equal(await db.documentVersion.count({ where: { documentId: ids.file } }), versions);
+  });
+
+  it("移入回收站与恢复（页面操作与 AI 撤销共用的服务）对文件同样有效", async () => {
+    const ctx = await f.ctx("alice");
+    const listed = async () => (await f.call(ctx, "docs_list_tree")).result.tree.some((n: any) => n.id === ids.file);
+    const { ids: trashed } = await docService.trashDocument(db, ctx.user, ids.file);
+    assert.deepEqual(trashed, [ids.file]);
+    assert.equal(await listed(), false, "回收站中的文件不再出现在目录树中");
+    assert.equal(await docService.restoreDocument(db, ctx.user, ids.file), true);
+    assert.equal(await listed(), true);
   });
 });
 
