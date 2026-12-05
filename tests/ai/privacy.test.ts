@@ -114,7 +114,7 @@ describe("内置 AI：创建者隔离与 API Key 保护", () => {
     assert.equal(a.hermesConnections[0].apiKeyMask, "已配置 (••••ALIC)");
     assert.deepEqual(a.myAgents.map((x) => x.id), [alicePrivate.id]);
     assert.deepEqual(a.systemProviders, [], "普通成员不返回系统服务的地址与密钥信息");
-    assert.ok(a.providerOptions.some((p) => p.id === systemProvider.id));
+    assert.ok(!a.providerOptions.some((p) => p.id === systemProvider.id), "普通成员建助手的下拉框不含系统级服务");
 
     for (const key of ["bob", "admin"]) {
       const d = await loadAiSettings(db, await v(key));

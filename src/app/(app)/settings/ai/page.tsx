@@ -36,13 +36,16 @@ export default async function AiSettingsPage({ searchParams }: PageProps<"/setti
       : {};
   const formData = { providerOptions: data.providerOptions, canManageShared: data.canManageShared, roles: data.roles };
   const agentCount = data.myAgents.length + new Set([...data.sharedAgents, ...data.availableAgents].map((a) => a.id)).size;
+  // 引导流程的一次性参数：?new= 直接打开对应的新建表单；then=agent 保存服务后回到「新建 Agent」并预选 provider
+  const autoNew = typeof sp.new === "string" ? sp.new : null;
+  const backToAgent = sp.then === "agent";
   const action =
     tab === "agents" ? (
-      <NewAgentButton data={formData} />
+      <NewAgentButton data={formData} autoOpen={autoNew === "agent"} presetProviderId={typeof sp.provider === "string" ? sp.provider : null} />
     ) : tab === "hermes" ? (
-      <NewHermesConnectionButton canManageShared={data.canManageShared} />
+      <NewHermesConnectionButton canManageShared={data.canManageShared} autoOpen={autoNew === "hermes"} backToAgent={backToAgent} />
     ) : tab === "providers" ? (
-      <NewProviderButton canManageShared={data.canManageShared} />
+      <NewProviderButton canManageShared={data.canManageShared} autoOpen={autoNew === "provider"} backToAgent={backToAgent} />
     ) : null;
 
   return (

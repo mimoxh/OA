@@ -28,6 +28,7 @@ import {
   updateHermesProfileAction,
 } from "@/app/(app)/settings/ai/actions";
 import { HermesPairSyncButton } from "./ai-hermes-pair";
+import { agentDraftUrl, useGuidedOpen } from "./ai-agent-guide";
 
 type ConnectionForm = {
   name: string;
@@ -140,10 +141,11 @@ function ConnectionFields({
   );
 }
 
-/** 新建连接：先建连接 + 默认 profile，再在卡片里发现 / 添加其他 profile */
-export function NewHermesConnectionButton({ canManageShared }: { canManageShared: boolean }) {
+/** 新建连接：先建连接 + 默认 profile，再在卡片里发现 / 添加其他 profile；从「新建 Agent」引导进入时保存后回到新建助手 */
+export function NewHermesConnectionButton({ canManageShared, autoOpen, backToAgent }: { canManageShared: boolean; autoOpen?: boolean; backToAgent?: boolean }) {
+  const router = useRouter();
   const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, guided } = useGuidedOpen(autoOpen, backToAgent);
   const [form, setForm] = useState(blankConnection);
   return (
     <Dialog
@@ -184,7 +186,14 @@ export function NewHermesConnectionButton({ canManageShared }: { canManageShared
                       enabled: form.enabled,
                       hermesDashboardUrl: form.dashboardUrl || null,
                     }),
-                  { success: `已添加「${form.name}」`, onSuccess: () => setOpen(false) },
+                  {
+                    success: guided ? `已添加「${form.name}」，接着创建你的助手` : `已添加「${form.name}」`,
+                    refresh: !guided,
+                    onSuccess: (r) => {
+                      setOpen(false);
+                      if (guided) router.push(agentDraftUrl(r.id));
+                    },
+                  },
                 )
               }
             >
@@ -687,7 +696,7 @@ export function AiHermesTab({ data }: { data: AiSettingsData }) {
             要连长期记忆也互不干扰，请在 Hermes 中新建 profile（<code>hermes profile create &lt;name&gt;</code>），在 OA 里添加同名 profile，再为它创建助手。
           </p>
           <p className="flex items-center gap-1">
-            <UserRound className="size-3.5" /> 共享 Agent 只能使用系统级连接；个人连接的 Key 与其他成员完全隔离。
+            <UserRound className="size-3.5" /> 系统级连接仅 AI 管理员可用来创建助手（共享 Agent 只能使用系统级连接）；个人连接与 Key 仅你本人可用，与其他成员完全隔离。
           </p>
           <p className="flex items-center gap-1 break-all">
             <KeyRound className="size-3.5" /> 每个 profile 的 Key 只能在它的 <code>~/.hermes/.env</code> 或 <code>~/.hermes/profiles/&lt;name&gt;/.env</code> 中配置，跨 profile 使用会被 Hermes 拒绝（401）。

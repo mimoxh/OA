@@ -146,7 +146,7 @@ export const PERMISSION_GROUPS = [
       {
         key: "ai:use",
         label: "内置 AI 助手",
-        description: "使用可见的 AI Agent（Hermes / OpenAI 兼容），创建个人模型服务与私有 Agent；个人配置与密钥严格仅本人可见",
+        description: "使用可见的 AI Agent（Hermes / OpenAI 兼容），创建个人模型服务，并用本人的个人模型服务创建私有 Agent；个人配置与密钥严格仅本人可见",
       },
     ],
   },
@@ -165,7 +165,7 @@ export const PERMISSION_GROUPS = [
       {
         key: "settings:ai",
         label: "AI 服务与共享 Agent 管理",
-        description: "管理系统级 AI 模型服务（Hermes / OpenAI 兼容）与全员 / 指定角色可见的共享 Agent；看不到他人的个人配置",
+        description: "管理系统级 AI 模型服务（Hermes / OpenAI 兼容）与全员 / 指定角色可见的共享 Agent，仅此权限可用系统级模型服务创建 Agent；看不到他人的个人配置",
         danger: true,
       },
     ],
