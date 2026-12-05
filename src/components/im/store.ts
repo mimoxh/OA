@@ -2,12 +2,14 @@
 
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
+import type { BotWorkingState, ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
+import { botStatusKey, botStatusScopeKey } from "@/lib/im/webhook-bot-status-shared";
 import { showDesktopNotification } from "@/lib/im/desktop-notify";
 import { clearMobileNotifications, isMobileApp, showMobileNotification, type MobilePushChannelKey } from "@/lib/mobile-bridge";
 import { randomId } from "@/lib/client-id";
 import { subscribeRealtime, type RealtimeEvent } from "@/components/realtime/provider";
 import {
+  dismissWebhookBotStatusAction as dismissWebhookBotStatusActionRaw,
   editMessageAction as editMessageActionRaw,
   markConversationRead as markConversationReadRaw,
   sendFileMessage as sendFileMessageRaw,
@@ -36,6 +38,7 @@ const sendFileMessage = safe(sendFileMessageRaw);
 const editMessageAction = safe(editMessageActionRaw);
 const toggleMessageReaction = safe(toggleMessageReactionRaw);
 const markConversationRead = safe(markConversationReadRaw);
+const dismissWebhookBotStatusAction = safe(dismissWebhookBotStatusActionRaw);
 
 /** AI Studio 发送时附带的页面情境指针 */
 export type SendExtra = { pageContext?: { route: string; entityType: string; entityId: string | null } | null };
@@ -66,6 +69,10 @@ export type ThreadState = {
   loading: boolean;
 };
 export type GroupMember = UserLite & { role: string; lastReadSeq?: number };
+export type ClientBotStatus = BotWorkingState & {
+  /** 超过服务端 expiresAt 时在当前打开的会话内收敛为温和超时提示 */
+  timedOut?: boolean;
+};
 
 type ImState = {
   meId: string | null;
@@ -75,6 +82,7 @@ type ImState = {
   threads: Map<string, ThreadState>;
   members: Map<string, GroupMember[]>;
   typing: Map<string, Map<string, number>>;
+  botStatuses: Map<string, ClientBotStatus>;
   online: Set<string>;
   drafts: Map<string, unknown>;
   /** 当前用户给联系人设置的私有备注：userId → 备注（整体替换，保证快照引用稳定） */
@@ -90,6 +98,7 @@ const state: ImState = {
   threads: new Map(),
   members: new Map(),
   typing: new Map(),
+  botStatuses: new Map(),
   online: new Set(),
   drafts: new Map(),
   remarks: {},
@@ -100,6 +109,9 @@ const state: ImState = {
 let sortedConvs: ConversationDTO[] = [];
 let unreadTotal = 0;
 const typingLists = new Map<string, string[]>();
+const botStatusesByScope = new Map<string, ClientBotStatus[]>();
+const botStatusesByConv = new Map<string, ClientBotStatus[]>();
+let botStatusExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 
 const subs = new Set<() => void>();
 function emit() {
@@ -226,12 +238,108 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T | null> 
   }
 }
 
+function rebuildBotStatusCaches() {
+  botStatusesByScope.clear();
+  botStatusesByConv.clear();
+  let earliestExp = Infinity;
+  const sorted = [...state.botStatuses.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  for (const item of sorted) {
+    const scope = botStatusScopeKey(item.conversationId, item.threadRootId);
+    const scopeList = botStatusesByScope.get(scope);
+    if (scopeList) scopeList.push(item);
+    else botStatusesByScope.set(scope, [item]);
+
+    if (!item.timedOut) {
+      const convList = botStatusesByConv.get(item.conversationId);
+      if (convList) convList.push(item);
+      else botStatusesByConv.set(item.conversationId, [item]);
+
+      const exp = Date.parse(item.expiresAt);
+      if (Number.isFinite(exp) && exp < earliestExp) earliestExp = exp;
+    }
+  }
+  if (botStatusExpiryTimer) {
+    clearTimeout(botStatusExpiryTimer);
+    botStatusExpiryTimer = null;
+  }
+  if (Number.isFinite(earliestExp)) {
+    const delay = Math.max(50, Math.min(earliestExp - Date.now() + 40, 2_147_483_647));
+    botStatusExpiryTimer = setTimeout(() => {
+      botStatusExpiryTimer = null;
+      sweepExpiredBotStatuses();
+    }, delay);
+  }
+}
+
+function sweepExpiredBotStatuses() {
+  const now = Date.now();
+  let changed = false;
+  for (const [key, item] of state.botStatuses) {
+    if (item.timedOut) continue;
+    const exp = Date.parse(item.expiresAt);
+    if (Number.isFinite(exp) && exp > now) continue;
+    changed = true;
+    if (item.state === "failed" || state.activeConvId !== item.conversationId) {
+      state.botStatuses.delete(key);
+    } else {
+      state.botStatuses.set(key, { ...item, timedOut: true });
+    }
+  }
+  if (changed) {
+    rebuildBotStatusCaches();
+    emit();
+  }
+}
+
+function upsertClientBotStatus(incoming: BotWorkingState): boolean {
+  const exp = Date.parse(incoming.expiresAt);
+  if (!Number.isFinite(exp) || exp <= Date.now()) return false;
+  const key = botStatusKey(incoming.conversationId, incoming.threadRootId, incoming.botUserId);
+  const existing = state.botStatuses.get(key);
+  if (existing && !existing.timedOut) {
+    const existingTs = Date.parse(existing.updatedAt);
+    const incomingTs = Date.parse(incoming.updatedAt);
+    if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && incomingTs < existingTs) {
+      return false;
+    }
+  }
+  state.botStatuses.set(key, { ...incoming, timedOut: false });
+  return true;
+}
+
+function clearClientBotStatus(conversationId: string, threadRootId: string | null, botUserId: string): boolean {
+  let changed = false;
+  const directKey = botStatusKey(conversationId, threadRootId, botUserId);
+  if (state.botStatuses.delete(directKey)) changed = true;
+  if (threadRootId) {
+    const rootKey = botStatusKey(conversationId, null, botUserId);
+    const rootEntry = state.botStatuses.get(rootKey);
+    if (rootEntry && rootEntry.triggerMessageId === threadRootId) {
+      state.botStatuses.delete(rootKey);
+      changed = true;
+    }
+  }
+  const typingMap = state.typing.get(conversationId);
+  if (typingMap?.delete(botUserId)) {
+    refreshTypingList(conversationId);
+    changed = true;
+  }
+  return changed;
+}
+
 export async function fetchConversation(convId: string): Promise<ConversationDTO | null> {
-  const r = await fetchJson<{ conversation: ConversationDTO; members?: GroupMember[] | null }>(
+  const r = await fetchJson<{ conversation: ConversationDTO; members?: GroupMember[] | null; botStatuses?: BotWorkingState[] }>(
     `/api/im/conversations/${convId}`,
   );
   if (!r) return null;
   if (r.members) state.members.set(convId, r.members);
+  if (Array.isArray(r.botStatuses)) {
+    let statusChanged = false;
+    for (const item of r.botStatuses) {
+      if (upsertClientBotStatus(item)) statusChanged = true;
+    }
+    if (statusChanged) rebuildBotStatusCaches();
+  }
   putConv(r.conversation);
   emit();
   return r.conversation;
@@ -239,11 +347,30 @@ export async function fetchConversation(convId: string): Promise<ConversationDTO
 
 export async function bootstrap() {
   const meId = state.meId;
-  const r = await fetchJson<{ conversations: ConversationDTO[]; remarks?: Record<string, string> }>("/api/im/conversations");
+  const startedAt = Date.now();
+  const r = await fetchJson<{ conversations: ConversationDTO[]; remarks?: Record<string, string>; botStatuses?: BotWorkingState[] }>(
+    "/api/im/conversations",
+  );
   // 响应回来前已退出/切换用户：丢弃过期结果
   if (!r || state.meId !== meId) return;
   if (r.remarks) state.remarks = r.remarks;
   for (const c of r.conversations) state.convs.set(c.id, c);
+  if (Array.isArray(r.botStatuses)) {
+    const serverKeys = new Set<string>();
+    for (const item of r.botStatuses) {
+      serverKeys.add(botStatusKey(item.conversationId, item.threadRootId, item.botUserId));
+      upsertClientBotStatus(item);
+    }
+    // 清理在断线期间已结束但客户端错过了 clear 事件的陈旧状态（保留请求发起后通过实时事件新收到的状态与本地超时提示）
+    for (const [key, cur] of state.botStatuses) {
+      if (cur.timedOut || serverKeys.has(key)) continue;
+      const updatedMs = Date.parse(cur.updatedAt);
+      if (!Number.isFinite(updatedMs) || updatedMs < startedAt) {
+        state.botStatuses.delete(key);
+      }
+    }
+    rebuildBotStatusCaches();
+  }
   sortConvs();
   state.loaded = true;
   emit();
@@ -354,12 +481,19 @@ export async function syncAfter(convId: string, fromSeq?: number) {
 export async function loadThread(convId: string, rootId: string) {
   putThread(rootId, { loading: true });
   emit();
-  const r = await fetchJson<{ root: MessageDTO; messages: MessageDTO[]; hasMore: boolean }>(
+  const r = await fetchJson<{ root: MessageDTO; messages: MessageDTO[]; hasMore: boolean; botStatuses?: BotWorkingState[] }>(
     `/api/im/conversations/${convId}/threads/${rootId}?limit=50`,
   );
   if (r) {
     putThread(rootId, { root: r.root, items: r.messages, hasMore: r.hasMore, loading: false });
     applyUpdatedMessage(convId, r.root);
+    if (Array.isArray(r.botStatuses)) {
+      let changed = false;
+      for (const item of r.botStatuses) {
+        if (upsertClientBotStatus(item)) changed = true;
+      }
+      if (changed) rebuildBotStatusCaches();
+    }
   } else {
     putThread(rootId, { loading: false });
   }
@@ -596,7 +730,46 @@ export async function markRead(convId: string, seq: number) {
 // ── 成员 & 激活会话 ──
 
 export function setActiveConversation(convId: string | null) {
+  const prev = state.activeConvId;
   state.activeConvId = convId;
+  // 离开会话时清理该会话已收敛的本地超时提示，避免之后再次进入仍见过期条
+  if (prev && prev !== convId) {
+    let changed = false;
+    for (const [key, item] of state.botStatuses) {
+      if (item.conversationId === prev && item.timedOut) {
+        state.botStatuses.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      rebuildBotStatusCaches();
+      emit();
+    }
+  }
+}
+
+export function seedBotStatuses(items: BotWorkingState[] | undefined) {
+  if (!items?.length) return;
+  let changed = false;
+  for (const item of items) {
+    if (upsertClientBotStatus(item)) changed = true;
+  }
+  if (changed) {
+    rebuildBotStatusCaches();
+    emit();
+  }
+}
+
+export function dismissBotStatus(conversationId: string, botUserId: string, threadRootId: string | null = null) {
+  const key = botStatusKey(conversationId, threadRootId, botUserId);
+  const existing = state.botStatuses.get(key);
+  if (!existing) return;
+  state.botStatuses.delete(key);
+  rebuildBotStatusCaches();
+  emit();
+  if (existing.state === "failed" && !existing.timedOut) {
+    void dismissWebhookBotStatusAction({ conversationId, botUserId, threadRootId });
+  }
 }
 
 export async function loadMembers(convId: string): Promise<GroupMember[] | null> {
@@ -729,6 +902,10 @@ function handleEvent(e: RealtimeEvent) {
       } else if (msg.threadRootId) {
         insertMessage(convId, msg);
       }
+      // 机器人回复到达时在客户端同步瞬时消隐其思考态，防止任何残留或闪烁
+      if (senderId && clearClientBotStatus(convId, msg.threadRootId ?? null, senderId)) {
+        rebuildBotStatusCaches();
+      }
       maybeNotifyMessage(convId, msg);
       emit();
       break;
@@ -765,6 +942,14 @@ function handleEvent(e: RealtimeEvent) {
       state.members.delete(convId);
       state.typing.delete(convId);
       typingLists.delete(convId);
+      let statusRemoved = false;
+      for (const [k, item] of state.botStatuses) {
+        if (item.conversationId === convId) {
+          state.botStatuses.delete(k);
+          statusRemoved = true;
+        }
+      }
+      if (statusRemoved) rebuildBotStatusCaches();
       emit();
       window.dispatchEvent(new CustomEvent("im:conversation-removed", { detail: convId }));
       toast.info("你已不在该群聊中");
@@ -812,6 +997,33 @@ function handleEvent(e: RealtimeEvent) {
           emit();
         }
       }, 5100);
+      break;
+    }
+    case "bot.status": {
+      if (e.action === "upsert" && e.status && typeof e.status === "object") {
+        if (upsertClientBotStatus(e.status as BotWorkingState)) {
+          rebuildBotStatusCaches();
+          emit();
+        }
+      } else if (e.action === "clear" && typeof e.conversationId === "string" && typeof e.botUserId === "string") {
+        const threadRootId = typeof e.threadRootId === "string" ? e.threadRootId : null;
+        if (clearClientBotStatus(e.conversationId, threadRootId, e.botUserId)) {
+          rebuildBotStatusCaches();
+          emit();
+        }
+      }
+      break;
+    }
+    case "bot.status.snapshot": {
+      const items = Array.isArray(e.items) ? (e.items as BotWorkingState[]) : [];
+      let changed = false;
+      for (const item of items) {
+        if (upsertClientBotStatus(item)) changed = true;
+      }
+      if (changed) {
+        rebuildBotStatusCaches();
+        emit();
+      }
       break;
     }
     case "presence.snapshot": {
@@ -884,6 +1096,13 @@ export function resetIm() {
   state.members.clear();
   state.typing.clear();
   typingLists.clear();
+  state.botStatuses.clear();
+  botStatusesByScope.clear();
+  botStatusesByConv.clear();
+  if (botStatusExpiryTimer) {
+    clearTimeout(botStatusExpiryTimer);
+    botStatusExpiryTimer = null;
+  }
   state.online = new Set();
   state.drafts.clear();
   state.remarks = {};
@@ -918,6 +1137,27 @@ export function useTypingIds(convId: string): string[] {
   return useSyncExternalStore(subscribe, () => typingLists.get(convId) ?? EMPTY, () => EMPTY);
 }
 const EMPTY: string[] = [];
+
+const EMPTY_BOT_STATUSES: ClientBotStatus[] = [];
+
+/** 某会话（及可选话题）下的 Webhook 机器人实时状态列表（含超时与失败态，供消息流内联气泡渲染） */
+export function useBotStatuses(convId: string, threadRootId: string | null = null): ClientBotStatus[] {
+  const scope = botStatusScopeKey(convId, threadRootId);
+  return useSyncExternalStore(
+    subscribe,
+    () => botStatusesByScope.get(scope) ?? EMPTY_BOT_STATUSES,
+    () => EMPTY_BOT_STATUSES,
+  );
+}
+
+/** 某会话内所有未超时的 Webhook 机器人状态（含主消息流与话题，供顶栏副标题与会话列表摘要联动） */
+export function useConversationActiveBotStatuses(convId: string): ClientBotStatus[] {
+  return useSyncExternalStore(
+    subscribe,
+    () => botStatusesByConv.get(convId) ?? EMPTY_BOT_STATUSES,
+    () => EMPTY_BOT_STATUSES,
+  );
+}
 
 export function useOnline(userId: string | null | undefined): boolean {
   return useSyncExternalStore(subscribe, () => (userId ? state.online.has(userId) : false), () => false);

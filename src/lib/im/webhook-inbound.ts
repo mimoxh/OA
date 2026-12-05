@@ -5,6 +5,13 @@ import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { conversationUserIds } from "./queries";
 import { requireMember, sendBotReplyMessage } from "./service";
+import {
+  buildBotStatusUpsertEvent,
+  clearBotWorkingStatusAndPublish,
+  clearBotWorkingStatusInBuffer,
+  upsertBotWorkingStatus,
+} from "./webhook-bot-status";
+import { clampBotStatusTtlSeconds } from "./webhook-bot-status-shared";
 import { parseBearer, verifyInboundToken } from "./webhook-crypto";
 import { writeDeliveryLog } from "./webhook-outbound";
 
@@ -37,13 +44,19 @@ export const replyBodySchema = z
   })
   .refine((v) => !!v.card || !!v.text?.trim(), { message: "text 与 card 至少提供一项" });
 
-const typingBodySchema = z.object({ conversationId: z.string().min(1).max(64) });
+export const typingBodySchema = z.object({
+  conversationId: z.string().min(1).max(64),
+  threadRootId: z.string().min(1).max(64).nullish(),
+  statusText: z.string().max(500).nullish(),
+  active: z.boolean().optional(),
+  ttlSeconds: z.number().finite().positive().optional(),
+});
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-type AuthedConnector = { id: string; botUserId: string; botName: string };
+type AuthedConnector = { id: string; botUserId: string; botName: string; botAvatar: string; ownerId: string | null };
 
 async function authenticate(
   connectorId: string,
@@ -53,7 +66,7 @@ async function authenticate(
   const connector = connectorId
     ? await db.webhookConnector.findUnique({
         where: { id: connectorId },
-        include: { botUser: { select: { id: true, name: true, active: true, isBot: true } } },
+        include: { botUser: { select: { id: true, name: true, avatarColor: true, active: true, isBot: true } } },
       })
     : null;
   // 连接器不存在与 Token 错误返回相同响应，避免探测
@@ -63,7 +76,15 @@ async function authenticate(
   if (!connector.enabled || !connector.botUser.active || !connector.botUser.isBot) {
     return { response: json({ error: "Webhook 机器人已停用" }, 403) };
   }
-  return { connector: { id: connector.id, botUserId: connector.botUserId, botName: connector.botUser.name } };
+  return {
+    connector: {
+      id: connector.id,
+      botUserId: connector.botUserId,
+      botName: connector.botUser.name,
+      botAvatar: connector.botUser.avatarColor,
+      ownerId: connector.createdById ?? null,
+    },
+  };
 }
 
 function errorStatus(msg: string) {
@@ -91,8 +112,8 @@ export async function handleWebhookReply(req: Request, connectorId: string): Pro
   }
   const v = parsed.data;
   try {
-    const { result, flush } = await withRealtimeBuffer(() =>
-      db.$transaction((tx) =>
+    const { result, flush } = await withRealtimeBuffer(async () => {
+      const res = await db.$transaction((tx) =>
         sendBotReplyMessage(tx, {
           conversationId: v.conversationId,
           botUserId: connector.botUserId,
@@ -102,8 +123,17 @@ export async function handleWebhookReply(req: Request, connectorId: string): Pro
           replyToId: v.replyToId ?? null,
           threadRootId: v.threadRootId ?? null,
         }),
-      ),
-    );
+      );
+      const ids = (await conversationUserIds(db, v.conversationId)).filter((id) => id !== connector.botUserId);
+      clearBotWorkingStatusInBuffer({
+        conversationId: v.conversationId,
+        threadRootId: v.threadRootId ?? null,
+        botUserId: connector.botUserId,
+        recipientUserIds: ids,
+        alwaysBroadcast: res.created,
+      });
+      return res;
+    });
     await flush();
     await writeDeliveryLog(db, {
       connectorId: connector.id,
@@ -141,19 +171,63 @@ export async function handleWebhookReply(req: Request, connectorId: string): Pro
   }
 }
 
-/** POST /api/im/webhooks/[connectorId]/typing —— 向会话其他成员广播「正在输入」 */
+/** POST /api/im/webhooks/[connectorId]/typing —— 向会话其他成员广播「正在输入 / 正在思考」阶段状态或主动清除 */
 export async function handleWebhookTyping(req: Request, connectorId: string): Promise<Response> {
   const auth = await authenticate(connectorId, req.headers.get("authorization"));
   if ("response" in auth) return auth.response;
   const { connector } = auth;
   const parsed = typingBodySchema.safeParse(await readJson(req));
-  if (!parsed.success) return json({ error: "参数无效" }, 400);
+  if (!parsed.success) return json({ error: parsed.error.issues[0]?.message ?? "参数无效" }, 400);
+  const v = parsed.data;
   try {
-    await requireMember(db, parsed.data.conversationId, connector.botUserId);
+    await requireMember(db, v.conversationId, connector.botUserId);
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : "你不在该会话中" }, 403);
   }
-  const ids = (await conversationUserIds(db, parsed.data.conversationId)).filter((id) => id !== connector.botUserId);
-  await publish([{ userIds: ids, event: { type: "typing", conversationId: parsed.data.conversationId, userId: connector.botUserId } }]);
-  return json({ ok: true });
+  const threadRootId = v.threadRootId ?? null;
+  if (threadRootId) {
+    const root = await db.message.findUnique({
+      where: { id: threadRootId },
+      select: { conversationId: true, threadRootId: true },
+    });
+    if (!root || root.conversationId !== v.conversationId || root.threadRootId) {
+      return json({ error: "话题根消息不存在" }, 404);
+    }
+  }
+  const ids = (await conversationUserIds(db, v.conversationId)).filter((id) => id !== connector.botUserId);
+  if (v.active === false) {
+    await clearBotWorkingStatusAndPublish({
+      conversationId: v.conversationId,
+      threadRootId,
+      botUserId: connector.botUserId,
+      recipientUserIds: ids,
+      alwaysBroadcast: true,
+    });
+    return json({ ok: true, active: false });
+  }
+  const ttlSeconds = clampBotStatusTtlSeconds(v.ttlSeconds);
+  const status = upsertBotWorkingStatus({
+    conversationId: v.conversationId,
+    threadRootId,
+    botUserId: connector.botUserId,
+    botName: connector.botName,
+    botAvatar: connector.botAvatar,
+    botOwnerId: connector.ownerId,
+    state: "working",
+    statusText: v.statusText,
+    ttlSeconds,
+    preserveStartedAt: true,
+  });
+  await publish([
+    // 兼容旧版 typing 订阅者与既有测试；新版客户端消费 bot.status 并自动去重
+    { userIds: ids, event: { type: "typing", conversationId: v.conversationId, userId: connector.botUserId } },
+    { userIds: ids, event: buildBotStatusUpsertEvent(status) },
+  ]);
+  return json({
+    ok: true,
+    active: true,
+    statusText: status.statusText,
+    ttlSeconds,
+    expiresAt: status.expiresAt,
+  });
 }

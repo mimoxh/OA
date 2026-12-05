@@ -6,7 +6,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import { db } from "@/lib/db";
 import { verifyScopedToken } from "@/lib/auth/token";
 import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
-import { STALE_CALL_MS, type CallPeerInfo } from "@/lib/im/types";
+import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
+import { botStatusKey } from "@/lib/im/webhook-bot-status-shared";
 import {
   countsForPresence,
   isActiveOnDesktop,
@@ -51,6 +52,50 @@ function presentUserIds() {
 }
 const callRooms = new Map<string, Map<string, CallRoomEntry>>();
 
+type MirroredBotStatus = { status: BotWorkingState; recipientIds: Set<string> };
+const botStatuses = new Map<string, MirroredBotStatus>();
+
+function pruneMirroredBotStatuses(now = Date.now()) {
+  for (const [key, entry] of botStatuses) {
+    const exp = Date.parse(entry.status.expiresAt);
+    if (!Number.isFinite(exp) || exp <= now) botStatuses.delete(key);
+  }
+}
+
+function recordBotStatusEvent(userIds: string[], event: object) {
+  const e = event as Record<string, unknown>;
+  if (e.type !== "bot.status") return;
+  if (e.action === "upsert" && e.status && typeof e.status === "object") {
+    const s = e.status as BotWorkingState;
+    if (typeof s.conversationId === "string" && typeof s.botUserId === "string" && typeof s.expiresAt === "string") {
+      pruneMirroredBotStatuses();
+      const exp = Date.parse(s.expiresAt);
+      if (Number.isFinite(exp) && exp > Date.now()) {
+        botStatuses.set(botStatusKey(s.conversationId, s.threadRootId ?? null, s.botUserId), {
+          status: s,
+          recipientIds: new Set(userIds),
+        });
+      }
+    }
+    return;
+  }
+  if (e.action === "clear" && typeof e.conversationId === "string" && typeof e.botUserId === "string") {
+    const threadRootId = typeof e.threadRootId === "string" ? e.threadRootId : null;
+    botStatuses.delete(botStatusKey(e.conversationId, threadRootId, e.botUserId));
+  }
+}
+
+function activeBotStatusesForUser(userId: string, conversationId?: string | null): BotWorkingState[] {
+  pruneMirroredBotStatuses();
+  const items: BotWorkingState[] = [];
+  for (const entry of botStatuses.values()) {
+    if (!entry.recipientIds.has(userId)) continue;
+    if (conversationId && entry.status.conversationId !== conversationId) continue;
+    items.push(entry.status);
+  }
+  return items.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
 let redisPub: RedisClient | null = null;
 let redisSub: RedisClient | null = null;
 let redisReady = false;
@@ -64,6 +109,7 @@ function send(client: Client, event: object) {
 }
 
 function deliver(userIds: string[], event: object) {
+  recordBotStatusEvent(userIds, event);
   const callEvent = event as { type?: string; callId?: string; targetConnectionId?: string; peer?: CallPeerInfo };
   if (callEvent.type === "call.ended" && callEvent.callId) {
     const room = callRooms.get(callEvent.callId);
@@ -414,6 +460,22 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
+  if (req.method === "GET" && url.pathname === "/bot-status") {
+    const auth = req.headers.authorization ?? "";
+    const session = await verifyScopedToken(auth.startsWith("Bearer ") ? auth.slice(7) : null, "rt-publish");
+    if (!session) {
+      sendJson(res, 401, { ok: false, error: "未授权" });
+      return;
+    }
+    const userId = url.searchParams.get("userId");
+    const conversationId = url.searchParams.get("conversationId");
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: "缺少 userId" });
+      return;
+    }
+    sendJson(res, 200, { ok: true, items: activeBotStatusesForUser(userId, conversationId) });
+    return;
+  }
   sendJson(res, 404, { ok: false, error: "not found" });
 });
 
@@ -473,6 +535,10 @@ function onConnect(ws: WebSocket, userId: string, kind: RtClientKind) {
     })();
   } else {
     send(client, { type: "presence.snapshot", userIds: presentUserIds() });
+  }
+  if (present) {
+    const activeItems = activeBotStatusesForUser(userId);
+    if (activeItems.length > 0) send(client, { type: "bot.status.snapshot", items: activeItems });
   }
   if (isFirst) broadcastAll({ type: "presence", userId, online: true });
 
@@ -556,6 +622,7 @@ const heartbeat = setInterval(() => {
     client.alive = false;
     client.ws.ping();
   }
+  pruneMirroredBotStatuses();
   void syncCallRooms().catch(() => {});
 }, 30_000);
 heartbeat.unref();

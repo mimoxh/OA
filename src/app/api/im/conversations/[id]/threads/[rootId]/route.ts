@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { listThreadMessages } from "@/lib/im/queries";
+import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
 
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/conversations/[id]/threads/[rootId]">) {
   const { id, rootId } = await ctx.params;
@@ -13,5 +14,5 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/conversat
     limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
   });
   if (!res) return NextResponse.json({ error: "话题不存在" }, { status: 404 });
-  return NextResponse.json(res);
+  return NextResponse.json({ ...res, botStatuses: listActiveBotStatusesForConversation(id, rootId) });
 }

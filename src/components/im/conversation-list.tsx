@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { markdownPreview } from "@/lib/ai/shared";
 import { useAction } from "@/components/ui/use-action";
 import { createGroupChat, openDirect, updateConversationPrefs } from "@/app/(app)/messages/actions";
-import { convTitle, displayName, useConversations, useOnline, useRemarks } from "./store";
+import { convTitle, displayName, useConversationActiveBotStatuses, useConversations, useOnline, useRemarks } from "./store";
 import { convTime } from "./time";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { useLongPress } from "@/components/mobile/use-long-press";
@@ -176,6 +176,9 @@ export function ConversationList() {
 
 function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
   const remarks = useRemarks();
+  const activeBotStatuses = useConversationActiveBotStatuses(conv.id);
+  const workingBot = activeBotStatuses.find((s) => s.state === "dispatching" || s.state === "working");
+  const failedBot = !workingBot ? activeBotStatuses.find((s) => s.state === "failed") : undefined;
   const [sheetOpen, setSheetOpen] = useState(false);
   const longPress = useLongPress(() => setSheetOpen(true));
   return (
@@ -205,7 +208,26 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
             <span className="shrink-0 text-[11px] text-ink-3">{convTime(conv.lastMessageAt)}</span>
           </span>
           <span className="mt-0.5 flex items-center gap-1">
-            <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
+            {workingBot ? (
+              <span
+                data-conv-bot-status="working"
+                className="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-accent max-md:text-[13px]"
+              >
+                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+                <span className="truncate">
+                  [{conv.type === "GROUP" ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ` : ""}{workingBot.statusText}]
+                </span>
+              </span>
+            ) : failedBot ? (
+              <span
+                data-conv-bot-status="failed"
+                className="min-w-0 flex-1 truncate text-xs font-medium text-amber-600 max-md:text-[13px]"
+              >
+                [{conv.type === "GROUP" ? `${displayName(remarks, failedBot.botUserId, failedBot.botName)} ` : ""}投递失败]
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
+            )}
             {conv.muted && <BellOff className="size-3 shrink-0 text-ink-3" />}
             {conv.unread > 0 && (
               <span

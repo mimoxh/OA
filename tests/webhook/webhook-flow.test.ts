@@ -146,6 +146,7 @@ describe("出站分发", () => {
     assert.deepEqual(p.sender, { id: alice.id, name: "Alice", email: "alice@test.local", title: "PM" });
     assert.deepEqual(p.reply, {
       endpoint: `https://oa.example.com/api/im/webhooks/${bot.connectorId}/reply`,
+      typingEndpoint: `https://oa.example.com/api/im/webhooks/${bot.connectorId}/typing`,
       conversationId: directId,
       threadRootId: null,
       replyToId: msg.id,

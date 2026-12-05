@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { getConversation } from "@/lib/im/queries";
+import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
 import { getChatRunConfigContext } from "@/lib/im/webhook-run-config";
 import { getMemberOptions } from "@/lib/oa/server";
 import { ChatView } from "@/components/im/chat-view";
@@ -22,11 +23,13 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
     getAiChatContext(db, res.conversation.id, user.id),
   ]);
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
+  const initialBotStatuses = listActiveBotStatusesForConversation(res.conversation.id);
   return (
     <ChatView
       key={res.conversation.id}
       initialConversation={res.conversation}
       initialMembers={res.members}
+      initialBotStatuses={initialBotStatuses}
       initialFocusSeq={initialFocusSeq}
       initialThreadRootId={initialThreadRootId}
       me={{ id: user.id, name: user.name, avatarColor: user.avatarColor }}

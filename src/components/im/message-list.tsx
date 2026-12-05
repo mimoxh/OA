@@ -14,6 +14,7 @@ import {
   markRead,
   reloadLatestMessages,
   retryPending,
+  useBotStatuses,
   useConvMessages,
   convTitle,
   displayName,
@@ -22,6 +23,7 @@ import {
   useTypingIds,
 } from "./store";
 import { MessageItem, PendingItem } from "./message-item";
+import { WebhookBotTypingIndicator } from "./webhook-typing-indicator";
 
 const GROUP_MS = 5 * 60 * 1000;
 
@@ -48,9 +50,11 @@ export function MessageList({
 }) {
   const ms = useConvMessages(conv.id);
   const typingIds = useTypingIds(conv.id);
+  const botStatuses = useBotStatuses(conv.id, null);
   const members = useGroupMembers(conv.id);
   const remarks = useRemarks();
   const boxRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
   const [newCount, setNewCount] = useState(0);
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
 
@@ -214,7 +218,9 @@ export function MessageList({
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < 8) setNewCount(0);
+    const gap = box.scrollHeight - box.scrollTop - box.clientHeight;
+    nearBottomRef.current = gap < 120;
+    if (gap < 8) setNewCount(0);
     if (box.scrollTop < 80 && ms?.hasMore && !ms.loading) {
       prependAnchor.current = box.scrollHeight;
       void loadOlder(conv.id);
@@ -222,17 +228,33 @@ export function MessageList({
     maybeMarkRead();
   };
 
+  // Webhook 机器人状态气泡出现或变更：仅在用户原本处于底部附近时平滑滚入视野，绝不打断上翻历史
+  const botStatusSig = useMemo(
+    () => botStatuses.map((s) => `${s.botUserId}:${s.state}:${s.timedOut ? 1 : 0}:${s.statusText}`).join("|"),
+    [botStatuses],
+  );
+  useEffect(() => {
+    if (hasNewer || !botStatusSig || !nearBottomRef.current) return;
+    const box = boxRef.current;
+    if (!box) return;
+    const raf = requestAnimationFrame(() => {
+      box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [botStatusSig, hasNewer]);
+
   // 未读分隔线位置
   const dividerSeq = useMemo(() => items?.find((m) => m.seq > readAtOpen)?.seq ?? null, [items, readAtOpen]);
 
   const typingNames = useMemo(() => {
+    const activeBotIds = new Set(botStatuses.map((s) => s.botUserId));
     return typingIds
-      .filter((id) => id !== me.id)
+      .filter((id) => id !== me.id && !activeBotIds.has(id))
       .map((id) => {
         const m = members?.find((x) => x.id === id);
         return m ? displayName(remarks, m.id, m.name) : conv.type === "DIRECT" ? convTitle(conv) : "对方";
       });
-  }, [typingIds, members, me.id, conv, remarks]);
+  }, [typingIds, botStatuses, members, me.id, conv, remarks]);
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -291,6 +313,7 @@ export function MessageList({
             onDiscard={() => discardPending(conv.id, p.clientMsgId)}
           />
         ))}
+        <WebhookBotTypingIndicator conversationId={conv.id} threadRootId={null} meId={me.id} />
       </div>
       {hasNewer ? (
         <button

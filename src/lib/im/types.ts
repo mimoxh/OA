@@ -292,3 +292,25 @@ export type RtcJoinConfig =
       token: string;
       iceServers: IceServerConfig[];
     };
+
+/** Webhook 机器人实时运行态（单聊 / 群聊 / 话题通用） */
+export type WebhookBotRunState = "dispatching" | "working" | "failed";
+
+export type BotWorkingState = {
+  conversationId: string;
+  threadRootId: string | null;
+  botUserId: string;
+  botName: string;
+  /** 机器人头像底色（User.avatarColor） */
+  botAvatar: string;
+  /** 机器人创建者 ID：前端据此决定是否向当前用户显示 /settings/webhooks 投递日志链接 */
+  botOwnerId: string | null;
+  state: WebhookBotRunState;
+  statusText: string;
+  errorText?: string | null;
+  startedAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  /** 触发本次 Webhook 投递的消息 ID（当机器人以该消息作为话题根回复时，可联动清除主消息流状态） */
+  triggerMessageId?: string | null;
+};
