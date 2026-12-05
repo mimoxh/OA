@@ -319,12 +319,21 @@ export function buildAiReplyDoc(text: string, extra: Omit<AiReplyAttrs, "format"
   };
 }
 
-/** 会话列表等单行预览：去掉 AI 回复里的 Markdown 标记 */
+/** 会话列表等单行预览：去掉 AI 回复里的 Markdown 标记（表格省略分隔行，单元格之间用空格隔开） */
 export function markdownPreview(text: string): string {
   return text
     .replace(/^\s*```.*$/gm, "")
+    .replace(/^(?=[^\n]*-)(?=[^\n]*\|)[ \t|:-]+$/gm, "")
+    .replace(/^[ \t]*\|(.*)$/gm, (_, row: string) =>
+      row
+        .split(/(?<!\\)\|/)
+        .map((c) => c.trim().replace(/\\\|/g, "|"))
+        .filter(Boolean)
+        .join(" "),
+    )
     .replace(/^\s{0,3}(#{1,6}|>|[-*]|\d+[.)])\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
     .replace(/\s*\n+\s*/g, " ")
