@@ -88,7 +88,7 @@ function AiReplyContent({ attrs, text }: { attrs: AiReplyAttrs; text: string }) 
           ))}
         </div>
       )}
-      {text ? <SimpleMarkdown source={text} compact renderText={linkify} /> : attrs.pending ? <TypingDots /> : null}
+      {text ? <SimpleMarkdown source={text} compact renderText={linkify} streaming={!!attrs.pending} /> : attrs.pending ? <TypingDots /> : null}
     </div>
   );
 }

@@ -24,6 +24,11 @@
   --color-accent-soft: #e7f1fb;
   --color-danger: #e03e3e;
 
+  /* 语义别名（border-border / bg-background / bg-muted），用于 Markdown 数据表格等通用组件 */
+  --color-background: #ffffff;
+  --color-border: #dcdbd8;
+  --color-muted: #f1f1ef;
+
   /* 标签色（参考 Notion） */
   --color-tag-gray: #e3e2e0;
   --color-tag-gray-ink: #32302c;

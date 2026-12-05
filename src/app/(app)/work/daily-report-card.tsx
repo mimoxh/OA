@@ -350,7 +350,7 @@ function AiSummary({ ai }: { ai: ReturnType<typeof useAiStream> }) {
       </div>
       <div className="mt-1.5 text-[13px] leading-6 text-ink">
         {ai.text.trim() ? (
-          <SimpleMarkdown source={streaming ? hidePartialLink(ai.text) : ai.text} compact className="[&_ol]:my-1 [&_p]:my-1 [&_ul]:my-1" />
+          <SimpleMarkdown source={ai.text} streaming={streaming} compact className="[&_ol]:my-1 [&_p]:my-1 [&_ul]:my-1" />
         ) : ai.status === "idle" ? (
           <p className="text-ink-3">让 AI 根据下面的数据，用几句话总结今天的情况，并给出优先处理的建议。</p>
         ) : streaming ? (
@@ -362,9 +362,6 @@ function AiSummary({ ai }: { ai: ReturnType<typeof useAiStream> }) {
     </div>
   );
 }
-
-/** 流式输出到一半的 Markdown 链接先只显示文字，避免闪出原始的 [标题](/路径 */
-const hidePartialLink = (md: string) => md.replace(/\[([^\]\n]*)(\]\([^)\n]*)?$/, "$1");
 
 function Tag({ color, children }: { color: TagColor; children: ReactNode }) {
   return (

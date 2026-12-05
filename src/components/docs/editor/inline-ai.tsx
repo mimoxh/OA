@@ -156,7 +156,7 @@ export function InlineAiPanel({ editor, docId, request, editable, onClose }: { e
             <p className="text-[13px] text-danger">{ai.error}</p>
           ) : output ? (
             <>
-              <SimpleMarkdown source={ai.text} compact className="text-[14px] leading-relaxed" />
+              <SimpleMarkdown source={ai.text} streaming={streaming} compact className="text-[14px] leading-relaxed" />
               {ai.status === "stopped" && <p className="mt-1 text-xs text-ink-3">已停止生成</p>}
               {ai.status === "error" && <p className="mt-1 text-xs text-danger">{ai.error}</p>}
             </>
