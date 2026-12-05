@@ -155,6 +155,8 @@ const DRAFT_CONFIRM_LABEL: Record<string, string> = {
   approval_draft: "确认并填写",
   create_event: "确认创建",
   crm_followup: "确认记录",
+  send_message: "确认发送",
+  create_reminder: "确认创建",
 };
 const DRAFT_LINK_LABEL: Record<string, string> = {
   create_doc: "打开文档",
@@ -162,6 +164,8 @@ const DRAFT_LINK_LABEL: Record<string, string> = {
   approval_draft: "继续填写并提交",
   create_event: "查看日程",
   crm_followup: "查看客户",
+  send_message: "查看会话",
+  create_reminder: "查看会话",
 };
 const DRAFT_DONE_LABEL: Record<string, string> = {
   create_doc: "已创建文档",
@@ -169,6 +173,8 @@ const DRAFT_DONE_LABEL: Record<string, string> = {
   approval_draft: "已保存草稿",
   create_event: "已创建日程",
   crm_followup: "已记录跟进",
+  send_message: "已发送",
+  create_reminder: "已创建定时任务",
 };
 
 type DraftOverride = { status: string; error?: string | null; href?: string | null };
@@ -200,7 +206,16 @@ function DraftCardView({ card, meId }: { card: Card; meId: string }) {
   const confirm = () =>
     run(() => confirmAiDraftAction({ draftId: draft.id }), {
       refresh: false,
-      success: draft.kind === "approval_draft" ? "已保存审批草稿" : draft.kind === "crm_followup" ? "已记录" : "已创建",
+      success:
+        draft.kind === "approval_draft"
+          ? "已保存审批草稿"
+          : draft.kind === "crm_followup"
+            ? "已记录"
+            : draft.kind === "send_message"
+              ? "已发送"
+              : draft.kind === "create_reminder"
+                ? "已创建定时任务"
+                : "已创建",
       onSuccess: (r) => {
         setOverride({ base: card, v: { status: r.status, error: r.error, href: r.result?.href ?? null } });
         if (draft.kind === "approval_draft" && r.result?.href) router.push(r.result.href);

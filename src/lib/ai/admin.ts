@@ -801,6 +801,8 @@ export async function deleteAgent(client: DbClient, actor: AiActor, agentId: str
   const a = await requireManageableAgent(client, actor, agentId);
   await client.aiAgent.delete({ where: { id: a.id } });
   await client.aiConversationState.deleteMany({ where: { botUserId: a.botUserId } });
+  // 主动推送配置不挂外键（见 schema 注释）：随助手一并删除白名单、任务与投递记录
+  await client.aiAgentProactiveConfig.deleteMany({ where: { agentId: a.id } });
   await client.user.update({ where: { id: a.botUserId }, data: { active: false } });
   return a;
 }

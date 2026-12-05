@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
   BellOff,
+  BellRing,
   Check,
   ChevronLeft,
   DoorOpen,
@@ -56,6 +57,7 @@ import {
 } from "./store";
 import { RemarkDialog } from "./remark-dialog";
 import { HermesPersonaDialog } from "@/components/ai/persona-editor";
+import { ProactiveDialog } from "@/components/settings/ai-agent-proactive";
 import {
   setCallMinimized,
   startOrJoinConversationCall,
@@ -142,6 +144,9 @@ export function ChatView({
   }, [aiBots, conv.type, liveMembers, personaOverrides]);
   const personaBot = conv.type === "DIRECT" ? liveAiBots.find((b) => b.kind === "hermes" && b.canEditPersona) : undefined;
   const [personaOpen, setPersonaOpen] = useState(false);
+  // 与内置 AI 助手（非 Hermes）的私聊：顶部「主动推送 / 定时提醒」快捷入口
+  const proactiveBot = conv.type === "DIRECT" ? liveAiBots.find((b) => b.kind === "ai") : undefined;
+  const [proactiveOpen, setProactiveOpen] = useState(false);
   const [remarkTarget, setRemarkTarget] = useState<RemarkTarget | null>(null);
   const online = useOnline(conv.peerId);
   const activeCallEntry = useConversationActiveCall(convId);
@@ -274,6 +279,18 @@ export function ChatView({
               <UserCog className="size-4.5" />
             </button>
           )}
+          {proactiveBot && (
+            <button
+              type="button"
+              onClick={() => setProactiveOpen(true)}
+              className="rounded-md p-2 text-ink-2 hover:bg-hover"
+              aria-label="主动推送与定时提醒"
+              title="主动推送与定时提醒"
+              data-proactive-chat-entry
+            >
+              <BellRing className="size-4.5" />
+            </button>
+          )}
           <button
             onClick={() => setPanel((p) => (p?.kind === "search" ? null : { kind: "search" }))}
             className={cn("rounded-md p-2", panel?.kind === "search" ? "bg-active text-accent" : "text-ink-2 hover:bg-hover")}
@@ -326,6 +343,9 @@ export function ChatView({
             name={remarkTarget.name}
             remark={remarkTarget.remark}
           />
+        )}
+        {proactiveBot && proactiveOpen && (
+          <ProactiveDialog agentId={proactiveBot.agentId} agentName={proactiveBot.name} open onOpenChange={setProactiveOpen} initialTab="tasks" refresh={false} />
         )}
         {personaBot && (
           <HermesPersonaDialog

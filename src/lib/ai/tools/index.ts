@@ -29,6 +29,14 @@ import {
   type DraftPayload,
 } from "../drafts";
 import { ToolDenied, type AiToolContext } from "./context";
+import {
+  deleteImReminderTool,
+  listImRemindersTool,
+  scheduleFollowUpReminderTool,
+  scheduleImReminderTool,
+  sendImMessageTool,
+  updateImReminderTool,
+} from "../agent-proactive-tools";
 
 export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
 
@@ -442,6 +450,126 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
     available: (ctx) => !!ctx.chat && allowed(ctx, "crm:write", "crm"),
     run: (ctx, args) => draftTool(ctx, "crm_followup", prepareFollowUpDraft, args),
   },
+
+  send_im_message: {
+    parameters: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "消息正文，支持 Markdown 与链接" },
+        title: { type: "string", description: "可选标题，以三级标题显示在正文前" },
+        target: {
+          type: "string",
+          description: "发送目标：白名单目标名（如「群聊：项目群」）、群名、同事姓名、「我」（与提问人的私聊）或「本群」；省略时发到白名单默认目标（未开启时为与提问人的私聊）",
+        },
+      },
+      required: ["content"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat,
+    run: (ctx, args) => sendImMessageTool(ctx, args),
+  },
+
+  schedule_im_reminder: {
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "提醒名称，如「下班打卡提醒」" },
+        scheduleKind: { type: "string", enum: ["ONCE", "DAILY", "WEEKLY", "INTERVAL"], description: "ONCE 一次 / DAILY 每天 / WEEKLY 每周 / INTERVAL 每隔 N 分钟" },
+        delayMinutes: { type: "integer", minimum: 1, description: "ONCE：多少分钟后提醒（如「半小时后」填 30）" },
+        runAt: { type: "string", description: "ONCE：触发时间，YYYY-MM-DD HH:mm（北京时间）" },
+        timeOfDay: { type: "string", description: "DAILY / WEEKLY：发送时间 HH:mm（北京时间）" },
+        weekdays: { type: "array", items: { type: "integer", minimum: 1, maximum: 7 }, description: "WEEKLY：星期几，1=周一 … 7=周日" },
+        intervalMinutes: { type: "integer", minimum: 5, description: "INTERVAL：间隔分钟数（至少 5）" },
+        text: { type: "string", description: "到点直接发送的固定文本（与 prompt 二选一）" },
+        prompt: { type: "string", description: "到点让助手按此提示词生成内容（可查询待办、日程等只读数据）" },
+        title: { type: "string", description: "可选消息标题" },
+        skipIfEmpty: { type: "boolean", description: "仅 prompt 模式有效：无内容（回复 NO_PUSH）时跳过发送" },
+        target: { type: "string", description: "省略或「我」= 与提问人的私聊；也可填「本群」、白名单目标名、提问人所在的群名或同事姓名（非白名单时生成待确认卡片）" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat,
+    run: (ctx, args) => scheduleImReminderTool(ctx, args),
+  },
+
+  list_im_reminders: {
+    parameters: {
+      type: "object",
+      properties: {
+        enabled: { type: "boolean", description: "可选：true 仅看启用中，false 仅看已停用，省略列出全部" },
+        keyword: { type: "string", description: "可选：按名称、内容或目标筛选" },
+      },
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat,
+    run: (ctx, args) => listImRemindersTool(ctx, args),
+  },
+
+  update_im_reminder: {
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "要修改的任务 id（先用 list_im_reminders 获取）" },
+        name: { type: "string", description: "新的任务名称" },
+        enabled: { type: "boolean", description: "true=启用 / 恢复，false=暂停 / 停用" },
+        scheduleKind: { type: "string", enum: ["ONCE", "DAILY", "WEEKLY", "INTERVAL"], description: "新的频率类型" },
+        delayMinutes: { type: "integer", minimum: 1, description: "ONCE：多少分钟后触发" },
+        runAt: { type: "string", description: "ONCE：触发时间，YYYY-MM-DD HH:mm（北京时间）" },
+        timeOfDay: { type: "string", description: "DAILY / WEEKLY：发送时间 HH:mm（北京时间）" },
+        weekdays: { type: "array", items: { type: "integer", minimum: 1, maximum: 7 }, description: "WEEKLY：星期几，1=周一 … 7=周日" },
+        intervalMinutes: { type: "integer", minimum: 5, description: "INTERVAL：间隔分钟数（至少 5）" },
+        text: { type: "string", description: "改为固定文本模式并设置消息内容" },
+        prompt: { type: "string", description: "改为智能生成模式并设置提示词" },
+        title: { type: "string", description: "消息标题（留空可清除）" },
+        skipIfEmpty: { type: "boolean", description: "仅 prompt 模式：回复 NO_PUSH 时跳过发送" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat,
+    run: (ctx, args) => updateImReminderTool(ctx, args),
+  },
+
+  delete_im_reminder: {
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "要删除的任务 id（先用 list_im_reminders 获取）" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.chat,
+    run: (ctx, args) => deleteImReminderTool(ctx, args),
+  },
+
+  schedule_followup_reminder: {
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "跟进提醒名称" },
+        delayMinutes: { type: "integer", minimum: 5, description: "多少分钟后跟进（至少 5 分钟）" },
+        runAt: { type: "string", description: "触发时间，YYYY-MM-DD HH:mm（北京时间，至少 5 分钟后、7 天内）" },
+        text: { type: "string", description: "到点直接发送的固定文本（与 prompt 二选一）" },
+        prompt: { type: "string", description: "到点让助手按此提示词生成内容" },
+        title: { type: "string", description: "可选消息标题" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    available: (ctx) => !!ctx.proactiveRun && !ctx.chat,
+    run: (ctx, args) => scheduleFollowUpReminderTool(ctx, args),
+  },
+};
+
+const TOOL_NOTES: Partial<Record<AiToolName, string>> = {
+  send_im_message: "（白名单目标且已授权时直接发送，否则只生成待确认卡片，用户本人确认后才会发送）",
+  schedule_im_reminder: "（给自己或白名单目标（管理员）直接创建；非白名单群聊 / 同事会生成待确认卡片，用户本人确认后创建）",
+  list_im_reminders: "（仅返回当前助手下提问人可见的任务）",
+  update_im_reminder: "（直接修改提问人有权编辑的任务，无需卡片确认）",
+  delete_im_reminder: "（直接删除提问人有权删除的任务）",
+  schedule_followup_reminder: "（仅在定时任务执行中可用，每次最多创建 1 条、至少 5 分钟后的一次性跟进提醒）",
 };
 
 export function isAiToolName(name: string): name is AiToolName {
@@ -454,7 +582,7 @@ export function toolSpecsFor(enabled: readonly string[], ctx: AiToolContext): Ai
     type: "function",
     function: {
       name: d.name,
-      description: `${d.label}：${d.description}${isAiWriteTool(d.name) ? "（只生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前用户有权查看的数据）"}`,
+      description: `${d.label}：${d.description}${TOOL_NOTES[d.name] ?? (isAiWriteTool(d.name) ? "（只生成待确认卡片，用户本人确认后才会执行）" : "（仅返回当前用户有权查看的数据）")}`,
       parameters: IMPLS[d.name].parameters,
     },
   }));

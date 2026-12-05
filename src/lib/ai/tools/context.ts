@@ -30,6 +30,8 @@ export type AiToolContext = {
   disabledApps: Set<ModuleKey>;
   now?: Date;
   chat?: AiToolChat;
+  /** 定时任务执行中（无会话）：来源任务与本次已创建的跟进提醒数 */
+  proactiveRun?: { taskId: string; created: number };
 };
 
 /** 工具层的预期错误（无权限、参数不合法等）：原因返回给模型，不记错误日志 */

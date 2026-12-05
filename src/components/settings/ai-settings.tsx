@@ -23,6 +23,7 @@ import {
   BOT_KIND_BADGE,
   BOT_KIND_BADGE_COLOR,
   aiToolLabel,
+  isBuiltinOnlyTool,
   type AiAgentVisibility,
   type AiModelProviderKind,
   type AiProviderKind,
@@ -33,6 +34,8 @@ import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } fr
 import type { AiConnectionResult } from "@/lib/ai/client";
 import { PersonaEditor } from "@/components/ai/persona-editor";
 import { HERMES_PERSONA_MAX, personaLength } from "@/lib/ai/persona";
+import type { ProactiveSummary } from "@/lib/ai/agent-proactive-shared";
+import { AgentProactiveButton, ProactiveBadge } from "@/components/settings/ai-agent-proactive";
 import {
   createAiAgentAction,
   createAiProviderAction,
@@ -643,16 +646,20 @@ function AgentFields({
         <p className="mb-2 text-xs text-ink-3">
           工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
         </p>
-        {hermes && (
+        {hermes ? (
           <p className="mb-2 text-xs text-ink-3" data-hermes-mcp-hint>
             Hermes 通过 MCP 回调这些工具：需要在「Hermes 接入」中为该 profile 生成连接密钥并写入它自己的目录（<code>~/.hermes/</code> 或 <code>~/.hermes/profiles/&lt;name&gt;/</code>）。
+          </p>
+        ) : (
+          <p className="mb-2 text-xs text-ink-3" data-builtin-proactive-hint>
+            内置助手默认自带「主动发消息」与「定时任务（创建 / 查看 / 修改 / 删除）」能力，无需在此勾选；白名单与个人提醒可在助手卡片的「主动推送」中配置。
           </p>
         )}
         {(["read", "write"] as const).map((access) => (
           <div key={access} className="mt-2 first:mt-0">
             <div className="mb-1 text-[11px] text-ink-3">{access === "read" ? "只读查询" : "写操作（需本人确认）"}</div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {AI_TOOL_DEFS.filter((t) => t.access === access).map((t) => (
+              {AI_TOOL_DEFS.filter((t) => t.access === access && !isBuiltinOnlyTool(t.name)).map((t) => (
                 <Checkbox
                   key={t.name}
                   label={
@@ -777,7 +784,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
     systemPrompt: agent.systemPrompt ?? "",
     personaPrompt: agent.personaPrompt ?? "",
     temperature: agent.temperature != null ? String(agent.temperature) : "",
-    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t)),
+    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t) && !isBuiltinOnlyTool(t)),
     visibility: agent.visibility,
     visibleRoleIds: agent.visibleRoleIds,
     enabled: agent.enabled,
@@ -840,7 +847,7 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
   );
 }
 
-function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData }) {
+function AgentCard({ agent, data, proactive }: { agent: AiAgentView; data: AgentFormData; proactive?: ProactiveSummary }) {
   const { run } = useAction();
   const roleNames = agent.visibleRoleIds.map((id) => data.roles.find((r) => r.id === id)?.name ?? "（已删除角色）");
   return (
@@ -853,6 +860,7 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
             <KindBadge kind={agent.providerKind} />
             <Badge color={agent.visibility === "PRIVATE" ? "gray" : "orange"}>{AI_VISIBILITY_LABELS[agent.visibility]}</Badge>
             {agent.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
+            <ProactiveBadge summary={proactive} />
           </div>
           <div className="mt-0.5 text-xs text-ink-3">{agent.title || "—"}</div>
           <DL>
@@ -881,7 +889,13 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
                 )}
               </Row>
             )}
-            <Row label="内置工具">{agent.enabledTools.length ? agent.enabledTools.map(aiToolLabel).join("、") : "未启用"}</Row>
+            <Row label="内置工具">
+              {(() => {
+                const biz = agent.enabledTools.filter((t) => !isBuiltinOnlyTool(t));
+                const list = biz.length ? biz.map(aiToolLabel).join("、") : "未启用";
+                return agent.providerKind !== "HERMES" ? `${list}（自带主动发消息与定时任务）` : list;
+              })()}
+            </Row>
             {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
           </DL>
         </div>
@@ -914,6 +928,7 @@ function AgentCard({ agent, data }: { agent: AiAgentView; data: AgentFormData })
             </ConfirmButton>
           </>
         )}
+        {agent.providerKind !== "HERMES" && <AgentProactiveButton agentId={agent.id} agentName={agent.name} />}
         <span className="flex-1" />
         {agent.enabled && (
           <LinkButton variant="default" href={`/messages?to=${agent.botUserId}`}>
@@ -930,7 +945,7 @@ function CardList({ children, empty }: { children: ReactNode[]; empty: ReactNode
   return children.length ? <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{children}</div> : <Card className="p-4">{empty}</Card>;
 }
 
-export function AiAgentsTab({ data }: { data: AiSettingsData }) {
+export function AiAgentsTab({ data, proactive = {} }: { data: AiSettingsData; proactive?: Record<string, ProactiveSummary> }) {
   const managedIds = new Set([...data.myAgents, ...data.sharedAgents].map((a) => a.id));
   const available = data.availableAgents.filter((a) => !managedIds.has(a.id));
   return (
@@ -946,7 +961,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
           }
         >
           {data.myAgents.map((a) => (
-            <AgentCard key={a.id} agent={a} data={data} />
+            <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
           ))}
         </CardList>
       </Section>
@@ -954,7 +969,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
         <Section title="共享 Agent（全员 / 指定角色）">
           <CardList empty={<EmptyState icon={<Bot />} title="暂无共享 Agent" description="新建 Agent 时将可见范围设为「全员可用」或「指定角色」。" />}>
             {data.sharedAgents.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} />
+              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
             ))}
           </CardList>
         </Section>
@@ -963,7 +978,7 @@ export function AiAgentsTab({ data }: { data: AiSettingsData }) {
         <Section title="对我开放的 Agent">
           <CardList empty={null}>
             {available.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} />
+              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
             ))}
           </CardList>
         </Section>
