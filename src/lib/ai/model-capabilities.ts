@@ -21,7 +21,7 @@ export const AI_CAPABILITY_LABELS: Record<AiModelCapabilityType, string> = {
 export const AI_CAPABILITY_COLORS = { CHAT: "blue", STT: "purple", EMBEDDING: "green", RERANK: "orange" } as const satisfies Record<AiModelCapabilityType, string>;
 
 export const AI_CAPABILITY_DESCRIPTIONS: Record<AiExtraCapability, string> = {
-  STT: "IM 与 AI 输入框的语音输入：录音后转写为文字（OpenAI 兼容 /audio/transcriptions）",
+  STT: "IM 与 AI 输入框的语音输入：录音后转写为文字（兼容 /audio/transcriptions 与 Chat Completions input_audio）",
   EMBEDDING: "云文档与 AI 知识检索的语义向量（OpenAI 兼容 /embeddings）",
   RERANK: "对检索候选片段做相关性精排（通用 /rerank 协议）",
 };
@@ -37,19 +37,20 @@ export function isExtraCapability(v: unknown): v is AiExtraCapability {
 }
 
 const RERANK_RE = /rerank/;
+const TTS_RE = /(?:^|[^a-z])tts(?:[^a-z]|$)|[-_]tts|tts[-_]|text[-_]?to[-_]?speech/;
 const STT_RE = /whisper|sensevoice|telespeech|paraformer|transcri|speech|(?:^|[^a-z])asr(?:[^a-z]|$)/;
 const EMBEDDING_RE = /embed|bge-m3|bge-large|bge-small|bge-base|m3e-/;
 
 /**
  * 按模型 id 的常见命名特征预归类（拉取 /v1/models 时使用，用户可以随时改）：
- * rerank → 重排序；whisper / sensevoice / telespeech / paraformer / asr / speech / transcribe → 语音识别；
+ * rerank → 重排序；whisper / sensevoice / telespeech / paraformer / asr / speech / transcribe（排除 tts）→ 语音识别；
  * embed / bge-m3 / bge-large / bge-small → 嵌入；其余 → 对话。重排序优先，避免 bge-reranker-v2-m3 被当成嵌入模型。
  */
 export function classifyModelId(id: string): AiModelCapabilityType {
   const m = id.trim().toLowerCase();
   if (!m) return "CHAT";
   if (RERANK_RE.test(m)) return "RERANK";
-  if (STT_RE.test(m)) return "STT";
+  if (STT_RE.test(m) && !TTS_RE.test(m)) return "STT";
   if (EMBEDDING_RE.test(m)) return "EMBEDDING";
   return "CHAT";
 }
