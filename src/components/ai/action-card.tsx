@@ -47,7 +47,7 @@ const mmss = (ms: number) => {
  * L1 执行回执（已执行 + 10 分钟内撤销）、L2 Diff 待确认（字段旧值 → 新值 / 文档修订片段）、L3 强确认（二次确认、审批驳回必填理由）。
  * 只有发起人本人看到操作按钮；服务端同样校验本人、时限与强确认。
  */
-export function ActionCardView({ card, meId }: { card: Card; meId: string }) {
+export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId: string; fluid?: boolean }) {
   const draft = card.draft!;
   const action = draft.action!;
   const { run, pending } = useAction();
@@ -99,7 +99,7 @@ export function ActionCardView({ card, meId }: { card: Card; meId: string }) {
   const diff = action.diff ?? [];
   return (
     <div
-      className="w-[360px] max-w-[85vw] overflow-hidden rounded-lg border border-line bg-white shadow-card max-md:max-w-full"
+      className={cn("overflow-hidden rounded-lg border border-line bg-white shadow-card", fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full")}
       data-ai-action={action.name}
       data-ai-risk={action.risk}
       data-ai-status={status}

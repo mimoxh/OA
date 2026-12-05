@@ -74,7 +74,12 @@ export type ConversationDTO = {
   } | null;
   lastMessageAt: string | null;
   createdAt: string;
+  /** AI Studio 侧栏的情境会话（不在普通 IM 列表中显示） */
+  studio?: boolean;
 };
+
+/** AI Studio 消息携带的页面情境（服务端按发送人权限重验后写入的指针与标签，不含正文） */
+export type MessagePageContext = { route: string; entityType: string; entityId: string | null; label: string; emoji: string };
 
 export type MessageDTO = {
   id: string;
@@ -97,6 +102,8 @@ export type MessageDTO = {
   threadCount: number;
   threadLastAt: string | null;
   threadParticipants: UserLite[];
+  /** AI Studio 发送时携带的页面情境 */
+  pageContext?: MessagePageContext | null;
   createdAt: string;
 };
 
@@ -157,8 +164,51 @@ export type CardDraft = {
   action?: CardAction | null;
 };
 
+/** 复合计划卡中的一个步骤（状态、风险与结果以服务端为准） */
+export type CardPlanStep = {
+  index: number;
+  action: string;
+  label: string;
+  emoji: string;
+  domain: string;
+  domainLabel: string;
+  domainEmoji: string;
+  /** 已知风险等级；依赖前序产出、执行时才能判定的动态步骤为 null */
+  risk: "L1" | "L2" | "L3" | null;
+  title: string;
+  summary?: string | null;
+  fields?: { label: string; value: string }[];
+  diff?: { label: string; before: string | null; after: string | null }[];
+  textDiff?: { label?: string | null; before: string; after: string } | null;
+  /** 依赖前序步骤、尚未预检的步骤：结构化参数摘要（引用显示为「‹第 N 步·字段›」） */
+  args?: { label: string; value: string }[];
+  dependsOn: number[];
+  /** 审批决定类 L3 步骤：AI 建议的决定（驳回必须填写理由） */
+  decision?: { suggested: "approve" | "reject" } | null;
+  selected: boolean;
+  status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "canceled" | "undone";
+  error?: string | null;
+  result?: { title: string; href: string | null; summary?: string | null } | null;
+  /** 已执行步骤的执行记录（撤销用） */
+  draftId?: string | null;
+  undoUntil?: string | null;
+};
+
+/** 多步复合计划卡：只有 ownerId 本人可以批准 / 重试 / 终止（服务端同样校验） */
+export type CardPlan = {
+  id: string;
+  title: string;
+  summary?: string | null;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "PARTIAL_FAILED" | "CANCELED";
+  ownerId: string;
+  ownerName: string;
+  steps: CardPlanStep[];
+  currentStep?: number | null;
+  error?: string | null;
+};
+
 export type Card = {
-  template: "approval" | "generic" | "ai_draft";
+  template: "approval" | "generic" | "ai_draft" | "ai_plan";
   title: string;
   body?: string | null;
   link?: string | null;
@@ -168,6 +218,7 @@ export type Card = {
   status?: { label: string; color: "blue" | "green" | "red" | "gray" | "orange" } | null;
   actions?: { key: "approve" | "reject"; label: string }[];
   draft?: CardDraft | null;
+  plan?: CardPlan | null;
 };
 
 export type RefPreview = { type: RefType; id: string } & (

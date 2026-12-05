@@ -16,6 +16,7 @@ import { FollowUpDialog, FollowUpTimeline } from "@/components/crm/followups";
 import { cn } from "@/lib/utils";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
 import { ModuleEntries } from "@/components/mobile/module-entries";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const FUNNEL = ["QUALIFY", "NEEDS", "PROPOSAL", "NEGOTIATION", "WON"] as const;
 const FUNNEL_COLORS = ["#9b9a97", "#337ea9", "#9065b0", "#d9730d", "#448361"];
@@ -85,6 +86,7 @@ export default async function CrmOverviewPage() {
 
   return (
     <>
+      <RegisterPageContext entityType="crm_home" />
       <TopBar
         mobileTitle="CRM 客户"
         crumbs={[{ label: "CRM 客户", href: "/crm" }, { label: "销售概览" }]}

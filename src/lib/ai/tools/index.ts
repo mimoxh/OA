@@ -686,6 +686,8 @@ export async function executeToolCall(
   } catch {
     return { name, ok: false, result: { error: "工具参数不是合法的 JSON" } };
   }
+  // 复合计划只能编排本轮 Agent 已启用的动作
+  ctx.enabledTools = enabled;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([

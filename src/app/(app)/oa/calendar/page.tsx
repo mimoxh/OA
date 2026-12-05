@@ -6,6 +6,7 @@ import { getMemberOptions } from "@/lib/oa/server";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { CalendarView } from "./calendar-view";
 import type { CalEvent } from "./event-dialog";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -72,6 +73,7 @@ export default async function CalendarPage({ searchParams }: PageProps<"/oa/cale
 
   return (
     <>
+      <RegisterPageContext entityType="calendar" />
       <TopBar crumbs={[{ label: "OA 办公", href: "/oa" }, { label: "日程会议" }]} />
       <Page wide>
         {/* 手机上标题已在顶栏，省下的高度留给日历 */}

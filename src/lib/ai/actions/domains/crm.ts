@@ -261,7 +261,7 @@ const upsertCustomer = defineWriteAction({
     if (p.customerId) c = Object.keys(p.patch).length ? (await crm.updateCustomer(ctx.client, actor, p.customerId, p.patch)).after : await ctx.client.customer.findUniqueOrThrow({ where: { id: p.customerId } });
     else c = await crm.createCustomer(ctx.client, actor, p.patch as crm.CustomerInput);
     if (p.contact) await crm.upsertPrimaryContact(ctx.client, actor, c.id, p.contact);
-    return { result: { title: c.name, href: customerHref(c.id), summary: p.customerId ? "已更新客户" : `已新建客户 ${c.code}` } };
+    return { result: { title: c.name, href: customerHref(c.id), summary: p.customerId ? "已更新客户" : `已新建客户 ${c.code}`, data: { id: c.id, customerId: c.id, code: c.code } } };
   },
 });
 
@@ -348,7 +348,7 @@ const upsertOpportunity = defineWriteAction({
   async execute(ctx, p: OppPayload) {
     const actor = actorOf(ctx);
     const o = p.create ? await crm.createOpportunity(ctx.client, actor, p.create) : (await crm.updateOpportunity(ctx.client, actor, p.opportunityId!, p.patch)).after;
-    return { result: { title: o.name, href: oppHref(o.id), summary: p.create ? "已新建商机" : "已更新商机" } };
+    return { result: { title: o.name, href: oppHref(o.id), summary: p.create ? "已新建商机" : "已更新商机", data: { id: o.id, opportunityId: o.id, customerId: o.customerId } } };
   },
 });
 
@@ -391,7 +391,14 @@ const changeStage = defineWriteAction({
   async execute(ctx, p: { opportunityId: string; name: string; stage: (typeof crm.STAGES)[number]; reason: string | null }) {
     const r = await crm.changeOpportunityStage(ctx.client, actorOf(ctx), p.opportunityId, p.stage, p.reason);
     if (!r) throw new ToolDenied(`商机已处于「${stageLabel(p.stage)}」阶段`);
-    return { result: { title: p.name, href: oppHref(p.opportunityId), summary: `${stageLabel(r.before.stage)} → ${stageLabel(r.after.stage)}` } };
+    return {
+      result: {
+        title: p.name,
+        href: oppHref(p.opportunityId),
+        summary: `${stageLabel(r.before.stage)} → ${stageLabel(r.after.stage)}`,
+        data: { id: p.opportunityId, opportunityId: p.opportunityId, customerId: r.after.customerId, stage: r.after.stage },
+      },
+    };
   },
 });
 
@@ -432,8 +439,10 @@ const createFollowUp = defineWriteAction({
   },
   async execute(ctx, p: FollowUpDraftPayload) {
     if (p.opportunityId && !(await canAccessOpportunity(ctx.client, ctx.user, p.opportunityId))) throw new ToolDenied(`商机「${p.opportunityName}」已不在你的数据范围内`);
-    await crm.createFollowUp(ctx.client, actorOf(ctx), { customerId: p.customerId, opportunityId: p.opportunityId, type: p.type, content: p.content, nextAt: p.nextAt });
-    return { result: { title: p.title, href: customerHref(p.customerId), summary: "已记录跟进" } };
+    const f = await crm.createFollowUp(ctx.client, actorOf(ctx), { customerId: p.customerId, opportunityId: p.opportunityId, type: p.type, content: p.content, nextAt: p.nextAt });
+    return {
+      result: { title: p.title, href: customerHref(p.customerId), summary: "已记录跟进", data: { id: f.id, followUpId: f.id, customerId: p.customerId, opportunityId: p.opportunityId } },
+    };
   },
 });
 

@@ -19,6 +19,7 @@ import { ConvertOrderDialog } from "@/components/crm/convert-order-dialog";
 import { DeleteOpportunityButton } from "@/components/crm/opportunity-buttons";
 import { BizGroupButton } from "@/components/im/biz-group-button";
 import { bizDirectKey } from "@/lib/im/biz";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const ACTION_LABEL: Record<string, string> = {
   created: "创建了商机",
@@ -94,6 +95,7 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
 
   return (
     <>
+      <RegisterPageContext entityType="opportunity" entityId={id} />
       <TopBar
         crumbs={[{ label: "CRM 客户", href: "/crm" }, { label: "商机", href: "/crm/opportunities" }, { label: opp.name }]}
         mobileActions={followUpButton}

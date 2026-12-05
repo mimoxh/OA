@@ -26,6 +26,7 @@ import { LegacyTodos } from "./daily-report-collapse";
 import { loadToolContext } from "@/lib/ai/tools";
 import { collectDailyReport } from "@/lib/ai/daily-report";
 import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 function greeting(h: number) {
   if (h < 6) return { text: "夜深了", icon: "🌙" };
@@ -332,6 +333,7 @@ export default async function WorkPage() {
 
   return (
     <>
+      <RegisterPageContext entityType="workbench" />
       <TopBar crumbs={[{ label: "工作台" }]} />
       <Page className="max-w-[1600px] sm:px-8 xl:px-10 max-md:px-4">
         <header className="pt-14 pb-2 text-center max-md:pt-6">

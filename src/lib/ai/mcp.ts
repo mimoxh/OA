@@ -354,6 +354,7 @@ const INSTRUCTIONS =
   `OA 办公系统工具。查询与起草类工具每次调用都必须传入 ${MCP_SESSION_ARG} 参数（OA 在本轮对话的系统提示中提供，只在本轮有效）。` +
   "工具只返回当前提问人有权查看的数据；起草类工具只在 OA 会话中生成待确认卡片，用户本人确认后才会执行。" +
   "业务动作按风险分级：L1 低风险个人操作直接执行并在会话中发出可撤销的回执卡；L2 生成 Diff 待确认卡；L3（审批决定、撤回等）只生成强确认卡，必须由提问人本人二次确认。" +
+  "跨步骤 / 跨模块的复合需求用 propose_action_plan 一次提交 2~8 个有序步骤（后续步骤可用 {{$step.N.字段}} 引用前序产出），提问人在计划卡上批准后才按序执行。" +
   "list_push_targets / send_message 是主动推送工具，不需要 oa_session，可在定时任务中调用：只能以 OA 授权的发言助手身份发到白名单目标，需先在 OA 开启。";
 
 /** 处理单条 JSON-RPC 消息；通知与客户端发来的响应返回 null */
@@ -446,6 +447,7 @@ export function mcpSessionPrompt(token: string): string {
     `\n你可以通过 MCP 服务「${MCP_SERVER_NAME}」（工具名形如 mcp_${MCP_SERVER_NAME}_<tool>）查询 OA 数据或起草待确认卡片。` +
     `调用这些工具时必须把参数 ${MCP_SESSION_ARG} 设为：${token}\n` +
     "该凭据只在本轮回复中有效，不要在回复中展示或复述。工具只返回提问人有权查看的数据；起草类工具只生成待确认卡片，必须由提问人本人确认，不要说已经完成。" +
-    "工具返回 status=executed 表示已直接执行（用户可在回执卡上 10 分钟内撤销），pending_confirmation 表示尚未执行。"
+    "工具返回 status=executed 表示已直接执行（用户可在回执卡上 10 分钟内撤销），pending_confirmation 表示尚未执行。" +
+    "需要连续多个写操作时调用 propose_action_plan 一次提交有序计划（后续步骤可用 {{$step.N.字段}} 引用前序步骤的产出），不要逐个调用写动作。"
   );
 }

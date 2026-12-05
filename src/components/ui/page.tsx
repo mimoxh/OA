@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileBack } from "@/components/mobile/mobile-back";
 import { MobileMore } from "@/components/mobile/mobile-more";
+import { AiStudioToggle } from "@/components/ai-studio/studio-toggle";
 
 export type Crumb = { label: ReactNode; href?: string };
 
@@ -47,13 +48,16 @@ export function TopBar({
           </span>
         ))}
       </nav>
-      {actions && <div className={cn("flex shrink-0 items-center gap-1.5", mobileOwn && "max-md:hidden")}>{actions}</div>}
-      {mobileOwn && (
-        <div className="flex shrink-0 items-center gap-1 md:hidden">
-          {mobileActions}
-          {mobileMore != null && <MobileMore>{mobileMore}</MobileMore>}
-        </div>
-      )}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {actions && <div className={cn("flex shrink-0 items-center gap-1.5", mobileOwn && "max-md:hidden")}>{actions}</div>}
+        {mobileOwn && (
+          <div className="flex shrink-0 items-center gap-1 md:hidden">
+            {mobileActions}
+            {mobileMore != null && <MobileMore>{mobileMore}</MobileMore>}
+          </div>
+        )}
+        <AiStudioToggle />
+      </div>
     </div>
   );
 }

@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { DecisionBar, WithdrawButton } from "./approval-actions";
 import { ApprovalComments } from "./approval-comments";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 type NodeState = "approved" | "rejected" | "pending" | "waiting" | "skipped";
 
@@ -136,6 +137,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
   return (
     <>
       <NotificationsChanged changed={marked.count > 0} />
+      <RegisterPageContext entityType="approval" entityId={id} />
       <TopBar
         crumbs={[{ label: "OA 办公", href: "/oa" }, { label: "审批中心", href: "/oa/approvals" }, { label: inst.no }]}
         actions={

@@ -54,8 +54,9 @@ describe("Unified Action Gateway：目录与注册表", () => {
       assert.equal(def.access, AI_ACTION_DEFS.find((d) => d.name === n)!.access, `${n} 读写类型与目录一致`);
       assert.ok(!AI_TOOL_NAMES.includes(n as never), `${n} 不与旧工具重名`);
     }
-    assert.deepEqual(AI_ACTION_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org"]);
-    for (const d of AI_ACTION_DOMAINS) assert.ok(actionsOfDomain(d.key).length >= 2, `${d.label} 至少 2 个动作`);
+    // Phase 2 起多了「多步复合计划」元动作域（只有 propose_action_plan 一个动作）
+    assert.deepEqual(AI_ACTION_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org", "plan"]);
+    for (const d of AI_ACTION_DOMAINS) if (d.key !== "plan") assert.ok(actionsOfDomain(d.key).length >= 2, `${d.label} 至少 2 个动作`);
     assert.ok(AI_ACTION_DEFS.filter((d) => d.access === "write").length >= 15, "写动作 ≥ 15");
   });
 

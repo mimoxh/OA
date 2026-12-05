@@ -17,6 +17,7 @@ import {
   X,
   Search,
   Settings,
+  Sparkles,
   UserRound,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
@@ -37,6 +38,7 @@ import { DOC_META_EVENT, type DocMetaDetail } from "@/components/docs/events";
 import type { RailProject, RailRecentDoc } from "@/lib/shell/rail";
 import { RECENT_DOC_EVENT } from "./rail-events";
 import { MobileTabBar } from "@/components/mobile/mobile-tab-bar";
+import { useAiStudio } from "@/components/ai-studio/studio-provider";
 
 export type ShellUser = {
   id: string;
@@ -163,6 +165,7 @@ export function AppRail({
   recentDocs: RailRecentDoc[];
 }) {
   const pathname = usePathname();
+  const studio = useAiStudio();
   const unread = useUnreadCount();
   const imUnread = useTotalUnread();
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
@@ -379,6 +382,7 @@ export function AppRail({
         </nav>
 
         <div className="flex w-full flex-col items-center gap-0.5 px-1.5 pb-2">
+          {studio?.enabled && <RailItem icon={<Sparkles />} label="AI" active={studio.open} onClick={studio.toggle} />}
           <RailItem icon={<Search />} label="搜索" onClick={() => openCommandPalette()} />
           <RailItem href={settingsHref} icon={<Settings />} label="设置" active={pathname.startsWith("/settings")} />
         </div>

@@ -138,6 +138,7 @@ model User {
   aiProvidersCreated AiProvider[]          @relation("AiProviderCreator")
   aiConversationBots AiConversationState[] @relation("AiConversationBot")
   aiActionDrafts     AiActionDraft[]       @relation("AiActionDraftOwner")
+  aiActionPlans      AiActionPlan[]        @relation("AiActionPlanOwner")
   aiMcpGrants        AiMcpGrant[]          @relation("AiMcpGrantUser")
   aiHermesPairTokens AiHermesPairToken[]   @relation("AiHermesPairTokenCreator")
 
@@ -1300,6 +1301,8 @@ model Conversation {
   botKey           String? // BOT: approval|project|docs|system
   bizType          String? // project | customer | opportunity | event
   bizId            String?
+  // AI Studio 侧栏的情境会话（本人 × AI 助手的 DIRECT 会话，按话题新建）：不出现在普通 IM 会话列表、未读与推送中
+  studio           Boolean                    @default(false)
   lastSeq          Int                        @default(0)
   lastMessageAt    DateTime?
   members          ConversationMember[]
@@ -1309,6 +1312,7 @@ model Conversation {
   webhookRunConfig WebhookConversationConfig?
   aiStates         AiConversationState[]
   aiActionDrafts   AiActionDraft[]
+  aiActionPlans    AiActionPlan[]
   aiMcpGrants      AiMcpGrant[]
   createdAt        DateTime                   @default(now())
 
@@ -1353,6 +1357,8 @@ model Message {
   refId          String?
   replyToId      String?
   threadRootId   String?
+  // AI Studio 情境指针 JSON：{ route, entityType, entityId, label, emoji }（发送时服务端按发送人权限重验后写入；正文从不信任前端）
+  pageContext    String?
   threadCount    Int               @default(0)
   threadLastAt   DateTime?
   editedAt       DateTime?
@@ -1634,6 +1640,9 @@ model AiActionDraft {
   agentId           String?
   contextEntityType String?
   contextEntityId   String?
+  // 复合计划（AiActionPlan）中执行的步骤：所属计划与步骤序号（从 0 开始）；单步动作为 null
+  planId            String?
+  planStep          Int?
   userId            String
   user              User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
   conversationId    String?
@@ -1647,6 +1656,42 @@ model AiActionDraft {
 
   @@index([userId, status])
   @@index([userId, status, createdAt])
+  @@index([messageId])
+  @@index([planId])
+}
+
+// AI 多步复合执行计划（propose_action_plan）：AI 一次提交 2~8 个有序步骤，提问人本人在计划卡上勾选并批准后按序执行；
+// 每步执行时以批准人当前身份重新 prepare + guard，执行成功的步骤落一条 AiActionDraft（planId / planStep），L1 步骤可撤销
+model AiActionPlan {
+  id             String        @id @default(cuid())
+  title          String
+  summary        String?
+  // PENDING（待批准）| RUNNING（执行中）| COMPLETED（全部完成）| PARTIAL_FAILED（中途失败，可重试剩余步骤）| CANCELED（已取消 / 已终止）
+  status         String        @default("PENDING")
+  // JSON：有序步骤 [{ index, action, args, dependsOn, risk, preview, selected, status, error, draftId, result, output }]
+  steps          String        @default("[]")
+  // 正在执行或最近一次失败的步骤序号
+  currentStep    Int?
+  // im（内置助手 / AI Studio）| mcp（Hermes MCP）
+  source         String        @default("im")
+  agentId        String?
+  userId         String
+  user           User          @relation("AiActionPlanOwner", fields: [userId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botUserId      String?
+  // 展示该计划的 CARD 消息
+  messageId      String?
+  // JSON：审计摘要 { proposedAt, approvals: [{ at, kind, selected, strong }], completed, failed, skipped, canceledAt }
+  auditJson      String?
+  error          String?
+  approvedAt     DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([userId, status, createdAt])
+  @@index([conversationId])
   @@index([messageId])
 }
 

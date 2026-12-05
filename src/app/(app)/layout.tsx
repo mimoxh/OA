@@ -6,6 +6,10 @@ import { CallOverlay } from "@/components/call/call-overlay";
 import { DesktopTopBar } from "@/components/desktop/desktop-topbar";
 import { isDesktopRequest } from "@/lib/desktop";
 import { getRailData } from "@/lib/shell/rail";
+import { hasPermission } from "@/lib/permissions";
+import { AiStudioProvider } from "@/components/ai-studio/studio-provider";
+import { AiStudioPanel } from "@/components/ai-studio/studio-panel";
+import { Suspense } from "react";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUser();
@@ -20,8 +24,10 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
     roleName: user.roleName,
     permissions: user.permissions,
   };
+  const me = { id: user.id, name: user.name, avatarColor: user.avatarColor };
   return (
     <RealtimeProvider meId={user.id}>
+      <AiStudioProvider enabled={hasPermission(user.permissions, "ai:use")}>
       {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白） */}
       <div className={desktop ? "flex h-screen overflow-hidden" : "flex min-h-screen max-md:min-h-[calc(100dvh-var(--sat))]"}>
         {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
@@ -38,9 +44,14 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
         {desktop && <DesktopTopBar />}
         {/* 桌面端内容区自行滚动：滚动条从顶栏下方开始，不挤占顶栏和窗口按钮 */}
         <div className={desktop ? "mt-[var(--titlebar-h)] h-app min-w-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 max-md:pb-[var(--tabbar-h)]"}>{children}</div>
+        {/* 全局 AI Studio：桌面端右侧常驻侧栏（挤压主画布），手机布局为底部全高抽屉 */}
+        <Suspense fallback={null}>
+          <AiStudioPanel me={me} desktopApp={desktop} />
+        </Suspense>
         <CommandPalette permissions={user.permissions} enabledApps={enabledApps} />
-        <CallOverlay me={{ id: user.id, name: user.name, avatarColor: user.avatarColor }} />
+        <CallOverlay me={me} />
       </div>
+      </AiStudioProvider>
     </RealtimeProvider>
   );
 }

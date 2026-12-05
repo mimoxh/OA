@@ -37,7 +37,9 @@ import { canManageAgent, ensureHermesProfiles } from "./admin";
 import { withPersona } from "./persona";
 import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
-import { isAiActionName } from "./actions/catalog";
+import { AI_PLAN_ACTION, isAiActionName } from "./actions/catalog";
+import { messagePageContext } from "./studio/sessions";
+import { pageContextPrompt } from "./studio/page-context";
 
 const HISTORY_LIMIT = 20;
 const MAX_REPLY_CHARS = 5000;
@@ -270,6 +272,9 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, toolNames: r
       (toolNames.some((n) => isAiActionName(n) && isAiWriteTool(n))
         ? "\n业务动作按风险分级执行：个人空间文档、本人负责的任务、日程回复、收件箱等低风险个人操作（L1）会直接执行并在会话中发出可撤销的回执卡；跨人协作或重要变更（L2）生成带变更对比的待确认卡；审批同意 / 驳回、撤回审批等高风险操作（L3）只生成强确认卡。以工具返回的 status 为准：executed 表示已执行（可告知用户 10 分钟内可撤销），pending_confirmation 表示尚未执行。"
         : "") +
+      (toolNames.includes(AI_PLAN_ACTION)
+        ? "\n用户的需求需要连续多个写操作（跨步骤或跨模块，如「把文档要点拆成待办并约评审会」「记录跟进、推进商机并建任务」）时，调用 propose_action_plan 一次提交 2~8 个有序步骤，不要逐个调用写动作；后续步骤需要前序步骤新建对象的 id 时，在参数里写 {{$step.N.字段}}（N 从 0 开始，可用字段见工具说明）。计划卡由用户勾选并批准后才按序执行，返回 pending_confirmation 时不要声称已经完成。"
+        : "") +
       (toolNames.includes("schedule_im_reminder")
         ? `\n用户要求「提醒我 / 定时 / 每天 / 每周 / 每隔…」时用 schedule_im_reminder 创建定时任务（时间一律按北京时间，当前北京时间 ${formatZoned(new Date())}；固定文本提醒用 text，需要到点实时查询 OA 数据或动态生成内容用 prompt）；查看、修改、暂停 / 恢复、删除前先用 list_im_reminders 找到任务 id。以工具返回结果为准告知用户。`
         : "")
@@ -445,7 +450,9 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
-    const system = systemPrompt(agent, sender.name, tools.map((t) => t.function.name)) + (grant ? mcpSessionPrompt(grant) : "");
+    // AI Studio：消息携带的页面情境指针按提问人当前权限重新读取后注入（无权 / 不存在时静默忽略）
+    const pageCtx = msg.pageContext ? await messagePageContext(client, sender.id, msg.pageContext, toolCtx) : null;
+    const system = systemPrompt(agent, sender.name, tools.map((t) => t.function.name)) + (pageCtx ? pageContextPrompt(pageCtx) : "") + (grant ? mcpSessionPrompt(grant) : "");
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, current];
     // 会话头带 profile 维度：不同 profile 的 Hermes 记忆互不影响，同一 profile 下不同助手也各自隔离（botUserId）
     const headers = hermes ? hermesSessionHeaders(agent.hermesProfile?.name ?? "default", conversationId, botUserId, state.sessionEpoch) : undefined;

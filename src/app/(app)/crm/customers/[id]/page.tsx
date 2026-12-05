@@ -21,6 +21,7 @@ import { FollowUpDialog, FollowUpTimeline } from "@/components/crm/followups";
 import { OpportunityDialog } from "@/components/crm/opportunity-dialog";
 import { BizGroupButton } from "@/components/im/biz-group-button";
 import { bizDirectKey } from "@/lib/im/biz";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const TABS = ["overview", "contacts", "opportunities", "followups", "orders", "receivables", "projects", "transport"] as const;
 
@@ -117,6 +118,7 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
 
   return (
     <>
+      <RegisterPageContext entityType="customer" entityId={id} />
       <TopBar
         crumbs={[{ label: "CRM 客户", href: "/crm" }, { label: "客户", href: "/crm/customers" }, { label: c.name }]}
         mobileActions={canEdit ? followUpButton : undefined}

@@ -223,7 +223,7 @@ const submitApproval = defineWriteAction({
     const userIds = fields.filter((f) => f.type === "user" && data[f.name]).map((f) => String(data[f.name]));
     if (userIds.length && (await ctx.client.user.count({ where: { id: { in: userIds }, active: true } })) !== new Set(userIds).size) throw new ToolDenied("表单中所选成员不存在或已停用");
     const inst = await startApproval(txOf(ctx), { flowKey: flow.key, title: p.title, applicantId: ctx.user.id, formData: data });
-    return { result: { title: p.title, href: approvalHref(inst.id), summary: `已提交，单号 ${inst.no}` } };
+    return { result: { title: p.title, href: approvalHref(inst.id), summary: `已提交，单号 ${inst.no}`, data: { id: inst.id, instanceId: inst.id, no: inst.no } } };
   },
 });
 
@@ -265,7 +265,7 @@ const withdraw = defineWriteAction({
   },
   async execute(ctx, p: { instanceId: string; title: string; no: string; reason: string | null }) {
     await withdrawApproval(txOf(ctx), { instanceId: p.instanceId, userId: ctx.user.id });
-    return { result: { title: p.title, href: approvalHref(p.instanceId), summary: `已撤回 ${p.no}` } };
+    return { result: { title: p.title, href: approvalHref(p.instanceId), summary: `已撤回 ${p.no}`, data: { id: p.instanceId, instanceId: p.instanceId, no: p.no } } };
   },
 });
 
@@ -322,7 +322,12 @@ const decide = defineWriteAction({
     if (!task) throw new ToolDenied("你没有待处理的审批任务，可能已被其他审批人处理或流程已结束");
     const inst = await actOnApproval(txOf(ctx), { taskId: task.id, userId: ctx.user.id, action: decision === "approve" ? "APPROVE" : "REJECT", comment: comment || undefined });
     return {
-      result: { title: p.title, href: approvalHref(p.instanceId), summary: `${decision === "approve" ? "已同意" : "已驳回"}（当前状态：${APPROVAL_STATUS[inst.status].label}）` },
+      result: {
+        title: p.title,
+        href: approvalHref(p.instanceId),
+        summary: `${decision === "approve" ? "已同意" : "已驳回"}（当前状态：${APPROVAL_STATUS[inst.status].label}）`,
+        data: { id: p.instanceId, instanceId: p.instanceId, no: p.no },
+      },
     };
   },
 });

@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { Dialog as D } from "radix-ui";
-import { BookUser, CornerDownLeft, FileText, Inbox, LayoutGrid, Loader2, MessageCircle, Search } from "lucide-react";
+import { BookUser, CornerDownLeft, FileText, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
 import { NAV_MODULES } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
+import { looksLikeInstruction } from "@/lib/ai/studio/shared";
+import { useAiStudio } from "@/components/ai-studio/studio-provider";
 
 export type SearchHit = { type: string; group: string; id: string; title: string; subtitle?: string; href: string; icon?: string };
 
@@ -17,6 +19,7 @@ export function openCommandPalette() {
 
 export function CommandPalette({ permissions, enabledApps }: { permissions: string[]; enabledApps: string[] }) {
   const router = useRouter();
+  const studio = useAiStudio();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -61,6 +64,33 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
     router.push(href);
   };
 
+  // 自然语言指令交给 AI Studio：打开右侧侧栏、携带当前页面情境并立即发送
+  const askAi = () => {
+    const text = q.trim();
+    if (!text || !studio?.enabled) return;
+    setOpen(false);
+    setQ("");
+    studio.run(text);
+  };
+  const aiItem =
+    studio?.enabled && q.trim() ? (
+      <Command.Group heading="AI Studio">
+        <Command.Item
+          value="__ai_studio__"
+          onSelect={askAi}
+          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-accent-soft"
+          data-cmdk-ai-studio
+        >
+          <Sparkles className="size-4 shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate text-ink">
+            让 AI Studio 执行：<span className="font-medium">{q.trim()}</span>
+          </span>
+          <kbd className="shrink-0 rounded border border-line px-1 text-[10px] text-ink-3">⌘↵</kbd>
+        </Command.Item>
+      </Command.Group>
+    ) : null;
+  const aiFirst = !!aiItem && looksLikeInstruction(q);
+
   const groups = (q.trim() ? hits : []).reduce<Record<string, SearchHit[]>>((acc, h) => {
     (acc[h.group] ??= []).push(h);
     return acc;
@@ -85,18 +115,29 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
         <D.Content className="fixed left-1/2 top-[14vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-xl bg-white shadow-pop animate-pop-in">
           <D.Title className="sr-only">全局搜索</D.Title>
           <D.Description className="sr-only">搜索文档、客户、订单、项目等</D.Description>
-          <Command shouldFilter={false} loop className="flex flex-col">
+          <Command
+            shouldFilter={false}
+            loop
+            className="flex flex-col"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && aiItem) {
+                e.preventDefault();
+                askAi();
+              }
+            }}
+          >
             <div className="flex items-center gap-2 border-b border-line px-4">
               {loading ? <Loader2 className="size-4 animate-spin text-ink-3" /> : <Search className="size-4 text-ink-3" />}
               <Command.Input
                 value={q}
                 onValueChange={setQ}
-                placeholder="搜索聊天消息、文档、客户、订单、项目、任务…"
+                placeholder={studio?.enabled ? "搜索文档、客户、项目…，或输入指令交给 AI Studio 执行" : "搜索聊天消息、文档、客户、订单、项目、任务…"}
                 className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
               />
             </div>
             <Command.List className="max-h-[420px] overflow-y-auto p-1.5 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-ink-3">
-              {q.trim() && !loading && Object.keys(groups).length === 0 && (
+              {aiFirst && aiItem}
+              {q.trim() && !loading && Object.keys(groups).length === 0 && !aiItem && (
                 <Command.Empty className="py-10 text-center text-sm text-ink-3">没有找到「{q}」相关结果</Command.Empty>
               )}
               {Object.entries(groups).map(([group, items]) => (
@@ -120,6 +161,7 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
                   ))}
                 </Command.Group>
               ))}
+              {!aiFirst && aiItem}
               {!q.trim() && (
                 <Command.Group heading="跳转到">
                   {pages.map((p) => (

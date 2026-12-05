@@ -12,6 +12,7 @@ import { useAction } from "@/components/ui/use-action";
 import { cardAction } from "@/app/(app)/messages/actions";
 import { cancelAiDraftAction, confirmAiDraftAction } from "@/app/(app)/messages/ai-actions";
 import { ActionCardView } from "@/components/ai/action-card";
+import { ActionPlanCardView } from "@/components/ai/plan-card";
 
 const STRIP: Record<string, string> = {
   blue: "#2383e2",
@@ -29,14 +30,18 @@ const STATUS_CLS: Record<string, string> = {
   gray: "bg-tag-gray text-tag-gray-ink",
 };
 
-/** 机器人/业务卡片 */
-export function CardView({ messageId, card, meId }: { messageId: string; card: Card; meId: string }) {
-  if (card.template === "ai_draft" && card.draft?.action) return <ActionCardView card={card} meId={meId} />;
-  if (card.template === "ai_draft" && card.draft) return <DraftCardView card={card} meId={meId} />;
-  return <BizCardView messageId={messageId} card={card} />;
+/** 机器人/业务卡片；fluid：铺满容器宽度（AI Studio 侧栏） */
+export function CardView({ messageId, card, meId, fluid = false }: { messageId: string; card: Card; meId: string; fluid?: boolean }) {
+  if (card.template === "ai_plan" && card.plan) return <ActionPlanCardView card={card} meId={meId} fluid={fluid} />;
+  if (card.template === "ai_draft" && card.draft?.action) return <ActionCardView card={card} meId={meId} fluid={fluid} />;
+  if (card.template === "ai_draft" && card.draft) return <DraftCardView card={card} meId={meId} fluid={fluid} />;
+  return <BizCardView messageId={messageId} card={card} fluid={fluid} />;
 }
 
-function BizCardView({ messageId, card }: { messageId: string; card: Card }) {
+const CARD_CLS = "w-[320px] max-w-[80vw] overflow-hidden rounded-lg border border-line bg-white shadow-card max-md:max-w-full";
+const cardCls = (fluid: boolean) => (fluid ? "w-full overflow-hidden rounded-lg border border-line bg-white shadow-card" : CARD_CLS);
+
+function BizCardView({ messageId, card, fluid }: { messageId: string; card: Card; fluid: boolean }) {
   const { run, pending } = useAction();
   const [rejectOpen, setRejectOpen] = useState(false);
   const [comment, setComment] = useState("");
@@ -52,7 +57,7 @@ function BizCardView({ messageId, card }: { messageId: string; card: Card }) {
     });
 
   return (
-    <div className="w-[320px] max-w-[80vw] overflow-hidden rounded-lg border border-line bg-white shadow-card max-md:max-w-full">
+    <div className={cardCls(fluid)}>
       <div className="h-1" style={{ backgroundColor: card.status ? STRIP[card.status.color] : "#787774" }} />
       <div className="p-3">
         <div className="flex items-start justify-between gap-2">
@@ -182,7 +187,7 @@ const DRAFT_DONE_LABEL: Record<string, string> = {
 type DraftOverride = { status: string; error?: string | null; href?: string | null };
 
 /** AI 写操作的待确认卡片：只有发起人本人看到确认 / 取消按钮，其他成员只能查看 */
-function DraftCardView({ card, meId }: { card: Card; meId: string }) {
+function DraftCardView({ card, meId, fluid }: { card: Card; meId: string; fluid: boolean }) {
   const router = useRouter();
   const draft = card.draft!;
   const { run, pending } = useAction();
@@ -233,7 +238,7 @@ function DraftCardView({ card, meId }: { card: Card; meId: string }) {
     });
 
   return (
-    <div className="w-[320px] max-w-[80vw] overflow-hidden rounded-lg border border-line bg-white shadow-card max-md:max-w-full" data-ai-draft={draft.kind}>
+    <div className={cardCls(fluid)} data-ai-draft={draft.kind}>
       <div className="h-1" style={{ backgroundColor: STRIP[color] }} />
       <div className="p-3">
         <div className="flex items-center justify-between gap-2">

@@ -47,7 +47,13 @@ export type ActionPlan<P = unknown> = {
 /** prepare 的只读分支（如 inbox_triage_notifications 的查询）：直接把数据返回给模型，不生成卡片 */
 export type ActionReadShortcut = { read: unknown };
 
-export type ActionResult = { title: string; href: string | null; summary?: string | null };
+export type ActionResult = {
+  title: string;
+  href: string | null;
+  summary?: string | null;
+  /** 新建 / 修改对象的标识（见 catalog 的 AI_ACTION_OUTPUTS）：复合计划的后续步骤以 {{$step.N.字段}} 引用 */
+  data?: Record<string, string | null>;
+};
 
 export type TaskSnapshot = Partial<{
   title: string;

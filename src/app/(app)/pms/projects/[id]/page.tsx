@@ -24,6 +24,7 @@ import { TaskDrawer, type DrawerTask } from "@/components/pms/task-drawer";
 import { BizGroupButton } from "@/components/im/biz-group-button";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { bizDirectKey } from "@/lib/im/biz";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const VIEWS = [
   { key: "board", label: "看板" },
@@ -193,6 +194,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
   return (
     <>
+      <RegisterPageContext entityType="project" entityId={id} />
       <TopBar
         crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: `${project.icon} ${project.name}` }]}
         mobileTitle={`${project.icon} ${project.name}`}

@@ -41,7 +41,7 @@ async function conversationNames(ctx: ActionContext, convs: { id: string; type: 
 async function requireOwnConversation(ctx: ActionContext, conversationId: string) {
   const m = await ctx.client.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId: ctx.user.id } },
-    include: { conversation: { select: { id: true, type: true, name: true, botKey: true, lastSeq: true } } },
+    include: { conversation: { select: { id: true, type: true, name: true, botKey: true, lastSeq: true, studio: true } } },
   });
   if (!m) throw new ToolDenied("会话不存在或你不是该会话的成员");
   return m;
@@ -60,7 +60,8 @@ const listConversations = defineReadAction({
   available: always,
   async run(ctx, input) {
     const members = await ctx.client.conversationMember.findMany({
-      where: { userId: ctx.user.id, hidden: false },
+      // AI Studio 侧栏会话不算普通会话
+      where: { userId: ctx.user.id, hidden: false, conversation: { studio: false } },
       include: { conversation: { select: { id: true, type: true, name: true, botKey: true, lastSeq: true, lastMessageAt: true } } },
       orderBy: { conversation: { lastMessageAt: { sort: "desc", nulls: "last" } } },
       take: 300,
@@ -160,7 +161,7 @@ const searchMessages = defineReadAction({
     const q = input.query.trim();
     const rows = await ctx.client.message.findMany({
       where: {
-        conversation: { members: { some: { userId: ctx.user.id } } },
+        conversation: { studio: false, members: { some: { userId: ctx.user.id } } },
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
         recalledAt: null,
         text: { contains: q },
@@ -209,7 +210,7 @@ const sendMessage = defineWriteAction({
     if (!conversationId) {
       if (!target) throw new ToolDenied("请指定发送目标 target（群名或同事姓名）或 conversationId");
       const members = await ctx.client.conversationMember.findMany({
-        where: { userId: ctx.user.id, conversation: { type: { in: ["GROUP", "DIRECT"] } } },
+        where: { userId: ctx.user.id, conversation: { type: { in: ["GROUP", "DIRECT"] }, studio: false } },
         select: { conversation: { select: { id: true, type: true, name: true, botKey: true } } },
         take: 500,
       });
@@ -229,6 +230,7 @@ const sendMessage = defineWriteAction({
     }
     const m = await requireOwnConversation(ctx, conversationId);
     if (m.conversation.type === "BOT") throw new ToolDenied("系统通知会话不能发送消息");
+    if (m.conversation.studio) throw new ToolDenied("不能发送到 AI Studio 侧栏会话；请指定群聊或同事");
     const label = (await conversationNames(ctx, [m.conversation])).get(conversationId)!;
     if (label.peerIsBot) throw new ToolDenied("不能代你向机器人会话发送消息");
     const targetLabel = m.conversation.type === "GROUP" ? `群聊：${label.name}` : `单聊：${label.name}`;
@@ -250,8 +252,8 @@ const sendMessage = defineWriteAction({
   async execute(ctx, p: SendPayload) {
     await requireOwnConversation(ctx, p.conversationId);
     const text = p.title ? `${p.title}\n${p.content}` : p.content;
-    await sendTextMessage(ctx.client, { conversationId: p.conversationId, senderId: ctx.user.id, content: buildPlainTiptapDoc(text) });
-    return { result: { title: `已发送到${p.targetLabel}`, href: `/messages/${p.conversationId}` } };
+    const { message } = await sendTextMessage(ctx.client, { conversationId: p.conversationId, senderId: ctx.user.id, content: buildPlainTiptapDoc(text) });
+    return { result: { title: `已发送到${p.targetLabel}`, href: `/messages/${p.conversationId}`, data: { id: message.id, conversationId: p.conversationId } } };
   },
 });
 

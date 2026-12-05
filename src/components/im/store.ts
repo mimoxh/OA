@@ -37,6 +37,9 @@ const editMessageAction = safe(editMessageActionRaw);
 const toggleMessageReaction = safe(toggleMessageReactionRaw);
 const markConversationRead = safe(markConversationReadRaw);
 
+/** AI Studio 发送时附带的页面情境指针 */
+export type SendExtra = { pageContext?: { route: string; entityType: string; entityId: string | null } | null };
+
 export type PendingMsg = {
   clientMsgId: string;
   kind?: "text" | "attachment";
@@ -46,6 +49,7 @@ export type PendingMsg = {
   replyToId: string | null;
   createdAt: string;
   failed: boolean;
+  extra?: SendExtra;
 };
 
 export type MsgState = {
@@ -107,7 +111,8 @@ function subscribe(l: () => void) {
 }
 
 function sortConvs() {
-  sortedConvs = [...state.convs.values()].sort(
+  // AI Studio 侧栏会话只在侧栏里展示：不进 IM 会话列表与未读总数
+  sortedConvs = [...state.convs.values()].filter((c) => !c.studio).sort(
     (a, b) =>
       Number(b.pinned) - Number(a.pinned) ||
       (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? "") ||
@@ -411,22 +416,22 @@ export async function sendThreadAttachment(convId: string, rootId: string, file:
 
 // ── 发送 / 编辑 / 表态 ──
 
-export async function sendText(convId: string, content: unknown, replyToId: string | null) {
+export async function sendText(convId: string, content: unknown, replyToId: string | null, extra?: SendExtra) {
   const clientMsgId = randomId();
   const text = extractText(content);
   const ms = state.messages.get(convId) ?? { items: [], hasMore: true, hasNewer: false, loading: false, pending: [] };
   state.messages.set(convId, ms);
   putMessages(convId, {
-    pending: [...ms.pending, { clientMsgId, content, text, replyToId, createdAt: new Date().toISOString(), failed: false }],
+    pending: [...ms.pending, { clientMsgId, content, text, replyToId, createdAt: new Date().toISOString(), failed: false, extra }],
   });
   emit();
-  await doSend(convId, clientMsgId, content, replyToId);
+  return doSend(convId, clientMsgId, content, replyToId, extra);
 }
 
-async function doSend(convId: string, clientMsgId: string, content: unknown, replyToId: string | null) {
-  const r = await sendMessage({ conversationId: convId, clientMsgId, content, replyToId: replyToId ?? undefined });
+async function doSend(convId: string, clientMsgId: string, content: unknown, replyToId: string | null, extra?: SendExtra): Promise<boolean> {
+  const r = await sendMessage({ conversationId: convId, clientMsgId, content, replyToId: replyToId ?? undefined, pageContext: extra?.pageContext ?? undefined });
   const ms = state.messages.get(convId);
-  if (!ms) return;
+  if (!ms) return r.ok;
   if (r.ok) {
     const dto = r.data;
     // message.new 可能已先到：去重 + 移除 pending
@@ -443,6 +448,7 @@ async function doSend(convId: string, clientMsgId: string, content: unknown, rep
     if (r.error) toast.error(r.error);
   }
   emit();
+  return r.ok;
 }
 
 async function readImageDims(file: File): Promise<{ width: number; height: number } | null> {
@@ -567,7 +573,7 @@ export function retryPending(convId: string, clientMsgId: string) {
   if (p.kind === "attachment" && p.file) {
     void doSendAttachment(convId, clientMsgId, p.file, p.replyToId);
   } else {
-    void doSend(convId, clientMsgId, p.content, p.replyToId);
+    void doSend(convId, clientMsgId, p.content, p.replyToId, p.extra);
   }
 }
 
@@ -644,6 +650,7 @@ function maybeNotifyMessage(convId: string, msg: MessageDTO) {
   const meId = state.meId;
   if (!meId || msg.type === "SYSTEM" || msg.sender?.id === meId) return;
   const conv = state.convs.get(convId);
+  if (conv?.studio) return;
   const mentionedMe = msg.mentions.includes(meId) || msg.mentions.includes("all");
   if (conv?.muted && !mentionedMe) return;
   const hidden = typeof document !== "undefined" && document.hidden;

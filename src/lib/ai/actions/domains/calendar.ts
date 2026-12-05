@@ -177,7 +177,7 @@ const createEvent = defineWriteAction({
       allDay: p.allDay,
       attendeeIds: p.attendees.map((a) => a.id),
     });
-    return { result: { title: ev.title, href: cal.eventLink(ev.id, ev.startAt) } };
+    return { result: { title: ev.title, href: cal.eventLink(ev.id, ev.startAt), data: { id: ev.id, eventId: ev.id, startAt: iso(ev.startAt), endAt: iso(ev.endAt) } } };
   },
 });
 
@@ -286,10 +286,10 @@ const updateEvent = defineWriteAction({
     const actor = actorOf(ctx);
     if (p.cancel) {
       await cal.deleteEvent(ctx.client, actor, p.eventId);
-      return { result: { title: `已取消「${p.title}」`, href: "/oa/calendar" } };
+      return { result: { title: `已取消「${p.title}」`, href: "/oa/calendar", data: { id: p.eventId, eventId: p.eventId } } };
     }
     const { after } = await cal.updateEvent(ctx.client, actor, p.eventId, p.patch);
-    return { result: { title: after.title, href: cal.eventLink(after.id, after.startAt) } };
+    return { result: { title: after.title, href: cal.eventLink(after.id, after.startAt), data: { id: after.id, eventId: after.id } } };
   },
 });
 
@@ -327,7 +327,7 @@ const respondEvent = defineWriteAction({
     const r = await cal.respondEvent(ctx.client, actorOf(ctx), p.eventId, p.status);
     const ev = await ctx.client.calendarEvent.findUniqueOrThrow({ where: { id: p.eventId }, select: { startAt: true } });
     return {
-      result: { title: r.title, href: cal.eventLink(p.eventId, ev.startAt), summary: `已回复「${RSVP_VERB[p.status]}」` },
+      result: { title: r.title, href: cal.eventLink(p.eventId, ev.startAt), summary: `已回复「${RSVP_VERB[p.status]}」`, data: { id: p.eventId, eventId: p.eventId } },
       undo: { type: "event_rsvp", eventId: p.eventId, before: r.before, after: r.after },
     };
   },

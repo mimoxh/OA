@@ -15,6 +15,7 @@ import { FilterPills, SearchInput } from "@/components/ui/common";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { QueryTabs } from "@/components/oa/query-tabs";
 import { UrlSelect } from "@/components/oa/url-select";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -70,6 +71,7 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/oa/app
 
   return (
     <>
+      <RegisterPageContext entityType="approvals" />
       <TopBar
         crumbs={[{ label: "OA 办公", href: "/oa" }, { label: "审批中心" }]}
         actions={

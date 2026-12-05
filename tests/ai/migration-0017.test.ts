@@ -22,8 +22,9 @@ function copyOld(dir: string, upTo: number) {
 
 describe("迁移 0017：Unified Action Gateway 动作草稿字段", () => {
   it("迁移文件 0001..0017 连续编号、UTF-8 有效、文件头有中文说明", () => {
-    assert.equal(files.length, 17);
-    assert.deepEqual(files.map((f) => f.slice(0, 4)), Array.from({ length: 17 }, (_, i) => String(i + 1).padStart(4, "0")));
+    // 之后的迁移（0018 起）接在后面，这里只校验 0001..0017 这一段连续
+    assert.ok(files.length >= 17);
+    assert.deepEqual(files.slice(0, 17).map((f) => f.slice(0, 4)), Array.from({ length: 17 }, (_, i) => String(i + 1).padStart(4, "0")));
     assert.equal(files[idx], "0017_ai_action_gateway.sql");
     new TextDecoder("utf-8", { fatal: true }).decode(FILE_0017());
     const head = FILE_0017().toString("utf8").split(/\r?\n/, 3).join("\n");
