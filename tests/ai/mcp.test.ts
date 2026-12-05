@@ -25,6 +25,7 @@ import {
   type McpToolResult,
 } from "@/lib/ai/mcp";
 import { AI_TOOL_NAMES, aiReplyAttrs, hermesMcpConfigSnippet } from "@/lib/ai/shared";
+import { PUSH_TOOL_NAMES } from "@/lib/ai/hermes-push-shared";
 import { hashInboundToken } from "@/lib/im/webhook-crypto";
 import { GET, POST } from "@/app/api/ai/mcp/route";
 import type { Card } from "@/lib/im/types";
@@ -270,8 +271,8 @@ describe("MCP HTTP 端点鉴权", () => {
     ]);
     const [list, ping, nope] = batch.body as unknown as Record<string, any>[];
     const tools = list.result.tools as { name: string; inputSchema: { required: string[]; properties: Record<string, unknown> } }[];
-    assert.deepEqual(tools.map((t) => t.name), AI_TOOL_NAMES);
-    for (const t of tools) {
+    assert.deepEqual(tools.map((t) => t.name), [...AI_TOOL_NAMES, ...PUSH_TOOL_NAMES], "主动推送工具始终列出");
+    for (const t of tools.filter((x) => !(PUSH_TOOL_NAMES as readonly string[]).includes(x.name))) {
       assert.ok(t.inputSchema.required.includes("oa_session"), t.name);
       assert.ok(t.inputSchema.properties.oa_session, t.name);
     }
@@ -415,7 +416,7 @@ describe("MCP 会话凭据（每位提问人、每轮回复）", () => {
     try {
       assert.match(payloadOf(await callTool(systemKey, "draft_crm_followup", { customer: "甲公司", content: "x", oa_session: g })).error, /未启用/);
       const list = await mcp(systemKey, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-      assert.deepEqual(list.body!.result.tools.map((t: { name: string }) => t.name), ["query_accessible_crm"]);
+      assert.deepEqual(list.body!.result.tools.map((t: { name: string }) => t.name), ["query_accessible_crm", ...PUSH_TOOL_NAMES]);
       await db.aiAgent.update({ where: { id: ids.agent }, data: { enabled: false } });
       assert.match(payloadOf(await callTool(systemKey, "query_accessible_crm", { entity: "customers", oa_session: g })).error, /已停用/);
     } finally {

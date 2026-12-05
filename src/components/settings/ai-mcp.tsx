@@ -11,6 +11,7 @@ import { useAction } from "@/components/ui/use-action";
 import { copyWithToast } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/format";
 import type { McpProfileView, McpSettingsData } from "@/lib/ai/mcp";
+import { HermesPushButton, PushStatusBadge } from "./ai-hermes-push";
 import { issueMcpKeyAction, revokeMcpGrantsAction, revokeMcpKeyAction, setMcpEnabledAction, type McpKeyReveal } from "@/app/(app)/settings/ai/actions";
 
 /**
@@ -100,6 +101,10 @@ function McpProfileCard({ p, onReveal }: { p: McpProfileView; onReveal: (r: McpK
         {!p.connectionEnabled && <Badge color="red">连接已停用</Badge>}
         {!p.profileEnabled && <Badge color="red">profile 已停用</Badge>}
       </div>
+      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2" data-push-summary>
+        <PushStatusBadge push={p.push} />
+        {p.push?.enabled && p.push.agentName && <span className="min-w-0 truncate text-xs text-ink-3">发言助手：{p.push.agentName}</span>}
+      </div>
       <dl className="mt-3 grid grid-cols-[96px_1fr] gap-x-3 gap-y-1 text-xs sm:grid-cols-[110px_1fr]">
         <dt className="text-ink-3">连接密钥</dt>
         <dd className="min-w-0 break-words font-mono text-ink-2" data-mcp-key-mask>
@@ -117,6 +122,7 @@ function McpProfileCard({ p, onReveal }: { p: McpProfileView; onReveal: (r: McpK
         <dd className="min-w-0 break-words text-ink-2">{p.tools.length ? p.tools.join("、") : p.agentCount ? "该 profile 下的 Agent 尚未启用内置工具" : "该 profile 还没有 Agent"}</dd>
       </dl>
       <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
+        <HermesPushButton profile={p} />
         {p.configured ? (
           <ConfirmButton
             variant="ghost"
@@ -209,6 +215,9 @@ export function AiMcpTab({ data }: { data: McpSettingsData }) {
             </li>
             <li>工具按提问人自己的权限与数据范围执行；写操作只在当前会话生成待确认卡片，需要你本人确认。</li>
             <li>MCP 地址由环境变量 OA_PUBLIC_BASE_URL 决定，必须能从 Hermes 所在服务器访问。</li>
+            <li>
+              Hermes 定时任务需要主动发消息时，在 profile 卡片上打开「主动推送」：选择发言助手与白名单目标后，<code>mcp_{data.serverName}_send_message</code> 仅凭连接密钥即可推送，无需会话凭据。
+            </li>
           </ul>
         </Card>
       </Section>

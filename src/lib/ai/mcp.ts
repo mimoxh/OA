@@ -6,11 +6,13 @@
  *   它只证明「请求来自哪个 profile」，不代表任何用户，单凭它调用不了任何工具；也不能跨 profile 使用。
  * - 会话令牌（AiMcpGrant）：OA 每次把用户消息转给 Hermes 时为提问人签发，绑定提问人 / 会话 / 机器人 / 连接 / profile，
  *   本轮回复结束即撤销（最长 10 分钟）。工具调用必须以 oa_session 参数带上，执行身份始终是该提问人。
+ * - 例外：主动推送工具（list_push_targets / send_message，见 ./hermes-push）给后台定时任务使用，只凭连接密钥，
+ *   只能以该 profile 已授权的发言助手身份发到白名单目标，不代表任何用户、读不到任何业务数据。
  * Hermes 的 MCP 请求头是静态配置（无法按会话传递用户身份），所以用户身份只能放在工具参数里。
  */
 import { randomBytes } from "node:crypto";
 import type { AiHermesProfile, AiMcpGrant, AiProvider } from "@/generated/prisma/client";
-import type { DbClient } from "@/lib/db";
+import type { db, DbClient } from "@/lib/db";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { requireMember } from "@/lib/im/service";
@@ -20,6 +22,8 @@ import { canManageSharedAi, canUseAi, isAgentVisibleTo, loadAiViewer } from "./v
 import { hermesProfileConfigDir, isDefaultHermesProfile } from "./hermes";
 import { executeToolCall, isAiToolName, loadToolContext, mcpToolDefs, type AiToolChat } from "./tools";
 import { hitRateLimit } from "./rate-limit";
+import { callPushTool, loadPushSummaries, pushToolDefs } from "./hermes-push";
+import { isPushToolName, type PushSummary } from "./hermes-push-shared";
 import {
   AI_TOOL_NAMES,
   aiToolLabel,
@@ -126,6 +130,8 @@ export type McpProfileView = {
   agentCount: number;
   /** 通过 MCP 暴露的工具（该 profile 下 Agent 启用工具的并集） */
   tools: string[];
+  /** 主动推送授权；未配置过为 null */
+  push: PushSummary | null;
 };
 
 export type McpSettingsData = {
@@ -158,6 +164,7 @@ export async function loadMcpSettings(client: DbClient, actor: AiActor, now = ne
   const counts = profileIds.length
     ? await client.aiMcpGrant.groupBy({ by: ["profileId"], where: { profileId: { in: profileIds }, revokedAt: null, expiresAt: { gt: now } }, _count: { _all: true } })
     : [];
+  const pushes = await loadPushSummaries(client, profileIds, actor.id);
   const endpoint = mcpEndpoint();
   const profiles: McpProfileView[] = [];
   for (const conn of rows) {
@@ -182,6 +189,7 @@ export async function loadMcpSettings(client: DbClient, actor: AiActor, now = ne
         activeGrants: counts.find((x) => x.profileId === p.id)?._count._all ?? 0,
         agentCount: p.agents.length,
         tools: tools.map(aiToolLabel),
+        push: pushes.get(p.id) ?? null,
       });
     }
   }
@@ -268,25 +276,30 @@ const textResult = (value: unknown, isError: boolean): McpToolResult => ({
 });
 const errorResult = (message: string) => textResult({ error: message }, true);
 
-/** 该 profile 下所有 Agent 启用工具的并集；具体某个 Agent 未启用的工具在调用时拒绝 */
+/**
+ * 该 profile 下所有 Agent 启用工具的并集；具体某个 Agent 未启用的工具在调用时拒绝。
+ * 主动推送工具始终列出（即使 OA 侧尚未开启）：开启 / 修改白名单后无需 Hermes 重新加载即可使用。
+ */
 export async function listMcpTools(client: DbClient, auth: McpAuth) {
   if (!auth.profileId) return [];
   const agents = await client.aiAgent.findMany({ where: { hermesProfileId: auth.profileId }, select: { enabledTools: true } });
   const names = AI_TOOL_NAMES.filter((n) => agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
-  return mcpToolDefs(names, MCP_SESSION_ARG);
+  return [...mcpToolDefs(names, MCP_SESSION_ARG), ...pushToolDefs()];
 }
 
 /**
  * tools/call：校验会话令牌 → 以令牌绑定的提问人身份执行（权限、数据范围、应用启停与 IM 内置 AI 完全相同）。
  * 令牌问题以工具错误返回（isError），不返回 HTTP 401：Hermes 遇到 401/403 会暂停整个 MCP 服务直到手动重载。
  */
-export async function callMcpTool(client: DbClient, auth: McpAuth, params: unknown, now = new Date()): Promise<McpToolResult> {
+export async function callMcpTool(client: typeof db, auth: McpAuth, params: unknown, now = new Date()): Promise<McpToolResult> {
   const p = (params && typeof params === "object" ? params : {}) as { name?: unknown; arguments?: unknown };
   const name = typeof p.name === "string" ? p.name : "";
   const args = p.arguments && typeof p.arguments === "object" && !Array.isArray(p.arguments) ? { ...(p.arguments as Record<string, unknown>) } : {};
   const token = args[MCP_SESSION_ARG];
   delete args[MCP_SESSION_ARG];
   const label = isAiToolName(name) ? aiToolLabel(name) : name.slice(0, 60) || "未知工具";
+  // 主动推送不代表任何提问人：不校验会话令牌，由推送授权（开关 / 发言助手 / 白名单 / 限流）把关
+  if (isPushToolName(name)) return callPushTool(client, auth, name, args, now);
 
   const check = await verifyMcpGrant(client, auth, token, now);
   if (!check.ok) {
@@ -335,11 +348,12 @@ const rpcResult = (id: RpcId, result: unknown) => ({ jsonrpc: "2.0" as const, id
 const rpcError = (id: RpcId | undefined, code: number, message: string) => ({ jsonrpc: "2.0" as const, id: id ?? null, error: { code, message } });
 
 const INSTRUCTIONS =
-  `OA 办公系统工具。每次调用都必须传入 ${MCP_SESSION_ARG} 参数（OA 在本轮对话的系统提示中提供，只在本轮有效）。` +
-  "工具只返回当前提问人有权查看的数据；起草类工具只在 OA 会话中生成待确认卡片，用户本人确认后才会执行。";
+  `OA 办公系统工具。查询与起草类工具每次调用都必须传入 ${MCP_SESSION_ARG} 参数（OA 在本轮对话的系统提示中提供，只在本轮有效）。` +
+  "工具只返回当前提问人有权查看的数据；起草类工具只在 OA 会话中生成待确认卡片，用户本人确认后才会执行。" +
+  "list_push_targets / send_message 是主动推送工具，不需要 oa_session，可在定时任务中调用：只能以 OA 授权的发言助手身份发到白名单目标，需先在 OA 开启。";
 
 /** 处理单条 JSON-RPC 消息；通知与客户端发来的响应返回 null */
-export async function handleMcpMessage(client: DbClient, auth: McpAuth, raw: unknown, now = new Date()) {
+export async function handleMcpMessage(client: typeof db, auth: McpAuth, raw: unknown, now = new Date()) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return rpcError(null, -32600, "Invalid Request");
   const msg = raw as RpcMessage;
   if (msg.id === undefined || typeof msg.method !== "string") return msg.id === undefined || "result" in msg || "error" in msg ? null : rpcError(msg.id, -32600, "Invalid Request");
@@ -387,7 +401,7 @@ function clientIp(req: Request): string {
 }
 
 /** POST /api/ai/mcp */
-export async function handleMcpHttp(req: Request, client: DbClient, now = new Date()): Promise<Response> {
+export async function handleMcpHttp(req: Request, client: typeof db, now = new Date()): Promise<Response> {
   const origin = req.headers.get("origin");
   // Streamable HTTP 规范要求校验 Origin，防止 DNS 重绑定；Hermes 等服务端客户端不发送 Origin
   if (origin && !originAllowed(origin, req.url)) return json(403, rpcError(null, -32000, "Origin not allowed"));

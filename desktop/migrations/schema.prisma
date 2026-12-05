@@ -1581,6 +1581,7 @@ model AiHermesProfile {
   agents          AiAgent[]
   mcpCredential   AiMcpCredential?
   mcpGrants       AiMcpGrant[]
+  pushConfig      AiHermesPushConfig?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -1750,4 +1751,54 @@ model OrcaCatalogSyncKey {
   lastUsedAt  DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+}
+
+// ───────────────────────────── IM：Hermes 主动推送（MCP send_message） ─────────────────────────────
+
+// 每个 Hermes profile 的主动推送授权：后台任务仅凭该 profile 的 MCP 连接密钥即可推送，但只能以发言助手的身份发到白名单目标
+model AiHermesPushConfig {
+  profileId     String             @id
+  profile       AiHermesProfile    @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  // 总开关，默认关闭
+  enabled       Boolean            @default(false)
+  // 发言助手（AiAgent.id，必须绑定该 profile）；助手被删除后推送直接拒绝
+  pushAgentId   String?
+  ratePerMinute Int                @default(20)
+  ratePerHour   Int                @default(120)
+  updatedById   String?
+  targets       AiHermesPushTarget[]
+  logs          AiHermesPushLog[]
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+}
+
+// 推送白名单目标：DM 的 refId 是接收人 userId，GROUP 的 refId 是群聊 conversationId
+model AiHermesPushTarget {
+  id          String             @id @default(cuid())
+  profileId   String
+  config      AiHermesPushConfig @relation(fields: [profileId], references: [profileId], onDelete: Cascade)
+  // DM | GROUP
+  kind        String
+  refId       String
+  isDefault   Boolean            @default(false)
+  // 加入白名单的配置人：助手不在群里时以其身份把助手拉进群
+  createdById String?
+  createdAt   DateTime           @default(now())
+
+  @@unique([profileId, kind, refId])
+}
+
+// 已投递的推送：用于按 profile 限流与 dedupKey 幂等（dedupSlot = 目标 + dedupKey，24 小时窗口）
+model AiHermesPushLog {
+  id             String             @id @default(cuid())
+  profileId      String
+  config         AiHermesPushConfig @relation(fields: [profileId], references: [profileId], onDelete: Cascade)
+  targetId       String?
+  dedupSlot      String?
+  conversationId String?
+  messageId      String?
+  createdAt      DateTime           @default(now())
+
+  @@unique([profileId, dedupSlot])
+  @@index([profileId, createdAt])
 }
