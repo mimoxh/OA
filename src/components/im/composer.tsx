@@ -27,6 +27,7 @@ import {
 } from "./store";
 import { VoiceInputButton } from "./voice-input-button";
 import { insertTranscript } from "@/lib/ai/voice-insert";
+import { markdownPreview } from "@/lib/ai/shared";
 import "@/components/docs/editor/editor.css";
 
 const MAX_CHARS = 5000;
@@ -368,7 +369,7 @@ export function Composer({
           <CornerUpLeft className="size-3.5 shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate">
             回复 <span className="font-medium">{replyTo.sender ? displayName(remarks, replyTo.sender.id, replyTo.sender.name) : "消息"}</span>：
-            {replyTo.recalled ? "消息已撤回" : replyTo.text.slice(0, 60)}
+            {replyTo.recalled ? "消息已撤回" : markdownPreview(replyTo.text).slice(0, 60)}
           </span>
           <button onClick={onClearReply} className="rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink" aria-label="取消回复">
             <X className="size-3.5" />

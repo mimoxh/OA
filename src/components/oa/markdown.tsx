@@ -1,52 +1,83 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { parseMarkdown, wrapColumns, type MdAlign, type MdBlock, type MdInline, type MdTable } from "@/lib/simple-markdown";
+import { ATOM_RE, parseMarkdown, splitAutolinks, wrapColumns, type MdAlign, type MdBlock, type MdInline, type MdTable } from "@/lib/simple-markdown";
+import { MarkdownCodeBlock } from "./markdown-code";
 
-type TextRenderer = (text: string, key: string) => ReactNode;
-type Ctx = { compact: boolean; renderText?: TextRenderer };
+/** 原子节点（如 IM 的 @提及，见 atomToken）：正文里用 render 渲染，行内代码 / 代码块里用 text 显示纯文字 */
+export type MarkdownAtoms = { render: (index: number, key: string) => ReactNode; text: (index: number) => string };
+/** 自定义链接渲染（如站内路径走 next/link）；href 已经过白名单校验 */
+export type MarkdownLinkRenderer = (link: { href: string; children: ReactNode; key: string; className: string }) => ReactNode;
+
+type Ctx = { compact: boolean; autolink: boolean; atoms?: MarkdownAtoms; renderLink?: MarkdownLinkRenderer };
 
 const ALIGN: Record<NonNullable<MdAlign>, string> = { left: "text-left", center: "text-center", right: "text-right" };
 const BULLETS = ["list-disc", "list-[circle]", "list-[square]"];
+const LINK_CLS = "text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent";
 
-/** plain：链接文字里不再自动识别链接（不能嵌套 <a>） */
-function inline(nodes: MdInline[], key: string, ctx: Ctx, plain = false): ReactNode[] {
-  return nodes.map((n, i) => {
+function link(href: string, children: ReactNode, key: string, ctx: Ctx): ReactNode {
+  if (ctx.renderLink) return ctx.renderLink({ href, children, key, className: LINK_CLS });
+  return (
+    <a key={key} href={href} className={LINK_CLS} target={/^https?:/i.test(href) ? "_blank" : undefined} rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+const atomText = (text: string, ctx: Ctx) => text.replace(ATOM_RE, (_, i: string) => ctx.atoms?.text(Number(i)) ?? "");
+
+/** 文字节点：原子占位换成组件，其余文字识别自动链接（inLink：链接文字里不再嵌套链接） */
+function text(value: string, key: string, ctx: Ctx, inLink: boolean): ReactNode[] {
+  const out: ReactNode[] = [];
+  let k = 0;
+  const plain = (s: string) => {
+    if (!s) return;
+    if (inLink || !ctx.autolink) out.push(s);
+    else for (const p of splitAutolinks(s)) out.push(p.href ? link(p.href, p.text, `${key}-l${k++}`, ctx) : p.text);
+  };
+  let last = 0;
+  for (const m of value.matchAll(ATOM_RE)) {
+    plain(value.slice(last, m.index));
+    if (ctx.atoms) out.push(ctx.atoms.render(Number(m[1]), `${key}-m${k++}`));
+    last = (m.index ?? 0) + m[0].length;
+  }
+  plain(value.slice(last));
+  return out;
+}
+
+function inline(nodes: MdInline[], key: string, ctx: Ctx, inLink = false): ReactNode[] {
+  return nodes.flatMap((n, i) => {
     const k = `${key}-${i}`;
     switch (n.type) {
       case "text":
-        return !plain && ctx.renderText ? ctx.renderText(n.text, k) : n.text;
+        return text(n.text, k, ctx, inLink);
       case "br":
         return <br key={k} />;
       case "code":
         return (
-          <code key={k} className={cn("rounded bg-hover px-1 py-0.5 font-mono text-[0.9em]", ctx.compact ? "text-ink" : "text-[#eb5757]")}>
-            {n.text}
+          <code key={k} className={cn("rounded bg-ink/[0.07] px-1 py-0.5 font-mono text-[0.9em]", ctx.compact ? "text-ink" : "text-[#eb5757]")}>
+            {atomText(n.text, ctx)}
           </code>
         );
       case "strong":
         return (
           <strong key={k} className="font-semibold">
-            {inline(n.children, k, ctx, plain)}
+            {inline(n.children, k, ctx, inLink)}
           </strong>
         );
       case "em":
         return (
           <em key={k} className="italic">
-            {inline(n.children, k, ctx, plain)}
+            {inline(n.children, k, ctx, inLink)}
           </em>
         );
       case "del":
         return (
           <del key={k} className="text-ink-2 line-through">
-            {inline(n.children, k, ctx, plain)}
+            {inline(n.children, k, ctx, inLink)}
           </del>
         );
       case "link":
-        return (
-          <a key={k} href={n.href} className="text-accent underline underline-offset-2" target={/^https?:/i.test(n.href) ? "_blank" : undefined} rel="noreferrer">
-            {inline(n.children, k, ctx, true)}
-          </a>
-        );
+        return link(n.href, inline(n.children, k, ctx, true), k, ctx);
     }
   });
 }
@@ -116,16 +147,12 @@ function block(b: MdBlock, key: string, ctx: Ctx, depth = 0): ReactNode {
       );
     }
     case "hr":
-      return <hr key={key} className={compact ? "my-2 border-line" : "my-4 border-line"} />;
+      return <hr key={key} className={compact ? "my-2 border-ink/15" : "my-4 border-line"} />;
     case "code":
-      return (
-        <pre key={key} className={`${gap} max-w-full overflow-x-auto whitespace-pre rounded-md bg-hover px-2.5 py-2 font-mono text-[12.5px] leading-snug text-ink`}>
-          <code>{b.text}</code>
-        </pre>
-      );
+      return <MarkdownCodeBlock key={key} code={atomText(b.text, ctx)} lang={b.lang} className={compact ? "my-1.5 first:mt-0 last:mb-0" : "my-3"} />;
     case "quote":
       return (
-        <blockquote key={key} className={`${gap} border-l-[3px] ${compact ? "border-line-strong pl-2.5 text-ink-2" : "border-ink pl-3.5 text-ink"}`}>
+        <blockquote key={key} className={`${gap} border-l-[3px] ${compact ? "border-ink/20 pl-2.5 text-ink-2" : "border-ink pl-3.5 text-ink"}`}>
           {blocks(b.children, key)}
         </blockquote>
       );
@@ -156,25 +183,43 @@ function block(b: MdBlock, key: string, ctx: Ctx, depth = 0): ReactNode {
   }
 }
 
+/** 解析结果缓存：聊天列表重渲染时同一条消息不必重复解析（AST 只读，可安全复用） */
+const cache = new Map<string, MdBlock[]>();
+
+function parseCached(source: string, streaming: boolean): MdBlock[] {
+  const key = `${streaming ? 1 : 0}${source}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const blocks = parseMarkdown(source, { streaming });
+  if (cache.size >= 300) cache.delete(cache.keys().next().value!);
+  cache.set(key, blocks);
+  return blocks;
+}
+
 /**
- * 共享 Markdown 渲染（聊天里的 AI 回复、AI Studio、工作台日报、文档内联 AI、公告）：解析见 `@/lib/simple-markdown`，
+ * 共享 Markdown 渲染（IM 聊天消息、AI 回复、AI Studio、工作台日报、文档内联 AI、公告）：解析见 `@/lib/simple-markdown`，
  * 全部用 React 节点输出，模型 / 用户写的 HTML 只会按文本显示。
- * compact 用于聊天气泡（字号与间距贴近普通消息）；renderText 可替换纯文本片段的渲染（如自动识别链接）；
- * streaming 表示内容仍在流式生成，末尾半截的表头、链接等先不显示原始标记。
+ * compact 用于聊天气泡（字号与间距贴近普通消息）；streaming 表示内容仍在流式生成，末尾半截的表头、链接等先不显示原始标记；
+ * autolink 识别正文里的 http(s) / mailto 地址与白名单内的站内路径（代码里不识别）；renderLink 可替换链接渲染（如 next/link）；
+ * atoms 把正文中的原子占位符（如 @提及）渲染成组件。
  */
 export function SimpleMarkdown({
   source,
   className,
   compact = false,
-  renderText,
   streaming = false,
+  autolink = true,
+  renderLink,
+  atoms,
 }: {
   source: string;
   className?: string;
   compact?: boolean;
-  renderText?: TextRenderer;
   streaming?: boolean;
+  autolink?: boolean;
+  renderLink?: MarkdownLinkRenderer;
+  atoms?: MarkdownAtoms;
 }) {
-  const ctx: Ctx = { compact, renderText };
-  return <div className={cn(compact ? "break-words" : "text-[15px] leading-7 text-ink", className)}>{parseMarkdown(source, { streaming }).map((b, i) => block(b, `b${i}`, ctx))}</div>;
+  const ctx: Ctx = { compact, autolink, atoms, renderLink };
+  return <div className={cn(compact ? "break-words" : "text-[15px] leading-7 text-ink", className)}>{parseCached(source, streaming).map((b, i) => block(b, `b${i}`, ctx))}</div>;
 }

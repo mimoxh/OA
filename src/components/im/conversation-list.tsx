@@ -85,7 +85,8 @@ function previewText(conv: ConversationDTO, remarks: Readonly<Record<string, str
   let body: string;
   if (lm.type === "CARD") body = `[卡片] ${lm.text}`;
   else if (lm.type === "IMAGE") body = "[图片]";
-  else if (conv.peerIsBot && (conv.peerBotKind === "hermes" || conv.peerBotKind === "ai")) body = markdownPreview(lm.text);
+  // 文本消息都按 Markdown 渲染，预览同样去掉标记
+  else if (lm.type === "TEXT") body = markdownPreview(lm.text);
   else body = lm.text.replace(/\n/g, " ");
   if (conv.type === "GROUP" && senderName && lm.type !== "SYSTEM") return `${senderName}：${body}`;
   return body;

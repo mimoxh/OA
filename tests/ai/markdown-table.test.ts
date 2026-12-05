@@ -233,7 +233,8 @@ describe("Markdown 表格：SSE 流式输出", () => {
     assert.equal(textOf(render("| 链接 |\n|---|\n| [看板](https://oa", { streaming: true })), "链接看板");
     assert.equal(textOf(render("**OA软件开发维护 (PRJ0", { streaming: true })), "OA软件开发维护 (PRJ0");
     assert.match(render("**OA软件开发维护**", { streaming: true }), /<strong class="font-semibold">OA软件开发维护<\/strong>/);
-    assert.equal(textOf(render("```js\nconst a = `x **", { streaming: true })), "const a = `x **");
+    const code = render("```js\nconst a = `x **", { streaming: true });
+    assert.equal(textOf(/<pre[^>]*>([\s\S]*)<\/pre>/.exec(code)![1]), "const a = `x **");
   });
 });
 
@@ -260,8 +261,7 @@ describe("Markdown 渲染：XSS 防护", () => {
       [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]),
       ["https://example.com/a_(b)", "/docs/1", "https://oa.test/x"],
     );
-    const component = fs.readFileSync("src/components/oa/markdown.tsx", "utf8");
-    assert.doesNotMatch(component, /dangerouslySetInnerHTML/);
+    for (const f of ["src/components/oa/markdown.tsx", "src/components/oa/markdown-code.tsx", "src/components/im/content-render.tsx"]) assert.doesNotMatch(fs.readFileSync(f, "utf8"), /dangerouslySetInnerHTML/);
   });
 
   it("safeHref 白名单：http(s) / mailto / tel / 站内路径", () => {
@@ -357,14 +357,16 @@ describe("接入点：IM 气泡 / AI Studio / 日报 / 文档内联 AI 共用同
     assert.doesNotMatch(streaming, /编号/);
     const finished = renderToStaticMarkup(createElement(MessageContent, { content: buildAiReplyDoc(head), meId: null }));
     assert.match(finished, /\| 编号 \| 任务 \|/);
-    // 用户自己发的消息仍是纯文本（不按 Markdown 渲染）
+    // 同事 / Webhook 机器人发的普通文本消息同样按 Markdown 渲染（流式状态只有 AI 回复才有）
     const plain = renderToStaticMarkup(createElement(MessageContent, { content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "| a | b |" }] }, { type: "paragraph", content: [{ type: "text", text: "|---|---|" }] }] }, meId: null }));
-    assert.doesNotMatch(plain, /<table/);
+    assert.match(plain, /<table/);
   });
 
   it("各入口都走共享渲染器并传入流式状态", () => {
     const read = (f: string) => fs.readFileSync(f, "utf8");
-    assert.match(read("src/components/im/content-render.tsx"), /<SimpleMarkdown source=\{text\} compact renderText=\{linkify\} streaming=\{!!attrs\.pending\} \/>/);
+    const body = read("src/components/im/content-render.tsx");
+    assert.match(body, /<SimpleMarkdown source=\{text\} compact renderLink=\{renderLink\} streaming=\{!!attrs\.pending\} \/>/);
+    assert.match(body, /<SimpleMarkdown source=\{source\} compact renderLink=\{renderLink\} atoms=\{atoms\} \/>/);
     const studio = read("src/components/ai-studio/studio-panel.tsx");
     assert.match(studio, /data-studio-msg="ai"[\s\S]*<MessageContent content=\{msg\.content\}/);
     assert.match(read("src/components/im/message-item.tsx"), /<MessageContent content=\{msg\.content\} meId=\{me\.id\} \/>/);

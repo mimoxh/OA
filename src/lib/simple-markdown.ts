@@ -580,3 +580,62 @@ export function parseMarkdown(source: string, opts: MarkdownOptions = {}): MdBlo
   }
   return parseBlocks(lines, streaming);
 }
+
+// ── 原子占位与自动链接（渲染层使用；行内代码与代码块不会经过这里） ──
+
+/** 原子占位符 \uE000{n}\uE001：代表第 n 个原子节点（如 IM 的 @提及）。解析器把它当普通文字，渲染时在正文里换成组件、在代码里换成纯文字 */
+export const ATOM_RE = /\uE000(\d+)\uE001/g;
+
+export function atomToken(index: number): string {
+  return `\uE000${index}\uE001`;
+}
+
+/** 去掉原文里的占位符字符，防止伪造原子节点 */
+export function stripAtomChars(text: string): string {
+  return text.replace(/[\uE000\uE001]/g, "");
+}
+
+/** 自动识别站内路径时允许的一级路由；其余以 / 开头的文字（/new 等聊天命令、/v1/chat 接口路径）一律不当链接 */
+export const SITE_ROUTES: ReadonlySet<string> = new Set(["docs", "pms", "crm", "oa", "work", "studio", "messages", "settings", "inbox", "contacts", "erp", "finance", "wms", "tms", "me", "download"]);
+
+export type AutolinkPart = { text: string; href?: string };
+
+/** http(s) / mailto 完整地址，或以 / 开头的站内路径候选 */
+const AUTOLINK_RE = /(?:https?:\/\/|mailto:)[^\s<>"'`\uE000\uE001（）【】「」『』《》，。；！？、]+|\/[A-Za-z][\w-]*(?:[/?#][\w\-./?#=&%~+:@!$*,;]*)?/gi;
+/** 站内路径前只能是行首、空白、左括号 / 引号或全角冒号：「系统级模型/Hermes」「develop/master」「1440/390」都不是链接 */
+const PATH_BOUNDARY = /[\s(（[【「『“"'：]/;
+const URL_TAIL = /[.,;:!?*_~'"]+$/;
+
+function trimUrlTail(url: string): string {
+  let u = url.replace(URL_TAIL, "");
+  // 末尾多出来的右括号（「(见 https://x.test/a)」）不属于地址
+  while (u.endsWith(")") && (u.match(/\(/g)?.length ?? 0) < (u.match(/\)/g)?.length ?? 0)) u = u.slice(0, -1).replace(URL_TAIL, "");
+  return u;
+}
+
+/**
+ * 纯文本里的自动链接：http(s):// 与 mailto: 地址，以及前面是行首 / 空白 / 左括号、且一级路由在白名单内的站内路径；
+ * 去掉末尾标点与多余右括号。只用于正文文字节点，行内代码与代码块里的地址、路径不会被识别。
+ */
+export function splitAutolinks(text: string): AutolinkPart[] {
+  const parts: AutolinkPart[] = [];
+  let last = 0;
+  for (const m of text.matchAll(AUTOLINK_RE)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    let href: string | null = null;
+    if (raw.startsWith("/")) {
+      const route = /^\/([A-Za-z][\w-]*)/.exec(raw)?.[1] ?? "";
+      if ((start === 0 || PATH_BOUNDARY.test(text[start - 1])) && SITE_ROUTES.has(route)) href = trimUrlTail(raw);
+    } else {
+      const url = trimUrlTail(raw);
+      if (/^mailto:[^\s@]+@[^\s@]+$/i.test(url) || /^https?:\/\/[^/\\]/i.test(url)) href = url;
+    }
+    if (!href) continue;
+    if (start > last) parts.push({ text: text.slice(last, start) });
+    parts.push({ text: href, href });
+    last = start + href.length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}

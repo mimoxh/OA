@@ -1,67 +1,55 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { SimpleMarkdown } from "@/components/oa/markdown";
-import { AI_CHAT_COMMANDS, aiReplyAttrs, HERMES_UNSUPPORTED_COMMANDS, type AiReplyAttrs } from "@/lib/ai/shared";
+import { SimpleMarkdown, type MarkdownAtoms, type MarkdownLinkRenderer } from "@/components/oa/markdown";
+import { atomToken, stripAtomChars } from "@/lib/simple-markdown";
+import { aiReplyAttrs, type AiReplyAttrs } from "@/lib/ai/shared";
 import { useRemarks } from "./store";
 
 type Node = { type?: string; text?: string; attrs?: { id?: string; label?: string }; content?: Node[] };
+type Mention = { id?: string; label?: string };
 
-const URL_RE = /(https?:\/\/[^\s<>"'）】]+|(?<![\w/])\/[\w\-/?#=&%.]+)/g;
+/**
+ * Tiptap 消息文档 → Markdown 源文：一个段落一行、hardBreak 换行（IM 里单个换行即换行）；
+ * 提及节点换成原子占位符，由渲染器在正文里画成 @胶囊，在行内代码 / 代码块里只显示纯文字。
+ */
+export function docMarkdown(nodes: Node[]): { source: string; mentions: Mention[] } {
+  const mentions: Mention[] = [];
+  const source = nodes
+    .map((p) =>
+      (p.content ?? [])
+        .map((n) => {
+          if (n.type === "text") return stripAtomChars(n.text ?? "");
+          if (n.type === "hardBreak") return "\n";
+          if (n.type === "mention") return atomToken(mentions.push(n.attrs ?? {}) - 1);
+          return "";
+        })
+        .join(""),
+    )
+    .join("\n");
+  return { source, mentions };
+}
 
-/** 和 AI 聊天时的 /new、/stop 等是命令，不是站内路径 */
-const CHAT_COMMAND_PATHS = new Set([...AI_CHAT_COMMANDS.map((c) => `/${c.name}`), ...[...HERMES_UNSUPPORTED_COMMANDS].map((c) => `/${c}`)]);
-
-/** 文本里的 URL / 站内路径转可点击链接 */
-function Linkified({ text }: { text: string }) {
-  const parts: ReactNode[] = [];
-  let last = 0;
-  let key = 0;
-  for (const m of text.matchAll(URL_RE)) {
-    const raw = m[0];
-    // 去掉常见尾随标点
-    const trimmed = raw.replace(/[.,;:!?，。；：！？]+$/g, "");
-    const idx = m.index ?? 0;
-    if (idx > last) parts.push(text.slice(last, idx));
-    const href = trimmed;
-    if (CHAT_COMMAND_PATHS.has(href.toLowerCase())) {
-      parts.push(trimmed);
-    } else if (href.startsWith("http")) {
-      let sameOrigin = false;
-      try {
-        sameOrigin = typeof window !== "undefined" && new URL(href).origin === window.location.origin;
-      } catch {}
-      parts.push(
-        sameOrigin ? (
-          <Link key={key++} href={new URL(href).pathname + new URL(href).search} className="text-accent hover:underline">
-            {trimmed}
-          </Link>
-        ) : (
-          <a key={key++} href={href} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-            {trimmed}
-          </a>
-        ),
-      );
-    } else {
-      parts.push(
-        <Link key={key++} href={href} className="text-accent hover:underline">
-          {trimmed}
-        </Link>,
-      );
-    }
-    last = idx + raw.length - (raw.length - trimmed.length);
+/** 站内路径（含同源的完整地址）走客户端路由；外部链接新窗口打开 */
+const renderLink: MarkdownLinkRenderer = ({ href, children, key, className }) => {
+  let internal = href.startsWith("/") ? href : null;
+  if (!internal && /^https?:/i.test(href) && typeof window !== "undefined") {
+    try {
+      const url = new URL(href);
+      if (url.origin === window.location.origin) internal = url.pathname + url.search + url.hash;
+    } catch {}
   }
-  if (last < text.length) parts.push(text.slice(last));
-  return <>{parts}</>;
-}
-
-function docText(nodes: Node[]): string {
-  return nodes.map((p) => (p.content ?? []).map((n) => (n.type === "text" ? (n.text ?? "") : n.type === "hardBreak" ? "\n" : "")).join("")).join("\n");
-}
-
-const linkify = (text: string, key: string) => <Linkified key={key} text={text} />;
+  return internal ? (
+    <Link key={key} href={internal} className={className}>
+      {children}
+    </Link>
+  ) : (
+    <a key={key} href={href} target={/^https?:/i.test(href) ? "_blank" : undefined} rel="noopener noreferrer" className={className}>
+      {children}
+    </a>
+  );
+};
 
 /** 输入中：三个跳动的点，和普通联系人「正在输入」一致 */
 function TypingDots() {
@@ -88,51 +76,38 @@ function AiReplyContent({ attrs, text }: { attrs: AiReplyAttrs; text: string }) 
           ))}
         </div>
       )}
-      {text ? <SimpleMarkdown source={text} compact renderText={linkify} streaming={!!attrs.pending} /> : attrs.pending ? <TypingDots /> : null}
+      {text ? <SimpleMarkdown source={text} compact renderLink={renderLink} streaming={!!attrs.pending} /> : attrs.pending ? <TypingDots /> : null}
     </div>
   );
 }
 
 /**
- * 服务端校验过的 Tiptap 文档渲染器（doc > paragraph* > text | hardBreak | mention）。
- * 不实例化编辑器；mention 命中自己或 all 时高亮。AI 回复（doc.attrs.format = markdown）按 Markdown 渲染。
+ * 服务端校验过的 Tiptap 文档渲染器（doc > paragraph* > text | hardBreak | mention），不实例化编辑器。
+ * 所有文本消息（同事、Webhook / Orca 机器人、内置 AI 与 Hermes 回复）统一按 Markdown 渲染：
+ * 单个换行保持换行；@提及在代码之外渲染为胶囊（命中自己或 all 时高亮），代码里的地址、路径与 @ 不做识别。
  */
 export function MessageContent({ content, meId }: { content: unknown; meId: string | null }) {
   // 提及节点里存的是发送时的原名；按当前用户自己的备注显示
   const remarks = useRemarks();
   const doc = content as { type?: string; content?: Node[] } | null;
   if (!doc || doc.type !== "doc" || !Array.isArray(doc.content)) return null;
+  const { source, mentions } = docMarkdown(doc.content);
   const ai = aiReplyAttrs(doc);
-  if (ai) return <AiReplyContent attrs={ai} text={docText(doc.content)} />;
-  return (
-    <div className="whitespace-pre-wrap break-words">
-      {doc.content.map((p, i) => {
-        const children = (p.content ?? []).map((n, j) => {
-          if (n.type === "text") return <Linkified key={j} text={n.text ?? ""} />;
-          if (n.type === "hardBreak") return <br key={j} />;
-          if (n.type === "mention") {
-            const id = n.attrs?.id;
-            const hit = id === "all" || id === meId;
-            return (
-              <span
-                key={j}
-                className={cn(
-                  "doc-mention rounded px-0.5 font-medium text-accent",
-                  hit && "bg-accent-soft",
-                )}
-              >
-                @{(id && remarks[id]) || n.attrs?.label || "成员"}
-              </span>
-            );
-          }
-          return null;
-        });
-        return (
-          <div key={i} className="min-h-[1.2em]">
-            {children}
-          </div>
-        );
-      })}
-    </div>
-  );
+  if (ai) return <AiReplyContent attrs={ai} text={source} />;
+  const name = (i: number) => {
+    const m = mentions[i];
+    return (m?.id && remarks[m.id]) || m?.label || "成员";
+  };
+  const atoms: MarkdownAtoms = {
+    render: (i, key) => {
+      const id = mentions[i]?.id;
+      return (
+        <span key={key} className={cn("doc-mention rounded px-0.5 font-medium text-accent", (id === "all" || id === meId) && "bg-accent-soft")}>
+          @{name(i)}
+        </span>
+      );
+    },
+    text: (i) => `@${name(i)}`,
+  };
+  return <SimpleMarkdown source={source} compact renderLink={renderLink} atoms={atoms} />;
 }

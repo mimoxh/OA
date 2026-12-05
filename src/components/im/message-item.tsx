@@ -25,6 +25,8 @@ import { EMOJI_GROUPS } from "@/lib/docs/constants";
 import { formatFileSize } from "@/lib/im/biz-meta";
 import type { Card, ConversationDTO, FileContent, ImageContent, MessageDTO, UserLite } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
+import { markdownPreview } from "@/lib/ai/shared";
+import { SimpleMarkdown } from "@/components/oa/markdown";
 import { useAction } from "@/components/ui/use-action";
 import { recallMessageAction } from "@/app/(app)/messages/actions";
 import { displayName, editMsg, toggleReactionAction, useRemarks, type GroupMember } from "./store";
@@ -555,7 +557,7 @@ export function MessageItem({
           )}
         >
           <span className="font-medium">{msg.replyTo.senderName ? displayName(remarks, msg.replyTo.senderId, msg.replyTo.senderName) : "消息"}：</span>
-          {msg.replyTo.recalled ? "消息已撤回" : msg.replyTo.text.slice(0, 80)}
+          {msg.replyTo.recalled ? "消息已撤回" : markdownPreview(msg.replyTo.text).slice(0, 80)}
         </button>
       )}
       {editing ? (
@@ -804,7 +806,7 @@ export function PendingItem({
           <span className="size-3.5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
         )}
         <div className="w-fit min-w-0 max-w-[min(560px,100%)] rounded-xl rounded-tr-sm bg-accent-soft px-3 py-2 text-[14px] leading-relaxed text-ink opacity-70 max-md:max-w-full">
-          <div className="whitespace-pre-wrap break-words">{text}</div>
+          <SimpleMarkdown source={text} compact />
         </div>
       </div>
     </div>
