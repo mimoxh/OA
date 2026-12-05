@@ -5,17 +5,13 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { customerScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
-import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { StatusBadge } from "@/components/ui/badge";
-import { UserChip } from "@/components/ui/avatar";
 import { SearchInput } from "@/components/ui/common";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS } from "@/lib/labels";
-import { formatRelative } from "@/lib/format";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { UrlSelect } from "@/components/crm/url-select";
 import { CustomerDialog } from "@/components/crm/customer-dialog";
-import { MobileCard, MobileList } from "@/components/mobile/mobile-list";
+import { CustomerList } from "@/components/crm/customer-list";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -87,68 +83,20 @@ export default async function CustomersPage({ searchParams }: PageProps<"/crm/cu
         {total === 0 ? (
           <EmptyState icon="🏢" title="还没有客户" description="从新建第一个客户开始，记录联系人和跟进情况。" />
         ) : (
-          <>
-          <MobileList empty="没有符合条件的客户">
-            {rows.map((c) => (
-              <MobileCard
-                key={c.id}
-                href={`/crm/customers/${c.id}`}
-                title={c.name}
-                badge={<StatusBadge map={CUSTOMER_STATUS} value={c.status} />}
-                subtitle={[c.code, c.industry].filter(Boolean).join(" · ")}
-                meta={
-                  <>
-                    <UserChip name={c.owner?.name} color={c.owner?.avatarColor} />
-                    <StatusBadge map={CUSTOMER_LEVEL} value={c.level as keyof typeof CUSTOMER_LEVEL} />
-                    <span className="text-ink-3">{c.followUps[0] ? `${formatRelative(c.followUps[0].createdAt)}跟进` : "未跟进"}</span>
-                  </>
-                }
-                aside={<span className="text-[13px] font-normal text-ink-2">商机 {c._count.opportunities}</span>}
-              />
-            ))}
-          </MobileList>
-          <Table className="max-md:hidden">
-            <THead>
-              <TR>
-                <TH>编码</TH>
-                <TH>客户名称</TH>
-                <TH>行业</TH>
-                <TH>等级</TH>
-                <TH>状态</TH>
-                <TH>负责人</TH>
-                <TH>电话</TH>
-                <TH className="text-right">商机</TH>
-                <TH>最近跟进</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {rows.length === 0 && <TEmpty colSpan={9}>没有符合条件的客户</TEmpty>}
-              {rows.map((c) => (
-                <TR key={c.id}>
-                  <TD className="font-mono text-xs text-ink-2">{c.code}</TD>
-                  <TD>
-                    <Link href={`/crm/customers/${c.id}`} className="font-medium hover:text-accent hover:underline">
-                      {c.name}
-                    </Link>
-                  </TD>
-                  <TD className="text-ink-2">{c.industry ?? "—"}</TD>
-                  <TD>
-                    <StatusBadge map={CUSTOMER_LEVEL} value={c.level as keyof typeof CUSTOMER_LEVEL} />
-                  </TD>
-                  <TD>
-                    <StatusBadge map={CUSTOMER_STATUS} value={c.status} />
-                  </TD>
-                  <TD>
-                    <UserChip name={c.owner?.name} color={c.owner?.avatarColor} />
-                  </TD>
-                  <TD className="tabular-nums text-ink-2">{c.phone ?? "—"}</TD>
-                  <TD className="text-right tabular-nums text-ink-2">{c._count.opportunities}</TD>
-                  <TD className="whitespace-nowrap text-ink-2">{c.followUps[0] ? formatRelative(c.followUps[0].createdAt) : <span className="text-ink-3">未跟进</span>}</TD>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
-          </>
+          <CustomerList
+            rows={rows.map((c) => ({
+              id: c.id,
+              code: c.code,
+              name: c.name,
+              industry: c.industry,
+              level: c.level as keyof typeof CUSTOMER_LEVEL,
+              status: c.status,
+              phone: c.phone,
+              owner: c.owner,
+              opportunityCount: c._count.opportunities,
+              lastFollowUpAt: c.followUps[0] ? c.followUps[0].createdAt.toISOString() : null,
+            }))}
+          />
         )}
       </Page>
     </>

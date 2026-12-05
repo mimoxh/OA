@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   addDays,
@@ -20,10 +20,46 @@ import {
   startOfMonth,
   startOfWeek,
 } from "date-fns";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { toast } from "sonner";
+import {
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Eye,
+  HelpCircle,
+  Link2,
+  MessagesSquare,
+  Palette,
+  Plus,
+  Trash2,
+  UserCheck,
+  Video,
+  X,
+} from "lucide-react";
 import type { MemberOption } from "@/lib/oa/types";
+import { ActionSheet } from "@/components/mobile/action-sheet";
+import { normalizeActionItems, toSheetActions } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { useAction } from "@/components/ui/use-action";
+import { startOrJoinConversationCall } from "@/components/call/store";
+import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
+import { openBizGroup } from "@/app/(app)/messages/actions";
+import { deleteEvent, respondEvent, saveEvent } from "./actions";
+import {
+  buildCalendarCellMenuItems,
+  buildCalendarEventMenuItems,
+  computePastedEventTimes,
+  type CalendarEventMenuIcons,
+  type CalendarRsvpStatus,
+} from "./calendar-menu-model";
 import { EventDialog, type CalEvent, type EventDraft } from "./event-dialog";
 import { MobileCalendar, type CalendarViewKind, type ParsedEvent } from "./mobile-calendar";
 
@@ -33,6 +69,45 @@ type Parsed = ParsedEvent;
 const HOUR = 48;
 const WEEK = { weekStartsOn: 1 as const };
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+// 会话内日程剪贴板（跨周/跨月翻页时保留，供任意空白日期/时段格右键粘贴）
+let copiedEventClip: CalEvent | null = null;
+const clipListeners = new Set<() => void>();
+function setCopiedEventClip(ev: CalEvent | null) {
+  copiedEventClip = ev;
+  for (const fn of clipListeners) fn();
+}
+function subscribeCopiedEventClip(fn: () => void) {
+  clipListeners.add(fn);
+  return () => {
+    clipListeners.delete(fn);
+  };
+}
+function getCopiedEventClip() {
+  return copiedEventClip;
+}
+
+const RSVP_LABEL: Record<CalendarRsvpStatus, string> = {
+  accepted: "已接受日程邀请",
+  tentative: "已回复待定",
+  declined: "已拒绝日程邀请",
+};
+
+const EVENT_MENU_ICONS: CalendarEventMenuIcons = {
+  open: <Eye />,
+  rsvp: <UserCheck />,
+  rsvpAccepted: <Check className="text-[#448361]" />,
+  rsvpTentative: <HelpCircle className="text-accent" />,
+  rsvpDeclined: <X className="text-danger" />,
+  meetingGroup: <MessagesSquare />,
+  videoCall: <Video />,
+  copyEvent: <Copy />,
+  duplicateDraft: <CopyPlus />,
+  copyLink: <Link2 />,
+  color: <Palette />,
+  colorSwatch: (hex) => <span className="size-3 rounded-full" style={{ backgroundColor: hex }} />,
+  delete: <Trash2 />,
+};
 
 function tint(hex: string, alpha: string) {
   return `${hex}${alpha}`;
@@ -55,10 +130,14 @@ export function CalendarView({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { run, pending } = useAction();
+  const copiedEvent = useSyncExternalStore(subscribeCopiedEventClip, getCopiedEventClip, () => null);
   const anchorDate = useMemo(() => parse(anchor, "yyyy-MM-dd", new Date()), [anchor]);
   const [dialog, setDialog] = useState<{ kind: "new"; draft: EventDraft } | { kind: "event"; id: string } | null>(
     openEventId ? { kind: "event", id: openEventId } : null,
   );
+  const [deleteTarget, setDeleteTarget] = useState<Parsed | null>(null);
+  const [sheetEvent, setSheetEvent] = useState<Parsed | null>(null);
   const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
@@ -104,6 +183,142 @@ export function CalendarView({
     setDialog({ kind: "new", draft: { start, end: setHours(startOfDay(day), Math.min(hour + 1, 23)), allDay: false } });
   };
 
+  const newAllDayAt = (day: Date) => {
+    const d = startOfDay(day);
+    setDialog({ kind: "new", draft: { start: d, end: endOfDay(d), allDay: true } });
+  };
+
+  const pasteEventAt = (day: Date, hour?: number) => {
+    if (!copiedEvent) return;
+    const times = computePastedEventTimes(copiedEvent, day, hour);
+    void run(
+      () =>
+        saveEvent({
+          title: copiedEvent.title,
+          description: copiedEvent.description ?? undefined,
+          location: copiedEvent.location ?? undefined,
+          startAt: times.startAt,
+          endAt: times.endAt,
+          allDay: times.allDay,
+          color: copiedEvent.color,
+          attendeeIds: copiedEvent.attendees.map((a) => a.userId),
+        }),
+      { success: `已粘贴日程「${copiedEvent.title}」` },
+    );
+  };
+
+  const getEventMenuItems = (e: Parsed) =>
+    buildCalendarEventMenuItems(
+      e,
+      meId,
+      {
+        onOpen: () => setDialog({ kind: "event", id: e.id }),
+        onRespond: (status) => {
+          void run(() => respondEvent(e.id, status), { success: RSVP_LABEL[status] });
+        },
+        onOpenMeetingGroup: () => {
+          void run(() => openBizGroup({ bizType: "event", bizId: e.id }), {
+            refresh: false,
+            onSuccess: (res) => router.push(`/messages/${res.conversationId}`),
+          });
+        },
+        onStartVideoCall: () => {
+          void run(() => openBizGroup({ bizType: "event", bizId: e.id }), {
+            refresh: false,
+            onSuccess: (res) => {
+              void startOrJoinConversationCall(res.conversationId, "video");
+            },
+          });
+        },
+        onCopyEvent: () => {
+          setCopiedEventClip(e);
+          toast.success(`已复制日程「${e.title}」，可在任意日期或时段格右键粘贴`);
+        },
+        onDuplicateDraft: () => {
+          setDialog({
+            kind: "new",
+            draft: {
+              start: e.start,
+              end: e.end,
+              allDay: e.allDay,
+              title: `${e.title}（副本）`,
+              location: e.location,
+              description: e.description,
+              color: e.color,
+              attendeeIds: e.attendees.map((a) => a.userId),
+            },
+          });
+        },
+        onCopyLink: (href) => {
+          const url = typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+          void copyWithToast(url, "日程链接已复制", { label: "日程链接" });
+        },
+        onChangeColor: (color) => {
+          void run(
+            () =>
+              saveEvent({
+                id: e.id,
+                title: e.title,
+                description: e.description ?? undefined,
+                location: e.location ?? undefined,
+                startAt: e.startAt,
+                endAt: e.endAt,
+                allDay: e.allDay,
+                color,
+                attendeeIds: e.attendees.map((a) => a.userId),
+              }),
+            { success: "日程颜色已更新" },
+          );
+        },
+        onDelete: () => setDeleteTarget(e),
+      },
+      EVENT_MENU_ICONS,
+    );
+
+  const onEventContextMenu = (e: Parsed) => (ev: ReactMouseEvent<HTMLElement>) => {
+    if (shouldBypassContextMenu(ev)) return;
+    const items = normalizeActionItems(getEventMenuItems(e));
+    if (!items.length) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    openGlobalContextMenu({
+      x: ev.clientX,
+      y: ev.clientY,
+      items,
+      preventCloseAutoFocus: true,
+    });
+  };
+
+  const onCellContextMenu = (cellView: "month" | "week", day: Date, hour?: number) => (ev: ReactMouseEvent<HTMLElement>) => {
+    if (shouldBypassContextMenu(ev)) return;
+    const items = normalizeActionItems(
+      buildCalendarCellMenuItems(
+        { view: cellView, day, hour, copiedEvent },
+        {
+          onNewTimed: () => newAt(day, hour ?? 9),
+          onNewAllDay: () => newAllDayAt(day),
+          onViewInWeek: cellView === "month" ? () => go("week", day) : undefined,
+          onPaste: copiedEvent ? () => pasteEventAt(day, hour) : undefined,
+        },
+        {
+          newTimed: <CalendarPlus />,
+          newAllDay: <CalendarDays />,
+          viewInWeek: <Eye />,
+          paste: <ClipboardPaste />,
+        },
+      ),
+    );
+    if (!items.length) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    openGlobalContextMenu({
+      x: ev.clientX,
+      y: ev.clientY,
+      items,
+      preventCloseAutoFocus: true,
+    });
+  };
+
   const weekStart = startOfWeek(anchorDate, WEEK);
   const title =
     desktopView === "month"
@@ -126,6 +341,7 @@ export function CalendarView({
           onStep={stepMobile}
           onNew={(d, h) => newAt(d, h ?? Math.min(((now ?? d).getHours() || 8) + 1, 22))}
           onOpen={(id) => setDialog({ kind: "event", id })}
+          onEventMore={(e) => setSheetEvent(e)}
         />
       </div>
       <div className="max-md:hidden">
@@ -171,6 +387,8 @@ export function CalendarView({
           onNew={(d) => newAt(d)}
           onOpen={(id) => setDialog({ kind: "event", id })}
           onMore={(d) => go("week", d)}
+          onCellContextMenu={(d) => onCellContextMenu("month", d)}
+          onEventContextMenu={onEventContextMenu}
         />
       ) : (
         <WeekGrid
@@ -180,16 +398,78 @@ export function CalendarView({
           meId={meId}
           onNew={newAt}
           onOpen={(id) => setDialog({ kind: "event", id })}
+          onCellContextMenu={(d, h) => onCellContextMenu("week", d, h)}
+          onEventContextMenu={onEventContextMenu}
         />
       )}
       </div>
 
       {dialog?.kind === "new" && (
-        <EventDialog key="new" draft={dialog.draft} members={members} meId={meId} onClose={closeDialog} />
+        <EventDialog
+          key={`new-${dialog.draft.start.getTime()}-${dialog.draft.allDay}-${dialog.draft.title ?? ""}`}
+          draft={dialog.draft}
+          members={members}
+          meId={meId}
+          onClose={closeDialog}
+        />
       )}
       {dialog?.kind === "event" && current && (
         <EventDialog key={current.id} event={current} members={members} meId={meId} onClose={closeDialog} />
       )}
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent
+          size="sm"
+          title="删除日程"
+          description={
+            deleteTarget
+              ? deleteTarget.attendees.length
+                ? `删除日程「${deleteTarget.title}」后将通知所有参会人日程已取消。`
+                : `确定删除日程「${deleteTarget.title}」吗？`
+              : undefined
+          }
+          footer={
+            <>
+              <Button onClick={() => setDeleteTarget(null)}>取消</Button>
+              <Button
+                variant="danger"
+                loading={pending}
+                onClick={() => {
+                  if (!deleteTarget) return;
+                  void run(() => deleteEvent(deleteTarget.id), {
+                    success: "日程已删除",
+                    onSuccess: () => setDeleteTarget(null),
+                  });
+                }}
+              >
+                删除
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
+
+      <ActionSheet
+        open={sheetEvent !== null}
+        onOpenChange={(open) => {
+          if (!open) setSheetEvent(null);
+        }}
+        title={sheetEvent ? `日程操作：${sheetEvent.title}` : "日程操作"}
+        header={
+          sheetEvent ? (
+            <div className="flex items-center gap-2 text-sm font-medium text-ink">
+              <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: sheetEvent.color }} />
+              <span className="truncate">{sheetEvent.title}</span>
+            </div>
+          ) : undefined
+        }
+        actions={sheetEvent ? toSheetActions(getEventMenuItems(sheetEvent), () => setSheetEvent(null)).actions : []}
+      />
     </div>
   );
 }
@@ -210,6 +490,8 @@ function MonthGrid({
   onNew,
   onOpen,
   onMore,
+  onCellContextMenu,
+  onEventContextMenu,
 }: {
   anchor: Date;
   now: Date | null;
@@ -218,6 +500,8 @@ function MonthGrid({
   onNew: (d: Date) => void;
   onOpen: (id: string) => void;
   onMore: (d: Date) => void;
+  onCellContextMenu: (d: Date) => (ev: ReactMouseEvent<HTMLElement>) => void;
+  onEventContextMenu: (e: Parsed) => (ev: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const days = eachDayOfInterval({ start: startOfWeek(startOfMonth(anchor), WEEK), end: endOfWeek(endOfMonth(anchor), WEEK) });
   return (
@@ -237,7 +521,9 @@ function MonthGrid({
           return (
             <div
               key={day.toISOString()}
+              data-cal-day={format(day, "yyyy-MM-dd")}
               onClick={() => onNew(day)}
+              onContextMenu={onCellContextMenu(day)}
               className={cn(
                 "group min-h-[116px] cursor-pointer border-line p-1 transition-colors hover:bg-sidebar/70",
                 i % 7 !== 6 && "border-r",
@@ -263,10 +549,12 @@ function MonthGrid({
                     <button
                       key={e.id}
                       type="button"
+                      data-cal-event={e.id}
                       onClick={(ev) => {
                         ev.stopPropagation();
                         onOpen(e.id);
                       }}
+                      onContextMenu={onEventContextMenu(e)}
                       title={e.title}
                       className={cn(
                         "flex w-full items-center gap-1 truncate rounded px-1.5 py-[2px] text-left text-xs transition-colors",
@@ -322,6 +610,8 @@ function WeekGrid({
   meId,
   onNew,
   onOpen,
+  onCellContextMenu,
+  onEventContextMenu,
 }: {
   weekStart: Date;
   now: Date | null;
@@ -329,6 +619,8 @@ function WeekGrid({
   meId: string;
   onNew: (d: Date, hour: number) => void;
   onOpen: (id: string) => void;
+  onCellContextMenu: (d: Date, hour?: number) => (ev: ReactMouseEvent<HTMLElement>) => void;
+  onEventContextMenu: (e: Parsed) => (ev: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -363,12 +655,14 @@ function WeekGrid({
         <div className="grid grid-cols-[56px_repeat(7,1fr)] border-b border-line">
           <div className="px-1 py-1.5 text-right text-[11px] text-ink-3">全天</div>
           {allDayRows.map((list, i) => (
-            <div key={i} className="space-y-0.5 border-l border-line p-1">
+            <div key={i} onContextMenu={onCellContextMenu(days[i])} className="space-y-0.5 border-l border-line p-1">
               {list.map((e) => (
                 <button
                   key={e.id}
                   type="button"
+                  data-cal-event={e.id}
                   onClick={() => onOpen(e.id)}
+                  onContextMenu={onEventContextMenu(e)}
                   title={e.title}
                   className={cn("block w-full truncate rounded px-1.5 py-[2px] text-left text-xs font-medium text-ink", isDeclined(e, meId) && "line-through opacity-50")}
                   style={{ backgroundColor: tint(e.color, "2e") }}
@@ -397,7 +691,9 @@ function WeekGrid({
                 {Array.from({ length: 24 }, (_, h) => (
                   <div
                     key={h}
+                    data-cal-slot={`${format(day, "yyyy-MM-dd")}-${h}`}
                     onClick={() => onNew(day, h)}
+                    onContextMenu={onCellContextMenu(day, h)}
                     className="cursor-pointer border-b border-line/70 transition-colors hover:bg-hover/60"
                     style={{ height: HOUR }}
                   />
@@ -409,7 +705,9 @@ function WeekGrid({
                     <button
                       key={e.id}
                       type="button"
+                      data-cal-event={e.id}
                       onClick={() => onOpen(e.id)}
+                      onContextMenu={onEventContextMenu(e)}
                       className={cn(
                         "absolute overflow-hidden rounded-md border-l-[3px] px-1.5 py-0.5 text-left text-xs leading-tight transition-shadow hover:shadow-pop",
                         isDeclined(e, meId) && "line-through opacity-50",

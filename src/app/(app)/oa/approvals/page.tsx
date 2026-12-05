@@ -1,21 +1,17 @@
-import Link from "next/link";
 import { Plus } from "lucide-react";
 import type { ApprovalStatus, Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { APPROVAL_STATUS } from "@/lib/labels";
-import { formatDateTime, formatRelative } from "@/lib/format";
 import { approvalTabWhere, canSeeAllApprovals, canSeeApprovalList, type ApprovalTab } from "@/lib/oa/server";
 import { approvalScopeWhere } from "@/lib/auth/data-scope";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { LinkButton } from "@/components/ui/button";
-import { Badge, StatusBadge } from "@/components/ui/badge";
-import { AvatarStack, UserChip } from "@/components/ui/avatar";
 import { FilterPills, SearchInput } from "@/components/ui/common";
-import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { QueryTabs } from "@/components/oa/query-tabs";
 import { UrlSelect } from "@/components/oa/url-select";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
+import { ApprovalList, type ApprovalListRow } from "./approval-list";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -69,6 +65,25 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/oa/app
     ...(showAll ? [{ value: "all", label: "全部审批" }] : []),
   ];
 
+  const listRows: ApprovalListRow[] = rows.map((r) => {
+    const pendingTasks = r.tasks.filter((t) => t.status === "PENDING");
+    const mine = r.tasks.filter((t) => t.approverId === user.id && (t.status === "APPROVED" || t.status === "REJECTED")).at(-1);
+    return {
+      id: r.id,
+      no: r.no,
+      title: r.title,
+      status: r.status,
+      applicantId: r.applicantId,
+      createdAt: r.createdAt.toISOString(),
+      flow: r.flow,
+      applicant: r.applicant,
+      pendingStepName: pendingTasks[0]?.stepName ?? null,
+      pendingApprovers: pendingTasks.map((t) => ({ name: t.approver.name, avatarColor: t.approver.avatarColor })),
+      hasMyPendingTask: pendingTasks.some((t) => t.approverId === user.id),
+      myDecision: mine ? (mine.status as "APPROVED" | "REJECTED") : null,
+    };
+  });
+
   return (
     <>
       <RegisterPageContext entityType="approvals" />
@@ -100,110 +115,19 @@ export default async function ApprovalsPage({ searchParams }: PageProps<"/oa/app
           <span className="ml-auto text-xs text-ink-3">共 {rows.length} 条</span>
         </div>
         {rows.length === 0 ? (
-
-                <EmptyState
-                  icon="📭"
-                  title={q || flowKey || status ? "没有符合条件的审批" : EMPTY[tab]}
-                  action={
-                    tab === "mine" ? (
-                      <LinkButton href="/oa/approvals/new" variant="primary" className="max-md:hidden">
-                        发起审批
-                      </LinkButton>
-                    ) : undefined
-                  }
-                />
+          <EmptyState
+            icon="📭"
+            title={q || flowKey || status ? "没有符合条件的审批" : EMPTY[tab]}
+            action={
+              tab === "mine" ? (
+                <LinkButton href="/oa/approvals/new" variant="primary" className="max-md:hidden">
+                  发起审批
+                </LinkButton>
+              ) : undefined
+            }
+          />
         ) : (
-        <>
-        <ul className="space-y-2 md:hidden" data-mobile-approval-list>
-          {rows.map((r) => {
-            const pending = r.tasks.filter((t) => t.status === "PENDING");
-            const mine = r.tasks.filter((t) => t.approverId === user.id && (t.status === "APPROVED" || t.status === "REJECTED")).at(-1);
-            return (
-              <li key={r.id}>
-                <Link
-                  href={`/oa/approvals/${r.id}`}
-                  className="block rounded-lg border border-line bg-white px-3.5 py-3 active:bg-hover"
-                >
-                  <div className="flex items-start gap-2">
-                    <span className="mt-0.5 shrink-0 text-base leading-none">{r.flow.icon}</span>
-                    <span className="min-w-0 flex-1 break-words text-[15px] font-medium leading-snug text-ink">{r.title}</span>
-                    <StatusBadge map={APPROVAL_STATUS} value={r.status} />
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
-                    <UserChip name={r.applicant.name} color={r.applicant.avatarColor} />
-                    <span>{r.flow.name}</span>
-                    {r.status === "PENDING" && pending.length > 0 && <span>当前：{pending[0].stepName}</span>}
-                    {tab === "done" && mine && (
-                      <Badge color={mine.status === "APPROVED" ? "green" : "red"}>{mine.status === "APPROVED" ? "已同意" : "已驳回"}</Badge>
-                    )}
-                    <span className="ml-auto text-xs text-ink-3" title={formatDateTime(r.createdAt)}>{formatRelative(r.createdAt)}</span>
-                  </div>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="max-md:hidden">
-        <Table>
-          <THead>
-            <TR>
-              <TH>标题</TH>
-              <TH>流程</TH>
-              <TH>申请人</TH>
-              <TH>当前节点</TH>
-              {tab === "done" && <TH>我的处理</TH>}
-              <TH>状态</TH>
-              <TH>编号</TH>
-              <TH className="text-right">提交时间</TH>
-            </TR>
-          </THead>
-          <TBody>
-            {rows.map((r) => {
-              const pending = r.tasks.filter((t) => t.status === "PENDING");
-              const mine = r.tasks.filter((t) => t.approverId === user.id && (t.status === "APPROVED" || t.status === "REJECTED")).at(-1);
-              return (
-                <TR key={r.id}>
-                  <TD className="max-w-[320px]">
-                    <Link href={`/oa/approvals/${r.id}`} className="block truncate font-medium hover:underline">
-                      {r.title}
-                    </Link>
-                  </TD>
-                  <TD className="whitespace-nowrap">
-                    <span className="mr-1">{r.flow.icon}</span>
-                    {r.flow.name}
-                  </TD>
-                  <TD>
-                    <UserChip name={r.applicant.name} color={r.applicant.avatarColor} />
-                  </TD>
-                  <TD className="whitespace-nowrap">
-                    {r.status === "PENDING" && pending.length ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <AvatarStack users={pending.map((t) => t.approver)} max={3} />
-                        <span className="text-ink-2">{pending[0].stepName}</span>
-                      </span>
-                    ) : (
-                      <span className="text-ink-3">已结束</span>
-                    )}
-                  </TD>
-                  {tab === "done" && (
-                    <TD>
-                      {mine ? <Badge color={mine.status === "APPROVED" ? "green" : "red"}>{mine.status === "APPROVED" ? "已同意" : "已驳回"}</Badge> : "—"}
-                    </TD>
-                  )}
-                  <TD>
-                    <StatusBadge map={APPROVAL_STATUS} value={r.status} />
-                  </TD>
-                  <TD className="whitespace-nowrap font-mono text-xs text-ink-2">{r.no}</TD>
-                  <TD className="whitespace-nowrap text-right text-ink-2" title={formatDateTime(r.createdAt)}>
-                    {formatRelative(r.createdAt)}
-                  </TD>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-        </div>
-        </>
+          <ApprovalList rows={listRows} tab={tab} meId={user.id} />
         )}
       </Page>
     </>

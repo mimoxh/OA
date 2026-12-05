@@ -12,6 +12,7 @@ import { TaskTypesDialog } from "./task-types-dialog";
 export function ProjectTasks({
   view,
   projectId,
+  projectCode,
   tasks,
   members,
   types,
@@ -22,6 +23,7 @@ export function ProjectTasks({
 }: {
   view: "board" | "list" | "mobile";
   projectId: string;
+  projectCode: string;
   tasks: BoardTask[];
   members: UserOption[];
   types: TaskTypeOption[];
@@ -50,13 +52,42 @@ export function ProjectTasks({
       {view !== "mobile" && (
         <div className="max-md:hidden">
           {view === "board" ? (
-            <TaskBoard projectId={projectId} tasks={matched} canEdit={canEdit} />
+            <TaskBoard
+              projectId={projectId}
+              projectCode={projectCode}
+              tasks={matched}
+              members={members}
+              types={types}
+              milestones={milestones}
+              canEdit={canEdit}
+              meId={meId}
+            />
           ) : (
-            <TaskList tasks={tasks} visible={active ? new Set(matched.map((t) => t.id)) : null} members={members} types={types} canEdit={canEdit} />
+            <TaskList
+              projectId={projectId}
+              projectCode={projectCode}
+              tasks={tasks}
+              visible={active ? new Set(matched.map((t) => t.id)) : null}
+              members={members}
+              types={types}
+              milestones={milestones}
+              canEdit={canEdit}
+              meId={meId}
+            />
           )}
         </div>
       )}
-      <MobileTaskList tasks={matched} className="md:hidden" />
+      <MobileTaskList
+        projectId={projectId}
+        projectCode={projectCode}
+        tasks={matched}
+        members={members}
+        types={types}
+        milestones={milestones}
+        canEdit={canEdit}
+        meId={meId}
+        className="md:hidden"
+      />
     </>
   );
 }

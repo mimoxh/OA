@@ -46,6 +46,7 @@ import {
   type TaskInput,
 } from "@/app/(app)/pms/actions";
 import { priorityOptions, statusOptions } from "@/components/pms/task-list";
+import { formatTaskCode, useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";
 import { navigateBack } from "@/components/mobile/nav-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 
@@ -53,6 +54,7 @@ type Person = { name: string; avatarColor: string };
 
 export type DrawerTask = {
   id: string;
+  no: number;
   title: string;
   typeId: string | null;
   description: string | null;
@@ -67,7 +69,18 @@ export type DrawerTask = {
   parent: { id: string; title: string } | null;
   createdAt: Date;
   completedAt: Date | null;
-  subtasks: { id: string; title: string; status: keyof typeof TASK_STATUS; assignee: Person | null }[];
+  subtasks: {
+    id: string;
+    no: number;
+    title: string;
+    status: keyof typeof TASK_STATUS;
+    priority: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    assigneeId: string | null;
+    dueDate: Date | null;
+    typeId: string | null;
+    milestoneId: string | null;
+    assignee: Person | null;
+  }[];
   timeLogs: { id: string; hours: number; date: Date; note: string | null; userId: string; user: Person }[];
   comments: { id: string; content: string; createdAt: Date; authorId: string; author: Person }[];
   activity: { id: string; detail: string | null; createdAt: Date; user: Person | null }[];
@@ -199,6 +212,7 @@ function CommentBox({ taskId, members, disabled }: { taskId: string; members: Us
 export function TaskDrawer({
   task,
   projectId,
+  projectCode,
   members,
   milestones,
   types,
@@ -209,6 +223,7 @@ export function TaskDrawer({
 }: {
   task: DrawerTask;
   projectId: string;
+  projectCode: string;
   members: UserOption[];
   milestones: { id: string; name: string }[];
   types: { id: string; name: string; color: string }[];
@@ -243,6 +258,37 @@ export function TaskDrawer({
   const totalHours = t.timeLogs.reduce((s, l) => s + l.hours, 0);
   const subDone = t.subtasks.filter((s) => s.status === "DONE").length;
   const memberNames = members.map((m) => m.name);
+  const taskCode = formatTaskCode(projectCode, t.no);
+
+  const subtaskMenu = useTaskMenuController({
+    canEdit,
+    meId: currentUserId,
+    members,
+    types,
+    milestones,
+    onOpenTask: (sub) => go(sub.id),
+  });
+
+  const toSubtaskTarget = (s: DrawerTask["subtasks"][number]): TaskMenuTarget => ({
+    id: s.id,
+    no: s.no,
+    projectId,
+    projectCode,
+    title: s.title,
+    status: s.status,
+    priority: s.priority,
+    assigneeId: s.assigneeId,
+    dueDate: s.dueDate,
+    typeId: s.typeId,
+    milestoneId: s.milestoneId,
+    isSubtask: true,
+    subtaskTotal: 0,
+  });
+
+  const guardContextMenuOutside = (e: { target: EventTarget | null; preventDefault: () => void }) => {
+    const el = e.target instanceof HTMLElement ? e.target : null;
+    if (el?.closest("[data-global-context-menu]")) e.preventDefault();
+  };
 
   return (
     <D.Root open onOpenChange={(v) => !v && close()}>
@@ -252,6 +298,8 @@ export function TaskDrawer({
           aria-describedby={undefined}
           className="fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col bg-white shadow-pop animate-fade-in focus:outline-none max-md:top-0 max-md:w-full max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
+          onPointerDownOutside={guardContextMenuOutside}
+          onInteractOutside={guardContextMenuOutside}
         >
           <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line px-4 max-md:px-2">
             <div className="flex min-w-0 items-center gap-1.5 text-sm text-ink-2">
@@ -268,6 +316,16 @@ export function TaskDrawer({
                 </>
               )}
               <span className="text-xs">{t.parent ? "子任务" : "任务"}</span>
+              {taskCode && (
+                <button
+                  type="button"
+                  title="点击复制任务编号"
+                  onClick={() => void copyWithToast(taskCode, `已复制任务编号 ${taskCode}`, { label: "任务编号" })}
+                  className="rounded px-1 font-mono text-xs text-ink-3 hover:bg-hover hover:text-ink"
+                >
+                  {taskCode}
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-1">
               <IconButton
@@ -432,8 +490,15 @@ export function TaskDrawer({
                 </div>
               )}
               <ul>
-                {t.subtasks.map((s) => (
-                  <li key={s.id} className="group flex h-8 items-center gap-2 rounded px-1 hover:bg-hover">
+                {t.subtasks.map((s) => {
+                  const target = toSubtaskTarget(s);
+                  return (
+                  <li
+                    key={s.id}
+                    data-drawer-subtask={s.id}
+                    onContextMenu={subtaskMenu.handleContextMenu(target)}
+                    className="group flex h-8 items-center gap-2 rounded px-1 hover:bg-hover"
+                  >
                     <input
                       type="checkbox"
                       aria-label={`完成 ${s.title}`}
@@ -446,13 +511,10 @@ export function TaskDrawer({
                       {s.title}
                     </button>
                     {s.assignee && <Avatar name={s.assignee.name} color={s.assignee.avatarColor} size={18} />}
-                    {canEdit && (
-                      <IconButton className="opacity-0 group-hover:opacity-100" aria-label="删除子任务" onClick={() => run(() => deleteTask(s.id), { success: "子任务已删除" })}>
-                        <Trash2 className="size-3.5" />
-                      </IconButton>
-                    )}
+                    {subtaskMenu.renderTrigger(target)}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
               {canEdit && !t.parent && (
                 <form
@@ -567,6 +629,7 @@ export function TaskDrawer({
           </div>
         </D.Content>
       </D.Portal>
+      {subtaskMenu.overlays}
     </D.Root>
   );
 }

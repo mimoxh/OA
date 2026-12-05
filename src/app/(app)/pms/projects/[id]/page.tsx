@@ -90,6 +90,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     const subs = childrenOf(t.id);
     return {
       id: t.id,
+      no: t.no,
+      projectId: id,
+      projectCode: project.code,
       title: t.title,
       parent: t.parentId ? { id: t.parentId, title: titleOf.get(t.parentId) ?? "" } : null,
       type: t.type,
@@ -140,6 +143,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       ]);
       drawer = {
         id: t.id,
+        no: t.no,
         title: t.title,
         typeId: t.typeId,
         description: t.description,
@@ -154,7 +158,18 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         parent: t.parent,
         createdAt: t.createdAt,
         completedAt: t.completedAt,
-        subtasks: t.subtasks.map((s) => ({ id: s.id, title: s.title, status: s.status, assignee: s.assignee })),
+        subtasks: t.subtasks.map((s) => ({
+          id: s.id,
+          no: s.no,
+          title: s.title,
+          status: s.status,
+          priority: s.priority,
+          assigneeId: s.assigneeId,
+          dueDate: s.dueDate,
+          typeId: s.typeId,
+          milestoneId: s.milestoneId,
+          assignee: s.assignee,
+        })),
         timeLogs: t.timeLogs.map((l) => ({ id: l.id, hours: l.hours, date: l.date, note: l.note, userId: l.userId, user: l.user })),
         comments: comments.map((c) => ({ id: c.id, content: c.content, createdAt: c.createdAt, authorId: c.authorId, author: c.author })),
         activity: activity.map((a) => ({ id: a.id, detail: a.detail, createdAt: a.createdAt, user: a.user })),
@@ -308,6 +323,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           <ProjectTasks
             view={view}
             projectId={id}
+            projectCode={project.code}
             tasks={boardTasks}
             members={memberUsers}
             types={project.taskTypes}
@@ -322,6 +338,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             <ProjectTasks
               view="mobile"
               projectId={id}
+              projectCode={project.code}
               tasks={boardTasks}
               members={memberUsers}
               types={project.taskTypes}
@@ -335,11 +352,29 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         {view === "timeline" && (
           <div className="max-md:hidden">
           <Timeline
-            tasks={top.map((t) => ({ id: t.id, title: t.title, status: t.status, startDate: t.startDate, dueDate: t.dueDate, assignee: t.assignee }))}
+            projectId={id}
+            projectCode={project.code}
+            tasks={top.map((t) => ({
+              id: t.id,
+              no: t.no,
+              title: t.title,
+              status: t.status,
+              priority: t.priority,
+              assigneeId: t.assigneeId,
+              typeId: t.typeId,
+              milestoneId: t.milestoneId,
+              subtaskTotal: childrenOf(t.id).length,
+              startDate: t.startDate,
+              dueDate: t.dueDate,
+              assignee: t.assignee,
+            }))}
             milestones={project.milestones.map((m) => ({ id: m.id, name: m.name, dueDate: m.dueDate, status: m.status }))}
+            members={memberUsers}
+            types={project.taskTypes}
+            canEdit={canEdit}
+            meId={user.id}
             projectStart={project.startDate}
             projectEnd={project.endDate}
-            taskHref={taskHref}
           />
           </div>
         )}
@@ -384,6 +419,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           key={drawer.id}
           task={drawer}
           projectId={id}
+          projectCode={project.code}
           members={memberUsers}
           milestones={milestoneOptions}
           types={project.taskTypes}

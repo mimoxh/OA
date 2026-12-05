@@ -11,10 +11,25 @@ import { saveAnnouncement } from "./actions";
 
 type Initial = { id: string; title: string; content: string; category: string; pinned: boolean };
 
-export function AnnouncementDialog({ initial, children }: { initial?: Initial; children: ReactNode }) {
+export function AnnouncementDialog({
+  initial,
+  children,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+}: {
+  initial?: Initial;
+  children?: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const router = useRouter();
   const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const setOpen = (o: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(o);
+    controlledOnOpenChange?.(o);
+  };
   const empty = { title: "", content: "", category: "通知", pinned: false };
   const [form, setForm] = useState(initial ?? empty);
   const [notifyAll, setNotifyAll] = useState(!initial);
@@ -33,7 +48,7 @@ export function AnnouncementDialog({ initial, children }: { initial?: Initial; c
         }
       }}
     >
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children && <DialogTrigger asChild>{children}</DialogTrigger>}
       <DialogContent
         size="lg"
         title={initial ? "编辑公告" : "发布公告"}

@@ -1,17 +1,13 @@
-import Link from "next/link";
-import { Pin, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
-import { formatDateTime, formatRelative } from "@/lib/format";
-import { ANNOUNCEMENT_CATEGORIES, CATEGORY_COLOR } from "@/lib/oa/types";
+import { ANNOUNCEMENT_CATEGORIES } from "@/lib/oa/types";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Avatar } from "@/components/ui/avatar";
 import { FilterPills, SearchInput } from "@/components/ui/common";
-import { cn } from "@/lib/utils";
 import { AnnouncementDialog } from "./announcement-dialog";
+import { AnnouncementList, type AnnouncementListItem } from "./announcement-list";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -51,6 +47,18 @@ export default async function AnnouncementsPage({ searchParams }: PageProps<"/oa
     categoryRows.some((r) => r.category === c),
   );
   const editable = can(user, "oa:announcement");
+  const listItems: AnnouncementListItem[] = rows.map((a) => ({
+    id: a.id,
+    title: a.title,
+    content: a.content,
+    excerpt: excerpt(a.content),
+    category: a.category,
+    pinned: a.pinned,
+    read: a.reads.length > 0,
+    publishedAt: a.publishedAt.toISOString(),
+    readCount: a._count.reads,
+    author: a.author,
+  }));
 
   return (
     <>
@@ -79,34 +87,7 @@ export default async function AnnouncementsPage({ searchParams }: PageProps<"/oa
         {rows.length === 0 ? (
           <EmptyState icon="📭" title={q || category || unreadOnly ? "没有符合条件的公告" : "还没有公告"} description={editable ? "点击右上角「发布公告」通知全体成员" : undefined} />
         ) : (
-          <div className="divide-y divide-line border-y border-line">
-            {rows.map((a) => {
-              const read = a.reads.length > 0;
-              return (
-                <Link key={a.id} href={`/oa/announcements/${a.id}`} className="group flex gap-3 px-1 py-3.5 transition-colors hover:bg-sidebar max-md:gap-2 max-md:active:bg-hover">
-                  <span className="mt-2 flex w-2 justify-center">{!read && <span className="size-2 rounded-full bg-accent" title="未读" />}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      {a.pinned && <Pin className="size-3.5 shrink-0 fill-[#d9730d] text-[#d9730d]" />}
-                      <span className={cn("truncate text-[15px] group-hover:underline max-md:min-w-0 max-md:flex-1 max-md:group-hover:no-underline", read ? "text-ink" : "font-semibold text-ink")}>{a.title}</span>
-                      <Badge color={CATEGORY_COLOR[a.category] ?? "gray"}>{a.category}</Badge>
-                    </div>
-                    <p className="mt-1 line-clamp-1 text-[13px] text-ink-2 max-md:line-clamp-2">{excerpt(a.content)}</p>
-                    <div className="mt-1.5 flex items-center gap-3 text-xs text-ink-3">
-                      <span className="flex items-center gap-1">
-                        <Avatar name={a.author.name} color={a.author.avatarColor} size={16} />
-                        {a.author.name}
-                      </span>
-                      <span title={formatDateTime(a.publishedAt)}>{formatRelative(a.publishedAt)}</span>
-                      <span>
-                        {a._count.reads}/{totalUsers} 已读
-                      </span>
-                    </div>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
+          <AnnouncementList rows={listItems} totalUsers={totalUsers} editable={editable} />
         )}
       </Page>
     </>
