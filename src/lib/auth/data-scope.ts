@@ -6,6 +6,7 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { PERSONAL_TODO_CODE_PREFIX } from "@/lib/pms/personal";
 
 export const DATA_SCOPES = ["ALL", "DEPT_AND_CHILDREN", "DEPT", "SELF"] as const;
 export type DataScope = (typeof DATA_SCOPES)[number];
@@ -161,15 +162,19 @@ export async function approvalScopeWhere(
   return { OR: ids.length > 1 ? [...own, { applicantId: { in: ids } }] : own };
 }
 
-/** 项目可见范围：非「全部」时仅本人参与 / 负责、公开项目，以及范围内成员负责的项目 */
+/** 项目可见范围：非「全部」时仅本人参与 / 负责、公开项目，以及范围内成员负责的项目；他人的个人待办任何档位都不可见 */
 export async function projectScopeWhere(client: DbClient, user: ScopeSubject): Promise<Prisma.ProjectWhereInput> {
+  const hidePersonal: Prisma.ProjectWhereInput = {
+    OR: [{ NOT: { code: { startsWith: PERSONAL_TODO_CODE_PREFIX } } }, { ownerId: user.id }],
+  };
   const ids = await scopeUserIds(client, user, "pms");
-  if (!ids) return {};
+  if (!ids) return hidePersonal;
   return {
-    OR: [
-      { visibility: "PUBLIC" },
-      { ownerId: { in: ids } },
-      { members: { some: { userId: user.id } } },
+    AND: [
+      hidePersonal,
+      {
+        OR: [{ visibility: "PUBLIC" }, { ownerId: { in: ids } }, { members: { some: { userId: user.id } } }],
+      },
     ],
   };
 }

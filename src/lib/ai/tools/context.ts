@@ -32,6 +32,10 @@ export type AiToolContext = {
   chat?: AiToolChat;
   /** 定时任务执行中（无会话）：来源任务与本次已创建的跟进提醒数 */
   proactiveRun?: { taskId: string; created: number };
+  /** 调用来源：im = 内置助手（OpenAI / Anthropic / Gemini function calling），mcp = Hermes 经 MCP 回调 */
+  source?: "im" | "mcp";
+  /** 发起调用的 AI Agent（写入动作草稿，便于审计） */
+  agentId?: string | null;
 };
 
 /** 工具层的预期错误（无权限、参数不合法等）：原因返回给模型，不记错误日志 */

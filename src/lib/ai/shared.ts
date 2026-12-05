@@ -1,6 +1,7 @@
 /**
  * 内置 AI Agent 的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）。
  */
+import { AI_ACTION_DEFS, AI_ACTION_NAMES, aiActionMeta, type AiActionName } from "./actions/catalog";
 
 export const AI_PROVIDER_KINDS = ["HERMES", "OPENAI_COMPATIBLE", "ANTHROPIC", "GEMINI"] as const;
 export type AiProviderKind = (typeof AI_PROVIDER_KINDS)[number];
@@ -101,6 +102,14 @@ export const AI_TOOL_DEFS = [
 export type AiToolName = (typeof AI_TOOL_DEFS)[number]["name"];
 export const AI_TOOL_NAMES: AiToolName[] = AI_TOOL_DEFS.map((t) => t.name);
 
+/** Agent 可勾选的全部能力：内置旧工具 + Unified Action Gateway 动作（见 ./actions/catalog） */
+export type AiCapabilityName = AiToolName | AiActionName;
+export const AI_CAPABILITY_NAMES: AiCapabilityName[] = [...AI_TOOL_NAMES, ...AI_ACTION_NAMES];
+
+export function isAiCapabilityName(name: string): name is AiCapabilityName {
+  return (AI_CAPABILITY_NAMES as string[]).includes(name);
+}
+
 /**
  * 内置助手（非 Hermes）始终提供、不受 Agent「内置工具」勾选影响的主动发消息 / 定时任务工具；
  * 不通过 MCP 暴露给 Hermes（Hermes 主动推送走 list_push_targets / send_message）。
@@ -123,8 +132,8 @@ export function isBuiltinOnlyTool(name: string): boolean {
   return (AI_BUILTIN_ONLY_TOOLS as readonly string[]).includes(name);
 }
 
-/** 新建 Agent（含一键同步 / 一键开聊自动创建的默认助手）默认开启的只读查询工具 */
-export const AI_DEFAULT_AGENT_TOOLS: AiToolName[] = AI_TOOL_DEFS.filter((t) => t.access === "read" && !isBuiltinOnlyTool(t.name)).map((t) => t.name);
+/** 新建 Agent（含一键同步 / 一键开聊自动创建的默认助手）默认开启的只读查询能力：工作台摘要 + 各业务域 L0 动作 */
+export const AI_DEFAULT_AGENT_TOOLS: AiCapabilityName[] = ["get_my_workbench_summary", ...AI_ACTION_DEFS.filter((d) => d.access === "read").map((d) => d.name)];
 
 /** 对话中实际可用的工具：内置助手在勾选的业务工具之外始终带上主动发消息 / 定时任务工具（不含仅调度期可用的跟进工具） */
 export function chatToolNames(enabled: readonly string[], hermes: boolean): string[] {
@@ -133,7 +142,7 @@ export function chatToolNames(enabled: readonly string[], hermes: boolean): stri
 }
 
 export function isAiWriteTool(name: string): boolean {
-  return AI_TOOL_DEFS.some((t) => t.name === name && t.access === "write");
+  return AI_TOOL_DEFS.some((t) => t.name === name && t.access === "write") || aiActionMeta(name)?.access === "write";
 }
 
 // ── 写操作待确认卡片 ──
@@ -151,7 +160,7 @@ export const AI_DRAFT_KIND_LABELS: Record<AiDraftKind, string> = {
   create_reminder: "创建定时任务",
 };
 
-export const AI_DRAFT_STATUSES = ["PENDING", "CONFIRMED", "CANCELLED", "FAILED"] as const;
+export const AI_DRAFT_STATUSES = ["PENDING", "CONFIRMED", "CANCELLED", "FAILED", "UNDONE"] as const;
 export type AiDraftStatus = (typeof AI_DRAFT_STATUSES)[number];
 
 export const AI_DRAFT_STATUS_META: Record<AiDraftStatus, { label: string; color: "blue" | "green" | "gray" | "red" }> = {
@@ -159,6 +168,7 @@ export const AI_DRAFT_STATUS_META: Record<AiDraftStatus, { label: string; color:
   CONFIRMED: { label: "已确认", color: "green" },
   CANCELLED: { label: "已取消", color: "gray" },
   FAILED: { label: "失败", color: "red" },
+  UNDONE: { label: "已撤销", color: "gray" },
 };
 
 /** 确认 / 取消只在这两个状态下可用：失败后（如补齐权限）可以再次确认 */
@@ -224,17 +234,18 @@ export function buildInlineAiMessages(action: InlineAiAction, text: string, docT
 }
 
 export function aiToolLabel(name: string): string {
-  return AI_TOOL_DEFS.find((t) => t.name === name)?.label ?? name;
+  return AI_TOOL_DEFS.find((t) => t.name === name)?.label ?? aiActionMeta(name)?.label ?? name;
 }
 
 export function aiToolEmoji(name: string): string {
-  return AI_TOOL_DEFS.find((t) => t.name === name)?.emoji ?? "⚙️";
+  return AI_TOOL_DEFS.find((t) => t.name === name)?.emoji ?? aiActionMeta(name)?.emoji ?? "⚙️";
 }
 
-/** Hermes 把 MCP 工具注册为 `mcp_<server>_<tool>`：识别出 OA 自己的工具，进度行用中文名展示 */
-export function oaToolFromMcpName(name: string): AiToolName | null {
+/** Hermes 把 MCP 工具注册为 `mcp_<server>_<tool>`：识别出 OA 自己的工具（含网关动作，名字最长的优先），进度行用中文名展示 */
+export function oaToolFromMcpName(name: string): AiCapabilityName | null {
   if (!name.startsWith("mcp_") && !name.startsWith("mcp__")) return null;
-  return AI_TOOL_DEFS.find((t) => name.endsWith(`_${t.name}`))?.name ?? null;
+  const hits = AI_CAPABILITY_NAMES.filter((t) => name.endsWith(`_${t}`));
+  return hits.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 // ── MCP（Hermes 回调 OA 工具） ──

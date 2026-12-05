@@ -7,41 +7,25 @@ import { runAction } from "@/lib/action";
 import { db } from "@/lib/db";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { notify } from "@/lib/services/notify";
-import { canPurgeTrash, getDocAccess, getSpaceAccess, isDocsAdmin } from "@/lib/docs/access";
+import { canPurgeTrash, getSpaceAccess, isDocsAdmin } from "@/lib/docs/access";
 import { attachmentPath } from "@/lib/docs/attachments";
-import { broadcastToDoc, callCollab } from "@/lib/docs/collab-client";
-import { EMPTY_DOC, extractText, parseContent, type JSONNode } from "@/lib/docs/content";
+import { broadcastToDoc } from "@/lib/docs/collab-client";
+import { EMPTY_DOC, parseContent, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { createDatabaseRecord } from "@/lib/docs/database/server";
 import { findTemplate } from "@/lib/docs/templates";
 import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
+import * as docService from "@/lib/docs/service";
 import { EMPTY_WHITEBOARD, WHITEBOARD_ICON } from "@/lib/docs/whiteboard/content";
 import { getWhiteboardReferences, requireWhiteboardScene, writeWhiteboard } from "@/lib/docs/whiteboard/server";
-
-const NEW_DOC_CONTENT = JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] });
 
 function revalidateDocs() {
   revalidatePath("/", "layout");
 }
 
-async function requireDocRead(user: CurrentUser, id: string) {
-  const r = await getDocAccess(user, id);
-  if (!r || !r.canRead) throw new Error("文档不存在或没有访问权限");
-  return r;
-}
-
-async function requireDocWrite(user: CurrentUser, id: string) {
-  const r = await requireDocRead(user, id);
-  if (!r.canWrite) throw new Error(r.doc.deletedAt ? "文档已在回收站中，请先恢复" : "没有编辑该文档的权限");
-  return r;
-}
-
-async function requireSpaceEdit(user: CurrentUser, spaceId: string) {
-  const r = await getSpaceAccess(user, spaceId);
-  if (!r || !r.access.canView) throw new Error("空间不存在或没有访问权限");
-  if (!r.access.canEdit) throw new Error("没有在该空间中编辑的权限");
-  return r;
-}
+const requireDocRead = (user: CurrentUser, id: string) => docService.requireDocRead(db, user, id);
+const requireDocWrite = (user: CurrentUser, id: string) => docService.requireDocWrite(db, user, id);
+const requireSpaceEdit = (user: CurrentUser, spaceId: string) => docService.requireSpaceEdit(db, user, spaceId);
 
 async function requireSpaceManage(user: CurrentUser, spaceId: string) {
   const r = await getSpaceAccess(user, spaceId);
@@ -50,25 +34,8 @@ async function requireSpaceManage(user: CurrentUser, spaceId: string) {
   return r;
 }
 
-async function nextSortOrder(spaceId: string, parentId: string | null) {
-  const last = await db.document.findFirst({
-    where: { spaceId, parentId, deletedAt: null, isTemplate: false, kind: { not: "row" } },
-    orderBy: { sortOrder: "desc" },
-    select: { sortOrder: true },
-  });
-  return (last?.sortOrder ?? -1) + 1;
-}
-
-async function requirePageContainer(spaceId: string, parentId: string | null) {
-  if (!parentId) return;
-  const parent = await db.document.findUnique({
-    where: { id: parentId },
-    select: { spaceId: true, deletedAt: true, kind: true },
-  });
-  if (!parent || parent.spaceId !== spaceId || parent.deletedAt) throw new Error("父页面不存在");
-  if (parent.kind === "database") throw new Error("请直接在多维表格中新建记录");
-  if (parent.kind === "whiteboard") throw new Error("白板下不能创建子页面");
-}
+const nextSortOrder = (spaceId: string, parentId: string | null) => docService.nextSortOrder(db, spaceId, parentId);
+const requirePageContainer = (spaceId: string, parentId: string | null) => docService.requirePageContainer(db, spaceId, parentId);
 
 // ───────────── 页面 ─────────────
 
@@ -88,7 +55,7 @@ export async function createDocument(input: z.input<typeof createSchema>) {
     await requirePageContainer(v.spaceId, parentId);
     let title = v.title?.trim() ?? "";
     let icon: string | null = null;
-    let content = NEW_DOC_CONTENT;
+    let content = docService.NEW_DOC_CONTENT;
     if (v.template) {
       const t = findTemplate(v.template);
       if (!t) throw new Error("模板不存在");
@@ -102,21 +69,7 @@ export async function createDocument(input: z.input<typeof createSchema>) {
       icon = t.doc.icon;
       content = t.doc.content;
     }
-    const parsedContent = parseContent(content);
-    const doc = await db.document.create({
-      data: {
-        spaceId: v.spaceId,
-        parentId,
-        title,
-        icon,
-        content,
-        text: extractText(parsedContent),
-        sortOrder: await nextSortOrder(v.spaceId, parentId),
-        createdById: user.id,
-        updatedById: user.id,
-      },
-    });
-    await syncDocumentLinks(db, doc.id, parsedContent, { isTemplate: false });
+    const doc = await docService.createPage(db, user, { spaceId: v.spaceId, parentId, title, icon, content });
     revalidateDocs();
     return { id: doc.id, title: doc.title };
   });
@@ -260,43 +213,17 @@ export async function moveDocument(input: z.input<typeof moveSchema>) {
 
 export async function trashDocument(id: string) {
   return runAction("docs:edit", async (user) => {
-    await requireDocWrite(user, id);
-    const desc = await collectDescendantIds(db, id, { deletedAt: null });
-    const now = new Date();
-    await db.document.updateMany({ where: { id: { in: [id, ...desc] }, deletedAt: null }, data: { deletedAt: now } });
+    const { ids } = await docService.trashDocument(db, user, id);
     await broadcastToDoc(user.id, id, { type: "trashed" });
     revalidateDocs();
-    return { count: desc.length + 1 };
+    return { count: ids.length };
   });
 }
 
 export async function restoreDocument(id: string) {
   return runAction("docs:edit", async (user) => {
-    const r = await requireDocRead(user, id);
-    if (!r.access.canEdit) throw new Error("没有在该空间中编辑的权限");
-    const doc = r.doc;
-    if (!doc.deletedAt) return null;
-    const desc = await collectDescendantIds(db, id, { deletedAt: { not: null } });
-    const sameBatch = desc.length
-      ? await db.document.findMany({ where: { id: { in: desc }, deletedAt: doc.deletedAt }, select: { id: true } })
-      : [];
-    let parentId = doc.parentId;
-    if (parentId) {
-      const parent = await db.document.findUnique({ where: { id: parentId }, select: { deletedAt: true, kind: true } });
-      if (doc.kind === "row") {
-        if (!parent || parent.deletedAt) throw new Error("所属多维表格仍在回收站中，请先恢复多维表格");
-      } else if (!parent || parent.deletedAt) {
-        parentId = null;
-      }
-    }
-    await db.$transaction(async (tx) => {
-      await tx.document.update({
-        where: { id },
-        data: { deletedAt: null, parentId, ...(parentId !== doc.parentId ? { sortOrder: await nextSortOrder(doc.spaceId, null) } : {}) },
-      });
-      if (sameBatch.length) await tx.document.updateMany({ where: { id: { in: sameBatch.map((d) => d.id) } }, data: { deletedAt: null } });
-    });
-    await broadcastToDoc(user.id, id, { type: "trashed" });
+    const restored = await db.$transaction((tx) => docService.restoreDocument(tx, user, id));
+    if (restored) await broadcastToDoc(user.id, id, { type: "trashed" });
     revalidateDocs();
     return null;
   });
@@ -706,7 +633,7 @@ export async function restoreVersion(versionId: string) {
       const previous = requireWhiteboardScene(v.content);
       await writeWhiteboard(user, doc, current.revision, previous.elements, v.title);
     } else {
-      await callCollab("/restore", user.id, { documentId: v.documentId, versionId });
+      await docService.restoreDocVersion(db, user, versionId);
     }
     revalidateDocs();
     return null;

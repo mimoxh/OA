@@ -37,6 +37,7 @@ import { canManageAgent, ensureHermesProfiles } from "./admin";
 import { withPersona } from "./persona";
 import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
+import { isAiActionName } from "./actions/catalog";
 
 const HISTORY_LIMIT = 20;
 const MAX_REPLY_CHARS = 5000;
@@ -266,6 +267,9 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, toolNames: r
   const tools = hasTools
     ? "\n你可以调用工具查询 OA 数据。工具只返回当前提问人有权查看的数据，请以工具结果为准，不要编造；无权限时如实告知。" +
       (hasWriteTools ? "\n起草文档、生成任务、预填审批这类写操作只会生成待确认卡片，必须由提问人本人在卡片上确认后才执行，不要说已经完成。" : "") +
+      (toolNames.some((n) => isAiActionName(n) && isAiWriteTool(n))
+        ? "\n业务动作按风险分级执行：个人空间文档、本人负责的任务、日程回复、收件箱等低风险个人操作（L1）会直接执行并在会话中发出可撤销的回执卡；跨人协作或重要变更（L2）生成带变更对比的待确认卡；审批同意 / 驳回、撤回审批等高风险操作（L3）只生成强确认卡。以工具返回的 status 为准：executed 表示已执行（可告知用户 10 分钟内可撤销），pending_confirmation 表示尚未执行。"
+        : "") +
       (toolNames.includes("schedule_im_reminder")
         ? `\n用户要求「提醒我 / 定时 / 每天 / 每周 / 每隔…」时用 schedule_im_reminder 创建定时任务（时间一律按北京时间，当前北京时间 ${formatZoned(new Date())}；固定文本提醒用 text，需要到点实时查询 OA 数据或动态生成内容用 prompt）；查看、修改、暂停 / 恢复、删除前先用 list_im_reminders 找到任务 id。以工具返回结果为准告知用户。`
         : "")
@@ -429,7 +433,11 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     // 内置助手始终带上主动发消息 / 定时任务工具（不受「内置工具」勾选影响），Hermes 只用勾选的业务工具
     const enabledTools = chatToolNames(parseStringArray(agent.enabledTools), hermes);
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
-    if (toolCtx) toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
+    if (toolCtx) {
+      toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
+      toolCtx.source = "im";
+      toolCtx.agentId = agent.id;
+    }
     // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools
     const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
     const sender = msg.sender!;

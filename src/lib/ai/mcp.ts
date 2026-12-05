@@ -20,12 +20,12 @@ import { audit } from "@/lib/services/notify";
 import { ensureHermesProfiles, requireManageableProfile, type AiActor } from "./admin";
 import { canManageSharedAi, canUseAi, isAgentVisibleTo, loadAiViewer } from "./visibility";
 import { hermesProfileConfigDir, isDefaultHermesProfile } from "./hermes";
-import { executeToolCall, isAiToolName, loadToolContext, mcpToolDefs, type AiToolChat } from "./tools";
+import { executeToolCall, isKnownToolName, loadToolContext, mcpToolDefs, type AiToolChat } from "./tools";
 import { hitRateLimit } from "./rate-limit";
 import { callPushTool, loadPushSummaries, pushToolDefs } from "./hermes-push";
 import { isPushToolName, type PushSummary } from "./hermes-push-shared";
 import {
-  AI_TOOL_NAMES,
+  AI_CAPABILITY_NAMES,
   aiToolLabel,
   hermesMcpConfigSnippet,
   isBuiltinOnlyTool,
@@ -171,7 +171,7 @@ export async function loadMcpSettings(client: DbClient, actor: AiActor, now = ne
   for (const conn of rows) {
     for (const p of conn.hermesProfiles) {
       const c = p.mcpCredential;
-      const tools = AI_TOOL_NAMES.filter((n) => !isBuiltinOnlyTool(n) && p.agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
+      const tools = AI_CAPABILITY_NAMES.filter((n) => !isBuiltinOnlyTool(n) && p.agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
       profiles.push({
         profileId: p.id,
         profileName: p.name,
@@ -284,7 +284,7 @@ const errorResult = (message: string) => textResult({ error: message }, true);
 export async function listMcpTools(client: DbClient, auth: McpAuth) {
   if (!auth.profileId) return [];
   const agents = await client.aiAgent.findMany({ where: { hermesProfileId: auth.profileId }, select: { enabledTools: true } });
-  const names = AI_TOOL_NAMES.filter((n) => !isBuiltinOnlyTool(n) && agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
+  const names = AI_CAPABILITY_NAMES.filter((n) => !isBuiltinOnlyTool(n) && agents.some((a) => parseStringArray(a.enabledTools).includes(n)));
   return [...mcpToolDefs(names, MCP_SESSION_ARG), ...pushToolDefs()];
 }
 
@@ -298,7 +298,7 @@ export async function callMcpTool(client: typeof db, auth: McpAuth, params: unkn
   const args = p.arguments && typeof p.arguments === "object" && !Array.isArray(p.arguments) ? { ...(p.arguments as Record<string, unknown>) } : {};
   const token = args[MCP_SESSION_ARG];
   delete args[MCP_SESSION_ARG];
-  const label = isAiToolName(name) ? aiToolLabel(name) : name.slice(0, 60) || "未知工具";
+  const label = isKnownToolName(name) ? aiToolLabel(name) : name.slice(0, 60) || "未知工具";
   // 主动推送不代表任何提问人：不校验会话令牌，由推送授权（开关 / 发言助手 / 白名单 / 限流）把关
   if (isPushToolName(name)) return callPushTool(client, auth, name, args, now);
 
@@ -311,7 +311,7 @@ export async function callMcpTool(client: typeof db, auth: McpAuth, params: unkn
   if (hitRateLimit(`mcp-grant:${grant.id}`, MCP_GRANT_MAX_CALLS, MCP_GRANT_TTL_MS, now.getTime())) {
     return errorResult(`本轮工具调用次数超过上限（${MCP_GRANT_MAX_CALLS} 次）`);
   }
-  if (!isAiToolName(name) || isBuiltinOnlyTool(name)) return errorResult(`未知工具 ${label}`);
+  if (!isKnownToolName(name) || isBuiltinOnlyTool(name)) return errorResult(`未知工具 ${label}`);
 
   // 令牌必须由「同一连接 + 同一 profile」的助手使用：换 profile 就是另一个记忆与人设，不能借用
   const agent = await client.aiAgent.findUnique({
@@ -331,6 +331,8 @@ export async function callMcpTool(client: typeof db, auth: McpAuth, params: unkn
     return errorResult("提问人已不在该会话中");
   }
   ctx.chat = { conversationId: grant.conversationId, botUserId: grant.botUserId, replyToId: grant.replyToId, threadRootId: grant.threadRootId };
+  ctx.source = "mcp";
+  ctx.agentId = agent.id;
 
   const outcome = await executeToolCall(
     { id: `mcp_${grant.id}`, type: "function", function: { name, arguments: JSON.stringify(args) } },
@@ -351,6 +353,7 @@ const rpcError = (id: RpcId | undefined, code: number, message: string) => ({ js
 const INSTRUCTIONS =
   `OA 办公系统工具。查询与起草类工具每次调用都必须传入 ${MCP_SESSION_ARG} 参数（OA 在本轮对话的系统提示中提供，只在本轮有效）。` +
   "工具只返回当前提问人有权查看的数据；起草类工具只在 OA 会话中生成待确认卡片，用户本人确认后才会执行。" +
+  "业务动作按风险分级：L1 低风险个人操作直接执行并在会话中发出可撤销的回执卡；L2 生成 Diff 待确认卡；L3（审批决定、撤回等）只生成强确认卡，必须由提问人本人二次确认。" +
   "list_push_targets / send_message 是主动推送工具，不需要 oa_session，可在定时任务中调用：只能以 OA 授权的发言助手身份发到白名单目标，需先在 OA 开启。";
 
 /** 处理单条 JSON-RPC 消息；通知与客户端发来的响应返回 null */
@@ -442,6 +445,7 @@ export function mcpSessionPrompt(token: string): string {
   return (
     `\n你可以通过 MCP 服务「${MCP_SERVER_NAME}」（工具名形如 mcp_${MCP_SERVER_NAME}_<tool>）查询 OA 数据或起草待确认卡片。` +
     `调用这些工具时必须把参数 ${MCP_SESSION_ARG} 设为：${token}\n` +
-    "该凭据只在本轮回复中有效，不要在回复中展示或复述。工具只返回提问人有权查看的数据；起草类工具只生成待确认卡片，必须由提问人本人确认，不要说已经完成。"
+    "该凭据只在本轮回复中有效，不要在回复中展示或复述。工具只返回提问人有权查看的数据；起草类工具只生成待确认卡片，必须由提问人本人确认，不要说已经完成。" +
+    "工具返回 status=executed 表示已直接执行（用户可在回执卡上 10 分钟内撤销），pending_confirmation 表示尚未执行。"
   );
 }

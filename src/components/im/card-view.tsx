@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { cardAction } from "@/app/(app)/messages/actions";
 import { cancelAiDraftAction, confirmAiDraftAction } from "@/app/(app)/messages/ai-actions";
+import { ActionCardView } from "@/components/ai/action-card";
 
 const STRIP: Record<string, string> = {
   blue: "#2383e2",
@@ -30,6 +31,7 @@ const STATUS_CLS: Record<string, string> = {
 
 /** 机器人/业务卡片 */
 export function CardView({ messageId, card, meId }: { messageId: string; card: Card; meId: string }) {
+  if (card.template === "ai_draft" && card.draft?.action) return <ActionCardView card={card} meId={meId} />;
   if (card.template === "ai_draft" && card.draft) return <DraftCardView card={card} meId={meId} />;
   return <BizCardView messageId={messageId} card={card} />;
 }

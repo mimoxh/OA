@@ -32,6 +32,7 @@ export const FLOW_CATEGORIES = ["人事", "财务", "行政", "通用", "业务�
 export const EVENT_STATUS: Record<string, { label: string; color: "gray" | "green" | "red" | "blue" }> = {
   pending: { label: "待回复", color: "gray" },
   accepted: { label: "已接受", color: "green" },
+  tentative: { label: "待定", color: "blue" },
   declined: { label: "已拒绝", color: "red" },
 };
 

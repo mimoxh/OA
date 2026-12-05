@@ -5,8 +5,12 @@ function collabHttpUrl() {
   return process.env.COLLAB_HTTP_URL ?? `http://127.0.0.1:${process.env.COLLAB_PORT ?? 1234}`;
 }
 
+import { CollabRequestError, CollabUnavailableError } from "./collab-errors";
+
+export { CollabRequestError, CollabUnavailableError };
+
 /** 调用协同服务的 HTTP 接口（以当前用户身份） */
-export async function callCollab<T = { ok: boolean }>(path: "/restore" | "/broadcast", userId: string, body: Record<string, unknown>): Promise<T> {
+export async function callCollab<T = { ok: boolean }>(path: "/restore" | "/broadcast" | "/apply-content", userId: string, body: Record<string, unknown>): Promise<T> {
   const token = await signScopedToken("collab", userId, 120);
   let res: Response;
   try {
@@ -18,10 +22,10 @@ export async function callCollab<T = { ok: boolean }>(path: "/restore" | "/broad
       cache: "no-store",
     });
   } catch {
-    throw new Error("协同服务不可用，请稍后重试");
+    throw new CollabUnavailableError("协同服务不可用，请稍后重试");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error ?? "协同服务返回错误");
+  if (!res.ok) throw new CollabRequestError(res.status, data?.error ?? "协同服务返回错误");
   return data as T;
 }
 

@@ -122,6 +122,29 @@ export type RefType =
   | "transport"
   | "event";
 
+/**
+ * Unified Action Gateway 动作卡片的展示数据：L1 执行回执（可撤销）、L2 Diff 待确认、L3 强确认。
+ * 撤销 / 确认是否可用最终以服务端校验为准。
+ */
+export type CardAction = {
+  name: string;
+  risk: "L1" | "L2" | "L3";
+  mode: "direct" | "confirm" | "strong";
+  /** 字段：旧值 → 新值 */
+  diff?: { label: string; before: string | null; after: string | null }[];
+  /** 文档修订前后片段 */
+  textDiff?: { label?: string | null; before: string; after: string } | null;
+  warning?: string | null;
+  /** 审批决定：AI 建议的决定，卡片上可改选；驳回必须填写理由 */
+  decision?: { suggested: "approve" | "reject" } | null;
+  confirmLabel?: string | null;
+  /** L1 回执：撤销截止时间（ISO）；不可撤销时为 null */
+  undoUntil?: string | null;
+  undoneAt?: string | null;
+  /** 执行结果摘要 */
+  resultSummary?: string | null;
+};
+
 /** AI 写操作的待确认卡片：只有 ownerId 本人可以确认 / 取消（服务端同样校验） */
 export type CardDraft = {
   id: string;
@@ -131,6 +154,7 @@ export type CardDraft = {
   ownerName: string;
   status: string;
   error?: string | null;
+  action?: CardAction | null;
 };
 
 export type Card = {

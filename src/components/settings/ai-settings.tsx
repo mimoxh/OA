@@ -18,18 +18,21 @@ import {
   AI_DEFAULT_AGENT_TOOLS,
   AI_PROVIDER_DEFAULT_BASE_URL,
   AI_PROVIDER_KIND_LABELS,
-  AI_TOOL_DEFS,
+  AI_BUILTIN_ONLY_TOOLS,
   AI_VISIBILITY_LABELS,
   BOT_KIND_BADGE,
   BOT_KIND_BADGE_COLOR,
   aiToolLabel,
+  isAiCapabilityName,
   isBuiltinOnlyTool,
   type AiAgentVisibility,
   type AiModelProviderKind,
   type AiProviderKind,
+  type AiCapabilityName,
   type AiProviderScope,
-  type AiToolName,
 } from "@/lib/ai/shared";
+import { upgradeEnabledTools } from "@/lib/ai/actions/catalog";
+import { AiToolPicker } from "@/components/settings/ai-tool-picker";
 import type { AiAgentView, AiProviderOption, AiProviderView, AiSettingsData } from "@/lib/ai/admin";
 import type { AiConnectionResult } from "@/lib/ai/client";
 import type { CapabilityModelView, CapabilitySettingsData } from "@/lib/ai/model-registry";
@@ -560,7 +563,7 @@ type AgentForm = {
   /** Hermes 助手的人设提示词 */
   personaPrompt: string;
   temperature: string;
-  enabledTools: AiToolName[];
+  enabledTools: AiCapabilityName[];
   visibility: AiAgentVisibility;
   visibleRoleIds: string[];
   enabled: boolean;
@@ -709,7 +712,7 @@ function AgentFields({
       <div className="rounded-md border border-line p-3 sm:col-span-2">
         <div className="mb-1 text-xs font-medium text-ink-2">内置工具</div>
         <p className="mb-2 text-xs text-ink-3">
-          工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。写操作只生成待确认卡片，提问人本人确认后才会执行。
+          工具按「提问的人」自己的权限与数据范围执行，Agent 不会获得额外权限；每次回复最多调用 5 轮。风险分级：L0 只读；L1 个人低风险操作直接执行并生成回执卡，10 分钟内可撤销；L2 生成 Diff 待确认卡；L3（审批决定等）需本人二次强确认。
         </p>
         {hermes ? (
           <p className="mb-2 text-xs text-ink-3" data-hermes-mcp-hint>
@@ -720,26 +723,7 @@ function AgentFields({
             内置助手默认自带「主动发消息」与「定时任务（创建 / 查看 / 修改 / 删除）」能力，无需在此勾选；白名单与个人提醒可在助手卡片的「主动推送」中配置。
           </p>
         )}
-        {(["read", "write"] as const).map((access) => (
-          <div key={access} className="mt-2 first:mt-0">
-            <div className="mb-1 text-[11px] text-ink-3">{access === "read" ? "只读查询" : "写操作（需本人确认）"}</div>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {AI_TOOL_DEFS.filter((t) => t.access === access && !isBuiltinOnlyTool(t.name)).map((t) => (
-                <Checkbox
-                  key={t.name}
-                  label={
-                    <span>
-                      {t.label}
-                      <span className="ml-1 text-xs text-ink-3">{t.description}</span>
-                    </span>
-                  }
-                  checked={form.enabledTools.includes(t.name)}
-                  onChange={() => setForm({ ...form, enabledTools: toggle(form.enabledTools, t.name) })}
-                />
-              ))}
-            </div>
-          </div>
-        ))}
+        <AiToolPicker value={form.enabledTools} onChange={(enabledTools) => setForm({ ...form, enabledTools })} />
       </div>
       <div className="sm:col-span-2">
         <span className="mb-1 block text-xs font-medium text-ink-2">头像颜色</span>
@@ -873,7 +857,8 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
     systemPrompt: agent.systemPrompt ?? "",
     personaPrompt: agent.personaPrompt ?? "",
     temperature: agent.temperature != null ? String(agent.temperature) : "",
-    enabledTools: agent.enabledTools.filter((t): t is AiToolName => AI_TOOL_DEFS.some((d) => d.name === t) && !isBuiltinOnlyTool(t)),
+    // 已被网关动作取代的旧工具名升级为新动作名（保存后生效）；内置助手自带的主动发消息 / 定时任务工具不在此勾选
+    enabledTools: upgradeEnabledTools(agent.enabledTools, AI_BUILTIN_ONLY_TOOLS).filter(isAiCapabilityName),
     visibility: agent.visibility,
     visibleRoleIds: agent.visibleRoleIds,
     enabled: agent.enabled,

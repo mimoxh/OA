@@ -205,7 +205,7 @@ oa_post() {
     --config "$TMP_DIR/curl.cfg" --data-binary "@$body" "$url" </dev/null)" || rc=$?
   rm -f "$TMP_DIR/curl.cfg"
   if [ "$rc" -ne 0 ]; then
-    echo "错误：无法连接 OA（curl 退出码 $rc）：$url" >&2
+    echo "错误：无法连接 OA（curl 退出码 @{rc}）：@{url}" >&2
     echo "请确认在这台机器上可以访问该地址（OA_PUBLIC_BASE_URL 需对 NAS 可达）。本地文件未做任何修改。" >&2
     return 1
   fi
@@ -221,8 +221,8 @@ main() {
 
   echo "============================================================"
   echo " OA <-> Hermes 一键配对同步"
-  echo " 目标连接：$OA_CONNECTION_NAME"
-  echo " Hermes 目录：$HERMES_DIR（$HERMES_DIR_SOURCE）"
+  echo " 目标连接：@{OA_CONNECTION_NAME}"
+  echo " Hermes 目录：@{HERMES_DIR}（@{HERMES_DIR_SOURCE}）"
   [ "$DRY_RUN" = "1" ] && echo " 模式：DRY-RUN（只预览：不修改文件、不上传 Key、不消耗配对令牌）"
   [ "$AUTO_GEN" = "1" ] || echo " 已关闭：自动补全 API_SERVER_KEY"
   [ "$SYNC_MCP" = "1" ] || echo " 已关闭：MCP 配置"

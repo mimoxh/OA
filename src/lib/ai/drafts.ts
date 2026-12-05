@@ -31,6 +31,9 @@ import {
   type ReminderDraftPayload,
   type SendMessageDraftPayload,
 } from "./agent-proactive";
+import { aiActionMeta } from "./actions/catalog";
+import { confirmActionDraft, refreshActionCard } from "./actions/gateway";
+import type { ConfirmOptions } from "./actions/types";
 
 export const TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
@@ -469,6 +472,7 @@ export async function createDraftCard(ctx: AiToolContext, kind: AiDraftKind, pay
 }
 
 async function refreshDraftCard(client: DbClient, draft: AiActionDraft) {
+  if (draft.actionName) return refreshActionCard(client, draft);
   if (!draft.messageId) return;
   try {
     const owner = await client.user.findUnique({ where: { id: draft.userId }, select: { name: true } });
@@ -651,8 +655,10 @@ const outcome = (d: AiActionDraft): DraftOutcome => ({ status: d.status as AiDra
 
 class AlreadyHandled extends DraftError {}
 
-export async function confirmDraft(client: DbClient, draftId: string, actorId: string): Promise<DraftOutcome> {
+/** 确认卡片；Unified Action Gateway 的动作草稿交给网关（L3 须带卡片上的二次确认 opts.strong） */
+export async function confirmDraft(client: DbClient, draftId: string, actorId: string, opts: ConfirmOptions = {}): Promise<DraftOutcome> {
   const draft = await requireOwnDraft(client, draftId, actorId);
+  if (draft.actionName) return outcome(await confirmActionDraft(client, draft, actorId, opts));
   const ctx = await loadToolContext(client, actorId);
   if (!ctx) throw new DraftError("当前账号不可用");
   const kindLabel = AI_DRAFT_KIND_LABELS[draft.kind as AiDraftKind] ?? draft.kind;
@@ -692,17 +698,19 @@ export async function cancelDraft(client: DbClient, draftId: string, actorId: st
     data: { status: "CANCELLED", decidedAt: new Date() },
   });
   if (!n.count) throw new DraftError("该草稿已处理");
-  await audit(client, { entityType: "ai_draft", entityId: draft.id, action: "cancelled", detail: AI_DRAFT_KIND_LABELS[draft.kind as AiDraftKind] ?? draft.kind, userId: actorId });
+  const kindLabel = AI_DRAFT_KIND_LABELS[draft.kind as AiDraftKind] ?? aiActionMeta(draft.kind)?.label ?? draft.kind;
+  await audit(client, { entityType: "ai_draft", entityId: draft.id, action: "cancelled", detail: kindLabel, userId: actorId });
   const next = await client.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } });
   await refreshDraftCard(client, next);
   return outcome(next);
 }
 
-/** 发起审批页读取已确认的审批草稿：只能是本人的、同一流程的 */
+/** 发起审批页读取已确认的审批草稿（旧审批草稿，或网关 oa_submit_approval 的预填卡）：只能是本人的、同一流程的 */
 export async function approvalDraftPrefill(client: DbClient, draftId: string, userId: string, flowKey: string) {
   const d = await client.aiActionDraft.findUnique({ where: { id: draftId } });
-  if (!d || d.userId !== userId || d.kind !== "approval_draft" || d.status !== "CONFIRMED") return null;
-  const p = parseJson<ApprovalDraftPayload>(d.payload);
+  if (!d || d.userId !== userId || d.status !== "CONFIRMED") return null;
+  if (d.kind !== "approval_draft" && d.actionName !== "oa_submit_approval") return null;
+  const p = parseJson<{ flowKey: string; title: string; formData: Record<string, string | number> }>(d.payload);
   if (!p || p.flowKey !== flowKey) return null;
-  return { title: p.title, formData: p.formData };
+  return { title: p.title, formData: Object.fromEntries(Object.entries(p.formData ?? {}).map(([k, v]) => [k, String(v)])) };
 }
