@@ -42,11 +42,14 @@ async function requireStudioAgent(client: DbClient, userId: string, agentId: str
   return hit;
 }
 
-/** 本人与该助手的侧栏话题（最近在前） */
+/** 本人与该助手的侧栏话题（最近在前，自动过滤已隐藏/删除的话题） */
 export async function listStudioSessions(client: DbClient, userId: string, agentId: string, limit = 30): Promise<StudioSession[]> {
   const agent = await requireStudioAgent(client, userId, agentId);
   const rows = await client.conversation.findMany({
-    where: { studio: true, AND: [{ members: { some: { userId } } }, { members: { some: { userId: agent.botUserId } } }] },
+    where: {
+      studio: true,
+      AND: [{ members: { some: { userId, hidden: false } } }, { members: { some: { userId: agent.botUserId } } }],
+    },
     orderBy: [{ lastMessageAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
     take: Math.min(100, Math.max(1, limit)),
     select: { id: true, name: true, lastSeq: true, lastMessageAt: true, createdAt: true },
@@ -56,7 +59,7 @@ export async function listStudioSessions(client: DbClient, userId: string, agent
 
 /**
  * 打开侧栏话题：指定 conversationId 时必须是本人与该助手的侧栏会话；
- * 否则沿用最近的话题（fresh = true 时新建，最近的话题还没有消息则直接复用，避免空话题堆积）。
+ * 否则沿用最近未隐藏的话题（fresh = true 时新建，最近的话题还没有消息则直接复用，避免空话题堆积）。
  */
 export async function openStudioSession(
   client: DbClient,
@@ -64,14 +67,15 @@ export async function openStudioSession(
   input: { agentId: string; conversationId?: string | null; fresh?: boolean },
 ): Promise<{ conversationId: string; agent: StudioAgent; created: boolean }> {
   const agent = await requireStudioAgent(client, userId, input.agentId);
-  const mine = { studio: true, AND: [{ members: { some: { userId } } }, { members: { some: { userId: agent.botUserId } } }] };
+  const mineAll = { studio: true, AND: [{ members: { some: { userId } } }, { members: { some: { userId: agent.botUserId } } }] };
   if (input.conversationId) {
-    const conv = await client.conversation.findFirst({ where: { id: input.conversationId, ...mine }, select: { id: true } });
+    const conv = await client.conversation.findFirst({ where: { id: input.conversationId, ...mineAll }, select: { id: true } });
     if (!conv) throw new StudioError("话题不存在或无权访问");
     return { conversationId: conv.id, agent, created: false };
   }
+  const mineVisible = { studio: true, AND: [{ members: { some: { userId, hidden: false } } }, { members: { some: { userId: agent.botUserId } } }] };
   const latest = await client.conversation.findFirst({
-    where: mine,
+    where: mineVisible,
     orderBy: [{ lastMessageAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }],
     select: { id: true, lastSeq: true },
   });
@@ -89,6 +93,34 @@ export async function requireStudioConversation(client: DbClient, conversationId
   await requireMember(client, conversationId, userId);
   const conv = await client.conversation.findUnique({ where: { id: conversationId }, select: { studio: true } });
   if (!conv?.studio) throw new StudioError("不是 AI Studio 会话");
+}
+
+/** 重命名 AI Studio 侧栏历史话题标题（零迁移：复用 Conversation.name） */
+export async function renameStudioSession(
+  client: DbClient,
+  userId: string,
+  conversationId: string,
+  title: string,
+): Promise<{ id: string; title: string }> {
+  await requireStudioConversation(client, conversationId, userId);
+  const trimmed = title.replace(/\s+/g, " ").trim().slice(0, 60);
+  if (!trimmed) throw new StudioError("对话标题不能为空");
+  await client.conversation.update({ where: { id: conversationId }, data: { name: trimmed } });
+  return { id: conversationId, title: trimmed };
+}
+
+/** 删除/隐藏 AI Studio 侧栏历史话题（零迁移：复用 ConversationMember.hidden） */
+export async function hideStudioSession(
+  client: DbClient,
+  userId: string,
+  conversationId: string,
+): Promise<{ id: string }> {
+  await requireStudioConversation(client, conversationId, userId);
+  await client.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { hidden: true },
+  });
+  return { id: conversationId };
 }
 
 /**

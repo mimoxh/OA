@@ -1,19 +1,31 @@
 "use client";
 
 import { DropdownMenu as M, Popover as P } from "radix-ui";
+import { Check, ChevronRight } from "lucide-react";
 import { cloneElement, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export const Menu = M.Root;
 export const MenuTrigger = M.Trigger;
+export const MenuSub = M.Sub;
 
-export function MenuContent({ className, align = "start", sideOffset = 4, ...props }: ComponentProps<typeof M.Content>) {
+export function MenuContent({
+  className,
+  align = "start",
+  sideOffset = 4,
+  collisionPadding = 8,
+  ...props
+}: ComponentProps<typeof M.Content>) {
   return (
     <M.Portal>
       <M.Content
         align={align}
         sideOffset={sideOffset}
-        className={cn("z-50 min-w-44 rounded-md bg-white p-1 text-sm shadow-pop animate-pop-in", className)}
+        collisionPadding={collisionPadding}
+        className={cn(
+          "z-50 min-w-44 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-md bg-white p-1 text-sm shadow-pop animate-pop-in",
+          className,
+        )}
         {...props}
       />
     </M.Portal>
@@ -27,7 +39,9 @@ export function MenuItem({
   children,
   ...props
 }: ComponentProps<typeof M.Item> & { icon?: ReactNode; danger?: boolean }) {
-  const iconNode = icon ? <span className="flex size-4 items-center justify-center text-ink-2 [&>svg]:size-4">{icon}</span> : null;
+  const iconNode = icon ? (
+    <span className={cn("flex size-4 shrink-0 items-center justify-center [&>svg]:size-4", danger ? "text-danger" : "text-ink-2")}>{icon}</span>
+  ) : null;
   // asChild 时 M.Item 只接受单个子元素：把图标注入被 slot 的子元素内部（如 <Link>）
   const asChildEl = isValidElement<{ children?: ReactNode }>(children) ? children : null;
   const body =
@@ -42,7 +56,7 @@ export function MenuItem({
   return (
     <M.Item
       className={cn(
-        "flex h-7 cursor-pointer select-none items-center gap-2 rounded px-2 outline-none data-[highlighted]:bg-hover data-[disabled]:opacity-40",
+        "flex h-7 cursor-pointer select-none items-center gap-2 rounded px-2 outline-none data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         danger ? "text-danger" : "text-ink",
         className,
       )}
@@ -50,6 +64,85 @@ export function MenuItem({
     >
       {body}
     </M.Item>
+  );
+}
+
+export function MenuSubTrigger({
+  className,
+  icon,
+  inset,
+  children,
+  ...props
+}: ComponentProps<typeof M.SubTrigger> & { icon?: ReactNode; inset?: boolean }) {
+  return (
+    <M.SubTrigger
+      className={cn(
+        "flex h-7 cursor-pointer select-none items-center gap-2 rounded px-2 text-ink outline-none data-[highlighted]:bg-hover data-[state=open]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        inset && "pl-8",
+        className,
+      )}
+      {...props}
+    >
+      {icon ? <span className="flex size-4 shrink-0 items-center justify-center text-ink-2 [&>svg]:size-4">{icon}</span> : null}
+      {children}
+      <ChevronRight className="ml-auto size-3.5 shrink-0 text-ink-3" />
+    </M.SubTrigger>
+  );
+}
+
+export function MenuSubContent({
+  className,
+  sideOffset = 4,
+  collisionPadding = 8,
+  ...props
+}: ComponentProps<typeof M.SubContent>) {
+  return (
+    <M.Portal>
+      <M.SubContent
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        className={cn(
+          "z-50 min-w-44 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-md border border-line/70 bg-white p-1 text-sm shadow-pop animate-pop-in",
+          className,
+        )}
+        {...props}
+      />
+    </M.Portal>
+  );
+}
+
+export function MenuShortcut({ className, ...props }: ComponentProps<"span">) {
+  return <span className={cn("ml-auto pl-4 text-[11px] tracking-widest text-ink-3", className)} {...props} />;
+}
+
+export function MenuCheckboxItem({
+  className,
+  children,
+  checked,
+  icon,
+  danger,
+  ...props
+}: ComponentProps<typeof M.CheckboxItem> & { icon?: ReactNode; danger?: boolean }) {
+  return (
+    <M.CheckboxItem
+      checked={checked}
+      className={cn(
+        "relative flex h-7 cursor-pointer select-none items-center gap-2 rounded py-1 pl-7 pr-2 outline-none data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        danger ? "text-danger" : "text-ink",
+        className,
+      )}
+      {...props}
+    >
+      <span className="pointer-events-none absolute left-2 flex size-4 items-center justify-center">
+        <M.ItemIndicator>
+          <Check className="size-3.5 text-accent" />
+        </M.ItemIndicator>
+      </span>
+      {icon ? (
+        <span className={cn("flex size-4 shrink-0 items-center justify-center [&>svg]:size-4", danger ? "text-danger" : "text-ink-2")}>{icon}</span>
+      ) : null}
+      {children}
+    </M.CheckboxItem>
   );
 }
 

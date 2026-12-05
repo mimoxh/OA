@@ -2,13 +2,39 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Dialog as D } from "radix-ui";
-import { ArrowUp, Bot, ChevronLeft, History, LayoutGrid, Loader2, MessageSquarePlus, PanelRightClose, Sparkles, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Bot,
+  Check,
+  ChevronLeft,
+  Code2,
+  Copy,
+  Ellipsis,
+  FileText,
+  History,
+  LayoutGrid,
+  Loader2,
+  MessageSquarePlus,
+  MessageSquareReply,
+  MessageSquareText,
+  PanelRightClose,
+  Pencil,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import type { Card, ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { AiChatBot } from "@/lib/ai/runtime";
 import type { StudioAgent, StudioSession } from "@/lib/ai/studio/sessions";
 import { samePointer, studioSuggestions, type PageContextChip, type PagePointer } from "@/lib/ai/studio/shared";
+import { aiReplyAttrs, markdownPreview } from "@/lib/ai/shared";
+import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
+import { ActionDropdownMenu, type ActionMenuItem } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { keepSoftKeyboardClosed, useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
@@ -17,7 +43,14 @@ import { MessageContent } from "@/components/im/content-render";
 import { CardView } from "@/components/im/card-view";
 import { PendingItem } from "@/components/im/message-item";
 import { useTextareaVoice, VoiceInputButton } from "@/components/im/voice-input-button";
-import { openStudioSessionAction, resolveStudioContextAction, studioAgentsAction, listStudioSessionsAction } from "@/app/(app)/messages/studio-actions";
+import {
+  hideStudioSessionAction,
+  listStudioSessionsAction,
+  openStudioSessionAction,
+  renameStudioSessionAction,
+  resolveStudioContextAction,
+  studioAgentsAction,
+} from "@/app/(app)/messages/studio-actions";
 import { stopAiGenerationAction } from "@/app/(app)/messages/ai-actions";
 import { useAiStudio } from "./studio-provider";
 import { useCurrentPagePointer } from "./page-context";
@@ -121,7 +154,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
     };
   }, []);
 
-  const open = useCallback(async (id: string, opts: { conversationId?: string | null; fresh?: boolean } = {}) => {
+  const open = useCallback(async (id: string, opts: { conversationId?: string | null; fresh?: boolean; keepView?: boolean } = {}) => {
     setOpening(true);
     try {
       let r = await openStudioSessionAction({ agentId: id, conversationId: opts.conversationId ?? null, fresh: opts.fresh });
@@ -135,11 +168,47 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
       seedConversation(r.data.conversation);
       store.set(sessionKey(id), r.data.conversation.id);
       setSession(r.data);
-      setView("chat");
+      if (!opts.keepView) setView("chat");
     } finally {
       setOpening(false);
     }
   }, []);
+
+  const handleRenameSession = useCallback(async (id: string, title: string) => {
+    const r = await renameStudioSessionAction({ conversationId: id, title });
+    if (!r.ok) {
+      toast.error(r.error);
+      return false;
+    }
+    setSession((cur) => {
+      if (!cur) return cur;
+      const nextSessions = cur.sessions.map((s) => (s.id === id ? { ...s, title: r.data.title } : s));
+      const nextConv = cur.conversation.id === id ? { ...cur.conversation, name: r.data.title } : cur.conversation;
+      return { ...cur, conversation: nextConv, sessions: nextSessions };
+    });
+    toast.success("已重命名对话");
+    return true;
+  }, []);
+
+  const handleHideSession = useCallback(
+    async (id: string) => {
+      const r = await hideStudioSessionAction({ conversationId: id });
+      if (!r.ok) {
+        toast.error(r.error);
+        return;
+      }
+      toast.success("已删除对话");
+      const deletedCurrent = session?.conversation.id === id;
+      const remaining = (session?.sessions ?? []).filter((s) => s.id !== id);
+      const remainingNext = remaining[0]?.id ?? null;
+      setSession((cur) => (cur ? { ...cur, sessions: cur.sessions.filter((s) => s.id !== id) } : cur));
+      if (deletedCurrent && agentId) {
+        store.set(sessionKey(agentId), remainingNext ?? "");
+        void open(agentId, { conversationId: remainingNext, fresh: !remainingNext, keepView: true });
+      }
+    },
+    [agentId, open, session],
+  );
 
   useEffect(() => {
     if (!agentId) return;
@@ -287,7 +356,13 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
           {loadError ?? (!allowed ? "你还没有使用 AI 助手的权限，请联系管理员开通" : "还没有可用的 AI 助手，请先在「设置 → AI 助手」中添加")}
         </div>
       ) : view === "history" && session ? (
-        <SessionList sessions={session.sessions} current={session.conversation.id} onPick={(id) => agentId && void open(agentId, { conversationId: id })} />
+        <SessionList
+          sessions={session.sessions}
+          current={session.conversation.id}
+          onPick={(id) => agentId && void open(agentId, { conversationId: id })}
+          onRename={handleRenameSession}
+          onHide={handleHideSession}
+        />
       ) : view === "templates" && session ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-3" data-studio-template-panel>
           <p className="mb-2 text-xs leading-relaxed text-ink-3">选择一个场景，助手会结合{liveChip ? `「${liveChip.title}」` : "当前页面"}读取数据并生成多步复合计划卡，由你勾选批准后才执行。</p>
@@ -311,23 +386,179 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   );
 }
 
-function SessionList({ sessions, current, onPick }: { sessions: StudioSession[]; current: string; onPick: (id: string) => void }) {
+function SessionList({
+  sessions,
+  current,
+  onPick,
+  onRename,
+  onHide,
+}: {
+  sessions: StudioSession[];
+  current: string;
+  onPick: (id: string) => void;
+  onRename: (id: string, title: string) => Promise<boolean>;
+  onHide: (id: string) => Promise<void>;
+}) {
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const startRename = (s: StudioSession) => {
+    setRenamingId(s.id);
+    setDraftTitle(s.empty ? "" : s.title);
+  };
+
+  const submitRename = async (id: string) => {
+    const trimmed = draftTitle.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    try {
+      const ok = await onRename(id, trimmed);
+      if (ok) setRenamingId(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-2" data-studio-sessions>
       {sessions.length === 0 && <div className="py-10 text-center text-xs text-ink-3">还没有历史对话</div>}
       {sessions.map((s) => (
-        <button
+        <SessionRow
           key={s.id}
-          type="button"
-          onClick={() => onPick(s.id)}
-          className={cn("flex w-full min-w-0 flex-col rounded-md px-2.5 py-2 text-left hover:bg-hover", s.id === current && "bg-active")}
-          data-studio-session={s.id}
-        >
-          <span className="truncate text-[13px] text-ink">{s.empty ? "新对话（暂无消息）" : s.title}</span>
-          <span className="text-[11px] text-ink-3">{new Date(s.lastMessageAt ?? s.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
-        </button>
+          session={s}
+          active={s.id === current}
+          renaming={renamingId === s.id}
+          draftTitle={draftTitle}
+          saving={saving}
+          onDraftChange={setDraftTitle}
+          onSubmitRename={() => void submitRename(s.id)}
+          onCancelRename={() => setRenamingId(null)}
+          onPick={() => onPick(s.id)}
+          onStartRename={() => startRename(s)}
+          onHide={() => void onHide(s.id)}
+        />
       ))}
     </div>
+  );
+}
+
+function SessionRow({
+  session: s,
+  active,
+  renaming,
+  draftTitle,
+  saving,
+  onDraftChange,
+  onSubmitRename,
+  onCancelRename,
+  onPick,
+  onStartRename,
+  onHide,
+}: {
+  session: StudioSession;
+  active: boolean;
+  renaming: boolean;
+  draftTitle: string;
+  saving: boolean;
+  onDraftChange: (v: string) => void;
+  onSubmitRename: () => void;
+  onCancelRename: () => void;
+  onPick: () => void;
+  onStartRename: () => void;
+  onHide: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const menuItems: ActionMenuItem[] = [
+    { key: "open", label: "打开此对话", icon: <MessageSquareText />, onSelect: onPick },
+    { key: "rename", label: "重命名对话", icon: <Pencil />, onSelect: onStartRename },
+    { kind: "separator", key: "sep" },
+    { key: "hide", label: "删除对话", icon: <Trash2 />, danger: true, onSelect: onHide },
+  ];
+
+  if (renaming) {
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmitRename();
+        }}
+        className="flex items-center gap-1 rounded-md bg-sidebar px-2 py-1.5"
+        data-studio-session={s.id}
+      >
+        <input
+          autoFocus
+          value={draftTitle}
+          maxLength={60}
+          disabled={saving}
+          placeholder="输入对话标题"
+          onChange={(e) => onDraftChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onCancelRename();
+            }
+          }}
+          className="h-7 min-w-0 flex-1 rounded border border-accent bg-white px-2 text-[13px] text-ink outline-none"
+          data-studio-rename-input
+        />
+        <button
+          type="submit"
+          disabled={!draftTitle.trim() || saving}
+          className="rounded p-1 text-accent hover:bg-hover disabled:opacity-40"
+          title="保存标题"
+          aria-label="保存标题"
+        >
+          <Check className="size-4" />
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onCancelRename}
+          className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink"
+          title="取消"
+          aria-label="取消"
+        >
+          <X className="size-4" />
+        </button>
+      </form>
+    );
+  }
+
+  return (
+    <ContextMenuArea asChild getItems={() => menuItems}>
+      <div
+        className={cn("group/session relative flex items-center gap-1 rounded-md hover:bg-hover", active && "bg-active")}
+        data-studio-session={s.id}
+      >
+        <button type="button" onClick={onPick} className="flex min-w-0 flex-1 flex-col px-2.5 py-2 text-left">
+          <span className="truncate text-[13px] text-ink">{s.empty ? "新对话（暂无消息）" : s.title}</span>
+          <span className="text-[11px] text-ink-3">
+            {new Date(s.lastMessageAt ?? s.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+          </span>
+        </button>
+        <ActionDropdownMenu
+          items={menuItems}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          align="end"
+          trigger={
+            <button
+              type="button"
+              aria-label={`会话操作：${s.title}`}
+              data-studio-session-more={s.id}
+              className={cn(
+                "mr-1 flex size-7 shrink-0 items-center justify-center rounded text-ink-3 opacity-0 transition-opacity hover:bg-active hover:text-ink group-hover/session:opacity-100 focus-visible:opacity-100 max-md:opacity-100 pointer-coarse:size-8 pointer-coarse:opacity-100",
+                menuOpen && "bg-active text-ink opacity-100",
+              )}
+            >
+              <Ellipsis className="size-4" />
+            </button>
+          }
+        />
+      </div>
+    </ContextMenuArea>
   );
 }
 
@@ -356,9 +587,20 @@ function StudioChat({
   const conv = useConversation(convId) ?? session.conversation;
   const ms = useConvMessages(convId);
   const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
   const [generating, setGenerating] = useState(!!session.bot?.generating);
   const voice = useTextareaVoice(`studio-input-${convId}`, text, setText);
+
+  const fillInputAndFocus = useCallback((nextText: string) => {
+    setText(nextText);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, []);
 
   useEffect(() => {
     void loadMessages(convId);
@@ -436,7 +678,9 @@ function StudioChat({
             )}
           </div>
         )}
-        {items?.map((m) => <StudioMessage key={m.id} msg={m} me={me} />)}
+        {items?.map((m) => (
+          <StudioMessage key={m.id} msg={m} me={me} onFollowUp={fillInputAndFocus} onReEdit={fillInputAndFocus} onStop={stop} />
+        ))}
         {pending?.map((p) => (
           <PendingItem key={p.clientMsgId} text={p.text} failed={p.failed} onRetry={() => retryPending(convId, p.clientMsgId)} onDiscard={() => discardPending(convId, p.clientMsgId)} />
         ))}
@@ -480,6 +724,7 @@ function StudioChat({
         )}
         <div className="flex min-w-0 items-end gap-1 rounded-lg border border-line-strong bg-white px-2 py-1.5 focus-within:border-accent">
           <textarea
+            ref={inputRef}
             id={`studio-input-${convId}`}
             value={text}
             onFocus={voice.onFocus}
@@ -521,7 +766,19 @@ function StudioChat({
   );
 }
 
-function StudioMessage({ msg, me }: { msg: MessageDTO; me: UserLite }) {
+function StudioMessage({
+  msg,
+  me,
+  onFollowUp,
+  onReEdit,
+  onStop,
+}: {
+  msg: MessageDTO;
+  me: UserLite;
+  onFollowUp: (text: string) => void;
+  onReEdit: (text: string) => void;
+  onStop: () => void;
+}) {
   if (msg.type === "SYSTEM" || msg.recalled) {
     return <div className="px-4 py-1 text-center text-[11px] text-ink-3">{msg.recalled ? "消息已撤回" : msg.text}</div>;
   }
@@ -532,27 +789,116 @@ function StudioMessage({ msg, me }: { msg: MessageDTO; me: UserLite }) {
   }
   if (mine) {
     return (
-      <div className="flex flex-col items-end px-3 pt-2.5" data-studio-msg="me">
-        <div className="max-w-[88%] rounded-xl rounded-tr-sm bg-accent-soft px-3 py-2 text-[14px] leading-relaxed text-ink">
-          <MessageContent content={msg.content} meId={me.id} />
+      <ContextMenuArea
+        asChild
+        options={{ selectionPolicy: "include-copy" }}
+        getItems={(ctx) => [
+          {
+            key: "copy-sel",
+            label: "复制选中文字",
+            shortcut: "⌘C",
+            icon: <Copy />,
+            hidden: !ctx.selectionText,
+            onSelect: () => void copyWithToast(ctx.selectionText, "已复制选中文字", { label: "选中文字" }),
+          },
+          {
+            key: "copy-full",
+            label: "复制消息全文",
+            icon: ctx.selectionText ? <FileText /> : <Copy />,
+            hidden: !msg.text.trim(),
+            onSelect: () => void copyWithToast(msg.text, "已复制消息全文", { label: "消息" }),
+          },
+          { kind: "separator", key: "sep" },
+          {
+            key: "re-edit",
+            label: "重新编辑",
+            icon: <Pencil />,
+            hidden: !msg.text.trim(),
+            onSelect: () => onReEdit(msg.text),
+          },
+          {
+            key: "open-context",
+            label: msg.pageContext?.label ? `打开${msg.pageContext.label}` : "打开携带的业务页",
+            icon: <ArrowUpRight />,
+            hidden: !msg.pageContext?.route,
+            href: msg.pageContext?.route,
+          },
+        ]}
+      >
+        <div className="flex flex-col items-end px-3 pt-2.5" data-studio-msg="me">
+          <div className="max-w-[88%] rounded-xl rounded-tr-sm bg-accent-soft px-3 py-2 text-[14px] leading-relaxed text-ink">
+            <MessageContent content={msg.content} meId={me.id} />
+          </div>
+          {msg.pageContext && (
+            <span className="mt-0.5 max-w-[88%] truncate text-[11px] text-ink-3" data-studio-msg-context>
+              已携带 {msg.pageContext.label}
+            </span>
+          )}
         </div>
-        {msg.pageContext && (
-          <span className="mt-0.5 max-w-[88%] truncate text-[11px] text-ink-3" data-studio-msg-context>
-            已携带 {msg.pageContext.label}
-          </span>
-        )}
-      </div>
+      </ContextMenuArea>
     );
   }
+
+  const isStreaming = Boolean(aiReplyAttrs(msg.content)?.pending);
   return (
-    <div className="px-3 pt-2.5" data-studio-msg="ai">
-      <div className="mb-0.5 flex items-center gap-1 text-[11px] text-ink-3">
-        <Sparkles className="size-3 text-accent" />
-        {msg.sender?.name ?? "AI 助手"}
+    <ContextMenuArea
+      asChild
+      options={{ selectionPolicy: "include-copy" }}
+      getItems={(ctx) => [
+        {
+          key: "copy-sel",
+          label: "复制选中文字",
+          shortcut: "⌘C",
+          icon: <Copy />,
+          hidden: !ctx.selectionText,
+          onSelect: () => void copyWithToast(ctx.selectionText, "已复制选中文字", { label: "选中文字" }),
+        },
+        {
+          key: "copy-full",
+          label: "复制回复全文",
+          icon: ctx.selectionText ? <FileText /> : <Copy />,
+          hidden: !msg.text.trim(),
+          onSelect: () => void copyWithToast(msg.text, "已复制回复全文", { label: "AI 回复" }),
+        },
+        {
+          key: "copy-code",
+          label: "复制代码块",
+          icon: <Code2 />,
+          hidden: !ctx.codeBlockText,
+          onSelect: () => {
+            if (ctx.codeBlockText) void copyWithToast(ctx.codeBlockText, "已复制代码块", { label: "代码块" });
+          },
+        },
+        { kind: "separator", key: "sep" },
+        {
+          key: "follow-up",
+          label: "继续追问",
+          icon: <MessageSquareReply />,
+          hidden: isStreaming || !msg.text.trim(),
+          onSelect: () => {
+            const excerpt = (ctx.selectionText || markdownPreview(msg.text)).replace(/\s+/g, " ").trim().slice(0, 80);
+            onFollowUp(excerpt ? `关于「${excerpt}」，` : "");
+          },
+        },
+        {
+          key: "stop",
+          label: "停止生成",
+          icon: <Square />,
+          danger: true,
+          hidden: !isStreaming,
+          onSelect: onStop,
+        },
+      ]}
+    >
+      <div className="px-3 pt-2.5" data-studio-msg="ai">
+        <div className="mb-0.5 flex items-center gap-1 text-[11px] text-ink-3">
+          <Sparkles className="size-3 text-accent" />
+          {msg.sender?.name ?? "AI 助手"}
+        </div>
+        <div className="min-w-0 text-[14px] leading-relaxed text-ink [overflow-wrap:anywhere]">
+          <MessageContent content={msg.content} meId={me.id} />
+        </div>
       </div>
-      <div className="min-w-0 text-[14px] leading-relaxed text-ink [overflow-wrap:anywhere]">
-        <MessageContent content={msg.content} meId={me.id} />
-      </div>
-    </div>
+    </ContextMenuArea>
   );
 }

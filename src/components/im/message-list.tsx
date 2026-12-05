@@ -8,6 +8,7 @@ import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import {
   discardPending,
+  isManuallyUnread,
   loadMessages,
   loadMessagesAround,
   loadOlder,
@@ -197,6 +198,7 @@ export function MessageList({
     if (box.scrollHeight - box.scrollTop - box.clientHeight > 8) return;
     const c = conv;
     if (c.lastSeq <= c.lastReadSeq) return;
+    if (isManuallyUnread(c.id, c.lastSeq)) return;
     const seq = c.lastSeq;
     if (readTimer.current) clearTimeout(readTimer.current);
     readTimer.current = setTimeout(() => markRead(c.id, seq), 500);

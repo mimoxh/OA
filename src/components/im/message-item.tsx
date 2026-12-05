@@ -9,6 +9,7 @@ import {
   CheckCheck,
   Copy,
   Download,
+  Ellipsis,
   Eye,
   MessageSquareReply,
   MessageSquareText,
@@ -17,10 +18,12 @@ import {
   Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { copyText, showCopyFallback } from "@/lib/clipboard";
+import { copyText, copyWithToast, showCopyFallback } from "@/lib/clipboard";
 import { Avatar } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
+import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
+import { useContextMenuProps } from "@/components/ui/context-menu";
 import { EMOJI_GROUPS } from "@/lib/docs/constants";
 import { formatFileSize } from "@/lib/im/biz-meta";
 import type { Card, ConversationDTO, FileContent, ImageContent, MessageDTO, UserLite } from "@/lib/im/types";
@@ -29,22 +32,25 @@ import { markdownPreview } from "@/lib/ai/shared";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { useAction } from "@/components/ui/use-action";
 import { recallMessageAction } from "@/app/(app)/messages/actions";
+import { stopAiGenerationAction } from "@/app/(app)/messages/ai-actions";
+import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { displayName, editMsg, toggleReactionAction, useRemarks, type GroupMember } from "./store";
 import { ConvAvatar } from "./conversation-list";
 import { MessageContent } from "./content-render";
 import { CardView } from "./card-view";
 import { RefPreviewCard } from "./ref-preview";
 import { convTime } from "./time";
-import { ActionSheet, type SheetAction } from "@/components/mobile/action-sheet";
+import { ActionSheet } from "@/components/mobile/action-sheet";
 import { ImageViewer } from "@/components/mobile/image-viewer";
 import { FilePreviewDialog, filePreviewMode } from "@/components/file-preview/file-preview-dialog";
 import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { useLongPress } from "@/components/mobile/use-long-press";
+import { buildMessageMenuItems, IM_MESSAGE_EDIT_MS, IM_MESSAGE_RECALL_MS, IM_QUICK_EMOJIS } from "./im-menu-items";
 
-const RECALL_MS = 2 * 60 * 1000;
-const EDIT_MS = 24 * 60 * 60 * 1000;
-const QUICK_EMOJIS = ["👍", "❤️", "😂", "🎉", "👌", "👀"];
+const RECALL_MS = IM_MESSAGE_RECALL_MS;
+const EDIT_MS = IM_MESSAGE_EDIT_MS;
+const QUICK_EMOJIS = IM_QUICK_EMOJIS;
 
 function scrollToMsg(id: string) {
   document.getElementById(`msg-${id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -59,8 +65,21 @@ function downloadUrl(url: string, filename: string) {
   a.remove();
 }
 
-function ImageMessage({ img }: { img: ImageContent }) {
-  const [open, setOpen] = useState(false);
+function ImageMessage({
+  img,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  img: ImageContent;
+  open?: boolean;
+  onOpenChange?: (v: boolean) => void;
+}) {
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = (v: boolean) => {
+    setInnerOpen(v);
+    onOpenChange?.(v);
+  };
   const mobile = useIsMobileLayout();
   return (
     <>
@@ -114,8 +133,21 @@ function ImageMessage({ img }: { img: ImageContent }) {
   );
 }
 
-function FileMessage({ file }: { file: FileContent }) {
-  const [preview, setPreview] = useState(false);
+function FileMessage({
+  file,
+  previewOpen,
+  onPreviewOpenChange,
+}: {
+  file: FileContent;
+  previewOpen?: boolean;
+  onPreviewOpenChange?: (v: boolean) => void;
+}) {
+  const [innerPreview, setInnerPreview] = useState(false);
+  const preview = previewOpen ?? innerPreview;
+  const setPreview = (v: boolean) => {
+    setInnerPreview(v);
+    onPreviewOpenChange?.(v);
+  };
   // 能预览的文件（PDF、Office、表格、文本、图片、音视频、ZIP）点开页内预览，顶栏可下载；
   // 旧版 Office、超大文件打开后说明原因并提供下载；未知类型仍直接下载
   const mode = filePreviewMode({ fileName: file.filename, mimeType: file.mimeType, size: file.size });
@@ -351,43 +383,57 @@ function GroupReceiptStatus({
   msg,
   meId,
   members,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   conv: ConversationDTO;
   msg: MessageDTO;
   meId: string;
   members?: GroupMember[];
+  open?: boolean;
+  onOpenChange?: (v: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = (v: boolean) => {
+    setInnerOpen(v);
+    onOpenChange?.(v);
+  };
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<ReceiptData | null>(null);
   const remarks = useRemarks();
 
   const others = (members ?? []).filter((m) => m.id !== meId);
   const totalOthers = others.length > 0 ? others.length : Math.max(0, conv.memberCount - 1);
+
+  useEffect(() => {
+    if (!open || totalOthers <= 0) return;
+    let alive = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoading(true);
+    void fetch(`/api/im/conversations/${conv.id}/receipts?seq=${msg.seq}`, { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<ReceiptData>) : null))
+      .then((json) => {
+        if (alive && json) setData(json);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, totalOthers, conv.id, msg.seq]);
+
   if (totalOthers <= 0) return null;
 
   const readCount = others.filter((m) => (m.lastReadSeq ?? 0) >= msg.seq).length;
   const label = readCount >= totalOthers ? "全部已读" : readCount > 0 ? `${readCount}人已读` : "未读";
 
-  const openDialog = async () => {
-    setOpen(true);
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/im/conversations/${conv.id}/receipts?seq=${msg.seq}`, { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as ReceiptData;
-        setData(json);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <>
       <button
         type="button"
-        onClick={() => void openDialog()}
+        onClick={() => setOpen(true)}
         className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] text-ink-3 hover:text-accent"
       >
         {readCount >= totalOthers ? <CheckCheck className="size-3 text-accent" /> : <Check className="size-3" />}
@@ -441,6 +487,45 @@ function GroupReceiptStatus({
   );
 }
 
+function EmojiPickerDialog({
+  open,
+  onOpenChange,
+  onSelect,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onSelect: (emoji: string) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title="选择表情回应" size="sm">
+        <div className="max-h-[300px] overflow-y-auto pr-1">
+          {EMOJI_GROUPS.map((g) => (
+            <div key={g.label} className="mb-2.5">
+              <div className="px-1 pb-1 text-xs font-medium text-ink-3">{g.label}</div>
+              <div className="grid grid-cols-8 gap-1">
+                {g.items.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => {
+                      onSelect(e);
+                      onOpenChange(false);
+                    }}
+                    className="flex size-8 items-center justify-center rounded-md text-xl hover:bg-hover"
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function MessageItem({
   msg,
   conv,
@@ -464,28 +549,19 @@ export function MessageItem({
   highlighted?: boolean;
 }) {
   const { run } = useAction();
+  const studio = useAiStudio();
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [emojiDialogOpen, setEmojiDialogOpen] = useState(false);
+  const [mediaPreviewOpen, setMediaPreviewOpen] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const longPress = useLongPress(() => setSheetOpen(true));
   const remarks = useRemarks();
   const senderName = msg.sender ? displayName(remarks, msg.sender.id, msg.sender.name) : null;
 
-  if (msg.type === "SYSTEM") {
-    return (
-      <div className="px-4 py-1 text-center text-xs text-ink-3" id={`msg-${msg.id}`} data-seq={msg.seq}>
-        {msg.text}
-      </div>
-    );
-  }
-  if (msg.recalled) {
-    return (
-      <div className="px-4 py-1 text-center text-xs text-ink-3" id={`msg-${msg.id}`} data-seq={msg.seq}>
-        {msg.sender?.id === me.id ? "你" : (senderName ?? "对方")} 撤回了一条消息
-      </div>
-    );
-  }
-
+  const isSystemOrRecalled = msg.type === "SYSTEM" || msg.recalled;
   const mine = msg.sender?.id === me.id;
   const isCard = msg.type === "CARD";
   const isImage = msg.type === "IMAGE";
@@ -497,6 +573,11 @@ export function MessageItem({
   const canRecall = mine && (msg.type === "TEXT" || isImage || isFile);
   const canEdit = mine && msg.type === "TEXT";
   const canThread = !inThread && conv.type !== "BOT" && !!onOpenThread;
+  const attachment = img ?? file;
+  const canPreviewFile = file ? filePreviewMode({ fileName: file.filename, mimeType: file.mimeType, size: file.size }) !== "download" : false;
+  const otherMembersCount = (members ?? []).filter((m) => m.id !== me.id).length;
+  const totalGroupOthers = otherMembersCount > 0 ? otherMembersCount : Math.max(0, conv.memberCount - 1);
+  const showGroupReceipt = mine && !inThread && conv.type === "GROUP" && totalGroupOthers > 0;
 
   const copy = () => {
     void copyText(msg.text).then((ok) => {
@@ -523,20 +604,78 @@ export function MessageItem({
     }
     void run(() => recallMessageAction(msg.id), { refresh: false });
   };
-  const attachment = img ?? file;
+  const stopAi = () => {
+    void run(() => stopAiGenerationAction({ conversationId: conv.id, botUserId: msg.sender?.id }), {
+      refresh: false,
+      success: "已停止生成",
+    });
+  };
 
-  const sheetActions: SheetAction[] = [
-    ...(onReply && !inThread ? [{ key: "reply", label: "回复", icon: <MessageSquareReply />, onSelect: () => onReply(msg) }] : []),
-    ...(canThread ? [{ key: "thread", label: "话题", icon: <MessageSquareText />, onSelect: () => onOpenThread(msg) }] : []),
-    ...(!isImage && !isFile ? [{ key: "copy", label: "复制", icon: <Copy />, onSelect: copy }] : []),
-    ...(attachment ? [{ key: "download", label: "下载", icon: <Download />, onSelect: () => downloadUrl(attachment.url, attachment.filename) }] : []),
-    ...(canEdit ? [{ key: "edit", label: "编辑", icon: <Pencil />, onSelect: startEdit }] : []),
-    ...(canRecall ? [{ key: "recall", label: "撤回", icon: <Undo2 />, danger: true, onSelect: recall }] : []),
-  ];
+  const buildMenu = (selectionText = "", codeBlockText: string | null = null) =>
+    buildMessageMenuItems({
+      msg,
+      conv,
+      meId: me.id,
+      inThread,
+      canReply: Boolean(onReply),
+      canOpenThread: Boolean(onOpenThread),
+      showGroupReceipt,
+      studioEnabled: Boolean(studio?.enabled),
+      selectionText,
+      codeBlockText,
+      canPreviewFile,
+      onReact: (emoji) => void toggleReactionAction(conv.id, msg.id, emoji),
+      onOpenMoreEmojis: () => setEmojiDialogOpen(true),
+      onReply: onReply ? () => onReply(msg) : undefined,
+      onOpenThread: onOpenThread ? () => onOpenThread(msg) : undefined,
+      onCopySelection: (sel) => void copyWithToast(sel, "已复制选中文字", { label: "选中文字" }),
+      onCopyFull: copy,
+      onCopyCode: (code) => void copyWithToast(code, "已复制代码块", { label: "代码块" }),
+      onCopyLink: () => {
+        const path = `/messages/${conv.id}?seq=${msg.seq}`;
+        const url = typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+        void copyWithToast(url, "已复制消息链接", { label: "消息链接" });
+      },
+      onPreviewAttachment: attachment ? () => setMediaPreviewOpen(true) : undefined,
+      onDownloadAttachment: attachment ? () => downloadUrl(attachment.url, attachment.filename) : undefined,
+      onOpenGroupReceipt: showGroupReceipt ? () => setReceiptOpen(true) : undefined,
+      onStopAi: stopAi,
+      onSendToStudio: studio?.enabled ? (prompt) => studio.run(prompt) : undefined,
+      onEdit: canEdit ? startEdit : undefined,
+      onRecall: canRecall ? recall : undefined,
+    });
+
+  const contextMenu = useContextMenuProps(
+    (ctx) => buildMenu(ctx.selectionText, ctx.codeBlockText),
+    { disabled: editing || isSystemOrRecalled, selectionPolicy: "include-copy" },
+  );
+
+  if (msg.type === "SYSTEM") {
+    return (
+      <div className="px-4 py-1 text-center text-xs text-ink-3" id={`msg-${msg.id}`} data-seq={msg.seq}>
+        {msg.text}
+      </div>
+    );
+  }
+  if (msg.recalled) {
+    return (
+      <div className="px-4 py-1 text-center text-xs text-ink-3" id={`msg-${msg.id}`} data-seq={msg.seq}>
+        {msg.sender?.id === me.id ? "你" : (senderName ?? "对方")} 撤回了一条消息
+      </div>
+    );
+  }
+
+  const sheetData = sheetOpen ? toSheetActions(buildMenu(), () => setSheetOpen(false)) : null;
 
   const bubble = (
     <div
       {...(editing ? {} : longPress)}
+      onContextMenu={(e) => {
+        if (editing) return;
+        longPress.onContextMenu(e);
+        contextMenu.onContextMenu(e);
+      }}
+      data-msg-bubble={msg.id}
       className={cn(
         // 外层列宽由内容决定，气泡上的百分比上限会循环缩小导致短文本也折行，所以百分比限宽放在行容器上
         "group/bubble relative w-fit max-w-[min(560px,100%)] rounded-xl px-3 py-2 text-[14px] leading-relaxed pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
@@ -577,13 +716,13 @@ export function MessageItem({
         )
       ) : isImage ? (
         img ? (
-          <ImageMessage img={img} />
+          <ImageMessage img={img} open={mediaPreviewOpen} onOpenChange={setMediaPreviewOpen} />
         ) : (
           <div className="rounded-md border border-line bg-white p-3 text-xs text-ink-3">图片不可用</div>
         )
       ) : isFile ? (
         file ? (
-          <FileMessage file={file} />
+          <FileMessage file={file} previewOpen={mediaPreviewOpen} onPreviewOpenChange={setMediaPreviewOpen} />
         ) : (
           <div className="rounded-md border border-line bg-white p-3 text-xs text-ink-3">文件不可用</div>
         )
@@ -600,6 +739,7 @@ export function MessageItem({
         <div
           className={cn(
             "absolute -top-3.5 z-10 hidden items-center gap-0.5 rounded-md border border-line bg-white p-0.5 shadow-card group-hover/bubble:flex",
+            moreMenuOpen && "flex",
             mine ? "right-0" : "left-0",
           )}
         >
@@ -631,6 +771,11 @@ export function MessageItem({
               {copied ? <Check className="size-3.5 text-green-600" /> : <Copy className="size-3.5" />}
             </button>
           )}
+          {attachment && (
+            <button onClick={() => downloadUrl(attachment.url, attachment.filename)} className="rounded p-1 text-ink-2 hover:bg-hover" title="下载">
+              <Download className="size-3.5" />
+            </button>
+          )}
           {canRecall && (
             <button
               onClick={recall}
@@ -640,6 +785,17 @@ export function MessageItem({
               <Undo2 className="size-3.5" />
             </button>
           )}
+          <ActionDropdownMenu
+            items={() => buildMenu()}
+            open={moreMenuOpen}
+            onOpenChange={setMoreMenuOpen}
+            align={mine ? "end" : "start"}
+            trigger={
+              <button type="button" className="rounded p-1 text-ink-2 hover:bg-hover" title="更多操作" aria-label="更多消息操作">
+                <Ellipsis className="size-3.5" />
+              </button>
+            }
+          />
         </div>
       )}
     </div>
@@ -647,7 +803,6 @@ export function MessageItem({
 
   const isBotMsg = !msg.sender && conv.type === "BOT";
   const showDirectReceipt = mine && !inThread && conv.type === "DIRECT";
-  const showGroupReceipt = mine && !inThread && conv.type === "GROUP";
   const directRead = (conv.peerLastReadSeq ?? 0) >= msg.seq;
 
   return (
@@ -748,31 +903,29 @@ export function MessageItem({
               )}
             </div>
           )}
-          {showGroupReceipt && <GroupReceiptStatus conv={conv} msg={msg} meId={me.id} members={members} />}
+          {showGroupReceipt && (
+            <GroupReceiptStatus
+              conv={conv}
+              msg={msg}
+              meId={me.id}
+              members={members}
+              open={receiptOpen}
+              onOpenChange={setReceiptOpen}
+            />
+          )}
         </div>
       </div>
       <ActionSheet
         open={sheetOpen}
         onOpenChange={setSheetOpen}
         title="消息操作"
-        actions={sheetActions}
-        header={
-          <div className="flex items-center justify-between">
-            {QUICK_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  setSheetOpen(false);
-                  void toggleReactionAction(conv.id, msg.id, emoji);
-                }}
-                className="flex size-10 items-center justify-center rounded-full text-2xl active:bg-hover"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        }
+        actions={sheetData?.actions ?? []}
+        header={sheetData?.header}
+      />
+      <EmojiPickerDialog
+        open={emojiDialogOpen}
+        onOpenChange={setEmojiDialogOpen}
+        onSelect={(emoji) => void toggleReactionAction(conv.id, msg.id, emoji)}
       />
     </div>
   );

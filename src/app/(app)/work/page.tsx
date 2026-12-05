@@ -19,6 +19,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { RailPinButton } from "./rail-pin-button";
+import { AppTileMenu } from "./app-tile-menu";
 import { TodoDeck } from "./todo-deck";
 import { WebFullLink } from "./web-full-link";
 import { DailyReportCard } from "./daily-report-card";
@@ -111,7 +112,7 @@ function AppTile({
   pin?: { appKey: string; pinned: boolean };
 }) {
   return (
-    <div className="group/tile relative">
+    <AppTileMenu href={href} label={label} pin={pin}>
       <Link href={href} className="flex items-center gap-3 rounded-xl border border-line bg-white p-3 transition-colors hover:bg-sidebar">
         <span className="relative flex size-10 shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: `${color}1f`, color }}>
           {icon}
@@ -127,7 +128,7 @@ function AppTile({
         </span>
       </Link>
       {pin && <RailPinButton appKey={pin.appKey} label={label} pinned={pin.pinned} />}
-    </div>
+    </AppTileMenu>
   );
 }
 

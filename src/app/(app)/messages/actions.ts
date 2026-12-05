@@ -14,6 +14,7 @@ import {
   getOrCreateDirect,
   leaveGroup,
   markRead,
+  markUnread,
   recallMessage,
   removeGroupMember,
   renameGroup,
@@ -144,6 +145,15 @@ export async function markConversationRead(input: z.input<typeof readSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(readSchema, input);
     await db.$transaction((tx) => markRead(tx, user.id, v.conversationId, v.seq));
+  });
+}
+
+const unreadSchema = z.object({ conversationId: id });
+
+export async function markConversationUnread(input: z.input<typeof unreadSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(unreadSchema, input);
+    return db.$transaction((tx) => markUnread(tx, user.id, v.conversationId));
   });
 }
 

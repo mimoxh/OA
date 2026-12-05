@@ -9,6 +9,7 @@ import { getRailData } from "@/lib/shell/rail";
 import { hasPermission } from "@/lib/permissions";
 import { AiStudioProvider } from "@/components/ai-studio/studio-provider";
 import { AiStudioPanel } from "@/components/ai-studio/studio-panel";
+import { ContextMenuHost } from "@/components/ui/context-menu";
 import { Suspense } from "react";
 
 export default async function AppLayout({ children }: LayoutProps<"/">) {
@@ -50,6 +51,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
         </Suspense>
         <CommandPalette permissions={user.permissions} enabledApps={enabledApps} />
         <CallOverlay me={me} />
+        <ContextMenuHost />
       </div>
       </AiStudioProvider>
     </RealtimeProvider>

@@ -717,6 +717,21 @@ export async function markRead(client: DbClient, userId: string, conversationId:
   queuePushClear(userId, conversationId, next);
 }
 
+/** 轻量标记为未读（零迁移）：把当前用户的 lastReadSeq 回退至 max(0, lastSeq - 1)，仅通知本人 */
+export async function markUnread(client: DbClient, userId: string, conversationId: string) {
+  await requireMember(client, conversationId, userId);
+  const conv = await client.conversation.findUnique({ where: { id: conversationId }, select: { lastSeq: true } });
+  if (!conv) throw new Error("会话不存在");
+  if (conv.lastSeq <= 0) return { lastReadSeq: 0 };
+  const next = Math.max(0, conv.lastSeq - 1);
+  await client.conversationMember.update({
+    where: { conversationId_userId: { conversationId, userId } },
+    data: { lastReadSeq: next },
+  });
+  queueEvent([userId], { type: "conversation.updated", conversationId });
+  return { lastReadSeq: next };
+}
+
 export async function setConversationPrefs(
   client: DbClient,
   userId: string,

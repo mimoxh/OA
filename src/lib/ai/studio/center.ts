@@ -196,7 +196,9 @@ export type ActivityEntry = {
   risk: "L1" | "L2" | "L3" | null;
   trusted: boolean;
   source: AiActionSource;
+  agentId: string | null;
   agentName: string | null;
+  conversation: { id: string; studio: boolean; seq: number | null } | null;
   at: string;
   summary: string | null;
   diff: DiffRow[];
@@ -235,7 +237,7 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
   ]);
   const planIds = plans.map((p) => p.id);
   const stepDrafts = planIds.length ? await client.aiActionDraft.findMany({ where: { planId: { in: planIds }, userId } }) : [];
-  const [agents, reminders, audits] = await Promise.all([
+  const [agents, reminders, audits, messages] = await Promise.all([
     agentsOf(client, [...drafts.map((d) => d.agentId), ...plans.map((p) => p.agentId)], [...drafts.map((d) => d.botUserId), ...plans.map((p) => p.botUserId)]),
     remindersOf(client, userId, [...drafts.map((d) => d.reminderId), ...plans.map((p) => p.reminderId)]),
     drafts.length || plans.length
@@ -252,10 +254,18 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
           take: 2000,
         })
       : [],
+    drafts.length || plans.length
+      ? client.message.findMany({
+          where: { id: { in: [...drafts, ...plans].flatMap((x) => (x.messageId ? [x.messageId] : [])) } },
+          select: { id: true, seq: true },
+        })
+      : [],
   ]);
+  const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
+  const convOf = (c: ConvLite, messageId: string | null) => (c ? { id: c.id, studio: c.studio, seq: messageId ? (seqOf.get(messageId) ?? null) : null } : null);
   const auditOf = (id: string) => audits.filter((a) => a.entityId === id).map((a) => ({ action: a.action, at: a.createdAt.toISOString() }));
-  const agentName = (x: { agentId: string | null; botUserId: string | null }) =>
-    ((x.agentId ? agents.byId.get(x.agentId) : undefined) ?? (x.botUserId ? agents.byBot.get(x.botUserId) : undefined))?.name ?? null;
+  const agentOf = (x: { agentId: string | null; botUserId: string | null }) =>
+    (x.agentId ? agents.byId.get(x.agentId) : undefined) ?? (x.botUserId ? agents.byBot.get(x.botUserId) : undefined) ?? null;
   const undoOf = (d: AiActionDraft) => {
     const until = undoDeadline(d);
     return until && until.getTime() > now.getTime() ? { draftId: d.id, until: until.toISOString() } : null;
@@ -282,7 +292,9 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
       risk: d.actionName ? ((d.riskLevel as "L1" | "L2" | "L3") ?? null) : null,
       trusted: d.autoApproved,
       source: effectiveSource(d.source, d.conversation?.studio),
-      agentName: agentName(d),
+      agentId: agentOf(d)?.id ?? null,
+      agentName: agentOf(d)?.name ?? null,
+      conversation: convOf(d.conversation, d.messageId),
       at: (d.status === "UNDONE" ? d.undoneAt : d.decidedAt)?.toISOString() ?? d.updatedAt.toISOString(),
       summary: d.status === "UNDONE" ? (result?.undoSummary ?? "已撤销，已恢复执行前的状态") : (result?.summary ?? preview?.summary ?? card?.body ?? null),
       diff: (preview?.diff ?? []).slice(0, 4),
@@ -314,7 +326,9 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
       risk: top,
       trusted: false,
       source: effectiveSource(p.source, p.conversation?.studio),
-      agentName: agentName(p),
+      agentId: agentOf(p)?.id ?? null,
+      agentName: agentOf(p)?.name ?? null,
+      conversation: convOf(p.conversation, p.messageId),
       at: (p.finishedAt ?? p.updatedAt).toISOString(),
       summary: `成功 ${done}/${steps.length} 步${p.summary ? ` · ${p.summary}` : ""}`,
       diff: [],

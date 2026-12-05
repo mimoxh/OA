@@ -1,14 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, MessageSquareText, PanelRightOpen } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Copy, MessageSquareText, PanelRightOpen, XCircle } from "lucide-react";
 import type { InboxItem } from "@/lib/ai/studio/center";
 import { STUDIO_MODULES, STUDIO_SOURCES } from "@/lib/ai/studio/center-shared";
 import { aiActionSourceMeta } from "@/lib/ai/actions/catalog";
+import { copyWithToast } from "@/lib/clipboard";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { FilterPills } from "@/components/ui/common";
 import { EmptyState } from "@/components/ui/page";
+import { useAction } from "@/components/ui/use-action";
 import { CardView } from "@/components/im/card-view";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
+import { refreshAiPendingCount } from "@/components/ai-studio/pending-count";
+import { cancelAiDraftAction, cancelAiPlanAction } from "@/app/(app)/messages/ai-actions";
 import { cn } from "@/lib/utils";
 
 const SOURCE_CLS: Record<string, string> = {
@@ -65,6 +70,9 @@ export function PendingInboxPanel({
   moduleCounts: Record<string, number>;
   me: { id: string; name: string };
 }) {
+  const studio = useAiStudio();
+  const { run, pending } = useAction();
+
   return (
     <div className="min-w-0 space-y-3" data-studio-inbox>
       <div className="space-y-1.5 rounded-lg border border-line bg-white p-2">
@@ -89,37 +97,110 @@ export function PendingInboxPanel({
           <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-2 @6xl:grid-cols-3" data-inbox-list>
             {items.map((item) => {
               const src = aiActionSourceMeta(item.source);
+              const conv = item.conversation;
+              const summaryText = [item.card.title, item.card.body].filter(Boolean).join("\n");
+              const errorText = item.card.draft?.error || item.card.plan?.error || null;
+              const canCancelPending = item.status === "PENDING";
               return (
-                <article
+                <ContextMenuArea
                   key={`${item.kind}:${item.id}`}
-                  className="min-w-0 rounded-xl border border-line bg-sidebar/60 p-2"
-                  data-inbox-item={item.id}
-                  data-inbox-kind={item.kind}
-                  data-inbox-source={item.source}
-                  data-inbox-modules={item.modules.join(",")}
+                  asChild
+                  getItems={() => [
+                    // 严守风控红线：右键菜单仅提供安全辅助与取消操作，严禁绕过 L2 Diff 审阅或 L3 强确认的一键批准
+                    {
+                      key: "open-studio",
+                      label: "在 AI Studio 打开原话题",
+                      icon: <PanelRightOpen />,
+                      hidden: !(conv && conv.studio && item.agent && studio?.enabled),
+                      onSelect: () => {
+                        if (conv && item.agent && studio?.enabled) studio.openAgent(item.agent.id, conv.id);
+                      },
+                    },
+                    {
+                      key: "open-chat",
+                      label: "跳转原会话消息",
+                      icon: <MessageSquareText />,
+                      hidden: !(conv && !conv.studio),
+                      href: conv ? `/messages/${conv.id}${conv.seq ? `?seq=${conv.seq}` : ""}` : undefined,
+                    },
+                    {
+                      key: "open-target",
+                      label: "打开目标业务页",
+                      icon: <ArrowUpRight />,
+                      hidden: !item.targetHref,
+                      href: item.targetHref ?? undefined,
+                    },
+                    { kind: "separator", key: "sep-copy" },
+                    {
+                      key: "copy-summary",
+                      label: "复制摘要",
+                      icon: <Copy />,
+                      hidden: !summaryText,
+                      onSelect: () => void copyWithToast(summaryText, "已复制摘要", { label: "摘要" }),
+                    },
+                    {
+                      key: "copy-error",
+                      label: "复制失败原因",
+                      icon: <AlertCircle />,
+                      hidden: !errorText,
+                      onSelect: () => {
+                        if (errorText) void copyWithToast(errorText, "已复制失败原因", { label: "失败原因" });
+                      },
+                    },
+                    { kind: "separator", key: "sep-cancel" },
+                    {
+                      key: "cancel",
+                      label: item.kind === "plan" ? "取消此复合计划" : "取消待确认项",
+                      icon: <XCircle />,
+                      danger: true,
+                      disabled: pending,
+                      hidden: !canCancelPending,
+                      onSelect: () => {
+                        if (item.kind === "plan") {
+                          void run(() => cancelAiPlanAction({ planId: item.id }), {
+                            success: "已取消计划",
+                            onSuccess: () => refreshAiPendingCount(),
+                          });
+                        } else {
+                          void run(() => cancelAiDraftAction({ draftId: item.id }), {
+                            success: "已取消待确认项",
+                            onSuccess: () => refreshAiPendingCount(),
+                          });
+                        }
+                      },
+                    },
+                  ]}
                 >
-                  <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1 px-0.5 text-[11px] text-ink-3">
-                    <span className={cn("shrink-0 rounded px-1.5 py-px", SOURCE_CLS[item.source] ?? SOURCE_CLS.im)} data-inbox-source-badge>
-                      {src.emoji} {src.label}
-                    </span>
-                    {item.kind === "plan" && <span className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">🧭 复合计划</span>}
-                    {item.modules.map((m) => {
-                      const meta = STUDIO_MODULES.find((x) => x.key === m)!;
-                      return (
-                        <span key={m} className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">
-                          {meta.emoji} {meta.label}
-                        </span>
-                      );
-                    })}
-                    {item.agent && <span className="min-w-0 truncate">· {item.agent.name}</span>}
-                    {item.reminder && <span className="min-w-0 truncate">· ⏰ {item.reminder.name}</span>}
-                    <span className="ml-auto shrink-0 tabular-nums" suppressHydrationWarning>
-                      {time(item.createdAt)}
-                    </span>
-                  </div>
-                  <CardView messageId={item.messageId ?? item.id} card={item.card} meId={me.id} fluid />
-                  <ItemLinks item={item} />
-                </article>
+                  <article
+                    className="min-w-0 rounded-xl border border-line bg-sidebar/60 p-2"
+                    data-inbox-item={item.id}
+                    data-inbox-kind={item.kind}
+                    data-inbox-source={item.source}
+                    data-inbox-modules={item.modules.join(",")}
+                  >
+                    <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1 px-0.5 text-[11px] text-ink-3">
+                      <span className={cn("shrink-0 rounded px-1.5 py-px", SOURCE_CLS[item.source] ?? SOURCE_CLS.im)} data-inbox-source-badge>
+                        {src.emoji} {src.label}
+                      </span>
+                      {item.kind === "plan" && <span className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">🧭 复合计划</span>}
+                      {item.modules.map((m) => {
+                        const meta = STUDIO_MODULES.find((x) => x.key === m)!;
+                        return (
+                          <span key={m} className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">
+                            {meta.emoji} {meta.label}
+                          </span>
+                        );
+                      })}
+                      {item.agent && <span className="min-w-0 truncate">· {item.agent.name}</span>}
+                      {item.reminder && <span className="min-w-0 truncate">· ⏰ {item.reminder.name}</span>}
+                      <span className="ml-auto shrink-0 tabular-nums" suppressHydrationWarning>
+                        {time(item.createdAt)}
+                      </span>
+                    </div>
+                    <CardView messageId={item.messageId ?? item.id} card={item.card} meId={me.id} fluid />
+                    <ItemLinks item={item} />
+                  </article>
+                </ContextMenuArea>
               );
             })}
           </div>
