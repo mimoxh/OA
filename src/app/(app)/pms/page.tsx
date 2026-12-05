@@ -15,6 +15,7 @@ import { formatDate } from "@/lib/format";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { ViewSwitch, hrefWith } from "@/components/crm/view-switch";
 import { ProjectDialog } from "@/components/pms/project-dialog";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 
@@ -98,6 +99,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
 
   return (
     <>
+      <RegisterPageContext entityType="pms_home" />
       <TopBar mobileTitle="项目" crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: "全部项目" }]} actions={createButton} />
       <Page wide>
         <div className="max-md:hidden">

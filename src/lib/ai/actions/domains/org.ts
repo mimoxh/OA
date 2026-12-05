@@ -146,7 +146,7 @@ const triage = defineWriteAction({
     const ids = still.map((n) => n.id);
     if (!ids.length) throw new ToolDenied("这些通知已经是已读状态");
     await inbox.setNotificationsRead(ctx.client, ctx.user.id, ids, true);
-    return { result: { title: `已将 ${ids.length} 条通知标记为已读`, href: "/inbox" }, undo: { type: "notification_read", ids } };
+    return { result: { title: `已将 ${ids.length} 条通知标记为已读`, href: "/inbox", data: { count: String(ids.length) } }, undo: { type: "notification_read", ids } };
   },
 });
 

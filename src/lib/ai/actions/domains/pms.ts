@@ -369,7 +369,12 @@ const createTask = defineWriteAction({
     const subs = [];
     for (const s of p.subtasks) subs.push(await make(s, main.id));
     return {
-      result: { title: main.title, href: taskHref(projectId, main.id), summary: p.personal ? `已放入「${PERSONAL_TODO_PROJECT_NAME}」` : subs.length ? `含 ${subs.length} 个子任务` : null },
+      result: {
+        title: main.title,
+        href: taskHref(projectId, main.id),
+        summary: p.personal ? `已放入「${PERSONAL_TODO_PROJECT_NAME}」` : subs.length ? `含 ${subs.length} 个子任务` : null,
+        data: { id: main.id, taskId: main.id, projectId },
+      },
       undo: { type: "task_delete", taskIds: [main.id], projectId },
     };
   },
@@ -466,7 +471,7 @@ const updateTask = defineWriteAction({
     if (!taskMatches(current, p.before)) throw new ToolDenied("任务在生成卡片后已被修改，请重新生成");
     const { after } = await pms.updateTask(ctx.client, actorOf(ctx), p.taskId, p.patch);
     return {
-      result: { title: after.title, href: taskHref(p.projectId, p.taskId) },
+      result: { title: after.title, href: taskHref(p.projectId, p.taskId), data: { id: p.taskId, taskId: p.taskId, projectId: p.projectId } },
       undo: { type: "task_snapshot", taskId: p.taskId, before: p.before, after: p.after },
     };
   },
@@ -504,7 +509,10 @@ const addComment = defineWriteAction({
   },
   async execute(ctx, p) {
     const c = await pms.addTaskComment(ctx.client, actorOf(ctx), p.taskId, p.content);
-    return { result: { title: `评论任务「${p.title}」`, href: taskHref(p.projectId, p.taskId) }, undo: { type: "comment_delete", commentId: c.id } };
+    return {
+      result: { title: `评论任务「${p.title}」`, href: taskHref(p.projectId, p.taskId), data: { id: c.id, commentId: c.id, taskId: p.taskId, projectId: p.projectId } },
+      undo: { type: "comment_delete", commentId: c.id },
+    };
   },
 });
 

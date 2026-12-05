@@ -16,10 +16,12 @@ export async function queueMessagePush(client: DbClient, conversationId: string,
       type: true,
       name: true,
       botKey: true,
+      studio: true,
       members: { select: { userId: true, muted: true, user: { select: { isBot: true, active: true } } } },
     },
   });
-  if (!conv) return;
+  // AI Studio 侧栏会话：用户正在侧栏里对话，不发手机 / 桌面提醒
+  if (!conv || conv.studio) return;
   const notifications = computePushNotifications(
     conv as PushConversation,
     {

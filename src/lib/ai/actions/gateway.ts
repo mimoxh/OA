@@ -15,6 +15,7 @@ import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
 import { loadToolContext, ToolDenied, type AiToolChat } from "../tools/context";
 import { actionCardText, buildActionCard, undoDeadline } from "./card";
+import { publishAiChanged } from "./changed";
 import { AI_ACTION_UNDO_WINDOW_MS, aiActionMeta, type AiActionName } from "./catalog";
 import { isBusinessError } from "./domains/common";
 import { actionDef, parseActionInput } from "./registry";
@@ -147,8 +148,10 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     await flush();
     draft = result;
   }
-  const res = parse<{ title: string; href: string | null; summary?: string | null }>(draft.result);
+  const res = parse<{ title: string; href: string | null; summary?: string | null; data?: Record<string, string | null> }>(draft.result);
   const undoable = !!draft.undoJson;
+  // 左侧画布（文档 / 任务 / 日程…）实时刷新
+  await publishAiChanged(ctx.user.id, { action: def.name, status: "executed", href: res?.href ?? null, entityType: draft.contextEntityType, entityId: draft.contextEntityId });
   return {
     status: "executed",
     risk: "L1",
@@ -156,6 +159,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     title: res?.title ?? plan.preview.title,
     href: res?.href ?? null,
     ...(res?.summary ? { summary: res.summary } : {}),
+    ...(res?.data ? { data: res.data } : {}),
     undoableUntil: undoable ? new Date(now.getTime() + AI_ACTION_UNDO_WINDOW_MS).toISOString() : null,
     note: undoable
       ? "已直接执行，并在会话中发出执行回执卡；用户可在 10 分钟内点击卡片上的「撤销」恢复。请简短告知结果，不要重复卡片内容。"
@@ -166,6 +170,8 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
 // ── 卡片刷新 ──
 
 export async function refreshActionCard(client: DbClient, draft: AiActionDraft) {
+  // 复合计划中的步骤没有自己的卡片：刷新所属计划卡（撤销后步骤显示「已撤销」）
+  if (draft.planId) return (await import("./plan")).refreshPlanCard(client, draft.planId);
   if (!draft.messageId) return;
   try {
     const owner = await client.user.findUnique({ where: { id: draft.userId }, select: { name: true } });
@@ -257,6 +263,10 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
     next = await client.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } });
   }
   await refreshActionCard(client, next);
+  if (next.status === "CONFIRMED") {
+    const res = parse<{ href?: string | null }>(next.result);
+    await publishAiChanged(actorId, { action: def.name, status: "executed", href: res?.href ?? null, entityType: next.contextEntityType, entityId: next.contextEntityId });
+  }
   return next;
 }
 
@@ -319,5 +329,6 @@ export async function undoActionDraft(dbClient: DbClient, draftId: string, actor
     data: { result: JSON.stringify({ ...(parse<Record<string, unknown>>(draft.result) ?? {}), undoSummary: message }) },
   });
   await refreshActionCard(client, next);
+  await publishAiChanged(actorId, { action: draft.actionName, status: "undone", href: parse<{ href?: string | null }>(draft.result)?.href ?? null, entityType: draft.contextEntityType, entityId: draft.contextEntityId, planId: draft.planId });
   return { status: next.status, message };
 }

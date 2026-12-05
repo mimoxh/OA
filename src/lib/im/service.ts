@@ -11,6 +11,7 @@ import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
+import { studioSessionTitle } from "@/lib/ai/studio/shared";
 
 const RECALL_WINDOW_MS = 2 * 60 * 1000;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -61,6 +62,8 @@ export type AppendMessageInput = {
   readBy?: string | null;
   /** 不产生手机 / 桌面推送提醒（AI 流式回复的占位消息，生成完成后再单独提醒） */
   silentPush?: boolean;
+  /** AI Studio 页面情境 JSON（服务端重验后生成，见 @/lib/ai/studio/sessions） */
+  pageContext?: string | null;
 };
 
 /** 追加消息：原子分配 seq、更新会话摘要、唤醒隐藏成员、派发 message.new（幂等 clientMsgId） */
@@ -97,6 +100,7 @@ export async function appendMessage(
         refId: input.refId ?? null,
         replyToId: input.replyToId ?? null,
         threadRootId: input.threadRootId ?? null,
+        pageContext: input.pageContext ?? null,
         ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       },
       include: { sender: { select: userLiteSelect } },
@@ -207,6 +211,11 @@ async function assertDirectBotUsable(client: DbClient, conversationId: string, s
     select: { userId: true },
   });
   await assertBotOwnership(client, senderId, botPeers.map((m) => m.userId), { requireEnabled: false });
+}
+
+/** 机器人对当前操作者可用（AI Studio 新建侧栏会话时校验）：规则同发起单聊 */
+export async function assertBotUsable(client: DbClient, actorId: string, botUserId: string) {
+  await assertBotOwnership(client, actorId, [botUserId]);
 }
 
 export async function getOrCreateDirect(client: DbClient, a: string, b: string): Promise<Conversation> {
@@ -383,9 +392,11 @@ export async function sendTextMessage(
     clientMsgId?: string | null;
     replyToId?: string | null;
     threadRootId?: string | null;
+    /** AI Studio 页面情境 JSON：只在侧栏会话中保存 */
+    pageContext?: string | null;
   },
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
-  const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true } });
+  const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true, studio: true, name: true } });
   if (!conv) throw new Error("会话不存在");
   await requireMember(client, input.conversationId, input.senderId);
   if (conv.type === "BOT") throw new Error("机器人会话不能回复");
@@ -398,7 +409,12 @@ export async function sendTextMessage(
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
   }
   const parsed = parseMessageContent(input.content);
+  // AI Studio 话题：首条消息作为话题标题（侧栏历史列表展示）
+  if (conv.studio && !conv.name && parsed.text.trim()) {
+    await client.conversation.update({ where: { id: input.conversationId }, data: { name: studioSessionTitle(parsed.text) } });
+  }
   return appendMessage(client, {
+    pageContext: conv.studio ? (input.pageContext ?? null) : null,
     conversationId: input.conversationId,
     senderId: input.senderId,
     type: "TEXT",
@@ -532,7 +548,7 @@ export async function sendBotReplyMessage(
     silentPush: input.silentPush,
   };
   if (input.card) {
-    const card: Card = { ...input.card, template: "generic", actions: [], draft: null };
+    const card: Card = { ...input.card, template: "generic", actions: [], draft: null, plan: null };
     const text = [card.title, card.body].filter(Boolean).join("\n").slice(0, 5000);
     return appendMessage(client, { ...base, type: "CARD", content: card, text, links: card.ref ? [card.ref] : [] });
   }

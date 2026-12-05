@@ -8,6 +8,7 @@ import { parseInput } from "@/lib/oa/validate";
 import { clearAiContext, getAiChatContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
 import { cancelDraft, confirmDraft } from "@/lib/ai/drafts";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
+import { approveActionPlan, cancelActionPlan, planOutcome, retryActionPlan } from "@/lib/ai/actions/plan";
 import { listAssistAgents } from "@/lib/ai/assist";
 import { setAgentPersona } from "@/lib/ai/admin";
 import { HERMES_PERSONA_MAX } from "@/lib/ai/persona";
@@ -101,6 +102,46 @@ export async function undoAiActionAction(input: z.input<typeof draftSchema>) {
     const r = await undoActionDraft(db, v.draftId, user.id);
     revalidatePath("/", "layout");
     return r;
+  });
+}
+
+const planSchema = z.object({
+  planId: id,
+  /** 勾选执行的步骤序号（从 0 开始） */
+  steps: z.array(z.number().int().min(0).max(7)).max(8).optional(),
+  /** 勾选步骤含 L3 时卡片上的二次强确认；服务端硬校验 */
+  strong: z.boolean().optional(),
+  decisions: z.record(z.string(), z.enum(["approve", "reject"])).optional(),
+  reasons: z.record(z.string(), z.string().trim().max(1000, "意见不能超过 1000 字")).optional(),
+});
+
+/** 批准复合计划并按序执行：只有计划发起人本人；每步以其当前权限重新预检，中途失败保留已完成步骤 */
+export async function approveAiPlanAction(input: z.input<typeof planSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(planSchema, input);
+    const plan = await approveActionPlan(db, v.planId, user.id, { steps: v.steps, strong: v.strong, decisions: v.decisions, reasons: v.reasons });
+    revalidatePath("/", "layout");
+    return planOutcome(plan);
+  });
+}
+
+/** 重试失败步骤及之后的剩余步骤 */
+export async function retryAiPlanAction(input: z.input<typeof planSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(planSchema, input);
+    const plan = await retryActionPlan(db, v.planId, user.id, { strong: v.strong, decisions: v.decisions, reasons: v.reasons });
+    revalidatePath("/", "layout");
+    return planOutcome(plan);
+  });
+}
+
+const planIdSchema = z.object({ planId: id });
+
+/** 取消（待批准）或终止（中途失败）计划 */
+export async function cancelAiPlanAction(input: z.input<typeof planIdSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(planIdSchema, input);
+    return planOutcome(await cancelActionPlan(db, v.planId, user.id));
   });
 }
 

@@ -13,8 +13,9 @@ import { oaActions } from "./domains/oa";
 import { pmsActions } from "./domains/pms";
 import { crmActions } from "./domains/crm";
 import { orgActions } from "./domains/org";
+import { planActions } from "./domains/plan";
 
-const ALL: ActionDef[] = [...imActions, ...docsActions, ...calendarActions, ...oaActions, ...pmsActions, ...crmActions, ...orgActions];
+const ALL: ActionDef[] = [...imActions, ...docsActions, ...calendarActions, ...oaActions, ...pmsActions, ...crmActions, ...orgActions, ...planActions];
 
 const REGISTRY = new Map<string, ActionDef>(ALL.map((d) => [d.name, d]));
 
@@ -75,7 +76,20 @@ export function normalizeArgs(name: AiActionName, raw: Record<string, unknown>):
       else if (p.type === "object" && t.startsWith("{")) v = safeJson(t) ?? v;
       else if (p.type === "array") v = t.startsWith("[") ? (safeJson(t) ?? v) : t.split(/[,，、\n]+/).map((x) => x.trim()).filter(Boolean);
     } else if (typeof v === "number" && p.type === "string") v = String(v);
+    if (p.type === "array" && Array.isArray(v) && p.items?.type === "object") v = v.map((item) => normalizeObjectItem(p.items!, item));
     out[k] = v;
+  }
+  return out;
+}
+
+/** 对象数组的元素（如复合计划的 steps）：没有 properties 的对象字段被 Gemini 当作 JSON 字符串传来时解析回对象 */
+function normalizeObjectItem(schema: JsonSchema, item: unknown): unknown {
+  if (!item || typeof item !== "object" || Array.isArray(item) || !schema.properties) return item;
+  const out: Record<string, unknown> = { ...(item as Record<string, unknown>) };
+  for (const [k, ps] of Object.entries(schema.properties)) {
+    const v = out[k];
+    if (ps.type === "object" && !ps.properties && typeof v === "string" && v.trim().startsWith("{")) out[k] = safeJson(v.trim()) ?? v;
+    if (v === null) delete out[k];
   }
   return out;
 }

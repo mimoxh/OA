@@ -10,6 +10,7 @@ import { DocCard } from "@/components/docs/doc-card";
 import { NewDatabaseButton, NewPageButton, NewSpaceButton } from "@/components/docs/buttons";
 import { UploadDocsButton } from "@/components/docs/upload-dialog";
 import { SpaceHome } from "./space-home";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const cardSelect = {
   id: true,
@@ -26,7 +27,14 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
   const user = await requirePermission("docs:view");
   const sp = await searchParams;
   const spaceId = typeof sp.space === "string" ? sp.space : null;
-  if (spaceId) return <SpaceHome user={user} spaceId={spaceId} settings={sp.settings === "1"} />;
+  if (spaceId) {
+    return (
+      <>
+        <RegisterPageContext entityType="space" entityId={spaceId} />
+        <SpaceHome user={user} spaceId={spaceId} settings={sp.settings === "1"} />
+      </>
+    );
+  }
 
   const spaces = await listVisibleSpaces(user);
   const spaceIds = spaces.map((s) => s.id);
@@ -45,6 +53,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
 
   return (
     <>
+      <RegisterPageContext entityType="docs_home" />
       <TopBar
         crumbs={[{ label: "文档" }]}
         actions={

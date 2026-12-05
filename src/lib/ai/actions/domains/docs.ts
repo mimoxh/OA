@@ -263,7 +263,10 @@ const createPage = defineWriteAction({
     const doc = await asDenied(() =>
       docs.createPage(ctx.client, ctx.user, { spaceId, parentId: p.parentId, title: p.title, content: JSON.stringify(pageContentJson(p.content, p.title)) }),
     );
-    return { result: { title: doc.title, href: docHref(doc.id), summary: `已创建在「${p.spaceName}」` }, undo: { type: "doc_trash", documentId: doc.id } };
+    return {
+      result: { title: doc.title, href: docHref(doc.id), summary: `已创建在「${p.spaceName}」`, data: { id: doc.id, documentId: doc.id, spaceId } },
+      undo: { type: "doc_trash", documentId: doc.id },
+    };
   },
 });
 
@@ -312,7 +315,12 @@ const patchContent = defineWriteAction({
   async execute(ctx, p: PatchPayload) {
     const r = await asDenied(() => docs.patchDocContent(ctx.client, ctx.user, p.documentId, { mode: p.mode, markdown: p.markdown, heading: p.heading }, p.baseHash));
     return {
-      result: { title: p.title, href: docHref(p.documentId), summary: `${DOC_PATCH_MODE_LABELS[p.mode]}${p.heading ? `「${p.heading}」` : ""}，修订前版本已保存` },
+      result: {
+        title: p.title,
+        href: docHref(p.documentId),
+        summary: `${DOC_PATCH_MODE_LABELS[p.mode]}${p.heading ? `「${p.heading}」` : ""}，修订前版本已保存`,
+        data: { id: p.documentId, documentId: p.documentId, versionId: r.versionId },
+      },
       undo: { type: "doc_version", documentId: p.documentId, versionId: r.versionId },
     };
   },

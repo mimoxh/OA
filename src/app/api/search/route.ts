@@ -186,7 +186,7 @@ export async function GET(req: NextRequest) {
             { sender: { name: { contains: q } } },
             ...(remarkIds.length ? [{ senderId: { in: remarkIds } }] : []),
           ],
-          conversation: { members: { some: { userId: user.id } } },
+          conversation: { studio: false, members: { some: { userId: user.id } } },
         },
         select: {
           id: true,

@@ -36,6 +36,8 @@ export type AiToolContext = {
   source?: "im" | "mcp";
   /** 发起调用的 AI Agent（写入动作草稿，便于审计） */
   agentId?: string | null;
+  /** 本轮 Agent 启用的工具（executeToolCall 设置）：复合计划只能编排其中已启用的动作 */
+  enabledTools?: readonly string[];
 };
 
 /** 工具层的预期错误（无权限、参数不合法等）：原因返回给模型，不记错误日志 */

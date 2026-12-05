@@ -12,6 +12,7 @@ export const AI_ACTION_DOMAINS = [
   { key: "pms", label: "项目与任务", emoji: "📁" },
   { key: "crm", label: "CRM 客户", emoji: "👥" },
   { key: "org", label: "通讯录与收件箱", emoji: "🏢" },
+  { key: "plan", label: "多步复合计划", emoji: "🧭" },
 ] as const;
 
 export type AiActionDomain = (typeof AI_ACTION_DOMAINS)[number]["key"];
@@ -143,10 +144,52 @@ export const AI_ACTION_DEFS = [
     description: "查询我的收件箱通知，按单条或条件标记已读",
     legacyAliases: [],
   },
+  // ── 多步复合计划 ──
+  {
+    name: "propose_action_plan",
+    domain: "plan",
+    label: "提交复合计划",
+    emoji: "🧭",
+    access: "write",
+    risk: "dynamic",
+    riskHint: "一次提交 2~8 个有序写操作步骤，生成计划卡；用户勾选并批准后按序执行，每步按各自风险等级校验，含 L3 步骤须二次强确认",
+    description: "跨步骤 / 跨模块的复合需求一次提交有序计划（后续步骤可引用前序步骤的产出），批准后按序执行并实时回报每步结果",
+    legacyAliases: [],
+  },
 ] as const satisfies readonly AiActionMeta[];
 
 export type AiActionName = (typeof AI_ACTION_DEFS)[number]["name"];
 export const AI_ACTION_NAMES: AiActionName[] = AI_ACTION_DEFS.map((d) => d.name);
+
+/** 复合计划的元动作：不能作为计划中的步骤 */
+export const AI_PLAN_ACTION = "propose_action_plan";
+
+/**
+ * 复合计划中各写动作执行成功后可被后续步骤引用的产出字段（{{$step.N.字段}}，N 从 0 开始）：
+ * title / href 所有动作都有；其余为该动作新建或修改的对象标识。
+ */
+export const AI_ACTION_OUTPUTS: Partial<Record<AiActionName, readonly string[]>> = {
+  im_send_message: ["id", "conversationId", "title", "href"],
+  docs_create_page: ["id", "documentId", "spaceId", "title", "href"],
+  docs_patch_content: ["id", "documentId", "versionId", "title", "href"],
+  calendar_create_event: ["id", "eventId", "startAt", "endAt", "title", "href"],
+  calendar_update_event: ["id", "eventId", "title", "href"],
+  calendar_respond_event: ["id", "eventId", "title", "href"],
+  oa_submit_approval: ["id", "instanceId", "no", "title", "href"],
+  oa_withdraw_approval: ["id", "instanceId", "no", "title", "href"],
+  oa_decide_approval: ["id", "instanceId", "no", "title", "href"],
+  pms_create_task: ["id", "taskId", "projectId", "title", "href"],
+  pms_update_task: ["id", "taskId", "projectId", "title", "href"],
+  pms_add_task_comment: ["id", "commentId", "taskId", "projectId", "title", "href"],
+  crm_upsert_customer: ["id", "customerId", "code", "title", "href"],
+  crm_upsert_opportunity: ["id", "opportunityId", "customerId", "title", "href"],
+  crm_change_opportunity_stage: ["id", "opportunityId", "customerId", "stage", "title", "href"],
+  crm_create_followup: ["id", "followUpId", "customerId", "opportunityId", "title", "href"],
+  inbox_triage_notifications: ["count", "title", "href"],
+};
+
+/** 可作为复合计划步骤的写动作（不含计划元动作本身） */
+export const AI_PLAN_STEP_ACTIONS = AI_ACTION_DEFS.filter((d) => d.access === "write" && d.name !== AI_PLAN_ACTION).map((d) => d.name) as AiActionName[];
 
 /** L1 执行回执卡的撤销时限 */
 export const AI_ACTION_UNDO_WINDOW_MS = 10 * 60_000;

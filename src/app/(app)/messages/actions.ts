@@ -30,6 +30,7 @@ import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
 import { listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
+import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
   resetConversationRunConfig,
   runConfigPatchSchema,
@@ -77,11 +78,17 @@ const sendSchema = z.object({
   content: z.unknown(),
   replyToId: z.string().optional(),
   threadRootId: z.string().optional(),
+  /** AI Studio：当前页面情境指针（只上报类型与 id，标签与内容由服务端按发送人权限重新读取） */
+  pageContext: z
+    .object({ route: z.string().max(300), entityType: z.string().max(40), entityId: z.string().max(100).nullable() })
+    .nullable()
+    .optional(),
 });
 
 export async function sendMessage(input: z.input<typeof sendSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(sendSchema, input);
+    const pageContext = v.pageContext ? await studioMessageContext(db, user.id, v.conversationId, v.pageContext) : null;
     const { dto, created } = await db.$transaction((tx) =>
       sendTextMessage(tx, {
         conversationId: v.conversationId,
@@ -90,6 +97,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
         clientMsgId: v.clientMsgId,
         replyToId: v.replyToId ?? null,
         threadRootId: v.threadRootId ?? null,
+        pageContext,
       }),
     );
     scheduleWebhooks(dto.id, created);

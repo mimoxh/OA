@@ -11,6 +11,7 @@ import { WhiteboardPageView } from "@/components/docs/whiteboard/whiteboard-page
 import { FileDocView } from "@/components/docs/file-doc-viewer";
 import { fileDocPageData } from "@/lib/docs/upload";
 import { RecentDocTracker } from "@/components/docs/recent-doc-tracker";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import type { CommentThread } from "@/components/docs/types";
 
 export default async function DocPage({ params, searchParams }: PageProps<"/docs/[id]">) {
@@ -21,7 +22,13 @@ export default async function DocPage({ params, searchParams }: PageProps<"/docs
   const r = await getDocAccess(user, id);
   if (!r || !r.access.canView || r.doc.deletedAt) notFound();
   const { doc, access } = r;
-  const tracker = <RecentDocTracker doc={{ id: doc.id, title: doc.title, icon: doc.icon, kind: doc.kind }} />;
+  // 最近打开 + AI Studio 页面情境（只登记文档 id，标题与内容由服务端按权限重新读取）
+  const tracker = (
+    <>
+      <RecentDocTracker doc={{ id: doc.id, title: doc.title, icon: doc.icon, kind: doc.kind }} />
+      <RegisterPageContext entityType="doc" entityId={doc.id} />
+    </>
+  );
 
   if (doc.kind === "whiteboard") {
     const [ancestors, favorite, backlinks] = await Promise.all([

@@ -4,7 +4,7 @@ import { BIZ_META, isBizType } from "./biz-meta";
 import { BOTS, type BotKey } from "./bots";
 import { botKindOf, type BotKind } from "@/lib/ai/shared";
 import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
-import type { ConversationDTO, MessageDTO, MessageSearchHit, ReactionGroup, UserLite } from "./types";
+import type { ConversationDTO, MessageDTO, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
@@ -92,6 +92,7 @@ export function toConversationDTO(
       : null,
     lastMessageAt: conv.lastMessageAt?.toISOString() ?? null,
     createdAt: conv.createdAt.toISOString(),
+    ...(conv.studio ? { studio: true } : {}),
   };
 }
 
@@ -138,8 +139,19 @@ export function messageDTO(
     threadCount: msg.threadCount ?? 0,
     threadLastAt: msg.threadLastAt?.toISOString() ?? null,
     threadParticipants: extra?.threadParticipants ?? [],
+    ...(msg.pageContext ? { pageContext: parsePageContext(msg.pageContext) } : {}),
     createdAt: msg.createdAt.toISOString(),
   };
+}
+
+function parsePageContext(json: string): MessagePageContext | null {
+  try {
+    const v = JSON.parse(json) as Partial<MessagePageContext>;
+    if (typeof v?.entityType !== "string" || typeof v.label !== "string") return null;
+    return { route: String(v.route ?? ""), entityType: v.entityType, entityId: typeof v.entityId === "string" ? v.entityId : null, label: v.label, emoji: String(v.emoji ?? "📎") };
+  } catch {
+    return null;
+  }
 }
 
 export async function hydrateMessages(client: DbClient, rows: MessageRow[]): Promise<MessageDTO[]> {
@@ -227,7 +239,8 @@ export async function conversationUserIds(client: DbClient, conversationId: stri
 export async function listConversations(userId: string, client: DbClient = db): Promise<ConversationDTO[]> {
   const remarksP = getRemarkMap(client, userId);
   const rows = await client.conversationMember.findMany({
-    where: { userId },
+    // AI Studio 侧栏的情境会话只在侧栏里按话题列出，不进普通 IM 会话列表
+    where: { userId, conversation: { studio: false } },
     include: {
       conversation: {
         include: {
