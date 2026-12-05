@@ -45,6 +45,15 @@ export function agentAuditDetail(name: string, visibility: string): string {
   return visibility === "PRIVATE" ? "私有 Agent" : `${name}（${AI_VISIBILITY_LABELS[visibility as AiAgentVisibility] ?? visibility}）`;
 }
 
+/**
+ * 助手的模型归属（服务端拦截与 /settings/ai 引导共用文案）：系统级模型服务 / Hermes 连接只有 AI 管理员（settings:ai）
+ * 能用来创建或换绑助手；普通成员只能用本人的个人模型服务。与管理员开放的公共助手对话不受影响。
+ */
+export const AI_PERSONAL_AGENT_PROVIDER_HINT = "个人创建助手需使用你自己的 AI 模型服务；系统级公共助手由管理员统一创建";
+export const AI_SYSTEM_PROVIDER_ADMIN_ONLY = "仅管理员可使用系统级模型创建助手，请先添加并使用你自己的个人 AI 模型服务";
+export const AI_LEGACY_SYSTEM_AGENT_HINT = "该助手原绑定的系统级模型仅限管理员使用，请切换为你自己的个人模型服务后再保存";
+export const AI_LEGACY_SYSTEM_AGENT_ENABLE_HINT = "该助手原绑定的系统级模型仅限管理员使用，请先编辑并切换为你自己的个人模型服务后再启用";
+
 export const HERMES_DEFAULT_MODEL = "hermes-agent";
 export const HERMES_DEFAULT_PORT = 8642;
 

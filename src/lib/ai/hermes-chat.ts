@@ -3,8 +3,9 @@
  *
  * 幂等口径：以「操作者可见、绑定该 profile 的助手」为准——已有（含已停用）就沿用，不再新建；
  * 私聊沿用 getOrCreateDirect 的 directKey 唯一约束，重复调用只返回同一个会话。
- * 权限边界：个人连接只能建 PRIVATE 助手；ALL 只允许系统级连接且操作者有 settings:ai；
- * 创建本身仍走 createAgent 的全部校验（服务可用性、profile 启用状态、可见范围）。
+ * 权限边界：个人连接只能建 PRIVATE 助手；ALL 只允许系统级连接且操作者有 settings:ai；系统级连接上新建助手（任何可见范围）
+ * 同样只有 settings:ai 可以，普通成员只能复用对其开放的助手（去聊天）；
+ * 创建本身仍走 createAgent 的全部校验（服务可用性、profile 启用状态、可见范围、助手绑定规则）。
  */
 import type { AiAgentVisibility } from "./shared";
 import type { AiHermesProfile, AiProvider } from "@/generated/prisma/client";
@@ -12,9 +13,9 @@ import type { DbClient } from "@/lib/db";
 import { getOrCreateDirect } from "@/lib/im/service";
 import { PALETTE } from "@/lib/oa/types";
 import { audit } from "@/lib/services/notify";
-import { canManageProvider, createAgent, createAgentSchema } from "./admin";
+import { AiAdminError, canBindAgentProvider, canManageProvider, createAgent, createAgentSchema } from "./admin";
 import { isDefaultHermesProfile } from "./hermes";
-import { AI_DEFAULT_AGENT_TOOLS, agentAuditDetail } from "./shared";
+import { AI_DEFAULT_AGENT_TOOLS, AI_SYSTEM_PROVIDER_ADMIN_ONLY, agentAuditDetail } from "./shared";
 import { visibleProfileAgents, type ProfileChatAgent } from "./hermes-profile-agents";
 import { canManageSharedAi, canUseAi, type AiViewer } from "./visibility";
 
@@ -90,7 +91,7 @@ export type ProfileChatResult = {
   reason: string | null;
 };
 
-type ProfileWithConnection = Pick<AiHermesProfile, "id" | "name" | "enabled"> & { provider: Pick<AiProvider, "id" | "name" | "scope" | "enabled"> };
+type ProfileWithConnection = Pick<AiHermesProfile, "id" | "name" | "enabled"> & { provider: Pick<AiProvider, "id" | "name" | "scope" | "createdById" | "enabled"> };
 
 /**
  * 为一个 profile 确保「默认助手 + 操作者私聊」。调用方负责事务与启用状态的前置判断；
@@ -118,6 +119,8 @@ export async function ensureProfileChat(
     return { ...base, status: "reused", agentName: pick.name, visibility: pick.visibility, conversationId: dm.conversationId, dmCreated: dm.created };
   }
 
+  // 没有可复用的助手时才新建：系统级连接只有 AI 管理员可以（批量同步时跳过并说明原因，不让整批失败）
+  if (!canBindAgentProvider(profile.provider, viewer)) return { ...base, status: "skipped", agentName: null, visibility: null, reason: AI_SYSTEM_PROVIDER_ADMIN_ONLY };
   const visibility = resolveAutoAgentVisibility(profile.provider, viewer, input.visibility);
   const taken = input.taken ?? (await takenAgentNames(client, viewer));
   const name = pickDefaultAgentName(profile.provider.name, profile.name, taken);
@@ -139,7 +142,7 @@ export async function ensureProfileChat(
   return { ...base, status: "created", agentName: name, visibility, conversationId: dm.conversationId, dmCreated: dm.created };
 }
 
-/** profile 卡片可见口径与「Hermes 连接」页一致：本人的个人连接；系统级连接对管理员全部可见，对普通成员仅启用中的可见 */
+/** 「去聊天」口径：本人的个人连接；系统级连接对管理员全部可见，对普通成员仅启用中的可见（只能复用对其开放的助手，不能新建） */
 function canSeeConnection(provider: Pick<AiProvider, "scope" | "createdById" | "enabled">, viewer: AiViewer): boolean {
   if (provider.scope === "SYSTEM") return canManageSharedAi(viewer) || (canUseAi(viewer) && provider.enabled);
   return canManageProvider(provider, viewer);
@@ -149,7 +152,7 @@ export type OpenProfileChatResult = { conversationId: string; agentName: string;
 
 /**
  * profile 卡片「建助手并开聊 / 去聊天」：已有可见助手直接复用，否则新建一个仅自己可见的默认助手；
- * 然后确保私聊会话并返回会话 ID（前端直接跳转）。
+ * 然后确保私聊会话并返回会话 ID（前端直接跳转）。新建要求操作者可绑定该连接：普通成员在系统级连接上直接 403。
  */
 export async function openHermesProfileChat(client: DbClient, viewer: AiViewer, profileId: string): Promise<OpenProfileChatResult> {
   const profile = await client.aiHermesProfile.findUnique({ where: { id: profileId }, include: { provider: true } });
@@ -157,7 +160,9 @@ export async function openHermesProfileChat(client: DbClient, viewer: AiViewer, 
   if (!canUseAi(viewer)) throw new Error("没有 AI 助手使用权限（ai:use），无法开聊");
   if (!profile.provider.enabled) throw new Error("该 Hermes 连接已停用，请先启用连接后再开聊");
   if (!profile.enabled) throw new Error("该 profile 已停用，请先启用后再开聊");
-  const r = await ensureProfileChat(client, viewer, { profile, visibility: "PRIVATE", auditSource: "profile 一键开聊" });
+  const existing = (await visibleProfileAgents(client, viewer, [profile.id])).get(profile.id) ?? [];
+  if (!existing.length && !canBindAgentProvider(profile.provider, viewer)) throw new AiAdminError(AI_SYSTEM_PROVIDER_ADMIN_ONLY, 403, "system_provider_admin_only");
+  const r = await ensureProfileChat(client, viewer, { profile, visibility: "PRIVATE", existing, auditSource: "profile 一键开聊" });
   if (!r.conversationId || !r.agentName) throw new Error(r.reason ?? "无法建立聊天");
   return { conversationId: r.conversationId, agentName: r.agentName, created: r.status === "created" };
 }

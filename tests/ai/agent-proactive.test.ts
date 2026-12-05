@@ -170,7 +170,13 @@ before(async () => {
   ids.agent = a.id;
   ids.bot = a.botUserId;
   const alice = await viewer("alice");
-  const pa = await db.$transaction((tx) => createAgent(tx, alice, createAgentSchema.parse({ name: "我的助手", avatarColor: "#65b090", providerId: p.id, visibility: "PRIVATE" })));
+  // 普通成员只能用本人的个人模型服务建私有助手（系统级服务仅 AI 管理员可用）
+  const personal = await createProvider(
+    db,
+    alice,
+    createProviderSchema.parse({ name: "我的 mock", kind: "OPENAI_COMPATIBLE", baseUrl: `http://127.0.0.1:${(llm.address() as AddressInfo).port}/v1`, models: ["gpt-test"], allowPrivateNetwork: true }),
+  );
+  const pa = await db.$transaction((tx) => createAgent(tx, alice, createAgentSchema.parse({ name: "我的助手", avatarColor: "#65b090", providerId: personal.id, visibility: "PRIVATE" })));
   ids.privateAgent = pa.id;
   ids.privateBot = pa.botUserId;
 

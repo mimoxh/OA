@@ -33,7 +33,7 @@ import {
 } from "./shared";
 import { formatZoned } from "./agent-proactive-shared";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
-import { canManageAgent, ensureHermesProfiles } from "./admin";
+import { canManageAgent, ensureHermesProfiles, needsProviderSwitch } from "./admin";
 import { withPersona } from "./persona";
 import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from "./mcp";
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
@@ -647,6 +647,8 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
     const hermes = a.provider.kind === "HERMES";
     const models = hermes ? [] : parseStringArray(a.provider.models);
     const defaultModel = effectiveModel(a, a.provider, null);
+    // 人设与「编辑助手」同权限；存量违规助手（普通成员仍绑定系统级服务）需先换绑，聊天页不提供修改入口
+    const editPersona = hermes && canManageAgent(a, viewer) && !needsProviderSwitch(a, a.provider, viewer);
     return {
       botUserId: a.botUserId,
       agentId: a.id,
@@ -660,8 +662,8 @@ export async function getAiChatContext(client: DbClient, conversationId: string,
       canSwitchModel: !hermes && (a.visibility === "PRIVATE" ? a.createdById === viewerId : models.length > 1),
       enabled: a.enabled && a.provider.enabled && a.botUser.active,
       generating: active.has(a.botUserId),
-      canEditPersona: hermes && canManageAgent(a, viewer),
-      personaPrompt: hermes && canManageAgent(a, viewer) ? a.personaPrompt : null,
+      canEditPersona: editPersona,
+      personaPrompt: editPersona ? a.personaPrompt : null,
     };
   });
 }

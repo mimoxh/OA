@@ -16,7 +16,7 @@ import type { DbClient } from "@/lib/db";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
-import { canManageProvider, requireManageableProvider, type AiActor } from "./admin";
+import { canBindAgentProvider, canManageProvider, requireManageableProvider, type AiActor } from "./admin";
 import { isDefaultHermesProfile, validateHermesProfileName } from "./hermes";
 import {
   ensureProfileChat,
@@ -32,7 +32,7 @@ import { buildHermesPairCommand, buildHermesPairScript, buildHermesPairScriptPre
 import { MCP_KEY_PREFIX, mcpEndpoint } from "./mcp";
 import { hitRateLimit } from "./rate-limit";
 import { decryptApiKey, encryptApiKey, maskApiKey, maskStoredApiKey } from "./secret";
-import { AI_VISIBILITY_LABELS, HERMES_DEFAULT_MODEL, MCP_KEY_ENV, MCP_SERVER_NAME, providerAuditDetail } from "./shared";
+import { AI_SYSTEM_PROVIDER_ADMIN_ONLY, AI_VISIBILITY_LABELS, HERMES_DEFAULT_MODEL, MCP_KEY_ENV, MCP_SERVER_NAME, providerAuditDetail } from "./shared";
 import { canManageSharedAi, canUseAi, loadAiViewer, type AiViewer } from "./visibility";
 
 export const HERMES_PAIR_TOKEN_PREFIX = "hpair_";
@@ -468,6 +468,7 @@ async function planAgents(client: DbClient, row: PairRow, creator: AiViewer, nam
     const pick = profile ? agents.get(profile.id)?.[0] : undefined;
     if (skip) out.set(name, { action: "skip", agentName: null, reason: skip });
     else if (pick) out.set(name, { action: "reuse", agentName: pick.name, reason: pick.enabled ? null : "助手已停用，不会建立聊天框" });
+    else if (!canBindAgentProvider(row.provider, creator)) out.set(name, { action: "skip", agentName: null, reason: AI_SYSTEM_PROVIDER_ADMIN_ONLY });
     else out.set(name, { action: "create", agentName: pickDefaultAgentName(row.provider.name, name, taken), reason: null });
   }
   return out;

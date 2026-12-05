@@ -3,6 +3,8 @@
  * 隐私规则：
  * - PERSONAL 服务与连接、PRIVATE Agent 只有创建者本人可见可管（超级管理员同样隔离）；
  * - SYSTEM 服务与连接、ALL / ROLES 共享 Agent 由 `settings:ai` 管理；共享 Agent 只能使用 SYSTEM 服务；
+ * - 助手绑定：SYSTEM 服务与连接只有 `settings:ai` 能用来创建 / 换绑助手（任何可见范围）；普通成员（仅 ai:use）只能用
+ *   本人的 PERSONAL 服务建 PRIVATE 助手。存量的违规私有助手可继续对话、停用与删除，编辑保存 / 重新启用前必须换绑；
  * - API Key 只保存密文，视图中只返回脱敏后的末 4 位。
  * Hermes 的特点：一条连接下有多个 profile，各自有自己的 API_SERVER_KEY 与记忆；Agent 必须绑定到具体 profile，
  * 模型由 profile 决定（不能像 OpenAI 兼容服务那样在 OA 里切换模型或设置系统提示词 / 温度）；
@@ -31,9 +33,12 @@ import {
 } from "./hermes";
 import {
   AI_AGENT_VISIBILITIES,
+  AI_LEGACY_SYSTEM_AGENT_ENABLE_HINT,
+  AI_LEGACY_SYSTEM_AGENT_HINT,
   AI_PROVIDER_KINDS,
   AI_PROVIDER_SCOPES,
   AI_CAPABILITY_NAMES,
+  AI_SYSTEM_PROVIDER_ADMIN_ONLY,
   BOT_KIND_TITLE,
   HERMES_DEFAULT_MODEL,
   normalizeModelList,
@@ -52,6 +57,20 @@ export type AiActor = AiViewer;
 const NOT_FOUND_PROVIDER = "模型服务不存在或无权访问";
 const NOT_FOUND_PROFILE = "Hermes profile 不存在或无权访问";
 const NOT_FOUND_AGENT = "AI Agent 不存在或无权访问";
+
+export type AiAdminErrorCode = "forbidden" | "system_provider_admin_only" | "legacy_system_agent" | "provider_unavailable" | "not_found";
+
+/** 助手相关的业务错误：Server Action 只展示 message；/api/ai/agents 按 status 返回（403 = 权限拦截） */
+export class AiAdminError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+    readonly code: AiAdminErrorCode | null = null,
+  ) {
+    super(message);
+    this.name = "AiAdminError";
+  }
+}
 
 const id = z.string().min(1);
 const optionalText = (max: number, label: string) => z.string().trim().max(max, `${label}不能超过 ${max} 字`).optional();
@@ -161,10 +180,38 @@ export function canManageProvider(p: Pick<AiProvider, "scope" | "createdById">, 
   return canUseAi(actor) && !!p.createdById && p.createdById === actor.id;
 }
 
-/** 可否让 PRIVATE Agent 使用该服务：自己的 PERSONAL 服务，或已启用的 SYSTEM 服务 */
-function canUseProvider(p: Pick<AiProvider, "scope" | "createdById" | "enabled">, actor: AiActor): boolean {
-  if (p.scope === "SYSTEM") return canUseAi(actor) && p.enabled;
-  return canUseAi(actor) && p.createdById === actor.id;
+/**
+ * 助手可绑定的服务 / Hermes 连接（新建、换绑、profile 快捷建助手、一键配对自动建助手共用）：
+ * 系统级服务只有 AI 管理员（settings:ai）且服务已启用时可用；个人服务只有创建者本人可用（超级管理员同样隔离）。
+ */
+export function canBindAgentProvider(p: Pick<AiProvider, "scope" | "createdById" | "enabled">, actor: AiActor): boolean {
+  if (p.scope === "SYSTEM") return canManageSharedAi(actor) && p.enabled;
+  return canUseAi(actor) && !!p.createdById && p.createdById === actor.id;
+}
+
+/**
+ * 存量私有助手仍绑定系统级服务、而当前用户不是 AI 管理员（早期普通成员所建，或创建者后来失去 settings:ai）：
+ * 可以继续对话、停用与删除；编辑保存、重新启用、修改人设前必须换绑为本人的个人服务。
+ */
+export function needsProviderSwitch(a: Pick<AiAgent, "visibility">, provider: Pick<AiProvider, "scope">, actor: AiActor): boolean {
+  return a.visibility === "PRIVATE" && provider.scope === "SYSTEM" && !canManageSharedAi(actor);
+}
+
+/** 助手绑定服务的硬规则（新建与编辑共用；current 为编辑中的助手） */
+function assertAgentProvider(p: AiProvider, actor: AiActor, visibility: AiAgentVisibility, current?: Pick<AiAgent, "providerId">) {
+  const keeps = current?.providerId === p.id;
+  if (p.scope !== "SYSTEM") {
+    if (visibility !== "PRIVATE") throw new Error("共享 Agent 只能使用系统级模型服务（个人模型服务与密钥仅本人可用）");
+    if (!canBindAgentProvider(p, actor)) throw new AiAdminError(NOT_FOUND_PROVIDER, 403, "provider_unavailable");
+    return;
+  }
+  if (!canManageSharedAi(actor)) {
+    throw keeps
+      ? new AiAdminError(AI_LEGACY_SYSTEM_AGENT_HINT, 403, "legacy_system_agent")
+      : new AiAdminError(AI_SYSTEM_PROVIDER_ADMIN_ONLY, 403, "system_provider_admin_only");
+  }
+  // 私有助手要求服务已启用（编辑时保留原服务不拦截）；共享助手沿用原规则
+  if (visibility === "PRIVATE" && !p.enabled && !keeps) throw new AiAdminError(NOT_FOUND_PROVIDER, 403, "provider_unavailable");
 }
 
 export function canManageAgent(a: Pick<AiAgent, "visibility" | "createdById">, actor: AiActor): boolean {
@@ -192,8 +239,8 @@ export async function requireManageableProfile(client: DbClient, actor: AiActor,
 }
 
 export async function requireManageableAgent(client: DbClient, actor: AiActor, agentId: string) {
-  const a = await client.aiAgent.findUnique({ where: { id: agentId }, include: { botUser: { select: { id: true, name: true } } } });
-  if (!a || !canManageAgent(a, actor)) throw new Error(NOT_FOUND_AGENT);
+  const a = await client.aiAgent.findUnique({ where: { id: agentId }, include: { botUser: { select: { id: true, name: true } }, provider: { select: { scope: true } } } });
+  if (!a || !canManageAgent(a, actor)) throw new AiAdminError(NOT_FOUND_AGENT, 404, "not_found");
   return a;
 }
 
@@ -684,17 +731,18 @@ async function ensureAiBotRole(client: DbClient) {
 async function validateAgentInput(client: DbClient, actor: AiActor, v: CreateAgentInput | UpdateAgentInput, current?: AiAgent) {
   const visibility: AiAgentVisibility = v.visibility;
   if (visibility === "PRIVATE") {
-    if (!canUseAi(actor)) throw new Error("没有权限创建 AI Agent");
+    if (!canUseAi(actor)) throw new AiAdminError("没有权限创建 AI Agent", 403, "forbidden");
   } else if (!canManageSharedAi(actor)) {
-    throw new Error("只有 AI 管理员可以设置全员 / 指定角色可见的共享 Agent");
+    throw new AiAdminError("只有 AI 管理员可以设置全员 / 指定角色可见的共享 Agent", 403, "forbidden");
   }
   const provider = await client.aiProvider.findUnique({ where: { id: v.providerId }, include: { hermesProfiles: true } });
-  const keepsProvider = current && current.providerId === v.providerId;
-  if (!provider) throw new Error(NOT_FOUND_PROVIDER);
-  if (visibility === "PRIVATE") {
-    if (!canUseProvider(provider, actor) && !(keepsProvider && provider.scope === "SYSTEM")) throw new Error(NOT_FOUND_PROVIDER);
-  } else if (provider.scope !== "SYSTEM") {
-    throw new Error("共享 Agent 只能使用系统级模型服务（个人模型服务与密钥仅本人可用）");
+  if (!provider) throw new AiAdminError(NOT_FOUND_PROVIDER, 403, "provider_unavailable");
+  assertAgentProvider(provider, actor, visibility, current);
+  const wantedProfile = v.hermesProfileId?.trim() || null;
+  if (wantedProfile && !provider.hermesProfiles.some((p) => p.id === wantedProfile)) {
+    // 传入的 profile 不属于所选连接：按它自己的连接同样校验，系统级 / 他人的连接明确拒绝，而不是静默忽略
+    const owner = await client.aiHermesProfile.findUnique({ where: { id: wantedProfile }, include: { provider: true } });
+    if (owner) assertAgentProvider(owner.provider, actor, visibility, current);
   }
   let roleIds: string[] = [];
   if (visibility === "ROLES") {
@@ -704,8 +752,7 @@ async function validateAgentInput(client: DbClient, actor: AiActor, v: CreateAge
     if (found !== roleIds.length) throw new Error("所选角色不存在");
   }
   if (provider.kind === "HERMES") {
-    const wanted = v.hermesProfileId?.trim();
-    const profile = wanted ? provider.hermesProfiles.find((p) => p.id === wanted) : provider.hermesProfiles.find((p) => isDefaultHermesProfile(p.name));
+    const profile = wantedProfile ? provider.hermesProfiles.find((p) => p.id === wantedProfile) : provider.hermesProfiles.find((p) => isDefaultHermesProfile(p.name));
     if (!profile) throw new Error("请选择该 Hermes 连接下的 profile");
     if (!profile.enabled) throw new Error("该 Hermes profile 已停用，请先在「Hermes 连接」中启用");
     // Hermes 的记忆与模型由 profile 决定：这三项在 OA 侧清空，避免出现「看起来生效但 Hermes 忽略」的配置；
@@ -784,17 +831,20 @@ export async function updateAgent(client: DbClient, actor: AiActor, v: UpdateAge
  * 私有助手仅创建者本人（超级管理员也不行），共享助手需要 `settings:ai`。
  */
 export async function setAgentPersona(client: DbClient, actor: AiActor, botUserId: string, raw: string | null) {
-  const a = await client.aiAgent.findUnique({ where: { botUserId }, include: { provider: { select: { kind: true } }, botUser: { select: { id: true, name: true } } } });
-  if (!a || !canManageAgent(a, actor)) throw new Error(NOT_FOUND_AGENT);
+  const a = await client.aiAgent.findUnique({ where: { botUserId }, include: { provider: { select: { kind: true, scope: true } }, botUser: { select: { id: true, name: true } } } });
+  if (!a || !canManageAgent(a, actor)) throw new AiAdminError(NOT_FOUND_AGENT, 404, "not_found");
   if (a.provider.kind !== "HERMES") throw new Error("只有 Hermes 助手支持设置人设");
+  if (needsProviderSwitch(a, a.provider, actor)) throw new AiAdminError(AI_LEGACY_SYSTEM_AGENT_HINT, 403, "legacy_system_agent");
   const personaPrompt = normalizePersonaPrompt(raw);
   // 不换 Hermes 会话代次：人设每轮随 system 消息下发，修改立即生效且保留已有对话记忆
   if ((a.personaPrompt ?? null) !== personaPrompt) await client.aiAgent.update({ where: { id: a.id }, data: { personaPrompt } });
   return { agent: a, personaPrompt };
 }
 
+/** 停用随时可以；存量违规助手（见 needsProviderSwitch）重新启用前必须先换绑为本人的个人服务 */
 export async function setAgentEnabled(client: DbClient, actor: AiActor, agentId: string, enabled: boolean) {
   const a = await requireManageableAgent(client, actor, agentId);
+  if (enabled && needsProviderSwitch(a, a.provider, actor)) throw new AiAdminError(AI_LEGACY_SYSTEM_AGENT_ENABLE_HINT, 403, "legacy_system_agent");
   await client.aiAgent.update({ where: { id: a.id }, data: { enabled } });
   await client.user.update({ where: { id: a.botUserId }, data: { active: enabled } });
   return a;
@@ -892,6 +942,8 @@ export type AiAgentView = {
   enabled: boolean;
   mine: boolean;
   manageable: boolean;
+  /** 仅可管理者：存量私有助手仍绑定系统级服务而当前用户不是 AI 管理员，编辑保存 / 重新启用前须换绑个人服务 */
+  needsProviderSwitch: boolean;
   createdAt: string;
 };
 
@@ -996,6 +1048,7 @@ export function agentView(a: AgentRow, actor: AiActor): AiAgentView {
     enabled: a.enabled && a.botUser.active,
     mine: a.createdById === actor.id,
     manageable,
+    needsProviderSwitch: manageable && needsProviderSwitch(a, a.provider, actor),
     createdAt: a.createdAt.toISOString(),
   };
 }
@@ -1007,8 +1060,9 @@ export type AiSettingsData = {
   /** 「模型服务」页：只有 OpenAI 兼容 / Anthropic / Gemini */
   personalProviders: AiProviderView[];
   systemProviders: AiProviderView[];
-  /** 「Hermes 连接」页：个人 + 系统级 Hermes 连接（含各自的 profile） */
+  /** 「Hermes 连接」页：个人 Hermes 连接 + （仅管理员）系统级 Hermes 连接（含各自的 profile） */
   hermesConnections: AiProviderView[];
+  /** 新建 / 编辑助手可选的服务：管理员 = 本人的个人服务 + 已启用的系统级服务；普通成员只有本人的个人服务 */
   providerOptions: AiProviderOption[];
   myAgents: AiAgentView[];
   sharedAgents: AiAgentView[];
@@ -1016,7 +1070,10 @@ export type AiSettingsData = {
   roles: { id: string; name: string }[];
 };
 
-/** 设置页数据：严格按创建者与权限过滤，任何查询都不会返回他人的个人服务 / 私有 Agent */
+/**
+ * 设置页数据：严格按创建者与权限过滤，任何查询都不会返回他人的个人服务 / 私有 Agent。
+ * 普通成员不加载任何系统级服务 / 连接：既不能用它们建助手，也不应看到其地址与密钥信息（对话使用公共助手不受影响）。
+ */
 export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<AiSettingsData> {
   await ensureHermesProfiles(client);
   const admin = canManageSharedAi(actor);
@@ -1027,13 +1084,7 @@ export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<
   } as const;
   const [personal, system, mine, shared, available, roles] = await Promise.all([
     use ? client.aiProvider.findMany({ where: { scope: "PERSONAL", createdById: actor.id }, orderBy: { createdAt: "asc" }, include: providerInclude }) : Promise.resolve([]),
-    admin || use
-      ? client.aiProvider.findMany({
-          where: { scope: "SYSTEM", ...(admin ? {} : { enabled: true }) },
-          orderBy: { createdAt: "asc" },
-          include: providerInclude,
-        })
-      : Promise.resolve([]),
+    admin ? client.aiProvider.findMany({ where: { scope: "SYSTEM" }, orderBy: { createdAt: "asc" }, include: providerInclude }) : Promise.resolve([]),
     use ? client.aiAgent.findMany({ where: { createdById: actor.id, visibility: "PRIVATE" }, orderBy: { createdAt: "asc" }, include: agentInclude }) : Promise.resolve([]),
     admin ? client.aiAgent.findMany({ where: { visibility: { in: ["ALL", "ROLES"] } }, orderBy: { createdAt: "asc" }, include: agentInclude }) : Promise.resolve([]),
     use
@@ -1063,7 +1114,7 @@ export async function loadAiSettings(client: DbClient, actor: AiActor): Promise<
     canManageShared: admin,
     canUseAi: use,
     personalProviders: personal.filter((p) => p.kind !== "HERMES").map(providerView),
-    systemProviders: admin ? system.filter((p) => p.kind !== "HERMES").map(providerView) : [],
+    systemProviders: system.filter((p) => p.kind !== "HERMES").map(providerView),
     hermesConnections,
     providerOptions: [...personal, ...usableSystem].filter(isChatProvider).map(providerOption),
     myAgents: mine.map((a) => agentView(a, actor)),

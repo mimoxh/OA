@@ -104,9 +104,11 @@ describe("模型能力类型：对话模型与语音识别 / 嵌入 / 重排序�
         ["FunAudioLLM/SenseVoiceSmall", "STT"],
       ],
     );
-    const a = await loadAiSettings(db, await v("alice"));
-    const sysOpt = a.providerOptions.find((o) => o.id === sys.id)!;
+    // 系统级服务只出现在 AI 管理员的 Agent 下拉框里（普通成员只能用本人的个人服务建助手）
+    const sysOpt = (await loadAiSettings(db, await v("admin"))).providerOptions.find((o) => o.id === sys.id)!;
     assert.deepEqual(sysOpt.models, ["Qwen/Qwen3-8B"]);
+    const a = await loadAiSettings(db, await v("alice"));
+    assert.ok(!a.providerOptions.some((o) => o.id === sys.id), "普通成员的 Agent 下拉框不含系统级服务");
     assert.ok(!a.providerOptions.some((o) => o.id === alicePersonal.id), "只有语音识别模型的个人服务不出现在 Agent 的服务下拉框里");
     assert.ok(a.personalProviders.some((o) => o.id === alicePersonal.id), "但仍在「模型服务」列表中管理");
   });
@@ -118,7 +120,7 @@ describe("模型能力类型：对话模型与语音识别 / 嵌入 / 重排序�
       /没有可用于对话的模型/,
     );
     await assert.rejects(
-      db.$transaction(async (tx) => createAgent(tx, alice, createAgentSchema.parse({ name: "错误助手2", avatarColor: "#2383e2", providerId: sys.id, modelOverride: "BAAI/bge-m3" }))),
+      db.$transaction(async (tx) => createAgent(tx, await v("admin"), createAgentSchema.parse({ name: "错误助手2", avatarColor: "#2383e2", providerId: sys.id, modelOverride: "BAAI/bge-m3" }))),
       /不在该模型服务的模型列表中|不是对话模型/,
     );
   });

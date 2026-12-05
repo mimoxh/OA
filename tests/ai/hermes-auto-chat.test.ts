@@ -260,19 +260,33 @@ describe("一键同步自动建助手：计划、首次同步与幂等", () => {
 });
 
 describe("profile 卡片：建助手并开聊 / 去聊天", () => {
-  it("没有可见助手时新建仅自己可见的助手并建私聊；再次点击沿用同一会话", async () => {
+  it("没有可见助手时：普通成员不能在系统级连接上新建（403、不写库）；管理员新建仅自己可见的助手并建私聊，再次点击沿用同一会话", async () => {
     const pid = await profileId("sys", "default");
-    // default 的助手是 admin 的私有助手，bob 看不到 → 为 bob 新建
-    const first = await openHermesProfileChat(db, await viewer("bob"), pid);
+    // default 的助手是 admin 的私有助手，bob 与 admin2 都看不到
+    const before = await db.aiAgent.count();
+    await assert.rejects(openHermesProfileChat(db, await viewer("bob"), pid), (e: any) => e.status === 403 && /仅管理员可使用系统级模型创建助手/.test(e.message));
+    assert.equal(await db.aiAgent.count(), before);
+    const first = await openHermesProfileChat(db, await viewer("admin2"), pid);
     assert.equal(first.created, true);
-    const bobAgents = (await agentsOf("sys")).filter((a) => a.createdById === ids.bob);
-    assert.equal(bobAgents.length, 1);
-    assert.equal(bobAgents[0].visibility, "PRIVATE");
-    assert.equal(first.agentName, "公司 Hermes", "他人的私有助手名不占用 bob 的命名空间");
-    assert.ok((await listConversations(ids.bob, db)).some((c) => c.id === first.conversationId));
-    const again = await openHermesProfileChat(db, await viewer("bob"), pid);
+    const mine = (await agentsOf("sys")).filter((a) => a.createdById === ids.admin2);
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].visibility, "PRIVATE");
+    assert.equal(first.agentName, "公司 Hermes", "他人的私有助手名不占用 admin2 的命名空间");
+    assert.ok((await listConversations(ids.admin2, db)).some((c) => c.id === first.conversationId));
+    const again = await openHermesProfileChat(db, await viewer("admin2"), pid);
     assert.deepEqual(again, { ...first, created: false });
-    assert.equal((await agentsOf("sys")).filter((a) => a.createdById === ids.bob).length, 1);
+    assert.equal((await agentsOf("sys")).filter((a) => a.createdById === ids.admin2).length, 1);
+  });
+
+  it("普通成员在本人的个人连接上可以建助手并开聊", async () => {
+    const alice = await viewer("alice");
+    const notes = await createHermesProfile(db, alice, createHermesProfileSchema.parse({ providerId: ids.mine, name: "notes", apiKey: fakeKey("NOT1") }));
+    const r = await openHermesProfileChat(db, alice, notes.id);
+    assert.equal(r.created, true);
+    const a = (await agentsOf("mine")).find((x) => x.hermesProfile?.name === "notes");
+    assert.equal(a?.visibility, "PRIVATE");
+    assert.equal(a?.createdById, ids.alice);
+    assert.ok((await listConversations(ids.alice, db)).some((c) => c.id === r.conversationId));
   });
 
   it("已有共享助手时直接复用（去聊天），不新建", async () => {
