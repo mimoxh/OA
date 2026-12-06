@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { hasPermission, type Permission } from "@/lib/permissions";
+import { isRailWebPinKey } from "@/lib/browser/url";
 
 export type NavLink = { href: string; label: string; perm?: Permission };
 export type NavModule = {
@@ -148,9 +149,9 @@ export const PRODUCT_ICON = Package;
 export const RAIL_PROJECT_PREFIX = "project:";
 const PROJECT_PIN = /^project:[A-Za-z0-9_-]{1,64}$/;
 
-/** 可固定到左侧导航栏的 key：应用 key 或 project:<项目 id> */
+/** 可固定到左侧导航栏的 key：应用 key、project:<项目 id> 或 web:<书签编码> */
 export function isRailPinKey(key: unknown): key is string {
-  return typeof key === "string" && (NAV_MODULES.some((m) => m.key === key) || PROJECT_PIN.test(key));
+  return typeof key === "string" && (NAV_MODULES.some((m) => m.key === key) || PROJECT_PIN.test(key) || isRailWebPinKey(key));
 }
 
 export function railPinProjectId(key: string) {

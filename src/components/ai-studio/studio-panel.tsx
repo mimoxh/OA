@@ -55,6 +55,8 @@ import { stopAiGenerationAction } from "@/app/(app)/messages/ai-actions";
 import { useAiStudio } from "./studio-provider";
 import { useCurrentPagePointer } from "./page-context";
 import { PlaybookGrid } from "./playbooks";
+import { useBrowser } from "@/components/browser/browser-store";
+import { buildWebSummaryPrompt } from "@/lib/browser/url";
 
 const AGENT_KEY = "oa.aiStudio.agent";
 const CARRY_KEY = "oa.aiStudio.carry";
@@ -123,7 +125,11 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
 
 function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   const studio = useAiStudio()!;
-  const pointer = useCurrentPagePointer();
+  const browser = useBrowser();
+  const activeWebTab = browser?.activeTab ?? null;
+  const rawPointer = useCurrentPagePointer();
+  // 内置浏览器激活时不携带底层被遮挡的 OA 页面情境，改由网页上下文承接
+  const pointer = activeWebTab ? null : rawPointer;
   const [agents, setAgents] = useState<StudioAgent[] | null>(null);
   const [allowed, setAllowed] = useState(true);
   const [agentId, setAgentId] = useState<string | null>(null);
@@ -349,6 +355,36 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
           <X className="size-5 md:hidden" />
         </button>
       </div>
+
+      {activeWebTab && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-b border-line bg-accent-soft/50 px-3 py-1.5 text-xs text-ink"
+          data-studio-web-context
+        >
+          <span className="shrink-0">🌐</span>
+          <span className="min-w-0 flex-1 truncate" title={`${activeWebTab.title} (${activeWebTab.url})`}>
+            当前网页：<span className="font-medium">{activeWebTab.title}</span>
+          </span>
+          {session && (
+            <button
+              type="button"
+              onClick={() =>
+                void send(
+                  buildWebSummaryPrompt({
+                    title: activeWebTab.title,
+                    url: activeWebTab.url,
+                    description: activeWebTab.probeData?.description,
+                    textSnippet: activeWebTab.probeData?.textSnippet,
+                  }),
+                )
+              }
+              className="shrink-0 rounded-full border border-accent/35 bg-white px-2 py-0.5 text-[11px] font-medium text-accent-hover hover:bg-accent-soft"
+            >
+              总结此页
+            </button>
+          )}
+        </div>
+      )}
 
       {!allowed || (agents && !agents.length) || loadError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-ink-2">

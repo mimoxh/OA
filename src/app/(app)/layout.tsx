@@ -9,6 +9,8 @@ import { getRailData } from "@/lib/shell/rail";
 import { hasPermission } from "@/lib/permissions";
 import { AiStudioProvider } from "@/components/ai-studio/studio-provider";
 import { AiStudioPanel } from "@/components/ai-studio/studio-panel";
+import { BrowserProvider } from "@/components/browser/browser-store";
+import { AppContentFrame } from "@/components/browser/browser-workspace";
 import { ContextMenuHost } from "@/components/ui/context-menu";
 import { Suspense } from "react";
 
@@ -28,32 +30,34 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   const me = { id: user.id, name: user.name, avatarColor: user.avatarColor };
   return (
     <RealtimeProvider meId={user.id}>
-      <AiStudioProvider enabled={hasPermission(user.permissions, "ai:use")}>
-      {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白） */}
-      <div className={desktop ? "flex h-screen overflow-hidden" : "flex min-h-screen max-md:min-h-[calc(100dvh-var(--sat))]"}>
-        {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
-        {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
-        <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-white md:hidden" />
-        <AppRail
-          user={shellUser}
-          enabledApps={enabledApps}
-          railPins={user.railPins}
-          railOrder={user.railOrder}
-          projects={rail.projects}
-          recentDocs={rail.recentDocs}
-        />
-        {desktop && <DesktopTopBar />}
-        {/* 桌面端内容区自行滚动：滚动条从顶栏下方开始，不挤占顶栏和窗口按钮 */}
-        <div className={desktop ? "mt-[var(--titlebar-h)] h-app min-w-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 max-md:pb-[var(--tabbar-h)]"}>{children}</div>
-        {/* 全局 AI Studio：桌面端右侧常驻侧栏（挤压主画布），手机布局为底部全高抽屉 */}
-        <Suspense fallback={null}>
-          <AiStudioPanel me={me} desktopApp={desktop} />
-        </Suspense>
-        <CommandPalette permissions={user.permissions} enabledApps={enabledApps} />
-        <CallOverlay me={me} />
-        <ContextMenuHost />
-      </div>
-      </AiStudioProvider>
+      <BrowserProvider userId={user.id} railPins={user.railPins}>
+        <AiStudioProvider enabled={hasPermission(user.permissions, "ai:use")}>
+          {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白） */}
+          <div className={desktop ? "flex h-screen overflow-hidden" : "flex min-h-screen max-md:min-h-[calc(100dvh-var(--sat))]"}>
+            {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
+            {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
+            <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-white md:hidden" />
+            <AppRail
+              user={shellUser}
+              enabledApps={enabledApps}
+              railPins={user.railPins}
+              railOrder={user.railOrder}
+              projects={rail.projects}
+              recentDocs={rail.recentDocs}
+            />
+            {desktop && <DesktopTopBar />}
+            {/* 主内容区 + Keep-Alive 内置浏览器画布层（桌面端自行滚动，不挤占顶栏和窗口按钮） */}
+            <AppContentFrame desktop={desktop}>{children}</AppContentFrame>
+            {/* 全局 AI Studio：桌面端右侧常驻侧栏（挤压主画布），手机布局为底部全高抽屉 */}
+            <Suspense fallback={null}>
+              <AiStudioPanel me={me} desktopApp={desktop} />
+            </Suspense>
+            <CommandPalette permissions={user.permissions} enabledApps={enabledApps} />
+            <CallOverlay me={me} />
+            <ContextMenuHost />
+          </div>
+        </AiStudioProvider>
+      </BrowserProvider>
     </RealtimeProvider>
   );
 }

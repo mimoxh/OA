@@ -6,6 +6,8 @@
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-launcher-state",
     "allow-server-status",
     "allow-start-server",
@@ -24,6 +26,17 @@
     "allow-open-data-dir",
     "allow-set-unread-badge",
     "allow-show-native-notification",
-    "allow-focus-main-window"
+    "allow-focus-main-window",
+    "allow-browser-capabilities",
+    "allow-browser-open-tab",
+    "allow-browser-show-tab",
+    "allow-browser-hide-all",
+    "allow-browser-sync-bounds",
+    "allow-browser-navigate",
+    "allow-browser-reload",
+    "allow-browser-go-back",
+    "allow-browser-go-forward",
+    "allow-browser-close-tab",
+    "allow-open-external-url"
   ]
 }

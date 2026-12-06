@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { Dialog as D } from "radix-ui";
-import { BookUser, BotMessageSquare, CornerDownLeft, FileText, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
+import { BookUser, BotMessageSquare, CornerDownLeft, FileText, Globe, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
 import { NAV_MODULES } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
 import { looksLikeInstruction } from "@/lib/ai/studio/shared";
+import { looksLikeWebUrlInput } from "@/lib/browser/url";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
+import { useBrowser } from "@/components/browser/browser-store";
 
 export type SearchHit = { type: string; group: string; id: string; title: string; subtitle?: string; href: string; icon?: string };
 
@@ -20,6 +22,7 @@ export function openCommandPalette() {
 export function CommandPalette({ permissions, enabledApps }: { permissions: string[]; enabledApps: string[] }) {
   const router = useRouter();
   const studio = useAiStudio();
+  const browser = useBrowser();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -61,8 +64,34 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
   const go = (href: string) => {
     setOpen(false);
     setQ("");
+    browser?.deactivate();
     router.push(href);
   };
+
+  const webUrl = looksLikeWebUrlInput(q);
+  const openWeb = () => {
+    if (!webUrl || !browser) return;
+    setOpen(false);
+    setQ("");
+    browser.openUrl(webUrl);
+  };
+  const webItem =
+    webUrl && browser ? (
+      <Command.Group heading="内置浏览器">
+        <Command.Item
+          value="__open_web_url__"
+          onSelect={openWeb}
+          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-accent-soft"
+          data-cmdk-open-web
+        >
+          <Globe className="size-4 shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate text-ink">
+            在内置浏览器中打开：<span className="font-mono font-medium">{webUrl}</span>
+          </span>
+          <CornerDownLeft className="size-3.5 shrink-0 text-ink-3" />
+        </Command.Item>
+      </Command.Group>
+    ) : null;
 
   // 自然语言指令交给 AI Studio：打开右侧侧栏、携带当前页面情境并立即发送
   const askAi = () => {
@@ -132,13 +161,18 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
               <Command.Input
                 value={q}
                 onValueChange={setQ}
-                placeholder={studio?.enabled ? "搜索文档、客户、项目…，或输入指令交给 AI Studio 执行" : "搜索聊天消息、文档、客户、订单、项目、任务…"}
+                placeholder={
+                  studio?.enabled
+                    ? "搜索文档、客户、项目…，输入网址打开网页，或输入指令交给 AI Studio"
+                    : "搜索聊天消息、文档、客户、项目…，或直接输入网址打开网页"
+                }
                 className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
               />
             </div>
             <Command.List className="max-h-[420px] overflow-y-auto p-1.5 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-ink-3">
+              {webItem}
               {aiFirst && aiItem}
-              {q.trim() && !loading && Object.keys(groups).length === 0 && !aiItem && (
+              {q.trim() && !loading && Object.keys(groups).length === 0 && !aiItem && !webItem && (
                 <Command.Empty className="py-10 text-center text-sm text-ink-3">没有找到「{q}」相关结果</Command.Empty>
               )}
               {Object.entries(groups).map(([group, items]) => (

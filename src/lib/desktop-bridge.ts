@@ -1,11 +1,18 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import type { NativeBrowserCapabilities, NativeBrowserStateEvent, NativeWebviewBounds } from "@/lib/browser/types";
 
 type TauriGlobal = {
   __TAURI__?: {
     core?: {
       invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    };
+    event?: {
+      listen?: <T = unknown>(
+        event: string,
+        handler: (ev: { payload: T }) => void,
+      ) => Promise<() => void>;
     };
   };
   __TAURI_INTERNALS__?: {
@@ -93,4 +100,93 @@ export function openLauncher(view: "home" | "settings") {
 
 export function openDataDir() {
   void invokeDesktop("open_data_dir");
+}
+
+// ── Tauri 原生多 WebView 内置浏览器桥接 ──
+
+export async function getNativeBrowserCapabilities(): Promise<NativeBrowserCapabilities | null> {
+  if (!isDesktopApp()) return null;
+  return invokeDesktop<NativeBrowserCapabilities>("browser_capabilities");
+}
+
+export async function nativeBrowserOpenTab(tabId: string, url: string, bounds: NativeWebviewBounds): Promise<boolean> {
+  const res = await invokeDesktop("browser_open_tab", { tabId, url, bounds });
+  return res !== null;
+}
+
+export async function nativeBrowserShowTab(tabId: string, bounds: NativeWebviewBounds): Promise<boolean> {
+  const res = await invokeDesktop("browser_show_tab", { tabId, bounds });
+  return res !== null;
+}
+
+export async function nativeBrowserHideAll(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_hide_all");
+}
+
+export async function nativeBrowserSyncBounds(tabId: string, bounds: NativeWebviewBounds): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_sync_bounds", { tabId, bounds });
+}
+
+export async function nativeBrowserNavigate(tabId: string, url: string): Promise<boolean> {
+  const res = await invokeDesktop("browser_navigate", { tabId, url });
+  return res !== null;
+}
+
+export async function nativeBrowserReload(tabId: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_reload", { tabId });
+}
+
+export async function nativeBrowserGoBack(tabId: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_go_back", { tabId });
+}
+
+export async function nativeBrowserGoForward(tabId: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_go_forward", { tabId });
+}
+
+export async function nativeBrowserCloseTab(tabId: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop("browser_close_tab", { tabId });
+}
+
+/** 订阅原生子 WebView 的导航 / 标题 / 加载状态同步事件 */
+export function subscribeNativeBrowserState(handler: (ev: NativeBrowserStateEvent) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const g = window as unknown as TauriGlobal;
+  const listen = g.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen<NativeBrowserStateEvent>("oa-browser-state", (event) => {
+    if (!disposed && event?.payload) handler(event.payload);
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+/** 在系统默认浏览器打开外部网址（桌面端走原生命令，Web 端走新标签页） */
+export function openInSystemBrowser(url: string) {
+  if (isDesktopApp()) {
+    void invokeDesktop("open_external_url", { url }).then((ok) => {
+      if (ok === null && typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }

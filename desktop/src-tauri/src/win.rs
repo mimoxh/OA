@@ -139,3 +139,13 @@ pub fn pick_folder(owner: isize, title: &str, initial: Option<&std::path::Path>)
 pub fn open_in_explorer(path: &std::path::Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
 }
+
+/// 通过 Windows 系统默认浏览器打开 http(s) URL（走 rundll32 url.dll 避免 cmd.exe 解释 & / | 等元字符）
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("无法唤起系统浏览器：{e}"))?;
+    Ok(())
+}
