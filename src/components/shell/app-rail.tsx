@@ -15,6 +15,8 @@ import {
   Link2,
   LogOut,
   MessageCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   PinOff,
   X,
   Search,
@@ -44,6 +46,8 @@ import { RECENT_DOC_EVENT } from "./rail-events";
 import { MobileTabBar } from "@/components/mobile/mobile-tab-bar";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { useAiPendingCount } from "@/components/ai-studio/pending-count";
+import { useBrowser } from "@/components/browser/browser-store";
+import { RailWebSection } from "@/components/browser/rail-web-section";
 
 export type ShellUser = {
   id: string;
@@ -60,6 +64,7 @@ function RailItem({
   label,
   active,
   badge,
+  expanded = false,
   onClick,
 }: {
   href?: string;
@@ -67,9 +72,23 @@ function RailItem({
   label: string;
   active?: boolean;
   badge?: ReactNode;
+  expanded?: boolean;
   onClick?: () => void;
 }) {
-  const body = (
+  const body = expanded ? (
+    <>
+      <span
+        className={cn(
+          "relative flex size-7 shrink-0 items-center justify-center rounded-md transition-colors [&>svg]:size-[18px]",
+          active ? "text-accent" : "text-ink-2",
+        )}
+      >
+        {icon}
+        {badge}
+      </span>
+      <span className={cn("min-w-0 flex-1 truncate text-[13px]", active ? "font-medium text-ink" : "text-ink-2")}>{label}</span>
+    </>
+  ) : (
     <>
       <span
         className={cn(
@@ -83,10 +102,12 @@ function RailItem({
       <span className={cn("max-w-full truncate px-0.5 text-[11px] leading-tight", active ? "text-ink" : "text-ink-2")}>{label}</span>
     </>
   );
-  const cls = "flex w-full flex-col items-center gap-0.5 py-1";
+  const cls = expanded
+    ? cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors", active ? "bg-active" : "hover:bg-hover")
+    : "flex w-full flex-col items-center gap-0.5 py-1";
   return href ? (
     // 由外层容器负责拖拽排序，链接本身不参与原生拖拽
-    <Link href={href} className={cls} draggable={false}>
+    <Link href={href} className={cls} draggable={false} onClick={onClick}>
       {body}
     </Link>
   ) : (
@@ -148,6 +169,8 @@ function badgeNode(n: number) {
     </span>
   ) : undefined;
 }
+const RAIL_EXPANDED_KEY = "oa.rail.expanded";
+
 export function AppRail({
   user,
   enabledApps,
@@ -165,10 +188,39 @@ export function AppRail({
 }) {
   const pathname = usePathname();
   const studio = useAiStudio();
+  const browser = useBrowser();
+  const browserActive = Boolean(browser?.activeTabId);
   const unread = useUnreadCount();
   const imUnread = useTotalUnread();
   // 「AI 协作」角标：本人待拍板的单步卡 + 复合计划卡（ai.pending / ai.changed 实时刷新）
   const aiPending = useAiPendingCount(!!studio?.enabled);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(RAIL_EXPANDED_KEY) === "1") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setExpanded(true);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--rail-w", expanded ? "12rem" : "4rem");
+  }, [expanded]);
+
+  const toggleExpanded = () => {
+    setExpanded((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem(RAIL_EXPANDED_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  };
+  const leaveBrowser = () => {
+    if (browser?.activeTabId) browser.deactivate();
+  };
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
   const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
@@ -287,12 +339,26 @@ export function AppRail({
   return (
     <>
     <MobileTabBar imUnread={imUnread} inboxUnread={unread} aiPending={aiPending} />
-      <aside data-tauri-drag-region className="sticky top-0 flex h-screen w-16 shrink-0 flex-col items-center border-r border-line bg-sidebar max-md:hidden">
-        <div className="pt-2">
+      <aside
+        data-tauri-drag-region
+        data-rail-expanded={expanded ? "1" : "0"}
+        className={cn(
+          "sticky top-0 flex h-screen shrink-0 flex-col border-r border-line bg-sidebar transition-[width] duration-150 max-md:hidden",
+          expanded ? "w-48 items-stretch" : "w-16 items-center",
+        )}
+      >
+        <div className={cn("flex pt-2", expanded ? "items-center justify-between px-2.5" : "justify-center")}>
           <Menu>
             <MenuTrigger asChild>
-              <button className="rounded-full hover:ring-2 hover:ring-line-strong" aria-label="账户">
+              <button
+                className={cn(
+                  "flex items-center gap-2 rounded-full hover:ring-2 hover:ring-line-strong",
+                  expanded && "min-w-0 flex-1 rounded-lg px-1 py-1 hover:bg-hover hover:ring-0",
+                )}
+                aria-label="账户"
+              >
                 <Avatar name={user.name} color={user.avatarColor} size={32} />
+                {expanded && <span className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-ink">{user.name}</span>}
               </button>
             </MenuTrigger>
             <MenuContent className="w-64" side="right" align="start">
@@ -306,10 +372,10 @@ export function AppRail({
               <MenuLabel>{user.roleName}</MenuLabel>
               <MenuSeparator />
               <MenuItem icon={<UserRound />} asChild>
-                <Link href="/settings/profile">个人资料</Link>
+                <Link href="/settings/profile" onClick={leaveBrowser}>个人资料</Link>
               </MenuItem>
               <MenuItem icon={<Settings />} asChild>
-                <Link href={settingsHref}>设置</Link>
+                <Link href={settingsHref} onClick={leaveBrowser}>设置</Link>
               </MenuItem>
               <MenuSeparator />
               <MenuItem
@@ -325,11 +391,33 @@ export function AppRail({
               </MenuItem>
             </MenuContent>
           </Menu>
+          {expanded && (
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              title="收起侧边栏"
+              aria-label="收起侧边栏"
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
+              data-rail-toggle
+            >
+              <PanelLeftClose className="size-4" />
+            </button>
+          )}
         </div>
 
         <nav className="mt-1 flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]">
           {entries.map((e) => {
-            const item = <RailItem href={e.href} icon={e.icon} label={e.label} active={e.active} badge={e.badge} />;
+            const item = (
+              <RailItem
+                href={e.href}
+                icon={e.icon}
+                label={e.label}
+                active={!browserActive && e.active}
+                badge={e.badge}
+                expanded={expanded}
+                onClick={leaveBrowser}
+              />
+            );
             const indicator = drop?.id === e.id && dragId !== e.id;
             return (
               <div
@@ -361,7 +449,7 @@ export function AppRail({
               </div>
             );
           })}
-          {docs.length > 0 && <div className="my-1 h-px w-8 shrink-0 bg-line" />}
+          {docs.length > 0 && <div className={cn("my-1 h-px shrink-0 bg-line", expanded ? "w-full" : "w-8")} />}
           {docs.map((d) => {
             const docHref = `/docs/${d.id}`;
             return (
@@ -369,7 +457,7 @@ export function AppRail({
                 key={d.id}
                 asChild
                 getItems={() => [
-                  { key: "open", label: "打开", icon: <FileText />, href: docHref },
+                  { key: "open", label: "打开", icon: <FileText />, href: docHref, onSelect: leaveBrowser },
                   { key: "open-new-tab", label: "在新标签页打开", icon: <ExternalLink />, href: docHref, external: true },
                   {
                     key: "copy-link",
@@ -389,14 +477,19 @@ export function AppRail({
                     href={docHref}
                     icon={<span className="text-[18px] leading-none">{docIcon(d)}</span>}
                     label={d.title || "无标题"}
-                    active={pathname === docHref}
+                    active={!browserActive && pathname === docHref}
+                    expanded={expanded}
+                    onClick={leaveBrowser}
                   />
                   <button
                     type="button"
                     aria-label={`关闭「${d.title || "无标题"}」`}
                     title="关闭"
                     onClick={() => closeDoc(d.id)}
-                    className="absolute right-1 top-0.5 hidden size-4 items-center justify-center rounded-full bg-white text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3"
+                    className={cn(
+                      "absolute hidden items-center justify-center rounded-full bg-white text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3",
+                      expanded ? "right-1.5 top-1/2 size-5 -translate-y-1/2" : "right-1 top-0.5 size-4",
+                    )}
                   >
                     <X />
                   </button>
@@ -404,12 +497,32 @@ export function AppRail({
               </ContextMenuArea>
             );
           })}
+          <RailWebSection expanded={expanded} />
         </nav>
 
         <div className="flex w-full flex-col items-center gap-0.5 px-1.5 pb-2">
-          {studio?.enabled && <RailItem icon={<Sparkles />} label="AI" active={studio.open} onClick={studio.toggle} />}
-          <RailItem icon={<Search />} label="搜索" onClick={() => openCommandPalette()} />
-          <RailItem href={settingsHref} icon={<Settings />} label="设置" active={pathname.startsWith("/settings")} />
+          {studio?.enabled && <RailItem icon={<Sparkles />} label="AI" active={studio.open} expanded={expanded} onClick={studio.toggle} />}
+          <RailItem icon={<Search />} label="搜索" expanded={expanded} onClick={() => openCommandPalette()} />
+          <RailItem
+            href={settingsHref}
+            icon={<Settings />}
+            label="设置"
+            active={!browserActive && pathname.startsWith("/settings")}
+            expanded={expanded}
+            onClick={leaveBrowser}
+          />
+          {!expanded && (
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              title="展开侧边栏"
+              aria-label="展开侧边栏"
+              className="mt-0.5 flex size-7 items-center justify-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
+              data-rail-toggle
+            >
+              <PanelLeftOpen className="size-4" />
+            </button>
+          )}
         </div>
       </aside>
     </>

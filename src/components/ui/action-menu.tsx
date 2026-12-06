@@ -242,6 +242,7 @@ export function renderActionMenuNodes(items: ActionMenuItem[], onClose: () => vo
               href={item.href}
               target="_blank"
               rel="noopener noreferrer"
+              data-external-only=""
               onClick={() => {
                 onClose();
                 item.onSelect?.();

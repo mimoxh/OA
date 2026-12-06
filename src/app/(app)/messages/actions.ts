@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { parseInput } from "@/lib/oa/validate";
+import { parseHttpUrl } from "@/lib/browser/url";
 import { actOnApproval } from "@/lib/services/approval";
 import {
   addGroupMembers,
@@ -363,6 +364,46 @@ export async function shareRefToChat(input: z.input<typeof shareRefSchema>) {
     );
     scheduleWebhooks(res.dto.id, true);
     return res;
+  });
+}
+
+const shareWebLinkSchema = z.object({
+  conversationId: z.string().min(1).optional(),
+  targetUserId: z.string().min(1).optional(),
+  url: z.string().trim().min(1).max(2048),
+  title: z.string().trim().max(160).optional(),
+  note: z.string().trim().max(1000, "附言不能超过 1000 字").optional(),
+});
+
+/** 从内置浏览器直接分享网页链接与标题到任意 IM 会话 */
+export async function shareWebLinkToChat(input: z.input<typeof shareWebLinkSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(shareWebLinkSchema, input);
+    if (!v.conversationId && !v.targetUserId) throw new Error("请选择要分享的会话或成员");
+    const parsed = parseHttpUrl(v.url);
+    if (!parsed) throw new Error("仅支持分享 http 或 https 网页链接");
+    const cleanUrl = parsed.toString();
+    const safeTitle = (v.title || parsed.host).replace(/[\[\]\r\n]/g, " ").trim() || parsed.host;
+    const lines = [`[${safeTitle}](${cleanUrl})`];
+    if (v.note) lines.push(v.note);
+    const content = {
+      type: "doc",
+      content: lines.map((line) => ({ type: "paragraph", content: [{ type: "text", text: line }] })),
+    };
+
+    const res = await db.$transaction(async (tx) => {
+      const conversationId = v.conversationId ?? (await getOrCreateDirect(tx, user.id, v.targetUserId!)).id;
+      const { dto, created } = await sendTextMessage(tx, {
+        conversationId,
+        senderId: user.id,
+        content,
+        clientMsgId: `share-web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      });
+      return { conversationId, dto, created };
+    });
+    scheduleWebhooks(res.dto.id, res.created);
+    scheduleAiReplies(res.dto.id, res.created);
+    return { conversationId: res.conversationId, dto: res.dto };
   });
 }
 

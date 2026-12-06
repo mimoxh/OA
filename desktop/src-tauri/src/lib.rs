@@ -1,3 +1,4 @@
+mod browser;
 mod config;
 mod datadir;
 mod server;
@@ -93,6 +94,7 @@ fn normalize_server_url(raw: &str) -> Result<Url, String> {
 
 /// 允许工作空间页面调用桌面桥接命令与拖动窗口，然后导航过去
 fn open_workspace(window: &WebviewWindow, url: Url) -> Result<(), String> {
+    browser::close_all_webviews(window.app_handle());
     let state = window.state::<AppState>();
     let origin = url.origin().ascii_serialization();
     let first_time = state.granted_origins.lock().unwrap().insert(origin.clone());
@@ -106,6 +108,8 @@ fn open_workspace(window: &WebviewWindow, url: Url) -> Result<(), String> {
                     .remote(format!("{origin}/*"))
                     .permission("core:window:allow-start-dragging")
                     .permission("core:window:allow-internal-toggle-maximize")
+                    .permission("core:event:allow-listen")
+                    .permission("core:event:allow-unlisten")
                     .permission("allow-set-unread-badge")
                     .permission("allow-show-native-notification")
                     .permission("allow-focus-main-window")
@@ -113,7 +117,18 @@ fn open_workspace(window: &WebviewWindow, url: Url) -> Result<(), String> {
                     .permission("allow-window-action")
                     .permission("allow-window-is-maximized")
                     .permission("allow-open-launcher")
-                    .permission("allow-open-data-dir"),
+                    .permission("allow-open-data-dir")
+                    .permission("allow-browser-capabilities")
+                    .permission("allow-browser-open-tab")
+                    .permission("allow-browser-show-tab")
+                    .permission("allow-browser-hide-all")
+                    .permission("allow-browser-sync-bounds")
+                    .permission("allow-browser-navigate")
+                    .permission("allow-browser-reload")
+                    .permission("allow-browser-go-back")
+                    .permission("allow-browser-go-forward")
+                    .permission("allow-browser-close-tab")
+                    .permission("allow-open-external-url"),
             )
             .map_err(|e| e.to_string())?;
     }
@@ -133,6 +148,7 @@ fn reveal_main_window(app: &AppHandle) {
 }
 
 fn show_launcher(app: &AppHandle, view: &str) {
+    browser::close_all_webviews(app);
     let state = app.state::<AppState>();
     *state.launcher_intent.lock().unwrap() = view.to_string();
     let url = state
@@ -502,13 +518,42 @@ pub fn run() {
             open_data_dir,
             set_unread_badge,
             show_native_notification,
-            focus_main_window
+            focus_main_window,
+            browser::browser_capabilities,
+            browser::browser_open_tab,
+            browser::browser_show_tab,
+            browser::browser_hide_all,
+            browser::browser_sync_bounds,
+            browser::browser_navigate,
+            browser::browser_reload,
+            browser::browser_go_back,
+            browser::browser_go_forward,
+            browser::browser_close_tab,
+            browser::open_external_url
         ])
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("desktop.json");
             let mut config = DesktopConfig::load(&config_path);
-            // 环境变量直连（开发调试用）
-            if let Some(url) = std::env::var("OA_SERVER_URL").ok().filter(|u| !u.trim().is_empty()) {
+            // 命令行 --server <url> 或环境变量 OA_SERVER_URL 直连远端 OA 服务器（如飞牛 NAS）
+            let cli_server = {
+                let mut args = std::env::args().skip(1);
+                let mut found: Option<String> = None;
+                while let Some(arg) = args.next() {
+                    if let Some(rest) = arg.strip_prefix("--server=") {
+                        found = Some(rest.to_string());
+                        break;
+                    }
+                    if arg == "--server" {
+                        found = args.next();
+                        break;
+                    }
+                }
+                found
+            };
+            if let Some(url) = cli_server
+                .or_else(|| std::env::var("OA_SERVER_URL").ok())
+                .filter(|u| !u.trim().is_empty())
+            {
                 if let Ok(url) = normalize_server_url(&url) {
                     config.mode = Some(Mode::Client);
                     config.server_url = Some(url.as_str().trim_end_matches('/').to_string());
@@ -532,6 +577,7 @@ pub fn run() {
                 browser_args.push_str(&secure_origins.join(","));
             }
 
+            app.manage(browser::BrowserTabsState::default());
             app.manage(AppState {
                 config: Mutex::new(config),
                 config_path,

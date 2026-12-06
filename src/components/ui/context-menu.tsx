@@ -228,6 +228,17 @@ const CLOSED_STATE: GlobalContextMenuState = {
 let state: GlobalContextMenuState = CLOSED_STATE;
 const listeners = new Set<() => void>();
 
+export type ExternalLinkMenuProvider = (href: string, target: HTMLElement | null) => ActionMenuItem[];
+let externalLinkMenuProvider: ExternalLinkMenuProvider | null = null;
+
+/** 注册外部链接右键菜单项注入器（由内置浏览器 Provider 挂载时注册） */
+export function registerExternalLinkContextMenu(provider: ExternalLinkMenuProvider | null): () => void {
+  externalLinkMenuProvider = provider;
+  return () => {
+    if (externalLinkMenuProvider === provider) externalLinkMenuProvider = null;
+  };
+}
+
 function emit() {
   for (const listener of [...listeners]) listener();
 }
@@ -307,7 +318,7 @@ export function useContextMenuProps<T extends HTMLElement = HTMLElement>(
         (item.kind === undefined || item.kind === "item") &&
         (item.key === "copy-sel" || item.key === "copy-selection" || item.key === "__ctx_copy_selection" || item.label === "复制选中文字"),
     );
-    const items: ActionMenuItem[] =
+    const baseItems: ActionMenuItem[] =
       opts?.selectionPolicy === "include-copy" && ctx.selectionText && !hasExplicitCopySelection
         ? [
             {
@@ -324,6 +335,11 @@ export function useContextMenuProps<T extends HTMLElement = HTMLElement>(
             ...rawItems,
           ]
         : rawItems;
+    const linkExtraItems = ctx.linkHref && externalLinkMenuProvider ? externalLinkMenuProvider(ctx.linkHref, ctx.target) : [];
+    const items: ActionMenuItem[] =
+      linkExtraItems.length > 0
+        ? [...baseItems, { kind: "separator", key: "__ctx_ext_link_sep" }, ...linkExtraItems]
+        : baseItems;
     const opened = openGlobalContextMenu({
       x: event.clientX,
       y: event.clientY,

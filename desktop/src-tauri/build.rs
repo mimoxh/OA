@@ -19,6 +19,17 @@ fn main() {
         "set_unread_badge",
         "show_native_notification",
         "focus_main_window",
+        "browser_capabilities",
+        "browser_open_tab",
+        "browser_show_tab",
+        "browser_hide_all",
+        "browser_sync_bounds",
+        "browser_navigate",
+        "browser_reload",
+        "browser_go_back",
+        "browser_go_forward",
+        "browser_close_tab",
+        "open_external_url",
     ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
