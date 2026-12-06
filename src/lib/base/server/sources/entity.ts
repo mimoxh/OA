@@ -33,6 +33,7 @@ import {
 } from "@/lib/docs/database/types";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { findBaseTable } from "../apps";
+import { loadLatestDeliverableSummaries } from "../deliverables";
 import { listViews } from "../views";
 import { BaseError, BaseNotImplementedError, registerRowSource, type BaseContext, type RowSource } from "../source";
 import { pmsMilestoneAdapter } from "../entities/pms-milestone";
@@ -309,6 +310,27 @@ function collectArrayIds(rows: readonly RowDTO[], fieldId: string): string[] {
   return [...ids];
 }
 
+/**
+ * 交付物列的值不在实体上：内存评估的筛选（为空 / 不为空）或排序用到交付物列时，
+ * 把各行最新版本的文件名放进精简行的属性里，引擎按文本判断。只用于评估，不出现在返回的行里。
+ */
+async function withDeliverableValues(ctx: BaseContext, tableRef: string, fields: FieldDefinition[], plan: EntityQueryPlan, rows: RowDTO[]): Promise<RowDTO[]> {
+  const deliverableIds = new Set(fields.filter((f) => f.type === "deliverable" && !f.deletedAt).map((f) => f.id));
+  if (!deliverableIds.size || !rows.length) return rows;
+  const referenced = new Set<string>();
+  for (const entry of plan.residualFilters) for (const f of isFilterGroup(entry) ? entry.any : [entry]) if (deliverableIds.has(f.propertyId)) referenced.add(f.propertyId);
+  for (const s of plan.residualSorts) if (deliverableIds.has(s.propertyId)) referenced.add(s.propertyId);
+  if (!referenced.size) return rows;
+  const summaries = await loadLatestDeliverableSummaries(ctx.client, "base", tableRef, rows.map((r) => r.id));
+  return rows.map((row) => {
+    const latest = summaries.get(row.id);
+    if (!latest) return row;
+    const properties = { ...row.properties };
+    for (const fieldId of referenced) if (latest[fieldId]) properties[fieldId] = latest[fieldId].fileName;
+    return { ...row, properties };
+  });
+}
+
 const SLIM_CAP = 5000;
 
 // ── 行源工厂 ──
@@ -367,10 +389,11 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
 
   async function evaluateRows(
     ctx: BaseContext,
+    tableRef: string,
     fields: FieldDefinition[],
     plan: EntityQueryPlan,
   ): Promise<{ rows: RowDTO[]; engineProps: PropertyDefinition[]; members: ReadonlyMap<string, PersonOption> }> {
-    const slim = await adapter.loadSlim(ctx, plan.where, SLIM_CAP);
+    const slim = await withDeliverableValues(ctx, tableRef, fields, plan, await adapter.loadSlim(ctx, plan.where, SLIM_CAP));
     const arrayFieldIds = fields.filter((f) => f.type === "relation" || (f.type === "person" && f.person?.multiple)).map((f) => f.id);
     const presentIds = arrayFieldIds.flatMap((id) => collectArrayIds(slim, id));
     const engineProps = fields.map((f) => engineDef(f, presentIds)).filter((d): d is PropertyDefinition => !!d);
@@ -418,7 +441,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
       total = await adapter.count(ctx, plan.where);
       pageIds = await adapter.findIds(ctx, plan.where, defaultOrder(plan.orderBy, adapter.defaultOrder ?? []), offset, limit);
     } else {
-      const evaluated = await evaluateRows(ctx, fields, plan);
+      const evaluated = await evaluateRows(ctx, tableRef, fields, plan);
       filteredSlim = evaluated.rows;
       total = evaluated.rows.length;
       pageIds = evaluated.rows.slice(offset, offset + limit).map((r) => r.id);
@@ -431,13 +454,14 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
     };
 
     if (q.aggregates && Object.keys(q.aggregates).length) {
-      page.aggregates = await computeAggregates(ctx, fields, plan, q.aggregates, filteredSlim);
+      page.aggregates = await computeAggregates(ctx, tableRef, fields, plan, q.aggregates, filteredSlim);
     }
     return page;
   }
 
   async function computeAggregates(
     ctx: BaseContext,
+    tableRef: string,
     fields: FieldDefinition[],
     plan: EntityQueryPlan,
     requested: Record<string, AggregateFunction>,
@@ -445,7 +469,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
   ): Promise<Record<string, number | string | null>> {
     let rows = filteredSlim;
     if (!rows) {
-      rows = (await evaluateRows(ctx, fields, { ...plan, residualFilters: [], residualSorts: [] })).rows;
+      rows = (await evaluateRows(ctx, tableRef, fields, { ...plan, residualFilters: [], residualSorts: [] })).rows;
     }
     const engineProps = rowsEngineProps(fields, rows);
     const byId = new Map(engineProps.map((p) => [p.id, p]));
@@ -542,7 +566,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
     }
 
     // 慢路径：内存分组
-    const { rows: slim, members } = await evaluateRows(ctx, fields, plan);
+    const { rows: slim, members } = await evaluateRows(ctx, tableRef, fields, plan);
     overall = slim.length;
     const buckets = new Map<string | null, RowDTO[]>();
     for (const row of slim) {

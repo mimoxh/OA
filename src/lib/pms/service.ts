@@ -7,10 +7,12 @@ import { formatDate, parseDateInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
+import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { assertEditTasks, assertManageProject, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import { nextTaskNo } from "@/lib/pms/task-no";
 import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-access";
+import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 
@@ -321,6 +323,8 @@ export async function deleteTask(client: DbClient, user: ServiceActor, taskId: s
   if (t.parentId) await audit(client, { entityType: "task", entityId: t.parentId, action: "subtask", detail: `删除了子任务「${t.title}」`, userId: user.id });
   if (t.projectId) await audit(client, { entityType: "project", entityId: t.projectId, action: "task_deleted", detail: t.title, userId: user.id });
   else await audit(client, { entityType: "task", entityId: t.id, action: "task_deleted", detail: t.title, userId: user.id });
+  // 任务没有回收站：连同子任务的交付物版本一起彻底清除（放在最后，磁盘文件只在前面的写入都成功后才删）
+  await purgeRowDeliverables(client, PMS_TASK_TABLE, ids);
   return { projectId: t.projectId, parentId: t.parentId };
 }
 

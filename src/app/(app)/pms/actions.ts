@@ -12,6 +12,8 @@ import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";
 import { createProjectSpace, syncProjectSpaceMember } from "@/lib/pms/space";
 import * as pmsService from "@/lib/pms/service";
+import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
+import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -84,6 +86,8 @@ export async function deleteProject(id: string) {
       await tx.comment.deleteMany({ where: { targetType: "task", targetId: { in: taskIds } } });
       await tx.project.delete({ where: { id } });
       await audit(tx, { entityType: "project", entityId: id, action: "deleted", detail: p.name, userId: user.id });
+      // 项目下的任务随项目级联删除，它们的交付物版本与文件一并清除
+      await purgeRowDeliverables(tx, PMS_TASK_TABLE, taskIds);
     });
     revalidatePms();
   });

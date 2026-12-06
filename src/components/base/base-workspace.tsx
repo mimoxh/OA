@@ -27,7 +27,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import type { ActionMenuItem } from "@/components/ui/action-menu";
 import { cn } from "@/lib/utils";
-import { makeId } from "@/lib/docs/database/engine";
+import { checkSystemFieldLocks, makeId } from "@/lib/base/core/fields";
 import {
   VIEW_TYPE_LABEL,
   flatFilters,
@@ -240,6 +240,12 @@ export function BaseWorkspace({
 
   const saveFields = useCallback(
     async (fields: FieldDefinition[], views?: ViewDefinition[]) => {
+      // 系统字段保护锁（core 的 checkSystemFieldLocks，与服务端校验同一套规则）：提交前先拦下，免得白跑一次请求
+      const lockError = table ? checkSystemFieldLocks(table.fields, fields) : null;
+      if (lockError) {
+        toast.error(lockError);
+        return null;
+      }
       try {
         return await data.saveFields(fields, views);
       } catch (e) {
@@ -247,7 +253,7 @@ export function BaseWorkspace({
         return null;
       }
     },
-    [data, handleSchemaError],
+    [data, handleSchemaError, table],
   );
 
   // ── 视图更新：auto 直接落库；draft 只写会话草稿 ──
@@ -305,9 +311,10 @@ export function BaseWorkspace({
       widths: {},
     };
     try {
-      const saved = await client.saveView(newView, scope);
-      upsertViewLocal({ ...newView, ...saved });
-      handleSelectView(newView.id);
+      // 服务端模式由服务端分配视图 id：本地列表与选中都以返回的视图为准
+      const saved = { ...newView, ...(await client.saveView(newView, scope)) };
+      upsertViewLocal(saved);
+      handleSelectView(saved.id);
     } catch (e) {
       void handleSchemaError(e).catch(() => {});
     }
@@ -344,16 +351,16 @@ export function BaseWorkspace({
         };
         delete copy.ownerId;
         delete copy.preset;
-        const saved = await client.saveView(copy, "shared", { afterViewId: v.id });
-        upsertViewLocal({ ...copy, ...saved }, v.id);
-        handleSelectView(copy.id);
+        const saved = { ...copy, ...(await client.saveView(copy, "shared", { afterViewId: v.id })) };
+        upsertViewLocal(saved, v.id);
+        handleSelectView(saved.id);
         toast.success(`已复制视图「${copy.name}」`);
       } else {
         // 非管理员：复制为自己的个人视图
         const copy = toPersonalView(v, { id: makeId("view"), userId, name: `${v.name}（副本）` });
-        const saved = await client.saveView(copy, "personal");
-        upsertViewLocal({ ...copy, ...saved });
-        handleSelectView(copy.id);
+        const saved = { ...copy, ...(await client.saveView(copy, "personal")) };
+        upsertViewLocal(saved);
+        handleSelectView(saved.id);
         toast.success(`已复制视图「${copy.name}」`);
       }
     } catch (e) {
@@ -887,10 +894,10 @@ export function BaseWorkspace({
                 void (async () => {
                   const personal = toPersonalView(activeView, { id: makeId("view"), userId });
                   try {
-                    const saved = await client.saveView(personal, "personal");
-                    upsertViewLocal({ ...personal, ...saved });
+                    const saved = { ...personal, ...(await client.saveView(personal, "personal")) };
+                    upsertViewLocal(saved);
                     setDrafts((prev) => clearViewDraft(prev, baseActiveView.id));
-                    handleSelectView(personal.id);
+                    handleSelectView(saved.id);
                     toast.success("已另存为个人视图");
                   } catch (e) {
                     void handleSchemaError(e).catch(() => {});

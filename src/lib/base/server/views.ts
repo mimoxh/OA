@@ -23,6 +23,7 @@ export function presetViews(tableRef: string): ViewDefinition[] {
   return template.views.map((v) => {
     const view = emptyView(`${PRESET_VIEW_PREFIX}${v.key}`, v.name, v.type);
     view.scope = "shared";
+    view.preset = true;
     const c = v.config ?? {};
     if (Array.isArray(c.filters)) view.filters = c.filters as ViewFilterEntry[];
     if (Array.isArray(c.sorts)) view.sorts = c.sorts as ViewSort[];

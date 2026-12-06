@@ -59,7 +59,8 @@ export function viewPersistMode(view: ViewDefinition, access: ViewAccess): ViewP
 export function viewSaveTargets(view: ViewDefinition, access: ViewAccess): { personal: boolean; shared: boolean } {
   return {
     personal: access.personalViews,
-    shared: canManageSharedViews(access) && viewScopeOf(view) === "shared",
+    // 预置视图只读（服务端拒绝覆盖保存），调整只能另存
+    shared: canManageSharedViews(access) && viewScopeOf(view) === "shared" && !isPresetView(view),
   };
 }
 

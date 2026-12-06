@@ -5,7 +5,7 @@
  */
 import "./sources/entity";
 import { getDisabledApps } from "@/lib/apps-store";
-import { isBaseKey, type FieldDefinition, type RowInput, type RowPage, type RowPatch, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
+import { BASE_CUSTOM_FIELD_TYPES, isBaseKey, type FieldDefinition, type RowDTO, type RowInput, type RowPage, type RowPatch, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
 import { isBuiltinAppKey } from "@/lib/base/core/builtin-apps";
 import { DATABASE_LIMITS } from "@/lib/docs/database/types";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
@@ -52,16 +52,19 @@ export async function resolveTable(ctx: BaseContext, appKey: string, tableKey: s
   return { tableRef, table, source };
 }
 
-export async function loadTablePayload(ctx: BaseContext, appKey: string, tableKey: string): Promise<TablePayload> {
+/** 表结构接口的响应：表结构 + 视图 + 成员，另带当前用户 id（前端据此识别自己的个人视图、本地解析 @me） */
+export type BaseTablePayload = TablePayload & { currentUserId: string };
+
+export async function loadTablePayload(ctx: BaseContext, appKey: string, tableKey: string): Promise<BaseTablePayload> {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const payload = await source.loadTable(ctx, tableRef);
   if (!payload) throw new BaseError(404, "表不存在");
-  return payload;
+  return { ...payload, currentUserId: ctx.user.id };
 }
 
 // ── 表结构保存 ──
 
-const CUSTOM_FIELD_TYPES = new Set(["text", "number", "select", "multi_select", "date", "checkbox", "url", "person", "deliverable"]);
+const CUSTOM_FIELD_TYPES = new Set<string>(BASE_CUSTOM_FIELD_TYPES);
 const CUSTOM_ID = /^[A-Za-z0-9_-]{1,40}$/;
 
 async function publishTableStructureChanged(ctx: BaseContext, tableRef: string) {
@@ -73,8 +76,11 @@ async function publishTableStructureChanged(ctx: BaseContext, tableRef: string) 
   }
 }
 
-/** 保存表结构（自定义列 + 系统字段改名覆盖）：需要 pms:manage；乐观锁版本冲突 409 */
-export async function saveFields(ctx: BaseContext, appKey: string, tableKey: string, body: { revision?: unknown; fields?: unknown }): Promise<TablePayload> {
+/**
+ * 保存表结构（自定义列 + 系统字段改名覆盖）：需要 pms:manage；乐观锁版本冲突 409。
+ * 自定义列带 deletedAt 表示移入「已删除字段」（软删除，值保留），deletedAt 为空表示恢复；请求里缺席的旧自定义列同样软删除。
+ */
+export async function saveFields(ctx: BaseContext, appKey: string, tableKey: string, body: { revision?: unknown; fields?: unknown }): Promise<BaseTablePayload> {
   const { tableRef, table } = await resolveTable(ctx, appKey, tableKey);
   const template = getTableTemplate(tableRef);
   if (!template) throw new BaseError(404, "表不存在");
@@ -127,7 +133,9 @@ export async function saveFields(ctx: BaseContext, appKey: string, tableKey: str
       if (field.options.length > DATABASE_LIMITS.options) throw new BaseError(422, `选项不能超过 ${DATABASE_LIMITS.options} 个`);
       if (new Set(field.options.map((o) => o.id)).size !== field.options.length) throw new BaseError(422, "选项 id 重复");
     }
-    delete field.deletedAt;
+    // 软删除沿用已有的删除时间；deletedAt 为空（null / 缺省）即恢复
+    if (typeof raw.deletedAt === "string" && raw.deletedAt) field.deletedAt = existing?.deletedAt || raw.deletedAt;
+    else delete field.deletedAt;
     customCount += 1;
     if (customCount > DATABASE_LIMITS.properties) throw new BaseError(422, `自定义列不能超过 ${DATABASE_LIMITS.properties} 个`);
     keptCustom.set(id, field);
@@ -175,7 +183,7 @@ export async function queryRows(ctx: BaseContext, appKey: string, tableKey: stri
     limit: typeof body.limit === "number" ? body.limit : undefined,
     groupPropertyId: typeof body.groupPropertyId === "string" ? body.groupPropertyId : undefined,
     groupKey: body.groupKey === null || typeof body.groupKey === "string" ? (body.groupKey as string | null) : undefined,
-    scope: body.scope && typeof body.scope === "object" ? (body.scope as Record<string, string>) : undefined,
+    scope: sanitizeScope(body.scope),
     aggregates: sanitizeAggregates(body.aggregates),
   };
   const sourceWithAggregates = source as RowSource & Partial<EntityRowSource>;
@@ -215,11 +223,44 @@ async function publishRows(tableRef: string, userIds: string[], rowIds: string[]
   }
 }
 
-export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput) {
+/** 请求里的 scope：只保留字符串值 */
+export function sanitizeScope(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) if (typeof v === "string" && v) out[k] = v;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * 表的固定范围（如项目页里的任务表 { projectId }）作为新行的默认值：键与系统字段的 system.key 同名时，
+ * 关联字段写进 relations、其余写进 properties；请求里显式给出的值优先，和系统字段无关的键（如 standalone）忽略。
+ */
+function applyScopeDefaults(tableRef: string, input: RowInput, scope: Record<string, string> | undefined): RowInput {
+  if (!scope) return input;
+  const fields = getTableTemplate(tableRef)?.fields ?? [];
+  const properties = { ...input.properties };
+  const relations = { ...input.relations };
+  for (const [key, value] of Object.entries(scope)) {
+    const field = fields.find((f) => f.system?.key === key);
+    if (field?.type === "relation" && relations[field.id] === undefined) relations[field.id] = [value];
+    else if (field && field.type !== "relation" && properties[field.id] === undefined) properties[field.id] = value;
+  }
+  return { ...input, properties, relations };
+}
+
+export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput, scope?: Record<string, string>) {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
-  const row = await inTransaction(ctx, (tx) => source.create(tx, tableRef, input));
+  const data = applyScopeDefaults(tableRef, input, scope);
+  const row = await inTransaction(ctx, (tx) => source.create(tx, tableRef, data));
   await publishRows(tableRef, await audienceOf(ctx, tableRef, source, [row.id]), [row.id]);
   return row;
+}
+
+/** 按 id 批量取行（单行刷新、交付物提交后回读）：只返回当前用户可见的行，顺序与 rowIds 一致 */
+export async function getRows(ctx: BaseContext, appKey: string, tableKey: string, rowIds: string[]): Promise<RowDTO[]> {
+  const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
+  if (rowIds.length > DATABASE_LIMITS.bulk) throw new BaseError(422, `单次最多读取 ${DATABASE_LIMITS.bulk} 行`);
+  return source.getRows(ctx, tableRef, rowIds);
 }
 
 export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch) {

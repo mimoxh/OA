@@ -334,7 +334,7 @@ describe("交付物与 imSource", () => {
     const [fresh] = await ((await resolveRowSource(db, { tableKind: "base", tableRef: "pms.task" }))!.getRows(alice(), "pms.task", [row.id]));
     const d = fresh.deliverables?.sys_deliverable;
     assert.equal(d?.version, 2);
-    assert.equal(d?.versionLabel, "V2");
+    assert.equal(d?.versionLabel, "第二版");
     assert.equal(d?.totalVersions, 2);
     assert.equal(d?.fileName, "v2.pdf");
     assert.equal(fresh.imSource, null);

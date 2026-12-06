@@ -4,9 +4,10 @@
  * 不依赖 next/*，可以在数据库事务、协同服务与测试里直接使用。
  */
 import type { ScopeSubject } from "@/lib/auth/data-scope";
-import type { RowDTO, RowInput, RowPage, RowPatch, RowRef, TablePayload, TableRef, ViewQuery } from "@/lib/base/core/types";
+import { isBuiltinAppKey } from "@/lib/base/core/builtin-apps";
+import { parseBaseTableRef, type RowDTO, type RowInput, type RowPage, type RowPatch, type RowRef, type TablePayload, type TableRef, type ViewQuery } from "@/lib/base/core/types";
 import type { DbClient } from "@/lib/db";
-import { findBaseTable } from "./apps";
+import { ensureBuiltinApp, findBaseTable } from "./apps";
 
 export type BaseUser = ScopeSubject & { name: string; permissions: readonly string[] };
 
@@ -77,16 +78,30 @@ export async function getRowSource(kind: RowSourceKind): Promise<RowSource | nul
   const registered = sources.get(kind);
   if (registered) return registered;
   const loader = loaders.get(kind);
-  if (!loader) return null;
-  const source = await loader();
-  if (!sources.has(kind)) sources.set(kind, source);
-  return sources.get(kind) ?? source;
+  if (loader) {
+    const source = await loader();
+    if (!sources.has(kind)) sources.set(kind, source);
+    return sources.get(kind) ?? source;
+  }
+  if (kind.startsWith("entity:")) {
+    // 实体行源（entity:pms.task 等）由 sources/entity 在模块加载时统一登记；交付物、检索、AI 等调用方不必先导入它，
+    // 第一次解析到任一实体表时按需导入（动态 import，避免与本模块形成静态循环依赖）
+    await import("./sources/entity");
+    return sources.get(kind) ?? null;
+  }
+  return null;
 }
 
 /** 一张表由哪个行源负责；Base 表未登记或所属应用已停用时返回 null */
 export async function rowSourceKindOf(client: DbClient, table: TableRef): Promise<RowSourceKind | null> {
   if (table.tableKind === "doc") return "doc";
-  const row = await findBaseTable(client, table.tableRef);
+  let row = await findBaseTable(client, table.tableRef);
+  const parsed = row ? null : parseBaseTableRef(table.tableRef);
+  if (parsed && isBuiltinAppKey(parsed.appKey)) {
+    // 内置应用（如 pms）可能先被交付物、检索等入口访问，此时还没有经过 Base 接口建档：幂等补建后再查
+    await ensureBuiltinApp(client, parsed.appKey);
+    row = await findBaseTable(client, table.tableRef);
+  }
   if (!row || !row.app.enabled) return null;
   if (row.source === "native") return "native";
   return row.entityKey ? `entity:${row.entityKey}` : null;

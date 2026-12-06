@@ -35,9 +35,11 @@ import {
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
 import type { FieldDefinition, FieldType, RowDTO, TableRef } from "@/lib/base/core/types";
-import { effectiveFieldType, fieldCellValue } from "../lib/engine-bridge";
+import { effectiveFieldType, fieldCellValue, fieldLookupTexts } from "../lib/engine-bridge";
 import { isMultiPersonField, personIds } from "../lib/field-rules";
-import { BASE_CELLS, baseCellValue, hasBaseCell } from "./registry";
+import { DeliverableCell } from "./deliverable-cell";
+import { DocLinkCell, TextWithDocLinks } from "./doc-link-cell";
+import { baseCellValue } from "./registry";
 
 export function FieldTypeIcon({ type, className = "size-3.5" }: { type: FieldType; className?: string }) {
   switch (type) {
@@ -136,64 +138,44 @@ export function BaseCell({
   const [editing, setEditing] = useState(false);
   const val = fieldCellValue(row, def);
 
-  // 注册表里的扩展单元格（url / deliverable）：展示交给注册的组件，编辑仍用行内输入
-  if (hasBaseCell(def.type)) {
-    const Registered = BASE_CELLS[def.type];
-    const value = baseCellValue(def.type, def, row);
-    const editable = canWrite && def.type === "url";
-    if (editing && editable) {
-      return (
-        <InlineTextInput
-          initial={typeof value === "string" ? value : ""}
-          placeholder={def.type === "url" ? "https://..." : ""}
-          onCommit={(raw) => {
-            setEditing(false);
-            const trimmed = raw.trim();
-            if (!trimmed) {
-              if (value) onUpdateProperty(def.id, null);
-              return;
-            }
-            if (trimmed !== value) onUpdateProperty(def.id, trimmed);
+  // 链接字段：展示与编辑都交给 DocLinkCell（云文档智能胶囊 + 右侧快速预览；可编辑时点「添加 / 修改」或双击唤起二合一选择器）
+  if (def.type === "url") {
+    const value = baseCellValue("url", def, row);
+    if (!value && !canWrite) return <span className="text-xs text-ink-3">{compact ? "" : "—"}</span>;
+    return (
+      <div className="flex min-h-[24px] min-w-0 items-center text-xs">
+        <DocLinkCell
+          table={table}
+          field={def}
+          row={row}
+          value={value}
+          editable={canWrite}
+          variant={variant}
+          onChange={(next) => {
+            const v = next?.trim() || null;
+            if (v !== value) onUpdateProperty(def.id, v);
           }}
-          onCancel={() => setEditing(false)}
         />
-      );
-    }
-    const rendered = (
-      <Registered
+      </div>
+    );
+  }
+
+  // 交付物字段：DeliverableCell 按表引用（云文档为 { doc, 数据库 id }，Base 为 { base, "pms.task" }）+ 行 id + 字段 id 定位版本链；
+  // 提交 / 撤回版本后回调 onRowChanged，由数据层单行回读最新摘要
+  if (def.type === "deliverable") {
+    const cell = (
+      <DeliverableCell
         table={table}
         field={def}
         row={row}
-        value={value as never}
+        value={baseCellValue("deliverable", def, row)}
         editable={canWrite}
         variant={variant}
-        onChange={
-          (def.type === "deliverable"
-            ? () => onRowChanged?.()
-            : (v: string | null) => onUpdateProperty(def.id, v)) as never
-        }
+        onChange={() => onRowChanged?.()}
       />
     );
-    if (!value) {
-      return (
-        <button
-          type="button"
-          disabled={!editable}
-          onClick={() => editable && setEditing(true)}
-          className="flex min-h-[24px] w-full items-center text-left text-xs text-ink-3"
-        >
-          <span className="truncate">{compact ? "" : "—"}</span>
-        </button>
-      );
-    }
-    return (
-      <div
-        onClick={() => editable && setEditing(true)}
-        className={cn("flex min-h-[24px] min-w-0 items-center gap-1 text-xs", editable && "cursor-text")}
-      >
-        {rendered}
-      </div>
-    );
+    // detail（行详情）里直接内联整块交付物面板，不套单行容器
+    return variant === "detail" ? cell : <div className="flex min-h-[24px] min-w-0 items-center text-xs">{cell}</div>;
   }
 
   // Title cell
@@ -288,15 +270,15 @@ export function BaseCell({
     );
   }
 
-  // 查找引用：只读的引用值小牌（标量或数组）
+  // 查找引用：只读的引用值小牌（core 计算好的 row.lookups，每个引用值一块）
   if (def.type === "lookup") {
-    if (val === undefined) return <span className="text-xs text-ink-3">{compact ? "" : "—"}</span>;
-    const items = Array.isArray(val) ? val : [val];
+    const items = fieldLookupTexts(row, def);
+    if (!items.length) return <span className="text-xs text-ink-3">{compact ? "" : "—"}</span>;
     return (
       <span className="flex flex-wrap items-center gap-1">
-        {items.map((v, i) => (
+        {items.map((text, i) => (
           <span key={i} className="inline-flex items-center rounded bg-sidebar px-1.5 py-0.5 text-xs text-ink-2">
-            {typeof v === "boolean" ? (v ? "是" : "否") : String(v)}
+            {text}
           </span>
         ))}
       </span>
@@ -372,6 +354,25 @@ export function BaseCell({
         >
           {val.toLocaleString("zh-CN", { maximumFractionDigits: 6 })}
         </button>
+      );
+    }
+    if (def.type === "text" && typeof val === "string") {
+      // 文本只读态：其中的站内文档链接（/docs/<id>）渲染成飞书式智能文档胶囊（点胶囊预览，点其余位置进入编辑）
+      return (
+        <div
+          role={canWrite ? "button" : undefined}
+          tabIndex={canWrite ? 0 : undefined}
+          onClick={() => canWrite && setEditing(true)}
+          onKeyDown={(e) => {
+            if (canWrite && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              setEditing(true);
+            }
+          }}
+          className={cn("flex min-h-[24px] w-full min-w-0 items-center text-left text-xs text-ink", canWrite && "cursor-text")}
+        >
+          <TextWithDocLinks text={val} className={variant === "detail" ? undefined : "min-w-0 truncate whitespace-nowrap"} />
+        </div>
       );
     }
     return (

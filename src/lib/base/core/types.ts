@@ -91,6 +91,19 @@ export function isReadonlyFieldType(type: FieldType): boolean {
   return READONLY_FIELD_TYPES.includes(type);
 }
 
+/** Base 实体表里用户可以新增的扩展列类型（值存放在实体的 ext 里；服务端按它校验，前端按它提供可选类型） */
+export const BASE_CUSTOM_FIELD_TYPES = [
+  "text",
+  "number",
+  "select",
+  "multi_select",
+  "date",
+  "checkbox",
+  "url",
+  "person",
+  "deliverable",
+] as const satisfies readonly FieldType[];
+
 export interface FieldRelationConfig extends RelationConfig {
   /** 关联数量上限，缺省为 many */
   limit?: "one" | "many";
@@ -210,10 +223,12 @@ export interface ViewDefinition extends Omit<DatabaseView, "type"> {
   /** 个人视图的所有者 */
   ownerId?: string | null;
   sortOrder?: number;
+  /** 应用模板的预置视图（id 为 preset_<key>）：只读，不能改名、删除或覆盖保存，可另存为个人视图 */
+  preset?: boolean;
 }
 
 /** BaseView.config 中保存的部分：视图定义去掉独立成列的字段 */
-export type ViewConfig = Omit<ViewDefinition, "id" | "name" | "type" | "scope" | "ownerId" | "sortOrder">;
+export type ViewConfig = Omit<ViewDefinition, "id" | "name" | "type" | "scope" | "ownerId" | "sortOrder" | "preset">;
 
 export const BASE_PAGE_SIZE = { default: 100, max: 500 } as const;
 

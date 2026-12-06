@@ -4,7 +4,7 @@
  */
 import { format } from "date-fns";
 import type { Prisma } from "@/generated/prisma/client";
-import type { FieldDefinition, RowDTO, RowInput, RowPatch } from "@/lib/base/core/types";
+import type { DeliverableSummary, FieldDefinition, RowDTO, RowInput, RowPatch } from "@/lib/base/core/types";
 import { isSystemFieldId } from "@/lib/base/templates";
 import { validatePropertyValue } from "@/lib/docs/database/engine";
 import { isReadonlyFieldType } from "@/lib/base/core/types";
@@ -14,6 +14,7 @@ import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
 import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
+import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
 import { BaseError, type BaseContext } from "../source";
@@ -227,22 +228,9 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
   const byId = new Map(rows.map((t) => [t.id, t]));
   const perms = await batchPerms(ctx, rows);
 
-  // 交付物：最新版本 + 版本数（一次查询 + 一次 groupBy）
+  // 交付物：交给交付物服务批量取最新版本摘要（中文版本号「第三版」与总版本数，与交付物面板 / 检索一致）
   const deliverableFields = fields.filter((f) => f.type === "deliverable" && !f.deletedAt).map((f) => f.id);
-  const latestByKey = new Map<string, { version: number; fileName: string; ext: string; family: string; mediaType: string; size: number; note: string | null; createdById: string; createdAt: Date; id: string }>();
-  const countByKey = new Map<string, number>();
-  if (deliverableFields.length) {
-    const latest = await ctx.client.baseDeliverableVersion.findMany({
-      where: { tableKind: "base", tableRef, rowId: { in: ids }, fieldId: { in: deliverableFields }, isLatest: true, deletedAt: null },
-    });
-    for (const v of latest) latestByKey.set(`${v.rowId}\n${v.fieldId}`, v);
-    const counts = await ctx.client.baseDeliverableVersion.groupBy({
-      by: ["rowId", "fieldId"],
-      where: { tableKind: "base", tableRef, rowId: { in: ids }, fieldId: { in: deliverableFields }, deletedAt: null },
-      _count: { _all: true },
-    });
-    for (const c of counts) countByKey.set(`${c.rowId}\n${c.fieldId}`, c._count._all);
-  }
+  const summaries = deliverableFields.length ? await loadLatestDeliverableSummaries(ctx.client, "base", tableRef, ids) : new Map<string, Record<string, DeliverableSummary>>();
 
   const customFields = fields.filter((f) => !isSystemFieldId(f.id));
   const liveCustomIds = new Set(customFields.filter((f) => !f.deletedAt).map((f) => f.id));
@@ -264,25 +252,7 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
     delete properties.sys_milestone;
     delete properties.sys_parent;
     const deliverables: RowDTO["deliverables"] = {};
-    for (const fid of deliverableFields) {
-      const v = latestByKey.get(`${id}\n${fid}`);
-      deliverables[fid] = v
-        ? {
-            latestVersionId: v.id,
-            version: v.version,
-            versionLabel: `V${v.version}`,
-            fileName: v.fileName,
-            ext: v.ext,
-            family: v.family,
-            mediaType: v.mediaType,
-            size: v.size,
-            note: v.note,
-            createdById: v.createdById,
-            createdAt: v.createdAt.toISOString(),
-            totalVersions: countByKey.get(`${id}\n${fid}`) ?? v.version,
-          }
-        : null;
-    }
+    for (const fid of deliverableFields) deliverables[fid] = summaries.get(id)?.[fid] ?? null;
     const row: RowDTO = {
       ...slim,
       properties,
@@ -342,9 +312,11 @@ function validateCustomValues(fields: FieldDefinition[], ext: Record<string, unk
   }
 }
 
+/** 表格里「新建记录」先插入空行、再在单元格里填写标题：空标题先用占位名 */
+const UNTITLED_TASK_TITLE = "未命名任务";
+
 async function create(ctx: BaseContext, _tableRef: string, input: RowInput, fields: FieldDefinition[]): Promise<string> {
-  const title = (input.title ?? "").trim();
-  if (!title) throw new BaseError(422, "请填写任务标题");
+  const title = (input.title ?? "").trim() || UNTITLED_TASK_TITLE;
   const properties = input.properties ?? {};
   checkReadonlyWrites(fields, properties);
   const { input: taskInput, ext } = mapTaskInput(properties);

@@ -7,7 +7,7 @@
 import type { DbClient } from "@/lib/db";
 import type { TableKind } from "@/lib/base/core/types";
 import { chunkText, contentHash, rankHybrid, runWithEmbeddingModel, SEMANTIC_CANDIDATE_LIMIT, SEMANTIC_CHUNK_CHARS, type EmbeddingModel, type EmbeddingStore } from "@/lib/ai/semantic-core";
-import { filterVisibleRows, resolveRowSource, type BaseContext, type BaseUser } from "./source";
+import { filterVisibleRows, resolveRowSource, type BaseContext, type BaseUser, type RowSource } from "./source";
 import { formatVersionLabel, getVisibleDeliverable } from "./deliverables";
 
 export type DeliverableSearchHit = {
@@ -200,13 +200,11 @@ export async function searchDeliverables(client: DbClient, user: BaseUser, query
     const texts = new Map(
       (await client.baseDeliverableVersion.findMany({ where: { id: { in: cut.map((c) => c.row.id) } }, select: { id: true, text: true } })).map((t) => [t.id, t.text]),
     );
-    const hrefOf = new Map<string, string>();
+    // 行源按表解析一次，行链接按行生成（同一张表里不同行的链接不同）
+    const sourceOf = new Map<string, RowSource | null>();
     for (const c of cut) {
       const key = `${c.row.tableKind}\n${c.row.tableRef}`;
-      if (!hrefOf.has(key)) {
-        const source = await resolveRowSource(client, { tableKind: c.row.tableKind as TableKind, tableRef: c.row.tableRef });
-        hrefOf.set(key, source ? source.rowHref(c.row.tableRef, { id: c.row.rowId }) : "");
-      }
+      if (!sourceOf.has(key)) sourceOf.set(key, await resolveRowSource(client, { tableKind: c.row.tableKind as TableKind, tableRef: c.row.tableRef }));
     }
     const hits = cut.map((c) => {
       const hit = baseHit(c.row, c.historical);
@@ -217,7 +215,8 @@ export async function searchDeliverables(client: DbClient, user: BaseUser, query
       else if (c.row.fileName.toLowerCase().includes(q.toLowerCase())) snippet = snippetOf(`${c.row.fileName} ${text}`, q);
       else if (c.passage) snippet = snippetOf(c.passage.slice(c.passage.indexOf("\n") + 1), "");
       else snippet = snippetOf(text || c.row.note || c.row.fileName, q);
-      const base = hrefOf.get(`${c.row.tableKind}\n${c.row.tableRef}`) ?? "";
+      const source = sourceOf.get(`${c.row.tableKind}\n${c.row.tableRef}`);
+      const base = source ? source.rowHref(c.row.tableRef, { id: c.row.rowId }) : "";
       const href = `${base}${base.includes("?") ? "&" : "?"}deliverable=${c.row.id}`;
       return { ...hit, matchedBy: c.matchedBy, similarity: c.similarity, rerankScore: c.rerankScore, passage: c.passage, snippet, href } satisfies DeliverableSearchHit;
     });

@@ -320,6 +320,8 @@ export interface DatabasePayload {
   canWrite: boolean;
   /** Referenced relation target databases for pickers and rollup config */
   relatedDatabases: Record<string, TargetDatabaseSummary>;
+  /** 当前查看者的用户 id：前端本地求值时把成员筛选里的 @me 解析成本人 */
+  viewerId?: string;
 }
 
 export interface SchemaHistorySummary {

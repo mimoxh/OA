@@ -3,6 +3,7 @@
  * 纯函数，客户端与服务端共用，不依赖 next/* 与数据库。
  */
 import { safeHref } from "@/lib/simple-markdown";
+import { isInternalDocPath, isInternalSitePath } from "./fields";
 
 /** /docs/ 下不是文档 id 的保留路径 */
 export const DOC_RESERVED_SLUGS: readonly string[] = ["trash", "graph", "new", "spaces", "templates"];
@@ -85,7 +86,9 @@ export function normalizeLinkInput(input: string | null | undefined, origin: Lin
       return null;
     }
   }
-  if (/^(?:mailto|tel):./i.test(raw) || raw.startsWith("/")) return safeHref(raw);
+  if (/^(?:mailto|tel):./i.test(raw)) return safeHref(raw);
+  // 站内路径只收云文档与已知站内页面（/pms/tasks/<id> 等），与网址字段的服务端校验 normalizeUrlValue 同一口径
+  if (raw.startsWith("/")) return isInternalDocPath(raw) || isInternalSitePath(raw) ? safeHref(raw) : null;
   if (BARE_HOST_RE.test(raw)) return safeHref(`https://${raw}`);
   return null;
 }

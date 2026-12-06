@@ -5,6 +5,10 @@
  * 只含类型与纯函数，客户端与服务端共用。
  */
 import type { Prisma } from "@/generated/prisma/client";
+import type { TableRef } from "@/lib/base/core/types";
+
+/** 任务表在多维表格引擎里的表引用：交付物版本、Base 接口与实时事件都按它定位任务行 */
+export const PMS_TASK_TABLE = { tableKind: "base", tableRef: "pms.task" } as const satisfies TableRef;
 
 /** 只查项目内任务的查询条件 */
 export const IN_PROJECT = { projectId: { not: null } } as const satisfies Prisma.TaskWhereInput;

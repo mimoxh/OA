@@ -3,6 +3,7 @@
  * 客户端与服务端共用，不依赖 next/* 与数据库；云文档多维表格与 Base 表共用同一份实现。
  */
 import { randomId } from "@/lib/client-id";
+import { SITE_ROUTES } from "@/lib/simple-markdown";
 import {
   COMPUTED_RESULT_TYPES,
   DATABASE_LIMITS,
@@ -116,6 +117,14 @@ export function isInternalDocPath(value: string): boolean {
   return INTERNAL_DOC_PATH.test(value);
 }
 
+const INTERNAL_SITE_PATH = /^\/([a-z][a-z0-9-]*)(?:[/?#][^\s]*)?$/;
+
+/** 站内其他页面，形如 /pms/tasks/<id>：第一段必须是已知的站内路由（与聊天里的站内链接识别同一份 SITE_ROUTES） */
+export function isInternalSitePath(value: string): boolean {
+  const route = INTERNAL_SITE_PATH.exec(value)?.[1];
+  return !!route && SITE_ROUTES.has(route);
+}
+
 function sameOrigin(url: URL, origins: readonly string[] | undefined): boolean {
   if (!origins?.length) return false;
   return origins.some((raw) => {
@@ -129,14 +138,15 @@ function sameOrigin(url: URL, origins: readonly string[] | undefined): boolean {
 
 /**
  * 规范化网址字段的值，不合法时返回 null。
- * 站内文档链接 /docs/<id> 原样保留；本站同源的 https://<本站>/docs/<id> 转成 /docs/<id>；
- * 其余只接受 http(s) / mailto，以及省略协议的域名（example.com/a）。
+ * 站内文档链接 /docs/<id> 与站内页面路径（/pms/tasks/<id> 等）原样保留；本站同源的 https://<本站>/docs/<id> 转成 /docs/<id>；
+ * 其余只接受 http(s) / mailto / tel，以及省略协议的域名（example.com/a）。与链接单元格选择器的 normalizeLinkInput 口径一致。
  */
 export function normalizeUrlValue(value: unknown, opts: { origins?: readonly string[] } = {}): string | null {
   if (typeof value !== "string") return null;
   const s = value.trim();
   if (!s || s.length > DATABASE_LIMITS.urlValue || /[\u0000-\u0020\u007f]/.test(s)) return null;
-  if (s.startsWith("/") || s.startsWith("\\")) return isInternalDocPath(s) ? s : null;
+  if (s.startsWith("/") || s.startsWith("\\")) return isInternalDocPath(s) || isInternalSitePath(s) ? s : null;
+  if (/^tel:\S/i.test(s)) return s;
   if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[^/:]+:\d/.test(s)) {
     let u: URL;
     try {

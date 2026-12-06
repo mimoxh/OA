@@ -1,7 +1,7 @@
 /**
  * WorkspaceClient：BaseWorkspace 访问一张表的统一入口。
  * createDocTableClient 逐请求包装今天的云文档多维表格接口（本地筛选排序）；
- * createBaseTableClient 访问 Base 服务端分页接口（URL 与响应形状的假设集中在 baseTableUrls / normalize* 一节）。
+ * createBaseTableClient 访问 Base 服务端分页接口，URL 与请求 / 响应形状和 src/app/api/base/[app]/[table]/** 一一对应（见 baseTableUrls）。
  * 纯逻辑，不依赖 React。
  */
 import {
@@ -9,10 +9,14 @@ import {
   type DatabasePayload,
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
+import { DOC_FIELD_TYPES } from "@/lib/base/core/fields";
 import {
+  BASE_CUSTOM_FIELD_TYPES,
+  baseTableRef,
   VIEW_TYPES,
   type FieldDefinition,
   type FieldType,
+  type GroupPage,
   type RowDTO,
   type RowInput,
   type RowPage,
@@ -53,6 +57,16 @@ export interface SchemaSaveResult {
   revision: number;
 }
 
+/** 关联字段可选的目标行 */
+export interface RelationTarget {
+  id: string;
+  title: string;
+  icon: string | null;
+}
+
+/** 服务端分页查询的结果：行源支持时另带按视图统计设置算出的整表聚合值 */
+export type WorkspaceRowPage = RowPage & { aggregates?: Record<string, number | string | null> };
+
 export class TableClientError extends Error {
   constructor(
     public readonly status: number,
@@ -68,6 +82,7 @@ export interface WorkspaceClient extends TableClient {
   readonly mode: TableMode;
   readonly features: TableClientFeatures;
   load(query?: ViewQuery): Promise<WorkspacePayload>;
+  query(query: ViewQuery): Promise<WorkspaceRowPage>;
   saveView(view: ViewDefinition, scope?: ViewScope, opts?: { afterViewId?: string }): Promise<WorkspaceView>;
   saveFields(fields: FieldDefinition[], views?: ViewDefinition[]): Promise<SchemaSaveResult>;
   duplicateRows?(rowIds: string[]): Promise<string[]>;
@@ -75,41 +90,14 @@ export interface WorkspaceClient extends TableClient {
   updateRelation?(rowId: string, fieldId: string, add: string[], remove: string[]): Promise<void>;
   createRelation?(targetTableId: string, name: string, pairedName: string): Promise<void>;
   listRelationTargets?(): Promise<{ id: string; title: string; icon: string | null; spaceName: string }[]>;
+  /** 按关键字搜索某个关联字段可选的目标行（Base 表的关联目标不随表结构下发，按需查询） */
+  searchRelationTargets?(fieldId: string, q?: string, scope?: Record<string, string>): Promise<RelationTarget[]>;
 }
 
 type FetchLike = typeof fetch;
 
-/** 云文档多维表格可创建的字段类型（今天属性对话框里的 13 种） */
-const DOC_CREATABLE_TYPES: readonly FieldType[] = [
-  "text",
-  "number",
-  "select",
-  "multi_select",
-  "date",
-  "checkbox",
-  "url",
-  "person",
-  "created_time",
-  "updated_time",
-  "relation",
-  "formula",
-  "rollup",
-];
-
-const BASE_CREATABLE_TYPES: readonly FieldType[] = [
-  "text",
-  "number",
-  "select",
-  "multi_select",
-  "date",
-  "checkbox",
-  "url",
-  "person",
-  "created_time",
-  "updated_time",
-  "lookup",
-  "deliverable",
-];
+/** 云文档多维表格可创建的字段类型：基础类型加上查找引用与自动编号（与 core 的 DOC_FIELD_TYPES 一致，标题列除外） */
+const DOC_CREATABLE_TYPES: readonly FieldType[] = DOC_FIELD_TYPES.filter((t) => t !== "title");
 
 async function readJson(res: Response): Promise<Record<string, unknown>> {
   try {
@@ -141,7 +129,7 @@ export function docPayloadToWorkspace(payload: DatabasePayload): WorkspacePayloa
     members: payload.members,
     relatedTables: payload.relatedDatabases,
     page: { rows: payload.rows as RowDTO[], total: payload.rows.length, nextCursor: null },
-    currentUserId: null,
+    currentUserId: payload.viewerId ?? null,
   };
 }
 
@@ -219,7 +207,7 @@ export function createDocTableClient(
       personalViews: false,
       viewTypes: DATABASE_VIEW_TYPES,
       fieldTypes: DOC_CREATABLE_TYPES,
-      multiPerson: false,
+      multiPerson: true,
       trashRows: true,
     },
     table: { tableKind: "doc", tableRef: documentId },
@@ -341,178 +329,186 @@ export function createDocTableClient(
 }
 
 // ── Base 服务端客户端 ──
-// HTTP 路由由并行 worker 实现中；所有 URL 与响应形状的假设集中在下面这一节，联调时只改这里。
+// 每个方法对应 src/app/api/base/[app]/[table]/** 里的一个路由（业务实现在 src/lib/base/server/{service,views}.ts）：
+//   load               GET    /api/base/:app/:table                  → 表结构 + 视图 + 成员 + currentUserId（不含行）
+//   query              POST   /api/base/:app/:table/query            → RowPage（nextCursor 为字符串偏移；可带 aggregates）
+//   getRows            POST   /api/base/:app/:table/rows/bulk        { action: "get", rowIds } → { rows }
+//   removeRows         POST   /api/base/:app/:table/rows/bulk        { action: "delete", rowIds } → { deleted }
+//   createRow          POST   /api/base/:app/:table/rows             RowInput + scope → { row }
+//   updateRow          PATCH  /api/base/:app/:table/rows/:rowId      RowPatch → { row }
+//   saveView（新建）    POST   /api/base/:app/:table/views            视图配置 + scope → { view }（id 由服务端分配）
+//   saveView（修改）    PUT    /api/base/:app/:table/views            视图配置 + scope + id → { view }
+//   removeView         DELETE /api/base/:app/:table/views?id=        → { ok }
+//   saveFields         PATCH  /api/base/:app/:table/fields           { fields, revision } → 表结构负载（409 为版本冲突）
+//   searchRelationTargets GET /api/base/:app/:table/relation-targets?fieldId=&q=&<scope> → { items }
+// 预置视图带 preset: true（id 为 preset_<key>），只读。
 
-function baseTableUrls(appKey: string, tableKey: string) {
-  const base = `/api/base/${appKey}/${tableKey}`;
+export function baseTableUrls(appKey: string, tableKey: string) {
+  const base = `/api/base/${encodeURIComponent(appKey)}/${encodeURIComponent(tableKey)}`;
   return {
     base,
     query: `${base}/query`,
     rows: `${base}/rows`,
-    row: (rowId: string) => `${base}/rows/${rowId}`,
+    row: (rowId: string) => `${base}/rows/${encodeURIComponent(rowId)}`,
     rowsBulk: `${base}/rows/bulk`,
     views: `${base}/views`,
-    view: (viewId: string) => `${base}/views/${viewId}`,
+    view: (viewId: string) => `${base}/views?id=${encodeURIComponent(viewId)}`,
+    fields: `${base}/fields`,
+    relationTargets: `${base}/relation-targets`,
   };
 }
 
 type Raw = Record<string, unknown>;
 
-/** 包装（{row} / {view} / {page} / {payload}）与裸响应都接受 */
-function unwrap<T>(json: Raw, key: string): T {
-  const inner = json[key];
-  return (inner && typeof inner === "object" ? inner : json) as T;
-}
-
 function normalizeView(raw: Raw): WorkspaceView {
-  const view = raw as unknown as WorkspaceView;
-  view.preset = Boolean(raw.preset ?? raw.locked ?? raw.system ?? raw.templateKey);
-  return view;
+  return { ...(raw as unknown as WorkspaceView), preset: raw.preset === true };
 }
 
-function normalizePage(raw: Raw): RowPage {
-  const page = unwrap<Raw>(raw, "page");
-  const nextCursor = (page.nextCursor as string | null) ?? (page.nextOffset != null ? String(page.nextOffset) : null);
-  const groups = Array.isArray(page.groups)
-    ? (page.groups as Raw[]).map((g) => ({
-        key: (g.key as string | null) ?? null,
-        label: (g.label as string) ?? "",
-        total: (g.total as number) ?? 0,
-        rows: (g.rows as RowPage["rows"]) ?? [],
-        nextCursor: (g.nextCursor as string | null) ?? (g.nextOffset != null ? String(g.nextOffset) : null),
-      }))
-    : undefined;
+function normalizeGroup(raw: Raw): GroupPage {
   return {
-    rows: (page.rows as RowPage["rows"]) ?? [],
-    total: (page.total as number) ?? ((page.rows as unknown[])?.length ?? 0),
-    nextCursor: nextCursor ?? null,
-    ...(groups ? { groups } : {}),
+    key: typeof raw.key === "string" ? raw.key : null,
+    label: typeof raw.label === "string" ? raw.label : "",
+    total: typeof raw.total === "number" ? raw.total : 0,
+    rows: Array.isArray(raw.rows) ? (raw.rows as RowDTO[]) : [],
+    nextCursor: typeof raw.nextCursor === "string" ? raw.nextCursor : null,
+  };
+}
+
+function normalizePage(raw: Raw): WorkspaceRowPage {
+  const rows = Array.isArray(raw.rows) ? (raw.rows as RowDTO[]) : [];
+  return {
+    rows,
+    total: typeof raw.total === "number" ? raw.total : rows.length,
+    nextCursor: typeof raw.nextCursor === "string" ? raw.nextCursor : null,
+    ...(Array.isArray(raw.groups) ? { groups: (raw.groups as Raw[]).map(normalizeGroup) } : {}),
+    ...(raw.aggregates && typeof raw.aggregates === "object" ? { aggregates: raw.aggregates as WorkspaceRowPage["aggregates"] } : {}),
   };
 }
 
 function normalizePayload(raw: Raw): WorkspacePayload {
-  const payload = unwrap<Raw>(raw, "payload");
-  const table = payload.table as TablePayload["table"];
-  const views = ((payload.views as Raw[]) ?? []).map(normalizeView);
   return {
-    table,
-    views,
-    members: (payload.members as WorkspacePayload["members"]) ?? [],
-    relatedTables: (payload.relatedTables as WorkspacePayload["relatedTables"]) ?? {},
-    page: payload.page ? normalizePage(payload.page as Raw) : undefined,
-    currentUserId: (payload.currentUserId as string | null) ?? null,
+    table: raw.table as TablePayload["table"],
+    views: Array.isArray(raw.views) ? (raw.views as Raw[]).map(normalizeView) : [],
+    members: (raw.members as WorkspacePayload["members"]) ?? [],
+    // Base 表的关联目标不随表结构下发，按需走 searchRelationTargets
+    relatedTables: {},
+    page: raw.page && typeof raw.page === "object" ? normalizePage(raw.page as Raw) : undefined,
+    currentUserId: typeof raw.currentUserId === "string" ? raw.currentUserId : null,
   };
+}
+
+/** 视图请求体：视图配置 + scope，去掉服务端决定的 id / 所有者 / 排序与只读标记 */
+function viewBody(view: ViewDefinition, scope: ViewScope): Raw {
+  const body: Raw = { ...view, scope };
+  delete body.id;
+  delete body.ownerId;
+  delete body.sortOrder;
+  delete body.preset;
+  return body;
 }
 
 export function createBaseTableClient(
   appKey: string,
   tableKey: string,
   fixedScope: Record<string, string> = {},
-  opts: { fetch?: FetchLike } = {},
+  opts: { fetch?: FetchLike; initialPayload?: WorkspacePayload } = {},
 ): WorkspaceClient {
   const doFetch: FetchLike = opts.fetch ?? fetch;
   const urls = baseTableUrls(appKey, tableKey);
   const jsonHeaders = { "Content-Type": "application/json" };
-  let revision = 0;
-
   const hasScope = Object.keys(fixedScope).length > 0;
+  let revision = 0;
+  // 服务端下发过的视图（含预置视图）：saveView 据此区分新建（POST，服务端分配 id）与修改（PUT；预置视图由服务端拒绝）
+  const serverViewIds = new Set<string>();
 
-  async function fail(res: Response, fallback: string): Promise<never> {
-    const json = await readJson(res);
-    throw new TableClientError(res.status, (json.error as string) ?? fallback, json.code as string | undefined);
+  function remember(payload: Pick<WorkspacePayload, "table" | "views">) {
+    revision = payload.table.revision;
+    for (const v of payload.views) serverViewIds.add(v.id);
   }
+  if (opts.initialPayload) remember(opts.initialPayload);
 
-  async function post(url: string, body: unknown, fallback: string): Promise<Raw> {
-    const res = await doFetch(url, { method: "POST", headers: jsonHeaders, body: JSON.stringify(body) });
+  async function request(url: string, init: RequestInit, fallback: string): Promise<Raw> {
+    const res = await doFetch(url, init);
     const json = await readJson(res);
-    if (!res.ok) return fail(res, fallback);
+    if (!res.ok) throw new TableClientError(res.status, (json.error as string) ?? fallback, json.code as string | undefined);
     return json;
   }
+
+  const send = (method: string, url: string, body: unknown, fallback: string) =>
+    request(url, { method, headers: jsonHeaders, body: JSON.stringify(body) }, fallback);
 
   const client: WorkspaceClient = {
     mode: "server",
     features: {
       personalViews: true,
       viewTypes: VIEW_TYPES,
-      fieldTypes: BASE_CREATABLE_TYPES,
+      fieldTypes: BASE_CUSTOM_FIELD_TYPES,
       multiPerson: true,
       trashRows: false,
     },
-    table: { tableKind: "base", tableRef: `${appKey}.${tableKey}` },
+    table: { tableKind: "base", tableRef: baseTableRef(appKey, tableKey) },
 
     async load(): Promise<WorkspacePayload> {
-      const url = hasScope ? `${urls.base}?scope=${encodeURIComponent(JSON.stringify(fixedScope))}` : urls.base;
-      const res = await doFetch(url, { cache: "no-store" } as RequestInit);
-      const json = await readJson(res);
-      if (!res.ok) return fail(res, "加载表格失败");
-      const payload = normalizePayload(json);
-      revision = payload.table.revision;
+      const payload = normalizePayload(await request(urls.base, { cache: "no-store" }, "加载表格失败"));
+      remember(payload);
       return payload;
     },
 
-    async query(q: ViewQuery): Promise<RowPage> {
+    async query(q: ViewQuery): Promise<WorkspaceRowPage> {
       const scope = { ...fixedScope, ...q.scope };
       const body: Raw = { ...q };
       delete body.scope;
       if (Object.keys(scope).length > 0) body.scope = scope;
-      if (typeof q.cursor === "string" && /^\d+$/.test(q.cursor)) body.offset = Number(q.cursor);
-      const json = await post(urls.query, body, "查询记录失败");
-      return normalizePage(json);
+      return normalizePage(await send("POST", urls.query, body, "查询记录失败"));
     },
 
     async getRows(rowIds) {
-      const json = await post(urls.rowsBulk, { action: "get", rowIds }, "读取记录失败");
-      return (json.rows as RowDTO[]) ?? [];
+      if (!rowIds.length) return [];
+      const json = await send("POST", urls.rowsBulk, { action: "get", rowIds }, "读取记录失败");
+      return Array.isArray(json.rows) ? (json.rows as RowDTO[]) : [];
     },
 
     async createRow(input: RowInput): Promise<RowDTO> {
-      const body: Raw = { ...input };
-      if (hasScope) body.scope = fixedScope;
-      const json = await post(urls.rows, body, "新建记录失败");
-      return unwrap<RowDTO>(json, "row");
+      const json = await send("POST", urls.rows, hasScope ? { ...input, scope: fixedScope } : input, "新建记录失败");
+      return json.row as RowDTO;
     },
 
     async updateRow(rowId, patch): Promise<RowDTO> {
-      const res = await doFetch(urls.row(rowId), {
-        method: "PATCH",
-        headers: jsonHeaders,
-        body: JSON.stringify(patch),
-      });
-      const json = await readJson(res);
-      if (!res.ok) return fail(res, "更新记录失败");
-      return unwrap<RowDTO>(json, "row");
+      const json = await send("PATCH", urls.row(rowId), patch, "更新记录失败");
+      return json.row as RowDTO;
     },
 
     async removeRows(rowIds) {
-      const json = await post(urls.rowsBulk, { action: "delete", rowIds }, "删除失败");
-      return (json.rowIds as string[]) ?? (json.deletedIds as string[]) ?? rowIds;
+      const json = await send("POST", urls.rowsBulk, { action: "delete", rowIds }, "删除失败");
+      return Array.isArray(json.deleted) ? (json.deleted as string[]) : [];
     },
 
     async saveView(view, scope): Promise<WorkspaceView> {
-      const json = await post(urls.views, { view, scope: scope ?? view.scope ?? "shared" }, "保存视图失败");
-      return normalizeView(unwrap<Raw>(json, "view"));
+      const body = viewBody(view, scope ?? view.scope ?? "shared");
+      const json = serverViewIds.has(view.id)
+        ? await send("PUT", urls.views, { ...body, id: view.id }, "保存视图失败")
+        : await send("POST", urls.views, body, "保存视图失败");
+      const saved = normalizeView(json.view as Raw);
+      serverViewIds.add(saved.id);
+      return saved;
     },
 
     async removeView(viewId) {
-      const res = await doFetch(urls.view(viewId), { method: "DELETE" });
-      if (!res.ok) return fail(res, "删除视图失败");
+      await request(urls.view(viewId), { method: "DELETE" }, "删除视图失败");
+      serverViewIds.delete(viewId);
     },
 
     async saveFields(fields): Promise<SchemaSaveResult> {
-      const res = await doFetch(urls.base, {
-        method: "PATCH",
-        headers: jsonHeaders,
-        body: JSON.stringify({ fields, expectedRevision: revision }),
-      });
-      const json = await readJson(res);
-      if (!res.ok) return fail(res, "保存结构失败");
-      const result: SchemaSaveResult = {
-        fields: (json.fields as FieldDefinition[]) ?? fields,
-        views: ((json.views as Raw[]) ?? []).map(normalizeView),
-        revision: (json.revision as number) ?? revision + 1,
-      };
-      revision = result.revision;
-      return result;
+      const payload = normalizePayload(await send("PATCH", urls.fields, { fields, revision }, "保存结构失败"));
+      remember(payload);
+      return { fields: payload.table.fields, views: payload.views, revision: payload.table.revision };
+    },
+
+    async searchRelationTargets(fieldId, q = "", scope = {}) {
+      const params = new URLSearchParams({ fieldId, q });
+      for (const [key, value] of Object.entries({ ...fixedScope, ...scope })) if (value) params.set(key, value);
+      const json = await request(`${urls.relationTargets}?${params}`, { cache: "no-store" }, "加载关联目标失败");
+      return Array.isArray(json.items) ? (json.items as RelationTarget[]) : [];
     },
   };
   return client;

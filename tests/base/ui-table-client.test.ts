@@ -6,6 +6,7 @@ import {
   createDocTableClient,
   docPayloadToWorkspace,
   TableClientError,
+  type WorkspacePayload,
 } from "@/components/base/lib/table-client";
 import {
   clearViewDraft,
@@ -159,75 +160,167 @@ describe("createDocTableClient", () => {
     assert.deepEqual(dup.body, { action: "duplicate", rowIds: ["r1", "r2"] });
   });
 
-  it("docPayloadToWorkspace 的 rows / total", () => {
+  it("docPayloadToWorkspace 的 rows / total；查看者 id 映射成 currentUserId（本地求值解析 @me）", () => {
     const ws = docPayloadToWorkspace({ ...docPayload, rows: [{ id: "r1" } as never] });
     assert.equal(ws.page?.total, 1);
+    assert.equal(docPayloadToWorkspace({ ...docPayload, viewerId: "u9" }).currentUserId, "u9");
   });
 });
 
-// ── Base 客户端 ──
+// ── Base 客户端：与 src/app/api/base/[app]/[table]/** 的请求 / 响应契约 ──
 describe("createBaseTableClient", () => {
+  const baseTable = {
+    tableKind: "base" as const,
+    tableRef: "pms.task",
+    name: "任务",
+    icon: null,
+    source: "entity" as const,
+    entityKey: "pms.task",
+    appKey: "pms",
+    fields: [] as FieldDefinition[],
+    revision: 7,
+    rowAcl: {},
+    canWrite: true,
+    canManage: false,
+  };
+  // GET /api/base/:app/:table 的响应（loadTablePayload）：表结构 + 视图 + 成员 + currentUserId，不含行
   const basePayload = {
-    table: {
-      tableKind: "base",
-      tableRef: "pms.task",
-      name: "任务",
-      icon: null,
-      source: "entity",
-      entityKey: "pms.task",
-      appKey: "pms",
-      fields: [],
-      revision: 7,
-      rowAcl: {},
-      canWrite: true,
-      canManage: false,
-    },
+    table: baseTable,
     views: [
-      { ...docView, id: "v1", templateKey: "default" },
-      { ...docView, id: "v2", name: "个人", scope: "personal", ownerId: "u1" },
+      { ...docView, id: "preset_all", name: "全部任务", scope: "shared", preset: true },
+      { ...docView, id: "v2", name: "个人", scope: "personal", ownerId: "u1", sortOrder: 1000 },
     ],
     members: [],
-    relatedTables: {},
-    page: { rows: [], total: 0, nextOffset: 100 },
     currentUserId: "u1",
   };
+  const seeded = (): WorkspacePayload => ({ ...(basePayload as unknown as WorkspacePayload), relatedTables: {} });
 
-  it("load 归一化 preset / currentUserId / nextCursor，并携带 scope 参数", async () => {
-    const { calls, fetch } = makeFetch(() => ({ status: 200, body: { payload: basePayload } }));
+  it("load：GET /api/base/:app/:table，预置视图读 preset，currentUserId 原样带回，不含首屏行", async () => {
+    const { calls, fetch } = makeFetch(() => ({ status: 200, body: basePayload }));
     const client = createBaseTableClient("pms", "task", { projectId: "pj1" }, { fetch });
     const payload = await client.load();
-    assert.equal(calls[0].url, `/api/base/pms/task?scope=${encodeURIComponent(JSON.stringify({ projectId: "pj1" }))}`);
+    assert.deepEqual(calls.map((c) => [c.method, c.url]), [["GET", "/api/base/pms/task"]]);
     assert.equal(payload.views[0].preset, true);
     assert.equal(payload.views[1].preset, false);
     assert.equal(payload.currentUserId, "u1");
+    assert.equal(payload.page, undefined);
+    assert.deepEqual(payload.relatedTables, {});
+    assert.equal(payload.table.revision, 7);
     assert.equal(client.mode, "server");
+    assert.deepEqual(client.table, { tableKind: "base", tableRef: "pms.task" });
+    assert.ok(client.features.fieldTypes.includes("deliverable"));
+    assert.ok(!client.features.fieldTypes.includes("lookup"), "服务端不支持的扩展列类型不提供");
   });
 
-  it("query 合并 scope、数字 cursor 同时发 offset，nextOffset 映射回 nextCursor", async () => {
-    const { calls, fetch } = makeFetch(() => ({
-      status: 200,
-      body: { rows: [], total: 230, nextOffset: 200 },
-    }));
+  it("query：POST /query 合并固定 scope；nextCursor 是服务端给的字符串偏移；分组与整表聚合原样带回", async () => {
+    const { calls, fetch } = makeFetch((call) =>
+      (call.body as { groupPropertyId?: string }).groupPropertyId
+        ? { status: 200, body: { rows: [], total: 3, nextCursor: null, groups: [{ key: "TODO", label: "待办", total: 3, rows: [{ id: "t1" }], nextCursor: "1" }] } }
+        : { status: 200, body: { rows: [], total: 230, nextCursor: "200", aggregates: { sys_estimateHours: 12 } } },
+    );
     const client = createBaseTableClient("pms", "task", { projectId: "pj1" }, { fetch });
-    const page = await client.query({ cursor: "100", limit: 100, scope: { extra: "1" } });
-    const body = calls[0].body as Record<string, unknown>;
-    assert.equal(calls[0].url, "/api/base/pms/task/query");
-    assert.deepEqual(body.scope, { projectId: "pj1", extra: "1" });
-    assert.equal(body.offset, 100);
-    assert.equal(body.cursor, "100");
+    const page = await client.query({ cursor: "100", limit: 100, scope: { parentId: "t0" } });
+    assert.deepEqual(calls[0], { url: "/api/base/pms/task/query", method: "POST", body: { cursor: "100", limit: 100, scope: { projectId: "pj1", parentId: "t0" } } });
     assert.equal(page.nextCursor, "200");
     assert.equal(page.total, 230);
+    assert.deepEqual(page.aggregates, { sys_estimateHours: 12 });
+    const grouped = await client.query({ groupPropertyId: "sys_status" });
+    assert.deepEqual(grouped.groups, [{ key: "TODO", label: "待办", total: 3, rows: [{ id: "t1" }], nextCursor: "1" }]);
+    assert.equal(grouped.nextCursor, null);
   });
 
-  it("saveView(view, personal) 的请求体", async () => {
-    const { calls, fetch } = makeFetch(() => ({ status: 200, body: { view: { ...docView, preset: false } } }));
-    const client = createBaseTableClient("pms", "task", {}, { fetch });
-    const view = { ...docView, scope: "personal" as const, ownerId: "u1" };
-    await client.saveView(view as ViewDefinition, "personal");
-    const body = calls[0].body as { view: unknown; scope: string };
+  it("行：POST /rows 带固定 scope、PATCH /rows/:id，rows/bulk 的 get → rows、delete → deleted", async () => {
+    const row = { id: "t1", title: "任务" };
+    const { calls, fetch } = makeFetch((call) => {
+      if (call.url.endsWith("/rows/bulk")) {
+        return (call.body as { action: string }).action === "get" ? { status: 200, body: { rows: [row] } } : { status: 200, body: { deleted: ["t1"] } };
+      }
+      return { status: call.method === "POST" ? 201 : 200, body: { row } };
+    });
+    const client = createBaseTableClient("pms", "task", { projectId: "pj1" }, { fetch });
+    assert.deepEqual(await client.createRow({ title: "新任务" }), row);
+    assert.deepEqual(calls[0], { url: "/api/base/pms/task/rows", method: "POST", body: { title: "新任务", scope: { projectId: "pj1" } } });
+    await client.updateRow("t1", { title: "改名" });
+    assert.deepEqual(calls[1], { url: "/api/base/pms/task/rows/t1", method: "PATCH", body: { title: "改名" } });
+    assert.deepEqual(await client.getRows(["t1"]), [row]);
+    assert.deepEqual(calls[2], { url: "/api/base/pms/task/rows/bulk", method: "POST", body: { action: "get", rowIds: ["t1"] } });
+    assert.deepEqual(await client.removeRows(["t1", "t2"]), ["t1"], "返回服务端实际删除的行");
+    assert.deepEqual(calls[3], { url: "/api/base/pms/task/rows/bulk", method: "POST", body: { action: "delete", rowIds: ["t1", "t2"] } });
+    assert.deepEqual(await client.getRows([]), []);
+    assert.equal(calls.length, 4, "空 id 列表不发请求");
+  });
+
+  it("视图：新视图 POST（id 由服务端分配），已下发的视图 PUT 带 id，删除走 DELETE ?id=；请求体不带 id / ownerId / sortOrder / preset", async () => {
+    let seq = 0;
+    const { calls, fetch } = makeFetch((call) => {
+      if (call.method === "DELETE") return { status: 200, body: { ok: true } };
+      const body = call.body as Record<string, unknown>;
+      if (body.id === "preset_all") return { status: 403, body: { error: "预置视图不能修改，可另存为个人视图" } };
+      const id = call.method === "POST" ? `srv${++seq}` : body.id;
+      return { status: call.method === "POST" ? 201 : 200, body: { view: { ...body, id, ownerId: "u1", sortOrder: 2000 } } };
+    });
+    const client = createBaseTableClient("pms", "task", {}, { fetch, initialPayload: seeded() });
+
+    const draft = { ...docView, id: "view_local", name: "我的视图", scope: "personal" as const, ownerId: "u1" };
+    const created = await client.saveView(draft as ViewDefinition, "personal");
+    assert.equal(calls[0].method, "POST");
     assert.equal(calls[0].url, "/api/base/pms/task/views");
-    assert.equal(body.scope, "personal");
-    assert.equal((body.view as { id: string }).id, "v1");
+    const createBody = calls[0].body as Record<string, unknown>;
+    for (const key of ["id", "ownerId", "sortOrder", "preset"]) assert.equal(key in createBody, false, key);
+    assert.equal(createBody.scope, "personal");
+    assert.equal(createBody.name, "我的视图");
+    assert.equal(created.id, "srv1");
+    assert.equal(created.preset, false);
+
+    await client.saveView({ ...created, name: "改名" }, "personal");
+    assert.deepEqual([calls[1].method, (calls[1].body as { id: string }).id, (calls[1].body as { name: string }).name], ["PUT", "srv1", "改名"]);
+
+    await client.saveView({ ...docView, id: "v2", name: "个人", scope: "personal", ownerId: "u1" } as ViewDefinition);
+    assert.deepEqual([calls[2].method, (calls[2].body as { id: string }).id, (calls[2].body as { scope: string }).scope], ["PUT", "v2", "personal"]);
+
+    await assert.rejects(client.saveView({ ...docView, id: "preset_all", scope: "shared", preset: true } as ViewDefinition, "shared"), (e: unknown) => {
+      assert.ok(e instanceof TableClientError);
+      assert.equal((e as TableClientError).status, 403);
+      return true;
+    });
+    assert.equal(calls[3].method, "PUT", "预置视图交给服务端拒绝，不会被当成新视图另建一份");
+
+    await client.removeView("srv1");
+    assert.deepEqual([calls[4].method, calls[4].url], ["DELETE", "/api/base/pms/task/views?id=srv1"]);
+  });
+
+  it("结构：PATCH /fields 带 revision，响应是表结构负载（字段 / 视图 / 新版本号）；409 抛 TableClientError 并带 code", async () => {
+    const field = { id: "c1", name: "备注", type: "text" as const };
+    let conflict = false;
+    const { calls, fetch } = makeFetch((call) => {
+      if (conflict) return { status: 409, body: { error: "表结构已被他人修改，请刷新后重试", code: "REVISION_CONFLICT" } };
+      const body = call.body as { fields: FieldDefinition[]; revision: number };
+      return { status: 200, body: { ...basePayload, table: { ...baseTable, fields: body.fields, revision: body.revision + 1 } } };
+    });
+    const client = createBaseTableClient("pms", "task", {}, { fetch, initialPayload: seeded() });
+    const saved = await client.saveFields([field]);
+    assert.deepEqual(calls[0], { url: "/api/base/pms/task/fields", method: "PATCH", body: { fields: [field], revision: 7 } });
+    assert.deepEqual(saved.fields, [field]);
+    assert.equal(saved.revision, 8);
+    assert.deepEqual(saved.views.map((v) => [v.id, v.preset]), [["preset_all", true], ["v2", false]]);
+    await client.saveFields([field]);
+    assert.equal((calls[1].body as { revision: number }).revision, 8, "下一次保存带上新版本号");
+    conflict = true;
+    await assert.rejects(client.saveFields([field]), (e: unknown) => {
+      assert.ok(e instanceof TableClientError);
+      assert.equal((e as TableClientError).status, 409);
+      assert.equal((e as TableClientError).code, "REVISION_CONFLICT");
+      return true;
+    });
+  });
+
+  it("关联目标：GET /relation-targets 带 fieldId、关键字与固定 scope，返回 items", async () => {
+    const items = [{ id: "m1", title: "里程碑一", icon: null }];
+    const { calls, fetch } = makeFetch(() => ({ status: 200, body: { items } }));
+    const client = createBaseTableClient("pms", "task", { projectId: "pj1" }, { fetch });
+    assert.deepEqual(await client.searchRelationTargets!("sys_milestone", "里程碑"), items);
+    assert.equal(calls[0].method, "GET");
+    assert.equal(calls[0].url, `/api/base/pms/task/relation-targets?${new URLSearchParams({ fieldId: "sys_milestone", q: "里程碑", projectId: "pj1" })}`);
   });
 });
 
@@ -257,6 +350,8 @@ describe("view-state 规则矩阵", () => {
     assert.deepEqual(viewSaveTargets(sharedView, baseMember), { personal: true, shared: false });
     assert.deepEqual(viewSaveTargets(sharedView, baseAdmin), { personal: true, shared: true });
     assert.deepEqual(viewSaveTargets(ownPersonal, baseMember), { personal: true, shared: false });
+    // 预置视图只读：管理员也只能另存
+    assert.deepEqual(viewSaveTargets(presetView, baseAdmin), { personal: true, shared: false });
   });
 
   it("viewTabActions：预置视图不可删 / 不可改名；个人视图全开；共享视图只剩一个时不可删", () => {

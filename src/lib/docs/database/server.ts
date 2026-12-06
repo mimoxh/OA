@@ -828,6 +828,7 @@ export async function getDatabasePayload(
     members,
     canWrite: access.canEdit,
     relatedDatabases,
+    viewerId: user.id,
   };
 }
 
