@@ -51,6 +51,7 @@ import {
 } from "@/app/(app)/docs/actions";
 import { emitDocMeta } from "./events";
 import { BacklinksPanel } from "./backlinks-panel";
+import { CreateDocMenu } from "./create-doc-menu";
 import { EmojiPicker } from "./emoji-picker";
 import { GraphDialog } from "./graph/graph-dialog";
 import { HistoryDialog } from "./history-dialog";
@@ -86,7 +87,7 @@ export type DocViewProps = {
   };
   rowProperties?: RowPropertiesContext | null;
   ancestors: { id: string; title: string; icon: string | null }[];
-  childPages: { id: string; title: string; icon: string | null }[];
+  childPages: { id: string; title: string; icon: string | null; kind?: string }[];
   backlinks: BacklinkItem[];
   backlinksTruncated: boolean;
   threads: CommentThread[];
@@ -145,7 +146,7 @@ export function DocView({
   // 手机端文档只读：不出现编辑器光标、模板、新建子页面、回收站等写操作
   const mobile = useIsMobileLayout();
   const canWrite = canWriteProp && !mobile;
-  const { run, pending } = useAction();
+  const { run } = useAction();
   const [title, setTitle] = useState(doc.title);
   const [icon, setIcon] = useState(doc.icon);
   const [cover, setCover] = useState(doc.cover);
@@ -717,27 +718,28 @@ export function DocView({
             {doc.kind !== "row" && (childPages.length > 0 || canWrite) && (
               <div className="mt-10">
                 <div className="mb-1 text-[13px] font-semibold text-ink-3">子页面</div>
-                <div className="divide-y divide-line rounded-lg border border-line">
+                <div className="divide-y divide-line overflow-hidden rounded-lg border border-line">
                   {childPages.map((c) => (
                     <Link key={c.id} href={`/docs/${c.id}`} className="flex h-10 items-center gap-2 px-3 hover:bg-hover/60">
-                      <span className="text-base leading-none">{c.icon || "📄"}</span>
+                      <span className="text-base leading-none">
+                        {c.icon || (c.kind === "database" ? "🗃️" : c.kind === "whiteboard" ? "🎨" : "📄")}
+                      </span>
                       <span className="min-w-0 flex-1 truncate text-sm text-ink">{c.title || "无标题"}</span>
                     </Link>
                   ))}
                   {canWrite && (
-                    <button
-                      type="button"
-                      disabled={pending}
-                      onClick={() =>
-                        void run(() => createDocument({ spaceId: doc.spaceId, parentId: doc.id }), {
-                          onSuccess: (d) => router.push(`/docs/${d.id}`),
-                        })
-                      }
-                      className="flex h-9 w-full items-center gap-1.5 px-3 text-left text-[13px] text-ink-3 hover:bg-hover/60 hover:text-ink-2"
-                    >
-                      <FilePlus2 className="size-3.5" />
-                      新建子页面
-                    </button>
+                    <CreateDocMenu
+                      variant="row"
+                      triggerKind="doc-subpages"
+                      spaceId={doc.spaceId}
+                      parentId={doc.id}
+                      uploadLabel={`${doc.spaceIcon} ${doc.spaceName} / ${title || "无标题"}`}
+                      label="新建子页面"
+                      ariaLabel="新建子页面"
+                      side="bottom"
+                      align="start"
+                      className="rounded-none"
+                    />
                   )}
                 </div>
               </div>

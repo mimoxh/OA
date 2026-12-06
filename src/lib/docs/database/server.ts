@@ -908,9 +908,9 @@ export async function createDatabaseRecord(
   if (parentId) {
     const parent = await db.document.findUnique({
       where: { id: parentId },
-      select: { spaceId: true, deletedAt: true, kind: true },
+      select: { spaceId: true, deletedAt: true, kind: true, isTemplate: true },
     });
-    if (!parent || parent.spaceId !== input.spaceId || parent.deletedAt) {
+    if (!parent || parent.spaceId !== input.spaceId || parent.deletedAt || parent.isTemplate) {
       throw new DatabaseError(404, "父页面不存在");
     }
     if (parent.kind !== "page") {

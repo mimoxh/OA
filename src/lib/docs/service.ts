@@ -10,6 +10,7 @@ import { extractText, parseContent, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { applyDocPatch, docTextHash, type DocPatch } from "@/lib/docs/patch";
 import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
+import { EMPTY_WHITEBOARD, WHITEBOARD_ICON } from "@/lib/docs/whiteboard/content";
 import { notify } from "@/lib/services/notify";
 
 /** 协同服务客户端（server-only，签发协同令牌）按需加载 */
@@ -52,12 +53,13 @@ export async function requirePageContainer(client: DbClient, spaceId: string, pa
   if (!parentId) return;
   const parent = await client.document.findUnique({
     where: { id: parentId },
-    select: { spaceId: true, deletedAt: true, kind: true },
+    select: { spaceId: true, deletedAt: true, kind: true, isTemplate: true },
   });
-  if (!parent || parent.spaceId !== spaceId || parent.deletedAt) throw new DocServiceError("父页面不存在");
+  if (!parent || parent.spaceId !== spaceId || parent.deletedAt || parent.isTemplate) throw new DocServiceError("父页面不存在");
   if (parent.kind === "database") throw new DocServiceError("请直接在多维表格中新建记录");
   if (parent.kind === "whiteboard") throw new DocServiceError("白板下不能创建子页面");
   if (parent.kind === "file") throw new DocServiceError("文件下不能创建子页面");
+  if (parent.kind !== "page") throw new DocServiceError("只能在普通页面下创建子页面");
 }
 
 /** 个人空间：只有主人本人可见，AI 在这里的写操作按低风险（L1）处理 */
@@ -88,6 +90,33 @@ export async function createPage(client: DbClient, user: DocUser, input: CreateP
   });
   await syncDocumentLinks(client, doc.id, json, { isTemplate: false });
   return doc;
+}
+
+export type CreateWhiteboardInput = { spaceId: string; parentId?: string | null; title?: string };
+
+/** 新建白板：校验空间编辑权限与父页面容器（仅允许空间根或普通页面下） */
+export async function createWhiteboard(
+  client: DbClient,
+  user: DocUser,
+  input: CreateWhiteboardInput,
+): Promise<{ id: string; title: string; parentId: string | null; kind: string }> {
+  await requireSpaceEdit(client, user, input.spaceId);
+  const parentId = input.parentId ?? null;
+  await requirePageContainer(client, input.spaceId, parentId);
+  return client.document.create({
+    data: {
+      kind: "whiteboard",
+      spaceId: input.spaceId,
+      parentId,
+      title: input.title?.trim().slice(0, 200) || "未命名白板",
+      icon: WHITEBOARD_ICON,
+      content: EMPTY_WHITEBOARD,
+      sortOrder: await nextSortOrder(client, input.spaceId, parentId),
+      createdById: user.id,
+      updatedById: user.id,
+    },
+    select: { id: true, title: true, parentId: true, kind: true },
+  });
 }
 
 /** 移入回收站（含子页面）；在线客户端的通知由调用方在事务提交后发送 */

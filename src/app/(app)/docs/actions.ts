@@ -18,7 +18,6 @@ import { collectDescendantIds } from "@/lib/docs/tree";
 import * as docService from "@/lib/docs/service";
 import { restoreFileVersion, UploadError } from "@/lib/docs/upload";
 import { cleanupDocFiles, fileKeysOfDocs } from "@/lib/docs/upload-storage";
-import { EMPTY_WHITEBOARD, WHITEBOARD_ICON } from "@/lib/docs/whiteboard/content";
 import { getWhiteboardReferences, requireWhiteboardScene, writeWhiteboard } from "@/lib/docs/whiteboard/server";
 
 function revalidateDocs() {
@@ -36,7 +35,6 @@ async function requireSpaceManage(user: CurrentUser, spaceId: string) {
   return r;
 }
 
-const nextSortOrder = (spaceId: string, parentId: string | null) => docService.nextSortOrder(db, spaceId, parentId);
 const requirePageContainer = (spaceId: string, parentId: string | null) => docService.requirePageContainer(db, spaceId, parentId);
 
 // ───────────── 页面 ─────────────
@@ -99,24 +97,9 @@ const createWhiteboardSchema = createSchema.pick({ spaceId: true, parentId: true
 export async function createWhiteboard(input: z.input<typeof createWhiteboardSchema>) {
   return runAction("docs:edit", async (user) => {
     const { spaceId, parentId = null, title } = createWhiteboardSchema.parse(input);
-    await requireSpaceEdit(user, spaceId);
-    await requirePageContainer(spaceId, parentId);
-    const created = await db.document.create({
-      data: {
-        kind: "whiteboard",
-        spaceId,
-        parentId,
-        title: title?.trim() || "未命名白板",
-        icon: WHITEBOARD_ICON,
-        content: EMPTY_WHITEBOARD,
-        sortOrder: await nextSortOrder(spaceId, parentId),
-        createdById: user.id,
-        updatedById: user.id,
-      },
-      select: { id: true, title: true },
-    });
+    const created = await docService.createWhiteboard(db, user, { spaceId, parentId, title });
     revalidateDocs();
-    return created;
+    return { id: created.id, title: created.title };
   });
 }
 

@@ -8,7 +8,8 @@ import { spaceAccess } from "@/lib/docs/access";
 import { listVisibleSpaces } from "@/lib/docs/queries";
 import { DocCard } from "@/components/docs/doc-card";
 import { DocHomeFavoriteRow, DocHomeSpaceCard } from "@/components/docs/docs-home-items";
-import { NewDatabaseButton, NewPageButton, NewSpaceButton } from "@/components/docs/buttons";
+import { NewSpaceButton } from "@/components/docs/buttons";
+import { CreateDocMenu } from "@/components/docs/create-doc-menu";
 import { UploadDocsButton } from "@/components/docs/upload-dialog";
 import { SpaceHome } from "./space-home";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
@@ -67,12 +68,33 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
     canEdit: canEditBySpace.get(s.id) ?? false,
   }));
   const editableSpace = spaces.find((s) => canEditBySpace.get(s.id));
+  const editableSpaceLabel = editableSpace ? `${editableSpace.icon} ${editableSpace.name}` : undefined;
+  const canCreateSpace = can(user, "docs:space_create");
 
   return (
     <>
       <RegisterPageContext entityType="docs_home" />
       <TopBar
         crumbs={[{ label: "文档" }]}
+        mobileActions={
+          editableSpace ? (
+            <CreateDocMenu
+              spaceId={editableSpace.id}
+              uploadLabel={editableSpaceLabel}
+              triggerKind="docs-home-topbar-mobile"
+              align="end"
+            />
+          ) : undefined
+        }
+        mobileMore={
+          <>
+            <Link href="/docs/graph">
+              <GitFork className="size-4" />
+              关系图
+            </Link>
+            {canCreateSpace && <NewSpaceButton />}
+          </>
+        }
         actions={
           <>
             <Link
@@ -82,9 +104,15 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
               <GitFork className="size-3.5" />
               关系图
             </Link>
-            {can(user, "docs:space_create") && <NewSpaceButton />}
-            {editableSpace && <NewDatabaseButton spaceId={editableSpace.id} />}
-            {editableSpace && <NewPageButton spaceId={editableSpace.id} />}
+            {canCreateSpace && <NewSpaceButton />}
+            {editableSpace && (
+              <CreateDocMenu
+                spaceId={editableSpace.id}
+                uploadLabel={editableSpaceLabel}
+                triggerKind="docs-home-topbar"
+                align="end"
+              />
+            )}
           </>
         }
       />
@@ -93,10 +121,24 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
 
         <Section
           title="最近编辑"
-          actions={editableSpace ? <UploadDocsButton target={{ spaceId: editableSpace.id, parentId: null, label: `${editableSpace.icon} ${editableSpace.name}` }} variant="ghost" /> : undefined}
+          actions={editableSpace ? <UploadDocsButton target={{ spaceId: editableSpace.id, parentId: null, label: editableSpaceLabel }} variant="ghost" /> : undefined}
         >
           {recent.length === 0 ? (
-            <EmptyState icon="📝" title="还没有文档" description="在左侧空间中新建第一个页面吧" />
+            <EmptyState
+              icon="📝"
+              title="还没有文档"
+              description={editableSpace ? "新建第一个页面、多维表格、白板，或上传导入文件" : "在左侧空间中查看文档"}
+              action={
+                editableSpace ? (
+                  <CreateDocMenu
+                    spaceId={editableSpace.id}
+                    uploadLabel={editableSpaceLabel}
+                    triggerKind="docs-home-empty"
+                    align="center"
+                  />
+                ) : undefined
+              }
+            />
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {recent.map((d) => (
