@@ -3,11 +3,9 @@ import "./setup-db";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
-import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { personalTodoCode, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
+import { personalTodoCode } from "@/lib/pms/personal";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { confirmDraft } from "@/lib/ai/drafts";
-import { loadToolContext } from "@/lib/ai/tools";
 import { setupGateway, type Fixture } from "./gateway-fixture";
 
 let f: Fixture;
@@ -74,46 +72,73 @@ describe("项目与任务域：查询（L0）", () => {
   });
 });
 
-describe("项目与任务域：创建任务与「个人待办」", () => {
-  it("未指定项目：懒建本人私有「个人待办」并判 L1 直执，再次创建复用同一项目；撤销删除任务", async () => {
+describe("项目与任务域：创建独立任务", () => {
+  it("未指定项目：创建独立任务（TSK 编号）并判 L1 直执，不建「个人待办」项目；撤销删除任务", async () => {
     const ctx = await f.ctx("alice");
     assert.equal(await db.project.count({ where: { code: personalTodoCode(ids.alice) } }), 0);
     const r = await f.call(ctx, "pms_create_task", { title: "买咖啡豆", dueDate: "2026-12-31", priority: "LOW" });
     assert.equal(r.ok, true, JSON.stringify(r.result));
     assert.equal(r.result.status, "executed");
     assert.equal(r.result.risk, "L1");
-    const project = await db.project.findUniqueOrThrow({ where: { code: personalTodoCode(ids.alice) }, include: { members: true } });
-    assert.equal(project.name, PERSONAL_TODO_PROJECT_NAME);
-    assert.equal(project.visibility, "PRIVATE");
-    assert.equal(project.ownerId, ids.alice);
     const t = await db.task.findFirstOrThrow({ where: { title: "买咖啡豆" } });
-    assert.equal(t.projectId, project.id);
+    assert.equal(t.projectId, null);
     assert.equal(t.assigneeId, ids.alice);
     assert.equal(t.priority, "LOW");
+    assert.equal(r.result.data.code, "TSK-1");
+    assert.equal(r.result.summary, "已创建独立任务 TSK-1");
     const r2 = await f.call(ctx, "pms_create_task", { title: "约体检" });
     assert.equal(r2.result.status, "executed");
-    assert.equal(await db.project.count({ where: { code: personalTodoCode(ids.alice) } }), 1, "复用同一个个人待办项目");
+    assert.equal(r2.result.data.code, "TSK-2");
+    assert.equal(await db.project.count({ where: { code: { startsWith: "TODO-" } } }), 0, "不再创建个人待办项目");
     assert.equal((await f.card(r.result.draftId)).draft!.action!.risk, "L1");
 
     await undoActionDraft(db, r.result.draftId, ids.alice);
     assert.equal(await db.task.count({ where: { title: "买咖啡豆" } }), 0, "撤销后任务删除");
     assert.equal(await db.task.count({ where: { title: "约体检" } }), 1);
+    ids.tsk2 = (await db.task.findFirstOrThrow({ where: { title: "约体检" } })).id;
   });
 
-  it("「个人待办」只有本人可见：同事、全部数据范围的管理员都看不到；也不能指派给他人", async () => {
+  it("独立任务只有参与人可见：同事与全部数据范围的管理员都搜不到；本人的列表标注「独立任务」", async () => {
     for (const key of ["bob", "mgr"]) {
-      const c = (await loadToolContext(db, ids[key]))!;
-      const visible = await db.project.findMany({ where: await projectScopeWhere(db, c.user), select: { code: true } });
-      assert.ok(!visible.some((p) => p.code === personalTodoCode(ids.alice)), `${key} 看不到`);
       const r = await f.call(await f.ctx(key), "pms_list_tasks", { keyword: "约体检" });
       assert.equal(r.result.count, 0, `${key} 搜不到`);
     }
-    const r = await f.call(await f.ctx("alice"), "pms_create_task", { title: "替我买票", assignee: "bob" });
-    assert.equal(r.ok, false);
-    assert.match(r.result.error, /只能指派给自己/);
+    const mine = await f.call(await f.ctx("alice"), "pms_list_tasks", { keyword: "约体检" });
+    assert.equal(mine.result.count, 1);
+    assert.equal(mine.result.items[0].project, "独立任务");
+    assert.equal(mine.result.items[0].ref, "TSK-2");
+    const only = await f.call(await f.ctx("alice"), "pms_list_tasks", { standalone: true });
+    assert.ok(only.result.items.every((t: any) => t.project === "独立任务"));
+    assert.ok(only.result.items.some((t: any) => t.title === "约体检"));
   });
 
-  it("团队项目 / 指派他人 / 批量拆解判 L2，确认后按页面同样的规则创建", async () => {
+  it("指派他人或带协作人的独立任务判 L2，确认后对方可见", async () => {
+    const ctx = await f.ctx("alice");
+    const other = await f.call(ctx, "pms_create_task", { title: "替我买票", assignee: "bob" });
+    assert.equal(other.ok, true, JSON.stringify(other.result));
+    assert.equal(other.result.risk, "L2");
+    assert.equal(other.result.status, "pending_confirmation");
+    const collab = await f.call(ctx, "pms_create_task", { title: "一起写方案", collaborators: ["bob"] });
+    assert.equal(collab.result.risk, "L2");
+    assert.equal(await db.task.count({ where: { title: { in: ["替我买票", "一起写方案"] } } }), 0, "确认前不落库");
+
+    assert.equal((await confirmDraft(db, other.result.draftId, ids.alice)).status, "CONFIRMED");
+    assert.equal((await confirmDraft(db, collab.result.draftId, ids.alice)).status, "CONFIRMED");
+    const t = await db.task.findFirstOrThrow({ where: { title: "替我买票" } });
+    assert.equal(t.projectId, null);
+    assert.equal(t.assigneeId, ids.bob);
+    const bobList = await f.call(await f.ctx("bob"), "pms_list_tasks", { keyword: "替我买票" });
+    assert.equal(bobList.result.count, 1, "负责人 bob 可见");
+    const collabTask = await db.task.findFirstOrThrow({ where: { title: "一起写方案" }, include: { collaborators: true } });
+    assert.deepEqual(collabTask.collaborators.map((c) => c.userId), [ids.bob]);
+    const bobList2 = await f.call(await f.ctx("bob"), "pms_list_tasks", { keyword: "一起写方案" });
+    assert.equal(bobList2.result.count, 1, "协作人 bob 可见");
+    assert.equal((await f.call(await f.ctx("mgr"), "pms_list_tasks", { keyword: "替我买票" })).result.count, 0, "管理员仍不可见");
+    // 确认后清理，避免影响后续编号断言
+    await db.task.delete({ where: { id: collabTask.id } });
+  });
+
+  it("团队项目 / 批量拆解判 L2，确认后按页面同样的规则创建", async () => {
     const ctx = await f.ctx("alice");
     const team = await f.call(ctx, "pms_create_task", { title: "写接口文档", project: "Alpha", milestone: "M1" });
     assert.equal(team.result.status, "pending_confirmation");
@@ -135,12 +160,58 @@ describe("项目与任务域：创建任务与「个人待办」", () => {
     assert.deepEqual(parent.subtasks.map((s) => s.title).sort(), ["发版说明", "回归测试"]);
   });
 
-  it("只读成员与非成员不能在项目中创建任务", async () => {
+  it("只读成员与非成员不能在项目中创建任务；独立任务不能设置里程碑", async () => {
     const vic = await f.call(await f.ctx("vic"), "pms_create_task", { title: "x", project: "Alpha" });
     assert.equal(vic.ok, false);
     assert.match(vic.result.error, /只有项目「Alpha」的成员可以编辑任务/);
     const gamma = await f.call(await f.ctx("alice"), "pms_create_task", { title: "x", project: "GAM" });
     assert.equal(gamma.ok, false);
+    const ms = await f.call(await f.ctx("alice"), "pms_create_task", { title: "x", milestone: "M1" });
+    assert.equal(ms.ok, false);
+    assert.match(ms.result.error, /独立任务没有里程碑/);
+  });
+
+  it("pms_update_task 按 TSK 编号改状态判 L1 且可撤销；评论与登记工时可用", async () => {
+    const ctx = await f.ctx("alice");
+    const r = await f.call(ctx, "pms_update_task", { taskId: "TSK-2", status: "IN_PROGRESS" });
+    assert.equal(r.ok, true, JSON.stringify(r.result));
+    assert.equal(r.result.status, "executed");
+    assert.equal(r.result.risk, "L1");
+    assert.equal((await task(ids.tsk2)).status, "IN_PROGRESS");
+    await undoActionDraft(db, r.result.draftId, ids.alice);
+    assert.equal((await task(ids.tsk2)).status, "TODO");
+
+    const c = await f.call(ctx, "pms_add_task_comment", { taskId: "TSK-2", content: "备注一下" });
+    assert.equal(c.ok, true, JSON.stringify(c.result));
+    assert.equal(await db.comment.count({ where: { targetType: "task", targetId: ids.tsk2 } }), 1);
+    const h = await f.call(ctx, "pms_log_work_hours", { taskId: "TSK-2", hours: 1.5 });
+    assert.equal(h.ok, true, JSON.stringify(h.result));
+    assert.equal(await db.timeLog.count({ where: { taskId: ids.tsk2 } }), 1);
+  });
+
+  it("pms_update_task 移入项目判 L2：确认后重新编号为项目序号，再移出变回独立任务", async () => {
+    const ctx = await f.ctx("alice");
+    const move = await f.call(ctx, "pms_update_task", { taskId: "TSK-2", project: "Alpha" });
+    assert.equal(move.ok, true, JSON.stringify(move.result));
+    assert.equal(move.result.risk, "L2");
+    assert.equal(move.result.status, "pending_confirmation");
+    const card = await f.card(move.result.draftId);
+    assert.deepEqual(card.draft!.action!.diff!.find((d: any) => d.label === "项目"), { label: "项目", before: "独立任务", after: "Alpha" });
+    assert.equal((await confirmDraft(db, move.result.draftId, ids.alice)).status, "CONFIRMED");
+    const moved = await task(ids.tsk2);
+    assert.equal(moved.projectId, ids.alpha);
+    assert.ok(moved.no >= 4, `移入后接着 Alpha 的编号，实际 ${moved.no}`);
+
+    const back = await f.call(ctx, "pms_update_task", { taskId: `ALP-${moved.no}`, project: "" });
+    assert.equal(back.ok, true, JSON.stringify(back.result));
+    assert.equal((await confirmDraft(db, back.result.draftId, ids.alice)).status, "CONFIRMED");
+    const out = await task(ids.tsk2);
+    assert.equal(out.projectId, null);
+    assert.ok(out.no > 2, "重新拿独立任务编号");
+    ids.tsk2no = String(out.no);
+
+    const submove = await f.call(ctx, "pms_update_task", { taskId: "TSK-2", project: "Alpha" });
+    assert.equal(submove.ok, false, "编号已失效，旧的 TSK-2 不再指向该任务或命中别的任务");
   });
 });
 

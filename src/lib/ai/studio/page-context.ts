@@ -14,7 +14,8 @@ import { canAccessCustomer, canAccessOpportunity } from "@/lib/auth/scope-guard"
 import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canViewProject } from "@/lib/pms/access";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
-import { isProjectTask } from "@/lib/pms/task-project";
+import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import { parseFormSchema } from "@/lib/services/approval";
 import { APPROVAL_STATUS, CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
@@ -183,7 +184,7 @@ async function resolvePmsHome(ctx: AiToolContext): Promise<Resolved | null> {
   const [projects, mine] = await Promise.all([
     ctx.client.project.findMany({ where: { AND: [scope, { status: { in: ["PLANNING", "ACTIVE"] } }] }, orderBy: { updatedAt: "desc" }, take: 8, select: { id: true, name: true, code: true } }),
     ctx.client.task.findMany({
-      where: { assigneeId: ctx.user.id, status: { not: "DONE" }, project: scope },
+      where: { AND: [await taskVisibleWhere(ctx.client, ctx.user), { assigneeId: ctx.user.id, status: { not: "DONE" } }] },
       orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }],
       take: 8,
       select: { id: true, title: true, dueDate: true, project: { select: { name: true, code: true, ownerId: true } } },
@@ -196,7 +197,7 @@ async function resolvePmsHome(ctx: AiToolContext): Promise<Resolved | null> {
       "用户正在项目管理首页。",
       projects.length ? `进行中的可见项目：${projects.map((p) => `${p.name}（${p.code}，id: ${p.id}）`).join("、")}` : null,
       mine.length
-        ? `我负责的未完成任务：${mine.filter(isProjectTask).map((t) => `「${t.title}」（${isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name}${t.dueDate ? `，截止 ${dateText(t.dueDate)}${t.dueDate < startOfDay(now) ? "，已逾期" : ""}` : ""}）`).join("；")}`
+        ? `我负责的未完成任务：${mine.map((t) => `「${t.title}」（${t.project ? (isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name) : STANDALONE_TASK_LABEL}${t.dueDate ? `，截止 ${dateText(t.dueDate)}${t.dueDate < startOfDay(now) ? "，已逾期" : ""}` : ""}）`).join("；")}`
         : "我没有未完成的任务",
     ]),
   };
@@ -346,7 +347,7 @@ async function resolveWorkbench(ctx: AiToolContext): Promise<Resolved | null> {
   const parts: string[] = ["用户正在工作台。"];
   if (allowed(ctx, "pms:view", "pms")) {
     const tasks = await ctx.client.task.findMany({
-      where: { assigneeId: ctx.user.id, status: { not: "DONE" }, project: await projectScopeWhere(ctx.client, ctx.user) },
+      where: { AND: [await taskVisibleWhere(ctx.client, ctx.user), { assigneeId: ctx.user.id, status: { not: "DONE" } }] },
       orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }],
       take: 6,
       select: { title: true, dueDate: true },

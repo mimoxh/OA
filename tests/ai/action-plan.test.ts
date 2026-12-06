@@ -4,6 +4,7 @@ import "./setup-db";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
+import { getTaskHref } from "@/lib/pms/links";
 import { getOrCreateDirect } from "@/lib/im/service";
 import type { Card } from "@/lib/im/types";
 import { createAgent, createAgentSchema, createProvider, createProviderSchema } from "@/lib/ai/admin";
@@ -155,7 +156,7 @@ describe("批准并按序执行", () => {
     const parent = await db.task.findFirstOrThrow({ where: { title: "发布 2.0" } });
     const child = await db.task.findFirstOrThrow({ where: { title: "写发布说明" } });
     assert.equal(child.parentId, parent.id, "子任务的 parentId 来自第 1 步的产出");
-    assert.match(child.description ?? "", new RegExp(`父任务：/pms/projects/${parent.projectId}\\?task=${parent.id}`));
+    assert.ok(child.description?.includes(`父任务：${getTaskHref(parent)}`), `父任务链接应为 ${getTaskHref(parent)}，实际：${child.description}`);
     const drafts = await db.aiActionDraft.findMany({ where: { planId: plan.id }, orderBy: { planStep: "asc" } });
     assert.deepEqual(drafts.map((d) => [d.planStep, d.status, d.riskLevel, d.executionMode]), [
       [0, "CONFIRMED", "L1", "direct"],

@@ -1,0 +1,487 @@
+/**
+ * pms.task 实体适配器：任务表的可见性（参与人规则）、筛选 / 排序下推、行 hydration（关联、交付物、行级权限）与读写。
+ * 写操作复用 pms 服务（编号、审计、通知、移动项目），业务校验错误统一转成 BaseError(422)。
+ */
+import { format } from "date-fns";
+import type { Prisma } from "@/generated/prisma/client";
+import type { FieldDefinition, RowDTO, RowInput, RowPatch } from "@/lib/base/core/types";
+import { isSystemFieldId } from "@/lib/base/templates";
+import { validatePropertyValue } from "@/lib/docs/database/engine";
+import { isReadonlyFieldType } from "@/lib/base/core/types";
+import type { ViewFilter } from "@/lib/docs/database/types";
+import { hasPermission } from "@/lib/permissions";
+import { projectScopeWhere } from "@/lib/auth/data-scope";
+import * as pms from "@/lib/pms/service";
+import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
+import { taskCode } from "@/lib/pms/task-project";
+import type { EntityAdapter } from "../sources/entity";
+import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
+import { BaseError, type BaseContext } from "../source";
+
+type Where = Prisma.TaskWhereInput;
+
+const day = (d: Date | null | undefined): string | undefined => (d ? format(d, "yyyy-MM-dd") : undefined);
+
+function asBaseError(e: unknown): never {
+  if (e instanceof BaseError) throw e;
+  if (e instanceof Error) throw new BaseError(422, e.message);
+  throw e;
+}
+
+// ── 筛选 / 排序下推 ──
+
+function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition): Where | null {
+  if (!isSystemFieldId(field.id)) return null; // 扩展列进内存评估
+  const v = f.value;
+  switch (field.id) {
+    case "sys_title":
+      return textFilterWhere("title", f.operator, v);
+    case "sys_description":
+      return textFilterWhere("description", f.operator, v);
+    case "sys_status":
+    case "sys_priority": {
+      const column = field.system!.key;
+      return idFilterWhere(column, f.operator, v);
+    }
+    case "sys_assignee":
+      return idFilterWhere("assigneeId", f.operator, v);
+    case "sys_reporter":
+      return idFilterWhere("reporterId", f.operator, v);
+    case "sys_collaborators": {
+      const id = typeof v === "string" ? v : "";
+      switch (f.operator) {
+        case "contains":
+          return id ? { collaborators: { some: { userId: id } } } : null;
+        case "not_contains":
+          return id ? { NOT: { collaborators: { some: { userId: id } } } } : null;
+        case "is_empty":
+          return { collaborators: { none: {} } };
+        case "is_not_empty":
+          return { collaborators: { some: {} } };
+        default:
+          return null;
+      }
+    }
+    case "sys_project":
+      return idFilterWhere("projectId", f.operator, v);
+    case "sys_milestone":
+      return idFilterWhere("milestoneId", f.operator, v);
+    case "sys_parent":
+      return idFilterWhere("parentId", f.operator, v);
+    case "sys_startDate":
+    case "sys_dueDate":
+    case "sys_completedAt":
+    case "sys_createdAt":
+    case "sys_updatedAt":
+      return dateFilterWhere(field.system!.key, f.operator, v);
+    case "sys_estimateHours":
+      return numberFilterWhere("estimateHours", f.operator, v);
+    default:
+      return null;
+  }
+}
+
+const SORTABLE: Record<string, string> = {
+  sys_title: "title",
+  sys_startDate: "startDate",
+  sys_dueDate: "dueDate",
+  sys_completedAt: "completedAt",
+  sys_createdAt: "createdAt",
+  sys_updatedAt: "updatedAt",
+  sys_estimateHours: "estimateHours",
+};
+const DATE_COLUMNS = new Set(["startDate", "dueDate", "completedAt"]);
+
+function compileSort(s: { propertyId: string; direction: "asc" | "desc" }, field: FieldDefinition): object[] | null {
+  if (!isSystemFieldId(field.id)) return null;
+  const column = SORTABLE[field.id];
+  if (!column) return null;
+  if (DATE_COLUMNS.has(column) && s.direction === "asc") return [{ [column]: { sort: "asc", nulls: "last" } }];
+  return [{ [column]: s.direction }];
+}
+
+function compileSearch(_ctx: BaseContext, text: string): Where {
+  const or: Where[] = [{ title: { contains: text } }];
+  const m = /^([A-Za-z0-9]+)-(\d+)$/.exec(text.trim());
+  if (m) {
+    if (m[1].toUpperCase() === "TSK") or.push({ projectId: null, no: Number(m[2]) });
+    else or.push({ project: { code: m[1].toUpperCase() }, no: Number(m[2]) });
+  }
+  return { OR: or };
+}
+
+function compileScope(_ctx: BaseContext, scope: Record<string, string>): Where {
+  const and: Where[] = [];
+  if (scope.projectId) and.push({ projectId: scope.projectId });
+  if (scope.parentId) and.push({ parentId: scope.parentId });
+  if (scope.standalone === "1") and.push({ projectId: null });
+  return and.length ? (and.length === 1 ? and[0] : { AND: and }) : {};
+}
+
+// ── 行 hydration ──
+
+type TaskRow = Prisma.TaskGetPayload<{
+  include: { project: { select: { id: true; name: true; code: true; icon: true } }; milestone: { select: { id: true; name: true } }; parent: { select: { id: true; title: true } }; collaborators: true };
+}>;
+
+const ROW_INCLUDE = {
+  project: { select: { id: true, name: true, code: true, icon: true } },
+  milestone: { select: { id: true, name: true } },
+  parent: { select: { id: true, title: true } },
+  collaborators: true,
+} as const;
+
+function slimRow(t: TaskRow): RowDTO {
+  const ext = parseExt(t.ext);
+  return {
+    id: t.id,
+    title: t.title,
+    icon: null,
+    cover: null,
+    sortOrder: t.sortOrder,
+    createdAt: t.createdAt.toISOString(),
+    updatedAt: t.updatedAt.toISOString(),
+    properties: {
+      sys_status: t.status,
+      sys_priority: t.priority,
+      ...(t.assigneeId ? { sys_assignee: t.assigneeId } : {}),
+      sys_collaborators: t.collaborators.map((c) => c.userId),
+      sys_reporter: t.reporterId,
+      sys_project: t.projectId ? [t.projectId] : [],
+      sys_milestone: t.milestoneId ? [t.milestoneId] : [],
+      sys_parent: t.parentId ? [t.parentId] : [],
+      ...(t.startDate ? { sys_startDate: day(t.startDate) } : {}),
+      ...(t.dueDate ? { sys_dueDate: day(t.dueDate) } : {}),
+      ...(t.completedAt ? { sys_completedAt: day(t.completedAt) } : {}),
+      sys_createdAt: t.createdAt.toISOString(),
+      sys_updatedAt: t.updatedAt.toISOString(),
+      ...(t.estimateHours != null ? { sys_estimateHours: t.estimateHours } : {}),
+      ...(t.description ? { sys_description: t.description } : {}),
+      sys_title: t.title,
+      sys_code: taskCode(t),
+      ...ext,
+    },
+  };
+}
+
+function parseExt(json: string): Record<string, string | number | boolean | string[]> {
+  try {
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string | number | boolean | string[]> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+      else if (Array.isArray(v) && v.every((x) => typeof x === "string")) out[k] = v as string[];
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 一页任务的行级权限：项目任务批量按成员 / 负责人 / pms:manage 计算；独立任务按参与人规则 */
+async function batchPerms(ctx: BaseContext, rows: TaskRow[]): Promise<Map<string, { canEdit: boolean; canDelete: boolean }>> {
+  const out = new Map<string, { canEdit: boolean; canDelete: boolean }>();
+  const projectIds = [...new Set(rows.map((t) => t.projectId).filter((x): x is string => !!x))];
+  const memberships = projectIds.length
+    ? await ctx.client.projectMember.findMany({ where: { userId: ctx.user.id, projectId: { in: projectIds } }, select: { projectId: true, role: true } })
+    : [];
+  const owners = projectIds.length ? await ctx.client.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, ownerId: true } }) : [];
+  const memberRole = new Map(memberships.map((m) => [m.projectId, m.role]));
+  const ownerOf = new Map(owners.map((p) => [p.id, p.ownerId]));
+  const manageAll = hasPermission(ctx.user.permissions, "pms:manage");
+  const manage = (pid: string) => manageAll || ownerOf.get(pid) === ctx.user.id || memberRole.get(pid) === "owner";
+  const editProject = (pid: string) => manage(pid) || (memberRole.has(pid) && memberRole.get(pid) !== "viewer");
+
+  // 独立任务：父任务的参与人也算
+  const parentIds = [...new Set(rows.filter((t) => !t.projectId && t.parentId).map((t) => t.parentId!))];
+  const parents = parentIds.length
+    ? await ctx.client.task.findMany({ where: { id: { in: parentIds } }, select: { id: true, reporterId: true, assigneeId: true, collaborators: { select: { userId: true } } } })
+    : [];
+  const parentById = new Map(parents.map((p) => [p.id, p]));
+  const participates = (ref: { reporterId: string; assigneeId: string | null; collaborators?: { userId: string }[] }, collaborators: { userId: string }[]) => {
+    if (ref.reporterId === ctx.user.id || ref.assigneeId === ctx.user.id) return true;
+    if (collaborators.some((c) => c.userId === ctx.user.id)) return true;
+    return false;
+  };
+
+  for (const t of rows) {
+    if (t.projectId) {
+      const can = editProject(t.projectId);
+      out.set(t.id, { canEdit: can, canDelete: can });
+    } else {
+      let canEdit = participates(t, t.collaborators);
+      if (!canEdit && t.parentId) {
+        const parent = parentById.get(t.parentId);
+        if (parent) canEdit = participates(parent, parent.collaborators);
+      }
+      out.set(t.id, { canEdit, canDelete: t.reporterId === ctx.user.id });
+    }
+  }
+  return out;
+}
+
+async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], fields: FieldDefinition[]): Promise<RowDTO[]> {
+  if (!ids.length) return [];
+  const rows = await ctx.client.task.findMany({ where: { id: { in: ids } }, include: ROW_INCLUDE });
+  const byId = new Map(rows.map((t) => [t.id, t]));
+  const perms = await batchPerms(ctx, rows);
+
+  // 交付物：最新版本 + 版本数（一次查询 + 一次 groupBy）
+  const deliverableFields = fields.filter((f) => f.type === "deliverable" && !f.deletedAt).map((f) => f.id);
+  const latestByKey = new Map<string, { version: number; fileName: string; ext: string; family: string; mediaType: string; size: number; note: string | null; createdById: string; createdAt: Date; id: string }>();
+  const countByKey = new Map<string, number>();
+  if (deliverableFields.length) {
+    const latest = await ctx.client.baseDeliverableVersion.findMany({
+      where: { tableKind: "base", tableRef, rowId: { in: ids }, fieldId: { in: deliverableFields }, isLatest: true, deletedAt: null },
+    });
+    for (const v of latest) latestByKey.set(`${v.rowId}\n${v.fieldId}`, v);
+    const counts = await ctx.client.baseDeliverableVersion.groupBy({
+      by: ["rowId", "fieldId"],
+      where: { tableKind: "base", tableRef, rowId: { in: ids }, fieldId: { in: deliverableFields }, deletedAt: null },
+      _count: { _all: true },
+    });
+    for (const c of counts) countByKey.set(`${c.rowId}\n${c.fieldId}`, c._count._all);
+  }
+
+  const customFields = fields.filter((f) => !isSystemFieldId(f.id));
+  const liveCustomIds = new Set(customFields.filter((f) => !f.deletedAt).map((f) => f.id));
+
+  return ids.flatMap((id) => {
+    const t = byId.get(id);
+    if (!t) return [];
+    const slim = slimRow(t);
+    const ext = parseExt(t.ext);
+    const properties = { ...slim.properties };
+    // 扩展列只保留存活字段；sys_* 不允许被 ext 覆盖
+    for (const key of Object.keys(ext)) {
+      if (isSystemFieldId(key) || !liveCustomIds.has(key)) delete properties[key];
+    }
+    for (const key of Object.keys(properties)) {
+      if (!isSystemFieldId(key) && !liveCustomIds.has(key)) delete properties[key];
+    }
+    delete properties.sys_project;
+    delete properties.sys_milestone;
+    delete properties.sys_parent;
+    const deliverables: RowDTO["deliverables"] = {};
+    for (const fid of deliverableFields) {
+      const v = latestByKey.get(`${id}\n${fid}`);
+      deliverables[fid] = v
+        ? {
+            latestVersionId: v.id,
+            version: v.version,
+            versionLabel: `V${v.version}`,
+            fileName: v.fileName,
+            ext: v.ext,
+            family: v.family,
+            mediaType: v.mediaType,
+            size: v.size,
+            note: v.note,
+            createdById: v.createdById,
+            createdAt: v.createdAt.toISOString(),
+            totalVersions: countByKey.get(`${id}\n${fid}`) ?? v.version,
+          }
+        : null;
+    }
+    const row: RowDTO = {
+      ...slim,
+      properties,
+      code: taskCode(t),
+      relations: {
+        sys_project: { items: t.project ? [{ id: t.project.id, title: t.project.name, icon: t.project.icon }] : [], total: t.project ? 1 : 0 },
+        sys_milestone: { items: t.milestone ? [{ id: t.milestone.id, title: t.milestone.name, icon: null }] : [], total: t.milestone ? 1 : 0 },
+        sys_parent: { items: t.parent ? [{ id: t.parent.id, title: t.parent.title, icon: null }] : [], total: t.parent ? 1 : 0 },
+      },
+      imSource: t.sourceConversationId ? { conversationId: t.sourceConversationId, messageId: t.sourceMessageId, visible: t.sourceVisible } : null,
+      perms: perms.get(id) ?? { canEdit: false, canDelete: false },
+      deliverables,
+    };
+    return [row];
+  });
+}
+
+// ── 写入映射 ──
+
+const READONLY_SYSTEM = new Set(["sys_code", "sys_reporter", "sys_completedAt", "sys_createdAt", "sys_updatedAt", "sys_imSource", "sys_deliverable"]);
+
+function checkReadonlyWrites(fields: FieldDefinition[], properties: Record<string, unknown>) {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  for (const key of Object.keys(properties)) {
+    const field = byId.get(key);
+    if (field && READONLY_SYSTEM.has(key)) throw new BaseError(422, `字段「${field.name}」不能直接修改`);
+    if (field && !isSystemFieldId(key) && (isReadonlyFieldType(field.type) || field.type === "deliverable")) throw new BaseError(422, `字段「${field.name}」不能直接修改`);
+  }
+}
+
+function mapTaskInput(properties: Record<string, unknown>): { input: pms.TaskInput; ext: Record<string, unknown> } {
+  const input: pms.TaskInput = {};
+  if (typeof properties.sys_status === "string") input.status = properties.sys_status as never;
+  if (typeof properties.sys_priority === "string") input.priority = properties.sys_priority as never;
+  if (properties.sys_assignee !== undefined) input.assigneeId = typeof properties.sys_assignee === "string" && properties.sys_assignee ? properties.sys_assignee : null;
+  if (Array.isArray(properties.sys_collaborators)) input.collaboratorIds = properties.sys_collaborators.filter((x): x is string => typeof x === "string");
+  if (properties.sys_startDate !== undefined) input.startDate = typeof properties.sys_startDate === "string" ? properties.sys_startDate : null;
+  if (properties.sys_dueDate !== undefined) input.dueDate = typeof properties.sys_dueDate === "string" ? properties.sys_dueDate : null;
+  if (properties.sys_estimateHours !== undefined) input.estimateHours = typeof properties.sys_estimateHours === "number" ? properties.sys_estimateHours : null;
+  if (properties.sys_description !== undefined) input.description = typeof properties.sys_description === "string" ? properties.sys_description : null;
+  if (Array.isArray(properties.sys_milestone)) input.milestoneId = properties.sys_milestone[0] ?? null;
+  const ext: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (!isSystemFieldId(key)) ext[key] = value;
+  }
+  return { input, ext };
+}
+
+function validateCustomValues(fields: FieldDefinition[], ext: Record<string, unknown>) {
+  const byId = new Map(fields.filter((f) => !isSystemFieldId(f.id)).map((f) => [f.id, f]));
+  for (const [key, value] of Object.entries(ext)) {
+    const field = byId.get(key);
+    if (!field || field.deletedAt) throw new BaseError(422, `字段 ${key} 不存在`);
+    if (value === null) continue;
+    const message = validatePropertyValue(field as never, value);
+    if (message) throw new BaseError(422, message);
+  }
+}
+
+async function create(ctx: BaseContext, _tableRef: string, input: RowInput, fields: FieldDefinition[]): Promise<string> {
+  const title = (input.title ?? "").trim();
+  if (!title) throw new BaseError(422, "请填写任务标题");
+  const properties = input.properties ?? {};
+  checkReadonlyWrites(fields, properties);
+  const { input: taskInput, ext } = mapTaskInput(properties);
+  validateCustomValues(fields, ext);
+  const projectId = input.relations?.sys_project?.[0] ?? null;
+  if (input.relations?.sys_parent?.[0]) taskInput.parentId = input.relations.sys_parent[0];
+  if (input.relations?.sys_milestone?.[0]) taskInput.milestoneId = input.relations.sys_milestone[0];
+  try {
+    const t = await pms.createTask(ctx.client, actor(ctx), projectId, { ...taskInput, title, ext });
+    return t.id;
+  } catch (e) {
+    asBaseError(e);
+  }
+}
+
+function actor(ctx: BaseContext) {
+  return ctx.user;
+}
+
+async function update(ctx: BaseContext, _tableRef: string, rowId: string, patch: RowPatch, fields: FieldDefinition[]): Promise<void> {
+  if (!(await canViewTask(ctx.client, ctx.user, rowId))) throw new BaseError(404, "记录不存在");
+  const current = await ctx.client.task.findUniqueOrThrow({ where: { id: rowId } });
+  if (!(await canEditTask(ctx.client, ctx.user, current))) throw new BaseError(403, "只有任务的创建人、负责人或协作人可以编辑该任务");
+  const properties = patch.properties ?? {};
+  checkReadonlyWrites(fields, properties);
+  try {
+    // 项目移动先行
+    if (patch.relations && "sys_project" in patch.relations) {
+      const target = patch.relations.sys_project?.[0] ?? null;
+      if (target !== current.projectId) await pms.moveTaskToProject(ctx.client, actor(ctx), rowId, target);
+    }
+    const { input: taskInput, ext } = mapTaskInput(properties);
+    validateCustomValues(fields, ext);
+    if (patch.title !== undefined) taskInput.title = patch.title;
+    if (patch.relations?.sys_milestone) taskInput.milestoneId = patch.relations.sys_milestone[0] ?? null;
+    if (patch.relations?.sys_parent) taskInput.parentId = patch.relations.sys_parent[0] ?? null;
+    if (Object.keys(taskInput).length || Object.keys(ext).length) {
+      await pms.updateTask(ctx.client, actor(ctx), rowId, { ...taskInput, ...(Object.keys(ext).length ? { ext } : {}) });
+    }
+  } catch (e) {
+    asBaseError(e);
+  }
+}
+
+async function remove(ctx: BaseContext, _tableRef: string, rowIds: string[]): Promise<string[]> {
+  const unique = [...new Set(rowIds)];
+  const deleted: string[] = [];
+  let forbidden = 0;
+  for (const id of unique) {
+    const t = await ctx.client.task.findUnique({ where: { id } });
+    if (!t || !(await canViewTask(ctx.client, ctx.user, id))) continue;
+    const isOwner = t.projectId ? false : t.reporterId === ctx.user.id;
+    try {
+      if (!t.projectId && !isOwner) {
+        forbidden += 1;
+        continue;
+      }
+      await pms.deleteTask(ctx.client, actor(ctx), id);
+      deleted.push(id);
+    } catch {
+      forbidden += 1;
+    }
+  }
+  if (!deleted.length && forbidden) throw new BaseError(403, "没有删除权限");
+  return deleted;
+}
+
+async function relationTargets(ctx: BaseContext, _tableRef: string, fieldId: string, q: string, scope: Record<string, string>): Promise<{ id: string; title: string; icon: string | null }[]> {
+  const needle = q.trim();
+  if (fieldId === "sys_project") {
+    const where: Prisma.ProjectWhereInput = {
+      AND: [
+        await projectScopeWhere(ctx.client, ctx.user),
+        { NOT: { code: { startsWith: "TODO-" } } },
+        ...(needle ? [{ OR: [{ name: { contains: needle } }, { code: { contains: needle.toUpperCase() } }] } as Prisma.ProjectWhereInput] : []),
+      ],
+    };
+    const rows = await ctx.client.project.findMany({ where, take: 20, orderBy: { updatedAt: "desc" }, select: { id: true, name: true, icon: true } });
+    return rows.map((p) => ({ id: p.id, title: p.name, icon: p.icon }));
+  }
+  if (fieldId === "sys_milestone") {
+    const where: Prisma.MilestoneWhereInput = {
+      project: { AND: [await projectScopeWhere(ctx.client, ctx.user), { NOT: { code: { startsWith: "TODO-" } } }] },
+      ...(scope.projectId ? { projectId: scope.projectId } : {}),
+      ...(needle ? { name: { contains: needle } } : {}),
+    };
+    const rows = await ctx.client.milestone.findMany({ where, take: 20, orderBy: { createdAt: "desc" }, select: { id: true, name: true } });
+    return rows.map((m) => ({ id: m.id, title: m.name, icon: null }));
+  }
+  if (fieldId === "sys_parent") {
+    const visible = await taskVisibleWhere(ctx.client, ctx.user);
+    const and: Where[] = [visible, { parentId: null }];
+    if (scope.projectId) and.push({ projectId: scope.projectId });
+    if (scope.standalone === "1") and.push({ projectId: null });
+    if (needle) and.push(compileSearch(ctx, needle));
+    const rows = await ctx.client.task.findMany({ where: { AND: and }, take: 20, orderBy: { updatedAt: "desc" }, include: { project: { select: { code: true } } } });
+    return rows.map((t) => ({ id: t.id, title: `${taskCode(t)} ${t.title}`, icon: null }));
+  }
+  return [];
+}
+
+export const pmsTaskAdapter: EntityAdapter = {
+  entityKey: "pms.task",
+  requiredPermission: "pms:view",
+  writePermission: "pms:view",
+  managePermission: "pms:manage",
+  moduleKey: "pms",
+
+  visibleWhere: (ctx) => taskVisibleWhere(ctx.client, ctx.user) as Promise<Where>,
+  compileFilter,
+  compileSort,
+  compileSearch,
+  compileScope,
+
+  count: (ctx, where) => ctx.client.task.count({ where: where as Where }),
+  findIds: async (ctx, where, orderBy, skip, take) => {
+    const rows = await ctx.client.task.findMany({ where: where as Where, orderBy: orderBy as never, skip, take, select: { id: true } });
+    return rows.map((r) => r.id);
+  },
+  loadRows: (ctx, tableRef, ids, fields) => loadRows(ctx, tableRef, ids, fields),
+  loadSlim: async (ctx, where, cap) => {
+    const rows = await ctx.client.task.findMany({ where: where as Where, include: ROW_INCLUDE, take: cap, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] });
+    return rows.map(slimRow);
+  },
+  groupCounts: async (ctx, where, fieldId) => {
+    const column: Record<string, string> = { sys_status: "status", sys_priority: "priority", sys_assignee: "assigneeId", sys_project: "projectId", sys_milestone: "milestoneId" };
+    const col = column[fieldId];
+    if (!col) return null;
+    const rows = (await ctx.client.task.groupBy({ by: [col], where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
+    return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+  },
+
+  create,
+  update,
+  remove,
+  rowHref: (row) => `/pms/tasks/${row.id}`,
+  defaultOrder: [{ sortOrder: "asc" }],
+  relationTargets,
+  audience: (ctx, rowIds) => taskAudienceIds(ctx.client, rowIds[0]),
+};

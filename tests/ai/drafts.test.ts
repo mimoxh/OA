@@ -194,10 +194,12 @@ describe("AI 写操作：待确认卡片", () => {
     assert.equal(await tasksIn(ids.beta), 1);
   });
 
-  it("起草时只能选择本人可见的项目", async () => {
+  it("起草时只能选择本人可见的项目；不填项目则起草独立任务", async () => {
     const ctx = await chatCtx("alice");
     await assert.rejects(prepareTaskDraft(ctx, { title: "x", project: "Gamma" }), /没有找到你可见的项目「Gamma」/);
-    await assert.rejects(prepareTaskDraft(ctx, { title: "x" }), /请指定任务所属的项目/);
+    const solo = await prepareTaskDraft(ctx, { title: "x" });
+    assert.equal(solo.projectId, null);
+    assert.equal(solo.projectName, "独立任务");
   });
 
   it("文档草稿：确认后在本人个人空间创建，正文由 Markdown 转换", async () => {

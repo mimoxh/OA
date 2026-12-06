@@ -7,11 +7,14 @@ import { formatDate, parseDateInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/crm/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
-import { assertEditTasks, assertManageProject } from "@/lib/pms/access";
+import { assertEditTasks, assertManageProject, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
-import { requireProjectTask } from "@/lib/pms/task-project";
+import { nextTaskNo } from "@/lib/pms/task-no";
+import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-access";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
+
+export { nextTaskNo } from "@/lib/pms/task-no";
 
 export type ServiceActor = ScopeSubject & { name: string; permissions: readonly string[] };
 
@@ -55,9 +58,37 @@ export const taskSchema = z.object({
   parentId: optStr(50),
   typeId: optStr(50),
 });
-export type TaskInput = Partial<z.input<typeof taskSchema>>;
+export type TaskInput = Partial<z.input<typeof taskSchema>> & {
+  collaboratorIds?: string[];
+  sourceConversationId?: string | null;
+  sourceMessageId?: string | null;
+  sourceVisible?: boolean;
+  ext?: Record<string, unknown>;
+};
 
-export async function checkTaskRefs(client: DbClient, projectId: string, data: Partial<z.output<typeof taskSchema>>, taskId?: string) {
+/** schema 之外的附加字段（协作人、来源会话、自定义字段）的格式校验 */
+function checkTaskExtras(input: TaskInput) {
+  const ids = input.collaboratorIds;
+  if (ids !== undefined && (!Array.isArray(ids) || ids.length > 50 || ids.some((x) => typeof x !== "string" || !x.trim() || x.length > 50))) throw new Error("协作人不合法");
+  for (const key of ["sourceConversationId", "sourceMessageId"] as const) {
+    const v = input[key];
+    if (v !== undefined && v !== null && (typeof v !== "string" || v.length > 50)) throw new Error("来源信息不合法");
+  }
+  if (input.ext !== undefined) {
+    const e = input.ext;
+    if (!e || typeof e !== "object" || Array.isArray(e)) throw new Error("自定义字段必须是对象");
+    if (JSON.stringify(e).length > 50_000) throw new Error("自定义字段内容过长");
+  }
+}
+
+/** 协作人必须全部是在职非机器人成员，返回去重后的 id */
+async function checkCollaborators(client: DbClient, ids: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length && (await client.user.count({ where: { id: { in: unique }, active: true, isBot: false } })) !== unique.length) throw new Error("有协作人不存在或已停用");
+  return unique;
+}
+
+export async function checkTaskRefs(client: DbClient, projectId: string | null, data: Partial<z.output<typeof taskSchema>>, taskId?: string) {
   if (data.assigneeId) {
     const u = await client.user.findUnique({ where: { id: data.assigneeId } });
     if (!u || !u.active) throw new Error("负责人不存在或已停用");
@@ -90,23 +121,52 @@ export async function notifyAssignee(client: DbClient, user: ServiceActor, task:
   });
 }
 
-export async function createTask(client: DbClient, user: ServiceActor, projectId: string, input: TaskInput): Promise<Task> {
-  await assertEditTasks(user, projectId, client);
+/** 新建任务：projectId 为空时创建独立任务（不需要项目权限，也不能设置里程碑 / 任务类型）；有父任务时项目跟随父任务 */
+export async function createTask(client: DbClient, user: ServiceActor, projectId: string | null | undefined, input: TaskInput): Promise<Task> {
+  checkTaskExtras(input);
   const data = parseInput(taskSchema, { ...input, status: input.status ?? "TODO", priority: input.priority ?? "MEDIUM" });
   if (data.startDate && data.dueDate && data.startDate > data.dueDate) throw new Error("截止日期不能早于开始日期");
-  const project = await client.project.findUnique({ where: { id: projectId } });
-  if (!project) throw new Error("项目不存在");
-  await checkTaskRefs(client, projectId, data);
-  const agg = await client.task.aggregate({ where: { projectId }, _max: { no: true } });
-  const last = await client.task.aggregate({ where: { projectId, status: data.status, parentId: data.parentId }, _max: { sortOrder: true } });
+  let pid = projectId ?? null;
+  if (data.parentId) {
+    const parent = await client.task.findUnique({ where: { id: data.parentId } });
+    if (!parent) throw new Error("父任务不属于该项目");
+    if (parent.parentId) throw new Error("只支持两级任务，不能选择子任务作为父任务");
+    if (pid && parent.projectId !== pid) throw new Error("父任务不属于该项目");
+    if (!parent.projectId) await assertEditTask(client, user, parent);
+    pid = parent.projectId;
+  }
+  if (pid) {
+    await assertEditTasks(user, pid, client);
+    const project = await client.project.findUnique({ where: { id: pid } });
+    if (!project) throw new Error("项目不存在");
+    await checkTaskRefs(client, pid, data);
+  } else {
+    if (data.milestoneId || data.typeId) throw new Error("独立任务不能设置里程碑或任务类型");
+    if (data.assigneeId) {
+      const u = await client.user.findUnique({ where: { id: data.assigneeId } });
+      if (!u || !u.active) throw new Error("负责人不存在或已停用");
+    }
+  }
+  const collaboratorIds = await checkCollaborators(client, input.collaboratorIds ?? []);
+  if (input.sourceConversationId) {
+    const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: input.sourceConversationId, userId: user.id } } });
+    if (!member) throw new Error("你不在来源会话中");
+  }
+  const no = await nextTaskNo(client, pid);
+  const last = await client.task.aggregate({ where: { projectId: pid, status: data.status, parentId: data.parentId }, _max: { sortOrder: true } });
   const t = await client.task.create({
     data: {
       ...data,
-      projectId,
-      no: (agg._max.no ?? 0) + 1,
+      projectId: pid,
+      no,
       reporterId: user.id,
       sortOrder: (last._max.sortOrder ?? 0) + 1000,
       completedAt: data.status === "DONE" ? new Date() : null,
+      ext: input.ext ? JSON.stringify(input.ext) : "{}",
+      sourceConversationId: input.sourceConversationId ?? null,
+      sourceMessageId: input.sourceMessageId ?? null,
+      sourceVisible: input.sourceVisible ?? true,
+      collaborators: collaboratorIds.length ? { create: collaboratorIds.map((userId) => ({ userId })) } : undefined,
     },
   });
   await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: "创建了任务", userId: user.id });
@@ -114,14 +174,22 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     await audit(client, { entityType: "task", entityId: data.parentId, action: "subtask", detail: `添加了子任务「${t.title}」`, userId: user.id });
   }
   await notifyAssignee(client, user, t, t.assigneeId);
+  const invited = collaboratorIds.filter((id) => id !== user.id);
+  if (invited.length) {
+    await notify(client, { userIds: invited, actorId: user.id, type: "task", title: `${user.name} 邀请你协作任务「${t.title}」`, link: getTaskHref(t) });
+  }
   return t;
 }
 
 export async function updateTask(client: DbClient, user: ServiceActor, taskId: string, input: TaskInput): Promise<{ before: Task; after: Task }> {
-  const before = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } }));
-  await assertEditTasks(user, before.projectId, client);
+  const before = await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } });
+  if (!before) throw new Error("任务不存在");
+  await assertEditTask(client, user, before);
+  checkTaskExtras(input);
   const data = parseInput(taskSchema.partial(), input);
   const patch = pickProvided(data, input);
+  if (!before.projectId && ((patch.milestoneId !== undefined && patch.milestoneId !== null) || (patch.typeId !== undefined && patch.typeId !== null)))
+    throw new Error("独立任务不能设置里程碑或任务类型");
   const start = patch.startDate !== undefined ? patch.startDate : before.startDate;
   const due = patch.dueDate !== undefined ? patch.dueDate : before.dueDate;
   if (start && due && start > due) throw new Error("截止日期不能早于开始日期");
@@ -135,9 +203,38 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
       extra.sortOrder = (last._max.sortOrder ?? 0) + 1000;
     }
   }
+  if (input.ext !== undefined) {
+    const merged: Record<string, unknown> = JSON.parse(before.ext || "{}");
+    for (const [k, v] of Object.entries(input.ext)) {
+      if (v === null) delete merged[k];
+      else merged[k] = v;
+    }
+    extra.ext = JSON.stringify(merged);
+  }
+  if (input.sourceVisible !== undefined && input.sourceVisible !== before.sourceVisible) {
+    if (before.reporterId !== user.id) throw new Error("只有创建人可以修改来源会话可见性");
+    extra.sourceVisible = input.sourceVisible;
+  }
   const after = await client.task.update({ where: { id: taskId }, data: { ...patch, ...extra } });
 
+  let collaboratorsChanged = false;
+  if (input.collaboratorIds !== undefined) {
+    const ids = await checkCollaborators(client, input.collaboratorIds);
+    const existing = new Set((await client.taskCollaborator.findMany({ where: { taskId }, select: { userId: true } })).map((c) => c.userId));
+    const added = ids.filter((id) => !existing.has(id));
+    const removed = [...existing].filter((id) => !ids.includes(id));
+    if (removed.length) await client.taskCollaborator.deleteMany({ where: { taskId, userId: { in: removed } } });
+    if (added.length) await client.taskCollaborator.createMany({ data: added.map((userId) => ({ taskId, userId })) });
+    collaboratorsChanged = true;
+    const invited = added.filter((id) => id !== user.id);
+    if (invited.length) {
+      await notify(client, { userIds: invited, actorId: user.id, type: "task", title: `${user.name} 邀请你协作任务「${before.title}」`, link: getTaskHref(before) });
+    }
+  }
+
   const changes: string[] = [];
+  if (input.ext !== undefined) changes.push("更新了自定义字段");
+  if (collaboratorsChanged) changes.push("更新了协作人");
   if (patch.title !== undefined && patch.title !== before.title) changes.push(`将标题改为「${patch.title}」`);
   if (patch.description !== undefined && patch.description !== before.description) changes.push("更新了描述");
   if (patch.status && patch.status !== before.status)
@@ -180,8 +277,9 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
 export async function moveTask(client: DbClient, user: ServiceActor, taskId: string, status: (typeof TASK_STATUSES)[number], sortOrder: number): Promise<void> {
   const s = parseInput(z.enum(TASK_STATUSES), status);
   const order = parseInput(z.number().finite(), sortOrder);
-  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: true } }));
-  await assertEditTasks(user, t.projectId, client);
+  const t = await client.task.findUnique({ where: { id: taskId }, include: { project: true } });
+  if (!t) throw new Error("任务不存在");
+  await assertEditTask(client, user, t);
   await client.task.update({
     where: { id: taskId },
     data: {
@@ -210,21 +308,27 @@ export async function moveTask(client: DbClient, user: ServiceActor, taskId: str
   }
 }
 
-export async function deleteTask(client: DbClient, user: ServiceActor, taskId: string): Promise<{ projectId: string; parentId: string | null }> {
-  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { subtasks: { select: { id: true } } } }));
-  await assertEditTasks(user, t.projectId, client);
+export async function deleteTask(client: DbClient, user: ServiceActor, taskId: string): Promise<{ projectId: string | null; parentId: string | null }> {
+  const t = await client.task.findUnique({ where: { id: taskId }, include: { subtasks: { select: { id: true } } } });
+  if (!t || !(await canViewTask(client, user, taskId))) throw new Error("任务不存在");
+  if (!(await canDeleteTask(client, user, t))) {
+    if (!t.projectId) throw new Error("只有创建人可以删除独立任务");
+    throw new Error("只有项目成员可以编辑该项目的任务");
+  }
   const ids = [t.id, ...t.subtasks.map((s) => s.id)];
   await client.comment.deleteMany({ where: { targetType: "task", targetId: { in: ids } } });
   await client.task.delete({ where: { id: taskId } });
   if (t.parentId) await audit(client, { entityType: "task", entityId: t.parentId, action: "subtask", detail: `删除了子任务「${t.title}」`, userId: user.id });
-  await audit(client, { entityType: "project", entityId: t.projectId, action: "task_deleted", detail: t.title, userId: user.id });
+  if (t.projectId) await audit(client, { entityType: "project", entityId: t.projectId, action: "task_deleted", detail: t.title, userId: user.id });
+  else await audit(client, { entityType: "task", entityId: t.id, action: "task_deleted", detail: t.title, userId: user.id });
   return { projectId: t.projectId, parentId: t.parentId };
 }
 
 export async function addTaskComment(client: DbClient, user: ServiceActor, taskId: string, content: string): Promise<Comment> {
   const text = parseInput(z.string().trim().min(1, "请输入评论内容").max(5000, "评论过长"), content);
-  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } }));
-  await assertEditTasks(user, t.projectId, client);
+  const t = await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } });
+  if (!t) throw new Error("任务不存在");
+  await assertEditTask(client, user, t);
   const candidates = await client.user.findMany({ where: { active: true, isBot: false }, select: { id: true, name: true } });
   const mentioned = candidates.filter((u) => text.includes(`@${u.name}`)).map((u) => u.id);
   const comment = await client.comment.create({ data: { targetType: "task", targetId: taskId, authorId: user.id, content: text } });
@@ -252,8 +356,10 @@ export async function deleteTaskComment(client: DbClient, user: ServiceActor, co
   const c = await client.comment.findUnique({ where: { id: commentId } });
   if (!c || c.targetType !== "task") throw new Error("评论不存在");
   if (c.authorId !== user.id) {
-    const t = requireProjectTask(await client.task.findUnique({ where: { id: c.targetId } }));
-    await assertManageProject(user, t.projectId, client);
+    const t = await client.task.findUnique({ where: { id: c.targetId } });
+    if (!t) throw new Error("任务不存在");
+    if (t.projectId) await assertManageProject(user, t.projectId, client);
+    else if (t.reporterId !== user.id) throw new Error("只有评论作者或任务创建人可以删除评论");
   }
   await client.comment.delete({ where: { id: commentId } });
 }
@@ -349,8 +455,9 @@ export type TimeLogInput = z.input<typeof timeLogSchema>;
 
 /** 登记工时：项目成员（只读成员除外）在任务上登记本人工时 */
 export async function addTimeLog(client: DbClient, user: ServiceActor, taskId: string, input: TimeLogInput): Promise<TimeLog> {
-  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId } }));
-  await assertEditTasks(user, t.projectId, client);
+  const t = await client.task.findUnique({ where: { id: taskId } });
+  if (!t) throw new Error("任务不存在");
+  await assertEditTask(client, user, t);
   const data = parseInput(timeLogSchema, input);
   const log = await client.timeLog.create({ data: { ...data, taskId, userId: user.id } });
   await audit(client, { entityType: "task", entityId: taskId, action: "timelog", detail: `登记了 ${data.hours} 小时工时`, userId: user.id });
@@ -361,6 +468,45 @@ export async function addTimeLog(client: DbClient, user: ServiceActor, taskId: s
 export async function deleteTimeLog(client: DbClient, user: ServiceActor, id: string): Promise<void> {
   const log = await client.timeLog.findUnique({ where: { id }, include: { task: true } });
   if (!log) throw new Error("工时记录不存在");
-  if (log.userId !== user.id) await assertManageProject(user, requireProjectTask(log.task).projectId, client);
+  if (log.userId !== user.id) {
+    const t = log.task;
+    if (!t) throw new Error("任务不存在");
+    if (t.projectId) await assertManageProject(user, t.projectId, client);
+    else if (t.reporterId !== user.id) throw new Error("只有登记人或任务创建人可以删除工时记录");
+  }
   await client.timeLog.delete({ where: { id } });
+}
+
+/** 把任务（连同子任务）移入 / 移出项目：重新编号，里程碑与任务类型清空；子任务跟随父任务 */
+export async function moveTaskToProject(client: DbClient, user: ServiceActor, taskId: string, targetProjectId: string | null): Promise<{ before: Task; after: Task }> {
+  const before = await client.task.findUnique({
+    where: { id: taskId },
+    include: { project: { select: { id: true, name: true } }, subtasks: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } } },
+  });
+  if (!before) throw new Error("任务不存在");
+  if (before.parentId) throw new Error("子任务跟随父任务，请移动父任务");
+  if (before.projectId === targetProjectId) return { before, after: before };
+  await assertEditTask(client, user, before);
+  let target: { id: string; name: string } | null = null;
+  if (targetProjectId) {
+    target = await client.project.findUnique({ where: { id: targetProjectId }, select: { id: true, name: true, ownerId: true } });
+    if (!target) throw new Error("项目不存在");
+    if (!(await canEditProjectTasks(user, targetProjectId, client))) throw new Error("只有目标项目的成员可以把任务移入该项目");
+  }
+  const ids = [before.id, ...before.subtasks.map((s) => s.id)];
+  for (const id of ids) {
+    const no = await nextTaskNo(client, targetProjectId);
+    await client.task.update({ where: { id }, data: { projectId: targetProjectId, no, milestoneId: null, typeId: null } });
+  }
+  const sourceName = before.project?.name ?? null;
+  const detail = target
+    ? sourceName
+      ? `从项目「${sourceName}」移到项目「${target.name}」`
+      : `移入项目「${target.name}」`
+    : `移出项目「${sourceName ?? ""}」，成为独立任务`;
+  await audit(client, { entityType: "task", entityId: taskId, action: "updated", detail, userId: user.id });
+  if (before.projectId) await audit(client, { entityType: "project", entityId: before.projectId, action: "task_moved", detail: before.title, userId: user.id });
+  if (targetProjectId) await audit(client, { entityType: "project", entityId: targetProjectId, action: "task_moved", detail: before.title, userId: user.id });
+  const after = (await client.task.findUniqueOrThrow({ where: { id: taskId } })) as Task;
+  return { before: before as unknown as Task, after };
 }
