@@ -48,6 +48,7 @@ export function DeliverablePanel({
   fieldId,
   editable,
   focusVersionId,
+  autoPreview = false,
   onChanged,
   className,
 }: {
@@ -57,6 +58,8 @@ export function DeliverablePanel({
   editable: boolean;
   summary?: DeliverableSummary | null;
   focusVersionId?: string | null;
+  /** 打开时自动定位到 focusVersionId 并在线预览（任务链接 ?deliverable=<版本 id>）；只能下载的格式只定位不自动下载 */
+  autoPreview?: boolean;
   onChanged?: (summary: DeliverableSummary | null) => void;
   className?: string;
 }) {
@@ -93,6 +96,20 @@ export function DeliverablePanel({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  // 深链定位：版本列表到达后滚动到该版本，能预览的格式直接打开在线预览（只做一次）
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (!autoPreview || autoOpened.current || !focusVersionId || !data) return;
+    const v = data.versions.find((x) => x.id === focusVersionId);
+    if (!v) return;
+    autoOpened.current = true;
+    document.querySelector(`[data-deliverable-version="${v.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (filePreviewMode({ fileName: v.fileName, mimeType: v.mediaType, size: v.size }) === "download") return;
+    const url = fileUrl(v.id);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPreview({ url, downloadHref: `${url}?download=1`, fileName: v.fileName, mimeType: v.mediaType, size: v.size });
+  }, [autoPreview, focusVersionId, data]);
 
   const versions = data?.versions ?? [];
   const latest = versions.find((v) => v.isLatest) ?? null;
@@ -163,7 +180,10 @@ export function DeliverablePanel({
       )}
 
       {!loading && !error && latest && (
-        <div className="min-w-0 rounded-lg border border-accent/30 bg-accent/5 p-3">
+        <div
+          data-deliverable-version={latest.id}
+          className={cn("min-w-0 rounded-lg border border-accent/30 bg-accent/5 p-3", latest.id === focusVersionId && "ring-2 ring-accent/40")}
+        >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="inline-flex h-5 shrink-0 items-center rounded bg-accent px-1.5 text-[11px] font-medium text-white">{latest.versionLabel} · 最新</span>
             <FormatBadge family={latest.family as UploadFamily} label={badgeOf(latest)} />
@@ -222,7 +242,7 @@ export function DeliverablePanel({
           {expanded && (
             <ol className="mt-2 space-y-2 border-l-2 border-line pl-3">
               {history.map((v) => (
-                <li key={v.id} className="min-w-0" data-focus={v.id === focusVersionId ? "" : undefined}>
+                <li key={v.id} className="min-w-0" data-deliverable-version={v.id} data-focus={v.id === focusVersionId ? "" : undefined}>
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className={cn("inline-flex h-[18px] shrink-0 items-center rounded border px-1 text-[10px] font-medium", v.id === focusVersionId ? "border-accent text-accent" : "border-line text-ink-2")}>
                       {v.versionLabel}

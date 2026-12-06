@@ -24,16 +24,26 @@ const REF_ROUTES: { pattern: RegExp; type: RefType }[] = [
   { pattern: /^\/erp\/sales\/([^/]+)$/, type: "sales" },
   { pattern: /^\/erp\/purchase\/([^/]+)$/, type: "purchase" },
   { pattern: /^\/pms\/projects\/([^/]+)$/, type: "project" },
+  { pattern: /^\/pms\/tasks\/([^/]+)$/, type: "task" },
   { pattern: /^\/tms\/orders\/([^/]+)$/, type: "transport" },
 ];
 const RESERVED_SEGMENTS = new Set(["new", "trash", "edit"]);
+const ID_SEGMENT = /^[\w-]{1,64}$/;
 
-function refForPath(pathname: string): { type: RefType; id: string } | null {
+function refForPath(pathname: string, query?: URLSearchParams): { type: RefType; id: string } | null {
+  // 项目页里打开的任务抽屉（/pms/projects/<项目>?task=<任务>）按任务引用识别
+  const task = query?.get("task");
+  if (task && ID_SEGMENT.test(task) && /^\/pms\/projects\/[^/]+$/.test(pathname)) return { type: "task", id: task };
   for (const { pattern, type } of REF_ROUTES) {
     const m = pathname.match(pattern);
     if (m && m[1] && !RESERVED_SEGMENTS.has(m[1])) return { type, id: m[1] };
   }
   return null;
+}
+
+function refForSitePath(href: string): { type: RefType; id: string } | null {
+  const i = href.indexOf("?");
+  return i < 0 ? refForPath(href) : refForPath(href.slice(0, i), new URLSearchParams(href.slice(i + 1)));
 }
 
 /** 从纯文本中提取业务引用：完整 URL 与站内 /path 均识别 */
@@ -49,12 +59,13 @@ export function extractLinks(text: string): { type: RefType; id: string }[] {
   };
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'）】]+/g)) {
     try {
-      push(refForPath(new URL(m[0]).pathname));
+      const url = new URL(m[0]);
+      push(refForPath(url.pathname, url.searchParams));
     } catch {}
     if (out.length >= MAX_LINKS) return out;
   }
-  for (const m of text.matchAll(/(?<![\w/])\/[\w\-/]+/g)) {
-    push(refForPath(m[0].replace(/[.,;:!?]+$/g, "")));
+  for (const m of text.matchAll(/(?<![\w/])\/[\w\-/]+(?:\?[\w\-=&%]*)?/g)) {
+    push(refForSitePath(m[0].replace(/[.,;:!?]+$/g, "")));
     if (out.length >= MAX_LINKS) return out;
   }
   return out;

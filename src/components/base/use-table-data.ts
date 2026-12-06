@@ -86,16 +86,26 @@ export function useTableData({
     setPayloadState((prev) => (prev ? fn(prev) : prev));
   }, []);
 
+  const requestSeq = useRef(0);
+  const lastQueryJson = useRef("");
+  // server 模式重载：表结构接口不带行，清掉「上次查询」后重新跑一遍当前视图的查询（旧行保留到新结果返回）
+  const [reloadTick, setReloadTick] = useState(0);
+
   const reload = useCallback(async () => {
     try {
       const next = await client.load();
       setPayloadState(next);
       setLoadError(null);
       if (client.mode === "server") {
-        setPageRows(next.page?.rows ?? []);
-        setPageTotal(next.page?.total ?? next.page?.rows.length ?? 0);
-        setNextCursor(next.page?.nextCursor ?? null);
-        setServerGroups(next.page?.groups);
+        if (next.page) {
+          setPageRows(next.page.rows);
+          setPageTotal(next.page.total ?? next.page.rows.length);
+          setNextCursor(next.page.nextCursor ?? null);
+          setServerGroups(next.page.groups);
+        } else {
+          lastQueryJson.current = "";
+          setReloadTick((t) => t + 1);
+        }
       }
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "加载失败");
@@ -159,9 +169,6 @@ export function useTableData({
     return JSON.stringify(q);
   }, [server, view, fields, userId, search, calendarRange, calendarDateField]);
 
-  const requestSeq = useRef(0);
-  const lastQueryJson = useRef("");
-
   const fetchPage = useCallback(
     async (qJson: string, cursor: string | null, append: boolean) => {
       const seq = ++requestSeq.current;
@@ -217,7 +224,7 @@ export function useTableData({
     }, 250);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [server, queryJson]);
+  }, [server, queryJson, reloadTick]);
 
   const loadMore = useCallback(() => {
     if (!server || !queryJson || nextCursor == null || loadingMore) return;

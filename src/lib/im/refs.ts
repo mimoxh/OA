@@ -1,9 +1,14 @@
+import { format } from "date-fns";
 import { db, type DbClient } from "@/lib/db";
 import { formatMoney } from "@/lib/format";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
 import { getDocAccess } from "@/lib/docs/access";
+import { parseFileMeta, uploadFormatOf } from "@/lib/docs/upload-formats";
 import { getDisabledApps } from "@/lib/apps-store";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
+import { loadLatestDeliverableSummaries } from "@/lib/base/server/deliverables";
+import { canEditTask, canViewTask } from "@/lib/pms/task-access";
+import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import {
   canAccessCustomer,
   canAccessOpportunity,
@@ -20,10 +25,11 @@ import {
   PROJECT_STATUS,
   PURCHASE_STATUS,
   SALES_STATUS,
+  TASK_STATUS,
   TRANSPORT_STATUS,
   type StatusMeta,
 } from "@/lib/labels";
-import type { Card, RefPreview, RefType } from "./types";
+import type { Card, DocRefFile, RefPreview, RefType, TaskRefData } from "./types";
 
 const MAX_REFS = 20;
 
@@ -39,8 +45,20 @@ const REF_APP: Record<RefType, ModuleKey> = {
   sales: "erp",
   purchase: "erp",
   project: "pms",
+  task: "pms",
   transport: "tms",
 };
+
+/** 上传文件文档的格式徽标（PDF / DOCX / XLSX …）；不是文件文档或元数据损坏时为 null */
+export function docRefFile(doc: { kind: string; content: string }): DocRefFile | null {
+  if (doc.kind !== "file") return null;
+  const meta = parseFileMeta(doc.content);
+  if (!meta) return null;
+  const badge = uploadFormatOf(meta.fileName)?.badge ?? (meta.ext.toUpperCase().slice(0, 5) || "FILE");
+  return { fileName: meta.fileName, ext: meta.ext, badge, family: meta.family, mimeType: meta.mediaType };
+}
+
+const day = (d: Date | null) => (d ? format(d, "yyyy-MM-dd") : null);
 
 function cardColor(color: StatusMeta["color"]): NonNullable<Card["status"]>["color"] {
   switch (color) {
@@ -88,6 +106,52 @@ async function resolveOne(user: RefViewer, ref: { type: RefType; id: string }, c
           subtitle: res.doc.space?.name ?? null,
           icon: res.doc.icon ?? null,
           href: `/docs/${res.doc.id}`,
+          docKind: res.doc.kind,
+          file: docRefFile(res.doc),
+        };
+      }
+      case "task": {
+        // 独立任务默认私密：按统一任务可见性判定，不可见一律 forbidden，不返回标题等任何内容
+        if (!perm("pms:view")) return forbidden(ref.type, ref.id);
+        const t = await client.task.findUnique({
+          where: { id: ref.id },
+          include: { project: { select: { name: true, code: true } }, assignee: { select: { id: true, name: true, avatarColor: true } } },
+        });
+        if (!t) return notFound(ref.type, ref.id);
+        if (!(await canViewTask(client, user, t.id))) return forbidden(ref.type, ref.id);
+        const [canEdit, summaries] = await Promise.all([
+          canEditTask(client, user, t),
+          loadLatestDeliverableSummaries(client, PMS_TASK_TABLE.tableKind, PMS_TASK_TABLE.tableRef, [t.id]),
+        ]);
+        const perField = summaries.get(t.id) ?? {};
+        const latest = perField.sys_deliverable ?? Object.values(perField)[0] ?? null;
+        const code = taskCode(t);
+        const task: TaskRefData = {
+          code,
+          status: t.status,
+          priority: t.priority,
+          projectName: t.project?.name ?? null,
+          assignee: t.assignee,
+          dueDate: day(t.dueDate),
+          deliverable: latest
+            ? { versionLabel: latest.versionLabel, fileName: latest.fileName, ext: latest.ext, family: latest.family, totalVersions: latest.totalVersions }
+            : null,
+          canEdit,
+        };
+        return {
+          type: ref.type,
+          id: ref.id,
+          ok: true,
+          title: t.title,
+          subtitle: `${code} · ${t.project?.name ?? STANDALONE_TASK_LABEL}`,
+          icon: "✅",
+          href: `/pms/tasks/${t.id}`,
+          status: statusOf(TASK_STATUS, t.status),
+          fields: [
+            ...(t.assignee ? [{ label: "负责人", value: t.assignee.name }] : []),
+            ...(task.dueDate ? [{ label: "截止", value: task.dueDate }] : []),
+          ],
+          task,
         };
       }
       case "approval": {

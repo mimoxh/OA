@@ -13,6 +13,7 @@ import { cardAction } from "@/app/(app)/messages/actions";
 import { cancelAiDraftAction, confirmAiDraftAction } from "@/app/(app)/messages/ai-actions";
 import { ActionCardView } from "@/components/ai/action-card";
 import { ActionPlanCardView } from "@/components/ai/plan-card";
+import { TaskRefCard } from "./ref-preview";
 
 const STRIP: Record<string, string> = {
   blue: "#2383e2",
@@ -32,6 +33,7 @@ const STATUS_CLS: Record<string, string> = {
 
 /** 机器人/业务卡片；fluid：铺满容器宽度（AI Studio 侧栏） */
 export function CardView({ messageId, card, meId, fluid = false }: { messageId: string; card: Card; meId: string; fluid?: boolean }) {
+  if (card.template === "task" && card.ref?.type === "task") return <TaskRefCard taskId={card.ref.id} fluid={fluid} />;
   if (card.template === "ai_plan" && card.plan) return <ActionPlanCardView card={card} meId={meId} fluid={fluid} />;
   if (card.template === "ai_draft" && card.draft?.action) return <ActionCardView card={card} meId={meId} fluid={fluid} />;
   if (card.template === "ai_draft" && card.draft) return <DraftCardView card={card} meId={meId} fluid={fluid} />;

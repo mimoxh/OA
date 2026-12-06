@@ -12,8 +12,10 @@ import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";
 import { createProjectSpace, syncProjectSpaceMember } from "@/lib/pms/space";
 import * as pmsService from "@/lib/pms/service";
+import { taskAudienceIds } from "@/lib/pms/task-access";
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
+import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -193,17 +195,22 @@ export async function deleteMilestone(id: string) {
 
 export type TaskInput = pmsService.TaskInput;
 
-export async function createTask(projectId: string, input: TaskInput) {
+/** 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务） */
+export async function createTask(projectId: string | null, input: TaskInput) {
   return runAction("pms:view", async (user) => {
     const task = await db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input));
+    await queueTaskChanged(db, [task.id]);
     revalidatePms();
-    return { id: task.id };
+    return { id: task.id, projectId: task.projectId };
   });
 }
 
 export async function updateTask(id: string, input: TaskInput) {
   return runAction("pms:view", async (user) => {
+    // 改动前的受众也要收到刷新（换负责人 / 协作人、关闭来源会话可见后，原来能看到的人的卡片随之变为无权限）
+    const before = await taskAudienceIds(db, id);
     await db.$transaction((tx) => pmsService.updateTask(tx, user, id, input));
+    await queueTaskChanged(db, [id], before);
     revalidatePms();
   });
 }
@@ -211,15 +218,29 @@ export async function updateTask(id: string, input: TaskInput) {
 export async function moveTask(id: string, status: pmsService.TaskStatus, sortOrder: number) {
   return runAction("pms:view", async (user) => {
     await db.$transaction((tx) => pmsService.moveTask(tx, user, id, status, sortOrder));
+    await queueTaskChanged(db, [id]);
     revalidatePms();
   });
 }
 
 export async function deleteTask(id: string) {
   return runAction("pms:view", async (user) => {
+    const flush = await captureTaskChanged(db, [id]);
     const r = await db.$transaction((tx) => pmsService.deleteTask(tx, user, id));
+    flush();
     revalidatePms();
     return r;
+  });
+}
+
+/** 把任务（连同子任务）移入项目或移出为独立任务：重新编号（TSK-* ↔ PRJ*-*），里程碑与类型清空 */
+export async function moveTaskToProject(id: string, projectId: string | null) {
+  return runAction("pms:view", async (user) => {
+    const before = await taskAudienceIds(db, id);
+    const { after } = await db.$transaction((tx) => pmsService.moveTaskToProject(tx, user, id, projectId || null));
+    await queueTaskChanged(db, [id], before);
+    revalidatePms();
+    return { projectId: after.projectId };
   });
 }
 

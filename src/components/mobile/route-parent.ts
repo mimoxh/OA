@@ -23,6 +23,9 @@ const SPECIAL: [pattern: RegExp, parents: string[]][] = [
   [/^\/inbox$/, ["/work"]],
   [/^\/pms\/projects$/, ["/pms"]],
   [/^\/pms\/projects\/[^/]+$/, ["/pms", "/work"]],
+  // 统一任务中心 → PMS 首页；任务永久链接 → 任务中心（也接受从「我的任务」或项目列表进入后退回去）
+  [/^\/pms\/tasks$/, ["/pms", "/work"]],
+  [/^\/pms\/tasks\/[^/]+$/, ["/pms/tasks", "/pms/my-tasks", "/pms"]],
   [/^\/docs\/(trash|graph)$/, ["/docs"]],
   [/^\/docs\/[^/]+$/, ["/docs", "/work"]],
 ];
@@ -42,9 +45,10 @@ export function parentRoutes(href: string): string[] | null {
   const { path, params } = split(href);
   if (path === "/login" || path === "/" || isTabRoot(path)) return null;
   const task = params.get("task");
-  if (task && /^\/pms\/projects\/[^/]+$/.test(path)) {
-    // 回到项目时保留视图等参数
+  if (task && hasTaskDrawer(path)) {
+    // 回到项目 / 任务中心时保留视图等参数（交付物定位参数跟着任务抽屉一起关掉）
     params.delete("task");
+    params.delete("deliverable");
     const qs = params.toString();
     return [qs ? `${path}?${qs}` : path];
   }
@@ -64,11 +68,16 @@ export function parentRoute(href: string): string | null {
   return parentRoutes(href)?.[0] ?? null;
 }
 
-/** 导航记录里用来比较“是不是同一页”的键：路径 + 决定页面层级的参数（项目任务的 task） */
+/** 页面上以 ?task=<id> 打开任务抽屉的页面：项目页、统一任务中心、我的任务 */
+function hasTaskDrawer(path: string): boolean {
+  return /^\/pms\/projects\/[^/]+$/.test(path) || path === "/pms/tasks" || path === "/pms/my-tasks";
+}
+
+/** 导航记录里用来比较“是不是同一页”的键：路径 + 决定页面层级的参数（任务抽屉的 task） */
 export function routeKey(href: string): string {
   const { path, params } = split(href);
   const task = params.get("task");
-  return task && /^\/pms\/projects\/[^/]+$/.test(path) ? `${path}?task=${task}` : path;
+  return task && hasTaskDrawer(path) ? `${path}?task=${task}` : path;
 }
 
 export type BackAction = { kind: "exit" } | { kind: "history" } | { kind: "replace"; href: string };

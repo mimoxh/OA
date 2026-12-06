@@ -2,10 +2,20 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { LockKeyhole } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CalendarClock, LockKeyhole, Paperclip, Play, CheckCircle2, UserRound } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
+import { useAction } from "@/components/ui/use-action";
+import { FormatBadge } from "@/components/docs/upload-dialog";
+import { DocKindIcon } from "@/components/docs/doc-peek-panel";
+import { subscribeRealtime } from "@/components/realtime/provider";
 import { REF_LABEL } from "@/lib/im/biz-meta";
 import type { RefPreview, RefType } from "@/lib/im/types";
+import type { UploadFamily } from "@/lib/docs/upload-formats";
+import { isOverdue } from "@/lib/pms/utils";
+import { isBaseChangedEvent, isRefChangedEvent } from "@/lib/realtime/events";
 import { cn } from "@/lib/utils";
+import { setTaskStatusFromCardAction } from "@/app/(app)/messages/task-actions";
 
 // 引用预览缓存 + 批量请求（~50ms 聚合，单次最多 20 条）
 const cache = new Map<string, RefPreview | "loading">();
@@ -15,6 +25,10 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 
 function key(r: { type: RefType; id: string }) {
   return `${r.type}:${r.id}`;
+}
+
+function notify(k: string) {
+  for (const w of waiters.get(k) ?? []) w();
 }
 
 function flush() {
@@ -39,17 +53,51 @@ function flush() {
     })
     .finally(() => {
       for (const ref of batch) {
-        for (const w of waiters.get(key(ref)) ?? []) w();
+        notify(key(ref));
         waiters.delete(key(ref));
       }
       if (queue.size) timer = setTimeout(flush, 50);
     });
 }
 
+/** 被引用对象变化（ref.changed / 任务行 base.changed）：正在显示的卡片保留旧内容并重新解析，未显示的直接丢弃缓存 */
+export function refetchRefPreview(ref: { type: RefType; id: string }) {
+  const k = key(ref);
+  if (!cache.has(k)) return;
+  if (!waiters.get(k)?.size) {
+    cache.delete(k);
+    return;
+  }
+  queue.set(k, ref);
+  if (!timer) timer = setTimeout(flush, 50);
+}
+
+/** 操作结果已带最新卡片数据时直接写入缓存（实时事件到达前先刷新） */
+export function setRefPreview(preview: RefPreview) {
+  const k = key(preview);
+  cache.set(k, preview);
+  notify(k);
+}
+
+let realtimeInstalled = false;
+function installRealtime() {
+  if (realtimeInstalled || typeof window === "undefined") return;
+  realtimeInstalled = true;
+  subscribeRealtime((e) => {
+    if (isRefChangedEvent(e)) {
+      const type = (e.ref.type === "doc" ? "document" : e.ref.type) as RefType;
+      refetchRefPreview({ type, id: e.ref.id });
+    } else if (isBaseChangedEvent(e) && e.tableKind === "base" && e.tableRef === "pms.task") {
+      for (const id of e.rowIds) refetchRefPreview({ type: "task", id });
+    }
+  });
+}
+
 export function useRefPreview(r: { type: RefType; id: string }): RefPreview | null | undefined {
   const k = key(r);
   const [, bump] = useState(0);
   useEffect(() => {
+    installRealtime();
     if (!cache.has(k)) {
       cache.set(k, "loading");
       queue.set(k, r);
@@ -80,40 +128,161 @@ const STATUS_CLS: Record<string, string> = {
   gray: "bg-tag-gray text-tag-gray-ink",
 };
 
-/** 单条业务引用卡片：ok → 可点击预览；forbidden → 灰条；not_found → 不渲染 */
+function Forbidden({ text = "无权限查看该内容", fluid }: { text?: string; fluid?: boolean }) {
+  return (
+    <div className={cn("mt-1 flex items-center gap-1.5 rounded-md border border-line bg-sidebar px-2.5 py-2 text-xs text-ink-3", fluid ? "w-full" : "w-72 max-w-full")}>
+      <LockKeyhole className="size-3.5" />
+      {text}
+    </div>
+  );
+}
+
+/**
+ * 交互式任务卡片：编号徽标、标题、状态胶囊、负责人、截止日、最新交付物徽标；有编辑权的成员可直接「开始处理 / 标记完成」，
+ * 改完后服务端广播 ref.changed，会话里所有人的卡片按各自权限即时刷新。看不到任务的人只看到无权限提示，不泄露标题。
+ */
+export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?: boolean }) {
+  const p = useRefPreview({ type: "task", id: taskId });
+  const router = useRouter();
+  const { run, pending } = useAction();
+  const width = fluid ? "w-full" : "w-80 max-w-full";
+  if (p === undefined) return <div className={cn("mt-1 h-24 animate-pulse rounded-lg bg-hover", width)} />;
+  if (!p || !p.ok) {
+    if (p?.reason === "forbidden") return <Forbidden text="无权限查看该任务" fluid={fluid} />;
+    return <div className={cn("mt-1 rounded-md border border-dashed border-line px-2.5 py-2 text-xs text-ink-3", width)}>任务已删除或不存在</div>;
+  }
+  const t = p.task;
+  const act = (status: "IN_PROGRESS" | "DONE") =>
+    run(() => setTaskStatusFromCardAction({ taskId, status }), {
+      refresh: false,
+      success: status === "DONE" ? "已标记完成" : "已开始处理",
+      onSuccess: (d) => {
+        if (d.preview) setRefPreview(d.preview);
+      },
+    });
+  const open = () => router.push(p.href);
+  const overdue = t ? isOverdue(t.dueDate, t.status) : false;
+
+  return (
+    <div
+      role="link"
+      tabIndex={0}
+      data-task-card={taskId}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") open();
+      }}
+      className={cn("mt-1 block cursor-pointer overflow-hidden rounded-lg border border-line bg-white text-left shadow-card transition-shadow hover:shadow-pop", width)}
+    >
+      <div className="h-1" style={{ backgroundColor: t?.status === "DONE" ? "#448361" : t?.status === "IN_PROGRESS" ? "#2383e2" : t?.status === "REVIEW" ? "#9065b0" : "#787774" }} />
+      <div className="p-2.5">
+        <div className="flex items-center gap-1.5">
+          <span className="shrink-0 rounded bg-sidebar px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2" data-task-card-code>
+            {t?.code ?? REF_LABEL.task}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{t?.projectName ?? "独立任务"}</span>
+          {p.status && <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", STATUS_CLS[p.status.color] ?? STATUS_CLS.gray)}>{p.status.label}</span>}
+        </div>
+        <div className={cn("mt-1 line-clamp-2 break-words text-[14px] font-semibold leading-snug text-ink", t?.status === "DONE" && "text-ink-2 line-through decoration-ink-3")}>{p.title}</div>
+        {t && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-2">
+            <span className="inline-flex min-w-0 items-center gap-1">
+              {t.assignee ? (
+                <>
+                  <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={16} />
+                  <span className="truncate">{t.assignee.name}</span>
+                </>
+              ) : (
+                <>
+                  <UserRound className="size-3.5 text-ink-3" />
+                  <span className="text-ink-3">未指派</span>
+                </>
+              )}
+            </span>
+            {t.dueDate && (
+              <span className={cn("inline-flex items-center gap-1", overdue && "font-medium text-danger")}>
+                <CalendarClock className="size-3.5" />
+                {t.dueDate}
+              </span>
+            )}
+            {t.deliverable && (
+              <span className="inline-flex min-w-0 items-center gap-1" title={`${t.deliverable.fileName}（共 ${t.deliverable.totalVersions} 版）`} data-task-card-deliverable>
+                <Paperclip className="size-3.5 shrink-0 text-ink-3" />
+                <span className="shrink-0">{t.deliverable.versionLabel}</span>
+              </span>
+            )}
+          </div>
+        )}
+        {t?.canEdit && t.status !== "DONE" && (
+          <div className="mt-2 flex items-center gap-2 border-t border-line pt-2" onClick={(e) => e.stopPropagation()}>
+            {t.status === "TODO" && (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => act("IN_PROGRESS")}
+                className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-line-strong px-2 text-[13px] text-ink hover:bg-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+              >
+                <Play className="size-3.5" />
+                开始处理
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => act("DONE")}
+              className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 text-[13px] font-medium text-white hover:bg-accent-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+            >
+              <CheckCircle2 className="size-3.5" />
+              标记完成
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 单条业务引用卡片：ok → 可点击预览；forbidden → 灰条；not_found → 不渲染；任务引用渲染为交互式任务卡片 */
 export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; mine?: boolean }) {
   const p = useRefPreview(r);
+  if (r.type === "task") return <TaskRefCard taskId={r.id} />;
   if (p === undefined) {
     return <div className={cn("mt-1 h-10 w-72 max-w-full animate-pulse rounded-md", mine ? "bg-white/40" : "bg-hover")} />;
   }
   if (!p || !p.ok) {
-    if (p?.reason === "forbidden") {
-      return (
-        <div className="mt-1 flex w-72 max-w-full items-center gap-1.5 rounded-md border border-line bg-sidebar px-2.5 py-2 text-xs text-ink-3">
-          <LockKeyhole className="size-3.5" />
-          无权限查看该内容
-        </div>
-      );
-    }
+    if (p?.reason === "forbidden") return <Forbidden />;
     return null;
   }
+  const docIcon =
+    p.type === "document" && p.docKind ? (
+      <DocKindIcon
+        doc={{
+          kind: p.docKind,
+          icon: p.icon ?? null,
+          fileMeta: p.file ? { fileName: p.file.fileName, mimeType: p.file.mimeType, size: 0, fileExt: p.file.ext, previewUrl: "", downloadUrl: "" } : undefined,
+        }}
+        className="mt-0.5"
+      />
+    ) : null;
   return (
     <Link
       href={p.href}
       className="mt-1 block w-80 max-w-full rounded-md border border-line bg-white p-2.5 shadow-card transition-shadow hover:shadow-pop"
     >
       <div className="flex items-start gap-2">
-        {p.icon && <span className="mt-0.5 text-base leading-none">{p.icon}</span>}
+        {docIcon ?? (p.icon && <span className="mt-0.5 text-base leading-none">{p.icon}</span>)}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{p.title}</span>
-            {p.status ? (
+            {p.file ? (
+              <FormatBadge family={p.file.family as UploadFamily} label={p.file.badge} />
+            ) : p.status ? (
               <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", STATUS_CLS[p.status.color] ?? STATUS_CLS.gray)}>
                 {p.status.label}
               </span>
             ) : (
               <span className="shrink-0 rounded bg-tag-gray px-1.5 py-0.5 text-[10px] text-tag-gray-ink">
-                {REF_LABEL[p.type]}
+                {p.docKind === "database" ? "多维表格" : p.docKind === "whiteboard" ? "白板" : REF_LABEL[p.type]}
               </span>
             )}
           </div>

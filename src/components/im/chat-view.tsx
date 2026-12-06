@@ -73,6 +73,7 @@ import { ConvAvatar } from "./conversation-list";
 import { MessageList } from "./message-list";
 import { Composer } from "./composer";
 import { ThreadDrawer } from "./thread-drawer";
+import { QuickTaskProvider } from "./quick-task-dialog";
 import { SearchDrawer } from "./search-drawer";
 import { WebhookRunConfigBar } from "./webhook-run-config-bar";
 import { AiChatToolbar } from "./ai-chat-toolbar";
@@ -211,6 +212,7 @@ export function ChatView({
   const back = () => navigateBack(router);
 
   return (
+    <QuickTaskProvider conv={conv} me={me} memberOptions={memberOptions}>
     <div className="flex h-app">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* 会话头 */}
@@ -437,6 +439,7 @@ export function ChatView({
         <ThreadDrawer conv={conv} me={me} rootId={panel.rootId} onClose={() => setPanel(null)} />
       )}
     </div>
+    </QuickTaskProvider>
   );
 }
 

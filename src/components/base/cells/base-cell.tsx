@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Calendar,
@@ -37,8 +37,11 @@ import {
 import type { FieldDefinition, FieldType, RowDTO, TableRef } from "@/lib/base/core/types";
 import { effectiveFieldType, fieldCellValue, fieldLookupTexts } from "../lib/engine-bridge";
 import { isMultiPersonField, personIds } from "../lib/field-rules";
+import { defaultRelationHref, isNoopChange } from "../lib/relation-picker";
+import { useBaseCellHost } from "./cell-host";
 import { DeliverableCell } from "./deliverable-cell";
 import { DocLinkCell, TextWithDocLinks } from "./doc-link-cell";
+import { ServerRelationPicker } from "./relation-picker";
 import { baseCellValue } from "./registry";
 
 export function FieldTypeIcon({ type, className = "size-3.5" }: { type: FieldType; className?: string }) {
@@ -136,6 +139,12 @@ export function BaseCell({
   onRowChanged,
 }: CellEditorProps) {
   const [editing, setEditing] = useState(false);
+  const host = useBaseCellHost();
+  const titleClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchTargets = useCallback(
+    (q: string) => (host.searchRelationTargets ? host.searchRelationTargets(def, row, q) : Promise.resolve([])),
+    [host, def, row],
+  );
   const val = fieldCellValue(row, def);
 
   // 链接字段：展示与编辑都交给 DocLinkCell（云文档智能胶囊 + 右侧快速预览；可编辑时点「添加 / 修改」或双击唤起二合一选择器）
@@ -193,11 +202,36 @@ export function BaseCell({
         />
       );
     }
+    // 宿主开启「双击标题打开」时，可编辑行的单击延迟进入编辑，双击则取消编辑、打开行详情
+    const dblOpen = !!(host.openRowOnTitleDoubleClick && onOpenRow && canWrite && onUpdateTitle);
+    const cancelPendingEdit = () => {
+      if (titleClickTimer.current) clearTimeout(titleClickTimer.current);
+      titleClickTimer.current = null;
+    };
     return (
       <div className="group/title flex min-w-0 items-center gap-1.5">
         <button
           type="button"
-          onClick={() => (canWrite && onUpdateTitle ? setEditing(true) : onOpenRow?.(row.id))}
+          data-row-title={row.id}
+          onClick={() => {
+            if (!(canWrite && onUpdateTitle)) return onOpenRow?.(row.id);
+            if (!dblOpen) return setEditing(true);
+            cancelPendingEdit();
+            titleClickTimer.current = setTimeout(() => {
+              titleClickTimer.current = null;
+              setEditing(true);
+            }, 220);
+          }}
+          onDoubleClick={
+            dblOpen
+              ? (e) => {
+                  e.stopPropagation();
+                  cancelPendingEdit();
+                  onOpenRow!(row.id);
+                }
+              : undefined
+          }
+          title={dblOpen ? "单击编辑标题，双击打开详情" : undefined}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
         >
           {row.icon && <span className="shrink-0 text-sm leading-none">{row.icon}</span>}
@@ -208,11 +242,13 @@ export function BaseCell({
         {onOpenRow && (
           <button
             type="button"
+            data-row-open={row.id}
             onClick={(e) => {
               e.stopPropagation();
+              cancelPendingEdit();
               onOpenRow(row.id);
             }}
-            className="shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink-2 opacity-0 shadow-xs transition-opacity hover:bg-hover hover:text-ink group-hover/title:opacity-100"
+            className="shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink-2 opacity-0 shadow-xs transition-opacity hover:bg-hover hover:text-ink group-hover/title:opacity-100 focus-visible:opacity-100"
           >
             打开
           </button>
@@ -285,9 +321,10 @@ export function BaseCell({
     );
   }
 
-  // 消息来源：可点击的来源对话入口
+  // 消息来源：可点击的来源对话入口；宿主可接管渲染（如按查看者解析会话名 / 发送人、非成员不泄露）
   if (def.type === "im_source") {
     if (!row.imSource) return <span className="text-xs text-ink-3">{compact ? "" : ""}</span>;
+    if (host.renderImSource) return <>{host.renderImSource(row, variant)}</>;
     return (
       <Link
         href={`/messages/${row.imSource.conversationId}`}
@@ -550,6 +587,10 @@ export function BaseCell({
     const linked = cell?.items ?? [];
     const targetDb = def.relation ? relatedDatabases[def.relation.databaseId] : undefined;
     const linkedIds = new Set(linked.map((x) => x.id));
+    const chipCls = "inline-flex max-w-[160px] items-center gap-1 rounded border border-accent/25 bg-accent-soft/70 px-1.5 py-0.5 text-xs text-accent";
+    const emptyLabel = host.relationEmptyLabel?.(def) ?? null;
+    // server / base 模式下 relatedTables 为空：改用按需搜索的下拉选择器
+    const serverPicker = !targetDb && !!host.searchRelationTargets;
 
     return (
       <PopoverCell
@@ -558,29 +599,50 @@ export function BaseCell({
         trigger={
           <div className="flex min-h-[24px] flex-wrap items-center gap-1">
             {linked.length > 0 ? (
-              linked.map((item) => (
-                <Link
-                  key={item.id}
-                  href={`/docs/${item.id}`}
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex max-w-[160px] items-center gap-1 rounded border border-accent/25 bg-accent-soft/70 px-1.5 py-0.5 text-xs text-accent hover:bg-accent-soft"
-                >
-                  <span className="truncate">{item.title || "无标题"}</span>
-                </Link>
-              ))
+              linked.map((item) => {
+                const href = host.relationHref ? host.relationHref(def, item.id) : defaultRelationHref(def, item.id);
+                const label = (
+                  <>
+                    {item.icon && <span className="shrink-0">{item.icon}</span>}
+                    <span className="truncate">{item.title || "无标题"}</span>
+                  </>
+                );
+                return href ? (
+                  <Link key={item.id} href={href} data-relation-chip={item.id} onClick={(e) => e.stopPropagation()} className={cn(chipCls, "hover:bg-accent-soft")}>
+                    {label}
+                  </Link>
+                ) : (
+                  <span key={item.id} data-relation-chip={item.id} className={chipCls}>
+                    {label}
+                  </span>
+                );
+              })
             ) : (
-              <span className="text-xs text-ink-3">{compact ? "" : "—"}</span>
+              <span className="text-xs text-ink-3">{emptyLabel ?? (compact ? "" : "—")}</span>
             )}
           </div>
         }
       >
-        <RelationPicker
-          targetDb={targetDb}
-          linkedIds={linkedIds}
-          onToggle={(targetRowId, isLinked) => {
-            onUpdateRelation(def.id, isLinked ? [] : [targetRowId], isLinked ? [targetRowId] : []);
-          }}
-        />
+        {serverPicker ? (
+          <ServerRelationPicker
+            field={def}
+            linked={linked}
+            search={searchTargets}
+            emptyLabel={emptyLabel}
+            onChange={(change, close) => {
+              if (close) setEditing(false);
+              if (!isNoopChange(change)) onUpdateRelation(def.id, change.add, change.remove);
+            }}
+          />
+        ) : (
+          <RelationPicker
+            targetDb={targetDb}
+            linkedIds={linkedIds}
+            onToggle={(targetRowId, isLinked) => {
+              onUpdateRelation(def.id, isLinked ? [] : [targetRowId], isLinked ? [targetRowId] : []);
+            }}
+          />
+        )}
       </PopoverCell>
     );
   }

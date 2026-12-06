@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpDown,
   Calendar,
@@ -41,6 +41,7 @@ import type {
   ViewType,
 } from "@/lib/base/core/types";
 import { RowDrawer } from "@/components/docs/database/row-drawer";
+import { BaseCellHostProvider, type BaseCellHost } from "./cells/cell-host";
 import { FieldEditorDialog } from "./field-dialog";
 import { FieldsPanel, FilterPanel, SortPanel } from "./toolbar-panels";
 import { BoardView } from "./views/board-view";
@@ -101,6 +102,10 @@ export interface WorkspaceApi {
   allRows: RowDTO[];
   reload: () => Promise<void>;
   saveFields: (fields: FieldDefinition[], views?: ViewDefinition[]) => Promise<FieldDefinition[] | null>;
+  /** 按 id 回读已加载的行（别处改动后单行刷新；已不可见 / 已删除的行从当前列表移除） */
+  refreshRows: (rowIds: string[]) => Promise<void>;
+  /** 打开「添加字段 / 扩展列」对话框（需要表管理权限） */
+  openFieldDialog: () => void;
 }
 
 export interface BaseWorkspaceProps {
@@ -120,6 +125,21 @@ export interface BaseWorkspaceProps {
   /** 渲染在内置对话框之后 */
   extraDialogs?: (api: WorkspaceApi) => ReactNode;
   subscribeReload?: (reload: () => void) => () => void;
+  /**
+   * 行级实时刷新：宿主订阅实时事件后回调 onChange(rowIds)；已加载的行单行回读，
+   * 出现未加载的行（别人新建 / 新指派给我）时整表重新查询；onChange(null) 直接整表重新查询。
+   */
+  subscribeRowChanges?: (onChange: (rowIds: string[] | null) => void) => () => void;
+  /** 关联字段搜索可选目标时附带的范围（如按行所属项目限定里程碑 / 父任务） */
+  relationScope?: (field: FieldDefinition, row: RowDTO) => Record<string, string> | undefined;
+  /** 关联胶囊的跳转地址（缺省云文档关联打开文档、Base 内置实体打开业务页） */
+  relationHref?: BaseCellHost["relationHref"];
+  /** 关联为空时的占位文字 */
+  relationEmptyLabel?: BaseCellHost["relationEmptyLabel"];
+  /** 消息来源胶囊的自定义渲染 */
+  renderImSource?: BaseCellHost["renderImSource"];
+  /** 双击行标题打开行详情（配合 onOpenRow） */
+  openRowOnTitleDoubleClick?: boolean;
   loadingText?: string;
   missingText?: string;
 }
@@ -136,6 +156,12 @@ export function BaseWorkspace({
   toolbarExtra,
   extraDialogs,
   subscribeReload,
+  subscribeRowChanges,
+  relationScope,
+  relationHref,
+  relationEmptyLabel,
+  renderImSource,
+  openRowOnTitleDoubleClick,
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
 }: BaseWorkspaceProps) {
@@ -219,6 +245,66 @@ export function BaseWorkspace({
     if (!subscribeReload) return;
     return subscribeReload(() => void reload());
   }, [subscribeReload, reload]);
+
+  // ── 行级刷新：已加载的行单行回读，回读不到（已删除 / 已不可见）的从列表移除 ──
+  const { applyUpdatedRow, applyRemovedRows } = data;
+  const loadedRowIds = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    loadedRowIds.current = new Set(data.allRows.map((r) => r.id));
+  }, [data.allRows]);
+
+  const refreshRows = useCallback(
+    async (rowIds: string[]) => {
+      const ids = [...new Set(rowIds)];
+      if (!ids.length) return;
+      try {
+        const rows = await client.getRows(ids);
+        for (const row of rows) applyUpdatedRow(row);
+        const got = new Set(rows.map((r) => r.id));
+        const gone = ids.filter((id) => !got.has(id));
+        if (gone.length) applyRemovedRows(gone);
+      } catch {
+        // 单行刷新失败忽略，下次操作或手动刷新时再同步
+      }
+    },
+    [client, applyUpdatedRow, applyRemovedRows],
+  );
+
+  useEffect(() => {
+    if (!subscribeRowChanges) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const reloadSoon = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void reload();
+      }, 400);
+    };
+    const off = subscribeRowChanges((rowIds) => {
+      if (!rowIds) return reloadSoon();
+      const known = rowIds.filter((id) => loadedRowIds.current.has(id));
+      if (known.length < rowIds.length) reloadSoon();
+      if (known.length) void refreshRows(known);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      off();
+    };
+  }, [subscribeRowChanges, reload, refreshRows]);
+
+  // 单元格宿主能力：Base 关联目标按需搜索（server 模式 relatedTables 为空）、关联跳转、消息来源渲染
+  const cellHost = useMemo<BaseCellHost>(
+    () => ({
+      searchRelationTargets: client.searchRelationTargets
+        ? (field, row, q) => client.searchRelationTargets!(field.id, q, relationScope?.(field, row))
+        : undefined,
+      relationHref,
+      relationEmptyLabel,
+      renderImSource,
+      openRowOnTitleDoubleClick,
+    }),
+    [client, relationScope, relationHref, relationEmptyLabel, renderImSource, openRowOnTitleDoubleClick],
+  );
 
   // ── 结构错误的统一处理：409 冲突提示并刷新 ──
   const handleSchemaError = useCallback(
@@ -580,6 +666,10 @@ export function BaseWorkspace({
     allRows: data.allRows,
     reload,
     saveFields: async (fields, views) => saveFields(fields, views),
+    refreshRows,
+    openFieldDialog: () => {
+      if (canManage) setPropDialog({ open: true, editing: null });
+    },
   };
 
   const viewBodyProps = {
@@ -592,7 +682,7 @@ export function BaseWorkspace({
     rowHref,
   };
 
-  return (
+  const body = (
     <div className="space-y-2.5">
       {/* View Tabs + Primary Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
@@ -1168,6 +1258,8 @@ export function BaseWorkspace({
       </Dialog>
     </div>
   );
+
+  return <BaseCellHostProvider value={cellHost}>{body}</BaseCellHostProvider>;
 }
 
 function ToolbarPopover({

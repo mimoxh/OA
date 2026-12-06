@@ -19,6 +19,7 @@ export const REF_LABEL: Record<RefType, string> = {
   project: "项目",
   transport: "运输单",
   event: "日程",
+  task: "任务",
 };
 
 export function isBizType(v: string | null | undefined): v is BizType {

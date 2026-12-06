@@ -12,6 +12,7 @@ import { BIZ_META, REF_LABEL } from "@/lib/im/biz-meta";
 import type { ConversationDTO, RefType } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import { shareRefToChat } from "@/app/(app)/messages/actions";
+import { shareTaskToChatAction } from "@/app/(app)/messages/task-actions";
 import { ConvAvatar } from "./conversation-list";
 import { convTitle, displayName, useRemarks } from "./store";
 
@@ -94,15 +95,14 @@ export function ShareToChatButton({
 
   const submit = () => {
     if (!selected) return;
-    run(
-      () =>
-        shareRefToChat({
-          conversationId: selected.kind === "conv" ? selected.id : undefined,
-          targetUserId: selected.kind === "user" ? selected.id : undefined,
-          refType,
-          refId,
-          note: note.trim() || undefined,
-        }),
+    const target = {
+      conversationId: selected.kind === "conv" ? selected.id : undefined,
+      targetUserId: selected.kind === "user" ? selected.id : undefined,
+      note: note.trim() || undefined,
+    };
+    run<{ conversationId: string }>(
+      // 任务以交互式任务卡片发送（按查看者权限实时渲染），其余业务对象按带链接的文本消息分享
+      () => (refType === "task" ? shareTaskToChatAction({ ...target, taskId: refId }) : shareRefToChat({ ...target, refType, refId })),
       {
         refresh: false,
         onSuccess: (res) => {

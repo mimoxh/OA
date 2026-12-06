@@ -1,0 +1,72 @@
+/**
+ * 统一任务详情（项目任务与独立任务共用）的数据形状：服务端加载器（src/app/(app)/pms/tasks/load-task-detail.ts）产出，
+ * 任务抽屉 / 任务永久链接页渲染。只含类型，客户端与服务端共用。
+ */
+import type { UserOption } from "@/lib/crm/types";
+import type { TaskSourceInfo } from "@/lib/im/types";
+
+export type TaskStatusKey = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
+export type TaskPriorityKey = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+
+type Person = { name: string; avatarColor: string };
+
+export type DrawerTask = {
+  id: string;
+  no: number;
+  /** 任务编号：独立任务 TSK-n，项目任务 PRJ001-n */
+  code: string;
+  /** 为空即独立任务 */
+  projectId: string | null;
+  title: string;
+  typeId: string | null;
+  description: string | null;
+  status: TaskStatusKey;
+  priority: TaskPriorityKey;
+  assigneeId: string | null;
+  reporterId: string;
+  reporter: Person;
+  collaboratorIds: string[];
+  startDate: Date | null;
+  dueDate: Date | null;
+  estimateHours: number | null;
+  milestoneId: string | null;
+  parent: { id: string; title: string } | null;
+  createdAt: Date;
+  completedAt: Date | null;
+  /** 来源会话成员可见（独立任务） */
+  sourceVisible: boolean;
+  subtasks: {
+    id: string;
+    no: number;
+    title: string;
+    status: TaskStatusKey;
+    priority: TaskPriorityKey;
+    assigneeId: string | null;
+    dueDate: Date | null;
+    typeId: string | null;
+    milestoneId: string | null;
+    assignee: Person | null;
+  }[];
+  timeLogs: { id: string; hours: number; date: Date; note: string | null; userId: string; user: Person }[];
+  comments: { id: string; content: string; createdAt: Date; authorId: string; author: Person }[];
+  activity: { id: string; detail: string | null; createdAt: Date; user: Person | null }[];
+};
+
+export type TaskDetailData = {
+  task: DrawerTask;
+  project: { id: string; code: string; name: string; icon: string } | null;
+  /** 负责人候选与评论 @ 提及候选：项目任务为项目成员，独立任务为全体在职成员 */
+  members: UserOption[];
+  /** 协作人候选：全体在职成员 */
+  people: UserOption[];
+  milestones: { id: string; name: string }[];
+  types: { id: string; name: string; color: string }[];
+  /** 可选的父任务（同项目 / 同为独立任务的顶层任务） */
+  parentOptions: { id: string; title: string }[];
+  canEdit: boolean;
+  /** 可删除他人的评论 / 工时（项目负责人或管理员；独立任务为创建人） */
+  canManage: boolean;
+  canDelete: boolean;
+  /** 来源对话（按当前查看者解析） */
+  source: TaskSourceInfo;
+};

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   BellOff,
   CheckCheck,
+  ClipboardCheck,
   Code2,
   Copy,
   DoorOpen,
@@ -162,6 +163,8 @@ export interface MessageMenuParams {
   onOpenGroupReceipt?: () => void;
   onStopAi?: () => void;
   onSendToStudio?: (prompt: string) => void;
+  /** 直接把消息转为任务（打开转任务对话框）；不传时不显示该项 */
+  onConvertToTask?: () => void;
   onEdit?: () => void;
   onRecall?: () => void;
 }
@@ -193,6 +196,7 @@ export function buildMessageMenuItems({
   onOpenGroupReceipt,
   onStopAi,
   onSendToStudio,
+  onConvertToTask,
   onEdit,
   onRecall,
 }: MessageMenuParams): ActionMenuItem[] {
@@ -369,11 +373,23 @@ export function buildMessageMenuItems({
     },
     {
       key: "ai-to-task",
-      label: "转为待办任务",
+      label: "让 AI 整理为任务",
       icon: <ListTodo />,
       hidden: !allowStudio,
       sheetVisible: false,
       onSelect: () => onSendToStudio?.(`请把这条聊天消息整理并创建一个待办任务：\n\n${quoteSource}`),
+    },
+  ];
+
+  // 直接「转为任务」（不经 AI）：文本 / 图片 / 文件消息，单聊、群聊与话题内都可用，桌面右键 / ⋯ 与手机长按同源
+  const allowConvert = Boolean(onConvertToTask) && !isAiStreaming && (msg.type === "TEXT" || isImage || isFile);
+  const taskItems: ActionMenuItem[] = [
+    {
+      key: "convert-to-task",
+      label: "转为任务",
+      icon: <ClipboardCheck />,
+      hidden: !allowConvert,
+      onSelect: onConvertToTask,
     },
   ];
 
@@ -408,6 +424,7 @@ export function buildMessageMenuItems({
       { kind: "separator", key: "sep-att" },
       ...attachmentItems,
       { kind: "separator", key: "sep-extra" },
+      ...taskItems,
       ...extraItems,
       { kind: "separator", key: "sep-owner" },
       ...ownerItems,
@@ -423,6 +440,7 @@ export function buildMessageMenuItems({
     { kind: "separator", key: "sep-att" },
     ...attachmentItems,
     { kind: "separator", key: "sep-extra" },
+    ...taskItems,
     ...extraItems,
     { kind: "separator", key: "sep-owner" },
     ...ownerItems,

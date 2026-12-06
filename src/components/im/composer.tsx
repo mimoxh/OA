@@ -7,7 +7,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Mention, { type MentionOptions } from "@tiptap/extension-mention";
 import { Placeholder } from "@tiptap/extensions";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
-import { CornerUpLeft, Image as ImageIcon, Paperclip, SendHorizontal, Smile, X } from "lucide-react";
+import { ClipboardCheck, CornerUpLeft, Image as ImageIcon, Paperclip, SendHorizontal, Smile, X } from "lucide-react";
 import { toast } from "sonner";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ import {
   useRemarks,
 } from "./store";
 import { VoiceInputButton } from "./voice-input-button";
+import { useQuickTask } from "./quick-task-dialog";
 import { insertTranscript } from "@/lib/ai/voice-insert";
 import { markdownPreview } from "@/lib/ai/shared";
 import "@/components/docs/editor/editor.css";
@@ -108,6 +109,7 @@ export function Composer({
   const convId = conv.id;
   const composerKey = threadRootId ? `${convId}:thread:${threadRootId}` : convId;
   const members = useGroupMembers(convId);
+  const quickTask = useQuickTask();
   const remarks = useRemarks();
   const [empty, setEmpty] = useState(true);
   const [dragging, setDragging] = useState(false);
@@ -437,6 +439,18 @@ export function Composer({
             >
               <Paperclip className="size-4" />
             </button>
+            {quickTask && (
+              <button
+                type="button"
+                onClick={() => quickTask.open({ threadRootId })}
+                className="rounded-md p-1.5 text-ink-2 hover:bg-hover pointer-coarse:p-2"
+                title="新建任务"
+                aria-label="新建任务"
+                data-composer-new-task
+              >
+                <ClipboardCheck className="size-4" />
+              </button>
+            )}
             <VoiceInputButton onText={insertVoiceText} />
           </div>
           <button

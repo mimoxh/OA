@@ -127,7 +127,41 @@ export type RefType =
   | "purchase"
   | "project"
   | "transport"
-  | "event";
+  | "event"
+  | "task";
+
+export type TaskRefStatus = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
+export type TaskRefPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+
+/** 任务引用的结构化数据：只在查看者可见时返回，交互式任务卡片据此展示与提供快捷操作 */
+export type TaskRefData = {
+  /** 任务编号：独立任务 TSK-n，项目任务 PRJ001-n */
+  code: string;
+  status: TaskRefStatus;
+  priority: TaskRefPriority;
+  /** 所属项目名称；独立任务为 null */
+  projectName: string | null;
+  assignee: UserLite | null;
+  /** 截止日期 yyyy-MM-dd */
+  dueDate: string | null;
+  /** 交付物列的最新一版摘要 */
+  deliverable: { versionLabel: string; fileName: string; ext: string; family: string; totalVersions: number } | null;
+  /** 当前查看者能否编辑（卡片上的「开始处理 / 标记完成」） */
+  canEdit: boolean;
+};
+
+/** 云文档引用里上传文件的格式信息（智能链接的扩展名徽标） */
+export type DocRefFile = { fileName: string; ext: string; badge: string; family: string; mimeType: string };
+
+/** 任务的来源对话（按查看者解析）：会话成员才拿到会话名与发送人，非成员只知道「来自你不在其中的对话」 */
+export type TaskSourceInfo =
+  /** 没有来源会话 */
+  | { state: "none" }
+  /** 查看者不在来源会话中：不返回会话名与发送人 */
+  | { state: "outsider" }
+  /** 原消息已撤回（查看者是会话成员） */
+  | { state: "recalled"; conversationName: string; href: string }
+  | { state: "ok"; conversationName: string; senderName: string | null; href: string };
 
 /**
  * Unified Action Gateway 动作卡片的展示数据：L1 执行回执（可撤销）、L2 Diff 待确认、L3 强确认。
@@ -218,7 +252,8 @@ export type CardPlan = {
 };
 
 export type Card = {
-  template: "approval" | "generic" | "ai_draft" | "ai_plan";
+  /** task：交互式任务卡片，内容只带 ref，标题 / 状态等按查看者权限实时解析（不在消息里存任务标题） */
+  template: "approval" | "generic" | "ai_draft" | "ai_plan" | "task";
   title: string;
   body?: string | null;
   link?: string | null;
@@ -240,6 +275,12 @@ export type RefPreview = { type: RefType; id: string } & (
       href: string;
       status?: Card["status"];
       fields?: { label: string; value: string }[];
+      /** document：page | database | row | whiteboard | file */
+      docKind?: string | null;
+      /** document 且为上传文件：文件名、扩展名徽标与格式族 */
+      file?: DocRefFile | null;
+      /** task：交互式任务卡片的结构化数据 */
+      task?: TaskRefData | null;
     }
   | { ok: false; reason: "forbidden" | "not_found" }
 );

@@ -47,6 +47,8 @@ import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { useLongPress } from "@/components/mobile/use-long-press";
 import { buildMessageMenuItems, IM_MESSAGE_EDIT_MS, IM_MESSAGE_RECALL_MS, IM_QUICK_EMOJIS } from "./im-menu-items";
+import { useQuickTask } from "./quick-task-dialog";
+import { canConvertMessage } from "./quick-task-model";
 
 const RECALL_MS = IM_MESSAGE_RECALL_MS;
 const EDIT_MS = IM_MESSAGE_EDIT_MS;
@@ -550,6 +552,7 @@ export function MessageItem({
 }) {
   const { run } = useAction();
   const studio = useAiStudio();
+  const quickTask = useQuickTask();
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -641,6 +644,7 @@ export function MessageItem({
       onOpenGroupReceipt: showGroupReceipt ? () => setReceiptOpen(true) : undefined,
       onStopAi: stopAi,
       onSendToStudio: studio?.enabled ? (prompt) => studio.run(prompt) : undefined,
+      onConvertToTask: quickTask && canConvertMessage(msg) ? () => quickTask.open({ message: msg }) : undefined,
       onEdit: canEdit ? startEdit : undefined,
       onRecall: canRecall ? recall : undefined,
     });

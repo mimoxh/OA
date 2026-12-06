@@ -20,7 +20,9 @@ import { Milestones } from "@/components/pms/milestones";
 import { Members } from "@/components/pms/members";
 import { ProjectOverview } from "@/components/pms/project-overview";
 import { TaskDialog } from "@/components/pms/task-dialog";
-import { TaskDrawer, type DrawerTask } from "@/components/pms/task-drawer";
+import { TaskDrawer } from "@/components/pms/task-drawer";
+import { ProjectTaskTable } from "@/components/pms/task-center";
+import { loadTaskDetail } from "../../tasks/load-task-detail";
 import { BizGroupButton } from "@/components/im/biz-group-button";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { bizDirectKey } from "@/lib/im/biz";
@@ -33,6 +35,8 @@ const VIEWS = [
   { key: "milestones", label: "里程碑" },
   { key: "members", label: "成员" },
   { key: "overview", label: "统计" },
+  // 决策 #6：锁定本项目作用域的任务多维表格（自定义扩展列、云文档智能链接、多版本交付物）
+  { key: "base", label: "多维表格" },
 ] as const;
 type View = (typeof VIEWS)[number]["key"];
 const TASK_VIEWS: View[] = ["board", "list", "timeline"];
@@ -116,66 +120,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const path = `/pms/projects/${id}`;
   const taskHref = (tid: string) => hrefWith(path, sp, { task: tid });
 
-  let drawer: DrawerTask | null = null;
-  if (taskId) {
-    const t = await db.task.findUnique({
-      where: { id: taskId },
-      include: {
-        reporter: { select: { name: true, avatarColor: true } },
-        parent: { select: { id: true, title: true } },
-        subtasks: { orderBy: [{ sortOrder: "asc" }, { no: "asc" }], include: { assignee: { select: { name: true, avatarColor: true } } } },
-        timeLogs: { orderBy: [{ date: "desc" }, { createdAt: "desc" }], include: { user: { select: { name: true, avatarColor: true } } } },
-      },
-    });
-    if (t && t.projectId === id) {
-      const [comments, activity] = await Promise.all([
-        db.comment.findMany({
-          where: { targetType: "task", targetId: t.id },
-          orderBy: { createdAt: "asc" },
-          include: { author: { select: { name: true, avatarColor: true } } },
-        }),
-        db.auditLog.findMany({
-          where: { entityType: "task", entityId: t.id },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-          include: { user: { select: { name: true, avatarColor: true } } },
-        }),
-      ]);
-      drawer = {
-        id: t.id,
-        no: t.no,
-        title: t.title,
-        typeId: t.typeId,
-        description: t.description,
-        status: t.status,
-        priority: t.priority,
-        assigneeId: t.assigneeId,
-        reporter: t.reporter,
-        startDate: t.startDate,
-        dueDate: t.dueDate,
-        estimateHours: t.estimateHours,
-        milestoneId: t.milestoneId,
-        parent: t.parent,
-        createdAt: t.createdAt,
-        completedAt: t.completedAt,
-        subtasks: t.subtasks.map((s) => ({
-          id: s.id,
-          no: s.no,
-          title: s.title,
-          status: s.status,
-          priority: s.priority,
-          assigneeId: s.assigneeId,
-          dueDate: s.dueDate,
-          typeId: s.typeId,
-          milestoneId: s.milestoneId,
-          assignee: s.assignee,
-        })),
-        timeLogs: t.timeLogs.map((l) => ({ id: l.id, hours: l.hours, date: l.date, note: l.note, userId: l.userId, user: l.user })),
-        comments: comments.map((c) => ({ id: c.id, content: c.content, createdAt: c.createdAt, authorId: c.authorId, author: c.author })),
-        activity: activity.map((a) => ({ id: a.id, detail: a.detail, createdAt: a.createdAt, user: a.user })),
-      };
-    }
-  }
+  const drawer = taskId ? await loadTaskDetail(user, taskId) : null;
 
   const header: HeaderProject = {
     id: project.id,
@@ -412,21 +357,16 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           />
         )}
         {view === "overview" && <ProjectOverview tasks={tasks} logs={logs} people={users} taskHref={taskHref} />}
+        {view === "base" && <ProjectTaskTable projectId={id} />}
       </Page>
 
       {drawer && (
         <TaskDrawer
-          key={drawer.id}
-          task={drawer}
-          projectId={id}
-          projectCode={project.code}
-          members={memberUsers}
-          milestones={milestoneOptions}
-          types={project.taskTypes}
-          parentOptions={top.filter((t) => t.id !== drawer.id).map((t) => ({ id: t.id, title: t.title }))}
-          canEdit={canEdit}
-          canManage={canManage}
+          key={drawer.task.id}
+          detail={drawer}
           currentUserId={user.id}
+          hostProjectId={id}
+          focusDeliverableId={typeof sp.deliverable === "string" ? sp.deliverable : null}
         />
       )}
     </>
