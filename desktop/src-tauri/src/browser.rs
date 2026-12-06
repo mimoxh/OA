@@ -121,7 +121,8 @@ fn emit_to_main(app: &AppHandle, payload: NativeBrowserStateEvent) {
 /// 隐藏全部原生子 WebView（切回 OA 原生模块、弹出菜单/弹窗或最小化到托盘时调用）
 pub fn hide_all_webviews(app: &AppHandle) {
     let labels: Vec<String> = {
-        let mut inner = app.state::<BrowserTabsState>().inner.lock().unwrap();
+        let state = app.state::<BrowserTabsState>();
+        let mut inner = state.inner.lock().unwrap();
         inner.active_tab_id = None;
         inner.tabs.values().map(|t| t.label.clone()).collect()
     };
@@ -135,7 +136,8 @@ pub fn hide_all_webviews(app: &AppHandle) {
 /// 销毁全部原生子 WebView（切回桌面启动页或切换工作空间服务器时调用）
 pub fn close_all_webviews(app: &AppHandle) {
     let labels: Vec<String> = {
-        let mut inner = app.state::<BrowserTabsState>().inner.lock().unwrap();
+        let state = app.state::<BrowserTabsState>();
+        let mut inner = state.inner.lock().unwrap();
         inner.active_tab_id = None;
         inner.tabs.drain().map(|(_, t)| t.label).collect()
     };

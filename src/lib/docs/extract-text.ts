@@ -79,7 +79,8 @@ function loadPdfjs(): Promise<PdfJs> {
 /** 中文等非嵌入字体需要 CMap：开发环境与 standalone 产物里都在 node_modules/pdfjs-dist/cmaps */
 function pdfAssetDir(sub: string): string | undefined {
   const dir = path.join(process.cwd(), "node_modules", "pdfjs-dist", sub);
-  return existsSync(dir) ? dir + path.sep : undefined;
+  // pdfjs-dist 要求 factory URL 以 "/" 结尾（Windows 下 path.sep 为 "\" 会抛 Invalid factory url）
+  return existsSync(dir) ? `${dir.replace(/\\/g, "/")}/` : undefined;
 }
 
 async function extractPdf(bytes: Uint8Array, signal: AbortSignal): Promise<ExtractResult> {
