@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, MessageCircle, PanelRightOpen, Play, Plus, Trash2, X } from "lucide-react";
+import { Check, MessageCircle, PanelRightOpen, Pause, Play, Plus, Power, Trash2, X } from "lucide-react";
 import type { InspectionView, StudioAgentCard } from "@/lib/ai/studio/center";
 import type { InspectionTemplate } from "@/lib/ai/studio/center-shared";
 import {
@@ -24,6 +24,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/oa/switch";
@@ -91,6 +92,7 @@ function AgentCard({ a }: { a: StudioAgentCard }) {
 function InspectionRow({ t }: { t: InspectionView }) {
   const { run, pending } = useAction();
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const meta = t.lastStatus ? PROACTIVE_STATUS_META[t.lastStatus] : null;
   const runNow = () => {
     setBusy(true);
@@ -103,42 +105,100 @@ function InspectionRow({ t }: { t: InspectionView }) {
       },
     }).finally(() => setBusy(false));
   };
+  const toggleEnabled = (next: boolean) =>
+    void run(() => setInspectionEnabledAction({ taskId: t.id, enabled: next }), { success: next ? "已启用" : "已停用" });
+
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-white p-3 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="min-w-0 break-words text-sm font-medium text-ink">{t.name}</span>
-          {t.pending > 0 && (
-            <a href="/studio?source=schedule" className="shrink-0 rounded bg-danger px-1.5 py-px text-[11px] font-medium text-white" data-inspection-pending>
-              {t.pending} 张待拍板
-            </a>
-          )}
-          {meta && <Badge color={STATUS_COLOR[meta.color]}>{meta.label}</Badge>}
-          {t.followUp && <Badge color="gray">跟进提醒</Badge>}
+    <>
+      <ContextMenuArea
+        asChild
+        getItems={() => [
+          {
+            key: "run-now",
+            label: "立即试跑一次",
+            icon: <Play />,
+            disabled: !t.editable || busy,
+            onSelect: runNow,
+          },
+          {
+            key: "toggle-enabled",
+            label: t.enabled ? "停用巡检" : "启用巡检",
+            icon: t.enabled ? <Pause /> : <Power />,
+            disabled: !t.editable || pending,
+            onSelect: () => toggleEnabled(!t.enabled),
+          },
+          { kind: "separator", key: "sep" },
+          {
+            key: "delete",
+            label: "删除巡检",
+            icon: <Trash2 />,
+            danger: true,
+            onSelect: () => setConfirmDelete(true),
+          },
+        ]}
+      >
+        <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-white p-3 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="min-w-0 break-words text-sm font-medium text-ink">{t.name}</span>
+              {t.pending > 0 && (
+                <a href="/studio?source=schedule" className="shrink-0 rounded bg-danger px-1.5 py-px text-[11px] font-medium text-white" data-inspection-pending>
+                  {t.pending} 张待拍板
+                </a>
+              )}
+              {meta && <Badge color={STATUS_COLOR[meta.color]}>{meta.label}</Badge>}
+              {t.followUp && <Badge color="gray">跟进提醒</Badge>}
+            </div>
+            <div className="mt-0.5 flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
+              <span>🤖 {t.agentName}</span>
+              <span>🗓️ {t.scheduleText}</span>
+              <span>📨 {t.targetLabel}</span>
+              <span suppressHydrationWarning>{t.enabled && t.nextRunAt ? `下次 ${formatZoned(t.nextRunAt, t.timezone)}` : "已停用"}</span>
+              <span>已运行 {t.runCount} 次 · 累计产出 {t.produced} 张卡</span>
+            </div>
+            {t.lastError && <div className="mt-0.5 break-words text-xs text-danger">上次：{t.lastError}</div>}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-ink-2">
+              <Switch checked={t.enabled} disabled={pending || !t.editable} onChange={toggleEnabled} label="启用" />
+              {t.enabled ? "启用中" : "已停用"}
+            </label>
+            <Button size="sm" loading={busy} disabled={!t.editable} onClick={runNow} data-inspection-run>
+              <Play className="size-3.5" />
+              立即试跑一次
+            </Button>
+            <ConfirmButton size="sm" variant="ghost" danger title="删除巡检任务" description={`确定删除「${t.name}」吗？已生成的待拍板卡片会保留。`} confirmText="删除" onConfirm={() => run(() => deleteInspectionAction({ taskId: t.id }), { success: "已删除" })} aria-label="删除">
+              <Trash2 className="size-3.5" />
+            </ConfirmButton>
+          </div>
         </div>
-        <div className="mt-0.5 flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
-          <span>🤖 {t.agentName}</span>
-          <span>🗓️ {t.scheduleText}</span>
-          <span>📨 {t.targetLabel}</span>
-          <span suppressHydrationWarning>{t.enabled && t.nextRunAt ? `下次 ${formatZoned(t.nextRunAt, t.timezone)}` : "已停用"}</span>
-          <span>已运行 {t.runCount} 次 · 累计产出 {t.produced} 张卡</span>
-        </div>
-        {t.lastError && <div className="mt-0.5 break-words text-xs text-danger">上次：{t.lastError}</div>}
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1.5 text-xs text-ink-2">
-          <Switch checked={t.enabled} disabled={pending || !t.editable} onChange={(v) => void run(() => setInspectionEnabledAction({ taskId: t.id, enabled: v }), { success: v ? "已启用" : "已停用" })} label="启用" />
-          {t.enabled ? "启用中" : "已停用"}
-        </label>
-        <Button size="sm" loading={busy} disabled={!t.editable} onClick={runNow} data-inspection-run>
-          <Play className="size-3.5" />
-          立即试跑一次
-        </Button>
-        <ConfirmButton size="sm" variant="ghost" danger title="删除巡检任务" description={`确定删除「${t.name}」吗？已生成的待拍板卡片会保留。`} confirmText="删除" onConfirm={() => run(() => deleteInspectionAction({ taskId: t.id }), { success: "已删除" })} aria-label="删除">
-          <Trash2 className="size-3.5" />
-        </ConfirmButton>
-      </div>
-    </div>
+      </ContextMenuArea>
+
+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <DialogContent
+          size="sm"
+          title="删除巡检任务"
+          description={`确定删除「${t.name}」吗？已生成的待拍板卡片会保留。`}
+          footer={
+            <>
+              <Button onClick={() => setConfirmDelete(false)}>取消</Button>
+              <Button
+                variant="danger"
+                loading={pending}
+                onClick={() =>
+                  void run(() => deleteInspectionAction({ taskId: t.id }), {
+                    success: "已删除",
+                    onSuccess: () => setConfirmDelete(false),
+                  })
+                }
+              >
+                删除
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
+    </>
   );
 }
 

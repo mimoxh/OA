@@ -11,10 +11,10 @@ import { createPersonalSpace } from "@/lib/docs/personal";
 import { extractText } from "@/lib/docs/content";
 import { markdownJson } from "@/lib/ai/actions/domains/docs";
 import { listConversations, getConversation, toMessageDTO } from "@/lib/im/queries";
-import { buildPlainTiptapDoc, getOrCreateDirect, sendBotReplyMessage, sendTextMessage } from "@/lib/im/service";
+import { buildPlainTiptapDoc, getOrCreateDirect, markRead, markUnread, sendBotReplyMessage, sendTextMessage } from "@/lib/im/service";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
 import { resolvePageContext, toPageContextChip } from "@/lib/ai/studio/page-context";
-import { listStudioSessions, messagePageContext, openStudioSession, studioMessageContext, StudioError } from "@/lib/ai/studio/sessions";
+import { hideStudioSession, listStudioSessions, messagePageContext, openStudioSession, renameStudioSession, studioMessageContext, StudioError } from "@/lib/ai/studio/sessions";
 import { ensurePersonalTodoProject } from "@/lib/pms/personal";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { approveActionPlan } from "@/lib/ai/actions/plan";
@@ -339,5 +339,37 @@ describe("AI Studio 侧栏话题会话", () => {
     assert.equal(changed.length, 2);
     assert.ok(changed.every((x) => x.event.planId === planRow.id && x.userIds[0] === ids.alice));
     assert.ok(published.some((x) => x.event?.type === "message.updated"), "计划卡随每步状态实时刷新");
+  });
+
+  it("侧栏历史话题重命名与隐藏（零迁移），跨用户隔离；IM 会话支持轻量标记未读与恢复已读", async () => {
+    const { conversationId } = await openStudioSession(db, ids.alice, { agentId: f.agentId, fresh: true });
+    await db.$transaction((tx) => sendTextMessage(tx, { conversationId, senderId: ids.alice, content: buildPlainTiptapDoc("原始话题内容") }));
+
+    const renamed = await renameStudioSession(db, ids.alice, conversationId, "  客户跟进专题  ");
+    assert.equal(renamed.title, "客户跟进专题");
+    const sessionsAfterRename = await listStudioSessions(db, ids.alice, f.agentId);
+    assert.equal(sessionsAfterRename.find((s) => s.id === conversationId)?.title, "客户跟进专题");
+
+    // 跨用户不能重命名或隐藏他人话题；普通非 studio 会话同样被拒绝
+    await assert.rejects(renameStudioSession(db, ids.bob, conversationId, "越权标题"), /不在该会话/);
+    await assert.rejects(hideStudioSession(db, ids.bob, conversationId), /不在该会话/);
+    const directConv = await db.$transaction((tx) => getOrCreateDirect(tx, ids.alice, ids.bob));
+    await assert.rejects(renameStudioSession(db, ids.alice, directConv.id, "非侧栏会话"), (e: unknown) => e instanceof StudioError);
+
+    // 隐藏后不再出现在历史列表中
+    await hideStudioSession(db, ids.alice, conversationId);
+    const sessionsAfterHide = await listStudioSessions(db, ids.alice, f.agentId);
+    assert.equal(sessionsAfterHide.some((s) => s.id === conversationId), false);
+
+    // IM 会话轻量标记未读：把 lastReadSeq 回退到 lastSeq - 1，不改变对方回执
+    await db.$transaction((tx) => sendTextMessage(tx, { conversationId: directConv.id, senderId: ids.bob, content: buildPlainTiptapDoc("请查收") }));
+    const beforeUnread = await getConversation(ids.alice, directConv.id, db);
+    assert.ok(beforeUnread && beforeUnread.conversation.lastSeq >= 1);
+    await db.$transaction((tx) => markRead(tx, ids.alice, directConv.id, beforeUnread.conversation.lastSeq));
+    assert.equal((await getConversation(ids.alice, directConv.id, db))?.conversation.unread, 0);
+
+    await db.$transaction((tx) => markUnread(tx, ids.alice, directConv.id));
+    const afterUnread = await getConversation(ids.alice, directConv.id, db);
+    assert.equal(afterUnread?.conversation.unread, 1);
   });
 });

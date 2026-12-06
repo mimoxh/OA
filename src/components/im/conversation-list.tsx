@@ -12,17 +12,16 @@ import {
   FileText,
   FolderKanban,
   MessageCirclePlus,
-  Pin,
-  PinOff,
   Plus,
   Search,
-  Trash2,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { MemberMultiSelect, MemberSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
 import type { BotKey } from "@/lib/im/bots";
@@ -32,11 +31,25 @@ import type { ConversationDTO } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
 import { markdownPreview } from "@/lib/ai/shared";
 import { useAction } from "@/components/ui/use-action";
-import { createGroupChat, openDirect, updateConversationPrefs } from "@/app/(app)/messages/actions";
-import { convTitle, displayName, useConversationActiveBotStatuses, useConversations, useOnline, useRemarks } from "./store";
+import { createGroupChat, leaveChat, openDirect, updateConversationPrefs } from "@/app/(app)/messages/actions";
+import { clearAiContextAction } from "@/app/(app)/messages/ai-actions";
+import {
+  applyConvPrefsLocal,
+  convTitle,
+  displayName,
+  markRead,
+  markUnread,
+  useConversationActiveBotStatuses,
+  useConversations,
+  useOnline,
+  useRemarks,
+} from "./store";
 import { convTime } from "./time";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { useLongPress } from "@/components/mobile/use-long-press";
+import { useAiStudio } from "@/components/ai-studio/studio-provider";
+import { RemarkDialog } from "./remark-dialog";
+import { buildConversationMenuItems } from "./im-menu-items";
 
 const BOT_ICONS: Record<BotKey, ReactNode> = {
   approval: <ClipboardCheck className="size-4 text-white" />,
@@ -95,53 +108,10 @@ function previewText(conv: ConversationDTO, remarks: Readonly<Record<string, str
 function useConvPrefs(conv: ConversationDTO) {
   const { run } = useAction();
   return (patch: { pinned?: boolean; muted?: boolean; hidden?: boolean }) =>
-    run(() => updateConversationPrefs({ conversationId: conv.id, ...patch }), { refresh: false });
-}
-
-/** 手机上长按会话：与桌面端悬浮菜单相同的三个操作 */
-function RowSheet({ conv, open, onOpenChange }: { conv: ConversationDTO; open: boolean; onOpenChange: (o: boolean) => void }) {
-  const set = useConvPrefs(conv);
-  return (
-    <ActionSheet
-      open={open}
-      onOpenChange={onOpenChange}
-      title={`会话操作：${convTitle(conv)}`}
-      header={<div className="truncate text-center text-[13px] text-ink-3">{convTitle(conv)}</div>}
-      actions={[
-        { key: "pin", label: conv.pinned ? "取消置顶" : "置顶", icon: conv.pinned ? <PinOff /> : <Pin />, onSelect: () => set({ pinned: !conv.pinned }) },
-        { key: "mute", label: conv.muted ? "取消免打扰" : "免打扰", icon: <BellOff />, onSelect: () => set({ muted: !conv.muted }) },
-        { key: "hide", label: "从列表移除", icon: <Trash2 />, danger: true, onSelect: () => set({ hidden: true }) },
-      ]}
-    />
-  );
-}
-
-function RowMenu({ conv }: { conv: ConversationDTO }) {
-  const set = useConvPrefs(conv);
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <button
-          className="absolute right-1.5 top-1.5 hidden rounded p-0.5 text-ink-3 hover:bg-active hover:text-ink group-hover/row:block"
-          aria-label="会话操作"
-          onClick={(e) => e.preventDefault()}
-        >
-          <Ellipsis className="size-4" />
-        </button>
-      </MenuTrigger>
-      <MenuContent align="end">
-        <MenuItem icon={conv.pinned ? <PinOff /> : <Pin />} onSelect={() => set({ pinned: !conv.pinned })}>
-          {conv.pinned ? "取消置顶" : "置顶"}
-        </MenuItem>
-        <MenuItem icon={<BellOff />} onSelect={() => set({ muted: !conv.muted })}>
-          {conv.muted ? "取消免打扰" : "免打扰"}
-        </MenuItem>
-        <MenuItem icon={<Trash2 />} onSelect={() => set({ hidden: true })}>
-          从列表移除
-        </MenuItem>
-      </MenuContent>
-    </Menu>
-  );
+    run(() => updateConversationPrefs({ conversationId: conv.id, ...patch }), {
+      refresh: false,
+      onSuccess: () => applyConvPrefsLocal(conv.id, patch),
+    });
 }
 
 export function ConversationList() {
@@ -176,76 +146,182 @@ export function ConversationList() {
 }
 
 function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
+  const router = useRouter();
+  const studio = useAiStudio();
+  const { run, pending } = useAction();
+  const setPrefs = useConvPrefs(conv);
   const remarks = useRemarks();
   const activeBotStatuses = useConversationActiveBotStatuses(conv.id);
   const workingBot = activeBotStatuses.find((s) => s.state === "dispatching" || s.state === "working");
   const failedBot = !workingBot ? activeBotStatuses.find((s) => s.state === "failed") : undefined;
+  const [menuOpen, setMenuOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [remarkOpen, setRemarkOpen] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const longPress = useLongPress(() => setSheetOpen(true));
+
+  const buildMenu = () =>
+    buildConversationMenuItems({
+      conv,
+      canUseAi: Boolean(studio?.enabled),
+      onTogglePin: () => void setPrefs({ pinned: !conv.pinned }),
+      onToggleMute: () => void setPrefs({ muted: !conv.muted }),
+      onMarkRead: () => void markRead(conv.id, conv.lastSeq),
+      onMarkUnread: () => void markUnread(conv.id),
+      onEditRemark: conv.type === "DIRECT" && conv.peerId ? () => setRemarkOpen(true) : undefined,
+      onClearAiContext:
+        conv.type === "DIRECT" && conv.peerIsBot && conv.peerId && (conv.peerBotKind === "ai" || conv.peerBotKind === "hermes")
+          ? () =>
+              void run(() => clearAiContextAction({ conversationId: conv.id, botUserId: conv.peerId! }), {
+                refresh: false,
+                success: "已开启新会话，AI 上下文已清空",
+              })
+          : undefined,
+      onHide: () => {
+        void setPrefs({ hidden: true });
+        if (active) router.push("/messages");
+      },
+      onLeaveGroup: conv.type === "GROUP" ? () => setConfirmLeave(true) : undefined,
+    });
+
+  const sheetData = sheetOpen ? toSheetActions(buildMenu(), () => setSheetOpen(false)) : null;
+
   return (
-    <div className="group/row relative">
-      <Link
-        href={`/messages/${conv.id}`}
-        {...longPress}
-        className={cn(
-          "flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
-          active ? "bg-active" : "hover:bg-hover",
-          conv.pinned && !active && "bg-hover/60",
-        )}
-      >
-        <ConvAvatar conv={conv} showPresence />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline justify-between gap-2">
-            <span className="flex min-w-0 items-center gap-1">
-              <span className="truncate text-[13.5px] font-medium text-ink max-md:text-[15px]" title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
-                {convTitle(conv)}
+    <ContextMenuArea asChild getItems={buildMenu}>
+      <div className="group/row relative" data-conv-row={conv.id}>
+        <Link
+          href={`/messages/${conv.id}`}
+          {...longPress}
+          className={cn(
+            "flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+            active ? "bg-active" : "hover:bg-hover",
+            conv.pinned && !active && "bg-hover/60",
+          )}
+        >
+          <ConvAvatar conv={conv} showPresence />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="truncate text-[13.5px] font-medium text-ink max-md:text-[15px]" title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
+                  {convTitle(conv)}
+                </span>
+                {conv.bizType && (
+                  <span className="shrink-0 rounded bg-tag-blue px-1 py-px text-[10px] font-medium text-tag-blue-ink">
+                    {BIZ_META[conv.bizType].tag}
+                  </span>
+                )}
               </span>
-              {conv.bizType && (
-                <span className="shrink-0 rounded bg-tag-blue px-1 py-px text-[10px] font-medium text-tag-blue-ink">
-                  {BIZ_META[conv.bizType].tag}
+              <span className="shrink-0 text-[11px] text-ink-3">{convTime(conv.lastMessageAt)}</span>
+            </span>
+            <span className="mt-0.5 flex items-center gap-1">
+              {workingBot ? (
+                <span
+                  data-conv-bot-status="working"
+                  className="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-accent max-md:text-[13px]"
+                >
+                  <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+                  <span className="truncate">
+                    [{conv.type === "GROUP" ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ` : ""}{workingBot.statusText}]
+                  </span>
+                </span>
+              ) : failedBot ? (
+                <span
+                  data-conv-bot-status="failed"
+                  className="min-w-0 flex-1 truncate text-xs font-medium text-amber-600 max-md:text-[13px]"
+                >
+                  [{conv.type === "GROUP" ? `${displayName(remarks, failedBot.botUserId, failedBot.botName)} ` : ""}投递失败]
+                </span>
+              ) : (
+                <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
+              )}
+              {conv.muted && <BellOff className="size-3 shrink-0 text-ink-3" />}
+              {conv.unread > 0 && (
+                <span
+                  data-conv-unread={conv.unread}
+                  className={cn(
+                    "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-medium leading-none text-white",
+                    conv.muted ? "bg-ink-3" : "bg-danger",
+                  )}
+                >
+                  {conv.unread > 99 ? "99+" : conv.unread}
                 </span>
               )}
             </span>
-            <span className="shrink-0 text-[11px] text-ink-3">{convTime(conv.lastMessageAt)}</span>
           </span>
-          <span className="mt-0.5 flex items-center gap-1">
-            {workingBot ? (
-              <span
-                data-conv-bot-status="working"
-                className="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-accent max-md:text-[13px]"
-              >
-                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-                <span className="truncate">
-                  [{conv.type === "GROUP" ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ` : ""}{workingBot.statusText}]
-                </span>
-              </span>
-            ) : failedBot ? (
-              <span
-                data-conv-bot-status="failed"
-                className="min-w-0 flex-1 truncate text-xs font-medium text-amber-600 max-md:text-[13px]"
-              >
-                [{conv.type === "GROUP" ? `${displayName(remarks, failedBot.botUserId, failedBot.botName)} ` : ""}投递失败]
-              </span>
-            ) : (
-              <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
-            )}
-            {conv.muted && <BellOff className="size-3 shrink-0 text-ink-3" />}
-            {conv.unread > 0 && (
-              <span
-                className={cn(
-                  "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-medium leading-none text-white",
-                  conv.muted ? "bg-ink-3" : "bg-danger",
-                )}
-              >
-                {conv.unread > 99 ? "99+" : conv.unread}
-              </span>
-            )}
-          </span>
-        </span>
-      </Link>
-      <RowMenu conv={conv} />
-      <RowSheet conv={conv} open={sheetOpen} onOpenChange={setSheetOpen} />
-    </div>
+        </Link>
+
+        <ActionDropdownMenu
+          items={buildMenu}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          align="end"
+          trigger={
+            <button
+              type="button"
+              className={cn(
+                "absolute right-1.5 top-1.5 hidden rounded p-0.5 text-ink-3 hover:bg-active hover:text-ink group-hover/row:block",
+                menuOpen && "block bg-active text-ink",
+              )}
+              aria-label="会话操作"
+              onClick={(e) => e.preventDefault()}
+            >
+              <Ellipsis className="size-4" />
+            </button>
+          }
+        />
+
+        <ActionSheet
+          open={sheetOpen}
+          onOpenChange={setSheetOpen}
+          title={`会话操作：${convTitle(conv)}`}
+          header={<div className="truncate text-center text-[13px] text-ink-3">{convTitle(conv)}</div>}
+          actions={sheetData?.actions ?? []}
+        />
+
+        {conv.type === "DIRECT" && conv.peerId && (
+          <RemarkDialog
+            open={remarkOpen}
+            onOpenChange={setRemarkOpen}
+            targetId={conv.peerId}
+            name={conv.name}
+            remark={conv.peerRemark}
+          />
+        )}
+
+        {conv.type === "GROUP" && (
+          <Dialog open={confirmLeave} onOpenChange={setConfirmLeave}>
+            <DialogContent
+              title="退出群聊"
+              description={`确定退出「${conv.name}」吗？`}
+              footer={
+                <>
+                  <button type="button" onClick={() => setConfirmLeave(false)} className="h-8 rounded-md px-3 text-[13px] text-ink-2 hover:bg-hover">
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void run(() => leaveChat(conv.id), {
+                        refresh: false,
+                        onSuccess: () => {
+                          setConfirmLeave(false);
+                          applyConvPrefsLocal(conv.id, { hidden: true });
+                          if (active) router.push("/messages");
+                        },
+                      })
+                    }
+                    disabled={pending}
+                    className="h-8 rounded-md bg-danger px-3 text-[13px] font-medium text-white disabled:opacity-50"
+                  >
+                    退出群聊
+                  </button>
+                </>
+              }
+            />
+          </Dialog>
+        )}
+      </div>
+    </ContextMenuArea>
   );
 }
 

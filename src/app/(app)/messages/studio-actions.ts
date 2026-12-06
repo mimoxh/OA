@@ -7,7 +7,7 @@ import { parseInput } from "@/lib/oa/validate";
 import { getConversation } from "@/lib/im/queries";
 import { getAiChatContext } from "@/lib/ai/runtime";
 import { loadToolContext } from "@/lib/ai/tools/context";
-import { listStudioAgents, listStudioSessions, openStudioSession } from "@/lib/ai/studio/sessions";
+import { hideStudioSession, listStudioAgents, listStudioSessions, openStudioSession, renameStudioSession } from "@/lib/ai/studio/sessions";
 import { resolvePageContext, toPageContextChip } from "@/lib/ai/studio/page-context";
 import { normalizePagePointer } from "@/lib/ai/studio/shared";
 import { availablePlaybooks } from "@/lib/ai/studio/playbooks";
@@ -42,6 +42,29 @@ export async function openStudioSessionAction(input: z.input<typeof openSchema>)
 
 export async function listStudioSessionsAction(agentId: string) {
   return runAction(null, async (user) => listStudioSessions(db, user.id, parseInput(id, agentId)));
+}
+
+const renameSessionSchema = z.object({
+  conversationId: id,
+  title: z.string().trim().min(1, "对话标题不能为空").max(60, "对话标题不能超过 60 字"),
+});
+
+/** 重命名 AI Studio 侧栏历史话题 */
+export async function renameStudioSessionAction(input: z.input<typeof renameSessionSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(renameSessionSchema, input);
+    return renameStudioSession(db, user.id, v.conversationId, v.title);
+  });
+}
+
+const hideSessionSchema = z.object({ conversationId: id });
+
+/** 删除/隐藏 AI Studio 侧栏历史话题 */
+export async function hideStudioSessionAction(input: z.input<typeof hideSessionSchema>) {
+  return runAction(null, async (user) => {
+    const v = parseInput(hideSessionSchema, input);
+    return hideStudioSession(db, user.id, v.conversationId);
+  });
 }
 
 const pointerSchema = z.object({ route: z.string().max(300), entityType: z.string().max(40), entityId: z.string().max(100).nullable() });

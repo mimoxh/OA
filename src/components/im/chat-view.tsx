@@ -19,7 +19,6 @@ import {
   Tag,
   UserCog,
   UserPlus,
-  UserRound,
   Users,
   Video,
   X,
@@ -27,6 +26,8 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { ActionDropdownMenu } from "@/components/ui/action-menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
 import { BIZ_META } from "@/lib/im/biz-meta";
@@ -37,6 +38,7 @@ import { useAction } from "@/components/ui/use-action";
 import {
   addChatMembers,
   leaveChat,
+  openDirect,
   removeChatMember,
   renameGroupChat,
   transferChatOwner,
@@ -79,6 +81,7 @@ import { AI_CHAT_COMMANDS, BOT_KIND_BADGE, BOT_KIND_TITLE } from "@/lib/ai/share
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MOBILE_DRAWER } from "./drawer";
+import { buildGroupMemberMenuItems } from "./im-menu-items";
 
 type Me = UserLite;
 type RightPanel = null | { kind: "settings" } | { kind: "search" } | { kind: "thread"; rootId: string };
@@ -480,7 +483,6 @@ function GroupSettings({
   const [confirmLeave, setConfirmLeave] = useState(false);
 
   const myRole = members?.find((m) => m.id === me.id)?.role ?? conv.role;
-  const canManage = myRole === "OWNER" || myRole === "ADMIN";
   const memberIds = useMemo(() => (members ?? []).map((m) => m.id), [members]);
 
   const submitRename = () => {
@@ -561,44 +563,55 @@ function GroupSettings({
         <div className="flex flex-col">
           {(members ?? []).map((m) => {
             const isMe = m.id === me.id;
-            const removable = canManage && !isMe && m.role !== "OWNER";
             const remark = remarks[m.id] ?? null;
+            const memberMenuItems = buildGroupMemberMenuItems({
+              member: m,
+              meId: me.id,
+              myRole,
+              remark,
+              onOpenDirect: () =>
+                void run(() => openDirect(m.id), {
+                  refresh: false,
+                  onSuccess: (d) => router.push(`/messages/${d.conversationId}`),
+                }),
+              onEditRemark: () => onRemark({ id: m.id, name: m.name, remark }),
+              onTransferOwner: () => void run(() => transferChatOwner({ conversationId: conv.id, userId: m.id }), { refresh: false }),
+              onRemoveMember: () => void run(() => removeChatMember({ conversationId: conv.id, userId: m.id }), { refresh: false }),
+            });
             return (
-              <div key={m.id} className="group/member flex items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-hover">
-                <Avatar name={displayName(remarks, m.id, m.name)} color={m.avatarColor} size={28} />
-                <span className="min-w-0 flex-1 truncate text-[13px] text-ink" title={remark ? `${remark}（${m.name}）` : undefined}>
-                  {remark ?? m.name}
-                  {remark && <span className="text-ink-3">（{m.name}）</span>}
-                  {isMe && <span className="text-ink-3">（我）</span>}
-                </span>
-                {ROLE_LABEL[m.role] && (
-                  <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] text-tag-blue-ink">{ROLE_LABEL[m.role]}</span>
-                )}
-                {!isMe && (
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <button className="hidden shrink-0 rounded p-1 text-ink-3 hover:bg-active hover:text-ink group-hover/member:block pointer-coarse:block" aria-label="成员操作">
-                        <Ellipsis className="size-3.5" />
-                      </button>
-                    </MenuTrigger>
-                    <MenuContent align="end">
-                      <MenuItem icon={<Tag />} onSelect={() => onRemark({ id: m.id, name: m.name, remark })}>
-                        {remark ? "修改备注" : "设置备注"}
-                      </MenuItem>
-                      {removable && myRole === "OWNER" && (
-                        <MenuItem icon={<UserRound />} onSelect={() => run(() => transferChatOwner({ conversationId: conv.id, userId: m.id }), { refresh: false })}>
-                          转让群主
-                        </MenuItem>
-                      )}
-                      {removable && (
-                        <MenuItem icon={<X />} onSelect={() => run(() => removeChatMember({ conversationId: conv.id, userId: m.id }), { refresh: false })}>
-                          移出群聊
-                        </MenuItem>
-                      )}
-                    </MenuContent>
-                  </Menu>
-                )}
-              </div>
+              <ContextMenuArea
+                key={m.id}
+                asChild
+                options={{ disabled: isMe }}
+                getItems={() => memberMenuItems}
+              >
+                <div className="group/member flex items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-hover" data-group-member={m.id}>
+                  <Avatar name={displayName(remarks, m.id, m.name)} color={m.avatarColor} size={28} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink" title={remark ? `${remark}（${m.name}）` : undefined}>
+                    {remark ?? m.name}
+                    {remark && <span className="text-ink-3">（{m.name}）</span>}
+                    {isMe && <span className="text-ink-3">（我）</span>}
+                  </span>
+                  {ROLE_LABEL[m.role] && (
+                    <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] text-tag-blue-ink">{ROLE_LABEL[m.role]}</span>
+                  )}
+                  {!isMe && (
+                    <ActionDropdownMenu
+                      items={memberMenuItems}
+                      align="end"
+                      trigger={
+                        <button
+                          type="button"
+                          className="hidden shrink-0 rounded p-1 text-ink-3 hover:bg-active hover:text-ink group-hover/member:block pointer-coarse:block"
+                          aria-label="成员操作"
+                        >
+                          <Ellipsis className="size-3.5" />
+                        </button>
+                      }
+                    />
+                  )}
+                </div>
+              </ContextMenuArea>
             );
           })}
         </div>

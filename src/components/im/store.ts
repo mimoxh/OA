@@ -12,6 +12,7 @@ import {
   dismissWebhookBotStatusAction as dismissWebhookBotStatusActionRaw,
   editMessageAction as editMessageActionRaw,
   markConversationRead as markConversationReadRaw,
+  markConversationUnread as markConversationUnreadRaw,
   sendFileMessage as sendFileMessageRaw,
   sendMessage as sendMessageRaw,
   toggleMessageReaction as toggleMessageReactionRaw,
@@ -38,6 +39,7 @@ const sendFileMessage = safe(sendFileMessageRaw);
 const editMessageAction = safe(editMessageActionRaw);
 const toggleMessageReaction = safe(toggleMessageReactionRaw);
 const markConversationRead = safe(markConversationReadRaw);
+const markConversationUnread = safe(markConversationUnreadRaw);
 const dismissWebhookBotStatusAction = safe(dismissWebhookBotStatusActionRaw);
 
 /** AI Studio 发送时附带的页面情境指针 */
@@ -111,6 +113,8 @@ let unreadTotal = 0;
 const typingLists = new Map<string, string[]>();
 const botStatusesByScope = new Map<string, ClientBotStatus[]>();
 const botStatusesByConv = new Map<string, ClientBotStatus[]>();
+/** 用户主动「标记为未读」时的 lastSeq：停留在当前会话期间防止 MessageList 自动重新标记为已读 */
+const manualUnreadSeq = new Map<string, number>();
 let botStatusExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 
 const subs = new Set<() => void>();
@@ -721,10 +725,43 @@ export function discardPending(convId: string, clientMsgId: string) {
 // ── 已读 ──
 
 export async function markRead(convId: string, seq: number) {
+  manualUnreadSeq.delete(convId);
   const conv = state.convs.get(convId);
   if (conv && seq > conv.lastReadSeq) patchConv(convId, { lastReadSeq: seq, unread: Math.max(0, conv.lastSeq - seq) });
   emit();
   await markConversationRead({ conversationId: convId, seq });
+}
+
+export async function markUnread(convId: string) {
+  const conv = state.convs.get(convId);
+  if (!conv || conv.lastSeq <= 0) return;
+  const nextRead = Math.max(0, conv.lastSeq - 1);
+  manualUnreadSeq.set(convId, conv.lastSeq);
+  patchConv(convId, { lastReadSeq: nextRead, unread: Math.max(0, conv.lastSeq - nextRead) });
+  emit();
+  const r = await markConversationUnread({ conversationId: convId });
+  if (!r.ok && r.error) toast.error(r.error);
+}
+
+export function isManuallyUnread(convId: string, lastSeq: number): boolean {
+  const seq = manualUnreadSeq.get(convId);
+  return seq !== undefined && seq >= lastSeq;
+}
+
+/** 本地即时应用置顶 / 免打扰 / 隐藏变更（即使实时服务未连接或未推送回来也能立即生效） */
+export function applyConvPrefsLocal(convId: string, patch: { pinned?: boolean; muted?: boolean; hidden?: boolean }) {
+  if (patch.hidden) {
+    if (state.convs.delete(convId)) sortConvs();
+    emit();
+    return;
+  }
+  const updates: Partial<ConversationDTO> = {};
+  if (patch.pinned !== undefined) updates.pinned = patch.pinned;
+  if (patch.muted !== undefined) updates.muted = patch.muted;
+  if (Object.keys(updates).length) {
+    patchConv(convId, updates);
+    emit();
+  }
 }
 
 // ── 成员 & 激活会话 ──
@@ -732,6 +769,10 @@ export async function markRead(convId: string, seq: number) {
 export function setActiveConversation(convId: string | null) {
   const prev = state.activeConvId;
   state.activeConvId = convId;
+  // 重新进入会话时清除先前的手动未读锁，允许自动已读
+  if (convId && convId !== prev) {
+    manualUnreadSeq.delete(convId);
+  }
   // 离开会话时清理该会话已收敛的本地超时提示，避免之后再次进入仍见过期条
   if (prev && prev !== convId) {
     let changed = false;
@@ -1099,6 +1140,7 @@ export function resetIm() {
   state.botStatuses.clear();
   botStatusesByScope.clear();
   botStatusesByConv.clear();
+  manualUnreadSeq.clear();
   if (botStatusExpiryTimer) {
     clearTimeout(botStatusExpiryTimer);
     botStatusExpiryTimer = null;

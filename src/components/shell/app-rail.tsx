@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useTransition, type ReactNode } from "react";
-import { ContextMenu as CM } from "radix-ui";
 import { toast } from "sonner";
 import {
   BookUser,
   BotMessageSquare,
   CalendarDays,
+  ExternalLink,
   FileText,
   Inbox,
   LayoutGrid,
+  Link2,
   LogOut,
   MessageCircle,
   PinOff,
@@ -23,6 +24,8 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuLabel, MenuTrigger } from "@/components/ui/menu";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { copyWithToast } from "@/lib/clipboard";
 import { NAV_MODULES } from "@/lib/nav";
 import { firstAdminPage, hasPermission, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
@@ -93,8 +96,8 @@ function RailItem({
   );
 }
 
-/** 固定到侧边栏的应用或项目：右键可移除 */
-function PinnedMenu({ pinKey, children }: { pinKey: string; children: ReactNode }) {
+/** 固定到侧边栏的应用或项目：右键可在新标签页打开或移除 */
+function PinnedMenu({ pinKey, href, children }: { pinKey: string; href: string; children: ReactNode }) {
   const [pending, startTransition] = useTransition();
   const unpin = () =>
     startTransition(async () => {
@@ -102,22 +105,16 @@ function PinnedMenu({ pinKey, children }: { pinKey: string; children: ReactNode 
       if (!r.ok) toast.error(r.error);
     });
   return (
-    <CM.Root>
-      <CM.Trigger asChild>
-        <div className={cn("w-full", pending && "opacity-50")}>{children}</div>
-      </CM.Trigger>
-      <CM.Portal>
-        <CM.Content className="z-50 min-w-40 rounded-md bg-white p-1 text-sm shadow-pop animate-pop-in">
-          <CM.Item
-            onSelect={unpin}
-            className="flex h-7 cursor-pointer select-none items-center gap-2 rounded px-2 text-ink outline-none data-[highlighted]:bg-hover [&>svg]:size-4 [&>svg]:text-ink-2"
-          >
-            <PinOff />
-            从侧边栏移除
-          </CM.Item>
-        </CM.Content>
-      </CM.Portal>
-    </CM.Root>
+    <ContextMenuArea
+      className={cn("w-full", pending && "opacity-50")}
+      getItems={() => [
+        { key: "open-new-tab", label: "在新标签页打开", icon: <ExternalLink />, href, external: true },
+        { kind: "separator", key: "sep" },
+        { key: "unpin", label: "从侧边栏移除", icon: <PinOff />, disabled: pending, onSelect: unpin },
+      ]}
+    >
+      {children}
+    </ContextMenuArea>
   );
 }
 
@@ -360,30 +357,53 @@ export function AppRail({
                 className={cn("relative w-full", dragId === e.id && "opacity-40")}
               >
                 {indicator && <span className={cn("absolute inset-x-2 h-0.5 rounded-full bg-accent", drop.before ? "-top-px" : "-bottom-px")} />}
-                {e.pinKey ? <PinnedMenu pinKey={e.pinKey}>{item}</PinnedMenu> : item}
+                {e.pinKey ? <PinnedMenu pinKey={e.pinKey} href={e.href}>{item}</PinnedMenu> : item}
               </div>
             );
           })}
           {docs.length > 0 && <div className="my-1 h-px w-8 shrink-0 bg-line" />}
-          {docs.map((d) => (
-            <div key={d.id} className="group/doc relative w-full" title={d.title || "无标题"}>
-              <RailItem
-                href={`/docs/${d.id}`}
-                icon={<span className="text-[18px] leading-none">{docIcon(d)}</span>}
-                label={d.title || "无标题"}
-                active={pathname === `/docs/${d.id}`}
-              />
-              <button
-                type="button"
-                aria-label={`关闭「${d.title || "无标题"}」`}
-                title="关闭"
-                onClick={() => closeDoc(d.id)}
-                className="absolute right-1 top-0.5 hidden size-4 items-center justify-center rounded-full bg-white text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3"
+          {docs.map((d) => {
+            const docHref = `/docs/${d.id}`;
+            return (
+              <ContextMenuArea
+                key={d.id}
+                asChild
+                getItems={() => [
+                  { key: "open", label: "打开", icon: <FileText />, href: docHref },
+                  { key: "open-new-tab", label: "在新标签页打开", icon: <ExternalLink />, href: docHref, external: true },
+                  {
+                    key: "copy-link",
+                    label: "复制链接",
+                    icon: <Link2 />,
+                    onSelect: () => {
+                      const url = typeof window !== "undefined" ? `${window.location.origin}${docHref}` : docHref;
+                      void copyWithToast(url, "已复制文档链接", { label: "文档链接" });
+                    },
+                  },
+                  { kind: "separator", key: "sep" },
+                  { key: "close", label: "从最近列表移除", icon: <X />, onSelect: () => closeDoc(d.id) },
+                ]}
               >
-                <X />
-              </button>
-            </div>
-          ))}
+                <div className="group/doc relative w-full" title={d.title || "无标题"} data-rail-recent-doc={d.id}>
+                  <RailItem
+                    href={docHref}
+                    icon={<span className="text-[18px] leading-none">{docIcon(d)}</span>}
+                    label={d.title || "无标题"}
+                    active={pathname === docHref}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`关闭「${d.title || "无标题"}」`}
+                    title="关闭"
+                    onClick={() => closeDoc(d.id)}
+                    className="absolute right-1 top-0.5 hidden size-4 items-center justify-center rounded-full bg-white text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3"
+                  >
+                    <X />
+                  </button>
+                </div>
+              </ContextMenuArea>
+            );
+          })}
         </nav>
 
         <div className="flex w-full flex-col items-center gap-0.5 px-1.5 pb-2">
