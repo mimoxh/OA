@@ -165,6 +165,12 @@ export interface RelationCell {
   total: number;
 }
 
+export interface LookupCell {
+  /** 目标字段的类型（公式 / 汇总为结果类型） */
+  type: string;
+  values: (string | number | boolean)[];
+}
+
 export const FILTER_OPERATORS = [
   "contains",
   "not_contains",
@@ -287,6 +293,7 @@ export interface DatabaseRow {
   updatedAt: string;
   relations?: Record<string, RelationCell>;
   computed?: Record<string, string | number | boolean>;
+  lookups?: Record<string, LookupCell>;
 }
 
 export interface TargetDatabaseSummary {

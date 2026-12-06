@@ -14,12 +14,13 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<"/api/docs/datab
       cover?: string | null;
       properties?: Record<string, PropertyValue | null>;
     };
+    const origins = [req.nextUrl.origin, req.headers.get("origin")].filter((x): x is string => !!x);
     const row = await updateDatabaseRow(g.user, id, rowId, {
       title: typeof body.title === "string" ? body.title : undefined,
       icon: body.icon === undefined ? undefined : body.icon,
       cover: body.cover === undefined ? undefined : body.cover,
       properties: body.properties && typeof body.properties === "object" ? body.properties : undefined,
-    });
+    }, { origins });
     return jsonNoStore({ row });
   } catch (e) {
     return handleDatabaseError(e);

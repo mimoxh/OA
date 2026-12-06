@@ -2,12 +2,14 @@
  * 多维表格记录的读写服务（参数传入 DbClient，不依赖 next/*，可在数据库事务中调用）：
  * HTTP 接口（./server）与 AI 动作网关共用同一份访问校验（getDocAccess）、字段值校验、行数上限与检索文本。
  */
+import { allocateAutonumbers, autonumberPrefix, autonumberSequenceKey, formatAutonumber, maxAutonumber } from "@/lib/base/core/autonumber";
+import type { FieldDefinition } from "@/lib/base/core/types";
 import type { DbClient } from "@/lib/db";
 import { getDocAccess, listSpaceMembers, type DocUser } from "@/lib/docs/access";
 import { extractText, parseContent } from "@/lib/docs/content";
-import { applyRowPatch, rowSearchText, validatePropertyValue } from "./engine";
+import { applyRowPatch, normalizeRowValues, rowSearchText, validatePropertyValue } from "./engine";
 import { DatabaseError, parseRowPropsJson, parseSchemaJson } from "./schema-json";
-import { DATABASE_LIMITS, type PersonOption, type PropertyDefinition, type PropertyValue, type RowProperties } from "./types";
+import { DATABASE_LIMITS, type PersonOption, type PropertyValue, type RowProperties } from "./types";
 
 export const NEW_ROW_CONTENT = JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] });
 
@@ -41,7 +43,32 @@ export function databaseMembers(client: DbClient, meta: Pick<DatabaseMeta, "doc"
   return listSpaceMembers(meta.doc.space, client);
 }
 
-function validateValues(properties: readonly PropertyDefinition[], values: Record<string, PropertyValue | null>) {
+export function mergeRowText(bodyText: string, propText: string): string {
+  return [bodyText, propText].filter(Boolean).join("\n");
+}
+
+/** 行文档落库的完整检索文本：正文 + 行属性里的文本 / 选项 / 成员姓名 / 自动编号 */
+export async function rowDocumentText(client: DbClient, rowId: string, bodyText: string): Promise<string> {
+  const row = await client.document.findUnique({
+    where: { id: rowId },
+    select: {
+      properties: true,
+      parent: {
+        select: {
+          databaseSchema: { select: { properties: true, views: true } },
+          space: { include: { members: { select: { userId: true, role: true } } } },
+        },
+      },
+    },
+  });
+  const schema = row?.parent?.databaseSchema;
+  if (!row?.parent || !schema) return bodyText;
+  const parsed = parseSchemaJson(schema.properties, schema.views);
+  const membersById = new Map((await listSpaceMembers(row.parent.space, client)).map((m) => [m.id, m]));
+  return mergeRowText(bodyText, rowSearchText(parsed.properties, parseRowPropsJson(row.properties), membersById));
+}
+
+function validateValues(properties: readonly FieldDefinition[], values: Record<string, PropertyValue | null>) {
   const byId = new Map(properties.map((p) => [p.id, p]));
   for (const [propId, val] of Object.entries(values)) {
     const def = byId.get(propId);
@@ -53,10 +80,73 @@ function validateValues(properties: readonly PropertyDefinition[], values: Recor
 
 const liveRowCount = (client: DbClient, databaseId: string) => client.document.count({ where: { parentId: databaseId, kind: "row", deletedAt: null } });
 
+type AutoRow = { id: string; properties: RowProperties };
+
+/**
+ * 给一批行补齐自动编号（已有编号的行不覆盖）。
+ * 序号按字段与完整前缀分段；首次使用序列时从全表（含回收站行）已有编号取最大值做种子。
+ */
+export async function assignAutonumbers(
+  client: DbClient,
+  databaseId: string,
+  fields: readonly FieldDefinition[],
+  rows: readonly AutoRow[],
+  scopePrefixOf?: (field: FieldDefinition, rowId: string) => Promise<string | null> | string | null,
+): Promise<Map<string, RowProperties>> {
+  const active = fields.filter((p) => !p.deletedAt && p.type === "autonumber");
+  const out = new Map<string, RowProperties>();
+  if (!active.length || !rows.length) return out;
+
+  let allRowsPromise: Promise<{ properties: string }[]> | null = null;
+  const allRows = () => {
+    allRowsPromise ??= client.document.findMany({
+      where: { parentId: databaseId, kind: "row" },
+      select: { properties: true },
+    });
+    return allRowsPromise;
+  };
+
+  for (const field of active) {
+    const buckets = new Map<string, { rows: AutoRow[]; key: string; fullPrefix: string; scopePrefix: string | null }>();
+    for (const row of rows) {
+      const existing = row.properties[field.id];
+      if (typeof existing === "string" && existing) continue;
+      const scopePrefix = field.autonumber?.scope ? ((await scopePrefixOf?.(field, row.id)) ?? null) : null;
+      const fullPrefix = autonumberPrefix(field.autonumber, scopePrefix);
+      const key = field.autonumber?.scope
+        ? autonumberSequenceKey(`doc:${databaseId}`, field.id, fullPrefix)
+        : autonumberSequenceKey(`doc:${databaseId}`, field.id);
+      const bucket = buckets.get(key) ?? { rows: [], key, fullPrefix, scopePrefix };
+      bucket.rows.push(row);
+      buckets.set(key, bucket);
+    }
+
+    for (const bucket of buckets.values()) {
+      const seed = async () => {
+        const values = (await allRows()).map((r) => parseRowPropsJson(r.properties)[field.id]);
+        return maxAutonumber(values, bucket.fullPrefix);
+      };
+      const first = await allocateAutonumbers(client, bucket.key, bucket.rows.length, seed);
+      bucket.rows.forEach((row, idx) => {
+        const patch = out.get(row.id) ?? {};
+        patch[field.id] = formatAutonumber(field.autonumber, first + idx, bucket.scopePrefix);
+        out.set(row.id, patch);
+      });
+    }
+  }
+  return out;
+}
+
 export type NewRowInput = { title?: string; icon?: string | null; properties?: Record<string, PropertyValue | null> };
 
 /** 新增记录：先全部校验（任一条不合法整批拒绝），再按顺序追加到表格末尾；返回新建记录 id */
-export async function insertRows(client: DbClient, user: DocUser, databaseId: string, inputs: NewRowInput[]): Promise<string[]> {
+export async function insertRows(
+  client: DbClient,
+  user: DocUser,
+  databaseId: string,
+  inputs: NewRowInput[],
+  opts: { origins?: readonly string[] } = {},
+): Promise<string[]> {
   const meta = await requireDatabase(client, user, databaseId, true);
   if (!inputs.length) return [];
   if (inputs.length > DATABASE_LIMITS.bulk) throw new DatabaseError(422, `单次最多新增 ${DATABASE_LIMITS.bulk} 行`);
@@ -70,17 +160,24 @@ export async function insertRows(client: DbClient, user: DocUser, databaseId: st
     select: { sortOrder: true },
   });
   const membersById = new Map((await databaseMembers(client, meta)).map((m) => [m.id, m]));
+  const staged = inputs.map((input, idx) => ({
+    id: `new:${idx}`,
+    input,
+    properties: applyRowPatch({}, normalizeRowValues(meta.properties, input.properties ?? {}, opts)),
+  }));
+  const autoPatches = await assignAutonumbers(client, databaseId, meta.properties, staged);
+
   let order = (last?.sortOrder ?? -1) + 1;
   const ids: string[] = [];
-  for (const input of inputs) {
-    const rowProps = applyRowPatch({}, input.properties ?? {});
+  for (const row of staged) {
+    const rowProps = { ...row.properties, ...(autoPatches.get(row.id) ?? {}) };
     const created = await client.document.create({
       data: {
         spaceId: meta.doc.spaceId,
         parentId: databaseId,
         kind: "row",
-        title: (input.title ?? "").trim(),
-        icon: input.icon ?? null,
+        title: (row.input.title ?? "").trim(),
+        icon: row.input.icon ?? null,
         content: NEW_ROW_CONTENT,
         text: rowSearchText(meta.properties, rowProps, membersById),
         properties: JSON.stringify(rowProps),
@@ -99,7 +196,14 @@ export type RowPatchInput = { title?: string; icon?: string | null; cover?: stri
 export type RowState = { title: string; properties: RowProperties };
 
 /** 修改一条记录（属性按字段合并，null / 空值清空该字段）：返回修改前后的标题与属性 */
-export async function updateRow(client: DbClient, user: DocUser, databaseId: string, rowId: string, input: RowPatchInput): Promise<{ before: RowState; after: RowState }> {
+export async function updateRow(
+  client: DbClient,
+  user: DocUser,
+  databaseId: string,
+  rowId: string,
+  input: RowPatchInput,
+  opts: { origins?: readonly string[] } = {},
+): Promise<{ before: RowState; after: RowState }> {
   const meta = await requireDatabase(client, user, databaseId, true);
   const existing = await client.document.findFirst({
     where: { id: rowId, parentId: databaseId, kind: "row", deletedAt: null },
@@ -110,7 +214,7 @@ export async function updateRow(client: DbClient, user: DocUser, databaseId: str
   let nextProps = currentProps;
   if (input.properties) {
     validateValues(meta.properties, input.properties);
-    nextProps = applyRowPatch(currentProps, input.properties);
+    nextProps = applyRowPatch(currentProps, normalizeRowValues(meta.properties, input.properties, opts));
   }
   const membersById = new Map((await databaseMembers(client, meta)).map((m) => [m.id, m]));
   const bodyText = extractText(parseContent(existing.content));
@@ -123,7 +227,7 @@ export async function updateRow(client: DbClient, user: DocUser, databaseId: str
       ...(input.icon !== undefined ? { icon: input.icon || null } : {}),
       ...(input.cover !== undefined ? { cover: input.cover || null } : {}),
       ...(input.properties !== undefined ? { properties: JSON.stringify(nextProps) } : {}),
-      text: [bodyText, propText].filter(Boolean).join("\n"),
+      text: mergeRowText(bodyText, propText),
       updatedById: user.id,
     },
   });

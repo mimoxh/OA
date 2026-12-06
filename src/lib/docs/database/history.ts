@@ -1,10 +1,12 @@
+import { FIELD_TYPE_LABEL, type FieldType } from "@/lib/base/core/types";
 import {
-  PROPERTY_TYPE_LABEL,
   VIEW_TYPE_LABEL,
   retainFilters,
   type DatabaseView,
   type PropertyDefinition,
 } from "./types";
+
+const fieldTypeLabel = (type: string) => FIELD_TYPE_LABEL[type as FieldType] ?? type;
 
 export interface SchemaSnapshot {
   properties: PropertyDefinition[];
@@ -23,7 +25,7 @@ export function diffDatabaseSchemas(prev: SchemaSnapshot | null, next: SchemaSna
   for (const p of next.properties) {
     const old = prevProps.get(p.id);
     if (!old) {
-      changes.push(`新增字段「${p.name}」（${PROPERTY_TYPE_LABEL[p.type]}）`);
+      changes.push(`新增字段「${p.name}」（${fieldTypeLabel(p.type)}）`);
       continue;
     }
     if (!old.deletedAt && p.deletedAt) {
@@ -37,7 +39,7 @@ export function diffDatabaseSchemas(prev: SchemaSnapshot | null, next: SchemaSna
       changes.push(`重命名字段「${old.name}」→「${p.name}」`);
     }
     if (old.type !== p.type) {
-      changes.push(`更改字段「${p.name}」类型：${PROPERTY_TYPE_LABEL[old.type]} → ${PROPERTY_TYPE_LABEL[p.type]}`);
+      changes.push(`更改字段「${p.name}」类型：${fieldTypeLabel(old.type)} → ${fieldTypeLabel(p.type)}`);
     }
     if (JSON.stringify(old.options ?? []) !== JSON.stringify(p.options ?? [])) {
       changes.push(`更新字段「${p.name}」选项配置`);

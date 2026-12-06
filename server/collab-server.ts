@@ -10,6 +10,7 @@ import { verifyScopedToken } from "@/lib/auth/token";
 import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { COLLAB_FIELD, createSchemaExtensions } from "@/lib/docs/schema";
 import { extractText, parseContent } from "@/lib/docs/content";
+import { rowDocumentText } from "@/lib/docs/database/rows";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { applyDocPatch, docTextHash, DOC_PATCH_MODES, DocPatchError, type DocPatchMode } from "@/lib/docs/patch";
 
@@ -26,7 +27,7 @@ function log(...args: unknown[]) {
   console.log(`[collab ${new Date().toLocaleTimeString()}]`, ...args);
 }
 
-async function persist(document: Y.Doc, documentId: string, userId?: string) {
+export async function persistCollabDocument(document: Y.Doc, documentId: string, userId?: string) {
   const existing = await db.document.findUnique({
     where: { id: documentId },
     select: { content: true, title: true, createdById: true, updatedAt: true, isTemplate: true, kind: true },
@@ -39,9 +40,11 @@ async function persist(document: Y.Doc, documentId: string, userId?: string) {
     await db.document.update({ where: { id: documentId }, data: { ydoc: state, updatedAt: existing.updatedAt } });
     return;
   }
+  const bodyText = extractText(json);
+  const text = existing.kind === "row" ? await rowDocumentText(db, documentId, bodyText) : bodyText;
   await db.document.update({
     where: { id: documentId },
-    data: { ydoc: state, content, text: extractText(json), ...(userId ? { updatedById: userId } : {}) },
+    data: { ydoc: state, content, text, ...(userId ? { updatedById: userId } : {}) },
   });
   await syncDocumentLinks(db, documentId, json, { isTemplate: existing.isTemplate });
   const last = await db.documentVersion.findFirst({
@@ -266,7 +269,7 @@ export function createCollabServer(opts: CollabServerOptions): Server<Context> {
     },
 
     async onStoreDocument({ document, documentName, lastContext }) {
-      await persist(document, documentName, lastContext?.userId);
+      await persistCollabDocument(document, documentName, lastContext?.userId);
     },
 
     async onStateless({ payload, document, connection }) {

@@ -21,6 +21,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/api/docs/databa
       orderedRowIds?: string[];
       rows?: { title: string; properties: Record<string, PropertyValue | null> }[];
     };
+    const origins = [req.nextUrl.origin, req.headers.get("origin")].filter((x): x is string => !!x);
     switch (body.action) {
       case "delete":
         return jsonNoStore(await trashDatabaseRows(g.user, id, Array.isArray(body.rowIds) ? body.rowIds : []));
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/api/docs/databa
             id,
             Array.isArray(body.rowIds) ? body.rowIds : [],
             body.patch && typeof body.patch === "object" ? body.patch : {},
+            { origins },
           ),
         );
       case "reorder":
@@ -40,7 +42,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/api/docs/databa
           await reorderDatabaseRows(g.user, id, Array.isArray(body.orderedRowIds) ? body.orderedRowIds : []),
         );
       case "import":
-        return jsonNoStore(await importRowsBatch(g.user, id, Array.isArray(body.rows) ? body.rows : []));
+        return jsonNoStore(await importRowsBatch(g.user, id, Array.isArray(body.rows) ? body.rows : [], { origins }));
       default:
         return jsonNoStore({ error: "不支持的批量操作类型" }, 400);
     }
