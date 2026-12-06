@@ -26,3 +26,11 @@ export function requireProjectTask<T extends TaskProjectRef>(task: T | null | un
   if (!task || !isProjectTask(task)) throw new Error("任务不存在");
   return task;
 }
+
+export const STANDALONE_TASK_LABEL = "独立任务";
+export const STANDALONE_TASK_CODE_PREFIX = "TSK";
+
+/** 任务编号展示：项目内任务用「项目编号-序号」，独立任务用「TSK-序号」 */
+export function taskCode(t: { no: number; project?: { code: string } | null }): string {
+  return t.project ? `${t.project.code}-${t.no}` : `${STANDALONE_TASK_CODE_PREFIX}-${t.no}`;
+}

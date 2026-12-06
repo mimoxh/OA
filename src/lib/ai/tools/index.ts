@@ -14,7 +14,8 @@ import {
   projectScopeWhere,
 } from "@/lib/auth/data-scope";
 import { visibleSpaceWhere } from "@/lib/docs/access";
-import { IN_PROJECT, isProjectTask } from "@/lib/pms/task-project";
+import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import type { AiToolCall, AiToolSpec } from "../client";
 import { AI_TOOL_DEFS, AI_TOOL_NAMES, isAiWriteTool, type AiDraftKind, type AiToolName } from "../shared";
@@ -151,7 +152,7 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
         };
       }
       if (allowed(ctx, "pms:view", "pms")) {
-        const where: Prisma.TaskWhereInput = { ...IN_PROJECT, assigneeId: user.id, status: { not: "DONE" } };
+        const where: Prisma.TaskWhereInput = { AND: [await taskVisibleWhere(client, user), { assigneeId: user.id, status: { not: "DONE" } }] };
         const [count, tasks] = await Promise.all([
           client.task.count({ where }),
           client.task.findMany({
@@ -163,7 +164,7 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
         ]);
         out.myTasks = {
           count,
-          items: tasks.filter(isProjectTask).map((t) => ({ title: t.title, status: t.status, priority: t.priority, dueDate: iso(t.dueDate), project: t.project.name })),
+          items: tasks.map((t) => ({ title: t.title, status: t.status, priority: t.priority, dueDate: iso(t.dueDate), project: t.project?.name ?? STANDALONE_TASK_LABEL })),
         };
       }
       return out;

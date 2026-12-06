@@ -1,17 +1,19 @@
 /**
  * 项目与任务域动作：查询任务 / 项目，创建、更新、评论任务（业务规则与审计复用 @/lib/pms/service）。
- * 动态判级：落入本人私有「个人待办」且指派本人的单条待办、修改本人负责任务的非跨人字段、本人参与项目中的评论为 L1；
- * 团队项目 / 指派他人 / 批量创建 / 修改他人任务为 L2。
+ * 不指定项目时创建独立任务（TSK-序号，不属于任何项目，仅创建人、负责人、协作人与允许可见的来源会话成员可见）。
+ * 动态判级：指派给自己的单条独立任务、修改本人负责任务的非跨人字段、本人参与项目中的评论为 L1；
+ * 团队项目 / 指派他人 / 批量创建 / 修改他人任务 / 移动项目为 L2。
  */
 import { startOfDay } from "date-fns";
 import { z } from "zod";
 import type { Prisma, Task } from "@/generated/prisma/client";
 import { customerScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
-import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
+import { canEditProjectTasks, canManageProject } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import * as pms from "@/lib/pms/service";
-import { isProjectTask } from "@/lib/pms/task-project";
-import { ensurePersonalTodoProject, findPersonalTodoProject, isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
+import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
+import { canEditTask, canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
+import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
 import { actorOf, allowed, asDenied, clip, dateInput, dateText, inChat, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, ToolDenied } from "./common";
@@ -21,9 +23,10 @@ const STATUSES = pms.TASK_STATUSES;
 const PRIORITIES = pms.PRIORITIES;
 const PROJECT_STATUSES = ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] as const;
 
-const taskHref = (projectId: string, taskId: string) => getTaskHref({ id: taskId, projectId });
 const canView = (ctx: ActionContext) => allowed(ctx, "pms:view", "pms");
 const need = (ctx: ActionContext) => requireAccess(ctx, "pms:view", "pms", "项目管理");
+const projectLabel = (p: { code: string; name: string; ownerId: string } | null | undefined) =>
+  p ? (isPersonalTodoProject(p) ? PERSONAL_TODO_PROJECT_NAME : p.name) : STANDALONE_TASK_LABEL;
 
 async function findProject(ctx: ActionContext, q: string) {
   const scope = await projectScopeWhere(ctx.client, ctx.user);
@@ -40,20 +43,31 @@ async function findProject(ctx: ActionContext, q: string) {
   return pickOne(rows, q, "项目");
 }
 
-/** 任务引用：任务 id，或「项目编号-序号」（如 P-A-12） */
+/** 任务引用：任务 id、「项目编号-序号」（如 P-A-12）或独立任务的「TSK-序号」 */
 async function findTask(ctx: ActionContext, ref: string) {
   const q = ref.trim();
   const include = { project: { select: { id: true, code: true, name: true, ownerId: true } }, assignee: { select: { id: true, name: true } }, milestone: { select: { id: true, name: true } } } as const;
   let task = q ? await ctx.client.task.findUnique({ where: { id: q }, include }) : null;
   const m = !task ? /^(.+)-(\d+)$/.exec(q) : null;
-  if (m) task = await ctx.client.task.findFirst({ where: { project: { code: m[1] }, no: Number(m[2]) }, include });
-  // 不存在、独立任务（不属于任何项目）与无权查看返回同一结果，避免探测
-  if (!task || !isProjectTask(task) || !(await canViewProject(ctx.user, task.projectId, ctx.client))) throw new ToolDenied("任务不存在或当前用户无权查看");
+  if (m) {
+    task = await ctx.client.task.findFirst({ where: { project: { code: m[1] }, no: Number(m[2]) }, include });
+    if (!task && m[1].toUpperCase() === "TSK") {
+      task = await ctx.client.task.findFirst({
+        where: { AND: [{ projectId: null, no: Number(m[2]) }, await taskVisibleWhere(ctx.client, ctx.user)] },
+        orderBy: { createdAt: "asc" },
+        include,
+      });
+    }
+  }
+  // 不存在与无权查看返回同一结果，避免探测
+  if (!task || !(await canViewTask(ctx.client, ctx.user, task.id))) throw new ToolDenied("任务不存在或当前用户无权查看");
   return task;
 }
 
-async function requireEdit(ctx: ActionContext, projectId: string, projectName: string) {
-  if (!(await canEditProjectTasks(ctx.user, projectId, ctx.client))) throw new ToolDenied(`只有项目「${projectName}」的成员可以编辑任务`);
+async function requireEdit(ctx: ActionContext, t: { id: string; projectId: string | null; reporterId: string; assigneeId: string | null; parentId: string | null; project?: { name: string } | null }) {
+  if (await canEditTask(ctx.client, ctx.user, t)) return;
+  if (t.projectId) throw new ToolDenied(`只有项目「${t.project?.name ?? ""}」的成员可以编辑任务`);
+  throw new ToolDenied("只有任务的创建人、负责人或协作人可以编辑该任务");
 }
 
 /** 是否本人参与的项目（负责人或非只读成员） */
@@ -93,12 +107,13 @@ const listTasks = defineReadAction({
   access: "read",
   schema: z
     .object({
-      project: z.string().max(100).optional().describe("项目名称 / 编号 / id；不填为所有可见项目"),
+      project: z.string().max(100).optional().describe("项目名称 / 编号 / id；不填为所有可见任务（含可见的独立任务）"),
       assignee: z.string().max(100).optional().describe("负责人姓名，「我」为自己；不填且没有其他条件时默认查我的待办"),
       status: z.enum(STATUSES).optional(),
       priority: z.enum(PRIORITIES).optional(),
       overdue: z.boolean().optional().describe("true 只看已逾期未完成的任务"),
       includeDone: z.boolean().optional().describe("是否包含已完成任务，默认不包含"),
+      standalone: z.boolean().optional().describe("true 只看独立任务（不属于任何项目）"),
       keyword: z.string().max(100).optional().describe("按任务标题过滤"),
       limit: limitField(20),
     })
@@ -107,8 +122,9 @@ const listTasks = defineReadAction({
   async run(ctx, input) {
     need(ctx);
     const now = ctx.now ?? new Date();
-    const and: Prisma.TaskWhereInput[] = [{ project: await projectScopeWhere(ctx.client, ctx.user) }];
+    const and: Prisma.TaskWhereInput[] = [await taskVisibleWhere(ctx.client, ctx.user)];
     if (input.project) and.push({ projectId: (await findProject(ctx, input.project.trim())).id });
+    if (input.standalone) and.push({ projectId: null });
     if (input.assignee) and.push({ assigneeId: (await resolveUser(ctx, input.assignee, "负责人")).id });
     else if (!input.project && !input.keyword) and.push({ assigneeId: ctx.user.id });
     if (input.status) and.push({ status: input.status });
@@ -139,9 +155,9 @@ const listTasks = defineReadAction({
     ]);
     return {
       count,
-      items: rows.filter(isProjectTask).map((t) => ({
+      items: rows.map((t) => ({
         id: t.id,
-        ref: `${t.project.code}-${t.no}`,
+        ref: taskCode(t),
         title: t.title,
         status: t.status,
         statusLabel: statusLabel(t.status),
@@ -149,9 +165,9 @@ const listTasks = defineReadAction({
         dueDate: dateText(t.dueDate),
         overdue: !!t.dueDate && t.dueDate < startOfDay(now) && t.status !== "DONE",
         assignee: t.assignee?.name ?? null,
-        project: isPersonalTodoProject({ code: t.project.code, ownerId: t.project.ownerId }) ? PERSONAL_TODO_PROJECT_NAME : t.project.name,
+        project: projectLabel(t.project),
         isSubtask: !!t.parentId,
-        href: taskHref(t.projectId, t.id),
+        href: getTaskHref(t),
       })),
     };
   },
@@ -250,12 +266,14 @@ const subtaskSchema = z
 type NewTask = { title: string; description: string | null; priority: (typeof PRIORITIES)[number]; dueDate: string | null; startDate: string | null; assigneeId: string; assigneeName: string };
 type CreatePayload = {
   projectId: string | null;
-  personal: boolean;
+  personal?: boolean;
   projectName: string;
   parentId: string | null;
   parentTitle: string | null;
   milestoneId: string | null;
   milestoneName: string | null;
+  collaboratorIds: string[];
+  collaboratorNames: string[];
   main: NewTask;
   subtasks: NewTask[];
 };
@@ -266,14 +284,15 @@ const createTask = defineWriteAction({
   schema: z
     .object({
       title: z.string().trim().min(1).max(200).describe("任务标题"),
-      project: z.string().max(100).optional().describe("项目名称 / 编号 / id；不填则放入你的私有「个人待办」"),
+      project: z.string().max(100).optional().describe("项目名称 / 编号 / id；不填则创建为独立任务（不属于任何项目，仅创建人、负责人、协作人可见）"),
       description: z.string().max(5000).optional(),
       priority: z.enum(PRIORITIES).optional().describe("默认 MEDIUM"),
       dueDate: z.string().max(10).optional().describe("截止日期 YYYY-MM-DD"),
       startDate: z.string().max(10).optional().describe("开始日期 YYYY-MM-DD"),
       assignee: z.string().max(100).optional().describe("负责人姓名；不填为自己"),
+      collaborators: z.array(z.string().max(100)).max(20).optional().describe("协作人姓名"),
       milestone: z.string().max(100).optional().describe("里程碑名称或 id（须属于该项目）"),
-      parentId: z.string().max(100).optional().describe("父任务 id 或「项目编号-序号」：创建为该任务的子任务"),
+      parentId: z.string().max(100).optional().describe("父任务 id、「项目编号-序号」或「TSK-序号」：创建为该任务的子任务"),
       subtasks: z.array(subtaskSchema).max(20).optional().describe("一次拆解的子任务（批量创建，需用户确认）"),
     })
     .strict(),
@@ -296,15 +315,12 @@ const createTask = defineWriteAction({
     } else if (input.project) {
       project = await findProject(ctx, input.project.trim());
     }
-    const personal = !project || isPersonalTodoProject(project);
-    if (project && !personal) await requireEdit(ctx, project.id, project.name);
-    if (!project) {
-      const existing = await findPersonalTodoProject(client, user.id);
-      project = existing ? { ...existing, ownerId: user.id, code: "" } : null;
-    }
+    // 显式指定的遗留「个人待办」项目同样按独立任务处理
+    const standalone = !project || isPersonalTodoProject(project);
+    if (standalone) project = null;
+    if (project) await requireEdit(ctx, { id: "", projectId: project.id, reporterId: "", assigneeId: null, parentId: null, project });
     const toTask = async (t: { title: string; description?: string; priority?: (typeof PRIORITIES)[number]; dueDate?: string; startDate?: string; assignee?: string }): Promise<NewTask> => {
       const who = t.assignee ? await resolveUser(ctx, t.assignee, "负责人") : { id: user.id, name: user.name };
-      if (personal && who.id !== user.id) throw new ToolDenied(`「${PERSONAL_TODO_PROJECT_NAME}」只对你自己可见，只能指派给自己；指派他人请指定团队项目`);
       const dueDate = dateInput(t.dueDate, "截止日期") ?? null;
       const startDate = dateInput(t.startDate, "开始日期") ?? null;
       if (dueDate && startDate && startDate > dueDate) throw new ToolDenied("截止日期不能早于开始日期");
@@ -313,25 +329,35 @@ const createTask = defineWriteAction({
     const main = await toTask(input);
     const subtasks = [];
     for (const s of input.subtasks ?? []) subtasks.push(await toTask(s));
+    const collaboratorIds: string[] = [];
+    const collaboratorNames: string[] = [];
+    for (const c of input.collaborators ?? []) {
+      const u = await resolveUser(ctx, c, "协作人");
+      if (!collaboratorIds.includes(u.id)) {
+        collaboratorIds.push(u.id);
+        collaboratorNames.push(u.name);
+      }
+    }
     let milestone: { id: string; name: string } | null = null;
     if (input.milestone) {
-      if (!project) throw new ToolDenied("「个人待办」没有里程碑");
+      if (!project) throw new ToolDenied("独立任务没有里程碑");
       const q = input.milestone.trim();
       const rows = await client.milestone.findMany({ where: { projectId: project.id, OR: [{ id: q }, { name: { contains: q } }] }, take: 6, select: { id: true, name: true } });
       milestone = pickOne(rows, q, "里程碑");
     }
     const payload: CreatePayload = {
-      projectId: personal ? null : project!.id,
-      personal,
-      projectName: personal ? PERSONAL_TODO_PROJECT_NAME : project!.name,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? STANDALONE_TASK_LABEL,
       parentId: parent?.id ?? null,
       parentTitle: parent?.title ?? null,
       milestoneId: milestone?.id ?? null,
       milestoneName: milestone?.name ?? null,
+      collaboratorIds,
+      collaboratorNames,
       main,
       subtasks,
     };
-    const risk = personal && !subtasks.length && main.assigneeId === user.id ? "L1" : "L2";
+    const risk = standalone && !subtasks.length && main.assigneeId === user.id && !collaboratorIds.length ? "L1" : "L2";
     return {
       risk,
       payload,
@@ -339,10 +365,11 @@ const createTask = defineWriteAction({
         title: main.title,
         summary: main.description,
         fields: [
-          { label: "项目", value: payload.projectName + (personal ? "（仅自己可见）" : "") },
+          { label: "项目", value: project ? project.name : "独立任务（仅参与人可见）" },
           { label: "负责人", value: main.assigneeName },
           { label: "优先级", value: priorityLabel(main.priority) },
           ...(main.dueDate ? [{ label: "截止日期", value: main.dueDate }] : []),
+          ...(collaboratorNames.length ? [{ label: "协作人", value: names(collaboratorNames) }] : []),
           ...(milestone ? [{ label: "里程碑", value: milestone.name }] : []),
           ...(parent ? [{ label: "父任务", value: parent.title }] : []),
           ...(subtasks.length ? [{ label: "子任务", value: `${subtasks.length} 条：${subtasks.map((s) => s.title).join("、")}` }] : []),
@@ -354,7 +381,8 @@ const createTask = defineWriteAction({
   },
   async execute(ctx, p) {
     const actor = actorOf(ctx);
-    const projectId = p.personal ? (await ensurePersonalTodoProject(ctx.client, ctx.user.id)).id : p.projectId!;
+    // 旧的待确认草稿带 personal: true 且 projectId 为空：同样创建为独立任务
+    const projectId = p.projectId ?? null;
     const make = (t: NewTask, parentId: string | null) =>
       pms.createTask(ctx.client, actor, projectId, {
         title: t.title,
@@ -366,32 +394,43 @@ const createTask = defineWriteAction({
         startDate: t.startDate,
         milestoneId: p.milestoneId,
         parentId,
+        collaboratorIds: p.collaboratorIds ?? [],
       });
     const main = await make(p.main, p.parentId);
     const subs = [];
     for (const s of p.subtasks) subs.push(await make(s, main.id));
+    const created = await ctx.client.task.findUniqueOrThrow({ where: { id: main.id }, select: { no: true, project: { select: { code: true } } } });
+    const code = taskCode({ no: created.no, project: created.project });
     return {
       result: {
         title: main.title,
-        href: taskHref(projectId, main.id),
-        summary: p.personal ? `已放入「${PERSONAL_TODO_PROJECT_NAME}」` : subs.length ? `含 ${subs.length} 个子任务` : null,
-        data: { id: main.id, taskId: main.id, projectId },
+        href: getTaskHref(main),
+        summary: main.projectId ? (subs.length ? `含 ${subs.length} 个子任务` : null) : `已创建独立任务 TSK-${main.no}${subs.length ? `，含 ${subs.length} 个子任务` : ""}`,
+        data: { id: main.id, taskId: main.id, projectId: main.projectId, code },
       },
-      undo: { type: "task_delete", taskIds: [main.id], projectId },
+      undo: { type: "task_delete", taskIds: [main.id], projectId: main.projectId },
     };
   },
 });
 
 // ── 更新任务 ──
 
-type UpdatePayload = { taskId: string; projectId: string; patch: pms.TaskInput; before: TaskSnapshot; after: TaskSnapshot; title: string };
+type UpdatePayload = {
+  taskId: string;
+  projectId: string | null;
+  patch: pms.TaskInput;
+  before: TaskSnapshot;
+  after: TaskSnapshot;
+  title: string;
+  move?: { projectId: string | null; name: string };
+};
 
 const updateTask = defineWriteAction({
   name: "pms_update_task",
   access: "write",
   schema: z
     .object({
-      taskId: z.string().min(1).max(100).describe("任务 id 或「项目编号-序号」（先用 pms_list_tasks 获取）"),
+      taskId: z.string().min(1).max(100).describe("任务 id、「项目编号-序号」或独立任务的「TSK-序号」（先用 pms_list_tasks 获取）"),
       title: z.string().trim().min(1).max(200).optional(),
       description: z.string().max(5000).optional().describe("新的任务描述；空字符串清除"),
       status: z.enum(STATUSES).optional(),
@@ -400,6 +439,7 @@ const updateTask = defineWriteAction({
       startDate: z.string().max(10).optional().describe("开始日期 YYYY-MM-DD；空字符串清除"),
       assignee: z.string().max(100).optional().describe("新的负责人姓名（「我」为自己）；空字符串取消指派"),
       milestone: z.string().max(100).optional().describe("里程碑名称或 id；空字符串移出里程碑"),
+      project: z.string().max(100).optional().describe("移入的项目名称 / 编号 / id；空字符串表示移出项目成为独立任务"),
     })
     .strict(),
   available: (ctx) => inChat(ctx) && canView(ctx),
@@ -407,7 +447,7 @@ const updateTask = defineWriteAction({
   async prepare(ctx, input) {
     need(ctx);
     const t = await findTask(ctx, input.taskId);
-    await requireEdit(ctx, t.projectId, t.project.name);
+    await requireEdit(ctx, t);
     const patch: pms.TaskInput = {};
     const diff: DiffRow[] = [];
     const keys: (keyof TaskSnapshot)[] = [];
@@ -429,23 +469,39 @@ const updateTask = defineWriteAction({
       const v = dateInput(input.startDate, "开始日期") ?? null;
       set("startDate", "开始日期", dateText(t.startDate), v, v);
     }
-    let assigneeId: string | null | undefined;
     if (input.assignee !== undefined) {
       const who = input.assignee.trim() ? await resolveUser(ctx, input.assignee, "负责人") : null;
-      assigneeId = who?.id ?? null;
+      const assigneeId = who?.id ?? null;
       if (assigneeId !== t.assigneeId) set("assigneeId", "负责人", t.assignee?.name ?? "未指派", who?.name ?? "未指派", assigneeId);
+    }
+    let move: UpdatePayload["move"];
+    if (input.project !== undefined) {
+      if (t.parentId) throw new ToolDenied("子任务跟随父任务，请移动父任务");
+      if (input.milestone !== undefined) throw new ToolDenied("移动项目时不能同时设置里程碑，请分两步操作");
+      const q = input.project.trim();
+      let target: { id: string; name: string } | null = null;
+      if (q) {
+        const p = await findProject(ctx, q);
+        if (!(await canEditProjectTasks(ctx.user, p.id, ctx.client))) throw new ToolDenied(`只有项目「${p.name}」的成员可以把任务移入该项目`);
+        target = { id: p.id, name: p.name };
+      }
+      if ((target?.id ?? null) !== t.projectId) {
+        move = { projectId: target?.id ?? null, name: target?.name ?? STANDALONE_TASK_LABEL };
+        diff.push({ label: "项目", before: projectLabel(t.project), after: target?.name ?? STANDALONE_TASK_LABEL });
+        if (t.milestone) diff.push({ label: "里程碑", before: t.milestone.name, after: "（移动后清空）" });
+      }
     }
     if (input.milestone !== undefined) {
       const q = input.milestone.trim();
+      if (!t.projectId && q) throw new ToolDenied("独立任务没有里程碑");
       let m: { id: string; name: string } | null = null;
       if (q) {
-        const rows = await ctx.client.milestone.findMany({ where: { projectId: t.projectId, OR: [{ id: q }, { name: { contains: q } }] }, take: 6, select: { id: true, name: true } });
+        const rows = await ctx.client.milestone.findMany({ where: { projectId: t.projectId ?? undefined, OR: [{ id: q }, { name: { contains: q } }] }, take: 6, select: { id: true, name: true } });
         m = pickOne(rows, q, "里程碑");
       }
       if ((m?.id ?? null) !== t.milestoneId) set("milestoneId", "里程碑", t.milestone?.name ?? "无", m?.name ?? "无", m?.id ?? null);
     }
-    if (!keys.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
-    if (isPersonalTodoProject(t.project) && assigneeId && assigneeId !== ctx.user.id) throw new ToolDenied(`「${PERSONAL_TODO_PROJECT_NAME}」中的任务只能指派给自己`);
+    if (!keys.length && !move) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
     const own = t.assigneeId === ctx.user.id;
     const crossPerson = "assigneeId" in patch && patch.assigneeId !== ctx.user.id;
     const before = snapshot(t, keys);
@@ -455,13 +511,13 @@ const updateTask = defineWriteAction({
       (after as Record<string, unknown>)[k] = (k === "dueDate" || k === "startDate") && v ? new Date(v).toISOString() : v;
     }
     return {
-      risk: own && !crossPerson ? "L1" : "L2",
-      payload: { taskId: t.id, projectId: t.projectId, patch, before, after, title: t.title } satisfies UpdatePayload,
+      risk: move || !own || crossPerson ? "L2" : "L1",
+      payload: { taskId: t.id, projectId: t.projectId, patch, before, after, title: t.title, ...(move ? { move } : {}) } satisfies UpdatePayload,
       preview: {
         title: t.title,
-        summary: `${t.project.code}-${t.no} · ${isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name}`,
+        summary: `${taskCode(t)} · ${projectLabel(t.project)}`,
         diff,
-        href: taskHref(t.projectId, t.id),
+        href: getTaskHref(t),
         confirmLabel: "确认修改",
       },
       context: { entityType: "task", entityId: t.id },
@@ -470,11 +526,17 @@ const updateTask = defineWriteAction({
   async execute(ctx, p) {
     const current = await ctx.client.task.findUnique({ where: { id: p.taskId } });
     if (!current) throw new ToolDenied("任务不存在或已删除");
-    if (!taskMatches(current, p.before)) throw new ToolDenied("任务在生成卡片后已被修改，请重新生成");
-    const { after } = await pms.updateTask(ctx.client, actorOf(ctx), p.taskId, p.patch);
+    if (!taskMatches(current, p.before) || current.projectId !== p.projectId) throw new ToolDenied("任务在生成卡片后已被修改，请重新生成");
+    if (p.move) await asDenied(() => pms.moveTaskToProject(ctx.client, actorOf(ctx), p.taskId, p.move!.projectId));
+    let title = current.title;
+    if (Object.keys(p.patch).length) {
+      const { after } = await asDenied(() => pms.updateTask(ctx.client, actorOf(ctx), p.taskId, p.patch));
+      title = after.title;
+    }
+    const t = await ctx.client.task.findUniqueOrThrow({ where: { id: p.taskId }, select: { projectId: true } });
     return {
-      result: { title: after.title, href: taskHref(p.projectId, p.taskId), data: { id: p.taskId, taskId: p.taskId, projectId: p.projectId } },
-      undo: { type: "task_snapshot", taskId: p.taskId, before: p.before, after: p.after },
+      result: { title, href: getTaskHref({ id: p.taskId, projectId: t.projectId }), data: { id: p.taskId, taskId: p.taskId, projectId: t.projectId } },
+      ...(p.move ? {} : { undo: { type: "task_snapshot", taskId: p.taskId, before: p.before, after: p.after } as const }),
     };
   },
 });
@@ -486,7 +548,7 @@ const addComment = defineWriteAction({
   access: "write",
   schema: z
     .object({
-      taskId: z.string().min(1).max(100).describe("任务 id 或「项目编号-序号」"),
+      taskId: z.string().min(1).max(100).describe("任务 id、「项目编号-序号」或独立任务的「TSK-序号」"),
       content: z.string().trim().min(1).max(5000).describe("评论内容，可用 @姓名 提及同事"),
     })
     .strict(),
@@ -495,15 +557,16 @@ const addComment = defineWriteAction({
   async prepare(ctx, input) {
     need(ctx);
     const t = await findTask(ctx, input.taskId);
-    await requireEdit(ctx, t.projectId, t.project.name);
+    await requireEdit(ctx, t);
+    const own = t.project ? await isOwnProject(ctx, t.project) : await canEditTask(ctx.client, ctx.user, t);
     return {
-      risk: (await isOwnProject(ctx, t.project)) ? "L1" : "L2",
+      risk: own ? "L1" : "L2",
       payload: { taskId: t.id, projectId: t.projectId, content: input.content.trim(), title: t.title },
       preview: {
         title: `评论任务「${t.title}」`,
         summary: input.content.trim(),
-        fields: [{ label: "项目", value: isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name }],
-        href: taskHref(t.projectId, t.id),
+        fields: [{ label: "项目", value: projectLabel(t.project) }],
+        href: getTaskHref(t),
         confirmLabel: "确认发表",
       },
       context: { entityType: "task", entityId: t.id },
@@ -512,7 +575,7 @@ const addComment = defineWriteAction({
   async execute(ctx, p) {
     const c = await pms.addTaskComment(ctx.client, actorOf(ctx), p.taskId, p.content);
     return {
-      result: { title: `评论任务「${p.title}」`, href: taskHref(p.projectId, p.taskId), data: { id: c.id, commentId: c.id, taskId: p.taskId, projectId: p.projectId } },
+      result: { title: `评论任务「${p.title}」`, href: getTaskHref({ id: p.taskId, projectId: p.projectId }), data: { id: c.id, commentId: c.id, taskId: p.taskId, projectId: p.projectId } },
       undo: { type: "comment_delete", commentId: c.id },
     };
   },
@@ -729,14 +792,14 @@ const updateMilestone = defineWriteAction({
 
 // ── 登记工时（本人负责的任务 L1 可撤销，其他 L2） ──
 
-type HoursPayload = { taskId: string; projectId: string; title: string; hours: number; date: string; note: string | null };
+type HoursPayload = { taskId: string; projectId: string | null; title: string; hours: number; date: string; note: string | null };
 
 const logHours = defineWriteAction({
   name: "pms_log_work_hours",
   access: "write",
   schema: z
     .object({
-      taskId: z.string().min(1).max(100).describe("任务 id 或「项目编号-序号」"),
+      taskId: z.string().min(1).max(100).describe("任务 id、「项目编号-序号」或独立任务的「TSK-序号」"),
       hours: z.number().positive().max(24).describe("工时（小时），单次最多 24"),
       date: z.string().max(10).optional().describe("工作日期 YYYY-MM-DD，默认今天"),
       note: z.string().max(500).optional().describe("工作说明"),
@@ -747,7 +810,7 @@ const logHours = defineWriteAction({
   async prepare(ctx, input) {
     need(ctx);
     const t = await findTask(ctx, input.taskId);
-    await requireEdit(ctx, t.projectId, t.project.name);
+    await requireEdit(ctx, t);
     const now = ctx.now ?? new Date();
     const date = dateInput(input.date, "工作日期") ?? dateText(now)!;
     if (date > dateText(new Date(now.getTime() + 86_400_000))!) throw new ToolDenied("工作日期不能晚于今天");
@@ -760,11 +823,11 @@ const logHours = defineWriteAction({
         title: `登记工时：${hours} 小时`,
         summary: input.note?.trim() ? clip(input.note, 200) : null,
         fields: [
-          { label: "任务", value: `${t.project.code}-${t.no} ${t.title}` },
+          { label: "任务", value: `${taskCode(t)} ${t.title}` },
           { label: "负责人", value: t.assignee?.name ?? "未指派" },
           { label: "日期", value: date },
         ],
-        href: taskHref(t.projectId, t.id),
+        href: getTaskHref(t),
         confirmLabel: "确认登记",
       },
       context: { entityType: "task", entityId: t.id },
@@ -773,7 +836,7 @@ const logHours = defineWriteAction({
   async execute(ctx, p: HoursPayload) {
     const log = await asDenied(() => pms.addTimeLog(ctx.client, actorOf(ctx), p.taskId, { hours: p.hours, date: p.date, note: p.note }));
     return {
-      result: { title: `已登记 ${p.hours} 小时工时`, href: taskHref(p.projectId, p.taskId), summary: `「${p.title}」${p.date}`, data: { id: log.id, timeLogId: log.id, taskId: p.taskId, projectId: p.projectId } },
+      result: { title: `已登记 ${p.hours} 小时工时`, href: getTaskHref({ id: p.taskId, projectId: p.projectId }), summary: `「${p.title}」${p.date}`, data: { id: log.id, timeLogId: log.id, taskId: p.taskId, projectId: p.projectId } },
       undo: { type: "timelog_delete", timeLogId: log.id },
     };
   },

@@ -69,6 +69,14 @@ export const assertSalesAccess = async (c: DbClient, u: ScopeSubject, id: string
 export const assertProjectAccess = async (c: DbClient, u: ScopeSubject, id: string) => ensure(await canAccessProject(c, u, id));
 export const assertTransportAccess = async (c: DbClient, u: ScopeSubject, id: string) => ensure(await canAccessTransport(c, u, id));
 
+// 任务可见性规则在 pms/task-access（经 pms/access 会循环依赖本文件），这里用动态引入绕开静态循环
+export async function canAccessTask(client: DbClient, user: ScopeSubject, id: string) {
+  const { taskVisibleWhere } = await import("@/lib/pms/task-access");
+  return (await client.task.count({ where: { AND: [{ id }, await taskVisibleWhere(client, user)] } })) > 0;
+}
+
+export const assertTaskAccess = async (c: DbClient, u: ScopeSubject, id: string) => ensure(await canAccessTask(c, u, id));
+
 /**
  * 指派负责人时校验：数据范围不是「全部」时，负责人必须是范围内的成员，
  * 避免把数据写到自己看不到的范围之外。

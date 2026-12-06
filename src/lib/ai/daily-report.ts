@@ -7,8 +7,9 @@ import { zhCN } from "date-fns/locale";
 import type { Prisma } from "@/generated/prisma/client";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { getTaskHref } from "@/lib/pms/links";
-import { isProjectTask } from "@/lib/pms/task-project";
 import type { AiToolContext } from "./tools";
 import type { AssistMessage } from "./shared";
 import { dailyReportModelJson, type DailyReportData } from "./daily-report-data";
@@ -36,13 +37,14 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
 
   if (pms) {
     const scope = await projectScopeWhere(client, user);
-    const mine: Prisma.TaskWhereInput = { assigneeId: user.id, project: scope };
-    const open: Prisma.TaskWhereInput = { ...mine, status: { not: "DONE" } };
+    const visible = await taskVisibleWhere(client, user);
+    const mine: Prisma.TaskWhereInput = { AND: [visible, { assigneeId: user.id }] };
+    const open: Prisma.TaskWhereInput = { AND: [visible, { assigneeId: user.id, status: { not: "DONE" } }] };
     const [openCount, overdue, dueToday, doneToday, tasks, active, updates] = await Promise.all([
       client.task.count({ where: open }),
-      client.task.count({ where: { ...open, dueDate: { lt: dayStart } } }),
-      client.task.count({ where: { ...open, dueDate: { gte: dayStart, lte: dayEnd } } }),
-      client.task.count({ where: { ...mine, status: "DONE", completedAt: { gte: dayStart } } }),
+      client.task.count({ where: { AND: [open, { dueDate: { lt: dayStart } }] } }),
+      client.task.count({ where: { AND: [open, { dueDate: { gte: dayStart, lte: dayEnd } }] } }),
+      client.task.count({ where: { AND: [mine, { status: "DONE", completedAt: { gte: dayStart } }] } }),
       client.task.findMany({
         where: open,
         orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
@@ -51,7 +53,7 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
       }),
       client.project.count({ where: { AND: [scope, { status: "ACTIVE" }] } }),
       client.task.findMany({
-        where: { project: scope, updatedAt: { gte: dayStart } },
+        where: { AND: [visible, { updatedAt: { gte: dayStart } }] },
         orderBy: { updatedAt: "desc" },
         take: 10,
         select: { id: true, projectId: true, title: true, status: true, updatedAt: true, project: { select: { name: true } }, assignee: { select: { name: true } } },
@@ -62,11 +64,11 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
       overdue,
       dueToday,
       doneToday,
-      items: tasks.filter(isProjectTask).map((t) => ({
+      items: tasks.map((t) => ({
         id: t.id,
         title: t.title,
-        project: t.project.name,
-        projectIcon: t.project.icon,
+        project: t.project?.name ?? STANDALONE_TASK_LABEL,
+        projectIcon: t.project?.icon ?? "✅",
         status: TASK_STATUS[t.status] ?? t.status,
         statusKey: t.status,
         priority: PRIORITY[t.priority] ?? t.priority,
@@ -79,9 +81,9 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
     };
     out.projects = {
       active,
-      updates: updates.filter(isProjectTask).map((t) => ({
+      updates: updates.map((t) => ({
         id: t.id,
-        project: t.project.name,
+        project: t.project?.name ?? STANDALONE_TASK_LABEL,
         task: t.title,
         status: TASK_STATUS[t.status] ?? t.status,
         statusKey: t.status,

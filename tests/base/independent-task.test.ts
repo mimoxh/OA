@@ -8,6 +8,7 @@ import { parkIndependentTasks } from "@/lib/pms/park-independent-tasks";
 import { ensurePersonalTodoProject, findPersonalTodoProject, personalTodoCode } from "@/lib/pms/personal";
 import * as pms from "@/lib/pms/service";
 import { IN_PROJECT } from "@/lib/pms/task-project";
+import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
 
 let f: Fixture;
@@ -88,59 +89,94 @@ describe("独立任务的存储与链接", () => {
   });
 });
 
-describe("只面向项目内任务的入口把独立任务当作不存在", () => {
-  it("任务服务的修改、移动、删除、评论、工时都拒绝独立任务，数据保持原样", async () => {
+describe("独立任务的参与人可以正常编辑与协作", () => {
+  it("创建人 / 协作人可以修改、移动、评论、登记与删除工时；改动可还原", async () => {
     const alice = await actor("alice");
+    const bob = await actor("bob");
     const before = await task(ids.solo);
-    await assert.rejects(pms.updateTask(db, alice, ids.solo, { title: "改名" }), /任务不存在/);
-    await assert.rejects(pms.moveTask(db, alice, ids.solo, "DONE", 10), /任务不存在/);
-    await assert.rejects(pms.deleteTask(db, alice, ids.solo), /任务不存在/);
-    await assert.rejects(pms.addTaskComment(db, alice, ids.solo, "评论"), /任务不存在/);
-    await assert.rejects(pms.addTimeLog(db, alice, ids.solo, { hours: 1 }), /任务不存在/);
-    await assert.rejects(pms.deleteTimeLog(db, alice, ids.log), /任务不存在/, "删除别人在独立任务上的工时");
-    assert.deepEqual(await task(ids.solo), before);
-    assert.equal(await db.task.count({ where: { parentId: ids.solo } }), 1);
-    assert.equal(await db.comment.count({ where: { targetType: "task", targetId: ids.solo } }), 0);
-    assert.equal(await db.timeLog.count({ where: { taskId: ids.solo } }), 1);
+
+    const { after: updated } = await pms.updateTask(db, bob, ids.solo, { status: "IN_PROGRESS" });
+    assert.equal(updated.status, "IN_PROGRESS", "协作人可以改状态");
+    await pms.moveTask(db, alice, ids.solo, "REVIEW", 10);
+    assert.equal((await task(ids.solo)).status, "REVIEW");
+
+    await pms.addTaskComment(db, bob, ids.solo, "协作人评论");
+    assert.equal(await db.comment.count({ where: { targetType: "task", targetId: ids.solo } }), 1);
+    const log = await pms.addTimeLog(db, bob, ids.solo, { hours: 1 });
+    assert.equal(await db.timeLog.count({ where: { taskId: ids.solo } }), 2);
+    await pms.deleteTimeLog(db, bob, log.id);
+    assert.equal(await db.timeLog.count({ where: { taskId: ids.solo } }), 1, "本人可以删除自己登记的工时");
+
+    // 还原状态，保持回滚脚本块的夹具形状
+    await pms.updateTask(db, alice, ids.solo, { status: "TODO" });
+    const restored = await task(ids.solo);
+    assert.equal(restored.status, before.status);
+    assert.equal(restored.title, before.title);
   });
 
-  it("项目内任务照常可以修改，通知链接指向项目页", async () => {
+  it("子任务跟随父任务参与人：子任务创建人 bob 与父任务参与人 alice 都能编辑", async () => {
     const alice = await actor("alice");
-    const { after: updated } = await pms.updateTask(db, alice, ids.inProject, { title: "项目内任务（改）", assigneeId: ids.bob });
-    assert.equal(updated.title, "项目内任务（改）");
-    const note = await db.notification.findFirstOrThrow({ where: { userId: ids.bob, type: "task" }, orderBy: { createdAt: "desc" } });
-    assert.equal(note.link, `/pms/projects/${ids.project}?task=${ids.inProject}`);
-    await pms.updateTask(db, alice, ids.inProject, { assigneeId: ids.alice });
+    const bob = await actor("bob");
+    const { after: byReporter } = await pms.updateTask(db, bob, ids.soloChild, { title: "独立任务的子任务" });
+    assert.equal(byReporter.title, "独立任务的子任务");
+    const { after: byParent } = await pms.updateTask(db, alice, ids.soloChild, { priority: "HIGH" });
+    assert.equal(byParent.priority, "HIGH", "父任务的负责人可以编辑子任务");
+    await pms.updateTask(db, bob, ids.soloChild, { priority: "MEDIUM" });
   });
 
-  it("AI 的任务列表与工作台摘要不包含独立任务，按 id 修改、评论、登记工时时与不存在的任务同样回答", async () => {
+  it("独立任务不能通过服务设置里程碑或任务类型（已有的遗留引用不清除）", async () => {
+    const bob = await actor("bob");
+    await assert.rejects(pms.updateTask(db, bob, ids.bobSolo, { milestoneId: ids.milestone }), /独立任务不能设置里程碑或任务类型/);
+    const stray = await task(ids.bobSolo);
+    assert.equal(stray.typeId, ids.type, "直接插入的遗留数据保持原样");
+  });
+
+  it("AI 的任务列表与工作台摘要包含可见的独立任务，可按 TSK 编号修改、评论、登记工时", async () => {
     const ctx = await f.ctx("alice");
     const list = await f.call(ctx, "pms_list_tasks", {});
     assert.equal(list.ok, true, JSON.stringify(list.result));
-    assert.equal(list.result.count, 1);
-    assert.deepEqual(list.result.items.map((t: { id: string }) => t.id), [ids.inProject]);
-    assert.equal(list.result.items[0].href, `/pms/projects/${ids.project}?task=${ids.inProject}`);
+    assert.equal(list.result.count, 2, "项目内任务 + 我负责的独立任务");
+    const solo = list.result.items.find((t: { id: string }) => t.id === ids.solo);
+    assert.ok(solo, "独立任务在列表中");
+    assert.equal(solo.project, "独立任务");
+    assert.equal(solo.ref, "TSK-1");
+    assert.equal(solo.href, `/pms/tasks/${ids.solo}`);
     const byKeyword = await f.call(ctx, "pms_list_tasks", { keyword: "独立任务" });
-    assert.equal(byKeyword.result.count, 0);
-    assert.deepEqual(byKeyword.result.items, []);
+    assert.equal(byKeyword.result.count, 2, "独立任务与子任务标题都命中");
 
     const summary = await f.call(ctx, "get_my_workbench_summary", {});
     assert.equal(summary.ok, true, JSON.stringify(summary.result));
-    assert.equal(summary.result.myTasks.count, 1);
-    assert.equal(summary.result.myTasks.items.length, 1);
+    assert.equal(summary.result.myTasks.count, 2);
 
+    const upd = await f.call(ctx, "pms_update_task", { taskId: "TSK-1", status: "IN_PROGRESS" });
+    assert.equal(upd.ok, true, JSON.stringify(upd.result));
+    assert.equal(upd.result.status, "executed");
+    assert.equal((await task(ids.solo)).status, "IN_PROGRESS");
+    await undoActionDraft(db, upd.result.draftId, ids.alice);
+    assert.equal((await task(ids.solo)).status, "TODO", "撤销恢复状态");
+
+    const c = await f.call(ctx, "pms_add_task_comment", { taskId: ids.solo, content: "AI 评论" });
+    assert.equal(c.ok, true, JSON.stringify(c.result));
+    const h = await f.call(ctx, "pms_log_work_hours", { taskId: "TSK-1", hours: 1 });
+    assert.equal(h.ok, true, JSON.stringify(h.result));
+    const added = await db.timeLog.findFirstOrThrow({ where: { taskId: ids.solo, userId: ids.alice } });
+    await db.timeLog.delete({ where: { id: added.id } });
+    await db.comment.deleteMany({ where: { targetType: "task", targetId: ids.solo } });
+
+    // bob 看不到 alice 之外别人无关的独立任务：strayChild / bobSolo 是 bob 自己创建的
+    const bobList = await f.call(await f.ctx("bob"), "pms_list_tasks", { keyword: "独立任务" });
+    assert.ok(bobList.result.items.some((t: { id: string }) => t.id === ids.solo), "bob 是协作人，可见");
+  });
+
+  it("找不到或无权查看的任务仍是同一个回答", async () => {
+    const ctx = await f.ctx("alice");
     const missing = await f.call(ctx, "pms_update_task", { taskId: "no_such_task", status: "DONE" });
-    for (const [name, args] of [
-      ["pms_update_task", { taskId: ids.solo, status: "DONE" }],
-      ["pms_add_task_comment", { taskId: ids.solo, content: "评论" }],
-      ["pms_log_work_hours", { taskId: ids.solo, hours: 1 }],
-    ] as const) {
-      const r = await f.call(ctx, name, args);
-      assert.equal(r.ok, false, name);
-      assert.equal(r.result.error, missing.result.error, name);
-      assert.match(r.result.error, /任务不存在或当前用户无权查看/);
-    }
-    assert.equal((await task(ids.solo)).status, "TODO");
+    assert.equal(missing.ok, false);
+    assert.match(missing.result.error, /任务不存在或当前用户无权查看/);
+    // bobSolo 是 bob 的私有独立任务，alice 无权查看
+    const denied = await f.call(ctx, "pms_update_task", { taskId: ids.bobSolo, status: "DONE" });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.result.error, missing.result.error);
   });
 });
 

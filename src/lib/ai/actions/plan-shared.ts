@@ -158,6 +158,7 @@ export const PLAN_ARG_LABELS: Record<string, string> = {
   dueDate: "截止日期",
   startDate: "开始日期",
   assignee: "负责人",
+  collaborators: "协作人",
   milestone: "里程碑",
   subtasks: "子任务",
   customer: "客户",

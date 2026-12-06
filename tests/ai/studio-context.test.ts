@@ -79,6 +79,8 @@ before(async () => {
 
   ids.alp = (await db.project.create({ data: { code: "ALP", name: "Alpha 项目", ownerId: ids.admin, status: "ACTIVE", members: { create: [{ userId: ids.alice, role: "member" }] } } })).id;
   await db.task.create({ data: { projectId: ids.alp, no: 1, title: "联调支付接口", status: "TODO", priority: "HIGH", assigneeId: ids.alice, reporterId: ids.admin, dueDate: new Date("2020-01-01") } });
+  ids.soloTask = (await db.task.create({ data: { no: 1, title: "我的独立任务", status: "TODO", assigneeId: ids.alice, reporterId: ids.alice } })).id;
+  ids.bobSoloTask = (await db.task.create({ data: { no: 2, title: "鲍勃的独立任务", status: "TODO", assigneeId: ids.bob, reporterId: ids.bob } })).id;
   ids.aliceTodo = (await ensurePersonalTodoProject(db, ids.alice)).id;
 
   ids.custA = (await db.customer.create({ data: { code: "CUS-A", name: "甲科技", level: "A", ownerId: ids.alice, contacts: { create: { name: "张经理", isPrimary: true } } } })).id;
@@ -193,6 +195,10 @@ describe("页面情境：服务端按当前用户权限二次鉴权", () => {
     assert.match((await resolveAs("carol", p("approvals")))!.summary, /暂无待我审批/);
     assert.match((await resolveAs("alice", p("workbench")))!.summary, /联调支付接口/);
     assert.match((await resolveAs("alice", p("crm_home")))!.summary, /客户 1 个/);
+    const home = await resolveAs("alice", p("pms_home"));
+    assert.match(home!.summary, /「我的独立任务」（独立任务）/, "PMS 首页情境列出可见的独立任务并标注");
+    assert.doesNotMatch(home!.summary, /鲍勃的独立任务/, "他人的独立任务不出现");
+    assert.doesNotMatch((await resolveAs("alice", p("workbench")))!.summary, /鲍勃的独立任务/);
   });
 });
 
@@ -274,7 +280,7 @@ describe("AI Studio 侧栏话题会话", () => {
     assert.deepEqual(changed[0].userIds, [ids.alice]);
     assert.equal(changed[0].event.action, "pms_create_task");
     assert.equal(changed[0].event.status, "executed");
-    assert.match(changed[0].event.href, /\/pms\/projects\//);
+    assert.match(changed[0].event.href, /\/pms\/tasks\//);
     assert.ok(!published.some((x) => x.event?.type === "push.notify"), "侧栏会话不发手机推送");
     const card = await db.message.findFirstOrThrow({ where: { conversationId, type: "CARD" }, orderBy: { seq: "desc" } });
     assert.match(card.text, /写周报（Studio）/);

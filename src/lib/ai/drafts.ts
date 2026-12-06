@@ -12,6 +12,7 @@ import { customerScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/
 import { canAccessCustomer, canAccessOpportunity, canAccessProject } from "@/lib/auth/scope-guard";
 import { FOLLOWUP_TYPE } from "@/lib/labels";
 import { getTaskHref } from "@/lib/pms/links";
+import { nextTaskNo } from "@/lib/pms/task-no";
 import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { extractText, type JSONNode } from "@/lib/docs/content";
@@ -42,7 +43,7 @@ type TaskPriority = (typeof TASK_PRIORITIES)[number];
 const PRIORITY_LABELS: Record<TaskPriority, string> = { LOW: "低", MEDIUM: "中", HIGH: "高", URGENT: "紧急" };
 
 export type DocDraftPayload = { title: string; content: string; spaceId: string | null; spaceName: string };
-export type TaskDraftPayload = { title: string; description: string | null; projectId: string; projectName: string; priority: TaskPriority; dueDate: string | null };
+export type TaskDraftPayload = { title: string; description: string | null; projectId: string | null; projectName: string; priority: TaskPriority; dueDate: string | null };
 export type ApprovalDraftPayload = {
   flowKey: string;
   flowName: string;
@@ -149,7 +150,7 @@ export async function prepareTaskDraft(ctx: AiToolContext, args: Args): Promise<
     ctx.client.project
       .findMany({ where: { AND: [scope, { status: { in: ["PLANNING", "ACTIVE"] } }] }, orderBy: { updatedAt: "desc" }, take: 10, select: { name: true } })
       .then((rows) => names(rows.map((r) => r.name)));
-  if (!q) throw new ToolDenied(`请指定任务所属的项目。可选项目：${await candidates()}`);
+  if (!q) return { title, description, projectId: null, projectName: "独立任务", priority, dueDate };
   const rows = await ctx.client.project.findMany({
     where: { AND: [scope, { OR: [{ id: q }, { code: q }, { name: { contains: q } }] }] },
     take: 6,
@@ -559,13 +560,13 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
     requireModule(ctx, "pms:view", "pms", "PMS 项目", "查看", DraftError);
     const p = parseJson<TaskDraftPayload>(draft.payload)!;
     const { client, user } = ctx;
-    if (!(await canEditProjectTasks(ctx, p.projectId))) throw new DraftError(`只有项目「${p.projectName}」的成员可以创建任务`);
-    const agg = await client.task.aggregate({ where: { projectId: p.projectId }, _max: { no: true } });
+    if (p.projectId && !(await canEditProjectTasks(ctx, p.projectId))) throw new DraftError(`只有项目「${p.projectName}」的成员可以创建任务`);
+    const no = await nextTaskNo(client, p.projectId);
     const last = await client.task.aggregate({ where: { projectId: p.projectId, status: "TODO", parentId: null }, _max: { sortOrder: true } });
     const task = await client.task.create({
       data: {
         projectId: p.projectId,
-        no: (agg._max.no ?? 0) + 1,
+        no,
         title: p.title,
         description: p.description,
         status: "TODO",

@@ -1,4 +1,5 @@
 import type { DbClient } from "@/lib/db";
+import { nextTaskNo } from "@/lib/pms/task-no";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 
 export const PERSONAL_TODO_PROJECT_NAME = "个人待办";
@@ -44,4 +45,42 @@ export async function ensurePersonalTodoProject(client: DbClient, userId: string
     const project = await client.project.findUniqueOrThrow({ where: { code: personalTodoCode(userId) }, select: { id: true, name: true } });
     return { ...project, created: false };
   }
+}
+
+/**
+ * 把遗留的「个人待办」项目（TODO-<userId>）里的任务迁移为独立任务：id、父子关系、评论、工时、状态不变，
+ * 重新按独立任务序列编号，清空项目内的类型 / 里程碑引用，updatedAt 保持原值。
+ * 迁移后空项目（无文档空间）删除；带了文档空间的项目保留（仍被项目数据范围隐藏）。幂等，可在事务中执行。
+ */
+export async function migrateLegacyPersonalTodoProjects(client: DbClient): Promise<{ projects: number; tasks: number; removedProjects: number }> {
+  const result = { projects: 0, tasks: 0, removedProjects: 0 };
+  const rows = await client.project.findMany({
+    where: { code: { startsWith: PERSONAL_TODO_CODE_PREFIX } },
+    select: { id: true, code: true, ownerId: true, spaceId: true, documentId: true },
+  });
+  for (const project of rows.filter((p) => p.code === personalTodoCode(p.ownerId))) {
+    const tasks = await client.task.findMany({
+      where: { projectId: project.id },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, updatedAt: true },
+    });
+    let migrated = 0;
+    for (const t of tasks) {
+      const no = await nextTaskNo(client, null);
+      const n = await client.task.updateMany({ where: { id: t.id, projectId: project.id }, data: { projectId: null, no, typeId: null, milestoneId: null, updatedAt: t.updatedAt } });
+      migrated += n.count;
+    }
+    const left = await client.task.count({ where: { projectId: project.id } });
+    let removed = false;
+    if (!left && project.spaceId === null && project.documentId === null) {
+      await client.project.delete({ where: { id: project.id } });
+      removed = true;
+      result.removedProjects += 1;
+    }
+    if (migrated || removed) {
+      result.projects += 1;
+      result.tasks += migrated;
+    }
+  }
+  return result;
 }
