@@ -51,7 +51,7 @@ export function parseHttpUrl(raw: string | null | undefined): URL | null {
 }
 
 /**
- * 规范化用户在地址栏 / `+` 输入框 / Cmd+K 中输入的网址：
+ * 规范化用户在地址栏 / Cmd+K 中输入的网址：
  * - 已有 http:// / https:// 直接校验
  * - 局域网 IP、host:port、.local/.lan 默认补全 http://
  * - 普通公网域名默认补全 https://

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import {
   activateTab,
   BROWSER_KEEP_ALIVE_LIMIT,
-  closeAllTemporaryTabs,
+  closeAllTabs,
   closeOtherTabs,
   closeTab,
   createInitialBrowserState,
@@ -11,8 +11,8 @@ import {
   hydrateBrowserState,
   navigateTab,
   openOrActivateTab,
+  serializeTabsForStorage,
   setAlwaysExternalDomain,
-  setTabPinnedState,
   stepTabHistory,
 } from "@/lib/browser/store-core";
 import {
@@ -83,11 +83,24 @@ describe("Browser Store：同 URL 去重与 Keep-Alive 6 标签 LRU 保活池", 
     assert.equal(state.tabs.find((t) => t.id === ids[2])?.sleeping, true);
   });
 
-  it("页面刷新水合（hydrateBrowserState）：合并服务端固定书签与本地标签，初始全为 sleeping 懒加载", () => {
+  it("页面刷新水合（hydrateBrowserState）：忽略历史 web:v1: railPins 与旧 pinned 缓存，仅恢复临时标签且初始全为 sleeping", () => {
     const pinKey = encodeRailWebPin({ url: "http://192.168.124.220:3000", title: "Forgejo" })!;
-    const pin = decodeRailWebPin(pinKey)!;
+    assert.ok(pinKey.startsWith("web:v1:"));
+
+    // 仅存在历史 web:v1: railPins（及本地旧 pinned: true 记录）时，初始化标签数必须为 0
+    const emptyFromLegacyPins = hydrateBrowserState({
+      railPins: ["oa", "project:proj_1", pinKey],
+      persistedTabs: [
+        { id: "t-legacy-pin", url: "http://192.168.124.220:3000/", title: "Forgejo", faviconUrl: null, pinned: true, lastActiveAt: 10 },
+      ],
+      alwaysExternalDomains: [],
+    });
+    assert.equal(emptyFromLegacyPins.activeTabId, null);
+    assert.equal(emptyFromLegacyPins.tabs.length, 0, "历史 web:v1: railPins 与 pinned: true 缓存不应生成常驻书签标签");
+
+    // 若同时存在未关闭的临时标签，仅恢复临时标签且初始均为 sleeping 懒加载
     const state = hydrateBrowserState({
-      serverPins: [pin],
+      railPins: ["oa", pinKey],
       persistedTabs: [
         { id: "t-forgejo", url: "http://192.168.124.220:3000/", title: "Forgejo", faviconUrl: null, pinned: true, lastActiveAt: 10 },
         { id: "t-temp", url: "https://docs.example.com/guide", title: "文档", faviconUrl: null, pinned: false, lastActiveAt: 20 },
@@ -96,21 +109,25 @@ describe("Browser Store：同 URL 去重与 Keep-Alive 6 标签 LRU 保活池", 
     });
 
     assert.equal(state.activeTabId, null);
-    assert.equal(state.tabs.length, 2);
+    assert.equal(state.tabs.length, 1);
+    assert.equal(state.tabs[0].id, "t-temp");
     assert.equal(state.tabs.every((t) => t.sleeping), true, "刷新恢复的标签必须全部处于懒加载休眠态");
-    assert.equal(state.tabs[0].pinned, true);
-    assert.equal(state.tabs[1].pinned, false);
     assert.deepEqual(state.alwaysExternalDomains, ["github.com"]);
+
+    // 序列化写入本地缓存时不再包含 pinned 字段
+    const serialized = serializeTabsForStorage(state.tabs);
+    assert.equal(serialized.length, 1);
+    assert.equal("pinned" in serialized[0], false);
   });
 
-  it("标签内历史栈导航、关闭其他标签与关闭全部临时标签（不误删固定书签）", () => {
+  it("标签内历史栈导航、单关、关闭其他标签与关闭全部网页标签（可彻底清空归零）", () => {
     let state = createInitialBrowserState();
-    const rPin = openOrActivateTab(state, { url: "https://pin.example.com/", pinned: true, now: 10 });
-    state = rPin.state;
-    const rA = openOrActivateTab(state, { url: "https://a.example.com/1", now: 20 });
+    const rA = openOrActivateTab(state, { url: "https://a.example.com/1", now: 10 });
     state = rA.state;
-    const rB = openOrActivateTab(state, { url: "https://b.example.com/", now: 30 });
+    const rB = openOrActivateTab(state, { url: "https://b.example.com/", now: 20 });
     state = rB.state;
+    const rC = openOrActivateTab(state, { url: "https://c.example.com/", now: 30 });
+    state = rC.state;
 
     // 导航历史前进后退
     state = navigateTab(state, rA.tab.id, "https://a.example.com/2", 40).state;
@@ -120,23 +137,25 @@ describe("Browser Store：同 URL 去重与 Keep-Alive 6 标签 LRU 保活池", 
     state = stepTabHistory(state, rA.tab.id, 1, 60).state;
     assert.equal(state.tabs.find((t) => t.id === rA.tab.id)?.url, "https://a.example.com/2");
 
-    // 关闭其他标签（保留 rA 与固定书签 rPin，关闭 rB）
+    // 关闭单个标签 rC
+    const cOne = closeTab(state, rC.tab.id);
+    state = cOne.state;
+    assert.deepEqual(cOne.closedIds, [rC.tab.id]);
+    assert.equal(state.tabs.length, 2);
+
+    // 关闭其他标签（仅保留 rA，关闭 rB）
     const co = closeOtherTabs(state, rA.tab.id);
     state = co.state;
     assert.deepEqual(co.closedIds, [rB.tab.id]);
-    assert.equal(state.tabs.length, 2);
+    assert.equal(state.tabs.length, 1);
+    assert.equal(state.tabs[0].id, rA.tab.id);
 
-    // 关闭全部临时标签（只剩固定书签 rPin）
-    const ca = closeAllTemporaryTabs(state);
+    // 关闭全部网页标签（彻底清空归零）
+    const ca = closeAllTabs(state);
     state = ca.state;
     assert.deepEqual(ca.closedIds, [rA.tab.id]);
-    assert.equal(state.tabs.length, 1);
-    assert.equal(state.tabs[0].id, rPin.tab.id);
-
-    // 取消固定 + 关闭
-    state = setTabPinnedState(state, rPin.tab.id, false, null);
-    state = closeTab(state, rPin.tab.id).state;
     assert.equal(state.tabs.length, 0);
+    assert.equal(state.activeTabId, null);
   });
 });
 
@@ -206,7 +225,7 @@ describe("Browser Store：外链分流、域名外部打开偏好与零迁移书
     assert.equal(looksLikeWebUrlInput("v1.2"), null);
   });
 
-  it("固定网页书签可无损编码进 User.railPins（零 SQL 迁移）并通过 parseRailPins 校验", () => {
+  it("历史 User.railPins 兼容性：非网页项正常解析，历史 web:v1: 编解码保持向后兼容不破坏其他固定项", () => {
     const key = encodeRailWebPin({
       url: "http://192.168.124.220:3000/explore",
       title: "飞牛 Forgejo 代码库",
