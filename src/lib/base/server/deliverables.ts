@@ -72,7 +72,7 @@ export function formatVersionLabel(version: number): string {
 /** 交付物原文件统一放在 ATTACHMENT_DIR/base-files/<版本 id>（调用时读取环境变量，与 docs/attachments 一致） */
 export function baseFilesDir() {
   const dir = process.env.ATTACHMENT_DIR ?? "storage/attachments";
-  return path.join(path.isAbsolute(dir) ? dir : path.join(process.cwd(), dir), "base-files");
+  return path.join(path.isAbsolute(dir) ? dir : path.join(/*turbopackIgnore: true*/ process.cwd(), dir), "base-files");
 }
 
 /** 存储键只能是服务端生成的 UUID：杜绝路径穿越 */
