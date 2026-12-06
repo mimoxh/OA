@@ -13,6 +13,8 @@ import { formatMoney, formatRelative } from "@/lib/format";
 import { approvalTabWhere } from "@/lib/oa/server";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { customerScopeWhere, projectScopeWhere, purchaseScopeWhere, salesScopeWhere, transportScopeWhere } from "@/lib/auth/data-scope";
+import { getTaskHref } from "@/lib/pms/links";
+import { IN_PROJECT, isProjectTask } from "@/lib/pms/task-project";
 import { CATEGORY_COLOR } from "@/lib/oa/types";
 import { Page, TopBar } from "@/components/ui/page";
 import { Avatar } from "@/components/ui/avatar";
@@ -164,14 +166,16 @@ export default async function WorkPage() {
       : none([]),
     perm.oa ? db.approvalInstance.count({ where: approvalTabWhere("todo", user.id) }) : none(0),
     perm.pms
-      ? db.task.findMany({
-          where: { assigneeId: user.id, status: { not: "DONE" } },
-          include: { project: { select: { name: true, icon: true } } },
-          orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
-          take: 5,
-        })
+      ? db.task
+          .findMany({
+            where: { ...IN_PROJECT, assigneeId: user.id, status: { not: "DONE" } },
+            include: { project: { select: { name: true, icon: true } } },
+            orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+            take: 5,
+          })
+          .then((rows) => rows.filter(isProjectTask))
       : none([]),
-    perm.pms ? db.task.count({ where: { assigneeId: user.id, status: { not: "DONE" } } }) : none(0),
+    perm.pms ? db.task.count({ where: { ...IN_PROJECT, assigneeId: user.id, status: { not: "DONE" } } }) : none(0),
     perm.oa
       ? db.calendarEvent.findMany({
           where: {
@@ -286,7 +290,7 @@ export default async function WorkPage() {
             return (
               <Link
                 key={t.id}
-                href={`/pms/projects/${t.projectId}?task=${t.id}`}
+                href={getTaskHref(t)}
                 className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 hover:bg-hover"
               >
                 <span className="text-base">{t.project.icon}</span>

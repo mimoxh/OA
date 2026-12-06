@@ -8,6 +8,8 @@ import { parseInput, pickProvided } from "@/lib/crm/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { assertEditTasks, assertManageProject } from "@/lib/pms/access";
+import { getTaskHref } from "@/lib/pms/links";
+import { requireProjectTask } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 
@@ -55,10 +57,6 @@ export const taskSchema = z.object({
 });
 export type TaskInput = Partial<z.input<typeof taskSchema>>;
 
-function taskLink(projectId: string, taskId: string) {
-  return `/pms/projects/${projectId}?task=${taskId}`;
-}
-
 export async function checkTaskRefs(client: DbClient, projectId: string, data: Partial<z.output<typeof taskSchema>>, taskId?: string) {
   if (data.assigneeId) {
     const u = await client.user.findUnique({ where: { id: data.assigneeId } });
@@ -81,14 +79,14 @@ export async function checkTaskRefs(client: DbClient, projectId: string, data: P
   }
 }
 
-export async function notifyAssignee(client: DbClient, user: ServiceActor, task: { id: string; projectId: string; title: string }, assigneeId: string | null) {
+export async function notifyAssignee(client: DbClient, user: ServiceActor, task: { id: string; projectId: string | null; title: string }, assigneeId: string | null) {
   if (!assigneeId) return;
   await notify(client, {
     userIds: [assigneeId],
     actorId: user.id,
     type: "task",
     title: `${user.name} 将任务「${task.title}」指派给你`,
-    link: taskLink(task.projectId, task.id),
+    link: getTaskHref(task),
   });
 }
 
@@ -120,8 +118,7 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
 }
 
 export async function updateTask(client: DbClient, user: ServiceActor, taskId: string, input: TaskInput): Promise<{ before: Task; after: Task }> {
-  const before = await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } });
-  if (!before) throw new Error("任务不存在");
+  const before = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } }));
   await assertEditTasks(user, before.projectId, client);
   const data = parseInput(taskSchema.partial(), input);
   const patch = pickProvided(data, input);
@@ -174,7 +171,7 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
       actorId: user.id,
       type: "task",
       title: `${user.name} 完成了任务「${before.title}」`,
-      link: taskLink(before.projectId, taskId),
+      link: getTaskHref(before),
     });
   }
   return { before, after };
@@ -183,8 +180,7 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
 export async function moveTask(client: DbClient, user: ServiceActor, taskId: string, status: (typeof TASK_STATUSES)[number], sortOrder: number): Promise<void> {
   const s = parseInput(z.enum(TASK_STATUSES), status);
   const order = parseInput(z.number().finite(), sortOrder);
-  const t = await client.task.findUnique({ where: { id: taskId }, include: { project: true } });
-  if (!t) throw new Error("任务不存在");
+  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: true } }));
   await assertEditTasks(user, t.projectId, client);
   await client.task.update({
     where: { id: taskId },
@@ -208,15 +204,14 @@ export async function moveTask(client: DbClient, user: ServiceActor, taskId: str
         actorId: user.id,
         type: "task",
         title: `${user.name} 完成了任务「${t.title}」`,
-        link: taskLink(t.projectId, taskId),
+        link: getTaskHref(t),
       });
     }
   }
 }
 
 export async function deleteTask(client: DbClient, user: ServiceActor, taskId: string): Promise<{ projectId: string; parentId: string | null }> {
-  const t = await client.task.findUnique({ where: { id: taskId }, include: { subtasks: { select: { id: true } } } });
-  if (!t) throw new Error("任务不存在");
+  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { subtasks: { select: { id: true } } } }));
   await assertEditTasks(user, t.projectId, client);
   const ids = [t.id, ...t.subtasks.map((s) => s.id)];
   await client.comment.deleteMany({ where: { targetType: "task", targetId: { in: ids } } });
@@ -228,13 +223,12 @@ export async function deleteTask(client: DbClient, user: ServiceActor, taskId: s
 
 export async function addTaskComment(client: DbClient, user: ServiceActor, taskId: string, content: string): Promise<Comment> {
   const text = parseInput(z.string().trim().min(1, "请输入评论内容").max(5000, "评论过长"), content);
-  const t = await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } });
-  if (!t) throw new Error("任务不存在");
+  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } }));
   await assertEditTasks(user, t.projectId, client);
   const candidates = await client.user.findMany({ where: { active: true, isBot: false }, select: { id: true, name: true } });
   const mentioned = candidates.filter((u) => text.includes(`@${u.name}`)).map((u) => u.id);
   const comment = await client.comment.create({ data: { targetType: "task", targetId: taskId, authorId: user.id, content: text } });
-  const link = taskLink(t.projectId, t.id);
+  const link = getTaskHref(t);
   await notify(client, {
     userIds: mentioned,
     actorId: user.id,
@@ -258,8 +252,7 @@ export async function deleteTaskComment(client: DbClient, user: ServiceActor, co
   const c = await client.comment.findUnique({ where: { id: commentId } });
   if (!c || c.targetType !== "task") throw new Error("评论不存在");
   if (c.authorId !== user.id) {
-    const t = await client.task.findUnique({ where: { id: c.targetId } });
-    if (!t) throw new Error("任务不存在");
+    const t = requireProjectTask(await client.task.findUnique({ where: { id: c.targetId } }));
     await assertManageProject(user, t.projectId, client);
   }
   await client.comment.delete({ where: { id: commentId } });
@@ -356,8 +349,7 @@ export type TimeLogInput = z.input<typeof timeLogSchema>;
 
 /** 登记工时：项目成员（只读成员除外）在任务上登记本人工时 */
 export async function addTimeLog(client: DbClient, user: ServiceActor, taskId: string, input: TimeLogInput): Promise<TimeLog> {
-  const t = await client.task.findUnique({ where: { id: taskId } });
-  if (!t) throw new Error("任务不存在");
+  const t = requireProjectTask(await client.task.findUnique({ where: { id: taskId } }));
   await assertEditTasks(user, t.projectId, client);
   const data = parseInput(timeLogSchema, input);
   const log = await client.timeLog.create({ data: { ...data, taskId, userId: user.id } });
@@ -369,6 +361,6 @@ export async function addTimeLog(client: DbClient, user: ServiceActor, taskId: s
 export async function deleteTimeLog(client: DbClient, user: ServiceActor, id: string): Promise<void> {
   const log = await client.timeLog.findUnique({ where: { id }, include: { task: true } });
   if (!log) throw new Error("工时记录不存在");
-  if (log.userId !== user.id) await assertManageProject(user, log.task.projectId, client);
+  if (log.userId !== user.id) await assertManageProject(user, requireProjectTask(log.task).projectId, client);
   await client.timeLog.delete({ where: { id } });
 }

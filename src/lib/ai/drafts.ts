@@ -11,6 +11,7 @@ import { hasPermission, type ModuleKey, type Permission } from "@/lib/permission
 import { customerScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canAccessCustomer, canAccessOpportunity, canAccessProject } from "@/lib/auth/scope-guard";
 import { FOLLOWUP_TYPE } from "@/lib/labels";
+import { getTaskHref } from "@/lib/pms/links";
 import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { extractText, type JSONNode } from "@/lib/docs/content";
@@ -576,7 +577,7 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
       },
     });
     await audit(client, { entityType: "task", entityId: task.id, action: "created", detail: "通过 AI 草稿创建了任务", userId: user.id });
-    return { title: task.title, href: `/pms/projects/${p.projectId}?task=${task.id}` };
+    return { title: task.title, href: getTaskHref(task) };
   },
 
   async approval_draft(ctx, draft) {

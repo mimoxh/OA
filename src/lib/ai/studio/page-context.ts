@@ -14,6 +14,7 @@ import { canAccessCustomer, canAccessOpportunity } from "@/lib/auth/scope-guard"
 import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canViewProject } from "@/lib/pms/access";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
+import { isProjectTask } from "@/lib/pms/task-project";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import { parseFormSchema } from "@/lib/services/approval";
 import { APPROVAL_STATUS, CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
@@ -195,7 +196,7 @@ async function resolvePmsHome(ctx: AiToolContext): Promise<Resolved | null> {
       "用户正在项目管理首页。",
       projects.length ? `进行中的可见项目：${projects.map((p) => `${p.name}（${p.code}，id: ${p.id}）`).join("、")}` : null,
       mine.length
-        ? `我负责的未完成任务：${mine.map((t) => `「${t.title}」（${isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name}${t.dueDate ? `，截止 ${dateText(t.dueDate)}${t.dueDate < startOfDay(now) ? "，已逾期" : ""}` : ""}）`).join("；")}`
+        ? `我负责的未完成任务：${mine.filter(isProjectTask).map((t) => `「${t.title}」（${isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name}${t.dueDate ? `，截止 ${dateText(t.dueDate)}${t.dueDate < startOfDay(now) ? "，已逾期" : ""}` : ""}）`).join("；")}`
         : "我没有未完成的任务",
     ]),
   };

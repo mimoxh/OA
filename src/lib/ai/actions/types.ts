@@ -72,7 +72,7 @@ export type TaskSnapshot = Partial<{
 export type UndoSpec =
   | { type: "doc_version"; documentId: string; versionId: string }
   | { type: "doc_trash"; documentId: string; restored?: boolean }
-  | { type: "task_delete"; taskIds: string[]; projectId: string }
+  | { type: "task_delete"; taskIds: string[]; projectId: string | null }
   | { type: "task_snapshot"; taskId: string; before: TaskSnapshot; after: TaskSnapshot }
   | { type: "event_rsvp"; eventId: string; before: string; after: string }
   | { type: "notification_read"; ids: string[] }

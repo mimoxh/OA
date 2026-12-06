@@ -7,6 +7,8 @@ import { zhCN } from "date-fns/locale";
 import type { Prisma } from "@/generated/prisma/client";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
+import { getTaskHref } from "@/lib/pms/links";
+import { isProjectTask } from "@/lib/pms/task-project";
 import type { AiToolContext } from "./tools";
 import type { AssistMessage } from "./shared";
 import { dailyReportModelJson, type DailyReportData } from "./daily-report-data";
@@ -60,7 +62,7 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
       overdue,
       dueToday,
       doneToday,
-      items: tasks.map((t) => ({
+      items: tasks.filter(isProjectTask).map((t) => ({
         id: t.id,
         title: t.title,
         project: t.project.name,
@@ -72,12 +74,12 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
         due: t.dueDate ? format(t.dueDate, "M月d日") : null,
         overdue: !!t.dueDate && t.dueDate < dayStart,
         dueToday: !!t.dueDate && t.dueDate >= dayStart && t.dueDate <= dayEnd,
-        href: `/pms/projects/${t.projectId}?task=${t.id}`,
+        href: getTaskHref(t),
       })),
     };
     out.projects = {
       active,
-      updates: updates.map((t) => ({
+      updates: updates.filter(isProjectTask).map((t) => ({
         id: t.id,
         project: t.project.name,
         task: t.title,
@@ -85,7 +87,7 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
         statusKey: t.status,
         assignee: t.assignee?.name ?? null,
         time: hm(t.updatedAt),
-        href: `/pms/projects/${t.projectId}?task=${t.id}`,
+        href: getTaskHref(t),
       })),
     };
   } else {

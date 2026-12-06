@@ -8,6 +8,8 @@ import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
 import { visibleSpaceWhere } from "@/lib/docs/access";
+import { getTaskHref } from "@/lib/pms/links";
+import { isProjectTask } from "@/lib/pms/task-project";
 import { searchDocsHybrid } from "@/lib/ai/doc-semantic-search";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import {
@@ -163,13 +165,13 @@ export async function GET(req: NextRequest) {
           take: LIMIT,
         })
         .then((rows) =>
-          rows.map((r) => ({
+          rows.filter(isProjectTask).map((r) => ({
             type: "task",
             group: "任务",
             id: r.id,
             title: r.title,
             subtitle: r.project.name,
-            href: `/pms/projects/${r.projectId}?task=${r.id}`,
+            href: getTaskHref(r),
             icon: "✅",
           })),
         ),

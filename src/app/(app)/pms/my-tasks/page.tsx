@@ -2,6 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { canEditProjectTasks } from "@/lib/pms/access";
+import { IN_PROJECT, isProjectTask } from "@/lib/pms/task-project";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { ViewSwitch } from "@/components/crm/view-switch";
 import { DUE_BUCKETS, dueBucket } from "@/lib/pms/utils";
@@ -12,8 +13,8 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
   const sp = await searchParams;
   const showDone = sp.done === "1";
 
-  const tasks = await db.task.findMany({
-    where: { assigneeId: user.id, ...(showDone ? { status: "DONE" } : { status: { not: "DONE" } }) },
+  const found = await db.task.findMany({
+    where: { ...IN_PROJECT, assigneeId: user.id, ...(showDone ? { status: "DONE" } : { status: { not: "DONE" } }) },
     orderBy: showDone ? [{ completedAt: "desc" }] : [{ dueDate: "asc" }, { priority: "desc" }],
     take: showDone ? 50 : undefined,
     include: {
@@ -22,6 +23,7 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
       _count: { select: { subtasks: true } },
     },
   });
+  const tasks = found.filter(isProjectTask);
   const projectIds = [...new Set(tasks.map((t) => t.projectId))];
   const editablePairs = await Promise.all(projectIds.map(async (pid) => [pid, await canEditProjectTasks(user, pid)] as const));
   const canEditByProject = new Map(editablePairs);

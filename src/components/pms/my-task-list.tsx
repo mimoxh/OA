@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { InlineSelect } from "@/components/crm/inline";
 import { TASK_STATUS, type TASK_PRIORITY } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
+import { getTaskHref } from "@/lib/pms/links";
 import { isOverdue } from "@/lib/pms/utils";
 import { cn } from "@/lib/utils";
 import { updateTask } from "@/app/(app)/pms/actions";
@@ -36,7 +37,7 @@ export function MyTaskList({ tasks, meId }: { tasks: MyTask[]; meId?: string }) 
   const menu = useTaskMenuController({
     canEdit: (t) => canEditById.get(t.id) ?? false,
     meId,
-    onOpenTask: (t) => router.push(`/pms/projects/${t.projectId}?task=${t.id}`),
+    onOpenTask: (t) => router.push(getTaskHref(t)),
   });
 
   const toTarget = (t: MyTask): TaskMenuTarget => ({
@@ -73,7 +74,7 @@ export function MyTaskList({ tasks, meId }: { tasks: MyTask[]; meId?: string }) 
             </div>
             <div className="min-w-0 flex-1">
               <Link
-                href={`/pms/projects/${t.project.id}?task=${t.id}`}
+                href={getTaskHref({ id: t.id, projectId: t.project.id })}
                 className={cn("block truncate text-sm hover:text-accent hover:underline", t.status === "DONE" && "text-ink-2 line-through")}
               >
                 {t.title}

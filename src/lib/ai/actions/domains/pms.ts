@@ -8,7 +8,9 @@ import { z } from "zod";
 import type { Prisma, Task } from "@/generated/prisma/client";
 import { customerScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
+import { getTaskHref } from "@/lib/pms/links";
 import * as pms from "@/lib/pms/service";
+import { isProjectTask } from "@/lib/pms/task-project";
 import { ensurePersonalTodoProject, findPersonalTodoProject, isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
@@ -19,7 +21,7 @@ const STATUSES = pms.TASK_STATUSES;
 const PRIORITIES = pms.PRIORITIES;
 const PROJECT_STATUSES = ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] as const;
 
-const taskHref = (projectId: string, taskId: string) => `/pms/projects/${projectId}?task=${taskId}`;
+const taskHref = (projectId: string, taskId: string) => getTaskHref({ id: taskId, projectId });
 const canView = (ctx: ActionContext) => allowed(ctx, "pms:view", "pms");
 const need = (ctx: ActionContext) => requireAccess(ctx, "pms:view", "pms", "项目管理");
 
@@ -45,8 +47,8 @@ async function findTask(ctx: ActionContext, ref: string) {
   let task = q ? await ctx.client.task.findUnique({ where: { id: q }, include }) : null;
   const m = !task ? /^(.+)-(\d+)$/.exec(q) : null;
   if (m) task = await ctx.client.task.findFirst({ where: { project: { code: m[1] }, no: Number(m[2]) }, include });
-  // 不存在与无权查看返回同一结果，避免探测
-  if (!task || !(await canViewProject(ctx.user, task.projectId, ctx.client))) throw new ToolDenied("任务不存在或当前用户无权查看");
+  // 不存在、独立任务（不属于任何项目）与无权查看返回同一结果，避免探测
+  if (!task || !isProjectTask(task) || !(await canViewProject(ctx.user, task.projectId, ctx.client))) throw new ToolDenied("任务不存在或当前用户无权查看");
   return task;
 }
 
@@ -137,7 +139,7 @@ const listTasks = defineReadAction({
     ]);
     return {
       count,
-      items: rows.map((t) => ({
+      items: rows.filter(isProjectTask).map((t) => ({
         id: t.id,
         ref: `${t.project.code}-${t.no}`,
         title: t.title,

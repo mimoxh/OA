@@ -118,11 +118,12 @@ model User {
   driverProfile   Driver?
   transportEvents TransportEvent[]
 
-  projectsOwned  Project[]
-  projectMembers ProjectMember[]
-  tasksAssigned  Task[]          @relation("TaskAssignee")
-  tasksReported  Task[]          @relation("TaskReporter")
-  timeLogs       TimeLog[]
+  projectsOwned      Project[]
+  projectMembers     ProjectMember[]
+  tasksAssigned      Task[]             @relation("TaskAssignee")
+  tasksReported      Task[]             @relation("TaskReporter")
+  taskCollaborations TaskCollaborator[]
+  timeLogs           TimeLog[]
 
   imMemberships    ConversationMember[]
   imMessages       Message[]            @relation("MessageSender")
@@ -1228,35 +1229,61 @@ model TaskType {
 }
 
 model Task {
-  id            String       @id @default(cuid())
-  no            Int
-  projectId     String
-  project       Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  typeId        String?
-  type          TaskType?    @relation(fields: [typeId], references: [id], onDelete: SetNull)
-  milestoneId   String?
-  milestone     Milestone?   @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
-  parentId      String?
-  parent        Task?        @relation("SubTasks", fields: [parentId], references: [id], onDelete: Cascade)
-  subtasks      Task[]       @relation("SubTasks")
-  title         String
-  description   String?
-  status        TaskStatus   @default(TODO)
-  priority      TaskPriority @default(MEDIUM)
-  assigneeId    String?
-  assignee      User?        @relation("TaskAssignee", fields: [assigneeId], references: [id])
-  reporterId    String
-  reporter      User         @relation("TaskReporter", fields: [reporterId], references: [id])
-  startDate     DateTime?
-  dueDate       DateTime?
-  estimateHours Float?
-  sortOrder     Float        @default(0)
-  completedAt   DateTime?
-  timeLogs      TimeLog[]
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  id                   String             @id @default(cuid())
+  no                   Int
+  // 为空表示独立任务（不属于任何项目）：默认只对创建人、负责人、协作人以及允许可见的来源会话成员可见
+  projectId            String?
+  project              Project?           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  typeId               String?
+  type                 TaskType?          @relation(fields: [typeId], references: [id], onDelete: SetNull)
+  milestoneId          String?
+  milestone            Milestone?         @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  parentId             String?
+  parent               Task?              @relation("SubTasks", fields: [parentId], references: [id], onDelete: Cascade)
+  subtasks             Task[]             @relation("SubTasks")
+  title                String
+  description          String?
+  status               TaskStatus         @default(TODO)
+  priority             TaskPriority       @default(MEDIUM)
+  assigneeId           String?
+  assignee             User?              @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  reporterId           String
+  reporter             User               @relation("TaskReporter", fields: [reporterId], references: [id])
+  startDate            DateTime?
+  dueDate              DateTime?
+  estimateHours        Float?
+  sortOrder            Float              @default(0)
+  completedAt          DateTime?
+  timeLogs             TimeLog[]
+  // 自定义扩展列的值，JSON 对象（键为 BaseTable.fields 中的字段 id）；pms.task 全局共用一套扩展列
+  ext                  String             @default("{}")
+  // 消息转任务的来源会话与消息；只存 id 不建外键，会话或消息删除后任务仍然保留
+  sourceConversationId String?
+  sourceMessageId      String?
+  // 来源会话的成员是否可以看到这个任务
+  sourceVisible        Boolean            @default(true)
+  collaborators        TaskCollaborator[]
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
 
   @@unique([projectId, no])
+  @@index([assigneeId, status])
+  @@index([reporterId])
+  @@index([dueDate])
+  @@index([sourceConversationId])
+}
+
+// 任务协作人：与负责人一样可以看到并处理任务（独立任务默认只对创建人、负责人、协作人可见）
+model TaskCollaborator {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([taskId, userId])
+  @@index([userId])
 }
 
 model TimeLog {
@@ -2060,4 +2087,124 @@ model AiDocEmbedding {
 
   @@unique([documentId, modelKey, chunkIndex])
   @@index([modelKey, documentId])
+}
+
+// ───────────────────────────── 多维表格引擎（Base）：应用 / 表 / 视图 / 交付物 ─────────────────────────────
+
+// 多维表格应用：内置应用（如项目管理，key = "pms"）与用户自建应用（key = app_<id>）
+model BaseApp {
+  id              String      @id @default(cuid())
+  key             String      @unique
+  name            String
+  icon            String      @default("🧩")
+  color           String      @default("#2383e2")
+  description     String?
+  // builtin | custom
+  kind            String      @default("custom")
+  // 对应的权限模块（MODULES 中的 key）；应用停用与权限判断沿用该模块
+  moduleKey       String?
+  // 创建时使用的应用模板与模板版本
+  templateKey     String?
+  templateVersion Int         @default(1)
+  // 应用级配置 JSON
+  config          String      @default("{}")
+  enabled         Boolean     @default(true)
+  createdById     String?
+  tables          BaseTable[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+}
+
+// 应用下的一张表。表引用（BaseView / BaseDeliverableVersion 的 tableRef）为 "<BaseApp.key>.<BaseTable.key>"，如 "pms.task"
+model BaseTable {
+  id        String   @id @default(cuid())
+  appId     String
+  app       BaseApp  @relation(fields: [appId], references: [id], onDelete: Cascade)
+  key       String
+  name      String
+  icon      String?
+  // entity：映射到业务实体表（entityKey，如 "pms.task"）；native：行数据存放在 Base 自己的行表里
+  source    String   @default("entity")
+  entityKey String?
+  // FieldDefinition[] JSON：native 表的全部字段；entity 表只保存用户添加的扩展列（系统字段由代码声明）
+  fields    String   @default("[]")
+  // RowAclPolicy JSON：行级可见 / 可编辑规则
+  rowAcl    String   @default("{}")
+  revision  Int      @default(1)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([appId, key])
+}
+
+// 表的视图：tableKind = doc 时 tableRef 是多维表格文档 id，base 时是表引用
+model BaseView {
+  id        String   @id @default(cuid())
+  // doc | base
+  tableKind String   @default("base")
+  tableRef  String
+  name      String
+  // table | board | calendar | gallery | gantt
+  type      String   @default("table")
+  // shared：所有能看到这张表的人共用；personal：只属于 ownerId
+  scope     String   @default("personal")
+  ownerId   String?
+  // ViewConfig JSON：筛选、排序、分组、隐藏列、列宽等
+  config    String   @default("{}")
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tableKind, tableRef, scope, ownerId])
+}
+
+// 交付物字段的一个版本：每次上传生成一行，version 在同一单元格（表 + 行 + 字段）内递增。
+// id 为 UUID，同时是磁盘存储键（$ATTACHMENT_DIR/base-files/<id>）；不创建 Document，因此不会出现在云文档里
+model BaseDeliverableVersion {
+  id          String                     @id
+  // doc | base
+  tableKind   String
+  tableRef    String
+  rowId       String
+  fieldId     String
+  version     Int
+  note        String?
+  fileName    String
+  ext         String
+  // 文件类别（与云文档上传文件的分类一致），决定预览方式
+  family      String
+  mediaType   String
+  size        Int
+  sha256      String
+  // 提取出的纯文本，用于检索；textStatus 为提取状态
+  text        String                     @default("")
+  textStatus  String                     @default("empty")
+  // 是否为该单元格的最新版本
+  isLatest    Boolean                    @default(true)
+  createdById String
+  createdAt   DateTime                   @default(now())
+  deletedAt   DateTime?
+  embeddings  BaseDeliverableEmbedding[]
+
+  @@unique([tableKind, tableRef, rowId, fieldId, version])
+  @@index([tableKind, tableRef, rowId, fieldId, isLatest])
+  @@index([isLatest, deletedAt, createdAt])
+}
+
+// 交付物语义检索索引：按版本分块缓存嵌入向量（Float32 小端），结构与 AiDocEmbedding 一致
+model BaseDeliverableEmbedding {
+  id          String                 @id @default(cuid())
+  versionId   String
+  version     BaseDeliverableVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  modelKey    String
+  dimensions  Int
+  chunkIndex  Int
+  contentHash String
+  content     String
+  vector      Bytes
+  createdAt   DateTime               @default(now())
+
+  @@unique([versionId, modelKey, chunkIndex])
+  @@index([modelKey, versionId])
 }
