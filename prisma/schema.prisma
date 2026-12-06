@@ -1263,6 +1263,7 @@ model Task {
   // 来源会话的成员是否可以看到这个任务
   sourceVisible        Boolean            @default(true)
   collaborators        TaskCollaborator[]
+  attachments          TaskAttachment[]
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
@@ -1284,6 +1285,40 @@ model TaskCollaborator {
 
   @@unique([taskId, userId])
   @@index([userId])
+}
+
+// 任务附件与关联资料：支持本地上传（UPLOAD）、关联云文档（DOC）、关联聊天文件/图片（IM_FILE），
+// 以及任务描述/评论富文本编辑器内联粘贴的图片（scope = "INLINE"，不污染显式附件列表）
+model TaskAttachment {
+  id               String      @id @default(cuid())
+  taskId           String
+  task             Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // UPLOAD | DOC | IM_FILE
+  kind             String
+  // ATTACHMENT | INLINE
+  scope            String      @default("ATTACHMENT")
+  // kind = DOC：云文档 ID（仅逻辑引用，按查看者实时权限水合）
+  docId            String?
+  // kind = IM_FILE：零拷贝引用 IM Attachment
+  imAttachmentId   String?
+  imAttachment     Attachment? @relation(fields: [imAttachmentId], references: [id], onDelete: SetNull)
+  imConversationId String?
+  imMessageId      String?
+  // kind = UPLOAD：相对 $ATTACHMENT_DIR 的路径，如 task-files/<uuid>
+  storagePath      String?
+  fileName         String
+  mimeType         String      @default("application/octet-stream")
+  size             Int         @default(0)
+  width            Int?
+  height           Int?
+  sha256           String?
+  createdById      String
+  sortOrder        Int         @default(0)
+  createdAt        DateTime    @default(now())
+
+  @@index([taskId, scope, sortOrder])
+  @@index([taskId, docId])
+  @@index([imAttachmentId])
 }
 
 model TimeLog {
@@ -1422,9 +1457,10 @@ model Attachment {
   height         Int?
   uploaderId     String
   uploader       User          @relation(fields: [uploaderId], references: [id])
-  conversationId String?
-  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
-  createdAt      DateTime      @default(now())
+  conversationId  String?
+  conversation    Conversation?    @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  taskAttachments TaskAttachment[]
+  createdAt       DateTime         @default(now())
 
   @@index([conversationId])
   @@index([uploaderId])

@@ -256,7 +256,7 @@ const projectDetail = defineReadAction({
 const subtaskSchema = z
   .object({
     title: z.string().trim().min(1).max(200),
-    description: z.string().max(5000).optional(),
+    description: z.string().max(50000).optional(),
     priority: z.enum(PRIORITIES).optional(),
     dueDate: z.string().max(10).optional().describe("YYYY-MM-DD"),
     assignee: z.string().max(100).optional().describe("负责人姓名；不填为自己"),
@@ -285,7 +285,7 @@ const createTask = defineWriteAction({
     .object({
       title: z.string().trim().min(1).max(200).describe("任务标题"),
       project: z.string().max(100).optional().describe("项目名称 / 编号 / id；不填则创建为独立任务（不属于任何项目，仅创建人、负责人、协作人可见）"),
-      description: z.string().max(5000).optional(),
+      description: z.string().max(50000).optional(),
       priority: z.enum(PRIORITIES).optional().describe("默认 MEDIUM"),
       dueDate: z.string().max(10).optional().describe("截止日期 YYYY-MM-DD"),
       startDate: z.string().max(10).optional().describe("开始日期 YYYY-MM-DD"),
@@ -432,7 +432,7 @@ const updateTask = defineWriteAction({
     .object({
       taskId: z.string().min(1).max(100).describe("任务 id、「项目编号-序号」或独立任务的「TSK-序号」（先用 pms_list_tasks 获取）"),
       title: z.string().trim().min(1).max(200).optional(),
-      description: z.string().max(5000).optional().describe("新的任务描述；空字符串清除"),
+      description: z.string().max(50000).optional().describe("新的任务描述；空字符串清除"),
       status: z.enum(STATUSES).optional(),
       priority: z.enum(PRIORITIES).optional(),
       dueDate: z.string().max(10).optional().describe("截止日期 YYYY-MM-DD；空字符串清除"),

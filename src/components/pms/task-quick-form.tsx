@@ -4,12 +4,14 @@
  * 轻量任务表单字段：标题、描述、所属项目（默认独立任务）、负责人、协作人、优先级、截止日期。
  * PMS「新建任务」与 IM「转为任务 / 新建任务」对话框共用。
  */
-import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { Field, Input, Select } from "@/components/ui/input";
 import { MemberMultiSelect, MemberSelect } from "@/components/oa/member-picker";
 import { TASK_PRIORITY } from "@/lib/labels";
 import type { MemberOption } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
 import { TaskProjectSelect, type TaskProjectOption } from "./task-project-picker";
+import { TaskRichEditor } from "./task-rich-editor";
+import { emptyDraftAttachments, TaskDraftAttachmentsBar, type DraftAttachments } from "./task-draft-attachments";
 
 export type TaskPriorityValue = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 
@@ -22,10 +24,22 @@ export type TaskQuickValue = {
   collaboratorIds: string[];
   priority: TaskPriorityValue;
   dueDate: string;
+  attachments: DraftAttachments;
 };
 
 export function blankTaskQuickValue(meId: string | null, patch: Partial<TaskQuickValue> = {}): TaskQuickValue {
-  return { title: "", description: "", projectId: null, project: null, assigneeId: meId, collaboratorIds: [], priority: "MEDIUM", dueDate: "", ...patch };
+  return {
+    title: "",
+    description: "",
+    projectId: null,
+    project: null,
+    assigneeId: meId,
+    collaboratorIds: [],
+    priority: "MEDIUM",
+    dueDate: "",
+    attachments: emptyDraftAttachments(),
+    ...patch,
+  };
 }
 
 export function TaskQuickFields({
@@ -34,6 +48,7 @@ export function TaskQuickFields({
   assignees,
   people,
   quickAssignees = [],
+  onStageInlineImage,
   disabled,
 }: {
   value: TaskQuickValue;
@@ -44,6 +59,8 @@ export function TaskQuickFields({
   people: MemberOption[];
   /** 负责人旁的一键切换（如单聊里的「我 / 对方」） */
   quickAssignees?: { id: string; label: string }[];
+  /** 富文本描述里粘贴/插入本地图片时的暂存回调 */
+  onStageInlineImage?: (file: File) => string;
   disabled?: boolean;
 }) {
   const set = (patch: Partial<TaskQuickValue>) => onChange({ ...value, ...patch });
@@ -52,9 +69,22 @@ export function TaskQuickFields({
       <Field label="标题" required className="col-span-2 max-md:col-span-1">
         <Input autoFocus value={value.title} maxLength={200} disabled={disabled} onChange={(e) => set({ title: e.target.value })} placeholder="要做什么？" />
       </Field>
-      <Field label="描述" className="col-span-2 max-md:col-span-1">
-        <Textarea rows={4} value={value.description} maxLength={5000} disabled={disabled} onChange={(e) => set({ description: e.target.value })} placeholder="补充说明（可选）" />
-      </Field>
+      <div className="col-span-2 max-md:col-span-1">
+        <span className="mb-1 block text-xs font-medium text-ink-2">描述</span>
+        <TaskRichEditor
+          value={value.description}
+          onChange={(description) => set({ description })}
+          onStageInlineImage={onStageInlineImage}
+          rows={4}
+          maxLength={50000}
+          disabled={disabled}
+          placeholder="补充说明（可选，支持 Markdown 排版与粘贴图片）"
+          testId="quick-task-description-editor"
+        />
+      </div>
+      <div className="col-span-2 max-md:col-span-1">
+        <TaskDraftAttachmentsBar value={value.attachments} onChange={(attachments) => set({ attachments })} disabled={disabled} />
+      </div>
       <Field label="所属项目" className="col-span-2 max-md:col-span-1" hint={value.projectId ? "项目任务按项目成员权限可见，编号为项目编号-序号" : "独立任务编号为 TSK-*，默认只有参与人可见"}>
         <TaskProjectSelect value={value.projectId} current={value.project} disabled={disabled} onChange={(projectId, project) => set({ projectId, project })} />
       </Field>

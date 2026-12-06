@@ -179,6 +179,14 @@ export interface ImSourceSummary {
   visible: boolean;
 }
 
+/** 任务的显式附件与关联资料计数摘要（pms.task 系统列 sys_attachments） */
+export interface TaskAttachmentSummary {
+  images: number;
+  files: number;
+  docs: number;
+  total: number;
+}
+
 export interface RowPerms {
   canEdit: boolean;
   canDelete: boolean;
@@ -189,6 +197,8 @@ export interface RowDTO extends DatabaseRow {
   code?: string | null;
   /** 交付物字段 id → 最新版本摘要 */
   deliverables?: Record<string, DeliverableSummary | null>;
+  /** 显式附件与关联资料摘要（仅 pms.task 填充） */
+  attachments?: TaskAttachmentSummary | null;
   imSource?: ImSourceSummary | null;
   /** 行级权限；缺省时按表级 canWrite 处理 */
   perms?: RowPerms;

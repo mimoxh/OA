@@ -5,7 +5,7 @@
  * 来源对话回跳、多版本交付物面板、子任务、工时、评论与活动。TaskDrawer 为页面右侧抽屉（?task=），
  * TaskDetailView 为任务永久链接页（/pms/tasks/[id]）的整页版本。
  */
-import { Fragment, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Dialog as D } from "radix-ui";
@@ -23,6 +23,7 @@ import {
   Link2,
   MessageSquareText,
   MoreHorizontal,
+  Pencil,
   Plus,
   Tag,
   Timer,
@@ -67,6 +68,8 @@ import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/tas
 import { TaskProjectSelect } from "@/components/pms/task-project-picker";
 import { navigateBack } from "@/components/mobile/nav-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
+import { TaskAttachmentsPanel } from "./task-attachments-panel";
+import { TaskRichContent, TaskRichEditor } from "./task-rich-editor";
 import type { DrawerTask, TaskDetailData } from "./task-detail-types";
 
 export type { DrawerTask, TaskDetailData } from "./task-detail-types";
@@ -74,122 +77,130 @@ export type { DrawerTask, TaskDetailData } from "./task-detail-types";
 /** 交付物系统列（任务表模板的 sys_deliverable） */
 const DELIVERABLE_FIELD = "sys_deliverable";
 
-function MentionText({ text, names }: { text: string; names: string[] }) {
-  if (!names.length) return <>{text}</>;
-  const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
-  const parts = text.split(new RegExp(`(@(?:${escaped.join("|")}))`, "g"));
+const OVERLAY_GUARD_SELECTOR =
+  "[data-global-context-menu], [data-doc-peek], [data-file-preview], [data-task-attachment-picker], [data-task-image-lightbox]";
+
+function TaskDescriptionSection({
+  taskId,
+  value,
+  members,
+  memberNames,
+  canEdit,
+  onSave,
+}: {
+  taskId: string;
+  value: string | null;
+  members: UserOption[];
+  memberNames: string[];
+  canEdit: boolean;
+  onSave: (next: string | null) => Promise<{ ok: true; data: void } | { ok: false; error: string }>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value ?? "");
+  const { run, pending } = useAction();
+
+  const beginEdit = () => {
+    if (!canEdit) return;
+    setDraft(value ?? "");
+    setEditing(true);
+  };
+
+  const commit = () => {
+    const cleaned = draft.trim() ? draft : null;
+    run(() => onSave(cleaned), {
+      success: "描述已保存",
+      onSuccess: () => setEditing(false),
+    });
+  };
+
   return (
-    <>
-      {parts.map((p, i) =>
-        p.startsWith("@") && names.includes(p.slice(1)) ? (
-          <span key={i} className="rounded bg-accent-soft px-0.5 text-accent">
-            {p}
-          </span>
-        ) : (
-          <Fragment key={i}>{p}</Fragment>
-        ),
+    <section className="mt-5" data-task-description>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-ink-2">描述</h3>
+        {canEdit && !editing && (
+          <Button size="xs" variant="ghost" onClick={beginEdit} data-task-edit-description>
+            <Pencil className="size-3" />
+            编辑
+          </Button>
+        )}
+      </div>
+      {editing ? (
+        <div className="space-y-2">
+          <TaskRichEditor
+            taskId={taskId}
+            value={draft}
+            onChange={setDraft}
+            members={members}
+            rows={5}
+            maxLength={50000}
+            autoFocus
+            disabled={pending}
+            placeholder="输入任务描述（支持 Markdown 排版、直接粘贴截图或拖入图片）…"
+            onSubmitShortcut={commit}
+            onCancel={() => setEditing(false)}
+            testId="task-description-editor"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-ink-3">支持 Ctrl/⌘+Enter 保存、粘贴截图自动上传</span>
+            <div className="flex items-center gap-1.5">
+              <Button size="xs" variant="ghost" disabled={pending} onClick={() => setEditing(false)}>
+                取消
+              </Button>
+              <Button size="xs" variant="primary" loading={pending} onClick={commit} data-task-save-description>
+                保存
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : value && value.trim() ? (
+        <div className="rounded-lg border border-line/80 bg-sidebar/30 px-3 py-2.5">
+          <TaskRichContent content={value} memberNames={memberNames} />
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={!canEdit}
+          onClick={beginEdit}
+          data-task-empty-description
+          className={cn(
+            "block w-full rounded-lg border border-dashed border-line px-3 py-2.5 text-left text-sm text-ink-3",
+            canEdit && "hover:border-accent/50 hover:bg-hover/40 hover:text-ink-2",
+          )}
+        >
+          {canEdit ? "添加描述…（支持 Markdown 排版与粘贴图片）" : "暂无描述"}
+        </button>
       )}
-    </>
+    </section>
   );
 }
 
 function CommentBox({ taskId, members, disabled }: { taskId: string; members: UserOption[]; disabled?: boolean }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
   const mobile = useIsMobileLayout();
   const [value, setValue] = useState("");
-  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
-  const [active, setActive] = useState(0);
   const { run, pending } = useAction();
-  const matches = mention ? members.filter((m) => m.name.toLowerCase().includes(mention.query.toLowerCase())).slice(0, 6) : [];
 
-  const detect = (text: string, caret: number) => {
-    const before = text.slice(0, caret);
-    const m = /(^|\s)@([^\s@]{0,20})$/.exec(before);
-    if (m) {
-      setMention({ start: caret - m[2].length - 1, query: m[2] });
-      setActive(0);
-    } else setMention(null);
-  };
-  const pick = (u: UserOption) => {
-    if (!mention) return;
-    const caret = mention.start + 1 + mention.query.length;
-    const next = `${value.slice(0, mention.start)}@${u.name} ${value.slice(caret)}`;
-    setValue(next);
-    setMention(null);
-    const pos = mention.start + u.name.length + 2;
-    requestAnimationFrame(() => {
-      ref.current?.focus();
-      ref.current?.setSelectionRange(pos, pos);
-    });
-  };
   const submit = () => {
     if (!value.trim()) return;
     run(() => addTaskComment(taskId, value), { success: "评论已发布", onSuccess: () => setValue("") });
   };
 
   return (
-    <div className="relative">
-      <textarea
-        ref={ref}
-        rows={3}
+    <div className="space-y-1.5" data-task-comment-box>
+      <TaskRichEditor
+        taskId={taskId}
         value={value}
+        onChange={setValue}
+        members={members}
+        rows={3}
+        maxLength={20000}
+        compact
         disabled={disabled || pending}
-        placeholder={commentPlaceholder(mobile)}
-        onChange={(e) => {
-          setValue(e.target.value);
-          detect(e.target.value, e.target.selectionStart);
-        }}
-        onKeyDown={(e) => {
-          if (mention && matches.length) {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setActive((a) => (a + 1) % matches.length);
-              return;
-            }
-            if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setActive((a) => (a - 1 + matches.length) % matches.length);
-              return;
-            }
-            if (e.key === "Enter" || e.key === "Tab") {
-              e.preventDefault();
-              pick(matches[active]);
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              setMention(null);
-              return;
-            }
-          }
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-        className="w-full rounded-md border border-line-strong bg-white px-2.5 py-1.5 text-sm leading-relaxed placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
+        placeholder={`${commentPlaceholder(mobile)}（支持 Markdown 与粘贴图片）`}
+        onSubmitShortcut={submit}
+        testId="task-comment-editor"
       />
-      {mention && matches.length > 0 && (
-        <div className="absolute left-2 top-full z-30 mt-1 w-56 rounded-md bg-white p-1 shadow-pop" data-testid="mention-list">
-          {matches.map((u, i) => (
-            <button
-              key={u.id}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                pick(u);
-              }}
-              className={cn("flex h-7 w-full items-center gap-2 rounded px-2 text-left text-sm", i === active ? "bg-hover" : "hover:bg-hover")}
-            >
-              <Avatar name={u.name} color={u.avatarColor} size={18} />
-              {u.name}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="mt-1.5 flex justify-end">
-        <Button size="sm" variant="primary" loading={pending} disabled={!value.trim() || disabled} onClick={submit}>
+      <div className="flex justify-end">
+        <Button size="sm" variant="primary" loading={pending} disabled={!value.trim() || disabled} onClick={submit} data-task-comment-submit>
           发送
         </Button>
       </div>
@@ -507,9 +518,22 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         </Properties>
       </div>
 
-      <section className="mt-5">
-        <h3 className="mb-1 text-xs font-medium text-ink-2">描述</h3>
-        <InlineText readOnly={ro} multiline placeholder="添加描述…" value={t.description} onSave={(v) => save({ description: v || null })} />
+      <TaskDescriptionSection
+        taskId={t.id}
+        value={t.description}
+        members={members}
+        memberNames={memberNames}
+        canEdit={canEdit}
+        onSave={(next) => save({ description: next })}
+      />
+
+      <section className="mt-6" data-task-attachments>
+        <TaskAttachmentsPanel
+          taskId={t.id}
+          initialAttachments={detail.attachments}
+          canEdit={canEdit}
+          onChanged={() => void touchTaskAction(t.id)}
+        />
       </section>
 
       <section className="mt-6" data-task-deliverables>
@@ -652,9 +676,9 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
                     </IconButton>
                   )}
                 </div>
-                <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed">
-                  <MentionText text={c.content} names={memberNames} />
-                </p>
+                <div className="mt-1">
+                  <TaskRichContent content={c.content} memberNames={memberNames} compact />
+                </div>
               </div>
             </li>
           ))}
@@ -724,7 +748,15 @@ export function TaskDrawer({
 
   const guardContextMenuOutside = (e: { target: EventTarget | null; preventDefault: () => void }) => {
     const el = e.target instanceof HTMLElement ? e.target : null;
-    if (el?.closest("[data-global-context-menu]")) e.preventDefault();
+    if (el?.closest(OVERLAY_GUARD_SELECTOR) || document.querySelector(OVERLAY_GUARD_SELECTOR)) {
+      e.preventDefault();
+    }
+  };
+
+  const guardEscapeKey = (e: KeyboardEvent) => {
+    if (document.querySelector(OVERLAY_GUARD_SELECTOR)) {
+      e.preventDefault();
+    }
   };
 
   return (
@@ -738,6 +770,7 @@ export function TaskDrawer({
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPointerDownOutside={guardContextMenuOutside}
           onInteractOutside={guardContextMenuOutside}
+          onEscapeKeyDown={guardEscapeKey}
         >
           <TaskDetailBody
             detail={detail}

@@ -1,14 +1,23 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { UserOption } from "@/lib/crm/types";
 import { createTask, type TaskInput } from "@/app/(app)/pms/actions";
+import { TaskRichEditor } from "./task-rich-editor";
+import {
+  commitTaskDraftMedia,
+  draftAttachmentCount,
+  emptyDraftAttachments,
+  TaskDraftAttachmentsBar,
+  type DraftAttachments,
+  type PendingInlineImage,
+} from "./task-draft-attachments";
 
 type Form = {
   title: string;
@@ -43,13 +52,37 @@ export function TaskDialog({
   const params = useSearchParams();
   const blank: Form = { title: "", description: "", status: defaultStatus, priority: "MEDIUM", assigneeId: "", startDate: "", dueDate: "", estimateHours: "", milestoneId: "", typeId: types[0]?.id ?? "" };
   const [open, setOpen] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<Form>(blank);
+  const [attachments, setAttachments] = useState<DraftAttachments>(() => emptyDraftAttachments());
+  const inlineImagesRef = useRef<PendingInlineImage[]>([]);
   const { run, pending } = useAction();
+  const busy = pending || committing;
+
+  const clearInlineBlobs = () => {
+    for (const it of inlineImagesRef.current) {
+      try {
+        URL.revokeObjectURL(it.blobUrl);
+      } catch {}
+    }
+    inlineImagesRef.current = [];
+  };
+
+  const stageInlineImage = (file: File) => {
+    const blobUrl = URL.createObjectURL(file);
+    inlineImagesRef.current.push({ blobUrl, file });
+    return blobUrl;
+  };
+
   const set = (k: keyof Form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const submit = () => {
+    if (busy) return;
+    const snapDesc = form.description;
+    const snapDraft = attachments;
+    const snapInline = [...inlineImagesRef.current];
     const payload: TaskInput = {
       title: form.title,
-      description: form.description || null,
+      description: snapDesc || null,
       status: form.status as "TODO",
       priority: form.priority as "MEDIUM",
       assigneeId: form.assigneeId || null,
@@ -60,12 +93,25 @@ export function TaskDialog({
       typeId: form.typeId || null,
     };
     run(() => createTask(projectId, payload), {
+      refresh: false,
       success: "任务已创建",
       onSuccess: (d) => {
-        setOpen(false);
-        const next = new URLSearchParams(params.toString());
-        next.set("task", d.id);
-        router.replace(`${pathname}?${next}`, { scroll: false });
+        inlineImagesRef.current = [];
+        void (async () => {
+          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+            setCommitting(true);
+            try {
+              await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+            } finally {
+              setCommitting(false);
+            }
+          }
+          setOpen(false);
+          const next = new URLSearchParams(params.toString());
+          next.set("task", d.id);
+          router.replace(`${pathname}?${next}`, { scroll: false });
+          router.refresh();
+        })();
       },
     });
   };
@@ -73,7 +119,11 @@ export function TaskDialog({
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (v) setForm(blank);
+        clearInlineBlobs();
+        if (v) {
+          setForm(blank);
+          setAttachments(emptyDraftAttachments());
+        }
         setOpen(v);
       }}
     >
@@ -83,8 +133,10 @@ export function TaskDialog({
         title="新建任务"
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
-            <Button variant="primary" loading={pending} onClick={submit}>
+            <Button onClick={() => setOpen(false)} disabled={busy}>
+              取消
+            </Button>
+            <Button variant="primary" loading={busy} onClick={submit}>
               创建任务
             </Button>
           </>
@@ -98,11 +150,24 @@ export function TaskDialog({
           }}
         >
           <Field label="标题" required className="col-span-3 max-md:col-span-2">
-            <Input autoFocus value={form.title} onChange={set("title")} placeholder="要做什么？" />
+            <Input autoFocus value={form.title} onChange={set("title")} placeholder="要做什么？" disabled={busy} />
           </Field>
-          <Field label="描述" className="col-span-3 max-md:col-span-2">
-            <Textarea rows={3} value={form.description} onChange={set("description")} />
-          </Field>
+          <div className="col-span-3 max-md:col-span-2">
+            <span className="mb-1 block text-xs font-medium text-ink-2">描述</span>
+            <TaskRichEditor
+              value={form.description}
+              onChange={(description) => setForm((f) => ({ ...f, description }))}
+              onStageInlineImage={stageInlineImage}
+              rows={3}
+              maxLength={50000}
+              disabled={busy}
+              placeholder="补充说明（可选，支持 Markdown 排版与粘贴图片）"
+              testId="project-task-description-editor"
+            />
+          </div>
+          <div className="col-span-3 max-md:col-span-2">
+            <TaskDraftAttachmentsBar value={attachments} onChange={setAttachments} disabled={busy} />
+          </div>
           <Field label="状态">
             <Select value={form.status} onChange={set("status")}>
               {Object.entries(TASK_STATUS).map(([k, v]) => (

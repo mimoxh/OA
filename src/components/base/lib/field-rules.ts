@@ -132,7 +132,7 @@ const EMPTY_ONLY_OPERATORS: readonly FilterOperator[] = ["is_empty", "is_not_emp
 export function fieldFilterOperators(field: FieldDefinition): readonly FilterOperator[] {
   if (field.type === "person" && isMultiPersonField(field)) return MULTI_PERSON_OPERATORS;
   if (field.type === "created_by") return filterOperatorsFor("person");
-  if (field.type === "deliverable" || field.type === "im_source") return EMPTY_ONLY_OPERATORS;
+  if (field.type === "deliverable" || field.type === "im_source" || field.id === "sys_attachments") return EMPTY_ONLY_OPERATORS;
   if (field.type === "autonumber" || field.type === "lookup") return TEXT_OPERATORS;
   return filterOperatorsFor(effectiveFieldType(field));
 }

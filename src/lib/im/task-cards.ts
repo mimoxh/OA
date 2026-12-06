@@ -7,10 +7,14 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
+import { splitDocLinks } from "@/lib/base/core/doc-link";
+import { getDocAccess } from "@/lib/docs/access";
 import { hasPermission } from "@/lib/permissions";
 import { PERSONAL_TODO_CODE_PREFIX } from "@/lib/pms/personal";
 import * as pms from "@/lib/pms/service";
 import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
+import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
+import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
@@ -110,6 +114,10 @@ export type CreateTaskFromMessageInput = {
   /** 同时在本会话发送任务卡片，默认开启 */
   sendCard?: boolean;
   clientMsgId?: string | null;
+  /** 显式关联的云文档 ID 列表；未传且存在来源文本消息时自动提取消息中分享的云文档 */
+  docIds?: string[];
+  /** 显式关联的聊天文件列表；未传且来源消息为 IMAGE/FILE 时自动带入该消息的文件 */
+  imItems?: ImFileAttachInput[];
 };
 
 export type CreateTaskFromMessageResult = {
@@ -127,12 +135,17 @@ export type CreateTaskFromMessageResult = {
 export async function createTaskFromMessage(client: DbClient, actor: TaskCardActor, input: CreateTaskFromMessageInput): Promise<CreateTaskFromMessageResult> {
   const conv = await requireTaskConversation(client, input.conversationId, actor.id);
   let threadRootId: string | null = null;
+  let sourceMsg: { id: string; conversationId: string; type: string; content: string; text: string; links: string; recalledAt: Date | null; threadRootId: string | null } | null = null;
   if (input.messageId) {
-    const msg = await client.message.findUnique({ where: { id: input.messageId }, select: { conversationId: true, type: true, recalledAt: true, threadRootId: true } });
+    const msg = await client.message.findUnique({
+      where: { id: input.messageId },
+      select: { id: true, conversationId: true, type: true, content: true, text: true, links: true, recalledAt: true, threadRootId: true },
+    });
     if (!msg || msg.conversationId !== conv.id) throw new Error("消息不存在");
     if (msg.recalledAt) throw new Error("原消息已撤回，不能转为任务");
     if (!CONVERTIBLE_TYPES.has(msg.type)) throw new Error("该消息不支持转为任务");
     threadRootId = msg.threadRootId;
+    sourceMsg = msg;
   } else if (input.threadRootId) {
     await requireThreadRoot(client, conv.id, input.threadRootId);
     threadRootId = input.threadRootId;
@@ -158,6 +171,51 @@ export async function createTaskFromMessage(client: DbClient, actor: TaskCardAct
     sourceMessageId: input.messageId ?? null,
     sourceVisible: input.sourceVisible ?? true,
   });
+
+  // 关联资料：显式传入时按调用方选择写入；未传时从来源消息自动带入聊天图片/文件或分享的云文档
+  const attachActor = { ...actor, permissions: [...actor.permissions] };
+  let imItemsToAttach: ImFileAttachInput[] = [];
+  if (input.imItems !== undefined) {
+    imItemsToAttach = input.imItems;
+  } else if (sourceMsg && (sourceMsg.type === "IMAGE" || sourceMsg.type === "FILE")) {
+    try {
+      const parsed = JSON.parse(sourceMsg.content) as { attachmentId?: unknown } | null;
+      if (typeof parsed?.attachmentId === "string" && parsed.attachmentId) {
+        imItemsToAttach = [{ attachmentId: parsed.attachmentId, conversationId: conv.id, messageId: sourceMsg.id }];
+      }
+    } catch {}
+  }
+
+  let docIdsToAttach: string[] = [];
+  if (input.docIds !== undefined) {
+    docIdsToAttach = input.docIds;
+  } else if (sourceMsg && sourceMsg.type === "TEXT") {
+    const rawDocIds = new Set<string>();
+    try {
+      const links = JSON.parse(sourceMsg.links) as Array<{ type?: string; id?: string }> | null;
+      if (Array.isArray(links)) {
+        for (const l of links) if (l?.type === "document" && typeof l.id === "string" && l.id) rawDocIds.add(l.id);
+      }
+    } catch {}
+    for (const seg of splitDocLinks(sourceMsg.text)) {
+      if (seg.type === "doc") rawDocIds.add(seg.docId);
+    }
+    // 自动提取时静默过滤当前操作人无权或已删除/行类型的云文档，避免阻塞转任务主流程
+    for (const did of rawDocIds) {
+      const acc = await getDocAccess(attachActor, did, client);
+      if (acc && !acc.doc.deletedAt && acc.access.canView && acc.doc.kind !== "row") {
+        docIdsToAttach.push(did);
+      }
+    }
+  }
+
+  if (imItemsToAttach.length) {
+    await attachImFilesToTask(client, attachActor, task.id, imItemsToAttach);
+  }
+  if (docIdsToAttach.length) {
+    await attachDocsToTask(client, attachActor, task.id, docIdsToAttach);
+  }
+
   projectId = task.projectId;
   const project = projectId ? await client.project.findUnique({ where: { id: projectId }, select: { code: true } }) : null;
   const card =

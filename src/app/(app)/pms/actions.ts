@@ -15,6 +15,7 @@ import * as pmsService from "@/lib/pms/service";
 import { taskAudienceIds } from "@/lib/pms/task-access";
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
+import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
 
 const ROLES = ["owner", "member", "viewer"] as const;
@@ -83,14 +84,17 @@ export async function deleteProject(id: string) {
     const p = await db.project.findUnique({ where: { id } });
     if (!p) throw new Error("项目不存在");
     await assertViewProject(user, id);
-    await db.$transaction(async (tx) => {
+    const uploadPaths = await db.$transaction(async (tx) => {
       const taskIds = (await tx.task.findMany({ where: { projectId: id }, select: { id: true } })).map((t) => t.id);
+      const paths = await collectTaskUploadPaths(tx, taskIds);
       await tx.comment.deleteMany({ where: { targetType: "task", targetId: { in: taskIds } } });
       await tx.project.delete({ where: { id } });
       await audit(tx, { entityType: "project", entityId: id, action: "deleted", detail: p.name, userId: user.id });
       // 项目下的任务随项目级联删除，它们的交付物版本与文件一并清除
       await purgeRowDeliverables(tx, PMS_TASK_TABLE, taskIds);
+      return paths;
     });
+    await purgeTaskUploadFiles(uploadPaths);
     revalidatePms();
   });
 }

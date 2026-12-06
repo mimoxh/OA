@@ -14,6 +14,7 @@ import {
   Link2,
   ListChecks,
   MessageSquareText,
+  Paperclip,
   Plus,
   Search,
   Sigma,
@@ -44,7 +45,8 @@ import { DocLinkCell, TextWithDocLinks } from "./doc-link-cell";
 import { ServerRelationPicker } from "./relation-picker";
 import { baseCellValue } from "./registry";
 
-export function FieldTypeIcon({ type, className = "size-3.5" }: { type: FieldType; className?: string }) {
+export function FieldTypeIcon({ type, fieldId, className = "size-3.5" }: { type: FieldType; fieldId?: string; className?: string }) {
+  if (fieldId === "sys_attachments") return <Paperclip className={className} />;
   switch (type) {
     case "title":
     case "text":
@@ -354,6 +356,36 @@ export function BaseCell({
       return <span className="font-mono text-xs text-ink">{val.toLocaleString("zh-CN", { maximumFractionDigits: 4 })}</span>;
     }
     return <span className="truncate text-xs text-ink">{String(val)}</span>;
+  }
+
+  // 任务附件与关联资料摘要列（sys_attachments）：只读徽标，无资料时留空，点击打开任务详情抽屉
+  if (def.id === "sys_attachments") {
+    const s = row.attachments;
+    if (!s || s.total <= 0) return <span className="block min-h-[24px]" data-task-attachments-cell="empty" />;
+    const parts = [
+      s.images > 0 ? { key: "img", label: `🖼️ ${s.images}` } : null,
+      s.files > 0 ? { key: "file", label: `📄 ${s.files}` } : null,
+      s.docs > 0 ? { key: "doc", label: `📝 ${s.docs}` } : null,
+    ].filter((x): x is { key: string; label: string } => !!x);
+    return (
+      <button
+        type="button"
+        data-task-attachments-cell={row.id}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenRow?.(row.id);
+        }}
+        title="点击查看任务附件与关联资料"
+        className="inline-flex min-h-[24px] max-w-full items-center gap-1 rounded-md border border-line bg-sidebar/60 px-1.5 py-0.5 text-xs text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent"
+      >
+        {parts.map((p, idx) => (
+          <span key={p.key} className="inline-flex shrink-0 items-center gap-1">
+            {idx > 0 && <span className="text-ink-3">·</span>}
+            <span className="tabular-nums">{p.label}</span>
+          </span>
+        ))}
+      </button>
+    );
   }
 
   // Text / Number
