@@ -6,7 +6,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { canPurgeTrash, spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
-import { EmptyTrashButton, TrashRowActions } from "@/components/docs/trash-actions";
+import { EmptyTrashButton, TrashRow } from "@/components/docs/trash-actions";
 
 export default async function TrashPage() {
   const user = await requirePermission("docs:view");
@@ -55,7 +55,14 @@ export default async function TrashPage() {
               const canPurge = canPurgeTrash(r.space, user);
               const n = childCount.get(r.id) ?? 0;
               return (
-                <div key={r.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0 hover:bg-hover/40">
+                <TrashRow
+                  key={r.id}
+                  id={r.id}
+                  title={r.title || "无标题"}
+                  childCount={n}
+                  canEdit={canEdit}
+                  canPurge={canPurge}
+                >
                   <span className="text-lg leading-none">{r.icon || (r.kind === "database" ? "🗃️" : "📄")}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
@@ -88,8 +95,7 @@ export default async function TrashPage() {
                   <span className="hidden shrink-0 text-xs text-ink-3 sm:block" title={formatDateTime(r.deletedAt)}>
                     删除于 {formatRelative(r.deletedAt)}
                   </span>
-                  {canEdit && <TrashRowActions id={r.id} title={r.title || "无标题"} childCount={n} canPurge={canPurge} />}
-                </div>
+                </TrashRow>
               );
             })}
           </div>

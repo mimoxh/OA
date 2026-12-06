@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, Link2, PanelRightOpen, Plus, Trash2 } from "lucide-react";
+import { copyWithToast } from "@/lib/clipboard";
+import { ContextMenuArea } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
 import { addDays, dateCellRange, localDay } from "@/lib/docs/database/date-cells";
 import { cellValue, isCalendarProperty } from "@/lib/docs/database/engine";
@@ -12,8 +14,18 @@ import {
   type PropertyDefinition,
   type PropertyValue,
 } from "@/lib/docs/database/types";
+import { buildCalendarDayMenuItems, buildDatabaseRowMenuItems } from "../db-menu-helpers";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+const EVENT_MENU_ICONS = {
+  openDrawer: <PanelRightOpen />,
+  openTab: <ExternalLink />,
+  copyLink: <Link2 />,
+  duplicate: <Copy />,
+  createBelow: <Plus />,
+  delete: <Trash2 />,
+};
 
 interface CalendarItem {
   row: DatabaseRow;
@@ -28,6 +40,8 @@ export function CalendarView({
   canWrite,
   onOpenRow,
   onCreateRowWithProps,
+  onDuplicateRows,
+  onDeleteRows,
 }: {
   properties: PropertyDefinition[];
   view: DatabaseView;
@@ -35,6 +49,8 @@ export function CalendarView({
   canWrite: boolean;
   onOpenRow: (rowId: string) => void;
   onCreateRowWithProps: (initialProps: Record<string, PropertyValue | null>) => void;
+  onDuplicateRows: (rowIds: string[]) => void;
+  onDeleteRows: (rowIds: string[]) => void;
 }) {
   const today = useMemo(() => localDay(new Date()), []);
   const [cursor, setCursor] = useState(() => ({
@@ -98,6 +114,26 @@ export function CalendarView({
     const dt = new Date(Date.UTC(cursor.year, cursor.month + delta, 1));
     setCursor({ year: dt.getUTCFullYear(), month: dt.getUTCMonth() });
   };
+
+  const getEventMenuItems = (row: DatabaseRow, day: string) =>
+    buildDatabaseRowMenuItems(
+      {
+        row,
+        canWrite,
+        createBelowLabel: "在此日新建记录",
+      },
+      {
+        onOpenDrawer: () => onOpenRow(row.id),
+        onOpenNewTab: () => window.open(`/docs/${row.id}`, "_blank", "noopener,noreferrer"),
+        onCopyLink: () => {
+          void copyWithToast(`${location.origin}/docs/${row.id}`, "记录链接已复制");
+        },
+        onDuplicateRows,
+        onCreateBelow: canCreateOnDay ? () => onCreateRowWithProps({ [dateDef.id]: day }) : undefined,
+        onDeleteRows,
+      },
+      EVENT_MENU_ICONS,
+    );
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-white">
@@ -180,38 +216,52 @@ export function CalendarView({
                   const inMonth = Number(day.slice(5, 7)) - 1 === cursor.month;
                   const isToday = day === today;
                   return (
-                    <div
+                    <ContextMenuArea
                       key={day}
-                      className={cn(
-                        "group/day min-h-[110px] border-r border-line/60 p-1.5 last:border-r-0",
-                        !inMonth && "bg-sidebar/30",
-                      )}
+                      asChild
+                      options={{ disabled: !canCreateOnDay, contentClassName: "w-44" }}
+                      getItems={() =>
+                        buildCalendarDayMenuItems(
+                          day,
+                          { canCreateOnDay },
+                          { onCreateOnDay: (d) => onCreateRowWithProps({ [dateDef.id]: d }) },
+                          { create: <Plus /> },
+                        )
+                      }
                     >
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={cn(
-                            "flex size-6 items-center justify-center rounded-full text-xs",
-                            isToday
-                              ? "bg-accent font-semibold text-white"
-                              : inMonth
-                                ? "text-ink"
-                                : "text-ink-3",
-                          )}
-                        >
-                          {Number(day.slice(8, 10))}
-                        </span>
-                        {canCreateOnDay && (
-                          <button
-                            type="button"
-                            onClick={() => onCreateRowWithProps({ [dateDef.id]: day })}
-                            className="flex size-5 items-center justify-center rounded text-ink-3 opacity-0 hover:bg-hover hover:text-ink group-hover/day:opacity-100"
-                            title={`在 ${day} 新建记录`}
-                          >
-                            <Plus className="size-3.5" />
-                          </button>
+                      <div
+                        data-calendar-day={day}
+                        className={cn(
+                          "group/day min-h-[110px] border-r border-line/60 p-1.5 last:border-r-0",
+                          !inMonth && "bg-sidebar/30",
                         )}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span
+                            className={cn(
+                              "flex size-6 items-center justify-center rounded-full text-xs",
+                              isToday
+                                ? "bg-accent font-semibold text-white"
+                                : inMonth
+                                  ? "text-ink"
+                                  : "text-ink-3",
+                            )}
+                          >
+                            {Number(day.slice(8, 10))}
+                          </span>
+                          {canCreateOnDay && (
+                            <button
+                              type="button"
+                              onClick={() => onCreateRowWithProps({ [dateDef.id]: day })}
+                              className="flex size-5 items-center justify-center rounded text-ink-3 opacity-0 hover:bg-hover hover:text-ink group-hover/day:opacity-100"
+                              title={`在 ${day} 新建记录`}
+                            >
+                              <Plus className="size-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    </ContextMenuArea>
                   );
                 })}
               </div>
@@ -224,22 +274,29 @@ export function CalendarView({
                       {lane.map((seg) => {
                         const isSpan = seg.item.start !== seg.item.end;
                         return (
-                          <button
+                          <ContextMenuArea
                             key={`${seg.item.row.id}:${seg.colStart}`}
-                            type="button"
-                            style={{ gridColumn: `${seg.colStart + 1} / span ${seg.colSpan}` }}
-                            onClick={() => onOpenRow(seg.item.row.id)}
-                            className={cn(
-                              "pointer-events-auto flex h-5 items-center gap-1 truncate rounded px-1.5 text-left text-[11px] font-medium transition-colors",
-                              isSpan
-                                ? "bg-accent text-white hover:opacity-90"
-                                : "border border-line bg-white text-ink shadow-2xs hover:border-accent",
-                            )}
-                            title={`${seg.item.row.title || "无标题"} (${seg.item.start}${isSpan ? ` → ${seg.item.end}` : ""})`}
+                            asChild
+                            getItems={() => getEventMenuItems(seg.item.row, seg.item.start)}
+                            options={{ selectionPolicy: "include-copy", contentClassName: "w-52" }}
                           >
-                            {seg.item.row.icon && <span className="shrink-0">{seg.item.row.icon}</span>}
-                            <span className="truncate">{seg.item.row.title || "无标题"}</span>
-                          </button>
+                            <button
+                              type="button"
+                              data-calendar-event={seg.item.row.id}
+                              style={{ gridColumn: `${seg.colStart + 1} / span ${seg.colSpan}` }}
+                              onClick={() => onOpenRow(seg.item.row.id)}
+                              className={cn(
+                                "pointer-events-auto flex h-5 items-center gap-1 truncate rounded px-1.5 text-left text-[11px] font-medium transition-colors",
+                                isSpan
+                                  ? "bg-accent text-white hover:opacity-90"
+                                  : "border border-line bg-white text-ink shadow-2xs hover:border-accent",
+                              )}
+                              title={`${seg.item.row.title || "无标题"} (${seg.item.start}${isSpan ? ` → ${seg.item.end}` : ""})`}
+                            >
+                              {seg.item.row.icon && <span className="shrink-0">{seg.item.row.icon}</span>}
+                              <span className="truncate">{seg.item.row.title || "无标题"}</span>
+                            </button>
+                          </ContextMenuArea>
                         );
                       })}
                     </div>

@@ -6,13 +6,14 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlignCenterHorizontal, AlignEndHorizontal, AlignStartHorizontal, ArrowUpRight, Camera, Check, Circle, Copy, Diamond,
+  AlignCenterHorizontal, AlignEndHorizontal, AlignStartHorizontal, ArrowDownToLine, ArrowUpRight, ArrowUpToLine, Camera, Check, Circle, Copy, Diamond,
   Eraser, ExternalLink, FileText, Frame, Hand, ImageDown, ImagePlus, Images, Maximize2, Minus, MousePointer2, Pencil,
   Plus, Redo2, Square, StickyNote, TextAlignCenter, TextAlignEnd, TextAlignStart, Trash2, Type, Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button, IconButton } from "@/components/ui/button";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { ActionSheet, type SheetAction } from "@/components/mobile/action-sheet";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { useIsMobileApp } from "@/lib/mobile-bridge";
@@ -34,6 +35,12 @@ import {
 } from "@/lib/docs/whiteboard/geometry";
 import { PagePickerDialog } from "../page-picker";
 import { uploadAttachment } from "../editor/upload";
+import {
+  bringElementToFront,
+  buildWhiteboardCanvasMenuItems,
+  buildWhiteboardElementMenuItems,
+  sendElementToBack,
+} from "./whiteboard-menu-helpers";
 
 const tools: { tool: WhiteboardTool; label: string; icon: LucideIcon; key?: string }[] = [
   { tool: "select", label: "选择", icon: MousePointer2, key: "v" },
@@ -793,7 +800,105 @@ export function WhiteboardCanvas({
             if (gesture.current?.kind !== "pinch") clearGesture();
           }}
           onContextMenu={(event) => {
-            if (pointerType.current === "touch") event.preventDefault();
+            // 触屏保持原有长按 ActionSheet，避免双弹窗
+            if (pointerType.current === "touch" || mobile) {
+              if (pointerType.current === "touch") event.preventDefault();
+              return;
+            }
+            // 文字编辑态无条件放行浏览器原生菜单
+            if (editingId || editorRef.current) return;
+            if (shouldBypassContextMenu(event)) return;
+
+            const rect = event.currentTarget.getBoundingClientRect();
+            const point = pointOnBoard(
+              { x: event.clientX - rect.left, y: event.clientY - rect.top },
+              viewport,
+            );
+            const currentElements = latestElements.current;
+            const hit = hitElement(currentElements, point, pointerTolerance("mouse", viewport.scale));
+
+            if (hit) {
+              setSelection(hit.id);
+              const idx = currentElements.findIndex((item) => item.id === hit.id);
+              const items = buildWhiteboardElementMenuItems(
+                hit,
+                {
+                  readOnly,
+                  hasLinkedDoc: hit.type === "page" && refById.has(hit.documentId),
+                  isAtTop: idx === currentElements.length - 1,
+                  isAtBottom: idx === 0,
+                },
+                {
+                  onOpenDoc: () => openItem(hit),
+                  onEditText: () => openItem(hit),
+                  onDuplicate: () => {
+                    const copy = { ...offsetElement(hit, 22, 22, latestElements.current), id: randomId() };
+                    commit([...latestElements.current, copy]);
+                    setSelection(copy.id);
+                  },
+                  onBringToFront: () => {
+                    commit(bringElementToFront(latestElements.current, hit.id));
+                  },
+                  onSendToBack: () => {
+                    commit(sendElementToBack(latestElements.current, hit.id));
+                  },
+                  onDelete: () => {
+                    cancelEditor();
+                    commit(removeElement(latestElements.current, hit.id));
+                    setSelection(null);
+                  },
+                },
+                {
+                  openDoc: <ExternalLink />,
+                  editText: <Type />,
+                  duplicate: <Copy />,
+                  bringToFront: <ArrowUpToLine />,
+                  sendToBack: <ArrowDownToLine />,
+                  delete: <Trash2 />,
+                },
+              );
+              const opened = openGlobalContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                items,
+                contentClassName: "w-48",
+                preventCloseAutoFocus: true,
+              });
+              if (opened) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+              return;
+            }
+
+            const canvasItems = buildWhiteboardCanvasMenuItems(
+              { readOnly, canExportPng: !mobileApp },
+              {
+                onFitView: () => setView(fitView(latestElements.current, size.width, size.height)),
+                onAddPage: () => setPicker(true),
+                onExportPng: async () => {
+                  commitEditor();
+                  await Promise.allSettled([...images.current.values()].map((image) => image.decode()));
+                  exportWhiteboardPng(latestElements.current, refById, images.current, title);
+                },
+              },
+              {
+                fitView: <Maximize2 />,
+                addPage: <FileText />,
+                exportPng: <ImageDown />,
+              },
+            );
+            const opened = openGlobalContextMenu({
+              x: event.clientX,
+              y: event.clientY,
+              items: canvasItems,
+              contentClassName: "w-48",
+              preventCloseAutoFocus: true,
+            });
+            if (opened) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
           }}
           onKeyDown={onKeyboard}
           onDoubleClick={(event) => {

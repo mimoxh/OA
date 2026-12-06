@@ -3,16 +3,17 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, FolderKanban, GitFork, Globe, Lock, Settings2 } from "lucide-react";
 import { db } from "@/lib/db";
 import type { CurrentUser } from "@/lib/auth/dal";
-import { Avatar, AvatarStack } from "@/components/ui/avatar";
+import { AvatarStack } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Card, EmptyState, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { getSpaceAccess, isDocsAdmin } from "@/lib/docs/access";
-import { getAllActiveUsers } from "@/lib/docs/queries";
+import { getAllActiveUsers, getDocsNav } from "@/lib/docs/queries";
 import { NewDatabaseButton, NewPageButton, NewWhiteboardButton } from "@/components/docs/buttons";
+import { SpaceDocRow } from "@/components/docs/docs-home-items";
 import { SpaceActions, SpaceDeleteButton, SpaceExportButton, SpaceMembers, TemplateGallery } from "@/components/docs/space-manage";
 import { SpaceSettingsForm } from "@/components/docs/space-dialog";
-import { FormatBadge, UploadDocsButton, UploadDropZone } from "@/components/docs/upload-dialog";
+import { UploadDocsButton, UploadDropZone } from "@/components/docs/upload-dialog";
 import { parseFileMeta, uploadFormatOf } from "@/lib/docs/upload-formats";
 
 export async function SpaceHome({ user, spaceId, settings = false }: { user: CurrentUser; spaceId: string; settings?: boolean }) {
@@ -21,7 +22,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
   const { space, access } = r;
   const personal = !!space.ownerId;
 
-  const [docs, members, templates, users, project] = await Promise.all([
+  const [docs, members, templates, users, project, nav] = await Promise.all([
     db.document.findMany({
       where: { spaceId, deletedAt: null, isTemplate: false, kind: { not: "row" } },
       orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
@@ -46,7 +47,11 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
     }),
     access.canManage && !personal ? getAllActiveUsers() : Promise.resolve([]),
     db.project.findUnique({ where: { spaceId }, select: { id: true, name: true } }),
+    settings ? Promise.resolve(null) : getDocsNav(user),
   ]);
+  const favoriteSet = new Set(nav?.favoriteIds ?? []);
+  const moveSpaces = nav?.spaces ?? [];
+  const moveDocs = nav?.docs ?? [];
 
   const fileIds = docs.filter((d) => d.kind === "file").map((d) => d.id);
   const fileFormats = new Map(
@@ -218,27 +223,19 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
               ) : (
                 <div className="overflow-hidden rounded-lg border border-line">
                   {ordered.map(({ doc: d, depth }) => (
-                    <Link
+                    <SpaceDocRow
                       key={d.id}
-                      href={`/docs/${d.id}`}
-                      className="flex h-10 items-center gap-2 border-b border-line px-3 last:border-b-0 hover:bg-hover/60"
-                    >
-                      <span style={{ width: depth * 20 }} className="shrink-0" />
-                      <span className="text-base leading-none">{d.icon || (d.kind === "database" ? "🗃️" : "📄")}</span>
-                      <span className="min-w-0 flex-1 truncate text-sm text-ink">{d.title || "无标题"}</span>
-                      {d.kind === "database" && <Badge color="blue">多维表格</Badge>}
-                      {d.kind === "whiteboard" && <Badge color="blue">白板</Badge>}
-                      {d.kind === "file" && <FormatBadge family={fileFormats.get(d.id)?.family} label={fileFormats.get(d.id)?.badge ?? "FILE"} />}
-                      {d.updatedBy && (
-                        <span className="hidden shrink-0 items-center gap-1 text-xs text-ink-3 sm:flex">
-                          <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={16} />
-                          {d.updatedBy.name}
-                        </span>
-                      )}
-                      <span className="w-20 shrink-0 text-right text-xs text-ink-3" title={formatDateTime(d.updatedAt)}>
-                        {formatRelative(d.updatedAt)}
-                      </span>
-                    </Link>
+                      doc={{ id: d.id, title: d.title, icon: d.icon, kind: d.kind, spaceId: space.id, parentId: d.parentId }}
+                      depth={depth}
+                      fileFormat={fileFormats.get(d.id) ?? null}
+                      updatedBy={d.updatedBy}
+                      updatedRelative={formatRelative(d.updatedAt)}
+                      updatedDateTime={formatDateTime(d.updatedAt)}
+                      canEdit={access.canEdit}
+                      favorite={favoriteSet.has(d.id)}
+                      moveSpaces={moveSpaces}
+                      moveDocs={moveDocs}
+                    />
                   ))}
                 </div>
               )}

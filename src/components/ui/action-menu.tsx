@@ -77,7 +77,7 @@ export function hasActionableItems(items: ActionMenuItem[]): boolean {
  * 清洗菜单项：
  * 1. 递归过滤 hidden: true；
  * 2. 若 sub 清洗后的 children 不含任何有效 item/custom/sub，则自动移除该 sub；
- * 3. 自动折叠连续 separator 并去除首尾 separator。
+ * 3. 自动移除后继无有效操作项的孤立 label，折叠连续 separator 并去除首尾 separator。
  */
 export function normalizeActionItems(items: ActionMenuItem[]): ActionMenuItem[] {
   const filtered: ActionMenuItem[] = [];
@@ -93,9 +93,24 @@ export function normalizeActionItems(items: ActionMenuItem[]): ActionMenuItem[] 
   }
 
   const out: ActionMenuItem[] = [];
-  for (const item of filtered) {
+  for (let i = 0; i < filtered.length; i++) {
+    const item = filtered[i];
     if (item.kind === "separator") {
       if (out.length === 0 || out[out.length - 1]?.kind === "separator") continue;
+      out.push(item);
+      continue;
+    }
+    if (item.kind === "label") {
+      let hasFollowingAction = false;
+      for (let j = i + 1; j < filtered.length; j++) {
+        const next = filtered[j];
+        if (next.kind === "separator" || next.kind === "label") break;
+        hasFollowingAction = true;
+        break;
+      }
+      if (!hasFollowingAction) continue;
+      out.push(item);
+      continue;
     }
     out.push(item);
   }

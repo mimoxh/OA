@@ -1,15 +1,27 @@
 "use client";
 
 import "./editor.css";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { Range } from "@tiptap/core";
+import { CellSelection } from "@tiptap/pm/tables";
 import { Placeholder } from "@tiptap/extensions";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import type * as Y from "yjs";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Combine,
+  Heading,
+  Minus,
+  Trash2,
+} from "lucide-react";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { COLLAB_FIELD, createSchemaExtensions } from "@/lib/docs/schema";
 import { SlashCommand, buildSlashItems, mentionSuggestion, type MentionItem } from "./suggestion";
 import { WikiLinkSuggestion } from "./wikilink-suggestion";
@@ -18,6 +30,23 @@ import { InlineAiPanel, type InlineAiRequest } from "./inline-ai";
 import { FileAttachmentView } from "./file-attachment";
 import { DatabaseViewExtension } from "./database-view-node";
 import { WhiteboardViewExtension } from "./whiteboard-view-node";
+import {
+  buildEditorTableMenuItems,
+  classifyEditorContextTarget,
+  runEditorTableCommand,
+} from "./editor-menu-helpers";
+
+const TABLE_MENU_ICONS = {
+  addRowBefore: <ArrowUp />,
+  addRowAfter: <ArrowDown />,
+  addColumnBefore: <ArrowLeft />,
+  addColumnAfter: <ArrowRight />,
+  mergeOrSplit: <Combine />,
+  toggleHeaderRow: <Heading />,
+  deleteRow: <Minus />,
+  deleteColumn: <Minus />,
+  deleteTable: <Trash2 />,
+};
 
 export type EditorCallbacks = {
   onCommentClick: (id: string) => void;
@@ -162,10 +191,80 @@ export function CollabEditor({
     return () => onReady(null);
   }, [editor, onReady]);
 
+  const handleEditorContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!editor || !editable || event.shiftKey) return;
+      const domSel = typeof window !== "undefined" ? window.getSelection() : null;
+      const hasDomSelection = !!domSel && !domSel.isCollapsed;
+      const hasPmTextSelection =
+        !editor.state.selection.empty && !(editor.state.selection instanceof CellSelection);
+      if (hasDomSelection || hasPmTextSelection) return;
+      if (
+        shouldBypassContextMenu(event, {
+          disabled: !editable,
+          allowInsideEditable: true,
+          selectionPolicy: "native",
+        })
+      ) {
+        return;
+      }
+
+      const target =
+        event.target instanceof HTMLElement
+          ? event.target
+          : ((event.target as Node | null)?.parentElement ?? null);
+      const kind = classifyEditorContextTarget({
+        editable,
+        shiftKey: event.shiftKey,
+        hasTextSelection: hasDomSelection || hasPmTextSelection,
+        target,
+      });
+      // 普通段落等非定向节点：直接返回，100% 放行原生右键菜单
+      if (kind !== "table-cell") return;
+
+      // 将光标定位至右击的单元格（保留多格 CellSelection 以便合并单元格）
+      if (!(editor.state.selection instanceof CellSelection)) {
+        const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (coords) {
+          editor.commands.setTextSelection(coords.pos);
+        } else {
+          const cellEl = target?.closest("td, th");
+          if (cellEl) {
+            try {
+              const pos = editor.view.posAtDOM(cellEl, 0);
+              editor.commands.setTextSelection(pos);
+            } catch {}
+          }
+        }
+      }
+
+      const items = buildEditorTableMenuItems(
+        (cmd) => {
+          runEditorTableCommand(editor, cmd);
+        },
+        TABLE_MENU_ICONS,
+      );
+      const opened = openGlobalContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        items,
+        contentClassName: "w-48",
+        preventCloseAutoFocus: true,
+      });
+      if (opened) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    [editor, editable],
+  );
+
   if (!editor) return null;
   return (
     <>
-      <EditorContent editor={editor} />
+      <div onContextMenu={handleEditorContextMenu}>
+        <EditorContent editor={editor} />
+      </div>
       <BubbleToolbar editor={editor} onComment={(sel) => cb.current.onAddComment(sel)} onAi={(sel) => setAiReq({ ...sel, key: Date.now() })} />
       {editable && <TableToolbar editor={editor} />}
       {aiReq && <InlineAiPanel key={aiReq.key} editor={editor} docId={docId} request={aiReq} editable={editable} onClose={closeAi} />}

@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { INLINE_AI_ACTIONS, INLINE_AI_MAX_INPUT, type InlineAiAction } from "@/lib/ai/shared";
 import { selectionText } from "./inline-ai";
+import { EDITOR_TABLE_COMMANDS, runEditorTableCommand } from "./editor-menu-helpers";
 
 function Btn({ active, onClick, title, children, className }: { active?: boolean; onClick: () => void; title: string; children: ReactNode; className?: string }) {
   return (
@@ -254,9 +255,13 @@ export function BubbleToolbar({
   );
 }
 
-/** 光标位于表格内时显示的表格操作栏 */
+/** 光标位于表格内时显示的表格操作栏（与表格单元格右键菜单同源） */
 export function TableToolbar({ editor }: { editor: Editor }) {
-  const run = (fn: (e: Editor) => boolean) => () => fn(editor);
+  const insertCmds = EDITOR_TABLE_COMMANDS.filter((c) => c.group === "insert");
+  const deleteRowColCmds = EDITOR_TABLE_COMMANDS.filter((c) => c.key === "deleteRow" || c.key === "deleteColumn");
+  const structureCmds = EDITOR_TABLE_COMMANDS.filter((c) => c.group === "structure");
+  const deleteTableCmd = EDITOR_TABLE_COMMANDS.find((c) => c.key === "deleteTable")!;
+
   return (
     <BubbleMenu
       editor={editor}
@@ -272,33 +277,28 @@ export function TableToolbar({ editor }: { editor: Editor }) {
       className="z-30"
     >
       <div className="flex items-center rounded-lg border border-line bg-white p-0.5 text-[12px] shadow-pop">
-        <Btn title="在上方插入行" onClick={run((e) => e.chain().focus().addRowBefore().run())}>
-          上方插行
-        </Btn>
-        <Btn title="在下方插入行" onClick={run((e) => e.chain().focus().addRowAfter().run())}>
-          下方插行
-        </Btn>
-        <Btn title="在左侧插入列" onClick={run((e) => e.chain().focus().addColumnBefore().run())}>
-          左侧插列
-        </Btn>
-        <Btn title="在右侧插入列" onClick={run((e) => e.chain().focus().addColumnAfter().run())}>
-          右侧插列
-        </Btn>
+        {insertCmds.map((c) => (
+          <Btn key={c.key} title={c.title} onClick={() => runEditorTableCommand(editor, c.key)}>
+            {c.toolbarLabel}
+          </Btn>
+        ))}
         <Sep />
-        <Btn title="删除当前行" onClick={run((e) => e.chain().focus().deleteRow().run())}>
-          删除行
-        </Btn>
-        <Btn title="删除当前列" onClick={run((e) => e.chain().focus().deleteColumn().run())}>
-          删除列
-        </Btn>
+        {deleteRowColCmds.map((c) => (
+          <Btn key={c.key} title={c.title} onClick={() => runEditorTableCommand(editor, c.key)}>
+            {c.toolbarLabel}
+          </Btn>
+        ))}
         <Sep />
-        <Btn title="切换表头行" onClick={run((e) => e.chain().focus().toggleHeaderRow().run())}>
-          表头
-        </Btn>
-        <Btn title="合并或拆分单元格" onClick={run((e) => e.chain().focus().mergeOrSplit().run())}>
-          合并/拆分
-        </Btn>
-        <Btn title="删除表格" onClick={run((e) => e.chain().focus().deleteTable().run())} className="text-danger hover:text-danger">
+        {structureCmds.map((c) => (
+          <Btn key={c.key} title={c.title} onClick={() => runEditorTableCommand(editor, c.key)}>
+            {c.toolbarLabel}
+          </Btn>
+        ))}
+        <Btn
+          title={deleteTableCmd.title}
+          onClick={() => runEditorTableCommand(editor, deleteTableCmd.key)}
+          className="text-danger hover:text-danger"
+        >
           <Trash2 />
         </Btn>
       </div>

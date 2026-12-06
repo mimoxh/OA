@@ -1,6 +1,7 @@
 "use client";
 
 import { Slot } from "radix-ui";
+import { Copy } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -11,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
+import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { hasActionableItems, normalizeActionItems, renderActionMenuNodes, type ActionMenuItem } from "./action-menu";
 import { Menu, MenuContent, MenuTrigger } from "./menu";
@@ -82,10 +84,23 @@ function isTouchContextEvent(nativeEvent?: Event): boolean {
 function isEditableElement(el: ElementLike | null): boolean {
   if (!el) return false;
   if (el.isContentEditable === true) return true;
-  if (typeof el.closest === "function") {
-    return Boolean(el.closest(EDITABLE_SELECTOR));
+  if (typeof el.closest !== "function") return false;
+  const editable = el.closest(EDITABLE_SELECTOR) as ElementLike | null;
+  if (!editable) return false;
+  if (typeof editable.matches === "function" && editable.matches("input, textarea, select")) {
+    return true;
   }
-  return false;
+  // 允许 .ProseMirror / contenteditable 内部的非编辑岛（如内嵌多维表格、白板、附件卡片）触发自定义右键菜单
+  const nonEditable = el.closest('[contenteditable="false"]') as ElementLike | null;
+  if (
+    nonEditable &&
+    nonEditable !== editable &&
+    typeof editable.contains === "function" &&
+    editable.contains(nonEditable)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function selectionInsideContainer(sel: Selection, container: EventTarget | null | undefined): boolean {
@@ -285,7 +300,30 @@ export function useContextMenuProps<T extends HTMLElement = HTMLElement>(
     if (shouldBypassContextMenu(event, opts)) return;
 
     const ctx = extractContextMenuContext(event as unknown as ReactMouseEvent<HTMLElement>);
-    const items = getItemsRef.current(ctx);
+    const rawItems = getItemsRef.current(ctx);
+    const hasExplicitCopySelection = rawItems.some(
+      (item) =>
+        !item.hidden &&
+        (item.kind === undefined || item.kind === "item") &&
+        (item.key === "copy-sel" || item.key === "copy-selection" || item.key === "__ctx_copy_selection" || item.label === "复制选中文字"),
+    );
+    const items: ActionMenuItem[] =
+      opts?.selectionPolicy === "include-copy" && ctx.selectionText && !hasExplicitCopySelection
+        ? [
+            {
+              key: "__ctx_copy_selection",
+              label: "复制选中文字",
+              shortcut: "⌘C",
+              icon: <Copy />,
+              sheetVisible: false,
+              onSelect: () => {
+                void copyWithToast(ctx.selectionText, "已复制选中文字");
+              },
+            },
+            { kind: "separator", key: "__ctx_copy_selection_sep" },
+            ...rawItems,
+          ]
+        : rawItems;
     const opened = openGlobalContextMenu({
       x: event.clientX,
       y: event.clientY,
