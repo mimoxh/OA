@@ -1,0 +1,148 @@
+// BaseWorkspace 的静态渲染：小表与今天一致、大表窗口化、服务端模式的新字段类型与个人视图
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BaseWorkspace } from "@/components/base/base-workspace";
+import type { WorkspaceClient, WorkspacePayload } from "@/components/base/lib/table-client";
+import type { FieldDefinition, RowDTO, ViewDefinition, ViewType } from "@/lib/base/core/types";
+
+const tableView = {
+  id: "v1",
+  name: "表格",
+  type: "table" as const,
+  filters: [],
+  sorts: [],
+  hiddenPropertyIds: [],
+  propertyOrder: [] as string[],
+  widths: {},
+};
+
+const row = (id: string, extra: Partial<RowDTO> = {}): RowDTO => ({
+  id,
+  title: `行${id}`,
+  icon: null,
+  cover: null,
+  sortOrder: 0,
+  properties: {},
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  relations: {},
+  computed: {},
+  ...extra,
+});
+
+function payload(rows: RowDTO[], fields: FieldDefinition[], views: WorkspacePayload["views"], mode: "doc" | "base"): WorkspacePayload {
+  return {
+    table: {
+      tableKind: mode,
+      tableRef: mode === "doc" ? "doc1" : "pms.task",
+      name: "测试表",
+      icon: null,
+      source: mode === "doc" ? "doc" : "entity",
+      entityKey: null,
+      appKey: mode === "base" ? "pms" : null,
+      fields,
+      revision: 1,
+      rowAcl: {},
+      canWrite: true,
+      canManage: true,
+    },
+    views,
+    members: [
+      { id: "u1", name: "张三", avatar: null },
+      { id: "u2", name: "李四", avatar: null },
+    ] as unknown as WorkspacePayload["members"],
+    relatedTables: {},
+    page: { rows, total: rows.length, nextCursor: null },
+    currentUserId: "u1",
+  };
+}
+
+function fakeClient(mode: "client" | "server"): WorkspaceClient {
+  return {
+    mode,
+    features: {
+      personalViews: mode === "server",
+      viewTypes: ["table", "board", "calendar", "gallery"] as readonly ViewType[],
+      fieldTypes: ["text"],
+      multiPerson: mode === "server",
+      trashRows: mode === "client",
+    },
+    table: { tableKind: mode === "client" ? "doc" : "base", tableRef: "t" },
+    load: () => Promise.reject(new Error("not needed")),
+    query: () => Promise.reject(new Error("not needed")),
+    getRows: () => Promise.resolve([]),
+    createRow: () => Promise.reject(new Error("not needed")),
+    updateRow: () => Promise.reject(new Error("not needed")),
+    removeRows: () => Promise.resolve([]),
+    saveView: (v: ViewDefinition) => Promise.resolve(v),
+    removeView: () => Promise.resolve(),
+    saveFields: () => Promise.reject(new Error("not needed")),
+  } as unknown as WorkspaceClient;
+}
+
+const count = (html: string, needle: string) => html.split(needle).length - 1;
+
+describe("BaseWorkspace 渲染", () => {
+  it("云文档形态（client 模式 3 行）：行、视图页签齐全，不启用窗口化，无草稿条", () => {
+    const fields: FieldDefinition[] = [
+      { id: "title", name: "标题", type: "title" },
+      { id: "t1", name: "文本", type: "text" },
+    ];
+    const pl = payload([row("r1"), row("r2"), row("r3")], fields, [{ ...tableView }], "doc");
+    const html = renderToStaticMarkup(
+      createElement(BaseWorkspace, { client: fakeClient("client"), initialPayload: pl }),
+    );
+    assert.equal(count(html, "data-db-row="), 3);
+    assert.ok(html.includes("data-view-tab=\"v1\""), "有视图页签");
+    assert.ok(!html.includes("data-db-virtual"), "小表不窗口化");
+    assert.ok(!html.includes("data-view-draft-bar"), "干净视图无草稿条");
+  });
+
+  it("2 万行（client 模式）：启用窗口化，DOM 里只有几十行，底部垫片存在", () => {
+    const fields: FieldDefinition[] = [{ id: "title", name: "标题", type: "title" }];
+    const rows = Array.from({ length: 20_000 }, (_, i) => row(`r${i}`));
+    const pl = payload(rows, fields, [{ ...tableView }], "doc");
+    const html = renderToStaticMarkup(
+      createElement(BaseWorkspace, { client: fakeClient("client"), initialPayload: pl }),
+    );
+    assert.ok(html.includes('data-db-virtual="true"'), "启用窗口化");
+    assert.ok(count(html, "data-db-row=") < 80, `渲染行数=${count(html, "data-db-row=")}`);
+    assert.ok(html.includes('data-db-spacer="bottom"'), "底部垫片");
+  });
+
+  it("服务端模式：系统锁 / 自动编号 / 多位人员 / 消息来源 / 预置与个人视图", () => {
+    const fields: FieldDefinition[] = [
+      { id: "title", name: "标题", type: "title" },
+      { id: "status", name: "状态", type: "select", system: { key: "status", lock: "full" }, options: [] },
+      { id: "code", name: "编号", type: "autonumber" },
+      { id: "owners", name: "负责人", type: "person", person: { multiple: true } },
+      { id: "src", name: "来源", type: "im_source" },
+    ];
+    const rows = [
+      row("r1", {
+        code: "TSK-12",
+        properties: { owners: ["u1", "u2"] },
+        imSource: { conversationId: "conv1", messageId: null, visible: true },
+      }),
+    ];
+    const views: WorkspacePayload["views"] = [
+      { ...tableView, preset: true },
+      { ...tableView, id: "v2", name: "我的", scope: "personal", ownerId: "u1" },
+    ];
+    const pl = payload(rows, fields, views, "base");
+    const html = renderToStaticMarkup(
+      createElement(BaseWorkspace, {
+        client: fakeClient("server"),
+        initialPayload: pl,
+        rowHref: () => null,
+      }),
+    );
+    assert.ok(html.includes("data-db-col-lock=\"status\""), "系统字段锁标记");
+    assert.ok(html.includes("TSK-12"), "自动编号");
+    assert.ok(html.includes("张三") && html.includes("李四"), "多位人员都渲染");
+    assert.ok(html.includes("查看来源对话"), "消息来源链接");
+    assert.ok(html.includes('data-view-scope="personal"'), "个人视图页签标记");
+  });
+});

@@ -1,0 +1,1206 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ArrowUpDown,
+  Calendar,
+  ChartGantt,
+  Columns3,
+  Copy,
+  Filter,
+  Kanban,
+  LayoutGrid,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Table2,
+  Trash2,
+  UserRound,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { ContextMenuArea } from "@/components/ui/context-menu";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import type { ActionMenuItem } from "@/components/ui/action-menu";
+import { cn } from "@/lib/utils";
+import { makeId } from "@/lib/docs/database/engine";
+import {
+  VIEW_TYPE_LABEL,
+  flatFilters,
+  type AggregateFunction,
+  type PropertyValue,
+} from "@/lib/docs/database/types";
+import type {
+  FieldDefinition,
+  RowDTO,
+  ViewDefinition,
+  ViewType,
+} from "@/lib/base/core/types";
+import { RowDrawer } from "@/components/docs/database/row-drawer";
+import { FieldEditorDialog } from "./field-dialog";
+import { FieldsPanel, FilterPanel, SortPanel } from "./toolbar-panels";
+import { BoardView } from "./views/board-view";
+import { CalendarView } from "./views/calendar-view";
+import { GalleryView } from "./views/gallery-view";
+import { GanttView } from "./views/gantt-view";
+import { TableView } from "./views/table-view";
+import { useTableData } from "./use-table-data";
+import { activeFields, isCalendarField, isGroupableField } from "./lib/engine-bridge";
+import { fieldFilterOperators } from "./lib/field-rules";
+import {
+  TableClientError,
+  type WorkspaceClient,
+  type WorkspacePayload,
+  type WorkspaceView,
+} from "./lib/table-client";
+import {
+  canManageSharedViews,
+  clearViewDraft,
+  cloneView,
+  effectiveView,
+  isPresetView,
+  isViewDirty,
+  newViewScope,
+  partitionViews,
+  setViewDraft,
+  toPersonalView,
+  viewPersistMode,
+  viewSaveTargets,
+  viewScopeOf,
+  viewTabActions,
+  type ViewAccess,
+  type ViewDrafts,
+} from "./lib/view-state";
+
+function ViewTypeIcon({ type, className = "size-3.5" }: { type: ViewType; className?: string }) {
+  switch (type) {
+    case "table":
+      return <Table2 className={className} />;
+    case "board":
+      return <Kanban className={className} />;
+    case "calendar":
+      return <Calendar className={className} />;
+    case "gallery":
+      return <LayoutGrid className={className} />;
+    case "gantt":
+      return <ChartGantt className={className} />;
+  }
+}
+
+function viewTypeLabel(type: ViewType): string {
+  return type === "gantt" ? "甘特" : VIEW_TYPE_LABEL[type];
+}
+
+export interface WorkspaceApi {
+  payload: WorkspacePayload;
+  visibleRows: RowDTO[];
+  allRows: RowDTO[];
+  reload: () => Promise<void>;
+  saveFields: (fields: FieldDefinition[], views?: ViewDefinition[]) => Promise<FieldDefinition[] | null>;
+}
+
+export interface BaseWorkspaceProps {
+  client: WorkspaceClient;
+  initialPayload?: WorkspacePayload;
+  initialViewId?: string | null;
+  compact?: boolean;
+  /** 缺省用 payload.currentUserId */
+  currentUserId?: string | null;
+  onActiveViewChange?: (viewId: string) => void;
+  /** 行的整页链接；缺省时隐藏「在新标签页整页打开」「复制记录链接」与抽屉里的文档链接 */
+  rowHref?: (row: RowDTO) => string | null;
+  /** 宿主接管行详情时返回 true，跳过内置抽屉 */
+  onOpenRow?: (row: RowDTO) => boolean | void;
+  /** 渲染在右侧工具栏「历史 / 数据」的位置（刷新按钮之前） */
+  toolbarExtra?: (api: WorkspaceApi) => ReactNode;
+  /** 渲染在内置对话框之后 */
+  extraDialogs?: (api: WorkspaceApi) => ReactNode;
+  subscribeReload?: (reload: () => void) => () => void;
+  loadingText?: string;
+  missingText?: string;
+}
+
+export function BaseWorkspace({
+  client,
+  initialPayload,
+  initialViewId,
+  compact = false,
+  currentUserId,
+  onActiveViewChange,
+  rowHref,
+  onOpenRow,
+  toolbarExtra,
+  extraDialogs,
+  subscribeReload,
+  loadingText = "正在加载多维表格…",
+  missingText = "多维表格不存在或无访问权限",
+}: BaseWorkspaceProps) {
+  const [activeViewId, setActiveViewId] = useState<string>(
+    initialViewId ?? initialPayload?.views[0]?.id ?? "",
+  );
+  const [drafts, setDrafts] = useState<ViewDrafts>({});
+  const [openPopover, setOpenPopover] = useState<"filter" | "sort" | "fields" | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [drawerRowId, setDrawerRowId] = useState<string | null>(null);
+  const [propDialog, setPropDialog] = useState<{ open: boolean; editing: FieldDefinition | null }>({
+    open: false,
+    editing: null,
+  });
+  const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+
+  // 当前用户 id：prop 优先，其次异步加载到的 payload.currentUserId（渲染期收敛同步），最后 initialPayload
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(initialPayload?.currentUserId ?? null);
+  const userId = currentUserId ?? loadedUserId;
+
+  // 视图列表是 workspace 的权威状态；重载 / 结构保存带来的新引用才被采用，
+  // 行补丁（client 模式）保留 views 引用，不会冲掉乐观更新
+  const [payloadViews, setPayloadViews] = useState<WorkspaceView[]>(initialPayload?.views ?? []);
+
+  const visibleViews = useMemo(() => {
+    const { shared, personal } = partitionViews(payloadViews, userId);
+    return [...shared, ...personal];
+  }, [payloadViews, userId]);
+
+  const baseActiveView = useMemo(() => {
+    return visibleViews.find((v) => v.id === activeViewId) ?? visibleViews[0] ?? null;
+  }, [visibleViews, activeViewId]);
+
+  const activeView = useMemo(
+    () => (baseActiveView ? effectiveView(baseActiveView, drafts) : null),
+    [baseActiveView, drafts],
+  );
+
+  const data = useTableData({
+    client,
+    initialPayload,
+    view: activeView,
+    userId,
+  });
+  const payload = data.payload;
+
+  // 视图与用户 id 在渲染期同步（收敛于相等）：异步加载到达的当帧就有视图，不闪「多维表格不存在」
+  const [syncedViews, setSyncedViews] = useState<readonly unknown[] | undefined>(initialPayload?.views);
+  if (payload && payload.views !== syncedViews) {
+    setSyncedViews(payload.views);
+    setPayloadViews(payload.views);
+  }
+  if (payload?.currentUserId && payload.currentUserId !== loadedUserId) {
+    setLoadedUserId(payload.currentUserId);
+  }
+
+  // activeViewId 失效（视图被删 / 重载后缺失）时回落到第一个视图（渲染期调整，收敛于相等）
+  if (baseActiveView && activeViewId !== baseActiveView.id) {
+    setActiveViewId(baseActiveView.id);
+  }
+
+  const table = payload?.table ?? null;
+  const canWrite = table?.canWrite ?? false;
+  const canManage = table?.canManage ?? false;
+  const access: ViewAccess = useMemo(
+    () => ({
+      mode: client.mode,
+      personalViews: client.features.personalViews,
+      canWrite,
+      canManage,
+      userId,
+    }),
+    [client.mode, client.features.personalViews, canWrite, canManage, userId],
+  );
+  const manageShared = canManageSharedViews(access);
+  const canTweakView = canWrite || client.features.personalViews;
+
+  const reload = data.reload;
+
+  useEffect(() => {
+    if (!subscribeReload) return;
+    return subscribeReload(() => void reload());
+  }, [subscribeReload, reload]);
+
+  // ── 结构错误的统一处理：409 冲突提示并刷新 ──
+  const handleSchemaError = useCallback(
+    async (e: unknown) => {
+      if (e instanceof TableClientError) {
+        if (e.status === 409) {
+          toast.error(e.message || "结构冲突，已自动刷新");
+          await reload();
+        } else {
+          toast.error(e.message || "保存结构失败");
+        }
+      } else {
+        toast.error(e instanceof Error ? e.message : "保存结构失败");
+      }
+      throw e;
+    },
+    [reload],
+  );
+
+  const saveFields = useCallback(
+    async (fields: FieldDefinition[], views?: ViewDefinition[]) => {
+      try {
+        return await data.saveFields(fields, views);
+      } catch (e) {
+        await handleSchemaError(e);
+        return null;
+      }
+    },
+    [data, handleSchemaError],
+  );
+
+  // ── 视图更新：auto 直接落库；draft 只写会话草稿 ──
+  const updateActiveView = useCallback(
+    (updater: (v: ViewDefinition) => ViewDefinition) => {
+      if (!baseActiveView || !activeView) return;
+      const next = updater(activeView);
+      const mode = viewPersistMode(baseActiveView, access);
+      if (mode === "auto") {
+        setPayloadViews((prev) => prev.map((v) => (v.id === next.id ? (next as WorkspaceView) : v)));
+        void client.saveView(next).catch((e) => {
+          void handleSchemaError(e).catch(() => {});
+        });
+      } else {
+        setDrafts((prev) => setViewDraft(prev, baseActiveView, next));
+      }
+    },
+    [baseActiveView, activeView, access, client, handleSchemaError],
+  );
+
+  const upsertViewLocal = useCallback((view: WorkspaceView, afterViewId?: string) => {
+    setPayloadViews((prev) => {
+      const idx = prev.findIndex((v) => v.id === view.id);
+      if (idx >= 0) return prev.map((v) => (v.id === view.id ? view : v));
+      const next = [...prev];
+      const afterIdx = afterViewId ? next.findIndex((v) => v.id === afterViewId) : -1;
+      next.splice(afterIdx >= 0 ? afterIdx + 1 : next.length, 0, view);
+      return next;
+    });
+  }, []);
+
+  const handleSelectView = (vid: string) => {
+    setActiveViewId(vid);
+    onActiveViewChange?.(vid);
+  };
+
+  const handleCreateView = async (type: ViewType) => {
+    const scope = newViewScope(access);
+    if (!table || !scope) return;
+    const activeProps = activeFields(table.fields);
+    const groupProp = activeProps.find((p) => isGroupableField(p));
+    const dateProp = activeProps.find((p) => isCalendarField(p));
+    const newView: WorkspaceView = {
+      id: makeId("view"),
+      name: `${viewTypeLabel(type)}视图`,
+      type,
+      scope,
+      ownerId: scope === "personal" ? userId : undefined,
+      ...(type === "board" && groupProp ? { groupPropertyId: groupProp.id } : {}),
+      ...((type === "calendar" || type === "gantt") && dateProp ? { datePropertyId: dateProp.id } : {}),
+      filters: [],
+      sorts: [],
+      hiddenPropertyIds: [],
+      propertyOrder: activeProps.filter((p) => p.type !== "title").map((p) => p.id),
+      widths: {},
+    };
+    try {
+      const saved = await client.saveView(newView, scope);
+      upsertViewLocal({ ...newView, ...saved });
+      handleSelectView(newView.id);
+    } catch (e) {
+      void handleSchemaError(e).catch(() => {});
+    }
+  };
+
+  const handleRenameView = (v: ViewDefinition) => {
+    setRenamingView({ id: v.id, name: v.name });
+  };
+
+  const submitRenameView = async () => {
+    if (!renamingView) return;
+    const next = renamingView.name.trim();
+    const target = payloadViews.find((v) => v.id === renamingView.id);
+    setRenamingView(null);
+    if (!target || !next || next === target.name) return;
+    const renamed = { ...target, name: next };
+    try {
+      const saved = await client.saveView(renamed, viewScopeOf(target));
+      upsertViewLocal({ ...renamed, ...saved });
+      toast.success("视图已重命名");
+    } catch (e) {
+      void handleSchemaError(e).catch(() => {});
+    }
+  };
+
+  const handleDuplicateView = async (v: WorkspaceView) => {
+    const actions = viewTabActions(v, access, partitionViews(payloadViews, userId).shared.length);
+    if (!actions.duplicate) return;
+    try {
+      if (manageShared) {
+        const copy: WorkspaceView = {
+          ...cloneView(v, makeId("view")),
+          scope: "shared",
+        };
+        delete copy.ownerId;
+        delete copy.preset;
+        const saved = await client.saveView(copy, "shared", { afterViewId: v.id });
+        upsertViewLocal({ ...copy, ...saved }, v.id);
+        handleSelectView(copy.id);
+        toast.success(`已复制视图「${copy.name}」`);
+      } else {
+        // 非管理员：复制为自己的个人视图
+        const copy = toPersonalView(v, { id: makeId("view"), userId, name: `${v.name}（副本）` });
+        const saved = await client.saveView(copy, "personal");
+        upsertViewLocal({ ...copy, ...saved });
+        handleSelectView(copy.id);
+        toast.success(`已复制视图「${copy.name}」`);
+      }
+    } catch (e) {
+      void handleSchemaError(e).catch(() => {});
+    }
+  };
+
+  const handleDeleteView = async (viewId: string) => {
+    const target = payloadViews.find((v) => v.id === viewId);
+    if (!target) return;
+    try {
+      await client.removeView(viewId);
+      setPayloadViews((prev) => prev.filter((v) => v.id !== viewId));
+      setDrafts((prev) => clearViewDraft(prev, viewId));
+      if (activeViewId === viewId) {
+        const rest = visibleViews.filter((v) => v.id !== viewId);
+        if (rest[0]) handleSelectView(rest[0].id);
+      }
+    } catch (e) {
+      void handleSchemaError(e).catch(() => {});
+    }
+  };
+
+  const handleFilterByProperty = (prop: FieldDefinition) => {
+    if (!activeView) return;
+    const ops = fieldFilterOperators(prop);
+    const existing = flatFilters(activeView.filters);
+    updateActiveView((v) => ({
+      ...v,
+      filters: [...existing, { propertyId: prop.id, operator: ops[0], value: "" }],
+    }));
+    setOpenPopover("filter");
+  };
+
+  // ── 行操作 ──
+  const handleCreateRow = async (
+    initialProps?: Record<string, PropertyValue | null>,
+    afterRowId?: string,
+  ) => {
+    if (!table || !canWrite) return;
+    try {
+      const created = await client.createRow({ title: "", properties: initialProps ?? {} });
+      if (
+        afterRowId &&
+        activeView &&
+        activeView.sorts.length === 0 &&
+        client.mode === "client" &&
+        client.reorderRows
+      ) {
+        const ids = data.insertRowAfter(created, afterRowId);
+        if (ids) {
+          await client.reorderRows(ids);
+          return;
+        }
+      }
+      data.applyCreatedRow(created);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "新建记录失败");
+    }
+  };
+
+  const handleUpdateRow = async (
+    rowId: string,
+    patch: { title?: string; properties?: Record<string, PropertyValue | null>; relations?: Record<string, string[]> },
+  ) => {
+    if (!table || !canWrite) return;
+    try {
+      const updated = await client.updateRow(rowId, patch);
+      data.applyUpdatedRow(updated);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "更新记录失败");
+    }
+  };
+
+  const handleUpdateRelation = async (
+    rowId: string,
+    propertyId: string,
+    add: string[],
+    remove: string[],
+  ) => {
+    if (!table || !canWrite) return;
+    try {
+      if (client.updateRelation) {
+        await client.updateRelation(rowId, propertyId, add, remove);
+        // 有汇总 / 自关联时反向单元格也要更新：client 模式整表重取，server 模式单行刷新
+        if (client.mode === "client") await reload();
+        else await data.rowChanged(rowId);
+      } else {
+        const row = data.allRows.find((r) => r.id === rowId);
+        if (!row) return;
+        const current = row.relations?.[propertyId]?.items.map((item) => item.id) ?? [];
+        const nextIds = [...current.filter((id) => !remove.includes(id))];
+        for (const id of add) if (!nextIds.includes(id)) nextIds.push(id);
+        const updated = await client.updateRow(rowId, { relations: { [propertyId]: nextIds } });
+        data.applyUpdatedRow(updated);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "更新关联失败");
+    }
+  };
+
+  const handleDeleteRows = async (rowIds: string[]) => {
+    if (!table || !canWrite || rowIds.length === 0) return;
+    try {
+      const removed = await client.removeRows(rowIds);
+      data.applyRemovedRows(removed.length ? removed : rowIds);
+      setSelectedIds(new Set());
+      const n = removed.length || rowIds.length;
+      toast.success(client.features.trashRows ? `已将 ${n} 条记录移入回收站` : `已删除 ${n} 条记录`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "删除失败");
+    }
+  };
+
+  const handleDuplicateRows = async (rowIds: string[]) => {
+    if (!table || !canWrite || rowIds.length === 0 || !client.duplicateRows) return;
+    try {
+      const createdIds = await client.duplicateRows(rowIds);
+      setSelectedIds(new Set());
+      toast.success(`已复制 ${createdIds.length || rowIds.length} 条记录`);
+      if (client.mode === "client") {
+        await reload();
+      } else {
+        const rows = await client.getRows(createdIds);
+        for (const row of rows) data.applyCreatedRow(row);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "复制失败");
+    }
+  };
+
+  const handleReorderRows = async (orderedRowIds: string[]) => {
+    if (!table || !canWrite || !client.reorderRows) return;
+    data.applyReorderedRows(orderedRowIds);
+    await client.reorderRows(orderedRowIds);
+  };
+
+  // ── 字段操作 ──
+  const handleSaveProperty = async (prop: FieldDefinition, isNew: boolean) => {
+    if (!table) return;
+    const nextFields = isNew
+      ? [...table.fields, prop]
+      : table.fields.map((p) => (p.id === prop.id ? prop : p));
+    const nextViews = isNew
+      ? payloadViews.map((v) => ({ ...v, propertyOrder: [...v.propertyOrder, prop.id] }))
+      : undefined;
+    const saved = await saveFields(nextFields, nextViews);
+    if (!saved) throw new Error("保存结构失败");
+    if (nextViews) {
+      setPayloadViews((prev) =>
+        prev.map((v) =>
+          v.propertyOrder.includes(prop.id) ? v : { ...v, propertyOrder: [...v.propertyOrder, prop.id] },
+        ),
+      );
+    }
+    toast.success(isNew ? `已添加字段「${prop.name}」` : `已更新字段「${prop.name}」`);
+  };
+
+  const handleCreateRelation = async (targetDatabaseId: string, name: string, pairedName: string) => {
+    if (!client.createRelation) throw new Error("当前表格不支持关联字段");
+    await client.createRelation(targetDatabaseId, name, pairedName);
+    toast.success(`已建立双向关联「${name}」`);
+    await reload();
+  };
+
+  const handleSoftDeleteProperty = async (propId: string) => {
+    if (!table || !canManage) return;
+    const now = new Date().toISOString();
+    const nextFields = table.fields.map((p) => (p.id === propId ? { ...p, deletedAt: now } : p));
+    const saved = await saveFields(nextFields);
+    if (saved) toast.success("字段已移入已删除列表（可在「字段」面板恢复）");
+  };
+
+  const handleRestoreProperty = async (propId: string) => {
+    if (!table || !canManage) return;
+    const nextFields = table.fields.map((p) => (p.id === propId ? { ...p, deletedAt: null } : p));
+    const saved = await saveFields(nextFields);
+    if (saved) toast.success("已恢复字段");
+  };
+
+  const handleOpenRow = (rowId: string) => {
+    if (onOpenRow) {
+      const row = data.allRows.find((r) => r.id === rowId) ?? data.visibleRows.find((r) => r.id === rowId);
+      if (row && onOpenRow(row) === true) return;
+    }
+    setDrawerRowId(rowId);
+  };
+
+  if (data.loading) {
+    return (
+      <div className="rounded-lg border border-line bg-sidebar/30 p-8 text-center text-xs text-ink-3">
+        {loadingText}
+      </div>
+    );
+  }
+  if (data.loadError || !payload || !table || !activeView || !baseActiveView) {
+    return (
+      <div className="rounded-lg border border-line bg-sidebar/30 p-6 text-center text-xs text-ink-3">
+        {data.loadError ?? missingText}
+      </div>
+    );
+  }
+
+  const filterCount = flatFilters(activeView.filters).length;
+  const sortCount = activeView.sorts.length;
+  const groupableProps = table.fields.filter((p) => isGroupableField(p));
+  const calendarProps = table.fields.filter((p) => isCalendarField(p));
+  const dirty = isViewDirty(baseActiveView, drafts);
+  const saveTargets = viewSaveTargets(baseActiveView, access);
+  const sharedCount = partitionViews(payloadViews, userId).shared.length;
+  const drawerRow = drawerRowId ? (data.allRows.find((r) => r.id === drawerRowId) ?? null) : null;
+  const hasMore = client.mode === "server" && data.nextCursor != null;
+
+  const workspaceApi: WorkspaceApi = {
+    payload: { ...payload, views: payloadViews },
+    visibleRows: data.visibleRows,
+    allRows: data.allRows,
+    reload,
+    saveFields: async (fields, views) => saveFields(fields, views),
+  };
+
+  const viewBodyProps = {
+    properties: table.fields,
+    view: activeView,
+    rows: data.visibleRows,
+    members: payload.members,
+    relatedDatabases: payload.relatedTables,
+    canWrite,
+    rowHref,
+  };
+
+  return (
+    <div className="space-y-2.5">
+      {/* View Tabs + Primary Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {visibleViews.map((v, idx) => {
+            const active = v.id === baseActiveView.id;
+            const personal = viewScopeOf(v) === "personal";
+            const prevPersonal = idx > 0 && viewScopeOf(visibleViews[idx - 1]) === "personal";
+            const firstPersonal = personal && (idx === 0 || !prevPersonal);
+            const actions = viewTabActions(v, access, sharedCount);
+            const preset = isPresetView(v);
+            const tabMenuItems: ActionMenuItem[] = [
+              { key: "rename-view", label: "重命名视图", icon: <Pencil />, hidden: !actions.rename, onSelect: () => handleRenameView(v) },
+              {
+                key: "duplicate-view",
+                label: manageShared ? "复制视图" : "复制为我的个人视图",
+                icon: <Copy />,
+                hidden: !actions.duplicate,
+                onSelect: () => void handleDuplicateView(v),
+              },
+              { kind: "separator", key: "sep-del" },
+              {
+                key: "delete-view",
+                label: "删除视图",
+                icon: <Trash2 />,
+                danger: true,
+                hidden: !actions.remove,
+                onSelect: () => void handleDeleteView(v.id),
+              },
+            ];
+            return (
+              <div key={v.id} className="group/tab flex items-center">
+                {firstPersonal && <div className="mx-1 h-4 w-px bg-line-strong" aria-hidden />}
+                <ContextMenuArea
+                  asChild
+                  options={{ disabled: !actions.rename && !actions.duplicate && !actions.remove, contentClassName: "w-44" }}
+                  getItems={() => tabMenuItems}
+                >
+                  <button
+                    type="button"
+                    data-view-tab={v.id}
+                    data-view-scope={personal ? "personal" : undefined}
+                    title={personal ? "个人视图（仅自己可见）" : preset ? "预置视图" : undefined}
+                    onClick={() => handleSelectView(v.id)}
+                    onDoubleClick={() => actions.rename && handleRenameView(v)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+                      active ? "bg-active text-ink" : "text-ink-2 hover:bg-hover hover:text-ink",
+                    )}
+                  >
+                    <ViewTypeIcon type={v.type} className="size-3.5" />
+                    {personal && (
+                      <UserRound className="size-3 text-ink-3" aria-label="个人视图（仅自己可见）" />
+                    )}
+                    {preset && <Lock className="size-3 text-ink-3" aria-label="预置视图" />}
+                    <span>{v.name}</span>
+                  </button>
+                </ContextMenuArea>
+                {actions.remove && active && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteView(v.id)}
+                    className="ml-0.5 flex size-5 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-rose-600"
+                    title="删除此视图"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {newViewScope(access) !== null && (
+            <Menu>
+              <MenuTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-ink-3 hover:bg-hover hover:text-ink"
+                  title="新建视图"
+                >
+                  <Plus className="size-3.5" />
+                  视图
+                </button>
+              </MenuTrigger>
+              <MenuContent className="w-36">
+                {client.features.viewTypes.map((vt) => (
+                  <MenuItem key={vt} icon={<ViewTypeIcon type={vt} />} onSelect={() => void handleCreateView(vt)}>
+                    {viewTypeLabel(vt)}视图
+                  </MenuItem>
+                ))}
+              </MenuContent>
+            </Menu>
+          )}
+        </div>
+
+        {/* Right Toolbar */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Board group selector */}
+          {activeView.type === "board" && groupableProps.length > 0 && (
+            <label className="flex items-center gap-1 text-xs text-ink-3">
+              <span>分组：</span>
+              <select
+                disabled={!canTweakView}
+                value={activeView.groupPropertyId ?? groupableProps[0].id}
+                onChange={(e) => updateActiveView((v) => ({ ...v, groupPropertyId: e.target.value }))}
+                className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+              >
+                {groupableProps.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {/* Calendar date field selector */}
+          {activeView.type === "calendar" && calendarProps.length > 0 && (
+            <label className="flex items-center gap-1 text-xs text-ink-3">
+              <span>日期：</span>
+              <select
+                disabled={!canTweakView}
+                value={activeView.datePropertyId ?? calendarProps[0].id}
+                onChange={(e) => updateActiveView((v) => ({ ...v, datePropertyId: e.target.value }))}
+                className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+              >
+                {calendarProps.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {/* Gantt start / end field selectors */}
+          {activeView.type === "gantt" && calendarProps.length > 0 && (
+            <>
+              <label className="flex items-center gap-1 text-xs text-ink-3">
+                <span>开始：</span>
+                <select
+                  disabled={!canTweakView}
+                  value={activeView.datePropertyId ?? calendarProps[0].id}
+                  onChange={(e) => updateActiveView((v) => ({ ...v, datePropertyId: e.target.value }))}
+                  className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                >
+                  {calendarProps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1 text-xs text-ink-3">
+                <span>结束：</span>
+                <select
+                  disabled={!canTweakView}
+                  value={activeView.endDatePropertyId ?? ""}
+                  onChange={(e) =>
+                    updateActiveView((v) => ({ ...v, endDatePropertyId: e.target.value || undefined }))
+                  }
+                  className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                >
+                  <option value="">无</option>
+                  {calendarProps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+
+          {/* Search box */}
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
+            <input
+              value={data.search}
+              onChange={(e) => data.setSearch(e.target.value)}
+              placeholder="搜索记录..."
+              className="h-7 w-32 rounded-md border border-line bg-white pl-7 pr-2 text-xs text-ink outline-none focus:w-44 focus:border-accent"
+            />
+          </div>
+
+          {/* Filter popover */}
+          <ToolbarPopover
+            open={openPopover === "filter"}
+            onToggle={() => setOpenPopover((p) => (p === "filter" ? null : "filter"))}
+            active={filterCount > 0}
+            icon={<Filter className="size-3.5" />}
+            label={filterCount > 0 ? `筛选 (${filterCount})` : "筛选"}
+          >
+            <FilterPanel
+              properties={table.fields}
+              view={activeView}
+              members={payload.members}
+              offerMeToken={client.mode === "server" || userId != null}
+              onChange={(filters) => updateActiveView((v) => ({ ...v, filters }))}
+            />
+          </ToolbarPopover>
+
+          {/* Sort popover */}
+          <ToolbarPopover
+            open={openPopover === "sort"}
+            onToggle={() => setOpenPopover((p) => (p === "sort" ? null : "sort"))}
+            active={sortCount > 0}
+            icon={<ArrowUpDown className="size-3.5" />}
+            label={sortCount > 0 ? `排序 (${sortCount})` : "排序"}
+          >
+            <SortPanel
+              properties={table.fields}
+              view={activeView}
+              onChange={(sorts) => updateActiveView((v) => ({ ...v, sorts }))}
+            />
+          </ToolbarPopover>
+
+          {/* Fields popover */}
+          <ToolbarPopover
+            open={openPopover === "fields"}
+            onToggle={() => setOpenPopover((p) => (p === "fields" ? null : "fields"))}
+            active={activeView.hiddenPropertyIds.length > 0}
+            icon={<Columns3 className="size-3.5" />}
+            label="字段"
+          >
+            <FieldsPanel
+              properties={table.fields}
+              view={activeView}
+              canWrite={canTweakView}
+              canManage={canManage}
+              onToggleHidden={(propId) =>
+                updateActiveView((v) => ({
+                  ...v,
+                  hiddenPropertyIds: v.hiddenPropertyIds.includes(propId)
+                    ? v.hiddenPropertyIds.filter((id) => id !== propId)
+                    : [...v.hiddenPropertyIds, propId],
+                }))
+              }
+              onMoveOrder={(propId, dir) => {
+                const activeNonTitle = activeFields(table.fields)
+                  .filter((p) => p.type !== "title")
+                  .map((p) => p.id);
+                const curOrder = [
+                  ...activeView.propertyOrder.filter((id) => activeNonTitle.includes(id)),
+                  ...activeNonTitle.filter((id) => !activeView.propertyOrder.includes(id)),
+                ];
+                const idx = curOrder.indexOf(propId);
+                const swapIdx = idx + dir;
+                if (idx < 0 || swapIdx < 0 || swapIdx >= curOrder.length) return;
+                [curOrder[idx], curOrder[swapIdx]] = [curOrder[swapIdx], curOrder[idx]];
+                updateActiveView((v) => ({ ...v, propertyOrder: curOrder }));
+              }}
+              onRestoreProperty={(propId) => void handleRestoreProperty(propId)}
+              onAddProperty={() => {
+                setOpenPopover(null);
+                setPropDialog({ open: true, editing: null });
+              }}
+            />
+          </ToolbarPopover>
+
+          {toolbarExtra?.(workspaceApi)}
+
+          <button
+            type="button"
+            onClick={() => void reload()}
+            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-3 hover:bg-hover hover:text-ink"
+            title="刷新数据"
+          >
+            <RefreshCw className="size-3.5" />
+          </button>
+
+          {canWrite && (
+            <Button size="sm" variant="primary" onClick={() => void handleCreateRow()}>
+              <Plus className="size-3.5" />
+              新建
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* 未保存的视图调整（草稿）提示条 */}
+      {dirty && (saveTargets.personal || saveTargets.shared) && (
+        <div
+          data-view-draft-bar
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-1.5 text-xs text-ink-2"
+        >
+          <span>视图有未保存的调整（仅本次会话生效）</span>
+          <button
+            type="button"
+            className="font-medium text-ink-2 hover:text-ink hover:underline"
+            onClick={() => setDrafts((prev) => clearViewDraft(prev, baseActiveView.id))}
+          >
+            重置
+          </button>
+          {saveTargets.personal && (
+            <button
+              type="button"
+              className="font-medium text-accent hover:underline"
+              onClick={() => {
+                void (async () => {
+                  const personal = toPersonalView(activeView, { id: makeId("view"), userId });
+                  try {
+                    const saved = await client.saveView(personal, "personal");
+                    upsertViewLocal({ ...personal, ...saved });
+                    setDrafts((prev) => clearViewDraft(prev, baseActiveView.id));
+                    handleSelectView(personal.id);
+                    toast.success("已另存为个人视图");
+                  } catch (e) {
+                    void handleSchemaError(e).catch(() => {});
+                  }
+                })();
+              }}
+            >
+              另存为我的个人视图
+            </button>
+          )}
+          {saveTargets.shared && (
+            <button
+              type="button"
+              className="font-medium text-accent hover:underline"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    const saved = await client.saveView(activeView, "shared");
+                    upsertViewLocal({ ...(baseActiveView as WorkspaceView), ...activeView, ...saved });
+                    setDrafts((prev) => clearViewDraft(prev, baseActiveView.id));
+                  } catch (e) {
+                    void handleSchemaError(e).catch(() => {});
+                  }
+                })();
+              }}
+            >
+              保存到共享视图
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Bulk Selection Bar */}
+      {canWrite && selectedIds.size > 0 && (
+        <div className="flex items-center justify-between rounded-lg border border-accent/30 bg-accent-soft/60 px-3 py-1.5 text-xs">
+          <span className="font-medium text-accent">已选中 {selectedIds.size} 条记录</span>
+          <div className="flex items-center gap-1.5">
+            {client.duplicateRows && (
+              <Button size="sm" variant="default" onClick={() => void handleDuplicateRows([...selectedIds])}>
+                <Copy className="size-3.5" />
+                复制所选
+              </Button>
+            )}
+            <Button size="sm" variant="danger" onClick={() => void handleDeleteRows([...selectedIds])}>
+              <Trash2 className="size-3.5" />
+              删除所选
+            </Button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded px-2 py-1 text-ink-2 hover:bg-white/60"
+            >
+              取消选择
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active View Body */}
+      {activeView.type === "table" && (
+        <TableView
+          {...viewBodyProps}
+          table={table}
+          compact={compact}
+          canManage={canManage}
+          canTweakView={client.features.personalViews}
+          selectedIds={selectedIds}
+          total={client.mode === "server" ? data.total : undefined}
+          hasMore={hasMore}
+          loadingMore={data.loadingMore}
+          onLoadMore={data.loadMore}
+          onToggleSelect={(id) =>
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          onToggleSelectAll={() =>
+            setSelectedIds((prev) =>
+              data.visibleRows.length > 0 && data.visibleRows.every((r) => prev.has(r.id))
+                ? new Set()
+                : new Set(data.visibleRows.map((r) => r.id)),
+            )
+          }
+          onOpenRow={handleOpenRow}
+          onCreateRow={() => void handleCreateRow()}
+          onCreateRowAfter={(afterId) => void handleCreateRow(undefined, afterId)}
+          onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
+          onUpdateTitle={(id, title) => void handleUpdateRow(id, { title })}
+          onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
+          onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
+          onReorderRows={client.reorderRows ? (ids) => void handleReorderRows(ids) : undefined}
+          onAddProperty={() => setPropDialog({ open: true, editing: null })}
+          onEditProperty={(p) => setPropDialog({ open: true, editing: p })}
+          onDeleteProperty={(propId) => void handleSoftDeleteProperty(propId)}
+          onHideProperty={(propId) =>
+            updateActiveView((v) => ({
+              ...v,
+              hiddenPropertyIds: v.hiddenPropertyIds.includes(propId)
+                ? v.hiddenPropertyIds
+                : [...v.hiddenPropertyIds, propId],
+            }))
+          }
+          onSortProperty={(propId, direction) =>
+            updateActiveView((v) => ({
+              ...v,
+              sorts: [{ propertyId: propId, direction }, ...v.sorts.filter((s) => s.propertyId !== propId)],
+            }))
+          }
+          onFilterProperty={handleFilterByProperty}
+          onResizeColumn={(propId, width) =>
+            updateActiveView((v) => ({ ...v, widths: { ...v.widths, [propId]: width } }))
+          }
+          onChangeAggregate={(propId, fn: AggregateFunction | null) =>
+            updateActiveView((v) => {
+              const next = { ...(v.aggregates ?? {}) };
+              if (fn) next[propId] = fn;
+              else delete next[propId];
+              return { ...v, aggregates: next };
+            })
+          }
+          onRowChanged={(id) => void data.rowChanged(id)}
+        />
+      )}
+
+      {activeView.type === "board" && (
+        <BoardView
+          {...viewBodyProps}
+          table={table}
+          serverGroups={data.serverGroups}
+          onLoadMoreGroup={data.loadMoreGroup}
+          onOpenRow={handleOpenRow}
+          onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
+          onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
+          onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
+          onRowChanged={(id) => void data.rowChanged(id)}
+        />
+      )}
+
+      {activeView.type === "calendar" && (
+        <CalendarView
+          properties={table.fields}
+          view={activeView}
+          rows={data.visibleRows}
+          canWrite={canWrite}
+          rowHref={rowHref}
+          onRangeChange={client.mode === "server" ? data.setCalendarRange : undefined}
+          onOpenRow={handleOpenRow}
+          onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
+        />
+      )}
+
+      {activeView.type === "gallery" && (
+        <GalleryView
+          {...viewBodyProps}
+          table={table}
+          total={client.mode === "server" ? data.total : undefined}
+          hasMore={hasMore}
+          loadingMore={data.loadingMore}
+          onLoadMore={data.loadMore}
+          onOpenRow={handleOpenRow}
+          onCreateRow={() => void handleCreateRow()}
+          onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
+          onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
+          onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
+          onRowChanged={(id) => void data.rowChanged(id)}
+        />
+      )}
+
+      {activeView.type === "gantt" && (
+        <GanttView
+          properties={table.fields}
+          view={activeView}
+          rows={data.visibleRows}
+          canWrite={canWrite}
+          rowHref={rowHref}
+          total={client.mode === "server" ? data.total : undefined}
+          hasMore={hasMore}
+          loadingMore={data.loadingMore}
+          onLoadMore={data.loadMore}
+          onOpenRow={handleOpenRow}
+          onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
+          onDeleteRows={(ids) => void handleDeleteRows(ids)}
+          onCreateRowAfter={(afterId) => void handleCreateRow(undefined, afterId)}
+        />
+      )}
+
+      {/* Slide-over Row Detail Drawer */}
+      <RowDrawer
+        row={drawerRow}
+        properties={table.fields}
+        members={payload.members}
+        relatedDatabases={payload.relatedTables}
+        table={table}
+        canWrite={canWrite}
+        rowHref={drawerRow ? (rowHref ? rowHref(drawerRow) : null) : null}
+        onClose={() => setDrawerRowId(null)}
+        onUpdateTitle={(id, title) => void handleUpdateRow(id, { title })}
+        onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
+        onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
+        onDeleteRow={(id) => void handleDeleteRows([id])}
+        onRowChanged={(id) => void data.rowChanged(id)}
+      />
+
+      {/* Field Add / Edit Dialog */}
+      {propDialog.open && (
+        <FieldEditorDialog
+          key={propDialog.editing?.id ?? "__new"}
+          open={propDialog.open}
+          onOpenChange={(v) => !v && setPropDialog({ open: false, editing: null })}
+          tableId={table.tableRef}
+          properties={table.fields}
+          editingProperty={propDialog.editing}
+          relatedDatabases={payload.relatedTables}
+          fieldTypes={client.features.fieldTypes}
+          multiPerson={client.features.multiPerson}
+          listRelationTargets={client.listRelationTargets?.bind(client)}
+          onSaveProperty={handleSaveProperty}
+          onCreateRelation={client.createRelation ? handleCreateRelation : undefined}
+        />
+      )}
+
+      {extraDialogs?.(workspaceApi)}
+
+      {/* Rename View Dialog */}
+      <Dialog open={!!renamingView} onOpenChange={(o) => !o && setRenamingView(null)}>
+        {renamingView && (
+          <DialogContent
+            size="sm"
+            title="重命名视图"
+            footer={
+              <>
+                <Button onClick={() => setRenamingView(null)}>取消</Button>
+                <Button
+                  variant="primary"
+                  disabled={!renamingView.name.trim()}
+                  onClick={() => void submitRenameView()}
+                >
+                  保存
+                </Button>
+              </>
+            }
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitRenameView();
+              }}
+            >
+              <input
+                autoFocus
+                value={renamingView.name}
+                onChange={(e) => setRenamingView({ ...renamingView, name: e.target.value })}
+                placeholder="输入视图名称"
+                className="h-9 w-full rounded-md border border-line-strong px-2.5 text-sm text-ink outline-none focus:border-accent"
+              />
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+function ToolbarPopover({
+  open,
+  onToggle,
+  active,
+  icon,
+  label,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={onToggle}
+        className={cn(
+          "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
+          active
+            ? "border-accent/40 bg-accent-soft text-accent"
+            : "border-line bg-white text-ink-2 hover:bg-hover hover:text-ink",
+        )}
+      >
+        {icon}
+        <span>{label}</span>
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={onToggle} />
+          <div className="absolute right-0 top-full z-40 mt-1 rounded-lg border border-line bg-white shadow-xl">
+            {children}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

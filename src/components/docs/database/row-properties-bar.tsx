@@ -86,6 +86,7 @@ export function RowPropertiesBar({ initial }: { initial: RowPropertiesContext })
               <DatabaseCell
                 row={row}
                 def={def}
+                table={{ tableKind: "doc", tableRef: initial.databaseId }}
                 members={initial.members}
                 relatedDatabases={initial.relatedDatabases}
                 canWrite={initial.canWrite}
