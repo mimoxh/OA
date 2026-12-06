@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Building2, ChevronRight, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { ActionDropdownMenu, normalizeActionItems, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Button, IconButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Card, EmptyState } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { MemberSelect } from "@/components/oa/member-picker";
@@ -44,13 +45,56 @@ export function DepartmentTree({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { run } = useAction();
+  const { run, pending } = useAction();
   const flat = useMemo(() => flattenDepartments(departments), [departments]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<DialogState>(null);
+  const [deletingDept, setDeletingDept] = useState<DeptItem | null>(null);
   const byId = new Map(departments.map((d) => [d.id, d]));
   const memberById = new Map(members.map((m) => [m.id, m]));
   const childrenOf = (id: string) => departments.filter((d) => d.parentId === id);
+
+  const getDeptItems = (d: DeptItem): ActionMenuItem[] => {
+    const childCount = childrenOf(d.id).length;
+    const blocked = childCount > 0 || d.memberCount > 0;
+    return [
+      {
+        key: "create-child",
+        label: "新建子部门",
+        icon: <Plus />,
+        onSelect: () => setDialog({ mode: "create", parentId: d.id }),
+      },
+      {
+        key: "edit",
+        label: "重命名 / 设置负责人",
+        icon: <Pencil />,
+        onSelect: () => setDialog({ mode: "edit", dept: d }),
+      },
+      { kind: "separator", key: "sep-danger" },
+      {
+        key: "delete",
+        label: "删除部门",
+        icon: <Trash2 />,
+        danger: true,
+        disabled: blocked,
+        onSelect: () => setDeletingDept(d),
+      },
+    ];
+  };
+
+  const onDeptContextMenu = (d: DeptItem) => (e: ReactMouseEvent<HTMLElement>) => {
+    if (shouldBypassContextMenu(e)) return;
+    const items = normalizeActionItems(getDeptItems(d));
+    if (!items.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openGlobalContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items,
+      preventCloseAutoFocus: true,
+    });
+  };
 
   const hidden = (d: DeptItem): boolean => {
     let p = d.parentId ? byId.get(d.parentId) : undefined;
@@ -94,7 +138,9 @@ export function DepartmentTree({
             return (
               <div
                 key={d.id}
+                data-dept-node={d.id}
                 onClick={() => select(d.id)}
+                onContextMenu={onDeptContextMenu(d)}
                 className={cn(
                   "group flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-sm transition-colors hover:bg-hover",
                   selected?.id === d.id && "bg-active/70",
@@ -116,21 +162,16 @@ export function DepartmentTree({
                 <span className={cn("min-w-0 flex-1 truncate", selected?.id === d.id ? "font-medium text-ink" : "text-ink")}>{d.name}</span>
                 <span className="text-xs tabular-nums text-ink-3">{d.memberCount}</span>
                 {manager && <Avatar name={manager.name} color={manager.avatarColor} size={18} className="ml-1" />}
-                <Menu>
-                  <MenuTrigger asChild>
-                    <IconButton aria-label="更多操作" onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100">
+                <ActionDropdownMenu
+                  items={() => getDeptItems(d)}
+                  align="end"
+                  preventCloseAutoFocus
+                  trigger={
+                    <IconButton aria-label="更多操作" onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
                       <MoreHorizontal className="size-3.5" />
                     </IconButton>
-                  </MenuTrigger>
-                  <MenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                    <MenuItem icon={<Plus />} onSelect={() => setDialog({ mode: "create", parentId: d.id })}>
-                      新建子部门
-                    </MenuItem>
-                    <MenuItem icon={<Pencil />} onSelect={() => setDialog({ mode: "edit", dept: d })}>
-                      重命名 / 设置负责人
-                    </MenuItem>
-                  </MenuContent>
-                </Menu>
+                  }
+                />
               </div>
             );
           })}
@@ -212,6 +253,41 @@ export function DepartmentTree({
           onCreated={(id) => select(id)}
         />
       )}
+
+      <Dialog
+        open={deletingDept !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingDept(null);
+        }}
+      >
+        <DialogContent
+          size="sm"
+          title={deletingDept ? `删除「${deletingDept.name}」` : "删除部门"}
+          description="删除后不可恢复。"
+          footer={
+            <>
+              <Button onClick={() => setDeletingDept(null)}>取消</Button>
+              <Button
+                variant="danger"
+                loading={pending}
+                onClick={() => {
+                  if (!deletingDept) return;
+                  const targetId = deletingDept.id;
+                  void run(() => deleteDepartment(targetId), {
+                    success: "部门已删除",
+                    onSuccess: () => {
+                      setDeletingDept(null);
+                      if (selected?.id === targetId) router.replace(pathname);
+                    },
+                  });
+                }}
+              >
+                确认删除
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
     </div>
   );
 }

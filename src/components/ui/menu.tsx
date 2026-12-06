@@ -44,9 +44,10 @@ export function MenuItem({
   ) : null;
   // asChild 时 M.Item 只接受单个子元素：把图标注入被 slot 的子元素内部（如 <Link>）
   const asChildEl = isValidElement<{ children?: ReactNode }>(children) ? children : null;
+  const asChildKids = asChildEl ? (Array.isArray(asChildEl.props.children) ? asChildEl.props.children : [asChildEl.props.children]) : [];
   const body =
     props.asChild && asChildEl ? (
-      cloneElement(asChildEl, {}, iconNode, asChildEl.props.children)
+      cloneElement(asChildEl, {}, iconNode, ...asChildKids)
     ) : (
       <>
         {iconNode}
@@ -99,10 +100,11 @@ export function MenuSubContent({
   return (
     <M.Portal>
       <M.SubContent
+        data-global-context-menu=""
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "z-50 min-w-44 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-md border border-line/70 bg-white p-1 text-sm shadow-pop animate-pop-in",
+          "pointer-events-auto z-[60] min-w-44 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-md border border-line/70 bg-white p-1 text-sm shadow-pop animate-pop-in",
           className,
         )}
         {...props}

@@ -39,7 +39,7 @@ export interface ContextMenuOptions extends ContextMenuGuardOptions {
   stopPropagation?: boolean;
 }
 
-const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable="true"], [contenteditable=""], .ProseMirror';
+const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable="true"], [contenteditable=""], .ProseMirror, [data-native-context-menu]';
 const TOUCH_MOBILE_QUERY = "(max-width: 767px) and (pointer: coarse)";
 
 type ElementLike = {
@@ -87,7 +87,7 @@ function isEditableElement(el: ElementLike | null): boolean {
   if (typeof el.closest !== "function") return false;
   const editable = el.closest(EDITABLE_SELECTOR) as ElementLike | null;
   if (!editable) return false;
-  if (typeof editable.matches === "function" && editable.matches("input, textarea, select")) {
+  if (typeof editable.matches === "function" && editable.matches("input, textarea, select, [data-native-context-menu]")) {
     return true;
   }
   // 允许 .ProseMirror / contenteditable 内部的非编辑岛（如内嵌多维表格、白板、附件卡片）触发自定义右键菜单
@@ -448,7 +448,7 @@ export function ContextMenuHost(): ReactNode {
         sideOffset={0}
         collisionPadding={8}
         data-global-context-menu
-        className={cn("max-w-[calc(100vw-16px)]", snapshot.contentClassName)}
+        className={cn("pointer-events-auto z-[60] max-w-[calc(100vw-16px)]", snapshot.contentClassName)}
         onCloseAutoFocus={snapshot.preventCloseAutoFocus ? (e) => e.preventDefault() : keepSoftKeyboardClosed}
         onContextMenu={(e) => {
           if (!e.shiftKey) e.preventDefault();

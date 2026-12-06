@@ -1,14 +1,17 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { MessageSquare, Tag } from "lucide-react";
+import { Mail, MessageSquare, Phone, Tag } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, LinkButton } from "@/components/ui/button";
+import { normalizeActionItems, type ActionMenuItem } from "@/components/ui/action-menu";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Properties, Property } from "@/components/ui/page";
 import { InlineRemarkEditor } from "@/components/im/inline-remark-editor";
 import { BOT_KIND_TITLE, type BotKind } from "@/lib/ai/shared";
+import { copyWithToast } from "@/lib/clipboard";
 
 export type ContactMember = {
   id: string;
@@ -28,15 +31,74 @@ export type ContactMember = {
 
 export function MemberCard({ member, canRemark = true, children }: { member: ContactMember; /** 自己的资料卡不能设置备注 */ canRemark?: boolean; children: ReactNode }) {
   const router = useRouter();
+  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   // 保存后先用本地结果显示，等 router.refresh() 带回新的 member.remark 后自动以服务端数据为准
   const [saved, setSaved] = useState<{ base: string | null; value: string | null } | null>(null);
   const serverRemark = canRemark ? (member.remark ?? null) : null;
   const remark = saved && saved.base === serverRemark ? saved.value : serverRemark;
   const shown = remark || member.name;
+
+  const onContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
+    if (shouldBypassContextMenu(e)) return;
+    const items: ActionMenuItem[] = [
+      {
+        key: "message",
+        label: "发消息",
+        icon: <MessageSquare />,
+        href: `/messages?to=${member.id}`,
+      },
+      {
+        key: "remark",
+        label: remark ? "修改备注" : "设置备注",
+        icon: <Tag />,
+        hidden: !canRemark,
+        onSelect: () => {
+          setEditing(true);
+          setOpen(true);
+        },
+      },
+      { kind: "separator", key: "sep-copy", hidden: !member.email && !member.phone },
+      {
+        key: "copy-email",
+        label: "复制邮箱",
+        icon: <Mail />,
+        hidden: !member.email,
+        onSelect: () => void copyWithToast(member.email, "邮箱已复制", { label: "邮箱" }),
+      },
+      {
+        key: "copy-phone",
+        label: "复制电话",
+        icon: <Phone />,
+        hidden: !member.phone,
+        onSelect: () => {
+          if (member.phone) void copyWithToast(member.phone, "电话已复制", { label: "电话" });
+        },
+      },
+    ];
+    const normalized = normalizeActionItems(items);
+    if (!normalized.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openGlobalContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: normalized,
+      preventCloseAutoFocus: true,
+    });
+  };
+
   return (
-    <Dialog onOpenChange={(open) => !open && setEditing(false)}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setEditing(false);
+      }}
+    >
+      <DialogTrigger asChild onContextMenu={onContextMenu}>
+        {children}
+      </DialogTrigger>
       <DialogContent
         size="sm"
         title={shown}

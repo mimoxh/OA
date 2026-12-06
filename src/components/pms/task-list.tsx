@@ -13,6 +13,7 @@ import type { UserOption } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import { updateTask, type TaskInput } from "@/app/(app)/pms/actions";
 import { useOpenTask, type BoardTask, type TaskTypeOption } from "@/components/pms/task-board";
+import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";
 
 export const statusOptions = TASK_STATUS_ORDER.map((s) => ({ value: s, label: <StatusBadge map={TASK_STATUS} value={s} /> }));
 export const priorityOptions = (Object.keys(TASK_PRIORITY) as (keyof typeof TASK_PRIORITY)[]).map((p) => ({
@@ -28,17 +29,25 @@ export function typeOptions(types: TaskTypeOption[]) {
  * visible 为筛选命中的任务 id（null 表示没有筛选）：父任务未命中但有子任务命中时，父任务以淡色显示作为上下文。
  */
 export function TaskList({
+  projectId,
+  projectCode,
   tasks,
   visible,
   members,
   types,
+  milestones = [],
   canEdit,
+  meId,
 }: {
+  projectId: string;
+  projectCode: string;
   tasks: BoardTask[];
   visible: Set<string> | null;
   members: UserOption[];
   types: TaskTypeOption[];
+  milestones?: { id: string; name: string }[];
   canEdit: boolean;
+  meId?: string;
 }) {
   const openTask = useOpenTask();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -57,10 +66,41 @@ export function TaskList({
   // 父任务已不在列表中的子任务（理论上不会出现）当作顶层任务显示
   const tops = tasks.filter((t) => !t.parent || !topIds.has(t.parent.id));
 
+  const menu = useTaskMenuController({
+    canEdit,
+    meId,
+    members,
+    types,
+    milestones,
+    onOpenTask: (t) => openTask(t.id),
+  });
+
+  const toTarget = (t: BoardTask, sub: boolean): TaskMenuTarget => ({
+    id: t.id,
+    no: t.no,
+    projectId: t.projectId || projectId,
+    projectCode: t.projectCode || projectCode,
+    title: t.title,
+    status: t.status,
+    priority: t.priority,
+    assigneeId: t.assigneeId,
+    dueDate: t.dueDate,
+    typeId: t.typeId,
+    milestoneId: t.milestoneId,
+    isSubtask: sub || !!t.parent,
+    subtaskTotal: t.subtaskTotal,
+  });
+
   const row = (t: BoardTask, sub: boolean, context: boolean, kids: BoardTask[]) => {
     const open = !collapsed.has(t.id);
+    const target = toTarget(t, sub);
     return (
-      <TR key={t.id} className={cn(context && "opacity-55")}>
+      <TR
+        key={t.id}
+        data-task-row={t.id}
+        onContextMenu={menu.handleContextMenu(target)}
+        className={cn("group", context && "opacity-55")}
+      >
         <TD>
           <div className={cn("flex min-w-0 items-center gap-1.5", sub && "pl-6")}>
             {sub ? (
@@ -139,6 +179,7 @@ export function TaskList({
             "—"
           )}
         </TD>
+        <TD className="w-8 text-right">{menu.renderTrigger(target)}</TD>
       </TR>
     );
   };
@@ -174,12 +215,13 @@ export function TaskList({
                   <TH className="w-32">负责人</TH>
                   <TH className="w-36">截止日期</TH>
                   <TH className="w-16 text-right">子任务</TH>
+                  <TH className="w-8" />
                 </TR>
               </THead>
               <TBody>
                 {groups.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-3 text-center text-xs text-ink-3">
+                    <td colSpan={8} className="py-3 text-center text-xs text-ink-3">
                       暂无任务
                     </td>
                   </tr>
@@ -194,6 +236,7 @@ export function TaskList({
         );
       })}
       {visible && visible.size === 0 && <div className="py-10 text-center text-sm text-ink-3">没有符合筛选条件的任务</div>}
+      {menu.overlays}
     </div>
   );
 }

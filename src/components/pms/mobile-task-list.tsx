@@ -6,8 +6,10 @@ import { Avatar } from "@/components/ui/avatar";
 import { TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { isOverdue } from "@/lib/pms/utils";
+import type { UserOption } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
-import { PriorityTag, TaskTypeTag, useOpenTask, type BoardTask } from "./task-board";
+import { PriorityTag, TaskTypeTag, useOpenTask, type BoardTask, type TaskTypeOption } from "./task-board";
+import { useTaskMenuController, type TaskMenuTarget } from "./task-actions";
 
 const STATUS_ORDER = Object.keys(TASK_STATUS) as (keyof typeof TASK_STATUS)[];
 const DOT: Record<keyof typeof TASK_STATUS, string> = {
@@ -18,7 +20,27 @@ const DOT: Record<keyof typeof TASK_STATUS, string> = {
 };
 
 /** 手机端项目任务：看板 / 列表 / 时间线统一换成按状态分组的列表，点任务进入全屏详情 */
-export function MobileTaskList({ tasks, className }: { tasks: BoardTask[]; className?: string }) {
+export function MobileTaskList({
+  projectId,
+  projectCode,
+  tasks,
+  members = [],
+  types = [],
+  milestones = [],
+  canEdit = false,
+  meId,
+  className,
+}: {
+  projectId: string;
+  projectCode: string;
+  tasks: BoardTask[];
+  members?: UserOption[];
+  types?: TaskTypeOption[];
+  milestones?: { id: string; name: string }[];
+  canEdit?: boolean;
+  meId?: string;
+  className?: string;
+}) {
   const open = useOpenTask();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["DONE"]));
   const top = tasks.filter((t) => !t.parent);
@@ -29,6 +51,31 @@ export function MobileTaskList({ tasks, className }: { tasks: BoardTask[]; class
       else next.add(s);
       return next;
     });
+
+  const menu = useTaskMenuController({
+    canEdit,
+    meId,
+    members,
+    types,
+    milestones,
+    onOpenTask: (t) => open(t.id),
+  });
+
+  const toTarget = (t: BoardTask): TaskMenuTarget => ({
+    id: t.id,
+    no: t.no,
+    projectId: t.projectId || projectId,
+    projectCode: t.projectCode || projectCode,
+    title: t.title,
+    status: t.status,
+    priority: t.priority,
+    assigneeId: t.assigneeId,
+    dueDate: t.dueDate,
+    typeId: t.typeId,
+    milestoneId: t.milestoneId,
+    isSubtask: !!t.parent,
+    subtaskTotal: t.subtaskTotal,
+  });
 
   return (
     <div className={cn("space-y-3", className)} data-mobile-task-list>
@@ -49,9 +96,10 @@ export function MobileTaskList({ tasks, className }: { tasks: BoardTask[]; class
               <ul className="divide-y divide-line">
                 {list.map((t) => {
                   const overdue = isOverdue(t.dueDate, t.status);
+                  const target = toTarget(t);
                   return (
-                    <li key={t.id}>
-                      <button type="button" onClick={() => open(t.id)} className="flex w-full items-start gap-3 px-3 py-2.5 text-left active:bg-hover">
+                    <li key={t.id} className="flex items-center gap-1 pr-1.5">
+                      <button type="button" onClick={() => open(t.id)} className="flex min-w-0 flex-1 items-start gap-3 py-2.5 pl-3 pr-1 text-left active:bg-hover">
                         <span className="min-w-0 flex-1">
                           <span className={cn("block text-[15px] leading-snug text-ink", t.status === "DONE" && "text-ink-3 line-through")}>{t.title}</span>
                           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
@@ -72,11 +120,12 @@ export function MobileTaskList({ tasks, className }: { tasks: BoardTask[]; class
                           </span>
                         </span>
                         {t.assignee ? (
-                          <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={24} className="mt-0.5" />
+                          <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={24} className="mt-0.5 shrink-0" />
                         ) : (
-                          <span className="mt-1 text-xs text-ink-3">未指派</span>
+                          <span className="mt-1 shrink-0 text-xs text-ink-3">未指派</span>
                         )}
                       </button>
+                      {menu.renderTrigger(target, { alwaysVisible: true })}
                     </li>
                   );
                 })}
@@ -85,6 +134,7 @@ export function MobileTaskList({ tasks, className }: { tasks: BoardTask[]; class
           </section>
         );
       })}
+      {menu.overlays}
     </div>
   );
 }

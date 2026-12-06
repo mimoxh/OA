@@ -339,6 +339,7 @@ export function ActionDropdownMenu({
           align={align}
           sideOffset={sideOffset}
           className={contentClassName}
+          onClick={(e) => e.stopPropagation()}
           onCloseAutoFocus={preventCloseAutoFocus ? (e) => e.preventDefault() : keepSoftKeyboardClosed}
         >
           {renderActionMenuNodes(activeItems, () => setOpen(false))}

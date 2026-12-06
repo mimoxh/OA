@@ -5,42 +5,16 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
-import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { StatusBadge } from "@/components/ui/badge";
-import { AvatarStack, UserChip } from "@/components/ui/avatar";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { PROJECT_STATUS } from "@/lib/labels";
-import { formatDate } from "@/lib/format";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { ViewSwitch, hrefWith } from "@/components/crm/view-switch";
 import { ProjectDialog } from "@/components/pms/project-dialog";
+import { ProjectListView, type ProjectListItem } from "@/components/pms/project-list-view";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
-
-function Progress({ done, total, color }: { done: number; total: number; color: string }) {
-  const pct = total ? Math.round((done / total) * 100) : 0;
-  return (
-    <div className="flex items-center gap-2">
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-hover">
-        <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
-      </div>
-      <span className="w-20 shrink-0 text-right text-xs tabular-nums text-ink-2">
-        {done}/{total} · {pct}%
-      </span>
-    </div>
-  );
-}
-
-function Dates({ start, end }: { start: Date | null; end: Date | null }) {
-  if (!start && !end) return <span className="text-ink-3">未设置日期</span>;
-  return (
-    <span className="tabular-nums">
-      {start ? formatDate(start) : "?"} → {end ? formatDate(end) : "?"}
-    </span>
-  );
-}
 
 export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) {
   const user = await requireUser();
@@ -82,7 +56,31 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
   };
   const total = statusCounts.reduce((s, r) => s + r._count._all, 0);
   const canCreate = can(user, "pms:write");
+  const canDeleteProject = can(user, "pms:manage");
   const filtered = !!(status || q);
+  const projectItems: ProjectListItem[] = projects.map((p) => {
+    const pr = progress(p.id);
+    const isOwner = p.ownerId === user.id || p.members.some((m) => m.userId === user.id && m.role === "owner");
+    return {
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      description: p.description,
+      icon: p.icon,
+      color: p.color,
+      status: p.status,
+      spaceId: p.spaceId,
+      startDate: p.startDate ? p.startDate.toISOString() : null,
+      endDate: p.endDate ? p.endDate.toISOString() : null,
+      owner: p.owner,
+      customer: p.customer,
+      members: p.members.map((m) => m.user),
+      done: pr.done,
+      total: pr.total,
+      pinned: user.railPins.includes(`project:${p.id}`),
+      canManage: canDeleteProject || isOwner,
+    };
+  });
   const createButton = canCreate && (
     <ProjectDialog
       users={users}
@@ -138,117 +136,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
         {total === 0 ? (
           <EmptyState icon="🗂️" title="还没有项目" description="新建一个项目，开始用看板管理任务。" action={createButton} />
         ) : (
-          <>
-          {/* 手机上始终用卡片（表格放不下），桌面端按所选视图 */}
-          <div className={view === "card" ? undefined : "md:hidden"}>
-          {projects.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-line-strong py-10 text-center text-sm text-ink-3">
-              没有符合条件的项目
-              {filtered && (
-                <Link href="/pms" className="ml-2 text-accent hover:underline">
-                  清除筛选
-                </Link>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {projects.map((p) => {
-                const pr = progress(p.id);
-                return (
-                  <Link
-                    key={p.id}
-                    href={`/pms/projects/${p.id}`}
-                    className="group flex flex-col overflow-hidden rounded-lg border border-line bg-white transition-shadow hover:shadow-card"
-                  >
-                    <div className="h-1" style={{ backgroundColor: p.color }} />
-                    <div className="flex flex-1 flex-col gap-3 p-4">
-                      <div className="flex items-start gap-3">
-                        <span
-                          className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-2xl"
-                          style={{ backgroundColor: `${p.color}1f` }}
-                        >
-                          {p.icon}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium text-ink group-hover:text-accent">{p.name}</div>
-                          <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-3">
-                            <span className="truncate">{p.customer ? p.customer.name : "内部项目"}</span>
-                          </div>
-                        </div>
-                        <StatusBadge map={PROJECT_STATUS} value={p.status} />
-                      </div>
-                      {p.description && <p className="line-clamp-2 text-[13px] text-ink-2">{p.description}</p>}
-                      <Progress done={pr.done} total={pr.total} color={p.color} />
-                      <div className="mt-auto flex items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-2">
-                        <UserChip name={p.owner.name} color={p.owner.avatarColor} />
-                        <Dates start={p.startDate} end={p.endDate} />
-                        <AvatarStack users={p.members.map((m) => m.user)} />
-                      </div>
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-          </div>
-          {view === "list" && (
-          <div className="max-md:hidden">
-          <Table>
-            <THead>
-              <TR>
-                <TH>项目</TH>
-                <TH>状态</TH>
-                <TH>负责人</TH>
-                <TH>成员</TH>
-                <TH className="w-56">进度</TH>
-                <TH>起止日期</TH>
-                <TH>客户</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {projects.length === 0 && <TEmpty colSpan={7}>没有符合条件的项目</TEmpty>}
-              {projects.map((p) => {
-                const pr = progress(p.id);
-                return (
-                  <TR key={p.id}>
-                    <TD>
-                      <Link href={`/pms/projects/${p.id}`} className="font-medium hover:text-accent hover:underline">
-                        <span className="mr-1.5">{p.icon}</span>
-                        {p.name}
-                      </Link>
-                    </TD>
-                    <TD>
-                      <StatusBadge map={PROJECT_STATUS} value={p.status} />
-                    </TD>
-                    <TD>
-                      <UserChip name={p.owner.name} color={p.owner.avatarColor} />
-                    </TD>
-                    <TD>
-                      <AvatarStack users={p.members.map((m) => m.user)} />
-                    </TD>
-                    <TD>
-                      <Progress done={pr.done} total={pr.total} color={p.color} />
-                    </TD>
-                    <TD className="whitespace-nowrap text-ink-2">
-                      <Dates start={p.startDate} end={p.endDate} />
-                    </TD>
-                    <TD className="text-ink-2">
-                      {p.customer ? (
-                        <Link href={`/crm/customers/${p.customer.id}`} className="hover:text-accent hover:underline">
-                          {p.customer.name}
-                        </Link>
-                      ) : (
-                        "—"
-                      )}
-                    </TD>
-                  </TR>
-                );
-              })}
-            </TBody>
-          </Table>
-          </div>
-          )}
-          </>
+          <ProjectListView projects={projectItems} view={view} filtered={filtered} canDelete={canDeleteProject} />
         )}
       </Page>
     </>

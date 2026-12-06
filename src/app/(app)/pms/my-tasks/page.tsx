@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
+import { canEditProjectTasks } from "@/lib/pms/access";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { ViewSwitch } from "@/components/crm/view-switch";
 import { DUE_BUCKETS, dueBucket } from "@/lib/pms/utils";
@@ -16,17 +17,29 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
     orderBy: showDone ? [{ completedAt: "desc" }] : [{ dueDate: "asc" }, { priority: "desc" }],
     take: showDone ? 50 : undefined,
     include: {
-      project: { select: { id: true, name: true, icon: true } },
-      parent: { select: { title: true } },
+      project: { select: { id: true, code: true, name: true, icon: true } },
+      parent: { select: { id: true, title: true } },
+      _count: { select: { subtasks: true } },
     },
   });
+  const projectIds = [...new Set(tasks.map((t) => t.projectId))];
+  const editablePairs = await Promise.all(projectIds.map(async (pid) => [pid, await canEditProjectTasks(user, pid)] as const));
+  const canEditByProject = new Map(editablePairs);
+
   const rows: MyTask[] = tasks.map((t) => ({
     id: t.id,
+    no: t.no,
     title: t.title,
     status: t.status,
     priority: t.priority,
     dueDate: t.dueDate,
     completedAt: t.completedAt,
+    assigneeId: t.assigneeId,
+    typeId: t.typeId,
+    milestoneId: t.milestoneId,
+    isSubtask: !!t.parentId,
+    subtaskTotal: t._count.subtasks,
+    canEdit: canEditByProject.get(t.projectId) ?? false,
     parentTitle: t.parent?.title ?? null,
     project: t.project,
   }));
@@ -66,7 +79,7 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
             }
           />
         ) : showDone ? (
-          <MyTaskList tasks={rows} />
+          <MyTaskList tasks={rows} meId={user.id} />
         ) : (
           <div className="space-y-8">
             {groups.map((g) => (
@@ -76,7 +89,7 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
                   {g.label}
                   <span className="text-xs font-normal text-ink-3">{g.tasks.length}</span>
                 </h2>
-                <MyTaskList tasks={g.tasks} />
+                <MyTaskList tasks={g.tasks} meId={user.id} />
               </section>
             ))}
           </div>

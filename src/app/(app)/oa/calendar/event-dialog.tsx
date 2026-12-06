@@ -36,7 +36,16 @@ export type CalEvent = {
   meetingGroupId?: string | null;
 };
 
-export type EventDraft = { start: Date; end: Date; allDay: boolean };
+export type EventDraft = {
+  start: Date;
+  end: Date;
+  allDay: boolean;
+  title?: string;
+  location?: string | null;
+  description?: string | null;
+  color?: string;
+  attendeeIds?: string[];
+};
 
 const EVENT_COLORS = PALETTE.slice(0, 8);
 
@@ -228,14 +237,14 @@ function EditForm({
       ? { start: new Date(event.startAt), end: new Date(event.endAt), allDay: event.allDay }
       : (draft ?? { start: new Date(), end: new Date(Date.now() + 3600_000), allDay: false }),
   );
-  const [title, setTitle] = useState(event?.title ?? "");
+  const [title, setTitle] = useState(event?.title ?? draft?.title ?? "");
   const [allDay, setAllDay] = useState(init.allDay);
   const [start, setStart] = useState(init.allDay ? dd(init.start) : dt(init.start));
   const [end, setEnd] = useState(init.allDay ? dd(init.end) : dt(init.end));
-  const [location, setLocation] = useState(event?.location ?? "");
-  const [description, setDescription] = useState(event?.description ?? "");
-  const [color, setColor] = useState(event?.color ?? EVENT_COLORS[0]);
-  const [attendeeIds, setAttendeeIds] = useState<string[]>(event?.attendees.map((a) => a.userId) ?? []);
+  const [location, setLocation] = useState(event?.location ?? draft?.location ?? "");
+  const [description, setDescription] = useState(event?.description ?? draft?.description ?? "");
+  const [color, setColor] = useState(event?.color ?? draft?.color ?? EVENT_COLORS[0]);
+  const [attendeeIds, setAttendeeIds] = useState<string[]>(event?.attendees.map((a) => a.userId) ?? draft?.attendeeIds ?? []);
 
   const toggleAllDay = (v: boolean) => {
     setAllDay(v);

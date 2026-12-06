@@ -1,10 +1,15 @@
+"use client";
+
 import Link from "next/link";
 import { addDays, differenceInCalendarDays, eachWeekOfInterval, endOfWeek, format, startOfDay, startOfWeek } from "date-fns";
 import { Avatar } from "@/components/ui/avatar";
-import { TASK_STATUS } from "@/lib/labels";
+import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { isOverdue } from "@/lib/pms/utils";
+import type { UserOption } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
+import { useOpenTask, type TaskTypeOption } from "@/components/pms/task-board";
+import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";
 
 const DAY = 22;
 const LEFT = 260;
@@ -12,26 +17,67 @@ const BAR_COLOR: Record<string, string> = { TODO: "#a5a29c", IN_PROGRESS: "#337e
 
 export type TimelineTask = {
   id: string;
+  no: number;
   title: string;
   status: keyof typeof TASK_STATUS;
+  priority: keyof typeof TASK_PRIORITY;
+  assigneeId: string | null;
+  typeId: string | null;
+  milestoneId: string | null;
+  subtaskTotal: number;
   startDate: Date | null;
   dueDate: Date | null;
   assignee: { name: string; avatarColor: string } | null;
 };
 
 export function Timeline({
+  projectId,
+  projectCode,
   tasks,
   milestones,
+  members = [],
+  types = [],
+  canEdit = false,
+  meId,
   projectStart,
   projectEnd,
-  taskHref,
 }: {
+  projectId: string;
+  projectCode: string;
   tasks: TimelineTask[];
   milestones: { id: string; name: string; dueDate: Date | null; status: "OPEN" | "DONE" }[];
+  members?: UserOption[];
+  types?: TaskTypeOption[];
+  canEdit?: boolean;
+  meId?: string;
   projectStart: Date | null;
   projectEnd: Date | null;
-  taskHref: (id: string) => string;
 }) {
+  const openTask = useOpenTask();
+  const taskHref = (id: string) => `/pms/projects/${projectId}?view=timeline&task=${id}`;
+  const menu = useTaskMenuController({
+    canEdit,
+    meId,
+    members,
+    types,
+    milestones: milestones.map((m) => ({ id: m.id, name: m.name })),
+    onOpenTask: (t) => openTask(t.id),
+  });
+  const toTarget = (t: TimelineTask): TaskMenuTarget => ({
+    id: t.id,
+    no: t.no,
+    projectId,
+    projectCode,
+    title: t.title,
+    status: t.status,
+    priority: t.priority,
+    assigneeId: t.assigneeId,
+    dueDate: t.dueDate,
+    typeId: t.typeId,
+    milestoneId: t.milestoneId,
+    isSubtask: false,
+    subtaskTotal: t.subtaskTotal,
+  });
   const today = startOfDay(new Date());
   const scheduled = tasks
     .filter((t) => t.startDate || t.dueDate)
@@ -115,20 +161,24 @@ export function Timeline({
             const left = x(s);
             const w = Math.max(1, differenceInCalendarDays(startOfDay(e), startOfDay(s)) + 1) * DAY;
             const overdue = isOverdue(t.dueDate, t.status);
+            const target = toTarget(t);
+            const onContextMenu = menu.handleContextMenu(target);
             return (
-              <div key={t.id} className="group flex h-9 border-b border-line last:border-b-0 hover:bg-sidebar/60">
-                <Link
-                  href={taskHref(t.id)}
-                  scroll={false}
-                  className="sticky left-0 z-10 flex shrink-0 items-center gap-2 border-r border-line bg-white px-3 text-[13px] group-hover:bg-sidebar"
+              <div key={t.id} data-timeline-task={t.id} onContextMenu={onContextMenu} className="group flex h-9 border-b border-line last:border-b-0 hover:bg-sidebar/60">
+                <div
+                  className="sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r border-line bg-white pl-3 pr-1 text-[13px] group-hover:bg-sidebar"
                   style={{ width: LEFT }}
                 >
-                  <span className={cn("truncate", t.status === "DONE" && "text-ink-2 line-through")}>{t.title}</span>
-                </Link>
+                  <Link href={taskHref(t.id)} scroll={false} className="min-w-0 flex-1 truncate hover:text-accent">
+                    <span className={cn("truncate", t.status === "DONE" && "text-ink-2 line-through")}>{t.title}</span>
+                  </Link>
+                  {menu.renderTrigger(target)}
+                </div>
                 <div className="relative" style={{ width, ...grid }}>
                   <Link
                     href={taskHref(t.id)}
                     scroll={false}
+                    onContextMenu={onContextMenu}
                     title={`${t.title}\n${formatDate(t.startDate)} → ${formatDate(t.dueDate)}`}
                     className={cn(
                       "absolute top-1/2 flex h-5 -translate-y-1/2 items-center gap-1 overflow-hidden rounded px-1.5 text-[11px] text-white shadow-card transition-opacity hover:opacity-85",
@@ -156,13 +206,20 @@ export function Timeline({
           <div className="mb-1 text-xs font-medium text-ink-2">未排期（{unscheduled.length}）</div>
           <div className="flex flex-wrap gap-1.5">
             {unscheduled.map((t) => (
-              <Link key={t.id} href={taskHref(t.id)} scroll={false} className="rounded border border-line px-2 py-0.5 text-[13px] text-ink-2 hover:bg-hover hover:text-ink">
+              <Link
+                key={t.id}
+                href={taskHref(t.id)}
+                scroll={false}
+                onContextMenu={menu.handleContextMenu(toTarget(t))}
+                className="rounded border border-line px-2 py-0.5 text-[13px] text-ink-2 hover:bg-hover hover:text-ink"
+              >
                 {t.title}
               </Link>
             ))}
           </div>
         </div>
       )}
+      {menu.overlays}
     </div>
   );
 }

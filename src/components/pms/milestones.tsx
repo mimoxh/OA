@@ -1,14 +1,18 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { CalendarDays, CheckCircle2, Circle, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { CalendarDays, CheckCircle2, Circle, Link2, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ActionSheet } from "@/components/mobile/action-sheet";
+import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
+import { ActionDropdownMenu, normalizeActionItems, toSheetActions, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Button, IconButton } from "@/components/ui/button";
+import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
+import { copyWithToast } from "@/lib/clipboard";
 import { MILESTONE_STATUS } from "@/lib/labels";
 import { formatDate, toDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -24,9 +28,30 @@ export type MilestoneRow = {
   done: number;
 };
 
-function MilestoneDialog({ projectId, milestone, trigger }: { projectId: string; milestone?: MilestoneRow; trigger: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: "", description: "", dueDate: "" });
+function MilestoneDialog({
+  projectId,
+  milestone,
+  trigger,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+}: {
+  projectId: string;
+  milestone?: MilestoneRow;
+  trigger?: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const setOpen = (v: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(v);
+    controlledOnOpenChange?.(v);
+  };
+  const [form, setForm] = useState(() =>
+    milestone
+      ? { name: milestone.name, description: milestone.description ?? "", dueDate: toDateInput(milestone.dueDate) }
+      : { name: "", description: "", dueDate: "" },
+  );
   const { run, pending } = useAction();
   const submit = () =>
     run(
@@ -49,7 +74,7 @@ function MilestoneDialog({ projectId, milestone, trigger }: { projectId: string;
         setOpen(v);
       }}
     >
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         size="sm"
         title={milestone ? "编辑里程碑" : "新建里程碑"}
@@ -79,8 +104,75 @@ function MilestoneDialog({ projectId, milestone, trigger }: { projectId: string;
 }
 
 export function Milestones({ projectId, milestones, canManage }: { projectId: string; milestones: MilestoneRow[]; canManage: boolean }) {
-  const { run } = useAction();
+  const { run, pending } = useAction();
+  const mobile = useIsMobileLayout();
+  const [editing, setEditing] = useState<MilestoneRow | null>(null);
+  const [deleting, setDeleting] = useState<MilestoneRow | null>(null);
+  const [sheetTarget, setSheetTarget] = useState<MilestoneRow | null>(null);
   const today = new Date().setHours(0, 0, 0, 0);
+
+  const getItems = (m: MilestoneRow): ActionMenuItem[] => [
+    {
+      key: "toggle-status",
+      label: m.status === "DONE" ? "重新打开" : "标记达成",
+      icon: m.status === "DONE" ? <RotateCcw /> : <CheckCircle2 />,
+      hidden: !canManage,
+      onSelect: () =>
+        void run(() => updateMilestone(m.id, { status: m.status === "DONE" ? "OPEN" : "DONE" }), {
+          success: m.status === "DONE" ? "已重新打开" : "里程碑已达成 🎉",
+        }),
+    },
+    {
+      key: "edit",
+      label: "编辑里程碑",
+      icon: <Pencil />,
+      hidden: !canManage,
+      onSelect: () => setEditing(m),
+    },
+    {
+      key: "copy-link",
+      label: "复制链接",
+      icon: <Link2 />,
+      onSelect: () => {
+        const href = `/pms/projects/${projectId}?view=milestones#milestone-${m.id}`;
+        const url = typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+        void copyWithToast(url, "里程碑链接已复制", { label: "里程碑链接" });
+      },
+    },
+    { kind: "separator", key: "sep-info", hidden: !canManage },
+    {
+      key: "task-count",
+      label: `关联任务 ${m.total} 个`,
+      icon: <Circle />,
+      disabled: true,
+      hidden: !canManage,
+      sheetVisible: false,
+    },
+    { kind: "separator", key: "sep-danger", hidden: !canManage },
+    {
+      key: "delete",
+      label: "删除里程碑",
+      icon: <Trash2 />,
+      danger: true,
+      hidden: !canManage,
+      onSelect: () => setDeleting(m),
+    },
+  ];
+
+  const onContextMenuFor = (m: MilestoneRow) => (e: ReactMouseEvent<HTMLElement>) => {
+    if (shouldBypassContextMenu(e)) return;
+    const normalized = normalizeActionItems(getItems(m));
+    if (!normalized.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openGlobalContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: normalized,
+      preventCloseAutoFocus: true,
+    });
+  };
+
   const addButton = canManage && (
     <MilestoneDialog
       projectId={projectId}
@@ -106,9 +198,13 @@ export function Milestones({ projectId, milestones, canManage }: { projectId: st
           const pct = m.total ? Math.round((m.done / m.total) * 100) : 0;
           const late = m.status === "OPEN" && m.dueDate && new Date(m.dueDate).getTime() < today;
           return (
-            <li key={m.id} className="relative">
+            <li key={m.id} id={`milestone-${m.id}`} className="relative">
               <span className={cn("absolute -left-[31px] top-4 size-3 rotate-45 rounded-[2px] ring-4 ring-white", m.status === "DONE" ? "bg-[#448361]" : "bg-[#d9730d]")} />
-              <div className="rounded-lg border border-line bg-white p-4">
+              <div
+                data-milestone-card={m.id}
+                onContextMenu={onContextMenuFor(m)}
+                className="rounded-lg border border-line bg-white p-4"
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -122,47 +218,49 @@ export function Milestones({ projectId, milestones, canManage }: { projectId: st
                     </div>
                     {m.description && <p className="mt-2 text-sm text-ink-2">{m.description}</p>}
                   </div>
-                  {canManage && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant={m.status === "DONE" ? "ghost" : "default"}
-                        onClick={() =>
-                          run(() => updateMilestone(m.id, { status: m.status === "DONE" ? "OPEN" : "DONE" }), {
-                            success: m.status === "DONE" ? "已重新打开" : "里程碑已达成 🎉",
-                          })
-                        }
+                  <div className="flex shrink-0 items-center gap-1">
+                    {canManage && (
+                      <>
+                        <Button
+                          size="xs"
+                          variant={m.status === "DONE" ? "ghost" : "default"}
+                          className="max-md:hidden"
+                          onClick={() =>
+                            run(() => updateMilestone(m.id, { status: m.status === "DONE" ? "OPEN" : "DONE" }), {
+                              success: m.status === "DONE" ? "已重新打开" : "里程碑已达成 🎉",
+                            })
+                          }
+                        >
+                          {m.status === "DONE" ? <RotateCcw className="size-3" /> : <CheckCircle2 className="size-3" />}
+                          {m.status === "DONE" ? "重新打开" : "标记达成"}
+                        </Button>
+                        <IconButton aria-label="编辑里程碑" className="max-md:hidden" onClick={() => setEditing(m)}>
+                          <Pencil className="size-3.5" />
+                        </IconButton>
+                      </>
+                    )}
+                    {mobile ? (
+                      <button
+                        type="button"
+                        aria-label="更多"
+                        onClick={() => setSheetTarget(m)}
+                        className="flex size-8 items-center justify-center rounded-md text-ink-3 active:bg-hover active:text-ink"
                       >
-                        {m.status === "DONE" ? <RotateCcw className="size-3" /> : <CheckCircle2 className="size-3" />}
-                        {m.status === "DONE" ? "重新打开" : "标记达成"}
-                      </Button>
-                      <MilestoneDialog
-                        projectId={projectId}
-                        milestone={m}
+                        <MoreHorizontal className="size-4" />
+                      </button>
+                    ) : (
+                      <ActionDropdownMenu
+                        items={() => getItems(m)}
+                        align="end"
+                        preventCloseAutoFocus
                         trigger={
-                          <IconButton aria-label="编辑里程碑">
-                            <Pencil className="size-3.5" />
-                          </IconButton>
-                        }
-                      />
-                      <Menu>
-                        <MenuTrigger asChild>
                           <IconButton aria-label="更多">
                             <MoreHorizontal className="size-4" />
                           </IconButton>
-                        </MenuTrigger>
-                        <MenuContent align="end">
-                          <MenuItem icon={<Circle />} disabled>
-                            关联任务 {m.total} 个
-                          </MenuItem>
-                          <MenuSeparator />
-                          <MenuItem danger icon={<Trash2 />} onSelect={() => run(() => deleteMilestone(m.id), { success: "里程碑已删除" })}>
-                            删除里程碑
-                          </MenuItem>
-                        </MenuContent>
-                      </Menu>
-                    </div>
-                  )}
+                        }
+                      />
+                    )}
+                  </div>
                 </div>
                 <div className="mt-3 flex items-center gap-3">
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-hover">
@@ -177,6 +275,58 @@ export function Milestones({ projectId, milestones, canManage }: { projectId: st
           );
         })}
       </ol>
+
+      {editing && (
+        <MilestoneDialog
+          key={editing.id}
+          projectId={projectId}
+          milestone={editing}
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditing(null);
+          }}
+        />
+      )}
+
+      <Dialog
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null);
+        }}
+      >
+        <DialogContent
+          size="sm"
+          title="删除里程碑"
+          description={deleting ? `确定删除里程碑「${deleting.name}」吗？关联任务的里程碑将被清空，此操作不可恢复。` : undefined}
+          footer={
+            <>
+              <Button onClick={() => setDeleting(null)}>取消</Button>
+              <Button
+                variant="danger"
+                loading={pending}
+                onClick={() => {
+                  if (!deleting) return;
+                  void run(() => deleteMilestone(deleting.id), {
+                    success: "里程碑已删除",
+                    onSuccess: () => setDeleting(null),
+                  });
+                }}
+              >
+                确认删除
+              </Button>
+            </>
+          }
+        />
+      </Dialog>
+
+      <ActionSheet
+        open={sheetTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setSheetTarget(null);
+        }}
+        title={sheetTarget ? `里程碑操作：${sheetTarget.name}` : "里程碑操作"}
+        actions={sheetTarget ? toSheetActions(getItems(sheetTarget), () => setSheetTarget(null)).actions : []}
+      />
     </div>
   );
 }

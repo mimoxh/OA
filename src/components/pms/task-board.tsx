@@ -9,8 +9,10 @@ import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { asTagColor, between, isOverdue, TASK_STATUS_ORDER } from "@/lib/pms/utils";
+import type { UserOption } from "@/lib/crm/types";
 import { cn } from "@/lib/utils";
 import { createTask, moveTask } from "@/app/(app)/pms/actions";
+import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";
 
 type Status = (typeof TASK_STATUS_ORDER)[number];
 
@@ -18,6 +20,9 @@ export type TaskTypeOption = { id: string; name: string; color: string };
 
 export type BoardTask = {
   id: string;
+  no: number;
+  projectId: string;
+  projectCode: string;
   title: string;
   parent: { id: string; title: string } | null;
   type: TaskTypeOption | null;
@@ -56,7 +61,25 @@ export function TaskTypeTag({ type }: { type: TaskTypeOption | null }) {
   return <Badge color={asTagColor(type.color)}>{type.name}</Badge>;
 }
 
-export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; tasks: BoardTask[]; canEdit: boolean }) {
+export function TaskBoard({
+  projectId,
+  projectCode,
+  tasks,
+  members = [],
+  types = [],
+  milestones = [],
+  canEdit,
+  meId,
+}: {
+  projectId: string;
+  projectCode: string;
+  tasks: BoardTask[];
+  members?: UserOption[];
+  types?: TaskTypeOption[];
+  milestones?: { id: string; name: string }[];
+  canEdit: boolean;
+  meId?: string;
+}) {
   const openTask = useOpenTask();
   const { run } = useAction();
   const [overrides, setOverrides] = useState<Record<string, { status: Status; sortOrder: number }>>({});
@@ -69,6 +92,42 @@ export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; ta
     .map((t) => (overrides[t.id] ? { ...t, ...overrides[t.id] } : t))
     .sort((a, b) => a.sortOrder - b.sortOrder);
   const column = (s: Status) => list.filter((t) => t.status === s);
+
+  const toTarget = (t: BoardTask): TaskMenuTarget => ({
+    id: t.id,
+    no: t.no,
+    projectId: t.projectId || projectId,
+    projectCode: t.projectCode || projectCode,
+    title: t.title,
+    status: t.status,
+    priority: t.priority,
+    assigneeId: t.assigneeId,
+    dueDate: t.dueDate,
+    typeId: t.typeId,
+    milestoneId: t.milestoneId,
+    isSubtask: !!t.parent,
+    subtaskTotal: t.subtaskTotal,
+  });
+
+  const menu = useTaskMenuController({
+    canEdit,
+    meId,
+    members,
+    types,
+    milestones,
+    onOpenTask: (t) => openTask(t.id),
+    onStatusChange: (task, status) => {
+      const dragged = list.find((t) => t.id === task.id);
+      if (!dragged || dragged.status === status) return;
+      const col = column(status);
+      const sortOrder = between(col[col.length - 1]?.sortOrder, undefined);
+      const prev = { status: dragged.status, sortOrder: dragged.sortOrder };
+      setOverrides((m) => ({ ...m, [task.id]: { status, sortOrder } }));
+      void run(() => moveTask(task.id, status, sortOrder), { success: `状态已改为「${TASK_STATUS[status].label}」` }).then((r) => {
+        if (!r.ok) setOverrides((m) => ({ ...m, [task.id]: prev }));
+      });
+    },
+  });
 
   const drop = (status: Status, index: number) => {
     const id = dragId;
@@ -132,13 +191,16 @@ export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; ta
                 </span>
               </div>
               <div className="flex min-h-20 flex-1 flex-col">
-                {cards.map((t, i) => (
+                {cards.map((t, i) => {
+                  const target = toTarget(t);
+                  return (
                   <div key={t.id}>
                     {indicatorAt === i && <div className="mb-1.5 h-0.5 rounded-full bg-accent" />}
                     <div
                       data-task-card
                       data-id={t.id}
                       draggable={canEdit}
+                      onContextMenu={menu.handleContextMenu(target)}
                       onDragStart={(e) => {
                         e.dataTransfer.setData("text/plain", t.id);
                         e.dataTransfer.effectAllowed = "move";
@@ -157,23 +219,26 @@ export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; ta
                       }}
                       onClick={() => openTask(t.id)}
                       className={cn(
-                        "mb-1.5 cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-card transition hover:border-line-strong hover:shadow-sm",
+                        "group relative mb-1.5 cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-card transition hover:border-line-strong hover:shadow-sm",
                         dragId === t.id && "opacity-40",
                       )}
                     >
+                      <div className="absolute right-1.5 top-1.5 z-10">
+                        {menu.renderTrigger(target, { className: "bg-white/90" })}
+                      </div>
                       {t.parent && (
-                        <div className="mb-1 flex items-center gap-1 text-[11px] text-ink-3" title={`父任务：${t.parent.title}`}>
+                        <div className="mb-1 flex items-center gap-1 pr-6 text-[11px] text-ink-3" title={`父任务：${t.parent.title}`}>
                           <CornerDownRight className="size-3 shrink-0" />
                           <span className="truncate">{t.parent.title}</span>
                         </div>
                       )}
                       {(t.type || t.priority === "HIGH" || t.priority === "URGENT") && (
-                        <div className="mb-1 flex items-center gap-1">
+                        <div className="mb-1 flex items-center gap-1 pr-6">
                           <TaskTypeTag type={t.type} />
                           <PriorityTag priority={t.priority} />
                         </div>
                       )}
-                      <div className={cn("text-sm leading-snug text-ink", t.status === "DONE" && "text-ink-2 line-through decoration-ink-3")}>{t.title}</div>
+                      <div className={cn("pr-5 text-sm leading-snug text-ink", t.status === "DONE" && "text-ink-2 line-through decoration-ink-3")}>{t.title}</div>
                       {t.milestone && <div className="mt-1 truncate text-[11px] text-ink-3">◆ {t.milestone}</div>}
                       <div className="mt-2 flex items-center gap-2.5 text-xs text-ink-2">
                         {t.dueDate && (
@@ -198,7 +263,8 @@ export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; ta
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
                 {indicatorAt === cards.length && <div className="mb-1.5 h-0.5 rounded-full bg-accent" />}
                 {canEdit &&
                   (adding === status ? (
@@ -239,6 +305,7 @@ export function TaskBoard({ projectId, tasks, canEdit }: { projectId: string; ta
           );
         })}
       </div>
+      {menu.overlays}
     </div>
   );
 }
