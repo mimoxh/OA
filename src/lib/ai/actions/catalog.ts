@@ -60,8 +60,9 @@ export const AI_ACTION_DEFS = [
   // ── 云文档 ──
   { name: "docs_list_spaces", domain: "docs", label: "列出文档空间", emoji: "🗂️", access: "read", risk: "L0", description: "列出我可见的文档空间（个人 / 公开 / 私有）及我的编辑权限", legacyAliases: [] },
   { name: "docs_list_tree", domain: "docs", label: "读取目录树", emoji: "🌲", access: "read", risk: "L0", description: "读取某个可见空间的页面目录树", legacyAliases: [] },
-  { name: "docs_search", domain: "docs", label: "搜索可见文档", emoji: "🔍", access: "read", risk: "L0", description: "按关键词或语义搜索我有权查看的云文档（混合检索 + 重排序）", legacyAliases: ["search_accessible_docs"] },
+  { name: "docs_search", domain: "docs", label: "搜索可见文档", emoji: "🔍", access: "read", risk: "L0", description: "按关键词或语义搜索我有权查看的云文档（混合检索 + 重排序），并附带我可见的多维表格交付物（最新版本优先）", legacyAliases: ["search_accessible_docs"] },
   { name: "docs_read", domain: "docs", label: "读取文档", emoji: "📖", access: "read", risk: "L0", description: "分段读取我有权查看的文档全文与大纲标题", legacyAliases: ["read_accessible_doc"] },
+  { name: "docs_read_deliverable", domain: "docs", label: "读取交付物", emoji: "📎", access: "read", risk: "L0", description: "分段读取我有权查看的多维表格交付物（上传文件的某个版本）提取出的正文与版本信息", legacyAliases: [] },
   {
     name: "docs_create_page",
     domain: "docs",

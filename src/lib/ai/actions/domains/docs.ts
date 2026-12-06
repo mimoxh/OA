@@ -14,6 +14,7 @@ import * as docs from "@/lib/docs/service";
 import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
 import { buildPlainTiptapDoc } from "@/lib/im/service";
 import { searchDocsHybrid } from "../../doc-semantic-search";
+import { readDeliverableText, searchDeliverables } from "@/lib/base/server/deliverable-search";
 import { TOOL_TIMEOUT_MS } from "../../tools/limits";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
 import { allowed, asDenied, clip, inChat, iso, limitField, limitOf, names, requireAccess, snippet, ToolDenied } from "./common";
@@ -146,19 +147,47 @@ const searchDocs = defineReadAction({
   async run(ctx, input) {
     requireAccess(ctx, "docs:view", "docs", "云文档");
     const q = input.query.trim();
-    const r = await searchDocsHybrid(ctx.client, ctx.user, q, { where: visibleDocWhere(ctx), limit: limitOf(input.limit, 10, 20), budgetMs: TOOL_TIMEOUT_MS - 2_000 });
+    const limit = limitOf(input.limit, 10, 20);
+    // 交付物检索失败（非中止）只记录日志，不影响文档搜索结果
+    const deliverableSearch = searchDeliverables(ctx.client, ctx.user, q, { limit, budgetMs: TOOL_TIMEOUT_MS - 2_000 }).catch((e) => {
+      if (e instanceof Error && e.name === "AbortError") throw e;
+      console.warn("[ai] 交付物检索失败，仅返回文档结果：", e instanceof Error ? e.message.slice(0, 200) : e);
+      return null;
+    });
+    const [r, deliv] = await Promise.all([searchDocsHybrid(ctx.client, ctx.user, q, { where: visibleDocWhere(ctx), limit, budgetMs: TOOL_TIMEOUT_MS - 2_000 }), deliverableSearch]);
+    const docItems = r.hits.map((d) => ({
+      id: d.id,
+      title: d.title || "无标题",
+      space: d.spaceName,
+      snippet: d.matchedBy === "semantic" && d.passage ? snippet(d.passage.slice(d.passage.indexOf("\n") + 1), "") : snippet(d.text, q),
+      updatedAt: iso(d.updatedAt),
+      href: docHref(d.id),
+      ...(d.rerankScore !== null ? { relevance: Number(d.rerankScore.toFixed(4)) } : d.similarity !== null ? { similarity: Number(d.similarity.toFixed(4)) } : {}),
+    }));
+    const deliverableItems = (deliv?.hits ?? []).map((h) => ({
+      kind: "deliverable" as const,
+      id: h.versionId,
+      versionId: h.versionId,
+      title: h.title,
+      fileName: h.fileName,
+      version: h.version,
+      versionLabel: h.versionLabel,
+      isHistoricalMatch: h.isHistoricalMatch,
+      subtitle: h.subtitle,
+      snippet: h.snippet,
+      createdAt: iso(h.createdAt),
+      href: h.href,
+      tableKind: h.tableKind,
+      tableRef: h.tableRef,
+      rowId: h.rowId,
+      fieldId: h.fieldId,
+      hint: "用 docs_read_deliverable 读取全文",
+      ...(h.rerankScore !== null ? { relevance: Number(h.rerankScore.toFixed(4)) } : h.similarity !== null ? { similarity: Number(h.similarity.toFixed(4)) } : {}),
+    }));
     return {
-      count: r.hits.length,
+      count: docItems.length + deliverableItems.length,
       mode: r.mode === "hybrid" ? (r.reranked ? "语义检索 + 重排序" : "语义检索") : "关键词",
-      items: r.hits.map((d) => ({
-        id: d.id,
-        title: d.title || "无标题",
-        space: d.spaceName,
-        snippet: d.matchedBy === "semantic" && d.passage ? snippet(d.passage.slice(d.passage.indexOf("\n") + 1), "") : snippet(d.text, q),
-        updatedAt: iso(d.updatedAt),
-        href: docHref(d.id),
-        ...(d.rerankScore !== null ? { relevance: Number(d.rerankScore.toFixed(4)) } : d.similarity !== null ? { similarity: Number(d.similarity.toFixed(4)) } : {}),
-      })),
+      items: [...docItems, ...deliverableItems],
     };
   },
 });
@@ -201,6 +230,26 @@ const readDoc = defineReadAction({
       truncated: end < doc.text.length,
       nextOffset: end < doc.text.length ? end : null,
     };
+  },
+});
+
+const readDeliverable = defineReadAction({
+  name: "docs_read_deliverable",
+  access: "read",
+  schema: z
+    .object({
+      versionId: z.string().min(1).max(100).describe("交付物版本 id（来自 docs_search 中 kind = deliverable 的条目）"),
+      offset: z.number().int().min(0).optional().describe("从第几个字符开始读，默认 0；长文本按返回的 nextOffset 继续读"),
+      maxChars: z.number().int().min(200).max(20000).optional().describe("本次最多返回的字符数，默认 6000"),
+    })
+    .strict(),
+  available: canView,
+  async run(ctx, input) {
+    requireAccess(ctx, "docs:view", "docs", "云文档");
+    const page = await readDeliverableText({ client: ctx.client, user: ctx.user }, input.versionId, { offset: input.offset, maxChars: input.maxChars });
+    // 不存在与无权查看返回同一结果，避免探测
+    if (!page) throw new ToolDenied("交付物不存在或当前用户无权查看");
+    return page;
   },
 });
 
@@ -556,4 +605,4 @@ const addComment = defineWriteAction({
   },
 });
 
-export const docsActions = [listSpaces, listTree, searchDocs, readDoc, createPage, patchContent, moveDoc, trashDoc, restoreDoc, addComment];
+export const docsActions = [listSpaces, listTree, searchDocs, readDoc, readDeliverable, createPage, patchContent, moveDoc, trashDoc, restoreDoc, addComment];

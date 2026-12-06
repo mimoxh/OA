@@ -200,9 +200,11 @@ describe("扩展单元格注册表", () => {
   });
 
   it("交付物单元格展示最新版本的文件名与版本号，文件名按文字转义", () => {
-    const render = (value: DeliverableSummary | null) =>
-      renderToStaticMarkup(createElement(BASE_CELLS.deliverable, { table: TABLE, field: field("file", "deliverable"), row: row(), value, editable: true }));
-    assert.equal(render(null), "");
+    // W4 交付物列落地后单元格不再是占位实现：空值时可编辑态渲染「+ 提交交付物」按钮，只读态渲染 —
+    const render = (value: DeliverableSummary | null, editable = true) =>
+      renderToStaticMarkup(createElement(BASE_CELLS.deliverable, { table: TABLE, field: field("file", "deliverable"), row: row(), value, editable }));
+    assert.match(render(null), /提交交付物/);
+    assert.match(render(null, false), /—/);
     const html = render(DELIVERABLE);
     assert.match(html, /方案 &lt;终稿&gt;\.pdf/);
     assert.match(html, />V3</);
