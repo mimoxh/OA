@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   Lightbulb,
   ListChecks,
+  ListTodo,
   Megaphone,
   MessageSquareText,
   Package,
@@ -22,6 +23,7 @@ import {
   Route,
   Scale,
   ShoppingCart,
+  SquareKanban,
   Truck,
   Warehouse,
   Workflow,
@@ -54,6 +56,8 @@ const ICONS: Record<string, LucideIcon> = {
   "/tms/vehicles": Truck,
   "/tms/drivers": IdCard,
   "/tms/routes": Route,
+  "/pms/tasks": SquareKanban,
+  "/pms/my-tasks": ListTodo,
 };
 
 /** 手机上模块首页顶部的子页面入口宫格（桌面端由左侧二级导航承担，不渲染） */

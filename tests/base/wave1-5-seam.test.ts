@@ -25,6 +25,7 @@ import type { BaseUser } from "@/lib/base/server/source";
 import { getTableTemplate } from "@/lib/base/templates";
 import * as pms from "@/lib/pms/service";
 import { BaseCell } from "@/components/base/cells/base-cell";
+import { deliverableHistoryLabel } from "@/components/base/deliverable-panel";
 import { createBaseTableClient, TableClientError, type WorkspaceClient } from "@/components/base/lib/table-client";
 import { aggregateFieldColumn, evaluateRows, fieldCellValue, fieldLookupTexts, groupRowsBy } from "@/components/base/lib/engine-bridge";
 
@@ -384,6 +385,14 @@ describe("接缝 C：BaseCell 委托 DocLinkCell / TextWithDocLinks / Deliverabl
     const html = render(file, row({}, { deliverables: { file: summary } }), true);
     assert.match(html, /方案\.pdf/);
     assert.match(html, /第三版/);
+    // W7 浏览器验收：最新版本号以强调色徽标醒目展示（列宽不够时先截断文件名，徽标不收缩）
+    assert.match(html, /<button[^>]*data-deliverable-version="3"[^>]*class="[^"]*shrink-0[^"]*bg-accent-soft[^"]*text-accent[^"]*"[^>]*>第三版<\/button>/);
+  });
+
+  it("交付物面板的历史版本标题：只有一个历史版本时不写成「第一版 ~ 第一版」", () => {
+    assert.equal(deliverableHistoryLabel([]), "");
+    assert.equal(deliverableHistoryLabel([{ versionLabel: "第一版" }]), "历史版本（第一版）");
+    assert.equal(deliverableHistoryLabel([{ versionLabel: "第二版" }, { versionLabel: "第一版" }]), "历史版本（第一版 ~ 第二版）");
   });
 
   it("链接选择器（W3 normalizeLinkInput）产出的值都能通过网址字段的服务端校验（W1 validatePropertyValue）", () => {

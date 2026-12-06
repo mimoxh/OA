@@ -24,6 +24,7 @@ import * as pms from "@/lib/pms/service";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import type { CurrentUser } from "@/lib/auth/dal";
+import { cardPreview, unreadDividerSeq } from "@/components/im/list-model";
 
 const ids: Record<string, string> = {};
 const actor = (key: string, permissions = ["pms:view"]): TaskCardActor & RefViewer => ({ id: ids[key], name: key, departmentId: null, dataScopes: DEFAULT_DATA_SCOPES, permissions });
@@ -167,5 +168,30 @@ describe("任务详情加载器", () => {
     assert.equal(detail.canDelete, false, "独立任务只有创建人能删");
     assert.deepEqual(detail.source, { state: "none" });
     assert.ok(detail.members.some((m) => m.id === ids.mallory), "独立任务的负责人候选为全体在职成员");
+  });
+});
+
+// W7 浏览器验收发现的两处小瑕疵：会话列表里任务卡片显示成「[卡片] [任务]」；自己刚生成的任务卡片上方出现「以下为新消息」
+describe("会话列表预览与未读分隔线", () => {
+  it("任务卡片预览只显示「[任务]」，其他卡片仍带「[卡片]」前缀", () => {
+    assert.equal(cardPreview("[任务]"), "[任务]");
+    assert.equal(cardPreview("王芳 邀请你参加「全员季度大会」"), "[卡片] 王芳 邀请你参加「全员季度大会」");
+    assert.equal(cardPreview("[审批] 报销单待处理"), "[卡片] [审批] 报销单待处理", "方括号后还有正文时照常加前缀");
+  });
+
+  it("分隔线落在打开会话后第一条别人发来的消息上，自己发出的消息与卡片不算新消息", () => {
+    const me = { id: "me", name: "我", avatarColor: "#000" };
+    const peer = { id: "peer", name: "对方", avatarColor: "#111" };
+    const items = [
+      { seq: 3, sender: peer },
+      { seq: 4, sender: me },
+      { seq: 5, sender: me },
+      { seq: 6, sender: peer },
+    ];
+    assert.equal(unreadDividerSeq(items, 3, "me"), 6);
+    assert.equal(unreadDividerSeq(items.slice(0, 3), 3, "me"), null, "只有自己的新消息时不出现分隔线");
+    assert.equal(unreadDividerSeq(items, 2, "me"), 3);
+    assert.equal(unreadDividerSeq([{ seq: 9, sender: null }], 3, "me"), 9, "系统消息照常算新消息");
+    assert.equal(unreadDividerSeq(null, 3, "me"), null);
   });
 });

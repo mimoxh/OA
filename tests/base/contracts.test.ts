@@ -22,7 +22,7 @@ import {
 } from "@/lib/base/core/types";
 import { PROPERTY_TYPES } from "@/lib/docs/database/types";
 import { getTaskHref } from "@/lib/pms/links";
-import { IN_PROJECT, isProjectTask, requireProjectTask } from "@/lib/pms/task-project";
+import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { BASE_CHANGED_EVENT, isBaseChangedEvent, isRefChangedEvent, REF_CHANGED_EVENT } from "@/lib/realtime/events";
 import { BASE_CELLS, baseCellValue, hasBaseCell } from "@/components/base/cells/registry";
 
@@ -64,21 +64,14 @@ describe("任务链接 getTaskHref 与项目内任务守卫", () => {
     assert.equal(getTaskHref({ id: "t1", projectId: "" }), "/pms/tasks/t1");
   });
 
-  it("isProjectTask / requireProjectTask 把独立任务与不存在的任务一样对待；IN_PROJECT 只查项目内任务", () => {
-    assert.equal(isProjectTask({ projectId: "p1" }), true);
-    assert.equal(isProjectTask({ projectId: null }), false);
-    assert.equal(isProjectTask({ projectId: "p1", project: { name: "项目" } }), true);
-    assert.equal(isProjectTask({ project: null }), false);
-    assert.equal(isProjectTask({ projectId: null, project: null }), false);
-    const task = { id: "t1", projectId: "p1" as string | null, project: { name: "项目" } as { name: string } | null };
-    const narrowed = requireProjectTask(task);
-    const projectId: string = narrowed.projectId;
-    assert.equal(projectId, "p1");
-    assert.equal(narrowed.project.name, "项目");
-    assert.throws(() => requireProjectTask({ ...task, projectId: null, project: null }), /任务不存在/);
-    assert.throws(() => requireProjectTask(null), /任务不存在/);
-    assert.throws(() => requireProjectTask(undefined), /任务不存在/);
-    assert.deepEqual(IN_PROJECT, { projectId: { not: null } });
+  it("任务编号：独立任务 TSK-n、项目任务「项目编号-n」；编号检索精确命中，其余按标题包含", () => {
+    assert.equal(taskCode({ no: 12, project: null }), "TSK-12");
+    assert.equal(taskCode({ no: 3, project: { code: "PRJ001" } }), "PRJ001-3");
+    assert.deepEqual(taskSearchWhere(" tsk-12 "), { OR: [{ title: { contains: "tsk-12" } }, { projectId: null, no: 12 }] });
+    assert.deepEqual(taskSearchWhere("prj001-3"), { OR: [{ title: { contains: "prj001-3" } }, { project: { code: "PRJ001" }, no: 3 }] });
+    assert.deepEqual(taskSearchWhere("P-A-7"), { OR: [{ title: { contains: "P-A-7" } }, { project: { code: "P-A" }, no: 7 }] }, "项目编号本身可以带连字符");
+    assert.deepEqual(taskSearchWhere("发布会方案"), { OR: [{ title: { contains: "发布会方案" } }] });
+    assert.deepEqual(taskSearchWhere("TSK-12345678901"), { OR: [{ title: { contains: "TSK-12345678901" } }] }, "超长序号不按编号检索");
   });
 });
 

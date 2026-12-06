@@ -9,10 +9,12 @@ import { NAV_MODULES } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
 import { looksLikeInstruction } from "@/lib/ai/studio/shared";
 import { looksLikeWebUrlInput } from "@/lib/browser/url";
+import { cn } from "@/lib/utils";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { useBrowser } from "@/components/browser/browser-store";
 
-export type SearchHit = { type: string; group: string; id: string; title: string; subtitle?: string; href: string; icon?: string };
+/** badge：标题前的短徽标，如任务编号「TSK-12」、交付物版本「第三版」 */
+export type SearchHit = { type: string; group: string; id: string; title: string; subtitle?: string; badge?: string; href: string; icon?: string };
 
 const OPEN_EVENT = "command-palette:open";
 export function openCommandPalette() {
@@ -188,7 +190,20 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
                         {h.icon ?? <FileText className="size-4 text-ink-3" />}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-ink">{h.title || "无标题"}</span>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {h.badge && (
+                            <span
+                              data-search-badge={h.type}
+                              className={cn(
+                                "shrink-0 rounded px-1.5 text-[11px] font-medium leading-[18px]",
+                                h.type === "deliverable" ? "bg-accent-soft text-accent" : "bg-sidebar font-mono text-ink-2",
+                              )}
+                            >
+                              {h.badge}
+                            </span>
+                          )}
+                          <span className="truncate text-ink">{h.title || "无标题"}</span>
+                        </span>
                         {h.subtitle && <span className="block truncate text-xs text-ink-3">{h.subtitle}</span>}
                       </span>
                       <CornerDownLeft className="size-3.5 text-ink-3 opacity-0 [[data-selected=true]_&]:opacity-100" />

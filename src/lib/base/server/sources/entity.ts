@@ -123,6 +123,13 @@ export interface EntityAdapter {
   loadSlim(ctx: BaseContext, where: Where, cap: number): Promise<RowDTO[]>;
   /** 可分组的系统字段用数据库 groupBy 统计；不支持的字段返回 null */
   groupCounts?(ctx: BaseContext, where: Where, fieldId: string): Promise<{ key: string | null; count: number }[] | null>;
+  /**
+   * 值域固定为选项、但选项顺序与存储值字典序不同的单选系统列（如任务状态 / 优先级）：返回 Prisma 列名，
+   * 该列排序按选项顺序「分桶」下推（各桶计数 + 只在覆盖当前页的桶里数据库分页），不退化为内存评估；不支持时返回 null
+   */
+  rankColumn?(field: FieldDefinition): string | null;
+  /** 按若干列分组计数（分桶排序用），key 与 columns 一一对应 */
+  countBy?(ctx: BaseContext, where: Where, columns: string[]): Promise<{ key: (string | null)[]; count: number }[]>;
 
   create(ctx: BaseContext, tableRef: string, input: RowInput, fields: FieldDefinition[]): Promise<string>;
   update(ctx: BaseContext, tableRef: string, rowId: string, patch: RowPatch, fields: FieldDefinition[]): Promise<void>;
@@ -138,10 +145,19 @@ export interface EntityAdapter {
 
 // ── 查询编译 ──
 
+/** 按选项顺序分桶的排序键：rank 为选项 id → 序号，direction 1 升序 / -1 降序 */
+export interface RankSort {
+  column: string;
+  rank: ReadonlyMap<string, number>;
+  direction: 1 | -1;
+}
+
 export interface EntityQueryPlan {
   pushedDown: boolean;
   /** 下推后的 where（含可见性、scope、搜索） */
   where: Where;
+  /** 分桶排序键：总是排在 orderBy 之前生效（只识别排序列表最前面的连续单选列） */
+  rankSorts: RankSort[];
   orderBy: object[];
   residualFilters: ViewFilterEntry[];
   residualSorts: ViewSort[];
@@ -240,9 +256,19 @@ export async function planEntityQuery(ctx: BaseContext, adapter: EntityAdapter, 
   }
 
   const orderBy: object[] = [];
+  const rankSorts: RankSort[] = [];
   const residualSorts: ViewSort[] = [];
   for (const s of effectiveSorts) {
     const field = live(s.propertyId);
+    // 分桶只能作为最前面的排序键：前面已有普通排序或内存排序时，后面的单选列也交给内存评估
+    const rankColumn = field && adapter.countBy && !orderBy.length && !residualSorts.length ? (adapter.rankColumn?.(field) ?? null) : null;
+    if (field && rankColumn) {
+      // 同一列重复排序时，第一条已决定该列的顺序
+      if (!rankSorts.some((r) => r.column === rankColumn)) {
+        rankSorts.push({ column: rankColumn, rank: new Map((field.options ?? []).map((o, i) => [o.id, i])), direction: s.direction === "asc" ? 1 : -1 });
+      }
+      continue;
+    }
     const compiled = field ? adapter.compileSort(s, field) : null;
     if (compiled) orderBy.push(...compiled);
     else residualSorts.push(s);
@@ -257,6 +283,7 @@ export async function planEntityQuery(ctx: BaseContext, adapter: EntityAdapter, 
   return {
     pushedDown: residualFilters.length === 0 && residualSorts.length === 0,
     where,
+    rankSorts,
     orderBy,
     residualFilters,
     residualSorts,
@@ -370,9 +397,28 @@ function parseCursor(cursor: string | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+/** 数据库排序：视图排序之后接默认顺序（如任务的手动顺序 sortOrder）、创建时间与 id，与内存评估的平局规则一致 */
 function defaultOrder(orderBy: object[], fallback: object[]): object[] {
-  const base = orderBy.length ? orderBy : fallback;
-  return [...base, { createdAt: "asc" }, { id: "asc" }];
+  return [...orderBy, ...fallback, { createdAt: "asc" }, { id: "asc" }];
+}
+
+/** 分桶键的先后：逐列按选项顺序（降序取反），空值总在最后（与引擎的单选排序一致） */
+function compareRankKeys(sorts: readonly RankSort[], a: readonly (string | null)[], b: readonly (string | null)[]): number {
+  for (let i = 0; i < sorts.length; i++) {
+    const av = a[i];
+    const bv = b[i];
+    const aEmpty = av === null || av === "";
+    const bEmpty = bv === null || bv === "";
+    if (aEmpty || bEmpty) {
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+      continue;
+    }
+    const { rank, direction } = sorts[i];
+    const d = ((rank.get(av) ?? Number.MAX_SAFE_INTEGER) - (rank.get(bv) ?? Number.MAX_SAFE_INTEGER)) * direction;
+    if (d) return d;
+    if (av !== bv) return av < bv ? -1 : 1;
+  }
+  return 0;
 }
 
 export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
@@ -401,13 +447,14 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
     const members = await membersById(ctx);
     const today = localDay(new Date());
     let rows = slim.filter((row) => matchesFilterEntries(row, plan.residualFilters, byId, today, undefined, members));
-    if (plan.residualSorts.length) {
+    // 内存评估的行按默认顺序读出：只要视图有排序就整体按全部排序键重排（可下推的排序也在内，否则会被丢掉）
+    if (plan.effectiveSorts.length) {
       const view = {
         id: "v",
         name: "",
         type: "table" as const,
         filters: [],
-        sorts: plan.residualSorts,
+        sorts: plan.effectiveSorts,
         hiddenPropertyIds: [],
         propertyOrder: [],
         widths: {},
@@ -420,6 +467,35 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
   async function hydratePage(ctx: BaseContext, tableRef: string, ids: string[]): Promise<RowDTO[]> {
     if (!ids.length) return [];
     return adapter.loadRows(ctx, tableRef, ids, await mergedFields(ctx, tableRef));
+  }
+
+  /**
+   * 下推查询的一页 id 与总数。普通排序直接数据库分页；有分桶排序（如按状态 / 优先级）时一次 groupBy 得到各桶行数，
+   * 按选项顺序排好桶后只在覆盖 [offset, offset + limit) 的桶里分页取 id——总数精确，耗时与总行数基本无关。
+   */
+  async function pushedPage(ctx: BaseContext, where: Where, plan: EntityQueryPlan, offset: number, limit: number, knownTotal?: number): Promise<{ total: number; ids: string[] }> {
+    const order = defaultOrder(plan.orderBy, adapter.defaultOrder ?? []);
+    if (!plan.rankSorts.length || !adapter.countBy) {
+      const [total, ids] = await Promise.all([knownTotal ?? adapter.count(ctx, where), adapter.findIds(ctx, where, order, offset, limit)]);
+      return { total, ids };
+    }
+    const columns = plan.rankSorts.map((r) => r.column);
+    const buckets = (await adapter.countBy(ctx, where, columns)).sort((a, b) => compareRankKeys(plan.rankSorts, a.key, b.key));
+    const total = buckets.reduce((n, b) => n + b.count, 0);
+    const ids: string[] = [];
+    let skip = offset;
+    for (const bucket of buckets) {
+      if (ids.length >= limit) break;
+      if (skip >= bucket.count) {
+        skip -= bucket.count;
+        continue;
+      }
+      const take = Math.min(limit - ids.length, bucket.count - skip);
+      const constraint: Where = Object.fromEntries(columns.map((c, i) => [c, bucket.key[i]]));
+      ids.push(...(await adapter.findIds(ctx, { AND: [where, constraint] }, order, skip, take)));
+      skip = 0;
+    }
+    return { total, ids };
   }
 
   async function queryRows(ctx: BaseContext, tableRef: string, q: ViewQuery & { aggregates?: Record<string, AggregateFunction> }): Promise<RowPage & { aggregates?: Record<string, number | string | null> }> {
@@ -438,8 +514,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
     let pageIds: string[];
     let filteredSlim: RowDTO[] | null = null;
     if (plan.pushedDown) {
-      total = await adapter.count(ctx, plan.where);
-      pageIds = await adapter.findIds(ctx, plan.where, defaultOrder(plan.orderBy, adapter.defaultOrder ?? []), offset, limit);
+      ({ total, ids: pageIds } = await pushedPage(ctx, plan.where, plan, offset, limit));
     } else {
       const evaluated = await evaluateRows(ctx, tableRef, fields, plan);
       filteredSlim = evaluated.rows;
@@ -469,7 +544,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
   ): Promise<Record<string, number | string | null>> {
     let rows = filteredSlim;
     if (!rows) {
-      rows = (await evaluateRows(ctx, tableRef, fields, { ...plan, residualFilters: [], residualSorts: [] })).rows;
+      rows = (await evaluateRows(ctx, tableRef, fields, { ...plan, residualFilters: [], residualSorts: [], effectiveSorts: [] })).rows;
     }
     const engineProps = rowsEngineProps(fields, rows);
     const byId = new Map(engineProps.map((p) => [p.id, p]));
@@ -555,9 +630,9 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
           const constraint = adapter.compileFilter(ctx, groupFilter(field, key), field);
           if (!constraint) continue;
           const where: Where = { AND: [plan.where, constraint] };
-          const ids = await adapter.findIds(ctx, where, defaultOrder(plan.orderBy, adapter.defaultOrder ?? []), 0, perGroup);
-          const rows = await hydratePage(ctx, tableRef, ids);
           const total = byKey.get(key) ?? 0;
+          const { ids } = total ? await pushedPage(ctx, where, plan, 0, perGroup, total) : { ids: [] };
+          const rows = await hydratePage(ctx, tableRef, ids);
           const label = key === null ? "未分配" : (field.options?.find((o) => o.id === key)?.name ?? members.get(key)?.name ?? (await groupLabel(ctx, tableRef, field, key, rows)));
           groups.push({ key, label, total, rows, nextCursor: rows.length < total ? String(rows.length) : null });
         }

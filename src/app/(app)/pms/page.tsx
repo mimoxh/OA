@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ChevronRight, LayoutGrid, ListTodo, List, Plus } from "lucide-react";
+import { ChevronRight, LayoutGrid, ListTodo, List, Plus, SquareKanban } from "lucide-react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
@@ -103,17 +103,29 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
         <div className="max-md:hidden">
           <PageHeader icon="🗂️" title="项目" description={`共 ${total} 个项目，跟踪任务、里程碑与工时`} />
         </div>
-        {/* 手机上 /pms 直接是项目列表（模块菜单不显示），「我的任务」入口放在列表上方 */}
-        <Link href="/pms/my-tasks" className="mb-3 mt-2 flex items-center gap-3 rounded-xl border border-line bg-white p-3 active:bg-sidebar md:hidden">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-            <ListTodo className="size-5" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium text-ink">我的任务</span>
-            <span className="block truncate text-xs text-ink-3">共 {total} 个项目 · 查看分配给我的任务</span>
-          </span>
-          <ChevronRight className="size-4 text-ink-3" />
-        </Link>
+        {/* 手机上 /pms 直接是项目列表（模块菜单不显示），「任务中心」「我的任务」入口放在列表上方 */}
+        <div className="mb-3 mt-2 grid grid-cols-2 gap-2 md:hidden" data-pms-mobile-entries>
+          <Link href="/pms/tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-white p-3 active:bg-sidebar">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <SquareKanban className="size-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-ink">任务中心</span>
+              <span className="block truncate text-xs text-ink-3">含独立任务</span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-ink-3" />
+          </Link>
+          <Link href="/pms/my-tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-white p-3 active:bg-sidebar">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <ListTodo className="size-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-ink">我的任务</span>
+              <span className="block truncate text-xs text-ink-3">指派给我</span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-ink-3" />
+          </Link>
+        </div>
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <FilterPills
             options={Object.entries(PROJECT_STATUS).map(([k, v]) => ({

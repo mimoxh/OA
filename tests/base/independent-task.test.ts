@@ -1,4 +1,4 @@
-// 独立任务（Task.projectId 为空）：数据库可以保存；只面向项目内任务的入口把它当作不存在；回滚脚本把它挂回「个人待办」项目
+// 独立任务（Task.projectId 为空）：数据库可以保存；工作台等入口按统一的任务可见范围与项目任务一起统计；回滚脚本把它挂回「个人待办」项目
 import "./setup-db";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -7,7 +7,8 @@ import { getTaskHref } from "@/lib/pms/links";
 import { parkIndependentTasks } from "@/lib/pms/park-independent-tasks";
 import { ensurePersonalTodoProject, findPersonalTodoProject, personalTodoCode } from "@/lib/pms/personal";
 import * as pms from "@/lib/pms/service";
-import { IN_PROJECT } from "@/lib/pms/task-project";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { taskCode } from "@/lib/pms/task-project";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
 
@@ -82,10 +83,19 @@ describe("独立任务的存储与链接", () => {
     assert.equal(getTaskHref(await task(ids.solo)), `/pms/tasks/${ids.solo}`);
   });
 
-  it("IN_PROJECT 条件把独立任务排除在项目任务的列表与计数之外", async () => {
-    assert.equal(await db.task.count({ where: { assigneeId: ids.alice } }), 2);
-    assert.equal(await db.task.count({ where: { ...IN_PROJECT, assigneeId: ids.alice } }), 1);
-    assert.deepEqual((await db.task.findMany({ where: { ...IN_PROJECT }, select: { id: true } })).map((t) => t.id), [ids.inProject]);
+  it("工作台「我的任务」按 taskVisibleWhere 统计：项目任务与独立任务（TSK-*）都在，链接各走各的", async () => {
+    const open = { AND: [await taskVisibleWhere(db, await actor("alice")), { assigneeId: ids.alice, status: { not: "DONE" as const } }] };
+    assert.equal(await db.task.count({ where: open }), 2);
+    const rows = await db.task.findMany({ where: open, include: { project: { select: { code: true } } }, orderBy: { createdAt: "asc" } });
+    assert.deepEqual(
+      rows.map((t) => [t.id, taskCode(t), getTaskHref(t)]),
+      [
+        [ids.inProject, "P-A-1", `/pms/projects/${ids.project}?task=${ids.inProject}`],
+        [ids.solo, "TSK-1", `/pms/tasks/${ids.solo}`],
+      ],
+    );
+    const bobOpen = { AND: [await taskVisibleWhere(db, await actor("bob")), { assigneeId: ids.alice, status: { not: "DONE" as const } }] };
+    assert.equal(await db.task.count({ where: bobOpen }), 2, "bob 是项目成员、也是独立任务的协作人");
   });
 });
 

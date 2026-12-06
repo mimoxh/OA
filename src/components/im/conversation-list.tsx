@@ -45,6 +45,7 @@ import {
   useRemarks,
 } from "./store";
 import { convTime } from "./time";
+import { cardPreview } from "./list-model";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { useLongPress } from "@/components/mobile/use-long-press";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
@@ -96,7 +97,7 @@ function previewText(conv: ConversationDTO, remarks: Readonly<Record<string, str
   const senderName = lm.senderName ? displayName(remarks, lm.senderId, lm.senderName) : null;
   if (lm.recalled) return `${senderName ?? ""} 撤回了一条消息`;
   let body: string;
-  if (lm.type === "CARD") body = `[卡片] ${lm.text}`;
+  if (lm.type === "CARD") body = cardPreview(lm.text);
   else if (lm.type === "IMAGE") body = "[图片]";
   // 文本消息都按 Markdown 渲染，预览同样去掉标记
   else if (lm.type === "TEXT") body = markdownPreview(lm.text);

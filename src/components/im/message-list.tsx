@@ -24,6 +24,7 @@ import {
   useTypingIds,
 } from "./store";
 import { MessageItem, PendingItem } from "./message-item";
+import { unreadDividerSeq } from "./list-model";
 import { WebhookBotTypingIndicator } from "./webhook-typing-indicator";
 
 const GROUP_MS = 5 * 60 * 1000;
@@ -246,7 +247,7 @@ export function MessageList({
   }, [botStatusSig, hasNewer]);
 
   // 未读分隔线位置
-  const dividerSeq = useMemo(() => items?.find((m) => m.seq > readAtOpen)?.seq ?? null, [items, readAtOpen]);
+  const dividerSeq = useMemo(() => unreadDividerSeq(items, readAtOpen, me.id), [items, readAtOpen, me.id]);
 
   const typingNames = useMemo(() => {
     const activeBotIds = new Set(botStatuses.map((s) => s.botUserId));

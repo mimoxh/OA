@@ -13,7 +13,7 @@ import { hasPermission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
 import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
-import { taskCode } from "@/lib/pms/task-project";
+import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
@@ -102,13 +102,7 @@ function compileSort(s: { propertyId: string; direction: "asc" | "desc" }, field
 }
 
 function compileSearch(_ctx: BaseContext, text: string): Where {
-  const or: Where[] = [{ title: { contains: text } }];
-  const m = /^([A-Za-z0-9]+)-(\d+)$/.exec(text.trim());
-  if (m) {
-    if (m[1].toUpperCase() === "TSK") or.push({ projectId: null, no: Number(m[2]) });
-    else or.push({ project: { code: m[1].toUpperCase() }, no: Number(m[2]) });
-  }
-  return { OR: or };
+  return taskSearchWhere(text);
 }
 
 function compileScope(_ctx: BaseContext, scope: Record<string, string>): Where {
@@ -447,6 +441,12 @@ export const pmsTaskAdapter: EntityAdapter = {
     if (!col) return null;
     const rows = (await ctx.client.task.groupBy({ by: [col], where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
     return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+  },
+  // 状态 / 优先级是枚举列（值域就是选项，非空）：按选项顺序分桶下推排序，2 万行也不走内存评估
+  rankColumn: (field) => (field.id === "sys_status" || field.id === "sys_priority" ? (field.system?.key ?? null) : null),
+  countBy: async (ctx, where, columns) => {
+    const rows = (await ctx.client.task.groupBy({ by: columns, where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
+    return rows.map((r) => ({ key: columns.map((c) => r[c] ?? null), count: r._count._all }));
   },
 
   create,

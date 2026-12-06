@@ -42,6 +42,13 @@ function badgeOf(v: Pick<DeliverableVersionItem, "fileName" | "ext">) {
   return uploadFormatOf(v.fileName)?.badge ?? v.ext.toUpperCase().slice(0, 5);
 }
 
+/** 历史版本折叠条的标题（history 按版本号倒序）：只有一个历史版本时不写成「第一版 ~ 第一版」 */
+export function deliverableHistoryLabel(history: readonly Pick<DeliverableVersionItem, "versionLabel">[]): string {
+  if (!history.length) return "";
+  if (history.length === 1) return `历史版本（${history[0].versionLabel}）`;
+  return `历史版本（${history[history.length - 1].versionLabel} ~ ${history[0].versionLabel}）`;
+}
+
 export function DeliverablePanel({
   table,
   rowId,
@@ -160,7 +167,7 @@ export function DeliverablePanel({
   // 历史版本默认折叠；focusVersionId 指向历史版本时展开
   const focusInHistory = !!focusVersionId && history.some((v) => v.id === focusVersionId);
   const expanded = historyOpen ?? focusInHistory;
-  const historyLabel = history.length ? `历史版本（${history[history.length - 1].versionLabel} ~ ${history[0].versionLabel}）` : "";
+  const historyLabel = deliverableHistoryLabel(history);
 
   return (
     <div className={cn("min-w-0 space-y-3", className)}>

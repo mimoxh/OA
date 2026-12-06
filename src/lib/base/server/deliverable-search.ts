@@ -8,6 +8,7 @@ import type { DbClient } from "@/lib/db";
 import type { TableKind } from "@/lib/base/core/types";
 import { chunkText, contentHash, rankHybrid, runWithEmbeddingModel, SEMANTIC_CANDIDATE_LIMIT, SEMANTIC_CHUNK_CHARS, type EmbeddingModel, type EmbeddingStore } from "@/lib/ai/semantic-core";
 import { filterVisibleRows, resolveRowSource, type BaseContext, type BaseUser, type RowSource } from "./source";
+import { findBaseTable } from "./apps";
 import { formatVersionLabel, getVisibleDeliverable } from "./deliverables";
 
 export type DeliverableSearchHit = {
@@ -289,6 +290,41 @@ export async function searchDeliverables(client: DbClient, user: BaseUser, query
   );
   if (hybrid) return hybrid;
   return finish(keywordOrdered, { mode: "keyword", reranked: false, fallbackReason, embeddingModel: null, rerankModel: null });
+}
+
+export type DeliverableRowLabel = { rowTitle: string; rowCode: string | null; tableName: string };
+
+export const deliverableRowKey = (r: { tableKind: string; tableRef: string; rowId: string }) => `${r.tableKind}\n${r.tableRef}\n${r.rowId}`;
+
+/**
+ * 检索命中所在的行（任务编号与标题）与表名，供全站搜索展示「第N版 · 文件名 · 所属任务」。
+ * 行按当前用户经行源重新读取：看不到的行不会出现在结果里（命中本身已按行 ACL 过滤，这里不放宽）。
+ */
+export async function loadDeliverableRowLabels(
+  client: DbClient,
+  user: BaseUser,
+  hits: readonly Pick<DeliverableSearchHit, "tableKind" | "tableRef" | "rowId">[],
+): Promise<Map<string, DeliverableRowLabel>> {
+  const ctx: BaseContext = { client, user };
+  const byTable = new Map<string, { tableKind: TableKind; tableRef: string; rowIds: string[] }>();
+  for (const h of hits) {
+    const key = `${h.tableKind}\n${h.tableRef}`;
+    const group = byTable.get(key) ?? byTable.set(key, { tableKind: h.tableKind, tableRef: h.tableRef, rowIds: [] }).get(key)!;
+    if (!group.rowIds.includes(h.rowId)) group.rowIds.push(h.rowId);
+  }
+  const out = new Map<string, DeliverableRowLabel>();
+  for (const group of byTable.values()) {
+    const source = await resolveRowSource(client, { tableKind: group.tableKind, tableRef: group.tableRef });
+    if (!source) continue;
+    const [rows, tableName] = await Promise.all([
+      source.getRows(ctx, group.tableRef, group.rowIds),
+      group.tableKind === "doc"
+        ? client.document.findUnique({ where: { id: group.tableRef }, select: { title: true } }).then((d) => d?.title || "多维表格")
+        : findBaseTable(client, group.tableRef).then((t) => t?.name ?? group.tableRef),
+    ]);
+    for (const row of rows) out.set(deliverableRowKey({ ...group, rowId: row.id }), { rowTitle: row.title || "未命名", rowCode: row.code ?? null, tableName });
+  }
+  return out;
 }
 
 // ───────────── AI 分段读取 ─────────────

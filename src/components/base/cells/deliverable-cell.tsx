@@ -88,8 +88,9 @@ export function DeliverableCell({ table, field, row, value, editable, variant, o
       </button>
       <button
         type="button"
-        className="inline-flex h-[18px] shrink-0 items-center rounded border border-line px-1 text-[10px] font-medium text-ink-2 hover:border-accent hover:text-accent"
-        title="查看全部版本"
+        data-deliverable-version={value.version}
+        className="inline-flex h-[18px] shrink-0 items-center rounded border border-accent/30 bg-accent-soft px-1 text-[10px] font-semibold text-accent hover:border-accent"
+        title={`最新为${value.versionLabel}，点击查看全部版本`}
         onClick={() => setPanelOpen(true)}
       >
         {value.versionLabel}

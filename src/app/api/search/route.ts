@@ -9,7 +9,9 @@ import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { getTaskHref } from "@/lib/pms/links";
-import { isProjectTask } from "@/lib/pms/task-project";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { STANDALONE_TASK_LABEL, taskCode, taskSearchWhere } from "@/lib/pms/task-project";
+import { deliverableRowKey, loadDeliverableRowLabels, searchDeliverables } from "@/lib/base/server/deliverable-search";
 import { searchDocsHybrid } from "@/lib/ai/doc-semantic-search";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import {
@@ -153,28 +155,59 @@ export async function GET(req: NextRequest) {
     );
   }
   if (can("pms:view")) {
-    const projectScope = await projectScopeWhere(db, user);
+    const [projectScope, taskScope] = await Promise.all([projectScopeWhere(db, user), taskVisibleWhere(db, user)]);
     tasks.push(
       db.project
         .findMany({ where: { AND: [projectScope, { OR: [{ name: { contains: q } }, { code: { contains: q } }] }] }, select: { id: true, name: true, code: true, icon: true }, take: LIMIT })
         .then((rows) => rows.map((r) => ({ type: "project", group: "项目", id: r.id, title: r.name, subtitle: "项目", href: `/pms/projects/${r.id}`, icon: r.icon }))),
+      // 项目任务与独立任务（TSK-*）一起按任务可见范围检索；标题包含或编号精确命中
       db.task
         .findMany({
-          where: { title: { contains: q }, project: projectScope },
-          select: { id: true, title: true, projectId: true, project: { select: { name: true } } },
+          where: { AND: [taskScope, taskSearchWhere(q)] },
+          select: { id: true, no: true, title: true, projectId: true, project: { select: { name: true, code: true } } },
+          orderBy: { updatedAt: "desc" },
           take: LIMIT,
         })
         .then((rows) =>
-          rows.filter(isProjectTask).map((r) => ({
+          rows.map((r) => ({
             type: "task",
             group: "任务",
             id: r.id,
             title: r.title,
-            subtitle: r.project.name,
+            subtitle: r.project?.name ?? STANDALONE_TASK_LABEL,
+            badge: taskCode(r),
             href: getTaskHref(r),
             icon: "✅",
           })),
         ),
+    );
+  }
+  if (can("pms:view") || can("docs:view")) {
+    // 交付物：每个单元格只出一条（最新版优先），按行级 ACL 过滤；点开直达所属任务 / 表格行并预览该版本。
+    // 交付物不是云文档，不会出现在上面的「文档」分组与 /docs 目录里
+    tasks.push(
+      searchDeliverables(db, user, q, { limit: LIMIT, signal: req.signal, budgetMs: DOC_SEMANTIC_BUDGET_MS })
+        .then(async ({ hits }) => {
+          const labels = await loadDeliverableRowLabels(db, user, hits);
+          return hits.map((h) => {
+            const label = labels.get(deliverableRowKey(h));
+            const row = label ? [label.rowCode, label.rowTitle].filter(Boolean).join(" ") : null;
+            return {
+              type: "deliverable",
+              group: "交付物",
+              id: h.versionId,
+              title: [h.fileName, row].filter(Boolean).join(" · "),
+              subtitle: [label?.tableName, h.isHistoricalMatch ? "历史版本命中" : null, h.snippet].filter(Boolean).join(" · "),
+              badge: h.versionLabel,
+              href: h.href,
+              icon: "📎",
+            };
+          });
+        })
+        .catch((e) => {
+          if (!req.signal.aborted) console.error("[search] deliverables", e);
+          return [];
+        }),
     );
   }
   tasks.push(

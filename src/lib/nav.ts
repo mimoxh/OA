@@ -132,6 +132,7 @@ export const NAV_MODULES: NavModule[] = [
     perm: "pms:view",
     items: [
       { href: "/pms", label: "全部项目" },
+      { href: "/pms/tasks", label: "任务中心" },
       { href: "/pms/my-tasks", label: "我的任务" },
     ],
   },

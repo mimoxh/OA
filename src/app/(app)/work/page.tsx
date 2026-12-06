@@ -2,7 +2,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { endOfDay, format, isBefore, startOfDay, startOfMonth } from "date-fns";
 import { zhCN } from "date-fns/locale";
-import { ArrowRight, BookOpen, FileText, Inbox, Megaphone, Pin, Stamp } from "lucide-react";
+import { ArrowRight, BookOpen, FileText, Inbox, ListTodo, Megaphone, Pin, Stamp } from "lucide-react";
 import type { ReactNode } from "react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requireUser } from "@/lib/auth/dal";
@@ -13,8 +13,10 @@ import { formatMoney, formatRelative } from "@/lib/format";
 import { approvalTabWhere } from "@/lib/oa/server";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { customerScopeWhere, projectScopeWhere, purchaseScopeWhere, salesScopeWhere, transportScopeWhere } from "@/lib/auth/data-scope";
+import type { Prisma } from "@/generated/prisma/client";
 import { getTaskHref } from "@/lib/pms/links";
-import { IN_PROJECT, isProjectTask } from "@/lib/pms/task-project";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import { CATEGORY_COLOR } from "@/lib/oa/types";
 import { Page, TopBar } from "@/components/ui/page";
 import { Avatar } from "@/components/ui/avatar";
@@ -151,6 +153,9 @@ export default async function WorkPage() {
   };
   const visibleSpace = visibleSpaceWhere(user);
   const none = <T,>(v: T) => Promise.resolve(v);
+  const myOpenTasks: Prisma.TaskWhereInput = perm.pms
+    ? { AND: [await taskVisibleWhere(db, user), { assigneeId: user.id, status: { not: "DONE" } }] }
+    : { id: { in: [] } };
 
   const [dailyReport, approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
     perm.oa || perm.pms
@@ -166,16 +171,14 @@ export default async function WorkPage() {
       : none([]),
     perm.oa ? db.approvalInstance.count({ where: approvalTabWhere("todo", user.id) }) : none(0),
     perm.pms
-      ? db.task
-          .findMany({
-            where: { ...IN_PROJECT, assigneeId: user.id, status: { not: "DONE" } },
-            include: { project: { select: { name: true, icon: true } } },
-            orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
-            take: 5,
-          })
-          .then((rows) => rows.filter(isProjectTask))
+      ? db.task.findMany({
+          where: myOpenTasks,
+          include: { project: { select: { name: true, icon: true, code: true } } },
+          orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+          take: 5,
+        })
       : none([]),
-    perm.pms ? db.task.count({ where: { ...IN_PROJECT, assigneeId: user.id, status: { not: "DONE" } } }) : none(0),
+    perm.pms ? db.task.count({ where: myOpenTasks }) : none(0),
     perm.oa
       ? db.calendarEvent.findMany({
           where: {
@@ -293,11 +296,16 @@ export default async function WorkPage() {
                 href={getTaskHref(t)}
                 className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 hover:bg-hover"
               >
-                <span className="text-base">{t.project.icon}</span>
+                <span className="text-base">{t.project?.icon ?? "📌"}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-ink">{t.title}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span data-task-code className="shrink-0 rounded bg-sidebar px-1 font-mono text-[10px] leading-4 text-ink-2">
+                      {taskCode(t)}
+                    </span>
+                    <span className="truncate text-[13px] text-ink">{t.title}</span>
+                  </span>
                   <span className="flex items-center gap-1.5 text-[11px] text-ink-3">
-                    <span className="truncate">{t.project.name}</span>
+                    <span className="truncate">{t.project?.name ?? STANDALONE_TASK_LABEL}</span>
                     {t.dueDate && <span className={cn(overdue && "text-danger")}>{overdue ? "已逾期 · " : ""}{format(t.dueDate, "M月d日")}截止</span>}
                   </span>
                 </span>
@@ -383,6 +391,16 @@ export default async function WorkPage() {
             <ArrowRight className="size-4 text-ink-3" />
           </Link>
           {can(user, "ai:use") && <AiStudioMobileEntry />}
+          {perm.pms && (
+            <MobileEntry
+              href="/pms/tasks"
+              icon={<ListTodo className="size-5" />}
+              color="#337ea9"
+              label="任务中心"
+              hint={taskCount > 0 ? `${taskCount} 项任务待我处理（含独立任务）` : "独立任务与项目任务统一管理"}
+              badge={taskCount}
+            />
+          )}
           {perm.oa && (
             <>
               <MobileEntry
