@@ -329,7 +329,7 @@ export function TableView({
                   >
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <FieldTypeIcon type={col.type} className="size-3.5 shrink-0 text-ink-3" />
+                        <FieldTypeIcon type={col.type} fieldId={col.id} className="size-3.5 shrink-0 text-ink-3" />
                         <span className="truncate text-ink">{col.name}</span>
                         {col.system && (
                           <Lock className="size-3 shrink-0 text-ink-3" data-db-col-lock={col.id} aria-label="系统字段" />

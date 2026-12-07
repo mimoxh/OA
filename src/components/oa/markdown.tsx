@@ -7,8 +7,12 @@ import { MarkdownCodeBlock } from "./markdown-code";
 export type MarkdownAtoms = { render: (index: number, key: string) => ReactNode; text: (index: number) => string };
 /** 自定义链接渲染（如站内路径走 next/link）；href 已经过白名单校验 */
 export type MarkdownLinkRenderer = (link: { href: string; children: ReactNode; key: string; className: string }) => ReactNode;
+/** 自定义内联图片渲染（开启后 ![alt](src) 以图片节点输出）；src 已经过白名单校验 */
+export type MarkdownImageRenderer = (img: { src: string; alt: string; key: string }) => ReactNode;
+/** 自定义纯文本段渲染（不在链接、行内代码、代码块内；如任务评论里的 @成员 高亮） */
+export type MarkdownTextRenderer = (text: string, key: string) => ReactNode;
 
-type Ctx = { compact: boolean; autolink: boolean; atoms?: MarkdownAtoms; renderLink?: MarkdownLinkRenderer };
+type Ctx = { compact: boolean; autolink: boolean; atoms?: MarkdownAtoms; renderLink?: MarkdownLinkRenderer; renderImage?: MarkdownImageRenderer; renderText?: MarkdownTextRenderer };
 
 const ALIGN: Record<NonNullable<MdAlign>, string> = { left: "text-left", center: "text-center", right: "text-right" };
 const BULLETS = ["list-disc", "list-[circle]", "list-[square]"];
@@ -31,8 +35,13 @@ function text(value: string, key: string, ctx: Ctx, inLink: boolean): ReactNode[
   let k = 0;
   const plain = (s: string) => {
     if (!s) return;
-    if (inLink || !ctx.autolink) out.push(s);
-    else for (const p of splitAutolinks(s)) out.push(p.href ? link(p.href, p.text, `${key}-l${k++}`, ctx) : p.text);
+    const emitText = (seg: string) => {
+      if (!seg) return;
+      if (!inLink && ctx.renderText) out.push(ctx.renderText(seg, `${key}-t${k++}`));
+      else out.push(seg);
+    };
+    if (inLink || !ctx.autolink) emitText(s);
+    else for (const p of splitAutolinks(s)) if (p.href) out.push(link(p.href, p.text, `${key}-l${k++}`, ctx)); else emitText(p.text);
   };
   let last = 0;
   for (const m of value.matchAll(ATOM_RE)) {
@@ -78,6 +87,8 @@ function inline(nodes: MdInline[], key: string, ctx: Ctx, inLink = false): React
         );
       case "link":
         return link(n.href, inline(n.children, k, ctx, true), k, ctx);
+      case "image":
+        return ctx.renderImage ? ctx.renderImage({ src: n.src, alt: n.alt, key: k }) : link(n.src, n.alt || n.src, k, ctx);
     }
   });
 }
@@ -186,11 +197,11 @@ function block(b: MdBlock, key: string, ctx: Ctx, depth = 0): ReactNode {
 /** 解析结果缓存：聊天列表重渲染时同一条消息不必重复解析（AST 只读，可安全复用） */
 const cache = new Map<string, MdBlock[]>();
 
-function parseCached(source: string, streaming: boolean): MdBlock[] {
-  const key = `${streaming ? 1 : 0}${source}`;
+function parseCached(source: string, streaming: boolean, images: boolean): MdBlock[] {
+  const key = `${streaming ? 1 : 0}${images ? 1 : 0}${source}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const blocks = parseMarkdown(source, { streaming });
+  const blocks = parseMarkdown(source, { streaming, images });
   if (cache.size >= 300) cache.delete(cache.keys().next().value!);
   cache.set(key, blocks);
   return blocks;
@@ -210,6 +221,8 @@ export function SimpleMarkdown({
   streaming = false,
   autolink = true,
   renderLink,
+  renderImage,
+  renderText,
   atoms,
 }: {
   source: string;
@@ -218,8 +231,14 @@ export function SimpleMarkdown({
   streaming?: boolean;
   autolink?: boolean;
   renderLink?: MarkdownLinkRenderer;
+  renderImage?: MarkdownImageRenderer;
+  renderText?: MarkdownTextRenderer;
   atoms?: MarkdownAtoms;
 }) {
-  const ctx: Ctx = { compact, autolink, atoms, renderLink };
-  return <div className={cn(compact ? "break-words" : "text-[15px] leading-7 text-ink", className)}>{parseCached(source, streaming).map((b, i) => block(b, `b${i}`, ctx))}</div>;
+  const ctx: Ctx = { compact, autolink, atoms, renderLink, renderImage, renderText };
+  return (
+    <div className={cn(compact ? "break-words" : "text-[15px] leading-7 text-ink", className)}>
+      {parseCached(source, streaming, Boolean(renderImage)).map((b, i) => block(b, `b${i}`, ctx))}
+    </div>
+  );
 }

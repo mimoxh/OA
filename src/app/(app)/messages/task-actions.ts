@@ -29,7 +29,7 @@ const createSchema = z.object({
   messageId: id.nullish(),
   threadRootId: id.nullish(),
   title: z.string().trim().min(1, "请填写任务标题").max(200, "任务标题不能超过 200 字"),
-  description: z.string().max(5000, "任务描述不能超过 5000 字").nullish(),
+  description: z.string().max(50000, "任务描述不能超过 50000 字").nullish(),
   assigneeId: id.nullish(),
   collaboratorIds: z.array(id).max(50, "协作人不能超过 50 位").optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
@@ -41,6 +41,17 @@ const createSchema = z.object({
   sourceVisible: z.boolean().optional(),
   sendCard: z.boolean().optional(),
   clientMsgId: z.string().min(1).max(64).optional(),
+  docIds: z.array(id).max(50).optional(),
+  imItems: z
+    .array(
+      z.object({
+        attachmentId: id,
+        conversationId: id,
+        messageId: id.nullish(),
+      }),
+    )
+    .max(50)
+    .optional(),
 });
 
 /**

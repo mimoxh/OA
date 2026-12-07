@@ -8,6 +8,7 @@ import { parseInput, pickProvided } from "@/lib/crm/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
+import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { assertEditTasks, assertManageProject, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import { nextTaskNo } from "@/lib/pms/task-no";
@@ -38,7 +39,7 @@ export const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 
 export const taskSchema = z.object({
   title: z.string().trim().min(1, "请填写任务标题").max(200, "标题过长"),
-  description: optStr(5000),
+  description: optStr(50000),
   status: z.enum(TASK_STATUSES),
   priority: z.enum(PRIORITIES),
   assigneeId: optStr(50),
@@ -318,18 +319,20 @@ export async function deleteTask(client: DbClient, user: ServiceActor, taskId: s
     throw new Error("只有项目成员可以编辑该项目的任务");
   }
   const ids = [t.id, ...t.subtasks.map((s) => s.id)];
+  const uploadPaths = await collectTaskUploadPaths(client, ids);
   await client.comment.deleteMany({ where: { targetType: "task", targetId: { in: ids } } });
   await client.task.delete({ where: { id: taskId } });
   if (t.parentId) await audit(client, { entityType: "task", entityId: t.parentId, action: "subtask", detail: `删除了子任务「${t.title}」`, userId: user.id });
   if (t.projectId) await audit(client, { entityType: "project", entityId: t.projectId, action: "task_deleted", detail: t.title, userId: user.id });
   else await audit(client, { entityType: "task", entityId: t.id, action: "task_deleted", detail: t.title, userId: user.id });
-  // 任务没有回收站：连同子任务的交付物版本一起彻底清除（放在最后，磁盘文件只在前面的写入都成功后才删）
+  // 任务没有回收站：连同子任务的交付物版本与本地上传附件（含内联插图）一起彻底清除
   await purgeRowDeliverables(client, PMS_TASK_TABLE, ids);
+  await purgeTaskUploadFiles(uploadPaths);
   return { projectId: t.projectId, parentId: t.parentId };
 }
 
 export async function addTaskComment(client: DbClient, user: ServiceActor, taskId: string, content: string): Promise<Comment> {
-  const text = parseInput(z.string().trim().min(1, "请输入评论内容").max(5000, "评论过长"), content);
+  const text = parseInput(z.string().trim().min(1, "请输入评论内容").max(20000, "评论过长"), content);
   const t = await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } });
   if (!t) throw new Error("任务不存在");
   await assertEditTask(client, user, t);

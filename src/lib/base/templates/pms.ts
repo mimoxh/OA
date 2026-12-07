@@ -36,6 +36,7 @@ const TASK_FIELDS: FieldDefinition[] = [
   sys("sys_dueDate", "截止日期", "date", "dueDate", "schema"),
   sys("sys_estimateHours", "预估工时", "number", "estimateHours", "schema"),
   sys("sys_description", "任务描述", "text", "description", "schema"),
+  sys("sys_attachments", "附件与资料", "text", "attachments", "full"),
   sys("sys_deliverable", "交付物", "deliverable", "deliverable", "schema", { deliverable: {} }),
   sys("sys_imSource", "消息来源", "im_source", "imSource", "full"),
   sys("sys_completedAt", "完成时间", "date", "completedAt", "full"),

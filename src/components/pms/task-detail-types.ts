@@ -4,6 +4,7 @@
  */
 import type { UserOption } from "@/lib/crm/types";
 import type { TaskSourceInfo } from "@/lib/im/types";
+import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 
 export type TaskStatusKey = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
 export type TaskPriorityKey = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
@@ -69,4 +70,6 @@ export type TaskDetailData = {
   canDelete: boolean;
   /** 来源对话（按当前查看者解析） */
   source: TaskSourceInfo;
+  /** 任务显式附件与关联资料（按当前查看者权限实时水合） */
+  attachments: TaskAttachmentDTO[];
 };

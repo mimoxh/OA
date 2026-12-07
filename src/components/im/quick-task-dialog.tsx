@@ -5,7 +5,7 @@
  * 预填标题（消息首行净化文本）/ 描述（消息全文）/ 负责人（默认自己，单聊一键切对方，群聊可选成员）/ 协作人 / 优先级 / 截止日期，
  * 「所属项目」默认不关联（独立任务 TSK-*）；「来源会话成员可见」「同时在本会话发送任务卡片」默认开启。
  */
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -13,10 +13,18 @@ import { Checkbox } from "@/components/ui/input";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "@/components/pms/task-quick-form";
+import { commitTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { createTaskFromMessage } from "@/app/(app)/messages/task-actions";
-import { canCreateTaskIn, taskDraftFromMessage } from "./quick-task-model";
+import {
+  canCreateTaskIn,
+  extractDocIdsFromMessage,
+  isGenericDocShareLine,
+  plainTitleLine,
+  prefillAttachmentsFromMessage,
+  taskDraftFromMessage,
+} from "./quick-task-model";
 import { useGroupMembers } from "./store";
 
 type OpenArgs = { message?: MessageDTO | null; threadRootId?: string | null };
@@ -79,10 +87,67 @@ function QuickTaskDialog({
   const router = useRouter();
   const { run, pending } = useAction();
   const groupMembers = useGroupMembers(conv.id);
-  const [form, setForm] = useState<TaskQuickValue>(() => blankTaskQuickValue(me.id, message ? taskDraftFromMessage(message) : {}));
+  const [committing, setCommitting] = useState(false);
+  const [form, setForm] = useState<TaskQuickValue>(() =>
+    blankTaskQuickValue(
+      me.id,
+      message ? { ...taskDraftFromMessage(message), attachments: prefillAttachmentsFromMessage(message) } : {},
+    ),
+  );
+  const titleTouchedRef = useRef(false);
+  const inlineImagesRef = useRef<PendingInlineImage[]>([]);
   const [sourceVisible, setSourceVisible] = useState(true);
   const [sendCard, setSendCard] = useState(true);
   const [clientMsgId] = useState(() => `task-card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+
+  // 分享的云文档消息：异步水合首篇云文档标题，自动优化默认标题「处理文档：<标题>」（若用户已手改标题则不覆盖）
+  useEffect(() => {
+    if (!message || message.type !== "TEXT") return;
+    const docIds = extractDocIdsFromMessage(message);
+    if (!docIds.length) return;
+    const firstLine = (message.text ?? "").split("\n").map(plainTitleLine).find((l) => l.length > 0) ?? "";
+    const needsTitleUpgrade = isGenericDocShareLine(firstLine);
+    const ctrl = new AbortController();
+    fetch(`/api/docs/${encodeURIComponent(docIds[0])}/peek?summary=1`, { signal: ctrl.signal, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { status?: string; title?: string } | null) => {
+        if (!d || d.status !== "ok" || !d.title) return;
+        setForm((prev) => {
+          const nextDocs = prev.attachments.docs.map((doc) => (doc.docId === docIds[0] ? { ...doc, title: d.title } : doc));
+          if (!needsTitleUpgrade || titleTouchedRef.current) {
+            return { ...prev, attachments: { ...prev.attachments, docs: nextDocs } };
+          }
+          const refined = taskDraftFromMessage(message, { docTitle: d.title });
+          return {
+            ...prev,
+            title: refined.title,
+            description: prev.description === taskDraftFromMessage(message).description ? refined.description : prev.description,
+            attachments: { ...prev.attachments, docs: nextDocs },
+          };
+        });
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [message]);
+
+  useEffect(() => {
+    return () => {
+      for (const it of inlineImagesRef.current) {
+        try {
+          URL.revokeObjectURL(it.blobUrl);
+        } catch {}
+      }
+      inlineImagesRef.current = [];
+    };
+  }, []);
+
+  const stageInlineImage = (file: File) => {
+    const blobUrl = URL.createObjectURL(file);
+    inlineImagesRef.current.push({ blobUrl, file });
+    return blobUrl;
+  };
+
+  const busy = pending || committing;
 
   const people = useMemo(() => memberOptions.filter((m) => !m.isBot), [memberOptions]);
   const byId = useMemo(() => new Map(people.map((m) => [m.id, m])), [people]);
@@ -103,7 +168,10 @@ function QuickTaskDialog({
 
   const submit = () => {
     const title = form.title.trim();
-    if (!title) return;
+    if (!title || busy) return;
+    const snapDesc = form.description;
+    const snapDraft = form.attachments;
+    const snapInline = [...inlineImagesRef.current];
     run(
       () =>
         createTaskFromMessage({
@@ -111,7 +179,7 @@ function QuickTaskDialog({
           messageId: message?.id ?? null,
           threadRootId: message ? null : threadRootId,
           title,
-          description: form.description.trim() || null,
+          description: snapDesc.trim() || null,
           assigneeId: form.assigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
@@ -120,27 +188,52 @@ function QuickTaskDialog({
           sourceVisible,
           sendCard,
           clientMsgId,
+          docIds: snapDraft.docs.map((d) => d.docId),
+          imItems: snapDraft.imFiles.map((f) => ({
+            attachmentId: f.attachmentId,
+            conversationId: f.conversationId,
+            messageId: f.messageId ?? null,
+          })),
         }),
       {
         refresh: false,
         onSuccess: (d) => {
-          onClose();
-          toast.success(`已创建任务 ${d.code}`, { action: { label: "查看任务", onClick: () => router.push(d.href) } });
+          inlineImagesRef.current = [];
+          void (async () => {
+            if (snapDraft.files.length > 0 || snapInline.length > 0) {
+              setCommitting(true);
+              try {
+                await commitTaskDraftMedia({
+                  taskId: d.taskId,
+                  description: snapDesc,
+                  draft: snapDraft,
+                  inlineImages: snapInline,
+                  skipDocAndIm: true,
+                });
+              } finally {
+                setCommitting(false);
+              }
+            }
+            onClose();
+            toast.success(`已创建任务 ${d.code}`, { action: { label: "查看任务", onClick: () => router.push(d.href) } });
+          })();
         },
       },
     );
   };
 
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()}>
+    <Dialog open onOpenChange={(v) => !v && !busy && onClose()}>
       <DialogContent
         size="lg"
         title={message ? "转为任务" : "新建任务"}
         description={message ? "把这条消息直接转成任务，来源会话与原消息会记录在任务上" : "在当前会话里新建任务，并记录来源会话"}
         footer={
           <>
-            <Button onClick={onClose}>取消</Button>
-            <Button variant="primary" loading={pending} disabled={!form.title.trim()} onClick={submit}>
+            <Button onClick={onClose} disabled={busy}>
+              取消
+            </Button>
+            <Button variant="primary" loading={busy} disabled={!form.title.trim()} onClick={submit}>
               创建任务
             </Button>
           </>
@@ -153,7 +246,18 @@ function QuickTaskDialog({
             submit();
           }}
         >
-          <TaskQuickFields value={form} onChange={setForm} assignees={assignees} people={people} quickAssignees={quickAssignees} disabled={pending} />
+          <TaskQuickFields
+            value={form}
+            onChange={(next) => {
+              if (next.title !== form.title) titleTouchedRef.current = true;
+              setForm(next);
+            }}
+            assignees={assignees}
+            people={people}
+            quickAssignees={quickAssignees}
+            onStageInlineImage={stageInlineImage}
+            disabled={busy}
+          />
           <div className="mt-3 flex flex-col gap-2 rounded-md bg-sidebar px-3 py-2.5">
             <Checkbox
               label={
@@ -163,10 +267,10 @@ function QuickTaskDialog({
                 </span>
               }
               checked={sourceVisible}
-              disabled={pending || !!form.projectId}
+              disabled={busy || !!form.projectId}
               onChange={(e) => setSourceVisible(e.target.checked)}
             />
-            <Checkbox label="同时在本会话发送任务卡片" checked={sendCard} disabled={pending} onChange={(e) => setSendCard(e.target.checked)} />
+            <Checkbox label="同时在本会话发送任务卡片" checked={sendCard} disabled={busy} onChange={(e) => setSendCard(e.target.checked)} />
           </div>
           <button type="submit" className="hidden" />
         </form>

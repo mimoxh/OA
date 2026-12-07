@@ -9,6 +9,9 @@ export const Dialog = D.Root;
 export const DialogTrigger = D.Trigger;
 export const DialogClose = D.Close;
 
+const NESTED_OVERLAY_SELECTOR =
+  "[data-task-attachment-picker], [data-task-image-lightbox], [data-doc-peek], [data-file-preview]";
+
 export function DialogContent({
   title,
   description,
@@ -27,11 +30,25 @@ export function DialogContent({
   onEscapeKeyDown?: ComponentProps<typeof D.Content>["onEscapeKeyDown"];
 }) {
   const w = { sm: "max-w-sm", md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" }[size];
+  const guardNested = (e: { target: EventTarget | null; preventDefault: () => void }) => {
+    const el = e.target instanceof HTMLElement ? e.target : null;
+    if (el?.closest(NESTED_OVERLAY_SELECTOR) || document.querySelector(NESTED_OVERLAY_SELECTOR)) {
+      e.preventDefault();
+    }
+  };
   return (
     <D.Portal>
       <D.Overlay className="fixed inset-0 z-50 bg-black/30 animate-fade-in" />
       <D.Content
-        onEscapeKeyDown={onEscapeKeyDown}
+        onEscapeKeyDown={(e) => {
+          if (document.querySelector(NESTED_OVERLAY_SELECTOR)) {
+            e.preventDefault();
+            return;
+          }
+          onEscapeKeyDown?.(e);
+        }}
+        onPointerDownOutside={guardNested}
+        onInteractOutside={guardNested}
         className={cn(
           "fixed left-1/2 top-[12vh] z-50 flex max-h-[76vh] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-lg bg-white shadow-pop animate-pop-in focus:outline-none",
           w,

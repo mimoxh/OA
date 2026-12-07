@@ -201,8 +201,9 @@ describe("迁移 0020 / 0021：多维表格引擎 v2 与 Task.projectId 可空",
         db.close();
       }
 
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, backups), [files[i21]]);
-      assert.deepEqual(migrate(dbFile, MIGRATIONS_DIR, backups), [], "再次执行不做任何事");
+      const v21Dir = stage(dir, "v21", i21 + 1);
+      assert.deepEqual(migrate(dbFile, v21Dir, backups), [files[i21]]);
+      assert.deepEqual(migrate(dbFile, v21Dir, backups), [], "再次执行不做任何事");
       assert.equal(fs.readdirSync(backups).length, 2, "每次升级前各备份一份");
       db = new Database(dbFile, { readonly: true });
       try {

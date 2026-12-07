@@ -1,0 +1,693 @@
+/**
+ * 任务附件与关联资料核心服务（不依赖 next/*，页面加载器、API 路由、IM 转任务与测试共用）：
+ * - UPLOAD：复用 checkUpload 魔数+扩展名双校验（≤50MB），原子写入 $ATTACHMENT_DIR/task-files/<uuid>；
+ * - DOC：添加时校验 getDocAccess（排除回收站与 kind="row"），读取时按查看者实时水合（无权返回 forbidden，绝不泄露标题）；
+ * - IM_FILE：添加时校验 assertEditTask + requireMember + 未撤回 IMAGE/FILE 消息 + Attachment 归属会话；
+ *   读取文件仅校验 canViewTask（1A 跨成员共享文件本身），且对非原会话成员 0 泄露原会话名称、发言人或聊天正文；
+ * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
+ * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import type { TaskAttachment } from "@/generated/prisma/client";
+import type { DbClient } from "@/lib/db";
+import type { ScopeSubject } from "@/lib/auth/data-scope";
+import { getDocAccess, type DocUser } from "@/lib/docs/access";
+import { peekDocument } from "@/lib/docs/peek";
+import { canInlineFile, checkUpload, responseMediaType, uploadFormatOf } from "@/lib/docs/upload-formats";
+import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
+import { rangeResponseInit } from "@/lib/file-preview/range";
+import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
+import { assertEditTask, canViewTask, type TaskActor } from "./task-access";
+import {
+  isImageAttachmentMime,
+  isInlineDisplayImageMime,
+  taskAttachmentFileUrl,
+  type ImFileAttachInput,
+  type TaskAttachmentDTO,
+  type TaskAttachmentKind,
+  type TaskAttachmentScope,
+  type TaskAttachmentSummary,
+} from "./task-attachment-types";
+
+export class TaskAttachmentError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "TaskAttachmentError";
+  }
+}
+
+export type TaskAttachmentActor = TaskActor & DocUser & { name: string };
+export type TaskAttachmentViewer = ScopeSubject & DocUser;
+
+const STORAGE_PATH_RE = /^task-files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SAFE_INLINE_MEDIA = new Set(Object.values(MEDIA_MIME_BY_EXT));
+const MAX_BATCH_DOCS = 50;
+const MAX_BATCH_IM_FILES = 50;
+
+// ───────────── 本地磁盘存储（$ATTACHMENT_DIR/task-files/<uuid>） ─────────────
+
+function attachmentRootDir(): string {
+  const dir = process.env.ATTACHMENT_DIR ?? "storage/attachments";
+  return path.isAbsolute(dir) ? dir : path.join(/*turbopackIgnore: true*/ process.cwd(), dir);
+}
+
+export function taskFilesDir(): string {
+  return path.join(attachmentRootDir(), "task-files");
+}
+
+export function resolveTaskUploadPath(storagePath: string): string {
+  if (!STORAGE_PATH_RE.test(storagePath)) throw new TaskAttachmentError(400, "非法的文件存储路径");
+  const base = path.resolve(attachmentRootDir());
+  const full = path.resolve(base, storagePath);
+  if (!full.startsWith(base + path.sep)) throw new TaskAttachmentError(400, "非法的文件存储路径");
+  return full;
+}
+
+async function writeTaskUploadFile(bytes: Uint8Array): Promise<{ storagePath: string; sha256: string }> {
+  const id = randomUUID();
+  const storagePath = `task-files/${id}`;
+  const dir = taskFilesDir();
+  await mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `${id}.tmp-${randomUUID()}`);
+  await writeFile(tmp, bytes);
+  await rename(tmp, resolveTaskUploadPath(storagePath));
+  return { storagePath, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+export async function removeTaskUploadFile(storagePath: string | null | undefined): Promise<void> {
+  if (!storagePath || !STORAGE_PATH_RE.test(storagePath)) return;
+  await unlink(resolveTaskUploadPath(storagePath)).catch(() => {});
+}
+
+/** 收集任务（及子任务）下全部本地上传附件路径，供删任务 / 删项目提交后物理清盘 */
+export async function collectTaskUploadPaths(client: DbClient, taskIds: readonly string[]): Promise<string[]> {
+  const ids = [...new Set(taskIds)].filter(Boolean);
+  if (!ids.length) return [];
+  const rows = await client.taskAttachment.findMany({
+    where: { taskId: { in: ids }, kind: "UPLOAD", storagePath: { not: null } },
+    select: { storagePath: true },
+  });
+  return rows.map((r) => r.storagePath).filter((p): p is string => !!p && STORAGE_PATH_RE.test(p));
+}
+
+export async function purgeTaskUploadFiles(storagePaths: readonly (string | null | undefined)[]): Promise<number> {
+  let removed = 0;
+  for (const p of storagePaths) {
+    if (!p || !STORAGE_PATH_RE.test(p)) continue;
+    await removeTaskUploadFile(p);
+    removed += 1;
+  }
+  return removed;
+}
+
+// ───────────── 权限与辅助 ─────────────
+
+async function requireEditableTask(client: DbClient, user: TaskActor, taskId: string) {
+  if (!taskId || taskId.length > 64) throw new TaskAttachmentError(404, "任务不存在或无权访问");
+  const task = await client.task.findUnique({
+    where: { id: taskId },
+    select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
+  });
+  if (!task || !(await canViewTask(client, user, taskId))) throw new TaskAttachmentError(404, "任务不存在或无权访问");
+  try {
+    await assertEditTask(client, user, task);
+  } catch (e) {
+    throw new TaskAttachmentError(403, e instanceof Error ? e.message : "没有编辑该任务的权限");
+  }
+  return task;
+}
+
+async function nextSortOrder(client: DbClient, taskId: string): Promise<number> {
+  const agg = await client.taskAttachment.aggregate({ where: { taskId }, _max: { sortOrder: true } });
+  return (agg._max.sortOrder ?? -1) + 1;
+}
+
+function sourceMessageHref(input: { conversationId: string; seq?: number | null; threadRootId?: string | null }): string {
+  const params = new URLSearchParams();
+  if (input.seq != null && input.seq > 0) params.set("seq", String(input.seq));
+  if (input.threadRootId) params.set("thread", input.threadRootId);
+  const qs = params.toString();
+  return `/messages/${input.conversationId}${qs ? `?${qs}` : ""}`;
+}
+
+function parseDim(v: number | null | undefined): number | null {
+  if (v == null) return null;
+  return Number.isInteger(v) && v > 0 && v <= 20000 ? v : null;
+}
+
+// ───────────── 水合列表 DTO（含实时云文档权限与聊天隐私隔离） ─────────────
+
+async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer, rows: TaskAttachment[]): Promise<TaskAttachmentDTO[]> {
+  if (!rows.length) return [];
+
+  const creatorIds = [...new Set(rows.map((r) => r.createdById))];
+  const imConvIds = [...new Set(rows.filter((r) => r.kind === "IM_FILE" && r.imConversationId).map((r) => r.imConversationId!))];
+  const imAttIds = [...new Set(rows.filter((r) => r.kind === "IM_FILE" && r.imAttachmentId).map((r) => r.imAttachmentId!))];
+
+  const [creators, memberships, existingImAtts] = await Promise.all([
+    creatorIds.length ? client.user.findMany({ where: { id: { in: creatorIds } }, select: { id: true, name: true } }) : Promise.resolve([]),
+    imConvIds.length
+      ? client.conversationMember.findMany({
+          where: { userId: viewer.id, conversationId: { in: imConvIds } },
+          select: { conversationId: true },
+        })
+      : Promise.resolve([]),
+    imAttIds.length
+      ? client.attachment.findMany({ where: { id: { in: imAttIds } }, select: { id: true } })
+      : Promise.resolve([]),
+  ]);
+
+  const creatorNames = new Map(creators.map((u) => [u.id, u.name]));
+  const myConvIds = new Set(memberships.map((m) => m.conversationId));
+  const validImAttIds = new Set(existingImAtts.map((a) => a.id));
+
+  // 只为当前查看者本人也在其中的原会话查消息位置，用于「定位原聊天消息」；非成员不查也不暴露任何会话元数据
+  const myMsgIds = [
+    ...new Set(
+      rows
+        .filter((r) => r.kind === "IM_FILE" && r.imConversationId && myConvIds.has(r.imConversationId) && r.imMessageId)
+        .map((r) => r.imMessageId!),
+    ),
+  ];
+  const msgs = myMsgIds.length
+    ? await client.message.findMany({
+        where: { id: { in: myMsgIds } },
+        select: { id: true, conversationId: true, seq: true, threadRootId: true, recalledAt: true },
+      })
+    : [];
+  const msgById = new Map(msgs.map((m) => [m.id, m]));
+
+  // 云文档按当前查看者实时水合权限（并发去重）
+  const docIds = [...new Set(rows.filter((r) => r.kind === "DOC" && r.docId).map((r) => r.docId!))];
+  const docResults = new Map<string, Awaited<ReturnType<typeof peekDocument>>>();
+  await Promise.all(
+    docIds.map(async (docId) => {
+      const peek = await peekDocument(viewer, docId, { summary: true }, client);
+      docResults.set(docId, peek);
+    }),
+  );
+
+  return rows.map((r): TaskAttachmentDTO => {
+    const kind = r.kind as TaskAttachmentKind;
+    const scope = r.scope as TaskAttachmentScope;
+    const createdByName = creatorNames.get(r.createdById) ?? "已注销成员";
+
+    if (kind === "DOC") {
+      const peek = r.docId ? (docResults.get(r.docId) ?? { status: "not_found" as const }) : { status: "not_found" as const };
+      // 隐私保护：无权或已删除的云文档绝不返回落库的旧标题
+      const fileName = peek.status === "ok" ? peek.title : peek.status === "forbidden" ? "无权限访问的文档" : "文档已删除";
+      return {
+        id: r.id,
+        taskId: r.taskId,
+        kind,
+        scope,
+        fileName,
+        mimeType: "application/x-oa-doc",
+        size: peek.status === "ok" && peek.fileMeta ? peek.fileMeta.size : 0,
+        width: null,
+        height: null,
+        isImage: false,
+        url: null,
+        downloadUrl: null,
+        docId: r.docId,
+        doc: peek,
+        sourceMessageHref: null,
+        unavailable: peek.status === "not_found",
+        createdById: r.createdById,
+        createdByName,
+        createdAt: r.createdAt.toISOString(),
+      };
+    }
+
+    const url = taskAttachmentFileUrl(r.taskId, r.id);
+    const unavailable = kind === "IM_FILE" ? !r.imAttachmentId || !validImAttIds.has(r.imAttachmentId) : !r.storagePath;
+
+    let href: string | null = null;
+    if (kind === "IM_FILE" && r.imConversationId && myConvIds.has(r.imConversationId)) {
+      const msg = r.imMessageId ? msgById.get(r.imMessageId) : undefined;
+      if (msg && msg.conversationId === r.imConversationId && !msg.recalledAt) {
+        href = sourceMessageHref({ conversationId: r.imConversationId, seq: msg.seq, threadRootId: msg.threadRootId });
+      } else {
+        href = sourceMessageHref({ conversationId: r.imConversationId });
+      }
+    }
+
+    return {
+      id: r.id,
+      taskId: r.taskId,
+      kind,
+      scope,
+      fileName: r.fileName,
+      mimeType: r.mimeType,
+      size: r.size,
+      width: r.width,
+      height: r.height,
+      isImage: isInlineDisplayImageMime(r.mimeType),
+      url: unavailable ? null : url,
+      downloadUrl: unavailable ? null : `${url}?download=1`,
+      docId: null,
+      doc: null,
+      sourceMessageHref: href,
+      unavailable,
+      createdById: r.createdById,
+      createdByName,
+      createdAt: r.createdAt.toISOString(),
+    };
+  });
+}
+
+// ───────────── 列表 ─────────────
+
+export async function listTaskAttachments(
+  client: DbClient,
+  viewer: TaskAttachmentViewer,
+  taskId: string,
+  opts: { scope?: TaskAttachmentScope | "ALL" } = {},
+): Promise<TaskAttachmentDTO[]> {
+  if (!taskId || taskId.length > 64 || !(await canViewTask(client, viewer, taskId))) {
+    throw new TaskAttachmentError(404, "任务不存在或无权访问");
+  }
+  const scope = opts.scope ?? "ATTACHMENT";
+  const rows = await client.taskAttachment.findMany({
+    where: { taskId, ...(scope !== "ALL" ? { scope } : {}) },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+  });
+  return hydrateAttachments(client, viewer, rows);
+}
+
+// ───────────── 本地上传（UPLOAD，支持 ATTACHMENT 与 INLINE） ─────────────
+
+export async function uploadTaskAttachment(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  file: { name: string; bytes: Uint8Array; width?: number | null; height?: number | null },
+  opts: { scope?: TaskAttachmentScope } = {},
+): Promise<TaskAttachmentDTO> {
+  await requireEditableTask(client, actor, taskId);
+  const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
+
+  const check = checkUpload(file.name, file.bytes);
+  if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
+  if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
+    throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
+  }
+
+  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
+  try {
+    const sortOrder = await nextSortOrder(client, taskId);
+    const created = await client.taskAttachment.create({
+      data: {
+        taskId,
+        kind: "UPLOAD",
+        scope,
+        storagePath,
+        fileName: check.fileName,
+        mimeType: check.mediaType,
+        size: file.bytes.byteLength,
+        width: isImageAttachmentMime(check.mediaType) ? parseDim(file.width) : null,
+        height: isImageAttachmentMime(check.mediaType) ? parseDim(file.height) : null,
+        sha256,
+        createdById: actor.id,
+        sortOrder,
+      },
+    });
+    const [dto] = await hydrateAttachments(client, actor, [created]);
+    return dto;
+  } catch (e) {
+    await removeTaskUploadFile(storagePath);
+    throw e;
+  }
+}
+
+// ───────────── 关联 OA 云文档（DOC） ─────────────
+
+export async function attachDocsToTask(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  docIds: readonly string[],
+): Promise<TaskAttachmentDTO[]> {
+  await requireEditableTask(client, actor, taskId);
+  const uniqueIds = [...new Set(docIds.map((id) => id.trim()).filter(Boolean))].slice(0, MAX_BATCH_DOCS);
+  if (!uniqueIds.length) return [];
+
+  const existingRows = await client.taskAttachment.findMany({
+    where: { taskId, kind: "DOC", docId: { in: uniqueIds } },
+    select: { docId: true },
+  });
+  const existingDocIds = new Set(existingRows.map((r) => r.docId).filter((x): x is string => !!x));
+
+  // 先全量校验调用人对每篇 docId 的访问权限（防止通过重复跳过探测他人私有文档）
+  const validated: { docId: string; title: string }[] = [];
+  for (const docId of uniqueIds) {
+    if (docId.length > 64) throw new TaskAttachmentError(400, "云文档 ID 不合法");
+    const access = await getDocAccess(actor, docId, client);
+    if (!access || access.doc.deletedAt || !access.access.canView) {
+      throw new TaskAttachmentError(403, "无权访问该云文档或文档不存在");
+    }
+    if (access.doc.kind === "row") {
+      throw new TaskAttachmentError(422, "不支持直接关联多维表格行记录，请关联所属多维表格或文档");
+    }
+    if (!existingDocIds.has(docId)) {
+      validated.push({ docId, title: access.doc.title || "无标题" });
+    }
+  }
+  if (!validated.length) return [];
+
+  let order = await nextSortOrder(client, taskId);
+  const created: TaskAttachment[] = [];
+  for (const item of validated) {
+    const row = await client.taskAttachment.create({
+      data: {
+        taskId,
+        kind: "DOC",
+        scope: "ATTACHMENT",
+        docId: item.docId,
+        fileName: item.title,
+        mimeType: "application/x-oa-doc",
+        size: 0,
+        createdById: actor.id,
+        sortOrder: order++,
+      },
+    });
+    created.push(row);
+  }
+  return hydrateAttachments(client, actor, created);
+}
+
+// ───────────── 关联 OA 聊天文件 / 图片（IM_FILE） ─────────────
+
+function messageAttachmentId(contentJson: string): string | null {
+  try {
+    const parsed = JSON.parse(contentJson) as { attachmentId?: unknown } | null;
+    return typeof parsed?.attachmentId === "string" ? parsed.attachmentId : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function attachImFilesToTask(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  items: readonly ImFileAttachInput[],
+): Promise<TaskAttachmentDTO[]> {
+  await requireEditableTask(client, actor, taskId);
+  const normalized = items
+    .map((it) => ({
+      attachmentId: (it.attachmentId ?? "").trim(),
+      conversationId: (it.conversationId ?? "").trim(),
+      messageId: it.messageId ? it.messageId.trim() : null,
+    }))
+    .filter((it) => it.attachmentId && it.conversationId)
+    .slice(0, MAX_BATCH_IM_FILES);
+
+  if (!normalized.length) return [];
+
+  // 去重输入与任务内已存在的 IM_FILE
+  const deduped: typeof normalized = [];
+  const seenInReq = new Set<string>();
+  for (const it of normalized) {
+    if (seenInReq.has(it.attachmentId)) continue;
+    seenInReq.add(it.attachmentId);
+    deduped.push(it);
+  }
+
+  const existing = await client.taskAttachment.findMany({
+    where: { taskId, kind: "IM_FILE", imAttachmentId: { in: deduped.map((d) => d.attachmentId) } },
+    select: { imAttachmentId: true },
+  });
+  const existingSet = new Set(existing.map((r) => r.imAttachmentId).filter((x): x is string => !!x));
+
+  // 逐条严格校验：会话为正常单聊/群聊、当前操作者在会话中、Attachment 属于该会话、对应消息未撤回且类型为 IMAGE/FILE
+  // （先校验权限再过滤重复，避免非会话成员探测已关联附件）
+  const validated: Array<{
+    attachmentId: string;
+    conversationId: string;
+    messageId: string;
+    filename: string;
+    mimeType: string;
+    size: number;
+    width: number | null;
+    height: number | null;
+  }> = [];
+
+  for (const item of deduped) {
+    const conv = await client.conversation.findUnique({
+      where: { id: item.conversationId },
+      select: { id: true, type: true, studio: true },
+    });
+    if (!conv || conv.type === "BOT" || conv.studio) {
+      throw new TaskAttachmentError(403, "该会话不支持关联聊天文件");
+    }
+    const member = await client.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId: item.conversationId, userId: actor.id } },
+      select: { userId: true },
+    });
+    if (!member) {
+      throw new TaskAttachmentError(403, "你不在原聊天会话中，无法关联该文件");
+    }
+
+    const att = await client.attachment.findUnique({
+      where: { id: item.attachmentId },
+      select: { id: true, filename: true, mimeType: true, size: true, width: true, height: true, conversationId: true },
+    });
+    if (!att || att.conversationId !== item.conversationId) {
+      throw new TaskAttachmentError(403, "聊天附件不存在或不属于该会话");
+    }
+
+    let matchedMessageId: string | null = null;
+    if (item.messageId) {
+      const msg = await client.message.findUnique({
+        where: { id: item.messageId },
+        select: { id: true, conversationId: true, type: true, content: true, recalledAt: true },
+      });
+      if (!msg || msg.conversationId !== item.conversationId) {
+        throw new TaskAttachmentError(404, "原聊天消息不存在");
+      }
+      if (msg.recalledAt) {
+        throw new TaskAttachmentError(422, "原聊天消息已撤回，无法关联该文件");
+      }
+      if (msg.type !== "IMAGE" && msg.type !== "FILE") {
+        throw new TaskAttachmentError(422, "该消息不是图片或文件消息");
+      }
+      if (messageAttachmentId(msg.content) !== att.id) {
+        throw new TaskAttachmentError(403, "消息与聊天附件不匹配");
+      }
+      matchedMessageId = msg.id;
+    } else {
+      const candidates = await client.message.findMany({
+        where: {
+          conversationId: item.conversationId,
+          type: { in: ["IMAGE", "FILE"] },
+          content: { contains: att.id },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        select: { id: true, content: true, recalledAt: true },
+      });
+      const exact = candidates.filter((m) => messageAttachmentId(m.content) === att.id);
+      const live = exact.find((m) => !m.recalledAt);
+      if (!live) {
+        throw new TaskAttachmentError(422, exact.length ? "原聊天消息已撤回，无法关联该文件" : "找不到对应的聊天文件消息");
+      }
+      matchedMessageId = live.id;
+    }
+
+    if (!existingSet.has(att.id)) {
+      validated.push({
+        attachmentId: att.id,
+        conversationId: item.conversationId,
+        messageId: matchedMessageId,
+        filename: att.filename,
+        mimeType: att.mimeType,
+        size: att.size,
+        width: att.width,
+        height: att.height,
+      });
+    }
+  }
+  if (!validated.length) return [];
+
+  let order = await nextSortOrder(client, taskId);
+  const created: TaskAttachment[] = [];
+  for (const v of validated) {
+    const row = await client.taskAttachment.create({
+      data: {
+        taskId,
+        kind: "IM_FILE",
+        scope: "ATTACHMENT",
+        imAttachmentId: v.attachmentId,
+        imConversationId: v.conversationId,
+        imMessageId: v.messageId,
+        fileName: v.filename,
+        mimeType: v.mimeType,
+        size: v.size,
+        width: v.width,
+        height: v.height,
+        createdById: actor.id,
+        sortOrder: order++,
+      },
+    });
+    created.push(row);
+  }
+  return hydrateAttachments(client, actor, created);
+}
+
+// ───────────── 删除 ─────────────
+
+export async function deleteTaskAttachment(
+  client: DbClient,
+  actor: TaskActor,
+  taskId: string,
+  attachmentId: string,
+): Promise<{ kind: TaskAttachmentKind; scope: TaskAttachmentScope }> {
+  await requireEditableTask(client, actor, taskId);
+  const row = await client.taskAttachment.findFirst({ where: { id: attachmentId, taskId } });
+  if (!row) throw new TaskAttachmentError(404, "附件不存在");
+  await client.taskAttachment.delete({ where: { id: row.id } });
+  if (row.kind === "UPLOAD" && row.storagePath) {
+    await removeTaskUploadFile(row.storagePath);
+  }
+  return { kind: row.kind as TaskAttachmentKind, scope: row.scope as TaskAttachmentScope };
+}
+
+// ───────────── 安全流式文件读取（GET /api/pms/tasks/[taskId]/attachments/[attachmentId]/file） ─────────────
+
+const jsonRes = (body: unknown, status: number) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+function buildFileHeaders(fileName: string, mimeType: string, etag: string, forceDownload: boolean): Record<string, string> {
+  const declared = mimeType.split(";")[0].trim().toLowerCase();
+  const inferredMedia = SAFE_INLINE_MEDIA.has(declared) ? declared : MEDIA_MIME_BY_EXT[fileExtension(fileName)];
+  const effectiveMime =
+    declared === "application/octet-stream" || !declared
+      ? inferredMedia ?? (uploadFormatOf(fileName)?.family === "pdf" ? "application/pdf" : mimeType)
+      : mimeType;
+  const inline = !forceDownload && (canInlineFile(effectiveMime) || SAFE_INLINE_IMAGES.has(declared) || !!inferredMedia);
+  const contentType = responseMediaType(effectiveMime);
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "private, no-cache",
+    ETag: etag,
+  };
+  if (contentType !== "application/pdf") {
+    headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox";
+  }
+  return headers;
+}
+
+export async function taskAttachmentFileResponse(
+  client: DbClient,
+  viewer: ScopeSubject,
+  taskId: string,
+  attachmentId: string,
+  req: { range?: string | null; download?: boolean; ifNoneMatch?: string | null },
+): Promise<Response> {
+  if (!taskId || !attachmentId || taskId.length > 64 || attachmentId.length > 64) {
+    return jsonRes({ error: "文件不存在或没有访问权限" }, 404);
+  }
+  // 1A：只校验任务可见权，不要求访问者在原聊天会话内；不可见统一返回 404 零信息泄露
+  if (!(await canViewTask(client, viewer, taskId))) {
+    return jsonRes({ error: "文件不存在或没有访问权限" }, 404);
+  }
+
+  const att = await client.taskAttachment.findFirst({ where: { id: attachmentId, taskId } });
+  if (!att || (att.kind !== "UPLOAD" && att.kind !== "IM_FILE")) {
+    return jsonRes({ error: "文件不存在或没有访问权限" }, 404);
+  }
+
+  if (att.kind === "UPLOAD") {
+    if (!att.storagePath || !STORAGE_PATH_RE.test(att.storagePath)) {
+      return jsonRes({ error: "原文件缺失" }, 503);
+    }
+    const filePath = resolveTaskUploadPath(att.storagePath);
+    let size: number;
+    try {
+      size = (await stat(filePath)).size;
+    } catch {
+      return jsonRes({ error: "原文件缺失" }, 503);
+    }
+    const etag = `"${att.sha256 ?? att.id}"`;
+    const headers = buildFileHeaders(att.fileName, att.mimeType, etag, !!req.download);
+    if (!req.range && req.ifNoneMatch && req.ifNoneMatch.split(",").some((t) => t.trim() === etag)) {
+      return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": headers["Cache-Control"] } });
+    }
+    const init = rangeResponseInit(req.range ?? null, size, headers);
+    if (init.status === 416 || size === 0) return new Response(null, { status: init.status, headers: init.headers });
+    const start = init.range?.start ?? 0;
+    const end = init.range?.end ?? size - 1;
+    const body = Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream<Uint8Array>;
+    return new Response(body, { status: init.status, headers: init.headers });
+  }
+
+  // kind === "IM_FILE"：通过 getStorage() 零拷贝读取（兼容本地磁盘与 S3），绝不暴露原会话元数据
+  if (!att.imAttachmentId) return jsonRes({ error: "原聊天文件已失效" }, 404);
+  const imAtt = await client.attachment.findUnique({
+    where: { id: att.imAttachmentId },
+    select: { id: true, key: true, mimeType: true, size: true },
+  });
+  if (!imAtt) return jsonRes({ error: "原聊天文件已失效" }, 404);
+
+  const etag = `"im-${imAtt.id}"`;
+  const headers = buildFileHeaders(att.fileName, att.mimeType || imAtt.mimeType, etag, !!req.download);
+  if (!req.range && req.ifNoneMatch && req.ifNoneMatch.split(",").some((t) => t.trim() === etag)) {
+    return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": headers["Cache-Control"] } });
+  }
+
+  const storage = getStorage();
+  if (storage.readRange) {
+    const holder: { init?: ReturnType<typeof rangeResponseInit> } = {};
+    const got = await storage.readRange(imAtt.key, (size) => {
+      const init = rangeResponseInit(req.range ?? null, size, headers);
+      holder.init = init;
+      if (init.status === 416 || size === 0) return null;
+      return init.range ?? { start: 0, end: size - 1 };
+    });
+    if (!got || !holder.init) return jsonRes({ error: "文件内容已丢失" }, 404);
+    const body = holder.init.status === 416 ? null : (got.data ?? new Uint8Array(0));
+    return new Response(body as Uint8Array<ArrayBuffer> | null, { status: holder.init.status, headers: holder.init.headers });
+  }
+
+  const obj = await storage.get(imAtt.key);
+  if (!obj) return jsonRes({ error: "文件内容已丢失" }, 404);
+  const init = rangeResponseInit(req.range ?? null, obj.data.byteLength, headers);
+  const body = init.status === 416 ? null : init.range ? obj.data.subarray(init.range.start, init.range.end + 1) : obj.data;
+  return new Response(body as Uint8Array<ArrayBuffer> | null, { status: init.status, headers: init.headers });
+}
+
+// ───────────── 批量摘要聚合（供 pms.task 多维表格 sys_attachments 列使用） ─────────────
+
+export async function loadTaskAttachmentSummaries(client: DbClient, taskIds: readonly string[]): Promise<Map<string, TaskAttachmentSummary>> {
+  const out = new Map<string, TaskAttachmentSummary>();
+  const unique = [...new Set(taskIds)].filter(Boolean);
+  for (let i = 0; i < unique.length; i += 500) {
+    const chunk = unique.slice(i, i + 500);
+    const rows = await client.taskAttachment.findMany({
+      where: { taskId: { in: chunk }, scope: "ATTACHMENT" },
+      select: { taskId: true, kind: true, mimeType: true },
+    });
+    for (const r of rows) {
+      let s = out.get(r.taskId);
+      if (!s) {
+        s = { images: 0, files: 0, docs: 0, total: 0 };
+        out.set(r.taskId, s);
+      }
+      if (r.kind === "DOC") s.docs += 1;
+      else if (isImageAttachmentMime(r.mimeType)) s.images += 1;
+      else s.files += 1;
+      s.total += 1;
+    }
+  }
+  return out;
+}

@@ -7,7 +7,7 @@
  * 行内可直接改状态、优先级、负责人、协作人、所属项目（下拉搜索 / 清空即独立任务）、截止日期与交付物；
  * 点行的「打开」或双击标题打开统一任务抽屉（?task=<id>）；实时事件到达时单行回读。
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
 import { BaseWorkspace, type WorkspaceApi } from "@/components/base/base-workspace";
@@ -23,6 +23,7 @@ import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { isBaseChangedEvent } from "@/lib/realtime/events";
 import { createTask } from "@/app/(app)/pms/actions";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
+import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
 
 export const taskPermalink = (taskId: string) => `/pms/tasks/${taskId}`;
 
@@ -131,27 +132,62 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
   const params = useSearchParams();
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() => blankTaskQuickValue(meId));
+  const inlineImagesRef = useRef<PendingInlineImage[]>([]);
+
+  const clearInlineBlobs = () => {
+    for (const it of inlineImagesRef.current) {
+      try {
+        URL.revokeObjectURL(it.blobUrl);
+      } catch {}
+    }
+    inlineImagesRef.current = [];
+  };
+
+  const stageInlineImage = (file: File) => {
+    const blobUrl = URL.createObjectURL(file);
+    inlineImagesRef.current.push({ blobUrl, file });
+    return blobUrl;
+  };
+
+  const busy = pending || committing;
 
   const submit = () => {
-    if (!form.title.trim()) return;
+    if (!form.title.trim() || busy) return;
+    const snapDesc = form.description;
+    const snapDraft = form.attachments;
+    const snapInline = [...inlineImagesRef.current];
     run(
       () =>
         createTask(form.projectId, {
           title: form.title.trim(),
-          description: form.description.trim() || null,
+          description: snapDesc.trim() || null,
           assigneeId: form.assigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
           dueDate: form.dueDate || null,
         }),
       {
+        refresh: false,
         success: form.projectId ? "任务已创建" : "独立任务已创建",
         onSuccess: (d) => {
-          setOpen(false);
-          const next = new URLSearchParams(params.toString());
-          next.set("task", d.id);
-          router.replace(`${pathname}?${next}`, { scroll: false });
+          inlineImagesRef.current = [];
+          void (async () => {
+            if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+              setCommitting(true);
+              try {
+                await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+              } finally {
+                setCommitting(false);
+              }
+            }
+            setOpen(false);
+            const next = new URLSearchParams(params.toString());
+            next.set("task", d.id);
+            router.replace(`${pathname}?${next}`, { scroll: false });
+            router.refresh();
+          })();
         },
       },
     );
@@ -161,7 +197,12 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (v) setForm(blankTaskQuickValue(meId));
+        if (v) {
+          clearInlineBlobs();
+          setForm(blankTaskQuickValue(meId));
+        } else {
+          clearInlineBlobs();
+        }
         setOpen(v);
       }}
     >
@@ -172,8 +213,10 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
         description="不选项目即创建独立任务，只有你、负责人与协作人可见"
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
-            <Button variant="primary" loading={pending} disabled={!form.title.trim()} onClick={submit}>
+            <Button onClick={() => setOpen(false)} disabled={busy}>
+              取消
+            </Button>
+            <Button variant="primary" loading={busy} disabled={!form.title.trim()} onClick={submit}>
               创建任务
             </Button>
           </>
@@ -185,7 +228,15 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
             submit();
           }}
         >
-          <TaskQuickFields value={form} onChange={setForm} assignees={people} people={people} quickAssignees={[{ id: meId, label: "指派给我" }]} disabled={pending} />
+          <TaskQuickFields
+            value={form}
+            onChange={setForm}
+            assignees={people}
+            people={people}
+            quickAssignees={[{ id: meId, label: "指派给我" }]}
+            onStageInlineImage={stageInlineImage}
+            disabled={busy}
+          />
           <button type="submit" className="hidden" />
         </form>
       </DialogContent>

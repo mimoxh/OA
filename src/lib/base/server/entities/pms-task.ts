@@ -13,6 +13,8 @@ import { hasPermission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
 import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
+import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
+import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
@@ -77,6 +79,10 @@ function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition)
       return dateFilterWhere(field.system!.key, f.operator, v);
     case "sys_estimateHours":
       return numberFilterWhere("estimateHours", f.operator, v);
+    case "sys_attachments":
+      if (f.operator === "is_empty") return { attachments: { none: { scope: "ATTACHMENT" } } };
+      if (f.operator === "is_not_empty") return { attachments: { some: { scope: "ATTACHMENT" } } };
+      return null;
     default:
       return null;
   }
@@ -222,9 +228,12 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
   const byId = new Map(rows.map((t) => [t.id, t]));
   const perms = await batchPerms(ctx, rows);
 
-  // 交付物：交给交付物服务批量取最新版本摘要（中文版本号「第三版」与总版本数，与交付物面板 / 检索一致）
+  // 交付物与显式附件与关联资料：批量聚合当前页行的摘要
   const deliverableFields = fields.filter((f) => f.type === "deliverable" && !f.deletedAt).map((f) => f.id);
-  const summaries = deliverableFields.length ? await loadLatestDeliverableSummaries(ctx.client, "base", tableRef, ids) : new Map<string, Record<string, DeliverableSummary>>();
+  const [summaries, attachmentSummaries] = await Promise.all([
+    deliverableFields.length ? loadLatestDeliverableSummaries(ctx.client, "base", tableRef, ids) : Promise.resolve(new Map<string, Record<string, DeliverableSummary>>()),
+    loadTaskAttachmentSummaries(ctx.client, ids),
+  ]);
 
   const customFields = fields.filter((f) => !isSystemFieldId(f.id));
   const liveCustomIds = new Set(customFields.filter((f) => !f.deletedAt).map((f) => f.id));
@@ -247,6 +256,10 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
     delete properties.sys_parent;
     const deliverables: RowDTO["deliverables"] = {};
     for (const fid of deliverableFields) deliverables[fid] = summaries.get(id)?.[fid] ?? null;
+    const attSummary = attachmentSummaries.get(id) ?? null;
+    const attText = formatTaskAttachmentSummaryText(attSummary);
+    if (attText) properties.sys_attachments = attText;
+    else delete properties.sys_attachments;
     const row: RowDTO = {
       ...slim,
       properties,
@@ -259,6 +272,7 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
       imSource: t.sourceConversationId ? { conversationId: t.sourceConversationId, messageId: t.sourceMessageId, visible: t.sourceVisible } : null,
       perms: perms.get(id) ?? { canEdit: false, canDelete: false },
       deliverables,
+      attachments: attSummary,
     };
     return [row];
   });
@@ -266,7 +280,16 @@ async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], field
 
 // ── 写入映射 ──
 
-const READONLY_SYSTEM = new Set(["sys_code", "sys_reporter", "sys_completedAt", "sys_createdAt", "sys_updatedAt", "sys_imSource", "sys_deliverable"]);
+const READONLY_SYSTEM = new Set([
+  "sys_code",
+  "sys_reporter",
+  "sys_completedAt",
+  "sys_createdAt",
+  "sys_updatedAt",
+  "sys_imSource",
+  "sys_deliverable",
+  "sys_attachments",
+]);
 
 function checkReadonlyWrites(fields: FieldDefinition[], properties: Record<string, unknown>) {
   const byId = new Map(fields.map((f) => [f.id, f]));

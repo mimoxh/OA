@@ -20,6 +20,7 @@ export type MdInline =
   | { type: "strong" | "em" | "del"; children: MdInline[] }
   | { type: "code"; text: string }
   | { type: "link"; href: string; children: MdInline[] }
+  | { type: "image"; src: string; alt: string }
   | { type: "br" };
 
 /** content：首行（及紧随其后的续行）；children：嵌套列表、表格、代码块等 */
@@ -36,7 +37,7 @@ export type MdBlock =
   | { type: "quote"; children: MdBlock[] }
   | MdTable;
 
-export type MarkdownOptions = { streaming?: boolean };
+export type MarkdownOptions = { streaming?: boolean; images?: boolean };
 
 const FENCE_RE = /^( *)(`{3,}|~{3,})(.*)$/;
 const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
@@ -87,6 +88,16 @@ export function safeHref(raw: string): string | null {
   if (!url || /[\u0000-\u0020\u007f]/.test(url)) return null;
   if (/^https?:\/\/[^/\\]/i.test(url) || /^(?:mailto|tel):/i.test(url)) return url;
   if (url.startsWith("/") && !/^\/[/\\]/.test(url)) return url;
+  return null;
+}
+
+/** 内联图片地址白名单（仅 images: true 时启用）：站内路径、http(s) 以及本地草稿 blob: 预览地址，拒绝 javascript: / data: 等 */
+export function safeImageSrc(raw: string): string | null {
+  const url = raw.trim();
+  if (!url || /[\u0000-\u0020\u007f]/.test(url)) return null;
+  if (url.startsWith("/") && !/^\/[/\\]/.test(url)) return url;
+  if (/^https?:\/\/[^/\\]/i.test(url)) return url;
+  if (/^blob:https?:\/\/[^/\\]/i.test(url)) return url;
   return null;
 }
 
@@ -165,7 +176,7 @@ function findCloser(scan: InlineScan, s: string, from: number, ch: string, len: 
   return null;
 }
 
-function parseEmphasis(scan: InlineScan, s: string, i: number, depth: number, inLink: boolean): { node: MdInline; end: number } | null {
+function parseEmphasis(scan: InlineScan, s: string, i: number, depth: number, inLink: boolean, images: boolean): { node: MdInline; end: number } | null {
   const ch = s[i];
   const run = runLength(s, i, ch);
   if (ch === "~" && run !== 2) return null;
@@ -175,7 +186,7 @@ function parseEmphasis(scan: InlineScan, s: string, i: number, depth: number, in
   if (ch === "_" && isWordChar(s[i - 1])) return null;
   const close = findCloser(scan, s, start, ch, len);
   if (!close) return null;
-  const children = inlineNodes(s.slice(start, close.innerEnd), depth + 1, inLink);
+  const children = inlineNodes(s.slice(start, close.innerEnd), depth + 1, inLink, images);
   const node: MdInline =
     ch === "~"
       ? { type: "del", children }
@@ -187,7 +198,7 @@ function parseEmphasis(scan: InlineScan, s: string, i: number, depth: number, in
   return { node, end: close.end };
 }
 
-function inlineNodes(s: string, depth: number, inLink: boolean): MdInline[] {
+function inlineNodes(s: string, depth: number, inLink: boolean, images: boolean): MdInline[] {
   const out: MdInline[] = [];
   const scan: InlineScan = { pairs: new Map(), fail: new Map() };
   let buf = "";
@@ -228,11 +239,19 @@ function inlineNodes(s: string, depth: number, inLink: boolean): MdInline[] {
         }
       }
       if (c === "[" || (c === "!" && s[i + 1] === "[")) {
-        const link = parseLink(scan, s, c === "!" ? i + 1 : i);
+        const isImg = c === "!";
+        const link = parseLink(scan, s, isImg ? i + 1 : i);
         if (link) {
           flush();
+          if (isImg && images) {
+            const src = safeImageSrc(link.url);
+            if (src) out.push({ type: "image", src, alt: link.label });
+            else if (link.label) out.push({ type: "text", text: link.label });
+            i = link.end;
+            continue;
+          }
           // 图片不在聊天里自动加载外部地址，按普通链接显示替代文字；嵌套链接与不安全地址只保留文字
-          const children = inlineNodes(link.label, depth + 1, true);
+          const children = inlineNodes(link.label, depth + 1, true, images);
           const href = inLink ? null : safeHref(link.url);
           if (href) out.push({ type: "link", href, children: children.length ? children : [{ type: "text", text: href }] });
           else out.push(...children);
@@ -241,7 +260,7 @@ function inlineNodes(s: string, depth: number, inLink: boolean): MdInline[] {
         }
       }
       if (c === "*" || c === "_" || c === "~") {
-        const em = parseEmphasis(scan, s, i, depth, inLink);
+        const em = parseEmphasis(scan, s, i, depth, inLink, images);
         if (em) {
           flush();
           out.push(em.node);
@@ -263,13 +282,15 @@ function inlineNodes(s: string, depth: number, inLink: boolean): MdInline[] {
   return out;
 }
 
-export function parseInline(text: string): MdInline[] {
-  return inlineNodes(text, 0, false);
+export function parseInline(text: string, images = false): MdInline[] {
+  return inlineNodes(text, 0, false, images);
 }
 
 /** 行内节点的纯文本（用于估算表格列宽、预览等） */
 export function inlineText(nodes: MdInline[]): string {
-  return nodes.map((n) => (n.type === "text" || n.type === "code" ? n.text : n.type === "br" ? " " : inlineText(n.children))).join("");
+  return nodes
+    .map((n) => (n.type === "text" || n.type === "code" ? n.text : n.type === "image" ? n.alt : n.type === "br" ? " " : inlineText(n.children)))
+    .join("");
 }
 
 // ── 表格 ──
@@ -340,7 +361,7 @@ function tableAt(lines: string[], i: number, streaming: boolean): MdAlign[] | nu
   return parseDelimiter(lines[i + 1], streaming && i + 1 === lines.length - 1);
 }
 
-function buildTable(headLine: string, align: MdAlign[], rowLines: string[]): MdTable {
+function buildTable(headLine: string, align: MdAlign[], rowLines: string[], images: boolean): MdTable {
   const head = splitRow(headLine).cells;
   const rows = rowLines.map((l) => splitRow(l).cells);
   const used = (r: string[]) => {
@@ -350,7 +371,7 @@ function buildTable(headLine: string, align: MdAlign[], rowLines: string[]): MdT
   };
   // 列数以表头为准；个别数据行多写了列时补出空表头列，宁可多一列也不丢内容
   const cols = rows.reduce((n, r) => Math.max(n, used(r)), Math.max(head.length, 1));
-  const fill = (r: string[]) => Array.from({ length: cols }, (_, k) => parseInline(r[k] ?? ""));
+  const fill = (r: string[]) => Array.from({ length: cols }, (_, k) => parseInline(r[k] ?? "", images));
   return { type: "table", align: Array.from({ length: cols }, (_, k) => align[k] ?? null), head: fill(head), rows: rows.map(fill) };
 }
 
@@ -410,24 +431,24 @@ function dedent(lines: string[]): string[] {
   return Number.isFinite(min) && min > 0 ? lines.map((l) => l.slice(Math.min(min, indentOf(l)))) : lines;
 }
 
-function inlineLines(lines: string[]): MdInline[] {
+function inlineLines(lines: string[], images: boolean): MdInline[] {
   const out: MdInline[] = [];
   lines.forEach((l, k) => {
     if (k > 0) out.push({ type: "br" });
-    out.push(...parseInline(l.trim()));
+    out.push(...parseInline(l.trim(), images));
   });
   return out;
 }
 
-function buildItem(first: string, rest: string[], streaming: boolean, nest: number): MdListItem {
+function buildItem(first: string, rest: string[], streaming: boolean, images: boolean, nest: number): MdListItem {
   const task = TASK_RE.exec(first);
   const lines = [task ? first.slice(task[0].length) : first, ...dedent(rest)];
   let n = 1;
   while (n < lines.length && lines[n].trim() && !startsBlock(lines, n, streaming) && !pendingHeader(lines, n, streaming)) n++;
-  return { checked: task ? task[1] !== " " : null, content: inlineLines(lines.slice(0, n)), children: parseBlocks(lines.slice(n), streaming, nest + 1) };
+  return { checked: task ? task[1] !== " " : null, content: inlineLines(lines.slice(0, n), images), children: parseBlocks(lines.slice(n), streaming, images, nest + 1) };
 }
 
-function parseList(lines: string[], i: number, streaming: boolean, nest: number): [MdBlock, number] {
+function parseList(lines: string[], i: number, streaming: boolean, images: boolean, nest: number): [MdBlock, number] {
   const head = isListLine(lines[i])!;
   const base = head[1].length;
   const ordered = /\d/.test(head[2]);
@@ -469,7 +490,7 @@ function parseList(lines: string[], i: number, streaming: boolean, nest: number)
       }
       break;
     }
-    items.push(buildItem(m[3] ?? "", rest, streaming && k >= lines.length, nest));
+    items.push(buildItem(m[3] ?? "", rest, streaming && k >= lines.length, images, nest));
     j = k;
     let n = j;
     while (n < lines.length && !lines[n].trim()) n++;
@@ -479,7 +500,7 @@ function parseList(lines: string[], i: number, streaming: boolean, nest: number)
   return [{ type: "list", ordered, start: ordered ? parseInt(head[2], 10) : 1, items }, j];
 }
 
-function parseBlocks(lines: string[], streaming: boolean, nest = 0): MdBlock[] {
+function parseBlocks(lines: string[], streaming: boolean, images: boolean, nest = 0): MdBlock[] {
   const out: MdBlock[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -503,7 +524,7 @@ function parseBlocks(lines: string[], streaming: boolean, nest = 0): MdBlock[] {
     }
     const h = HEADING_RE.exec(line);
     if (h) {
-      out.push({ type: "heading", level: h[1].length, content: parseInline(h[2]) });
+      out.push({ type: "heading", level: h[1].length, content: parseInline(h[2], images) });
       i++;
       continue;
     }
@@ -516,11 +537,11 @@ function parseBlocks(lines: string[], streaming: boolean, nest = 0): MdBlock[] {
     if (QUOTE_RE.test(line) && nest < MAX_NEST) {
       const body: string[] = [];
       while (i < lines.length && QUOTE_RE.test(lines[i])) body.push(lines[i++].replace(QUOTE_RE, ""));
-      out.push({ type: "quote", children: parseBlocks(body, streaming && i >= lines.length, nest + 1) });
+      out.push({ type: "quote", children: parseBlocks(body, streaming && i >= lines.length, images, nest + 1) });
       continue;
     }
     if (isListLine(line) && nest < MAX_NEST) {
-      const [list, next] = parseList(lines, i, streaming, nest);
+      const [list, next] = parseList(lines, i, streaming, images, nest);
       out.push(list);
       i = next;
       continue;
@@ -541,7 +562,7 @@ function parseBlocks(lines: string[], streaming: boolean, nest = 0): MdBlock[] {
         if (!(streaming && j === lines.length - 1 && splitRow(row).cells.every((c) => !c))) rows.push(row);
         j++;
       }
-      out.push(buildTable(line, align, rows));
+      out.push(buildTable(line, align, rows, images));
       i = j;
       continue;
     }
@@ -549,7 +570,7 @@ function parseBlocks(lines: string[], streaming: boolean, nest = 0): MdBlock[] {
     const para = [line];
     let j = i + 1;
     while (j < lines.length && lines[j].trim() && !startsBlock(lines, j, streaming) && !pendingHeader(lines, j, streaming)) para.push(lines[j++]);
-    out.push({ type: "paragraph", lines: para.map((l) => parseInline(l.trim())) });
+    out.push({ type: "paragraph", lines: para.map((l) => parseInline(l.trim(), images)) });
     i = j;
   }
   return out;
@@ -569,6 +590,7 @@ function tidyStreamingTail(line: string): string {
 
 export function parseMarkdown(source: string, opts: MarkdownOptions = {}): MdBlock[] {
   const streaming = !!opts.streaming;
+  const images = !!opts.images;
   const lines = source
     .replace(/\r\n?/g, "\n")
     .split("\n")
@@ -578,7 +600,7 @@ export function parseMarkdown(source: string, opts: MarkdownOptions = {}): MdBlo
     const last = lines.length - 1;
     if (fences % 2 === 0) lines[last] = tidyStreamingTail(lines[last]);
   }
-  return parseBlocks(lines, streaming);
+  return parseBlocks(lines, streaming, images);
 }
 
 // ── 原子占位与自动链接（渲染层使用；行内代码与代码块不会经过这里） ──

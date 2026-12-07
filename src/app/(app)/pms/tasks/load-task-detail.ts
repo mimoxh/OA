@@ -5,6 +5,7 @@ import { getActiveUsers } from "@/lib/crm/queries";
 import { canManageProject } from "@/lib/pms/access";
 import { canDeleteTask, canEditTask, canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
+import { listTaskAttachments } from "@/lib/pms/task-attachments";
 import { resolveTaskSources } from "@/lib/im/task-cards";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
@@ -29,13 +30,14 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
   });
   if (!t) return null;
 
-  const [comments, activity, people, canEdit, canDelete, sources] = await Promise.all([
+  const [comments, activity, people, canEdit, canDelete, sources, attachments] = await Promise.all([
     db.comment.findMany({ where: { targetType: "task", targetId: t.id }, orderBy: { createdAt: "asc" }, include: { author: person } }),
     db.auditLog.findMany({ where: { entityType: "task", entityId: t.id }, orderBy: { createdAt: "desc" }, take: 30, include: { user: person } }),
     getActiveUsers(),
     canEditTask(db, user, t),
     canDeleteTask(db, user, t),
     resolveTaskSources(db, user, [t.id]),
+    listTaskAttachments(db, user, t.id, { scope: "ATTACHMENT" }),
   ]);
 
   let members = people;
@@ -120,5 +122,6 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     canManage,
     canDelete,
     source: sources[t.id] ?? { state: "none" },
+    attachments,
   };
 }

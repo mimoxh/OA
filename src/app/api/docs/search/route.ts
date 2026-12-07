@@ -12,11 +12,12 @@ export async function GET(req: NextRequest) {
   if (!hasPermission(user.permissions, "docs:view")) return NextResponse.json({ results: [] }, { status: 403 });
   const q = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 100);
   const whiteboardsOnly = req.nextUrl.searchParams.get("kind") === "whiteboard";
+  const excludeRow = req.nextUrl.searchParams.get("excludeRow") === "1";
   const rows = await db.document.findMany({
     where: {
       deletedAt: null,
       isTemplate: false,
-      ...(whiteboardsOnly ? { kind: "whiteboard" } : {}),
+      ...(whiteboardsOnly ? { kind: "whiteboard" } : excludeRow ? { kind: { not: "row" } } : {}),
       space: visibleSpaceWhere(user),
       ...(q ? { OR: [{ title: { contains: q } }, { text: { contains: q } }] } : {}),
     },
@@ -35,6 +36,7 @@ export async function GET(req: NextRequest) {
     results: rows.map((d) => ({
       id: d.id,
       title: d.title || "无标题",
+      kind: d.kind,
       icon: d.icon ?? (d.kind === "database" ? "🗃️" : "📄"),
       space:
         d.kind === "row" && d.parent
