@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
-import { ExternalLink, Globe, Link2, Pin, PinOff } from "lucide-react";
+import { ExternalLink, Globe, Link2 } from "lucide-react";
 import { toast } from "sonner";
 import { copyWithToast } from "@/lib/clipboard";
 import {
@@ -30,9 +30,10 @@ import {
   activateTab,
   applyProbeResult,
   BROWSER_KEEP_ALIVE_LIMIT,
-  closeAllTemporaryTabs,
+  closeAllTabs,
   closeOtherTabs,
   closeTab,
+  createInitialBrowserState,
   deactivateBrowser,
   hydrateBrowserState,
   navigateTab,
@@ -41,9 +42,7 @@ import {
   reloadTabState,
   serializeTabsForStorage,
   setAlwaysExternalDomain,
-  setTabPinnedState,
   stepTabHistory,
-  syncServerPinsIntoState,
   type BrowserState,
   type BrowserTab,
   type PersistedBrowserTab,
@@ -53,13 +52,11 @@ import {
   canonicalizeTabUrl,
   classifyLinkClick,
   extractHostname,
-  extractPinnedWebBookmarks,
   fallbackTitleFromUrl,
   normalizeUserUrlInput,
   parseHttpUrl,
   resolveExternalWebHref,
 } from "@/lib/browser/url";
-import { setRailWebPin } from "@/app/(app)/work/actions";
 import {
   openGlobalContextMenu,
   registerExternalLinkContextMenu,
@@ -111,6 +108,43 @@ function cleanAnchorTitle(anchor: HTMLAnchorElement | null): string | undefined 
   return text;
 }
 
+export function createExternalLinkMenuItems(params: {
+  externalUrl: string;
+  title?: string;
+  onOpenInBrowser: (url: string, opts?: { title?: string }) => void;
+  onOpenInSystemBrowser?: (url: string) => void;
+  onCopyUrl?: (url: string) => void;
+}): ActionMenuItem[] {
+  const { externalUrl, title, onOpenInBrowser } = params;
+  const openExternal = params.onOpenInSystemBrowser ?? openInSystemBrowser;
+  const copyUrl =
+    params.onCopyUrl ?? ((url: string) => void copyWithToast(url, "已复制链接地址", { label: "链接地址" }));
+  const host = extractHostname(externalUrl);
+  return [
+    { kind: "label", key: "__ext_link_host", label: `链接 · ${host}` },
+    {
+      key: "__ext_link_open_oa",
+      label: "在 OA 标签页中打开",
+      icon: <Globe />,
+      onSelect: () => {
+        onOpenInBrowser(externalUrl, { title });
+      },
+    },
+    {
+      key: "__ext_link_open_sys",
+      label: "在系统浏览器打开",
+      icon: <ExternalLink />,
+      onSelect: () => openExternal(externalUrl),
+    },
+    {
+      key: "__ext_link_copy",
+      label: "复制链接地址",
+      icon: <Link2 />,
+      onSelect: () => copyUrl(externalUrl),
+    },
+  ];
+}
+
 export type BrowserContextValue = {
   tabs: BrowserTab[];
   activeTabId: string | null;
@@ -127,15 +161,13 @@ export type BrowserContextValue = {
   reloadTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
   closeOtherTabs: (tabId: string) => void;
-  closeAllTemporaryTabs: () => void;
-  togglePinTab: (tabId: string) => Promise<void>;
-  pinUrl: (rawUrl: string, title?: string | null) => Promise<void>;
+  closeAllTabs: () => void;
   setDomainAlwaysExternal: (hostOrUrl: string, enabled: boolean) => void;
   setTabLoading: (tabId: string, loading: boolean) => void;
   setTabForceIframe: (tabId: string, force: boolean) => void;
 };
 
-const BrowserContext = createContext<BrowserContextValue | null>(null);
+export const BrowserContext = createContext<BrowserContextValue | null>(null);
 
 export function useBrowser(): BrowserContextValue | null {
   return useContext(BrowserContext);
@@ -143,20 +175,16 @@ export function useBrowser(): BrowserContextValue | null {
 
 export function BrowserProvider({
   userId,
-  railPins,
   children,
 }: {
   userId: string;
-  railPins: string[];
-  children: ReactNode;
+  /** 兼容保留 prop：常驻网页书签已移除，历史 User.railPins 中的 web:v1:... 自动忽略 */
+  railPins?: string[];
+  children?: ReactNode;
 }) {
   const pathname = usePathname();
-  const serverPins = useMemo(() => extractPinnedWebBookmarks(railPins), [railPins]);
-  const serverPinsKey = useMemo(() => serverPins.map((p) => p.key).join("|"), [serverPins]);
 
-  const [state, setState] = useState<BrowserState>(() =>
-    hydrateBrowserState({ serverPins, persistedTabs: [], alwaysExternalDomains: [] }),
-  );
+  const [state, setState] = useState<BrowserState>(() => createInitialBrowserState());
   const [hydrated, setHydrated] = useState(false);
   const [nativeWebview, setNativeWebview] = useState(false);
   const [keepAliveLimit, setKeepAliveLimit] = useState(BROWSER_KEEP_ALIVE_LIMIT);
@@ -183,22 +211,12 @@ export function BrowserProvider({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setState(
       hydrateBrowserState({
-        serverPins,
         persistedTabs: stored.tabs ?? [],
         alwaysExternalDomains: stored.alwaysExternalDomains ?? [],
       }),
     );
     setHydrated(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
-
-  // 服务端固定书签变化时增量同步
-  useEffect(() => {
-    if (!hydrated) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setState((cur) => syncServerPinsIntoState(cur, serverPins));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverPinsKey, hydrated]);
 
   // 持久化到当前用户的 localStorage
   useEffect(() => {
@@ -449,8 +467,8 @@ export function BrowserProvider({
     [cleanupNativeIds],
   );
 
-  const handleCloseAllTemp = useCallback(() => {
-    const res = closeAllTemporaryTabs(stateRef.current);
+  const handleCloseAllTabs = useCallback(() => {
+    const res = closeAllTabs(stateRef.current);
     stateRef.current = res.state;
     setState(res.state);
     cleanupNativeIds(res.closedIds);
@@ -458,71 +476,6 @@ export function BrowserProvider({
       void nativeBrowserHideAll();
     }
   }, [cleanupNativeIds]);
-
-  const togglePinTab = useCallback(async (tabId: string) => {
-    const target = stateRef.current.tabs.find((t) => t.id === tabId);
-    if (!target) return;
-    const nextPinned = !target.pinned;
-    // 乐观更新，失败时回滚
-    const prev = stateRef.current;
-    const optimistic = setTabPinnedState(prev, tabId, nextPinned, target.pinKey);
-    stateRef.current = optimistic;
-    setState(optimistic);
-
-    const r = await setRailWebPin({
-      url: target.url,
-      title: target.title,
-      faviconUrl: target.faviconUrl,
-      pinned: nextPinned,
-    });
-    if (!r.ok) {
-      stateRef.current = prev;
-      setState(prev);
-      toast.error(r.error);
-      return;
-    }
-    setState((cur) => {
-      const updated = setTabPinnedState(cur, tabId, r.data.pinned, r.data.pinKey);
-      stateRef.current = updated;
-      return updated;
-    });
-    toast.success(nextPinned ? "已固定到左侧栏" : "已取消固定");
-  }, []);
-
-  const pinUrl = useCallback(async (rawUrl: string, title?: string | null) => {
-    const normalized = normalizeUserUrlInput(rawUrl);
-    if (!normalized) {
-      toast.error("无效的网页地址");
-      return;
-    }
-    const canonical = canonicalizeTabUrl(normalized);
-    const existing = stateRef.current.tabs.find((t) => t.canonicalUrl === canonical);
-    if (existing?.pinned) {
-      await togglePinTab(existing.id);
-      return;
-    }
-    const r = await setRailWebPin({
-      url: normalized,
-      title: title || existing?.title || fallbackTitleFromUrl(normalized),
-      faviconUrl: existing?.faviconUrl ?? `${new URL(normalized).origin}/favicon.ico`,
-      pinned: true,
-    });
-    if (!r.ok) {
-      toast.error(r.error);
-      return;
-    }
-    const res = openOrActivateTab(stateRef.current, {
-      url: normalized,
-      title: title || existing?.title,
-      pinned: true,
-      pinKey: r.data.pinKey,
-      activate: false,
-      keepAliveLimit: keepAliveRef.current,
-    });
-    stateRef.current = res.state;
-    setState(res.state);
-    toast.success("已固定网页到左侧栏");
-  }, [togglePinTab]);
 
   const setDomainExternal = useCallback((hostOrUrl: string, enabled: boolean) => {
     setState((cur) => {
@@ -551,46 +504,9 @@ export function BrowserProvider({
   }, []);
 
   const buildExternalLinkMenuItems = useCallback(
-    (externalUrl: string, title?: string): ActionMenuItem[] => {
-      const canonical = canonicalizeTabUrl(externalUrl);
-      const existing = stateRef.current.tabs.find((t) => t.canonicalUrl === canonical);
-      const pinned = Boolean(existing?.pinned);
-      const host = extractHostname(externalUrl);
-      return [
-        { kind: "label", key: "__ext_link_host", label: `链接 · ${host}` },
-        {
-          key: "__ext_link_open_oa",
-          label: "在 OA 标签页中打开",
-          icon: <Globe />,
-          onSelect: () => {
-            openUrl(externalUrl, { title });
-          },
-        },
-        {
-          key: "__ext_link_open_sys",
-          label: "在系统浏览器打开",
-          icon: <ExternalLink />,
-          onSelect: () => openInSystemBrowser(externalUrl),
-        },
-        {
-          key: "__ext_link_pin",
-          label: pinned ? "取消固定到左侧栏" : "固定网页到左侧栏",
-          icon: pinned ? <PinOff /> : <Pin />,
-          onSelect: () => {
-            void pinUrl(externalUrl, title);
-          },
-        },
-        {
-          key: "__ext_link_copy",
-          label: "复制链接地址",
-          icon: <Link2 />,
-          onSelect: () => {
-            void copyWithToast(externalUrl, "已复制链接地址", { label: "链接地址" });
-          },
-        },
-      ];
-    },
-    [openUrl, pinUrl],
+    (externalUrl: string, title?: string): ActionMenuItem[] =>
+      createExternalLinkMenuItems({ externalUrl, title, onOpenInBrowser: openUrl }),
+    [openUrl],
   );
 
   // 全站捕获阶段外部 <a> 点击接管（兼容带 stopPropagation 的多维表格 URL 单元格、IM 气泡、云文档与 AI 回复）
@@ -685,9 +601,7 @@ export function BrowserProvider({
       reloadTab,
       closeTab: handleCloseTab,
       closeOtherTabs: handleCloseOtherTabs,
-      closeAllTemporaryTabs: handleCloseAllTemp,
-      togglePinTab,
-      pinUrl,
+      closeAllTabs: handleCloseAllTabs,
       setDomainAlwaysExternal: setDomainExternal,
       setTabLoading,
       setTabForceIframe,
@@ -708,9 +622,7 @@ export function BrowserProvider({
       reloadTab,
       handleCloseTab,
       handleCloseOtherTabs,
-      handleCloseAllTemp,
-      togglePinTab,
-      pinUrl,
+      handleCloseAllTabs,
       setDomainExternal,
       setTabLoading,
       setTabForceIframe,

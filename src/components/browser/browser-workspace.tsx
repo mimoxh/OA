@@ -9,8 +9,6 @@ import {
   Globe,
   Loader2,
   Lock,
-  Pin,
-  PinOff,
   RotateCw,
   Share2,
   ShieldAlert,
@@ -473,14 +471,6 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                 <Share2 />
               </ToolButton>
               <ToolButton
-                label={activeTab.pinned ? "取消固定到左侧栏" : "固定到左侧栏"}
-                active={activeTab.pinned}
-                onClick={() => void browser.togglePinTab(activeTab.id)}
-                dataAttr={{ "data-browser-pin": activeTab.pinned ? "1" : "0" }}
-              >
-                {activeTab.pinned ? <PinOff /> : <Pin />}
-              </ToolButton>
-              <ToolButton
                 label="在系统浏览器打开"
                 onClick={() => openInSystemBrowser(activeTab.url)}
                 dataAttr={{ "data-browser-open-external": "1" }}
@@ -488,8 +478,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                 <ExternalLink />
               </ToolButton>
               <ToolButton
-                label={activeTab.pinned ? "隐藏此网页" : "关闭标签页"}
-                onClick={() => (activeTab.pinned ? browser.deactivate() : browser.closeTab(activeTab.id))}
+                label="关闭标签页"
+                onClick={() => browser.closeTab(activeTab.id)}
                 dataAttr={{ "data-browser-close": "1" }}
               >
                 <X />

@@ -2,7 +2,7 @@
  * 内置网页浏览器标签状态机与 Keep-Alive 保活池（纯函数，无 React / DOM 依赖，可直接由单元测试验证）。
  */
 import type { WebProbeResult } from "./types";
-import { canonicalizeTabUrl, extractHostname, fallbackTitleFromUrl, parseHttpUrl, type RailWebPin } from "./url";
+import { canonicalizeTabUrl, extractHostname, fallbackTitleFromUrl, parseHttpUrl } from "./url";
 
 export const BROWSER_KEEP_ALIVE_LIMIT = 6;
 export const BROWSER_MAX_TABS = 40;
@@ -13,8 +13,6 @@ export type BrowserTab = {
   canonicalUrl: string;
   title: string;
   faviconUrl: string | null;
-  pinned: boolean;
-  pinKey: string | null;
   loading: boolean;
   embeddableInIframe: boolean | null;
   forceIframe: boolean;
@@ -32,6 +30,7 @@ export type PersistedBrowserTab = {
   url: string;
   title: string;
   faviconUrl: string | null;
+  /** 历史版本遗留字段：已移除常驻网页书签能力，水合时遇到 pinned: true 的旧缓存直接忽略 */
   pinned?: boolean;
   lastActiveAt: number;
 };
@@ -94,8 +93,6 @@ export function openOrActivateTab(
     url: string;
     title?: string | null;
     faviconUrl?: string | null;
-    pinned?: boolean;
-    pinKey?: string | null;
     activate?: boolean;
     now?: number;
     id?: string;
@@ -116,8 +113,6 @@ export function openOrActivateTab(
   if (existing) {
     const nextTab: BrowserTab = {
       ...existing,
-      pinned: input.pinned ? true : existing.pinned,
-      pinKey: input.pinKey ?? existing.pinKey,
       title: existing.title || input.title?.trim() || fallbackTitleFromUrl(url),
       faviconUrl: existing.faviconUrl ?? input.faviconUrl ?? `${parsed.origin}/favicon.ico`,
       lastActiveAt: shouldActivate ? now : existing.lastActiveAt,
@@ -141,8 +136,6 @@ export function openOrActivateTab(
     canonicalUrl,
     title: input.title?.trim() || fallbackTitleFromUrl(url),
     faviconUrl: input.faviconUrl ?? `${parsed.origin}/favicon.ico`,
-    pinned: Boolean(input.pinned),
-    pinKey: input.pinKey ?? null,
     loading: shouldActivate,
     embeddableInIframe: null,
     forceIframe: false,
@@ -155,10 +148,10 @@ export function openOrActivateTab(
   };
 
   let nextTabs = [...state.tabs, newTab];
-  // 限制总标签数量：优先淘汰最旧的非固定且非激活临时标签
+  // 限制总标签数量：优先淘汰最旧的非激活临时标签
   while (nextTabs.length > BROWSER_MAX_TABS) {
     const removable = nextTabs
-      .filter((t) => !t.pinned && t.id !== newTab.id && t.id !== state.activeTabId)
+      .filter((t) => t.id !== newTab.id && t.id !== state.activeTabId)
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt)[0];
     if (!removable) break;
     nextTabs = nextTabs.filter((t) => t.id !== removable.id);
@@ -329,22 +322,6 @@ export function reloadTabState(state: BrowserState, tabId: string, now = Date.no
   };
 }
 
-export function setTabPinnedState(state: BrowserState, tabId: string, pinned: boolean, pinKey: string | null): BrowserState {
-  const target = state.tabs.find((t) => t.id === tabId);
-  if (!target) return state;
-  // 若取消固定的是未激活且已休眠的书签，顺带从侧边栏移除以保持整洁
-  if (!pinned && target.sleeping && state.activeTabId !== tabId) {
-    return {
-      ...state,
-      tabs: state.tabs.filter((t) => t.id !== tabId),
-    };
-  }
-  return {
-    ...state,
-    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, pinned, pinKey } : t)),
-  };
-}
-
 export function closeTab(state: BrowserState, tabId: string): { state: BrowserState; closedIds: string[] } {
   const target = state.tabs.find((t) => t.id === tabId);
   if (!target) return { state, closedIds: [] };
@@ -353,11 +330,11 @@ export function closeTab(state: BrowserState, tabId: string): { state: BrowserSt
   return { state: { ...state, tabs, activeTabId }, closedIds: [tabId] };
 }
 
-/** 关闭其他非固定网页标签（保留目标标签及所有已固定书签） */
+/** 关闭除目标标签外的其他全部网页标签 */
 export function closeOtherTabs(state: BrowserState, keepTabId: string): { state: BrowserState; closedIds: string[] } {
   const closedIds: string[] = [];
   const tabs = state.tabs.filter((t) => {
-    if (t.id === keepTabId || t.pinned) return true;
+    if (t.id === keepTabId) return true;
     closedIds.push(t.id);
     return false;
   });
@@ -365,16 +342,11 @@ export function closeOtherTabs(state: BrowserState, keepTabId: string): { state:
   return { state: { ...state, tabs, activeTabId }, closedIds };
 }
 
-/** 关闭全部临时（未固定）网页标签 */
-export function closeAllTemporaryTabs(state: BrowserState): { state: BrowserState; closedIds: string[] } {
-  const closedIds: string[] = [];
-  const tabs = state.tabs.filter((t) => {
-    if (t.pinned) return true;
-    closedIds.push(t.id);
-    return false;
-  });
-  const activeTabId = state.activeTabId && tabs.some((t) => t.id === state.activeTabId) ? state.activeTabId : null;
-  return { state: { ...state, tabs, activeTabId }, closedIds };
+/** 关闭全部网页标签 */
+export function closeAllTabs(state: BrowserState): { state: BrowserState; closedIds: string[] } {
+  if (state.tabs.length === 0) return { state, closedIds: [] };
+  const closedIds = state.tabs.map((t) => t.id);
+  return { state: { ...state, tabs: [], activeTabId: null }, closedIds };
 }
 
 export function setAlwaysExternalDomain(state: BrowserState, rawHostOrUrl: string, enabled: boolean): BrowserState {
@@ -387,72 +359,31 @@ export function setAlwaysExternalDomain(state: BrowserState, rawHostOrUrl: strin
 }
 
 /**
- * 合并服务端固定书签 + 本地持久化临时标签与域名偏好：
- * 所有恢复的标签初始均为 sleeping: true、activeTabId: null，绝不在首屏自动挂载加载。
+ * 从本地持久化恢复临时打开的网页标签与域名偏好：
+ * - 所有恢复的标签初始均为 sleeping: true、activeTabId: null，绝不在首屏自动挂载加载；
+ * - 已移除左侧栏常驻网页书签能力，历史 User.railPins 中的 web:v1:... 与旧缓存中 pinned: true 条目一律忽略。
  */
 export function hydrateBrowserState(params: {
-  serverPins: readonly RailWebPin[];
   persistedTabs: readonly PersistedBrowserTab[];
   alwaysExternalDomains: readonly string[];
+  /** 兼容历史数据传入：不再从 User.railPins 水合常驻网页书签 */
+  railPins?: readonly string[];
 }): BrowserState {
   const byCanonical = new Map<string, BrowserTab>();
 
-  // 1. 先载入服务端固定书签（跨设备同步源）
-  for (let i = 0; i < params.serverPins.length; i++) {
-    const pin = params.serverPins[i];
-    const parsed = parseHttpUrl(pin.url);
-    if (!parsed) continue;
-    const url = parsed.toString();
-    const canonicalUrl = canonicalizeTabUrl(url);
-    if (byCanonical.has(canonicalUrl)) continue;
-    byCanonical.set(canonicalUrl, {
-      id: `pin_${i}_${canonicalUrl.length}`,
-      url,
-      canonicalUrl,
-      title: pin.title || fallbackTitleFromUrl(url),
-      faviconUrl: pin.faviconUrl ?? `${parsed.origin}/favicon.ico`,
-      pinned: true,
-      pinKey: pin.key,
-      loading: false,
-      embeddableInIframe: null,
-      forceIframe: false,
-      probeData: null,
-      lastActiveAt: 0,
-      sleeping: true,
-      reloadNonce: 0,
-      history: [url],
-      historyIndex: 0,
-    });
-  }
-
-  // 2. 合并本地持久化标签（恢复临时打开的标签与原有 id/title，统一保持 sleeping: true 懒加载）
   for (const item of params.persistedTabs) {
+    if (item.pinned) continue;
     const parsed = parseHttpUrl(item.url);
     if (!parsed) continue;
     const url = parsed.toString();
     const canonicalUrl = canonicalizeTabUrl(url);
-    const existing = byCanonical.get(canonicalUrl);
-    if (existing) {
-      // 保留服务端固定状态，补充更完整的标题/图标/时间
-      byCanonical.set(canonicalUrl, {
-        ...existing,
-        id: item.id || existing.id,
-        title: existing.title || item.title || fallbackTitleFromUrl(url),
-        faviconUrl: existing.faviconUrl ?? item.faviconUrl ?? `${parsed.origin}/favicon.ico`,
-        lastActiveAt: Number.isFinite(item.lastActiveAt) ? item.lastActiveAt : 0,
-      });
-      continue;
-    }
-    // 若本地记录标为 pinned 但服务端已取消固定，尊重服务端（仍可丢弃或降级为非固定；这里只恢复非固定临时标签）
-    if (item.pinned) continue;
+    if (byCanonical.has(canonicalUrl)) continue;
     byCanonical.set(canonicalUrl, {
       id: item.id || createTabId(item.lastActiveAt || Date.now()),
       url,
       canonicalUrl,
       title: item.title?.trim() || fallbackTitleFromUrl(url),
       faviconUrl: item.faviconUrl ?? `${parsed.origin}/favicon.ico`,
-      pinned: false,
-      pinKey: null,
       loading: false,
       embeddableInIframe: null,
       forceIframe: false,
@@ -476,69 +407,12 @@ export function hydrateBrowserState(params: {
   };
 }
 
-/** 服务端 railPins 变化时（如多标签页同步或 revalidatePath）平滑合并固定书签而不打断当前已打开页面 */
-export function syncServerPinsIntoState(state: BrowserState, serverPins: readonly RailWebPin[]): BrowserState {
-  const pinMap = new Map(serverPins.map((p) => [p.canonicalUrl, p]));
-  const updatedTabs: BrowserTab[] = [];
-  const seen = new Set<string>();
-
-  for (const tab of state.tabs) {
-    seen.add(tab.canonicalUrl);
-    const serverPin = pinMap.get(tab.canonicalUrl);
-    if (serverPin) {
-      updatedTabs.push({
-        ...tab,
-        pinned: true,
-        pinKey: serverPin.key,
-        title: tab.title || serverPin.title,
-        faviconUrl: tab.faviconUrl ?? serverPin.faviconUrl,
-      });
-    } else if (tab.pinned) {
-      // 服务端已取消固定：若休眠且未激活则移除，否则降级为普通标签
-      if (!tab.sleeping || state.activeTabId === tab.id) {
-        updatedTabs.push({ ...tab, pinned: false, pinKey: null });
-      }
-    } else {
-      updatedTabs.push(tab);
-    }
-  }
-
-  // 补充服务端新增的固定书签（默认懒加载休眠）
-  for (let i = 0; i < serverPins.length; i++) {
-    const pin = serverPins[i];
-    if (seen.has(pin.canonicalUrl)) continue;
-    const parsed = parseHttpUrl(pin.url);
-    if (!parsed) continue;
-    updatedTabs.push({
-      id: createTabId(Date.now() + i),
-      url: parsed.toString(),
-      canonicalUrl: pin.canonicalUrl,
-      title: pin.title || fallbackTitleFromUrl(pin.url),
-      faviconUrl: pin.faviconUrl ?? `${parsed.origin}/favicon.ico`,
-      pinned: true,
-      pinKey: pin.key,
-      loading: false,
-      embeddableInIframe: null,
-      forceIframe: false,
-      probeData: null,
-      lastActiveAt: 0,
-      sleeping: true,
-      reloadNonce: 0,
-      history: [parsed.toString()],
-      historyIndex: 0,
-    });
-  }
-
-  return { ...state, tabs: updatedTabs.slice(0, BROWSER_MAX_TABS) };
-}
-
 export function serializeTabsForStorage(tabs: readonly BrowserTab[]): PersistedBrowserTab[] {
   return tabs.slice(0, BROWSER_MAX_TABS).map((t) => ({
     id: t.id,
     url: t.url,
     title: t.title,
     faviconUrl: t.faviconUrl,
-    pinned: t.pinned,
     lastActiveAt: t.lastActiveAt,
   }));
 }
