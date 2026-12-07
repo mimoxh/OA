@@ -112,7 +112,7 @@ export default async function DocPage({ params, searchParams }: PageProps<"/docs
     db.document.findMany({
       where: { parentId: id, deletedAt: null, isTemplate: false, kind: { not: "row" } },
       orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-      select: { id: true, title: true, icon: true },
+      select: { id: true, title: true, icon: true, kind: true },
     }),
     db.comment.findMany({
       where: { targetType: "document", targetId: id },

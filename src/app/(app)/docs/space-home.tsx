@@ -9,7 +9,7 @@ import { Card, EmptyState, Page, PageHeader, Section, TopBar } from "@/component
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { getSpaceAccess, isDocsAdmin } from "@/lib/docs/access";
 import { getAllActiveUsers, getDocsNav } from "@/lib/docs/queries";
-import { NewDatabaseButton, NewPageButton, NewWhiteboardButton } from "@/components/docs/buttons";
+import { CreateDocMenu } from "@/components/docs/create-doc-menu";
 import { SpaceDocRow } from "@/components/docs/docs-home-items";
 import { SpaceActions, SpaceDeleteButton, SpaceExportButton, SpaceMembers, TemplateGallery } from "@/components/docs/space-manage";
 import { SpaceSettingsForm } from "@/components/docs/space-dialog";
@@ -163,6 +163,27 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
     <>
       <TopBar
         crumbs={[{ label: "文档", href: "/docs" }, { label: `${space.icon} ${space.name}` }]}
+        mobileTitle={`${space.icon} ${space.name}`}
+        mobileActions={
+          access.canEdit ? (
+            <CreateDocMenu
+              spaceId={space.id}
+              uploadLabel={uploadTarget.label}
+              triggerKind="space-topbar-mobile"
+              align="end"
+            />
+          ) : undefined
+        }
+        mobileMore={
+          <>
+            <Link href={`/docs/graph?space=${encodeURIComponent(space.id)}`}>
+              <GitFork className="size-4" />
+              关系图
+            </Link>
+            <SpaceExportButton spaceId={space.id} />
+            {access.canManage && <SpaceActions space={spaceValue} pageCount={docs.length} />}
+          </>
+        }
         actions={
           <>
             <Link
@@ -176,9 +197,14 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
             {access.canManage && (
               <SpaceActions space={spaceValue} pageCount={docs.length} />
             )}
-            {access.canEdit && <NewDatabaseButton spaceId={space.id} />}
-            {access.canEdit && <NewWhiteboardButton spaceId={space.id} />}
-            {access.canEdit && <NewPageButton spaceId={space.id} />}
+            {access.canEdit && (
+              <CreateDocMenu
+                spaceId={space.id}
+                uploadLabel={uploadTarget.label}
+                triggerKind="space-topbar"
+                align="end"
+              />
+            )}
           </>
         }
       />
@@ -217,8 +243,17 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
                 <EmptyState
                   icon="📄"
                   title="空间里还没有页面"
-                  description={access.canEdit ? "新建一个页面、从下方模板开始，或把文件拖到这里上传" : undefined}
-                  action={access.canEdit ? <NewPageButton spaceId={space.id} /> : undefined}
+                  description={access.canEdit ? "新建页面、多维表格或白板，从下方模板开始，或把文件拖到这里上传" : undefined}
+                  action={
+                    access.canEdit ? (
+                      <CreateDocMenu
+                        spaceId={space.id}
+                        uploadLabel={uploadTarget.label}
+                        triggerKind="space-empty"
+                        align="center"
+                      />
+                    ) : undefined
+                  }
                 />
               ) : (
                 <div className="overflow-hidden rounded-lg border border-line">

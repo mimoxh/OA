@@ -78,16 +78,30 @@ export function NewDatabaseButton({
   );
 }
 
-export function NewWhiteboardButton({ spaceId }: { spaceId: string }) {
+export function NewWhiteboardButton({
+  spaceId,
+  parentId,
+  variant = "default",
+  className,
+}: {
+  spaceId: string;
+  parentId?: string;
+  variant?: "primary" | "default" | "ghost" | "subtle";
+  className?: string;
+}) {
   const router = useRouter();
   const { run, pending } = useAction();
-  return <Button
-    loading={pending}
-    onClick={() => void run(() => createWhiteboard({ spaceId }), { onSuccess: (board) => router.push(`/docs/${board.id}`) })}
-  >
-    {!pending && <Palette className="size-3.5" />}
-    新建白板
-  </Button>;
+  return (
+    <Button
+      variant={variant}
+      className={className}
+      loading={pending}
+      onClick={() => void run(() => createWhiteboard({ spaceId, parentId }), { onSuccess: (board) => router.push(`/docs/${board.id}`) })}
+    >
+      {!pending && <Palette className="size-3.5" />}
+      新建白板
+    </Button>
+  );
 }
 
 export function NewSpaceButton() {
