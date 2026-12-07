@@ -24,7 +24,7 @@ function Tab({ href, icon, label, active, badge, onClick }: { href: string; icon
       <span className="relative [&>svg]:size-6">
         {icon}
         {!!badge && badge > 0 && (
-          <span className="absolute -right-2.5 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-medium leading-none text-white">
+          <span className="oa-obsidian-badge absolute -right-2.5 -top-1 flex h-[17px] min-w-[17px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none">
             {count(badge)}
           </span>
         )}
@@ -52,7 +52,7 @@ export function MobileTabBar({ imUnread, inboxUnread, aiPending = 0 }: { imUnrea
   if (!visible) return null;
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-white/95 pb-[var(--sab)] backdrop-blur md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-white pb-[var(--sab)] md:hidden"
       aria-label="主导航"
     >
       <Tab href="/messages" icon={<MessageCircle />} label="消息" active={pathname === "/messages"} badge={imUnread} onClick={leaveBrowser} />

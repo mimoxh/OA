@@ -32,13 +32,13 @@ export function MarkdownCodeBlock({ code, lang, className }: { code: string; lan
   };
 
   return (
-    <div className={cn("max-w-full overflow-hidden rounded-md border border-ink/10 bg-ink/[0.04]", className)} data-md-code={lang || "text"}>
-      <div className="flex h-7 items-center justify-between gap-2 border-b border-ink/10 pr-1 pl-2.5 text-[11px] text-ink-3">
-        <span className="min-w-0 truncate font-mono">{lang || "代码"}</span>
+    <div className={cn("max-w-full overflow-hidden rounded-[8px] border border-ink/10 bg-ink/[0.04]", className)} data-md-code={lang || "text"}>
+      <div className="flex h-7 items-center justify-between gap-2 border-b border-line bg-panel-soft/80 pr-1.5 pl-3 text-[11px] text-ink-3">
+        <span className="min-w-0 truncate font-mono uppercase tracking-wider">{lang || "code"}</span>
         <button
           type="button"
           onClick={() => void copy()}
-          className={cn("flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-ink/[0.06] hover:text-ink", copied && "text-tag-green-ink")}
+          className={cn("flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 transition-colors duration-[70ms] hover:bg-hover hover:text-ink", copied && "text-[var(--dot-teal)]")}
           aria-label={copied ? "已复制代码" : "复制代码"}
           data-md-code-copy
         >
@@ -46,7 +46,7 @@ export function MarkdownCodeBlock({ code, lang, className }: { code: string; lan
           {copied ? "已复制" : "复制"}
         </button>
       </div>
-      <pre className="max-w-full overflow-x-auto px-2.5 py-2 font-mono text-[12.5px] leading-snug whitespace-pre text-ink">
+      <pre className="max-w-full overflow-x-auto px-3 py-2.5 font-mono text-[12.5px] leading-relaxed whitespace-pre text-ink">
         <code>{code}</code>
       </pre>
     </div>

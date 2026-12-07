@@ -143,8 +143,8 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
   return (
     <D.Root open={open} onOpenChange={setOpen}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/25 animate-fade-in" />
-        <D.Content className="fixed left-1/2 top-[14vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-xl bg-white shadow-pop animate-pop-in">
+        <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28" />
+        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line bg-white shadow-pop focus:outline-none">
           <D.Title className="sr-only">全局搜索</D.Title>
           <D.Description className="sr-only">搜索文档、客户、订单、项目等</D.Description>
           <Command
@@ -195,8 +195,8 @@ export function CommandPalette({ permissions, enabledApps }: { permissions: stri
                             <span
                               data-search-badge={h.type}
                               className={cn(
-                                "shrink-0 rounded px-1.5 text-[11px] font-medium leading-[18px]",
-                                h.type === "deliverable" ? "bg-accent-soft text-accent" : "bg-sidebar font-mono text-ink-2",
+                                "shrink-0 rounded-[5px] px-1.5 font-mono text-[11px] font-medium leading-[18px] tabular-nums",
+                                h.type === "deliverable" ? "bg-accent-soft text-ink" : "bg-sunken text-ink-3",
                               )}
                             >
                               {h.badge}

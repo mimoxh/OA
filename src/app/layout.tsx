@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#2383e2",
+  themeColor: "#18181b",
   width: "device-width",
   initialScale: 1,
   // 手机：内容铺到刘海 / 手势条下（由安全区变量让位），软键盘弹出时缩小布局视口，输入框不被遮挡
@@ -28,7 +28,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html lang="zh-CN" className="h-full" suppressHydrationWarning>
       <body className="min-h-full">
         {children}
-        <Toaster position="bottom-right" toastOptions={{ className: "!text-sm" }} />
+        <Toaster
+          position="bottom-right"
+          visibleToasts={4}
+          gap={8}
+          toastOptions={{ className: "!text-[13.5px]" }}
+        />
         <CopyFallbackHost />
         <WindowControls />
         <AppRuntime />

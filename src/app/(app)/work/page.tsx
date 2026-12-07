@@ -2,13 +2,24 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { endOfDay, format, isBefore, startOfDay, startOfMonth } from "date-fns";
 import { zhCN } from "date-fns/locale";
-import { ArrowRight, BookOpen, FileText, Inbox, ListTodo, Megaphone, Pin, Stamp } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  CalendarDays,
+  CheckCircle2,
+  FileText,
+  Inbox,
+  ListTodo,
+  Megaphone,
+  Pin,
+  Stamp,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requireUser } from "@/lib/auth/dal";
 import { NAV_MODULES } from "@/lib/nav";
 import { MODULES, type ModuleKey } from "@/lib/permissions";
-import { TASK_PRIORITY } from "@/lib/labels";
+import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatMoney, formatRelative } from "@/lib/format";
 import { approvalTabWhere } from "@/lib/oa/server";
 import { visibleSpaceWhere } from "@/lib/docs/access";
@@ -35,38 +46,75 @@ import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
 
 function greeting(h: number) {
-  if (h < 6) return { text: "夜深了", icon: "🌙" };
-  if (h < 11) return { text: "早上好", icon: "☀️" };
-  if (h < 13) return { text: "中午好", icon: "🌤️" };
-  if (h < 18) return { text: "下午好", icon: "⛅" };
-  return { text: "晚上好", icon: "🌙" };
+  if (h < 6) return "夜深了";
+  if (h < 11) return "早上好";
+  if (h < 13) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+}
+
+function ApprovalEmptyIllustration() {
+  return (
+    <svg
+      width="44"
+      height="44"
+      viewBox="0 0 44 44"
+      fill="none"
+      className="text-ink-4"
+      aria-hidden
+    >
+      <circle cx="22" cy="22" r="17" stroke="currentColor" strokeWidth="1.25" strokeDasharray="3 3" />
+      <circle cx="22" cy="22" r="11" stroke="currentColor" strokeWidth="1.25" opacity="0.6" />
+      <path d="M17.5 22.3L20.6 25.3L26.8 18.8" stroke="var(--dot-teal)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 function Block({ title, href, count, children }: { title: string; href?: string; count?: number; children: ReactNode }) {
   return (
-    <div className="flex min-h-[220px] flex-col rounded-xl border border-line bg-white max-md:h-full">
-      <div className="flex items-center justify-between px-4 pt-3 pb-2">
-        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
+    <div className="flex min-h-[210px] flex-col max-md:h-full max-md:rounded-[10px] max-md:border max-md:border-line max-md:bg-white max-md:p-3">
+      <div className="flex items-center justify-between border-b border-line pb-2.5">
+        <span className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em] text-ink">
           {title}
-          {count !== undefined && count > 0 && <span className="rounded bg-[#eb5757] px-1.5 text-[11px] font-medium leading-4 text-white">{count}</span>}
+          {count !== undefined && count > 0 && (
+            <span className="oa-obsidian-badge rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none">
+              {count}
+            </span>
+          )}
         </span>
         {href && (
-          <Link href={href} className="flex items-center gap-0.5 text-xs text-ink-3 hover:text-ink">
+          <Link
+            href={href}
+            className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+          >
             全部
-            <ArrowRight className="size-3" />
+            <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
           </Link>
         )}
       </div>
-      <div className="flex-1 px-1.5 pb-2">{children}</div>
+      <div className="flex-1 divide-y divide-line">{children}</div>
     </div>
   );
 }
 
-function Empty({ children }: { children: ReactNode }) {
-  return <div className="flex h-full min-h-[140px] items-center justify-center text-[13px] text-ink-3">{children}</div>;
+function Empty({ icon, title, hint }: { icon?: ReactNode; title: string; hint?: string }) {
+  return (
+    <div className="flex h-full min-h-[150px] flex-col items-center justify-center gap-2 py-6 text-center">
+      {icon}
+      <div className="text-[13.5px] font-medium text-ink-2">{title}</div>
+      {hint && <div className="max-w-[220px] text-[12px] text-ink-3">{hint}</div>}
+    </div>
+  );
 }
 
-function MobileEntry({ href, icon, color, label, hint, badge }: {
+function MobileEntry({
+  href,
+  icon,
+  color,
+  label,
+  hint,
+  badge,
+}: {
   href: string;
   icon: ReactNode;
   color: string;
@@ -75,30 +123,45 @@ function MobileEntry({ href, icon, color, label, hint, badge }: {
   badge?: number;
 }) {
   return (
-    <Link href={href} className="flex items-center gap-3 rounded-xl border border-line bg-white p-3 active:bg-sidebar">
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: `${color}1f`, color }}>
+    <Link href={href} className="flex items-center gap-3 rounded-[10px] border border-line bg-white p-3 active:bg-panel-soft">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft" style={{ color }}>
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium text-ink">{label}</span>
+        <span className="block text-[14px] font-medium text-ink">{label}</span>
         <span className="block truncate text-xs text-ink-3">{hint}</span>
       </span>
       {!!badge && badge > 0 && (
-        <span className="rounded-full bg-danger px-2 py-0.5 text-xs font-medium text-white">{badge > 99 ? "99+" : badge}</span>
+        <span className="oa-obsidian-badge rounded-full px-2 py-0.5 text-[11px] font-semibold">
+          {badge > 99 ? "99+" : badge}
+        </span>
       )}
-      <ArrowRight className="size-4 text-ink-3" />
+      <ArrowRight className="size-4 text-ink-4" />
     </Link>
   );
 }
 
-function SectionTitle({ children, className }: { children: ReactNode; className?: string }) {
-  return <h2 className={cn("mb-3 mt-10 text-center text-xs font-medium text-ink-3", className)}>{children}</h2>;
+function SectionHeading({
+  title,
+  hint,
+  action,
+  className,
+}: {
+  title: ReactNode;
+  hint?: ReactNode;
+  action?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("mb-3 mt-10 flex items-baseline justify-between gap-2 max-md:mt-6", className)}>
+      <div className="flex min-w-0 items-baseline gap-2.5">
+        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink-3">{title}</h2>
+        {hint && <span className="truncate text-[12px] text-ink-4 max-md:hidden">{hint}</span>}
+      </div>
+      {action}
+    </div>
+  );
 }
-
-/** 等宽换行网格：不满一行时居中（CSS grid 做不到最后一行居中） */
-const CENTER_ROW = "flex flex-wrap justify-center [--work-gap:12px] lg:[--work-gap:16px] gap-[var(--work-gap)] *:min-w-0 *:shrink-0 *:grow-0";
-const COLS_2_3_4 = "*:basis-[calc((100%_-_var(--work-gap))/2)] sm:*:basis-[calc((100%_-_var(--work-gap)*2)/3)] lg:*:basis-[calc((100%_-_var(--work-gap)*3)/4)]";
-const COLS_TODOS = "*:basis-full md:*:basis-[calc((100%_-_var(--work-gap)*2)/3)]";
 
 function AppTile({
   href,
@@ -106,6 +169,8 @@ function AppTile({
   icon,
   label,
   description,
+  metricValue,
+  metricHint,
   pin,
 }: {
   href: string;
@@ -113,22 +178,40 @@ function AppTile({
   icon: ReactNode;
   label: string;
   description: string;
+  metricValue?: ReactNode;
+  metricHint?: string;
   pin?: { appKey: string; pinned: boolean };
 }) {
   return (
     <AppTileMenu href={href} label={label} pin={pin}>
-      <Link href={href} className="flex items-center gap-3 rounded-xl border border-line bg-white p-3 transition-colors hover:bg-sidebar">
-        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: `${color}1f`, color }}>
+      <Link
+        href={href}
+        className="oa-row-hover group flex items-center gap-3 rounded-[9px] border border-line bg-white px-3.5 py-3 transition-[background-color,border-color] duration-[70ms] hover:border-line-strong"
+      >
+        <span
+          className="relative flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft"
+          style={{ color }}
+        >
           {icon}
           {pin?.pinned && (
-            <span title="已添加到侧边栏" className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-white text-accent shadow-sm ring-1 ring-line">
+            <span
+              title="已添加到侧边栏"
+              className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full border border-line bg-white text-ink shadow-xs"
+            >
               <Pin className="size-2.5 fill-current" />
             </span>
           )}
         </span>
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-ink">{label}</span>
-          <span className="block truncate text-xs text-ink-3">{description}</span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className="truncate text-[14px] font-medium text-ink">{label}</span>
+            {metricValue !== undefined && (
+              <span className="shrink-0 font-mono text-[13.5px] font-semibold tabular-nums text-ink max-md:hidden">
+                {metricValue}
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 block truncate text-[12px] text-ink-3">{metricHint ?? description}</span>
         </span>
       </Link>
       {pin && <RailPinButton appKey={pin.appKey} label={label} pinned={pin.pinned} />}
@@ -140,7 +223,7 @@ export default async function WorkPage() {
   const user = await requireUser();
   const enabled = await getEnabledApps();
   const now = new Date();
-  const g = greeting(now.getHours());
+  const greet = greeting(now.getHours());
   const perm = {
     docs: enabled.has("docs") && can(user, "docs:view"),
     oa: enabled.has("oa") && can(user, "oa:view"),
@@ -175,7 +258,7 @@ export default async function WorkPage() {
           where: myOpenTasks,
           include: { project: { select: { name: true, icon: true, code: true } } },
           orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
-          take: 5,
+          take: 6,
         })
       : none([]),
     perm.pms ? db.task.count({ where: myOpenTasks }) : none(0),
@@ -262,31 +345,16 @@ export default async function WorkPage() {
   const modules = NAV_MODULES.filter((m) => enabled.has(m.key as ModuleKey) && can(user, m.perm));
   const todoTotal = approvalCount + taskCount;
   const today = startOfDay(now);
+
   const todoBlocks = [
-    perm.oa && (
-      <Block key="approvals" title="待我审批" href="/oa/approvals" count={approvalCount}>
-        {approvals.length === 0 ? (
-          <Empty>🎉 没有待审批事项</Empty>
-        ) : (
-          approvals.map((a) => (
-            <Link key={a.id} href={`/oa/approvals/${a.id}`} className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 hover:bg-hover">
-              <span className="text-base">{a.flow.icon}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] text-ink">{a.title}</span>
-                <span className="flex items-center gap-1 text-[11px] text-ink-3">
-                  <Avatar name={a.applicant.name} color={a.applicant.avatarColor} size={12} />
-                  {a.applicant.name} · {formatRelative(a.createdAt)}
-                </span>
-              </span>
-            </Link>
-          ))
-        )}
-      </Block>
-    ),
     perm.pms && (
-      <Block key="tasks" title="我的任务" href="/pms/my-tasks" count={taskCount}>
+      <Block key="tasks" title="我的任务" href="/pms/tasks" count={taskCount}>
         {tasks.length === 0 ? (
-          <Empty>没有未完成的任务</Empty>
+          <Empty
+            icon={<CheckCircle2 className="size-6 stroke-[1.4] text-ink-4" />}
+            title="没有未完成的任务"
+            hint="所有指派给你的任务均已收口"
+          />
         ) : (
           tasks.map((t) => {
             const overdue = t.dueDate && isBefore(t.dueDate, today);
@@ -294,22 +362,30 @@ export default async function WorkPage() {
               <Link
                 key={t.id}
                 href={getTaskHref(t)}
-                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 hover:bg-hover"
+                className="oa-row-hover group flex items-center gap-2.5 px-2 py-2.5"
               >
-                <span className="text-base">{t.project?.icon ?? "📌"}</span>
+                <span data-task-code className="shrink-0 font-mono text-[12px] tabular-nums text-ink-3">
+                  {taskCode(t)}
+                </span>
                 <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span data-task-code className="shrink-0 rounded bg-sidebar px-1 font-mono text-[10px] leading-4 text-ink-2">
-                      {taskCode(t)}
-                    </span>
-                    <span className="truncate text-[13px] text-ink">{t.title}</span>
-                  </span>
-                  <span className="flex items-center gap-1.5 text-[11px] text-ink-3">
-                    <span className="truncate">{t.project?.name ?? STANDALONE_TASK_LABEL}</span>
-                    {t.dueDate && <span className={cn(overdue && "text-danger")}>{overdue ? "已逾期 · " : ""}{format(t.dueDate, "M月d日")}截止</span>}
+                  <span className="block truncate text-[14px] font-medium text-ink">{t.title}</span>
+                  <span className="mt-0.5 block truncate text-[12px] text-ink-4">
+                    {t.project?.name ?? STANDALONE_TASK_LABEL}
                   </span>
                 </span>
-                <StatusBadge map={TASK_PRIORITY} value={t.priority} />
+                <StatusBadge map={TASK_STATUS} value={t.status} className="shrink-0 max-sm:hidden" />
+                <StatusBadge map={TASK_PRIORITY} value={t.priority} className="shrink-0" />
+                {t.dueDate && (
+                  <span
+                    className={cn(
+                      "shrink-0 font-mono text-[12px] tabular-nums",
+                      overdue ? "font-medium text-danger" : "text-ink-3",
+                    )}
+                  >
+                    {format(t.dueDate, "MM-dd")}
+                  </span>
+                )}
+                <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
               </Link>
             );
           })
@@ -317,30 +393,66 @@ export default async function WorkPage() {
       </Block>
     ),
     perm.oa && (
+      <Block key="approvals" title="待我审批" href="/oa/approvals" count={approvalCount}>
+        {approvals.length === 0 ? (
+          <Empty
+            icon={<ApprovalEmptyIllustration />}
+            title="暂无待我审批事项"
+            hint="所有审批流程已处理完毕，保持从容节奏"
+          />
+        ) : (
+          approvals.map((a) => (
+            <Link
+              key={a.id}
+              href={`/oa/approvals/${a.id}`}
+              className="oa-row-hover group flex items-center gap-2.5 px-2 py-2.5"
+            >
+              <Avatar name={a.applicant.name} color={a.applicant.avatarColor} size={24} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[14px] font-medium text-ink">{a.title}</span>
+                <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-3">
+                  <span>{a.applicant.name}</span>
+                  <span>·</span>
+                  <span className="font-mono tabular-nums">{formatRelative(a.createdAt)}</span>
+                </span>
+              </span>
+              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+            </Link>
+          ))
+        )}
+      </Block>
+    ),
+    perm.oa && (
       <Block key="events" title="今日日程" href="/oa/calendar?view=week">
         {events.length === 0 ? (
-          <Empty>今天没有日程安排</Empty>
+          <Empty
+            icon={<CalendarDays className="size-6 stroke-[1.4] text-ink-4" />}
+            title="今天没有日程安排"
+            hint="适合专注处理核心事项"
+          />
         ) : (
           events.map((e) => (
             <Link
               key={e.id}
               href={`/oa/calendar?date=${format(e.startAt, "yyyy-MM-dd")}&event=${e.id}`}
-              className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 hover:bg-hover"
+              className="oa-row-hover group flex items-center gap-2.5 px-2 py-2.5"
             >
-              <span className="h-7 w-1 shrink-0 rounded-full" style={{ backgroundColor: e.color }} />
+              <span className="h-6 w-[3px] shrink-0 rounded-full" style={{ backgroundColor: e.color }} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] text-ink">{e.title}</span>
-                <span className="block truncate text-[11px] text-ink-3">
-                  {e.allDay ? "全天" : `${format(e.startAt, "HH:mm")} - ${format(e.endAt, "HH:mm")}`}
+                <span className="block truncate text-[14px] font-medium text-ink">{e.title}</span>
+                <span className="mt-0.5 block truncate font-mono text-[12px] tabular-nums text-ink-3">
+                  {e.allDay ? "全天" : `${format(e.startAt, "HH:mm")} – ${format(e.endAt, "HH:mm")}`}
                   {e.location ? ` · ${e.location}` : ""}
                 </span>
               </span>
+              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
             </Link>
           ))
         )}
       </Block>
     ),
   ].filter(Boolean);
+
   const reportCollapsed = isDailyReportCollapsed((await cookies()).get(DAILY_REPORT_COLLAPSED_COOKIE)?.value);
   /** 有日报时，原有「待办」区与日报内容重复：只在日报收起时显示 */
   const legacyTodos = (node: ReactNode) => (dailyReport ? <LegacyTodos initialCollapsed={reportCollapsed}>{node}</LegacyTodos> : node);
@@ -349,22 +461,40 @@ export default async function WorkPage() {
     <>
       <RegisterPageContext entityType="workbench" />
       <TopBar crumbs={[{ label: "工作台" }]} />
-      <Page className="max-w-[1600px] sm:px-8 xl:px-10 max-md:px-4">
-        <header className="pt-14 pb-2 text-center max-md:pt-6">
-          <div className="mb-3 text-[44px] leading-none max-md:text-[36px]">{g.icon}</div>
-          <h1 className="text-[30px] font-bold tracking-tight text-ink max-md:text-2xl">
-            {g.text}，{user.name}
-          </h1>
-          <p className="mt-1.5 text-[15px] text-ink-2">
-            {format(now, "M月d日 EEEE", { locale: zhCN })}
-            {user.departmentName ? ` · ${user.departmentName}` : ""}
-            {todoTotal > 0 ? ` · 你有 ${todoTotal} 项待办` : " · 今天没有待办事项"}
-          </p>
+      <Page wide className="max-w-[1380px] sm:px-10 max-md:px-4">
+        <header className="border-b border-line pt-8 pb-5 max-md:pt-4 max-md:pb-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <div>
+              <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-ink max-md:text-[21px]">
+                {greet}，{user.name}
+              </h1>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[14px] text-ink-3 max-md:text-[13px]">
+                <span className="font-mono tabular-nums">{format(now, "yyyy-MM-dd")}</span>
+                <span>{format(now, "EEEE", { locale: zhCN })}</span>
+                {user.departmentName && (
+                  <>
+                    <span className="text-ink-4">·</span>
+                    <span>{user.departmentName}</span>
+                  </>
+                )}
+                <span className="text-ink-4">·</span>
+                <span>
+                  {todoTotal > 0 ? (
+                    <>
+                      当前 <span className="font-mono font-medium tabular-nums text-ink">{todoTotal}</span> 项待办
+                    </>
+                  ) : (
+                    "今日待办已清零"
+                  )}
+                </span>
+              </p>
+            </div>
+          </div>
         </header>
 
         {dailyReport && <DailyReportCard data={dailyReport} canUseAi={can(user, "ai:use")} initialCollapsed={reportCollapsed} />}
 
-        {/* 手机：待办（审批、任务、日程）放在最上方，左右滑动切换 */}
+        {/* 手机：待办（任务、审批、日程）放在最上方，左右滑动切换 */}
         {todoBlocks.length > 0 &&
           legacyTodos(
             <div className="mt-5 md:hidden" data-mobile-todos>
@@ -372,23 +502,25 @@ export default async function WorkPage() {
             </div>,
           )}
 
-        {/* 手机：待办卡片与应用之间是收件箱（手机布局没有侧边栏）、审批、公告入口 */}
+        {/* 手机：收件箱、AI Studio、任务中心、审批、公告快捷入口 */}
         <div className="mt-4 space-y-2 md:hidden" data-mobile-work-entries>
           <Link
             href="/inbox"
-            className="flex items-center gap-3 rounded-xl border border-line bg-white p-3 active:bg-sidebar"
+            className="flex items-center gap-3 rounded-[10px] border border-line bg-white p-3 active:bg-panel-soft"
           >
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-ink">
               <Inbox className="size-5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium text-ink">收件箱</span>
+              <span className="block text-[14px] font-medium text-ink">收件箱</span>
               <span className="block truncate text-xs text-ink-3">审批、评论、@提及、任务等通知</span>
             </span>
             {inboxUnread > 0 && (
-              <span className="rounded-full bg-danger px-2 py-0.5 text-xs font-medium text-white">{inboxUnread > 99 ? "99+" : inboxUnread}</span>
+              <span className="oa-obsidian-badge rounded-full px-2 py-0.5 text-[11px] font-semibold">
+                {inboxUnread > 99 ? "99+" : inboxUnread}
+              </span>
             )}
-            <ArrowRight className="size-4 text-ink-3" />
+            <ArrowRight className="size-4 text-ink-4" />
           </Link>
           {can(user, "ai:use") && <AiStudioMobileEntry />}
           {perm.pms && (
@@ -406,7 +538,7 @@ export default async function WorkPage() {
               <MobileEntry
                 href="/oa/approvals"
                 icon={<Stamp className="size-5" />}
-                color="#448361"
+                color="#0f9d8a"
                 label="审批"
                 hint={approvalCount > 0 ? `${approvalCount} 项待我审批` : "查看并处理审批"}
                 badge={approvalCount}
@@ -414,7 +546,7 @@ export default async function WorkPage() {
               <MobileEntry
                 href="/oa/announcements"
                 icon={<Megaphone className="size-5" />}
-                color="#d9730d"
+                color="#d97706"
                 label="公告"
                 hint={unreadAnnouncements > 0 ? `${unreadAnnouncements} 条未读公告` : "公司动态、制度与通知"}
                 badge={unreadAnnouncements}
@@ -423,119 +555,149 @@ export default async function WorkPage() {
           )}
         </div>
 
-        <SectionTitle className="max-md:mt-6">应用</SectionTitle>
-        <div className={cn(CENTER_ROW, COLS_2_3_4)}>
-          {perm.docs && (
-            <AppTile href="/docs" color="#2383e2" icon={<FileText className="size-5" />} label="云文档" description={MODULES.find((m) => m.key === "docs")!.description} />
-          )}
-          {modules.map((m) => {
-            const Icon = m.icon;
-            return (
+        {/* 桌面待办三栏（日报收起或无日报时展示） */}
+        {legacyTodos(
+          <div data-legacy-todos>
+            <div className="mt-8 grid grid-cols-1 gap-8 max-md:hidden lg:grid-cols-3">{todoBlocks}</div>
+          </div>,
+        )}
+
+        {/* 最近编辑的文档：去盒化无渐变顶条清透细线列表 */}
+        {perm.docs && (
+          <section>
+            <SectionHeading
+              title="最近编辑的文档"
+              action={
+                <Link
+                  href="/docs"
+                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                >
+                  全部文档
+                  <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+                </Link>
+              }
+            />
+            {docs.length === 0 ? (
+              <div className="rounded-[10px] border border-dashed border-line-strong py-8 text-center text-[13.5px] text-ink-3">
+                还没有文档
+              </div>
+            ) : (
+              <div className="divide-y divide-line border-y border-line">
+                {docs.map((d) => (
+                  <Link
+                    key={d.id}
+                    href={`/docs/${d.id}`}
+                    className="oa-row-hover group flex items-center gap-3 px-2 py-2.5"
+                  >
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-line bg-panel-soft text-ink-3">
+                      <FileText className="size-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[14.5px] font-medium text-ink">
+                        {d.title || "无标题"}
+                      </span>
+                      {d.text && (
+                        <span className="mt-0.5 block truncate text-[12.5px] text-ink-3">
+                          {d.text.slice(0, 120)}
+                        </span>
+                      )}
+                    </span>
+                    <span className="hidden shrink-0 text-[12.5px] text-ink-3 sm:inline">
+                      {d.space.name}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[12px] tabular-nums text-ink-4">
+                      {d.updatedBy && <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={18} />}
+                      <span>{formatRelative(d.updatedAt)}</span>
+                    </span>
+                    <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 应用入口（融合精简指标，去除冗余重复的「应用概览」大卡片墙） */}
+        <section>
+          <SectionHeading title="工作空间应用" hint="右键可将常用模块固定到左侧导航栏" />
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {perm.docs && (
               <AppTile
-                key={m.key}
-                href={m.href}
-                color={m.color}
-                icon={<Icon className="size-5" />}
-                label={m.label}
-                description={MODULES.find((x) => x.key === m.key)?.description ?? ""}
-                pin={{ appKey: m.key, pinned: user.railPins.includes(m.key) }}
+                href="/docs"
+                color="#3b82f6"
+                icon={<BookOpen className="size-4.5" />}
+                label="云文档"
+                description={MODULES.find((m) => m.key === "docs")!.description}
+                metricValue={docCount}
+                metricHint="我可见的文档"
               />
-            );
-          })}
-        </div>
+            )}
+            {modules.map((m) => {
+              const Icon = m.icon;
+              const metric = metrics[m.key];
+              return (
+                <AppTile
+                  key={m.key}
+                  href={metric?.href && can(user, m.perm) ? metric.href : m.href}
+                  color={m.color}
+                  icon={<Icon className="size-4.5" />}
+                  label={m.label}
+                  description={MODULES.find((x) => x.key === m.key)?.description ?? ""}
+                  metricValue={metric?.value}
+                  metricHint={metric?.hint}
+                  pin={{ appKey: m.key, pinned: user.railPins.includes(m.key) }}
+                />
+              );
+            })}
+          </div>
+        </section>
 
         <div className="mt-4 md:hidden" data-mobile-web-full>
           <WebFullLink />
         </div>
 
-        {/* 手机上待办已放到页面顶部的横滑卡片里 */}
-        {legacyTodos(
-          <div data-legacy-todos>
-            <SectionTitle className="max-md:hidden">待办</SectionTitle>
-            <div className={cn(CENTER_ROW, COLS_TODOS, "max-md:hidden")}>{todoBlocks}</div>
-          </div>,
-        )}
-
-        {perm.docs && (
-          <>
-            <SectionTitle>最近编辑的文档</SectionTitle>
-            {docs.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-line-strong py-8 text-center text-[13px] text-ink-3">还没有文档</div>
-            ) : (
-              <div className={cn(CENTER_ROW, COLS_2_3_4)}>
-                {docs.map((d) => (
-                  <Link key={d.id} href={`/docs/${d.id}`} className="group overflow-hidden rounded-xl border border-line bg-white transition-shadow hover:shadow-pop">
-                    <div className="relative h-12 bg-sidebar">
-                      <span className="absolute -bottom-3.5 left-3 text-[28px] leading-none">{d.icon ?? "📄"}</span>
-                    </div>
-                    <div className="px-3 pt-5 pb-3">
-                      <div className="truncate text-sm font-medium text-ink">{d.title || "无标题"}</div>
-                      <div className="mt-0.5 line-clamp-1 h-4 text-[11px] text-ink-3">{d.text.slice(0, 100)}</div>
-                      <div className="mt-2 flex items-center gap-1 text-[11px] text-ink-3">
-                        {d.updatedBy && <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={14} />}
-                        <span className="truncate">
-                          {d.space.icon} {d.space.name} · {formatRelative(d.updatedAt)}
-                        </span>
-                      </div>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-
-        {/* 手机工作台不显示应用概览和最新公告（各模块首页有概览，公告有单独入口） */}
-        <SectionTitle className="max-md:hidden">应用概览</SectionTitle>
-        <div className={cn(CENTER_ROW, COLS_2_3_4, "max-md:hidden")}>
-          {perm.docs && (
-            <Link href="/docs" className="rounded-xl border border-line bg-white p-4 transition-colors hover:bg-sidebar">
-              <div className="flex items-center gap-2 text-sm font-medium text-ink">
-                <BookOpen className="size-[18px] text-[#787774]" />
-                文档
-              </div>
-              <div className="mt-3 text-2xl font-semibold tabular-nums text-ink">{docCount}</div>
-              <div className="mt-0.5 text-xs text-ink-3">我可见的文档</div>
-            </Link>
-          )}
-          {modules.map((m) => {
-            const Icon = m.icon;
-            const metric = metrics[m.key];
-            return (
-              <Link key={m.key} href={metric?.href && can(user, m.perm) ? m.href : m.href} className="rounded-xl border border-line bg-white p-4 transition-colors hover:bg-sidebar">
-                <div className="flex items-center gap-2 text-sm font-medium text-ink">
-                  <Icon className="size-[18px]" style={{ color: m.color }} />
-                  {m.label}
-                </div>
-                <div className="mt-3 truncate text-2xl font-semibold tabular-nums text-ink">{metric?.value ?? "—"}</div>
-                <div className="mt-0.5 truncate text-xs text-ink-3">{metric?.hint ?? m.items.map((i) => i.label).slice(1, 3).join(" · ")}</div>
-              </Link>
-            );
-          })}
-        </div>
-
         {perm.oa && announcements.length > 0 && (
-          <>
-            <SectionTitle className="max-md:hidden">最新公告</SectionTitle>
-            <div className="divide-y divide-line rounded-xl border border-line bg-white max-md:hidden">
+          <section className="max-md:hidden">
+            <SectionHeading
+              title="最新公告"
+              action={
+                <Link
+                  href="/oa/announcements"
+                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                >
+                  全部公告
+                  <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+                </Link>
+              }
+            />
+            <div className="divide-y divide-line border-y border-line">
               {announcements.map((a) => (
-                <Link key={a.id} href={`/oa/announcements/${a.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-sidebar">
-                  <span className="flex w-2 justify-center">{!a.reads.length && <span className="size-2 rounded-full bg-accent" />}</span>
+                <Link
+                  key={a.id}
+                  href={`/oa/announcements/${a.id}`}
+                  className="oa-row-hover group flex items-center gap-3 px-2 py-2.5"
+                >
+                  <span className="flex w-2 shrink-0 justify-center">
+                    {!a.reads.length && <span className="size-[7px] rounded-full bg-[var(--dot-blue)]" />}
+                  </span>
                   <span className="min-w-0 flex-1">
-                    <span className={cn("flex items-center gap-2 text-sm", a.reads.length ? "text-ink" : "font-semibold text-ink")}>
-                      {a.pinned && <span title="置顶">📌</span>}
+                    <span className={cn("flex items-center gap-1.5 text-[14px]", a.reads.length ? "text-ink-2" : "font-medium text-ink")}>
+                      {a.pinned && <Pin className="size-3.5 shrink-0 text-[var(--dot-amber)]" aria-label="置顶" />}
                       <span className="truncate">{a.title}</span>
                     </span>
                   </span>
                   <Badge color={CATEGORY_COLOR[a.category] ?? "gray"}>{a.category}</Badge>
-                  <span className="flex shrink-0 items-center gap-1 text-xs text-ink-3">
-                    <Avatar name={a.author.name} color={a.author.avatarColor} size={14} />
-                    {a.author.name} · {formatRelative(a.publishedAt)}
+                  <span className="flex shrink-0 items-center gap-1.5 font-mono text-[12px] tabular-nums text-ink-4">
+                    <Avatar name={a.author.name} color={a.author.avatarColor} size={16} />
+                    <span className="font-sans text-ink-3">{a.author.name}</span>
+                    <span>·</span>
+                    <span>{formatRelative(a.publishedAt)}</span>
                   </span>
+                  <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100" />
                 </Link>
               ))}
             </div>
-          </>
+          </section>
         )}
       </Page>
     </>

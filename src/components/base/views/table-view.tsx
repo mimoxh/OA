@@ -287,16 +287,16 @@ export function TableView({
       onScroll={virtual ? onScroll : undefined}
       data-db-virtual={virtual ? "true" : undefined}
       style={virtual ? { maxHeight: compact ? 480 : "calc(100vh - 220px)", minHeight: 240 } : undefined}
-      className={virtual ? "overflow-auto rounded-lg border border-line bg-white" : "overflow-x-auto rounded-lg border border-line bg-white"}
+      className={virtual ? "overflow-auto rounded-[10px] border border-line bg-white" : "overflow-x-auto rounded-[10px] border border-line bg-white"}
     >
-      <table className="w-max min-w-full border-collapse text-left text-xs">
+      <table className="w-max min-w-full border-collapse text-left text-[13px]">
         <thead>
-          <tr className="border-b border-line bg-sidebar/70 text-ink-2">
+          <tr className="border-b border-line bg-panel-soft text-ink-3">
             {canWrite && (
               <th
                 className={cn(
-                  "w-12 border-r border-line/70 px-2 py-2 text-center",
-                  virtual && "sticky top-0 z-20 h-8 bg-sidebar shadow-[inset_0_-1px_0_0_var(--color-line)]",
+                  "w-12 border-r border-line px-2 py-2 text-center",
+                  virtual && "sticky top-0 z-20 h-8 bg-panel-soft shadow-[inset_0_-1px_0_0_var(--color-line)]",
                 )}
               >
                 <input
@@ -304,7 +304,7 @@ export function TableView({
                   checked={allSelected}
                   onChange={onToggleSelectAll}
                   aria-label="全选"
-                  className="size-3.5 cursor-pointer accent-accent"
+                  className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-[120ms] active:scale-90"
                 />
               </th>
             )}
@@ -323,16 +323,16 @@ export function TableView({
                     data-db-col={col.id}
                     style={{ width: w, minWidth: w }}
                     className={cn(
-                      "group/th relative select-none border-r border-line/70 px-2.5 py-2 font-medium",
-                      virtual && "sticky top-0 z-20 h-8 bg-sidebar shadow-[inset_0_-1px_0_0_var(--color-line)]",
+                      "group/th relative select-none border-r border-line px-2.5 py-2 text-[12px] font-medium text-ink-3",
+                      virtual && "sticky top-0 z-20 h-8 bg-panel-soft shadow-[inset_0_-1px_0_0_var(--color-line)]",
                     )}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <FieldTypeIcon type={col.type} fieldId={col.id} className="size-3.5 shrink-0 text-ink-3" />
-                        <span className="truncate text-ink">{col.name}</span>
+                        <FieldTypeIcon type={col.type} fieldId={col.id} className="size-3.5 shrink-0 text-ink-4" />
+                        <span className="truncate text-ink-2">{col.name}</span>
                         {col.system && (
-                          <Lock className="size-3 shrink-0 text-ink-3" data-db-col-lock={col.id} aria-label="系统字段" />
+                          <Lock className="size-3 shrink-0 text-ink-4" data-db-col-lock={col.id} aria-label="系统字段" />
                         )}
                       </div>
                       {colActions && (
@@ -382,7 +382,7 @@ export function TableView({
             )}
           </tr>
         </thead>
-        <tbody className="divide-y divide-line/70">
+        <tbody className="divide-y divide-line">
           {rows.length === 0 ? (
             <tr>
               <td colSpan={colSpanAll} className="px-4 py-8 text-center text-xs text-ink-3">
@@ -419,22 +419,22 @@ export function TableView({
                     }}
                     onDrop={(e) => canDragReorder && handleRowDrop(e, row.id)}
                     className={cn(
-                      "group/tr transition-colors hover:bg-hover/40",
-                      selectedIds.has(row.id) && "bg-accent-soft/40",
-                      dropRowId === row.id && "border-t-2 border-t-accent",
+                      "oa-row-hover group/tr",
+                      selectedIds.has(row.id) && "bg-accent-soft/75",
+                      dropRowId === row.id && "border-t-2 border-t-ink",
                     )}
                   >
                     {canWrite && (
-                      <td className="border-r border-line/60 px-1.5 py-1.5 text-center">
+                      <td className="border-r border-line px-1.5 py-1.5 text-center">
                         <div className="flex items-center justify-center gap-0.5">
                           {canDragReorder && (
-                            <GripVertical className="size-3.5 cursor-grab text-ink-3 opacity-0 group-hover/tr:opacity-100" />
+                            <GripVertical className="size-3.5 cursor-grab text-ink-4 opacity-0 group-hover/tr:opacity-100" />
                           )}
                           <input
                             type="checkbox"
                             checked={selectedIds.has(row.id)}
                             onChange={() => onToggleSelect(row.id)}
-                            className="size-3.5 cursor-pointer accent-accent"
+                            className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-[120ms] active:scale-90"
                             aria-label="选择行"
                           />
                         </div>
@@ -467,7 +467,7 @@ export function TableView({
                           <td
                             data-db-cell={`${row.id}:${col.id}`}
                             style={{ width: w, maxWidth: w }}
-                            className="border-r border-line/60 px-2.5 py-1.5 align-middle"
+                            className="border-r border-line px-2.5 py-2 align-middle"
                           >
                             {col.type === "title" ? (
                               <div className="flex items-center gap-1">
@@ -529,17 +529,17 @@ export function TableView({
               </td>
             </tr>
           )}
-          <tr className="border-t border-line bg-sidebar/50 text-[11px] text-ink-3">
+          <tr className="border-t border-line bg-panel-soft text-[11.5px] text-ink-3">
             {canWrite && (
               <td
                 className={
                   virtual
-                    ? "sticky bottom-0 z-10 h-7 border-r border-line/60 bg-sidebar px-2 py-1.5 text-center"
-                    : "border-r border-line/60 px-2 py-1.5 text-center"
+                    ? "sticky bottom-0 z-10 h-7 border-r border-line bg-panel-soft px-2 py-1.5 text-center"
+                    : "border-r border-line px-2 py-1.5 text-center"
                 }
               >
                 统计
-                {loadedHint && <span className="ml-1 text-ink-3/80">{loadedHint}</span>}
+                {loadedHint && <span className="ml-1 font-mono tabular-nums text-ink-4">{loadedHint}</span>}
               </td>
             )}
             {columns.map((col) => {

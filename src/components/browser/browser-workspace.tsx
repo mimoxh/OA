@@ -101,19 +101,25 @@ export function AppContentFrame({ desktop, children }: { desktop: boolean; child
   const active = Boolean(browser?.activeTab);
   return (
     <div
-      className={
-        desktop
-          ? "relative mt-[var(--titlebar-h)] flex h-app min-w-0 flex-1 flex-col overflow-hidden"
-          : "relative flex min-w-0 flex-1 flex-col"
-      }
+      className={cn(
+        "relative flex min-w-0 flex-1 flex-col md:py-2 md:pr-2",
+        desktop ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))] overflow-hidden" : "md:h-screen md:overflow-hidden",
+      )}
     >
       <div
         className={cn(
-          desktop ? "min-h-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 max-md:pb-[var(--tabbar-h)]",
+          "flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line md:bg-canvas",
           active && "md:hidden",
         )}
       >
-        {children}
+        <div
+          className={cn(
+            "min-h-0 min-w-0 flex-1 md:overflow-y-auto md:overflow-x-hidden",
+            !desktop && "max-md:pb-[var(--tabbar-h)]",
+          )}
+        >
+          {children}
+        </div>
       </div>
       <BrowserWorkspaceLayer desktopApp={desktop} />
     </div>
@@ -310,8 +316,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
   const rootClassName = isVisible
     ? mobile
       ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden bg-white pt-[var(--sat)] pb-[var(--sab)]"
-      : cn("sticky top-0 flex w-full min-w-0 flex-1 flex-col bg-white", desktopApp ? "h-app" : "h-screen")
-    : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w,4rem))] max-md:w-full flex-col overflow-hidden opacity-0";
+      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white", desktopApp ? "h-app" : "h-full")
+    : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w,72px))] max-md:w-full flex-col overflow-hidden opacity-0";
 
   return (
     <section
@@ -321,12 +327,12 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
       data-browser-workspace={isVisible ? (mobile ? "mobile-drawer" : "desktop") : "keep-alive-hidden"}
       data-browser-drawer={mobile && isVisible ? "mobile" : undefined}
     >
-      {/* 顶部控制栏：桌面 40px 紧凑工具栏 / 手机全屏抽屉顶栏 */}
+      {/* 顶部控制栏：桌面紧凑工具栏 / 手机全屏抽屉顶栏（无毛玻璃，纯实底 + 1px 细线） */}
       {activeTab && (
         <header
           className={cn(
-            "flex shrink-0 items-center gap-1 border-b border-line bg-sidebar/90 px-2 backdrop-blur-sm",
-            mobile ? "h-11" : "h-10",
+            "flex shrink-0 items-center gap-1.5 border-b border-line bg-panel-soft px-2.5",
+            mobile ? "h-11" : "h-11",
           )}
           data-browser-toolbar
         >

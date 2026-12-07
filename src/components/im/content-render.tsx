@@ -51,13 +51,23 @@ const renderLink: MarkdownLinkRenderer = ({ href, children, key, className }) =>
   );
 };
 
-/** 输入中：三个跳动的点，和普通联系人「正在输入」一致 */
+/** 输入中：极光流光扫字思考态 + 三点脉冲 */
 function TypingDots() {
   return (
-    <span className="inline-flex h-[1.2em] items-center gap-1 align-middle" role="status" aria-label="正在输入">
-      {[0, 150, 300].map((d) => (
-        <span key={d} className="size-1.5 animate-bounce rounded-full bg-ink-3" style={{ animationDelay: `${d}ms` }} />
-      ))}
+    <span className="inline-flex items-center gap-2 align-middle" role="status" aria-label="正在思考">
+      <span className="inline-flex items-center gap-1" aria-hidden>
+        {[0, 180, 360].map((d, idx) => (
+          <span
+            key={d}
+            className={cn(
+              "size-1.5 rounded-full animate-[bot-dot-pulse_1.4s_ease-in-out_infinite]",
+              idx === 0 ? "bg-[var(--glow-1)]" : idx === 1 ? "bg-[var(--glow-2)]" : "bg-[var(--glow-3)]",
+            )}
+            style={{ animationDelay: `${d}ms` }}
+          />
+        ))}
+      </span>
+      <span className="oa-shimmer-text text-[13px] font-medium">正在思考…</span>
     </span>
   );
 }

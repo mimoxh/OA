@@ -380,8 +380,8 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-lg border transition-colors focus-within:border-accent",
-          dragging ? "border-accent bg-accent-soft/40" : "border-line-strong",
+          "relative rounded-lg border transition-colors oa-conic-glow bg-white",
+          dragging ? "border-ink bg-sunken/50" : "border-line-strong",
         )}
       >
         {slashMatches.length > 0 && (
@@ -458,11 +458,11 @@ export function Composer({
             onClick={() => send()}
             disabled={empty}
             className={cn(
-              "flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[13px] font-medium",
-              empty ? "text-ink-3" : "bg-accent text-white hover:bg-accent-hover",
+              "oa-send-btn flex h-[30px] shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[opacity,transform] duration-[175ms]",
+              empty ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
             )}
           >
-            <SendHorizontal className="size-3.5" />
+            <SendHorizontal className="oa-send-icon size-3.5" />
             发送
           </button>
         </div>

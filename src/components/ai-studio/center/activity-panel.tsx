@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowRight, ArrowUpRight, Copy, MessageSquareText, PanelRightOpen, RotateCcw } from "lucide-react";
+import { AlertCircle, ArrowRight, ArrowUpRight, Clock, Copy, History, MessageSquareText, PanelRightOpen, RotateCcw, Zap } from "lucide-react";
 import type { ActivityEntry } from "@/lib/ai/studio/center";
 import { ACTIVITY_STATUSES, STUDIO_SOURCES } from "@/lib/ai/studio/center-shared";
 import { aiActionSourceMeta } from "@/lib/ai/actions/catalog";
@@ -17,14 +17,14 @@ import { refreshAiPendingCount } from "@/components/ai-studio/pending-count";
 import { undoAiActionAction } from "@/app/(app)/messages/ai-actions";
 import { cn } from "@/lib/utils";
 
-const TAG: Record<string, string> = {
-  green: "bg-tag-green text-tag-green-ink",
-  gray: "bg-tag-gray text-tag-gray-ink",
-  red: "bg-tag-red text-tag-red-ink",
-  orange: "bg-tag-orange text-tag-orange-ink",
-  blue: "bg-tag-blue text-tag-blue-ink",
+const DOT: Record<string, string> = {
+  green: "bg-[var(--dot-teal)]",
+  gray: "bg-[var(--dot-gray)]",
+  red: "bg-[var(--dot-red)]",
+  orange: "bg-[var(--dot-amber)]",
+  blue: "bg-[var(--dot-blue)]",
 };
-const RISK: Record<string, string> = { L1: "bg-tag-green text-tag-green-ink", L2: "bg-tag-blue text-tag-blue-ink", L3: "bg-tag-red text-tag-red-ink" };
+const RISK_DOT: Record<string, string> = { L1: DOT.green, L2: DOT.blue, L3: DOT.red };
 const time = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const mmss = (ms: number) => {
@@ -51,11 +51,14 @@ function UndoButton({ draftId, until, now, small }: { draftId: string; until: st
       type="button"
       disabled={pending}
       onClick={() => void run(() => undoAiActionAction({ draftId }), { success: "已撤销，已恢复执行前的状态", onSuccess: () => refreshAiPendingCount() })}
-      className={cn("inline-flex items-center gap-1 rounded-md border border-line-strong bg-white text-ink hover:bg-hover disabled:opacity-50", small ? "h-6 px-1.5 text-[11px]" : "h-7 px-2 text-xs pointer-coarse:h-9")}
+      className={cn(
+        "oa-btn-keycap inline-flex items-center gap-1 rounded-[7px] font-medium text-ink disabled:opacity-45",
+        small ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs pointer-coarse:h-9",
+      )}
       data-activity-undo={draftId}
     >
       <RotateCcw className="size-3.5" />
-      一键撤销 <span className="tabular-nums text-ink-3">{mmss(left)}</span>
+      撤销 <span className="font-mono tabular-nums text-ink-3">{mmss(left)}</span>
     </button>
   );
 }
@@ -68,20 +71,20 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
   const now = useNow(hasUndo);
   return (
     <div className="min-w-0 space-y-3" data-studio-activity>
-      <div className="space-y-1.5 rounded-lg border border-line bg-white p-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="shrink-0 text-xs font-medium text-ink-3">来源</span>
-          <FilterPills param="source" options={STUDIO_SOURCES.map((s) => ({ value: s.key, label: `${s.emoji} ${s.label}` }))} />
+      <div className="space-y-2 border-b border-line pb-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="w-8 shrink-0 text-xs font-medium text-ink-4">来源</span>
+          <FilterPills param="source" options={STUDIO_SOURCES.map((s) => ({ value: s.key, label: s.label }))} />
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="shrink-0 text-xs font-medium text-ink-3">状态</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="w-8 shrink-0 text-xs font-medium text-ink-4">状态</span>
           <FilterPills param="status" options={ACTIVITY_STATUSES.map((s) => ({ value: s.key, label: s.label }))} />
         </div>
       </div>
       {entries.length === 0 ? (
-        <EmptyState icon="🧾" title="还没有执行轨迹" description="AI 直接执行、确认执行、撤销、拒绝与失败的动作和复合计划都会按时间倒序记录在这里。" />
+        <EmptyState icon={<History />} title="还没有执行轨迹" description="AI 直接执行、确认执行、撤销、拒绝与失败的动作和复合计划都会按时间倒序记录在这里。" />
       ) : (
-        <ol className="space-y-2" data-activity-list>
+        <ol className="divide-y divide-line border-b border-line" data-activity-list>
           {entries.map((e) => {
             const src = aiActionSourceMeta(e.source);
             const conv = e.conversation;
@@ -149,67 +152,85 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                   },
                 ]}
               >
-                <li className="min-w-0 rounded-lg border border-line bg-white p-3" data-activity-entry={e.id} data-activity-kind={e.kind} data-activity-status={e.status}>
-                  <div className="flex min-w-0 items-start gap-2">
-                    <span className="mt-0.5 text-[18px] leading-none" aria-hidden>
-                      {e.emoji}
+                <li
+                  className="oa-row-hover group/act min-w-0 px-2.5 py-3.5"
+                  data-activity-entry={e.id}
+                  data-activity-kind={e.kind}
+                  data-activity-status={e.status}
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="mt-1.5 flex shrink-0 items-center justify-center" aria-hidden>
+                      <span className={cn("size-[8px] rounded-full", DOT[e.statusColor] ?? DOT.gray)} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 break-words text-sm font-medium text-ink">{e.title}</span>
-                        <span className={cn("shrink-0 rounded px-1.5 py-px text-[11px]", TAG[e.statusColor])} data-activity-status-label>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="min-w-0 break-words text-[14.5px] font-medium text-ink">{e.title}</span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-ink-2" data-activity-status-label>
                           {e.statusLabel}
                         </span>
-                      </div>
-                      <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-3">
-                        <span>{e.actionLabel}</span>
-                        {e.domainLabel && <span>· {e.domainLabel}</span>}
-                        {e.risk && <span className={cn("rounded px-1 py-px text-[10px]", RISK[e.risk])}>{e.risk}</span>}
-                        {e.trusted && (
-                          <span className="rounded bg-tag-purple px-1 py-px text-[10px] text-tag-purple-ink" data-activity-trusted>
-                            ⚡ 信任策略自动执行
+                        {e.risk && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[10.5px] text-ink-2">
+                            <span className={cn("size-[5.5px] rounded-full", RISK_DOT[e.risk])} aria-hidden />
+                            {e.risk}
                           </span>
                         )}
-                        <span>
-                          · {src.emoji} {src.label}
-                        </span>
-                        {e.reminder && <span>· ⏰ {e.reminder.name}</span>}
+                        {e.trusted && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px text-[11px] font-medium text-ink-2" data-activity-trusted>
+                            <Zap className="size-3 text-[var(--dot-violet)]" />
+                            信任策略自动执行
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
+                        <span>{e.actionLabel}</span>
+                        {e.domainLabel && <span>· {e.domainLabel}</span>}
+                        <span>· {src.label}</span>
+                        {e.reminder && (
+                          <span className="inline-flex items-center gap-1">
+                            · <Clock className="size-3" />
+                            {e.reminder.name}
+                          </span>
+                        )}
                         {e.agentName && <span>· {e.agentName}</span>}
-                        <span className="tabular-nums" suppressHydrationWarning>
+                        <span className="font-mono tabular-nums text-ink-4" suppressHydrationWarning>
                           · {time(e.at)}
                         </span>
                       </div>
-                      {e.summary && <div className="mt-1 break-words text-xs text-ink-2">{e.summary}</div>}
+                      {e.summary && <div className="mt-1.5 break-words text-[13px] text-ink-2">{e.summary}</div>}
                       {e.diff.length > 0 && (
-                        <div className="mt-1 space-y-0.5 rounded border border-line px-2 py-1 text-[11px]">
+                        <div className="mt-1.5 space-y-0.5 rounded-[7px] border border-line bg-panel-soft/60 px-2.5 py-1.5 text-[12px]">
                           {e.diff.map((r, i) => (
                             <div key={i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2">
                               <span className="text-ink-3">{r.label}</span>
                               <span className="min-w-0 break-words">
                                 {r.before !== null && (
                                   <>
-                                    <span className="text-ink-3 line-through">{r.before || "空"}</span>
-                                    <ArrowRight className="mx-0.5 inline size-3 text-ink-3" />
+                                    <span className="text-ink-4 line-through">{r.before || "空"}</span>
+                                    <ArrowRight className="mx-1 inline size-3 text-ink-4" />
                                   </>
                                 )}
-                                <span className="text-ink">{r.after || "空"}</span>
+                                <span className="font-medium text-ink">{r.after || "空"}</span>
                               </span>
                             </div>
                           ))}
                         </div>
                       )}
-                      {e.error && <div className="mt-1 break-words text-xs text-danger">失败原因：{e.error}</div>}
+                      {e.error && <div className="mt-1.5 break-words text-xs text-danger">失败原因：{e.error}</div>}
                       {e.steps.length > 0 && (
-                        <ol className="mt-1.5 space-y-1" data-activity-steps>
+                        <ol className="mt-2 space-y-1.5" data-activity-steps>
                           {e.steps.map((s) => (
                             <li key={s.index} className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs" data-activity-step={s.index} data-step-status={s.status}>
-                              <span className="text-ink-3">{s.index + 1}.</span>
-                              <span>{s.emoji}</span>
+                              <span className="font-mono text-[11px] tabular-nums text-ink-4">{String(s.index + 1).padStart(2, "0")}</span>
                               <span className="min-w-0 break-words text-ink">{s.title}</span>
-                              {s.risk && <span className={cn("rounded px-1 py-px text-[10px]", RISK[s.risk])}>{s.risk}</span>}
-                              <span className="rounded bg-tag-gray px-1 py-px text-[10px] text-tag-gray-ink">{s.statusLabel}</span>
+                              {s.risk && (
+                                <span className="inline-flex items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1 py-px font-mono text-[10px] text-ink-2">
+                                  <span className={cn("size-[5px] rounded-full", RISK_DOT[s.risk])} aria-hidden />
+                                  {s.risk}
+                                </span>
+                              )}
+                              <span className="text-[11px] text-ink-3">{s.statusLabel}</span>
                               {s.href && s.status === "succeeded" && (
-                                <Link href={s.href} className="text-[11px] text-accent hover:underline">
+                                <Link href={s.href} className="text-[11.5px] font-medium text-ink-2 hover:text-ink hover:underline">
                                   查看
                                 </Link>
                               )}
@@ -219,28 +240,28 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                         </ol>
                       )}
                       {e.audit.length > 0 && (
-                        <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1 text-[10px] text-ink-3" data-activity-audit>
+                        <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-ink-4" data-activity-audit>
                           <span>审计：</span>
                           {e.audit.map((a, i) => (
-                            <span key={i} className="rounded bg-sidebar px-1 py-px" suppressHydrationWarning>
+                            <span key={i} className="rounded bg-panel-soft px-1.5 py-px font-mono tabular-nums text-ink-3" suppressHydrationWarning>
                               {auditActionLabel(a.action)} {clock(a.at)}
                             </span>
                           ))}
                         </div>
                       )}
                     </div>
+                    {(e.href || e.undo) && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5 transition-opacity duration-[120ms] md:opacity-65 md:group-hover/act:opacity-100 md:group-focus-within/act:opacity-100">
+                        {e.href && e.status !== "undone" && (
+                          <Link href={e.href} className="oa-btn-keycap inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-xs font-medium text-ink-2 hover:text-ink pointer-coarse:h-9">
+                            查看
+                            <ArrowUpRight className="size-3.5" />
+                          </Link>
+                        )}
+                        {e.undo && <UndoButton draftId={e.undo.draftId} until={e.undo.until} now={now} />}
+                      </div>
+                    )}
                   </div>
-                  {(e.href || e.undo) && (
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-2">
-                      {e.href && e.status !== "undone" && (
-                        <Link href={e.href} className="inline-flex h-7 items-center gap-1 rounded-md border border-line-strong px-2 text-xs text-ink-2 hover:bg-hover pointer-coarse:h-9">
-                          打开业务页
-                          <ArrowUpRight className="size-3.5" />
-                        </Link>
-                      )}
-                      {e.undo && <UndoButton draftId={e.undo.draftId} until={e.undo.until} now={now} />}
-                    </div>
-                  )}
                 </li>
               </ContextMenuArea>
             );

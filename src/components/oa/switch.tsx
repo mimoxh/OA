@@ -2,16 +2,19 @@
 
 import { cn } from "@/lib/utils";
 
+/** 液态拉伸开关：按住时滑球横向微拉伸（Stretchy Knob），切换时过冲弹簧回弹 */
 export function Switch({
   checked,
   onChange,
   disabled,
   label,
+  className,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label?: string;
+  className?: string;
 }) {
   return (
     <button
@@ -22,16 +25,11 @@ export function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
-        checked ? "bg-accent" : "bg-line-strong",
+        "oa-switch disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/35",
+        className,
       )}
     >
-      <span
-        className={cn(
-          "inline-block size-3.5 rounded-full bg-white shadow transition-transform",
-          checked ? "translate-x-[16px]" : "translate-x-[2px]",
-        )}
-      />
+      <span className="oa-switch-knob" />
     </button>
   );
 }

@@ -429,7 +429,7 @@ export function FlowDesigner({ flow, instanceCount, members, roles, departments 
         </div>
       </section>
 
-      <div className="sticky bottom-0 z-10 -mx-2 flex items-center gap-2 border-t border-line bg-white/95 px-2 py-3 backdrop-blur">
+      <div className="sticky bottom-0 z-10 -mx-2 flex items-center gap-2 border-t border-line bg-white px-2 py-3">
         <Button variant="primary" size="md" loading={pending} onClick={save}>
           {isNew ? "创建流程" : "保存修改"}
         </Button>

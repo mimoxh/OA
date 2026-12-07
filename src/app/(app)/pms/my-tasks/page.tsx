@@ -37,12 +37,12 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
     <>
       <TopBar crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: "我的任务" }]} actions={newTask} />
       <Page wide>
-        <header className="flex flex-wrap items-end justify-between gap-2 pb-4 pt-8 max-md:pb-3 max-md:pt-3">
+        <header className="flex flex-wrap items-end justify-between gap-2 pb-3.5 pt-5 max-md:pb-2.5 max-md:pt-3">
           <div className="min-w-0">
-            <h1 className="text-[26px] font-bold leading-tight tracking-tight text-ink max-md:text-[20px]">我的任务</h1>
-            <p className="mt-1 text-sm text-ink-2 max-md:text-[13px]">指派给我的未完成任务（含独立任务），按截止日期排序；切换视图查看我创建的、我协作的与全部任务</p>
+            <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-ink max-md:text-[20px]">我的任务</h1>
+            <p className="mt-1 text-[13.5px] text-ink-3 max-md:text-[13px]">指派给我的未完成任务（含独立任务），按截止日期排序</p>
           </div>
-          <Link href="/pms/tasks" className="inline-flex items-center gap-1 text-sm text-accent hover:underline">
+          <Link href="/pms/tasks" className="inline-flex items-center gap-1 text-[13.5px] font-medium text-ink-2 hover:text-ink">
             任务中心
             <ArrowUpRight className="size-3.5" />
           </Link>

@@ -2,18 +2,18 @@ import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAt
 import { cn } from "@/lib/utils";
 
 const base =
-  "w-full rounded-md border border-line-strong bg-white px-2.5 text-sm text-ink placeholder:text-ink-3 transition-shadow " +
-  "focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2";
+  "w-full rounded-[7px] border border-line-strong bg-white px-2.5 text-[14px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-[120ms] " +
+  "focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 disabled:bg-sunken disabled:text-ink-3";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
-  return <input ref={ref} className={cn(base, "h-8", className)} {...props} />;
+  return <input ref={ref} className={cn(base, "h-[34px] max-md:h-9", className)} {...props} />;
 });
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea(
   { className, rows = 3, ...props },
   ref,
 ) {
-  return <textarea ref={ref} rows={rows} className={cn(base, "py-1.5 leading-relaxed", className)} {...props} />;
+  return <textarea ref={ref} rows={rows} className={cn(base, "py-2 leading-relaxed", className)} {...props} />;
 });
 
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function Select(
@@ -21,8 +21,13 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
   ref,
 ) {
   return (
-    <select ref={ref} className={cn(base, "h-8 appearance-none bg-[length:16px] bg-[right_6px_center] bg-no-repeat pr-7", className)}
-      style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a5a29c' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")" }}
+    <select
+      ref={ref}
+      className={cn(base, "h-[34px] max-md:h-9 appearance-none bg-[length:15px] bg-[right_8px_center] bg-no-repeat pr-8", className)}
+      style={{
+        backgroundImage:
+          "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")",
+      }}
       {...props}
     >
       {children}
@@ -32,7 +37,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
 
 export function Label({ children, required, className }: { children: ReactNode; required?: boolean; className?: string }) {
   return (
-    <span className={cn("mb-1 block text-xs font-medium text-ink-2", className)}>
+    <span className={cn("mb-1.5 block text-[12.5px] font-medium text-ink-2", className)}>
       {children}
       {required && <span className="ml-0.5 text-danger">*</span>}
     </span>
@@ -64,8 +69,8 @@ export function Field({
 
 export function Checkbox({ label, className, ...props }: InputHTMLAttributes<HTMLInputElement> & { label?: ReactNode }) {
   return (
-    <label className={cn("inline-flex items-center gap-2 text-sm text-ink", className)}>
-      <input type="checkbox" className="size-3.5 rounded border-line-strong accent-accent" {...props} />
+    <label className={cn("inline-flex items-center gap-2 text-[14px] text-ink", className)}>
+      <input type="checkbox" className="size-4 rounded border-line-strong accent-brand" {...props} />
       {label}
     </label>
   );

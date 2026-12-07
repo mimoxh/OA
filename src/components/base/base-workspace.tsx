@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpDown,
   Calendar,
@@ -177,6 +177,8 @@ export function BaseWorkspace({
     editing: null,
   });
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const [tabPill, setTabPill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
   // 当前用户 id：prop 优先，其次异步加载到的 payload.currentUserId（渲染期收敛同步），最后 initialPayload
   const [loadedUserId, setLoadedUserId] = useState<string | null>(initialPayload?.currentUserId ?? null);
@@ -199,6 +201,38 @@ export function BaseWorkspace({
     () => (baseActiveView ? effectiveView(baseActiveView, drafts) : null),
     [baseActiveView, drafts],
   );
+
+  // 过冲弹簧视图分段胶囊位置测量（兼容折行与容器缩放）
+  const activeTabId = baseActiveView?.id ?? "";
+  const measureTabPill = useCallback(() => {
+    const bar = tabBarRef.current;
+    if (!bar || !activeTabId) {
+      setTabPill(null);
+      return;
+    }
+    const target = bar.querySelector<HTMLElement>(`[data-view-tab="${CSS.escape(activeTabId)}"]`);
+    if (!target) {
+      setTabPill(null);
+      return;
+    }
+    const barRect = bar.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    setTabPill({
+      left: targetRect.left - barRect.left,
+      top: targetRect.top - barRect.top,
+      width: targetRect.width,
+      height: targetRect.height,
+    });
+  }, [activeTabId]);
+
+  useLayoutEffect(() => {
+    measureTabPill();
+    const bar = tabBarRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureTabPill);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [measureTabPill, visibleViews.length]);
 
   const data = useTableData({
     client,
@@ -685,8 +719,22 @@ export function BaseWorkspace({
   const body = (
     <div className="space-y-2.5">
       {/* View Tabs + Primary Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-2.5">
+        <div
+          ref={tabBarRef}
+          className="relative flex flex-wrap items-center gap-0.5 rounded-[9px] border border-line bg-sunken/85 p-0.5"
+        >
+          {tabPill && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute left-0 top-0 rounded-[7px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width,height] duration-[360ms] ease-[var(--ease-expressive)]"
+              style={{
+                width: tabPill.width,
+                height: tabPill.height,
+                transform: `translate3d(${tabPill.left}px, ${tabPill.top}px, 0)`,
+              }}
+            />
+          )}
           {visibleViews.map((v, idx) => {
             const active = v.id === baseActiveView.id;
             const personal = viewScopeOf(v) === "personal";
@@ -714,7 +762,7 @@ export function BaseWorkspace({
               },
             ];
             return (
-              <div key={v.id} className="group/tab flex items-center">
+              <div key={v.id} className="group/tab relative z-10 flex items-center">
                 {firstPersonal && <div className="mx-1 h-4 w-px bg-line-strong" aria-hidden />}
                 <ContextMenuArea
                   asChild
@@ -729,15 +777,15 @@ export function BaseWorkspace({
                     onClick={() => handleSelectView(v.id)}
                     onDoubleClick={() => actions.rename && handleRenameView(v)}
                     className={cn(
-                      "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                      active ? "bg-active text-ink" : "text-ink-2 hover:bg-hover hover:text-ink",
+                      "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium transition-colors duration-[70ms]",
+                      active ? "text-ink" : "text-ink-3 hover:text-ink",
                     )}
                   >
                     <ViewTypeIcon type={v.type} className="size-3.5" />
                     {personal && (
                       <UserRound className="size-3 text-ink-3" aria-label="个人视图（仅自己可见）" />
                     )}
-                    {preset && <Lock className="size-3 text-ink-3" aria-label="预置视图" />}
+                    {preset && <Lock className="size-3 text-ink-4" aria-label="预置视图" />}
                     <span>{v.name}</span>
                   </button>
                 </ContextMenuArea>
@@ -745,7 +793,7 @@ export function BaseWorkspace({
                   <button
                     type="button"
                     onClick={() => void handleDeleteView(v.id)}
-                    className="ml-0.5 flex size-5 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-rose-600"
+                    className="ml-0.5 flex size-5 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-danger"
                     title="删除此视图"
                   >
                     <X className="size-3" />
@@ -759,7 +807,7 @@ export function BaseWorkspace({
               <MenuTrigger asChild>
                 <button
                   type="button"
-                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-ink-3 hover:bg-hover hover:text-ink"
+                  className="relative z-10 inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12.5px] font-medium text-ink-3 transition-colors duration-[70ms] hover:text-ink"
                   title="新建视图"
                 >
                   <Plus className="size-3.5" />
@@ -858,12 +906,12 @@ export function BaseWorkspace({
 
           {/* Search box */}
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-4" />
             <input
               value={data.search}
               onChange={(e) => data.setSearch(e.target.value)}
               placeholder="搜索记录..."
-              className="h-7 w-32 rounded-md border border-line bg-white pl-7 pr-2 text-xs text-ink outline-none focus:w-44 focus:border-accent"
+              className="h-[30px] w-36 rounded-[7px] border border-line-strong bg-white pl-8 pr-2.5 text-[12.5px] text-ink placeholder:text-ink-4 outline-none transition-[width,border-color,box-shadow] duration-[175ms] focus:w-48 focus:border-ink focus:ring-[3px] focus:ring-ink/8"
             />
           </div>
 
@@ -947,14 +995,14 @@ export function BaseWorkspace({
           <button
             type="button"
             onClick={() => void reload()}
-            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-3 hover:bg-hover hover:text-ink"
+            className="oa-btn-keycap flex size-[30px] items-center justify-center rounded-[7px] text-ink-3 hover:text-ink"
             title="刷新数据"
           >
             <RefreshCw className="size-3.5" />
           </button>
 
           {canWrite && (
-            <Button size="sm" variant="primary" onClick={() => void handleCreateRow()}>
+            <Button size="sm" variant="primary" className="h-[30px] md:h-[30px] text-[12.5px] md:text-[12.5px]" onClick={() => void handleCreateRow()}>
               <Plus className="size-3.5" />
               新建
             </Button>
@@ -1020,25 +1068,44 @@ export function BaseWorkspace({
         </div>
       )}
 
-      {/* Bulk Selection Bar */}
+      {/* Bulk Selection Dock：底部过冲弹簧升起的黑曜石镜面内高光悬浮批量操作舱 */}
       {canWrite && selectedIds.size > 0 && (
-        <div className="flex items-center justify-between rounded-lg border border-accent/30 bg-accent-soft/60 px-3 py-1.5 text-xs">
-          <span className="font-medium text-accent">已选中 {selectedIds.size} 条记录</span>
+        <div
+          role="region"
+          aria-label="批量操作"
+          data-bulk-dock
+          className="oa-dock fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-[12px] px-3.5 py-2 text-[13px] max-md:bottom-[calc(var(--tabbar-h)+12px)]"
+        >
+          <span className="flex items-center gap-1.5 whitespace-nowrap font-medium text-white">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
+              {selectedIds.size}
+            </span>
+            <span>项已选</span>
+          </span>
+          <span className="h-4 w-px bg-white/15" aria-hidden />
           <div className="flex items-center gap-1.5">
             {client.duplicateRows && (
-              <Button size="sm" variant="default" onClick={() => void handleDuplicateRows([...selectedIds])}>
+              <button
+                type="button"
+                onClick={() => void handleDuplicateRows([...selectedIds])}
+                className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-white/10 px-2.5 text-[12.5px] font-medium text-white transition-colors duration-[70ms] hover:bg-white/18 active:scale-[0.96]"
+              >
                 <Copy className="size-3.5" />
                 复制所选
-              </Button>
+              </button>
             )}
-            <Button size="sm" variant="danger" onClick={() => void handleDeleteRows([...selectedIds])}>
+            <button
+              type="button"
+              onClick={() => void handleDeleteRows([...selectedIds])}
+              className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-[#dc5a5a]/22 px-2.5 text-[12.5px] font-medium text-[#fca5a5] transition-colors duration-[70ms] hover:bg-[#dc5a5a]/35 hover:text-white active:scale-[0.96]"
+            >
               <Trash2 className="size-3.5" />
               删除所选
-            </Button>
+            </button>
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
-              className="rounded px-2 py-1 text-ink-2 hover:bg-white/60"
+              className="inline-flex h-7 items-center rounded-[7px] px-2 text-[12.5px] text-white/70 transition-colors duration-[70ms] hover:bg-white/10 hover:text-white"
             >
               取消选择
             </button>
@@ -1283,10 +1350,10 @@ function ToolbarPopover({
         type="button"
         onClick={onToggle}
         className={cn(
-          "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
+          "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium transition-[background-color,color,border-color] duration-[70ms]",
           active
-            ? "border-accent/40 bg-accent-soft text-accent"
-            : "border-line bg-white text-ink-2 hover:bg-hover hover:text-ink",
+            ? "oa-btn-obsidian"
+            : "oa-btn-keycap text-ink-2 hover:text-ink",
         )}
       >
         {icon}
@@ -1295,7 +1362,7 @@ function ToolbarPopover({
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={onToggle} />
-          <div className="absolute right-0 top-full z-40 mt-1 rounded-lg border border-line bg-white shadow-xl">
+          <div className="oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-white shadow-pop" data-state="open">
             {children}
           </div>
         </>

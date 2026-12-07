@@ -7,23 +7,23 @@ type Variant = "primary" | "default" | "ghost" | "danger" | "subtle";
 type Size = "xs" | "sm" | "md";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-white hover:bg-accent-hover shadow-card",
-  default: "bg-white text-ink border border-line-strong hover:bg-hover shadow-card",
-  ghost: "text-ink-2 hover:bg-hover hover:text-ink",
-  subtle: "bg-hover text-ink hover:bg-active",
-  danger: "bg-white text-danger border border-line-strong hover:bg-tag-red/50",
+  primary: "oa-btn-obsidian",
+  default: "oa-btn-keycap",
+  ghost: "oa-btn-ghost",
+  subtle: "bg-sunken text-ink hover:bg-active active:scale-[0.97] transition-[background-color,transform] duration-[70ms]",
+  danger: "oa-btn-keycap !text-danger hover:!border-danger/40 hover:!bg-tag-red/70",
 };
 
 const sizes: Record<Size, string> = {
-  xs: "h-6 px-1.5 text-xs gap-1 rounded",
-  sm: "h-7 px-2.5 text-[13px] gap-1.5 rounded-md",
-  md: "h-8 px-3 text-sm gap-1.5 rounded-md",
+  xs: "h-6.5 px-2 text-xs gap-1 rounded-[6px]",
+  sm: "h-8 md:h-[33px] px-3 text-[13px] md:text-[13.5px] gap-1.5 rounded-[7px]",
+  md: "h-9 px-3.5 text-[14px] md:text-[14.5px] gap-1.5 rounded-[8px]",
 };
 
 export function buttonClass(variant: Variant = "default", size: Size = "sm", className?: string) {
   return cn(
-    "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors select-none",
-    "disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent/50",
+    "inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium select-none",
+    "disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/35",
     variants[variant],
     sizes[size],
     className,
@@ -64,8 +64,8 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
         ref={ref}
         type={type}
         className={cn(
-          "inline-flex items-center justify-center rounded text-ink-3 transition-colors hover:bg-active hover:text-ink disabled:opacity-40",
-          size === "sm" ? "size-6" : "size-7",
+          "oa-btn-ghost inline-flex items-center justify-center rounded-[7px] text-ink-3 disabled:opacity-40",
+          size === "sm" ? "size-7" : "size-8",
           className,
         )}
         {...props}

@@ -6,23 +6,24 @@ import { AlertTriangle, ArrowRight, ArrowUpRight, Check, CircleDashed, Info, Lin
 import type { Card, CardPlanStep } from "@/lib/im/types";
 import { PLAN_STEP_STATUS_META, planArgLabel } from "@/lib/ai/actions/plan-shared";
 import { cn } from "@/lib/utils";
+import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { approveAiPlanAction, cancelAiPlanAction, retryAiPlanAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
 
-const STRIP: Record<string, string> = { blue: "#2383e2", green: "#448361", red: "#e03e3e", orange: "#e16b16", gray: "#787774" };
-const TAG: Record<string, string> = {
-  blue: "bg-tag-blue text-tag-blue-ink",
-  green: "bg-tag-green text-tag-green-ink",
-  red: "bg-tag-red text-tag-red-ink",
-  orange: "bg-tag-orange text-tag-orange-ink",
-  gray: "bg-tag-gray text-tag-gray-ink",
+const DOT: Record<string, string> = {
+  blue: "bg-[var(--dot-blue)]",
+  green: "bg-[var(--dot-teal)]",
+  red: "bg-[var(--dot-red)]",
+  orange: "bg-[var(--dot-amber)]",
+  purple: "bg-[var(--dot-violet)]",
+  gray: "bg-[var(--dot-gray)]",
 };
-const RISK: Record<string, { text: string; cls: string }> = {
-  L1: { text: "L1", cls: "bg-tag-green text-tag-green-ink" },
-  L2: { text: "L2", cls: "bg-tag-blue text-tag-blue-ink" },
-  L3: { text: "L3", cls: "bg-tag-red text-tag-red-ink" },
+const RISK: Record<string, { text: string; dot: string }> = {
+  L1: { text: "L1", dot: DOT.green },
+  L2: { text: "L2", dot: DOT.blue },
+  L3: { text: "L3", dot: DOT.red },
 };
-const BTN = "h-7 rounded-md px-3 text-[13px] disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm";
+const BTN = "h-[30px] rounded-[7px] px-3 text-[12.5px] font-medium disabled:opacity-45 pointer-coarse:h-10 pointer-coarse:text-sm";
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -123,41 +124,52 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
 
   return (
     <div
-      className={cn("overflow-hidden rounded-lg border border-line bg-white shadow-card", fluid ? "w-full" : "w-[400px] max-w-[85vw] max-md:max-w-full")}
+      onPointerMove={updateSpotlightCoords}
+      className={cn(
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-white shadow-card",
+        fluid ? "w-full" : "w-[400px] max-w-[85vw] max-md:max-w-full",
+      )}
       data-ai-plan={plan.id}
       data-plan-status={plan.status}
     >
-      <div className="h-1" style={{ backgroundColor: STRIP[color] }} />
-      <div className="p-3">
+      <div className="p-3.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1 text-[11px] text-ink-3">
-            <Sparkles className="size-3 shrink-0 text-accent" />
-            <span className="truncate">AI · 多步复合计划 · 共 {plan.steps.length} 步</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
+            <Sparkles className="size-3 shrink-0 text-ink" />
+            <span className="truncate">
+              AI · 多步复合计划 · 共 <span className="font-mono tabular-nums">{plan.steps.length}</span> 步
+            </span>
           </span>
-          <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", TAG[color])} data-plan-status-label>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2" data-plan-status-label>
+            <span className={cn("size-[7px] rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
             {card.status?.label}
           </span>
         </div>
-        <div className="mt-1 break-words text-[14px] font-semibold leading-snug text-ink">{plan.title}</div>
+        <div className="mt-1.5 break-words text-[14.5px] font-semibold leading-snug text-ink">{plan.title}</div>
         {plan.notice && (
-          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-sidebar px-2 py-1 text-xs text-ink-2" data-plan-notice>
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-panel-soft px-2.5 py-1.5 text-xs text-ink-2" data-plan-notice>
             <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
             <span className="min-w-0 break-words">{plan.notice}</span>
           </div>
         )}
         {plan.summary && <div className="mt-1 break-words text-[13px] leading-relaxed text-ink-2">{plan.summary}</div>}
-        <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
           {(["L1", "L2", "L3"] as const).map((r) =>
             totals[r] ? (
-              <span key={r} className={cn("rounded px-1 py-px", RISK[r].cls)}>
+              <span key={r} className="inline-flex items-center gap-1 font-mono tabular-nums text-ink-2">
+                <span className={cn("size-[6px] rounded-full", RISK[r].dot)} aria-hidden />
                 {r} × {totals[r]}
               </span>
             ) : null,
           )}
-          {plan.status !== "PENDING" && <span className="rounded bg-tag-gray px-1 py-px text-tag-gray-ink">已完成 {doneCount}/{plan.steps.length}</span>}
+          {plan.status !== "PENDING" && (
+            <span className="font-mono tabular-nums text-ink-3">
+              已完成 {doneCount}/{plan.steps.length}
+            </span>
+          )}
         </div>
 
-        <ol className="mt-2 space-y-1.5" data-plan-steps>
+        <ol className="mt-2.5 space-y-1.5" data-plan-steps>
           {plan.steps.map((s) => {
             const sel = selected(s);
             const meta = PLAN_STEP_STATUS_META[s.status];
@@ -167,17 +179,25 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
             return (
               <li
                 key={s.index}
-                className={cn("rounded-md border px-2 py-1.5", s.status === "running" ? "border-tag-orange-ink/40 bg-tag-orange/30" : s.status === "failed" ? "border-danger/40 bg-tag-red/30" : "border-line", !sel && plan.status === "PENDING" && "opacity-55")}
+                className={cn(
+                  "rounded-[8px] border px-2.5 py-2 transition-[background-color,border-color,opacity] duration-[220ms] ease-[var(--ease-standard)]",
+                  s.status === "running"
+                    ? "border-[var(--glow-1)]/40 bg-panel-soft"
+                    : s.status === "failed"
+                      ? "border-danger/40 bg-tag-red/30"
+                      : "border-line bg-white",
+                  !sel && plan.status === "PENDING" && "opacity-50",
+                )}
                 data-plan-step={s.index}
                 data-step-status={s.status}
                 data-step-risk={s.risk ?? "dynamic"}
                 data-step-action={s.action}
               >
-                <div className="flex min-w-0 items-start gap-1.5">
+                <div className="flex min-w-0 items-start gap-2">
                   {editable ? (
                     <input
                       type="checkbox"
-                      className="mt-0.5 size-3.5 shrink-0 accent-accent"
+                      className="mt-0.5 size-3.5 shrink-0 accent-brand"
                       checked={picked.has(s.index)}
                       onChange={() => toggle(s)}
                       aria-label={`执行第 ${s.index + 1} 步`}
@@ -189,17 +209,19 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
-                      <span className="shrink-0 font-medium text-ink-3">{s.index + 1}.</span>
-                      <span className="shrink-0" title={s.domainLabel}>
-                        {s.domainEmoji}
-                      </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                      <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-ink-4">{String(s.index + 1).padStart(2, "0")}</span>
                       <span className="min-w-0 font-medium text-ink">{s.label}</span>
-                      <span className={cn("shrink-0 rounded px-1 py-px text-[10px]", s.risk ? RISK[s.risk].cls : "bg-tag-orange text-tag-orange-ink")} title={s.risk ? undefined : "依赖前序步骤，执行时判定风险"}>
+                      <span
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[10px] text-ink-2"
+                        title={s.risk ? undefined : "依赖前序步骤，执行时判定风险"}
+                      >
+                        <span className={cn("size-[5.5px] rounded-full", s.risk ? RISK[s.risk].dot : DOT.orange)} aria-hidden />
                         {s.risk ? RISK[s.risk].text : "动态"}
                       </span>
                       {plan.status !== "PENDING" && (
-                        <span className={cn("shrink-0 rounded px-1 py-px text-[10px]", TAG[meta.color])} data-step-status-label>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-ink-2" data-step-status-label>
+                          <span className={cn("size-[6px] rounded-full", DOT[meta.color] ?? DOT.gray)} aria-hidden />
                           {meta.label}
                         </span>
                       )}
@@ -323,32 +345,39 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
         </ol>
 
         {plan.status === "RUNNING" && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-tag-orange-ink" data-plan-progress>
-            <Loader2 className="size-3.5 animate-spin" />
-            正在按序执行{runningStep ? `第 ${runningStep.index + 1} 步` : ""}（已完成 {doneCount}/{plan.steps.length}）…
+          <div className="mt-2.5 flex items-center gap-1.5 text-xs" data-plan-progress>
+            <Loader2 className="size-3.5 animate-spin text-[var(--glow-1)]" />
+            <span className="oa-shimmer-text font-medium">
+              正在按序执行{runningStep ? `第 ${runningStep.index + 1} 步` : ""}（已完成 {doneCount}/{plan.steps.length}）…
+            </span>
           </div>
         )}
         {plan.status === "PARTIAL_FAILED" && plan.error && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-md bg-tag-red px-2 py-1.5 text-xs text-tag-red-ink">
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-tag-red px-2.5 py-2 text-xs text-tag-red-ink">
             <AlertTriangle className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 break-words">
               第 {(plan.currentStep ?? 0) + 1} 步执行失败：{plan.error}。已完成的步骤已保留{retryable ? "，修正后可重试剩余步骤" : ""}。
             </span>
           </div>
         )}
-        {plan.status === "COMPLETED" && <div className="mt-2 text-xs text-tag-green-ink">✅ 计划已全部执行完成</div>}
+        {plan.status === "COMPLETED" && (
+          <div className="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-2">
+            <span className="size-[7px] rounded-full bg-[var(--dot-teal)]" aria-hidden />
+            计划已全部执行完成
+          </div>
+        )}
         {plan.status === "CANCELED" && <div className="mt-2 text-xs text-ink-3">计划已{doneCount ? "终止（已完成的步骤保留）" : "取消"}</div>}
 
         {(editable || retryable) && (
           <div className="mt-2.5 space-y-2 border-t border-line pt-2.5">
             {l3.length > 0 && (
               <div className="space-y-1.5">
-                <div className="flex items-start gap-1.5 rounded-md bg-tag-red px-2 py-1.5 text-xs text-tag-red-ink">
+                <div className="flex items-start gap-1.5 rounded-[7px] bg-tag-red px-2.5 py-2 text-xs text-tag-red-ink">
                   <ShieldAlert className="mt-px size-3.5 shrink-0" />
                   <span className="min-w-0 break-words">第 {l3.map((s) => s.index + 1).join("、")} 步是高风险操作（L3），执行后不可撤销；驳回审批必须填写理由。</span>
                 </div>
-                <label className="flex items-start gap-2 text-xs text-ink-2">
-                  <input type="checkbox" className="mt-px size-3.5 shrink-0 accent-[#e03e3e]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-plan-strong-ack />
+                <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-panel-soft/70 px-2.5 py-2 text-xs text-ink-2">
+                  <input type="checkbox" className="mt-0.5 size-3.5 shrink-0 accent-[var(--dot-red)]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-plan-strong-ack />
                   <span className="min-w-0 break-words">我已核对计划中的高风险步骤，确认执行</span>
                 </label>
               </div>
@@ -358,14 +387,20 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                 type="button"
                 disabled={!canSubmit}
                 onClick={editable ? approve : retry}
-                className={cn(BTN, "flex flex-1 items-center justify-center gap-1 font-medium text-white", l3.length ? "bg-danger hover:opacity-90" : "bg-accent hover:bg-accent-hover")}
+                className={cn(
+                  BTN,
+                  "flex flex-1 items-center justify-center gap-1.5",
+                  l3.length
+                    ? "bg-[#b83b3b] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-[175ms] hover:brightness-110 active:scale-[0.96]"
+                    : "oa-btn-obsidian",
+                )}
                 data-plan-approve={editable ? "" : undefined}
                 data-plan-retry={retryable ? "" : undefined}
               >
                 {busy === "approve" || busy === "retry" ? <Loader2 className="size-3.5 animate-spin" /> : null}
                 {editable ? `批准并按序执行（${todo.length} 步）` : `重试剩余步骤（${todo.length} 步）`}
               </button>
-              <button type="button" disabled={pending} onClick={cancel} className={cn(BTN, "shrink-0 border border-line-strong text-ink hover:bg-hover")} data-plan-cancel>
+              <button type="button" disabled={pending} onClick={cancel} className={cn(BTN, "oa-btn-keycap shrink-0 text-ink-2")} data-plan-cancel>
                 {editable ? "取消" : "终止计划"}
               </button>
             </div>

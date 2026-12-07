@@ -347,27 +347,36 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
           {recording && (
             <>
               <span className="relative flex size-2.5 shrink-0">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-75" />
-                <span className="relative inline-flex size-2.5 rounded-full bg-red-500" />
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--dot-red)] opacity-75" />
+                <span className="relative inline-flex size-2.5 rounded-full bg-[var(--dot-red)]" />
               </span>
-              <span className="shrink-0 text-ink">正在录音</span>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-ink-2" data-voice-seconds>
+              <span className="shrink-0 text-[13px] font-medium text-ink">正在录音</span>
+              <span className="shrink-0 font-mono text-xs tabular-nums text-ink-3" data-voice-seconds>
                 {formatVoiceSeconds(seconds)} / {formatVoiceSeconds(VOICE_MAX_SECONDS)}
               </span>
-              <span className="flex h-4 min-w-0 flex-1 items-center gap-0.5" aria-hidden>
-                {Array.from({ length: 12 }, (_, i) => (
-                  <span
-                    key={i}
-                    className="w-1 rounded-full bg-red-400/80 transition-[height] duration-150"
-                    style={{ height: `${Math.max(15, Math.min(100, level * 100 * (0.55 + 0.45 * Math.abs(Math.sin(i * 1.7 + seconds * 6)))))}%` }}
-                  />
-                ))}
+              <span className="flex h-5 min-w-0 flex-1 items-center gap-[3px] px-1" aria-hidden>
+                {Array.from({ length: 16 }, (_, i) => {
+                  const wave = Math.max(
+                    18,
+                    Math.min(
+                      100,
+                      (0.24 + level * 0.85) * 100 * (0.45 + 0.55 * Math.abs(Math.sin(i * 0.95 + seconds * 7.5))),
+                    ),
+                  );
+                  return (
+                    <span
+                      key={i}
+                      className="w-[3px] rounded-full bg-gradient-to-t from-[var(--glow-1)] to-[var(--glow-2)] transition-[height] duration-150"
+                      style={{ height: `${wave}%` }}
+                    />
+                  );
+                })}
               </span>
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                <button type="button" onClick={cancel} className="h-7 rounded-md border border-line-strong px-2.5 text-[13px] text-ink-2 hover:bg-hover">
+                <button type="button" onClick={cancel} className="oa-btn-keycap h-7 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2">
                   取消
                 </button>
-                <button type="button" onClick={() => void finish()} className="h-7 rounded-md bg-accent px-2.5 text-[13px] font-medium text-white hover:bg-accent-hover">
+                <button type="button" onClick={() => void finish()} className="oa-btn-obsidian h-7 rounded-[7px] px-2.5 text-[12.5px] font-medium">
                   完成识别
                 </button>
               </span>
@@ -375,9 +384,9 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
           )}
           {busy && (
             <>
-              <Loader2 className="size-4 shrink-0 animate-spin text-accent" />
-              <span className="min-w-0 flex-1 text-ink-2">正在识别语音…</span>
-              <button type="button" onClick={cancel} className="h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-[13px] text-ink-2 hover:bg-hover">
+              <Loader2 className="size-4 shrink-0 animate-spin text-[var(--glow-1)]" />
+              <span className="oa-shimmer-text min-w-0 flex-1 text-[13px] font-medium">正在识别语音…</span>
+              <button type="button" onClick={cancel} className="oa-btn-keycap h-7 shrink-0 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2">
                 取消
               </button>
             </>

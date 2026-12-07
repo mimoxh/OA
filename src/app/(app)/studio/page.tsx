@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { BotMessageSquare } from "lucide-react";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { isAiActionSource } from "@/lib/ai/actions/catalog";
@@ -54,7 +55,7 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
       <TopBar crumbs={[{ label: "AI 协作中心" }]} />
       <Page wide className="max-w-[1440px] xl:px-10">
         <PageHeader
-          icon="🤖"
+          icon={<BotMessageSquare />}
           title="AI 协作中心"
           description="待拍板变更、多智能体巡检、执行轨迹撤销与个人信任治理，一站式掌控 AI 在 OA 中的每一次写操作"
         />

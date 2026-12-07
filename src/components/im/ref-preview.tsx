@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CalendarClock, LockKeyhole, Paperclip, Play, CheckCircle2, UserRound } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { FormatBadge } from "@/components/docs/upload-dialog";
 import { DocKindIcon } from "@/components/docs/doc-peek-panel";
@@ -120,12 +121,13 @@ export function useRefPreview(r: { type: RefType; id: string }): RefPreview | nu
   return v === "loading" ? undefined : (v ?? null);
 }
 
-const STATUS_CLS: Record<string, string> = {
-  blue: "bg-tag-blue text-tag-blue-ink",
-  green: "bg-tag-green text-tag-green-ink",
-  red: "bg-tag-red text-tag-red-ink",
-  orange: "bg-tag-orange text-tag-orange-ink",
-  gray: "bg-tag-gray text-tag-gray-ink",
+const STATUS_DOT: Record<string, string> = {
+  blue: "bg-[var(--dot-blue)]",
+  green: "bg-[var(--dot-teal)]",
+  red: "bg-[var(--dot-red)]",
+  orange: "bg-[var(--dot-amber)]",
+  purple: "bg-[var(--dot-violet)]",
+  gray: "bg-[var(--dot-gray)]",
 };
 
 function Forbidden({ text = "无权限查看该内容", fluid }: { text?: string; fluid?: boolean }) {
@@ -168,59 +170,67 @@ export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?:
       role="link"
       tabIndex={0}
       data-task-card={taskId}
+      onPointerMove={updateSpotlightCoords}
       onClick={open}
       onKeyDown={(e) => {
         if (e.key === "Enter") open();
       }}
-      className={cn("mt-1 block cursor-pointer overflow-hidden rounded-lg border border-line bg-white text-left shadow-card transition-shadow hover:shadow-pop", width)}
+      className={cn(
+        "oa-spotlight mt-1 block cursor-pointer overflow-hidden rounded-[10px] border border-line bg-white text-left shadow-card",
+        width,
+      )}
     >
-      <div className="h-1" style={{ backgroundColor: t?.status === "DONE" ? "#448361" : t?.status === "IN_PROGRESS" ? "#2383e2" : t?.status === "REVIEW" ? "#9065b0" : "#787774" }} />
-      <div className="p-2.5">
-        <div className="flex items-center gap-1.5">
-          <span className="shrink-0 rounded bg-sidebar px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2" data-task-card-code>
+      <div className="p-3">
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums text-ink-3" data-task-card-code>
             {t?.code ?? REF_LABEL.task}
           </span>
-          <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{t?.projectName ?? "独立任务"}</span>
-          {p.status && <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", STATUS_CLS[p.status.color] ?? STATUS_CLS.gray)}>{p.status.label}</span>}
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-4">{t?.projectName ?? "独立任务"}</span>
+          {p.status && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2">
+              <span className={cn("size-[7px] rounded-full", STATUS_DOT[p.status.color] ?? STATUS_DOT.gray)} aria-hidden />
+              {p.status.label}
+            </span>
+          )}
         </div>
-        <div className={cn("mt-1 line-clamp-2 break-words text-[14px] font-semibold leading-snug text-ink", t?.status === "DONE" && "text-ink-2 line-through decoration-ink-3")}>{p.title}</div>
+        <div className={cn("mt-1.5 line-clamp-2 break-words text-[14.5px] font-semibold leading-snug text-ink", t?.status === "DONE" && "text-ink-3 line-through decoration-ink-4")}>{p.title}</div>
         {t && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-2">
-            <span className="inline-flex min-w-0 items-center gap-1">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
               {t.assignee ? (
                 <>
-                  <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={16} />
+                  <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={17} />
                   <span className="truncate">{t.assignee.name}</span>
                 </>
               ) : (
                 <>
-                  <UserRound className="size-3.5 text-ink-3" />
-                  <span className="text-ink-3">未指派</span>
+                  <UserRound className="size-3.5 text-ink-4" />
+                  <span className="text-ink-4">未指派</span>
                 </>
               )}
             </span>
             {t.dueDate && (
-              <span className={cn("inline-flex items-center gap-1", overdue && "font-medium text-danger")}>
+              <span className={cn("inline-flex items-center gap-1 font-mono tabular-nums", overdue ? "font-medium text-danger" : "text-ink-3")}>
                 <CalendarClock className="size-3.5" />
                 {t.dueDate}
               </span>
             )}
             {t.deliverable && (
-              <span className="inline-flex min-w-0 items-center gap-1" title={`${t.deliverable.fileName}（共 ${t.deliverable.totalVersions} 版）`} data-task-card-deliverable>
-                <Paperclip className="size-3.5 shrink-0 text-ink-3" />
-                <span className="shrink-0">{t.deliverable.versionLabel}</span>
+              <span className="inline-flex min-w-0 items-center gap-1 font-mono text-ink-3" title={`${t.deliverable.fileName}（共 ${t.deliverable.totalVersions} 版）`} data-task-card-deliverable>
+                <Paperclip className="size-3.5 shrink-0 text-ink-4" />
+                <span className="shrink-0 tabular-nums">{t.deliverable.versionLabel}</span>
               </span>
             )}
           </div>
         )}
         {t?.canEdit && t.status !== "DONE" && (
-          <div className="mt-2 flex items-center gap-2 border-t border-line pt-2" onClick={(e) => e.stopPropagation()}>
+          <div className="mt-2.5 flex items-center gap-2 border-t border-line pt-2.5" onClick={(e) => e.stopPropagation()}>
             {t.status === "TODO" && (
               <button
                 type="button"
                 disabled={pending}
                 onClick={() => act("IN_PROGRESS")}
-                className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-line-strong px-2 text-[13px] text-ink hover:bg-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+                className="oa-btn-keycap inline-flex h-[30px] flex-1 items-center justify-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
               >
                 <Play className="size-3.5" />
                 开始处理
@@ -230,7 +240,7 @@ export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?:
               type="button"
               disabled={pending}
               onClick={() => act("DONE")}
-              className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 text-[13px] font-medium text-white hover:bg-accent-hover disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+              className="oa-btn-obsidian inline-flex h-[30px] flex-1 items-center justify-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
             >
               <CheckCircle2 className="size-3.5" />
               标记完成
@@ -267,21 +277,23 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
   return (
     <Link
       href={p.href}
-      className="mt-1 block w-80 max-w-full rounded-md border border-line bg-white p-2.5 shadow-card transition-shadow hover:shadow-pop"
+      onPointerMove={updateSpotlightCoords}
+      className="oa-spotlight mt-1 block w-80 max-w-full rounded-[9px] border border-line bg-white p-2.5 shadow-card"
     >
       <div className="flex items-start gap-2">
         {docIcon ?? (p.icon && <span className="mt-0.5 text-base leading-none">{p.icon}</span>)}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{p.title}</span>
+            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{p.title}</span>
             {p.file ? (
               <FormatBadge family={p.file.family as UploadFamily} label={p.file.badge} />
             ) : p.status ? (
-              <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", STATUS_CLS[p.status.color] ?? STATUS_CLS.gray)}>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-ink-2">
+                <span className={cn("size-[6px] rounded-full", STATUS_DOT[p.status.color] ?? STATUS_DOT.gray)} aria-hidden />
                 {p.status.label}
               </span>
             ) : (
-              <span className="shrink-0 rounded bg-tag-gray px-1.5 py-0.5 text-[10px] text-tag-gray-ink">
+              <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1.5 py-0.5 text-[10.5px] text-ink-3">
                 {p.docKind === "database" ? "多维表格" : p.docKind === "whiteboard" ? "白板" : REF_LABEL[p.type]}
               </span>
             )}

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, FolderKanban, GitFork, Globe, Lock, Settings2 } from "lucide-react";
+import { ArrowLeft, FileText, FolderKanban, GitFork, Globe, Lock, Settings2 } from "lucide-react";
 import { db } from "@/lib/db";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { AvatarStack } from "@/components/ui/avatar";
@@ -188,7 +188,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
           <>
             <Link
               href={`/docs/graph?space=${encodeURIComponent(space.id)}`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              className="oa-btn-keycap inline-flex h-[33px] items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-ink-2 hover:text-ink"
             >
               <GitFork className="size-3.5" />
               关系图
@@ -241,7 +241,7 @@ export async function SpaceHome({ user, spaceId, settings = false }: { user: Cur
               <UploadDropZone target={uploadTarget} disabled={!access.canEdit}>
               {ordered.length === 0 ? (
                 <EmptyState
-                  icon="📄"
+                  icon={<FileText />}
                   title="空间里还没有页面"
                   description={access.canEdit ? "新建页面、多维表格或白板，从下方模板开始，或把文件拖到这里上传" : undefined}
                   action={

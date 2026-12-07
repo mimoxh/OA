@@ -35,9 +35,9 @@ export default async function TasksPage({ searchParams }: PageProps<"/pms/tasks"
       <RegisterPageContext entityType="pms_home" />
       <TopBar crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: "任务中心" }]} mobileTitle="任务中心" actions={newTask} />
       <Page wide>
-        <header className="pb-4 pt-8 max-md:pb-3 max-md:pt-3">
-          <h1 className="text-[26px] font-bold leading-tight tracking-tight text-ink max-md:text-[20px]">任务中心</h1>
-          <p className="mt-1 text-sm text-ink-2 max-md:text-[13px]">独立任务（TSK-*）与项目任务统一管理：行内编辑状态、负责人、所属项目与交付物，另存个人视图</p>
+        <header className="pb-3.5 pt-5 max-md:pb-2.5 max-md:pt-3">
+          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-ink max-md:text-[20px]">任务中心</h1>
+          <p className="mt-1 text-[13.5px] text-ink-3 max-md:text-[13px]">独立任务（<span className="font-mono">TSK-*</span>）与项目任务统一视图，支持行内编辑、多版本交付物与个人视图</p>
         </header>
         <TaskCenter initialViewId={str(sp.view) || null} />
       </Page>

@@ -1,84 +1,100 @@
+/* ============================================================================
+   云文档协同编辑器正文排版（100% 现代无衬线 + 等宽代码数字 · 曜石冷银体系）
+   ============================================================================ */
 .doc-prose {
   outline: none;
-  color: #37352f;
-  font-size: 16px;
-  line-height: 1.65;
+  font-family: var(--font-sans);
+  color: var(--ink-1);
+  font-size: 16.5px;
+  line-height: 1.78;
+  letter-spacing: -0.005em;
   word-break: break-word;
-  caret-color: #37352f;
+  caret-color: var(--ink-1);
+  padding-top: 12px;
   padding-bottom: 30vh;
 }
+@media (width < 48rem) {
+  .doc-prose {
+    font-size: 15.5px;
+    line-height: 1.72;
+  }
+}
 .doc-prose > * + * {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .doc-prose p {
   margin: 0;
   padding: 3px 2px;
-  min-height: 1.65em;
+  min-height: 1.75em;
+  color: var(--ink-2);
 }
 .doc-prose h1,
 .doc-prose h2,
 .doc-prose h3 {
-  font-weight: 650;
-  line-height: 1.3;
-  padding: 3px 2px;
-  margin-bottom: 1px;
+  font-family: var(--font-sans);
+  color: var(--ink-1);
+  padding: 4px 2px;
+  margin-bottom: 2px;
 }
 .doc-prose h1 {
-  font-size: 1.875em;
-  margin-top: 1.1em;
+  font-size: 1.75em;
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.025em;
+  margin-top: 1.35em;
 }
 .doc-prose h2 {
-  font-size: 1.5em;
-  margin-top: 0.9em;
+  font-size: 1.38em;
+  font-weight: 650;
+  line-height: 1.34;
+  letter-spacing: -0.02em;
+  margin-top: 1.15em;
 }
 .doc-prose h3 {
-  font-size: 1.25em;
-  margin-top: 0.6em;
+  font-size: 1.15em;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+  margin-top: 0.9em;
 }
 .doc-prose > h1:first-child,
 .doc-prose > h2:first-child,
 .doc-prose > h3:first-child {
-  margin-top: 0.2em;
+  margin-top: 0.25em;
 }
 .doc-prose strong {
   font-weight: 600;
+  color: var(--ink-1);
 }
 .doc-prose a {
-  color: inherit;
+  color: #2563eb;
   text-decoration: underline;
-  text-decoration-color: rgba(55, 53, 47, 0.4);
-  text-underline-offset: 2px;
+  text-decoration-color: rgba(37, 99, 235, 0.32);
+  text-underline-offset: 3px;
   cursor: pointer;
+  transition: text-decoration-color var(--duration-instant) var(--ease-standard);
 }
 .doc-prose a:hover {
-  text-decoration-color: #37352f;
+  text-decoration-color: #2563eb;
 }
 .doc-prose a[href^="/docs/"] {
   font-weight: 500;
-  color: #37352f;
-  background: rgba(35, 131, 226, 0.08);
-  border-radius: 4px;
-  padding: 1px 5px 1px 4px;
-  text-decoration: underline;
-  text-decoration-color: rgba(35, 131, 226, 0.35);
-  text-underline-offset: 2px;
-  transition: background-color 0.12s ease, text-decoration-color 0.12s ease;
+  color: var(--ink-1);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 6px;
+  text-decoration: none;
+  transition: background-color var(--duration-instant) var(--ease-standard), border-color var(--duration-instant) var(--ease-standard);
 }
 .doc-prose a[href^="/docs/"]:hover {
-  background: rgba(35, 131, 226, 0.15);
-  text-decoration-color: #2383e2;
-}
-.doc-prose a[href^="/docs/"]::before {
-  content: "📄";
-  display: inline-block;
-  margin-right: 3px;
-  font-size: 0.9em;
-  text-decoration: none;
+  background: var(--surface-pressed);
+  border-color: var(--line-strong);
 }
 .doc-prose ul,
 .doc-prose ol {
   padding-left: 1.6em;
-  margin: 2px 0;
+  margin: 4px 0;
 }
 .doc-prose ul {
   list-style: disc;
@@ -96,7 +112,7 @@
   padding: 2px 0;
 }
 .doc-prose li::marker {
-  color: #37352f;
+  color: var(--ink-3);
 }
 .doc-prose ul[data-type="taskList"] {
   list-style: none;
@@ -115,7 +131,7 @@
 .doc-prose ul[data-type="taskList"] li > label input {
   width: 16px;
   height: 16px;
-  accent-color: #2383e2;
+  accent-color: var(--brand);
   cursor: pointer;
 }
 .doc-prose ul[data-type="taskList"] li > div {
@@ -123,75 +139,87 @@
   min-width: 0;
 }
 .doc-prose ul[data-type="taskList"] li[data-checked="true"] > div > p {
-  color: #a5a29c;
+  color: var(--ink-4);
   text-decoration: line-through;
-  text-decoration-color: rgba(55, 53, 47, 0.25);
+  text-decoration-color: rgba(15, 23, 42, 0.22);
 }
 .doc-prose blockquote {
-  border-left: 3px solid #37352f;
-  padding: 0 0 0 14px;
-  margin: 6px 0;
+  font-family: var(--font-sans);
+  border-left: 2.5px solid var(--brand);
+  padding: 2px 0 2px 16px;
+  margin: 10px 0;
+  color: var(--ink-2);
+}
+.doc-prose blockquote p {
+  color: var(--ink-2);
 }
 .doc-prose code {
-  font-family: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-  background: rgba(135, 131, 120, 0.15);
-  color: #eb5757;
+  font-family: var(--font-mono);
+  background: var(--surface-sunken);
+  color: var(--ink-1);
+  border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 0.15em 0.35em;
-  font-size: 85%;
+  padding: 0.12em 0.36em;
+  font-size: 86%;
 }
 .doc-prose pre {
-  background: #f7f6f3;
-  border-radius: 6px;
-  padding: 18px 20px;
-  margin: 6px 0;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 16px 18px;
+  margin: 10px 0;
   overflow-x: auto;
-  font-family: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 13.5px;
-  line-height: 1.6;
+  line-height: 1.65;
   tab-size: 2;
 }
 .doc-prose pre code {
   background: none;
-  color: #37352f;
+  border: none;
+  color: var(--ink-1);
   padding: 0;
   font-size: inherit;
 }
 .doc-prose hr {
   border: none;
-  border-top: 1px solid #e9e9e7;
-  margin: 14px 0;
+  border-top: 1px solid var(--line);
+  margin: 20px 0;
   padding: 0;
 }
 .doc-prose hr.ProseMirror-selectednode {
-  border-top-color: #2383e2;
+  border-top-color: var(--brand);
 }
 .doc-prose mark {
-  background: #fbecb8;
+  background: #fef0c7;
   color: inherit;
-  border-radius: 2px;
-  padding: 0 1px;
+  border-radius: 3px;
+  padding: 0 2px;
 }
 .doc-prose img {
   max-width: 100%;
   height: auto;
-  border-radius: 4px;
-  margin: 6px 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  margin: 10px 0;
   display: block;
 }
 .doc-prose img.ProseMirror-selectednode {
-  outline: 3px solid rgba(35, 131, 226, 0.45);
+  outline: 2.5px solid rgba(24, 24, 27, 0.35);
 }
 .doc-prose .tableWrapper {
   overflow-x: auto;
-  margin: 8px 0;
+  margin: 12px 0;
+  border-radius: 9px;
+  border: 1px solid var(--line);
 }
 .doc-prose table {
   border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
-  margin: 8px 0;
+  margin: 10px 0;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
 .doc-prose .tableWrapper table {
   margin: 0;
@@ -205,15 +233,17 @@
 }
 .doc-prose th,
 .doc-prose td {
-  border: 1px solid #e9e9e7;
-  padding: 5px 8px;
+  border: 1px solid var(--line);
+  padding: 7px 10px;
   vertical-align: top;
   position: relative;
   min-width: 60px;
-  font-size: 14.5px;
+  font-size: 14px;
+  line-height: 1.55;
 }
 .doc-prose th {
-  background: #f7f6f3;
+  background: var(--surface-panel-soft);
+  color: var(--ink-2);
   font-weight: 600;
   text-align: left;
 }
@@ -225,34 +255,35 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: rgba(35, 131, 226, 0.12);
+  background: rgba(99, 102, 241, 0.1);
   pointer-events: none;
 }
 .doc-prose .column-resize-handle {
   display: none;
 }
 .doc-prose .doc-mention {
-  background: rgba(35, 131, 226, 0.1);
-  color: #1f6fc0;
-  border-radius: 4px;
-  padding: 0 3px;
+  background: #eef1f6;
+  color: var(--ink-1);
+  border-radius: 5px;
+  padding: 0 4px;
   font-weight: 500;
   white-space: nowrap;
 }
 .doc-prose .doc-callout {
   position: relative;
-  background: #f1f1ef;
-  border-radius: 6px;
-  padding: 14px 16px 14px 50px;
-  margin: 6px 0;
+  background: var(--surface-panel-soft);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 14px 16px 14px 48px;
+  margin: 10px 0;
 }
 .doc-prose .doc-callout::before {
   content: attr(data-emoji);
   position: absolute;
   left: 16px;
   top: 14px;
-  font-size: 20px;
-  line-height: 1.3;
+  font-size: 18px;
+  line-height: 1.4;
 }
 .doc-prose .doc-callout > p {
   padding: 1px 0;
@@ -262,17 +293,18 @@
   content: attr(data-placeholder);
   float: left;
   height: 0;
-  color: #a5a29c;
+  color: var(--ink-4);
   pointer-events: none;
 }
 .doc-prose .doc-attachment {
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid #e9e9e7;
-  border-radius: 8px;
-  padding: 8px 12px;
-  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 9px 12px;
+  margin: 8px 0;
+  background: var(--surface-panel);
 }
 .doc-prose .doc-attachment .doc-attachment-icon {
   display: flex;
@@ -280,29 +312,30 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 6px;
-  background: #f7f6f3;
-  color: #787774;
+  border-radius: 7px;
+  background: var(--surface-panel-soft);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
   flex-shrink: 0;
 }
 .doc-prose .doc-attachment.ProseMirror-selectednode,
 .doc-prose .ProseMirror-selectednode.doc-attachment {
-  outline: 3px solid rgba(35, 131, 226, 0.45);
+  outline: 2.5px solid rgba(24, 24, 27, 0.35);
 }
 .doc-prose .doc-comment {
   border-radius: 2px;
-  transition: background-color 0.15s;
-  background: rgba(255, 212, 0, 0.28);
+  transition: background-color 150ms var(--ease-standard);
+  background: rgba(251, 191, 36, 0.24);
   cursor: pointer;
 }
 .doc-prose .ProseMirror-gapcursor:after {
-  border-top-color: #37352f;
+  border-top-color: var(--ink-1);
 }
 
 /* 协同光标 */
 .collaboration-carets__caret {
-  border-left: 1px solid #0d0d0d;
-  border-right: 1px solid #0d0d0d;
+  border-left: 1.5px solid #0f172a;
+  border-right: 1.5px solid #0f172a;
   margin-left: -1px;
   margin-right: -1px;
   pointer-events: none;
@@ -313,11 +346,12 @@
   position: absolute;
   top: -1.45em;
   left: -1px;
-  font-size: 11.5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
   font-style: normal;
   font-weight: 600;
   line-height: normal;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px 4px 4px 0;
   color: #fff;
   white-space: nowrap;
@@ -329,6 +363,7 @@
 
 .doc-title {
   field-sizing: content;
+  font-family: var(--font-sans);
 }
 
 /* IM 输入框（复用 mention/placeholder 样式） */
@@ -336,10 +371,10 @@
   margin: 0;
 }
 .im-composer .doc-mention {
-  background: rgba(35, 131, 226, 0.1);
-  color: #1f6fc0;
-  border-radius: 4px;
-  padding: 0 3px;
+  background: #eef1f6;
+  color: var(--ink-1);
+  border-radius: 5px;
+  padding: 0 4px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -348,6 +383,6 @@
   content: attr(data-placeholder);
   float: left;
   height: 0;
-  color: #a5a29c;
+  color: var(--ink-4);
   pointer-events: none;
 }

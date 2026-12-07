@@ -141,7 +141,7 @@ function MediaTile({
         </div>
       )}
 
-      <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-xs text-white backdrop-blur-sm">
+      <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-[#1a1c24]/92 px-2.5 py-1 text-xs text-white">
         {audioEnabled ? <Mic className="size-3 text-emerald-400" /> : <MicOff className="size-3 text-rose-400" />}
         <span className="max-w-[140px] truncate">{name}</span>
         {isLocal && <span className="text-white/60">（我）</span>}

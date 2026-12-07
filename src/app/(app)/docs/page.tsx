@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { GitFork, Star } from "lucide-react";
+import { BookOpen, FileText, GitFork, Star } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requirePermission } from "@/lib/auth/dal";
 import { EmptyState, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
@@ -99,7 +99,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
           <>
             <Link
               href="/docs/graph"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              className="oa-btn-keycap inline-flex h-[33px] items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-ink-2 hover:text-ink"
             >
               <GitFork className="size-3.5" />
               关系图
@@ -117,7 +117,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
         }
       />
       <Page>
-        <PageHeader icon="📚" title="文档" description="团队知识库：记录想法、实时协作、沉淀经验" />
+        <PageHeader icon={<BookOpen />} title="云文档" description="团队知识库：实时协同写作、多维表格与结构化经验沉淀" />
 
         <Section
           title="最近编辑"
@@ -125,7 +125,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
         >
           {recent.length === 0 ? (
             <EmptyState
-              icon="📝"
+              icon={<FileText />}
               title="还没有文档"
               description={editableSpace ? "新建第一个页面、多维表格、白板，或上传导入文件" : "在左侧空间中查看文档"}
               action={
@@ -140,7 +140,7 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
               }
             />
           ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {recent.map((d) => (
                 <DocCard
                   key={d.id}
@@ -159,12 +159,12 @@ export default async function DocsHomePage({ searchParams }: PageProps<"/docs">)
 
         <Section title="我的收藏">
           {favorites.length === 0 ? (
-            <div className="flex items-center gap-2 rounded-lg border border-dashed border-line-strong px-4 py-5 text-[13px] text-ink-3">
-              <Star className="size-4" />
+            <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line-strong bg-panel-soft/40 px-4 py-5 text-[13.5px] text-ink-3">
+              <Star className="size-4 text-ink-4" />
               在文档右上角点击星标即可收藏，方便快速访问
             </div>
           ) : (
-            <div className="divide-y divide-line rounded-lg border border-line">
+            <div className="divide-y divide-line border-y border-line">
               {favorites.map(({ document: d }) => (
                 <DocHomeFavoriteRow
                   key={d.id}

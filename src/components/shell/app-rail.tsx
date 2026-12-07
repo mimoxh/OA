@@ -15,6 +15,7 @@ import {
   Link2,
   LogOut,
   MessageCircle,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   PinOff,
@@ -22,6 +23,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Table2,
   UserRound,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
@@ -79,32 +81,46 @@ function RailItem({
     <>
       <span
         className={cn(
-          "relative flex size-7 shrink-0 items-center justify-center rounded-md transition-colors [&>svg]:size-[18px]",
-          active ? "text-accent" : "text-ink-2",
+          "relative flex size-8 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-[70ms] [&>svg]:size-[20px]",
+          active ? "text-ink" : "text-ink-3",
         )}
       >
         {icon}
         {badge}
       </span>
-      <span className={cn("min-w-0 flex-1 truncate text-[13px]", active ? "font-medium text-ink" : "text-ink-2")}>{label}</span>
+      <span className={cn("min-w-0 flex-1 truncate text-[15px] leading-snug", active ? "font-semibold text-ink" : "font-normal text-ink-2")}>
+        {label}
+      </span>
     </>
   ) : (
     <>
       <span
         className={cn(
-          "relative flex size-9 items-center justify-center rounded-lg transition-colors [&>svg]:size-5",
-          active ? "bg-active text-accent" : "text-ink-2 hover:bg-hover",
+          "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-[background-color,color,box-shadow] duration-[70ms] [&>svg]:size-[21px]",
+          active
+            ? "border border-line bg-white text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+            : "text-ink-3 hover:bg-hover hover:text-ink",
         )}
       >
         {icon}
         {badge}
       </span>
-      <span className={cn("max-w-full truncate px-0.5 text-[11px] leading-tight", active ? "text-ink" : "text-ink-2")}>{label}</span>
+      <span
+        className={cn(
+          "max-w-full truncate px-0.5 text-[12px] leading-tight",
+          active ? "font-semibold text-ink" : "font-medium text-ink-3",
+        )}
+      >
+        {label}
+      </span>
     </>
   );
   const cls = expanded
-    ? cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors", active ? "bg-active" : "hover:bg-hover")
-    : "flex w-full flex-col items-center gap-0.5 py-1";
+    ? cn(
+        "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-[background-color,box-shadow] duration-[70ms]",
+        active ? "border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent hover:bg-hover",
+      )
+    : "flex w-full flex-col items-center gap-1 py-1";
   return href ? (
     // 由外层容器负责拖拽排序，链接本身不参与原生拖拽
     <Link href={href} className={cls} draggable={false} onClick={onClick}>
@@ -159,12 +175,15 @@ function applyOrder(entries: RailEntry[], order: string[]) {
 }
 
 function docIcon(d: RailRecentDoc) {
-  return d.icon || (d.kind === "database" ? "🗃️" : d.kind === "whiteboard" ? "🎨" : "📄");
+  if (d.icon) return <span className="text-[17px] leading-none">{d.icon}</span>;
+  if (d.kind === "database") return <Table2 className="size-[18px]" />;
+  if (d.kind === "whiteboard") return <Palette className="size-[18px]" />;
+  return <FileText className="size-[18px]" />;
 }
 
 function badgeNode(n: number) {
   return n > 0 ? (
-    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-medium leading-none text-white">
+    <span className="oa-obsidian-badge absolute -right-1.5 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10.5px] font-semibold leading-none">
       {n > 99 ? "99+" : n}
     </span>
   ) : undefined;
@@ -206,7 +225,7 @@ export function AppRail({
   }, []);
 
   useEffect(() => {
-    document.documentElement.style.setProperty("--rail-w", expanded ? "12rem" : "4rem");
+    document.documentElement.style.setProperty("--rail-w", expanded ? "252px" : "72px");
   }, [expanded]);
 
   const toggleExpanded = () => {
@@ -343,22 +362,22 @@ export function AppRail({
         data-tauri-drag-region
         data-rail-expanded={expanded ? "1" : "0"}
         className={cn(
-          "sticky top-0 flex h-screen shrink-0 flex-col border-r border-line bg-sidebar transition-[width] duration-150 max-md:hidden",
-          expanded ? "w-48 items-stretch" : "w-16 items-center",
+          "sticky top-0 flex h-screen shrink-0 flex-col bg-sidebar transition-[width] duration-[220ms] ease-[var(--ease-move)] max-md:hidden",
+          expanded ? "w-[252px] items-stretch" : "w-[72px] items-center",
         )}
       >
-        <div className={cn("flex pt-2", expanded ? "items-center justify-between px-2.5" : "justify-center")}>
+        <div className={cn("flex pt-3 pb-1.5", expanded ? "items-center justify-between px-3" : "justify-center")}>
           <Menu>
             <MenuTrigger asChild>
               <button
                 className={cn(
-                  "flex items-center gap-2 rounded-full hover:ring-2 hover:ring-line-strong",
-                  expanded && "min-w-0 flex-1 rounded-lg px-1 py-1 hover:bg-hover hover:ring-0",
+                  "flex items-center gap-2.5 rounded-full transition-[background-color,box-shadow] duration-[70ms] hover:ring-2 hover:ring-line-strong",
+                  expanded && "min-w-0 flex-1 rounded-[9px] px-1.5 py-1 hover:bg-hover hover:ring-0",
                 )}
                 aria-label="账户"
               >
-                <Avatar name={user.name} color={user.avatarColor} size={32} />
-                {expanded && <span className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-ink">{user.name}</span>}
+                <Avatar name={user.name} color={user.avatarColor} size={36} />
+                {expanded && <span className="min-w-0 flex-1 truncate text-left text-[15px] font-semibold text-ink">{user.name}</span>}
               </button>
             </MenuTrigger>
             <MenuContent className="w-64" side="right" align="start">
@@ -475,7 +494,7 @@ export function AppRail({
                 <div className="group/doc relative w-full" title={d.title || "无标题"} data-rail-recent-doc={d.id}>
                   <RailItem
                     href={docHref}
-                    icon={<span className="text-[18px] leading-none">{docIcon(d)}</span>}
+                    icon={docIcon(d)}
                     label={d.title || "无标题"}
                     active={!browserActive && pathname === docHref}
                     expanded={expanded}
@@ -500,7 +519,7 @@ export function AppRail({
           <RailWebSection expanded={expanded} />
         </nav>
 
-        <div className="flex w-full flex-col items-center gap-0.5 px-1.5 pb-2">
+        <div className="flex w-full flex-col items-center gap-0.5 px-2 pb-3 pt-1">
           {studio?.enabled && <RailItem icon={<Sparkles />} label="AI" active={studio.open} expanded={expanded} onClick={studio.toggle} />}
           <RailItem icon={<Search />} label="搜索" expanded={expanded} onClick={() => openCommandPalette()} />
           <RailItem
@@ -517,10 +536,10 @@ export function AppRail({
               onClick={toggleExpanded}
               title="展开侧边栏"
               aria-label="展开侧边栏"
-              className="mt-0.5 flex size-7 items-center justify-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
+              className="mt-1 flex size-8 items-center justify-center rounded-[8px] text-ink-3 transition-colors duration-[70ms] hover:bg-hover hover:text-ink"
               data-rail-toggle
             >
-              <PanelLeftOpen className="size-4" />
+              <PanelLeftOpen className="size-4.5" />
             </button>
           )}
         </div>

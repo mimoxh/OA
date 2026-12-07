@@ -4,93 +4,262 @@
    否则系统深色时 dark: 样式会作用在白底上）；目前用于基座图标的对比度适配 */
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
+@property --oa-glow-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* ============================================================================
+   OA 「静简动奢 · 曜石冷银（Obsidian Slate）」语义 Token 与物理动效底座
+   默认锁定 :root（obsidian），同时预留 data-theme 扩展能力
+   ============================================================================ */
+:root {
+  /* 表面层级 */
+  --surface-app: #f6f7f9;
+  --surface-panel: #ffffff;
+  --surface-panel-soft: #f9fafb;
+  --surface-sunken: #f1f3f7;
+  --surface-inset: #f1f3f7;
+  --surface-hover: rgba(15, 23, 42, 0.035);
+  --surface-pressed: rgba(15, 23, 42, 0.06);
+
+  /* 物理 1px 细分割线 */
+  --line: rgba(15, 23, 42, 0.075);
+  --line-strong: rgba(15, 23, 42, 0.14);
+  --line-chrome: rgba(15, 23, 42, 0.07);
+
+  /* 四级语义墨色 */
+  --ink-1: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #64748b;
+  --ink-4: #94a3b8;
+
+  /* 精工曜石主操作色与微立体高光 */
+  --brand: #18181b;
+  --brand-hover: #27272a;
+  --brand-on: #ffffff;
+  --obsidian-surface: linear-gradient(180deg, #27272a 0%, #121215 100%);
+  --obsidian-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --obsidian-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(15, 23, 42, 0.22);
+
+  /* 次级键帽微浮雕 */
+  --keycap-bg: #ffffff;
+  --keycap-surface: linear-gradient(180deg, #ffffff 0%, #f9fafb 100%);
+  --keycap-rim: inset 0 1px 0 #ffffff;
+  --keycap-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+
+  /* 单圆点语义色（7px 圆点着色，无彩色糖果底块） */
+  --dot-blue: #3b82f6;
+  --dot-amber: #d97706;
+  --dot-teal: #0f9d8a;
+  --dot-violet: #7c6ce0;
+  --dot-red: #dc5a5a;
+  --dot-gray: #94a3b8;
+
+  /* 悬浮黑曜石批量舱与 3D 通知栈 */
+  --dock-bg: #1a1c24;
+  --dock-fg: #f8fafc;
+
+  /* 冷靛青追光与锥形流光环 */
+  --glow-1: #6366f1;
+  --glow-2: #06b6d4;
+  --glow-3: #a855f7;
+
+  /* Astryx × Lucian 五档时长与四条物理曲线 */
+  --duration-instant: 70ms;
+  --duration-fast: 175ms;
+  --duration-medium: 360ms;
+  --duration-slow: 900ms;
+  --duration-exit: 155ms;
+  --ease-standard: cubic-bezier(0.24, 1, 0.4, 1);
+  --ease-expressive: cubic-bezier(0.34, 1.42, 0.64, 1);
+  --ease-move: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.6, 0.6);
+
+  /* 安全区与底部标签栏（移动端 < md） */
+  --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --tabbar-h: 0px;
+  --rail-w: 72px;
+  --frame-inset: 0px;
+}
+
+@media (width >= 48rem) {
+  :root {
+    --frame-inset: 16px;
+  }
+}
+
+/* 可选扩展主题变量映射（默认产品界面始终锁定 :root 曜石冷银） */
+html[data-theme="stone"] {
+  --surface-app: #f7f6f3;
+  --surface-sunken: #f0eee9;
+  --surface-inset: #f0eee9;
+  --brand: #292524;
+  --brand-hover: #44403c;
+  --obsidian-surface: linear-gradient(180deg, #3c3836 0%, #1c1917 100%);
+}
+html[data-theme="indigo"] {
+  --brand: #1e293b;
+  --brand-hover: #334155;
+  --obsidian-surface: linear-gradient(180deg, #334155 0%, #0f172a 100%);
+}
+html[data-theme="pine"] {
+  --surface-app: #f5f7f6;
+  --brand: #14332a;
+  --brand-hover: #1d463a;
+  --obsidian-surface: linear-gradient(180deg, #1d463a 0%, #0e241d 100%);
+}
+html[data-theme="violet"] {
+  --surface-app: #f7f6fa;
+  --brand: #272042;
+  --brand-hover: #372d5c;
+  --obsidian-surface: linear-gradient(180deg, #372d5c 0%, #1c1730 100%);
+}
+html[data-theme="midnight"] {
+  --surface-app: #eef1f6;
+  --brand: #0f172a;
+  --brand-hover: #1e293b;
+  --obsidian-surface: linear-gradient(180deg, #1e293b 0%, #090e1a 100%);
+}
+
 @theme {
-  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-mono: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  /* 全站双栈无衬线 + 等宽数字（离线安全，全站 0 衬线） */
+  --font-sans: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
-  /* Notion / Outline 风格中性色 */
-  --color-ink: #37352f;
-  --color-ink-2: #787774;
-  --color-ink-3: #a5a29c;
-  --color-line: #e9e9e7;
-  --color-line-strong: #dcdbd8;
-  --color-hover: #f1f1ef;
-  --color-active: #e8e8e5;
-  --color-sidebar: #f8f8f7;
+  /* 曜石冷银核心语义色映射（向后兼容全部现有 Tailwind 工具类） */
+  --color-ink: #0f172a;
+  --color-ink-2: #334155;
+  --color-ink-3: #64748b;
+  --color-ink-4: #94a3b8;
+
+  --color-line: rgba(15, 23, 42, 0.075);
+  --color-line-strong: rgba(15, 23, 42, 0.14);
+  --color-line-chrome: rgba(15, 23, 42, 0.07);
+
+  --color-hover: rgba(15, 23, 42, 0.035);
+  --color-active: rgba(15, 23, 42, 0.06);
+  --color-sidebar: #f6f7f9;
   --color-canvas: #ffffff;
-  --color-accent: #2383e2;
-  --color-accent-hover: #0f6fc6;
-  --color-accent-soft: #e7f1fb;
-  --color-danger: #e03e3e;
+  --color-panel-soft: #f9fafb;
+  --color-sunken: #f1f3f7;
 
-  /* 语义别名（border-border / bg-background / bg-muted），用于 Markdown 数据表格等通用组件 */
+  /* 主操作色升级为精工曜石黑，柔底升级为冷银灰，语义链接色保留克制冷蓝 */
+  --color-brand: #18181b;
+  --color-brand-hover: #27272a;
+  --color-brand-on: #ffffff;
+  --color-accent: #18181b;
+  --color-accent-hover: #27272a;
+  --color-accent-soft: #eef1f6;
+  --color-link: #2563eb;
+  --color-danger: #dc5a5a;
+
+  /* 单圆点语义色 */
+  --color-dot-blue: #3b82f6;
+  --color-dot-amber: #d97706;
+  --color-dot-teal: #0f9d8a;
+  --color-dot-violet: #7c6ce0;
+  --color-dot-red: #dc5a5a;
+  --color-dot-gray: #94a3b8;
+
+  /* 语义别名（border-border / bg-background / bg-muted，保持小写 6 位十六进制供 Markdown 表格测试校验） */
   --color-background: #ffffff;
-  --color-border: #dcdbd8;
-  --color-muted: #f1f1ef;
+  --color-border: #e5e8ef;
+  --color-muted: #f1f3f7;
 
-  /* 标签色（参考 Notion） */
-  --color-tag-gray: #e3e2e0;
-  --color-tag-gray-ink: #32302c;
-  --color-tag-brown: #eee0da;
-  --color-tag-brown-ink: #442a1e;
-  --color-tag-orange: #fadec9;
-  --color-tag-orange-ink: #49290e;
-  --color-tag-yellow: #fdecc8;
-  --color-tag-yellow-ink: #402c1b;
-  --color-tag-green: #dbeddb;
-  --color-tag-green-ink: #1c3829;
-  --color-tag-blue: #d3e5ef;
-  --color-tag-blue-ink: #183347;
-  --color-tag-purple: #e8deee;
-  --color-tag-purple-ink: #412454;
-  --color-tag-pink: #f5e0e9;
-  --color-tag-pink-ink: #4c2337;
-  --color-tag-red: #ffe2dd;
-  --color-tag-red-ink: #5d1715;
+  /* 克制低饱和语义标签色（兼容旧标签引用，告别刺眼糖果色） */
+  --color-tag-gray: #f1f3f7;
+  --color-tag-gray-ink: #475569;
+  --color-tag-brown: #f4f1ee;
+  --color-tag-brown-ink: #57493f;
+  --color-tag-orange: #fdf4eb;
+  --color-tag-orange-ink: #9a5216;
+  --color-tag-yellow: #fdf8eb;
+  --color-tag-yellow-ink: #8f6114;
+  --color-tag-green: #edf7f5;
+  --color-tag-green-ink: #0f6b5f;
+  --color-tag-blue: #eff5fe;
+  --color-tag-blue-ink: #1d4ed8;
+  --color-tag-purple: #f4f2fc;
+  --color-tag-purple-ink: #5b48b5;
+  --color-tag-pink: #fbf1f6;
+  --color-tag-pink-ink: #9d3268;
+  --color-tag-red: #fdf2f2;
+  --color-tag-red-ink: #b83b3b;
 
-  --shadow-pop: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 3px 6px rgba(15, 15, 15, 0.1), 0 9px 24px rgba(15, 15, 15, 0.2);
-  --shadow-card: 0 1px 2px rgba(15, 15, 15, 0.04);
+  --shadow-pop: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 6px 16px -4px rgba(15, 23, 42, 0.1), 0 16px 36px -8px rgba(15, 23, 42, 0.14);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
 
-  --animate-fade-in: fade-in 120ms ease-out;
-  --animate-pop-in: pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-fade-in: fade-in var(--duration-fast) var(--ease-standard);
+  --animate-pop-in: pop-in var(--duration-fast) var(--ease-standard);
   @keyframes fade-in {
     from { opacity: 0; }
     to { opacity: 1; }
   }
+  @keyframes fade-out {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
   @keyframes pop-in {
-    from { opacity: 0; transform: translateY(4px) scale(0.98); }
+    from { opacity: 0; transform: translateY(4px) scale(0.985); }
     to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes pop-out {
+    from { opacity: 1; transform: translateY(0) scale(1); }
+    to { opacity: 0; transform: translateY(2px) scale(0.985); }
   }
   @keyframes bot-dot-pulse {
     0%, 80%, 100% { opacity: 0.28; transform: scale(0.8); }
     40% { opacity: 1; transform: scale(1.12); }
+  }
+  @keyframes oa-conic-spin {
+    from { --oa-glow-angle: 0deg; }
+    to { --oa-glow-angle: 360deg; }
+  }
+  @keyframes oa-shimmer-sweep {
+    0% { background-position: 200% 50%; }
+    100% { background-position: -200% 50%; }
+  }
+  @keyframes oa-dock-rise {
+    from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  }
+  @keyframes oa-panel-slide-in {
+    from { opacity: 0; transform: translateX(16px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes oa-panel-slide-out {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(12px); }
+  }
+  @keyframes oa-plane-nudge {
+    0% { transform: translate(0, 0) scale(1); }
+    45% { transform: translate(2.5px, -1.5px) scale(1.06); }
+    100% { transform: translate(0, 0) scale(1); }
   }
 }
 
 /* 桌面客户端标题栏高度：(app) 布局在桌面端设为 40px，浏览器中为 0。
    桌面端内容区是独立滚动容器（起点在标题栏下方），因此内容里的 sticky 元素用 top-0，top-app 只给 fixed 元素用。 */
 @utility h-app {
-  height: calc(100vh - var(--titlebar-h, 0px));
+  height: calc(100vh - var(--titlebar-h, 0px) - var(--frame-inset, 0px));
   @media (width < 48rem) {
     height: calc(100dvh - var(--sat) - var(--tabbar-h));
   }
 }
 @utility min-h-app {
-  min-height: calc(100vh - var(--titlebar-h, 0px));
+  min-height: calc(100vh - var(--titlebar-h, 0px) - var(--frame-inset, 0px));
   @media (width < 48rem) {
     min-height: calc(100dvh - var(--sat) - var(--tabbar-h));
   }
 }
-
-/* 手机布局（< md）：安全区与底部标签栏。
-   Android App 的 WebView < 140 时由原生层给整个 WebView 让出系统栏，此时这些值都是 0；
-   WebView ≥ 140 时 Capacitor SystemBars 注入 --safe-area-inset-*；iOS / 全面屏浏览器走 env()。 */
-:root {
-  --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-  --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
-  --tabbar-h: 0px;
+@utility top-app {
+  top: var(--titlebar-h, 0px);
 }
+
 @media (width < 48rem) {
   html[data-tabbar] {
     --tabbar-h: calc(56px + var(--sab));
@@ -102,9 +271,6 @@
     padding-top: var(--sat);
   }
 }
-@utility top-app {
-  top: var(--titlebar-h, 0px);
-}
 
 @layer base {
   html,
@@ -112,21 +278,360 @@
     height: 100%;
   }
   body {
-    background: var(--color-canvas);
-    color: var(--color-ink);
+    background: var(--surface-app);
+    color: var(--ink-1);
     font-family: var(--font-sans);
     font-size: 14px;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  @media (width >= 48rem) {
+    body {
+      font-size: 14.5px;
+    }
+  }
+  @media (width < 48rem) {
+    body {
+      background: var(--surface-panel);
+    }
   }
   ::selection {
-    background: rgba(35, 131, 226, 0.22);
+    background: rgba(99, 102, 241, 0.16);
+    color: var(--ink-1);
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: #d3d1cb transparent;
+    scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
   }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+}
+
+/* ============================================================================
+   精工微交互组件样式（Obsidian / Keycap / Spotlight / Conic Glow / Shimmer / Dock）
+   ============================================================================ */
+@layer components {
+  /* 1. 曜石镜面内高光主按钮（悬停柔和斜向微光束扫过 + 按压 0.96 阻尼，仅单击触发） */
+  .oa-btn-obsidian {
+    position: relative;
+    overflow: hidden;
+    background: var(--obsidian-surface);
+    color: var(--brand-on);
+    border: 1px solid rgba(15, 23, 42, 0.9);
+    box-shadow: var(--obsidian-rim), var(--obsidian-shadow);
+    transition:
+      transform var(--duration-fast) var(--ease-standard),
+      box-shadow var(--duration-fast) var(--ease-standard),
+      filter var(--duration-fast) var(--ease-standard);
+  }
+  .oa-btn-obsidian::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(115deg, transparent 22%, rgba(255, 255, 255, 0.16) 48%, transparent 72%);
+    transform: translateX(-130%);
+    transition: transform 520ms var(--ease-standard);
+  }
+  .oa-btn-obsidian:hover:not(:disabled) {
+    filter: brightness(1.08);
+    box-shadow: var(--obsidian-rim), 0 2px 4px rgba(15, 23, 42, 0.18), 0 10px 20px -8px rgba(15, 23, 42, 0.28);
+  }
+  .oa-btn-obsidian:hover:not(:disabled)::after {
+    transform: translateX(130%);
+  }
+  .oa-btn-obsidian:active:not(:disabled) {
+    transform: scale(0.96);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
+  /* 2. 次级键帽微浮雕按钮 */
+  .oa-btn-keycap {
+    background: var(--keycap-surface);
+    color: var(--ink-1);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--keycap-rim), var(--keycap-shadow);
+    transition:
+      background-color var(--duration-instant) var(--ease-standard),
+      border-color var(--duration-instant) var(--ease-standard),
+      box-shadow var(--duration-fast) var(--ease-standard),
+      transform var(--duration-fast) var(--ease-standard);
+  }
+  .oa-btn-keycap:hover:not(:disabled) {
+    background: linear-gradient(180deg, #ffffff 0%, #f4f6f9 100%);
+    border-color: rgba(15, 23, 42, 0.22);
+    box-shadow: var(--keycap-rim), 0 2px 5px rgba(15, 23, 42, 0.07);
+  }
+  .oa-btn-keycap:active:not(:disabled) {
+    transform: scale(0.97);
+    background: var(--surface-sunken);
+  }
+
+  /* 3. Ghost / Subtle 70ms 瞬时响应 */
+  .oa-btn-ghost {
+    color: var(--ink-2);
+    transition:
+      background-color var(--duration-instant) var(--ease-standard),
+      color var(--duration-instant) var(--ease-standard),
+      transform var(--duration-fast) var(--ease-standard);
+  }
+  .oa-btn-ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--ink-1);
+  }
+  .oa-btn-ghost:active:not(:disabled) {
+    transform: scale(0.97);
+    background: var(--surface-pressed);
+  }
+
+  /* 4. 高频列表 / 表格行 70ms 零粘滞悬停 */
+  .oa-row-hover {
+    transition: background-color var(--duration-instant) var(--ease-standard);
+  }
+  .oa-row-hover:hover {
+    background-color: var(--surface-hover);
+  }
+
+  /* 5. 光标追光微光边框（静态 1px 细边，悬停时光标附近浮现冷靛青微光，零重排） */
+  .oa-spotlight {
+    position: relative;
+    --mx: 50%;
+    --my: 50%;
+    transition:
+      border-color var(--duration-fast) var(--ease-standard),
+      box-shadow var(--duration-fast) var(--ease-standard);
+  }
+  .oa-spotlight::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      220px circle at var(--mx) var(--my),
+      rgba(99, 102, 241, 0.55),
+      rgba(6, 182, 212, 0.32) 45%,
+      transparent 75%
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    transition: opacity var(--duration-fast) var(--ease-standard);
+    z-index: 1;
+  }
+  .oa-spotlight:hover::before {
+    opacity: 1;
+  }
+  .oa-spotlight:hover {
+    box-shadow: 0 4px 16px -8px rgba(15, 23, 42, 0.12);
+  }
+
+  /* 6. 输入舱聚焦 1.5px 旋转锥形流光细环（不裁切外部弹层） */
+  .oa-conic-glow {
+    position: relative;
+    isolation: isolate;
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+  }
+  .oa-conic-glow::before {
+    content: "";
+    position: absolute;
+    inset: -1.5px;
+    border-radius: inherit;
+    padding: 1.5px;
+    pointer-events: none;
+    opacity: 0;
+    background: conic-gradient(
+      from var(--oa-glow-angle),
+      var(--glow-1),
+      var(--glow-2),
+      var(--glow-3),
+      var(--glow-1)
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    transition: opacity var(--duration-fast) var(--ease-standard);
+    z-index: 2;
+  }
+  .oa-conic-glow:focus-within {
+    border-color: transparent;
+    box-shadow: 0 4px 18px -8px rgba(99, 102, 241, 0.24);
+  }
+  .oa-conic-glow:focus-within::before {
+    opacity: 1;
+    animation: oa-conic-spin 3.6s linear infinite;
+  }
+
+  /* 7. 极光流光扫字思考态 */
+  .oa-shimmer-text {
+    display: inline-block;
+    background: linear-gradient(
+      100deg,
+      var(--ink-3) 18%,
+      var(--glow-1) 42%,
+      var(--glow-2) 52%,
+      var(--ink-1) 60%,
+      var(--ink-3) 82%
+    );
+    background-size: 240% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: oa-shimmer-sweep 2.1s linear infinite;
+  }
+
+  /* 8. 液态拉伸开关（Stretchy Knob + Expressive Spring） */
+  .oa-switch {
+    position: relative;
+    display: inline-flex;
+    height: 20px;
+    width: 36px;
+    flex-shrink: 0;
+    align-items: center;
+    border-radius: 9999px;
+    padding: 2px;
+    background: rgba(15, 23, 42, 0.16);
+    transition: background-color var(--duration-fast) var(--ease-standard);
+  }
+  .oa-switch[aria-checked="true"] {
+    background: var(--brand);
+    box-shadow: var(--obsidian-rim);
+  }
+  .oa-switch-knob {
+    display: block;
+    height: 16px;
+    width: 16px;
+    border-radius: 9999px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+    transform: translateX(0);
+    transition:
+      transform var(--duration-medium) var(--ease-expressive),
+      width var(--duration-fast) var(--ease-standard);
+  }
+  .oa-switch[aria-checked="true"] .oa-switch-knob {
+    transform: translateX(16px);
+  }
+  .oa-switch:active:not(:disabled) .oa-switch-knob {
+    width: 20px;
+  }
+  .oa-switch[aria-checked="true"]:active:not(:disabled) .oa-switch-knob {
+    transform: translateX(12px);
+  }
+
+  /* 9. 悬浮黑曜石批量舱 */
+  .oa-dock {
+    background: var(--dock-bg);
+    color: var(--dock-fg);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 14px 36px -8px rgba(15, 23, 42, 0.45),
+      0 4px 12px rgba(15, 23, 42, 0.28);
+    animation: oa-dock-rise var(--duration-medium) var(--ease-expressive) both;
+  }
+
+  /* 10. 浮层 / 弹窗 / 菜单：标准减速入场 + 155ms --ease-exit 加速离场 */
+  .oa-overlay[data-state="open"] {
+    animation: fade-in var(--duration-fast) var(--ease-standard) both;
+  }
+  .oa-overlay[data-state="closed"] {
+    animation: fade-out var(--duration-exit) var(--ease-exit) both;
+  }
+  .oa-pop-panel[data-state="open"] {
+    animation: pop-in var(--duration-fast) var(--ease-standard) both;
+  }
+  .oa-pop-panel[data-state="closed"] {
+    animation: pop-out var(--duration-exit) var(--ease-exit) both;
+  }
+  .oa-drawer-right[data-state="open"] {
+    animation: oa-panel-slide-in var(--duration-medium) var(--ease-move) both;
+  }
+  .oa-drawer-right[data-state="closed"] {
+    animation: oa-panel-slide-out var(--duration-exit) var(--ease-exit) both;
+  }
+
+  /* 11. 发送按钮纸飞机微动效 */
+  .oa-send-btn:hover:not(:disabled) .oa-send-icon {
+    animation: oa-plane-nudge 420ms var(--ease-expressive);
+  }
+
+  /* 12. 曜石镜面角标 */
+  .oa-obsidian-badge {
+    background: var(--obsidian-surface);
+    color: #ffffff;
+    box-shadow: var(--obsidian-rim), 0 1px 3px rgba(15, 23, 42, 0.24);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ============================================================================
+   Sonner 3D 景深黑曜石通知栈调校
+   ============================================================================ */
+[data-sonner-toaster] [data-sonner-toast] {
+  background: var(--dock-bg) !important;
+  color: var(--dock-fg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 11px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 30px -8px rgba(15, 23, 42, 0.38),
+    0 2px 6px rgba(15, 23, 42, 0.2) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 13.5px !important;
+  transition: transform var(--duration-medium) var(--ease-expressive), opacity var(--duration-exit) var(--ease-exit) !important;
+}
+[data-sonner-toaster] [data-sonner-toast] [data-description] {
+  color: rgba(248, 250, 252, 0.72) !important;
+}
+[data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
+  color: #34d399 !important;
+}
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
+  color: #f87171 !important;
+}
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] [data-icon] {
+  color: #fbbf24 !important;
+}
+[data-sonner-toaster] [data-sonner-toast][data-type="info"] [data-icon] {
+  color: #60a5fa !important;
+}
+
+/* ============================================================================
+   无障碍减弱动效降级（prefers-reduced-motion: reduce）
+   ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  .oa-btn-obsidian::after,
+  .oa-conic-glow:focus-within::before,
+  .oa-shimmer-text,
+  .oa-dock,
+  .oa-send-btn:hover:not(:disabled) .oa-send-icon,
+  .oa-overlay[data-state="open"],
+  .oa-overlay[data-state="closed"],
+  .oa-pop-panel[data-state="open"],
+  .oa-pop-panel[data-state="closed"],
+  .oa-drawer-right[data-state="open"],
+  .oa-drawer-right[data-state="closed"] {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+  .oa-shimmer-text {
+    background: none !important;
+    color: var(--ink-2) !important;
+  }
+  .oa-switch-knob,
+  .oa-btn-obsidian,
+  .oa-btn-keycap,
+  .oa-btn-ghost {
+    transition-duration: 0.01ms !important;
   }
 }

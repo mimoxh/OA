@@ -762,11 +762,11 @@ export function TaskDrawer({
   return (
     <D.Root open onOpenChange={(v) => !v && close()}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-40 bg-black/15 animate-fade-in max-md:hidden" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-40 bg-[#0f172a]/20 max-md:hidden" />
         <D.Content
           aria-describedby={undefined}
           data-task-drawer={detail.task.id}
-          className="fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col bg-white shadow-pop animate-fade-in focus:outline-none max-md:top-0 max-md:w-full max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
+          className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line bg-white shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPointerDownOutside={guardContextMenuOutside}
           onInteractOutside={guardContextMenuOutside}

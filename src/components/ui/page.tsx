@@ -1,15 +1,106 @@
 import Link from "next/link";
 import type { HTMLAttributes, ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BookOpen,
+  Bot,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardList,
+  Compass,
+  CreditCard,
+  Factory,
+  FileSpreadsheet,
+  FolderKanban,
+  Inbox,
+  KeyRound,
+  Landmark,
+  Lightbulb,
+  Lock,
+  MailOpen,
+  Map,
+  Megaphone,
+  Package,
+  PauseCircle,
+  PenLine,
+  Phone,
+  Puzzle,
+  Receipt,
+  Scale,
+  ScrollText,
+  Send,
+  ShoppingCart,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Truck,
+  User,
+  UserCheck,
+  Users,
+  Warehouse,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileBack } from "@/components/mobile/mobile-back";
 import { MobileMore } from "@/components/mobile/mobile-more";
-import { AiStudioToggle } from "@/components/ai-studio/studio-toggle";
+import { AiStudioToggle, TopBarSearchTrigger } from "@/components/ai-studio/studio-toggle";
+
+/** 将历史页面传入的 Emoji UI 图标统一映射为克制的单色线性图标 */
+function resolveSemanticIcon(icon: ReactNode): ReactNode {
+  if (typeof icon !== "string") return icon;
+  const key = icon.trim();
+  const map: Record<string, ReactNode> = {
+    "🏢": <Building2 strokeWidth={1.75} />,
+    "🏬": <Warehouse strokeWidth={1.75} />,
+    "🏭": <Factory strokeWidth={1.75} />,
+    "📜": <ScrollText strokeWidth={1.75} />,
+    "🙂": <User strokeWidth={1.75} />,
+    "🧩": <Puzzle strokeWidth={1.75} />,
+    "📥": <ArrowDownToLine strokeWidth={1.75} />,
+    "📤": <ArrowUpFromLine strokeWidth={1.75} />,
+    "📞": <Phone strokeWidth={1.75} />,
+    "📈": <TrendingUp strokeWidth={1.75} />,
+    "🧑‍✈️": <UserCheck strokeWidth={1.75} />,
+    "📋": <ClipboardList strokeWidth={1.75} />,
+    "🚚": <Truck strokeWidth={1.75} />,
+    "🚛": <Truck strokeWidth={1.75} />,
+    "🗺️": <Map strokeWidth={1.75} />,
+    "🗑️": <Trash2 strokeWidth={1.75} />,
+    "🗂️": <FolderKanban strokeWidth={1.75} />,
+    "💳": <CreditCard strokeWidth={1.75} />,
+    "📑": <FileSpreadsheet strokeWidth={1.75} />,
+    "⚖️": <Scale strokeWidth={1.75} />,
+    "✍️": <PenLine strokeWidth={1.75} />,
+    "📒": <BookOpen strokeWidth={1.75} />,
+    "💰": <Landmark strokeWidth={1.75} />,
+    "📢": <Megaphone strokeWidth={1.75} />,
+    "📭": <MailOpen strokeWidth={1.75} />,
+    "📮": <Send strokeWidth={1.75} />,
+    "⏸️": <PauseCircle strokeWidth={1.75} />,
+    "🔒": <Lock strokeWidth={1.75} />,
+    "🔐": <KeyRound strokeWidth={1.75} />,
+    "✅": <CheckCircle2 strokeWidth={1.75} />,
+    "✨": <Sparkles strokeWidth={1.75} />,
+    "🧭": <Compass strokeWidth={1.75} />,
+    "📦": <Package strokeWidth={1.75} />,
+    "🧾": <Receipt strokeWidth={1.75} />,
+    "🛒": <ShoppingCart strokeWidth={1.75} />,
+    "📅": <Calendar strokeWidth={1.75} />,
+    "👥": <Users strokeWidth={1.75} />,
+    "💡": <Lightbulb strokeWidth={1.75} />,
+    "🤖": <Bot strokeWidth={1.75} />,
+    "◆": <Inbox strokeWidth={1.75} />,
+  };
+  return map[key] ?? icon;
+}
 
 export type Crumb = { label: ReactNode; href?: string };
 
 /**
- * 页面顶部细条：面包屑 + 右侧操作（类似 Notion 顶栏）。
+ * 页面顶部细条：面包屑 + 右侧操作（曜石冷银单层极简：纯净实底、零毛玻璃、1px 细底线）。
+ * 桌面端 120% Chrome 校准：54px 高度，15px 面包屑，34px 键帽搜索（⌘K）与 AI Studio（⌘J）。
  * 手机布局：
  * - 只显示一个标题（mobileTitle，默认取最后一级面包屑），上一级由返回键承担；
  * - mobileActions / mobileMore：传了任一个，手机上就不显示 actions，改为 mobileActions（1–2 个主操作）+「更多」面板（mobileMore）。
@@ -31,43 +122,48 @@ export function TopBar({
   // 手机上不显示面包屑：上一级由返回键承担，标题默认取最后一级
   const title = mobileTitle ?? crumbs.at(-1)?.label;
   return (
-    <div className="sticky top-0 z-20 flex h-11 items-center justify-between gap-3 bg-white/90 px-3 backdrop-blur max-md:top-[var(--sat)]">
-      <nav className="flex min-w-0 items-center gap-0.5 text-sm text-ink-2">
+    <div className="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-white px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
+      <nav className="flex min-w-0 items-center gap-1 text-[15px] text-ink-3">
         <MobileBack />
         {title != null && <span className="min-w-0 truncate px-1 text-[17px] font-semibold text-ink md:hidden">{title}</span>}
         {crumbs.map((c, i) => (
-          <span key={i} className="flex min-w-0 items-center gap-0.5 max-md:hidden">
-            {i > 0 && <ChevronRight className="size-3.5 shrink-0 text-ink-3" />}
+          <span key={i} className="flex min-w-0 items-center gap-1 max-md:hidden">
+            {i > 0 && <ChevronRight className="size-3.5 shrink-0 text-ink-4" />}
             {c.href ? (
-              <Link href={c.href} className="truncate rounded px-1.5 py-0.5 hover:bg-hover hover:text-ink">
+              <Link href={c.href} className="truncate rounded-[6px] px-1.5 py-0.5 text-ink-3 transition-colors duration-[70ms] hover:bg-hover hover:text-ink">
                 {c.label}
               </Link>
             ) : (
-              <span className="truncate px-1.5 py-0.5 text-ink">{c.label}</span>
+              <span className="truncate px-1.5 py-0.5 font-medium text-ink">{c.label}</span>
             )}
           </span>
         ))}
       </nav>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {actions && <div className={cn("flex shrink-0 items-center gap-1.5", mobileOwn && "max-md:hidden")}>{actions}</div>}
+      <div className="flex shrink-0 items-center gap-2">
+        {actions && <div className={cn("flex shrink-0 items-center gap-2", mobileOwn && "max-md:hidden")}>{actions}</div>}
         {mobileOwn && (
           <div className="flex shrink-0 items-center gap-1 md:hidden">
             {mobileActions}
             {mobileMore != null && <MobileMore>{mobileMore}</MobileMore>}
           </div>
         )}
+        <TopBarSearchTrigger />
         <AiStudioToggle />
       </div>
     </div>
   );
 }
 
-/** 页面主体容器 */
+/** 页面主体容器（桌面 110% 舒展留白） */
 export function Page({ children, wide, className }: { children: ReactNode; wide?: boolean; className?: string }) {
-  return <div className={cn("mx-auto w-full px-6 pb-24 sm:px-12 max-md:px-4", wide ? "max-w-[1400px]" : "max-w-[1100px]", className)}>{children}</div>;
+  return (
+    <div className={cn("mx-auto w-full px-6 pb-20 sm:px-10 max-md:px-4", wide ? "max-w-[1440px]" : "max-w-[1120px]", className)}>
+      {children}
+    </div>
+  );
 }
 
-/** 大标题区（Notion 页面标题） */
+/** 页面标题区（现代干练无衬线，600 字重 + 紧致负字距） */
 export function PageHeader({
   icon,
   title,
@@ -82,16 +178,24 @@ export function PageHeader({
   meta?: ReactNode;
 }) {
   return (
-    <header className="pt-10 pb-6 max-md:pt-4 max-md:pb-4">
-      {icon && <div className="mb-3 text-[44px] leading-none max-md:mb-2 max-md:text-[32px]">{icon}</div>}
+    <header className="pt-8 pb-5 max-md:pt-4 max-md:pb-4">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-[30px] font-bold leading-tight tracking-tight text-ink max-md:text-[22px] max-md:break-words">{title}</h1>
-          {description && <p className="mt-1.5 text-[15px] text-ink-2">{description}</p>}
+          <div className="flex items-center gap-2.5">
+            {icon && (
+              <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-[16px] leading-none text-ink-2 [&>svg]:size-4 max-md:size-7 max-md:text-[15px]">
+                {resolveSemanticIcon(icon)}
+              </span>
+            )}
+            <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-ink max-md:text-[21px] max-md:break-words">
+              {title}
+            </h1>
+          </div>
+          {description && <p className="mt-1.5 text-[14.5px] leading-relaxed text-ink-3 max-md:text-[13.5px]">{description}</p>}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
-      {meta && <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm max-md:mt-3 max-md:gap-x-4">{meta}</div>}
+      {meta && <div className="mt-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13.5px] text-ink-2 max-md:mt-3 max-md:gap-x-4">{meta}</div>}
     </header>
   );
 }
@@ -110,8 +214,8 @@ export function Section({
   return (
     <section className={cn("mt-8", className)}>
       {(title || actions) && (
-        <div className="mb-2 flex items-center justify-between gap-2">
-          {title && <h2 className="text-[15px] font-semibold text-ink">{title}</h2>}
+        <div className="mb-3 flex items-center justify-between gap-2">
+          {title && <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink-3">{title}</h2>}
           {actions && <div className="flex items-center gap-1.5">{actions}</div>}
         </div>
       )}
@@ -122,7 +226,7 @@ export function Section({
 
 export function Card({ children, className, ...rest }: { children: ReactNode; className?: string } & HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn("rounded-lg border border-line bg-white", className)} {...rest}>
+    <div className={cn("rounded-[10px] border border-line bg-white", className)} {...rest}>
       {children}
     </div>
   );
@@ -142,27 +246,29 @@ export function StatCard({
   href?: string;
 }) {
   const body = (
-    <div className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar max-md:p-3">
-      <div className="flex items-center justify-between text-[13px] text-ink-2">
+    <div className="oa-row-hover flex h-full min-w-0 flex-col rounded-[10px] border border-line bg-white p-4 max-md:p-3">
+      <div className="flex items-center justify-between text-[13px] font-medium text-ink-3">
         <span>{label}</span>
-        {icon && <span className="text-ink-3 [&>svg]:size-4">{icon}</span>}
+        {icon && <span className="text-ink-4 [&>svg]:size-4">{icon}</span>}
       </div>
-      <div className="mt-2 text-2xl font-semibold tabular-nums text-ink max-md:mt-1 max-md:text-xl max-md:[overflow-wrap:anywhere]">{value}</div>
-      {hint && <div className="mt-1 text-xs text-ink-3">{hint}</div>}
+      <div className="mt-2 font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] tabular-nums text-ink max-md:mt-1.5 max-md:text-xl max-md:[overflow-wrap:anywhere]">
+        {value}
+      </div>
+      {hint && <div className="mt-1.5 text-[12.5px] text-ink-3">{hint}</div>}
     </div>
   );
   return href ? <Link href={href}>{body}</Link> : body;
 }
 
-/** 属性列表（Notion 页面属性） */
+/** 属性列表 */
 export function Properties({ children }: { children: ReactNode }) {
-  return <div className="grid grid-cols-1 gap-y-0.5 py-2 text-sm">{children}</div>;
+  return <div className="grid grid-cols-1 gap-y-1 py-2 text-[14px]">{children}</div>;
 }
 
 export function Property({ label, icon, children }: { label: ReactNode; icon?: ReactNode; children: ReactNode }) {
   return (
-    <div className="grid min-h-8 grid-cols-[160px_1fr] items-center gap-2 max-md:grid-cols-[88px_1fr] max-md:items-start max-md:py-1">
-      <div className="flex items-center gap-1.5 text-ink-2 [&>svg]:size-4 [&>svg]:text-ink-3">
+    <div className="grid min-h-9 grid-cols-[160px_1fr] items-center gap-2 max-md:grid-cols-[88px_1fr] max-md:items-start max-md:py-1">
+      <div className="flex items-center gap-1.5 text-[13.5px] text-ink-3 [&>svg]:size-4 [&>svg]:text-ink-4">
         {icon}
         {label}
       </div>
@@ -183,10 +289,14 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-line-strong px-6 py-14 text-center">
-      {icon && <div className="mb-3 text-3xl text-ink-3 [&>svg]:size-8">{icon}</div>}
+    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-line-strong bg-panel-soft/40 px-6 py-14 text-center">
+      {icon && (
+        <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-line bg-white text-ink-3 [&>svg]:size-5">
+          {resolveSemanticIcon(icon)}
+        </div>
+      )}
       <div className="text-[15px] font-medium text-ink">{title}</div>
-      {description && <div className="mt-1 max-w-sm text-[13px] text-ink-2">{description}</div>}
+      {description && <div className="mt-1 max-w-sm text-[13.5px] text-ink-3">{description}</div>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );

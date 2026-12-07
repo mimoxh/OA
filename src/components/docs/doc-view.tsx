@@ -592,41 +592,43 @@ export function DocView({
             </div>
           )}
 
-          <div className={cn("mx-auto w-full px-6 sm:px-10 max-md:px-4", fullWidth ? "max-w-[1400px] lg:px-16" : "max-w-[800px]")}>
-            <div className={cn("group/head relative z-10", coverCss ? "-mt-10" : "pt-12 max-md:pt-5")}>
-              <EmojiPicker onSelect={onPickIcon} onRemove={canWrite && icon ? onRemoveIcon : undefined}>
-                <button
-                  type="button"
-                  disabled={!canWrite}
-                  className={cn("rounded-lg text-[64px] leading-none transition-colors max-md:text-[44px]", canWrite && "hover:bg-hover", !icon && "p-2 text-4xl text-ink-3")}
-                  title={canWrite ? "更换图标" : undefined}
-                >
-                  {icon || (canWrite ? "☺" : "📄")}
-                </button>
-              </EmojiPicker>
+          <div className={cn("mx-auto w-full px-6 sm:px-10 max-md:px-4", fullWidth ? "max-w-[1400px] lg:px-16" : "max-w-[820px]")}>
+            <div className={cn("group/head relative z-10", coverCss ? "-mt-8" : "pt-10 max-md:pt-5")}>
+              {icon && (
+                <EmojiPicker onSelect={onPickIcon} onRemove={canWrite ? onRemoveIcon : undefined}>
+                  <button
+                    type="button"
+                    disabled={!canWrite}
+                    className={cn("mb-2 rounded-[9px] p-1 text-[40px] leading-none transition-colors max-md:text-[34px]", canWrite && "hover:bg-hover")}
+                    title={canWrite ? "更换图标" : undefined}
+                  >
+                    {icon}
+                  </button>
+                </EmojiPicker>
+              )}
               {canWrite && (
-                <div className="mt-1 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover/head:opacity-100 has-[[data-state=open]]:opacity-100">
-                {!icon && (
-                  <EmojiPicker onSelect={onPickIcon}>
-                    <button type="button" className="flex h-7 items-center gap-1 rounded px-1.5 text-xs text-ink-3 hover:bg-hover">
-                      <Palette className="size-3.5" />
-                      添加图标
-                    </button>
-                  </EmojiPicker>
-                )}
-                {!cover && (
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <button type="button" className="flex h-7 items-center gap-1 rounded px-1.5 text-xs text-ink-3 hover:bg-hover">
-                        <ImageIcon className="size-3.5" />
-                        添加封面
+                <div className="mb-1 flex h-7 items-center gap-1 opacity-0 transition-opacity group-hover/head:opacity-100 has-[[data-state=open]]:opacity-100">
+                  {!icon && (
+                    <EmojiPicker onSelect={onPickIcon}>
+                      <button type="button" className="oa-btn-ghost flex h-7 items-center gap-1 rounded-[6px] px-2 text-xs text-ink-3">
+                        <Palette className="size-3.5" />
+                        添加图标
                       </button>
-                    </PopoverTrigger>
-                    <PopoverContent>
-                      <CoverPicker onPick={onPickCover} />
-                    </PopoverContent>
-                  </Popover>
-                )}
+                    </EmojiPicker>
+                  )}
+                  {!cover && (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button type="button" className="oa-btn-ghost flex h-7 items-center gap-1 rounded-[6px] px-2 text-xs text-ink-3">
+                          <ImageIcon className="size-3.5" />
+                          添加封面
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent>
+                        <CoverPicker onPick={onPickCover} />
+                      </PopoverContent>
+                    </Popover>
+                  )}
                 </div>
               )}
             </div>
@@ -644,9 +646,9 @@ export function DocView({
               onBlur={flushTitle}
               placeholder="无标题"
               readOnly={!canWrite}
-              className="doc-title mt-2 w-full resize-none overflow-hidden bg-transparent text-[38px] font-bold leading-tight tracking-tight text-ink outline-none placeholder:text-ink-3/60 max-md:text-[26px]"
+              className="doc-title mt-1 w-full resize-none overflow-hidden bg-transparent font-sans text-[34px] font-bold leading-[1.2] tracking-[-0.025em] text-ink outline-none placeholder:text-ink-4 max-md:text-[26px]"
             />
-            <div className="mt-1 flex items-center gap-1.5 text-[13px] text-ink-3">
+            <div className="mt-2 flex items-center gap-2 border-b border-line pb-4 text-[13px] text-ink-3">
               {doc.updatedBy && (
                 <>
                   <Avatar name={doc.updatedBy.name} color={doc.updatedBy.avatarColor} size={16} />

@@ -167,8 +167,14 @@ export function DocsTree({
   };
 
   const titleOf = (d: TreeDoc) => (meta[d.id]?.title ?? d.title) || "无标题";
-  const iconOf = (d: TreeDoc) =>
-    (meta[d.id] && "icon" in meta[d.id] ? meta[d.id].icon : d.icon) || (d.kind === "database" ? "🗃️" : "📄");
+  const customIconOf = (d: TreeDoc) => (meta[d.id] && "icon" in meta[d.id] ? meta[d.id].icon : d.icon);
+  const renderIconOf = (d: TreeDoc) => {
+    const custom = customIconOf(d);
+    if (custom) return <span className="shrink-0 text-[14px] leading-none">{custom}</span>;
+    if (d.kind === "database") return <Table2 className="size-3.5 shrink-0 text-[var(--dot-teal)]" />;
+    if (d.kind === "whiteboard") return <Palette className="size-3.5 shrink-0 text-[var(--dot-violet)]" />;
+    return <FileText className="size-3.5 shrink-0 text-ink-4" />;
+  };
 
   /** 上传目标：拖到页面上传为其子文档；拖到多维表格 / 白板 / 文件上传到同一级 */
   const uploadTargetOf = (d: TreeDoc): UploadTarget => {
@@ -359,9 +365,9 @@ export function DocsTree({
             onDrop={dnd ? (e) => onRowDrop(e, d) : undefined}
             data-doc-id={d.id}
             className={cn(
-              "group/row relative flex h-[30px] items-center gap-1 rounded-md pr-1 text-sm text-ink-2 transition-colors hover:bg-active/70 has-[[data-state=open]]:bg-active/70",
-              active && "bg-active/80 font-medium text-ink",
-              (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-accent/60",
+              "oa-row-hover group/row relative flex h-[32px] items-center gap-1 rounded-[7px] border border-transparent pr-1 text-[13.5px] text-ink-2 has-[[data-state=open]]:bg-hover",
+              active && "border-line bg-white font-medium text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]",
+              (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-ink/35",
               dragId === d.id && "opacity-40",
             )}
             style={{ paddingLeft: 4 + depth * 14 }}
@@ -394,9 +400,9 @@ export function DocsTree({
               />
             ) : (
               <Link href={`/docs/${d.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" draggable={false}>
-                <span className="shrink-0 text-[15px] leading-none">{iconOf(d)}</span>
-                <span className={cn("truncate", !(meta[d.id]?.title ?? d.title) && "text-ink-3")}>{titleOf(d)}</span>
-                {d.kind === "file" && d.badge && <FormatBadge family={null} label={d.badge} className="h-4 bg-hover px-1 text-[9px] text-ink-3" />}
+                {renderIconOf(d)}
+                <span className={cn("truncate", !(meta[d.id]?.title ?? d.title) && "text-ink-4")}>{titleOf(d)}</span>
+                {d.kind === "file" && d.badge && <FormatBadge family={null} label={d.badge} className="h-4 bg-sunken px-1 font-mono text-[9.5px] text-ink-3" />}
               </Link>
             )}
             {renaming !== d.id && (
@@ -515,8 +521,8 @@ export function DocsTree({
                     if (id) run(() => moveDocument({ id, spaceId: s.id, position: "end" }), { success: `已移动到「${s.name}」` });
                   }}
                   className={cn(
-                    "group/row flex h-[30px] items-center gap-1 rounded-md pl-1 pr-1 text-sm text-ink-2 transition-colors hover:bg-active/70 has-[[data-state=open]]:bg-active/70",
-                    (dropEnd || fileDrop === `space:${s.id}`) && "bg-accent-soft ring-1 ring-accent/60",
+                    "oa-row-hover group/row flex h-[32px] items-center gap-1 rounded-[7px] pl-1 pr-1 text-[13.5px] text-ink-2 has-[[data-state=open]]:bg-hover",
+                    (dropEnd || fileDrop === `space:${s.id}`) && "bg-accent-soft ring-1 ring-ink/35",
                   )}
                 >
                   <button

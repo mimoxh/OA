@@ -17,7 +17,7 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Avatar } from "@/components/ui/avatar";
+import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
@@ -67,24 +67,28 @@ export function ConvAvatar({ conv, size = 36, showPresence }: { conv: Conversati
       <span className="relative shrink-0">
         <Avatar name={convTitle(conv)} color={conv.avatarColor} size={size} />
         {showPresence && online && (
-          <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar bg-green-500" />
+          <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-panel-soft bg-[var(--dot-teal)]" />
         )}
       </span>
     );
   }
-  const radius = "rounded-lg";
+  const radius = "rounded-[8px]";
+  const bg = resolveMorandiColor(conv.avatarColor, conv.name);
   if (conv.type === "BOT") {
     const key = (conv.botKey ?? "system") as BotKey;
     return (
-      <span className={cn("flex shrink-0 items-center justify-center text-white", radius)} style={{ width: size, height: size, backgroundColor: conv.avatarColor }}>
+      <span
+        className={cn("flex shrink-0 items-center justify-center text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]", radius)}
+        style={{ width: size, height: size, backgroundColor: bg }}
+      >
         {BOT_ICONS[key] ?? BOT_ICONS.system}
       </span>
     );
   }
   return (
     <span
-      className={cn("flex shrink-0 select-none items-center justify-center font-medium text-white", radius)}
-      style={{ width: size, height: size, backgroundColor: conv.avatarColor, fontSize: size * 0.4 }}
+      className={cn("flex shrink-0 select-none items-center justify-center font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]", radius)}
+      style={{ width: size, height: size, backgroundColor: bg, fontSize: size * 0.4 }}
     >
       {(conv.name ?? "群").trim().charAt(0)}
     </span>
@@ -134,7 +138,7 @@ export function ConversationList() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="搜索会话"
-          className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-2 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none max-md:h-9 max-md:border-transparent max-md:bg-sidebar max-md:text-[15px]"
+          className="h-[34px] w-full rounded-[8px] border border-line-strong bg-white pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-[120ms] focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-9 max-md:border-transparent max-md:bg-sidebar max-md:text-[15px]"
         />
       </div>
       {loaded && !list.length && <div className="px-2 py-10 text-center text-[13px] text-ink-3">暂无会话</div>}
@@ -194,54 +198,56 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
           href={`/messages/${conv.id}`}
           {...longPress}
           className={cn(
-            "flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
-            active ? "bg-active" : "hover:bg-hover",
-            conv.pinned && !active && "bg-hover/60",
+            "oa-row-hover flex items-start gap-2.5 rounded-[9px] border px-2.5 py-2.5 max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+            active
+              ? "border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+              : "border-transparent",
+            conv.pinned && !active && "bg-hover/70",
           )}
         >
           <ConvAvatar conv={conv} showPresence />
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-1">
-                <span className="truncate text-[13.5px] font-medium text-ink max-md:text-[15px]" title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-[14px] font-medium text-ink max-md:text-[15px]" title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
                   {convTitle(conv)}
                 </span>
                 {conv.bizType && (
-                  <span className="shrink-0 rounded bg-tag-blue px-1 py-px text-[10px] font-medium text-tag-blue-ink">
+                  <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3">
                     {BIZ_META[conv.bizType].tag}
                   </span>
                 )}
               </span>
-              <span className="shrink-0 text-[11px] text-ink-3">{convTime(conv.lastMessageAt)}</span>
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{convTime(conv.lastMessageAt)}</span>
             </span>
-            <span className="mt-0.5 flex items-center gap-1">
+            <span className="mt-0.5 flex items-center gap-1.5">
               {workingBot ? (
                 <span
                   data-conv-bot-status="working"
-                  className="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-accent max-md:text-[13px]"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px] font-medium max-md:text-[13px]"
                 >
-                  <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-                  <span className="truncate">
+                  <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
+                  <span className="oa-shimmer-text truncate">
                     [{conv.type === "GROUP" ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ` : ""}{workingBot.statusText}]
                   </span>
                 </span>
               ) : failedBot ? (
                 <span
                   data-conv-bot-status="failed"
-                  className="min-w-0 flex-1 truncate text-xs font-medium text-amber-600 max-md:text-[13px]"
+                  className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[var(--dot-amber)] max-md:text-[13px]"
                 >
                   [{conv.type === "GROUP" ? `${displayName(remarks, failedBot.botUserId, failedBot.botName)} ` : ""}投递失败]
                 </span>
               ) : (
-                <span className="min-w-0 flex-1 truncate text-xs text-ink-2 max-md:text-[13px]">{previewText(conv, remarks)}</span>
+                <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-3 max-md:text-[13px]">{previewText(conv, remarks)}</span>
               )}
-              {conv.muted && <BellOff className="size-3 shrink-0 text-ink-3" />}
+              {conv.muted && <BellOff className="size-3 shrink-0 text-ink-4" />}
               {conv.unread > 0 && (
                 <span
                   data-conv-unread={conv.unread}
                   className={cn(
-                    "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-medium leading-none text-white",
-                    conv.muted ? "bg-ink-3" : "bg-danger",
+                    "flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10.5px] font-semibold leading-none tabular-nums text-white",
+                    conv.muted ? "bg-ink-4" : "oa-obsidian-badge",
                   )}
                 >
                   {conv.unread > 99 ? "99+" : conv.unread}

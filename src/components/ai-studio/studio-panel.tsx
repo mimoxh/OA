@@ -12,6 +12,7 @@ import {
   Copy,
   Ellipsis,
   FileText,
+  Globe,
   History,
   LayoutGrid,
   Loader2,
@@ -96,10 +97,10 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
     return (
       <D.Root open={open} onOpenChange={studio.setOpen}>
         <D.Portal>
-          <D.Overlay className="fixed inset-0 z-50 bg-black/30 animate-fade-in md:hidden" />
+          <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28 md:hidden" />
           <D.Content
             onOpenAutoFocus={keepSoftKeyboardClosed}
-            className="fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden rounded-t-2xl bg-white pb-[var(--sab)] shadow-pop outline-none md:hidden"
+            className="oa-pop-panel fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden rounded-t-2xl bg-white pb-[var(--sab)] shadow-pop outline-none md:hidden"
             data-ai-studio="sheet"
           >
             <D.Title className="sr-only">AI Studio</D.Title>
@@ -113,13 +114,21 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
   }
   if (!open) return null;
   return (
-    <aside
-      className={cn("flex w-[400px] shrink-0 flex-col border-l border-line bg-white", desktopApp ? "mt-[var(--titlebar-h)] h-app" : "sticky top-0 h-screen")}
-      data-ai-studio="panel"
-      aria-label="AI Studio"
+    <div
+      className={cn(
+        "flex w-[408px] shrink-0 flex-col bg-sidebar py-2 pr-2",
+        desktopApp ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))]" : "h-screen",
+      )}
     >
-      <StudioBody me={me} onClose={() => studio.setOpen(false)} />
-    </aside>
+      <aside
+        data-state="open"
+        className="oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white"
+        data-ai-studio="panel"
+        aria-label="AI Studio"
+      >
+        <StudioBody me={me} onClose={() => studio.setOpen(false)} />
+      </aside>
+    </div>
   );
 }
 
@@ -291,26 +300,27 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   const agent = agents?.find((a) => a.id === agentId) ?? null;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-ai-studio-body>
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-line px-2">
+      <div className="flex h-[54px] shrink-0 items-center gap-1.5 border-b border-line-chrome px-3 max-md:h-12">
         {view !== "chat" ? (
-          <button type="button" onClick={() => setView("chat")} className="rounded-md p-1.5 text-ink-2 hover:bg-hover" aria-label="返回对话">
+          <button type="button" onClick={() => setView("chat")} className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-2" aria-label="返回对话">
             <ChevronLeft className="size-4" />
           </button>
         ) : (
-          <Sparkles className="ml-1 size-4 shrink-0 text-accent" />
+          <Sparkles className="ml-0.5 size-4 shrink-0 text-ink" />
         )}
-        <span className="shrink-0 text-sm font-semibold text-ink">{view === "history" ? "历史对话" : view === "templates" ? "场景模板" : "AI Studio"}</span>
+        <span className="shrink-0 text-[15px] font-semibold tracking-[-0.015em] text-ink">
+          {view === "history" ? "历史对话" : view === "templates" ? "场景模板" : "AI Studio"}
+        </span>
         {agents && agents.length > 0 && view === "chat" && (
           <select
             aria-label="选择 AI 助手"
             value={agentId ?? ""}
             onChange={(e) => setAgentId(e.target.value)}
-            className="ml-1 h-7 min-w-0 max-w-[150px] flex-1 truncate rounded-md border border-line bg-white px-1.5 text-xs text-ink-2 outline-none focus:border-accent"
+            className="ml-1 h-7 min-w-0 max-w-[148px] flex-1 truncate rounded-[7px] border border-line bg-panel-soft px-2 text-xs text-ink-2 outline-none transition-colors focus:border-ink"
             data-studio-agent-select
           >
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.kind === "hermes" ? "🟣 " : "✨ "}
                 {a.name}
               </option>
             ))}
@@ -320,7 +330,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
         {agentId && view === "chat" && (
           <>
             {playbooks.length > 0 && (
-              <button type="button" onClick={() => setView("templates")} className="rounded-md p-1.5 text-ink-2 hover:bg-hover" title="高频协作场景模板" aria-label="场景模板" data-studio-templates>
+              <button type="button" onClick={() => setView("templates")} className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3" title="高频协作场景模板" aria-label="场景模板" data-studio-templates>
                 <LayoutGrid className="size-4" />
               </button>
             )}
@@ -328,7 +338,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
               type="button"
               disabled={opening}
               onClick={() => void open(agentId, { fresh: true })}
-              className="rounded-md p-1.5 text-ink-2 hover:bg-hover disabled:opacity-50"
+              className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3 disabled:opacity-50"
               title="新建对话"
               aria-label="新建对话"
               data-studio-new
@@ -341,7 +351,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
                 setView("history");
                 void listStudioSessionsAction(agentId).then((r) => r.ok && setSession((s) => (s ? { ...s, sessions: r.data } : s)));
               }}
-              className="rounded-md p-1.5 text-ink-2 hover:bg-hover"
+              className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3"
               title="历史对话"
               aria-label="历史对话"
               data-studio-history
@@ -350,7 +360,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
             </button>
           </>
         )}
-        <button type="button" onClick={onClose} className="rounded-md p-1.5 text-ink-2 hover:bg-hover" title="收起 AI Studio（⌘/Ctrl + J）" aria-label="关闭 AI Studio" data-studio-close>
+        <button type="button" onClick={onClose} className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3" title="收起 AI Studio（⌘/Ctrl + J）" aria-label="关闭 AI Studio" data-studio-close>
           <PanelRightClose className="size-4 max-md:hidden" />
           <X className="size-5 md:hidden" />
         </button>
@@ -358,10 +368,10 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
 
       {activeWebTab && (
         <div
-          className="flex shrink-0 items-center gap-1.5 border-b border-line bg-accent-soft/50 px-3 py-1.5 text-xs text-ink"
+          className="flex shrink-0 items-center gap-2 border-b border-line bg-panel-soft px-3 py-2 text-xs text-ink"
           data-studio-web-context
         >
-          <span className="shrink-0">🌐</span>
+          <Globe className="size-3.5 shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate" title={`${activeWebTab.title} (${activeWebTab.url})`}>
             当前网页：<span className="font-medium">{activeWebTab.title}</span>
           </span>
@@ -378,7 +388,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
                   }),
                 )
               }
-              className="shrink-0 rounded-full border border-accent/35 bg-white px-2 py-0.5 text-[11px] font-medium text-accent-hover hover:bg-accent-soft"
+              className="oa-btn-keycap shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-ink"
             >
               总结此页
             </button>
@@ -701,14 +711,16 @@ function StudioChat({
         )}
         {empty && (
           <div className="px-4 pt-8 text-center" data-studio-welcome>
-            <Sparkles className="mx-auto size-7 text-accent" />
-            <div className="mt-2 text-[15px] font-semibold text-ink">有什么可以帮你？</div>
-            <div className="mt-1 text-xs leading-relaxed text-ink-3">
+            <span className="mx-auto flex size-10 items-center justify-center rounded-full border border-line bg-panel-soft">
+              <Sparkles className="size-5 text-ink" />
+            </span>
+            <div className="mt-3 text-[15.5px] font-semibold tracking-[-0.015em] text-ink">有什么可以帮你？</div>
+            <div className="mt-1.5 text-[12.5px] leading-relaxed text-ink-3">
               {agent?.name ?? "AI 助手"}会结合{chip ? `「${chip.title}」` : "当前页面"}理解你的指令；低风险操作直接执行并可撤销，重要变更会先请你确认。
             </div>
             {playbooks.length > 0 && (
-              <div className="mt-4 text-left">
-                <div className="mb-1.5 text-[11px] font-medium text-ink-3">⚡ 高频协作场景</div>
+              <div className="mt-5 text-left">
+                <div className="mb-2 text-[11.5px] font-semibold text-ink-3">高频协作场景</div>
                 <PlaybookGrid compact keys={playbooks} disabled={disabled} onPick={(p) => void submit(p.prompt)} />
               </div>
             )}
@@ -722,34 +734,39 @@ function StudioChat({
         ))}
       </div>
 
-      <div className="shrink-0 border-t border-line bg-white px-2.5 pb-2.5 pt-2" data-studio-composer>
+      <div className="shrink-0 border-t border-line bg-white px-3 pb-3 pt-2.5" data-studio-composer>
         {chip && (
-          <div className="mb-1.5 flex min-w-0 items-center gap-1.5">
+          <div className="mb-2 flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               onClick={onToggleCarry}
               className={cn(
-                "flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors",
-                carry ? "border-accent/40 bg-accent-soft text-accent-hover" : "border-line-strong bg-white text-ink-3 line-through decoration-ink-3/60",
+                "flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors duration-[70ms]",
+                carry
+                  ? "border-line-strong bg-panel-soft text-ink"
+                  : "border-line bg-white text-ink-4 line-through decoration-ink-4/70",
               )}
               title={carry ? "点击后发送时不携带当前页面情境" : "点击后发送时携带当前页面情境"}
               data-studio-context-chip
               data-carry={carry ? "1" : "0"}
             >
+              <span className={cn("size-[6px] shrink-0 rounded-full", carry ? "bg-[var(--dot-teal)]" : "bg-[var(--dot-gray)]")} aria-hidden />
               <span className="min-w-0 truncate">{chip.label}</span>
-              <span className={cn("shrink-0 rounded-full px-1 text-[10px] no-underline", carry ? "bg-white/70" : "bg-hover")}>{carry ? "携带" : "不携带"}</span>
+              <span className={cn("shrink-0 rounded-full px-1.5 text-[10px] font-medium no-underline", carry ? "bg-sunken text-ink-2" : "bg-hover text-ink-4")}>
+                {carry ? "已关联" : "已忽略"}
+              </span>
             </button>
           </div>
         )}
         {!text && (
-          <div className="mb-1.5 flex flex-wrap gap-1" data-studio-suggestions>
+          <div className="mb-2 flex flex-wrap gap-1" data-studio-suggestions>
             {suggestions.map((s) => (
               <button
                 key={s.label}
                 type="button"
                 disabled={disabled}
                 onClick={() => void submit(s.prompt)}
-                className="max-w-full truncate rounded-full border border-line bg-sidebar px-2 py-0.5 text-xs text-ink-2 hover:border-accent/40 hover:bg-accent-soft hover:text-accent-hover disabled:opacity-50"
+                className="oa-row-hover max-w-full truncate rounded-full border border-line bg-panel-soft px-2.5 py-0.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink disabled:opacity-50"
                 title={s.prompt}
                 data-studio-suggestion
               >
@@ -758,7 +775,7 @@ function StudioChat({
             ))}
           </div>
         )}
-        <div className="flex min-w-0 items-end gap-1 rounded-lg border border-line-strong bg-white px-2 py-1.5 focus-within:border-accent">
+        <div className="oa-conic-glow flex min-w-0 items-end gap-1.5 rounded-[11px] border border-line-strong bg-white px-2.5 py-1.5">
           <textarea
             ref={inputRef}
             id={`studio-input-${convId}`}
@@ -775,12 +792,12 @@ function StudioChat({
             maxLength={4000}
             disabled={disabled}
             placeholder={disabled ? "该 AI 助手已停用" : chip && carry ? `就「${chip.title}」提问或下达指令…` : "输入指令，Enter 发送，Shift + Enter 换行"}
-            className="max-h-36 min-h-[28px] min-w-0 flex-1 resize-none bg-transparent py-1 text-[14px] leading-snug text-ink outline-none [field-sizing:content] placeholder:text-ink-3"
+            className="max-h-36 min-h-[28px] min-w-0 flex-1 resize-none bg-transparent py-1 text-[14px] leading-snug text-ink outline-none [field-sizing:content] placeholder:text-ink-4"
             data-studio-input
           />
           <VoiceInputButton onText={voice.onText} disabled={disabled} className="p-1" />
           {generating ? (
-            <button type="button" onClick={stop} className="flex size-7 shrink-0 items-center justify-center rounded-md bg-tag-red text-tag-red-ink" title="停止生成" aria-label="停止生成" data-studio-stop>
+            <button type="button" onClick={stop} className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-tag-red text-tag-red-ink" title="停止生成" aria-label="停止生成" data-studio-stop>
               <Square className="size-3 fill-current" />
             </button>
           ) : (
@@ -788,7 +805,10 @@ function StudioChat({
               type="button"
               disabled={!text.trim() || disabled}
               onClick={() => void submit()}
-              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-white disabled:opacity-40"
+              className={cn(
+                "flex size-7 shrink-0 items-center justify-center rounded-[7px]",
+                !text.trim() || disabled ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
+              )}
               title="发送"
               aria-label="发送"
               data-studio-send
@@ -862,7 +882,7 @@ function StudioMessage({
         ]}
       >
         <div className="flex flex-col items-end px-3 pt-2.5" data-studio-msg="me">
-          <div className="max-w-[88%] rounded-xl rounded-tr-sm bg-accent-soft px-3 py-2 text-[14px] leading-relaxed text-ink">
+          <div className="max-w-[88%] rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3 py-2 text-[14px] leading-relaxed text-ink">
             <MessageContent content={msg.content} meId={me.id} />
           </div>
           {msg.pageContext && (

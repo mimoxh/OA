@@ -5,26 +5,27 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, ArrowUpRight, CheckCircle2, Info, RotateCcw, ShieldAlert, Sparkles, Zap } from "lucide-react";
 import type { Card, CardAction } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
+import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { cancelAiDraftAction, confirmAiDraftAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
 
-const STRIP: Record<string, string> = { blue: "#2383e2", green: "#448361", red: "#e03e3e", orange: "#e16b16", gray: "#787774" };
-const STATUS_CLS: Record<string, string> = {
-  blue: "bg-tag-blue text-tag-blue-ink",
-  green: "bg-tag-green text-tag-green-ink",
-  red: "bg-tag-red text-tag-red-ink",
-  orange: "bg-tag-orange text-tag-orange-ink",
-  gray: "bg-tag-gray text-tag-gray-ink",
+const DOT: Record<string, string> = {
+  blue: "bg-[var(--dot-blue)]",
+  green: "bg-[var(--dot-teal)]",
+  red: "bg-[var(--dot-red)]",
+  orange: "bg-[var(--dot-amber)]",
+  purple: "bg-[var(--dot-violet)]",
+  gray: "bg-[var(--dot-gray)]",
 };
-const RISK_BADGE: Record<CardAction["risk"], { text: string; cls: string }> = {
-  L1: { text: "L1 直接执行", cls: "bg-tag-green text-tag-green-ink" },
-  L2: { text: "L2 需确认", cls: "bg-tag-blue text-tag-blue-ink" },
-  L3: { text: "L3 高风险", cls: "bg-tag-red text-tag-red-ink" },
+const RISK_BADGE: Record<CardAction["risk"], { text: string; dot: string }> = {
+  L1: { text: "L1 直接执行", dot: DOT.green },
+  L2: { text: "L2 需确认", dot: DOT.blue },
+  L3: { text: "L3 高风险", dot: DOT.red },
 };
 
 type Local = { status: string; error?: string | null; href?: string | null; note?: string | null };
 
-const BTN = "h-7 rounded-md px-3 text-[13px] disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm";
+const BTN = "h-[30px] rounded-[7px] px-3 text-[12.5px] font-medium disabled:opacity-45 pointer-coarse:h-10 pointer-coarse:text-sm";
 
 function useRemaining(until: string | null | undefined) {
   const [now, setNow] = useState(() => Date.now());
@@ -100,36 +101,43 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
   // 定时巡检生成的 L1 卡不直接执行，需本人确认（徽标不再写「直接执行」）；按个人信任策略免确认执行的 L2 回执单独标识
   const riskBadge =
     action.risk === "L1" && action.mode !== "direct"
-      ? { text: "L1 · 待拍板", cls: RISK_BADGE.L1.cls }
+      ? { text: "L1 · 待拍板", dot: DOT.green }
       : action.trusted
-        ? { text: "L2 · 信任直执", cls: "bg-tag-purple text-tag-purple-ink" }
+        ? { text: "L2 · 信任直执", dot: DOT.purple }
         : RISK_BADGE[action.risk];
   return (
     <div
-      className={cn("overflow-hidden rounded-lg border border-line bg-white shadow-card", fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full")}
+      onPointerMove={updateSpotlightCoords}
+      className={cn(
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-white shadow-card",
+        fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full",
+      )}
       data-ai-action={action.name}
       data-ai-risk={action.risk}
       data-ai-status={status}
       data-ai-trusted={action.trusted ? "" : undefined}
       data-ai-source={action.source ?? undefined}
     >
-      <div className="h-1" style={{ backgroundColor: STRIP[color] }} />
-      <div className="p-3">
+      <div className="p-3.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1 text-[11px] text-ink-3">
-            <Sparkles className="size-3 shrink-0 text-accent" />
+          <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
+            <Sparkles className="size-3 shrink-0 text-ink" />
             <span className="truncate">AI · {draft.kindLabel}</span>
-            <span className={cn("shrink-0 rounded px-1 py-px text-[10px]", riskBadge.cls)}>{riskBadge.text}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[10.5px] font-medium text-ink-2">
+              <span className={cn("size-[6px] rounded-full", riskBadge.dot)} aria-hidden />
+              {riskBadge.text}
+            </span>
           </span>
-          <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[11px]", STATUS_CLS[color])} data-ai-status-label>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2" data-ai-status-label>
+            <span className={cn("size-[7px] rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
             {statusLabel}
           </span>
         </div>
-        <div className="mt-1 break-words text-[14px] font-semibold leading-snug text-ink">{card.title}</div>
+        <div className="mt-1.5 break-words text-[14.5px] font-semibold leading-snug text-ink">{card.title}</div>
         {action.trusted && (
-          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-tag-purple px-2 py-1 text-xs text-tag-purple-ink" data-ai-trusted-badge>
-            <Zap className="mt-px size-3.5 shrink-0" />
-            <span className="min-w-0 break-words">⚡ 已按个人信任策略自动执行（L2 免确认，执行前已按你的当前权限二次校验）</span>
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] border border-line bg-panel-soft px-2.5 py-1.5 text-xs text-ink-2" data-ai-trusted-badge>
+            <Zap className="mt-0.5 size-3.5 shrink-0 text-[var(--dot-violet)]" />
+            <span className="min-w-0 break-words">已按个人信任策略自动执行（L2 免确认，执行前已按你的当前权限二次校验）</span>
           </div>
         )}
         {action.notice && (
@@ -239,21 +247,28 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
               />
             )}
             {strong && (
-              <label className="flex items-start gap-2 text-xs text-ink-2">
-                <input type="checkbox" className="mt-px size-3.5 shrink-0 accent-[#e03e3e]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-ai-strong-ack />
+              <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-panel-soft/70 px-2.5 py-2 text-xs text-ink-2">
+                <input type="checkbox" className="mt-0.5 size-3.5 shrink-0 accent-[var(--dot-red)]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-ai-strong-ack />
                 <span className="min-w-0 break-words">我已核对以上内容，确认执行这项高风险操作</span>
               </label>
             )}
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 disabled={!canSubmit}
                 onClick={confirm}
-                className={cn(BTN, "flex-1 font-medium text-white", strong ? "bg-danger hover:opacity-90" : "bg-accent hover:bg-accent-hover")}
+                className={cn(
+                  BTN,
+                  "flex-1",
+                  strong
+                    ? "bg-[#b83b3b] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-[175ms] hover:brightness-110 active:scale-[0.96]"
+                    : "oa-btn-obsidian",
+                )}
                 data-ai-confirm
               >
                 {status === "FAILED" ? "重新确认" : action.decision ? (decision === "approve" ? "确认同意" : "确认驳回") : (action.confirmLabel ?? "确认执行")}
               </button>
-              <button disabled={pending} onClick={cancel} className={cn(BTN, "flex-1 border border-line-strong text-ink hover:bg-hover")} data-ai-cancel>
+              <button type="button" disabled={pending} onClick={cancel} className={cn(BTN, "oa-btn-keycap flex-1 text-ink-2")} data-ai-cancel>
                 取消
               </button>
             </div>
@@ -262,15 +277,15 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
         {(showLink || showUndo || undoExpired) && (
           <div className="mt-2.5 flex items-center gap-2 border-t border-line pt-2.5">
             {showLink && (
-              <Link href={href!} className={cn(BTN, "flex flex-1 items-center justify-center gap-1 border border-line-strong text-ink-2 hover:bg-hover")} data-ai-open>
+              <Link href={href!} className={cn(BTN, "oa-btn-keycap flex flex-1 items-center justify-center gap-1 text-ink-2")} data-ai-open>
                 查看
                 <ArrowUpRight className="size-3.5" />
               </Link>
             )}
             {showUndo && (
-              <button disabled={pending} onClick={undo} className={cn(BTN, "flex flex-1 items-center justify-center gap-1 border border-line-strong text-ink hover:bg-hover")} data-ai-undo>
+              <button type="button" disabled={pending} onClick={undo} className={cn(BTN, "oa-btn-keycap flex flex-1 items-center justify-center gap-1 text-ink")} data-ai-undo>
                 <RotateCcw className="size-3.5" />
-                撤销 <span className="tabular-nums text-ink-3">{mmss(remaining)}</span>
+                撤销 <span className="font-mono tabular-nums text-ink-3">{mmss(remaining)}</span>
               </button>
             )}
             {undoExpired && !showUndo && <span className="shrink-0 text-xs text-ink-3">已超过 10 分钟撤销时限</span>}

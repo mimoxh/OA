@@ -101,44 +101,44 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               type="button"
               onClick={() => browser.activateTab(tab.id)}
               className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
-                active ? "bg-active text-ink font-medium" : "text-ink-2 hover:bg-hover hover:text-ink",
+                "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors duration-[70ms]",
+                active ? "border border-line bg-white font-semibold text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
                 tab.sleeping && !active && "opacity-75",
               )}
             >
               <span className="relative flex size-5 shrink-0 items-center justify-center">
                 <WebFavicon url={tab.url} faviconUrl={tab.faviconUrl} size={18} />
                 {tab.loading && (
-                  <span className="absolute -inset-0.5 rounded border border-accent/60 animate-pulse" aria-hidden />
+                  <span className="absolute -inset-0.5 rounded border border-ink/40 animate-pulse" aria-hidden />
                 )}
               </span>
-              <span className="min-w-0 flex-1 truncate text-[12.5px]">{tab.title}</span>
+              <span className="min-w-0 flex-1 truncate text-[14.5px]">{tab.title}</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => browser.activateTab(tab.id)}
-              className="flex w-full flex-col items-center gap-0.5 py-1"
+              className="flex w-full flex-col items-center gap-1 py-1"
             >
               <span
                 className={cn(
-                  "relative flex size-9 items-center justify-center rounded-lg transition-colors",
-                  active ? "bg-active ring-1 ring-accent/30" : "hover:bg-hover",
+                  "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-colors duration-[70ms]",
+                  active ? "border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "hover:bg-hover",
                   tab.sleeping && !active && "opacity-75",
                 )}
               >
                 <WebFavicon url={tab.url} faviconUrl={tab.faviconUrl} size={20} />
                 {tab.loading && (
                   <span
-                    className="absolute inset-0 rounded-lg ring-2 ring-accent/50 animate-pulse"
+                    className="absolute inset-0 rounded-[9px] ring-2 ring-ink/30 animate-pulse"
                     aria-hidden
                   />
                 )}
               </span>
               <span
                 className={cn(
-                  "max-w-full truncate px-0.5 text-[11px] leading-tight",
-                  active ? "font-medium text-ink" : "text-ink-2",
+                  "max-w-full truncate px-0.5 text-[12px] leading-tight",
+                  active ? "font-semibold text-ink" : "font-medium text-ink-3",
                 )}
               >
                 {tab.title}

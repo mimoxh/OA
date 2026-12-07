@@ -344,7 +344,7 @@ export function GraphView({
               {/* 左下角统计与图例 */}
               <div className="pointer-events-none absolute bottom-3 left-3 flex max-w-[calc(100%-24px)] flex-col items-start gap-1.5">
                 {legend.length > 0 && (
-                  <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-line bg-white/92 px-2.5 py-1.5 text-[11px] text-ink-2 shadow-card backdrop-blur-xs">
+                  <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[8px] border border-line bg-white px-2.5 py-1.5 text-[11.5px] text-ink-2 shadow-card">
                     {legend.map((item) => (
                       <span key={item.key} className="flex items-center gap-1.5">
                         <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
@@ -354,7 +354,7 @@ export function GraphView({
                     ))}
                   </div>
                 )}
-                <div className="flex items-center gap-2 rounded-md border border-line bg-white/90 px-2.5 py-1 text-[11px] text-ink-3 shadow-card backdrop-blur-xs">
+                <div className="flex items-center gap-2 rounded-[8px] border border-line bg-white px-2.5 py-1 text-[11.5px] text-ink-3 shadow-card">
                   <span>{view.nodes.length} 个页面</span>
                   <span>·</span>
                   <span>{view.linkEdgeCount} 条引用</span>

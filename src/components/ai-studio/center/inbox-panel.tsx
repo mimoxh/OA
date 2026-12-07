@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertCircle, ArrowUpRight, Copy, MessageSquareText, PanelRightOpen, XCircle } from "lucide-react";
+import { AlertCircle, ArrowUpRight, CheckCircle2, Clock, Copy, Layers, MessageSquareText, PanelRightOpen, XCircle } from "lucide-react";
 import type { InboxItem } from "@/lib/ai/studio/center";
 import { STUDIO_MODULES, STUDIO_SOURCES } from "@/lib/ai/studio/center-shared";
 import { aiActionSourceMeta } from "@/lib/ai/actions/catalog";
@@ -16,15 +16,15 @@ import { refreshAiPendingCount } from "@/components/ai-studio/pending-count";
 import { cancelAiDraftAction, cancelAiPlanAction } from "@/app/(app)/messages/ai-actions";
 import { cn } from "@/lib/utils";
 
-const SOURCE_CLS: Record<string, string> = {
-  studio: "bg-tag-purple text-tag-purple-ink",
-  im: "bg-tag-blue text-tag-blue-ink",
-  schedule: "bg-tag-orange text-tag-orange-ink",
-  mcp: "bg-tag-pink text-tag-pink-ink",
+const SOURCE_DOT: Record<string, string> = {
+  studio: "bg-[var(--dot-violet)]",
+  im: "bg-[var(--dot-blue)]",
+  schedule: "bg-[var(--dot-amber)]",
+  mcp: "bg-[#c0608a]",
 };
 
 const time = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-const LINK = "inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-white px-2 text-xs text-ink-2 hover:bg-hover pointer-coarse:h-9";
+const LINK = "oa-btn-keycap inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-xs font-medium text-ink-2 hover:text-ink pointer-coarse:h-9";
 
 function ItemLinks({ item }: { item: InboxItem }) {
   const studio = useAiStudio();
@@ -75,20 +75,20 @@ export function PendingInboxPanel({
 
   return (
     <div className="min-w-0 space-y-3" data-studio-inbox>
-      <div className="space-y-1.5 rounded-lg border border-line bg-white p-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="shrink-0 text-xs font-medium text-ink-3">来源</span>
-          <FilterPills param="source" options={STUDIO_SOURCES.map((s) => ({ value: s.key, label: `${s.emoji} ${s.label}`, count: sourceCounts[s.key] ?? 0 }))} />
+      <div className="space-y-2 border-b border-line pb-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="w-8 shrink-0 text-xs font-medium text-ink-4">来源</span>
+          <FilterPills param="source" options={STUDIO_SOURCES.map((s) => ({ value: s.key, label: s.label, count: sourceCounts[s.key] ?? 0 }))} />
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="shrink-0 text-xs font-medium text-ink-3">模块</span>
-          <FilterPills param="module" options={STUDIO_MODULES.map((m) => ({ value: m.key, label: `${m.emoji} ${m.label}`, count: moduleCounts[m.key] ?? 0 }))} />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="w-8 shrink-0 text-xs font-medium text-ink-4">模块</span>
+          <FilterPills param="module" options={STUDIO_MODULES.map((m) => ({ value: m.key, label: m.label, count: moduleCounts[m.key] ?? 0 }))} />
         </div>
       </div>
 
       {items.length === 0 ? (
         <EmptyState
-          icon="🎉"
+          icon={<CheckCircle2 />}
           title={total ? "当前筛选下没有待拍板事项" : "没有待我拍板的事项"}
           description="AI 在 IM 对话、AI Studio 侧栏、定时巡检与 Hermes MCP 中生成的待确认卡片和复合计划都会汇聚到这里，就地批准或拒绝。"
         />
@@ -172,28 +172,39 @@ export function PendingInboxPanel({
                   ]}
                 >
                   <article
-                    className="min-w-0 rounded-xl border border-line bg-sidebar/60 p-2"
+                    className="min-w-0 rounded-[11px] border border-line bg-panel-soft/75 p-2.5"
                     data-inbox-item={item.id}
                     data-inbox-kind={item.kind}
                     data-inbox-source={item.source}
                     data-inbox-modules={item.modules.join(",")}
                   >
-                    <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1 px-0.5 text-[11px] text-ink-3">
-                      <span className={cn("shrink-0 rounded px-1.5 py-px", SOURCE_CLS[item.source] ?? SOURCE_CLS.im)} data-inbox-source-badge>
-                        {src.emoji} {src.label}
+                    <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2 px-1 text-[11.5px] text-ink-3">
+                      <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink-2" data-inbox-source-badge>
+                        <span className={cn("size-[7px] rounded-full", SOURCE_DOT[item.source] ?? SOURCE_DOT.im)} aria-hidden />
+                        {src.label}
                       </span>
-                      {item.kind === "plan" && <span className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">🧭 复合计划</span>}
+                      {item.kind === "plan" && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-white px-1.5 py-px text-[11px] text-ink-2">
+                          <Layers className="size-3 text-ink-4" />
+                          复合计划
+                        </span>
+                      )}
                       {item.modules.map((m) => {
                         const meta = STUDIO_MODULES.find((x) => x.key === m)!;
                         return (
-                          <span key={m} className="shrink-0 rounded bg-white px-1.5 py-px text-ink-2">
-                            {meta.emoji} {meta.label}
+                          <span key={m} className="shrink-0 rounded-[5px] border border-line bg-white px-1.5 py-px text-[11px] text-ink-3">
+                            {meta.label}
                           </span>
                         );
                       })}
                       {item.agent && <span className="min-w-0 truncate">· {item.agent.name}</span>}
-                      {item.reminder && <span className="min-w-0 truncate">· ⏰ {item.reminder.name}</span>}
-                      <span className="ml-auto shrink-0 tabular-nums" suppressHydrationWarning>
+                      {item.reminder && (
+                        <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                          · <Clock className="size-3 shrink-0" />
+                          {item.reminder.name}
+                        </span>
+                      )}
+                      <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>
                         {time(item.createdAt)}
                       </span>
                     </div>

@@ -32,13 +32,13 @@ export function SearchInput({ placeholder = "搜索…", param = "q", className 
   }, [value]);
 
   return (
-    <label className={cn("relative block w-56", className)}>
-      <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
+    <label className={cn("relative block w-60", className)}>
+      <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-4" />
       <input
         value={value}
         onChange={(e) => setValue(e.target.value)}
         placeholder={placeholder}
-        className="h-7 w-full rounded-md border border-line-strong bg-white pl-7 pr-2 text-[13px] placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
+        className="h-[33px] w-full rounded-[7px] border border-line-strong bg-white pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-[120ms] focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-8"
       />
     </label>
   );
@@ -110,25 +110,33 @@ export function FilterPills({
   const current = params.get(param) ?? "";
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {[{ value: "", label: "全部" } as { value: string; label: ReactNode; count?: number }, ...options].map((o) => (
-        <button
-          key={o.value}
-          onClick={() => {
-            const next = new URLSearchParams(params.toString());
-            if (o.value) next.set(param, o.value);
-            else next.delete(param);
-            next.delete("page");
-            router.replace(`${pathname}${next.toString() ? `?${next}` : ""}`);
-          }}
-          className={cn(
-            "flex h-7 items-center gap-1 rounded-full px-2.5 text-[13px] transition-colors",
-            current === o.value ? "bg-ink text-white" : "text-ink-2 hover:bg-hover",
-          )}
-        >
-          {o.label}
-          {o.count !== undefined && <span className="tabular-nums opacity-70">{o.count}</span>}
-        </button>
-      ))}
+      {[{ value: "", label: "全部" } as { value: string; label: ReactNode; count?: number }, ...options].map((o) => {
+        const active = current === o.value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(params.toString());
+              if (o.value) next.set(param, o.value);
+              else next.delete(param);
+              next.delete("page");
+              router.replace(`${pathname}${next.toString() ? `?${next}` : ""}`);
+            }}
+            className={cn(
+              "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-[background-color,color,transform] duration-[70ms] active:scale-[0.97]",
+              active ? "oa-obsidian-badge !font-sans" : "text-ink-2 hover:bg-hover hover:text-ink",
+            )}
+          >
+            <span>{o.label}</span>
+            {o.count !== undefined && (
+              <span className={cn("font-mono text-[11px] tabular-nums", active ? "text-white/75" : "text-ink-4")}>
+                {o.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

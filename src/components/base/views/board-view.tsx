@@ -14,6 +14,7 @@ import {
 import { copyWithToast } from "@/lib/clipboard";
 import { toSheetActions, type ActionMenuItem } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
+import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { cn } from "@/lib/utils";
 import {
@@ -161,12 +162,25 @@ export function BoardView({
     return rowHref ? items : stripRowLinkItems(items);
   };
 
+  const BOARD_DOT: Record<string, string> = {
+    default: "bg-[var(--dot-gray)]",
+    gray: "bg-[var(--dot-gray)]",
+    brown: "bg-[#8c7361]",
+    orange: "bg-[var(--dot-amber)]",
+    yellow: "bg-[var(--dot-amber)]",
+    green: "bg-[var(--dot-teal)]",
+    blue: "bg-[var(--dot-blue)]",
+    purple: "bg-[var(--dot-violet)]",
+    pink: "bg-[#c0608a]",
+    red: "bg-[var(--dot-red)]",
+  };
+
   return (
-    <div className="flex items-start gap-3 overflow-x-auto pb-3">
+    <div className="flex items-start gap-4 overflow-x-auto pb-4">
       {groups.map((g) => {
         const colKey = g.key ?? "__null";
         const isOver = overKey === (g.key ?? null);
-        const dotColor = g.color ? OPTION_COLOR_STYLE[g.color as OptionColor]?.dot : "bg-slate-400";
+        const dotColor = g.color ? (BOARD_DOT[g.color] ?? OPTION_COLOR_STYLE[g.color as OptionColor]?.dot ?? "bg-[var(--dot-gray)]") : "bg-[var(--dot-gray)]";
         return (
           <div
             key={colKey}
@@ -179,21 +193,23 @@ export function BoardView({
             onDragLeave={() => isOver && setOverKey("__none")}
             onDrop={(e) => handleDrop(e, g.key)}
             className={cn(
-              "flex w-72 shrink-0 flex-col rounded-lg border border-line bg-sidebar/60 p-2 transition-colors",
-              isOver && "border-accent bg-accent-soft/40",
+              "flex w-[288px] shrink-0 flex-col rounded-[10px] p-1.5 transition-colors duration-[120ms]",
+              isOver ? "bg-accent-soft/70 ring-1 ring-ink/20" : "bg-panel-soft/75",
             )}
           >
-            <div className="mb-2 flex items-center justify-between px-1">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className={cn("size-2 shrink-0 rounded-full", dotColor)} />
-                <span className="truncate text-xs font-semibold text-ink">{g.label}</span>
-                <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-ink-3">{serverGroups ? g.total : g.rows.length}</span>
+            <div className="mb-2.5 flex items-center justify-between px-1.5 pt-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className={cn("size-[7px] shrink-0 rounded-full", dotColor)} />
+                <span className="truncate text-[13.5px] font-semibold text-ink">{g.label}</span>
+                <span className="rounded-full bg-sunken px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-ink-3">
+                  {serverGroups ? g.total : g.rows.length}
+                </span>
               </div>
               {canWrite && (
                 <button
                   type="button"
                   onClick={() => onCreateRowWithProps(initialPropsForGroup(g.key))}
-                  className="flex size-5 items-center justify-center rounded text-ink-3 hover:bg-active hover:text-ink"
+                  className="oa-btn-ghost flex size-6 items-center justify-center rounded-[6px] text-ink-3"
                   title="在此列新建记录"
                 >
                   <Plus className="size-3.5" />
@@ -212,15 +228,16 @@ export function BoardView({
                   <div
                     data-board-card={row.id}
                     draggable={canWrite}
+                    onPointerMove={updateSpotlightCoords}
                     onDragStart={() => setDragInfo({ rowId: row.id, fromKey: g.key })}
                     onDragEnd={() => {
                       setDragInfo(null);
                       setOverKey("__none");
                     }}
                     onClick={() => onOpenRow(row.id)}
-                    className="cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-2xs transition-shadow hover:border-line-strong hover:shadow-xs"
+                    className="oa-spotlight cursor-pointer rounded-[9px] border border-line bg-white p-3"
                   >
-                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                    <div className="flex items-center gap-1.5 text-[14px] font-medium leading-snug text-ink">
                       {row.icon && <span>{row.icon}</span>}
                       <span className="min-w-0 flex-1 truncate">{row.title || "无标题"}</span>
                       <button
@@ -237,10 +254,10 @@ export function BoardView({
                       </button>
                     </div>
                     {cardFields.length > 0 && (
-                      <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                      <div className="mt-2.5 space-y-1.5 border-t border-line/70 pt-2" onClick={(e) => e.stopPropagation()}>
                         {cardFields.slice(0, 5).map((f) => (
-                          <div key={f.id} className="flex items-center gap-2 text-[11px]">
-                            <span className="w-16 shrink-0 truncate text-ink-3">{f.name}</span>
+                          <div key={f.id} className="flex items-center gap-2 text-[12px]">
+                            <span className="w-16 shrink-0 truncate text-ink-4">{f.name}</span>
                             <div className="min-w-0 flex-1">
                               <BaseCell
                                 row={row}

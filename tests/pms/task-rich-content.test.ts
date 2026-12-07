@@ -192,11 +192,11 @@ describe("pms.task 多维表格 sys_attachments 系统列聚合与单元格渲�
         }),
       );
     const filledHtml = renderCell(rowWith);
-    assert.match(filledHtml, /🖼️ 2/);
-    assert.match(filledHtml, /📄 1/);
-    assert.match(filledHtml, /📝 1/);
+    assert.match(filledHtml, /lucide-image[\s\S]*?<span[^>]*>2<\/span>/);
+    assert.match(filledHtml, /lucide-file\b[\s\S]*?<span[^>]*>1<\/span>/);
+    assert.match(filledHtml, /lucide-file-text[\s\S]*?<span[^>]*>1<\/span>/);
     const emptyHtml = renderCell(rowEmpty);
     assert.match(emptyHtml, /data-task-attachments-cell="empty"/);
-    assert.doesNotMatch(emptyHtml, /🖼️|📄|📝/);
+    assert.doesNotMatch(emptyHtml, /lucide-image|lucide-file/);
   });
 });

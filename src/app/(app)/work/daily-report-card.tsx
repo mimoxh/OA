@@ -9,7 +9,6 @@ import {
   Copy,
   FolderKanban,
   ListTodo,
-  Loader2,
   Megaphone,
   Pin,
   RefreshCw,
@@ -20,6 +19,7 @@ import {
 } from "lucide-react";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useAiStream } from "@/components/ai/use-ai-stream";
 import { AgentSelect, useAssistAgents } from "@/components/ai/agent-select";
 import { dailyReportText, type DailyReportData } from "@/lib/ai/daily-report-data";
@@ -35,20 +35,30 @@ const VISIBLE = 5;
 
 type SectionKey = "tasks" | "approvals" | "events" | "projects" | "announcements";
 
-const SECTIONS: Record<SectionKey, { title: string; icon: LucideIcon; color: string; href: string; empty: string }> = {
-  tasks: { title: "待办任务", icon: ListTodo, color: "#2383e2", href: "/pms/my-tasks", empty: "没有未完成的任务" },
-  approvals: { title: "待我审批", icon: Stamp, color: "#448361", href: "/oa/approvals", empty: "没有待审批事项" },
-  events: { title: "今日日程", icon: CalendarDays, color: "#9065b0", href: "/oa/calendar?view=week", empty: "今天没有日程安排" },
-  projects: { title: "项目动态", icon: FolderKanban, color: "#cb912f", href: "/pms", empty: "今天项目里还没有更新" },
-  announcements: { title: "公告", icon: Megaphone, color: "#d9730d", href: "/oa/announcements", empty: "暂无公告" },
+const SECTIONS: Record<SectionKey, { title: string; icon: LucideIcon; href: string; empty: string; emptyHint: string }> = {
+  tasks: { title: "我的任务", icon: ListTodo, href: "/pms/tasks", empty: "没有未完成的任务", emptyHint: "当前指派任务已全部完成" },
+  approvals: { title: "待我审批", icon: Stamp, href: "/oa/approvals", empty: "暂无待我审批事项", emptyHint: "所有审批流程均已处理完毕" },
+  events: { title: "今日日程", icon: CalendarDays, href: "/oa/calendar?view=week", empty: "今天没有日程安排", emptyHint: "适合专注推进手头工作" },
+  projects: { title: "项目动态", icon: FolderKanban, href: "/pms", empty: "今天项目里还没有更新", emptyHint: "项目任务流转后会在此同步" },
+  announcements: { title: "公告", icon: Megaphone, href: "/oa/announcements", empty: "暂无公告", emptyHint: "最新公司通知将展示于此" },
 };
 
 const anchorId = (k: SectionKey) => `daily-report-${k}`;
 
 const metaOf = (map: Record<string, StatusMeta>, key: string, label: string): StatusMeta => map[key] ?? { label, color: "gray" };
 
+function ApprovalEmptyMark() {
+  return (
+    <svg width="36" height="36" viewBox="0 0 44 44" fill="none" className="text-ink-4" aria-hidden>
+      <circle cx="22" cy="22" r="16" stroke="currentColor" strokeWidth="1.25" strokeDasharray="3 3" />
+      <path d="M17.5 22.3L20.6 25.3L26.8 18.8" stroke="var(--dot-teal)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /**
- * 工作台智能日报：数字概览与各分区明细由服务端按本人权限取数后直接渲染；
+ * 工作台智能日报（曜石冷银单层去盒化排布）：
+ * 数字概览与各分区明细由服务端按本人权限取数后直接渲染；
  * 有 AI 权限且有可用助手时，额外提供流式生成的「AI 总结 / 今日建议」。
  */
 export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: DailyReportData; canUseAi: boolean; initialCollapsed: boolean }) {
@@ -83,14 +93,14 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
           `今日已完成 ${tasks.doneToday} 项`
         ),
     },
-    approvals && { key: "approvals" as const, label: "待我审批", value: approvals.count, hint: approvals.count ? "等待你处理" : "已全部处理" },
+    approvals && { key: "approvals" as const, label: "待我审批", value: approvals.count, hint: approvals.count ? "等待你拍板" : "已全部处理" },
     events && {
       key: "events" as const,
       label: "今日日程",
       value: events.count,
-      hint: !events.count ? "今天没有日程" : nextEvent ? `${nextEvent.state === "ongoing" ? "进行中" : "下一个"} ${nextEvent.time} ${nextEvent.title}` : "今日日程已结束",
+      hint: !events.count ? "今天没有日程" : nextEvent ? `${nextEvent.state === "ongoing" ? "进行中" : "下一场"} ${nextEvent.time}` : "今日日程已结束",
     },
-    announcements && { key: "announcements" as const, label: "未读公告", value: announcements.unread, hint: announcements.unread ? "有新公告待阅读" : "全部已读" },
+    announcements && { key: "announcements" as const, label: "未读公告", value: announcements.unread, hint: announcements.unread ? "有新公告待阅" : "全部已读" },
   ].filter((s) => !!s);
 
   const sections: { key: SectionKey; count: number; more: number; empty: boolean; body: ReactNode }[] = [];
@@ -104,17 +114,25 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
         const p = metaOf(TASK_PRIORITY, t.priorityKey, t.priority);
         const s = metaOf(TASK_STATUS, t.statusKey, t.status);
         return (
-          <Row key={t.id} href={t.href} lead={t.projectIcon} title={t.title} data-daily-item="task">
-            <Tag color={p.color}>优先级 {p.label}</Tag>
-            <Tag color={s.color}>{s.label}</Tag>
-            {t.overdue ? (
-              <Tag color="red">已逾期 · {t.due}</Tag>
-            ) : t.dueToday ? (
-              <Tag color="orange">今日到期</Tag>
-            ) : (
-              t.due && <span>{t.due}截止</span>
-            )}
-            <span className="min-w-0 truncate">{t.project}</span>
+          <Row
+            key={t.id}
+            href={t.href}
+            title={t.title}
+            trailing={
+              <span className="flex shrink-0 items-center gap-3">
+                <Tag color={s.color} className="max-sm:hidden">{s.label}</Tag>
+                <Tag color={p.color}>{p.label}</Tag>
+                {t.due && (
+                  <span className={cn("font-mono text-[12px] tabular-nums", t.overdue ? "font-medium text-danger" : t.dueToday ? "text-[var(--dot-amber)]" : "text-ink-3")}>
+                    {t.due}
+                  </span>
+                )}
+              </span>
+            }
+            data-daily-item="task"
+          >
+            <span className="truncate">{t.project}</span>
+            {t.overdue && <span className="font-medium text-danger">· 已逾期</span>}
           </Row>
         );
       }),
@@ -126,10 +144,15 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
       empty: !approvals.items.length,
       more: approvals.count - Math.min(VISIBLE, approvals.items.length),
       body: approvals.items.slice(0, VISIBLE).map((a) => (
-        <Row key={a.id} href={a.href} lead={a.flowIcon} title={a.title} data-daily-item="approval">
+        <Row
+          key={a.id}
+          href={a.href}
+          title={a.title}
+          trailing={<span className="shrink-0 font-mono text-[12px] tabular-nums text-ink-4">{a.createdAt}</span>}
+          data-daily-item="approval"
+        >
           <Tag color="blue">{a.flow}</Tag>
           <span>发起人 {a.applicant}</span>
-          <span>{a.createdAt}</span>
         </Row>
       )),
     });
@@ -143,12 +166,12 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
         <Row
           key={e.id}
           href={e.href}
-          lead={<span className="mt-0.5 block h-4 w-1 rounded-full" style={{ backgroundColor: e.color }} />}
+          lead={<span className="mt-1 block h-4 w-[3px] rounded-full" style={{ backgroundColor: e.color }} />}
           title={e.title}
           muted={e.state === "ended"}
+          trailing={<span className="shrink-0 font-mono text-[12px] tabular-nums text-ink-3">{e.time}</span>}
           data-daily-item="event"
         >
-          <Tag color={e.state === "ongoing" ? "green" : "gray"}>{e.time}</Tag>
           {e.state === "ongoing" && <Tag color="green">进行中</Tag>}
           {e.state === "ended" && <span>已结束</span>}
           {e.location && <span className="min-w-0 truncate">{e.location}</span>}
@@ -163,14 +186,26 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
       more: projects.updates.length - Math.min(VISIBLE, projects.updates.length),
       body: (
         <>
-          <p className="px-2 pb-1 text-[11px] text-ink-3">进行中的项目 {projects.active} 个 · 今日更新的任务</p>
+          <p className="px-2 pt-2 pb-1 text-[12px] text-ink-4">
+            进行中的项目 <span className="font-mono tabular-nums text-ink-2">{projects.active}</span> 个 · 今日更新的任务
+          </p>
           {projects.updates.slice(0, VISIBLE).map((u) => {
             const s = metaOf(TASK_STATUS, u.statusKey, u.status);
             return (
-              <Row key={u.id} href={u.href} lead={<span className="text-[11px] tabular-nums text-ink-3">{u.time}</span>} title={u.task} data-daily-item="project">
-                <Tag color={s.color}>{s.label}</Tag>
+              <Row
+                key={u.id}
+                href={u.href}
+                title={u.task}
+                trailing={
+                  <span className="flex shrink-0 items-center gap-2.5">
+                    <Tag color={s.color}>{s.label}</Tag>
+                    <span className="font-mono text-[12px] tabular-nums text-ink-4">{u.time}</span>
+                  </span>
+                }
+                data-daily-item="project"
+              >
                 <span className="min-w-0 truncate">{u.project}</span>
-                {u.assignee && <span>{u.assignee}</span>}
+                {u.assignee && <span>· {u.assignee}</span>}
               </Row>
             );
           })}
@@ -187,48 +222,54 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
         <Row
           key={a.id}
           href={a.href}
-          lead={!a.read && <span className="mt-1.5 block size-2 rounded-full bg-accent" title="未读" />}
+          lead={!a.read ? <span className="mt-2 block size-[7px] rounded-full bg-[var(--dot-blue)]" title="未读" /> : undefined}
           title={
             <>
-              {a.pinned && <Pin className="mr-1 inline size-3 -translate-y-px fill-current text-[#d9730d]" aria-label="置顶" />}
+              {a.pinned && <Pin className="mr-1 inline size-3.5 -translate-y-px text-[var(--dot-amber)]" aria-label="置顶" />}
               {a.title}
             </>
           }
           strong={!a.read}
+          trailing={<span className="shrink-0 font-mono text-[12px] tabular-nums text-ink-4">{a.publishedAt}</span>}
           data-daily-item="announcement"
         >
           <Tag color={(CATEGORY_COLOR[a.category] ?? "gray") as TagColor}>{a.category}</Tag>
-          <span>{a.publishedAt}</span>
-          {!a.read && <span className="text-accent">未读</span>}
+          {!a.read && <span className="font-medium text-ink">未读</span>}
         </Row>
       )),
     });
 
   return (
-    <section className="mt-8 rounded-xl border border-line bg-white max-md:mt-5" data-daily-report={collapsed ? "collapsed" : "expanded"}>
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-          <Sparkles className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-ink">智能日报</div>
-          <div className="text-xs text-ink-3">
-            {data.date} {data.weekday} · 只包含你有权查看的数据
-          </div>
+    <section className="mt-6 max-md:mt-4" data-daily-report={collapsed ? "collapsed" : "expanded"}>
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles className="size-4 shrink-0 text-ink" />
+          <h2 className="text-[14.5px] font-semibold tracking-[-0.01em] text-ink">今日速览</h2>
+          <span className="text-[12.5px] text-ink-4 max-sm:hidden">· 仅展示本人权限范围内的数据</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <Btn onClick={copy} icon={<Copy className="size-3.5" />}>
-            复制
-          </Btn>
-          <Btn onClick={() => setDailyReportCollapsed(!collapsed)} icon={<ChevronUp className={cn("size-3.5 transition-transform", collapsed && "rotate-180")} />}>
-            {collapsed ? "展开" : "收起"}
-          </Btn>
+          <Button size="xs" variant="default" onClick={copy}>
+            <Copy className="size-3" />
+            复制日报
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => setDailyReportCollapsed(!collapsed)}>
+            <ChevronUp className={cn("size-3.5 transition-transform duration-[220ms]", collapsed && "rotate-180")} />
+            {collapsed ? "展开明细" : "收起"}
+          </Button>
         </div>
       </div>
 
-      <div className="space-y-3 border-t border-line px-4 pt-3 pb-4">
+      <div className="space-y-6">
+        {/* 精简指标条：单层水平分隔，无厚重花哨横幅 */}
         {stats.length > 0 && (
-          <div className={cn("grid gap-2.5", stats.length === 1 ? "grid-cols-1" : "grid-cols-2", STAT_COLS[stats.length])} data-daily-stats>
+          <div
+            className={cn(
+              "grid divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-panel-soft/55 sm:divide-y-0 sm:divide-x",
+              stats.length === 1 ? "grid-cols-1" : "grid-cols-2",
+              STAT_COLS[stats.length],
+            )}
+            data-daily-stats
+          >
             {stats.map((s) => {
               const m = SECTIONS[s.key];
               const Icon = m.icon;
@@ -238,16 +279,16 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
                   type="button"
                   onClick={() => jump(s.key)}
                   aria-label={`${s.label} ${s.value}，查看明细`}
-                  className="min-w-0 rounded-lg border border-line bg-white px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-sidebar"
+                  className="oa-row-hover min-w-0 px-4 py-3 text-left"
                 >
-                  <span className="flex items-center gap-1.5 text-xs text-ink-2">
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded" style={{ backgroundColor: `${m.color}1f`, color: m.color }}>
-                      <Icon className="size-3" />
-                    </span>
+                  <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink-3">
+                    <Icon className="size-3.5 shrink-0 text-ink-4" />
                     {s.label}
                   </span>
-                  <span className="mt-2 block text-[26px] font-semibold leading-none tabular-nums text-ink">{s.value}</span>
-                  <span className="mt-2 flex min-h-[18px] min-w-0 flex-wrap items-center gap-1 text-[11px] leading-[18px] text-ink-3">
+                  <span className="mt-1.5 block font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] tabular-nums text-ink">
+                    {s.value}
+                  </span>
+                  <span className="mt-1.5 flex min-h-[18px] min-w-0 flex-wrap items-center gap-2 text-[12px] text-ink-3">
                     {typeof s.hint === "string" ? <span className="min-w-0 truncate">{s.hint}</span> : s.hint}
                   </span>
                 </button>
@@ -256,9 +297,9 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
           </div>
         )}
 
-        <div className={cn("space-y-3", collapsed && "hidden")}>
+        <div className={cn("space-y-6", collapsed && "hidden")}>
           {canUseAi && <AiSummary ai={ai} />}
-          <div className="grid grid-cols-1 gap-3 min-[641px]:grid-cols-2" data-daily-sections>
+          <div className="grid grid-cols-1 gap-x-10 gap-y-8 min-[820px]:grid-cols-2" data-daily-sections>
             {sections.map((s, i) => {
               const m = SECTIONS[s.key];
               const Icon = m.icon;
@@ -269,35 +310,41 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
                   id={anchorId(s.key)}
                   aria-label={m.title}
                   className={cn(
-                    "flex min-w-0 scroll-mt-20 flex-col rounded-lg border border-line bg-white transition-shadow duration-500",
-                    wide && "min-[641px]:col-span-2",
-                    flash === s.key && "ring-2 ring-accent/40",
+                    "flex min-w-0 scroll-mt-20 flex-col rounded-[8px] transition-shadow duration-500",
+                    wide && "min-[820px]:col-span-2",
+                    flash === s.key && "ring-2 ring-ink/20",
                   )}
                 >
-                  <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md" style={{ backgroundColor: `${m.color}1f`, color: m.color }}>
-                      <Icon className="size-3.5" />
-                    </span>
-                    <span className="text-[13px] font-semibold text-ink">{m.title}</span>
-                    {s.count > 0 && <span className="rounded-full bg-hover px-1.5 text-[11px] leading-4 tabular-nums text-ink-2">{s.count}</span>}
-                    <Link href={m.href} className="ml-auto flex shrink-0 items-center gap-0.5 text-xs text-ink-3 hover:text-ink">
+                  <div className="flex items-center gap-2 border-b border-line pb-2.5">
+                    <Icon className="size-4 shrink-0 text-ink-3" />
+                    <span className="text-[14px] font-semibold tracking-[-0.01em] text-ink">{m.title}</span>
+                    {s.count > 0 && (
+                      <span className="rounded-full bg-sunken px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-ink-2">
+                        {s.count}
+                      </span>
+                    )}
+                    <Link
+                      href={m.href}
+                      className="group ml-auto flex shrink-0 items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                    >
                       全部
-                      <ArrowRight className="size-3" />
+                      <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
                     </Link>
                   </div>
-                  <div className="flex-1 px-1.5 pb-1.5">
+                  <div className="flex-1 divide-y divide-line">
                     {s.empty ? (
-                      <div className="flex min-h-[84px] flex-col items-center justify-center gap-1.5 text-[13px] text-ink-3" data-daily-empty={s.key}>
-                        <Icon className="size-5 opacity-40" />
-                        {m.empty}
+                      <div className="flex min-h-[116px] flex-col items-center justify-center gap-1.5 py-5 text-center" data-daily-empty={s.key}>
+                        {s.key === "approvals" ? <ApprovalEmptyMark /> : <Icon className="size-5 stroke-[1.5] text-ink-4" />}
+                        <span className="text-[13.5px] font-medium text-ink-2">{m.empty}</span>
+                        <span className="text-[12px] text-ink-4">{m.emptyHint}</span>
                       </div>
                     ) : (
                       s.body
                     )}
                   </div>
                   {s.more > 0 && (
-                    <Link href={m.href} className="mx-3.5 mb-2.5 self-start text-xs text-accent hover:underline">
-                      还有 {s.more} 项，查看全部
+                    <Link href={m.href} className="mt-2 self-start text-[12.5px] font-medium text-ink-3 hover:text-ink">
+                      还有 <span className="font-mono tabular-nums">{s.more}</span> 项，查看全部 →
                     </Link>
                   )}
                 </section>
@@ -315,57 +362,54 @@ const STAT_COLS: Record<number, string> = { 1: "sm:grid-cols-1", 2: "sm:grid-col
 function AiSummary({ ai }: { ai: ReturnType<typeof useAiStream> }) {
   const { agents, agentId, setAgentId } = useAssistAgents();
   const streaming = ai.status === "streaming";
-  // 没有可用助手（或列表尚未加载）时不显示 AI 总结，卡片其余部分照常显示
   if (!agents?.length) return null;
   const generate = () => ai.start(ENDPOINT, { agentId });
   return (
-    <div className="rounded-lg border border-[#d3e5ef] bg-[#f5f9fd] px-3.5 py-3" data-daily-ai aria-live="polite">
+    <div className="rounded-[10px] border border-line bg-panel-soft/75 px-4 py-3.5" data-daily-ai aria-live="polite">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-          <Sparkles className="size-3.5 text-accent" />
-          AI 总结 · 今日建议
+        <span className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
+          <Sparkles className="size-3.5 text-ink" />
+          AI 摘要与今日建议
         </span>
-        {streaming && (
-          <span className="flex items-center gap-1 text-xs text-ink-3">
-            <Loader2 className="size-3 animate-spin" />
-            生成中…
-          </span>
-        )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {streaming && <span className="oa-shimmer-text text-[12.5px] font-medium">正在整理今日要点…</span>}
+        <span className="ml-auto flex shrink-0 items-center gap-2">
           <AgentSelect agents={agents} value={agentId} onChange={setAgentId} disabled={streaming} />
           {streaming ? (
-            <Btn onClick={ai.stop} icon={<Square className="size-3 fill-current" />}>
+            <Button size="xs" variant="default" onClick={ai.stop}>
+              <Square className="size-3 fill-current" />
               停止
-            </Btn>
+            </Button>
           ) : ai.status === "idle" ? (
-            <Btn primary onClick={generate} icon={<Sparkles className="size-3.5" />}>
-              生成
-            </Btn>
+            <Button size="xs" variant="primary" onClick={generate}>
+              <Sparkles className="size-3" />
+              生成建议
+            </Button>
           ) : (
-            <Btn onClick={generate} icon={<RefreshCw className="size-3.5" />}>
+            <Button size="xs" variant="default" onClick={generate}>
+              <RefreshCw className="size-3" />
               重新生成
-            </Btn>
+            </Button>
           )}
         </span>
       </div>
-      <div className="mt-1.5 text-[13px] leading-6 text-ink">
+      <div className="mt-2 text-[14px] leading-relaxed text-ink-2">
         {ai.text.trim() ? (
           <SimpleMarkdown source={ai.text} streaming={streaming} compact className="[&_ol]:my-1 [&_p]:my-1 [&_ul]:my-1" />
         ) : ai.status === "idle" ? (
-          <p className="text-ink-3">让 AI 根据下面的数据，用几句话总结今天的情况，并给出优先处理的建议。</p>
+          <p className="text-[13.5px] text-ink-3">基于今日待办任务、审批与日程，生成简洁的优先级执行建议。</p>
         ) : streaming ? (
-          <p className="text-ink-3">正在分析今天的数据…</p>
+          <p className="oa-shimmer-text text-[13.5px]">正在分析今日待办与节奏…</p>
         ) : null}
-        {ai.status === "stopped" && <p className="text-xs text-ink-3">已停止生成</p>}
-        {ai.status === "error" && <p className="text-xs text-danger">{ai.error}</p>}
+        {ai.status === "stopped" && <p className="mt-1 text-xs text-ink-3">已停止生成</p>}
+        {ai.status === "error" && <p className="mt-1 text-xs text-danger">{ai.error}</p>}
       </div>
     </div>
   );
 }
 
-function Tag({ color, children }: { color: TagColor; children: ReactNode }) {
+function Tag({ color, children, className }: { color: TagColor; children: ReactNode; className?: string }) {
   return (
-    <Badge color={color} className="h-[18px] px-1.5 text-[11px]">
+    <Badge color={color} className={cn("text-[12px]", className)}>
       {children}
     </Badge>
   );
@@ -377,6 +421,7 @@ function Row({
   title,
   strong,
   muted,
+  trailing,
   children,
   ...rest
 }: {
@@ -385,32 +430,21 @@ function Row({
   title: ReactNode;
   strong?: boolean;
   muted?: boolean;
+  trailing?: ReactNode;
   children: ReactNode;
   "data-daily-item"?: string;
 }) {
   return (
-    <Link href={href} className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover" {...rest}>
-      <span className="flex w-6 shrink-0 justify-center text-[15px] leading-5">{lead}</span>
+    <Link href={href} className="oa-row-hover group flex items-center gap-2.5 px-2 py-2.5" {...rest}>
+      {lead && <span className="flex w-3 shrink-0 justify-center">{lead}</span>}
       <span className="min-w-0 flex-1">
-        <span className={cn("block truncate text-[13px] leading-5", muted ? "text-ink-3" : "text-ink", strong && "font-semibold")}>{title}</span>
-        <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-[18px] text-ink-3">{children}</span>
+        <span className={cn("block truncate text-[14px] leading-snug", muted ? "text-ink-3" : "text-ink", strong ? "font-semibold" : "font-medium")}>
+          {title}
+        </span>
+        <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">{children}</span>
       </span>
+      {trailing}
+      <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
     </Link>
-  );
-}
-
-function Btn({ onClick, icon, children, primary }: { onClick: () => void; icon?: ReactNode; children: ReactNode; primary?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "flex h-8 shrink-0 items-center gap-1 rounded-md px-3 text-[13px] pointer-coarse:h-9",
-        primary ? "bg-accent font-medium text-white hover:bg-accent-hover" : "border border-line-strong bg-white text-ink hover:bg-hover",
-      )}
-    >
-      {icon}
-      {children}
-    </button>
   );
 }

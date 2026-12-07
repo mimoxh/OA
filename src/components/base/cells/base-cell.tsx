@@ -8,9 +8,12 @@ import {
   CheckSquare,
   Clock,
   ExternalLink,
+  File as FileIcon,
   FileBox,
+  FileText,
   FunctionSquare,
   Hash,
+  Image as ImageIcon,
   Link2,
   ListChecks,
   MessageSquareText,
@@ -29,7 +32,6 @@ import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import { displayDateCell, formatDateCell, localDay, parseDateCell } from "@/lib/docs/database/date-cells";
 import {
-  OPTION_COLOR_STYLE,
   type OptionColor,
   type PersonOption,
   type PropertyValue,
@@ -87,10 +89,31 @@ export function FieldTypeIcon({ type, fieldId, className = "size-3.5" }: { type:
   }
 }
 
+const OPTION_DOT_CLASS: Record<OptionColor, string> = {
+  default: "bg-[var(--dot-gray)]",
+  gray: "bg-[var(--dot-gray)]",
+  brown: "bg-[#8c7361]",
+  orange: "bg-[var(--dot-amber)]",
+  yellow: "bg-[var(--dot-amber)]",
+  green: "bg-[var(--dot-teal)]",
+  blue: "bg-[var(--dot-blue)]",
+  purple: "bg-[var(--dot-violet)]",
+  pink: "bg-[#c0608a]",
+  red: "bg-[var(--dot-red)]",
+};
+
+/** 7px 单圆点语义选项标识（告别刺眼糖果色块胶囊） */
 export function OptionPill({ name, color, onRemove }: { name: string; color: OptionColor; onRemove?: () => void }) {
-  const st = OPTION_COLOR_STYLE[color] ?? OPTION_COLOR_STYLE.default;
+  const dotCls = OPTION_DOT_CLASS[color] ?? OPTION_DOT_CLASS.default;
   return (
-    <span className={cn("inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium leading-tight", st.badge)}>
+    <span
+      className={cn(
+        "inline-flex max-w-full items-center gap-1.5 text-[12.5px] font-medium leading-tight",
+        color === "red" ? "text-[#b83b3b]" : "text-ink-2",
+        onRemove && "rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5",
+      )}
+    >
+      <span className={cn("size-[7px] shrink-0 rounded-full", dotCls)} aria-hidden />
       <span className="truncate">{name}</span>
       {onRemove && (
         <button
@@ -99,7 +122,7 @@ export function OptionPill({ name, color, onRemove }: { name: string; color: Opt
             e.stopPropagation();
             onRemove();
           }}
-          className="rounded hover:bg-black/10"
+          className="rounded text-ink-3 hover:bg-hover hover:text-ink"
           aria-label="移除选项"
         >
           <X className="size-3" />
@@ -283,14 +306,14 @@ export function BaseCell({
   if (def.type === "created_time" || def.type === "updated_time") {
     const d = new Date(String(val ?? ""));
     const label = Number.isNaN(d.getTime()) ? "" : localDay(d);
-    return <span className="text-xs text-ink-3">{label}</span>;
+    return <span className="font-mono text-[12px] tabular-nums text-ink-3">{label}</span>;
   }
 
   // 自动编号：只读的等宽序号牌
   if (def.type === "autonumber") {
     if (val === undefined) return <span className="text-xs text-ink-3">{compact ? "" : "—"}</span>;
     return (
-      <span className="inline-flex items-center rounded border border-line px-1.5 py-0.5 font-mono text-xs text-ink-2">
+      <span className="inline-flex items-center font-mono text-[12px] tabular-nums text-ink-3">
         {String(val)}
       </span>
     );
@@ -331,9 +354,10 @@ export function BaseCell({
       <Link
         href={`/messages/${row.imSource.conversationId}`}
         onClick={(e) => e.stopPropagation()}
-        className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-xs text-ink-2 hover:border-accent hover:text-accent"
+        className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-[70ms] hover:border-line-strong hover:text-ink"
       >
-        💬 查看来源对话
+        <MessageSquareText className="size-3 text-ink-3" />
+        查看来源对话
       </Link>
     );
   }
@@ -350,7 +374,7 @@ export function BaseCell({
       );
     }
     if (eff === "date") {
-      return <span className="text-xs text-ink-2">{displayDateCell(val)}</span>;
+      return <span className="font-mono text-[12px] tabular-nums text-ink-2">{displayDateCell(val)}</span>;
     }
     if (eff === "number" && typeof val === "number") {
       return <span className="font-mono text-xs text-ink">{val.toLocaleString("zh-CN", { maximumFractionDigits: 4 })}</span>;
@@ -363,10 +387,10 @@ export function BaseCell({
     const s = row.attachments;
     if (!s || s.total <= 0) return <span className="block min-h-[24px]" data-task-attachments-cell="empty" />;
     const parts = [
-      s.images > 0 ? { key: "img", label: `🖼️ ${s.images}` } : null,
-      s.files > 0 ? { key: "file", label: `📄 ${s.files}` } : null,
-      s.docs > 0 ? { key: "doc", label: `📝 ${s.docs}` } : null,
-    ].filter((x): x is { key: string; label: string } => !!x);
+      s.images > 0 ? { key: "img", icon: <ImageIcon className="size-3 text-ink-3" />, count: s.images } : null,
+      s.files > 0 ? { key: "file", icon: <FileIcon className="size-3 text-ink-3" />, count: s.files } : null,
+      s.docs > 0 ? { key: "doc", icon: <FileText className="size-3 text-ink-3" />, count: s.docs } : null,
+    ].filter((x): x is NonNullable<typeof x> => x !== null);
     return (
       <button
         type="button"
@@ -376,12 +400,13 @@ export function BaseCell({
           onOpenRow?.(row.id);
         }}
         title="点击查看任务附件与关联资料"
-        className="inline-flex min-h-[24px] max-w-full items-center gap-1 rounded-md border border-line bg-sidebar/60 px-1.5 py-0.5 text-xs text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent"
+        className="inline-flex min-h-[24px] max-w-full items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-[70ms] hover:border-line-strong hover:bg-hover hover:text-ink"
       >
         {parts.map((p, idx) => (
           <span key={p.key} className="inline-flex shrink-0 items-center gap-1">
-            {idx > 0 && <span className="text-ink-3">·</span>}
-            <span className="tabular-nums">{p.label}</span>
+            {idx > 0 && <span className="text-ink-4">·</span>}
+            {p.icon}
+            <span className="font-mono text-[11.5px] tabular-nums">{p.count}</span>
           </span>
         ))}
       </button>
@@ -464,7 +489,7 @@ export function BaseCell({
         open={editing}
         onOpenChange={(v) => canWrite && setEditing(v)}
         trigger={
-          <span className={cn("block min-h-[24px] leading-6 text-xs", parsed ? "text-ink" : "text-ink-3")}>
+          <span className={cn("block min-h-[24px] leading-6 font-mono text-[12px] tabular-nums", parsed ? "text-ink-2" : "text-ink-4")}>
             {parsed ? displayDateCell(val) : compact ? "" : "—"}
           </span>
         }

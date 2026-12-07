@@ -8,14 +8,17 @@ import {
   Download,
   ExternalLink,
   FileDown,
+  FileText,
   FolderInput,
   GitFork,
   Link2,
   Lock,
   MoreHorizontal,
+  Palette,
   Settings2,
   Star,
   StarOff,
+  Table2,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -198,7 +201,6 @@ export function DocItemMoreButton({
 export function DocHomeFavoriteRow({
   doc,
   spaceName,
-  spaceIcon,
   updatedRelative,
   canEdit,
   moveSpaces,
@@ -206,7 +208,7 @@ export function DocHomeFavoriteRow({
 }: {
   doc: DocItemMenuTarget;
   spaceName: string;
-  spaceIcon: string;
+  spaceIcon?: string;
   updatedRelative: string;
   canEdit: boolean;
   moveSpaces: readonly MoveTargetSpace[];
@@ -225,15 +227,23 @@ export function DocHomeFavoriteRow({
       <ContextMenuArea asChild getItems={getItems} options={{ contentClassName: "w-48" }}>
         <div
           data-home-fav-doc={doc.id}
-          className="group flex items-center gap-2 px-4 py-2.5 hover:bg-hover/60"
+          className="oa-row-hover group flex items-center gap-2 px-2.5 py-2.5"
         >
           <Link href={`/docs/${doc.id}`} className="flex min-w-0 flex-1 items-center gap-3">
-            <span className="text-lg leading-none">{doc.icon || (doc.kind === "database" ? "🗃️" : "📄")}</span>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{doc.title || "无标题"}</span>
-            <span className="hidden shrink-0 text-xs text-ink-3 sm:inline">
-              {spaceIcon} {spaceName}
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-line bg-panel-soft text-ink-3">
+              {doc.icon ? (
+                <span className="text-[15px] leading-none">{doc.icon}</span>
+              ) : doc.kind === "database" ? (
+                <Table2 className="size-3.5 text-[var(--dot-teal)]" />
+              ) : doc.kind === "whiteboard" ? (
+                <Palette className="size-3.5 text-[var(--dot-violet)]" />
+              ) : (
+                <FileText className="size-3.5" />
+              )}
             </span>
-            <span className="w-16 shrink-0 text-right text-xs text-ink-3 sm:w-20">{updatedRelative}</span>
+            <span className="min-w-0 flex-1 truncate text-[14.5px] font-medium text-ink">{doc.title || "无标题"}</span>
+            <span className="hidden shrink-0 text-[12.5px] text-ink-3 sm:inline">{spaceName}</span>
+            <span className="w-20 shrink-0 text-right font-mono text-[12px] tabular-nums text-ink-4">{updatedRelative}</span>
           </Link>
           <DocItemMoreButton title={doc.title || "无标题"} getItems={getItems} />
         </div>
@@ -275,16 +285,18 @@ export function DocHomeSpaceCard({
       <Link
         href={`/docs?space=${space.id}`}
         data-home-space-card={space.id}
-        className="flex gap-3 rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar"
+        className="oa-row-hover flex gap-3 rounded-[10px] border border-line bg-white p-4 hover:border-line-strong"
       >
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-hover text-2xl">{space.icon}</span>
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-[19px]">
+          {space.icon}
+        </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
+          <span className="flex items-center gap-1.5 text-[15px] font-semibold tracking-[-0.01em] text-ink">
             <span className="truncate">{space.name}</span>
-            {visibility === "PRIVATE" && <Lock className="size-3.5 shrink-0 text-ink-3" />}
+            {visibility === "PRIVATE" && <Lock className="size-3.5 shrink-0 text-ink-4" />}
           </span>
-          <span className="mt-0.5 line-clamp-2 block text-[13px] text-ink-2">{description || "暂无描述"}</span>
-          <span className="mt-2 block text-xs text-ink-3">
+          <span className="mt-0.5 line-clamp-2 block text-[13px] text-ink-3">{description || "暂无描述"}</span>
+          <span className="mt-2 block font-mono text-[12px] tabular-nums text-ink-4">
             {pageCount} 个页面 · {personal ? "仅自己可见" : `${memberCount} 位成员`}
           </span>
         </span>
@@ -329,22 +341,32 @@ export function SpaceDocRow({
       <ContextMenuArea asChild getItems={getItems} options={{ contentClassName: "w-48" }}>
         <div
           data-space-doc-row={doc.id}
-          className="group flex h-10 items-center gap-2 border-b border-line px-3 last:border-b-0 hover:bg-hover/60"
+          className="oa-row-hover group flex h-11 items-center gap-2 border-b border-line px-3 last:border-b-0"
         >
-          <Link href={`/docs/${doc.id}`} className="flex min-w-0 flex-1 items-center gap-2">
+          <Link href={`/docs/${doc.id}`} className="flex min-w-0 flex-1 items-center gap-2.5">
             {depth > 0 && <span style={{ width: depth * 20 }} className="shrink-0" />}
-            <span className="text-base leading-none">{doc.icon || (doc.kind === "database" ? "🗃️" : "📄")}</span>
-            <span className="min-w-0 flex-1 truncate text-sm text-ink">{doc.title || "无标题"}</span>
-            {doc.kind === "database" && <Badge color="blue">多维表格</Badge>}
-            {doc.kind === "whiteboard" && <Badge color="blue">白板</Badge>}
+            <span className="flex size-6 shrink-0 items-center justify-center text-ink-3">
+              {doc.icon ? (
+                <span className="text-[15px] leading-none">{doc.icon}</span>
+              ) : doc.kind === "database" ? (
+                <Table2 className="size-3.5 text-[var(--dot-teal)]" />
+              ) : doc.kind === "whiteboard" ? (
+                <Palette className="size-3.5 text-[var(--dot-violet)]" />
+              ) : (
+                <FileText className="size-3.5" />
+              )}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-ink">{doc.title || "无标题"}</span>
+            {doc.kind === "database" && <Badge color="green">多维表格</Badge>}
+            {doc.kind === "whiteboard" && <Badge color="purple">白板</Badge>}
             {doc.kind === "file" && <FormatBadge family={fileFormat?.family} label={fileFormat?.badge ?? "FILE"} />}
             {updatedBy && (
-              <span className="hidden shrink-0 items-center gap-1 text-xs text-ink-3 sm:flex">
+              <span className="hidden shrink-0 items-center gap-1.5 text-[12.5px] text-ink-3 sm:flex">
                 <Avatar name={updatedBy.name} color={updatedBy.avatarColor} size={16} />
                 {updatedBy.name}
               </span>
             )}
-            <span className="w-16 shrink-0 text-right text-xs text-ink-3 sm:w-20" title={updatedDateTime}>
+            <span className="w-20 shrink-0 text-right font-mono text-[12px] tabular-nums text-ink-4" title={updatedDateTime}>
               {updatedRelative}
             </span>
           </Link>

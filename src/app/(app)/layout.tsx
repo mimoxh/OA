@@ -32,8 +32,15 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
     <RealtimeProvider meId={user.id}>
       <BrowserProvider userId={user.id} railPins={user.railPins}>
         <AiStudioProvider enabled={hasPermission(user.permissions, "ai:use")}>
-          {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白） */}
-          <div className={desktop ? "flex h-screen overflow-hidden" : "flex min-h-screen max-md:min-h-[calc(100dvh-var(--sat))]"}>
+          {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白）；
+              桌面端采用 Linear 式单层极简外框（冷银环境底 + 右侧唯一一层内嵌纯白主画布） */}
+          <div
+            className={
+              desktop
+                ? "flex h-screen overflow-hidden bg-sidebar"
+                : "flex min-h-screen bg-sidebar md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))] max-md:bg-white"
+            }
+          >
             {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
             {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
             <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-white md:hidden" />

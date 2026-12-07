@@ -149,7 +149,7 @@ export function DesktopTopBar() {
   return (
     <header
       data-tauri-drag-region
-      className="fixed left-[var(--rail-w,4rem)] right-0 top-0 z-30 flex h-10 select-none items-center gap-0.5 border-b border-line bg-sidebar pl-2 pr-[146px]"
+      className="fixed left-[var(--rail-w,72px)] right-0 top-0 z-30 flex h-10 select-none items-center gap-0.5 bg-sidebar pl-2 pr-[146px]"
     >
       <BarButton label="后退" disabled={!history.back} onClick={() => window.history.back()}>
         <ArrowLeft />
@@ -164,11 +164,11 @@ export function DesktopTopBar() {
         <button
           type="button"
           onClick={() => openCommandPalette()}
-          className="flex h-7 w-full max-w-[460px] items-center gap-2 rounded-md border border-line bg-white px-2.5 text-[13px] text-ink-3 shadow-card transition-colors hover:border-line-strong hover:text-ink-2"
+          className="oa-btn-keycap flex h-7 w-full max-w-[460px] items-center gap-2 rounded-[7px] px-2.5 text-[13px] text-ink-3"
         >
           <Search className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-left">搜索消息、文档、联系人、应用</span>
-          <kbd className="shrink-0 rounded border border-line bg-sidebar px-1 font-sans text-[11px] leading-4">Ctrl K</kbd>
+          <kbd className="shrink-0 rounded border border-line bg-sunken px-1 font-mono text-[10.5px] leading-4 tabular-nums">Ctrl K</kbd>
         </button>
       </div>
       <WorkspaceStatus />

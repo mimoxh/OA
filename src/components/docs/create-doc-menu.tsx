@@ -40,11 +40,11 @@ const CREATE_ICONS: CreateDocMenuIcons = {
 };
 
 const ICON_BADGE_TONE: Record<CreateDocActionKey, string> = {
-  "new-page": "bg-accent-soft text-accent",
-  "new-database": "bg-tag-green/70 text-tag-green-ink",
-  "new-whiteboard": "bg-tag-purple/70 text-tag-purple-ink",
-  upload: "text-ink-2",
-  import: "text-ink-2",
+  "new-page": "border border-line bg-panel-soft text-ink",
+  "new-database": "border border-line bg-panel-soft text-[var(--dot-teal)]",
+  "new-whiteboard": "border border-line bg-panel-soft text-[var(--dot-violet)]",
+  upload: "text-ink-3",
+  import: "text-ink-3",
 };
 
 export type CreateDocMenuProps = {
@@ -512,11 +512,11 @@ export function CreateDocMenu({
                 returnFocusOnCloseRef.current = true;
               }}
               onClick={(e) => e.stopPropagation()}
-              className="z-50 min-w-56 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-lg border border-line/80 bg-white p-1.5 text-sm shadow-pop animate-pop-in focus:outline-none"
+              className="oa-pop-panel z-50 min-w-60 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-[11px] border border-line bg-white p-1.5 text-[13.5px] shadow-pop focus:outline-none"
             >
               <div ref={menuRef} role="menu" aria-label={resolvedAriaLabel} onKeyDown={onMenuKeyDown}>
                 {parentId && (
-                  <div className="px-2 pb-1 pt-0.5 text-[11px] font-medium text-ink-3">在当前页面下新建</div>
+                  <div className="px-2 pb-1 pt-0.5 text-[11px] font-medium text-ink-4">在当前页面下新建</div>
                 )}
                 {menuItems.map((item) => {
                   if (item.kind === "separator") {
@@ -525,7 +525,7 @@ export function CreateDocMenu({
                   if (item.kind !== undefined && item.kind !== "item") return null;
                   const meta = CREATE_DOC_ITEM_META[item.key as CreateDocActionKey];
                   const isPrimaryGroup = meta?.group === "create";
-                  const tone = ICON_BADGE_TONE[item.key as CreateDocActionKey] ?? "text-ink-2";
+                  const tone = ICON_BADGE_TONE[item.key as CreateDocActionKey] ?? "text-ink-3";
 
                   return (
                     <button
@@ -540,23 +540,23 @@ export function CreateDocMenu({
                         handleSelectAction(item.key as CreateDocActionKey);
                       }}
                       className={cn(
-                        "flex w-full cursor-pointer select-none items-center gap-2.5 rounded-md px-2 text-left outline-none transition-colors hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45",
+                        "oa-row-hover flex w-full cursor-pointer select-none items-center gap-2.5 rounded-[7px] px-2 text-left outline-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45",
                         isPrimaryGroup ? "py-1.5" : "h-8",
                       )}
                     >
                       <span
                         className={cn(
                           "flex shrink-0 items-center justify-center [&>svg]:size-3.5",
-                          isPrimaryGroup ? "size-7 rounded-md" : "size-5",
+                          isPrimaryGroup ? "size-7 rounded-[7px]" : "size-5",
                           tone,
                         )}
                       >
                         {item.icon}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium leading-tight text-ink">{item.label}</span>
+                        <span className="block truncate text-[13.5px] font-medium leading-tight text-ink">{item.label}</span>
                         {isPrimaryGroup && meta?.description && (
-                          <span className="mt-0.5 block truncate text-[11px] leading-tight text-ink-3">{meta.description}</span>
+                          <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-ink-3">{meta.description}</span>
                         )}
                       </span>
                     </button>

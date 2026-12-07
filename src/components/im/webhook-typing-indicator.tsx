@@ -104,19 +104,19 @@ function StatusRow({
             <div
               role="status"
               aria-live="polite"
-              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl rounded-tl-sm border border-line bg-white px-3 py-2 text-[13px] leading-snug text-ink shadow-card"
+              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-[11px] rounded-tl-[4px] border border-line bg-white px-3.5 py-2 text-[13.5px] leading-snug text-ink shadow-card"
             >
               <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
-                <span className="size-1.5 rounded-full bg-accent animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:0ms]" />
-                <span className="size-1.5 rounded-full bg-accent animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:180ms]" />
-                <span className="size-1.5 rounded-full bg-accent animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:360ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-1)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:0ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-2)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:180ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-3)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:360ms]" />
               </span>
-              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-ink" data-bot-status-text>
+              <span className="oa-shimmer-text min-w-0 flex-1 break-words font-medium [overflow-wrap:anywhere]" data-bot-status-text>
                 {status.statusText}
               </span>
               <span
                 data-bot-elapsed
-                className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-ink-3"
+                className="shrink-0 rounded-full bg-sunken px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-ink-3"
               >
                 {formatElapsedDuration(elapsed)}
               </span>

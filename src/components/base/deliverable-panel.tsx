@@ -189,19 +189,24 @@ export function DeliverablePanel({
       {!loading && !error && latest && (
         <div
           data-deliverable-version={latest.id}
-          className={cn("min-w-0 rounded-lg border border-accent/30 bg-accent/5 p-3", latest.id === focusVersionId && "ring-2 ring-accent/40")}
+          className={cn(
+            "min-w-0 rounded-[10px] border border-line-strong bg-panel-soft/75 p-3.5",
+            latest.id === focusVersionId && "ring-2 ring-ink/25",
+          )}
         >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex h-5 shrink-0 items-center rounded bg-accent px-1.5 text-[11px] font-medium text-white">{latest.versionLabel} · 最新</span>
+            <span className="oa-obsidian-badge inline-flex h-5 shrink-0 items-center rounded-[5px] px-1.5 text-[11px] font-medium">
+              {latest.versionLabel} · 最新
+            </span>
             <FormatBadge family={latest.family as UploadFamily} label={badgeOf(latest)} />
-            <span className="min-w-0 truncate text-sm font-medium text-ink" title={latest.fileName}>
+            <span className="min-w-0 truncate text-[14px] font-medium text-ink" title={latest.fileName}>
               {latest.fileName}
             </span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-3">
-            <span>{formatBytes(latest.size)}</span>
+            <span className="font-mono tabular-nums">{formatBytes(latest.size)}</span>
             <span>{latest.createdByName}</span>
-            <span>{format(new Date(latest.createdAt), "yyyy-MM-dd HH:mm")}</span>
+            <span className="font-mono tabular-nums">{format(new Date(latest.createdAt), "yyyy-MM-dd HH:mm")}</span>
           </div>
           {latest.note && <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] text-ink-2">{latest.note}</div>}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -247,26 +252,38 @@ export function DeliverablePanel({
             {historyLabel}
           </button>
           {expanded && (
-            <ol className="mt-2 space-y-2 border-l-2 border-line pl-3">
+            <ol className="relative mt-2.5 ml-1.5 space-y-3 border-l border-line pl-4">
               {history.map((v) => (
-                <li key={v.id} className="min-w-0" data-deliverable-version={v.id} data-focus={v.id === focusVersionId ? "" : undefined}>
+                <li key={v.id} className="relative min-w-0" data-deliverable-version={v.id} data-focus={v.id === focusVersionId ? "" : undefined}>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "absolute -left-[20.5px] top-1.5 size-2 rounded-full border bg-white",
+                      v.id === focusVersionId ? "border-ink bg-ink" : "border-line-strong",
+                    )}
+                  />
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className={cn("inline-flex h-[18px] shrink-0 items-center rounded border px-1 text-[10px] font-medium", v.id === focusVersionId ? "border-accent text-accent" : "border-line text-ink-2")}>
+                    <span
+                      className={cn(
+                        "inline-flex h-[18px] shrink-0 items-center rounded-[4px] border px-1.5 font-mono text-[10.5px] font-medium tabular-nums",
+                        v.id === focusVersionId ? "border-ink bg-sunken text-ink" : "border-line bg-panel-soft text-ink-3",
+                      )}
+                    >
                       {v.versionLabel}
                     </span>
                     <FormatBadge family={v.family as UploadFamily} label={badgeOf(v)} />
-                    <span className="min-w-0 truncate text-[13px] text-ink" title={v.fileName}>
+                    <span className="min-w-0 truncate text-[13.5px] font-medium text-ink" title={v.fileName}>
                       {v.fileName}
                     </span>
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-3">
-                    <span>{formatBytes(v.size)}</span>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-ink-3">
+                    <span className="font-mono tabular-nums">{formatBytes(v.size)}</span>
                     <span>{v.createdByName}</span>
-                    <span>{format(new Date(v.createdAt), "yyyy-MM-dd HH:mm")}</span>
-                    <button type="button" className="text-accent hover:underline" onClick={() => openFile(v)}>
+                    <span className="font-mono tabular-nums">{format(new Date(v.createdAt), "yyyy-MM-dd HH:mm")}</span>
+                    <button type="button" className="font-medium text-ink-2 hover:text-ink hover:underline" onClick={() => openFile(v)}>
                       在线预览
                     </button>
-                    <a href={`${fileUrl(v.id)}?download=1`} download={v.fileName} className="text-accent hover:underline">
+                    <a href={`${fileUrl(v.id)}?download=1`} download={v.fileName} className="font-medium text-ink-2 hover:text-ink hover:underline">
                       下载
                     </a>
                   </div>

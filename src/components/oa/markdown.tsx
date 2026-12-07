@@ -16,7 +16,7 @@ type Ctx = { compact: boolean; autolink: boolean; atoms?: MarkdownAtoms; renderL
 
 const ALIGN: Record<NonNullable<MdAlign>, string> = { left: "text-left", center: "text-center", right: "text-right" };
 const BULLETS = ["list-disc", "list-[circle]", "list-[square]"];
-const LINK_CLS = "text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent";
+const LINK_CLS = "text-link underline decoration-link/35 underline-offset-2 hover:decoration-link";
 
 function link(href: string, children: ReactNode, key: string, ctx: Ctx): ReactNode {
   if (ctx.renderLink) return ctx.renderLink({ href, children, key, className: LINK_CLS });
@@ -103,7 +103,7 @@ function table(t: MdTable, key: string, ctx: Ctx): ReactNode {
         <thead className="bg-muted/60">
           <tr className="border-b border-border/70">
             {t.head.map((c, j) => (
-              <th key={j} scope="col" className={cn(cell(j), "font-medium")}>
+              <th key={j} scope="col" className={cn(cell(j), "font-medium text-ink-3")}>
                 {inline(c, `${key}-h${j}`, ctx)}
               </th>
             ))}
@@ -111,7 +111,7 @@ function table(t: MdTable, key: string, ctx: Ctx): ReactNode {
         </thead>
         <tbody className="divide-y divide-border/60">
           {t.rows.map((r, i) => (
-            <tr key={i} className="transition-colors hover:bg-muted/30">
+            <tr key={i} className="transition-colors duration-[70ms] hover:bg-muted/30">
               {r.map((c, j) => (
                 <td key={j} className={cell(j)}>
                   {inline(c, `${key}-${i}-${j}`, ctx)}

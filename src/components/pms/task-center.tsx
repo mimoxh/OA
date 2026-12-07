@@ -72,7 +72,7 @@ function extensionColumnButton(api: WorkspaceApi): ReactNode {
       type="button"
       onClick={api.openFieldDialog}
       data-add-extension-column
-      className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-xs text-ink-2 hover:bg-hover hover:text-ink"
+      className="oa-btn-keycap inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2 hover:text-ink"
     >
       <Plus className="size-3.5" />
       添加自定义扩展列

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, MessageCircle, PanelRightOpen, Pause, Play, Plus, Power, Trash2, X } from "lucide-react";
+import { Bot, CalendarDays, Check, Clock, Layers, MessageCircle, PanelRightOpen, Pause, Play, Plus, Power, Send, Trash2, X } from "lucide-react";
 import type { InspectionView, StudioAgentCard } from "@/lib/ai/studio/center";
 import type { InspectionTemplate } from "@/lib/ai/studio/center-shared";
 import {
@@ -27,6 +27,7 @@ import { ConfirmButton } from "@/components/ui/common";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
+import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { Switch } from "@/components/oa/switch";
 import { useAction } from "@/components/ui/use-action";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
@@ -49,31 +50,46 @@ function AgentCard({ a }: { a: StudioAgentCard }) {
   const { run, pending } = useAction();
   const chat = () => run(() => openDirect(a.botUserId), { refresh: false, onSuccess: (d) => router.push(`/messages/${d.conversationId}`) });
   return (
-    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-white p-3" data-studio-agent={a.id} data-agent-kind={a.kind}>
+    <div
+      onPointerMove={updateSpotlightCoords}
+      className="oa-spotlight flex min-w-0 flex-col rounded-[10px] border border-line bg-white p-3.5"
+      data-studio-agent={a.id}
+      data-agent-kind={a.kind}
+    >
       <div className="flex min-w-0 items-start gap-2.5">
         <Avatar name={a.name} color={a.avatarColor} size={36} />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="min-w-0 truncate text-sm font-semibold text-ink">{a.name}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="min-w-0 truncate text-[14.5px] font-semibold text-ink">{a.name}</span>
             <Badge color={a.kind === "hermes" ? "purple" : "blue"}>{a.kind === "hermes" ? "Hermes" : "内置 AI"}</Badge>
           </div>
-          <div className="mt-0.5 truncate text-xs text-ink-3">{a.model ? `模型：${a.model}` : "使用模型服务默认模型"}</div>
+          <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-3">{a.model ? a.model : "使用模型服务默认模型"}</div>
         </div>
       </div>
-      <div className="mt-2 flex min-w-0 flex-wrap gap-1" data-agent-capabilities>
-        {a.capabilities.length === 0 && <span className="text-xs text-ink-3">尚未启用业务工具</span>}
+      <div className="mt-2.5 flex min-w-0 flex-wrap gap-1.5" data-agent-capabilities>
+        {a.capabilities.length === 0 && <span className="text-xs text-ink-4">尚未启用业务工具</span>}
         {a.capabilities.map((c) => (
-          <span key={c.key} className="rounded bg-sidebar px-1.5 py-0.5 text-[11px] text-ink-2">
-            {c.emoji} {c.label}
+          <span key={c.key} className="rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+            {c.label}
           </span>
         ))}
-        {a.planEnabled && <span className="rounded bg-tag-blue px-1.5 py-0.5 text-[11px] text-tag-blue-ink">🧭 复合计划</span>}
-        {a.canInspect && <span className="rounded bg-tag-orange px-1.5 py-0.5 text-[11px] text-tag-orange-ink">⏰ 定时巡检</span>}
+        {a.planEnabled && (
+          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+            <Layers className="size-3 text-[var(--dot-blue)]" />
+            复合计划
+          </span>
+        )}
+        {a.canInspect && (
+          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+            <Clock className="size-3 text-[var(--dot-amber)]" />
+            定时巡检
+          </span>
+        )}
       </div>
-      <div className="mt-1.5 text-[11px] text-ink-3">
+      <div className="mt-2 font-mono text-[11.5px] tabular-nums text-ink-4">
         只读查询 {a.readCount} 项 · 写动作 {a.writeCount} 项
       </div>
-      <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-line pt-2.5">
+      <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-2.5">
         {studio?.enabled && (
           <Button size="sm" variant="primary" onClick={() => studio.openAgent(a.id)} data-agent-open-studio>
             <PanelRightOpen className="size-3.5" />
@@ -137,24 +153,24 @@ function InspectionRow({ t }: { t: InspectionView }) {
           },
         ]}
       >
-        <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-white p-3 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
+        <div className="oa-row-hover flex min-w-0 flex-col gap-2 rounded-[10px] border border-line bg-white p-3.5 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
           <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="min-w-0 break-words text-sm font-medium text-ink">{t.name}</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="min-w-0 break-words text-[14.5px] font-medium text-ink">{t.name}</span>
               {t.pending > 0 && (
-                <a href="/studio?source=schedule" className="shrink-0 rounded bg-danger px-1.5 py-px text-[11px] font-medium text-white" data-inspection-pending>
+                <a href="/studio?source=schedule" className="oa-obsidian-badge shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium" data-inspection-pending>
                   {t.pending} 张待拍板
                 </a>
               )}
               {meta && <Badge color={STATUS_COLOR[meta.color]}>{meta.label}</Badge>}
               {t.followUp && <Badge color="gray">跟进提醒</Badge>}
             </div>
-            <div className="mt-0.5 flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
-              <span>🤖 {t.agentName}</span>
-              <span>🗓️ {t.scheduleText}</span>
-              <span>📨 {t.targetLabel}</span>
-              <span suppressHydrationWarning>{t.enabled && t.nextRunAt ? `下次 ${formatZoned(t.nextRunAt, t.timezone)}` : "已停用"}</span>
-              <span>已运行 {t.runCount} 次 · 累计产出 {t.produced} 张卡</span>
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-ink-3">
+              <span className="inline-flex items-center gap-1"><Bot className="size-3 text-ink-4" />{t.agentName}</span>
+              <span className="inline-flex items-center gap-1"><CalendarDays className="size-3 text-ink-4" />{t.scheduleText}</span>
+              <span className="inline-flex items-center gap-1"><Send className="size-3 text-ink-4" />{t.targetLabel}</span>
+              <span className="font-mono tabular-nums text-ink-4" suppressHydrationWarning>{t.enabled && t.nextRunAt ? `下次 ${formatZoned(t.nextRunAt, t.timezone)}` : "已停用"}</span>
+              <span className="font-mono tabular-nums text-ink-4">已运行 {t.runCount} 次 · 产出 {t.produced} 张卡</span>
             </div>
             {t.lastError && <div className="mt-0.5 break-words text-xs text-danger">上次：{t.lastError}</div>}
           </div>

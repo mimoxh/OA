@@ -215,8 +215,8 @@ export function ChatView({
     <QuickTaskProvider conv={conv} me={me} memberOptions={memberOptions}>
     <div className="flex h-app">
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 会话头 */}
-        <div className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4 max-md:gap-1.5 max-md:px-1.5">
+        {/* 会话头：纯净不透残影白底 + 物理 1px 细底线 */}
+        <div className="sticky top-0 z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line-chrome bg-white px-5 max-md:h-14 max-md:gap-1.5 max-md:px-1.5">
           <button type="button" onClick={back} className="rounded-md p-1.5 text-ink-2 active:bg-hover md:hidden" aria-label="返回">
             <ChevronLeft className="size-6" />
           </button>
@@ -225,22 +225,26 @@ export function ChatView({
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <div className="truncate text-[15px] font-semibold text-ink" data-chat-title title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
+              <div className="truncate text-[15.5px] font-semibold tracking-[-0.015em] text-ink" data-chat-title title={conv.peerRemark ? `${conv.peerRemark}（${conv.name}）` : undefined}>
                 {convTitle(conv)}
               </div>
               {peerKind && (
                 <span
-                  className={cn(
-                    "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                    peerKind === "hermes" ? "bg-tag-purple text-tag-purple-ink" : peerKind === "ai" ? "bg-tag-blue text-tag-blue-ink" : "bg-tag-gray text-tag-gray-ink",
-                  )}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2"
                   data-bot-kind={peerKind}
                 >
+                  <span
+                    className={cn(
+                      "size-[6px] rounded-full",
+                      peerKind === "hermes" ? "bg-[var(--dot-violet)]" : peerKind === "ai" ? "bg-[var(--dot-blue)]" : "bg-[var(--dot-gray)]",
+                    )}
+                    aria-hidden
+                  />
                   {BOT_KIND_BADGE[peerKind]}
                 </span>
               )}
               {conv.bizType && (
-                <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] font-medium text-tag-blue-ink">
+                <span className="shrink-0 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2">
                   {BIZ_META[conv.bizType].tag}
                 </span>
               )}
@@ -250,7 +254,7 @@ export function ChatView({
           {conv.bizHref && conv.bizLabel && (
             <Link
               href={conv.bizHref}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink max-md:hidden"
+              className="oa-btn-keycap inline-flex h-[30px] shrink-0 items-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2 hover:text-ink max-md:hidden"
             >
               {conv.bizLabel}
               <ArrowUpRight className="size-3.5" />
@@ -453,9 +457,9 @@ function ChatHeaderSubtitle({ conv, fallback }: { conv: ConversationDTO; fallbac
       ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ${workingBot.statusText}`
       : workingBot.statusText;
   return (
-    <div className="flex items-center gap-1.5 truncate text-xs font-medium text-accent" data-chat-subtitle-live>
-      <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-      <span className="truncate">{text}</span>
+    <div className="flex items-center gap-1.5 truncate text-xs font-medium" data-chat-subtitle-live>
+      <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
+      <span className="oa-shimmer-text truncate">{text}</span>
     </div>
   );
 }
