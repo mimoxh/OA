@@ -8,6 +8,7 @@ import {
   CalendarDays,
   CheckCircle2,
   FileText,
+  GitBranch,
   Inbox,
   ListTodo,
   Megaphone,
@@ -44,6 +45,7 @@ import { collectDailyReport } from "@/lib/ai/daily-report";
 import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
+import { canShowOrcaNavEntry, hasOrcaAdmin } from "@/lib/orca/guard";
 
 function greeting(h: number) {
   if (h < 6) return "夜深了";
@@ -310,7 +312,7 @@ export default async function WorkPage() {
     transportScopeWhere(db, user),
     projectScopeWhere(db, user),
   ]);
-  const [newCustomers, pendingSales, pendingPurchase, receivables, lowStock, inTransit, activeProjects, docCount] = await Promise.all([
+  const [newCustomers, pendingSales, pendingPurchase, receivables, lowStock, inTransit, activeProjects, docCount, showOrca] = await Promise.all([
     perm.crm ? db.customer.count({ where: { ...crmScope, createdAt: { gte: monthStart } } }) : none(0),
     perm.erp ? db.salesOrder.count({ where: { ...salesScope, status: { in: ["DRAFT", "CONFIRMED"] } } }) : none(0),
     perm.erp ? db.purchaseOrder.count({ where: { ...purchaseScope, status: { in: ["PENDING_APPROVAL", "APPROVED", "PARTIAL_RECEIVED"] } } }) : none(0),
@@ -330,7 +332,18 @@ export default async function WorkPage() {
     perm.tms ? db.transportOrder.count({ where: { ...tmsScope, status: "IN_TRANSIT" } }) : none(0),
     perm.pms ? db.project.count({ where: { AND: [pmsScope, { status: "ACTIVE" }] } }) : none(0),
     perm.docs ? db.document.count({ where: { deletedAt: null, isTemplate: false, kind: { not: "row" }, space: visibleSpace } }) : none(0),
+    canShowOrcaNavEntry(db, user, enabled),
   ]);
+  const orcaMetric = showOrca
+    ? hasOrcaAdmin(user)
+      ? await Promise.all([db.orcaRepo.count(), db.orcaHost.count({ where: { online: true } })]).then(([repos, onlineHosts]) => ({
+          value: repos,
+          hint: `在线主机 ${onlineHosts} · 仓库池与专职 Bot`,
+        }))
+      : await db.project
+          .count({ where: { AND: [pmsScope, { orcaBindings: { some: {} } }] } })
+          .then((n) => ({ value: n, hint: "已绑定 Orca 的可见项目" }))
+    : null;
   const receivable = receivables.reduce((s, i) => s + i.amount - i.paidAmount, 0);
 
   const metrics: Record<string, { value: ReactNode; hint: string; href?: string }> = {
@@ -523,6 +536,15 @@ export default async function WorkPage() {
             <ArrowRight className="size-4 text-ink-4" />
           </Link>
           {can(user, "ai:use") && <AiStudioMobileEntry />}
+          {showOrca && orcaMetric && (
+            <MobileEntry
+              href="/orca"
+              icon={<GitBranch className="size-5" />}
+              color="#18181b"
+              label="Orca 研发"
+              hint={orcaMetric.hint}
+            />
+          )}
           {perm.pms && (
             <MobileEntry
               href="/pms/tasks"
@@ -649,6 +671,17 @@ export default async function WorkPage() {
                 />
               );
             })}
+            {showOrca && orcaMetric && (
+              <AppTile
+                href="/orca"
+                color="#18181b"
+                icon={<GitBranch className="size-4.5" />}
+                label="Orca 研发"
+                description={MODULES.find((x) => x.key === "orca")?.description ?? ""}
+                metricValue={orcaMetric.value}
+                metricHint={orcaMetric.hint}
+              />
+            )}
           </div>
         </section>
 

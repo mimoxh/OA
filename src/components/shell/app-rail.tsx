@@ -10,6 +10,7 @@ import {
   CalendarDays,
   ExternalLink,
   FileText,
+  GitBranch,
   Inbox,
   LayoutGrid,
   Link2,
@@ -197,6 +198,7 @@ export function AppRail({
   railOrder,
   projects,
   recentDocs,
+  showOrca = false,
 }: {
   user: ShellUser;
   enabledApps: string[];
@@ -204,6 +206,7 @@ export function AppRail({
   railOrder: string[];
   projects: RailProject[];
   recentDocs: RailRecentDoc[];
+  showOrca?: boolean;
 }) {
   const pathname = usePathname();
   const studio = useAiStudio();
@@ -305,6 +308,7 @@ export function AppRail({
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },
+    { id: "@orca", label: "Orca 研发", href: "/orca", icon: <GitBranch />, show: showOrca, active: pathname.startsWith("/orca") },
     { id: "@contacts", label: "通讯录", href: "/contacts", icon: <BookUser />, show: true, active: pathname.startsWith("/contacts") },
   ];
   const entries = applyOrder(

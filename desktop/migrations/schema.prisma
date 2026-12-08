@@ -146,6 +146,9 @@ model User {
 
   contactRemarks ContactRemark[] @relation("ContactRemarkOwner")
   remarkedBy     ContactRemark[] @relation("ContactRemarkTarget")
+
+  orcaBridgeNodes      OrcaBridgeNode[]      @relation("OrcaBridgeNodeCreator")
+  orcaBridgePairTokens OrcaBridgePairToken[] @relation("OrcaBridgePairTokenCreator")
 }
 
 model Notification {
@@ -206,7 +209,7 @@ model Sequence {
   value Int    @default(0)
 }
 
-// 应用开关（key 为模块标识，缺行视为启用）
+// 应用与可选插件开关（核心模块缺行视为启用，可选插件如 orca 缺行视为停用）
 model AppSetting {
   key         String   @id
   enabled     Boolean  @default(true)
@@ -1166,6 +1169,9 @@ model Project {
   members        ProjectMember[]
   milestones     Milestone[]
   tasks          Task[]
+  orcaBindings   ProjectOrcaBinding[]
+  orcaBots       ProjectOrcaBot[]
+  orcaSessions   OrcaSession[]
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
 }
@@ -2243,4 +2249,223 @@ model BaseDeliverableEmbedding {
 
   @@unique([versionId, modelKey, chunkIndex])
   @@index([modelKey, versionId])
+}
+
+// ───────────────────────────── 可插拔插件：Orca 研发协同（plugin:orca） ─────────────────────────────
+
+// 已配对的跨机同步节点（如 Windows 台式机 / MacBook 各为一个节点）；tokenHash 为 SHA-256 哈希，不存明文
+model OrcaBridgeNode {
+  id            String     @id @default(cuid())
+  name          String
+  tokenHash     String     @unique
+  tokenPrefix   String
+  platform      String?
+  bridgeVersion String?
+  enabled       Boolean    @default(true)
+  lastSyncedAt  DateTime?
+  createdById   String?
+  createdBy     User?      @relation("OrcaBridgeNodeCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  hosts         OrcaHost[]
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@index([enabled])
+  @@index([createdById])
+}
+
+// 短期一次性配对码（15 分钟过期、单次消费原子失效）；只存 SHA-256 哈希与脱敏前缀
+model OrcaBridgePairToken {
+  id             String    @id @default(cuid())
+  tokenHash      String    @unique
+  tokenPrefix    String
+  nodeName       String?
+  createdById    String
+  createdBy      User      @relation("OrcaBridgePairTokenCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  consumedNodeId String?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([createdById])
+  @@index([expiresAt])
+}
+
+// Orca 主机环境（本机 local 或 paired server environment）
+model OrcaHost {
+  id         String         @id @default(cuid())
+  hostKey    String         @unique
+  nodeId     String
+  node       OrcaBridgeNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  orcaHostId String
+  name       String
+  // local | environment
+  kind       String         @default("local")
+  platform   String?
+  online     Boolean        @default(true)
+  // 已安装 Agent 基座与模型快照 JSON
+  agentsJson String         @default("[]")
+  lastSeenAt DateTime       @default(now())
+  repos      OrcaRepo[]
+  bots       OrcaBot[]
+  sessions   OrcaSession[]
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@index([nodeId])
+  @@index([online])
+}
+
+// Orca 原始仓库池（默认仅 orca:admin 可见；localPath 宿主机磁盘绝对路径严禁泄露给普通项目成员）
+model OrcaRepo {
+  id                String               @id @default(cuid())
+  repoKey           String               @unique
+  hostId            String
+  host              OrcaHost             @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  orcaRepoId        String
+  orcaProjectId     String?
+  displayName       String
+  localPath         String?
+  // git | folder
+  kind              String               @default("git")
+  // [{ name, url, provider: "forgejo"|"github"|"gitlab"|"other", webUrl }]
+  remotesJson       String               @default("[]")
+  currentBranch     String?
+  defaultBranch     String?
+  // 最近 15 条 [{ sha, shortSha, message, author, committedAt }]
+  recentCommitsJson String               @default("[]")
+  // 活跃子工作区 [{ worktreeId, name, branch, isMain, state, agent, linkedPr, linkedIssue, lastActivityAt }]
+  worktreesJson     String               @default("[]")
+  lastSyncedAt      DateTime             @default(now())
+  bindings          ProjectOrcaBinding[]
+  sessions          OrcaSession[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@index([hostId])
+  @@index([displayName])
+}
+
+// Orca 专职 Bot 花名册（默认仅 orca:admin 可见；activeItemsJson 严格仅 orca:admin 可见）
+model OrcaBot {
+  id              String           @id @default(cuid())
+  botKey          String           @unique
+  hostId          String
+  host            OrcaHost         @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  orcaBotId       String
+  name            String
+  agent           String?
+  specialty       String?
+  paused          Boolean          @default(false)
+  chatCount       Int              @default(0)
+  // 来自 `orca bot item list --json` 的进行中与 Needs you 待拍板快照（严格仅 orca:admin 可见）
+  activeItemsJson String           @default("[]")
+  // coordinator | frontend | docs | release | general
+  roleTag         String           @default("general")
+  lastSyncedAt    DateTime         @default(now())
+  projectBots     ProjectOrcaBot[]
+  sessions        OrcaSession[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([hostId])
+  @@index([name])
+}
+
+// Orca 研发会话（sharedProjectId == null 的会话 100% 仅 orca:admin 可见；项目删除时 SET NULL）
+model OrcaSession {
+  id              String             @id @default(cuid())
+  sessionKey      String             @unique
+  orcaSessionId   String
+  // bot_chat | workspace_agent | worker_dispatch
+  sessionKind     String             @default("bot_chat")
+  hostId          String
+  host            OrcaHost           @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  botId           String?
+  bot             OrcaBot?           @relation(fields: [botId], references: [id], onDelete: SetNull)
+  repoId          String?
+  repo            OrcaRepo?          @relation(fields: [repoId], references: [id], onDelete: SetNull)
+  worktreeName    String?
+  branch          String?
+  agent           String?
+  title           String
+  // working | waiting | blocked | done | closed
+  state           String             @default("waiting")
+  isHomeChat      Boolean            @default(false)
+  messageCount    Int                @default(0)
+  lastAsked       String?
+  lastSaid        String?
+  lastActivityAt  DateTime           @default(now())
+  sharedProjectId String?
+  sharedProject   Project?           @relation(fields: [sharedProjectId], references: [id], onDelete: SetNull)
+  sharedAt        DateTime?
+  sharedById      String?
+  entries         OrcaSessionEntry[]
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([hostId])
+  @@index([botId])
+  @@index([repoId])
+  @@index([sharedProjectId])
+  @@index([sessionKind])
+  @@index([lastActivityAt])
+}
+
+// Orca 会话结构化对话轮次（脱敏后正文与折叠工具调用芯片）
+model OrcaSessionEntry {
+  id          String      @id @default(cuid())
+  sessionId   String
+  session     OrcaSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  seq         Int
+  fingerprint String
+  // message | tool_group
+  kind        String      @default("message")
+  // user | assistant
+  role        String      @default("assistant")
+  content     String
+  occurredAt  DateTime?
+  createdAt   DateTime    @default(now())
+
+  @@unique([sessionId, seq])
+  @@index([sessionId, fingerprint])
+  @@index([sessionId, kind])
+}
+
+// OA 开发项目 ↔ Orca 仓库绑定（支持单项目多仓，预留二期自动触发与 QA 验收开关）
+model ProjectOrcaBinding {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repoId         String
+  repo           OrcaRepo @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  isPrimary      Boolean  @default(false)
+  targetBranch   String?
+  enableQaReview Boolean  @default(true)
+  triggerStatus  String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([projectId, repoId])
+  @@index([projectId])
+  @@index([repoId])
+}
+
+// OA 开发项目 ↔ Orca 专职 Bot 装配（标记主责编排 Bot 与协办 Bot，预留二期项目群接入开关）
+model ProjectOrcaBot {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  botId          String
+  bot            OrcaBot  @relation(fields: [botId], references: [id], onDelete: Cascade)
+  isPrimary      Boolean  @default(false)
+  allowProjectIm Boolean  @default(false)
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([projectId, botId])
+  @@index([projectId])
+  @@index([botId])
 }

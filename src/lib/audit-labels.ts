@@ -6,6 +6,12 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   app: "应用",
   webhook_connector: "Webhook 机器人",
   orca_catalog: "Orca 模型目录",
+  orca_bridge: "Orca Bridge 节点",
+  orca_binding: "Orca 项目仓库绑定",
+  orca_project_bot: "Orca 项目专职 Bot",
+  orca_project_sync: "Orca 同步建项目",
+  orca_session: "Orca 研发会话",
+  orca_bot: "Orca 专职 Bot",
   ai_provider: "AI 模型服务",
   ai_agent: "AI Agent",
   ai_draft: "AI 草稿",
@@ -99,10 +105,21 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   timelog: "登记工时",
   payment: "收付款",
   void: "作废",
+  issue_pair_code: "签发配对码",
+  pair: "配对节点",
+  sync_create_project: "同步创建开发项目",
+  bind: "绑定仓库",
+  unbind: "解绑仓库",
+  update_bots: "更新项目专职 Bot",
+  update_role_tag: "更新 Bot 角色分类",
+  share_session: "共享会话至项目",
+  unshare_session: "取消会话共享",
+  export_doc: "沉淀为云文档",
+  denied: "越权拦截",
 };
 
 export const auditEntityLabel = (t: string) => AUDIT_ENTITY_LABELS[t] ?? t;
 export const auditActionLabel = (a: string) => AUDIT_ACTION_LABELS[a] ?? a;
 
 /** 权限与组织类的高敏感操作（审计页高亮） */
-export const SENSITIVE_AUDIT_ACTIONS = new Set(["permissions", "data_scope", "roles", "member_add", "member_remove", "deactivate", "reset_password", "disable", "delete"]);
+export const SENSITIVE_AUDIT_ACTIONS = new Set(["permissions", "data_scope", "roles", "member_add", "member_remove", "deactivate", "reset_password", "disable", "delete", "revoke", "denied"]);

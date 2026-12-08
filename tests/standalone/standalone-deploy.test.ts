@@ -250,7 +250,18 @@ describe("SQLite migrate：空库初始化、WAL、增量备份与 CLI 已有库
           .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'Orca%' ORDER BY name")
           .pluck()
           .all();
-        assert.deepEqual(tables, ["OrcaCatalogSnapshot", "OrcaCatalogSyncKey", "OrcaCustomModel"]);
+        assert.deepEqual(tables, [
+          "OrcaBot",
+          "OrcaBridgeNode",
+          "OrcaBridgePairToken",
+          "OrcaCatalogSnapshot",
+          "OrcaCatalogSyncKey",
+          "OrcaCustomModel",
+          "OrcaHost",
+          "OrcaRepo",
+          "OrcaSession",
+          "OrcaSessionEntry",
+        ]);
       } finally {
         check.close();
       }

@@ -51,6 +51,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       "pms:view",
       "pms:write",
       "pms:manage",
+      "orca:view",
       "webhook:use",
       "ai:use",
     ],
@@ -81,7 +82,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     key: "pm",
     name: "项目经理",
-    permissions: [...DOCS_WRITER, "oa:view", "crm:view", "pms:view", "pms:write", "pms:manage", "webhook:use", "ai:use"],
+    permissions: [...DOCS_WRITER, "oa:view", "crm:view", "pms:view", "pms:write", "pms:manage", "orca:view", "webhook:use", "ai:use"],
   },
   {
     key: "finance",
@@ -91,7 +92,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     key: "member",
     name: "普通员工",
-    permissions: [...DOCS_WRITER, "oa:view", "pms:view", "webhook:use", "ai:use"],
+    permissions: [...DOCS_WRITER, "oa:view", "pms:view", "orca:view", "webhook:use", "ai:use"],
     dataScopes: { pms: "SELF" },
     system: true,
   },

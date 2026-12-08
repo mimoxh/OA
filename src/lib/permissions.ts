@@ -7,7 +7,7 @@
  * - 旧版 17 个权限点（`<module>:view` / `<module>:edit` / `admin`）通过 LEGACY_MAP 展开为细粒度权限点，
  *   `Role.permVersion = 1` 的存量角色无需重新配置即可按原语义工作。
  */
-export const MODULES = [
+export const CORE_MODULES = [
   { key: "docs", name: "文档", description: "知识库与协同文档" },
   { key: "oa", name: "OA 办公", description: "审批、公告、日程" },
   { key: "crm", name: "CRM 客户", description: "客户、商机、跟进" },
@@ -18,7 +18,30 @@ export const MODULES = [
   { key: "pms", name: "PMS 项目", description: "项目、任务、里程碑" },
 ] as const;
 
+export const PLUGIN_MODULES = [
+  {
+    key: "orca",
+    name: "Orca 研发协同",
+    description: "连接开发机 Orca 多机工作区，同步代码仓库、专职 Bot 团队与研发会话历史，支持一键同步为 OA 开发项目与跨端研发协同",
+    defaultEnabled: false,
+    plugin: true,
+  },
+] as const;
+
+export const MODULES = [...CORE_MODULES, ...PLUGIN_MODULES] as const;
+
+export type CoreModuleKey = (typeof CORE_MODULES)[number]["key"];
+export type PluginModuleKey = (typeof PLUGIN_MODULES)[number]["key"];
 export type ModuleKey = (typeof MODULES)[number]["key"];
+
+export function isPluginModule(key: string): key is PluginModuleKey {
+  return PLUGIN_MODULES.some((m) => m.key === key);
+}
+
+export function isDefaultEnabledModule(key: ModuleKey): boolean {
+  const m = MODULES.find((x) => x.key === key);
+  return !(m && "defaultEnabled" in m && m.defaultEnabled === false);
+}
 
 export type PermissionItem = {
   key: string;
@@ -133,6 +156,30 @@ export const PERMISSION_GROUPS = [
     ],
   },
   {
+    key: "orca",
+    label: "Orca 研发协同",
+    description: "可选扩展插件：多机工作区仓库同步、专职 Bot 团队、研发会话与项目绑定",
+    app: "orca",
+    items: [
+      {
+        key: "orca:view",
+        label: "查看项目研发信息",
+        description: "插件启用后，可查看本人有权访问且已绑定 Orca 的开发项目「代码与 Orca」面板与已共享研发会话（不含原始资产池与私人会话）",
+      },
+      {
+        key: "orca:dispatch",
+        label: "调用与派单",
+        description: "在已绑定 Orca 的开发项目中调用与调遣项目已装配的专职 Bot（二期能力预留）",
+      },
+      {
+        key: "orca:admin",
+        label: "插件管理与资产同步",
+        description: "配对/吊销 Bridge 节点、查看原始主机/仓库/Bot 池与未共享私人会话、一键同步建开发项目并装配 Bot",
+        danger: true,
+      },
+    ],
+  },
+  {
     key: "webhook",
     label: "个人工具",
     description: "个人私有能力开关（机器人与密钥始终仅本人可见）",
@@ -176,14 +223,14 @@ type GroupItemKey<G> = G extends { items: readonly (infer I)[] } ? (I extends { 
 
 export type FinePermission = GroupItemKey<(typeof PERMISSION_GROUPS)[number]>;
 export type Permission = FinePermission | "admin";
-export type LegacyPermission = `${ModuleKey}:view` | `${ModuleKey}:edit` | "admin";
+export type LegacyPermission = `${CoreModuleKey}:view` | `${CoreModuleKey}:edit` | "admin";
 
 export const FINE_PERMISSIONS: FinePermission[] = PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => i.key as FinePermission));
 export const ALL_PERMISSIONS: Permission[] = [...FINE_PERMISSIONS, "admin"];
 
-/** 旧版 17 个权限点 */
+/** 旧版 17 个权限点（仅 8 个核心模块 + admin） */
 export const LEGACY_PERMISSIONS: LegacyPermission[] = [
-  ...MODULES.flatMap((m) => [`${m.key}:view`, `${m.key}:edit`] as LegacyPermission[]),
+  ...CORE_MODULES.flatMap((m) => [`${m.key}:view`, `${m.key}:edit`] as LegacyPermission[]),
   "admin",
 ];
 
@@ -196,7 +243,7 @@ const groupItems = (key: string) => (PERMISSION_GROUPS.find((g) => g.key === key
  */
 export const LEGACY_MAP: Record<LegacyPermission, Permission[]> = {
   ...(Object.fromEntries(
-    MODULES.flatMap((m) => [
+    CORE_MODULES.flatMap((m) => [
       [`${m.key}:view`, m.key === "erp" ? ["erp:view", "erp:cost_view"] : [`${m.key}:view`]],
       [`${m.key}:edit`, groupItems(m.key)],
     ]),
@@ -210,7 +257,7 @@ const MODULE_SET = new Set<string>(MODULES.map((m) => m.key));
 
 export const PERMISSION_LABELS: Record<string, string> = Object.fromEntries([
   ...PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => [i.key, `${g.label} · ${i.label}`])),
-  ...MODULES.filter((m) => !FINE_SET.has(`${m.key}:edit`)).map((m) => [`${m.key}:edit`, `${m.name} · 编辑（旧版，含全部动作）`]),
+  ...CORE_MODULES.filter((m) => !FINE_SET.has(`${m.key}:edit`)).map((m) => [`${m.key}:edit`, `${m.name} · 编辑（旧版，含全部动作）`]),
   ["admin", "超级管理员（全部权限）"],
 ]);
 

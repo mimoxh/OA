@@ -1,0 +1,532 @@
+import "./setup-db";
+import assert from "node:assert/strict";
+import { before, describe, it } from "node:test";
+import { db } from "@/lib/db";
+import { getDisabledApps } from "@/lib/apps-store";
+import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
+import { resetRateLimits } from "@/lib/ai/rate-limit";
+import { loadSnapshots } from "@/lib/im/orca-catalog-sync";
+import {
+  authenticateBridgeNode,
+  BRIDGE_PAIR_TTL_MS,
+  exchangeBridgePairCode,
+  ingestBridgeSync,
+  issueBridgePairToken,
+  revokeBridgeNode,
+  rotateBridgeNodeToken,
+} from "@/lib/orca/bridge";
+import { canShowOrcaNavEntry, isOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import {
+  bindRepoToProject,
+  exportSessionToDoc,
+  getProjectOrcaSummary,
+  getSessionDetail,
+  listAccessibleBoundProjects,
+  listBridgeNodesAndHosts,
+  listRawBots,
+  listRawRepos,
+  listSessions,
+  searchOrcaForUser,
+  setProjectBots,
+  setSessionSharedProject,
+  syncRepoToNewProject,
+  unbindRepoFromProject,
+  updateBotRoleTag,
+} from "@/lib/orca/service";
+
+let adminActor: OrcaActor;
+let memberActor: OrcaActor;
+let outsiderActor: OrcaActor;
+let noOrcaActor: OrcaActor;
+let publicSpaceId: string;
+let privateAdminSpaceId: string;
+
+async function setPluginEnabled(enabled: boolean) {
+  await db.appSetting.upsert({
+    where: { key: "orca" },
+    create: { key: "orca", enabled, updatedById: adminActor.id },
+    update: { enabled, updatedById: adminActor.id },
+  });
+}
+
+async function expectOrcaError(fn: () => Promise<unknown>, status: number, code?: string) {
+  let caught: unknown = null;
+  try {
+    await fn();
+  } catch (e) {
+    caught = e;
+  }
+  assert.ok(caught instanceof OrcaPluginError, `预期抛出 OrcaPluginError，实际得到：${String(caught)}`);
+  assert.equal(caught.status, status);
+  if (code) assert.equal(caught.code, code);
+}
+
+before(async () => {
+  const adminRole = await db.role.create({
+    data: { key: "admin", name: "超级管理员", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true },
+  });
+  const memberRole = await db.role.create({
+    data: {
+      key: "member",
+      name: "研发成员",
+      permissions: JSON.stringify(["pms:view", "orca:view", "docs:view", "docs:edit"]),
+      permVersion: 2,
+      dataScopes: JSON.stringify({ pms: "SELF" }),
+    },
+  });
+  const basicRole = await db.role.create({
+    data: {
+      key: "basic",
+      name: "无Orca角色",
+      permissions: JSON.stringify(["pms:view"]),
+      permVersion: 2,
+      dataScopes: JSON.stringify({ pms: "SELF" }),
+    },
+  });
+
+  const [uAdmin, uMember, uOutsider, uNoOrca] = await Promise.all([
+    db.user.create({ data: { email: "admin@orca.test", name: "超管张伟", passwordHash: "x", roleId: adminRole.id } }),
+    db.user.create({ data: { email: "dev@orca.test", name: "研发孙浩", passwordHash: "x", roleId: memberRole.id } }),
+    db.user.create({ data: { email: "other@orca.test", name: "旁观李娜", passwordHash: "x", roleId: memberRole.id } }),
+    db.user.create({ data: { email: "noorca@orca.test", name: "普通赵磊", passwordHash: "x", roleId: basicRole.id } }),
+  ]);
+
+  adminActor = { id: uAdmin.id, name: uAdmin.name, departmentId: null, permissions: ["admin"], dataScopes: ALL_DATA_SCOPES };
+  memberActor = {
+    id: uMember.id,
+    name: uMember.name,
+    departmentId: null,
+    permissions: ["pms:view", "orca:view", "docs:view", "docs:edit"],
+    dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" },
+  };
+  outsiderActor = {
+    id: uOutsider.id,
+    name: uOutsider.name,
+    departmentId: null,
+    permissions: ["pms:view", "orca:view", "docs:view", "docs:edit"],
+    dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" },
+  };
+  noOrcaActor = {
+    id: uNoOrca.id,
+    name: uNoOrca.name,
+    departmentId: null,
+    permissions: ["pms:view"],
+    dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" },
+  };
+
+  const [pubSpace, privSpace] = await Promise.all([
+    db.space.create({ data: { name: "研发知识库", visibility: "PUBLIC", createdById: uAdmin.id } }),
+    db.space.create({ data: { name: "超管私密空间", visibility: "PRIVATE", createdById: uAdmin.id, members: { create: [{ userId: uAdmin.id, role: "owner" }] } } }),
+  ]);
+  publicSpaceId = pubSpace.id;
+  privateAdminSpaceId = privSpace.id;
+});
+
+describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / 增量同步 / RBAC 隐私边界 / 一键建项目 / 云文档沉淀 / 审计）", () => {
+  let nodeId = "";
+  let nodeToken = "";
+  let oaRepoId = "";
+  let extraRepoId = "";
+  let mimoBotId = "";
+  let feBotId = "";
+  let sharedSessionId = "";
+  let privateSessionId = "";
+  let syncedProjectId = "";
+
+  it("1. 默认关闭态：全新库自动禁用 plugin:orca，导航/搜索/API 100% 零暴露", async () => {
+    const disabled = await getDisabledApps(db);
+    assert.equal(disabled.has("orca"), true);
+    assert.equal(await isOrcaPluginEnabled(db), false);
+    assert.equal(await canShowOrcaNavEntry(db, adminActor), false);
+    assert.equal(await canShowOrcaNavEntry(db, memberActor), false);
+    assert.deepEqual(await searchOrcaForUser(db, adminActor, "OA"), []);
+
+    await expectOrcaError(() => issueBridgePairToken(db, adminActor), 403, "plugin_disabled");
+    await expectOrcaError(() => exchangeBridgePairCode(db, { code: "oapair_fake1234567890" }), 403, "plugin_disabled");
+    await expectOrcaError(() => authenticateBridgeNode(db, "Bearer oa_orca_fake"), 403, "plugin_disabled");
+    await expectOrcaError(() => listBridgeNodesAndHosts(db, adminActor), 403, "plugin_disabled");
+    await expectOrcaError(() => listRawRepos(db, adminActor), 403, "plugin_disabled");
+    await expectOrcaError(() => listRawBots(db, adminActor), 403, "plugin_disabled");
+    await expectOrcaError(() => listSessions(db, adminActor), 403, "plugin_disabled");
+  });
+
+  it("2. 启用插件 + 一次性配对码过期/防重放/限流 + Token 哈希存储", async () => {
+    await setPluginEnabled(true);
+    assert.equal(await isOrcaPluginEnabled(db), true);
+    assert.equal(await canShowOrcaNavEntry(db, adminActor), true);
+    assert.equal(await canShowOrcaNavEntry(db, memberActor), false, "尚未参与任何绑定 Orca 的项目时普通成员不展示入口");
+
+    const now = new Date("2026-12-08T10:00:00.000Z");
+
+    // 过期配对码拒绝
+    const expiredPair = await issueBridgePairToken(db, adminActor, { nodeName: "ExpiredPC" }, now);
+    await expectOrcaError(
+      () => exchangeBridgePairCode(db, { code: expiredPair.code }, { rateKey: "test-exp", now: new Date(now.getTime() + BRIDGE_PAIR_TTL_MS + 1000) }),
+      401,
+      "pair_code_expired",
+    );
+
+    // 正常配对 + 单次消费防重放
+    const pair = await issueBridgePairToken(db, adminActor, { nodeName: "MimoDesktop" }, now);
+    const exchanged = await exchangeBridgePairCode(db, { code: pair.code, platform: "win32", bridgeVersion: "1.0.0" }, { rateKey: "test-ok", now });
+    assert.ok(exchanged.token.startsWith("oa_orca_"));
+    nodeId = exchanged.nodeId;
+    nodeToken = exchanged.token;
+
+    // 数据库不保存明文 Token
+    const dbNode = await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: nodeId } });
+    assert.notEqual(dbNode.tokenHash, nodeToken);
+    assert.equal(dbNode.tokenHash.length, 64);
+
+    // 重放同一配对码被拒绝
+    await expectOrcaError(
+      () => exchangeBridgePairCode(db, { code: pair.code }, { rateKey: "test-replay", now }),
+      401,
+      "pair_code_consumed",
+    );
+
+    // 暴力猜测触发限流 429
+    resetRateLimits();
+    for (let i = 0; i < 15; i++) {
+      await expectOrcaError(() => exchangeBridgePairCode(db, { code: `oapair_wrong_${i}_00000000` }, { rateKey: "brute-ip", now }), 401);
+    }
+    await expectOrcaError(() => exchangeBridgePairCode(db, { code: "oapair_wrong_16_0000000" }, { rateKey: "brute-ip", now }), 429, "rate_limited");
+    resetRateLimits();
+  });
+
+  it("3. Bridge 增量幂等同步：多主机/多仓库/4 专职 Bot + Items/脱敏会话 + 兼容刷新 OrcaCatalogSnapshot", async () => {
+    const node = await authenticateBridgeNode(db, `Bearer ${nodeToken}`);
+    assert.equal(node.id, nodeId);
+
+    const payload = {
+      bridgeVersion: "1.0.0",
+      platform: "win32",
+      hosts: [
+        {
+          orcaHostId: "local",
+          name: "MimoDesktop",
+          kind: "local" as const,
+          platform: "win32",
+          online: true,
+          agents: [
+            {
+              id: "antigravity",
+              name: "Antigravity",
+              isDefault: true,
+              models: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", isDefault: true, efforts: ["low", "high"] }],
+            },
+          ],
+          repos: [
+            {
+              orcaRepoId: "repo-oa",
+              orcaProjectId: "git:192.168.124.220/mimox/OA",
+              displayName: "OA",
+              localPath: "D:\\Code\\SecretWorkspace\\OA",
+              kind: "git" as const,
+              remotes: [{ name: "origin", url: "http://192.168.124.220:3000/mimox/OA.git" }],
+              currentBranch: "oa-orca-plugin-p1",
+              defaultBranch: "develop",
+              recentCommits: [
+                { sha: "8a6a08e111111111111111111111111111111111", shortSha: "8a6a08e", message: "feat(ui): Obsidian Slate", author: "MimoX", committedAt: "2026-12-08T09:00:00Z" },
+              ],
+              worktrees: [
+                {
+                  worktreeId: "wt-1",
+                  name: "oa-orca-plugin-p1",
+                  branch: "refs/heads/oa-orca-plugin-p1",
+                  isMain: false,
+                  state: "working",
+                  agent: "antigravity",
+                  linkedPr: { number: 86, title: "Orca Plugin Phase 1", url: "http://192.168.124.220:3000/mimox/OA/pulls/86", state: "open" },
+                },
+              ],
+            },
+            {
+              orcaRepoId: "repo-damail",
+              displayName: "damail_desktop",
+              localPath: "D:\\Code\\SecretWorkspace\\damail_desktop",
+              kind: "git" as const,
+              remotes: [{ name: "origin", url: "https://github.com/mimoxh/damail_desktop.git" }],
+              currentBranch: "main",
+              defaultBranch: "main",
+              recentCommits: [],
+              worktrees: [],
+            },
+          ],
+          bots: [
+            {
+              orcaBotId: "bot-mimo",
+              name: "Mimo",
+              agent: "antigravity",
+              specialty: "总负责人，负责制定计划与编排智能体",
+              chatCount: 12,
+              activeItems: [
+                {
+                  uid: "item-86",
+                  number: 86,
+                  title: "OA Orca 研发协同插件",
+                  status: "needs_you",
+                  gist: "需要确认一期验收",
+                  questionText: "是否合并分支？Authorization: Bearer secret_item_token_123456",
+                  decisions: [{ label: "确认合入", recommended: true }, { label: "暂缓" }],
+                },
+              ],
+            },
+            { orcaBotId: "bot-fe", name: "前端工程师", agent: "antigravity", specialty: "负责现代质感前端设计实现", chatCount: 5, activeItems: [] },
+            { orcaBotId: "bot-docs", name: "文档维护", agent: "antigravity", specialty: "维护项目文档一致性", chatCount: 3, activeItems: [] },
+            { orcaBotId: "bot-rel", name: "发行说明", agent: "antigravity", specialty: "撰写版本 Release Notes", chatCount: 2, activeItems: [] },
+          ],
+          sessions: [
+            {
+              orcaSessionId: "sess-design",
+              sessionKind: "bot_chat" as const,
+              orcaBotId: "bot-mimo",
+              orcaRepoId: "repo-oa",
+              branch: "oa-orca-plugin-p1",
+              agent: "antigravity",
+              title: "OA Orca 插件架构讨论",
+              state: "done" as const,
+              lastAsked: "检查密钥 sk-proj-LeakSecretKey9988776655",
+              lastSaid: "已处理完毕，无泄露。",
+              lastActivityAt: "2026-12-08T09:30:00Z",
+              entries: [
+                { seq: 0, kind: "message" as const, role: "user" as const, content: "帮我检查 ghp_1234567890abcdefghij1234567890ab 与 AUTH_SECRET=topsecret99" },
+                { seq: 1, kind: "tool_group" as const, role: "assistant" as const, content: JSON.stringify({ count: 2, tools: [{ name: "read_file", count: 2 }] }) },
+                { seq: 2, kind: "message" as const, role: "assistant" as const, content: "| 检查项 | 结论 |\n|---|---|\n| 脱敏 | 通过 |" },
+              ],
+            },
+            {
+              orcaSessionId: "sess-private",
+              sessionKind: "bot_chat" as const,
+              orcaBotId: "bot-mimo",
+              title: "管理员私人规划草稿",
+              state: "waiting" as const,
+              lastAsked: "未公开的私密内容",
+              lastSaid: "仅管理员自己可见",
+              lastActivityAt: "2026-12-08T09:40:00Z",
+              entries: [{ seq: 0, kind: "message" as const, role: "user" as const, content: "这是绝不共享给普通成员的私人会话正文" }],
+            },
+          ],
+        },
+        {
+          orcaHostId: "env-macbook",
+          name: "MacBook Pro",
+          kind: "environment" as const,
+          platform: "darwin",
+          online: true,
+          agents: [],
+          repos: [{ orcaRepoId: "repo-game", displayName: "devin_game", localPath: "/Users/mimox/devin_game", kind: "git" as const, remotes: [], recentCommits: [], worktrees: [] }],
+          bots: [],
+          sessions: [],
+        },
+      ],
+    };
+
+    const stats1 = await ingestBridgeSync(db, node, payload);
+    assert.equal(stats1.hostsUpserted, 2);
+    assert.equal(stats1.reposUpserted, 3);
+    assert.equal(stats1.botsUpserted, 4);
+    assert.equal(stats1.sessionsUpserted, 2);
+    assert.equal(stats1.entriesUpserted, 4);
+    assert.equal(stats1.catalogSnapshotsUpdated, 1);
+
+    // 验证向后兼容刷新了 OrcaCatalogSnapshot
+    const snaps = await loadSnapshots(db);
+    assert.ok(snaps.some((s) => s.host === "mimodesktop" && s.agents.some((a) => a.id === "antigravity")));
+
+    // 验证入库脱敏生效
+    const repos = await listRawRepos(db, adminActor);
+    oaRepoId = repos.find((r) => r.displayName === "OA")!.id;
+    extraRepoId = repos.find((r) => r.displayName === "damail_desktop")!.id;
+    const bots = await listRawBots(db, adminActor);
+    mimoBotId = bots.find((b) => b.name === "Mimo")!.id;
+    feBotId = bots.find((b) => b.name === "前端工程师")!.id;
+    assert.equal(bots.find((b) => b.id === mimoBotId)!.roleTag, "coordinator");
+    assert.ok(!bots.find((b) => b.id === mimoBotId)!.activeItems[0].questionText!.includes("secret_item_token_123456"));
+
+    const sessList = await listSessions(db, adminActor);
+    sharedSessionId = sessList.items.find((s) => s.orcaSessionId === "sess-design")!.id;
+    privateSessionId = sessList.items.find((s) => s.orcaSessionId === "sess-private")!.id;
+    const detail = await getSessionDetail(db, adminActor, sharedSessionId);
+    assert.ok(!detail.entries[0].content.includes("ghp_1234567890"));
+    assert.ok(!detail.entries[0].content.includes("topsecret99"));
+    assert.match(detail.entries[0].content, /\[REDACTED\]/);
+
+    // 修改 Bot roleTag 后二次增量同步（不传 entries），应幂等保留 roleTag 与已有 entries
+    await updateBotRoleTag(db, adminActor, feBotId, "frontend");
+    const incrementalPayload = {
+      ...payload,
+      hosts: [
+        {
+          ...payload.hosts[0],
+          sessions: payload.hosts[0].sessions.map(({ entries: _omit, ...rest }) => {
+            void _omit;
+            return rest;
+          }),
+        },
+      ],
+    };
+    const stats2 = await ingestBridgeSync(db, node, incrementalPayload);
+    assert.equal(stats2.entriesUpserted, 0);
+    const detailAfter = await getSessionDetail(db, adminActor, sharedSessionId);
+    assert.equal(detailAfter.entries.length, 3, "未重发 entries 时应保留已有轮次");
+    const botsAfter = await listRawBots(db, adminActor);
+    assert.equal(botsAfter.find((b) => b.id === feBotId)!.roleTag, "frontend", "二次同步不应覆盖管理员已配置的 roleTag");
+  });
+
+  it("4. 一键同步建开发项目 + 装配 Bot + 会话共享 + 严格 RBAC 隐私隔离（剥离 localPath / activeItems / 私人会话）", async () => {
+    // 非管理员严禁访问原始节点、原始仓库池、原始 Bot 池与未共享私人会话
+    await expectOrcaError(() => listBridgeNodesAndHosts(db, memberActor), 403, "forbidden");
+    await expectOrcaError(() => listRawRepos(db, memberActor), 403, "forbidden");
+    await expectOrcaError(() => listRawBots(db, memberActor), 403, "forbidden");
+    await expectOrcaError(() => listSessions(db, memberActor, { scope: "private" }), 403, "forbidden");
+    await expectOrcaError(() => getSessionDetail(db, memberActor, privateSessionId), 403, "forbidden");
+    await expectOrcaError(() => syncRepoToNewProject(db, memberActor, { repoId: oaRepoId, name: "越权项目" }), 403, "forbidden");
+
+    // 一键同步建私有开发项目，加入研发成员 memberActor，装配 Mimo(主责) + 前端工程师
+    const synced = await syncRepoToNewProject(db, adminActor, {
+      repoId: oaRepoId,
+      name: "OA 核心研发",
+      code: "OADEV",
+      visibility: "PRIVATE",
+      targetBranch: "develop",
+      botIds: [mimoBotId, feBotId],
+      primaryBotId: mimoBotId,
+      memberIds: [memberActor.id],
+    });
+    syncedProjectId = synced.project.id;
+    assert.equal(synced.project.code, "OADEV");
+    assert.equal(synced.botCount, 2);
+
+    // 导航可见性：项目成员 member 现在可见入口；非成员 outsider 与无 orca:view 的 noOrca 仍不可见
+    assert.equal(await canShowOrcaNavEntry(db, memberActor), true);
+    assert.equal(await canShowOrcaNavEntry(db, outsiderActor), false);
+    assert.equal(await canShowOrcaNavEntry(db, noOrcaActor), false);
+
+    // 共享设计会话至 OADEV 项目
+    await setSessionSharedProject(db, adminActor, sharedSessionId, syncedProjectId);
+
+    // memberActor 在 /orca 成员视图只看到 OADEV，且不含 localPath
+    const memberProjects = await listAccessibleBoundProjects(db, memberActor);
+    assert.equal(memberProjects.length, 1);
+    assert.equal(memberProjects[0].code, "OADEV");
+    assert.equal(memberProjects[0].sharedSessionCount, 1);
+    assert.equal(JSON.stringify(memberProjects).includes("SecretWorkspace"), false, "成员视图严禁泄露宿主机路径");
+
+    // outsiderActor 看不到私有项目 OADEV
+    assert.deepEqual(await listAccessibleBoundProjects(db, outsiderActor), []);
+
+    // 项目内「代码与 Orca」面板：memberActor 可见，但严格剥离 localPath、activeItems 与未挂载资产
+    const memberSummary = await getProjectOrcaSummary(db, memberActor, syncedProjectId);
+    assert.equal(memberSummary.showTab, true);
+    assert.equal(memberSummary.canManage, false);
+    assert.equal(memberSummary.bindings.length, 1);
+    assert.equal("localPath" in memberSummary.bindings[0].repo, false, "普通项目成员严禁拿到 localPath");
+    assert.equal(memberSummary.bindings[0].repo.recentCommits[0].shortSha, "8a6a08e");
+    assert.equal(memberSummary.bindings[0].repo.worktrees[0].name, "oa-orca-plugin-p1");
+    assert.equal(memberSummary.bots.length, 2);
+    assert.equal("activeItems" in memberSummary.bots[0].bot, false, "普通项目成员严禁拿到 Bot 全局 Items");
+    assert.equal(memberSummary.availableRepos, undefined);
+    assert.equal(memberSummary.availableBots, undefined);
+    assert.equal(memberSummary.sharedSessions.length, 1);
+    assert.equal(JSON.stringify(memberSummary).includes("SecretWorkspace"), false);
+    assert.equal(JSON.stringify(memberSummary).includes("item-86"), false);
+
+    // 管理员视角保留 localPath 与管理选项
+    const adminSummary = await getProjectOrcaSummary(db, adminActor, syncedProjectId);
+    assert.equal(adminSummary.canManage, true);
+    assert.equal(adminSummary.bindings[0].repo.localPath, "D:\\Code\\SecretWorkspace\\OA");
+    assert.ok((adminSummary.availableRepos?.length ?? 0) >= 3);
+
+    // 跨项目隔离：outsiderActor 无法访问 OADEV 面板与共享会话；noOrcaActor 同样被拦截
+    const outsiderSummary = await getProjectOrcaSummary(db, outsiderActor, syncedProjectId);
+    assert.equal(outsiderSummary.showTab, false);
+    await expectOrcaError(() => getSessionDetail(db, outsiderActor, sharedSessionId), 403, "forbidden");
+    await expectOrcaError(() => getSessionDetail(db, noOrcaActor, sharedSessionId), 403, "forbidden");
+
+    // 成员列表查询与全局搜索只命中已共享会话，绝不泄露私有会话或未导入仓库
+    const memberSessions = await listSessions(db, memberActor, { q: "隐私" });
+    assert.equal(memberSessions.total, 0);
+    const memberAllSessions = await listSessions(db, memberActor);
+    assert.equal(memberAllSessions.items.length, 1);
+    assert.equal(memberAllSessions.items[0].id, sharedSessionId);
+
+    const memberSearch = await searchOrcaForUser(db, memberActor, "管理员私人");
+    assert.equal(memberSearch.length, 0);
+    const memberSearchShared = await searchOrcaForUser(db, memberActor, "架构讨论");
+    assert.equal(memberSearchShared.length, 1);
+  });
+
+  it("5. 会话一键沉淀云文档（含空间写权限校验）+ 绑定/解绑 + 取消共享 + 停用插件零丢数恢复", async () => {
+    // memberActor 可将已共享会话沉淀至有写权的公开知识库空间
+    const exported = await exportSessionToDoc(db, memberActor, {
+      sessionId: sharedSessionId,
+      spaceId: publicSpaceId,
+      title: "Orca 架构讨论沉淀",
+    });
+    const doc = await db.document.findUniqueOrThrow({ where: { id: exported.documentId } });
+    assert.equal(doc.title, "Orca 架构讨论沉淀");
+    assert.ok(doc.text.includes("[REDACTED]"));
+    assert.ok(!doc.text.includes("SecretWorkspace"), "导出云文档严禁泄露宿主机路径");
+
+    // memberActor 无权写入管理员私有空间
+    await assert.rejects(
+      () => exportSessionToDoc(db, memberActor, { sessionId: sharedSessionId, spaceId: privateAdminSpaceId }),
+      /没有访问权限|没有在该空间中编辑/,
+    );
+
+    // 绑定额外仓库、调整 Bot、解绑仓库、取消会话共享
+    await bindRepoToProject(db, adminActor, { projectId: syncedProjectId, repoId: extraRepoId, isPrimary: false });
+    await unbindRepoFromProject(db, adminActor, syncedProjectId, extraRepoId);
+    await setProjectBots(db, adminActor, { projectId: syncedProjectId, botIds: [mimoBotId], primaryBotId: mimoBotId });
+    await setSessionSharedProject(db, adminActor, sharedSessionId, null);
+    await expectOrcaError(() => getSessionDetail(db, memberActor, sharedSessionId), 403, "forbidden");
+
+    // 轮换与吊销节点 Token
+    const rotated = await rotateBridgeNodeToken(db, adminActor, nodeId);
+    await expectOrcaError(() => authenticateBridgeNode(db, `Bearer ${nodeToken}`), 401, "invalid_token");
+    const authed = await authenticateBridgeNode(db, `Bearer ${rotated.token}`);
+    assert.equal(authed.id, nodeId);
+
+    await revokeBridgeNode(db, adminActor, nodeId);
+    await expectOrcaError(() => authenticateBridgeNode(db, `Bearer ${rotated.token}`), 401, "invalid_token");
+    assert.equal(await db.orcaRepo.count(), 3, "吊销节点凭证不应删除已同步仓库数据");
+
+    // 停用插件：API 与入口立即关闭，数据 0 丢失；重新启用后无损恢复
+    await setPluginEnabled(false);
+    assert.equal(await canShowOrcaNavEntry(db, adminActor), false);
+    assert.deepEqual(await searchOrcaForUser(db, adminActor, "OA"), []);
+    const disabledProj = await getProjectOrcaSummary(db, adminActor, syncedProjectId);
+    assert.equal(disabledProj.enabled, false);
+    assert.equal(disabledProj.showTab, false);
+    await expectOrcaError(() => listRawRepos(db, adminActor), 403, "plugin_disabled");
+
+    await setPluginEnabled(true);
+    const restoredRepos = await listRawRepos(db, adminActor);
+    assert.equal(restoredRepos.length, 3, "重新启用后仓库数据应无损恢复");
+
+    // 验证审计日志覆盖全部关键操作与越权拦截
+    const logs = await db.auditLog.findMany({
+      where: { entityType: { startsWith: "orca_" } },
+      select: { entityType: true, action: true },
+    });
+    const actions = new Set(logs.map((l) => `${l.entityType}:${l.action}`));
+    for (const expected of [
+      "orca_bridge:issue_pair_code",
+      "orca_bridge:pair",
+      "orca_bridge:rotate_token",
+      "orca_bridge:revoke",
+      "orca_bridge:denied",
+      "orca_project_sync:sync_create_project",
+      "orca_binding:bind",
+      "orca_binding:unbind",
+      "orca_project_bot:update_bots",
+      "orca_session:share_session",
+      "orca_session:unshare_session",
+      "orca_session:export_doc",
+      "orca_session:denied",
+    ]) {
+      assert.ok(actions.has(expected), `缺少预期审计记录：${expected}`);
+    }
+  });
+});

@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, Copy, FileText, Lock, Plus, Search, ShieldCheck, Trash2, UserMinus, UserPlus } from "lucide-react";
-import { MODULES, PERMISSION_GROUPS, hasPermission, normalizePermissions, type ModuleKey } from "@/lib/permissions";
+import { AlertTriangle, Copy, FileText, GitBranch, Lock, Plus, Search, ShieldCheck, Trash2, UserMinus, UserPlus } from "lucide-react";
+import { MODULES, PERMISSION_GROUPS, hasPermission, isPluginModule, normalizePermissions, type ModuleKey } from "@/lib/permissions";
 import { DATA_SCOPES, DATA_SCOPE_LABELS, SCOPE_MODULES, roleScope, scopeRank, type DataScope, type DataScopeMap } from "@/lib/auth/data-scope";
 import { NAV_MODULES } from "@/lib/nav";
 import { Avatar, UserChip } from "@/components/ui/avatar";
@@ -253,18 +253,20 @@ function AppsTab({ has, setPerm, grantable, readOnly, disabledApps }: PermTabPro
         {MODULES.map((m) => {
           const view = `${m.key}:view`;
           const nav = NAV.get(m.key);
-          const Icon = nav?.icon ?? FileText;
+          const Icon = m.key === "orca" ? GitBranch : (nav?.icon ?? FileText);
           const disabled = disabledApps.includes(m.key);
           const on = has(view);
+          const plugin = isPluginModule(m.key);
           return (
             <div key={m.key} className="flex items-start gap-3 border-b border-line px-4 py-3 last:border-0">
               <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar">
-                <Icon className="size-4" style={{ color: nav?.color ?? "#787774" }} />
+                <Icon className="size-4" style={{ color: m.key === "orca" ? "#18181b" : (nav?.color ?? "#787774") }} />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-ink">
                   {m.name}
-                  {disabled && <Badge>应用已停用</Badge>}
+                  {plugin && <span className="rounded border border-line bg-panel-soft px-1.5 py-0.5 font-mono text-[10.5px] font-normal text-ink-3">扩展插件</span>}
+                  {disabled && <Badge>{plugin ? "插件未启用" : "应用已停用"}</Badge>}
                 </div>
                 <div className="text-xs text-ink-3">{m.description}</div>
                 {nav && (

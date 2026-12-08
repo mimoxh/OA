@@ -10,6 +10,7 @@ export const APP_REQUIRES: Record<ModuleKey, ModuleKey[]> = {
   wms: [],
   tms: [],
   pms: [],
+  orca: [],
 };
 
 export function appName(key: ModuleKey) {

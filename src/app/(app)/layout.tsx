@@ -51,6 +51,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
               railOrder={user.railOrder}
               projects={rail.projects}
               recentDocs={rail.recentDocs}
+              showOrca={rail.showOrca}
             />
             {desktop && <DesktopTopBar />}
             {/* 主内容区 + Keep-Alive 内置浏览器画布层（桌面端自行滚动，不挤占顶栏和窗口按钮） */}
@@ -59,7 +60,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             <Suspense fallback={null}>
               <AiStudioPanel me={me} desktopApp={desktop} />
             </Suspense>
-            <CommandPalette permissions={user.permissions} enabledApps={enabledApps} />
+            <CommandPalette permissions={user.permissions} enabledApps={enabledApps} showOrca={rail.showOrca} />
             <CallOverlay me={me} />
             <ContextMenuHost />
           </div>

@@ -206,5 +206,6 @@ fs.cpSync(migrationsSrc, path.join(OUT, "migrations"), {
 step("复制 Orca 目录同步脚本");
 fs.mkdirSync(path.join(OUT, "scripts/orca"), { recursive: true });
 fs.copyFileSync(path.join(ROOT, "scripts/orca/sync-catalog.mjs"), path.join(OUT, "scripts/orca/sync-catalog.mjs"));
+fs.copyFileSync(path.join(ROOT, "scripts/orca/oa-orca-bridge.mjs"), path.join(OUT, "scripts/orca/oa-orca-bridge.mjs"));
 
 console.log(`\n[docker-bundle] 完成：${path.relative(ROOT, OUT) || OUT}（${(dirSize(OUT) / 1024 / 1024).toFixed(1)} MB）`);

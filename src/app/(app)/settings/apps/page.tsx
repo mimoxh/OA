@@ -1,12 +1,12 @@
 import Link from "next/link";
-import { FileText } from "lucide-react";
+import { FileText, GitBranch, Puzzle } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requirePermission } from "@/lib/auth/dal";
 import { ROLE_RECORD_SELECT, rolePermissions, roleIsSuperAdmin } from "@/lib/auth/access";
-import { MODULES, type ModuleKey } from "@/lib/permissions";
+import { CORE_MODULES, MODULES, PLUGIN_MODULES, isPluginModule, type ModuleKey } from "@/lib/permissions";
 import { NAV_MODULES } from "@/lib/nav";
 import { APP_REQUIRES, appName } from "@/lib/apps";
-import { Card, Page, PageHeader, TopBar } from "@/components/ui/page";
+import { Card, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
 import { Badge } from "@/components/ui/badge";
 import { AppToggle } from "@/components/settings/app-toggle";
 import { cn } from "@/lib/utils";
@@ -25,59 +25,84 @@ export default async function AppsPage() {
   const nav = new Map(NAV_MODULES.map((m) => [m.key, m]));
   const dependentsOf = (key: ModuleKey) => MODULES.filter((m) => APP_REQUIRES[m.key].includes(key)).map((m) => m.name);
 
+  const renderModuleCard = (m: (typeof MODULES)[number]) => {
+    const navModule = nav.get(m.key);
+    const isOrca = m.key === "orca";
+    const Icon = isOrca ? GitBranch : (navModule?.icon ?? FileText);
+    const color = isOrca ? "#18181b" : (navModule?.color ?? "#64748b");
+    const on = enabled.has(m.key);
+    const requires = APP_REQUIRES[m.key].map(appName);
+    const dependents = dependentsOf(m.key);
+    const appRoles = rolesOf(m.key);
+    const plugin = isPluginModule(m.key);
+
+    return (
+      <Card key={m.key} className={cn("flex items-center gap-4 p-4 max-sm:items-start", !on && "opacity-75")} data-app-card={m.key}>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft">
+          <Icon className="size-[18px]" style={{ color }} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+            {m.name}
+            {plugin && (
+              <span className="rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 font-mono text-[11px] font-normal text-ink-3">
+                plugin:{m.key}
+              </span>
+            )}
+            <Badge color={on ? "green" : "gray"}>{on ? "已启用" : "已停用"}</Badge>
+          </span>
+          <span className="mt-0.5 block text-xs leading-relaxed text-ink-3">
+            {m.description}
+            {requires.length > 0 && ` · 依赖：${requires.join("、")}`}
+            {dependents.length > 0 && ` · 被依赖：${dependents.join("、")}`}
+          </span>
+          {plugin && (
+            <span className="mt-1 block text-[11.5px] text-ink-4">
+              默认关闭；停用后入口与接口完全隐藏，已同步的数据完整保留，重新启用后无损恢复。
+            </span>
+          )}
+          <span className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-ink-3">
+            可访问角色 <span className="font-mono tabular-nums">{appRoles.length}</span>：
+            {appRoles.map((r) =>
+              canRoles ? (
+                <Link
+                  key={r.id}
+                  href={`/settings/roles?role=${r.id}&tab=apps`}
+                  className={cn(
+                    "rounded border border-line px-1.5 py-0.5 transition-colors duration-[70ms] hover:bg-hover hover:text-ink",
+                    r.superAdmin && "border-[var(--dot-violet)]/40 text-ink",
+                  )}
+                >
+                  {r.name}
+                </Link>
+              ) : (
+                <span key={r.id} className="rounded border border-line px-1.5 py-0.5">
+                  {r.name}
+                </span>
+              ),
+            )}
+          </span>
+        </span>
+        <AppToggle appKey={m.key} enabled={on} name={m.name} />
+      </Card>
+    );
+  };
+
   return (
     <>
       <TopBar crumbs={[{ label: "设置", href: "/settings" }, { label: "应用管理" }]} />
       <Page>
-        <PageHeader icon="🧩" title="应用管理" description="启用或停用各应用（全局开关，优先于角色权限）；被其他应用依赖的应用不能直接停用，设置、收件箱与首页始终可用。下方列出可访问各应用的角色" />
-        <div className="space-y-3">
-          {MODULES.map((m) => {
-            const navModule = nav.get(m.key);
-            const Icon = navModule?.icon ?? FileText;
-            const color = navModule?.color ?? "#787774";
-            const on = enabled.has(m.key);
-            const requires = APP_REQUIRES[m.key].map(appName);
-            const dependents = dependentsOf(m.key);
-            const appRoles = rolesOf(m.key);
-            return (
-              <Card key={m.key} className={cn("flex items-center gap-4 p-4 max-sm:items-start", !on && "opacity-70")}>
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar">
-                  <Icon className="size-5" style={{ color }} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2 text-sm font-medium text-ink">
-                    {m.name}
-                    {!on && <Badge>已停用</Badge>}
-                  </span>
-                  <span className="mt-0.5 block text-xs text-ink-3">
-                    {m.description}
-                    {requires.length > 0 && ` · 依赖：${requires.join("、")}`}
-                    {dependents.length > 0 && ` · 被依赖：${dependents.join("、")}`}
-                  </span>
-                  <span className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-ink-3">
-                    可访问角色 {appRoles.length}：
-                    {appRoles.map((r) =>
-                      canRoles ? (
-                        <Link
-                          key={r.id}
-                          href={`/settings/roles?role=${r.id}&tab=apps`}
-                          className={cn("rounded border border-line px-1.5 py-0.5 hover:bg-hover hover:text-ink", r.superAdmin && "border-[#9065b0]/40 text-[#6b3f8a]")}
-                        >
-                          {r.name}
-                        </Link>
-                      ) : (
-                        <span key={r.id} className="rounded border border-line px-1.5 py-0.5">
-                          {r.name}
-                        </span>
-                      ),
-                    )}
-                  </span>
-                </span>
-                <AppToggle appKey={m.key} enabled={on} name={m.name} />
-              </Card>
-            );
-          })}
-        </div>
+        <PageHeader
+          icon={<Puzzle strokeWidth={1.75} />}
+          title="应用与扩展插件管理"
+          description="全局启停业务应用与可选扩展插件（优先于角色权限）；被其他应用依赖的核心模块不可直接停用，扩展插件默认关闭并支持按需启用。"
+        />
+        <Section title="核心业务应用" className="mt-2">
+          <div className="space-y-2.5">{CORE_MODULES.map(renderModuleCard)}</div>
+        </Section>
+        <Section title="可选扩展插件（默认关闭）">
+          <div className="space-y-2.5">{PLUGIN_MODULES.map(renderModuleCard)}</div>
+        </Section>
       </Page>
     </>
   );

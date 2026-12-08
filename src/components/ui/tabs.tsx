@@ -133,7 +133,7 @@ export function SegmentedControl<T extends string>({
       ref={wrapRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={cn("relative inline-flex items-center gap-0.5 rounded-[8px] border border-line bg-sunken p-0.5", className)}
+      className={cn("relative inline-flex w-max items-center gap-0.5 rounded-[8px] border border-line bg-sunken p-0.5", className)}
     >
       {pill && (
         <span
@@ -153,7 +153,7 @@ export function SegmentedControl<T extends string>({
             data-seg-active={active ? "1" : "0"}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative z-10 inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[13px] font-medium transition-colors duration-[70ms]",
+              "relative z-10 inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[13px] font-medium transition-colors duration-[70ms]",
               active ? "text-ink" : "text-ink-3 hover:text-ink",
             )}
           >

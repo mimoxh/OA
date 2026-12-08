@@ -13,6 +13,7 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { STANDALONE_TASK_LABEL, taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { deliverableRowKey, loadDeliverableRowLabels, searchDeliverables } from "@/lib/base/server/deliverable-search";
 import { searchDocsHybrid } from "@/lib/ai/doc-semantic-search";
+import { searchOrcaForUser } from "@/lib/orca/service";
 import { canSeeAllApprovals } from "@/lib/oa/visibility";
 import {
   approvalScopeWhere,
@@ -209,6 +210,9 @@ export async function GET(req: NextRequest) {
           return [];
         }),
     );
+  }
+  if (can("orca:view")) {
+    tasks.push(searchOrcaForUser(db, user, q, LIMIT).catch(() => []));
   }
   tasks.push(
     db.message

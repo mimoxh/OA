@@ -151,6 +151,7 @@ fs.cpSync(path.join(ROOT, "desktop/migrations"), path.join(APP, "migrations"), {
 });
 fs.mkdirSync(path.join(APP, "scripts/orca"), { recursive: true });
 fs.copyFileSync(path.join(ROOT, "scripts/orca/sync-catalog.mjs"), path.join(APP, "scripts/orca/sync-catalog.mjs"));
+fs.copyFileSync(path.join(ROOT, "scripts/orca/oa-orca-bridge.mjs"), path.join(APP, "scripts/orca/oa-orca-bridge.mjs"));
 fs.copyFileSync(process.execPath, path.join(OUT, "node.exe"));
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 fs.writeFileSync(

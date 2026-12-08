@@ -618,7 +618,7 @@ export function stripAtomChars(text: string): string {
 }
 
 /** 自动识别站内路径时允许的一级路由；其余以 / 开头的文字（/new 等聊天命令、/v1/chat 接口路径）一律不当链接 */
-export const SITE_ROUTES: ReadonlySet<string> = new Set(["docs", "pms", "crm", "oa", "work", "studio", "messages", "settings", "inbox", "contacts", "erp", "finance", "wms", "tms", "me", "download"]);
+export const SITE_ROUTES: ReadonlySet<string> = new Set(["docs", "pms", "crm", "oa", "work", "studio", "messages", "settings", "inbox", "contacts", "erp", "finance", "wms", "tms", "me", "download", "orca"]);
 
 export type AutolinkPart = { text: string; href?: string };
 

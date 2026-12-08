@@ -2,7 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
 import { db } from "@/lib/db";
-import { can, requirePermission } from "@/lib/auth/dal";
+import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
+import { hasOrcaView } from "@/lib/orca/guard";
+import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
+import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/crm/queries";
@@ -28,7 +31,7 @@ import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { bizDirectKey } from "@/lib/im/biz";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
-const VIEWS = [
+const BASE_VIEWS = [
   { key: "board", label: "看板" },
   { key: "list", label: "列表" },
   { key: "timeline", label: "时间线" },
@@ -38,7 +41,7 @@ const VIEWS = [
   // 决策 #6：锁定本项目作用域的任务多维表格（自定义扩展列、云文档智能链接、多版本交付物）
   { key: "base", label: "多维表格" },
 ] as const;
-type View = (typeof VIEWS)[number]["key"];
+type View = (typeof BASE_VIEWS)[number]["key"] | "orca";
 const TASK_VIEWS: View[] = ["board", "list", "timeline"];
 
 export default async function ProjectPage({ params, searchParams }: PageProps<"/pms/projects/[id]">) {
@@ -46,12 +49,21 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const user = await requirePermission("pms:view");
   const { id } = await params;
   const sp = await searchParams;
-  const view: View = VIEWS.some((v) => v.key === sp.view) ? (sp.view as View) : "board";
   const taskId = typeof sp.task === "string" ? sp.task : null;
 
   const found = await db.project.findUnique({ where: { id } });
   if (!found || !(await canViewProject(user, id))) notFound();
   await upgradeProject(found);
+
+  // Orca 扩展插件：默认关闭时零查询、零页签渲染；启用后仅对已绑定仓库项目或具管理权的管理员挂载「代码与 Orca」页签
+  const orcaEnabled = await isAppEnabled("orca");
+  const orcaSummary = orcaEnabled && hasOrcaView(user) ? await getProjectOrcaSummary(db, user, id) : null;
+  const showOrcaTab = Boolean(orcaSummary?.showTab);
+  const views: { key: View; label: string }[] = showOrcaTab
+    ? [...BASE_VIEWS, { key: "orca", label: "代码与 Orca" }]
+    : [...BASE_VIEWS];
+  const view: View = views.some((v) => v.key === sp.view) ? (sp.view as View) : "board";
+  const orcaWritableSpaces = view === "orca" && showOrcaTab ? await listWritableSpacesForUser(db, user) : [];
 
   const project = await db.project.findUnique({
     where: { id },
@@ -232,36 +244,36 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         />
         <ProjectProperties project={header} users={users} canManage={canManage} />
 
-        <div className="mt-6 mb-5 flex items-center gap-1 border-b border-line max-md:mt-4 max-md:mb-3">
+        <div className="mt-6 mb-5 flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none] max-md:mt-4 max-md:mb-3">
           {/* 手机上看板 / 列表 / 时间线合并为一个「任务」标签（按状态分组的列表） */}
           <Link
             href={hrefWith(path, {}, { view: null })}
             scroll={false}
             replace
             className={cn(
-              "relative -mb-px flex h-9 items-center px-2 text-sm transition-colors md:hidden",
+              "relative -mb-px flex h-9 shrink-0 items-center whitespace-nowrap px-2 text-sm transition-colors md:hidden",
               TASK_VIEWS.includes(view) ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink" : "text-ink-2",
             )}
           >
             任务
           </Link>
-          {VIEWS.map((v) => (
+          {views.map((v) => (
             <Link
               key={v.key}
               href={hrefWith(path, {}, { view: v.key === "board" ? null : v.key })}
               scroll={false}
               className={cn(
-                "relative -mb-px flex h-9 items-center px-2 text-sm transition-colors",
+                "relative -mb-px flex h-9 shrink-0 items-center whitespace-nowrap px-2 text-sm transition-colors",
                 view === v.key ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink" : "text-ink-2 hover:text-ink",
                 TASK_VIEWS.includes(v.key) && "max-md:hidden",
               )}
             >
               {v.label}
-              {v.key === "milestones" && <span className="ml-1 rounded bg-hover px-1 text-[11px] text-ink-2">{project.milestones.length}</span>}
-              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 text-[11px] text-ink-2">{project.members.length}</span>}
+              {v.key === "milestones" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.milestones.length}</span>}
+              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.members.length}</span>}
             </Link>
           ))}
-          {!canEdit && <span className="ml-auto text-xs text-ink-3 max-md:hidden">只读：你不是该项目成员</span>}
+          {!canEdit && <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-ink-3 max-md:hidden">只读：你不是该项目成员</span>}
         </div>
 
         {(view === "board" || view === "list") && (
@@ -358,6 +370,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         )}
         {view === "overview" && <ProjectOverview tasks={tasks} logs={logs} people={users} taskHref={taskHref} />}
         {view === "base" && <ProjectTaskTable projectId={id} />}
+        {view === "orca" && showOrcaTab && orcaSummary && (
+          <ProjectOrcaTab
+            projectId={id}
+            summary={orcaSummary}
+            writableSpaces={orcaWritableSpaces}
+            initialSessionId={typeof sp.session === "string" ? sp.session : null}
+          />
+        )}
       </Page>
 
       {drawer && (

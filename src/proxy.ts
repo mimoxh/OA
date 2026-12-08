@@ -11,6 +11,7 @@ const PUBLIC_PATHS = [
   "/api/im/webhooks",
   "/api/ai/mcp",
   "/api/ai/hermes/pair",
+  "/api/orca/bridge",
   "/api/mobile/version",
   "/download/android",
 ];

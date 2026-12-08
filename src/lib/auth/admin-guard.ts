@@ -29,7 +29,7 @@ export function assertRolesGrantable(actor: AdminActor, roles: readonly RoleReco
   if (actor.superAdmin) return;
   for (const r of roles) {
     if (r.key === SUPER_ADMIN_ROLE_KEY || roleIsSuperAdmin(r)) throw new Error(GRANT_SUPER_ADMIN_ERROR);
-    const missing = rolePermissions(r).filter((p) => p.startsWith("settings:") && !hasPermission(actor.permissions, p));
+    const missing = rolePermissions(r).filter((p) => (p.startsWith("settings:") || p === "orca:admin") && !hasPermission(actor.permissions, p));
     if (missing.length) throw new Error(`不能授予角色「${r.name}」：它包含你没有的后台权限（${missing.map(label).join("、")}）`);
   }
 }

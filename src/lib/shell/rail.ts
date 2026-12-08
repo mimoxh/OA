@@ -6,6 +6,7 @@ import { hasPermission } from "@/lib/permissions";
 import { visibleSpaceWhere } from "@/lib/docs/access";
 import { railPinProjectId } from "@/lib/nav";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
+import { canShowOrcaNavEntry } from "@/lib/orca/guard";
 
 export type RailProject = { id: string; name: string; icon: string; color: string };
 export type RailRecentDoc = { id: string; title: string; icon: string | null; kind: string };
@@ -15,7 +16,7 @@ export async function getRailData(user: CurrentUser, enabled: Set<ModuleKey>) {
   const projectIds = user.railPins.flatMap((k) => railPinProjectId(k) ?? []);
   const canPms = enabled.has("pms") && hasPermission(user.permissions, "pms:view");
   const canDocs = enabled.has("docs") && hasPermission(user.permissions, "docs:view");
-  const [projects, recents] = await Promise.all([
+  const [projects, recents, showOrca] = await Promise.all([
     canPms && projectIds.length
       ? db.project.findMany({ where: { AND: [{ id: { in: projectIds } }, await projectScopeWhere(db, user)] }, select: { id: true, name: true, icon: true, color: true } })
       : Promise.resolve([] as RailProject[]),
@@ -26,6 +27,7 @@ export async function getRailData(user: CurrentUser, enabled: Set<ModuleKey>) {
           select: { document: { select: { id: true, title: true, icon: true, kind: true } } },
         })
       : Promise.resolve([] as { document: RailRecentDoc }[]),
+    canShowOrcaNavEntry(db, user, enabled),
   ]);
-  return { projects: projects as RailProject[], recentDocs: recents.map((r) => r.document) };
+  return { projects: projects as RailProject[], recentDocs: recents.map((r) => r.document), showOrca };
 }

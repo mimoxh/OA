@@ -11,7 +11,7 @@ export function isTabRoot(pathname: string) {
 }
 
 /** 业务模块首页（手机上是模块概览 + 子页面入口宫格） */
-const MODULE_ROOTS = ["/oa", "/crm", "/erp", "/finance", "/wms", "/tms", "/pms", "/docs"];
+const MODULE_ROOTS = ["/oa", "/crm", "/erp", "/finance", "/wms", "/tms", "/pms", "/docs", "/orca"];
 
 /** 层级不是“去掉最后一段”的页面 */
 const SPECIAL: [pattern: RegExp, parents: string[]][] = [
