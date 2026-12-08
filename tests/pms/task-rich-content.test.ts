@@ -191,10 +191,22 @@ describe("pms.task 多维表格 sys_attachments 系统列聚合与单元格渲�
           onOpenRow: () => {},
         }),
       );
+    const iconCountPattern = (iconClass: string, count: number) =>
+      new RegExp(
+        `<svg[^>]*class="[^"]*(?:^|\\s)${iconClass}(?:\\s|")[^"]*"[^>]*>(?:(?!<\\/svg>)[\\s\\S])*<\\/svg><span[^>]*>${count}<\\/span>`,
+      );
     const filledHtml = renderCell(rowWith);
-    assert.match(filledHtml, /lucide-image[\s\S]*?<span[^>]*>2<\/span>/);
-    assert.match(filledHtml, /lucide-file\b[\s\S]*?<span[^>]*>1<\/span>/);
-    assert.match(filledHtml, /lucide-file-text[\s\S]*?<span[^>]*>1<\/span>/);
+    assert.match(filledHtml, iconCountPattern("lucide-image", 2));
+    assert.match(filledHtml, iconCountPattern("lucide-file", 1));
+    assert.match(filledHtml, iconCountPattern("lucide-file-text", 1));
+    // 反向守卫：把文件计数改为 9、云文档计数仍为 1 时，file=1 断言必须失败，绝不能跨节点匹配到相邻图标的 1
+    const mutatedHtml = renderCell({
+      ...rowWith,
+      attachments: { images: 2, files: 9, docs: 1, total: 12 },
+    });
+    assert.match(mutatedHtml, iconCountPattern("lucide-file", 9));
+    assert.doesNotMatch(mutatedHtml, iconCountPattern("lucide-file", 1));
+    assert.match(mutatedHtml, iconCountPattern("lucide-file-text", 1));
     const emptyHtml = renderCell(rowEmpty);
     assert.match(emptyHtml, /data-task-attachments-cell="empty"/);
     assert.doesNotMatch(emptyHtml, /lucide-image|lucide-file/);

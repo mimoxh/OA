@@ -27,15 +27,19 @@ type Local = { status: string; error?: string | null; href?: string | null; note
 
 const BTN = "h-[30px] rounded-[7px] px-3 text-[12.5px] font-medium disabled:opacity-45 pointer-coarse:h-10 pointer-coarse:text-sm";
 
-function useRemaining(until: string | null | undefined) {
-  const [now, setNow] = useState(() => Date.now());
+function useRemaining(until: string | null | undefined): number | null {
+  const [now, setNow] = useState<number | null>(null);
   const end = until ? Date.parse(until) : 0;
   useEffect(() => {
-    if (!end || end <= Date.now()) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    if (!end) return;
+    const sync = () => setNow(Date.now());
+    sync();
+    if (end <= Date.now()) return;
+    const t = setInterval(sync, 1000);
     return () => clearInterval(t);
   }, [end]);
-  return end ? Math.max(0, end - now) : 0;
+  if (!end) return 0;
+  return now === null ? null : Math.max(0, end - now);
 }
 
 const mmss = (ms: number) => {
@@ -72,7 +76,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
     : (card.status?.label ?? "待确认");
   const needReason = !!action.decision && decision === "reject";
   const showLink = status === "CONFIRMED" && !!href;
-  const showUndo = isOwner && status === "CONFIRMED" && remaining > 0;
+  const showUndo = isOwner && status === "CONFIRMED" && !!action.undoUntil && (remaining === null || remaining > 0);
   const undoExpired = isOwner && status === "CONFIRMED" && !!action.undoUntil && remaining === 0;
   const canSubmit = !pending && (!strong || ack) && (!needReason || !!reason.trim());
 
@@ -123,13 +127,13 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
           <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
             <Sparkles className="size-3 shrink-0 text-ink" />
             <span className="truncate">AI · {draft.kindLabel}</span>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[10.5px] font-medium text-ink-2">
-              <span className={cn("size-[6px] rounded-full", riskBadge.dot)} aria-hidden />
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-ink-2">
+              <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", riskBadge.dot)} aria-hidden />
               {riskBadge.text}
             </span>
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2" data-ai-status-label>
-            <span className={cn("size-[7px] rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
+            <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
             {statusLabel}
           </span>
         </div>
@@ -285,7 +289,8 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
             {showUndo && (
               <button type="button" disabled={pending} onClick={undo} className={cn(BTN, "oa-btn-keycap flex flex-1 items-center justify-center gap-1 text-ink")} data-ai-undo>
                 <RotateCcw className="size-3.5" />
-                撤销 <span className="font-mono tabular-nums text-ink-3">{mmss(remaining)}</span>
+                撤销
+                {remaining !== null && <span className="font-mono tabular-nums text-ink-3">{mmss(remaining)}</span>}
               </button>
             )}
             {undoExpired && !showUndo && <span className="shrink-0 text-xs text-ink-3">已超过 10 分钟撤销时限</span>}

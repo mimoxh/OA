@@ -44,8 +44,8 @@ describe("computeVirtualWindow", () => {
   });
 
   it("非行边界对齐的 scrollTop 也只多渲染一行以内", () => {
-    const aligned = win(37 * 100);
-    const ragged = win(37 * 100 + 18);
+    const aligned = win(H * 100);
+    const ragged = win(H * 100 + Math.floor(H / 2));
     assert.ok(ragged.end - ragged.start <= aligned.end - aligned.start + 1);
     assert.equal(ragged.padTop + (ragged.end - ragged.start) * H + ragged.padBottom, ragged.totalHeight);
   });

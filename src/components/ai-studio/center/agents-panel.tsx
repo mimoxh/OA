@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Bot, CalendarDays, Check, Clock, Layers, MessageCircle, PanelRightOpen, Pause, Play, Plus, Power, Send, Trash2, X } from "lucide-react";
@@ -261,13 +261,22 @@ function NewInspectionDialog({ agents, open, onOpenChange }: { agents: StudioAge
     agentId: agents[0]?.id ?? "",
     name: "",
     scheduleKind: "DAILY",
-    runAt: toZonedInputValue(new Date(Math.ceil((Date.now() + 3_600_000) / 300_000) * 300_000)),
+    runAt: "",
     timeOfDay: "09:00",
     weekdays: [1, 2, 3, 4, 5],
     intervalMinutes: "60",
     prompt: "",
     skipIfEmpty: false,
   }));
+  useEffect(() => {
+    if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setD((cur) =>
+      cur.runAt
+        ? cur
+        : { ...cur, runAt: toZonedInputValue(new Date(Math.ceil((Date.now() + 3_600_000) / 300_000) * 300_000)) },
+    );
+  }, [open]);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
   const submit = () =>
     run(

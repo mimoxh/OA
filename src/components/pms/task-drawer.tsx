@@ -303,7 +303,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
           title="点击复制任务编号"
           data-task-code={t.code}
           onClick={() => void copyWithToast(t.code, `已复制任务编号 ${t.code}`, { label: "任务编号" })}
-          className="shrink-0 rounded px-1 font-mono text-xs text-ink-3 hover:bg-hover hover:text-ink"
+          className="shrink-0 rounded px-1 font-mono text-xs tabular-nums text-ink-3 hover:bg-hover hover:text-ink"
         >
           {t.code}
         </button>
@@ -510,7 +510,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
             <UserChip name={t.reporter.name} color={t.reporter.avatarColor} />
           </Property>
           <Property label="创建时间" icon={<Clock />}>
-            <span className="text-ink-2">
+            <span className="font-mono text-[13px] tabular-nums text-ink-2">
               {formatDateTime(t.createdAt)}
               {t.completedAt && <span className="ml-2 text-[#448361]">· 完成于 {formatDateTime(t.completedAt)}</span>}
             </span>
@@ -552,7 +552,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
       <section className="mt-6">
         <div className="mb-1.5 flex items-center justify-between">
           <h3 className="text-xs font-medium text-ink-2">
-            子任务 {t.subtasks.length > 0 && `${subDone}/${t.subtasks.length}`}
+            子任务 {t.subtasks.length > 0 && <span className="font-mono tabular-nums">{`${subDone}/${t.subtasks.length}`}</span>}
           </h3>
         </div>
         {t.subtasks.length > 0 && (
@@ -615,8 +615,15 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         <div className="mb-1.5 flex items-center justify-between">
           <h3 className="text-xs font-medium text-ink-2">工时记录</h3>
           <span className="text-xs text-ink-2">
-            合计 <span className="font-semibold text-ink tabular-nums">{formatNumber(totalHours, 1)}</span> 小时
-            {t.estimateHours ? ` / 预估 ${formatNumber(t.estimateHours, 1)} 小时` : ""}
+            合计 <span className="font-mono font-semibold text-ink tabular-nums">{formatNumber(totalHours, 1)}</span> 小时
+            {t.estimateHours ? (
+              <>
+                {" / 预估 "}
+                <span className="font-mono tabular-nums">{formatNumber(t.estimateHours, 1)}</span> 小时
+              </>
+            ) : (
+              ""
+            )}
           </span>
         </div>
         {t.estimateHours ? (
@@ -644,10 +651,10 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
           {t.timeLogs.length === 0 && <li className="py-2 text-xs text-ink-3">暂无工时记录</li>}
           {t.timeLogs.map((l) => (
             <li key={l.id} className="group flex h-8 items-center gap-2 text-[13px]">
-              <span className="w-20 shrink-0 tabular-nums text-ink-2">{formatDate(l.date, "MM-dd")}</span>
+              <span className="w-20 shrink-0 font-mono tabular-nums text-ink-2">{formatDate(l.date, "MM-dd")}</span>
               <UserChip name={l.user.name} color={l.user.avatarColor} />
               <span className="min-w-0 flex-1 truncate text-ink-2">{l.note}</span>
-              <span className="shrink-0 font-medium tabular-nums">{formatNumber(l.hours, 1)} h</span>
+              <span className="shrink-0 font-mono font-medium tabular-nums">{formatNumber(l.hours, 1)} h</span>
               {(l.userId === currentUserId || canManage) && (
                 <IconButton className="opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100" aria-label="删除工时" onClick={() => run(() => deleteTimeLog(l.id), { success: "已删除" })}>
                   <Trash2 className="size-3.5" />
@@ -659,7 +666,9 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
       </section>
 
       <section className="mt-6">
-        <h3 className="mb-2 text-xs font-medium text-ink-2">评论（{t.comments.length}）</h3>
+        <h3 className="mb-2 text-xs font-medium text-ink-2">
+          评论（<span className="font-mono tabular-nums">{t.comments.length}</span>）
+        </h3>
         <ul className="mb-3 space-y-3">
           {t.comments.map((c) => (
             <li key={c.id} className="group flex gap-2.5">
@@ -667,7 +676,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-[13px]">
                   <span className="font-medium">{c.author.name}</span>
-                  <span className="text-xs text-ink-3" title={formatDateTime(c.createdAt)}>
+                  <span className="font-mono text-xs tabular-nums text-ink-3" title={formatDateTime(c.createdAt)} suppressHydrationWarning>
                     {formatRelative(c.createdAt)}
                   </span>
                   {(c.authorId === currentUserId || canManage) && (
@@ -697,7 +706,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
             <li key={a.id} className="relative text-[13px] text-ink-2">
               <span className="absolute -left-[16.5px] top-1.5 size-2 rounded-full border border-line-strong bg-white" />
               <span className="font-medium text-ink">{a.user?.name ?? "系统"}</span> {a.detail}
-              <span className="ml-1.5 text-xs text-ink-3" title={formatDateTime(a.createdAt)}>
+              <span className="ml-1.5 font-mono text-xs tabular-nums text-ink-3" title={formatDateTime(a.createdAt)} suppressHydrationWarning>
                 {formatRelative(a.createdAt)}
               </span>
             </li>

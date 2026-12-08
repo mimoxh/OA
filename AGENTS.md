@@ -30,9 +30,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - W7 wrap-up: `/api/search` finds tasks through `taskVisibleWhere` + `taskSearchWhere` (title, or an exact code such as `TSK-12` / `PRJ001-3`; `badge` = code, href from `getTaskHref`) and adds a 「交付物」 group from `searchDeliverables` + `loadDeliverableRowLabels` (one hit per cell, latest version first, `badge` = 第N版, href `…?deliverable=<versionId>`); the Cmd+K palette renders `SearchHit.badge`. Deliverables never create `Document` rows, so `/docs` and `/api/docs/search` stay clean. The W0 stubs `IN_PROJECT` / `isProjectTask` / `requireProjectTask` are gone; the workbench counts my open tasks with `taskVisibleWhere`, and `/pms/tasks` (任务中心) is in the PMS nav. Entity row sources push select sorts down in option order through `EntityAdapter.rankColumn` + `countBy` (bucketed paging in `pushedPage`, exact totals; pms.task status / priority), and the in-memory path re-sorts by all effective sorts. 20k-row benchmark and global-search ACL tests: `tests/base/perf-and-global-search.test.ts`. Orca browser E2E: emulate the phone with `orca viewport --width 390 --height 844 --scale 1 --mobile` (with `--scale 3` clicks land in the wrong place) and re-apply the viewport after every `goto`.
 
 <!-- OA-DESIGN:START -->
+> **最高优先级覆盖声明**：本项目采用 OA 自研语义化 CSS Token（`src/app/globals.css`）与现有 Tailwind v4 组件体系，严禁运行 `astryx init` 或安装/引入 `@astryxdesign/*` 运行时包（覆盖宿主机全局 `astryx` skill 默认提示）。
+
 ## OA Design System（「静简动奢 · 曜石冷银」强制约束）
 
-- **本项目采用 OA 自研语义化 CSS Token（`src/app/globals.css`）与现有 Tailwind v4 组件体系，严禁运行 `astryx init` 或安装/引入 `@astryxdesign/*` 运行时包（最高优先级覆盖宿主机全局 `astryx` skill 默认提示）。**
 - 完整设计规范见 `docs/OA_DESIGN_SYSTEM.md`，所有前端改动必须严格遵守以下硬性红线：
 - **表面与层级**：外框环境底固定 `--surface-app (#F6F7F9)`，桌面端业务内容收敛于唯一一层纯白单层主画布 `--surface-panel (#FFFFFF)`；严禁硬编码散装 `#FFFFFF` 叠加多层「灰线框套白卡」盒子；严禁使用 `backdrop-filter` / `backdrop-blur*` 毛玻璃。
 - **墨色与状态**：一律消费四级语义墨色 Token（`--ink-1` ~ `--ink-4`）与物理 `1px` 细线（`--line` / `--line-strong`）；状态与优先级一律使用「`7px` 语义微圆点 + 纯净文字」，严禁高饱和糖果色状态胶囊底块与刺眼彩色渐变顶条。

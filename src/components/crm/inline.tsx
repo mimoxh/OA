@@ -166,7 +166,7 @@ export function InlineDate({
   type?: "date" | "datetime-local";
 }) {
   const { run, pending } = useAction();
-  if (readOnly) return <div className={cn("flex min-h-7 items-center text-sm", className)}>{display ?? (value || <Empty />)}</div>;
+  if (readOnly) return <div className={cn("flex min-h-7 items-center font-mono text-sm tabular-nums", className)}>{display ?? (value || <Empty />)}</div>;
   return (
     <input
       type={type}
@@ -177,7 +177,7 @@ export function InlineDate({
         if (v !== value) run(() => onSave(v));
       }}
       className={cn(
-        "-mx-1.5 h-7 rounded border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:bg-hover focus:border-accent focus:bg-white",
+        "-mx-1.5 h-7 rounded border border-transparent bg-transparent px-1.5 font-mono text-sm tabular-nums text-ink outline-none hover:bg-hover focus:border-accent focus:bg-white",
         !value && "text-ink-3",
         className,
       )}

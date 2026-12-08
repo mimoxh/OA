@@ -72,7 +72,7 @@ function stripRowLinkItems(items: ActionMenuItem[]): ActionMenuItem[] {
 }
 
 // 吸顶表头与吸底两行的显式高度（仅窗口化模式生效）；chromeHeight 由它们推导
-const TABLE_HEADER_HEIGHT = 32;
+const TABLE_HEADER_HEIGHT = 36;
 const TABLE_NEW_ROW_HEIGHT = 28;
 const TABLE_SUMMARY_HEIGHT = 28;
 
@@ -287,7 +287,11 @@ export function TableView({
       onScroll={virtual ? onScroll : undefined}
       data-db-virtual={virtual ? "true" : undefined}
       style={virtual ? { maxHeight: compact ? 480 : "calc(100vh - 220px)", minHeight: 240 } : undefined}
-      className={virtual ? "overflow-auto rounded-[10px] border border-line bg-white" : "overflow-x-auto rounded-[10px] border border-line bg-white"}
+      className={
+        virtual
+          ? "overflow-auto rounded-[10px] border border-line bg-white [overflow-anchor:none]"
+          : "overflow-x-auto rounded-[10px] border border-line bg-white"
+      }
     >
       <table className="w-max min-w-full border-collapse text-left text-[13px]">
         <thead>
@@ -295,8 +299,10 @@ export function TableView({
             {canWrite && (
               <th
                 className={cn(
-                  "w-12 border-r border-line px-2 py-2 text-center",
-                  virtual && "sticky top-0 z-20 h-8 bg-panel-soft shadow-[inset_0_-1px_0_0_var(--color-line)]",
+                  "w-12 border-r border-line px-2 text-center",
+                  virtual
+                    ? "sticky top-0 z-20 h-9 bg-panel-soft py-0 shadow-[inset_0_-1px_0_0_var(--color-line)]"
+                    : "py-2",
                 )}
               >
                 <input
@@ -323,8 +329,10 @@ export function TableView({
                     data-db-col={col.id}
                     style={{ width: w, minWidth: w }}
                     className={cn(
-                      "group/th relative select-none border-r border-line px-2.5 py-2 text-[12px] font-medium text-ink-3",
-                      virtual && "sticky top-0 z-20 h-8 bg-panel-soft shadow-[inset_0_-1px_0_0_var(--color-line)]",
+                      "group/th relative select-none border-r border-line px-2.5 text-[12px] font-medium text-ink-3",
+                      virtual
+                        ? "sticky top-0 z-20 h-9 bg-panel-soft py-0 shadow-[inset_0_-1px_0_0_var(--color-line)]"
+                        : "py-2",
                     )}
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -366,8 +374,10 @@ export function TableView({
             {canManage && (
               <th
                 className={cn(
-                  "w-24 px-2 py-1.5",
-                  virtual && "sticky top-0 z-20 h-8 bg-sidebar shadow-[inset_0_-1px_0_0_var(--color-line)]",
+                  "w-24 px-2",
+                  virtual
+                    ? "sticky top-0 z-20 h-9 bg-panel-soft py-0 shadow-[inset_0_-1px_0_0_var(--color-line)]"
+                    : "py-1.5",
                 )}
               >
                 <button
@@ -425,8 +435,13 @@ export function TableView({
                     )}
                   >
                     {canWrite && (
-                      <td className="border-r border-line px-1.5 py-1.5 text-center">
-                        <div className="flex items-center justify-center gap-0.5">
+                      <td
+                        className={cn(
+                          "border-r border-line px-1.5 text-center align-middle",
+                          virtual ? "h-[42px] py-0" : "py-1.5",
+                        )}
+                      >
+                        <div className={cn("flex items-center justify-center gap-0.5", virtual && "h-[40px]")}>
                           {canDragReorder && (
                             <GripVertical className="size-3.5 cursor-grab text-ink-4 opacity-0 group-hover/tr:opacity-100" />
                           )}
@@ -467,12 +482,15 @@ export function TableView({
                           <td
                             data-db-cell={`${row.id}:${col.id}`}
                             style={{ width: w, maxWidth: w }}
-                            className="border-r border-line px-2.5 py-2 align-middle"
+                            className={cn(
+                              "border-r border-line px-2.5 align-middle",
+                              virtual ? "h-[42px] py-0" : "py-2",
+                            )}
                           >
                             {col.type === "title" ? (
-                              <div className="flex items-center gap-1">
-                                <div className="min-w-0 flex-1">
-                                  {virtual ? <div className="max-h-6 overflow-hidden">{cellNode}</div> : cellNode}
+                              <div className={cn("flex items-center gap-1", virtual && "h-[40px] overflow-hidden")}>
+                                <div className="min-w-0 flex-1 overflow-hidden">
+                                  {virtual ? <div className="max-h-7 overflow-hidden">{cellNode}</div> : cellNode}
                                 </div>
                                 <button
                                   type="button"
@@ -482,13 +500,18 @@ export function TableView({
                                     e.stopPropagation();
                                     setSheetRow(row);
                                   }}
-                                  className="flex size-7 shrink-0 items-center justify-center rounded text-ink-3 active:bg-active md:hidden"
+                                  className={cn(
+                                    "flex size-7 shrink-0 items-center justify-center rounded text-ink-3 active:bg-active md:hidden",
+                                    !virtual && "-my-1",
+                                  )}
                                 >
                                   <MoreHorizontal className="size-4" />
                                 </button>
                               </div>
                             ) : virtual ? (
-                              <div className="max-h-6 overflow-hidden">{cellNode}</div>
+                              <div className="flex h-[40px] items-center overflow-hidden">
+                                <div className="min-w-0 max-h-7 w-full overflow-hidden">{cellNode}</div>
+                              </div>
                             ) : (
                               cellNode
                             )}
@@ -496,7 +519,7 @@ export function TableView({
                         </ContextMenuArea>
                       );
                     })}
-                    {canWrite && <td />}
+                    {canWrite && <td className={virtual ? "h-[42px] p-0" : undefined} />}
                   </tr>
                 </ContextMenuArea>
               ))}
@@ -534,7 +557,7 @@ export function TableView({
               <td
                 className={
                   virtual
-                    ? "sticky bottom-0 z-10 h-7 border-r border-line bg-panel-soft px-2 py-1.5 text-center"
+                    ? "sticky bottom-0 z-10 h-7 border-r border-line bg-panel-soft px-2 py-0 text-center align-middle"
                     : "border-r border-line px-2 py-1.5 text-center"
                 }
               >
@@ -556,7 +579,7 @@ export function TableView({
                   key={col.id}
                   className={
                     virtual
-                      ? "sticky bottom-0 z-10 h-7 border-r border-line/60 bg-sidebar px-2.5 py-1"
+                      ? "sticky bottom-0 z-10 h-7 border-r border-line/60 bg-panel-soft px-2.5 py-0 align-middle"
                       : "border-r border-line/60 px-2.5 py-1"
                   }
                 >

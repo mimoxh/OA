@@ -3,8 +3,8 @@
  * 纯函数，不依赖 DOM。
  */
 
-/** 表格数据行的固定行高（px）：24px 内容 + 上下各 6px 内边距 + 1px 分隔线 */
-export const VIRTUAL_ROW_HEIGHT = 37;
+/** 表格数据行的固定行高（px）：40px 锁定内容盒 + 1px 折合分隔线 / 显式 42px 行高，桌面与移动端严格 1:1 一致 */
+export const VIRTUAL_ROW_HEIGHT = 42;
 /** 行数超过这个值才启用窗口化；不超过时整表渲染，随页面一起滚动 */
 export const VIRTUAL_THRESHOLD = 80;
 /** 可视区上下各多渲染的缓冲行数 */

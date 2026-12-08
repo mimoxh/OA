@@ -78,7 +78,7 @@ function TrustRow({ a }: { a: TrustActionView }) {
           </>
         ) : (
           <span className="inline-flex items-center gap-1.5 text-xs text-ink-3">
-            <span className="size-[6px] rounded-full bg-[var(--dot-teal)]" aria-hidden />
+            <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--dot-teal)]" aria-hidden />
             默认直执 · 10 分钟可撤销
           </span>
         )}

@@ -89,14 +89,14 @@ export function DeliverableCell({ table, field, row, value, editable, variant, o
       <button
         type="button"
         data-deliverable-version={value.version}
-        className="inline-flex h-[18px] shrink-0 items-center rounded border border-accent/30 bg-accent-soft px-1 text-[10px] font-semibold text-accent hover:border-accent"
+        className="inline-flex h-[18px] shrink-0 items-center rounded border border-accent/30 bg-accent-soft px-1 font-mono text-[10px] font-semibold tabular-nums text-accent hover:border-accent"
         title={`最新为${value.versionLabel}，点击查看全部版本`}
         onClick={() => setPanelOpen(true)}
       >
         {value.versionLabel}
       </button>
       {value.totalVersions > 1 && (
-        <span className="shrink-0 text-[10px] text-ink-3" title={`共 ${value.totalVersions} 版`}>
+        <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-3" title={`共 ${value.totalVersions} 版`}>
           ×{value.totalVersions}
         </span>
       )}

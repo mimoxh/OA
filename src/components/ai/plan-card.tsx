@@ -25,10 +25,12 @@ const RISK: Record<string, { text: string; dot: string }> = {
 };
 const BTN = "h-[30px] rounded-[7px] px-3 text-[12.5px] font-medium disabled:opacity-45 pointer-coarse:h-10 pointer-coarse:text-sm";
 
-function useNow(active: boolean) {
-  const [now, setNow] = useState(() => Date.now());
+function useNow(active: boolean): number | null {
+  const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     if (!active) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [active]);
@@ -141,7 +143,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
             </span>
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-ink-2" data-plan-status-label>
-            <span className={cn("size-[7px] rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
+            <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", DOT[color] ?? DOT.gray)} aria-hidden />
             {card.status?.label}
           </span>
         </div>
@@ -156,8 +158,8 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
           {(["L1", "L2", "L3"] as const).map((r) =>
             totals[r] ? (
-              <span key={r} className="inline-flex items-center gap-1 font-mono tabular-nums text-ink-2">
-                <span className={cn("size-[6px] rounded-full", RISK[r].dot)} aria-hidden />
+              <span key={r} className="inline-flex items-center gap-1.5 font-mono tabular-nums text-ink-2">
+                <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", RISK[r].dot)} aria-hidden />
                 {r} × {totals[r]}
               </span>
             ) : null,
@@ -173,7 +175,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
           {plan.steps.map((s) => {
             const sel = selected(s);
             const meta = PLAN_STEP_STATUS_META[s.status];
-            const remaining = s.undoUntil ? Math.max(0, Date.parse(s.undoUntil) - now) : 0;
+            const remaining = s.undoUntil ? (now === null ? null : Math.max(0, Date.parse(s.undoUntil) - now)) : 0;
             const deciding = editable || retryable ? s.decision && sel && s.status !== "succeeded" : false;
             const decision = decisions[s.index] ?? s.decision?.suggested ?? "approve";
             return (
@@ -213,15 +215,15 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                       <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-ink-4">{String(s.index + 1).padStart(2, "0")}</span>
                       <span className="min-w-0 font-medium text-ink">{s.label}</span>
                       <span
-                        className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[10px] text-ink-2"
+                        className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] font-medium text-ink-2"
                         title={s.risk ? undefined : "依赖前序步骤，执行时判定风险"}
                       >
-                        <span className={cn("size-[5.5px] rounded-full", s.risk ? RISK[s.risk].dot : DOT.orange)} aria-hidden />
+                        <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", s.risk ? RISK[s.risk].dot : DOT.orange)} aria-hidden />
                         {s.risk ? RISK[s.risk].text : "动态"}
                       </span>
                       {plan.status !== "PENDING" && (
                         <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-ink-2" data-step-status-label>
-                          <span className={cn("size-[6px] rounded-full", DOT[meta.color] ?? DOT.gray)} aria-hidden />
+                          <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", DOT[meta.color] ?? DOT.gray)} aria-hidden />
                           {meta.label}
                         </span>
                       )}
@@ -315,7 +317,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                         />
                       </span>
                     )}
-                    {(s.status === "succeeded" || s.status === "undone") && (s.result?.href || (isOwner && remaining > 0 && s.status === "succeeded")) && (
+                    {(s.status === "succeeded" || s.status === "undone") && (s.result?.href || (isOwner && (remaining === null || remaining > 0) && s.status === "succeeded")) && (
                       <span className="mt-1 flex flex-wrap items-center gap-1.5">
                         {s.result?.href && s.status === "succeeded" && (
                           <Link href={s.result.href} className="inline-flex h-6 items-center gap-0.5 rounded border border-line-strong px-1.5 text-[11px] text-ink-2 hover:bg-hover" data-step-open>
@@ -323,7 +325,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                             <ArrowUpRight className="size-3" />
                           </Link>
                         )}
-                        {isOwner && s.draftId && s.status === "succeeded" && remaining > 0 && (
+                        {isOwner && s.draftId && s.status === "succeeded" && (remaining === null || remaining > 0) && (
                           <button
                             type="button"
                             disabled={pending}
@@ -332,7 +334,8 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                             data-step-undo
                           >
                             <RotateCcw className="size-3" />
-                            撤销 <span className="tabular-nums text-ink-3">{mmss(remaining)}</span>
+                            撤销
+                            {remaining !== null && <span className="font-mono tabular-nums text-ink-3">{mmss(remaining)}</span>}
                           </button>
                         )}
                       </span>
@@ -362,7 +365,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
         )}
         {plan.status === "COMPLETED" && (
           <div className="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-2">
-            <span className="size-[7px] rounded-full bg-[var(--dot-teal)]" aria-hidden />
+            <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--dot-teal)]" aria-hidden />
             计划已全部执行完成
           </div>
         )}

@@ -36,6 +36,7 @@ import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { ActionDropdownMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
+import { useAnimatedPresence } from "@/components/ui/use-animated-presence";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { keepSoftKeyboardClosed, useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
@@ -91,6 +92,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
   const studio = useAiStudio();
   const mobile = useIsMobileLayout();
   const open = !!studio?.open;
+  const desktopPresence = useAnimatedPresence(!!studio?.enabled && !mobile && open);
   useBackHandler(open && mobile, () => studio?.setOpen(false));
   if (!studio?.enabled) return null;
   if (mobile) {
@@ -112,17 +114,22 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
       </D.Root>
     );
   }
-  if (!open) return null;
+  if (!desktopPresence.mounted) return null;
   return (
     <div
       className={cn(
         "flex w-[408px] shrink-0 flex-col bg-sidebar py-2 pr-2",
         desktopApp ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))]" : "h-screen",
+        !open && "pointer-events-none",
       )}
     >
       <aside
-        data-state="open"
-        className="oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white"
+        data-state={desktopPresence.state}
+        onAnimationEnd={desktopPresence.onAnimationEnd}
+        className={cn(
+          "oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white",
+          !open && "pointer-events-none",
+        )}
         data-ai-studio="panel"
         aria-label="AI Studio"
       >
@@ -146,7 +153,13 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<"chat" | "history" | "templates">("chat");
   const [playbooks, setPlaybooks] = useState<string[]>([]);
-  const [carry, setCarry] = useState(() => store.get(CARRY_KEY) !== "0");
+  const [carry, setCarry] = useState(true);
+  useEffect(() => {
+    if (store.get(CARRY_KEY) === "0") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCarry(false);
+    }
+  }, []);
   const [chip, setChip] = useState<{ pointer: PagePointer; chip: PageContextChip | null } | null>(null);
   const [opening, setOpening] = useState(false);
 

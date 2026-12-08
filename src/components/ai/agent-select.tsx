@@ -18,13 +18,17 @@ export function savedAssistAgent(): string | null {
 /** 记住上次选择的 AI 助手（浏览器本地，只存 Agent id） */
 export function useAssistAgents() {
   const [agents, setAgents] = useState<AssistAgent[] | null>(null);
-  const [agentId, setAgentIdState] = useState<string | null>(() => (typeof window === "undefined" ? null : savedAssistAgent()));
+  const [agentId, setAgentIdState] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
+    const saved = savedAssistAgent();
     listAssistAgentsAction().then((r) => {
       if (!alive || !r.ok) return;
       setAgents(r.data.agents);
-      setAgentIdState((cur) => (cur && r.data.agents.some((a) => a.id === cur) ? cur : (r.data.agents[0]?.id ?? null)));
+      setAgentIdState((cur) => {
+        const preferred = cur ?? saved;
+        return preferred && r.data.agents.some((a) => a.id === preferred) ? preferred : (r.data.agents[0]?.id ?? null);
+      });
     });
     return () => {
       alive = false;

@@ -224,8 +224,8 @@ html[data-theme="midnight"] {
     100% { background-position: -200% 50%; }
   }
   @keyframes oa-dock-rise {
-    from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
-    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    from { opacity: 0; transform: translateY(16px) scale(0.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes oa-panel-slide-in {
     from { opacity: 0; transform: translateX(16px); }
@@ -308,6 +308,9 @@ html[data-theme="midnight"] {
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -467,7 +470,7 @@ html[data-theme="midnight"] {
   }
   .oa-conic-glow:focus-within::before {
     opacity: 1;
-    animation: oa-conic-spin 3.6s linear infinite;
+    animation: oa-conic-spin calc(var(--duration-slow) * 4) linear infinite;
   }
 
   /* 7. 极光流光扫字思考态 */
@@ -485,7 +488,7 @@ html[data-theme="midnight"] {
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: oa-shimmer-sweep 2.1s linear infinite;
+    animation: oa-shimmer-sweep calc(var(--duration-slow) * 7 / 3) linear infinite;
   }
 
   /* 8. 液态拉伸开关（Stretchy Knob + Expressive Spring） */
@@ -620,9 +623,11 @@ html[data-theme="midnight"] {
   .oa-pop-panel[data-state="open"],
   .oa-pop-panel[data-state="closed"],
   .oa-drawer-right[data-state="open"],
-  .oa-drawer-right[data-state="closed"] {
+  .oa-drawer-right[data-state="closed"],
+  .oa-spring-indicator,
+  [data-sonner-toaster] [data-sonner-toast] {
     animation: none !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0ms !important;
   }
   .oa-shimmer-text {
     background: none !important;
@@ -632,6 +637,6 @@ html[data-theme="midnight"] {
   .oa-btn-obsidian,
   .oa-btn-keycap,
   .oa-btn-ghost {
-    transition-duration: 0.01ms !important;
+    transition-duration: 0ms !important;
   }
 }

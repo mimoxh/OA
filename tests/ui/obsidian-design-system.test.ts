@@ -9,6 +9,7 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
 import { Switch } from "@/components/oa/switch";
 import { SpotlightSurface } from "@/components/ui/spotlight";
+import { VIRTUAL_ROW_HEIGHT } from "@/components/base/lib/virtual-window";
 
 const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.resolve(ROOT, rel), "utf8");
@@ -39,6 +40,12 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     assert.match(agents, /<!-- OA-DESIGN:START -->/);
     assert.match(agents, /<!-- OA-DESIGN:END -->/);
     assert.match(agents, /严禁运行 `astryx init` 或安装\/引入 `@astryxdesign\/\*`/);
+
+    // AGENTS.md 设计规范块字面首行必须紧接 <!-- OA-DESIGN:START --> 声明禁用 astryx init 与 @astryxdesign/*
+    const startMatch = agents.match(/<!-- OA-DESIGN:START -->\r?\n([^\r\n]+)/);
+    assert.ok(startMatch, "AGENTS.md 缺少 <!-- OA-DESIGN:START --> 后的首行内容");
+    assert.match(startMatch[1], /astryx init/);
+    assert.match(startMatch[1], /@astryxdesign\/\*/);
 
     assert.doesNotMatch(pkg, /@astryxdesign/);
   });
@@ -136,5 +143,84 @@ describe("曜石冷银精工基础组件渲染契约", () => {
     assert.match(switchHtml, /oa-switch-knob/);
     const spotlightHtml = renderToStaticMarkup(createElement(SpotlightSurface, null, "内容"));
     assert.match(spotlightHtml, /oa-spotlight/);
+  });
+});
+
+describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退场 / 单层框 / tabular-nums）", () => {
+  it("悬浮黑曜石 Dock 消除双重水平位移并防断行", () => {
+    const css = read("src/app/globals.css");
+    const dockKeyframes = css.match(/@keyframes\s+oa-dock-rise\s*\{[\s\S]*?\n\s*\}/);
+    assert.ok(dockKeyframes, "globals.css 缺少 oa-dock-rise 关键帧");
+    assert.doesNotMatch(dockKeyframes[0], /-50%/, "oa-dock-rise 不得包含水平 -50% 位移");
+
+    const ws = read("src/components/base/base-workspace.tsx");
+    const dockBlock = ws.slice(ws.indexOf("data-bulk-dock") - 260, ws.indexOf("data-bulk-dock") + 900);
+    assert.match(dockBlock, /inset-x-0[\s\S]*?flex justify-center/);
+    assert.doesNotMatch(dockBlock, /-translate-x-1\/2/);
+    assert.match(dockBlock, /whitespace-nowrap/);
+  });
+
+  it("多维表格虚拟滚动行高常数与 TableView 锁定高度 1:1 对齐", () => {
+    assert.equal(VIRTUAL_ROW_HEIGHT, 42);
+    const tv = read("src/components/base/views/table-view.tsx");
+    assert.match(tv, /height:\s*VIRTUAL_ROW_HEIGHT/);
+    assert.match(tv, /virtual\s*\?\s*"h-\[42px\] py-0"/);
+    assert.match(tv, /h-\[40px\]/);
+  });
+
+  it("globals.css 消费 --duration-slow、统一 font-mono tabular-nums 且减动效覆盖分段滑块指示器", () => {
+    const css = read("src/app/globals.css");
+    assert.match(css, /oa-conic-spin\s+calc\(var\(--duration-slow\)/);
+    assert.match(css, /oa-shimmer-sweep\s+calc\(var\(--duration-slow\)/);
+    assert.match(css, /\.font-mono\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+    const reduceBlock = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+    assert.match(reduceBlock, /\.oa-spring-indicator/);
+    assert.match(reduceBlock, /transition-duration:\s*0ms\s*!important/);
+
+    for (const rel of [
+      "src/components/base/base-workspace.tsx",
+      "src/components/ai-studio/center/studio-tabs.tsx",
+      "src/components/ui/tabs.tsx",
+    ]) {
+      const text = read(rel);
+      assert.match(text, /oa-spring-indicator/, `${rel} 分段滑块指示器必须声明 oa-spring-indicator`);
+    }
+  });
+
+  it("AI 侧栏桌面版与 Base 工具浮层支持 data-state=\"closed\" 155ms 退场生命周期", () => {
+    const panel = read("src/components/ai-studio/studio-panel.tsx");
+    assert.match(panel, /useAnimatedPresence/);
+    assert.match(panel, /data-state=\{desktopPresence\.state\}/);
+
+    const ws = read("src/components/base/base-workspace.tsx");
+    assert.match(ws, /useAnimatedPresence/);
+    assert.match(ws, /data-state=\{presence\.state\}/);
+  });
+
+  it("AI 卡片风险/状态圆点统一 7px 去框，待拍板列表无双层灰框叠套，且倒计时避免 SSR Date.now() 水合差异", () => {
+    const actionCard = read("src/components/ai/action-card.tsx");
+    const planCard = read("src/components/ai/plan-card.tsx");
+    const activityPanel = read("src/components/ai-studio/center/activity-panel.tsx");
+    const inboxPanel = read("src/components/ai-studio/center/inbox-panel.tsx");
+
+    assert.doesNotMatch(actionCard, /size-\[6px\]|size-\[5\.5px\]|size-\[5px\]/);
+    assert.doesNotMatch(planCard, /size-\[6px\]|size-\[5\.5px\]|size-\[5px\]/);
+    assert.doesNotMatch(activityPanel, /useState\(\(\)\s*=>\s*Date\.now\(\)\)/);
+    assert.doesNotMatch(actionCard, /useState\(\(\)\s*=>\s*Date\.now\(\)\)/);
+    assert.doesNotMatch(planCard, /useState\(\(\)\s*=>\s*Date\.now\(\)\)/);
+
+    const articleLine = inboxPanel.match(/<article[\s\S]*?data-inbox-item/);
+    assert.ok(articleLine, "inbox-panel.tsx 缺少 article[data-inbox-item]");
+    assert.doesNotMatch(articleLine[0], /border-line|bg-panel-soft/, "待拍板条目外层不得再套灰底细框容器");
+  });
+
+  it("任务抽屉与交付物版本号显式启用 tabular-nums", () => {
+    const drawer = read("src/components/pms/task-drawer.tsx");
+    const deliv = read("src/components/base/cells/deliverable-cell.tsx");
+    const codeBtn = drawer.match(/data-task-code=[\s\S]*?<\/button>/);
+    assert.ok(codeBtn && /tabular-nums/.test(codeBtn[0]), "task-drawer.tsx 任务编号按钮必须包含 tabular-nums");
+    assert.match(drawer, /创建时间[\s\S]{0,160}tabular-nums/);
+    const verBtn = deliv.match(/data-deliverable-version=[\s\S]*?<\/button>/);
+    assert.ok(verBtn && /tabular-nums/.test(verBtn[0]), "deliverable-cell.tsx 版本徽标按钮必须包含 tabular-nums");
   });
 });

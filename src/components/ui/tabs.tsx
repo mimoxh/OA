@@ -57,7 +57,7 @@ export function TabsNav({ items, className }: { items: TabItem[]; className?: st
       {indicator && (
         <span
           aria-hidden
-          className="pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)]"
+          className="oa-spring-indicator pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
           style={{ width: indicator.width, transform: `translateX(${indicator.left}px)` }}
         />
       )}
@@ -138,7 +138,7 @@ export function SegmentedControl<T extends string>({
       {pill && (
         <span
           aria-hidden
-          className="pointer-events-none absolute inset-y-0.5 left-0 rounded-[6px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)]"
+          className="oa-spring-indicator pointer-events-none absolute inset-y-0.5 left-0 rounded-[6px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
           style={{ width: pill.width, transform: `translateX(${pill.left}px)` }}
         />
       )}

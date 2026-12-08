@@ -94,7 +94,7 @@ export function PendingInboxPanel({
         />
       ) : (
         <div className="@container">
-          <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-2 @6xl:grid-cols-3" data-inbox-list>
+          <div className="grid grid-cols-1 items-start gap-5 @3xl:grid-cols-2 @6xl:grid-cols-3" data-inbox-list>
             {items.map((item) => {
               const src = aiActionSourceMeta(item.source);
               const conv = item.conversation;
@@ -172,19 +172,19 @@ export function PendingInboxPanel({
                   ]}
                 >
                   <article
-                    className="min-w-0 rounded-[11px] border border-line bg-panel-soft/75 p-2.5"
+                    className="flex min-w-0 flex-col gap-1.5"
                     data-inbox-item={item.id}
                     data-inbox-kind={item.kind}
                     data-inbox-source={item.source}
                     data-inbox-modules={item.modules.join(",")}
                   >
-                    <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2 px-1 text-[11.5px] text-ink-3">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 px-0.5 text-[11.5px] text-ink-3">
                       <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink-2" data-inbox-source-badge>
-                        <span className={cn("size-[7px] rounded-full", SOURCE_DOT[item.source] ?? SOURCE_DOT.im)} aria-hidden />
+                        <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", SOURCE_DOT[item.source] ?? SOURCE_DOT.im)} aria-hidden />
                         {src.label}
                       </span>
                       {item.kind === "plan" && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-white px-1.5 py-px text-[11px] text-ink-2">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[11px] text-ink-2">
                           <Layers className="size-3 text-ink-4" />
                           复合计划
                         </span>
@@ -192,7 +192,7 @@ export function PendingInboxPanel({
                       {item.modules.map((m) => {
                         const meta = STUDIO_MODULES.find((x) => x.key === m)!;
                         return (
-                          <span key={m} className="shrink-0 rounded-[5px] border border-line bg-white px-1.5 py-px text-[11px] text-ink-3">
+                          <span key={m} className="shrink-0 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[11px] text-ink-3">
                             {meta.label}
                           </span>
                         );

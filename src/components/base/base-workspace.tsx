@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { useAnimatedPresence } from "@/components/ui/use-animated-presence";
 import type { ActionMenuItem } from "@/components/ui/action-menu";
 import { cn } from "@/lib/utils";
 import { checkSystemFieldLocks, makeId } from "@/lib/base/core/fields";
@@ -727,7 +728,7 @@ export function BaseWorkspace({
           {tabPill && (
             <span
               aria-hidden
-              className="pointer-events-none absolute left-0 top-0 rounded-[7px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width,height] duration-[360ms] ease-[var(--ease-expressive)]"
+              className="oa-spring-indicator pointer-events-none absolute left-0 top-0 rounded-[7px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width,height] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
               style={{
                 width: tabPill.width,
                 height: tabPill.height,
@@ -1070,45 +1071,47 @@ export function BaseWorkspace({
 
       {/* Bulk Selection Dock：底部过冲弹簧升起的黑曜石镜面内高光悬浮批量操作舱 */}
       {canWrite && selectedIds.size > 0 && (
-        <div
-          role="region"
-          aria-label="批量操作"
-          data-bulk-dock
-          className="oa-dock fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-[12px] px-3.5 py-2 text-[13px] max-md:bottom-[calc(var(--tabbar-h)+12px)]"
-        >
-          <span className="flex items-center gap-1.5 whitespace-nowrap font-medium text-white">
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
-              {selectedIds.size}
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-3 max-md:bottom-[calc(var(--tabbar-h)+12px)]">
+          <div
+            role="region"
+            aria-label="批量操作"
+            data-bulk-dock
+            className="oa-dock pointer-events-auto flex max-w-full items-center gap-2 overflow-x-auto rounded-[12px] px-3 py-2 text-[13px] [scrollbar-width:none] sm:gap-2.5 sm:px-3.5"
+          >
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-white">
+              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-white/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
+                {selectedIds.size}
+              </span>
+              <span className="whitespace-nowrap">项已选</span>
             </span>
-            <span>项已选</span>
-          </span>
-          <span className="h-4 w-px bg-white/15" aria-hidden />
-          <div className="flex items-center gap-1.5">
-            {client.duplicateRows && (
+            <span className="h-4 w-px shrink-0 bg-white/15" aria-hidden />
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+              {client.duplicateRows && (
+                <button
+                  type="button"
+                  onClick={() => void handleDuplicateRows([...selectedIds])}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-white/10 px-2 text-[12px] font-medium text-white transition-colors duration-[70ms] hover:bg-white/18 active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
+                >
+                  <Copy className="size-3.5 shrink-0" />
+                  复制所选
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void handleDuplicateRows([...selectedIds])}
-                className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-white/10 px-2.5 text-[12.5px] font-medium text-white transition-colors duration-[70ms] hover:bg-white/18 active:scale-[0.96]"
+                onClick={() => void handleDeleteRows([...selectedIds])}
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[#dc5a5a]/22 px-2 text-[12px] font-medium text-[#fca5a5] transition-colors duration-[70ms] hover:bg-[#dc5a5a]/35 hover:text-white active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
               >
-                <Copy className="size-3.5" />
-                复制所选
+                <Trash2 className="size-3.5 shrink-0" />
+                删除所选
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleDeleteRows([...selectedIds])}
-              className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-[#dc5a5a]/22 px-2.5 text-[12.5px] font-medium text-[#fca5a5] transition-colors duration-[70ms] hover:bg-[#dc5a5a]/35 hover:text-white active:scale-[0.96]"
-            >
-              <Trash2 className="size-3.5" />
-              删除所选
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds(new Set())}
-              className="inline-flex h-7 items-center rounded-[7px] px-2 text-[12.5px] text-white/70 transition-colors duration-[70ms] hover:bg-white/10 hover:text-white"
-            >
-              取消选择
-            </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-white/70 transition-colors duration-[70ms] hover:bg-white/10 hover:text-white sm:text-[12.5px]"
+              >
+                取消选择
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1344,6 +1347,7 @@ function ToolbarPopover({
   label: string;
   children: ReactNode;
 }) {
+  const presence = useAnimatedPresence(open);
   return (
     <div className="relative">
       <button
@@ -1359,10 +1363,18 @@ function ToolbarPopover({
         {icon}
         <span>{label}</span>
       </button>
-      {open && (
+      {presence.mounted && (
         <>
-          <div className="fixed inset-0 z-30" onClick={onToggle} />
-          <div className="oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-white shadow-pop" data-state="open">
+          {open && <div className="fixed inset-0 z-30" onClick={onToggle} />}
+          <div
+            data-toolbar-popover
+            data-state={presence.state}
+            onAnimationEnd={presence.onAnimationEnd}
+            className={cn(
+              "oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-white shadow-pop",
+              !open && "pointer-events-none",
+            )}
+          >
             {children}
           </div>
         </>

@@ -32,20 +32,22 @@ const mmss = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-function useNow(active: boolean) {
-  const [now, setNow] = useState(() => Date.now());
+function useNow(active: boolean): number | null {
+  const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     if (!active) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [active]);
   return now;
 }
 
-function UndoButton({ draftId, until, now, small }: { draftId: string; until: string; now: number; small?: boolean }) {
+function UndoButton({ draftId, until, now, small }: { draftId: string; until: string; now: number | null; small?: boolean }) {
   const { run, pending } = useAction();
-  const left = Math.max(0, Date.parse(until) - now);
-  if (!left) return <span className="text-[11px] text-ink-3">已超过 10 分钟撤销时限</span>;
+  const left = now === null ? null : Math.max(0, Date.parse(until) - now);
+  if (left === 0) return <span className="text-[11px] text-ink-3">已超过 10 分钟撤销时限</span>;
   return (
     <button
       type="button"
@@ -58,7 +60,8 @@ function UndoButton({ draftId, until, now, small }: { draftId: string; until: st
       data-activity-undo={draftId}
     >
       <RotateCcw className="size-3.5" />
-      撤销 <span className="font-mono tabular-nums text-ink-3">{mmss(left)}</span>
+      撤销
+      {left !== null && <span className="font-mono tabular-nums text-ink-3">{mmss(left)}</span>}
     </button>
   );
 }
@@ -89,7 +92,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
             const src = aiActionSourceMeta(e.source);
             const conv = e.conversation;
             const summaryText = [e.title, e.summary].filter(Boolean).join("\n");
-            const canUndo = Boolean(e.undo && Date.parse(e.undo.until) > now);
+            const canUndo = Boolean(e.undo && (now === null || Date.parse(e.undo.until) > now));
             return (
               <ContextMenuArea
                 key={`${e.kind}:${e.id}`}
@@ -160,7 +163,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <span className="mt-1.5 flex shrink-0 items-center justify-center" aria-hidden>
-                      <span className={cn("size-[8px] rounded-full", DOT[e.statusColor] ?? DOT.gray)} />
+                      <span className={cn("h-[7px] w-[7px] rounded-full", DOT[e.statusColor] ?? DOT.gray)} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -169,8 +172,8 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                           {e.statusLabel}
                         </span>
                         {e.risk && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[10.5px] text-ink-2">
-                            <span className={cn("size-[5.5px] rounded-full", RISK_DOT[e.risk])} aria-hidden />
+                          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-medium text-ink-2">
+                            <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", RISK_DOT[e.risk])} aria-hidden />
                             {e.risk}
                           </span>
                         )}
@@ -223,8 +226,8 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                               <span className="font-mono text-[11px] tabular-nums text-ink-4">{String(s.index + 1).padStart(2, "0")}</span>
                               <span className="min-w-0 break-words text-ink">{s.title}</span>
                               {s.risk && (
-                                <span className="inline-flex items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1 py-px font-mono text-[10px] text-ink-2">
-                                  <span className={cn("size-[5px] rounded-full", RISK_DOT[s.risk])} aria-hidden />
+                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-medium text-ink-2">
+                                  <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", RISK_DOT[s.risk])} aria-hidden />
                                   {s.risk}
                                 </span>
                               )}

@@ -48,7 +48,7 @@ export function StudioTabs({ current, pending }: { current: StudioTab; pending: 
       {indicator && (
         <span
           aria-hidden
-          className="pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)]"
+          className="oa-spring-indicator pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
           style={{ width: indicator.width, transform: `translateX(${indicator.left}px)` }}
         />
       )}
