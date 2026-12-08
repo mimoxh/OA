@@ -7,6 +7,7 @@ import { runAction } from "@/lib/action";
 import {
   deleteBridgeNode,
   issueBridgePairToken,
+  resolveOriginFromHeaders,
   revokeBridgeNode,
   rotateBridgeNodeToken,
   setBridgeNodeEnabled,
@@ -23,12 +24,8 @@ import {
 } from "@/lib/orca/service";
 
 async function resolveOriginFromRequest(): Promise<string | null> {
-  if (process.env.OA_PUBLIC_BASE_URL?.trim()) return process.env.OA_PUBLIC_BASE_URL.trim().replace(/\/+$/, "");
   const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host");
-  if (!host) return null;
-  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("127.") || host.startsWith("localhost") ? "http" : "https");
-  return `${proto}://${host.split(",")[0].trim()}`;
+  return resolveOriginFromHeaders((name) => h.get(name), process.env.OA_PUBLIC_BASE_URL);
 }
 
 function revalidateOrca(projectId?: string | null) {

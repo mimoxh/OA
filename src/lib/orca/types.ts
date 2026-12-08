@@ -7,7 +7,8 @@
  * - 任何普通成员（非 orca:admin）接口 / RSC Props 必须经由对应投影函数生成。
  */
 import type { StatusMeta } from "@/lib/labels";
-import { safeExternalWebUrl, type ParsedGitRemote } from "./remotes";
+import { redactOptional, redactSecrets } from "./redact";
+import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -302,20 +303,82 @@ export function inferDefaultBotRoleTag(name: string, specialty?: string | null):
   return "general";
 }
 
+const HOST_PATH_RE =
+  /(?:^|[\s:])(?:\/(?:Users|home|private|var|tmp|opt|mnt|root|etc|srv|Volumes|Applications|Library|System|usr|bin)\/|[A-Za-z]:[\\/]|\\\\|~[\\/])/;
+
+/** 判断字符串是否包含宿主机磁盘绝对路径或 Windows 路径片段 */
+export function looksLikeHostPath(value: string): boolean {
+  const s = value.trim();
+  if (!s) return false;
+  return s.startsWith("/") || s.includes("\\") || /^[A-Za-z]:[\\/]/.test(s) || /^~[\\/]/.test(s) || HOST_PATH_RE.test(s);
+}
+
+/** 纯前端安全的确定性 12 位十六进制短哈希（仅用于剥离残留路径后的稳定 ID，无 node:crypto 依赖） */
+function shortStableHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= c ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193) >>> 0;
+  }
+  const hex = (h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0")).slice(0, 12);
+  return hex;
+}
+
+/** 强制剥离 worktreeId 中 `::` 后的宿主机磁盘路径或任何路径/盘符片段，转为稳定短 ID */
+export function sanitizeWorktreeId(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  const sep = s.indexOf("::");
+  if (sep >= 0) {
+    const prefix = s.slice(0, sep).trim();
+    const suffix = s.slice(sep + 2).trim();
+    const safePrefix = !prefix || looksLikeHostPath(prefix) || /[\\/:]/.test(prefix) ? `repo_${shortStableHash(prefix || s)}` : prefix;
+    if (!suffix) return safePrefix;
+    if (/^wt_[a-f0-9]{12}$/i.test(suffix)) return `${safePrefix}::${suffix}`;
+    if (looksLikeHostPath(suffix) || /[\\/:]/.test(suffix)) {
+      return `${safePrefix}::wt_${shortStableHash(suffix)}`;
+    }
+    return `${safePrefix}::${redactSecrets(suffix)}`;
+  }
+  if (looksLikeHostPath(s) || /[\\/:]/.test(s)) {
+    return `wt_${shortStableHash(s)}`;
+  }
+  return redactSecrets(s);
+}
+
+/** 若展示名称意外传入宿主机绝对路径，仅保留末段目录名并执行脱敏 */
+export function sanitizeDisplayName(raw: string, fallback = "workspace"): string {
+  const s = raw.trim();
+  if (!s) return fallback;
+  if (looksLikeHostPath(s)) {
+    const seg = s.split(/[\\/]+/).filter(Boolean).pop();
+    return redactSecrets(seg || fallback);
+  }
+  return redactSecrets(s);
+}
+
 export function parseRemotesJson(raw: string | null | undefined): OrcaRemote[] {
   const v = safeJsonParse(raw);
   if (!Array.isArray(v)) return [];
   return v
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
-    .map((x) => ({
-      name: typeof x.name === "string" ? x.name : "origin",
-      url: typeof x.url === "string" ? x.url : "",
-      provider:
-        x.provider === "forgejo" || x.provider === "github" || x.provider === "gitlab" || x.provider === "other"
-          ? x.provider
-          : "other",
-      webUrl: safeExternalWebUrl(typeof x.webUrl === "string" ? x.webUrl : null),
-    }));
+    .map((x) => {
+      const name = typeof x.name === "string" ? x.name : "origin";
+      const parsed = parseGitRemote(name, typeof x.url === "string" ? x.url : "");
+      return {
+        name: parsed.name,
+        url: parsed.url,
+        provider:
+          x.provider === "forgejo" || x.provider === "github" || x.provider === "gitlab" || x.provider === "other"
+            ? x.provider
+            : parsed.provider,
+        webUrl: parsed.webUrl ?? sanitizeRepoWebUrl(typeof x.webUrl === "string" ? x.webUrl : null),
+      };
+    });
 }
 
 export function parseCommitsJson(raw: string | null | undefined): OrcaCommit[] {
@@ -327,7 +390,7 @@ export function parseCommitsJson(raw: string | null | undefined): OrcaCommit[] {
     .map((x) => ({
       sha: String(x.sha),
       shortSha: typeof x.shortSha === "string" && x.shortSha ? x.shortSha : String(x.sha).slice(0, 7),
-      message: typeof x.message === "string" ? x.message : "",
+      message: redactSecrets(typeof x.message === "string" ? x.message : ""),
       author: typeof x.author === "string" ? x.author : null,
       committedAt: typeof x.committedAt === "string" ? x.committedAt : null,
     }));
@@ -341,24 +404,28 @@ export function parseWorktreesJson(raw: string | null | undefined): OrcaWorktree
     .map((x) => {
       const pr = x.linkedPr && typeof x.linkedPr === "object" ? (x.linkedPr as Record<string, unknown>) : null;
       const issue = x.linkedIssue && typeof x.linkedIssue === "object" ? (x.linkedIssue as Record<string, unknown>) : null;
+      const rawBranch = typeof x.branch === "string" ? x.branch.replace(/^refs\/heads\//, "") : null;
+      const cleanBranch = rawBranch && !looksLikeHostPath(rawBranch) ? redactSecrets(rawBranch) : null;
+      const rawAgent = typeof x.agent === "string" ? x.agent : null;
+      const cleanAgent = rawAgent && !looksLikeHostPath(rawAgent) ? redactSecrets(rawAgent) : null;
       return {
-        worktreeId: typeof x.worktreeId === "string" ? x.worktreeId : "",
-        name: typeof x.name === "string" ? x.name : "workspace",
-        branch: typeof x.branch === "string" ? x.branch.replace(/^refs\/heads\//, "") : null,
+        worktreeId: sanitizeWorktreeId(typeof x.worktreeId === "string" ? x.worktreeId : ""),
+        name: sanitizeDisplayName(typeof x.name === "string" ? x.name : "workspace", "workspace"),
+        branch: cleanBranch,
         isMain: x.isMain === true,
         state: typeof x.state === "string" ? x.state : "idle",
-        agent: typeof x.agent === "string" ? x.agent : null,
+        agent: cleanAgent,
         linkedPr: pr
           ? {
-              title: typeof pr.title === "string" ? pr.title : null,
+              title: redactOptional(typeof pr.title === "string" ? pr.title : null),
               url: safeExternalWebUrl(typeof pr.url === "string" ? pr.url : null),
               number: typeof pr.number === "number" ? pr.number : null,
-              state: typeof pr.state === "string" ? pr.state : null,
+              state: redactOptional(typeof pr.state === "string" ? pr.state : null),
             }
           : null,
         linkedIssue: issue
           ? {
-              title: typeof issue.title === "string" ? issue.title : null,
+              title: redactOptional(typeof issue.title === "string" ? issue.title : null),
               url: safeExternalWebUrl(typeof issue.url === "string" ? issue.url : null),
               number: typeof issue.number === "string" || typeof issue.number === "number" ? issue.number : null,
             }
@@ -422,7 +489,7 @@ export function parseToolGroupContent(raw: string): OrcaToolGroupSummary | null 
     ? obj.tools
         .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && typeof t.name === "string")
         .map((t) => ({
-          name: String(t.name),
+          name: redactSecrets(String(t.name)),
           count: typeof t.count === "number" ? t.count : 1,
           completed: typeof t.completed === "number" ? t.completed : undefined,
           running: typeof t.running === "number" ? t.running : undefined,

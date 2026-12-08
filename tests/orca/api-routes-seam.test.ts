@@ -35,6 +35,7 @@ let getBots: typeof import("@/app/api/orca/bots/route").GET;
 let getNodes: typeof import("@/app/api/orca/nodes/route").GET;
 let getSessions: typeof import("@/app/api/orca/sessions/route").GET;
 let getSessionById: typeof import("@/app/api/orca/sessions/[id]/route").GET;
+let postExportDoc: typeof import("@/app/api/orca/sessions/[id]/export-doc/route").POST;
 let getProjectOrca: typeof import("@/app/api/orca/projects/[projectId]/route").GET;
 
 function makeUser(id: string, name: string, email: string, permissions: string[], superAdmin = false): CurrentUser {
@@ -59,6 +60,8 @@ function makeUser(id: string, name: string, email: string, permissions: string[]
 
 let adminUser: CurrentUser;
 let memberUser: CurrentUser;
+let noPmsOrcaUser: CurrentUser;
+let readOnlySpaceId = "";
 
 before(async () => {
   ({ GET: getScript } = await import("@/app/api/orca/bridge/script/route"));
@@ -70,6 +73,7 @@ before(async () => {
   ({ GET: getNodes } = await import("@/app/api/orca/nodes/route"));
   ({ GET: getSessions } = await import("@/app/api/orca/sessions/route"));
   ({ GET: getSessionById } = await import("@/app/api/orca/sessions/[id]/route"));
+  ({ POST: postExportDoc } = await import("@/app/api/orca/sessions/[id]/export-doc/route"));
   ({ GET: getProjectOrca } = await import("@/app/api/orca/projects/[projectId]/route"));
   await db.orcaSessionEntry.deleteMany();
   await db.orcaSession.deleteMany();
@@ -110,8 +114,20 @@ before(async () => {
     create: { email: "member-seam@orca.test", name: "成员Seam", passwordHash: "x", roleId: memberRole.id },
   });
 
+  const uNoPms = await db.user.upsert({
+    where: { email: "nopms-seam@orca.test" },
+    update: {},
+    create: { email: "nopms-seam@orca.test", name: "无PMSSeam", passwordHash: "x", roleId: memberRole.id },
+  });
+
+  const roSpace = await db.space.create({
+    data: { name: "Seam只读公开空间", visibility: "PUBLIC", publicReadOnly: true, createdById: uAdmin.id },
+  });
+  readOnlySpaceId = roSpace.id;
+
   adminUser = makeUser(uAdmin.id, uAdmin.name, uAdmin.email, ["admin"], true);
-  memberUser = makeUser(uMember.id, uMember.name, uMember.email, ["pms:view", "orca:view"], false);
+  memberUser = makeUser(uMember.id, uMember.name, uMember.email, ["pms:view", "orca:view", "docs:view", "docs:edit"], false);
+  noPmsOrcaUser = makeUser(uNoPms.id, uNoPms.name, uNoPms.email, ["orca:view"], false);
 });
 
 describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限隔离）", () => {
@@ -120,6 +136,8 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     const responses = await Promise.all([
       getScript(),
       postPair(new NextRequest("http://127.0.0.1/api/orca/bridge/pair", { method: "POST", body: JSON.stringify({ code: "oapair_1234567890" }) })),
+      // Minor 9：插件关闭时即便请求体不是合法 JSON 也优先返回 403 plugin_disabled
+      postPair(new NextRequest("http://127.0.0.1/api/orca/bridge/pair", { method: "POST", body: "not-valid-json{{{" })),
       postSync(new NextRequest("http://127.0.0.1/api/orca/bridge/sync", { method: "POST", headers: { Authorization: "Bearer oa_orca_x" }, body: "{}" })),
       getOverview(),
       getRepos(new NextRequest("http://127.0.0.1/api/orca/repos")),
@@ -185,6 +203,22 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
                   remotes: [{ name: "origin", url: "https://github.com/org/oa-seam.git" }],
                   currentBranch: "main",
                   recentCommits: [{ sha: "1234567890abcdef", shortSha: "1234567", message: "init", author: "dev" }],
+                  worktrees: [
+                    {
+                      worktreeId: "12800dbc-seam::/Users/mimox/orca/workspaces/OA/seam-wt",
+                      name: "seam-wt",
+                      branch: "refs/heads/main",
+                      isMain: false,
+                      state: "working",
+                    },
+                    {
+                      worktreeId: "9a0467d6-seam::D:\\system_files\\OA-Seam",
+                      name: "main",
+                      branch: "refs/heads/main",
+                      isMain: true,
+                      state: "idle",
+                    },
+                  ],
                 },
               ],
               bots: [
@@ -258,10 +292,11 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     assert.equal(projRes.status, 200);
     const projJson = await projRes.json();
     assert.equal(projJson.showTab, true);
-    assert.ok(!JSON.stringify(projJson).includes("/Users/secret"));
-    assert.ok(!JSON.stringify(projJson).includes("绝密待拍板"));
+    const projRaw = JSON.stringify(projJson);
+    assert.doesNotMatch(projRaw, /\/Users\/secret|\/Users\/mimox|D:\\system_files|C:\//i, "项目接口严禁泄露宿主机路径");
+    assert.ok(!projRaw.includes("绝密待拍板"));
 
-    // 5. 普通成员可读共享会话且正文已脱敏
+    // 5. 普通成员可读共享会话且正文已脱敏；向只读空间导出云文档返回 403 forbidden（Minor 7）
     const pubSessRes = await getSessionById(new NextRequest(`http://127.0.0.1/api/orca/sessions/${pubSess.id}`), {
       params: Promise.resolve({ id: pubSess.id }),
     });
@@ -269,5 +304,33 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     const pubSessJson = await pubSessRes.json();
     assert.ok(pubSessJson.entries[0].content.includes("[REDACTED]"));
     assert.ok(!pubSessJson.entries[0].content.includes("top_secret_token_99999999"));
+
+    const exportDeniedRes = await postExportDoc(
+      new NextRequest(`http://127.0.0.1/api/orca/sessions/${pubSess.id}/export-doc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ spaceId: readOnlySpaceId }),
+      }),
+      { params: Promise.resolve({ id: pubSess.id }) },
+    );
+    assert.equal(exportDeniedRes.status, 403);
+    assert.equal(((await exportDeniedRes.json()) as { code?: string }).code, "forbidden");
+
+    // 6. Major 2：仅有 orca:view 无 pms:view 无法通过 overview 或 project 接口读到公开项目
+    const pubProject = await syncRepoToNewProject(db, adminUser, {
+      repoId: repo.id,
+      name: "Seam Public",
+      visibility: "PUBLIC",
+      botIds: [bot.id],
+    });
+    currentUser = noPmsOrcaUser;
+    const noPmsOv = await getOverview();
+    assert.equal(noPmsOv.status, 200);
+    assert.deepEqual(((await noPmsOv.json()) as { projects: unknown[] }).projects, []);
+    const noPmsProj = await getProjectOrca(new NextRequest(`http://127.0.0.1/api/orca/projects/${pubProject.project.id}`), {
+      params: Promise.resolve({ projectId: pubProject.project.id }),
+    });
+    assert.equal(noPmsProj.status, 403);
+    assert.equal(((await noPmsProj.json()) as { code?: string }).code, "forbidden");
   });
 });

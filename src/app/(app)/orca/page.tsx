@@ -2,7 +2,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { isAppEnabled, requireUser } from "@/lib/auth/dal";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { hasOrcaAdmin, hasOrcaView } from "@/lib/orca/guard";
+import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin } from "@/lib/orca/guard";
+import { hasPermission } from "@/lib/permissions";
 import {
   listAccessibleBoundProjects,
   listBridgeNodesAndHosts,
@@ -35,13 +36,35 @@ export default async function OrcaPage({ searchParams }: { searchParams: Promise
   const initialQuery = str(sp.q).trim();
   const initialSessionId = str(sp.session).trim() || null;
 
-  const pScope = await projectScopeWhere(db, user);
-  const [{ nodes, hosts }, repos, bots, sessionPage, projects, writableSpaces] = await Promise.all([
+  const pmsReady = (await isAppEnabled("pms")) && hasPmsView(user);
+  const loadManageableProjects = async () => {
+    if (!pmsReady) return [];
+    const pScope = await projectScopeWhere(db, user);
+    const isSuper = isOrcaSuperAdmin(user);
+    const hasPmsManage = hasPermission(user.permissions, "pms:manage");
+    const rows = await db.project.findMany({
+      where: pScope,
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        ownerId: true,
+        members: isSuper || hasPmsManage ? false : { where: { userId: user.id, role: "owner" }, select: { id: true } },
+      },
+    });
+    return rows
+      .filter((p) => isSuper || hasPmsManage || p.ownerId === user.id || (Array.isArray(p.members) && p.members.length > 0))
+      .map((p) => ({ id: p.id, code: p.code, name: p.name }));
+  };
+
+  const [{ nodes, hosts }, repos, bots, sessionPage, sharedSessionCount, projects, writableSpaces] = await Promise.all([
     listBridgeNodesAndHosts(db, user),
     listRawRepos(db, user),
     listRawBots(db, user),
     listSessions(db, user, { limit: 60 }),
-    db.project.findMany({ where: pScope, orderBy: { createdAt: "desc" }, select: { id: true, code: true, name: true } }),
+    db.orcaSession.count({ where: { sharedProjectId: { not: null } } }),
+    loadManageableProjects(),
     listWritableSpacesForUser(db, user),
   ]);
 
@@ -56,6 +79,7 @@ export default async function OrcaPage({ searchParams }: { searchParams: Promise
       bots={bots}
       initialSessions={sessionPage.items}
       initialSessionTotal={sessionPage.total}
+      initialSharedSessionCount={sharedSessionCount}
       projects={projects}
       writableSpaces={writableSpaces}
     />

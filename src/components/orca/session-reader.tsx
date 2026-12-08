@@ -376,18 +376,18 @@ export function SessionReader({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-orca-session-actions>
             {detail.sharedProjectId ? (
               <Link
                 href={`/pms/projects/${detail.sharedProjectId}?view=orca`}
-                className="inline-flex items-center gap-1 rounded-[6px] border border-line bg-panel-soft px-2 py-1 text-[12px] text-ink-2 hover:text-ink"
+                className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[6px] border border-line bg-panel-soft px-2 py-1 text-[12px] text-ink-2 hover:text-ink"
               >
-                <Share2 className="size-3 text-[var(--dot-teal)]" />
-                已共享：{detail.sharedProjectName}
+                <Share2 className="size-3 shrink-0 text-[var(--dot-teal)]" />
+                <span className="truncate">已共享：{detail.sharedProjectName}</span>
               </Link>
             ) : (
               <span className="inline-flex items-center gap-1 text-[12px] text-ink-4">
-                <Lock className="size-3" />
+                <Lock className="size-3 shrink-0" />
                 仅管理员私有
               </span>
             )}

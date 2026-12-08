@@ -4,7 +4,7 @@
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
 import { projectScopeWhere, type ScopeSubject } from "@/lib/auth/data-scope";
-import { hasPermission, type ModuleKey } from "@/lib/permissions";
+import { hasPermission, isSuperAdminPermissions, type ModuleKey } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
 
 export type OrcaActor = ScopeSubject & {
@@ -25,6 +25,18 @@ export class OrcaPluginError extends Error {
 
 export async function isOrcaPluginEnabled(client: DbClient): Promise<boolean> {
   return !(await getDisabledApps(client)).has("orca");
+}
+
+export async function isPmsAppEnabled(client: DbClient, enabledApps?: ReadonlySet<ModuleKey>): Promise<boolean> {
+  return enabledApps ? enabledApps.has("pms") : !(await getDisabledApps(client)).has("pms");
+}
+
+export function hasPmsView(user: Pick<OrcaActor, "permissions">): boolean {
+  return hasPermission(user.permissions, "pms:view");
+}
+
+export function isOrcaSuperAdmin(user: Pick<OrcaActor, "permissions">): boolean {
+  return isSuperAdminPermissions(user.permissions);
 }
 
 export async function assertOrcaPluginEnabled(client: DbClient): Promise<void> {
@@ -95,7 +107,8 @@ export async function canShowOrcaNavEntry(
   if (!on) return false;
   if (hasOrcaAdmin(user)) return true;
   if (!hasOrcaView(user)) return false;
-  if (enabledApps && !enabledApps.has("pms")) return false;
+  if (!hasPmsView(user)) return false;
+  if (!(await isPmsAppEnabled(client, enabledApps))) return false;
   const scope = await projectScopeWhere(client, user);
   const count = await client.project.count({
     where: {

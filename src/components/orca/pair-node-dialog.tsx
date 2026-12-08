@@ -11,14 +11,27 @@ import { Field, Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 
-function CommandBox({ label, value, copiedKey, onCopy }: { label: string; value: string; copiedKey: string; onCopy: (key: string, text: string) => void }) {
+function CommandBox({
+  label,
+  value,
+  copiedKey,
+  copiedId,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  copiedKey: string;
+  copiedId: string | null;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const isCopied = copiedId === copiedKey;
   return (
     <div>
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[12px] font-medium text-ink-3">{label}</span>
         <Button size="xs" variant="ghost" onClick={() => onCopy(copiedKey, value)}>
-          <Copy className="size-3" />
-          复制命令
+          {isCopied ? <Check className="size-3 text-[var(--dot-teal)]" /> : <Copy className="size-3" />}
+          {isCopied ? "已复制" : "复制命令"}
         </Button>
       </div>
       <pre className="max-w-full overflow-x-auto rounded-[8px] border border-line bg-sunken px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink">
@@ -149,12 +162,14 @@ export function PairNodeDialog({ onPairedRefresh }: { onPairedRefresh?: () => vo
               label="步骤 1：一键下载脚本、完成配对并执行首次同步"
               value={osTab === "unix" ? issued.commands.unix : issued.commands.windows}
               copiedKey="pair-cmd"
+              copiedId={copiedId}
               onCopy={handleCopy}
             />
             <CommandBox
               label="步骤 2（可选）：以后台守护模式每 60 秒增量同步"
               value={osTab === "unix" ? issued.commands.watchUnix : issued.commands.watchWindows}
               copiedKey="watch-cmd"
+              copiedId={copiedId}
               onCopy={handleCopy}
             />
           </div>

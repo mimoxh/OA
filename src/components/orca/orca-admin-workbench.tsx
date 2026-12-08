@@ -191,6 +191,7 @@ export function OrcaAdminWorkbench({
   bots,
   initialSessions,
   initialSessionTotal,
+  initialSharedSessionCount,
   projects,
   writableSpaces,
 }: {
@@ -203,6 +204,7 @@ export function OrcaAdminWorkbench({
   bots: AdminBotDTO[];
   initialSessions: SessionSummaryDTO[];
   initialSessionTotal: number;
+  initialSharedSessionCount: number;
   projects: ProjectOption[];
   writableSpaces: WritableSpaceOption[];
 }) {
@@ -221,9 +223,9 @@ export function OrcaAdminWorkbench({
   const [itemStatusFilter, setItemStatusFilter] = useState<"all" | "needs_you" | "in_progress" | "waiting">("all");
   const [itemBotFilter, setItemBotFilter] = useState("");
 
-  // Sessions filters & live fetch
+  // Sessions filters & live fetch（局部筛选计数与全局总览计数严格分离）
   const [sessions, setSessions] = useState<SessionSummaryDTO[]>(initialSessions);
-  const [sessionTotal, setSessionTotal] = useState(initialSessionTotal);
+  const [filteredSessionTotal, setFilteredSessionTotal] = useState(initialSessionTotal);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sessionQuery, setSessionQuery] = useState(initialTab === "sessions" ? initialQuery : "");
   const [sessionBotId, setSessionBotId] = useState("");
@@ -233,6 +235,18 @@ export function OrcaAdminWorkbench({
   const [sessionScope, setSessionScope] = useState<"all" | "shared" | "private">("all");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId ?? initialSessions[0]?.id ?? null);
   const [mobileShowReader, setMobileShowReader] = useState(Boolean(initialSessionId));
+
+  const buildSessionFilterParams = () => {
+    const sp = new URLSearchParams();
+    if (sessionQuery.trim()) sp.set("q", sessionQuery.trim());
+    if (sessionBotId) sp.set("botId", sessionBotId);
+    if (sessionRepoId) sp.set("repoId", sessionRepoId);
+    if (sessionHostId) sp.set("hostId", sessionHostId);
+    if (sessionKind) sp.set("kind", sessionKind);
+    if (sessionScope !== "all") sp.set("scope", sessionScope);
+    sp.set("limit", "60");
+    return sp;
+  };
 
   const switchTab = (next: AdminTab) => {
     setTab(next);
@@ -261,7 +275,7 @@ export function OrcaAdminWorkbench({
         .then((d) => {
           if (Array.isArray(d.items)) {
             setSessions(d.items);
-            setSessionTotal(typeof d.total === "number" ? d.total : d.items.length);
+            setFilteredSessionTotal(typeof d.total === "number" ? d.total : d.items.length);
           }
         })
         .catch(() => {})
@@ -313,7 +327,6 @@ export function OrcaAdminWorkbench({
   const onlineHostCount = hosts.filter((h) => h.online).length;
   const boundRepoCount = repos.filter((r) => r.bindings.length > 0).length;
   const needsYouCount = bots.reduce((s, b) => s + b.activeItems.filter((it) => it.status === "needs_you").length, 0);
-  const sharedSessionCount = sessions.filter((s) => !!s.sharedProjectId).length;
 
   return (
     <>
@@ -356,8 +369,8 @@ export function OrcaAdminWorkbench({
                 )}
               </span>
               <span>
-                会话记录 <span className="font-mono font-semibold tabular-nums text-ink">{sessionTotal}</span>（已共享{" "}
-                <span className="font-mono font-semibold tabular-nums text-ink">{sharedSessionCount}</span>）
+                会话记录 <span className="font-mono font-semibold tabular-nums text-ink">{initialSessionTotal}</span>（已共享{" "}
+                <span className="font-mono font-semibold tabular-nums text-ink">{initialSharedSessionCount}</span>）
               </span>
             </>
           }
@@ -373,7 +386,7 @@ export function OrcaAdminWorkbench({
               { value: "hosts", label: "连接与主机", icon: <Server className="size-3.5" />, count: hosts.length },
               { value: "repos", label: "仓库池与项目同步", icon: <FolderGit2 className="size-3.5" />, count: repos.length },
               { value: "bots", label: "专职 Bot 团队与 Items", icon: <Bot className="size-3.5" />, count: bots.length },
-              { value: "sessions", label: "会话历史中心", icon: <MessageSquareText className="size-3.5" />, count: sessionTotal },
+              { value: "sessions", label: "会话历史中心", icon: <MessageSquareText className="size-3.5" />, count: initialSessionTotal },
             ]}
           />
         </div>
@@ -925,7 +938,7 @@ export function OrcaAdminWorkbench({
               {/* 左侧会话列表 */}
               <div className={cn("min-w-0 overflow-hidden rounded-[10px] border border-line bg-white", mobileShowReader && "max-lg:hidden")}>
                 <div className="flex items-center justify-between border-b border-line bg-panel-soft px-3.5 py-2 text-[12px] text-ink-3">
-                  <span>共 {sessionTotal} 条会话</span>
+                  <span>共 {filteredSessionTotal} 条会话</span>
                   {sessionLoading && <span className="font-mono">检索中…</span>}
                 </div>
                 {sessions.length === 0 ? (
@@ -982,14 +995,15 @@ export function OrcaAdminWorkbench({
                   onBack={() => setMobileShowReader(false)}
                   onSharedChanged={() => {
                     router.refresh();
-                    // 同步更新本地列表中的共享状态
-                    const sp = new URLSearchParams();
-                    if (sessionQuery.trim()) sp.set("q", sessionQuery.trim());
-                    if (sessionScope !== "all") sp.set("scope", sessionScope);
+                    // 完整保留当前所有筛选条件（q / botId / repoId / hostId / kind / scope）同步刷新局部列表
+                    const sp = buildSessionFilterParams();
                     fetch(`/api/orca/sessions?${sp.toString()}`)
                       .then((r) => r.json())
                       .then((d) => {
-                        if (Array.isArray(d.items)) setSessions(d.items);
+                        if (Array.isArray(d.items)) {
+                          setSessions(d.items);
+                          setFilteredSessionTotal(typeof d.total === "number" ? d.total : d.items.length);
+                        }
                       })
                       .catch(() => {});
                   }}

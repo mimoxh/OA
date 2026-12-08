@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const BRIDGE_VERSION = "1.0.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
@@ -56,14 +56,17 @@ export class BridgeUsageError extends Error {}
 const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const AUTH_BEARER_HEADER_RE = /(Authorization\s*:\s*Bearer\s+)[^\s"'`<>]+/gi;
 const BARE_BEARER_RE = /(\bBearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/-]{12,}=*/gi;
-const SK_TOKEN_RE = /\bsk-[A-Za-z0-9_-]{16,}\b/g;
-const GH_CLASSIC_RE = /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g;
-const GH_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
-const GL_PAT_RE = /\bglpat-[A-Za-z0-9_-]{16,}\b/g;
-const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g;
-const OA_TOKENS_RE = /\b(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
+const SK_TOKEN_RE = /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}\b/g;
+const GH_CLASSIC_RE = /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}\b/g;
+const GH_PAT_RE = /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b/g;
+const GL_PAT_RE = /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{16,}\b/g;
+const SLACK_TOKEN_RE = /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{16,}\b/g;
+const OA_TOKENS_RE = /(?<![A-Za-z0-9])(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
 const AUTH_SECRET_ENV_RE = /(\bAUTH_SECRET\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`#]+)/g;
-const QUERY_SECRET_RE = /([?&](?:token|api_key|apikey|secret|password)=)[^&\s"'`<>]+/gi;
+const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password)=)[^&\s"'`<>#]+/gi;
+const SENSITIVE_QUERY_KEY_RE = /^(?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password|sig|signature|auth)$/i;
+const HOST_PATH_RE =
+  /(?:^|[\s:])(?:\/(?:Users|home|private|var|tmp|opt|mnt|root|etc|srv|Volumes|Applications|Library|System|usr|bin)\/|[A-Za-z]:[\\/]|\\\\|~[\\/])/;
 
 /**
  * 本地上传前强脱敏纯函数：遮蔽 Bearer Token、API Keys、GitHub/GitLab/Slack PAT、OA Token、
@@ -101,18 +104,42 @@ export function statePathForConfig(configPath) {
  * 1. --orca 显式指定；
  * 2. ORCA_CLI_COMMAND / ORCA_CLI_PATH；
  * 3. Linux 非 Orca 终端下优先使用 orca-ide（避免误触 /usr/bin/orca GNOME 屏幕阅读器）；
- * 4. 默认 orca。
+ * 4. Windows 下优先探测 PATH 中的原生 orca.exe，若未命中（或仅有 .cmd）则探测
+ *    %LOCALAPPDATA%\Programs\orca\resources\bin\orca.exe 原生二进制（保持 execFile 零 Shell 拼接安全）；
+ * 5. 默认 orca。
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [platform]
  * @param {string | null} [explicit]
+ * @param {(p: string) => boolean} [exists]
  */
-export function resolveOrcaBin(env = process.env, platform = process.platform, explicit = null) {
+export function resolveOrcaBin(env = process.env, platform = process.platform, explicit = null, exists = fs.existsSync) {
   if (explicit && explicit.trim()) return explicit.trim();
   if (env.ORCA_CLI_COMMAND?.trim()) return env.ORCA_CLI_COMMAND.trim();
   if (env.ORCA_CLI_PATH?.trim()) return env.ORCA_CLI_PATH.trim();
   if (platform === "linux" && !env.ORCA_TERMINAL_HANDLE && !env.ORCA_DEV_REPO_ROOT) return "orca-ide";
+  if (platform === "win32") {
+    const pathVar = env.PATH || env.Path || "";
+    for (const rawDir of pathVar.split(";")) {
+      const dir = rawDir.trim().replace(/^"|"$/g, "");
+      if (!dir) continue;
+      const exe = path.win32.join(dir, "orca.exe");
+      if (exists(exe)) return exe;
+    }
+    const localAppData = env.LOCALAPPDATA?.trim() || (env.USERPROFILE?.trim() ? path.win32.join(env.USERPROFILE.trim(), "AppData", "Local") : "");
+    if (localAppData) {
+      const candidate = path.win32.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe");
+      if (exists(candidate)) return candidate;
+    }
+    const programFiles = env.ProgramFiles?.trim();
+    if (programFiles) {
+      const candidate = path.win32.join(programFiles, "orca", "resources", "bin", "orca.exe");
+      if (exists(candidate)) return candidate;
+    }
+  }
   return "orca";
 }
+
+export const resolveOrcaCli = resolveOrcaBin;
 
 export function parseArgs(argv, env = process.env) {
   const opts = {
@@ -225,9 +252,9 @@ export function parseGitRemoteUrl(name, rawUrl) {
       const hp = u.port ? `${u.hostname}:${u.port}` : u.hostname;
       return {
         name: remoteName,
-        url: `${u.protocol}//${hp}${u.pathname}`,
+        url: redactSecrets(`${u.protocol}//${hp}${u.pathname}`),
         provider: infer(u.hostname),
-        webUrl: `${u.protocol}//${hp}${stripGitSuffix(u.pathname)}`,
+        webUrl: redactSecrets(`${u.protocol}//${hp}${stripGitSuffix(u.pathname)}`),
       };
     } catch {
       return { name: remoteName, url: "", provider: "other", webUrl: null };
@@ -240,9 +267,9 @@ export function parseGitRemoteUrl(name, rawUrl) {
       const cleanPath = stripGitSuffix(u.pathname);
       return {
         name: remoteName,
-        url: `ssh://${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`,
+        url: redactSecrets(`ssh://${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`),
         provider: infer(u.hostname),
-        webUrl: cleanPath.length > 1 ? `${scheme}://${u.hostname}${cleanPath}` : null,
+        webUrl: cleanPath.length > 1 ? redactSecrets(`${scheme}://${u.hostname}${cleanPath}`) : null,
       };
     } catch {
       return { name: remoteName, url: "", provider: "other", webUrl: null };
@@ -255,12 +282,59 @@ export function parseGitRemoteUrl(name, rawUrl) {
     const scheme = isLanHost(host) ? "http" : "https";
     return {
       name: remoteName,
-      url: `${host}:${scp[2]}`,
+      url: redactSecrets(`${host}:${scp[2]}`),
       provider: infer(host),
-      webUrl: cleanPath.length > 1 ? `${scheme}://${host}${cleanPath}` : null,
+      webUrl: cleanPath.length > 1 ? redactSecrets(`${scheme}://${host}${cleanPath}`) : null,
     };
   }
-  return { name: remoteName, url: raw.slice(0, 300), provider: "other", webUrl: null };
+  return { name: remoteName, url: redactSecrets(raw).slice(0, 300), provider: "other", webUrl: null };
+}
+
+function looksLikeHostPath(value) {
+  const s = String(value || "").trim();
+  if (!s) return false;
+  return s.startsWith("/") || s.includes("\\") || /^[A-Za-z]:[\\/]/.test(s) || /^~[\\/]/.test(s) || HOST_PATH_RE.test(s);
+}
+
+/** 剥离 worktreeId 中的宿主机磁盘绝对路径，保留稳定匿名短 ID */
+export function sanitizeWorktreeId(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const sha12 = (v) => createHash("sha256").update(v, "utf8").digest("hex").slice(0, 12);
+  const sep = s.indexOf("::");
+  if (sep >= 0) {
+    const prefix = s.slice(0, sep).trim();
+    const suffix = s.slice(sep + 2).trim();
+    const safePrefix = !prefix || looksLikeHostPath(prefix) || /[\\/:]/.test(prefix) ? `repo_${sha12(prefix || s)}` : prefix;
+    if (!suffix) return safePrefix;
+    if (/^wt_[a-f0-9]{12}$/i.test(suffix)) return `${safePrefix}::${suffix}`;
+    if (looksLikeHostPath(suffix) || /[\\/:]/.test(suffix)) {
+      return `${safePrefix}::wt_${sha12(suffix)}`;
+    }
+    return `${safePrefix}::${redactSecrets(suffix)}`;
+  }
+  if (looksLikeHostPath(s) || /[\\/:]/.test(s)) {
+    return `wt_${sha12(s)}`;
+  }
+  return redactSecrets(s);
+}
+
+/** 净化外部 PR / Issue URL：剥离 userinfo 与敏感查询参数，并执行脱敏 */
+export function sanitizeExternalUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    u.username = "";
+    u.password = "";
+    for (const key of [...u.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_KEY_RE.test(key)) u.searchParams.delete(key);
+    }
+    if (u.hash && redactSecrets(u.hash) !== u.hash) u.hash = "";
+    return redactSecrets(u.toString());
+  } catch {
+    return null;
+  }
 }
 
 function execFileAsync(bin, args, timeoutMs = DEFAULT_ENV_TIMEOUT_MS) {
@@ -345,7 +419,7 @@ export function collapseEntries(rawEntries) {
   const flushTools = () => {
     if (!pendingTools) return;
     const tools = [...pendingTools.map.values()];
-    const payload = JSON.stringify({ count: pendingTools.count, tools });
+    const payload = redactSecrets(JSON.stringify({ count: pendingTools.count, tools }));
     out.push({
       seq,
       fingerprint: sha24(`${seq}:tool_group:assistant:${payload}`),
@@ -361,7 +435,7 @@ export function collapseEntries(rawEntries) {
   for (const item of rawEntries) {
     if (!item || typeof item !== "object") continue;
     if (item.kind === "tool") {
-      const name = String(item.name || "tool").slice(0, 80);
+      const name = redactSecrets(String(item.name || "tool")).slice(0, 80);
       const state = String(item.state || "completed").toLowerCase();
       if (!pendingTools) pendingTools = { count: 0, map: new Map(), occurredAt: item.timestamp ?? item.occurredAt ?? null };
       pendingTools.count++;
@@ -548,32 +622,47 @@ export async function collectFromOrca(options = {}, deps = {}) {
       const activeAgent = Array.isArray(wt.agents) && wt.agents.length > 0 ? wt.agents[0] : null;
       const linkedPr = wt.linkedPR
         ? {
-            title: wt.linkedPR.title ?? null,
-            url: wt.linkedPR.url ?? null,
+            title: typeof wt.linkedPR.title === "string" ? redactSecrets(wt.linkedPR.title) : null,
+            url: sanitizeExternalUrl(wt.linkedPR.url),
             number: typeof wt.linkedPR.number === "number" ? wt.linkedPR.number : null,
-            state: wt.linkedPR.state ?? null,
+            state: typeof wt.linkedPR.state === "string" ? redactSecrets(wt.linkedPR.state) : null,
           }
         : wt.linkedGitLabMR
           ? {
-              title: wt.linkedGitLabMR.title ?? null,
-              url: wt.linkedGitLabMR.url ?? null,
+              title: typeof wt.linkedGitLabMR.title === "string" ? redactSecrets(wt.linkedGitLabMR.title) : null,
+              url: sanitizeExternalUrl(wt.linkedGitLabMR.url),
               number: typeof wt.linkedGitLabMR.iid === "number" ? wt.linkedGitLabMR.iid : null,
-              state: wt.linkedGitLabMR.state ?? null,
+              state: typeof wt.linkedGitLabMR.state === "string" ? redactSecrets(wt.linkedGitLabMR.state) : null,
             }
           : null;
       const linkedIssue = wt.linkedIssue
-        ? { title: wt.linkedIssue.title ?? null, url: wt.linkedIssue.url ?? null, number: wt.linkedIssue.number ?? null }
+        ? {
+            title: typeof wt.linkedIssue.title === "string" ? redactSecrets(wt.linkedIssue.title) : null,
+            url: sanitizeExternalUrl(wt.linkedIssue.url),
+            number: wt.linkedIssue.number ?? null,
+          }
         : wt.linkedLinearIssue
-          ? { title: wt.linkedLinearIssue.title ?? null, url: wt.linkedLinearIssue.url ?? null, number: wt.linkedLinearIssue.identifier ?? null }
+          ? {
+              title: typeof wt.linkedLinearIssue.title === "string" ? redactSecrets(wt.linkedLinearIssue.title) : null,
+              url: sanitizeExternalUrl(wt.linkedLinearIssue.url),
+              number: wt.linkedLinearIssue.identifier ?? null,
+            }
           : null;
 
+      const rawWtName = String(wt.displayName || (wt.path ? path.basename(String(wt.path)) : "workspace"));
+      const cleanWtName = looksLikeHostPath(rawWtName)
+        ? redactSecrets(rawWtName.split(/[\\/]+/).filter(Boolean).pop() || "workspace")
+        : redactSecrets(rawWtName);
+      const rawWtBranch = typeof wt.branch === "string" ? wt.branch.replace(/^refs\/heads\//, "") : null;
+      const cleanWtBranch = rawWtBranch && !looksLikeHostPath(rawWtBranch) ? redactSecrets(rawWtBranch) : null;
+
       list.push({
-        worktreeId: String(wt.worktreeId || ""),
-        name: String(wt.displayName || (wt.path ? path.basename(String(wt.path)) : "workspace")),
-        branch: typeof wt.branch === "string" ? wt.branch.replace(/^refs\/heads\//, "") : null,
+        worktreeId: sanitizeWorktreeId(wt.instanceId || wt.worktreeId || ""),
+        name: cleanWtName,
+        branch: cleanWtBranch,
         isMain: wt.isMainWorktree === true,
         state: String(activeAgent?.state || wt.sidebarStatus || wt.status || "idle"),
-        agent: typeof activeAgent?.agent === "string" ? activeAgent.agent : null,
+        agent: typeof activeAgent?.agent === "string" ? redactSecrets(activeAgent.agent) : null,
         linkedPr,
         linkedIssue,
         lastActivityAt: toIsoTime(wt.lastActivityAt),
@@ -948,23 +1037,45 @@ export function runStatus(opts, io = {}) {
 
 export async function runWatch(opts, io = {}) {
   const out = io.stdout ?? ((s) => process.stdout.write(s + "\n"));
+  const syncFn = io.sync ?? runSync;
+  const signalTarget = io.signals ?? process;
   out(`[OA Orca Bridge] 启动守护同步模式，每 ${opts.intervalSec} 秒增量同步一次（Ctrl+C 退出）`);
   let stopped = false;
   let timer = null;
+  let wakeSleep = null;
   const stop = () => {
+    if (stopped) return;
     stopped = true;
-    if (timer) clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (wakeSleep) {
+      const resolve = wakeSleep;
+      wakeSleep = null;
+      resolve();
+    }
     out("[OA Orca Bridge] 已停止守护进程");
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  signalTarget.on("SIGINT", stop);
+  signalTarget.on("SIGTERM", stop);
 
-  while (!stopped) {
-    await runSync(opts, io);
-    if (stopped) break;
-    await new Promise((resolve) => {
-      timer = setTimeout(resolve, opts.intervalSec * 1000);
-    });
+  try {
+    while (!stopped) {
+      await syncFn(opts, io);
+      if (stopped) break;
+      await new Promise((resolve) => {
+        wakeSleep = resolve;
+        timer = setTimeout(() => {
+          timer = null;
+          wakeSleep = null;
+          resolve();
+        }, opts.intervalSec * 1000);
+      });
+    }
+  } finally {
+    signalTarget.off?.("SIGINT", stop);
+    signalTarget.off?.("SIGTERM", stop);
   }
   return 0;
 }
@@ -991,8 +1102,24 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   return runSync(opts, io);
 }
 
-const isMain = !!process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
-if (isMain) {
+/** 符号链接感知的入口判定：macOS /tmp -> /private/tmp 等软链路径下依然正常执行 */
+export function isCliEntrypoint(argv1 = process.argv[1], metaUrl = import.meta.url) {
+  if (!argv1) return false;
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  try {
+    return real(argv1) === real(fileURLToPath(metaUrl));
+  } catch {
+    return pathToFileURL(path.resolve(argv1)).href === metaUrl;
+  }
+}
+
+if (isCliEntrypoint()) {
   main().then(
     (code) => process.exit(code),
     (e) => {

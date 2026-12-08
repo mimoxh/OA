@@ -8,14 +8,14 @@ const REDACTED = "[REDACTED]";
 const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const AUTH_BEARER_HEADER_RE = /(Authorization\s*:\s*Bearer\s+)[^\s"'`<>]+/gi;
 const BARE_BEARER_RE = /(\bBearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/-]{12,}=*/gi;
-const SK_TOKEN_RE = /\bsk-[A-Za-z0-9_-]{16,}\b/g;
-const GH_CLASSIC_RE = /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g;
-const GH_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
-const GL_PAT_RE = /\bglpat-[A-Za-z0-9_-]{16,}\b/g;
-const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g;
-const OA_TOKENS_RE = /\b(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
+const SK_TOKEN_RE = /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}\b/g;
+const GH_CLASSIC_RE = /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}\b/g;
+const GH_PAT_RE = /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b/g;
+const GL_PAT_RE = /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{16,}\b/g;
+const SLACK_TOKEN_RE = /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{16,}\b/g;
+const OA_TOKENS_RE = /(?<![A-Za-z0-9])(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
 const AUTH_SECRET_ENV_RE = /(\bAUTH_SECRET\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`#]+)/g;
-const QUERY_SECRET_RE = /([?&](?:token|api_key|apikey|secret|password)=)[^&\s"'`<>]+/gi;
+const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password)=)[^&\s"'`<>#]+/gi;
 
 /**
  * 遮蔽文本中的常见密钥、私钥块、Bearer Token、平台 PAT、OA 凭证与 URL 查询串敏感参数。

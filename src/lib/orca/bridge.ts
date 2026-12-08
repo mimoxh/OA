@@ -11,8 +11,30 @@ import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "./guard";
 import { redactOptional, redactSecrets } from "./redact";
-import { parseGitRemote } from "./remotes";
-import { inferDefaultBotRoleTag } from "./types";
+import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
+import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
+
+function hashWorktreeIdServer(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  const sha12 = (v: string) => createHash("sha256").update(v, "utf8").digest("hex").slice(0, 12);
+  const sep = s.indexOf("::");
+  if (sep >= 0) {
+    const prefix = s.slice(0, sep).trim();
+    const suffix = s.slice(sep + 2).trim();
+    const safePrefix = !prefix || looksLikeHostPath(prefix) || /[\\/:]/.test(prefix) ? `repo_${sha12(prefix || s)}` : prefix;
+    if (!suffix) return safePrefix;
+    if (/^wt_[a-f0-9]{12}$/i.test(suffix)) return `${safePrefix}::${suffix}`;
+    if (looksLikeHostPath(suffix) || /[\\/:]/.test(suffix)) {
+      return `${safePrefix}::wt_${sha12(suffix)}`;
+    }
+    return `${safePrefix}::${redactSecrets(suffix)}`;
+  }
+  if (looksLikeHostPath(s) || /[\\/:]/.test(s)) {
+    return `wt_${sha12(s)}`;
+  }
+  return redactSecrets(s);
+}
 
 export const BRIDGE_PAIR_CODE_PREFIX = "oapair_";
 export const BRIDGE_NODE_TOKEN_PREFIX = "oa_orca_";
@@ -32,6 +54,58 @@ export function generateNodeToken(): { token: string; hash: string; prefix: stri
 
 function shSingleQuote(v: string): string {
   return `'${v.replace(/'/g, `'"'"'`)}'`;
+}
+
+function isLocalOrLanHostname(hostWithPort: string): boolean {
+  const h = hostWithPort.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "::1" ||
+    h.endsWith(".local") ||
+    h.endsWith(".lan") ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  );
+}
+
+/**
+ * 从请求头推导 OA 外部访问 Origin（优先 OA_PUBLIC_BASE_URL > x-forwarded-proto > origin/referer 协议 > RFC1918/localhost/.local 回退 http）。
+ */
+export function resolveOriginFromHeaders(
+  getHeader: (name: string) => string | null,
+  envBaseUrl: string | undefined = process.env.OA_PUBLIC_BASE_URL,
+): string | null {
+  if (envBaseUrl?.trim()) return envBaseUrl.trim().replace(/\/+$/, "");
+  const rawHost = getHeader("x-forwarded-host") ?? getHeader("host");
+  if (!rawHost) return null;
+  const host = rawHost.split(",")[0].trim();
+  if (!host) return null;
+
+  const fwdProto = getHeader("x-forwarded-proto")?.split(",")[0].trim().toLowerCase();
+  let proto: "http" | "https" | null = fwdProto === "http" || fwdProto === "https" ? fwdProto : null;
+
+  if (!proto) {
+    for (const hdr of [getHeader("origin"), getHeader("referer")]) {
+      if (!hdr) continue;
+      try {
+        const u = new URL(hdr.trim());
+        if (u.protocol === "http:" || u.protocol === "https:") {
+          proto = u.protocol === "http:" ? "http" : "https";
+          break;
+        }
+      } catch {
+        // ignore invalid origin/referer
+      }
+    }
+  }
+
+  if (!proto) {
+    proto = isLocalOrLanHostname(host) ? "http" : "https";
+  }
+
+  return `${proto}://${host}`;
 }
 
 function psSingleQuote(v: string): string {
@@ -622,7 +696,8 @@ export async function ingestBridgeSync(
           name: parsedRemote.name,
           url: parsedRemote.url,
           provider: rem.provider ?? parsedRemote.provider,
-          webUrl: rem.webUrl ?? parsedRemote.webUrl,
+          // 纵深防御：始终优先使用剥离凭据/查询串后的规范化 webUrl，不直接采信未净化的 rem.webUrl
+          webUrl: parsedRemote.webUrl ?? sanitizeRepoWebUrl(rem.webUrl),
         };
       });
       const commits = r.recentCommits.slice(0, 15).map((c) => ({
@@ -632,17 +707,35 @@ export async function ingestBridgeSync(
         author: c.author ?? null,
         committedAt: c.committedAt ?? null,
       }));
-      const worktrees = r.worktrees.map((w) => ({
-        worktreeId: w.worktreeId,
-        name: w.name,
-        branch: w.branch ? w.branch.replace(/^refs\/heads\//, "") : null,
-        isMain: w.isMain,
-        state: w.state,
-        agent: w.agent ?? null,
-        linkedPr: w.linkedPr ?? null,
-        linkedIssue: w.linkedIssue ?? null,
-        lastActivityAt: w.lastActivityAt ?? null,
-      }));
+      const worktrees = r.worktrees.map((w) => {
+        const rawBranch = w.branch ? w.branch.replace(/^refs\/heads\//, "") : null;
+        const cleanBranch = rawBranch && !looksLikeHostPath(rawBranch) ? redactSecrets(rawBranch) : null;
+        const cleanAgent = w.agent && !looksLikeHostPath(w.agent) ? redactSecrets(w.agent) : null;
+        return {
+          worktreeId: hashWorktreeIdServer(w.worktreeId),
+          name: sanitizeDisplayName(w.name, "workspace"),
+          branch: cleanBranch,
+          isMain: w.isMain,
+          state: w.state,
+          agent: cleanAgent,
+          linkedPr: w.linkedPr
+            ? {
+                title: redactOptional(w.linkedPr.title),
+                url: safeExternalWebUrl(w.linkedPr.url),
+                number: w.linkedPr.number ?? null,
+                state: redactOptional(w.linkedPr.state),
+              }
+            : null,
+          linkedIssue: w.linkedIssue
+            ? {
+                title: redactOptional(w.linkedIssue.title),
+                url: safeExternalWebUrl(w.linkedIssue.url),
+                number: w.linkedIssue.number ?? null,
+              }
+            : null,
+          lastActivityAt: w.lastActivityAt ?? null,
+        };
+      });
 
       const repoRow = await client.orcaRepo.upsert({
         where: { repoKey },
@@ -752,8 +845,8 @@ export async function ingestBridgeSync(
           hostId: hostRow.id,
           botId,
           repoId,
-          worktreeName: s.worktreeName ?? null,
-          branch: s.branch ? s.branch.replace(/^refs\/heads\//, "") : null,
+          worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
+          branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
           agent: s.agent ?? null,
           title: cleanTitle,
           state: s.state,
@@ -767,8 +860,8 @@ export async function ingestBridgeSync(
           sessionKind: s.sessionKind,
           botId,
           repoId,
-          worktreeName: s.worktreeName ?? null,
-          branch: s.branch ? s.branch.replace(/^refs\/heads\//, "") : null,
+          worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
+          branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
           agent: s.agent ?? null,
           title: cleanTitle,
           state: s.state,
@@ -785,7 +878,8 @@ export async function ingestBridgeSync(
         // 幂等更新轮次：按 seq upsert，并清理超出新快照长度的陈旧尾部条目
         const keptSeqs: number[] = [];
         for (const e of s.entries) {
-          const cleanContent = e.kind === "message" ? redactSecrets(e.content) : e.content;
+          // 全类型纵深防御脱敏：覆盖 message、tool_group 及任何未来 kind
+          const cleanContent = redactSecrets(e.content);
           const fp = e.fingerprint || entryFingerprint(e.seq, e.kind, e.role, cleanContent);
           const occurredAt = e.occurredAt ? parseDateSafe(e.occurredAt, lastActivityAt) : null;
           await client.orcaSessionEntry.upsert({

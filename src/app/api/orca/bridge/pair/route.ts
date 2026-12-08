@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { exchangeBridgePairCode } from "@/lib/orca/bridge";
-import { orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +13,7 @@ function clientIp(req: NextRequest): string {
 
 export async function POST(req: NextRequest) {
   try {
+    await assertOrcaPluginEnabled(db);
     let body: unknown;
     try {
       body = await req.json();
