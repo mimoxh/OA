@@ -38,6 +38,9 @@ import {
 import {
   BOT_ROLE_TAGS,
   normalizeBotRoleTag,
+  normalizeExecutionMode,
+  ORCA_EXECUTION_MODES,
+  ORCA_TRIGGER_STATUSES,
   parseBotItemsJson,
   parseHostAgentsJson,
   parseRemotesJson,
@@ -58,6 +61,7 @@ import {
   type SessionSummaryDTO,
   type WritableSpaceOption,
 } from "./types";
+import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 
 // ── 管理端查询（严格仅 orca:admin） ──
 
@@ -96,6 +100,8 @@ export async function listBridgeNodesAndHosts(
       createdAt: n.createdAt.toISOString(),
       hostCount: n.hosts.length,
       onlineHostCount: n.hosts.filter((h) => h.online).length,
+      hasWakeWebhook: Boolean(n.wakeWebhookUrlEncrypted),
+      wakeWebhookMasked: maskEncryptedWakeWebhook(n.wakeWebhookUrlEncrypted),
     })),
     hosts: hosts.map((h) => ({
       id: h.id,
@@ -466,7 +472,7 @@ export async function getSessionDetail(
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 300);
   const offset = Math.max(opts.offset ?? 0, 0);
 
-  const [entries, totalEntries] = await Promise.all([
+  const [entries, totalEntries, pendingCmd] = await Promise.all([
     client.orcaSessionEntry.findMany({
       where: { sessionId: s.id },
       orderBy: { seq: "asc" },
@@ -474,6 +480,17 @@ export async function getSessionDetail(
       take: limit,
     }),
     client.orcaSessionEntry.count({ where: { sessionId: s.id } }),
+    isAdmin
+      ? client.orcaCommand.findFirst({
+          where: {
+            sessionId: s.id,
+            commandType: "session.send_message",
+            status: { in: ["QUEUED", "CLAIMED", "RUNNING"] },
+          },
+          orderBy: { createdAt: "desc" },
+          select: { id: true, status: true, createdAt: true },
+        })
+      : Promise.resolve(null),
   ]);
 
   const mappedEntries: SessionEntryDTO[] = entries.map((e) => ({
@@ -491,6 +508,10 @@ export async function getSessionDetail(
     entries: mappedEntries,
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,
+    canReply: isAdmin && s.state !== "closed",
+    pendingCommand: pendingCmd
+      ? { id: pendingCmd.id, status: pendingCmd.status, createdAt: pendingCmd.createdAt.toISOString() }
+      : null,
   };
 }
 
@@ -588,6 +609,15 @@ export async function getProjectOrcaSummary(
         targetBranch: b.targetBranch,
         enableQaReview: b.enableQaReview,
         triggerStatus: b.triggerStatus,
+        defaultExecutionMode: normalizeExecutionMode(b.defaultExecutionMode),
+        autoPostMergeBotId: b.autoPostMergeBotId,
+        syncDualRemotes: b.syncDualRemotes,
+        ...(isAdmin
+          ? {
+              hasWakeWebhook: Boolean(b.wakeWebhookUrlEncrypted),
+              wakeWebhookMasked: maskEncryptedWakeWebhook(b.wakeWebhookUrlEncrypted),
+            }
+          : {}),
         // 安全红线：仅 orca:admin 携带 localPath；普通项目成员完全不返回该字段
         repo: isAdmin ? { ...safe, localPath: b.repo.localPath } : safe,
       };
@@ -916,6 +946,124 @@ export async function setProjectBots(client: DbClient, user: OrcaActor, rawInput
       userId: user.id,
     });
   });
+}
+
+const updateBindingPolicySchema = z.object({
+  projectId: z.string().min(1),
+  repoId: z.string().min(1),
+  targetBranch: z.string().trim().max(120).nullish(),
+  triggerStatus: z.enum(ORCA_TRIGGER_STATUSES).optional(),
+  defaultExecutionMode: z.enum(ORCA_EXECUTION_MODES).optional(),
+  enableQaReview: z.boolean().optional(),
+  autoPostMergeBotId: z.string().min(1).nullish(),
+  syncDualRemotes: z.boolean().optional(),
+  wakeWebhookUrl: z.string().trim().max(2000).optional(),
+  clearWakeWebhook: z.boolean().optional(),
+});
+
+export type UpdateProjectBindingPolicyInput = z.input<typeof updateBindingPolicySchema>;
+
+/** 更新项目级 Orca 研发策略（触发模式、默认执行模式、QA 复核、合并后接力 Bot、双远端同步与加密唤醒 Webhook） */
+export async function updateProjectBindingPolicy(
+  client: DbClient,
+  user: OrcaActor,
+  rawInput: UpdateProjectBindingPolicyInput,
+): Promise<{ id: string; hasWakeWebhook: boolean; wakeWebhookMasked: string | null }> {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, `update_binding_policy:${rawInput.projectId}`);
+  const parsed = updateBindingPolicySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "策略参数不正确");
+  }
+  const v = parsed.data;
+  const project = await assertCanManageTargetProject(client, user, v.projectId, "orca_binding", "update_binding_policy");
+
+  const existing = await client.projectOrcaBinding.findUnique({
+    where: { projectId_repoId: { projectId: v.projectId, repoId: v.repoId } },
+    include: { repo: { select: { displayName: true } } },
+  });
+  if (!existing) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
+
+  if (v.autoPostMergeBotId) {
+    const mounted = await client.projectOrcaBot.findUnique({
+      where: { projectId_botId: { projectId: v.projectId, botId: v.autoPostMergeBotId } },
+      select: { id: true },
+    });
+    if (!mounted) {
+      throw new OrcaPluginError(400, "bot_not_mounted", "合并后自动接力 Bot 必须先装配到本项目");
+    }
+  }
+
+  let nextWebhookEncrypted: string | null | undefined = undefined;
+  if (v.clearWakeWebhook) {
+    nextWebhookEncrypted = null;
+  } else if (v.wakeWebhookUrl !== undefined && v.wakeWebhookUrl.trim() !== "") {
+    try {
+      nextWebhookEncrypted = encryptWakeWebhookUrl(v.wakeWebhookUrl);
+    } catch (e) {
+      throw new OrcaPluginError(400, "invalid_webhook_url", e instanceof Error ? e.message : "唤醒 Webhook 地址不合法");
+    }
+  }
+
+  const updated = await client.projectOrcaBinding.update({
+    where: { id: existing.id },
+    data: {
+      ...(v.targetBranch !== undefined ? { targetBranch: v.targetBranch?.trim() || null } : {}),
+      ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
+      ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
+      ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
+      ...(v.autoPostMergeBotId !== undefined ? { autoPostMergeBotId: v.autoPostMergeBotId || null } : {}),
+      ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
+      ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
+    },
+  });
+
+  const masked = maskEncryptedWakeWebhook(updated.wakeWebhookUrlEncrypted);
+  await audit(client, {
+    entityType: "orca_binding",
+    entityId: updated.id,
+    action: "update_policy",
+    detail: `更新项目「${project.name}」仓库「${existing.repo.displayName}」研发策略（触发：${updated.triggerStatus ?? "MANUAL"}，模式：${updated.defaultExecutionMode}，QA：${updated.enableQaReview ? "开" : "关"}，双远端：${updated.syncDualRemotes ? "开" : "关"}）`,
+    userId: user.id,
+  });
+
+  return {
+    id: updated.id,
+    hasWakeWebhook: Boolean(updated.wakeWebhookUrlEncrypted),
+    wakeWebhookMasked: masked,
+  };
+}
+
+/** 开关项目内某挂载专职 Bot 的项目业务群 @Bot 独立话题对话权限 */
+export async function setProjectBotAllowIm(
+  client: DbClient,
+  user: OrcaActor,
+  input: { projectId: string; botId: string; allowProjectIm: boolean },
+): Promise<{ allowProjectIm: boolean }> {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, `set_project_bot_im:${input.projectId}:${input.botId}`);
+  const project = await assertCanManageTargetProject(client, user, input.projectId, "orca_project_bot", "set_project_bot_im");
+
+  const existing = await client.projectOrcaBot.findUnique({
+    where: { projectId_botId: { projectId: input.projectId, botId: input.botId } },
+    include: { bot: { select: { name: true } } },
+  });
+  if (!existing) throw new OrcaPluginError(404, "not_found", "该专职 Bot 尚未挂载到此项目");
+
+  await client.projectOrcaBot.update({
+    where: { id: existing.id },
+    data: { allowProjectIm: input.allowProjectIm },
+  });
+
+  await audit(client, {
+    entityType: "orca_project_bot",
+    entityId: existing.id,
+    action: "toggle_project_im",
+    detail: `${input.allowProjectIm ? "开启" : "关闭"}项目「${project.name}」专职 Bot「${existing.bot.name}」的项目群 @对话接入`,
+    userId: user.id,
+  });
+
+  return { allowProjectIm: input.allowProjectIm };
 }
 
 export async function setSessionSharedProject(

@@ -13,6 +13,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { redactOptional, redactSecrets } from "./redact";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
+import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -372,6 +373,42 @@ export async function deleteBridgeNode(client: DbClient, actor: OrcaActor, nodeI
     detail: `删除同步节点「${node.name}」`,
     userId: actor.id,
   });
+}
+
+/** 配置或清空节点级加密入站唤醒 Webhook URL（仅 orca:admin；不回显明文） */
+export async function setBridgeNodeWakeWebhook(
+  client: DbClient,
+  actor: OrcaActor,
+  nodeId: string,
+  input: { wakeWebhookUrl?: string; clear?: boolean },
+): Promise<{ hasWakeWebhook: boolean; wakeWebhookMasked: string | null }> {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, actor, `set_node_webhook:${nodeId}`);
+  const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
+  if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
+
+  let encrypted: string | null = null;
+  if (!input.clear && input.wakeWebhookUrl?.trim()) {
+    try {
+      encrypted = encryptWakeWebhookUrl(input.wakeWebhookUrl);
+    } catch (e) {
+      throw new OrcaPluginError(400, "invalid_webhook_url", e instanceof Error ? e.message : "唤醒 Webhook URL 不合法");
+    }
+  }
+
+  await client.orcaBridgeNode.update({
+    where: { id: nodeId },
+    data: { wakeWebhookUrlEncrypted: encrypted },
+  });
+  const masked = maskEncryptedWakeWebhook(encrypted);
+  await audit(client, {
+    entityType: "orca_bridge",
+    entityId: nodeId,
+    action: encrypted ? "set_wake_webhook" : "clear_wake_webhook",
+    detail: encrypted ? `为节点「${node.name}」配置加密唤醒 Webhook（${masked}）` : `清空节点「${node.name}」唤醒 Webhook`,
+    userId: actor.id,
+  });
+  return { hasWakeWebhook: Boolean(encrypted), wakeWebhookMasked: masked };
 }
 
 /** 校验 Bridge Bearer Token */

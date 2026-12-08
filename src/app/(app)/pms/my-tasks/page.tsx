@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowUpRight, Plus } from "lucide-react";
-import { requireUser } from "@/lib/auth/dal";
+import { isAppEnabled, requireUser } from "@/lib/auth/dal";
+import { hasOrcaDispatch } from "@/lib/orca/guard";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { TopBar, Page } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -18,12 +19,17 @@ export default async function MyTasksPage({ searchParams }: PageProps<"/pms/my-t
   const user = await requireUser();
   const sp = await searchParams;
   const taskId = str(sp.task);
-  const [detail, users] = await Promise.all([taskId ? loadTaskDetail(user, taskId) : null, getActiveUsers()]);
+  const [detail, users, orcaEnabled] = await Promise.all([
+    taskId ? loadTaskDetail(user, taskId) : null,
+    getActiveUsers(),
+    isAppEnabled("orca"),
+  ]);
   const people = users.map((u) => ({ ...u, title: null, department: null }));
   const newTask = (
     <NewTaskDialog
       meId={user.id}
       people={people}
+      orcaEnabled={orcaEnabled && hasOrcaDispatch(user)}
       trigger={
         <Button variant="primary" size="sm">
           <Plus className="size-3.5" />

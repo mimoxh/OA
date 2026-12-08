@@ -33,6 +33,7 @@ import { conversationUserIds, listMessages } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
+import { dispatchProjectGroupOrcaMentions } from "@/lib/orca/session-chat";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
   resetConversationRunConfig,
@@ -52,6 +53,12 @@ function scheduleWebhooks(messageId: string, created: boolean) {
 function scheduleAiReplies(messageId: string, created: boolean) {
   if (!created) return;
   after(() => dispatchAiReplies(messageId));
+}
+
+/** 同上：若 Orca 插件开启且项目业务群内 @ 了允许群对话的专职 Bot，异步入队独立话题指令 */
+function scheduleOrcaMentions(messageId: string, created: boolean) {
+  if (!created) return;
+  after(() => dispatchProjectGroupOrcaMentions(db, messageId).then(() => undefined));
 }
 
 export async function openDirect(userId: string) {
@@ -105,6 +112,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
     );
     scheduleWebhooks(dto.id, created);
     scheduleAiReplies(dto.id, created);
+    scheduleOrcaMentions(dto.id, created);
     return dto;
   });
 }

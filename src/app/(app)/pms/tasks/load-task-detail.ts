@@ -7,6 +7,9 @@ import { canDeleteTask, canEditTask, canViewTask, taskVisibleWhere } from "@/lib
 import { taskCode } from "@/lib/pms/task-project";
 import { listTaskAttachments } from "@/lib/pms/task-attachments";
 import { resolveTaskSources } from "@/lib/im/task-cards";
+import { isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { getTaskOrcaRun } from "@/lib/orca/task-loop";
+import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
 const person = { select: { name: true, avatarColor: true } } as const;
@@ -73,6 +76,17 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     canManage = t.reporterId === user.id;
   }
 
+  let orcaRun: TaskDetailData["orcaRun"] = null;
+  let orcaDispatchOptions: TaskDetailData["orcaDispatchOptions"] = null;
+  if (t.projectId && (await isOrcaPluginEnabled(db))) {
+    const [run, dispatchOpts] = await Promise.all([
+      getTaskOrcaRun(db, user, t.id),
+      getProjectOrcaDispatchOptions(db, user, t.projectId),
+    ]);
+    orcaRun = run;
+    orcaDispatchOptions = dispatchOpts.bound ? dispatchOpts : null;
+  }
+
   return {
     task: {
       id: t.id,
@@ -123,5 +137,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     canDelete,
     source: sources[t.id] ?? { state: "none" },
     attachments,
+    orcaRun,
+    orcaDispatchOptions,
   };
 }

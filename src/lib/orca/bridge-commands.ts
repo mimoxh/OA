@@ -1,0 +1,167 @@
+/**
+ * Bridge 指令生命周期统一回写路由器（进度续租、完成回写、失败回写），
+ * 汇总调用 commands.ts、task-loop.ts 与 session-chat.ts（不依赖 next/*）。
+ */
+import { z } from "zod";
+import type { DbClient } from "@/lib/db";
+import {
+  assertOwnedActiveCommand,
+  DEFAULT_COMMAND_LEASE_MS,
+  redactJsonValue,
+  touchCommandLease,
+  type IncrementalSessionPayload,
+} from "./commands";
+import { OrcaPluginError } from "./guard";
+import { redactSecrets } from "./redact";
+import {
+  handleSessionOrItemCommandComplete,
+  handleSessionOrItemCommandFail,
+  handleSessionOrItemCommandProgress,
+} from "./session-chat";
+import {
+  handleTaskCommandComplete,
+  handleTaskCommandFail,
+  handleTaskCommandProgress,
+} from "./task-loop";
+
+const sessionEntrySchema = z.object({
+  seq: z.number().int().min(0).max(100_000),
+  kind: z.enum(["message", "tool_group"]).optional().default("message"),
+  role: z.enum(["user", "assistant"]).optional().default("assistant"),
+  content: z.string().max(120_000),
+  occurredAt: z.string().max(60).nullish(),
+});
+
+const incrementalSessionSchema = z.object({
+  orcaSessionId: z.string().min(1).max(200),
+  sessionKind: z.enum(["bot_chat", "workspace_agent", "worker_dispatch"]).optional(),
+  orcaBotId: z.string().max(200).nullish(),
+  worktreeName: z.string().max(160).nullish(),
+  branch: z.string().max(200).nullish(),
+  agent: z.string().max(60).nullish(),
+  title: z.string().max(300).nullish(),
+  state: z.enum(["working", "waiting", "blocked", "done", "closed"]).optional(),
+  lastAsked: z.string().max(2000).nullish(),
+  lastSaid: z.string().max(2000).nullish(),
+  entries: z.array(sessionEntrySchema).max(500).optional(),
+});
+
+const progressSchema = z.object({
+  phaseStatus: z.string().max(40).optional(),
+  statusText: z.string().max(500).nullish(),
+  leaseMs: z.number().int().min(15_000).max(30 * 60_000).optional(),
+  workBranch: z.string().max(200).nullish(),
+  remoteDispatchId: z.string().max(120).nullish(),
+  remoteWorktreeRef: z.string().max(500).nullish(),
+  session: incrementalSessionSchema.nullish(),
+});
+
+const failSchema = z.object({
+  error: z.string().trim().min(1, "缺少错误原因").max(4000),
+});
+
+export async function reportBridgeCommandProgress(
+  client: DbClient,
+  node: { id: string },
+  commandId: string,
+  rawInput: unknown,
+) {
+  const cmd = await assertOwnedActiveCommand(client, node, commandId);
+  const parsed = progressSchema.safeParse(rawInput ?? {});
+  if (!parsed.success) {
+    throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "进度上报参数不正确");
+  }
+  const v = parsed.data;
+  const leaseUntil = await touchCommandLease(client, node, cmd.id, { leaseMs: v.leaseMs ?? DEFAULT_COMMAND_LEASE_MS });
+
+  if (cmd.commandType.startsWith("task.")) {
+    await handleTaskCommandProgress(client, cmd, {
+      phaseStatus: v.phaseStatus,
+      statusText: v.statusText,
+      workBranch: v.workBranch,
+      remoteDispatchId: v.remoteDispatchId,
+      remoteWorktreeRef: v.remoteWorktreeRef,
+      session: (v.session ?? null) as IncrementalSessionPayload | null,
+    });
+  } else {
+    await handleSessionOrItemCommandProgress(client, cmd, {
+      statusText: v.statusText,
+      session: (v.session ?? null) as IncrementalSessionPayload | null,
+    });
+  }
+
+  return { commandId: cmd.id, status: "RUNNING", claimLeaseUntil: leaseUntil.toISOString() };
+}
+
+export async function completeBridgeCommand(
+  client: DbClient,
+  node: { id: string },
+  commandId: string,
+  rawResult: unknown,
+  opts: { wakeFetch?: typeof fetch } = {},
+) {
+  const cmd = await assertOwnedActiveCommand(client, node, commandId);
+  const resultObj: Record<string, unknown> =
+    rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+      ? (rawResult as Record<string, unknown>)
+      : {};
+  const redactedResult = redactJsonValue(resultObj) as Record<string, unknown>;
+  const now = new Date();
+
+  const updated = await client.orcaCommand.updateMany({
+    where: { id: cmd.id, nodeId: node.id, status: { in: ["CLAIMED", "RUNNING"] } },
+    data: {
+      status: "SUCCEEDED",
+      resultJson: JSON.stringify(redactedResult).slice(0, 500_000),
+      completedAt: now,
+      claimLeaseUntil: null,
+    },
+  });
+  if (updated.count !== 1) {
+    throw new OrcaPluginError(409, "command_already_settled", "指令已被其他请求处理完成");
+  }
+
+  if (cmd.commandType.startsWith("task.")) {
+    await handleTaskCommandComplete(client, cmd, redactedResult, opts);
+  } else {
+    await handleSessionOrItemCommandComplete(client, cmd, redactedResult);
+  }
+
+  return { commandId: cmd.id, status: "SUCCEEDED", completedAt: now.toISOString() };
+}
+
+export async function failBridgeCommand(
+  client: DbClient,
+  node: { id: string },
+  commandId: string,
+  rawInput: unknown,
+) {
+  const cmd = await assertOwnedActiveCommand(client, node, commandId);
+  const parsed = failSchema.safeParse(rawInput ?? {});
+  if (!parsed.success) {
+    throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "缺少错误信息");
+  }
+  const cleanError = redactSecrets(parsed.data.error).slice(0, 2000);
+  const now = new Date();
+
+  const updated = await client.orcaCommand.updateMany({
+    where: { id: cmd.id, nodeId: node.id, status: { in: ["CLAIMED", "RUNNING"] } },
+    data: {
+      status: "FAILED",
+      errorMessage: cleanError,
+      completedAt: now,
+      claimLeaseUntil: null,
+    },
+  });
+  if (updated.count !== 1) {
+    throw new OrcaPluginError(409, "command_already_settled", "指令状态已变更");
+  }
+
+  if (cmd.commandType.startsWith("task.")) {
+    await handleTaskCommandFail(client, cmd, cleanError);
+  } else {
+    await handleSessionOrItemCommandFail(client, cmd, cleanError);
+  }
+
+  return { commandId: cmd.id, status: "FAILED", completedAt: now.toISOString() };
+}

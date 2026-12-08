@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
 import { hasOrcaView } from "@/lib/orca/guard";
 import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
+import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -79,7 +80,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   });
   if (!project) notFound();
 
-  const [tasks, logs, users, customers, canEdit, canManage, bizGroup] = await Promise.all([
+  const [tasks, logs, users, customers, canEdit, canManage, bizGroup, orcaDispatchOptions] = await Promise.all([
     db.task.findMany({
       where: { projectId: id },
       orderBy: [{ sortOrder: "asc" }, { no: "asc" }],
@@ -91,6 +92,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     canEditProjectTasks(user, id),
     canManageProject(user, id),
     db.conversation.findUnique({ where: { directKey: bizDirectKey("project", id) }, select: { id: true } }),
+    orcaEnabled ? getProjectOrcaDispatchOptions(db, user, id) : Promise.resolve(null),
   ]);
   const commentCounts = await db.comment.groupBy({
     by: ["targetId"],
@@ -177,6 +179,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               members={memberUsers}
               milestones={milestoneOptions}
               types={project.taskTypes}
+              orcaDispatchOptions={orcaDispatchOptions}
               trigger={
                 <Button variant="primary" size="sm" aria-label="新建任务">
                   <Plus className="size-3.5" />
@@ -221,6 +224,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 members={memberUsers}
                 milestones={milestoneOptions}
                 types={project.taskTypes}
+                orcaDispatchOptions={orcaDispatchOptions}
                 trigger={
                   <Button variant="primary">
                     <Plus className="size-3.5" />
@@ -375,6 +379,29 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             projectId={id}
             summary={orcaSummary}
             writableSpaces={orcaWritableSpaces}
+            convertibleProjects={
+              canEdit && orcaSummary.bindings.length > 0
+                ? [
+                    {
+                      projectId: project.id,
+                      code: project.code,
+                      name: project.name,
+                      repos: orcaSummary.bindings.map((b) => ({
+                        id: b.repo.id,
+                        displayName: b.repo.displayName,
+                        targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
+                        isPrimary: b.isPrimary,
+                      })),
+                      bots: orcaSummary.bots.map((pb) => ({
+                        id: pb.bot.id,
+                        name: pb.bot.name,
+                        roleTag: pb.bot.roleTag,
+                        isPrimary: pb.isPrimary,
+                      })),
+                    },
+                  ]
+                : []
+            }
             initialSessionId={typeof sp.session === "string" ? sp.session : null}
           />
         )}

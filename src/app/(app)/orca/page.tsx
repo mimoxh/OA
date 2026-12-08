@@ -12,6 +12,7 @@ import {
   listSessions,
   listWritableSpacesForUser,
 } from "@/lib/orca/service";
+import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
 import { OrcaAdminWorkbench } from "@/components/orca/orca-admin-workbench";
 import { OrcaMemberHub } from "@/components/orca/orca-member-hub";
 
@@ -58,13 +59,14 @@ export default async function OrcaPage({ searchParams }: { searchParams: Promise
       .map((p) => ({ id: p.id, code: p.code, name: p.name }));
   };
 
-  const [{ nodes, hosts }, repos, bots, sessionPage, sharedSessionCount, projects, writableSpaces] = await Promise.all([
+  const [{ nodes, hosts }, repos, bots, sessionPage, sharedSessionCount, projects, convertibleProjects, writableSpaces] = await Promise.all([
     listBridgeNodesAndHosts(db, user),
     listRawRepos(db, user),
     listRawBots(db, user),
     listSessions(db, user, { limit: 60 }),
     db.orcaSession.count({ where: { sharedProjectId: { not: null } } }),
     loadManageableProjects(),
+    listConvertibleBoundProjectsForUser(db, user),
     listWritableSpacesForUser(db, user),
   ]);
 
@@ -81,6 +83,7 @@ export default async function OrcaPage({ searchParams }: { searchParams: Promise
       initialSessionTotal={sessionPage.total}
       initialSharedSessionCount={sharedSessionCount}
       projects={projects}
+      convertibleProjects={convertibleProjects}
       writableSpaces={writableSpaces}
     />
   );

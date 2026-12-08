@@ -43,6 +43,225 @@ export const ITEM_STATUS_META: Record<string, StatusMeta> = {
   closed: { label: "已关闭", color: "gray" },
 };
 
+export const ORCA_EXECUTION_MODES = ["PLAN_FIRST", "DIRECT_DEVELOP"] as const;
+export type OrcaExecutionMode = (typeof ORCA_EXECUTION_MODES)[number];
+
+export const ORCA_TRIGGER_STATUSES = ["MANUAL", "ON_TODO"] as const;
+export type OrcaTriggerStatus = (typeof ORCA_TRIGGER_STATUSES)[number];
+
+export const ORCA_MERGE_STRATEGIES = ["squash", "merge", "rebase"] as const;
+export type OrcaMergeStrategy = (typeof ORCA_MERGE_STRATEGIES)[number];
+
+export const ORCA_MERGE_STRATEGY_LABELS: Record<OrcaMergeStrategy, string> = {
+  squash: "Squash 合并（推荐）",
+  merge: "普通合并（Merge Commit）",
+  rebase: "Rebase 变基合并",
+};
+
+export const ORCA_RUN_STATUSES = [
+  "DRAFT",
+  "QUEUED",
+  "PLANNING",
+  "AWAITING_APPROVAL",
+  "DEVELOPING",
+  "QA_REVIEWING",
+  "PR_READY",
+  "CHANGES_REQUESTED",
+  "MERGING",
+  "MERGED",
+  "FAILED",
+  "CANCELED",
+] as const;
+export type OrcaRunStatus = (typeof ORCA_RUN_STATUSES)[number];
+
+export const ORCA_RUN_STATUS_META: Record<OrcaRunStatus, StatusMeta> = {
+  DRAFT: { label: "待触发", color: "gray" },
+  QUEUED: { label: "排队等待执行", color: "blue" },
+  PLANNING: { label: "需求摸底与规划中", color: "purple" },
+  AWAITING_APPROVAL: { label: "方案待拍板", color: "orange" },
+  DEVELOPING: { label: "Worker 编码开发中", color: "blue" },
+  QA_REVIEWING: { label: "独立 QA 挑刺核验中", color: "purple" },
+  PR_READY: { label: "PR 已就绪待验收", color: "purple" },
+  CHANGES_REQUESTED: { label: "已打回增量修改中", color: "orange" },
+  MERGING: { label: "委托 Orca 合并清理中", color: "blue" },
+  MERGED: { label: "已合并并回收工作区", color: "green" },
+  FAILED: { label: "执行失败", color: "red" },
+  CANCELED: { label: "已中止", color: "gray" },
+};
+
+export const ORCA_QA_VERDICT_META: Record<string, StatusMeta> = {
+  PASS: { label: "QA 一次通过", color: "green" },
+  FIXED_AFTER_BLOCK: { label: "QA 挑刺修复后通过", color: "blue" },
+  SKIPPED: { label: "未开启独立 QA", color: "gray" },
+};
+
+export const ORCA_COMMAND_TYPES = [
+  "session.send_message",
+  "bot_item.reply",
+  "task.plan_requested",
+  "task.plan_feedback",
+  "task.develop_approved",
+  "task.direct_develop",
+  "task.bot_consult",
+  "task.changes_requested",
+  "task.merge_requested",
+  "task.cancel_requested",
+] as const;
+export type OrcaCommandType = (typeof ORCA_COMMAND_TYPES)[number];
+
+export type OrcaPlanQuestionOption = {
+  label: string;
+  detail?: string | null;
+  recommended?: boolean;
+};
+
+export type OrcaPlanQuestion = {
+  id: string;
+  question: string;
+  options: OrcaPlanQuestionOption[];
+  multi?: boolean;
+};
+
+export type OrcaPlanAnswer = {
+  questionId: string;
+  selected: string[];
+  note?: string | null;
+};
+
+export type OrcaPlanAnswersRecord = {
+  answers: OrcaPlanAnswer[];
+  extraFeedback?: string | null;
+  submittedById?: string | null;
+  submittedByName?: string | null;
+  submittedAt?: string | null;
+};
+
+export type TaskOrcaEventDTO = {
+  id: string;
+  kind: string;
+  planVersion: number | null;
+  title: string;
+  bodyMarkdown: string | null;
+  payload: Record<string, unknown> | null;
+  actorUserId: string | null;
+  actorUserName: string | null;
+  actorBotId: string | null;
+  actorBotName: string | null;
+  relatedSessionId: string | null;
+  createdAt: string;
+};
+
+export type TaskOrcaPlanRevisionDTO = {
+  version: number;
+  title: string;
+  refinedSpecMarkdown: string | null;
+  planMarkdown: string | null;
+  questions: OrcaPlanQuestion[];
+  createdAt: string;
+  actorBotName: string | null;
+  relatedSessionId: string | null;
+};
+
+export type TaskOrcaRunDTO = {
+  id: string;
+  taskId: string;
+  projectId: string;
+  targetRepoId: string;
+  assignedBotId: string;
+  baseBranch: string;
+  workBranch: string | null;
+  executionMode: OrcaExecutionMode;
+  acceptanceNotes: string | null;
+  includeDocsAndAttachments: boolean;
+  sourceSessionId: string | null;
+  sourceSessionTitle: string | null;
+  status: OrcaRunStatus;
+  statusText: string | null;
+  statusUpdatedAt: string | null;
+  currentPlanVersion: number;
+  refinedSpecMarkdown: string | null;
+  planMarkdown: string | null;
+  questions: OrcaPlanQuestion[];
+  answers: OrcaPlanAnswersRecord | null;
+  commits: OrcaCommit[];
+  prNumber: number | null;
+  prUrl: string | null;
+  prState: string | null;
+  testSummary: string | null;
+  qaVerdict: string | null;
+  qaSummary: string | null;
+  mergeStrategy: OrcaMergeStrategy | null;
+  mergeCommitSha: string | null;
+  worktreeCleaned: boolean;
+  lastError: string | null;
+  planSessionId: string | null;
+  devSessionId: string | null;
+  qaSessionId: string | null;
+  targetRepo: {
+    id: string;
+    displayName: string;
+    hostName: string;
+    hostOnline: boolean;
+    webUrl: string | null;
+  };
+  assignedBot: {
+    id: string;
+    name: string;
+    roleTag: BotRoleTag;
+    specialty: string | null;
+    virtualUserId: string | null;
+  };
+  planRevisions: TaskOrcaPlanRevisionDTO[];
+  consultations: TaskOrcaEventDTO[];
+  events: TaskOrcaEventDTO[];
+  pendingCommandCount: number;
+  canApproveOrMerge: boolean;
+  canDispatch: boolean;
+  canConsult: boolean;
+  updatedAt: string;
+  createdAt: string;
+};
+
+export type ProjectOrcaDispatchRepoOption = {
+  id: string;
+  displayName: string;
+  hostName: string;
+  hostOnline: boolean;
+  targetBranch: string;
+  isPrimary: boolean;
+  enableQaReview: boolean;
+  defaultExecutionMode: OrcaExecutionMode;
+  triggerStatus: OrcaTriggerStatus;
+};
+
+export type ProjectOrcaDispatchBotOption = {
+  id: string;
+  name: string;
+  roleTag: BotRoleTag;
+  specialty: string | null;
+  isPrimary: boolean;
+  allowProjectIm: boolean;
+  virtualUserId: string;
+  avatarColor: string;
+};
+
+export type ProjectOrcaDispatchOptionsDTO = {
+  enabled: boolean;
+  bound: boolean;
+  canDispatch: boolean;
+  projectId: string;
+  repos: ProjectOrcaDispatchRepoOption[];
+  bots: ProjectOrcaDispatchBotOption[];
+};
+
+export type OrcaBoundProjectQuickOption = {
+  projectId: string;
+  code: string;
+  name: string;
+  repos: { id: string; displayName: string; targetBranch: string; isPrimary: boolean }[];
+  bots: { id: string; name: string; roleTag: BotRoleTag; isPrimary: boolean }[];
+};
+
 export type OrcaRemote = ParsedGitRemote;
 
 export type OrcaCommit = {
@@ -105,6 +324,8 @@ export type BridgeNodeDTO = {
   createdAt: string;
   hostCount: number;
   onlineHostCount: number;
+  hasWakeWebhook?: boolean;
+  wakeWebhookMasked?: string | null;
 };
 
 export type HostDTO = {
@@ -227,6 +448,8 @@ export type SessionDetailDTO = SessionSummaryDTO & {
   entries: SessionEntryDTO[];
   totalEntries: number;
   hasMore: boolean;
+  canReply?: boolean;
+  pendingCommand?: { id: string; status: string; createdAt: string } | null;
 };
 
 export type ProjectBindingItemDTO = {
@@ -235,6 +458,11 @@ export type ProjectBindingItemDTO = {
   targetBranch: string | null;
   enableQaReview: boolean;
   triggerStatus: string | null;
+  defaultExecutionMode: OrcaExecutionMode;
+  autoPostMergeBotId: string | null;
+  syncDualRemotes: boolean;
+  hasWakeWebhook?: boolean;
+  wakeWebhookMasked?: string | null;
   repo: SafeRepoDTO & { localPath?: string | null };
 };
 
@@ -292,6 +520,73 @@ function safeJsonParse(raw: string | null | undefined): unknown {
 
 export function normalizeBotRoleTag(raw: string | null | undefined): BotRoleTag {
   return (BOT_ROLE_TAGS as readonly string[]).includes(raw ?? "") ? (raw as BotRoleTag) : "general";
+}
+
+export function normalizeExecutionMode(raw: string | null | undefined): OrcaExecutionMode {
+  return raw === "DIRECT_DEVELOP" ? "DIRECT_DEVELOP" : "PLAN_FIRST";
+}
+
+export function normalizeTriggerStatus(raw: string | null | undefined): OrcaTriggerStatus {
+  return raw === "ON_TODO" ? "ON_TODO" : "MANUAL";
+}
+
+export function normalizeRunStatus(raw: string | null | undefined): OrcaRunStatus {
+  return (ORCA_RUN_STATUSES as readonly string[]).includes(raw ?? "") ? (raw as OrcaRunStatus) : "DRAFT";
+}
+
+export function normalizeMergeStrategy(raw: string | null | undefined): OrcaMergeStrategy {
+  if (raw === "merge" || raw === "rebase") return raw;
+  return "squash";
+}
+
+export function parsePlanQuestionsJson(raw: string | null | undefined): OrcaPlanQuestion[] {
+  const v = safeJsonParse(raw);
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof x.question === "string")
+    .slice(0, 20)
+    .map((x, idx) => ({
+      id: typeof x.id === "string" && x.id.trim() ? x.id.trim().slice(0, 64) : `q_${idx + 1}`,
+      question: redactSecrets(String(x.question)).slice(0, 1000),
+      multi: x.multi === true,
+      options: Array.isArray(x.options)
+        ? x.options
+            .filter((o): o is Record<string, unknown> => !!o && typeof o === "object" && typeof o.label === "string")
+            .slice(0, 12)
+            .map((o) => ({
+              label: redactSecrets(String(o.label)).slice(0, 240),
+              detail: typeof o.detail === "string" ? redactSecrets(o.detail).slice(0, 600) : null,
+              recommended: o.recommended === true,
+            }))
+        : [],
+    }));
+}
+
+export function parsePlanAnswersJson(raw: string | null | undefined): OrcaPlanAnswersRecord | null {
+  const v = safeJsonParse(raw);
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const obj = v as Record<string, unknown>;
+  const answers = Array.isArray(obj.answers)
+    ? obj.answers
+        .filter((a): a is Record<string, unknown> => !!a && typeof a === "object" && typeof a.questionId === "string")
+        .map((a) => ({
+          questionId: String(a.questionId),
+          selected: Array.isArray(a.selected) ? a.selected.filter((s): s is string => typeof s === "string").map((s) => redactSecrets(s)) : [],
+          note: typeof a.note === "string" ? redactSecrets(a.note) : null,
+        }))
+    : [];
+  return {
+    answers,
+    extraFeedback: typeof obj.extraFeedback === "string" ? redactSecrets(obj.extraFeedback) : null,
+    submittedById: typeof obj.submittedById === "string" ? obj.submittedById : null,
+    submittedByName: typeof obj.submittedByName === "string" ? obj.submittedByName : null,
+    submittedAt: typeof obj.submittedAt === "string" ? obj.submittedAt : null,
+  };
+}
+
+export function safeJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+  const v = safeJsonParse(raw);
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
 export function inferDefaultBotRoleTag(name: string, specialty?: string | null): BotRoleTag {

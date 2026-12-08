@@ -70,6 +70,7 @@ import { navigateBack } from "@/components/mobile/nav-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { TaskAttachmentsPanel } from "./task-attachments-panel";
 import { TaskRichContent, TaskRichEditor } from "./task-rich-editor";
+import { TaskOrcaCockpit } from "@/components/orca/task-orca-cockpit";
 import type { DrawerTask, TaskDetailData } from "./task-detail-types";
 
 export type { DrawerTask, TaskDetailData } from "./task-detail-types";
@@ -235,7 +236,22 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   const projectTask = !!t.projectId;
   const save = (patch: TaskInput) => updateTask(t.id, patch);
 
-  const memberOptions = members.map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> }));
+  const orcaBots = detail.orcaDispatchOptions?.enabled && detail.orcaDispatchOptions.bound ? detail.orcaDispatchOptions.bots : [];
+  const visibleOrcaBots = orcaBots.filter(
+    (b) => detail.orcaDispatchOptions?.canDispatch || t.assigneeId === b.virtualUserId,
+  );
+  const memberOptions = [
+    ...members.map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
+    ...visibleOrcaBots.map((b) => ({
+      value: b.virtualUserId,
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <UserChip name={`Orca · ${b.name}`} color={b.avatarColor} />
+          {b.isPrimary && <span className="rounded border border-line px-1 text-[10px] text-ink-3">主责</span>}
+        </span>
+      ),
+    })),
+  ];
   const peopleOptions: MemberOption[] = people.map((u) => ({ ...u, title: null, department: null }));
   const totalHours = t.timeLogs.reduce((s, l) => s + l.hours, 0);
   const subDone = t.subtasks.filter((s) => s.status === "DONE").length;
@@ -525,6 +541,12 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         memberNames={memberNames}
         canEdit={canEdit}
         onSave={(next) => save({ description: next })}
+      />
+
+      <TaskOrcaCockpit
+        taskId={t.id}
+        initialRun={detail.orcaRun ?? null}
+        dispatchOptions={detail.orcaDispatchOptions ?? null}
       />
 
       <section className="mt-6" data-task-attachments>

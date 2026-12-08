@@ -1,0 +1,245 @@
+"use client";
+
+/**
+ * Orca 研发任务指派与紧凑配置条（供 TaskDialog / NewTaskDialog / QuickTaskDialog 共用）。
+ * - 插件关闭时返回空（100% 零侵入）；
+ * - 独立任务（projectId 为空）提示先归入已绑定 Orca 的开发项目；
+ * - 选中项目挂载的 Orca 专职 Bot 后平顺展开目标仓库、基线分支、执行模式与补充验收要求。
+ */
+import { useEffect, useState } from "react";
+import { Bot, FileText, GitBranch, Info, Sparkles } from "lucide-react";
+import {
+  BOT_ROLE_META,
+  type OrcaExecutionMode,
+  type ProjectOrcaDispatchOptionsDTO,
+} from "@/lib/orca/types";
+import { Field, Input, Select } from "@/components/ui/input";
+
+export type OrcaDraftDispatchConfig = {
+  targetRepoId: string;
+  baseBranch: string;
+  executionMode: OrcaExecutionMode;
+  acceptanceNotes: string;
+};
+
+export function useProjectOrcaDispatchOptions(
+  projectId: string | null,
+  initialOptions?: ProjectOrcaDispatchOptionsDTO | null,
+  enabled = true,
+): ProjectOrcaDispatchOptionsDTO | null {
+  const [loaded, setLoaded] = useState<{ projectId: string | null; data: ProjectOrcaDispatchOptionsDTO | null }>({
+    projectId: initialOptions?.projectId ?? null,
+    data: initialOptions ?? null,
+  });
+
+  useEffect(() => {
+    if (!enabled || !projectId) return;
+    if (initialOptions && initialOptions.projectId === projectId) return;
+    const ctrl = new AbortController();
+    fetch(`/api/orca/projects/${encodeURIComponent(projectId)}/dispatch-options`, {
+      signal: ctrl.signal,
+      cache: "no-store",
+    })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        return (await r.json()) as ProjectOrcaDispatchOptionsDTO;
+      })
+      .then((d) => {
+        if (!ctrl.signal.aborted) setLoaded({ projectId, data: d });
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setLoaded({ projectId, data: null });
+      });
+    return () => ctrl.abort();
+  }, [enabled, projectId, initialOptions]);
+
+  if (!enabled || !projectId) return null;
+  if (initialOptions && initialOptions.projectId === projectId) return initialOptions;
+  return loaded.projectId === projectId ? loaded.data : null;
+}
+
+export function defaultOrcaDraftConfig(options: ProjectOrcaDispatchOptionsDTO | null): OrcaDraftDispatchConfig {
+  const primary = options?.repos.find((r) => r.isPrimary) ?? options?.repos[0];
+  return {
+    targetRepoId: primary?.id ?? "",
+    baseBranch: primary?.targetBranch ?? "main",
+    executionMode: primary?.defaultExecutionMode ?? "PLAN_FIRST",
+    acceptanceNotes: "",
+  };
+}
+
+export function findOrcaBotByVirtualUserId(options: ProjectOrcaDispatchOptionsDTO | null, assigneeId: string | null) {
+  if (!options || !assigneeId) return null;
+  return options.bots.find((b) => b.virtualUserId === assigneeId) ?? null;
+}
+
+export function TaskOrcaConfigBar({
+  options,
+  assigneeId,
+  value,
+  onChange,
+  disabled,
+}: {
+  options: ProjectOrcaDispatchOptionsDTO | null;
+  assigneeId: string | null;
+  value: OrcaDraftDispatchConfig;
+  onChange: (next: OrcaDraftDispatchConfig) => void;
+  disabled?: boolean;
+}) {
+  if (!options || !options.enabled || !options.bound || !options.canDispatch) return null;
+  const bot = findOrcaBotByVirtualUserId(options, assigneeId);
+  if (!bot) return null;
+
+  const setRepo = (repoId: string) => {
+    const matched = options.repos.find((r) => r.id === repoId);
+    onChange({
+      ...value,
+      targetRepoId: repoId,
+      baseBranch: matched?.targetBranch || value.baseBranch || "main",
+      executionMode: matched?.defaultExecutionMode ?? value.executionMode,
+    });
+  };
+
+  return (
+    <div
+      className="rounded-[9px] border border-line bg-panel-soft px-3.5 py-3 transition-all duration-[175ms]"
+      data-orca-dispatch-config-bar
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+          <Bot className="size-3.5 text-ink-2" />
+          <span>Orca 研发派单配置 · {bot.name}</span>
+          <span className="rounded-[5px] border border-line bg-white px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
+            {BOT_ROLE_META[bot.roleTag].label}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+          <FileText className="size-3" />
+          自动携带本任务云文档与参考附件
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <Field label="目标代码仓库" required>
+          <Select
+            value={value.targetRepoId}
+            disabled={disabled}
+            onChange={(e) => setRepo(e.target.value)}
+            data-orca-config-repo
+          >
+            {options.repos.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.displayName}（{r.hostName}）
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <Field label="基线分支" required>
+          <Input
+            value={value.baseBranch}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, baseBranch: e.target.value })}
+            placeholder="main"
+            className="font-mono text-[13px]"
+            data-orca-config-branch
+          />
+        </Field>
+
+        <Field label="执行模式">
+          <Select
+            value={value.executionMode}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, executionMode: e.target.value as OrcaExecutionMode })}
+            data-orca-config-mode
+          >
+            <option value="PLAN_FIRST">先完善需求与规划待我确认（推荐）</option>
+            <option value="DIRECT_DEVELOP">免确认直接开发提 PR</option>
+          </Select>
+        </Field>
+      </div>
+
+      <div className="mt-2.5">
+        <Field label="补充验收要求（可选）">
+          <Input
+            value={value.acceptanceNotes}
+            disabled={disabled}
+            maxLength={1000}
+            onChange={(e) => onChange({ ...value, acceptanceNotes: e.target.value })}
+            placeholder="如：补充单测、保持移动端 390px 零溢出、不改动旧接口契约…"
+            data-orca-config-notes
+          />
+        </Field>
+      </div>
+
+      <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-3">
+        <Sparkles className="size-3 shrink-0 text-[var(--dot-violet)]" />
+        <span>
+          {value.executionMode === "PLAN_FIRST"
+            ? "创建后将由所选 Bot 先只读摸底代码与资料并回写方案，待你或项目管理员拍板后再启动隔离 Worktree 开发。"
+            : "创建后将直接派发隔离 Child Worktree 开发 Worker 并回写 PR（合并仍需项目管理员或创建人确认）。"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** 快捷 Orca 专职研发团队指派行（供 NewTaskDialog / QuickTaskDialog 在无原生 optgroup 的 MemberSelect 下方展示） */
+export function TaskOrcaQuickBotPicker({
+  orcaEnabled = false,
+  projectId,
+  options,
+  assigneeId,
+  onSelectBotUser,
+  disabled,
+}: {
+  orcaEnabled?: boolean;
+  projectId: string | null;
+  options: ProjectOrcaDispatchOptionsDTO | null;
+  assigneeId: string | null;
+  onSelectBotUser: (virtualUserId: string, botId: string) => void;
+  disabled?: boolean;
+}) {
+  if (!projectId) {
+    if (!orcaEnabled) return null;
+    return (
+      <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3" data-orca-standalone-hint>
+        <Info className="size-3 shrink-0" />
+        <span>如需指派给 Orca 专职研发团队，请先在上方归入已绑定 Orca 的开发项目。</span>
+      </div>
+    );
+  }
+  if (!options || !options.enabled || !options.bound || !options.canDispatch || options.bots.length === 0) return null;
+
+  return (
+    <div className="space-y-1.5" data-orca-bot-quick-picker>
+      <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-3">
+        <GitBranch className="size-3" />
+        <span>或指派给本项目 Orca 专职研发团队：</span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.bots.map((b) => {
+          const active = assigneeId === b.virtualUserId;
+          return (
+            <button
+              key={b.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => onSelectBotUser(b.virtualUserId, b.id)}
+              data-orca-pick-bot={b.name}
+              className={`oa-row-hover inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-[12px] transition-colors duration-[70ms] ${
+                active
+                  ? "border-brand bg-brand text-white"
+                  : "border-line bg-white text-ink-2 hover:border-line-strong hover:text-ink"
+              }`}
+            >
+              <Bot className="size-3 shrink-0" />
+              <span>Orca · {b.name}</span>
+              {b.isPrimary && <span className={`text-[10.5px] ${active ? "text-white/80" : "text-ink-4"}`}>主责</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

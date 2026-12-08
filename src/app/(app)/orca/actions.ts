@@ -11,17 +11,39 @@ import {
   revokeBridgeNode,
   rotateBridgeNodeToken,
   setBridgeNodeEnabled,
+  setBridgeNodeWakeWebhook,
 } from "@/lib/orca/bridge";
 import {
   bindRepoToProject,
   exportSessionToDoc,
+  setProjectBotAllowIm,
   setProjectBots,
   setSessionSharedProject,
   syncRepoToNewProject,
   unbindRepoFromProject,
   updateBotRoleTag,
+  updateProjectBindingPolicy,
   type SyncRepoToNewProjectInput,
+  type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
+import {
+  convertSessionToTask,
+  replyOrcaBotItem,
+  sendOrcaSessionMessage,
+  type ConvertSessionToTaskInput,
+} from "@/lib/orca/session-chat";
+import {
+  approvePlanAndDevelop,
+  cancelOrcaRun,
+  dispatchTaskToOrca,
+  requestBotConsult,
+  requestChangesOnPr,
+  requestMergePr,
+  retryOrcaRun,
+  submitPlanFeedback,
+  type DispatchTaskToOrcaInput,
+  type PlanDecisionInput,
+} from "@/lib/orca/task-loop";
 
 async function resolveOriginFromRequest(): Promise<string | null> {
   const h = await headers();
@@ -127,6 +149,135 @@ export async function exportSessionToDocAction(input: { sessionId: string; space
   return runAction("orca:view", async (user) => {
     const res = await exportSessionToDoc(db, user, input);
     revalidatePath("/docs");
+    return res;
+  });
+}
+
+// ── Phase 2 Server Actions ──
+
+export async function updateProjectBindingPolicyAction(input: UpdateProjectBindingPolicyInput) {
+  return runAction("orca:admin", async (user) => {
+    const res = await updateProjectBindingPolicy(db, user, input);
+    revalidateOrca(input.projectId);
+    return res;
+  });
+}
+
+export async function setProjectBotAllowImAction(input: { projectId: string; botId: string; allowProjectIm: boolean }) {
+  return runAction("orca:admin", async (user) => {
+    const res = await setProjectBotAllowIm(db, user, input);
+    revalidateOrca(input.projectId);
+    return res;
+  });
+}
+
+export async function setBridgeNodeWakeWebhookAction(nodeId: string, input: { wakeWebhookUrl?: string; clear?: boolean }) {
+  return runAction("orca:admin", async (user) => {
+    const res = await setBridgeNodeWakeWebhook(db, user, nodeId, input);
+    revalidateOrca();
+    return res;
+  });
+}
+
+export async function sendOrcaSessionMessageAction(sessionId: string, message: string) {
+  return runAction("orca:admin", async (user) => {
+    const res = await sendOrcaSessionMessage(db, user, sessionId, { message });
+    revalidateOrca();
+    return res;
+  });
+}
+
+export async function replyOrcaBotItemAction(input: {
+  botId: string;
+  itemNumber: number;
+  itemUid?: string;
+  decisionLabel?: string;
+  comment?: string;
+}) {
+  return runAction("orca:admin", async (user) => {
+    const res = await replyOrcaBotItem(db, user, input);
+    revalidateOrca();
+    return res;
+  });
+}
+
+export async function convertSessionToTaskAction(sessionId: string, input: ConvertSessionToTaskInput) {
+  return runAction("orca:view", async (user) => {
+    const res = await convertSessionToTask(db, user, sessionId, input);
+    revalidateOrca(res.projectId);
+    revalidatePath("/pms/tasks");
+    return res;
+  });
+}
+
+export async function dispatchTaskToOrcaAction(input: DispatchTaskToOrcaInput) {
+  return runAction("orca:dispatch", async (user) => {
+    const res = await dispatchTaskToOrca(db, user, input);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${input.taskId}`);
+    return res;
+  });
+}
+
+export async function submitPlanFeedbackAction(taskId: string, input: PlanDecisionInput) {
+  return runAction("pms:view", async (user) => {
+    const res = await submitPlanFeedback(db, user, taskId, input);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function approvePlanAndDevelopAction(taskId: string, input: PlanDecisionInput = {}) {
+  return runAction("pms:view", async (user) => {
+    const res = await approvePlanAndDevelop(db, user, taskId, input);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function requestBotConsultAction(taskId: string, input: { botId: string; prompt: string }) {
+  return runAction("orca:dispatch", async (user) => {
+    const res = await requestBotConsult(db, user, taskId, input);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function requestChangesOnPrAction(taskId: string, feedback: string) {
+  return runAction("pms:view", async (user) => {
+    const res = await requestChangesOnPr(db, user, taskId, { feedback });
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function requestMergePrAction(taskId: string, strategy: "squash" | "merge" | "rebase" = "squash") {
+  return runAction("pms:view", async (user) => {
+    const res = await requestMergePr(db, user, taskId, { strategy });
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function cancelOrcaRunAction(taskId: string) {
+  return runAction("pms:view", async (user) => {
+    const res = await cancelOrcaRun(db, user, taskId);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+export async function retryOrcaRunAction(taskId: string) {
+  return runAction("pms:view", async (user) => {
+    const res = await retryOrcaRun(db, user, taskId);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
     return res;
   });
 }

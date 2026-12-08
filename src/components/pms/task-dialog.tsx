@@ -9,6 +9,14 @@ import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { UserOption } from "@/lib/crm/types";
 import { createTask, type TaskInput } from "@/app/(app)/pms/actions";
+import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
+import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
+import {
+  defaultOrcaDraftConfig,
+  findOrcaBotByVirtualUserId,
+  TaskOrcaConfigBar,
+  type OrcaDraftDispatchConfig,
+} from "@/components/orca/task-orca-assign-bar";
 import { TaskRichEditor } from "./task-rich-editor";
 import {
   commitTaskDraftMedia,
@@ -38,6 +46,7 @@ export function TaskDialog({
   milestones,
   types,
   defaultStatus = "TODO",
+  orcaDispatchOptions = null,
   trigger,
 }: {
   projectId: string;
@@ -45,6 +54,7 @@ export function TaskDialog({
   milestones: { id: string; name: string }[];
   types: { id: string; name: string }[];
   defaultStatus?: string;
+  orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
   trigger: ReactNode;
 }) {
   const router = useRouter();
@@ -54,10 +64,14 @@ export function TaskDialog({
   const [open, setOpen] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<Form>(blank);
+  const [orcaConfig, setOrcaConfig] = useState<OrcaDraftDispatchConfig>(() => defaultOrcaDraftConfig(orcaDispatchOptions));
   const [attachments, setAttachments] = useState<DraftAttachments>(() => emptyDraftAttachments());
   const inlineImagesRef = useRef<PendingInlineImage[]>([]);
   const { run, pending } = useAction();
   const busy = pending || committing;
+  const canAssignOrca = Boolean(
+    orcaDispatchOptions?.enabled && orcaDispatchOptions.bound && orcaDispatchOptions.canDispatch && orcaDispatchOptions.bots.length > 0,
+  );
 
   const clearInlineBlobs = () => {
     for (const it of inlineImagesRef.current) {
@@ -80,6 +94,8 @@ export function TaskDialog({
     const snapDesc = form.description;
     const snapDraft = attachments;
     const snapInline = [...inlineImagesRef.current];
+    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null);
+    const snapOrcaConfig = { ...orcaConfig };
     const payload: TaskInput = {
       title: form.title,
       description: snapDesc || null,
@@ -94,14 +110,27 @@ export function TaskDialog({
     };
     run(() => createTask(projectId, payload), {
       refresh: false,
-      success: "任务已创建",
+      success: snapOrcaBot ? `任务已创建并派单给 Orca · ${snapOrcaBot.name}` : "任务已创建",
       onSuccess: (d) => {
         inlineImagesRef.current = [];
         void (async () => {
-          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0 || snapOrcaBot) {
             setCommitting(true);
             try {
-              await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+              if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+                await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+              }
+              if (snapOrcaBot) {
+                await dispatchTaskToOrcaAction({
+                  taskId: d.id,
+                  targetRepoId: snapOrcaConfig.targetRepoId || undefined,
+                  assignedBotId: snapOrcaBot.id,
+                  baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
+                  executionMode: snapOrcaConfig.executionMode,
+                  acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+                  startNow: true,
+                });
+              }
             } finally {
               setCommitting(false);
             }
@@ -122,6 +151,7 @@ export function TaskDialog({
         clearInlineBlobs();
         if (v) {
           setForm(blank);
+          setOrcaConfig(defaultOrcaDraftConfig(orcaDispatchOptions));
           setAttachments(emptyDraftAttachments());
         }
         setOpen(v);
@@ -187,15 +217,38 @@ export function TaskDialog({
             </Select>
           </Field>
           <Field label="负责人">
-            <Select value={form.assigneeId} onChange={set("assigneeId")}>
+            <Select value={form.assigneeId} onChange={set("assigneeId")} data-task-assignee-select>
               <option value="">未指派</option>
-              {members.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
+              {canAssignOrca && orcaDispatchOptions && (
+                <optgroup label="Orca 专职研发团队">
+                  {orcaDispatchOptions.bots.map((b) => (
+                    <option key={b.id} value={b.virtualUserId}>
+                      Orca · {b.name}（{BOT_ROLE_META[b.roleTag].label}
+                      {b.isPrimary ? " · 主责" : ""}）
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="项目成员">
+                {members.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
             </Select>
           </Field>
+          {canAssignOrca && findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null) && (
+            <div className="col-span-3 max-md:col-span-2">
+              <TaskOrcaConfigBar
+                options={orcaDispatchOptions}
+                assigneeId={form.assigneeId || null}
+                value={orcaConfig}
+                onChange={setOrcaConfig}
+                disabled={busy}
+              />
+            </div>
+          )}
           <Field label="开始日期">
             <Input type="date" value={form.startDate} onChange={set("startDate")} />
           </Field>

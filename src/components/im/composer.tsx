@@ -94,6 +94,7 @@ export function Composer({
   compact = false,
   topBar,
   commands,
+  extraMentionItems,
 }: {
   conv: ConversationDTO;
   me: UserLite;
@@ -105,6 +106,8 @@ export function Composer({
   topBar?: ReactNode;
   /** 输入 / 时提示的斜杠命令（如 AI 机器人单聊） */
   commands?: readonly ComposerCommand[];
+  /** 附加 @ 联想候选项（如项目群已开启 IM 桥接的 Orca 专职 Bot） */
+  extraMentionItems?: readonly MentionItem[];
 }) {
   const convId = conv.id;
   const composerKey = threadRootId ? `${convId}:thread:${threadRootId}` : convId;
@@ -122,19 +125,22 @@ export function Composer({
 
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (conv.type === "GROUP") {
-      return [
+      const base: MentionItem[] = [
         { id: "all", label: "所有人", color: "#2383e2", title: "通知群内所有人" },
         ...(members ?? [])
           .filter((m) => m.id !== me.id)
           // 插入的提及用原名（会被其他成员看到）；候选列表显示并可搜索自己设置的备注
           .map((m) => ({ id: m.id, label: m.name, alias: remarks[m.id] ?? null, color: m.avatarColor, title: null })),
       ];
+      if (!extraMentionItems?.length) return base;
+      const seen = new Set(base.map((x) => x.id));
+      return [...base, ...extraMentionItems.filter((x) => !seen.has(x.id))];
     }
     if (conv.type === "DIRECT" && conv.peerId) {
       return [{ id: conv.peerId, label: conv.name, alias: conv.peerRemark, color: conv.avatarColor, title: null }];
     }
     return [];
-  }, [conv.type, conv.peerId, conv.name, conv.peerRemark, conv.avatarColor, members, me.id, remarks]);
+  }, [conv.type, conv.peerId, conv.name, conv.peerRemark, conv.avatarColor, members, me.id, remarks, extraMentionItems]);
 
   const editor = useEditor(
     {

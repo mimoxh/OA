@@ -17,6 +17,7 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
+import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -214,6 +215,9 @@ export async function updateTask(id: string, input: TaskInput) {
     // 改动前的受众也要收到刷新（换负责人 / 协作人、关闭来源会话可见后，原来能看到的人的卡片随之变为无权限）
     const before = await taskAudienceIds(db, id);
     await db.$transaction((tx) => pmsService.updateTask(tx, user, id, input));
+    if (input.status === "TODO" || input.assigneeId) {
+      await maybeAutoTriggerOrcaForTask(db, user, id).catch(() => {});
+    }
     await queueTaskChanged(db, [id], before);
     revalidatePms();
   });
@@ -222,6 +226,9 @@ export async function updateTask(id: string, input: TaskInput) {
 export async function moveTask(id: string, status: pmsService.TaskStatus, sortOrder: number) {
   return runAction("pms:view", async (user) => {
     await db.$transaction((tx) => pmsService.moveTask(tx, user, id, status, sortOrder));
+    if (status === "TODO") {
+      await maybeAutoTriggerOrcaForTask(db, user, id).catch(() => {});
+    }
     await queueTaskChanged(db, [id]);
     revalidatePms();
   });

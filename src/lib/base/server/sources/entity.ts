@@ -141,6 +141,8 @@ export interface EntityAdapter {
   relationTargets(ctx: BaseContext, tableRef: string, fieldId: string, q: string, scope: Record<string, string>): Promise<{ id: string; title: string; icon: string | null }[]>;
   /** remove 前计算实时推送的受众（任务：参与者）；缺省时只推给操作者 */
   audience?(ctx: BaseContext, rowIds: string[]): Promise<string[]>;
+  /** 可选扩展成员字典（如已启用 Orca 插件且可见绑定项目的受控虚拟执行者） */
+  extraMembers?(ctx: BaseContext): Promise<PersonOption[]>;
 }
 
 // ── 查询编译 ──
@@ -428,8 +430,17 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
     return true;
   }
 
+  async function loadAllMembers(ctx: BaseContext): Promise<PersonOption[]> {
+    const base = await loadOrgMembers(ctx.client);
+    if (!adapter.extraMembers) return base;
+    const extras = await adapter.extraMembers(ctx);
+    if (!extras.length) return base;
+    const seen = new Set(base.map((m) => m.id));
+    return [...base, ...extras.filter((e) => !seen.has(e.id))];
+  }
+
   async function membersById(ctx: BaseContext): Promise<ReadonlyMap<string, PersonOption>> {
-    const members = await loadOrgMembers(ctx.client);
+    const members = await loadAllMembers(ctx);
     return new Map(members.map((m) => [m.id, m]));
   }
 
@@ -712,7 +723,7 @@ export function defineEntitySource(adapter: EntityAdapter): EntityRowSource {
           canManage: hasPermission(ctx.user.permissions, adapter.managePermission),
         },
         views: await listViews(ctx, { tableKind: "base", tableRef }),
-        members: await loadOrgMembers(ctx.client),
+        members: await loadAllMembers(ctx),
       };
     },
 

@@ -16,6 +16,7 @@ import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-acces
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
+import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -91,10 +92,20 @@ async function checkCollaborators(client: DbClient, ids: readonly string[]): Pro
   return unique;
 }
 
-export async function checkTaskRefs(client: DbClient, projectId: string | null, data: Partial<z.output<typeof taskSchema>>, taskId?: string) {
+export async function checkTaskRefs(
+  client: DbClient,
+  projectId: string | null,
+  data: Partial<z.output<typeof taskSchema>>,
+  taskId?: string,
+  actor?: ServiceActor,
+) {
   if (data.assigneeId) {
-    const u = await client.user.findUnique({ where: { id: data.assigneeId } });
-    if (!u || !u.active) throw new Error("负责人不存在或已停用");
+    if (actor) {
+      await validateTaskAssigneeWithOrca(client, actor, projectId, data.assigneeId);
+    } else {
+      const u = await client.user.findUnique({ where: { id: data.assigneeId } });
+      if (!u || !u.active || u.isBot) throw new Error("负责人不存在或已停用");
+    }
   }
   if (data.milestoneId) {
     const m = await client.milestone.findUnique({ where: { id: data.milestoneId } });
@@ -115,6 +126,8 @@ export async function checkTaskRefs(client: DbClient, projectId: string | null, 
 
 export async function notifyAssignee(client: DbClient, user: ServiceActor, task: { id: string; projectId: string | null; title: string }, assigneeId: string | null) {
   if (!assigneeId) return;
+  const target = await client.user.findUnique({ where: { id: assigneeId }, select: { isBot: true } });
+  if (target?.isBot) return;
   await notify(client, {
     userIds: [assigneeId],
     actorId: user.id,
@@ -142,12 +155,11 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     await assertEditTasks(user, pid, client);
     const project = await client.project.findUnique({ where: { id: pid } });
     if (!project) throw new Error("项目不存在");
-    await checkTaskRefs(client, pid, data);
+    await checkTaskRefs(client, pid, data, undefined, user);
   } else {
     if (data.milestoneId || data.typeId) throw new Error("独立任务不能设置里程碑或任务类型");
     if (data.assigneeId) {
-      const u = await client.user.findUnique({ where: { id: data.assigneeId } });
-      if (!u || !u.active) throw new Error("负责人不存在或已停用");
+      await validateTaskAssigneeWithOrca(client, user, null, data.assigneeId);
     }
   }
   const collaboratorIds = await checkCollaborators(client, input.collaboratorIds ?? []);
@@ -197,7 +209,7 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const due = patch.dueDate !== undefined ? patch.dueDate : before.dueDate;
   if (start && due && start > due) throw new Error("截止日期不能早于开始日期");
 
-  await checkTaskRefs(client, before.projectId, patch, taskId);
+  await checkTaskRefs(client, before.projectId, patch, taskId, user);
   const extra: Prisma.TaskUncheckedUpdateInput = {};
   if (patch.status && patch.status !== before.status) {
     extra.completedAt = patch.status === "DONE" ? new Date() : null;
@@ -488,11 +500,19 @@ export async function deleteTimeLog(client: DbClient, user: ServiceActor, id: st
 export async function moveTaskToProject(client: DbClient, user: ServiceActor, taskId: string, targetProjectId: string | null): Promise<{ before: Task; after: Task }> {
   const before = await client.task.findUnique({
     where: { id: taskId },
-    include: { project: { select: { id: true, name: true } }, subtasks: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } } },
+    include: {
+      project: { select: { id: true, name: true } },
+      subtasks: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } },
+      orcaRun: { select: { id: true, status: true } },
+      assignee: { select: { id: true, isBot: true, orcaVirtualBot: { select: { botId: true } } } },
+    },
   });
   if (!before) throw new Error("任务不存在");
   if (before.parentId) throw new Error("子任务跟随父任务，请移动父任务");
   if (before.projectId === targetProjectId) return { before, after: before };
+  if (before.orcaRun && !["DRAFT", "MERGED", "FAILED", "CANCELED"].includes(before.orcaRun.status)) {
+    throw new Error("该任务有正在进行的 Orca 自动研发流程，请先中止后再移动项目");
+  }
   await assertEditTask(client, user, before);
   let target: { id: string; name: string } | null = null;
   if (targetProjectId) {
@@ -500,10 +520,32 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
     if (!target) throw new Error("项目不存在");
     if (!(await canEditProjectTasks(user, targetProjectId, client))) throw new Error("只有目标项目的成员可以把任务移入该项目");
   }
+  // 若原负责人为 Orca 虚拟 Bot，且目标项目未挂载该 Bot 或移出为独立任务，则自动清空负责人以防越权残留
+  let clearOrcaAssignee = false;
+  if (before.assignee?.isBot && before.assignee.orcaVirtualBot) {
+    if (!targetProjectId) {
+      clearOrcaAssignee = true;
+    } else {
+      const mounted = await client.projectOrcaBot.findUnique({
+        where: { projectId_botId: { projectId: targetProjectId, botId: before.assignee.orcaVirtualBot.botId } },
+        select: { id: true },
+      });
+      if (!mounted) clearOrcaAssignee = true;
+    }
+  }
   const ids = [before.id, ...before.subtasks.map((s) => s.id)];
   for (const id of ids) {
     const no = await nextTaskNo(client, targetProjectId);
-    await client.task.update({ where: { id }, data: { projectId: targetProjectId, no, milestoneId: null, typeId: null } });
+    await client.task.update({
+      where: { id },
+      data: {
+        projectId: targetProjectId,
+        no,
+        milestoneId: null,
+        typeId: null,
+        ...(id === before.id && clearOrcaAssignee ? { assigneeId: null } : {}),
+      },
+    });
   }
   const sourceName = before.project?.name ?? null;
   const detail = target

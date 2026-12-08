@@ -4,6 +4,7 @@
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
 import { projectScopeWhere, type ScopeSubject } from "@/lib/auth/data-scope";
+import { canManageProject } from "@/lib/pms/access";
 import { hasPermission, isSuperAdminPermissions, type ModuleKey } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
 
@@ -88,6 +89,54 @@ export async function assertOrcaView(client: DbClient, user: OrcaActor, resource
   if (!hasOrcaView(user)) {
     await recordOrcaDeniedAudit(client, user, "orca_session", resourceDesc ?? "orca:view", `越权访问被拦截：缺少 orca:view（${resourceDesc ?? "查看操作"}）`);
     throw new OrcaPluginError(403, "forbidden", "没有查看 Orca 研发信息的权限（需要 orca:view）");
+  }
+}
+
+export async function assertOrcaDispatch(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
+  if (!hasOrcaDispatch(user)) {
+    await recordOrcaDeniedAudit(
+      client,
+      user,
+      "orca_task_run",
+      resourceDesc ?? "orca:dispatch",
+      `越权访问被拦截：缺少 orca:dispatch（${resourceDesc ?? "派单操作"}）`,
+    );
+    throw new OrcaPluginError(403, "forbidden", "没有调用与派单 Orca 研发 Bot 的权限（需要 orca:dispatch）");
+  }
+}
+
+/**
+ * 拍板与合并高危权限铁律：
+ * 仅「超级管理员 || 该项目的项目管理员（canManageProject）|| 该任务创建人（task.reporterId === user.id）」允许执行。
+ */
+export async function canApproveOrMergeOrcaTask(
+  client: DbClient,
+  user: OrcaActor,
+  task: { projectId: string | null; reporterId: string },
+): Promise<boolean> {
+  if (!task.projectId) return false;
+  if (isOrcaSuperAdmin(user)) return true;
+  if (task.reporterId === user.id) return true;
+  if (!hasPmsView(user)) return false;
+  return canManageProject(user, task.projectId, client);
+}
+
+export async function assertCanApproveOrMergeOrcaTask(
+  client: DbClient,
+  user: OrcaActor,
+  task: { id: string; projectId: string | null; reporterId: string },
+  actionName: string,
+): Promise<void> {
+  const allowed = await canApproveOrMergeOrcaTask(client, user, task);
+  if (!allowed) {
+    await recordOrcaDeniedAudit(
+      client,
+      user,
+      "orca_task_run",
+      task.id,
+      `越权拦截：非项目管理员且非任务创建人尝试执行 ${actionName}（taskId: ${task.id}, projectId: ${task.projectId ?? "none"}）`,
+    );
+    throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
   }
 }
 

@@ -16,6 +16,7 @@ import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-a
 import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
 import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
+import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
 import { BOTS, type BotKey } from "./bots";
@@ -151,14 +152,13 @@ export async function createTaskFromMessage(client: DbClient, actor: TaskCardAct
     threadRootId = input.threadRootId;
   }
   if (input.priority !== undefined && !PRIORITIES.includes(input.priority)) throw new Error("优先级不正确");
-  if (input.assigneeId) {
-    const u = await client.user.findUnique({ where: { id: input.assigneeId }, select: { active: true, isBot: true } });
-    if (!u || !u.active || u.isBot) throw new Error("负责人不存在或已停用");
-  }
   let projectId = input.projectId || null;
   if (projectId) {
     const p = await client.project.findUnique({ where: { id: projectId }, select: { code: true } });
     if (!p || p.code.startsWith(PERSONAL_TODO_CODE_PREFIX)) throw new Error("项目不存在");
+  }
+  if (input.assigneeId) {
+    await validateTaskAssigneeWithOrca(client, actor, projectId, input.assigneeId);
   }
   const task = await pms.createTask(client, actor, projectId, {
     title: input.title,

@@ -99,6 +99,8 @@ export function ChatView({
   initialThreadRootId = null,
   runConfig = null,
   aiBots = [],
+  orcaEnabled = false,
+  extraMentionItems = [],
 }: {
   initialConversation: ConversationDTO;
   initialMembers: GroupMember[] | null;
@@ -112,6 +114,10 @@ export function ChatView({
   runConfig?: ChatRunConfigContext | null;
   /** 会话中对当前用户可见的内置 AI Agent（为空时不显示 AI 工具栏） */
   aiBots?: AiChatBot[];
+  /** Orca 插件启用状态（关闭时 QuickTaskDialog 零请求） */
+  orcaEnabled?: boolean;
+  /** 项目关联群内已开启 IM 桥接的 Orca 专职 Bot @ 联想候选项 */
+  extraMentionItems?: { id: string; label: string; color: string; title: string | null }[];
 }) {
   const router = useRouter();
   const convId = initialConversation.id;
@@ -212,7 +218,7 @@ export function ChatView({
   const back = () => navigateBack(router);
 
   return (
-    <QuickTaskProvider conv={conv} me={me} memberOptions={memberOptions}>
+    <QuickTaskProvider conv={conv} me={me} memberOptions={memberOptions} orcaEnabled={orcaEnabled}>
     <div className="flex h-app">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* 会话头：纯净不透残影白底 + 物理 1px 细底线 */}
@@ -417,6 +423,7 @@ export function ChatView({
             me={me}
             replyTo={replyTo}
             onClearReply={() => setReplyTo(null)}
+            extraMentionItems={extraMentionItems}
             commands={conv.type === "DIRECT" && liveAiBots.length > 0 ? AI_CHAT_COMMANDS : undefined}
             topBar={
               (runConfig && runBots.length > 0) || liveAiBots.length > 0 ? (

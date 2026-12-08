@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -10,26 +10,37 @@ import {
   ChevronRight,
   FileUp,
   GitBranch,
+  ListPlus,
   Loader2,
   Lock,
+  Send,
   Server,
   Share2,
   User,
   Wrench,
 } from "lucide-react";
-import { exportSessionToDocAction, setSessionSharedProjectAction } from "@/app/(app)/orca/actions";
 import {
+  convertSessionToTaskAction,
+  exportSessionToDocAction,
+  sendOrcaSessionMessageAction,
+  setSessionSharedProjectAction,
+} from "@/app/(app)/orca/actions";
+import {
+  BOT_ROLE_META,
   SESSION_KIND_LABELS,
   SESSION_STATE_META,
+  type OrcaBoundProjectQuickOption,
+  type OrcaExecutionMode,
   type SessionDetailDTO,
   type SessionEntryDTO,
   type WritableSpaceOption,
 } from "@/lib/orca/types";
+import { subscribeRealtime } from "@/components/realtime/provider";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Field, Input, Select } from "@/components/ui/input";
+import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
 import type { ProjectOption } from "./bind-repo-dialog";
@@ -246,10 +257,196 @@ function ExportDocDialog({
   );
 }
 
+function ConvertSessionToTaskDialog({
+  session,
+  projects,
+}: {
+  session: SessionDetailDTO;
+  projects: OrcaBoundProjectQuickOption[];
+}) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const initialProject =
+    projects.find((p) => p.projectId === session.sharedProjectId) ?? projects[0] ?? null;
+
+  const [projectId, setProjectId] = useState(initialProject?.projectId ?? "");
+  const [title, setTitle] = useState(session.title.slice(0, 180));
+  const [repoId, setRepoId] = useState(initialProject?.repos[0]?.id ?? "");
+  const [botId, setBotId] = useState("");
+  const [branch, setBranch] = useState(initialProject?.repos[0]?.targetBranch ?? "main");
+  const [executionMode, setExecutionMode] = useState<OrcaExecutionMode>("PLAN_FIRST");
+  const [acceptanceNotes, setAcceptanceNotes] = useState("");
+  const [autoDispatch, setAutoDispatch] = useState(true);
+  const [created, setCreated] = useState<{ taskId: string; code: string; href: string } | null>(null);
+
+  const selectedProject = projects.find((p) => p.projectId === projectId) ?? projects[0] ?? null;
+
+  const applyProject = (pid: string) => {
+    setProjectId(pid);
+    const p = projects.find((x) => x.projectId === pid);
+    const r = p?.repos.find((x) => x.isPrimary) ?? p?.repos[0];
+    const matchedBot = p?.bots.find((b) => b.id === session.botId) ?? p?.bots.find((b) => b.isPrimary) ?? p?.bots[0];
+    setRepoId(r?.id ?? "");
+    setBranch(r?.targetBranch ?? "main");
+    setBotId(matchedBot?.id ?? "");
+  };
+
+  const submit = () => {
+    if (!projectId || !title.trim()) return;
+    void run(
+      () =>
+        convertSessionToTaskAction(session.id, {
+          projectId,
+          title: title.trim(),
+          targetRepoId: repoId || undefined,
+          assignedBotId: botId || undefined,
+          baseBranch: branch.trim() || undefined,
+          executionMode,
+          acceptanceNotes: acceptanceNotes.trim() || null,
+          autoDispatch,
+        }),
+      {
+        success: "已将 Orca 会话转为 OA 开发任务",
+        onSuccess: (res) => setCreated({ taskId: res.taskId, code: res.code, href: res.href }),
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          const initP = projects.find((p) => p.projectId === session.sharedProjectId) ?? projects[0];
+          setCreated(null);
+          setTitle(session.title.slice(0, 180));
+          setAcceptanceNotes("");
+          setAutoDispatch(true);
+          setExecutionMode("PLAN_FIRST");
+          if (initP) applyProject(initP.projectId);
+        }
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button size="sm" variant="primary" data-orca-convert-to-task>
+          <ListPlus className="size-3.5" />
+          转为 OA 开发任务
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="md"
+        title="将 Orca 会话转为 OA 开发任务"
+        description="自动带入会话题纲摘要并双向关联原会话，可直接指派给目标项目已装配的专职 Bot 启动规划开发闭环。"
+        footer={
+          created ? (
+            <>
+              <Button onClick={() => setOpen(false)}>关闭</Button>
+              <LinkButton variant="primary" href={created.href} data-orca-open-created-task>
+                打开任务 {created.code}
+                <ArrowRight className="size-3.5" />
+              </LinkButton>
+            </>
+          ) : (
+            <>
+              <Button onClick={() => setOpen(false)}>取消</Button>
+              <Button
+                variant="primary"
+                loading={pending}
+                disabled={!projectId || !title.trim()}
+                onClick={submit}
+                data-orca-confirm-convert-task
+              >
+                创建开发任务
+              </Button>
+            </>
+          )
+        }
+      >
+        {created ? (
+          <div className="rounded-[10px] border border-line bg-panel-soft p-4" data-orca-converted-task-result>
+            <div className="flex items-center gap-2 text-[14.5px] font-semibold text-ink">
+              <span className="inline-block size-[7px] rounded-full bg-[var(--dot-teal)]" />
+              开发任务已创建（<span className="font-mono tabular-nums">{created.code}</span>）
+            </div>
+            <p className="mt-1.5 text-[13px] text-ink-2">已双向关联当前 Orca 会话，可立即前往任务研发舱跟进规划与 PR 进度。</p>
+          </div>
+        ) : (
+          <div className="space-y-3 py-1">
+            <Field label="任务标题" required>
+              <Input value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} data-orca-convert-title />
+            </Field>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="目标已绑定开发项目" required>
+                <Select
+                  value={projectId}
+                  onChange={(e) => applyProject(e.target.value)}
+                  data-orca-convert-project
+                >
+                  {projects.map((p) => (
+                    <option key={p.projectId} value={p.projectId}>
+                      [{p.code}] {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="指派专职 Bot">
+                <Select value={botId} onChange={(e) => setBotId(e.target.value)} data-orca-convert-bot>
+                  {(selectedProject?.bots ?? []).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Orca · {b.name}（{BOT_ROLE_META[b.roleTag].label}
+                      {b.isPrimary ? " · 主责" : ""}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="目标代码仓库">
+                <Select
+                  value={repoId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setRepoId(id);
+                    const matched = selectedProject?.repos.find((r) => r.id === id);
+                    if (matched) setBranch(matched.targetBranch);
+                  }}
+                >
+                  {(selectedProject?.repos ?? []).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.displayName}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="基线分支">
+                <Input value={branch} onChange={(e) => setBranch(e.target.value)} className="font-mono" />
+              </Field>
+            </div>
+            <Field label="执行模式">
+              <Select value={executionMode} onChange={(e) => setExecutionMode(e.target.value as OrcaExecutionMode)}>
+                <option value="PLAN_FIRST">先完善需求与规划待我确认（推荐）</option>
+                <option value="DIRECT_DEVELOP">免确认直接开发提 PR</option>
+              </Select>
+            </Field>
+            <Field label="补充验收要求（可选）">
+              <Input value={acceptanceNotes} onChange={(e) => setAcceptanceNotes(e.target.value)} placeholder="可选：测试覆盖或交互要求…" />
+            </Field>
+            <Checkbox
+              checked={autoDispatch}
+              onChange={(e) => setAutoDispatch(e.target.checked)}
+              label="创建后立即入队触发 Orca Bot 启动规划/开发"
+            />
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function SessionReader({
   sessionId,
   canShare = false,
   projects = [],
+  convertibleProjects = [],
   writableSpaces = [],
   onBack,
   onSharedChanged,
@@ -257,21 +454,31 @@ export function SessionReader({
   sessionId: string | null;
   canShare?: boolean;
   projects?: ProjectOption[];
+  convertibleProjects?: OrcaBoundProjectQuickOption[];
   writableSpaces?: WritableSpaceOption[];
   onBack?: () => void;
   onSharedChanged?: () => void;
 }) {
+  const { run: runReply, pending: replyPending } = useAction();
   const [state, setState] = useState<{ id: string | null; detail: SessionDetailDTO | null; error: string | null }>({
     id: null,
     detail: null,
     error: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [replyDraft, setReplyDraft] = useState("");
+
+  const fetchDetail = useCallback(async (sid: string) => {
+    const r = await fetch(`/api/orca/sessions/${encodeURIComponent(sid)}?limit=100&offset=0`, { cache: "no-store" });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d?.error || `HTTP ${r.status}`);
+    setState({ id: sid, detail: d as SessionDetailDTO, error: null });
+  }, []);
 
   useEffect(() => {
     if (!sessionId) return;
     const ctrl = new AbortController();
-    fetch(`/api/orca/sessions/${encodeURIComponent(sessionId)}?limit=100&offset=0`, { signal: ctrl.signal })
+    fetch(`/api/orca/sessions/${encodeURIComponent(sessionId)}?limit=100&offset=0`, { signal: ctrl.signal, cache: "no-store" })
       .then(async (r) => {
         const d = await r.json();
         if (!r.ok) throw new Error(d?.error || `HTTP ${r.status}`);
@@ -285,9 +492,42 @@ export function SessionReader({
     return () => ctrl.abort();
   }, [sessionId]);
 
+  // 实时订阅会话更新事件
+  useEffect(() => {
+    if (!sessionId) return;
+    return subscribeRealtime((ev) => {
+      if (ev.type === "orca.session.updated" && ev.sessionId === sessionId) {
+        void fetchDetail(sessionId).catch(() => {});
+      }
+    });
+  }, [sessionId, fetchDetail]);
+
   const loading = Boolean(sessionId) && state.id !== sessionId;
   const detail = sessionId && state.id === sessionId ? state.detail : null;
   const error = sessionId && state.id === sessionId ? state.error : null;
+
+  // 续聊排队/思考态自动轮询刷新
+  const isWaitingReply = Boolean(detail && (detail.state === "working" || detail.pendingCommand));
+  useEffect(() => {
+    if (!sessionId || !isWaitingReply) return;
+    const timer = setInterval(() => {
+      void fetchDetail(sessionId).catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [sessionId, isWaitingReply, fetchDetail]);
+
+  const sendReply = () => {
+    if (!detail || !detail.canReply || !replyDraft.trim() || replyPending) return;
+    const msg = replyDraft.trim();
+    void runReply(() => sendOrcaSessionMessageAction(detail.id, msg), {
+      success: "续聊消息已入队发送至 Orca",
+      refresh: false,
+      onSuccess: () => {
+        setReplyDraft("");
+        void fetchDetail(detail.id).catch(() => {});
+      },
+    });
+  };
 
   const loadMore = async () => {
     if (!detail || !detail.hasMore || loadingMore) return;
@@ -415,6 +655,7 @@ export function SessionReader({
               />
             )}
             {writableSpaces.length > 0 && <ExportDocDialog session={detail} spaces={writableSpaces} />}
+            {convertibleProjects.length > 0 && <ConvertSessionToTaskDialog session={detail} projects={convertibleProjects} />}
           </div>
         </div>
       </div>
@@ -485,6 +726,58 @@ export function SessionReader({
           </div>
         )}
       </div>
+
+      {/* 底部原上下文续聊输入舱（硬性安全边界：仅 orca:admin 可见可发送；普通项目成员严格只读） */}
+      {detail.canReply ? (
+        <div className="border-t border-line bg-panel-soft/60 px-4 py-3 sm:px-5" data-orca-session-reply-box>
+          {isWaitingReply && (
+            <div className="mb-2 flex items-center gap-1.5 text-[12px]" data-orca-session-working>
+              <Loader2 className="size-3.5 animate-spin text-[var(--dot-violet)]" />
+              <span className="oa-shimmer-text font-medium">
+                {detail.pendingCommand?.status === "QUEUED"
+                  ? "续聊指令已入队，等待 Bridge 节点认领…"
+                  : "Orca 正在原上下文中思考并生成回复…"}
+              </span>
+            </div>
+          )}
+          <div className="oa-conic-glow rounded-[9px] border border-line-strong bg-white p-2">
+            <Textarea
+              rows={2}
+              value={replyDraft}
+              disabled={replyPending}
+              onChange={(e) => setReplyDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  sendReply();
+                }
+              }}
+              placeholder="在原上下文中继续对话…（Ctrl/⌘ + Enter 发送，消息将经脱敏后直达 Orca 原会话）"
+              className="border-0 bg-transparent px-1.5 py-1 shadow-none focus-visible:ring-0"
+              data-orca-session-reply-input
+            />
+            <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] text-ink-4">原会话 ID：<code className="font-mono">{detail.orcaSessionId.slice(0, 16)}</code></span>
+              <Button
+                size="xs"
+                variant="primary"
+                loading={replyPending}
+                disabled={!replyDraft.trim()}
+                onClick={sendReply}
+                data-orca-session-reply-send
+              >
+                <Send className="size-3" />
+                发送续聊
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[11.5px] text-ink-4 sm:px-5" data-orca-session-readonly>
+          <Lock className="size-3 shrink-0" />
+          <span>{detail.state === "closed" ? "该会话已关闭，仅支持只读回溯。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为 OA 开发任务」。"}</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -169,7 +169,7 @@ export const PERMISSION_GROUPS = [
       {
         key: "orca:dispatch",
         label: "调用与派单",
-        description: "在已绑定 Orca 的开发项目中调用与调遣项目已装配的专职 Bot（二期能力预留）",
+        description: "在已绑定 Orca 的开发项目中将任务指派给项目专职 Bot、触发需求规划与多 Bot 专项会诊",
       },
       {
         key: "orca:admin",

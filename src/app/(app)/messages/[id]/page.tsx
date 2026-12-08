@@ -7,6 +7,8 @@ import { getChatRunConfigContext } from "@/lib/im/webhook-run-config";
 import { getMemberOptions } from "@/lib/oa/server";
 import { ChatView } from "@/components/im/chat-view";
 import { getAiChatContext } from "@/lib/ai/runtime";
+import { isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { listProjectImOrcaMentions } from "@/lib/orca/virtual-user";
 
 export default async function ChatPage({ params, searchParams }: PageProps<"/messages/[id]">) {
   const { id } = await params;
@@ -17,10 +19,14 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
   const user = await requireUser();
   const res = await getConversation(user.id, id);
   if (!res) notFound();
-  const [memberOptions, runConfig, aiBots] = await Promise.all([
+  const orcaEnabled = await isOrcaPluginEnabled(db);
+  const [memberOptions, runConfig, aiBots, orcaMentionItems] = await Promise.all([
     getMemberOptions({ botViewer: user }),
     getChatRunConfigContext(db, res.conversation.id, user.id),
     getAiChatContext(db, res.conversation.id, user.id),
+    orcaEnabled && res.conversation.bizType === "project" && res.conversation.bizId
+      ? listProjectImOrcaMentions(db, res.conversation.bizId)
+      : Promise.resolve([]),
   ]);
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
   const initialBotStatuses = listActiveBotStatusesForConversation(res.conversation.id);
@@ -37,6 +43,8 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
       memberOptions={memberOptions}
       runConfig={runConfig}
       aiBots={aiBots}
+      orcaEnabled={orcaEnabled}
+      extraMentionItems={orcaMentionItems}
     />
   );
 }

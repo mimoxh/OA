@@ -22,6 +22,15 @@ import type { MemberOption } from "@/lib/oa/types";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { isBaseChangedEvent } from "@/lib/realtime/events";
 import { createTask } from "@/app/(app)/pms/actions";
+import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
+import {
+  defaultOrcaDraftConfig,
+  findOrcaBotByVirtualUserId,
+  TaskOrcaConfigBar,
+  TaskOrcaQuickBotPicker,
+  useProjectOrcaDispatchOptions,
+  type OrcaDraftDispatchConfig,
+} from "@/components/orca/task-orca-assign-bar";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
 import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
 
@@ -126,7 +135,17 @@ export function ProjectTaskTable({ projectId }: { projectId: string }) {
 }
 
 /** 顶栏「+ 新建任务」：默认不关联项目（独立任务 TSK-*），也可直接选可写项目；创建后打开任务抽屉 */
-export function NewTaskDialog({ meId, people, trigger }: { meId: string; people: MemberOption[]; trigger: ReactNode }) {
+export function NewTaskDialog({
+  meId,
+  people,
+  orcaEnabled = false,
+  trigger,
+}: {
+  meId: string;
+  people: MemberOption[];
+  orcaEnabled?: boolean;
+  trigger: ReactNode;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -134,7 +153,27 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
   const [open, setOpen] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() => blankTaskQuickValue(meId));
+  const orcaOptions = useProjectOrcaDispatchOptions(open ? form.projectId : null, null, orcaEnabled);
+  const [orcaConfigOverride, setOrcaConfigOverride] = useState<{ projectId: string | null; config: OrcaDraftDispatchConfig } | null>(null);
+  const orcaConfig =
+    orcaConfigOverride && orcaConfigOverride.projectId === form.projectId
+      ? orcaConfigOverride.config
+      : defaultOrcaDraftConfig(orcaOptions);
+  const setOrcaConfig = (config: OrcaDraftDispatchConfig) => setOrcaConfigOverride({ projectId: form.projectId, config });
   const inlineImagesRef = useRef<PendingInlineImage[]>([]);
+
+  const assigneesWithOrca = useMemo(() => {
+    if (!orcaOptions?.enabled || !orcaOptions.bound || !orcaOptions.canDispatch) return people;
+    const extras: MemberOption[] = orcaOptions.bots.map((b) => ({
+      id: b.virtualUserId,
+      name: `Orca · ${b.name}`,
+      avatarColor: b.avatarColor,
+      title: b.isPrimary ? "Orca 主责编排" : "Orca 专职协办",
+      department: "Orca 研发团队",
+      isBot: true,
+    }));
+    return [...extras, ...people];
+  }, [people, orcaOptions]);
 
   const clearInlineBlobs = () => {
     for (const it of inlineImagesRef.current) {
@@ -158,6 +197,8 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
+    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, form.assigneeId);
+    const snapOrcaConfig = { ...orcaConfig };
     run(
       () =>
         createTask(form.projectId, {
@@ -170,14 +211,31 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
         }),
       {
         refresh: false,
-        success: form.projectId ? "任务已创建" : "独立任务已创建",
+        success: snapOrcaBot
+          ? `任务已创建并派单给 Orca · ${snapOrcaBot.name}`
+          : form.projectId
+            ? "任务已创建"
+            : "独立任务已创建",
         onSuccess: (d) => {
           inlineImagesRef.current = [];
           void (async () => {
-            if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+            if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0 || snapOrcaBot) {
               setCommitting(true);
               try {
-                await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+                if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
+                  await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+                }
+                if (snapOrcaBot) {
+                  await dispatchTaskToOrcaAction({
+                    taskId: d.id,
+                    targetRepoId: snapOrcaConfig.targetRepoId || undefined,
+                    assignedBotId: snapOrcaBot.id,
+                    baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
+                    executionMode: snapOrcaConfig.executionMode,
+                    acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+                    startNow: true,
+                  });
+                }
               } finally {
                 setCommitting(false);
               }
@@ -230,13 +288,37 @@ export function NewTaskDialog({ meId, people, trigger }: { meId: string; people:
         >
           <TaskQuickFields
             value={form}
-            onChange={setForm}
-            assignees={people}
+            onChange={(next) => {
+              // 切换出原项目或改为独立任务时，若原负责人是 Orca 虚拟 Bot 则重置为自己
+              if (next.projectId !== form.projectId && findOrcaBotByVirtualUserId(orcaOptions, next.assigneeId)) {
+                setForm({ ...next, assigneeId: meId });
+              } else {
+                setForm(next);
+              }
+            }}
+            assignees={assigneesWithOrca}
             people={people}
             quickAssignees={[{ id: meId, label: "指派给我" }]}
             onStageInlineImage={stageInlineImage}
             disabled={busy}
           />
+          <div className="mt-2.5 space-y-2.5">
+            <TaskOrcaQuickBotPicker
+              orcaEnabled={orcaEnabled}
+              projectId={form.projectId}
+              options={orcaOptions}
+              assigneeId={form.assigneeId}
+              onSelectBotUser={(virtualUserId) => setForm((f) => ({ ...f, assigneeId: virtualUserId }))}
+              disabled={busy}
+            />
+            <TaskOrcaConfigBar
+              options={orcaOptions}
+              assigneeId={form.assigneeId}
+              value={orcaConfig}
+              onChange={setOrcaConfig}
+              disabled={busy}
+            />
+          </div>
           <button type="submit" className="hidden" />
         </form>
       </DialogContent>

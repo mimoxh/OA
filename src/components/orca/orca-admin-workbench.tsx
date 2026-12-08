@@ -19,16 +19,20 @@ import {
   Power,
   RefreshCw,
   Search,
+  Send,
   Server,
   Share2,
   ShieldAlert,
   Star,
   Trash2,
+  Webhook,
 } from "lucide-react";
 import {
   deleteNodeAction,
+  replyOrcaBotItemAction,
   revokeNodeAction,
   rotateNodeTokenAction,
+  setBridgeNodeWakeWebhookAction,
   setProjectBotsAction,
   toggleNodeEnabledAction,
   updateBotRoleTagAction,
@@ -44,6 +48,8 @@ import {
   type BotRoleTag,
   type BridgeNodeDTO,
   type HostDTO,
+  type OrcaBotItem,
+  type OrcaBoundProjectQuickOption,
   type SessionSummaryDTO,
   type WritableSpaceOption,
 } from "@/lib/orca/types";
@@ -52,7 +58,7 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Input, Select } from "@/components/ui/input";
+import { Field, Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
 import { SpotlightSurface } from "@/components/ui/spotlight";
 import { SegmentedControl } from "@/components/ui/tabs";
@@ -181,6 +187,174 @@ function MountBotProjectsDialog({
   );
 }
 
+function NodeWakeWebhookDialog({ node }: { node: BridgeNodeDTO }) {
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState("");
+
+  const save = () => {
+    if (!url.trim()) return;
+    void run(() => setBridgeNodeWakeWebhookAction(node.id, { wakeWebhookUrl: url.trim() }), {
+      success: "已加密保存节点唤醒 Webhook",
+      onSuccess: () => {
+        setUrl("");
+        setOpen(false);
+      },
+    });
+  };
+
+  const clear = () =>
+    run(() => setBridgeNodeWakeWebhookAction(node.id, { clear: true }), {
+      success: "已清空节点唤醒 Webhook",
+      onSuccess: () => {
+        setUrl("");
+        setOpen(false);
+      },
+    });
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (o) setUrl(""); }}>
+      <DialogTrigger asChild>
+        <Button size="xs" variant="ghost" data-orca-node-webhook={node.name}>
+          <Webhook className="size-3" />
+          {node.hasWakeWebhook ? "唤醒已配置" : "唤醒 Webhook"}
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="sm"
+        title={`配置节点「${node.name}」入站唤醒 Webhook`}
+        description="可选：当 OA 有新指令入队时异步触发轻量唤醒（AES-256-GCM 加密存储，绝不回显明文；未配置时 Bridge 轮询照常兜底）。"
+        footer={
+          <>
+            {node.hasWakeWebhook && (
+              <Button variant="danger" loading={pending} onClick={clear} data-orca-clear-node-webhook>
+                清空配置
+              </Button>
+            )}
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button variant="primary" loading={pending} disabled={!url.trim()} onClick={save}>
+              加密保存
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 py-1">
+          {node.hasWakeWebhook && (
+            <div className="rounded-[7px] border border-line bg-panel-soft px-3 py-2 text-[12px] text-ink-2">
+              当前已配置：<code className="font-mono">{node.wakeWebhookMasked ?? "（已加密）"}</code>
+            </div>
+          )}
+          <Field label="新的入站唤醒 Webhook URL" hint="支持 HTTPS 或白名单局域网地址；保存后仅显示脱敏域名">
+            <Input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://bridge-host.example.com/wake"
+              className="font-mono text-[12.5px]"
+            />
+          </Field>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function NeedsYouItemReplyBox({
+  botId,
+  item,
+}: {
+  botId: string;
+  item: OrcaBotItem;
+}) {
+  const { run, pending } = useAction();
+  const [selectedDecision, setSelectedDecision] = useState<string>(
+    item.decisions.find((d) => d.recommended)?.label ?? item.decisions[0]?.label ?? "",
+  );
+  const [comment, setComment] = useState("");
+  const [sent, setSent] = useState(false);
+
+  if (item.number === null) return null;
+
+  const submit = (overrideDecision?: string) => {
+    const decision = overrideDecision ?? selectedDecision;
+    if (!decision && !comment.trim()) return;
+    void run(
+      () =>
+        replyOrcaBotItemAction({
+          botId,
+          itemNumber: item.number!,
+          itemUid: item.uid || undefined,
+          decisionLabel: decision || undefined,
+          comment: comment.trim() || undefined,
+        }),
+      {
+        success: `已入队回复待拍板项 #${item.number}`,
+        onSuccess: () => {
+          setComment("");
+          setSent(true);
+        },
+      },
+    );
+  };
+
+  return (
+    <div className="mt-2.5 space-y-2 border-t border-line pt-2.5" data-orca-item-reply-box={item.number}>
+      {item.decisions.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {item.decisions.map((d, idx) => {
+            const active = selectedDecision === d.label;
+            return (
+              <button
+                key={idx}
+                type="button"
+                disabled={pending}
+                onClick={() => setSelectedDecision(active ? "" : d.label)}
+                data-orca-item-decision={`${item.number}:${d.label}`}
+                className={cn(
+                  "oa-row-hover rounded-[6px] border px-2.5 py-1 text-[12px] transition-colors duration-[70ms]",
+                  active
+                    ? "border-brand bg-brand font-medium text-white"
+                    : d.recommended
+                      ? "border-line-strong bg-white font-medium text-ink"
+                      : "border-line bg-white text-ink-2 hover:text-ink",
+                )}
+              >
+                {d.label}
+                {d.recommended && (
+                  <span className={cn("ml-1 text-[11px]", active ? "text-white/80" : "text-ink-3")}>（推荐）</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          value={comment}
+          disabled={pending}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder="可选：补充拍板意见或指令…"
+          className="h-8 min-w-[200px] flex-1 text-[12.5px]"
+          data-orca-item-comment={item.number}
+        />
+        <Button
+          size="xs"
+          variant="primary"
+          loading={pending}
+          disabled={!selectedDecision && !comment.trim()}
+          onClick={() => submit()}
+          data-orca-item-send={item.number}
+        >
+          <Send className="size-3" />
+          跨端拍板回复
+        </Button>
+      </div>
+      {sent && (
+        <div className="text-[11.5px] text-[var(--dot-teal)]">已入队回传至 Orca，Bridge 消费后将自动推进状态。</div>
+      )}
+    </div>
+  );
+}
+
 export function OrcaAdminWorkbench({
   initialTab,
   initialQuery,
@@ -193,6 +367,7 @@ export function OrcaAdminWorkbench({
   initialSessionTotal,
   initialSharedSessionCount,
   projects,
+  convertibleProjects = [],
   writableSpaces,
 }: {
   initialTab: AdminTab;
@@ -206,6 +381,7 @@ export function OrcaAdminWorkbench({
   initialSessionTotal: number;
   initialSharedSessionCount: number;
   projects: ProjectOption[];
+  convertibleProjects?: OrcaBoundProjectQuickOption[];
   writableSpaces: WritableSpaceOption[];
 }) {
   const router = useRouter();
@@ -453,6 +629,7 @@ export function OrcaAdminWorkbench({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <NodeWakeWebhookDialog node={n} />
                         <Button
                           size="xs"
                           variant="default"
@@ -850,21 +1027,25 @@ export function OrcaAdminWorkbench({
                             </div>
                           )}
                           <p className="whitespace-pre-line leading-relaxed">{it.questionText || it.gist}</p>
-                          {it.decisions.length > 0 && (
-                            <div className="mt-2.5 flex flex-wrap gap-1.5">
-                              {it.decisions.map((d, idx) => (
-                                <span
-                                  key={idx}
-                                  className={cn(
-                                    "rounded-[6px] border px-2 py-1 text-[12px]",
-                                    d.recommended ? "border-brand bg-white font-medium text-ink" : "border-line bg-white text-ink-2",
-                                  )}
-                                >
-                                  {d.label}
-                                  {d.recommended && <span className="ml-1 text-[11px] text-ink-3">（推荐）</span>}
-                                </span>
-                              ))}
-                            </div>
+                          {it.status === "needs_you" && it.number !== null ? (
+                            <NeedsYouItemReplyBox botId={it.botId} item={it} />
+                          ) : (
+                            it.decisions.length > 0 && (
+                              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                                {it.decisions.map((d, idx) => (
+                                  <span
+                                    key={idx}
+                                    className={cn(
+                                      "rounded-[6px] border px-2 py-1 text-[12px]",
+                                      d.recommended ? "border-brand bg-white font-medium text-ink" : "border-line bg-white text-ink-2",
+                                    )}
+                                  >
+                                    {d.label}
+                                    {d.recommended && <span className="ml-1 text-[11px] text-ink-3">（推荐）</span>}
+                                  </span>
+                                ))}
+                              </div>
+                            )
                           )}
                         </div>
                       )}
@@ -991,6 +1172,7 @@ export function OrcaAdminWorkbench({
                   sessionId={selectedSessionId}
                   canShare
                   projects={projects}
+                  convertibleProjects={convertibleProjects}
                   writableSpaces={writableSpaces}
                   onBack={() => setMobileShowReader(false)}
                   onSharedChanged={() => {

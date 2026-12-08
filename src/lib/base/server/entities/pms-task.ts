@@ -16,6 +16,7 @@ import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/l
 import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
+import { listAccessibleOrcaVirtualUsersForBase } from "@/lib/orca/virtual-user";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
@@ -479,4 +480,5 @@ export const pmsTaskAdapter: EntityAdapter = {
   defaultOrder: [{ sortOrder: "asc" }],
   relationTargets,
   audience: (ctx, rowIds) => taskAudienceIds(ctx.client, rowIds[0]),
+  extraMembers: (ctx) => listAccessibleOrcaVirtualUsersForBase(ctx.client, ctx.user),
 };

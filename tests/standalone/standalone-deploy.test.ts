@@ -252,12 +252,15 @@ describe("SQLite migrate：空库初始化、WAL、增量备份与 CLI 已有库
           .all();
         assert.deepEqual(tables, [
           "OrcaBot",
+          "OrcaBotVirtualUser",
           "OrcaBridgeNode",
           "OrcaBridgePairToken",
           "OrcaCatalogSnapshot",
           "OrcaCatalogSyncKey",
+          "OrcaCommand",
           "OrcaCustomModel",
           "OrcaHost",
+          "OrcaImThreadBinding",
           "OrcaRepo",
           "OrcaSession",
           "OrcaSessionEntry",
