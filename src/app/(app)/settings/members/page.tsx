@@ -2,7 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { ROLE_RECORD_SELECT, USER_ACCESS_INCLUDE, roleIsSuperAdmin, userAccessOf, usersWithRoleIdWhere } from "@/lib/auth/access";
-import { assertRolesGrantable } from "@/lib/auth/admin-guard";
+import { SYSTEM_BOT_ROLE_KEYS, assertRolesGrantable } from "@/lib/auth/admin-guard";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { UrlSelect } from "@/components/oa/url-select";
@@ -37,7 +37,7 @@ export default async function MembersPage({ searchParams }: PageProps<"/settings
   const [users, departments, roles, counts, selected] = await Promise.all([
     db.user.findMany({ where, include, orderBy: [{ active: "desc" }, { createdAt: "asc" }] }),
     db.department.findMany({ select: { id: true, name: true, parentId: true, sortOrder: true } }),
-    db.role.findMany({ orderBy: { createdAt: "asc" }, select: ROLE_RECORD_SELECT }),
+    db.role.findMany({ where: { key: { notIn: [...SYSTEM_BOT_ROLE_KEYS] } }, orderBy: { createdAt: "asc" }, select: ROLE_RECORD_SELECT }),
     db.user.groupBy({ by: ["active"], where: { isBot: false }, _count: { _all: true } }),
     selectedId ? db.user.findFirst({ where: { id: selectedId, isBot: false }, include }) : Promise.resolve(null),
   ]);

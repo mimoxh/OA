@@ -50,7 +50,8 @@ import {
 } from "./shared";
 
 export const AI_BOT_ROLE_KEY = "ai_bot";
-export const NON_ASSIGNABLE_ROLE_KEYS = [BOT_ROLE_KEY, AI_BOT_ROLE_KEY];
+export const ORCA_BOT_ROLE_KEY = "orca_bot";
+export const NON_ASSIGNABLE_ROLE_KEYS = [BOT_ROLE_KEY, AI_BOT_ROLE_KEY, ORCA_BOT_ROLE_KEY];
 
 export type AiActor = AiViewer;
 

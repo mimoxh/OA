@@ -342,22 +342,24 @@ export function TaskOrcaCockpit({
 
   return (
     <section
-      className="mt-6 overflow-hidden rounded-[10px] border border-line bg-white"
+      className="mt-6 min-w-0 max-w-full overflow-hidden rounded-[10px] border border-line bg-white"
       data-task-orca-cockpit={runData.status}
     >
       {/* 1. 顶部标题栏 + 状态 + 快捷操作 */}
-      <div className="border-b border-line bg-panel-soft px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="min-w-0 border-b border-line bg-panel-soft px-4 py-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <Bot className="size-4 shrink-0 text-ink" />
             <span className="text-[14px] font-semibold text-ink">Orca 研发协同舱</span>
             <StatusBadge map={ORCA_RUN_STATUS_META} value={runData.status} />
-            <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-white px-1.5 py-0.5 text-[11.5px] text-ink-2">
+            <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-line bg-white px-1.5 py-0.5 text-[11.5px] text-ink-2">
               {runData.assignedBot.name}
             </span>
-            <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-ink-3">
-              <GitBranch className="size-3 text-ink-4" />
-              {runData.targetRepo.displayName}@{runData.workBranch || runData.baseBranch}
+            <span className="inline-flex min-w-0 max-w-full items-start gap-1 break-all font-mono text-[11.5px] text-ink-3 [overflow-wrap:anywhere]">
+              <GitBranch className="mt-0.5 size-3 shrink-0 text-ink-4" />
+              <span className="min-w-0 break-all [overflow-wrap:anywhere]">
+                {runData.targetRepo.displayName}@{runData.workBranch || runData.baseBranch}
+              </span>
             </span>
           </div>
 
@@ -441,7 +443,7 @@ export function TaskOrcaCockpit({
 
         {/* 实时阶段进度脉冲栏 */}
         {runData.statusText && (
-          <div className="mt-2.5 flex items-center gap-2 text-[12.5px] text-ink-2" data-orca-status-text>
+          <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2" data-orca-status-text>
             {isRunningStatus(runData.status) ? (
               <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--dot-violet)]" />
             ) : runData.status === "FAILED" ? (
@@ -451,7 +453,7 @@ export function TaskOrcaCockpit({
             ) : (
               <Clock className="size-3.5 shrink-0 text-ink-4" />
             )}
-            <span className={cn("min-w-0 flex-1", isRunningStatus(runData.status) && "oa-shimmer-text font-medium")}>
+            <span className={cn("min-w-0 flex-1 break-words [overflow-wrap:anywhere]", isRunningStatus(runData.status) && "oa-shimmer-text font-medium")}>
               {runData.statusText}
             </span>
             {runData.statusUpdatedAt && (
@@ -461,16 +463,16 @@ export function TaskOrcaCockpit({
         )}
 
         {runData.status === "FAILED" && runData.lastError && (
-          <div className="mt-2 rounded-[7px] border border-danger/30 bg-danger/5 px-3 py-2 text-[12.5px] text-danger">
+          <div className="mt-2 break-words rounded-[7px] border border-danger/30 bg-danger/5 px-3 py-2 text-[12.5px] text-danger [overflow-wrap:anywhere]">
             {runData.lastError}
           </div>
         )}
       </div>
 
-      <div className="divide-y divide-line">
+      <div className="min-w-0 divide-y divide-line">
         {/* 2. 阶段一 & 二：完善后需求规格、实施方案（支持 v1/v2 切换）与交互式待拍板决策卡 */}
         {(shownSpec || shownPlan || activeQuestions.length > 0) && (
-          <div className="space-y-4 px-4 py-4" data-orca-plan-section>
+          <div className="min-w-0 space-y-4 px-4 py-4" data-orca-plan-section>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[13px] font-semibold text-ink">
                 <Sparkles className="size-3.5 text-[var(--dot-violet)]" />
@@ -502,18 +504,18 @@ export function TaskOrcaCockpit({
             </div>
 
             {shownSpec && (
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <div className="text-[11.5px] font-medium text-ink-3">完善后的需求规格</div>
-                <div className="rounded-[8px] border border-line bg-panel-soft/60 px-3.5 py-2.5 text-[13.5px] text-ink">
+                <div className="min-w-0 overflow-x-auto break-words rounded-[8px] border border-line bg-panel-soft/60 px-3.5 py-2.5 text-[13.5px] text-ink [overflow-wrap:anywhere] [&_code]:break-all">
                   <SimpleMarkdown source={shownSpec} compact />
                 </div>
               </div>
             )}
 
             {shownPlan && (
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <div className="text-[11.5px] font-medium text-ink-3">技术实施方案</div>
-                <div className="rounded-[8px] border border-line bg-white px-3.5 py-2.5 text-[13.5px] text-ink">
+                <div className="min-w-0 overflow-x-auto break-words rounded-[8px] border border-line bg-white px-3.5 py-2.5 text-[13.5px] text-ink [overflow-wrap:anywhere] [&_code]:break-all">
                   <SimpleMarkdown source={shownPlan} compact />
                 </div>
               </div>
@@ -657,10 +659,10 @@ export function TaskOrcaCockpit({
 
         {/* 3. 阶段三 & 四：PR 与研发产出物交付舱 + 接受合并 / 打回修改 */}
         {(runData.prUrl || runData.prNumber || runData.commits.length > 0 || runData.qaVerdict || runData.mergeCommitSha) && (
-          <div className="space-y-3.5 px-4 py-4" data-orca-pr-section>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-ink">
-                <GitPullRequest className="size-4 text-ink-2" />
+          <div className="min-w-0 space-y-3.5 px-4 py-4" data-orca-pr-section>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-ink">
+                <GitPullRequest className="size-4 shrink-0 text-ink-2" />
                 <span>PR 与研发产出物交付</span>
                 {runData.prState && (
                   <Badge color={runData.prState === "MERGED" ? "green" : runData.prState === "OPEN" ? "purple" : "gray"}>
@@ -675,43 +677,43 @@ export function TaskOrcaCockpit({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-orca-pr-link
-                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-link hover:underline"
+                  className="inline-flex max-w-full items-center gap-1 break-all text-[12.5px] font-medium text-link hover:underline"
                 >
                   {runData.prNumber ? `打开 PR #${runData.prNumber}` : "查看 / 创建 PR"}
-                  <ExternalLink className="size-3.5" />
+                  <ExternalLink className="size-3.5 shrink-0" />
                 </a>
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-2 rounded-[8px] border border-line bg-panel-soft/70 p-3 text-[12.5px] sm:grid-cols-2">
-              <div>
+            <div className="grid min-w-0 max-w-full grid-cols-1 gap-2 rounded-[8px] border border-line bg-panel-soft/70 p-3 text-[12.5px] sm:grid-cols-2">
+              <div className="min-w-0 break-all [overflow-wrap:anywhere]">
                 <span className="text-ink-3">分支：</span>
-                <code className="font-mono text-ink">{runData.workBranch || "—"}</code>
+                <code className="break-all font-mono text-ink [overflow-wrap:anywhere]">{runData.workBranch || "—"}</code>
                 <span className="mx-1 text-ink-4">→</span>
-                <code className="font-mono text-ink-2">{runData.baseBranch}</code>
+                <code className="break-all font-mono text-ink-2 [overflow-wrap:anywhere]">{runData.baseBranch}</code>
               </div>
               {runData.mergeCommitSha && (
-                <div data-orca-merge-commit>
+                <div className="min-w-0 break-all [overflow-wrap:anywhere]" data-orca-merge-commit>
                   <span className="text-ink-3">合并提交：</span>
-                  <code className="font-mono tabular-nums text-ink">{runData.mergeCommitSha.slice(0, 10)}</code>
+                  <code className="break-all font-mono tabular-nums text-ink">{runData.mergeCommitSha.slice(0, 10)}</code>
                   {runData.worktreeCleaned && (
                     <span className="ml-2 inline-flex items-center gap-1 text-[11.5px] text-[var(--dot-teal)]" data-orca-worktree-cleaned>
-                      <CheckCircle2 className="size-3" />
+                      <CheckCircle2 className="size-3 shrink-0" />
                       临时 Worktree 已清理
                     </span>
                   )}
                 </div>
               )}
               {runData.testSummary && (
-                <div className="sm:col-span-2">
+                <div className="min-w-0 break-words sm:col-span-2 [overflow-wrap:anywhere]">
                   <span className="text-ink-3">测试摘要：</span>
                   <span className="text-ink-2">{runData.testSummary}</span>
                 </div>
               )}
               {runData.qaSummary && (
-                <div className="sm:col-span-2">
+                <div className="min-w-0 break-words sm:col-span-2 [overflow-wrap:anywhere]">
                   <span className="inline-flex items-center gap-1 text-ink-3">
-                    <ShieldCheck className="size-3 text-[var(--dot-teal)]" />
+                    <ShieldCheck className="size-3 shrink-0 text-[var(--dot-teal)]" />
                     独立 QA 核验：
                   </span>
                   <span className="text-ink-2">{runData.qaSummary}</span>
@@ -720,9 +722,9 @@ export function TaskOrcaCockpit({
             </div>
 
             {runData.commits.length > 0 && (
-              <div className="divide-y divide-line overflow-hidden rounded-[8px] border border-line" data-orca-pr-commits>
+              <div className="min-w-0 max-w-full divide-y divide-line overflow-hidden rounded-[8px] border border-line" data-orca-pr-commits>
                 {runData.commits.slice(0, 6).map((c) => (
-                  <div key={c.sha} className="oa-row-hover flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
+                  <div key={c.sha} className="oa-row-hover flex min-w-0 items-center gap-2 px-3 py-1.5 text-[12.5px]">
                     <GitCommitHorizontal className="size-3.5 shrink-0 text-ink-4" />
                     <code className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-ink">
                       {c.shortSha}
@@ -736,7 +738,7 @@ export function TaskOrcaCockpit({
 
             {/* PR 操作栏：接受并合并 / 打回修改（同样严格锁定项目管理员 + 任务创建人） */}
             {runData.status === "PR_READY" && (
-              <div className="space-y-3 rounded-[9px] border border-line-strong bg-panel-soft/70 p-3.5" data-orca-pr-actions>
+              <div className="min-w-0 max-w-full space-y-3 rounded-[9px] border border-line-strong bg-panel-soft/70 p-3.5" data-orca-pr-actions>
                 {runData.canApproveOrMerge ? (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -781,8 +783,8 @@ export function TaskOrcaCockpit({
                         打回修改
                       </Button>
                     </div>
-                    <p className="text-[11.5px] text-ink-3">
-                      点击「接受并合并 PR」将委托 Orca 合入 <code className="font-mono">{runData.baseBranch}</code> 并自动清理本地临时 Worktree，合并后自动将本任务流转为「已完成」。
+                    <p className="min-w-0 break-words text-[11.5px] text-ink-3 [overflow-wrap:anywhere]">
+                      点击「接受并合并 PR」将委托 Orca 合入 <code className="break-all font-mono [overflow-wrap:anywhere]">{runData.baseBranch}</code> 并自动清理本地临时 Worktree，合并后自动将本任务流转为「已完成」。
                     </p>
 
                     {changesOpen && (
@@ -925,7 +927,7 @@ export function TaskOrcaCockpit({
                       </div>
                     </div>
                     {c.bodyMarkdown && (
-                      <div className="mt-1.5 text-[13px] text-ink-2">
+                      <div className="mt-1.5 min-w-0 overflow-x-auto break-words text-[13px] text-ink-2 [overflow-wrap:anywhere]">
                         <SimpleMarkdown source={c.bodyMarkdown} compact />
                       </div>
                     )}
@@ -953,7 +955,7 @@ export function TaskOrcaCockpit({
             <div className="mt-2.5 space-y-2 border-t border-line pt-2.5">
               {runData.events.map((ev) => (
                 <div key={ev.id} className="flex items-start justify-between gap-2 text-[12px]">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                     <div className="font-medium text-ink-2">{ev.title}</div>
                     {ev.actorUserName && <span className="text-[11px] text-ink-4">操作人：{ev.actorUserName}</span>}
                   </div>

@@ -75,6 +75,21 @@ const SENSITIVE_QUERY_KEY_RE = /^(?:token|access_token|private_token|auth_token|
 const HOST_PATH_RE =
   /(?:^|[\s:])(?:\/(?:Users|home|private|var|tmp|opt|mnt|root|etc|srv|Volumes|Applications|Library|System|usr|bin)\/|[A-Za-z]:[\\/]|\\\\|~[\\/])/;
 
+const HOST_PATH_REDACTED = "[HOST_PATH]";
+const WORKTREE_COMPOSITE_PATH_RE =
+  /([A-Za-z0-9._-]{2,80}::)(?:\/[^\s"'`<>)\]]+|[A-Za-z]:[\\/][^\s"'`<>)\]]+|\\\\[^\s"'`<>)\]]+)/g;
+const UNIX_HOST_PATH_RE =
+  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|private\/(?:tmp|var)|tmp|var\/folders|etc|root|Volumes|opt|mnt)(?:\/[^\s"'`<>)\]]*)?/g;
+const WIN_DRIVE_PATH_RE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`<>)\]]+/g;
+const WIN_UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[^\s"'`<>)\]]+/g;
+const TILDE_HOME_PATH_RE = /(?<![A-Za-z0-9._/-])~\/[^\s"'`<>)\]]+/g;
+
+const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
+const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/;
+const SAFE_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const SAFE_PR_NUMBER_RE = /^[1-9]\d{0,9}$/;
+const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/;
+
 /**
  * 本地上传前强脱敏纯函数：遮蔽 Bearer Token、API Keys、GitHub/GitLab/Slack PAT、OA Token、
  * AUTH_SECRET、URL 查询串凭据与 PEM 私钥块为 [REDACTED]。
@@ -94,6 +109,226 @@ export function redactSecrets(input) {
     .replace(OA_TOKENS_RE, REDACTED)
     .replace(AUTH_SECRET_ENV_RE, `$1${REDACTED}`)
     .replace(QUERY_SECRET_RE, `$1${REDACTED}`);
+}
+
+export function stripHostPaths(input) {
+  if (typeof input !== "string" || !input) return input ?? "";
+  return input
+    .replace(WORKTREE_COMPOSITE_PATH_RE, `$1${HOST_PATH_REDACTED}`)
+    .replace(UNIX_HOST_PATH_RE, HOST_PATH_REDACTED)
+    .replace(WIN_DRIVE_PATH_RE, HOST_PATH_REDACTED)
+    .replace(WIN_UNC_PATH_RE, HOST_PATH_REDACTED)
+    .replace(TILDE_HOME_PATH_RE, HOST_PATH_REDACTED);
+}
+
+export function sanitizeOrcaText(input) {
+  return stripHostPaths(redactSecrets(input));
+}
+
+/** 严格校验 Git 分支名，彻底阻断 --upload-pack 等选项注入 */
+export function assertSafeGitBranchName(raw, label = "分支名") {
+  const trimmed = typeof raw === "string" ? raw.trim().replace(/^refs\/heads\//, "") : "";
+  if (
+    !trimmed ||
+    !SAFE_GIT_BRANCH_RE.test(trimmed) ||
+    trimmed.startsWith("-") ||
+    CONTROL_OR_SPACE_RE.test(trimmed) ||
+    trimmed.includes("..") ||
+    trimmed.includes("@{") ||
+    trimmed.includes("//") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".") ||
+    trimmed.endsWith(".lock") ||
+    trimmed.includes("/.") ||
+    trimmed.includes(".lock/")
+  ) {
+    throw new Error(`${label}格式不合法（已拒绝潜在 CLI 选项注入）：${sanitizeOrcaText(String(raw ?? "")).slice(0, 80)}`);
+  }
+  return trimmed;
+}
+
+/** 严格校验 Orca 标识符（orcaRepoId / orcaBotId / orcaSessionId / remoteDispatchId / botAgent） */
+export function assertSafeOrcaIdentifier(raw, label = "标识符") {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (
+    !trimmed ||
+    !SAFE_IDENTIFIER_RE.test(trimmed) ||
+    trimmed.startsWith("-") ||
+    CONTROL_OR_SPACE_RE.test(trimmed) ||
+    trimmed.includes("..") ||
+    trimmed.includes("//")
+  ) {
+    throw new Error(`${label}格式不合法：${sanitizeOrcaText(String(raw ?? "")).slice(0, 80)}`);
+  }
+  return trimmed;
+}
+
+export function assertSafeRemoteName(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed || !SAFE_REMOTE_NAME_RE.test(trimmed) || trimmed.startsWith("-") || trimmed.includes("..")) {
+    throw new Error(`远端名称不合法：${sanitizeOrcaText(String(raw ?? "")).slice(0, 60)}`);
+  }
+  return trimmed;
+}
+
+export function assertSafePrNumber(raw) {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 9_999_999_999 || !SAFE_PR_NUMBER_RE.test(String(n))) {
+    throw new Error(`PR 编号不合法：${sanitizeOrcaText(String(raw ?? "")).slice(0, 40)}`);
+  }
+  return n;
+}
+
+function safeRealpath(targetPath) {
+  if (!targetPath || typeof targetPath !== "string") return null;
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+/** 在本地 Bridge 状态文件（权限 0600）登记/查询/移除脱敏 Worktree 句柄，绝不向 OA 上报真实宿主机路径 */
+function registerLocalWorktreeHandle(statePath, orcaRepoId, localPath, branch = null, memoryHandles = null) {
+  if (!localPath || typeof localPath !== "string" || !localPath.trim()) return null;
+  const resolved = path.resolve(localPath.trim());
+  const handle = sanitizeWorktreeId(`${orcaRepoId || "repo"}::${resolved}`);
+  const entry = { path: resolved, repoId: String(orcaRepoId || ""), branch: branch || null, updatedAt: new Date().toISOString() };
+  if (memoryHandles) memoryHandles.set(handle, entry);
+  if (statePath) {
+    const state = readJsonFileSafe(statePath) || {};
+    const handles = state.worktreeHandles && typeof state.worktreeHandles === "object" ? { ...state.worktreeHandles } : {};
+    handles[handle] = entry;
+    // 保留最近 200 条句柄映射防止状态文件无限增长
+    const keys = Object.keys(handles);
+    if (keys.length > 200) {
+      for (const oldKey of keys.slice(0, keys.length - 200)) delete handles[oldKey];
+    }
+    writeSecureJson(statePath, { ...state, worktreeHandles: handles });
+  }
+  return handle;
+}
+
+function resolveLocalWorktreeHandle(statePath, handle, memoryHandles = null) {
+  if (!handle || typeof handle !== "string") return null;
+  const trimmed = handle.trim();
+  if (!trimmed || trimmed.startsWith("-")) return null;
+  if (memoryHandles?.has(trimmed)) return memoryHandles.get(trimmed)?.path ?? null;
+  if (statePath) {
+    const state = readJsonFileSafe(statePath);
+    const hit = state?.worktreeHandles?.[trimmed];
+    if (hit && typeof hit.path === "string" && hit.path.trim()) return hit.path.trim();
+  }
+  return null;
+}
+
+function removeLocalWorktreeHandle(statePath, handle, memoryHandles = null) {
+  if (!handle) return;
+  if (memoryHandles) memoryHandles.delete(handle);
+  if (statePath) {
+    const state = readJsonFileSafe(statePath);
+    if (state?.worktreeHandles && handle in state.worktreeHandles) {
+      const handles = { ...state.worktreeHandles };
+      delete handles[handle];
+      writeSecureJson(statePath, { ...state, worktreeHandles: handles });
+    }
+  }
+}
+
+/**
+ * Major 6 三重安全校验删除子 Worktree：
+ * 1. 目标路径必须源自可信句柄映射或本轮开发/QA Worker 真实返回值（绝不盲信外部未验证路径，拒绝前导 -）；
+ * 2. 若 orca worktree ps 返回了受控工作区列表，必须精确命中非主工作区条目；
+ * 3. 双侧 fs.realpathSync 规范化后，严禁等于主仓库根目录、严禁为主仓库根目录的祖先目录、严禁为系统根或用户主目录。
+ * @param {{
+ *   candidatePath?: string | null;
+ *   handle?: string | null;
+ *   mainRepoPath?: string | null;
+ *   orcaRepoId?: string | null;
+ *   statePath?: string | null;
+ *   memoryHandles?: Map<string, { path: string; repoId?: string; branch?: string | null }> | null;
+ *   runOrca: (args: string[], timeoutMs?: number) => Promise<{ ok: boolean; result?: any; error?: string }>;
+ *   envArgs?: string[];
+ *   trustedLocalPath?: boolean;
+ * }} opts
+ */
+export async function safeRemoveChildWorktree({
+  candidatePath = null,
+  handle = null,
+  mainRepoPath = null,
+  orcaRepoId = null,
+  statePath = null,
+  memoryHandles = null,
+  runOrca,
+  envArgs = [],
+  trustedLocalPath = false,
+}) {
+  let targetPath = null;
+  if (handle) {
+    targetPath = resolveLocalWorktreeHandle(statePath, handle, memoryHandles);
+  }
+  if (!targetPath && trustedLocalPath && typeof candidatePath === "string" && candidatePath.trim()) {
+    targetPath = candidatePath.trim();
+  }
+
+  // 查询 orca worktree ps --json 校验受控工作区成员资格
+  const psRes = await runOrca(["worktree", "ps", ...envArgs, "--json"], 20_000).catch(() => ({ ok: false }));
+  const psList = Array.isArray(psRes?.result?.worktrees)
+    ? psRes.result.worktrees
+    : Array.isArray(psRes?.result?.items)
+      ? psRes.result.items
+      : Array.isArray(psRes?.result?.workspaces)
+        ? psRes.result.workspaces
+        : null;
+
+  // 若未命中本地句柄，可按安全句柄在 worktree ps 列表中查找匹配的受控子工作区
+  if (!targetPath && handle && psList) {
+    for (const item of psList) {
+      const itemPath = typeof item?.path === "string" ? item.path : typeof item?.worktreePath === "string" ? item.worktreePath : null;
+      if (!itemPath) continue;
+      const itemHandleResolved = sanitizeWorktreeId(`${item.repoId || orcaRepoId || "repo"}::${path.resolve(itemPath)}`);
+      const itemHandleReal = sanitizeWorktreeId(`${item.repoId || orcaRepoId || "repo"}::${safeRealpath(itemPath)}`);
+      if ((itemHandleResolved === handle || itemHandleReal === handle) && item.isMain !== true) {
+        targetPath = itemPath;
+        break;
+      }
+    }
+  }
+
+  if (!targetPath || targetPath.startsWith("-")) return false;
+
+  const wtReal = safeRealpath(targetPath);
+  const mainReal = mainRepoPath ? safeRealpath(mainRepoPath) : null;
+  const homeReal = safeRealpath(os.homedir());
+  if (!wtReal || wtReal.startsWith("-")) return false;
+  if (wtReal === "/" || wtReal === path.parse(wtReal).root || (homeReal && wtReal === homeReal)) {
+    return false;
+  }
+  if (mainReal) {
+    // 禁止删除主仓库本身，且严禁删除主仓库的任意祖先目录（如 /tmp、/Users/alice/workspace 或指向其的符号链接）
+    if (wtReal === mainReal) return false;
+    if (mainReal.startsWith(wtReal + path.sep)) return false;
+  }
+
+  // 若 orca worktree ps 返回了非空受控清单，强制核验目标命中其中的非主工作区
+  if (psList && psList.length > 0) {
+    const matched = psList.find((item) => {
+      const p = typeof item?.path === "string" ? item.path : typeof item?.worktreePath === "string" ? item.worktreePath : null;
+      if (!p) return false;
+      const real = safeRealpath(p);
+      if (real !== wtReal) return false;
+      if (item.isMain === true) return false;
+      if (orcaRepoId && item.repoId && String(item.repoId) !== String(orcaRepoId)) return false;
+      return true;
+    });
+    if (!matched) return false;
+  }
+
+  const rmRes = await runOrca(["worktree", "rm", "--worktree", `path:${wtReal}`, ...envArgs, "--json"], 30_000);
+  if (rmRes.ok && handle) {
+    removeLocalWorktreeHandle(statePath, handle, memoryHandles);
+  }
+  return Boolean(rmRes.ok);
 }
 
 // ── 2. 参数与可执行文件解析 ──
@@ -403,7 +638,7 @@ export async function collectLocalGitInfo(repoPath, deps = {}) {
       recentCommits.push({
         sha: sha.trim(),
         shortSha: (shortSha || sha.slice(0, 7)).trim(),
-        message: redactSecrets((message || "").trim()).slice(0, 500),
+        message: sanitizeOrcaText((message || "").trim()).slice(0, 500),
         author: (author || "").trim() || null,
         committedAt: (committedAt || "").trim() || null,
       });
@@ -433,7 +668,7 @@ export function collapseEntries(rawEntries) {
   const flushTools = () => {
     if (!pendingTools) return;
     const tools = [...pendingTools.map.values()];
-    const payload = redactSecrets(JSON.stringify({ count: pendingTools.count, tools }));
+    const payload = sanitizeOrcaText(JSON.stringify({ count: pendingTools.count, tools }));
     out.push({
       seq,
       fingerprint: sha24(`${seq}:tool_group:assistant:${payload}`),
@@ -449,7 +684,7 @@ export function collapseEntries(rawEntries) {
   for (const item of rawEntries) {
     if (!item || typeof item !== "object") continue;
     if (item.kind === "tool") {
-      const name = redactSecrets(String(item.name || "tool")).slice(0, 80);
+      const name = sanitizeOrcaText(String(item.name || "tool")).slice(0, 80);
       const state = String(item.state || "completed").toLowerCase();
       if (!pendingTools) pendingTools = { count: 0, map: new Map(), occurredAt: item.timestamp ?? item.occurredAt ?? null };
       pendingTools.count++;
@@ -469,7 +704,7 @@ export function collapseEntries(rawEntries) {
       flushTools();
       const role = item.role === "user" ? "user" : "assistant";
       const rawText = typeof item.text === "string" ? item.text : typeof item.content === "string" ? item.content : "";
-      const clean = redactSecrets(rawText).slice(0, 100_000);
+      const clean = sanitizeOrcaText(rawText).slice(0, 100_000);
       if (!clean.trim()) continue;
       out.push({
         seq,
@@ -811,11 +1046,11 @@ export async function collectFromOrca(options = {}, deps = {}) {
           worktreeName: null,
           branch: null,
           agent: typeof b.agent === "string" ? b.agent : null,
-          title: redactSecrets(String(ch.title || `${botName} 对话`)).slice(0, 300),
+          title: sanitizeOrcaText(String(ch.title || `${botName} 对话`)).slice(0, 300),
           state: ch.closed ? "closed" : "waiting",
           isHomeChat: ch.home === true,
-          lastAsked: ch.lastAsked ? redactSecrets(String(ch.lastAsked)).slice(0, 2000) : null,
-          lastSaid: ch.lastSaid ? redactSecrets(String(ch.lastSaid)).slice(0, 2000) : null,
+          lastAsked: ch.lastAsked ? sanitizeOrcaText(String(ch.lastAsked)).slice(0, 2000) : null,
+          lastSaid: ch.lastSaid ? sanitizeOrcaText(String(ch.lastSaid)).slice(0, 2000) : null,
           lastActivityAt: lastIso,
           readEnvArgs: botEnvArgs,
           dispatchId: null,
@@ -847,11 +1082,11 @@ export async function collectFromOrca(options = {}, deps = {}) {
           worktreeName: typeof ag.workspace === "string" ? ag.workspace : null,
           branch: typeof ag.branch === "string" ? ag.branch.replace(/^refs\/heads\//, "") : null,
           agent: typeof ag.agent === "string" ? ag.agent : null,
-          title: redactSecrets(String(ag.title || ag.repo || "工作区会话")).slice(0, 300),
+          title: sanitizeOrcaText(String(ag.title || ag.repo || "工作区会话")).slice(0, 300),
           state,
           isHomeChat: false,
           lastAsked: null,
-          lastSaid: ag.lastAssistantMessage ? redactSecrets(String(ag.lastAssistantMessage)).slice(0, 2000) : null,
+          lastSaid: ag.lastAssistantMessage ? sanitizeOrcaText(String(ag.lastAssistantMessage)).slice(0, 2000) : null,
           lastActivityAt: lastIso,
           readEnvArgs: envArgs,
           dispatchId,
@@ -939,7 +1174,7 @@ export function wrapUntrustedTaskData(rawText) {
 
 /** 从规划 Bot 的回复中提取结构化需求规格、实施方案与待拍板决策问题 JSON */
 export function extractStructuredPlanFromReply(replyText) {
-  const clean = redactSecrets(String(replyText ?? "")).trim();
+  const clean = sanitizeOrcaText(String(replyText ?? "")).trim();
   const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(clean);
   const candidates = [];
   if (fenceMatch && fenceMatch[1]) candidates.push(fenceMatch[1].trim());
@@ -953,15 +1188,15 @@ export function extractStructuredPlanFromReply(replyText) {
       if (obj && typeof obj === "object" && !Array.isArray(obj)) {
         const refinedSpecMarkdown =
           typeof obj.refinedSpecMarkdown === "string"
-            ? redactSecrets(obj.refinedSpecMarkdown)
+            ? sanitizeOrcaText(obj.refinedSpecMarkdown)
             : typeof obj.refinedSpec === "string"
-              ? redactSecrets(obj.refinedSpec)
+              ? sanitizeOrcaText(obj.refinedSpec)
               : null;
         const planMarkdown =
           typeof obj.planMarkdown === "string"
-            ? redactSecrets(obj.planMarkdown)
+            ? sanitizeOrcaText(obj.planMarkdown)
             : typeof obj.plan === "string"
-              ? redactSecrets(obj.plan)
+              ? sanitizeOrcaText(obj.plan)
               : null;
         const questions = Array.isArray(obj.questions)
           ? obj.questions
@@ -969,15 +1204,15 @@ export function extractStructuredPlanFromReply(replyText) {
               .slice(0, 20)
               .map((q, idx) => ({
                 id: typeof q.id === "string" && q.id.trim() ? q.id.trim() : `q_${idx + 1}`,
-                question: redactSecrets(String(q.question)),
+                question: sanitizeOrcaText(String(q.question)),
                 multi: q.multi === true,
                 options: Array.isArray(q.options)
                   ? q.options
                       .filter((o) => o && typeof o === "object" && typeof o.label === "string")
                       .slice(0, 12)
                       .map((o) => ({
-                        label: redactSecrets(String(o.label)),
-                        detail: typeof o.detail === "string" ? redactSecrets(o.detail) : null,
+                        label: sanitizeOrcaText(String(o.label)),
+                        detail: typeof o.detail === "string" ? sanitizeOrcaText(o.detail) : null,
                         recommended: o.recommended === true,
                       }))
                   : [],
@@ -1153,9 +1388,11 @@ async function createOrUpdatePullRequest({
   const ghRemote = remotes.find((r) => r.provider === "github");
   const fgRemote = remotes.find((r) => r.provider === "forgejo");
 
-  // 1) GitHub via `gh` CLI
+  // 1) GitHub via `gh` CLI（所有分支参数先经安全校验，杜绝 CLI 选项注入）
   if (ghRemote) {
-    const viewRes = await exec("gh", ["pr", "view", workBranch, "--json", "number,url,state"], 20_000, repoPath);
+    const safeWorkBranch = assertSafeGitBranchName(workBranch, "工作分支");
+    const safeBaseBranch = assertSafeGitBranchName(baseBranch, "基线分支");
+    const viewRes = await exec("gh", ["pr", "view", "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
     if (viewRes.ok) {
       try {
         const pr = JSON.parse(viewRes.stdout);
@@ -1168,16 +1405,16 @@ async function createOrUpdatePullRequest({
         // fall through to create
       }
     }
-    const bodyTmp = writeTempPromptFile("pr-body", redactSecrets(body));
+    const bodyTmp = writeTempPromptFile("pr-body", sanitizeOrcaText(body));
     try {
       const createRes = await exec(
         "gh",
-        ["pr", "create", "--base", baseBranch, "--head", workBranch, "--title", redactSecrets(title).slice(0, 180), "--body-file", bodyTmp.filePath],
+        ["pr", "create", "--base", safeBaseBranch, "--head", safeWorkBranch, "--title", sanitizeOrcaText(title).slice(0, 180), "--body-file", bodyTmp.filePath],
         30_000,
         repoPath,
       );
       if (createRes.ok) {
-        const afterView = await exec("gh", ["pr", "view", workBranch, "--json", "number,url,state"], 20_000, repoPath);
+        const afterView = await exec("gh", ["pr", "view", "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
         if (afterView.ok) {
           try {
             const pr = JSON.parse(afterView.stdout);
@@ -1222,8 +1459,8 @@ async function createOrUpdatePullRequest({
           method: "POST",
           headers,
           body: JSON.stringify({
-            title: redactSecrets(title).slice(0, 180),
-            body: redactSecrets(body),
+            title: sanitizeOrcaText(title).slice(0, 180),
+            body: sanitizeOrcaText(body),
             head: workBranch,
             base: baseBranch,
           }),
@@ -1309,12 +1546,15 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
   const pollDelayMs = deps.pollDelayMs ?? 2_500;
   const maxWorkerPolls = deps.maxWorkerPolls ?? 180;
   const gitCollector = deps.collectLocalGitInfo ?? collectLocalGitInfo;
+  const statePath = ctxConfig.statePath || null;
+  const memoryHandles = deps.worktreeHandles ?? new Map();
   const envArgs =
     cmd.hostKind === "environment" && cmd.hostName
       ? ["--environment", String(cmd.hostName)]
       : ["--environment", "local"];
   const onArgs = cmd.hostKind === "environment" && cmd.hostName ? ["--on", String(cmd.hostName)] : [];
   const p = cmd.payload || {};
+  const cmdIdQuery = `commandId=${encodeURIComponent(String(cmd.id || ""))}`;
 
   const runOrca = async (args, t = 60_000) => {
     const res = await exec(orcaBin, args, t);
@@ -1334,57 +1574,68 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   // ── 处理器 1：session.send_message（跨端原上下文续聊 & 项目群 @Bot 独立话题） ──
   if (cmd.commandType === "session.send_message") {
-    const text = redactSecrets(String(p.messageText || "")).trim();
+    const text = sanitizeOrcaText(String(p.messageText || "")).trim();
     if (!text) throw new Error("消息内容不能为空");
 
     await reportProgress({ statusText: "正在将消息投递到 Orca 会话上下文…" });
 
-    let targetOrcaSessionId = typeof p.orcaSessionId === "string" && p.orcaSessionId.trim() ? p.orcaSessionId.trim() : null;
+    let targetOrcaSessionId =
+      typeof p.orcaSessionId === "string" && p.orcaSessionId.trim()
+        ? assertSafeOrcaIdentifier(p.orcaSessionId.trim(), "orcaSessionId")
+        : null;
     let replyText = "";
     let collapsed = [];
 
     if (targetOrcaSessionId) {
-      const sendRes = await runOrca(["agent", "send", `orca_session_id:${targetOrcaSessionId}`, text, ...envArgs, "--json"], 60_000);
-      if (!sendRes.ok) throw new Error(`发送消息到 Orca 会话失败：${sendRes.error}`);
+      // Blocker 1 防线：使用 --id=... 与 --text=... 具名赋值，绝不把前导 - 用户消息误解析为 CLI 选项
+      const sendRes = await runOrca(
+        ["agent", "send", `--id=orca_session_id:${targetOrcaSessionId}`, `--text=${text}`, ...envArgs, "--json"],
+        60_000,
+      );
+      if (!sendRes.ok) throw new Error(`发送消息到 Orca 会话失败：${sanitizeOrcaText(sendRes.error)}`);
       const reqId = sendRes.result?.requestId || sendRes.result?.id;
       if (reqId) {
+        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
         await reportProgress({ statusText: "Orca 助手正在原上下文中思考并生成回复…" });
-        await runOrca(["agent", "wait", String(reqId), ...envArgs, "--json"], 180_000);
+        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 180_000);
       }
       const readRes = await runOrca(["agent", "read", `orca_session_id:${targetOrcaSessionId}`, "--limit", "40", ...envArgs, "--json"], 30_000);
       if (readRes.ok && Array.isArray(readRes.result?.entries)) {
         collapsed = collapseEntries(readRes.result.entries);
         replyText = lastAssistantTextFromEntries(collapsed);
       } else if (typeof sendRes.result?.reply === "string") {
-        replyText = redactSecrets(sendRes.result.reply);
+        replyText = sanitizeOrcaText(sendRes.result.reply);
       }
     } else {
       // 无现成 orcaSessionId：为专职 Bot 创建独立新话题（绝不污染 Bot Home 主会话）
-      if (!p.orcaBotId) throw new Error("缺少目标专职 Bot 标识（orcaBotId）");
+      const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
       const fenced = wrapUntrustedTaskData(`来自 OA 项目群成员 ${p.senderName || "成员"}：\n${text}`);
       const tmp = writeTempPromptFile("im-thread", fenced);
       try {
-        const subject = redactSecrets(String(p.subject || "OA 项目群话题")).slice(0, 120);
+        const subject = sanitizeOrcaText(String(p.subject || "OA 项目群话题")).slice(0, 120);
         const sendRes = await runOrca(
-          ["orchestration", "send", "--to", `bot:${p.orcaBotId}`, "--chat", "new", "--type", "question", "--subject", subject, "--body-file", tmp.filePath, ...envArgs, "--json"],
+          ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", tmp.filePath, ...envArgs, "--json"],
           60_000,
         );
-        if (!sendRes.ok) throw new Error(`发起专职 Bot 独立话题失败：${sendRes.error}`);
+        if (!sendRes.ok) throw new Error(`发起专职 Bot 独立话题失败：${sanitizeOrcaText(sendRes.error)}`);
         targetOrcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || "");
         const reqId = sendRes.result?.requestId;
         if (reqId) {
-          await reportProgress({ statusText: `正在等待专职 Bot「${p.botName || p.orcaBotId}」回复…` });
-          await runOrca(["agent", "wait", String(reqId), ...envArgs, "--json"], 180_000);
+          const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
+          await reportProgress({ statusText: `正在等待专职 Bot「${p.botName || safeBotId}」回复…` });
+          await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 180_000);
         }
         if (targetOrcaSessionId) {
-          const readRes = await runOrca(["agent", "read", `orca_session_id:${targetOrcaSessionId}`, "--limit", "40", ...envArgs, "--json"], 30_000);
+          const safeSessId = assertSafeOrcaIdentifier(targetOrcaSessionId, "orcaSessionId");
+          targetOrcaSessionId = safeSessId;
+          const readRes = await runOrca(["agent", "read", `orca_session_id:${safeSessId}`, "--limit", "40", ...envArgs, "--json"], 30_000);
           if (readRes.ok && Array.isArray(readRes.result?.entries)) {
             collapsed = collapseEntries(readRes.result.entries);
             replyText = lastAssistantTextFromEntries(collapsed);
           }
         }
         if (!replyText && typeof sendRes.result?.reply === "string") {
-          replyText = redactSecrets(sendRes.result.reply);
+          replyText = sanitizeOrcaText(sendRes.result.reply);
         }
       } finally {
         tmp.cleanup();
@@ -1393,7 +1644,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
     return {
       orcaSessionId: targetOrcaSessionId,
-      replyText: redactSecrets(replyText || "（已送达 Orca，暂未读取到新增文本回复）"),
+      replyText: sanitizeOrcaText(replyText || "（已送达 Orca，暂未读取到新增文本回复）"),
       session: targetOrcaSessionId
         ? {
             orcaSessionId: targetOrcaSessionId,
@@ -1401,11 +1652,11 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
             orcaBotId: p.orcaBotId || null,
             // 仅新建话题或显式指定标题时写入 title，续聊已有会话时保留原会话标题不被覆盖
             ...(p.subject || !p.orcaSessionId
-              ? { title: redactSecrets(String(p.subject || `${p.botName || "Orca"} 对话`)).slice(0, 200) }
+              ? { title: sanitizeOrcaText(String(p.subject || `${p.botName || "Orca"} 对话`)).slice(0, 200) }
               : {}),
             state: "waiting",
             lastAsked: text.slice(0, 2000),
-            lastSaid: redactSecrets(replyText).slice(0, 2000),
+            lastSaid: sanitizeOrcaText(replyText).slice(0, 2000),
             entries: collapsed,
           }
         : null,
@@ -1414,28 +1665,28 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   // ── 处理器 2：bot_item.reply（跨端回复 Bot Needs-You 待拍板项） ──
   if (cmd.commandType === "bot_item.reply") {
-    const itemNum = String(p.itemNumber ?? "");
-    if (!itemNum) throw new Error("缺少待拍板 Item 编号");
+    const itemNum = String(assertSafePrNumber(p.itemNumber));
     await reportProgress({ statusText: `正在读取 Bot Item #${itemNum} 最新版本…` });
 
     const showRes = await runOrca(["bot", "item", "show", itemNum, ...envArgs, "--json"], 20_000);
-    if (!showRes.ok) throw new Error(`读取 Bot Item #${itemNum} 失败：${showRes.error}`);
+    if (!showRes.ok) throw new Error(`读取 Bot Item #${itemNum} 失败：${sanitizeOrcaText(showRes.error)}`);
     const version = showRes.result?.item?.version ?? showRes.result?.version ?? 1;
 
-    const tmp = writeTempPromptFile("item-reply", redactSecrets(String(p.comment || p.decisionLabel || "同意继续")));
+    const tmp = writeTempPromptFile("item-reply", sanitizeOrcaText(String(p.comment || p.decisionLabel || "同意继续")));
     try {
       const setRes = await runOrca(
         ["bot", "item", "set", itemNum, "--expected-version", String(version), "--status", "in-progress", "--comment-file", tmp.filePath, ...envArgs, "--json"],
         30_000,
       );
-      if (!setRes.ok) throw new Error(`提交 Bot Item #${itemNum} 拍板失败：${setRes.error}`);
+      if (!setRes.ok) throw new Error(`提交 Bot Item #${itemNum} 拍板失败：${sanitizeOrcaText(setRes.error)}`);
     } finally {
       tmp.cleanup();
     }
 
     let activeItems = [];
     if (p.botName) {
-      const listRes = await runOrca(["bot", "item", "list", "--bot", String(p.botName), ...envArgs, "--json"], 20_000);
+      const safeBotName = sanitizeOrcaText(String(p.botName)).trim();
+      const listRes = await runOrca(["bot", "item", "list", `--bot=${safeBotName}`, ...envArgs, "--json"], 20_000);
       if (listRes.ok && Array.isArray(listRes.result?.items)) {
         activeItems = listRes.result.items
           .filter((it) => it && it.status !== "closed")
@@ -1443,14 +1694,14 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           .map((it) => ({
             uid: String(it.uid || ""),
             number: typeof it.number === "number" ? it.number : null,
-            title: redactSecrets(String(it.title || "未命名事项")),
+            title: sanitizeOrcaText(String(it.title || "未命名事项")),
             status: String(it.status || "in_progress"),
-            gist: it.question?.gist ? redactSecrets(String(it.question.gist)) : null,
-            questionText: it.question?.text ? redactSecrets(String(it.question.text)) : null,
+            gist: it.question?.gist ? sanitizeOrcaText(String(it.question.gist)) : null,
+            questionText: it.question?.text ? sanitizeOrcaText(String(it.question.text)) : null,
             decisions: Array.isArray(it.question?.decisions)
               ? it.question.decisions.map((d) => ({
-                  label: redactSecrets(String(d.label || d.title || "")),
-                  description: d.description ? redactSecrets(String(d.description)) : null,
+                  label: sanitizeOrcaText(String(d.label || d.title || "")),
+                  description: d.description ? sanitizeOrcaText(String(d.description)) : null,
                   recommended: d.recommended === true,
                 }))
               : [],
@@ -1464,20 +1715,24 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   // ── 处理器 3：task.plan_requested & task.plan_feedback（只读摸底完善需求 + 结构化规划） ──
   if (cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback") {
-    await reportProgress({ phaseStatus: "PLANNING", statusText: "正在拉取任务详情、关联云文档与参考附件…" });
-    await resolveVerifiedRepoSetup(runOrca, envArgs, p.orcaRepoId);
+    const safeRepoId = assertSafeOrcaIdentifier(p.orcaRepoId, "orcaRepoId");
+    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
+    const safeBaseBranch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
 
-    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context`, {
+    await reportProgress({ phaseStatus: "PLANNING", statusText: "正在拉取任务详情、关联云文档与参考附件…" });
+    await resolveVerifiedRepoSetup(runOrca, envArgs, safeRepoId);
+
+    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?${cmdIdQuery}`, {
       token: ctxConfig.token,
       fetchImpl,
     });
-    if (!ctxRes.ok) throw new Error(`拉取 OA 任务上下文失败：${ctxRes.error}`);
+    if (!ctxRes.ok) throw new Error(`拉取 OA 任务上下文失败：${sanitizeOrcaText(ctxRes.error)}`);
     const taskCtx = ctxRes.data;
 
     const dl = await downloadTaskAttachmentsToTemp(ctxConfig.url, ctxConfig.token, p.taskId, taskCtx.attachments, fetchImpl);
     const fencedData = formatTaskContextForPrompt(taskCtx, dl.files);
     const instruction = [
-      `你是受控的只读研发规划专职助手（目标仓库 ID：${p.orcaRepoId}，基线分支：${p.baseBranch}）。`,
+      `你是受控的只读研发规划专职助手（目标仓库 ID：${safeRepoId}，基线分支：${safeBaseBranch}）。`,
       `严格要求：`,
       `1. 只读摸底代码结构与下方数据围栏内的业务需求，**严禁修改任何仓库文件或执行写操作**；`,
       `2. 输出一个 JSON 代码块（\`\`\`json ... \`\`\`），包含：`,
@@ -1494,17 +1749,18 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     const promptTmp = writeTempPromptFile("plan", instruction);
     try {
       await reportProgress({ phaseStatus: "PLANNING", statusText: `正在由 ${p.botName || "Orca Bot"} 只读摸底代码并完善需求方案…` });
-      const subject = `[OA 需求规划] ${taskCtx.taskCode} ${taskCtx.title}`.slice(0, 120);
+      const subject = sanitizeOrcaText(`[OA 需求规划] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 120);
       const sendRes = await runOrca(
-        ["orchestration", "send", "--to", `bot:${p.orcaBotId}`, "--chat", "new", "--type", "question", "--subject", subject, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
+        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
         60_000,
       );
-      if (!sendRes.ok) throw new Error(`启动只读需求规划失败：${sendRes.error}`);
+      if (!sendRes.ok) throw new Error(`启动只读需求规划失败：${sanitizeOrcaText(sendRes.error)}`);
 
       const orcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || `plan-${cmd.id}`);
       const reqId = sendRes.result?.requestId;
       if (reqId) {
-        await runOrca(["agent", "wait", String(reqId), ...envArgs, "--json"], 240_000);
+        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
+        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 240_000);
       }
 
       let entries = [];
@@ -1518,16 +1774,24 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
       const structured = extractStructuredPlanFromReply(replyText);
       return {
-        refinedSpecMarkdown: structured.refinedSpecMarkdown,
-        planMarkdown: structured.planMarkdown,
-        questions: structured.questions,
+        refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
+        planMarkdown: sanitizeOrcaText(structured.planMarkdown),
+        questions: structured.questions.map((q) => ({
+          ...q,
+          question: sanitizeOrcaText(q.question),
+          options: q.options.map((o) => ({
+            ...o,
+            label: sanitizeOrcaText(o.label),
+            detail: o.detail ? sanitizeOrcaText(o.detail) : null,
+          })),
+        })),
         session: {
           orcaSessionId,
           sessionKind: "bot_chat",
-          orcaBotId: p.orcaBotId || null,
+          orcaBotId: safeBotId,
           title: subject,
           state: "done",
-          lastSaid: structured.planMarkdown.slice(0, 2000),
+          lastSaid: sanitizeOrcaText(structured.planMarkdown).slice(0, 2000),
           entries,
         },
       };
@@ -1539,8 +1803,9 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   // ── 处理器 4：task.bot_consult（专职 Bot 专项会诊 / 合并后自动接力） ──
   if (cmd.commandType === "task.bot_consult") {
+    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
     await reportProgress({ statusText: `正在呼叫专职 Bot「${p.botName}」开展专项分析…` });
-    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context`, {
+    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?${cmdIdQuery}`, {
       token: ctxConfig.token,
       fetchImpl,
     });
@@ -1559,15 +1824,16 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
     const tmp = writeTempPromptFile("consult", promptBody);
     try {
-      const subject = `[专项会诊] ${p.taskCode || p.taskId} · ${p.botName}`.slice(0, 120);
+      const subject = sanitizeOrcaText(`[专项会诊] ${p.taskCode || p.taskId} · ${p.botName}`).slice(0, 120);
       const sendRes = await runOrca(
-        ["orchestration", "send", "--to", `bot:${p.orcaBotId}`, "--chat", "new", "--type", "question", "--subject", subject, "--body-file", tmp.filePath, ...envArgs, "--json"],
+        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", tmp.filePath, ...envArgs, "--json"],
         60_000,
       );
-      if (!sendRes.ok) throw new Error(`呼叫专职 Bot「${p.botName}」失败：${sendRes.error}`);
+      if (!sendRes.ok) throw new Error(`呼叫专职 Bot「${p.botName}」失败：${sanitizeOrcaText(sendRes.error)}`);
       const orcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || `consult-${cmd.id}`);
       if (sendRes.result?.requestId) {
-        await runOrca(["agent", "wait", String(sendRes.result.requestId), ...envArgs, "--json"], 240_000);
+        const safeReqId = assertSafeOrcaIdentifier(String(sendRes.result.requestId), "requestId");
+        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 240_000);
       }
       let entries = [];
       let reportMarkdown = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
@@ -1577,15 +1843,16 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         const last = lastAssistantTextFromEntries(entries);
         if (last) reportMarkdown = last;
       }
+      const cleanReport = sanitizeOrcaText(reportMarkdown || "专项会诊已完成。");
       return {
-        reportMarkdown: redactSecrets(reportMarkdown || "专项会诊已完成。"),
+        reportMarkdown: cleanReport,
         session: {
           orcaSessionId,
           sessionKind: "bot_chat",
-          orcaBotId: p.orcaBotId || null,
+          orcaBotId: safeBotId,
           title: subject,
           state: "done",
-          lastSaid: redactSecrets(reportMarkdown).slice(0, 2000),
+          lastSaid: cleanReport.slice(0, 2000),
           entries,
         },
       };
@@ -1600,23 +1867,29 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     cmd.commandType === "task.direct_develop" ||
     cmd.commandType === "task.changes_requested"
   ) {
-    await reportProgress({ phaseStatus: "DEVELOPING", statusText: "正在校验受控目标仓库并拉取任务上下文…" });
-    const repoSetup = await resolveVerifiedRepoSetup(runOrca, envArgs, p.orcaRepoId);
+    const safeRepoId = assertSafeOrcaIdentifier(p.orcaRepoId, "orcaRepoId");
+    const safeBaseBranch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
+    const devAgent = assertSafeOrcaIdentifier(typeof p.botAgent === "string" && p.botAgent.trim() ? p.botAgent.trim() : "antigravity", "botAgent");
 
-    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context`, {
+    await reportProgress({ phaseStatus: "DEVELOPING", statusText: "正在校验受控目标仓库并拉取任务上下文…" });
+    const repoSetup = await resolveVerifiedRepoSetup(runOrca, envArgs, safeRepoId);
+
+    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?${cmdIdQuery}`, {
       token: ctxConfig.token,
       fetchImpl,
     });
-    if (!ctxRes.ok) throw new Error(`拉取任务上下文失败：${ctxRes.error}`);
+    if (!ctxRes.ok) throw new Error(`拉取任务上下文失败：${sanitizeOrcaText(ctxRes.error)}`);
     const taskCtx = ctxRes.data;
 
     const dl = await downloadTaskAttachmentsToTemp(ctxConfig.url, ctxConfig.token, p.taskId, taskCtx.attachments, fetchImpl);
     const worktreeSlug = makeSafeSlug(`oa-${taskCtx.taskCode || p.taskId}`, "oa-task");
-    const workBranch = typeof p.workBranch === "string" && p.workBranch.trim() ? p.workBranch.trim() : worktreeSlug;
-    const devAgent = typeof p.botAgent === "string" && p.botAgent.trim() ? p.botAgent.trim() : "antigravity";
+    const workBranch = assertSafeGitBranchName(
+      typeof p.workBranch === "string" && p.workBranch.trim() ? p.workBranch.trim() : worktreeSlug,
+      "工作分支",
+    );
 
     const specText = [
-      `目标仓库 ID：${p.orcaRepoId}，基线分支：${p.baseBranch}，工作分支：${workBranch}。`,
+      `目标仓库 ID：${safeRepoId}，基线分支：${safeBaseBranch}，工作分支：${workBranch}。`,
       `请在当前隔离 child worktree 中完成代码开发、类型检查与自动化测试，并在本地提交清晰 Commit（禁止自行合并主分支）。`,
       cmd.commandType === "task.changes_requested" ? `\n## 本轮打回修改要求\n${wrapUntrustedTaskData(String(p.feedback || ""))}` : "",
       `\n## 业务需求与已确认方案`,
@@ -1626,23 +1899,31 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       .join("\n");
 
     const specTmp = writeTempPromptFile("dev-spec", specText);
-    let dispatchId = typeof p.remoteDispatchId === "string" && p.remoteDispatchId.trim() ? p.remoteDispatchId.trim() : null;
-    let worktreeRef = typeof p.remoteWorktreeRef === "string" && p.remoteWorktreeRef.trim() ? p.remoteWorktreeRef.trim() : null;
+    let dispatchId =
+      typeof p.remoteDispatchId === "string" && p.remoteDispatchId.trim()
+        ? assertSafeOrcaIdentifier(p.remoteDispatchId.trim(), "remoteDispatchId")
+        : null;
+    // Blocker 4 + Major 5：开发 Worker 工作区路径与脱敏句柄完全独立，绝不被 QA 轮询覆写，也绝不把本机路径传给 OA
+    let devWorktreeHandle =
+      typeof p.remoteWorktreeRef === "string" && p.remoteWorktreeRef.trim() ? sanitizeWorktreeId(p.remoteWorktreeRef.trim()) : null;
+    let devWorktreePath = devWorktreeHandle ? resolveLocalWorktreeHandle(statePath, devWorktreeHandle, memoryHandles) : null;
     let devSession = null;
     let qaSession = null;
     let qaVerdict = p.enableQaReview === false ? "SKIPPED" : "PASS";
     let qaSummary = p.enableQaReview === false ? "项目配置未启用独立 QA 复核" : "独立只读 QA 核验通过";
     let testSummary = "已完成代码实现与测试验证";
 
-    const pollWorkerToSettle = async (dId, phaseStatus, label) => {
+    // Major 5 纯函数化：仅使用局部变量追踪当前 Worker 的 worktreePath，绝不修改外层 devWorktreePath
+    const pollWorkerToSettle = async (dId, phaseStatus, label, opts = {}) => {
       let lastEntries = [];
       let lastOrcaSessionId = null;
       let summary = "";
+      let localWorktreePath = opts.initialPath || null;
       for (let i = 0; i < maxWorkerPolls; i++) {
         const show = await runOrca(["orchestration", "worker-show", "--dispatch", dId, ...envArgs, "--json"], 20_000);
         const st = String(show.result?.status || show.result?.state || "running").toLowerCase();
-        if (show.result?.worktreeRef || show.result?.worktreePath) {
-          worktreeRef = String(show.result.worktreeRef || show.result.worktreePath);
+        if (show.result?.worktreePath || show.result?.worktreeRef) {
+          localWorktreePath = String(show.result.worktreePath || show.result.worktreeRef);
         }
         if (show.result?.orcaSessionId) lastOrcaSessionId = String(show.result.orcaSessionId);
         const tr = await runOrca(["orchestration", "worker-read", "--dispatch", dId, "--source", "transcript", "--limit", "100", ...envArgs, "--json"], 20_000);
@@ -1650,22 +1931,27 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           lastEntries = collapseEntries(tr.result.entries);
           summary = lastAssistantTextFromEntries(lastEntries);
         }
+        const safeHandleForProgress =
+          opts.reportDevHandle && localWorktreePath
+            ? registerLocalWorktreeHandle(statePath, safeRepoId, localWorktreePath, workBranch, memoryHandles)
+            : opts.reportDevHandle
+              ? devWorktreeHandle
+              : undefined;
         await reportProgress({
           phaseStatus,
-          statusText: `${label}（状态：${st}）`,
+          statusText: sanitizeOrcaText(`${label}（状态：${st}）`),
           workBranch,
-          remoteDispatchId: dId,
-          remoteWorktreeRef: worktreeRef,
+          ...(opts.reportDevHandle ? { remoteDispatchId: dId, remoteWorktreeRef: safeHandleForProgress ?? null } : {}),
           session: lastOrcaSessionId
             ? {
                 orcaSessionId: lastOrcaSessionId,
                 sessionKind: "worker_dispatch",
-                worktreeName: worktreeSlug,
+                worktreeName: opts.worktreeName || worktreeSlug,
                 branch: workBranch,
-                agent: devAgent,
-                title: `[Worker] ${taskCtx.taskCode} ${taskCtx.title}`.slice(0, 200),
+                agent: opts.agent || devAgent,
+                title: sanitizeOrcaText(`[Worker] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
                 state: st === "succeeded" || st === "done" || st === "completed" ? "done" : "working",
-                lastSaid: summary.slice(0, 2000),
+                lastSaid: sanitizeOrcaText(summary).slice(0, 2000),
                 entries: lastEntries,
               }
             : null,
@@ -1673,14 +1959,14 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         if (["succeeded", "done", "completed", "settled"].includes(st)) {
           return {
             ok: true,
-            summary: redactSecrets(show.result?.summary || summary || "完成"),
+            summary: sanitizeOrcaText(show.result?.summary || summary || "完成"),
             orcaSessionId: lastOrcaSessionId || `worker-${dId}`,
             entries: lastEntries,
-            worktreeRef: show.result?.worktreeRef || show.result?.worktreePath || null,
+            worktreePath: localWorktreePath,
           };
         }
         if (["failed", "error", "aborted", "stopped", "canceled"].includes(st)) {
-          throw new Error(`${label} 执行失败：${redactSecrets(String(show.result?.error || show.result?.summary || st))}`);
+          throw new Error(`${label} 执行失败：${sanitizeOrcaText(String(show.result?.error || show.result?.summary || st))}`);
         }
         if (pollDelayMs > 0) await new Promise((r) => setTimeout(r, pollDelayMs));
       }
@@ -1692,11 +1978,10 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       if (cmd.commandType === "task.changes_requested" && dispatchId) {
         await reportProgress({ phaseStatus: "DEVELOPING", statusText: "正在唤醒原开发 Worker 执行增量修改…" });
         const followRes = await runOrca(
-          ["orchestration", "send", "--to", dispatchId, "--type", "followup", "--subject", `PR 修改意见 · ${taskCtx.taskCode}`, "--body-file", specTmp.filePath, ...envArgs, "--json"],
+          ["orchestration", "send", "--to", dispatchId, "--type", "followup", `--subject=PR 修改意见 · ${taskCtx.taskCode}`, "--body-file", specTmp.filePath, ...envArgs, "--json"],
           45_000,
         );
         if (!followRes.ok) {
-          // 若原 dispatch 已关闭，退化为在原分支拉起新 Worker
           dispatchId = null;
         }
       }
@@ -1709,9 +1994,9 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           "--worktree",
           "new-child",
           "--repo",
-          `id:${p.orcaRepoId}`,
+          `id:${safeRepoId}`,
           "--base-branch",
-          String(p.baseBranch || "main"),
+          safeBaseBranch,
           "--name",
           worktreeSlug,
           "--agent",
@@ -1721,15 +2006,24 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           "--json",
         ];
         const startRes = await runOrca(startArgs, 60_000);
-        if (!startRes.ok) throw new Error(`启动开发 Worker 失败：${startRes.error}`);
-        dispatchId = String(startRes.result?.dispatchId || startRes.result?.id || "");
-        if (!dispatchId) throw new Error("Orca 未返回有效的 dispatchId");
-        if (startRes.result?.worktreeRef || startRes.result?.worktreePath) {
-          worktreeRef = String(startRes.result.worktreeRef || startRes.result.worktreePath);
+        if (!startRes.ok) throw new Error(`启动开发 Worker 失败：${sanitizeOrcaText(startRes.error)}`);
+        dispatchId = assertSafeOrcaIdentifier(String(startRes.result?.dispatchId || startRes.result?.id || ""), "dispatchId");
+        if (startRes.result?.worktreePath || startRes.result?.worktreeRef) {
+          devWorktreePath = String(startRes.result.worktreePath || startRes.result.worktreeRef);
+          devWorktreeHandle = registerLocalWorktreeHandle(statePath, safeRepoId, devWorktreePath, workBranch, memoryHandles);
         }
       }
 
-      const devDone = await pollWorkerToSettle(dispatchId, "DEVELOPING", "开发 Worker 正在隔离 Worktree 编码与运行单测");
+      const devDone = await pollWorkerToSettle(dispatchId, "DEVELOPING", "开发 Worker 正在隔离 Worktree 编码与运行单测", {
+        initialPath: devWorktreePath,
+        reportDevHandle: true,
+        worktreeName: worktreeSlug,
+        agent: devAgent,
+      });
+      if (devDone.worktreePath) {
+        devWorktreePath = devDone.worktreePath;
+        devWorktreeHandle = registerLocalWorktreeHandle(statePath, safeRepoId, devWorktreePath, workBranch, memoryHandles);
+      }
       testSummary = devDone.summary.slice(0, 600);
       devSession = {
         orcaSessionId: devDone.orcaSessionId,
@@ -1737,24 +2031,24 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         worktreeName: worktreeSlug,
         branch: workBranch,
         agent: devAgent,
-        title: `[开发 Worker] ${taskCtx.taskCode} ${taskCtx.title}`.slice(0, 200),
+        title: sanitizeOrcaText(`[开发 Worker] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
         state: "done",
         lastSaid: devDone.summary.slice(0, 2000),
         entries: devDone.entries,
       };
 
-      // 独立只读 QA 挑刺复核（可开关；若 BLOCK 自动打回开发 Worker 修复一轮）
+      // 独立只读 QA 挑刺复核（完全隔离 qaWorktreePath，绝不覆盖外层 devWorktreePath）
       if (p.enableQaReview !== false) {
         await reportProgress({ phaseStatus: "QA_REVIEWING", statusText: "正在启动独立只读 QA 挑刺 Worker 核验代码与测试…" });
         const qaSpec = writeTempPromptFile(
           "qa-spec",
           [
-            `你是独立只读 QA 挑刺审核员。请仅只读审阅分支 ${workBranch} 相对 ${p.baseBranch} 的改动与测试，严禁修改代码。`,
+            `你是独立只读 QA 挑刺审核员。请仅只读审阅分支 ${workBranch} 相对 ${safeBaseBranch} 的改动与测试，严禁修改代码。`,
             `若存在阻断缺陷，回复中明确包含 "QA_VERDICT: BLOCK" 与问题清单；若通过，包含 "QA_VERDICT: PASS" 与核验摘要。`,
             formatTaskContextForPrompt(taskCtx, []),
           ].join("\n"),
         );
-        let qaWorktreeRef = null;
+        let qaWorktreePath = null;
         try {
           const qaStart = await runOrca(
             [
@@ -1764,7 +2058,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
               "--worktree",
               "new-child",
               "--repo",
-              `id:${p.orcaRepoId}`,
+              `id:${safeRepoId}`,
               "--base-branch",
               workBranch,
               "--name",
@@ -1780,17 +2074,22 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
             60_000,
           );
           if (qaStart.ok && (qaStart.result?.dispatchId || qaStart.result?.id)) {
-            const qaDispatchId = String(qaStart.result.dispatchId || qaStart.result.id);
-            qaWorktreeRef = qaStart.result.worktreeRef || qaStart.result.worktreePath || null;
-            const qaDone = await pollWorkerToSettle(qaDispatchId, "QA_REVIEWING", "独立只读 QA 挑刺 Worker 正在复核");
-            qaWorktreeRef = qaDone.worktreeRef || qaWorktreeRef;
+            const qaDispatchId = assertSafeOrcaIdentifier(String(qaStart.result.dispatchId || qaStart.result.id), "qaDispatchId");
+            qaWorktreePath = qaStart.result.worktreePath || qaStart.result.worktreeRef || null;
+            const qaDone = await pollWorkerToSettle(qaDispatchId, "QA_REVIEWING", "独立只读 QA 挑刺 Worker 正在复核", {
+              initialPath: qaWorktreePath,
+              reportDevHandle: false,
+              worktreeName: `${worktreeSlug}-qa`,
+              agent: "antigravity",
+            });
+            qaWorktreePath = qaDone.worktreePath || qaWorktreePath;
             qaSession = {
               orcaSessionId: qaDone.orcaSessionId,
               sessionKind: "worker_dispatch",
               worktreeName: `${worktreeSlug}-qa`,
               branch: workBranch,
               agent: "antigravity",
-              title: `[独立 QA] ${taskCtx.taskCode} ${taskCtx.title}`.slice(0, 200),
+              title: sanitizeOrcaText(`[独立 QA] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
               state: "done",
               lastSaid: qaDone.summary.slice(0, 2000),
               entries: qaDone.entries,
@@ -1800,10 +2099,19 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
               const fixTmp = writeTempPromptFile("qa-fix", `独立 QA 挑刺发现以下阻断项，请立即修复并复跑测试：\n\n${qaDone.summary}`);
               try {
                 await runOrca(
-                  ["orchestration", "send", "--to", dispatchId, "--type", "followup", "--subject", `QA 挑刺修复 · ${taskCtx.taskCode}`, "--body-file", fixTmp.filePath, ...envArgs, "--json"],
+                  ["orchestration", "send", "--to", dispatchId, "--type", "followup", `--subject=QA 挑刺修复 · ${taskCtx.taskCode}`, "--body-file", fixTmp.filePath, ...envArgs, "--json"],
                   45_000,
                 );
-                const fixed = await pollWorkerToSettle(dispatchId, "DEVELOPING", "开发 Worker 正在修复 QA 阻断项");
+                const fixed = await pollWorkerToSettle(dispatchId, "DEVELOPING", "开发 Worker 正在修复 QA 阻断项", {
+                  initialPath: devWorktreePath,
+                  reportDevHandle: true,
+                  worktreeName: worktreeSlug,
+                  agent: devAgent,
+                });
+                if (fixed.worktreePath) {
+                  devWorktreePath = fixed.worktreePath;
+                  devWorktreeHandle = registerLocalWorktreeHandle(statePath, safeRepoId, devWorktreePath, workBranch, memoryHandles);
+                }
                 testSummary = fixed.summary.slice(0, 600);
                 qaVerdict = "FIXED_AFTER_BLOCK";
                 qaSummary = `QA 首轮发现阻断项并已自动修复：${qaDone.summary.slice(0, 400)}`;
@@ -1817,19 +2125,28 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           }
         } finally {
           qaSpec.cleanup();
-          if (qaWorktreeRef && (!repoSetup.path || path.resolve(String(qaWorktreeRef)) !== path.resolve(String(repoSetup.path)))) {
-            await runOrca(["worktree", "rm", String(qaWorktreeRef), ...envArgs, "--json"], 20_000).catch(() => {});
+          if (qaWorktreePath) {
+            await safeRemoveChildWorktree({
+              candidatePath: qaWorktreePath,
+              mainRepoPath: repoSetup.path,
+              orcaRepoId: safeRepoId,
+              statePath,
+              memoryHandles,
+              runOrca,
+              envArgs,
+              trustedLocalPath: true,
+            }).catch(() => {});
           }
         }
       }
 
-      // 采集分支提交、推送远端并创建/更新 PR
+      // 采集开发分支提交、推送远端并创建/更新 PR（100% 使用开发 Worker 自己的 devWorktreePath）
       await reportProgress({ phaseStatus: "DEVELOPING", statusText: `正在推送分支 ${workBranch} 并创建/更新 Pull Request…` });
-      const activeGitPath = worktreeRef && fs.existsSync(String(worktreeRef)) ? String(worktreeRef) : repoSetup.path;
+      const activeGitPath = devWorktreePath && fs.existsSync(String(devWorktreePath)) ? String(devWorktreePath) : repoSetup.path;
       let gitInfo = { remotes: [], recentCommits: [] };
       if (activeGitPath) {
         gitInfo = await gitCollector(activeGitPath, { exec });
-        await exec("git", ["-C", activeGitPath, "push", "-u", "origin", workBranch], 45_000);
+        await exec("git", ["-C", activeGitPath, "push", "-u", "origin", "--", `refs/heads/${workBranch}:refs/heads/${workBranch}`], 45_000);
       }
 
       const prTitle = `${taskCtx.taskCode}: ${taskCtx.title}`;
@@ -1844,7 +2161,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       const pr = await createOrUpdatePullRequest({
         repoPath: activeGitPath,
         remotes: gitInfo.remotes || [],
-        baseBranch: String(p.baseBranch || "main"),
+        baseBranch: safeBaseBranch,
         workBranch,
         title: prTitle,
         body: prBody,
@@ -1860,11 +2177,11 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         prNumber: pr.prNumber ?? null,
         prUrl: pr.prUrl ?? null,
         prState: pr.prState ?? "OPEN",
-        testSummary: redactSecrets(pr.note ? `${testSummary}；${pr.note}` : testSummary),
+        testSummary: sanitizeOrcaText(pr.note ? `${testSummary}；${pr.note}` : testSummary),
         qaVerdict,
-        qaSummary: redactSecrets(qaSummary),
+        qaSummary: sanitizeOrcaText(qaSummary),
         remoteDispatchId: dispatchId,
-        remoteWorktreeRef: worktreeRef,
+        remoteWorktreeRef: devWorktreeHandle,
         session: devSession,
         qaSession,
       };
@@ -1874,13 +2191,16 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     }
   }
 
-  // ── 处理器 6：task.merge_requested（委托合并 PR + 可选双远端同步 + 自动清理临时 Worktree） ──
+  // ── 处理器 6：task.merge_requested（委托合并 PR + 可选双远端同步 + 三重防线自动清理临时 Worktree） ──
   if (cmd.commandType === "task.merge_requested") {
+    const safeRepoId = assertSafeOrcaIdentifier(p.orcaRepoId, "orcaRepoId");
+    const baseBranch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
+    const workBranch = p.workBranch ? assertSafeGitBranchName(p.workBranch, "工作分支") : "";
+    const safePrNumber = p.prNumber !== undefined && p.prNumber !== null ? assertSafePrNumber(p.prNumber) : null;
+
     await reportProgress({ phaseStatus: "MERGING", statusText: "正在校验目标仓库并准备执行合并…" });
-    const repoSetup = await resolveVerifiedRepoSetup(runOrca, envArgs, p.orcaRepoId);
+    const repoSetup = await resolveVerifiedRepoSetup(runOrca, envArgs, safeRepoId);
     const mainRepoPath = repoSetup.path ? String(repoSetup.path) : null;
-    const baseBranch = String(p.baseBranch || "main");
-    const workBranch = String(p.workBranch || "");
     const strategy = ["squash", "merge", "rebase"].includes(String(p.mergeStrategy)) ? String(p.mergeStrategy) : "squash";
 
     const gitInfo = mainRepoPath ? await gitCollector(mainRepoPath, { exec }) : { remotes: [] };
@@ -1890,13 +2210,13 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     let mergeCommitSha = null;
     let mergedViaApi = false;
 
-    if (ghRemote && p.prNumber) {
-      await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 gh pr merge #${p.prNumber}（${strategy}）合并…` });
+    if (ghRemote && safePrNumber) {
+      await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 gh pr merge #${safePrNumber}（${strategy}）合并…` });
       const flag = strategy === "rebase" ? "--rebase" : strategy === "merge" ? "--merge" : "--squash";
-      const mRes = await exec("gh", ["pr", "merge", String(p.prNumber), flag, "--delete-branch"], 45_000, mainRepoPath || undefined);
-      if (!mRes.ok) throw new Error(`GitHub PR #${p.prNumber} 合并失败：${redactSecrets(mRes.stderr || mRes.error || "")}`);
+      const mRes = await exec("gh", ["pr", "merge", flag, "--delete-branch", "--", String(safePrNumber)], 45_000, mainRepoPath || undefined);
+      if (!mRes.ok) throw new Error(`GitHub PR #${safePrNumber} 合并失败：${sanitizeOrcaText(mRes.stderr || mRes.error || "")}`);
       mergedViaApi = true;
-      const view = await exec("gh", ["pr", "view", String(p.prNumber), "--json", "mergeCommit"], 15_000, mainRepoPath || undefined);
+      const view = await exec("gh", ["pr", "view", "--json", "mergeCommit", "--", String(safePrNumber)], 15_000, mainRepoPath || undefined);
       if (view.ok) {
         try {
           mergeCommitSha = JSON.parse(view.stdout)?.mergeCommit?.oid || null;
@@ -1904,13 +2224,13 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           // ignore
         }
       }
-    } else if (fgRemote && p.prNumber && (ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN)) {
+    } else if (fgRemote && safePrNumber && (ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN)) {
       const fg = parseForgejoRemote(fgRemote);
       const token = ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN;
       if (fg) {
-        await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 Forgejo API 合并 PR #${p.prNumber}…` });
+        await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 Forgejo API 合并 PR #${safePrNumber}…` });
         const mergeRes = await fetchImpl(
-          `${fg.apiBase}/repos/${encodeURIComponent(fg.owner)}/${encodeURIComponent(fg.repo)}/pulls/${p.prNumber}/merge`,
+          `${fg.apiBase}/repos/${encodeURIComponent(fg.owner)}/${encodeURIComponent(fg.repo)}/pulls/${safePrNumber}/merge`,
           {
             method: "POST",
             headers: { Authorization: `token ${token}`, "Content-Type": "application/json", "User-Agent": USER_AGENT },
@@ -1918,7 +2238,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
             signal: AbortSignal.timeout(20_000),
           },
         );
-        if (!mergeRes.ok) throw new Error(`Forgejo PR #${p.prNumber} 合并失败（HTTP ${mergeRes.status}）`);
+        if (!mergeRes.ok) throw new Error(`Forgejo PR #${safePrNumber} 合并失败（HTTP ${mergeRes.status}）`);
         mergedViaApi = true;
         try {
           const data = await mergeRes.json();
@@ -1932,26 +2252,26 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     if (!mergedViaApi && mainRepoPath && workBranch) {
       await reportProgress({ phaseStatus: "MERGING", statusText: `正在本地合入 ${workBranch} → ${baseBranch} 并推送远端…` });
       const co = await exec("git", ["-C", mainRepoPath, "checkout", baseBranch], 20_000);
-      if (!co.ok) throw new Error(`切换基线分支 ${baseBranch} 失败：${co.stderr || co.error}`);
+      if (!co.ok) throw new Error(`切换基线分支 ${baseBranch} 失败：${sanitizeOrcaText(co.stderr || co.error || "")}`);
       const mergeArgs =
         strategy === "squash"
-          ? ["-C", mainRepoPath, "merge", "--squash", workBranch]
+          ? ["-C", mainRepoPath, "merge", "--squash", "--", `refs/heads/${workBranch}`]
           : strategy === "rebase"
-            ? ["-C", mainRepoPath, "merge", "--ff-only", workBranch]
-            : ["-C", mainRepoPath, "merge", "--no-ff", "-m", `Merge ${workBranch} into ${baseBranch}`, workBranch];
+            ? ["-C", mainRepoPath, "merge", "--ff-only", "--", `refs/heads/${workBranch}`]
+            : ["-C", mainRepoPath, "merge", "--no-ff", "-m", `Merge ${workBranch} into ${baseBranch}`, "--", `refs/heads/${workBranch}`];
       const mg = await exec("git", mergeArgs, 30_000);
-      if (!mg.ok) throw new Error(`合并分支 ${workBranch} 失败：${mg.stderr || mg.error}`);
+      if (!mg.ok) throw new Error(`合并分支 ${workBranch} 失败：${sanitizeOrcaText(mg.stderr || mg.error || "")}`);
       if (strategy === "squash") {
         await exec("git", ["-C", mainRepoPath, "commit", "-m", `feat(${p.taskCode || "oa"}): merge ${workBranch}`], 20_000);
       }
-      const pushRes = await exec("git", ["-C", mainRepoPath, "push", "origin", baseBranch], 45_000);
-      if (!pushRes.ok) throw new Error(`推送 ${baseBranch} 失败：${pushRes.stderr || pushRes.error}`);
+      const pushRes = await exec("git", ["-C", mainRepoPath, "push", "origin", "--", `refs/heads/${baseBranch}:refs/heads/${baseBranch}`], 45_000);
+      if (!pushRes.ok) throw new Error(`推送 ${baseBranch} 失败：${sanitizeOrcaText(pushRes.stderr || pushRes.error || "")}`);
     }
 
     let dualRemotesSynced = false;
     if (mainRepoPath) {
       if (mergedViaApi) {
-        await exec("git", ["-C", mainRepoPath, "fetch", "origin", baseBranch], 20_000);
+        await exec("git", ["-C", mainRepoPath, "fetch", "origin", "--", `refs/heads/${baseBranch}`], 20_000);
       }
       if (!mergeCommitSha) {
         const rev = await exec("git", ["-C", mainRepoPath, "rev-parse", "HEAD"], 10_000);
@@ -1960,36 +2280,45 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       if (p.syncDualRemotes && remotes.length > 1) {
         await reportProgress({ phaseStatus: "MERGING", statusText: "正在同步推送双远端目标分支…" });
         for (const rem of remotes) {
-          if (rem.name) await exec("git", ["-C", mainRepoPath, "push", rem.name, baseBranch], 45_000);
+          if (rem.name) {
+            const safeRemote = assertSafeRemoteName(rem.name);
+            await exec("git", ["-C", mainRepoPath, "push", safeRemote, "--", `refs/heads/${baseBranch}:refs/heads/${baseBranch}`], 45_000);
+          }
         }
         dualRemotesSynced = true;
       }
     }
 
-    // 自动安全清理该任务的临时开发 Worktree（强校验绝不是主仓库根目录）
+    // Major 6 三重安全校验清理该任务的临时开发 Worktree（仅接受可信句柄映射/受控 ps 清单 + realpath 严防删主仓/父目录/符号链接）
     let worktreeCleaned = false;
-    const wtRef = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
-    if (wtRef) {
-      const isMainRoot = mainRepoPath && path.resolve(wtRef) === path.resolve(mainRepoPath);
-      if (!isMainRoot) {
-        await reportProgress({ phaseStatus: "MERGING", statusText: "正在自动清理临时开发 Worktree…" });
-        const rmRes = await runOrca(["worktree", "rm", wtRef, ...envArgs, "--json"], 30_000);
-        worktreeCleaned = rmRes.ok;
-      }
+    const wtHandle = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
+    if (wtHandle) {
+      await reportProgress({ phaseStatus: "MERGING", statusText: "正在按安全防线核验并清理临时开发 Worktree…" });
+      worktreeCleaned = await safeRemoveChildWorktree({
+        handle: wtHandle,
+        mainRepoPath,
+        orcaRepoId: safeRepoId,
+        statePath,
+        memoryHandles,
+        runOrca,
+        envArgs,
+        trustedLocalPath: false,
+      });
     }
 
     return {
       mergeCommitSha,
       worktreeCleaned,
       dualRemotesSynced,
-      summary: `已通过 ${strategy} 策略完成合入${worktreeCleaned ? "并清理本地临时 Worktree" : ""}`,
+      summary: sanitizeOrcaText(`已通过 ${strategy} 策略完成合入${worktreeCleaned ? "并清理本地临时 Worktree" : ""}`),
     };
   }
 
   // ── 处理器 7：task.cancel_requested（中止活跃 Worker） ──
   if (cmd.commandType === "task.cancel_requested") {
     if (p.remoteDispatchId) {
-      await runOrca(["orchestration", "worker-stop", "--dispatch", String(p.remoteDispatchId), ...envArgs, "--json"], 20_000).catch(() => {});
+      const safeDispatch = assertSafeOrcaIdentifier(String(p.remoteDispatchId), "remoteDispatchId");
+      await runOrca(["orchestration", "worker-stop", "--dispatch", safeDispatch, ...envArgs, "--json"], 20_000).catch(() => {});
     }
     return { canceled: true };
   }
@@ -2095,7 +2424,11 @@ export async function runSync(opts, io = {}) {
     return 3;
   }
 
-  writeSecureJson(stateFile, nextCache);
+  const latestState = readJsonFileSafe(stateFile) || {};
+  writeSecureJson(stateFile, {
+    ...nextCache,
+    ...(latestState.worktreeHandles ? { worktreeHandles: latestState.worktreeHandles } : {}),
+  });
   writeSecureJson(opts.configPath, { ...cfg, lastSyncedAt: res.data?.syncedAt || new Date().toISOString() });
   out(
     `[OA Orca Bridge] 同步成功（${((Date.now() - started) / 1000).toFixed(1)}s）：主机 ${res.data?.hostsUpserted ?? hostCount} · 仓库 ${res.data?.reposUpserted ?? repoCount} · Bot ${res.data?.botsUpserted ?? botCount} · 会话 ${res.data?.sessionsUpserted ?? sessionCount}`,
@@ -2145,7 +2478,13 @@ export async function runCommandsOnce(opts, io = {}) {
   if (commands.length === 0) return 0;
 
   const orcaBin = resolveOrcaBin(io.env ?? process.env, io.platform ?? process.platform, opts.orcaBin);
-  const ctxConfig = { url: cfg.url, token: cfg.token, orcaBin, forgejoToken: cfg.forgejoToken };
+  const ctxConfig = {
+    url: cfg.url,
+    token: cfg.token,
+    orcaBin,
+    forgejoToken: cfg.forgejoToken,
+    statePath: opts.configPath ? statePathForConfig(opts.configPath) : null,
+  };
 
   for (const cmd of commands) {
     out(`[OA Orca Bridge] 认领指令 ${cmd.id}（${cmd.commandType}）`);
@@ -2183,7 +2522,7 @@ export async function runCommandsOnce(opts, io = {}) {
         out(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行完成`);
       }
     } catch (e) {
-      const msg = redactSecrets(e instanceof Error ? e.message : String(e));
+      const msg = sanitizeOrcaText(e instanceof Error ? e.message : String(e));
       err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行失败：${msg}`);
       await postJson(
         `${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/fail`,

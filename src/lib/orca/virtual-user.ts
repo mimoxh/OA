@@ -282,7 +282,7 @@ export async function getProjectOrcaDispatchOptions(
     bots: [],
   };
   if (!(await isOrcaPluginEnabled(client))) return empty;
-  if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return { ...empty, enabled: true };
+  if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) return { ...empty, enabled: true };
   if (!(await canViewProject(user, projectId, client))) return { ...empty, enabled: true };
 
   const [bindings, projectBots] = await Promise.all([

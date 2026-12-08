@@ -10,7 +10,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ taskId: str
   try {
     const node = await authenticateBridgeNode(db, req.headers.get("authorization"));
     const { taskId, attachmentId } = await ctx.params;
-    return await streamBridgeTaskAttachment(db, node, taskId, attachmentId);
+    const commandId = req.nextUrl.searchParams.get("commandId");
+    return await streamBridgeTaskAttachment(db, node, taskId, attachmentId, commandId);
   } catch (err) {
     return orcaErrorResponse(err);
   }

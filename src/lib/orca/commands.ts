@@ -18,7 +18,7 @@ import {
   validateOutboundUrl,
 } from "@/lib/im/webhook-crypto";
 import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
-import { redactOptional, redactSecrets } from "./redact";
+import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 
 export const DEFAULT_COMMAND_LEASE_MS = 5 * 60_000;
@@ -101,6 +101,7 @@ export async function triggerWakeWebhook(
     const f = opts.fetchImpl ?? globalThis.fetch;
     const res = await f(plainUrl, {
       method: "POST",
+      redirect: "manual",
       headers: {
         "Content-Type": "application/json",
         "User-Agent": "oa-orca-plugin/2.0",
@@ -113,6 +114,7 @@ export async function triggerWakeWebhook(
       }),
       signal: AbortSignal.timeout(WAKE_WEBHOOK_TIMEOUT_MS),
     });
+    if (res.status >= 300 && res.status < 400) return false;
     return res.ok;
   } catch {
     return false;
@@ -383,16 +385,14 @@ export async function upsertIncrementalSession(
     botId = bot?.id ?? null;
   }
 
-  const cleanTitle = redactSecrets((input.title?.trim() || "Orca 会话")).slice(0, 300);
+  const cleanTitle = sanitizeOrcaText(input.title?.trim() || "Orca 会话").slice(0, 300);
   const cleanWorktree = input.worktreeName ? sanitizeDisplayName(input.worktreeName, "workspace") : null;
-  const rawBranch = input.branch ? input.branch.replace(/^refs\/heads\//, "") : null;
-  const cleanBranch = rawBranch && !looksLikeHostPath(rawBranch) ? redactSecrets(rawBranch).slice(0, 200) : null;
-  const cleanAsked = redactOptional(input.lastAsked)?.slice(0, 2000) ?? null;
-  const cleanSaid = redactOptional(input.lastSaid)?.slice(0, 2000) ?? null;
+  const rawBranch = input.branch ? input.branch.trim().replace(/^refs\/heads\//, "") : null;
+  const cleanBranch = rawBranch && isSafeGitBranchName(rawBranch) && !looksLikeHostPath(rawBranch) ? sanitizeOrcaText(rawBranch).slice(0, 200) : null;
+  const cleanAsked = sanitizeOrcaOptional(input.lastAsked)?.slice(0, 2000) ?? null;
+  const cleanSaid = sanitizeOrcaOptional(input.lastSaid)?.slice(0, 2000) ?? null;
 
   const existing = await client.orcaSession.findUnique({ where: { sessionKey }, select: { id: true, sharedProjectId: true } });
-
-  const messageCount = input.entries ? input.entries.filter((e) => (e.kind ?? "message") === "message").length : undefined;
 
   const row = await client.orcaSession.upsert({
     where: { sessionKey },
@@ -405,11 +405,11 @@ export async function upsertIncrementalSession(
       repoId: input.repoId ?? null,
       worktreeName: cleanWorktree,
       branch: cleanBranch,
-      agent: input.agent ? redactSecrets(input.agent).slice(0, 60) : null,
+      agent: input.agent ? sanitizeOrcaText(input.agent).slice(0, 60) : null,
       title: cleanTitle,
       state: input.state ?? "waiting",
       isHomeChat: false,
-      messageCount: messageCount ?? 0,
+      messageCount: input.entries ? input.entries.filter((e) => (e.kind ?? "message") === "message").length : 0,
       lastAsked: cleanAsked,
       lastSaid: cleanSaid,
       lastActivityAt: now,
@@ -423,10 +423,9 @@ export async function upsertIncrementalSession(
       ...(input.repoId ? { repoId: input.repoId } : {}),
       ...(cleanWorktree ? { worktreeName: cleanWorktree } : {}),
       ...(cleanBranch ? { branch: cleanBranch } : {}),
-      ...(input.agent ? { agent: redactSecrets(input.agent).slice(0, 60) } : {}),
+      ...(input.agent ? { agent: sanitizeOrcaText(input.agent).slice(0, 60) } : {}),
       ...(input.title ? { title: cleanTitle } : {}),
       ...(input.state ? { state: input.state } : {}),
-      ...(messageCount !== undefined ? { messageCount } : {}),
       ...(cleanAsked !== null ? { lastAsked: cleanAsked } : {}),
       ...(cleanSaid !== null ? { lastSaid: cleanSaid } : {}),
       lastActivityAt: now,
@@ -435,11 +434,11 @@ export async function upsertIncrementalSession(
   });
 
   if (input.entries && input.entries.length > 0) {
-    const keptSeqs: number[] = [];
+    // Minor 13：严格增量追加/更新，绝不删除早于窗口的历史 OrcaSessionEntry
     for (const e of input.entries.slice(0, 500)) {
       const kind = e.kind === "tool_group" ? "tool_group" : "message";
       const role = e.role === "user" ? "user" : "assistant";
-      const cleanContent = redactSecrets(e.content ?? "").slice(0, 100_000);
+      const cleanContent = sanitizeOrcaText(e.content ?? "").slice(0, 100_000);
       const fp = entryFp(e.seq, kind, role, cleanContent);
       const occurredAt = e.occurredAt ? new Date(e.occurredAt) : null;
       const safeDate = occurredAt && !Number.isNaN(occurredAt.getTime()) ? occurredAt : null;
@@ -462,28 +461,20 @@ export async function upsertIncrementalSession(
           occurredAt: safeDate,
         },
       });
-      keptSeqs.push(e.seq);
     }
-    if (keptSeqs.length > 0) {
-      await client.orcaSessionEntry.deleteMany({
-        where: { sessionId: row.id, seq: { notIn: keptSeqs } },
-      });
-    }
+    const totalMessages = await client.orcaSessionEntry.count({
+      where: { sessionId: row.id, kind: "message" },
+    });
+    await client.orcaSession.update({
+      where: { id: row.id },
+      data: { messageCount: totalMessages },
+    });
   }
 
   return { id: row.id, orcaSessionId: row.orcaSessionId };
 }
 
-/** 递归净化任意 JSON 结果中的敏感凭据与误带宿主机路径的字段 */
+/** 递归净化任意 JSON 结果中的敏感凭据与宿主机路径 */
 export function redactJsonValue(val: unknown): unknown {
-  if (typeof val === "string") return redactSecrets(val);
-  if (Array.isArray(val)) return val.map(redactJsonValue);
-  if (val && typeof val === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      out[k] = redactJsonValue(v);
-    }
-    return out;
-  }
-  return val;
+  return sanitizeOrcaJsonValue(val);
 }

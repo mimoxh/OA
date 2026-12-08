@@ -16,6 +16,9 @@ export type AdminActor = { id: string; permissions: readonly string[]; dataScope
 export const MANAGE_SUPER_ADMIN_ERROR = "只有超级管理员可以管理超级管理员账号";
 export const GRANT_SUPER_ADMIN_ERROR = "只有超级管理员可以授予或移除超级管理员角色";
 export const SUPER_ADMIN_ROLE_LOCKED_ERROR = "超级管理员角色为系统内置，权限与数据范围不能修改";
+/** 系统内置机器人影子账号专用角色（严禁手动分配给人类成员） */
+export const SYSTEM_BOT_ROLE_KEYS = ["webhook_bot", "ai_bot", "orca_bot"] as const;
+const SYSTEM_BOT_ROLE_KEY_SET = new Set<string>(SYSTEM_BOT_ROLE_KEYS);
 
 const label = (p: string) => PERMISSION_LABELS[p] ?? p;
 
@@ -24,8 +27,13 @@ export async function assertCanManageUser(client: DbClient, actor: AdminActor, t
   if (await isUserSuperAdmin(client, targetUserId)) throw new Error(MANAGE_SUPER_ADMIN_ERROR);
 }
 
-/** 授予角色前校验：超级管理员角色仅超级管理员可授予；分级管理员不能授予自己没有的后台权限 */
+/** 授予角色前校验：系统机器人角色禁止授予人类成员；超级管理员角色仅超级管理员可授予；分级管理员不能授予自己没有的后台权限 */
 export function assertRolesGrantable(actor: AdminActor, roles: readonly RoleRecord[]) {
+  for (const r of roles) {
+    if (SYSTEM_BOT_ROLE_KEY_SET.has(r.key)) {
+      throw new Error(`角色「${r.name}」为系统机器人影子账号专用，不能分配给普通成员`);
+    }
+  }
   if (actor.superAdmin) return;
   for (const r of roles) {
     if (r.key === SUPER_ADMIN_ROLE_KEY || roleIsSuperAdmin(r)) throw new Error(GRANT_SUPER_ADMIN_ERROR);

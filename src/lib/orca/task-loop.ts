@@ -43,6 +43,7 @@ import {
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
   canApproveOrMergeOrcaTask,
+  hasOrcaAdmin,
   hasOrcaDispatch,
   hasOrcaView,
   isOrcaPluginEnabled,
@@ -50,7 +51,15 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { redactOptional, redactSecrets } from "./redact";
+import {
+  assertSafeGitBranchName,
+  isSafeGitBranchName,
+  isSafeOrcaIdentifier,
+  isSafePrNumber,
+  sanitizeOrcaJsonValue,
+  sanitizeOrcaOptional,
+  sanitizeOrcaText,
+} from "./redact";
 import { safeExternalWebUrl } from "./remotes";
 import {
   looksLikeHostPath,
@@ -65,6 +74,7 @@ import {
   parsePlanQuestionsJson,
   parseRemotesJson,
   safeJsonObject,
+  sanitizeWorktreeId,
   type OrcaCommit,
   type OrcaExecutionMode,
   type OrcaMergeStrategy,
@@ -158,7 +168,7 @@ export async function getTaskOrcaRun(
           virtualUser: { select: { userId: true } },
         },
       },
-      sourceSession: { select: { id: true, title: true } },
+      sourceSession: { select: { id: true, title: true, sharedProjectId: true } },
       events: { orderBy: { createdAt: "asc" }, take: 120 },
     },
   });
@@ -181,9 +191,9 @@ export async function getTaskOrcaRun(
     id: e.id,
     kind: e.kind,
     planVersion: e.planVersion,
-    title: e.title,
-    bodyMarkdown: e.bodyMarkdown,
-    payload: safeJsonObject(e.payloadJson),
+    title: sanitizeOrcaText(e.title),
+    bodyMarkdown: sanitizeOrcaOptional(e.bodyMarkdown),
+    payload: safeJsonObject(e.payloadJson) ? (sanitizeOrcaJsonValue(safeJsonObject(e.payloadJson)) as Record<string, unknown>) : null,
     actorUserId: e.actorUserId,
     actorUserName: e.actorUserId ? (actorNames.get(e.actorUserId) ?? null) : null,
     actorBotId: e.actorBotId,
@@ -199,8 +209,8 @@ export async function getTaskOrcaRun(
       return {
         version: e.planVersion!,
         title: e.title,
-        refinedSpecMarkdown: typeof p.refinedSpecMarkdown === "string" ? p.refinedSpecMarkdown : null,
-        planMarkdown: typeof p.planMarkdown === "string" ? p.planMarkdown : e.bodyMarkdown,
+        refinedSpecMarkdown: typeof p.refinedSpecMarkdown === "string" ? sanitizeOrcaText(p.refinedSpecMarkdown) : null,
+        planMarkdown: typeof p.planMarkdown === "string" ? sanitizeOrcaText(p.planMarkdown) : e.bodyMarkdown,
         questions: parsePlanQuestionsJson(typeof p.questionsJson === "string" ? p.questionsJson : JSON.stringify(p.questions ?? [])),
         createdAt: e.createdAt,
         actorBotName: e.actorBotName,
@@ -210,6 +220,9 @@ export async function getTaskOrcaRun(
 
   const consultations = events.filter((e) => e.kind === "bot_consult");
   const canDispatch = canEdit && hasOrcaDispatch(user);
+  // Major 7 防线：非 orca:admin 仅当来源会话已共享到当前项目时才可见 sourceSession 标题与入口
+  const sourceSessionVisible =
+    !!run.sourceSession && (hasOrcaAdmin(user) || run.sourceSession.sharedProjectId === run.projectId);
 
   return {
     id: run.id,
@@ -220,29 +233,33 @@ export async function getTaskOrcaRun(
     baseBranch: run.baseBranch,
     workBranch: run.workBranch,
     executionMode: normalizeExecutionMode(run.executionMode),
-    acceptanceNotes: run.acceptanceNotes,
+    acceptanceNotes: sanitizeOrcaOptional(run.acceptanceNotes),
     includeDocsAndAttachments: run.includeDocsAndAttachments,
-    sourceSessionId: run.sourceSessionId,
-    sourceSessionTitle: run.sourceSession?.title ?? null,
+    sourceSessionId: sourceSessionVisible ? run.sourceSessionId : null,
+    sourceSessionTitle: sourceSessionVisible ? sanitizeOrcaOptional(run.sourceSession?.title ?? null) : null,
     status: normalizeRunStatus(run.status),
-    statusText: run.statusText,
+    statusText: sanitizeOrcaOptional(run.statusText),
     statusUpdatedAt: run.statusUpdatedAt?.toISOString() ?? null,
     currentPlanVersion: run.currentPlanVersion,
-    refinedSpecMarkdown: run.refinedSpecMarkdown,
-    planMarkdown: run.planMarkdown,
-    questions: parsePlanQuestionsJson(run.questionsJson),
+    refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
+    planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
+    questions: sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
     answers: parsePlanAnswersJson(run.answersJson),
-    commits: parseCommitsJson(run.commitShasJson),
+    commits: parseCommitsJson(run.commitShasJson).map((c) => ({
+      ...c,
+      message: sanitizeOrcaText(c.message),
+      author: sanitizeOrcaOptional(c.author),
+    })),
     prNumber: run.prNumber,
     prUrl: safeExternalWebUrl(run.prUrl),
     prState: run.prState,
-    testSummary: run.testSummary,
+    testSummary: sanitizeOrcaOptional(run.testSummary),
     qaVerdict: run.qaVerdict,
-    qaSummary: run.qaSummary,
+    qaSummary: sanitizeOrcaOptional(run.qaSummary),
     mergeStrategy: run.mergeStrategy ? normalizeMergeStrategy(run.mergeStrategy) : null,
     mergeCommitSha: run.mergeCommitSha,
     worktreeCleaned: run.worktreeCleaned,
-    lastError: run.lastError,
+    lastError: sanitizeOrcaOptional(run.lastError),
     planSessionId: run.planSessionId,
     devSessionId: run.devSessionId,
     qaSessionId: run.qaSessionId,
@@ -285,7 +302,21 @@ const dispatchTaskSchema = z.object({
   sourceSessionId: z.string().min(1).nullish(),
   /** false 表示仅保存 DRAFT 配置，不立即入队触发 */
   startNow: z.boolean().optional().default(true),
+  /** 已 MERGED 的任务仅限项目管理员/创建人显式开启新一轮时可传 true */
+  allowRestartAfterMerged: z.boolean().optional().default(false),
 });
+
+const PROTECTED_RUN_STATUSES = new Set<OrcaRunStatus>([
+  "QUEUED",
+  "PLANNING",
+  "AWAITING_APPROVAL",
+  "DEVELOPING",
+  "QA_REVIEWING",
+  "PR_READY",
+  "CHANGES_REQUESTED",
+  "MERGING",
+  "MERGED",
+]);
 
 export type DispatchTaskToOrcaInput = z.input<typeof dispatchTaskSchema>;
 
@@ -377,18 +408,69 @@ export async function dispatchTaskToOrca(
 
   const repo = chosenBinding.repo;
   const bot = chosenProjectBot.bot;
-  const baseBranch = (v.baseBranch?.trim() || chosenBinding.targetBranch || repo.defaultBranch || repo.currentBranch || "main").slice(0, 120);
+  const rawBaseBranch = v.baseBranch?.trim() || chosenBinding.targetBranch || repo.defaultBranch || repo.currentBranch || "main";
+  let baseBranch: string;
+  try {
+    baseBranch = assertSafeGitBranchName(rawBaseBranch, "基线分支");
+  } catch (e) {
+    throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "基线分支名不合法");
+  }
   const executionMode: OrcaExecutionMode = v.executionMode ?? normalizeExecutionMode(chosenBinding.defaultExecutionMode);
-  const acceptanceNotes = redactOptional(v.acceptanceNotes?.trim() || null);
+  const acceptanceNotes = sanitizeOrcaOptional(v.acceptanceNotes?.trim() || null);
 
-  // 校验可选 sourceSessionId（必须当前用户可见）
+  // Blocker 3 防线 A：严禁通过普通 dispatch 静默覆写待拍板/活跃/已合并的 TaskOrcaRun
+  const existingRun = await client.taskOrcaRun.findUnique({
+    where: { taskId: task.id },
+    select: { id: true, status: true },
+  });
+  if (existingRun) {
+    const curStatus = normalizeRunStatus(existingRun.status);
+    if (PROTECTED_RUN_STATUSES.has(curStatus)) {
+      if (curStatus === "MERGED" && v.allowRestartAfterMerged) {
+        await assertCanApproveOrMergeOrcaTask(client, user, task, "restart_merged_run");
+      } else {
+        await recordOrcaDeniedAudit(
+          client,
+          user,
+          "orca_task_run",
+          task.id,
+          `拦截重复/越权覆写处于 ${curStatus} 状态的 TaskOrcaRun（请先由负责人中止或走审批流程）`,
+        );
+        throw new OrcaPluginError(
+          409,
+          "run_already_active",
+          `当前任务研发流程处于「${curStatus}」状态，不可通过派单覆写；如需重跑请先由项目管理员或任务创建人中止`,
+        );
+      }
+    }
+  }
+
+  // Blocker 3 防线 B：DIRECT_DEVELOP 跳过人工方案审批等价于提前拍板，仅限项目管理员或任务创建人
+  if (executionMode === "DIRECT_DEVELOP") {
+    await assertCanApproveOrMergeOrcaTask(client, user, task, "direct_develop");
+  }
+
+  // Major 7 防线：校验可选 sourceSessionId（非 orca:admin 严禁关联未共享到当前项目的私人会话）
   let validSourceSessionId: string | null = null;
   if (v.sourceSessionId) {
     const ss = await client.orcaSession.findUnique({
       where: { id: v.sourceSessionId },
       select: { id: true, sharedProjectId: true },
     });
-    if (ss) validSourceSessionId = ss.id;
+    if (!ss) {
+      throw new OrcaPluginError(404, "not_found", "指定的来源 Orca 会话不存在");
+    }
+    if (!hasOrcaAdmin(user) && ss.sharedProjectId !== task.projectId) {
+      await recordOrcaDeniedAudit(
+        client,
+        user,
+        "orca_session",
+        ss.id,
+        `越权拦截：非管理员尝试将未共享到项目 ${task.projectId} 的会话 ${ss.id} 绑定为任务来源会话`,
+      );
+      throw new OrcaPluginError(403, "forbidden", "无权关联未共享给当前项目的 Orca 会话");
+    }
+    validSourceSessionId = ss.id;
   }
 
   const virtualUser = await ensureOrcaBotVirtualUser(client, bot);
@@ -631,10 +713,10 @@ export async function submitPlanFeedback(
   const cleanAnswers = {
     answers: parsed.data.answers.map((a) => ({
       questionId: a.questionId,
-      selected: a.selected.map((s) => redactSecrets(s)),
-      note: redactOptional(a.note ?? null),
+      selected: a.selected.map((s) => sanitizeOrcaText(s)),
+      note: sanitizeOrcaOptional(a.note ?? null),
     })),
-    extraFeedback: redactOptional(parsed.data.extraFeedback ?? null),
+    extraFeedback: sanitizeOrcaOptional(parsed.data.extraFeedback ?? null),
     submittedById: user.id,
     submittedByName: user.name ?? "负责人",
     submittedAt: new Date().toISOString(),
@@ -662,7 +744,7 @@ export async function submitPlanFeedback(
       kind: "plan_feedback",
       planVersion: run.currentPlanVersion || 1,
       title: `负责人提交方案反馈（针对 v${Math.max(1, run.currentPlanVersion)}）`,
-      bodyMarkdown: redactSecrets(bodyMd),
+      bodyMarkdown: sanitizeOrcaText(bodyMd),
       payloadJson: JSON.stringify(cleanAnswers),
       actorUserId: user.id,
     },
@@ -716,7 +798,7 @@ export async function approvePlanAndDevelop(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "approvePlan");
-  if (!["AWAITING_APPROVAL", "DRAFT", "FAILED"].includes(run.status)) {
+  if (!["AWAITING_APPROVAL", "DRAFT", "FAILED", "CANCELED"].includes(run.status)) {
     throw new OrcaPluginError(409, "invalid_state", `当前状态为 ${run.status}，无法执行方案拍板`);
   }
 
@@ -728,10 +810,10 @@ export async function approvePlanAndDevelop(
     ? {
         answers: parsed.data.answers.map((a) => ({
           questionId: a.questionId,
-          selected: a.selected.map((s) => redactSecrets(s)),
-          note: redactOptional(a.note ?? null),
+          selected: a.selected.map((s) => sanitizeOrcaText(s)),
+          note: sanitizeOrcaOptional(a.note ?? null),
         })),
-        extraFeedback: redactOptional(parsed.data.extraFeedback ?? null),
+        extraFeedback: sanitizeOrcaOptional(parsed.data.extraFeedback ?? null),
         submittedById: user.id,
         submittedByName: user.name ?? "负责人",
         submittedAt: new Date().toISOString(),
@@ -768,7 +850,7 @@ export async function approvePlanAndDevelop(
       kind: "plan_approved",
       planVersion: run.currentPlanVersion || 1,
       title: `已拍板确认方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开发`,
-      bodyMarkdown: redactSecrets(bodyMd),
+      bodyMarkdown: sanitizeOrcaText(bodyMd),
       payloadJson: cleanAnswers ? JSON.stringify(cleanAnswers) : null,
       actorUserId: user.id,
     },
@@ -899,7 +981,7 @@ export async function requestBotConsult(
     run = created;
   }
 
-  const cleanPrompt = redactSecrets(parsed.data.prompt);
+  const cleanPrompt = sanitizeOrcaText(parsed.data.prompt);
   await client.taskOrcaEvent.create({
     data: {
       runId: run.id,
@@ -974,7 +1056,7 @@ export async function requestChangesOnPr(
 
   const parsed = requestChangesSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "请填写修改要求");
-  const cleanFeedback = redactSecrets(parsed.data.feedback);
+  const cleanFeedback = sanitizeOrcaText(parsed.data.feedback);
   const now = new Date();
   const statusText = "已打回修改，正在唤醒原开发 Worktree 增量更新 PR…";
 
@@ -1273,12 +1355,30 @@ export type BridgeTaskContextDTO = {
   }[];
 };
 
-async function assertBridgeNodeCanAccessTaskRun(
+async function assertBridgeNodeActiveTaskCommand(
   client: DbClient,
   node: { id: string },
   taskId: string,
+  commandId: string | null | undefined,
 ) {
   await assertOrcaPluginEnabled(client);
+  const cid = typeof commandId === "string" ? commandId.trim() : "";
+  if (!cid || !isSafeOrcaIdentifier(cid)) {
+    throw new OrcaPluginError(403, "command_required", "拉取任务上下文或附件必须携带当前正在执行的有效 commandId");
+  }
+  const cmd = await client.orcaCommand.findFirst({
+    where: {
+      id: cid,
+      nodeId: node.id,
+      taskId,
+      status: { in: ["CLAIMED", "RUNNING"] },
+    },
+    select: { id: true, commandType: true, requestedById: true },
+  });
+  if (!cmd) {
+    throw new OrcaPluginError(403, "forbidden", "指定的指令不属于当前 Bridge 节点、任务不匹配或已结束");
+  }
+
   const run = await client.taskOrcaRun.findUnique({
     where: { taskId },
     include: {
@@ -1298,25 +1398,19 @@ async function assertBridgeNodeCanAccessTaskRun(
   if (!run || !run.task.project) {
     throw new OrcaPluginError(404, "not_found", "未找到该任务的活跃 Orca 研发流程");
   }
-  const nodeAllowed =
-    run.targetRepo.host.nodeId === node.id ||
-    run.assignedBot.host.nodeId === node.id ||
-    (await client.orcaCommand.count({ where: { taskId, nodeId: node.id } })) > 0;
-  if (!nodeAllowed) {
-    throw new OrcaPluginError(403, "forbidden", "当前 Bridge 节点无权访问该任务上下文");
-  }
-  return run;
+  return { run, cmd };
 }
 
 export async function buildBridgeTaskContext(
   client: DbClient,
   node: { id: string },
   taskId: string,
+  commandId: string | null | undefined,
 ): Promise<BridgeTaskContextDTO> {
-  const run = await assertBridgeNodeCanAccessTaskRun(client, node, taskId);
+  const { run, cmd } = await assertBridgeNodeActiveTaskCommand(client, node, taskId, commandId);
   const task = run.task;
 
-  const [comments, rawAttachments] = await Promise.all([
+  const [comments, rawAttachments, descEditAudits] = await Promise.all([
     client.comment.findMany({
       where: { targetType: "task", targetId: task.id },
       orderBy: { createdAt: "desc" },
@@ -1329,13 +1423,30 @@ export async function buildBridgeTaskContext(
           orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
         })
       : Promise.resolve([]),
+    run.includeDocsAndAttachments
+      ? client.auditLog.findMany({
+          where: { entityType: "task", entityId: task.id, action: "updated", detail: "更新了描述", userId: { not: null } },
+          select: { userId: true },
+          distinct: ["userId"],
+          take: 20,
+        })
+      : Promise.resolve([]),
   ]);
 
-  // 收集显式关联云文档 + 任务描述中的站内 /docs/<id> 链接
+  // 收集显式关联云文档 + 任务描述中的站内 /docs/<id> 链接，并追踪每篇文档的附件添加人
   const docIds = new Set<string>();
+  const docAttachmentCreators = new Map<string, Set<string>>();
   if (run.includeDocsAndAttachments) {
     for (const att of rawAttachments) {
-      if (att.kind === "DOC" && att.docId) docIds.add(att.docId);
+      if (att.kind === "DOC" && att.docId) {
+        docIds.add(att.docId);
+        let s = docAttachmentCreators.get(att.docId);
+        if (!s) {
+          s = new Set<string>();
+          docAttachmentCreators.set(att.docId, s);
+        }
+        if (att.createdById) s.add(att.createdById);
+      }
     }
     if (task.description) {
       for (const seg of splitDocLinks(task.description)) {
@@ -1344,38 +1455,74 @@ export async function buildBridgeTaskContext(
     }
   }
 
-  // 安全铁律：必须以触发人/任务报告人的真实云文档权限逐篇校验 getDocAccess().canRead
-  const permissionUserId = run.triggeredById || task.reporterId;
-  const docUser = await loadDocUser(permissionUserId, client);
+  // Blocker 2 混淆代理人防线：最小权限交集 ACL
+  // 必须确保 [当前 command.requestedById, run.triggeredById, task.reporterId, 所有编辑过描述的成员, 文档附件创建人]
+  // 全员均具备 getDocAccess().canRead；任意一人无权即拒绝导出（0 标题、0 正文）
+  const baseReaderIds = new Set<string>();
+  if (cmd.requestedById) baseReaderIds.add(cmd.requestedById);
+  if (run.triggeredById) baseReaderIds.add(run.triggeredById);
+  if (task.reporterId) baseReaderIds.add(task.reporterId);
+  for (const a of descEditAudits) {
+    if (a.userId) baseReaderIds.add(a.userId);
+  }
+
+  const docUserCache = new Map<string, Awaited<ReturnType<typeof loadDocUser>>>();
+  const getCachedDocUser = async (uid: string) => {
+    if (!docUserCache.has(uid)) {
+      docUserCache.set(uid, await loadDocUser(uid, client));
+    }
+    return docUserCache.get(uid) ?? null;
+  };
 
   const docs: BridgeTaskDocContext[] = [];
   for (const docId of docIds) {
-    if (!docUser) {
+    if (!cmd.requestedById) {
       docs.push({ docId, skipped: "no_access" });
       continue;
     }
-    const access = await getDocAccess(docUser, docId, client);
-    if (!access || access.doc.deletedAt || !access.canRead || access.doc.kind === "row") {
+    const requiredReaders = new Set<string>(baseReaderIds);
+    const creators = docAttachmentCreators.get(docId);
+    if (creators) {
+      for (const uid of creators) requiredReaders.add(uid);
+    }
+
+    let allowedAccess: Awaited<ReturnType<typeof getDocAccess>> = null;
+    let allCanRead = requiredReaders.size > 0;
+    for (const uid of requiredReaders) {
+      const du = await getCachedDocUser(uid);
+      if (!du) {
+        allCanRead = false;
+        break;
+      }
+      const access = await getDocAccess(du, docId, client);
+      if (!access || access.doc.deletedAt || !access.canRead || access.doc.kind === "row") {
+        allCanRead = false;
+        break;
+      }
+      if (!allowedAccess) allowedAccess = access;
+    }
+
+    if (!allCanRead || !allowedAccess) {
       // 严禁泄露无权文档标题或任何正文
       docs.push({ docId, skipped: "no_access" });
       continue;
     }
     let body = "";
-    if (access.doc.kind === "file") {
-      body = access.doc.text || "";
+    if (allowedAccess.doc.kind === "file") {
+      body = allowedAccess.doc.text || "";
     } else {
       try {
-        body = docToMarkdown(parseContent(access.doc.content), { title: access.doc.title });
+        body = docToMarkdown(parseContent(allowedAccess.doc.content), { title: allowedAccess.doc.title });
       } catch {
-        body = extractText(parseContent(access.doc.content));
+        body = extractText(parseContent(allowedAccess.doc.content));
       }
     }
-    const clean = redactSecrets(body);
+    const clean = sanitizeOrcaText(body);
     const truncated = clean.length > MAX_DOC_CONTENT_CHARS;
     docs.push({
       docId,
-      title: redactSecrets(access.doc.title || "无标题文档"),
-      kind: access.doc.kind,
+      title: sanitizeOrcaText(allowedAccess.doc.title || "无标题文档"),
+      kind: allowedAccess.doc.kind,
       markdown: truncated ? clean.slice(0, MAX_DOC_CONTENT_CHARS) + "\n\n…（正文已按 20KB 上限截断）" : clean,
       truncated,
     });
@@ -1386,10 +1533,10 @@ export async function buildBridgeTaskContext(
     .map((a) => ({
       id: a.id,
       kind: a.kind,
-      fileName: redactSecrets(a.fileName),
+      fileName: sanitizeOrcaText(a.fileName),
       mimeType: a.mimeType,
       size: a.size,
-      downloadPath: `/api/orca/bridge/tasks/${encodeURIComponent(task.id)}/attachments/${encodeURIComponent(a.id)}`,
+      downloadPath: `/api/orca/bridge/tasks/${encodeURIComponent(task.id)}/attachments/${encodeURIComponent(a.id)}?commandId=${encodeURIComponent(cmd.id)}`,
     }));
 
   return {
@@ -1398,11 +1545,11 @@ export async function buildBridgeTaskContext(
     projectId: task.project!.id,
     projectCode: task.project!.code,
     projectName: task.project!.name,
-    title: redactSecrets(task.title),
-    description: redactOptional(task.description),
+    title: sanitizeOrcaText(task.title),
+    description: sanitizeOrcaOptional(task.description),
     status: task.status,
     priority: task.priority,
-    acceptanceNotes: redactOptional(run.acceptanceNotes),
+    acceptanceNotes: sanitizeOrcaOptional(run.acceptanceNotes),
     targetRepo: {
       id: run.targetRepo.id,
       orcaRepoId: run.targetRepo.orcaRepoId,
@@ -1414,17 +1561,17 @@ export async function buildBridgeTaskContext(
       orcaBotId: run.assignedBot.orcaBotId,
       name: run.assignedBot.name,
       roleTag: normalizeBotRoleTag(run.assignedBot.roleTag),
-      specialty: redactOptional(run.assignedBot.specialty),
+      specialty: sanitizeOrcaOptional(run.assignedBot.specialty),
     },
     currentPlanVersion: run.currentPlanVersion,
-    refinedSpecMarkdown: redactOptional(run.refinedSpecMarkdown),
-    planMarkdown: redactOptional(run.planMarkdown),
-    questions: parsePlanQuestionsJson(run.questionsJson),
+    refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
+    planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
+    questions: sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
     answers: parsePlanAnswersJson(run.answersJson),
     comments: comments.reverse().map((c) => ({
       id: c.id,
       authorName: c.author.name,
-      content: redactSecrets(c.content).slice(0, 4000),
+      content: sanitizeOrcaText(c.content).slice(0, 4000),
       createdAt: c.createdAt.toISOString(),
     })),
     docs,
@@ -1432,14 +1579,18 @@ export async function buildBridgeTaskContext(
   };
 }
 
-/** Bridge 任务作用域附件下载（仅限本节点有活跃 TaskOrcaRun 的任务所属附件） */
+/** Bridge 任务作用域附件下载（强校验 commandId 活跃归属 + includeDocsAndAttachments === true） */
 export async function streamBridgeTaskAttachment(
   client: DbClient,
   node: { id: string },
   taskId: string,
   attachmentId: string,
+  commandId: string | null | undefined,
 ): Promise<Response> {
-  await assertBridgeNodeCanAccessTaskRun(client, node, taskId);
+  const { run } = await assertBridgeNodeActiveTaskCommand(client, node, taskId, commandId);
+  if (!run.includeDocsAndAttachments) {
+    throw new OrcaPluginError(403, "attachments_disabled", "该任务已关闭附件与云文档携带开关，禁止拉取任务附件");
+  }
   const att = await client.taskAttachment.findFirst({ where: { id: attachmentId, taskId } });
   if (!att || (att.kind !== "UPLOAD" && att.kind !== "IM_FILE")) {
     throw new OrcaPluginError(404, "not_found", "任务附件不存在");
@@ -1487,26 +1638,50 @@ function sanitizeCommits(raw: unknown): OrcaCommit[] {
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof x.sha === "string")
     .slice(0, 20)
     .map((x) => {
-      const sha = String(x.sha).trim().slice(0, 64);
+      const sha = sanitizeOrcaText(String(x.sha).trim()).slice(0, 64);
       return {
         sha,
-        shortSha: typeof x.shortSha === "string" && x.shortSha ? x.shortSha.slice(0, 12) : sha.slice(0, 7),
-        message: redactSecrets(typeof x.message === "string" ? x.message : "").slice(0, 400),
-        author: typeof x.author === "string" ? redactSecrets(x.author).slice(0, 100) : null,
+        shortSha: typeof x.shortSha === "string" && x.shortSha ? sanitizeOrcaText(x.shortSha).slice(0, 12) : sha.slice(0, 7),
+        message: sanitizeOrcaText(typeof x.message === "string" ? x.message : "").slice(0, 400),
+        author: typeof x.author === "string" ? sanitizeOrcaText(x.author).slice(0, 100) : null,
         committedAt: typeof x.committedAt === "string" ? x.committedAt.slice(0, 60) : null,
       };
     });
 }
 
 function sanitizeQuestions(raw: unknown): OrcaPlanQuestion[] {
-  return parsePlanQuestionsJson(typeof raw === "string" ? raw : JSON.stringify(raw ?? []));
+  const parsed = parsePlanQuestionsJson(typeof raw === "string" ? raw : JSON.stringify(raw ?? []));
+  return parsed.map((q) => ({
+    ...q,
+    question: sanitizeOrcaText(q.question),
+    options: q.options.map((o) => ({
+      ...o,
+      label: sanitizeOrcaText(o.label),
+      detail: sanitizeOrcaOptional(o.detail ?? null),
+    })),
+  }));
 }
 
 function sanitizeBranch(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const clean = raw.trim().replace(/^refs\/heads\//, "");
-  if (!clean || looksLikeHostPath(clean)) return null;
-  return redactSecrets(clean).slice(0, 200);
+  if (!clean || looksLikeHostPath(clean) || !isSafeGitBranchName(clean)) return null;
+  return sanitizeOrcaText(clean).slice(0, 120);
+}
+
+function sanitizeSafeWorktreeRef(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Blocker 4 防线：绝不落库任何宿主机磁盘路径，一律转为脱敏句柄（<repoId>::wt_<hash>）
+  return sanitizeWorktreeId(trimmed).slice(0, 200);
+}
+
+function sanitizeSafeDispatchId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !isSafeOrcaIdentifier(trimmed)) return null;
+  return sanitizeOrcaText(trimmed).slice(0, 120);
 }
 
 export async function handleTaskCommandProgress(
@@ -1552,8 +1727,10 @@ export async function handleTaskCommandProgress(
             : "DEVELOPING"
         : normalizeRunStatus(run.status);
 
-  const cleanText = redactOptional(input.statusText?.trim() || null)?.slice(0, 300) ?? run.statusText;
+  const cleanText = sanitizeOrcaOptional(input.statusText?.trim() || null)?.slice(0, 300) ?? run.statusText;
   const cleanBranch = sanitizeBranch(input.workBranch);
+  const cleanDispatchId = sanitizeSafeDispatchId(input.remoteDispatchId);
+  const cleanWorktreeRef = sanitizeSafeWorktreeRef(input.remoteWorktreeRef);
 
   const sessionPatch: Record<string, string> = {};
   if (syncedSessionId) {
@@ -1569,12 +1746,8 @@ export async function handleTaskCommandProgress(
       statusText: cleanText,
       statusUpdatedAt: new Date(),
       ...(cleanBranch ? { workBranch: cleanBranch } : {}),
-      ...(typeof input.remoteDispatchId === "string" && input.remoteDispatchId.trim()
-        ? { remoteDispatchId: input.remoteDispatchId.trim().slice(0, 120) }
-        : {}),
-      ...(typeof input.remoteWorktreeRef === "string" && input.remoteWorktreeRef.trim()
-        ? { remoteWorktreeRef: input.remoteWorktreeRef.trim().slice(0, 500) }
-        : {}),
+      ...(cleanDispatchId ? { remoteDispatchId: cleanDispatchId } : {}),
+      ...(cleanWorktreeRef ? { remoteWorktreeRef: cleanWorktreeRef } : {}),
       ...sessionPatch,
     },
   });
@@ -1623,8 +1796,8 @@ export async function handleTaskCommandComplete(
   // 1) 规划完成（task.plan_requested / task.plan_feedback）
   if (cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback") {
     const nextVersion = run.currentPlanVersion + 1;
-    const refinedSpec = redactOptional(typeof rawResult.refinedSpecMarkdown === "string" ? rawResult.refinedSpecMarkdown : null);
-    const planMd = redactOptional(typeof rawResult.planMarkdown === "string" ? rawResult.planMarkdown : null);
+    const refinedSpec = sanitizeOrcaOptional(typeof rawResult.refinedSpecMarkdown === "string" ? rawResult.refinedSpecMarkdown : null);
+    const planMd = sanitizeOrcaOptional(typeof rawResult.planMarkdown === "string" ? rawResult.planMarkdown : null);
     const questions = sanitizeQuestions(rawResult.questions);
     const statusText = `方案 v${nextVersion} 已回写 OA，等待项目管理员或任务创建人拍板确认`;
 
@@ -1681,7 +1854,7 @@ export async function handleTaskCommandComplete(
     const botName = typeof payload.botName === "string" ? payload.botName : run.assignedBot.name;
     const botRoleTag = typeof payload.botRoleTag === "string" ? payload.botRoleTag : "general";
     const isPostMerge = payload.triggerKind === "post_merge_relay";
-    const reportMd = redactSecrets(
+    const reportMd = sanitizeOrcaText(
       typeof rawResult.reportMarkdown === "string"
         ? rawResult.reportMarkdown
         : typeof rawResult.summary === "string"
@@ -1701,7 +1874,7 @@ export async function handleTaskCommandComplete(
           botName,
           roleTag: botRoleTag,
           triggerKind: payload.triggerKind ?? "manual_consult",
-          prompt: typeof payload.prompt === "string" ? redactSecrets(payload.prompt) : null,
+          prompt: typeof payload.prompt === "string" ? sanitizeOrcaText(payload.prompt) : null,
         }),
         actorBotId: botId,
         actorBotName: botName,
@@ -1742,23 +1915,17 @@ export async function handleTaskCommandComplete(
   ) {
     const workBranch = sanitizeBranch(rawResult.workBranch) ?? run.workBranch;
     const commits = sanitizeCommits(rawResult.commits);
-    const prNumber = typeof rawResult.prNumber === "number" && Number.isInteger(rawResult.prNumber) ? rawResult.prNumber : run.prNumber;
+    const prNumber = isSafePrNumber(rawResult.prNumber) ? rawResult.prNumber : run.prNumber;
     const prUrl = safeExternalWebUrl(typeof rawResult.prUrl === "string" ? rawResult.prUrl : null) ?? run.prUrl;
     const prState = typeof rawResult.prState === "string" ? rawResult.prState.toUpperCase().slice(0, 20) : "OPEN";
-    const testSummary = redactOptional(typeof rawResult.testSummary === "string" ? rawResult.testSummary : null) ?? run.testSummary;
+    const testSummary = sanitizeOrcaOptional(typeof rawResult.testSummary === "string" ? rawResult.testSummary : null) ?? run.testSummary;
     const qaVerdict =
       rawResult.qaVerdict === "PASS" || rawResult.qaVerdict === "SKIPPED" || rawResult.qaVerdict === "FIXED_AFTER_BLOCK"
         ? rawResult.qaVerdict
         : run.qaVerdict;
-    const qaSummary = redactOptional(typeof rawResult.qaSummary === "string" ? rawResult.qaSummary : null) ?? run.qaSummary;
-    const remoteDispatchId =
-      typeof rawResult.remoteDispatchId === "string" && rawResult.remoteDispatchId.trim()
-        ? rawResult.remoteDispatchId.trim().slice(0, 120)
-        : run.remoteDispatchId;
-    const remoteWorktreeRef =
-      typeof rawResult.remoteWorktreeRef === "string" && rawResult.remoteWorktreeRef.trim()
-        ? rawResult.remoteWorktreeRef.trim().slice(0, 500)
-        : run.remoteWorktreeRef;
+    const qaSummary = sanitizeOrcaOptional(typeof rawResult.qaSummary === "string" ? rawResult.qaSummary : null) ?? run.qaSummary;
+    const remoteDispatchId = sanitizeSafeDispatchId(rawResult.remoteDispatchId) ?? run.remoteDispatchId;
+    const remoteWorktreeRef = sanitizeSafeWorktreeRef(rawResult.remoteWorktreeRef) ?? run.remoteWorktreeRef;
 
     let qaSessionId = run.qaSessionId;
     const rawQaSession = rawResult.qaSession as IncrementalSessionPayload | null | undefined;
@@ -1814,7 +1981,7 @@ export async function handleTaskCommandComplete(
       ...(qaVerdict ? [`- **独立 QA 复核**：${qaVerdict}${qaSummary ? ` — ${qaSummary}` : ""}`] : []),
       ...(commitLines ? ["", "**最新提交**：", commitLines] : []),
     ];
-    const prCommentMd = redactSecrets(prCommentLines.join("\n"));
+    const prCommentMd = sanitizeOrcaText(prCommentLines.join("\n"));
 
     const vu = await ensureOrcaBotVirtualUser(client, run.assignedBot);
     await client.comment.create({
@@ -1857,11 +2024,11 @@ export async function handleTaskCommandComplete(
   if (cmd.commandType === "task.merge_requested") {
     const mergeCommitSha =
       typeof rawResult.mergeCommitSha === "string" && rawResult.mergeCommitSha.trim()
-        ? redactSecrets(rawResult.mergeCommitSha.trim()).slice(0, 64)
+        ? sanitizeOrcaText(rawResult.mergeCommitSha.trim()).slice(0, 64)
         : null;
     const worktreeCleaned = rawResult.worktreeCleaned === true;
     const dualSynced = rawResult.dualRemotesSynced === true;
-    const summaryNote = redactOptional(typeof rawResult.summary === "string" ? rawResult.summary : null);
+    const summaryNote = sanitizeOrcaOptional(typeof rawResult.summary === "string" ? rawResult.summary : null);
     const statusText = `PR 已合入 \`${run.baseBranch}\`${mergeCommitSha ? `（${mergeCommitSha.slice(0, 7)}）` : ""}${worktreeCleaned ? "，临时 Worktree 已自动清理" : ""}`;
 
     await client.taskOrcaRun.update({
@@ -2003,9 +2170,7 @@ export async function handleTaskCommandFail(
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
 
-  const cleanErr = redactSecrets(errorMessage)
-    .replace(/(?:\/(?:Users|home|private|var|tmp|opt|mnt|root|Volumes)\/[^\s"'`<>:)]+|[A-Za-z]:\\[^\s"'`<>:)]+)/g, "[host-path]")
-    .slice(0, 2000);
+  const cleanErr = sanitizeOrcaText(errorMessage).slice(0, 2000);
   const now = new Date();
 
   // 会诊失败不覆盖主流程状态（如 PR_READY），仅记录失败事件

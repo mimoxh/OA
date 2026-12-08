@@ -502,7 +502,14 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
     where: { id: taskId },
     include: {
       project: { select: { id: true, name: true } },
-      subtasks: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } },
+      subtasks: {
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          orcaRun: { select: { id: true, status: true } },
+          assignee: { select: { id: true, isBot: true, orcaVirtualBot: { select: { botId: true } } } },
+        },
+      },
       orcaRun: { select: { id: true, status: true } },
       assignee: { select: { id: true, isBot: true, orcaVirtualBot: { select: { botId: true } } } },
     },
@@ -510,8 +517,11 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
   if (!before) throw new Error("任务不存在");
   if (before.parentId) throw new Error("子任务跟随父任务，请移动父任务");
   if (before.projectId === targetProjectId) return { before, after: before };
-  if (before.orcaRun && !["DRAFT", "MERGED", "FAILED", "CANCELED"].includes(before.orcaRun.status)) {
-    throw new Error("该任务有正在进行的 Orca 自动研发流程，请先中止后再移动项目");
+  const activeRunBlocking = [before.orcaRun, ...before.subtasks.map((s) => s.orcaRun)].some(
+    (r) => r && !["DRAFT", "MERGED", "FAILED", "CANCELED"].includes(r.status),
+  );
+  if (activeRunBlocking) {
+    throw new Error("该任务或子任务有正在进行的 Orca 自动研发流程，请先中止后再移动项目");
   }
   await assertEditTask(client, user, before);
   let target: { id: string; name: string } | null = null;
@@ -520,20 +530,31 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
     if (!target) throw new Error("项目不存在");
     if (!(await canEditProjectTasks(user, targetProjectId, client))) throw new Error("只有目标项目的成员可以把任务移入该项目");
   }
-  // 若原负责人为 Orca 虚拟 Bot，且目标项目未挂载该 Bot 或移出为独立任务，则自动清空负责人以防越权残留
-  let clearOrcaAssignee = false;
-  if (before.assignee?.isBot && before.assignee.orcaVirtualBot) {
-    if (!targetProjectId) {
-      clearOrcaAssignee = true;
-    } else {
-      const mounted = await client.projectOrcaBot.findUnique({
-        where: { projectId_botId: { projectId: targetProjectId, botId: before.assignee.orcaVirtualBot.botId } },
-        select: { id: true },
-      });
-      if (!mounted) clearOrcaAssignee = true;
+
+  // Minor 14：校验父任务与全部子任务上的 Orca 虚拟执行者；移出项目或目标项目未挂载该 Bot 时自动清空，防止越权残留
+  const targetMountedBotIds = targetProjectId
+    ? new Set(
+        (await client.projectOrcaBot.findMany({ where: { projectId: targetProjectId }, select: { botId: true } })).map((x) => x.botId),
+      )
+    : new Set<string>();
+  const clearAssigneeTaskIds = new Set<string>();
+  for (const node of [
+    { id: before.id, assignee: before.assignee },
+    ...before.subtasks.map((s) => ({ id: s.id, assignee: s.assignee })),
+  ]) {
+    const botId = node.assignee?.isBot ? node.assignee.orcaVirtualBot?.botId : null;
+    if (botId && (!targetProjectId || !targetMountedBotIds.has(botId))) {
+      clearAssigneeTaskIds.add(node.id);
     }
   }
+
   const ids = [before.id, ...before.subtasks.map((s) => s.id)];
+  // Minor 14：清理旧项目上的非活跃 TaskOrcaRun（含 MERGED/DRAFT/FAILED/CANCELED），彻底杜绝 projectId 漂移
+  const staleRunIds = [before.orcaRun?.id, ...before.subtasks.map((s) => s.orcaRun?.id)].filter((x): x is string => !!x);
+  if (staleRunIds.length > 0) {
+    await client.taskOrcaRun.deleteMany({ where: { id: { in: staleRunIds } } });
+  }
+
   for (const id of ids) {
     const no = await nextTaskNo(client, targetProjectId);
     await client.task.update({
@@ -543,7 +564,7 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
         no,
         milestoneId: null,
         typeId: null,
-        ...(id === before.id && clearOrcaAssignee ? { assigneeId: null } : {}),
+        ...(clearAssigneeTaskIds.has(id) ? { assigneeId: null } : {}),
       },
     });
   }

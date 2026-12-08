@@ -10,7 +10,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ taskId: str
   try {
     const node = await authenticateBridgeNode(db, req.headers.get("authorization"));
     const { taskId } = await ctx.params;
-    const context = await buildBridgeTaskContext(db, node, taskId);
+    const commandId = req.nextUrl.searchParams.get("commandId");
+    const context = await buildBridgeTaskContext(db, node, taskId, commandId);
     return Response.json(context, { status: 200, headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return orcaErrorResponse(err);

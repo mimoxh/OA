@@ -46,7 +46,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { redactOptional, redactSecrets } from "./redact";
+import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
 import {
@@ -119,7 +119,7 @@ export async function sendOrcaSessionMessage(
     throw new OrcaPluginError(409, "session_closed", "该会话已关闭，无法继续发送消息");
   }
 
-  const cleanMessage = redactSecrets(parsed.data.message);
+  const cleanMessage = sanitizeOrcaText(parsed.data.message);
   const now = new Date();
 
   const cmd = await enqueueOrcaCommand(client, {
@@ -197,7 +197,7 @@ export async function replyOrcaBotItem(
   });
   if (!bot) throw new OrcaPluginError(404, "not_found", "Orca 专职 Bot 不存在");
 
-  const finalComment = redactSecrets(
+  const finalComment = sanitizeOrcaText(
     [v.decisionLabel ? `选择方案：${v.decisionLabel}` : "", v.comment || ""].filter(Boolean).join("\n\n"),
   );
 
@@ -211,7 +211,7 @@ export async function replyOrcaBotItem(
       botName: bot.name,
       itemNumber: v.itemNumber,
       itemUid: v.itemUid ?? null,
-      decisionLabel: v.decisionLabel ? redactSecrets(v.decisionLabel) : null,
+      decisionLabel: v.decisionLabel ? sanitizeOrcaText(v.decisionLabel) : null,
       comment: finalComment,
       repliedByName: user.name ?? "管理员",
     },
@@ -277,6 +277,14 @@ export async function convertSessionToTask(
       `越权拦截：无权在项目 ${v.projectId} 中创建任务（会话转任务）`,
     );
     throw new OrcaPluginError(403, "forbidden", "你没有在目标项目中创建任务的权限");
+  }
+
+  if (v.baseBranch?.trim()) {
+    try {
+      assertSafeGitBranchName(v.baseBranch.trim(), "基线分支");
+    } catch (e) {
+      throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "基线分支名不合法");
+    }
   }
 
   const project = await client.project.findUnique({
@@ -559,7 +567,7 @@ export async function dispatchProjectGroupOrcaMentions(
           botAvatar: vu.avatarColor,
           orcaSessionId: binding.orcaSessionId,
           subject: `[项目群话题] ${conv.name ?? "项目群"} · ${msg.text.slice(0, 48)}`,
-          messageText: redactSecrets(msg.text),
+          messageText: sanitizeOrcaText(msg.text),
           senderName: msg.sender.name,
         },
         requestedById: msg.senderId,
@@ -616,7 +624,7 @@ export async function handleSessionOrItemCommandProgress(
       botName: typeof payload.botName === "string" ? `Orca · ${payload.botName}` : "Orca 助手",
       botAvatar: typeof payload.botAvatar === "string" ? payload.botAvatar : "#1E293B",
       state: "working",
-      statusText: redactOptional(input.statusText ?? null) ?? "Orca 正在思考并检索仓库上下文…",
+      statusText: sanitizeOrcaOptional(input.statusText ?? null) ?? "Orca 正在思考并检索仓库上下文…",
     });
     const memberIds = await conversationUserIds(client, payload.conversationId);
     const recipients = memberIds.filter((id) => id !== payload.botUserId);
@@ -648,16 +656,16 @@ export async function handleSessionOrItemCommandComplete(
         return {
           uid: typeof o.uid === "string" ? o.uid : "",
           number: typeof o.number === "number" ? o.number : null,
-          title: redactSecrets(typeof o.title === "string" ? o.title : "未命名事项"),
+          title: sanitizeOrcaText(typeof o.title === "string" ? o.title : "未命名事项"),
           status: typeof o.status === "string" ? o.status : "in_progress",
-          gist: redactOptional(typeof o.gist === "string" ? o.gist : null),
-          questionText: redactOptional(typeof o.questionText === "string" ? o.questionText : null),
+          gist: sanitizeOrcaOptional(typeof o.gist === "string" ? o.gist : null),
+          questionText: sanitizeOrcaOptional(typeof o.questionText === "string" ? o.questionText : null),
           decisions: Array.isArray(o.decisions)
             ? o.decisions.slice(0, 12).map((d: unknown) => {
                 const dd = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
                 return {
-                  label: redactSecrets(typeof dd.label === "string" ? dd.label : ""),
-                  description: redactOptional(typeof dd.description === "string" ? dd.description : null),
+                  label: sanitizeOrcaText(typeof dd.label === "string" ? dd.label : ""),
+                  description: sanitizeOrcaOptional(typeof dd.description === "string" ? dd.description : null),
                   recommended: dd.recommended === true,
                 };
               })
@@ -675,7 +683,7 @@ export async function handleSessionOrItemCommandComplete(
 
   // 2) 会话续聊 / 项目群独立话题完成
   if (cmd.commandType === "session.send_message") {
-    const replyText = redactSecrets(
+    const replyText = sanitizeOrcaText(
       typeof rawResult.replyText === "string" ? rawResult.replyText : typeof rawResult.lastSaid === "string" ? rawResult.lastSaid : "",
     ).trim();
 
@@ -708,7 +716,7 @@ export async function handleSessionOrItemCommandComplete(
           select: { seq: true },
         });
         let nextSeq = (lastEntry?.seq ?? -1) + 1;
-        const userText = typeof payload.messageText === "string" ? redactSecrets(payload.messageText) : "";
+        const userText = typeof payload.messageText === "string" ? sanitizeOrcaText(payload.messageText) : "";
         if (userText) {
           await client.orcaSessionEntry.create({
             data: {
@@ -827,6 +835,6 @@ export async function handleSessionOrItemCommandFail(
       alwaysBroadcast: true,
     });
     // 在日志中保留脱敏错误，不向群聊刷屏
-    void redactSecrets(errorMessage);
+    void sanitizeOrcaText(errorMessage);
   }
 }

@@ -35,6 +35,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { assertSafeGitBranchName } from "./redact";
 import {
   BOT_ROLE_TAGS,
   normalizeBotRoleTag,
@@ -698,7 +699,13 @@ export async function syncRepoToNewProject(
     if (validCount !== memberIds.length) throw new OrcaPluginError(400, "invalid_member", "所选项目成员不存在或已停用");
   }
 
-  const targetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
+  const rawTargetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
+  let targetBranch: string;
+  try {
+    targetBranch = assertSafeGitBranchName(rawTargetBranch, "目标分支");
+  } catch (e) {
+    throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
+  }
   const primaryBotId = v.primaryBotId && uniqueBotIds.includes(v.primaryBotId) ? v.primaryBotId : (uniqueBotIds[0] ?? null);
 
   return client.$transaction(async (tx) => {
@@ -830,7 +837,13 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   });
   if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在");
 
-  const targetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
+  const rawTargetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
+  let targetBranch: string;
+  try {
+    targetBranch = assertSafeGitBranchName(rawTargetBranch, "目标分支");
+  } catch (e) {
+    throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
+  }
 
   return client.$transaction(async (tx) => {
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
@@ -1005,10 +1018,24 @@ export async function updateProjectBindingPolicy(
     }
   }
 
+  let validatedBranch: string | null | undefined = undefined;
+  if (v.targetBranch !== undefined) {
+    const trimmed = v.targetBranch?.trim() || "";
+    if (!trimmed) {
+      validatedBranch = null;
+    } else {
+      try {
+        validatedBranch = assertSafeGitBranchName(trimmed, "目标分支");
+      } catch (e) {
+        throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
+      }
+    }
+  }
+
   const updated = await client.projectOrcaBinding.update({
     where: { id: existing.id },
     data: {
-      ...(v.targetBranch !== undefined ? { targetBranch: v.targetBranch?.trim() || null } : {}),
+      ...(validatedBranch !== undefined ? { targetBranch: validatedBranch } : {}),
       ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
       ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
       ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),

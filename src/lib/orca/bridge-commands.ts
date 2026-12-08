@@ -12,7 +12,8 @@ import {
   type IncrementalSessionPayload,
 } from "./commands";
 import { OrcaPluginError } from "./guard";
-import { redactSecrets } from "./redact";
+import { sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
+import { sanitizeWorktreeId } from "./types";
 import {
   handleSessionOrItemCommandComplete,
   handleSessionOrItemCommandFail,
@@ -75,17 +76,21 @@ export async function reportBridgeCommandProgress(
   const leaseUntil = await touchCommandLease(client, node, cmd.id, { leaseMs: v.leaseMs ?? DEFAULT_COMMAND_LEASE_MS });
 
   if (cmd.commandType.startsWith("task.")) {
+    const cleanRef =
+      typeof v.remoteWorktreeRef === "string" && v.remoteWorktreeRef.trim()
+        ? sanitizeWorktreeId(v.remoteWorktreeRef.trim())
+        : v.remoteWorktreeRef ?? null;
     await handleTaskCommandProgress(client, cmd, {
       phaseStatus: v.phaseStatus,
-      statusText: v.statusText,
+      statusText: sanitizeOrcaOptional(v.statusText ?? null),
       workBranch: v.workBranch,
       remoteDispatchId: v.remoteDispatchId,
-      remoteWorktreeRef: v.remoteWorktreeRef,
+      remoteWorktreeRef: cleanRef,
       session: (v.session ?? null) as IncrementalSessionPayload | null,
     });
   } else {
     await handleSessionOrItemCommandProgress(client, cmd, {
-      statusText: v.statusText,
+      statusText: sanitizeOrcaOptional(v.statusText ?? null),
       session: (v.session ?? null) as IncrementalSessionPayload | null,
     });
   }
@@ -141,7 +146,7 @@ export async function failBridgeCommand(
   if (!parsed.success) {
     throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "缺少错误信息");
   }
-  const cleanError = redactSecrets(parsed.data.error).slice(0, 2000);
+  const cleanError = sanitizeOrcaText(parsed.data.error).slice(0, 2000);
   const now = new Date();
 
   const updated = await client.orcaCommand.updateMany({

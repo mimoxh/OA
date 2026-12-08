@@ -265,6 +265,15 @@ describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
           return okJson({ entries: [{ seq: 0, kind: "message", role: "assistant", content: "worker ok" }] });
         }
         if (args[0] === "orchestration" && args[1] === "send") return okJson({ ok: true });
+        if (args[0] === "worktree" && args[1] === "ps") {
+          return okJson({
+            worktrees: [
+              { repoId: "repo-oa", path: "/tmp/oa-main-root", isMain: true },
+              { repoId: "repo-oa", path: "/tmp/oa-wt-dev", isMain: false },
+              { repoId: "repo-oa", path: "/tmp/oa-wt-qa", isMain: false },
+            ],
+          });
+        }
         if (args[0] === "worktree" && args[1] === "rm") return okJson({ removed: true });
       }
       if (bin === "gh") {
@@ -313,6 +322,7 @@ describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
       recentCommits: [{ sha: "abcdef1234567890", shortSha: "abcdef1", message: "feat: task", author: "dev", committedAt: new Date().toISOString() }],
     });
 
+    const worktreeHandles = new Map();
     const devRes = await executeClaimedCommand(
       {
         id: "cmd-dev",
@@ -327,15 +337,20 @@ describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
         },
       },
       { url: "http://oa.local", token: "tok", orcaBin: "orca" },
-      { exec, fetchImpl, collectLocalGitInfo, pollDelayMs: 0, maxWorkerPolls: 3 },
+      { exec, fetchImpl, collectLocalGitInfo, worktreeHandles, pollDelayMs: 0, maxWorkerPolls: 3 },
     );
 
     assert.equal(devRes.qaVerdict, "FIXED_AFTER_BLOCK", "QA BLOCK 必须自动打回开发 Worker 修复并标记 FIXED_AFTER_BLOCK");
     assert.equal(devRes.prNumber, 42);
     assert.equal(devRes.prUrl, "https://github.com/acme/oa/pull/42");
-    assert.ok(cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "/tmp/oa-wt-qa"));
+    assert.ok(typeof devRes.remoteWorktreeRef === "string" && devRes.remoteWorktreeRef.startsWith("repo-oa::wt_"), "上报的 Worktree 引用必须是脱敏句柄");
+    assert.ok(!String(devRes.remoteWorktreeRef).includes("/tmp/"), "严禁向 OA 上报宿主机路径");
+    assert.ok(
+      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && c[4].endsWith("/oa-wt-qa")),
+      "独立 QA 完成后应通过 --worktree path:... 清理临时 QA Worktree",
+    );
 
-    // 委托合并 + 双远端同步 + 清理 Child Worktree
+    // 委托合并 + 双远端同步 + 清理 Child Worktree（使用脱敏句柄）
     const mergeRes = await executeClaimedCommand(
       {
         id: "cmd-merge",
@@ -349,15 +364,19 @@ describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
           prNumber: 42,
           mergeStrategy: "squash",
           syncDualRemotes: true,
-          remoteWorktreeRef: "/tmp/oa-wt-dev",
+          remoteWorktreeRef: devRes.remoteWorktreeRef,
         },
       },
       { url: "http://oa.local", token: "tok", orcaBin: "orca" },
-      { exec, fetchImpl, collectLocalGitInfo },
+      { exec, fetchImpl, collectLocalGitInfo, worktreeHandles },
     );
     assert.equal(mergeRes.mergeCommitSha, "deadbeef123456");
     assert.equal(mergeRes.worktreeCleaned, true);
     assert.equal(mergeRes.dualRemotesSynced, true);
+    assert.ok(
+      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && c[4].endsWith("/oa-wt-dev")),
+      "合并后应通过脱敏句柄映射清理开发 Child Worktree",
+    );
 
     // 防误删防线：若 remoteWorktreeRef 误指向主仓库根目录，严禁执行 worktree rm
     const rmCountBefore = cliHistory.filter((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm").length;
@@ -376,7 +395,7 @@ describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
         },
       },
       { url: "http://oa.local", token: "tok", orcaBin: "orca" },
-      { exec, fetchImpl, collectLocalGitInfo },
+      { exec, fetchImpl, collectLocalGitInfo, worktreeHandles },
     );
     assert.equal(mergeMainGuard.worktreeCleaned, false);
     const rmCountAfter = cliHistory.filter((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm").length;

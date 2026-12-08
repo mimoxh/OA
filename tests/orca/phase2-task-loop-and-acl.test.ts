@@ -596,8 +596,12 @@ describe("Phase 2：任务自动研发全闭环 + 高风险操作 RBAC 强锁 + 
     });
     assert.ok(dispatched.runId && dispatched.commandId);
 
-    // 2. 验证 Bridge 富上下文接口严格校验云文档 canRead 权限，绝密文档不泄露标题与正文
-    const ctx = await buildBridgeTaskContext(db, node, task.id);
+    // 2. Bridge 认领 task.plan_requested -> 验证富上下文严格校验活跃指令绑定与云文档 canRead 交集权限，绝密文档不泄露标题与正文
+    const claim1 = await claimOrcaCommands(db, node, { limit: 5 });
+    const planCmd1 = claim1.find((c) => c.id === dispatched.commandId);
+    assert.ok(planCmd1 && planCmd1.commandType === "task.plan_requested");
+
+    const ctx = await buildBridgeTaskContext(db, node, task.id, planCmd1.id);
     assert.equal(ctx.title, "实现 Orca 自动研发驾驶舱闭环");
     const okDocs = ctx.docs.filter((d): d is Extract<(typeof ctx.docs)[number], { markdown: string }> => !("skipped" in d));
     const skippedDocs = ctx.docs.filter((d): d is Extract<(typeof ctx.docs)[number], { skipped: string }> => "skipped" in d && d.skipped === "no_access");
@@ -612,16 +616,16 @@ describe("Phase 2：任务自动研发全闭环 + 高风险操作 RBAC 强锁 + 
     assert.equal(ctx.attachments.length, 1);
     assert.equal(ctx.attachments[0].id, fileAtt.id);
 
-    // 通过真实 HTTP Route 测试 Bridge 富上下文与附件字节流下载
+    // 通过真实 HTTP Route 测试 Bridge 富上下文与附件字节流下载（携带活跃 commandId）
     const ctxRes = await getBridgeTaskContextRoute(
-      new NextRequest(`http://localhost/api/orca/bridge/tasks/${task.id}/context`, {
+      new NextRequest(`http://localhost/api/orca/bridge/tasks/${task.id}/context?commandId=${encodeURIComponent(planCmd1.id)}`, {
         headers: { Authorization: `Bearer ${bridgeToken}` },
       }),
       { params: Promise.resolve({ taskId: task.id }) },
     );
     assert.equal(ctxRes.status, 200);
     const attRes = await getBridgeTaskAttachmentRoute(
-      new NextRequest(`http://localhost/api/orca/bridge/tasks/${task.id}/attachments/${fileAtt.id}`, {
+      new NextRequest(`http://localhost/api/orca/bridge/tasks/${task.id}/attachments/${fileAtt.id}?commandId=${encodeURIComponent(planCmd1.id)}`, {
         headers: { Authorization: `Bearer ${bridgeToken}` },
       }),
       { params: Promise.resolve({ taskId: task.id, attachmentId: fileAtt.id }) },
@@ -629,10 +633,7 @@ describe("Phase 2：任务自动研发全闭环 + 高风险操作 RBAC 强锁 + 
     assert.equal(attRes.status, 200);
     assert.match(await attRes.text(), /Obsidian Slate tokens/);
 
-    // 3. Bridge 认领 task.plan_requested -> 上报 progress -> 回写 Plan v1
-    const claim1 = await claimOrcaCommands(db, node, { limit: 5 });
-    const planCmd1 = claim1.find((c) => c.id === dispatched.commandId);
-    assert.ok(planCmd1 && planCmd1.commandType === "task.plan_requested");
+    // 3. 上报 progress -> 回写 Plan v1
 
     await reportBridgeCommandProgress(db, node, planCmd1.id, {
       statusText: "正在只读扫描代码与云文档…",

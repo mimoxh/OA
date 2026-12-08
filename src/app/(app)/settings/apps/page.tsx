@@ -3,6 +3,7 @@ import { FileText, GitBranch, Puzzle } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requirePermission } from "@/lib/auth/dal";
 import { ROLE_RECORD_SELECT, rolePermissions, roleIsSuperAdmin } from "@/lib/auth/access";
+import { SYSTEM_BOT_ROLE_KEYS } from "@/lib/auth/admin-guard";
 import { CORE_MODULES, MODULES, PLUGIN_MODULES, isPluginModule, type ModuleKey } from "@/lib/permissions";
 import { NAV_MODULES } from "@/lib/nav";
 import { APP_REQUIRES, appName } from "@/lib/apps";
@@ -15,7 +16,9 @@ export default async function AppsPage() {
   const user = await requirePermission("settings:apps");
   const canRoles = can(user, "settings:roles");
   const enabled = await getEnabledApps();
-  const roles = (await db.role.findMany({ orderBy: { createdAt: "asc" }, select: ROLE_RECORD_SELECT })).map((r) => ({
+  const roles = (
+    await db.role.findMany({ where: { key: { notIn: [...SYSTEM_BOT_ROLE_KEYS] } }, orderBy: { createdAt: "asc" }, select: ROLE_RECORD_SELECT })
+  ).map((r) => ({
     id: r.id,
     name: r.name,
     superAdmin: roleIsSuperAdmin(r),

@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { getEnabledApps, requirePermission } from "@/lib/auth/dal";
 import { MODULES } from "@/lib/permissions";
 import { ROLE_RECORD_SELECT, USER_ACCESS_INCLUDE, rolePermissions, roleIsSuperAdmin, userAccessOf } from "@/lib/auth/access";
+import { SYSTEM_BOT_ROLE_KEYS } from "@/lib/auth/admin-guard";
 import { parseDataScopes } from "@/lib/auth/data-scope";
 import { Card, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { NewRoleButton, RoleEditor } from "@/components/settings/role-editor";
@@ -25,7 +26,7 @@ export default async function RolesPage({ searchParams }: PageProps<"/settings/r
   const enabled = await getEnabledApps();
   const disabledApps = MODULES.filter((m) => !enabled.has(m.key)).map((m) => m.key);
   const [roles, users] = await Promise.all([
-    db.role.findMany({ orderBy: { createdAt: "asc" }, select: { ...ROLE_RECORD_SELECT, description: true } }),
+    db.role.findMany({ where: { key: { notIn: [...SYSTEM_BOT_ROLE_KEYS] } }, orderBy: { createdAt: "asc" }, select: { ...ROLE_RECORD_SELECT, description: true } }),
     db.user.findMany({
       where: { isBot: false },
       orderBy: [{ active: "desc" }, { createdAt: "asc" }],
