@@ -352,8 +352,11 @@ export type IncrementalSessionPayload = {
   lastAsked?: string | null;
   lastSaid?: string | null;
   sharedProjectId?: string | null;
+  /** 当 orca agent read 返回 limited: true（尾部截断切片）时必须为 true，防止按 seq 0 覆写早期历史 */
+  isPartialTail?: boolean;
   entries?: Array<{
     seq: number;
+    fingerprint?: string;
     kind?: "message" | "tool_group";
     role?: "user" | "assistant";
     content: string;
@@ -363,6 +366,148 @@ export type IncrementalSessionPayload = {
 
 function entryFp(seq: number, kind: string, role: string, content: string): string {
   return createHash("sha256").update(`${seq}:${kind}:${role}:${content}`, "utf8").digest("hex").slice(0, 24);
+}
+
+export type SessionEntryInput = {
+  seq: number;
+  fingerprint?: string;
+  kind?: "message" | "tool_group";
+  role?: "user" | "assistant";
+  content: string;
+  occurredAt?: string | null;
+};
+
+/**
+ * R2-Major 3：统一会话轮次合并写入（支持完整快照与 limited: true 尾部截断切片的指纹重叠对齐）：
+ * - 若为完整快照（!isPartialTail 且首条 seq === 0）：从 seq 0 幂等覆写并清理 >= M 的陈旧尾部；
+ * - 若为显式非零起始偏移切片（!isPartialTail 且首条 seq > 0）：按指定 seq 增量 upsert，保留更早轮次；
+ * - 若为尾部截断切片（isPartialTail === true）：通过 (kind, role, content) 与库中已有历史尾部寻找最长重叠锚点
+ *   anchorSeq（允许末尾 0~2 条刚完成流式更新的原位变更；若完全无重叠则紧接 maxSeq + 1 追加），绝不覆写早期历史。
+ */
+export async function mergeSessionEntries(
+  client: DbClient,
+  sessionId: string,
+  rawEntries: readonly SessionEntryInput[],
+  opts: { isPartialTail?: boolean; fallbackDate?: Date } = {},
+): Promise<{ entriesUpserted: number; totalMessages: number }> {
+  const sliced = rawEntries.slice(0, 500);
+  const normalized = sliced.map((e) => {
+    const kind = e.kind === "tool_group" ? "tool_group" : "message";
+    const role = e.role === "user" ? "user" : "assistant";
+    const content = sanitizeOrcaText(e.content ?? "").slice(0, 100_000);
+    const parsedDate = e.occurredAt ? new Date(e.occurredAt) : null;
+    const occurredAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : (opts.fallbackDate ?? null);
+    return {
+      rawSeq: e.seq,
+      kind,
+      role,
+      content,
+      occurredAt,
+    };
+  });
+
+  if (normalized.length === 0) {
+    const totalMessages = await client.orcaSessionEntry.count({ where: { sessionId, kind: "message" } });
+    return { entriesUpserted: 0, totalMessages };
+  }
+
+  let anchorSeq: number | null = null;
+  let deleteAfterSeq: number | null = null;
+
+  if (opts.isPartialTail) {
+    const existing = await client.orcaSessionEntry.findMany({
+      where: { sessionId },
+      orderBy: { seq: "asc" },
+      select: { seq: true, kind: true, role: true, content: true },
+    });
+
+    if (existing.length === 0) {
+      anchorSeq = 0;
+    } else {
+      const same = (
+        a: { kind: string; role: string; content: string },
+        b: { kind: string; role: string; content: string },
+      ) => a.kind === b.kind && a.role === b.role && a.content === b.content;
+
+      let bestOverlap = 0;
+      let bestAnchorSeq: number | null = null;
+      // 允许末尾 0~2 条因 working -> done 流式收尾导致内容更新，优先选择最长重叠锚点
+      for (const tailSkip of [0, 1, 2]) {
+        const endIdx = existing.length - tailSkip;
+        if (endIdx <= 0) continue;
+        const maxL = Math.min(endIdx, normalized.length);
+        for (let L = maxL; L >= 1; L--) {
+          if (L <= bestOverlap) break;
+          let matched = true;
+          for (let j = 0; j < L; j++) {
+            if (!same(existing[endIdx - L + j], normalized[j])) {
+              matched = false;
+              break;
+            }
+          }
+          if (matched) {
+            bestOverlap = L;
+            bestAnchorSeq = existing[endIdx - L].seq;
+            break;
+          }
+        }
+      }
+
+      if (bestAnchorSeq !== null) {
+        anchorSeq = bestAnchorSeq;
+      } else {
+        // 离线期间超出窗口且完全无重叠：安全追加在既有历史之后，绝不覆盖早期轮次
+        anchorSeq = existing[existing.length - 1].seq + 1;
+      }
+      deleteAfterSeq = anchorSeq + normalized.length - 1;
+    }
+  } else if (normalized[0].rawSeq === 0) {
+    anchorSeq = 0;
+    deleteAfterSeq = normalized.length - 1;
+  }
+
+  let entriesUpserted = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    const item = normalized[i];
+    const seq = anchorSeq !== null ? anchorSeq + i : item.rawSeq;
+    const fp = entryFp(seq, item.kind, item.role, item.content);
+    await client.orcaSessionEntry.upsert({
+      where: { sessionId_seq: { sessionId, seq } },
+      create: {
+        sessionId,
+        seq,
+        fingerprint: fp,
+        kind: item.kind,
+        role: item.role,
+        content: item.content,
+        occurredAt: item.occurredAt,
+      },
+      update: {
+        fingerprint: fp,
+        kind: item.kind,
+        role: item.role,
+        content: item.content,
+        occurredAt: item.occurredAt,
+      },
+    });
+    entriesUpserted++;
+  }
+
+  if (deleteAfterSeq !== null) {
+    await client.orcaSessionEntry.deleteMany({
+      where: { sessionId, seq: { gt: deleteAfterSeq } },
+    });
+  }
+
+  const totalMessages = await client.orcaSessionEntry.count({
+    where: { sessionId, kind: "message" },
+  });
+  await client.orcaSession.update({
+    where: { id: sessionId },
+    data: { messageCount: totalMessages },
+  });
+
+  return { entriesUpserted, totalMessages };
 }
 
 /**
@@ -434,40 +579,8 @@ export async function upsertIncrementalSession(
   });
 
   if (input.entries && input.entries.length > 0) {
-    // Minor 13：严格增量追加/更新，绝不删除早于窗口的历史 OrcaSessionEntry
-    for (const e of input.entries.slice(0, 500)) {
-      const kind = e.kind === "tool_group" ? "tool_group" : "message";
-      const role = e.role === "user" ? "user" : "assistant";
-      const cleanContent = sanitizeOrcaText(e.content ?? "").slice(0, 100_000);
-      const fp = entryFp(e.seq, kind, role, cleanContent);
-      const occurredAt = e.occurredAt ? new Date(e.occurredAt) : null;
-      const safeDate = occurredAt && !Number.isNaN(occurredAt.getTime()) ? occurredAt : null;
-      await client.orcaSessionEntry.upsert({
-        where: { sessionId_seq: { sessionId: row.id, seq: e.seq } },
-        create: {
-          sessionId: row.id,
-          seq: e.seq,
-          fingerprint: fp,
-          kind,
-          role,
-          content: cleanContent,
-          occurredAt: safeDate,
-        },
-        update: {
-          fingerprint: fp,
-          kind,
-          role,
-          content: cleanContent,
-          occurredAt: safeDate,
-        },
-      });
-    }
-    const totalMessages = await client.orcaSessionEntry.count({
-      where: { sessionId: row.id, kind: "message" },
-    });
-    await client.orcaSession.update({
-      where: { id: row.id },
-      data: { messageCount: totalMessages },
+    await mergeSessionEntries(client, row.id, input.entries, {
+      isPartialTail: input.isPartialTail === true,
     });
   }
 

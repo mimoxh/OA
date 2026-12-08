@@ -244,7 +244,7 @@ describe("Git 远端解析与 Orca CLI 桥接工具函数", () => {
     assert.ok(localHost && offlineHost);
     assert.equal(localHost.online, true);
     assert.equal(offlineHost.online, false);
-    assert.deepEqual(readCalls, ["orca_session_id:s-changed"], "未变化会话不应重复拉取正文");
+    assert.deepEqual(readCalls, ["--id=orca_session_id:s-changed"], "未变化会话不应重复拉取正文");
     const changed = localHost.sessions.find((s) => s.orcaSessionId === "s-changed");
     assert.ok(changed && Array.isArray(changed.entries));
     assert.equal(changed.entries[0].content.includes("AUTH_SECRET=[REDACTED]"), true);

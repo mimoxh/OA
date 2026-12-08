@@ -13,7 +13,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { redactOptional, redactSecrets } from "./redact";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
-import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
+import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -564,6 +564,8 @@ const sessionInputSchema = z.object({
   lastAsked: z.string().max(2000).nullish(),
   lastSaid: z.string().max(2000).nullish(),
   lastActivityAt: z.union([z.string().max(60), z.number()]).nullish(),
+  /** 当 orca agent read 返回 limited: true（尾部截断切片）时为 true，走重叠锚点合并防止覆盖早期历史 */
+  isPartialTail: z.boolean().optional().default(false),
   /** 仅当会话有变更时才上报 entries；省略则保留库中已有轮次 */
   entries: z.array(sessionEntryInputSchema).max(500).optional(),
 });
@@ -593,10 +595,6 @@ function parseDateSafe(v: string | number | null | undefined, fallback: Date): D
   if (v === null || v === undefined || v === "") return fallback;
   const d = typeof v === "number" ? new Date(v) : new Date(v);
   return Number.isNaN(d.getTime()) ? fallback : d;
-}
-
-function entryFingerprint(seq: number, kind: string, role: string, content: string): string {
-  return createHash("sha256").update(`${seq}:${kind}:${role}:${content}`, "utf8").digest("hex").slice(0, 24);
 }
 
 function sanitizeCatalogHost(raw: string): string {
@@ -912,40 +910,11 @@ export async function ingestBridgeSync(
       sessionsUpserted++;
 
       if (s.entries !== undefined) {
-        // 幂等更新轮次：按 seq upsert，并清理超出新快照长度的陈旧尾部条目
-        const keptSeqs: number[] = [];
-        for (const e of s.entries) {
-          // 全类型纵深防御脱敏：覆盖 message、tool_group 及任何未来 kind
-          const cleanContent = redactSecrets(e.content);
-          const fp = e.fingerprint || entryFingerprint(e.seq, e.kind, e.role, cleanContent);
-          const occurredAt = e.occurredAt ? parseDateSafe(e.occurredAt, lastActivityAt) : null;
-          await client.orcaSessionEntry.upsert({
-            where: { sessionId_seq: { sessionId: sessionRow.id, seq: e.seq } },
-            create: {
-              sessionId: sessionRow.id,
-              seq: e.seq,
-              fingerprint: fp,
-              kind: e.kind,
-              role: e.role,
-              content: cleanContent,
-              occurredAt,
-            },
-            update: {
-              fingerprint: fp,
-              kind: e.kind,
-              role: e.role,
-              content: cleanContent,
-              occurredAt,
-            },
-          });
-          keptSeqs.push(e.seq);
-          entriesUpserted++;
-        }
-        if (keptSeqs.length > 0) {
-          await client.orcaSessionEntry.deleteMany({
-            where: { sessionId: sessionRow.id, seq: { notIn: keptSeqs } },
-          });
-        }
+        const merged = await mergeSessionEntries(client, sessionRow.id, s.entries, {
+          isPartialTail: s.isPartialTail === true,
+          fallbackDate: lastActivityAt,
+        });
+        entriesUpserted += merged.entriesUpserted;
       }
     }
   }

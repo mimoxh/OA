@@ -47,7 +47,11 @@ import { assertSafeGitBranchName, sanitizeOrcaText, stripHostPaths } from "@/lib
 import { assertRolesGrantable } from "@/lib/auth/admin-guard";
 import { NON_ASSIGNABLE_ROLE_KEYS } from "@/lib/ai/admin";
 import * as pmsService from "@/lib/pms/service";
-import { executeClaimedCommand, safeRemoveChildWorktree } from "../../scripts/orca/oa-orca-bridge.mjs";
+import {
+  executeClaimedCommand,
+  safeRemoveChildWorktree,
+  stripHostPaths as bridgeStripHostPaths,
+} from "../../scripts/orca/oa-orca-bridge.mjs";
 
 let getTaskOrcaRoute: typeof import("@/app/api/orca/tasks/[taskId]/route").GET;
 let getBridgeTaskContextRoute: typeof import("@/app/api/orca/bridge/tasks/[taskId]/context/route").GET;
@@ -412,8 +416,11 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
     assert.ok(sendCall);
     assert.ok(sendCall.args.includes("--id=orca_session_id:sess_safe_1"));
     assert.ok(sendCall.args.includes("--text=--eval=rm -rf /"));
+    assert.ok(!sendCall.args.includes("--"), "orca CLI 绝不能传未声明的 -- 分隔符");
     const waitCall = cliCalls.find((c) => c.bin === "orca" && c.args[0] === "agent" && c.args[1] === "wait");
-    assert.ok(waitCall && waitCall.args.includes("--") && waitCall.args.includes("req-b1"));
+    assert.ok(waitCall && !waitCall.args.includes("--") && waitCall.args.includes("--request-id=req-b1") && waitCall.args.includes("--timeout"));
+    const readCall = cliCalls.find((c) => c.bin === "orca" && c.args[0] === "agent" && c.args[1] === "read");
+    assert.ok(readCall && !readCall.args.includes("--") && readCall.args.includes("--id=orca_session_id:sess_safe_1") && readCall.args.includes("100"));
 
     // gh pr merge / git fetch 使用 -- 与 refs/heads/ 显式边界
     await executeClaimedCommand(
@@ -1080,6 +1087,246 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
       assert.equal(await db.taskOrcaRun.findUnique({ where: { taskId: childTask.id } }), null, "迁移后必须清理子任务陈旧 Run 防止 projectId 漂移");
     } finally {
       fs.rmSync(attDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("红队 QA 第二轮复核 4 项回归单测（R2-Major 1/2/3 + R2-Minor 1）", () => {
+  it("【R2-Major 1】全量 Orca CLI 子命令禁止传未声明的 -- 分隔符，统一使用 --id= / --text= / --request-id= / --limit 100", async () => {
+    const orcaCalls: string[][] = [];
+    const exec = async (bin: string, args: string[]) => {
+      if (bin === "orca") orcaCalls.push(args);
+      if (args[0] === "repo" && args[1] === "list") return okJson({ repos: [{ id: "rt-repo", path: "/tmp/r2-main" }] });
+      if (args[0] === "orchestration" && args[1] === "send") return okJson({ orcaSessionId: "sess_r2_1", requestId: "req_r2_1" });
+      if (args[0] === "agent" && args[1] === "send") return okJson({ requestId: "req_r2_send" });
+      if (args[0] === "agent" && args[1] === "wait") return okJson({ status: "done" });
+      if (args[0] === "agent" && args[1] === "read") {
+        return okJson({
+          limited: true,
+          entries: [
+            { seq: 0, kind: "message", role: "user", content: "--now 续聊测试" },
+            { seq: 1, kind: "message", role: "assistant", content: "```json\n{\"planMarkdown\":\"R2 plan\",\"questions\":[]}\n```" },
+          ],
+        });
+      }
+      return okJson({});
+    };
+    const fetchImpl = (async (url: string | URL) => {
+      if (String(url).includes("/context")) {
+        return new Response(
+          JSON.stringify({ taskId: "t-r2", taskCode: "RTRT-200", projectCode: "RTRT", projectName: "RT", title: "R2 CLI", priority: "HIGH", docs: [], attachments: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const sendRes = await executeClaimedCommand(
+      { id: "cmd-r2-send", commandType: "session.send_message", hostKind: "local", payload: { orcaSessionId: "sess_r2_existing", messageText: "--now -x 续聊" } },
+      { url: "http://oa.local", token: "tok", orcaBin: "orca" },
+      { exec, fetchImpl },
+    );
+    assert.equal((sendRes.session as { isPartialTail?: boolean })?.isPartialTail, true, "limited: true 必须透传 isPartialTail: true");
+
+    await executeClaimedCommand(
+      { id: "cmd-r2-plan", commandType: "task.plan_requested", hostKind: "local", payload: { taskId: "t-r2", orcaRepoId: "rt-repo", baseBranch: "develop", orcaBotId: "rt-bot-mimo", botName: "RT-Mimo" } },
+      { url: "http://oa.local", token: "tok", orcaBin: "orca" },
+      { exec, fetchImpl },
+    );
+
+    await executeClaimedCommand(
+      { id: "cmd-r2-consult", commandType: "task.bot_consult", hostKind: "local", payload: { taskId: "t-r2", taskCode: "RTRT-200", orcaBotId: "rt-bot-fe", botName: "RT-FE", prompt: "检查" } },
+      { url: "http://oa.local", token: "tok", orcaBin: "orca" },
+      { exec, fetchImpl },
+    );
+
+    assert.ok(orcaCalls.length >= 6);
+    for (const args of orcaCalls) {
+      assert.ok(!args.includes("--"), `orca CLI 绝不能携带 -- 分隔符：${JSON.stringify(args)}`);
+    }
+    const waitCalls = orcaCalls.filter((a) => a[0] === "agent" && a[1] === "wait");
+    assert.equal(waitCalls.length, 3);
+    for (const w of waitCalls) {
+      assert.ok(w.some((x) => x.startsWith("--request-id=")), `agent wait 必须使用 --request-id=...：${JSON.stringify(w)}`);
+      assert.ok(w.includes("--timeout"), `agent wait 必须显式传 --timeout：${JSON.stringify(w)}`);
+    }
+    const readCalls = orcaCalls.filter((a) => a[0] === "agent" && a[1] === "read");
+    assert.equal(readCalls.length, 3);
+    for (const r of readCalls) {
+      assert.ok(r.some((x) => x.startsWith("--id=orca_session_id:")), `agent read 必须使用 --id=orca_session_id:...：${JSON.stringify(r)}`);
+      assert.equal(r[r.indexOf("--limit") + 1], "100", `agent read 必须统一使用最大窗口 --limit 100：${JSON.stringify(r)}`);
+    }
+  });
+
+  it("【R2-Major 2】safeRemoveChildWorktree 识别真实 isMainWorktree: true 字段，且在缺省 mainRepoPath 时 fail-closed 保护主仓及父目录", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "oa-orca-r2m2-"));
+    const mainDir = path.join(tmpBase, "main-repo");
+    const childWt = path.join(tmpBase, "wt-child");
+    const ambiguousWt = path.join(tmpBase, "wt-ambiguous");
+    const symlinkToMain = path.join(tmpBase, "link-main");
+    const symlinkToParent = path.join(tmpBase, "link-parent");
+    fs.mkdirSync(mainDir, { recursive: true });
+    fs.mkdirSync(childWt, { recursive: true });
+    fs.mkdirSync(ambiguousWt, { recursive: true });
+    fs.symlinkSync(mainDir, symlinkToMain);
+    fs.symlinkSync(tmpBase, symlinkToParent);
+
+    try {
+      const rmCalls: string[][] = [];
+      let psMode: "real_schema" | "empty" = "real_schema";
+      const runOrca = async (args: string[]) => {
+        if (args[0] === "worktree" && args[1] === "ps") {
+          if (psMode === "empty") return { ok: true, result: { worktrees: [] } };
+          // 真实 orca worktree ps --json 字段：仅含 isMainWorktree（不含 isMain）
+          return {
+            ok: true,
+            result: {
+              worktrees: [
+                { repoId: "rt-repo", path: mainDir, isMainWorktree: true },
+                { repoId: "rt-repo", path: childWt, isMainWorktree: false },
+                { repoId: "rt-repo", path: ambiguousWt },
+              ],
+            },
+          };
+        }
+        if (args[0] === "worktree" && args[1] === "rm") {
+          rmCalls.push(args);
+          return { ok: true, result: { removed: true } };
+        }
+        return { ok: true, result: {} };
+      };
+
+      const mainHandle = "rt-repo::wt_main_handle";
+      const childHandle = "rt-repo::wt_child_handle";
+      const ambigHandle = "rt-repo::wt_ambig_handle";
+      const handles = new Map([
+        [mainHandle, { path: mainDir, repoId: "rt-repo" }],
+        [childHandle, { path: childWt, repoId: "rt-repo" }],
+        [ambigHandle, { path: ambiguousWt, repoId: "rt-repo" }],
+      ]);
+
+      // 1) 调用方未传 mainRepoPath，目标命中 isMainWorktree: true -> 必须拦截！
+      assert.equal(await safeRemoveChildWorktree({ handle: mainHandle, mainRepoPath: null, orcaRepoId: "rt-repo", memoryHandles: handles, runOrca }), false);
+      assert.equal(await safeRemoveChildWorktree({ candidatePath: mainDir, mainRepoPath: null, orcaRepoId: "rt-repo", runOrca, trustedLocalPath: true }), false);
+      // 2) 未传 mainRepoPath，目标是主工作区的父目录或指向主仓/父目录的符号链接 -> 从 psList 自动提取主仓保护防线并拦截！
+      assert.equal(await safeRemoveChildWorktree({ candidatePath: tmpBase, mainRepoPath: null, orcaRepoId: "rt-repo", runOrca, trustedLocalPath: true }), false);
+      assert.equal(await safeRemoveChildWorktree({ candidatePath: symlinkToMain, mainRepoPath: null, orcaRepoId: "rt-repo", runOrca, trustedLocalPath: true }), false);
+      assert.equal(await safeRemoveChildWorktree({ candidatePath: symlinkToParent, mainRepoPath: null, orcaRepoId: "rt-repo", runOrca, trustedLocalPath: true }), false);
+      // 3) 未传 mainRepoPath，条目缺少明确的 isMainWorktree: false -> fail-closed 拒绝！
+      assert.equal(await safeRemoveChildWorktree({ handle: ambigHandle, mainRepoPath: null, orcaRepoId: "rt-repo", memoryHandles: handles, runOrca }), false);
+      // 4) 未传 mainRepoPath 且 psList 为空 -> fail-closed 拒绝！
+      psMode = "empty";
+      assert.equal(await safeRemoveChildWorktree({ handle: childHandle, mainRepoPath: null, orcaRepoId: "rt-repo", memoryHandles: handles, runOrca }), false);
+      assert.equal(rmCalls.length, 0, "上述全部 7 种危险/不可证实场景绝不能执行 worktree rm");
+
+      // 5) 未传 mainRepoPath，但 psList 明确证实 isMainWorktree: false 且非主仓及祖先 -> 安全放行！
+      psMode = "real_schema";
+      assert.equal(await safeRemoveChildWorktree({ handle: childHandle, mainRepoPath: null, orcaRepoId: "rt-repo", memoryHandles: handles, runOrca }), true);
+      assert.equal(rmCalls.length, 1);
+      assert.ok(rmCalls[0].includes(`path:${fs.realpathSync(childWt)}`));
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("【R2-Major 3】65 轮长会话尾部截断切片（limited: true 返回最新 40 条含第 66/67 轮）精准指纹对齐，1~67 轮零覆盖零重复零乱序", async () => {
+    const sid = `rt-sess-r2m3-${randomUUID().slice(0, 8)}`;
+    const makeTurn = (n: number) => ({
+      seq: n - 1,
+      kind: "message" as const,
+      role: (n % 2 === 1 ? "user" : "assistant") as "user" | "assistant",
+      content: `长会话历史消息第 ${n} 轮内容`,
+    });
+
+    // 1. 初始落库完整的 65 轮历史（第 1..65 轮 -> seq 0..64）
+    const initial = await upsertIncrementalSession(db, { id: hostId, hostKey }, {
+      orcaSessionId: sid,
+      sessionKind: "bot_chat",
+      title: "65 轮长会话对齐测试",
+      isPartialTail: false,
+      entries: Array.from({ length: 65 }, (_, idx) => makeTurn(idx + 1)),
+    });
+
+    // 2. 模拟续聊新增第 66、67 轮后，orca agent read 返回 limited: true 最新 40 条尾部切片（第 28..67 轮，但被折叠重新编号为 seq 0..39）
+    const tail40 = Array.from({ length: 40 }, (_, i) => ({
+      ...makeTurn(28 + i),
+      seq: i, // 模拟 collapseEntries 从 0 重新编号
+    }));
+
+    await upsertIncrementalSession(db, { id: hostId, hostKey }, {
+      orcaSessionId: sid,
+      sessionKind: "bot_chat",
+      isPartialTail: true,
+      entries: tail40,
+    });
+
+    const rowsAfter = await db.orcaSessionEntry.findMany({ where: { sessionId: initial.id }, orderBy: { seq: "asc" } });
+    assert.equal(rowsAfter.length, 67, "必须完整保留第 1..67 轮，绝不丢早期历史或产生重复");
+    for (let i = 0; i < 67; i++) {
+      assert.equal(rowsAfter[i].seq, i, `seq ${i} 必须连续递增`);
+      assert.equal(rowsAfter[i].content, `长会话历史消息第 ${i + 1} 轮内容`, `seq ${i} 必须精确对应第 ${i + 1} 轮`);
+    }
+    const sessAfter = await db.orcaSession.findUniqueOrThrow({ where: { id: initial.id } });
+    assert.equal(sessAfter.messageCount, 67);
+
+    // 3. 再次幂等通过常规 ingestBridgeSync 同步相同的尾部切片（含第 67 轮流式收尾更新 + 新增第 68 轮），验证同样无损对齐
+    const node = await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: bridgeNodeId } });
+    const syncTail40 = Array.from({ length: 40 }, (_, i) => {
+      const turnNo = 29 + i; // 第 29..68 轮
+      return {
+        seq: i,
+        kind: "message" as const,
+        role: (turnNo % 2 === 1 ? "user" : "assistant") as "user" | "assistant",
+        content: turnNo === 67 ? "长会话历史消息第 67 轮内容（流式最终完整版）" : `长会话历史消息第 ${turnNo} 轮内容`,
+      };
+    });
+    await ingestBridgeSync(db, node, {
+      bridgeVersion: "2.0.0",
+      hosts: [
+        {
+          orcaHostId: "rt-mac",
+          name: "RT Mac",
+          kind: "local",
+          online: true,
+          sessions: [
+            {
+              orcaSessionId: sid,
+              sessionKind: "bot_chat",
+              title: "65 轮长会话对齐测试",
+              state: "waiting",
+              isPartialTail: true,
+              entries: syncTail40,
+            },
+          ],
+        },
+      ],
+    });
+
+    const rowsFinal = await db.orcaSessionEntry.findMany({ where: { sessionId: initial.id }, orderBy: { seq: "asc" } });
+    assert.equal(rowsFinal.length, 68, "常规同步尾部切片后必须完整保留 1..68 轮");
+    assert.equal(rowsFinal[0].content, "长会话历史消息第 1 轮内容");
+    assert.equal(rowsFinal[65].content, "长会话历史消息第 66 轮内容");
+    assert.equal(rowsFinal[66].content, "长会话历史消息第 67 轮内容（流式最终完整版）");
+    assert.equal(rowsFinal[67].content, "长会话历史消息第 68 轮内容");
+  });
+
+  it("【R2-Minor 1】服务端与 Bridge 宿主机 Unix 路径正则对齐：剥离 /Applications /Library /var/log /srv /opt 且绝不误伤 OA 路由", () => {
+    const input =
+      "二进制位于 /Applications/Orca.app/Contents/Resources/bin/orca，配置在 /Library/Application Support/orca，日志 /var/log/system.log，部署 /srv/oa/data 与 /opt/homebrew/bin/node；站内路由 /orca /docs/d1 /pms/tasks/t1 /settings/apps /api/orca/overview 与 https://github.com/acme/oa/pull/86 保留。";
+
+    for (const fn of [stripHostPaths, bridgeStripHostPaths]) {
+      const out = fn(input);
+      assert.ok(!out.includes("/Applications/Orca.app"), "必须剥离 /Applications/ 路径");
+      assert.ok(!out.includes("/Library/Application"), "必须剥离 /Library/ 路径");
+      assert.ok(!out.includes("/var/log/system.log"), "必须剥离 /var/log/ 路径");
+      assert.ok(!out.includes("/srv/oa/data"), "必须剥离 /srv/ 路径");
+      assert.ok(!out.includes("/opt/homebrew"), "必须剥离 /opt/ 路径");
+      assert.ok(out.includes("/orca"), "不能误伤 /orca 路由");
+      assert.ok(out.includes("/docs/d1"), "不能误伤 /docs/ 路由");
+      assert.ok(out.includes("/pms/tasks/t1"), "不能误伤 /pms/ 路由");
+      assert.ok(out.includes("/settings/apps"), "不能误伤 /settings/ 路由");
+      assert.ok(out.includes("/api/orca/overview"), "不能误伤 /api/ 路由");
+      assert.ok(out.includes("https://github.com/acme/oa/pull/86"), "不能误伤 HTTPS URL");
     }
   });
 });

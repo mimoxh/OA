@@ -44,6 +44,7 @@ const incrementalSessionSchema = z.object({
   state: z.enum(["working", "waiting", "blocked", "done", "closed"]).optional(),
   lastAsked: z.string().max(2000).nullish(),
   lastSaid: z.string().max(2000).nullish(),
+  isPartialTail: z.boolean().optional(),
   entries: z.array(sessionEntrySchema).max(500).optional(),
 });
 

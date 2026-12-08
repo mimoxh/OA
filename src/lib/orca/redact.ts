@@ -23,7 +23,7 @@ const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api
 const WORKTREE_COMPOSITE_PATH_RE =
   /([A-Za-z0-9._-]{2,80}::)(?:\/[^\s"'`<>)\]]+|[A-Za-z]:[\\/][^\s"'`<>)\]]+|\\\\[^\s"'`<>)\]]+)/g;
 const UNIX_HOST_PATH_RE =
-  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|private\/(?:tmp|var)|tmp|var\/folders|etc|root|Volumes|opt|mnt)(?:\/[^\s"'`<>)\]]*)?/g;
+  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|private\/(?:tmp|var)|tmp|var\/(?:folders|log|tmp|lib|run)|etc|root|Volumes|opt|mnt|Applications|Library|srv)(?:\/[^\s"'`<>)\]]*)?/g;
 const WIN_DRIVE_PATH_RE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`<>)\]]+/g;
 const WIN_UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[^\s"'`<>)\]]+/g;
 const TILDE_HOME_PATH_RE = /(?<![A-Za-z0-9._/-])~\/[^\s"'`<>)\]]+/g;

@@ -79,7 +79,7 @@ const HOST_PATH_REDACTED = "[HOST_PATH]";
 const WORKTREE_COMPOSITE_PATH_RE =
   /([A-Za-z0-9._-]{2,80}::)(?:\/[^\s"'`<>)\]]+|[A-Za-z]:[\\/][^\s"'`<>)\]]+|\\\\[^\s"'`<>)\]]+)/g;
 const UNIX_HOST_PATH_RE =
-  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|private\/(?:tmp|var)|tmp|var\/folders|etc|root|Volumes|opt|mnt)(?:\/[^\s"'`<>)\]]*)?/g;
+  /(?<![A-Za-z0-9_.:/-])\/(?:Users|home|private\/(?:tmp|var)|tmp|var\/(?:folders|log|tmp|lib|run)|etc|root|Volumes|opt|mnt|Applications|Library|srv)(?:\/[^\s"'`<>)\]]*)?/g;
 const WIN_DRIVE_PATH_RE = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"'`<>)\]]+/g;
 const WIN_UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[^\s"'`<>)\]]+/g;
 const TILDE_HOME_PATH_RE = /(?<![A-Za-z0-9._/-])~\/[^\s"'`<>)\]]+/g;
@@ -281,14 +281,19 @@ export async function safeRemoveChildWorktree({
         ? psRes.result.workspaces
         : null;
 
-  // 若未命中本地句柄，可按安全句柄在 worktree ps 列表中查找匹配的受控子工作区
+  const isMainEntry = (item) => Boolean(item && (item.isMain === true || item.isMainWorktree === true));
+  const isExplicitNonMainEntry = (item) =>
+    Boolean(item && !isMainEntry(item) && (item.isMain === false || item.isMainWorktree === false));
+
+  // 若未命中本地句柄，可按安全句柄在 worktree ps 列表中查找匹配的受控子工作区（严格排除 isMain / isMainWorktree）
   if (!targetPath && handle && psList) {
     for (const item of psList) {
+      if (isMainEntry(item)) continue;
       const itemPath = typeof item?.path === "string" ? item.path : typeof item?.worktreePath === "string" ? item.worktreePath : null;
       if (!itemPath) continue;
       const itemHandleResolved = sanitizeWorktreeId(`${item.repoId || orcaRepoId || "repo"}::${path.resolve(itemPath)}`);
       const itemHandleReal = sanitizeWorktreeId(`${item.repoId || orcaRepoId || "repo"}::${safeRealpath(itemPath)}`);
-      if ((itemHandleResolved === handle || itemHandleReal === handle) && item.isMain !== true) {
+      if (itemHandleResolved === handle || itemHandleReal === handle) {
         targetPath = itemPath;
         break;
       }
@@ -298,30 +303,49 @@ export async function safeRemoveChildWorktree({
   if (!targetPath || targetPath.startsWith("-")) return false;
 
   const wtReal = safeRealpath(targetPath);
-  const mainReal = mainRepoPath ? safeRealpath(mainRepoPath) : null;
   const homeReal = safeRealpath(os.homedir());
   if (!wtReal || wtReal.startsWith("-")) return false;
   if (wtReal === "/" || wtReal === path.parse(wtReal).root || (homeReal && wtReal === homeReal)) {
     return false;
   }
-  if (mainReal) {
-    // 禁止删除主仓库本身，且严禁删除主仓库的任意祖先目录（如 /tmp、/Users/alice/workspace 或指向其的符号链接）
+
+  // R2-Major 2：聚合所有受保护的主工作区真实路径（显式 mainRepoPath + worktree ps 中全部 isMain / isMainWorktree 条目）
+  const protectedMainReals = new Set();
+  if (mainRepoPath) {
+    const mr = safeRealpath(mainRepoPath);
+    if (mr) protectedMainReals.add(mr);
+  }
+  if (psList) {
+    for (const item of psList) {
+      if (!isMainEntry(item)) continue;
+      const p = typeof item?.path === "string" ? item.path : typeof item?.worktreePath === "string" ? item.worktreePath : null;
+      const real = p ? safeRealpath(p) : null;
+      if (real) protectedMainReals.add(real);
+    }
+  }
+
+  for (const mainReal of protectedMainReals) {
+    // 禁止删除任意主仓库本身，且严禁删除主仓库的任意祖先目录（如 /tmp、/Users/alice/workspace 或指向其的符号链接）
     if (wtReal === mainReal) return false;
     if (mainReal.startsWith(wtReal + path.sep)) return false;
   }
 
-  // 若 orca worktree ps 返回了非空受控清单，强制核验目标命中其中的非主工作区
+  // 若 orca worktree ps 返回了非空受控清单，强制核验目标命中其中的非主工作区；
+  // 若调用方未提供 mainRepoPath，则必须从 psList 明确证实该路径属于某个仓库的显式非主子工作区（fail-closed）
   if (psList && psList.length > 0) {
     const matched = psList.find((item) => {
       const p = typeof item?.path === "string" ? item.path : typeof item?.worktreePath === "string" ? item.worktreePath : null;
       if (!p) return false;
       const real = safeRealpath(p);
       if (real !== wtReal) return false;
-      if (item.isMain === true) return false;
+      if (isMainEntry(item)) return false;
       if (orcaRepoId && item.repoId && String(item.repoId) !== String(orcaRepoId)) return false;
       return true;
     });
     if (!matched) return false;
+    if (!mainRepoPath && !isExplicitNonMainEntry(matched)) return false;
+  } else if (!mainRepoPath) {
+    return false;
   }
 
   const rmRes = await runOrca(["worktree", "rm", "--worktree", `path:${wtReal}`, ...envArgs, "--json"], 30_000);
@@ -1118,7 +1142,10 @@ export async function collectFromOrca(options = {}, deps = {}) {
       };
 
       if (changed) {
-        let readRes = await runOrca(["agent", "read", `orca_session_id:${s.orcaSessionId}`, "--limit", "100", ...s.readEnvArgs, "--json"], timeoutMs);
+        let readRes = await runOrca(
+          ["agent", "read", `--id=orca_session_id:${s.orcaSessionId}`, "--limit", "100", ...s.readEnvArgs, "--json"],
+          timeoutMs,
+        );
         if (!readRes.ok && s.dispatchId) {
           readRes = await runOrca(
             ["orchestration", "worker-read", "--dispatch", s.dispatchId, "--source", "transcript", "--limit", "100", ...s.readEnvArgs, "--json"],
@@ -1127,6 +1154,7 @@ export async function collectFromOrca(options = {}, deps = {}) {
         }
         if (readRes.ok && Array.isArray(readRes.result?.entries)) {
           record.entries = collapseEntries(readRes.result.entries);
+          record.isPartialTail = Boolean(readRes.result?.limited || readRes.result?.truncated || readRes.result?.hasMore);
           record.messageCount = record.entries.filter((e) => e.kind === "message").length;
           if (readRes.result.state) record.state = normalizeSessionState(readRes.result.state);
         }
@@ -1585,9 +1613,10 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         : null;
     let replyText = "";
     let collapsed = [];
+    let isPartialTail = false;
 
     if (targetOrcaSessionId) {
-      // Blocker 1 防线：使用 --id=... 与 --text=... 具名赋值，绝不把前导 - 用户消息误解析为 CLI 选项
+      // Blocker 1 & R2-Major 1 防线：全量使用 Orca CLI 原生具名参数 --id= / --text= / --request-id=（绝不传未声明的 --）
       const sendRes = await runOrca(
         ["agent", "send", `--id=orca_session_id:${targetOrcaSessionId}`, `--text=${text}`, ...envArgs, "--json"],
         60_000,
@@ -1597,11 +1626,12 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       if (reqId) {
         const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
         await reportProgress({ statusText: "Orca 助手正在原上下文中思考并生成回复…" });
-        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 180_000);
+        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "180", ...envArgs, "--json"], 190_000);
       }
-      const readRes = await runOrca(["agent", "read", `orca_session_id:${targetOrcaSessionId}`, "--limit", "40", ...envArgs, "--json"], 30_000);
+      const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${targetOrcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
       if (readRes.ok && Array.isArray(readRes.result?.entries)) {
         collapsed = collapseEntries(readRes.result.entries);
+        isPartialTail = Boolean(readRes.result?.limited);
         replyText = lastAssistantTextFromEntries(collapsed);
       } else if (typeof sendRes.result?.reply === "string") {
         replyText = sanitizeOrcaText(sendRes.result.reply);
@@ -1623,14 +1653,15 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         if (reqId) {
           const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
           await reportProgress({ statusText: `正在等待专职 Bot「${p.botName || safeBotId}」回复…` });
-          await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 180_000);
+          await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "180", ...envArgs, "--json"], 190_000);
         }
         if (targetOrcaSessionId) {
           const safeSessId = assertSafeOrcaIdentifier(targetOrcaSessionId, "orcaSessionId");
           targetOrcaSessionId = safeSessId;
-          const readRes = await runOrca(["agent", "read", `orca_session_id:${safeSessId}`, "--limit", "40", ...envArgs, "--json"], 30_000);
+          const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${safeSessId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
           if (readRes.ok && Array.isArray(readRes.result?.entries)) {
             collapsed = collapseEntries(readRes.result.entries);
+            isPartialTail = Boolean(readRes.result?.limited);
             replyText = lastAssistantTextFromEntries(collapsed);
           }
         }
@@ -1657,6 +1688,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
             state: "waiting",
             lastAsked: text.slice(0, 2000),
             lastSaid: sanitizeOrcaText(replyText).slice(0, 2000),
+            isPartialTail,
             entries: collapsed,
           }
         : null,
@@ -1756,18 +1788,23 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       );
       if (!sendRes.ok) throw new Error(`启动只读需求规划失败：${sanitizeOrcaText(sendRes.error)}`);
 
-      const orcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || `plan-${cmd.id}`);
+      const orcaSessionId = assertSafeOrcaIdentifier(
+        String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || `plan-${cmd.id}`),
+        "orcaSessionId",
+      );
       const reqId = sendRes.result?.requestId;
       if (reqId) {
         const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
-        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 240_000);
+        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
       }
 
       let entries = [];
+      let isPartialTail = false;
       let replyText = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
-      const readRes = await runOrca(["agent", "read", `orca_session_id:${orcaSessionId}`, "--limit", "80", ...envArgs, "--json"], 30_000);
+      const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${orcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
       if (readRes.ok && Array.isArray(readRes.result?.entries)) {
         entries = collapseEntries(readRes.result.entries);
+        isPartialTail = Boolean(readRes.result?.limited);
         const last = lastAssistantTextFromEntries(entries);
         if (last) replyText = last;
       }
@@ -1792,6 +1829,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           title: subject,
           state: "done",
           lastSaid: sanitizeOrcaText(structured.planMarkdown).slice(0, 2000),
+          isPartialTail,
           entries,
         },
       };
@@ -1830,16 +1868,21 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         60_000,
       );
       if (!sendRes.ok) throw new Error(`呼叫专职 Bot「${p.botName}」失败：${sanitizeOrcaText(sendRes.error)}`);
-      const orcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || `consult-${cmd.id}`);
+      const orcaSessionId = assertSafeOrcaIdentifier(
+        String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || `consult-${cmd.id}`),
+        "orcaSessionId",
+      );
       if (sendRes.result?.requestId) {
         const safeReqId = assertSafeOrcaIdentifier(String(sendRes.result.requestId), "requestId");
-        await runOrca(["agent", "wait", "--", safeReqId, ...envArgs, "--json"], 240_000);
+        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
       }
       let entries = [];
+      let isPartialTail = false;
       let reportMarkdown = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
-      const readRes = await runOrca(["agent", "read", `orca_session_id:${orcaSessionId}`, "--limit", "60", ...envArgs, "--json"], 30_000);
+      const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${orcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
       if (readRes.ok && Array.isArray(readRes.result?.entries)) {
         entries = collapseEntries(readRes.result.entries);
+        isPartialTail = Boolean(readRes.result?.limited);
         const last = lastAssistantTextFromEntries(entries);
         if (last) reportMarkdown = last;
       }
@@ -1853,6 +1896,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           title: subject,
           state: "done",
           lastSaid: cleanReport.slice(0, 2000),
+          isPartialTail,
           entries,
         },
       };
@@ -1916,6 +1960,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     // Major 5 纯函数化：仅使用局部变量追踪当前 Worker 的 worktreePath，绝不修改外层 devWorktreePath
     const pollWorkerToSettle = async (dId, phaseStatus, label, opts = {}) => {
       let lastEntries = [];
+      let lastIsPartialTail = false;
       let lastOrcaSessionId = null;
       let summary = "";
       let localWorktreePath = opts.initialPath || null;
@@ -1929,6 +1974,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         const tr = await runOrca(["orchestration", "worker-read", "--dispatch", dId, "--source", "transcript", "--limit", "100", ...envArgs, "--json"], 20_000);
         if (tr.ok && Array.isArray(tr.result?.entries)) {
           lastEntries = collapseEntries(tr.result.entries);
+          lastIsPartialTail = Boolean(tr.result?.limited || tr.result?.truncated || tr.result?.hasMore);
           summary = lastAssistantTextFromEntries(lastEntries);
         }
         const safeHandleForProgress =
@@ -1952,6 +1998,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
                 title: sanitizeOrcaText(`[Worker] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
                 state: st === "succeeded" || st === "done" || st === "completed" ? "done" : "working",
                 lastSaid: sanitizeOrcaText(summary).slice(0, 2000),
+                isPartialTail: lastIsPartialTail,
                 entries: lastEntries,
               }
             : null,
@@ -1962,6 +2009,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
             summary: sanitizeOrcaText(show.result?.summary || summary || "完成"),
             orcaSessionId: lastOrcaSessionId || `worker-${dId}`,
             entries: lastEntries,
+            isPartialTail: lastIsPartialTail,
             worktreePath: localWorktreePath,
           };
         }
@@ -2034,6 +2082,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         title: sanitizeOrcaText(`[开发 Worker] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
         state: "done",
         lastSaid: devDone.summary.slice(0, 2000),
+        isPartialTail: devDone.isPartialTail,
         entries: devDone.entries,
       };
 
@@ -2092,6 +2141,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
               title: sanitizeOrcaText(`[独立 QA] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 200),
               state: "done",
               lastSaid: qaDone.summary.slice(0, 2000),
+              isPartialTail: qaDone.isPartialTail,
               entries: qaDone.entries,
             };
             if (/\bBLOCK\b/i.test(qaDone.summary)) {
