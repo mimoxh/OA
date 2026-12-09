@@ -543,9 +543,10 @@ const botInputSchema = z.object({
 const sessionEntryInputSchema = z.object({
   seq: z.number().int().min(0).max(100_000),
   fingerprint: z.string().max(128).optional(),
-  kind: z.enum(["message", "tool_group"]).default("message"),
+  kind: z.enum(["message", "tool_group", "tool"]).default("message"),
   role: z.enum(["user", "assistant"]).default("assistant"),
   content: z.string().max(120_000),
+  toolName: z.string().max(120).nullish(),
   occurredAt: z.string().max(60).nullish(),
 });
 

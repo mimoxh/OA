@@ -27,9 +27,10 @@ import {
 
 const sessionEntrySchema = z.object({
   seq: z.number().int().min(0).max(100_000),
-  kind: z.enum(["message", "tool_group"]).optional().default("message"),
+  kind: z.enum(["message", "tool_group", "tool"]).optional().default("message"),
   role: z.enum(["user", "assistant"]).optional().default("assistant"),
   content: z.string().max(120_000),
+  toolName: z.string().max(120).nullish(),
   occurredAt: z.string().max(60).nullish(),
 });
 

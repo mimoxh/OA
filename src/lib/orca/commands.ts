@@ -20,6 +20,7 @@ import {
 import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
+import { alignTailWindow, contentFingerprint } from "./v3/session-align";
 
 export const DEFAULT_COMMAND_LEASE_MS = 5 * 60_000;
 export const MAX_COMMAND_LEASE_MS = 30 * 60_000;
@@ -357,9 +358,10 @@ export type IncrementalSessionPayload = {
   entries?: Array<{
     seq: number;
     fingerprint?: string;
-    kind?: "message" | "tool_group";
+    kind?: "message" | "tool_group" | "tool";
     role?: "user" | "assistant";
     content: string;
+    toolName?: string | null;
     occurredAt?: string | null;
   }>;
 };
@@ -371,9 +373,10 @@ function entryFp(seq: number, kind: string, role: string, content: string): stri
 export type SessionEntryInput = {
   seq: number;
   fingerprint?: string;
-  kind?: "message" | "tool_group";
+  kind?: "message" | "tool_group" | "tool";
   role?: "user" | "assistant";
   content: string;
+  toolName?: string | null;
   occurredAt?: string | null;
 };
 
@@ -382,7 +385,7 @@ export type SessionEntryInput = {
  * - 若为完整快照（!isPartialTail 且首条 seq === 0）：从 seq 0 幂等覆写并清理 >= M 的陈旧尾部；
  * - 若为显式非零起始偏移切片（!isPartialTail 且首条 seq > 0）：按指定 seq 增量 upsert，保留更早轮次；
  * - 若为尾部截断切片（isPartialTail === true）：通过 (kind, role, content) 与库中已有历史尾部寻找最长重叠锚点
- *   anchorSeq（允许末尾 0~2 条刚完成流式更新的原位变更；若完全无重叠则紧接 maxSeq + 1 追加），绝不覆写早期历史。
+ *   anchorSeq（允许末尾 0~2 条刚完成流式更新的原位变更；若完全无重叠则先补一条 gap 缺口标记再追加），绝不覆写早期历史。
  */
 export async function mergeSessionEntries(
   client: DbClient,
@@ -392,9 +395,10 @@ export async function mergeSessionEntries(
 ): Promise<{ entriesUpserted: number; totalMessages: number }> {
   const sliced = rawEntries.slice(0, 500);
   const normalized = sliced.map((e) => {
-    const kind = e.kind === "tool_group" ? "tool_group" : "message";
+    const kind = e.kind === "tool_group" || e.kind === "tool" ? e.kind : "message";
     const role = e.role === "user" ? "user" : "assistant";
     const content = sanitizeOrcaText(e.content ?? "").slice(0, 100_000);
+    const toolName = kind === "tool" && e.toolName ? sanitizeOrcaText(e.toolName).slice(0, 120) : null;
     const parsedDate = e.occurredAt ? new Date(e.occurredAt) : null;
     const occurredAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : (opts.fallbackDate ?? null);
     return {
@@ -402,6 +406,8 @@ export async function mergeSessionEntries(
       kind,
       role,
       content,
+      toolName,
+      contentHash: contentFingerprint(kind, role, content),
       occurredAt,
     };
   });
@@ -413,53 +419,45 @@ export async function mergeSessionEntries(
 
   let anchorSeq: number | null = null;
   let deleteAfterSeq: number | null = null;
+  let writeFrom = 0;
+  let insertGap = false;
+  let gapSeq: number | null = null;
+  let skipWrites = false;
 
   if (opts.isPartialTail) {
     const existing = await client.orcaSessionEntry.findMany({
       where: { sessionId },
       orderBy: { seq: "asc" },
-      select: { seq: true, kind: true, role: true, content: true },
+      select: { seq: true, kind: true, role: true, content: true, contentHash: true },
     });
+    const storedHashes = existing.map((row) => row.contentHash ?? contentFingerprint(row.kind, row.role, row.content));
+    const incomingHashes = normalized.map((row) => row.contentHash);
+    const aligned = alignTailWindow(storedHashes, incomingHashes);
 
-    if (existing.length === 0) {
+    if (aligned.mode === "contained") {
+      skipWrites = true;
+    } else if (existing.length === 0) {
       anchorSeq = 0;
+      deleteAfterSeq = normalized.length - 1;
+    } else if (aligned.mode === "gap") {
+      const maxSeq = existing[existing.length - 1].seq;
+      insertGap = aligned.insertGap && existing[existing.length - 1].kind !== "gap";
+      gapSeq = maxSeq + 1;
+      anchorSeq = maxSeq + (insertGap ? 2 : 1);
+      deleteAfterSeq = anchorSeq + normalized.length - 1;
     } else {
-      const same = (
-        a: { kind: string; role: string; content: string },
-        b: { kind: string; role: string; content: string },
-      ) => a.kind === b.kind && a.role === b.role && a.content === b.content;
-
-      let bestOverlap = 0;
-      let bestAnchorSeq: number | null = null;
-      // 允许末尾 0~2 条因 working -> done 流式收尾导致内容更新，优先选择最长重叠锚点
-      for (const tailSkip of [0, 1, 2]) {
-        const endIdx = existing.length - tailSkip;
-        if (endIdx <= 0) continue;
-        const maxL = Math.min(endIdx, normalized.length);
-        for (let L = maxL; L >= 1; L--) {
-          if (L <= bestOverlap) break;
-          let matched = true;
-          for (let j = 0; j < L; j++) {
-            if (!same(existing[endIdx - L + j], normalized[j])) {
-              matched = false;
-              break;
-            }
-          }
-          if (matched) {
-            bestOverlap = L;
-            bestAnchorSeq = existing[endIdx - L].seq;
-            break;
-          }
-        }
-      }
-
-      if (bestAnchorSeq !== null) {
-        anchorSeq = bestAnchorSeq;
+      writeFrom = aligned.appendFrom;
+      if (writeFrom >= normalized.length) {
+        skipWrites = true;
+      } else if (aligned.replaceStoredFrom !== null) {
+        const replaceSeq = existing[aligned.replaceStoredFrom].seq;
+        anchorSeq = replaceSeq - aligned.appendFrom;
+      } else if (aligned.overlap > 0) {
+        anchorSeq = existing[existing.length - aligned.overlap].seq;
       } else {
-        // 离线期间超出窗口且完全无重叠：安全追加在既有历史之后，绝不覆盖早期轮次
         anchorSeq = existing[existing.length - 1].seq + 1;
       }
-      deleteAfterSeq = anchorSeq + normalized.length - 1;
+      if (!skipWrites && anchorSeq !== null) deleteAfterSeq = anchorSeq + normalized.length - 1;
     }
   } else if (normalized[0].rawSeq === 0) {
     anchorSeq = 0;
@@ -467,36 +465,68 @@ export async function mergeSessionEntries(
   }
 
   let entriesUpserted = 0;
-  for (let i = 0; i < normalized.length; i++) {
-    const item = normalized[i];
-    const seq = anchorSeq !== null ? anchorSeq + i : item.rawSeq;
-    const fp = entryFp(seq, item.kind, item.role, item.content);
-    await client.orcaSessionEntry.upsert({
-      where: { sessionId_seq: { sessionId, seq } },
-      create: {
-        sessionId,
-        seq,
-        fingerprint: fp,
-        kind: item.kind,
-        role: item.role,
-        content: item.content,
-        occurredAt: item.occurredAt,
-      },
-      update: {
-        fingerprint: fp,
-        kind: item.kind,
-        role: item.role,
-        content: item.content,
-        occurredAt: item.occurredAt,
-      },
-    });
-    entriesUpserted++;
-  }
+  if (!skipWrites) {
+    if (insertGap && gapSeq !== null) {
+      const gapContent = "中间有未同步的历史";
+      const gapHash = contentFingerprint("gap", "assistant", gapContent);
+      await client.orcaSessionEntry.upsert({
+        where: { sessionId_seq: { sessionId, seq: gapSeq } },
+        create: {
+          sessionId,
+          seq: gapSeq,
+          fingerprint: entryFp(gapSeq, "gap", "assistant", gapContent),
+          kind: "gap",
+          role: "assistant",
+          content: gapContent,
+          contentHash: gapHash,
+        },
+        update: {
+          fingerprint: entryFp(gapSeq, "gap", "assistant", gapContent),
+          kind: "gap",
+          role: "assistant",
+          content: gapContent,
+          contentHash: gapHash,
+          toolName: null,
+        },
+      });
+      entriesUpserted++;
+    }
 
-  if (deleteAfterSeq !== null) {
-    await client.orcaSessionEntry.deleteMany({
-      where: { sessionId, seq: { gt: deleteAfterSeq } },
-    });
+    for (let i = writeFrom; i < normalized.length; i++) {
+      const item = normalized[i];
+      const seq = anchorSeq !== null ? anchorSeq + i : item.rawSeq;
+      const fp = entryFp(seq, item.kind, item.role, item.content);
+      await client.orcaSessionEntry.upsert({
+        where: { sessionId_seq: { sessionId, seq } },
+        create: {
+          sessionId,
+          seq,
+          fingerprint: fp,
+          kind: item.kind,
+          role: item.role,
+          content: item.content,
+          contentHash: item.contentHash,
+          toolName: item.toolName,
+          occurredAt: item.occurredAt,
+        },
+        update: {
+          fingerprint: fp,
+          kind: item.kind,
+          role: item.role,
+          content: item.content,
+          contentHash: item.contentHash,
+          toolName: item.toolName,
+          occurredAt: item.occurredAt,
+        },
+      });
+      entriesUpserted++;
+    }
+
+    if (deleteAfterSeq !== null) {
+      await client.orcaSessionEntry.deleteMany({
+        where: { sessionId, seq: { gt: deleteAfterSeq } },
+      });
+    }
   }
 
   const totalMessages = await client.orcaSessionEntry.count({
