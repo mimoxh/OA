@@ -103,10 +103,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
 
   const attention: OrcaAttentionItemDTO[] = [];
   const visibleBotIds = access.admin ? null : new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] } }, select: { botId: true } })).map((x) => x.botId));
-  const linkedItemUids = access.admin ? null : new Set((await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true } })).map((r) => r.botItemUid).filter((x): x is string => !!x));
+  const memberItemRuns = access.admin ? [] : await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
+  const linkedItemUids = access.admin ? null : new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
+  // 成员模式下 bot item 深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
+  const memberTaskByItemUid = new Map(memberItemRuns.filter((r) => r.botItemUid).map((r) => [r.botItemUid!, r.taskId]));
   for (const it of needsItems) {
     if (visibleBotIds && (!visibleBotIds.has(it.botId) || !linkedItemUids?.has(it.uid))) continue;
-    attention.push({ id: `bot_item:${it.id}`, source: "bot_item", kind: "needs_you", title: cleanRequired(it.title), detail: cleanText(it.waitNote ?? it.description) ?? undefined, instanceName: undefined, createdAt: (it.lastActivityAt ?? it.updatedAt).toISOString(), href: `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`, severity: "action",
+    const memberHref = access.admin ? null : memberTaskByItemUid.get(it.uid) ? `/pms/tasks/${memberTaskByItemUid.get(it.uid)}` : null;
+    attention.push({ id: `bot_item:${it.id}`, source: "bot_item", kind: "needs_you", title: cleanRequired(it.title), detail: cleanText(it.waitNote ?? it.description) ?? undefined, instanceName: undefined, createdAt: (it.lastActivityAt ?? it.updatedAt).toISOString(), href: memberHref ?? `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`, severity: "action",
       botItem: { botId: it.botId, botName: cleanRequired(it.bot?.name ?? ""), uid: it.uid, number: it.number, version: it.version, questions: normalizeItemQuestions(it.questionJson) } });
   }
   for (const r of oaRuns) {

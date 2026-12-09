@@ -20,6 +20,10 @@ export type OrcaDraftDispatchConfig = {
   baseBranch: string;
   executionMode: OrcaExecutionMode;
   acceptanceNotes: string;
+  /** 执行主机检出："auto" 由服务端自动优选 */
+  hostSetupId: string | "auto";
+  workMode: "BOT_LED" | "WORKER_DIRECT";
+  pushRemoteName: string | null;
 };
 
 export function useProjectOrcaDispatchOptions(
@@ -60,11 +64,15 @@ export function useProjectOrcaDispatchOptions(
 
 export function defaultOrcaDraftConfig(options: ProjectOrcaDispatchOptionsDTO | null): OrcaDraftDispatchConfig {
   const primary = options?.repos.find((r) => r.isPrimary) ?? options?.repos[0];
+  const autoHost = options?.hostOptions?.find((h) => h.autoSelected);
   return {
     targetRepoId: primary?.id ?? "",
     baseBranch: primary?.targetBranch ?? "main",
     executionMode: primary?.defaultExecutionMode ?? "PLAN_FIRST",
     acceptanceNotes: "",
+    hostSetupId: "auto",
+    workMode: options?.defaultWorkMode === "BOT_LED" && options.leadBotId ? "BOT_LED" : "WORKER_DIRECT",
+    pushRemoteName: autoHost?.pushRemoteName ?? null,
   };
 }
 
@@ -109,7 +117,7 @@ export function TaskOrcaConfigBar({
         <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
           <Bot className="size-3.5 text-ink-2" />
           <span>Orca 研发派单配置 · {bot.name}</span>
-          <span className="rounded-[5px] border border-line bg-white px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
+          <span className="rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
             {BOT_ROLE_META[bot.roleTag].label}
           </span>
         </div>
@@ -120,6 +128,43 @@ export function TaskOrcaConfigBar({
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <Field label="执行主机">
+          {(() => {
+            const hosts = options.hostOptions ?? [];
+            if (hosts.length === 0) return <Input value="自动优选" disabled />;
+            const auto = hosts.find((h) => h.autoSelected);
+            const chosen = value.hostSetupId === "auto" ? auto : hosts.find((h) => h.setupId === value.hostSetupId);
+            return (
+              <>
+                <Select
+                  value={value.hostSetupId}
+                  disabled={disabled}
+                  data-orca-config-host
+                  onChange={(e) => {
+                    const setupId = e.target.value;
+                    const host = hosts.find((h) => h.setupId === setupId);
+                    onChange({ ...value, hostSetupId: setupId === "auto" ? "auto" : setupId, pushRemoteName: host?.pushRemoteName ?? (setupId === "auto" ? auto?.pushRemoteName ?? null : null) });
+                  }}
+                >
+                  <option value="auto">
+                    自动优选{auto ? ` — ${auto.instanceName}${auto.selectionReasonLabel ? ` · ${auto.selectionReasonLabel}` : ""}` : ""}
+                  </option>
+                  {hosts.map((h) => (
+                    <option key={h.setupId} value={h.setupId} disabled={!h.ready}>
+                      {h.instanceName} · {h.currentBranch ?? h.defaultBranch ?? "main"}{h.ready ? "" : `（${h.notReadyReason === "dir_missing" ? "目录缺失" : h.notReadyReason === "host_offline" ? "Bridge 离线" : h.notReadyReason === "unmanaged" ? "未受管" : h.notReadyReason === "removed" ? "已移除" : "不可用"}）`}
+                    </option>
+                  ))}
+                </Select>
+                <div className="mt-1 text-[11.5px] text-ink-4" data-orca-config-host-reason>
+                  {value.hostSetupId === "auto"
+                    ? auto?.selectionReasonLabel ?? "服务端自动优选"
+                    : chosen?.ready ? "指定主机检出" : chosen?.notReadyReason ? "该检出当前不可用，提交将被服务端拒绝" : ""}
+                </div>
+              </>
+            );
+          })()}
+        </Field>
+
         <Field label="目标代码仓库" required>
           <Select
             value={value.targetRepoId}
@@ -159,6 +204,58 @@ export function TaskOrcaConfigBar({
         </Field>
       </div>
 
+      <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <Field label="闭环模式">
+          {(() => {
+            const hasLead = !!options.leadBotId && options.bots.some((b) => b.id === options.leadBotId);
+            return (
+              <>
+                <div className="inline-flex overflow-hidden rounded-[7px] border border-line" data-orca-config-workmode>
+                  {(["BOT_LED", "WORKER_DIRECT"] as const).map((m) => {
+                    const disabledMode = m === "BOT_LED" && !hasLead;
+                    const active = value.workMode === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={disabled || disabledMode}
+                        onClick={() => onChange({ ...value, workMode: m })}
+                        className={`px-2.5 py-1.5 text-[12px] transition-colors duration-[70ms] ${active ? "bg-ink text-white" : "bg-canvas text-ink-2 hover:text-ink"} ${disabledMode ? "cursor-not-allowed opacity-50" : ""}`}
+                      >
+                        {m === "BOT_LED" ? "Bot 主导" : "直驱 Worker"}
+                      </button>
+                    );
+                  })}
+                </div>
+                {!hasLead && <div className="mt-1 text-[11.5px] text-ink-4">Bot 主导需先在项目策略中指定协调者主责 Bot</div>}
+              </>
+            );
+          })()}
+        </Field>
+        {(() => {
+          const hosts = options.hostOptions ?? [];
+          const auto = hosts.find((h) => h.autoSelected);
+          const chosen = value.hostSetupId === "auto" ? auto : hosts.find((h) => h.setupId === value.hostSetupId);
+          const remotes = chosen?.remotes ?? [];
+          if (remotes.length <= 1) return null;
+          return (
+            <Field label="推送远端">
+              <Select
+                value={value.pushRemoteName ?? ""}
+                disabled={disabled}
+                data-orca-config-pushremote
+                onChange={(e) => onChange({ ...value, pushRemoteName: e.target.value || null })}
+              >
+                <option value="">默认（{chosen?.pushRemoteName ?? "origin"}）</option>
+                {remotes.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </Select>
+            </Field>
+          );
+        })()}
+      </div>
+
       <div className="mt-2.5">
         <Field label="补充验收要求（可选）">
           <Input
@@ -175,9 +272,11 @@ export function TaskOrcaConfigBar({
       <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-3">
         <Sparkles className="size-3 shrink-0 text-[var(--dot-violet)]" />
         <span>
-          {value.executionMode === "PLAN_FIRST"
-            ? "创建后将由所选 Bot 先只读摸底代码与资料并回写方案，待你或项目管理员拍板后再启动隔离 Worktree 开发。"
-            : "创建后将直接派发隔离 Child Worktree 开发 Worker 并回写 PR（合并仍需项目管理员或创建人确认）。"}
+          {value.workMode === "BOT_LED"
+            ? "创建后由协调者主责 Bot 主导编排：拆解工作项、跨机调度 Worker 并在需要时向你提问。"
+            : value.executionMode === "PLAN_FIRST"
+              ? "创建后将由所选 Bot 先只读摸底代码与资料并回写方案，待你或项目管理员拍板后再启动隔离 Worktree 开发。"
+              : "创建后将直接派发隔离 Child Worktree 开发 Worker 并回写 PR（合并仍需项目管理员或创建人确认）。"}
         </span>
       </div>
     </div>
@@ -230,7 +329,7 @@ export function TaskOrcaQuickBotPicker({
               className={`oa-row-hover inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-[12px] transition-colors duration-[70ms] ${
                 active
                   ? "border-brand bg-brand text-white"
-                  : "border-line bg-white text-ink-2 hover:border-line-strong hover:text-ink"
+                  : "border-line bg-canvas text-ink-2 hover:border-line-strong hover:text-ink"
               }`}
             >
               <Bot className="size-3 shrink-0" />

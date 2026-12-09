@@ -9,6 +9,8 @@
  * 4. 所有管理写操作与越权访问拦截均写入 AuditLog。
  */
 import { z } from "zod";
+import { isInstanceOnline } from "./v3/instance-online";
+import { arr } from "./v3/view-helpers";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -227,6 +229,7 @@ export async function listAccessibleBoundProjects(
         orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
         select: {
           isPrimary: true,
+          orcaProjectRefId: true,
           repo: {
             select: {
               id: true,
@@ -257,6 +260,17 @@ export async function listAccessibleBoundProjects(
     },
   });
 
+  // v3：逻辑项目摘要（实例在线状态批量解析，成员安全，无路径）
+  const refIds = projects.flatMap((p) => p.orcaBindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x));
+  const logicalProjects = refIds.length ? await client.orcaProject.findMany({
+    where: { id: { in: refIds } },
+    include: { hostSetups: { where: { removedAt: null }, include: { instance: true } } },
+  }) : [];
+  const lpInstanceNodeIds = logicalProjects.flatMap((lp) => lp.hostSetups.map((st) => st.instance.nodeId).filter((x): x is string => !!x));
+  const lpNodes = lpInstanceNodeIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: lpInstanceNodeIds } } }) : [];
+  const lpNodeById = new Map(lpNodes.map((n) => [n.id, n]));
+  const lpById = new Map(logicalProjects.map((lp) => [lp.id, lp]));
+
   return projects.map((p) => {
     let latest: Date | null = null;
     const repos = p.orcaBindings.map((b) => {
@@ -272,6 +286,23 @@ export async function listAccessibleBoundProjects(
         isPrimary: b.isPrimary,
       };
     });
+    const logical = p.orcaBindings.flatMap((b) => {
+      if (!b.orcaProjectRefId) return [];
+      const lp = lpById.get(b.orcaProjectRefId);
+      if (!lp) return [];
+      const primarySetup = lp.hostSetups[0] ?? null;
+      const remoteKeys = arr(lp.remoteKeysJson).map(String);
+      return [{
+        displayName: lp.displayName,
+        remoteSummary: remoteKeys.length ? remoteKeys.join(" + ") : null,
+        branch: primarySetup?.currentBranch ?? primarySetup?.defaultBranch ?? null,
+        hosts: lp.hostSetups.map((st) => {
+          const node = st.instance.nodeId ? lpNodeById.get(st.instance.nodeId) ?? null : null;
+          const online = isInstanceOnline(st.instance, node);
+          return { instanceName: st.instance.name, online, ready: online && st.dirExists !== false };
+        }),
+      }];
+    });
     return {
       projectId: p.id,
       code: p.code,
@@ -280,6 +311,7 @@ export async function listAccessibleBoundProjects(
       color: p.color,
       status: p.status,
       repos,
+      logical,
       bots: p.orcaBots.map((pb) => ({
         id: pb.bot.id,
         name: pb.bot.name,

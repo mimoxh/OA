@@ -282,6 +282,9 @@ export type ProjectOrcaDispatchOptionsDTO = {
   repos: ProjectOrcaDispatchRepoOption[];
   bots: ProjectOrcaDispatchBotOption[];
   hostOptions?: import("@/lib/orca/v3/dispatch-host").DispatchHostOptionDTO[];
+  /** 绑定策略默认闭环模式与协调者主责 Bot（供派单配置条默认值） */
+  defaultWorkMode?: "WORKER_DIRECT" | "BOT_LED";
+  leadBotId?: string | null;
 };
 
 export type OrcaBoundProjectQuickOption = {
@@ -541,6 +544,8 @@ export type MemberBoundProjectCardDTO = {
   bots: { id: string; name: string; roleTag: BotRoleTag; isPrimary: boolean; specialty: string | null }[];
   sharedSessionCount: number;
   lastSyncedAt: string | null;
+  /** v3 逻辑项目视角摘要（零路径）：每条绑定一个逻辑项目 */
+  logical?: { displayName: string; remoteSummary: string | null; branch: string | null; hosts: { instanceName: string; online: boolean; ready: boolean }[] }[];
 };
 
 export type WritableSpaceOption = {

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Bot, ExternalLink, FolderGit2, GitBranch, MessageSquareText, Star } from "lucide-react";
+import { ArrowRight, Bot, ExternalLink, FolderGit2, GitBranch, Inbox, MessageSquareText, Star } from "lucide-react";
 import { BOT_ROLE_META, type MemberBoundProjectCardDTO } from "@/lib/orca/types";
+import type { OrcaOverviewDTO } from "@/lib/orca/v3/dto";
 import { PROJECT_STATUS } from "@/lib/labels";
-import { Badge, StatusBadge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { SpotlightSurface } from "@/components/ui/spotlight";
 
@@ -13,12 +14,21 @@ function fmtTime(iso: string | null) {
   return iso.replace("T", " ").slice(0, 16);
 }
 
+function Dot({ color }: { color: "green" | "gray" | "orange" | "teal" }) {
+  const cls = { green: "bg-[var(--dot-green)]", gray: "bg-[var(--dot-gray)]", orange: "bg-[var(--dot-orange)]", teal: "bg-[var(--dot-teal,var(--dot-green))]" }[color];
+  return <span className={`inline-block size-[7px] shrink-0 rounded-full ${cls}`} />;
+}
+
 /**
  * 普通项目成员（仅具备 orca:view，无 orca:admin）进入 /orca 时看到的视图：
  * 仅展示本人有权访问且已绑定 Orca 的 OA 开发项目快捷卡片，绝不渲染配对节点、原始仓库池、localPath、
- * 原始 Bot 池、Bot 全局 Items 或未共享私人会话。
+ * 原始 Bot 池、Bot 全局 Items 或未共享私人会话；深链一律指向 /pms，绝不指向 /orca?tab=… 管理端。
  */
-export function OrcaMemberHub({ projects }: { projects: MemberBoundProjectCardDTO[] }) {
+export function OrcaMemberHub({ projects, overview }: { projects: MemberBoundProjectCardDTO[]; overview?: OrcaOverviewDTO | null }) {
+  const counts = overview?.counts;
+  const attention = (overview?.attention ?? []).filter((a) => a.href && !a.href.startsWith("/orca"));
+  const myAttention = attention.filter((a) => a.source === "oa_task" || a.source === "bot_item");
+
   return (
     <>
       <TopBar crumbs={[{ label: "Orca 研发项目" }]} mobileTitle="Orca 研发" />
@@ -29,6 +39,37 @@ export function OrcaMemberHub({ projects }: { projects: MemberBoundProjectCardDT
           description="以下为当前账号有权访问且已关联 Orca 仓库的 OA 开发项目，点击可进入项目的「代码与 Orca」研发面板。"
         />
 
+        {counts && (
+          <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3" data-orca-member-strip>
+            <span>我的项目 <span className="font-mono tabular-nums text-ink">{projects.length}</span></span>
+            <span className="text-line-strong">·</span>
+            <span>运行中 Worker <span className="font-mono tabular-nums text-ink">{counts.runningWorkers}</span></span>
+            <span className="text-line-strong">·</span>
+            <span>已共享会话 <span className="font-mono tabular-nums text-ink">{counts.sessions}</span></span>
+            <span className="text-line-strong">·</span>
+            <span>需要我处理 <span className="font-mono tabular-nums text-ink">{myAttention.length}</span></span>
+          </div>
+        )}
+
+        {myAttention.length > 0 && (
+          <div className="mb-5" data-orca-member-attention>
+            <div className="mb-1.5 flex items-center gap-1.5 text-[12.5px] font-medium text-ink-2">
+              <Inbox className="size-3.5 text-ink-3" />
+              需要我处理
+            </div>
+            <div className="divide-y divide-line rounded-[9px] border border-line">
+              {myAttention.map((a) => (
+                <Link key={a.id} href={a.href!} className="oa-row-hover flex items-center gap-2.5 px-3 py-2.5">
+                  <Dot color={a.severity === "warning" ? "orange" : "teal"} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{a.title}</span>
+                  {a.projectName && <span className="hidden text-[12px] text-ink-3 sm:inline">{a.projectName}</span>}
+                  <span className="text-[11.5px] text-ink-4">{a.source === "bot_item" ? "Bot 待拍板" : a.kind === "pr_ready" ? "待合并 PR" : "待确认方案"}</span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
         {projects.length === 0 ? (
           <EmptyState
             icon={<FolderGit2 strokeWidth={1.6} />}
@@ -38,7 +79,7 @@ export function OrcaMemberHub({ projects }: { projects: MemberBoundProjectCardDT
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3" data-orca-member-hub>
             {projects.map((p) => (
-              <SpotlightSurface key={p.projectId} className="flex flex-col justify-between rounded-[10px] border border-line bg-white p-4">
+              <SpotlightSurface key={p.projectId} className="flex flex-col justify-between rounded-[10px] border border-line bg-canvas p-4">
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <Link href={`/pms/projects/${p.projectId}?view=orca`} className="min-w-0 flex-1 group">
@@ -57,13 +98,31 @@ export function OrcaMemberHub({ projects }: { projects: MemberBoundProjectCardDT
                     </Link>
                   </div>
 
-                  {/* 绑定仓库摘要（零 localPath） */}
+                  {/* v3 逻辑项目摘要：一行 <remote.summary> + 主机点 + 分支（零路径） */}
                   <div className="mt-3 space-y-1.5 border-t border-line pt-3">
-                    {p.repos.map((r) => (
+                    {(p.logical ?? []).map((lp, i) => (
+                      <div key={i} className="text-[12.5px]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="min-w-0 truncate text-ink">{lp.displayName}</span>
+                          {lp.remoteSummary && <span className="truncate font-mono text-[11px] text-ink-3">{lp.remoteSummary}</span>}
+                          {lp.branch && <span className="break-all font-mono text-[11px] text-ink-3">{lp.branch}</span>}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          {lp.hosts.map((h, hi) => (
+                            <span key={hi} className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+                              <Dot color={!h.online ? "gray" : h.ready ? "green" : "orange"} />
+                              {h.instanceName}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    {(p.logical ?? []).length === 0 && p.repos.map((r) => (
                       <div key={r.id} className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
-                        <Badge color={r.hostOnline ? "green" : "gray"} className="text-[11.5px]">
+                        <span className="inline-flex items-center gap-1 text-ink-2">
+                          <Dot color={r.hostOnline ? "green" : "gray"} />
                           {r.displayName}
-                        </Badge>
+                        </span>
                         {r.currentBranch && <code className="font-mono text-[11px] text-ink-3">@{r.currentBranch}</code>}
                         {r.webUrl && (
                           <a

@@ -233,6 +233,9 @@ export function NewTaskDialog({
                     baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
                     executionMode: snapOrcaConfig.executionMode,
                     acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+                    hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
+                    workMode: snapOrcaConfig.workMode,
+                    pushRemoteName: snapOrcaConfig.pushRemoteName ?? undefined,
                     startNow: true,
                   });
                 }

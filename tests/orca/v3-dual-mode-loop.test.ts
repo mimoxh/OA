@@ -33,6 +33,26 @@ async function makeTask(projectId: string, reporterId: string, no: number) {
 }
 
 describe("orca v3 dual-mode task loop", () => {
+  it("rejects dispatch to a dir-missing or offline requested host with a clear code", async () => {
+    const ctx = await boot();
+    // 目录缺失：指定的宿主检出 dirExists=false → 409 + not_ready 类错误码
+    await db.orcaHostSetup.update({ where: { id: ctx.setup.id }, data: { dirExists: false } });
+    const t1 = await makeTask(ctx.project.id, ctx.user.id, 91);
+    await assert.rejects(
+      () => dispatchTaskToOrca(db, ctx.me, { taskId: t1.id, hostSetupId: ctx.setup.id, executionMode: "DIRECT_DEVELOP" }),
+      (e: unknown) => (e as { status?: number }).status === 409 && /not_ready|unavailable|host/i.test(String((e as { code?: string }).code ?? "")),
+    );
+    await db.orcaHostSetup.update({ where: { id: ctx.setup.id }, data: { dirExists: true } });
+    // 主机离线：心跳过期 → 同样拒绝静默改派
+    await db.orcaInstance.update({ where: { id: ctx.setup.instanceId }, data: { lastHeartbeatAt: null } });
+    const t2 = await makeTask(ctx.project.id, ctx.user.id, 92);
+    await assert.rejects(
+      () => dispatchTaskToOrca(db, ctx.me, { taskId: t2.id, hostSetupId: ctx.setup.id, executionMode: "DIRECT_DEVELOP" }),
+      (e: unknown) => (e as { status?: number }).status === 409 && /not_ready|offline|host/i.test(String((e as { code?: string }).code ?? "")),
+    );
+    await db.orcaInstance.update({ where: { id: ctx.setup.instanceId }, data: { lastHeartbeatAt: new Date() } });
+  });
+
   it("dispatches with chosen setup/push remote/work mode and rejects fork-upstream push remotes", async () => {
     const ctx = await boot();
     const task = await makeTask(ctx.project.id, ctx.user.id, 1);

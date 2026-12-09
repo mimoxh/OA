@@ -27,6 +27,8 @@ import {
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
 import { reorganizeLegacyViews } from "@/lib/orca/v3/legacy-fold";
+import { assertCanApproveOrMergeOrcaTask, OrcaPluginError } from "@/lib/orca/guard";
+import { enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import {
   convertSessionToTask,
   replyOrcaBotItem,
@@ -36,10 +38,12 @@ import {
 import {
   approvePlanAndDevelop,
   cancelOrcaRun,
+  cleanupOrcaRunWorktree,
   dispatchTaskToOrca,
   requestBotConsult,
   requestChangesOnPr,
   requestMergePr,
+  resumeOrcaRunStep,
   retryOrcaRun,
   submitPlanFeedback,
   type DispatchTaskToOrcaInput,
@@ -225,6 +229,38 @@ export async function dispatchTaskToOrcaAction(input: DispatchTaskToOrcaInput) {
     const res = await dispatchTaskToOrca(db, user, input);
     revalidatePath("/pms", "layout");
     revalidatePath(`/pms/tasks/${input.taskId}`);
+    return res;
+  });
+}
+
+/** BOT_LED 工作项拍板回复（与 /api/orca/tasks/[taskId]/item-reply 同一服务链路，version 乐观锁）。 */
+export async function replyTaskBotItemAction(taskId: string, input: { answer?: string; optionLabel?: string; version: number }) {
+  return runAction("pms:view", async (user) => {
+    const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } } } });
+    if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
+    await assertCanApproveOrMergeOrcaTask(db, user, run.task, "bot_item_reply");
+    if (!run.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
+    const item = await db.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, select: { version: true } });
+    if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不存在");
+    if (item.version !== input.version) throw new OrcaPluginError(409, "version_conflict", "工作项已被更新，请刷新后重试");
+    if (!input.answer?.trim() && !input.optionLabel?.trim()) throw new OrcaPluginError(400, "invalid_payload", "answer 与 optionLabel 至少提供一个");
+    const text = input.optionLabel?.trim() ? `选择：${input.optionLabel.trim()}${input.answer?.trim() ? `\n${input.answer.trim()}` : ""}` : input.answer!.trim();
+    const res = await enqueueBotItemReply(db, { runId: run.id, userId: user.id, decision: "feedback", text });
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}
+
+/** 单步续跑 / 残留工作区清理（与 /api/orca/tasks/[taskId]/recover 同一服务链路）。 */
+export async function recoverOrcaRunAction(taskId: string, action: "retry_step" | "cleanup_worktree") {
+  return runAction("pms:view", async (user) => {
+    const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true } } } });
+    if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
+    await assertCanApproveOrMergeOrcaTask(db, user, run.task, `orca_recover_${action}`);
+    const res = action === "cleanup_worktree"
+      ? await cleanupOrcaRunWorktree(db, user, taskId)
+      : await resumeOrcaRunStep(db, user, taskId);
+    revalidatePath(`/pms/tasks/${taskId}`);
     return res;
   });
 }

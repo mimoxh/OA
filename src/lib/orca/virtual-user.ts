@@ -362,6 +362,8 @@ export async function getProjectOrcaDispatchOptions(
     canDispatch,
     projectId,
     hostOptions,
+    defaultWorkMode: primaryBinding?.defaultWorkMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
+    leadBotId: primaryBinding?.leadBotId ?? null,
     repos: bindings.map((b) => ({
       id: b.repo.id,
       displayName: b.repo.displayName,

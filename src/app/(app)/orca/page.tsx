@@ -19,8 +19,11 @@ export default async function OrcaPage() {
 
   // 权限分流：非 orca:admin 只能看到成员视角，绝不加载主机/桥节点等原始资产
   if (!hasOrcaAdmin(user)) {
-    const projects = await listAccessibleBoundProjects(db, user);
-    return <OrcaMemberHub projects={projects} />;
+    const [projects, overview] = await Promise.all([
+      listAccessibleBoundProjects(db, user),
+      loadOrcaOverview(db, user).catch(() => null),
+    ]);
+    return <OrcaMemberHub projects={projects} overview={overview} />;
   }
 
   const pmsReady = (await isAppEnabled("pms")) && hasPmsView(user);

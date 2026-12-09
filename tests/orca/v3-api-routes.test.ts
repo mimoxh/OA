@@ -212,6 +212,41 @@ describe("orca v3 API routes", () => {
     }
   });
 
+  it("member overview: bot-item attention links OA task, zero /orca hrefs, zero host paths; member cards carry logical summary", async () => {
+    const { member, memberDb } = await boot(); currentUser = member;
+    const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
+    const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
+    const project = await db.project.create({ data: { code: `MB${Date.now().toString(36)}`.slice(0,16), name: "member bound proj", ownerId: memberDb.id, members: { create: [{ userId: memberDb.id, role: "ADMIN" }] } } });
+    await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: setup.legacyRepoId!, orcaProjectRefId: setup.projectId } });
+    await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id } });
+    const task = await db.task.create({ data: { projectId: project.id, reporterId: memberDb.id, title: "member botled task", no: 1 } });
+    const uid = `mi-${project.id}`;
+    await db.orcaBotItem.create({ data: { botId: bot.id, uid, title: "member decision item", status: "needs_you" } });
+    await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: project.id, targetRepoId: setup.legacyRepoId!, assignedBotId: bot.id, baseBranch: "main", status: "DEVELOPING", botItemUid: uid } });
+
+    const res = await getOverview();
+    assert.equal(res.status, 200);
+    const ov = await res.json();
+    const botItems = ov.attention.filter((a: { source: string }) => a.source === "bot_item");
+    assert.ok(botItems.length > 0, "成员应看到关联到自己项目任务的 needs_you 事项");
+    assert.ok(botItems.every((a: { href?: string }) => a.href === `/pms/tasks/${task.id}`), "成员模式 bot item 深链必须指向 OA 任务页");
+    assert.ok(ov.attention.every((a: { href?: string }) => !a.href || !a.href.startsWith("/orca")), "成员 attention 不得出现 /orca 管理端深链");
+    const ovJson = JSON.stringify(ov);
+    assert.ok(!ovJson.includes("/Users/") && !ovJson.includes("C:\\") && !ovJson.includes("localPath"), "成员 overview JSON 不得泄露主机路径");
+
+    const { listAccessibleBoundProjects } = await import("@/lib/orca/service");
+    const cards = await listAccessibleBoundProjects(db, member);
+    const card = cards.find((c) => c.projectId === project.id);
+    assert.ok(card, "成员卡片应包含已绑定项目");
+    assert.ok(Array.isArray(card!.logical) && card!.logical!.length > 0, "成员卡片应带 logical 逻辑项目摘要");
+    const lp = card!.logical![0];
+    assert.ok(lp.displayName && Array.isArray(lp.hosts) && lp.hosts.length > 0);
+    assert.ok(lp.hosts.every((h) => typeof h.instanceName === "string" && typeof h.online === "boolean" && typeof h.ready === "boolean"));
+    const cardJson = JSON.stringify(cards);
+    assert.ok(!cardJson.includes("/Users/") && !cardJson.includes("C:\\") && !cardJson.includes("localPath"), "成员项目卡片 JSON 不得泄露主机路径");
+    assert.ok(!cardJson.includes("unbound"), "不得出现未绑定项目数据");
+  });
+
   it("branch matrix and dispatch host ranking use real recent-commit sha objects", async () => {
     const { admin, memberDb } = await boot(); currentUser = admin;
     const project = await db.orcaProject.findFirstOrThrow({ where: { hostSetups: { some: { instanceId: (await db.orcaInstance.findFirstOrThrow({where:{name:"MimoDesktop"}})).id } } }, include: { hostSetups: { where: { removedAt: null }, take: 2 } } });
