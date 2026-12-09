@@ -72,6 +72,21 @@ export function providerLabelOf(keyOrUrl: string | null | undefined): "GitHub" |
   if (v.startsWith("github:") || v.includes("github.com")) return "GitHub";
   if (v.includes("gitlab")) return "GitLab";
   if (v.includes("forgejo") || v.includes("gitea")) return "Forgejo";
+  // 自托管 LAN/私网地址（git:192.168.x.x/…、git:10.x、git:*.lan/.local、localhost、http(s)://私网/…）按 Forgejo 处理，
+  // 与 src/lib/orca/remotes.ts 的 inferGitProvider 信号一致。
+  const hostMatch = v.match(/^(?:git:)?(?:https?:\/\/)?(\[[^\]]+\]|[^/:\]]+)/);
+  const host = (hostMatch?.[1] ?? "").replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".lan") ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    return "Forgejo";
+  }
   return "其他";
 }
 

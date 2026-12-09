@@ -45,7 +45,7 @@ function SuggestionCard({ item, onDecided }: { item: OrcaAttentionItem; onDecide
 function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated: () => void }) {
   const color = item.severity === "action" ? "orange" : item.severity === "warning" ? "yellow" : "gray";
   return (
-    <div className="px-3 py-2.5">
+    <div className="px-3 py-2.5" data-orca-attention-item data-orca-attention-source={item.source}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2">
           <Dot color={color as never} className="mt-1.5 shrink-0" />

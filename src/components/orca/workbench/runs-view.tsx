@@ -59,8 +59,8 @@ function WorkerLine({ w, onOpen }: { w: WorkerRow; onOpen: (dispatchId: string) 
 }
 
 export function RunsView({ nav, initialQ }: { nav: OrcaNav; initialQ?: string }) {
-  const runsRes = useOrcaResource<RunRow[]>("/api/orca/runs", { refreshMs: 15_000 });
-  const workersRes = useOrcaResource<WorkerRow[]>("/api/orca/workers", { refreshMs: 15_000 });
+  const runsRes = useOrcaResource<RunRow[]>("/api/orca/runs", { refreshMs: 15_000, unwrapKey: "runs" });
+  const workersRes = useOrcaResource<WorkerRow[]>("/api/orca/workers", { refreshMs: 15_000, unwrapKey: "workers" });
   const [mode, setMode] = useState<"runs" | "workers">("runs");
   const [instanceId, setInstanceId] = useState("");
   const [state, setState] = useState("");

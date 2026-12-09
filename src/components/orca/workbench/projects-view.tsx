@@ -15,8 +15,8 @@ import type { WorkbenchOptions } from "./orca-workbench";
 
 export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; options: WorkbenchOptions; onMutated: () => void }) {
   const { go } = useOrcaNav();
-  const res = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 30_000 });
-  const botsRes = useOrcaResource<BotRow[]>("/api/orca/bots", { refreshMs: 30_000 });
+  const res = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 30_000, unwrapKey: "projects" });
+  const botsRes = useOrcaResource<BotRow[]>("/api/orca/bots", { refreshMs: 30_000, unwrapKey: "bots" });
   const [category, setCategory] = useState("all");
   const [instanceId, setInstanceId] = useState("");
   const [bound, setBound] = useState<"all" | "bound" | "unbound">("all");
@@ -81,14 +81,14 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
           const cat = PROJECT_CATEGORY_META[r.category] ?? { label: r.category, color: "gray" as const };
           return (
             <div key={r.id} className="oa-row-hover cursor-pointer px-3 py-2.5" onClick={() => go({ tab: "projects", project: r.id })} data-orca-project-row>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                 <StateDot color={cat.color} />
                 <div className="min-w-0 flex-1">
-                  <span className="text-[13.5px] font-medium text-ink">{r.displayName}</span>
+                  <span className="max-w-full truncate text-[13.5px] font-medium text-ink" title={r.displayName}>{r.displayName}</span>
                   {r.aliases.length > 0 && <span className="ml-2 text-[12px] text-ink-4">{r.aliases.join(" / ")}</span>}
                 </div>
                 <span className="text-[12px] text-ink-3">{cat.label}</span>
-                <span className="hidden text-[12px] text-ink-3 md:inline">{r.remote.summary}</span>
+                <span className="min-w-0 max-w-[150px] truncate text-[12px] text-ink-3" title={r.remote.summary}>{r.remote.summary}</span>
                 <span className="inline-flex items-center gap-1">
                   {r.instances.map((i) => (
                     <Dot key={i.id} color={!i.online ? "gray" : i.dirExists ? "green" : "orange"} />

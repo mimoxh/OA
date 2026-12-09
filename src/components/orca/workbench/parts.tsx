@@ -13,8 +13,8 @@ import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
 import type { TagColorName } from "@/lib/orca/v3/ui-shared";
 import { navFromServerHref, useOrcaNav } from "./use-orca-nav";
 
-export function Mono({ children, className }: { children: ReactNode; className?: string }) {
-  return <span className={cn("font-mono tabular-nums", className)}>{children}</span>;
+export function Mono({ children, className, ...rest }: { children: ReactNode; className?: string } & Record<string, unknown>) {
+  return <span className={cn("font-mono tabular-nums", className)} {...rest}>{children}</span>;
 }
 
 export function StateDot({ color, className }: { color: TagColorName; className?: string }) {

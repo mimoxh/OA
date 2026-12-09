@@ -1,12 +1,12 @@
 /** Orca v3 工作台纯 UI helper（client-safe：无 react/next/server 依赖）。 */
 
 export const ORCA_TABS = [
-  { key: "overview", label: "总览" },
-  { key: "projects", label: "项目" },
-  { key: "bots", label: "专职 Bot" },
-  { key: "runs", label: "运行" },
-  { key: "sessions", label: "会话" },
-  { key: "hosts", label: "主机" },
+  { key: "overview", label: "总览", shortLabel: "总览" },
+  { key: "projects", label: "项目", shortLabel: "项目" },
+  { key: "bots", label: "Bot 工作台", shortLabel: "Bot" },
+  { key: "runs", label: "运行与派发", shortLabel: "运行" },
+  { key: "sessions", label: "会话", shortLabel: "会话" },
+  { key: "hosts", label: "主机与连接", shortLabel: "主机" },
 ] as const;
 
 export type OrcaTab = (typeof ORCA_TABS)[number]["key"];
@@ -357,4 +357,16 @@ export function orcaRunStepperState(status: string): { key: string; label: strin
 export function cockpitHostOptionLabel(h: { instanceName: string; branch?: string | null; ready?: boolean; notReadyReason?: string | null }): string {
   const base = h.branch ? `${h.instanceName} · ${h.branch}` : h.instanceName;
   return h.ready === false ? `${base}（${h.notReadyReason || "不可用"}）` : base;
+}
+
+/** 跨机分支对比文案（纯函数）：一致 / 领先 n / 落后 n / 已分叉；count 为 null 或 0 时不渲染数字，绝不出现「领先/落后 0」。 */
+export function orcaCompareText(c: { relation: string | null; count: number | null } | null | undefined): string | null {
+  if (!c) return null;
+  const rel = c.relation;
+  const n = c.count && c.count > 0 ? ` ${c.count} 个提交` : "";
+  if (rel === "same" || rel === "equal" || rel === "in_sync") return "一致";
+  if (rel === "ahead" || rel === "a_ahead") return `领先${n}`;
+  if (rel === "behind" || rel === "a_behind") return `落后${n}`;
+  if (rel === "diverged") return "已分叉";
+  return null;
 }

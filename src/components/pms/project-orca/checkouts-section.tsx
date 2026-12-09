@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { ExternalLink, Layers } from "lucide-react";
 import type { ProjectOrcaLogicalProjectDTO, ProjectOrcaSummaryDTO } from "@/lib/orca/types";
 import { cn } from "@/lib/utils";
+import { orcaCompareText } from "@/lib/orca/v3/ui-shared";
 
 function fmtTime(iso: string | null | undefined) {
   if (!iso) return "—";
@@ -25,14 +26,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   folder: "文件夹工作区",
 };
 
-function compareText(c: { relation: string; count: number | null } | null): string | null {
-  if (!c) return null;
-  if (c.relation === "equal" || c.relation === "same") return "一致";
-  if (c.relation === "a_ahead") return `领先 ${c.count ?? "?"} 个提交`;
-  if (c.relation === "a_behind") return `落后 ${c.count ?? "?"} 个提交`;
-  if (c.relation === "diverged") return "已分叉";
-  return null;
-}
+
 
 function readiness(co: ProjectOrcaLogicalProjectDTO["checkouts"][number]): { color: "red" | "gray" | "teal" | "orange"; label: string } {
   if (co.notReadyReason === "dir_missing") return { color: "red", label: "目录缺失，不可派发" };
@@ -149,7 +143,7 @@ export function LogicalCheckoutBlock({ lp, summary }: { lp: ProjectOrcaLogicalPr
           <div className="divide-y divide-line rounded-[9px] border border-line" data-project-orca-checkouts>
             {lp.checkouts.map((co) => {
               const r = readiness(co);
-              const cmp = compareText(co.compare);
+              const cmp = orcaCompareText(co.compare);
               const isDefault = lp.policy?.defaultHostSetupId === co.setupId;
               return (
                 <div key={co.setupId} className="px-3 py-2.5" data-project-orca-checkout={co.setupId}>

@@ -9,7 +9,7 @@ import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 import { decideProjectSuggestionAction, renameLogicalProjectAction } from "@/app/(app)/orca/actions";
 import type { BotRow, LogicalProjectDetail as Detail, LogicalProjectRow, LogicalSetupRow, LogicalWorktreeRow } from "@/lib/orca/v3/dto";
-import { PROJECT_CATEGORY_META, fmtRelative } from "@/lib/orca/v3/ui-shared";
+import { PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
 import { Chip, ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { useOrcaNav } from "./use-orca-nav";
@@ -26,9 +26,9 @@ const STALE_MS = 14 * 24 * 3600_000;
 
 function compareText(compare: LogicalSetupRow["compare"]): { text: string; color: "green" | "orange" | "red" | "gray" } | null {
   if (!compare) return null;
+  const t = orcaCompareText(compare);
   if (compare.relation === "same") return { text: "一致", color: "green" };
-  if (compare.relation === "ahead") return { text: `领先 ${compare.count ?? "?"} 个提交`, color: "orange" };
-  if (compare.relation === "behind") return { text: `落后 ${compare.count ?? "?"} 个提交`, color: "orange" };
+  if (compare.relation === "ahead" || compare.relation === "behind") return { text: t ?? "", color: "orange" };
   if (compare.relation === "diverged") return { text: "已分叉", color: "red" };
   return { text: "对比未知", color: "gray" };
 }
@@ -119,9 +119,9 @@ function SetupWorktreeTree({
     <div key={wt.workspaceKey} className="oa-row-hover flex flex-wrap items-center gap-2.5 px-3 py-2" style={{ paddingLeft: `${12 + depth * 20}px` }} data-orca-worktree-node>
       {depth > 0 && <span className="-ml-2 mr-0 h-4 w-px bg-line-strong" />}
       <Dot color={wt.status === "active" ? "green" : "gray"} />
-      <span className="min-w-0 max-w-[220px] truncate text-[13px] text-ink">{wt.name}</span>
+      <span className="min-w-0 max-w-[220px] truncate text-[13px] text-ink" title={wt.name}>{wt.name}</span>
       {wt.branch && (
-        <Mono className="min-w-0 max-w-[200px] truncate break-all text-[11.5px] text-ink-3">
+        <Mono className="min-w-0 max-w-[200px] truncate break-all text-[11.5px] text-ink-3" title={`${wt.branch}${wt.headShort ? `@${wt.headShort}` : ""}`}>
           {wt.branch}{wt.headShort ? `@${wt.headShort}` : ""}
         </Mono>
       )}
@@ -229,7 +229,7 @@ export function ProjectDetail({
 }) {
   const { go } = useOrcaNav();
   const res = useOrcaResource<Detail>(`/api/orca/projects/logical/${encodeURIComponent(projectId)}`, { refreshMs: 30_000 });
-  const projectsRes = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 60_000 });
+  const projectsRes = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 60_000, unwrapKey: "projects" });
   const { run, pending } = useAction();
   const [hostFilter, setHostFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"tree" | "matrix">("tree");
@@ -346,7 +346,7 @@ export function ProjectDetail({
                   {d.setups.map((s) => {
                     const cell = row.rows[s.id];
                     if (!cell?.head) return <td key={s.id} className="px-3 py-1.5 text-ink-4">—</td>;
-                    const rel = cell.relation === "in_sync" ? "一致" : cell.relation === "a_ahead" ? `领先 ${cell.count ?? "?"}` : cell.relation === "a_behind" ? `落后 ${cell.count ?? "?"}` : cell.relation === "diverged" ? "已分叉" : "";
+                    const rel = orcaCompareText(cell) ?? "";
                     return (
                       <td key={s.id} className="px-3 py-1.5">
                         <Mono className="text-[11.5px] text-ink-2">{cell.head.slice(0, 7)}</Mono>

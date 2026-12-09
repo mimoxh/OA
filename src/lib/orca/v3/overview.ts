@@ -41,7 +41,7 @@ export async function computeOrcaCounts(client: DbClient, now = new Date()): Pro
   const projects = await client.orcaProject.findMany({ where: { hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } });
   const crossMachineProjects = projects.filter((p) => new Set(p.hostSetups.map((s) => s.instanceId)).size > 1).length;
   const bots = await client.orcaBot.count({ where: { instanceId: { in: instances.map((i) => i.id) } } });
-  const runningWorkers = await client.orcaWorker.count({ where: { settledAt: null, coordinatedFrom: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } } });
+  const runningWorkers = await client.orcaWorker.count({ where: { settledAt: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } } });
   const sessionGroups = await client.orcaSession.groupBy({ by: ["orcaSessionId"], _count: { _all: true } });
   return {
     instancesOnline: onlineIds.size,
@@ -65,7 +65,7 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const online = instances.filter((i) => isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)).length;
   const botMounts = await client.projectOrcaBot.findMany({ where: { projectId: { in: projectIds } }, select: { botId: true } });
-  const workers = await client.orcaWorker.findMany({ where: { settledAt: null, coordinatedFrom: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } }, take: 500 });
+  const workers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } }, take: 500 });
   const visibleWorkers = await filterVisibleWorkers(client, access, workers);
   const sessions = await client.orcaSession.findMany({ where: { sharedProjectId: { in: projectIds } }, select: { orcaSessionId: true } });
   const projects = await client.orcaProject.findMany({ where: { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } });
@@ -167,7 +167,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
   attention.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 
-  const activeWorkers = await client.orcaWorker.findMany({ where: { settledAt: null, coordinatedFrom: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } }, orderBy: { updatedAt: "desc" }, take: 30 });
+  const activeWorkers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } }, orderBy: { updatedAt: "desc" }, take: 30 });
   const recentDone = await client.orcaWorker.findMany({ where: { settledAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, orderBy: { settledAt: "desc" }, take: 30 });
   const visibleActiveWorkers = await filterVisibleWorkers(client, access, activeWorkers);
   const visibleRecentDone = await filterVisibleWorkers(client, access, recentDone);

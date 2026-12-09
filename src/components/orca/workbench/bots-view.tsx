@@ -380,7 +380,7 @@ function SelectedBotWorkbench({
 
 export function BotsView({ nav, options, onMutated }: { nav: OrcaNav; options: WorkbenchOptions; onMutated: () => void }) {
   const { go } = useOrcaNav();
-  const res = useOrcaResource<BotRow[]>("/api/orca/bots", { refreshMs: 30_000 });
+  const res = useOrcaResource<BotRow[]>("/api/orca/bots", { refreshMs: 30_000, unwrapKey: "bots" });
   const { run, pending } = useAction();
   const [instanceId, setInstanceId] = useState("");
   const [roleTag, setRoleTag] = useState("");

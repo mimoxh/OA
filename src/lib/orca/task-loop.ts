@@ -202,7 +202,9 @@ export async function getTaskOrcaRun(
   const workerRow = run.remoteDispatchId
     ? await client.orcaWorker.findUnique({ where: { dispatchId: run.remoteDispatchId } })
     : null;
-  const execInstanceIds = [workerRow?.executorInstanceId, workerRow?.originInstanceId].filter((x): x is string => !!x);
+  // 执行现场主机：优先 worker 上报的 executor；worker 行尚未产生时回退到 run.targetInstanceId（派发时已选定的权威主机）
+  const execEffectiveInstId = workerRow?.executorInstanceId ?? run.targetInstanceId ?? null;
+  const execInstanceIds = [...new Set([workerRow?.executorInstanceId, workerRow?.originInstanceId, run.targetInstanceId].filter((x): x is string => !!x))];
   const execInstances = execInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: execInstanceIds } }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true, protocolVersion: true, authority: true } }) : [];
   const execInstName = new Map(execInstances.map((i) => [i.id, i.name]));
   const execNodes = execInstanceIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: execInstances.map((i) => i.nodeId).filter((x): x is string => !!x) } } }) : [];
@@ -272,10 +274,10 @@ export async function getTaskOrcaRun(
     id: run.id,
     workMode: run.workMode ?? null,
     execution: {
-      instanceName: workerRow?.executorInstanceId ? execInstName.get(workerRow.executorInstanceId) ?? null : null,
-      instanceOnline: workerRow?.executorInstanceId ? execOnline.get(workerRow.executorInstanceId) ?? null : null,
+      instanceName: execEffectiveInstId ? execInstName.get(execEffectiveInstId) ?? null : null,
+      instanceOnline: execEffectiveInstId ? execOnline.get(execEffectiveInstId) ?? null : null,
       workspaceName: execWorktree?.name ?? null,
-      branch: workerRow ? execWorktree?.branch ?? null : run.workBranch ?? null,
+      branch: workerRow ? execWorktree?.branch ?? run.workBranch ?? null : run.workBranch ?? null,
       agent: workerRow?.agent ?? null,
       startedAt: workerRow?.startedAt?.toISOString() ?? null,
       currentTool,

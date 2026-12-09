@@ -134,11 +134,20 @@ export function OrcaWorkbench({
           <StatusStrip overview={overview.data} refresh={refreshAll} />
         </div>
         <div className="mb-5 min-w-0 max-w-full overflow-x-auto">
-          <SegmentedControl
-            options={ORCA_TABS.map((t) => ({ value: t.key as string, label: t.label, count: tabCount(t.key) }))}
-            value={nav.tab as string}
-            onChange={(v) => go({ tab: v as OrcaNav["tab"] })}
-          />
+          <div className="hidden md:block">
+            <SegmentedControl
+              options={ORCA_TABS.map((t) => ({ value: t.key as string, label: t.label, count: tabCount(t.key) }))}
+              value={nav.tab as string}
+              onChange={(v) => go({ tab: v as OrcaNav["tab"] })}
+            />
+          </div>
+          <div className="md:hidden">
+            <SegmentedControl
+              options={ORCA_TABS.map((t) => ({ value: t.key as string, label: t.shortLabel, count: tabCount(t.key) }))}
+              value={nav.tab as string}
+              onChange={(v) => go({ tab: v as OrcaNav["tab"] })}
+            />
+          </div>
         </div>
         <div data-orca-tab={nav.tab} className="min-w-0">
           {nav.tab === "overview" && <OverviewView overview={overview.data} loading={overview.loading} error={overview.error} onRetry={overview.refresh} onMutated={refreshAll} />}

@@ -278,15 +278,15 @@ export function HostsView() {
             {d.peerLinks.map((l) => {
               const meta = PEER_STATE_META[l.state] ?? { label: l.state, color: "gray" as const };
               return (
-                <div key={l.id} className="flex items-center gap-2.5 px-3 py-2 text-[12.5px]" data-orca-peer-link>
+                <div key={l.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2 text-[12.5px]" data-orca-peer-link>
                   <StateDot color={meta.color} />
-                  <span className="text-ink">{l.fromInstanceName}</span>
+                  <span className="whitespace-nowrap text-ink">{l.fromInstanceName}</span>
                   <span className="text-ink-4">→</span>
-                  <span className="text-ink">{l.peerInstanceName ?? l.name}</span>
+                  <span className="whitespace-nowrap text-ink">{l.peerInstanceName ?? l.name}</span>
                   {l.endpointHost && <Mono className="text-[11px] text-ink-4">{l.endpointHost}</Mono>}
-                  <span className="text-ink-3">{meta.label}</span>
-                  {l.note && <span className="text-[11.5px] text-ink-4">{l.note}</span>}
-                  {l.lastReachableAt && <span className="text-[11.5px] text-ink-4">最近可达 {fmtRelative(l.lastReachableAt)}</span>}
+                  <span className="whitespace-nowrap text-ink-3">{meta.label}</span>
+                  {l.note && <span className="min-w-0 flex-1 basis-full text-[11.5px] text-ink-4 sm:basis-auto">{l.note}</span>}
+                  {l.lastReachableAt && <span className="whitespace-nowrap text-[11.5px] text-ink-4">最近可达 {fmtRelative(l.lastReachableAt)}</span>}
                 </div>
               );
             })}
