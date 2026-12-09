@@ -2418,6 +2418,7 @@ model OrcaSession {
   state           String             @default("waiting")
   isHomeChat      Boolean            @default(false)
   messageCount    Int                @default(0)
+  isPartialTail   Boolean   @default(false)
   lastAsked       String?
   lastSaid        String?
   lastActivityAt  DateTime           @default(now())
@@ -2679,6 +2680,7 @@ model OrcaCommand {
 model OrcaInstance {
   id                 String           @id @default(cuid())
   installationId     String           @unique
+  orcaVersion        String?
   nodeId             String?          @unique
   legacyHostId       String?          @unique
   name               String

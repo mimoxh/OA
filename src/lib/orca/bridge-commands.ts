@@ -64,6 +64,7 @@ const progressSchema = z.object({
 
 const failSchema = z.object({
   error: z.string().trim().min(1, "缺少错误原因").max(4000),
+  checkpoint: z.unknown().nullish(),
 });
 
 export async function reportBridgeCommandProgress(
@@ -197,8 +198,16 @@ export async function failBridgeCommand(
     throw new OrcaPluginError(409, "command_already_settled", "指令状态已变更");
   }
 
+  // 桥端上报的失败 checkpoint（含 failedStep）经脱敏后透传给任务失败处理，供单步恢复使用
+  let failedStep: string | null = null;
+  if (parsed.data.checkpoint && typeof parsed.data.checkpoint === "object") {
+    const cleanCp = stripForbiddenBridgePayloadKeys(redactJsonValue(parsed.data.checkpoint)) as Record<string, unknown> | null;
+    const step = cleanCp && typeof cleanCp.failedStep === "string" ? cleanCp.failedStep : null;
+    if (step && ["push", "pr", "merge", "cleanup"].includes(step)) failedStep = step;
+  }
+
   if (cmd.commandType.startsWith("task.")) {
-    await handleTaskCommandFail(client, cmd, cleanError);
+    await handleTaskCommandFail(client, cmd, cleanError, { failedStep });
   } else {
     await handleSessionOrItemCommandFail(client, cmd, cleanError);
   }

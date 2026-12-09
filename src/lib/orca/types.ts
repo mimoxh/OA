@@ -108,6 +108,7 @@ export const ORCA_COMMAND_TYPES = [
   "task.changes_requested",
   "task.merge_requested",
   "task.cancel_requested",
+  "task.cleanup_worktree",
   "task.bot_led_handoff",
   "bot.start_topic",
   "worktree.launch_agent",
@@ -173,6 +174,25 @@ export type TaskOrcaPlanRevisionDTO = {
 
 export type TaskOrcaRunDTO = {
   id: string;
+  workMode?: string | null;
+  execution?: {
+    instanceName: string | null;
+    instanceOnline: boolean | null;
+    workspaceName: string | null;
+    branch: string | null;
+    agent: string | null;
+    startedAt: string | null;
+    currentTool: string | null;
+    lastSaid: string | null;
+    hostReason: string | null;
+  };
+  pushRemoteName?: string | null;
+  botLed?: {
+    bot: { id: string; name: string };
+    item: { uid: string; number: number | null; title: string; status: string; statusKey: string; version: number; questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[] } | null;
+    workers: { dispatchId: string; title: string | null; state: string; agent: string | null; executorInstanceName: string | null; crossMachine: boolean; startedAt: string | null; settledAt: string | null }[];
+  } | null;
+  recovery?: { failedStep: "push" | "pr" | "merge" | "cleanup" | null; canRetryStep: boolean; canCleanupWorktree: boolean };
   taskId: string;
   projectId: string;
   targetRepoId: string;
@@ -458,6 +478,8 @@ export type SessionDetailDTO = SessionSummaryDTO & {
   entries: SessionEntryDTO[];
   totalEntries: number;
   hasMore: boolean;
+  hasGap?: boolean;
+  breadcrumb?: { type: string; label: string; href: string | null }[];
   canReply?: boolean;
   pendingCommand?: { id: string; status: string; createdAt: string } | null;
 };
@@ -483,11 +505,22 @@ export type ProjectBotItemDTO = {
   bot: SafeBotDTO;
 };
 
+export type ProjectOrcaLogicalProjectDTO = {
+  orcaProjectId: string;
+  displayName: string;
+  category: "cross_git" | "single_git" | "local_git" | "folder";
+  remote: { primary: { provider: string; label: string } | null; mirrors: { provider: string; label: string }[]; fork: { forkOf: string; pushTo: string } | null; summary: string };
+  checkouts: { setupId: string; instanceName: string; instanceOnline: boolean; ready: boolean; notReadyReason: string | null; currentBranch: string | null; headShort: string | null; compare: { relation: string; count: number | null } | null; dirtyCount: number; unpushedCount: number; localPath?: string | null }[];
+  worktrees: { workspaceKey: string; name: string; branch: string | null; headShort: string | null; isMain: boolean; parentWorkspaceKey: string | null; status: string; localOnly: boolean; agents: { agent: string | null; state: string | null; tool: string | null; lastSaid: string | null }[] }[];
+  policy: { bindingId: string; defaultHostSetupId: string | null; hostPolicy: string | null; pushRemoteName: string | null; targetBranch: string | null; defaultWorkMode: string | null; leadBotId: string | null; enableQaReview: boolean; qaAgent: string | null; qaModel: string | null; autoPostMergeBotId: string | null } | null;
+};
+
 export type ProjectOrcaSummaryDTO = {
   enabled: boolean;
   showTab: boolean;
   canManage: boolean;
   isAdmin: boolean;
+  logicalProjects?: ProjectOrcaLogicalProjectDTO[];
   bindings: ProjectBindingItemDTO[];
   bots: ProjectBotItemDTO[];
   sharedSessions: SessionSummaryDTO[];

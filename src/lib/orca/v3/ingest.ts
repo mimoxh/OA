@@ -129,7 +129,7 @@ const botSchema = z.object({
   specialty: z.string().max(500).nullish(),
   paused: z.boolean().optional().default(false),
   chatCount: z.number().int().min(0).optional().default(0),
-  tools: z.array(z.object({ name: z.string().max(120), status: z.string().max(60) })).max(100).optional().default([]),
+  tools: z.array(z.object({ name: z.string().max(120), status: z.string().max(60) })).max(100).optional(),
   itemCounts: z.record(z.string(), z.number().int()).nullish(),
   items: z.array(itemSchema).max(300).optional().default([]),
 });
@@ -203,6 +203,7 @@ export const bridgeSyncV3PayloadSchema = z.object({
     runtimeId: z.string().max(200).nullish(),
     name: z.string().min(1).max(120),
     platform: z.string().max(40).nullish(),
+    orcaVersion: z.string().max(40).nullish(),
     agents: z.array(agentSchema).max(64).optional().default([]),
   }),
   peers: z.array(z.object({
@@ -260,7 +261,7 @@ async function upsertPeers(client: DbClient, instanceId: string, peers: z.output
 export async function recordV3InstanceHeartbeat(
   client: DbClient,
   node: { id: string; name: string },
-  input: { installationId: string; runtimeId?: string | null; name?: string | null; platform?: string | null; bridgeVersion?: string | null; agents?: z.output<typeof bridgeSyncV3PayloadSchema>["instance"]["agents"] },
+  input: { installationId: string; runtimeId?: string | null; name?: string | null; platform?: string | null; bridgeVersion?: string | null; orcaVersion?: string | null; agents?: z.output<typeof bridgeSyncV3PayloadSchema>["instance"]["agents"] },
   now = new Date(),
 ) {
   const installationId = input.installationId;
@@ -281,6 +282,7 @@ export async function recordV3InstanceHeartbeat(
     protocolVersion: 3,
     bridgeVersion: input.bridgeVersion ?? null,
     authority: "bridge",
+    ...(input.orcaVersion ? { orcaVersion: input.orcaVersion } : {}),
     ...(input.agents ? { agentsJson: JSON.stringify(input.agents) } : {}),
     lastHeartbeatAt: now,
   };
@@ -334,13 +336,15 @@ export async function ingestBridgeSyncV3(
   const payload = parsed.data;
   const installationId = payload.instance.installationId;
   const hostKey = `${node.id}:local`;
+  // 基座清单仅 inventory 层权威（空数组亦为权威清空）；activity/heartbeat 一律视为「未提供」，绝不用空数组推断。
   const heartbeat = await recordV3InstanceHeartbeat(client, node, {
     installationId: payload.instance.installationId,
     runtimeId: payload.instance.runtimeId,
     name: payload.instance.name,
     platform: payload.instance.platform ?? payload.platform ?? null,
     bridgeVersion: payload.bridgeVersion ?? null,
-    agents: payload.instance.agents,
+    orcaVersion: payload.instance.orcaVersion ?? null,
+    agents: payload.layer === "inventory" ? payload.instance.agents : undefined,
   }, now);
   const instance = await client.orcaInstance.update({
     where: { id: heartbeat.instance.id },
@@ -371,13 +375,14 @@ export async function ingestBridgeSyncV3(
   const setups = payload.setups ?? [];
   const bots = payload.bots ?? [];
   const sessions = payload.sessions ?? [];
+  const authoritativeAssets = payload.layer === "inventory";
   const legacyHostInput = {
     orcaHostId: "local",
     name: instance.name,
     kind: "local" as const,
     platform: instance.platform,
     online: true,
-    agents: payload.instance.agents.map((a) => ({ ...a, isDefault: a.isDefault === true })),
+    agents: authoritativeAssets ? payload.instance.agents.map((a) => ({ ...a, isDefault: a.isDefault === true })) : undefined,
     repos: setups.map((s) => ({
       orcaRepoId: s.orcaRepoId,
       orcaProjectId: s.orcaProjectId ?? null,
@@ -397,16 +402,18 @@ export async function ingestBridgeSyncV3(
       specialty: clean(b.specialty) ?? null,
       paused: b.paused,
       chatCount: b.chatCount,
-      activeItems: b.items.map((it) => ({
-        uid: it.uid,
-        number: it.number ?? null,
-        title: clean(it.title) ?? it.title,
-        status: it.status,
-        gist: clean(it.description) ?? null,
-        questionText: typeof it.question === "string" ? clean(it.question) : null,
-        decisions: [],
-        updatedAt: dt(it.updatedAt)?.toISOString() ?? null,
-      })),
+      activeItems: authoritativeAssets
+        ? b.items.map((it) => ({
+            uid: it.uid,
+            number: it.number ?? null,
+            title: clean(it.title) ?? it.title,
+            status: it.status,
+            gist: clean(it.description) ?? null,
+            questionText: typeof it.question === "string" ? clean(it.question) : null,
+            decisions: [],
+            updatedAt: dt(it.updatedAt)?.toISOString() ?? null,
+          }))
+        : undefined,
     })),
     sessions: sessions.map((s) => ({ ...s, title: clean(s.title) ?? s.title, lastActivityAt: s.lastActivityAt ?? null })),
   };
@@ -524,8 +531,8 @@ export async function ingestBridgeSyncV3(
         where: { id: botRow.id },
         data: {
           instanceId: instance.id,
-          toolsJson: JSON.stringify(b.tools),
-          itemCountsJson: b.itemCounts ? JSON.stringify(b.itemCounts) : null,
+          ...(b.tools !== undefined ? { toolsJson: JSON.stringify(b.tools) } : {}),
+          ...(b.itemCounts != null ? { itemCountsJson: JSON.stringify(b.itemCounts) } : {}),
           itemsSyncedAt: now,
         },
       });

@@ -1,86 +1,214 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { arr, branchesOf, describeRemoteSummary, logicalProjectCategory } from "@/lib/orca/v3/view-helpers";
+import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 
-function arr(raw: string | null | undefined): unknown[] { try { const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v : []; } catch { return []; } }
-function branches(raw: string): { name: string; head: string }[] { return arr(raw).filter((x): x is { name: string; head: string } => !!x && typeof x === "object" && typeof (x as {name?:unknown}).name === "string" && typeof (x as {head?:unknown}).head === "string") as never; }
 function shas(raw: string): string[] { return recentCommitShas(raw); }
+
+async function instanceOnlineMap(client: DbClient, instanceIds: string[]) {
+  const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds } } });
+  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const now = new Date();
+  return { instances, online: new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)])) };
+}
+
+function remoteSummaryFor(p: { remoteKeysJson: string; primaryRemoteKey: string | null }, setups: { remotesJson: string; isFork: boolean; forkOfKey: string | null; pushRemoteKey: string | null }[]) {
+  const keys = arr(p.remoteKeysJson).map(String);
+  const anyFork = setups.find((s) => s.isFork);
+  return describeRemoteSummary({
+    remoteKeys: keys,
+    primaryKey: p.primaryRemoteKey,
+    isFork: !!anyFork?.isFork,
+    forkOfKey: anyFork?.forkOfKey ?? null,
+    pushRemoteKey: anyFork?.pushRemoteKey ?? null,
+  });
+}
+
+async function mergeSourceFor(client: DbClient, setupOrcaRepoIds: string[], setupCount: number, crossMachine: boolean): Promise<string> {
+  const merge = await client.orcaProjectMergeOverride.findFirst({ where: { kind: "MERGE", OR: [{ setupRefA: { in: setupOrcaRepoIds } }, { setupRefB: { in: setupOrcaRepoIds } }] }, orderBy: { createdAt: "desc" } });
+  if (merge) return "手动合并";
+  if (setupCount <= 1) return "单机";
+  return `${setupCount} 个主机检出${crossMachine ? "" : ""}`.trim();
+}
+
+async function boundProjectsFor(client: DbClient, orcaProjectId: string) {
+  const bindings = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: orcaProjectId }, include: { project: { select: { id: true, code: true, name: true } } } });
+  return bindings.map((b) => ({ projectId: b.project.id, code: b.project.code, name: cleanRequired(b.project.name) }));
+}
 
 export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_projects");
+  await assertOrcaAdmin(client, user, "v3_projects");
   const access = await resolveV3Access(client, user);
   const rows = await client.orcaProject.findMany({
     where: { hostSetups: { some: { removedAt: null } } },
-    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } } } } },
+    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false }, select: { id: true, agentsJson: true } } } } },
     orderBy: [{ lastActivityAt: "desc" }, { displayName: "asc" }],
   });
-  return rows.filter((p) => accessibleOrcaProject(access, p.id)).map((p) => ({
-    id: p.id,
-    projectKey: p.projectKey,
-    kind: p.kind,
-    displayName: cleanRequired(p.customName || p.displayName),
-    aliases: arr(p.aliasesJson).map(String).map(cleanRequired),
-    remoteKeys: arr(p.remoteKeysJson).map(String),
-    primaryRemoteKey: p.primaryRemoteKey,
-    provider: p.provider,
-    webUrl: p.webUrl,
-    crossMachine: new Set(p.hostSetups.map((s) => s.instanceId)).size > 1,
-    setupCount: p.hostSetups.length,
-    instances: [...new Map(p.hostSetups.map((s) => [s.instanceId, { id: s.instanceId, name: cleanRequired(s.instance.name) }])).values()],
-    lastActivityAt: p.lastActivityAt?.toISOString() ?? null,
-  }));
+  const instanceIds = [...new Set(rows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)))];
+  const { online } = await instanceOnlineMap(client, instanceIds);
+  const out = [];
+  for (const p of rows) {
+    if (!accessibleOrcaProject(access, p.id)) continue;
+    const crossMachine = new Set(p.hostSetups.map((s) => s.instanceId)).size > 1;
+    const nonArchivedWts = p.hostSetups.flatMap((s) => s.worktrees);
+    const activeAgentCount = nonArchivedWts.reduce((n, w) => n + arr(w.agentsJson).filter((a) => a && typeof a === "object" && ["working", "running", "waiting-on-input", "waiting_on_input"].includes(String((a as { state?: unknown }).state ?? "").toLowerCase())).length, 0);
+    const unpushedCount = p.hostSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
+    out.push({
+      id: p.id,
+      projectKey: p.projectKey,
+      kind: p.kind,
+      displayName: cleanRequired(p.customName || p.displayName),
+      aliases: arr(p.aliasesJson).map(String).map(cleanRequired),
+      remoteKeys: arr(p.remoteKeysJson).map(String),
+      primaryRemoteKey: p.primaryRemoteKey,
+      provider: p.provider,
+      webUrl: p.webUrl,
+      category: logicalProjectCategory(p.kind, crossMachine),
+      remote: remoteSummaryFor(p, p.hostSetups),
+      crossMachine,
+      setupCount: p.hostSetups.length,
+      worktreeCount: nonArchivedWts.length,
+      activeAgentCount,
+      unpushedCount,
+      boundProjects: await boundProjectsFor(client, p.id),
+      mergeSource: await mergeSourceFor(client, p.hostSetups.map((s) => s.orcaRepoId), p.hostSetups.length, crossMachine),
+      instances: [...new Map(p.hostSetups.map((s) => [s.instanceId, { id: s.instanceId, name: cleanRequired(s.instance.name), online: online.get(s.instanceId) === true, dirExists: s.dirExists, ready: s.dirExists && online.get(s.instanceId) === true }])).values()],
+      lastActivityAt: p.lastActivityAt?.toISOString() ?? null,
+    });
+  }
+  return out;
 }
 
-export async function getLogicalProject(client: DbClient, user: OrcaActor, id: string) {
-  await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_project_detail");
-  const access = await resolveV3Access(client, user);
-  if (!accessibleOrcaProject(access, id)) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+/** E3 逻辑项目详情（管理员）。same builder 被 E10 成员投影复用（admin=false 剥离敏感字段）。 */
+export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean }) {
   const p = await client.orcaProject.findUnique({
     where: { id },
     include: {
       hostSetups: { include: { instance: { select: { id: true, name: true } }, worktrees: { orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
     },
   });
-  if (!p) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
+  if (!p) return null;
   const activeSetups = p.hostSetups.filter((s) => !s.removedAt);
   const removedSetups = p.hostSetups.filter((s) => !!s.removedAt);
-  const setupDto = (s: typeof p.hostSetups[number]) => ({
-    id: s.id,
-    orcaRepoId: s.orcaRepoId,
-    displayName: cleanRequired(s.displayName),
-    kind: s.kind,
-    instanceId: s.instanceId,
-    instanceName: cleanRequired(s.instance.name),
-    currentBranch: s.currentBranch,
-    defaultBranch: s.defaultBranch,
-    headSha: s.headSha,
-    dirtyCount: s.dirtyCount,
-    dirExists: s.dirExists,
-    removedAt: s.removedAt?.toISOString() ?? null,
-    ...(access.admin ? { localPath: s.localPath } : {}),
-    remotes: stripJsonHostPaths(arr(s.remotesJson)),
-    pushRemoteName: access.admin ? s.pushRemoteName : null,
-    branches: branches(s.branchesJson),
-    worktrees: s.worktrees.map((w) => ({ workspaceKey: w.workspaceKey, kind: w.kind, name: cleanRequired(w.name), branch: w.branch, isMain: w.isMain, isArchived: w.isArchived, status: w.status, parentInstallationId: w.parentInstallationId, parentWorkspaceKey: w.parentWorkspaceKey, lineageOrigin: cleanText(w.lineageOrigin), agents: stripJsonHostPaths(arr(w.agentsJson)), lastActivityAt: w.lastActivityAt?.toISOString() ?? null })),
-  });
+  const instanceIds = [...new Set(p.hostSetups.map((s) => s.instanceId))];
+  const { instances, online } = await instanceOnlineMap(client, instanceIds);
+  const crossMachine = new Set(activeSetups.map((s) => s.instanceId)).size > 1;
+
+  // worker lineage：workspaceKey+instance -> worker；worker dispatchId -> bot item link
+  const wtKeys = activeSetups.flatMap((s) => s.worktrees.map((w) => ({ instanceId: s.instanceId, workspaceKey: w.workspaceKey })));
+  const workers = wtKeys.length ? await client.orcaWorker.findMany({ where: { OR: wtKeys.map((k) => ({ executorInstanceId: k.instanceId, workspaceKey: k.workspaceKey })) }, orderBy: { updatedAt: "desc" }, take: 500 }) : [];
+  const workerByWt = new Map<string, typeof workers[number]>();
+  for (const w of workers) {
+    const key = `${w.executorInstanceId}|${w.workspaceKey}`;
+    if (!workerByWt.has(key)) workerByWt.set(key, w);
+  }
+  const dispatchIds = workers.map((w) => w.dispatchId);
+  const links = dispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: dispatchIds } }, include: { item: { include: { bot: { select: { id: true, name: true, instanceId: true } } } } } }) : [];
+  const linkByDispatch = new Map(links.map((l) => [l.ref, l]));
+  const instancesById = new Map(instances.map((i) => [i.id, i]));
+
+  const setupDto = (s: typeof p.hostSetups[number]) => {
+    const branches = branchesOf(s.branchesJson);
+    const unpushed = arr(s.unpushedBranchesJson).map(String).filter(Boolean);
+    const onlineHere = online.get(s.instanceId) === true;
+    const ready = s.dirExists && onlineHere && !s.removedAt;
+    const notReadyReason = s.removedAt ? "检出已移除" : !s.dirExists ? "目录缺失" : !onlineHere ? "主机离线" : null;
+    // compare：当前/默认分支 vs 另一台主机同名分支
+    let compare: { relation: string; count: number | null; againstInstanceName: string } | null = null;
+    const other = activeSetups.find((x) => x.id !== s.id);
+    if (other) {
+      const cmp = compareSetupBranches(
+        { branches, currentBranch: s.currentBranch, recentCommitShas: shas(s.recentCommitsJson) },
+        { branches: branchesOf(other.branchesJson), currentBranch: other.currentBranch, recentCommitShas: shas(other.recentCommitsJson) },
+      );
+      const target = cmp.find((x) => x.branch === (s.currentBranch ?? s.defaultBranch)) ?? cmp[0];
+      if (target) {
+        const relMap: Record<string, string> = { in_sync: "same", a_ahead: "ahead", a_behind: "behind", diverged: "diverged", unknown: "unknown" };
+        compare = { relation: relMap[target.relation] ?? "unknown", count: target.count, againstInstanceName: other.instance.name };
+      }
+    }
+    return {
+      id: s.id,
+      orcaRepoId: s.orcaRepoId,
+      displayName: cleanRequired(s.displayName),
+      kind: s.kind,
+      instanceId: s.instanceId,
+      instanceName: cleanRequired(s.instance.name),
+      instanceOnline: onlineHere,
+      ready,
+      notReadyReason,
+      currentBranch: s.currentBranch,
+      defaultBranch: s.defaultBranch,
+      headSha: s.headSha,
+      headShort: s.headSha ? s.headSha.slice(0, 7) : null,
+      dirtyCount: s.dirtyCount,
+      dirExists: s.dirExists,
+      removedAt: s.removedAt?.toISOString() ?? null,
+      ...(opts.admin ? { localPath: s.localPath } : {}),
+      remotes: stripJsonHostPaths(arr(s.remotesJson)),
+      pushRemoteName: opts.admin ? s.pushRemoteName : null,
+      isFork: s.isFork,
+      pushRemoteKey: s.pushRemoteKey,
+      unpushedBranches: unpushed,
+      compare,
+      branches,
+      worktrees: s.worktrees.map((w) => {
+        const worker = workerByWt.get(`${s.instanceId}|${w.workspaceKey}`) ?? null;
+        const link = worker ? linkByDispatch.get(worker.dispatchId) ?? null : null;
+        let source: { label: string; href: string | null } | null = null;
+        if (opts.admin) {
+          if (worker && link) {
+            const originName = worker.originInstanceId ? instancesById.get(worker.originInstanceId)?.name ?? null : null;
+            source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: `/orca?tab=bots&bot=${link.item.bot.id}&item=${encodeURIComponent(link.item.uid)}` };
+          } else if (worker) {
+            source = { label: "来源：派单 Worker", href: `/orca?tab=runs&worker=${encodeURIComponent(worker.dispatchId)}` };
+          } else if (w.lineageOrigin) {
+            source = { label: cleanText(w.lineageOrigin) ?? "", href: null };
+          }
+        }
+        let linkedPr: unknown = null;
+        let linkedIssue: unknown = null;
+        try { linkedPr = w.linkedPrJson ? stripJsonHostPaths(JSON.parse(w.linkedPrJson)) : null; } catch { linkedPr = null; }
+        try { linkedIssue = w.linkedIssueJson ? stripJsonHostPaths(JSON.parse(w.linkedIssueJson)) : null; } catch { linkedIssue = null; }
+        const unpushedSet = new Set(unpushed);
+        return {
+          workspaceKey: w.workspaceKey, kind: w.kind, name: cleanRequired(w.name), branch: w.branch,
+          headSha: w.headSha, headShort: w.headSha ? w.headSha.slice(0, 7) : null,
+          isMain: w.isMain, isArchived: w.isArchived, status: w.status,
+          parentInstallationId: w.parentInstallationId, parentWorkspaceKey: w.parentWorkspaceKey,
+          lineageOrigin: cleanText(w.lineageOrigin),
+          localOnly: !!(w.branch && unpushedSet.has(w.branch)),
+          linkedPr, linkedIssue,
+          botOrcaId: opts.admin ? w.botOrcaId : null,
+          source,
+          agents: arr(w.agentsJson).filter((a) => a && typeof a === "object").map((a) => {
+            const ao = a as { agent?: unknown; state?: unknown; tool?: unknown; lastSaid?: unknown; orcaSessionId?: unknown; sessionId?: unknown };
+            return { agent: typeof ao.agent === "string" ? ao.agent : null, state: typeof ao.state === "string" ? ao.state : null, tool: typeof ao.tool === "string" ? ao.tool : null, lastSaid: cleanText(typeof ao.lastSaid === "string" ? ao.lastSaid : null) ?? null, orcaSessionId: opts.admin ? (typeof ao.orcaSessionId === "string" ? ao.orcaSessionId : null) : null, sessionId: null };
+          }),
+          lastActivityAt: w.lastActivityAt?.toISOString() ?? null,
+        };
+      }),
+    };
+  };
   const setupDtos = activeSetups.map(setupDto);
   const matrix: { branch: string; rows: Record<string, { head: string | null; relation: string | null; count: number | null }> }[] = [];
-  const names = [...new Set(activeSetups.flatMap((s) => branches(s.branchesJson).map((b) => b.name)))].sort();
+  const names = [...new Set(activeSetups.flatMap((s) => branchesOf(s.branchesJson).map((b) => b.name)))].sort();
   for (const branch of names.slice(0, 100)) {
     const rows: Record<string, { head: string | null; relation: string | null; count: number | null }> = {};
     for (const a of activeSetups) {
-      const ah = branches(a.branchesJson).find((b) => b.name === branch)?.head ?? null;
+      const ah = branchesOf(a.branchesJson).find((b) => b.name === branch)?.head ?? null;
       let relation: string | null = null;
       let count: number | null = null;
-      const other = activeSetups.find((x) => x.id !== a.id && branches(x.branchesJson).some((b) => b.name === branch));
+      const other = activeSetups.find((x) => x.id !== a.id && branchesOf(x.branchesJson).some((b) => b.name === branch));
       if (other) {
         const cmp = compareSetupBranches(
-          { branches: branches(a.branchesJson), currentBranch: a.currentBranch, recentCommitShas: shas(a.recentCommitsJson) },
-          { branches: branches(other.branchesJson), currentBranch: other.currentBranch, recentCommitShas: shas(other.recentCommitsJson) },
+          { branches: branchesOf(a.branchesJson), currentBranch: a.currentBranch, recentCommitShas: shas(a.recentCommitsJson) },
+          { branches: branchesOf(other.branchesJson), currentBranch: other.currentBranch, recentCommitShas: shas(other.recentCommitsJson) },
         ).find((x) => x.branch === branch);
         relation = cmp?.relation ?? null; count = cmp?.count ?? null;
       }
@@ -88,6 +216,20 @@ export async function getLogicalProject(client: DbClient, user: OrcaActor, id: s
     }
     matrix.push({ branch, rows });
   }
+
+  // 该项目 setup 涉及的待定归并建议
+  const repoIds = activeSetups.map((s) => s.orcaRepoId);
+  const pendingSugs = opts.admin ? await client.orcaProjectMergeSuggestion.findMany({ where: { status: "PENDING", OR: [{ setupRefA: { in: repoIds } }, { setupRefB: { in: repoIds } }] } }) : [];
+  const sugSetupRows = pendingSugs.length ? await client.orcaHostSetup.findMany({ where: { orcaRepoId: { in: pendingSugs.flatMap((x) => [x.setupRefA, x.setupRefB]) } }, include: { instance: { select: { name: true } } } }) : [];
+  const sugByRef = new Map(sugSetupRows.map((x) => [x.orcaRepoId, x]));
+  const side = (ref: string) => { const st = sugByRef.get(ref); return { setupRef: ref, displayName: st ? cleanRequired(st.displayName) : ref, instanceName: st?.instance?.name ?? null }; };
+
+  // 没有本项目活跃检出的受管实例
+  const allBridge = await client.orcaInstance.findMany({ where: { authority: "bridge" }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true } });
+  const withSetup = new Set(activeSetups.map((s) => s.instanceId));
+  const { online: onlineAll } = await instanceOnlineMap(client, allBridge.map((i) => i.id));
+  const instancesWithoutCheckout = allBridge.filter((i) => !withSetup.has(i.id)).map((i) => ({ id: i.id, name: cleanRequired(i.name), online: onlineAll.get(i.id) === true }));
+
   return {
     id: p.id,
     projectKey: p.projectKey,
@@ -98,8 +240,24 @@ export async function getLogicalProject(client: DbClient, user: OrcaActor, id: s
     primaryRemoteKey: p.primaryRemoteKey,
     provider: p.provider,
     webUrl: p.webUrl,
+    category: logicalProjectCategory(p.kind, crossMachine),
+    remote: remoteSummaryFor(p, activeSetups),
+    boundProjects: await boundProjectsFor(client, p.id),
+    mergeSource: await mergeSourceFor(client, repoIds, activeSetups.length, crossMachine),
+    instancesWithoutCheckout,
+    pendingSuggestions: pendingSugs.map((sg) => ({ id: sg.id, rule: sg.rule, reason: cleanText(sg.reason), a: side(sg.setupRefA), b: side(sg.setupRefB) })),
     setups: setupDtos,
     removedSetups: removedSetups.map(setupDto),
     branchMatrix: matrix,
   };
+}
+
+export async function getLogicalProject(client: DbClient, user: OrcaActor, id: string) {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, "v3_project_detail");
+  const access = await resolveV3Access(client, user);
+  if (!accessibleOrcaProject(access, id)) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+  const detail = await buildLogicalProjectDetail(client, id, { admin: true });
+  if (!detail) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
+  return detail;
 }

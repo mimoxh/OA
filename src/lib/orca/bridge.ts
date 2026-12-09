@@ -656,6 +656,12 @@ function sanitizeCatalogHost(raw: string): string {
 
 export type LegacyHostSyncInput = z.infer<typeof hostSyncInputSchema>;
 
+/** ingestLegacyHost 实际入参：agents/activeItems 允许 undefined（= 本层未上报，绝不覆盖既有数据）。 */
+export type LegacyHostIngestInput = Omit<LegacyHostSyncInput, "agents" | "bots"> & {
+  agents?: LegacyHostSyncInput["agents"];
+  bots: (Omit<LegacyHostSyncInput["bots"][number], "activeItems"> & { activeItems?: LegacyHostSyncInput["bots"][number]["activeItems"] })[];
+};
+
 export type LegacyIngestCounters = {
   hostsUpserted: number;
   reposUpserted: number;
@@ -669,14 +675,16 @@ export type LegacyIngestCounters = {
 export async function ingestLegacyHost(
   client: DbClient,
   node: { id: string; name: string },
-  h: LegacyHostSyncInput,
+  h: LegacyHostIngestInput,
   now: Date,
   counters: LegacyIngestCounters,
   opts: { bridgeVersion?: string } = {},
 ): Promise<{ hostId: string; repoIdByOrcaId: Map<string, string>; botIdByOrcaId: Map<string, string> }> {
   const bridgeVersion = opts.bridgeVersion;
   const hostKey = `${node.id}:${h.orcaHostId}`;
-  const agentsSummary = h.agents.map((a) => ({
+  // agents 为 undefined 表示本层未上报（v3 activity/heartbeat），绝不覆盖既有基座清单；数组（含空）为权威快照。
+  const agentsProvided = h.agents !== undefined;
+  const agentsSummary = (h.agents ?? []).map((a) => ({
     id: a.id,
     name: a.name ?? null,
     isDefault: a.isDefault === true,
@@ -705,14 +713,14 @@ export async function ingestLegacyHost(
       kind: h.kind,
       platform: h.platform ?? null,
       online: h.online,
-      agentsJson: JSON.stringify(agentsSummary),
+      ...(agentsProvided ? { agentsJson: JSON.stringify(agentsSummary) } : {}),
       lastSeenAt: now,
     },
   });
   counters.hostsUpserted++;
 
   // 向后兼容：把基座与模型同步进 OA 现有的 OrcaCatalogSnapshot 表
-  if (h.agents.length > 0) {
+  if ((h.agents ?? []).length > 0) {
     const candidate = {
       version: 1 as const,
       source: {
@@ -722,8 +730,8 @@ export async function ingestLegacyHost(
         generator: `oa-orca-bridge/${bridgeVersion ?? "1"}`,
       },
       generatedAt: now.toISOString(),
-      defaultAgent: h.agents.find((a) => a.isDefault)?.id ?? null,
-      agents: h.agents
+      defaultAgent: (h.agents ?? []).find((a) => a.isDefault)?.id ?? null,
+      agents: (h.agents ?? [])
         .filter((a) => /^[a-z0-9][a-z0-9._-]*$/.test(a.id.toLowerCase()))
         .map((a) => ({
           id: a.id.toLowerCase(),
@@ -841,7 +849,9 @@ export async function ingestLegacyHost(
   const botIdByOrcaId = new Map<string, string>();
   for (const b of h.bots) {
     const botKey = `${hostKey}:${b.orcaBotId}`;
-    const items = b.activeItems.map((it) => ({
+    // activeItems 为 undefined 表示本层未上报权威快照（v3 activity 仅有版本增量），绝不覆盖既有列表。
+    const itemsProvided = b.activeItems !== undefined;
+    const items = (b.activeItems ?? []).map((it) => ({
       uid: it.uid,
       number: it.number ?? null,
       title: redactSecrets(it.title),
@@ -877,12 +887,12 @@ export async function ingestLegacyHost(
         specialty: redactOptional(b.specialty),
         paused: b.paused,
         chatCount: b.chatCount,
-        activeItemsJson: JSON.stringify(items),
+        ...(itemsProvided ? { activeItemsJson: JSON.stringify(items) } : {}),
         lastSyncedAt: now,
       },
     });
     // v2 兼容扩展：若携带 version/links，则同步 native OrcaBotItem；普通 v2 快照不受影响。
-    for (const it of b.activeItems) {
+    for (const it of b.activeItems ?? []) {
       if (it.version === undefined) continue;
       const existingItem = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: botRow.id, uid: it.uid } } });
       const itemData = {
@@ -966,6 +976,7 @@ export async function ingestLegacyHost(
         state: s.state,
         isHomeChat: s.isHomeChat,
         messageCount: messageCount ?? 0,
+        isPartialTail: s.isPartialTail === true,
         lastAsked: cleanAsked,
         lastSaid: cleanSaid,
         lastActivityAt,
@@ -981,6 +992,7 @@ export async function ingestLegacyHost(
         state: s.state,
         isHomeChat: s.isHomeChat,
         ...(messageCount !== undefined ? { messageCount } : {}),
+        isPartialTail: s.isPartialTail === true,
         lastAsked: cleanAsked,
         lastSaid: cleanSaid,
         lastActivityAt,

@@ -1,87 +1,166 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { parseBotItemsJson } from "@/lib/orca/types";
-import { cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { cleanRequired, cleanText, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { arr, itemStatusKey, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
 
-function arr(raw: string | null | undefined): unknown[] { try { const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v : []; } catch { return []; } }
-
-async function visibleBotIds(client: DbClient, user: OrcaActor): Promise<Set<string> | null> {
-  const access = await resolveV3Access(client, user);
-  if (access.admin) return null;
-  const ids = [...(access.projectIds ?? [])];
-  if (!ids.length) return new Set();
-  const mounts = await client.projectOrcaBot.findMany({ where: { projectId: { in: ids } }, select: { botId: true } });
-  return new Set(mounts.map((m) => m.botId));
+async function onlineCtx(client: DbClient, instanceIds: string[]) {
+  const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds } } });
+  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const now = new Date();
+  return {
+    instanceById: new Map(instances.map((i) => [i.id, i])),
+    online: new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)])),
+  };
 }
 
 export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { hostId?: string; roleTag?: string } = {}) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_bots");
-  const access = await resolveV3Access(client, user);
-  const visible = await visibleBotIds(client, user);
+  await assertOrcaAdmin(client, user, "v3_bots");
   const allRows = await client.orcaBot.findMany({
-    where: { ...(visible ? { id: { in: [...visible] } } : {}), ...(filters.hostId ? { hostId: filters.hostId } : {}), ...(filters.roleTag ? { roleTag: filters.roleTag } : {}) },
+    where: { ...(filters.hostId ? { hostId: filters.hostId } : {}), ...(filters.roleTag ? { roleTag: filters.roleTag } : {}) },
     include: { host: { select: { name: true, online: true } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } } },
     orderBy: { name: "asc" },
   });
-  const instances = await client.orcaInstance.findMany({ where: { id: { in: allRows.map((b) => b.instanceId).filter((x): x is string => !!x) } } });
-  const instanceById = new Map(instances.map((i) => [i.id, i]));
+  const instanceIds = allRows.map((b) => b.instanceId).filter((x): x is string => !!x);
+  const { instanceById, online } = await onlineCtx(client, instanceIds);
   const rows = allRows.filter((b) => b.instanceId && instanceById.get(b.instanceId)?.authority === "bridge");
-  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const byKey = new Map<string, typeof rows[number]>();
   for (const b of rows) if (!byKey.has(b.botKey) || (b.instanceId && !byKey.get(b.botKey)?.instanceId)) byKey.set(b.botKey, b);
-  return [...byKey.values()].map((b) => {
+  const keys = [...byKey.values()];
+
+  // E4：可调度实例（部署实例 + 其可达配对）、item 计数、home workspace。
+  const botIds = keys.map((b) => b.id);
+  const peerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
+  const peersByFrom = new Map<string, typeof peerLinks>();
+  for (const l of peerLinks) {
+    const list = peersByFrom.get(l.fromInstanceId) ?? [];
+    list.push(l);
+    peersByFrom.set(l.fromInstanceId, list);
+  }
+  const peerInstanceIds = [...new Set(peerLinks.map((l) => l.peerInstanceId).filter((x): x is string => !!x))];
+  const { online: onlinePeers } = await onlineCtx(client, peerInstanceIds);
+  const itemCounts = await client.orcaBotItem.groupBy({ by: ["botId", "status"], where: { botId: { in: botIds } }, _count: { _all: true } });
+  const countsByBot = new Map<string, Record<string, number>>();
+  for (const g of itemCounts) {
+    const rec = countsByBot.get(g.botId) ?? {};
+    rec[itemStatusKey(g.status)] = (rec[itemStatusKey(g.status)] ?? 0) + g._count._all;
+    countsByBot.set(g.botId, rec);
+  }
+  const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: keys.map((b) => b.orcaBotId) } }, select: { botOrcaId: true } });
+  const homeWtSet = new Set(homeWts.map((w) => w.botOrcaId));
+  const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
+  const homeChatSet = new Set(homeChatCounts.map((x) => x.botId));
+
+  return keys.map((b) => {
     const instance = b.instanceId ? instanceById.get(b.instanceId) : null;
-    const visibleMounts = access.admin ? b.projectBots : b.projectBots.filter((pb) => access.projectIds?.has(pb.projectId));
+    const instOnline = instance ? online.get(instance.id) === true : false;
+    const schedulableInstances = instance ? [
+      { id: instance.id, name: cleanRequired(instance.name), online: instOnline },
+      ...(peersByFrom.get(instance.id) ?? []).filter((l) => l.peerInstance).map((l) => ({ id: l.peerInstance!.id, name: cleanRequired(l.peerInstance!.name), online: onlinePeers.get(l.peerInstance!.id) === true })),
+    ] : [];
+    const counts = countsByBot.get(b.id) ?? {};
+    const toolsLen = arr(b.toolsJson).length;
     return {
-    id: b.id,
-    ...(access.admin ? { botKey: b.botKey } : {}),
-    orcaBotId: b.orcaBotId,
-    name: cleanRequired(b.name),
-    agent: b.agent,
-    specialty: cleanText(b.specialty),
-    roleTag: b.roleTag,
-    paused: b.paused,
-    deploymentInstance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
-    schedulable: !!(instance && isInstanceOnline(instance, instance.nodeId ? nodeById.get(instance.nodeId) : null) && !b.paused),
-    mountedProjectCount: visibleMounts.length,
-    ...(access.admin ? { hostId: b.hostId, lastSyncedAt: b.lastSyncedAt.toISOString() } : {}),
-    hostName: cleanRequired(b.host.name),
-    hostOnline: b.host.online,
-    chatCount: access.admin ? b.chatCount : 0,
-    activeItems: access.admin ? stripJsonHostPaths(parseBotItemsJson(b.activeItemsJson)) : [],
-    mountedProjects: visibleMounts.map((pb) => ({ projectId: pb.project.id, projectCode: pb.project.code, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary })),
-  };
+      id: b.id,
+      botKey: b.botKey,
+      orcaBotId: b.orcaBotId,
+      name: cleanRequired(b.name),
+      agent: b.agent,
+      specialty: cleanText(b.specialty),
+      roleTag: b.roleTag,
+      paused: b.paused,
+      deploymentInstance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
+      schedulable: !!(instance && instOnline && !b.paused),
+      schedulableInstances,
+      deps: {
+        persona: !!(b.specialty && b.specialty.trim()),
+        memory: null,
+        skills: null,
+        ownTools: toolsLen,
+        homeWorkspace: homeWtSet.has(b.orcaBotId),
+        homeChat: homeChatSet.has(b.id),
+      },
+      status: b.paused ? "paused" : instOnline ? "online" : "host_offline",
+      itemCounts: counts,
+      activeItemCount: (counts.needs_you ?? 0) + (counts.in_progress ?? 0) + (counts.waiting ?? 0),
+      mountedProjectCount: b.projectBots.length,
+      hostId: b.hostId,
+      lastSyncedAt: b.lastSyncedAt.toISOString(),
+      hostName: cleanRequired(b.host.name),
+      hostOnline: b.host.online,
+      chatCount: b.chatCount,
+      activeItems: stripJsonHostPaths(parseBotItemsJson(b.activeItemsJson)),
+      mountedProjects: b.projectBots.map((pb) => ({ projectId: pb.project.id, projectCode: pb.project.code, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary })),
+    };
   });
 }
 
 export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_bot_detail");
-  const access = await resolveV3Access(client, user);
-  const visible = await visibleBotIds(client, user);
-  if (visible && !visible.has(id)) throw new OrcaPluginError(404, "not_found", "Bot 不存在或无权访问");
+  await assertOrcaAdmin(client, user, "v3_bot_detail");
   const b = await client.orcaBot.findUnique({
     where: { id },
     include: {
-      items: { include: { links: { orderBy: { position: "asc" } } }, orderBy: { updatedAt: "desc" }, take: 200 },
-      sessions: { orderBy: { lastActivityAt: "desc" }, take: 200 },
+      items: { include: { links: { orderBy: { position: "asc" } } }, orderBy: { updatedAt: "desc" } },
+      sessions: { orderBy: { lastActivityAt: "desc" }, take: 500 },
     },
   });
   if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
-  const linkedRuns = access.admin ? [] : await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, assignedBotId: b.id, botItemUid: { not: null } }, select: { botItemUid: true } });
-  const visibleItemUids = new Set(linkedRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
   const instance = b.instanceId ? await client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : null;
-  const automations = access.admin && b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId }, orderBy: { name: "asc" } }) : [];
+  const automations = b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId }, orderBy: { name: "asc" } }) : [];
+
+  // E5：worker link 丰富化需要 worker/instance 上下文
+  const workerRefs = b.items.flatMap((it) => it.links.filter((l) => l.kind === "worker").map((l) => l.ref));
+  const workerRows = workerRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: workerRefs } } }) : [];
+  const workerByDispatch = new Map(workerRows.map((w) => [w.dispatchId, w]));
+  const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
+  const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
+  const instName = new Map(instRows.map((i) => [i.id, i.name]));
+
   const itemsByStatus: Record<string, unknown[]> = {};
   for (const it of b.items) {
-    if (!access.admin && !visibleItemUids.has(it.uid)) continue;
-    const dto = { uid: it.uid, number: it.number, title: cleanRequired(it.title), description: access.admin ? cleanText(it.description) : null, doneMeans: access.admin ? cleanText(it.doneMeans) : null, status: it.status, version: it.version, question: it.questionJson ? stripJsonHostPaths(JSON.parse(it.questionJson)) : null, chat: it.chatOrcaId ? { id: it.chatOrcaId, title: cleanText(it.chatTitle) } : null, links: it.links.map((l) => ({ kind: l.kind, ref: cleanRequired(l.ref), title: cleanText(l.title), state: l.state, agent: l.agent, executorHostLabel: cleanText(l.executorHostLabel), pr: l.prJson ? stripJsonHostPaths(JSON.parse(l.prJson)) : null, startedAt: l.startedAt?.toISOString() ?? null, settledAt: l.settledAt?.toISOString() ?? null })), updatedAt: it.updatedAt.toISOString() };
-    (itemsByStatus[it.status] ??= []).push(dto);
+    const dto = {
+      uid: it.uid, number: it.number, title: cleanRequired(it.title),
+      description: cleanText(it.description), doneMeans: cleanText(it.doneMeans),
+      status: it.status, statusKey: itemStatusKey(it.status), version: it.version,
+      waitNote: cleanText(it.waitNote), closeNote: cleanText(it.closeNote), closedAt: it.closedAt?.toISOString() ?? null,
+      question: it.questionJson ? stripJsonHostPaths(JSON.parse(it.questionJson)) : null,
+      questions: normalizeItemQuestions(it.questionJson),
+      chat: it.chatOrcaId ? { id: it.chatOrcaId, title: cleanText(it.chatTitle) } : null,
+      links: it.links.map((l) => {
+        const worker = l.kind === "worker" ? workerByDispatch.get(l.ref) ?? null : null;
+        return {
+          kind: l.kind, ref: cleanRequired(l.ref), title: cleanText(l.title), state: l.state, agent: l.agent,
+          executorHostLabel: cleanText(l.executorHostLabel),
+          executorInstanceName: worker?.executorInstanceId ? instName.get(worker.executorInstanceId) ?? null : null,
+          dispatchId: l.kind === "worker" ? l.ref : null,
+          durationMs: l.startedAt && l.settledAt ? l.settledAt.getTime() - l.startedAt.getTime() : null,
+          report: worker ? cleanText(worker.lastSaid ?? worker.activity) : null,
+          href: l.kind === "worker" ? `/orca?tab=runs&worker=${encodeURIComponent(l.ref)}` : null,
+          pr: l.prJson ? stripJsonHostPaths(JSON.parse(l.prJson)) : null,
+          startedAt: l.startedAt?.toISOString() ?? null, settledAt: l.settledAt?.toISOString() ?? null,
+        };
+      }),
+      updatedAt: it.updatedAt.toISOString(),
+    };
+    (itemsByStatus[itemStatusKey(it.status)] ??= []).push(dto);
   }
-  const visibleSessions = access.admin ? b.sessions : b.sessions.filter((s) => s.sharedProjectId && access.projectIds?.has(s.sharedProjectId));
+
+  // E5：groups 按 groupKey 去重并排除出 topics
+  const groupRows = b.sessions.filter((s) => s.chatKind === "group" || s.groupKey);
+  const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string }>();
+  for (const s of groupRows) {
+    const key = s.groupKey ?? s.orcaSessionId;
+    const cur = groupsByKey.get(key) ?? { groupKey: key, title: cleanRequired(s.title), members: [], lastActivityAt: s.lastActivityAt.toISOString() };
+    cur.members.push({ sessionId: s.id, orcaSessionId: s.orcaSessionId, botName: cleanRequired(s.title) });
+    if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
+    groupsByKey.set(key, cur);
+  }
+  const chatRow = (s: typeof b.sessions[number]) => ({ id: s.id, orcaSessionId: s.orcaSessionId, title: cleanRequired(s.title), state: s.state, lastActivityAt: s.lastActivityAt.toISOString(), href: `/orca?tab=sessions&session=${s.id}` });
+
   return {
     id: b.id,
     botKey: b.botKey,
@@ -92,13 +171,14 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
     roleTag: b.roleTag,
     paused: b.paused,
     instance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
-    ...(access.admin ? { tools: stripJsonHostPaths(arr(b.toolsJson)), itemCounts: b.itemCountsJson ? stripJsonHostPaths(JSON.parse(b.itemCountsJson)) : null } : {}),
+    tools: stripJsonHostPaths(arr(b.toolsJson)),
+    itemCounts: b.itemCountsJson ? stripJsonHostPaths(JSON.parse(b.itemCountsJson)) : null,
     itemsByStatus,
     chats: {
-      home: visibleSessions.filter((s) => s.isHomeChat).map((s) => ({ id: s.id, orcaSessionId: s.orcaSessionId, title: cleanRequired(s.title), state: s.state, lastActivityAt: s.lastActivityAt.toISOString() })),
-      topics: visibleSessions.filter((s) => !s.isHomeChat && s.chatKind !== "group").map((s) => ({ id: s.id, orcaSessionId: s.orcaSessionId, title: cleanRequired(s.title), state: s.state, lastActivityAt: s.lastActivityAt.toISOString() })),
-      groups: visibleSessions.filter((s) => s.chatKind === "group" || s.groupKey).map((s) => ({ id: s.id, orcaSessionId: s.orcaSessionId, title: cleanRequired(s.title), groupKey: s.groupKey, state: s.state, lastActivityAt: s.lastActivityAt.toISOString() })),
+      home: b.sessions.filter((s) => s.isHomeChat).map(chatRow),
+      topics: b.sessions.filter((s) => !s.isHomeChat && s.chatKind !== "group" && !s.groupKey).map(chatRow),
+      groups: [...groupsByKey.values()],
     },
-    ...(access.admin ? { automations: automations.map((a) => ({ id: a.id, orcaAutomationId: a.orcaAutomationId, name: cleanRequired(a.name), agent: a.agent, rrule: a.rrule, enabled: a.enabled, nextRunAt: a.nextRunAt?.toISOString() ?? null, lastRunAt: a.lastRunAt?.toISOString() ?? null, lastRunStatus: a.lastRunStatus })) } : {}),
+    automations: automations.map((a) => ({ id: a.id, orcaAutomationId: a.orcaAutomationId, name: cleanRequired(a.name), agent: a.agent, rrule: a.rrule, timezone: a.timezone ?? null, enabled: a.enabled, nextRunAt: a.nextRunAt?.toISOString() ?? null, lastRunAt: a.lastRunAt?.toISOString() ?? null, lastRunStatus: a.lastRunStatus })),
   };
 }

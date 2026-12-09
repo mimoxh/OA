@@ -69,3 +69,88 @@ export async function enqueueLaunchWorkspace(client: DbClient, user: OrcaActor, 
     requestedById: user.id,
   }, "worktree_launch_agent", logicalProjectId);
 }
+
+const bindLogicalSchema = z.object({
+  mode: z.enum(["bind", "create"]),
+  oaProjectId: z.string().min(1).optional(),
+  newProject: z.object({
+    name: z.string().trim().min(1).max(100),
+    code: z.string().trim().max(20).optional(),
+    description: z.string().trim().max(2000).nullish(),
+    visibility: z.enum(["PRIVATE", "PUBLIC"]).optional(),
+    memberIds: z.array(z.string().min(1)).max(100).optional(),
+    createDoc: z.boolean().optional(),
+  }).optional(),
+  defaultHostSetupId: z.string().min(1),
+  pushRemoteName: z.string().trim().max(120).nullish(),
+  workMode: z.enum(["BOT_LED", "WORKER_DIRECT"]),
+  botIds: z.array(z.string().min(1)).max(30).optional(),
+  leadBotId: z.string().min(1).nullish(),
+  hostPolicy: z.enum(["AUTO", "PINNED"]).optional(),
+});
+
+/** E9：逻辑项目级绑定入口。解析 setup -> legacy repo -> 委托 bindRepoToProject / syncRepoToNewProject。 */
+export async function bindLogicalProject(client: DbClient, user: OrcaActor, logicalProjectId: string, raw: unknown) {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, "logical_project_bind");
+  const parsed = bindLogicalSchema.safeParse(raw);
+  if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "绑定参数不正确");
+  const v = parsed.data;
+  const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId } });
+  if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) {
+    throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该逻辑项目且未被移除");
+  }
+  if (!setup.legacyRepoId) throw new OrcaPluginError(409, "host_unmanaged", "该检出没有对应的受管仓库，无法绑定");
+  if (v.workMode === "BOT_LED") {
+    if (!v.leadBotId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
+    const lead = await client.orcaBot.findUnique({ where: { id: v.leadBotId }, select: { roleTag: true } });
+    if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
+  }
+  const { bindRepoToProject, syncRepoToNewProject, setProjectBots, updateProjectBindingPolicy } = await import("@/lib/orca/service");
+
+  let projectId: string;
+  if (v.mode === "create") {
+    if (!v.newProject?.name) throw new OrcaPluginError(400, "invalid_payload", "create 模式缺少新项目字段");
+    const created = await syncRepoToNewProject(client, user, {
+      repoId: setup.legacyRepoId,
+      name: v.newProject.name,
+      code: v.newProject.code,
+      description: v.newProject.description ?? null,
+      visibility: v.newProject.visibility ?? "PRIVATE",
+      botIds: [],
+      memberIds: v.newProject.memberIds ?? [],
+      createDoc: v.newProject.createDoc ?? false,
+    });
+    projectId = created.project.id;
+  } else {
+    if (!v.oaProjectId) throw new OrcaPluginError(400, "invalid_payload", "bind 模式缺少 oaProjectId");
+    projectId = v.oaProjectId;
+    // 幂等：同一 OA 项目已绑定同逻辑项目另一 setup 的 legacy repo 时，更新既有绑定而非新建
+    const existing = await client.projectOrcaBinding.findFirst({ where: { projectId, orcaProjectRefId: logicalProjectId } });
+    if (!existing) {
+      await bindRepoToProject(client, user, { projectId, repoId: setup.legacyRepoId, orcaProjectRefId: logicalProjectId });
+    }
+  }
+
+  const binding = await client.projectOrcaBinding.findFirst({ where: { projectId, orcaProjectRefId: logicalProjectId } })
+    ?? await client.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId, repoId: setup.legacyRepoId } } });
+  if (!binding) throw new OrcaPluginError(500, "internal_error", "绑定行创建失败");
+  if (binding.repoId !== setup.legacyRepoId || !binding.orcaProjectRefId) {
+    await client.projectOrcaBinding.update({ where: { id: binding.id }, data: { orcaProjectRefId: logicalProjectId } });
+  }
+  if (v.botIds?.length) {
+    await setProjectBots(client, user, { projectId, botIds: v.botIds, primaryBotId: v.leadBotId ?? null });
+  }
+  await updateProjectBindingPolicy(client, user, {
+    projectId,
+    repoId: binding.repoId,
+    defaultHostSetupId: v.defaultHostSetupId,
+    hostPolicy: v.hostPolicy ?? "AUTO",
+    pushRemoteName: v.pushRemoteName ?? undefined,
+    defaultWorkMode: v.workMode,
+    leadBotId: v.leadBotId ?? undefined,
+  });
+  await audit(client, { entityType: "orca_project", entityId: logicalProjectId, action: v.mode === "create" ? "logical_project_bind_create" : "logical_project_bind", detail: ` binding=${binding.id} project=${projectId}`, userId: user.id });
+  return { bindingId: binding.id, projectId, logicalProjectId };
+}
+

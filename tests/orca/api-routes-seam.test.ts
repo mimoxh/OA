@@ -278,11 +278,9 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     }
 
     const memberBots = await getBots(new NextRequest("http://127.0.0.1/api/orca/bots"));
-    assert.equal(memberBots.status, 200);
+    assert.equal(memberBots.status, 403);
     const memberBotsJson = await memberBots.json();
-    assert.equal(memberBotsJson.bots.length, 1);
-    assert.equal(memberBotsJson.bots[0].activeItems.length, 0);
-    assert.equal(memberBotsJson.bots[0].chatCount, 0);
+    assert.equal(memberBotsJson.error?.code ?? memberBotsJson.code, "forbidden");
 
     // 4. 普通成员调用 overview 走 member 模式，调用项目端点剥离 localPath 与 activeItems
     const memberOverview = await getOverview();

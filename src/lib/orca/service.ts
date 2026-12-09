@@ -504,11 +504,40 @@ export async function getSessionDetail(
     occurredAt: e.occurredAt?.toISOString() ?? null,
   }));
 
+  // E7 breadcrumb：project -> workspace/bot -> item/worker -> task（只放存在的节点）
+  const breadcrumb: { type: string; label: string; href: string | null }[] = [];
+  if (s.sharedProject) {
+    const projRow = await client.project.findUnique({ where: { id: s.sharedProjectId! }, select: { id: true, name: true } });
+    if (projRow) breadcrumb.push({ type: "project", label: projRow.name, href: `/pms/projects/${projRow.id}` });
+  }
+  if (s.worktreeKey && s.instanceId) {
+    const wt = await client.orcaWorktree.findUnique({ where: { instanceId_workspaceKey: { instanceId: s.instanceId, workspaceKey: s.worktreeKey } }, include: { hostSetup: { select: { projectId: true } } } });
+    if (wt) {
+      if (isAdmin && wt.hostSetup?.projectId) breadcrumb.push({ type: "workspace", label: wt.name, href: `/orca?tab=projects&project=${wt.hostSetup.projectId}` });
+    }
+  }
+  if (isAdmin && s.botId) {
+    const botRow = await client.orcaBot.findUnique({ where: { id: s.botId }, select: { id: true, name: true } });
+    if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: `/orca?tab=bots&bot=${botRow.id}` });
+  }
+  if (s.dispatchId) {
+    const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: "worker", ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
+    if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: `/orca?tab=bots&bot=${itemLink.item.botId}&item=${encodeURIComponent(itemLink.item.uid)}` });
+    if (isAdmin) breadcrumb.push({ type: "worker", label: s.dispatchId, href: `/orca?tab=runs&worker=${encodeURIComponent(s.dispatchId)}` });
+  }
+  const detailRun = await client.taskOrcaRun.findFirst({ where: { OR: [{ sourceSessionId: s.id }, { planSessionId: s.orcaSessionId }, { devSessionId: s.orcaSessionId }, { qaSessionId: s.orcaSessionId }, ...(s.dispatchId ? [{ remoteDispatchId: s.dispatchId }] : [])] }, select: { taskId: true, projectId: true } });
+  if (detailRun) {
+    const canSeeTask = isAdmin || (s.sharedProjectId === detailRun.projectId);
+    if (canSeeTask) breadcrumb.push({ type: "task", label: "关联任务", href: `/pms/tasks/${detailRun.taskId}` });
+  }
+
   return {
     ...mapSessionSummary(s),
     entries: mappedEntries,
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,
+    hasGap: s.isPartialTail === true,
+    breadcrumb,
     canReply: isAdmin && s.state !== "closed",
     pendingCommand: pendingCmd
       ? { id: pendingCmd.id, status: pendingCmd.status, createdAt: pendingCmd.createdAt.toISOString() }
@@ -597,11 +626,67 @@ export async function getProjectOrcaSummary(
     }));
   }
 
+  // E10：逻辑项目投影（admin/member 同一 builder 两种投影；member 无 localPath/端口/来源链接）
+  const logicalProjects: NonNullable<ProjectOrcaSummaryDTO["logicalProjects"]> = [];
+  {
+    const { buildLogicalProjectDetail } = await import("@/lib/orca/v3/projects-view");
+    const refIds = bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x);
+    for (const refId of [...new Set(refIds)]) {
+      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin });
+      if (!detail) continue;
+      const binding = bindings.find((b) => b.orcaProjectRefId === refId);
+      logicalProjects.push({
+        orcaProjectId: detail.id,
+        displayName: detail.displayName,
+        category: detail.category,
+        remote: detail.remote,
+        checkouts: detail.setups.map((st) => ({
+          setupId: st.id,
+          instanceName: st.instanceName,
+          instanceOnline: st.instanceOnline,
+          ready: st.ready,
+          notReadyReason: st.notReadyReason,
+          currentBranch: st.currentBranch,
+          headShort: st.headShort,
+          compare: st.compare ? { relation: st.compare.relation, count: st.compare.count } : null,
+          dirtyCount: st.dirtyCount,
+          unpushedCount: st.unpushedBranches.length,
+          ...(isAdmin && "localPath" in st ? { localPath: (st as { localPath?: string | null }).localPath ?? null } : {}),
+        })),
+        worktrees: detail.setups.flatMap((st) => st.worktrees.filter((w) => !w.isArchived).map((w) => ({
+          workspaceKey: w.workspaceKey,
+          name: w.name,
+          branch: w.branch,
+          headShort: w.headShort,
+          isMain: w.isMain,
+          parentWorkspaceKey: w.parentWorkspaceKey,
+          status: w.status ?? "",
+          localOnly: w.localOnly,
+          agents: w.agents.map((a) => ({ agent: a.agent, state: a.state, tool: isAdmin ? a.tool : null, lastSaid: isAdmin ? a.lastSaid : null })),
+        }))),
+        policy: binding ? {
+          bindingId: binding.id,
+          defaultHostSetupId: binding.defaultHostSetupId ?? null,
+          hostPolicy: binding.hostPolicy ?? null,
+          pushRemoteName: binding.pushRemoteName ?? null,
+          targetBranch: binding.targetBranch ?? null,
+          defaultWorkMode: binding.defaultWorkMode ?? null,
+          leadBotId: binding.leadBotId ?? null,
+          enableQaReview: binding.enableQaReview,
+          qaAgent: binding.qaAgent ?? null,
+          qaModel: binding.qaModel ?? null,
+          autoPostMergeBotId: binding.autoPostMergeBotId ?? null,
+        } : null,
+      });
+    }
+  }
+
   return {
     enabled: true,
     showTab,
     canManage,
     isAdmin,
+    logicalProjects,
     bindings: bindings.map((b) => {
       const safe = projectRepoForMember(b.repo);
       return {
@@ -1050,6 +1135,22 @@ export async function updateProjectBindingPolicy(
     if (!mounted) {
       throw new OrcaPluginError(400, "bot_not_mounted", "合并后自动接力 Bot 必须先装配到本项目");
     }
+  }
+
+  // E10：defaultHostSetupId 必须属于该绑定逻辑项目；BOT_LED 必须配置 coordinator lead Bot
+  if (v.defaultHostSetupId) {
+    const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, removedAt: true } });
+    if (!setup || setup.removedAt) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+    if (existing.orcaProjectRefId && setup.projectId !== existing.orcaProjectRefId) {
+      throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该绑定对应的逻辑项目");
+    }
+  }
+  const effectiveWorkMode = v.defaultWorkMode ?? existing.defaultWorkMode;
+  if (effectiveWorkMode === "BOT_LED") {
+    const leadId = v.leadBotId !== undefined ? v.leadBotId : existing.leadBotId;
+    if (!leadId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
+    const lead = await client.orcaBot.findUnique({ where: { id: leadId }, select: { roleTag: true } });
+    if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
   }
 
   let nextWebhookEncrypted: string | null | undefined = undefined;

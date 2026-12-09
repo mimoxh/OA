@@ -1,6 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleOaProject, cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { hasOrcaAdmin } from "@/lib/orca/guard";
@@ -36,7 +37,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });
   if (input.hostId) clauses.push({ hostId: input.hostId });
-  if (input.kind && ["bot_chat","workspace_agent","worker_dispatch"].includes(input.kind)) clauses.push({ sessionKind: input.kind });
+  if (input.kind && ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(input.kind)) clauses.push({ sessionKind: input.kind });
+  if (input.kind === "group_chat") clauses.push({ OR: [{ chatKind: "group" }, { groupKey: { not: null } }] });
   if (q) clauses.push({ OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }, { entries: { some: { content: { contains: q } } } }] });
   const rows = await client.orcaSession.findMany({
     where: clauses.length ? { AND: clauses } : {},
@@ -75,14 +77,37 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   ] }, include: { task: { select: { id: true, no: true, project: { select: { code: true } } } } } });
   const visibleRuns = linkedRuns.filter((r)=>accessibleOaProject(access,r.projectId));
 
+  // E7：worker/item 上下文
+  const pageDispatchIds = page.map((r) => r.dispatchId).filter((x): x is string => !!x);
+  const itemLinkRows = pageDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: pageDispatchIds } }, include: { item: { select: { botId: true, uid: true, number: true } } } }) : [];
+  const itemByDispatch = new Map(itemLinkRows.map((l) => [l.ref, l.item]));
+  const worktreeKeys = page.map((r) => r.worktreeKey).filter((x): x is string => !!x);
+  const worktreeRows = worktreeKeys.length ? await client.orcaWorktree.findMany({ where: { OR: page.filter((r) => r.worktreeKey && r.instanceId).map((r) => ({ instanceId: r.instanceId!, workspaceKey: r.worktreeKey! })) }, select: { instanceId: true, workspaceKey: true, branch: true } }) : [];
+  const branchByWt = new Map(worktreeRows.map((w) => [`${w.instanceId}|${w.workspaceKey}`, w.branch]));
+  const titleCounts = new Map<string, number>();
+  for (const r of page) titleCounts.set(r.title, (titleCounts.get(r.title) ?? 0) + 1);
+
   const items = page.map((s) => {
     const base = mapSessionSummary(s);
     const setup = s.hostSetupId ? setupById.get(s.hostSetupId) : null;
     const linked = visibleRuns.find((r)=>r.sourceSessionId===s.id || r.planSessionId===s.orcaSessionId || r.devSessionId===s.orcaSessionId || r.qaSessionId===s.orcaSessionId || (!!s.dispatchId && r.remoteDispatchId===s.dispatchId));
     const matchedEntry = q ? s.entries.find((e)=>e.content.includes(q)) : null;
     const scalarMatch = q ? (s.title.includes(q) ? s.title : s.lastAsked?.includes(q) ? s.lastAsked : s.lastSaid?.includes(q) ? s.lastSaid : null) : null;
+    const typeKey = s.chatKind === "group" || s.groupKey ? "group_chat" : ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(s.sessionKind) ? s.sessionKind : "bot_chat";
+    const wtBranch = s.instanceId && s.worktreeKey ? branchByWt.get(`${s.instanceId}|${s.worktreeKey}`) ?? null : null;
+    const needsFallbackTitle = !s.title.trim() || s.title === "未命名会话" || (titleCounts.get(s.title) ?? 0) > 1;
+    const displayTitle = needsFallbackTitle
+      ? `${s.bot?.name ?? s.worktreeName ?? "会话"} · ${s.agent ?? "agent"} · ${mmddHm(s.lastActivityAt)}`
+      : s.title;
+    const item = s.dispatchId ? itemByDispatch.get(s.dispatchId) ?? null : null;
     return stripJsonHostPaths({
       ...base,
+      displayTitle: cleanRequired(displayTitle),
+      typeKey,
+      branch: s.branch ?? wtBranch,
+      item: item ? { botId: item.botId, uid: item.uid, number: item.number } : null,
+      workerDispatchId: s.dispatchId ?? null,
+      messageCountText: s.isPartialTail ? `至少 ${s.messageCount} 条` : `${s.messageCount} 条`,
       instanceName: setup?.instance?.name ? cleanRequired(setup.instance.name) : null,
       projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
       chatKind: s.chatKind,
