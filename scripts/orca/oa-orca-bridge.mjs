@@ -1788,7 +1788,17 @@ export async function collectLocalActivity(deps = {}) {
 
   const workerCursors = state.workerCursors && typeof state.workerCursors === "object" ? { ...state.workerCursors } : {};
   const collected = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
-  const workers = collected.workers.filter((w) => !V3_SETTLED_COLLECT_STATES.has(String(w.workerState || w.dispatchStatus || "").toLowerCase()));
+  // 终态一次性补报：上一轮仍活跃的 worker 若本轮已落定，必须以最终状态上报一次（否则要等到 5 分钟盘点才纠正）
+  const prevActiveIds = new Set(Array.isArray(state.activeWorkerIds) ? state.activeWorkerIds : []);
+  const stillActive = [];
+  const newlySettled = [];
+  for (const w of collected.workers) {
+    const settled = V3_SETTLED_COLLECT_STATES.has(String(w.workerState || w.dispatchStatus || "").toLowerCase());
+    if (!settled) stillActive.push(w);
+    else if (w.dispatchId && prevActiveIds.has(w.dispatchId)) newlySettled.push(w);
+  }
+  const workers = [...stillActive, ...newlySettled];
+  const nextActiveWorkerIds = stillActive.map((w) => w.dispatchId).filter((x) => typeof x === "string" && x);
 
   const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
   const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
@@ -1805,6 +1815,7 @@ export async function collectLocalActivity(deps = {}) {
     nextCache,
     nextWorkerCursors: collected.nextWorkerCursors,
     nextItemVersions,
+    nextActiveWorkerIds,
   };
 }
 
@@ -3340,11 +3351,29 @@ async function v3SimpleCommand(cmd, deps) {
   }
   if (cmd.commandType === "worktree.launch_agent") {
     const repoId = safeId(p.orcaRepoId || p.repoId, "orcaRepoId");
-    const branch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
     const agent = safeId(p.agent || p.botAgent || "antigravity", "agent");
     const tmp = writeTempPromptFile("launch-agent", wrapUntrustedTaskData(String(p.prompt || p.body || "")));
     try {
       const promptText = fs.readFileSync(tmp.filePath, "utf8");
+      if (p.workspaceKey) {
+        // 既有工作区启动：本地校验该 workspaceKey 确实属于目标 repo 的受控工作区，再由桥端本地解析选择器，绝不接受路径
+        const wantKey = safeId(String(p.workspaceKey), "workspaceKey");
+        const listRes = await deps.runOrca(["worktree", "list", ...envArgs, "--json"], 30_000);
+        const entries = Array.isArray(listRes.result) ? listRes.result : Array.isArray(listRes.result?.worktrees) ? listRes.result.worktrees : [];
+        const hit = entries.find((w) => {
+          const key = w?.workspaceKey || w?.key || w?.id;
+          const repo = w?.repoId || w?.orcaRepoId || w?.repo?.id;
+          return String(key) === wantKey && (!repo || String(repo) === repoId);
+        });
+        if (!hit) throw new Error("目标工作区不存在于本机受控资产中，拒绝启动");
+        const res = await deps.runOrca([
+          "agent", "launch", "--worktree", wantKey, "--agent", agent,
+          "--prompt", promptText, ...envArgs, "--json",
+        ], 60_000);
+        if (!res.ok) throw new Error(`在既有工作区启动 Agent 失败：${sanitizeOrcaText(res.error)}`);
+        return { launched: true, workspaceKey: wantKey, existing: true };
+      }
+      const branch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
       const res = await deps.runOrca([
         "worktree", "create", "--repo", `id:${repoId}`, "--base-branch", branch, "--agent", agent,
         "--name", sanitizeOrcaText(String(p.name || `oa-${Date.now()}`)).slice(0, 120),
@@ -3852,6 +3881,7 @@ export async function collectV3SyncPayload(opts = {}, io = {}, layer = "inventor
       sessionCache: { ...(state.sessionCache || {}), ...(local.nextCache || {}) },
       itemVersions: { ...(state.itemVersions || {}), ...(local.nextItemVersions || {}) },
       workerCursors: { ...(state.workerCursors || {}), ...(local.nextWorkerCursors || {}) },
+      ...(Array.isArray(local.nextActiveWorkerIds) ? { activeWorkerIds: local.nextActiveWorkerIds } : {}),
     },
     local,
   };

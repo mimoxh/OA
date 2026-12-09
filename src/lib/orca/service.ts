@@ -35,7 +35,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { assertSafeGitBranchName } from "./redact";
+import { assertSafeGitBranchName, sanitizeOrcaText } from "./redact";
 import {
   BOT_ROLE_TAGS,
   normalizeBotRoleTag,
@@ -525,6 +525,28 @@ export async function getSessionDetail(
     if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: `/orca?tab=bots&bot=${itemLink.item.botId}&item=${encodeURIComponent(itemLink.item.uid)}` });
     if (isAdmin) breadcrumb.push({ type: "worker", label: s.dispatchId, href: `/orca?tab=runs&worker=${encodeURIComponent(s.dispatchId)}` });
   }
+  // outbox：最近 24h 内该会话的 session.send_message 指令（仅管理员或指令发起人可见）
+  const outboxRows = await client.orcaCommand.findMany({
+    where: {
+      sessionId: s.id,
+      commandType: "session.send_message",
+      createdAt: { gte: new Date(Date.now() - 24 * 3600_000) },
+      ...(isAdmin ? {} : { requestedById: user.id }),
+    },
+    orderBy: { createdAt: "asc" },
+    take: 10,
+    select: { id: true, status: true, payloadJson: true, errorMessage: true, createdAt: true, requestedById: true },
+  });
+  const outbox = outboxRows.map((c) => {
+    let text = "";
+    try {
+      const payload = JSON.parse(c.payloadJson) as { messageText?: unknown; message?: unknown; text?: unknown };
+      text = sanitizeOrcaText(String(payload.messageText ?? payload.message ?? payload.text ?? "")).slice(0, 4000);
+    } catch { text = ""; }
+    const st = c.status === "SUCCEEDED" ? "delivered" : c.status === "RUNNING" ? "running" : c.status === "FAILED" || c.status === "CANCELED" ? "failed" : "queued";
+    return { id: c.id, text, status: st as "queued" | "running" | "delivered" | "failed", error: c.errorMessage ? sanitizeOrcaText(c.errorMessage).slice(0, 500) : null, createdAt: c.createdAt.toISOString() };
+  });
+
   const detailRun = await client.taskOrcaRun.findFirst({ where: { OR: [{ sourceSessionId: s.id }, { planSessionId: s.orcaSessionId }, { devSessionId: s.orcaSessionId }, { qaSessionId: s.orcaSessionId }, ...(s.dispatchId ? [{ remoteDispatchId: s.dispatchId }] : [])] }, select: { taskId: true, projectId: true } });
   if (detailRun) {
     const canSeeTask = isAdmin || (s.sharedProjectId === detailRun.projectId);
@@ -538,6 +560,7 @@ export async function getSessionDetail(
     hasMore: offset + mappedEntries.length < totalEntries,
     hasGap: s.isPartialTail === true,
     breadcrumb,
+    outbox,
     canReply: isAdmin && s.state !== "closed",
     pendingCommand: pendingCmd
       ? { id: pendingCmd.id, status: pendingCmd.status, createdAt: pendingCmd.createdAt.toISOString() }

@@ -1,41 +1,27 @@
 import { redirect } from "next/navigation";
-import { db } from "@/lib/db";
 import { isAppEnabled, requireUser } from "@/lib/auth/dal";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin } from "@/lib/orca/guard";
 import { hasPermission } from "@/lib/permissions";
-import {
-  listAccessibleBoundProjects,
-  listBridgeNodesAndHosts,
-  listRawBots,
-  listRawRepos,
-  listSessions,
-  listWritableSpacesForUser,
-} from "@/lib/orca/service";
+import { db } from "@/lib/db";
+import { listAccessibleBoundProjects, listWritableSpacesForUser } from "@/lib/orca/service";
 import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
-import { OrcaAdminWorkbench } from "@/components/orca/orca-admin-workbench";
+import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { OrcaWorkbench } from "@/components/orca/workbench/orca-workbench";
 import { OrcaMemberHub } from "@/components/orca/orca-member-hub";
 
 export const metadata = { title: "Orca 研发协同" };
 
-const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
-
-export default async function OrcaPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+export default async function OrcaPage() {
   const user = await requireUser();
   if (!(await isAppEnabled("orca"))) redirect("/app-disabled?app=orca");
   if (!hasOrcaView(user)) redirect(`/forbidden?p=${encodeURIComponent("orca:view")}`);
 
-  // 权限分流：非 orca:admin 绝不加载或下发任何原始节点/主机/仓库池/Bot Items/未共享会话
+  // 权限分流：非 orca:admin 只能看到成员视角，绝不加载主机/桥节点等原始资产
   if (!hasOrcaAdmin(user)) {
     const projects = await listAccessibleBoundProjects(db, user);
     return <OrcaMemberHub projects={projects} />;
   }
-
-  const sp = await searchParams;
-  const rawTab = str(sp.tab);
-  const initialTab = rawTab === "hosts" || rawTab === "repos" || rawTab === "bots" || rawTab === "sessions" ? rawTab : "hosts";
-  const initialQuery = str(sp.q).trim();
-  const initialSessionId = str(sp.session).trim() || null;
 
   const pmsReady = (await isAppEnabled("pms")) && hasPmsView(user);
   const loadManageableProjects = async () => {
@@ -59,32 +45,17 @@ export default async function OrcaPage({ searchParams }: { searchParams: Promise
       .map((p) => ({ id: p.id, code: p.code, name: p.name }));
   };
 
-  const [{ nodes, hosts }, repos, bots, sessionPage, sharedSessionCount, projects, convertibleProjects, writableSpaces] = await Promise.all([
-    listBridgeNodesAndHosts(db, user),
-    listRawRepos(db, user),
-    listRawBots(db, user),
-    listSessions(db, user, { limit: 60 }),
-    db.orcaSession.count({ where: { sharedProjectId: { not: null } } }),
+  const [initialOverview, projects, convertibleProjects, writableSpaces] = await Promise.all([
+    loadOrcaOverview(db, user).catch(() => null),
     loadManageableProjects(),
     listConvertibleBoundProjectsForUser(db, user),
     listWritableSpacesForUser(db, user),
   ]);
 
   return (
-    <OrcaAdminWorkbench
-      initialTab={initialTab}
-      initialQuery={initialQuery}
-      initialSessionId={initialSessionId}
-      nodes={nodes}
-      hosts={hosts}
-      repos={repos}
-      bots={bots}
-      initialSessions={sessionPage.items}
-      initialSessionTotal={sessionPage.total}
-      initialSharedSessionCount={sharedSessionCount}
-      projects={projects}
-      convertibleProjects={convertibleProjects}
-      writableSpaces={writableSpaces}
+    <OrcaWorkbench
+      initialOverview={initialOverview}
+      options={{ projects, convertibleProjects, writableSpaces }}
     />
   );
 }

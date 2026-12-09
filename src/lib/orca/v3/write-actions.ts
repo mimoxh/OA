@@ -59,13 +59,23 @@ export async function enqueueCreateCheckout(client: DbClient, user: OrcaActor, l
 
 export async function enqueueLaunchWorkspace(client: DbClient, user: OrcaActor, logicalProjectId: string, raw: unknown) {
   await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, "worktree_launch_agent");
-  const schema = z.object({ hostSetupId: idSchema, prompt: z.string().trim().min(1).max(8000), baseBranch: z.string().trim().max(160).optional(), agent: z.string().trim().max(80).optional(), name: z.string().trim().max(160).optional() });
+  const schema = z.object({ hostSetupId: idSchema, prompt: z.string().trim().min(1).max(8000), baseBranch: z.string().trim().max(160).optional(), agent: z.string().trim().max(80).optional(), name: z.string().trim().max(160).optional(), workspaceKey: z.string().trim().max(200).optional() });
   const v = schema.parse(raw);
   const setup = await client.orcaHostSetup.findUnique({ where: { id: v.hostSetupId } });
   if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) throw new OrcaPluginError(404, "not_found", "目标 Setup 不存在或不属于该逻辑项目");
+  // 携带 workspaceKey 时：在既有工作区内启动 Agent（桥端本地校验该工作区归属），否则新建工作区
+  if (v.workspaceKey) {
+    const wt = await client.orcaWorktree.findFirst({ where: { instanceId: setup.instanceId, workspaceKey: v.workspaceKey, isArchived: false }, select: { workspaceKey: true } });
+    if (!wt) throw new OrcaPluginError(404, "not_found", "目标工作区不存在或已归档");
+  }
   return finishEnqueue(client, user, {
     nodeId: "", targetInstanceId: setup.instanceId, commandType: "worktree.launch_agent",
-    payload: { orcaRepoId: setup.orcaRepoId, prompt: sanitizeOrcaText(v.prompt), baseBranch: v.baseBranch ?? setup.defaultBranch ?? "main", agent: v.agent, name: v.name },
+    payload: {
+      orcaRepoId: setup.orcaRepoId,
+      prompt: sanitizeOrcaText(v.prompt),
+      ...(v.workspaceKey ? { workspaceKey: v.workspaceKey } : { baseBranch: v.baseBranch ?? setup.defaultBranch ?? "main", name: v.name }),
+      agent: v.agent,
+    },
     requestedById: user.id,
   }, "worktree_launch_agent", logicalProjectId);
 }

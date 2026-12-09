@@ -196,6 +196,13 @@ describe("orca v3 API routes", () => {
     assert.ok(!under.items.some((x:{title:string})=>x.title.includes("axb")));
     const filtered = await (await getSessions(new NextRequest(`http://x/api/orca/sessions?botId=${anySession.botId}&repoId=${anySession.repoId}&hostId=${anySession.hostId}&kind=${anySession.sessionKind}&scope=all`))).json();
     assert.equal(filtered.items.every((x:{botId:string|null;repoId:string|null;hostId:string;sessionKind:string})=>x.botId===anySession.botId&&x.repoId===anySession.repoId&&x.hostId===anySession.hostId&&x.sessionKind===anySession.sessionKind), true);
+    // instanceId 过滤：按 owning OrcaInstance 服务端过滤；行暴露 instanceId/instanceName
+    const instFiltered = await (await getSessions(new NextRequest(`http://x/api/orca/sessions?instanceId=${anySession.instanceId}`))).json();
+    assert.ok(instFiltered.items.length > 0);
+    assert.equal(instFiltered.items.every((x:{instanceId:string|null})=>x.instanceId===anySession.instanceId), true);
+    assert.ok(instFiltered.items.every((x:{instanceName:string|null})=>typeof x.instanceName === "string" && x.instanceName.length > 0));
+    const otherInstance = await db.orcaInstance.findFirstOrThrow({ where: { id: { not: anySession.instanceId! } } });
+    assert.equal(instFiltered.items.some((x:{instanceId:string|null})=>x.instanceId===otherInstance.id), false);
     const first = await (await getSessions(new NextRequest("http://x/api/orca/sessions?limit=2"))).json();
     assert.equal(first.items.length, 2);
     assert.equal(new Set(first.items.map((x:{orcaSessionId:string})=>x.orcaSessionId)).size, first.items.length);
@@ -237,7 +244,7 @@ describe("orca v3 API routes", () => {
     await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id } });
     const task = await db.task.create({ data: { projectId: project.id, reporterId: memberDb.id, title: "visible task", no: 1 } });
     const session = await db.orcaSession.create({ data: { sessionKey: `visible-${project.id}`, orcaSessionId: `visible-os-${project.id}`, hostId: (await db.orcaHost.findFirstOrThrow()).id, botId: bot.id, title: "VISIBLE_CANARY session", sharedProjectId: project.id, sharedAt: new Date(), instanceId: setup.instanceId, hostSetupId: setup.id } });
-    await db.orcaWorker.create({ data: { dispatchId: "visible-dispatch", state: "running", title: "VISIBLE_CANARY worker", hostSetupId: setup.id, orcaSessionId: session.orcaSessionId } });
+    await db.orcaWorker.create({ data: { dispatchId: "visible-dispatch", state: "running", title: "VISIBLE_CANARY worker", hostSetupId: setup.id, orcaSessionId: session.orcaSessionId, originInstanceId: setup.instanceId, executorInstanceId: setup.instanceId } });
     const run = await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: project.id, targetRepoId: setup.legacyRepoId!, assignedBotId: bot.id, baseBranch: "main", status: "DEVELOPING", remoteDispatchId: "visible-dispatch", sourceSessionId: session.id } });
     await db.orcaBotItem.create({ data: { botId: bot.id, uid: "visible-item", title: "VISIBLE_CANARY item", status: "needs_you" } });
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: "visible-item" } });
@@ -260,6 +267,8 @@ describe("orca v3 API routes", () => {
     const detail = await (await getWorker(new NextRequest("http://x/api/orca/workers/visible-dispatch"), { params: Promise.resolve({ dispatchId: "visible-dispatch" }) })).json();
     assert.ok(Array.isArray(detail.retryChain));
     assert.ok("canStop" in detail && "canRetry" in detail && "canSend" in detail);
+    // 追加指令对已结束 Worker 同样开放（orchestration send 不限状态）：受管 Worker canSend 恒为 true
+    assert.equal(detail.canSend, true);
     const botDetail = await (await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).json();
     assert.ok(JSON.stringify(botDetail).includes("visible-item"));
     const needYou = botDetail.itemsByStatus.needs_you ?? [];

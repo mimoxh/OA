@@ -482,6 +482,7 @@ export type SessionDetailDTO = SessionSummaryDTO & {
   breadcrumb?: { type: string; label: string; href: string | null }[];
   canReply?: boolean;
   pendingCommand?: { id: string; status: string; createdAt: string } | null;
+  outbox?: { id: string; text: string; status: "queued" | "running" | "delivered" | "failed"; error: string | null; createdAt: string }[];
 };
 
 export type ProjectBindingItemDTO = {
@@ -911,3 +912,6 @@ export function projectBotForMember(b: RawBotRecord): SafeBotDTO {
     lastSyncedAt: b.lastSyncedAt.toISOString(),
   };
 }
+
+/** 会话共享/绑定对话框用的 OA 项目选项。 */
+export type ProjectOption = { id: string; code: string; name: string };

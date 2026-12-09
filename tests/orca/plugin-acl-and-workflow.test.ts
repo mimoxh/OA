@@ -423,6 +423,47 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     assert.equal(botsAfter.find((b) => b.id === feBotId)!.roleTag, "frontend", "二次同步不应覆盖管理员已配置的 roleTag");
   });
 
+  it("3.5. 会话 outbox：session.send_message 指令映射为 queued/running/delivered/failed 且文本脱敏", async () => {
+    const node = await db.orcaBridgeNode.findFirstOrThrow();
+    const mk = (status: string, text: string, errorMessage: string | null = null) =>
+      db.orcaCommand.create({
+        data: {
+          nodeId: node.id,
+          sessionId: sharedSessionId,
+          commandType: "session.send_message",
+          status,
+          payloadJson: JSON.stringify({ messageText: `${text} token ghp_1234567890abcdefghij1234567890ab` }),
+          errorMessage,
+          requestedById: adminActor.id,
+        },
+      });
+    await mk("QUEUED", "排队消息");
+    await mk("RUNNING", "执行中消息");
+    await mk("SUCCEEDED", "已送达消息");
+    await mk("FAILED", "失败消息", "bridge offline");
+    // 非本会话/非本类型的指令不得混入
+    await db.orcaCommand.create({ data: { nodeId: node.id, commandType: "session.send_message", status: "QUEUED", payloadJson: JSON.stringify({ messageText: "别的会话" }) } });
+    const detail = await getSessionDetail(db, adminActor, sharedSessionId);
+    assert.ok(Array.isArray(detail.outbox) && detail.outbox.length >= 4, "outbox 必须返回该会话的发送指令");
+    const byText = new Map(detail.outbox!.map((o) => [o.text.slice(0, 4), o]));
+    assert.equal(byText.get("排队消息")?.status, "queued");
+    assert.equal(byText.get("执行中消")?.status, "running");
+    assert.equal(byText.get("已送达消")?.status, "delivered");
+    assert.equal(byText.get("失败消息")?.status, "failed");
+    assert.equal(byText.get("失败消息")?.error, "bridge offline");
+    assert.ok(!detail.outbox!.some((o) => o.text.includes("ghp_1234567890")), "outbox 文本必须脱敏");
+    assert.ok(detail.outbox!.every((o) => o.text.includes("[REDACTED]")), "密钥片段应替换为 [REDACTED]");
+    // 成员非发起人：看不到任何 outbox 行
+    const memberDetail = await getSessionDetail(db, memberActor, sharedSessionId).catch(() => null);
+    if (memberDetail) assert.equal(memberDetail.outbox!.length, 0, "非发起人的成员不得看到他人 outbox");
+    // 成员面包屑不得出现 /orca 管理端深链（PMS/成员面复用 SessionReader）
+    if (memberDetail?.breadcrumb) {
+      assert.ok(memberDetail.breadcrumb.every((c) => !c.href || !c.href.startsWith("/orca")), "成员面包屑不得包含 /orca 链接");
+    }
+    const adminDetail2 = await getSessionDetail(db, adminActor, sharedSessionId);
+    assert.ok(adminDetail2.breadcrumb?.some((c) => c.href?.startsWith("/orca")), "管理员面包屑应包含 /orca 深链");
+  });
+
   it("4. 一键同步建开发项目 + 装配 Bot + 会话共享 + 严格 RBAC 隐私隔离（剥离 localPath / activeItems / 私人会话）", async () => {
     // 非管理员严禁访问原始节点、原始仓库池、原始 Bot 池与未共享私人会话
     await expectOrcaError(() => listBridgeNodesAndHosts(db, memberActor), 403, "forbidden");

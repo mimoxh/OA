@@ -173,6 +173,8 @@ const replyBotItemSchema = z.object({
   itemUid: z.string().max(120).optional(),
   decisionLabel: z.string().trim().max(300).optional(),
   comment: z.string().trim().max(4000).optional(),
+  // 乐观并发锁：携带阅读时的 item version，过期则 409 拒绝
+  version: z.number().int().min(0).optional(),
 });
 
 export async function replyOrcaBotItem(
@@ -198,6 +200,17 @@ export async function replyOrcaBotItem(
     include: { host: { select: { id: true, nodeId: true, orcaHostId: true, name: true, kind: true } } },
   });
   if (!bot) throw new OrcaPluginError(404, "not_found", "Orca 专职 Bot 不存在");
+
+  // 乐观锁：版本不匹配说明工作项已被更新（同步或其他管理员已拍板）
+  if (v.version !== undefined) {
+    const item = await client.orcaBotItem.findFirst({
+      where: { botId: bot.id, OR: [{ number: v.itemNumber }, ...(v.itemUid ? [{ uid: v.itemUid }] : [])] },
+      select: { version: true },
+    });
+    if (item && item.version !== v.version) {
+      throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
+    }
+  }
 
   const finalComment = sanitizeOrcaText(
     [v.decisionLabel ? `选择方案：${v.decisionLabel}` : "", v.comment || ""].filter(Boolean).join("\n\n"),

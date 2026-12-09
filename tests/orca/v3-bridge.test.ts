@@ -257,6 +257,33 @@ describe("Orca bridge v3 collection", () => {
     assert.equal(calls2.filter((c) => c.startsWith("agent read")).length, 0, "全部会话 stamp 未变化时零 agent read");
   });
 
+  it("activity reports a newly-settled worker exactly once with its final state", async () => {
+    const makeExec = (state: string) => {
+      const base = miniOrcaExec([]);
+      return async (bin: string, args: string[], t?: number, cwd?: string) => {
+        const j = args.join(" ");
+        if (j.startsWith("orchestration worker-list")) {
+          return okJson({ workers: [{ dispatchId: "ctx_1", taskId: "task_1", runId: "run-1", workerState: state, dispatchStatus: state === "running" ? "active" : "settled", projection: { host: { id: "local" }, workspace: { id: "repo-1::/Users/example/wt" }, stage: { worker: state, dispatch: "active" } } }], page: { hasMore: false } });
+        }
+        return base(bin, args, t, cwd);
+      };
+    };
+    const noGit = async () => ({ remotes: [], branches: [], unpushedBranches: [], rootCommits: [], recentCommits: [], dirtyCount: 0, dirExists: true });
+    // 第一轮：worker 运行中 → activeWorkerIds 记录 ctx_1，worker 正常上报
+    const first = await collectLocalActivity({ orcaBin: "orca", exec: makeExec("running"), stateCache: {}, state: { itemVersions: {} }, collectLocalGitInfo: noGit });
+    assert.ok(first.nextActiveWorkerIds.includes("ctx_1"), "活跃 worker 进入 activeWorkerIds");
+    assert.ok(first.workers.some((w: { dispatchId: string }) => w.dispatchId === "ctx_1"));
+    // 第二轮：worker 已落定且上一轮仍活跃 → 以最终状态补报一次，activeWorkerIds 清空
+    const second = await collectLocalActivity({ orcaBin: "orca", exec: makeExec("succeeded"), stateCache: {}, state: { itemVersions: {}, activeWorkerIds: first.nextActiveWorkerIds }, collectLocalGitInfo: noGit });
+    const settled = second.workers.find((w: { dispatchId: string }) => w.dispatchId === "ctx_1");
+    assert.ok(settled, "刚落定的 worker 必须补报一次");
+    assert.equal((settled as { workerState?: string }).workerState, "succeeded", "补报携带最终状态");
+    assert.equal(second.nextActiveWorkerIds.includes("ctx_1"), false, "落定后不再计入活跃集合");
+    // 第三轮：已补报过 → 不再重复上报终态 worker
+    const third = await collectLocalActivity({ orcaBin: "orca", exec: makeExec("succeeded"), stateCache: {}, state: { itemVersions: {}, activeWorkerIds: second.nextActiveWorkerIds }, collectLocalGitInfo: noGit });
+    assert.equal(third.workers.some((w: { dispatchId: string }) => w.dispatchId === "ctx_1"), false, "终态 worker 不得重复补报");
+  });
+
   it("collectPeers never collects peer assets", async () => {
     const calls: string[] = [];
     const peers = await collectPeers({ orcaBin: "orca", exec: miniOrcaExec(calls) });
@@ -563,6 +590,28 @@ describe("Orca bridge v3 command engine", () => {
     const setup = h.orcaCalls.find((a) => a[0] === "project" && a[1] === "setup-clone");
     assert.ok(setup);
     assert.ok(setup.includes("--project") && setup.includes("github:org/repo") && setup.includes("--host") && setup.includes("local") && setup.includes("--url") && setup.includes("--destination"));
+  });
+
+  it("worktree.launch_agent with workspaceKey launches in the existing worktree and never creates one", async () => {
+    const h = makeEngineHarness();
+    const wrapped = async (args: string[]) => {
+      if (args[0] === "worktree" && args[1] === "list") {
+        return { ok: true, result: { worktrees: [{ workspaceKey: "ws-1", repoId: "repo-1" }] } };
+      }
+      return h.runOrca(args);
+    };
+    const engine = createCommandEngine({ runOrca: wrapped, exec: h.exec, statePath: tmpStatePath(), reportProgress: h.reportProgress });
+    await engine.tick({ id: "lx", commandType: "worktree.launch_agent", hostKind: "local", payload: { orcaRepoId: "repo-1", workspaceKey: "ws-1", agent: "codex", prompt: "继续这个工作区" } } as never);
+    const launch = h.orcaCalls.find((a) => a[0] === "agent" && a[1] === "launch");
+    assert.ok(launch);
+    assert.ok(launch.includes("--worktree") && launch.includes("ws-1") && launch.includes("--prompt"));
+    assert.equal(h.orcaCalls.some((a) => a[0] === "worktree" && a[1] === "create"), false);
+    // 不属于本机受控资产的 workspaceKey：本地校验拒绝，不执行任何 launch
+    await assert.rejects(
+      () => engine.tick({ id: "lx2", commandType: "worktree.launch_agent", hostKind: "local", payload: { orcaRepoId: "repo-1", workspaceKey: "ws-x", agent: "codex", prompt: "x" } } as never),
+      /不存在|拒绝/,
+    );
+    assert.equal(h.orcaCalls.filter((a) => a[0] === "agent" && a[1] === "launch").length, 1);
   });
 
   it("fallback merge uses a temporary detached worktree and never merges in the main checkout", async () => {

@@ -8,7 +8,7 @@ import { hasOrcaAdmin } from "@/lib/orca/guard";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
-  botId?: string; repoId?: string; hostId?: string; kind?: string; scope?: "all"|"shared"|"private"; projectId?: string;
+  botId?: string; repoId?: string; hostId?: string; instanceId?: string; kind?: string; scope?: "all"|"shared"|"private"; projectId?: string;
 };
 
 function rowText(r: { title: string; lastAsked: string | null; lastSaid: string | null }, entries: { content: string }[]) {
@@ -37,6 +37,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });
   if (input.hostId) clauses.push({ hostId: input.hostId });
+  if (input.instanceId) clauses.push({ instanceId: input.instanceId });
   if (input.kind && ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(input.kind)) clauses.push({ sessionKind: input.kind });
   if (input.kind === "group_chat") clauses.push({ OR: [{ chatKind: "group" }, { groupKey: { not: null } }] });
   if (q) clauses.push({ OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }, { entries: { some: { content: { contains: q } } } }] });
@@ -69,6 +70,9 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const setupIds = page.map((r)=>r.hostSetupId).filter((x): x is string =>!!x);
   const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { project: { select: { customName: true, displayName: true } }, instance: { select: { name: true } } } });
   const setupById = new Map(setups.map((s)=>[s.id,s]));
+  const pageInstanceIds = [...new Set(page.map((r) => r.instanceId).filter((x): x is string => !!x))];
+  const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
+  const instanceNameById = new Map(instanceRows.map((i) => [i.id, i.name]));
   const sessionIds = page.map((r)=>r.id);
   const sessionOrcaIds = page.map((r)=>r.orcaSessionId);
   const dispatchIds = page.map((r)=>r.dispatchId).filter((x): x is string =>!!x);
@@ -108,7 +112,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
       item: item ? { botId: item.botId, uid: item.uid, number: item.number } : null,
       workerDispatchId: s.dispatchId ?? null,
       messageCountText: s.isPartialTail ? `至少 ${s.messageCount} 条` : `${s.messageCount} 条`,
-      instanceName: setup?.instance?.name ? cleanRequired(setup.instance.name) : null,
+      instanceId: s.instanceId ?? null,
+      instanceName: setup?.instance?.name ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
       projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
       chatKind: s.chatKind,
       groupKey: s.groupKey,

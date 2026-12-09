@@ -43,7 +43,8 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
-import type { ProjectOption } from "./bind-repo-dialog";
+import { foldToolEntries, type ReaderEntry } from "@/lib/orca/v3/ui-shared";
+import type { ProjectOption } from "@/lib/orca/types";
 
 function formatShortTime(iso: string | null | undefined) {
   if (!iso) return "—";
@@ -86,6 +87,37 @@ function ToolGroupChip({ entry }: { entry: SessionEntryDTO }) {
               <span className="text-ink-4">×{t.count}</span>
             </span>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FoldedToolsChip({ group }: { group: { key: string; count: number; summary: string; entries: ReaderEntry[] } }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="my-2">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="oa-row-hover inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-line bg-panel-soft px-2.5 py-1 text-[12px] text-ink-3"
+        data-orca-folded-tools
+      >
+        {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+        <Wrench className="size-3 shrink-0" />
+        <span>
+          工具调用 <span className="font-mono font-medium tabular-nums text-ink-2">×{group.count}</span>
+        </span>
+        {!open && <span className="truncate font-mono text-[11px] text-ink-4">（{group.summary}）</span>}
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-1 pl-4">
+          {group.entries.slice(0, 30).map((e) => (
+            <div key={e.id} className="truncate font-mono text-[11.5px] text-ink-3">
+              {(e.toolGroup as { name?: string } | null)?.name ?? "工具调用"}
+            </div>
+          ))}
+          {group.entries.length > 30 && <div className="text-[11px] text-ink-4">… 共 {group.count} 条</div>}
         </div>
       )}
     </div>
@@ -506,8 +538,9 @@ export function SessionReader({
   const detail = sessionId && state.id === sessionId ? state.detail : null;
   const error = sessionId && state.id === sessionId ? state.error : null;
 
-  // 续聊排队/思考态自动轮询刷新
+  // 续聊排队/思考态或 outbox 存在非终态条目时自动轮询刷新（outbox 4s，工作态 3s）
   const isWaitingReply = Boolean(detail && (detail.state === "working" || detail.pendingCommand));
+  const outboxActive = Boolean(detail?.outbox?.some((o) => o.status === "queued" || o.status === "running"));
   useEffect(() => {
     if (!sessionId || !isWaitingReply) return;
     const timer = setInterval(() => {
@@ -515,17 +548,45 @@ export function SessionReader({
     }, 3000);
     return () => clearInterval(timer);
   }, [sessionId, isWaitingReply, fetchDetail]);
+  useEffect(() => {
+    if (!sessionId || !outboxActive) return;
+    const timer = setInterval(() => {
+      void fetchDetail(sessionId).catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [sessionId, outboxActive, fetchDetail]);
+
+  // 乐观 outbox：发送即出泡、输入框立即清空可用；状态轮 detail.outbox 对齐，文本出现在 entries 后收起
+  const [optimistic, setOptimistic] = useState<{ id: string; text: string; failed?: boolean }[]>([]);
 
   const sendReply = () => {
-    if (!detail || !detail.canReply || !replyDraft.trim() || replyPending) return;
+    if (!detail || !detail.canReply || !replyDraft.trim()) return;
     const msg = replyDraft.trim();
+    const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setOptimistic((prev) => [...prev, { id: tempId, text: msg }]);
+    setReplyDraft("");
     void runReply(() => sendOrcaSessionMessageAction(detail.id, msg), {
       success: "续聊消息已入队发送至 Orca",
       refresh: false,
       onSuccess: () => {
-        setReplyDraft("");
         void fetchDetail(detail.id).catch(() => {});
       },
+    }).then((r) => {
+      if (!r.ok) setOptimistic((prev) => prev.map((o) => (o.id === tempId ? { ...o, failed: true } : o)));
+    });
+  };
+
+  const retryOptimistic = (id: string) => {
+    if (!detail) return;
+    const item = optimistic.find((o) => o.id === id);
+    if (!item) return;
+    setOptimistic((prev) => prev.map((o) => (o.id === id ? { ...o, failed: false } : o)));
+    void runReply(() => sendOrcaSessionMessageAction(detail.id, item.text), {
+      success: "续聊消息已重新入队",
+      refresh: false,
+      onSuccess: () => void fetchDetail(detail.id).catch(() => {}),
+    }).then((r) => {
+      if (!r.ok) setOptimistic((prev) => prev.map((o) => (o.id === id ? { ...o, failed: true } : o)));
     });
   };
 
@@ -660,8 +721,31 @@ export function SessionReader({
         </div>
       </div>
 
+      {/* 可点击面包屑（项目 › 工作区 › Bot/Item › Worker › OA 任务） */}
+      {detail.breadcrumb && detail.breadcrumb.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line px-4 py-2 text-[12px] text-ink-3 sm:px-5" data-orca-session-breadcrumb>
+          {detail.breadcrumb.map((crumb, i) => (
+            <span key={`${crumb.type}-${i}`} className="inline-flex items-center gap-1.5">
+              {i > 0 && <ChevronRight className="size-3 text-ink-4" />}
+              {crumb.href ? (
+                <Link href={crumb.href} className="text-ink-2 underline-offset-2 hover:underline">
+                  {crumb.label}
+                </Link>
+              ) : (
+                <span>{crumb.label}</span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* 对话正文流 */}
       <div className="max-h-[68vh] min-w-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+        {detail.hasGap && (
+          <div className="rounded-[7px] border border-line bg-panel-soft px-3 py-1.5 text-center text-[12px] text-ink-3" data-orca-session-gap>
+            更早的历史尚未同步（窗口缺口）
+          </div>
+        )}
         {detail.entries.length === 0 ? (
           <div className="space-y-3">
             {detail.lastAsked && (
@@ -687,35 +771,77 @@ export function SessionReader({
             )}
           </div>
         ) : (
-          detail.entries.map((entry) => {
-            if (entry.kind === "tool_group") {
-              return <ToolGroupChip key={entry.id} entry={entry} />;
-            }
-            const isUser = entry.role === "user";
-            return (
-              <div
-                key={entry.id}
-                className={cn(
-                  "min-w-0 rounded-[9px] border px-4 py-3",
-                  isUser ? "border-line bg-sunken/65" : "border-line bg-white",
-                )}
-              >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-3">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
-                    {isUser ? <User className="size-3.5 text-ink-3" /> : <Bot className="size-3.5 text-ink-3" />}
-                    {isUser ? "开发者" : (detail.botName ?? detail.agent ?? "Orca 助手")}
-                  </span>
-                  <span className="font-mono text-[11px] tabular-nums text-ink-4">
-                    #{entry.seq + 1}
-                    {entry.occurredAt ? ` · ${formatShortTime(entry.occurredAt)}` : ""}
-                  </span>
+          <>
+            {foldToolEntries(detail.entries as ReaderEntry[]).map((folded) => {
+              if (folded.type === "tools") {
+                return <FoldedToolsChip key={folded.key} group={folded} />;
+              }
+              const entry = folded.entry;
+              if (entry.kind === "tool_group") {
+                return <ToolGroupChip key={entry.id} entry={entry as SessionEntryDTO} />;
+              }
+              const isUser = entry.role === "user";
+              return (
+                <div
+                  key={entry.id}
+                  className={cn(
+                    "min-w-0 rounded-[9px] border px-4 py-3",
+                    isUser ? "border-line bg-sunken/65" : "border-line bg-white",
+                  )}
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-3">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                      {isUser ? <User className="size-3.5 text-ink-3" /> : <Bot className="size-3.5 text-ink-3" />}
+                      {isUser ? "开发者" : (detail.botName ?? detail.agent ?? "Orca 助手")}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                      #{entry.seq + 1}
+                      {entry.occurredAt ? ` · ${formatShortTime(entry.occurredAt)}` : ""}
+                    </span>
+                  </div>
+                  <div className="min-w-0 text-[14px] leading-relaxed text-ink">
+                    <SimpleMarkdown source={entry.content} compact />
+                  </div>
                 </div>
-                <div className="min-w-0 text-[14px] leading-relaxed text-ink">
-                  <SimpleMarkdown source={entry.content} compact />
+              );
+            })}
+            {/* 续聊 outbox 气泡：服务端指令行 + 本地乐观行；同文本出现在 entries 后服务端行自然消失、乐观行被过滤 */}
+            {(() => {
+              const entryTexts = new Set(detail.entries.map((e) => e.content.trim()));
+              const serverRows = (detail.outbox ?? []).filter((o) => o.status !== "delivered" || !entryTexts.has(o.text.trim()));
+              const serverTexts = new Set(serverRows.map((o) => o.text.trim()));
+              const localRows = optimistic.filter((o) => !entryTexts.has(o.text.trim()) && !serverTexts.has(o.text.trim()));
+              const rows = [
+                ...serverRows.map((o) => ({ key: o.id, text: o.text, status: o.status, error: o.error, retry: null as string | null })),
+                ...localRows.map((o) => ({ key: o.id, text: o.text, status: (o.failed ? "failed" : "queued") as "queued" | "failed", error: null as string | null, retry: o.failed ? o.id : null })),
+              ];
+              if (!rows.length) return null;
+              const statusText = { queued: "已入队", running: "回复中", delivered: "已送达", failed: "发送失败" } as const;
+              return rows.map((row) => (
+                <div key={row.key} className="ml-auto w-fit max-w-[85%] rounded-[9px] border border-line bg-sunken/65 px-4 py-3" data-orca-outbox-bubble>
+                  <div className="mb-1 flex items-center justify-between gap-3 text-[12px] text-ink-3">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                      <User className="size-3.5 text-ink-3" />
+                      我（待送达）
+                    </span>
+                    <span className={cn("inline-flex items-center gap-1 text-[11.5px]", row.status === "failed" ? "text-danger" : "text-ink-3")}>
+                      {(row.status === "queued" || row.status === "running") && <Loader2 className="size-3 animate-spin" />}
+                      {statusText[row.status as keyof typeof statusText] ?? row.status}
+                      {row.retry && (
+                        <button type="button" className="ml-1 underline underline-offset-2" onClick={() => retryOptimistic(row.retry!)}>
+                          重试
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  <div className="min-w-0 text-[14px] leading-relaxed text-ink">
+                    <SimpleMarkdown source={row.text} compact />
+                  </div>
+                  {row.error && <div className="mt-1 text-[11.5px] text-danger">{row.error}</div>}
                 </div>
-              </div>
-            );
-          })
+              ));
+            })()}
+          </>
         )}
 
         {detail.hasMore && (
@@ -744,7 +870,6 @@ export function SessionReader({
             <Textarea
               rows={2}
               value={replyDraft}
-              disabled={replyPending}
               onChange={(e) => setReplyDraft(e.target.value)}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {

@@ -202,6 +202,7 @@ export async function replyOrcaBotItemAction(input: {
   itemUid?: string;
   decisionLabel?: string;
   comment?: string;
+  version?: number;
 }) {
   return runAction("orca:admin", async (user) => {
     const res = await replyOrcaBotItem(db, user, input);
@@ -295,8 +296,6 @@ export async function retryOrcaRunAction(taskId: string) {
 import { decideSuggestion, mergeProjects, renameProject, splitSetup } from "@/lib/orca/v3/projects";
 import { enqueueBotTopic, enqueueCreateCheckout, enqueueLaunchWorkspace, enqueueWorkerAction } from "@/lib/orca/v3/write-actions";
 import { reviewQaNeedsReview } from "@/lib/orca/task-loop";
-import { getCurrentUser } from "@/lib/auth/dal";
-import { OrcaPluginError } from "@/lib/orca/guard";
 
 export async function mergeLogicalProjectsAction(input: { setupRefA: string; setupRefB: string }) {
   return runAction("orca:admin", async (user) => { const r = await mergeProjects(db, user, input.setupRefA, input.setupRefB); revalidateOrca(); return r; });
@@ -313,7 +312,7 @@ export async function decideProjectSuggestionAction(suggestionId: string, decisi
 export async function createLogicalCheckoutAction(projectId: string, input: { instanceId: string; cloneUrl: string; destination: string; folderName?: string; displayName?: string }) {
   return runAction("orca:admin", async (user) => enqueueCreateCheckout(db, user, projectId, input));
 }
-export async function launchLogicalWorkspaceAction(projectId: string, input: { hostSetupId: string; prompt: string; baseBranch?: string; agent?: string; name?: string }) {
+export async function launchLogicalWorkspaceAction(projectId: string, input: { hostSetupId: string; prompt: string; baseBranch?: string; agent?: string; name?: string; workspaceKey?: string }) {
   return runAction("orca:admin", async (user) => enqueueLaunchWorkspace(db, user, projectId, input));
 }
 export async function startBotTopicAction(botId: string, input: { subject: string; body: string }) {
@@ -331,9 +330,11 @@ export async function reviewQaNeedsReviewAction(taskId: string, input: { decisio
   });
 }
 export async function bindLogicalProjectAction(logicalProjectId: string, input: unknown) {
-  const user = await getCurrentUser();
-  if (!user) throw new OrcaPluginError(401, "unauthorized", "请先登录");
-  const { bindLogicalProject } = await import("@/lib/orca/v3/write-actions");
-  return bindLogicalProject(db, user, logicalProjectId, input);
+  return runAction("orca:admin", async (user) => {
+    const { bindLogicalProject } = await import("@/lib/orca/v3/write-actions");
+    const r = await bindLogicalProject(db, user, logicalProjectId, input);
+    revalidateOrca();
+    return r;
+  });
 }
 

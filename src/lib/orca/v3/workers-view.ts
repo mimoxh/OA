@@ -155,6 +155,7 @@ export async function getV3Worker(client: DbClient, user: OrcaActor, dispatchId:
     prUrl,
     canStop: managed && !settled,
     canRetry: managed && settled,
-    canSend: managed && !settled,
+    // 追加指令（orchestration send）对已结束 Worker 同样有效——用于给完工 Worker 补派后续
+    canSend: managed,
   };
 }

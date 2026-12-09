@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
       botId: sp.get("botId") || undefined,
       repoId: sp.get("repoId") || undefined,
       hostId: sp.get("hostId") || undefined,
+      instanceId: sp.get("instanceId") || undefined,
       kind: sp.get("kind") || undefined,
       scope: scope === "shared" || scope === "private" ? scope : "all",
       projectId: sp.get("projectId") || undefined,

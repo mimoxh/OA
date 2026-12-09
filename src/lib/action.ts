@@ -5,7 +5,7 @@ import { hasPermission, type Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { appName, moduleOfPermission } from "@/lib/apps";
 
-export type ActionResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
+export type ActionResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string; code?: string };
 
 export class ActionError extends Error {}
 
@@ -32,6 +32,8 @@ export async function runAction<T>(
   } catch (e) {
     unstable_rethrow(e);
     console.error(e);
-    return { ok: false, error: e instanceof Error ? e.message : "操作失败" };
+    // 业务错误码（如 OrcaPluginError 的 version_conflict）透传给前端做结构化处理
+    const code = e && typeof e === "object" && "code" in e && typeof (e as { code?: unknown }).code === "string" ? (e as { code: string }).code : undefined;
+    return { ok: false, error: e instanceof Error ? e.message : "操作失败", ...(code ? { code } : {}) };
   }
 }
