@@ -491,6 +491,7 @@ export type SessionDetailDTO = SessionSummaryDTO & {
 export type ProjectBindingItemDTO = {
   id: string;
   isPrimary: boolean;
+  orcaProjectRefId?: string | null;
   targetBranch: string | null;
   enableQaReview: boolean;
   triggerStatus: string | null;
@@ -514,8 +515,8 @@ export type ProjectOrcaLogicalProjectDTO = {
   displayName: string;
   category: "cross_git" | "single_git" | "local_git" | "folder";
   remote: { primary: { provider: string; label: string } | null; mirrors: { provider: string; label: string }[]; fork: { forkOf: string; pushTo: string } | null; summary: string };
-  checkouts: { setupId: string; instanceName: string; instanceOnline: boolean; ready: boolean; notReadyReason: string | null; currentBranch: string | null; headShort: string | null; compare: { relation: string; count: number | null } | null; dirtyCount: number; unpushedCount: number; localPath?: string | null }[];
-  worktrees: { workspaceKey: string; name: string; branch: string | null; headShort: string | null; isMain: boolean; parentWorkspaceKey: string | null; status: string; localOnly: boolean; agents: { agent: string | null; state: string | null; tool: string | null; lastSaid: string | null }[] }[];
+  checkouts: { setupId: string; instanceName: string; instanceOnline: boolean; ready: boolean; notReadyReason: string | null; currentBranch: string | null; headShort: string | null; compare: { relation: string; count: number | null } | null; dirtyCount: number; unpushedCount: number; localPath?: string | null; remotes?: { name: string }[] }[];
+  worktrees: { workspaceKey: string; name: string; branch: string | null; headShort: string | null; isMain: boolean; parentWorkspaceKey: string | null; status: string; localOnly: boolean; lastActivityAt?: string | null; agents: { agent: string | null; state: string | null; tool: string | null; lastSaid: string | null }[] }[];
   policy: { bindingId: string; defaultHostSetupId: string | null; hostPolicy: string | null; pushRemoteName: string | null; targetBranch: string | null; defaultWorkMode: string | null; leadBotId: string | null; enableQaReview: boolean; qaAgent: string | null; qaModel: string | null; autoPostMergeBotId: string | null } | null;
 };
 
@@ -531,6 +532,8 @@ export type ProjectOrcaSummaryDTO = {
   /** 仅当 canManage && isAdmin 时返回，供项目内管理绑定弹窗使用 */
   availableRepos?: { id: string; displayName: string; hostName: string; currentBranch: string | null; defaultBranch: string | null }[];
   availableBots?: { id: string; name: string; hostName: string; roleTag: BotRoleTag; specialty: string | null; agent: string | null }[];
+  /** 仅当 canManage && isAdmin：可绑定的 v3 逻辑项目清单（无路径） */
+  availableLogicalProjects?: { id: string; displayName: string; remoteSummary: string | null; setups: { id: string; instanceName: string; ready: boolean }[] }[];
 };
 
 export type MemberBoundProjectCardDTO = {

@@ -212,6 +212,33 @@ describe("orca v3 API routes", () => {
     }
   });
 
+  it("getProjectOrcaSummary: member JSON has logical checkouts/worktrees without paths/ports/orca-links; admin carries localPath", async () => {
+    const { admin, member, memberDb } = await boot();
+    const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
+    const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
+    const project = await db.project.create({ data: { code: `PS${Date.now().toString(36)}`.slice(0,16), name: "proj summary leak test", ownerId: memberDb.id, members: { create: [{ userId: memberDb.id, role: "ADMIN" }] } } });
+    await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: setup.legacyRepoId!, orcaProjectRefId: setup.projectId } });
+    await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id } });
+    const { getProjectOrcaSummary } = await import("@/lib/orca/service");
+
+    const memberSummary = await getProjectOrcaSummary(db, member, project.id);
+    assert.ok(memberSummary.logicalProjects && memberSummary.logicalProjects.length > 0, "成员应看到 logicalProjects");
+    const lp = memberSummary.logicalProjects![0];
+    assert.ok(lp.checkouts.length > 0, "检出行存在");
+    assert.ok(Array.isArray(lp.worktrees), "工作区列表存在");
+    assert.ok(lp.checkouts.every((c) => typeof c.instanceName === "string" && typeof c.ready === "boolean"));
+    const memberJson = JSON.stringify(memberSummary);
+    assert.ok(!memberJson.includes("localPath"), "成员 JSON 不得出现 localPath 字段");
+    assert.ok(!memberJson.includes("/Users/") && !memberJson.includes("C:\\"), "成员 JSON 不得泄露主机路径");
+    assert.ok(!memberJson.includes("/orca?"), "成员 JSON 不得出现 /orca 管理端深链");
+    assert.ok(!/"port"\s*:/.test(memberJson) && !memberJson.includes("portsJson"), "成员 JSON 不得泄露端口信息");
+
+    const adminSummary = await getProjectOrcaSummary(db, admin, project.id);
+    assert.ok(adminSummary.logicalProjects && adminSummary.logicalProjects.length > 0);
+    assert.ok(JSON.stringify(adminSummary.logicalProjects).includes("localPath"), "管理员 logicalProjects 应携带 localPath");
+    void memberDb;
+  });
+
   it("member overview: bot-item attention links OA task, zero /orca hrefs, zero host paths; member cards carry logical summary", async () => {
     const { member, memberDb } = await boot(); currentUser = member;
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });

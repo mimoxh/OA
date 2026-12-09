@@ -681,6 +681,22 @@ export async function getProjectOrcaSummary(
     }));
   }
 
+  // v3 逻辑项目绑定候选（canManage && isAdmin）：id/displayName/remoteSummary/setups（零路径）
+  let availableLogicalProjects: ProjectOrcaSummaryDTO["availableLogicalProjects"];
+  if (canManage && isAdmin) {
+    const rows = await client.orcaProject.findMany({
+      where: { hostSetups: { some: { removedAt: null } } },
+      orderBy: [{ displayName: "asc" }],
+      include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { name: true } } } } },
+    });
+    availableLogicalProjects = rows.map((lp) => ({
+      id: lp.id,
+      displayName: lp.displayName,
+      remoteSummary: arr(lp.remoteKeysJson).map(String).filter(Boolean).join(" + ") || null,
+      setups: lp.hostSetups.map((st) => ({ id: st.id, instanceName: st.instance.name, ready: st.dirExists !== false })),
+    }));
+  }
+
   // E10：逻辑项目投影（admin/member 同一 builder 两种投影；member 无 localPath/端口/来源链接）
   const logicalProjects: NonNullable<ProjectOrcaSummaryDTO["logicalProjects"]> = [];
   {
@@ -706,6 +722,9 @@ export async function getProjectOrcaSummary(
           compare: st.compare ? { relation: st.compare.relation, count: st.compare.count } : null,
           dirtyCount: st.dirtyCount,
           unpushedCount: st.unpushedBranches.length,
+          remotes: Array.isArray((st as { remotes?: unknown }).remotes)
+            ? ((st as { remotes: { name?: unknown }[] }).remotes).map((r) => ({ name: String(r?.name ?? "") })).filter((r) => r.name)
+            : [],
           ...(isAdmin && "localPath" in st ? { localPath: (st as { localPath?: string | null }).localPath ?? null } : {}),
         })),
         worktrees: detail.setups.flatMap((st) => st.worktrees.filter((w) => !w.isArchived).map((w) => ({
@@ -717,6 +736,7 @@ export async function getProjectOrcaSummary(
           parentWorkspaceKey: w.parentWorkspaceKey,
           status: w.status ?? "",
           localOnly: w.localOnly,
+          lastActivityAt: (w as { lastActivityAt?: string | null }).lastActivityAt ?? null,
           agents: w.agents.map((a) => ({ agent: a.agent, state: a.state, tool: isAdmin ? a.tool : null, lastSaid: isAdmin ? a.lastSaid : null })),
         }))),
         policy: binding ? {
@@ -747,6 +767,7 @@ export async function getProjectOrcaSummary(
       return {
         id: b.id,
         isPrimary: b.isPrimary,
+        orcaProjectRefId: b.orcaProjectRefId ?? null,
         targetBranch: b.targetBranch,
         enableQaReview: b.enableQaReview,
         triggerStatus: b.triggerStatus,
@@ -773,6 +794,7 @@ export async function getProjectOrcaSummary(
     sharedSessions: sharedSessions.map(mapSessionSummary),
     ...(availableRepos ? { availableRepos } : {}),
     ...(availableBots ? { availableBots } : {}),
+    ...(availableLogicalProjects ? { availableLogicalProjects } : {}),
   };
 }
 
