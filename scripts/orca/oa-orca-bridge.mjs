@@ -43,8 +43,8 @@ const HELP = `OA <-> Orca 同步桥接器 v${BRIDGE_VERSION}（资产增量同�
   --pair                 使用一次性配对码绑定此开发机并保存长效凭据（0600），随后执行首次同步
   --sync                 执行一次增量同步
   --run-commands         单次认领并消费 OA 派发的待执行指令队列（续聊 / 规划 / 会诊 / 开发 / 合并）
-  --watch                守护进程模式：heartbeat+claim 高频轮询（默认 5s）+ activity 30s + inventory 10min
-  --interval <秒>        --watch activity 同步间隔秒数（默认 30，范围 15–3600）
+  --watch                守护进程模式：heartbeat+claim 高频轮询（默认 5s）+ activity 20s + inventory 5min
+  --interval <秒>        --watch activity 同步间隔秒数（默认 20，范围 15–3600）
   --poll <秒>            --watch heartbeat+claim 轮询间隔秒数（默认 5，范围 1–60）
   --status               查看当前节点配对状态与本地缓存统计（不打印明文 Token）
   --dry-run              仅采集并脱敏打印摘要，不上传 OA
@@ -1406,6 +1406,184 @@ async function collectPaginated(runOrca, args, key, timeoutMs, maxPages = 20) {
   return { ok: true, rows };
 }
 
+/** 本机 Orca 应用版本（inventory/activity 均上报，心跳层跳过；失败静默为 null）。 */
+async function collectLocalAppVersion(runOrca, envLocal, timeoutMs) {
+  try {
+    const res = await runOrca(["status", ...envLocal, "--json"], timeoutMs);
+    if (!res.ok) return null;
+    const v = res.result?.runtime?.appVersion ?? null;
+    return typeof v === "string" && v ? v.slice(0, 40) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** worktree 索引与按 rawId 反查 workspaceKey 的共享 helper。 */
+function indexV3Worktree(workspaceKeyByRawId, wt, n) {
+  for (const rawId of [wt?.id, wt?.worktreeId]) if (rawId) workspaceKeyByRawId.set(String(rawId), n.workspaceKey);
+}
+
+/** worktree agents -> workspace_agent 会话元数据（inventory/activity 共用）。 */
+function worktreeAgentSessions(worktrees) {
+  const sessions = [];
+  for (const wt of worktrees) {
+    for (const ag of wt.agents) {
+      if (!ag.orcaSessionId) continue;
+      sessions.push({
+        orcaSessionId: ag.orcaSessionId,
+        sessionKind: "workspace_agent",
+        workspaceKey: wt.workspaceKey,
+        orcaRepoId: wt.orcaRepoId,
+        worktreeName: wt.name,
+        branch: wt.branch,
+        agent: ag.agentType,
+        title: cleanV3Text(ag.conversationName || ag.taskTitle || wt.name, 300) || wt.name,
+        state: normalizeSessionState(ag.state),
+        lastSaid: ag.lastAssistantMessage,
+        lastActivityAt: ag.updatedAt || wt.lastActivityAt,
+        paneKey: null,
+      });
+    }
+  }
+  return sessions;
+}
+
+const V3_SETTLED_COLLECT_STATES = new Set(["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"]);
+
+/** Worker 列表 + 非终态 worker-show/worker-read 增量（inventory/activity 共用同一映射与游标持久化）。 */
+async function collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors) {
+  const workersPage = await collectPaginated(runOrca, ["orchestration", "worker-list", "--full", ...envLocal, "--json"], "workers", timeoutMs);
+  const nextWorkerCursors = { ...workerCursors };
+  const workers = [];
+  for (const w of workersPage.rows.slice(0, 1000)) {
+    const proj = w.projection || {};
+    const dispatchId = String(w.dispatchId || proj.dispatchId || "");
+    if (!dispatchId) continue;
+    const stateText = cleanV3Text(w.workerState || proj.stage?.worker || proj.outcome, 80) || "unknown";
+    let showResult = null;
+    let readCursor = workerCursors[dispatchId] || null;
+    let lastSaid = null;
+    if (!V3_SETTLED_COLLECT_STATES.has(stateText.toLowerCase())) {
+      const show = await runOrca(["orchestration", "worker-show", "--dispatch", dispatchId, ...envLocal, "--json"], timeoutMs);
+      if (show.ok) showResult = show.result || {};
+      const readArgs = ["orchestration", "worker-read", "--dispatch", dispatchId, "--source", "transcript", "--limit", "100"];
+      if (readCursor) readArgs.push("--cursor", readCursor);
+      readArgs.push(...envLocal, "--json");
+      const read = await runOrca(readArgs, timeoutMs);
+      if (read.ok) {
+        readCursor = read.result?.nextCursor || read.result?.cursor || readCursor;
+        if (readCursor) nextWorkerCursors[dispatchId] = readCursor;
+        if (Array.isArray(read.result?.entries)) lastSaid = lastAssistantTextFromEntries(collapseEntries(read.result.entries));
+      }
+    }
+    const rawWorkspace = proj.workspace?.id || w.resource?.worktreeId || null;
+    workers.push({
+      dispatchId,
+      orcaTaskId: w.taskId || proj.taskId || null,
+      orcaRunId: w.runId || proj.runId || null,
+      workerState: stateText,
+      dispatchStatus: cleanV3Text(w.dispatchStatus || proj.stage?.dispatch, 80),
+      stage: cleanV3Text(proj.stage?.detail || w.stage, 80),
+      liveness: cleanV3Text(proj.liveness?.verdict || showResult?.liveness, 80),
+      activity: cleanV3Text(showResult?.activity || showResult?.lastActivity || proj.stage?.activity, 2000),
+      waitingOnHuman: Boolean(showResult?.waitingOnHuman),
+      coordinatedFrom: cleanV3Text(w.coordinatedFrom || proj.coordinatedFrom, 200),
+      executorHostLabel: cleanV3Text(proj.host?.name || proj.host?.id || w.host, 200),
+      workspaceKey: rawWorkspace ? workspaceKeyByRawId.get(String(rawWorkspace)) || sanitizeWorktreeId(String(rawWorkspace)) : null,
+      orcaRepoId: rawWorkspace && String(rawWorkspace).includes("::") ? String(rawWorkspace).split("::")[0] : null,
+      title: cleanV3Text(w.title || proj.title || showResult?.taskTitle, 300),
+      agent: cleanV3Text(w.agent || proj.agent || showResult?.agent, 100),
+      retryOfDispatchId: w.retryOfDispatchId || null,
+      orcaSessionId: w.orcaSessionId || proj.orcaSessionId || showResult?.orcaSessionId || null,
+      lastSaid: cleanV3Text(lastSaid, 2000),
+      outputCursor: readCursor,
+      startedAt: v3Iso(w.startedAt || showResult?.startedAt),
+      settledAt: v3Iso(w.settledAt || showResult?.settledAt),
+    });
+  }
+  return { workers, nextWorkerCursors };
+}
+
+/** Bot 清单 + 每 Bot chats/items（可选 tools）。带 server 字段的远端部署一律丢弃。 */
+async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
+  const bots = [];
+  const sessions = [];
+  const botListRes = await runOrca(["bot", "list", ...envLocal, "--json"], timeoutMs);
+  for (const b of Array.isArray(botListRes.result?.bots) ? botListRes.result.bots : []) {
+    if (b?.server) continue;
+    const botName = String(b.name || b.id || "Bot");
+    const orcaBotId = String(b.id || botName);
+    const chatsPromise = runOrca(["bot", "chats", "--bot", botName, "--all", ...envLocal, "--json"], timeoutMs);
+    const itemsPromise = collectPaginated(runOrca, ["bot", "item", "list", "--bot", botName, "--all", ...envLocal, "--json"], "items", timeoutMs);
+    const toolsPromise = opts.withTools === true ? runOrca(["bot", "tools", "--bot", botName, ...envLocal, "--json"], timeoutMs) : null;
+    const [chatsRes, itemsPage, toolsRes] = await Promise.all([chatsPromise, itemsPromise, toolsPromise]);
+    const items = itemsPage.rows.map(normalizeV3Item).filter((it) => it.uid);
+    const counts = {};
+    for (const it of items) counts[it.status] = (counts[it.status] || 0) + 1;
+    const toolRows = toolsRes
+      ? [
+          ...(Array.isArray(toolsRes.result?.own) ? toolsRes.result.own : []),
+          ...(Array.isArray(toolsRes.result?.inherited) ? toolsRes.result.inherited : []),
+        ].map((t) => ({ name: cleanV3Text(t?.name || t, 120) || String(t), status: cleanV3Text(t?.status || (t?.ok === false ? "error" : "ok"), 60) || "ok" }))
+      : [];
+    const chats = Array.isArray(chatsRes.result?.chats) ? chatsRes.result.chats : [];
+    bots.push({
+      orcaBotId,
+      name: cleanV3Text(botName, 120) || botName,
+      agent: cleanV3Text(b.agent, 80),
+      specialty: cleanV3Text(b.specialty, 500),
+      paused: b.paused === true,
+      chatCount: chats.length,
+      ...(opts.withTools === true ? { tools: toolRows.slice(0, 100) } : {}),
+      itemCounts: counts,
+      items,
+    });
+    for (const ch of chats) {
+      if (!ch?.id) continue;
+      sessions.push({
+        orcaSessionId: String(ch.id),
+        sessionKind: "bot_chat",
+        orcaBotId,
+        agent: cleanV3Text(b.agent, 80),
+        title: cleanV3Text(ch.title || `${botName} 对话`, 300) || `${botName} 对话`,
+        state: ch.closed ? "closed" : "waiting",
+        isHomeChat: ch.home === true,
+        lastAsked: cleanV3Text(ch.lastAsked, 2000),
+        lastSaid: cleanV3Text(ch.lastSaid, 2000),
+        lastActivityAt: v3Iso(ch.lastActivityAt),
+        chatKind: ch.self ? "home" : ch.home ? "home" : "topic",
+      });
+    }
+  }
+  return { bots, sessions };
+}
+
+/** 活跃/变更会话正文尾部增量：只拉取指纹变化者；inventory 可强制全量建立本地缓存。 */
+async function readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, includeAll) {
+  const nextCache = { ...stateCache };
+  const uniqueSessions = [];
+  const seenSessions = new Set();
+  for (const sess of sessions) {
+    if (!sess.orcaSessionId || seenSessions.has(sess.orcaSessionId)) continue;
+    seenSessions.add(sess.orcaSessionId);
+    uniqueSessions.push(sess);
+  }
+  for (const sess of uniqueSessions.slice(0, 1000)) {
+    const stamp = `${sess.lastActivityAt || ""}|${sess.state || ""}`;
+    const cacheKey = `local:${sess.orcaSessionId}`;
+    const changed = stateCache[cacheKey] !== stamp;
+    if (!changed && includeAll !== true) continue;
+    const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${sess.orcaSessionId}`, "--limit", "100", ...envLocal, "--json"], timeoutMs);
+    if (readRes.ok && Array.isArray(readRes.result?.entries)) {
+      sess.entries = collapseEntries(readRes.result.entries);
+      sess.isPartialTail = Boolean(readRes.result?.limited || readRes.result?.truncated || readRes.result?.hasMore);
+      sess.messageCount = sess.entries.filter((e) => e.kind === "message").length;
+    }
+    nextCache[cacheKey] = stamp;
+  }
+  return nextCache;
+}
+
 /** 采集 v3 完整 inventory。deps.exec/runOrca 均可注入；所有 CLI 调用只读且使用 argv。 */
 export async function collectLocalInventory(deps = {}) {
   const orcaBin = deps.orcaBin || resolveOrcaBin(deps.env ?? process.env, deps.platform ?? process.platform);
@@ -1449,17 +1627,14 @@ export async function collectLocalInventory(deps = {}) {
   // Worktrees：ps 提供 agents/lineage，list 补充 idle >14d 与主工作区。
   const wtMap = new Map();
   const workspaceKeyByRawId = new Map();
-  const indexWorktree = (wt, n) => {
-    for (const rawId of [wt?.id, wt?.worktreeId]) if (rawId) workspaceKeyByRawId.set(String(rawId), n.workspaceKey);
-  };
   for (const wt of Array.isArray(listRes.result?.worktrees) ? listRes.result.worktrees : []) {
     const n = normalizeV3Worktree({ ...wt, workspaceKind: wt.workspaceKind || (String(wt.id || "").startsWith("folder:") ? "folder-workspace" : "git") });
-    indexWorktree(wt, n);
+    indexV3Worktree(workspaceKeyByRawId, wt, n);
     wtMap.set(n.workspaceKey, n);
   }
   for (const wt of Array.isArray(psRes.result?.worktrees) ? psRes.result.worktrees : []) {
     const n = normalizeV3Worktree(wt);
-    indexWorktree(wt, n);
+    indexV3Worktree(workspaceKeyByRawId, wt, n);
     wtMap.set(n.workspaceKey, { ...(wtMap.get(n.workspaceKey) || {}), ...n, agents: n.agents });
   }
   const worktrees = [...wtMap.values()].filter((w) => !w.isArchived).slice(0, 1000);
@@ -1512,82 +1687,16 @@ export async function collectLocalInventory(deps = {}) {
   }
 
   // Bots：带 server 字段的是远端部署，本机清单必须丢弃。
-  const bots = [];
-  const sessions = [];
-  const botListRes = await runOrca(["bot", "list", ...envLocal, "--json"], timeoutMs);
-  for (const b of Array.isArray(botListRes.result?.bots) ? botListRes.result.bots : []) {
-    if (b?.server) continue;
-    const botName = String(b.name || b.id || "Bot");
-    const orcaBotId = String(b.id || botName);
-    const [chatsRes, toolsRes, itemsPage] = await Promise.all([
-      runOrca(["bot", "chats", "--bot", botName, "--all", ...envLocal, "--json"], timeoutMs),
-      runOrca(["bot", "tools", "--bot", botName, ...envLocal, "--json"], timeoutMs),
-      collectPaginated(runOrca, ["bot", "item", "list", "--bot", botName, "--all", ...envLocal, "--json"], "items", timeoutMs),
-    ]);
-    const items = itemsPage.rows.map(normalizeV3Item).filter((it) => it.uid);
-    const counts = {};
-    for (const it of items) counts[it.status] = (counts[it.status] || 0) + 1;
-    const toolRows = [
-      ...(Array.isArray(toolsRes.result?.own) ? toolsRes.result.own : []),
-      ...(Array.isArray(toolsRes.result?.inherited) ? toolsRes.result.inherited : []),
-    ].map((t) => ({ name: cleanV3Text(t?.name || t, 120) || String(t), status: cleanV3Text(t?.status || (t?.ok === false ? "error" : "ok"), 60) || "ok" }));
-    const chats = Array.isArray(chatsRes.result?.chats) ? chatsRes.result.chats : [];
-    bots.push({
-      orcaBotId,
-      name: cleanV3Text(botName, 120) || botName,
-      agent: cleanV3Text(b.agent, 80),
-      specialty: cleanV3Text(b.specialty, 500),
-      paused: b.paused === true,
-      chatCount: chats.length,
-      tools: toolRows.slice(0, 100),
-      itemCounts: counts,
-      items,
-    });
-    for (const ch of chats) {
-      if (!ch?.id) continue;
-      sessions.push({
-        orcaSessionId: String(ch.id),
-        sessionKind: "bot_chat",
-        orcaBotId,
-        agent: cleanV3Text(b.agent, 80),
-        title: cleanV3Text(ch.title || `${botName} 对话`, 300) || `${botName} 对话`,
-        state: ch.closed ? "closed" : "waiting",
-        isHomeChat: ch.home === true,
-        lastAsked: cleanV3Text(ch.lastAsked, 2000),
-        lastSaid: cleanV3Text(ch.lastSaid, 2000),
-        lastActivityAt: v3Iso(ch.lastActivityAt),
-        chatKind: ch.self ? "home" : ch.home ? "home" : "topic",
-      });
-    }
-  }
+  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: true });
+  const bots = botSection.bots;
+  const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
 
-  // worktree agents 会话元数据。
-  for (const wt of worktrees) {
-    for (const ag of wt.agents) {
-      if (!ag.orcaSessionId) continue;
-      sessions.push({
-        orcaSessionId: ag.orcaSessionId,
-        sessionKind: "workspace_agent",
-        workspaceKey: wt.workspaceKey,
-        orcaRepoId: wt.orcaRepoId,
-        worktreeName: wt.name,
-        branch: wt.branch,
-        agent: ag.agentType,
-        title: cleanV3Text(ag.conversationName || ag.taskTitle || wt.name, 300) || wt.name,
-        state: normalizeSessionState(ag.state),
-        lastSaid: ag.lastAssistantMessage,
-        lastActivityAt: ag.updatedAt || wt.lastActivityAt,
-        paneKey: null,
-      });
-    }
-  }
-
-  const [autoRes, runsPage, workersPage, accountRes, portsRes] = await Promise.all([
+  const [autoRes, runsPage, accountRes, portsRes, orcaVersion] = await Promise.all([
     runOrca(["automations", "list", ...envLocal, "--json"], timeoutMs),
     collectPaginated(runOrca, ["orchestration", "run-list", ...envLocal, "--json"], "runs", timeoutMs),
-    collectPaginated(runOrca, ["orchestration", "worker-list", "--full", ...envLocal, "--json"], "workers", timeoutMs),
     runOrca(["account", "list", "--json"], timeoutMs).catch(() => ({ ok: false })),
     runOrca(["ports", "--all", "--json"], timeoutMs).catch(() => ({ ok: false })),
+    collectLocalAppVersion(runOrca, envLocal, timeoutMs),
   ]);
 
   const automations = (Array.isArray(autoRes.result?.automations) ? autoRes.result.automations : []).slice(0, 300).map((a) => ({
@@ -1605,56 +1714,8 @@ export async function collectLocalInventory(deps = {}) {
   })).filter((a) => a.orcaAutomationId);
 
   const runs = runsPage.rows.slice(0, 1000).map((r) => ({ orcaRunId: String(r.id || r.orcaRunId || ""), objective: cleanV3Text(r.objective, 1000) || "", legacy: r.legacy === true })).filter((r) => r.orcaRunId);
-  const settledWorkerStates = new Set(["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"]);
   const workerCursors = deps.state?.workerCursors && typeof deps.state.workerCursors === "object" ? { ...deps.state.workerCursors } : {};
-  const nextWorkerCursors = { ...workerCursors };
-  const workers = [];
-  for (const w of workersPage.rows.slice(0, 1000)) {
-    const proj = w.projection || {};
-    const dispatchId = String(w.dispatchId || proj.dispatchId || "");
-    if (!dispatchId) continue;
-    const stateText = cleanV3Text(w.workerState || proj.stage?.worker || proj.outcome, 80) || "unknown";
-    let showResult = null;
-    let readCursor = workerCursors[dispatchId] || null;
-    let lastSaid = null;
-    if (!settledWorkerStates.has(stateText.toLowerCase())) {
-      const show = await runOrca(["orchestration", "worker-show", "--dispatch", dispatchId, ...envLocal, "--json"], timeoutMs);
-      if (show.ok) showResult = show.result || {};
-      const readArgs = ["orchestration", "worker-read", "--dispatch", dispatchId, "--source", "transcript", "--limit", "100"];
-      if (readCursor) readArgs.push("--cursor", readCursor);
-      readArgs.push(...envLocal, "--json");
-      const read = await runOrca(readArgs, timeoutMs);
-      if (read.ok) {
-        readCursor = read.result?.nextCursor || read.result?.cursor || readCursor;
-        if (readCursor) nextWorkerCursors[dispatchId] = readCursor;
-        if (Array.isArray(read.result?.entries)) lastSaid = lastAssistantTextFromEntries(collapseEntries(read.result.entries));
-      }
-    }
-    const rawWorkspace = proj.workspace?.id || w.resource?.worktreeId || null;
-    workers.push({
-      dispatchId,
-      orcaTaskId: w.taskId || proj.taskId || null,
-      orcaRunId: w.runId || proj.runId || null,
-      workerState: stateText,
-      dispatchStatus: cleanV3Text(w.dispatchStatus || proj.stage?.dispatch, 80),
-      stage: cleanV3Text(proj.stage?.detail || w.stage, 80),
-      liveness: cleanV3Text(proj.liveness?.verdict || showResult?.liveness, 80),
-      activity: cleanV3Text(showResult?.activity || showResult?.lastActivity || proj.stage?.activity, 2000),
-      waitingOnHuman: Boolean(showResult?.waitingOnHuman),
-      coordinatedFrom: cleanV3Text(w.coordinatedFrom || proj.coordinatedFrom, 200),
-      executorHostLabel: cleanV3Text(proj.host?.name || proj.host?.id || w.host, 200),
-      workspaceKey: rawWorkspace ? workspaceKeyByRawId.get(String(rawWorkspace)) || sanitizeWorktreeId(String(rawWorkspace)) : null,
-      orcaRepoId: rawWorkspace && String(rawWorkspace).includes("::") ? String(rawWorkspace).split("::")[0] : null,
-      title: cleanV3Text(w.title || proj.title || showResult?.taskTitle, 300),
-      agent: cleanV3Text(w.agent || proj.agent || showResult?.agent, 100),
-      retryOfDispatchId: w.retryOfDispatchId || null,
-      orcaSessionId: w.orcaSessionId || proj.orcaSessionId || showResult?.orcaSessionId || null,
-      lastSaid: cleanV3Text(lastSaid, 2000),
-      outputCursor: readCursor,
-      startedAt: v3Iso(w.startedAt || showResult?.startedAt),
-      settledAt: v3Iso(w.settledAt || showResult?.settledAt),
-    });
-  }
+  const { workers, nextWorkerCursors } = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
 
   const usage = [];
   const rateLimits = accountRes.result?.rateLimits || {};
@@ -1670,32 +1731,11 @@ export async function collectLocalInventory(deps = {}) {
   }
   const ports = (Array.isArray(portsRes.result?.ports) ? portsRes.result.ports : []).slice(0, 200).map((p) => ({ port: Number(p.port), protocol: cleanV3Text(p.protocol, 20) })).filter((p) => Number.isInteger(p.port));
 
-  // 活跃/变更会话正文尾部增量：activity 只拉取指纹变化者；inventory 首次无缓存时也建立本地缓存。
   const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
-  const nextCache = { ...stateCache };
-  const uniqueSessions = [];
-  const seenSessions = new Set();
-  for (const sess of sessions) {
-    if (!sess.orcaSessionId || seenSessions.has(sess.orcaSessionId)) continue;
-    seenSessions.add(sess.orcaSessionId);
-    uniqueSessions.push(sess);
-  }
-  for (const sess of uniqueSessions.slice(0, 1000)) {
-    const stamp = `${sess.lastActivityAt || ""}|${sess.state || ""}`;
-    const cacheKey = `local:${sess.orcaSessionId}`;
-    const changed = stateCache[cacheKey] !== stamp;
-    if (!changed && deps.includeAllSessionEntries !== true) continue;
-    const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${sess.orcaSessionId}`, "--limit", "100", ...envLocal, "--json"], timeoutMs);
-    if (readRes.ok && Array.isArray(readRes.result?.entries)) {
-      sess.entries = collapseEntries(readRes.result.entries);
-      sess.isPartialTail = Boolean(readRes.result?.limited || readRes.result?.truncated || readRes.result?.hasMore);
-      sess.messageCount = sess.entries.filter((e) => e.kind === "message").length;
-    }
-    nextCache[cacheKey] = stamp;
-  }
+  const nextCache = await readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, deps.includeAllSessionEntries === true);
 
   return {
-    instance: { installationId, runtimeId, name: os.hostname() || "local", platform: deps.platform ?? process.platform, agents },
+    instance: { installationId, runtimeId, name: os.hostname() || "local", platform: deps.platform ?? process.platform, agents, orcaVersion },
     setups,
     worktrees,
     bots,
@@ -1711,21 +1751,61 @@ export async function collectLocalInventory(deps = {}) {
   };
 }
 
-/** v3 activity 增量层：复用本地采集器的轻量活动面，保留版本增量 Items / 非终态 Workers / 活跃会话。 */
+/**
+ * v3 activity 增量层：独立轻量采集器。只读 worktree ps / worker-list(+show/read) / bot list+item list+chats / 变更会话 agent read，
+ * 绝不触碰 git 扫描、agent installed/models、worktree list、project setups、repo list、automations、run-list、account、ports、bot tools。
+ */
 export async function collectLocalActivity(deps = {}) {
-  const full = await collectLocalInventory(deps);
+  const orcaBin = deps.orcaBin || resolveOrcaBin(deps.env ?? process.env, deps.platform ?? process.platform);
+  const exec = deps.exec ?? execFileAsync;
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_ENV_TIMEOUT_MS;
+  const runOrca = deps.runOrca ?? v3JsonRunner(orcaBin, exec, timeoutMs);
+  const envLocal = ["--environment", "local"];
+
+  const psRes = await runOrca(["worktree", "ps", ...envLocal, "--json"], timeoutMs);
+  const installationId = String(psRes.result?.installationId || "local-installation");
+  const runtimeId = psRes._meta?.runtimeId || null;
+
+  const wtMap = new Map();
+  const workspaceKeyByRawId = new Map();
+  for (const wt of Array.isArray(psRes.result?.worktrees) ? psRes.result.worktrees : []) {
+    const n = normalizeV3Worktree(wt);
+    indexV3Worktree(workspaceKeyByRawId, wt, n);
+    wtMap.set(n.workspaceKey, n);
+  }
+  const worktrees = [...wtMap.values()].filter((w) => !w.isArchived).slice(0, 1000);
+
+  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: false });
   const state = deps.state ?? {};
   const itemVersions = state.itemVersions && typeof state.itemVersions === "object" ? state.itemVersions : {};
   const nextItemVersions = { ...itemVersions };
-  for (const bot of full.bots) {
+  for (const bot of botSection.bots) {
     bot.items = bot.items.filter((it) => {
       nextItemVersions[it.uid] = it.version;
       return itemVersions[it.uid] !== it.version;
     });
   }
-  const settled = new Set(["succeeded", "failed", "completed", "done", "stopped", "canceled", "error"]);
-  full.workers = full.workers.filter((w) => !settled.has(String(w.workerState || w.dispatchStatus || "").toLowerCase()));
-  return { ...full, complete: { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false }, nextItemVersions };
+
+  const workerCursors = state.workerCursors && typeof state.workerCursors === "object" ? { ...state.workerCursors } : {};
+  const collected = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
+  const workers = collected.workers.filter((w) => !V3_SETTLED_COLLECT_STATES.has(String(w.workerState || w.dispatchStatus || "").toLowerCase()));
+
+  const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
+  const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
+  const nextCache = await readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, false);
+  const orcaVersion = await collectLocalAppVersion(runOrca, envLocal, timeoutMs);
+
+  return {
+    instance: { installationId, runtimeId, name: os.hostname() || "local", platform: deps.platform ?? process.platform, orcaVersion },
+    worktrees,
+    bots: botSection.bots,
+    workers,
+    sessions,
+    complete: { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false },
+    nextCache,
+    nextWorkerCursors: collected.nextWorkerCursors,
+    nextItemVersions,
+  };
 }
 
 /** v3 Peer 拓扑：只读 environment list，并对每个环境最多一次短超时 status 探测。 */
@@ -1776,6 +1856,7 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
       name: cleanV3Text(instance.name || os.hostname() || "local", 120) || "local",
       platform: instance.platform ?? deps.platform ?? process.platform,
       agents: Array.isArray(instance.agents) ? instance.agents : [],
+      ...(typeof instance.orcaVersion === "string" && instance.orcaVersion ? { orcaVersion: instance.orcaVersion } : {}),
     },
     peers: Array.isArray(sections.peers) ? sections.peers : [],
     ...(sections.setups !== undefined ? { setups: sections.setups } : {}),
@@ -2991,6 +3072,29 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     return { canceled: true };
   }
 
+  // ── 处理器 8：task.cleanup_worktree（残留临时 Worktree 单步清理；仅接受桥端本地登记的句柄，fail-closed） ──
+  if (cmd.commandType === "task.cleanup_worktree") {
+    const safeRepoId = assertSafeOrcaIdentifier(p.orcaRepoId, "orcaRepoId");
+    const wtHandle = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
+    if (!wtHandle) throw new Error("缺少 remoteWorktreeRef 工作区句柄");
+    // 所有权防线：句柄必须是本桥端登记的（state 文件/内存映射），否则拒绝——绝不按 ps 清单盲配或路径猜测
+    const resolved = statePath || memoryHandles ? resolveLocalWorktreeHandle(statePath, wtHandle, memoryHandles) : null;
+    if (!resolved) throw new Error("桥端未登记该工作区句柄，拒绝清理");
+    const repoSetup = await resolveVerifiedRepoSetup(runOrca, envArgs, safeRepoId).catch(() => null);
+    const cleaned = await safeRemoveChildWorktree({
+      handle: wtHandle,
+      mainRepoPath: repoSetup?.path ? String(repoSetup.path) : null,
+      orcaRepoId: safeRepoId,
+      statePath,
+      memoryHandles,
+      runOrca,
+      envArgs,
+      trustedLocalPath: false,
+    });
+    if (!cleaned) throw new Error("安全防线拒绝清理该工作区（非受控子工作区或句柄核验失败）");
+    return { worktreeCleaned: true };
+  }
+
   throw new Error(`不支持的指令类型：${cmd.commandType}`);
 }
 
@@ -3943,7 +4047,24 @@ export async function runCommandsOnce(opts, io = {}) {
       } catch (e) {
         const msg = sanitizeOrcaText(e instanceof Error ? e.message : String(e));
         err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行失败：${msg}`);
-        await postJson(`${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/fail`, { error: msg }, { token: cfg.token, fetchImpl });
+        // 失败步如实上报：研发引擎取最后持久化 checkpoint 的 step（push/pr 表示收尾阶段失败），合并/清理指令按类型映射
+        const failBody = { error: msg };
+        try {
+          let failedStep = null;
+          if (isDevelopmentCommand(cmd.commandType)) {
+            const loaded = loadEngineCheckpoint(statePath, cmd.id, cmd.checkpoint);
+            const step = loaded.checkpoint?.step;
+            if (step === "push" || step === "pr") failedStep = step;
+          } else if (cmd.commandType === "task.merge_requested") {
+            failedStep = "merge";
+          } else if (cmd.commandType === "task.cleanup_worktree") {
+            failedStep = "cleanup";
+          }
+          if (failedStep) failBody.checkpoint = { failedStep };
+        } catch {
+          // checkpoint 读取失败不影响错误上报
+        }
+        await postJson(`${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/fail`, failBody, { token: cfg.token, fetchImpl });
         activeV3CommandEngines.delete(cmd.id);
       }
     };
@@ -3997,9 +4118,12 @@ export async function runCommandsOnce(opts, io = {}) {
     } catch (e) {
       const msg = sanitizeOrcaText(e instanceof Error ? e.message : String(e));
       err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行失败：${msg}`);
+      const failBody = { error: msg };
+      if (cmd.commandType === "task.merge_requested") failBody.checkpoint = { failedStep: "merge" };
+      else if (cmd.commandType === "task.cleanup_worktree") failBody.checkpoint = { failedStep: "cleanup" };
       await postJson(
         `${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/fail`,
-        { error: msg },
+        failBody,
         { token: cfg.token, fetchImpl },
       );
     } finally {
@@ -4014,11 +4138,11 @@ export async function runWatch(opts, io = {}) {
   const syncFn = io.sync ?? runSync;
   const cmdFn = io.runCommands ?? (opts.configPath ? runCommandsOnce : null);
   const pollSec = Math.max(1, Math.min(opts.pollSec ?? DEFAULT_CMD_POLL_SEC, 60));
-  const activityMs = Math.max(15, opts.intervalSec ?? 30) * 1000;
-  const inventoryMs = 10 * 60_000;
+  const activityMs = Math.max(15, Math.min(opts.intervalSec ?? 20, 3600)) * 1000;
+  const inventoryMs = 5 * 60_000;
   const signalTarget = io.signals ?? process;
   const nowMs = () => (io.clock?.now ? io.clock.now() : Date.now());
-  out(`[OA Orca Bridge] 启动 v3 守护模式：heartbeat+claim 每 ${pollSec}s · activity 每 ${Math.round(activityMs / 1000)}s · inventory 每 10min（Ctrl+C 退出）`);
+  out(`[OA Orca Bridge] 启动 v3 守护模式：heartbeat+claim 每 ${pollSec}s · activity 每 ${Math.round(activityMs / 1000)}s · inventory 每 5min（Ctrl+C 退出）`);
   let stopped = false;
   let timer = null;
   let wakeSleep = null;

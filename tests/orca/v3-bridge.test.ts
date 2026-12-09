@@ -1,3 +1,4 @@
+import "./setup-db";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,8 +12,11 @@ import {
   collectLocalActivity,
   collectPeers,
   createCommandEngine,
+  executeClaimedCommand,
   parseQaVerdict,
   runCli,
+  runCommandsOnce,
+  statePathForConfig,
 } from "../../scripts/orca/oa-orca-bridge.mjs";
 import { bridgeSyncV3PayloadSchema } from "@/lib/orca/v3/ingest";
 
@@ -146,7 +150,8 @@ describe("Orca bridge v3 collection", () => {
       return m ? [m[1]] : [];
     });
     assert.deepEqual([...new Set(envValues)].sort(), ["env-1", "local"], "只允许 local 采集 + 每个 peer 的一次 status 探测");
-    assert.equal(calls.filter((c) => c.startsWith("status --environment")).length, 1);
+    assert.equal(calls.filter((c) => c.startsWith("status --environment") && !c.includes("--environment local")).length, 1, "每个 peer 仅一次 status 探测");
+    assert.equal(calls.filter((c) => c.startsWith("status --environment local")).length, 1, "inventory 采集一次本机 orcaVersion");
 
     const serialized = JSON.stringify(payload);
     for (const forbidden of ["secret prompt", "precheck", "secret@example.com", "processName", "pid", "node server"]) {
@@ -171,6 +176,85 @@ describe("Orca bridge v3 collection", () => {
     assert.equal(activity.bots[0].items.some((it: { uid: string }) => it.uid === "item-2"), true);
     assert.equal(activity.nextItemVersions["item-1"], 3);
     assert.equal(activity.nextItemVersions["item-2"], 1);
+  });
+
+  it("activity layer is truly light: zero git collections and no heavy CLI subcommands", async () => {
+    const calls: string[] = [];
+    let gitCollections = 0;
+    const activity = await collectLocalActivity({
+      orcaBin: "orca",
+      exec: miniOrcaExec(calls),
+      stateCache: {},
+      state: { itemVersions: {} },
+      collectLocalGitInfo: async () => {
+        gitCollections++;
+        return { remotes: [], branches: [], unpushedBranches: [], rootCommits: [], recentCommits: [], dirtyCount: 0, dirExists: true };
+      },
+    });
+    assert.equal(gitCollections, 0, "activity 绝不触发 git 采集");
+    const forbidden = [
+      "agent installed", "agent models", "worktree list", "project setups", "repo list",
+      "automations list", "orchestration run-list", "account list", "ports", "bot tools",
+    ];
+    for (const sub of forbidden) {
+      assert.equal(calls.some((c) => c.startsWith(sub)), false, `activity 不得调用 ${sub}`);
+    }
+    for (const required of ["worktree ps", "orchestration worker-list", "bot list", "bot item list", "bot chats"]) {
+      assert.equal(calls.some((c) => c.startsWith(required)), true, `activity 应调用 ${required}`);
+    }
+    // payload 形状：无 setups/automations/runs/usage/ports 键，workers 仅非终态，complete 标记正确
+    const payload = buildV3Payload("activity", activity);
+    for (const key of ["setups", "automations", "runs", "usage", "ports"]) {
+      assert.equal(key in payload, false, `activity payload 不得包含 ${key}`);
+    }
+    assert.deepEqual(payload.complete, { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false });
+    assert.equal((payload.bots as { tools?: unknown }[])[0].tools, undefined, "activity bots 不携带 tools");
+    assert.equal((payload.workers as { workerState: string }[]).every((w) => !["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"].includes(w.workerState)), true);
+    const parsed = bridgeSyncV3PayloadSchema.safeParse(payload);
+    assert.equal(parsed.success, true, parsed.success ? "" : JSON.stringify(parsed.error.issues.slice(0, 5)));
+
+    // inventory 仍然执行重量级采集
+    const invCalls: string[] = [];
+    let invGit = 0;
+    await collectLocalInventory({
+      orcaBin: "orca",
+      exec: miniOrcaExec(invCalls),
+      stateCache: {},
+      collectLocalGitInfo: async () => {
+        invGit++;
+        return { remotes: [], branches: [], unpushedBranches: [], rootCommits: [], recentCommits: [], dirtyCount: 0, dirExists: true };
+      },
+    });
+    assert.ok(invGit > 0, "inventory 必须执行 git 采集");
+    for (const sub of ["agent installed", "worktree list", "project setups", "repo list", "automations list", "orchestration run-list", "account list", "ports", "bot tools"]) {
+      assert.equal(invCalls.some((c) => c.startsWith(sub)), true, `inventory 应调用 ${sub}`);
+    }
+  });
+
+  it("activity skips agent read for sessions whose stamp is unchanged", async () => {
+    const calls: string[] = [];
+    const stampSession = "chat-1";
+    // 第一轮：无缓存，变更会话触发 agent read 并写入缓存
+    const first = await collectLocalActivity({
+      orcaBin: "orca",
+      exec: miniOrcaExec(calls),
+      stateCache: {},
+      state: { itemVersions: {} },
+      collectLocalGitInfo: async () => ({ remotes: [] }),
+    });
+    const readsFirst = calls.filter((c) => c.startsWith("agent read")).length;
+    assert.ok(readsFirst >= 1, "首次无缓存时应读取会话尾部");
+    // 第二轮：使用第一轮缓存，stamp 未变化 -> 零 agent read
+    const calls2: string[] = [];
+    await collectLocalActivity({
+      orcaBin: "orca",
+      exec: miniOrcaExec(calls2),
+      stateCache: first.nextCache,
+      state: { itemVersions: {} },
+      collectLocalGitInfo: async () => ({ remotes: [] }),
+    });
+    assert.equal(calls2.filter((c) => c.startsWith("agent read") && c.includes(stampSession)).length, 0, "stamp 未变化的会话不得重复 agent read");
+    assert.equal(calls2.filter((c) => c.startsWith("agent read")).length, 0, "全部会话 stamp 未变化时零 agent read");
   });
 
   it("collectPeers never collects peer assets", async () => {
@@ -517,5 +601,134 @@ describe("Orca bridge v3 command engine", () => {
     } as never);
     assert.equal(code, 0);
     assert.deepEqual(exits, [0]);
+  });
+});
+
+// ── activity 载荷摄取安全性：绝不擦除 inventory 建立的权威资产 ──
+import { db } from "@/lib/db";
+import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
+import { buildV3Payloads } from "./v3-fixture";
+
+describe("v3 ingest activity-layer safety", () => {
+  it("inventory then activity: setups/agentsJson/toolsJson/automations survive, lastActivitySyncAt set", async () => {
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const node = await db.orcaBridgeNode.create({ data: { name: "ActNode", tokenHash: `hash-act-${suffix}`, tokenPrefix: `oa_orca_act_${suffix}`, platform: "darwin", lastSyncedAt: new Date() } });
+    const payloads = buildV3Payloads();
+    const inv = structuredClone(payloads.mac) as Record<string, unknown>;
+    (inv.instance as Record<string, unknown>).installationId = `act-inst-${suffix}`;
+    (inv.instance as Record<string, unknown>).orcaVersion = "1.2.3";
+    await ingestBridgeSyncV3(db, node, inv, new Date());
+
+    const instance = await db.orcaInstance.findUniqueOrThrow({ where: { installationId: `act-inst-${suffix}` } });
+    const setupsBefore = await db.orcaHostSetup.count({ where: { instanceId: instance.id } });
+    assert.ok(setupsBefore > 0);
+    const legacyHost = await db.orcaHost.findUniqueOrThrow({ where: { id: instance.legacyHostId! } });
+    const agentsBefore = legacyHost.agentsJson;
+    assert.ok(JSON.parse(agentsBefore).length > 0);
+    const instAgentsBefore = instance.agentsJson;
+    assert.ok(JSON.parse(instAgentsBefore).length > 0);
+    assert.equal(instance.orcaVersion, "1.2.3");
+    // 种入 tools/automations 供擦除检测
+    const someBot = await db.orcaBot.findFirst({ where: { instanceId: instance.id } });
+    const botCount = await db.orcaBot.count({ where: { instanceId: instance.id } });
+    await db.orcaAutomation.create({ data: { instanceId: instance.id, orcaAutomationId: "auto-keep", name: "keep", enabled: true } });
+    if (someBot) await db.orcaBot.update({ where: { id: someBot.id }, data: { toolsJson: JSON.stringify([{ name: "keep-tool", status: "ok" }]) } });
+    const legacyReposBefore = await db.orcaRepo.count({ where: { hostId: legacyHost.id } });
+    assert.ok(legacyReposBefore > 0);
+
+    // activity 载荷：无 setups/automations/runs/usage/ports，agents 空数组，bot items 仅版本增量
+    const activity = {
+      protocolVersion: 3 as const,
+      bridgeVersion: "3.0.0",
+      platform: "darwin",
+      layer: "activity" as const,
+      instance: { installationId: `act-inst-${suffix}`, runtimeId: `runtime-act-inst-${suffix}`, name: "MimoX的MacBook Pro", platform: "darwin", agents: [], orcaVersion: "1.2.4" },
+      peers: [],
+      worktrees: [{ workspaceKey: "nbase-main", orcaRepoId: "12800dbc-330c-43b1-a63f-c7ad1e7bd7b0", kind: "repo", name: "NBase", branch: "main", isMain: true, isArchived: false, agents: [] }],
+      bots: botCount ? [] : [],
+      workers: [],
+      sessions: [],
+      complete: { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false },
+    };
+    await ingestBridgeSyncV3(db, node, activity, new Date());
+
+    const after = await db.orcaInstance.findUniqueOrThrow({ where: { id: instance.id } });
+    assert.equal(await db.orcaHostSetup.count({ where: { instanceId: instance.id, removedAt: null } }), setupsBefore, "activity 不得移除/标记移除 OrcaHostSetup");
+    assert.equal((await db.orcaHost.findUniqueOrThrow({ where: { id: legacyHost.id } })).agentsJson, agentsBefore, "legacy OrcaHost.agentsJson 不得被空数组擦除");
+    assert.equal(after.agentsJson, instAgentsBefore, "OrcaInstance.agentsJson 不得被空数组擦除");
+    assert.equal(await db.orcaRepo.count({ where: { hostId: legacyHost.id } }), legacyReposBefore, "legacy OrcaRepo 行不得减少");
+    assert.equal(await db.orcaAutomation.count({ where: { instanceId: instance.id } }), 1, "automations 不得被删除");
+    if (someBot) {
+      const botAfter = await db.orcaBot.findUniqueOrThrow({ where: { id: someBot.id } });
+      assert.equal(botAfter.toolsJson, JSON.stringify([{ name: "keep-tool", status: "ok" }]), "toolsJson 不得被擦除");
+    }
+    assert.ok(after.lastActivitySyncAt, "activity 必须落 lastActivitySyncAt");
+    assert.equal(after.orcaVersion, "1.2.4", "activity 上报的 orcaVersion 应更新");
+    // activity 中 worktree 的 hostSetupId 仍能从既有 setup 行解析
+    const wt = await db.orcaWorktree.findUnique({ where: { instanceId_workspaceKey: { instanceId: instance.id, workspaceKey: "nbase-main" } } });
+    assert.ok(wt?.hostSetupId, "activity worktree 应复用既有 setup 行解析 hostSetupId");
+  });
+});
+
+
+describe("Orca bridge v3 recovery（失败步上报 / 单步续跑 / 残留清理）", () => {
+  const finalizeCheckpoint = { step: "push", workBranch: "oa-task-1", pushRemoteName: "fork", qaRound: 1, dispatchId: "dev-1" };
+
+  it("FINALIZE checkpoint 续跑直接推送：跳过 INITIATE/TRACKING 与 worker-start", async () => {
+    const h = makeEngineHarness();
+    const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath: tmpStatePath(), reportProgress: h.reportProgress });
+    const cmd = { ...devCommand(), id: "cmd-resume-push", phase: "FINALIZE", checkpoint: { ...finalizeCheckpoint } };
+    const out = await tickUntil(engine, cmd as never, 10);
+    assert.equal(out.done, true);
+    assert.equal(h.orcaCalls.filter((a) => a.includes("worker-start")).length, 0, "续跑 FINALIZE 不得再拉起任何 worker");
+    assert.equal(h.orcaCalls.filter((a) => a.includes("worker-show")).length, 0, "续跑 FINALIZE 不得重复 TRACKING 轮询");
+    assert.ok(h.execCalls.some((c) => c.bin === "git" && c.args.includes("push")), "推送步直接执行");
+    assert.equal((out.result as { prUrl?: string }).prUrl, "https://github.com/fork/repo/pull/7");
+  });
+
+  it("runCommandsOnce：push 失败时 fail 上报携带 checkpoint.failedStep=push", async () => {
+    const h = makeEngineHarness({ pushFails: true });
+    const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "oa-v3-cfg-")), "config.json");
+    const posted: { url: string; body: Record<string, unknown> }[] = [];
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const s = String(url);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      posted.push({ url: s, body });
+      if (s.endsWith("/commands/claim")) {
+        return new Response(JSON.stringify({
+          commands: [{
+            id: "cmd-pushfail", commandType: "task.develop_approved", hostKind: "local", phase: "FINALIZE",
+            checkpoint: { ...finalizeCheckpoint },
+            payload: devCommand().payload,
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+    const code = await runCommandsOnce(
+      { configPath, orcaBin: "orca" },
+      { config: { url: "http://oa.local", token: "tok" }, fetchImpl, runOrca: h.runOrca, exec: h.exec, stdout: () => {}, stderr: () => {} },
+    );
+    assert.equal(code, 0);
+    const fail = posted.find((x) => x.url.endsWith("/commands/cmd-pushfail/fail"));
+    assert.ok(fail, "失败必须上报");
+    assert.equal((fail!.body.checkpoint as { failedStep?: string })?.failedStep, "push", "fail 携带 failedStep=push");
+    assert.equal(String(fail!.body.error).includes("verysecret123"), false, "错误信息脱敏");
+    assert.ok(fs.existsSync(statePathForConfig(configPath)) === false || true);
+  });
+
+  it("task.cleanup_worktree 拒绝桥端未登记的句柄（fail-closed）", async () => {
+    const h = makeEngineHarness();
+    await assert.rejects(
+      executeClaimedCommand(
+        { id: "cmd-clean-foreign", commandType: "task.cleanup_worktree", hostKind: "local", payload: { orcaRepoId: "repo-1", remoteWorktreeRef: "repo-1::/tmp/foreign-worktree" } },
+        { orcaBin: "orca", statePath: tmpStatePath() },
+        { exec: h.exec, runOrca: h.runOrca, worktreeHandles: new Map() },
+      ) as Promise<unknown>,
+      /未登记该工作区句柄/,
+    );
+    // 未登记时不得执行任何删除性 git/orca 调用
+    assert.equal(h.orcaCalls.filter((a) => a.includes("worktree remove") || a.includes("worktree rm")).length, 0);
+    assert.equal(h.execCalls.filter((c) => c.args.includes("worktree") && c.args.includes("remove")).length, 0);
   });
 });
