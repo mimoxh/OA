@@ -87,7 +87,7 @@ export function describeSetupRemotes(input: SetupRemoteInput): SetupRemoteFacts 
     remoteKeys.sort();
     const pushRemote =
       remotes.find((r) => r.name === "origin" && keyByName.get(r.name) !== upstreamKey) ??
-      remotes.find((r) => r.name !== "upstream" && keyByName.has(r.name));
+      remotes.find((r) => r.name !== "upstream" && keyByName.has(r.name) && keyByName.get(r.name) !== upstreamKey);
     return {
       remoteKeys,
       primaryKey: upstreamKey,

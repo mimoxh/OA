@@ -26,6 +26,7 @@ import {
   type SyncRepoToNewProjectInput,
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
+import { reorganizeLegacyViews } from "@/lib/orca/v3/legacy-fold";
 import {
   convertSessionToTask,
   replyOrcaBotItem,
@@ -56,6 +57,14 @@ function revalidateOrca(projectId?: string | null) {
   revalidatePath("/pms");
   if (projectId) revalidatePath(`/pms/projects/${projectId}`);
   else revalidatePath("/pms", "layout");
+}
+
+export async function reorganizeOrcaHostsAction() {
+  return runAction("orca:admin", async (user) => {
+    const result = await reorganizeLegacyViews(db, user);
+    revalidateOrca();
+    return result;
+  });
 }
 
 export async function issuePairCodeAction(input: { nodeName?: string | null } = {}) {

@@ -14,6 +14,8 @@ import { redactOptional, redactSecrets } from "./redact";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
+import { foldLegacyViews } from "./v3/legacy-fold";
+import { upsertWorkerReports } from "./v3/worker-store";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -528,6 +530,25 @@ const botItemInputSchema = z.object({
     .optional()
     .default([]),
   updatedAt: z.string().max(60).nullish(),
+  // v2 兼容扩展：真实 v2 Bridge 可省略；上报时用于折叠期间保留 native item/link 事实。
+  version: z.number().int().min(0).optional(),
+  description: z.string().max(5000).nullish(),
+  doneMeans: z.string().max(2000).nullish(),
+  waitNote: z.string().max(2000).nullish(),
+  closeNote: z.string().max(2000).nullish(),
+  chat: z.object({ id: z.string().max(200), title: z.string().max(300).nullish() }).nullish(),
+  closedAt: z.string().max(60).nullish(),
+  links: z.array(z.object({
+    kind: z.string().max(60),
+    ref: z.string().max(500),
+    title: z.string().max(300).nullish(),
+    state: z.string().max(80).nullish(),
+    agent: z.string().max(100).nullish(),
+    host: z.string().max(160).nullish(),
+    startedAt: z.string().max(60).nullish(),
+    settledAt: z.string().max(60).nullish(),
+    pr: z.object({ number: z.number().int().nullish(), url: z.string().max(500).nullish(), state: z.string().max(60).nullish(), title: z.string().max(300).nullish() }).nullish(),
+  })).max(100).optional().default([]),
 });
 
 const botInputSchema = z.object({
@@ -571,6 +592,30 @@ const sessionInputSchema = z.object({
   entries: z.array(sessionEntryInputSchema).max(500).optional(),
 });
 
+const legacyWorkerInputSchema = z.object({
+  dispatchId: z.string().min(1).max(200),
+  orcaTaskId: z.string().max(200).nullish(),
+  orcaRunId: z.string().max(200).nullish(),
+  workerState: z.string().max(80),
+  dispatchStatus: z.string().max(80).nullish(),
+  stage: z.string().max(80).nullish(),
+  liveness: z.string().max(80).nullish(),
+  activity: z.string().max(2000).nullish(),
+  waitingOnHuman: z.boolean().nullish(),
+  coordinatedFrom: z.string().max(200).nullish(),
+  executorHostLabel: z.string().max(200).nullish(),
+  workspaceKey: z.string().max(240).nullish(),
+  orcaRepoId: z.string().max(200).nullish(),
+  title: z.string().max(300).nullish(),
+  agent: z.string().max(100).nullish(),
+  retryOfDispatchId: z.string().max(200).nullish(),
+  orcaSessionId: z.string().max(200).nullish(),
+  lastSaid: z.string().max(2000).nullish(),
+  outputCursor: z.string().max(200).nullish(),
+  startedAt: z.string().max(60).nullish(),
+  settledAt: z.string().max(60).nullish(),
+});
+
 const hostSyncInputSchema = z.object({
   orcaHostId: z.string().min(1).max(160),
   name: z.string().min(1).max(120),
@@ -581,6 +626,7 @@ const hostSyncInputSchema = z.object({
   repos: z.array(repoInputSchema).max(500).optional().default([]),
   bots: z.array(botInputSchema).max(200).optional().default([]),
   sessions: z.array(sessionInputSchema).max(1000).optional().default([]),
+  workers: z.array(legacyWorkerInputSchema).max(1000).optional().default([]),
 });
 
 export const bridgeSyncPayloadSchema = z.object({
@@ -606,6 +652,351 @@ function sanitizeCatalogHost(raw: string): string {
     .slice(0, 64)
     .replace(/[-.]+$/, "");
   return h || "orca-host";
+}
+
+export type LegacyHostSyncInput = z.infer<typeof hostSyncInputSchema>;
+
+export type LegacyIngestCounters = {
+  hostsUpserted: number;
+  reposUpserted: number;
+  botsUpserted: number;
+  sessionsUpserted: number;
+  entriesUpserted: number;
+  catalogSnapshotsUpdated: number;
+};
+
+/** 单台 legacy/v2 主机的幂等投影；v3 ingest 复用同一代码路径维护兼容行。 */
+export async function ingestLegacyHost(
+  client: DbClient,
+  node: { id: string; name: string },
+  h: LegacyHostSyncInput,
+  now: Date,
+  counters: LegacyIngestCounters,
+  opts: { bridgeVersion?: string } = {},
+): Promise<{ hostId: string; repoIdByOrcaId: Map<string, string>; botIdByOrcaId: Map<string, string> }> {
+  const bridgeVersion = opts.bridgeVersion;
+  const hostKey = `${node.id}:${h.orcaHostId}`;
+  const agentsSummary = h.agents.map((a) => ({
+    id: a.id,
+    name: a.name ?? null,
+    isDefault: a.isDefault === true,
+    models: a.models.map((m) => ({
+      id: m.id,
+      label: m.label?.trim() || m.id,
+      efforts: (m.efforts ?? []).map((e) => (typeof e === "string" ? e : e.value)),
+    })),
+  }));
+
+  const hostRow = await client.orcaHost.upsert({
+    where: { hostKey },
+    create: {
+      hostKey,
+      nodeId: node.id,
+      orcaHostId: h.orcaHostId,
+      name: h.name,
+      kind: h.kind,
+      platform: h.platform ?? null,
+      online: h.online,
+      agentsJson: JSON.stringify(agentsSummary),
+      lastSeenAt: now,
+    },
+    update: {
+      name: h.name,
+      kind: h.kind,
+      platform: h.platform ?? null,
+      online: h.online,
+      agentsJson: JSON.stringify(agentsSummary),
+      lastSeenAt: now,
+    },
+  });
+  counters.hostsUpserted++;
+
+  // 向后兼容：把基座与模型同步进 OA 现有的 OrcaCatalogSnapshot 表
+  if (h.agents.length > 0) {
+    const candidate = {
+      version: 1 as const,
+      source: {
+        host: sanitizeCatalogHost(h.kind === "local" ? node.name : h.name),
+        label: `${h.name}（Orca Bridge）`.slice(0, 60),
+        platform: h.platform?.slice(0, 20) ?? undefined,
+        generator: `oa-orca-bridge/${bridgeVersion ?? "1"}`,
+      },
+      generatedAt: now.toISOString(),
+      defaultAgent: h.agents.find((a) => a.isDefault)?.id ?? null,
+      agents: h.agents
+        .filter((a) => /^[a-z0-9][a-z0-9._-]*$/.test(a.id.toLowerCase()))
+        .map((a) => ({
+          id: a.id.toLowerCase(),
+          name: a.name ?? null,
+          installed: true,
+          isDefault: a.isDefault === true,
+          modelSource: a.models.length ? ("live" as const) : null,
+          models: a.models
+            .filter((m) => /^[A-Za-z0-9][\w.:/@+-]*$/.test(m.id))
+            .map((m) => ({
+              id: m.id,
+              label: m.label ?? m.id,
+              description: m.description ?? null,
+              isDefault: m.isDefault === true,
+              efforts: (m.efforts ?? [])
+                .map((e) => (typeof e === "string" ? { value: e.toLowerCase(), label: e } : { value: e.value.toLowerCase(), label: e.label ?? e.value }))
+                .filter((e) => /^[a-z][a-z0-9_-]{0,23}$/.test(e.value)),
+              defaultEffort: m.defaultEffort && /^[a-z][a-z0-9_-]{0,23}$/.test(m.defaultEffort.toLowerCase()) ? m.defaultEffort.toLowerCase() : null,
+            })),
+        })),
+    };
+    const validSnap = snapshotSchema.safeParse(candidate);
+    if (validSnap.success) {
+      await saveSnapshot(client, validSnap.data, "token", now);
+      counters.catalogSnapshotsUpdated++;
+    }
+  }
+
+  // 1. Repos
+  const repoIdByOrcaId = new Map<string, string>();
+  for (const r of h.repos) {
+    const repoKey = `${hostKey}:${r.orcaRepoId}`;
+    const remotes = r.remotes.map((rem) => {
+      const parsedRemote = parseGitRemote(rem.name, rem.url);
+      return {
+        name: parsedRemote.name,
+        url: parsedRemote.url,
+        provider: rem.provider ?? parsedRemote.provider,
+        // 纵深防御：始终优先使用剥离凭据/查询串后的规范化 webUrl，不直接采信未净化的 rem.webUrl
+        webUrl: parsedRemote.webUrl ?? sanitizeRepoWebUrl(rem.webUrl),
+      };
+    });
+    const commits = r.recentCommits.slice(0, 15).map((c) => ({
+      sha: c.sha,
+      shortSha: c.shortSha || c.sha.slice(0, 7),
+      message: redactSecrets(c.message),
+      author: c.author ?? null,
+      committedAt: c.committedAt ?? null,
+    }));
+    const worktrees = r.worktrees.map((w) => {
+      const rawBranch = w.branch ? w.branch.replace(/^refs\/heads\//, "") : null;
+      const cleanBranch = rawBranch && !looksLikeHostPath(rawBranch) ? redactSecrets(rawBranch) : null;
+      const cleanAgent = w.agent && !looksLikeHostPath(w.agent) ? redactSecrets(w.agent) : null;
+      return {
+        worktreeId: hashWorktreeIdServer(w.worktreeId),
+        name: sanitizeDisplayName(w.name, "workspace"),
+        branch: cleanBranch,
+        isMain: w.isMain,
+        state: w.state,
+        agent: cleanAgent,
+        linkedPr: w.linkedPr
+          ? {
+              title: redactOptional(w.linkedPr.title),
+              url: safeExternalWebUrl(w.linkedPr.url),
+              number: w.linkedPr.number ?? null,
+              state: redactOptional(w.linkedPr.state),
+            }
+          : null,
+        linkedIssue: w.linkedIssue
+          ? {
+              title: redactOptional(w.linkedIssue.title),
+              url: safeExternalWebUrl(w.linkedIssue.url),
+              number: w.linkedIssue.number ?? null,
+            }
+          : null,
+        lastActivityAt: w.lastActivityAt ?? null,
+      };
+    });
+
+    const repoRow = await client.orcaRepo.upsert({
+      where: { repoKey },
+      create: {
+        repoKey,
+        hostId: hostRow.id,
+        orcaRepoId: r.orcaRepoId,
+        orcaProjectId: r.orcaProjectId ?? null,
+        displayName: r.displayName,
+        localPath: r.localPath ?? null,
+        kind: r.kind,
+        remotesJson: JSON.stringify(remotes),
+        currentBranch: r.currentBranch ? r.currentBranch.replace(/^refs\/heads\//, "") : null,
+        defaultBranch: r.defaultBranch ? r.defaultBranch.replace(/^refs\/heads\//, "") : null,
+        recentCommitsJson: JSON.stringify(commits),
+        worktreesJson: JSON.stringify(worktrees),
+        lastSyncedAt: now,
+      },
+      update: {
+        orcaProjectId: r.orcaProjectId ?? null,
+        displayName: r.displayName,
+        localPath: r.localPath ?? null,
+        kind: r.kind,
+        remotesJson: JSON.stringify(remotes),
+        currentBranch: r.currentBranch ? r.currentBranch.replace(/^refs\/heads\//, "") : null,
+        defaultBranch: r.defaultBranch ? r.defaultBranch.replace(/^refs\/heads\//, "") : null,
+        recentCommitsJson: JSON.stringify(commits),
+        worktreesJson: JSON.stringify(worktrees),
+        lastSyncedAt: now,
+      },
+    });
+    repoIdByOrcaId.set(r.orcaRepoId, repoRow.id);
+    counters.reposUpserted++;
+  }
+
+  // 2. Bots
+  const botIdByOrcaId = new Map<string, string>();
+  for (const b of h.bots) {
+    const botKey = `${hostKey}:${b.orcaBotId}`;
+    const items = b.activeItems.map((it) => ({
+      uid: it.uid,
+      number: it.number ?? null,
+      title: redactSecrets(it.title),
+      status: it.status,
+      gist: redactOptional(it.gist),
+      questionText: redactOptional(it.questionText),
+      decisions: it.decisions.map((d) => ({
+        label: redactSecrets(d.label),
+        description: redactOptional(d.description),
+        recommended: d.recommended === true,
+      })),
+      updatedAt: it.updatedAt ?? null,
+    }));
+
+    const botRow = await client.orcaBot.upsert({
+      where: { botKey },
+      create: {
+        botKey,
+        hostId: hostRow.id,
+        orcaBotId: b.orcaBotId,
+        name: b.name,
+        agent: b.agent ?? null,
+        specialty: redactOptional(b.specialty),
+        paused: b.paused,
+        chatCount: b.chatCount,
+        activeItemsJson: JSON.stringify(items),
+        roleTag: inferDefaultBotRoleTag(b.name, b.specialty),
+        lastSyncedAt: now,
+      },
+      update: {
+        name: b.name,
+        agent: b.agent ?? null,
+        specialty: redactOptional(b.specialty),
+        paused: b.paused,
+        chatCount: b.chatCount,
+        activeItemsJson: JSON.stringify(items),
+        lastSyncedAt: now,
+      },
+    });
+    // v2 兼容扩展：若携带 version/links，则同步 native OrcaBotItem；普通 v2 快照不受影响。
+    for (const it of b.activeItems) {
+      if (it.version === undefined) continue;
+      const existingItem = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: botRow.id, uid: it.uid } } });
+      const itemData = {
+        botId: botRow.id,
+        uid: it.uid,
+        number: it.number ?? null,
+        title: redactSecrets(it.title),
+        description: redactOptional(it.description) ?? null,
+        doneMeans: redactOptional(it.doneMeans) ?? null,
+        status: it.status,
+        questionJson: it.questionText ? JSON.stringify({ text: redactSecrets(it.questionText), options: it.decisions }) : null,
+        waitNote: redactOptional(it.waitNote) ?? null,
+        closeNote: redactOptional(it.closeNote) ?? null,
+        chatOrcaId: it.chat?.id ?? null,
+        chatTitle: redactOptional(it.chat?.title) ?? null,
+        version: it.version,
+        orcaUpdatedAt: parseDateSafe(it.updatedAt, now),
+        closedAt: it.closedAt ? parseDateSafe(it.closedAt, now) : null,
+      };
+      const itemRow = existingItem
+        ? existingItem.version === it.version
+          ? existingItem
+          : await client.orcaBotItem.update({ where: { id: existingItem.id }, data: itemData })
+        : await client.orcaBotItem.create({ data: itemData });
+      if (!existingItem || existingItem.version !== it.version) {
+        await client.orcaBotItemLink.deleteMany({ where: { itemId: itemRow.id } });
+        for (const [position, link] of it.links.entries()) {
+          await client.orcaBotItemLink.create({
+            data: {
+              itemId: itemRow.id,
+              kind: link.kind,
+              ref: redactSecrets(link.ref),
+              title: redactOptional(link.title) ?? null,
+              state: link.state ?? null,
+              agent: link.agent ?? null,
+              executorHostLabel: redactOptional(link.host) ?? null,
+              prJson: link.pr ? JSON.stringify({ ...link.pr, url: safeExternalWebUrl(link.pr.url), title: redactOptional(link.pr.title) ?? null }) : null,
+              startedAt: link.startedAt ? parseDateSafe(link.startedAt, now) : null,
+              settledAt: link.settledAt ? parseDateSafe(link.settledAt, now) : null,
+              position,
+            },
+          });
+        }
+      }
+    }
+
+    botIdByOrcaId.set(b.orcaBotId, botRow.id);
+    counters.botsUpserted++;
+  }
+
+  // 3. Sessions & Entries（增量：仅当上报了 entries 时更新轮次，且绝不覆盖管理员设置的 sharedProjectId）
+  for (const s of h.sessions) {
+    const sessionKey = `${hostKey}:${s.orcaSessionId}`;
+    const botId = s.orcaBotId ? (botIdByOrcaId.get(s.orcaBotId) ?? null) : null;
+    const repoId = s.orcaRepoId ? (repoIdByOrcaId.get(s.orcaRepoId) ?? null) : null;
+    const cleanTitle = redactSecrets(s.title?.trim() || "未命名会话").slice(0, 300);
+    const cleanAsked = redactOptional(s.lastAsked)?.slice(0, 2000) ?? null;
+    const cleanSaid = redactOptional(s.lastSaid)?.slice(0, 2000) ?? null;
+    const lastActivityAt = parseDateSafe(s.lastActivityAt, now);
+
+    const messageCount =
+      s.messageCount !== undefined
+        ? s.messageCount
+        : s.entries
+          ? s.entries.filter((e) => e.kind === "message").length
+          : undefined;
+
+    const sessionRow = await client.orcaSession.upsert({
+      where: { sessionKey },
+      create: {
+        sessionKey,
+        orcaSessionId: s.orcaSessionId,
+        sessionKind: s.sessionKind,
+        hostId: hostRow.id,
+        botId,
+        repoId,
+        worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
+        branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
+        agent: s.agent ?? null,
+        title: cleanTitle,
+        state: s.state,
+        isHomeChat: s.isHomeChat,
+        messageCount: messageCount ?? 0,
+        lastAsked: cleanAsked,
+        lastSaid: cleanSaid,
+        lastActivityAt,
+      },
+      update: {
+        sessionKind: s.sessionKind,
+        botId,
+        repoId,
+        worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
+        branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
+        agent: s.agent ?? null,
+        title: cleanTitle,
+        state: s.state,
+        isHomeChat: s.isHomeChat,
+        ...(messageCount !== undefined ? { messageCount } : {}),
+        lastAsked: cleanAsked,
+        lastSaid: cleanSaid,
+        lastActivityAt,
+      },
+    });
+    counters.sessionsUpserted++;
+
+    if (s.entries !== undefined) {
+      const merged = await mergeSessionEntries(client, sessionRow.id, s.entries, {
+        isPartialTail: s.isPartialTail === true,
+        fallbackDate: lastActivityAt,
+      });
+      counters.entriesUpserted += merged.entriesUpserted;
+    }
+  }
+  return { hostId: hostRow.id, repoIdByOrcaId, botIdByOrcaId };
 }
 
 export type BridgeSyncStats = {
@@ -637,286 +1028,58 @@ export async function ingestBridgeSync(
   }
   const payload = parsed.data;
 
-  let hostsUpserted = 0;
-  let reposUpserted = 0;
-  let botsUpserted = 0;
-  let sessionsUpserted = 0;
-  let entriesUpserted = 0;
-  let catalogSnapshotsUpdated = 0;
+  const counters: LegacyIngestCounters = {
+    hostsUpserted: 0,
+    reposUpserted: 0,
+    botsUpserted: 0,
+    sessionsUpserted: 0,
+    entriesUpserted: 0,
+    catalogSnapshotsUpdated: 0,
+  };
 
   for (const h of payload.hosts) {
-    const hostKey = `${node.id}:${h.orcaHostId}`;
-    const agentsSummary = h.agents.map((a) => ({
-      id: a.id,
-      name: a.name ?? null,
-      isDefault: a.isDefault === true,
-      models: a.models.map((m) => ({
-        id: m.id,
-        label: m.label?.trim() || m.id,
-        efforts: (m.efforts ?? []).map((e) => (typeof e === "string" ? e : e.value)),
-      })),
-    }));
-
-    const hostRow = await client.orcaHost.upsert({
-      where: { hostKey },
-      create: {
-        hostKey,
-        nodeId: node.id,
-        orcaHostId: h.orcaHostId,
-        name: h.name,
-        kind: h.kind,
-        platform: h.platform ?? null,
-        online: h.online,
-        agentsJson: JSON.stringify(agentsSummary),
-        lastSeenAt: now,
-      },
-      update: {
-        name: h.name,
-        kind: h.kind,
-        platform: h.platform ?? null,
-        online: h.online,
-        agentsJson: JSON.stringify(agentsSummary),
-        lastSeenAt: now,
-      },
-    });
-    hostsUpserted++;
-
-    // 向后兼容：把基座与模型同步进 OA 现有的 OrcaCatalogSnapshot 表
-    if (h.agents.length > 0) {
-      const candidate = {
-        version: 1 as const,
-        source: {
-          host: sanitizeCatalogHost(h.kind === "local" ? node.name : h.name),
-          label: `${h.name}（Orca Bridge）`.slice(0, 60),
-          platform: h.platform?.slice(0, 20) ?? undefined,
-          generator: `oa-orca-bridge/${payload.bridgeVersion ?? "1"}`,
-        },
-        generatedAt: now.toISOString(),
-        defaultAgent: h.agents.find((a) => a.isDefault)?.id ?? null,
-        agents: h.agents
-          .filter((a) => /^[a-z0-9][a-z0-9._-]*$/.test(a.id.toLowerCase()))
-          .map((a) => ({
-            id: a.id.toLowerCase(),
-            name: a.name ?? null,
-            installed: true,
-            isDefault: a.isDefault === true,
-            modelSource: a.models.length ? ("live" as const) : null,
-            models: a.models
-              .filter((m) => /^[A-Za-z0-9][\w.:/@+-]*$/.test(m.id))
-              .map((m) => ({
-                id: m.id,
-                label: m.label ?? m.id,
-                description: m.description ?? null,
-                isDefault: m.isDefault === true,
-                efforts: (m.efforts ?? [])
-                  .map((e) => (typeof e === "string" ? { value: e.toLowerCase(), label: e } : { value: e.value.toLowerCase(), label: e.label ?? e.value }))
-                  .filter((e) => /^[a-z][a-z0-9_-]{0,23}$/.test(e.value)),
-                defaultEffort: m.defaultEffort && /^[a-z][a-z0-9_-]{0,23}$/.test(m.defaultEffort.toLowerCase()) ? m.defaultEffort.toLowerCase() : null,
-              })),
-          })),
-      };
-      const validSnap = snapshotSchema.safeParse(candidate);
-      if (validSnap.success) {
-        await saveSnapshot(client, validSnap.data, "token", now);
-        catalogSnapshotsUpdated++;
-      }
-    }
-
-    // 1. Repos
-    const repoIdByOrcaId = new Map<string, string>();
-    for (const r of h.repos) {
-      const repoKey = `${hostKey}:${r.orcaRepoId}`;
-      const remotes = r.remotes.map((rem) => {
-        const parsedRemote = parseGitRemote(rem.name, rem.url);
-        return {
-          name: parsedRemote.name,
-          url: parsedRemote.url,
-          provider: rem.provider ?? parsedRemote.provider,
-          // 纵深防御：始终优先使用剥离凭据/查询串后的规范化 webUrl，不直接采信未净化的 rem.webUrl
-          webUrl: parsedRemote.webUrl ?? sanitizeRepoWebUrl(rem.webUrl),
-        };
-      });
-      const commits = r.recentCommits.slice(0, 15).map((c) => ({
-        sha: c.sha,
-        shortSha: c.shortSha || c.sha.slice(0, 7),
-        message: redactSecrets(c.message),
-        author: c.author ?? null,
-        committedAt: c.committedAt ?? null,
-      }));
-      const worktrees = r.worktrees.map((w) => {
-        const rawBranch = w.branch ? w.branch.replace(/^refs\/heads\//, "") : null;
-        const cleanBranch = rawBranch && !looksLikeHostPath(rawBranch) ? redactSecrets(rawBranch) : null;
-        const cleanAgent = w.agent && !looksLikeHostPath(w.agent) ? redactSecrets(w.agent) : null;
-        return {
-          worktreeId: hashWorktreeIdServer(w.worktreeId),
-          name: sanitizeDisplayName(w.name, "workspace"),
-          branch: cleanBranch,
-          isMain: w.isMain,
-          state: w.state,
-          agent: cleanAgent,
-          linkedPr: w.linkedPr
-            ? {
-                title: redactOptional(w.linkedPr.title),
-                url: safeExternalWebUrl(w.linkedPr.url),
-                number: w.linkedPr.number ?? null,
-                state: redactOptional(w.linkedPr.state),
-              }
-            : null,
-          linkedIssue: w.linkedIssue
-            ? {
-                title: redactOptional(w.linkedIssue.title),
-                url: safeExternalWebUrl(w.linkedIssue.url),
-                number: w.linkedIssue.number ?? null,
-              }
-            : null,
-          lastActivityAt: w.lastActivityAt ?? null,
-        };
-      });
-
-      const repoRow = await client.orcaRepo.upsert({
-        where: { repoKey },
-        create: {
-          repoKey,
-          hostId: hostRow.id,
-          orcaRepoId: r.orcaRepoId,
-          orcaProjectId: r.orcaProjectId ?? null,
-          displayName: r.displayName,
-          localPath: r.localPath ?? null,
-          kind: r.kind,
-          remotesJson: JSON.stringify(remotes),
-          currentBranch: r.currentBranch ? r.currentBranch.replace(/^refs\/heads\//, "") : null,
-          defaultBranch: r.defaultBranch ? r.defaultBranch.replace(/^refs\/heads\//, "") : null,
-          recentCommitsJson: JSON.stringify(commits),
-          worktreesJson: JSON.stringify(worktrees),
-          lastSyncedAt: now,
-        },
-        update: {
-          orcaProjectId: r.orcaProjectId ?? null,
-          displayName: r.displayName,
-          localPath: r.localPath ?? null,
-          kind: r.kind,
-          remotesJson: JSON.stringify(remotes),
-          currentBranch: r.currentBranch ? r.currentBranch.replace(/^refs\/heads\//, "") : null,
-          defaultBranch: r.defaultBranch ? r.defaultBranch.replace(/^refs\/heads\//, "") : null,
-          recentCommitsJson: JSON.stringify(commits),
-          worktreesJson: JSON.stringify(worktrees),
-          lastSyncedAt: now,
-        },
-      });
-      repoIdByOrcaId.set(r.orcaRepoId, repoRow.id);
-      reposUpserted++;
-    }
-
-    // 2. Bots
-    const botIdByOrcaId = new Map<string, string>();
-    for (const b of h.bots) {
-      const botKey = `${hostKey}:${b.orcaBotId}`;
-      const items = b.activeItems.map((it) => ({
-        uid: it.uid,
-        number: it.number ?? null,
-        title: redactSecrets(it.title),
-        status: it.status,
-        gist: redactOptional(it.gist),
-        questionText: redactOptional(it.questionText),
-        decisions: it.decisions.map((d) => ({
-          label: redactSecrets(d.label),
-          description: redactOptional(d.description),
-          recommended: d.recommended === true,
-        })),
-        updatedAt: it.updatedAt ?? null,
-      }));
-
-      const botRow = await client.orcaBot.upsert({
-        where: { botKey },
-        create: {
-          botKey,
-          hostId: hostRow.id,
-          orcaBotId: b.orcaBotId,
-          name: b.name,
-          agent: b.agent ?? null,
-          specialty: redactOptional(b.specialty),
-          paused: b.paused,
-          chatCount: b.chatCount,
-          activeItemsJson: JSON.stringify(items),
-          roleTag: inferDefaultBotRoleTag(b.name, b.specialty),
-          lastSyncedAt: now,
-        },
-        update: {
-          name: b.name,
-          agent: b.agent ?? null,
-          specialty: redactOptional(b.specialty),
-          paused: b.paused,
-          chatCount: b.chatCount,
-          activeItemsJson: JSON.stringify(items),
-          lastSyncedAt: now,
-        },
-      });
-      botIdByOrcaId.set(b.orcaBotId, botRow.id);
-      botsUpserted++;
-    }
-
-    // 3. Sessions & Entries（增量：仅当上报了 entries 时更新轮次，且绝不覆盖管理员设置的 sharedProjectId）
-    for (const s of h.sessions) {
-      const sessionKey = `${hostKey}:${s.orcaSessionId}`;
-      const botId = s.orcaBotId ? (botIdByOrcaId.get(s.orcaBotId) ?? null) : null;
-      const repoId = s.orcaRepoId ? (repoIdByOrcaId.get(s.orcaRepoId) ?? null) : null;
-      const cleanTitle = redactSecrets(s.title?.trim() || "未命名会话").slice(0, 300);
-      const cleanAsked = redactOptional(s.lastAsked)?.slice(0, 2000) ?? null;
-      const cleanSaid = redactOptional(s.lastSaid)?.slice(0, 2000) ?? null;
-      const lastActivityAt = parseDateSafe(s.lastActivityAt, now);
-
-      const messageCount =
-        s.messageCount !== undefined
-          ? s.messageCount
-          : s.entries
-            ? s.entries.filter((e) => e.kind === "message").length
-            : undefined;
-
-      const sessionRow = await client.orcaSession.upsert({
-        where: { sessionKey },
-        create: {
-          sessionKey,
-          orcaSessionId: s.orcaSessionId,
-          sessionKind: s.sessionKind,
-          hostId: hostRow.id,
-          botId,
-          repoId,
-          worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
-          branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
-          agent: s.agent ?? null,
-          title: cleanTitle,
-          state: s.state,
-          isHomeChat: s.isHomeChat,
-          messageCount: messageCount ?? 0,
-          lastAsked: cleanAsked,
-          lastSaid: cleanSaid,
-          lastActivityAt,
-        },
-        update: {
-          sessionKind: s.sessionKind,
-          botId,
-          repoId,
-          worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
-          branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
-          agent: s.agent ?? null,
-          title: cleanTitle,
-          state: s.state,
-          isHomeChat: s.isHomeChat,
-          ...(messageCount !== undefined ? { messageCount } : {}),
-          lastAsked: cleanAsked,
-          lastSaid: cleanSaid,
-          lastActivityAt,
-        },
-      });
-      sessionsUpserted++;
-
-      if (s.entries !== undefined) {
-        const merged = await mergeSessionEntries(client, sessionRow.id, s.entries, {
-          isPartialTail: s.isPartialTail === true,
-          fallbackDate: lastActivityAt,
+    // v3 折叠预过滤：已解析到其他 bridge 实例的环境视角不再重建影子资产；空环境只维护 PeerLink。
+    if (h.kind === "environment") {
+      const ownerInstance = await client.orcaInstance.findUnique({ where: { nodeId: node.id } });
+      if (ownerInstance) {
+        const link = await client.orcaPeerLink.findUnique({
+          where: { fromInstanceId_environmentId: { fromInstanceId: ownerInstance.id, environmentId: h.orcaHostId } },
+          include: { peerInstance: { select: { id: true, authority: true, nodeId: true } } },
         });
-        entriesUpserted += merged.entriesUpserted;
+        const empty = h.repos.length === 0 && h.bots.length === 0 && h.sessions.length === 0;
+        const resolved = link?.peerInstance?.authority === "bridge" && link.peerInstance.nodeId !== node.id;
+        if (resolved || empty) {
+          await client.orcaPeerLink.upsert({
+            where: { fromInstanceId_environmentId: { fromInstanceId: ownerInstance.id, environmentId: h.orcaHostId } },
+            create: {
+              fromInstanceId: ownerInstance.id,
+              environmentId: h.orcaHostId,
+              name: h.name,
+              reachable: h.online,
+              lastProbeAt: now,
+              ...(h.online ? { lastReachableAt: now } : {}),
+            },
+            update: {
+              name: h.name,
+              reachable: h.online,
+              lastProbeAt: now,
+              ...(h.online ? { lastReachableAt: now } : {}),
+            },
+          });
+          continue;
+        }
       }
+    }
+    await ingestLegacyHost(client, node, h, now, counters, { bridgeVersion: payload.bridgeVersion });
+  }
+
+  await foldLegacyViews(client, { now });
+
+  // v2 兼容扩展：部分后期 v2 Bridge 已上报 worker 摘要；仅本机 local 视角参与合成，环境副本不重复计数。
+  const localInstance = await client.orcaInstance.findUnique({ where: { nodeId: node.id } });
+  if (localInstance) {
+    for (const h of payload.hosts) {
+      if (h.kind === "local" && h.workers.length > 0) await upsertWorkerReports(client, localInstance.id, h.workers, now);
     }
   }
 
@@ -931,12 +1094,12 @@ export async function ingestBridgeSync(
 
   return {
     nodeId: node.id,
-    hostsUpserted,
-    reposUpserted,
-    botsUpserted,
-    sessionsUpserted,
-    entriesUpserted,
-    catalogSnapshotsUpdated,
+    hostsUpserted: counters.hostsUpserted,
+    reposUpserted: counters.reposUpserted,
+    botsUpserted: counters.botsUpserted,
+    sessionsUpserted: counters.sessionsUpserted,
+    entriesUpserted: counters.entriesUpserted,
+    catalogSnapshotsUpdated: counters.catalogSnapshotsUpdated,
     syncedAt: now.toISOString(),
   };
 }

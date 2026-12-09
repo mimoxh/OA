@@ -37,7 +37,7 @@ export function deriveGroupKey(input: {
   address?: string | null;
 }): { groupKey: string | null; chatKind: "group" | null } {
   const pane = input.paneKey ?? input.address ?? "";
-  const folderGroup = input.workspaceKind === "folder" && /组\s*$/u.test(input.worktreeName ?? "");
+  const folderGroup = Boolean(input.workspaceKind?.includes("folder")) && /组\s*$/u.test(input.worktreeName ?? "");
   if (!input.workspaceKey || (!pane.includes("bot-group-member-") && !folderGroup)) return { groupKey: null, chatKind: null };
   return { groupKey: `${input.installationId}:group:${input.workspaceKey}`, chatKind: "group" };
 }

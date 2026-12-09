@@ -161,7 +161,7 @@ export function synthesizeWorkers(reports: WorkerReport[]): SynthWorker[] {
         title: first(origin?.title, executor?.title),
         originInstanceId: origin?.instanceId ?? null,
         executorInstanceId: executor?.instanceId ?? null,
-        executorHostLabel: first(executor?.executorHostLabel, executorKnown ? null : projectionHost(origin)),
+        executorHostLabel: first(executor?.executorHostLabel, executorKnown ? null : (origin?.executorHostLabel ?? projectionHost(origin))),
         coordinatedFrom: first(executor?.coordinatedFrom, origin?.coordinatedFrom),
         workspaceKey: first(executor?.workspaceKey, origin?.workspaceKey),
         hostSetupId: first(executor?.hostSetupId, origin?.hostSetupId),

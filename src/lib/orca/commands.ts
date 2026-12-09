@@ -20,6 +20,7 @@ import {
 import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
+import { isInstanceOnline } from "./v3/instance-online";
 import { alignTailWindow, contentFingerprint } from "./v3/session-align";
 
 export const DEFAULT_COMMAND_LEASE_MS = 5 * 60_000;
@@ -28,6 +29,7 @@ const WAKE_WEBHOOK_TIMEOUT_MS = 3_000;
 
 export type EnqueueCommandInput = {
   nodeId: string;
+  targetInstanceId?: string | null;
   hostId?: string | null;
   projectId?: string | null;
   taskId?: string | null;
@@ -52,6 +54,10 @@ export type ClaimedCommandDTO = {
   commandType: OrcaCommandType;
   payload: Record<string, unknown>;
   attemptCount: number;
+  targetInstanceId: string | null;
+  instanceId: string | null;
+  phase: string;
+  checkpoint: unknown;
   claimLeaseUntil: string;
   createdAt: string;
 };
@@ -141,31 +147,153 @@ async function resolveWakeWebhookEncrypted(
   return node?.wakeWebhookUrlEncrypted ?? null;
 }
 
+export type ResolvedCommandTarget = {
+  instanceId: string | null;
+  nodeId: string;
+  hostId: string | null;
+  online: boolean;
+};
+
+/** 从 v3 native Setup/Bot/Session 或 legacy repo 解析指令目标实例；无实例的纯 v2 数据保持 nodeId 兼容路由。 */
+export async function resolveCommandTarget(
+  client: DbClient,
+  input: { hostSetupId?: string | null; botId?: string | null; sessionId?: string | null; repoId?: string | null },
+  now = new Date(),
+): Promise<ResolvedCommandTarget> {
+  let legacyHost: { id: string; nodeId: string; kind?: string; orcaHostId?: string } | null = null;
+  let instanceId: string | null = null;
+
+  if (input.hostSetupId) {
+    const setup = await client.orcaHostSetup.findUnique({ where: { id: input.hostSetupId }, include: { instance: true } });
+    if (!setup) throw new OrcaPluginError(404, "not_found", "目标 Orca Setup 不存在");
+    instanceId = setup.instanceId;
+    legacyHost = setup.instance.legacyHostId ? { id: setup.instance.legacyHostId, nodeId: setup.instance.nodeId ?? "" } : null;
+  } else if (input.botId) {
+    const bot = await client.orcaBot.findUnique({ where: { id: input.botId }, include: { host: { select: { id: true, nodeId: true, kind: true, orcaHostId: true } } } });
+    if (!bot) throw new OrcaPluginError(404, "not_found", "目标 Orca Bot 不存在");
+    legacyHost = bot.host;
+    instanceId = bot.instanceId;
+  } else if (input.sessionId) {
+    const session = await client.orcaSession.findUnique({ where: { id: input.sessionId }, include: { host: { select: { id: true, nodeId: true, kind: true, orcaHostId: true } } } });
+    if (!session) throw new OrcaPluginError(404, "not_found", "目标 Orca 会话不存在");
+    legacyHost = session.host;
+    instanceId = session.instanceId;
+  } else if (input.repoId) {
+    const repo = await client.orcaRepo.findUnique({ where: { id: input.repoId }, include: { host: { select: { id: true, nodeId: true, kind: true, orcaHostId: true } } } });
+    if (!repo) throw new OrcaPluginError(404, "not_found", "目标 Orca 仓库不存在");
+    legacyHost = repo.host;
+    const setup = await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id } }).catch(() => null);
+    instanceId = setup?.instanceId ?? null;
+  } else {
+    throw new OrcaPluginError(400, "invalid_payload", "缺少 Orca 指令目标");
+  }
+
+  let instance = instanceId ? await client.orcaInstance.findUnique({ where: { id: instanceId } }) : null;
+  if (!instance && legacyHost) {
+    if (legacyHost.kind === "environment" && legacyHost.orcaHostId) {
+      instance = await client.orcaInstance.findUnique({ where: { installationId: `peer-view:${legacyHost.nodeId}:${legacyHost.orcaHostId}` } }).catch(() => null);
+    } else {
+      instance = await client.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: legacyHost.id }, { nodeId: legacyHost.nodeId }] } });
+    }
+  }
+  if (instance) {
+    if (!instance.nodeId) throw new OrcaPluginError(409, "host_unmanaged", "目标主机仅是远端环境视图，尚未配对受管 Bridge，无法派发指令");
+    const node = await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } });
+    return {
+      instanceId: instance.id,
+      nodeId: instance.nodeId,
+      hostId: instance.legacyHostId ?? legacyHost?.id ?? null,
+      online: node ? isInstanceOnline(instance, node, now) : false,
+    };
+  }
+
+  if (!legacyHost) throw new OrcaPluginError(409, "host_unmanaged", "目标主机尚未建立 Orca 实例，无法派发指令");
+  const node = await client.orcaBridgeNode.findUnique({ where: { id: legacyHost.nodeId } });
+  const heartbeat = node?.lastHeartbeatAt ?? node?.lastSyncedAt ?? null;
+  return {
+    instanceId: null,
+    nodeId: legacyHost.nodeId,
+    hostId: legacyHost.id,
+    online: Boolean(node?.enabled && heartbeat && now.getTime() - heartbeat.getTime() <= 5 * 60_000),
+  };
+}
+
+async function inferTargetInstanceId(client: DbClient, input: EnqueueCommandInput): Promise<string | null> {
+  if (input.targetInstanceId !== undefined) return input.targetInstanceId;
+  if (input.sessionId) {
+    const row = await client.orcaSession.findUnique({ where: { id: input.sessionId }, select: { instanceId: true } });
+    if (row?.instanceId) return row.instanceId;
+  }
+  const payload = input.payload as { targetRepoId?: unknown; botId?: unknown; assignedBotId?: unknown; consultBotId?: unknown; targetHostSetupId?: unknown };
+  const hostSetupId = typeof payload.targetHostSetupId === "string" ? payload.targetHostSetupId : null;
+  if (hostSetupId) {
+    const row = await client.orcaHostSetup.findUnique({ where: { id: hostSetupId }, select: { instanceId: true } });
+    if (row?.instanceId) return row.instanceId;
+  }
+  // task.bot_consult 以会诊 Bot 为目标；其他同时带 repo+bot 的任务指令以执行仓为目标。
+  const consultBotId = typeof payload.consultBotId === "string" ? payload.consultBotId : null;
+  if (consultBotId) {
+    const row = await client.orcaBot.findUnique({ where: { id: consultBotId }, select: { instanceId: true } });
+    if (row?.instanceId) return row.instanceId;
+  }
+  const repoId = typeof payload.targetRepoId === "string" ? payload.targetRepoId : null;
+  if (repoId) {
+    const row = await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repoId }, select: { instanceId: true } }).catch(() => null);
+    if (row?.instanceId) return row.instanceId;
+  }
+  const botId = typeof payload.botId === "string" ? payload.botId : typeof payload.assignedBotId === "string" ? payload.assignedBotId : null;
+  if (botId) {
+    const row = await client.orcaBot.findUnique({ where: { id: botId }, select: { instanceId: true } });
+    if (row?.instanceId) return row.instanceId;
+  }
+  if (input.hostId) {
+    const host = await client.orcaHost.findUnique({ where: { id: input.hostId }, select: { kind: true } });
+    const inst = await client.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: input.hostId }, ...(host?.kind === "local" ? [{ nodeId: input.nodeId }] : [])] }, select: { id: true, nodeId: true, legacyHostId: true } });
+    if (inst?.legacyHostId === input.hostId || (host?.kind === "local" && inst?.nodeId === input.nodeId)) return inst.id;
+  }
+  return null;
+}
+
 /**
  * 入队一条持久化 Outbox 指令（幂等键冲突时返回已存在的同键记录），
  * 若配置了加密入站唤醒 Webhook 则在后台异步触发轻量唤醒（不阻塞入队）。
  */
 export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommandInput) {
   await assertOrcaPluginEnabled(client);
-  const node = await client.orcaBridgeNode.findUnique({
-    where: { id: input.nodeId },
-    select: { id: true, enabled: true },
-  });
-  if (!node || !node.enabled) {
-    throw new OrcaPluginError(409, "bridge_node_unavailable", "目标 Orca 同步节点已停用或不存在，请检查节点连接状态");
-  }
-
   const idem = input.idempotencyKey?.trim() || null;
   if (idem) {
     const existing = await client.orcaCommand.findUnique({ where: { idempotencyKey: idem } });
     if (existing) return existing;
   }
 
+  const node = await client.orcaBridgeNode.findUnique({
+    where: { id: input.nodeId },
+    select: { id: true, enabled: true, lastHeartbeatAt: true, lastSyncedAt: true },
+  });
+  const targetInstanceId = await inferTargetInstanceId(client, input);
+  let effectiveNodeId = input.nodeId;
+  let hostOffline = false;
+  if (targetInstanceId) {
+    const target = await client.orcaInstance.findUnique({ where: { id: targetInstanceId } });
+    if (!target || !target.nodeId) {
+      throw new OrcaPluginError(409, "host_unmanaged", "目标主机仅是远端环境视图，尚未配对受管 Bridge，无法派发指令");
+    }
+    effectiveNodeId = target.nodeId;
+    const targetNode = target.nodeId === node?.id ? node : await client.orcaBridgeNode.findUnique({ where: { id: target.nodeId }, select: { id: true, enabled: true, lastHeartbeatAt: true, lastSyncedAt: true } });
+    if (!targetNode || !targetNode.enabled) {
+      throw new OrcaPluginError(409, "bridge_node_unavailable", "目标 Orca 同步节点已停用或不存在，请检查节点连接状态");
+    }
+    hostOffline = !isInstanceOnline(target, targetNode, new Date());
+  } else if (!node || !node.enabled) {
+    throw new OrcaPluginError(409, "bridge_node_unavailable", "目标 Orca 同步节点已停用或不存在，请检查节点连接状态");
+  }
+
   let cmd;
   try {
     cmd = await client.orcaCommand.create({
       data: {
-        nodeId: input.nodeId,
+        nodeId: effectiveNodeId,
+        targetInstanceId,
         hostId: input.hostId ?? null,
         projectId: input.projectId ?? null,
         taskId: input.taskId ?? null,
@@ -186,7 +314,7 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
   }
 
   // 可选唤醒 Webhook：完全非阻塞，失败不影响 Outbox 轮询兜底
-  const wakeEncrypted = await resolveWakeWebhookEncrypted(client, { nodeId: input.nodeId, projectId: input.projectId });
+  const wakeEncrypted = await resolveWakeWebhookEncrypted(client, { nodeId: effectiveNodeId, projectId: input.projectId });
   if (wakeEncrypted) {
     void triggerWakeWebhook(
       wakeEncrypted,
@@ -202,7 +330,24 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
     );
   }
 
-  return cmd;
+  if (hostOffline) {
+    const botTargeted = input.commandType.startsWith("bot.") || input.commandType.startsWith("bot_item.") || Boolean((input.payload as { botId?: unknown; consultBotId?: unknown } | undefined)?.botId) || Boolean((input.payload as { consultBotId?: unknown } | undefined)?.consultBotId);
+    const message = botTargeted ? "Bot 所在主机离线，指令已排队" : "目标主机离线，指令已排队";
+    await client.orcaCommand.update({ where: { id: cmd.id }, data: { errorMessage: message } });
+    return Object.assign(cmd, { queued: true, hostOffline: true, message, errorMessage: message });
+  }
+  return Object.assign(cmd, { queued: true, hostOffline: false });
+}
+
+/** 指令归属谓词：legacy 空目标按 nodeId；一旦 targetInstanceId 存在，只有该实例当前绑定的节点可操作。 */
+export async function commandOwnershipWhere(client: DbClient, node: { id: string }): Promise<Prisma.OrcaCommandWhereInput> {
+  const instance = await client.orcaInstance.findUnique({ where: { nodeId: node.id }, select: { id: true } });
+  return {
+    OR: [
+      { targetInstanceId: null, nodeId: node.id },
+      ...(instance ? [{ targetInstanceId: instance.id }] : []),
+    ],
+  };
 }
 
 /**
@@ -233,10 +378,11 @@ export async function claimOrcaCommands(
     hostFilter = { OR: [{ hostId: null }, ...(resolvedHostIds.length ? [{ hostId: { in: resolvedHostIds } }] : [])] };
   }
 
+  const ownership = await commandOwnershipWhere(client, node);
   const candidates = await client.orcaCommand.findMany({
     where: {
-      nodeId: node.id,
       AND: [
+        ownership,
         hostFilter,
         {
           OR: [
@@ -259,7 +405,7 @@ export async function claimOrcaCommands(
     const res = await client.orcaCommand.updateMany({
       where: {
         id: cand.id,
-        nodeId: node.id,
+        AND: [ownership],
         OR: [
           { status: "QUEUED" },
           { status: { in: ["CLAIMED", "RUNNING"] }, claimLeaseUntil: { lte: now } },
@@ -281,6 +427,13 @@ export async function claimOrcaCommands(
       payload = {};
     }
 
+    let checkpoint: unknown = null;
+    try {
+      checkpoint = cand.checkpointJson ? JSON.parse(cand.checkpointJson) : null;
+    } catch {
+      checkpoint = null;
+    }
+
     claimed.push({
       id: cand.id,
       nodeId: cand.nodeId,
@@ -294,6 +447,10 @@ export async function claimOrcaCommands(
       commandType: cand.commandType as OrcaCommandType,
       payload,
       attemptCount: cand.attemptCount + 1,
+      targetInstanceId: cand.targetInstanceId,
+      instanceId: cand.targetInstanceId,
+      phase: cand.phase,
+      checkpoint,
       claimLeaseUntil: leaseUntil.toISOString(),
       createdAt: cand.createdAt.toISOString(),
     });
@@ -313,7 +470,11 @@ export async function assertOwnedActiveCommand(
     where: { id: commandId },
     include: { host: { select: { id: true, nodeId: true, orcaHostId: true, hostKey: true } } },
   });
-  if (!cmd || cmd.nodeId !== node.id) {
+  const ownership = await commandOwnershipWhere(client, node);
+  const owned = cmd
+    ? await client.orcaCommand.count({ where: { id: commandId, AND: [ownership] } })
+    : 0;
+  if (!cmd || owned !== 1) {
     throw new OrcaPluginError(404, "not_found", "指令不存在或不属于当前节点");
   }
   if (cmd.status === "CANCELED" || cmd.status === "SUCCEEDED" || cmd.status === "FAILED") {
@@ -332,8 +493,9 @@ export async function touchCommandLease(
   const now = opts.now ?? new Date();
   const leaseMs = Math.min(Math.max(Math.floor(opts.leaseMs ?? DEFAULT_COMMAND_LEASE_MS), 15_000), MAX_COMMAND_LEASE_MS);
   const leaseUntil = new Date(now.getTime() + leaseMs);
+  const ownership = await commandOwnershipWhere(client, node);
   await client.orcaCommand.updateMany({
-    where: { id: commandId, nodeId: node.id, status: { in: ["CLAIMED", "RUNNING"] } },
+    where: { id: commandId, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
     data: { status: "RUNNING", claimLeaseUntil: leaseUntil },
   });
   return leaseUntil;

@@ -31,6 +31,7 @@ import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
   enqueueOrcaCommand,
+  resolveCommandTarget,
   upsertIncrementalSession,
   type IncrementalSessionPayload,
 } from "./commands";
@@ -124,6 +125,7 @@ export async function sendOrcaSessionMessage(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: session.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { sessionId: session.id })).instanceId,
     hostId: session.host.id,
     projectId: session.sharedProjectId,
     sessionId: session.id,
@@ -203,6 +205,7 @@ export async function replyOrcaBotItem(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: bot.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { botId: bot.id })).instanceId,
     hostId: bot.host.id,
     commandType: "bot_item.reply",
     payload: {
@@ -549,6 +552,7 @@ export async function dispatchProjectGroupOrcaMentions(
 
       const cmd = await enqueueOrcaCommand(client, {
         nodeId: bot.host.nodeId,
+        targetInstanceId: (await resolveCommandTarget(client, { botId: bot.id })).instanceId,
         hostId: bot.host.id,
         projectId,
         sessionId: binding.sessionId,

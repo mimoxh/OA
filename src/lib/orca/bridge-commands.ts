@@ -6,13 +6,14 @@ import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import {
   assertOwnedActiveCommand,
+  commandOwnershipWhere,
   DEFAULT_COMMAND_LEASE_MS,
   redactJsonValue,
   touchCommandLease,
   type IncrementalSessionPayload,
 } from "./commands";
 import { OrcaPluginError } from "./guard";
-import { sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
+import { sanitizeOrcaOptional, sanitizeOrcaText, stripForbiddenBridgePayloadKeys } from "./redact";
 import { sanitizeWorktreeId } from "./types";
 import {
   handleSessionOrItemCommandComplete,
@@ -53,6 +54,8 @@ const progressSchema = z.object({
   phaseStatus: z.string().max(40).optional(),
   statusText: z.string().max(500).nullish(),
   leaseMs: z.number().int().min(15_000).max(30 * 60_000).optional(),
+  phase: z.string().max(40).optional(),
+  checkpoint: z.unknown().nullish(),
   workBranch: z.string().max(200).nullish(),
   remoteDispatchId: z.string().max(120).nullish(),
   remoteWorktreeRef: z.string().max(500).nullish(),
@@ -68,6 +71,7 @@ export async function reportBridgeCommandProgress(
   node: { id: string },
   commandId: string,
   rawInput: unknown,
+  opts: { now?: Date } = {},
 ) {
   const cmd = await assertOwnedActiveCommand(client, node, commandId);
   const parsed = progressSchema.safeParse(rawInput ?? {});
@@ -75,7 +79,34 @@ export async function reportBridgeCommandProgress(
     throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "进度上报参数不正确");
   }
   const v = parsed.data;
-  const leaseUntil = await touchCommandLease(client, node, cmd.id, { leaseMs: v.leaseMs ?? DEFAULT_COMMAND_LEASE_MS });
+  const now = opts.now ?? new Date();
+  const leaseUntil = await touchCommandLease(client, node, cmd.id, { leaseMs: v.leaseMs ?? DEFAULT_COMMAND_LEASE_MS, now });
+
+  const checkpointClean = v.checkpoint === undefined ? undefined : stripForbiddenBridgePayloadKeys(redactJsonValue(v.checkpoint ?? null));
+  const checkpointJson = checkpointClean === undefined ? undefined : JSON.stringify(checkpointClean);
+  if (checkpointJson !== undefined && Buffer.byteLength(checkpointJson, "utf8") > 32 * 1024) {
+    throw new OrcaPluginError(400, "invalid_payload", "checkpoint 超过 32KB 上限");
+  }
+  if (v.phase !== undefined || checkpointJson !== undefined) {
+    await client.orcaCommand.update({
+      where: { id: cmd.id },
+      data: {
+        ...(v.phase !== undefined ? { phase: v.phase } : {}),
+        ...(checkpointJson !== undefined ? { checkpointJson } : {}),
+        lastProgressAt: now,
+      },
+    });
+    if (cmd.taskId && checkpointJson !== undefined) {
+      let runId: string | null = null;
+      try {
+        const payload = JSON.parse(cmd.payloadJson) as { runId?: unknown };
+        runId = typeof payload.runId === "string" ? payload.runId : null;
+      } catch {}
+      await client.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson } });
+    }
+  } else {
+    await client.orcaCommand.update({ where: { id: cmd.id }, data: { lastProgressAt: now } });
+  }
 
   if (cmd.commandType.startsWith("task.")) {
     const cleanRef =
@@ -112,11 +143,12 @@ export async function completeBridgeCommand(
     rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
       ? (rawResult as Record<string, unknown>)
       : {};
-  const redactedResult = redactJsonValue(resultObj) as Record<string, unknown>;
+  const redactedResult = stripForbiddenBridgePayloadKeys(redactJsonValue(resultObj)) as Record<string, unknown>;
   const now = new Date();
 
+  const ownership = await commandOwnershipWhere(client, node);
   const updated = await client.orcaCommand.updateMany({
-    where: { id: cmd.id, nodeId: node.id, status: { in: ["CLAIMED", "RUNNING"] } },
+    where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
     data: {
       status: "SUCCEEDED",
       resultJson: JSON.stringify(redactedResult).slice(0, 500_000),
@@ -151,8 +183,9 @@ export async function failBridgeCommand(
   const cleanError = sanitizeOrcaText(parsed.data.error).slice(0, 2000);
   const now = new Date();
 
+  const ownership = await commandOwnershipWhere(client, node);
   const updated = await client.orcaCommand.updateMany({
-    where: { id: cmd.id, nodeId: node.id, status: { in: ["CLAIMED", "RUNNING"] } },
+    where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
     data: {
       status: "FAILED",
       errorMessage: cleanError,

@@ -394,3 +394,336 @@ export const REAL_24_SETUPS: SetupFacts[] = [
     "lastActivityAt": null
   }
 ];
+
+// ── Handoff 2 同步收敛夹具：同一资产宇宙的 v2/v3 两种渲染；内容全为合成文本 ──
+export const V3_ENV_IDS = {
+  windowsSeesMac: "env-macbook-112",
+  macSeesWindows: "env-desktop-39",
+  offline: "env-offline-101",
+} as const;
+
+export const REAL_BOT_IDS = {
+  mimo: "dc2450d2-f782-4ec8-888a-3eaa6cddcead",
+  docs: "6c27047f-5896-4723-b585-ef75274ca54f",
+  release: "ddee3166-cfe4-4884-90e1-fef9fa46a2d7",
+  frontend: "18fbb0d9-9e37-45ce-aac5-c7c1c9b0a6e3",
+} as const;
+
+const WINDOWS = "desktop-install";
+const MAC = "macbook-install";
+const setupsFor = (installationId: string) => REAL_24_SETUPS.filter((s) => s.installationId === installationId);
+const winSetups = () => setupsFor(WINDOWS);
+const macSetups = () => setupsFor(MAC);
+
+const AGENTS = [
+  { id: "codex", name: "Codex", isDefault: true, models: [{ id: "gpt-test", label: "GPT Test", efforts: ["low", "high"] }] },
+  { id: "devin", name: "Devin", isDefault: false, models: [] },
+];
+
+function repoV2(s: (typeof REAL_24_SETUPS)[number]) {
+  return {
+    orcaRepoId: s.ref,
+    orcaProjectId: s.orcaProjectId,
+    displayName: s.displayName,
+    kind: s.kind,
+    remotes: s.remotes,
+    currentBranch: s.kind === "git" ? "main" : null,
+    defaultBranch: s.kind === "git" ? "main" : null,
+    recentCommits: [],
+    worktrees: [],
+  };
+}
+
+function repoV3(s: (typeof REAL_24_SETUPS)[number]) {
+  return {
+    orcaRepoId: s.ref,
+    orcaProjectId: s.orcaProjectId,
+    displayName: s.displayName,
+    kind: s.kind,
+    dirExists: true,
+    remotes: s.remotes,
+    upstreamUrl: s.remotes.find((r) => r.name === "upstream")?.url ?? null,
+    currentBranch: s.kind === "git" ? "main" : null,
+    defaultBranch: s.kind === "git" ? "main" : null,
+    headSha: null,
+    branches: [],
+    unpushedBranches: [],
+    rootCommits: [],
+    recentCommits: [],
+    dirtyCount: 0,
+    lastActivityAt: "2026-12-08T12:00:00.000Z",
+  };
+}
+
+const ITEMS = [
+  {
+    uid: "item-needs-you",
+    number: 88,
+    title: "合成需求：是否启动桌面端开发 Worker",
+    description: "这是一个完全合成的 Needs you 工作项。",
+    status: "needs_you",
+    question: {
+      text: "确认按基础计划启动 Worker 吗？",
+      options: [
+        { label: "确认启动", recommended: true },
+        { label: "继续等待", recommended: false },
+      ],
+    },
+    version: 1,
+    lastActivityAt: "2026-12-08T13:00:00.000Z",
+    createdAt: "2026-12-08T12:30:00.000Z",
+    updatedAt: "2026-12-08T13:00:00.000Z",
+    links: [
+      { kind: "worker", ref: "dispatch-1", title: "合成执行 Worker", state: "running", agent: "codex", host: "192.168.233.101" },
+    ],
+  },
+  {
+    uid: "item-progress",
+    number: 86,
+    title: "合成需求：插件后端 ingest",
+    status: "in_progress",
+    version: 1,
+    links: [
+      { kind: "worker", ref: "dispatch-2", title: "合成后端 Worker", state: "running", agent: "codex", host: "192.168.233.101" },
+      { kind: "session", ref: "sess-w-work-001", title: "合成会话", state: "working", agent: "codex", host: "192.168.233.101" },
+    ],
+  },
+  { uid: "item-done", number: 80, title: "合成需求：已完成事项", status: "done", version: 1, closedAt: "2026-12-07T10:00:00.000Z", links: [] },
+] as const;
+
+function botsV2() {
+  const defs = [
+    [REAL_BOT_IDS.mimo, "Mimo", "总负责人"],
+    [REAL_BOT_IDS.docs, "文档维护", "文档维护"],
+    [REAL_BOT_IDS.release, "发行说明", "Release notes"],
+    [REAL_BOT_IDS.frontend, "前端工程师", "前端界面"],
+  ] as const;
+  return defs.map(([orcaBotId, name, specialty]) => ({
+    orcaBotId,
+    name,
+    agent: "codex",
+    specialty,
+    paused: false,
+    chatCount: 2,
+    activeItems:
+      orcaBotId === REAL_BOT_IDS.mimo
+        ? ITEMS.map((it) => ({
+            uid: it.uid,
+            number: it.number,
+            title: it.title,
+            status: it.status,
+            gist: "description" in it ? it.description : null,
+            questionText: "question" in it ? it.question.text : null,
+            decisions: "question" in it ? it.question.options.map((o) => ({ label: o.label, recommended: o.recommended })) : [],
+            updatedAt: "2026-12-08T13:00:00.000Z",
+            version: it.version,
+            description: "description" in it ? it.description : null,
+            links: it.links,
+          }))
+        : [],
+  }));
+}
+
+function botsV3() {
+  const defs = [
+    [REAL_BOT_IDS.mimo, "Mimo", "总负责人"],
+    [REAL_BOT_IDS.docs, "文档维护", "文档维护"],
+    [REAL_BOT_IDS.release, "发行说明", "Release notes"],
+    [REAL_BOT_IDS.frontend, "前端工程师", "前端界面"],
+  ] as const;
+  return defs.map(([orcaBotId, name, specialty]) => ({
+    orcaBotId,
+    name,
+    agent: "codex",
+    specialty,
+    paused: false,
+    chatCount: 2,
+    tools: [{ name: "read_file", status: "ok" }],
+    itemCounts: orcaBotId === REAL_BOT_IDS.mimo ? { needs_you: 1, in_progress: 1, done: 1 } : {},
+    items: orcaBotId === REAL_BOT_IDS.mimo ? ITEMS.map((it) => ({ ...it, question: "question" in it ? it.question : null, waitNote: null, closeNote: null, chat: null, doneMeans: null, description: "description" in it ? it.description : null })) : [],
+  }));
+}
+
+type SessionSpec = {
+  owner: string;
+  orcaSessionId: string;
+  sessionKind: "bot_chat" | "workspace_agent";
+  orcaBotId?: string | null;
+  orcaRepoId?: string | null;
+  worktreeName?: string | null;
+  workspaceKey?: string | null;
+  paneKey?: string | null;
+  isHomeChat?: boolean;
+  title: string;
+};
+
+function sessionSpecs(): SessionSpec[] {
+  const out: SessionSpec[] = [];
+  const botIds = Object.values(REAL_BOT_IDS);
+  botIds.forEach((bot, i) => {
+    out.push({ owner: WINDOWS, orcaSessionId: `sess-bot-home-${i}`, sessionKind: "bot_chat", orcaBotId: bot, isHomeChat: true, title: `合成 ${i} home chat` });
+    out.push({ owner: WINDOWS, orcaSessionId: `sess-bot-topic-${i}`, sessionKind: "bot_chat", orcaBotId: bot, title: `合成 ${i} topic chat` });
+  });
+  for (let i = 0; i < 4; i++) {
+    out.push({
+      owner: WINDOWS,
+      orcaSessionId: `sess-group-${i}`,
+      sessionKind: "workspace_agent",
+      worktreeName: "开发组",
+      workspaceKey: "group-dev",
+      paneKey: `bot-group-member-${i}`,
+      title: `开发组 合成讨论 ${i}`,
+    });
+  }
+  const oa = REAL_24_SETUPS.find((s) => s.installationId === WINDOWS && s.displayName === "OA")!;
+  for (let i = 0; i < 52; i++) {
+    out.push({
+      owner: WINDOWS,
+      orcaSessionId: `sess-w-work-${String(i).padStart(3, "0")}`,
+      sessionKind: "workspace_agent",
+      orcaRepoId: oa.ref,
+      worktreeName: "OA",
+      workspaceKey: "oa-main",
+      title: `OA 合成工作会话 ${i}`,
+    });
+  }
+  for (let i = 0; i < 4; i++) {
+    out.push({ owner: MAC, orcaSessionId: `sess-m-work-${i}`, sessionKind: "workspace_agent", worktreeName: "NBase", workspaceKey: "nbase-main", title: `Mac 合成工作会话 ${i}` });
+  }
+  return out;
+}
+
+function sessionV2(s: SessionSpec) {
+  return {
+    orcaSessionId: s.orcaSessionId,
+    sessionKind: s.sessionKind,
+    orcaBotId: s.orcaBotId ?? null,
+    orcaRepoId: s.orcaRepoId ?? null,
+    worktreeName: s.worktreeName ?? null,
+    branch: "main",
+    agent: "codex",
+    title: s.title,
+    state: "waiting" as const,
+    isHomeChat: s.isHomeChat === true,
+    messageCount: 2,
+    lastAsked: "合成用户问题",
+    lastSaid: "合成助手回答",
+    lastActivityAt: "2026-12-08T14:00:00.000Z",
+  };
+}
+
+function sessionV3(s: SessionSpec) {
+  return {
+    ...sessionV2(s),
+    entries: undefined,
+    workspaceKey: s.workspaceKey ?? null,
+    chatKind: s.paneKey?.includes("bot-group-member-") ? "group" : null,
+    groupName: s.paneKey ? "开发组" : null,
+    paneKey: s.paneKey ?? null,
+    dispatchId: null,
+  };
+}
+
+function workerRows(origin: "windows" | "mac") {
+  if (origin === "windows") {
+    return Array.from({ length: 7 }, (_, i) => ({
+      dispatchId: `dispatch-${i + 1}`,
+      orcaTaskId: `task-${i + 1}`,
+      orcaRunId: `run-origin-${i + 1}`,
+      workerState: i === 6 ? "succeeded" : "running",
+      dispatchStatus: "dispatched",
+      stage: "execute",
+      title: `合成协同任务 ${i + 1}`,
+      agent: "codex",
+      executorHostLabel: "192.168.233.101",
+      startedAt: "2026-12-08T12:00:00.000Z",
+      settledAt: i === 6 ? "2026-12-08T15:00:00.000Z" : null,
+    }));
+  }
+  return [0, 1, 2].map((i) => ({
+    dispatchId: `dispatch-${i + 1}`,
+    workerState: "running",
+    coordinatedFrom: "MimoDesktop",
+    executorHostLabel: "192.168.233.101",
+    workspaceKey: `worker-ws-${i + 1}`,
+    title: `Coordinated from MimoDesktop: 合成协同任务 ${i + 1}`,
+    agent: "codex",
+    liveness: "alive",
+    activity: "正在执行合成任务",
+    orcaSessionId: `sess-w-work-${String(i).padStart(3, "0")}`,
+    lastSaid: "合成进度",
+  }));
+}
+
+export function buildV2Payloads() {
+  const specs = sessionSpecs();
+  const forOwner = (owner: string) => specs.filter((s) => s.owner === owner).map(sessionV2);
+  const winLocal = { orcaHostId: "local", name: "MimoDesktop", kind: "local", platform: "win32", online: true, agents: AGENTS, repos: winSetups().map(repoV2), bots: botsV2(), sessions: forOwner(WINDOWS), workers: workerRows("windows") };
+  const macLocal = { orcaHostId: "local", name: "MimoX的MacBook Pro", kind: "local", platform: "darwin", online: true, agents: AGENTS, repos: macSetups().map(repoV2), bots: [], sessions: forOwner(MAC), workers: workerRows("mac") };
+  return {
+    windows: {
+      bridgeVersion: "2.0.0",
+      platform: "win32",
+      hosts: [
+        winLocal,
+        { ...macLocal, orcaHostId: V3_ENV_IDS.windowsSeesMac, name: "192.168.124.112", kind: "environment", platform: null },
+        { orcaHostId: V3_ENV_IDS.offline, name: "192.168.233.101", kind: "environment", platform: null, online: false, agents: [], repos: [], bots: [], sessions: [] },
+      ],
+    },
+    mac: {
+      bridgeVersion: "2.0.0",
+      platform: "darwin",
+      hosts: [
+        macLocal,
+        { ...winLocal, orcaHostId: V3_ENV_IDS.macSeesWindows, name: "192.168.124.39", kind: "environment", platform: null },
+      ],
+    },
+  };
+}
+
+export function buildV3Payloads() {
+  const specs = sessionSpecs();
+  const base = (installationId: string, name: string, platform: string, layer: "activity" | "inventory" = "inventory") => ({
+    protocolVersion: 3 as const,
+    bridgeVersion: "3.0.0",
+    platform,
+    syncedAt: "2026-12-08T16:00:00.000Z",
+    layer,
+    instance: { installationId, runtimeId: `runtime-${installationId}`, name, platform, agents: AGENTS },
+    complete: { setups: true, worktrees: true, bots: true, items: true, automations: true, workers: true },
+  });
+  return {
+    windows: {
+      ...base(WINDOWS, "MimoDesktop", "win32"),
+      peers: [
+        { environmentId: V3_ENV_IDS.windowsSeesMac, name: "192.168.124.112", endpointHost: "192.168.124.112", reachable: true, peerRuntimeId: `runtime-${MAC}`, peerInstallationId: MAC },
+        { environmentId: V3_ENV_IDS.offline, name: "192.168.233.101", endpointHost: "192.168.233.101", reachable: false },
+      ],
+      setups: winSetups().map(repoV3),
+      worktrees: [
+        { workspaceKey: "group-dev", kind: "folder", name: "开发组", isMain: false, isArchived: false, agents: [] },
+        { workspaceKey: "oa-main", orcaRepoId: REAL_24_SETUPS.find((s) => s.installationId === WINDOWS && s.displayName === "OA")!.ref, kind: "repo", name: "OA", branch: "main", isMain: true, isArchived: false, agents: [] },
+      ],
+      bots: botsV3(),
+      automations: [],
+      runs: Array.from({ length: 7 }, (_, i) => ({ orcaRunId: `run-origin-${i + 1}`, objective: `合成协同任务 ${i + 1}` })),
+      workers: workerRows("windows"),
+      sessions: specs.filter((s) => s.owner === WINDOWS).map(sessionV3),
+      usage: [],
+      ports: [],
+    },
+    mac: {
+      ...base(MAC, "MimoX的MacBook Pro", "darwin"),
+      peers: [{ environmentId: V3_ENV_IDS.macSeesWindows, name: "192.168.124.39", endpointHost: "192.168.124.39", reachable: true, peerRuntimeId: `runtime-${WINDOWS}`, peerInstallationId: WINDOWS }],
+      setups: macSetups().map(repoV3),
+      worktrees: [{ workspaceKey: "nbase-main", orcaRepoId: REAL_24_SETUPS.find((s) => s.installationId === MAC && s.displayName === "NBase")!.ref, kind: "repo", name: "NBase", branch: "main", isMain: true, isArchived: false, agents: [] }],
+      bots: [],
+      automations: [],
+      runs: [0, 1, 2].map((i) => ({ orcaRunId: `run-container-${i + 1}`, objective: `Coordinated from MimoDesktop 合成协同任务 ${i + 1}` })),
+      workers: workerRows("mac"),
+      sessions: specs.filter((s) => s.owner === MAC).map(sessionV3),
+      usage: [],
+      ports: [],
+    },
+  };
+}

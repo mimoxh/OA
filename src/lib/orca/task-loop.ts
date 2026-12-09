@@ -34,6 +34,7 @@ import { audit, notify } from "@/lib/services/notify";
 import { getStorage } from "@/lib/storage";
 import {
   enqueueOrcaCommand,
+  resolveCommandTarget,
   redactJsonValue,
   upsertIncrementalSession,
   type IncrementalSessionPayload,
@@ -543,6 +544,7 @@ export async function dispatchTaskToOrca(
     const commandType = executionMode === "PLAN_FIRST" ? "task.plan_requested" : "task.direct_develop";
     const cmd = await enqueueOrcaCommand(client, {
       nodeId: repo.host.nodeId,
+      targetInstanceId: (await resolveCommandTarget(client, { repoId: repo.id })).instanceId,
       hostId: repo.host.id,
       projectId: task.projectId,
       taskId: task.id,
@@ -752,6 +754,7 @@ export async function submitPlanFeedback(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
     hostId: run.targetRepo.host.id,
     projectId: run.projectId,
     taskId: task.id,
@@ -858,6 +861,7 @@ export async function approvePlanAndDevelop(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
     hostId: run.targetRepo.host.id,
     projectId: run.projectId,
     taskId: task.id,
@@ -996,6 +1000,7 @@ export async function requestBotConsult(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: projectBot.bot.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { botId: projectBot.bot.id })).instanceId,
     hostId: projectBot.bot.host.id,
     projectId: task.projectId,
     taskId: task.id,
@@ -1095,6 +1100,7 @@ export async function requestChangesOnPr(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
     hostId: run.targetRepo.host.id,
     projectId: run.projectId,
     taskId: task.id,
@@ -1184,6 +1190,7 @@ export async function requestMergePr(
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
+    targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
     hostId: run.targetRepo.host.id,
     projectId: run.projectId,
     taskId: task.id,
@@ -1241,6 +1248,7 @@ export async function cancelOrcaRun(
   if (run.remoteDispatchId) {
     await enqueueOrcaCommand(client, {
       nodeId: run.targetRepo.host.nodeId,
+      targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
       hostId: run.targetRepo.host.id,
       projectId: run.projectId,
       taskId: task.id,
@@ -2107,6 +2115,7 @@ export async function handleTaskCommandComplete(
         const relayBot = postBotRel.bot;
         await enqueueOrcaCommand(client, {
           nodeId: relayBot.host.nodeId,
+          targetInstanceId: (await resolveCommandTarget(client, { botId: relayBot.id })).instanceId,
           hostId: relayBot.host.id,
           projectId: run.projectId,
           taskId: task.id,

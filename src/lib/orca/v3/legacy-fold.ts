@@ -1,0 +1,382 @@
+/** Orca v2 环境视角折叠：影子 Host 资产并入权威本机实例，离线空环境只保留 PeerLink。 */
+import type { DbClient } from "@/lib/db";
+import { audit } from "@/lib/services/notify";
+import { assertOrcaAdmin, assertOrcaPluginEnabled, type OrcaActor } from "../guard";
+import { describeSetupRemotes } from "./canonical-remote";
+import { reconcileAndPersistProjects } from "./projects";
+
+function arr(raw: string | null | undefined): unknown[] {
+  try {
+    const v = raw ? JSON.parse(raw) : [];
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function dateOrNull(v: unknown): Date | null {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export type FoldLegacyResult = {
+  instancesCreated: number;
+  hostsFolded: number;
+  reposMoved: number;
+  botsMoved: number;
+  bindingsMoved: number;
+  sessionsMerged: number;
+  sessionsReparented: number;
+  peerLinksUpserted: number;
+  peerViewInstances: number;
+};
+
+function zero(): FoldLegacyResult {
+  return { instancesCreated: 0, hostsFolded: 0, reposMoved: 0, botsMoved: 0, bindingsMoved: 0, sessionsMerged: 0, sessionsReparented: 0, peerLinksUpserted: 0, peerViewInstances: 0 };
+}
+
+async function ensureLocalInstance(client: DbClient, host: { id: string; nodeId: string; name: string; platform: string | null; agentsJson: string; lastSeenAt: Date }, now: Date) {
+  const installationId = `legacy-node:${host.nodeId}`;
+  const existing = (await client.orcaInstance.findUnique({ where: { installationId } }))
+    ?? (await client.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: host.id }, { nodeId: host.nodeId }] } }));
+  if (existing) {
+    return client.orcaInstance.update({
+      where: { id: existing.id },
+      data: {
+        nodeId: host.nodeId,
+        legacyHostId: host.id,
+        name: host.name,
+        platform: host.platform,
+        authority: "bridge",
+        protocolVersion: existing.protocolVersion >= 3 ? existing.protocolVersion : 2,
+        agentsJson: host.agentsJson,
+        lastHeartbeatAt: existing.protocolVersion >= 3 ? existing.lastHeartbeatAt : host.lastSeenAt,
+      },
+    });
+  }
+  return client.orcaInstance.create({
+    data: {
+      installationId,
+      nodeId: host.nodeId,
+      legacyHostId: host.id,
+      name: host.name,
+      platform: host.platform,
+      authority: "bridge",
+      protocolVersion: 2,
+      agentsJson: host.agentsJson,
+      lastHeartbeatAt: host.lastSeenAt,
+      createdAt: now,
+    },
+  });
+}
+
+/** 把一台 legacy Host 的 repo/bot/session 投影为 v3 native 事实行；重复调用幂等。 */
+export async function projectLegacyHostToNative(
+  client: DbClient,
+  host: { id: string; nodeId: string },
+  instance: { id: string },
+  now = new Date(),
+) {
+  const repos = await client.orcaRepo.findMany({ where: { hostId: host.id } });
+  for (const repo of repos) {
+    const remotes = arr(repo.remotesJson)
+      .map((x) => x as { name?: unknown; url?: unknown })
+      .filter((x) => typeof x.name === "string" && typeof x.url === "string")
+      .map((x) => ({ name: String(x.name), url: String(x.url) }));
+    const facts = describeSetupRemotes({ orcaProjectId: repo.orcaProjectId, remotes });
+    const commits = arr(repo.recentCommitsJson);
+    const data = {
+      instanceId: instance.id,
+      projectId: undefined,
+      legacyRepoId: repo.id,
+      orcaRepoId: repo.orcaRepoId,
+      orcaProjectId: repo.orcaProjectId,
+      displayName: repo.displayName,
+      kind: repo.kind,
+      localPath: repo.localPath,
+      dirExists: true,
+      remotesJson: JSON.stringify(remotes),
+      canonicalKey: facts.primaryKey,
+      remoteKeysJson: JSON.stringify(facts.remoteKeys),
+      isFork: facts.isFork,
+      forkOfKey: facts.forkOfKey,
+      pushRemoteName: facts.pushRemoteName,
+      pushRemoteKey: facts.pushRemoteKey,
+      currentBranch: repo.currentBranch,
+      defaultBranch: repo.defaultBranch,
+      headSha: null,
+      branchesJson: "[]",
+      rootCommitsJson: "[]",
+      recentCommitsJson: repo.recentCommitsJson,
+      dirtyCount: 0,
+      unpushedBranchesJson: "[]",
+      lastActivityAt: dateOrNull((commits[0] as { committedAt?: unknown } | undefined)?.committedAt) ?? repo.lastSyncedAt,
+      lastInventoryAt: now,
+      removedAt: null,
+    };
+    const existing = repo.id
+      ? await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id } }).catch(() => null)
+      : null;
+    if (existing) await client.orcaHostSetup.update({ where: { id: existing.id }, data });
+    else {
+      await client.orcaHostSetup.upsert({
+        where: { instanceId_orcaRepoId: { instanceId: instance.id, orcaRepoId: repo.orcaRepoId } },
+        create: data,
+        update: { ...data, legacyRepoId: repo.id },
+      });
+    }
+  }
+  await client.orcaBot.updateMany({ where: { hostId: host.id }, data: { instanceId: instance.id } });
+  await client.orcaSession.updateMany({ where: { hostId: host.id, instanceId: null }, data: { instanceId: instance.id } });
+}
+
+async function upsertPeerLink(
+  client: DbClient,
+  input: {
+    fromInstanceId: string;
+    environmentId: string;
+    name: string;
+    reachable: boolean;
+    peerInstanceId?: string | null;
+    now: Date;
+  },
+) {
+  const existing = await client.orcaPeerLink.findUnique({
+    where: { fromInstanceId_environmentId: { fromInstanceId: input.fromInstanceId, environmentId: input.environmentId } },
+  });
+  const data = {
+    name: input.name,
+    reachable: input.reachable,
+    peerInstanceId: input.peerInstanceId ?? existing?.peerInstanceId ?? null,
+    lastProbeAt: input.now,
+    ...(input.reachable ? { lastReachableAt: input.now } : {}),
+  };
+  if (existing) await client.orcaPeerLink.update({ where: { id: existing.id }, data });
+  else await client.orcaPeerLink.create({ data: { fromInstanceId: input.fromInstanceId, environmentId: input.environmentId, ...data } });
+}
+
+async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: string }, lr: { id: string }, result: FoldLegacyResult) {
+  const bindings = await client.projectOrcaBinding.findMany({ where: { repoId: er.id } });
+  for (const b of bindings) {
+    const dup = await client.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: b.projectId, repoId: lr.id } } });
+    if (dup) {
+      if (b.isPrimary && !dup.isPrimary) await client.projectOrcaBinding.update({ where: { id: dup.id }, data: { isPrimary: true } });
+      await client.projectOrcaBinding.delete({ where: { id: b.id } });
+    } else {
+      await client.projectOrcaBinding.update({ where: { id: b.id }, data: { repoId: lr.id } });
+    }
+    result.bindingsMoved++;
+  }
+  await client.taskOrcaRun.updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
+  await client.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
+  const shadowSetup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
+  const authoritySetup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id }, select: { id: true } });
+  if (shadowSetup && authoritySetup) {
+    await client.projectOrcaBinding.updateMany({ where: { defaultHostSetupId: shadowSetup.id }, data: { defaultHostSetupId: authoritySetup.id } });
+  }
+  await client.orcaHostSetup.deleteMany({ where: { legacyRepoId: er.id } });
+  await client.orcaRepo.delete({ where: { id: er.id } });
+  result.reposMoved++;
+}
+
+async function moveBot(client: DbClient, eb: { id: string; orcaBotId: string }, lb: { id: string }, result: FoldLegacyResult) {
+  const mounts = await client.projectOrcaBot.findMany({ where: { botId: eb.id } });
+  for (const m of mounts) {
+    const dup = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: m.projectId, botId: lb.id } } });
+    if (dup) {
+      if (m.isPrimary && !dup.isPrimary) await client.projectOrcaBot.update({ where: { id: dup.id }, data: { isPrimary: true } });
+      await client.projectOrcaBot.delete({ where: { id: m.id } });
+    } else await client.projectOrcaBot.update({ where: { id: m.id }, data: { botId: lb.id } });
+  }
+  await client.taskOrcaRun.updateMany({ where: { assignedBotId: eb.id }, data: { assignedBotId: lb.id } });
+  await client.orcaImThreadBinding.updateMany({ where: { orcaBotId: eb.id }, data: { orcaBotId: lb.id } });
+  await client.orcaSession.updateMany({ where: { botId: eb.id }, data: { botId: lb.id } });
+
+  const evu = await client.orcaBotVirtualUser.findUnique({ where: { botId: eb.id } });
+  if (evu) {
+    const lvu = await client.orcaBotVirtualUser.findUnique({ where: { botId: lb.id } });
+    if (!lvu) await client.orcaBotVirtualUser.update({ where: { id: evu.id }, data: { botId: lb.id } });
+    else {
+      await client.task.updateMany({ where: { assigneeId: evu.userId }, data: { assigneeId: lvu.userId } }).catch(() => {});
+      await client.orcaBotVirtualUser.delete({ where: { id: evu.id } });
+    }
+  }
+
+  const items = await client.orcaBotItem.findMany({ where: { botId: eb.id } });
+  for (const item of items) {
+    const dup = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: lb.id, uid: item.uid } } });
+    if (dup) await client.orcaBotItem.delete({ where: { id: item.id } });
+    else await client.orcaBotItem.update({ where: { id: item.id }, data: { botId: lb.id } });
+  }
+  await client.orcaBot.delete({ where: { id: eb.id } });
+  result.botsMoved++;
+}
+
+async function mergeSessionInto(client: DbClient, es: { id: string }, ls: { id: string }, result: FoldLegacyResult) {
+  await client.taskOrcaRun.updateMany({ where: { sourceSessionId: es.id }, data: { sourceSessionId: ls.id } });
+  await client.taskOrcaRun.updateMany({ where: { planSessionId: es.id }, data: { planSessionId: ls.id } });
+  await client.taskOrcaRun.updateMany({ where: { devSessionId: es.id }, data: { devSessionId: ls.id } });
+  await client.taskOrcaRun.updateMany({ where: { qaSessionId: es.id }, data: { qaSessionId: ls.id } });
+  await client.orcaImThreadBinding.updateMany({ where: { sessionId: es.id }, data: { sessionId: ls.id } });
+  await client.orcaCommand.updateMany({ where: { sessionId: es.id }, data: { sessionId: ls.id } });
+
+  const [eCount, lCount] = await Promise.all([
+    client.orcaSessionEntry.count({ where: { sessionId: es.id } }),
+    client.orcaSessionEntry.count({ where: { sessionId: ls.id } }),
+  ]);
+  if (eCount > lCount) {
+    await client.orcaSessionEntry.deleteMany({ where: { sessionId: ls.id } });
+    await client.orcaSessionEntry.updateMany({ where: { sessionId: es.id }, data: { sessionId: ls.id } });
+  }
+  const e = await client.orcaSession.findUnique({ where: { id: es.id }, select: { sharedProjectId: true, sharedAt: true, sharedById: true } });
+  if (e?.sharedProjectId) {
+    await client.orcaSession.updateMany({
+      where: { id: ls.id, sharedProjectId: null },
+      data: { sharedProjectId: e.sharedProjectId, sharedAt: e.sharedAt, sharedById: e.sharedById },
+    });
+  }
+  await client.orcaSession.delete({ where: { id: es.id } });
+  result.sessionsMerged++;
+}
+
+/** 折叠 v2 环境视角。可在每次 ingest 后重复调用；顺序无关、幂等。 */
+export async function foldLegacyViews(client: DbClient, opts: { now?: Date } = {}): Promise<FoldLegacyResult> {
+  const now = opts.now ?? new Date();
+  const result = zero();
+  const hosts = await client.orcaHost.findMany({
+    include: {
+      repos: { select: { id: true, orcaRepoId: true, repoKey: true } },
+      bots: { select: { id: true, orcaBotId: true, botKey: true } },
+      sessions: { select: { id: true, orcaSessionId: true, sessionKey: true } },
+    },
+    orderBy: [{ kind: "desc" }, { createdAt: "asc" }],
+  });
+
+  const localHosts = hosts.filter((h) => h.kind === "local");
+  const instanceByHostId = new Map<string, { id: string }>();
+  for (const host of localHosts) {
+    const before = (await client.orcaInstance.findUnique({ where: { installationId: `legacy-node:${host.nodeId}` } }))
+      ?? (await client.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: host.id }, { nodeId: host.nodeId }] } }));
+    const inst = await ensureLocalInstance(client, host, now);
+    if (!before) result.instancesCreated++;
+    instanceByHostId.set(host.id, inst);
+    // v3 实例的 native Setup 行比 legacy 兼容投影更完整；折叠只借用它的身份，
+    // 不用 v2 兼容行回写/降级 native facts。
+    if (inst.protocolVersion < 3) await projectLegacyHostToNative(client, host, inst, now);
+  }
+
+  for (const env of hosts.filter((h) => h.kind === "environment")) {
+    const ownerInstance = await client.orcaInstance.findUnique({ where: { nodeId: env.nodeId } });
+    if (!ownerInstance) continue;
+    const envAssets = new Set([...env.repos.map((r) => `r:${r.orcaRepoId}`), ...env.bots.map((b) => `b:${b.orcaBotId}`)]);
+    let authority: (typeof localHosts)[number] | null = null;
+    let authorityScore = 0;
+    let authoritySessionOverlap = -1;
+    const envSessions = new Set(env.sessions.map((x) => x.orcaSessionId));
+    for (const local of localHosts) {
+      if (local.nodeId === env.nodeId) continue;
+      const localAssets = new Set([...local.repos.map((r) => `r:${r.orcaRepoId}`), ...local.bots.map((b) => `b:${b.orcaBotId}`)]);
+      const overlap = [...envAssets].filter((x) => localAssets.has(x)).length;
+      const score = envAssets.size > 0 ? overlap / envAssets.size : 0;
+      const localSessions = new Set(local.sessions.map((x) => x.orcaSessionId));
+      const sessionOverlap = [...envSessions].filter((x) => localSessions.has(x)).length;
+      if (score >= 0.9 && (score > authorityScore || (score === authorityScore && sessionOverlap > authoritySessionOverlap))) {
+        authority = local;
+        authorityScore = score;
+        authoritySessionOverlap = sessionOverlap;
+      }
+    }
+
+    const envIsEmpty = env.repos.length === 0 && env.bots.length === 0 && env.sessions.length === 0;
+    if (!authority && !envIsEmpty) {
+      const installationId = `peer-view:${env.nodeId}:${env.orcaHostId}`;
+      const provisional = await client.orcaInstance.upsert({
+        where: { installationId },
+        create: { installationId, name: env.name, platform: env.platform, authority: "peer_view", protocolVersion: 2 },
+        update: { name: env.name, platform: env.platform },
+      });
+      result.peerViewInstances++;
+      await projectLegacyHostToNative(client, env, provisional, now);
+      await upsertPeerLink(client, {
+        fromInstanceId: ownerInstance.id,
+        environmentId: env.orcaHostId,
+        name: env.name,
+        reachable: env.online,
+        peerInstanceId: provisional.id,
+        now,
+      });
+      result.peerLinksUpserted++;
+      continue;
+    }
+
+    const targetInstance = authority ? instanceByHostId.get(authority.id) : null;
+    await upsertPeerLink(client, {
+      fromInstanceId: ownerInstance.id,
+      environmentId: env.orcaHostId,
+      name: env.name,
+      reachable: env.online,
+      peerInstanceId: authority ? (targetInstance?.id ?? null) : null,
+      now,
+    });
+    result.peerLinksUpserted++;
+
+    if (authority && targetInstance) {
+      for (const er of env.repos) {
+        const lr = authority.repos.find((r) => r.orcaRepoId === er.orcaRepoId);
+        if (lr) await moveRepo(client, er, lr, result);
+        else {
+          await client.orcaRepo.update({ where: { id: er.id }, data: { hostId: authority.id, repoKey: `${authority.hostKey}:${er.orcaRepoId}` } });
+          // peer_view 阶段投出的 native Setup 不能随临时实例级联丢失；跟随 legacy repo 并入权威实例。
+          await client.orcaHostSetup.updateMany({ where: { legacyRepoId: er.id }, data: { instanceId: targetInstance.id } });
+          result.reposMoved++;
+        }
+      }
+      for (const eb of env.bots) {
+        const lb = authority.bots.find((b) => b.orcaBotId === eb.orcaBotId);
+        if (lb) await moveBot(client, eb, lb, result);
+        else {
+          await client.orcaBot.update({ where: { id: eb.id }, data: { hostId: authority.id, botKey: `${authority.hostKey}:${eb.orcaBotId}`, instanceId: targetInstance.id } });
+          result.botsMoved++;
+        }
+      }
+      for (const es of env.sessions) {
+        const ls = authority.sessions.find((s) => s.orcaSessionId === es.orcaSessionId);
+        if (ls) await mergeSessionInto(client, es, ls, result);
+        else {
+          await client.orcaSession.update({
+            where: { id: es.id },
+            data: { hostId: authority.id, sessionKey: `${authority.hostKey}:${es.orcaSessionId}`, instanceId: targetInstance.id },
+          });
+          result.sessionsReparented++;
+        }
+      }
+      await client.orcaCommand.updateMany({
+        where: { hostId: env.id, status: "QUEUED" },
+        data: { hostId: authority.id, nodeId: authority.nodeId, targetInstanceId: targetInstance.id },
+      });
+      result.hostsFolded++;
+    }
+
+    await client.orcaInstance.deleteMany({ where: { installationId: `peer-view:${env.nodeId}:${env.orcaHostId}`, authority: "peer_view" } });
+    await client.orcaHost.delete({ where: { id: env.id } });
+  }
+
+  await reconcileAndPersistProjects(client);
+  return result;
+}
+
+/** 管理员手动触发「一键重整/清理旧视角残留」，写审计后返回折叠计数。 */
+export async function reorganizeLegacyViews(client: DbClient, user: OrcaActor, opts: { now?: Date } = {}) {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, "orca_hosts_reorganize");
+  const result = await foldLegacyViews(client, opts);
+  await audit(client, {
+    entityType: "orca_host",
+    entityId: "reorganize",
+    action: "reorganize",
+    detail: `一键重整旧视角：folded=${result.hostsFolded}, repos=${result.reposMoved}, bots=${result.botsMoved}, sessions=${result.sessionsMerged + result.sessionsReparented}, peerLinks=${result.peerLinksUpserted}`,
+    userId: user.id,
+  });
+  return result;
+}

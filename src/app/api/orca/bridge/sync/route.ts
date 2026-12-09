@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { invalidateOrcaCatalogCache } from "@/lib/im/orca-catalog-service";
 import { authenticateBridgeNode, ingestBridgeSync, MAX_BRIDGE_SYNC_BYTES } from "@/lib/orca/bridge";
+import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +39,10 @@ export async function POST(req: NextRequest) {
     } catch {
       throw new OrcaPluginError(400, "invalid_json", "同步请求体不是合法的 JSON");
     }
-    const stats = await ingestBridgeSync(db, node, body);
+    const stats =
+      body && typeof body === "object" && !Array.isArray(body) && (body as { protocolVersion?: unknown }).protocolVersion === 3
+        ? await ingestBridgeSyncV3(db, node, body)
+        : await ingestBridgeSync(db, node, body);
     if (stats.catalogSnapshotsUpdated > 0) invalidateOrcaCatalogCache();
     return Response.json({ ok: true, ...stats }, { status: 200, headers: { "Cache-Control": "no-store" } });
   } catch (err) {

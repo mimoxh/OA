@@ -91,6 +91,22 @@ export function sanitizeOrcaJsonValue(val: unknown): unknown {
   return val;
 }
 
+
+const FORBIDDEN_BRIDGE_PAYLOAD_KEYS = new Set(["prompt", "precheck", "webhookUrl", "email", "command", "pid", "processName", "path"]);
+
+/** 递归删除 Bridge 上行严禁持久化的字段名（值再敏感也不入库，连键名都不保留）。 */
+export function stripForbiddenBridgePayloadKeys<T>(val: T): T {
+  if (Array.isArray(val)) return val.map((x) => stripForbiddenBridgePayloadKeys(x)) as T;
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (!FORBIDDEN_BRIDGE_PAYLOAD_KEYS.has(k)) out[k] = stripForbiddenBridgePayloadKeys(v);
+    }
+    return out as T;
+  }
+  return val;
+}
+
 // ── Blocker 1 防线：Git 分支名、安全标识符与 PR 编号严格校验 ──
 
 const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;

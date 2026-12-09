@@ -87,4 +87,16 @@ describe("v3 describeSetupRemotes", () => {
     assert.equal(out.pushRemoteKey, "github:mimoxh/oa");
     assert.equal(out.isFork, false);
   });
+  it("fork fallback 过滤与 upstream 同 key 的 pushable remote", () => {
+    const r = describeSetupRemotes({
+      remotes: [
+        { name: "mine", url: "git@github.com:gopkg-dev/damail.git" },
+        { name: "upstream", url: "git@github.com:gopkg-dev/damail.git" },
+      ],
+    });
+    assert.equal(r.isFork, true);
+    assert.equal(r.pushRemoteName, null);
+    assert.equal(r.pushRemoteKey, null);
+  });
+
 });

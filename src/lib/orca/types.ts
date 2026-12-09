@@ -106,6 +106,13 @@ export const ORCA_COMMAND_TYPES = [
   "task.changes_requested",
   "task.merge_requested",
   "task.cancel_requested",
+  "task.bot_led_handoff",
+  "bot.start_topic",
+  "worktree.launch_agent",
+  "setup.create_checkout",
+  "worker.stop",
+  "worker.retry",
+  "worker.send",
 ] as const;
 export type OrcaCommandType = (typeof ORCA_COMMAND_TYPES)[number];
 
