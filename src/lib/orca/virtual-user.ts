@@ -10,6 +10,7 @@
  */
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { canViewProject } from "@/lib/pms/access";
 import {
@@ -312,6 +313,7 @@ export async function getProjectOrcaDispatchOptions(
             roleTag: true,
             specialty: true,
             paused: true,
+            instanceId: true,
           },
         },
       },
@@ -337,11 +339,29 @@ export async function getProjectOrcaDispatchOptions(
     });
   }
 
+  const primaryBinding = bindings[0];
+  const primaryBot = projectBots[0]?.bot;
+  let hostOptions: ProjectOrcaDispatchOptionsDTO["hostOptions"] = [];
+  if (primaryBinding) {
+    try {
+      const resolved = await resolveDispatchHostSetup(client, {
+        binding: primaryBinding,
+        legacyRepoId: primaryBinding.repoId,
+        botInstanceId: primaryBot?.instanceId ?? null,
+        baseBranch: primaryBinding.targetBranch || primaryBinding.repo.defaultBranch || primaryBinding.repo.currentBranch || "main",
+      });
+      hostOptions = resolved.options;
+    } catch {
+      hostOptions = [];
+    }
+  }
+
   return {
     enabled: true,
     bound: true,
     canDispatch,
     projectId,
+    hostOptions,
     repos: bindings.map((b) => ({
       id: b.repo.id,
       displayName: b.repo.displayName,

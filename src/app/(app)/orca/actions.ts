@@ -290,3 +290,41 @@ export async function retryOrcaRunAction(taskId: string) {
     return res;
   });
 }
+
+// Orca v3 write actions
+import { decideSuggestion, mergeProjects, renameProject, splitSetup } from "@/lib/orca/v3/projects";
+import { enqueueBotTopic, enqueueCreateCheckout, enqueueLaunchWorkspace, enqueueWorkerAction } from "@/lib/orca/v3/write-actions";
+import { reviewQaNeedsReview } from "@/lib/orca/task-loop";
+
+export async function mergeLogicalProjectsAction(input: { setupRefA: string; setupRefB: string }) {
+  return runAction("orca:admin", async (user) => { const r = await mergeProjects(db, user, input.setupRefA, input.setupRefB); revalidateOrca(); return r; });
+}
+export async function splitLogicalSetupAction(setupRef: string) {
+  return runAction("orca:admin", async (user) => { const r = await splitSetup(db, user, setupRef); revalidateOrca(); return r; });
+}
+export async function renameLogicalProjectAction(projectId: string, name: string | null) {
+  return runAction("orca:admin", async (user) => { const r = await renameProject(db, user, projectId, name); revalidateOrca(); return r; });
+}
+export async function decideProjectSuggestionAction(suggestionId: string, decision: "ACCEPT" | "IGNORE") {
+  return runAction("orca:admin", async (user) => { const r = await decideSuggestion(db, user, suggestionId, decision); revalidateOrca(); return r; });
+}
+export async function createLogicalCheckoutAction(projectId: string, input: { instanceId: string; cloneUrl: string; destination: string; folderName?: string; displayName?: string }) {
+  return runAction("orca:admin", async (user) => enqueueCreateCheckout(db, user, projectId, input));
+}
+export async function launchLogicalWorkspaceAction(projectId: string, input: { hostSetupId: string; prompt: string; baseBranch?: string; agent?: string; name?: string }) {
+  return runAction("orca:admin", async (user) => enqueueLaunchWorkspace(db, user, projectId, input));
+}
+export async function startBotTopicAction(botId: string, input: { subject: string; body: string }) {
+  return runAction("orca:admin", async (user) => enqueueBotTopic(db, user, botId, input));
+}
+export async function workerAction(dispatchId: string, action: "stop" | "retry" | "send", input: { message?: string } = {}) {
+  return runAction("orca:admin", async (user) => enqueueWorkerAction(db, user, dispatchId, action, input));
+}
+export async function reviewQaNeedsReviewAction(taskId: string, input: { decision: "PASS" | "BLOCK"; note?: string }) {
+  return runAction("pms:view", async (user) => {
+    const res = await reviewQaNeedsReview(db, user, taskId, input);
+    revalidatePath("/pms", "layout");
+    revalidatePath(`/pms/tasks/${taskId}`);
+    return res;
+  });
+}

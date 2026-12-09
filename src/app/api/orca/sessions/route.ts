@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { assertOrcaPluginEnabled, orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
-import { listSessions } from "@/lib/orca/service";
+import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 
 export const dynamic = "force-dynamic";
 
@@ -15,8 +15,9 @@ export async function GET(req: NextRequest) {
     const scope = sp.get("scope");
     const limit = Number(sp.get("limit") || "40");
     const offset = Number(sp.get("offset") || "0");
-    const data = await listSessions(db, user, {
+    const data = await listV3Sessions(db, user, {
       q: sp.get("q") || undefined,
+      cursor: sp.get("cursor") || undefined,
       botId: sp.get("botId") || undefined,
       repoId: sp.get("repoId") || undefined,
       hostId: sp.get("hostId") || undefined,

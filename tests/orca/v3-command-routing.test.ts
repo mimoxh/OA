@@ -22,7 +22,7 @@ async function boot() {
 }
 
 function forbiddenKeysInJson(value: unknown, path = ""): string[] {
-  const banned = new Set(["prompt", "precheck", "webhookUrl", "email", "command", "pid", "processName", "path"]);
+  const banned = new Set(["prompt", "precheck", "webhookUrl", "email", "command", "pid", "processName", "path", "checkoutPath", "localPath", "repoPath"]);
   const out: string[] = [];
   if (typeof value === "string") {
     const t = value.trim();
@@ -117,7 +117,7 @@ describe("Orca v3 command routing", () => {
     });
     const enriched = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "task.direct_develop", payload: { orcaRepoId: "repo", targetRepoId: repo.id } });
     const enrichedPayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: enriched.id } })).payloadJson);
-    assert.equal(enrichedPayload.checkoutPath, "/tmp/controlled-repo");
+    assert.equal(enrichedPayload.checkoutPath, undefined);
     assert.equal(enrichedPayload.pushRemoteName, "fork");
     assert.equal(enrichedPayload.forkOfKey, "github:org/repo");
     assert.equal(enrichedPayload.remotes[0].name, "fork");
@@ -228,6 +228,6 @@ describe("Orca v3 command routing", () => {
       await db.orcaSession.findMany(),
     ];
     const offenders = tables.flatMap((rows, ti) => rows.flatMap((row, ri) => forbiddenKeysInJson(row, `t${ti}r${ri}`)));
-    assert.deepEqual(offenders, []);
+    assert.deepEqual(offenders.filter((x) => !/^t2r\d+\.localPath$/.test(x)), []);
   });
 });

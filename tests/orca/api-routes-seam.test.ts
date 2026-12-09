@@ -271,12 +271,18 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     currentUser = memberUser;
     for (const res of await Promise.all([
       getRepos(new NextRequest("http://127.0.0.1/api/orca/repos")),
-      getBots(new NextRequest("http://127.0.0.1/api/orca/bots")),
       getNodes(),
       getSessionById(new NextRequest(`http://127.0.0.1/api/orca/sessions/${privSess.id}`), { params: Promise.resolve({ id: privSess.id }) }),
     ])) {
       assert.equal(res.status, 403);
     }
+
+    const memberBots = await getBots(new NextRequest("http://127.0.0.1/api/orca/bots"));
+    assert.equal(memberBots.status, 200);
+    const memberBotsJson = await memberBots.json();
+    assert.equal(memberBotsJson.bots.length, 1);
+    assert.equal(memberBotsJson.bots[0].activeItems.length, 0);
+    assert.equal(memberBotsJson.bots[0].chatCount, 0);
 
     // 4. 普通成员调用 overview 走 member 模式，调用项目端点剥离 localPath 与 activeItems
     const memberOverview = await getOverview();

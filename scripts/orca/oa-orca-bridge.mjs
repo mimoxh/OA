@@ -3144,7 +3144,28 @@ async function v3StartTopicLike(cmd, deps, kind) {
   const botId = assertSafeOrcaIdentifier(assertNotOptionLike(p.orcaBotId || p.botId, "orcaBotId"), "orcaBotId");
   const envArgs = commandEnvArgs(cmd);
   const subject = sanitizeOrcaText(String(p.subject || p.title || (kind === "handoff" ? "OA 任务交接" : "OA 话题"))).slice(0, 160);
-  const body = wrapUntrustedTaskData(String(p.body || p.prompt || p.message || p.requirement || ""));
+  let bodyText = String(p.body || p.prompt || p.message || p.requirement || "");
+  let bodyIsWrapped = false;
+  if (kind === "handoff" && deps.ctxConfig?.url && deps.ctxConfig?.token && p.taskId) {
+    const ctxRes = await getJson(`${deps.ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(String(p.taskId))}/context?commandId=${encodeURIComponent(String(cmd.id || ""))}`, {
+      token: deps.ctxConfig.token,
+      fetchImpl: deps.fetchImpl ?? globalThis.fetch,
+    });
+    if (!ctxRes.ok) throw new Error(`拉取 BOT_LED 任务上下文失败：${sanitizeOrcaText(ctxRes.error)}`);
+    const attachmentLines = Array.isArray(ctxRes.data?.attachments) && ctxRes.data.attachments.length
+      ? ["", "## 任务附件索引（正文不落地；如需内容由 OA 研发链路另行受控拉取）", ...ctxRes.data.attachments.map((a) => `- ${sanitizeOrcaText(a.fileName)} (${a.mimeType}, ${a.size} bytes)`)]
+      : [];
+    bodyText = [
+      `请作为该项目的 coordinator Bot 接管此 OA 研发任务：先拆解需求、协调实施，并通过工作项向负责人汇报/提问。`,
+      `目标仓库 ID：${sanitizeOrcaText(String(p.orcaRepoId || ""))}；基线分支：${sanitizeOrcaText(String(p.baseBranch || "main"))}。`,
+      "",
+      "## OA 任务完整上下文",
+      formatTaskContextForPrompt(ctxRes.data, []),
+      ...attachmentLines,
+    ].join("\n");
+    bodyIsWrapped = true;
+  }
+  const body = bodyIsWrapped ? bodyText : wrapUntrustedTaskData(bodyText);
   const tmp = writeTempPromptFile(kind === "handoff" ? "bot-handoff" : "bot-topic", body);
   try {
     const args = ["orchestration", "send", "--to", `bot:${botId}`, "--chat", "new", "--type", kind, "--subject", subject, "--body-file", tmp.filePath, ...envArgs, "--json"];
@@ -3199,6 +3220,20 @@ async function v3SimpleCommand(cmd, deps) {
       tmp.cleanup();
     }
   }
+  if (cmd.commandType === "bot_item.reply") {
+    const itemUid = safeId(p.botItemUid || p.itemUid || p.uid, "botItemUid");
+    const tmp = writeTempPromptFile("bot-item-reply", wrapUntrustedTaskData(String(p.body || p.text || p.message || p.decision || "")));
+    try {
+      const res = await deps.runOrca([
+        "bot", "item", "set", itemUid, "--comment-file", tmp.filePath,
+        ...envArgs, "--json",
+      ], 45_000);
+      if (!res.ok) throw new Error(`回复 Bot 工作项失败：${sanitizeOrcaText(res.error)}`);
+      return { replied: true, botItemUid: itemUid };
+    } finally {
+      tmp.cleanup();
+    }
+  }
   if (cmd.commandType === "worktree.launch_agent") {
     const repoId = safeId(p.orcaRepoId || p.repoId, "orcaRepoId");
     const branch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
@@ -3232,6 +3267,18 @@ async function v3SimpleCommand(cmd, deps) {
   throw new Error(`v3 引擎不支持的指令类型：${cmd.commandType}`);
 }
 
+async function resolveEngineCheckoutPath(cmd, deps, repoId) {
+  const setup = await resolveVerifiedRepoSetup(deps.runOrca, commandEnvArgs(cmd), repoId);
+  const localPath = setup?.path || setup?.localPath;
+  if (!localPath) throw new Error(`受控仓库 ${repoId} 缺少本地 checkout 路径`);
+  return String(localPath);
+}
+
+async function trustedRepoRemotes(deps, checkoutPath) {
+  const gi = await (deps.collectLocalGitInfo ?? collectLocalGitInfo)(String(checkoutPath), { exec: deps.exec });
+  return Array.isArray(gi.remotes) ? gi.remotes : [];
+}
+
 async function engineInitiate(cmd, deps, cp, runtime) {
   const p = cmd.payload || {};
   const envArgs = commandEnvArgs(cmd);
@@ -3240,7 +3287,7 @@ async function engineInitiate(cmd, deps, cp, runtime) {
   const baseBranch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
   const workBranch = cp.workBranch || assertSafeGitBranchName(p.workBranch || makeSafeSlug(`oa-${p.taskCode || p.taskId || cmd.id}`, "oa-task"), "工作分支");
   const pushRemoteName = cp.pushRemoteName || (p.pushRemoteName ? assertSafeRemoteName(p.pushRemoteName) : null);
-  const checkoutPath = p.checkoutPath || p.localPath || p.repoPath || null;
+  const checkoutPath = await resolveEngineCheckoutPath(cmd, deps, safeRepoId);
   const devAgent = assertSafeOrcaIdentifier(p.botAgent || p.agent || "antigravity", "botAgent");
 
   cp.step = cp.step || "fetch";
@@ -3472,15 +3519,19 @@ async function enginePushAndPr(cmd, deps, cp, runtime) {
   const pushRemoteName = cp.pushRemoteName || (p.pushRemoteName ? assertSafeRemoteName(p.pushRemoteName) : null);
   if (!pushRemoteName) throw new Error("缺少安全的 pushRemoteName，已拒绝推送");
   if (pushRemoteName === "upstream") throw new Error("禁止向 upstream 推送");
-  const repoPath = runtime.worktreePath || resolveLocalWorktreeHandle(deps.statePath, cp.worktreeHandle, deps.memoryHandles) || p.checkoutPath || p.localPath || p.repoPath;
+  const checkoutPath = await resolveEngineCheckoutPath(cmd, deps, assertSafeOrcaIdentifier(p.orcaRepoId || p.targetRepoId || p.repoId, "orcaRepoId"));
+  const repoPath = runtime.worktreePath || resolveLocalWorktreeHandle(deps.statePath, cp.worktreeHandle, deps.memoryHandles) || checkoutPath;
   if (!repoPath) throw new Error("无法确定本地工作区路径");
-  let remotes = Array.isArray(p.remotes) ? p.remotes.map((r) => parseGitRemoteUrl(r.name, r.url)) : [];
-  if (!remotes.length) {
-    const gi = await (deps.collectLocalGitInfo ?? collectLocalGitInfo)(String(repoPath), { exec: deps.exec });
-    remotes = gi.remotes || [];
+  const remotes = await trustedRepoRemotes(deps, checkoutPath);
+  const selected = remotes.find((r) => r.name === pushRemoteName) || null;
+  if (!selected) throw new Error(`pushRemoteName ${pushRemoteName} 不存在于本地 git remote，已拒绝推送`);
+  const selectedKey = canonicalRemoteKeyApprox(selected);
+  for (const remote of remotes) {
+    if (remote.name === "upstream" && selectedKey && canonicalRemoteKeyApprox(remote) === selectedKey) {
+      throw new Error("pushRemoteName 的 canonical key 与本地 upstream（上游）相同，已拒绝推送");
+    }
   }
-  const selected = remotes.find((r) => r.name === pushRemoteName) || parseGitRemoteUrl(pushRemoteName, p.pushRemoteUrl || "");
-  if (p.forkOfKey && canonicalRemoteKeyApprox(selected) === String(p.forkOfKey).toLowerCase()) throw new Error("pushRemoteName 指向上游 forkOfKey，已拒绝推送");
+  if (p.forkOfKey && selectedKey === String(p.forkOfKey).toLowerCase()) throw new Error("pushRemoteName 指向上游 forkOfKey，已拒绝推送");
 
   await deps.saveCheckpoint(cp, "FINALIZE", `正在推送 ${workBranch} 到 ${pushRemoteName}…`);
   const push = await deps.exec("git", ["-C", String(repoPath), "push", "-u", pushRemoteName, `refs/heads/${workBranch}:refs/heads/${workBranch}`], 60_000);

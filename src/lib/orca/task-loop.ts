@@ -26,10 +26,9 @@ import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
-import { canEditTask, canViewTask, taskAudienceIds } from "@/lib/pms/task-access";
+import { canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
-import { publish } from "@/lib/realtime/publish";
 import { audit, notify } from "@/lib/services/notify";
 import { getStorage } from "@/lib/storage";
 import {
@@ -86,6 +85,9 @@ import {
   type TaskOrcaRunDTO,
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
+import { publishTaskRunEvent } from "./task-run-events";
+import { enqueueBotItemReply } from "./v3/bot-led";
+import { resolveDispatchHostSetup } from "./v3/dispatch-host";
 
 const MAX_DOC_CONTENT_CHARS = 20_000;
 const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
@@ -98,33 +100,6 @@ const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
   "MERGING",
 ]);
 
-async function publishTaskRunEvent(
-  client: DbClient,
-  taskId: string,
-  projectId: string,
-  status: string,
-  statusText: string | null,
-) {
-  try {
-    const userIds = await taskAudienceIds(client, taskId);
-    if (!userIds.length) return;
-    await publish([
-      {
-        userIds,
-        event: {
-          type: "orca.run.updated",
-          taskId,
-          projectId,
-          status,
-          statusText,
-          at: new Date().toISOString(),
-        },
-      },
-    ]);
-  } catch {
-    // 实时推送失败不影响业务提交
-  }
-}
 
 async function resolveProjectActorUserNames(client: DbClient, userIds: readonly (string | null | undefined)[]) {
   const unique = [...new Set(userIds.filter((x): x is string => !!x))];
@@ -296,6 +271,9 @@ const dispatchTaskSchema = z.object({
   taskId: z.string().min(1),
   targetRepoId: z.string().min(1).optional(),
   assignedBotId: z.string().min(1).optional(),
+  hostSetupId: z.string().min(1).optional(),
+  pushRemoteName: z.string().trim().max(120).optional(),
+  workMode: z.enum(["WORKER_DIRECT", "BOT_LED"]).optional(),
   baseBranch: z.string().trim().max(120).optional(),
   executionMode: z.enum(ORCA_EXECUTION_MODES).optional(),
   acceptanceNotes: z.string().trim().max(4000).nullish(),
@@ -408,7 +386,6 @@ export async function dispatchTaskToOrca(
   }
 
   const repo = chosenBinding.repo;
-  const bot = chosenProjectBot.bot;
   const rawBaseBranch = v.baseBranch?.trim() || chosenBinding.targetBranch || repo.defaultBranch || repo.currentBranch || "main";
   let baseBranch: string;
   try {
@@ -417,6 +394,21 @@ export async function dispatchTaskToOrca(
     throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "基线分支名不合法");
   }
   const executionMode: OrcaExecutionMode = v.executionMode ?? normalizeExecutionMode(chosenBinding.defaultExecutionMode);
+  const workMode = v.workMode ?? chosenBinding.defaultWorkMode ?? "WORKER_DIRECT";
+  const leadBot = chosenBinding.leadBotId ? projectBots.find((pb) => pb.botId === chosenBinding.leadBotId)?.bot : null;
+  if (workMode === "BOT_LED" && (!leadBot || normalizeBotRoleTag(leadBot.roleTag) !== "coordinator")) {
+    throw new OrcaPluginError(400, "lead_bot_required", "BOT_LED 模式要求项目绑定一位 coordinator 角色的 lead Bot");
+  }
+  const bot = workMode === "BOT_LED" && leadBot ? leadBot : chosenProjectBot.bot;
+  const hostResolution = await resolveDispatchHostSetup(client, {
+    binding: chosenBinding,
+    legacyRepoId: repo.id,
+    botInstanceId: bot.instanceId,
+    requestedHostSetupId: v.hostSetupId ?? null,
+    requestedPushRemoteName: v.pushRemoteName ?? null,
+    baseBranch,
+  });
+  const effectivePushRemoteName = hostResolution.pushRemoteName ?? chosenBinding.pushRemoteName ?? null;
   const acceptanceNotes = sanitizeOrcaOptional(v.acceptanceNotes?.trim() || null);
 
   // Blocker 3 防线 A：严禁通过普通 dispatch 静默覆写待拍板/活跃/已合并的 TaskOrcaRun
@@ -491,6 +483,11 @@ export async function dispatchTaskToOrca(
       targetRepoId: repo.id,
       assignedBotId: bot.id,
       baseBranch,
+      workMode,
+      orcaProjectRefId: hostResolution.setup.projectId,
+      targetHostSetupId: hostResolution.setup.id,
+      targetInstanceId: hostResolution.setup.instanceId,
+      pushRemoteName: effectivePushRemoteName,
       executionMode,
       acceptanceNotes,
       includeDocsAndAttachments: v.includeDocsAndAttachments,
@@ -505,6 +502,11 @@ export async function dispatchTaskToOrca(
       targetRepoId: repo.id,
       assignedBotId: bot.id,
       baseBranch,
+      workMode,
+      orcaProjectRefId: hostResolution.setup.projectId,
+      targetHostSetupId: hostResolution.setup.id,
+      targetInstanceId: hostResolution.setup.instanceId,
+      pushRemoteName: effectivePushRemoteName,
       executionMode,
       acceptanceNotes,
       includeDocsAndAttachments: v.includeDocsAndAttachments,
@@ -541,11 +543,13 @@ export async function dispatchTaskToOrca(
 
   let commandId: string | null = null;
   if (v.startNow) {
-    const commandType = executionMode === "PLAN_FIRST" ? "task.plan_requested" : "task.direct_develop";
+    const commandType = workMode === "BOT_LED" ? "task.bot_led_handoff" : executionMode === "PLAN_FIRST" ? "task.plan_requested" : "task.direct_develop";
+    const enqueueTargetInstanceId = workMode === "BOT_LED" ? bot.instanceId : hostResolution.setup.instanceId;
+    const targetHost = workMode === "BOT_LED" ? bot.host : repo.host;
     const cmd = await enqueueOrcaCommand(client, {
-      nodeId: repo.host.nodeId,
-      targetInstanceId: (await resolveCommandTarget(client, { repoId: repo.id })).instanceId,
-      hostId: repo.host.id,
+      nodeId: targetHost.nodeId,
+      targetInstanceId: enqueueTargetInstanceId ?? (await resolveCommandTarget(client, { repoId: repo.id })).instanceId,
+      hostId: targetHost.id,
       projectId: task.projectId,
       taskId: task.id,
       commandType,
@@ -555,8 +559,11 @@ export async function dispatchTaskToOrca(
         taskCode: taskCode(task),
         projectId: task.projectId,
         targetRepoId: repo.id,
-        orcaRepoId: repo.orcaRepoId,
+        orcaRepoId: hostResolution.setup.orcaRepoId,
         repoDisplayName: repo.displayName,
+        hostSetupId: hostResolution.setup.id,
+        hostName: hostResolution.options.find((o) => o.setupId === hostResolution.setup.id)?.instanceName,
+        workMode,
         baseBranch,
         assignedBotId: bot.id,
         orcaBotId: bot.orcaBotId,
@@ -564,9 +571,11 @@ export async function dispatchTaskToOrca(
         botAgent: bot.agent,
         executionMode,
         enableQaReview: chosenBinding.enableQaReview,
-        pushRemoteName: chosenBinding.pushRemoteName ?? undefined,
+        pushRemoteName: effectivePushRemoteName ?? undefined,
         qaAgent: chosenBinding.qaAgent ?? undefined,
         qaModel: chosenBinding.qaModel ?? undefined,
+        subject: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id})` : undefined,
+        body: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id})\n\n${sanitizeOrcaText(task.title)}` : undefined,
         includeDocsAndAttachments: v.includeDocsAndAttachments,
         acceptanceNotes,
         sourceSessionId: run.sourceSessionId,
@@ -755,6 +764,18 @@ export async function submitPlanFeedback(
     },
   });
 
+  if (run.workMode === "BOT_LED") {
+    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "feedback", text: bodyMd, wakeFetch: opts.wakeFetch });
+    await audit(client, {
+      entityType: "orca_task_run",
+      entityId: task.id,
+      action: "feedback_plan",
+      detail: `提交任务 ${taskCode(task)} BOT_LED 工作项反馈意见`,
+      userId: user.id,
+    });
+    return { commandId: reply.commandId, status: "QUEUED" };
+  }
+
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
     targetInstanceId: (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
@@ -861,6 +882,19 @@ export async function approvePlanAndDevelop(
       actorUserId: user.id,
     },
   });
+
+  if (run.workMode === "BOT_LED") {
+    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "approve", text: bodyMd, wakeFetch: opts.wakeFetch });
+    await audit(client, {
+      entityType: "orca_task_run",
+      entityId: task.id,
+      action: "approve_plan",
+      detail: `拍板确认任务 ${taskCode(task)} BOT_LED 工作项决策`,
+      userId: user.id,
+    });
+    await queueTaskChanged(client, [task.id]);
+    return { commandId: reply.commandId, status: "QUEUED" };
+  }
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: run.targetRepo.host.nodeId,
@@ -1047,6 +1081,117 @@ export async function requestBotConsult(
   return { commandId: cmd.id, runId: run.id };
 }
 
+
+// ── 4.1 QA NEEDS_REVIEW 人工复核 ──
+
+const qaReviewSchema = z.object({
+  decision: z.enum(["PASS", "BLOCK"]),
+  note: z.string().trim().max(4000).optional(),
+});
+
+export async function reviewQaNeedsReview(
+  client: DbClient,
+  user: OrcaActor,
+  taskId: string,
+  rawInput: z.input<typeof qaReviewSchema>,
+  opts: { wakeFetch?: typeof fetch } = {},
+): Promise<{ commandId: string | null; status: OrcaRunStatus }> {
+  const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "qaReview");
+  if (run.status !== "QA_REVIEWING" || run.qaVerdict !== "NEEDS_REVIEW") {
+    throw new OrcaPluginError(409, "invalid_state", "当前运行不处于 QA 人工复核状态");
+  }
+  const parsed = qaReviewSchema.safeParse(rawInput);
+  if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", "复核决定必须为 PASS 或 BLOCK");
+  const note = sanitizeOrcaOptional(parsed.data.note ?? null);
+  const now = new Date();
+
+  if (parsed.data.decision === "PASS") {
+    await client.taskOrcaRun.update({
+      where: { id: run.id },
+      data: { qaVerdict: "PASS", qaSummary: note ?? run.qaSummary, status: "QUEUED", statusText: "QA 人工复核通过，继续推送分支并创建/更新 PR…", statusUpdatedAt: now, lastError: null },
+    });
+    const rawCheckpoint = safeJsonObject(run.checkpointJson) ?? undefined;
+    const checkpoint = rawCheckpoint
+      ? { ...rawCheckpoint, step: (rawCheckpoint as { step?: unknown }).step === "complete" ? "push" : (rawCheckpoint as { step?: unknown }).step }
+      : undefined;
+    const cmd = await enqueueOrcaCommand(client, {
+      nodeId: run.targetRepo.host.nodeId,
+      targetInstanceId: run.targetInstanceId ?? (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
+      hostId: run.targetRepo.host.id,
+      projectId: run.projectId,
+      taskId: task.id,
+      commandType: "task.develop_approved",
+      payload: {
+        runId: run.id,
+        taskId: task.id,
+        taskCode: taskCode(task),
+        projectId: run.projectId,
+        targetRepoId: run.targetRepoId,
+        orcaRepoId: run.targetRepo.orcaRepoId,
+        repoDisplayName: run.targetRepo.displayName,
+        baseBranch: run.baseBranch,
+        workBranch: run.workBranch,
+        resumeFinalize: true,
+        checkpoint,
+        assignedBotId: run.assignedBotId,
+        orcaBotId: run.assignedBot.orcaBotId,
+        botName: run.assignedBot.name,
+        botAgent: run.assignedBot.agent,
+        enableQaReview: binding?.enableQaReview ?? true,
+        pushRemoteName: run.pushRemoteName ?? binding?.pushRemoteName ?? undefined,
+        qaAgent: binding?.qaAgent ?? undefined,
+        qaModel: binding?.qaModel ?? undefined,
+      },
+      requestedById: user.id,
+      wakeFetch: opts.wakeFetch,
+    });
+    if (checkpoint) {
+      await client.orcaCommand.update({ where: { id: cmd.id }, data: { checkpointJson: JSON.stringify(redactJsonValue(checkpoint)), phase: "FINALIZE" } });
+    }
+    await client.taskOrcaEvent.create({ data: { runId: run.id, kind: "qa_review", title: "QA 人工复核通过", bodyMarkdown: note, actorUserId: user.id } });
+    await audit(client, { entityType: "orca_task_run", entityId: task.id, action: "qa_review_pass", detail: `人工复核任务 ${taskCode(task)} QA 结论为 PASS，继续推送/PR`, userId: user.id });
+    await publishTaskRunEvent(client, task.id, run.projectId, "QUEUED", "QA 人工复核通过，继续推送分支并创建/更新 PR…");
+    return { commandId: cmd.id, status: "QUEUED" };
+  }
+
+  const feedback = note ? `QA 人工复核未通过：${note}` : "QA 人工复核未通过，请修复 QA 报告中的问题。";
+  await client.taskOrcaRun.update({
+    where: { id: run.id },
+    data: { status: "CHANGES_REQUESTED", statusText: "QA 人工复核未通过，已打回增量修改", statusUpdatedAt: now, qaVerdict: null, qaSummary: null, lastError: null },
+  });
+  const cmd = await enqueueOrcaCommand(client, {
+    nodeId: run.targetRepo.host.nodeId,
+    targetInstanceId: run.targetInstanceId ?? (await resolveCommandTarget(client, { repoId: run.targetRepoId })).instanceId,
+    hostId: run.targetRepo.host.id,
+    projectId: run.projectId,
+    taskId: task.id,
+    commandType: "task.changes_requested",
+    payload: {
+      runId: run.id,
+      taskId: task.id,
+      taskCode: taskCode(task),
+      projectId: run.projectId,
+      targetRepoId: run.targetRepoId,
+      orcaRepoId: run.targetRepo.orcaRepoId,
+      repoDisplayName: run.targetRepo.displayName,
+      baseBranch: run.baseBranch,
+      workBranch: run.workBranch,
+      prNumber: run.prNumber,
+      prUrl: run.prUrl,
+      remoteDispatchId: run.remoteDispatchId,
+      remoteWorktreeRef: run.remoteWorktreeRef,
+      feedback,
+      answers: parsePlanAnswersJson(run.answersJson),
+    },
+    requestedById: user.id,
+    wakeFetch: opts.wakeFetch,
+  });
+  await client.taskOrcaEvent.create({ data: { runId: run.id, kind: "qa_review", title: "QA 人工复核未通过，打回修改", bodyMarkdown: feedback, actorUserId: user.id } });
+  await audit(client, { entityType: "orca_task_run", entityId: task.id, action: "qa_review_block", detail: `人工复核任务 ${taskCode(task)} QA 结论为 BLOCK，打回修改`, userId: user.id });
+  await publishTaskRunEvent(client, task.id, run.projectId, "CHANGES_REQUESTED", "QA 人工复核未通过，已打回增量修改");
+  return { commandId: cmd.id, status: "CHANGES_REQUESTED" };
+}
+
 // ── 4. PR 打回修改 / 委托合并 + 自动清理 Worktree / 中止 / 重试 ──
 
 const requestChangesSchema = z.object({
@@ -1077,6 +1222,8 @@ export async function requestChangesOnPr(
       status: "CHANGES_REQUESTED",
       statusText,
       statusUpdatedAt: now,
+      qaVerdict: null,
+      qaSummary: null,
       lastError: null,
     },
   });
@@ -1808,6 +1955,30 @@ export async function handleTaskCommandComplete(
       sharedProjectId: run.projectId,
     });
     syncedSessionId = upserted.id;
+  }
+
+  // 0) BOT_LED handoff 完成：绑定 Orca Bot 工作项句柄，后续由 syncBotLedRuns 接管状态映射
+  if (cmd.commandType === "task.bot_led_handoff") {
+    const botItemUid = typeof rawResult.botItemUid === "string" && isSafeOrcaIdentifier(rawResult.botItemUid) ? rawResult.botItemUid : null;
+    const botItemNumber = typeof rawResult.itemNumber === "number" && Number.isInteger(rawResult.itemNumber) ? rawResult.itemNumber : null;
+    const botChatOrcaId = typeof rawResult.orcaSessionId === "string" && isSafeOrcaIdentifier(rawResult.orcaSessionId) ? rawResult.orcaSessionId : null;
+    await client.taskOrcaRun.update({
+      where: { id: run.id },
+      data: {
+        botItemUid: botItemUid ?? run.botItemUid,
+        botItemNumber: botItemNumber ?? run.botItemNumber,
+        botChatOrcaId: botChatOrcaId ?? run.botChatOrcaId,
+        status: "PLANNING",
+        statusText: "已交接给专职 Bot，正在规划/拆解任务",
+        statusUpdatedAt: now,
+        lastError: null,
+      },
+    });
+    await client.taskOrcaEvent.create({
+      data: { runId: run.id, kind: "status_note", title: "BOT_LED 任务已交接专职 Bot", bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
+    });
+    await publishTaskRunEvent(client, task.id, run.projectId, "PLANNING", "已交接给专职 Bot，正在规划/拆解任务");
+    return;
   }
 
   // 1) 规划完成（task.plan_requested / task.plan_feedback）

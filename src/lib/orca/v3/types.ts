@@ -52,3 +52,7 @@ export type ReconcileResult = {
   suggestions: ProjectMergeSuggestion[];
   stalePairKeys: string[];
 };
+
+export type { OrcaAttentionItemDTO, OrcaOverviewCountsDTO } from "./overview";
+export type { DispatchHostOptionDTO, ResolvedDispatchHost } from "./dispatch-host";
+export type { HostSelectionCandidate, HostSelectionEvaluated, HostSelectionResult, HostSelectReasonCode, HostNotReadyReason } from "./host-select";

@@ -295,7 +295,7 @@ export async function listAccessibleBoundProjects(
 
 // ── 会话列表与详情（严格隐私隔离） ──
 
-function mapSessionSummary(s: {
+export function mapSessionSummary(s: {
   id: string;
   sessionKey: string;
   orcaSessionId: string;
@@ -790,7 +790,15 @@ export async function syncRepoToNewProject(
 
 const bindRepoSchema = z.object({
   projectId: z.string().min(1),
-  repoId: z.string().min(1),
+  repoId: z.string().min(1).optional(),
+  orcaProjectRefId: z.string().min(1).optional(),
+  defaultHostSetupId: z.string().min(1).nullish(),
+  hostPolicy: z.enum(["AUTO", "PINNED"]).optional(),
+  defaultWorkMode: z.enum(["WORKER_DIRECT", "BOT_LED"]).optional(),
+  leadBotId: z.string().min(1).nullish(),
+  pushRemoteName: z.string().trim().max(120).nullish(),
+  qaAgent: z.string().trim().max(80).nullish(),
+  qaModel: z.string().trim().max(120).nullish(),
   isPrimary: z.boolean().optional().default(false),
   targetBranch: z.string().trim().max(120).nullish(),
   enableQaReview: z.boolean().optional().default(true),
@@ -831,11 +839,25 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   const v = parsed.data;
 
   const project = await assertCanManageTargetProject(client, user, v.projectId, "orca_binding", "bind_repo_to_project");
+  let repoId: string | null = v.repoId ?? null;
+  let liftedProjectRefId = v.orcaProjectRefId ?? null;
+  if (!repoId && liftedProjectRefId) {
+    const setup = await client.orcaHostSetup.findFirst({
+      where: { projectId: liftedProjectRefId, removedAt: null, legacyRepoId: { not: null } },
+      orderBy: [{ projectId: "asc" }, { id: "asc" }],
+      select: { legacyRepoId: true },
+    });
+    repoId = setup?.legacyRepoId ?? null;
+  }
+  if (!repoId) throw new OrcaPluginError(400, "invalid_payload", "缺少 repoId，且无法从 orcaProjectRefId 提升 legacy 仓库");
   const repo = await client.orcaRepo.findUnique({
-    where: { id: v.repoId },
+    where: { id: repoId },
     select: { id: true, displayName: true, defaultBranch: true, currentBranch: true },
   });
   if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在");
+  if (!liftedProjectRefId) {
+    liftedProjectRefId = (await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
+  }
 
   const rawTargetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
   let targetBranch: string;
@@ -852,19 +874,35 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
       await tx.projectOrcaBinding.updateMany({ where: { projectId: v.projectId }, data: { isPrimary: false } });
     }
     const row = await tx.projectOrcaBinding.upsert({
-      where: { projectId_repoId: { projectId: v.projectId, repoId: v.repoId } },
+      where: { projectId_repoId: { projectId: v.projectId, repoId: repoId } },
       create: {
         projectId: v.projectId,
-        repoId: v.repoId,
+        repoId: repoId,
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
+        orcaProjectRefId: liftedProjectRefId,
+        defaultHostSetupId: v.defaultHostSetupId ?? null,
+        hostPolicy: v.hostPolicy ?? "AUTO",
+        defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
+        leadBotId: v.leadBotId ?? null,
+        pushRemoteName: v.pushRemoteName ?? null,
+        qaAgent: v.qaAgent ?? null,
+        qaModel: v.qaModel ?? null,
         createdById: user.id,
       },
       update: {
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
+        orcaProjectRefId: liftedProjectRefId,
+        defaultHostSetupId: v.defaultHostSetupId ?? null,
+        hostPolicy: v.hostPolicy ?? "AUTO",
+        defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
+        leadBotId: v.leadBotId ?? null,
+        pushRemoteName: v.pushRemoteName ?? null,
+        qaAgent: v.qaAgent ?? null,
+        qaModel: v.qaModel ?? null,
       },
     });
     await audit(tx, {
@@ -972,6 +1010,13 @@ const updateBindingPolicySchema = z.object({
   syncDualRemotes: z.boolean().optional(),
   wakeWebhookUrl: z.string().trim().max(2000).optional(),
   clearWakeWebhook: z.boolean().optional(),
+  defaultHostSetupId: z.string().min(1).nullish(),
+  hostPolicy: z.enum(["AUTO", "PINNED"]).optional(),
+  defaultWorkMode: z.enum(["WORKER_DIRECT", "BOT_LED"]).optional(),
+  leadBotId: z.string().min(1).nullish(),
+  pushRemoteName: z.string().trim().max(120).nullish(),
+  qaAgent: z.string().trim().max(80).nullish(),
+  qaModel: z.string().trim().max(120).nullish(),
 });
 
 export type UpdateProjectBindingPolicyInput = z.input<typeof updateBindingPolicySchema>;
@@ -1042,6 +1087,13 @@ export async function updateProjectBindingPolicy(
       ...(v.autoPostMergeBotId !== undefined ? { autoPostMergeBotId: v.autoPostMergeBotId || null } : {}),
       ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
       ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
+      ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
+      ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
+      ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
+      ...(v.leadBotId !== undefined ? { leadBotId: v.leadBotId || null } : {}),
+      ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
+      ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
+      ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),
     },
   });
 

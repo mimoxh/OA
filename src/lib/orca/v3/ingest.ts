@@ -11,6 +11,7 @@ import { foldLegacyViews } from "./legacy-fold";
 import { deriveBranch, deriveGroupKey, deriveSessionTitle } from "./session-derive";
 import { reconcileAndPersistProjects } from "./projects";
 import { upsertWorkerReports } from "./worker-store";
+import { syncBotLedRuns } from "./bot-led";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 
@@ -646,6 +647,8 @@ export async function ingestBridgeSyncV3(
       },
     });
   }
+
+  if (payload.bots?.some((b) => b.items.length)) await syncBotLedRuns(client);
 
   if (payload.setups !== undefined) await reconcileAndPersistProjects(client);
 

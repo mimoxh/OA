@@ -88,6 +88,7 @@ function activeStepIndex(status: OrcaRunStatus): number {
     case "CHANGES_REQUESTED":
       return 2;
     case "PR_READY":
+    case "DONE":
     case "MERGING":
     case "MERGED":
       return 3;

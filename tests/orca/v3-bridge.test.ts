@@ -217,9 +217,11 @@ type EngineHarnessOptions = {
   qaTexts?: string[];
   pushFails?: boolean;
   checkoutPath?: string;
+  remoteRows?: string;
 };
 
 function makeEngineHarness(opts: EngineHarnessOptions = {}) {
+  const checkoutDir = opts.checkoutPath ?? fs.mkdtempSync(path.join(os.tmpdir(), "oa-v3-checkout-"));
   const orcaCalls: string[][] = [];
   const execCalls: { bin: string; args: string[]; cwd?: string }[] = [];
   const progress: Record<string, unknown>[] = [];
@@ -251,23 +253,26 @@ function makeEngineHarness(opts: EngineHarnessOptions = {}) {
     }
     if (j.includes("worker-read")) return { ok: true, result: { entries: [{ kind: "message", role: "assistant", text: "working" }] } };
     if (j.includes("orchestration send")) return { ok: true, result: { sent: true } };
-    if (j.includes("project setups")) return { ok: true, result: { setups: [{ repoId: "repo-1", path: "/tmp/main-repo" }] } };
+    if (j.includes("project setups")) return { ok: true, result: { setups: [{ repoId: "repo-1", path: checkoutDir }] } };
     return { ok: true, result: {} };
   };
   const exec: ExecFn = async (bin, args, _timeout, cwd) => {
     execCalls.push({ bin, args, cwd });
     sequence.push(`exec:${bin} ${args.join(" ")}`);
+    if (bin === "git" && args.includes("remote") && args.includes("-v")) {
+      return { ok: true, stdout: opts.remoteRows ?? "fork\thttps://github.com/me/repo.git (fetch)\nfork\thttps://github.com/me/repo.git (push)\nupstream\thttps://github.com/org/repo.git (fetch)\nupstream\thttps://github.com/org/repo.git (push)\n" };
+    }
     if (bin === "git" && args.includes("push") && opts.pushFails) return { ok: false, stdout: "", stderr: "push AUTH_SECRET=verysecret123 failed" };
     if (bin === "gh" && args.includes("view")) return { ok: false, stdout: "", stderr: "not found" };
     if (bin === "gh" && args.includes("create")) return { ok: true, stdout: "https://github.com/fork/repo/pull/7\n" };
     if (bin !== "git" && bin !== "gh") {
       const j = args.join(" ");
-      const result = j.startsWith("project setups") ? { setups: [{ repoId: "repo-1", path: "/tmp/main-repo" }] } : {};
+      const result = j.startsWith("project setups") ? { setups: [{ repoId: "repo-1", path: checkoutDir }] } : {};
       return { ok: true, stdout: JSON.stringify({ result }), stderr: "" };
     }
     return { ok: true, stdout: "", stderr: "" };
   };
-  return { orcaCalls, execCalls, progress, sequence, runOrca, exec, reportProgress: async (body: Record<string, unknown>) => { progress.push(body); } };
+  return { checkoutDir, orcaCalls, execCalls, progress, sequence, runOrca, exec, reportProgress: async (body: Record<string, unknown>) => { progress.push(body); } };
 }
 
 const devCommand = (overrides: Record<string, unknown> = {}) => ({
@@ -330,6 +335,20 @@ describe("Orca bridge v3 command engine", () => {
     assert.equal(JSON.stringify(h.progress).includes("/tmp/oa-child-worktree"), false);
   });
 
+  it("ignores server-supplied checkout paths and rejects unknown controlled repos", async () => {
+    const h = makeEngineHarness();
+    const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath: tmpStatePath(), reportProgress: h.reportProgress });
+    const out = await tickUntil(engine, devCommand({ checkoutPath: "/etc", localPath: "/etc", repoPath: "/etc" }), 20);
+    assert.equal(out.done, true);
+    assert.equal(h.execCalls.some((c) => c.bin === "git" && c.args.includes("-C") && c.args.includes("/etc")), false);
+    assert.equal(h.execCalls.some((c) => c.bin === "git" && c.args.includes(h.checkoutDir)), true);
+
+    const h2 = makeEngineHarness();
+    const engine2 = createCommandEngine({ runOrca: h2.runOrca, exec: h2.exec, statePath: tmpStatePath(), reportProgress: h2.reportProgress });
+    await assert.rejects(() => engine2.tick(devCommand({ id: "cmd-unknown", orcaRepoId: "repo-unknown" })), /不在本机 Orca 受控仓库白名单|缺少受控目标仓库/);
+    assert.equal(h2.execCalls.some((c) => c.bin === "git"), false);
+  });
+
   it("500 tracking ticks over simulated 10 hours never fail and stale progress reports needsHuman", async () => {
     const h = makeEngineHarness({ devStates: ["running"] });
     let now = 0;
@@ -369,7 +388,7 @@ describe("Orca bridge v3 command engine", () => {
   });
 
   it("Forgejo push remote never invokes gh even when a GitHub mirror exists", async () => {
-    const h = makeEngineHarness();
+    const h = makeEngineHarness({ remoteRows: "forgejo\thttp://192.168.1.10/org/repo.git (fetch)\nforgejo\thttp://192.168.1.10/org/repo.git (push)\ngithub\thttps://github.com/org/repo.git (fetch)\ngithub\thttps://github.com/org/repo.git (push)\n" });
     const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath: tmpStatePath(), reportProgress: h.reportProgress, env: {} as NodeJS.ProcessEnv });
     const cmd = devCommand({
       pushRemoteName: "forgejo",
@@ -385,7 +404,7 @@ describe("Orca bridge v3 command engine", () => {
   });
 
   it("fork protection refuses a push remote whose canonical URL is forkOfKey", async () => {
-    const h = makeEngineHarness();
+    const h = makeEngineHarness({ remoteRows: "mine\thttps://github.com/org/repo.git (fetch)\nmine\thttps://github.com/org/repo.git (push)\nupstream\thttps://github.com/org/repo.git (fetch)\nupstream\thttps://github.com/org/repo.git (push)\n" });
     const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath: tmpStatePath(), reportProgress: h.reportProgress });
     const cmd = devCommand({
       pushRemoteName: "mine",

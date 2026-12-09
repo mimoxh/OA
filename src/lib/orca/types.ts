@@ -67,6 +67,7 @@ export const ORCA_RUN_STATUSES = [
   "QA_REVIEWING",
   "PR_READY",
   "CHANGES_REQUESTED",
+  "DONE",
   "MERGING",
   "MERGED",
   "FAILED",
@@ -83,6 +84,7 @@ export const ORCA_RUN_STATUS_META: Record<OrcaRunStatus, StatusMeta> = {
   QA_REVIEWING: { label: "独立 QA 挑刺核验中", color: "purple" },
   PR_READY: { label: "PR 已就绪待验收", color: "purple" },
   CHANGES_REQUESTED: { label: "已打回增量修改中", color: "orange" },
+  DONE: { label: "已完成", color: "green" },
   MERGING: { label: "委托 Orca 合并清理中", color: "blue" },
   MERGED: { label: "已合并并回收工作区", color: "green" },
   FAILED: { label: "执行失败", color: "red" },
@@ -259,6 +261,7 @@ export type ProjectOrcaDispatchOptionsDTO = {
   projectId: string;
   repos: ProjectOrcaDispatchRepoOption[];
   bots: ProjectOrcaDispatchBotOption[];
+  hostOptions?: import("@/lib/orca/v3/dispatch-host").DispatchHostOptionDTO[];
 };
 
 export type OrcaBoundProjectQuickOption = {

@@ -303,7 +303,6 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
         try { const parsed = JSON.parse(setup.remotesJson); if (Array.isArray(parsed)) remotes = parsed; } catch {}
         try { const parsed = JSON.parse(targetInstance.agentsJson || "[]"); if (Array.isArray(parsed)) installedAgents = parsed; } catch {}
         payload = {
-          checkoutPath: setup.localPath ?? undefined,
           remotes,
           pushRemoteName: setup.pushRemoteName ?? undefined,
           forkOfKey: setup.forkOfKey ?? undefined,
