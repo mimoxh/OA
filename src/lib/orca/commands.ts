@@ -273,19 +273,45 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
   const targetInstanceId = await inferTargetInstanceId(client, input);
   let effectiveNodeId = input.nodeId;
   let hostOffline = false;
+  let targetInstance = null;
   if (targetInstanceId) {
-    const target = await client.orcaInstance.findUnique({ where: { id: targetInstanceId } });
-    if (!target || !target.nodeId) {
+    targetInstance = await client.orcaInstance.findUnique({ where: { id: targetInstanceId } });
+    if (!targetInstance || !targetInstance.nodeId) {
       throw new OrcaPluginError(409, "host_unmanaged", "目标主机仅是远端环境视图，尚未配对受管 Bridge，无法派发指令");
     }
-    effectiveNodeId = target.nodeId;
-    const targetNode = target.nodeId === node?.id ? node : await client.orcaBridgeNode.findUnique({ where: { id: target.nodeId }, select: { id: true, enabled: true, lastHeartbeatAt: true, lastSyncedAt: true } });
+    effectiveNodeId = targetInstance.nodeId;
+    const targetNode = targetInstance.nodeId === node?.id ? node : await client.orcaBridgeNode.findUnique({ where: { id: targetInstance.nodeId }, select: { id: true, enabled: true, lastHeartbeatAt: true, lastSyncedAt: true } });
     if (!targetNode || !targetNode.enabled) {
       throw new OrcaPluginError(409, "bridge_node_unavailable", "目标 Orca 同步节点已停用或不存在，请检查节点连接状态");
     }
-    hostOffline = !isInstanceOnline(target, targetNode, new Date());
+    hostOffline = !isInstanceOnline(targetInstance, targetNode, new Date());
   } else if (!node || !node.enabled) {
     throw new OrcaPluginError(409, "bridge_node_unavailable", "目标 Orca 同步节点已停用或不存在，请检查节点连接状态");
+  }
+
+  let payload = input.payload ?? {};
+  if (targetInstance && ["task.direct_develop", "task.develop_approved", "task.changes_requested", "task.merge_requested"].includes(input.commandType)) {
+    const p = payload as Record<string, unknown>;
+    const orcaRepoId = typeof p.orcaRepoId === "string" ? p.orcaRepoId : typeof p.targetRepoId === "string" ? p.targetRepoId : null;
+    if (orcaRepoId) {
+      const setup = await client.orcaHostSetup.findFirst({
+        where: { instanceId: targetInstance.id, OR: [{ orcaRepoId }, { legacyRepoId: typeof p.targetRepoId === "string" ? p.targetRepoId : "__none__" }] },
+      });
+      if (setup) {
+        let remotes: unknown[] = [];
+        let installedAgents: unknown[] = [];
+        try { const parsed = JSON.parse(setup.remotesJson); if (Array.isArray(parsed)) remotes = parsed; } catch {}
+        try { const parsed = JSON.parse(targetInstance.agentsJson || "[]"); if (Array.isArray(parsed)) installedAgents = parsed; } catch {}
+        payload = {
+          checkoutPath: setup.localPath ?? undefined,
+          remotes,
+          pushRemoteName: setup.pushRemoteName ?? undefined,
+          forkOfKey: setup.forkOfKey ?? undefined,
+          installedAgents,
+          ...p,
+        };
+      }
+    }
   }
 
   let cmd;
@@ -299,7 +325,7 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
         taskId: input.taskId ?? null,
         sessionId: input.sessionId ?? null,
         commandType: input.commandType,
-        payloadJson: JSON.stringify(input.payload ?? {}),
+        payloadJson: JSON.stringify(payload),
         status: "QUEUED",
         idempotencyKey: idem,
         requestedById: input.requestedById ?? null,
@@ -418,6 +444,9 @@ export async function claimOrcaCommands(
       },
     });
     if (res.count !== 1) continue;
+    if (cand.errorMessage?.includes("离线，指令已排队")) {
+      await client.orcaCommand.update({ where: { id: cand.id }, data: { errorMessage: null } });
+    }
 
     let payload: Record<string, unknown> = {};
     try {

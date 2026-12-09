@@ -564,6 +564,9 @@ export async function dispatchTaskToOrca(
         botAgent: bot.agent,
         executionMode,
         enableQaReview: chosenBinding.enableQaReview,
+        pushRemoteName: chosenBinding.pushRemoteName ?? undefined,
+        qaAgent: chosenBinding.qaAgent ?? undefined,
+        qaModel: chosenBinding.qaModel ?? undefined,
         includeDocsAndAttachments: v.includeDocsAndAttachments,
         acceptanceNotes,
         sourceSessionId: run.sourceSessionId,
@@ -881,6 +884,9 @@ export async function approvePlanAndDevelop(
       botName: run.assignedBot.name,
       botAgent: run.assignedBot.agent,
       enableQaReview,
+      pushRemoteName: binding?.pushRemoteName ?? undefined,
+      qaAgent: binding?.qaAgent ?? undefined,
+      qaModel: binding?.qaModel ?? undefined,
       currentPlanVersion: run.currentPlanVersion,
       answers: cleanAnswers,
     },
@@ -1124,6 +1130,9 @@ export async function requestChangesOnPr(
       botName: run.assignedBot.name,
       botAgent: run.assignedBot.agent,
       enableQaReview: binding?.enableQaReview ?? true,
+      pushRemoteName: binding?.pushRemoteName ?? undefined,
+      qaAgent: binding?.qaAgent ?? undefined,
+      qaModel: binding?.qaModel ?? undefined,
       feedback: cleanFeedback,
     },
     requestedById: user.id,
@@ -1928,7 +1937,7 @@ export async function handleTaskCommandComplete(
     const prState = typeof rawResult.prState === "string" ? rawResult.prState.toUpperCase().slice(0, 20) : "OPEN";
     const testSummary = sanitizeOrcaOptional(typeof rawResult.testSummary === "string" ? rawResult.testSummary : null) ?? run.testSummary;
     const qaVerdict =
-      rawResult.qaVerdict === "PASS" || rawResult.qaVerdict === "SKIPPED" || rawResult.qaVerdict === "FIXED_AFTER_BLOCK"
+      rawResult.qaVerdict === "PASS" || rawResult.qaVerdict === "SKIPPED" || rawResult.qaVerdict === "FIXED_AFTER_BLOCK" || rawResult.qaVerdict === "NEEDS_REVIEW"
         ? rawResult.qaVerdict
         : run.qaVerdict;
     const qaSummary = sanitizeOrcaOptional(typeof rawResult.qaSummary === "string" ? rawResult.qaSummary : null) ?? run.qaSummary;
@@ -1947,14 +1956,17 @@ export async function handleTaskCommandComplete(
     }
 
     const isUpdate = cmd.commandType === "task.changes_requested";
-    const statusText = isUpdate
-      ? `PR${prNumber ? ` #${prNumber}` : ""} 已按修改意见增量更新并通过复核，等待验收合并`
-      : `开发与核验完成，PR${prNumber ? ` #${prNumber}` : ""} 已回写，等待评审接受或打回`;
+    const needsReview = qaVerdict === "NEEDS_REVIEW";
+    const statusText = needsReview
+      ? "QA 无明确结论，待人工复核"
+      : isUpdate
+        ? `PR${prNumber ? ` #${prNumber}` : ""} 已按修改意见增量更新并通过复核，等待验收合并`
+        : `开发与核验完成，PR${prNumber ? ` #${prNumber}` : ""} 已回写，等待评审接受或打回`;
 
     await client.taskOrcaRun.update({
       where: { id: run.id },
       data: {
-        status: "PR_READY",
+        status: needsReview ? "QA_REVIEWING" : "PR_READY",
         statusText,
         statusUpdatedAt: now,
         workBranch,
@@ -1972,6 +1984,24 @@ export async function handleTaskCommandComplete(
         ...(qaSessionId ? { qaSessionId } : {}),
       },
     });
+
+    if (needsReview) {
+      await client.taskOrcaEvent.create({
+        data: {
+          runId: run.id,
+          kind: "qa_needs_review",
+          title: "QA 无明确结论，待人工复核",
+          bodyMarkdown: sanitizeOrcaText(qaSummary || "QA Worker 未输出明确的 QA_VERDICT 行"),
+          payloadJson: JSON.stringify(redactJsonValue({ workBranch, qaVerdict, qaSummary })),
+          actorBotId: run.assignedBotId,
+          actorBotName: run.assignedBot.name,
+          relatedSessionId: qaSessionId ?? syncedSessionId,
+        },
+      });
+      await queueTaskChanged(client, [task.id]);
+      await publishTaskRunEvent(client, task.id, run.projectId, "QA_REVIEWING", statusText);
+      return;
+    }
 
     // 任务状态自动推进至 REVIEW（待验收）
     if (task.status !== "REVIEW" && task.status !== "DONE") {

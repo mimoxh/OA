@@ -5,6 +5,8 @@ import { db } from "@/lib/db";
 import { claimOrcaCommands, enqueueOrcaCommand, resolveCommandTarget } from "@/lib/orca/commands";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
+import { generateNodeToken } from "@/lib/orca/bridge";
+import { NextRequest } from "next/server";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 
 async function boot() {
@@ -109,10 +111,26 @@ describe("Orca v3 command routing", () => {
     const byRepo = await resolveCommandTarget(db, { repoId: repo.id });
     assert.equal(byRepo.instanceId, instA.id);
 
+    await db.orcaHostSetup.update({
+      where: { id: setup.id },
+      data: { localPath: "/tmp/controlled-repo", remotesJson: JSON.stringify([{ name: "fork", url: "https://github.com/me/repo.git" }]), pushRemoteName: "fork", forkOfKey: "github:org/repo" },
+    });
+    const enriched = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "task.direct_develop", payload: { orcaRepoId: "repo", targetRepoId: repo.id } });
+    const enrichedPayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: enriched.id } })).payloadJson);
+    assert.equal(enrichedPayload.checkoutPath, "/tmp/controlled-repo");
+    assert.equal(enrichedPayload.pushRemoteName, "fork");
+    assert.equal(enrichedPayload.forkOfKey, "github:org/repo");
+    assert.equal(enrichedPayload.remotes[0].name, "fork");
+    await db.orcaCommand.update({ where: { id: enriched.id }, data: { status: "SUCCEEDED" } });
+
     await db.orcaInstance.update({ where: { id: instA.id }, data: { lastHeartbeatAt: new Date(Date.now() - 60 * 60_000) } });
     const queued = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "worker.send", payload: { x: 1 } });
     assert.equal((queued as { hostOffline?: boolean }).hostOffline, true);
     assert.equal((queued as { queued?: boolean }).queued, true);
+    assert.ok((await db.orcaCommand.findUniqueOrThrow({ where: { id: queued.id } })).errorMessage?.includes("离线，指令已排队"));
+    const claimed = await claimOrcaCommands(db, nodeA, { limit: 1 });
+    assert.equal(claimed[0]?.id, queued.id);
+    assert.equal((await db.orcaCommand.findUniqueOrThrow({ where: { id: queued.id } })).errorMessage, null, "claim 后离线排队提示应清除");
 
     const peer = await db.orcaInstance.create({ data: { installationId: "peer-view-x", name: "Peer", authority: "peer_view", nodeId: null } });
     await assert.rejects(
@@ -153,6 +171,38 @@ describe("Orca v3 command routing", () => {
     assert.deepEqual(resumed[0].checkpoint, { step: 5, token: "safe" });
     row = await db.orcaCommand.findUniqueOrThrow({ where: { id: cmd.id } });
     assert.notEqual(row.status, "FAILED");
+  });
+
+
+  it("claim heartbeat updates v3 instance and reports needsInventory", async () => {
+    await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const generated = generateNodeToken();
+    const node = await db.orcaBridgeNode.create({ data: { name: `claim-hb-${suffix}`, tokenHash: generated.hash, tokenPrefix: generated.prefix } });
+    const { POST } = await import("@/app/api/orca/bridge/commands/claim/route");
+    const call = (runtimeId: string) => POST(new NextRequest("http://localhost/api/orca/bridge/commands/claim", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${generated.token}` },
+      body: JSON.stringify({ installationId: `claim-inst-${suffix}`, runtimeId, bridgeVersion: "3.0.0", protocolVersion: 3 }),
+    }));
+
+    const first = await call("runtime-1");
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).needsInventory, true);
+    const inst = await db.orcaInstance.findUniqueOrThrow({ where: { installationId: `claim-inst-${suffix}` } });
+    assert.equal(inst.nodeId, node.id);
+    assert.ok(inst.lastHeartbeatAt);
+
+    const inventoryTime = new Date();
+    await db.orcaInstance.update({ where: { id: inst.id }, data: { lastInventoryAt: inventoryTime } });
+    const second = await call("runtime-1");
+    assert.equal((await second.json()).needsInventory, false);
+
+    const third = await call("runtime-2");
+    assert.equal((await third.json()).needsInventory, true, "runtimeId 变化后需要重新 inventory");
+    const changed = await db.orcaInstance.findUniqueOrThrow({ where: { id: inst.id } });
+    assert.equal(changed.runtimeId, "runtime-2");
+    assert.ok(changed.runtimeChangedAt);
   });
 
   it("forbidden bridge payload keys never reach persisted columns", async () => {

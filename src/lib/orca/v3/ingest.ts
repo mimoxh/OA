@@ -255,6 +255,69 @@ async function upsertPeers(client: DbClient, instanceId: string, peers: z.output
   }
 }
 
+/** 记录 v3 heartbeat/claim 心跳；不触碰资产库存，未提供 agents 时保留既有清单。 */
+export async function recordV3InstanceHeartbeat(
+  client: DbClient,
+  node: { id: string; name: string },
+  input: { installationId: string; runtimeId?: string | null; name?: string | null; platform?: string | null; bridgeVersion?: string | null; agents?: z.output<typeof bridgeSyncV3PayloadSchema>["instance"]["agents"] },
+  now = new Date(),
+) {
+  const installationId = input.installationId;
+  const byInstallation = await client.orcaInstance.findUnique({ where: { installationId } });
+  const byNode = byInstallation ? null : await client.orcaInstance.findFirst({ where: { nodeId: node.id } });
+  await client.orcaInstance.updateMany({
+    where: { nodeId: node.id, installationId: { not: installationId }, ...(byNode ? { id: { not: byNode.id } } : {}) },
+    data: { nodeId: null },
+  });
+  const priorInstance = byInstallation ?? byNode;
+  const runtimeChanged = Boolean(priorInstance && (priorInstance.runtimeId ?? null) !== (input.runtimeId ?? null));
+  const instanceData = {
+    nodeId: node.id,
+    name: sanitizeDisplayName(input.name || byInstallation?.name || byNode?.name || node.name, "instance"),
+    platform: input.platform ?? byInstallation?.platform ?? byNode?.platform ?? null,
+    runtimeId: input.runtimeId ?? null,
+    ...(runtimeChanged ? { runtimeChangedAt: now } : {}),
+    protocolVersion: 3,
+    bridgeVersion: input.bridgeVersion ?? null,
+    authority: "bridge",
+    ...(input.agents ? { agentsJson: JSON.stringify(input.agents) } : {}),
+    lastHeartbeatAt: now,
+  };
+  const instance = byInstallation
+    ? await client.orcaInstance.update({ where: { id: byInstallation.id }, data: instanceData })
+    : byNode
+      ? await client.orcaInstance.update({ where: { id: byNode.id }, data: { ...instanceData, installationId } })
+      : await client.orcaInstance.create({ data: { installationId, ...instanceData } });
+
+  await client.orcaInstance.deleteMany({
+    where: {
+      authority: "peer_view",
+      id: { not: instance.id },
+      OR: [{ runtimeId: input.runtimeId ?? "__none__" }, { installationId }],
+    },
+  }).catch(() => {});
+
+  const hostKey = `${node.id}:local`;
+  const agentsJson = input.agents ? JSON.stringify(input.agents) : instance.agentsJson;
+  const host = await client.orcaHost.upsert({
+    where: { hostKey },
+    create: { hostKey, nodeId: node.id, orcaHostId: "local", name: instance.name, kind: "local", platform: instance.platform, online: true, agentsJson, lastSeenAt: now },
+    update: { name: instance.name, platform: instance.platform, online: true, agentsJson, lastSeenAt: now },
+  });
+  if (instance.legacyHostId !== host.id) await client.orcaInstance.update({ where: { id: instance.id }, data: { legacyHostId: host.id } });
+  await client.orcaBridgeNode.update({
+    where: { id: node.id },
+    data: {
+      protocolVersion: 3,
+      installationId,
+      lastHeartbeatAt: now,
+      ...(input.platform ? { platform: input.platform } : {}),
+      ...(input.bridgeVersion ? { bridgeVersion: input.bridgeVersion } : {}),
+    },
+  });
+  return { instance: await client.orcaInstance.findUniqueOrThrow({ where: { id: instance.id } }), runtimeChanged };
+}
+
 /** 摄取 protocolVersion=3 同步载荷。 */
 export async function ingestBridgeSyncV3(
   client: DbClient,
@@ -269,52 +332,22 @@ export async function ingestBridgeSyncV3(
   }
   const payload = parsed.data;
   const installationId = payload.instance.installationId;
-
-  const byInstallation = await client.orcaInstance.findUnique({ where: { installationId } });
-  const byNode = byInstallation ? null : await client.orcaInstance.findFirst({ where: { nodeId: node.id } });
-  await client.orcaInstance.updateMany({
-    where: { nodeId: node.id, installationId: { not: installationId }, ...(byNode ? { id: { not: byNode.id } } : {}) },
-    data: { nodeId: null },
-  });
-  const runtimeChanged = Boolean((byInstallation ?? byNode)?.runtimeId && payload.instance.runtimeId && (byInstallation ?? byNode)?.runtimeId !== payload.instance.runtimeId);
-  const instanceData = {
-    nodeId: node.id,
-    name: sanitizeDisplayName(payload.instance.name, "instance"),
-    platform: payload.instance.platform ?? payload.platform ?? null,
-    runtimeId: payload.instance.runtimeId ?? null,
-    ...(runtimeChanged ? { runtimeChangedAt: now } : {}),
-    protocolVersion: 3,
-    bridgeVersion: payload.bridgeVersion ?? null,
-    authority: "bridge",
-    agentsJson: JSON.stringify(payload.instance.agents),
-    lastHeartbeatAt: now,
-    ...(payload.layer === "activity" ? { lastActivitySyncAt: now } : {}),
-    ...(payload.layer === "inventory" ? { lastInventoryAt: now } : {}),
-  };
-  const instance = byInstallation
-    ? await client.orcaInstance.update({ where: { id: byInstallation.id }, data: instanceData })
-    : byNode
-      ? await client.orcaInstance.update({ where: { id: byNode.id }, data: { ...instanceData, installationId } })
-      : await client.orcaInstance.create({ data: { installationId, ...instanceData } });
-
-  // 折叠同机的 provisional peer_view（runtime/installation 命中优先）。
-  await client.orcaInstance.deleteMany({
-    where: {
-      authority: "peer_view",
-      id: { not: instance.id },
-      OR: [{ runtimeId: payload.instance.runtimeId ?? "__none__" }, { installationId }],
-    },
-  }).catch(() => {});
-
-  // compat local host 必须存在；legacyHostId 用于 v2/v3 身份桥接。
   const hostKey = `${node.id}:local`;
-  const host = await client.orcaHost.upsert({
-    where: { hostKey },
-    create: { hostKey, nodeId: node.id, orcaHostId: "local", name: instance.name, kind: "local", platform: instance.platform, online: true, agentsJson: instance.agentsJson, lastSeenAt: now },
-    update: { name: instance.name, platform: instance.platform, online: true, agentsJson: instance.agentsJson, lastSeenAt: now },
+  const heartbeat = await recordV3InstanceHeartbeat(client, node, {
+    installationId: payload.instance.installationId,
+    runtimeId: payload.instance.runtimeId,
+    name: payload.instance.name,
+    platform: payload.instance.platform ?? payload.platform ?? null,
+    bridgeVersion: payload.bridgeVersion ?? null,
+    agents: payload.instance.agents,
+  }, now);
+  const instance = await client.orcaInstance.update({
+    where: { id: heartbeat.instance.id },
+    data: {
+      ...(payload.layer === "activity" ? { lastActivitySyncAt: now } : {}),
+      ...(payload.layer === "inventory" ? { lastInventoryAt: now } : {}),
+    },
   });
-  if (instance.legacyHostId !== host.id) await client.orcaInstance.update({ where: { id: instance.id }, data: { legacyHostId: host.id } });
-
   await upsertPeers(client, instance.id, payload.peers, now);
   if (payload.usage !== undefined) await client.orcaInstance.update({ where: { id: instance.id }, data: { usageJson: JSON.stringify(payload.usage) } });
   if (payload.ports !== undefined) await client.orcaInstance.update({ where: { id: instance.id }, data: { portsJson: JSON.stringify(payload.ports) } });
@@ -322,7 +355,7 @@ export async function ingestBridgeSyncV3(
     where: { id: node.id },
     data: {
       protocolVersion: 3,
-      installationId,
+      installationId: payload.instance.installationId,
       lastHeartbeatAt: now,
       ...(payload.layer !== "heartbeat" ? { lastSyncedAt: now } : {}),
       ...(payload.platform ? { platform: payload.platform } : {}),

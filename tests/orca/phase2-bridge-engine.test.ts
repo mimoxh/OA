@@ -17,9 +17,9 @@ function okJson(obj: unknown) {
   return { ok: true, stdout: JSON.stringify(obj), stderr: "" };
 }
 
-describe("OA <-> Orca Bridge v2.0.0 双向执行引擎单测", () => {
-  it("parseArgs 支持 --run-commands 与 --poll 并保持 v2.0.0 版本号", () => {
-    assert.equal(BRIDGE_VERSION, "2.0.0");
+describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
+  it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.0.0 版本号", () => {
+    assert.equal(BRIDGE_VERSION, "3.0.0");
     const parsed = parseArgs(["--run-commands", "--poll", "5", "--orca", "/usr/local/bin/orca"], {} as NodeJS.ProcessEnv);
     assert.equal(parsed.mode, "commands");
     assert.equal(parsed.pollSec, 5);
