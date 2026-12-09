@@ -1543,6 +1543,11 @@ export async function retryOrcaRun(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string | null; status: OrcaRunStatus }> {
   await assertOrcaPluginEnabled(client);
+  const retryTask = await client.task.findUnique({ where: { id: taskId }, include: { project: { select: { id: true, code: true, name: true } } } });
+  if (!retryTask || !(await canViewTask(client, user, retryTask.id))) {
+    throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+  }
+  await assertCanApproveOrMergeOrcaTask(client, user, retryTask, "retryOrcaRun");
   const run = await client.taskOrcaRun.findUnique({ where: { taskId } });
   if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
   if (!["FAILED", "CANCELED", "DRAFT"].includes(run.status)) {

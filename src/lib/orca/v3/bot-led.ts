@@ -2,7 +2,7 @@
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import type { DbClient } from "@/lib/db";
-import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { normalizeRunStatus } from "@/lib/orca/types";
 
 function parseJson<T>(raw: string | null | undefined): T | null {
@@ -128,6 +128,9 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
 }
 
 export async function bindBotItemToTask(client: DbClient, user: OrcaActor, taskId: string, itemUid: string): Promise<{ bound: true; botItemUid: string }> {
+  const bindTask = await client.task.findUnique({ where: { id: taskId }, select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } });
+  if (!bindTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+  await assertCanApproveOrMergeOrcaTask(client, user, bindTask, "bind_bot_item");
   const run = await client.taskOrcaRun.findUnique({ where: { taskId }, select: { id: true, assignedBotId: true, workMode: true } });
   if (!run || run.workMode !== "BOT_LED") throw new OrcaPluginError(404, "not_found", "该任务没有 BOT_LED 研发运行");
   const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: itemUid } }, select: { uid: true } });

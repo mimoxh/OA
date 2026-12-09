@@ -651,26 +651,12 @@ export async function getProjectOrcaSummary(
 
   const showTab = bindings.length > 0 || canManage;
 
-  let availableRepos: ProjectOrcaSummaryDTO["availableRepos"];
   let availableBots: ProjectOrcaSummaryDTO["availableBots"];
   if (canManage && isAdmin) {
-    const [allRepos, allBots] = await Promise.all([
-      client.orcaRepo.findMany({
-        orderBy: [{ displayName: "asc" }],
-        select: { id: true, displayName: true, currentBranch: true, defaultBranch: true, host: { select: { name: true } } },
-      }),
-      client.orcaBot.findMany({
-        orderBy: [{ name: "asc" }],
-        select: { id: true, name: true, roleTag: true, specialty: true, agent: true, host: { select: { name: true } } },
-      }),
-    ]);
-    availableRepos = allRepos.map((r) => ({
-      id: r.id,
-      displayName: r.displayName,
-      hostName: r.host.name,
-      currentBranch: r.currentBranch,
-      defaultBranch: r.defaultBranch,
-    }));
+    const allBots = await client.orcaBot.findMany({
+      orderBy: [{ name: "asc" }],
+      select: { id: true, name: true, roleTag: true, specialty: true, agent: true, host: { select: { name: true } } },
+    });
     availableBots = allBots.map((b) => ({
       id: b.id,
       name: b.name,
@@ -792,7 +778,6 @@ export async function getProjectOrcaSummary(
       bot: projectBotForMember(pb.bot),
     })),
     sharedSessions: sharedSessions.map(mapSessionSummary),
-    ...(availableRepos ? { availableRepos } : {}),
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),
   };

@@ -911,7 +911,11 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
   });
 
   it("【Major 9】移动端 390px 窄屏防护：TaskOrcaCockpit 对长分支名与提交号配置 min-w-0 + break-all / overflow-wrap:anywhere", () => {
-    const src = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/task-orca-cockpit.tsx"), "utf8");
+    const cockpitDir = path.resolve(process.cwd(), "src/components/orca/cockpit");
+    const src = [
+      fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/task-orca-cockpit.tsx"), "utf8"),
+      ...fs.readdirSync(cockpitDir).filter((f) => f.endsWith(".tsx") || f.endsWith(".ts")).map((f) => fs.readFileSync(path.join(cockpitDir, f), "utf8")),
+    ].join("\n");
     assert.ok(src.includes("break-all"), "分支/PR/提交号等无空格长字符串必须启用 break-all");
     assert.ok(src.includes("[overflow-wrap:anywhere]"), "Markdown 与状态文本必须启用 overflow-wrap:anywhere");
     assert.ok(src.includes("min-w-0"), "Flex 容器必须设置 min-w-0 防止移动端撑爆宽度");

@@ -529,8 +529,6 @@ export type ProjectOrcaSummaryDTO = {
   bindings: ProjectBindingItemDTO[];
   bots: ProjectBotItemDTO[];
   sharedSessions: SessionSummaryDTO[];
-  /** 仅当 canManage && isAdmin 时返回，供项目内管理绑定弹窗使用 */
-  availableRepos?: { id: string; displayName: string; hostName: string; currentBranch: string | null; defaultBranch: string | null }[];
   availableBots?: { id: string; name: string; hostName: string; roleTag: BotRoleTag; specialty: string | null; agent: string | null }[];
   /** 仅当 canManage && isAdmin：可绑定的 v3 逻辑项目清单（无路径） */
   availableLogicalProjects?: { id: string; displayName: string; remoteSummary: string | null; setups: { id: string; instanceName: string; ready: boolean }[] }[];

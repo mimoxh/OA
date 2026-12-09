@@ -313,3 +313,48 @@ export const SESSION_TYPE_COLOR: Record<string, TagColorName> = {
   worker_dispatch: "orange",
   terminal: "gray",
 };
+
+/** 研发协同舱四步进度步进条状态（纯函数，便于测试）。 */
+export const ORCA_RUN_STEPS = [
+  { key: "dispatch", label: "1. 派单与摸底" },
+  { key: "plan", label: "2. 需求完善与拍板" },
+  { key: "dev", label: "3. Worker 编码 + QA" },
+  { key: "pr", label: "4. PR 评审与合并回收" },
+] as const;
+
+export type OrcaRunStepState = "done" | "current" | "todo";
+
+export function orcaRunStepperState(status: string): { key: string; label: string; state: OrcaRunStepState }[] {
+  const idx = (() => {
+    switch (status) {
+      case "DRAFT":
+      case "QUEUED":
+        return 0;
+      case "PLANNING":
+      case "AWAITING_APPROVAL":
+        return 1;
+      case "DEVELOPING":
+      case "QA_REVIEWING":
+      case "CHANGES_REQUESTED":
+        return 2;
+      case "PR_READY":
+      case "DONE":
+      case "MERGING":
+      case "MERGED":
+        return 3;
+      default:
+        return 0;
+    }
+  })();
+  return ORCA_RUN_STEPS.map((st, i) => ({
+    key: st.key,
+    label: st.label,
+    state: status === "MERGED" || i < idx ? "done" : i === idx ? "current" : "todo",
+  }));
+}
+
+/** 研发协同舱主机检出选项标签（纯函数）：`<instance> · <branch>`，不就绪附原因。 */
+export function cockpitHostOptionLabel(h: { instanceName: string; branch?: string | null; ready?: boolean; notReadyReason?: string | null }): string {
+  const base = h.branch ? `${h.instanceName} · ${h.branch}` : h.instanceName;
+  return h.ready === false ? `${base}（${h.notReadyReason || "不可用"}）` : base;
+}

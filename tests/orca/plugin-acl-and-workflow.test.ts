@@ -516,7 +516,7 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     assert.equal(memberSummary.bindings[0].repo.worktrees[0].name, "oa-orca-plugin-p1");
     assert.equal(memberSummary.bots.length, 2);
     assert.equal("activeItems" in memberSummary.bots[0].bot, false, "普通项目成员严禁拿到 Bot 全局 Items");
-    assert.equal(memberSummary.availableRepos, undefined);
+    assert.equal(memberSummary.availableLogicalProjects, undefined);
     assert.equal(memberSummary.availableBots, undefined);
     assert.equal(memberSummary.sharedSessions.length, 1);
     assert.equal(JSON.stringify(memberSummary).includes("SecretWorkspace"), false);
@@ -532,7 +532,7 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     const adminSummary = await getProjectOrcaSummary(db, adminActor, syncedProjectId);
     assert.equal(adminSummary.canManage, true);
     assert.equal(adminSummary.bindings[0].repo.localPath, "D:\\Code\\SecretWorkspace\\OA");
-    assert.ok((adminSummary.availableRepos?.length ?? 0) >= 3);
+    assert.ok((adminSummary.availableLogicalProjects?.length ?? 0) >= 1);
 
     // 跨项目隔离：outsiderActor 无法访问 OADEV 面板与共享会话；noOrcaActor 同样被拦截
     const outsiderSummary = await getProjectOrcaSummary(db, outsiderActor, syncedProjectId);

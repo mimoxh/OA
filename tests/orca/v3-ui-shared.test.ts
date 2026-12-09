@@ -110,3 +110,23 @@ describe("orca v3 ui-shared 纯 helper", () => {
     assert.equal(workerStateMeta(null).label, "未知");
   });
 });
+
+describe("orca v3 座舱纯 helper", () => {
+  it("orcaRunStepperState：MERGED 全部 done；进行中状态 current 定位正确；失败停留原阶段", async () => {
+    const { orcaRunStepperState } = await import("@/lib/orca/v3/ui-shared");
+    assert.deepEqual(orcaRunStepperState("MERGED").map((s) => s.state), ["done", "done", "done", "done"]);
+    assert.deepEqual(orcaRunStepperState("AWAITING_APPROVAL").map((s) => s.state), ["done", "current", "todo", "todo"]);
+    assert.deepEqual(orcaRunStepperState("QA_REVIEWING").map((s) => s.state), ["done", "done", "current", "todo"]);
+    assert.deepEqual(orcaRunStepperState("PR_READY").map((s) => s.state), ["done", "done", "done", "current"]);
+    assert.deepEqual(orcaRunStepperState("QUEUED").map((s) => s.state), ["current", "todo", "todo", "todo"]);
+    assert.equal(orcaRunStepperState("FAILED")[0].state, "current");
+    assert.equal(orcaRunStepperState("CANCELED")[0].state, "current");
+  });
+
+  it("cockpitHostOptionLabel：不就绪附原因，就绪省略", async () => {
+    const { cockpitHostOptionLabel } = await import("@/lib/orca/v3/ui-shared");
+    assert.equal(cockpitHostOptionLabel({ instanceName: "MimoMac", branch: "main", ready: true }), "MimoMac · main");
+    assert.equal(cockpitHostOptionLabel({ instanceName: "MimoMac", branch: "main", ready: false, notReadyReason: "目录缺失" }), "MimoMac · main（目录缺失）");
+    assert.equal(cockpitHostOptionLabel({ instanceName: "WinPC" }), "WinPC");
+  });
+});

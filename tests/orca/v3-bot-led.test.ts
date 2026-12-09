@@ -146,8 +146,8 @@ describe("orca v3 bot-led sync", () => {
     const otherBot = await db.orcaBot.findFirstOrThrow({ where: { id: { not: ctx.bot.id } } });
     const otherItem = await db.orcaBotItem.create({ data: { botId: otherBot.id, uid: `other-${Date.now()}`, title: "other bot item", status: "planned" } });
     const { bindBotItemToTask } = await import("@/lib/orca/v3/bot-led");
-    await assert.rejects(bindBotItemToTask(db, { id: ctx.user.id } as never, x.task.id, otherItem.uid), /不属于/);
-    await bindBotItemToTask(db, { id: ctx.user.id } as never, x.task.id, "item-needs-you");
+    await assert.rejects(bindBotItemToTask(db, makeRouteUser(ctx.user.id, ["admin"], true) as never, x.task.id, otherItem.uid), /不属于/);
+    await bindBotItemToTask(db, makeRouteUser(ctx.user.id, ["admin"], true) as never, x.task.id, "item-needs-you");
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: x.run.id } })).botItemUid, "item-needs-you");
   });
 
