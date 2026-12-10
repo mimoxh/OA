@@ -20,10 +20,42 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.0.0";
+export const BRIDGE_VERSION = "3.1.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
-const DEFAULT_ENV_TIMEOUT_MS = 8_000;
+
+const SENSITIVE_UNIX_ROOTS = ["/", "/etc", "/bin", "/sbin", "/usr", "/var", "/System", "/Library", "/private", "/dev", "/proc", "/boot"];
+function hasControlOrWhitespace(value) { return /[\s\x00-\x1f\x7f]/.test(value); }
+export function validateCloneUrl(value) {
+  if (!value || value.length > 500) return "cloneUrl 长度不合法";
+  if (value.startsWith("-")) return "cloneUrl 不能以短横线开头";
+  if (hasControlOrWhitespace(value)) return "cloneUrl 不能包含空白或控制字符";
+  if (/^(file|git):\/\//i.test(value) || /^ext::/i.test(value)) return "cloneUrl 协议不允许";
+  if (/--upload-pack(?:=|\b)/i.test(value)) return "cloneUrl 不能包含 upload-pack 参数";
+  if (/^https?:\/\/[^\s/]+/i.test(value) || /^ssh:\/\/[^\s/]+/i.test(value)) return null;
+  if (/^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:[^\s]+$/.test(value)) return null;
+  return "cloneUrl 必须是 http(s)、ssh 或 scp-like 地址";
+}
+function isSensitiveWindowsRoot(normalized) {
+  if (/^[a-z]:[\\/]?$/i.test(normalized)) return true;
+  const lower = normalized.toLowerCase().replace(/\//g, "\\").replace(/[\\/]+$/, "");
+  return lower === "c:\\windows" || lower.startsWith("c:\\windows\\") || lower === "c:\\program files" || lower.startsWith("c:\\program files\\") || lower === "c:\\program files (x86)" || lower.startsWith("c:\\program files (x86)\\");
+}
+export function validateCheckoutDestination(value) {
+  if (!value || value.length > 500) return "destination 长度不合法";
+  if (value.includes("\0")) return "destination 不能包含 NUL";
+  if (value.startsWith("-")) return "destination 不能以短横线开头";
+  const segments = value.split(/[\\/]+/).filter(Boolean);
+  if (segments.includes("..")) return "destination 不能包含 .. 路径段";
+  const normalized = value.replace(/[\\/]+$/, "") || value;
+  if (isSensitiveWindowsRoot(normalized)) return "destination 不能指向系统目录";
+  if (!/^[a-z]:/i.test(normalized)) {
+    const unix = normalized.replace(/\/+$/, "") || "/";
+    if (SENSITIVE_UNIX_ROOTS.some((root) => unix === root || (root !== "/" && unix.startsWith(`${root}/`)))) return "destination 不能指向系统目录";
+  }
+  return null;
+}
+const DEFAULT_ENV_TIMEOUT_MS = 20_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
 const DEFAULT_CMD_POLL_SEC = 5;
 
@@ -1250,6 +1282,54 @@ export async function collectFromOrca(options = {}, deps = {}) {
 
 // ── 5B. v3 本地资产采集（仅本机；远端只做 Peer 探测，绝不采集资产） ──
 
+const RESERVED_INSTALLATION_IDS = new Set(["local-installation", "local", "unknown", "null", "undefined", "none"]);
+
+/** 与服务端 src/lib/orca/v3/installation-id.ts 保持一致：拒绝兜底值、保留字与服务端合成前缀。 */
+export function isValidInstallationId(v) {
+  if (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,199}$/.test(v)) return false;
+  const lower = v.toLowerCase();
+  return !RESERVED_INSTALLATION_IDS.has(lower) && !lower.startsWith("peer-view:") && !lower.startsWith("legacy-node:");
+}
+
+export class BridgeIdentityError extends Error {}
+
+/** 本轮 CLI 取到的真实 installationId 优先；取不到时只回退到已持久化的真实值，绝不编造兜底值。 */
+export function resolveInstallationIdentity(cliId, persistedId, opts = {}) {
+  const cli = isValidInstallationId(cliId) ? cliId : null;
+  const persisted = isValidInstallationId(persistedId) ? persistedId : null;
+  if (cli && persisted && cli !== persisted) {
+    throw new BridgeIdentityError("本机 Orca installationId 与已配对节点记录不一致（本机 Orca 安装已更换），请重新配对该节点");
+  }
+  const id = cli ?? persisted;
+  if (!id && opts.allowMissing !== true) {
+    throw new BridgeIdentityError("未能从 Orca CLI 取得 installationId，且本地没有已持久化的真实值；已放弃本次同步");
+  }
+  return id;
+}
+
+/** 给 CLI 调用加并发上限，避免一次盘点同时拉起几十个子进程互相拖到超时。 */
+export function limitCliConcurrency(run, max = 4) {
+  const cap = Math.max(1, Math.floor(max) || 1);
+  let active = 0;
+  const waiting = [];
+  const release = () => {
+    active--;
+    const next = waiting.shift();
+    if (next) next();
+  };
+  return async (...args) => {
+    if (active >= cap) await new Promise((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      return await run(...args);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      release();
+    }
+  };
+}
+
 function v3JsonRunner(orcaBin, exec, timeoutMs = DEFAULT_ENV_TIMEOUT_MS) {
   return async (args, t = timeoutMs) => {
     const res = await exec(orcaBin, args, t);
@@ -1258,6 +1338,11 @@ function v3JsonRunner(orcaBin, exec, timeoutMs = DEFAULT_ENV_TIMEOUT_MS) {
     if (!parsed.ok) return { ...parsed, stdout: res.stdout || "" };
     return { ...parsed, stdout: res.stdout || "" };
   };
+}
+
+function firstValidInstallationId(...candidates) {
+  for (const c of candidates) if (isValidInstallationId(c)) return c;
+  return null;
 }
 
 function cleanV3Text(value, max = 2000) {
@@ -1318,6 +1403,7 @@ function normalizeV3Worktree(wt) {
     parent: parent?.installationId && parent?.workspaceKey ? parent : null,
     lineageOrigin: cleanV3Text(wt?.workspaceLineage?.origin || wt?.crossStoreParent?.origin || wt?.lineage?.origin, 240),
     agents,
+    ...(Number.isInteger(wt?.liveTerminalCount) && wt.liveTerminalCount >= 0 ? { terminalCount: wt.liveTerminalCount } : {}),
     linkedPr: linkedPrRaw
       ? {
           number: typeof linkedPrRaw.number === "number" ? linkedPrRaw.number : typeof linkedPrRaw.iid === "number" ? linkedPrRaw.iid : null,
@@ -1453,6 +1539,7 @@ const V3_SETTLED_COLLECT_STATES = new Set(["succeeded", "failed", "completed", "
 /** Worker 列表 + 非终态 worker-show/worker-read 增量（inventory/activity 共用同一映射与游标持久化）。 */
 async function collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors) {
   const workersPage = await collectPaginated(runOrca, ["orchestration", "worker-list", "--full", ...envLocal, "--json"], "workers", timeoutMs);
+  const ok = workersPage.ok === true;
   const nextWorkerCursors = { ...workerCursors };
   const workers = [];
   for (const w of workersPage.rows.slice(0, 1000)) {
@@ -1501,7 +1588,42 @@ async function collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawI
       settledAt: v3Iso(w.settledAt || showResult?.settledAt),
     });
   }
-  return { workers, nextWorkerCursors };
+  return { workers, nextWorkerCursors, ok };
+}
+
+/** 同名「…组」文件夹工作区 -> workspaceKey：让群成员 Bot 会话与该文件夹工作区里的 Agent 会话聚成同一条群会话。 */
+function folderWorkspaceKeysByName(worktrees) {
+  const map = new Map();
+  for (const wt of worktrees) {
+    if (wt?.kind === "folder-workspace" && wt.name && !map.has(wt.name)) map.set(wt.name, wt.workspaceKey);
+  }
+  return map;
+}
+
+/**
+ * 只读检测本机 Bot 目录（默认 ~/.orca/bots/<id 或名字>）里的 SOUL.md / MEMORY.md / skills/ 是否存在。
+ * 只做 existsSync / statSync，绝不读取文件内容；目录名必须是单段安全名字，杜绝路径穿越。
+ */
+export function detectBotDependencies(botsRoot, candidates) {
+  const none = { soul: false, memory: false, skills: false };
+  const root = botsRoot || path.join(os.homedir(), ".orca", "bots");
+  try {
+    for (const raw of candidates) {
+      const name = String(raw ?? "").trim();
+      if (!name || name === "." || name === ".." || /[\\/\0]/.test(name)) continue;
+      const dir = path.join(root, name);
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      const skillsDir = path.join(dir, "skills");
+      return {
+        soul: fs.existsSync(path.join(dir, "SOUL.md")),
+        memory: fs.existsSync(path.join(dir, "MEMORY.md")),
+        skills: fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory(),
+      };
+    }
+  } catch {
+    return none;
+  }
+  return none;
 }
 
 /** Bot 清单 + 每 Bot chats/items（可选 tools）。带 server 字段的远端部署一律丢弃。 */
@@ -1509,6 +1631,8 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
   const bots = [];
   const sessions = [];
   const botListRes = await runOrca(["bot", "list", ...envLocal, "--json"], timeoutMs);
+  let botsOk = botListRes.ok === true;
+  let itemsOk = botsOk;
   for (const b of Array.isArray(botListRes.result?.bots) ? botListRes.result.bots : []) {
     if (b?.server) continue;
     const botName = String(b.name || b.id || "Bot");
@@ -1517,6 +1641,8 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
     const itemsPromise = collectPaginated(runOrca, ["bot", "item", "list", "--bot", botName, "--all", ...envLocal, "--json"], "items", timeoutMs);
     const toolsPromise = opts.withTools === true ? runOrca(["bot", "tools", "--bot", botName, ...envLocal, "--json"], timeoutMs) : null;
     const [chatsRes, itemsPage, toolsRes] = await Promise.all([chatsPromise, itemsPromise, toolsPromise]);
+    if (!chatsRes.ok || (toolsRes && !toolsRes.ok)) botsOk = false;
+    if (!itemsPage.ok) itemsOk = false;
     const items = itemsPage.rows.map(normalizeV3Item).filter((it) => it.uid);
     const counts = {};
     for (const it of items) counts[it.status] = (counts[it.status] || 0) + 1;
@@ -1537,9 +1663,14 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
       ...(opts.withTools === true ? { tools: toolRows.slice(0, 100) } : {}),
       itemCounts: counts,
       items,
+      ...(opts.withDependencies === true ? { dependencies: detectBotDependencies(opts.botsRoot, [orcaBotId, botName]) } : {}),
     });
     for (const ch of chats) {
       if (!ch?.id) continue;
+      // 真实 `orca bot chats` 没有 chatKind / paneKey：群成员会话的唯一特征是 id 以 bot-group-member- 开头，标题即群名（如「开发组」）
+      const isGroupMember = String(ch.id).startsWith("bot-group-member-");
+      const groupName = isGroupMember ? cleanV3Text(ch.title, 160) : null;
+      const groupWorkspaceKey = groupName ? opts.folderWorkspaceKeyByName?.get(groupName) ?? null : null;
       sessions.push({
         orcaSessionId: String(ch.id),
         sessionKind: "bot_chat",
@@ -1551,11 +1682,13 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
         lastAsked: cleanV3Text(ch.lastAsked, 2000),
         lastSaid: cleanV3Text(ch.lastSaid, 2000),
         lastActivityAt: v3Iso(ch.lastActivityAt),
-        chatKind: ch.self ? "home" : ch.home ? "home" : "topic",
+        chatKind: isGroupMember ? "group" : ch.self ? "home" : ch.home ? "home" : "topic",
+        ...(groupName ? { groupName } : {}),
+        ...(groupWorkspaceKey ? { workspaceKey: groupWorkspaceKey } : {}),
       });
     }
   }
-  return { bots, sessions };
+  return { bots, sessions, botsOk, itemsOk };
 }
 
 /** 活跃/变更会话正文尾部增量：只拉取指纹变化者；inventory 可强制全量建立本地缓存。 */
@@ -1589,7 +1722,7 @@ export async function collectLocalInventory(deps = {}) {
   const orcaBin = deps.orcaBin || resolveOrcaBin(deps.env ?? process.env, deps.platform ?? process.platform);
   const exec = deps.exec ?? execFileAsync;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_ENV_TIMEOUT_MS;
-  const runOrca = deps.runOrca ?? v3JsonRunner(orcaBin, exec, timeoutMs);
+  const runOrca = limitCliConcurrency(deps.runOrca ?? v3JsonRunner(orcaBin, exec, timeoutMs), deps.cliConcurrency ?? 4);
   const gitCollector = deps.collectLocalGitInfo ?? collectLocalGitInfo;
   const envLocal = ["--environment", "local"];
 
@@ -1601,13 +1734,19 @@ export async function collectLocalInventory(deps = {}) {
     runOrca(["agent", "installed", ...envLocal, "--json"], timeoutMs),
   ]);
 
-  const installationId = String(psRes.result?.installationId || listRes.result?.installationId || repoRes.raw?.result?.installationId || "local-installation");
+  const installationId = firstValidInstallationId(psRes.result?.installationId, listRes.result?.installationId, repoRes.raw?.result?.installationId);
   const runtimeId = psRes._meta?.runtimeId || listRes._meta?.runtimeId || repoRes._meta?.runtimeId || null;
+
+  // 任一采集命令失败/超时，对应 section 即不完整：服务端只对 complete===true 的 section 做缺失清理。
+  let agentsOk = installedRes.ok === true;
+  let setupsOk = setupsRes.ok === true && repoRes.ok === true;
+  const worktreesOk = psRes.ok === true && listRes.ok === true;
 
   const agents = [];
   for (const a of Array.isArray(installedRes.result?.agents) ? installedRes.result.agents : []) {
     if (!a?.id) continue;
     const mRes = await runOrca(["agent", "models", "--agent", String(a.id), ...envLocal, "--json"], timeoutMs);
+    if (!mRes.ok) agentsOk = false;
     const rawModels = mRes.ok && Array.isArray(mRes.result?.models) ? mRes.result.models : [];
     agents.push({
       id: String(a.id),
@@ -1662,7 +1801,14 @@ export async function collectLocalInventory(deps = {}) {
   for (const raw of setupMap.values()) {
     const dirExists = raw.kind === "git" && raw.localPath ? fs.existsSync(raw.localPath) : Boolean(raw.localPath);
     let gitInfo = { remotes: [], currentBranch: null, defaultBranch: null, headSha: null, branches: [], unpushedBranches: [], rootCommits: [], recentCommits: [], dirtyCount: 0, dirExists };
-    if (raw.kind === "git" && raw.localPath && dirExists) gitInfo = await gitCollector(raw.localPath, { exec });
+    if (raw.kind === "git" && raw.localPath && dirExists) {
+      try {
+        gitInfo = await gitCollector(raw.localPath, { exec });
+        if (gitInfo?.ok === false) setupsOk = false;
+      } catch {
+        setupsOk = false;
+      }
+    }
     const remotes = Array.isArray(gitInfo.remotes) ? gitInfo.remotes.map((r) => ({ name: r.name, url: r.url })) : [];
     const identityUrl = raw.gitRemoteIdentity?.remoteUrl;
     if (identityUrl && !remotes.some((r) => r.url === identityUrl)) {
@@ -1687,15 +1833,20 @@ export async function collectLocalInventory(deps = {}) {
   }
 
   // Bots：带 server 字段的是远端部署，本机清单必须丢弃。
-  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: true });
+  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, {
+    withTools: true,
+    withDependencies: true,
+    botsRoot: deps.botsRoot,
+    folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees),
+  });
   const bots = botSection.bots;
   const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
 
   const [autoRes, runsPage, accountRes, portsRes, orcaVersion] = await Promise.all([
     runOrca(["automations", "list", ...envLocal, "--json"], timeoutMs),
     collectPaginated(runOrca, ["orchestration", "run-list", ...envLocal, "--json"], "runs", timeoutMs),
-    runOrca(["account", "list", "--json"], timeoutMs).catch(() => ({ ok: false })),
-    runOrca(["ports", "--all", "--json"], timeoutMs).catch(() => ({ ok: false })),
+    runOrca(["account", "list", "--json"], timeoutMs),
+    runOrca(["ports", "--all", "--json"], timeoutMs),
     collectLocalAppVersion(runOrca, envLocal, timeoutMs),
   ]);
 
@@ -1715,7 +1866,7 @@ export async function collectLocalInventory(deps = {}) {
 
   const runs = runsPage.rows.slice(0, 1000).map((r) => ({ orcaRunId: String(r.id || r.orcaRunId || ""), objective: cleanV3Text(r.objective, 1000) || "", legacy: r.legacy === true })).filter((r) => r.orcaRunId);
   const workerCursors = deps.state?.workerCursors && typeof deps.state.workerCursors === "object" ? { ...deps.state.workerCursors } : {};
-  const { workers, nextWorkerCursors } = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
+  const { workers, nextWorkerCursors, ok: workersOk } = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
 
   const usage = [];
   const rateLimits = accountRes.result?.rateLimits || {};
@@ -1729,7 +1880,22 @@ export async function collectLocalInventory(deps = {}) {
       weeklyResetsAt: v3Iso(row.weekly?.resetsAt),
     });
   }
-  const ports = (Array.isArray(portsRes.result?.ports) ? portsRes.result.ports : []).slice(0, 200).map((p) => ({ port: Number(p.port), protocol: cleanV3Text(p.protocol, 20) })).filter((p) => Number.isInteger(p.port));
+  const rawPorts = Array.isArray(portsRes.result?.ports) ? portsRes.result.ports : [];
+  const ports = rawPorts.slice(0, 200).map((p) => ({ port: Number(p.port), protocol: cleanV3Text(p.protocol, 20) })).filter((p) => Number.isInteger(p.port));
+  // 端口归属到工作区：只带端口号与协议，绝不上传 pid / 进程名 / 绑定地址 / URL / 路径
+  if (portsRes.ok) {
+    const portsByWorkspace = new Map();
+    for (const p of rawPorts) {
+      const ownerId = p?.owner?.worktreeId;
+      const workspaceKey = ownerId ? workspaceKeyByRawId.get(String(ownerId)) : null;
+      const port = Number(p?.port);
+      if (!workspaceKey || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+      const list = portsByWorkspace.get(workspaceKey) || [];
+      if (list.length < 32 && !list.some((x) => x.port === port)) list.push({ port, protocol: cleanV3Text(p.protocol, 20) });
+      portsByWorkspace.set(workspaceKey, list);
+    }
+    for (const wt of worktrees) wt.ports = (portsByWorkspace.get(wt.workspaceKey) || []).sort((a, b) => a.port - b.port);
+  }
 
   const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
   const nextCache = await readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, deps.includeAllSessionEntries === true);
@@ -1745,7 +1911,15 @@ export async function collectLocalInventory(deps = {}) {
     sessions,
     usage,
     ports,
-    complete: { setups: true, worktrees: true, bots: true, items: true, automations: true, workers: true },
+    complete: {
+      setups: setupsOk,
+      worktrees: worktreesOk,
+      bots: botSection.botsOk === true,
+      items: botSection.itemsOk === true,
+      automations: autoRes.ok === true,
+      workers: workersOk === true,
+      agents: agentsOk,
+    },
     nextCache,
     nextWorkerCursors,
   };
@@ -1759,11 +1933,11 @@ export async function collectLocalActivity(deps = {}) {
   const orcaBin = deps.orcaBin || resolveOrcaBin(deps.env ?? process.env, deps.platform ?? process.platform);
   const exec = deps.exec ?? execFileAsync;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_ENV_TIMEOUT_MS;
-  const runOrca = deps.runOrca ?? v3JsonRunner(orcaBin, exec, timeoutMs);
+  const runOrca = limitCliConcurrency(deps.runOrca ?? v3JsonRunner(orcaBin, exec, timeoutMs), deps.cliConcurrency ?? 4);
   const envLocal = ["--environment", "local"];
 
   const psRes = await runOrca(["worktree", "ps", ...envLocal, "--json"], timeoutMs);
-  const installationId = String(psRes.result?.installationId || "local-installation");
+  const installationId = firstValidInstallationId(psRes.result?.installationId);
   const runtimeId = psRes._meta?.runtimeId || null;
 
   const wtMap = new Map();
@@ -1775,7 +1949,7 @@ export async function collectLocalActivity(deps = {}) {
   }
   const worktrees = [...wtMap.values()].filter((w) => !w.isArchived).slice(0, 1000);
 
-  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: false });
+  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: false, folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees) });
   const state = deps.state ?? {};
   const itemVersions = state.itemVersions && typeof state.itemVersions === "object" ? state.itemVersions : {};
   const nextItemVersions = { ...itemVersions };
@@ -1811,7 +1985,6 @@ export async function collectLocalActivity(deps = {}) {
     bots: botSection.bots,
     workers,
     sessions,
-    complete: { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false },
     nextCache,
     nextWorkerCursors: collected.nextWorkerCursors,
     nextItemVersions,
@@ -1862,7 +2035,7 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
     syncedAt: (deps.now ?? new Date()).toISOString(),
     layer,
     instance: {
-      installationId: String(instance.installationId || "local-installation"),
+      installationId: isValidInstallationId(instance.installationId) ? instance.installationId : null,
       runtimeId: instance.runtimeId ?? null,
       name: cleanV3Text(instance.name || os.hostname() || "local", 120) || "local",
       platform: instance.platform ?? deps.platform ?? process.platform,
@@ -2151,7 +2324,7 @@ async function createOrUpdatePullRequest({
           }
         }
         const urlMatch = /https?:\/\/\S+/.exec(createRes.stdout);
-        return { prNumber: null, prUrl: sanitizeExternalUrl(urlMatch?.[0] || null), prState: "OPEN" };
+        return { prNumber: null, prUrl: sanitizeExternalUrl(urlMatch?.[0] || null), prState: urlMatch ? "OPEN" : null };
       }
     } finally {
       bodyTmp.cleanup();
@@ -2204,7 +2377,7 @@ async function createOrUpdatePullRequest({
     return {
       prNumber: null,
       prUrl: sanitizeExternalUrl(`${fg.webUrl}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(workBranch)}`),
-      prState: "OPEN",
+      prState: null,
       note: "未配置 Forgejo API Token，已生成分支 Compare 建 PR 链接（提交与分支已推送）",
     };
   }
@@ -2214,7 +2387,7 @@ async function createOrUpdatePullRequest({
   return {
     prNumber: null,
     prUrl: anyWeb ? sanitizeExternalUrl(`${anyWeb}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(workBranch)}`) : null,
-    prState: "OPEN",
+    prState: null,
   };
 }
 
@@ -2287,6 +2460,8 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   const reportProgress = async (body) => {
     if (deps.onProgress) await deps.onProgress(body);
+    // v3 引擎注入的 onProgress 已负责（带重试地）回写，这里不再重复 POST
+    if (deps.onProgressPosts === true) return;
     if (ctxConfig.url && ctxConfig.token) {
       await postJson(`${ctxConfig.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/progress`, body, {
         token: ctxConfig.token,
@@ -2891,7 +3066,9 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       let gitInfo = { remotes: [], recentCommits: [] };
       if (activeGitPath) {
         gitInfo = await gitCollector(activeGitPath, { exec });
-        await exec("git", ["-C", activeGitPath, "push", "-u", "origin", "--", `refs/heads/${workBranch}:refs/heads/${workBranch}`], 45_000);
+        const legacyPushRemote = p.pushRemoteName ? assertSafeRemoteName(p.pushRemoteName) : "origin";
+        if (legacyPushRemote === "upstream") throw new Error("禁止向 upstream 推送");
+        await exec("git", ["-C", activeGitPath, "push", "-u", legacyPushRemote, "--", `refs/heads/${workBranch}:refs/heads/${workBranch}`], 45_000);
       }
 
       const prTitle = `${taskCtx.taskCode}: ${taskCtx.title}`;
@@ -2950,23 +3127,39 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
     const gitInfo = mainRepoPath ? await gitCollector(mainRepoPath, { exec }) : { remotes: [] };
     const remotes = gitInfo.remotes || [];
-    const ghRemote = remotes.find((r) => r.provider === "github");
-    const fgRemote = remotes.find((r) => r.provider === "forgejo");
-    const pushRemote = typeof p.pushRemoteName === "string" ? remotes.find((r) => r.name === p.pushRemoteName) : null;
-    const prUrlProvider = typeof p.prUrl === "string" && p.prUrl ? parseGitRemoteUrl("pr", p.prUrl).provider : null;
-    const providerHint = typeof p.prProvider === "string" ? p.prProvider : pushRemote?.provider || prUrlProvider;
-    const preferredGhRemote = providerHint && providerHint !== "github" ? null : ghRemote;
-    const preferredFgRemote = providerHint && providerHint !== "forgejo" ? null : fgRemote;
+    // 合并只认任务选定的 push 远端：绝不硬编码 origin，也绝不借用其他远端的平台类型
+    const nonUpstream = remotes.filter((r) => r.name && r.name !== "upstream");
+    const wantedRemoteName = typeof p.pushRemoteName === "string" && p.pushRemoteName.trim() ? assertSafeRemoteName(p.pushRemoteName.trim()) : null;
+    const pushRemote = wantedRemoteName
+      ? remotes.find((r) => r.name === wantedRemoteName) || null
+      : nonUpstream.length === 1 ? nonUpstream[0] : null;
+    if (remotes.length && !pushRemote) {
+      throw new Error(wantedRemoteName
+        ? `pushRemoteName ${wantedRemoteName} 不存在于本地 git remote，已拒绝合并`
+        : "任务未指定 pushRemoteName 且本地存在多个远端，无法确定合并目标，已拒绝合并");
+    }
+    const pushRemoteName = pushRemote ? assertSafeRemoteName(pushRemote.name) : null;
+    if (pushRemoteName === "upstream") throw new Error("禁止在 upstream 远端上执行合并");
+    const pushKey = pushRemote ? canonicalRemoteKeyApprox(pushRemote) : null;
+    const forkOfKey = typeof p.forkOfKey === "string" && p.forkOfKey ? p.forkOfKey.toLowerCase() : null;
+    const upstreamKey = canonicalRemoteKeyApprox(remotes.find((r) => r.name === "upstream") || null);
+    if (pushKey && (pushKey === forkOfKey || pushKey === upstreamKey)) {
+      throw new Error("pushRemoteName 指向上游仓库（fork 源），OA 不代为合并上游 PR，已拒绝");
+    }
+    const provider = pushRemote?.provider || null;
+    const ownerRepo = ownerRepoFromRemote(pushRemote);
     let mergeCommitSha = null;
     let mergedViaApi = false;
 
-    if (preferredGhRemote && safePrNumber) {
+    if (provider === "github" && safePrNumber) {
+      if (!ownerRepo) throw new Error("无法从 push 远端解析 GitHub owner/repo，已拒绝合并");
+      const repoSlug = `${ownerRepo.owner}/${ownerRepo.repo}`;
       await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 gh pr merge #${safePrNumber}（${strategy}）合并…` });
       const flag = strategy === "rebase" ? "--rebase" : strategy === "merge" ? "--merge" : "--squash";
-      const mRes = await exec("gh", ["pr", "merge", flag, "--delete-branch", "--", String(safePrNumber)], 45_000, mainRepoPath || undefined);
+      const mRes = await exec("gh", ["pr", "merge", "--repo", repoSlug, flag, "--delete-branch", "--", String(safePrNumber)], 45_000, mainRepoPath || undefined);
       if (!mRes.ok) throw new Error(`GitHub PR #${safePrNumber} 合并失败：${sanitizeOrcaText(mRes.stderr || mRes.error || "")}`);
       mergedViaApi = true;
-      const view = await exec("gh", ["pr", "view", "--json", "mergeCommit", "--", String(safePrNumber)], 15_000, mainRepoPath || undefined);
+      const view = await exec("gh", ["pr", "view", "--repo", repoSlug, "--json", "mergeCommit", "--", String(safePrNumber)], 15_000, mainRepoPath || undefined);
       if (view.ok) {
         try {
           mergeCommitSha = JSON.parse(view.stdout)?.mergeCommit?.oid || null;
@@ -2974,8 +3167,8 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           // ignore
         }
       }
-    } else if (preferredFgRemote && safePrNumber && (ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN)) {
-      const fg = parseForgejoRemote(preferredFgRemote);
+    } else if (provider === "forgejo" && safePrNumber && (ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN)) {
+      const fg = parseForgejoRemote(pushRemote);
       const token = ctxConfig.forgejoToken || env.FORGEJO_TOKEN || env.GITEA_TOKEN;
       if (fg) {
         await reportProgress({ phaseStatus: "MERGING", statusText: `正在通过 Forgejo API 合并 PR #${safePrNumber}…` });
@@ -2999,26 +3192,41 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       }
     }
 
+    const remoteBaseRef = pushRemoteName ? `refs/remotes/${pushRemoteName}/${baseBranch}` : `refs/heads/${baseBranch}`;
     if (!mergedViaApi && mainRepoPath && workBranch) {
+      if (!pushRemoteName) throw new Error("本地仓库没有可用的 push 远端，无法执行兜底合并");
       await reportProgress({ phaseStatus: "MERGING", statusText: `正在临时 detached Worktree 中本地合入 ${workBranch} → ${baseBranch}…` });
+      // 只 fetch，不动主工作树的 HEAD / 索引：合并全程在临时 detached worktree 里完成
+      const fetchBase = await exec("git", ["-C", mainRepoPath, "fetch", pushRemoteName, "--", `refs/heads/${baseBranch}`], 45_000);
+      if (!fetchBase.ok) throw new Error(`拉取 ${pushRemoteName}/${baseBranch} 失败：${sanitizeOrcaText(fetchBase.stderr || fetchBase.error || "")}`);
+      const localWork = await exec("git", ["-C", mainRepoPath, "rev-parse", "--verify", "--quiet", `refs/heads/${workBranch}`], 10_000);
+      let workRef = `refs/heads/${workBranch}`;
+      if (!localWork.ok) {
+        const fetchWork = await exec("git", ["-C", mainRepoPath, "fetch", pushRemoteName, "--", `refs/heads/${workBranch}`], 45_000);
+        if (!fetchWork.ok) throw new Error(`本地与 ${pushRemoteName} 均找不到工作分支 ${workBranch}`);
+        workRef = `refs/remotes/${pushRemoteName}/${workBranch}`;
+      }
       const tmpMergePath = path.join(os.tmpdir(), `oa-merge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       let added = false;
       try {
-        const add = await exec("git", ["-C", mainRepoPath, "worktree", "add", "--detach", tmpMergePath, `refs/heads/${baseBranch}`], 30_000);
+        const add = await exec("git", ["-C", mainRepoPath, "worktree", "add", "--detach", tmpMergePath, remoteBaseRef], 30_000);
         if (!add.ok) throw new Error(`创建临时合并 Worktree 失败：${sanitizeOrcaText(add.stderr || add.error || "")}`);
         added = true;
         const mergeArgs =
           strategy === "squash"
-            ? ["-C", tmpMergePath, "merge", "--squash", "--", `refs/heads/${workBranch}`]
+            ? ["-C", tmpMergePath, "merge", "--squash", "--", workRef]
             : strategy === "rebase"
-              ? ["-C", tmpMergePath, "merge", "--ff-only", "--", `refs/heads/${workBranch}`]
-              : ["-C", tmpMergePath, "merge", "--no-ff", "-m", `Merge ${workBranch} into ${baseBranch}`, "--", `refs/heads/${workBranch}`];
+              ? ["-C", tmpMergePath, "merge", "--ff-only", "--", workRef]
+              : ["-C", tmpMergePath, "merge", "--no-ff", "-m", `Merge ${workBranch} into ${baseBranch}`, "--", workRef];
         const mg = await exec("git", mergeArgs, 30_000);
         if (!mg.ok) throw new Error(`合并分支 ${workBranch} 失败：${sanitizeOrcaText(mg.stderr || mg.error || "")}`);
         if (strategy === "squash") {
-          await exec("git", ["-C", tmpMergePath, "commit", "-m", `feat(${p.taskCode || "oa"}): merge ${workBranch}`], 20_000);
+          const commit = await exec("git", ["-C", tmpMergePath, "commit", "-m", `feat(${p.taskCode || "oa"}): merge ${workBranch}`], 20_000);
+          if (!commit.ok) throw new Error(`提交 squash 合并失败：${sanitizeOrcaText(commit.stderr || commit.error || "")}`);
         }
-        const pushRes = await exec("git", ["-C", tmpMergePath, "push", "origin", "--", `HEAD:refs/heads/${baseBranch}`], 45_000);
+        const rev = await exec("git", ["-C", tmpMergePath, "rev-parse", "HEAD"], 10_000);
+        if (rev.ok && rev.stdout.trim()) mergeCommitSha = rev.stdout.trim();
+        const pushRes = await exec("git", ["-C", tmpMergePath, "push", pushRemoteName, "--", `HEAD:refs/heads/${baseBranch}`], 45_000);
         if (!pushRes.ok) throw new Error(`推送 ${baseBranch} 失败：${sanitizeOrcaText(pushRes.stderr || pushRes.error || "")}`);
       } finally {
         if (added) {
@@ -3029,23 +3237,30 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     }
 
     let dualRemotesSynced = false;
-    if (mainRepoPath) {
-      if (mergedViaApi) {
-        await exec("git", ["-C", mainRepoPath, "fetch", "origin", "--", `refs/heads/${baseBranch}`], 20_000);
-      }
-      if (!mergeCommitSha) {
-        const rev = await exec("git", ["-C", mainRepoPath, "rev-parse", "HEAD"], 10_000);
+    const syncFailures = [];
+    if (mainRepoPath && pushRemoteName) {
+      const fetched = await exec("git", ["-C", mainRepoPath, "fetch", pushRemoteName, "--", `refs/heads/${baseBranch}`], 30_000);
+      if (!mergeCommitSha && fetched.ok) {
+        const rev = await exec("git", ["-C", mainRepoPath, "rev-parse", remoteBaseRef], 10_000);
         if (rev.ok && rev.stdout.trim()) mergeCommitSha = rev.stdout.trim();
       }
-      if (p.syncDualRemotes && remotes.length > 1) {
+      // 双远端同步：把已合并的基线推到其余镜像远端；上游（upstream / fork 源）永远排除
+      const syncTargets = remotes.filter((r) => {
+        if (!r.name || r.name === pushRemoteName || r.name === "upstream") return false;
+        const key = canonicalRemoteKeyApprox(r);
+        return !(key && (key === forkOfKey || key === upstreamKey || key === pushKey));
+      });
+      if (p.syncDualRemotes && syncTargets.length > 0) {
         await reportProgress({ phaseStatus: "MERGING", statusText: "正在同步推送双远端目标分支…" });
-        for (const rem of remotes) {
-          if (rem.name) {
+        if (!fetched.ok) syncFailures.push(`拉取 ${pushRemoteName}/${baseBranch} 失败，未同步其他远端`);
+        else {
+          for (const rem of syncTargets) {
             const safeRemote = assertSafeRemoteName(rem.name);
-            await exec("git", ["-C", mainRepoPath, "push", safeRemote, "--", `refs/heads/${baseBranch}:refs/heads/${baseBranch}`], 45_000);
+            const res = await exec("git", ["-C", mainRepoPath, "push", safeRemote, "--", `${remoteBaseRef}:refs/heads/${baseBranch}`], 45_000);
+            if (!res.ok) syncFailures.push(`${safeRemote}：${sanitizeOrcaText(res.stderr || res.error || "push failed").slice(0, 200)}`);
           }
         }
-        dualRemotesSynced = true;
+        dualRemotesSynced = syncFailures.length === 0;
       }
     }
 
@@ -3070,17 +3285,41 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       mergeCommitSha,
       worktreeCleaned,
       dualRemotesSynced,
-      summary: sanitizeOrcaText(`已通过 ${strategy} 策略完成合入${worktreeCleaned ? "并清理本地临时 Worktree" : ""}`),
+      pushRemoteName,
+      summary: sanitizeOrcaText(`已通过 ${strategy} 策略完成合入${worktreeCleaned ? "并清理本地临时 Worktree" : ""}${syncFailures.length ? `；双远端同步未完成：${syncFailures.join("；")}` : ""}`),
     };
   }
 
   // ── 处理器 7：task.cancel_requested（中止活跃 Worker） ──
   if (cmd.commandType === "task.cancel_requested") {
-    if (p.remoteDispatchId) {
-      const safeDispatch = assertSafeOrcaIdentifier(String(p.remoteDispatchId), "remoteDispatchId");
-      await runOrca(["orchestration", "worker-stop", "--dispatch", safeDispatch, ...envArgs, "--json"], 20_000).catch(() => {});
+    // 如实回传：每个远端 Worker 是否真的停下、临时工作区是否仍残留；停止失败不抛错（任务已在 OA 侧中止），但必须写进结果
+    const failures = [];
+    let attempted = 0;
+    for (const [label, raw] of [["开发 Worker", p.remoteDispatchId], ["QA Worker", p.qaDispatchId]]) {
+      if (!raw) continue;
+      attempted++;
+      let res;
+      try {
+        const safeDispatch = assertSafeOrcaIdentifier(String(raw), "dispatchId");
+        res = await runOrca(["orchestration", "worker-stop", "--dispatch", safeDispatch, ...envArgs, "--json"], 30_000);
+      } catch (e) {
+        res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      const reason = sanitizeOrcaText(String(res?.error || ""));
+      // 已经结束的 Worker 不算停止失败
+      if (!res?.ok && !/already|not running|settled|finished|not[ _]found|no such/i.test(reason)) failures.push(`${label} 停止失败：${reason.slice(0, 300) || "未知原因"}`);
     }
-    return { canceled: true };
+    const wtHandle = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
+    const wtPath = wtHandle && (statePath || memoryHandles) ? resolveLocalWorktreeHandle(statePath, wtHandle, memoryHandles) : null;
+    const worktreeRemains = Boolean(wtPath && fs.existsSync(wtPath));
+    if (deps.onTaskCanceled && cmd.taskId) await deps.onTaskCanceled(cmd.taskId);
+    return {
+      canceled: true,
+      stopped: failures.length === 0,
+      attempted,
+      worktreeRemains,
+      detail: failures.length ? failures.join("；") : worktreeRemains ? "Worker 已停止，临时工作区仍保留，可在任务页单步清理" : "Worker 已停止",
+    };
   }
 
   // ── 处理器 8：task.cleanup_worktree（残留临时 Worktree 单步清理；仅接受桥端本地登记的句柄，fail-closed） ──
@@ -3190,9 +3429,24 @@ function cleanCheckpoint(cp) {
   return base;
 }
 
+function ownerRepoFromRemote(remote) {
+  if (!remote?.url && !remote?.webUrl) return null;
+  const parsed = remote.url ? parseGitRemoteUrl(remote.name || "remote", remote.url) : { webUrl: remote.webUrl, url: remote.webUrl };
+  const web = parsed.webUrl || parsed.url;
+  try {
+    const parts = new URL(/^https?:/.test(web) ? web : `https://${web}`).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").split("/");
+    if (parts.length < 2) return null;
+    const repo = parts[parts.length - 1];
+    const owner = parts.slice(0, -1).join("/");
+    return /^[A-Za-z0-9._/-]+$/.test(owner) && /^[A-Za-z0-9._-]+$/.test(repo) ? { owner, repo } : null;
+  } catch {
+    return null;
+  }
+}
+
 function canonicalRemoteKeyApprox(remote) {
   if (!remote) return null;
-  const raw = typeof remote === "string" ? remote : remote.url;
+  const raw = typeof remote === "string" ? remote : remote.url || remote.webUrl;
   if (!raw) return null;
   const parsed = parseGitRemoteUrl(typeof remote === "string" ? "remote" : remote.name || "remote", raw);
   const web = parsed.webUrl || parsed.url;
@@ -3249,9 +3503,61 @@ async function readWorkerTranscript(runOrca, dispatchId, cursor, envArgs) {
   const entries = tr.ok && Array.isArray(tr.result?.entries) ? collapseEntries(tr.result.entries) : [];
   return {
     entries,
+    isPartialTail: Boolean(tr.result?.limited || tr.result?.truncated || tr.result?.hasMore || cursor),
+    orcaSessionId: tr.result?.orcaSessionId || null,
     nextCursor: tr.result?.nextCursor || tr.result?.cursor || cursor || null,
     text: lastAssistantTextFromEntries(entries),
   };
+}
+
+/** 由指令 ID 派生确定性请求 UUID：桥进程在 worker-start 前后崩溃重启时复用同一 ID，Orca 回放首次结果而不是双开 Worker。 */
+export function deterministicRequestId(seed) {
+  const h = createHash("sha256").update(`oa-orca-bridge:${seed}`, "utf8").digest("hex");
+  const variant = ((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, "0");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(18, 20)}-${h.slice(20, 32)}`;
+}
+
+/** 读取工作区真实检出的分支名：Orca 可能给新建工作区加用户前缀（如 Windows 上的 mimox/<name>），不能假定等于 --name。 */
+async function readActualWorktreeBranch(deps, worktreePath, hinted = null) {
+  if (worktreePath) {
+    const res = await deps.exec("git", ["-C", String(worktreePath), "rev-parse", "--abbrev-ref", "HEAD"], 10_000);
+    const name = res.ok ? String(res.stdout || "").trim() : "";
+    if (name && name !== "HEAD") {
+      try { return assertSafeGitBranchName(name, "工作分支"); } catch { /* 回退到 CLI 返回值 */ }
+    }
+  }
+  if (typeof hinted === "string" && hinted.trim()) {
+    try { return assertSafeGitBranchName(hinted.trim().replace(/^refs\/heads\//, ""), "工作分支"); } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function syncActualWorkBranch(deps, cp, runtime, repoId, hinted = null) {
+  const actual = await readActualWorktreeBranch(deps, runtime.worktreePath, hinted);
+  if (!actual) return false;
+  if (actual !== cp.workBranch) {
+    cp.workBranch = actual;
+    if (runtime.worktreePath) cp.worktreeHandle = registerLocalWorktreeHandle(deps.statePath, repoId, runtime.worktreePath, actual, deps.memoryHandles);
+  }
+  return true;
+}
+
+function workerSessionPayload(orcaSessionId, sessionKind, read, extra = {}) {
+  if (!orcaSessionId || !Array.isArray(read?.entries) || read.entries.length === 0) return null;
+  return { orcaSessionId: String(orcaSessionId), sessionKind, entries: read.entries, isPartialTail: read.isPartialTail === true, ...extra };
+}
+
+async function collectBranchCommits(deps, repoPath, baseRef) {
+  if (!repoPath || !baseRef) return [];
+  const res = await deps.exec("git", ["-C", String(repoPath), "log", "-n", "50", "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI", `${baseRef}..HEAD`], 15_000);
+  if (!res.ok) return [];
+  return String(res.stdout || "").split("\n").map((line) => line.split("\x1f")).filter((f) => /^[0-9a-f]{7,64}$/i.test(f[0] || "")).map((f) => ({
+    sha: f[0],
+    shortSha: f[1] || f[0].slice(0, 7),
+    message: sanitizeOrcaText(f[2] || "").slice(0, 500),
+    author: f[3] ? sanitizeOrcaText(f[3]).slice(0, 160) : null,
+    committedAt: f[4] || null,
+  }));
 }
 
 async function v3StartTopicLike(cmd, deps, kind) {
@@ -3337,14 +3643,24 @@ async function v3SimpleCommand(cmd, deps) {
   }
   if (cmd.commandType === "bot_item.reply") {
     const itemUid = safeId(p.botItemUid || p.itemUid || p.uid, "botItemUid");
+    const expectedVersion = Number.isInteger(p.expectedVersion) && p.expectedVersion >= 0 ? p.expectedVersion : null;
+    const label = sanitizeOrcaText(`${p.botName ? `${p.botName} ` : ""}${Number.isInteger(p.itemNumber) ? `#${p.itemNumber}` : itemUid}`).slice(0, 160);
     const tmp = writeTempPromptFile("bot-item-reply", wrapUntrustedTaskData(String(p.body || p.text || p.message || p.decision || "")));
     try {
       const res = await deps.runOrca([
-        "bot", "item", "set", itemUid, "--comment-file", tmp.filePath,
+        "bot", "item", "set", itemUid,
+        ...(expectedVersion !== null ? ["--expected-version", String(expectedVersion)] : []),
+        "--comment-file", tmp.filePath,
         ...envArgs, "--json",
       ], 45_000);
-      if (!res.ok) throw new Error(`回复 Bot 工作项失败：${sanitizeOrcaText(res.error)}`);
-      return { replied: true, botItemUid: itemUid };
+      if (!res.ok) {
+        const reason = sanitizeOrcaText(String(res.error || ""));
+        if (expectedVersion !== null && /version|conflict|stale|changed/i.test(reason)) {
+          throw new Error(`回复 Bot 工作项 ${label} 失败：版本冲突（该事项已被更新，请刷新后重试）：${reason}`);
+        }
+        throw new Error(`回复 Bot 工作项 ${label} 失败：${reason}`);
+      }
+      return { replied: true, botItemUid: itemUid, version: typeof res.result?.version === "number" ? res.result.version : null };
     } finally {
       tmp.cleanup();
     }
@@ -3352,6 +3668,8 @@ async function v3SimpleCommand(cmd, deps) {
   if (cmd.commandType === "worktree.launch_agent") {
     const repoId = safeId(p.orcaRepoId || p.repoId, "orcaRepoId");
     const agent = safeId(p.agent || p.botAgent || "antigravity", "agent");
+    // Orca CLI 的 agent launch / worktree create 只接受 --prompt 文本（无文件/stdin 入口），因此在桥端再卡一次长度上限
+    if (String(p.prompt || p.body || "").length > 20_000) throw new Error("启动 Agent 的提示词超过 20000 字上限，已拒绝");
     const tmp = writeTempPromptFile("launch-agent", wrapUntrustedTaskData(String(p.prompt || p.body || "")));
     try {
       const promptText = fs.readFileSync(tmp.filePath, "utf8");
@@ -3389,6 +3707,10 @@ async function v3SimpleCommand(cmd, deps) {
     const projectId = safeId(p.orcaProjectId || p.projectId || p.repoId, "orcaProjectId");
     const cloneUrl = assertNotOptionLike(p.cloneUrl || p.url, "cloneUrl");
     const destination = assertNotOptionLike(p.destination || p.directory, "destination");
+    const cloneUrlError = validateCloneUrl(cloneUrl);
+    if (cloneUrlError) throw new Error(cloneUrlError);
+    const destinationError = validateCheckoutDestination(destination);
+    if (destinationError) throw new Error(destinationError);
     const args = ["project", "setup-clone", "--project", projectId, "--host", "local", "--url", cloneUrl, "--destination", destination];
     if (p.folderName) args.push("--folder-name", assertNotOptionLike(p.folderName, "folderName"));
     if (p.displayName) args.push("--display-name", sanitizeOrcaText(String(p.displayName)).slice(0, 120));
@@ -3478,9 +3800,11 @@ async function engineInitiate(cmd, deps, cp, runtime) {
           "--name", makeSafeSlug(workBranch, "oa-task"),
           "--agent", devAgent,
           "--spec-file", specTmp.filePath,
+          "--retry-request", cp.devRequestId || (cp.devRequestId = deterministicRequestId(`${cmd.id}:dev`)),
           ...envArgs,
           "--json",
         ];
+        // 请求 ID 先落盘再调用 CLI：重启后以同一 ID 重发，Orca 回放首次结果，不会双开 Worker
         await deps.saveCheckpoint(cp, "INITIATE", "正在启动开发 Worker…");
         const started = await deps.runOrca(startArgs, 60_000);
         if (!started.ok) throw new Error(`启动开发 Worker 失败：${sanitizeOrcaText(started.error)}`);
@@ -3490,9 +3814,16 @@ async function engineInitiate(cmd, deps, cp, runtime) {
           cp.worktreeHandle = registerLocalWorktreeHandle(deps.statePath, safeRepoId, String(wtPath), workBranch, deps.memoryHandles);
           runtime.worktreePath = String(wtPath);
         }
+        const branchKnown = await syncActualWorkBranch(deps, cp, runtime, safeRepoId, started.result?.branch || started.result?.worktreeBranch || null);
         cp.step = "track";
         cp.lastActivityAt = new Date(engineNow(deps)).toISOString();
-        await deps.saveCheckpoint(cp, "TRACKING", "开发 Worker 已启动，进入分段跟踪");
+        // 首次进度即回写远端句柄：此后任何时刻中止都能定位并停止该 Worker
+        await deps.saveCheckpoint(cp, "TRACKING", branchKnown ? "开发 Worker 已启动，进入分段跟踪" : "开发 Worker 已启动（暂未读到工作区真实分支，稍后复核）", {
+          phaseStatus: "DEVELOPING",
+          remoteDispatchId: cp.dispatchId,
+          ...(cp.worktreeHandle ? { remoteWorktreeRef: cp.worktreeHandle } : {}),
+          workBranch: cp.workBranch,
+        });
       } finally {
         specTmp.cleanup();
       }
@@ -3532,10 +3863,16 @@ async function engineTrack(cmd, deps, cp, runtime) {
   const shouldHeartbeat = changed || !runtime.lastProgressAt || now - runtime.lastProgressAt >= 60_000 || needsHuman;
   if (shouldHeartbeat) {
     runtime.lastProgressAt = now;
+    const devSessionId = show.result?.orcaSessionId || read.orcaSessionId || cp.devOrcaSessionId || null;
+    if (devSessionId) cp.devOrcaSessionId = String(devSessionId);
+    const session = workerSessionPayload(devSessionId, "worker_dispatch", read, { state: "working" });
     await deps.saveCheckpoint(cp, "TRACKING", needsHuman ? "Worker 长时间无变化，等待人工查看" : `开发 Worker 状态：${state}`, {
+      phaseStatus: "DEVELOPING",
+      remoteDispatchId: dispatchId,
       needsHuman,
       workerState: state,
       lastSaid: sanitizeOrcaText(read.text || "").slice(0, 1000),
+      ...(session ? { session } : {}),
     });
   }
 
@@ -3544,12 +3881,16 @@ async function engineTrack(cmd, deps, cp, runtime) {
   }
   if (V3_SETTLED_WORKER_STATES.has(state)) {
     runtime.devSummary = sanitizeWorkerSummary(show.result, read.entries);
+    runtime.devSession = workerSessionPayload(show.result?.orcaSessionId || read.orcaSessionId || cp.devOrcaSessionId, "worker_dispatch", read, { state: "done" });
     if (show.result?.worktreePath || show.result?.worktreeRef) {
       runtime.worktreePath = String(show.result.worktreePath || show.result.worktreeRef);
       if (!cp.worktreeHandle) cp.worktreeHandle = registerLocalWorktreeHandle(deps.statePath, p.orcaRepoId || p.targetRepoId || "repo", runtime.worktreePath, cp.workBranch, deps.memoryHandles);
     }
+    if (show.result?.orcaSessionId) cp.devOrcaSessionId = String(show.result.orcaSessionId);
+    // QA 基线、推送 refspec 与 PR head 都必须用工作区真实分支
+    await syncActualWorkBranch(deps, cp, runtime, p.orcaRepoId || p.targetRepoId || "repo", show.result?.branch || show.result?.worktreeBranch || null);
     cp.step = p.enableQaReview === false ? "push" : "qa-start";
-    await deps.saveCheckpoint(cp, "FINALIZE", "开发 Worker 已完成，进入 QA / 推送收尾");
+    await deps.saveCheckpoint(cp, "FINALIZE", "开发 Worker 已完成，进入 QA / 推送收尾", { workBranch: cp.workBranch });
     return "FINALIZE";
   }
   return "TRACKING";
@@ -3584,14 +3925,15 @@ async function engineRunQa(cmd, deps, cp, runtime) {
         "--agent", qaAgent,
         ...(p.qaModel ? ["--model", assertSafeOrcaIdentifier(p.qaModel, "qaModel")] : []),
         "--spec-file", spec.filePath,
+        "--retry-request", (cp.qaRequestId = deterministicRequestId(`${cmd.id}:qa:r${cp.qaRound + 1}`)),
         ...envArgs, "--json",
       ];
-      await deps.saveCheckpoint(cp, "FINALIZE", "正在启动独立 QA Worker…");
+      await deps.saveCheckpoint(cp, "FINALIZE", "正在启动独立 QA Worker…", { phaseStatus: "QA_REVIEWING" });
       const res = await deps.runOrca(args, 60_000);
       if (!res.ok) throw new Error(`启动 QA Worker 失败：${sanitizeOrcaText(res.error)}`);
       cp.qaDispatchId = assertSafeOrcaIdentifier(String(res.result?.dispatchId || res.result?.id || ""), "qaDispatchId");
       cp.step = "qa-track";
-      await deps.saveCheckpoint(cp, "FINALIZE", "QA Worker 已启动");
+      await deps.saveCheckpoint(cp, "FINALIZE", "QA Worker 已启动", { phaseStatus: "QA_REVIEWING", qaDispatchId: cp.qaDispatchId });
     } finally {
       spec.cleanup();
     }
@@ -3604,8 +3946,15 @@ async function engineRunQa(cmd, deps, cp, runtime) {
     if (!show.ok) throw new Error(`读取 QA Worker 状态失败：${sanitizeOrcaText(show.error)}`);
     const state = String(show.result?.workerState || show.result?.state || show.result?.status || "running").toLowerCase();
     const read = await readWorkerTranscript(deps.runOrca, qaId, null, envArgs);
+    const qaSessionId = show.result?.orcaSessionId || read.orcaSessionId || cp.qaOrcaSessionId || null;
+    if (qaSessionId) cp.qaOrcaSessionId = String(qaSessionId);
+    runtime.qaSession = workerSessionPayload(qaSessionId, "worker_dispatch", read, { state: "working" }) || runtime.qaSession || null;
     if (!V3_SETTLED_WORKER_STATES.has(state) && !V3_FAILED_WORKER_STATES.has(state)) {
-      await deps.saveCheckpoint(cp, "FINALIZE", `QA Worker 状态：${state}`);
+      await deps.saveCheckpoint(cp, "FINALIZE", `QA Worker 状态：${state}`, {
+        phaseStatus: "QA_REVIEWING",
+        qaDispatchId: qaId,
+        ...(runtime.qaSession ? { session: runtime.qaSession } : {}),
+      });
       return false;
     }
     if (V3_FAILED_WORKER_STATES.has(state)) throw new Error(`QA Worker 执行失败：${sanitizeOrcaText(String(show.result?.error || state))}`);
@@ -3626,20 +3975,26 @@ async function engineRunQa(cmd, deps, cp, runtime) {
       cp.step = "track";
       cp.cursor = null;
       runtime.lastSignature = undefined;
-      await deps.saveCheckpoint(cp, "TRACKING", "QA 发现阻断项，已发回开发 Worker 修复");
+      await deps.saveCheckpoint(cp, "TRACKING", "QA 发现阻断项，已发回开发 Worker 修复", { phaseStatus: "DEVELOPING" });
       return false;
     }
     if (verdict === "PASS") {
       cp.step = "push";
+      cp.qaVerdict = "PASS";
+      cp.qaSummary = summary.slice(0, 480);
       runtime.qaVerdict = "PASS";
       runtime.qaSummary = summary;
-      await deps.saveCheckpoint(cp, "FINALIZE", "QA 核验通过，准备推送分支");
+      await deps.saveCheckpoint(cp, "FINALIZE", "QA 核验通过，准备推送分支", { phaseStatus: "QA_REVIEWING" });
       return false;
     }
-    runtime.qaVerdict = verdict === "BLOCK" ? "NEEDS_REVIEW" : verdict;
+    // 机器无法给出 PASS：停在显式的人工复核检查点。人工放行后由新指令携带 qaHumanVerdict=PASS 直接进入推送，
+    // 绝不重读已结束的 qaDispatchId，也绝不回到 INITIATE 重开开发 Worker。
+    runtime.qaVerdict = "NEEDS_REVIEW";
     runtime.qaSummary = summary || (verdict === "BLOCK" ? "QA 阻断次数达到上限" : "QA 无明确结论");
-    cp.step = "complete";
-    await deps.saveCheckpoint(cp, "FINALIZE", runtime.qaSummary);
+    cp.qaVerdict = "NEEDS_REVIEW";
+    cp.qaSummary = runtime.qaSummary.slice(0, 480);
+    cp.step = "awaiting_qa_human";
+    await deps.saveCheckpoint(cp, "FINALIZE", runtime.qaSummary, { phaseStatus: "QA_REVIEWING" });
     return false;
   }
   return false;
@@ -3687,18 +4042,25 @@ async function enginePushAndPr(cmd, deps, cp, runtime) {
   cp.prUrl = pr.prUrl ?? null;
   cp.step = "complete";
   await deps.saveCheckpoint(cp, "FINALIZE", "PR 已创建/更新");
+  const hasRealPr = pr.prNumber !== null && pr.prNumber !== undefined;
+  const commits = await collectBranchCommits(deps, repoPath, cp.baseRef || baseBranch);
   return {
     workBranch,
     remoteDispatchId: cp.dispatchId ?? null,
     remoteWorktreeRef: cp.worktreeHandle ?? null,
-    qaVerdict: runtime.qaVerdict || (p.enableQaReview === false ? "SKIPPED" : "PASS"),
+    qaVerdict: runtime.qaVerdict || cp.qaVerdict || (p.enableQaReview === false ? "SKIPPED" : "PASS"),
     qaRound: cp.qaRound,
-    qaSummary: runtime.qaSummary || null,
+    qaSummary: runtime.qaSummary || cp.qaSummary || null,
     testSummary: runtime.devSummary || null,
     pushRemoteName,
+    commits,
     prNumber: pr.prNumber ?? null,
     prUrl: pr.prUrl ?? null,
-    prState: pr.prState ?? null,
+    prState: hasRealPr || (pr.prUrl && pr.prState) ? pr.prState ?? null : null,
+    ...(runtime.devSession ? { session: runtime.devSession } : {}),
+    ...(runtime.qaSession ? { qaSession: { ...runtime.qaSession, state: "done" } } : {}),
+    ...(cp.devOrcaSessionId ? { devSessionId: cp.devOrcaSessionId } : {}),
+    ...(cp.qaOrcaSessionId ? { qaSessionId: cp.qaOrcaSessionId } : {}),
   };
 }
 
@@ -3706,10 +4068,51 @@ async function engineDevelopmentTick(cmd, deps, runtime) {
   const loaded = loadEngineCheckpoint(deps.statePath, cmd.id, cmd.checkpoint);
   let cp = checkpointBase(loaded.checkpoint || {});
   cp = cleanCheckpoint(cp);
+  const p = cmd.payload || {};
   if (!runtime.initialized) {
     runtime.initialized = true;
     if (cp.dispatchId && cp.step !== "complete") {
       cp.step = cp.step === "init" || cp.step === "fetch" || cp.step === "start-worker" ? "track" : cp.step;
+    }
+    if (cp.qaVerdict && !runtime.qaVerdict) runtime.qaVerdict = cp.qaVerdict;
+    if (cp.qaSummary && !runtime.qaSummary) runtime.qaSummary = cp.qaSummary;
+    if (!runtime.worktreePath && cp.worktreeHandle) runtime.worktreePath = resolveLocalWorktreeHandle(deps.statePath, cp.worktreeHandle, deps.memoryHandles) || undefined;
+  }
+
+  // 收尾续跑指令（QA 人工放行 / 单步恢复）只能从完整检查点继续，缺失时明确失败，绝不回到 INITIATE 从头重开开发 Worker
+  if (p.resumeFinalize === true) {
+    const resumableStep = ["awaiting_qa_human", "push", "pr", "complete"].includes(cp.step);
+    const hasWorkspace = Boolean(cp.worktreeHandle && resolveLocalWorktreeHandle(deps.statePath, cp.worktreeHandle, deps.memoryHandles));
+    if (!resumableStep || !cp.workBranch || !hasWorkspace) {
+      throw new Error("缺少可恢复的检查点（步骤 / 工作分支 / 工作区句柄），已拒绝从头重开开发 Worker");
+    }
+  }
+
+  if (cp.step === "awaiting_qa_human") {
+    if (cp.qaHumanVerdict === "PASS") {
+      runtime.qaVerdict = "PASS";
+      cp.qaVerdict = "PASS";
+      cp.step = "push";
+      await deps.saveCheckpoint(cp, "FINALIZE", "QA 已由人工复核放行，准备推送分支");
+    } else {
+      clearEngineCheckpoint(deps.statePath, cmd.id);
+      return {
+        done: true,
+        phase: "FINALIZE",
+        checkpoint: cleanCheckpoint(cp),
+        result: {
+          workBranch: cp.workBranch ?? null,
+          remoteDispatchId: cp.dispatchId ?? null,
+          remoteWorktreeRef: cp.worktreeHandle ?? null,
+          qaVerdict: "NEEDS_REVIEW",
+          qaRound: cp.qaRound,
+          qaSummary: runtime.qaSummary || cp.qaSummary || "QA 无明确结论，待人工复核",
+          testSummary: runtime.devSummary || null,
+          checkpoint: cleanCheckpoint(cp),
+          ...(runtime.devSession ? { session: runtime.devSession } : {}),
+          ...(runtime.qaSession ? { qaSession: { ...runtime.qaSession, state: "done" } } : {}),
+        },
+      };
     }
   }
 
@@ -3741,10 +4144,12 @@ async function engineDevelopmentTick(cmd, deps, runtime) {
         workBranch: cp.workBranch ?? null,
         remoteDispatchId: cp.dispatchId ?? null,
         remoteWorktreeRef: cp.worktreeHandle ?? null,
-        qaVerdict: runtime.qaVerdict || "NEEDS_REVIEW",
+        qaVerdict: runtime.qaVerdict || cp.qaVerdict || "NEEDS_REVIEW",
         qaRound: cp.qaRound,
-        qaSummary: runtime.qaSummary || "QA 无明确结论，待人工复核",
+        qaSummary: runtime.qaSummary || cp.qaSummary || "QA 无明确结论，待人工复核",
         testSummary: runtime.devSummary || null,
+        ...(cp.pushRemoteName ? { pushRemoteName: cp.pushRemoteName } : {}),
+        ...(cp.prNumber || cp.prUrl ? { prNumber: cp.prNumber ?? null, prUrl: cp.prUrl ?? null, prState: cp.prNumber ? "OPEN" : null } : {}),
       },
     };
   }
@@ -3775,7 +4180,7 @@ export function createCommandEngine(deps = {}) {
   async function executeSimpleOrCompat(cmd) {
     if ([
       "task.bot_led_handoff", "bot.start_topic", "worktree.launch_agent", "setup.create_checkout",
-      "worker.stop", "worker.retry", "worker.send",
+      "worker.stop", "worker.retry", "worker.send", "bot_item.reply",
     ].includes(cmd.commandType)) {
       const result = await v3SimpleCommand(cmd, engineDeps);
       clearEngineCheckpoint(statePath, cmd.id);
@@ -3791,6 +4196,8 @@ export function createCommandEngine(deps = {}) {
       collectLocalGitInfo: deps.collectLocalGitInfo,
       worktreeHandles: memoryHandles,
       onProgress: reportProgress,
+      onProgressPosts: deps.reportProgress !== undefined,
+      onTaskCanceled: deps.onTaskCanceled,
     });
     return { done: true, phase: "FINALIZE", result };
   }
@@ -3865,13 +4272,16 @@ export async function collectV3SyncPayload(opts = {}, io = {}, layer = "inventor
     state,
     includeAllSessionEntries: layer === "inventory" && io.includeAllSessionEntries === true,
   };
+  const cfg = opts.configPath ? readJsonFileSafe(opts.configPath) || {} : {};
   let local;
   if (layer === "heartbeat") {
-    const cfg = opts.configPath ? readJsonFileSafe(opts.configPath) || {} : {};
-    local = { instance: { installationId: cfg.installationId || "local-installation", runtimeId: cfg.runtimeId ?? null, name: os.hostname() || "local", platform: io.platform ?? process.platform, agents: [] } };
+    local = { instance: { installationId: null, runtimeId: cfg.runtimeId ?? null, name: os.hostname() || "local", platform: io.platform ?? process.platform, agents: [] } };
   } else {
     local = layer === "inventory" ? await collectLocalInventory(collectDeps) : await collectLocalActivity(collectDeps);
   }
+  // 身份只来自本轮 CLI 或已持久化的真实值；两者冲突或都没有时中止（dry-run 仅告警），绝不写入兜底值。
+  const installationId = resolveInstallationIdentity(local.instance?.installationId, cfg.installationId, { allowMissing: opts.dryRun === true || Boolean(opts.printPayload) });
+  local = { ...local, instance: { ...local.instance, installationId, runtimeId: local.instance?.runtimeId ?? cfg.runtimeId ?? null } };
   const peers = await collectPeers({ orcaBin, exec: io.exec, runOrca: io.runOrca, env: io.env, platform: io.platform });
   const payload = buildV3Payload(layer, { ...local, peers }, { platform: io.platform ?? process.platform });
   return {
@@ -3922,14 +4332,27 @@ export async function runSync(opts, io = {}) {
   const out = io.stdout ?? ((s) => process.stdout.write(s + "\n"));
   const err = io.stderr ?? ((s) => process.stderr.write(s + "\n"));
   const cfg = readJsonFileSafe(opts.configPath);
-  if (!opts.dryRun && (!cfg?.url || !cfg?.token)) {
+  if (!opts.dryRun && !opts.printPayload && (!cfg?.url || !cfg?.token)) {
     err(`[OA Orca Bridge] 未找到已配对配置（${opts.configPath}），请先运行 --pair --url <OA地址> --code <配对码>`);
     return 1;
   }
 
   const layer = opts.printPayload || (opts.full ? "inventory" : io.layer || "inventory");
   const started = Date.now();
-  const { payload, nextState } = await collectV3SyncPayload(opts, io, layer);
+  let collected;
+  try {
+    collected = await collectV3SyncPayload(opts, io, layer);
+  } catch (e) {
+    if (e instanceof BridgeIdentityError) {
+      err(`[OA Orca Bridge] ${e.message}`);
+      return 4;
+    }
+    throw e;
+  }
+  const { payload, nextState } = collected;
+  if (!payload.instance.installationId && (opts.dryRun || opts.printPayload)) {
+    err("[OA Orca Bridge] [dry-run] 警告：未取得真实 installationId（载荷中为 null），该载荷不可上传");
+  }
 
   const counts = {
     setups: payload.setups?.length ?? 0,
@@ -3950,6 +4373,15 @@ export async function runSync(opts, io = {}) {
     out(`[OA Orca Bridge] [dry-run] 未上传，用时 ${((Date.now() - started) / 1000).toFixed(1)}s`);
     return 0;
   }
+  if (!isValidInstallationId(payload.instance.installationId)) {
+    err("[OA Orca Bridge] 未取得真实 installationId，已放弃本次同步");
+    return 4;
+  }
+  const c = payload.complete;
+  if (layer === "inventory" && c && c.setups === false && c.worktrees === false && c.bots === false) {
+    err("[OA Orca Bridge] 本轮盘点的 setups / worktrees / bots 采集全部失败或超时，已跳过上传（不会清理线上资产）");
+    return 5;
+  }
 
   const res = await postJson(`${cfg.url}/api/orca/bridge/sync`, payload, { token: cfg.token, fetchImpl: io.fetchImpl });
   if (!res.ok) {
@@ -3962,7 +4394,7 @@ export async function runSync(opts, io = {}) {
   writeSecureJson(opts.configPath, {
     ...cfg,
     installationId: payload.instance.installationId,
-    runtimeId: payload.instance.runtimeId,
+    runtimeId: payload.instance.runtimeId ?? cfg.runtimeId ?? null,
     lastSyncedAt: res.data?.syncedAt || new Date().toISOString(),
   });
   out(`[OA Orca Bridge] v3 ${layer} 同步成功（${((Date.now() - started) / 1000).toFixed(1)}s）：setups ${res.data?.reposUpserted ?? counts.setups} · bots ${res.data?.botsUpserted ?? counts.bots} · sessions ${res.data?.sessionsUpserted ?? counts.sessions}`);
@@ -3988,6 +4420,19 @@ export function runStatus(opts, io = {}) {
 }
 
 const activeV3CommandEngines = new Map();
+const backgroundSimpleCommands = new Set();
+const MAX_BACKGROUND_SIMPLE_COMMANDS = 3;
+const DEFAULT_BRIDGE_LEASE_MS = 5 * 60_000;
+
+/** 指令已被服务端结束或不再属于本节点（HTTP 404/409）：停止本地执行，不回写失败。 */
+export class CommandLostError extends Error {}
+/** 进度上报的纯传输失败：保留检查点下轮续跑，不把指令判为失败。 */
+export class ProgressTransportError extends Error {}
+
+/** 等待所有后台执行中的非研发指令落定（单次运行与测试使用）。 */
+export async function drainBackgroundCommands() {
+  while (backgroundSimpleCommands.size > 0) await Promise.allSettled([...backgroundSimpleCommands]);
+}
 
 export async function runCommandsOnce(opts, io = {}) {
   const out = io.stdout ?? ((s) => process.stdout.write(s + "\n"));
@@ -4003,13 +4448,17 @@ export async function runCommandsOnce(opts, io = {}) {
     `${cfg.url}/api/orca/bridge/commands/claim`,
     {
       limit: opts.limit ?? 5,
-      ...(cfg.installationId
+      ...(isValidInstallationId(cfg.installationId)
         ? { installationId: cfg.installationId, runtimeId: cfg.runtimeId ?? null, bridgeVersion: BRIDGE_VERSION, protocolVersion: 3 }
         : {}),
     },
     { token: cfg.token, fetchImpl },
   );
   if (!claimRes.ok) {
+    if (claimRes.code === "installation_mismatch" || claimRes.code === "invalid_installation_id") {
+      err(`[OA Orca Bridge] 节点身份被服务端拒绝（HTTP ${claimRes.status}）：${claimRes.error}。请确认本机 Orca 安装未更换，或重新配对该节点`);
+      return 6;
+    }
     err(`[OA Orca Bridge] 拉取待办指令失败（HTTP ${claimRes.status || "NET"}）：${claimRes.error}`);
     return 3;
   }
@@ -4028,35 +4477,140 @@ export async function runCommandsOnce(opts, io = {}) {
 
   if (io.maxWorkerPolls === undefined) {
     const statePath = opts.configPath ? statePathForConfig(opts.configPath) : null;
-    const finishOutcome = async (cmd, outcome) => {
-      if (!outcome?.done) return;
-      const completeRes = await postJson(
-        `${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/complete`,
-        outcome.result ?? {},
-        { token: cfg.token, fetchImpl },
-      );
-      if (completeRes.ok) {
-        out(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行完成`);
-        activeV3CommandEngines.delete(cmd.id);
-      }
+    const commandUrl = (cmd, action) => `${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/${action}`;
+    const pause = (ms) => (io.timers?.sleep ? io.timers.sleep(ms) : new Promise((resolve) => setTimeout(resolve, ms)));
+    const isTransportFailure = (res) => res.status === 0 || res.status >= 500 || res.status === 429;
+    const isLost = (res) => res.status === 404 || res.status === 409;
+    const dropEngine = (cmd) => {
+      clearEngineCheckpoint(statePath, cmd.id);
+      activeV3CommandEngines.delete(cmd.id);
     };
+    const runCli = io.runOrca ?? (async (args, t = 60_000) => {
+      const bin = resolveOrcaBin(io.env ?? process.env, io.platform ?? process.platform, opts.orcaBin);
+      const res = await (io.exec ?? execFileWithCwd)(bin, args, t);
+      if (!res.ok) return { ok: false, error: res.error || res.stderr || "orca cli failed" };
+      return parseOrcaJson(res.stdout);
+    });
+
+    /** 进度上报必须确认送达：网络/5xx 重试 3 次后抛出（保留本地检查点下轮续跑）；指令已不属于本节点则抛 CommandLostError。 */
     const reportProgress = (cmd) => async (body) => {
       if (io.onProgress) await io.onProgress(body);
-      await postJson(`${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/progress`, body, { token: cfg.token, fetchImpl });
+      let last = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const res = await postJson(commandUrl(cmd, "progress"), body, { token: cfg.token, fetchImpl });
+        if (res.ok) return res;
+        last = res;
+        if (isLost(res)) throw new CommandLostError(`指令已结束或不再属于本节点（HTTP ${res.status}）：${res.error}`);
+        if (!isTransportFailure(res)) throw new Error(`进度上报被服务端拒绝（HTTP ${res.status}）：${res.error}`);
+        if (attempt < 2) await pause((io.progressRetryDelayMs ?? 500) * (attempt + 1));
+      }
+      throw new ProgressTransportError(`进度上报连续失败（HTTP ${last?.status || "NET"}）：${last?.error}`);
     };
+
+    /** 完成/失败回写同样不能丢：传输失败时把结果留在引擎记录里，下一轮只重发回写，不重跑步骤。 */
+    const settle = async (rec) => {
+      const { cmd, pending } = rec;
+      if (!pending) return;
+      const res = await postJson(commandUrl(cmd, pending.action), pending.body, { token: cfg.token, fetchImpl });
+      if (res.ok || isLost(res)) {
+        if (res.ok && pending.action === "complete") out(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行完成`);
+        rec.pending = null;
+        activeV3CommandEngines.delete(cmd.id);
+        return;
+      }
+      if (isTransportFailure(res)) {
+        err(`[OA Orca Bridge] 指令 ${cmd.id} 结果回写失败（HTTP ${res.status || "NET"}），下轮重试：${res.error}`);
+        return;
+      }
+      err(`[OA Orca Bridge] 指令 ${cmd.id} 结果回写被拒绝（HTTP ${res.status}）：${res.error}`);
+      if (pending.action === "complete") {
+        rec.pending = { action: "fail", body: { error: sanitizeOrcaText(`结果回写被服务端拒绝：${res.error}`).slice(0, 2000) } };
+        await settle(rec);
+        return;
+      }
+      rec.pending = null;
+      activeV3CommandEngines.delete(cmd.id);
+    };
+
+    const stopRemoteWorkers = async (cmd) => {
+      const cp = loadEngineCheckpoint(statePath, cmd.id, cmd.checkpoint).checkpoint || {};
+      for (const id of [cp.dispatchId, cp.qaDispatchId]) {
+        if (!id) continue;
+        try {
+          await runCli(["orchestration", "worker-stop", "--dispatch", assertSafeOrcaIdentifier(String(id), "dispatchId"), ...commandEnvArgs(cmd), "--json"], 30_000);
+        } catch {
+          // 尽力而为：Worker 可能早已结束
+        }
+      }
+    };
+
+    const failureBody = (cmd, msg) => {
+      // 失败步如实上报：研发引擎取最后持久化 checkpoint 的 step（push/pr 表示收尾阶段失败），合并/清理指令按类型映射
+      const failBody = { error: msg };
+      try {
+        let failedStep = null;
+        if (isDevelopmentCommand(cmd.commandType)) {
+          const step = loadEngineCheckpoint(statePath, cmd.id, cmd.checkpoint).checkpoint?.step;
+          if (step === "push" || step === "pr") failedStep = step;
+        } else if (cmd.commandType === "task.merge_requested") {
+          failedStep = "merge";
+        } else if (cmd.commandType === "task.cleanup_worktree") {
+          failedStep = "cleanup";
+        }
+        if (failedStep) failBody.checkpoint = { failedStep };
+      } catch {
+        // checkpoint 读取失败不影响错误上报
+      }
+      return failBody;
+    };
+
+    const runTick = async (rec) => {
+      const { cmd } = rec;
+      try {
+        if (rec.lost) throw new CommandLostError("指令已被中止或改派");
+        const outcome = await rec.engine.tick(cmd);
+        if (rec.lost) throw new CommandLostError("指令已被中止或改派");
+        if (outcome?.done) {
+          rec.pending = { action: "complete", body: outcome.result ?? {} };
+          await settle(rec);
+        }
+      } catch (e) {
+        if (e instanceof CommandLostError || rec.lost) {
+          // 指令已被中止/改派：停止本机为它启动的 Worker，丢弃引擎，不回写失败
+          err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）已不再有效，停止本地执行`);
+          await stopRemoteWorkers(cmd);
+          dropEngine(cmd);
+          return;
+        }
+        if (e instanceof ProgressTransportError) {
+          err(`[OA Orca Bridge] 指令 ${cmd.id}：${e.message}；保留检查点，下轮续跑`);
+          return;
+        }
+        const msg = sanitizeOrcaText(e instanceof Error ? e.message : String(e));
+        err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行失败：${msg}`);
+        rec.pending = { action: "fail", body: failureBody(cmd, msg) };
+        await settle(rec);
+      }
+    };
+
     const tickActive = async (cmd) => {
       let rec = activeV3CommandEngines.get(cmd.id);
       if (!rec) {
         const engine = createCommandEngine({
-          runOrca: io.runOrca ?? (async (args, t = 60_000) => {
-            const orcaBin = resolveOrcaBin(io.env ?? process.env, io.platform ?? process.platform, opts.orcaBin);
-            const res = await (io.exec ?? execFileWithCwd)(orcaBin, args, t);
-            if (!res.ok) return { ok: false, error: res.error || res.stderr || "orca cli failed" };
-            return parseOrcaJson(res.stdout);
-          }),
+          runOrca: runCli,
           exec: io.exec ?? execFileWithCwd,
           statePath,
-          reportProgress: reportProgress(cmd),
+          // 非研发指令不可因一次进度上报的传输失败而中途放弃（例如合并做到一半）；只有指令确已失效才中断
+          reportProgress: isDevelopmentCommand(cmd.commandType)
+            ? reportProgress(cmd)
+            : async (body) => {
+                try {
+                  return await reportProgress(cmd)(body);
+                } catch (e) {
+                  if (e instanceof ProgressTransportError) return null;
+                  throw e;
+                }
+              },
           fetchImpl,
           env: io.env ?? process.env,
           platform: io.platform ?? process.platform,
@@ -4067,36 +4621,47 @@ export async function runCommandsOnce(opts, io = {}) {
           timers: io.timers,
           command: cmd,
           ctxConfig: { url: cfg.url, token: cfg.token, orcaBin, forgejoToken: cfg.forgejoToken, statePath },
+          // 任务被中止：同一任务仍在本机分段推进的研发指令立即停止 tick
+          onTaskCanceled: async (taskId) => {
+            for (const other of [...activeV3CommandEngines.values()]) {
+              if (other.cmd.id !== cmd.id && other.cmd.taskId && other.cmd.taskId === taskId) {
+                other.lost = true;
+                if (!other.running) dropEngine(other.cmd);
+              }
+            }
+          },
         });
-        rec = { engine, cmd };
+        rec = { engine, cmd, pending: null, running: null, lost: false };
         activeV3CommandEngines.set(cmd.id, rec);
       }
-      try {
-        const outcome = await rec.engine.tick(cmd);
-        await finishOutcome(cmd, outcome);
-      } catch (e) {
-        const msg = sanitizeOrcaText(e instanceof Error ? e.message : String(e));
-        err(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行失败：${msg}`);
-        // 失败步如实上报：研发引擎取最后持久化 checkpoint 的 step（push/pr 表示收尾阶段失败），合并/清理指令按类型映射
-        const failBody = { error: msg };
-        try {
-          let failedStep = null;
-          if (isDevelopmentCommand(cmd.commandType)) {
-            const loaded = loadEngineCheckpoint(statePath, cmd.id, cmd.checkpoint);
-            const step = loaded.checkpoint?.step;
-            if (step === "push" || step === "pr") failedStep = step;
-          } else if (cmd.commandType === "task.merge_requested") {
-            failedStep = "merge";
-          } else if (cmd.commandType === "task.cleanup_worktree") {
-            failedStep = "cleanup";
-          }
-          if (failedStep) failBody.checkpoint = { failedStep };
-        } catch {
-          // checkpoint 读取失败不影响错误上报
-        }
-        await postJson(`${cfg.url}/api/orca/bridge/commands/${encodeURIComponent(cmd.id)}/fail`, failBody, { token: cfg.token, fetchImpl });
-        activeV3CommandEngines.delete(cmd.id);
+      if (rec.running) return;
+      if (rec.pending) {
+        await settle(rec);
+        return;
       }
+      if (isDevelopmentCommand(cmd.commandType)) {
+        // 研发指令是分段状态机：每个 tick 只推进一小步，不会长时间占住轮询循环
+        await runTick(rec);
+        return;
+      }
+      // 其余指令（规划 / 续聊 / 会诊 / 合并…）可能跑数分钟：放到后台执行并自动续租，心跳、认领与同步循环照常运转
+      if (backgroundSimpleCommands.size >= MAX_BACKGROUND_SIMPLE_COMMANDS) return;
+      const keepAliveMs = io.keepAliveMs ?? 30_000;
+      const keepAlive = keepAliveMs > 0
+        ? setInterval(() => {
+            void postJson(commandUrl(cmd, "progress"), { leaseMs: DEFAULT_BRIDGE_LEASE_MS }, { token: cfg.token, fetchImpl }).then((res) => {
+              if (!res.ok && isLost(res)) rec.lost = true;
+            });
+          }, keepAliveMs)
+        : null;
+      keepAlive?.unref?.();
+      const running = runTick(rec).finally(() => {
+        if (keepAlive) clearInterval(keepAlive);
+        rec.running = null;
+        backgroundSimpleCommands.delete(running);
+      });
+      rec.running = running;
+      backgroundSimpleCommands.add(running);
     };
 
     for (const cmd of commands) {
@@ -4107,6 +4672,8 @@ export async function runCommandsOnce(opts, io = {}) {
     for (const rec of [...activeV3CommandEngines.values()]) {
       if (!commands.some((c) => c.id === rec.cmd.id)) await tickActive(rec.cmd);
     }
+    // 守护循环（io.background）不等待后台指令；单次运行默认等到本轮启动的后台指令全部落定再返回
+    if (io.background !== true) await drainBackgroundCommands();
     return 0;
   }
 
@@ -4196,8 +4763,10 @@ export async function runWatch(opts, io = {}) {
   // 首次启动总是 inventory，建立 installationId/runtimeId 与完整资产基线。
   let nextInventoryAt = 0;
   let nextActivityAt = Number.POSITIVE_INFINITY;
+  let commandsBlockedUntil = 0;
   const commandIo = {
     ...io,
+    background: opts.once ? io.background : io.background ?? true,
     onNeedsInventory: async () => {
       nextInventoryAt = 0;
       if (io.onNeedsInventory) await io.onNeedsInventory();
@@ -4229,8 +4798,10 @@ export async function runWatch(opts, io = {}) {
         nextActivityAt = nowMs() + activityMs;
         if (stopped) break;
       }
-      if (cmdFn && !stopped) {
-        await cmdFn(opts, commandIo);
+      if (cmdFn && !stopped && nowMs() >= commandsBlockedUntil) {
+        const code = await cmdFn(opts, commandIo);
+        // 身份被拒不是瞬时故障：退避一分钟，避免每个轮询周期都打一次必然失败的认领
+        if (code === 6) commandsBlockedUntil = nowMs() + 60_000;
         if (stopped) break;
       }
       if (opts.once) break;

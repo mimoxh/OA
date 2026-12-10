@@ -2432,8 +2432,13 @@ export async function handleTaskCommandComplete(
       qaSessionId = qaUpserted.id;
     }
 
-    const reportedDevSessionId = typeof rawResult.devSessionId === "string" && isSafeOrcaIdentifier(rawResult.devSessionId) ? rawResult.devSessionId : null;
-    const reportedQaSessionId = typeof rawResult.qaSessionId === "string" && isSafeOrcaIdentifier(rawResult.qaSessionId) ? rawResult.qaSessionId : null;
+    const resolveReportedSessionRowId = async (value: unknown) => {
+      if (!cmd.host || typeof value !== "string" || !isSafeOrcaIdentifier(value)) return null;
+      const row = await client.orcaSession.findUnique({ where: { sessionKey: `${cmd.host.hostKey}:${value}` }, select: { id: true } });
+      return row?.id ?? null;
+    };
+    const reportedDevSessionId = await resolveReportedSessionRowId(rawResult.devSessionId);
+    const reportedQaSessionId = await resolveReportedSessionRowId(rawResult.qaSessionId);
 
     const isUpdate = cmd.commandType === "task.changes_requested";
     const needsReview = qaVerdict === "NEEDS_REVIEW";

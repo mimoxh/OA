@@ -1,5 +1,8 @@
 import "./setup-db";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
@@ -23,7 +26,24 @@ import { splitSetup } from "@/lib/orca/v3/projects";
 import { stripMemberSensitive } from "@/lib/orca/v3/access";
 import type { OrcaActor } from "@/lib/orca/guard";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
-import { collapseEntries } from "../../scripts/orca/oa-orca-bridge.mjs";
+import {
+  BridgeIdentityError,
+  buildV3Payload,
+  collapseEntries,
+  collectLocalActivity,
+  collectLocalInventory,
+  createCommandEngine,
+  detectBotDependencies,
+  deterministicRequestId,
+  drainBackgroundCommands,
+  executeClaimedCommand,
+  isValidInstallationId,
+  resolveInstallationIdentity,
+  runCommandsOnce,
+  runSync,
+  validateCheckoutDestination as bridgeValidateCheckoutDestination,
+  validateCloneUrl as bridgeValidateCloneUrl,
+} from "../../scripts/orca/oa-orca-bridge.mjs";
 import { POST as claimRoute } from "@/app/api/orca/bridge/commands/claim/route";
 import { orcaErrorResponse } from "@/lib/orca/guard";
 
@@ -806,7 +826,7 @@ describe("M11/M12 binding repair and validation", () => {
 });
 
 describe("M14 complete handler PR and session handles", () => {
-  it("stores null prState without a real PR and accepts reported session handles", async () => {
+  it("stores null prState without a real PR and resolves reported session handles to internal rows only when known", async () => {
     const ctx = await bootTwoHostFixture();
     const { task, run } = await createCrossHostRun(ctx, true);
     await handleTaskCommandComplete(db, { id: "complete-1", taskId: task.id, projectId: ctx.project.id, commandType: "task.direct_develop", payloadJson: "{}", requestedById: ctx.user.id, host: null }, {
@@ -819,8 +839,706 @@ describe("M14 complete handler PR and session handles", () => {
     });
     const updated = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } });
     assert.equal(updated.prState, null);
-    assert.equal(updated.devSessionId, "dev-session-1");
-    assert.equal(updated.qaSessionId, "qa-session-1");
+    assert.equal(updated.devSessionId, null);
+    assert.equal(updated.qaSessionId, null);
     assert.match(updated.commitShasJson ?? "", /abcdef123456/);
+  });
+
+  it("完成结果携带 dev / QA 会话正文时，两者都落库并以内部 OrcaSession.id 回写", async () => {
+    const ctx = await bootTwoHostFixture();
+    const { task, run } = await createCrossHostRun(ctx, true);
+    const host = await db.orcaHost.findFirstOrThrow({ select: { id: true, hostKey: true } });
+    const entry = (content: string) => ({ seq: 0, kind: "message" as const, role: "assistant" as const, content });
+    await handleTaskCommandComplete(db, { id: "complete-2", taskId: task.id, projectId: ctx.project.id, commandType: "task.direct_develop", payloadJson: "{}", requestedById: ctx.user.id, host }, {
+      workBranch: "mimox/oa-cross",
+      qaVerdict: "PASS",
+      prNumber: 7,
+      prUrl: "https://github.com/me/repo/pull/7",
+      prState: "open",
+      session: { orcaSessionId: "sess-dev-m14", sessionKind: "worker_dispatch", entries: [entry("开发完成")] },
+      qaSession: { orcaSessionId: "sess-qa-m14", sessionKind: "worker_dispatch", entries: [entry("QA_VERDICT: PASS")] },
+      devSessionId: "sess-dev-m14",
+      qaSessionId: "sess-qa-m14",
+    });
+    const updated = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } });
+    const dev = await db.orcaSession.findUniqueOrThrow({ where: { sessionKey: `${host.hostKey}:sess-dev-m14` } });
+    const qa = await db.orcaSession.findUniqueOrThrow({ where: { sessionKey: `${host.hostKey}:sess-qa-m14` } });
+    assert.equal(updated.devSessionId, dev.id);
+    assert.equal(updated.qaSessionId, qa.id);
+    assert.equal(updated.prState, "OPEN");
+    assert.equal(updated.workBranch, "mimox/oa-cross");
+  });
+});
+
+describe("M16 bridge input hardening", () => {
+  it("bridge clone/destination validators mirror the server validators", () => {
+    const cloneCases = ["https://github.com/org/repo.git", "ssh://git@example.com/org/repo.git", "git@example.com:org/repo.git", "file:///tmp/repo", "git://example.com/repo", "--upload-pack=x", "https://example.com/a b"];
+    for (const value of cloneCases) assert.equal(bridgeValidateCloneUrl(value), validateCloneUrl(value), value);
+    const destinationCases = ["/tmp/orca-checkout", "relative/checkout", "../escape", "/etc/passwd", "/usr/local/x", "C:\\Windows", "C:\\work\\repo", "-bad", "bad\0x"];
+    for (const value of destinationCases) assert.equal(bridgeValidateCheckoutDestination(value), validateCheckoutDestination(value), value);
+  });
+});
+
+// ── Bridge 侧回归（B1 / B5 / M1–M6 / M14 / M15 / Wave 2）：全部用假 CLI / 假 fetch，不触碰真实 Orca ──
+
+type BridgeExec = (bin: string, args: string[], timeout?: number, cwd?: string) => Promise<{ ok: boolean; stdout: string; stderr?: string; error?: string }>;
+type CliResult = { ok: boolean; result?: Record<string, unknown>; error?: string; _meta?: Record<string, unknown> };
+
+function bridgeTmpDir(prefix: string) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function jsonResponse(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** 假 `orca` CLI：按子命令返回最小真实形状；fail 里列出的前缀一律模拟超时。 */
+function fakeInventoryCli(opts: { installationId?: string | null; fail?: string[]; onCall?: (j: string) => void | Promise<void> } = {}) {
+  const calls: string[] = [];
+  const runOrca = async (args: string[]): Promise<CliResult> => {
+    const j = args.join(" ");
+    calls.push(j);
+    if (opts.onCall) await opts.onCall(j);
+    if ((opts.fail ?? []).some((p) => j.startsWith(p))) return { ok: false, error: "timeout" };
+    const id = opts.installationId === undefined ? "real-install-1" : opts.installationId;
+    if (j.startsWith("worktree ps")) return { ok: true, result: { ...(id ? { installationId: id } : {}), worktrees: [{ worktreeId: "wt-1", worktreeInstanceId: "wt-inst-1", displayName: "主工作区", repoId: "repo-1", liveTerminalCount: 2, agents: [] }, { worktreeId: "folder:grp", worktreeInstanceId: "grp-inst", workspaceKind: "folder-workspace", displayName: "开发组", agents: [] }] }, _meta: { runtimeId: "rt-1" } };
+    if (j.startsWith("worktree list")) return { ok: true, result: { worktrees: [] } };
+    if (j.startsWith("project setups")) return { ok: true, result: { setups: [] } };
+    if (j.startsWith("repo list")) return { ok: true, result: { repos: [] } };
+    if (j.startsWith("agent installed")) return { ok: true, result: { agents: [{ id: "codex", name: "Codex" }] } };
+    if (j.startsWith("agent models")) return { ok: true, result: { models: [{ id: "m1" }] } };
+    if (j.startsWith("bot list")) return { ok: true, result: { bots: [{ id: "bot-1", name: "研发" }] } };
+    if (j.startsWith("bot chats")) return { ok: true, result: { chats: [{ id: "bot-group-member-3ab99d4a", title: "开发组", home: false, self: false, closed: false }, { id: "chat-1", title: "话题", home: false, self: false, closed: false }] } };
+    if (j.startsWith("bot item list")) return { ok: true, result: { items: [] } };
+    if (j.startsWith("bot tools")) return { ok: true, result: { own: [], inherited: [] } };
+    if (j.startsWith("automations list")) return { ok: true, result: { automations: [] } };
+    if (j.startsWith("orchestration run-list")) return { ok: true, result: { runs: [] } };
+    if (j.startsWith("orchestration worker-list")) return { ok: true, result: { workers: [] } };
+    if (j.startsWith("ports")) return { ok: true, result: { ports: [{ port: 3000, protocol: "http", pid: 4242, processName: "node server", bindHost: "127.0.0.1", owner: { worktreeId: "wt-1", path: "/Users/someone/wt" } }, { port: 5000, protocol: "unknown", kind: "external" }] } };
+    if (j.startsWith("environment list")) return { ok: true, result: { environments: [] } };
+    return { ok: true, result: {} };
+  };
+  return { calls, runOrca };
+}
+
+describe("B1 bridge installation identity", () => {
+  it("校验规则与服务端一致，身份解析绝不产生兜底值", () => {
+    for (const bad of ["local-installation", "LOCAL-INSTALLATION", "", "local", "null", "peer-view:x", "legacy-node:n1", "a", " inst"]) {
+      assert.equal(isValidInstallationId(bad), false, bad);
+    }
+    assert.equal(isValidInstallationId("93801a5a-4dbf-4416-a2ce-3c6c67fc80e2"), true);
+    assert.equal(resolveInstallationIdentity("cli-id", null), "cli-id");
+    assert.equal(resolveInstallationIdentity(null, "persisted-id"), "persisted-id");
+    assert.equal(resolveInstallationIdentity("local-installation", "persisted-id"), "persisted-id");
+    assert.throws(() => resolveInstallationIdentity(null, null), BridgeIdentityError);
+    assert.throws(() => resolveInstallationIdentity("local-installation", ""), BridgeIdentityError);
+    assert.throws(() => resolveInstallationIdentity("cli-id", "other-id"), BridgeIdentityError);
+    assert.equal(resolveInstallationIdentity(null, null, { allowMissing: true }), null);
+  });
+
+  it("worktree ps 超时：使用已持久化的真实 installationId 上传，配置不被改写成兜底值", async () => {
+    const dir = bridgeTmpDir("oa-b1-a-");
+    try {
+      const configPath = path.join(dir, "bridge.json");
+      fs.writeFileSync(configPath, JSON.stringify({ url: "http://oa.test", token: "tok", installationId: "persisted-install", runtimeId: "rt-old" }));
+      const cli = fakeInventoryCli({ installationId: null, fail: ["worktree ps"] });
+      const posted: Record<string, unknown>[] = [];
+      const fetchImpl = (async (_url: string, init: RequestInit) => {
+        posted.push(JSON.parse(String(init.body)));
+        return jsonResponse(200, { syncedAt: new Date().toISOString() });
+      }) as unknown as typeof fetch;
+      const code = await runSync({ configPath, full: true }, { runOrca: cli.runOrca, fetchImpl, stdout: () => {}, stderr: () => {} });
+      assert.equal(code, 0);
+      assert.equal(posted.length, 1);
+      const payload = posted[0] as { instance: { installationId: string; runtimeId: string | null }; complete: Record<string, boolean> };
+      assert.equal(payload.instance.installationId, "persisted-install");
+      assert.equal(payload.instance.runtimeId, "rt-old", "CLI 超时取不到 runtimeId 时沿用已持久化值");
+      assert.equal(payload.complete.worktrees, false);
+      const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      assert.equal(saved.installationId, "persisted-install");
+      assert.equal(saved.runtimeId, "rt-old");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("首次运行取不到真实 installationId：退出码 4，不上传、不写配置", async () => {
+    const dir = bridgeTmpDir("oa-b1-b-");
+    try {
+      const configPath = path.join(dir, "bridge.json");
+      const original = JSON.stringify({ url: "http://oa.test", token: "tok" });
+      fs.writeFileSync(configPath, original);
+      const cli = fakeInventoryCli({ installationId: null });
+      let fetched = 0;
+      const fetchImpl = (async () => { fetched++; return jsonResponse(200, {}); }) as unknown as typeof fetch;
+      const errors: string[] = [];
+      const code = await runSync({ configPath, full: true }, { runOrca: cli.runOrca, fetchImpl, stdout: () => {}, stderr: (s: string) => errors.push(s) });
+      assert.equal(code, 4);
+      assert.equal(fetched, 0);
+      assert.equal(fs.readFileSync(configPath, "utf8"), original, "配置文件逐字节不变");
+      assert.equal(fs.readdirSync(dir).length, 1, "不得写入 state 文件");
+      assert.equal(errors.join("\n").includes("local-installation"), false);
+
+      // CLI 返回的 ID 与已配对记录不一致：同样中止，不覆盖已持久化值
+      fs.writeFileSync(configPath, JSON.stringify({ url: "http://oa.test", token: "tok", installationId: "persisted-install" }));
+      const before = fs.readFileSync(configPath, "utf8");
+      const mismatch = await runSync({ configPath, full: true }, { runOrca: fakeInventoryCli({ installationId: "another-install" }).runOrca, fetchImpl, stdout: () => {}, stderr: () => {} });
+      assert.equal(mismatch, 4);
+      assert.equal(fetched, 0);
+      assert.equal(fs.readFileSync(configPath, "utf8"), before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("--dry-run / --print-payload 无配对配置也能干跑，且绝不发起网络请求", async () => {
+    const dir = bridgeTmpDir("oa-b1-c-");
+    try {
+      const configPath = path.join(dir, "missing.json");
+      let fetched = 0;
+      const fetchImpl = (async () => { fetched++; return jsonResponse(200, {}); }) as unknown as typeof fetch;
+      const out: string[] = [];
+      const code = await runSync({ configPath, dryRun: true, printPayload: "inventory" }, { runOrca: fakeInventoryCli().runOrca, fetchImpl, stdout: (s: string) => out.push(s), stderr: () => {} });
+      assert.equal(code, 0);
+      assert.equal(fetched, 0);
+      const payload = JSON.parse(out[out.length - 1]) as { instance: { installationId: string } };
+      assert.equal(payload.instance.installationId, "real-install-1");
+      assert.equal(fs.existsSync(dir) && fs.readdirSync(dir).length, 0, "干跑不写任何文件");
+
+      const warn: string[] = [];
+      const out2: string[] = [];
+      const code2 = await runSync({ configPath, dryRun: true, printPayload: "inventory" }, { runOrca: fakeInventoryCli({ installationId: null }).runOrca, fetchImpl, stdout: (s: string) => out2.push(s), stderr: (s: string) => warn.push(s) });
+      assert.equal(code2, 0);
+      assert.equal((JSON.parse(out2[out2.length - 1]) as { instance: { installationId: unknown } }).instance.installationId, null);
+      assert.ok(warn.some((w) => w.includes("installationId")));
+      assert.equal(fetched, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("认领被服务端以 installation_mismatch 拒绝：返回专用退出码 6", async () => {
+    const fetchImpl = (async () => jsonResponse(409, { error: "installationId 冲突", code: "installation_mismatch" })) as unknown as typeof fetch;
+    const code = await runCommandsOnce({ configPath: path.join(os.tmpdir(), "oa-b1-none.json") }, { config: { url: "http://oa.test", token: "tok", installationId: "persisted-install" }, fetchImpl, stdout: () => {}, stderr: () => {} });
+    assert.equal(code, 6);
+  });
+});
+
+describe("B5 bridge computed completeness", () => {
+  it("任一采集命令失败只把对应 section 标为不完整，并发不超过 4", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const cli = fakeInventoryCli({
+      fail: ["worktree list", "agent models"],
+      onCall: async () => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 2));
+        inFlight--;
+      },
+    });
+    const inv = await collectLocalInventory({ runOrca: cli.runOrca, botsRoot: path.join(os.tmpdir(), "oa-no-such-bots-root") });
+    assert.deepEqual(inv.complete, { setups: true, worktrees: false, bots: true, items: true, automations: true, workers: true, agents: false });
+    assert.ok(peak <= 4, `并发峰值 ${peak}`);
+    assert.ok(peak >= 2, "仍然是并发采集");
+    assert.equal(inv.instance.installationId, "real-install-1");
+
+    const items = await collectLocalInventory({ runOrca: fakeInventoryCli({ fail: ["bot item list"] }).runOrca });
+    assert.equal(items.complete.items, false);
+    assert.equal(items.complete.bots, true);
+    const autos = await collectLocalInventory({ runOrca: fakeInventoryCli({ fail: ["automations list", "orchestration worker-list"] }).runOrca });
+    assert.equal(autos.complete.automations, false);
+    assert.equal(autos.complete.workers, false);
+  });
+
+  it("activity 层不带 complete；setups / worktrees / bots 全部失败的盘点不上传（退出码 5）", async () => {
+    const act = await collectLocalActivity({ runOrca: fakeInventoryCli().runOrca });
+    assert.equal("complete" in act, false);
+
+    const dir = bridgeTmpDir("oa-b5-");
+    try {
+      const configPath = path.join(dir, "bridge.json");
+      fs.writeFileSync(configPath, JSON.stringify({ url: "http://oa.test", token: "tok", installationId: "persisted-install" }));
+      let fetched = 0;
+      const fetchImpl = (async () => { fetched++; return jsonResponse(200, {}); }) as unknown as typeof fetch;
+      const cli = fakeInventoryCli({ installationId: null, fail: ["worktree ps", "worktree list", "project setups", "repo list", "bot list"] });
+      const code = await runSync({ configPath, full: true }, { runOrca: cli.runOrca, fetchImpl, stdout: () => {}, stderr: () => {} });
+      assert.equal(code, 5);
+      assert.equal(fetched, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("桥端真实采集结果入库：不完整 section 不清理、端口与终端数落到工作区且普通成员 DTO 不可见", async () => {
+    await resetOrca();
+    const { node } = await createNode();
+    const first = await collectLocalInventory({ runOrca: fakeInventoryCli({ installationId: "bridge-real-1" }).runOrca });
+    const serialized = JSON.stringify(first);
+    for (const leaked of ["4242", "node server", "127.0.0.1", "/Users/someone"]) assert.equal(serialized.includes(leaked), false, leaked);
+    await ingestBridgeSyncV3(db, node, buildV3Payload("inventory", first));
+    const wt = await db.orcaWorktree.findFirstOrThrow({ where: { name: "主工作区" } });
+    assert.deepEqual(JSON.parse(wt.portsJson ?? "[]"), [{ port: 3000, protocol: "http" }]);
+    assert.equal(wt.terminalCount, 2);
+
+    const second = await collectLocalInventory({ runOrca: fakeInventoryCli({ installationId: "bridge-real-1", fail: ["worktree ps", "worktree list"] }).runOrca });
+    assert.equal(second.complete.worktrees, false);
+    assert.equal(second.worktrees.length, 0);
+    // runSync 在 CLI 取不到 ID 时回填已持久化的真实值（见 B1 bridge）
+    await ingestBridgeSyncV3(db, node, buildV3Payload("inventory", { ...second, instance: { ...second.instance, installationId: "bridge-real-1" } }));
+    assert.equal(await db.orcaWorktree.count({ where: { removedAt: null } }), 2, "采集超时不得清理线上工作区");
+
+    assert.equal(JSON.stringify(stripMemberSensitive({ worktrees: [{ name: "x", ports: [{ port: 3000 }] }] })).includes("3000"), false);
+  });
+});
+
+describe("M8 bridge / Wave 2 bridge collection", () => {
+  it("bot-group-member-* 会话带上群名与同名文件夹工作区 key，Bot 依赖只读检测不再“未上报”", async () => {
+    const root = bridgeTmpDir("oa-bots-root-");
+    try {
+      fs.mkdirSync(path.join(root, "bot-1", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(root, "bot-1", "SOUL.md"), "x");
+      const inv = await collectLocalInventory({ runOrca: fakeInventoryCli().runOrca, botsRoot: root });
+      assert.deepEqual(inv.bots[0].dependencies, { soul: true, memory: false, skills: true });
+      const group = inv.sessions.find((s: { orcaSessionId: string }) => s.orcaSessionId.startsWith("bot-group-member-")) as { groupName?: string; workspaceKey?: string; chatKind?: string };
+      const folder = inv.worktrees.find((w: { kind: string }) => w.kind === "folder-workspace") as { workspaceKey: string };
+      assert.equal(group.groupName, "开发组");
+      assert.equal(group.workspaceKey, folder.workspaceKey);
+      assert.equal(group.chatKind, "group");
+      const topic = inv.sessions.find((s: { orcaSessionId: string }) => s.orcaSessionId === "chat-1") as { groupName?: string; chatKind?: string };
+      assert.equal(topic.groupName, undefined);
+      assert.equal(topic.chatKind, "topic");
+
+      assert.deepEqual(detectBotDependencies(root, ["../etc", "..", "a/b", "nope"]), { soul: false, memory: false, skills: false });
+      assert.deepEqual(detectBotDependencies(path.join(root, "missing"), ["bot-1"]), { soul: false, memory: false, skills: false });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+function engineHarness(opts: { qaTexts?: string[]; actualBranch?: string; devStates?: string[]; failStart?: boolean } = {}) {
+  const checkoutDir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-eng-checkout-"));
+  const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-eng-wt-"));
+  const orcaCalls: string[][] = [];
+  const execCalls: { bin: string; args: string[] }[] = [];
+  const progress: Record<string, unknown>[] = [];
+  let devShows = 0;
+  let qaStarts = 0;
+  const runOrca = async (args: string[]): Promise<CliResult> => {
+    orcaCalls.push(args);
+    const j = args.join(" ");
+    if (j.includes("worker-start") && !j.includes("-qa-r")) {
+      if (opts.failStart) return { ok: false, error: "boom" };
+      return { ok: true, result: { dispatchId: "dev-1", worktreePath: worktreeDir } };
+    }
+    if (j.includes("worker-start")) { qaStarts++; return { ok: true, result: { dispatchId: `qa-${qaStarts}` } }; }
+    if (j.includes("worker-show") && j.includes("dev-1")) {
+      const states = opts.devStates ?? ["succeeded"];
+      return { ok: true, result: { state: states[Math.min(devShows++, states.length - 1)], summary: "dev done", worktreePath: worktreeDir, orcaSessionId: "sess-dev" } };
+    }
+    if (j.includes("worker-show")) return { ok: true, result: { state: "succeeded", summary: "qa done", orcaSessionId: "sess-qa" } };
+    if (j.includes("worker-read") && j.includes("qa-")) {
+      const text = opts.qaTexts?.[Math.min(qaStarts - 1, opts.qaTexts.length - 1)] ?? "QA_VERDICT: PASS";
+      return { ok: true, result: { entries: [{ kind: "message", role: "assistant", text }] } };
+    }
+    if (j.includes("worker-read")) return { ok: true, result: { entries: [{ kind: "message", role: "assistant", text: "working" }] } };
+    if (j.includes("project setups")) return { ok: true, result: { setups: [{ repoId: "repo-1", path: checkoutDir }] } };
+    return { ok: true, result: {} };
+  };
+  const exec: BridgeExec = async (bin, args) => {
+    execCalls.push({ bin, args });
+    if (bin === "git" && args.includes("remote") && args.includes("-v")) {
+      return { ok: true, stdout: "fork\thttps://github.com/me/repo.git (fetch)\nfork\thttps://github.com/me/repo.git (push)\nupstream\thttps://github.com/org/repo.git (fetch)\nupstream\thttps://github.com/org/repo.git (push)\n" };
+    }
+    if (bin === "git" && args.includes("rev-parse") && args.includes("--abbrev-ref")) return { ok: true, stdout: `${opts.actualBranch ?? "oa-task-1"}\n` };
+    if (bin === "git" && args.includes("log") && args.some((a) => a.endsWith("..HEAD"))) {
+      return { ok: true, stdout: ["a".repeat(40), "aaaaaaa", "feat: 实现功能", "dev", "2026-12-01T00:00:00Z"].join("\x1f") };
+    }
+    if (bin === "gh" && args.includes("view")) return { ok: false, stdout: "", stderr: "not found" };
+    if (bin === "gh" && args.includes("create")) return { ok: true, stdout: "https://github.com/me/repo/pull/7\n" };
+    return { ok: true, stdout: "", stderr: "" };
+  };
+  const cleanup = () => { fs.rmSync(checkoutDir, { recursive: true, force: true }); fs.rmSync(worktreeDir, { recursive: true, force: true }); };
+  return { checkoutDir, worktreeDir, orcaCalls, execCalls, progress, runOrca, exec, cleanup, reportProgress: async (body: Record<string, unknown>) => { progress.push(body); } };
+}
+
+const engineDevCommand = (id: string, overrides: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+  id,
+  commandType: "task.direct_develop",
+  hostKind: "local",
+  phase: "INITIATE",
+  checkpoint: null as unknown,
+  payload: { orcaRepoId: "repo-1", baseBranch: "main", workBranch: "oa-task-1", pushRemoteName: "fork", taskCode: "TSK-1", title: "测试任务", spec: "实现功能", ...overrides },
+  ...extra,
+});
+
+async function engineTickUntilDone(engine: ReturnType<typeof createCommandEngine>, cmd: unknown, n = 30) {
+  let out: { done?: boolean; result?: Record<string, unknown>; checkpoint?: Record<string, unknown> } = {};
+  for (let i = 0; i < n; i++) {
+    out = await engine.tick(cmd as never);
+    if (out.done) return out;
+  }
+  return out;
+}
+
+describe("M1–M5 / M14 bridge development engine", () => {
+  it("M2+M5：worker-start 带确定性 --retry-request，重启后复用同一 ID；首个 TRACKING 进度即回写 remoteDispatchId", async () => {
+    const dir = bridgeTmpDir("oa-m2-");
+    const h = engineHarness({ devStates: ["running"] });
+    try {
+      const statePath = path.join(dir, "state.json");
+      const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath, reportProgress: h.reportProgress });
+      const cmd = engineDevCommand("cmd-m2");
+      await engine.tick(cmd as never);
+      const start = h.orcaCalls.find((a) => a.includes("worker-start"))!;
+      const requestId = start[start.indexOf("--retry-request") + 1];
+      assert.equal(requestId, deterministicRequestId("cmd-m2:dev"));
+      assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      const saved = h.progress.find((p) => (p.checkpoint as { devRequestId?: string } | undefined)?.devRequestId);
+      assert.ok(saved, "请求 ID 在调用 CLI 前已随检查点上报");
+      assert.ok(h.progress.indexOf(saved!) <= h.progress.findIndex((p) => p.remoteDispatchId === "dev-1"));
+      const tracking = h.progress.find((p) => p.remoteDispatchId === "dev-1")!;
+      assert.equal(tracking.phase, "TRACKING");
+      assert.equal(tracking.workBranch, "oa-task-1");
+      assert.equal(typeof tracking.remoteWorktreeRef, "string");
+      assert.equal(String(tracking.remoteWorktreeRef).includes(h.worktreeDir), false, "句柄不泄露本机路径");
+
+      // 模拟 worker-start 前落盘、调用后崩溃：新进程只拿到「已生成请求 ID 但没有 dispatchId」的检查点
+      const h2 = engineHarness({ devStates: ["running"] });
+      try {
+        const statePath2 = path.join(dir, "state2.json");
+        fs.writeFileSync(statePath2, JSON.stringify({ commandCheckpoints: { "cmd-m2": { step: "start-worker", workBranch: "oa-task-1", pushRemoteName: "fork", baseRef: "fork/main", devRequestId: requestId, qaRound: 0 } } }));
+        const engine2 = createCommandEngine({ runOrca: h2.runOrca, exec: h2.exec, statePath: statePath2, reportProgress: h2.reportProgress });
+        await engine2.tick(cmd as never);
+        const restart = h2.orcaCalls.filter((a) => a.includes("worker-start"));
+        assert.equal(restart.length, 1);
+        assert.equal(restart[0][restart[0].indexOf("--retry-request") + 1], requestId, "重启后以同一请求 ID 重发，由 Orca 去重");
+      } finally {
+        h2.cleanup();
+      }
+    } finally {
+      h.cleanup();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M3+M14：读取工作区真实分支（mimox/ 前缀），QA 基线 / push / PR 全部使用它；完成结果带真实 commits、会话与 QA 状态", async () => {
+    const dir = bridgeTmpDir("oa-m3-");
+    const h = engineHarness({ actualBranch: "mimox/oa-task-1" });
+    try {
+      const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath: path.join(dir, "state.json"), reportProgress: h.reportProgress });
+      const out = await engineTickUntilDone(engine, engineDevCommand("cmd-m3"));
+      assert.equal(out.done, true);
+      const result = out.result as Record<string, unknown>;
+      assert.equal(result.workBranch, "mimox/oa-task-1");
+      const qaStart = h.orcaCalls.find((a) => a.includes("worker-start") && a.join(" ").includes("-qa-r"))!;
+      assert.equal(qaStart[qaStart.indexOf("--base-branch") + 1], "mimox/oa-task-1");
+      assert.equal(qaStart[qaStart.indexOf("--retry-request") + 1], deterministicRequestId("cmd-m3:qa:r1"));
+      const push = h.execCalls.find((c) => c.bin === "git" && c.args.includes("push"))!;
+      assert.ok(push.args.includes("refs/heads/mimox/oa-task-1:refs/heads/mimox/oa-task-1"));
+      assert.ok(push.args.includes("fork"));
+      assert.equal(h.execCalls.some((c) => c.args.includes("origin")), false);
+      const ghCreate = h.execCalls.find((c) => c.bin === "gh" && c.args.includes("create"))!;
+      assert.ok(ghCreate.args.includes("mimox/oa-task-1"));
+
+      assert.deepEqual((result.commits as { sha: string; message: string }[]).map((c) => c.message), ["feat: 实现功能"]);
+      assert.equal((result.session as { orcaSessionId: string }).orcaSessionId, "sess-dev");
+      assert.equal((result.qaSession as { orcaSessionId: string }).orcaSessionId, "sess-qa");
+      assert.equal(result.prState, "OPEN");
+      assert.ok(h.progress.some((p) => p.phaseStatus === "QA_REVIEWING" && p.qaDispatchId === "qa-1"), "进入 QA 时主动上报 QA_REVIEWING 与 qaDispatchId");
+      assert.ok(h.progress.every((p) => String(p.statusText ?? "").length <= 1000));
+    } finally {
+      h.cleanup();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M1：QA 无结论停在 awaiting_qa_human；人工 PASS 后直接推送建 PR，不重读 QA、不重开 Worker；检查点缺失明确失败", async () => {
+    const dir = bridgeTmpDir("oa-m1-");
+    const h = engineHarness({ qaTexts: ["没有明确结论"] });
+    try {
+      const statePath = path.join(dir, "state.json");
+      const engine = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath, reportProgress: h.reportProgress });
+      const first = await engineTickUntilDone(engine, engineDevCommand("cmd-m1-a"));
+      assert.equal(first.done, true);
+      const r1 = first.result as { qaVerdict: string; checkpoint: Record<string, unknown>; prUrl?: string };
+      assert.equal(r1.qaVerdict, "NEEDS_REVIEW");
+      assert.equal(r1.checkpoint.step, "awaiting_qa_human");
+      assert.equal(h.execCalls.some((c) => c.bin === "git" && c.args.includes("push")), false, "未放行前不得推送");
+
+      // 人工放行：服务端下发新指令，检查点带 qaHumanVerdict=PASS
+      const callsBefore = h.orcaCalls.length;
+      const engine2 = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath, reportProgress: h.reportProgress });
+      const resume = engineDevCommand("cmd-m1-b", { resumeFinalize: true }, { commandType: "task.develop_approved", phase: "FINALIZE", checkpoint: { ...r1.checkpoint, qaHumanVerdict: "PASS" } });
+      const second = await engineTickUntilDone(engine2, resume);
+      assert.equal(second.done, true);
+      const r2 = second.result as { qaVerdict: string; prUrl: string };
+      assert.equal(r2.qaVerdict, "PASS");
+      assert.equal(r2.prUrl, "https://github.com/me/repo/pull/7");
+      const after = h.orcaCalls.slice(callsBefore).map((a) => a.join(" "));
+      assert.equal(after.some((j) => j.includes("worker-start")), false, "绝不重开开发/QA Worker");
+      assert.equal(after.some((j) => j.includes("worker-show") || j.includes("worker-read")), false, "绝不重读旧 qaDispatchId");
+      assert.ok(h.execCalls.some((c) => c.bin === "git" && c.args.includes("push")));
+
+      // 没有人工结论的同一检查点：幂等地再次返回 NEEDS_REVIEW
+      const engine3 = createCommandEngine({ runOrca: h.runOrca, exec: h.exec, statePath, reportProgress: h.reportProgress });
+      const again = await engineTickUntilDone(engine3, engineDevCommand("cmd-m1-c", { resumeFinalize: true }, { phase: "FINALIZE", checkpoint: r1.checkpoint }));
+      assert.equal((again.result as { qaVerdict: string }).qaVerdict, "NEEDS_REVIEW");
+
+      // 检查点缺失 / 残缺：明确失败，绝不回到 INITIATE
+      for (const bad of [null, {}, { step: "awaiting_qa_human", qaHumanVerdict: "PASS" }, { step: "push", workBranch: "oa-task-1", worktreeHandle: "repo-1::unknown-handle" }]) {
+        const hx = engineHarness();
+        try {
+          const ex = createCommandEngine({ runOrca: hx.runOrca, exec: hx.exec, statePath: path.join(dir, "empty.json"), reportProgress: hx.reportProgress });
+          await assert.rejects(() => ex.tick(engineDevCommand(`cmd-m1-bad-${Math.random()}`, { resumeFinalize: true }, { phase: "FINALIZE", checkpoint: bad }) as never), /缺少可恢复的检查点/);
+          assert.equal(hx.orcaCalls.some((a) => a.includes("worker-start")), false);
+        } finally {
+          hx.cleanup();
+        }
+      }
+    } finally {
+      h.cleanup();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M5：task.cancel_requested 停止开发与 QA Worker 并如实回传停止结果与工作区残留", async () => {
+    const stops: string[] = [];
+    const exec: BridgeExec = async (_bin, args) => {
+      if (args.includes("worker-stop")) {
+        const id = args[args.indexOf("--dispatch") + 1];
+        stops.push(id);
+        if (id === "qa-9") return { ok: false, stdout: "", error: "runtime_unavailable" };
+      }
+      return { ok: true, stdout: JSON.stringify({ result: {} }) };
+    };
+    const res = await executeClaimedCommand(
+      { id: "cmd-cancel", commandType: "task.cancel_requested", hostKind: "local", payload: { remoteDispatchId: "dev-9", qaDispatchId: "qa-9", remoteWorktreeRef: "repo-1::gone" } },
+      { orcaBin: "orca" },
+      { exec, worktreeHandles: new Map() },
+    ) as { canceled: boolean; stopped: boolean; worktreeRemains: boolean; detail: string };
+    assert.deepEqual(stops, ["dev-9", "qa-9"]);
+    assert.equal(res.canceled, true);
+    assert.equal(res.stopped, false);
+    assert.equal(res.worktreeRemains, false);
+    assert.match(res.detail, /QA Worker 停止失败/);
+
+    const ok = await executeClaimedCommand(
+      { id: "cmd-cancel-2", commandType: "task.cancel_requested", hostKind: "local", payload: { remoteDispatchId: "dev-9" } },
+      { orcaBin: "orca" },
+      { exec, worktreeHandles: new Map() },
+    ) as { stopped: boolean };
+    assert.equal(ok.stopped, true);
+  });
+});
+
+describe("M4 bridge merge handler", () => {
+  function mergeHarness(remotes: { name: string; url: string; provider: string; webUrl: string }[]) {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-merge-main-"));
+    const calls: { bin: string; args: string[] }[] = [];
+    const exec: BridgeExec = async (bin, args) => {
+      calls.push({ bin, args });
+      if (bin === "orca") return { ok: true, stdout: JSON.stringify({ result: { setups: [{ repoId: "repo-1", path: repoDir }] } }) };
+      if (bin === "gh" && args.includes("view")) return { ok: true, stdout: JSON.stringify({ mergeCommit: { oid: "c0ffee" } }) };
+      if (bin === "git" && args.includes("rev-parse")) return { ok: true, stdout: "feedbeef\n" };
+      return { ok: true, stdout: "" };
+    };
+    return { repoDir, calls, exec, collectLocalGitInfo: async () => ({ remotes }), cleanup: () => fs.rmSync(repoDir, { recursive: true, force: true }) };
+  }
+  const remotes = [
+    { name: "fork", url: "git@github.com:me/repo.git", provider: "github", webUrl: "https://github.com/me/repo" },
+    { name: "upstream", url: "https://github.com/org/repo.git", provider: "github", webUrl: "https://github.com/org/repo" },
+    { name: "mirror", url: "https://git.corp.local/me/repo.git", provider: "forgejo", webUrl: "https://git.corp.local/me/repo" },
+  ];
+  const mergeCmd = (payload: Record<string, unknown>) => ({ id: `cmd-merge-${Math.random()}`, commandType: "task.merge_requested", hostKind: "local", payload: { orcaRepoId: "repo-1", baseBranch: "main", workBranch: "oa-task-1", mergeStrategy: "squash", ...payload } });
+
+  it("gh 合并显式 --repo，双远端同步排除 upstream，全程不出现 origin", async () => {
+    const h = mergeHarness(remotes);
+    try {
+      const res = await executeClaimedCommand(mergeCmd({ prNumber: 7, pushRemoteName: "fork", syncDualRemotes: true, forkOfKey: "github:org/repo" }), { orcaBin: "orca" }, { exec: h.exec, collectLocalGitInfo: h.collectLocalGitInfo, worktreeHandles: new Map() }) as { mergeCommitSha: string; dualRemotesSynced: boolean; pushRemoteName: string };
+      assert.equal(res.mergeCommitSha, "c0ffee");
+      assert.equal(res.dualRemotesSynced, true);
+      assert.equal(res.pushRemoteName, "fork");
+      const gh = h.calls.filter((c) => c.bin === "gh");
+      assert.equal(gh.length, 2);
+      for (const c of gh) assert.equal(c.args[c.args.indexOf("--repo") + 1], "me/repo");
+      const git = h.calls.filter((c) => c.bin === "git");
+      assert.equal(git.some((c) => c.args.includes("origin")), false, "绝不硬编码 origin");
+      const pushes = git.filter((c) => c.args.includes("push"));
+      assert.deepEqual(pushes.map((c) => c.args[c.args.indexOf("push") + 1]), ["mirror"], "只同步非上游的其余远端");
+      assert.ok(pushes[0].args.includes("refs/remotes/fork/main:refs/heads/main"));
+      assert.equal(pushes.some((c) => c.args.includes("upstream")), false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("本地兜底合并只在临时 worktree 里进行，主工作树不被 checkout/merge/reset；push 远端指向上游时拒绝", async () => {
+    const h = mergeHarness(remotes);
+    try {
+      const res = await executeClaimedCommand(mergeCmd({ pushRemoteName: "fork" }), { orcaBin: "orca" }, { exec: h.exec, collectLocalGitInfo: h.collectLocalGitInfo, worktreeHandles: new Map() }) as { mergeCommitSha: string };
+      assert.equal(res.mergeCommitSha, "feedbeef");
+      const git = h.calls.filter((c) => c.bin === "git");
+      const onMain = git.filter((c) => c.args[0] === "-C" && c.args[1] === h.repoDir);
+      for (const c of onMain) assert.equal(["merge", "checkout", "reset", "commit", "switch"].includes(c.args[2]), false, `主工作树被改动：${c.args.join(" ")}`);
+      const merge = git.find((c) => c.args.includes("merge"))!;
+      assert.notEqual(merge.args[1], h.repoDir);
+      const add = git.find((c) => c.args.includes("worktree") && c.args.includes("add"))!;
+      assert.ok(add.args.includes("refs/remotes/fork/main"), "基于刚拉取的 fork/main 合并");
+      const push = git.find((c) => c.args.includes("push"))!;
+      assert.equal(push.args[push.args.indexOf("push") + 1], "fork");
+      assert.equal(git.some((c) => c.args.includes("origin")), false);
+      assert.ok(git.some((c) => c.args.includes("worktree") && c.args.includes("remove")), "临时 worktree 必须清理");
+    } finally {
+      h.cleanup();
+    }
+
+    const h2 = mergeHarness(remotes);
+    try {
+      await assert.rejects(() => executeClaimedCommand(mergeCmd({ prNumber: 7, pushRemoteName: "upstream" }), { orcaBin: "orca" }, { exec: h2.exec, collectLocalGitInfo: h2.collectLocalGitInfo, worktreeHandles: new Map() }), /upstream|上游/);
+      await assert.rejects(() => executeClaimedCommand(mergeCmd({ prNumber: 7, pushRemoteName: "fork", forkOfKey: "github:me/repo" }), { orcaBin: "orca" }, { exec: h2.exec, collectLocalGitInfo: h2.collectLocalGitInfo, worktreeHandles: new Map() }), /上游/);
+      await assert.rejects(() => executeClaimedCommand(mergeCmd({ prNumber: 7 }), { orcaBin: "orca" }, { exec: h2.exec, collectLocalGitInfo: h2.collectLocalGitInfo, worktreeHandles: new Map() }), /pushRemoteName/);
+      assert.equal(h2.calls.some((c) => c.bin === "gh"), false);
+    } finally {
+      h2.cleanup();
+    }
+  });
+});
+
+describe("M6 bridge bot_item.reply", () => {
+  it("v3 引擎直接处理 bot_item.reply，带 --expected-version；版本冲突给出明确错误", async () => {
+    const calls: string[][] = [];
+    let conflict = false;
+    const runOrca = async (args: string[]): Promise<CliResult> => {
+      calls.push(args);
+      return conflict ? { ok: false, error: "item version changed (expected 3, got 4)" } : { ok: true, result: { version: 4 } };
+    };
+    const exec: BridgeExec = async () => { throw new Error("legacy 处理器不应被调用"); };
+    const engine = createCommandEngine({ runOrca, exec, statePath: null });
+    const cmd = { id: "cmd-reply", commandType: "bot_item.reply", hostKind: "local", payload: { botItemUid: "item-uid-1", itemNumber: 12, botName: "研发", expectedVersion: 3, body: "同意方案 A" } };
+    const out = await engine.tick(cmd as never) as { done: boolean; result: { replied: boolean; version: number } };
+    assert.equal(out.done, true);
+    assert.equal(out.result.replied, true);
+    const args = calls[0];
+    assert.deepEqual(args.slice(0, 4), ["bot", "item", "set", "item-uid-1"]);
+    assert.equal(args[args.indexOf("--expected-version") + 1], "3");
+    assert.ok(args.includes("--comment-file"));
+    assert.equal(args.join(" ").includes("同意方案 A"), false, "回复正文走临时文件，不进命令行");
+
+    conflict = true;
+    await assert.rejects(() => engine.tick({ ...cmd, id: "cmd-reply-2" } as never), /版本冲突/);
+  });
+});
+
+describe("M1 / M15 bridge command loop", () => {
+  function loopFetch(commands: unknown[], handlers: { progress?: (id: string, body: Record<string, unknown>) => Response | null; complete?: (id: string) => Response | null } = {}) {
+    const posts: { action: string; id: string; body: Record<string, unknown> }[] = [];
+    let claimed = false;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+      if (url.endsWith("/commands/claim")) {
+        const out = claimed ? [] : commands;
+        claimed = true;
+        return jsonResponse(200, { ok: true, commands: out });
+      }
+      const m = /\/commands\/([^/]+)\/(progress|complete|fail)$/.exec(url)!;
+      const id = decodeURIComponent(m[1]);
+      posts.push({ action: m[2], id, body });
+      if (m[2] === "progress" && handlers.progress) { const r = handlers.progress(id, body); if (r) return r; }
+      if (m[2] === "complete" && handlers.complete) { const r = handlers.complete(id); if (r) return r; }
+      return jsonResponse(200, { ok: true });
+    }) as unknown as typeof fetch;
+    return { posts, fetchImpl };
+  }
+  const loopIo = (extra: Record<string, unknown>) => ({ config: { url: "http://oa.test", token: "tok", installationId: "persisted-install" }, stdout: () => {}, stderr: () => {}, timers: { sleep: async () => {} }, ...extra });
+
+  it("M1：进度上报 5xx 重试后保留检查点下轮续跑且不回写失败；409 时停止本机 Worker 并丢弃引擎", async () => {
+    const dir = bridgeTmpDir("oa-loop-");
+    const h = engineHarness({ devStates: ["running"] });
+    try {
+      const configPath = path.join(dir, "bridge.json");
+      const id = uniq("cmd-loop");
+      let mode: "down" | "ok" | "gone" = "down";
+      let clockMs = 0;
+      const { posts, fetchImpl } = loopFetch([engineDevCommand(id)], {
+        progress: () => (mode === "down" ? jsonResponse(503, { error: "down" }) : mode === "gone" ? jsonResponse(409, { error: "指令当前状态为 CANCELED", code: "command_already_settled" }) : null),
+      });
+      // 每次读表前进 61s：跟踪阶段的进度心跳（60s 一次）在每个 tick 都会触发
+      const io = loopIo({ fetchImpl, runOrca: h.runOrca, exec: h.exec, clock: { now: () => (clockMs += 61_000) } });
+      assert.equal(await runCommandsOnce({ configPath }, io), 0);
+      assert.equal(posts.filter((p) => p.action === "progress").length, 3, "传输失败重试 3 次");
+      assert.equal(posts.some((p) => p.action === "fail"), false, "纯传输失败不把指令判为失败");
+      assert.equal(h.orcaCalls.some((a) => a.includes("worker-start")), false, "检查点未确认送达前不启动 Worker");
+
+      mode = "ok";
+      for (let i = 0; i < 4; i++) await runCommandsOnce({ configPath }, io);
+      assert.equal(h.orcaCalls.filter((a) => a.includes("worker-start")).length, 1);
+      assert.ok(posts.some((p) => p.action === "progress" && p.body.remoteDispatchId === "dev-1"));
+
+      mode = "gone";
+      for (let i = 0; i < 3; i++) await runCommandsOnce({ configPath }, io);
+      assert.ok(h.orcaCalls.some((a) => a.includes("worker-stop") && a.includes("dev-1")), "指令被中止后停止它启动的开发 Worker");
+      assert.equal(posts.some((p) => p.action === "fail"), false);
+      const before = posts.length;
+      await runCommandsOnce({ configPath }, io);
+      assert.equal(posts.length, before, "引擎已丢弃，不再 tick");
+    } finally {
+      h.cleanup();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M1：完成回写 5xx 时保留结果下轮只重发回写，不重跑指令", async () => {
+    const dir = bridgeTmpDir("oa-loop2-");
+    try {
+      const id = uniq("cmd-stop");
+      let stops = 0;
+      let completeDown = true;
+      const { posts, fetchImpl } = loopFetch([{ id, commandType: "worker.stop", hostKind: "local", payload: { dispatchId: "disp-1" } }], {
+        complete: () => (completeDown ? jsonResponse(502, { error: "bad gateway" }) : null),
+      });
+      const io = loopIo({ fetchImpl, runOrca: async () => { stops++; return { ok: true, result: {} }; }, keepAliveMs: 0 });
+      await runCommandsOnce({ configPath: path.join(dir, "bridge.json") }, io);
+      assert.equal(stops, 1);
+      completeDown = false;
+      await runCommandsOnce({ configPath: path.join(dir, "bridge.json") }, io);
+      assert.equal(stops, 1, "不得重复执行已完成的指令");
+      assert.equal(posts.filter((p) => p.action === "complete").length, 2);
+      assert.equal(posts.some((p) => p.action === "fail"), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M15：长耗时简单指令后台执行并自动续租，循环不被阻塞、不被重复启动，完成只回写一次", async () => {
+    const dir = bridgeTmpDir("oa-loop3-");
+    try {
+      const id = uniq("cmd-long");
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let runs = 0;
+      const { posts, fetchImpl } = loopFetch([{ id, commandType: "worker.stop", hostKind: "local", payload: { dispatchId: "disp-long" } }]);
+      const io = loopIo({ fetchImpl, background: true, keepAliveMs: 5, runOrca: async () => { runs++; await gate; return { ok: true, result: {} }; } });
+      const configPath = path.join(dir, "bridge.json");
+      const started = Date.now();
+      assert.equal(await runCommandsOnce({ configPath }, io), 0);
+      assert.ok(Date.now() - started < 2_000, "runCommandsOnce 不等待长指令");
+      assert.equal(posts.some((p) => p.action === "complete"), false);
+      await new Promise((r) => setTimeout(r, 40));
+      const keepAlives = posts.filter((p) => p.action === "progress" && typeof p.body.leaseMs === "number");
+      assert.ok(keepAlives.length >= 2, `续租心跳次数 ${keepAlives.length}`);
+      assert.ok(keepAlives.every((p) => p.body.statusText === undefined), "续租不覆盖状态文案");
+      await runCommandsOnce({ configPath }, io);
+      assert.equal(runs, 1, "执行中的指令不会被第二轮循环重复启动");
+      release();
+      await drainBackgroundCommands();
+      assert.equal(posts.filter((p) => p.action === "complete").length, 1);
+      const count = posts.length;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(posts.length, count, "落定后续租定时器已清除");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

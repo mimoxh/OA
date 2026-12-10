@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   BRIDGE_VERSION,
@@ -19,7 +20,7 @@ function okJson(obj: unknown) {
 
 describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
   it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.0.0 版本号", () => {
-    assert.equal(BRIDGE_VERSION, "3.0.0");
+    assert.equal(BRIDGE_VERSION, "3.1.0");
     const parsed = parseArgs(["--run-commands", "--poll", "5", "--orca", "/usr/local/bin/orca"], {} as NodeJS.ProcessEnv);
     assert.equal(parsed.mode, "commands");
     assert.equal(parsed.pollSec, 5);
@@ -160,7 +161,8 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
         const bfIdx = args.indexOf("--body-file");
         if (bfIdx >= 0 && args[bfIdx + 1]) {
           observedPromptBody = fs.readFileSync(args[bfIdx + 1], "utf8");
-          const m = /->\s*(\/[^\s]+acceptance\.txt)/.exec(observedPromptBody);
+          // 临时目录在 Windows 上是 C:\Users\… 形式，不能假定以 / 开头
+          const m = /->\s*(.+acceptance\.txt)/.exec(observedPromptBody);
           if (m) tempAttachmentDir = m[1];
         }
         return okJson({ orcaSessionId: "sess-plan-1", requestId: "req-plan-1" });
@@ -344,9 +346,9 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
     assert.equal(devRes.prNumber, 42);
     assert.equal(devRes.prUrl, "https://github.com/acme/oa/pull/42");
     assert.ok(typeof devRes.remoteWorktreeRef === "string" && devRes.remoteWorktreeRef.startsWith("repo-oa::wt_"), "上报的 Worktree 引用必须是脱敏句柄");
-    assert.ok(!String(devRes.remoteWorktreeRef).includes("/tmp/"), "严禁向 OA 上报宿主机路径");
+    assert.ok(!/[\\/]tmp[\\/]/.test(String(devRes.remoteWorktreeRef)), "严禁向 OA 上报宿主机路径");
     assert.ok(
-      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && c[4].endsWith("/oa-wt-qa")),
+      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && path.basename(c[4]) === "oa-wt-qa"),
       "独立 QA 完成后应通过 --worktree path:... 清理临时 QA Worktree",
     );
 
@@ -362,6 +364,7 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
           baseBranch: "develop",
           workBranch: "oa-oap2-9",
           prNumber: 42,
+          pushRemoteName: "origin",
           mergeStrategy: "squash",
           syncDualRemotes: true,
           remoteWorktreeRef: devRes.remoteWorktreeRef,
@@ -374,7 +377,7 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
     assert.equal(mergeRes.worktreeCleaned, true);
     assert.equal(mergeRes.dualRemotesSynced, true);
     assert.ok(
-      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && c[4].endsWith("/oa-wt-dev")),
+      cliHistory.some((c) => c[0] === "orca" && c[1] === "worktree" && c[2] === "rm" && c[3] === "--worktree" && path.basename(c[4]) === "oa-wt-dev"),
       "合并后应通过脱敏句柄映射清理开发 Child Worktree",
     );
 
@@ -390,6 +393,7 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
           baseBranch: "develop",
           workBranch: "oa-oap2-9",
           prNumber: 42,
+          pushRemoteName: "origin",
           mergeStrategy: "squash",
           remoteWorktreeRef: "/tmp/oa-main-root",
         },

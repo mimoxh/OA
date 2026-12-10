@@ -126,7 +126,7 @@ describe("Orca bridge v3 collection", () => {
     const peers = await collectPeers({ orcaBin: "orca", exec: miniOrcaExec(calls) });
     const payload = buildV3Payload("inventory", { ...sections, peers });
 
-    assert.equal(BRIDGE_VERSION, "3.0.0");
+    assert.equal(BRIDGE_VERSION, "3.1.0");
     assert.equal(payload.instance.installationId, "inst-local");
     assert.equal(payload.instance.runtimeId, "runtime-1");
     assert.equal(payload.instance.agents[0].id, "antigravity");
@@ -207,7 +207,7 @@ describe("Orca bridge v3 collection", () => {
     for (const key of ["setups", "automations", "runs", "usage", "ports"]) {
       assert.equal(key in payload, false, `activity payload 不得包含 ${key}`);
     }
-    assert.deepEqual(payload.complete, { setups: false, worktrees: false, bots: true, items: false, automations: false, workers: false });
+    assert.equal(payload.complete, undefined, "activity 层不携带 complete，服务端只做 upsert 不做缺失清理");
     assert.equal((payload.bots as { tools?: unknown }[])[0].tools, undefined, "activity bots 不携带 tools");
     assert.equal((payload.workers as { workerState: string }[]).every((w) => !["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"].includes(w.workerState)), true);
     const parsed = bridgeSyncV3PayloadSchema.safeParse(payload);
@@ -442,8 +442,8 @@ describe("Orca bridge v3 command engine", () => {
     assert.ok(push?.args.includes("fork"));
     assert.equal(h.execCalls.some((c) => c.bin === "git" && c.args.includes("upstream") && c.args.includes("push")), false);
     const stateJson = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) as { commandCheckpoints?: Record<string, unknown> } : { commandCheckpoints: {} };
-    assert.equal(JSON.stringify(stateJson.commandCheckpoints ?? {}).includes("/tmp/oa-child-worktree"), false, "上报 checkpoint 不得包含 child worktree 路径");
-    assert.equal(JSON.stringify(h.progress).includes("/tmp/oa-child-worktree"), false);
+    assert.equal(JSON.stringify(stateJson.commandCheckpoints ?? {}).includes("oa-child-worktree"), false, "上报 checkpoint 不得包含 child worktree 路径");
+    assert.equal(JSON.stringify(h.progress).includes("oa-child-worktree"), false);
   });
 
   it("ignores server-supplied checkout paths and rejects unknown controlled repos", async () => {
