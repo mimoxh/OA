@@ -274,6 +274,7 @@ describe("SQLite migrate：空库初始化、WAL、增量备份与 CLI 已有库
           "OrcaRun",
           "OrcaSession",
           "OrcaSessionEntry",
+          "OrcaTaskLink",
           "OrcaWorker",
           "OrcaWorktree",
         ]);

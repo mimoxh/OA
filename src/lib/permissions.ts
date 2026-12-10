@@ -158,13 +158,13 @@ export const PERMISSION_GROUPS = [
   {
     key: "orca",
     label: "Orca 研发协同",
-    description: "可选扩展插件：多机工作区仓库同步、专职 Bot 团队、研发会话与项目绑定",
+    description: "可选扩展插件：与专职 Bot 会话、分发 OA 任务、查看关联项目与 AI 用量",
     app: "orca",
     items: [
       {
         key: "orca:view",
         label: "查看项目研发信息",
-        description: "插件启用后，可查看本人有权访问且已绑定 Orca 的开发项目「代码与 Orca」面板与已共享研发会话（不含原始资产池与私人会话）",
+        description: "插件启用后，可查看本人有权访问且已绑定 Orca 的开发项目「代码与 Orca」面板与已共享研发会话（不含私有 Bot 会话）",
       },
       {
         key: "orca:dispatch",
@@ -173,8 +173,8 @@ export const PERMISSION_GROUPS = [
       },
       {
         key: "orca:admin",
-        label: "插件管理与资产同步",
-        description: "配对/吊销 Bridge 节点、查看原始主机/仓库/Bot 池与未共享私人会话、一键同步建开发项目并装配 Bot",
+        label: "Bot 会话与插件管理",
+        description: "在设置页配置节点接入、与专职 Bot 会话并拍板事项、查看 AI 提供商用量、将项目与 OA 任务交给 Bot",
         danger: true,
       },
     ],

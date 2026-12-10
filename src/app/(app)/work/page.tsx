@@ -336,9 +336,12 @@ export default async function WorkPage() {
   ]);
   const orcaMetric = showOrca
     ? hasOrcaAdmin(user)
-      ? await Promise.all([db.orcaRepo.count(), db.orcaHost.count({ where: { online: true } })]).then(([repos, onlineHosts]) => ({
-          value: repos,
-          hint: `在线主机 ${onlineHosts} · 仓库池与专职 Bot`,
+      ? await Promise.all([
+          db.orcaBotItem.count({ where: { status: { in: ["needs_you", "needs-you", "needs_input", "needs-input"] } } }),
+          db.taskOrcaRun.count({ where: { status: { in: ["AWAITING_APPROVAL", "PR_READY"] } } }),
+        ]).then(([pendingItems, pendingRuns]) => ({
+          value: pendingItems + pendingRuns,
+          hint: "待拍板与待合并事项",
         }))
       : await db.project
           .count({ where: { AND: [pmsScope, { orcaBindings: { some: {} } }] } })

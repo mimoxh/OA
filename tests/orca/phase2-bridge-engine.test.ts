@@ -19,8 +19,8 @@ function okJson(obj: unknown) {
 }
 
 describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
-  it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.0.0 版本号", () => {
-    assert.equal(BRIDGE_VERSION, "3.2.0");
+  it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.5.0 版本号", () => {
+    assert.equal(BRIDGE_VERSION, "3.5.0");
     const parsed = parseArgs(["--run-commands", "--poll", "5", "--orca", "/usr/local/bin/orca"], {} as NodeJS.ProcessEnv);
     assert.equal(parsed.mode, "commands");
     assert.equal(parsed.pollSec, 5);
@@ -96,10 +96,17 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
         return okJson({ orcaSessionId: "sess-new-im-1", requestId: "req-im-1" });
       }
       if (args[0] === "bot" && args[1] === "item" && args[2] === "show") {
-        return okJson({ item: { number: 86, version: 7 } });
-      }
-      if (args[0] === "bot" && args[1] === "item" && args[2] === "set") {
-        return okJson({ ok: true });
+        return okJson({
+          item: {
+            uid: "item-86",
+            number: 86,
+            title: "合并确认",
+            status: "needs_you",
+            version: 7,
+            chat: "sess-bot-86",
+            question: { eventId: "ev_86", text: "确认合并？" },
+          },
+        });
       }
       if (args[0] === "bot" && args[1] === "item" && args[2] === "list") {
         return okJson({ items: [] });
@@ -135,19 +142,31 @@ describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
     assert.equal(r2.orcaSessionId, "sess-new-im-1");
     assert.ok(calls.some((a) => a[0] === "orchestration" && a[1] === "send" && a.includes("--chat") && a.includes("new")));
 
-    // 2. bot_item.reply 携带 --expected-version 7
+    // 2. bot_item.reply v4 改道：先 bot item show 核验状态与版本，再送入 agent send + agent wait，绝不调用 bot item set
     const r3 = await executeClaimedCommand(
       {
         id: "cmd-b1",
         commandType: "bot_item.reply",
         hostKind: "local",
-        payload: { itemNumber: 86, botName: "Mimo", comment: "同意合并" },
+        payload: {
+          botItemUid: "item-86",
+          itemNumber: 86,
+          botName: "Mimo",
+          orcaBotId: "bot-mimo",
+          expectedVersion: 7,
+          questionEventId: "ev_86",
+          answerText: "【OA 拍板】Item #86「合并确认」\n同意合并",
+          transport: "chat",
+        },
       },
       { orcaBin: "orca" },
       { exec },
     );
-    assert.equal(r3.expectedVersion, 7);
-    assert.ok(calls.some((a) => a[0] === "bot" && a[2] === "set" && a.includes("--expected-version") && a.includes("7")));
+    assert.equal(r3.replied, true);
+    assert.equal(r3.version, 7);
+    assert.equal(r3.via, "chat");
+    assert.ok(calls.some((a) => a[0] === "agent" && a[1] === "send" && a.some((x) => x.includes("orca_session_id:sess-bot-86"))));
+    assert.equal(calls.some((a) => a[0] === "bot" && a[2] === "set"), false, "v4 拍板严禁再调 bot item set");
   });
 
   it("处理器 3 & 4：task.plan_requested 拉取富上下文与附件并自动清理临时文件，task.bot_consult 返回脱敏会诊报告", async () => {

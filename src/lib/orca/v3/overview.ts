@@ -1,25 +1,60 @@
-/** Orca v3 总览 loader（计数唯一入口）。 */
+/** Orca v3/v4 总览 loader（计数与待拍板队列唯一入口）。 */
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaMemberView, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, assertOrcaMemberView, canApproveOrMergeOrcaTask, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
-import { arr, isActiveAgentState, isFailedWorkerState, normalizeItemQuestions, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
+import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
+import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
+import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/types";
+import { taskCode } from "@/lib/pms/task-project";
+
+export type OrcaAttentionBotItemDTO = {
+  botId: string;
+  botName: string;
+  uid: string;
+  number: number | null;
+  version: number;
+  decision: DecisionSet | null;
+  replyState: BotItemReplyStateDTO | null;
+  chatSessionId: string | null;
+  questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[];
+};
+
+export type OrcaAttentionOaTaskDTO = {
+  taskId: string;
+  taskCode: string;
+  mode: "plan" | "bot_led";
+  decision: DecisionSet | null;
+  planSummary: string | null;
+  canDecide: boolean;
+  version: number;
+  botItem?: {
+    botId: string;
+    botName: string;
+    uid: string;
+    number: number | null;
+    version: number;
+    replyState: BotItemReplyStateDTO | null;
+    chatSessionId: string | null;
+  };
+};
 
 export type OrcaAttentionItemDTO = {
   id: string;
-  source: "bot_item" | "oa_task" | "worker" | "system";
-  kind: string;
+  source: "bot_item" | "oa_task";
+  kind: "needs_you" | "awaiting_approval" | "pr_ready";
   title: string;
   detail?: string;
   projectName?: string;
-  instanceName?: string;
   href?: string;
   severity?: "action" | "warning" | "info";
-  botItem?: { botId: string; botName: string; uid: string; number: number | null; version: number; questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[] };
-  suggestion?: { id: string; rule: string; reason: string | null; a: { setupRef: string; displayName: string; instanceName: string | null }; b: { setupRef: string; displayName: string; instanceName: string | null } };
+  botItem?: OrcaAttentionBotItemDTO;
+  oaTask?: OrcaAttentionOaTaskDTO;
+  linkedTask?: { taskId: string; taskCode: string; href: string };
   createdAt: string;
 };
 
@@ -33,6 +68,14 @@ export type OrcaOverviewCountsDTO = {
   runningWorkers: number;
   sessions: number;
 };
+
+function summarizePlanMarkdown(raw: string | null | undefined): string | null {
+  const cleaned = cleanText(raw);
+  if (!cleaned) return null;
+  const lines = cleaned.replace(/\r\n/g, "\n").split("\n").slice(0, 12);
+  const out = lines.join("\n").trim();
+  return out || null;
+}
 
 export async function computeOrcaCounts(client: DbClient, now = new Date()): Promise<OrcaOverviewCountsDTO> {
   const instances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, include: { peerLinks: true } });
@@ -95,81 +138,274 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const online = new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)]));
 
-  const [needsItems, oaRuns, waitingWorkers, offlineInstances, missingDirs, suggestions] = await Promise.all([
-    client.orcaBotItem.findMany({ where: { status: { in: ["needs_you", "needs-input", "needs_input"] } }, include: { bot: true }, orderBy: { updatedAt: "desc" }, take: 50 }),
-    client.taskOrcaRun.findMany({ where: { status: { in: ["AWAITING_APPROVAL", "PR_READY"] } }, include: { task: { select: { id: true, title: true, project: { select: { name: true } } } } }, orderBy: { updatedAt: "desc" }, take: 50 }),
-    client.orcaWorker.findMany({ where: { waitingOnHuman: true, settledAt: null }, orderBy: { updatedAt: "desc" }, take: 50 }),
-    client.orcaInstance.findMany({ where: { authority: "bridge" }, select: { id: true, name: true } }),
-    client.orcaHostSetup.findMany({ where: { dirExists: false, removedAt: null }, include: { project: true, instance: { select: { name: true } } }, take: 50 }),
-    client.orcaProjectMergeSuggestion.findMany({ where: { status: "PENDING" }, take: 50 }),
+  const [needsItems, oaRuns] = await Promise.all([
+    client.orcaBotItem.findMany({
+      where: { status: { in: ["needs_you", "needs-you", "needs-input", "needs_input"] } },
+      include: { bot: true },
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+    }),
+    client.taskOrcaRun.findMany({
+      where: { status: { in: ["AWAITING_APPROVAL", "PR_READY"] } },
+      include: {
+        assignedBot: { select: { id: true, name: true, instanceId: true } },
+        task: { select: { id: true, no: true, title: true, projectId: true, reporterId: true, project: { select: { code: true, name: true } } } },
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+    }),
   ]);
 
-  const attention: OrcaAttentionItemDTO[] = [];
-  const visibleBotIds = access.admin ? null : new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] } }, select: { botId: true } })).map((x) => x.botId));
-  const memberItemRuns = access.admin ? [] : await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
-  const linkedItemUids = access.admin ? null : new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
-  // 成员模式下 bot item 深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
-  const memberTaskByItemUid = new Map(memberItemRuns.filter((r) => r.botItemUid).map((r) => [r.botItemUid!, r.taskId]));
-  for (const it of needsItems) {
-    if (visibleBotIds && (!visibleBotIds.has(it.botId) || !linkedItemUids?.has(it.uid))) continue;
-    const memberHref = access.admin ? null : memberTaskByItemUid.get(it.uid) ? `/pms/tasks/${memberTaskByItemUid.get(it.uid)}` : null;
-    attention.push({ id: `bot_item:${it.id}`, source: "bot_item", kind: "needs_you", title: cleanRequired(it.title), detail: cleanText(it.waitNote ?? it.description) ?? undefined, instanceName: undefined, createdAt: (it.lastActivityAt ?? it.updatedAt).toISOString(), href: memberHref ?? `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`, severity: "action",
-      botItem: { botId: it.botId, botName: cleanRequired(it.bot?.name ?? ""), uid: it.uid, number: it.number, version: it.version, questions: normalizeItemQuestions(it.questionJson) } });
+  // 批量解析 Bot 事项所属的 OrcaSession.id、回复送达状态以及轻量任务关联
+  const chatOrcaIds = [...new Set(needsItems.map((it) => it.chatOrcaId).filter((x): x is string => !!x))];
+  const itemChatSessions = chatOrcaIds.length
+    ? await client.orcaSession.findMany({
+        where: { orcaSessionId: { in: chatOrcaIds } },
+        select: { id: true, orcaSessionId: true, instanceId: true, hostId: true },
+        orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
+      })
+    : [];
+  const chatSessionByItem = (bot: { instanceId: string | null; hostId: string } | null, chatOrcaId: string | null): string | null => {
+    if (!chatOrcaId) return null;
+    const exact = itemChatSessions.find(
+      (s) => s.orcaSessionId === chatOrcaId && ((bot?.instanceId && s.instanceId === bot.instanceId) || (bot && s.hostId === bot.hostId)),
+    );
+    return (exact ?? itemChatSessions.find((s) => s.orcaSessionId === chatOrcaId))?.id ?? null;
+  };
+
+  // 为 BOT_LED 的 oaRuns 预加载关联的 OrcaBotItem（即便状态刚变更也能准确读取）
+  const runBotItemPairs = oaRuns
+    .filter((r) => r.workMode === "BOT_LED" && r.botItemUid)
+    .map((r) => ({ botId: r.assignedBotId, uid: r.botItemUid! }));
+  const extraItems = runBotItemPairs.length
+    ? await client.orcaBotItem.findMany({
+        where: { OR: runBotItemPairs.map((p) => ({ botId: p.botId, uid: p.uid })) },
+        include: { bot: true },
+      })
+    : [];
+  const itemByBotUid = new Map<string, (typeof needsItems)[number]>();
+  for (const it of [...extraItems, ...needsItems]) {
+    itemByBotUid.set(`${it.botId}|${it.uid}`, it);
   }
+
+  const normalizedByKey = new Map<string, DecisionSet | null>();
+  for (const [k, it] of itemByBotUid.entries()) {
+    normalizedByKey.set(k, normalizeDecision(it.questionJson));
+  }
+
+  const replyStates = await loadBotItemReplyStates(
+    client,
+    [...itemByBotUid.values()].map((it) => ({
+      botId: it.botId,
+      uid: it.uid,
+      eventId: normalizedByKey.get(`${it.botId}|${it.uid}`)?.eventId ?? null,
+      hostOnline: it.bot?.instanceId ? online.get(it.bot.instanceId) ?? null : null,
+    })),
+  );
+
+  // 轻量任务关联（OrcaTaskLink）：便于在 Bot 事项拍板卡上显示关联 OA 任务芯片，并支持成员按任务查看
+  const itemSessionIds = [...new Set(itemChatSessions.map((s) => s.id))];
+  const itemUidsAll = [...new Set(needsItems.map((it) => it.uid))];
+  const taskLinkOr: Record<string, unknown>[] = [];
+  if (itemUidsAll.length) taskLinkOr.push({ botItemUid: { in: itemUidsAll } });
+  if (itemSessionIds.length) taskLinkOr.push({ sessionId: { in: itemSessionIds } });
+  const taskLinkRows = taskLinkOr.length
+    ? await client.orcaTaskLink.findMany({
+        where: { OR: taskLinkOr },
+        include: {
+          task: { select: { id: true, no: true, projectId: true, project: { select: { code: true } } } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      })
+    : [];
+  const taskLinkByUid = new Map<string, { taskId: string; taskCode: string; projectId: string | null }>();
+  const taskLinkBySession = new Map<string, { taskId: string; taskCode: string; projectId: string | null }>();
+  for (const l of taskLinkRows) {
+    if (l.task.projectId && !canSeeOaProject(access, l.task.projectId)) continue;
+    const info = { taskId: l.task.id, taskCode: taskCode(l.task), projectId: l.task.projectId };
+    if (l.botItemUid && !taskLinkByUid.has(l.botItemUid)) taskLinkByUid.set(l.botItemUid, info);
+    if (l.sessionId && !taskLinkBySession.has(l.sessionId)) taskLinkBySession.set(l.sessionId, info);
+  }
+
+  const attention: OrcaAttentionItemDTO[] = [];
+  const mergedBotItemKeys = new Set<string>();
+
+  // 1) OA 任务待确认方案 / 待合并 PR（合并已关联的 BOT_LED 事项，避免重复出现两张卡）
   for (const r of oaRuns) {
     if (!accessibleOaProject(access, r.projectId)) continue;
     // orca:admin 只管理 Orca 资产：OA 任务标题 / 项目名必须再过一次该用户的 PMS 项目可见范围
     if (!canSeeOaProject(access, r.projectId)) continue;
-    attention.push({ id: `oa_task:${r.id}`, source: "oa_task", kind: r.status === "AWAITING_APPROVAL" ? "awaiting_approval" : "pr_ready", title: cleanRequired(r.task.title), projectName: r.task.project ? cleanRequired(r.task.project.name) : undefined, createdAt: r.updatedAt.toISOString(), href: `/pms/tasks/${r.taskId}` });
-  }
-  for (const w of waitingWorkers) {
-    if (!access.admin) continue;
-    attention.push({ id: `worker:${w.id}`, source: "worker", kind: "waiting_on_human", title: cleanRequired(w.title ?? w.dispatchId), detail: cleanText(w.lastSaid ?? w.activity) ?? undefined, createdAt: w.updatedAt.toISOString(), href: `/orca?tab=runs&worker=${encodeURIComponent(w.dispatchId)}`, severity: "action" });
-  }
-  for (const i of offlineInstances) {
-    if (!access.admin) continue;
-    if (!online.get(i.id)) attention.push({ id: `system:offline:${i.id}`, source: "system", kind: "host_offline", title: `主机离线：${cleanRequired(i.name)}`, instanceName: cleanRequired(i.name), createdAt: now.toISOString(), href: "/orca?tab=hosts", severity: "warning" });
-  }
-  for (const s of missingDirs) {
-    if (!access.admin) continue;
-    if (!accessibleOrcaProject(access, s.projectId)) continue;
-    attention.push({ id: `system:dir:${s.id}`, source: "system", kind: "dir_missing", title: `目录缺失：${cleanRequired(s.displayName)}`, projectName: s.project ? cleanRequired(s.project.displayName) : undefined, instanceName: s.instance.name, createdAt: s.updatedAt.toISOString(), href: `/orca?tab=projects&project=${s.projectId}`, severity: "warning" });
-  }
-  const deadLinks = await client.orcaPeerLink.findMany({ where: { reachable: false }, include: { fromInstance: { select: { name: true } }, peerInstance: { select: { id: true } } }, take: 50 });
-  for (const l of deadLinks) {
-    if (!access.admin) continue;
-    const peerOnline = l.peerInstanceId ? online.get(l.peerInstanceId) === true : false;
-    if (!peerOnline) attention.push({ id: `system:peer:${l.id}`, source: "system", kind: "dead_peer_link", title: `配对环境不可达：${cleanRequired(l.name)}`, instanceName: cleanRequired(l.fromInstance.name), createdAt: l.lastProbeAt?.toISOString() ?? l.updatedAt.toISOString(), href: "/orca?tab=hosts", severity: "warning" });
-  }
-  const sgSetupRefs = suggestions.flatMap((sg) => [sg.setupRefA, sg.setupRefB]).filter((x): x is string => !!x);
-  const sgSetups = sgSetupRefs.length ? await client.orcaHostSetup.findMany({ where: { orcaRepoId: { in: sgSetupRefs } }, include: { instance: { select: { name: true } } } }) : [];
-  const sgSetupByRef = new Map(sgSetups.map((x) => [x.orcaRepoId, x]));
-  const sgSide = (ref: string) => { const st = sgSetupByRef.get(ref); return { setupRef: ref, displayName: st ? cleanRequired(st.displayName) : ref.split(":").slice(-1)[0] ?? ref, instanceName: st?.instance?.name ?? null }; };
-  for (const sg of suggestions) {
-    if (!access.admin) continue;
-    const projId = sgSetupByRef.get(sg.setupRefA)?.projectId ?? null;
-    attention.push({ id: `system:suggestion:${sg.id}`, source: "system", kind: "merge_suggestion", title: "待确认项目归并建议", detail: cleanText(sg.reason) ?? undefined, createdAt: sg.createdAt.toISOString(), href: projId ? `/orca?tab=projects&project=${projId}` : "/orca?tab=projects", severity: "info",
-      suggestion: { id: sg.id, rule: sg.rule, reason: cleanText(sg.reason), a: sgSide(sg.setupRefA), b: sgSide(sg.setupRefB) } });
-  }
-  // E1 新增（仅管理员）：24h 内失败的 worker 与只在本机的未推送分支。
-  if (access.admin) {
-    const failedWorkers = await client.orcaWorker.findMany({ where: { settledAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, take: 200 });
-    for (const w of failedWorkers.filter((x) => isFailedWorkerState(x.state))) {
-      attention.push({ id: `worker_failed:${w.id}`, source: "worker", kind: "worker_failed", title: `Worker 失败：${cleanRequired(w.title ?? w.dispatchId)}`, detail: cleanText(w.lastSaid ?? w.activity) ?? undefined, createdAt: (w.settledAt ?? w.updatedAt).toISOString(), href: `/orca?tab=runs&worker=${encodeURIComponent(w.dispatchId)}`, severity: "warning" });
+
+    const canDecide = await canApproveOrMergeOrcaTask(client, user, r.task);
+    const code = taskCode(r.task);
+    const isBotLed = r.workMode === "BOT_LED";
+
+    if (r.status === "AWAITING_APPROVAL") {
+      if (isBotLed && r.botItemUid) {
+        const key = `${r.assignedBotId}|${r.botItemUid}`;
+        const linkedItem = itemByBotUid.get(key) ?? null;
+        const decision = linkedItem ? normalizedByKey.get(key) ?? null : normalizeDecision(parsePlanQuestionsJson(r.questionsJson));
+        const replyState = linkedItem ? replyStates.get(key) ?? null : null;
+        const chatSessionId = linkedItem ? chatSessionByItem(linkedItem.bot, linkedItem.chatOrcaId) : null;
+        if (linkedItem) mergedBotItemKeys.add(key);
+
+        attention.push({
+          id: `oa_task:${r.id}`,
+          source: "oa_task",
+          kind: "awaiting_approval",
+          title: cleanRequired(r.task.title),
+          detail: linkedItem ? cleanText(linkedItem.waitNote ?? linkedItem.description) ?? undefined : undefined,
+          projectName: r.task.project ? cleanRequired(r.task.project.name) : undefined,
+          href: `/pms/tasks/${r.taskId}`,
+          severity: "action",
+          oaTask: {
+            taskId: r.taskId,
+            taskCode: code,
+            mode: "bot_led",
+            decision,
+            planSummary: summarizePlanMarkdown(r.planMarkdown ?? r.refinedSpecMarkdown),
+            canDecide,
+            version: linkedItem?.version ?? r.currentPlanVersion,
+            ...(linkedItem
+              ? {
+                  botItem: {
+                    botId: linkedItem.botId,
+                    botName: cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name),
+                    uid: linkedItem.uid,
+                    number: linkedItem.number,
+                    version: linkedItem.version,
+                    replyState,
+                    chatSessionId,
+                  },
+                }
+              : {}),
+          },
+          ...(linkedItem && access.admin
+            ? {
+                botItem: {
+                  botId: linkedItem.botId,
+                  botName: cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name),
+                  uid: linkedItem.uid,
+                  number: linkedItem.number,
+                  version: linkedItem.version,
+                  decision,
+                  replyState,
+                  chatSessionId,
+                  questions: decisionToLegacyQuestions(decision),
+                },
+              }
+            : {}),
+          linkedTask: { taskId: r.taskId, taskCode: code, href: `/pms/tasks/${r.taskId}` },
+          createdAt: (linkedItem?.lastActivityAt ?? r.updatedAt).toISOString(),
+        });
+      } else {
+        const planQuestions = parsePlanQuestionsJson(r.questionsJson);
+        const decision = normalizeDecision(planQuestions);
+        attention.push({
+          id: `oa_task:${r.id}`,
+          source: "oa_task",
+          kind: "awaiting_approval",
+          title: cleanRequired(r.task.title),
+          projectName: r.task.project ? cleanRequired(r.task.project.name) : undefined,
+          href: `/pms/tasks/${r.taskId}`,
+          severity: "action",
+          oaTask: {
+            taskId: r.taskId,
+            taskCode: code,
+            mode: "plan",
+            decision,
+            planSummary: summarizePlanMarkdown(r.planMarkdown ?? r.refinedSpecMarkdown),
+            canDecide,
+            version: r.currentPlanVersion,
+          },
+          linkedTask: { taskId: r.taskId, taskCode: code, href: `/pms/tasks/${r.taskId}` },
+          createdAt: r.updatedAt.toISOString(),
+        });
+      }
+    } else {
+      // PR_READY：保持一行，主操作去任务页合并
+      attention.push({
+        id: `oa_task:${r.id}`,
+        source: "oa_task",
+        kind: "pr_ready",
+        title: cleanRequired(r.task.title),
+        projectName: r.task.project ? cleanRequired(r.task.project.name) : undefined,
+        href: `/pms/tasks/${r.taskId}`,
+        severity: "action",
+        oaTask: {
+          taskId: r.taskId,
+          taskCode: code,
+          mode: isBotLed ? "bot_led" : "plan",
+          decision: null,
+          planSummary: null,
+          canDecide,
+          version: r.currentPlanVersion,
+        },
+        linkedTask: { taskId: r.taskId, taskCode: code, href: `/pms/tasks/${r.taskId}` },
+        createdAt: r.updatedAt.toISOString(),
+      });
     }
-    const unpushedSetups = await client.orcaHostSetup.findMany({ where: { removedAt: null, unpushedBranchesJson: { notIn: ["", "[]"] } }, include: { project: { select: { id: true, displayName: true, customName: true } }, instance: { select: { name: true } } }, take: 100 });
-    const refs = unpushedSetups.map((x) => x.projectId).filter((x): x is string => !!x);
-    const bindings = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: { in: refs } }, select: { orcaProjectRefId: true } });
-    const boundRefs = new Set(bindings.map((b) => b.orcaProjectRefId));
-    for (const st of unpushedSetups) {
-      const branches = arr(st.unpushedBranchesJson).map(String).filter(Boolean);
-      if (!branches.length) continue;
-      const wtRows = await client.orcaWorktree.findMany({ where: { hostSetupId: st.id, isArchived: false, removedAt: null }, select: { agentsJson: true }, take: 20 });
-      const activeAgent = wtRows.some((wt) => arr(wt.agentsJson).some((a) => isActiveAgentState(readWorktreeAgent(a)?.state)));
-      if (!boundRefs.has(st.projectId) && !activeAgent) continue;
-      attention.push({ id: `system:unpushed:${st.id}`, source: "system", kind: "unpushed_local", title: `只在本机未推送分支：${st.project ? cleanRequired(st.project.customName || st.project.displayName) : st.displayName} @ ${st.instance.name}`, detail: branches.slice(0, 3).join("、"), projectName: st.project ? cleanRequired(st.project.customName || st.project.displayName) : undefined, instanceName: st.instance.name, createdAt: st.lastActivityAt?.toISOString() ?? st.updatedAt.toISOString(), href: `/orca?tab=projects&project=${st.projectId}`, severity: "info" });
-    }
   }
+
+  // 2) 独立 Bot 事项待拍板（已与可见 OA 任务合并的跳过，避免重复）
+  const visibleBotIds = access.admin
+    ? null
+    : new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] } }, select: { botId: true } })).map((x) => x.botId));
+  const memberItemRuns = access.admin
+    ? []
+    : await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
+  const linkedItemUids = access.admin ? null : new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
+  const memberTaskByItemUid = new Map(memberItemRuns.filter((r) => r.botItemUid).map((r) => [r.botItemUid!, r.taskId]));
+
+  for (const it of needsItems) {
+    const key = `${it.botId}|${it.uid}`;
+    if (mergedBotItemKeys.has(key)) continue;
+    const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
+    const lightTask = taskLinkByUid.get(it.uid) ?? (chatSessionId ? taskLinkBySession.get(chatSessionId) : undefined);
+
+    if (!access.admin) {
+      const hasRunLink = visibleBotIds?.has(it.botId) && linkedItemUids?.has(it.uid);
+      const hasLightLink = !!lightTask;
+      if (!hasRunLink && !hasLightLink) continue;
+    }
+
+    const decision = normalizedByKey.get(key) ?? null;
+    const replyState = replyStates.get(key) ?? null;
+    const memberTaskId = memberTaskByItemUid.get(it.uid) ?? lightTask?.taskId ?? null;
+    // 成员模式下深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
+    const href = access.admin
+      ? chatSessionId
+        ? `/orca?tab=bots&bot=${it.botId}&session=${chatSessionId}&item=${encodeURIComponent(it.uid)}`
+        : `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`
+      : memberTaskId
+        ? `/pms/tasks/${memberTaskId}`
+        : undefined;
+
+    attention.push({
+      id: `bot_item:${it.id}`,
+      source: "bot_item",
+      kind: "needs_you",
+      title: cleanRequired(it.title),
+      detail: cleanText(it.waitNote ?? it.description) ?? undefined,
+      href,
+      severity: "action",
+      botItem: {
+        botId: it.botId,
+        botName: cleanRequired(it.bot?.name ?? ""),
+        uid: it.uid,
+        number: it.number,
+        version: it.version,
+        decision,
+        replyState,
+        chatSessionId: access.admin ? chatSessionId : null,
+        questions: decisionToLegacyQuestions(decision),
+      },
+      ...(lightTask ? { linkedTask: { taskId: lightTask.taskId, taskCode: lightTask.taskCode, href: `/pms/tasks/${lightTask.taskId}` } } : {}),
+      createdAt: (it.lastActivityAt ?? it.updatedAt).toISOString(),
+    });
+  }
+
   attention.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 
   const activeWorkers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } }, orderBy: { updatedAt: "desc" }, take: 30 });
@@ -184,7 +420,6 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
   const instanceName = new Map(instances.map((i) => [i.id, i.name]));
 
-  // E1 activeWorkers 丰富化：跨机标记、项目/工作区上下文。
   const allWorkerRows = [...visibleActiveWorkers, ...visibleRecentDone];
   const wSetupIds = allWorkerRows.map((w) => w.hostSetupId).filter((x): x is string => !!x);
   const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds } }, include: { project: { select: { id: true, displayName: true, customName: true } } } }) : [];
@@ -194,7 +429,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
   const workerDto = (w: typeof activeWorkers[number]) => {
     const setup = w.hostSetupId ? wSetupById.get(w.hostSetupId) : null;
-    return { dispatchId: w.dispatchId, title: cleanText(w.title), state: w.state, stage: w.stage, waitingOnHuman: w.waitingOnHuman, instanceName: w.executorInstanceId ? instanceName.get(w.executorInstanceId) ?? null : cleanText(w.executorHostLabel), updatedAt: w.updatedAt.toISOString(),
+    return {
+      dispatchId: w.dispatchId,
+      title: cleanText(w.title),
+      state: w.state,
+      stage: w.stage,
+      waitingOnHuman: w.waitingOnHuman,
+      instanceName: w.executorInstanceId ? instanceName.get(w.executorInstanceId) ?? null : cleanText(w.executorHostLabel),
+      updatedAt: w.updatedAt.toISOString(),
       agent: w.agent ?? null,
       originInstanceName: w.originInstanceId ? instanceName.get(w.originInstanceId) ?? null : null,
       executorInstanceName: w.executorInstanceId ? instanceName.get(w.executorInstanceId) ?? null : cleanText(w.executorHostLabel),
@@ -204,10 +446,29 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       workspaceName: w.executorInstanceId && w.workspaceKey ? wtName.get(`${w.executorInstanceId}|${w.workspaceKey}`) ?? null : null,
       activity: cleanText(w.activity),
       lastSaid: cleanText(w.lastSaid),
-      startedAt: w.startedAt?.toISOString() ?? null };
+      startedAt: w.startedAt?.toISOString() ?? null,
+    };
   };
 
-  // E1 recentDone：worker 行补 kind/summary/prUrl/settledAt，另加 24h 内关闭的 bot items（仅管理员）。
+  // v4 进行中：活跃 Bot 会话与事项（仅管理员），点击直达 Bot 会话
+  const activeBotChats = access.admin
+    ? (await client.orcaSession.findMany({
+        where: { sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
+        include: { bot: { select: { id: true, name: true } } },
+        orderBy: { lastActivityAt: "desc" },
+        take: 15,
+      })).map((s) => ({
+        sessionId: s.id,
+        botId: s.botId,
+        botName: s.bot ? cleanRequired(s.bot.name) : null,
+        title: cleanRequired(s.title),
+        state: s.state,
+        lastSaid: cleanText(s.lastSaid),
+        lastActivityAt: s.lastActivityAt.toISOString(),
+        href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
+      }))
+    : [];
+
   const doneDispatchIds = visibleRecentDone.map((w) => w.dispatchId);
   const doneLinks = doneDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: { in: doneDispatchIds } }, select: { ref: true, prJson: true } }) : [];
   const prByDispatch = new Map<string, string>();
@@ -222,7 +483,6 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     for (const it of closedItems) recentDoneRows.push({ kind: "item", botId: it.botId, botName: cleanRequired(it.bot.name), uid: it.uid, number: it.number, title: cleanRequired(it.title), summary: cleanText(it.closeNote), at: it.closedAt!.toISOString() });
   }
 
-  // E1 activeAgents：非归档 worktree 的工作态 agent。
   const agentWhere = access.admin ? { isArchived: false, removedAt: null } : { isArchived: false, removedAt: null, instance: { hostSetups: { some: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null } } } };
   const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: { lastActivityAt: "desc" }, take: 200 });
   const activeAgents: unknown[] = [];
@@ -246,7 +506,6 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       if (activeAgents.length >= 30) break;
     }
   }
-  // (instanceId, orcaSessionId) -> OrcaSession.id 深链；无匹配行时保持 null，前端不渲染链接
   const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
   const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
   for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
@@ -254,7 +513,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const countsOut = {
     ...counts,
     attention: attention.length,
-    pendingDecisions: (access.admin ? needsItems : needsItems.filter((it) => visibleBotIds?.has(it.botId) && linkedItemUids?.has(it.uid))).length,
+    pendingDecisions: attention.length,
     offlinePairings: counts.deadPeerLinks,
   };
 
@@ -263,6 +522,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const dto = {
     counts: countsOut,
     attention,
+    activeBotChats,
     activeWorkers: visibleActiveWorkers.map(workerDto),
     recentDone: recentDoneRows,
     activeAgents,

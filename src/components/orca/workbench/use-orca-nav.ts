@@ -13,7 +13,7 @@ export function useOrcaNav() {
     const cur = parseOrcaNav(new URLSearchParams(window.location.search));
     const next: OrcaNav = { tab: partial.tab ?? cur.tab };
     // tab 切换时默认清空对象参数，除非显式传入
-    const keys = ["project", "bot", "item", "worker", "session", "q"] as const;
+    const keys = ["project", "bot", "item", "session", "q"] as const;
     for (const k of keys) {
       if (k in partial) {
         const v = partial[k];
@@ -28,7 +28,7 @@ export function useOrcaNav() {
   const href = useCallback((partial: Partial<OrcaNav>) => {
     const cur = parseOrcaNav(new URLSearchParams(typeof window !== "undefined" ? window.location.search : ""));
     const next: OrcaNav = { tab: partial.tab ?? cur.tab };
-    const keys = ["project", "bot", "item", "worker", "session", "q"] as const;
+    const keys = ["project", "bot", "item", "session", "q"] as const;
     for (const k of keys) {
       if (k in partial) {
         const v = partial[k];

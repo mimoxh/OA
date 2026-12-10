@@ -462,11 +462,18 @@ const ITEMS = [
     title: "合成需求：是否启动桌面端开发 Worker",
     description: "这是一个完全合成的 Needs you 工作项。",
     status: "needs_you",
+    chat: { id: "sess-bot-home-0", title: "合成 0 home chat" },
     question: {
-      text: "确认按基础计划启动 Worker 吗？",
-      options: [
-        { label: "确认启动", recommended: true },
-        { label: "继续等待", recommended: false },
+      eventId: "ev_item_88",
+      text: "这是一个完全合成的 Needs you 工作项。\n\n确认按基础计划启动 Worker 吗？\n   - 确认启动 (recommended)\n   - 继续等待",
+      decisions: [
+        {
+          question: "确认按基础计划启动 Worker 吗？",
+          replies: [
+            { label: "确认启动", recommended: true },
+            { label: "继续等待", recommended: false },
+          ],
+        },
       ],
     },
     version: 1,
@@ -514,7 +521,8 @@ function botsV2() {
             status: it.status,
             gist: "description" in it ? it.description : null,
             questionText: "question" in it ? it.question.text : null,
-            decisions: "question" in it ? it.question.options.map((o) => ({ label: o.label, recommended: o.recommended })) : [],
+            question: "question" in it ? it.question : null,
+            decisions: "question" in it ? it.question.decisions : [],
             updatedAt: "2026-12-08T13:00:00.000Z",
             version: it.version,
             description: "description" in it ? it.description : null,
@@ -540,7 +548,7 @@ function botsV3() {
     chatCount: 2,
     tools: [{ name: "read_file", status: "ok" }],
     itemCounts: orcaBotId === REAL_BOT_IDS.mimo ? { needs_you: 1, in_progress: 1, done: 1 } : {},
-    items: orcaBotId === REAL_BOT_IDS.mimo ? ITEMS.map((it) => ({ ...it, question: "question" in it ? it.question : null, waitNote: null, closeNote: null, chat: null, doneMeans: null, description: "description" in it ? it.description : null })) : [],
+    items: orcaBotId === REAL_BOT_IDS.mimo ? ITEMS.map((it) => ({ ...it, question: "question" in it ? it.question : null, waitNote: null, closeNote: null, chat: "chat" in it ? it.chat : null, doneMeans: null, description: "description" in it ? it.description : null })) : [],
   }));
 }
 
@@ -688,7 +696,7 @@ export function buildV3Payloads() {
   const specs = sessionSpecs();
   const base = (installationId: string, name: string, platform: string, layer: "activity" | "inventory" = "inventory") => ({
     protocolVersion: 3 as const,
-    bridgeVersion: "3.0.0",
+    bridgeVersion: "3.5.0",
     platform,
     syncedAt: "2026-12-08T16:00:00.000Z",
     layer,

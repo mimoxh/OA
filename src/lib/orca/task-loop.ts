@@ -90,9 +90,11 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
-import { enqueueBotItemReply } from "./v3/bot-led";
+import { loadBotItemReplyStates } from "./v3/bot-item-store";
+import { botItemQuestions, enqueueBotItemReply } from "./v3/bot-led";
+import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
-import { itemStatusKey, normalizeItemQuestions } from "./v3/view-helpers";
+import { itemStatusKey } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 
@@ -221,6 +223,7 @@ export async function getTaskOrcaRun(
     : null;
 
   let botLed: TaskOrcaRunDTO["botLed"] = null;
+  let botLedItemQuestions: OrcaPlanQuestion[] | null = null;
   if (run.workMode === "BOT_LED" && run.botItemUid) {
     const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] } }, orderBy: { position: "asc" } } } });
     if (item) {
@@ -229,12 +232,19 @@ export async function getTaskOrcaRun(
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
       const wInsts = wInstIds.length ? await client.orcaInstance.findMany({ where: { id: { in: wInstIds } }, select: { id: true, name: true } }) : [];
       const wInstName = new Map(wInsts.map((i) => [i.id, i.name]));
+      const decision = normalizeDecision(item.questionJson);
+      const replyStates = await loadBotItemReplyStates(client, [
+        { botId: run.assignedBotId, uid: item.uid, eventId: decision?.eventId ?? null, hostOnline: execEffectiveInstId ? execOnline.get(execEffectiveInstId) ?? null : null },
+      ]);
+      botLedItemQuestions = botItemQuestions(item);
       botLed = {
         bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
         item: {
           uid: item.uid, number: item.number, title: sanitizeOrcaText(item.title), status: item.status,
           statusKey: itemStatusKey(item.status), version: item.version,
-          questions: normalizeItemQuestions(item.questionJson),
+          decision,
+          replyState: replyStates.get(`${run.assignedBotId}|${item.uid}`) ?? null,
+          questions: decisionToLegacyQuestions(decision),
         },
         workers: wRows.map((w) => ({
           dispatchId: w.dispatchId, title: sanitizeOrcaOptional(w.title), state: w.state, agent: w.agent ?? null,
@@ -315,7 +325,8 @@ export async function getTaskOrcaRun(
     currentPlanVersion: run.currentPlanVersion,
     refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
     planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
-    questions: sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
+    // BOT_LED 任务始终直接从 OrcaBotItem.questionJson 归一问题，绝不信任已持久化的旧错误形状 questionsJson
+    questions: botLedItemQuestions !== null ? sanitizeQuestions(botLedItemQuestions) : sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
     answers: parsePlanAnswersJson(run.answersJson),
     commits: parseCommitsJson(run.commitShasJson).map((c) => ({
       ...c,
@@ -1031,7 +1042,7 @@ export async function submitPlanFeedback(
   });
 
   if (run.workMode === "BOT_LED") {
-    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "feedback", text: bodyMd, wakeFetch: opts.wakeFetch });
+    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "feedback", text: bodyMd, submittedBy: user.name ?? "负责人", wakeFetch: opts.wakeFetch });
     await audit(client, {
       entityType: "orca_task_run",
       entityId: task.id,
@@ -1159,7 +1170,7 @@ export async function approvePlanAndDevelop(
   });
 
   if (run.workMode === "BOT_LED") {
-    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "approve", text: bodyMd, wakeFetch: opts.wakeFetch });
+    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "approve", text: bodyMd, submittedBy: user.name ?? "负责人", wakeFetch: opts.wakeFetch });
     await audit(client, {
       entityType: "orca_task_run",
       entityId: task.id,

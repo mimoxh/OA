@@ -63,7 +63,7 @@ describe("orca v3 bot-led sync", () => {
     let run = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: one.run.id } });
     assert.equal(run.botItemUid, "item-needs-you");
     assert.equal(run.status, "AWAITING_APPROVAL", "needs_you precedes active worker link");
-    assert.deepEqual(JSON.parse(run.questionsJson)[0], { id: "bot-item-decision", question: "选一个", options: [{ label: "A", recommended: true }], multi: false });
+    assert.deepEqual(JSON.parse(run.questionsJson)[0], { id: "q_1", question: "选一个", options: [{ label: "A", detail: null, recommended: true }], multi: false });
 
     await setItem("item-needs-you", { status: "in_progress", links: [{ kind: "worker", ref: "d1", state: "running" }] });
     await syncBotLedRuns(db);

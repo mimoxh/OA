@@ -22,7 +22,6 @@ import { validateCheckoutDestination, validateCloneUrl } from "@/lib/orca/v3/che
 import { buildV3Payloads } from "./v3-fixture";
 import { enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import { replyOrcaBotItem } from "@/lib/orca/session-chat";
-import { splitSetup } from "@/lib/orca/v3/projects";
 import { stripMemberSensitive } from "@/lib/orca/v3/access";
 import type { OrcaActor } from "@/lib/orca/guard";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
@@ -805,7 +804,8 @@ describe("M11/M12 binding repair and validation", () => {
     const pinnedCtx = await bootTwoHostFixture();
     const pinnedRun = await createCrossHostRun(pinnedCtx, true);
     await db.projectOrcaBinding.update({ where: { projectId_repoId: { projectId: pinnedCtx.project.id, repoId: pinnedRun.defaultSetup.legacyRepoId! } }, data: { hostPolicy: "PINNED", defaultHostSetupId: pinnedRun.execSetup.id } });
-    await splitSetup(db, pinnedCtx.actor, pinnedRun.execSetup.orcaRepoId);
+    await db.orcaProjectMergeOverride.create({ data: { kind: "SPLIT", setupRefA: pinnedRun.execSetup.orcaRepoId, setupRefB: null, createdById: pinnedCtx.user.id } });
+    await reconcileAndPersistProjects(db);
     const pinnedBinding = await db.projectOrcaBinding.findUniqueOrThrow({ where: { projectId_repoId: { projectId: pinnedCtx.project.id, repoId: pinnedRun.defaultSetup.legacyRepoId! } } });
     const movedSetup = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: pinnedRun.execSetup.id } });
     assert.equal(pinnedBinding.orcaProjectRefId, movedSetup.projectId);
@@ -817,7 +817,8 @@ describe("M11/M12 binding repair and validation", () => {
     const cross = await createCrossHostRun(ctx, true);
     await db.projectOrcaBinding.update({ where: { projectId_repoId: { projectId: ctx.project.id, repoId: cross.defaultSetup.legacyRepoId! } }, data: { hostPolicy: "AUTO", defaultHostSetupId: cross.execSetup.id } });
     const originalProject = cross.defaultSetup.projectId;
-    await splitSetup(db, ctx.actor, cross.execSetup.orcaRepoId);
+    await db.orcaProjectMergeOverride.create({ data: { kind: "SPLIT", setupRefA: cross.execSetup.orcaRepoId, setupRefB: null, createdById: ctx.user.id } });
+    await reconcileAndPersistProjects(db);
     const binding = await db.projectOrcaBinding.findUniqueOrThrow({ where: { projectId_repoId: { projectId: ctx.project.id, repoId: cross.defaultSetup.legacyRepoId! } } });
     assert.equal(binding.orcaProjectRefId, originalProject);
     assert.notEqual(binding.defaultHostSetupId, cross.execSetup.id);
@@ -1409,27 +1410,64 @@ describe("M4 bridge merge handler", () => {
 });
 
 describe("M6 bridge bot_item.reply", () => {
-  it("v3 引擎直接处理 bot_item.reply，带 --expected-version；版本冲突给出明确错误", async () => {
+  it("v3 引擎直接处理 bot_item.reply，先 show 核验状态与版本，再经 agent send 唤醒 Bot；版本冲突给出明确错误", async () => {
     const calls: string[][] = [];
-    let conflict = false;
+    let currentVersion = 3;
     const runOrca = async (args: string[]): Promise<CliResult> => {
       calls.push(args);
-      return conflict ? { ok: false, error: "item version changed (expected 3, got 4)" } : { ok: true, result: { version: 4 } };
+      if (args[0] === "bot" && args[1] === "item" && args[2] === "show") {
+        return {
+          ok: true,
+          result: {
+            item: {
+              uid: "item-uid-1",
+              number: 12,
+              title: "研发事项",
+              status: currentVersion === 3 ? "needs_you" : "in_progress",
+              version: currentVersion,
+              chat: "sess-bot-12",
+              question: currentVersion === 3 ? { eventId: "ev_12", text: "确认方案？" } : null,
+            },
+          },
+        };
+      }
+      if (args[0] === "agent" && args[1] === "send") {
+        currentVersion = 4;
+        return { ok: true, result: { requestId: "req-bot-12" } };
+      }
+      if (args[0] === "agent" && args[1] === "wait") {
+        return { ok: true, result: { done: true } };
+      }
+      return { ok: true, result: {} };
     };
     const exec: BridgeExec = async () => { throw new Error("legacy 处理器不应被调用"); };
     const engine = createCommandEngine({ runOrca, exec, statePath: null });
-    const cmd = { id: "cmd-reply", commandType: "bot_item.reply", hostKind: "local", payload: { botItemUid: "item-uid-1", itemNumber: 12, botName: "研发", expectedVersion: 3, body: "同意方案 A" } };
-    const out = await engine.tick(cmd as never) as { done: boolean; result: { replied: boolean; version: number } };
+    const cmd = {
+      id: "cmd-reply",
+      commandType: "bot_item.reply",
+      hostKind: "local",
+      payload: {
+        botItemUid: "item-uid-1",
+        itemNumber: 12,
+        botName: "研发",
+        orcaBotId: "bot-rd",
+        expectedVersion: 3,
+        questionEventId: "ev_12",
+        answerText: "【OA 拍板】Item #12「研发事项」\n同意方案 A",
+        transport: "chat",
+      },
+    };
+    const out = await engine.tick(cmd as never) as { done: boolean; result: { replied: boolean; version: number; acknowledged: boolean } };
     assert.equal(out.done, true);
     assert.equal(out.result.replied, true);
-    const args = calls[0];
-    assert.deepEqual(args.slice(0, 4), ["bot", "item", "set", "item-uid-1"]);
-    assert.equal(args[args.indexOf("--expected-version") + 1], "3");
-    assert.ok(args.includes("--comment-file"));
-    assert.equal(args.join(" ").includes("同意方案 A"), false, "回复正文走临时文件，不进命令行");
+    assert.equal(out.result.acknowledged, true);
+    assert.equal(out.result.version, 4);
+    assert.deepEqual(calls[0].slice(0, 4), ["bot", "item", "show", "item-uid-1"]);
+    assert.ok(calls.some((a) => a[0] === "agent" && a[1] === "send"));
+    assert.equal(calls.some((a) => a[0] === "bot" && a[2] === "set"), false, "v4 严禁调用 bot item set");
 
-    conflict = true;
-    await assert.rejects(() => engine.tick({ ...cmd, id: "cmd-reply-2" } as never), /版本冲突/);
+    // 事项已推进（版本变更 + 不再 needs_you）时再次提交旧 expectedVersion 必须报错拒绝
+    await assert.rejects(() => engine.tick({ ...cmd, id: "cmd-reply-2" } as never), /version_conflict|question_changed/);
   });
 });
 

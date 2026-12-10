@@ -30,7 +30,6 @@ import { dedupeSessionsByOrcaId } from "@/lib/orca/v3/session-dedupe";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isLocalExecutorLabel, resolveExecutorInstanceId } from "@/lib/orca/v3/worker-store";
-import { listV3Workers } from "@/lib/orca/v3/workers-view";
 import { isAwaitingQaHumanReview, QaReviewPanel } from "@/components/orca/cockpit/qa-review-panel";
 import type { CockpitCtx } from "@/components/orca/cockpit/cockpit-context";
 import {
@@ -482,7 +481,6 @@ describe("QA-Major 6 · 非超管 orca:admin 不得看到无权的私有 OA 项�
     assert.equal(mimo.mountedProjects.filter((m) => m.restricted).length, 1);
     assert.ok(mimo.mountedProjects.some((m) => !m.restricted && m.projectId === projectB.id));
 
-    assertNoLeak("workers", await listV3Workers(db, pmB));
     assertNoLeak("sessions", await listV3Sessions(db, pmB, {}));
 
     // 超级管理员仍然全量可见
@@ -507,9 +505,8 @@ describe("QA-Minor 1 ~ 6", () => {
     const sessionsView = src("src/components/orca/workbench/sessions-view.tsx");
     assert.match(sessionsView, /Array\.isArray\(d\) \? d : Array\.isArray\(\(d as \{ bots\?: unknown \} \| null\)\?\.bots\)/, "m1：兼容 { bots: [...] } 包装");
 
-    const hostsView = src("src/components/orca/workbench/hosts-view.tsx");
-    assert.ok(hostsView.includes("row.label || row.name || row.id || \"model\""), "m2：模型显示名 label ?? name ?? id");
-    for (const key of ["sessionResetsAt", "weeklyResetsAt", "resetsAt"]) assert.ok(hostsView.includes(key), `m2：${key}`);
+    const usageView = src("src/lib/orca/v3/usage-view.ts");
+    for (const key of ["sessionResetsAt", "weeklyResetsAt"]) assert.ok(usageView.includes(key), `m2：${key}`);
 
     const count = (text: string, needle: string) => text.split(needle).length - 1;
     assert.equal(count(src("src/components/orca/cockpit/dispatch-form.tsx"), "补充验收要求"), 0, "m3：派单表单不再重复渲染");
@@ -533,18 +530,10 @@ describe("QA-Minor 1 ~ 6", () => {
     const adminRoutes: [string, Handler, unknown][] = [
       ["bots/items/reply", (await import("@/app/api/orca/bots/items/reply/route")).POST as unknown as Handler, undefined],
       ["bots/[id]/topics", (await import("@/app/api/orca/bots/[id]/topics/route")).POST as unknown as Handler, p({ id: ctx.bot.id })],
-      ["projects/logical/merge", (await import("@/app/api/orca/projects/logical/merge/route")).POST as unknown as Handler, undefined],
-      ["projects/logical/split", (await import("@/app/api/orca/projects/logical/split/route")).POST as unknown as Handler, undefined],
-      ["projects/logical/rename", (await import("@/app/api/orca/projects/logical/rename/route")).POST as unknown as Handler, undefined],
-      ["projects/logical/[id]/checkouts", (await import("@/app/api/orca/projects/logical/[id]/checkouts/route")).POST as unknown as Handler, p({ id: ctx.winSetup.projectId! })],
-      ["projects/logical/[id]/workspaces", (await import("@/app/api/orca/projects/logical/[id]/workspaces/route")).POST as unknown as Handler, p({ id: ctx.winSetup.projectId! })],
       ["projects/logical/[id]/bind", (await import("@/app/api/orca/projects/logical/[id]/bind/route")).POST as unknown as Handler, p({ id: ctx.winSetup.projectId! })],
-      ["projects/suggestions/[id]", (await import("@/app/api/orca/projects/suggestions/[id]/route")).POST as unknown as Handler, p({ id: "sg-1" })],
       ["sessions/[id]/reply", (await import("@/app/api/orca/sessions/[id]/reply/route")).POST as unknown as Handler, p({ id: session.id })],
-      ["workers/[dispatchId]/stop", (await import("@/app/api/orca/workers/[dispatchId]/stop/route")).POST as unknown as Handler, p({ dispatchId: worker.dispatchId })],
-      ["workers/[dispatchId]/retry", (await import("@/app/api/orca/workers/[dispatchId]/retry/route")).POST as unknown as Handler, p({ dispatchId: worker.dispatchId })],
-      ["workers/[dispatchId]/send", (await import("@/app/api/orca/workers/[dispatchId]/send/route")).POST as unknown as Handler, p({ dispatchId: worker.dispatchId })],
     ];
+    void worker;
     const taskRoutes: [string, Handler][] = [
       ["tasks/plan", (await import("@/app/api/orca/tasks/[taskId]/plan/route")).POST as unknown as Handler],
       ["tasks/pr", (await import("@/app/api/orca/tasks/[taskId]/pr/route")).POST as unknown as Handler],
@@ -948,11 +937,12 @@ describe("Droid-Major 3 · worktrees[].botOrcaId 规范化为 Bot UUID，homeWor
   });
 });
 
-describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文不再丢失", () => {
-  it("composeBotItemReplyBody 兼容所有键，全空返回空串", () => {
-    assert.equal(composeBotItemReplyBody({ comment: "先做 A", decisionLabel: "方案 A" }), "选择方案：方案 A\n\n先做 A");
-    assert.equal(composeBotItemReplyBody({ comment: "选择方案：方案 A\n\n先做 A", decisionLabel: "方案 A" }), "选择方案：方案 A\n\n先做 A", "服务端已拼好的正文不重复拼接");
-    assert.equal(composeBotItemReplyBody({ decisionLabel: "方案 B" }), "选择方案：方案 B");
+describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文不再丢失（v4 会话改道）", () => {
+  it("composeBotItemReplyBody 兼容所有键，直接输出选项 label 不加「选择方案：」前缀，全空返回空串", () => {
+    assert.equal(composeBotItemReplyBody({ answerText: "【OA 拍板】Item #12\n方案 A" }), "【OA 拍板】Item #12\n方案 A");
+    assert.equal(composeBotItemReplyBody({ comment: "先做 A", decisionLabel: "方案 A" }), "方案 A\n\n先做 A");
+    assert.equal(composeBotItemReplyBody({ comment: "方案 A\n\n先做 A", decisionLabel: "方案 A" }), "方案 A\n\n先做 A", "服务端已拼好的正文不重复拼接");
+    assert.equal(composeBotItemReplyBody({ decisionLabel: "方案 B" }), "方案 B");
     assert.equal(composeBotItemReplyBody({ body: "走 body" }), "走 body");
     assert.equal(composeBotItemReplyBody({ text: "走 text" }), "走 text");
     assert.equal(composeBotItemReplyBody({ message: "走 message" }), "走 message");
@@ -960,56 +950,81 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     assert.equal(composeBotItemReplyBody({ comment: "  ", body: "" }), "");
   });
 
-  it("桥端：只带 comment / decisionLabel 的载荷写入非空评论文件，支持 --status，缺 version 先 show，成功后回传最新快照", async () => {
+  it("桥端：先 show 核验 needs_you 与版本，送入 agent send 并在成功后回传最新 item 快照", async () => {
     const calls: string[][] = [];
-    const written: string[] = [];
     let version = 5;
+    let status = "needs-you";
     const runOrca = async (args: string[]): Promise<CliResult> => {
       calls.push(args);
-      if (args[2] === "show") return { ok: true, result: { item: { uid: "item-uid-1", number: 12, title: "合成事项", status: version === 5 ? "needs-you" : "in-progress", version } } };
-      if (args[2] === "set") {
-        written.push(fs.readFileSync(args[args.indexOf("--comment-file") + 1], "utf8"));
+      if (args[0] === "bot" && args[2] === "show") {
+        return {
+          ok: true,
+          result: {
+            item: {
+              uid: "item-uid-1",
+              number: 12,
+              title: "合成事项",
+              status,
+              version,
+              chat: "sess-w4-12",
+              question: status === "needs-you" ? { eventId: "ev_w4_12", text: "选方案" } : null,
+            },
+          },
+        };
+      }
+      if (args[0] === "agent" && args[1] === "send") {
         version = 6;
-        return { ok: true, result: { version: 6 } };
+        status = "in-progress";
+        return { ok: true, result: { requestId: "req-w4-12" } };
+      }
+      if (args[0] === "agent" && args[1] === "wait") {
+        return { ok: true, result: { done: true } };
       }
       return { ok: true, result: {} };
     };
     const exec: BridgeExec = async () => { throw new Error("legacy 处理器不应被调用"); };
     const engine = createCommandEngine({ runOrca, exec, statePath: null });
-    // 服务端 replyOrcaBotItem 的真实载荷键：没有 body / text / message / decision
-    const cmd = { id: "cmd-w4-reply", commandType: "bot_item.reply", hostKind: "local", payload: { botItemUid: "item-uid-1", itemNumber: 12, botName: "研发", decisionLabel: "方案 A", comment: "选择方案：方案 A\n\n请先补回归测试", status: "in-progress" } };
-    const out = await engine.tick(cmd as never) as { done: boolean; result: { replied: boolean; version: number; item: { uid: string; status: string; version: number } } };
+    const cmd = {
+      id: "cmd-w4-reply",
+      commandType: "bot_item.reply",
+      hostKind: "local",
+      payload: {
+        botItemUid: "item-uid-1",
+        itemNumber: 12,
+        botName: "研发",
+        orcaBotId: "bot-rd",
+        decisionLabel: "方案 A",
+        comment: "请先补回归测试",
+        transport: "chat",
+      },
+    };
+    const out = await engine.tick(cmd as never) as { done: boolean; result: { replied: boolean; version: number; acknowledged: boolean; item: { uid: string; status: string; version: number } } };
     assert.equal(out.done, true);
-    assert.equal(calls[0].slice(0, 4).join(" "), "bot item show item-uid-1", "缺 expectedVersion 时先读当前版本");
-    const setArgs = calls.find((a) => a[2] === "set")!;
-    assert.equal(setArgs[setArgs.indexOf("--expected-version") + 1], "5");
-    assert.equal(setArgs[setArgs.indexOf("--status") + 1], "in-progress");
-    assert.equal(written.length, 1);
-    assert.ok(written[0].includes("选择方案：方案 A") && written[0].includes("请先补回归测试"), "决策正文必须写进评论文件");
+    assert.equal(calls[0].slice(0, 4).join(" "), "bot item show item-uid-1", "先读当前事项状态与版本");
+    const sendArgs = calls.find((a) => a[0] === "agent" && a[1] === "send")!;
+    assert.ok(sendArgs, "应通过 agent send 唤醒 Bot 会话");
+    assert.ok(sendArgs.some((x) => x.includes("方案 A") && x.includes("请先补回归测试")));
     assert.equal(calls[calls.length - 1][2], "show", "执行成功后回读最新工作项");
-    assert.deepEqual([out.result.item.uid, out.result.item.status, out.result.item.version, out.result.version], ["item-uid-1", "in-progress", 6, 6]);
+    assert.deepEqual([out.result.item.uid, out.result.item.status, out.result.item.version, out.result.version, out.result.acknowledged], ["item-uid-1", "in-progress", 6, 6, true]);
 
-    // 只有 decisionLabel 也不写空文件
-    written.length = 0;
-    await engine.tick({ ...cmd, id: "cmd-w4-reply-2", payload: { botItemUid: "item-uid-1", decisionLabel: "方案 B", expectedVersion: 6 } } as never);
-    assert.ok(written[0].includes("选择方案：方案 B"));
-    // 全空：拒绝执行，绝不写空评论
+    // 全空：拒绝执行，绝不发空消息
     const before = calls.length;
     await assert.rejects(() => engine.tick({ ...cmd, id: "cmd-w4-reply-3", payload: { botItemUid: "item-uid-1", comment: "", decisionLabel: null } } as never), /回复正文为空/);
-    assert.equal(calls.slice(before).some((a) => a[2] === "set"), false);
+    assert.equal(calls.slice(before).some((a) => a[0] === "agent" && a[1] === "send"), false);
   });
 
-  it("服务端：载荷带 body / comment / expectedVersion / status；完成回传的 item 立即刷新 OrcaBotItem 与 activeItemsJson", async () => {
+  it("服务端：载荷走 v4 transport=chat（含 answerText / expectedVersion / chatOrcaSessionId）；完成回传的 item 立即刷新 OrcaBotItem 与 activeItemsJson", async () => {
     const ctx = await bootTwoHosts();
     const item = await db.orcaBotItem.findFirstOrThrow({ where: { botId: ctx.bot.id, uid: "item-needs-you" } });
-    await replyOrcaBotItem(db, ctx.admin, { botId: ctx.bot.id, itemNumber: item.number!, itemUid: item.uid, decisionLabel: "方案 A", comment: "请先补回归测试", version: item.version });
+    await replyOrcaBotItem(db, ctx.admin, { botId: ctx.bot.id, itemNumber: item.number!, itemUid: item.uid, decisionLabel: "确认启动", comment: "请先补回归测试", version: item.version });
     const cmd = await db.orcaCommand.findFirstOrThrow({ where: { commandType: "bot_item.reply" }, orderBy: { createdAt: "desc" } });
     const payload = JSON.parse(cmd.payloadJson) as Record<string, unknown>;
-    assert.equal(payload.comment, "选择方案：方案 A\n\n请先补回归测试");
-    assert.equal(payload.body, payload.comment, "旧桥只读 body：同文下发");
+    assert.equal(payload.transport, "chat");
     assert.equal(payload.expectedVersion, item.version);
-    assert.equal(payload.status, "in-progress", "needs-you 事项答复后恢复推进");
-    assert.equal(composeBotItemReplyBody(payload), payload.comment);
+    assert.equal(payload.chatOrcaSessionId, "sess-bot-home-0");
+    assert.ok(String(payload.answerText).includes("确认启动") && String(payload.answerText).includes("请先补回归测试"));
+    assert.equal(String(payload.answerText).includes("选择方案："), false);
+    assert.equal(composeBotItemReplyBody(payload), payload.answerText);
 
     await handleSessionOrItemCommandComplete(db, { id: cmd.id, commandType: cmd.commandType, sessionId: null, payloadJson: cmd.payloadJson, host: null }, {
       replied: true,
@@ -1024,7 +1039,7 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     const active = JSON.parse((await db.orcaBot.findUniqueOrThrow({ where: { id: ctx.bot.id } })).activeItemsJson) as { uid: string; status: string }[];
     assert.equal(active.find((x) => x.uid === item.uid)?.status, "in-progress");
 
-    // BOT_LED 拍板：带最新 expectedVersion 与正文（comment + body）
+    // BOT_LED 拍板：带最新 expectedVersion、transport=chat 与 answerText
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { run } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { workMode: "BOT_LED", botItemUid: item.uid, botItemNumber: item.number, status: "AWAITING_APPROVAL" } });
     await db.orcaBotItem.update({ where: { id: item.id }, data: { status: "needs-you", version: 9 } });
@@ -1032,9 +1047,8 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     const ledCmd = await db.orcaCommand.findFirstOrThrow({ where: { commandType: "bot_item.reply" }, orderBy: { createdAt: "desc" } });
     const led = JSON.parse(ledCmd.payloadJson) as Record<string, unknown>;
     assert.equal(led.expectedVersion, 9);
-    assert.equal(led.comment, "同意，按方案 A 推进");
-    assert.equal(led.body, "同意，按方案 A 推进");
-    assert.equal(led.status, "in-progress");
+    assert.equal(led.transport, "chat");
+    assert.ok(String(led.answerText).includes("同意，按方案 A 推进"));
     assert.equal(led.botId, ctx.bot.id);
   });
 });
@@ -1122,7 +1136,7 @@ describe("Droid-Major 5 · complete.agents=false 不清空已存基座模型目�
       assert.equal(ok.complete.usage, true);
       assert.equal((ok.usage as unknown[]).length, 1);
       assert.ok((ok.instance.agents as { modelsComplete?: boolean }[]).every((a) => a.modelsComplete === undefined));
-      assert.equal(BRIDGE_VERSION, "3.2.0");
+      assert.equal(BRIDGE_VERSION, "3.5.0");
     } finally {
       fs.rmSync(botsRoot, { recursive: true, force: true });
     }
@@ -1377,10 +1391,9 @@ describe("Droid 关键 Minor", () => {
     assert.equal(link.executorInstanceId, instance.id, "local Item Link 命中上报实例");
 
     // 负载统计与按实例筛选恢复准确
-    const admin = superAdmin((await createUser()).id);
-    const byInstance = await listV3Workers(db, admin, { instanceId: instance.id });
+    const byInstance = await db.orcaWorker.findMany({ where: { executorInstanceId: instance.id } });
     assert.deepEqual(byInstance.map((w) => w.dispatchId), [REAL_LOCAL_DISPATCH_ID]);
-    assert.equal(byInstance[0].executorInstanceName, "MimoDesktop");
+    assert.equal(byInstance[0].executorInstanceId, instance.id);
     assert.equal(await db.orcaWorker.count({ where: { executorInstanceId: instance.id, settledAt: null } }), 1);
 
     // 旧版本入库的历史行（executorInstanceId 为空）在下一轮同步时自愈

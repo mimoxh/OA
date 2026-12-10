@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.2.0";
+export const BRIDGE_VERSION = "3.5.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -1117,10 +1117,10 @@ export async function collectFromOrca(options = {}, deps = {}) {
       const rawItems = itemsRes.ok && Array.isArray(itemsRes.result?.items) ? itemsRes.result.items : [];
 
       const activeItems = rawItems
-        .filter((it) => it && it.status !== "closed")
+        .filter((it) => it && !["done", "canceled", "cancelled", "closed"].includes(String(it.status || "").toLowerCase()) && !it.closedAt)
         .slice(0, 50)
         .map((it) => {
-          const q = it.question && typeof it.question === "object" ? it.question : null;
+          const q = it.question && typeof it.question === "object" ? scrubV3Question(it.question) : null;
           return {
             uid: String(it.uid || ""),
             number: typeof it.number === "number" ? it.number : null,
@@ -1128,13 +1128,8 @@ export async function collectFromOrca(options = {}, deps = {}) {
             status: String(it.status || "in_progress"),
             gist: q?.gist ? redactSecrets(String(q.gist)).slice(0, 1000) : null,
             questionText: q?.text ? redactSecrets(String(q.text)).slice(0, 4000) : null,
-            decisions: Array.isArray(q?.decisions)
-              ? q.decisions.slice(0, 12).map((d) => ({
-                  label: redactSecrets(String(d.label || d.title || "")).slice(0, 200),
-                  description: d.description ? redactSecrets(String(d.description)).slice(0, 600) : null,
-                  recommended: d.recommended === true,
-                }))
-              : [],
+            ...(q ? { question: q } : {}),
+            decisions: Array.isArray(q?.decisions) ? q.decisions : [],
             updatedAt: toIsoTime(it.updatedAt || it.lastActivityAt),
           };
         });
@@ -1425,22 +1420,131 @@ function normalizeV3Worktree(wt) {
   };
 }
 
-function normalizeV3Item(it) {
-  const question = it?.question && typeof it.question === "object" ? JSON.parse(JSON.stringify(it.question)) : null;
-  const scrubQuestion = (q) => {
-    if (!q || typeof q !== "object") return null;
-    const out = { ...q };
-    if (typeof out.text === "string") out.text = sanitizeOrcaText(out.text).slice(0, 4000);
-    if (typeof out.gist === "string") out.gist = sanitizeOrcaText(out.gist).slice(0, 1000);
-    if (Array.isArray(out.decisions)) {
-      out.decisions = out.decisions.slice(0, 30).map((d) => ({
-        ...d,
-        label: cleanV3Text(d?.label || d?.title, 200),
-        description: cleanV3Text(d?.description, 600),
-      }));
+/** 在截断与脱敏之前从 Orca question.text 尾部剥离决策块，还原背景 Markdown。 */
+export function stripBridgeDecisionBlock(text, decisions) {
+  if (typeof text !== "string" || !text.trim() || !Array.isArray(decisions) || decisions.length === 0) return null;
+  const structured = decisions.filter((d) => d && typeof d === "object" && (Array.isArray(d.replies) || typeof d.question === "string"));
+  if (structured.length === 0) return null;
+
+  const block = structured
+    .map((d, idx) => {
+      const prompt = String(d.question || "").trim();
+      const header = structured.length === 1 ? prompt : `${idx + 1}. ${prompt}`;
+      const replies = Array.isArray(d.replies) ? d.replies : [];
+      const optLines = replies
+        .filter((r) => r && typeof r === "object" && typeof r.label === "string" && r.label.trim())
+        .map((r) => {
+          const rec = r.recommended === true ? " (recommended)" : "";
+          const detail = typeof r.detail === "string" && r.detail.trim() ? `: ${r.detail.trim()}` : "";
+          return `   - ${r.label.trim()}${rec}${detail}`;
+        });
+      return [header, ...optLines].filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n");
+
+  const normText = text.replace(/\r\n/g, "\n").trimEnd();
+  if (block) {
+    if (normText === block) return "";
+    if (normText.endsWith(`\n\n${block}`)) return normText.slice(0, normText.length - block.length - 2).trimEnd();
+    if (normText.endsWith(`\n${block}`)) return normText.slice(0, normText.length - block.length - 1).trimEnd();
+  }
+
+  const normLine = (s) => s.replace(/\s+/g, " ").trim();
+  const origLines = normText.split("\n");
+  const blockLines = block.split("\n").map(normLine).filter(Boolean);
+  const nonEmptyOrig = [];
+  for (let i = 0; i < origLines.length; i++) {
+    const n = normLine(origLines[i]);
+    if (n) nonEmptyOrig.push({ idx: i, norm: n });
+  }
+  if (blockLines.length > 0 && nonEmptyOrig.length >= blockLines.length) {
+    const tail = nonEmptyOrig.slice(nonEmptyOrig.length - blockLines.length);
+    if (tail.every((t, i) => t.norm === blockLines[i])) {
+      return origLines.slice(0, tail[0].idx).join("\n").trimEnd();
     }
-    return out;
-  };
+  }
+
+  const firstPromptLine = normLine(String(structured[0].question || "").replace(/\r\n/g, "\n").split("\n").find((l) => l.trim()) || "");
+  if (firstPromptLine) {
+    const expected = structured.length > 1 ? `1. ${firstPromptLine}` : firstPromptLine;
+    const alt = structured.length > 1 ? firstPromptLine : `1. ${firstPromptLine}`;
+    for (let i = origLines.length - 1; i >= 0; i--) {
+      const cur = normLine(origLines[i]);
+      if (cur !== expected && cur !== alt) continue;
+      const preceded = i === 0 || origLines[i - 1].trim() === "";
+      const nextNonEmpty = origLines.slice(i + 1, i + 4).find((l) => l.trim());
+      if (preceded || (nextNonEmpty && /^\s*-\s+/.test(nextNonEmpty))) {
+        return origLines.slice(0, i).join("\n").trimEnd();
+      }
+    }
+  }
+  return null;
+}
+
+/** 清洗并规范化 Orca Bot Item 的 question 对象：保留真实 decisions[].replies[]，不再塞入 null label/description。 */
+export function scrubV3Question(q) {
+  if (!q || typeof q !== "object") return null;
+  const rawContext =
+    typeof q.context === "string" && q.context.trim()
+      ? q.context
+      : typeof q.text === "string" && Array.isArray(q.decisions)
+        ? stripBridgeDecisionBlock(q.text, q.decisions)
+        : null;
+  const eventId =
+    typeof q.eventId === "string" && q.eventId.trim()
+      ? cleanV3Text(q.eventId, 120)
+      : typeof q.id === "string" && q.id.trim()
+        ? cleanV3Text(q.id, 120)
+        : null;
+
+  const out = {};
+  if (eventId) out.eventId = eventId;
+  if (typeof q.text === "string") out.text = sanitizeOrcaText(q.text).slice(0, 4000);
+  if (typeof q.gist === "string") out.gist = sanitizeOrcaText(q.gist).slice(0, 1000);
+  if (rawContext !== null && rawContext !== undefined) {
+    out.context = sanitizeOrcaText(String(rawContext)).slice(0, 8000);
+  }
+  if (Array.isArray(q.decisions)) {
+    out.decisions = q.decisions
+      .slice(0, 10)
+      .map((d) => {
+        if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+        if (Array.isArray(d.replies) || typeof d.question === "string") {
+          return {
+            question: cleanV3Text(d.question || "", 500) || "",
+            ...(d.multi === true ? { multi: true } : {}),
+            replies: Array.isArray(d.replies)
+              ? d.replies
+                  .slice(0, 12)
+                  .filter((r) => r && typeof r === "object" && typeof r.label === "string" && r.label.trim())
+                  .map((r) => {
+                    const detail = cleanV3Text(r.detail ?? r.description, 500);
+                    return {
+                      label: cleanV3Text(r.label, 150) || "",
+                      ...(detail ? { detail } : {}),
+                      recommended: r.recommended === true,
+                    };
+                  })
+              : [],
+          };
+        }
+        const lbl = cleanV3Text(d.label || d.title, 150);
+        if (!lbl) return null;
+        const detail = cleanV3Text(d.detail ?? d.description, 500);
+        return {
+          label: lbl,
+          ...(detail ? { detail } : {}),
+          recommended: d.recommended === true,
+        };
+      })
+      .filter(Boolean);
+  }
+  return out;
+}
+
+export function normalizeV3Item(it) {
+  const question = it?.question && typeof it.question === "object" ? JSON.parse(JSON.stringify(it.question)) : null;
   return {
     uid: String(it?.uid || ""),
     number: typeof it?.number === "number" ? it.number : null,
@@ -1448,7 +1552,7 @@ function normalizeV3Item(it) {
     description: cleanV3Text(it?.description || it?.doneMeans, 5000),
     doneMeans: cleanV3Text(it?.doneMeans, 2000),
     status: String(it?.status || "in_progress"),
-    question: scrubQuestion(question),
+    question: scrubV3Question(question),
     waitNote: cleanV3Text(it?.wait?.note || it?.waitNote, 2000),
     closeNote: cleanV3Text(it?.closeNote, 2000),
     chat: it?.chat?.id ? { id: String(it.chat.id), title: cleanV3Text(it.chat.title, 300) } : null,
@@ -1999,18 +2103,7 @@ export async function collectLocalInventory(deps = {}) {
   const workerCursors = deps.state?.workerCursors && typeof deps.state.workerCursors === "object" ? { ...deps.state.workerCursors } : {};
   const { workers, nextWorkerCursors, ok: workersOk } = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
 
-  const usage = [];
-  const rateLimits = accountRes.result?.rateLimits || {};
-  for (const [provider, row] of Object.entries(rateLimits)) {
-    if (!row || typeof row !== "object") continue;
-    usage.push({
-      provider,
-      sessionPercent: typeof row.session?.usedPercent === "number" ? row.session.usedPercent : null,
-      sessionResetsAt: v3Iso(row.session?.resetsAt),
-      weeklyPercent: typeof row.weekly?.usedPercent === "number" ? row.weekly.usedPercent : null,
-      weeklyResetsAt: v3Iso(row.weekly?.resetsAt),
-    });
-  }
+  const usage = collectUsageFromAccountResult(accountRes.result);
   const rawPorts = Array.isArray(portsRes.result?.ports) ? portsRes.result.ports : [];
   const ports = rawPorts.slice(0, 200).map((p) => ({ port: Number(p.port), protocol: cleanV3Text(p.protocol, 20) })).filter((p) => Number.isInteger(p.port));
   // 端口归属到工作区：只带端口号与协议，绝不上传 pid / 进程名 / 绑定地址 / URL / 路径
@@ -2160,21 +2253,200 @@ export async function collectPeers(deps = {}) {
   return peers;
 }
 
+function classifyUsageErrorKind(rawErr) {
+  if (typeof rawErr !== "string" || !rawErr.trim()) return null;
+  const s = rawErr.toLowerCase();
+  if (/auth|login|sign(?:ed)?.?in|unauth|token|cred|expired|401|403|not.?logged/.test(s)) return "auth";
+  if (/network|fetch|timeout|econn|enotfound|socket|502|503|504|offline/.test(s)) return "network";
+  return "unknown";
+}
+
+function hashAccountKey(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
+}
+
+function extractUsageAccountKey(accountResult, key, canonicalProvider, row) {
+  const candidates = [];
+  const top = (accountResult && typeof accountResult === "object"
+    ? accountResult[key] || accountResult[canonicalProvider] || accountResult[canonicalProvider.replace(/-([a-z])/g, (_, c) => c.toUpperCase())]
+    : null);
+  if (top && typeof top === "object" && !Array.isArray(top)) {
+    if (typeof top.activeAccountId === "string") candidates.push(top.activeAccountId);
+    if (typeof top.systemDefault?.providerAccountId === "string") candidates.push(top.systemDefault.providerAccountId);
+    if (typeof top.currentAccount?.subject === "string") candidates.push(top.currentAccount.subject);
+    if (typeof top.currentAccount?.id === "string") candidates.push(top.currentAccount.id);
+    if (typeof top.systemDefault?.email === "string") candidates.push(top.systemDefault.email.toLowerCase());
+    if (typeof top.currentAccount?.email === "string") candidates.push(top.currentAccount.email.toLowerCase());
+  }
+  const meta = row?.usageMetadata;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    if (typeof meta.providerAccountId === "string") candidates.push(meta.providerAccountId);
+    if (typeof meta.accountId === "string") candidates.push(meta.accountId);
+    if (typeof meta.subject === "string") candidates.push(meta.subject);
+    if (typeof meta.email === "string") candidates.push(meta.email.toLowerCase());
+  }
+  if (row && typeof row === "object" && !Array.isArray(row)) {
+    if (typeof row.providerAccountId === "string") candidates.push(row.providerAccountId);
+    if (typeof row.accountId === "string") candidates.push(row.accountId);
+    if (typeof row.subject === "string") candidates.push(row.subject);
+    if (typeof row.email === "string") candidates.push(row.email.toLowerCase());
+    if (typeof row.accountEmail === "string") candidates.push(row.accountEmail.toLowerCase());
+  }
+  for (const c of candidates) {
+    const h = hashAccountKey(c);
+    if (h) return h;
+  }
+  return null;
+}
+
 /**
- * 组装 Bot 工作项回复正文。服务端不同入口用的键不一样（管理员拍板：decisionLabel + comment；BOT_LED：body / comment），
- * 这里统一兼容 comment / body / text / message / decisionLabel / decision；全部为空时返回 ""，调用方必须拒绝而不是写空文件。
+ * 从 `orca account list --json` 采集 AI 提供商用量：
+ * - 仅采集真正的提供商对象（跳过 ...Target / ...Accounts / ...Configured 等非提供商垃圾键）；
+ * - 账号标识仅上报 SHA-256 前 12 位 hex（accountKey），原始邮箱与账号 ID 永不离开主机；
+ * - 错误仅上报脱敏类别（auth | network | unknown），不传原始报错文本。
+ */
+export function collectUsageFromAccountResult(accountResult) {
+  const usage = [];
+  const rateLimits = accountResult?.rateLimits;
+  if (!rateLimits || typeof rateLimits !== "object" || Array.isArray(rateLimits)) return usage;
+  for (const [key, row] of Object.entries(rateLimits)) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    if (/(?:Target|Accounts|Configured)$/i.test(key)) continue;
+    const looksLikeProvider =
+      (typeof row.provider === "string" && row.provider.trim().length > 0) ||
+      "session" in row ||
+      "weekly" in row ||
+      "monthly" in row ||
+      "status" in row;
+    if (!looksLikeProvider) continue;
+
+    const canonicalProvider =
+      typeof row.provider === "string" && row.provider.trim()
+        ? cleanV3Text(row.provider.trim(), 100) || key
+        : cleanV3Text(key, 100) || key;
+    const hasPercent =
+      typeof row.session?.usedPercent === "number" ||
+      typeof row.weekly?.usedPercent === "number" ||
+      typeof row.monthly?.usedPercent === "number";
+    const status =
+      row.status === "ok" || row.status === "unavailable"
+        ? row.status
+        : hasPercent
+          ? "ok"
+          : "unavailable";
+    const buckets = Array.isArray(row.buckets)
+      ? row.buckets
+          .filter((b) => b && typeof b === "object" && typeof b.usedPercent === "number")
+          .slice(0, 8)
+          .map((b) => ({
+            name: cleanV3Text(b.name || b.windowName || b.id, 160) || "bucket",
+            group: cleanV3Text(b.group, 120),
+            usedPercent: b.usedPercent,
+            resetsAt: v3Iso(b.resetsAt),
+          }))
+      : [];
+    usage.push({
+      provider: canonicalProvider,
+      status,
+      errorKind: classifyUsageErrorKind(row.error),
+      planType: cleanV3Text(row.planType, 120),
+      accountKey: extractUsageAccountKey(accountResult, key, canonicalProvider, row),
+      sessionPercent: typeof row.session?.usedPercent === "number" ? row.session.usedPercent : null,
+      sessionResetsAt: v3Iso(row.session?.resetsAt),
+      sessionWindowMinutes: Number.isInteger(row.session?.windowMinutes) && row.session.windowMinutes > 0 ? row.session.windowMinutes : null,
+      weeklyPercent: typeof row.weekly?.usedPercent === "number" ? row.weekly.usedPercent : null,
+      weeklyResetsAt: v3Iso(row.weekly?.resetsAt),
+      weeklyWindowMinutes: Number.isInteger(row.weekly?.windowMinutes) && row.weekly.windowMinutes > 0 ? row.weekly.windowMinutes : null,
+      monthlyPercent: typeof row.monthly?.usedPercent === "number" ? row.monthly.usedPercent : null,
+      monthlyResetsAt: v3Iso(row.monthly?.resetsAt),
+      buckets,
+      updatedAt: v3Iso(row.updatedAt),
+    });
+  }
+  return usage;
+}
+
+/**
+ * 组装 Bot 工作项拍板答案正文（v4：优先读 answerText，绝不添加「选择方案：」前缀）。
+ * 全部为空时返回 ""，调用方必须拒绝而不是发送空消息。
  */
 export function composeBotItemReplyBody(p) {
   const str = (v) => (typeof v === "string" ? v.trim() : "");
+  const answerText = str(p?.answerText);
+  if (answerText) return answerText;
   const label = str(p?.decisionLabel);
   const comment = [p?.comment, p?.body, p?.text, p?.message].map(str).find(Boolean) || "";
-  if (label && comment) return comment.includes(label) ? comment : `选择方案：${label}\n\n${comment}`;
+  if (label && comment) return comment.includes(label) ? comment : `${label}\n\n${comment}`;
   if (comment) return comment;
-  if (label) return `选择方案：${label}`;
+  if (label) return label;
   return str(p?.decision);
 }
 
-const BOT_ITEM_STATUS_RE = /^[a-z][a-z-]{1,30}$/;
+/** 拼接主人可信指令与不可信 OA 任务上下文块（仅 contextBlock 套不可信围栏，instruction 绝不套围栏）。 */
+export function composeTrustedInstructionAndContext(p) {
+  const instruction = typeof p?.instruction === "string" ? sanitizeOrcaText(p.instruction).trim() : "";
+  const contextBlock = typeof p?.contextBlock === "string" ? sanitizeOrcaText(p.contextBlock).trim() : "";
+  if (instruction) {
+    return contextBlock ? `${instruction}\n\n${wrapUntrustedTaskData(contextBlock)}` : instruction;
+  }
+  return null;
+}
+
+function extractRunningToolName(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e || typeof e !== "object") continue;
+    if (e.kind === "tool" || e.kind === "tool_group" || e.type === "tool" || e.type === "tool_use" || e.toolName || e.tool) {
+      const name = cleanV3Text(e.toolName || e.tool || e.name, 80);
+      if (name) return name;
+    }
+    if (e.role === "assistant" && typeof e.text === "string" && e.text.trim()) break;
+  }
+  return null;
+}
+
+/** 等待 `agent wait` 期间每 ~5 秒轻量读一次会话尾部并上报当前正在执行的工具进度文案。 */
+async function waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId, envArgs, reportProgress, opts = {}) {
+  const timeoutSec = opts.timeoutSec ?? 180;
+  const pollMs = opts.toolPollMs ?? 5_000;
+  let timer = null;
+  let lastTool = null;
+  let polling = false;
+  if (targetOrcaSessionId && typeof reportProgress === "function" && pollMs > 0) {
+    const safeSid = assertSafeOrcaIdentifier(targetOrcaSessionId, "orcaSessionId");
+    timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const tail = await runOrca(["agent", "read", `--id=orca_session_id:${safeSid}`, "--limit", "8", ...envArgs, "--json"], 10_000);
+        if (tail.ok && Array.isArray(tail.result?.entries)) {
+          const toolName = extractRunningToolName(tail.result.entries);
+          if (toolName && toolName !== lastTool) {
+            lastTool = toolName;
+            await reportProgress({ statusText: `正在执行：${toolName}` });
+          }
+        }
+      } catch {
+        // 轻量进度探查失败不影响主等待
+      } finally {
+        polling = false;
+      }
+    }, pollMs);
+    if (typeof timer.unref === "function") timer.unref();
+  }
+  try {
+    return await runOrca(
+      ["agent", "wait", `--request-id=${safeReqId}`, "--timeout", String(timeoutSec), ...envArgs, "--json"],
+      (timeoutSec + 10) * 1000,
+    );
+  } finally {
+    if (timer) clearInterval(timer);
+  }
+}
 
 /** 组装服务端 zod 契约对应的 v3 同步载荷。 */
 export function buildV3Payload(layer, sections = {}, deps = {}) {
@@ -2592,6 +2864,7 @@ function lastAssistantTextFromEntries(entries) {
 
 /**
  * 执行单条认领到的 OA 指令（覆盖 6 类处理器），支持注入依赖便于单元与集成测试。
+ * @returns {Promise<Record<string, any>>}
  */
 export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
   const orcaBin = ctxConfig.orcaBin || resolveOrcaBin(deps.env ?? process.env, deps.platform ?? process.platform);
@@ -2631,7 +2904,9 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   // ── 处理器 1：session.send_message（跨端原上下文续聊 & 项目群 @Bot 独立话题） ──
   if (cmd.commandType === "session.send_message") {
-    const text = sanitizeOrcaText(String(p.messageText || "")).trim();
+    const composedTrusted = composeTrustedInstructionAndContext(p);
+    const displayAsked = sanitizeOrcaText(String(p.instruction || p.messageText || "")).trim();
+    const text = composedTrusted ?? sanitizeOrcaText(String(p.messageText || "")).trim();
     if (!text) throw new Error("消息内容不能为空");
 
     await reportProgress({ statusText: "正在将消息投递到 Orca 会话上下文…" });
@@ -2655,7 +2930,10 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       if (reqId) {
         const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
         await reportProgress({ statusText: "Orca 助手正在原上下文中思考并生成回复…" });
-        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "180", ...envArgs, "--json"], 190_000);
+        await waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId, envArgs, reportProgress, {
+          timeoutSec: 180,
+          toolPollMs: deps.toolPollMs ?? 5_000,
+        });
       }
       const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${targetOrcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
       if (readRes.ok && Array.isArray(readRes.result?.entries)) {
@@ -2668,8 +2946,11 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     } else {
       // 无现成 orcaSessionId：为专职 Bot 创建独立新话题（绝不污染 Bot Home 主会话）
       const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
-      const fenced = wrapUntrustedTaskData(`来自 OA 项目群成员 ${p.senderName || "成员"}：\n${text}`);
-      const tmp = writeTempPromptFile("im-thread", fenced);
+      const bodyForTopic =
+        p.mode === "im_thread"
+          ? wrapUntrustedTaskData(`来自 OA 项目群成员 ${p.senderName || "成员"}：\n${displayAsked || text}`)
+          : composedTrusted ?? wrapUntrustedTaskData(text);
+      const tmp = writeTempPromptFile("im-thread", bodyForTopic);
       try {
         const subject = sanitizeOrcaText(String(p.subject || "OA 项目群话题")).slice(0, 120);
         const sendRes = await runOrca(
@@ -2682,7 +2963,10 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         if (reqId) {
           const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
           await reportProgress({ statusText: `正在等待专职 Bot「${p.botName || safeBotId}」回复…` });
-          await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "180", ...envArgs, "--json"], 190_000);
+          await waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId || null, envArgs, reportProgress, {
+            timeoutSec: 180,
+            toolPollMs: deps.toolPollMs ?? 5_000,
+          });
         }
         if (targetOrcaSessionId) {
           const safeSessId = assertSafeOrcaIdentifier(targetOrcaSessionId, "orcaSessionId");
@@ -2715,7 +2999,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
               ? { title: sanitizeOrcaText(String(p.subject || `${p.botName || "Orca"} 对话`)).slice(0, 200) }
               : {}),
             state: "waiting",
-            lastAsked: text.slice(0, 2000),
+            lastAsked: (displayAsked || text).slice(0, 2000),
             lastSaid: sanitizeOrcaText(replyText).slice(0, 2000),
             isPartialTail,
             entries: collapsed,
@@ -2724,54 +3008,16 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     };
   }
 
-  // ── 处理器 2：bot_item.reply（跨端回复 Bot Needs-You 待拍板项） ──
+  // ── 处理器 2：bot_item.reply（统一转调 v4 会话回写通道，绝不走已失效的 bot item set） ──
   if (cmd.commandType === "bot_item.reply") {
-    const itemNum = String(assertSafePrNumber(p.itemNumber));
-    await reportProgress({ statusText: `正在读取 Bot Item #${itemNum} 最新版本…` });
-
-    const showRes = await runOrca(["bot", "item", "show", itemNum, ...envArgs, "--json"], 20_000);
-    if (!showRes.ok) throw new Error(`读取 Bot Item #${itemNum} 失败：${sanitizeOrcaText(showRes.error)}`);
-    const version = showRes.result?.item?.version ?? showRes.result?.version ?? 1;
-
-    const tmp = writeTempPromptFile("item-reply", sanitizeOrcaText(composeBotItemReplyBody(p) || "同意继续"));
-    try {
-      const setRes = await runOrca(
-        ["bot", "item", "set", itemNum, "--expected-version", String(version), "--status", "in-progress", "--comment-file", tmp.filePath, ...envArgs, "--json"],
-        30_000,
-      );
-      if (!setRes.ok) throw new Error(`提交 Bot Item #${itemNum} 拍板失败：${sanitizeOrcaText(setRes.error)}`);
-    } finally {
-      tmp.cleanup();
-    }
-
-    let activeItems = [];
-    if (p.botName) {
-      const safeBotName = sanitizeOrcaText(String(p.botName)).trim();
-      const listRes = await runOrca(["bot", "item", "list", `--bot=${safeBotName}`, ...envArgs, "--json"], 20_000);
-      if (listRes.ok && Array.isArray(listRes.result?.items)) {
-        activeItems = listRes.result.items
-          .filter((it) => it && it.status !== "closed")
-          .slice(0, 50)
-          .map((it) => ({
-            uid: String(it.uid || ""),
-            number: typeof it.number === "number" ? it.number : null,
-            title: sanitizeOrcaText(String(it.title || "未命名事项")),
-            status: String(it.status || "in_progress"),
-            gist: it.question?.gist ? sanitizeOrcaText(String(it.question.gist)) : null,
-            questionText: it.question?.text ? sanitizeOrcaText(String(it.question.text)) : null,
-            decisions: Array.isArray(it.question?.decisions)
-              ? it.question.decisions.map((d) => ({
-                  label: sanitizeOrcaText(String(d.label || d.title || "")),
-                  description: d.description ? sanitizeOrcaText(String(d.description)) : null,
-                  recommended: d.recommended === true,
-                }))
-              : [],
-            updatedAt: toIsoTime(it.updatedAt || it.lastActivityAt),
-          }));
-      }
-    }
-
-    return { itemNumber: Number(itemNum), expectedVersion: version, activeItems };
+    return executeBotItemReplyV4(cmd, {
+      runOrca,
+      reportProgress,
+      statePath: deps.statePath ?? null,
+      saveCheckpoint: async (cp, phase, statusText) => {
+        await reportProgress({ phase, checkpoint: cp, statusText: sanitizeOrcaText(statusText || "").slice(0, 1000) });
+      },
+    });
   }
 
   // ── 处理器 3：task.plan_requested & task.plan_feedback（只读摸底完善需求 + 结构化规划） ──
@@ -3745,6 +3991,13 @@ async function v3StartTopicLike(cmd, deps, kind) {
       ...attachmentLines,
     ].join("\n");
     bodyIsWrapped = true;
+  } else if (kind !== "handoff") {
+    // v4：主人可信指令与不可信 OA 任务上下文块分离（仅 contextBlock 套不可信围栏，instruction 不套围栏）
+    const composed = composeTrustedInstructionAndContext(p);
+    if (composed !== null) {
+      bodyText = composed;
+      bodyIsWrapped = true;
+    }
   }
   const body = bodyIsWrapped ? bodyText : wrapUntrustedTaskData(bodyText);
   const tmp = writeTempPromptFile(kind === "handoff" ? "bot-handoff" : "bot-topic", body);
@@ -3761,6 +4014,186 @@ async function v3StartTopicLike(cmd, deps, kind) {
   } finally {
     tmp.cleanup();
   }
+}
+
+function isNeedsYouItemStatus(status) {
+  const s = String(status || "").trim().toLowerCase();
+  return s === "needs_you" || s === "needs-you" || s === "needs_input" || s === "needs-input";
+}
+
+/**
+ * v4 统一拍板回写通道（v3SimpleCommand 与 legacy executeClaimedCommand 共用）：
+ * 1. `orca bot item show <uid> --json` 核验仍处于 needs_you 且 version / eventId 一致；
+ * 2. 首选 `orca agent send --id=orca_session_id:<chatOrcaSessionId> --text=<answerText> [--retry-request <id>] --json`；
+ *    若原会话不存在/已关闭/被拒，兜底 `orca orchestration send --to bot:<orcaBotId> [--item <n>] --type handoff --subject "主人拍板：Item #<n>" --body-file <tmp> --json`；
+ * 3. 上报 requestId 进度检查点防重放，再 `orca agent wait --request-id=<id> --timeout 120 --json`；
+ * 4. 再 `orca bot item show <uid> --json` 回传最新快照与 acknowledged 标记。
+ */
+async function executeBotItemReplyV4(cmd, deps) {
+  const p = cmd.payload || {};
+  const envArgs = commandEnvArgs(cmd);
+  const safeId = (v, label) => assertSafeOrcaIdentifier(assertNotOptionLike(v, label), label);
+  const rawUidOrNum = p.botItemUid || p.itemUid || p.uid || (Number.isInteger(p.itemNumber) ? String(p.itemNumber) : "");
+  const itemUid = safeId(String(rawUidOrNum), "botItemUid");
+  const itemNum = Number.isInteger(p.itemNumber) && p.itemNumber > 0 ? p.itemNumber : null;
+  const label = sanitizeOrcaText(`${p.botName ? `${p.botName} ` : ""}${itemNum != null ? `#${itemNum}` : itemUid}`).slice(0, 160);
+  const answerText = sanitizeOrcaText(composeBotItemReplyBody(p)).trim().slice(0, 6000);
+  if (!answerText) throw new Error(`回复 Bot 工作项 ${label} 失败：回复正文为空，已拒绝送达`);
+
+  const showItem = async () => {
+    const res = await deps.runOrca(["bot", "item", "show", itemUid, ...envArgs, "--json"], 20_000);
+    if (!res.ok) return { ok: false, error: res.error, item: null };
+    return { ok: true, item: res.result?.item ?? res.result ?? null };
+  };
+
+  const loadedCp = loadEngineCheckpoint(deps.statePath ?? null, cmd.id || "unknown", cmd.checkpoint ?? null).checkpoint || {};
+  const priorRequestId =
+    typeof loadedCp.requestId === "string" && loadedCp.requestId.trim()
+      ? safeId(loadedCp.requestId.trim(), "requestId")
+      : null;
+
+  // 1. 核验事项当前仍为 needs_you 且版本 / eventId 一致
+  const beforeRes = await showItem();
+  if (!beforeRes.ok || !beforeRes.item) {
+    throw new Error(`读取 Bot 工作项 ${label} 失败：${sanitizeOrcaText(beforeRes.error || "事项不存在")}`);
+  }
+  const before = beforeRes.item;
+  const beforeEventId = before.question?.eventId ?? before.question?.id ?? null;
+
+  // 若是断电重领且此前已发出 requestId，而事项已离开 needs_you 或问题已变更，直接视为已确认完成
+  if (priorRequestId && (!isNeedsYouItemStatus(before.status) || (p.questionEventId && beforeEventId && String(p.questionEventId) !== String(beforeEventId)))) {
+    const normalized = normalizeV3Item({ ...before, uid: before.uid || itemUid });
+    return {
+      replied: true,
+      delivered: true,
+      via: loadedCp.via === "mail" ? "mail" : "chat",
+      acknowledged: true,
+      requestId: priorRequestId,
+      botItemUid: itemUid,
+      version: normalized.version,
+      item: normalized,
+    };
+  }
+
+  if (!isNeedsYouItemStatus(before.status)) {
+    throw new Error(`question_changed：Bot 工作项 ${label} 已不在待拍板状态（当前状态：${sanitizeOrcaText(String(before.status || "unknown"))}）`);
+  }
+  if (Number.isInteger(p.expectedVersion) && Number.isInteger(before.version) && before.version !== p.expectedVersion) {
+    throw new Error(`version_conflict：回复 Bot 工作项 ${label} 失败：版本冲突（期望 v${p.expectedVersion}，当前 v${before.version}）`);
+  }
+  if (p.questionEventId && beforeEventId && String(p.questionEventId) !== String(beforeEventId)) {
+    throw new Error(`question_changed：Bot 工作项 ${label} 提问已变更，请刷新后重试`);
+  }
+
+  // 2. 送达：首选原会话 agent send；失败或无会话时兜底 orchestration send --type handoff
+  const chatOrcaSessionId =
+    typeof p.chatOrcaSessionId === "string" && p.chatOrcaSessionId.trim()
+      ? p.chatOrcaSessionId.trim()
+      : typeof before.chat === "string" && before.chat.trim()
+        ? before.chat.trim()
+        : typeof before.chat?.id === "string" && before.chat.id.trim()
+          ? before.chat.id.trim()
+          : null;
+  let via = "chat";
+  let requestId = priorRequestId;
+  let deliveredOk = false;
+  let primaryError = null;
+
+  if (chatOrcaSessionId) {
+    const safeChatId = safeId(chatOrcaSessionId, "chatOrcaSessionId");
+    const sendArgs = [
+      "agent",
+      "send",
+      `--id=orca_session_id:${safeChatId}`,
+      `--text=${answerText}`,
+      ...(priorRequestId ? ["--retry-request", priorRequestId] : []),
+      ...envArgs,
+      "--json",
+    ];
+    const sendRes = await deps.runOrca(sendArgs, 60_000);
+    if (sendRes.ok) {
+      deliveredOk = true;
+      via = "chat";
+      const nextReqId = sendRes.result?.requestId || sendRes.result?.id;
+      if (nextReqId) requestId = safeId(String(nextReqId), "requestId");
+    } else {
+      primaryError = sanitizeOrcaText(String(sendRes.error || "发送原会话失败"));
+    }
+  }
+
+  if (!deliveredOk) {
+    const rawBotId = p.orcaBotId || p.botId;
+    if (!rawBotId) {
+      throw new Error(`送达 Bot 工作项 ${label} 拍板失败：${primaryError || "缺少会话与 Bot 标识"}`);
+    }
+    const safeBotId = safeId(String(rawBotId), "orcaBotId");
+    const effectiveNum = itemNum ?? (typeof before.number === "number" && before.number > 0 ? before.number : null);
+    const subject = sanitizeOrcaText(`主人拍板：Item ${effectiveNum != null ? `#${effectiveNum}` : itemUid}`).slice(0, 160);
+    // 重要：兜底必须用 --type handoff（不能用 --type status，status 不会唤醒同机 Bot），且不对答案套不可信围栏
+    const tmp = writeTempPromptFile("bot-item-reply-handoff", answerText);
+    try {
+      const mailArgs = [
+        "orchestration",
+        "send",
+        "--to",
+        `bot:${safeBotId}`,
+        ...(effectiveNum != null ? ["--item", String(effectiveNum)] : []),
+        "--type",
+        "handoff",
+        "--subject",
+        subject,
+        "--body-file",
+        tmp.filePath,
+        ...envArgs,
+        "--json",
+      ];
+      const mailRes = await deps.runOrca(mailArgs, 60_000);
+      if (!mailRes.ok) {
+        const mailErr = sanitizeOrcaText(String(mailRes.error || "投递失败"));
+        throw new Error(`送达 Bot 工作项 ${label} 拍板失败：${primaryError ? `${primaryError}；兜底亦失败：` : ""}${mailErr}`);
+      }
+      deliveredOk = true;
+      via = "mail";
+      const nextReqId = mailRes.result?.requestId || mailRes.result?.id;
+      if (nextReqId) requestId = safeId(String(nextReqId), "requestId");
+    } finally {
+      tmp.cleanup();
+    }
+  }
+
+  // 3. 上报 requestId 检查点防重放，再等待 Bot 处理（最长 120s）
+  if (requestId) {
+    const cpPayload = { requestId, via, botItemUid: itemUid };
+    if (typeof deps.saveCheckpoint === "function") {
+      await deps.saveCheckpoint(cpPayload, "WAIT_BOT_ACK", `已送达 Bot 会话，等待确认…`);
+    } else if (typeof deps.reportProgress === "function") {
+      await deps.reportProgress({ phase: "WAIT_BOT_ACK", checkpoint: cpPayload, statusText: `已送达 Bot 会话，等待确认…` });
+    }
+    await deps.runOrca(["agent", "wait", `--request-id=${requestId}`, "--timeout", "120", ...envArgs, "--json"], 130_000);
+  }
+
+  // 4. 回读最新工作项快照，判断 Bot 是否已确认离开 needs_you 或换到新提问
+  const afterRes = await showItem();
+  const latest = afterRes.ok && afterRes.item ? afterRes.item : before;
+  const item = latest && (latest.uid || latest.id) ? normalizeV3Item({ ...latest, uid: latest.uid || itemUid }) : null;
+  const latestEventId = latest?.question?.eventId ?? latest?.question?.id ?? null;
+  const acknowledged = Boolean(
+    latest &&
+      (!isNeedsYouItemStatus(latest.status) ||
+        (beforeEventId && latestEventId && String(beforeEventId) !== String(latestEventId)) ||
+        (p.questionEventId && latestEventId && String(p.questionEventId) !== String(latestEventId))),
+  );
+
+  return {
+    replied: true,
+    delivered: true,
+    via,
+    acknowledged,
+    requestId: requestId || null,
+    botItemUid: itemUid,
+    version: item ? item.version : null,
+    ...(item ? { item } : {}),
+  };
 }
 
 async function v3SimpleCommand(cmd, deps) {
@@ -3802,49 +4235,7 @@ async function v3SimpleCommand(cmd, deps) {
     }
   }
   if (cmd.commandType === "bot_item.reply") {
-    const itemUid = safeId(p.botItemUid || p.itemUid || p.uid, "botItemUid");
-    const label = sanitizeOrcaText(`${p.botName ? `${p.botName} ` : ""}${Number.isInteger(p.itemNumber) ? `#${p.itemNumber}` : itemUid}`).slice(0, 160);
-    const replyBody = composeBotItemReplyBody(p);
-    if (!replyBody) throw new Error(`回复 Bot 工作项 ${label} 失败：回复正文为空，已拒绝写入空评论`);
-    const showItem = async () => {
-      const res = await deps.runOrca(["bot", "item", "show", itemUid, ...envArgs, "--json"], 20_000);
-      return res.ok ? res.result?.item ?? res.result ?? null : null;
-    };
-    // 服务端没带 expectedVersion 时先读一次当前版本，保证乐观并发始终生效
-    let expectedVersion = Number.isInteger(p.expectedVersion) && p.expectedVersion >= 0 ? p.expectedVersion : null;
-    if (expectedVersion === null) {
-      const current = await showItem();
-      if (current && Number.isInteger(current.version) && current.version >= 0) expectedVersion = current.version;
-    }
-    const status = typeof p.status === "string" && BOT_ITEM_STATUS_RE.test(p.status.trim()) ? p.status.trim() : null;
-    const tmp = writeTempPromptFile("bot-item-reply", wrapUntrustedTaskData(replyBody));
-    try {
-      const res = await deps.runOrca([
-        "bot", "item", "set", itemUid,
-        ...(expectedVersion !== null ? ["--expected-version", String(expectedVersion)] : []),
-        ...(status ? ["--status", status] : []),
-        "--comment-file", tmp.filePath,
-        ...envArgs, "--json",
-      ], 45_000);
-      if (!res.ok) {
-        const reason = sanitizeOrcaText(String(res.error || ""));
-        if (expectedVersion !== null && /version|conflict|stale|changed/i.test(reason)) {
-          throw new Error(`回复 Bot 工作项 ${label} 失败：版本冲突（该事项已被更新，请刷新后重试）：${reason}`);
-        }
-        throw new Error(`回复 Bot 工作项 ${label} 失败：${reason}`);
-      }
-      // 回传最新工作项快照，服务端据此立即刷新 OrcaBotItem 与 Bot 活跃列表
-      const latest = (await showItem()) ?? res.result?.item ?? null;
-      const item = latest && (latest.uid || latest.id) ? normalizeV3Item({ ...latest, uid: latest.uid || itemUid }) : null;
-      return {
-        replied: true,
-        botItemUid: itemUid,
-        version: item ? item.version : typeof res.result?.version === "number" ? res.result.version : null,
-        ...(item ? { item } : {}),
-      };
-    } finally {
-      tmp.cleanup();
-    }
+    return executeBotItemReplyV4(cmd, deps);
   }
   if (cmd.commandType === "worktree.launch_agent") {
     const repoId = safeId(p.orcaRepoId || p.repoId, "orcaRepoId");

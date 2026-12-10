@@ -1,0 +1,265 @@
+/**
+ * Orca v4 逻辑项目联动 OA 任务列表 loader（仅 orca:admin，且严格受 PMS 项目与任务可见性约束）。
+ */
+import type { DbClient } from "@/lib/db";
+import { getTaskHref } from "@/lib/pms/links";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { taskCode } from "@/lib/pms/task-project";
+import {
+  assertOrcaAdmin,
+  assertOrcaPluginEnabled,
+  hasPmsView,
+  isPmsAppEnabled,
+  OrcaPluginError,
+  type OrcaActor,
+} from "../guard";
+import { accessibleOrcaProject, canSeeOaProject, cleanRequired, resolveV3Access } from "./access";
+import { itemStatusKey } from "./view-helpers";
+
+export type LogicalProjectTaskRowDTO = {
+  id: string;
+  code: string;
+  title: string;
+  status: "TODO" | "IN_PROGRESS" | "REVIEW";
+  priority: string;
+  projectId: string | null;
+  projectCode: string | null;
+  assignee: { id: string; name: string; avatarColor: string } | null;
+  href: string;
+  botLink: {
+    botId: string | null;
+    botName: string | null;
+    sessionId: string | null;
+    sessionHref: string | null;
+    itemNumber: number | null;
+    itemStatusKey: string | null;
+  } | null;
+};
+
+export type LogicalProjectTasksDTO = {
+  logicalProjectId: string;
+  bound: boolean;
+  restricted: boolean;
+  oaProjects: { id: string; code: string; name: string }[];
+  projectBots: { id: string; name: string; roleTag: string; isPrimary: boolean }[];
+  counts: { TODO: number; IN_PROGRESS: number; REVIEW: number };
+  tasks: LogicalProjectTaskRowDTO[];
+};
+
+const OPEN_TASK_STATUSES = ["TODO", "IN_PROGRESS", "REVIEW"] as const;
+
+export async function loadLogicalProjectTasks(
+  client: DbClient,
+  user: OrcaActor,
+  logicalProjectId: string,
+): Promise<LogicalProjectTasksDTO> {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, "v3_project_tasks");
+  const access = await resolveV3Access(client, user);
+  if (!accessibleOrcaProject(access, logicalProjectId)) {
+    throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
+  }
+
+  const logicalProject = await client.orcaProject.findUnique({
+    where: { id: logicalProjectId },
+    select: { id: true },
+  });
+  if (!logicalProject) {
+    throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
+  }
+
+  const bindings = await client.projectOrcaBinding.findMany({
+    where: { orcaProjectRefId: logicalProjectId },
+    include: { project: { select: { id: true, code: true, name: true } } },
+    orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+  });
+
+  if (bindings.length === 0) {
+    return {
+      logicalProjectId,
+      bound: false,
+      restricted: false,
+      oaProjects: [],
+      projectBots: [],
+      counts: { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 },
+      tasks: [],
+    };
+  }
+
+  const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
+  const visibleBindings = pmsOk ? bindings.filter((b) => canSeeOaProject(access, b.project.id)) : [];
+  if (visibleBindings.length === 0) {
+    return {
+      logicalProjectId,
+      bound: true,
+      restricted: true,
+      oaProjects: [],
+      projectBots: [],
+      counts: { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 },
+      tasks: [],
+    };
+  }
+
+  const oaProjectIds = [...new Set(visibleBindings.map((b) => b.project.id))];
+  const oaProjects = [...new Map(visibleBindings.map((b) => [b.project.id, { id: b.project.id, code: b.project.code, name: cleanRequired(b.project.name) }])).values()];
+
+  const [visibleWhere, projectBotRows] = await Promise.all([
+    taskVisibleWhere(client, user),
+    client.projectOrcaBot.findMany({
+      where: { projectId: { in: oaProjectIds } },
+      include: { bot: { select: { id: true, name: true, roleTag: true } } },
+      orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+    }),
+  ]);
+
+  const projectBots = [...new Map(
+    projectBotRows.map((pb) => [
+      pb.bot.id,
+      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: pb.isPrimary },
+    ]),
+  ).values()];
+
+  const tasks = await client.task.findMany({
+    where: {
+      AND: [
+        visibleWhere,
+        { projectId: { in: oaProjectIds }, status: { in: [...OPEN_TASK_STATUSES] } },
+      ],
+    },
+    select: {
+      id: true,
+      no: true,
+      title: true,
+      status: true,
+      priority: true,
+      projectId: true,
+      assignee: { select: { id: true, name: true, avatarColor: true } },
+      project: { select: { id: true, code: true } },
+    },
+    orderBy: [{ updatedAt: "desc" }],
+    take: 200,
+  });
+
+  const taskIds = tasks.map((t) => t.id);
+  const [links, runs] = taskIds.length
+    ? await Promise.all([
+        client.orcaTaskLink.findMany({
+          where: { taskId: { in: taskIds } },
+          include: {
+            bot: { select: { id: true, name: true } },
+            session: { select: { id: true, orcaSessionId: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+        client.taskOrcaRun.findMany({
+          where: { taskId: { in: taskIds } },
+          include: {
+            assignedBot: { select: { id: true, name: true } },
+            sourceSession: { select: { id: true, orcaSessionId: true } },
+          },
+        }),
+      ])
+    : [[], []];
+
+  // 收集关联的 Bot 事项以便展示「Bot 处理中 · #92」
+  const botIds = new Set<string>();
+  const itemUids = new Set<string>();
+  const chatOrcaIds = new Set<string>();
+  for (const l of links) {
+    if (l.botId) botIds.add(l.botId);
+    if (l.botItemUid) itemUids.add(l.botItemUid);
+    if (l.session?.orcaSessionId) chatOrcaIds.add(l.session.orcaSessionId);
+  }
+  for (const r of runs) {
+    botIds.add(r.assignedBotId);
+    if (r.botItemUid) itemUids.add(r.botItemUid);
+    if (r.botChatOrcaId) chatOrcaIds.add(r.botChatOrcaId);
+  }
+  const itemOr: Record<string, unknown>[] = [];
+  if (itemUids.size) itemOr.push({ uid: { in: [...itemUids] } });
+  if (chatOrcaIds.size) itemOr.push({ chatOrcaId: { in: [...chatOrcaIds] } });
+  const itemRows = botIds.size && itemOr.length
+    ? await client.orcaBotItem.findMany({
+        where: { botId: { in: [...botIds] }, OR: itemOr },
+        orderBy: { updatedAt: "desc" },
+        select: { botId: true, uid: true, number: true, status: true, chatOrcaId: true },
+        take: 200,
+      })
+    : [];
+  const itemByBotUid = new Map(itemRows.map((it) => [`${it.botId}|${it.uid}`, it]));
+  const itemByBotChat = new Map<string, (typeof itemRows)[number]>();
+  for (const it of itemRows) {
+    if (it.chatOrcaId && !itemByBotChat.has(`${it.botId}|${it.chatOrcaId}`)) {
+      itemByBotChat.set(`${it.botId}|${it.chatOrcaId}`, it);
+    }
+  }
+
+  const latestLinkByTask = new Map<string, (typeof links)[number]>();
+  for (const l of links) {
+    if (!latestLinkByTask.has(l.taskId)) latestLinkByTask.set(l.taskId, l);
+  }
+  const runByTask = new Map(runs.map((r) => [r.taskId, r]));
+
+  const counts = { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 };
+  const rows: LogicalProjectTaskRowDTO[] = tasks.map((t) => {
+    const st = t.status as "TODO" | "IN_PROGRESS" | "REVIEW";
+    if (st in counts) counts[st]++;
+    const link = latestLinkByTask.get(t.id);
+    const run = runByTask.get(t.id);
+    let botLink: LogicalProjectTaskRowDTO["botLink"] = null;
+    if (link) {
+      const it =
+        (link.botId && link.botItemUid ? itemByBotUid.get(`${link.botId}|${link.botItemUid}`) : null) ??
+        (link.botId && link.session?.orcaSessionId ? itemByBotChat.get(`${link.botId}|${link.session.orcaSessionId}`) : null) ??
+        null;
+      botLink = {
+        botId: link.botId,
+        botName: link.bot ? cleanRequired(link.bot.name) : null,
+        sessionId: link.sessionId,
+        sessionHref: link.sessionId
+          ? link.botId
+            ? `/orca?tab=bots&bot=${link.botId}&session=${link.sessionId}`
+            : `/orca?tab=bots&session=${link.sessionId}`
+          : null,
+        itemNumber: it?.number ?? null,
+        itemStatusKey: it ? itemStatusKey(it.status) : null,
+      };
+    } else if (run) {
+      const it =
+        (run.botItemUid ? itemByBotUid.get(`${run.assignedBotId}|${run.botItemUid}`) : null) ??
+        (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
+        null;
+      const sid = run.sourceSessionId ?? run.planSessionId ?? run.devSessionId ?? null;
+      botLink = {
+        botId: run.assignedBotId,
+        botName: cleanRequired(run.assignedBot.name),
+        sessionId: sid,
+        sessionHref: sid ? `/orca?tab=bots&bot=${run.assignedBotId}&session=${sid}` : null,
+        itemNumber: it?.number ?? run.botItemNumber ?? null,
+        itemStatusKey: it ? itemStatusKey(it.status) : null,
+      };
+    }
+    return {
+      id: t.id,
+      code: taskCode(t),
+      title: cleanRequired(t.title),
+      status: st,
+      priority: t.priority,
+      projectId: t.projectId,
+      projectCode: t.project?.code ?? null,
+      assignee: t.assignee,
+      href: getTaskHref({ id: t.id, projectId: t.projectId }),
+      botLink,
+    };
+  });
+
+  return {
+    logicalProjectId,
+    bound: true,
+    restricted: false,
+    oaProjects,
+    projectBots,
+    counts,
+    tasks: rows,
+  };
+}

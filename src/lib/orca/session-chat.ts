@@ -30,13 +30,16 @@ import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
   enqueueOrcaCommand,
+  resolveCommandSessionHome,
   resolveCommandTarget,
   upsertIncrementalSession,
   type IncrementalSessionPayload,
 } from "./commands";
 import {
+  assertCanApproveOrMergeOrcaTask,
   assertOrcaAdmin,
   assertOrcaPluginEnabled,
+  assertOrcaTaskAccess,
   hasOrcaDispatch,
   hasOrcaView,
   hasPmsView,
@@ -49,6 +52,7 @@ import {
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
+import { publishTaskRunEvent } from "./task-run-events";
 import {
   normalizeBotRoleTag,
   ORCA_EXECUTION_MODES,
@@ -56,9 +60,24 @@ import {
   type OrcaBoundProjectQuickOption,
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
-import { applyBotItemSnapshot, botItemSnapshotSchema, mergeBotActiveItem } from "./v3/bot-item-store";
-import { itemStatusKey } from "./v3/view-helpers";
+import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, mergeBotActiveItem } from "./v3/bot-item-store";
+export { loadBotItemReplyStates };
+import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
 import { syncBotLedRuns } from "./v3/bot-led";
+import {
+  formatDecisionAnswer,
+  isBridgeVersionAtLeast,
+  MIN_DECISION_REPLY_BRIDGE_VERSION,
+  normalizeDecision,
+  type DecisionSet,
+} from "./v3/decision";
+import {
+  backfillTaskLinksForCommand,
+  buildTaskBriefContext,
+  createOrcaTaskLinks,
+  isItemLinkedToTask,
+} from "./v3/task-links";
+import { resolveTaskMentions } from "./v3/task-mentions";
 
 async function publishSessionUpdated(client: DbClient, sessionId: string, state: string, sharedProjectId: string | null) {
   try {
@@ -89,6 +108,9 @@ async function publishSessionUpdated(client: DbClient, sessionId: string, state:
 
 const sendSessionMessageSchema = z.object({
   message: z.string().trim().min(1, "请输入要发送的消息内容").max(12_000, "消息内容不能超过 12000 字"),
+  taskIds: z.array(z.string().trim().min(1).max(64)).max(5, "单次最多关联 5 个任务").optional(),
+  oaProjectId: z.string().trim().min(1).max(64).nullish(),
+  source: z.enum(["composer", "task_drawer", "project_view"]).optional(),
 });
 
 export async function sendOrcaSessionMessage(
@@ -97,7 +119,7 @@ export async function sendOrcaSessionMessage(
   sessionId: string,
   rawInput: z.input<typeof sendSessionMessageSchema>,
   opts: { wakeFetch?: typeof fetch } = {},
-): Promise<{ commandId: string; sessionId: string; state: string }> {
+): Promise<{ commandId: string; sessionId: string; state: string; linkedTaskIds?: string[] }> {
   await assertOrcaPluginEnabled(client);
   // 铁律：所有未共享私人会话、Home 会话及已共享会话的直接续聊，均严格仅限 orca:admin
   await assertOrcaAdmin(client, user, `session_reply:${sessionId}`);
@@ -120,13 +142,33 @@ export async function sendOrcaSessionMessage(
   }
 
   const cleanMessage = sanitizeOrcaText(parsed.data.message);
+  const explicitTaskIds = parsed.data.taskIds ?? [];
+  const hasExplicitContext = explicitTaskIds.length > 0 || !!parsed.data.oaProjectId;
+  const brief = hasExplicitContext
+    ? await buildTaskBriefContext(client, user, {
+        taskIds: explicitTaskIds,
+        oaProjectId: parsed.data.oaProjectId ?? null,
+        strictTaskIds: true,
+      })
+    : { contextBlock: "", tasks: [], oaProjectId: null };
+
+  // 被动识别正文中的可见任务编号（不探测无权或不存在任务）
+  const mentions = await resolveTaskMentions(client, user, cleanMessage);
+  const explicitIds = new Set(brief.tasks.map((t) => t.id));
+  const detectedTasks = mentions
+    .filter((m) => !explicitIds.has(m.taskId))
+    .map((m) => ({ id: m.taskId, projectId: m.projectId }));
+
+  const contextBlock = brief.contextBlock || null;
+  const mergedMessageText = contextBlock ? `${cleanMessage}\n\n${contextBlock}` : cleanMessage;
   const now = new Date();
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: session.host.nodeId,
     targetInstanceId: (await resolveCommandTarget(client, { sessionId: session.id })).instanceId,
     hostId: session.host.id,
-    projectId: session.sharedProjectId,
+    projectId: brief.oaProjectId ?? session.sharedProjectId,
+    taskId: brief.tasks[0]?.id ?? null,
     sessionId: session.id,
     commandType: "session.send_message",
     payload: {
@@ -136,12 +178,37 @@ export async function sendOrcaSessionMessage(
       sessionKind: session.sessionKind,
       orcaBotId: session.bot?.orcaBotId ?? null,
       botName: session.bot?.name ?? null,
-      messageText: cleanMessage,
+      // v4：主人可信指令与不可信任务简报分离；同时保留合并后的 messageText 兼容旧 Bridge
+      instruction: cleanMessage,
+      ...(contextBlock ? { contextBlock } : {}),
+      messageText: mergedMessageText,
+      ...(brief.tasks.length ? { taskIds: brief.tasks.map((t) => t.id) } : {}),
+      ...(brief.oaProjectId ? { oaProjectId: brief.oaProjectId } : {}),
       senderName: user.name ?? "管理员",
     },
     requestedById: user.id,
     wakeFetch: opts.wakeFetch,
   });
+
+  if (brief.tasks.length > 0) {
+    await createOrcaTaskLinks(client, {
+      tasks: brief.tasks,
+      botId: session.botId,
+      sessionId: session.id,
+      commandId: cmd.id,
+      source: parsed.data.source ?? "composer",
+      createdById: user.id,
+    });
+  }
+  if (detectedTasks.length > 0) {
+    await createOrcaTaskLinks(client, {
+      tasks: detectedTasks,
+      botId: session.botId,
+      sessionId: session.id,
+      source: "text_detect",
+      createdById: user.id,
+    });
+  }
 
   await client.orcaSession.update({
     where: { id: session.id },
@@ -161,92 +228,322 @@ export async function sendOrcaSessionMessage(
   });
 
   await publishSessionUpdated(client, session.id, "working", session.sharedProjectId);
-  return { commandId: cmd.id, sessionId: session.id, state: "working" };
+  const linkedTaskIds = [...new Set([...brief.tasks.map((t) => t.id), ...detectedTasks.map((t) => t.id)])];
+  return { commandId: cmd.id, sessionId: session.id, state: "working", ...(linkedTaskIds.length ? { linkedTaskIds } : {}) };
 }
 
-// ── 2. Bot `Needs you` 待拍板项跨端回复（严格仅限 orca:admin） ──
+// ── 2. Bot `Needs you` 待拍板项统一提交（v4 经 Bot 会话送达） ──
+
+export type SubmitBotItemDecisionInput = {
+  botId: string;
+  itemUid: string;
+  version: number;
+  eventId?: string | null;
+  picks: Record<string, string[]>;
+  note?: string;
+  via: { kind: "admin" } | { kind: "task"; taskId: string; runId?: string };
+};
+
+export type SubmitBotItemDecisionResult = {
+  commandId: string;
+  botId: string;
+  itemUid: string;
+  itemNumber: number | null;
+  sessionId: string | null;
+  queued: true;
+  hostOffline?: boolean;
+  message?: string;
+};
+
+/**
+ * 统一拍板提交入口（管理员入口与任务入口共用）：
+ * 1. 鉴权（admin → assertOrcaAdmin；task → assertOrcaTaskAccess + assertCanApproveOrMergeOrcaTask + 关联校验）；
+ * 2. 校验事项处于 needs_you、version 乐观锁、eventId 未变更；
+ * 3. 精确校验每个选中 label 属于当前子问题选项且尊重单选/多选；
+ * 4. 校验目标节点 Bridge 版本 ≥ 3.3.0（低版本返 409 bridge_upgrade_required）；
+ * 5. 入队 transport: "chat" 的 bot_item.reply 指令并挂到所属 OrcaSession.id，写审计与实时事件。
+ */
+export async function submitBotItemDecision(
+  client: DbClient,
+  user: OrcaActor,
+  input: SubmitBotItemDecisionInput,
+  opts: { wakeFetch?: typeof fetch } = {},
+): Promise<SubmitBotItemDecisionResult> {
+  await assertOrcaPluginEnabled(client);
+
+  let taskProjectId: string | null = null;
+  if (input.via.kind === "admin") {
+    await assertOrcaAdmin(client, user, `reply_bot_item:${input.botId}:${input.itemUid}`);
+  } else {
+    await assertOrcaTaskAccess(client, user, input.via.taskId, "bot_item_reply");
+    const task = await client.task.findUnique({
+      where: { id: input.via.taskId },
+      select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
+    });
+    if (!task) throw new OrcaPluginError(404, "not_found", "任务不存在");
+    await assertCanApproveOrMergeOrcaTask(client, user, task, "bot_item_reply");
+    taskProjectId = task.projectId;
+  }
+
+  const bot = await client.orcaBot.findUnique({
+    where: { id: input.botId },
+    include: { host: { select: { id: true, nodeId: true, orcaHostId: true, name: true, kind: true } } },
+  });
+  if (!bot) throw new OrcaPluginError(404, "not_found", "Orca 专职 Bot 不存在");
+
+  const item = await client.orcaBotItem.findUnique({
+    where: { botId_uid: { botId: bot.id, uid: input.itemUid } },
+  });
+  if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不存在");
+
+  if (input.via.kind === "task") {
+    const linked = await isItemLinkedToTask(client, input.via.taskId, bot.id, item);
+    if (!linked) throw new OrcaPluginError(404, "not_found", "该 Bot 工作项未关联到此任务");
+  }
+
+  if (itemStatusKey(item.status) !== "needs_you") {
+    throw new OrcaPluginError(409, "question_changed", "该事项已不在待拍板状态，请刷新后查看");
+  }
+  if (item.version !== input.version) {
+    throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
+  }
+
+  const decisionSet: DecisionSet = normalizeDecision(item.questionJson) ?? { eventId: null, context: "", questions: [] };
+  const currentEventId = decisionSet.eventId ?? null;
+  if (input.eventId !== undefined && (input.eventId ?? null) !== currentEventId) {
+    throw new OrcaPluginError(409, "question_changed", "该事项的提问已变更，请刷新后重试");
+  }
+
+  const note = typeof input.note === "string" ? input.note.trim() : "";
+  if (note.length > 4000) {
+    throw new OrcaPluginError(400, "invalid_payload", "补充说明不能超过 4000 字");
+  }
+
+  const questionById = new Map(decisionSet.questions.map((q) => [q.id, q]));
+  const validatedPicks: Record<string, string[]> = {};
+  let totalPicks = 0;
+  for (const [qId, rawLabels] of Object.entries(input.picks ?? {})) {
+    if (!Array.isArray(rawLabels)) {
+      throw new OrcaPluginError(400, "invalid_payload", "选项格式不正确");
+    }
+    const labels = [...new Set(rawLabels.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean))];
+    if (labels.length === 0) continue;
+    const q = questionById.get(qId);
+    if (!q) {
+      throw new OrcaPluginError(400, "invalid_payload", `无效的子问题标识：${qId}`);
+    }
+    if (!q.multi && labels.length > 1) {
+      throw new OrcaPluginError(400, "invalid_payload", "单选子问题只能选择一个选项");
+    }
+    const allowedLabels = new Set(q.options.map((o) => o.label));
+    for (const lbl of labels) {
+      if (!allowedLabels.has(lbl)) {
+        throw new OrcaPluginError(400, "invalid_payload", `选项「${lbl.slice(0, 60)}」不属于当前待拍板选项`);
+      }
+    }
+    validatedPicks[qId] = labels;
+    totalPicks += labels.length;
+  }
+
+  if (totalPicks === 0 && !note) {
+    throw new OrcaPluginError(400, "invalid_payload", "请至少选择一个决策选项或填写补充说明");
+  }
+
+  const target = await resolveCommandTarget(client, { botId: bot.id });
+  const instanceRow = target.instanceId
+    ? await client.orcaInstance.findUnique({ where: { id: target.instanceId }, select: { id: true, bridgeVersion: true, nodeId: true } })
+    : null;
+  const nodeRow = await client.orcaBridgeNode.findUnique({
+    where: { id: instanceRow?.nodeId ?? bot.host.nodeId },
+    select: { bridgeVersion: true },
+  });
+  const effectiveBridgeVersion = instanceRow?.bridgeVersion ?? nodeRow?.bridgeVersion ?? null;
+  if (!isBridgeVersionAtLeast(effectiveBridgeVersion, MIN_DECISION_REPLY_BRIDGE_VERSION)) {
+    throw new OrcaPluginError(
+      409,
+      "bridge_upgrade_required",
+      "该主机的 Bridge 版本低于 3.3.0，暂不能从 OA 拍板，请前往「设置 → 应用管理 → Orca 研发协同」升级 Bridge",
+    );
+  }
+
+  const chatOrcaSessionId = item.chatOrcaId ?? null;
+  const ownerSession = chatOrcaSessionId
+    ? await client.orcaSession.findFirst({
+        where: {
+          orcaSessionId: chatOrcaSessionId,
+          OR: [...(target.instanceId ? [{ instanceId: target.instanceId }] : []), { hostId: bot.host.id }],
+        },
+        orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
+        select: { id: true, orcaSessionId: true, sharedProjectId: true, state: true },
+      })
+    : null;
+
+  const submitterName = user.name ?? (input.via.kind === "admin" ? "管理员" : "负责人");
+  const answerText = formatDecisionAnswer({
+    itemNumber: item.number,
+    itemTitle: item.title,
+    set: decisionSet,
+    picks: validatedPicks,
+    note: note || undefined,
+    submittedBy: submitterName,
+  });
+
+  const cmd = await enqueueOrcaCommand(client, {
+    nodeId: bot.host.nodeId,
+    targetInstanceId: target.instanceId,
+    hostId: bot.host.id,
+    projectId: taskProjectId ?? ownerSession?.sharedProjectId ?? null,
+    taskId: input.via.kind === "task" ? input.via.taskId : null,
+    sessionId: ownerSession?.id ?? null,
+    commandType: "bot_item.reply",
+    payload: {
+      transport: "chat",
+      botId: bot.id,
+      botItemUid: item.uid,
+      itemUid: item.uid,
+      itemNumber: item.number ?? null,
+      orcaBotId: bot.orcaBotId,
+      botName: bot.name,
+      chatOrcaSessionId: chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null,
+      questionEventId: currentEventId,
+      expectedVersion: item.version,
+      answerText,
+      repliedByName: submitterName,
+      ...(input.via.kind === "task"
+        ? { taskId: input.via.taskId, ...(input.via.runId ? { runId: input.via.runId } : {}) }
+        : {}),
+    },
+    requestedById: user.id,
+    wakeFetch: opts.wakeFetch,
+  });
+
+  const enriched = cmd as typeof cmd & { hostOffline?: boolean; message?: string };
+
+  await audit(client, {
+    entityType: input.via.kind === "task" ? "orca_task_run" : "orca_bot",
+    entityId: input.via.kind === "task" ? input.via.taskId : bot.id,
+    action: "reply_item",
+    detail: `通过 Bot 会话提交拍板：Bot「${bot.name}」Item ${item.number != null ? `#${item.number}` : item.uid}`,
+    userId: user.id,
+  });
+
+  if (ownerSession) {
+    await publishSessionUpdated(client, ownerSession.id, ownerSession.state, ownerSession.sharedProjectId);
+  }
+
+  return {
+    commandId: cmd.id,
+    botId: bot.id,
+    itemUid: item.uid,
+    itemNumber: item.number,
+    sessionId: ownerSession?.id ?? null,
+    queued: true,
+    hostOffline: enriched.hostOffline,
+    message: enriched.message,
+  };
+}
 
 const replyBotItemSchema = z.object({
   botId: z.string().min(1, "缺少 Bot ID"),
-  itemNumber: z.number().int().positive("缺少有效的 Item 编号"),
-  itemUid: z.string().max(120).optional(),
+  itemNumber: z.number().int().positive().optional(),
+  itemUid: z.string().max(200).optional(),
+  eventId: z.string().max(120).nullish(),
+  picks: z.record(z.string(), z.array(z.string())).optional(),
+  note: z.string().trim().max(4000).optional(),
   decisionLabel: z.string().trim().max(300).optional(),
   comment: z.string().trim().max(4000).optional(),
-  // 乐观并发锁：携带阅读时的 item version，过期则 409 拒绝
   version: z.number().int().min(0).optional(),
 });
 
+/**
+ * 管理员端回复 Bot 待拍板项：同时支持 v4 `{ botId, itemUid, version, eventId, picks, note }`
+ * 与过渡期旧前端入参 `{ botId, itemNumber, itemUid?, decisionLabel?, comment?, version? }`，内部统一走 `submitBotItemDecision`。
+ */
 export async function replyOrcaBotItem(
   client: DbClient,
   user: OrcaActor,
   rawInput: z.input<typeof replyBotItemSchema>,
   opts: { wakeFetch?: typeof fetch } = {},
-): Promise<{ commandId: string; botId: string; itemNumber: number }> {
+): Promise<{ commandId: string; botId: string; itemNumber: number; itemUid: string; sessionId: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `reply_bot_item:${rawInput.botId}:${rawInput.itemNumber}`);
+  await assertOrcaAdmin(client, user, `reply_bot_item:${rawInput.botId}:${rawInput.itemUid ?? rawInput.itemNumber ?? ""}`);
 
   const parsed = replyBotItemSchema.safeParse(rawInput);
   if (!parsed.success) {
     throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "拍板参数不正确");
   }
   const v = parsed.data;
-  if (!v.decisionLabel && !v.comment) {
-    throw new OrcaPluginError(400, "invalid_payload", "请至少选择一个决策选项或填写回复内容");
+
+  // 新协议直接转调统一入口
+  if (v.picks !== undefined && v.itemUid && v.version !== undefined) {
+    const res = await submitBotItemDecision(
+      client,
+      user,
+      {
+        botId: v.botId,
+        itemUid: v.itemUid,
+        version: v.version,
+        eventId: v.eventId,
+        picks: v.picks,
+        note: v.note ?? v.comment,
+        via: { kind: "admin" },
+      },
+      opts,
+    );
+    return {
+      commandId: res.commandId,
+      botId: res.botId,
+      itemNumber: res.itemNumber ?? v.itemNumber ?? 0,
+      itemUid: res.itemUid,
+      sessionId: res.sessionId,
+    };
   }
 
-  const bot = await client.orcaBot.findUnique({
-    where: { id: v.botId },
-    include: { host: { select: { id: true, nodeId: true, orcaHostId: true, name: true, kind: true } } },
-  });
-  if (!bot) throw new OrcaPluginError(404, "not_found", "Orca 专职 Bot 不存在");
-
+  // 过渡兼容：按 itemUid 或 itemNumber 定位事项，把旧 decisionLabel/comment 归一成 picks/note
   const item = await client.orcaBotItem.findFirst({
-    where: { botId: bot.id, OR: [{ number: v.itemNumber }, ...(v.itemUid ? [{ uid: v.itemUid }] : [])] },
-    select: { uid: true, version: true, status: true },
+    where: {
+      botId: v.botId,
+      OR: [
+        ...(v.itemUid ? [{ uid: v.itemUid }] : []),
+        ...(v.itemNumber ? [{ number: v.itemNumber }] : []),
+      ],
+    },
   });
-  // 乐观锁：版本不匹配说明工作项已被更新（同步或其他管理员已拍板）
-  if (v.version !== undefined && item && item.version !== v.version) {
-    throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
+  if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不存在");
+
+  const set = normalizeDecision(item.questionJson);
+  const picks: Record<string, string[]> = {};
+  let note = v.note ?? v.comment ?? "";
+  if (v.decisionLabel) {
+    const matchedQ = set?.questions.find((q) => q.options.some((o) => o.label === v.decisionLabel));
+    if (matchedQ) {
+      picks[matchedQ.id] = [v.decisionLabel];
+    } else {
+      note = [v.decisionLabel, note].filter(Boolean).join("\n\n");
+    }
   }
 
-  const finalComment = sanitizeOrcaText(
-    [v.decisionLabel ? `选择方案：${v.decisionLabel}` : "", v.comment || ""].filter(Boolean).join("\n\n"),
-  );
-
-  const cmd = await enqueueOrcaCommand(client, {
-    nodeId: bot.host.nodeId,
-    targetInstanceId: (await resolveCommandTarget(client, { botId: bot.id })).instanceId,
-    hostId: bot.host.id,
-    commandType: "bot_item.reply",
-    payload: {
-      botId: bot.id,
-      orcaBotId: bot.orcaBotId,
-      botName: bot.name,
-      itemNumber: v.itemNumber,
-      itemUid: v.itemUid ?? null,
-      botItemUid: v.itemUid ?? item?.uid ?? null,
-      expectedVersion: item?.version ?? v.version ?? null,
-      decisionLabel: v.decisionLabel ? sanitizeOrcaText(v.decisionLabel) : null,
-      comment: finalComment,
-      // body 与 comment 同文：旧桥只读 body/text/message/decision，绝不能让决策正文在任何桥版本上被静默丢弃
-      body: finalComment,
-      // 待拍板（needs-you）事项被答复后恢复推进
-      ...(item && itemStatusKey(item.status) === "needs_you" ? { status: "in-progress" } : {}),
-      repliedByName: user.name ?? "管理员",
+  const res = await submitBotItemDecision(
+    client,
+    user,
+    {
+      botId: v.botId,
+      itemUid: item.uid,
+      version: v.version ?? item.version,
+      ...(v.eventId !== undefined ? { eventId: v.eventId } : {}),
+      picks,
+      note: note || undefined,
+      via: { kind: "admin" },
     },
-    requestedById: user.id,
-    wakeFetch: opts.wakeFetch,
-  });
-
-  await audit(client, {
-    entityType: "orca_bot",
-    entityId: bot.id,
-    action: "reply_item",
-    detail: `跨端回复 Bot「${bot.name}」待拍板项 #${v.itemNumber}${v.decisionLabel ? `（${v.decisionLabel.slice(0, 60)}）` : ""}`,
-    userId: user.id,
-  });
-
-  return { commandId: cmd.id, botId: bot.id, itemNumber: v.itemNumber };
+    opts,
+  );
+  return {
+    commandId: res.commandId,
+    botId: res.botId,
+    itemNumber: res.itemNumber ?? v.itemNumber ?? 0,
+    itemUid: res.itemUid,
+    sessionId: res.sessionId,
+  };
 }
 
 // ── 3. 会话一键转为 OA 开发任务（并双向关联 sourceSessionId） ──
@@ -660,6 +957,9 @@ export async function handleSessionOrItemCommandComplete(
     id: string;
     commandType: string;
     sessionId: string | null;
+    targetInstanceId?: string | null;
+    projectId?: string | null;
+    taskId?: string | null;
     payloadJson: string;
     host: { id: string; hostKey: string } | null;
   },
@@ -667,7 +967,7 @@ export async function handleSessionOrItemCommandComplete(
 ) {
   const payload = safeJsonObject(cmd.payloadJson) ?? {};
 
-  // 1) Bot Item 拍板完成：更新 activeItemsJson 快照
+  // 1) Bot Item 拍板完成：刷新 native OrcaBotItem 与 activeItemsJson 快照（不再存选项）并推送实时事件
   if (cmd.commandType === "bot_item.reply") {
     const botId = typeof payload.botId === "string" ? payload.botId : null;
     // 桥端执行成功后回传的最新工作项快照：立即刷新 native OrcaBotItem 与 Bot 活跃列表，不必等下一轮同步
@@ -682,32 +982,100 @@ export async function handleSessionOrItemCommandComplete(
       }
     }
     if (botId && Array.isArray(rawResult.activeItems)) {
-      const sanitizedItems = rawResult.activeItems.slice(0, 100).map((it: unknown) => {
-        const o = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
-        return {
-          uid: typeof o.uid === "string" ? o.uid : "",
-          number: typeof o.number === "number" ? o.number : null,
-          title: sanitizeOrcaText(typeof o.title === "string" ? o.title : "未命名事项"),
-          status: typeof o.status === "string" ? o.status : "in_progress",
-          gist: sanitizeOrcaOptional(typeof o.gist === "string" ? o.gist : null),
-          questionText: sanitizeOrcaOptional(typeof o.questionText === "string" ? o.questionText : null),
-          decisions: Array.isArray(o.decisions)
-            ? o.decisions.slice(0, 12).map((d: unknown) => {
-                const dd = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
-                return {
-                  label: sanitizeOrcaText(typeof dd.label === "string" ? dd.label : ""),
-                  description: sanitizeOrcaOptional(typeof dd.description === "string" ? dd.description : null),
-                  recommended: dd.recommended === true,
-                };
-              })
-            : [],
-          updatedAt: typeof o.updatedAt === "string" ? o.updatedAt : new Date().toISOString(),
-        };
-      });
+      const sanitizedItems = rawResult.activeItems
+        .slice(0, 100)
+        .filter((it: unknown) => {
+          const o = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
+          return !isClosedItemStatus(typeof o.status === "string" ? o.status : "in_progress", typeof o.closedAt === "string" ? o.closedAt : null);
+        })
+        .map((it: unknown) => {
+          const o = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;
+          return {
+            uid: typeof o.uid === "string" ? o.uid : "",
+            number: typeof o.number === "number" ? o.number : null,
+            title: sanitizeOrcaText(typeof o.title === "string" ? o.title : "未命名事项"),
+            status: typeof o.status === "string" ? o.status : "in_progress",
+            gist: sanitizeOrcaOptional(typeof o.gist === "string" ? o.gist : null),
+            updatedAt: typeof o.updatedAt === "string" ? o.updatedAt : new Date().toISOString(),
+          };
+        });
       await client.orcaBot.update({
         where: { id: botId },
         data: { activeItemsJson: JSON.stringify(sanitizedItems), lastSyncedAt: new Date() },
       });
+    }
+    if (cmd.sessionId) {
+      const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, state: true, sharedProjectId: true } });
+      if (s) await publishSessionUpdated(client, s.id, s.state, s.sharedProjectId);
+    } else {
+      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "updated", null);
+    }
+    return;
+  }
+
+  // 1.5) Bot 新话题完成：自动创建/定位 OrcaSession 并回填关联任务 OrcaTaskLink
+  if (cmd.commandType === "bot.start_topic") {
+    const returnedOrcaSessionId =
+      typeof rawResult.orcaSessionId === "string" && rawResult.orcaSessionId.trim()
+        ? rawResult.orcaSessionId.trim()
+        : typeof rawResult.chatId === "string" && rawResult.chatId.trim()
+          ? rawResult.chatId.trim()
+          : null;
+    const botItemUid =
+      typeof rawResult.botItemUid === "string" && rawResult.botItemUid.trim()
+        ? rawResult.botItemUid.trim()
+        : null;
+    const home = await resolveCommandSessionHome(client, cmd);
+    let sessionId = cmd.sessionId;
+    if (returnedOrcaSessionId && home.host) {
+      const botId = typeof payload.botId === "string" ? payload.botId : null;
+      const orcaBotId = typeof payload.orcaBotId === "string" ? payload.orcaBotId : null;
+      const subject = typeof payload.subject === "string" && payload.subject.trim() ? payload.subject.trim() : "新话题";
+      const lastAsked =
+        typeof payload.instruction === "string" && payload.instruction.trim()
+          ? payload.instruction.trim()
+          : typeof payload.body === "string"
+            ? payload.body
+            : null;
+      const lastSaid =
+        typeof rawResult.replyText === "string" && rawResult.replyText.trim()
+          ? rawResult.replyText.trim()
+          : typeof rawResult.lastSaid === "string" && rawResult.lastSaid.trim()
+            ? rawResult.lastSaid.trim()
+            : null;
+      const upserted = await upsertIncrementalSession(
+        client,
+        home.host,
+        {
+          orcaSessionId: returnedOrcaSessionId,
+          sessionKind: "bot_chat",
+          botId,
+          orcaBotId,
+          title: subject,
+          state: "working",
+          lastAsked,
+          ...(lastSaid ? { lastSaid } : {}),
+        },
+        new Date(),
+        { instanceId: home.instanceId },
+      );
+      sessionId = upserted.id;
+      if (typeof payload.orcaProjectRefId === "string" && payload.orcaProjectRefId) {
+        await client.orcaSession.updateMany({
+          where: { id: upserted.id, orcaProjectRefId: null },
+          data: { orcaProjectRefId: payload.orcaProjectRefId },
+        });
+      }
+      await client.orcaCommand.update({
+        where: { id: cmd.id },
+        data: { sessionId: upserted.id },
+      });
+    }
+    if (sessionId || botItemUid) {
+      await backfillTaskLinksForCommand(client, cmd.id, { sessionId, botItemUid });
+    }
+    if (sessionId) {
+      await publishSessionUpdated(client, sessionId, "working", null);
     }
     return;
   }
@@ -829,6 +1197,7 @@ export async function handleSessionOrItemCommandComplete(
     }
 
     if (syncedSessionId) {
+      await backfillTaskLinksForCommand(client, cmd.id, { sessionId: syncedSessionId });
       const s = await client.orcaSession.findUnique({ where: { id: syncedSessionId }, select: { sharedProjectId: true, state: true } });
       await publishSessionUpdated(client, syncedSessionId, s?.state ?? "waiting", s?.sharedProjectId ?? null);
     }
@@ -841,13 +1210,43 @@ export async function handleSessionOrItemCommandFail(
   errorMessage: string,
 ) {
   const payload = safeJsonObject(cmd.payloadJson) ?? {};
+  const cleanErr = sanitizeOrcaText(errorMessage).slice(0, 500);
   if (cmd.sessionId) {
-    const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, sharedProjectId: true } });
+    const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, sharedProjectId: true, state: true } });
     if (s) {
-      await client.orcaSession.update({ where: { id: s.id }, data: { state: "waiting" } });
-      await publishSessionUpdated(client, s.id, "waiting", s.sharedProjectId);
+      const nextState = cmd.commandType === "session.send_message" ? "waiting" : s.state;
+      if (nextState !== s.state) {
+        await client.orcaSession.update({ where: { id: s.id }, data: { state: nextState } });
+      }
+      await publishSessionUpdated(client, s.id, nextState, s.sharedProjectId);
+    }
+  } else if (cmd.commandType === "bot_item.reply") {
+    // 即使事项未匹配到已入库会话，也要广播实时事件，确保管理端拍板卡 100% 感知失败
+    const chatOrcaId = typeof payload.chatOrcaSessionId === "string" ? payload.chatOrcaSessionId : null;
+    const fallbackSession = chatOrcaId
+      ? await client.orcaSession.findFirst({ where: { orcaSessionId: chatOrcaId }, select: { id: true, state: true, sharedProjectId: true } })
+      : null;
+    if (fallbackSession) {
+      await publishSessionUpdated(client, fallbackSession.id, fallbackSession.state, fallbackSession.sharedProjectId);
+    } else {
+      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "failed", null);
     }
   }
+
+  // BOT_LED / 任务侧拍板送达失败：同步发布 orca.run.updated，使任务详情实时显示失败原因
+  if (cmd.commandType === "bot_item.reply") {
+    const runId = typeof payload.runId === "string" ? payload.runId : null;
+    const taskId = typeof payload.taskId === "string" ? payload.taskId : null;
+    const run = runId
+      ? await client.taskOrcaRun.findUnique({ where: { id: runId }, select: { taskId: true, projectId: true, status: true } })
+      : taskId
+        ? await client.taskOrcaRun.findUnique({ where: { taskId }, select: { taskId: true, projectId: true, status: true } })
+        : null;
+    if (run) {
+      await publishTaskRunEvent(client, run.taskId, run.projectId, run.status, `拍板送达失败：${cleanErr}`);
+    }
+  }
+
   if (
     cmd.commandType === "session.send_message" &&
     payload.mode === "im_thread" &&
@@ -864,6 +1263,6 @@ export async function handleSessionOrItemCommandFail(
       alwaysBroadcast: true,
     });
     // 在日志中保留脱敏错误，不向群聊刷屏
-    void sanitizeOrcaText(errorMessage);
+    void cleanErr;
   }
 }

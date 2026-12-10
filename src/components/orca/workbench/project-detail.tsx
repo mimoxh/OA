@@ -4,22 +4,13 @@ import { useMemo, useState } from "react";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/tabs";
-import { useAction } from "@/components/ui/use-action";
-import { decideProjectSuggestionAction, renameLogicalProjectAction } from "@/app/(app)/orca/actions";
-import type { BotRow, LogicalProjectDetail as Detail, LogicalProjectRow, LogicalSetupRow, LogicalWorktreeRow } from "@/lib/orca/v3/dto";
+import type { BotRow, LogicalProjectDetail as Detail, LogicalSetupRow, LogicalWorktreeRow } from "@/lib/orca/v3/dto";
 import { PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
 import { Chip, ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { useOrcaNav } from "./use-orca-nav";
-import {
-  BindLogicalProjectDialog,
-  CreateCheckoutDialog,
-  LaunchWorkspaceDialog,
-  NewTopicDialog,
-} from "./dialogs";
-import { LaunchAgentInWorktreeDialog, MergeProjectDialog, SplitSetupDialog } from "./project-detail-dialogs";
+import { BindLogicalProjectDialog, NewTopicDialog } from "./dialogs";
 import type { WorkbenchOptions } from "./orca-workbench";
 
 const STALE_MS = 14 * 24 * 3600_000;
@@ -84,15 +75,7 @@ function WorktreeNode({
   );
 }
 
-function SetupWorktreeTree({
-  setup,
-  projectId,
-  onMutated,
-}: {
-  setup: LogicalSetupRow;
-  projectId: string;
-  onMutated: () => void;
-}) {
+function SetupWorktreeTree({ setup }: { setup: LogicalSetupRow }) {
   const [showStale, setShowStale] = useState(false);
   const childMap = useMemo(() => {
     const m = new Map<string, LogicalWorktreeRow[]>();
@@ -177,8 +160,6 @@ function SetupWorktreeTree({
       ) : wt.source ? (
         <span className="max-w-[180px] truncate text-[11.5px] text-ink-4">{wt.source.label}</span>
       ) : null}
-      <span className="flex-1" />
-      <LaunchAgentInWorktreeDialog projectId={projectId} setup={setup} worktree={wt} onDone={onMutated} />
     </div>
   );
 
@@ -246,12 +227,8 @@ export function ProjectDetail({
 }) {
   const { go } = useOrcaNav();
   const res = useOrcaResource<Detail>(`/api/orca/projects/logical/${encodeURIComponent(projectId)}`, { refreshMs: 30_000 });
-  const projectsRes = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 60_000, unwrapKey: "projects" });
-  const { run, pending } = useAction();
   const [hostFilter, setHostFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"tree" | "matrix">("tree");
-  const [renaming, setRenaming] = useState(false);
-  const [renameTo, setRenameTo] = useState("");
   const [showAllBranches, setShowAllBranches] = useState(false);
 
   const d = res.data;
@@ -267,15 +244,10 @@ export function ProjectDetail({
   if (!d) return null;
 
   const cat = PROJECT_CATEGORY_META[d.category] ?? { label: d.category, color: "gray" as const };
-  const mergeCandidates = (projectsRes.data ?? []).filter((p) => p.id !== d.id).map((p) => ({ id: p.id, displayName: p.displayName }));
   const boundProjectIds = new Set(d.boundProjects.map((b) => b.projectId));
   // 交由 Bot 处理：优先该逻辑项目绑定的 OA 项目上挂载的主责 Bot，其次任一挂载 Bot
   const mountedBots = bots.filter((b) => b.mountedProjects?.some((mp) => boundProjectIds.has(mp.projectId)));
   const leadBot = mountedBots.find((b) => b.mountedProjects.some((mp) => boundProjectIds.has(mp.projectId) && mp.isPrimary)) ?? mountedBots[0] ?? null;
-
-  const doRename = () => {
-    void run(() => renameLogicalProjectAction(d.id, renameTo.trim() || null), { success: "已重命名项目", refresh: false, onSuccess: () => { setRenaming(false); refresh(); } });
-  };
 
   return (
     <div className="space-y-5" data-orca-project-detail>
@@ -305,34 +277,8 @@ export function ProjectDetail({
           {d.boundProjects.length === 0 && (
             <BindProjectButtonGroup project={d} bots={bots} oaProjects={options.projects} onDone={refresh} />
           )}
-          <span className="mx-1 h-3.5 w-px bg-line" />
-          {!renaming ? (
-            <Button size="xs" variant="ghost" onClick={() => { setRenaming(true); setRenameTo(d.displayName); }}>重命名项目</Button>
-          ) : (
-            <span className="inline-flex items-center gap-1.5">
-              <Input value={renameTo} onChange={(e) => setRenameTo(e.target.value)} className="h-7 w-44 text-[12px]" />
-              <Button size="xs" variant="primary" loading={pending} onClick={doRename}>保存</Button>
-              <Button size="xs" variant="ghost" onClick={() => setRenaming(false)}>取消</Button>
-            </span>
-          )}
-          {d.setups.length > 1 && <SplitSetupDialog project={d} onDone={refresh} />}
-          {mergeCandidates.length > 0 && <MergeProjectDialog project={d} candidates={mergeCandidates} onDone={refresh} />}
         </div>
       </div>
-
-      {d.pendingSuggestions.length > 0 && (
-        <div className="space-y-2 rounded-[9px] border border-line p-3">
-          <div className="text-[12.5px] font-medium text-ink-2">待确认归并建议</div>
-          {d.pendingSuggestions.map((sg) => (
-            <div key={sg.id} className="flex flex-wrap items-center gap-2 text-[12.5px]">
-              <span className="text-ink">{sg.a.displayName}{sg.a.instanceName ? ` @ ${sg.a.instanceName}` : ""} ⇋ {sg.b.displayName}{sg.b.instanceName ? ` @ ${sg.b.instanceName}` : ""}</span>
-              {sg.reason && <span className="text-ink-3">{sg.reason}</span>}
-              <Button size="xs" variant="primary" loading={pending} onClick={() => void run(() => decideProjectSuggestionAction(sg.id, "ACCEPT"), { success: "已确认合并", refresh: false, onSuccess: refresh })}>确认合并</Button>
-              <Button size="xs" loading={pending} onClick={() => void run(() => decideProjectSuggestionAction(sg.id, "IGNORE"), { success: "已忽略", refresh: false, onSuccess: refresh })}>忽略</Button>
-            </div>
-          ))}
-        </div>
-      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
@@ -390,40 +336,19 @@ export function ProjectDetail({
               <div className="border-b border-line">
                 <SetupBar setup={setup} />
               </div>
-              <SetupWorktreeTree setup={setup} projectId={d.id} onMutated={refresh} />
+              <SetupWorktreeTree setup={setup} />
               <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2">
-                <LaunchWorkspaceDialog projectId={d.id} setup={setup} onDone={refresh} />
                 <NewTopicDialog
                   botId={leadBot?.id}
                   botName={leadBot?.name}
                   instanceName={setup.instanceName}
                   projects={options.projects}
-                  instances={[{ id: setup.instanceId, name: setup.instanceName }]}
-                  presetInstanceId={setup.instanceId}
                   bots={bots.map((b) => ({ id: b.id, name: b.name, roleTag: b.roleTag }))}
                   onDone={refresh}
                   trigger={<Button size="xs">交由 Bot 处理</Button>}
                 />
                 <span className="text-[11.5px] text-ink-4">最近活动 {fmtRelative(setup.worktrees[0]?.lastActivityAt ?? null)}</span>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {d.instancesWithoutCheckout.filter((i) => i.online).length > 0 && (
-        <div className="space-y-1.5">
-          {d.instancesWithoutCheckout.filter((i) => i.online).map((i) => (
-            <div key={i.id} className="flex items-center gap-2 text-[12.5px] text-ink-3">
-              <Dot color="gray" />
-              <span>{i.name} 尚未建立检出</span>
-              <CreateCheckoutDialog
-                projectId={d.id}
-                instanceId={i.id}
-                instanceName={i.name}
-                cloneUrl={d.remote.primary?.label ? `https://${d.remote.primary.label.replace(/^github:/, "github.com/")}.git` : ""}
-                onDone={refresh}
-              />
             </div>
           ))}
         </div>

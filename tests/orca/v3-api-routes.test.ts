@@ -22,18 +22,12 @@ let getOverview: typeof import("@/app/api/orca/overview/route").GET;
 let getProjects: typeof import("@/app/api/orca/projects/route").GET;
 let getProjectDetail: typeof import("@/app/api/orca/projects/logical/[id]/route").GET;
 let getBots: typeof import("@/app/api/orca/bots/route").GET;
-let getHosts: typeof import("@/app/api/orca/hosts/route").GET;
 let getSessions: typeof import("@/app/api/orca/sessions/route").GET;
-let postWorkerStop: typeof import("@/app/api/orca/workers/[dispatchId]/stop/route").POST;
-let getWorkers: typeof import("@/app/api/orca/workers/route").GET;
-let getWorker: typeof import("@/app/api/orca/workers/[dispatchId]/route").GET;
-let getRuns: typeof import("@/app/api/orca/runs/route").GET;
 let getBotDetail: typeof import("@/app/api/orca/bots/[id]/route").GET;
+let getBotChats: typeof import("@/app/api/orca/bots/[id]/chats/route").GET;
+let getUsage: typeof import("@/app/api/orca/usage/route").GET;
 let getDispatchOptions: typeof import("@/app/api/orca/projects/[projectId]/dispatch-options/route").GET;
 let postBotTopic: typeof import("@/app/api/orca/bots/[id]/topics/route").POST;
-let postCheckout: typeof import("@/app/api/orca/projects/logical/[id]/checkouts/route").POST;
-let postWorkspace: typeof import("@/app/api/orca/projects/logical/[id]/workspaces/route").POST;
-let postWorkerSend: typeof import("@/app/api/orca/workers/[dispatchId]/send/route").POST;
 let postBindLogical: typeof import("@/app/api/orca/projects/logical/[id]/bind/route").POST;
 
 function makeUser(id: string, permissions: string[], superAdmin: boolean, scope: "ALL" | "SELF" = "SELF"): CurrentUser {
@@ -51,18 +45,12 @@ async function bootFresh() {
   ({ GET: getProjects } = await import("@/app/api/orca/projects/route"));
   ({ GET: getProjectDetail } = await import("@/app/api/orca/projects/logical/[id]/route"));
   ({ GET: getBots } = await import("@/app/api/orca/bots/route"));
-  ({ GET: getHosts } = await import("@/app/api/orca/hosts/route"));
   ({ GET: getSessions } = await import("@/app/api/orca/sessions/route"));
-  ({ POST: postWorkerStop } = await import("@/app/api/orca/workers/[dispatchId]/stop/route"));
-  ({ GET: getWorkers } = await import("@/app/api/orca/workers/route"));
-  ({ GET: getWorker } = await import("@/app/api/orca/workers/[dispatchId]/route"));
-  ({ GET: getRuns } = await import("@/app/api/orca/runs/route"));
   ({ GET: getBotDetail } = await import("@/app/api/orca/bots/[id]/route"));
+  ({ GET: getBotChats } = await import("@/app/api/orca/bots/[id]/chats/route"));
+  ({ GET: getUsage } = await import("@/app/api/orca/usage/route"));
   ({ GET: getDispatchOptions } = await import("@/app/api/orca/projects/[projectId]/dispatch-options/route"));
   ({ POST: postBotTopic } = await import("@/app/api/orca/bots/[id]/topics/route"));
-  ({ POST: postCheckout } = await import("@/app/api/orca/projects/logical/[id]/checkouts/route"));
-  ({ POST: postWorkspace } = await import("@/app/api/orca/projects/logical/[id]/workspaces/route"));
-  ({ POST: postWorkerSend } = await import("@/app/api/orca/workers/[dispatchId]/send/route"));
   ({ POST: postBindLogical } = await import("@/app/api/orca/projects/logical/[id]/bind/route"));
   await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
   const suffix = Math.random().toString(36).slice(2, 8);
@@ -94,7 +82,7 @@ describe("orca v3 API routes", () => {
     assert.equal(ov.counts.bots, 4);
     assert.equal(ov.counts.sessions, 68);
     assert.ok(ov.attention.some((x: { kind?: string }) => x.kind === "needs_you"));
-    assert.ok(ov.attention.some((x: { kind?: string }) => x.kind === "host_offline" || x.kind === "dir_missing" || x.kind === "merge_suggestion") || ov.counts.deadPeerLinks === 1);
+    assert.ok(ov.attention.every((x: { source?: string }) => x.source === "bot_item" || x.source === "oa_task"));
 
     const lp = await (await getProjects()).json();
     assert.equal(lp.projects.length, 19);
@@ -111,9 +99,8 @@ describe("orca v3 API routes", () => {
     assert.equal(bots.bots.length, 4);
     assert.ok(bots.bots.every((b: { deploymentInstance?: { name?: string } }) => b.deploymentInstance?.name === "MimoDesktop"));
 
-    const hosts = await (await getHosts()).json();
-    assert.equal(hosts.instances.length, 2);
-    assert.ok(hosts.peerLinks.some((l: { reachable: boolean; peerInstanceId: string | null }) => !l.reachable && l.peerInstanceId === null));
+    const usage = await (await getUsage()).json();
+    assert.ok(Array.isArray(usage.providers));
 
     const sessions = await (await getSessions(new NextRequest("http://x/api/orca/sessions"))).json();
     assert.ok(sessions.items.length <= 40);
@@ -137,16 +124,14 @@ describe("orca v3 API routes", () => {
     const ovText = JSON.stringify(await ovRes.json());
     assert.doesNotMatch(ovText, /\/Users\/|C:\\|D:\\|localPath/i);
     assert.ok(!ovText.includes("PENDING_ITEM_CANARY"));
-    // 8 个管理端点全部 403 forbidden
+    // 管理端点全部 403 forbidden
     const forbiddenResponses = [
       await getProjects(),
       await getProjectDetail(new NextRequest(`http://x/api/orca/projects/logical/${setup.projectId}`), { params: Promise.resolve({ id: setup.projectId! }) }),
       await getBots(new NextRequest("http://x/api/orca/bots")),
       await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) }),
-      await getHosts(),
-      await getRuns(),
-      await getWorkers(new NextRequest("http://x/api/orca/workers")),
-      await getWorker(new NextRequest(`http://x/api/orca/workers/${worker.dispatchId}`), { params: Promise.resolve({ dispatchId: worker.dispatchId }) }),
+      await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) }),
+      await getUsage(),
     ];
     for (const r of forbiddenResponses) {
       assert.equal(r.status, 403);
@@ -157,20 +142,22 @@ describe("orca v3 API routes", () => {
     const deniedCount = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
     assert.ok(deniedCount > 0, "member 403 必须落 denied 审计");
     // member 写操作 403
-    const denied = await postWorkerStop(new NextRequest(`http://x/api/orca/workers/${worker.dispatchId}/stop`, { method: "POST", body: "{}" }), { params: Promise.resolve({ dispatchId: worker.dispatchId }) });
+    const denied = await postBotTopic(new NextRequest(`http://x/api/orca/bots/${bot.id}/topics`, { method: "POST", body: JSON.stringify({ subject: "x", body: "y" }) }), { params: Promise.resolve({ id: bot.id }) });
     assert.equal(denied.status, 403);
+    void worker;
 
     currentUser = admin;
     const adminBots = await (await getBots(new NextRequest("http://x/api/orca/bots"))).json();
     const adminBot = adminBots.bots.find((x: { id: string }) => x.id === bot.id);
     assert.equal(adminBot.chatCount, 9);
-    assert.ok(JSON.stringify(adminBot.activeItems).includes("PENDING_ITEM_CANARY"));
-    const beforeAudit = await db.auditLog.count({ where: { action: "worker_stop" } });
-    const ok = await postWorkerStop(new NextRequest(`http://x/api/orca/workers/${worker.dispatchId}/stop`, { method: "POST", body: "{}" }), { params: Promise.resolve({ dispatchId: worker.dispatchId }) });
+    assert.equal("activeItems" in adminBot, false, "v4 listV3Bots 列表不再带 activeItems 冗余载荷");
+    assert.ok(typeof adminBot.pendingDecisionCount === "number");
+    const beforeAudit = await db.auditLog.count({ where: { action: "bot_start_topic" } });
+    const ok = await postBotTopic(new NextRequest(`http://x/api/orca/bots/${bot.id}/topics`, { method: "POST", body: JSON.stringify({ subject: "测试", body: "发起新话题" }) }), { params: Promise.resolve({ id: bot.id }) });
     assert.equal(ok.status, 200);
     const body = await ok.json();
     assert.equal(body.queued, true);
-    assert.ok((await db.auditLog.count({ where: { action: "worker_stop" } })) > beforeAudit);
+    assert.ok((await db.auditLog.count({ where: { action: "bot_start_topic" } })) > beforeAudit);
   });
 
 
@@ -297,7 +284,7 @@ describe("orca v3 API routes", () => {
     }
   });
 
-  it("admin workers list filters and enrichment fields; member 403 on all of them", async () => {
+  it("admin bot detail and chats return open items and grouped chats; member 403", async () => {
     const { admin, member, memberDb } = await boot();
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
@@ -306,31 +293,13 @@ describe("orca v3 API routes", () => {
     await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id } });
     const task = await db.task.create({ data: { projectId: project.id, reporterId: memberDb.id, title: "visible task", no: 1 } });
     const session = await db.orcaSession.create({ data: { sessionKey: `visible-${project.id}`, orcaSessionId: `visible-os-${project.id}`, hostId: (await db.orcaHost.findFirstOrThrow()).id, botId: bot.id, title: "VISIBLE_CANARY session", sharedProjectId: project.id, sharedAt: new Date(), instanceId: setup.instanceId, hostSetupId: setup.id } });
-    await db.orcaWorker.create({ data: { dispatchId: "visible-dispatch", state: "running", title: "VISIBLE_CANARY worker", hostSetupId: setup.id, orcaSessionId: session.orcaSessionId, originInstanceId: setup.instanceId, executorInstanceId: setup.instanceId } });
     const run = await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: project.id, targetRepoId: setup.legacyRepoId!, assignedBotId: bot.id, baseBranch: "main", status: "DEVELOPING", remoteDispatchId: "visible-dispatch", sourceSessionId: session.id } });
     await db.orcaBotItem.create({ data: { botId: bot.id, uid: "visible-item", title: "VISIBLE_CANARY item", status: "needs_you" } });
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: "visible-item" } });
     currentUser = member;
-    assert.equal((await getWorkers(new NextRequest("http://x/api/orca/workers"))).status, 403);
-    assert.equal((await getWorker(new NextRequest("http://x/api/orca/workers/visible-dispatch"), { params: Promise.resolve({ dispatchId: "visible-dispatch" }) })).status, 403);
-    assert.equal((await getRuns()).status, 403);
     assert.equal((await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).status, 403);
-    // admin：过滤与丰富化字段
+    assert.equal((await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) })).status, 403);
     currentUser = admin;
-    const filtered = await (await getWorkers(new NextRequest(`http://x/api/orca/workers?q=${encodeURIComponent("VISIBLE_CANARY")}`))).json();
-    assert.equal(filtered.workers.length, 1);
-    const w0 = filtered.workers[0];
-    assert.equal(w0.dispatchId, "visible-dispatch");
-    assert.ok("crossMachine" in w0 && "cachedOffline" in w0 && "durationMs" in w0);
-    assert.ok(w0.task && w0.task.id === task.id, "worker 应关联到 OA 任务");
-    assert.ok(w0.sessionId, "worker 应解析出 sessionId 深链");
-    const byState = await (await getWorkers(new NextRequest("http://x/api/orca/workers?state=running"))).json();
-    assert.ok(byState.workers.every((w: { state: string }) => w.state === "running"));
-    const detail = await (await getWorker(new NextRequest("http://x/api/orca/workers/visible-dispatch"), { params: Promise.resolve({ dispatchId: "visible-dispatch" }) })).json();
-    assert.ok(Array.isArray(detail.retryChain));
-    assert.ok("canStop" in detail && "canRetry" in detail && "canSend" in detail);
-    // 追加指令对已结束 Worker 同样开放（orchestration send 不限状态）：受管 Worker canSend 恒为 true
-    assert.equal(detail.canSend, true);
     const botDetail = await (await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).json();
     assert.ok(JSON.stringify(botDetail).includes("visible-item"));
     const needYou = botDetail.itemsByStatus.needs_you ?? [];
@@ -338,14 +307,15 @@ describe("orca v3 API routes", () => {
     assert.equal(needYou[0].statusKey, "needs_you");
     assert.ok(Array.isArray(needYou[0].questions));
     assert.ok(Array.isArray(botDetail.chats.groups));
+    const botChats = await (await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) })).json();
+    assert.ok(Array.isArray(botChats.topics));
+    assert.ok(Array.isArray(botChats.groups));
   });
 
 
-  it("write routes validate input, report offline/unmanaged targets and audit admin actions", async () => {
+  it("write routes validate input, report offline targets and audit admin actions", async () => {
     const { admin } = await boot(); currentUser = admin;
     const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: { not: null } } });
-    const logical = await db.orcaProject.findFirstOrThrow({ where: { hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, take: 1 } } });
-    const setup = logical.hostSetups[0];
     const mkpost = (url:string, body:unknown)=>new NextRequest(url,{method:"POST",body:JSON.stringify(body)});
     const badTopic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{}),{params:Promise.resolve({id:bot.id})});
     assert.equal(badTopic.status,400);
@@ -353,17 +323,10 @@ describe("orca v3 API routes", () => {
     const topic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{subject:"s",body:"hello"}),{params:Promise.resolve({id:bot.id})});
     assert.equal(topic.status,200); assert.equal((await topic.json()).queued,true);
     assert.ok((await db.auditLog.count({ where: { action: "bot_start_topic" } }))>before);
-    const checkout = await postCheckout(mkpost(`http://x/api/orca/projects/logical/${logical.id}/checkouts`,{instanceId:"missing",cloneUrl:"https://github.com/x/y.git",destination:"x"}),{params:Promise.resolve({id:logical.id})});
-    assert.equal(checkout.status,409);
-    await db.orcaInstance.update({ where: { id: setup.instanceId }, data: { lastHeartbeatAt: new Date(Date.now()-10*60_000) } });
-    const workspace = await postWorkspace(mkpost(`http://x/api/orca/projects/logical/${logical.id}/workspaces`,{hostSetupId:setup.id,prompt:"build it"}),{params:Promise.resolve({id:logical.id})});
-    assert.equal(workspace.status,200);
-    const wjson=await workspace.json(); assert.equal(wjson.queued,true); assert.equal(wjson.hostOffline,true); assert.ok((wjson.message??"").includes("离线"));
-    const unmanagedWorker = await db.orcaWorker.create({ data: { dispatchId: `unmanaged-${Date.now()}`, state: "running", title: "unmanaged" } });
-    const stop = await postWorkerStop(mkpost(`http://x/api/orca/workers/${unmanagedWorker.dispatchId}/stop`,{}),{params:Promise.resolve({dispatchId:unmanagedWorker.dispatchId})});
-    assert.equal(stop.status,409);
-    const sendBad = await postWorkerSend(mkpost(`http://x/api/orca/workers/${unmanagedWorker.dispatchId}/send`,{}),{params:Promise.resolve({dispatchId:unmanagedWorker.dispatchId})});
-    assert.equal(sendBad.status,400);
+    await db.orcaInstance.update({ where: { id: bot.instanceId! }, data: { lastHeartbeatAt: new Date(Date.now()-10*60_000) } });
+    const offlineTopic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{subject:"offline",body:"queued offline"}),{params:Promise.resolve({id:bot.id})});
+    assert.equal(offlineTopic.status,200);
+    const wjson=await offlineTopic.json(); assert.equal(wjson.queued,true); assert.equal(wjson.hostOffline,true); assert.ok((wjson.message??"").includes("离线"));
   });
 
 
@@ -377,7 +340,7 @@ describe("orca v3 API routes", () => {
     currentUser = admin;
     await db.appSetting.update({ where: { key: "orca" }, data: { enabled: false } });
     try {
-      for (const res of [await getOverview(), await getProjects(), await getBots(new NextRequest("http://x/api/orca/bots")), await getHosts(), await getSessions(new NextRequest("http://x/api/orca/sessions"))]) {
+      for (const res of [await getOverview(), await getProjects(), await getBots(new NextRequest("http://x/api/orca/bots")), await getUsage(), await getSessions(new NextRequest("http://x/api/orca/sessions"))]) {
         assert.equal(res.status, 403);
         assert.equal((await res.json()).code, "plugin_disabled");
       }

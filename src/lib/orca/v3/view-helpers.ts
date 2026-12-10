@@ -1,4 +1,5 @@
 /** Orca v3 视图层共享纯 helper（不依赖 next/* 与数据库）。 */
+import { decisionToLegacyQuestions, normalizeDecision } from "./decision";
 
 export function arr(raw: string | null | undefined): unknown[] {
   if (!raw) return [];
@@ -35,26 +36,18 @@ export function itemStatusKey(status: string | null | undefined): string {
   return (ITEM_STATUS_BUCKETS as readonly string[]).includes(aliased) ? aliased : "in_progress";
 }
 
-type RawOption = { label?: unknown; description?: unknown; detail?: unknown; recommended?: unknown };
+/** 判断 Bot 工作项是否已关闭（done / canceled / closed 或有 closedAt）。 */
+export function isClosedItemStatus(status: string | null | undefined, closedAt?: Date | string | number | null): boolean {
+  if (closedAt) return true;
+  const raw = String(status ?? "").trim().toLowerCase();
+  if (raw === "closed") return true;
+  const key = itemStatusKey(status);
+  return key === "done" || key === "canceled";
+}
 
-/** 归一 Bot 工作项 questionJson：兼容 text/question 与 decisions/options。 */
+/** 归一 Bot 工作项 questionJson：经由 v4 统一 DecisionSet 还原真实子问题与选项。 */
 export function normalizeItemQuestions(questionJson: string | null | undefined): { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[] {
-  if (!questionJson) return [];
-  let q: Record<string, unknown> | null = null;
-  try { q = JSON.parse(questionJson) as Record<string, unknown>; } catch { return []; }
-  if (!q || typeof q !== "object") return [];
-  const rawOptions = (Array.isArray(q.decisions) ? q.decisions : Array.isArray(q.options) ? q.options : []) as RawOption[];
-  const text = typeof q.text === "string" && q.text.trim() ? q.text : typeof q.question === "string" && q.question.trim() ? q.question : "";
-  if (!text && !rawOptions.length) return [];
-  return [{
-    id: typeof q.id === "string" ? q.id : null,
-    text: text || "需要你拍板",
-    options: rawOptions.filter((o) => o && typeof o === "object").map((o) => ({
-      label: String(o.label ?? "选项"),
-      description: typeof o.description === "string" ? o.description : typeof o.detail === "string" ? o.detail : null,
-      recommended: o.recommended === true,
-    })),
-  }];
+  return decisionToLegacyQuestions(normalizeDecision(questionJson));
 }
 
 export const SETTLED_WORKER_STATES = ["succeeded", "failed", "canceled", "cancelled", "done", "completed", "settled", "stopped", "error", "aborted", "lost"] as const;

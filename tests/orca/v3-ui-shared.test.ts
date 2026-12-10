@@ -22,14 +22,14 @@ describe("orca v3 ui-shared 纯 helper", () => {
 
     assert.equal(parseOrcaNav({ tab: "nonsense" }).tab, "overview");
     assert.equal(parseOrcaNav({ tab: "repos" }).tab, "projects");
+    assert.equal(parseOrcaNav({ tab: "runs" }).tab, "overview");
+    assert.equal(parseOrcaNav({ tab: "hosts" }).tab, "overview");
     assert.equal(parseOrcaNav({}).tab, "overview");
 
     // 不属于该 tab 的对象参数被丢弃
-    assert.equal(buildOrcaHref({ tab: "projects", project: "p1", bot: "b1", item: "i1", worker: "w" }), "/orca?tab=projects&project=p1");
-    assert.equal(buildOrcaHref({ tab: "runs", worker: "d1", session: "s1" }), "/orca?tab=runs&worker=d1");
+    assert.equal(buildOrcaHref({ tab: "projects", project: "p1", bot: "b1", item: "i1" }), "/orca?tab=projects&project=p1");
     assert.equal(buildOrcaHref({ tab: "sessions", session: "s1", bot: "b" }), "/orca?tab=sessions&session=s1");
     assert.equal(buildOrcaHref({ tab: "overview", project: "p1" }), "/orca?tab=overview");
-    assert.equal(buildOrcaHref({ tab: "hosts" }), "/orca?tab=hosts");
   });
 
   it("projectMatchesFilter：别名/远端标签大小写不敏感命中；category/bound/agent 过滤", () => {

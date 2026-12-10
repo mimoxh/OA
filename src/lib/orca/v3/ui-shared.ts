@@ -4,9 +4,7 @@ export const ORCA_TABS = [
   { key: "overview", label: "总览", shortLabel: "总览" },
   { key: "projects", label: "项目", shortLabel: "项目" },
   { key: "bots", label: "Bot 工作台", shortLabel: "Bot" },
-  { key: "runs", label: "运行与派发", shortLabel: "运行" },
   { key: "sessions", label: "会话", shortLabel: "会话" },
-  { key: "hosts", label: "主机与连接", shortLabel: "主机" },
 ] as const;
 
 export const WORKER_ITEM_LINK_KINDS = ["dispatch", "worker"] as const;
@@ -22,13 +20,12 @@ export type OrcaNav = {
   project?: string;
   bot?: string;
   item?: string;
-  worker?: string;
   session?: string;
   q?: string;
 };
 
 const TAB_KEYS = new Set<string>(ORCA_TABS.map((t) => t.key));
-const LEGACY_TAB_MAP: Record<string, OrcaTab> = { repos: "projects" };
+const LEGACY_TAB_MAP: Record<string, OrcaTab> = { repos: "projects", runs: "overview", hosts: "overview" };
 
 type SearchParamInput = Record<string, string | string[] | undefined> | URLSearchParams;
 
@@ -42,21 +39,19 @@ export function parseOrcaNav(searchParams: SearchParamInput): OrcaNav {
   const rawTab = readParam(searchParams, "tab");
   const tab: OrcaTab = TAB_KEYS.has(rawTab) ? (rawTab as OrcaTab) : LEGACY_TAB_MAP[rawTab] ?? "overview";
   const nav: OrcaNav = { tab };
-  const pick = (key: "project" | "bot" | "item" | "worker" | "session" | "q") => {
+  const pick = (key: "project" | "bot" | "item" | "session" | "q") => {
     const v = readParam(searchParams, key);
     if (v) nav[key] = v;
   };
-  pick("project"); pick("bot"); pick("item"); pick("worker"); pick("session"); pick("q");
+  pick("project"); pick("bot"); pick("item"); pick("session"); pick("q");
   return nav;
 }
 
 const TAB_PARAMS: Record<OrcaTab, (keyof OrcaNav)[]> = {
   overview: ["q"],
   projects: ["project", "q"],
-  bots: ["bot", "item", "q"],
-  runs: ["worker", "q"],
+  bots: ["bot", "item", "session", "q"],
   sessions: ["session", "q"],
-  hosts: ["q"],
 };
 
 /** 生成 /orca 深链：规范参数顺序，丢弃不属于该 tab 的对象参数。 */
@@ -64,7 +59,7 @@ export function buildOrcaHref(nav: OrcaNav): string {
   const params = new URLSearchParams();
   params.set("tab", nav.tab);
   const allowed = TAB_PARAMS[nav.tab] ?? [];
-  for (const key of ["project", "bot", "item", "worker", "session", "q"] as const) {
+  for (const key of ["project", "bot", "item", "session", "q"] as const) {
     if (!allowed.includes(key)) continue;
     const v = nav[key];
     if (v) params.set(key, v);

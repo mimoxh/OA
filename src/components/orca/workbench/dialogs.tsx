@@ -7,8 +7,6 @@ import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input"
 import { useAction } from "@/components/ui/use-action";
 import {
   bindLogicalProjectAction,
-  createLogicalCheckoutAction,
-  launchLogicalWorkspaceAction,
   startBotTopicAction,
 } from "@/app/(app)/orca/actions";
 import type { LogicalSetupRow, BotRow } from "@/lib/orca/v3/dto";
@@ -199,154 +197,13 @@ export function BindLogicalProjectDialog({
   );
 }
 
-/** 在此主机建立检出。 */
-export function CreateCheckoutDialog({
-  projectId,
-  instanceId,
-  instanceName,
-  cloneUrl,
-  onDone,
-}: {
-  projectId: string;
-  instanceId: string;
-  instanceName: string;
-  cloneUrl: string;
-  onDone: () => void;
-}) {
-  const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
-  const [url, setUrl] = useState(cloneUrl);
-  const [destination, setDestination] = useState("");
-  const [folderName, setFolderName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = () => {
-    setError(null);
-    void run(() => createLogicalCheckoutAction(projectId, { instanceId, cloneUrl: url.trim(), destination: destination.trim(), folderName: folderName.trim() || undefined }), {
-      success: `已委托在 ${instanceName} 建立检出`,
-      refresh: false,
-      onSuccess: () => {
-        setOpen(false);
-        onDone();
-      },
-    }).then((r) => {
-      if (!r.ok) setError(r.error);
-    });
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="xs">在此主机建立检出</Button>
-      </DialogTrigger>
-      <DialogContent
-        size="sm"
-        title={`在 ${instanceName} 建立检出`}
-        description="Bridge 将在目标主机执行 clone；目标目录为桥端本地路径。"
-        footer={
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-danger">{error ?? ""}</span>
-            <Button variant="primary" loading={pending} disabled={!url.trim() || !destination.trim()} onClick={submit}>建立检出</Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 py-1">
-          <Field label="Clone URL" required>
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} className="font-mono" />
-          </Field>
-          <Field label="目标目录" required>
-            <Input value={destination} onChange={(e) => setDestination(e.target.value)} className="font-mono" placeholder="目标主机上的绝对路径" />
-          </Field>
-          <Field label="文件夹名（可选）">
-            <Input value={folderName} onChange={(e) => setFolderName(e.target.value)} className="font-mono" />
-          </Field>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** 新建工作区并启动 Agent。 */
-export function LaunchWorkspaceDialog({
-  projectId,
-  setup,
-  onDone,
-}: {
-  projectId: string;
-  setup: LogicalSetupRow;
-  onDone: () => void;
-}) {
-  const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
-  const [prompt, setPrompt] = useState("");
-  const [baseBranch, setBaseBranch] = useState(setup.defaultBranch ?? setup.currentBranch ?? "main");
-  const [agent, setAgent] = useState("");
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const disabled = !setup.ready;
-
-  const submit = () => {
-    setError(null);
-    void run(() => launchLogicalWorkspaceAction(projectId, { hostSetupId: setup.id, prompt: prompt.trim(), baseBranch: baseBranch.trim() || undefined, agent: agent.trim() || undefined, name: name.trim() || undefined }), {
-      success: "已委托新建工作区并启动 Agent",
-      refresh: false,
-      onSuccess: () => {
-        setOpen(false);
-        onDone();
-      },
-    }).then((r) => {
-      if (!r.ok) setError(r.error);
-    });
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <span>
-          <Button size="xs" disabled={disabled}>新建工作区并启动 Agent</Button>
-        </span>
-      </DialogTrigger>
-      <DialogContent
-        size="sm"
-        title={`新建工作区 · ${setup.displayName}`}
-        description={disabled ? `该检出不可派发：${setup.notReadyReason ?? "未就绪"}` : `在 ${setup.instanceName} 上创建工作区并启动 Agent`}
-        footer={
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-danger">{error ?? ""}</span>
-            <Button variant="primary" loading={pending} disabled={!prompt.trim() || disabled} onClick={submit}>启动</Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 py-1">
-          <Field label="任务提示" required>
-            <Textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="描述要在该工作区完成的任务…" />
-          </Field>
-          <div className="grid grid-cols-3 gap-2">
-            <Field label="基线分支">
-              <Input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} className="font-mono" />
-            </Field>
-            <Field label="Agent（可选）">
-              <Input value={agent} onChange={(e) => setAgent(e.target.value)} className="font-mono" placeholder="默认" />
-            </Field>
-            <Field label="工作区名（可选）">
-              <Input value={name} onChange={(e) => setName(e.target.value)} />
-            </Field>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 /** Bot 新开专题话题。 */
 export function NewTopicDialog({
   botId: presetBotId,
   botName: presetBotName,
   instanceName,
   projects,
-  instances,
   presetProjectId,
-  presetInstanceId,
   onDone,
   trigger,
   bots,
@@ -367,27 +224,28 @@ export function NewTopicDialog({
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [projectId, setProjectId] = useState(presetProjectId ?? "");
-  const [instanceId, setInstanceId] = useState(presetInstanceId ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const [pickedBotId, setPickedBotId] = useState(presetBotId ?? "");
   const botId = presetBotId ?? pickedBotId;
   const botName = presetBotName ?? bots?.find((b) => b.id === pickedBotId)?.name ?? "选择 Bot";
 
   const submit = () => {
-    const ctxLines: string[] = [];
-    const proj = projects.find((p) => p.id === projectId);
-    if (proj) ctxLines.push(`关联 OA 项目：[${proj.code}] ${proj.name}`);
-    const inst = instances?.find((i) => i.id === instanceId);
-    if (inst) ctxLines.push(`目标主机：${inst.name}`);
-    const fullBody = ctxLines.length ? `${body.trim()}\n\n---\n上下文：\n${ctxLines.join("\n")}` : body.trim();
-    void run(() => startBotTopicAction(botId, { subject: subject.trim(), body: fullBody }), {
-      refresh: false,
-      onSuccess: (res) => {
-        const r = res as { hostOffline?: boolean; message?: string };
-        setNotice(r.message ?? (r.hostOffline ? "主机离线，话题已入队待桥端上线后执行" : "话题已入队"));
-        onDone();
+    void run(
+      () =>
+        startBotTopicAction(botId, {
+          subject: subject.trim(),
+          body: body.trim(),
+          ...(projectId ? { oaProjectId: projectId } : {}),
+        }),
+      {
+        refresh: false,
+        onSuccess: (res) => {
+          const r = res as { hostOffline?: boolean; message?: string };
+          setNotice(r.message ?? (r.hostOffline ? "主机离线，话题已入队待桥端上线后执行" : "话题已入队"));
+          onDone();
+        },
       },
-    });
+    );
   };
 
   return (
@@ -423,26 +281,14 @@ export function NewTopicDialog({
               </Select>
             </Field>
           )}
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="关联项目（可选）">
-              <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-                <option value="">不关联</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>[{p.code}] {p.name}</option>
-                ))}
-              </Select>
-            </Field>
-            {instances && instances.length > 0 && (
-              <Field label="目标主机（可选）">
-                <Select value={instanceId} onChange={(e) => setInstanceId(e.target.value)}>
-                  <option value="">默认</option>
-                  {instances.map((i) => (
-                    <option key={i.id} value={i.id}>{i.name}</option>
-                  ))}
-                </Select>
-              </Field>
-            )}
-          </div>
+          <Field label="关联项目（可选）">
+            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">不关联</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>[{p.code}] {p.name}</option>
+              ))}
+            </Select>
+          </Field>
         </div>
       </DialogContent>
     </Dialog>

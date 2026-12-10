@@ -312,9 +312,13 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
                   number: 86,
                   title: "OA Orca 研发协同插件",
                   status: "needs_you",
-                  gist: "需要确认一期验收",
-                  questionText: "是否合并分支？Authorization: Bearer secret_item_token_123456",
-                  decisions: [{ label: "确认合入", recommended: true }, { label: "暂缓" }],
+                  version: 1,
+                  gist: "需要确认一期验收 Authorization: Bearer secret_item_token_123456",
+                  question: {
+                    eventId: "ev_86",
+                    text: "是否合并分支？Authorization: Bearer secret_item_token_123456\n\n确认合并？\n   - 确认合入 (recommended)\n   - 暂缓",
+                    decisions: [{ question: "确认合并？", replies: [{ label: "确认合入", recommended: true }, { label: "暂缓" }] }],
+                  },
                 },
               ],
             },
@@ -388,7 +392,10 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     mimoBotId = bots.find((b) => b.name === "Mimo")!.id;
     feBotId = bots.find((b) => b.name === "前端工程师")!.id;
     assert.equal(bots.find((b) => b.id === mimoBotId)!.roleTag, "coordinator");
-    assert.ok(!bots.find((b) => b.id === mimoBotId)!.activeItems[0].questionText!.includes("secret_item_token_123456"));
+    assert.ok(!JSON.stringify(bots.find((b) => b.id === mimoBotId)!.activeItems).includes("secret_item_token_123456"));
+    const syncedItem86 = await db.orcaBotItem.findUniqueOrThrow({ where: { botId_uid: { botId: mimoBotId, uid: "item-86" } } });
+    assert.ok(!String(syncedItem86.questionJson ?? "").includes("secret_item_token_123456"));
+    assert.ok(String(syncedItem86.questionJson ?? "").includes("[REDACTED]"));
 
     const sessList = await listSessions(db, adminActor);
     sharedSessionId = sessList.items.find((s) => s.orcaSessionId === "sess-design")!.id;

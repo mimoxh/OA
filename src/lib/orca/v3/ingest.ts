@@ -16,6 +16,7 @@ import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
 import { withOrcaTransaction } from "./tx";
+import { isClosedItemStatus } from "./view-helpers";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 
@@ -209,7 +210,28 @@ export const bridgeSyncV3PayloadSchema = z.object({
   runs: z.array(z.object({ orcaRunId: z.string().max(200), objective: z.string().max(1000), legacy: z.boolean().optional() })).max(1000).optional(),
   workers: z.array(workerSchema).max(1000).optional(),
   sessions: z.array(sessionSchema).max(1000).optional(),
-  usage: z.array(z.object({ provider: z.string().max(100), sessionPercent: z.number().nullish(), sessionResetsAt: dateish, weeklyPercent: z.number().nullish(), weeklyResetsAt: dateish })).max(50).optional(),
+  usage: z.array(z.object({
+    provider: z.string().max(100),
+    status: z.enum(["ok", "unavailable"]).nullish(),
+    errorKind: z.enum(["auth", "network", "unknown"]).nullish(),
+    planType: z.string().max(120).nullish(),
+    accountKey: z.string().max(64).nullish(),
+    sessionPercent: z.number().nullish(),
+    sessionResetsAt: dateish,
+    sessionWindowMinutes: z.number().int().min(1).max(100_000).nullish(),
+    weeklyPercent: z.number().nullish(),
+    weeklyResetsAt: dateish,
+    weeklyWindowMinutes: z.number().int().min(1).max(100_000).nullish(),
+    monthlyPercent: z.number().nullish(),
+    monthlyResetsAt: dateish,
+    buckets: z.array(z.object({
+      name: z.string().max(160),
+      group: z.string().max(120).nullish(),
+      usedPercent: z.number(),
+      resetsAt: dateish,
+    })).max(8).optional(),
+    updatedAt: dateish,
+  })).max(50).optional(),
   ports: z.array(z.object({ port: z.number().int(), protocol: z.string().max(20).nullish() })).max(200).optional(),
   complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional(), usage: z.boolean().optional(), ports: z.boolean().optional() }).optional(),
 });
@@ -487,16 +509,20 @@ export async function ingestBridgeSyncV3(
       paused: b.paused,
       chatCount: b.chatCount,
       activeItems: payload.complete?.items === true
-        ? b.items.map((it) => ({
-            uid: it.uid,
-            number: it.number ?? null,
-            title: clean(it.title) ?? it.title,
-            status: it.status,
-            gist: clean(it.description) ?? null,
-            questionText: typeof it.question === "string" ? clean(it.question) : null,
-            decisions: [],
-            updatedAt: dt(it.updatedAt)?.toISOString() ?? null,
-          }))
+        ? b.items
+            .filter((it) => !isClosedItemStatus(it.status, dt(it.closedAt)))
+            .map((it) => {
+              const qObj = it.question && typeof it.question === "object" && !Array.isArray(it.question) ? (it.question as Record<string, unknown>) : null;
+              const gistRaw = qObj && typeof qObj.gist === "string" ? qObj.gist : it.description;
+              return {
+                uid: it.uid,
+                number: it.number ?? null,
+                title: clean(it.title) ?? it.title,
+                status: it.status,
+                gist: clean(gistRaw) ?? null,
+                updatedAt: dt(it.updatedAt)?.toISOString() ?? null,
+              };
+            })
         : undefined,
     })),
     sessions: sessions.map((s) => ({ ...s, title: clean(s.title) ?? s.title, lastActivityAt: s.lastActivityAt ?? null })),

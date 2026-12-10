@@ -1,5 +1,5 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaAdmin, assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
@@ -7,6 +7,7 @@ import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { taskVisibleWhere } from "@/lib/pms/task-access";
 
 function shas(raw: string): string[] { return recentCommitShas(raw); }
 
@@ -66,6 +67,8 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   });
   const instanceIds = [...new Set(rows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)))];
   const { online } = await instanceOnlineMap(client, instanceIds);
+  const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
+  const visibleTaskWhere = pmsOk ? await taskVisibleWhere(client, user) : null;
   const out = [];
   for (const p of rows) {
     if (!accessibleOrcaProject(access, p.id)) continue;
@@ -73,6 +76,27 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
     const nonArchivedWts = p.hostSetups.flatMap((s) => s.worktrees);
     const activeAgentCount = nonArchivedWts.reduce((n, w) => n + arr(w.agentsJson).filter((a) => isActiveAgentState(readWorktreeAgent(a)?.state)).length, 0);
     const unpushedCount = p.hostSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
+    const boundProjects = await boundProjectsFor(client, p.id, access);
+    const visibleBoundIds = boundProjects.filter((b) => !b.restricted).map((b) => b.projectId);
+    const openTaskCount =
+      visibleTaskWhere && visibleBoundIds.length
+        ? await client.task.count({
+            where: {
+              AND: [visibleTaskWhere, { projectId: { in: visibleBoundIds }, status: { in: ["TODO", "IN_PROGRESS", "REVIEW"] } }],
+            },
+          })
+        : 0;
+    const setupIds = p.hostSetups.map((s) => s.id);
+    const activeChatCount = await client.orcaSession.count({
+      where: {
+        state: { not: "closed" },
+        OR: [
+          { orcaProjectRefId: p.id },
+          ...(setupIds.length ? [{ hostSetupId: { in: setupIds } }] : []),
+          ...(visibleBoundIds.length ? [{ sharedProjectId: { in: visibleBoundIds } }] : []),
+        ],
+      },
+    });
     out.push({
       id: p.id,
       projectKey: p.projectKey,
@@ -90,8 +114,10 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
       setupCount: p.hostSetups.length,
       worktreeCount: nonArchivedWts.length,
       activeAgentCount,
+      openTaskCount,
+      activeChatCount,
       unpushedCount,
-      boundProjects: await boundProjectsFor(client, p.id, access),
+      boundProjects,
       mergeSource: await mergeSourceFor(client, p.hostSetups.map((s) => s.orcaRepoId), p.hostSetups.length, crossMachine),
       instances: [...new Map(p.hostSetups.map((s) => [s.instanceId, { id: s.instanceId, name: cleanRequired(s.instance.name), online: online.get(s.instanceId) === true, dirExists: s.dirExists, ready: s.dirExists && online.get(s.instanceId) === true }])).values()],
       lastActivityAt: p.lastActivityAt?.toISOString() ?? null,
@@ -186,7 +212,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
             const originName = worker.originInstanceId ? instancesById.get(worker.originInstanceId)?.name ?? null : null;
             source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: `/orca?tab=bots&bot=${link.item.bot.id}&item=${encodeURIComponent(link.item.uid)}` };
           } else if (worker) {
-            source = { label: "来源：派单 Worker", href: `/orca?tab=runs&worker=${encodeURIComponent(worker.dispatchId)}` };
+            source = { label: "来源：派单 Worker", href: null };
           } else if (w.lineageOrigin) {
             source = { label: cleanText(w.lineageOrigin) ?? "", href: null };
           }

@@ -225,12 +225,21 @@ before(async () => {
                 number: 86,
                 title: "需要确认 OAuth 回调域",
                 status: "needs_you",
+                version: 1,
                 gist: "等待拍板回调地址",
-                questionText: "请选择生产环境回调域名",
-                decisions: [
-                  { label: "https://oa.example.com/oauth/callback", recommended: true },
-                  { label: "保持仅内网回调" },
-                ],
+                question: {
+                  eventId: "ev_oauth_86",
+                  text: "等待拍板回调地址\n\n请选择生产环境回调域名\n   - https://oa.example.com/oauth/callback (recommended)\n   - 保持仅内网回调",
+                  decisions: [
+                    {
+                      question: "请选择生产环境回调域名",
+                      replies: [
+                        { label: "https://oa.example.com/oauth/callback", recommended: true },
+                        { label: "保持仅内网回调" },
+                      ],
+                    },
+                  ],
+                },
               },
             ],
           },
@@ -818,16 +827,20 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     assert.equal(entries.length, 4);
     assert.match(entries[3].content, /租约过期自动回收/);
 
-    // 3. 管理员跨端回复 Needs you 事项 -> 完成后更新 activeItemsJson
+    // 3. 管理员跨端回复 Needs you 事项 -> 要求 Bridge >= 3.3.0，完成后更新 activeItemsJson
+    await db.orcaBridgeNode.update({ where: { id: bridgeNodeId }, data: { bridgeVersion: "3.5.0" } });
     const rep = await replyOrcaBotItem(db, adminUser, {
       botId: primaryBotId,
       itemNumber: 86,
       itemUid: "item-need-1",
       decisionLabel: "https://oa.example.com/oauth/callback",
       comment: "按生产回调域名落地",
+      version: 1,
     });
     const claimB = await claimOrcaCommands(db, node);
-    assert.ok(claimB.some((c) => c.id === rep.commandId && c.commandType === "bot_item.reply"));
+    const botReplyCmd = claimB.find((c) => c.id === rep.commandId && c.commandType === "bot_item.reply");
+    assert.ok(botReplyCmd);
+    assert.equal(botReplyCmd.payload.transport, "chat");
     await completeBridgeCommand(db, node, rep.commandId, {
       activeItems: [],
     });

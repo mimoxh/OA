@@ -1,34 +1,40 @@
-/** Orca v3 BOT_LED：Bot 工作项与 OA 任务研发运行的双向同步。 */
-import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
-import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
+/** Orca v3/v4 BOT_LED：Bot 工作项与 OA 任务研发运行的双向同步。 */
 import type { DbClient } from "@/lib/db";
+import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
-import { normalizeRunStatus } from "@/lib/orca/types";
+import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
+import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
+import {
+  formatDecisionAnswer,
+  isBridgeVersionAtLeast,
+  MIN_DECISION_REPLY_BRIDGE_VERSION,
+  normalizeDecision,
+} from "./decision";
 
 function parseJson<T>(raw: string | null | undefined): T | null {
   if (!raw) return null;
-  try { return JSON.parse(raw) as T; } catch { return null; }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
 }
 
-type ItemQuestion = {
-  text?: string;
-  question?: string;
-  decisions?: { label?: string; detail?: string; recommended?: boolean }[];
-  options?: { label?: string; detail?: string; recommended?: boolean }[];
-  multi?: boolean;
-};
-
-export function botItemQuestions(item: { questionJson?: string | null }): unknown[] {
-  const q = parseJson<ItemQuestion>(item.questionJson);
-  if (!q) return [];
-  const rawOptions = Array.isArray(q.decisions) ? q.decisions : Array.isArray(q.options) ? q.options : [];
-  return [{
-    id: "bot-item-decision",
-    question: q.text || q.question || "专职 Bot 需要你拍板",
-    options: rawOptions.map((o) => ({ label: String(o.label || "选项"), detail: o.detail, recommended: o.recommended === true })),
-    multi: q.multi === true,
-  }];
+/** 用 v4 DecisionSet 归一 Bot 工作项提问（还原真实子问题与选项说明，不再产出假「选项」）。 */
+export function botItemQuestions(item: { questionJson?: string | null }): OrcaPlanQuestion[] {
+  const set = normalizeDecision(item.questionJson);
+  if (!set) return [];
+  if (set.questions.length === 0) {
+    return set.context
+      ? [{ id: set.eventId ?? "bot-item-decision", question: set.context, options: [], multi: false }]
+      : [];
+  }
+  return set.questions.map((q) => ({
+    id: q.id,
+    question: q.prompt || set.context || "专职 Bot 需要你拍板",
+    options: q.options.map((o) => ({ label: o.label, detail: o.detail, recommended: o.recommended })),
+    multi: q.multi,
+  }));
 }
 
 function prOfLink(link: { prJson: string | null }): { number?: number | null; url?: string | null; state?: string | null } | null {
@@ -39,9 +45,15 @@ function settledState(state: string | null | undefined): boolean {
   return ["succeeded", "failed", "canceled", "cancelled", "done", "settled"].includes(String(state || "").toLowerCase());
 }
 
-async function linkRunToItem(client: DbClient, run: {
-  id: string; taskId: string; assignedBotId: string; botItemUid: string | null;
-}): Promise<void> {
+async function linkRunToItem(
+  client: DbClient,
+  run: {
+    id: string;
+    taskId: string;
+    assignedBotId: string;
+    botItemUid: string | null;
+  },
+): Promise<void> {
   if (run.botItemUid) return;
   const rows = await client.orcaBotItem.findMany({
     where: { botId: run.assignedBotId },
@@ -50,7 +62,10 @@ async function linkRunToItem(client: DbClient, run: {
     take: 100,
   });
   const marker = `(${run.taskId})`;
-  const hit = rows.find((it: { uid: string; title: string; description: string | null }) => `${it.title}\n${it.description ?? ""}`.includes("OA-TASK:") && `${it.title}\n${it.description ?? ""}`.includes(marker));
+  const hit = rows.find(
+    (it: { uid: string; title: string; description: string | null }) =>
+      `${it.title}\n${it.description ?? ""}`.includes("OA-TASK:") && `${it.title}\n${it.description ?? ""}`.includes(marker),
+  );
   if (hit) await client.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: hit.uid } });
 }
 
@@ -83,7 +98,9 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
     let statusText: string | null = null;
     const patch: Record<string, unknown> = {};
     const itemStatus = item.status.toLowerCase();
-    const prLink = item.links.map((l: { prJson: string | null }) => prOfLink(l)).find((pr: { url?: string | null; number?: number | null } | null) => pr?.url || pr?.number);
+    const prLink = item.links
+      .map((l: { prJson: string | null }) => prOfLink(l))
+      .find((pr: { url?: string | null; number?: number | null } | null) => pr?.url || pr?.number);
     if (itemStatus === "done") {
       status = prLink ? "MERGED" : "DONE";
       statusText = prLink ? "专职 Bot 工作项已完成，PR 已合并/关闭" : "专职 Bot 工作项已完成";
@@ -100,7 +117,12 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
       patch.prUrl = prLink.url ?? null;
       patch.prNumber = prLink.number ?? null;
       patch.prState = prLink.state ?? "OPEN";
-    } else if (item.links.some((l: { kind: string; settledAt: Date | null; state: string | null }) => ["dispatch", "worker", "run"].includes(l.kind) && !l.settledAt && !settledState(l.state))) {
+    } else if (
+      item.links.some(
+        (l: { kind: string; settledAt: Date | null; state: string | null }) =>
+          ["dispatch", "worker", "run"].includes(l.kind) && !l.settledAt && !settledState(l.state),
+      )
+    ) {
       status = "DEVELOPING";
       statusText = "专职 Bot 已拆解并调度 Worker 开发";
     } else if (["in_progress", "in-progress", "planned", "waiting"].includes(itemStatus)) {
@@ -120,7 +142,13 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
       data: { ...patch, status, statusText, statusUpdatedAt: new Date() },
     });
     await client.taskOrcaEvent.create({
-      data: { runId: run.id, kind: "status_note", title: `Bot 工作项状态同步：${status}`, bodyMarkdown: item.title, actorBotId: run.assignedBotId },
+      data: {
+        runId: run.id,
+        kind: "status_note",
+        title: `Bot 工作项状态同步：${status}`,
+        bodyMarkdown: item.title,
+        actorBotId: run.assignedBotId,
+      },
     });
     await publishTaskRunEvent(client, run.taskId, run.projectId, status, statusText);
     updated++;
@@ -128,26 +156,47 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
   return { scanned: runs.length, linked, updated };
 }
 
-export async function bindBotItemToTask(client: DbClient, user: OrcaActor, taskId: string, itemUid: string): Promise<{ bound: true; botItemUid: string }> {
-  const bindTask = await client.task.findUnique({ where: { id: taskId }, select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } });
+export async function bindBotItemToTask(
+  client: DbClient,
+  user: OrcaActor,
+  taskId: string,
+  itemUid: string,
+): Promise<{ bound: true; botItemUid: string }> {
+  const bindTask = await client.task.findUnique({
+    where: { id: taskId },
+    select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
+  });
   if (!bindTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
   await assertCanApproveOrMergeOrcaTask(client, user, bindTask, "bind_bot_item");
-  const run = await client.taskOrcaRun.findUnique({ where: { taskId }, select: { id: true, assignedBotId: true, workMode: true } });
+  const run = await client.taskOrcaRun.findUnique({
+    where: { taskId },
+    select: { id: true, assignedBotId: true, workMode: true },
+  });
   if (!run || run.workMode !== "BOT_LED") throw new OrcaPluginError(404, "not_found", "该任务没有 BOT_LED 研发运行");
-  const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: itemUid } }, select: { uid: true } });
+  const item = await client.orcaBotItem.findUnique({
+    where: { botId_uid: { botId: run.assignedBotId, uid: itemUid } },
+    select: { uid: true },
+  });
   if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不属于该任务的专职 Bot");
   await client.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: item.uid } });
   return { bound: true, botItemUid: item.uid };
 }
 
-/** BOT_LED 拍板/反馈转为 bot_item.reply 指令，发往 Bot 所在实例。 */
-export async function enqueueBotItemReply(client: DbClient, input: {
-  runId: string;
-  userId: string;
-  decision: "approve" | "feedback";
-  text: string;
-  wakeFetch?: typeof fetch;
-}): Promise<{ commandId: string; queued: true; hostOffline?: boolean; message?: string }> {
+/**
+ * BOT_LED 拍板/反馈转为 v4 bot_item.reply 指令（transport: "chat"，送入事项所属 Bot 会话）。
+ * 供任务方案反馈 / 方案批准（BOT_LED 分支）调用。
+ */
+export async function enqueueBotItemReply(
+  client: DbClient,
+  input: {
+    runId: string;
+    userId: string;
+    decision: "approve" | "feedback";
+    text: string;
+    submittedBy?: string;
+    wakeFetch?: typeof fetch;
+  },
+): Promise<{ commandId: string; queued: true; hostOffline?: boolean; message?: string }> {
   const run = await client.taskOrcaRun.findUnique({
     where: { id: input.runId },
     include: { assignedBot: true },
@@ -155,29 +204,73 @@ export async function enqueueBotItemReply(client: DbClient, input: {
   if (!run?.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
   const instanceId = run.assignedBot.instanceId;
   if (!instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址的 v3 实例");
-  // 带上最新 version 做乐观并发；needs-you 事项被答复后恢复推进
-  const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, select: { version: true, status: true, number: true } });
-  const text = input.text.slice(0, 4000);
+
+  const instance = await client.orcaInstance.findUnique({
+    where: { id: instanceId },
+    select: { id: true, bridgeVersion: true, nodeId: true },
+  });
+  const nodeRow = instance?.nodeId
+    ? await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId }, select: { bridgeVersion: true } })
+    : null;
+  const effectiveBridgeVersion = instance?.bridgeVersion ?? nodeRow?.bridgeVersion ?? null;
+  if (!isBridgeVersionAtLeast(effectiveBridgeVersion, MIN_DECISION_REPLY_BRIDGE_VERSION)) {
+    throw new OrcaPluginError(
+      409,
+      "bridge_upgrade_required",
+      "该主机的 Bridge 版本低于 3.3.0，暂不能从 OA 拍板，请前往「设置 → 应用管理 → Orca 研发协同」升级 Bridge",
+    );
+  }
+
+  const item = await client.orcaBotItem.findUnique({
+    where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } },
+    select: { uid: true, title: true, version: true, status: true, number: true, chatOrcaId: true, questionJson: true },
+  });
+
+  const decisionSet = normalizeDecision(item?.questionJson);
+  const chatOrcaSessionId = item?.chatOrcaId ?? run.botChatOrcaId ?? null;
+  const ownerSession = chatOrcaSessionId
+    ? await client.orcaSession.findFirst({
+        where: {
+          orcaSessionId: chatOrcaSessionId,
+          OR: [{ instanceId }, { hostId: run.assignedBot.hostId }],
+        },
+        orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
+        select: { id: true, orcaSessionId: true },
+      })
+    : null;
+
+  const answerText = formatDecisionAnswer({
+    itemNumber: run.botItemNumber ?? item?.number ?? null,
+    itemTitle: item?.title ?? null,
+    set: decisionSet ?? { eventId: null, context: "", questions: [] },
+    picks: {},
+    note: input.text.slice(0, 4000),
+    submittedBy: input.submittedBy,
+  });
+
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: "",
     targetInstanceId: instanceId,
     hostId: run.assignedBot.hostId,
     projectId: run.projectId,
     taskId: run.taskId,
+    sessionId: ownerSession?.id ?? null,
     commandType: "bot_item.reply",
     payload: {
+      transport: "chat",
       runId: run.id,
       taskId: run.taskId,
       botId: run.assignedBotId,
       orcaBotId: run.assignedBot.orcaBotId,
       botName: run.assignedBot.name,
       botItemUid: run.botItemUid,
-      itemNumber: run.botItemNumber ?? item?.number ?? undefined,
-      ...(item ? { expectedVersion: item.version } : {}),
-      ...(item && itemStatusKey(item.status) === "needs_you" ? { status: "in-progress" } : {}),
+      itemUid: run.botItemUid,
+      itemNumber: run.botItemNumber ?? item?.number ?? null,
+      chatOrcaSessionId: chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null,
+      questionEventId: decisionSet?.eventId ?? null,
+      expectedVersion: item?.version ?? null,
+      answerText,
       decision: input.decision,
-      comment: text,
-      body: text,
     },
     requestedById: input.userId,
     wakeFetch: input.wakeFetch,

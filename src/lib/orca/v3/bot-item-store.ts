@@ -3,8 +3,8 @@ import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { sanitizeOrcaJsonValue, sanitizeOrcaText } from "../redact";
 import { safeExternalWebUrl } from "../remotes";
-import { parseBotItemsJson } from "../types";
-import { itemStatusKey } from "./view-helpers";
+import { parseBotItemsJson, safeJsonObject, type BotItemReplyStateDTO } from "../types";
+import { isClosedItemStatus } from "./view-helpers";
 import { resolveExecutorInstanceId } from "./worker-store";
 
 const dateish = z.union([z.string().max(80), z.number()]).nullish();
@@ -98,28 +98,101 @@ export async function applyBotItemSnapshot(client: DbClient, botRowId: string, r
   return { id: row.id, changed: true };
 }
 
-/** 把单条最新工作项快照合并进 OrcaBot.activeItemsJson（已关闭 / 完成 / 取消的移出活跃列表）。 */
+/** 把单条最新工作项快照合并进 OrcaBot.activeItemsJson（已关闭 / 完成 / 取消的移出活跃列表，不再存选项）。 */
 export async function mergeBotActiveItem(client: DbClient, botRowId: string, item: BotItemSnapshot, now = new Date()): Promise<void> {
   const bot = await client.orcaBot.findUnique({ where: { id: botRowId }, select: { activeItemsJson: true } });
   if (!bot) return;
-  const rest = parseBotItemsJson(bot.activeItemsJson).filter((x) => x.uid !== item.uid);
-  const key = itemStatusKey(item.status);
-  const closed = !!dt(item.closedAt) || key === "done" || key === "canceled" || item.status.toLowerCase() === "closed";
+  const rest = parseBotItemsJson(bot.activeItemsJson)
+    .filter((x) => x.uid !== item.uid && !isClosedItemStatus(x.status))
+    .map((x) => ({
+      uid: x.uid,
+      number: x.number,
+      title: x.title,
+      status: x.status,
+      gist: x.gist,
+      updatedAt: x.updatedAt,
+    }));
+  const closed = isClosedItemStatus(item.status, dt(item.closedAt));
   const q = item.question && typeof item.question === "object" && !Array.isArray(item.question) ? sanitizeOrcaJsonValue(item.question) as Record<string, unknown> : null;
-  const rawDecisions = q && Array.isArray(q.decisions) ? q.decisions : q && Array.isArray(q.options) ? q.options : [];
   const next = closed ? rest : [{
     uid: item.uid,
     number: item.number ?? null,
     title: clean(item.title) ?? item.title,
     status: item.status,
     gist: q && typeof q.gist === "string" ? q.gist : clean(item.description) ?? null,
-    questionText: q && typeof q.text === "string" ? q.text : null,
-    decisions: (rawDecisions as unknown[]).slice(0, 12).filter((d): d is Record<string, unknown> => !!d && typeof d === "object").map((d) => ({
-      label: String(d.label ?? ""),
-      description: typeof d.description === "string" ? d.description : null,
-      recommended: d.recommended === true,
-    })),
     updatedAt: dt(item.updatedAt)?.toISOString() ?? now.toISOString(),
   }, ...rest];
   await client.orcaBot.update({ where: { id: botRowId }, data: { activeItemsJson: JSON.stringify(next), lastSyncedAt: now } });
+}
+
+/** 批量读取多个 Bot 事项最近一次 `bot_item.reply` 命令的送达状态（零迁移，从命令表推导）。 */
+export async function loadBotItemReplyStates(
+  client: DbClient,
+  items: readonly { botId: string; uid: string; eventId?: string | null; hostOnline?: boolean | null }[],
+): Promise<Map<string, BotItemReplyStateDTO>> {
+  const out = new Map<string, BotItemReplyStateDTO>();
+  if (items.length === 0) return out;
+  const wantKeys = new Set(items.map((it) => `${it.botId}|${it.uid}`));
+  const itemMeta = new Map(items.map((it) => [`${it.botId}|${it.uid}`, it]));
+
+  const cmds = await client.orcaCommand.findMany({
+    where: {
+      commandType: "bot_item.reply",
+      createdAt: { gte: new Date(Date.now() - 24 * 3600_000) },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+    select: {
+      id: true,
+      status: true,
+      payloadJson: true,
+      resultJson: true,
+      errorMessage: true,
+      createdAt: true,
+      lastProgressAt: true,
+      completedAt: true,
+      updatedAt: true,
+    },
+  });
+
+  for (const c of cmds) {
+    const p = safeJsonObject(c.payloadJson);
+    const botId = typeof p?.botId === "string" ? p.botId : null;
+    const uid = typeof p?.botItemUid === "string" ? p.botItemUid : typeof p?.itemUid === "string" ? p.itemUid : null;
+    if (!botId || !uid) continue;
+    const key = `${botId}|${uid}`;
+    if (!wantKeys.has(key) || out.has(key)) continue;
+    const meta = itemMeta.get(key)!;
+    const cmdEventId = typeof p?.questionEventId === "string" ? p.questionEventId : null;
+    if (cmdEventId && meta.eventId && cmdEventId !== meta.eventId) continue;
+
+    if (c.status === "QUEUED" || c.status === "CLAIMED" || c.status === "RUNNING") {
+      out.set(key, {
+        status: c.status === "QUEUED" && meta.hostOnline === false ? "queued_offline" : "delivering",
+        commandId: c.id,
+        error: null,
+        updatedAt: (c.lastProgressAt ?? c.createdAt).toISOString(),
+        via: null,
+      });
+    } else if (c.status === "SUCCEEDED") {
+      const r = safeJsonObject(c.resultJson);
+      const via = r?.via === "chat" || r?.via === "mail" ? r.via : null;
+      out.set(key, {
+        status: "delivered",
+        commandId: c.id,
+        error: null,
+        updatedAt: (c.completedAt ?? c.updatedAt).toISOString(),
+        via,
+      });
+    } else if (c.status === "FAILED" || c.status === "CANCELED") {
+      out.set(key, {
+        status: "failed",
+        commandId: c.id,
+        error: c.errorMessage ? sanitizeOrcaText(c.errorMessage).slice(0, 500) : "送达失败",
+        updatedAt: (c.completedAt ?? c.updatedAt).toISOString(),
+        via: null,
+      });
+    }
+  }
+  return out;
 }

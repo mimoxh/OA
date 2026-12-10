@@ -32,7 +32,6 @@ import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { computeOrcaCounts, loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { getV3Bot } from "@/lib/orca/v3/bots-view";
-import { listV3Workers } from "@/lib/orca/v3/workers-view";
 import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
 import { buildV3Payloads } from "./v3-fixture";
 
@@ -329,13 +328,7 @@ describe("wave5 Major 4 · dispatch 与 legacy worker item link 都解析为 Wor
     const needs = (detail.itemsByStatus.needs_you ?? []) as { links?: { kind: string; dispatchId: string | null; href: string | null }[] }[];
     const dispatchLink = needs[0]?.links?.find((l) => l.kind === "dispatch");
     assert.ok(dispatchLink?.dispatchId);
-    assert.ok(dispatchLink.href?.includes("worker="));
-
-    const byBot = await listV3Workers(db, ctx.admin, { botId: ctx.bot.id });
-    assert.ok(byBot.some((w) => w.dispatchId === "dispatch-1"));
-    assert.ok(byBot.some((w) => w.dispatchId === "dispatch-2"));
-    const byItem = await listV3Workers(db, ctx.admin, { itemUid: "item-needs-you" });
-    assert.ok(byItem.some((w) => w.dispatchId === "dispatch-1"));
+    assert.equal(dispatchLink.href, null, "v4 下线 runs/worker 运维抽屉后 dispatch link 不再拼旧 tab=runs 深链");
 
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { task } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { workMode: "BOT_LED", botItemUid: "item-needs-you" } });

@@ -10,7 +10,11 @@
  */
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
-import { arr } from "./v3/view-helpers";
+import { arr, itemStatusKey } from "./v3/view-helpers";
+import { loadBotItemReplyStates } from "./v3/bot-item-store";
+import { normalizeDecision } from "./v3/decision";
+import { listLinkedTasksForSession } from "./v3/task-links";
+import { resolveTaskMentions } from "./v3/task-mentions";
 import { assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
@@ -52,7 +56,9 @@ import {
   parseToolGroupContent,
   projectBotForMember,
   projectRepoForMember,
+  safeJsonObject,
   SESSION_KIND_LABELS,
+  type SessionBotItemDTO,
   SESSION_STATE_META,
   type AdminBotDTO,
   type AdminRepoDTO,
@@ -538,10 +544,20 @@ export async function getSessionDetail(
             status: { in: ["QUEUED", "CLAIMED", "RUNNING"] },
           },
           orderBy: { createdAt: "desc" },
-          select: { id: true, status: true, createdAt: true },
+          select: { id: true, status: true, phase: true, createdAt: true },
         })
       : Promise.resolve(null),
   ]);
+
+  let hostOnline: boolean | undefined;
+  if (s.instanceId) {
+    const inst = await client.orcaInstance.findUnique({ where: { id: s.instanceId } });
+    const node = inst?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: inst.nodeId } }) : null;
+    hostOnline = inst ? isInstanceOnline(inst, node) : false;
+  } else {
+    const hostRow = await client.orcaHost.findUnique({ where: { id: s.hostId }, select: { online: true } });
+    hostOnline = hostRow?.online ?? false;
+  }
 
   const mappedEntries: SessionEntryDTO[] = entries.map((e) => ({
     id: e.id,
@@ -575,7 +591,6 @@ export async function getSessionDetail(
   if (s.dispatchId) {
     const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
     if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: `/orca?tab=bots&bot=${itemLink.item.botId}&item=${encodeURIComponent(itemLink.item.uid)}` });
-    if (isAdmin) breadcrumb.push({ type: "worker", label: s.dispatchId, href: `/orca?tab=runs&worker=${encodeURIComponent(s.dispatchId)}` });
   }
   // outbox：最近 24h 内该会话的 session.send_message 指令（仅管理员或指令发起人可见）
   const outboxRows = await client.orcaCommand.findMany({
@@ -605,6 +620,99 @@ export async function getSessionDetail(
     if (canSeeTask) breadcrumb.push({ type: "task", label: "关联任务", href: `/pms/tasks/${detailRun.taskId}` });
   }
 
+  // v4：本会话关联的 Bot 事项（含 DecisionSet 与回复状态，仅管理员可见）
+  let sessionItems: SessionBotItemDTO[] = [];
+  if (isAdmin && s.orcaSessionId) {
+    const rawItems = await client.orcaBotItem.findMany({
+      where: {
+        chatOrcaId: s.orcaSessionId,
+        ...(s.botId ? { botId: s.botId } : {}),
+      },
+      include: { links: { orderBy: { position: "asc" } } },
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+    });
+    const decisions = new Map(rawItems.map((it) => [it.id, normalizeDecision(it.questionJson)]));
+    const replyStates = await loadBotItemReplyStates(
+      client,
+      rawItems.map((it) => ({
+        botId: it.botId,
+        uid: it.uid,
+        eventId: decisions.get(it.id)?.eventId ?? null,
+        hostOnline,
+      })),
+    );
+    sessionItems = rawItems.map((it) => {
+      const prs: SessionBotItemDTO["prs"] = [];
+      for (const l of it.links) {
+        const pr = safeJsonObject(l.prJson);
+        if (pr && (typeof pr.url === "string" || typeof pr.number === "number")) {
+          prs.push({
+            number: typeof pr.number === "number" ? pr.number : null,
+            url: typeof pr.url === "string" ? pr.url : null,
+            state: typeof pr.state === "string" ? pr.state : null,
+            title: typeof pr.title === "string" ? sanitizeOrcaText(pr.title) : null,
+          });
+        }
+      }
+      return {
+        uid: it.uid,
+        number: it.number,
+        title: sanitizeOrcaText(it.title),
+        description: it.description ? sanitizeOrcaText(it.description) : null,
+        doneMeans: it.doneMeans ? sanitizeOrcaText(it.doneMeans) : null,
+        status: it.status,
+        statusKey: itemStatusKey(it.status),
+        version: it.version,
+        waitNote: it.waitNote ? sanitizeOrcaText(it.waitNote) : null,
+        closeNote: it.closeNote ? sanitizeOrcaText(it.closeNote) : null,
+        decision: decisions.get(it.id) ?? null,
+        replyState: replyStates.get(`${it.botId}|${it.uid}`) ?? null,
+        prs,
+        updatedAt: it.updatedAt.toISOString(),
+      };
+    });
+  }
+
+  // v4：关联 OA 任务与本页正文任务编号识别（严格按当前用户任务可见性过滤）
+  const pageText = mappedEntries
+    .filter((e) => e.kind === "message")
+    .map((e) => e.content)
+    .join("\n");
+  const [linkedTasks, taskRefs] = await Promise.all([
+    listLinkedTasksForSession(client, user, s),
+    resolveTaskMentions(client, user, pageText),
+  ]);
+
+  // v4：关联 Orca 逻辑项目（仅管理员可见未绑定项目；绑定 OA 项目经 canSeeOaProject 过滤）
+  let sessionProject: SessionDetailDTO["project"] = null;
+  if (isAdmin) {
+    let orcaProjectId = s.orcaProjectRefId;
+    if (!orcaProjectId && s.hostSetupId) {
+      const setup = await client.orcaHostSetup.findUnique({ where: { id: s.hostSetupId }, select: { projectId: true } });
+      orcaProjectId = setup?.projectId ?? null;
+    }
+    if (orcaProjectId) {
+      const lp = await client.orcaProject.findUnique({ where: { id: orcaProjectId }, select: { id: true, displayName: true, customName: true } });
+      if (lp) {
+        const bRows = await client.projectOrcaBinding.findMany({
+          where: { orcaProjectRefId: lp.id },
+          include: { project: { select: { id: true, code: true, name: true } } },
+          orderBy: { createdAt: "asc" },
+        });
+        sessionProject = {
+          orcaProjectId: lp.id,
+          displayName: sanitizeOrcaText(lp.customName || lp.displayName),
+          boundProjects: bRows.map((b, idx) =>
+            canSeeOaProject(oaAccess, b.project.id)
+              ? { projectId: b.project.id, code: b.project.code, name: sanitizeOrcaText(b.project.name), restricted: false }
+              : { projectId: `restricted:${idx}`, code: RESTRICTED_OA_PROJECT.code, name: RESTRICTED_OA_PROJECT.name, restricted: true },
+          ),
+        };
+      }
+    }
+  }
+
   return {
     ...mapSessionSummary(s),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
@@ -615,9 +723,14 @@ export async function getSessionDetail(
     breadcrumb,
     outbox,
     canReply: isAdmin && s.state !== "closed",
+    hostOnline,
     pendingCommand: pendingCmd
-      ? { id: pendingCmd.id, status: pendingCmd.status, createdAt: pendingCmd.createdAt.toISOString() }
+      ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingCmd.phase ?? null, createdAt: pendingCmd.createdAt.toISOString() }
       : null,
+    items: sessionItems,
+    linkedTasks,
+    project: sessionProject,
+    taskRefs,
   };
 }
 
@@ -1601,7 +1714,7 @@ export async function searchOrcaForUser(
         title: r.displayName,
         subtitle: [r.host.name, r.currentBranch].filter(Boolean).join(" · "),
         badge: "仓库",
-        href: `/orca?tab=repos&q=${encodeURIComponent(r.displayName)}`,
+        href: `/orca?tab=projects&q=${encodeURIComponent(r.displayName)}`,
       });
     }
     for (const s of sessions) {

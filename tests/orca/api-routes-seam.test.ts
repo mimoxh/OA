@@ -30,7 +30,7 @@ let getScript: typeof import("@/app/api/orca/bridge/script/route").GET;
 let postPair: typeof import("@/app/api/orca/bridge/pair/route").POST;
 let postSync: typeof import("@/app/api/orca/bridge/sync/route").POST;
 let getOverview: typeof import("@/app/api/orca/overview/route").GET;
-let getRepos: typeof import("@/app/api/orca/repos/route").GET;
+let getProjects: typeof import("@/app/api/orca/projects/route").GET;
 let getBots: typeof import("@/app/api/orca/bots/route").GET;
 let getNodes: typeof import("@/app/api/orca/nodes/route").GET;
 let getSessions: typeof import("@/app/api/orca/sessions/route").GET;
@@ -68,7 +68,7 @@ before(async () => {
   ({ POST: postPair } = await import("@/app/api/orca/bridge/pair/route"));
   ({ POST: postSync } = await import("@/app/api/orca/bridge/sync/route"));
   ({ GET: getOverview } = await import("@/app/api/orca/overview/route"));
-  ({ GET: getRepos } = await import("@/app/api/orca/repos/route"));
+  ({ GET: getProjects } = await import("@/app/api/orca/projects/route"));
   ({ GET: getBots } = await import("@/app/api/orca/bots/route"));
   ({ GET: getNodes } = await import("@/app/api/orca/nodes/route"));
   ({ GET: getSessions } = await import("@/app/api/orca/sessions/route"));
@@ -140,7 +140,7 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
       postPair(new NextRequest("http://127.0.0.1/api/orca/bridge/pair", { method: "POST", body: "not-valid-json{{{" })),
       postSync(new NextRequest("http://127.0.0.1/api/orca/bridge/sync", { method: "POST", headers: { Authorization: "Bearer oa_orca_x" }, body: "{}" })),
       getOverview(),
-      getRepos(new NextRequest("http://127.0.0.1/api/orca/repos")),
+      getProjects(),
       getBots(new NextRequest("http://127.0.0.1/api/orca/bots")),
       getNodes(),
       getSessions(new NextRequest("http://127.0.0.1/api/orca/sessions")),
@@ -270,7 +270,7 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     // 3. 普通成员调用管理员端点全部 403
     currentUser = memberUser;
     for (const res of await Promise.all([
-      getRepos(new NextRequest("http://127.0.0.1/api/orca/repos")),
+      getProjects(),
       getNodes(),
       getSessionById(new NextRequest(`http://127.0.0.1/api/orca/sessions/${privSess.id}`), { params: Promise.resolve({ id: privSess.id }) }),
     ])) {

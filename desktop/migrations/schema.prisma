@@ -1277,6 +1277,7 @@ model Task {
   attachments          TaskAttachment[]
   orcaRun              TaskOrcaRun?
   orcaCommands         OrcaCommand[]
+  orcaTaskLinks        OrcaTaskLink[]
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
@@ -2391,6 +2392,7 @@ model OrcaBot {
   taskRuns        TaskOrcaRun[]
   imThreads       OrcaImThreadBinding[]
   items           OrcaBotItem[]
+  taskLinks       OrcaTaskLink[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -2438,6 +2440,7 @@ model OrcaSession {
   entries         OrcaSessionEntry[]
   sourceTaskRuns  TaskOrcaRun[]      @relation("TaskOrcaSourceSession")
   imThreads       OrcaImThreadBinding[]
+  taskLinks       OrcaTaskLink[]
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 
@@ -3002,4 +3005,28 @@ model OrcaImThreadBinding {
   @@unique([conversationId, threadRootId, orcaBotId])
   @@index([projectId])
   @@index([orcaBotId])
+}
+
+// 任务与 Bot 会话 / 事项的轻量关联（发给 Bot 处理、输入框引用、文本识别）
+model OrcaTaskLink {
+  id          String       @id @default(cuid())
+  taskId      String
+  task        Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  projectId   String?
+  botId       String?
+  bot         OrcaBot?     @relation(fields: [botId], references: [id], onDelete: SetNull)
+  sessionId   String?
+  session     OrcaSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  botItemUid  String?
+  commandId   String?
+  // composer | task_drawer | project_view | text_detect
+  source      String
+  createdById String?
+  createdAt   DateTime     @default(now())
+
+  @@unique([commandId, taskId])
+  @@index([taskId, createdAt])
+  @@index([sessionId])
+  @@index([botId, botItemUid])
+  @@index([projectId])
 }

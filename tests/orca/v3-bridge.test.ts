@@ -85,7 +85,22 @@ function miniOrcaExec(calls: string[]): ExecFn {
     }
     if (j.startsWith("bot chats")) return okJson({ chats: [{ id: "chat-1", title: "Home", home: true, lastActivityAt: 1700000000000, lastAsked: "问", lastSaid: "答" }] });
     if (j.startsWith("bot item list") && !j.includes("--cursor")) {
-      return okJson({ items: [{ uid: "item-1", number: 1, title: "事项", status: "needs_you", version: 3, question: { text: "选哪个", decisions: [{ label: "A" }] }, links: [{ kind: "dispatch", ref: "ctx_1", host: "192.168.233.101" }] }], nextCursor: "c2" });
+      return okJson({
+        items: [{
+          uid: "item-1",
+          number: 1,
+          title: "事项",
+          status: "needs_you",
+          version: 3,
+          question: {
+            eventId: "ev_item_1",
+            text: "背景说明\n\n选哪个\n   - A (recommended)\n   - B",
+            decisions: [{ question: "选哪个", replies: [{ label: "A", recommended: true }, { label: "B" }] }],
+          },
+          links: [{ kind: "dispatch", ref: "ctx_1", host: "192.168.233.101" }],
+        }],
+        nextCursor: "c2",
+      });
     }
     if (j.startsWith("bot item list")) return okJson({ items: [{ uid: "item-2", number: 2, title: "第二页", status: "done", version: 1 }], page: { hasMore: false } });
     if (j.startsWith("bot tools")) return okJson({ own: [{ name: "docs", status: "ok" }], inherited: [] });
@@ -126,7 +141,7 @@ describe("Orca bridge v3 collection", () => {
     const peers = await collectPeers({ orcaBin: "orca", exec: miniOrcaExec(calls) });
     const payload = buildV3Payload("inventory", { ...sections, peers });
 
-    assert.equal(BRIDGE_VERSION, "3.2.0");
+    assert.equal(BRIDGE_VERSION, "3.5.0");
     assert.equal(payload.instance.installationId, "inst-local");
     assert.equal(payload.instance.runtimeId, "runtime-1");
     assert.equal(payload.instance.agents[0].id, "antigravity");

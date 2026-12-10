@@ -10,13 +10,14 @@ import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webh
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "./guard";
-import { redactOptional, redactSecrets } from "./redact";
+import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
 import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./v3/session-dedupe";
+import { isClosedItemStatus } from "./v3/view-helpers";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -519,15 +520,35 @@ const botItemInputSchema = z.object({
   status: z.string().max(40).default("in_progress"),
   gist: z.string().max(1000).nullish(),
   questionText: z.string().max(4000).nullish(),
+  question: z.unknown().nullish(),
   decisions: z
     .array(
-      z.object({
-        label: z.string().max(200),
-        description: z.string().max(600).nullish(),
-        recommended: z.boolean().optional(),
-      }),
+      z.union([
+        z.object({
+          question: z.string().max(1000),
+          multi: z.boolean().optional(),
+          replies: z
+            .array(
+              z.object({
+                label: z.string().max(240),
+                detail: z.string().max(1000).nullish(),
+                description: z.string().max(1000).nullish(),
+                recommended: z.boolean().optional(),
+              }),
+            )
+            .max(12)
+            .optional()
+            .default([]),
+        }),
+        z.object({
+          label: z.string().max(200),
+          description: z.string().max(600).nullish(),
+          detail: z.string().max(600).nullish(),
+          recommended: z.boolean().optional(),
+        }),
+      ]),
     )
-    .max(12)
+    .max(20)
     .optional()
     .default([]),
   updatedAt: z.string().max(60).nullish(),
@@ -852,20 +873,17 @@ export async function ingestLegacyHost(
     const botKey = `${hostKey}:${b.orcaBotId}`;
     // activeItems 为 undefined 表示本层未上报权威快照（v3 activity 仅有版本增量），绝不覆盖既有列表。
     const itemsProvided = b.activeItems !== undefined;
-    const items = (b.activeItems ?? []).map((it) => ({
-      uid: it.uid,
-      number: it.number ?? null,
-      title: redactSecrets(it.title),
-      status: it.status,
-      gist: redactOptional(it.gist),
-      questionText: redactOptional(it.questionText),
-      decisions: it.decisions.map((d) => ({
-        label: redactSecrets(d.label),
-        description: redactOptional(d.description),
-        recommended: d.recommended === true,
-      })),
-      updatedAt: it.updatedAt ?? null,
-    }));
+    // activeItemsJson 仅存活跃（未关闭）事项摘要，不再存选项；选项统一从 OrcaBotItem.questionJson 读取。
+    const items = (b.activeItems ?? [])
+      .filter((it) => !isClosedItemStatus(it.status, it.closedAt))
+      .map((it) => ({
+        uid: it.uid,
+        number: it.number ?? null,
+        title: redactSecrets(it.title),
+        status: it.status,
+        gist: redactOptional(it.gist),
+        updatedAt: it.updatedAt ?? null,
+      }));
 
     const botRow = await client.orcaBot.upsert({
       where: { botKey },
@@ -904,7 +922,17 @@ export async function ingestLegacyHost(
         description: redactOptional(it.description) ?? null,
         doneMeans: redactOptional(it.doneMeans) ?? null,
         status: it.status,
-        questionJson: it.questionText ? JSON.stringify({ text: redactSecrets(it.questionText), options: it.decisions }) : null,
+        questionJson:
+          it.question !== null && it.question !== undefined
+            ? JSON.stringify(sanitizeOrcaJsonValue(it.question))
+            : it.questionText || it.decisions.length > 0
+              ? JSON.stringify(
+                  sanitizeOrcaJsonValue({
+                    ...(it.questionText ? { text: it.questionText } : {}),
+                    ...(it.decisions.length > 0 ? { decisions: it.decisions } : {}),
+                  }),
+                )
+              : null,
         waitNote: redactOptional(it.waitNote) ?? null,
         closeNote: redactOptional(it.closeNote) ?? null,
         chatOrcaId: it.chat?.id ?? null,

@@ -4,10 +4,8 @@ import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
-import { validateCheckoutDestination, validateCloneUrl } from "./checkout-input";
-
-const idSchema = z.string().trim().min(1).max(200).regex(/^[\w:.-]+$/);
-const textSchema = z.string().trim().min(1).max(4000);
+import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
+import { resolveTaskMentions } from "./task-mentions";
 
 function parseInput<T extends z.ZodTypeAny>(schema: T, raw: unknown): z.output<T> {
   const parsed = schema.safeParse(raw);
@@ -22,73 +20,115 @@ async function finishEnqueue(client: DbClient, user: OrcaActor, input: Parameter
   return { commandId: cmd.id, queued: true as const, hostOffline: enriched.hostOffline === true, message: enriched.message };
 }
 
-export async function enqueueWorkerAction(client: DbClient, user: OrcaActor, dispatchId: string, action: "stop" | "retry" | "send", raw: unknown) {
-  await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, `worker_${action}`);
-  const body = action === "send" ? parseInput(textSchema, (raw as { message?: unknown })?.message ?? (raw as { body?: unknown })?.body) : undefined;
-  const worker = await client.orcaWorker.findUnique({ where: { dispatchId } });
-  if (!worker) throw new OrcaPluginError(404, "not_found", "Worker 不存在");
-  const instanceId = worker.executorInstanceId ?? worker.originInstanceId;
-  if (!instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Worker 不属于可寻址受管实例");
-  return finishEnqueue(client, user, {
-    nodeId: "", targetInstanceId: instanceId, commandType: `worker.${action}` as never,
-    payload: { dispatchId, remoteDispatchId: dispatchId, ...(body ? { message: sanitizeOrcaText(body) } : {}) },
-    requestedById: user.id,
-  }, `worker_${action}`, dispatchId);
-}
+const botTopicSchema = z.object({
+  subject: z.string().trim().min(1, "请填写话题标题").max(160),
+  body: z.string().trim().min(1, "请填写话题内容").max(8000),
+  taskIds: z.array(z.string().trim().min(1).max(64)).max(5, "单次最多关联 5 个任务").optional(),
+  oaProjectId: z.string().trim().min(1).max(64).nullish(),
+  orcaProjectRefId: z.string().trim().min(1).max(64).nullish(),
+  source: z.enum(["composer", "task_drawer", "project_view"]).optional(),
+});
 
+/**
+ * 为专职 Bot 新开专题话题（仅 orca:admin）：
+ * - 支持携带 taskIds / oaProjectId，由服务端按 taskVisibleWhere + canSeeOaProject 组装脱敏任务简报；
+ * - 载荷分离 instruction（主人可信指令，不套围栏）与 contextBlock（OA 任务上下文，桥端套围栏），同时保留合并后的 body 兼容旧桥；
+ * - 写入 OrcaTaskLink（含被动态文本识别），待 bot.start_topic 命令完成后自动回填新会话 sessionId。
+ */
 export async function enqueueBotTopic(client: DbClient, user: OrcaActor, botId: string, raw: unknown) {
-  await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, "bot_start_topic");
-  const schema = z.object({ subject: z.string().trim().min(1).max(160), body: z.string().trim().min(1).max(8000) });
-  const v = parseInput(schema, raw);
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaAdmin(client, user, "bot_start_topic");
+  const v = parseInput(botTopicSchema, raw);
   const bot = await client.orcaBot.findUnique({ where: { id: botId } });
   if (!bot?.instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址受管实例");
-  return finishEnqueue(client, user, {
-    nodeId: "", targetInstanceId: bot.instanceId, commandType: "bot.start_topic",
-    payload: { orcaBotId: bot.orcaBotId, subject: sanitizeOrcaText(v.subject), body: sanitizeOrcaText(v.body) },
-    requestedById: user.id,
-  }, "bot_start_topic", botId);
-}
 
-export async function enqueueCreateCheckout(client: DbClient, user: OrcaActor, logicalProjectId: string, raw: unknown) {
-  await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, "setup_create_checkout");
-  const schema = z.object({ instanceId: idSchema, cloneUrl: z.string().trim().min(1).max(500), destination: z.string().trim().min(1).max(500), folderName: z.string().trim().max(160).optional(), displayName: z.string().trim().max(160).optional() });
-  const v = parseInput(schema, raw);
-  const cloneUrlError = validateCloneUrl(v.cloneUrl);
-  if (cloneUrlError) throw new OrcaPluginError(400, "invalid_payload", cloneUrlError);
-  const destinationError = validateCheckoutDestination(v.destination);
-  if (destinationError) throw new OrcaPluginError(400, "invalid_payload", destinationError);
-  const instance = await client.orcaInstance.findUnique({ where: { id: v.instanceId } });
-  if (!instance || instance.authority !== "bridge") throw new OrcaPluginError(409, "host_unmanaged", "目标实例不是受管 Bridge");
-  const project = await client.orcaProject.findUnique({ where: { id: logicalProjectId } });
-  if (!project) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
-  return finishEnqueue(client, user, {
-    nodeId: "", targetInstanceId: instance.id, commandType: "setup.create_checkout",
-    payload: { orcaProjectId: project.projectKey, cloneUrl: v.cloneUrl, destination: v.destination, folderName: v.folderName, displayName: v.displayName },
-    requestedById: user.id,
-  }, "setup_create_checkout", logicalProjectId);
-}
+  const cleanSubject = sanitizeOrcaText(v.subject);
+  const cleanInstruction = sanitizeOrcaText(v.body);
 
-export async function enqueueLaunchWorkspace(client: DbClient, user: OrcaActor, logicalProjectId: string, raw: unknown) {
-  await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, "worktree_launch_agent");
-  const schema = z.object({ hostSetupId: idSchema, prompt: z.string().trim().min(1).max(20000, "prompt 不能超过 20000 字"), baseBranch: z.string().trim().max(160).optional(), agent: z.string().trim().max(80).optional(), name: z.string().trim().max(160).optional(), workspaceKey: z.string().trim().max(200).optional() });
-  const v = parseInput(schema, raw);
-  const setup = await client.orcaHostSetup.findUnique({ where: { id: v.hostSetupId } });
-  if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) throw new OrcaPluginError(404, "not_found", "目标 Setup 不存在或不属于该逻辑项目");
-  // 携带 workspaceKey 时：在既有工作区内启动 Agent（桥端本地校验该工作区归属），否则新建工作区
-  if (v.workspaceKey) {
-    const wt = await client.orcaWorktree.findFirst({ where: { instanceId: setup.instanceId, workspaceKey: v.workspaceKey, isArchived: false, removedAt: null }, select: { workspaceKey: true } });
-    if (!wt) throw new OrcaPluginError(404, "not_found", "目标工作区不存在或已归档");
+  let logicalProjectName: string | null = null;
+  if (v.orcaProjectRefId) {
+    const lp = await client.orcaProject.findUnique({
+      where: { id: v.orcaProjectRefId },
+      select: { customName: true, displayName: true },
+    });
+    if (lp) logicalProjectName = lp.customName || lp.displayName;
   }
-  return finishEnqueue(client, user, {
-    nodeId: "", targetInstanceId: setup.instanceId, commandType: "worktree.launch_agent",
-    payload: {
-      orcaRepoId: setup.orcaRepoId,
-      prompt: sanitizeOrcaText(v.prompt),
-      ...(v.workspaceKey ? { workspaceKey: v.workspaceKey } : { baseBranch: v.baseBranch ?? setup.defaultBranch ?? "main", name: v.name }),
-      agent: v.agent,
+
+  const explicitTaskIds = v.taskIds ?? [];
+  const hasExplicitContext = explicitTaskIds.length > 0 || !!v.oaProjectId;
+  const brief = hasExplicitContext
+    ? await buildTaskBriefContext(client, user, {
+        taskIds: explicitTaskIds,
+        oaProjectId: v.oaProjectId ?? null,
+        logicalProjectName,
+        strictTaskIds: true,
+      })
+    : { contextBlock: "", tasks: [], oaProjectId: null };
+
+  const mentions = await resolveTaskMentions(client, user, `${cleanSubject}\n${cleanInstruction}`);
+  const explicitSet = new Set(brief.tasks.map((t) => t.id));
+  const detectedTasks = mentions
+    .filter((m) => !explicitSet.has(m.taskId))
+    .map((m) => ({ id: m.taskId, projectId: m.projectId }));
+
+  const contextBlock = brief.contextBlock || null;
+  const mergedBody = contextBlock ? `${cleanInstruction}\n\n${contextBlock}` : cleanInstruction;
+
+  const enqueued = await finishEnqueue(
+    client,
+    user,
+    {
+      nodeId: "",
+      targetInstanceId: bot.instanceId,
+      hostId: bot.hostId,
+      projectId: brief.oaProjectId ?? null,
+      taskId: brief.tasks[0]?.id ?? null,
+      commandType: "bot.start_topic",
+      payload: {
+        botId: bot.id,
+        orcaBotId: bot.orcaBotId,
+        botName: bot.name,
+        subject: cleanSubject,
+        instruction: cleanInstruction,
+        ...(contextBlock ? { contextBlock } : {}),
+        body: mergedBody,
+        ...(brief.tasks.length ? { taskIds: brief.tasks.map((t) => t.id) } : {}),
+        ...(brief.oaProjectId ? { oaProjectId: brief.oaProjectId } : {}),
+        ...(v.orcaProjectRefId ? { orcaProjectRefId: v.orcaProjectRefId } : {}),
+      },
+      requestedById: user.id,
     },
-    requestedById: user.id,
-  }, "worktree_launch_agent", logicalProjectId);
+    "bot_start_topic",
+    botId,
+  );
+
+  if (brief.tasks.length > 0) {
+    await createOrcaTaskLinks(client, {
+      tasks: brief.tasks,
+      botId: bot.id,
+      sessionId: null,
+      commandId: enqueued.commandId,
+      source: v.source ?? "composer",
+      createdById: user.id,
+    });
+  }
+  if (detectedTasks.length > 0) {
+    await createOrcaTaskLinks(client, {
+      tasks: detectedTasks,
+      botId: bot.id,
+      sessionId: null,
+      commandId: enqueued.commandId,
+      source: "text_detect",
+      createdById: user.id,
+    });
+  }
+
+  return {
+    ...enqueued,
+    ...(brief.tasks.length || detectedTasks.length
+      ? { linkedTaskIds: [...new Set([...brief.tasks.map((t) => t.id), ...detectedTasks.map((t) => t.id)])] }
+      : {}),
+  };
 }
 
 const bindLogicalSchema = z.object({
@@ -174,4 +214,3 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   await audit(client, { entityType: "orca_project", entityId: logicalProjectId, action: v.mode === "create" ? "logical_project_bind_create" : "logical_project_bind", detail: ` binding=${binding.id} project=${projectId}`, userId: user.id });
   return { bindingId: binding.id, projectId, logicalProjectId };
 }
-

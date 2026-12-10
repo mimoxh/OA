@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Input, Select } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import type { HostsPayload, SessionListPage, SessionRow } from "@/lib/orca/v3/dto";
+import type { SessionListPage, SessionRow } from "@/lib/orca/v3/dto";
 import { SESSION_TYPE_COLOR, SESSION_TYPE_META, fmtRelative, type OrcaNav } from "@/lib/orca/v3/ui-shared";
 import { ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaNav } from "./use-orca-nav";
@@ -47,15 +47,6 @@ function SessionListRow({ s, selected, onOpen }: { s: SessionRow; selected: bool
             Item #{s.item.number ?? ""}
           </OrcaLink>
         )}
-        {s.workerDispatchId && (
-          <OrcaLink
-            href={`/orca?tab=runs&worker=${encodeURIComponent(s.workerDispatchId)}`}
-            className="rounded-[5px] border border-line bg-panel-soft px-1.5 py-0 text-[11px] text-ink-2 hover:text-ink"
-            onClick={(e: React.MouseEvent) => e.stopPropagation()}
-          >
-            Worker
-          </OrcaLink>
-        )}
         {s.linkedTaskCode && s.linkedTaskId && (
           <OrcaLink href={`/pms/tasks/${s.linkedTaskId}`} className="text-ink-2 underline-offset-2 hover:underline" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
             <Mono className="text-[11px]">{s.linkedTaskCode}</Mono>
@@ -74,22 +65,13 @@ export function SessionsView({ nav }: { nav: OrcaNav }) {
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState(nav.q ?? "");
   const [type, setType] = useState("");
-  const [instanceId, setInstanceId] = useState("");
   const [botId, setBotId] = useState("");
   const [scope, setScope] = useState("");
-  const [instances, setInstances] = useState<[string, string][]>([]);
   const [bots, setBots] = useState<BotOption[]>([]);
   const seq = useRef(0);
 
-  // 过滤选项：主机 / Bot 列表各取一次
+  // 过滤选项：Bot 列表
   useEffect(() => {
-    void fetch("/api/orca/hosts", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: HostsPayload | null) => {
-        if (!d) return;
-        setInstances(d.instances.map((i) => [i.id, i.name]));
-      })
-      .catch(() => undefined);
     void fetch("/api/orca/bots", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: unknown) => {
@@ -107,7 +89,6 @@ export function SessionsView({ nav }: { nav: OrcaNav }) {
       const params = new URLSearchParams();
       if (q.trim()) params.set("q", q.trim());
       if (type) params.set("kind", type);
-      if (instanceId) params.set("instanceId", instanceId);
       if (botId) params.set("botId", botId);
       if (scope) params.set("scope", scope);
       if (cursor) params.set("cursor", cursor);
@@ -122,7 +103,7 @@ export function SessionsView({ nav }: { nav: OrcaNav }) {
     } finally {
       if (seq.current === mySeq) setLoading(false);
     }
-  }, [q, type, instanceId, botId, scope]);
+  }, [q, type, botId, scope]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(), 250);
@@ -138,12 +119,6 @@ export function SessionsView({ nav }: { nav: OrcaNav }) {
         <option value="">全部类型</option>
         {TYPE_ORDER.map((t) => (
           <option key={t} value={t}>{SESSION_TYPE_META[t].label}</option>
-        ))}
-      </Select>
-      <Select value={instanceId} onChange={(e) => setInstanceId(e.target.value)} className="w-32">
-        <option value="">全部主机</option>
-        {instances.map(([id, name]) => (
-          <option key={id} value={id}>{name}</option>
         ))}
       </Select>
       <Select value={botId} onChange={(e) => setBotId(e.target.value)} className="w-32">

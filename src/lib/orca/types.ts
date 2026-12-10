@@ -9,6 +9,7 @@
 import type { StatusMeta } from "@/lib/labels";
 import { redactOptional, redactSecrets } from "./redact";
 import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
+import { normalizeDecision, type DecisionSet } from "./v3/decision";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -190,7 +191,17 @@ export type TaskOrcaRunDTO = {
   pushRemoteName?: string | null;
   botLed?: {
     bot: { id: string; name: string };
-    item: { uid: string; number: number | null; title: string; status: string; statusKey: string; version: number; questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[] } | null;
+    item: {
+      uid: string;
+      number: number | null;
+      title: string;
+      status: string;
+      statusKey: string;
+      version: number;
+      decision?: DecisionSet | null;
+      replyState?: BotItemReplyStateDTO | null;
+      questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[];
+    } | null;
     workers: { dispatchId: string; title: string | null; state: string; agent: string | null; executorInstanceName: string | null; crossMachine: boolean; startedAt: string | null; settledAt: string | null }[];
   } | null;
   recovery?: { failedStep: "push" | "pr" | "merge" | "cleanup" | null; canRetryStep: boolean; canCleanupWorktree: boolean };
@@ -325,6 +336,31 @@ export type OrcaHostAgent = {
   models: { id: string; label: string; efforts?: string[] }[];
 };
 
+export type BotItemReplyStateDTO = {
+  status: "idle" | "delivering" | "queued_offline" | "delivered" | "failed";
+  commandId: string | null;
+  error: string | null;
+  updatedAt: string | null;
+  via?: "chat" | "mail" | null;
+};
+
+export type SessionBotItemDTO = {
+  uid: string;
+  number: number | null;
+  title: string;
+  description: string | null;
+  doneMeans: string | null;
+  status: string;
+  statusKey: string;
+  version: number;
+  waitNote: string | null;
+  closeNote: string | null;
+  decision: DecisionSet | null;
+  replyState: BotItemReplyStateDTO | null;
+  prs: { number: number | null; url: string | null; state: string | null; title: string | null }[];
+  updatedAt: string;
+};
+
 export type OrcaBotItemDecision = {
   label: string;
   description?: string | null;
@@ -337,8 +373,8 @@ export type OrcaBotItem = {
   title: string;
   status: string;
   gist: string | null;
-  questionText: string | null;
-  decisions: OrcaBotItemDecision[];
+  questionText?: string | null;
+  decisions?: OrcaBotItemDecision[];
   updatedAt: string | null;
 };
 
@@ -496,8 +532,30 @@ export type SessionDetailDTO = SessionSummaryDTO & {
   hasGap?: boolean;
   breadcrumb?: { type: string; label: string; href: string | null }[];
   canReply?: boolean;
-  pendingCommand?: { id: string; status: string; createdAt: string } | null;
+  hostOnline?: boolean;
+  pendingCommand?: { id: string; status: string; statusText?: string | null; createdAt: string } | null;
   outbox?: { id: string; text: string; status: "queued" | "running" | "delivered" | "failed"; error: string | null; createdAt: string }[];
+  items?: SessionBotItemDTO[];
+  linkedTasks?: {
+    id: string;
+    code: string;
+    title: string;
+    status: string;
+    priority: string;
+    projectId: string | null;
+    projectCode: string | null;
+    projectName: string | null;
+    href: string;
+    linkId: string | null;
+    source: string;
+    canUnlink: boolean;
+  }[];
+  project?: {
+    orcaProjectId: string;
+    displayName: string;
+    boundProjects: { projectId: string; code: string | null; name: string; restricted: boolean }[];
+  } | null;
+  taskRefs?: { code: string; taskId: string; title: string; status: string; projectId: string | null; href: string }[];
 };
 
 export type ProjectBindingItemDTO = {
@@ -818,24 +876,27 @@ export function parseBotItemsJson(raw: string | null | undefined): OrcaBotItem[]
   if (!Array.isArray(v)) return [];
   return v
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof x.title === "string")
-    .map((x) => ({
-      uid: typeof x.uid === "string" ? x.uid : "",
-      number: typeof x.number === "number" ? x.number : null,
-      title: String(x.title),
-      status: typeof x.status === "string" ? x.status : "in_progress",
-      gist: typeof x.gist === "string" ? x.gist : null,
-      questionText: typeof x.questionText === "string" ? x.questionText : null,
-      decisions: Array.isArray(x.decisions)
-        ? x.decisions
-            .filter((d): d is Record<string, unknown> => !!d && typeof d === "object" && typeof d.label === "string")
-            .map((d) => ({
-              label: String(d.label),
-              description: typeof d.description === "string" ? d.description : null,
-              recommended: d.recommended === true,
-            }))
-        : [],
-      updatedAt: typeof x.updatedAt === "string" ? x.updatedAt : null,
-    }));
+    .map((x) => {
+      const normalized =
+        x.question !== undefined || Array.isArray(x.decisions)
+          ? normalizeDecision(x.question ?? { text: x.questionText, decisions: x.decisions })
+          : null;
+      const flatDecisions = normalized
+        ? normalized.questions.flatMap((q) =>
+            q.options.map((o) => ({ label: o.label, description: o.detail, recommended: o.recommended })),
+          )
+        : [];
+      return {
+        uid: typeof x.uid === "string" ? x.uid : "",
+        number: typeof x.number === "number" ? x.number : null,
+        title: String(x.title),
+        status: typeof x.status === "string" ? x.status : "in_progress",
+        gist: typeof x.gist === "string" ? x.gist : null,
+        ...(typeof x.questionText === "string" ? { questionText: x.questionText } : {}),
+        ...(flatDecisions.length ? { decisions: flatDecisions } : {}),
+        updatedAt: typeof x.updatedAt === "string" ? x.updatedAt : null,
+      };
+    });
 }
 
 export function parseToolGroupContent(raw: string): OrcaToolGroupSummary | null {

@@ -6,6 +6,7 @@ import type { UserOption } from "@/lib/crm/types";
 import type { TaskSourceInfo } from "@/lib/im/types";
 import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import type { ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
+import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 
 export type TaskStatusKey = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
 export type TaskPriorityKey = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
@@ -77,4 +78,6 @@ export type TaskDetailData = {
   orcaRun?: TaskOrcaRunDTO | null;
   /** 当前项目的 Orca 派单候选（仓库白名单 + 已装配专职 Bot 及其受控虚拟 User；插件关闭或独立任务时为 null） */
   orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
+  /** v4 轻量 Orca Bot 会话 / 事项关联（独立任务与项目任务均支持，对普通成员隐藏未共享会话详情） */
+  orcaLinks?: TaskOrcaLinkDTO[];
 };

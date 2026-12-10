@@ -1,9 +1,10 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
-import { parseBotItemsJson } from "@/lib/orca/types";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
-import { arr, itemStatusKey, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
+import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
+import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
+import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
 
 /**
@@ -45,11 +46,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const instanceIds = allRows.map((b) => b.instanceId).filter((x): x is string => !!x);
   const { instanceById, online } = await onlineCtx(client, instanceIds);
   const rows = allRows.filter((b) => b.instanceId && instanceById.get(b.instanceId)?.authority === "bridge");
-  const byKey = new Map<string, typeof rows[number]>();
+  const byKey = new Map<string, (typeof rows)[number]>();
   for (const b of rows) if (!byKey.has(b.botKey) || (b.instanceId && !byKey.get(b.botKey)?.instanceId)) byKey.set(b.botKey, b);
   const keys = [...byKey.values()];
 
-  // E4：可调度实例（部署实例 + 其可达配对）、item 计数、home workspace。
   const botIds = keys.map((b) => b.id);
   const peerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
   const peersByFrom = new Map<string, typeof peerLinks>();
@@ -67,7 +67,6 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     rec[itemStatusKey(g.status)] = (rec[itemStatusKey(g.status)] ?? 0) + g._count._all;
     countsByBot.set(g.botId, rec);
   }
-  // Home 工作区：worktree.botOrcaId 规范上是 Bot UUID，但旧 Bridge / 真实 `orca worktree ps` 的 wt.bot 是显示名，两者都要认。
   const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: [...new Set(keys.flatMap((b) => [b.orcaBotId, b.name]))] }, removedAt: null }, select: { instanceId: true, botOrcaId: true } });
   const homeWtSet = new Set(homeWts.map((w) => `${w.instanceId}|${w.botOrcaId}`));
   const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
@@ -83,6 +82,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     const counts = countsByBot.get(b.id) ?? {};
     const toolsLen = arr(b.toolsJson).length;
     const botDeps = parseBotDependencies(b.dependenciesJson);
+    const pendingDecisionCount = counts.needs_you ?? 0;
     return {
       id: b.id,
       botKey: b.botKey,
@@ -92,6 +92,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       specialty: cleanText(b.specialty),
       roleTag: b.roleTag,
       paused: b.paused,
+      online: instOnline,
       deploymentInstance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
       schedulable: !!(instance && instOnline && !b.paused),
       schedulableInstances,
@@ -106,14 +107,14 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       },
       status: b.paused ? "paused" : instOnline ? "online" : "host_offline",
       itemCounts: counts,
-      activeItemCount: (counts.needs_you ?? 0) + (counts.in_progress ?? 0) + (counts.waiting ?? 0),
+      pendingDecisionCount,
+      activeItemCount: pendingDecisionCount + (counts.in_progress ?? 0) + (counts.waiting ?? 0),
       mountedProjectCount: b.projectBots.length,
       hostId: b.hostId,
       lastSyncedAt: b.lastSyncedAt.toISOString(),
       hostName: cleanRequired(b.host.name),
       hostOnline: b.host.online,
       chatCount: b.chatCount,
-      activeItems: stripJsonHostPaths(parseBotItemsJson(b.activeItemsJson)),
       // 挂载的 OA 项目按当前用户的 PMS 可见范围展示；无权查看的私有项目只给脱敏占位
       mountedProjects: b.projectBots.map((pb, index) => (canSeeOaProject(access, pb.project.id)
         ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary, restricted: false }
@@ -122,58 +123,143 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   });
 }
 
-export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
+export type GetV3BotOptions = {
+  items?: "open" | "closed" | "all";
+  cursor?: string | null;
+  limit?: number;
+};
+
+const CLOSED_STATUS_RAW = ["done", "completed", "complete", "canceled", "cancelled", "abandoned", "closed"];
+
+export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, opts: GetV3BotOptions = {}) {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "v3_bot_detail");
+  const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
+  const pageLimit = Math.max(1, Math.min(50, opts.limit ?? 20));
+
   const b = await client.orcaBot.findUnique({
     where: { id },
     include: {
-      items: { include: { links: { orderBy: { position: "asc" } } }, orderBy: { updatedAt: "desc" } },
-      sessions: { orderBy: { lastActivityAt: "desc" }, take: 500 },
+      sessions: { orderBy: { lastActivityAt: "desc" }, take: 50 },
     },
   });
   if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
-  const instance = b.instanceId ? await client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : null;
-  const automations = b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : [];
 
-  // E5：worker link 丰富化需要 worker/instance 上下文
-  const workerRefs = b.items.flatMap((it) => it.links.filter((l) => isWorkerItemLinkKind(l.kind)).map((l) => l.ref));
+  const [instance, automations, allBotItems] = await Promise.all([
+    b.instanceId ? client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : Promise.resolve(null),
+    b.instanceId ? client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : Promise.resolve([]),
+    client.orcaBotItem.findMany({
+      where: {
+        botId: b.id,
+        ...(itemMode === "open"
+          ? { closedAt: null, status: { notIn: CLOSED_STATUS_RAW } }
+          : itemMode === "closed"
+            ? { OR: [{ closedAt: { not: null } }, { status: { in: CLOSED_STATUS_RAW } }] }
+            : {}),
+      },
+      include: { links: { orderBy: { position: "asc" } } },
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+      take: itemMode === "open" ? 100 : 300,
+    }),
+  ]);
+
+  const closedItemCount = await client.orcaBotItem.count({
+    where: { botId: b.id, OR: [{ closedAt: { not: null } }, { status: { in: CLOSED_STATUS_RAW } }] },
+  });
+
+  // 过滤 + 游标分页（items=closed 时按页懒加载，items=open 仅返未关闭事项）
+  let selectedItems = allBotItems.filter((it) => {
+    const closed = isClosedItemStatus(it.status, it.closedAt);
+    if (itemMode === "open") return !closed;
+    if (itemMode === "closed") return closed;
+    return true;
+  });
+
+  let nextItemsCursor: string | null = null;
+  if (itemMode === "closed") {
+    if (opts.cursor) {
+      const [tsRaw, cid] = opts.cursor.split("|");
+      const ts = Number(tsRaw);
+      if (Number.isFinite(ts) && cid) {
+        selectedItems = selectedItems.filter(
+          (it) => it.updatedAt.getTime() < ts || (it.updatedAt.getTime() === ts && it.id > cid),
+        );
+      }
+    }
+    if (selectedItems.length > pageLimit) {
+      selectedItems = selectedItems.slice(0, pageLimit);
+      const last = selectedItems[selectedItems.length - 1];
+      nextItemsCursor = `${last.updatedAt.getTime()}|${last.id}`;
+    }
+  }
+
+  const workerRefs = selectedItems.flatMap((it) => it.links.filter((l) => isWorkerItemLinkKind(l.kind)).map((l) => l.ref));
   const workerRows = workerRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: workerRefs } } }) : [];
   const workerByDispatch = new Map(workerRows.map((w) => [w.dispatchId, w]));
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
   const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
   const instName = new Map(instRows.map((i) => [i.id, i.name]));
 
+  const instNode = instance?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } }) : null;
+  const hostOnline = instance ? isInstanceOnline(instance, instNode) : false;
+
+  const decisions = new Map(selectedItems.map((it) => [it.id, normalizeDecision(it.questionJson)]));
+  const replyStates = await loadBotItemReplyStates(
+    client,
+    selectedItems.map((it) => ({
+      botId: b.id,
+      uid: it.uid,
+      eventId: decisions.get(it.id)?.eventId ?? null,
+      hostOnline,
+    })),
+  );
+
   const itemsByStatus: Record<string, unknown[]> = {};
-  for (const it of b.items) {
+  const mappedItems = selectedItems.map((it) => {
+    const decision = decisions.get(it.id) ?? null;
     const dto = {
-      uid: it.uid, number: it.number, title: cleanRequired(it.title),
-      description: cleanText(it.description), doneMeans: cleanText(it.doneMeans),
-      status: it.status, statusKey: itemStatusKey(it.status), version: it.version,
-      waitNote: cleanText(it.waitNote), closeNote: cleanText(it.closeNote), closedAt: it.closedAt?.toISOString() ?? null,
+      uid: it.uid,
+      number: it.number,
+      title: cleanRequired(it.title),
+      description: cleanText(it.description),
+      doneMeans: cleanText(it.doneMeans),
+      status: it.status,
+      statusKey: itemStatusKey(it.status),
+      version: it.version,
+      waitNote: cleanText(it.waitNote),
+      closeNote: cleanText(it.closeNote),
+      closedAt: it.closedAt?.toISOString() ?? null,
       question: it.questionJson ? stripJsonHostPaths(JSON.parse(it.questionJson)) : null,
-      questions: normalizeItemQuestions(it.questionJson),
+      decision,
+      replyState: replyStates.get(`${b.id}|${it.uid}`) ?? null,
+      questions: decisionToLegacyQuestions(decision),
       chat: it.chatOrcaId ? { id: it.chatOrcaId, title: cleanText(it.chatTitle) } : null,
       links: it.links.map((l) => {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
-          kind: l.kind, ref: cleanRequired(l.ref), title: cleanText(l.title), state: l.state, agent: l.agent,
+          kind: l.kind,
+          ref: cleanRequired(l.ref),
+          title: cleanText(l.title),
+          state: l.state,
+          agent: l.agent,
           executorHostLabel: cleanText(l.executorHostLabel ?? worker?.executorHostLabel ?? null),
           executorInstanceName: worker?.executorInstanceId ? instName.get(worker.executorInstanceId) ?? null : null,
           dispatchId: isWorkerItemLinkKind(l.kind) ? l.ref : null,
           durationMs: l.startedAt && l.settledAt ? l.settledAt.getTime() - l.startedAt.getTime() : null,
           report: worker ? cleanText(worker.lastSaid ?? worker.activity) : null,
-          href: isWorkerItemLinkKind(l.kind) ? `/orca?tab=runs&worker=${encodeURIComponent(l.ref)}` : null,
+          href: null,
           pr: l.prJson ? stripJsonHostPaths(JSON.parse(l.prJson)) : null,
-          startedAt: l.startedAt?.toISOString() ?? null, settledAt: l.settledAt?.toISOString() ?? null,
+          startedAt: l.startedAt?.toISOString() ?? null,
+          settledAt: l.settledAt?.toISOString() ?? null,
         };
       }),
       updatedAt: it.updatedAt.toISOString(),
     };
     (itemsByStatus[itemStatusKey(it.status)] ??= []).push(dto);
-  }
+    return dto;
+  });
 
-  // E5：groups 按 groupKey 去重并排除出 topics
+  // 群组按 groupKey 去重并排除出 topics
   const groupRows = b.sessions.filter((s) => s.chatKind === "group" || s.groupKey);
   const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string }>();
   for (const s of groupRows) {
@@ -183,7 +269,14 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
-  const chatRow = (s: typeof b.sessions[number]) => ({ id: s.id, orcaSessionId: s.orcaSessionId, title: cleanRequired(s.title), state: s.state, lastActivityAt: s.lastActivityAt.toISOString(), href: `/orca?tab=sessions&session=${s.id}` });
+  const chatRow = (s: (typeof b.sessions)[number]) => ({
+    id: s.id,
+    orcaSessionId: s.orcaSessionId,
+    title: cleanRequired(s.title),
+    state: s.state,
+    lastActivityAt: s.lastActivityAt.toISOString(),
+    href: `/orca?tab=sessions&session=${s.id}`,
+  });
 
   return {
     id: b.id,
@@ -194,15 +287,30 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
     specialty: cleanText(b.specialty),
     roleTag: b.roleTag,
     paused: b.paused,
+    online: hostOnline,
     instance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
     tools: stripJsonHostPaths(arr(b.toolsJson)),
     itemCounts: b.itemCountsJson ? stripJsonHostPaths(JSON.parse(b.itemCountsJson)) : null,
     itemsByStatus,
+    ...(itemMode === "closed" ? { closedItems: mappedItems } : {}),
+    closedItemCount,
+    nextItemsCursor,
     chats: {
       home: b.sessions.filter((s) => s.isHomeChat).map(chatRow),
       topics: b.sessions.filter((s) => !s.isHomeChat && s.chatKind !== "group" && !s.groupKey).map(chatRow),
       groups: [...groupsByKey.values()],
     },
-    automations: automations.map((a) => ({ id: a.id, orcaAutomationId: a.orcaAutomationId, name: cleanRequired(a.name), agent: a.agent, rrule: a.rrule, timezone: a.timezone ?? null, enabled: a.enabled, nextRunAt: a.nextRunAt?.toISOString() ?? null, lastRunAt: a.lastRunAt?.toISOString() ?? null, lastRunStatus: a.lastRunStatus })),
+    automations: automations.map((a) => ({
+      id: a.id,
+      orcaAutomationId: a.orcaAutomationId,
+      name: cleanRequired(a.name),
+      agent: a.agent,
+      rrule: a.rrule,
+      timezone: a.timezone ?? null,
+      enabled: a.enabled,
+      nextRunAt: a.nextRunAt?.toISOString() ?? null,
+      lastRunAt: a.lastRunAt?.toISOString() ?? null,
+      lastRunStatus: a.lastRunStatus,
+    })),
   };
 }

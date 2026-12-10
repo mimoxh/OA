@@ -16,9 +16,7 @@ import { OrcaLink, Mono } from "./parts";
 import { OverviewView } from "./overview-view";
 import { ProjectsView } from "./projects-view";
 import { BotsView } from "./bots-view";
-import { RunsView } from "./runs-view";
 import { SessionsView } from "./sessions-view";
-import { HostsView } from "./hosts-view";
 
 export type WorkbenchOptions = {
   projects: { id: string; code: string; name: string }[];
@@ -35,19 +33,7 @@ function CountNum({ k, children }: { k: string; children: ReactNode }) {
 function StatusStrip({ overview, refresh }: { overview: OrcaOverviewDTO | null; refresh: () => void }) {
   const c = overview?.counts;
   const attention = c?.attention ?? 0;
-  const offlinePairings = c?.offlinePairings ?? 0;
   const items: { key: string; href: string; node: ReactNode }[] = [
-    {
-      key: "instances",
-      href: "/orca?tab=hosts",
-      node: (
-        <>
-          在线实例 <CountNum k="instances">{c ? `${c.instancesOnline}/${c.instancesTotal}` : "—"}</CountNum>
-          <span className="hidden" data-orca-count="offlinePairings">{offlinePairings}</span>
-          {offlinePairings > 0 && <span className="ml-1 text-ink-4"><Mono>{offlinePairings}</Mono> 离线配对</span>}
-        </>
-      ),
-    },
     {
       key: "projects",
       href: "/orca?tab=projects",
@@ -55,12 +41,10 @@ function StatusStrip({ overview, refresh }: { overview: OrcaOverviewDTO | null; 
         <>
           项目 <CountNum k="projects">{c?.projects ?? "—"}</CountNum>
           <span className="hidden" data-orca-count="crossMachine">{c?.crossMachineProjects ?? 0}</span>
-          {(c?.crossMachineProjects ?? 0) > 0 && <span className="ml-1 text-ink-4">· <Mono>{c?.crossMachineProjects}</Mono> 跨机</span>}
         </>
       ),
     },
     { key: "bots", href: "/orca?tab=bots", node: <>专职 Bot <CountNum k="bots">{c?.bots ?? "—"}</CountNum></> },
-    { key: "workers", href: "/orca?tab=runs", node: <>运行中 Worker <CountNum k="runningWorkers">{c?.runningWorkers ?? "—"}</CountNum></> },
     { key: "sessions", href: "/orca?tab=sessions", node: <>会话 <CountNum k="sessions">{c?.sessions ?? "—"}</CountNum></> },
   ];
   return (
@@ -153,9 +137,7 @@ export function OrcaWorkbench({
           {nav.tab === "overview" && <OverviewView overview={overview.data} loading={overview.loading} error={overview.error} onRetry={overview.refresh} onMutated={refreshAll} />}
           {nav.tab === "projects" && <ProjectsView nav={nav} options={options} onMutated={refreshAll} />}
           {nav.tab === "bots" && <BotsView nav={nav} options={options} onMutated={refreshAll} />}
-          {nav.tab === "runs" && <RunsView nav={nav} initialQ={nav.q} />}
           {nav.tab === "sessions" && <SessionsView nav={nav} />}
-          {nav.tab === "hosts" && <HostsView />}
         </div>
       </Page>
     </>
