@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { symlinkFileOrJunction } from "./platform";
 import { describe, it } from "node:test";
 import { resolveOriginFromHeaders } from "@/lib/orca/bridge";
 import { redactSecrets as serverRedact } from "@/lib/orca/redact";
@@ -384,11 +385,11 @@ describe("QA 回归专项：worktreeId 路径剥离 / 4 处脱敏纵深防御 / 
     const linkPath = path.join(tmpDir, "oa-orca-bridge-link.mjs");
     const targetPath = path.resolve(process.cwd(), "scripts/orca/oa-orca-bridge.mjs");
     try {
-      fs.symlinkSync(targetPath, linkPath);
-      const helpOut = execFileSync(process.execPath, [linkPath, "--help"], { encoding: "utf8" });
+      const entryPath = symlinkFileOrJunction(targetPath, linkPath);
+      const helpOut = execFileSync(process.execPath, [entryPath, "--help"], { encoding: "utf8" });
       assert.match(helpOut, /OA <-> Orca 同步桥接器/);
 
-      const statusOut = execFileSync(process.execPath, [linkPath, "--status", "--config", path.join(tmpDir, "missing.json")], {
+      const statusOut = execFileSync(process.execPath, [entryPath, "--status", "--config", path.join(tmpDir, "missing.json")], {
         encoding: "utf8",
       });
       assert.match(statusOut, /尚未配对/);

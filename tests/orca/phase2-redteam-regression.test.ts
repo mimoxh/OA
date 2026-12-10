@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { symlinkDir } from "./platform";
 import { before, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
@@ -791,8 +792,8 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
     fs.mkdirSync(mainDir, { recursive: true });
     fs.mkdirSync(childWt, { recursive: true });
     fs.mkdirSync(untrackedDir, { recursive: true });
-    fs.symlinkSync(mainDir, symlinkToMain);
-    fs.symlinkSync(tmpBase, symlinkToParent);
+    symlinkDir(mainDir, symlinkToMain);
+    symlinkDir(tmpBase, symlinkToParent);
 
     try {
       const rmCalls: string[][] = [];
@@ -1172,8 +1173,8 @@ describe("红队 QA 第二轮复核 4 项回归单测（R2-Major 1/2/3 + R2-Mino
     fs.mkdirSync(mainDir, { recursive: true });
     fs.mkdirSync(childWt, { recursive: true });
     fs.mkdirSync(ambiguousWt, { recursive: true });
-    fs.symlinkSync(mainDir, symlinkToMain);
-    fs.symlinkSync(tmpBase, symlinkToParent);
+    symlinkDir(mainDir, symlinkToMain);
+    symlinkDir(tmpBase, symlinkToParent);
 
     try {
       const rmCalls: string[][] = [];
