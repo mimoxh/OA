@@ -439,6 +439,22 @@ function checkpointRoundToken(checkpoint: Record<string, unknown> | null | undef
   return typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
 }
 
+/** roundToken 由服务端独占：取 cmd.payload.roundToken ?? 现有 run checkpoint.roundToken，Bridge 上报的值一律不采信。 */
+export function withAuthoritativeRoundToken(
+  checkpoint: Record<string, unknown>,
+  cmdPayloadJson: string | null | undefined,
+  runCheckpointJson: string | null | undefined,
+): Record<string, unknown> {
+  const payload = safeJsonObject(cmdPayloadJson);
+  const token = typeof payload?.roundToken === "string"
+    ? payload.roundToken
+    : checkpointRoundToken(safeJsonObject(runCheckpointJson));
+  const next = { ...checkpoint };
+  if (token) next.roundToken = token;
+  else delete next.roundToken;
+  return next;
+}
+
 async function activeRoundToken(client: DbClient, taskId: string): Promise<string | null> {
   const commands = await client.orcaCommand.findMany({
     where: { taskId, commandType: { in: ["task.direct_develop", "task.develop_approved"] } },
@@ -683,6 +699,7 @@ export async function dispatchTaskToOrca(
       triggeredById: user.id,
       // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
       ...FRESH_ROUND_ARTIFACT_RESET,
+      ...(executionMode === "PLAN_FIRST" ? { approvedAt: null, approvedById: null, answersJson: null } : {}),
       checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
     },
   });
@@ -1358,7 +1375,8 @@ export async function reviewQaNeedsReview(
   }
   const parsed = qaReviewSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", "复核决定必须为 PASS 或 BLOCK");
-  assertCheckpointCurrentRound((safeJsonObject(run.checkpointJson) ?? null) as Record<string, unknown> | null, await activeRoundToken(client, taskId));
+  const activeToken = await activeRoundToken(client, taskId);
+  assertCheckpointCurrentRound((safeJsonObject(run.checkpointJson) ?? null) as Record<string, unknown> | null, activeToken);
   const note = sanitizeOrcaOptional(parsed.data.note ?? null);
   const now = new Date();
 
@@ -1417,6 +1435,8 @@ export async function reviewQaNeedsReview(
     data: { status: "CHANGES_REQUESTED", statusText: "QA 人工复核未通过，已打回增量修改", statusUpdatedAt: now, qaVerdict: null, qaSummary: null, lastError: null },
   });
   const commandTarget = await resolveRunCommandTarget(client, run, binding);
+  const checkpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+  const roundToken = activeToken ?? checkpointRoundToken(checkpoint) ?? undefined;
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: commandTarget.nodeId,
     targetInstanceId: commandTarget.targetInstanceId,
@@ -1425,6 +1445,7 @@ export async function reviewQaNeedsReview(
     taskId: task.id,
     commandType: "task.changes_requested",
     payload: {
+      ...(roundToken ? { roundToken } : {}),
       runId: run.id,
       taskId: task.id,
       taskCode: taskCode(task),
@@ -1508,6 +1529,8 @@ export async function requestChangesOnPr(
   });
 
   const commandTarget = await resolveRunCommandTarget(client, run, binding);
+  const checkpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+  const roundToken = (await activeRoundToken(client, taskId)) ?? checkpointRoundToken(checkpoint) ?? undefined;
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: commandTarget.nodeId,
     targetInstanceId: commandTarget.targetInstanceId,
@@ -1516,6 +1539,7 @@ export async function requestChangesOnPr(
     taskId: task.id,
     commandType: "task.changes_requested",
     payload: {
+      ...(roundToken ? { roundToken } : {}),
       runId: run.id,
       taskId: task.id,
       taskCode: taskCode(task),
@@ -2609,6 +2633,9 @@ export async function handleTaskCommandComplete(
         remoteWorktreeRef,
         lastError: null,
         ...(needsReviewCheckpoint ? { checkpointJson: JSON.stringify(redactJsonValue(needsReviewCheckpoint)) } : {}),
+        ...(!needsReviewCheckpoint && authoritativeRoundToken && checkpointRoundToken(priorCheckpoint) !== authoritativeRoundToken
+          ? { checkpointJson: JSON.stringify(redactJsonValue({ ...priorCheckpoint, roundToken: authoritativeRoundToken })) }
+          : {}),
         ...((reportedDevSessionId ?? syncedSessionId) ? { devSessionId: reportedDevSessionId ?? syncedSessionId } : {}),
         ...((reportedQaSessionId ?? qaSessionId) ? { qaSessionId: reportedQaSessionId ?? qaSessionId } : {}),
       },
@@ -2856,7 +2883,7 @@ export async function handleTaskCommandComplete(
 
 export async function handleTaskCommandFail(
   client: DbClient,
-  cmd: { id: string; taskId: string | null; projectId: string | null; commandType: string },
+  cmd: { id: string; taskId: string | null; projectId: string | null; commandType: string; payloadJson?: string | null },
   errorMessage: string,
   opts: { failedStep?: string | null } = {},
 ) {
@@ -2868,9 +2895,9 @@ export async function handleTaskCommandFail(
   const now = new Date();
 
   // 失败步落进 run checkpointJson（脱敏），供 recovery.failedStep 单步恢复使用
-  if (opts.failedStep) {
-    const existing = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
-    const merged = { ...existing, failedStep: opts.failedStep };
+  const existing = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+  const merged = withAuthoritativeRoundToken({ ...existing, ...(opts.failedStep ? { failedStep: opts.failedStep } : {}) }, cmd.payloadJson, run.checkpointJson);
+  if (opts.failedStep || merged.roundToken !== existing.roundToken) {
     await client.taskOrcaRun.update({ where: { id: run.id }, data: { checkpointJson: JSON.stringify(redactJsonValue(merged)) } });
   }
 

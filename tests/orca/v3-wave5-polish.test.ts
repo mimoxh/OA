@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { generateNodeToken, ingestLegacyHost } from "@/lib/orca/bridge";
-import { enqueueOrcaCommand } from "@/lib/orca/commands";
+import { claimOrcaCommands, enqueueOrcaCommand } from "@/lib/orca/commands";
 import {
   assertCanApproveOrMergeOrcaTask,
   assertOrcaTaskAccess,
@@ -16,8 +16,10 @@ import {
   OrcaPluginError,
 } from "@/lib/orca/guard";
 import {
+  approvePlanAndDevelop,
   cancelOrcaRun,
   cleanupOrcaRunWorktree,
+  dispatchTaskToOrca,
   getTaskOrcaRun,
   handleTaskCommandComplete,
   requestChangesOnPr,
@@ -25,6 +27,7 @@ import {
   retryOrcaRun,
   reviewQaNeedsReview,
 } from "@/lib/orca/task-loop";
+import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { computeOrcaCounts, loadOrcaOverview } from "@/lib/orca/v3/overview";
@@ -440,5 +443,255 @@ describe("wave5 minors · settled 口径 / session 身份 / removed setup / rout
       assert.ok(text.indexOf("getSessionDetail(db, user, id") > -1, rel);
       assert.ok(text.indexOf("getSessionDetail(db, user, id") < text.indexOf("readOrcaJsonBody(req)"), rel);
     }
+  });
+});
+
+describe("wave5 R4 · roundToken 服务端独占 / PLAN_FIRST 重派清空拍板", () => {
+  const wakeOk = async () => new Response(null, { status: 200 });
+  const bridgeCheckpoint = () => ({ step: "develop", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" });
+
+  async function claimAsWindows(ctx: TwoHosts, commandId: string) {
+    const claims = await claimOrcaCommands(db, ctx.win.node, { limit: 10 });
+    const claimed = claims.find((c) => c.id === commandId);
+    assert.ok(claimed, `Windows 节点应认领指令 ${commandId}`);
+    return claimed;
+  }
+
+  async function progressWithoutRoundToken(ctx: TwoHosts, commandId: string, phaseStatus = "DEVELOPING") {
+    await reportBridgeCommandProgress(db, ctx.win.node, commandId, {
+      phase: "DEVELOP",
+      phaseStatus,
+      statusText: "Bridge 3.2.0 正在开发",
+      checkpoint: bridgeCheckpoint(),
+    });
+  }
+
+  function checkpointOf(raw: string | null) {
+    return JSON.parse(raw ?? "null") as Record<string, unknown> | null;
+  }
+
+  async function claimProgressFailResume(ctx: TwoHosts, input: { commandId: string; taskId: string; runId: string; commandType: string }) {
+    const claimed = await claimAsWindows(ctx, input.commandId);
+    assert.equal(claimed.commandType, input.commandType);
+    const token = claimed.payload.roundToken;
+    assert.equal(typeof token, "string");
+
+    await progressWithoutRoundToken(ctx, input.commandId);
+    const commandAfterProgress = await db.orcaCommand.findUniqueOrThrow({ where: { id: input.commandId } });
+    assert.equal(checkpointOf(commandAfterProgress.checkpointJson)?.roundToken, token);
+    const runAfterProgress = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: input.runId } });
+    assert.equal(checkpointOf(runAfterProgress.checkpointJson)?.roundToken, token);
+    assert.equal(checkpointOf(runAfterProgress.checkpointJson)?.workBranch, "oa-wave5");
+
+    await failBridgeCommand(db, ctx.win.node, input.commandId, { error: "push failed", checkpoint: { failedStep: "push" } });
+    const failedRun = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: input.runId } });
+    assert.equal(failedRun.status, "FAILED");
+    const failedCheckpoint = checkpointOf(failedRun.checkpointJson);
+    assert.equal(failedCheckpoint?.failedStep, "push");
+    assert.equal(failedCheckpoint?.roundToken, token);
+    assert.equal(failedCheckpoint?.remoteWorktreeRef, "wt-wave5");
+
+    const resumed = await resumeOrcaRunStep(db, ctx.admin, input.taskId, { wakeFetch: wakeOk });
+    assert.equal(resumed.resumedFrom, "push");
+    assert.equal(resumed.status, "QUEUED");
+    assert.ok(resumed.commandId);
+    const resumePayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: resumed.commandId! } })).payloadJson) as Record<string, unknown>;
+    assert.equal(resumePayload.roundToken, token);
+    assert.equal(resumePayload.resumeFinalize, true);
+    return { token };
+  }
+
+  async function createBareTask(project: { id: string }, reporterId: string) {
+    const no = (await db.task.count({ where: { projectId: project.id } })) + 1;
+    return db.task.create({ data: { projectId: project.id, no, title: "wave5 R4 task", reporterId } });
+  }
+
+  it("拍板开发 / 已拍板重试 / 直接开发三种入口的 progress 与 fail 都不会丢 roundToken", async () => {
+    const ctx = await bootTwoHosts();
+    const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
+
+    const approvedRows = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: { status: "AWAITING_APPROVAL", checkpointJson: JSON.stringify({ hostReason: "pin" }) },
+    });
+    const approved = await approvePlanAndDevelop(db, ctx.admin, approvedRows.task.id, {}, { wakeFetch: wakeOk });
+    assert.ok(approved.commandId);
+    await claimProgressFailResume(ctx, { commandId: approved.commandId!, taskId: approvedRows.task.id, runId: approvedRows.run.id, commandType: "task.develop_approved" });
+
+    const approvedAt = new Date("2026-01-02T03:04:05Z");
+    const retryRows = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: {
+        status: "FAILED",
+        approvedAt,
+        approvedById: ctx.owner.id,
+        currentPlanVersion: 1,
+        checkpointJson: JSON.stringify({ roundToken: "old-round", hostReason: "pin" }),
+      },
+    });
+    const retried = await retryOrcaRun(db, ctx.admin, retryRows.task.id, { wakeFetch: wakeOk });
+    assert.ok(retried.commandId);
+    const retryResult = await claimProgressFailResume(ctx, { commandId: retried.commandId!, taskId: retryRows.task.id, runId: retryRows.run.id, commandType: "task.develop_approved" });
+    assert.notEqual(retryResult.token, "old-round");
+
+    const directTask = await createBareTask(project, ctx.owner.id);
+    const direct = await dispatchTaskToOrca(db, ctx.admin, { taskId: directTask.id, executionMode: "DIRECT_DEVELOP", startNow: true }, { wakeFetch: wakeOk });
+    assert.ok(direct.commandId);
+    await claimProgressFailResume(ctx, { commandId: direct.commandId!, taskId: directTask.id, runId: direct.runId, commandType: "task.direct_develop" });
+  });
+
+  it("QA BLOCK/PASS 与 PR 打回指令携带服务端 token，checkpoint 被改写后仍可续跑", async () => {
+    const ctx = await bootTwoHosts();
+    const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
+
+    const qaTask = await createBareTask(project, ctx.owner.id);
+    const qaDispatch = await dispatchTaskToOrca(db, ctx.admin, { taskId: qaTask.id, executionMode: "DIRECT_DEVELOP", startNow: true }, { wakeFetch: wakeOk });
+    assert.ok(qaDispatch.commandId);
+    const qaClaim = await claimAsWindows(ctx, qaDispatch.commandId!);
+    const qaToken = qaClaim.payload.roundToken;
+    assert.equal(typeof qaToken, "string");
+    await progressWithoutRoundToken(ctx, qaDispatch.commandId!);
+    await completeBridgeCommand(db, ctx.win.node, qaDispatch.commandId!, {
+      workBranch: "oa-wave5",
+      remoteWorktreeRef: "wt-wave5",
+      qaVerdict: "NEEDS_REVIEW",
+      checkpoint: { workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" },
+    }, { wakeFetch: wakeOk });
+    const qaReviewing = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: qaDispatch.runId } });
+    assert.equal(qaReviewing.status, "QA_REVIEWING");
+    assert.equal(checkpointOf(qaReviewing.checkpointJson)?.roundToken, qaToken);
+
+    const blocked = await reviewQaNeedsReview(db, ctx.admin, qaTask.id, { decision: "BLOCK", note: "继续修复" }, { wakeFetch: wakeOk });
+    assert.ok(blocked.commandId);
+    const changePayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: blocked.commandId! } })).payloadJson) as Record<string, unknown>;
+    assert.equal(changePayload.roundToken, qaToken);
+    await claimAsWindows(ctx, blocked.commandId!);
+    await progressWithoutRoundToken(ctx, blocked.commandId!);
+    await completeBridgeCommand(db, ctx.win.node, blocked.commandId!, {
+      workBranch: "oa-wave5",
+      remoteWorktreeRef: "wt-wave5",
+      qaVerdict: "NEEDS_REVIEW",
+      checkpoint: { workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" },
+    }, { wakeFetch: wakeOk });
+    const passed = await reviewQaNeedsReview(db, ctx.admin, qaTask.id, { decision: "PASS" }, { wakeFetch: wakeOk });
+    assert.equal(passed.status, "QUEUED");
+    assert.ok(passed.commandId);
+    const passPayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: passed.commandId! } })).payloadJson) as Record<string, unknown>;
+    assert.equal(passPayload.roundToken, qaToken);
+    assert.equal(passPayload.resumeFinalize, true);
+
+    const prTask = await createBareTask(project, ctx.owner.id);
+    const prDispatch = await dispatchTaskToOrca(db, ctx.admin, { taskId: prTask.id, executionMode: "DIRECT_DEVELOP", startNow: true }, { wakeFetch: wakeOk });
+    assert.ok(prDispatch.commandId);
+    const prClaim = await claimAsWindows(ctx, prDispatch.commandId!);
+    const prToken = prClaim.payload.roundToken;
+    assert.equal(typeof prToken, "string");
+    await progressWithoutRoundToken(ctx, prDispatch.commandId!);
+    await completeBridgeCommand(db, ctx.win.node, prDispatch.commandId!, {
+      workBranch: "oa-wave5",
+      remoteWorktreeRef: "wt-wave5",
+      qaVerdict: "PASS",
+      prNumber: 88,
+      prUrl: "https://github.com/mimox/OA/pull/88",
+    }, { wakeFetch: wakeOk });
+    assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: prDispatch.runId } })).status, "PR_READY");
+
+    const changes = await requestChangesOnPr(db, ctx.admin, prTask.id, { feedback: "继续修改 PR" }, { wakeFetch: wakeOk });
+    const prChangePayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: changes.commandId } })).payloadJson) as Record<string, unknown>;
+    assert.equal(prChangePayload.roundToken, prToken);
+    await claimAsWindows(ctx, changes.commandId);
+    await progressWithoutRoundToken(ctx, changes.commandId);
+    await failBridgeCommand(db, ctx.win.node, changes.commandId, { error: "push failed", checkpoint: { failedStep: "push" } });
+    const resumed = await resumeOrcaRunStep(db, ctx.admin, prTask.id, { wakeFetch: wakeOk });
+    assert.equal(resumed.resumedFrom, "push");
+    assert.equal(resumed.status, "QUEUED");
+    const resumePayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: resumed.commandId! } })).payloadJson) as Record<string, unknown>;
+    assert.equal(resumePayload.roundToken, prToken);
+  });
+
+  it("PLAN_FIRST 重派清空拍板字段，重试回到规划；已拍板重试与 stale 拦截保持原语义", async () => {
+    const ctx = await bootTwoHosts();
+    const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
+    const approvedAt = new Date("2026-01-04T05:06:07Z");
+    const answersJson = JSON.stringify({ answers: [{ questionId: "q1", selected: ["A"] }] });
+
+    const planRows = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: {
+        status: "FAILED",
+        executionMode: "PLAN_FIRST",
+        currentPlanVersion: 1,
+        approvedAt,
+        approvedById: ctx.owner.id,
+        answersJson,
+      },
+    });
+    const redispatched = await dispatchTaskToOrca(db, ctx.admin, { taskId: planRows.task.id, executionMode: "PLAN_FIRST", startNow: true }, { wakeFetch: wakeOk });
+    assert.ok(redispatched.commandId);
+    const resetRun = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: planRows.run.id } });
+    assert.equal(resetRun.approvedAt, null);
+    assert.equal(resetRun.approvedById, null);
+    assert.equal(resetRun.answersJson, null);
+
+    const planClaim = await claimAsWindows(ctx, redispatched.commandId!);
+    assert.equal(planClaim.commandType, "task.plan_requested");
+    const planToken = planClaim.payload.roundToken;
+    assert.equal(typeof planToken, "string");
+    await progressWithoutRoundToken(ctx, redispatched.commandId!, "PLANNING");
+    await failBridgeCommand(db, ctx.win.node, redispatched.commandId!, { error: "planning failed" });
+    assert.equal(checkpointOf((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: planRows.run.id } })).checkpointJson)?.roundToken, planToken);
+
+    const retriedPlan = await retryOrcaRun(db, ctx.admin, planRows.task.id, { wakeFetch: wakeOk });
+    assert.ok(retriedPlan.commandId);
+    const newestPlanCommand = await db.orcaCommand.findFirstOrThrow({ where: { taskId: planRows.task.id }, orderBy: { createdAt: "desc" } });
+    assert.equal(newestPlanCommand.id, retriedPlan.commandId);
+    assert.equal(newestPlanCommand.commandType, "task.plan_requested");
+
+    const devApprovedAt = new Date("2026-01-05T06:07:08Z");
+    const devRows = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: {
+        status: "FAILED",
+        executionMode: "PLAN_FIRST",
+        currentPlanVersion: 1,
+        approvedAt: devApprovedAt,
+        approvedById: ctx.owner.id,
+        answersJson,
+      },
+    });
+    const retriedDev = await retryOrcaRun(db, ctx.admin, devRows.task.id, { wakeFetch: wakeOk });
+    assert.ok(retriedDev.commandId);
+    const retryDevRun = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: devRows.run.id } });
+    assert.equal(retryDevRun.approvedAt?.toISOString(), devApprovedAt.toISOString());
+    assert.equal(retryDevRun.approvedById, ctx.owner.id);
+    assert.equal((await db.orcaCommand.findUniqueOrThrow({ where: { id: retriedDev.commandId! } })).commandType, "task.develop_approved");
+
+    const staleRows = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: {
+        status: "FAILED",
+        executionMode: "PLAN_FIRST",
+        currentPlanVersion: 1,
+        approvedAt: devApprovedAt,
+        approvedById: ctx.owner.id,
+        checkpointJson: JSON.stringify({ failedStep: "push", roundToken: "old-round", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" }),
+      },
+    });
+    const staleRetry = await retryOrcaRun(db, ctx.admin, staleRows.task.id, { wakeFetch: wakeOk });
+    assert.ok(staleRetry.commandId);
+    const newRoundPayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: staleRetry.commandId! } })).payloadJson) as Record<string, unknown>;
+    const newRoundToken = newRoundPayload.roundToken;
+    assert.equal(typeof newRoundToken, "string");
+    await db.taskOrcaRun.update({
+      where: { id: staleRows.run.id },
+      data: { status: "FAILED", checkpointJson: JSON.stringify({ failedStep: "push", roundToken: "old-round", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" }) },
+    });
+    await expectPluginError(resumeOrcaRunStep(db, ctx.admin, staleRows.task.id, { wakeFetch: wakeOk }), 409, "stale_checkpoint");
+    await claimAsWindows(ctx, staleRetry.commandId!);
+    await progressWithoutRoundToken(ctx, staleRetry.commandId!);
+    await failBridgeCommand(db, ctx.win.node, staleRetry.commandId!, { error: "push failed", checkpoint: { failedStep: "push" } });
+    const staleRoundCheckpoint = checkpointOf((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: staleRows.run.id } })).checkpointJson);
+    assert.equal(staleRoundCheckpoint?.roundToken, newRoundToken);
+    assert.notEqual(staleRoundCheckpoint?.roundToken, "old-round");
   });
 });

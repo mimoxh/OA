@@ -158,7 +158,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
           kind: l.kind, ref: cleanRequired(l.ref), title: cleanText(l.title), state: l.state, agent: l.agent,
-          executorHostLabel: cleanText(l.executorHostLabel),
+          executorHostLabel: cleanText(l.executorHostLabel ?? worker?.executorHostLabel ?? null),
           executorInstanceName: worker?.executorInstanceId ? instName.get(worker.executorInstanceId) ?? null : null,
           dispatchId: isWorkerItemLinkKind(l.kind) ? l.ref : null,
           durationMs: l.startedAt && l.settledAt ? l.settledAt.getTime() - l.startedAt.getTime() : null,

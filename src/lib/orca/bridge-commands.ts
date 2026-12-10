@@ -26,6 +26,7 @@ import {
   handleTaskCommandComplete,
   handleTaskCommandFail,
   handleTaskCommandProgress,
+  withAuthoritativeRoundToken,
 } from "./task-loop";
 
 const sessionEntrySchema = z.object({
@@ -91,22 +92,41 @@ export async function reportBridgeCommandProgress(
   if (checkpointJson !== undefined && Buffer.byteLength(checkpointJson, "utf8") > 32 * 1024) {
     throw new OrcaPluginError(400, "invalid_payload", "checkpoint 超过 32KB 上限");
   }
+
+  let storedCheckpointJson = checkpointJson;
+  let runCheckpointJson = checkpointJson;
+  let runId: string | null = null;
+  if (cmd.taskId && checkpointJson !== undefined) {
+    try {
+      const payload = JSON.parse(cmd.payloadJson) as { runId?: unknown };
+      runId = typeof payload.runId === "string" ? payload.runId : null;
+    } catch {}
+    const run = runId
+      ? await client.taskOrcaRun.findUnique({ where: { id: runId }, select: { id: true, checkpointJson: true } })
+      : await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId }, select: { id: true, checkpointJson: true } });
+    const checkpointObject = checkpointClean && typeof checkpointClean === "object" && !Array.isArray(checkpointClean)
+      ? checkpointClean as Record<string, unknown>
+      : null;
+    if (checkpointObject) {
+      storedCheckpointJson = JSON.stringify(withAuthoritativeRoundToken(checkpointObject, cmd.payloadJson, run?.checkpointJson));
+      runCheckpointJson = storedCheckpointJson;
+    } else {
+      const authoritative = withAuthoritativeRoundToken({}, cmd.payloadJson, run?.checkpointJson);
+      if (authoritative.roundToken) runCheckpointJson = JSON.stringify(authoritative);
+    }
+  }
+
   if (v.phase !== undefined || checkpointJson !== undefined) {
     await client.orcaCommand.update({
       where: { id: cmd.id },
       data: {
         ...(v.phase !== undefined ? { phase: v.phase } : {}),
-        ...(checkpointJson !== undefined ? { checkpointJson } : {}),
+        ...(storedCheckpointJson !== undefined ? { checkpointJson: storedCheckpointJson } : {}),
         lastProgressAt: now,
       },
     });
-    if (cmd.taskId && checkpointJson !== undefined) {
-      let runId: string | null = null;
-      try {
-        const payload = JSON.parse(cmd.payloadJson) as { runId?: unknown };
-        runId = typeof payload.runId === "string" ? payload.runId : null;
-      } catch {}
-      await client.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson } });
+    if (cmd.taskId && runCheckpointJson !== undefined) {
+      await client.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson: runCheckpointJson } });
     }
   } else {
     await client.orcaCommand.update({ where: { id: cmd.id }, data: { lastProgressAt: now } });
