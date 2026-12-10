@@ -143,6 +143,22 @@ function SetupWorktreeTree({
           )}
         </span>
       ))}
+      {typeof wt.terminalCount === "number" && wt.terminalCount > 0 && (
+        <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3" data-orca-worktree-terminals>
+          终端 <Mono className="text-ink-2">{wt.terminalCount}</Mono>
+        </span>
+      )}
+      {(wt.ports ?? []).slice(0, 6).map((p) => (
+        <Mono
+          key={p.port}
+          className="rounded-[4px] border border-line px-1 py-px text-[11px] text-ink-2"
+          title={p.protocol && p.protocol !== "unknown" ? `${p.protocol} 端口 ${p.port}` : `端口 ${p.port}`}
+          data-orca-worktree-port
+        >
+          :{p.port}
+        </Mono>
+      ))}
+      {(wt.ports?.length ?? 0) > 6 && <Mono className="text-[11px] text-ink-3">+{(wt.ports?.length ?? 0) - 6}</Mono>}
       {(wt.linkedPr as { url?: string } | null)?.url && (
         <a href={(wt.linkedPr as { url: string }).url} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-ink" aria-label="PR">
           <ExternalLink className="size-3" strokeWidth={1.75} />

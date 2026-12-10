@@ -40,6 +40,14 @@ async function boundProjectsFor(client: DbClient, orcaProjectId: string) {
   return bindings.map((b) => ({ projectId: b.project.id, code: b.project.code, name: cleanRequired(b.project.name) }));
 }
 
+function workspacePorts(raw: string | null | undefined): { port: number; protocol: string | null }[] {
+  return arr(raw)
+    .map((x) => (x && typeof x === "object" ? (x as { port?: unknown; protocol?: unknown }) : null))
+    .filter((x): x is { port: number; protocol?: unknown } => !!x && typeof x.port === "number" && Number.isInteger(x.port) && x.port >= 1 && x.port <= 65535)
+    .slice(0, 32)
+    .map((x) => ({ port: x.port, protocol: typeof x.protocol === "string" && /^[a-z0-9]{1,12}$/i.test(x.protocol) ? x.protocol.toLowerCase() : null }));
+}
+
 export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "v3_projects");
@@ -191,6 +199,8 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
             return { agent: typeof ao.agent === "string" ? ao.agent : null, state: typeof ao.state === "string" ? ao.state : null, tool: typeof ao.tool === "string" ? ao.tool : null, lastSaid: cleanText(typeof ao.lastSaid === "string" ? ao.lastSaid : null) ?? null, orcaSessionId: opts.admin ? (typeof ao.orcaSessionId === "string" ? ao.orcaSessionId : null) : null, sessionId: null };
           }),
           lastActivityAt: w.lastActivityAt?.toISOString() ?? null,
+          // 端口与终端数属于宿主机运行态，仅 orca:admin 可见，且只有端口号与协议
+          ...(opts.admin ? { ports: workspacePorts(w.portsJson), terminalCount: w.terminalCount ?? null } : {}),
         };
       }),
     };

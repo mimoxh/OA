@@ -2379,6 +2379,8 @@ model OrcaBot {
   instanceId      String?
   toolsJson       String?
   itemCountsJson  String?
+  // JSON: { soul, memory, skills }（桥端只读检测 Bot 目录下的人设/记忆/技能是否存在）
+  dependenciesJson String?
   itemsSyncedAt   DateTime?
   // coordinator | frontend | docs | release | general
   roleTag         String           @default("general")
@@ -2839,6 +2841,9 @@ model OrcaWorktree {
   agentsJson           String         @default("[]")
   linkedPrJson         String?
   linkedIssueJson      String?
+  // JSON: [{ port, protocol }]（仅端口号与协议，仅 orca:admin 可见）
+  portsJson            String?
+  terminalCount        Int?
   lastActivityAt       DateTime?
   orcaCreatedAt        DateTime?
   lastSeenAt           DateTime

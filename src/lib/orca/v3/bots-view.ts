@@ -5,6 +5,17 @@ import { parseBotItemsJson } from "@/lib/orca/types";
 import { cleanRequired, cleanText, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { arr, itemStatusKey, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
 
+function parseBotDependencies(raw: string | null | undefined): { soul: boolean; memory: boolean; skills: boolean } | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!v || typeof v !== "object") return null;
+    return { soul: v.soul === true, memory: v.memory === true, skills: v.skills === true };
+  } catch {
+    return null;
+  }
+}
+
 async function onlineCtx(client: DbClient, instanceIds: string[]) {
   const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds } } });
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
@@ -63,6 +74,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     ] : [];
     const counts = countsByBot.get(b.id) ?? {};
     const toolsLen = arr(b.toolsJson).length;
+    const botDeps = parseBotDependencies(b.dependenciesJson);
     return {
       id: b.id,
       botKey: b.botKey,
@@ -77,8 +89,9 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       schedulableInstances,
       deps: {
         persona: !!(b.specialty && b.specialty.trim()),
-        memory: null,
-        skills: null,
+        soul: botDeps?.soul ?? null,
+        memory: botDeps?.memory ?? null,
+        skills: botDeps?.skills ?? null,
         ownTools: toolsLen,
         homeWorkspace: homeWtSet.has(b.orcaBotId),
         homeChat: homeChatSet.has(b.id),

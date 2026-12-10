@@ -477,7 +477,7 @@ export function BotsView({ nav, options, onMutated }: { nav: OrcaNav; options: W
                 )}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
-                <span className="inline-flex items-center gap-1">人格 <DepMark value={r.deps.persona} /></span>
+                <span className="inline-flex items-center gap-1">人格 <DepMark value={r.deps.soul ?? r.deps.persona} /></span>
                 <span className="inline-flex items-center gap-1">记忆 <DepMark value={r.deps.memory} /></span>
                 <span className="inline-flex items-center gap-1">技能 <DepMark value={r.deps.skills} /></span>
                 <span className="inline-flex items-center gap-1">自有工具 <DepMark value={r.deps.ownTools} /></span>

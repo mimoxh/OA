@@ -89,6 +89,8 @@ const worktreeSchema = z.object({
     lastAssistantMessage: z.string().max(2000).nullish(),
     updatedAt: dateish,
   })).max(100).optional().default([]),
+  ports: z.array(z.object({ port: z.number().int().min(1).max(65535), protocol: z.string().max(20).nullish() })).max(64).optional(),
+  terminalCount: z.number().int().min(0).max(10_000).nullish(),
   linkedPr: z.object({ number: z.number().int().nullish(), url: z.string().max(500).nullish(), state: z.string().max(60).nullish(), title: z.string().max(300).nullish() }).nullish(),
   linkedIssue: z.object({ number: z.number().int().nullish(), url: z.string().max(500).nullish(), title: z.string().max(300).nullish() }).nullish(),
   lastActivityAt: dateish,
@@ -133,6 +135,7 @@ const botSchema = z.object({
   chatCount: z.number().int().min(0).optional().default(0),
   tools: z.array(z.object({ name: z.string().max(120), status: z.string().max(60) })).max(100).optional(),
   itemCounts: z.record(z.string(), z.number().int()).nullish(),
+  dependencies: z.object({ soul: z.boolean(), memory: z.boolean(), skills: z.boolean() }).optional(),
   items: z.array(itemSchema).max(300).optional().default([]),
 });
 
@@ -560,6 +563,9 @@ export async function ingestBridgeSyncV3(
         agentsJson: JSON.stringify(w.agents.map((a) => ({ ...a, taskTitle: clean(a.taskTitle) ?? null, lastAssistantMessage: clean(a.lastAssistantMessage) ?? null }))),
         linkedPrJson: w.linkedPr ? JSON.stringify({ ...w.linkedPr, url: safeExternalWebUrl(w.linkedPr.url), title: clean(w.linkedPr.title) ?? null }) : null,
         linkedIssueJson: w.linkedIssue ? JSON.stringify({ ...w.linkedIssue, url: safeExternalWebUrl(w.linkedIssue.url), title: clean(w.linkedIssue.title) ?? null }) : null,
+        // 只保留端口号与协议；未上报（activity 层 / 采集失败）时保留既有值
+        ...(w.ports !== undefined ? { portsJson: JSON.stringify(w.ports.map((p) => ({ port: p.port, protocol: p.protocol ?? null }))) } : {}),
+        ...(w.terminalCount != null ? { terminalCount: w.terminalCount } : {}),
         lastActivityAt: dt(w.lastActivityAt),
         orcaCreatedAt: dt(w.createdAt),
         lastSeenAt: now,
@@ -588,6 +594,7 @@ export async function ingestBridgeSyncV3(
           instanceId: instance.id,
           ...(b.tools !== undefined ? { toolsJson: JSON.stringify(b.tools) } : {}),
           ...(b.itemCounts != null ? { itemCountsJson: JSON.stringify(b.itemCounts) } : {}),
+          ...(b.dependencies !== undefined ? { dependenciesJson: JSON.stringify(b.dependencies) } : {}),
           itemsSyncedAt: now,
         },
       });

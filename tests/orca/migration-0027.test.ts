@@ -40,10 +40,10 @@ describe("迁移 0027：Orca v3 资产软删除（Worktree/Automation removedAt 
     assert.ok(idx > 0);
     assert.equal(files[idx], "0027_orca_v3_soft_delete.sql");
     assert.match(files[idx - 1], /^0026_/);
-    assert.equal(files.length, 27);
+    assert.equal(files.length >= 27, true);
     assert.deepEqual(
       files.map((f) => f.slice(0, 4)),
-      Array.from({ length: 27 }, (_, i) => String(i + 1).padStart(4, "0")),
+      Array.from({ length: files.length }, (_, i) => String(i + 1).padStart(4, "0")),
     );
     new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(path.join(MIGRATIONS_DIR, files[idx])));
     assert.match(SQL().split(/\r?\n/, 4).join("\n"), /^--.*[一-龥]/m);
