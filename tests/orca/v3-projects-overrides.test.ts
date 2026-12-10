@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import type { OrcaActor } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { decideSuggestion, mergeProjects, renameProject, splitSetup } from "@/lib/orca/v3/projects";
-import { buildV3Payloads } from "./v3-fixture";
+import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
 
 function actor(id: string, permissions: string[]): OrcaActor {
   return { id, permissions, dataScopes: {}, roleKey: "member" } as unknown as OrcaActor;
@@ -19,7 +19,7 @@ async function boot() {
   const memberUser = await db.user.create({ data: { email: `v3-projects-member-${suffix}@oa.test`, name: "普通成员", passwordHash: "h", roleId: role.id } });
   const windows = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-p-${suffix}`, tokenPrefix: `oa_orca_winp_${suffix}`, platform: "win32" } });
   const mac = await db.orcaBridgeNode.create({ data: { name: "MacBook", tokenHash: `hash-mac-p-${suffix}`, tokenPrefix: `oa_orca_macp_${suffix}`, platform: "darwin" } });
-  const payloads = buildV3Payloads();
+  const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date(Date.UTC(2026, 11, 8, 16)));
   await ingestBridgeSyncV3(db, mac, payloads.mac, new Date(Date.UTC(2026, 11, 8, 16, 1)));
   return { admin: actor(adminUser.id, ["admin", "orca:admin"]), member: actor(memberUser.id, ["orca:view"]), nodes: { windows, mac }, payloads, adminUser };

@@ -23,11 +23,10 @@ export async function POST(req: NextRequest) {
     const limit = typeof body.limit === "number" ? body.limit : undefined;
     const leaseMs = typeof body.leaseMs === "number" ? body.leaseMs : undefined;
     let needsInventory = false;
-    if (body.protocolVersion === 3 && typeof body.installationId === "string" && body.installationId.trim()) {
+    if (body.protocolVersion === 3 && body.installationId !== undefined) {
       const heartbeat = await recordV3InstanceHeartbeat(db, node, {
-        installationId: body.installationId,
+        installationId: body.installationId as string,
         runtimeId: typeof body.runtimeId === "string" ? body.runtimeId : null,
-        name: node.name,
         bridgeVersion: typeof body.bridgeVersion === "string" ? body.bridgeVersion : null,
       });
       const inst = heartbeat.instance;

@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { computeOrcaCounts, loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
-import { buildV3Payloads } from "./v3-fixture";
+import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 
@@ -19,9 +19,10 @@ describe("orca v3 runningWorkers 口径：跨机合并 worker 不丢不重", () 
     const role = await db.role.create({ data: { key: `v3rw-${suffix}`, name: "v3rw", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
     const u = await db.user.create({ data: { email: `v3rw-${suffix}@oa.test`, name: "a", passwordHash: "h", roleId: role.id } });
     const node = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `h-rw-${suffix}`, tokenPrefix: `oa_orca_rw_${suffix}`, platform: "win32", lastSyncedAt: new Date() } });
-    const payloads = buildV3Payloads();
+    const winInstall = `desktop-install-${suffix}`;
+    const payloads = retargetV3Payloads(buildV3Payloads(), winInstall, `macbook-install-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
-    const inst = await db.orcaInstance.findFirstOrThrow({ where: { installationId: "desktop-install" } });
+    const inst = await db.orcaInstance.findFirstOrThrow({ where: { installationId: winInstall } });
     // 跨机合并 worker：origin 与 executor 不同实例，coordinatedFrom 非空，仍在运行
     const macInst = await db.orcaInstance.upsert({
       where: { installationId: "macbook-install" },
@@ -50,7 +51,8 @@ describe("orca v3 cockpit execution 回退：无 worker 行时显示 targetInsta
     const role = await db.role.create({ data: { key: `v3ex-${suffix}`, name: "v3ex", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
     const u = await db.user.create({ data: { email: `v3ex-${suffix}@oa.test`, name: "a", passwordHash: "h", roleId: role.id } });
     const node = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `h-ex-${suffix}`, tokenPrefix: `oa_orca_ex_${suffix}`, platform: "win32", lastSyncedAt: new Date() } });
-    const payloads = buildV3Payloads();
+    const winInstall = `desktop-install-${suffix}`;
+    const payloads = retargetV3Payloads(buildV3Payloads(), winInstall, `macbook-install-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null } } });
     const repo = await db.orcaRepo.findUniqueOrThrow({ where: { id: setup.legacyRepoId! } });

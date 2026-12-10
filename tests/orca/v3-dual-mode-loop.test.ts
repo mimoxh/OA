@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import type { OrcaActor } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { dispatchTaskToOrca, reviewQaNeedsReview, requestChangesOnPr } from "@/lib/orca/task-loop";
-import { buildV3Payloads } from "./v3-fixture";
+import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
 
 function actor(id: string): OrcaActor { return { id, permissions: ["admin"], dataScopes: {}, roleKey: "admin" } as unknown as OrcaActor; }
 
@@ -15,7 +15,7 @@ async function boot() {
   const role = await db.role.create({ data: { key: `v3-dual-${suffix}`, name: "admin", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
   const user = await db.user.create({ data: { email: `v3-dual-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
   const windows = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-d-${suffix}`, tokenPrefix: `oa_orca_wind_${suffix}`, platform: "win32" } });
-  const payloads = buildV3Payloads();
+  const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date());
   const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null }, instance: { name: "MimoDesktop" } }, include: { instance: true } });
   await db.orcaHostSetup.update({ where: { id: setup.id }, data: { remotesJson: JSON.stringify([{ name: "fork", url: "https://github.com/me/repo.git" }, { name: "upstream", url: "https://github.com/org/repo.git" }]), forkOfKey: "github:org/repo", pushRemoteName: "fork", dirExists: true } });
@@ -80,13 +80,13 @@ describe("orca v3 dual-mode task loop", () => {
   it("qa-review PASS resumes finalize and BLOCK enters a fresh-QA changes round", async () => {
     const ctx = await boot();
     const task = await makeTask(ctx.project.id, ctx.user.id, 4);
-    const run = await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: ctx.project.id, targetRepoId: ctx.setup.legacyRepoId!, assignedBotId: ctx.bot.id, baseBranch: "main", status: "QA_REVIEWING", qaVerdict: "NEEDS_REVIEW", checkpointJson: JSON.stringify({ step: "push", qaRound: 1 }), targetInstanceId: ctx.setup.instanceId } });
+    const run = await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: ctx.project.id, targetRepoId: ctx.setup.legacyRepoId!, assignedBotId: ctx.bot.id, baseBranch: "main", status: "QA_REVIEWING", qaVerdict: "NEEDS_REVIEW", checkpointJson: JSON.stringify({ step: "push", qaRound: 1, workBranch: "oa-test", remoteWorktreeRef: "wt-test" }), targetInstanceId: ctx.setup.instanceId } });
     const pass = await reviewQaNeedsReview(db, ctx.me, task.id, { decision: "PASS", note: "人工确认通过" });
     assert.equal(pass.status, "QUEUED");
     const passCmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: pass.commandId! } });
     assert.equal(passCmd.commandType, "task.develop_approved");
-    assert.equal((JSON.parse(passCmd.payloadJson) as { checkpoint?: { step?: string } }).checkpoint?.step, "push");
-    assert.equal((JSON.parse(passCmd.checkpointJson!) as { step?: string }).step, "push");
+    assert.equal((JSON.parse(passCmd.payloadJson) as { checkpoint?: { step?: string } }).checkpoint?.step, "awaiting_qa_human");
+    assert.equal((JSON.parse(passCmd.checkpointJson!) as { step?: string }).step, "awaiting_qa_human");
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } })).qaVerdict, "PASS");
 
     const task2 = await makeTask(ctx.project.id, ctx.user.id, 5);
@@ -115,7 +115,7 @@ describe("orca v3 dual-mode task loop", () => {
 
     const beforeAudit = await db.auditLog.count({ where: { action: "qa_review_pass" } });
     const qaTask = await makeTask(ctx.project.id, ctx.user.id, 8);
-    await db.taskOrcaRun.create({ data: { taskId: qaTask.id, projectId: ctx.project.id, targetRepoId: ctx.setup.legacyRepoId!, assignedBotId: ctx.bot.id, baseBranch: "main", status: "QA_REVIEWING", qaVerdict: "NEEDS_REVIEW", targetInstanceId: ctx.setup.instanceId } });
+    await db.taskOrcaRun.create({ data: { taskId: qaTask.id, projectId: ctx.project.id, targetRepoId: ctx.setup.legacyRepoId!, assignedBotId: ctx.bot.id, baseBranch: "main", status: "QA_REVIEWING", qaVerdict: "NEEDS_REVIEW", checkpointJson: JSON.stringify({ workBranch: "oa-test", remoteWorktreeRef: "wt-test" }), targetInstanceId: ctx.setup.instanceId } });
     await reviewQaNeedsReview(db, ctx.me, qaTask.id, { decision: "PASS" });
     assert.ok((await db.auditLog.count({ where: { action: "qa_review_pass" } })) > beforeAudit);
   });

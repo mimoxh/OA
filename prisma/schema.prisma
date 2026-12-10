@@ -2842,6 +2842,7 @@ model OrcaWorktree {
   lastActivityAt       DateTime?
   orcaCreatedAt        DateTime?
   lastSeenAt           DateTime
+  removedAt            DateTime?
   createdAt            DateTime       @default(now())
   updatedAt            DateTime       @updatedAt
 
@@ -2917,6 +2918,7 @@ model OrcaAutomation {
   nextRunAt        DateTime?
   lastRunAt        DateTime?
   lastRunStatus    String?
+  removedAt        DateTime?
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 

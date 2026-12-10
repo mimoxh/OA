@@ -311,7 +311,9 @@ describe("QA 回归专项：worktreeId 路径剥离 / 4 处脱敏纵深防御 / 
     assert.doesNotMatch(serialized, /\/Users\/|D:\\|C:\/|mimox|system_files|leak123|leak456|pass@/i);
     assert.equal(memberRepo.worktrees[0].name, "oa-orca-plugin-p1");
     assert.equal(memberRepo.worktrees[1].name, "OA");
-    assert.equal(memberRepo.remotes[0].webUrl, "https://github.com/org/oa");
+    assert.equal(memberRepo.remotes[0].hostLabel, "github.com");
+    assert.ok(!("url" in memberRepo.remotes[0]));
+    assert.ok(!("webUrl" in memberRepo.remotes[0]));
   });
 
   it("Major 4：tool_group 工具名、linkedPr/linkedIssue 标题与 URL、remotes 兜底分支与外链全部脱敏", () => {

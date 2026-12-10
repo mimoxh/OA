@@ -21,7 +21,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
-import { alignTailWindow, contentFingerprint } from "./v3/session-align";
+import { alignTailWindowByMessages, contentFingerprint } from "./v3/session-align";
 
 export const DEFAULT_COMMAND_LEASE_MS = 5 * 60_000;
 export const MAX_COMMAND_LEASE_MS = 30 * 60_000;
@@ -39,6 +39,7 @@ export type EnqueueCommandInput = {
   idempotencyKey?: string | null;
   requestedById?: string | null;
   wakeFetch?: typeof fetch;
+  deferWake?: (task: () => Promise<boolean>) => void;
 };
 
 export type ClaimedCommandDTO = {
@@ -224,8 +225,8 @@ async function inferTargetInstanceId(client: DbClient, input: EnqueueCommandInpu
     const row = await client.orcaSession.findUnique({ where: { id: input.sessionId }, select: { instanceId: true } });
     if (row?.instanceId) return row.instanceId;
   }
-  const payload = input.payload as { targetRepoId?: unknown; botId?: unknown; assignedBotId?: unknown; consultBotId?: unknown; targetHostSetupId?: unknown };
-  const hostSetupId = typeof payload.targetHostSetupId === "string" ? payload.targetHostSetupId : null;
+  const payload = input.payload as { targetRepoId?: unknown; botId?: unknown; assignedBotId?: unknown; consultBotId?: unknown; targetHostSetupId?: unknown; hostSetupId?: unknown };
+  const hostSetupId = typeof payload.hostSetupId === "string" ? payload.hostSetupId : typeof payload.targetHostSetupId === "string" ? payload.targetHostSetupId : null;
   if (hostSetupId) {
     const row = await client.orcaHostSetup.findUnique({ where: { id: hostSetupId }, select: { instanceId: true } });
     if (row?.instanceId) return row.instanceId;
@@ -292,24 +293,35 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
   let payload = input.payload ?? {};
   if (targetInstance && ["task.direct_develop", "task.develop_approved", "task.changes_requested", "task.merge_requested"].includes(input.commandType)) {
     const p = payload as Record<string, unknown>;
-    const orcaRepoId = typeof p.orcaRepoId === "string" ? p.orcaRepoId : typeof p.targetRepoId === "string" ? p.targetRepoId : null;
-    if (orcaRepoId) {
-      const setup = await client.orcaHostSetup.findFirst({
-        where: { instanceId: targetInstance.id, OR: [{ orcaRepoId }, { legacyRepoId: typeof p.targetRepoId === "string" ? p.targetRepoId : "__none__" }] },
-      });
-      if (setup) {
-        let remotes: unknown[] = [];
-        let installedAgents: unknown[] = [];
-        try { const parsed = JSON.parse(setup.remotesJson); if (Array.isArray(parsed)) remotes = parsed; } catch {}
-        try { const parsed = JSON.parse(targetInstance.agentsJson || "[]"); if (Array.isArray(parsed)) installedAgents = parsed; } catch {}
-        payload = {
-          remotes,
-          pushRemoteName: setup.pushRemoteName ?? undefined,
-          forkOfKey: setup.forkOfKey ?? undefined,
-          installedAgents,
-          ...p,
-        };
+    const explicitHostSetupId = typeof p.hostSetupId === "string" ? p.hostSetupId : typeof p.targetHostSetupId === "string" ? p.targetHostSetupId : null;
+    const orcaRepoId = typeof p.orcaRepoId === "string" ? p.orcaRepoId : null;
+    const legacyRepoId = typeof p.targetRepoId === "string" ? p.targetRepoId : null;
+    let setup = null;
+    if (explicitHostSetupId) {
+      setup = await client.orcaHostSetup.findUnique({ where: { id: explicitHostSetupId } });
+      if (!setup || setup.instanceId !== targetInstance.id) {
+        throw new OrcaPluginError(409, "host_setup_missing", "指令指定的执行主机检出不存在或不属于目标实例");
       }
+    }
+    if (!setup && orcaRepoId) {
+      setup = await client.orcaHostSetup.findFirst({ where: { instanceId: targetInstance.id, orcaRepoId } });
+    }
+    if (!setup && legacyRepoId) {
+      setup = await client.orcaHostSetup.findFirst({ where: { instanceId: targetInstance.id, legacyRepoId } }).catch(() => null);
+    }
+    if (setup) {
+      let remotes: unknown[] = [];
+      let installedAgents: unknown[] = [];
+      try { const parsed = JSON.parse(setup.remotesJson); if (Array.isArray(parsed)) remotes = parsed; } catch {}
+      try { const parsed = JSON.parse(targetInstance.agentsJson || "[]"); if (Array.isArray(parsed)) installedAgents = parsed; } catch {}
+      const explicitPush = typeof p.pushRemoteName === "string" && p.pushRemoteName.trim() ? p.pushRemoteName : null;
+      payload = {
+        ...p,
+        remotes,
+        forkOfKey: setup.forkOfKey ?? undefined,
+        installedAgents,
+        pushRemoteName: explicitPush ?? setup.pushRemoteName ?? undefined,
+      };
     }
   }
 
@@ -341,7 +353,7 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
   // 可选唤醒 Webhook：完全非阻塞，失败不影响 Outbox 轮询兜底
   const wakeEncrypted = await resolveWakeWebhookEncrypted(client, { nodeId: effectiveNodeId, projectId: input.projectId });
   if (wakeEncrypted) {
-    void triggerWakeWebhook(
+    const wakeTask = () => triggerWakeWebhook(
       wakeEncrypted,
       {
         commandId: cmd.id,
@@ -353,6 +365,8 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
       },
       { fetchImpl: input.wakeFetch },
     );
+    if (input.deferWake) input.deferWake(wakeTask);
+    else void wakeTask();
   }
 
   if (hostOffline) {
@@ -607,116 +621,156 @@ export async function mergeSessionEntries(
     return { entriesUpserted: 0, totalMessages };
   }
 
-  let anchorSeq: number | null = null;
-  let deleteAfterSeq: number | null = null;
-  let writeFrom = 0;
+  type ExistingEntry = {
+    seq: number;
+    kind: string;
+    role: string;
+    content: string;
+    contentHash: string | null;
+    toolName: string | null;
+  };
+  let existing: ExistingEntry[] = [];
   let insertGap = false;
   let gapSeq: number | null = null;
-  let skipWrites = false;
+  let deleteAfterSeq: number | null = null;
+  const writes: { item: (typeof normalized)[number]; seq: number }[] = [];
+
+  const toolGroupCount = (content: string): number => {
+    try {
+      const parsed = JSON.parse(content) as { count?: unknown };
+      return typeof parsed.count === "number" && Number.isFinite(parsed.count) ? parsed.count : 0;
+    } catch {
+      return 0;
+    }
+  };
 
   if (opts.isPartialTail) {
-    const existing = await client.orcaSessionEntry.findMany({
+    existing = await client.orcaSessionEntry.findMany({
       where: { sessionId },
       orderBy: { seq: "asc" },
-      select: { seq: true, kind: true, role: true, content: true, contentHash: true },
+      select: { seq: true, kind: true, role: true, content: true, contentHash: true, toolName: true },
     });
-    const storedHashes = existing.map((row) => row.contentHash ?? contentFingerprint(row.kind, row.role, row.content));
-    const incomingHashes = normalized.map((row) => row.contentHash);
-    const aligned = alignTailWindow(storedHashes, incomingHashes);
+    const storedShape = existing.map((row) => ({ kind: row.kind, hash: row.contentHash ?? contentFingerprint(row.kind, row.role, row.content) }));
+    const incomingShape = normalized.map((row) => ({ kind: row.kind, hash: row.contentHash }));
+    const aligned = alignTailWindowByMessages(storedShape, incomingShape);
 
     if (aligned.mode === "contained") {
-      skipWrites = true;
-    } else if (existing.length === 0) {
-      anchorSeq = 0;
+      // 过期窗口：库存已覆盖该 message 序列，零写入。
+    } else if (aligned.mode === "append" || existing.length === 0) {
+      for (let i = 0; i < normalized.length; i++) writes.push({ item: normalized[i], seq: i });
       deleteAfterSeq = normalized.length - 1;
+    } else if (aligned.mode === "tools_only") {
+      const lastStored = existing[existing.length - 1];
+      const lastIncoming = normalized[normalized.length - 1];
+      if (lastStored.kind === "tool_group" && lastIncoming.kind === "tool_group") {
+        if (toolGroupCount(lastIncoming.content) >= toolGroupCount(lastStored.content)) {
+          writes.push({ item: lastIncoming, seq: lastStored.seq });
+        }
+      } else {
+        for (let i = 0; i < normalized.length; i++) writes.push({ item: normalized[i], seq: lastStored.seq + 1 + i });
+      }
     } else if (aligned.mode === "gap") {
       const maxSeq = existing[existing.length - 1].seq;
-      insertGap = aligned.insertGap && existing[existing.length - 1].kind !== "gap";
+      insertGap = existing[existing.length - 1].kind !== "gap";
       gapSeq = maxSeq + 1;
-      anchorSeq = maxSeq + (insertGap ? 2 : 1);
+      const anchorSeq = maxSeq + (insertGap ? 2 : 1);
+      for (let i = 0; i < normalized.length; i++) writes.push({ item: normalized[i], seq: anchorSeq + i });
       deleteAfterSeq = anchorSeq + normalized.length - 1;
-    } else {
-      writeFrom = aligned.appendFrom;
-      if (writeFrom >= normalized.length) {
-        skipWrites = true;
-      } else if (aligned.replaceStoredFrom !== null) {
-        const replaceSeq = existing[aligned.replaceStoredFrom].seq;
-        anchorSeq = replaceSeq - aligned.appendFrom;
-      } else if (aligned.overlap > 0) {
-        anchorSeq = existing[existing.length - aligned.overlap].seq;
-      } else {
-        anchorSeq = existing[existing.length - 1].seq + 1;
+    } else if (aligned.storedAnchorIdx !== null && aligned.incomingAnchorIdx !== null) {
+      const anchorSeq = existing[aligned.storedAnchorIdx].seq;
+      const incomingAnchorIdx = aligned.incomingAnchorIdx;
+      for (let i = incomingAnchorIdx; i < normalized.length; i++) {
+        writes.push({ item: normalized[i], seq: anchorSeq + i - incomingAnchorIdx });
       }
-      if (!skipWrites && anchorSeq !== null) deleteAfterSeq = anchorSeq + normalized.length - 1;
+      deleteAfterSeq = anchorSeq + normalized.length - 1 - incomingAnchorIdx;
+
+      // 窗口头切在同一个 tool_group 中间：第一条锚定 message 之前的 boundary group 不整体写入，
+      // 仅当它证明库存前一行的聚合计数偏小时，原位保留较大计数。
+      const boundary = incomingAnchorIdx > 0 ? normalized[incomingAnchorIdx - 1] : null;
+      const before = existing.find((row) => row.seq === anchorSeq - 1);
+      if (boundary?.kind === "tool_group" && before?.kind === "tool_group" && toolGroupCount(before.content) < toolGroupCount(boundary.content)) {
+        writes.unshift({ item: boundary, seq: before.seq });
+      }
     }
   } else if (normalized[0].rawSeq === 0) {
-    anchorSeq = 0;
+    for (let i = 0; i < normalized.length; i++) writes.push({ item: normalized[i], seq: i });
     deleteAfterSeq = normalized.length - 1;
+  } else {
+    for (const item of normalized) writes.push({ item, seq: item.rawSeq });
   }
 
+  if (!opts.isPartialTail && writes.length) {
+    const rows = await client.orcaSessionEntry.findMany({
+      where: { sessionId, seq: { in: writes.map((w) => w.seq) } },
+      select: { seq: true, kind: true, role: true, content: true, contentHash: true, toolName: true },
+    });
+    existing = [...existing];
+    const seen = new Set(existing.map((row) => row.seq));
+    for (const row of rows) if (!seen.has(row.seq)) existing.push(row);
+    existing.sort((a, b) => a.seq - b.seq);
+  }
+  const existingBySeq = new Map(existing.map((row) => [row.seq, row]));
+
   let entriesUpserted = 0;
-  if (!skipWrites) {
-    if (insertGap && gapSeq !== null) {
-      const gapContent = "中间有未同步的历史";
-      const gapHash = contentFingerprint("gap", "assistant", gapContent);
-      await client.orcaSessionEntry.upsert({
-        where: { sessionId_seq: { sessionId, seq: gapSeq } },
-        create: {
-          sessionId,
-          seq: gapSeq,
-          fingerprint: entryFp(gapSeq, "gap", "assistant", gapContent),
-          kind: "gap",
-          role: "assistant",
-          content: gapContent,
-          contentHash: gapHash,
-        },
-        update: {
-          fingerprint: entryFp(gapSeq, "gap", "assistant", gapContent),
-          kind: "gap",
-          role: "assistant",
-          content: gapContent,
-          contentHash: gapHash,
-          toolName: null,
-        },
-      });
-      entriesUpserted++;
-    }
+  const writeRow = async (input: {
+    seq: number;
+    kind: string;
+    role: string;
+    content: string;
+    contentHash: string;
+    toolName: string | null;
+    occurredAt: Date | null;
+  }) => {
+    const old = existingBySeq.get(input.seq);
+    if (old && old.contentHash === input.contentHash && old.kind === input.kind && old.role === input.role && (old.toolName ?? null) === input.toolName) return;
+    const fp = entryFp(input.seq, input.kind, input.role, input.content);
+    await client.orcaSessionEntry.upsert({
+      where: { sessionId_seq: { sessionId, seq: input.seq } },
+      create: {
+        sessionId,
+        seq: input.seq,
+        fingerprint: fp,
+        kind: input.kind,
+        role: input.role,
+        content: input.content,
+        contentHash: input.contentHash,
+        toolName: input.toolName,
+        occurredAt: input.occurredAt,
+      },
+      update: {
+        fingerprint: fp,
+        kind: input.kind,
+        role: input.role,
+        content: input.content,
+        contentHash: input.contentHash,
+        toolName: input.toolName,
+        occurredAt: input.occurredAt,
+      },
+    });
+    entriesUpserted++;
+  };
 
-    for (let i = writeFrom; i < normalized.length; i++) {
-      const item = normalized[i];
-      const seq = anchorSeq !== null ? anchorSeq + i : item.rawSeq;
-      const fp = entryFp(seq, item.kind, item.role, item.content);
-      await client.orcaSessionEntry.upsert({
-        where: { sessionId_seq: { sessionId, seq } },
-        create: {
-          sessionId,
-          seq,
-          fingerprint: fp,
-          kind: item.kind,
-          role: item.role,
-          content: item.content,
-          contentHash: item.contentHash,
-          toolName: item.toolName,
-          occurredAt: item.occurredAt,
-        },
-        update: {
-          fingerprint: fp,
-          kind: item.kind,
-          role: item.role,
-          content: item.content,
-          contentHash: item.contentHash,
-          toolName: item.toolName,
-          occurredAt: item.occurredAt,
-        },
-      });
-      entriesUpserted++;
-    }
+  if (insertGap && gapSeq !== null) {
+    const gapContent = "中间有未同步的历史";
+    await writeRow({
+      seq: gapSeq,
+      kind: "gap",
+      role: "assistant",
+      content: gapContent,
+      contentHash: contentFingerprint("gap", "assistant", gapContent),
+      toolName: null,
+      occurredAt: null,
+    });
+  }
 
-    if (deleteAfterSeq !== null) {
-      await client.orcaSessionEntry.deleteMany({
-        where: { sessionId, seq: { gt: deleteAfterSeq } },
-      });
-    }
+  for (const write of writes) {
+    await writeRow({ ...write.item, seq: write.seq });
+  }
+
+  if (deleteAfterSeq !== null) {
+    await client.orcaSessionEntry.deleteMany({
+      where: { sessionId, seq: { gt: deleteAfterSeq } },
+    });
   }
 
   const totalMessages = await client.orcaSessionEntry.count({

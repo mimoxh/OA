@@ -379,6 +379,15 @@ export type HostDTO = {
 };
 
 /** 项目成员可见的安全仓库 DTO（绝不含宿主机 localPath） */
+export type SafeRemoteDTO = {
+  name: string;
+  provider: OrcaRemote["provider"];
+  hostLabel?: string | null;
+  /** 仅管理端 DTO 保留；成员投影必须省略。 */
+  url?: string;
+  webUrl?: string | null;
+};
+
 export type SafeRepoDTO = {
   id: string;
   repoKey: string;
@@ -390,7 +399,7 @@ export type SafeRepoDTO = {
   orcaProjectId: string | null;
   displayName: string;
   kind: string;
-  remotes: OrcaRemote[];
+  remotes: SafeRemoteDTO[];
   currentBranch: string | null;
   defaultBranch: string | null;
   recentCommits: OrcaCommit[];
@@ -415,11 +424,13 @@ export type AdminRepoDTO = SafeRepoDTO & {
 /** 项目成员可见的安全专职 Bot DTO（绝不含 activeItems 与私聊计数） */
 export type SafeBotDTO = {
   id: string;
-  botKey: string;
+  /** 仅管理端 DTO 保留；成员投影必须省略。 */
+  botKey?: string;
   hostId: string;
   hostName: string;
   hostOnline: boolean;
-  orcaBotId: string;
+  /** 仅管理端 DTO 保留；成员投影必须省略。 */
+  orcaBotId?: string;
   name: string;
   agent: string | null;
   specialty: string | null;
@@ -541,7 +552,7 @@ export type MemberBoundProjectCardDTO = {
   icon: string;
   color: string;
   status: string;
-  repos: { id: string; displayName: string; hostName: string; hostOnline: boolean; currentBranch: string | null; webUrl: string | null; isPrimary: boolean }[];
+  repos: { id: string; displayName: string; hostName: string; hostOnline: boolean; currentBranch: string | null; hostLabel: string | null; isPrimary: boolean }[];
   bots: { id: string; name: string; roleTag: BotRoleTag; isPrimary: boolean; specialty: string | null }[];
   sharedSessionCount: number;
   lastSyncedAt: string | null;
@@ -866,7 +877,18 @@ type RawRepoRecord = {
 };
 
 /** 面向普通项目成员投影仓库：严格不包含 localPath */
+export function remoteHostLabel(remote: OrcaRemote): string | null {
+  const raw = remote.url?.trim() ?? "";
+  if (!raw) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try { return new URL(raw).hostname || null; } catch { return null; }
+  }
+  const scp = /^(?:[^@\s]+@)?([^:\/\s]+):/.exec(raw);
+  return scp?.[1] ?? null;
+}
+
 export function projectRepoForMember(r: RawRepoRecord): SafeRepoDTO {
+  const safeRemotes = parseRemotesJson(r.remotesJson).map((remote) => ({ name: remote.name, provider: remote.provider, hostLabel: remoteHostLabel(remote) }));
   return {
     id: r.id,
     repoKey: r.repoKey,
@@ -878,7 +900,7 @@ export function projectRepoForMember(r: RawRepoRecord): SafeRepoDTO {
     orcaProjectId: r.orcaProjectId,
     displayName: r.displayName,
     kind: r.kind,
-    remotes: parseRemotesJson(r.remotesJson),
+    remotes: safeRemotes,
     currentBranch: r.currentBranch,
     defaultBranch: r.defaultBranch,
     recentCommits: parseCommitsJson(r.recentCommitsJson),
@@ -905,11 +927,9 @@ type RawBotRecord = {
 export function projectBotForMember(b: RawBotRecord): SafeBotDTO {
   return {
     id: b.id,
-    botKey: b.botKey,
     hostId: b.hostId,
     hostName: b.host.name,
     hostOnline: b.host.online,
-    orcaBotId: b.orcaBotId,
     name: b.name,
     agent: b.agent,
     specialty: b.specialty,

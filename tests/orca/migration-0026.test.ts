@@ -40,10 +40,10 @@ describe("迁移 0026：Orca v3 Wave 2（orcaVersion 与 isPartialTail 纯增量
     assert.ok(idx > 0);
     assert.equal(files[idx], "0026_orca_v3_wave2.sql");
     assert.match(files[idx - 1], /^0025_/);
-    assert.equal(files.length, 26);
+    assert.equal(files.length >= 26, true);
     assert.deepEqual(
       files.map((f) => f.slice(0, 4)),
-      Array.from({ length: 26 }, (_, i) => String(i + 1).padStart(4, "0")),
+      Array.from({ length: files.length }, (_, i) => String(i + 1).padStart(4, "0")),
     );
     new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(path.join(MIGRATIONS_DIR, files[idx])));
     assert.match(SQL().split(/\r?\n/, 4).join("\n"), /^--.*[一-龥]/m);

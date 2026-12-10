@@ -11,5 +11,6 @@ export function isInstanceOnline(
   const seen = instance.protocolVersion >= 3 ? instance.lastHeartbeatAt : node.lastSyncedAt;
   if (!seen) return false;
   const windowMs = instance.protocolVersion >= 3 ? ORCA_INSTANCE_ONLINE_WINDOW_MS : ORCA_V2_INSTANCE_ONLINE_WINDOW_MS;
-  return now.getTime() - seen.getTime() <= windowMs;
+  const skewMs = now.getTime() - seen.getTime();
+  return skewMs <= windowMs && skewMs >= -2 * 60_000;
 }

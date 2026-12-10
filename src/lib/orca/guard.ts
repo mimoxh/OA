@@ -167,11 +167,21 @@ export async function canShowOrcaNavEntry(
   return count > 0;
 }
 
+export async function assertOrcaMemberView(client: DbClient, user: OrcaActor, resourceDesc: string): Promise<void> {
+  await assertOrcaView(client, user, resourceDesc);
+  if (!hasOrcaAdmin(user)) {
+    if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) {
+      await recordOrcaDeniedAudit(client, user, "orca_project", resourceDesc, "越权访问被拦截：缺少 pms:view 或 PMS 应用已停用");
+      throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限且 PMS 应用处于启用状态");
+    }
+  }
+}
+
 /** 把 OrcaPluginError 转为标准 HTTP JSON 响应（始终带 no-store） */
 export function orcaErrorResponse(err: unknown): Response {
   if (err instanceof OrcaPluginError) {
     return Response.json({ error: err.message, code: err.code }, { status: err.status, headers: { "Cache-Control": "no-store" } });
   }
-  const message = err instanceof Error ? err.message : "操作失败";
-  return Response.json({ error: message, code: "internal_error" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  console.error("[orca] 未处理的服务端错误", err);
+  return Response.json({ error: "服务器内部错误", code: "internal_error" }, { status: 500, headers: { "Cache-Control": "no-store" } });
 }

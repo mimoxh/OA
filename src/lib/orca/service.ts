@@ -11,6 +11,7 @@
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr } from "./v3/view-helpers";
+import { assertValidBindingTargets } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -47,6 +48,7 @@ import {
   parseBotItemsJson,
   parseHostAgentsJson,
   parseRemotesJson,
+  remoteHostLabel,
   parseToolGroupContent,
   projectBotForMember,
   projectRepoForMember,
@@ -155,6 +157,7 @@ export async function listRawRepos(
 
   return rows.map((r) => ({
     ...projectRepoForMember(r),
+    remotes: parseRemotesJson(r.remotesJson),
     localPath: r.localPath,
     bindings: r.bindings.map((b) => ({
       id: b.id,
@@ -193,6 +196,8 @@ export async function listRawBots(
 
   return rows.map((b) => ({
     ...projectBotForMember(b),
+    botKey: b.botKey,
+    orcaBotId: b.orcaBotId,
     chatCount: b.chatCount,
     activeItems: parseBotItemsJson(b.activeItemsJson),
     mountedProjects: b.projectBots.map((pb) => ({
@@ -276,13 +281,14 @@ export async function listAccessibleBoundProjects(
     const repos = p.orcaBindings.map((b) => {
       if (!latest || b.repo.lastSyncedAt > latest) latest = b.repo.lastSyncedAt;
       const remotes = parseRemotesJson(b.repo.remotesJson);
+      const primaryRemote = remotes.find((r) => r.name === "origin") ?? remotes[0] ?? null;
       return {
         id: b.repo.id,
         displayName: b.repo.displayName,
         hostName: b.repo.host.name,
         hostOnline: b.repo.host.online,
         currentBranch: b.repo.currentBranch,
-        webUrl: remotes.find((r) => r.webUrl)?.webUrl ?? null,
+        hostLabel: primaryRemote ? remoteHostLabel(primaryRemote) : null,
         isPrimary: b.isPrimary,
       };
     });
@@ -543,7 +549,7 @@ export async function getSessionDetail(
     if (projRow) breadcrumb.push({ type: "project", label: projRow.name, href: `/pms/projects/${projRow.id}` });
   }
   if (s.worktreeKey && s.instanceId) {
-    const wt = await client.orcaWorktree.findUnique({ where: { instanceId_workspaceKey: { instanceId: s.instanceId, workspaceKey: s.worktreeKey } }, include: { hostSetup: { select: { projectId: true } } } });
+    const wt = await client.orcaWorktree.findFirst({ where: { instanceId: s.instanceId, workspaceKey: s.worktreeKey, removedAt: null }, include: { hostSetup: { select: { projectId: true } } } });
     if (wt) {
       if (isAdmin && wt.hostSetup?.projectId) breadcrumb.push({ type: "workspace", label: wt.name, href: `/orca?tab=projects&project=${wt.hostSetup.projectId}` });
     }
@@ -767,7 +773,7 @@ export async function getProjectOrcaSummary(
             }
           : {}),
         // 安全红线：仅 orca:admin 携带 localPath；普通项目成员完全不返回该字段
-        repo: isAdmin ? { ...safe, localPath: b.repo.localPath } : safe,
+        repo: isAdmin ? { ...safe, remotes: parseRemotesJson(b.repo.remotesJson), localPath: b.repo.localPath } : safe,
       };
     }),
     bots: bots.map((pb) => ({
@@ -1014,6 +1020,17 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
   }
 
+  await assertValidBindingTargets(client, {
+    orcaProjectRefId: liftedProjectRefId,
+    defaultHostSetupId: v.defaultHostSetupId ?? null,
+    hostPolicy: v.hostPolicy ?? "AUTO",
+    pushRemoteName: v.pushRemoteName ?? null,
+  });
+  if (v.leadBotId) {
+    const mounted = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: v.projectId, botId: v.leadBotId } }, select: { id: true } });
+    if (!mounted) throw new OrcaPluginError(400, "invalid_payload", "lead Bot 必须先装配到本项目");
+  }
+
   return client.$transaction(async (tx) => {
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
@@ -1204,15 +1221,26 @@ export async function updateProjectBindingPolicy(
     const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, removedAt: true } });
     if (!setup || setup.removedAt) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
     if (existing.orcaProjectRefId && setup.projectId !== existing.orcaProjectRefId) {
-      throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该绑定对应的逻辑项目");
+      throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
   }
+  const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : existing.defaultHostSetupId;
+  const effectiveHostPolicy = v.hostPolicy ?? existing.hostPolicy;
+  const effectivePushRemoteName = v.pushRemoteName !== undefined ? v.pushRemoteName || null : existing.pushRemoteName;
+  await assertValidBindingTargets(client, {
+    orcaProjectRefId: existing.orcaProjectRefId,
+    defaultHostSetupId: effectiveDefaultSetupId,
+    hostPolicy: effectiveHostPolicy,
+    pushRemoteName: effectivePushRemoteName,
+  });
   const effectiveWorkMode = v.defaultWorkMode ?? existing.defaultWorkMode;
   if (effectiveWorkMode === "BOT_LED") {
     const leadId = v.leadBotId !== undefined ? v.leadBotId : existing.leadBotId;
     if (!leadId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
     const lead = await client.orcaBot.findUnique({ where: { id: leadId }, select: { roleTag: true } });
     if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
+    const mountedLead = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: v.projectId, botId: leadId } }, select: { id: true } });
+    if (!mountedLead) throw new OrcaPluginError(400, "invalid_payload", "lead Bot 必须先装配到本项目");
   }
 
   let nextWebhookEncrypted: string | null | undefined = undefined;

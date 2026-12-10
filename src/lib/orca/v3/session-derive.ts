@@ -12,7 +12,7 @@ const TILDE_HOME_PATH_RE = /(?<![A-Za-z0-9._/-])~\/[^\s"'`<>)\]]+/g;
 /** 仅删除标题中的宿主机路径片段，保留其余自然语言；整题都是路径时回退到工作区/Bot · Agent。 */
 export function deriveSessionTitle(
   raw: string | null | undefined,
-  ctx: { worktreeName?: string | null; botName?: string | null; agent?: string | null },
+  ctx: { worktreeName?: string | null; botName?: string | null; agent?: string | null; isHomeChat?: boolean | null },
 ): string {
   const title = (raw ?? "")
     .replace(WORKTREE_COMPOSITE_PATH_RE, "$1")
@@ -23,23 +23,29 @@ export function deriveSessionTitle(
     .replace(/\s+/g, " ")
     .replace(/\s+([，。；：、！？])/g, "$1")
     .trim();
-  if (title) return title;
-  return `${ctx.worktreeName ?? ctx.botName ?? "Orca"} · ${ctx.agent ?? "Agent"}`;
+  const genericBotChat = Boolean(ctx.botName) && title === `${ctx.botName} 对话` && ctx.isHomeChat !== true;
+  if (title && !title.includes("[HOST_PATH]") && title.toLowerCase() !== "home" && !genericBotChat) return title;
+  return `${ctx.botName ?? ctx.worktreeName ?? "Orca"} · ${ctx.agent ?? "Agent"}`;
 }
 
 /** bot-group-member-* 面板或“…组”文件夹工作区中的会话归为同一个群聊上下文。 */
 export function deriveGroupKey(input: {
   installationId: string;
+  orcaSessionId?: string | null;
   workspaceKey?: string | null;
   worktreeName?: string | null;
+  groupName?: string | null;
   workspaceKind?: string | null;
   paneKey?: string | null;
   address?: string | null;
 }): { groupKey: string | null; chatKind: "group" | null } {
   const pane = input.paneKey ?? input.address ?? "";
-  const folderGroup = Boolean(input.workspaceKind?.includes("folder")) && /组\s*$/u.test(input.worktreeName ?? "");
-  if (!input.workspaceKey || (!pane.includes("bot-group-member-") && !folderGroup)) return { groupKey: null, chatKind: null };
-  return { groupKey: `${input.installationId}:group:${input.workspaceKey}`, chatKind: "group" };
+  const groupMember = Boolean(input.orcaSessionId?.startsWith("bot-group-member-")) || pane.includes("bot-group-member-");
+  const folderGroup = Boolean(input.workspaceKind?.includes("folder")) && /组\s*$/u.test(input.worktreeName ?? input.groupName ?? "");
+  if (!groupMember && !folderGroup) return { groupKey: null, chatKind: null };
+  if (input.workspaceKey) return { groupKey: `${input.installationId}:group:${input.workspaceKey}`, chatKind: "group" };
+  const name = input.groupName ?? input.worktreeName;
+  return { groupKey: name ? `${input.installationId}:group:name:${name}` : `${input.installationId}:group:default`, chatKind: "group" };
 }
 
 export function deriveBranch(

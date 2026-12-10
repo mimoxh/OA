@@ -53,6 +53,70 @@ export type ResolvedDispatchHost = {
   pushRemoteName: string | null;
 };
 
+
+export async function pickDefaultHostSetup(client: DbClient, projectId: string, opts: { botInstanceId?: string | null } = {}) {
+  const setups = await client.orcaHostSetup.findMany({
+    where: { projectId, removedAt: null },
+    include: { instance: true },
+    orderBy: { orcaRepoId: "asc" },
+  });
+  if (!setups.length) return null;
+  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: setups.map((s) => s.instance.nodeId).filter((x): x is string => !!x) } } });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  try {
+    const selection = selectHostSetup({
+      candidates: setups.map((s) => ({
+        setupId: s.id,
+        setupRef: s.orcaRepoId,
+        instanceId: s.instanceId,
+        instanceName: s.instance.name,
+        displayName: s.displayName,
+        online: isInstanceOnline(s.instance, s.instance.nodeId ? nodeById.get(s.instance.nodeId) : null),
+        dirExists: s.dirExists,
+        removedAt: s.removedAt,
+        managed: s.instance.authority === "bridge" && !!s.instance.nodeId,
+        baseBranchTouchedAt: s.lastActivityAt?.getTime() ?? 0,
+      })),
+      botInstanceId: opts.botInstanceId ?? null,
+    });
+    return setups.find((s) => s.id === selection.selected.setupId) ?? null;
+  } catch (e) {
+    if (e instanceof HostSelectionError) return null;
+    throw e;
+  }
+}
+
+function setupHasSafePushRemote(setup: { remotesJson: string; forkOfKey: string | null }, pushRemoteName: string) {
+  if (pushRemoteName === "upstream") return false;
+  const remotes = arr(setup.remotesJson).map((x) => x && typeof x === "object" ? x as { name?: string; url?: string } : null).filter((x): x is { name?: string; url?: string } => !!x?.name);
+  const remote = remotes.find((r) => r.name === pushRemoteName);
+  if (!remote) return false;
+  const key = remote.url ? canonicalRemoteKey(remote.url) : null;
+  return !(setup.forkOfKey && key === setup.forkOfKey);
+}
+
+export async function assertValidBindingTargets(client: DbClient, input: {
+  orcaProjectRefId?: string | null;
+  defaultHostSetupId?: string | null;
+  hostPolicy?: string | null;
+  pushRemoteName?: string | null;
+}) {
+  let defaultSetup = null;
+  if (input.defaultHostSetupId) {
+    defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true, remotesJson: true, forkOfKey: true } });
+    if (!defaultSetup || (input.orcaProjectRefId && defaultSetup.projectId !== input.orcaProjectRefId)) {
+      throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+    }
+  }
+  if (!input.pushRemoteName) return;
+  const candidates = input.hostPolicy === "PINNED" && defaultSetup
+    ? [defaultSetup]
+    : await client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectRefId ?? undefined, removedAt: null }, select: { remotesJson: true, forkOfKey: true } });
+  if (!candidates.some((s) => setupHasSafePushRemote(s, input.pushRemoteName!))) {
+    throw new OrcaPluginError(400, "push_remote_forbidden", "指定 push 远端不存在、指向上游或不是安全 fork 远端");
+  }
+}
+
 export async function resolveDispatchHostSetup(client: DbClient, input: {
   binding: { orcaProjectRefId?: string | null; defaultHostSetupId?: string | null; hostPolicy?: string | null; pushRemoteName?: string | null };
   legacyRepoId: string;
@@ -61,6 +125,12 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   requestedPushRemoteName?: string | null;
   baseBranch: string;
 }): Promise<ResolvedDispatchHost> {
+  if (input.binding.defaultHostSetupId) {
+    const defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.binding.defaultHostSetupId }, select: { projectId: true } });
+    if (!defaultSetup || (input.binding.orcaProjectRefId && defaultSetup.projectId !== input.binding.orcaProjectRefId)) {
+      throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+    }
+  }
   const setups = await client.orcaHostSetup.findMany({
     where: input.binding.orcaProjectRefId
       ? { projectId: input.binding.orcaProjectRefId, removedAt: null }
@@ -69,6 +139,9 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     orderBy: { id: "asc" },
   });
   if (!setups.length) {
+    if (input.binding.orcaProjectRefId) {
+      throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
+    }
     // 纯 v2/未升级数据仍走兼容路径：没有 v3 Setup 时回退到 legacy repo/node 路由。
     const legacy = await client.orcaRepo.findUnique({ where: { id: input.legacyRepoId } });
     if (!legacy) throw new OrcaPluginError(409, "host_unmanaged", "绑定项目没有可寻址的 Orca Setup");
@@ -136,7 +209,9 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");
   }
   const setup = setups.find((s) => s.id === selection.selected.setupId);
-  if (!setup) throw new OrcaPluginError(409, "host_unmanaged", "自动选择的宿主机不存在");
+  if (!setup || (input.binding.orcaProjectRefId && setup.projectId !== input.binding.orcaProjectRefId)) {
+    throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
+  }
 
   const remotes = arr(setup.remotesJson).map((x) => x && typeof x === "object" ? x as { name?: string; url?: string } : null).filter((x): x is { name?: string; url?: string } => !!x?.name);
   const requestedPush = input.requestedPushRemoteName ?? input.binding.pushRemoteName ?? setup.pushRemoteName ?? null;

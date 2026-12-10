@@ -19,7 +19,7 @@ async function enrichWorkers(client: DbClient, rows: Awaited<ReturnType<DbClient
   const setups = setupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { project: { select: { id: true, displayName: true, customName: true } } } }) : [];
   const setupById = new Map(setups.map((s) => [s.id, s]));
   const wtKeys = rows.filter((w) => w.executorInstanceId && w.workspaceKey).map((w) => ({ instanceId: w.executorInstanceId!, workspaceKey: w.workspaceKey! }));
-  const wtRows = wtKeys.length ? await client.orcaWorktree.findMany({ where: { OR: wtKeys }, select: { instanceId: true, workspaceKey: true, name: true } }) : [];
+  const wtRows = wtKeys.length ? await client.orcaWorktree.findMany({ where: { removedAt: null, OR: wtKeys }, select: { instanceId: true, workspaceKey: true, name: true } }) : [];
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
 
   const dispatchIds = rows.map((w) => w.dispatchId);

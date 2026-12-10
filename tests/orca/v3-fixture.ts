@@ -567,12 +567,11 @@ function sessionSpecs(): SessionSpec[] {
   for (let i = 0; i < 4; i++) {
     out.push({
       owner: WINDOWS,
-      orcaSessionId: `sess-group-${i}`,
+      orcaSessionId: `bot-group-member-${i}`,
       sessionKind: "workspace_agent",
       worktreeName: "开发组",
       workspaceKey: "group-dev",
-      paneKey: `bot-group-member-${i}`,
-      title: `开发组 合成讨论 ${i}`,
+            title: `开发组 合成讨论 ${i}`,
     });
   }
   const oa = REAL_24_SETUPS.find((s) => s.installationId === WINDOWS && s.displayName === "OA")!;
@@ -617,9 +616,9 @@ function sessionV3(s: SessionSpec) {
     ...sessionV2(s),
     entries: undefined,
     workspaceKey: s.workspaceKey ?? null,
-    chatKind: s.paneKey?.includes("bot-group-member-") ? "group" : null,
-    groupName: s.paneKey ? "开发组" : null,
-    paneKey: s.paneKey ?? null,
+    chatKind: null,
+    groupName: s.orcaSessionId.startsWith("bot-group-member-") ? "开发组" : null,
+    paneKey: null,
     dispatchId: null,
   };
 }
@@ -679,6 +678,10 @@ export function buildV2Payloads() {
       ],
     },
   };
+}
+
+export function retargetV3Payloads<T>(payloads: T, windowsInstallationId: string, macInstallationId: string): T {
+  return JSON.parse(JSON.stringify(payloads).replaceAll(WINDOWS, windowsInstallationId).replaceAll(MAC, macInstallationId)) as T;
 }
 
 export function buildV3Payloads() {

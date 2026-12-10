@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { syncBotLedRuns, enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
-import { buildV3Payloads } from "./v3-fixture";
+import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
 import { NextRequest } from "next/server";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
@@ -30,7 +30,7 @@ async function boot() {
   const role = await db.role.create({ data: { key: `v3-botled-${suffix}`, name: "v3", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
   const user = await db.user.create({ data: { email: `v3-botled-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
   const windows = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-bl-${suffix}`, tokenPrefix: `oa_orca_winbl_${suffix}`, platform: "win32" } });
-  const payloads = buildV3Payloads();
+  const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date(Date.UTC(2026, 11, 8, 16)));
   const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
   const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null } } });

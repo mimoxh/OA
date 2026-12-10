@@ -18,7 +18,6 @@ import { queueTaskChanged } from "@/lib/im/task-cards";
 import {
   activateOutboundBotStatus,
   buildBotStatusUpsertEvent,
-  clearBotWorkingStatusAndPublish,
   clearBotWorkingStatusInBuffer,
   upsertBotWorkingStatus,
 } from "@/lib/im/webhook-bot-status";
@@ -26,7 +25,7 @@ import { canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import * as pmsService from "@/lib/pms/service";
 import { taskCode } from "@/lib/pms/task-project";
-import { withRealtimeBuffer } from "@/lib/realtime/buffer";
+import { hasRealtimeBuffer, queueEvent } from "@/lib/realtime/buffer";
 import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
@@ -75,12 +74,9 @@ async function publishSessionUpdated(client: DbClient, sessionId: string, state:
       for (const m of members) userIds.add(m.userId);
     }
     if (!userIds.size) return;
-    await publish([
-      {
-        userIds: [...userIds],
-        event: { type: "orca.session.updated", sessionId, state, at: new Date().toISOString() },
-      },
-    ]);
+    const event = { type: "orca.session.updated", sessionId, state, at: new Date().toISOString() };
+    if (hasRealtimeBuffer()) queueEvent([...userIds], event);
+    else await publish([{ userIds: [...userIds], event }]);
   } catch {
     // ignore realtime failure
   }
@@ -201,15 +197,13 @@ export async function replyOrcaBotItem(
   });
   if (!bot) throw new OrcaPluginError(404, "not_found", "Orca 专职 Bot 不存在");
 
+  const item = await client.orcaBotItem.findFirst({
+    where: { botId: bot.id, OR: [{ number: v.itemNumber }, ...(v.itemUid ? [{ uid: v.itemUid }] : [])] },
+    select: { uid: true, version: true },
+  });
   // 乐观锁：版本不匹配说明工作项已被更新（同步或其他管理员已拍板）
-  if (v.version !== undefined) {
-    const item = await client.orcaBotItem.findFirst({
-      where: { botId: bot.id, OR: [{ number: v.itemNumber }, ...(v.itemUid ? [{ uid: v.itemUid }] : [])] },
-      select: { version: true },
-    });
-    if (item && item.version !== v.version) {
-      throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
-    }
+  if (v.version !== undefined && item && item.version !== v.version) {
+    throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
   }
 
   const finalComment = sanitizeOrcaText(
@@ -227,6 +221,8 @@ export async function replyOrcaBotItem(
       botName: bot.name,
       itemNumber: v.itemNumber,
       itemUid: v.itemUid ?? null,
+      botItemUid: v.itemUid ?? item?.uid ?? null,
+      expectedVersion: item?.version ?? v.version ?? null,
       decisionLabel: v.decisionLabel ? sanitizeOrcaText(v.decisionLabel) : null,
       comment: finalComment,
       repliedByName: user.name ?? "管理员",
@@ -795,25 +791,23 @@ export async function handleSessionOrItemCommandComplete(
       const memberIds = await conversationUserIds(client, conversationId);
       const recipients = memberIds.filter((id) => id !== botUserId);
 
-      await withRealtimeBuffer(async () => {
-        clearBotWorkingStatusInBuffer({
-          conversationId,
-          threadRootId,
-          botUserId,
-          recipientUserIds: recipients,
-          alwaysBroadcast: true,
-        });
-        if (replyText) {
-          await sendBotReplyMessage(client, {
-            conversationId,
-            botUserId,
-            text: replyText.slice(0, 4900),
-            threadRootId,
-            replyToId: typeof payload.triggerMessageId === "string" ? payload.triggerMessageId : null,
-            clientMsgId: `orca-im-${cmd.id}`,
-          });
-        }
+      clearBotWorkingStatusInBuffer({
+        conversationId,
+        threadRootId,
+        botUserId,
+        recipientUserIds: recipients,
+        alwaysBroadcast: true,
       });
+      if (replyText) {
+        await sendBotReplyMessage(client, {
+          conversationId,
+          botUserId,
+          text: replyText.slice(0, 4900),
+          threadRootId,
+          replyToId: typeof payload.triggerMessageId === "string" ? payload.triggerMessageId : null,
+          clientMsgId: `orca-im-${cmd.id}`,
+        });
+      }
     }
 
     if (syncedSessionId) {
@@ -844,7 +838,7 @@ export async function handleSessionOrItemCommandFail(
   ) {
     const memberIds = await conversationUserIds(client, payload.conversationId);
     const recipients = memberIds.filter((id) => id !== payload.botUserId);
-    await clearBotWorkingStatusAndPublish({
+    clearBotWorkingStatusInBuffer({
       conversationId: payload.conversationId,
       threadRootId: typeof payload.threadRootId === "string" ? payload.threadRootId : null,
       botUserId: payload.botUserId,

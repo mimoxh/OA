@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Bot, ExternalLink, FolderGit2, GitBranch, Inbox, MessageSquareText, Star } from "lucide-react";
+import { ArrowRight, Bot, FolderGit2, GitBranch, Inbox, MessageSquareText, Star } from "lucide-react";
 import { BOT_ROLE_META, type MemberBoundProjectCardDTO } from "@/lib/orca/types";
 import type { OrcaOverviewDTO } from "@/lib/orca/v3/dto";
 import { PROJECT_STATUS } from "@/lib/labels";
@@ -124,17 +124,7 @@ export function OrcaMemberHub({ projects, overview }: { projects: MemberBoundPro
                           {r.displayName}
                         </span>
                         {r.currentBranch && <code className="font-mono text-[11px] text-ink-3">@{r.currentBranch}</code>}
-                        {r.webUrl && (
-                          <a
-                            href={r.webUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="ml-auto inline-flex items-center gap-0.5 text-[11.5px] text-link hover:underline"
-                          >
-                            仓库
-                            <ExternalLink className="size-3" />
-                          </a>
-                        )}
+                        {r.hostLabel && <span className="ml-auto font-mono text-[11px] text-ink-3">{r.hostLabel}</span>}
                       </div>
                     ))}
                   </div>

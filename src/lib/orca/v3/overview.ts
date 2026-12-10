@@ -1,6 +1,6 @@
 /** Orca v3 总览 loader（计数唯一入口）。 */
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaView, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, assertOrcaMemberView, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
 import { arr, isFailedWorkerState, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
@@ -83,7 +83,7 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
 
 export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_overview");
+  await assertOrcaMemberView(client, user, "v3_overview");
   const access = await resolveV3Access(client, user);
   const now = new Date();
   const counts = access.admin ? await computeOrcaCounts(client, now) : await computeOrcaCountsForMember(client, access, now);
@@ -159,7 +159,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     for (const st of unpushedSetups) {
       const branches = arr(st.unpushedBranchesJson).map(String).filter(Boolean);
       if (!branches.length) continue;
-      const wtRows = await client.orcaWorktree.findMany({ where: { hostSetupId: st.id, isArchived: false }, select: { agentsJson: true }, take: 20 });
+      const wtRows = await client.orcaWorktree.findMany({ where: { hostSetupId: st.id, isArchived: false, removedAt: null }, select: { agentsJson: true }, take: 20 });
       const activeAgent = wtRows.some((wt) => arr(wt.agentsJson).some((a) => a && typeof a === "object" && ["working", "running", "waiting-on-input", "waiting_on_input"].includes(String((a as { state?: unknown }).state ?? "").toLowerCase())));
       if (!boundRefs.has(st.projectId) && !activeAgent) continue;
       attention.push({ id: `system:unpushed:${st.id}`, source: "system", kind: "unpushed_local", title: `只在本机未推送分支：${st.project ? cleanRequired(st.project.customName || st.project.displayName) : st.displayName} @ ${st.instance.name}`, detail: branches.slice(0, 3).join("、"), projectName: st.project ? cleanRequired(st.project.customName || st.project.displayName) : undefined, instanceName: st.instance.name, createdAt: st.lastActivityAt?.toISOString() ?? st.updatedAt.toISOString(), href: `/orca?tab=projects&project=${st.projectId}`, severity: "info" });
@@ -185,7 +185,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds } }, include: { project: { select: { id: true, displayName: true, customName: true } } } }) : [];
   const wSetupById = new Map(wSetups.map((x) => [x.id, x]));
   const wtKeys = allWorkerRows.filter((w) => w.executorInstanceId && w.workspaceKey).map((w) => `${w.executorInstanceId}|${w.workspaceKey}`);
-  const wtRows = wtKeys.length ? await client.orcaWorktree.findMany({ where: { OR: wtKeys.map((k) => { const [instanceId, workspaceKey] = k.split("|"); return { instanceId, workspaceKey }; }) }, select: { instanceId: true, workspaceKey: true, name: true } }) : [];
+  const wtRows = wtKeys.length ? await client.orcaWorktree.findMany({ where: { removedAt: null, OR: wtKeys.map((k) => { const [instanceId, workspaceKey] = k.split("|"); return { instanceId, workspaceKey }; }) }, select: { instanceId: true, workspaceKey: true, name: true } }) : [];
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
   const workerDto = (w: typeof activeWorkers[number]) => {
     const setup = w.hostSetupId ? wSetupById.get(w.hostSetupId) : null;
@@ -218,7 +218,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
 
   // E1 activeAgents：非归档 worktree 的工作态 agent。
-  const agentWhere = access.admin ? { isArchived: false } : { isArchived: false, instance: { hostSetups: { some: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null } } } };
+  const agentWhere = access.admin ? { isArchived: false, removedAt: null } : { isArchived: false, removedAt: null, instance: { hostSetups: { some: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null } } } };
   const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: { lastActivityAt: "desc" }, take: 200 });
   const activeAgents: unknown[] = [];
   for (const wt of agentWts) {

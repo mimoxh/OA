@@ -36,7 +36,7 @@ describe("orca v3 host selection", () => {
     const r=sel([{setupId:"pin",online:false},{setupId:"other"}],{});
     assert.equal(r.selected.setupId,"other"); assert.equal(r.reason,"stable_order");
   });
-  it("all candidates not ready throws no_ready_host_setup", () => {
-    assert.throws(()=>sel([{setupId:"off",online:false},{setupId:"rm",removedAt:1}]),(e:unknown)=>e instanceof HostSelectionError&&e.code==="no_ready_host_setup");
+  it("all candidates not ready throws no_ready_setup", () => {
+    assert.throws(()=>sel([{setupId:"off",online:false},{setupId:"rm",removedAt:1}]),(e:unknown)=>e instanceof HostSelectionError&&e.code==="no_ready_setup");
   });
 });

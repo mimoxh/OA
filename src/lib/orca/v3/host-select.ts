@@ -52,9 +52,9 @@ export const HOST_SELECT_REASON_LABELS: Record<HostSelectReasonCode, string> = {
 };
 
 export class HostSelectionError extends Error {
-  code: "pinned_setup_not_ready" | "no_ready_host_setup";
+  code: "pinned_setup_not_ready" | "no_ready_setup";
   notReadyReason?: HostNotReadyReason;
-  constructor(code: "pinned_setup_not_ready" | "no_ready_host_setup", message: string, notReadyReason?: HostNotReadyReason) {
+  constructor(code: "pinned_setup_not_ready" | "no_ready_setup", message: string, notReadyReason?: HostNotReadyReason) {
     super(message);
     this.code = code;
     this.notReadyReason = notReadyReason;
@@ -86,7 +86,7 @@ export function selectHostSetup(inputOrCandidates: SelectHostSetupInput | HostSe
   }
 
   const ready = candidates.filter((c) => c.ready).sort(stableCompare);
-  if (!ready.length) throw new HostSelectionError("no_ready_host_setup", "项目没有可用的在线受控宿主机");
+  if (!ready.length) throw new HostSelectionError("no_ready_setup", "项目没有可用的在线受控宿主机");
 
   let pool = ready;
   let reason: HostSelectReasonCode = "stable_order";

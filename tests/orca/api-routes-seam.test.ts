@@ -329,8 +329,8 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     });
     currentUser = noPmsOrcaUser;
     const noPmsOv = await getOverview();
-    assert.equal(noPmsOv.status, 200);
-    assert.deepEqual(((await noPmsOv.json()) as { projects: unknown[] }).projects, []);
+    assert.equal(noPmsOv.status, 403);
+    assert.equal(((await noPmsOv.json()) as { code?: string }).code, "forbidden");
     const noPmsProj = await getProjectOrca(new NextRequest(`http://127.0.0.1/api/orca/projects/${pubProject.project.id}`), {
       params: Promise.resolve({ projectId: pubProject.project.id }),
     });

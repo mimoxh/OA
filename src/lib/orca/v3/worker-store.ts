@@ -27,6 +27,32 @@ type ReportInput = {
   settledAt?: string | number | null;
 };
 
+
+function hostPart(label: string) {
+  const trimmed = label.trim();
+  if (trimmed.includes(":")) {
+    const maybeHost = trimmed.split(":")[0];
+    if (maybeHost && /^\d+(?:\.\d+){3}$/.test(maybeHost)) return maybeHost;
+  }
+  return trimmed.replace(/:\d+$/, "");
+}
+
+export async function resolveExecutorInstanceId(client: DbClient, reportingInstanceId: string, label: string | null | undefined) {
+  if (!label) return null;
+  const wanted = label.trim();
+  const wantedHost = hostPart(wanted);
+  const peers = await client.orcaPeerLink.findMany({
+    where: { fromInstanceId: reportingInstanceId, peerInstanceId: { not: null } },
+    select: { name: true, endpointHost: true, peerInstanceId: true },
+  });
+  for (const peer of peers) {
+    const endpoint = peer.endpointHost?.trim() ?? "";
+    if (peer.name === wanted || endpoint === wanted || (endpoint && hostPart(endpoint) === wantedHost)) return peer.peerInstanceId;
+  }
+  const named = await client.orcaInstance.findFirst({ where: { name: wanted }, select: { id: true } });
+  return named?.id ?? null;
+}
+
 function time(v: string | number | null | undefined): number | null {
   if (v === null || v === undefined) return null;
   const t = typeof v === "number" ? v : new Date(v).getTime();
@@ -91,6 +117,18 @@ export async function upsertWorkerReports(client: DbClient, instanceId: string, 
       originSeenAt: sw.originInstanceId ? now : (existing?.originSeenAt ?? null),
       executorSeenAt: sw.executorInstanceId ? now : (existing?.executorSeenAt ?? null),
     };
+    if (!merged.executorHostLabel) {
+      const link = await client.orcaBotItemLink.findFirst({
+        where: { ref: sw.dispatchId, kind: { in: ["worker", "dispatch"] }, executorHostLabel: { not: null } },
+        orderBy: { updatedAt: "desc" },
+        select: { executorHostLabel: true },
+      });
+      merged.executorHostLabel = link?.executorHostLabel ?? null;
+    }
+    if (!merged.executorInstanceId && merged.executorHostLabel && merged.executorHostLabel !== "未归属") {
+      merged.executorInstanceId = await resolveExecutorInstanceId(client, instanceId, merged.executorHostLabel);
+    }
+    if (!merged.executorInstanceId && !merged.executorHostLabel) merged.executorHostLabel = "未归属";
     if (existing) await client.orcaWorker.update({ where: { id: existing.id }, data: merged });
     else await client.orcaWorker.create({ data: { dispatchId: sw.dispatchId, ...merged } });
   }

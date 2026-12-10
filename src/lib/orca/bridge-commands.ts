@@ -20,6 +20,8 @@ import {
   handleSessionOrItemCommandFail,
   handleSessionOrItemCommandProgress,
 } from "./session-chat";
+import { withRealtimeBuffer } from "@/lib/realtime/buffer";
+import { withOrcaTransaction } from "./v3/tx";
 import {
   handleTaskCommandComplete,
   handleTaskCommandFail,
@@ -52,12 +54,13 @@ const incrementalSessionSchema = z.object({
 
 const progressSchema = z.object({
   phaseStatus: z.string().max(40).optional(),
-  statusText: z.string().max(500).nullish(),
+  statusText: z.string().max(2000).nullish(),
   leaseMs: z.number().int().min(15_000).max(30 * 60_000).optional(),
   phase: z.string().max(40).optional(),
   checkpoint: z.unknown().nullish(),
   workBranch: z.string().max(200).nullish(),
   remoteDispatchId: z.string().max(120).nullish(),
+  qaDispatchId: z.string().max(120).nullish(),
   remoteWorktreeRef: z.string().max(500).nullish(),
   session: incrementalSessionSchema.nullish(),
 });
@@ -119,6 +122,7 @@ export async function reportBridgeCommandProgress(
       statusText: sanitizeOrcaOptional(v.statusText ?? null),
       workBranch: v.workBranch,
       remoteDispatchId: v.remoteDispatchId,
+      qaDispatchId: v.qaDispatchId,
       remoteWorktreeRef: cleanRef,
       session: (v.session ?? null) as IncrementalSessionPayload | null,
     });
@@ -137,7 +141,10 @@ export async function completeBridgeCommand(
   node: { id: string },
   commandId: string,
   rawResult: unknown,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: {
+    wakeFetch?: typeof fetch;
+    taskCompleteHandler?: typeof handleTaskCommandComplete;
+  } = {},
 ) {
   const cmd = await assertOwnedActiveCommand(client, node, commandId);
   const resultObj: Record<string, unknown> =
@@ -148,26 +155,32 @@ export async function completeBridgeCommand(
   const now = new Date();
 
   const ownership = await commandOwnershipWhere(client, node);
-  const updated = await client.orcaCommand.updateMany({
-    where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
-    data: {
-      status: "SUCCEEDED",
-      resultJson: JSON.stringify(redactedResult).slice(0, 500_000),
-      completedAt: now,
-      claimLeaseUntil: null,
-    },
-  });
-  if (updated.count !== 1) {
-    throw new OrcaPluginError(409, "command_already_settled", "指令已被其他请求处理完成");
-  }
+  const postCommitWakes: (() => Promise<boolean>)[] = [];
+  const handlerOpts = { ...opts, deferWake: (task: () => Promise<boolean>) => postCommitWakes.push(task) };
+  const { result, flush } = await withRealtimeBuffer(() => withOrcaTransaction(client, async (tx) => {
+    const updated = await tx.orcaCommand.updateMany({
+      where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
+      data: {
+        status: "SUCCEEDED",
+        resultJson: JSON.stringify(redactedResult).slice(0, 500_000),
+        completedAt: now,
+        claimLeaseUntil: null,
+      },
+    });
+    if (updated.count !== 1) {
+      throw new OrcaPluginError(409, "command_already_settled", "指令已被其他请求处理完成");
+    }
 
-  if (cmd.commandType.startsWith("task.")) {
-    await handleTaskCommandComplete(client, cmd, redactedResult, opts);
-  } else {
-    await handleSessionOrItemCommandComplete(client, cmd, redactedResult);
-  }
-
-  return { commandId: cmd.id, status: "SUCCEEDED", completedAt: now.toISOString() };
+    if (cmd.commandType.startsWith("task.")) {
+      await (opts.taskCompleteHandler ?? handleTaskCommandComplete)(tx, cmd, redactedResult, handlerOpts);
+    } else {
+      await handleSessionOrItemCommandComplete(tx, cmd, redactedResult);
+    }
+    return { commandId: cmd.id, status: "SUCCEEDED", completedAt: now.toISOString() };
+  }, { timeout: 30_000, maxWait: 5_000 }));
+  await flush();
+  for (const wake of postCommitWakes) void wake();
+  return result;
 }
 
 export async function failBridgeCommand(
@@ -175,6 +188,9 @@ export async function failBridgeCommand(
   node: { id: string },
   commandId: string,
   rawInput: unknown,
+  opts: {
+    taskFailHandler?: typeof handleTaskCommandFail;
+  } = {},
 ) {
   const cmd = await assertOwnedActiveCommand(client, node, commandId);
   const parsed = failSchema.safeParse(rawInput ?? {});
@@ -185,32 +201,35 @@ export async function failBridgeCommand(
   const now = new Date();
 
   const ownership = await commandOwnershipWhere(client, node);
-  const updated = await client.orcaCommand.updateMany({
-    where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
-    data: {
-      status: "FAILED",
-      errorMessage: cleanError,
-      completedAt: now,
-      claimLeaseUntil: null,
-    },
-  });
-  if (updated.count !== 1) {
-    throw new OrcaPluginError(409, "command_already_settled", "指令状态已变更");
-  }
+  const { result, flush } = await withRealtimeBuffer(() => withOrcaTransaction(client, async (tx) => {
+    const updated = await tx.orcaCommand.updateMany({
+      where: { id: cmd.id, AND: [ownership], status: { in: ["CLAIMED", "RUNNING"] } },
+      data: {
+        status: "FAILED",
+        errorMessage: cleanError,
+        completedAt: now,
+        claimLeaseUntil: null,
+      },
+    });
+    if (updated.count !== 1) {
+      throw new OrcaPluginError(409, "command_already_settled", "指令状态已变更");
+    }
 
-  // 桥端上报的失败 checkpoint（含 failedStep）经脱敏后透传给任务失败处理，供单步恢复使用
-  let failedStep: string | null = null;
-  if (parsed.data.checkpoint && typeof parsed.data.checkpoint === "object") {
-    const cleanCp = stripForbiddenBridgePayloadKeys(redactJsonValue(parsed.data.checkpoint)) as Record<string, unknown> | null;
-    const step = cleanCp && typeof cleanCp.failedStep === "string" ? cleanCp.failedStep : null;
-    if (step && ["push", "pr", "merge", "cleanup"].includes(step)) failedStep = step;
-  }
+    // 桥端上报的失败 checkpoint（含 failedStep）经脱敏后透传给任务失败处理，供单步恢复使用
+    let failedStep: string | null = null;
+    if (parsed.data.checkpoint && typeof parsed.data.checkpoint === "object") {
+      const cleanCp = stripForbiddenBridgePayloadKeys(redactJsonValue(parsed.data.checkpoint)) as Record<string, unknown> | null;
+      const step = cleanCp && typeof cleanCp.failedStep === "string" ? cleanCp.failedStep : null;
+      if (step && ["push", "pr", "merge", "cleanup"].includes(step)) failedStep = step;
+    }
 
-  if (cmd.commandType.startsWith("task.")) {
-    await handleTaskCommandFail(client, cmd, cleanError, { failedStep });
-  } else {
-    await handleSessionOrItemCommandFail(client, cmd, cleanError);
-  }
-
-  return { commandId: cmd.id, status: "FAILED", completedAt: now.toISOString() };
+    if (cmd.commandType.startsWith("task.")) {
+      await (opts.taskFailHandler ?? handleTaskCommandFail)(tx, cmd, cleanError, { failedStep });
+    } else {
+      await handleSessionOrItemCommandFail(tx, cmd, cleanError);
+    }
+    return { commandId: cmd.id, status: "FAILED", completedAt: now.toISOString() };
+  }, { timeout: 30_000, maxWait: 5_000 }));
+  await flush();
+  return result;
 }

@@ -526,7 +526,9 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     assert.doesNotMatch(memberSummaryJson, /\/Users\/mimox|D:\\system_files|C:\/|PrSecret1111111111|pr_tok_leak|issue_secret_leak|issue_key_leak|remote_web_leak|u:pw/i);
     assert.match(memberSummary.bindings[0].repo.worktrees[0].worktreeId, /^12800dbc-1234::wt_[a-f0-9]{12}$/);
     assert.match(memberSummary.bindings[0].repo.worktrees[1].worktreeId, /^9a0467d6-5678::wt_[a-f0-9]{12}$/);
-    assert.equal(memberSummary.bindings[0].repo.remotes[0].webUrl, "http://192.168.124.220:3000/mimox/OA");
+    assert.equal(memberSummary.bindings[0].repo.remotes[0].hostLabel, "192.168.124.220");
+    assert.ok(!("url" in memberSummary.bindings[0].repo.remotes[0]));
+    assert.ok(!("webUrl" in memberSummary.bindings[0].repo.remotes[0]));
 
     // 管理员视角保留 localPath 与管理选项
     const adminSummary = await getProjectOrcaSummary(db, adminActor, syncedProjectId);

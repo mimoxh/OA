@@ -1,6 +1,6 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
-import { accessibleOaProject, cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { assertOrcaPluginEnabled, assertOrcaMemberView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { accessibleOaProject, cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
@@ -17,7 +17,7 @@ function rowText(r: { title: string; lastAsked: string | null; lastSaid: string 
 
 export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V3SessionListInput) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "v3_sessions");
+  await assertOrcaMemberView(client, user, "v3_sessions");
   const access = await resolveV3Access(client, user);
   const admin = hasOrcaAdmin(user);
   if (!admin && input.scope === "private") throw new OrcaPluginError(403, "forbidden", "未共享的 Orca 私人会话仅对管理员可见");
@@ -58,7 +58,13 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     const old = unique.get(s.orcaSessionId);
     if (!old || (!!s.instanceId && !old.instanceId)) unique.set(s.orcaSessionId, s);
   }
-  let deduped = [...unique.values()].sort((a,b)=> b.lastActivityAt.getTime()-a.lastActivityAt.getTime() || a.id.localeCompare(b.id));
+  const conversationRows = new Map<string, typeof filteredRows[number]>();
+  for (const row of unique.values()) {
+    const key = row.groupKey ?? `session:${row.id}`;
+    const old = conversationRows.get(key);
+    if (!old || row.lastActivityAt.getTime() > old.lastActivityAt.getTime() || (row.lastActivityAt.getTime() === old.lastActivityAt.getTime() && row.id < old.id)) conversationRows.set(key, row);
+  }
+  let deduped = [...conversationRows.values()].sort((a,b)=> b.lastActivityAt.getTime()-a.lastActivityAt.getTime() || a.id.localeCompare(b.id));
   if (input.cursor) {
     const [ts, id] = input.cursor.split("|");
     const t = Number(ts);
@@ -86,7 +92,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const itemLinkRows = pageDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: pageDispatchIds } }, include: { item: { select: { botId: true, uid: true, number: true } } } }) : [];
   const itemByDispatch = new Map(itemLinkRows.map((l) => [l.ref, l.item]));
   const worktreeKeys = page.map((r) => r.worktreeKey).filter((x): x is string => !!x);
-  const worktreeRows = worktreeKeys.length ? await client.orcaWorktree.findMany({ where: { OR: page.filter((r) => r.worktreeKey && r.instanceId).map((r) => ({ instanceId: r.instanceId!, workspaceKey: r.worktreeKey! })) }, select: { instanceId: true, workspaceKey: true, branch: true } }) : [];
+  const worktreeRows = worktreeKeys.length ? await client.orcaWorktree.findMany({ where: { removedAt: null, OR: page.filter((r) => r.worktreeKey && r.instanceId).map((r) => ({ instanceId: r.instanceId!, workspaceKey: r.worktreeKey! })) }, select: { instanceId: true, workspaceKey: true, branch: true } }) : [];
   const branchByWt = new Map(worktreeRows.map((w) => [`${w.instanceId}|${w.workspaceKey}`, w.branch]));
   const titleCounts = new Map<string, number>();
   for (const r of page) titleCounts.set(r.title, (titleCounts.get(r.title) ?? 0) + 1);
@@ -125,5 +131,6 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   });
   const last = items[items.length-1];
   const lastRow = last ? page[page.length-1] : null;
-  return { items, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
+  const result = { items, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
+  return admin ? result : stripMemberSensitive(result);
 }

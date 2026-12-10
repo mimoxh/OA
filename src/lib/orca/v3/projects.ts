@@ -3,6 +3,7 @@ import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../guard";
 import { reconcileOrcaProjects } from "./reconcile";
+import { pickDefaultHostSetup } from "./dispatch-host";
 import type { SetupFacts } from "./types";
 
 function parseJsonArray(raw: string | null | undefined): unknown[] {
@@ -121,17 +122,19 @@ export async function reconcileAndPersistProjects(client: DbClient) {
     }
   }
 
-  // 未再被任何 Setup 持有的旧项目：引用先迁移到 survivors，再删除空项目。
+  // 未再被任何活跃 Setup 持有的旧项目：只有明确归并血统（previousToSurvivor）才迁移引用；
+  // checkout 只是消失时绝不把绑定/运行/会话偷偷改挂到无关 survivor。
   const survivorIds = new Set(projectIdByKey.values());
   const staleProjects = await client.orcaProject.findMany({ where: { id: { notIn: [...survivorIds] } }, select: { id: true } });
   for (const stale of staleProjects) {
-    const replacement = previousToSurvivor.get(stale.id) ?? [...survivorIds][0];
-    if (!replacement) continue;
-    await client.projectOrcaBinding.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
-    await client.taskOrcaRun.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
-    await client.orcaSession.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+    const replacement = previousToSurvivor.get(stale.id);
+    if (replacement) {
+      await client.projectOrcaBinding.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+      await client.taskOrcaRun.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+      await client.orcaSession.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+    }
     const refs =
-      (await client.orcaHostSetup.count({ where: { projectId: stale.id } })) +
+      (await client.orcaHostSetup.count({ where: { projectId: stale.id, removedAt: null } })) +
       (await client.projectOrcaBinding.count({ where: { orcaProjectRefId: stale.id } })) +
       (await client.taskOrcaRun.count({ where: { orcaProjectRefId: stale.id } })) +
       (await client.orcaSession.count({ where: { orcaProjectRefId: stale.id } }));
@@ -144,13 +147,13 @@ export async function reconcileAndPersistProjects(client: DbClient) {
     include: { repo: { select: { id: true } } },
   });
   for (const binding of bindings) {
-    const setup = await client.orcaHostSetup.findUnique({ where: { legacyRepoId: binding.repoId } });
+    const setup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: binding.repoId, removedAt: null } });
     if (!setup?.projectId) continue;
     await client.projectOrcaBinding.update({
       where: { id: binding.id },
       data: {
-        orcaProjectRefId: binding.orcaProjectRefId ?? setup.projectId,
-        defaultHostSetupId: binding.defaultHostSetupId ?? setup.id,
+        ...(binding.orcaProjectRefId ? {} : { orcaProjectRefId: setup.projectId }),
+        ...(binding.defaultHostSetupId ? {} : { defaultHostSetupId: setup.id }),
       },
     });
   }
@@ -165,6 +168,49 @@ export async function reconcileAndPersistProjects(client: DbClient) {
     const key = `${b.projectId}:${b.orcaProjectRefId}`;
     if (seenBinding.has(key)) await client.projectOrcaBinding.delete({ where: { id: b.id } }).catch(() => {});
     else seenBinding.add(key);
+  }
+
+  // SPLIT/MERGE/RENAME 后修复绑定默认主机与逻辑项目引用。
+  const repairBindings = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: { not: null } } });
+  for (const binding of repairBindings) {
+    const currentDefault = binding.defaultHostSetupId
+      ? await client.orcaHostSetup.findUnique({ where: { id: binding.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true } })
+      : null;
+    let nextProjectRefId = binding.orcaProjectRefId;
+    let nextDefaultSetupId = binding.defaultHostSetupId;
+    let changed = false;
+    if (currentDefault && binding.orcaProjectRefId && currentDefault.projectId !== binding.orcaProjectRefId) {
+      if (binding.hostPolicy === "PINNED") {
+        nextProjectRefId = currentDefault.projectId;
+        changed = true;
+      } else {
+        const repick = await pickDefaultHostSetup(client, binding.orcaProjectRefId);
+        nextDefaultSetupId = repick?.id ?? null;
+        changed = true;
+      }
+    } else if (!currentDefault || currentDefault.removedAt) {
+      const repick = binding.orcaProjectRefId ? await pickDefaultHostSetup(client, binding.orcaProjectRefId) : null;
+      if (repick) {
+        nextDefaultSetupId = repick.id;
+        changed = true;
+      } else if (binding.defaultHostSetupId) {
+        nextDefaultSetupId = null;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await client.projectOrcaBinding.update({
+        where: { id: binding.id },
+        data: { orcaProjectRefId: nextProjectRefId, defaultHostSetupId: nextDefaultSetupId },
+      });
+      await audit(client, {
+        entityType: "orca_binding",
+        entityId: binding.id,
+        action: "repair_project_binding",
+        detail: `项目归并后修复绑定：logicalProject ${binding.orcaProjectRefId ?? "—"} -> ${nextProjectRefId ?? "—"}，defaultHostSetup ${binding.defaultHostSetupId ?? "—"} -> ${nextDefaultSetupId ?? "—"}`,
+        userId: null,
+      });
+    }
   }
 
   // 建议持久化：候选 upsert PENDING；消失的 PENDING 删除。

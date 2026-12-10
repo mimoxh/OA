@@ -49,7 +49,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     rec[itemStatusKey(g.status)] = (rec[itemStatusKey(g.status)] ?? 0) + g._count._all;
     countsByBot.set(g.botId, rec);
   }
-  const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: keys.map((b) => b.orcaBotId) } }, select: { botOrcaId: true } });
+  const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: keys.map((b) => b.orcaBotId) }, removedAt: null }, select: { botOrcaId: true } });
   const homeWtSet = new Set(homeWts.map((w) => w.botOrcaId));
   const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
   const homeChatSet = new Set(homeChatCounts.map((x) => x.botId));
@@ -110,7 +110,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
   });
   if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
   const instance = b.instanceId ? await client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : null;
-  const automations = b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId }, orderBy: { name: "asc" } }) : [];
+  const automations = b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : [];
 
   // E5：worker link 丰富化需要 worker/instance 上下文
   const workerRefs = b.items.flatMap((it) => it.links.filter((l) => l.kind === "worker").map((l) => l.ref));

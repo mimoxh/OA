@@ -45,8 +45,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaAdmin(client, user, "v3_projects");
   const access = await resolveV3Access(client, user);
   const rows = await client.orcaProject.findMany({
-    where: { hostSetups: { some: { removedAt: null } } },
-    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false }, select: { id: true, agentsJson: true } } } } },
+    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false, removedAt: null }, select: { id: true, agentsJson: true } } } } },
     orderBy: [{ lastActivityAt: "desc" }, { displayName: "asc" }],
   });
   const instanceIds = [...new Set(rows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)))];
@@ -69,6 +68,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
       provider: p.provider,
       webUrl: p.webUrl,
       category: logicalProjectCategory(p.kind, crossMachine),
+      readiness: p.hostSetups.length ? "ready" : "no_ready_setup",
       remote: remoteSummaryFor(p, p.hostSetups),
       crossMachine,
       setupCount: p.hostSetups.length,
@@ -89,7 +89,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   const p = await client.orcaProject.findUnique({
     where: { id },
     include: {
-      hostSetups: { include: { instance: { select: { id: true, name: true } }, worktrees: { orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
+      hostSetups: { include: { instance: { select: { id: true, name: true } }, worktrees: { where: { removedAt: null }, orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
     },
   });
   if (!p) return null;
@@ -241,6 +241,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     provider: p.provider,
     webUrl: p.webUrl,
     category: logicalProjectCategory(p.kind, crossMachine),
+    readiness: activeSetups.length ? "ready" : "no_ready_setup",
     remote: remoteSummaryFor(p, activeSetups),
     boundProjects: await boundProjectsFor(client, p.id),
     mergeSource: await mergeSourceFor(client, repoIds, activeSetups.length, crossMachine),

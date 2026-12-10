@@ -76,3 +76,33 @@ export function stripJsonHostPaths<T>(value: T): T {
   }
   return value;
 }
+
+const MEMBER_FORBIDDEN_KEYS = new Set(["url", "removedSetups", "botKey", "orcaBotId", "localPath", "ports"]);
+
+function minimizeAgentRow(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof row.id === "string") out.id = row.id;
+  if (typeof row.displayName === "string") out.displayName = row.displayName;
+  else if (typeof row.name === "string") out.displayName = row.name;
+  return out;
+}
+
+/** 成员 DTO 递归最小化：绝不暴露远端 URL、本机路径/端口、Bot 内部键或 agents 内部配置。 */
+export function stripMemberSensitive<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => stripMemberSensitive(v)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (MEMBER_FORBIDDEN_KEYS.has(key)) continue;
+      if (key === "agents" && Array.isArray(child)) {
+        out[key] = child.map(minimizeAgentRow).filter(Boolean);
+        continue;
+      }
+      out[key] = stripMemberSensitive(child);
+    }
+    return out as T;
+  }
+  return value;
+}
