@@ -59,14 +59,14 @@ async function issue(providerKey: string, extra: Record<string, unknown> = {}) {
 type Shell = { kind: "native" | "wsl"; host: string; run: (scriptPosixPath: string) => Promise<Run>; sh: (cmd: string) => Run; mkdtemp: () => { posix: string; local: string } };
 
 function spawn(cmd: string, args: string[], input?: string): Run {
-  const r = spawnSync(cmd, args, { encoding: "utf8", input, timeout: 120_000, windowsHide: true });
+  const r = spawnSync(cmd, args, { encoding: "utf8", input, timeout: 120_000, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
   return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? String(r.error) : "") };
 }
 
 // 脚本会回调本进程内的 HTTP 服务，必须异步等待子进程，不能阻塞事件循环
 function spawnLater(cmd: string, args: string[]): Promise<Run> {
   return new Promise((resolve) => {
-    const child = spawnAsync(cmd, args, { windowsHide: true });
+    const child = spawnAsync(cmd, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
@@ -251,6 +251,7 @@ describe("配对脚本端到端：真实执行 curl | bash（模拟 HERMES_DATA�
       "set -o pipefail",
       `export HOME=${root.posix}/home PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
       "unset HERMES_HOME",
+      "export PYTHONUTF8='1' PYTHONIOENCODING='utf-8'",
       ...Object.entries(env).map(([k, v]) => `export ${k}='${v}'`),
       `cd ${root.posix}/home`,
       command,

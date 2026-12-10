@@ -13,7 +13,7 @@ import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
 
 function Dot({ color }: { color: "green" | "gray" }) {
-  return <span className={`inline-block size-[7px] shrink-0 rounded-full ${color === "green" ? "bg-[var(--dot-green)]" : "bg-[var(--dot-gray)]"}`} />;
+  return <span className={`inline-block size-[7px] shrink-0 rounded-full ${color === "green" ? "bg-[var(--dot-teal)]" : "bg-[var(--dot-gray)]"}`} />;
 }
 
 export function ManageProjectBotsDialog({

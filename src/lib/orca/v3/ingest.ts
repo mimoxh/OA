@@ -11,7 +11,7 @@ import { foldLegacyViews } from "./legacy-fold";
 import { deriveBranch, deriveGroupKey, deriveSessionTitle } from "./session-derive";
 import { reconcileAndPersistProjects } from "./projects";
 import { isLocalExecutorLabel, upsertWorkerReports } from "./worker-store";
-import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isProtectedSessionRow } from "./session-dedupe";
+import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./session-dedupe";
 import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
@@ -701,8 +701,9 @@ export async function ingestBridgeSyncV3(
       ? await client.orcaBot.findFirst({ where: { hostId: legacy.hostId, orcaBotId: s.orcaBotId }, select: { name: true } })
       : null;
     const workspaceKey = s.workspaceKey ?? worktree?.workspaceKey ?? null;
-    // 已是 Bot 对话 / 主页会话的行遇到空 workspace_agent 视角：只补实例与工作区引用，绝不改写标题 / chatKind / 分组
-    if (isProtectedSessionRow(row) && isEmptyWorkspaceAgentReport(s)) {
+    // 已有内容的会话遇到空 workspace_agent 视角，或 Bot 对话 / 主页会话 / 已归属 Bot 的行遇到任意 workspace_agent 视角：
+    // 只补实例与工作区引用，绝不改写标题 / chatKind / 分组
+    if ((isProtectedSessionRow(row) && isEmptyWorkspaceAgentReport(s)) || (isIdentityProtectedSessionRow(row) && s.sessionKind === "workspace_agent")) {
       await client.orcaSession.update({
         where: { id: row.id },
         data: {

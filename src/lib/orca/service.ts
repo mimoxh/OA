@@ -69,6 +69,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
+import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 // ── 管理端查询（严格仅 orca:admin） ──
 
@@ -572,7 +573,7 @@ export async function getSessionDetail(
     if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: `/orca?tab=bots&bot=${botRow.id}` });
   }
   if (s.dispatchId) {
-    const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: "worker", ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
+    const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
     if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: `/orca?tab=bots&bot=${itemLink.item.botId}&item=${encodeURIComponent(itemLink.item.uid)}` });
     if (isAdmin) breadcrumb.push({ type: "worker", label: s.dispatchId, href: `/orca?tab=runs&worker=${encodeURIComponent(s.dispatchId)}` });
   }

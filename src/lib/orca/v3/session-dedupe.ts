@@ -56,6 +56,11 @@ export function isProtectedSessionRow(row: { sessionKind: string; isHomeChat: bo
   return row.sessionKind === "bot_chat" || row.isHomeChat || !!row.botId || row.messageCount > 0;
 }
 
+/** Bot 对话身份本身受保护（不依赖 messageCount：空 Bot 会话也不能被 workspace_agent 视角篡名/夺权）。 */
+export function isIdentityProtectedSessionRow(row: { sessionKind: string; isHomeChat: boolean; botId: string | null }): boolean {
+  return row.sessionKind === "bot_chat" || row.isHomeChat || !!row.botId;
+}
+
 export function isEmptyWorkspaceAgentReport(s: DedupeSessionShape): boolean {
   return s.sessionKind === "workspace_agent" && !s.orcaBotId && s.isHomeChat !== true && (s.entries?.length ?? 0) === 0 && !(s.messageCount && s.messageCount > 0);
 }

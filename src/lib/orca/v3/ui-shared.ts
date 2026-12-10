@@ -9,6 +9,12 @@ export const ORCA_TABS = [
   { key: "hosts", label: "主机与连接", shortLabel: "主机" },
 ] as const;
 
+export const WORKER_ITEM_LINK_KINDS = ["dispatch", "worker"] as const;
+
+export function isWorkerItemLinkKind(kind: string | null | undefined): boolean {
+  return (WORKER_ITEM_LINK_KINDS as readonly string[]).includes(kind ?? "");
+}
+
 export type OrcaTab = (typeof ORCA_TABS)[number]["key"];
 
 export type OrcaNav = {

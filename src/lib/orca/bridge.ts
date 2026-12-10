@@ -16,7 +16,7 @@ import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
-import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isProtectedSessionRow } from "./v3/session-dedupe";
+import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./v3/session-dedupe";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -967,13 +967,15 @@ export async function ingestLegacyHost(
       where: { sessionKey },
       select: { id: true, sessionKind: true, isHomeChat: true, botId: true, messageCount: true, lastActivityAt: true },
     });
+    const cleanWorktreeName = s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null;
+    const cleanBranch = s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null;
     if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
       await client.orcaSession.update({
         where: { id: existingRow.id },
         data: {
           state: s.state,
           ...(repoId ? { repoId } : {}),
-          ...(s.worktreeName ? { worktreeName: sanitizeDisplayName(s.worktreeName, "workspace") } : {}),
+          ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
           ...(cleanSaid !== null ? { lastSaid: cleanSaid } : {}),
           ...(lastActivityAt > existingRow.lastActivityAt ? { lastActivityAt } : {}),
         },
@@ -982,44 +984,61 @@ export async function ingestLegacyHost(
       continue;
     }
 
-    const sessionRow = await client.orcaSession.upsert({
-      where: { sessionKey },
-      create: {
-        sessionKey,
-        orcaSessionId: s.orcaSessionId,
-        sessionKind: s.sessionKind,
-        hostId: hostRow.id,
-        botId,
-        repoId,
-        worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
-        branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
-        agent: s.agent ?? null,
-        title: cleanTitle,
-        state: s.state,
-        isHomeChat: s.isHomeChat,
-        messageCount: messageCount ?? 0,
-        isPartialTail: s.isPartialTail === true,
-        lastAsked: cleanAsked,
-        lastSaid: cleanSaid,
-        lastActivityAt,
-      },
-      update: {
-        sessionKind: s.sessionKind,
-        botId,
-        repoId,
-        worktreeName: s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null,
-        branch: s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null,
-        agent: s.agent ?? null,
-        title: cleanTitle,
-        state: s.state,
-        isHomeChat: s.isHomeChat,
-        ...(messageCount !== undefined ? { messageCount } : {}),
-        isPartialTail: s.isPartialTail === true,
-        lastAsked: cleanAsked,
-        lastSaid: cleanSaid,
-        lastActivityAt,
-      },
-    });
+    const identityProtectedWorkspaceAgent = existingRow && isIdentityProtectedSessionRow(existingRow) && s.sessionKind === "workspace_agent";
+    const sessionRow = identityProtectedWorkspaceAgent
+      ? await client.orcaSession.update({
+          where: { id: existingRow.id },
+          data: {
+            state: s.state,
+            ...(repoId ? { repoId } : {}),
+            ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
+            ...(cleanBranch ? { branch: cleanBranch } : {}),
+            ...(s.agent ? { agent: s.agent } : {}),
+            ...(messageCount !== undefined ? { messageCount } : {}),
+            isPartialTail: s.isPartialTail === true,
+            lastAsked: cleanAsked,
+            lastSaid: cleanSaid,
+            ...(lastActivityAt > existingRow.lastActivityAt ? { lastActivityAt } : {}),
+          },
+        })
+      : await client.orcaSession.upsert({
+          where: { sessionKey },
+          create: {
+            sessionKey,
+            orcaSessionId: s.orcaSessionId,
+            sessionKind: s.sessionKind,
+            hostId: hostRow.id,
+            botId,
+            repoId,
+            worktreeName: cleanWorktreeName,
+            branch: cleanBranch,
+            agent: s.agent ?? null,
+            title: cleanTitle,
+            state: s.state,
+            isHomeChat: s.isHomeChat,
+            messageCount: messageCount ?? 0,
+            isPartialTail: s.isPartialTail === true,
+            lastAsked: cleanAsked,
+            lastSaid: cleanSaid,
+            lastActivityAt,
+          },
+          update: {
+            sessionKind: s.sessionKind,
+            botId,
+            repoId,
+            worktreeName: cleanWorktreeName,
+            branch: cleanBranch,
+            agent: s.agent ?? null,
+            title: cleanTitle,
+            state: s.state,
+            isHomeChat: s.isHomeChat,
+            ...(messageCount !== undefined ? { messageCount } : {}),
+            isPartialTail: s.isPartialTail === true,
+            lastAsked: cleanAsked,
+            lastSaid: cleanSaid,
+            lastActivityAt,
+          },
+        });
     counters.sessionsUpserted++;
 
     if (s.entries !== undefined) {

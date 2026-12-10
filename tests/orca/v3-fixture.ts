@@ -474,7 +474,7 @@ const ITEMS = [
     createdAt: "2026-12-08T12:30:00.000Z",
     updatedAt: "2026-12-08T13:00:00.000Z",
     links: [
-      { kind: "worker", ref: "dispatch-1", title: "合成执行 Worker", state: "running", agent: "codex", host: "192.168.233.101" },
+      { kind: "dispatch", ref: "dispatch-1", title: "合成执行 Worker", state: "running", agent: "codex", host: "192.168.233.101" },
     ],
   },
   {
@@ -813,7 +813,7 @@ export function realShapeCliResults(opts: { installationId: string; botsRoot: st
       };
     },
     botItems: (botName: string) => (botName === REAL_BOT_NAMES.mimo
-      ? { items: [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "worker", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }] }
+      ? { items: [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "dispatch", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }] }
       : { items: [] }),
     workerList: { workers: [{ dispatchId: REAL_LOCAL_DISPATCH_ID, workerState: "running", dispatchStatus: "dispatched", host: "local", title: "合成本机 Worker", agent: "codex", worktreeId: "real-repo-oa::main" }] },
   };
@@ -838,7 +838,7 @@ export function buildRealShapeLegacyBridgePayload(installationId: string) {
     itemCounts: {},
     dependencies: key === "mimo" ? { soul: true, memory: true, skills: true } : { soul: false, memory: false, skills: false },
     items: key === "mimo"
-      ? [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "worker", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }]
+      ? [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "dispatch", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }]
       : [],
   }));
   const botSessions = REAL_BOT_KEYS.flatMap((key) => [

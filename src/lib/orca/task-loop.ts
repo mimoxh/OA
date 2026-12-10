@@ -15,6 +15,7 @@
  * - 任务富上下文拉取（/api/orca/bridge/tasks/[taskId]/context）：
  *   关联云文档正文必须以触发人/报告人真实权限调用 getDocAccess 校验 canRead，无权绝不导出标题或正文。
  */
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -47,7 +48,9 @@ import {
   hasOrcaAdmin,
   hasOrcaDispatch,
   hasOrcaView,
+  hasPmsView,
   isOrcaPluginEnabled,
+  isPmsAppEnabled,
   OrcaPluginError,
   recordOrcaDeniedAudit,
   type OrcaActor,
@@ -91,6 +94,7 @@ import { enqueueBotItemReply } from "./v3/bot-led";
 import { isInstanceOnline } from "./v3/instance-online";
 import { itemStatusKey, normalizeItemQuestions } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
+import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 
 const MAX_DOC_CONTENT_CHARS = 20_000;
 const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
@@ -118,7 +122,8 @@ export async function getTaskOrcaRun(
   taskId: string,
 ): Promise<TaskOrcaRunDTO | null> {
   if (!(await isOrcaPluginEnabled(client))) return null;
-  if (!hasOrcaView(user)) return null;
+  if (!(await isPmsAppEnabled(client))) return null;
+  if (!hasOrcaView(user) || !hasPmsView(user)) return null;
   if (!(await canViewTask(client, user, taskId))) return null;
 
   const task = await client.task.findUnique({
@@ -217,7 +222,7 @@ export async function getTaskOrcaRun(
 
   let botLed: TaskOrcaRunDTO["botLed"] = null;
   if (run.workMode === "BOT_LED" && run.botItemUid) {
-    const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: "worker" }, orderBy: { position: "asc" } } } });
+    const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] } }, orderBy: { position: "asc" } } } });
     if (item) {
       const wRefs = item.links.map((l) => l.ref);
       const wRows = wRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: wRefs } } }) : [];
@@ -418,6 +423,44 @@ const FRESH_ROUND_ARTIFACT_RESET = {
   lastError: null,
 } as const;
 
+const {
+  planSessionId: _freshPlanSessionId,
+  botItemUid: _freshBotItemUid,
+  botItemNumber: _freshBotItemNumber,
+  botChatOrcaId: _freshBotChatOrcaId,
+  ...DEVELOP_ROUND_ARTIFACT_RESET
+} = FRESH_ROUND_ARTIFACT_RESET;
+void _freshPlanSessionId;
+void _freshBotItemUid;
+void _freshBotItemNumber;
+void _freshBotChatOrcaId;
+
+function checkpointRoundToken(checkpoint: Record<string, unknown> | null | undefined): string | null {
+  return typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
+}
+
+async function activeRoundToken(client: DbClient, taskId: string): Promise<string | null> {
+  const commands = await client.orcaCommand.findMany({
+    where: { taskId, commandType: { in: ["task.direct_develop", "task.develop_approved"] } },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: { commandType: true, payloadJson: true },
+  });
+  for (const command of commands) {
+    const payload = safeJsonObject(command.payloadJson) as Record<string, unknown> | null;
+    if (!payload) continue;
+    if (command.commandType === "task.develop_approved" && payload.resumeFinalize === true) continue;
+    return typeof payload.roundToken === "string" ? payload.roundToken : null;
+  }
+  return null;
+}
+
+function assertCheckpointCurrentRound(checkpoint: Record<string, unknown> | null | undefined, active: string | null): void {
+  if (checkpointRoundToken(checkpoint) !== active) {
+    throw new OrcaPluginError(409, "stale_checkpoint", "检查点不属于当前研发轮次，请重新发起重试");
+  }
+}
+
 export type DispatchTaskToOrcaInput = z.input<typeof dispatchTaskSchema>;
 
 export async function dispatchTaskToOrca(
@@ -588,6 +631,7 @@ export async function dispatchTaskToOrca(
   }
 
   const virtualUser = await ensureOrcaBotVirtualUser(client, bot);
+  const roundToken = randomUUID();
   const now = new Date();
   const nextStatus: OrcaRunStatus = v.startNow ? "QUEUED" : "DRAFT";
   const statusText = v.startNow
@@ -617,7 +661,7 @@ export async function dispatchTaskToOrca(
       statusText,
       statusUpdatedAt: now,
       triggeredById: user.id,
-      checkpointJson: JSON.stringify({ hostReason: hostResolution.selection.reasonLabel }),
+      checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
     },
     update: {
       projectId: task.projectId,
@@ -639,7 +683,7 @@ export async function dispatchTaskToOrca(
       triggeredById: user.id,
       // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
       ...FRESH_ROUND_ARTIFACT_RESET,
-      checkpointJson: JSON.stringify({ hostReason: hostResolution.selection.reasonLabel }),
+      checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
     },
   });
 
@@ -686,6 +730,7 @@ export async function dispatchTaskToOrca(
       taskId: task.id,
       commandType,
       payload: {
+        roundToken,
         runId: run.id,
         taskId: task.id,
         taskCode: taskCode(task),
@@ -844,9 +889,24 @@ async function resolveRunCommandTarget(
   client: DbClient,
   run: RunCommandRouteInput,
   binding?: { pushRemoteName?: string | null } | null,
+  opts: { allowRemovedSetup?: boolean } = {},
 ) {
   if (run.targetHostSetupId) {
     const setup = await client.orcaHostSetup.findUnique({ where: { id: run.targetHostSetupId }, include: { instance: true } });
+    if ((!setup || setup.removedAt) && opts.allowRemovedSetup && run.targetInstanceId) {
+      const instance = await client.orcaInstance.findUnique({ where: { id: run.targetInstanceId } });
+      if (instance?.nodeId) {
+        return {
+          nodeId: instance.nodeId,
+          targetInstanceId: instance.id,
+          hostId: instance.legacyHostId,
+          orcaRepoId: setup?.orcaRepoId ?? run.targetRepo.orcaRepoId,
+          repoDisplayName: setup?.displayName ?? run.targetRepo.displayName,
+          hostSetupId: setup?.id ?? null,
+          pushRemoteName: run.pushRemoteName,
+        };
+      }
+    }
     if (!setup) throw new OrcaPluginError(409, "host_setup_missing", "任务运行绑定的执行主机检出已不存在，无法安全路由后续指令");
     if (setup.removedAt) throw new OrcaPluginError(409, "host_setup_removed", "任务运行绑定的执行主机检出已被移除，后续指令已拒绝入队；请重新派单选择可用宿主机");
     if (!setup.instance.nodeId) throw new OrcaPluginError(409, "host_unmanaged", "目标主机仅是远端环境视图，尚未配对受管 Bridge，无法派发指令");
@@ -1040,16 +1100,26 @@ export async function approvePlanAndDevelop(
   const now = new Date();
   const enableQaReview = binding?.enableQaReview ?? true;
   const statusText = `方案 v${Math.max(1, run.currentPlanVersion)} 已拍板确认，正在派发隔离 Worktree 开发 Worker…`;
+  const freshRound = run.status !== "AWAITING_APPROVAL";
+  const oldCheckpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+  const roundToken = checkpointRoundToken(oldCheckpoint) && !freshRound ? checkpointRoundToken(oldCheckpoint)! : randomUUID();
+  const nextCheckpoint = freshRound
+    ? {
+        roundToken,
+        ...(typeof oldCheckpoint.hostReason === "string" ? { hostReason: oldCheckpoint.hostReason } : {}),
+      }
+    : { ...oldCheckpoint, roundToken };
 
   await client.taskOrcaRun.update({
     where: { id: run.id },
     data: {
+      ...(freshRound ? DEVELOP_ROUND_ARTIFACT_RESET : {}),
+      checkpointJson: JSON.stringify(nextCheckpoint),
       ...(cleanAnswers ? { answersJson: JSON.stringify(cleanAnswers) } : {}),
       status: "QUEUED",
       statusText,
       statusUpdatedAt: now,
-      approvedById: user.id,
-      approvedAt: now,
+      ...(freshRound && run.approvedAt ? {} : { approvedById: user.id, approvedAt: now }),
       lastError: null,
     },
   });
@@ -1093,13 +1163,14 @@ export async function approvePlanAndDevelop(
     taskId: task.id,
     commandType: "task.develop_approved",
     payload: {
+      roundToken,
       runId: run.id,
       taskId: task.id,
       taskCode: taskCode(task),
       projectId: run.projectId,
       ...runExecutionPayloadFields(run, commandTarget),
       baseBranch: run.baseBranch,
-      workBranch: run.workBranch,
+      workBranch: freshRound ? null : run.workBranch,
       assignedBotId: run.assignedBotId,
       orcaBotId: run.assignedBot.orcaBotId,
       botName: run.assignedBot.name,
@@ -1287,6 +1358,7 @@ export async function reviewQaNeedsReview(
   }
   const parsed = qaReviewSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", "复核决定必须为 PASS 或 BLOCK");
+  assertCheckpointCurrentRound((safeJsonObject(run.checkpointJson) ?? null) as Record<string, unknown> | null, await activeRoundToken(client, taskId));
   const note = sanitizeOrcaOptional(parsed.data.note ?? null);
   const now = new Date();
 
@@ -1311,6 +1383,7 @@ export async function reviewQaNeedsReview(
       taskId: task.id,
       commandType: "task.develop_approved",
       payload: {
+        roundToken: checkpointRoundToken(checkpoint),
         runId: run.id,
         taskId: task.id,
         taskCode: taskCode(task),
@@ -1585,7 +1658,7 @@ export async function cancelOrcaRun(
   const qaDispatchId = typeof cancelCheckpoint.qaDispatchId === "string" ? cancelCheckpoint.qaDispatchId : null;
   if (run.remoteDispatchId || qaDispatchId || run.remoteWorktreeRef) {
     try {
-      const commandTarget = await resolveRunCommandTarget(client, run, binding);
+      const commandTarget = await resolveRunCommandTarget(client, run, binding, { allowRemovedSetup: true });
       await enqueueOrcaCommand(client, {
         nodeId: commandTarget.nodeId,
         targetInstanceId: commandTarget.targetInstanceId,
@@ -1709,6 +1782,7 @@ export async function resumeOrcaRunStep(
   }
 
   if ((failedStep === "push" || failedStep === "pr") && checkpoint) {
+    assertCheckpointCurrentRound(checkpoint, await activeRoundToken(client, taskId));
     const now = new Date();
     await client.taskOrcaRun.update({
       where: { id: run.id },
@@ -1725,6 +1799,7 @@ export async function resumeOrcaRunStep(
       taskId: task.id,
       commandType: "task.develop_approved",
       payload: {
+        roundToken: checkpointRoundToken(resumeCheckpoint),
         runId: run.id,
         taskId: task.id,
         taskCode: taskCode(task),
@@ -1772,7 +1847,7 @@ export async function cleanupOrcaRunWorktree(
   }
   if (run.worktreeCleaned) throw new OrcaPluginError(409, "already_cleaned", "该任务的临时工作区已清理");
   if (!run.remoteWorktreeRef) throw new OrcaPluginError(409, "nothing_to_clean", "该任务没有已登记的远端工作区句柄，无可清理内容");
-  const commandTarget = await resolveRunCommandTarget(client, run, binding);
+  const commandTarget = await resolveRunCommandTarget(client, run, binding, { allowRemovedSetup: true });
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: commandTarget.nodeId,
     targetInstanceId: commandTarget.targetInstanceId,
@@ -2502,6 +2577,19 @@ export async function handleTaskCommandComplete(
       : isUpdate
         ? `PR${prNumber ? ` #${prNumber}` : ""} 已按修改意见增量更新并通过复核，等待验收合并`
         : `开发与核验完成，PR${prNumber ? ` #${prNumber}` : ""} 已回写，等待评审接受或打回`;
+    const priorCheckpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+    const authoritativeRoundToken = typeof completedPayload.roundToken === "string" ? completedPayload.roundToken : checkpointRoundToken(priorCheckpoint);
+    const needsReviewCheckpoint: Record<string, unknown> | null = needsReview
+      ? {
+          ...priorCheckpoint,
+          ...(rawResult.checkpoint && typeof rawResult.checkpoint === "object" && !Array.isArray(rawResult.checkpoint) ? rawResult.checkpoint as Record<string, unknown> : {}),
+          step: "awaiting_qa_human",
+        }
+      : null;
+    if (needsReviewCheckpoint) {
+      if (authoritativeRoundToken) needsReviewCheckpoint.roundToken = authoritativeRoundToken;
+      else delete needsReviewCheckpoint.roundToken;
+    }
 
     await client.taskOrcaRun.update({
       where: { id: run.id },
@@ -2520,11 +2608,7 @@ export async function handleTaskCommandComplete(
         remoteDispatchId,
         remoteWorktreeRef,
         lastError: null,
-        ...(needsReview ? { checkpointJson: JSON.stringify(redactJsonValue({
-          ...(safeJsonObject(run.checkpointJson) ?? {}),
-          ...(rawResult.checkpoint && typeof rawResult.checkpoint === "object" && !Array.isArray(rawResult.checkpoint) ? rawResult.checkpoint as Record<string, unknown> : {}),
-          step: "awaiting_qa_human",
-        })) } : {}),
+        ...(needsReviewCheckpoint ? { checkpointJson: JSON.stringify(redactJsonValue(needsReviewCheckpoint)) } : {}),
         ...((reportedDevSessionId ?? syncedSessionId) ? { devSessionId: reportedDevSessionId ?? syncedSessionId } : {}),
         ...((reportedQaSessionId ?? qaSessionId) ? { qaSessionId: reportedQaSessionId ?? qaSessionId } : {}),
       },

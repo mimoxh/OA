@@ -593,9 +593,10 @@ async function exerciseCrossHostFollowups(defaultOnMac: boolean) {
 
   await setRun({ status: "AWAITING_APPROVAL" });
   await approvePlanAndDevelop(db, actor, task.id, { answers: [] });
-  assertRoutesToSetup(await latestCommand("task.develop_approved"), execSetup);
+  const approvedCommand = await latestCommand("task.develop_approved");
+  assertRoutesToSetup(approvedCommand, execSetup);
 
-  const checkpoint = JSON.stringify({ workBranch: "oa-cross", remoteWorktreeRef: "wt-cross", step: "awaiting_qa_human" });
+  const checkpoint = JSON.stringify({ workBranch: "oa-cross", remoteWorktreeRef: "wt-cross", step: "awaiting_qa_human", roundToken: approvedCommand.payload.roundToken });
   await setRun({ status: "QA_REVIEWING", qaVerdict: "NEEDS_REVIEW", checkpointJson: checkpoint, remoteWorktreeRef: "wt-cross" });
   await reviewQaNeedsReview(db, actor, task.id, { decision: "PASS" });
   const passCmd = await latestCommand("task.develop_approved");

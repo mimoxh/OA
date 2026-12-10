@@ -9,6 +9,7 @@ import {
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
   assertOrcaTaskAccess,
+  assertOrcaTaskMember,
   assertOrcaView,
   OrcaPluginError,
 } from "@/lib/orca/guard";
@@ -24,6 +25,7 @@ export async function requireOrcaRouteUser(access: OrcaRouteAccess, action: stri
   if (access === "admin") await assertOrcaAdmin(db, user, action);
   else if (access === "dispatch") await assertOrcaDispatch(db, user, action);
   else if (access === "view") await assertOrcaView(db, user, action);
+  else if (access === "member") await assertOrcaTaskMember(db, user, opts.taskId ?? action, action);
   if (opts.taskId) await assertOrcaTaskAccess(db, user, opts.taskId, action);
   return user;
 }

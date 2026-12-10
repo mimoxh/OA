@@ -49,10 +49,10 @@ export function QaReviewPanel({ ctx }: { ctx: CockpitCtx }) {
   return (
     <div className="min-w-0 space-y-3 px-4 py-4" data-orca-qa-review>
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-ink">
-        <ShieldAlert className="size-4 shrink-0 text-[var(--dot-yellow)]" />
+        <ShieldAlert className="size-4 shrink-0 text-[var(--dot-amber)]" />
         <span>QA 待人工复核</span>
         <span className="inline-flex items-center gap-1.5 text-[12px] font-normal text-ink-2">
-          <span className="size-[7px] shrink-0 rounded-full bg-[var(--dot-yellow)]" />
+          <span className="size-[7px] shrink-0 rounded-full bg-[var(--dot-amber)]" />
           独立 QA 没有给出明确结论
         </span>
       </div>

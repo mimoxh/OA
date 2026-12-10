@@ -59,6 +59,10 @@ export function hasOrcaDispatch(user: Pick<OrcaActor, "permissions">): boolean {
   return hasPermission(user.permissions, "orca:dispatch");
 }
 
+export function hasAnyOrcaTaskPermission(user: Pick<OrcaActor, "permissions">): boolean {
+  return hasOrcaView(user) || hasOrcaDispatch(user) || hasOrcaAdmin(user);
+}
+
 export async function recordOrcaDeniedAudit(
   client: DbClient,
   user: Pick<OrcaActor, "id"> | null,
@@ -108,7 +112,7 @@ export async function assertOrcaDispatch(client: DbClient, user: OrcaActor, reso
 
 /**
  * 拍板与合并高危权限铁律：
- * 仅「超级管理员 || 该项目的项目管理员（canManageProject）|| 该任务创建人（task.reporterId === user.id）」允许执行。
+ * 仅「超级管理员 || 该项目的项目管理员（canManageProject）|| 该任务创建人（task.reporterId === user.id）」且具备 pms:view 与 Orca 任务权限时允许执行。
  */
 export async function canApproveOrMergeOrcaTask(
   client: DbClient,
@@ -118,10 +122,10 @@ export async function canApproveOrMergeOrcaTask(
   if (!task.projectId) return false;
   // PMS 应用停用或任务对当前用户不可见时，任何身份（含超管 / 创建人）都不得拍板
   if (!(await isPmsAppEnabled(client))) return false;
+  if (!hasPmsView(user) || !hasAnyOrcaTaskPermission(user)) return false;
   if (task.id && !(await canViewTask(client, user, task.id))) return false;
   if (isOrcaSuperAdmin(user)) return true;
   if (task.reporterId === user.id) return true;
-  if (!hasPmsView(user)) return false;
   return canManageProject(user, task.projectId, client);
 }
 
@@ -141,6 +145,14 @@ export async function assertCanApproveOrMergeOrcaTask(
       `越权拦截：非项目管理员且非任务创建人尝试执行 ${actionName}（taskId: ${task.id}, projectId: ${task.projectId ?? "none"}）`,
     );
     throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
+  }
+}
+
+/** 任务级 member 写路由统一鉴权：Orca 查看/管理 + PMS 查看 + PMS 应用启用。 */
+export async function assertOrcaTaskMember(client: DbClient, user: OrcaActor, entityId: string, actionName: string): Promise<void> {
+  if ((!hasOrcaView(user) && !hasOrcaAdmin(user)) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) {
+    await recordOrcaDeniedAudit(client, user, "orca_task_run", entityId, `越权拦截：member 路由缺少 orca:view/orca:admin、pms:view 或 PMS 应用已停用（${actionName}）`);
+    throw new OrcaPluginError(403, "forbidden", "需要 Orca 研发查看权限与 PMS 项目查看权限，且 PMS 应用处于启用状态");
   }
 }
 
@@ -182,13 +194,17 @@ export async function assertOrcaMemberView(client: DbClient, user: OrcaActor, re
 }
 
 /**
- * 任务级写路由的统一前置鉴权：PMS 应用启用 + 任务对当前用户可见。
+ * 任务级写路由的统一前置鉴权：PMS 应用启用 + pms:view / Orca 任务权限 + 任务对当前用户可见。
  * 不可见一律 404（不泄露任务是否存在），PMS 停用为 403。
  */
 export async function assertOrcaTaskAccess(client: DbClient, user: OrcaActor, taskId: string, actionName: string): Promise<void> {
   if (!(await isPmsAppEnabled(client))) {
     await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：PMS 应用已停用时尝试执行 ${actionName}`);
     throw new OrcaPluginError(403, "forbidden", "PMS 应用已停用，无法操作任务研发流程");
+  }
+  if (!hasPmsView(user) || !hasAnyOrcaTaskPermission(user)) {
+    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：缺少 pms:view 或 Orca 任务权限时尝试执行 ${actionName}`);
+    throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限及 Orca 研发查看/派单/管理权限");
   }
   if (!(await canViewTask(client, user, taskId))) {
     await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：尝试对不可见任务执行 ${actionName}`);

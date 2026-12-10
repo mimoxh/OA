@@ -6,6 +6,7 @@ import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resol
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
+import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 function shas(raw: string): string[] { return recentCommitShas(raw); }
 
@@ -123,7 +124,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     if (!workerByWt.has(key)) workerByWt.set(key, w);
   }
   const dispatchIds = workers.map((w) => w.dispatchId);
-  const links = dispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: dispatchIds } }, include: { item: { include: { bot: { select: { id: true, name: true, instanceId: true } } } } } }) : [];
+  const links = dispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: { in: dispatchIds } }, include: { item: { include: { bot: { select: { id: true, name: true, instanceId: true } } } } } }) : [];
   const linkByDispatch = new Map(links.map((l) => [l.ref, l]));
   const instancesById = new Map(instances.map((i) => [i.id, i]));
   // worktree agent 原始 orcaSessionId -> OA OrcaSession.id（仅管理员需要会话深链）

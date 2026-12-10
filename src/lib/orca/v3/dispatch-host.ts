@@ -6,6 +6,7 @@ import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
+import { SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 
 type JsonArray = unknown[];
 
@@ -163,7 +164,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const activeWorkers = await client.orcaWorker.groupBy({
     by: ["executorInstanceId"],
-    where: { executorInstanceId: { in: instanceIds }, settledAt: null, state: { notIn: ["succeeded", "failed", "canceled", "cancelled"] } },
+    where: { executorInstanceId: { in: instanceIds }, settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } },
     _count: { _all: true },
   });
   const workerCount = new Map(activeWorkers.map((w) => [w.executorInstanceId, w._count._all]));

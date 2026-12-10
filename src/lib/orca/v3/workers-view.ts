@@ -3,6 +3,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { isSettledWorkerState } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
+import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 export type V3WorkerFilters = { instanceId?: string; agent?: string; state?: string; orcaProjectId?: string; botId?: string; itemUid?: string; runId?: string; q?: string };
 
@@ -23,7 +24,7 @@ async function enrichWorkers(client: DbClient, rows: Awaited<ReturnType<DbClient
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
 
   const dispatchIds = rows.map((w) => w.dispatchId);
-  const itemLinks = await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: dispatchIds } }, include: { item: { include: { bot: { select: { id: true, name: true } } } } } });
+  const itemLinks = await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: { in: dispatchIds } }, include: { item: { include: { bot: { select: { id: true, name: true } } } } } });
   const itemByDispatch = new Map(itemLinks.map((l) => [l.ref, l.item]));
   const taskRuns = await client.taskOrcaRun.findMany({ where: { remoteDispatchId: { in: dispatchIds } }, include: { task: { select: { id: true, no: true, title: true, project: { select: { code: true } } } } } });
   const taskByDispatch = new Map(taskRuns.map((r) => [r.remoteDispatchId, r]));
@@ -121,7 +122,7 @@ export async function listV3Workers(client: DbClient, user: OrcaActor, filters: 
     clauses.push({ hostSetupId: { in: setupIds } });
   }
   if (filters.botId || filters.itemUid) {
-    const links = await client.orcaBotItemLink.findMany({ where: { kind: "worker", item: { ...(filters.botId ? { botId: filters.botId } : {}), ...(filters.itemUid ? { uid: filters.itemUid } : {}) } }, select: { ref: true } });
+    const links = await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, item: { ...(filters.botId ? { botId: filters.botId } : {}), ...(filters.itemUid ? { uid: filters.itemUid } : {}) } }, select: { ref: true } });
     clauses.push({ dispatchId: { in: links.map((l) => l.ref) } });
   }
   const rows = await client.orcaWorker.findMany({ where: clauses.length ? { AND: clauses } : {}, orderBy: { updatedAt: "desc" }, take: 300 });
@@ -140,7 +141,7 @@ export async function getV3Worker(client: DbClient, user: OrcaActor, dispatchId:
   while (cur && !seen.has(cur)) { chain.unshift(cur); seen.add(cur); const up = await client.orcaWorker.findUnique({ where: { dispatchId: cur }, select: { retryOfDispatchId: true } }); cur = up?.retryOfDispatchId ?? null; }
   const retries = await client.orcaWorker.findMany({ where: { retryOfDispatchId: { in: [dispatchId, ...chain] } }, select: { dispatchId: true } });
   const fullChain = [...chain, dispatchId, ...retries.map((r) => r.dispatchId).filter((d) => d !== dispatchId)];
-  const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: "worker", ref: dispatchId }, select: { prJson: true } });
+  const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: dispatchId }, select: { prJson: true } });
   let prUrl: string | null = null;
   try { const pr = itemLink?.prJson ? JSON.parse(itemLink.prJson) as { url?: unknown } : null; if (pr && typeof pr.url === "string") prUrl = pr.url; } catch { prUrl = null; }
   if (!prUrl) {

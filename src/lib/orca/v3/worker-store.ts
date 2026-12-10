@@ -2,6 +2,7 @@
 import type { DbClient } from "@/lib/db";
 import { sanitizeOrcaText } from "../redact";
 import { synthesizeWorkers } from "./worker-synth";
+import { WORKER_ITEM_LINK_KINDS } from "./ui-shared";
 
 type ReportInput = {
   dispatchId: string;
@@ -126,7 +127,7 @@ export async function upsertWorkerReports(client: DbClient, instanceId: string, 
     };
     if (!merged.executorHostLabel) {
       const link = await client.orcaBotItemLink.findFirst({
-        where: { ref: sw.dispatchId, kind: { in: ["worker", "dispatch"] }, executorHostLabel: { not: null } },
+        where: { ref: sw.dispatchId, kind: { in: [...WORKER_ITEM_LINK_KINDS] }, executorHostLabel: { not: null } },
         orderBy: { updatedAt: "desc" },
         select: { executorHostLabel: true },
       });

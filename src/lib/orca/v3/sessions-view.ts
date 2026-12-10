@@ -5,6 +5,7 @@ import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { hasOrcaAdmin } from "@/lib/orca/guard";
+import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -99,7 +100,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
 
   // E7：worker/item 上下文
   const pageDispatchIds = page.map((r) => r.dispatchId).filter((x): x is string => !!x);
-  const itemLinkRows = pageDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: "worker", ref: { in: pageDispatchIds } }, include: { item: { select: { botId: true, uid: true, number: true } } } }) : [];
+  const itemLinkRows = pageDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: { in: pageDispatchIds } }, include: { item: { select: { botId: true, uid: true, number: true } } } }) : [];
   const itemByDispatch = new Map(itemLinkRows.map((l) => [l.ref, l.item]));
   const worktreeKeys = page.map((r) => r.worktreeKey).filter((x): x is string => !!x);
   const worktreeRows = worktreeKeys.length ? await client.orcaWorktree.findMany({ where: { removedAt: null, OR: page.filter((r) => r.worktreeKey && r.instanceId).map((r) => ({ instanceId: r.instanceId!, workspaceKey: r.worktreeKey! })) }, select: { instanceId: true, workspaceKey: true, branch: true } }) : [];

@@ -57,8 +57,10 @@ export function normalizeItemQuestions(questionJson: string | null | undefined):
   }];
 }
 
+export const SETTLED_WORKER_STATES = ["succeeded", "failed", "canceled", "cancelled", "done", "completed", "settled", "stopped", "error", "aborted", "lost"] as const;
+
 export function isSettledWorkerState(state: string | null | undefined): boolean {
-  return ["succeeded", "failed", "canceled", "cancelled", "done", "completed", "settled", "stopped", "error", "aborted", "lost"].includes(String(state ?? "").toLowerCase());
+  return (SETTLED_WORKER_STATES as readonly string[]).includes(String(state ?? "").toLowerCase());
 }
 
 export function isFailedWorkerState(state: string | null | undefined): boolean {

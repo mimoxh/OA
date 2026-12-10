@@ -13,8 +13,8 @@ function fmtTime(iso: string | null | undefined) {
 
 function Dot({ color }: { color: "green" | "gray" | "orange" | "red" | "teal" | "blue" }) {
   const cls = {
-    green: "bg-[var(--dot-green)]", gray: "bg-[var(--dot-gray)]", orange: "bg-[var(--dot-orange)]",
-    red: "bg-[var(--dot-red)]", teal: "bg-[var(--dot-teal,var(--dot-green))]", blue: "bg-[var(--dot-blue)]",
+    green: "bg-[var(--dot-teal)]", gray: "bg-[var(--dot-gray)]", orange: "bg-[var(--dot-amber)]",
+    red: "bg-[var(--dot-red)]", teal: "bg-[var(--dot-teal)]", blue: "bg-[var(--dot-blue)]",
   }[color];
   return <span className={`inline-block size-[7px] shrink-0 rounded-full ${cls}`} />;
 }

@@ -1254,7 +1254,8 @@ describe("Droid-Major 8 · 失败 / 取消后重新派单重置上一轮脏字�
     assert.equal(fresh.commitShasJson, "[]");
     assert.equal(fresh.qaRound, 0);
     const checkpoint = JSON.parse(fresh.checkpointJson ?? "{}") as Record<string, unknown>;
-    assert.deepEqual(Object.keys(checkpoint), ["hostReason"], "旧 checkpoint（failedStep / qaDispatchId …）不带进新一轮");
+    assert.deepEqual(Object.keys(checkpoint).sort(), ["hostReason", "roundToken"], "旧 checkpoint（failedStep / qaDispatchId …）不带进新一轮");
+    assert.equal(typeof checkpoint.roundToken, "string");
     const dto = await getTaskOrcaRun(db, ctx.admin, task.id);
     assert.equal(dto?.recovery?.failedStep, null);
 

@@ -2,7 +2,7 @@
 
 import { ExternalLink } from "lucide-react";
 import type { BotDetail } from "@/lib/orca/v3/dto";
-import { ITEM_BUCKET_META, fmtDuration, fmtRelative } from "@/lib/orca/v3/ui-shared";
+import { ITEM_BUCKET_META, fmtDuration, fmtRelative, isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
 import { ErrorRow, LoadingRow, Mono, NeedsYouReply, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { OrcaDrawer } from "./orca-drawer";
@@ -39,7 +39,7 @@ export type ItemDto = {
 };
 
 export function itemWorkerSummary(item: ItemDto): string | null {
-  const workers = (item.links ?? []).filter((l) => l.kind === "worker");
+  const workers = (item.links ?? []).filter((l) => isWorkerItemLinkKind(l.kind));
   if (workers.length === 0) return null;
   const running = workers.filter((l) => l.state && !["succeeded", "failed", "canceled", "cancelled", "done", "stopped"].includes(l.state.toLowerCase())).length;
   return `${workers.length} 个 Worker · ${running} 运行中`;

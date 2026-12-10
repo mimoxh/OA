@@ -4,6 +4,7 @@ import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { parseBotItemsJson } from "@/lib/orca/types";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { arr, itemStatusKey, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
+import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
 
 /**
  * Bot 依赖探测结果。Bridge 找不到 Bot 目录时上报 null（未知），与「探测到但文件不存在」的 false 严格区分；
@@ -136,7 +137,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
   const automations = b.instanceId ? await client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : [];
 
   // E5：worker link 丰富化需要 worker/instance 上下文
-  const workerRefs = b.items.flatMap((it) => it.links.filter((l) => l.kind === "worker").map((l) => l.ref));
+  const workerRefs = b.items.flatMap((it) => it.links.filter((l) => isWorkerItemLinkKind(l.kind)).map((l) => l.ref));
   const workerRows = workerRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: workerRefs } } }) : [];
   const workerByDispatch = new Map(workerRows.map((w) => [w.dispatchId, w]));
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
@@ -154,15 +155,15 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string) {
       questions: normalizeItemQuestions(it.questionJson),
       chat: it.chatOrcaId ? { id: it.chatOrcaId, title: cleanText(it.chatTitle) } : null,
       links: it.links.map((l) => {
-        const worker = l.kind === "worker" ? workerByDispatch.get(l.ref) ?? null : null;
+        const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
           kind: l.kind, ref: cleanRequired(l.ref), title: cleanText(l.title), state: l.state, agent: l.agent,
           executorHostLabel: cleanText(l.executorHostLabel),
           executorInstanceName: worker?.executorInstanceId ? instName.get(worker.executorInstanceId) ?? null : null,
-          dispatchId: l.kind === "worker" ? l.ref : null,
+          dispatchId: isWorkerItemLinkKind(l.kind) ? l.ref : null,
           durationMs: l.startedAt && l.settledAt ? l.settledAt.getTime() - l.startedAt.getTime() : null,
           report: worker ? cleanText(worker.lastSaid ?? worker.activity) : null,
-          href: l.kind === "worker" ? `/orca?tab=runs&worker=${encodeURIComponent(l.ref)}` : null,
+          href: isWorkerItemLinkKind(l.kind) ? `/orca?tab=runs&worker=${encodeURIComponent(l.ref)}` : null,
           pr: l.prJson ? stripJsonHostPaths(JSON.parse(l.prJson)) : null,
           startedAt: l.startedAt?.toISOString() ?? null, settledAt: l.settledAt?.toISOString() ?? null,
         };

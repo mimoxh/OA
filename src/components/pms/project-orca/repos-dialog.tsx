@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 
 function Dot({ color }: { color: "green" | "gray" | "orange" }) {
-  const cls = { green: "bg-[var(--dot-green)]", gray: "bg-[var(--dot-gray)]", orange: "bg-[var(--dot-orange)]" }[color];
+  const cls = { green: "bg-[var(--dot-teal)]", gray: "bg-[var(--dot-gray)]", orange: "bg-[var(--dot-amber)]" }[color];
   return <span className={`inline-block size-[7px] shrink-0 rounded-full ${cls}`} />;
 }
 
