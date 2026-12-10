@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr } from "./v3/view-helpers";
-import { assertValidBindingTargets } from "./v3/dispatch-host";
+import { assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -66,6 +66,8 @@ import {
   type SessionSummaryDTO,
   type WritableSpaceOption,
 } from "./types";
+import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
+import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 
 // ── 管理端查询（严格仅 orca:admin） ──
@@ -134,6 +136,7 @@ export async function listRawRepos(
 ): Promise<AdminRepoDTO[]> {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "list_raw_repos");
+  const oaAccess = await resolveV3Access(client, user);
 
   const q = filters.q?.trim();
   const where: Prisma.OrcaRepoWhereInput = {
@@ -159,11 +162,12 @@ export async function listRawRepos(
     ...projectRepoForMember(r),
     remotes: parseRemotesJson(r.remotesJson),
     localPath: r.localPath,
-    bindings: r.bindings.map((b) => ({
+    // orca:admin 管理的是仓库资产；绑定的 OA 项目标识仍按该用户的 PMS 可见范围展示
+    bindings: r.bindings.map((b, index) => ({
       id: b.id,
-      projectId: b.project.id,
-      projectCode: b.project.code,
-      projectName: b.project.name,
+      ...(canSeeOaProject(oaAccess, b.project.id)
+        ? { projectId: b.project.id, projectCode: b.project.code, projectName: b.project.name }
+        : { projectId: `restricted:${index}`, projectCode: "", projectName: RESTRICTED_OA_PROJECT.name }),
       isPrimary: b.isPrimary,
       targetBranch: b.targetBranch,
       enableQaReview: b.enableQaReview,
@@ -178,6 +182,7 @@ export async function listRawBots(
 ): Promise<AdminBotDTO[]> {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "list_raw_bots");
+  const oaAccess = await resolveV3Access(client, user);
 
   const rows = await client.orcaBot.findMany({
     where: {
@@ -200,10 +205,10 @@ export async function listRawBots(
     orcaBotId: b.orcaBotId,
     chatCount: b.chatCount,
     activeItems: parseBotItemsJson(b.activeItemsJson),
-    mountedProjects: b.projectBots.map((pb) => ({
-      projectId: pb.project.id,
-      projectCode: pb.project.code,
-      projectName: pb.project.name,
+    mountedProjects: b.projectBots.map((pb, index) => ({
+      ...(canSeeOaProject(oaAccess, pb.project.id)
+        ? { projectId: pb.project.id, projectCode: pb.project.code, projectName: pb.project.name }
+        : { projectId: `restricted:${index}`, projectCode: "", projectName: RESTRICTED_OA_PROJECT.name }),
       isPrimary: pb.isPrimary,
     })),
   }));
@@ -276,7 +281,8 @@ export async function listAccessibleBoundProjects(
   const lpNodeById = new Map(lpNodes.map((n) => [n.id, n]));
   const lpById = new Map(logicalProjects.map((lp) => [lp.id, lp]));
 
-  return projects.map((p) => {
+  const isAdminViewer = hasOrcaAdmin(user);
+  const cards = projects.map((p) => {
     let latest: Date | null = null;
     const repos = p.orcaBindings.map((b) => {
       if (!latest || b.repo.lastSyncedAt > latest) latest = b.repo.lastSyncedAt;
@@ -288,7 +294,8 @@ export async function listAccessibleBoundProjects(
         hostName: b.repo.host.name,
         hostOnline: b.repo.host.online,
         currentBranch: b.repo.currentBranch,
-        hostLabel: primaryRemote ? remoteHostLabel(primaryRemote) : null,
+        // 成员侧只展示平台标识（GitHub / 内网 Git），绝不渲染内网主机名 / IP
+        hostLabel: primaryRemote ? (isAdminViewer ? remoteHostLabel(primaryRemote) : memberRemoteHostLabel(remoteHostLabel(primaryRemote))) : null,
         isPrimary: b.isPrimary,
       };
     });
@@ -300,7 +307,8 @@ export async function listAccessibleBoundProjects(
       const remoteKeys = arr(lp.remoteKeysJson).map(String);
       return [{
         displayName: lp.displayName,
-        remoteSummary: remoteKeys.length ? remoteKeys.join(" + ") : null,
+        // 原始 remoteKeysJson 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
+        remoteSummary: remoteKeys.length ? (isAdminViewer ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
         branch: primarySetup?.currentBranch ?? primarySetup?.defaultBranch ?? null,
         hosts: lp.hostSetups.map((st) => {
           const node = st.instance.nodeId ? lpNodeById.get(st.instance.nodeId) ?? null : null;
@@ -329,6 +337,8 @@ export async function listAccessibleBoundProjects(
       lastSyncedAt: latest ? (latest as Date).toISOString() : null,
     };
   });
+  // 纵深防御：非 orca:admin 的整份 DTO 再过一遍内网 host / IP 净化
+  return isAdminViewer ? cards : stripInternalHostsDeep(cards);
 }
 
 // ── 会话列表与详情（严格隐私隔离） ──
@@ -544,7 +554,10 @@ export async function getSessionDetail(
 
   // E7 breadcrumb：project -> workspace/bot -> item/worker -> task（只放存在的节点）
   const breadcrumb: { type: string; label: string; href: string | null }[] = [];
-  if (s.sharedProject) {
+  // orca:admin 也只能看到自己按 PMS 范围可见的 OA 项目 / 任务元数据
+  const oaAccess = await resolveV3Access(client, user);
+  const sharedVisible = !s.sharedProjectId || canSeeOaProject(oaAccess, s.sharedProjectId);
+  if (s.sharedProject && sharedVisible) {
     const projRow = await client.project.findUnique({ where: { id: s.sharedProjectId! }, select: { id: true, name: true } });
     if (projRow) breadcrumb.push({ type: "project", label: projRow.name, href: `/pms/projects/${projRow.id}` });
   }
@@ -585,14 +598,15 @@ export async function getSessionDetail(
     return { id: c.id, text, status: st as "queued" | "running" | "delivered" | "failed", error: c.errorMessage ? sanitizeOrcaText(c.errorMessage).slice(0, 500) : null, createdAt: c.createdAt.toISOString() };
   });
 
-  const detailRun = await client.taskOrcaRun.findFirst({ where: { OR: [{ sourceSessionId: s.id }, { planSessionId: s.orcaSessionId }, { devSessionId: s.orcaSessionId }, { qaSessionId: s.orcaSessionId }, ...(s.dispatchId ? [{ remoteDispatchId: s.dispatchId }] : [])] }, select: { taskId: true, projectId: true } });
+  const detailRun = await client.taskOrcaRun.findFirst({ where: { OR: [{ sourceSessionId: s.id }, { planSessionId: s.id }, { devSessionId: s.id }, { qaSessionId: s.id }, ...(s.dispatchId ? [{ remoteDispatchId: s.dispatchId }] : [])] }, select: { taskId: true, projectId: true } });
   if (detailRun) {
-    const canSeeTask = isAdmin || (s.sharedProjectId === detailRun.projectId);
+    const canSeeTask = (isAdmin || s.sharedProjectId === detailRun.projectId) && canSeeOaProject(oaAccess, detailRun.projectId);
     if (canSeeTask) breadcrumb.push({ type: "task", label: "关联任务", href: `/pms/tasks/${detailRun.taskId}` });
   }
 
   return {
     ...mapSessionSummary(s),
+    ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
     entries: mappedEntries,
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,
@@ -748,7 +762,7 @@ export async function getProjectOrcaSummary(
     }
   }
 
-  return {
+  const summary: ProjectOrcaSummaryDTO = {
     enabled: true,
     showTab,
     canManage,
@@ -787,6 +801,8 @@ export async function getProjectOrcaSummary(
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),
   };
+  // 项目概览面向非 orca:admin 时不输出任何内网 host / IP / 内网仓库 URL
+  return isAdmin ? summary : stripInternalHostsDeep(summary);
 }
 
 // ── 写操作：一键同步建开发项目 / 绑定管理 / Bot 装配 / 会话共享 / 沉淀云文档 ──
@@ -995,11 +1011,15 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   let repoId: string | null = v.repoId ?? null;
   let liftedProjectRefId = v.orcaProjectRefId ?? null;
   if (!repoId && liftedProjectRefId) {
-    const setup = await client.orcaHostSetup.findFirst({
-      where: { projectId: liftedProjectRefId, removedAt: null, legacyRepoId: { not: null } },
-      orderBy: [{ projectId: "asc" }, { id: "asc" }],
-      select: { legacyRepoId: true },
-    });
+    // 仅给 orcaProjectRefId 时复用派单同一套宿主机优选（在线 / 目录就绪 / 受管 / 稳定顺序），不再盲取 id 最小的检出
+    const preferred = await pickDefaultHostSetup(client, liftedProjectRefId);
+    const setup = preferred?.legacyRepoId
+      ? preferred
+      : await client.orcaHostSetup.findFirst({
+          where: { projectId: liftedProjectRefId, removedAt: null, legacyRepoId: { not: null } },
+          orderBy: [{ orcaRepoId: "asc" }, { id: "asc" }],
+          select: { legacyRepoId: true },
+        });
     repoId = setup?.legacyRepoId ?? null;
   }
   if (!repoId) throw new OrcaPluginError(400, "invalid_payload", "缺少 repoId，且无法从 orcaProjectRefId 提升 legacy 仓库");

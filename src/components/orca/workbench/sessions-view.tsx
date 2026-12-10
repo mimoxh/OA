@@ -93,7 +93,9 @@ export function SessionsView({ nav }: { nav: OrcaNav }) {
     void fetch("/api/orca/bots", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: unknown) => {
-        if (Array.isArray(d)) setBots(d.map((b) => ({ id: String((b as { id?: string }).id ?? ""), name: String((b as { name?: string }).name ?? "") })).filter((b) => b.id));
+        // /api/orca/bots 既可能是裸数组，也可能是 { bots: [...] } 包装
+        const list: unknown[] = Array.isArray(d) ? d : Array.isArray((d as { bots?: unknown } | null)?.bots) ? (d as { bots: unknown[] }).bots : [];
+        setBots(list.map((b) => ({ id: String((b as { id?: string } | null)?.id ?? ""), name: String((b as { name?: string } | null)?.name ?? "") })).filter((b) => b.id));
       })
       .catch(() => undefined);
   }, []);

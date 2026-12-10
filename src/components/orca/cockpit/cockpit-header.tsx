@@ -88,7 +88,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
               查看完整会话记录
             </Button>
           )}
-          {["FAILED", "CANCELED", "DRAFT"].includes(runData.status) && (runData.canApproveOrMerge || runData.canDispatch) && (
+          {["FAILED", "CANCELED", "DRAFT"].includes(runData.status) && runData.canApproveOrMerge && (
             <Button
               size="xs"
               variant="primary"

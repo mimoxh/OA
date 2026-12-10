@@ -3,14 +3,16 @@ import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { ingestLegacyHost, type BridgeSyncStats, type LegacyIngestCounters } from "../bridge";
 import { OrcaPluginError, recordOrcaDeniedAudit } from "../guard";
-import { sanitizeOrcaJsonValue, sanitizeOrcaText, stripForbiddenBridgePayloadKeys } from "../redact";
+import { sanitizeOrcaText, stripForbiddenBridgePayloadKeys } from "../redact";
 import { parseGitRemote, safeExternalWebUrl } from "../remotes";
 import { looksLikeHostPath, sanitizeDisplayName } from "../types";
 import { canonicalRemoteKey, describeSetupRemotes } from "./canonical-remote";
 import { foldLegacyViews } from "./legacy-fold";
 import { deriveBranch, deriveGroupKey, deriveSessionTitle } from "./session-derive";
 import { reconcileAndPersistProjects } from "./projects";
-import { resolveExecutorInstanceId, upsertWorkerReports } from "./worker-store";
+import { isLocalExecutorLabel, upsertWorkerReports } from "./worker-store";
+import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isProtectedSessionRow } from "./session-dedupe";
+import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
 import { withOrcaTransaction } from "./tx";
@@ -37,6 +39,8 @@ const agentSchema = z.object({
     efforts: z.array(z.union([z.string().max(40), z.object({ value: z.string().max(40), label: z.string().max(80).nullish() })])).optional().default([]),
     defaultEffort: z.string().max(40).nullish(),
   })).optional().default([]),
+  /** false = 本轮 `orca agent models` 对该基座探测失败，models 不是权威快照，服务端保留已存目录 */
+  modelsComplete: z.boolean().optional(),
 });
 
 const commitSchema = z.object({
@@ -78,6 +82,8 @@ const worktreeSchema = z.object({
   isArchived: z.boolean().optional().default(false),
   status: z.string().max(60).nullish(),
   botOrcaId: z.string().max(200).nullish(),
+  /** Bot 显示名辅助字段（`orca worktree ps` 的 wt.bot 是显示名）；botOrcaId 才是规范化后的 Bot UUID */
+  botName: z.string().max(200).nullish(),
   parent: z.object({ installationId: z.string().max(200), workspaceKey: z.string().max(240) }).nullish(),
   lineageOrigin: z.string().max(240).nullish(),
   agents: z.array(z.object({
@@ -97,34 +103,7 @@ const worktreeSchema = z.object({
   createdAt: dateish,
 });
 
-const itemSchema = z.object({
-  uid: z.string().min(1).max(200),
-  number: z.number().int().nullish(),
-  title: z.string().max(500),
-  description: z.string().max(5000).nullish(),
-  doneMeans: z.string().max(2000).nullish(),
-  status: z.string().max(60),
-  question: z.unknown().nullish(),
-  waitNote: z.string().max(2000).nullish(),
-  closeNote: z.string().max(2000).nullish(),
-  chat: z.object({ id: z.string().max(200), title: z.string().max(300).nullish() }).nullish(),
-  version: z.number().int().min(0).optional().default(0),
-  lastActivityAt: dateish,
-  createdAt: dateish,
-  updatedAt: dateish,
-  closedAt: dateish,
-  links: z.array(z.object({
-    kind: z.string().max(60),
-    ref: z.string().max(500),
-    title: z.string().max(300).nullish(),
-    state: z.string().max(80).nullish(),
-    agent: z.string().max(100).nullish(),
-    host: z.string().max(160).nullish(),
-    startedAt: dateish,
-    settledAt: dateish,
-    pr: z.object({ number: z.number().int().nullish(), url: z.string().max(500).nullish(), state: z.string().max(60).nullish(), title: z.string().max(300).nullish() }).nullish(),
-  })).max(100).optional().default([]),
-});
+const itemSchema = botItemSnapshotSchema;
 
 const botSchema = z.object({
   orcaBotId: z.string().min(1).max(200),
@@ -135,7 +114,8 @@ const botSchema = z.object({
   chatCount: z.number().int().min(0).optional().default(0),
   tools: z.array(z.object({ name: z.string().max(120), status: z.string().max(60) })).max(100).optional(),
   itemCounts: z.record(z.string(), z.number().int()).nullish(),
-  dependencies: z.object({ soul: z.boolean(), memory: z.boolean(), skills: z.boolean() }).optional(),
+  // null = Bridge 没能定位到 Bot 目录（未知），与探测到但缺失（false）区分
+  dependencies: z.object({ soul: z.boolean(), memory: z.boolean(), skills: z.boolean() }).nullish(),
   items: z.array(itemSchema).max(300).optional().default([]),
 });
 
@@ -231,7 +211,7 @@ export const bridgeSyncV3PayloadSchema = z.object({
   sessions: z.array(sessionSchema).max(1000).optional(),
   usage: z.array(z.object({ provider: z.string().max(100), sessionPercent: z.number().nullish(), sessionResetsAt: dateish, weeklyPercent: z.number().nullish(), weeklyResetsAt: dateish })).max(50).optional(),
   ports: z.array(z.object({ port: z.number().int(), protocol: z.string().max(20).nullish() })).max(200).optional(),
-  complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional() }).optional(),
+  complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional(), usage: z.boolean().optional(), ports: z.boolean().optional() }).optional(),
 });
 
 export type BridgeSyncV3Payload = z.input<typeof bridgeSyncV3PayloadSchema>;
@@ -260,6 +240,46 @@ async function upsertPeers(client: DbClient, instanceId: string, peers: z.output
     if (existing) await client.orcaPeerLink.update({ where: { id: existing.id }, data });
     else await client.orcaPeerLink.create({ data: { fromInstanceId: instanceId, environmentId: p.environmentId, ...data } });
   }
+}
+
+type AgentInput = z.output<typeof agentSchema>;
+
+function parseStoredAgents(raw: string | null | undefined): AgentInput[] {
+  if (!raw) return [];
+  try {
+    const parsed = z.array(agentSchema).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 基座模型目录按基座增量合并：
+ * - 单个基座本轮 models 探测失败（modelsComplete === false，或整节 complete.agents !== true 且 models 为空）时，保留库中已存的非空目录；
+ * - 整节不完整（complete.agents !== true）时，本轮没出现的旧基座也保留，不因一次子探测失败整表清空；
+ * - complete.agents === true 且该基座未标记失败时，上报即权威（含真实为空）。
+ */
+export function mergeAgentCatalog(prior: readonly AgentInput[], incoming: readonly AgentInput[], sectionComplete: boolean): AgentInput[] {
+  const priorById = new Map(prior.map((a) => [a.id, a]));
+  const out: AgentInput[] = incoming.map((a) => {
+    const old = priorById.get(a.id);
+    const probeFailed = a.modelsComplete === false || (!sectionComplete && a.models.length === 0);
+    const keepOld = probeFailed && !!old && old.models.length > 0;
+    const { modelsComplete: _modelsComplete, ...rest } = a;
+    void _modelsComplete;
+    return keepOld ? { ...rest, models: old!.models } : rest;
+  });
+  if (!sectionComplete) {
+    const seen = new Set(incoming.map((a) => a.id));
+    for (const old of prior) {
+      if (seen.has(old.id)) continue;
+      const { modelsComplete: _modelsComplete, ...rest } = old;
+      void _modelsComplete;
+      out.push(rest);
+    }
+  }
+  return out;
 }
 
 /** 记录 v3 heartbeat/claim 心跳；不触碰资产库存，未提供 agents 时保留既有清单。 */
@@ -383,19 +403,8 @@ export async function ingestBridgeSyncV3(
   const payload = parsed.data;
   const installationId = payload.instance.installationId;
   const hostKey = `${node.id}:local`;
-  // 基座清单仅 inventory 层且确有内容（或显式 complete.agents）时权威；activity/heartbeat 一律视为「未提供」。
-  const agentsSnapshot = payload.layer === "inventory" && (payload.instance.agents.length > 0 || payload.complete?.agents === true)
-    ? payload.instance.agents
-    : undefined;
-  const heartbeat = await recordV3InstanceHeartbeat(client, node, {
-    installationId: payload.instance.installationId,
-    runtimeId: payload.instance.runtimeId,
-    name: payload.instance.name,
-    platform: payload.instance.platform ?? payload.platform ?? null,
-    bridgeVersion: payload.bridgeVersion ?? null,
-    orcaVersion: payload.instance.orcaVersion ?? null,
-    agents: agentsSnapshot,
-  }, now);
+  // 所有拒绝性校验（installationId 合法性、全残缺载荷）都必须先于任何数据库写入：被 400/409/422 拒绝的请求零副作用。
+  assertValidInstallationId(installationId);
   if (
     payload.layer === "inventory" &&
     payload.complete &&
@@ -405,6 +414,22 @@ export async function ingestBridgeSyncV3(
   ) {
     throw new OrcaPluginError(422, "incomplete_payload", "inventory 所有关键资产 section 均标记为不完整，已拒绝执行清理与覆盖");
   }
+  // 基座清单仅 inventory 层且确有内容（或显式 complete.agents）时权威；activity/heartbeat 一律视为「未提供」。
+  const agentsProvided = payload.layer === "inventory" && (payload.instance.agents.length > 0 || payload.complete?.agents === true);
+  let agentsSnapshot: AgentInput[] | undefined;
+  if (agentsProvided) {
+    const prior = await client.orcaInstance.findUnique({ where: { installationId }, select: { agentsJson: true } });
+    agentsSnapshot = mergeAgentCatalog(parseStoredAgents(prior?.agentsJson), payload.instance.agents, payload.complete?.agents === true);
+  }
+  const heartbeat = await recordV3InstanceHeartbeat(client, node, {
+    installationId: payload.instance.installationId,
+    runtimeId: payload.instance.runtimeId,
+    name: payload.instance.name,
+    platform: payload.instance.platform ?? payload.platform ?? null,
+    bridgeVersion: payload.bridgeVersion ?? null,
+    orcaVersion: payload.instance.orcaVersion ?? null,
+    agents: agentsSnapshot,
+  }, now);
   const instance = await client.orcaInstance.update({
     where: { id: heartbeat.instance.id },
     data: {
@@ -413,8 +438,9 @@ export async function ingestBridgeSyncV3(
     },
   });
   await upsertPeers(client, instance.id, payload.peers, now);
-  if (payload.usage !== undefined) await client.orcaInstance.update({ where: { id: instance.id }, data: { usageJson: JSON.stringify(payload.usage) } });
-  if (payload.ports !== undefined) await client.orcaInstance.update({ where: { id: instance.id }, data: { portsJson: JSON.stringify(payload.ports) } });
+  // usage / ports：采集失败（complete.<section> === false）时保留上一次有效快照，绝不用空数组清空
+  if (payload.usage !== undefined && payload.complete?.usage !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { usageJson: JSON.stringify(payload.usage) } });
+  if (payload.ports !== undefined && payload.complete?.ports !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { portsJson: JSON.stringify(payload.ports) } });
   await client.orcaBridgeNode.update({
     where: { id: node.id },
     data: {
@@ -432,7 +458,8 @@ export async function ingestBridgeSyncV3(
   const counters: LegacyIngestCounters = { hostsUpserted: 0, reposUpserted: 0, botsUpserted: 0, sessionsUpserted: 0, entriesUpserted: 0, catalogSnapshotsUpdated: 0 };
   const setups = payload.setups ?? [];
   const bots = payload.bots ?? [];
-  const sessions = payload.sessions ?? [];
+  // 同一 orcaSessionId 的 bot_chat 与 workspace_agent 双视角先合并，bot_chat / 主页会话身份优先
+  const sessions = dedupeSessionsByOrcaId(payload.sessions ?? []);
   const legacyHostInput = {
     orcaHostId: "local",
     name: instance.name,
@@ -544,6 +571,20 @@ export async function ingestBridgeSyncV3(
   };
 
   if (payload.worktrees !== undefined) {
+    // worktree 的 Bot 归属统一规范化为 Bot UUID：旧 Bridge 上报的是显示名（wt.bot），按本机 Bot 清单映射回 orcaBotId
+    const hostBots = await client.orcaBot.findMany({ where: { hostId: legacy.hostId }, select: { orcaBotId: true, name: true } });
+    const botIdSet = new Set(hostBots.map((b) => b.orcaBotId));
+    const botIdByName = new Map<string, string>();
+    for (const b of hostBots) if (!botIdByName.has(b.name)) botIdByName.set(b.name, b.orcaBotId);
+    const normalizeWorktreeBotId = (raw: string | null, name: string | null): string | null => {
+      if (raw && botIdSet.has(raw)) return raw;
+      for (const candidate of [raw, name]) {
+        if (!candidate) continue;
+        const mapped = botIdByName.get(candidate) ?? botIdByName.get(sanitizeDisplayName(candidate, "bot"));
+        if (mapped) return mapped;
+      }
+      return raw ?? null;
+    };
     for (const w of payload.worktrees) {
       const data = {
         instanceId: instance.id,
@@ -556,7 +597,7 @@ export async function ingestBridgeSyncV3(
         isMain: w.isMain,
         isArchived: w.isArchived,
         status: w.status ?? null,
-        botOrcaId: w.botOrcaId ?? null,
+        botOrcaId: normalizeWorktreeBotId(w.botOrcaId ?? null, w.botName ?? null),
         parentInstallationId: w.parent?.installationId ?? null,
         parentWorkspaceKey: w.parent?.workspaceKey ?? null,
         lineageOrigin: w.lineageOrigin ?? null,
@@ -594,59 +635,19 @@ export async function ingestBridgeSyncV3(
           instanceId: instance.id,
           ...(b.tools !== undefined ? { toolsJson: JSON.stringify(b.tools) } : {}),
           ...(b.itemCounts != null ? { itemCountsJson: JSON.stringify(b.itemCounts) } : {}),
-          ...(b.dependencies !== undefined ? { dependenciesJson: JSON.stringify(b.dependencies) } : {}),
+          ...(b.dependencies !== undefined ? { dependenciesJson: b.dependencies === null ? null : JSON.stringify(b.dependencies) } : {}),
           itemsSyncedAt: now,
         },
       });
-      for (const item of b.items) {
-        const existing = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: botRow.id, uid: item.uid } } });
-        const itemData = {
-          botId: botRow.id,
-          uid: item.uid,
-          number: item.number ?? null,
-          title: clean(item.title) ?? item.title,
-          description: clean(item.description) ?? null,
-          doneMeans: clean(item.doneMeans) ?? null,
-          status: item.status,
-          questionJson: item.question === null || item.question === undefined ? null : JSON.stringify(sanitizeOrcaJsonValue(item.question)),
-          waitNote: clean(item.waitNote) ?? null,
-          closeNote: clean(item.closeNote) ?? null,
-          chatOrcaId: item.chat?.id ?? null,
-          chatTitle: clean(item.chat?.title) ?? null,
-          version: item.version,
-          lastActivityAt: dt(item.lastActivityAt),
-          orcaCreatedAt: dt(item.createdAt),
-          orcaUpdatedAt: dt(item.updatedAt),
-          closedAt: dt(item.closedAt),
-        };
-        const row = existing
-          ? existing.version === item.version
-            ? existing
-            : await client.orcaBotItem.update({ where: { id: existing.id }, data: itemData })
-          : await client.orcaBotItem.create({ data: itemData });
-        if (!existing || existing.version !== item.version) {
-          await client.orcaBotItemLink.deleteMany({ where: { itemId: row.id } });
-          for (const [position, link] of item.links.entries()) {
-            await client.orcaBotItemLink.create({
-              data: {
-                itemId: row.id,
-                kind: link.kind,
-                ref: clean(link.ref) ?? link.ref,
-                title: clean(link.title) ?? null,
-                state: link.state ?? null,
-                agent: link.agent ?? null,
-                executorHostLabel: clean(link.host) ?? null,
-                executorInstanceId: await resolveExecutorInstanceId(client, instance.id, clean(link.host) ?? null),
-                prJson: link.pr ? JSON.stringify({ ...link.pr, url: safeExternalWebUrl(link.pr.url), title: clean(link.pr.title) ?? null }) : null,
-                startedAt: dt(link.startedAt),
-                settledAt: dt(link.settledAt),
-                position,
-              },
-            });
-          }
-        }
-      }
+      for (const item of b.items) await applyBotItemSnapshot(client, botRow.id, instance.id, item);
     }
+  }
+
+  if (payload.bots !== undefined) {
+    // 历史行自愈：本实例 Bot 的 Item Link 若标着 "local" 却没归属实例（旧版本入库），一律回填为上报实例
+    const localLinks = await client.orcaBotItemLink.findMany({ where: { executorInstanceId: null, executorHostLabel: { not: null }, item: { bot: { instanceId: instance.id } } }, select: { id: true, executorHostLabel: true } });
+    const localLinkIds = localLinks.filter((l) => isLocalExecutorLabel(l.executorHostLabel)).map((l) => l.id);
+    if (localLinkIds.length) await client.orcaBotItemLink.updateMany({ where: { id: { in: localLinkIds } }, data: { executorInstanceId: instance.id } });
   }
 
   if (payload.automations !== undefined) {
@@ -700,6 +701,18 @@ export async function ingestBridgeSyncV3(
       ? await client.orcaBot.findFirst({ where: { hostId: legacy.hostId, orcaBotId: s.orcaBotId }, select: { name: true } })
       : null;
     const workspaceKey = s.workspaceKey ?? worktree?.workspaceKey ?? null;
+    // 已是 Bot 对话 / 主页会话的行遇到空 workspace_agent 视角：只补实例与工作区引用，绝不改写标题 / chatKind / 分组
+    if (isProtectedSessionRow(row) && isEmptyWorkspaceAgentReport(s)) {
+      await client.orcaSession.update({
+        where: { id: row.id },
+        data: {
+          instanceId: instance.id,
+          ...(row.worktreeKey ? {} : { worktreeKey: workspaceKey }),
+          ...(row.hostSetupId ? {} : { hostSetupId: worktree?.hostSetupId ?? (await findSetupId(s.orcaRepoId)) }),
+        },
+      });
+      continue;
+    }
     const groupWorktreeName = s.groupName ?? s.worktreeName ?? worktree?.name ?? null;
     const groupKey = deriveGroupKey({ installationId, orcaSessionId: s.orcaSessionId, workspaceKey, workspaceKind: worktree?.kind ?? null, worktreeName: groupWorktreeName, groupName: s.groupName ?? null, paneKey: s.paneKey ?? null });
     await client.orcaSession.update({

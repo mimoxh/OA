@@ -37,9 +37,16 @@ function hostPart(label: string) {
   return trimmed.replace(/:\d+$/, "");
 }
 
+/** 实例上报里的 "local" 就是「上报这份载荷的本机」，不是某台名叫 local 的机器。 */
+export function isLocalExecutorLabel(label: string | null | undefined): boolean {
+  return typeof label === "string" && label.trim().toLowerCase() === "local";
+}
+
 export async function resolveExecutorInstanceId(client: DbClient, reportingInstanceId: string, label: string | null | undefined) {
   if (!label) return null;
   const wanted = label.trim();
+  if (!wanted) return null;
+  if (isLocalExecutorLabel(wanted)) return reportingInstanceId;
   const wantedHost = hostPart(wanted);
   const peers = await client.orcaPeerLink.findMany({
     where: { fromInstanceId: reportingInstanceId, peerInstanceId: { not: null } },
@@ -125,8 +132,17 @@ export async function upsertWorkerReports(client: DbClient, instanceId: string, 
       });
       merged.executorHostLabel = link?.executorHostLabel ?? null;
     }
-    if (!merged.executorInstanceId && merged.executorHostLabel && merged.executorHostLabel !== "未归属") {
+    // "local" 相对于上报它的那台实例：本轮上报即本机；沿用旧行的 local 标签时回到当初的 origin 实例
+    if (!merged.executorInstanceId && isLocalExecutorLabel(merged.executorHostLabel)) {
+      merged.executorInstanceId = isLocalExecutorLabel(sw.executorHostLabel) ? instanceId : (existing?.originInstanceId ?? sw.originInstanceId ?? null);
+    }
+    if (!merged.executorInstanceId && merged.executorHostLabel && merged.executorHostLabel !== "未归属" && !isLocalExecutorLabel(merged.executorHostLabel)) {
       merged.executorInstanceId = await resolveExecutorInstanceId(client, instanceId, merged.executorHostLabel);
+    }
+    // 没有任何跨机 host 线索、且工作区就在上报实例本机：同样归属到上报实例
+    if (!merged.executorInstanceId && !merged.executorHostLabel && merged.workspaceKey && sw.originInstanceId === instanceId && !merged.coordinatedFrom) {
+      const localWt = await client.orcaWorktree.findUnique({ where: { instanceId_workspaceKey: { instanceId, workspaceKey: merged.workspaceKey } }, select: { id: true } });
+      if (localWt) merged.executorInstanceId = instanceId;
     }
     if (!merged.executorInstanceId && !merged.executorHostLabel) merged.executorHostLabel = "未归属";
     if (existing) await client.orcaWorker.update({ where: { id: existing.id }, data: merged });

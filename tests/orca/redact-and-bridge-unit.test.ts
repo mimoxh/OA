@@ -312,7 +312,7 @@ describe("QA 回归专项：worktreeId 路径剥离 / 4 处脱敏纵深防御 / 
     assert.doesNotMatch(serialized, /\/Users\/|D:\\|C:\/|mimox|system_files|leak123|leak456|pass@/i);
     assert.equal(memberRepo.worktrees[0].name, "oa-orca-plugin-p1");
     assert.equal(memberRepo.worktrees[1].name, "OA");
-    assert.equal(memberRepo.remotes[0].hostLabel, "github.com");
+    assert.equal(memberRepo.remotes[0].hostLabel, "GitHub");
     assert.ok(!("url" in memberRepo.remotes[0]));
     assert.ok(!("webUrl" in memberRepo.remotes[0]));
   });

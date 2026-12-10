@@ -1,0 +1,125 @@
+/** Bot 工作项 native 落库：inventory/activity 同步与 bot_item.reply 完成回传共用同一份 schema 与写入逻辑。 */
+import { z } from "zod";
+import type { DbClient } from "@/lib/db";
+import { sanitizeOrcaJsonValue, sanitizeOrcaText } from "../redact";
+import { safeExternalWebUrl } from "../remotes";
+import { parseBotItemsJson } from "../types";
+import { itemStatusKey } from "./view-helpers";
+import { resolveExecutorInstanceId } from "./worker-store";
+
+const dateish = z.union([z.string().max(80), z.number()]).nullish();
+const clean = (v: string | null | undefined) => (v ? sanitizeOrcaText(v) : v);
+const dt = (v: string | number | null | undefined): Date | null => {
+  if (v === null || v === undefined || v === "") return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+export const botItemSnapshotSchema = z.object({
+  uid: z.string().min(1).max(200),
+  number: z.number().int().nullish(),
+  title: z.string().max(500),
+  description: z.string().max(5000).nullish(),
+  doneMeans: z.string().max(2000).nullish(),
+  status: z.string().max(60),
+  question: z.unknown().nullish(),
+  waitNote: z.string().max(2000).nullish(),
+  closeNote: z.string().max(2000).nullish(),
+  chat: z.object({ id: z.string().max(200), title: z.string().max(300).nullish() }).nullish(),
+  version: z.number().int().min(0).optional().default(0),
+  lastActivityAt: dateish,
+  createdAt: dateish,
+  updatedAt: dateish,
+  closedAt: dateish,
+  links: z.array(z.object({
+    kind: z.string().max(60),
+    ref: z.string().max(500),
+    title: z.string().max(300).nullish(),
+    state: z.string().max(80).nullish(),
+    agent: z.string().max(100).nullish(),
+    host: z.string().max(160).nullish(),
+    startedAt: dateish,
+    settledAt: dateish,
+    pr: z.object({ number: z.number().int().nullish(), url: z.string().max(500).nullish(), state: z.string().max(60).nullish(), title: z.string().max(300).nullish() }).nullish(),
+  })).max(100).optional().default([]),
+});
+
+export type BotItemSnapshot = z.output<typeof botItemSnapshotSchema>;
+
+/**
+ * 按 (botId, uid) upsert 一条工作项快照；version 未变时不动（links 也不重写）。
+ * reportingInstanceId：上报这份快照的实例，link.host === "local" 即归属到它。
+ */
+export async function applyBotItemSnapshot(client: DbClient, botRowId: string, reportingInstanceId: string | null, item: BotItemSnapshot): Promise<{ id: string; changed: boolean }> {
+  const existing = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: botRowId, uid: item.uid } } });
+  const itemData = {
+    botId: botRowId,
+    uid: item.uid,
+    number: item.number ?? null,
+    title: clean(item.title) ?? item.title,
+    description: clean(item.description) ?? null,
+    doneMeans: clean(item.doneMeans) ?? null,
+    status: item.status,
+    questionJson: item.question === null || item.question === undefined ? null : JSON.stringify(sanitizeOrcaJsonValue(item.question)),
+    waitNote: clean(item.waitNote) ?? null,
+    closeNote: clean(item.closeNote) ?? null,
+    chatOrcaId: item.chat?.id ?? null,
+    chatTitle: clean(item.chat?.title) ?? null,
+    version: item.version,
+    lastActivityAt: dt(item.lastActivityAt),
+    orcaCreatedAt: dt(item.createdAt),
+    orcaUpdatedAt: dt(item.updatedAt),
+    closedAt: dt(item.closedAt),
+  };
+  if (existing && existing.version === item.version) return { id: existing.id, changed: false };
+  const row = existing
+    ? await client.orcaBotItem.update({ where: { id: existing.id }, data: itemData })
+    : await client.orcaBotItem.create({ data: itemData });
+  await client.orcaBotItemLink.deleteMany({ where: { itemId: row.id } });
+  for (const [position, link] of item.links.entries()) {
+    const hostLabel = clean(link.host) ?? null;
+    await client.orcaBotItemLink.create({
+      data: {
+        itemId: row.id,
+        kind: link.kind,
+        ref: clean(link.ref) ?? link.ref,
+        title: clean(link.title) ?? null,
+        state: link.state ?? null,
+        agent: link.agent ?? null,
+        executorHostLabel: hostLabel,
+        executorInstanceId: reportingInstanceId ? await resolveExecutorInstanceId(client, reportingInstanceId, hostLabel) : null,
+        prJson: link.pr ? JSON.stringify({ ...link.pr, url: safeExternalWebUrl(link.pr.url), title: clean(link.pr.title) ?? null }) : null,
+        startedAt: dt(link.startedAt),
+        settledAt: dt(link.settledAt),
+        position,
+      },
+    });
+  }
+  return { id: row.id, changed: true };
+}
+
+/** 把单条最新工作项快照合并进 OrcaBot.activeItemsJson（已关闭 / 完成 / 取消的移出活跃列表）。 */
+export async function mergeBotActiveItem(client: DbClient, botRowId: string, item: BotItemSnapshot, now = new Date()): Promise<void> {
+  const bot = await client.orcaBot.findUnique({ where: { id: botRowId }, select: { activeItemsJson: true } });
+  if (!bot) return;
+  const rest = parseBotItemsJson(bot.activeItemsJson).filter((x) => x.uid !== item.uid);
+  const key = itemStatusKey(item.status);
+  const closed = !!dt(item.closedAt) || key === "done" || key === "canceled" || item.status.toLowerCase() === "closed";
+  const q = item.question && typeof item.question === "object" && !Array.isArray(item.question) ? sanitizeOrcaJsonValue(item.question) as Record<string, unknown> : null;
+  const rawDecisions = q && Array.isArray(q.decisions) ? q.decisions : q && Array.isArray(q.options) ? q.options : [];
+  const next = closed ? rest : [{
+    uid: item.uid,
+    number: item.number ?? null,
+    title: clean(item.title) ?? item.title,
+    status: item.status,
+    gist: q && typeof q.gist === "string" ? q.gist : clean(item.description) ?? null,
+    questionText: q && typeof q.text === "string" ? q.text : null,
+    decisions: (rawDecisions as unknown[]).slice(0, 12).filter((d): d is Record<string, unknown> => !!d && typeof d === "object").map((d) => ({
+      label: String(d.label ?? ""),
+      description: typeof d.description === "string" ? d.description : null,
+      recommended: d.recommended === true,
+    })),
+    updatedAt: dt(item.updatedAt)?.toISOString() ?? now.toISOString(),
+  }, ...rest];
+  await client.orcaBot.update({ where: { id: botRowId }, data: { activeItemsJson: JSON.stringify(next), lastSyncedAt: now } });
+}

@@ -143,3 +143,111 @@ export function safeExternalWebUrl(url: string | null | undefined): string | nul
     return null;
   }
 }
+
+/** 内网 / 局域网 / 回环 / 链路本地 / CGNAT 主机（RFC1918、.local/.lan/.internal、IPv6 ULA 等）。 */
+export function isInternalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".lan") ||
+    h.endsWith(".internal") ||
+    h.endsWith(".intranet") ||
+    h.endsWith(".home.arpa") ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+    h === "::1" ||
+    /^f[cd][0-9a-f]{0,2}:/.test(h) ||
+    /^fe[89ab][0-9a-f]:/.test(h) ||
+    // 没有点的单段主机名（如 git-server、nas）只可能在内网解析
+    (/^[a-z0-9-]+$/.test(h) && !/^\d+$/.test(h))
+  );
+}
+
+// ── 普通成员（非 orca:admin）投影：绝不输出内网 host / IP / 内网仓库 URL ──
+
+export const INTERNAL_HOST_PLACEHOLDER = "内网地址";
+export const INTERNAL_GIT_LABEL = "内网 Git";
+
+const PRIVATE_IPV4 = String.raw`(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|127(?:\.\d{1,3}){3}|169\.254(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})`;
+const PRIVATE_NAME = String.raw`(?:localhost|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:local|lan|internal|intranet|localhost))`;
+const INTERNAL_URL_RE = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s/@"'<>]+@)?(?:${PRIVATE_IPV4}|${PRIVATE_NAME}|\[[0-9a-f:]+\])(?::\d{1,5})?(?:[\/?#][^\s"'\x60<>)\]]*)?`, "gi");
+const INTERNAL_BARE_RE = new RegExp(String.raw`(?<![\w.-])(?:${PRIVATE_IPV4}|${PRIVATE_NAME})(?::\d{1,5})?(?![\w-]|\.\d)`, "gi");
+
+/** URL 的主机是否是内网地址（解析失败视为不安全）。 */
+export function isInternalWebUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    return isInternalHost(new URL(url.trim()).hostname);
+  } catch {
+    return true;
+  }
+}
+
+/** 成员可点击外链：内网仓库 / PR 地址一律不下发。 */
+export function memberSafeWebUrl(url: string | null | undefined): string | null {
+  const safe = safeExternalWebUrl(url);
+  return safe && !isInternalWebUrl(safe) ? safe : null;
+}
+
+/** 把任意文本里的内网 URL / IP / .local 主机名替换为占位符（公网地址与站内相对路由不受影响）。 */
+export function redactInternalHosts(input: string): string {
+  if (!input) return input;
+  return input
+    .replace(INTERNAL_URL_RE, (m) => {
+      try {
+        // IPv6 字面量只在确属内网段时才遮蔽
+        const host = new URL(m).hostname;
+        return isInternalHost(host) ? `[${INTERNAL_HOST_PLACEHOLDER}]` : m;
+      } catch {
+        return `[${INTERNAL_HOST_PLACEHOLDER}]`;
+      }
+    })
+    .replace(INTERNAL_BARE_RE, INTERNAL_HOST_PLACEHOLDER);
+}
+
+/** 递归净化成员 DTO：*Url 字段若指向内网直接置 null，其余字符串遮蔽内网 host / IP。 */
+export function stripInternalHostsDeep<T>(value: T, key?: string): T {
+  if (typeof value === "string") {
+    if (key && /url$/i.test(key) && /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())) return (isInternalWebUrl(value) ? null : value) as T;
+    return redactInternalHosts(value) as T;
+  }
+  if (Array.isArray(value)) return value.map((v) => stripInternalHostsDeep(v, key)) as T;
+  if (value && typeof value === "object" && !(value instanceof Date)) {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripInternalHostsDeep(v, k)])) as T;
+  }
+  return value;
+}
+
+/** 远端主机 -> 成员可见的平台标识：GitHub / GitLab / 内网 Git / 公网主机名。 */
+export function memberRemoteHostLabel(host: string | null | undefined): string | null {
+  const h = (host ?? "").trim().toLowerCase();
+  if (!h) return null;
+  if (h === "github.com" || h.endsWith(".github.com")) return "GitHub";
+  if (isInternalHost(h)) return INTERNAL_GIT_LABEL;
+  if (h === "gitlab.com" || h.includes("gitlab")) return "GitLab";
+  return h;
+}
+
+/** canonical remote key（github:owner/repo、git:host/owner/repo）-> 成员可见的脱敏仓库简称。 */
+export function memberRemoteKeyLabel(key: string | null | undefined): string | null {
+  const raw = (key ?? "").trim();
+  if (!raw) return null;
+  if (/^github:/i.test(raw)) return `GitHub ${raw.slice("github:".length)}`;
+  const body = raw.replace(/^git:/i, "");
+  const slash = body.indexOf("/");
+  const host = (slash === -1 ? body : body.slice(0, slash)).replace(/:\d+$/, "");
+  const repoPath = slash === -1 ? "" : body.slice(slash + 1);
+  const label = memberRemoteHostLabel(host) ?? INTERNAL_GIT_LABEL;
+  if (label === INTERNAL_GIT_LABEL) {
+    // 内网仓库只保留仓库短名，不带 owner 路径与主机
+    const short = repoPath.split("/").filter(Boolean).pop();
+    return short ? `${INTERNAL_GIT_LABEL} · ${short}` : INTERNAL_GIT_LABEL;
+  }
+  return repoPath ? `${label} ${repoPath}` : label;
+}

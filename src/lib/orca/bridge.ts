@@ -16,6 +16,7 @@ import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
+import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isProtectedSessionRow } from "./v3/session-dedupe";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -944,7 +945,7 @@ export async function ingestLegacyHost(
   }
 
   // 3. Sessions & Entries（增量：仅当上报了 entries 时更新轮次，且绝不覆盖管理员设置的 sharedProjectId）
-  for (const s of h.sessions) {
+  for (const s of dedupeSessionsByOrcaId(h.sessions)) {
     const sessionKey = `${hostKey}:${s.orcaSessionId}`;
     const botId = s.orcaBotId ? (botIdByOrcaId.get(s.orcaBotId) ?? null) : null;
     const repoId = s.orcaRepoId ? (repoIdByOrcaId.get(s.orcaRepoId) ?? null) : null;
@@ -959,6 +960,27 @@ export async function ingestLegacyHost(
         : s.entries
           ? s.entries.filter((e) => e.kind === "message").length
           : undefined;
+
+    // 防御加固：库中已是 Bot 对话 / 主页会话 / 已归属 Bot / 已有正文的行，
+    // 遇到同 orcaSessionId 的「空 workspace_agent」上报时只刷新状态与活跃时间，绝不降级身份、清空 Bot 归属或覆盖标题。
+    const existingRow = await client.orcaSession.findUnique({
+      where: { sessionKey },
+      select: { id: true, sessionKind: true, isHomeChat: true, botId: true, messageCount: true, lastActivityAt: true },
+    });
+    if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
+      await client.orcaSession.update({
+        where: { id: existingRow.id },
+        data: {
+          state: s.state,
+          ...(repoId ? { repoId } : {}),
+          ...(s.worktreeName ? { worktreeName: sanitizeDisplayName(s.worktreeName, "workspace") } : {}),
+          ...(cleanSaid !== null ? { lastSaid: cleanSaid } : {}),
+          ...(lastActivityAt > existingRow.lastActivityAt ? { lastActivityAt } : {}),
+        },
+      });
+      counters.sessionsUpserted++;
+      continue;
+    }
 
     const sessionRow = await client.orcaSession.upsert({
       where: { sessionKey },

@@ -56,6 +56,9 @@ import {
   type OrcaBoundProjectQuickOption,
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
+import { applyBotItemSnapshot, botItemSnapshotSchema, mergeBotActiveItem } from "./v3/bot-item-store";
+import { itemStatusKey } from "./v3/view-helpers";
+import { syncBotLedRuns } from "./v3/bot-led";
 
 async function publishSessionUpdated(client: DbClient, sessionId: string, state: string, sharedProjectId: string | null) {
   try {
@@ -199,7 +202,7 @@ export async function replyOrcaBotItem(
 
   const item = await client.orcaBotItem.findFirst({
     where: { botId: bot.id, OR: [{ number: v.itemNumber }, ...(v.itemUid ? [{ uid: v.itemUid }] : [])] },
-    select: { uid: true, version: true },
+    select: { uid: true, version: true, status: true },
   });
   // 乐观锁：版本不匹配说明工作项已被更新（同步或其他管理员已拍板）
   if (v.version !== undefined && item && item.version !== v.version) {
@@ -225,6 +228,10 @@ export async function replyOrcaBotItem(
       expectedVersion: item?.version ?? v.version ?? null,
       decisionLabel: v.decisionLabel ? sanitizeOrcaText(v.decisionLabel) : null,
       comment: finalComment,
+      // body 与 comment 同文：旧桥只读 body/text/message/decision，绝不能让决策正文在任何桥版本上被静默丢弃
+      body: finalComment,
+      // 待拍板（needs-you）事项被答复后恢复推进
+      ...(item && itemStatusKey(item.status) === "needs_you" ? { status: "in-progress" } : {}),
       repliedByName: user.name ?? "管理员",
     },
     requestedById: user.id,
@@ -663,6 +670,17 @@ export async function handleSessionOrItemCommandComplete(
   // 1) Bot Item 拍板完成：更新 activeItemsJson 快照
   if (cmd.commandType === "bot_item.reply") {
     const botId = typeof payload.botId === "string" ? payload.botId : null;
+    // 桥端执行成功后回传的最新工作项快照：立即刷新 native OrcaBotItem 与 Bot 活跃列表，不必等下一轮同步
+    const snapshot = botItemSnapshotSchema.safeParse(rawResult.item);
+    if (botId && snapshot.success) {
+      const botRow = await client.orcaBot.findUnique({ where: { id: botId }, select: { id: true, instanceId: true } });
+      if (botRow) {
+        await applyBotItemSnapshot(client, botRow.id, botRow.instanceId, snapshot.data);
+        if (!Array.isArray(rawResult.activeItems)) await mergeBotActiveItem(client, botRow.id, snapshot.data);
+        // BOT_LED 任务的工作项状态变化立即映射回 OA 任务研发运行
+        if (typeof payload.runId === "string") await syncBotLedRuns(client);
+      }
+    }
     if (botId && Array.isArray(rawResult.activeItems)) {
       const sanitizedItems = rawResult.activeItems.slice(0, 100).map((it: unknown) => {
         const o = (it && typeof it === "object" ? it : {}) as Record<string, unknown>;

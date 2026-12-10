@@ -36,6 +36,7 @@ import {
   resolveCommandTarget,
   redactJsonValue,
   upsertIncrementalSession,
+  resolveCommandSessionHome,
   type IncrementalSessionPayload,
 } from "./commands";
 import {
@@ -60,7 +61,7 @@ import {
   sanitizeOrcaOptional,
   sanitizeOrcaText,
 } from "./redact";
-import { safeExternalWebUrl } from "./remotes";
+import { memberSafeWebUrl, safeExternalWebUrl, stripInternalHostsDeep } from "./remotes";
 import {
   looksLikeHostPath,
   normalizeBotRoleTag,
@@ -270,7 +271,8 @@ export async function getTaskOrcaRun(
   const sourceSessionVisible =
     !!run.sourceSession && (hasOrcaAdmin(user) || run.sourceSession.sharedProjectId === run.projectId);
 
-  return {
+  const isAdminViewer = hasOrcaAdmin(user);
+  const dto: TaskOrcaRunDTO = {
     id: run.id,
     workMode: run.workMode ?? null,
     execution: {
@@ -333,7 +335,10 @@ export async function getTaskOrcaRun(
       displayName: run.targetRepo.displayName,
       hostName: run.targetRepo.host.name,
       hostOnline: run.targetRepo.host.online,
-      webUrl: remotes.find((r) => r.webUrl)?.webUrl ?? null,
+      // 非 orca:admin 绝不拿到内网仓库地址（RFC1918 / .local）；有公网远端时给公网地址，否则为 null
+      webUrl: isAdminViewer
+        ? remotes.find((r) => r.webUrl)?.webUrl ?? null
+        : remotes.map((r) => memberSafeWebUrl(r.webUrl)).find((u): u is string => !!u) ?? null,
     },
     assignedBot: {
       id: run.assignedBot.id,
@@ -352,6 +357,8 @@ export async function getTaskOrcaRun(
     updatedAt: run.updatedAt.toISOString(),
     createdAt: run.createdAt.toISOString(),
   };
+  // 纵深防御：成员侧整份任务研发 DTO（含方案 / 事件正文 / PR 链接）不输出任何内网 host / IP URL
+  return isAdminViewer ? dto : stripInternalHostsDeep(dto);
 }
 
 // ── 1. 派单给 Orca 专职 Bot（创建 / 启动自动研发闭环） ──
@@ -385,6 +392,31 @@ const PROTECTED_RUN_STATUSES = new Set<OrcaRunStatus>([
   "MERGING",
   "MERGED",
 ]);
+
+/** 新一轮派单时必须清空的上一轮执行产物（PR / QA / 提交 / 远端句柄 / 研发会话 / Bot 工作项句柄）。 */
+const FRESH_ROUND_ARTIFACT_RESET = {
+  workBranch: null,
+  commitShasJson: "[]",
+  prNumber: null,
+  prUrl: null,
+  prState: null,
+  testSummary: null,
+  qaVerdict: null,
+  qaSummary: null,
+  qaRound: 0,
+  mergeStrategy: null,
+  mergeCommitSha: null,
+  worktreeCleaned: false,
+  planSessionId: null,
+  devSessionId: null,
+  qaSessionId: null,
+  remoteDispatchId: null,
+  remoteWorktreeRef: null,
+  botItemUid: null,
+  botItemNumber: null,
+  botChatOrcaId: null,
+  lastError: null,
+} as const;
 
 export type DispatchTaskToOrcaInput = z.input<typeof dispatchTaskSchema>;
 
@@ -604,8 +636,10 @@ export async function dispatchTaskToOrca(
       status: nextStatus,
       statusText,
       statusUpdatedAt: now,
-      lastError: null,
       triggeredById: user.id,
+      // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
+      ...FRESH_ROUND_ARTIFACT_RESET,
+      checkpointJson: JSON.stringify({ hostReason: hostResolution.selection.reasonLabel }),
     },
   });
 
@@ -634,12 +668,20 @@ export async function dispatchTaskToOrca(
   let commandId: string | null = null;
   if (v.startNow) {
     const commandType = workMode === "BOT_LED" ? "task.bot_led_handoff" : executionMode === "PLAN_FIRST" ? "task.plan_requested" : "task.direct_develop";
-    const enqueueTargetInstanceId = workMode === "BOT_LED" ? bot.instanceId : hostResolution.setup.instanceId;
-    const targetHost = workMode === "BOT_LED" ? bot.host : repo.host;
+    // 首次派单路由：WORKER_DIRECT 的 nodeId / targetInstanceId / hostId / orcaRepoId 全部来自实际选定的执行 Setup 所在实例，
+    // 绝不取绑定默认仓所在机（否则执行机 claim 到另一台机器名，研发会话也会落到错机的 hostKey 下）。
+    const execInstance = workMode !== "BOT_LED" && hostResolution.setup.instanceId
+      ? await client.orcaInstance.findUnique({ where: { id: hostResolution.setup.instanceId }, select: { id: true, nodeId: true, legacyHostId: true } })
+      : null;
+    const route = workMode === "BOT_LED"
+      ? { nodeId: bot.host.nodeId, hostId: bot.host.id as string | null, targetInstanceId: bot.instanceId }
+      : execInstance
+        ? { nodeId: execInstance.nodeId ?? repo.host.nodeId, hostId: execInstance.legacyHostId, targetInstanceId: execInstance.id as string | null }
+        : { nodeId: repo.host.nodeId, hostId: repo.host.id as string | null, targetInstanceId: null as string | null };
     const cmd = await enqueueOrcaCommand(client, {
-      nodeId: targetHost.nodeId,
-      targetInstanceId: enqueueTargetInstanceId ?? (await resolveCommandTarget(client, { repoId: repo.id })).instanceId,
-      hostId: targetHost.id,
+      nodeId: route.nodeId,
+      targetInstanceId: route.targetInstanceId ?? (await resolveCommandTarget(client, { repoId: repo.id })).instanceId,
+      hostId: route.hostId,
       projectId: task.projectId,
       taskId: task.id,
       commandType,
@@ -806,6 +848,7 @@ async function resolveRunCommandTarget(
   if (run.targetHostSetupId) {
     const setup = await client.orcaHostSetup.findUnique({ where: { id: run.targetHostSetupId }, include: { instance: true } });
     if (!setup) throw new OrcaPluginError(409, "host_setup_missing", "任务运行绑定的执行主机检出已不存在，无法安全路由后续指令");
+    if (setup.removedAt) throw new OrcaPluginError(409, "host_setup_removed", "任务运行绑定的执行主机检出已被移除，后续指令已拒绝入队；请重新派单选择可用宿主机");
     if (!setup.instance.nodeId) throw new OrcaPluginError(409, "host_unmanaged", "目标主机仅是远端环境视图，尚未配对受管 Bridge，无法派发指令");
     return {
       nodeId: setup.instance.nodeId,
@@ -2127,6 +2170,7 @@ export async function handleTaskCommandProgress(
     taskId: string | null;
     projectId: string | null;
     commandType: string;
+    targetInstanceId?: string | null;
     host: { id: string; hostKey: string } | null;
   },
   input: {
@@ -2143,13 +2187,15 @@ export async function handleTaskCommandProgress(
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
 
+  // 研发会话严格归属到指令目标实例（cmd.targetInstanceId / run.targetInstanceId）对应的主机，不采信 cmd.host
+  const sessionHome = await resolveCommandSessionHome(client, cmd, run);
   let syncedSessionId: string | null = null;
-  if (input.session && cmd.host) {
-    const upserted = await upsertIncrementalSession(client, cmd.host, {
+  if (input.session && sessionHome.host) {
+    const upserted = await upsertIncrementalSession(client, sessionHome.host, {
       ...input.session,
-      repoId: run.targetRepoId,
+      repoId: sessionHome.repoId,
       sharedProjectId: run.projectId,
-    });
+    }, new Date(), { instanceId: sessionHome.instanceId });
     syncedSessionId = upserted.id;
   }
 
@@ -2210,6 +2256,7 @@ export async function handleTaskCommandComplete(
     commandType: string;
     payloadJson: string;
     requestedById: string | null;
+    targetInstanceId?: string | null;
     host: { id: string; hostKey: string } | null;
   },
   rawResult: Record<string, unknown>,
@@ -2230,12 +2277,13 @@ export async function handleTaskCommandComplete(
   const now = new Date();
   let syncedSessionId: string | null = null;
   const rawSession = rawResult.session as IncrementalSessionPayload | null | undefined;
-  if (rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && cmd.host) {
-    const upserted = await upsertIncrementalSession(client, cmd.host, {
+  const sessionHome = await resolveCommandSessionHome(client, cmd, run);
+  if (rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && sessionHome.host) {
+    const upserted = await upsertIncrementalSession(client, sessionHome.host, {
       ...rawSession,
-      repoId: run.targetRepoId,
+      repoId: sessionHome.repoId,
       sharedProjectId: run.projectId,
-    });
+    }, now, { instanceId: sessionHome.instanceId });
     syncedSessionId = upserted.id;
   }
 
@@ -2404,37 +2452,44 @@ export async function handleTaskCommandComplete(
     cmd.commandType === "task.direct_develop" ||
     cmd.commandType === "task.changes_requested"
   ) {
+    // 只有「同一轮」的后续指令（打回增量修改、FINALIZE 续跑）才允许沿用 run 上已有的 PR / QA 结论；
+    // 全新一轮开发完成回写只认本轮指令结果，绝不回退到旧轮次残留字段。
+    const completedPayload = safeJsonObject(cmd.payloadJson) ?? {};
+    const sameRound = cmd.commandType === "task.changes_requested" || completedPayload.resumeFinalize === true;
+    const prior = sameRound
+      ? { prNumber: run.prNumber, prUrl: run.prUrl, testSummary: run.testSummary, qaVerdict: run.qaVerdict, qaSummary: run.qaSummary, qaSessionId: run.qaSessionId }
+      : { prNumber: null, prUrl: null, testSummary: null, qaVerdict: null, qaSummary: null, qaSessionId: null };
     const workBranch = sanitizeBranch(rawResult.workBranch) ?? run.workBranch;
     const commits = sanitizeCommits(rawResult.commits);
-    const prNumber = isSafePrNumber(rawResult.prNumber) ? rawResult.prNumber : run.prNumber;
-    const prUrl = safeExternalWebUrl(typeof rawResult.prUrl === "string" ? rawResult.prUrl : null) ?? run.prUrl;
+    const prNumber = isSafePrNumber(rawResult.prNumber) ? rawResult.prNumber : prior.prNumber;
+    const prUrl = safeExternalWebUrl(typeof rawResult.prUrl === "string" ? rawResult.prUrl : null) ?? prior.prUrl;
     const rawPrState = typeof rawResult.prState === "string" ? rawResult.prState.toUpperCase() : null;
     const knownPrState = rawPrState && ["OPEN", "MERGED", "CLOSED", "DRAFT"].includes(rawPrState) ? rawPrState : null;
     const hasRealPr = Boolean(prNumber || prUrl);
     const prState = hasRealPr ? knownPrState ?? (rawPrState ? null : "OPEN") : null;
-    const testSummary = sanitizeOrcaOptional(typeof rawResult.testSummary === "string" ? rawResult.testSummary : null) ?? run.testSummary;
+    const testSummary = sanitizeOrcaOptional(typeof rawResult.testSummary === "string" ? rawResult.testSummary : null) ?? prior.testSummary;
     const qaVerdict =
       rawResult.qaVerdict === "PASS" || rawResult.qaVerdict === "SKIPPED" || rawResult.qaVerdict === "FIXED_AFTER_BLOCK" || rawResult.qaVerdict === "NEEDS_REVIEW"
         ? rawResult.qaVerdict
-        : run.qaVerdict;
-    const qaSummary = sanitizeOrcaOptional(typeof rawResult.qaSummary === "string" ? rawResult.qaSummary : null) ?? run.qaSummary;
+        : prior.qaVerdict;
+    const qaSummary = sanitizeOrcaOptional(typeof rawResult.qaSummary === "string" ? rawResult.qaSummary : null) ?? prior.qaSummary;
     const remoteDispatchId = sanitizeSafeDispatchId(rawResult.remoteDispatchId) ?? run.remoteDispatchId;
     const remoteWorktreeRef = sanitizeSafeWorktreeRef(rawResult.remoteWorktreeRef) ?? run.remoteWorktreeRef;
 
-    let qaSessionId = run.qaSessionId;
+    let qaSessionId = prior.qaSessionId;
     const rawQaSession = rawResult.qaSession as IncrementalSessionPayload | null | undefined;
-    if (rawQaSession && typeof rawQaSession === "object" && typeof rawQaSession.orcaSessionId === "string" && cmd.host) {
-      const qaUpserted = await upsertIncrementalSession(client, cmd.host, {
+    if (rawQaSession && typeof rawQaSession === "object" && typeof rawQaSession.orcaSessionId === "string" && sessionHome.host) {
+      const qaUpserted = await upsertIncrementalSession(client, sessionHome.host, {
         ...rawQaSession,
-        repoId: run.targetRepoId,
+        repoId: sessionHome.repoId,
         sharedProjectId: run.projectId,
-      });
+      }, now, { instanceId: sessionHome.instanceId });
       qaSessionId = qaUpserted.id;
     }
 
     const resolveReportedSessionRowId = async (value: unknown) => {
-      if (!cmd.host || typeof value !== "string" || !isSafeOrcaIdentifier(value)) return null;
-      const row = await client.orcaSession.findUnique({ where: { sessionKey: `${cmd.host.hostKey}:${value}` }, select: { id: true } });
+      if (!sessionHome.host || typeof value !== "string" || !isSafeOrcaIdentifier(value)) return null;
+      const row = await client.orcaSession.findUnique({ where: { sessionKey: `${sessionHome.host.hostKey}:${value}` }, select: { id: true } });
       return row?.id ?? null;
     };
     const reportedDevSessionId = await resolveReportedSessionRowId(rawResult.devSessionId);
@@ -2455,7 +2510,7 @@ export async function handleTaskCommandComplete(
         statusText,
         statusUpdatedAt: now,
         workBranch,
-        commitShasJson: JSON.stringify(commits.length ? commits : parseCommitsJson(run.commitShasJson)),
+        commitShasJson: JSON.stringify(commits.length || !sameRound ? commits : parseCommitsJson(run.commitShasJson)),
         prNumber,
         prUrl,
         prState,

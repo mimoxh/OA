@@ -1,6 +1,6 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaMemberView, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
-import { accessibleOaProject, cleanRequired, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
+import { assertOrcaPluginEnabled, assertOrcaMemberView, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
+import { accessibleOaProject, canSeeOaProject, cleanRequired, RESTRICTED_OA_PROJECT, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
@@ -20,7 +20,17 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   await assertOrcaMemberView(client, user, "v3_sessions");
   const access = await resolveV3Access(client, user);
   const admin = hasOrcaAdmin(user);
-  if (!admin && input.scope === "private") throw new OrcaPluginError(403, "forbidden", "未共享的 Orca 私人会话仅对管理员可见");
+  if (!admin) {
+    // 越权筛选一律先审计再 403：绝不静默回退成「其他有权项目」的会话列表。
+    if (input.scope === "private") {
+      await recordOrcaDeniedAudit(client, user, "orca_session", "v3_sessions:scope=private", "越权访问被拦截：非 orca:admin 请求未共享的私有 Orca 会话（scope=private）");
+      throw new OrcaPluginError(403, "forbidden", "仅 Orca 管理员可查看未共享的私有会话");
+    }
+    if (input.projectId && access.projectIds?.has(input.projectId) !== true) {
+      await recordOrcaDeniedAudit(client, user, "orca_session", `v3_sessions:project=${input.projectId.slice(0, 80)}`, `越权访问被拦截：非 orca:admin 按无权项目筛选 Orca 会话（projectId: ${input.projectId.slice(0, 80)}）`);
+      throw new OrcaPluginError(403, "forbidden", "无权查看该项目的 Orca 会话");
+    }
+  }
   const limit = Math.max(1, Math.min(100, input.limit ?? 40));
   const offset = Math.max(0, input.offset ?? 0);
   const q = input.q?.trim().slice(0, 120) || "";
@@ -28,7 +38,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   if (!admin) {
     const ids = [...(access.projectIds ?? [])];
     if (!ids.length) return { items: [], total: 0, nextCursor: null };
-    clauses.push({ sharedProjectId: input.projectId && ids.includes(input.projectId) ? input.projectId : { in: ids } });
+    clauses.push({ sharedProjectId: input.projectId ?? { in: ids } });
   } else {
     if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
     if (input.scope === "private") clauses.push({ sharedProjectId: null });
@@ -80,12 +90,12 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
   const instanceNameById = new Map(instanceRows.map((i) => [i.id, i.name]));
   const sessionIds = page.map((r)=>r.id);
-  const sessionOrcaIds = page.map((r)=>r.orcaSessionId);
   const dispatchIds = page.map((r)=>r.dispatchId).filter((x): x is string =>!!x);
   const linkedRuns = await client.taskOrcaRun.findMany({ where: { OR: [
-    { sourceSessionId: { in: sessionIds } }, { planSessionId: { in: sessionOrcaIds } }, { devSessionId: { in: sessionOrcaIds } }, { qaSessionId: { in: sessionOrcaIds } }, { remoteDispatchId: { in: dispatchIds } },
+    { sourceSessionId: { in: sessionIds } }, { planSessionId: { in: sessionIds } }, { devSessionId: { in: sessionIds } }, { qaSessionId: { in: sessionIds } }, { remoteDispatchId: { in: dispatchIds } },
   ] }, include: { task: { select: { id: true, no: true, project: { select: { code: true } } } } } });
-  const visibleRuns = linkedRuns.filter((r)=>accessibleOaProject(access,r.projectId));
+  // plan/dev/qaSessionId 存的是 OA OrcaSession.id；OA 任务编码只对按 PMS 范围可见该项目的用户展示（orca:admin 也不例外）。
+  const visibleRuns = linkedRuns.filter((r)=>accessibleOaProject(access,r.projectId) && canSeeOaProject(access, r.projectId));
 
   // E7：worker/item 上下文
   const pageDispatchIds = page.map((r) => r.dispatchId).filter((x): x is string => !!x);
@@ -98,9 +108,10 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   for (const r of page) titleCounts.set(r.title, (titleCounts.get(r.title) ?? 0) + 1);
 
   const items = page.map((s) => {
-    const base = mapSessionSummary(s);
+    const sharedVisible = !s.sharedProjectId || canSeeOaProject(access, s.sharedProjectId);
+    const base = mapSessionSummary(sharedVisible ? s : { ...s, sharedProject: s.sharedProject ? { name: RESTRICTED_OA_PROJECT.name, code: "" } : null });
     const setup = s.hostSetupId ? setupById.get(s.hostSetupId) : null;
-    const linked = visibleRuns.find((r)=>r.sourceSessionId===s.id || r.planSessionId===s.orcaSessionId || r.devSessionId===s.orcaSessionId || r.qaSessionId===s.orcaSessionId || (!!s.dispatchId && r.remoteDispatchId===s.dispatchId));
+    const linked = visibleRuns.find((r)=>r.sourceSessionId===s.id || r.planSessionId===s.id || r.devSessionId===s.id || r.qaSessionId===s.id || (!!s.dispatchId && r.remoteDispatchId===s.dispatchId));
     const matchedEntry = q ? s.entries.find((e)=>e.content.includes(q)) : null;
     const scalarMatch = q ? (s.title.includes(q) ? s.title : s.lastAsked?.includes(q) ? s.lastAsked : s.lastSaid?.includes(q) ? s.lastSaid : null) : null;
     const typeKey = s.chatKind === "group" || s.groupKey ? "group_chat" : ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(s.sessionKind) ? s.sessionKind : "bot_chat";
@@ -112,6 +123,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     const item = s.dispatchId ? itemByDispatch.get(s.dispatchId) ?? null : null;
     return stripJsonHostPaths({
       ...base,
+      // 无权查看的私有 OA 项目：不带出真实 id / 名称 / 编码，只标记「已共享到受限项目」
+      ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectCode: null, sharedProjectRestricted: true }),
       displayTitle: cleanRequired(displayTitle),
       typeKey,
       branch: s.branch ?? wtBranch,

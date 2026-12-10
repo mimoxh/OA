@@ -1,12 +1,12 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
-import { cleanRequired, cleanText } from "@/lib/orca/v3/access";
+import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { isSettledWorkerState } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 
 export type V3WorkerFilters = { instanceId?: string; agent?: string; state?: string; orcaProjectId?: string; botId?: string; itemUid?: string; runId?: string; q?: string };
 
-async function enrichWorkers(client: DbClient, rows: Awaited<ReturnType<DbClient["orcaWorker"]["findMany"]>>) {
+async function enrichWorkers(client: DbClient, rows: Awaited<ReturnType<DbClient["orcaWorker"]["findMany"]>>, access: Pick<V3Access, "oaVisibleProjectIds">) {
   const instIds = [...new Set(rows.flatMap((w) => [w.originInstanceId, w.executorInstanceId]).filter((x): x is string => !!x))];
   const instances = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } } }) : [];
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
@@ -36,7 +36,9 @@ async function enrichWorkers(client: DbClient, rows: Awaited<ReturnType<DbClient
     const executorOnline = w.executorInstanceId ? online.get(w.executorInstanceId) : null;
     const cachedOffline = executorOnline === false || (!w.executorInstanceId && !!w.executorHostLabel);
     const item = itemByDispatch.get(w.dispatchId) ?? null;
-    const run = w.dispatchId ? taskByDispatch.get(w.dispatchId) ?? null : null;
+    const linkedRun = w.dispatchId ? taskByDispatch.get(w.dispatchId) ?? null : null;
+    // OA 任务标题 / 编码只对按 PMS 范围可见该项目的用户展示（orca:admin 也不例外）
+    const run = linkedRun && canSeeOaProject(access, linkedRun.projectId) ? linkedRun : null;
     const settled = isSettledWorkerState(w.state);
     return {
       dispatchId: w.dispatchId,
@@ -123,14 +125,14 @@ export async function listV3Workers(client: DbClient, user: OrcaActor, filters: 
     clauses.push({ dispatchId: { in: links.map((l) => l.ref) } });
   }
   const rows = await client.orcaWorker.findMany({ where: clauses.length ? { AND: clauses } : {}, orderBy: { updatedAt: "desc" }, take: 300 });
-  return enrichWorkers(client, rows);
+  return enrichWorkers(client, rows, await resolveV3Access(client, user));
 }
 
 export async function getV3Worker(client: DbClient, user: OrcaActor, dispatchId: string) {
   await assertOrcaPluginEnabled(client); await assertOrcaAdmin(client, user, "v3_worker_detail");
   const row = await client.orcaWorker.findUnique({ where: { dispatchId } });
   if (!row) throw new OrcaPluginError(404, "not_found", "Worker 不存在");
-  const [enriched] = await enrichWorkers(client, [row]);
+  const [enriched] = await enrichWorkers(client, [row], await resolveV3Access(client, user));
   // retry 链：沿 retryOfDispatchId 双向追溯
   const chain: string[] = [];
   let cur: string | null = row.retryOfDispatchId;

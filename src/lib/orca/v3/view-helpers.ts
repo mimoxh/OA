@@ -135,3 +135,31 @@ export function mmddHm(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+export type WorktreeAgentView = { agent: string | null; state: string | null; tool: string | null; lastSaid: string | null; orcaSessionId: string | null };
+
+/**
+ * 读取 OrcaWorktree.agentsJson 的单个 agent：Bridge v3 存的是 { orcaSessionId, agentType, state, taskTitle, toolName, lastAssistantMessage }，
+ * 更早的快照用 agent / tool / lastSaid，这里统一兼容两种字段名。
+ */
+export function readWorktreeAgent(raw: unknown): WorktreeAgentView | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const a = raw as Record<string, unknown>;
+  const str = (...values: unknown[]): string | null => {
+    for (const v of values) if (typeof v === "string" && v.trim()) return v;
+    return null;
+  };
+  return {
+    agent: str(a.agentType, a.agent),
+    state: str(a.state),
+    tool: str(a.toolName, a.tool, a.currentTool),
+    lastSaid: str(a.lastAssistantMessage, a.lastSaid),
+    orcaSessionId: str(a.orcaSessionId),
+  };
+}
+
+export const ACTIVE_AGENT_STATES = ["working", "running", "waiting-on-input", "waiting_on_input"] as const;
+
+export function isActiveAgentState(state: string | null | undefined): boolean {
+  return (ACTIVE_AGENT_STATES as readonly string[]).includes(String(state ?? "").toLowerCase());
+}

@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.1.0";
+export const BRIDGE_VERSION = "3.2.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -1400,6 +1400,7 @@ function normalizeV3Worktree(wt) {
     isArchived: wt?.isArchived === true,
     status: cleanV3Text(wt?.workspaceStatus || wt?.status || wt?.sidebarStatus, 60),
     botOrcaId: typeof wt?.bot === "string" ? wt.bot : typeof wt?.bot?.id === "string" ? wt.bot.id : null,
+    ...(typeof wt?.bot?.name === "string" && wt.bot.name ? { botName: cleanV3Text(wt.bot.name, 200) } : {}),
     parent: parent?.installationId && parent?.workspaceKey ? parent : null,
     lineageOrigin: cleanV3Text(wt?.workspaceLineage?.origin || wt?.crossStoreParent?.origin || wt?.lineage?.origin, 240),
     agents,
@@ -1534,6 +1535,80 @@ function worktreeAgentSessions(worktrees) {
   return sessions;
 }
 
+/**
+ * 合并 Bot 对话与工作区 Agent 会话：同一 orcaSessionId 以 bot_chat 为准（保留 isHomeChat / chatKind / orcaBotId / 正文），
+ * 工作区视角不再重复产出，只给已收录的 Bot 对话补上缺失的 worktree 引用。
+ */
+export function mergeV3Sessions(botSessions, agentSessions) {
+  const out = [];
+  const byId = new Map();
+  for (const sess of botSessions) {
+    if (!sess?.orcaSessionId) continue;
+    const prev = byId.get(sess.orcaSessionId);
+    if (prev) {
+      // 同一会话在多个 Bot 清单里出现：主页会话身份优先
+      if (sess.isHomeChat === true && prev.isHomeChat !== true) Object.assign(prev, sess);
+      continue;
+    }
+    byId.set(sess.orcaSessionId, sess);
+    out.push(sess);
+  }
+  for (const ag of agentSessions) {
+    if (!ag?.orcaSessionId) continue;
+    const owner = byId.get(ag.orcaSessionId);
+    if (!owner) {
+      byId.set(ag.orcaSessionId, ag);
+      out.push(ag);
+      continue;
+    }
+    if (owner.sessionKind !== "bot_chat") continue;
+    for (const key of ["workspaceKey", "orcaRepoId", "worktreeName", "branch"]) {
+      if ((owner[key] === undefined || owner[key] === null || owner[key] === "") && ag[key]) owner[key] = ag[key];
+    }
+  }
+  return out;
+}
+
+/**
+ * `orca worktree ps` 的 wt.bot 是 Bot 显示名，而 bots[].orcaBotId 是 UUID：
+ * 用本轮采集到的 Bot 清单把 worktree 的 botOrcaId 规范化成 orcaBotId，并保留 botName 辅助字段。
+ */
+export function normalizeWorktreeBots(worktrees, bots) {
+  const byId = new Map();
+  const byName = new Map();
+  for (const b of bots) {
+    if (!b?.orcaBotId) continue;
+    byId.set(b.orcaBotId, b);
+    if (b.name && !byName.has(b.name)) byName.set(b.name, b);
+  }
+  for (const wt of worktrees) {
+    const raw = wt.botOrcaId;
+    if (!raw && !wt.botName) continue;
+    const cleaned = raw ? cleanV3Text(raw, 120) : null;
+    const hit = (raw && byId.get(raw)) || (raw && byName.get(raw)) || (cleaned && byName.get(cleaned)) || (wt.botName && byName.get(wt.botName)) || null;
+    if (!hit) continue;
+    wt.botOrcaId = hit.orcaBotId;
+    wt.botName = hit.name;
+  }
+  return worktrees;
+}
+
+/** worktree ps 里 botHome === true 的真实目录，按 Bot 显示名 / id 建索引（只在本机用于依赖探测，绝不上传）。 */
+export function botHomePathIndex(rawWorktrees) {
+  const index = new Map();
+  for (const wt of Array.isArray(rawWorktrees) ? rawWorktrees : []) {
+    if (wt?.botHome !== true || typeof wt.path !== "string" || !wt.path) continue;
+    const keys = typeof wt.bot === "string" ? [wt.bot] : [wt.bot?.id, wt.bot?.name];
+    for (const key of keys) {
+      if (typeof key !== "string" || !key) continue;
+      const list = index.get(key) || [];
+      if (!list.includes(wt.path)) list.push(wt.path);
+      index.set(key, list);
+    }
+  }
+  return index;
+}
+
 const V3_SETTLED_COLLECT_STATES = new Set(["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"]);
 
 /** Worker 列表 + 非终态 worker-show/worker-read 增量（inventory/activity 共用同一映射与游标持久化）。 */
@@ -1600,30 +1675,80 @@ function folderWorkspaceKeysByName(worktrees) {
   return map;
 }
 
-/**
- * 只读检测本机 Bot 目录（默认 ~/.orca/bots/<id 或名字>）里的 SOUL.md / MEMORY.md / skills/ 是否存在。
- * 只做 existsSync / statSync，绝不读取文件内容；目录名必须是单段安全名字，杜绝路径穿越。
- */
-export function detectBotDependencies(botsRoot, candidates) {
-  const none = { soul: false, memory: false, skills: false };
-  const root = botsRoot || path.join(os.homedir(), ".orca", "bots");
+function isExistingDir(dir) {
   try {
-    for (const raw of candidates) {
-      const name = String(raw ?? "").trim();
-      if (!name || name === "." || name === ".." || /[\\/\0]/.test(name)) continue;
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 定位本机 Bot 目录。真实目录名是 slug（如「前端工程师」→ bot、「文档维护」→ docs-upkeep），不是 id 也不是显示名，所以依次尝试：
+ * 1) 本轮 `orca worktree ps` 里 botHome === true 的真实路径；
+ * 2) 扫描 <botsRoot>/* 子目录的 bot.json，匹配其中的 id 或 name（只读取这两个字段，文件上限 256KB）；
+ * 3) <botsRoot>/<orcaBotId> 与 <botsRoot>/<botName>（大小写不敏感）。
+ * 都找不到返回 null。目录名必须是单段安全名字，杜绝路径穿越。
+ */
+export function resolveBotHomeDir(botsRoot, candidates, opts = {}) {
+  const root = botsRoot || path.join(os.homedir(), ".orca", "bots");
+  const wanted = [...new Set((Array.isArray(candidates) ? candidates : []).map((c) => String(c ?? "").trim()).filter(Boolean))];
+  try {
+    for (const p of Array.isArray(opts.homePaths) ? opts.homePaths : []) {
+      if (typeof p === "string" && p && path.isAbsolute(p) && isExistingDir(p)) return p;
+    }
+    let entries = [];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+    } catch {
+      entries = [];
+    }
+    if (wanted.length) {
+      for (const name of entries) {
+        const file = path.join(root, name, "bot.json");
+        try {
+          const st = fs.statSync(file);
+          if (!st.isFile() || st.size > 256 * 1024) continue;
+          const meta = JSON.parse(fs.readFileSync(file, "utf8"));
+          const ids = [meta?.id, meta?.name, meta?.botId, meta?.displayName].filter((x) => typeof x === "string" && x);
+          if (ids.some((x) => wanted.includes(x))) return path.join(root, name);
+        } catch {
+          // 没有 bot.json 或不是合法 JSON：继续看下一个目录
+        }
+      }
+    }
+    const safe = wanted.filter((name) => name !== "." && name !== ".." && !/[\\/\0]/.test(name));
+    for (const name of safe) {
       const dir = path.join(root, name);
-      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
-      const skillsDir = path.join(dir, "skills");
-      return {
-        soul: fs.existsSync(path.join(dir, "SOUL.md")),
-        memory: fs.existsSync(path.join(dir, "MEMORY.md")),
-        skills: fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory(),
-      };
+      if (isExistingDir(dir)) return dir;
+    }
+    for (const name of safe) {
+      const hit = entries.find((e) => e.toLowerCase() === name.toLowerCase());
+      if (hit) return path.join(root, hit);
     }
   } catch {
-    return none;
+    return null;
   }
-  return none;
+  return null;
+}
+
+/**
+ * 只读检测本机 Bot 目录里的 SOUL.md / MEMORY.md / skills/ 是否存在（existsSync / statSync，绝不读取这些文件的内容）。
+ * 定位不到 Bot 目录时返回 null（未知），绝不上报全 false 误导成「依赖缺失」。
+ */
+export function detectBotDependencies(botsRoot, candidates, opts = {}) {
+  const dir = resolveBotHomeDir(botsRoot, candidates, opts);
+  if (!dir) return null;
+  try {
+    const skillsDir = path.join(dir, "skills");
+    return {
+      soul: fs.existsSync(path.join(dir, "SOUL.md")),
+      memory: fs.existsSync(path.join(dir, "MEMORY.md")),
+      skills: fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Bot 清单 + 每 Bot chats/items（可选 tools）。带 server 字段的远端部署一律丢弃。 */
@@ -1663,7 +1788,9 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
       ...(opts.withTools === true ? { tools: toolRows.slice(0, 100) } : {}),
       itemCounts: counts,
       items,
-      ...(opts.withDependencies === true ? { dependencies: detectBotDependencies(opts.botsRoot, [orcaBotId, botName]) } : {}),
+      ...(opts.withDependencies === true
+        ? { dependencies: detectBotDependencies(opts.botsRoot, [orcaBotId, botName], { homePaths: [...(opts.botHomePaths?.get(botName) || []), ...(opts.botHomePaths?.get(orcaBotId) || [])] }) }
+        : {}),
     });
     for (const ch of chats) {
       if (!ch?.id) continue;
@@ -1760,6 +1887,8 @@ export async function collectLocalInventory(deps = {}) {
         efforts: Array.isArray(m.efforts) ? m.efforts.map((e) => (typeof e === "string" ? e : { value: String(e.value), label: e.label ? String(e.label) : null })) : [],
         defaultEffort: typeof m.defaultEffort === "string" ? m.defaultEffort : null,
       })),
+      // 单个基座 models 探测失败：标注后服务端保留已存目录，不用这次的空数组覆盖
+      ...(mRes.ok ? {} : { modelsComplete: false }),
     });
   }
 
@@ -1837,10 +1966,12 @@ export async function collectLocalInventory(deps = {}) {
     withTools: true,
     withDependencies: true,
     botsRoot: deps.botsRoot,
+    botHomePaths: botHomePathIndex(psRes.result?.worktrees),
     folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees),
   });
   const bots = botSection.bots;
-  const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
+  normalizeWorktreeBots(worktrees, bots);
+  const sessions = mergeV3Sessions(botSection.sessions, worktreeAgentSessions(worktrees));
 
   const [autoRes, runsPage, accountRes, portsRes, orcaVersion] = await Promise.all([
     runOrca(["automations", "list", ...envLocal, "--json"], timeoutMs),
@@ -1909,8 +2040,9 @@ export async function collectLocalInventory(deps = {}) {
     runs,
     workers,
     sessions,
-    usage,
-    ports,
+    // account / ports 采集失败时省略字段并标记不完整：服务端保留上一次有效快照，不清空
+    ...(accountRes.ok === true ? { usage } : {}),
+    ...(portsRes.ok === true ? { ports } : {}),
     complete: {
       setups: setupsOk,
       worktrees: worktreesOk,
@@ -1919,6 +2051,8 @@ export async function collectLocalInventory(deps = {}) {
       automations: autoRes.ok === true,
       workers: workersOk === true,
       agents: agentsOk,
+      usage: accountRes.ok === true,
+      ports: portsRes.ok === true,
     },
     nextCache,
     nextWorkerCursors,
@@ -1974,7 +2108,8 @@ export async function collectLocalActivity(deps = {}) {
   const workers = [...stillActive, ...newlySettled];
   const nextActiveWorkerIds = stillActive.map((w) => w.dispatchId).filter((x) => typeof x === "string" && x);
 
-  const sessions = [...botSection.sessions, ...worktreeAgentSessions(worktrees)];
+  normalizeWorktreeBots(worktrees, botSection.bots);
+  const sessions = mergeV3Sessions(botSection.sessions, worktreeAgentSessions(worktrees));
   const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
   const nextCache = await readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, false);
   const orcaVersion = await collectLocalAppVersion(runOrca, envLocal, timeoutMs);
@@ -2024,6 +2159,22 @@ export async function collectPeers(deps = {}) {
   }
   return peers;
 }
+
+/**
+ * 组装 Bot 工作项回复正文。服务端不同入口用的键不一样（管理员拍板：decisionLabel + comment；BOT_LED：body / comment），
+ * 这里统一兼容 comment / body / text / message / decisionLabel / decision；全部为空时返回 ""，调用方必须拒绝而不是写空文件。
+ */
+export function composeBotItemReplyBody(p) {
+  const str = (v) => (typeof v === "string" ? v.trim() : "");
+  const label = str(p?.decisionLabel);
+  const comment = [p?.comment, p?.body, p?.text, p?.message].map(str).find(Boolean) || "";
+  if (label && comment) return comment.includes(label) ? comment : `选择方案：${label}\n\n${comment}`;
+  if (comment) return comment;
+  if (label) return `选择方案：${label}`;
+  return str(p?.decision);
+}
+
+const BOT_ITEM_STATUS_RE = /^[a-z][a-z-]{1,30}$/;
 
 /** 组装服务端 zod 契约对应的 v3 同步载荷。 */
 export function buildV3Payload(layer, sections = {}, deps = {}) {
@@ -2269,7 +2420,7 @@ export function parseForgejoRemote(remote) {
   }
 }
 
-async function createOrUpdatePullRequest({
+export async function createOrUpdatePullRequest({
   repoPath,
   remotes,
   baseBranch,
@@ -2280,15 +2431,23 @@ async function createOrUpdatePullRequest({
   fetchImpl,
   env,
   forgejoToken,
+  pushRemoteName,
 }) {
-  const ghRemote = remotes.find((r) => r.provider === "github");
-  const fgRemote = remotes.find((r) => r.provider === "forgejo");
+  // 只认本轮任务的 push 远端：fork / 多远端仓库里绝不借用其他远端（如 upstream）的平台与坐标
+  const pushRemote = pushRemoteName ? remotes.find((r) => r.name === pushRemoteName) || null : null;
+  const scoped = pushRemote ? [pushRemote] : remotes;
+  const ghRemote = scoped.find((r) => r.provider === "github");
+  const fgRemote = scoped.find((r) => r.provider === "forgejo");
 
   // 1) GitHub via `gh` CLI（所有分支参数先经安全校验，杜绝 CLI 选项注入）
   if (ghRemote) {
     const safeWorkBranch = assertSafeGitBranchName(workBranch, "工作分支");
     const safeBaseBranch = assertSafeGitBranchName(baseBranch, "基线分支");
-    const viewRes = await exec("gh", ["pr", "view", "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
+    // gh 在 fork 仓库里默认把 PR 建到 / 查到上游：所有 gh pr 调用都显式 --repo <owner/repo>（取自 push 远端）
+    const ghOwnerRepo = ownerRepoFromRemote(ghRemote);
+    if (!ghOwnerRepo) throw new Error("无法从 push 远端解析 GitHub owner/repo，已拒绝创建 PR");
+    const ghRepoSlug = `${ghOwnerRepo.owner}/${ghOwnerRepo.repo}`;
+    const viewRes = await exec("gh", ["pr", "view", "--repo", ghRepoSlug, "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
     if (viewRes.ok) {
       try {
         const pr = JSON.parse(viewRes.stdout);
@@ -2305,12 +2464,12 @@ async function createOrUpdatePullRequest({
     try {
       const createRes = await exec(
         "gh",
-        ["pr", "create", "--base", safeBaseBranch, "--head", safeWorkBranch, "--title", sanitizeOrcaText(title).slice(0, 180), "--body-file", bodyTmp.filePath],
+        ["pr", "create", "--repo", ghRepoSlug, "--base", safeBaseBranch, "--head", safeWorkBranch, "--title", sanitizeOrcaText(title).slice(0, 180), "--body-file", bodyTmp.filePath],
         30_000,
         repoPath,
       );
       if (createRes.ok) {
-        const afterView = await exec("gh", ["pr", "view", "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
+        const afterView = await exec("gh", ["pr", "view", "--repo", ghRepoSlug, "--json", "number,url,state", "--", safeWorkBranch], 20_000, repoPath);
         if (afterView.ok) {
           try {
             const pr = JSON.parse(afterView.stdout);
@@ -2383,7 +2542,7 @@ async function createOrUpdatePullRequest({
   }
 
   // 3) Generic remote fallback
-  const anyWeb = remotes.find((r) => r.webUrl)?.webUrl;
+  const anyWeb = scoped.find((r) => r.webUrl)?.webUrl;
   return {
     prNumber: null,
     prUrl: anyWeb ? sanitizeExternalUrl(`${anyWeb}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(workBranch)}`) : null,
@@ -2574,7 +2733,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     if (!showRes.ok) throw new Error(`读取 Bot Item #${itemNum} 失败：${sanitizeOrcaText(showRes.error)}`);
     const version = showRes.result?.item?.version ?? showRes.result?.version ?? 1;
 
-    const tmp = writeTempPromptFile("item-reply", sanitizeOrcaText(String(p.comment || p.decisionLabel || "同意继续")));
+    const tmp = writeTempPromptFile("item-reply", sanitizeOrcaText(composeBotItemReplyBody(p) || "同意继续"));
     try {
       const setRes = await runOrca(
         ["bot", "item", "set", itemNum, "--expected-version", String(version), "--status", "in-progress", "--comment-file", tmp.filePath, ...envArgs, "--json"],
@@ -3091,6 +3250,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
         fetchImpl,
         env,
         forgejoToken: ctxConfig.forgejoToken,
+        pushRemoteName: activeGitPath ? (p.pushRemoteName ? assertSafeRemoteName(p.pushRemoteName) : "origin") : undefined,
       });
 
       return {
@@ -3643,13 +3803,26 @@ async function v3SimpleCommand(cmd, deps) {
   }
   if (cmd.commandType === "bot_item.reply") {
     const itemUid = safeId(p.botItemUid || p.itemUid || p.uid, "botItemUid");
-    const expectedVersion = Number.isInteger(p.expectedVersion) && p.expectedVersion >= 0 ? p.expectedVersion : null;
     const label = sanitizeOrcaText(`${p.botName ? `${p.botName} ` : ""}${Number.isInteger(p.itemNumber) ? `#${p.itemNumber}` : itemUid}`).slice(0, 160);
-    const tmp = writeTempPromptFile("bot-item-reply", wrapUntrustedTaskData(String(p.body || p.text || p.message || p.decision || "")));
+    const replyBody = composeBotItemReplyBody(p);
+    if (!replyBody) throw new Error(`回复 Bot 工作项 ${label} 失败：回复正文为空，已拒绝写入空评论`);
+    const showItem = async () => {
+      const res = await deps.runOrca(["bot", "item", "show", itemUid, ...envArgs, "--json"], 20_000);
+      return res.ok ? res.result?.item ?? res.result ?? null : null;
+    };
+    // 服务端没带 expectedVersion 时先读一次当前版本，保证乐观并发始终生效
+    let expectedVersion = Number.isInteger(p.expectedVersion) && p.expectedVersion >= 0 ? p.expectedVersion : null;
+    if (expectedVersion === null) {
+      const current = await showItem();
+      if (current && Number.isInteger(current.version) && current.version >= 0) expectedVersion = current.version;
+    }
+    const status = typeof p.status === "string" && BOT_ITEM_STATUS_RE.test(p.status.trim()) ? p.status.trim() : null;
+    const tmp = writeTempPromptFile("bot-item-reply", wrapUntrustedTaskData(replyBody));
     try {
       const res = await deps.runOrca([
         "bot", "item", "set", itemUid,
         ...(expectedVersion !== null ? ["--expected-version", String(expectedVersion)] : []),
+        ...(status ? ["--status", status] : []),
         "--comment-file", tmp.filePath,
         ...envArgs, "--json",
       ], 45_000);
@@ -3660,7 +3833,15 @@ async function v3SimpleCommand(cmd, deps) {
         }
         throw new Error(`回复 Bot 工作项 ${label} 失败：${reason}`);
       }
-      return { replied: true, botItemUid: itemUid, version: typeof res.result?.version === "number" ? res.result.version : null };
+      // 回传最新工作项快照，服务端据此立即刷新 OrcaBotItem 与 Bot 活跃列表
+      const latest = (await showItem()) ?? res.result?.item ?? null;
+      const item = latest && (latest.uid || latest.id) ? normalizeV3Item({ ...latest, uid: latest.uid || itemUid }) : null;
+      return {
+        replied: true,
+        botItemUid: itemUid,
+        version: item ? item.version : typeof res.result?.version === "number" ? res.result.version : null,
+        ...(item ? { item } : {}),
+      };
     } finally {
       tmp.cleanup();
     }
@@ -4037,6 +4218,7 @@ async function enginePushAndPr(cmd, deps, cp, runtime) {
     fetchImpl: deps.fetchImpl ?? globalThis.fetch,
     env: deps.env ?? process.env,
     forgejoToken: deps.forgejoToken,
+    pushRemoteName,
   });
   cp.prNumber = pr.prNumber ?? null;
   cp.prUrl = pr.prUrl ?? null;

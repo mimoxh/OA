@@ -136,8 +136,9 @@ function SetupWorktreeTree({
           <Dot color={["working", "running"].includes(String(a.state).toLowerCase()) ? "blue" : "gray"} />
           {a.agent}{a.tool ? ` · ${a.tool}` : ""}
           {a.lastSaid && <span className="hidden max-w-[160px] truncate md:inline">{a.lastSaid}</span>}
-          {(a.sessionId || a.orcaSessionId) && (
-            <OrcaLink href={`/orca?tab=sessions&session=${a.sessionId ?? a.orcaSessionId}`} className="underline-offset-2 hover:underline">
+          {/* 只有服务端解析出真实 OA 会话行（sessionId）才给深链：原始 orcaSessionId 不是 /api/orca/sessions/[id] 的主键 */}
+          {a.sessionId && (
+            <OrcaLink href={`/orca?tab=sessions&session=${encodeURIComponent(a.sessionId)}`} className="underline-offset-2 hover:underline" data-orca-agent-session-link>
               会话
             </OrcaLink>
           )}
@@ -294,11 +295,13 @@ export function ProjectDetail({
           <Chip>{d.mergeSource}</Chip>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          {d.boundProjects.map((b) => (
+          {d.boundProjects.map((b) => (b.restricted ? (
+            <span key={b.projectId} className="text-[12px] text-ink-4" data-orca-restricted-project>{b.name}</span>
+          ) : (
             <OrcaLink key={b.projectId} href={`/pms/projects/${b.projectId}?view=orca`} className="text-[12px] text-ink-2 underline-offset-2 hover:underline">
               [{b.code}] {b.name}
             </OrcaLink>
-          ))}
+          )))}
           {d.boundProjects.length === 0 && (
             <BindProjectButtonGroup project={d} bots={bots} oaProjects={options.projects} onDone={refresh} />
           )}

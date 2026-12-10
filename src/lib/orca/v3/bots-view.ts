@@ -2,15 +2,20 @@ import type { DbClient } from "@/lib/db";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { parseBotItemsJson } from "@/lib/orca/types";
-import { cleanRequired, cleanText, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { arr, itemStatusKey, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
 
-function parseBotDependencies(raw: string | null | undefined): { soul: boolean; memory: boolean; skills: boolean } | null {
+/**
+ * Bot 依赖探测结果。Bridge 找不到 Bot 目录时上报 null（未知），与「探测到但文件不存在」的 false 严格区分；
+ * 单个字段缺失 / 非布尔同样视为未知（null），前端显示「未探测」而不是 ✗。
+ */
+export function parseBotDependencies(raw: string | null | undefined): { soul: boolean | null; memory: boolean | null; skills: boolean | null } | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!v || typeof v !== "object") return null;
-    return { soul: v.soul === true, memory: v.memory === true, skills: v.skills === true };
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    const tri = (x: unknown) => (typeof x === "boolean" ? x : null);
+    return { soul: tri(v.soul), memory: tri(v.memory), skills: tri(v.skills) };
   } catch {
     return null;
   }
@@ -30,6 +35,7 @@ async function onlineCtx(client: DbClient, instanceIds: string[]) {
 export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { hostId?: string; roleTag?: string } = {}) {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "v3_bots");
+  const access = await resolveV3Access(client, user);
   const allRows = await client.orcaBot.findMany({
     where: { ...(filters.hostId ? { hostId: filters.hostId } : {}), ...(filters.roleTag ? { roleTag: filters.roleTag } : {}) },
     include: { host: { select: { name: true, online: true } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } } },
@@ -60,8 +66,9 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     rec[itemStatusKey(g.status)] = (rec[itemStatusKey(g.status)] ?? 0) + g._count._all;
     countsByBot.set(g.botId, rec);
   }
-  const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: keys.map((b) => b.orcaBotId) }, removedAt: null }, select: { botOrcaId: true } });
-  const homeWtSet = new Set(homeWts.map((w) => w.botOrcaId));
+  // Home 工作区：worktree.botOrcaId 规范上是 Bot UUID，但旧 Bridge / 真实 `orca worktree ps` 的 wt.bot 是显示名，两者都要认。
+  const homeWts = await client.orcaWorktree.findMany({ where: { instanceId: { in: instanceIds }, botOrcaId: { in: [...new Set(keys.flatMap((b) => [b.orcaBotId, b.name]))] }, removedAt: null }, select: { instanceId: true, botOrcaId: true } });
+  const homeWtSet = new Set(homeWts.map((w) => `${w.instanceId}|${w.botOrcaId}`));
   const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
   const homeChatSet = new Set(homeChatCounts.map((x) => x.botId));
 
@@ -93,7 +100,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
         memory: botDeps?.memory ?? null,
         skills: botDeps?.skills ?? null,
         ownTools: toolsLen,
-        homeWorkspace: homeWtSet.has(b.orcaBotId),
+        homeWorkspace: homeWtSet.has(`${b.instanceId}|${b.orcaBotId}`) || homeWtSet.has(`${b.instanceId}|${b.name}`),
         homeChat: homeChatSet.has(b.id),
       },
       status: b.paused ? "paused" : instOnline ? "online" : "host_offline",
@@ -106,7 +113,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       hostOnline: b.host.online,
       chatCount: b.chatCount,
       activeItems: stripJsonHostPaths(parseBotItemsJson(b.activeItemsJson)),
-      mountedProjects: b.projectBots.map((pb) => ({ projectId: pb.project.id, projectCode: pb.project.code, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary })),
+      // 挂载的 OA 项目按当前用户的 PMS 可见范围展示；无权查看的私有项目只给脱敏占位
+      mountedProjects: b.projectBots.map((pb, index) => (canSeeOaProject(access, pb.project.id)
+        ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary, restricted: false }
+        : { projectId: `restricted:${index}`, projectCode: RESTRICTED_OA_PROJECT.code, projectName: RESTRICTED_OA_PROJECT.name, isPrimary: pb.isPrimary, restricted: true })),
     };
   });
 }

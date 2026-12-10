@@ -1038,7 +1038,7 @@ describe("B5 bridge computed completeness", () => {
       },
     });
     const inv = await collectLocalInventory({ runOrca: cli.runOrca, botsRoot: path.join(os.tmpdir(), "oa-no-such-bots-root") });
-    assert.deepEqual(inv.complete, { setups: true, worktrees: false, bots: true, items: true, automations: true, workers: true, agents: false });
+    assert.deepEqual(inv.complete, { setups: true, worktrees: false, bots: true, items: true, automations: true, workers: true, agents: false, usage: true, ports: true });
     assert.ok(peak <= 4, `并发峰值 ${peak}`);
     assert.ok(peak >= 2, "仍然是并发采集");
     assert.equal(inv.instance.installationId, "real-install-1");
@@ -1109,8 +1109,9 @@ describe("M8 bridge / Wave 2 bridge collection", () => {
       assert.equal(topic.groupName, undefined);
       assert.equal(topic.chatKind, "topic");
 
-      assert.deepEqual(detectBotDependencies(root, ["../etc", "..", "a/b", "nope"]), { soul: false, memory: false, skills: false });
-      assert.deepEqual(detectBotDependencies(path.join(root, "missing"), ["bot-1"]), { soul: false, memory: false, skills: false });
+      // 定位不到 Bot 目录 = 未知（null），不再上报全 false 误导成「依赖缺失」
+      assert.equal(detectBotDependencies(root, ["../etc", "..", "a/b", "nope"]), null);
+      assert.equal(detectBotDependencies(path.join(root, "missing"), ["bot-1"]), null);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

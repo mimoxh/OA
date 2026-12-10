@@ -16,6 +16,7 @@ import type { CockpitCtx } from "./cockpit/cockpit-context";
 import { CockpitHeader } from "./cockpit/cockpit-header";
 import { PlanPanel } from "./cockpit/plan-panel";
 import { PrPanel } from "./cockpit/pr-panel";
+import { QaReviewPanel } from "./cockpit/qa-review-panel";
 import { ConsultPanel } from "./cockpit/consult-panel";
 import { EventsTimeline } from "./cockpit/events-timeline";
 import { BotLedPanel } from "./cockpit/botled-panel";
@@ -194,6 +195,7 @@ export function TaskOrcaCockpit({
         <RecoveryBar ctx={ctx} />
         {runData.workMode === "BOT_LED" && <BotLedPanel ctx={ctx} />}
         <PlanPanel ctx={ctx} />
+        <QaReviewPanel ctx={ctx} />
         <PrPanel ctx={ctx} />
         <ConsultPanel ctx={ctx} />
         <EventsTimeline ctx={ctx} />

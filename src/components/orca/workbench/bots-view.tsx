@@ -22,7 +22,8 @@ import type { WorkbenchOptions } from "./orca-workbench";
 const ROLE_LABEL: Record<string, string> = { coordinator: "主责编排", frontend: "前端", docs: "文档", release: "发行", general: "通用" };
 
 function DepMark({ value }: { value: boolean | number | null }) {
-  if (value === null) return <span className="inline-flex items-center gap-0.5 text-ink-4"><Minus className="size-3" strokeWidth={1.75} />未上报</span>;
+  // null = Bridge 没能定位到 Bot 目录（未知），与探测到但缺失（✗）严格区分
+  if (value === null) return <span className="inline-flex items-center gap-0.5 text-ink-4" data-orca-dep-unknown><Minus className="size-3" strokeWidth={1.75} />未探测</span>;
   if (typeof value === "number") return <Mono className="text-[11px] text-ink-2">{value}</Mono>;
   return value ? <Check className="size-3 text-ink-2" strokeWidth={1.75} /> : <X className="size-3 text-ink-4" strokeWidth={1.75} />;
 }
@@ -477,7 +478,7 @@ export function BotsView({ nav, options, onMutated }: { nav: OrcaNav; options: W
                 )}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
-                <span className="inline-flex items-center gap-1">人格 <DepMark value={r.deps.soul ?? r.deps.persona} /></span>
+                <span className="inline-flex items-center gap-1">人格 <DepMark value={r.deps.soul} /></span>
                 <span className="inline-flex items-center gap-1">记忆 <DepMark value={r.deps.memory} /></span>
                 <span className="inline-flex items-center gap-1">技能 <DepMark value={r.deps.skills} /></span>
                 <span className="inline-flex items-center gap-1">自有工具 <DepMark value={r.deps.ownTools} /></span>
@@ -492,7 +493,17 @@ export function BotsView({ nav, options, onMutated }: { nav: OrcaNav; options: W
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-2" onClick={(e) => e.stopPropagation()}>
                 {r.mountedProjects.length === 0 && <span className="text-[12px] text-ink-4">未挂载到任何 OA 项目</span>}
-                {r.mountedProjects.map((mp) => (
+                {r.mountedProjects.map((mp) => (mp.restricted ? (
+                  // 无权查看的私有 OA 项目：只显示脱敏占位，不给链接
+                  <span
+                    key={mp.projectId}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11.5px] text-ink-4"
+                    data-orca-restricted-project
+                  >
+                    <span>{mp.projectName}</span>
+                    {mp.isPrimary && <Star className="size-2.5 fill-current text-ink-4" />}
+                  </span>
+                ) : (
                   <Link
                     key={mp.projectId}
                     href={`/pms/projects/${mp.projectId}?view=orca`}
@@ -502,7 +513,7 @@ export function BotsView({ nav, options, onMutated }: { nav: OrcaNav; options: W
                     <span>{mp.projectName}</span>
                     {mp.isPrimary && <Star className="size-2.5 fill-current text-ink-3" />}
                   </Link>
-                ))}
+                )))}
                 <div className="flex-1" />
                 <MountBotProjectsDialog bot={r} allBots={rows} projects={options.projects} onDone={() => { res.refresh(); onMutated(); }} />
               </div>

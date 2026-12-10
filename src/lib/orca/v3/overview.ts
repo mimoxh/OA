@@ -2,8 +2,9 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, assertOrcaMemberView, type OrcaActor } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
-import { accessibleOrcaProject, accessibleOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
-import { arr, isFailedWorkerState, normalizeItemQuestions } from "@/lib/orca/v3/view-helpers";
+import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
+import { arr, isActiveAgentState, isFailedWorkerState, normalizeItemQuestions, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
+import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
 
 export type OrcaAttentionItemDTO = {
   id: string;
@@ -115,6 +116,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
   for (const r of oaRuns) {
     if (!accessibleOaProject(access, r.projectId)) continue;
+    // orca:admin 只管理 Orca 资产：OA 任务标题 / 项目名必须再过一次该用户的 PMS 项目可见范围
+    if (!canSeeOaProject(access, r.projectId)) continue;
     attention.push({ id: `oa_task:${r.id}`, source: "oa_task", kind: r.status === "AWAITING_APPROVAL" ? "awaiting_approval" : "pr_ready", title: cleanRequired(r.task.title), projectName: r.task.project ? cleanRequired(r.task.project.name) : undefined, createdAt: r.updatedAt.toISOString(), href: `/pms/tasks/${r.taskId}` });
   }
   for (const w of waitingWorkers) {
@@ -160,7 +163,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       const branches = arr(st.unpushedBranchesJson).map(String).filter(Boolean);
       if (!branches.length) continue;
       const wtRows = await client.orcaWorktree.findMany({ where: { hostSetupId: st.id, isArchived: false, removedAt: null }, select: { agentsJson: true }, take: 20 });
-      const activeAgent = wtRows.some((wt) => arr(wt.agentsJson).some((a) => a && typeof a === "object" && ["working", "running", "waiting-on-input", "waiting_on_input"].includes(String((a as { state?: unknown }).state ?? "").toLowerCase())));
+      const activeAgent = wtRows.some((wt) => arr(wt.agentsJson).some((a) => isActiveAgentState(readWorktreeAgent(a)?.state)));
       if (!boundRefs.has(st.projectId) && !activeAgent) continue;
       attention.push({ id: `system:unpushed:${st.id}`, source: "system", kind: "unpushed_local", title: `只在本机未推送分支：${st.project ? cleanRequired(st.project.customName || st.project.displayName) : st.displayName} @ ${st.instance.name}`, detail: branches.slice(0, 3).join("、"), projectName: st.project ? cleanRequired(st.project.customName || st.project.displayName) : undefined, instanceName: st.instance.name, createdAt: st.lastActivityAt?.toISOString() ?? st.updatedAt.toISOString(), href: `/orca?tab=projects&project=${st.projectId}`, severity: "info" });
     }
@@ -224,35 +227,27 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   for (const wt of agentWts) {
     if (activeAgents.length >= 30) break;
     for (const a of arr(wt.agentsJson)) {
-      if (!a || typeof a !== "object") continue;
-      const ao = a as { agent?: unknown; state?: unknown; tool?: unknown; lastSaid?: unknown; orcaSessionId?: unknown; sessionId?: unknown };
-      const st = String(ao.state ?? "").toLowerCase();
-      if (!["working", "running", "waiting-on-input", "waiting_on_input"].includes(st)) continue;
+      const ao = readWorktreeAgent(a);
+      if (!ao || !isActiveAgentState(ao.state)) continue;
       if (!access.admin && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
-      const orcaSid = typeof ao.orcaSessionId === "string" ? ao.orcaSessionId : null;
       activeAgents.push({
         workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,
-        agent: typeof ao.agent === "string" ? ao.agent : null, state: ao.state ?? null,
-        tool: access.admin ? (typeof ao.tool === "string" ? ao.tool : null) : null,
-        lastSaid: access.admin ? cleanText(typeof ao.lastSaid === "string" ? ao.lastSaid : null) ?? null : null,
+        agent: ao.agent, state: ao.state,
+        tool: access.admin ? ao.tool : null,
+        lastSaid: access.admin ? cleanText(ao.lastSaid) ?? null : null,
         instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
         orcaProjectId: wt.hostSetup?.projectId ?? null,
         projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
-        orcaSessionId: access.admin ? orcaSid : null, sessionId: null,
+        orcaSessionId: access.admin ? ao.orcaSessionId : null, sessionId: null,
         updatedAt: wt.lastActivityAt?.toISOString() ?? wt.updatedAt.toISOString(),
       });
       if (activeAgents.length >= 30) break;
     }
   }
-  // orcaSessionId -> OrcaSession.id 深链
-  const orcaSids = activeAgents.map((a) => (a as { orcaSessionId?: string | null }).orcaSessionId).filter((x): x is string => !!x);
-  if (orcaSids.length) {
-    const sessRows = await client.orcaSession.findMany({ where: { orcaSessionId: { in: orcaSids } }, select: { id: true, orcaSessionId: true } });
-    const sessByOrca = new Map(sessRows.map((x) => [x.orcaSessionId, x.id]));
-    for (const a of activeAgents as { orcaSessionId?: string | null; sessionId?: string | null }[]) {
-      if (a.orcaSessionId && sessByOrca.has(a.orcaSessionId)) a.sessionId = sessByOrca.get(a.orcaSessionId)!;
-    }
-  }
+  // (instanceId, orcaSessionId) -> OrcaSession.id 深链；无匹配行时保持 null，前端不渲染链接
+  const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
+  const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
+  for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
 
   const countsOut = {
     ...counts,

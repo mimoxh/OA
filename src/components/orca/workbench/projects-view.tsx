@@ -49,6 +49,8 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
   return (
     <div className="space-y-4" data-orca-projects-view>
       <div className="flex flex-wrap items-center gap-2">
+        {/* 5 项分类在 390px 视口放不下：自身横向滚动，绝不撑宽页面 */}
+        <div className="max-w-full overflow-x-auto" data-orca-project-categories>
         <SegmentedControl
           options={[
             { value: "all", label: "全部", count: counts.all },
@@ -60,6 +62,7 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
           value={category}
           onChange={setCategory}
         />
+        </div>
         <Select value={instanceId} onChange={(e) => setInstanceId(e.target.value)} className="w-36">
           <option value="">全部主机</option>
           {instances.map(([id, name]) => (
@@ -81,15 +84,15 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
           const cat = PROJECT_CATEGORY_META[r.category] ?? { label: r.category, color: "gray" as const };
           return (
             <div key={r.id} className="oa-row-hover cursor-pointer px-3 py-2.5" onClick={() => go({ tab: "projects", project: r.id })} data-orca-project-row>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                <StateDot color={cat.color} />
-                <div className="min-w-0 flex-1">
-                  <span className="max-w-full truncate text-[13.5px] font-medium text-ink" title={r.displayName}>{r.displayName}</span>
-                  {r.aliases.length > 0 && <span className="ml-2 text-[12px] text-ink-4">{r.aliases.join(" / ")}</span>}
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+                <div className="flex min-w-0 flex-1 basis-[180px] items-center gap-2">
+                  <StateDot color={cat.color} />
+                  <span className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink" title={r.displayName} data-orca-project-title>{r.displayName}</span>
+                  {r.aliases.length > 0 && <span className="hidden min-w-0 max-w-[40%] shrink truncate text-[12px] text-ink-4 sm:block">{r.aliases.join(" / ")}</span>}
+                  <span className="shrink-0 text-[12px] text-ink-3" data-orca-project-category>{cat.label}</span>
                 </div>
-                <span className="text-[12px] text-ink-3">{cat.label}</span>
                 <span className="min-w-0 max-w-[150px] truncate text-[12px] text-ink-3" title={r.remote.summary}>{r.remote.summary}</span>
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex shrink-0 items-center gap-1">
                   {r.instances.map((i) => (
                     <Dot key={i.id} color={!i.online ? "gray" : i.dirExists ? "green" : "orange"} />
                   ))}
@@ -98,11 +101,13 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
               </div>
               <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-5" onClick={(e) => e.stopPropagation()}>
                 {r.boundProjects.length > 0 ? (
-                  r.boundProjects.map((b) => (
+                  r.boundProjects.map((b) => (b.restricted ? (
+                    <span key={b.projectId} className="text-[12px] text-ink-4" data-orca-restricted-project>{b.name}</span>
+                  ) : (
                     <OrcaLink key={b.projectId} href={`/pms/projects/${b.projectId}?view=orca`} className="text-[12px] text-ink-2 underline-offset-2 hover:underline">
                       [{b.code}] {b.name}
                     </OrcaLink>
-                  ))
+                  )))
                 ) : (
                   <BindProjectButtonGroup project={r} bots={botsRes.data ?? []} oaProjects={options.projects} onDone={() => { res.refresh(); onMutated(); }} />
                 )}

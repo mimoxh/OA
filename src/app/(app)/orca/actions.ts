@@ -27,7 +27,7 @@ import {
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
 import { reorganizeLegacyViews } from "@/lib/orca/v3/legacy-fold";
-import { assertCanApproveOrMergeOrcaTask, OrcaPluginError } from "@/lib/orca/guard";
+import { assertCanApproveOrMergeOrcaTask, assertOrcaPluginEnabled, assertOrcaTaskAccess, OrcaPluginError } from "@/lib/orca/guard";
 import { enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import {
   convertSessionToTask,
@@ -236,6 +236,8 @@ export async function dispatchTaskToOrcaAction(input: DispatchTaskToOrcaInput) {
 /** BOT_LED 工作项拍板回复（与 /api/orca/tasks/[taskId]/item-reply 同一服务链路，version 乐观锁）。 */
 export async function replyTaskBotItemAction(taskId: string, input: { answer?: string; optionLabel?: string; version: number }) {
   return runAction("pms:view", async (user) => {
+    await assertOrcaPluginEnabled(db);
+    await assertOrcaTaskAccess(db, user, taskId, "bot_item_reply");
     const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } } } });
     if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
     await assertCanApproveOrMergeOrcaTask(db, user, run.task, "bot_item_reply");
@@ -254,6 +256,8 @@ export async function replyTaskBotItemAction(taskId: string, input: { answer?: s
 /** 单步续跑 / 残留工作区清理（与 /api/orca/tasks/[taskId]/recover 同一服务链路）。 */
 export async function recoverOrcaRunAction(taskId: string, action: "retry_step" | "cleanup_worktree") {
   return runAction("pms:view", async (user) => {
+    await assertOrcaPluginEnabled(db);
+    await assertOrcaTaskAccess(db, user, taskId, `orca_recover_${action}`);
     const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true } } } });
     if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
     await assertCanApproveOrMergeOrcaTask(db, user, run.task, `orca_recover_${action}`);

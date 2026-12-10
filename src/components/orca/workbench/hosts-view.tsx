@@ -105,14 +105,14 @@ function AgentModelList({ agents }: { agents?: unknown[] }) {
       {open && (
         <div className="mt-1 space-y-1">
           {list.map((a, idx) => {
-            const agent = a as { name?: string; models?: unknown[] };
+            const agent = a as { id?: string; name?: string | null; models?: unknown[] };
             const models = Array.isArray(agent.models) ? agent.models : [];
             return (
               <div key={idx} className="flex flex-wrap items-center gap-x-2 text-[12px] text-ink-2">
-                <Mono className="text-[11px] text-ink">{agent.name ?? "agent"}</Mono>
+                <Mono className="text-[11px] text-ink">{agent.name ?? agent.id ?? "agent"}</Mono>
                 <span className="text-ink-4">{models.length} 个模型</span>
                 {models.slice(0, 6).map((m, mi) => (
-                  <Mono key={mi} className="text-[10.5px] text-ink-3">{typeof m === "string" ? m : (m as { name?: string }).name ?? "model"}</Mono>
+                  <Mono key={mi} className="text-[10.5px] text-ink-3">{modelDisplayName(m)}</Mono>
                 ))}
               </div>
             );
@@ -123,19 +123,36 @@ function AgentModelList({ agents }: { agents?: unknown[] }) {
   );
 }
 
+/** 模型显示名：Bridge 上报的是 { id, label }，旧数据可能是 name 或裸字符串。 */
+function modelDisplayName(m: unknown): string {
+  if (typeof m === "string") return m || "model";
+  const row = (m ?? {}) as { label?: string | null; name?: string | null; id?: string | null };
+  return row.label || row.name || row.id || "model";
+}
+
+/** 配额重置时间：兼容 ISO 字符串与毫秒 / 秒时间戳。 */
+function resetIso(v: string | number | null | undefined): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  const d = new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 function ProviderUsageList({ usage }: { usage?: unknown[] }) {
   const list = Array.isArray(usage) ? usage : [];
   if (list.length === 0) return null;
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-5 text-[11.5px] text-ink-3" data-orca-provider-usage>
       {list.map((u, idx) => {
-        const row = u as { provider?: string; sessionPercent?: number; weeklyPercent?: number; resetsAt?: string };
+        const row = u as { provider?: string; sessionPercent?: number | null; weeklyPercent?: number | null; sessionResetsAt?: string | number | null; weeklyResetsAt?: string | number | null; resetsAt?: string | number | null };
+        const sessionReset = resetIso(row.sessionResetsAt ?? row.resetsAt);
+        const weeklyReset = resetIso(row.weeklyResetsAt ?? (row.sessionResetsAt ? null : row.resetsAt));
         return (
           <span key={idx} className="inline-flex items-center gap-1.5">
             <span className="text-ink-2">{row.provider ?? "provider"}</span>
             {typeof row.sessionPercent === "number" && <Mono>会话 {row.sessionPercent}%</Mono>}
             {typeof row.weeklyPercent === "number" && <Mono>周 {row.weeklyPercent}%</Mono>}
-            {row.resetsAt && <span className="text-ink-4">{fmtRelative(row.resetsAt)}重置</span>}
+            {sessionReset && <span className="text-ink-4" data-orca-usage-session-reset>会话 {fmtRelative(sessionReset)}重置</span>}
+            {weeklyReset && weeklyReset !== sessionReset && <span className="text-ink-4" data-orca-usage-weekly-reset>周 {fmtRelative(weeklyReset)}重置</span>}
           </span>
         );
       })}

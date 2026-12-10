@@ -1,4 +1,5 @@
 /** Orca v3 BOT_LED：Bot 工作项与 OA 任务研发运行的双向同步。 */
+import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import type { DbClient } from "@/lib/db";
@@ -154,6 +155,9 @@ export async function enqueueBotItemReply(client: DbClient, input: {
   if (!run?.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
   const instanceId = run.assignedBot.instanceId;
   if (!instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址的 v3 实例");
+  // 带上最新 version 做乐观并发；needs-you 事项被答复后恢复推进
+  const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, select: { version: true, status: true, number: true } });
+  const text = input.text.slice(0, 4000);
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: "",
     targetInstanceId: instanceId,
@@ -164,12 +168,16 @@ export async function enqueueBotItemReply(client: DbClient, input: {
     payload: {
       runId: run.id,
       taskId: run.taskId,
+      botId: run.assignedBotId,
       orcaBotId: run.assignedBot.orcaBotId,
       botName: run.assignedBot.name,
       botItemUid: run.botItemUid,
-      itemNumber: run.botItemNumber ?? undefined,
+      itemNumber: run.botItemNumber ?? item?.number ?? undefined,
+      ...(item ? { expectedVersion: item.version } : {}),
+      ...(item && itemStatusKey(item.status) === "needs_you" ? { status: "in-progress" } : {}),
       decision: input.decision,
-      body: input.text.slice(0, 4000),
+      comment: text,
+      body: text,
     },
     requestedById: input.userId,
     wakeFetch: input.wakeFetch,

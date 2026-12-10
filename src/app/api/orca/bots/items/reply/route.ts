@@ -1,28 +1,22 @@
 import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/auth/dal";
-import { assertOrcaPluginEnabled, orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
+import { orcaErrorResponse } from "@/lib/orca/guard";
+import { readOrcaJsonBody, requireOrcaRouteUser } from "@/lib/orca/route-guard";
 import { replyOrcaBotItem } from "@/lib/orca/session-chat";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    await assertOrcaPluginEnabled(db);
-    const user = await getCurrentUser();
-    if (!user) throw new OrcaPluginError(401, "unauthorized", "请先登录");
-    let body: { botId?: string; itemNumber?: number; itemUid?: string; decisionLabel?: string; comment?: string } = {};
-    try {
-      body = (await req.json()) as typeof body;
-    } catch {
-      throw new OrcaPluginError(400, "invalid_json", "请求体不是合法的 JSON");
-    }
+    const user = await requireOrcaRouteUser("admin", "reply_bot_item");
+    const body = await readOrcaJsonBody(req);
     const res = await replyOrcaBotItem(db, user, {
-      botId: body.botId ?? "",
+      botId: typeof body.botId === "string" ? body.botId : "",
       itemNumber: Number(body.itemNumber),
-      itemUid: body.itemUid,
-      decisionLabel: body.decisionLabel,
-      comment: body.comment,
+      itemUid: typeof body.itemUid === "string" ? body.itemUid : undefined,
+      decisionLabel: typeof body.decisionLabel === "string" ? body.decisionLabel : undefined,
+      comment: typeof body.comment === "string" ? body.comment : undefined,
+      version: typeof body.version === "number" ? body.version : undefined,
     });
     return Response.json({ ok: true, ...res }, { status: 200, headers: { "Cache-Control": "no-store" } });
   } catch (err) {

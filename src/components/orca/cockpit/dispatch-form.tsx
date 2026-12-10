@@ -7,7 +7,7 @@ import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import { TaskOrcaConfigBar, defaultOrcaDraftConfig } from "@/components/orca/task-orca-assign-bar";
 import { Button } from "@/components/ui/button";
-import { Field, Input, Select } from "@/components/ui/input";
+import { Field, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 
 export function CockpitDispatchForm({
@@ -92,13 +92,6 @@ export function CockpitDispatchForm({
             onChange={setConfig}
             disabled={pending}
           />
-          <Field label="补充验收要求（可选）">
-            <Input
-              value={config.acceptanceNotes}
-              onChange={(e) => setConfig({ ...config, acceptanceNotes: e.target.value })}
-              placeholder="自动携带本任务云文档与参考附件，此处可补充特殊验收约束…"
-            />
-          </Field>
           <div className="flex justify-end gap-2">
             <Button size="sm" onClick={() => setDispatchOpen(false)}>
               取消

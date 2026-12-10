@@ -1,17 +1,34 @@
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { hasOrcaAdmin, type OrcaActor } from "@/lib/orca/guard";
+import { hasOrcaAdmin, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { stripHostPaths } from "@/lib/orca/redact";
 
 export type V3Access = {
   admin: boolean;
   projectIds: Set<string> | null;
   orcaProjectIds: Set<string> | null;
+  /**
+   * 当前用户按 PMS 数据范围可见的 OA 项目 id；null 表示不限（仅超级管理员）。
+   * orca:admin 只代表可管理 Orca 仓库资产，关联展示 OA 项目 / 任务时必须再按此集合过滤。
+   */
+  oaVisibleProjectIds: Set<string> | null;
 };
+
+/** 无权查看的私有 OA 项目在绑定标识处的统一脱敏占位。 */
+export const RESTRICTED_OA_PROJECT = { restricted: true as const, name: "受限私有项目", code: null };
+
+async function resolveOaVisibleProjectIds(client: DbClient, user: OrcaActor): Promise<Set<string> | null> {
+  if (isOrcaSuperAdmin(user)) return null;
+  if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return new Set();
+  const scope = await projectScopeWhere(client, user);
+  const rows = await client.project.findMany({ where: scope, select: { id: true } });
+  return new Set(rows.map((r) => r.id));
+}
 
 /** v3 成员投影访问范围：admin 全量；member 仅限其可见 OA 项目绑定到的逻辑 OrcaProject。 */
 export async function resolveV3Access(client: DbClient, user: OrcaActor): Promise<V3Access> {
-  if (hasOrcaAdmin(user)) return { admin: true, projectIds: null, orcaProjectIds: null };
+  const oaVisibleProjectIds = await resolveOaVisibleProjectIds(client, user);
+  if (hasOrcaAdmin(user)) return { admin: true, projectIds: null, orcaProjectIds: null, oaVisibleProjectIds };
   const scope = await projectScopeWhere(client, user);
   const rows = await client.projectOrcaBinding.findMany({
     where: { project: scope },
@@ -22,7 +39,14 @@ export async function resolveV3Access(client: DbClient, user: OrcaActor): Promis
     admin: false,
     projectIds: new Set([...rows.map((r) => r.projectId), ...shared.map((r) => r.sharedProjectId).filter((x): x is string => !!x)]),
     orcaProjectIds: new Set(rows.map((r) => r.orcaProjectRefId).filter((x): x is string => !!x)),
+    oaVisibleProjectIds,
   };
+}
+
+/** OA 侧 Project / Task 元数据（名称、编码、任务标题）是否可向当前用户展示：与是否持有 orca:admin 无关。 */
+export function canSeeOaProject(access: Pick<V3Access, "oaVisibleProjectIds">, projectId: string | null | undefined): boolean {
+  if (!projectId) return false;
+  return access.oaVisibleProjectIds === null || access.oaVisibleProjectIds.has(projectId);
 }
 
 export function cleanText(value: string | null | undefined): string | null {
@@ -47,20 +71,26 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const projectIds = access.projectIds ?? new Set<string>();
   const orcaProjectIds = access.orcaProjectIds ?? new Set<string>();
   if (!projectIds.size) return [];
-  const [setups, linkedRuns, sessions] = await Promise.all([
+  const workerSessionOrcaIds = rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x);
+  // TaskOrcaRun.plan/dev/qaSessionId 存的是 OA OrcaSession.id 主键：先把 worker 的 orcaSessionId 解析成行 id 再比对。
+  const workerSessionRows = workerSessionOrcaIds.length
+    ? await client.orcaSession.findMany({ where: { orcaSessionId: { in: workerSessionOrcaIds } }, select: { id: true, orcaSessionId: true, sharedProjectId: true } })
+    : [];
+  const sessionRowIds = workerSessionRows.map((s) => s.id);
+  const [setups, linkedRuns] = await Promise.all([
     client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) } }, select: { id: true, projectId: true } }),
     client.taskOrcaRun.findMany({ where: { projectId: { in: [...projectIds] }, OR: [
       { remoteDispatchId: { in: rows.map((w) => w.dispatchId) } },
-      { devSessionId: { in: rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x) } },
-      { qaSessionId: { in: rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x) } },
-      { planSessionId: { in: rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x) } },
+      { devSessionId: { in: sessionRowIds } },
+      { qaSessionId: { in: sessionRowIds } },
+      { planSessionId: { in: sessionRowIds } },
     ] }, select: { remoteDispatchId: true, devSessionId: true, qaSessionId: true, planSessionId: true } }),
-    client.orcaSession.findMany({ where: { orcaSessionId: { in: rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x) }, sharedProjectId: { in: [...projectIds] } }, select: { orcaSessionId: true } }),
   ]);
   const setupOk = new Set(setups.filter((s) => s.projectId && orcaProjectIds.has(s.projectId)).map((s) => s.id));
   const dispatchOk = new Set(linkedRuns.map((r) => r.remoteDispatchId).filter((x): x is string => !!x));
-  const runSessionOk = new Set(linkedRuns.flatMap((r) => [r.devSessionId, r.qaSessionId, r.planSessionId]).filter((x): x is string => !!x));
-  const sharedSessionOk = new Set(sessions.map((s) => s.orcaSessionId));
+  const runSessionRowIds = new Set(linkedRuns.flatMap((r) => [r.devSessionId, r.qaSessionId, r.planSessionId]).filter((x): x is string => !!x));
+  const runSessionOk = new Set(workerSessionRows.filter((s) => runSessionRowIds.has(s.id)).map((s) => s.orcaSessionId));
+  const sharedSessionOk = new Set(workerSessionRows.filter((s) => s.sharedProjectId && projectIds.has(s.sharedProjectId)).map((s) => s.orcaSessionId));
   return rows.filter((w) => {
     const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || (w.orcaSessionId && runSessionOk.has(w.orcaSessionId))));
     const shared = !!(w.orcaSessionId && sharedSessionOk.has(w.orcaSessionId));

@@ -302,6 +302,9 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
       if (!setup || setup.instanceId !== targetInstance.id) {
         throw new OrcaPluginError(409, "host_setup_missing", "指令指定的执行主机检出不存在或不属于目标实例");
       }
+      if (setup.removedAt) {
+        throw new OrcaPluginError(409, "host_setup_removed", "指令指定的执行主机检出已被移除，已拒绝入队");
+      }
     }
     if (!setup && orcaRepoId) {
       setup = await client.orcaHostSetup.findFirst({ where: { instanceId: targetInstance.id, orcaRepoId } });
@@ -476,13 +479,23 @@ export async function claimOrcaCommands(
       checkpoint = null;
     }
 
+    // 指令带权威 targetInstanceId 时，下发给执行机的主机信息一律取该实例自己的 legacy host，
+    // 不采信入队时写入的 hostId（历史指令可能记的是绑定默认仓所在机）。
+    let claimHost = cand.host;
+    if (cand.targetInstanceId) {
+      const inst = await client.orcaInstance.findUnique({ where: { id: cand.targetInstanceId }, select: { legacyHostId: true } });
+      if (inst?.legacyHostId && inst.legacyHostId !== cand.hostId) {
+        claimHost = await client.orcaHost.findUnique({ where: { id: inst.legacyHostId }, select: { id: true, orcaHostId: true, name: true, kind: true } }) ?? cand.host;
+      }
+    }
+
     claimed.push({
       id: cand.id,
       nodeId: cand.nodeId,
-      hostId: cand.hostId,
-      orcaHostId: cand.host?.orcaHostId ?? null,
-      hostName: cand.host?.name ?? null,
-      hostKind: cand.host?.kind ?? null,
+      hostId: claimHost?.id ?? cand.hostId,
+      orcaHostId: claimHost?.orcaHostId ?? null,
+      hostName: claimHost?.name ?? null,
+      hostKind: claimHost?.kind ?? null,
       projectId: cand.projectId,
       taskId: cand.taskId,
       sessionId: cand.sessionId,
@@ -793,6 +806,8 @@ export async function upsertIncrementalSession(
   host: { id: string; hostKey: string },
   input: IncrementalSessionPayload,
   now = new Date(),
+  // 服务端权威归属（绝不来自桥端载荷）：指令目标实例
+  attribution: { instanceId?: string | null } = {},
 ): Promise<{ id: string; orcaSessionId: string }> {
   const sessionKey = `${host.hostKey}:${input.orcaSessionId}`;
   let botId = input.botId ?? null;
@@ -811,7 +826,9 @@ export async function upsertIncrementalSession(
   const cleanAsked = sanitizeOrcaOptional(input.lastAsked)?.slice(0, 2000) ?? null;
   const cleanSaid = sanitizeOrcaOptional(input.lastSaid)?.slice(0, 2000) ?? null;
 
-  const existing = await client.orcaSession.findUnique({ where: { sessionKey }, select: { id: true, sharedProjectId: true } });
+  const existing = await client.orcaSession.findUnique({ where: { sessionKey }, select: { id: true, sharedProjectId: true, instanceId: true, sessionKind: true, isHomeChat: true, botId: true, messageCount: true } });
+  // 已是 Bot 对话 / 主页会话的行，绝不被增量回写里的 workspace_agent / worker_dispatch 视角降级
+  const keepKind = !!existing && (existing.sessionKind === "bot_chat" || existing.isHomeChat) && input.sessionKind !== "bot_chat";
 
   const row = await client.orcaSession.upsert({
     where: { sessionKey },
@@ -835,9 +852,11 @@ export async function upsertIncrementalSession(
       // 仅对任务/项目显式产生的研发会话自动共享到所属项目；已存在的私人会话绝不自动覆盖 sharedProjectId
       sharedProjectId: input.sharedProjectId ?? null,
       sharedAt: input.sharedProjectId ? now : null,
+      instanceId: attribution.instanceId ?? null,
     },
     update: {
-      ...(input.sessionKind ? { sessionKind: input.sessionKind } : {}),
+      ...(input.sessionKind && !keepKind ? { sessionKind: input.sessionKind } : {}),
+      ...(attribution.instanceId && !existing?.instanceId ? { instanceId: attribution.instanceId } : {}),
       ...(botId ? { botId } : {}),
       ...(input.repoId ? { repoId: input.repoId } : {}),
       ...(cleanWorktree ? { worktreeName: cleanWorktree } : {}),
@@ -859,6 +878,37 @@ export async function upsertIncrementalSession(
   }
 
   return { id: row.id, orcaSessionId: row.orcaSessionId };
+}
+
+/**
+ * 指令产生的研发会话应落在哪台主机：严格按指令目标实例（cmd.targetInstanceId，缺省回退 run.targetInstanceId）解析
+ * 其 legacy host（hostKey）与 instanceId；只有纯 v2 无实例数据时才回退 cmd.host。
+ * repoId 同样取执行 Setup 在该实例上的 legacy 仓，避免把会话挂到另一台机器的仓库行上。
+ */
+export async function resolveCommandSessionHome(
+  client: DbClient,
+  cmd: { targetInstanceId?: string | null; host: { id: string; hostKey: string } | null },
+  run?: { targetInstanceId?: string | null; targetHostSetupId?: string | null; targetRepoId?: string | null } | null,
+): Promise<{ host: { id: string; hostKey: string } | null; instanceId: string | null; repoId: string | null }> {
+  const instanceId = cmd.targetInstanceId ?? run?.targetInstanceId ?? null;
+  let host = cmd.host;
+  let repoId = run?.targetRepoId ?? null;
+  if (instanceId) {
+    const instance = await client.orcaInstance.findUnique({ where: { id: instanceId }, select: { legacyHostId: true } });
+    if (instance?.legacyHostId && instance.legacyHostId !== cmd.host?.id) {
+      const row = await client.orcaHost.findUnique({ where: { id: instance.legacyHostId }, select: { id: true, hostKey: true } });
+      if (row) host = row;
+    }
+    if (run?.targetHostSetupId) {
+      const setup = await client.orcaHostSetup.findUnique({ where: { id: run.targetHostSetupId }, select: { instanceId: true, legacyRepoId: true } });
+      if (setup && setup.instanceId === instanceId) repoId = setup.legacyRepoId ?? null;
+    }
+    if (repoId && host) {
+      const repo = await client.orcaRepo.findUnique({ where: { id: repoId }, select: { hostId: true } });
+      if (repo && repo.hostId !== host.id) repoId = null;
+    }
+  }
+  return { host, instanceId, repoId };
 }
 
 /** 递归净化任意 JSON 结果中的敏感凭据与宿主机路径 */

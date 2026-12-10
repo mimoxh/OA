@@ -8,7 +8,7 @@
  */
 import type { StatusMeta } from "@/lib/labels";
 import { redactOptional, redactSecrets } from "./redact";
-import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
+import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -95,6 +95,7 @@ export const ORCA_QA_VERDICT_META: Record<string, StatusMeta> = {
   PASS: { label: "QA 一次通过", color: "green" },
   FIXED_AFTER_BLOCK: { label: "QA 挑刺修复后通过", color: "blue" },
   SKIPPED: { label: "未开启独立 QA", color: "gray" },
+  NEEDS_REVIEW: { label: "QA 待人工复核", color: "yellow" },
 };
 
 export const ORCA_COMMAND_TYPES = [
@@ -888,7 +889,8 @@ export function remoteHostLabel(remote: OrcaRemote): string | null {
 }
 
 export function projectRepoForMember(r: RawRepoRecord): SafeRepoDTO {
-  const safeRemotes = parseRemotesJson(r.remotesJson).map((remote) => ({ name: remote.name, provider: remote.provider, hostLabel: remoteHostLabel(remote) }));
+  const safeRemotes = parseRemotesJson(r.remotesJson).map((remote) => ({ name: remote.name, provider: remote.provider, // 成员投影只给平台标识（GitHub / 内网 Git），绝不输出内网主机名 / IP
+    hostLabel: memberRemoteHostLabel(remoteHostLabel(remote)) }));
   return {
     id: r.id,
     repoKey: r.repoKey,

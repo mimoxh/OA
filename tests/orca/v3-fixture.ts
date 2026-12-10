@@ -730,3 +730,172 @@ export function buildV3Payloads() {
     },
   };
 }
+
+// ── Wave 4：Windows 真机（MimoDesktop）回放得到的真实形状。内容全为合成文本，只保留「形状」事实 ──
+// 1) ~/.orca/bots/ 下的目录名是 slug，不是 Bot id，也不是显示名（3/4 是中文名 Bot）；
+// 2) `orca worktree ps` 的 wt.bot 是显示名，bots[].id 才是 UUID；Bot Home 工作区带 botHome: true 与真实 path；
+// 3) Bot 主页会话与其 Home 工作区里的 agent 共用同一个 orcaSessionId；
+// 4) 本机执行的 Worker / Item Link 的 host 字段是字面量 "local"。
+
+export const REAL_BOT_NAMES = {
+  mimo: "Mimo",
+  docs: "文档维护",
+  release: "发行说明",
+  frontend: "前端工程师",
+} as const;
+
+export const REAL_BOT_HOME_SLUGS = {
+  mimo: "mimo",
+  docs: "docs-upkeep",
+  release: "release-notes",
+  frontend: "bot",
+} as const;
+
+export type RealBotKey = keyof typeof REAL_BOT_IDS;
+export const REAL_BOT_KEYS = Object.keys(REAL_BOT_IDS) as RealBotKey[];
+
+export const realHomeSessionId = (key: RealBotKey) => `real-home-${REAL_BOT_HOME_SLUGS[key]}`;
+export const realTopicSessionId = (key: RealBotKey) => `real-topic-${REAL_BOT_HOME_SLUGS[key]}`;
+export const REAL_LOCAL_DISPATCH_ID = "real-dispatch-local-1";
+export const REAL_LOCAL_ITEM_UID = "real-item-local-1";
+
+/** 真实 slug 目录的文件布局（由测试用 fs 落到临时目录）。frontend 故意缺 MEMORY.md，证明探测的是真实文件而不是恒 true。 */
+export function realBotHomeLayout(): { slug: string; botJson: { id: string; name: string }; files: string[]; dirs: string[] }[] {
+  return REAL_BOT_KEYS.map((key) => ({
+    slug: REAL_BOT_HOME_SLUGS[key],
+    botJson: { id: REAL_BOT_IDS[key], name: REAL_BOT_NAMES[key] },
+    files: key === "frontend" ? ["SOUL.md"] : ["SOUL.md", "MEMORY.md"],
+    dirs: key === "release" ? [] : ["skills"],
+  }));
+}
+
+/** 真实 `orca` CLI 各子命令的返回形状（worktree ps / bot list / bot chats / item list / worker-list …）。 */
+export function realShapeCliResults(opts: { installationId: string; botsRoot: string; joinPath: (...parts: string[]) => string }) {
+  const botHomeWorktrees = REAL_BOT_KEYS.map((key) => ({
+    worktreeId: `bot-home::${REAL_BOT_HOME_SLUGS[key]}`,
+    worktreeInstanceId: `bot-home-inst-${REAL_BOT_HOME_SLUGS[key]}`,
+    workspaceKind: "folder-workspace",
+    displayName: REAL_BOT_NAMES[key],
+    // 真实字段：wt.bot 是显示名（不是 UUID），wt.botHome === true，wt.path 是 slug 目录
+    bot: REAL_BOT_NAMES[key],
+    botHome: true,
+    path: opts.joinPath(opts.botsRoot, REAL_BOT_HOME_SLUGS[key]),
+    agents: [{ orcaSessionId: realHomeSessionId(key), agentType: "codex", state: "idle", conversationName: null, taskTitle: null, toolName: null, lastAssistantMessage: null }],
+  }));
+  return {
+    worktreePs: {
+      installationId: opts.installationId,
+      worktrees: [
+        {
+          worktreeId: "real-repo-oa::main",
+          worktreeInstanceId: "real-oa-main-inst",
+          displayName: "OA",
+          repoId: "real-repo-oa",
+          branch: "refs/heads/main",
+          agents: [
+            { orcaSessionId: "real-oa-agent-1", agentType: "codex", state: "working", taskTitle: "合成：修复同步", toolName: "shell", lastAssistantMessage: "合成：正在跑测试" },
+            // 真机第 5 对碰撞：一个 topic 会话同时出现在 Bot chats 与工作区 agent 里
+            { orcaSessionId: realTopicSessionId("mimo"), agentType: "codex", state: "idle", taskTitle: null, toolName: null, lastAssistantMessage: null },
+          ],
+        },
+        ...botHomeWorktrees,
+      ],
+    },
+    botList: { bots: REAL_BOT_KEYS.map((key) => ({ id: REAL_BOT_IDS[key], name: REAL_BOT_NAMES[key], agent: "codex", specialty: `合成职责 ${key}`, paused: false })) },
+    botChats: (botName: string) => {
+      const key = REAL_BOT_KEYS.find((k) => REAL_BOT_NAMES[k] === botName);
+      if (!key) return { chats: [] };
+      return {
+        chats: [
+          { id: realHomeSessionId(key), title: `${botName} 主页`, home: true, self: true, closed: false, lastAsked: "合成提问", lastSaid: "合成回答", lastActivityAt: "2026-12-09T10:00:00.000Z" },
+          { id: realTopicSessionId(key), title: `${botName} 合成话题`, home: false, self: false, closed: false, lastAsked: "合成话题提问", lastSaid: "合成话题回答", lastActivityAt: "2026-12-09T09:00:00.000Z" },
+        ],
+      };
+    },
+    botItems: (botName: string) => (botName === REAL_BOT_NAMES.mimo
+      ? { items: [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "worker", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }] }
+      : { items: [] }),
+    workerList: { workers: [{ dispatchId: REAL_LOCAL_DISPATCH_ID, workerState: "running", dispatchStatus: "dispatched", host: "local", title: "合成本机 Worker", agent: "codex", worktreeId: "real-repo-oa::main" }] },
+  };
+}
+
+/**
+ * 修复前的 Bridge 3.1.0 实际上传的 inventory 形状（服务端必须对它保持防御）：
+ * - sessions 里同一 orcaSessionId 先是 bot_chat（主页 / 有正文 / 带 orcaBotId），后面跟一条空的 workspace_agent；
+ * - worktrees[].botOrcaId 是 Bot 显示名；
+ * - workers[].executorHostLabel 与 item link 的 host 都是 "local"；
+ * - 找不到 Bot 目录时 dependencies 被误报成全 false。
+ */
+export function buildRealShapeLegacyBridgePayload(installationId: string) {
+  const bots = REAL_BOT_KEYS.map((key) => ({
+    orcaBotId: REAL_BOT_IDS[key],
+    name: REAL_BOT_NAMES[key],
+    agent: "codex",
+    specialty: `合成职责 ${key}`,
+    paused: false,
+    chatCount: 2,
+    tools: [],
+    itemCounts: {},
+    dependencies: key === "mimo" ? { soul: true, memory: true, skills: true } : { soul: false, memory: false, skills: false },
+    items: key === "mimo"
+      ? [{ uid: REAL_LOCAL_ITEM_UID, number: 91, title: "合成：本机执行的工作项", status: "in-progress", version: 2, links: [{ kind: "worker", ref: REAL_LOCAL_DISPATCH_ID, title: "合成本机 Worker", state: "running", agent: "codex", host: "local" }] }]
+      : [],
+  }));
+  const botSessions = REAL_BOT_KEYS.flatMap((key) => [
+    {
+      orcaSessionId: realHomeSessionId(key), sessionKind: "bot_chat" as const, orcaBotId: REAL_BOT_IDS[key], agent: "codex",
+      title: `${REAL_BOT_NAMES[key]} 主页`, state: "waiting" as const, isHomeChat: true, chatKind: "home",
+      lastAsked: "合成提问", lastSaid: "合成回答", lastActivityAt: "2026-12-09T10:00:00.000Z", messageCount: 3,
+      entries: [
+        { seq: 0, kind: "message" as const, role: "user" as const, content: "合成提问" },
+        { seq: 1, kind: "message" as const, role: "assistant" as const, content: "合成回答" },
+        { seq: 2, kind: "message" as const, role: "user" as const, content: "合成追问" },
+      ],
+    },
+    {
+      orcaSessionId: realTopicSessionId(key), sessionKind: "bot_chat" as const, orcaBotId: REAL_BOT_IDS[key], agent: "codex",
+      title: `${REAL_BOT_NAMES[key]} 合成话题`, state: "waiting" as const, isHomeChat: false, chatKind: "topic",
+      lastAsked: "合成话题提问", lastSaid: "合成话题回答", lastActivityAt: "2026-12-09T09:00:00.000Z", messageCount: 0,
+    },
+  ]);
+  // 同 orcaSessionId 的空 workspace_agent 行：4 个 Bot 的 Home 会话 + 1 个 topic，共 5 对碰撞
+  const collidingAgentSessions = [
+    ...REAL_BOT_KEYS.map((key) => ({
+      orcaSessionId: realHomeSessionId(key), sessionKind: "workspace_agent" as const, orcaBotId: null,
+      workspaceKey: `folder:bot-home-inst-${REAL_BOT_HOME_SLUGS[key]}`, worktreeName: REAL_BOT_NAMES[key], agent: "codex",
+      title: REAL_BOT_NAMES[key], state: "waiting" as const, isHomeChat: false, lastSaid: null, lastActivityAt: "2026-12-09T10:00:00.000Z",
+    })),
+    {
+      orcaSessionId: realTopicSessionId("mimo"), sessionKind: "workspace_agent" as const, orcaBotId: null,
+      workspaceKey: "worktree:real-oa-main-inst", worktreeName: "OA", agent: "codex",
+      title: "OA", state: "waiting" as const, isHomeChat: false, lastSaid: null, lastActivityAt: "2026-12-09T09:00:00.000Z",
+    },
+  ];
+  return {
+    protocolVersion: 3 as const,
+    bridgeVersion: "3.1.0",
+    platform: "win32",
+    syncedAt: "2026-12-09T10:05:00.000Z",
+    layer: "inventory" as const,
+    instance: { installationId, runtimeId: `runtime-${installationId}`, name: "MimoDesktop", platform: "win32", agents: AGENTS },
+    complete: { setups: true, worktrees: true, bots: true, items: true, automations: true, workers: true, agents: true },
+    peers: [],
+    setups: [],
+    worktrees: [
+      { workspaceKey: "worktree:real-oa-main-inst", kind: "git", name: "OA", branch: "main", isMain: true, isArchived: false, agents: [{ orcaSessionId: "real-oa-agent-1", agentType: "codex", state: "working", taskTitle: "合成：修复同步", toolName: "shell", lastAssistantMessage: "合成：正在跑测试" }] },
+      ...REAL_BOT_KEYS.map((key) => ({
+        workspaceKey: `folder:bot-home-inst-${REAL_BOT_HOME_SLUGS[key]}`, kind: "folder-workspace", name: REAL_BOT_NAMES[key], isMain: false, isArchived: false,
+        // 修复前：botOrcaId 是显示名
+        botOrcaId: REAL_BOT_NAMES[key],
+        agents: [{ orcaSessionId: realHomeSessionId(key), agentType: "codex", state: "idle" }],
+      })),
+    ],
+    bots,
+    automations: [],
+    runs: [],
+    workers: [{ dispatchId: REAL_LOCAL_DISPATCH_ID, workerState: "running", dispatchStatus: "dispatched", executorHostLabel: "local", workspaceKey: "worktree:real-oa-main-inst", title: "合成本机 Worker", agent: "codex" }],
+    sessions: [...botSessions, ...collidingAgentSessions],
+    usage: [],
+    ports: [],
+  };
+}

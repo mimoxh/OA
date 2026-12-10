@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/auth/dal";
-import { assertCanApproveOrMergeOrcaTask, assertOrcaPluginEnabled, orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
+import { orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
+import { readOrcaJsonBody, requireOrcaRouteUser } from "@/lib/orca/route-guard";
+import { assertCanApproveOrMergeOrcaTask } from "@/lib/orca/guard";
 import { enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import { z } from "zod";
 
@@ -16,19 +17,18 @@ const bodySchema = z.object({
 /** E11：BOT_LED 工作项拍板回复，乐观版本号防并发覆盖。 */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: string }> }) {
   try {
-    await assertOrcaPluginEnabled(db);
-    const user = await getCurrentUser();
-    if (!user) throw new OrcaPluginError(401, "unauthorized", "请先登录");
     const { taskId } = await ctx.params;
-    const body = await req.json().catch(() => null);
-    const parsed = bodySchema.safeParse(body);
+    // 鉴权全部先于请求体解析：PMS 启用 + 任务可见 + 拍板权限
+    const user = await requireOrcaRouteUser("member", "bot_item_reply", { taskId });
+    const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } } } });
+    if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
+    await assertCanApproveOrMergeOrcaTask(db, user, run.task, "bot_item_reply");
+
+    const parsed = bodySchema.safeParse(await readOrcaJsonBody(req));
     if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "参数不正确");
     const v = parsed.data;
     if (!v.answer && !v.optionLabel) throw new OrcaPluginError(400, "invalid_payload", "answer 与 optionLabel 至少提供一个");
 
-    const run = await db.taskOrcaRun.findUnique({ where: { taskId }, include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true } } } });
-    if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
-    await assertCanApproveOrMergeOrcaTask(db, user, run.task, "bot_item_reply");
     if (!run.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
     const item = await db.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, select: { version: true } });
     if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不存在");
@@ -36,7 +36,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: st
 
     const text = v.optionLabel ? `选择：${v.optionLabel}${v.answer ? `\n${v.answer}` : ""}` : v.answer!;
     const res = await enqueueBotItemReply(db, { runId: run.id, userId: user.id, decision: "feedback", text });
-    return Response.json(res);
+    return Response.json(res, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return orcaErrorResponse(err);
   }
