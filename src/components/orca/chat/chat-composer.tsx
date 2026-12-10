@@ -129,7 +129,7 @@ export function ChatComposer({
   if (detail.state === "closed" || !detail.canReply) {
     return (
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[12px] text-ink-3 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[12px] text-ink-3 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]"
         data-orca-chat-closed-footer
       >
         <span className="inline-flex items-center gap-1.5 text-ink-4">
@@ -158,7 +158,7 @@ export function ChatComposer({
 
   return (
     <div
-      className="border-t border-line bg-panel-soft/40 px-3.5 py-2.5 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]"
+      className="shrink-0 border-t border-line bg-panel-soft/40 px-3.5 py-2.5 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]"
       data-orca-chat-composer
     >
       {/* 主机离线排队提示 */}

@@ -78,9 +78,9 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 function canonicalProviderId(raw: string): string {
   const trimmed = raw.trim();
+  const kebab = trimmed.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
   const lower = trimmed.toLowerCase();
-  if (PROVIDER_ALIASES[lower]) return PROVIDER_ALIASES[lower];
-  return lower.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+  return PROVIDER_ALIASES[lower] ?? PROVIDER_ALIASES[kebab] ?? kebab;
 }
 
 function providerLabel(canonical: string): string {
@@ -250,11 +250,35 @@ export function aggregateUsageFromInstances(
       continue;
     }
 
-    // 同提供商下按 accountKey 合并；无 accountKey 老数据按 sessionResetsAt + weeklyResetsAt 合并
+    // 同提供商下按 accountKey 合并；无 accountKey 的旧 Bridge（3.2.0）行若与某唯一 accountKey 的
+    // 非空 sessionResetsAt + weeklyResetsAt 精确相同，自动归并入该账号行并累计主机数。
+    const resetPairOf = (r: NormalizedRow): string | null =>
+      r.sessionResetsAt && r.weeklyResetsAt ? `${r.sessionResetsAt}|${r.weeklyResetsAt}` : null;
+    const acctKeysByResetPair = new Map<string, Set<string>>();
+    for (const r of activeRows) {
+      if (!r.accountKey) continue;
+      const pair = resetPairOf(r);
+      if (!pair) continue;
+      let set = acctKeysByResetPair.get(pair);
+      if (!set) {
+        set = new Set<string>();
+        acctKeysByResetPair.set(pair, set);
+      }
+      set.add(r.accountKey);
+    }
+
     const groups = new Map<string, { rows: NormalizedRow[]; hosts: Set<string>; latest: NormalizedRow }>();
     for (const r of activeRows) {
-      const dedupeKey = r.accountKey
-        ? `acct:${r.accountKey}`
+      let resolvedAccountKey = r.accountKey;
+      if (!resolvedAccountKey) {
+        const pair = resetPairOf(r);
+        const candidates = pair ? acctKeysByResetPair.get(pair) : undefined;
+        if (candidates && candidates.size === 1) {
+          resolvedAccountKey = [...candidates][0];
+        }
+      }
+      const dedupeKey = resolvedAccountKey
+        ? `acct:${resolvedAccountKey}`
         : r.sessionResetsAt || r.weeklyResetsAt
           ? `resets:${r.sessionResetsAt ?? ""}|${r.weeklyResetsAt ?? ""}`
           : `inst:${r.instanceId}`;
@@ -301,9 +325,10 @@ export function aggregateUsageFromInstances(
       }
 
       const stale = !latest.updatedAt || now.getTime() - latest.updatedAt.getTime() > STALE_THRESHOLD_MS;
+      const planType = latest.planType ?? group.rows.find((x) => x.planType)?.planType ?? null;
       accounts.push({
         key: `${provider}:${idx}`,
-        planType: latest.planType,
+        planType,
         hosts: [...group.hosts].sort(),
         windows,
         buckets: latest.buckets,

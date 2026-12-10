@@ -42,7 +42,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { assertSafeGitBranchName, sanitizeOrcaText } from "./redact";
+import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import {
   BOT_ROLE_TAGS,
   normalizeBotRoleTag,
@@ -544,7 +544,7 @@ export async function getSessionDetail(
             status: { in: ["QUEUED", "CLAIMED", "RUNNING"] },
           },
           orderBy: { createdAt: "desc" },
-          select: { id: true, status: true, phase: true, createdAt: true },
+          select: { id: true, status: true, checkpointJson: true, createdAt: true },
         })
       : Promise.resolve(null),
   ]);
@@ -607,8 +607,28 @@ export async function getSessionDetail(
   const outbox = outboxRows.map((c) => {
     let text = "";
     try {
-      const payload = JSON.parse(c.payloadJson) as { messageText?: unknown; message?: unknown; text?: unknown };
-      text = sanitizeOrcaText(String(payload.messageText ?? payload.message ?? payload.text ?? "")).slice(0, 4000);
+      const payload = JSON.parse(c.payloadJson) as {
+        instruction?: unknown;
+        taskIds?: unknown;
+        messageText?: unknown;
+        message?: unknown;
+        text?: unknown;
+      };
+      if (typeof payload.instruction === "string" && payload.instruction.trim()) {
+        text = sanitizeOrcaText(payload.instruction.trim()).slice(0, 4000);
+      } else {
+        const taskCount = Array.isArray(payload.taskIds)
+          ? payload.taskIds.filter((id) => typeof id === "string" && id.trim()).length
+          : 0;
+        if (taskCount > 0) {
+          text = `已附带 ${taskCount} 项 OA 任务上下文`;
+        } else {
+          const raw = String(payload.messageText ?? payload.message ?? payload.text ?? "");
+          const fenceIdx = raw.indexOf("--- OA 任务上下文");
+          const stripped = fenceIdx >= 0 ? raw.slice(0, fenceIdx).trim() : raw.trim();
+          text = sanitizeOrcaText(stripped || (fenceIdx >= 0 ? "已附带 OA 任务上下文" : raw)).slice(0, 4000);
+        }
+      }
     } catch { text = ""; }
     const st = c.status === "SUCCEEDED" ? "delivered" : c.status === "RUNNING" ? "running" : c.status === "FAILED" || c.status === "CANCELED" ? "failed" : "queued";
     return { id: c.id, text, status: st as "queued" | "running" | "delivered" | "failed", error: c.errorMessage ? sanitizeOrcaText(c.errorMessage).slice(0, 500) : null, createdAt: c.createdAt.toISOString() };
@@ -713,6 +733,14 @@ export async function getSessionDetail(
     }
   }
 
+  const pendingStatusText = (() => {
+    if (!pendingCmd?.checkpointJson) return null;
+    const cp = safeJsonObject(pendingCmd.checkpointJson);
+    if (!cp || typeof cp.statusText !== "string") return null;
+    const cleaned = sanitizeOrcaOptional(cp.statusText.trim());
+    return cleaned ? cleaned.slice(0, 120) : null;
+  })();
+
   return {
     ...mapSessionSummary(s),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
@@ -725,7 +753,7 @@ export async function getSessionDetail(
     canReply: isAdmin && s.state !== "closed",
     hostOnline,
     pendingCommand: pendingCmd
-      ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingCmd.phase ?? null, createdAt: pendingCmd.createdAt.toISOString() }
+      ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingStatusText, createdAt: pendingCmd.createdAt.toISOString() }
       : null,
     items: sessionItems,
     linkedTasks,

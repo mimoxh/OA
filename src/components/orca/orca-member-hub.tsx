@@ -155,8 +155,8 @@ function MemberAttentionRow({ item }: { item: OrcaAttentionItem }) {
     );
   }
 
-  // BOT_LED 或关联任务的 Bot 待拍板：成员仅在具备拍板权（任务创建人/项目管理员）时可提交，其余只读
-  const canAnswer = Boolean(item.oaTask?.canDecide);
+  // BOT_LED 或关联任务的 Bot 待拍板：成员仅在具备拍板权（任务创建人/项目管理员/独立任务负责人）时可提交，其余只读
+  const canAnswer = Boolean(item.oaTask?.canDecide ?? item.linkedTask?.canDecide);
   const taskId = item.oaTask?.taskId ?? item.linkedTask?.taskId ?? null;
   const botMeta = item.oaTask?.botItem ?? item.botItem ?? null;
 

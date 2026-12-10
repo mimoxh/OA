@@ -200,7 +200,7 @@ export function ChatStream({
       )}
 
       {/* 对话流正文 */}
-      <div className="min-h-[150px] flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 sm:px-4 lg:min-h-[150px] lg:py-3.5">
         <SessionStreamEntries
           detail={detail}
           optimistic={optimistic}
@@ -216,7 +216,7 @@ export function ChatStream({
         <div
           className={cn(
             "shrink-0 border-t border-line bg-panel-soft/60 px-3.5",
-            decisionCollapsed ? "py-2" : "max-h-[36%] overflow-y-auto py-2.5",
+            decisionCollapsed ? "py-2" : "max-h-[min(32dvh,188px)] overflow-y-auto py-2 lg:max-h-[36%] lg:py-2.5",
           )}
           data-orca-chat-pinned-decision
         >

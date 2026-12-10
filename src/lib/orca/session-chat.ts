@@ -918,6 +918,7 @@ export async function handleSessionOrItemCommandProgress(
   },
 ) {
   const payload = safeJsonObject(cmd.payloadJson) ?? {};
+  let publishedSessionId: string | null = null;
   if (input.session && cmd.host) {
     const upserted = await upsertIncrementalSession(client, cmd.host, {
       ...input.session,
@@ -925,6 +926,18 @@ export async function handleSessionOrItemCommandProgress(
     });
     const shared = payload.mode === "im_thread" && typeof payload.projectId === "string" ? payload.projectId : null;
     await publishSessionUpdated(client, upserted.id, input.session.state ?? "working", shared);
+    publishedSessionId = upserted.id;
+  }
+
+  // Bot 会话工具进度（如 Bridge 3.5.0「正在执行：<工具名>」）推送实时刷新事件
+  if (input.statusText && cmd.sessionId && cmd.sessionId !== publishedSessionId) {
+    const sess = await client.orcaSession.findUnique({
+      where: { id: cmd.sessionId },
+      select: { id: true, state: true, sharedProjectId: true, sessionKind: true },
+    });
+    if (sess && sess.sessionKind === "bot_chat") {
+      await publishSessionUpdated(client, sess.id, sess.state, sess.sharedProjectId);
+    }
   }
 
   // 若为项目群 @OrcaBot 话题，刷新 #74 思考气泡阶段文案

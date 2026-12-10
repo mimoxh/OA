@@ -384,7 +384,7 @@ export function TaskOrcaCockpit({
       <div className="min-w-0 divide-y divide-line">
         <RecoveryBar ctx={ctx} />
         {runData.workMode === "BOT_LED" && <BotLedPanel ctx={ctx} />}
-        <PlanPanel ctx={ctx} />
+        {runData.workMode !== "BOT_LED" && <PlanPanel ctx={ctx} />}
         <QaReviewPanel ctx={ctx} />
         <PrPanel ctx={ctx} />
         <ConsultPanel ctx={ctx} />

@@ -14,7 +14,7 @@ import {
 } from "./commands";
 import { OrcaPluginError } from "./guard";
 import { sanitizeOrcaOptional, sanitizeOrcaText, stripForbiddenBridgePayloadKeys } from "./redact";
-import { sanitizeWorktreeId } from "./types";
+import { safeJsonObject, sanitizeWorktreeId } from "./types";
 import {
   handleSessionOrItemCommandComplete,
   handleSessionOrItemCommandFail,
@@ -87,6 +87,11 @@ export async function reportBridgeCommandProgress(
   const now = opts.now ?? new Date();
   const leaseUntil = await touchCommandLease(client, node, cmd.id, { leaseMs: v.leaseMs ?? DEFAULT_COMMAND_LEASE_MS, now });
 
+  const cleanStatusText =
+    typeof v.statusText === "string" && v.statusText.trim()
+      ? sanitizeOrcaOptional(v.statusText.trim())?.slice(0, 120) ?? null
+      : null;
+
   const checkpointClean = v.checkpoint === undefined ? undefined : stripForbiddenBridgePayloadKeys(redactJsonValue(v.checkpoint ?? null));
   const checkpointJson = checkpointClean === undefined ? undefined : JSON.stringify(checkpointClean);
   if (checkpointJson !== undefined && Buffer.byteLength(checkpointJson, "utf8") > 32 * 1024) {
@@ -116,7 +121,20 @@ export async function reportBridgeCommandProgress(
     }
   }
 
-  if (v.phase !== undefined || checkpointJson !== undefined) {
+  // 将人类可读的进度文案（如 Bridge 3.5.0「正在执行：<工具名>」）合并持久化进 OrcaCommand.checkpointJson，
+  // 务必保留已有的 requestId / roundToken 等幂等字段，且不污染未携带 checkpoint 时的 taskOrcaRun.checkpointJson。
+  if (cleanStatusText) {
+    const baseObj =
+      storedCheckpointJson !== undefined
+        ? (safeJsonObject(storedCheckpointJson) ?? {})
+        : (safeJsonObject(cmd.checkpointJson) ?? {});
+    const mergedJson = JSON.stringify({ ...baseObj, statusText: cleanStatusText });
+    if (Buffer.byteLength(mergedJson, "utf8") <= 32 * 1024) {
+      storedCheckpointJson = mergedJson;
+    }
+  }
+
+  if (v.phase !== undefined || storedCheckpointJson !== undefined) {
     await client.orcaCommand.update({
       where: { id: cmd.id },
       data: {

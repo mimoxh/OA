@@ -46,6 +46,7 @@ import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
 import { canShowOrcaNavEntry, hasOrcaAdmin } from "@/lib/orca/guard";
+import { countOrcaAttention } from "@/lib/orca/v3/overview";
 
 function greeting(h: number) {
   if (h < 6) return "夜深了";
@@ -336,13 +337,9 @@ export default async function WorkPage() {
   ]);
   const orcaMetric = showOrca
     ? hasOrcaAdmin(user)
-      ? await Promise.all([
-          db.orcaBotItem.count({ where: { status: { in: ["needs_you", "needs-you", "needs_input", "needs-input"] } } }),
-          db.taskOrcaRun.count({ where: { status: { in: ["AWAITING_APPROVAL", "PR_READY"] } } }),
-        ]).then(([pendingItems, pendingRuns]) => ({
-          value: pendingItems + pendingRuns,
-          hint: "待拍板与待合并事项",
-        }))
+      ? await countOrcaAttention(db, user)
+          .then((n) => ({ value: n, hint: "待拍板与待合并事项" }))
+          .catch(() => ({ value: 0, hint: "待拍板与待合并事项" }))
       : await db.project
           .count({ where: { AND: [pmsScope, { orcaBindings: { some: {} } }] } })
           .then((n) => ({ value: n, hint: "已绑定 Orca 的可见项目" }))

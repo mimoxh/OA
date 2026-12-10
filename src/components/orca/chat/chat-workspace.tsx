@@ -347,7 +347,7 @@ export function ChatWorkspace({
             />
           </div>
         ) : (
-          <div className="flex h-[calc(100dvh-228px)] min-h-[420px] flex-col overflow-hidden rounded-[10px] border border-line bg-canvas">
+          <div className="flex h-[calc(100dvh-268px)] min-h-[440px] flex-col overflow-hidden rounded-[10px] border border-line bg-canvas">
             <ChatStream
               sessionId={sessionId}
               detail={detail}

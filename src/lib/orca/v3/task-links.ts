@@ -9,7 +9,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import { getTaskHref } from "@/lib/pms/links";
-import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
 import {
   assertCanApproveOrMergeOrcaTask,
@@ -307,15 +307,19 @@ export async function backfillTaskLinksForCommand(
   return updated;
 }
 
-/** 取消一条轻量任务关联（仅 orca:admin 或该任务的拍板权限人）。 */
+/** 取消一条轻量任务关联（仅 orca:admin 或该任务的拍板权限人，且任务必须对当前用户可见）。 */
 export async function unlinkOrcaTaskLink(client: DbClient, user: OrcaActor, linkId: string): Promise<{ deleted: true }> {
   await assertOrcaPluginEnabled(client);
   const row = await client.orcaTaskLink.findUnique({
     where: { id: linkId },
-    include: { task: { select: { id: true, projectId: true, reporterId: true } } },
+    include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true } } },
   });
   if (!row) throw new OrcaPluginError(404, "not_found", "任务关联不存在");
-  if (!hasOrcaAdmin(user)) {
+  if (hasOrcaAdmin(user)) {
+    if (!hasPmsView(user) || !(await isPmsAppEnabled(client)) || !(await canViewTask(client, user, row.task.id))) {
+      throw new OrcaPluginError(404, "not_found", "任务关联不存在");
+    }
+  } else {
     await assertCanApproveOrMergeOrcaTask(client, user, row.task, "unlink_orca_task");
   }
   await client.orcaTaskLink.delete({ where: { id: row.id } });
@@ -331,13 +335,15 @@ export async function listOrcaLinksForTask(
   user: OrcaActor,
   taskId: string,
 ): Promise<TaskOrcaLinkDTO[]> {
+  if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
   const isAdmin = hasOrcaAdmin(user);
   const access = await resolveV3Access(client, user);
-  const task = await client.task.findUnique({
-    where: { id: taskId },
-    select: { id: true, projectId: true, reporterId: true },
+  const visibleWhere = await taskVisibleWhere(client, user);
+  const task = await client.task.findFirst({
+    where: { AND: [{ id: taskId }, visibleWhere] },
+    select: { id: true, projectId: true, reporterId: true, assigneeId: true },
   });
-  if (!task) return [];
+  if (!task || (task.projectId && !canSeeOaProject(access, task.projectId))) return [];
   const canDecide = await canApproveOrMergeOrcaTask(client, user, task);
 
   const [links, run] = await Promise.all([
@@ -413,7 +419,7 @@ export async function listOrcaLinksForTask(
       statusKey,
       version: it.version,
       decision: statusKey === "needs_you" ? normalizeDecision(it.questionJson) : null,
-      canDecide: isAdmin || canDecide,
+      canDecide,
     };
   };
 

@@ -112,18 +112,32 @@ export async function assertOrcaDispatch(client: DbClient, user: OrcaActor, reso
 
 /**
  * 拍板与合并高危权限铁律：
- * 仅「超级管理员 || 该项目的项目管理员（canManageProject）|| 该任务创建人（task.reporterId === user.id）」且具备 pms:view 与 Orca 任务权限时允许执行。
+ * - 项目任务：仅「超级管理员 || 该项目的项目管理员（canManageProject）|| 该任务创建人（task.reporterId === user.id）」；
+ * - 独立任务（projectId === null）：在满足任务可见前提下，允许「超级管理员 || 任务创建人（reporterId）|| 任务负责人（assigneeId）」；
+ * - 以上均需满足 Orca 插件启用、PMS 应用启用、具备 pms:view 与 Orca 任务权限且任务对当前用户可见。
  */
 export async function canApproveOrMergeOrcaTask(
   client: DbClient,
   user: OrcaActor,
-  task: { id?: string; projectId: string | null; reporterId: string },
+  task: { id?: string; projectId: string | null; reporterId: string; assigneeId?: string | null },
 ): Promise<boolean> {
-  if (!task.projectId) return false;
-  // PMS 应用停用或任务对当前用户不可见时，任何身份（含超管 / 创建人）都不得拍板
+  // 插件停用、PMS 应用停用或任务对当前用户不可见时，任何身份（含超管 / 创建人）都不得拍板
+  if (!(await isOrcaPluginEnabled(client))) return false;
   if (!(await isPmsAppEnabled(client))) return false;
   if (!hasPmsView(user) || !hasAnyOrcaTaskPermission(user)) return false;
   if (task.id && !(await canViewTask(client, user, task.id))) return false;
+
+  if (!task.projectId) {
+    if (isOrcaSuperAdmin(user)) return true;
+    if (task.reporterId === user.id) return true;
+    if (task.assigneeId && task.assigneeId === user.id) return true;
+    if (task.id && task.assigneeId === undefined) {
+      const row = await client.task.findUnique({ where: { id: task.id }, select: { assigneeId: true } });
+      if (row?.assigneeId === user.id) return true;
+    }
+    return false;
+  }
+
   if (isOrcaSuperAdmin(user)) return true;
   if (task.reporterId === user.id) return true;
   return canManageProject(user, task.projectId, client);
@@ -132,7 +146,7 @@ export async function canApproveOrMergeOrcaTask(
 export async function assertCanApproveOrMergeOrcaTask(
   client: DbClient,
   user: OrcaActor,
-  task: { id: string; projectId: string | null; reporterId: string },
+  task: { id: string; projectId: string | null; reporterId: string; assigneeId?: string | null },
   actionName: string,
 ): Promise<void> {
   const allowed = await canApproveOrMergeOrcaTask(client, user, task);

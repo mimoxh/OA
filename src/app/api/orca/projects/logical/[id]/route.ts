@@ -1,4 +1,4 @@
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
@@ -11,3 +11,12 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
     return Response.json(await getLogicalProject(db, user, (await ctx.params).id), { headers: { "Cache-Control": "no-store" } });
   } catch (err) { return orcaErrorResponse(err); }
 }
+
+function retiredMethodNotFound() {
+  return NextResponse.json({ error: "not_found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+}
+
+export async function POST() { return retiredMethodNotFound(); }
+export async function PUT() { return retiredMethodNotFound(); }
+export async function PATCH() { return retiredMethodNotFound(); }
+export async function DELETE() { return retiredMethodNotFound(); }

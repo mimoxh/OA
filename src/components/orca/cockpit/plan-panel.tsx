@@ -61,6 +61,8 @@ export function PlanPanel({ ctx }: { ctx: CockpitCtx }) {
     extraFeedback: note || null,
   });
 
+  if (runData.workMode === "BOT_LED") return null;
+
   return (
     <>
       {(shownSpec || shownPlan || activeQuestions.length > 0) && (
