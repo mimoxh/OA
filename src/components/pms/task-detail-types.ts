@@ -80,4 +80,6 @@ export type TaskDetailData = {
   orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
   /** v4 轻量 Orca Bot 会话 / 事项关联（独立任务与项目任务均支持，对普通成员隐藏未共享会话详情） */
   orcaLinks?: TaskOrcaLinkDTO[];
+  /** 当前用户是否具备将本任务轻量「交给 Orca Bot」的权限（插件启用且具备 orca:admin） */
+  canOrcaHandoff?: boolean;
 };

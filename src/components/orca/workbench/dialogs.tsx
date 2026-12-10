@@ -3,12 +3,9 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
+import { Checkbox, Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
-import {
-  bindLogicalProjectAction,
-  startBotTopicAction,
-} from "@/app/(app)/orca/actions";
+import { bindLogicalProjectAction } from "@/app/(app)/orca/actions";
 import type { LogicalSetupRow, BotRow } from "@/lib/orca/v3/dto";
 
 /** 同步建 OA 项目 / 绑定现有项目（同一对话框 create|bind 两态）。 */
@@ -190,104 +187,6 @@ export function BindLogicalProjectDialog({
               ))}
             </div>
             {needsLead && !leadValid && <span className="text-[11.5px] text-amber-600">BOT_LED 模式必须选择一名 coordinator 主责 Bot</span>}
-          </Field>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** Bot 新开专题话题。 */
-export function NewTopicDialog({
-  botId: presetBotId,
-  botName: presetBotName,
-  instanceName,
-  projects,
-  presetProjectId,
-  onDone,
-  trigger,
-  bots,
-}: {
-  botId?: string;
-  botName?: string;
-  instanceName?: string | null;
-  projects: { id: string; code: string; name: string }[];
-  instances?: { id: string; name: string }[];
-  presetProjectId?: string;
-  presetInstanceId?: string;
-  bots?: { id: string; name: string; roleTag?: string }[];
-  onDone: () => void;
-  trigger?: React.ReactNode;
-}) {
-  const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [projectId, setProjectId] = useState(presetProjectId ?? "");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [pickedBotId, setPickedBotId] = useState(presetBotId ?? "");
-  const botId = presetBotId ?? pickedBotId;
-  const botName = presetBotName ?? bots?.find((b) => b.id === pickedBotId)?.name ?? "选择 Bot";
-
-  const submit = () => {
-    void run(
-      () =>
-        startBotTopicAction(botId, {
-          subject: subject.trim(),
-          body: body.trim(),
-          ...(projectId ? { oaProjectId: projectId } : {}),
-        }),
-      {
-        refresh: false,
-        onSuccess: (res) => {
-          const r = res as { hostOffline?: boolean; message?: string };
-          setNotice(r.message ?? (r.hostOffline ? "主机离线，话题已入队待桥端上线后执行" : "话题已入队"));
-          onDone();
-        },
-      },
-    );
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setNotice(null); }}>
-      <DialogTrigger asChild>
-        {trigger ?? <Button size="xs" variant="primary">+ 新开话题</Button>}
-      </DialogTrigger>
-      <DialogContent
-        size="sm"
-        title={`新开专题话题 · ${botName}`}
-        description={instanceName ? `将入队发往 ${instanceName}` : "将入队发往 Bot 部署主机"}
-        footer={
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-ink-3">{notice ?? ""}</span>
-            <Button variant="primary" loading={pending} disabled={!botId || !subject.trim() || !body.trim()} onClick={submit}>发起话题</Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 py-1">
-          <Field label="话题标题" required>
-            <Input value={subject} onChange={(e) => setSubject(e.target.value)} />
-          </Field>
-          <Field label="内容" required>
-            <Textarea rows={4} value={body} onChange={(e) => setBody(e.target.value)} />
-          </Field>
-          {!presetBotId && bots && bots.length > 0 && (
-            <Field label="交给哪个 Bot" required>
-              <Select value={pickedBotId} onChange={(e) => setPickedBotId(e.target.value)}>
-                <option value="">请选择…</option>
-                {bots.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}{b.roleTag ? `（${b.roleTag}）` : ""}</option>
-                ))}
-              </Select>
-            </Field>
-          )}
-          <Field label="关联项目（可选）">
-            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              <option value="">不关联</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>[{p.code}] {p.name}</option>
-              ))}
-            </Select>
           </Field>
         </div>
       </DialogContent>

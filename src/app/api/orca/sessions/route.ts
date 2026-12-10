@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
       kind: sp.get("kind") || undefined,
       scope: scope === "shared" || scope === "private" ? scope : "all",
       projectId: sp.get("projectId") || undefined,
+      orcaProjectId: sp.get("orcaProjectId") || undefined,
       limit: Number.isFinite(limit) ? limit : 40,
       offset: Number.isFinite(offset) ? offset : 0,
     });

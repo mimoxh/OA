@@ -1701,7 +1701,7 @@ export async function searchOrcaForUser(
       }),
       client.orcaSession.findMany({
         where: { OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }] },
-        select: { id: true, title: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
+        select: { id: true, botId: true, title: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
         orderBy: { lastActivityAt: "desc" },
         take: limit,
       }),
@@ -1725,7 +1725,7 @@ export async function searchOrcaForUser(
         title: s.title,
         subtitle: [s.bot?.name ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
         badge: "会话",
-        href: `/orca?tab=sessions&session=${s.id}`,
+        href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
       });
     }
   } else {

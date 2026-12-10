@@ -9,7 +9,7 @@ import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
-  botId?: string; repoId?: string; hostId?: string; instanceId?: string; kind?: string; scope?: "all"|"shared"|"private"; projectId?: string;
+  botId?: string; repoId?: string; hostId?: string; instanceId?: string; kind?: string; scope?: "all"|"shared"|"private"; projectId?: string; orcaProjectId?: string;
 };
 
 function rowText(r: { title: string; lastAsked: string | null; lastSaid: string | null }, entries: { content: string }[]) {
@@ -44,6 +44,23 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
     if (input.scope === "private") clauses.push({ sharedProjectId: null });
     if (input.projectId) clauses.push({ sharedProjectId: input.projectId });
+    if (input.orcaProjectId) {
+      const [setupRows, bindingRows] = await Promise.all([
+        client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectId, removedAt: null }, select: { id: true } }),
+        client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: input.orcaProjectId }, select: { projectId: true } }),
+      ]);
+      const setupIds = setupRows.map((s) => s.id);
+      const visibleBoundOaIds = bindingRows
+        .map((b) => b.projectId)
+        .filter((pid) => canSeeOaProject(access, pid));
+      clauses.push({
+        OR: [
+          { orcaProjectRefId: input.orcaProjectId },
+          ...(setupIds.length ? [{ hostSetupId: { in: setupIds } }] : []),
+          ...(visibleBoundOaIds.length ? [{ sharedProjectId: { in: visibleBoundOaIds } }] : []),
+        ],
+      });
+    }
   }
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });

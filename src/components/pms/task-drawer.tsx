@@ -545,8 +545,13 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
 
       <TaskOrcaCockpit
         taskId={t.id}
+        taskCode={t.code}
+        taskTitle={t.title}
+        projectId={t.projectId}
         initialRun={detail.orcaRun ?? null}
         dispatchOptions={detail.orcaDispatchOptions ?? null}
+        orcaLinks={detail.orcaLinks ?? []}
+        canHandoffToBot={Boolean(detail.canOrcaHandoff)}
       />
 
       <section className="mt-6" data-task-attachments>

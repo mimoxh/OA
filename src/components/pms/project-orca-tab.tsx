@@ -13,7 +13,7 @@ import { SessionReader } from "@/components/orca/session-reader";
 import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState, Section } from "@/components/ui/page";
 import { cn } from "@/lib/utils";
-import { LogicalCheckoutBlock, LogicalWorktreesBlock } from "./project-orca/checkouts-section";
+import { LogicalCheckoutBlock } from "./project-orca/checkouts-section";
 import { BindingPolicyDialog, PolicySummaryLine } from "./project-orca/policy-dialog";
 import { ManageProjectReposDialog } from "./project-orca/repos-dialog";
 import { BotTeamGrid, ManageProjectBotsDialog } from "./project-orca/bots-section";
@@ -42,39 +42,33 @@ export function ProjectOrcaTab({
   const [mobileShowReader, setMobileShowReader] = useState(Boolean(initialSessionId));
 
   const lps = summary.logicalProjects ?? [];
-  // legacy 兜底：仅渲染 orcaProjectRefId 为 null 的绑定（未升级到 v3 逻辑项目的旧绑定）
   const legacyBindings = summary.bindings.filter((b) => !b.orcaProjectRefId);
-  const totalWorktrees = lps.reduce((n, lp) => n + lp.worktrees.length, 0);
 
   return (
     <div className="space-y-8" data-project-orca-tab>
-      {/* 1. 代码仓库与主机检出 */}
+      {/* 1. 绑定关系（简洁只读，去掉底层主机检出运维细节） */}
       <Section
-        title={`代码仓库与主机检出（${lps.length + legacyBindings.length}）`}
+        title={`已绑定 Orca 项目（${lps.length + legacyBindings.length}）`}
         className="mt-0"
         actions={summary.canManage ? <ManageProjectReposDialog projectId={projectId} summary={summary} /> : undefined}
       >
         {lps.length === 0 && legacyBindings.length === 0 ? (
           <EmptyState
             icon={<FolderGit2 strokeWidth={1.6} />}
-            title="本项目尚未绑定 Orca 代码仓库"
-            description="管理员可点击右上角「管理绑定仓库」关联逻辑项目，关联后项目成员可查看主机检出与活跃工作区。"
+            title="本项目尚未绑定 Orca 项目"
+            description="管理员可点击右上角「管理绑定仓库」关联 Orca 项目，关联后即可与专职 Bot 联动处理任务与共享会话。"
           />
         ) : (
-          <div className="space-y-5">
+          <div className="space-y-2.5">
             {lps.map((lp) => (
               <LogicalCheckoutBlock key={lp.orcaProjectId} lp={lp} summary={summary} />
             ))}
             {legacyBindings.map((b) => (
-              <div key={b.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[9px] border border-line px-3 py-2.5" data-project-orca-repo={b.repo.displayName}>
+              <div key={b.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[9px] border border-line px-3.5 py-2.5" data-project-orca-repo={b.repo.displayName}>
                 <GitBranch className="size-3.5 shrink-0 text-ink-4" />
                 <span className="text-[13.5px] font-medium text-ink">{b.repo.displayName}</span>
-                <span className="text-[12px] text-ink-3">{b.repo.hostName}</span>
-                {b.repo.currentBranch && <span className="break-all font-mono text-[11.5px] text-ink-3">{b.repo.currentBranch}</span>}
+                {b.repo.currentBranch && <span className="break-all font-mono text-[11.5px] text-ink-3">@{b.repo.currentBranch}</span>}
                 {b.targetBranch && <span className="font-mono text-[11.5px] text-ink-4">目标 {b.targetBranch}</span>}
-                {summary.isAdmin && b.repo.localPath && (
-                  <span className="break-all font-mono text-[11px] text-ink-4">{b.repo.localPath}</span>
-                )}
                 <span className="ml-auto font-mono text-[11px] tabular-nums text-ink-4">同步 {fmtTime(b.repo.lastSyncedAt)}</span>
               </div>
             ))}
@@ -82,18 +76,7 @@ export function ProjectOrcaTab({
         )}
       </Section>
 
-      {/* 2. 工作区与活跃 Agent */}
-      {totalWorktrees > 0 && (
-        <Section title={`工作区与活跃 Agent（${totalWorktrees}）`}>
-          <div className="space-y-4">
-            {lps.map((lp) => (
-              <LogicalWorktreesBlock key={lp.orcaProjectId} lp={lp} isAdmin={summary.isAdmin} />
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {/* 3. 本项目专职 Orca Bot 团队 */}
+      {/* 2. 本项目专职 Orca Bot 团队 */}
       <Section
         title={`本项目专职 Orca Bot 团队（${summary.bots.length}）`}
         actions={summary.canManage ? <ManageProjectBotsDialog projectId={projectId} summary={summary} /> : undefined}
@@ -101,8 +84,8 @@ export function ProjectOrcaTab({
         <BotTeamGrid projectId={projectId} summary={summary} />
       </Section>
 
-      {/* 4. 本项目关联研发会话 */}
-      <Section title={`本项目关联研发会话（${summary.sharedSessions.length}）`}>
+      {/* 3. 本项目关联研发会话 */}
+      <Section title={`已共享研发会话（${summary.sharedSessions.length}）`}>
         {summary.sharedSessions.length === 0 ? (
           <div className="rounded-[10px] border border-dashed border-line-strong py-8 text-center text-[13px] text-ink-3">
             管理员尚未将 Orca 研发会话共享到此项目。
@@ -152,7 +135,7 @@ export function ProjectOrcaTab({
         )}
       </Section>
 
-      {/* 5. 项目研发策略（全员只读摘要；canManage 可编辑） */}
+      {/* 4. 项目研发策略（全员只读摘要；canManage 可编辑） */}
       {lps.some((lp) => lp.policy) && (
         <Section title="项目研发策略">
           <div className="space-y-3" data-project-orca-policy-section>

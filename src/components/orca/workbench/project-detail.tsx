@@ -1,28 +1,60 @@
 "use client";
 
+/**
+ * Orca v4 只读项目详情 + OA 任务双向联动（蓝图 §6.4）：
+ * - 顶栏：项目名、绑定 OA 项目（保留更换绑定/解绑）、项目专职 Bot（保留调整）；
+ * - 首屏核心区：「OA 任务」展示 TODO / IN_PROGRESS / REVIEW 任务与统计，支持单条「交给 Bot」、多选「批量交给 Bot」及已关联任务「打开会话」；
+ * - 次级区：「相关 Bot 会话」展示最近 5 条；
+ * - 底部默认折叠：「工作区与分支（只读）」，彻底零运维操作按钮。
+ */
 import { useMemo, useState } from "react";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  MessageSquareText,
+  Send,
+  Settings2,
+} from "lucide-react";
+import { setProjectBotsAction, unbindRepoFromProjectAction } from "@/app/(app)/orca/actions";
+import type {
+  BotRow,
+  LogicalProjectDetail as Detail,
+  LogicalProjectTasksDTO,
+  LogicalSetupRow,
+  LogicalWorktreeRow,
+  SessionListPage,
+} from "@/lib/orca/v3/dto";
+import { ITEM_BUCKET_META, PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SegmentedControl } from "@/components/ui/tabs";
-import type { BotRow, LogicalProjectDetail as Detail, LogicalSetupRow, LogicalWorktreeRow } from "@/lib/orca/v3/dto";
-import { PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
-import { Chip, ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
+import { ConfirmButton } from "@/components/ui/common";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/input";
+import { useAction } from "@/components/ui/use-action";
+import { HandoffDialog, type HandoffTaskItem } from "@/components/orca/chat/handoff-dialog";
+import { ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { useOrcaNav } from "./use-orca-nav";
-import { BindLogicalProjectDialog, NewTopicDialog } from "./dialogs";
+import { BindLogicalProjectDialog } from "./dialogs";
 import type { WorkbenchOptions } from "./orca-workbench";
 
-const STALE_MS = 14 * 24 * 3600_000;
+const PRIORITY_META: Record<string, { label: string; color: "red" | "orange" | "blue" | "gray" }> = {
+  URGENT: { label: "紧急", color: "red" },
+  HIGH: { label: "高", color: "orange" },
+  MEDIUM: { label: "中", color: "blue" },
+  LOW: { label: "低", color: "gray" },
+};
 
-function compareText(compare: LogicalSetupRow["compare"]): { text: string; color: "green" | "orange" | "red" | "gray" } | null {
-  if (!compare) return null;
-  const t = orcaCompareText(compare);
-  if (compare.relation === "same") return { text: "一致", color: "green" };
-  if (compare.relation === "ahead" || compare.relation === "behind") return { text: t ?? "", color: "orange" };
-  if (compare.relation === "diverged") return { text: "已分叉", color: "red" };
-  return { text: "对比未知", color: "gray" };
-}
+const TASK_STATUS_LABEL: Record<string, string> = {
+  TODO: "待办",
+  IN_PROGRESS: "进行中",
+  REVIEW: "待评审",
+};
 
 /** 未绑定项目时列表行与详情头共享的唯一绑定按钮组。 */
 export function BindProjectButtonGroup({
@@ -44,173 +76,195 @@ export function BindProjectButtonGroup({
   );
 }
 
-function isStaleWorktree(wt: LogicalWorktreeRow): boolean {
-  if (wt.isMain) return false;
-  if (!wt.lastActivityAt) return true;
-  return Date.now() - new Date(wt.lastActivityAt).getTime() > STALE_MS;
-}
-
-function WorktreeNode({
-  wt,
-  depth,
-  childMap,
-  showStale,
-  renderNode,
+/** 项目专职 Bot 调整弹窗（从原 bots-view.tsx 迁入，绑定在项目详情顶部）。 */
+function AdjustProjectBotsDialog({
+  oaProjectId,
+  oaProjectName,
+  bots,
+  currentBots,
+  onDone,
 }: {
-  wt: LogicalWorktreeRow;
-  depth: number;
-  childMap: Map<string, LogicalWorktreeRow[]>;
-  showStale: boolean;
-  renderNode: (wt: LogicalWorktreeRow, depth: number) => React.ReactNode;
+  oaProjectId: string;
+  oaProjectName: string;
+  bots: BotRow[];
+  currentBots: { id: string; isPrimary: boolean }[];
+  onDone: () => void;
 }) {
-  const children = childMap.get(wt.workspaceKey) ?? [];
-  const visible = children.filter((c) => showStale || !isStaleWorktree(c));
+  const { run, pending } = useAction();
+  const [open, setOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [primaryId, setPrimaryId] = useState<string | null>(null);
+
+  const init = () => {
+    const ids = currentBots.map((b) => b.id);
+    setSelectedIds(ids);
+    setPrimaryId(currentBots.find((b) => b.isPrimary)?.id ?? ids[0] ?? null);
+  };
+
+  const toggleBot = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = checked ? [...new Set([...prev, id])] : prev.filter((x) => x !== id);
+      if (!checked && primaryId === id) setPrimaryId(next[0] ?? null);
+      if (checked && !primaryId) setPrimaryId(id);
+      return next;
+    });
+  };
+
+  const save = () => {
+    void run(
+      () => setProjectBotsAction({ projectId: oaProjectId, botIds: selectedIds, primaryBotId: primaryId }),
+      {
+        success: "已更新项目专职 Bot",
+        refresh: false,
+        onSuccess: () => {
+          setOpen(false);
+          onDone();
+        },
+      },
+    );
+  };
+
   return (
-    <>
-      {renderNode(wt, depth)}
-      {visible.map((c) => (
-        <WorktreeNode key={c.workspaceKey} wt={c} depth={depth + 1} childMap={childMap} showStale={showStale} renderNode={renderNode} />
-      ))}
-    </>
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (v) init(); }}>
+      <DialogTrigger asChild>
+        <Button size="xs" variant="default" data-orca-adjust-project-bots>
+          <Settings2 className="size-3" />
+          调整
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        size="sm"
+        title={`调整项目专职 Bot · ${oaProjectName}`}
+        description="选择挂载到该 OA 项目的专职 Bot，并可指定一名主责 Bot。"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button variant="primary" loading={pending} onClick={save}>
+              保存
+            </Button>
+          </>
+        }
+      >
+        <div className="max-h-64 divide-y divide-line overflow-y-auto rounded-[8px] border border-line">
+          {bots.length === 0 && <div className="p-4 text-center text-[12px] text-ink-4">暂无可用 Bot</div>}
+          {bots.map((b) => {
+            const checked = selectedIds.includes(b.id);
+            return (
+              <div key={b.id} className="flex items-center justify-between gap-2 px-3 py-2 text-[12.5px]">
+                <Checkbox
+                  checked={checked}
+                  onChange={(e) => toggleBot(b.id, e.target.checked)}
+                  label={`${b.name}${!b.online ? "（离线）" : ""}`}
+                />
+                {checked && (
+                  <label className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+                    <input
+                      type="radio"
+                      name="proj-primary-bot"
+                      checked={primaryId === b.id}
+                      onChange={() => setPrimaryId(b.id)}
+                    />
+                    主责
+                  </label>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
-function SetupWorktreeTree({ setup }: { setup: LogicalSetupRow }) {
-  const [showStale, setShowStale] = useState(false);
-  const childMap = useMemo(() => {
-    const m = new Map<string, LogicalWorktreeRow[]>();
-    const keys = new Set(setup.worktrees.map((w) => w.workspaceKey));
-    for (const w of setup.worktrees) {
-      if (w.parentWorkspaceKey && keys.has(w.parentWorkspaceKey) && w.parentWorkspaceKey !== w.workspaceKey) {
-        const list = m.get(w.parentWorkspaceKey) ?? [];
-        list.push(w);
-        m.set(w.parentWorkspaceKey, list);
-      }
-    }
-    return m;
-  }, [setup.worktrees]);
-
-  const roots = useMemo(() => {
-    const keys = new Set(setup.worktrees.map((w) => w.workspaceKey));
-    const nonRoot = new Set([...childMap.values()].flat().map((w) => w.workspaceKey));
-    return setup.worktrees.filter((w) => w.isMain || !nonRoot.has(w.workspaceKey) || !keys.has(w.parentWorkspaceKey ?? ""));
-  }, [setup.worktrees, childMap]);
-
-  const staleCount = useMemo(() => setup.worktrees.filter((w) => isStaleWorktree(w)).length, [setup.worktrees]);
-
-  const renderNode = (wt: LogicalWorktreeRow, depth: number) => (
-    <div key={wt.workspaceKey} className="oa-row-hover flex flex-wrap items-center gap-2.5 px-3 py-2" style={{ paddingLeft: `${12 + depth * 20}px` }} data-orca-worktree-node>
-      {depth > 0 && <span className="-ml-2 mr-0 h-4 w-px bg-line-strong" />}
-      <Dot color={wt.status === "active" ? "green" : "gray"} />
-      <span className="min-w-0 max-w-[220px] truncate text-[13px] text-ink" title={wt.name}>{wt.name}</span>
-      {wt.branch && (
-        <Mono className="min-w-0 max-w-[200px] truncate break-all text-[11.5px] text-ink-3" title={`${wt.branch}${wt.headShort ? `@${wt.headShort}` : ""}`}>
-          {wt.branch}{wt.headShort ? `@${wt.headShort}` : ""}
-        </Mono>
-      )}
-      {wt.localOnly && (
-        <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-2">
-          <Dot color="orange" />
-          只在本机未推送
-        </span>
-      )}
-      {wt.agents.map((a, i) => (
-        <span key={i} className="inline-flex min-w-0 items-center gap-1 text-[11.5px] text-ink-3">
-          <Dot color={["working", "running"].includes(String(a.state).toLowerCase()) ? "blue" : "gray"} />
-          {a.agent}{a.tool ? ` · ${a.tool}` : ""}
-          {a.lastSaid && <span className="hidden max-w-[160px] truncate md:inline">{a.lastSaid}</span>}
-          {/* 只有服务端解析出真实 OA 会话行（sessionId）才给深链：原始 orcaSessionId 不是 /api/orca/sessions/[id] 的主键 */}
-          {a.sessionId && (
-            <OrcaLink href={`/orca?tab=sessions&session=${encodeURIComponent(a.sessionId)}`} className="underline-offset-2 hover:underline" data-orca-agent-session-link>
-              会话
-            </OrcaLink>
-          )}
-        </span>
-      ))}
-      {typeof wt.terminalCount === "number" && wt.terminalCount > 0 && (
-        <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3" data-orca-worktree-terminals>
-          终端 <Mono className="text-ink-2">{wt.terminalCount}</Mono>
-        </span>
-      )}
-      {(wt.ports ?? []).slice(0, 6).map((p) => (
-        <Mono
-          key={p.port}
-          className="rounded-[4px] border border-line px-1 py-px text-[11px] text-ink-2"
-          title={p.protocol && p.protocol !== "unknown" ? `${p.protocol} 端口 ${p.port}` : `端口 ${p.port}`}
-          data-orca-worktree-port
-        >
-          :{p.port}
-        </Mono>
-      ))}
-      {(wt.ports?.length ?? 0) > 6 && <Mono className="text-[11px] text-ink-3">+{(wt.ports?.length ?? 0) - 6}</Mono>}
-      {(wt.linkedPr as { url?: string } | null)?.url && (
-        <a href={(wt.linkedPr as { url: string }).url} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-ink" aria-label="PR">
-          <ExternalLink className="size-3" strokeWidth={1.75} />
-        </a>
-      )}
-      {(wt.linkedIssue as { url?: string } | null)?.url && (
-        <a href={(wt.linkedIssue as { url: string }).url} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-ink" aria-label="Issue">
-          <ExternalLink className="size-3 rotate-45" strokeWidth={1.75} />
-        </a>
-      )}
-      {wt.source?.href ? (
-        <OrcaLink href={wt.source.href} className="max-w-[180px] truncate text-[11.5px] text-ink-3 underline-offset-2 hover:underline">
-          {wt.source.label}
-        </OrcaLink>
-      ) : wt.source ? (
-        <span className="max-w-[180px] truncate text-[11.5px] text-ink-4">{wt.source.label}</span>
-      ) : null}
-    </div>
-  );
-
-  const visibleRoots = roots.filter((r) => showStale || !isStaleWorktree(r));
+/** 只读工作区与分支折叠面板（零操作按钮）。 */
+function ReadOnlyWorktreesSection({ setups }: { setups: LogicalSetupRow[] }) {
+  const [open, setOpen] = useState(false);
+  const totalWorktrees = setups.reduce((n, s) => n + s.worktrees.length, 0);
 
   return (
-    <>
-      <div className="divide-y divide-line">
-        {visibleRoots.map((r) => (
-          <WorktreeNode key={r.workspaceKey} wt={r} depth={0} childMap={childMap} showStale={showStale} renderNode={renderNode} />
-        ))}
-        {visibleRoots.length === 0 && <div className="px-3 py-3 text-[12px] text-ink-4">暂无活跃工作区</div>}
-      </div>
-      {staleCount > 0 && (
-        <div className="border-t border-line px-3 py-1.5">
-          <Button size="xs" variant="ghost" onClick={() => setShowStale((v) => !v)}>
-            {showStale ? "收起长期不活跃工作区" : `显示 ${staleCount} 个长期不活跃工作区`}
-          </Button>
+    <section className="border-t border-line pt-4" data-orca-readonly-worktrees>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="oa-row-hover inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 text-[13px] font-medium text-ink-2 hover:text-ink"
+        data-orca-readonly-worktrees-toggle
+      >
+        {open ? <ChevronDown className="size-3.5 text-ink-3" /> : <ChevronRight className="size-3.5 text-ink-3" />}
+        <span>工作区与分支（只读）</span>
+        <Mono className="text-[11.5px] font-normal text-ink-4">
+          {setups.length} 处检出 · {totalWorktrees} 个工作区
+        </Mono>
+      </button>
+
+      {open && (
+        <div className="mt-3 space-y-3" data-orca-readonly-worktrees-body>
+          {setups.map((setup) => {
+            const cmp = orcaCompareText(setup.compare);
+            return (
+              <div key={setup.id} className="rounded-[9px] border border-line" data-orca-setup-block>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-3 py-2 text-[12.5px]">
+                  <Dot color={!setup.instanceOnline ? "gray" : setup.dirExists ? "green" : "orange"} />
+                  <span className="font-medium text-ink">{setup.instanceName}</span>
+                  <Mono className="text-ink-2">
+                    {setup.currentBranch ?? setup.defaultBranch ?? "—"}
+                    {setup.headShort ? `@${setup.headShort}` : ""}
+                  </Mono>
+                  {cmp && <span className="text-[12px] text-ink-3">{cmp}</span>}
+                  {(setup.dirtyCount ?? 0) > 0 && (
+                    <span className="text-[12px] text-ink-3">未提交 <Mono>{setup.dirtyCount}</Mono></span>
+                  )}
+                  {setup.unpushedBranches.length > 0 && (
+                    <span className="text-[12px] text-ink-3">未推送 <Mono>{setup.unpushedBranches.length}</Mono></span>
+                  )}
+                </div>
+                <div className="divide-y divide-line">
+                  {setup.worktrees.length === 0 && (
+                    <div className="px-3 py-2.5 text-[12px] text-ink-4">暂无工作区</div>
+                  )}
+                  {setup.worktrees.map((wt: LogicalWorktreeRow) => (
+                    <div key={wt.workspaceKey} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2 text-[12.5px]">
+                      <Dot color={wt.status === "active" ? "green" : "gray"} />
+                      <span className="max-w-[200px] truncate text-ink" title={wt.name}>{wt.name}</span>
+                      {wt.branch && (
+                        <Mono className="max-w-[200px] truncate text-[11.5px] text-ink-3">
+                          {wt.branch}{wt.headShort ? `@${wt.headShort}` : ""}
+                        </Mono>
+                      )}
+                      {wt.agents.map((a, i) => (
+                        <span key={i} className="inline-flex items-center gap-1 text-[11.5px] text-ink-3">
+                          <Dot color={["working", "running"].includes(String(a.state).toLowerCase()) ? "blue" : "gray"} />
+                          {a.agent}
+                          {a.sessionId && (
+                            <OrcaLink
+                              href={`/orca?tab=bots&session=${encodeURIComponent(a.sessionId)}`}
+                              className="underline-offset-2 hover:text-ink hover:underline"
+                              data-orca-agent-session-link
+                            >
+                              会话
+                            </OrcaLink>
+                          )}
+                        </span>
+                      ))}
+                      {(wt.linkedPr as { url?: string } | null)?.url && (
+                        <a
+                          href={(wt.linkedPr as { url: string }).url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-ink-3 hover:text-ink"
+                          aria-label="PR"
+                        >
+                          <ExternalLink className="size-3" strokeWidth={1.75} />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
-    </>
-  );
-}
-
-function SetupBar({ setup }: { setup: LogicalSetupRow }) {
-  const cmp = compareText(setup.compare);
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[12.5px]" data-orca-setup-bar>
-      <Dot color={!setup.instanceOnline ? "gray" : setup.dirExists ? "green" : "orange"} />
-      <span className="font-medium text-ink">{setup.instanceName}</span>
-      {setup.dirExists === false ? (
-        <span className="inline-flex items-center gap-1 text-ink-2">
-          <Dot color="red" />
-          <span className="font-medium">目录缺失，不可派发</span>
-        </span>
-      ) : !setup.instanceOnline ? (
-        <span className="text-ink-4">主机离线</span>
-      ) : null}
-      <Mono className="min-w-0 max-w-[240px] truncate break-all text-ink-2">
-        {setup.currentBranch ?? setup.defaultBranch ?? "—"}{setup.headShort ? `@${setup.headShort}` : ""}
-      </Mono>
-      {cmp && (
-        <span className="inline-flex items-center gap-1 text-ink-2">
-          <Dot color={cmp.color} />
-          {cmp.text}
-        </span>
-      )}
-      {(setup.dirtyCount ?? 0) > 0 && <span>未提交 <Mono>{setup.dirtyCount}</Mono></span>}
-      {setup.unpushedBranches.length > 0 && <span>未推送/只在本机 <Mono>{setup.unpushedBranches.length}</Mono></span>}
-      {setup.localPath && <Mono className="w-full break-all text-[11px] text-ink-4">{setup.localPath}</Mono>}
-    </div>
+    </section>
   );
 }
 
@@ -226,133 +280,358 @@ export function ProjectDetail({
   onMutated: () => void;
 }) {
   const { go } = useOrcaNav();
+  const { run, pending } = useAction();
+
   const res = useOrcaResource<Detail>(`/api/orca/projects/logical/${encodeURIComponent(projectId)}`, { refreshMs: 30_000 });
-  const [hostFilter, setHostFilter] = useState("all");
-  const [viewMode, setViewMode] = useState<"tree" | "matrix">("tree");
-  const [showAllBranches, setShowAllBranches] = useState(false);
+  const tasksRes = useOrcaResource<LogicalProjectTasksDTO>(
+    `/api/orca/projects/logical/${encodeURIComponent(projectId)}/tasks`,
+    { refreshMs: 20_000 },
+  );
+  const sessionsRes = useOrcaResource<SessionListPage>(
+    `/api/orca/sessions?orcaProjectId=${encodeURIComponent(projectId)}&limit=5`,
+    { refreshMs: 30_000 },
+  );
+
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
 
   const d = res.data;
-  const refresh = () => { res.refresh(); onMutated(); };
+  const tasksData = tasksRes.data;
 
-  const filteredSetups = useMemo(() => {
-    if (!d) return [];
-    return hostFilter === "all" ? d.setups : d.setups.filter((s) => s.instanceId === hostFilter);
-  }, [d, hostFilter]);
+  const refresh = () => {
+    res.refresh();
+    tasksRes.refresh();
+    sessionsRes.refresh();
+    onMutated();
+  };
+
+  const selectedTasks = useMemo<HandoffTaskItem[]>(() => {
+    if (!tasksData) return [];
+    const set = new Set(selectedTaskIds);
+    return tasksData.tasks
+      .filter((t) => set.has(t.id))
+      .slice(0, 5)
+      .map((t) => ({ id: t.id, code: t.code, title: t.title, projectId: t.projectId }));
+  }, [tasksData, selectedTaskIds]);
+
+  const toggleSelectTask = (id: string, checked: boolean) => {
+    setSelectedTaskIds((prev) => {
+      if (checked) return prev.length < 5 ? [...new Set([...prev, id])] : prev;
+      return prev.filter((x) => x !== id);
+    });
+  };
 
   if (!d && res.loading) return <LoadingRow />;
   if (!d && res.error) return <ErrorRow error={res.error} onRetry={res.refresh} />;
   if (!d) return null;
 
   const cat = PROJECT_CATEGORY_META[d.category] ?? { label: d.category, color: "gray" as const };
-  const boundProjectIds = new Set(d.boundProjects.map((b) => b.projectId));
-  // 交由 Bot 处理：优先该逻辑项目绑定的 OA 项目上挂载的主责 Bot，其次任一挂载 Bot
-  const mountedBots = bots.filter((b) => b.mountedProjects?.some((mp) => boundProjectIds.has(mp.projectId)));
-  const leadBot = mountedBots.find((b) => b.mountedProjects.some((mp) => boundProjectIds.has(mp.projectId) && mp.isPrimary)) ?? mountedBots[0] ?? null;
+  const primaryBound = d.boundProjects.find((b) => !b.restricted) ?? null;
+  const projectBots = tasksData?.projectBots ?? [];
+
+  const handleUnbind = (oaProjectId: string, repoId: string) => {
+    void run(() => unbindRepoFromProjectAction(oaProjectId, repoId), {
+      success: "已解绑 OA 项目",
+      refresh: false,
+      onSuccess: refresh,
+    });
+  };
 
   return (
-    <div className="space-y-5" data-orca-project-detail>
-      <div>
-        <button type="button" onClick={() => go({ tab: "projects" })} className="mb-2 inline-flex items-center gap-1 text-[12.5px] text-ink-3 hover:text-ink">
+    <div className="space-y-6" data-orca-project-detail>
+      {/* 顶栏：返回 + 项目名 + 绑定状态 + 项目 Bot */}
+      <div className="space-y-2.5 border-b border-line pb-4">
+        <button
+          type="button"
+          onClick={() => go({ tab: "projects" })}
+          className="inline-flex items-center gap-1 text-[12.5px] text-ink-3 hover:text-ink"
+        >
           <ArrowLeft className="size-3.5" strokeWidth={1.75} />
           返回项目列表
         </button>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-ink">{d.displayName}</h2>
-          {d.aliases.length > 0 && <span className="text-[12px] text-ink-4">{d.aliases.join(" / ")}</span>}
-          <span className="inline-flex items-center gap-1 text-[12px] text-ink-2">
-            <StateDot color={cat.color} />
-            {cat.label}
-          </span>
-          <span className="text-[12px] text-ink-3">{d.remote.summary}</span>
-          <Chip>{d.mergeSource}</Chip>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-ink">{d.displayName}</h2>
+            <span className="inline-flex items-center gap-1 text-[12px] text-ink-3">
+              <StateDot color={cat.color} />
+              {cat.label}
+            </span>
+            <span className="text-[12px] text-ink-3">{d.remote.summary}</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {d.boundProjects.length === 0 ? (
+              <BindProjectButtonGroup project={d} bots={bots} oaProjects={options.projects} onDone={refresh} />
+            ) : (
+              <>
+                {d.boundProjects.map((b) =>
+                  b.restricted ? (
+                    <span key={b.projectId} className="text-[12px] text-ink-4" data-orca-restricted-project>
+                      {b.name}
+                    </span>
+                  ) : (
+                    <span key={b.projectId} className="inline-flex items-center gap-2">
+                      <Link
+                        href={`/pms/projects/${b.projectId}?view=orca`}
+                        className="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-2 hover:text-ink hover:underline"
+                      >
+                        <Mono className="text-[11.5px] text-ink-3">[{b.code}]</Mono>
+                        {b.name}
+                        <ArrowUpRight className="size-3.5 text-ink-4" />
+                      </Link>
+                      <BindLogicalProjectDialog
+                        project={d}
+                        bots={bots}
+                        oaProjects={options.projects}
+                        defaultMode="bind"
+                        onDone={refresh}
+                        trigger={<Button size="xs" variant="default">更换绑定</Button>}
+                      />
+                      {b.repoId && (
+                        <ConfirmButton
+                          size="xs"
+                          variant="ghost"
+                          danger
+                          disabled={pending}
+                          title={`解除与「${b.name}」的绑定？`}
+                          description="解绑后项目任务将不再在此处联动显示，已有的历史会话与任务记录不受影响。"
+                          confirmText="确认解绑"
+                          onConfirm={() => handleUnbind(b.projectId, b.repoId!)}
+                        >
+                          解绑
+                        </ConfirmButton>
+                      )}
+                    </span>
+                  ),
+                )}
+              </>
+            )}
+          </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {d.boundProjects.map((b) => (b.restricted ? (
-            <span key={b.projectId} className="text-[12px] text-ink-4" data-orca-restricted-project>{b.name}</span>
-          ) : (
-            <OrcaLink key={b.projectId} href={`/pms/projects/${b.projectId}?view=orca`} className="text-[12px] text-ink-2 underline-offset-2 hover:underline">
-              [{b.code}] {b.name}
-            </OrcaLink>
-          )))}
-          {d.boundProjects.length === 0 && (
+
+        {/* 项目专职 Bot 栏 */}
+        {primaryBound && (
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
+            <span className="inline-flex items-center gap-1 text-ink-4">
+              <Bot className="size-3.5" />
+              项目 Bot：
+            </span>
+            {projectBots.length === 0 ? (
+              <span className="text-ink-4">暂未挂载</span>
+            ) : (
+              <span className="text-ink-2">
+                {projectBots.map((b) => `${b.name}${b.isPrimary ? "（主）" : ""}`).join("、")}
+              </span>
+            )}
+            <AdjustProjectBotsDialog
+              oaProjectId={primaryBound.projectId}
+              oaProjectName={primaryBound.name}
+              bots={bots}
+              currentBots={projectBots}
+              onDone={refresh}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 首屏核心区：OA 任务联动 */}
+      <section className="space-y-3" data-orca-project-tasks>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[14px] font-semibold tracking-[-0.01em] text-ink">OA 任务</h3>
+          {tasksData && tasksData.bound && !tasksData.restricted && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3" data-orca-project-task-counts>
+              <span>
+                待办 <Mono className="text-ink">{tasksData.counts.TODO}</Mono>
+              </span>
+              <span className="text-line-strong">·</span>
+              <span>
+                进行中 <Mono className="text-ink">{tasksData.counts.IN_PROGRESS}</Mono>
+              </span>
+              <span className="text-line-strong">·</span>
+              <span>
+                待评审 <Mono className="text-ink">{tasksData.counts.REVIEW}</Mono>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {!tasksData && tasksRes.loading && <LoadingRow label="正在加载关联 OA 任务…" />}
+        {!tasksData && tasksRes.error && <ErrorRow error={tasksRes.error} onRetry={tasksRes.refresh} />}
+
+        {tasksData && !tasksData.bound && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[9px] border border-dashed border-line-strong px-4 py-6 text-[13px] text-ink-3"
+            data-orca-project-unbound-guide
+          >
+            <span>绑定 OA 项目后可在这里看到任务并交给 Bot</span>
             <BindProjectButtonGroup project={d} bots={bots} oaProjects={options.projects} onDone={refresh} />
-          )}
-        </div>
-      </div>
+          </div>
+        )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          options={[{ value: "all", label: "全部并排" }, ...d.setups.map((s) => ({ value: s.instanceId, label: s.instanceName }))]}
-          value={hostFilter}
-          onChange={setHostFilter}
-        />
-        <SegmentedControl
-          options={[{ value: "tree", label: "工作区树" }, { value: "matrix", label: "按分支对齐对比" }]}
-          value={viewMode}
-          onChange={(v) => setViewMode(v as "tree" | "matrix")}
-        />
-      </div>
+        {tasksData && tasksData.bound && tasksData.restricted && (
+          <div className="rounded-[9px] border border-line bg-panel-soft px-4 py-4 text-[12.5px] text-ink-4" data-orca-project-tasks-restricted>
+            当前账号无权查看该逻辑项目绑定的 OA 项目任务。
+          </div>
+        )}
 
-      {viewMode === "matrix" ? (
-        <div className="overflow-x-auto rounded-[9px] border border-line">
-          <table className="w-full min-w-[640px] text-[12.5px]">
-            <thead>
-              <tr className="border-b border-line text-left text-ink-3">
-                <th className="px-3 py-2 font-medium">分支</th>
-                {d.setups.map((s) => (
-                  <th key={s.id} className="px-3 py-2 font-medium">{s.instanceName}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {(showAllBranches ? d.branchMatrix : d.branchMatrix.slice(0, 30)).map((row) => (
-                <tr key={row.branch}>
-                  <td className="px-3 py-1.5"><Mono className="break-all text-[11.5px] text-ink">{row.branch}</Mono></td>
-                  {d.setups.map((s) => {
-                    const cell = row.rows[s.id];
-                    if (!cell?.head) return <td key={s.id} className="px-3 py-1.5 text-ink-4">—</td>;
-                    const rel = orcaCompareText(cell) ?? "";
-                    return (
-                      <td key={s.id} className="px-3 py-1.5">
-                        <Mono className="text-[11.5px] text-ink-2">{cell.head.slice(0, 7)}</Mono>
-                        {rel && <span className="ml-1.5 text-ink-3">{rel}</span>}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {d.branchMatrix.length > 30 && !showAllBranches && (
-            <div className="border-t border-line px-3 py-2 text-center">
-              <Button size="xs" variant="ghost" onClick={() => setShowAllBranches(true)}>显示全部（{d.branchMatrix.length}）</Button>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {filteredSetups.map((setup) => (
-            <div key={setup.id} className="rounded-[9px] border border-line" data-orca-setup-block>
-              <div className="border-b border-line">
-                <SetupBar setup={setup} />
+        {tasksData && tasksData.bound && !tasksData.restricted && (
+          <>
+            {tasksData.tasks.length === 0 ? (
+              <div className="rounded-[9px] border border-line px-4 py-6 text-center text-[12.5px] text-ink-4">
+                暂无待办 / 进行中 / 待评审的可见 OA 任务
               </div>
-              <SetupWorktreeTree setup={setup} />
-              <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2">
-                <NewTopicDialog
-                  botId={leadBot?.id}
-                  botName={leadBot?.name}
-                  instanceName={setup.instanceName}
-                  projects={options.projects}
-                  bots={bots.map((b) => ({ id: b.id, name: b.name, roleTag: b.roleTag }))}
-                  onDone={refresh}
-                  trigger={<Button size="xs">交由 Bot 处理</Button>}
+            ) : (
+              <div className="divide-y divide-line rounded-[9px] border border-line">
+                {tasksData.tasks.map((t) => {
+                  const prio = PRIORITY_META[t.priority] ?? { label: t.priority, color: "gray" as const };
+                  const checked = selectedTaskIds.includes(t.id);
+                  const bl = t.botLink;
+                  const itemStatusLabel = bl?.itemStatusKey
+                    ? (ITEM_BUCKET_META[bl.itemStatusKey]?.label ?? bl.itemStatusKey)
+                    : null;
+
+                  return (
+                    <div
+                      key={t.id}
+                      className="oa-row-hover flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 text-[13px]"
+                      data-orca-project-task-row={t.code}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!checked && selectedTaskIds.length >= 5}
+                        onChange={(e) => toggleSelectTask(t.id, e.target.checked)}
+                        aria-label={`选择任务 ${t.code}`}
+                        className="size-3.5 shrink-0 accent-ink"
+                      />
+
+                      <Mono className="shrink-0 text-[12px] text-ink-3">{t.code}</Mono>
+
+                      <Link
+                        href={t.href}
+                        className="min-w-0 flex-1 basis-[180px] truncate font-medium text-ink hover:underline"
+                      >
+                        {t.title}
+                      </Link>
+
+                      <span className="shrink-0 text-[12px] text-ink-4">
+                        {TASK_STATUS_LABEL[t.status] ?? t.status}
+                      </span>
+
+                      {t.assignee && (
+                        <span className="hidden shrink-0 text-[12px] text-ink-3 sm:inline">
+                          {t.assignee.name}
+                        </span>
+                      )}
+
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-ink-3">
+                        <Dot color={prio.color} />
+                        {prio.label}
+                      </span>
+
+                      {bl ? (
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-[12px] text-ink-2">
+                            <Dot color={bl.itemStatusKey === "needs_you" ? "orange" : "blue"} />
+                            <span>
+                              {bl.botName ? `${bl.botName} ` : "Bot "}
+                              {itemStatusLabel ?? "处理中"}
+                            </span>
+                            {bl.itemNumber != null && <Mono className="text-[11px] text-ink-3">· #{bl.itemNumber}</Mono>}
+                          </span>
+                          {bl.sessionHref && (
+                            <OrcaLink
+                              href={bl.sessionHref}
+                              className="oa-btn-keycap inline-flex h-6.5 items-center rounded-[6px] px-2 text-[12px] font-medium text-ink"
+                              data-orca-project-task-open-chat={t.code}
+                            >
+                              打开会话
+                            </OrcaLink>
+                          )}
+                        </div>
+                      ) : (
+                        <HandoffDialog
+                          tasks={[{ id: t.id, code: t.code, title: t.title, projectId: t.projectId }]}
+                          oaProjectId={t.projectId ?? primaryBound?.projectId ?? null}
+                          orcaProjectRefId={d.id}
+                          source="project_view"
+                          preferredBots={projectBots}
+                          bots={bots}
+                          onDone={refresh}
+                          trigger={
+                            <Button size="xs" variant="default" data-orca-project-task-handoff={t.code}>
+                              <Send className="size-3" />
+                              交给 Bot
+                            </Button>
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {selectedTasks.length > 0 && (
+              <div className="flex items-center justify-end gap-2">
+                <Button size="xs" variant="ghost" onClick={() => setSelectedTaskIds([])}>
+                  清空选择
+                </Button>
+                <HandoffDialog
+                  tasks={selectedTasks}
+                  oaProjectId={primaryBound?.projectId ?? null}
+                  orcaProjectRefId={d.id}
+                  source="project_view"
+                  preferredBots={projectBots}
+                  bots={bots}
+                  onDone={() => {
+                    setSelectedTaskIds([]);
+                    refresh();
+                  }}
+                  trigger={
+                    <Button size="sm" variant="primary" data-orca-batch-handoff>
+                      <Send className="size-3.5" />
+                      批量交给 Bot（已选 <Mono>{selectedTasks.length}</Mono>）
+                    </Button>
+                  }
                 />
-                <span className="text-[11.5px] text-ink-4">最近活动 {fmtRelative(setup.worktrees[0]?.lastActivityAt ?? null)}</span>
               </div>
-            </div>
-          ))}
+            )}
+          </>
+        )}
+      </section>
+
+      {/* 相关 Bot 会话（最近 5 条） */}
+      <section className="space-y-2.5 border-t border-line pt-4" data-orca-project-sessions>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[13.5px] font-semibold text-ink">相关 Bot 会话</h3>
+          <OrcaLink href="/orca?tab=bots" className="text-[12px] text-ink-3 hover:text-ink hover:underline">
+            全部会话 ▸
+          </OrcaLink>
         </div>
-      )}
+
+        {(sessionsRes.data?.items ?? []).length === 0 ? (
+          <div className="text-[12.5px] text-ink-4">暂无与该项目直接关联的 Bot 会话</div>
+        ) : (
+          <div className="divide-y divide-line rounded-[9px] border border-line">
+            {(sessionsRes.data?.items ?? []).slice(0, 5).map((s) => (
+              <OrcaLink
+                key={s.id}
+                href={s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`}
+                className="oa-row-hover flex items-center gap-2.5 px-3 py-2 text-[13px]"
+              >
+                <MessageSquareText className="size-3.5 shrink-0 text-ink-4" />
+                <span className="min-w-0 flex-1 truncate text-ink">{s.displayTitle}</span>
+                {s.botName && <span className="hidden shrink-0 text-[12px] text-ink-3 sm:inline">{s.botName}</span>}
+                <Mono className="shrink-0 text-[11.5px] text-ink-4">{fmtRelative(s.lastActivityAt)}</Mono>
+              </OrcaLink>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 工作区与分支（只读，默认折叠，无任何操作按钮） */}
+      <ReadOnlyWorktreesSection setups={d.setups} />
     </div>
   );
 }

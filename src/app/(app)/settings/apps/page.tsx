@@ -10,11 +10,13 @@ import { APP_REQUIRES, appName } from "@/lib/apps";
 import { Card, Page, PageHeader, Section, TopBar } from "@/components/ui/page";
 import { Badge } from "@/components/ui/badge";
 import { AppToggle } from "@/components/settings/app-toggle";
+import { OrcaNodeAccessDialog } from "@/components/settings/orca-node-access-dialog";
 import { cn } from "@/lib/utils";
 
 export default async function AppsPage() {
   const user = await requirePermission("settings:apps");
   const canRoles = can(user, "settings:roles");
+  const isOrcaAdmin = can(user, "orca:admin");
   const enabled = await getEnabledApps();
   const roles = (
     await db.role.findMany({ where: { key: { notIn: [...SYSTEM_BOT_ROLE_KEYS] } }, orderBy: { createdAt: "asc" }, select: ROLE_RECORD_SELECT })
@@ -86,7 +88,10 @@ export default async function AppsPage() {
             )}
           </span>
         </span>
-        <AppToggle appKey={m.key} enabled={on} name={m.name} />
+        <div className="flex shrink-0 items-center gap-2.5">
+          {isOrca && on && isOrcaAdmin && <OrcaNodeAccessDialog />}
+          <AppToggle appKey={m.key} enabled={on} name={m.name} />
+        </div>
       </Card>
     );
   };

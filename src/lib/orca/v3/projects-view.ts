@@ -45,8 +45,8 @@ async function mergeSourceFor(client: DbClient, setupOrcaRepoIds: string[], setu
 async function boundProjectsFor(client: DbClient, orcaProjectId: string, oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null) {
   const bindings = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: orcaProjectId }, include: { project: { select: { id: true, code: true, name: true } } }, orderBy: { createdAt: "asc" } });
   return bindings.map((b, index) => (!oaAccess || canSeeOaProject(oaAccess, b.project.id)
-    ? { projectId: b.project.id, code: b.project.code as string | null, name: cleanRequired(b.project.name), restricted: false }
-    : { projectId: `restricted:${index}`, code: RESTRICTED_OA_PROJECT.code, name: RESTRICTED_OA_PROJECT.name, restricted: true }));
+    ? { projectId: b.project.id, repoId: b.repoId, code: b.project.code as string | null, name: cleanRequired(b.project.name), restricted: false }
+    : { projectId: `restricted:${index}`, repoId: null as string | null, code: RESTRICTED_OA_PROJECT.code, name: RESTRICTED_OA_PROJECT.name, restricted: true }));
 }
 
 function workspacePorts(raw: string | null | undefined): { port: number; protocol: string | null }[] {

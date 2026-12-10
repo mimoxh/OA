@@ -49,6 +49,7 @@ import { RECENT_DOC_EVENT } from "./rail-events";
 import { MobileTabBar } from "@/components/mobile/mobile-tab-bar";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { useAiPendingCount } from "@/components/ai-studio/pending-count";
+import { useOrcaPendingCount } from "@/components/orca/orca-pending-count";
 import { useBrowser } from "@/components/browser/browser-store";
 import { RailWebSection } from "@/components/browser/rail-web-section";
 
@@ -216,6 +217,7 @@ export function AppRail({
   const imUnread = useTotalUnread();
   // 「AI 协作」角标：本人待拍板的单步卡 + 复合计划卡（ai.pending / ai.changed 实时刷新）
   const aiPending = useAiPendingCount(!!studio?.enabled);
+  const orcaPending = useOrcaPendingCount(showOrca);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -308,7 +310,7 @@ export function AppRail({
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },
-    { id: "@orca", label: "Orca 研发", href: "/orca", icon: <GitBranch />, show: showOrca, active: pathname.startsWith("/orca") },
+    { id: "@orca", label: "Orca 研发", href: "/orca", icon: <GitBranch />, show: showOrca, active: pathname.startsWith("/orca"), badge: badgeNode(orcaPending) },
     { id: "@contacts", label: "通讯录", href: "/contacts", icon: <BookUser />, show: true, active: pathname.startsWith("/contacts") },
   ];
   const entries = applyOrder(

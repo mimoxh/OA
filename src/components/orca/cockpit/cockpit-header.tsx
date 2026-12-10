@@ -6,6 +6,8 @@ import {
   AlertCircle,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   GitBranch,
   Loader2,
@@ -50,6 +52,7 @@ function LiveField({ label, children, className }: { label: string; children: Re
 
 export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
   const { runData, taskId, pending, execAction, reloadRun, setViewerSessionId, sessionLinks } = ctx;
+  const [execOpen, setExecOpen] = useState(false);
   const exec = runData.execution;
   const steps = orcaRunStepperState(runData.status);
   const modeLabel = runData.workMode === "BOT_LED" ? "Bot 主导" : "直驱 Worker";
@@ -127,31 +130,47 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
         </div>
       </div>
 
-      {/* 实时工作实况：执行主机 / 工作区 / 分支 / 基座 / 已运行 / 当前工具 */}
+      {/* 执行详情（宿主机 / 工作区 / 分支 / 基座默认折叠） */}
       {exec && (
-        <div className="mt-2.5 grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3" data-orca-live-exec>
-          <LiveField label="执行主机">
-            {exec.instanceOnline === false && <span className="mr-1 inline-block size-[7px] rounded-full bg-[var(--dot-gray)]" />}
-            {exec.instanceOnline === true && <span className="mr-1 inline-block size-[7px] rounded-full bg-[var(--dot-teal)]" />}
-            {exec.instanceName ?? "—"}
-          </LiveField>
-          <LiveField label="工作区">{exec.workspaceName ?? "—"}</LiveField>
-          <LiveField label="分支" className="col-span-2 sm:col-span-1">
-            <span className="font-mono">{exec.branch ?? runData.workBranch ?? runData.baseBranch}</span>
-          </LiveField>
-          <LiveField label="基座">
-            <span className="font-mono">{exec.agent ?? "—"}</span>
-          </LiveField>
-          <LiveField label="已运行">
-            <TickingDuration startedAt={exec.startedAt} />
-          </LiveField>
-          <LiveField label="当前工具">
-            <span className="font-mono">{exec.currentTool ?? "—"}</span>
-          </LiveField>
-          {exec.lastSaid && (
-            <div className="col-span-2 flex min-w-0 items-baseline gap-1.5 text-[12px] sm:col-span-3">
-              <span className="shrink-0 text-ink-4">最近进展</span>
-              <span className="line-clamp-2 min-w-0 break-all text-ink-2 [overflow-wrap:anywhere]">{exec.lastSaid}</span>
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setExecOpen((v) => !v)}
+            className="oa-row-hover inline-flex items-center gap-1 rounded-[5px] px-1 py-0.5 text-[12px] text-ink-3 hover:text-ink"
+            data-orca-exec-details-toggle
+          >
+            {execOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+            <span>执行详情</span>
+            {!execOpen && exec.currentTool && (
+              <span className="ml-1 font-mono text-[11px] text-ink-4">· {exec.currentTool}</span>
+            )}
+          </button>
+          {execOpen && (
+            <div className="mt-2 grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 border-t border-line pt-2 sm:grid-cols-3" data-orca-live-exec>
+              <LiveField label="执行主机">
+                {exec.instanceOnline === false && <span className="mr-1 inline-block size-[7px] rounded-full bg-[var(--dot-gray)]" />}
+                {exec.instanceOnline === true && <span className="mr-1 inline-block size-[7px] rounded-full bg-[var(--dot-teal)]" />}
+                {exec.instanceName ?? "—"}
+              </LiveField>
+              <LiveField label="工作区">{exec.workspaceName ?? "—"}</LiveField>
+              <LiveField label="分支" className="col-span-2 sm:col-span-1">
+                <span className="font-mono">{exec.branch ?? runData.workBranch ?? runData.baseBranch}</span>
+              </LiveField>
+              <LiveField label="基座">
+                <span className="font-mono">{exec.agent ?? "—"}</span>
+              </LiveField>
+              <LiveField label="已运行">
+                <TickingDuration startedAt={exec.startedAt} />
+              </LiveField>
+              <LiveField label="当前工具">
+                <span className="font-mono">{exec.currentTool ?? "—"}</span>
+              </LiveField>
+              {exec.lastSaid && (
+                <div className="col-span-2 flex min-w-0 items-baseline gap-1.5 text-[12px] sm:col-span-3">
+                  <span className="shrink-0 text-ink-4">最近进展</span>
+                  <span className="line-clamp-2 min-w-0 break-all text-ink-2 [overflow-wrap:anywhere]">{exec.lastSaid}</span>
+                </div>
+              )}
             </div>
           )}
         </div>

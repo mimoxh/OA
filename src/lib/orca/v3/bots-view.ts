@@ -214,9 +214,23 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     })),
   );
 
+  const itemChatOrcaIds = [...new Set(selectedItems.map((it) => it.chatOrcaId).filter((x): x is string => !!x))];
+  const itemChatRows = itemChatOrcaIds.length
+    ? await client.orcaSession.findMany({
+        where: { orcaSessionId: { in: itemChatOrcaIds }, botId: b.id },
+        select: { id: true, orcaSessionId: true },
+        orderBy: { lastActivityAt: "desc" },
+      })
+    : [];
+  const itemChatSessionByOrcaId = new Map<string, string>();
+  for (const s of itemChatRows) {
+    if (!itemChatSessionByOrcaId.has(s.orcaSessionId)) itemChatSessionByOrcaId.set(s.orcaSessionId, s.id);
+  }
+
   const itemsByStatus: Record<string, unknown[]> = {};
   const mappedItems = selectedItems.map((it) => {
     const decision = decisions.get(it.id) ?? null;
+    const chatSessionId = it.chatOrcaId ? itemChatSessionByOrcaId.get(it.chatOrcaId) ?? null : null;
     const dto = {
       uid: it.uid,
       number: it.number,
@@ -233,7 +247,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       decision,
       replyState: replyStates.get(`${b.id}|${it.uid}`) ?? null,
       questions: decisionToLegacyQuestions(decision),
-      chat: it.chatOrcaId ? { id: it.chatOrcaId, title: cleanText(it.chatTitle) } : null,
+      chat: it.chatOrcaId ? { id: chatSessionId ?? it.chatOrcaId, sessionId: chatSessionId, title: cleanText(it.chatTitle) } : null,
       links: it.links.map((l) => {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
@@ -275,7 +289,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     title: cleanRequired(s.title),
     state: s.state,
     lastActivityAt: s.lastActivityAt.toISOString(),
-    href: `/orca?tab=sessions&session=${s.id}`,
+    href: `/orca?tab=bots&bot=${b.id}&session=${s.id}`,
   });
 
   return {

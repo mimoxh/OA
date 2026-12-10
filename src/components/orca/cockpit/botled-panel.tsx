@@ -1,51 +1,54 @@
 "use client";
 
-/** BOT_LED 模式面板：Bot 工作项状态 + 工人列表 + 座舱内拍板决策卡（needs_you）。 */
+/** BOT_LED 模式面板：Bot 工作项状态 + 工人列表 + 统一拍板决策卡（DecisionCard）。 */
 import { useState } from "react";
-import { Bot, Check, Lock, Users } from "lucide-react";
+import { Bot, Users } from "lucide-react";
 import { replyTaskBotItemAction } from "@/app/(app)/orca/actions";
+import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
+import { normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
 import { ITEM_BUCKET_META, fmtDuration, workerStateMeta } from "@/lib/orca/v3/ui-shared";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { fmtShort, type CockpitCtx } from "./cockpit-context";
 
 export function BotLedPanel({ ctx }: { ctx: CockpitCtx }) {
-  const { runData, taskId, pending, execAction, reloadRun, refresh } = ctx;
+  const { runData, taskId, execAction, reloadRun, refresh } = ctx;
   const botLed = runData.botLed;
-  const [answer, setAnswer] = useState("");
-  const [versionConflict, setVersionConflict] = useState(false);
   const [nowIso] = useState(() => new Date().toISOString());
   if (!botLed) return null;
   const item = botLed.item;
   const needsYou = item?.statusKey === "needs_you";
-  const locked = !runData.canApproveOrMerge;
 
-  const reply = (payload: { answer?: string; optionLabel?: string }) => {
-    if (!item) return;
-    setVersionConflict(false);
-    void execAction(
-      async () => {
-        const res = await replyTaskBotItemAction(taskId, { ...payload, version: item.version });
-        if (!res.ok && res.code === "version_conflict") setVersionConflict(true);
-        return res;
-      },
+  const decision: DecisionSet | null = item
+    ? (item.decision ?? normalizeDecision(item.questions) ?? { eventId: null, context: "", questions: [] })
+    : null;
+
+  const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {
+    if (!item) return { ok: false, error: "工作项不存在" };
+    const r = await execAction(
+      () =>
+        replyTaskBotItemAction(taskId, {
+          botId: botLed.bot.id,
+          itemUid: item.uid,
+          version: item.version,
+          eventId: decision?.eventId ?? null,
+          picks: payload.picks,
+          note: payload.note || undefined,
+        }),
       {
-        success: "已回复 Bot 工作项",
+        refresh: false,
         onSuccess: () => {
-          setAnswer("");
           void reloadRun();
           refresh();
         },
       },
     );
+    if (r.ok) {
+      const d = r.data as { hostOffline?: boolean } | undefined;
+      return { ok: true, hostOffline: d?.hostOffline === true };
+    }
+    return { ok: false, code: r.code, error: r.error };
   };
-
-  const sortedQuestions = (item?.questions ?? []).map((q) => ({
-    ...q,
-    options: [...q.options].sort((a, b) => Number(b.recommended) - Number(a.recommended)),
-  }));
 
   return (
     <div className="space-y-3 px-4 py-3.5" data-orca-botled-item>
@@ -92,75 +95,20 @@ export function BotLedPanel({ ctx }: { ctx: CockpitCtx }) {
         </div>
       )}
 
-      {/* 座舱内拍板决策卡 */}
-      {needsYou && item && (
-        <div className="space-y-3 rounded-[9px] border border-line-strong bg-panel-soft/70 p-3.5" data-orca-decision-card>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-              <span className="inline-block size-[7px] rounded-full bg-[var(--dot-amber)]" />
-              <span>Bot 等待你拍板</span>
-            </div>
-            {locked && (
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3" data-orca-readonly-lock>
-                <Lock className="size-3" />
-                仅项目管理员或任务创建人可操作
-              </span>
-            )}
-          </div>
-
-          {sortedQuestions.map((q, qi) => (
-            <div key={q.id ?? qi} className="rounded-[8px] border border-line bg-canvas p-3">
-              {q.text && <div className="text-[13px] font-medium text-ink">{q.text}</div>}
-              {q.options.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {q.options.map((opt) => (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      disabled={locked || pending}
-                      onClick={() => reply({ optionLabel: opt.label })}
-                      data-orca-decision-option={opt.label}
-                      className={cn(
-                        "oa-row-hover inline-flex items-center gap-1.5 rounded-[7px] border border-line bg-panel-soft px-2.5 py-1.5 text-left text-[12.5px] text-ink-2 transition-colors duration-[70ms] hover:border-line-strong hover:text-ink",
-                        locked && "cursor-not-allowed opacity-70",
-                      )}
-                    >
-                      <span>{opt.label}</span>
-                      {opt.recommended && <span className="rounded bg-canvas px-1 text-[10.5px] text-ink-3">推荐</span>}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-
-          {!locked && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={answer}
-                onChange={(e) => setAnswer(e.target.value)}
-                placeholder="直接输入你的答复（可选，或点击上方选项）…"
-                className="h-8 min-w-0 flex-1 text-[12.5px]"
-                data-orca-decision-answer
-              />
-              <Button
-                size="xs"
-                variant="primary"
-                loading={pending}
-                disabled={!answer.trim()}
-                onClick={() => reply({ answer: answer.trim() })}
-                data-orca-decision-submit
-              >
-                <Check className="size-3" />
-                提交答复
-              </Button>
-            </div>
-          )}
-          {versionConflict && (
-            <div className="text-[12px] text-[var(--dot-amber)]" data-orca-version-conflict>
-              工作项已被其他人更新，请刷新后再拍板。
-            </div>
-          )}
+      {/* 座舱内统一拍板决策卡 */}
+      {needsYou && item && decision && (
+        <div className="border-t border-line pt-3" data-orca-decision-card>
+          <DecisionCard
+            decision={decision}
+            canAnswer={runData.canApproveOrMerge}
+            lockedReason="仅项目管理员或任务创建人可操作"
+            replyState={item.replyState ?? null}
+            onSubmit={handleSubmit}
+            onRefresh={() => {
+              void reloadRun();
+              refresh();
+            }}
+          />
         </div>
       )}
     </div>

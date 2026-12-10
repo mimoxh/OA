@@ -14,10 +14,12 @@ export function CockpitDispatchForm({
   taskId,
   dispatchOptions,
   reloadRun,
+  embedded = false,
 }: {
   taskId: string;
   dispatchOptions: ProjectOrcaDispatchOptionsDTO;
   reloadRun: () => Promise<void>;
+  embedded?: boolean;
 }) {
   const { run: execAction, pending } = useAction();
   const primaryBot = dispatchOptions.bots.find((b) => b.isPrimary) ?? dispatchOptions.bots[0];
@@ -55,16 +57,20 @@ export function CockpitDispatchForm({
   };
 
   return (
-    <section className="mt-6 rounded-[10px] border border-line bg-panel-soft/70 px-4 py-3.5" data-orca-cockpit="empty" data-task-orca-cockpit="empty">
+    <section
+      className={embedded ? "" : "mt-6 rounded-[10px] border border-line bg-panel-soft/70 px-4 py-3.5"}
+      data-orca-cockpit="empty"
+      data-task-orca-cockpit="empty"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13.5px] font-medium text-ink">
-          <Bot className="size-4 text-ink-2" />
-          <span>Orca 研发协同</span>
-          <span className="text-[12px] font-normal text-ink-3">点名指派本项目专职 Bot 自动摸底规划并闭环交付 PR</span>
+        <div className="flex items-center gap-2 text-[12.5px] font-medium text-ink-2">
+          {!embedded && <Bot className="size-4 text-ink-2" />}
+          <span>{embedded ? "完整研发闭环派单" : "Orca 研发协同"}</span>
+          <span className="text-[12px] font-normal text-ink-4">按项目策略自动规划并提 PR</span>
         </div>
         <Button
           size="xs"
-          variant={dispatchOpen ? "ghost" : "primary"}
+          variant={dispatchOpen ? "ghost" : embedded ? "default" : "primary"}
           onClick={() => setDispatchOpen((v) => !v)}
           data-task-orca-start-dispatch
         >
@@ -75,7 +81,7 @@ export function CockpitDispatchForm({
 
       {dispatchOpen && (
         <div className="mt-3 space-y-3 border-t border-line pt-3">
-          <Field label="专职研发 Bot" required>
+          <Field label="交给哪个 Bot" required>
             <Select value={dBotId} onChange={(e) => setDBotId(e.target.value)} data-orca-cockpit-bot>
               {dispatchOptions.bots.map((b) => (
                 <option key={b.id} value={b.id}>

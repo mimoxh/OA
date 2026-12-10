@@ -7,7 +7,7 @@ import { canDeleteTask, canEditTask, canViewTask, taskVisibleWhere } from "@/lib
 import { taskCode } from "@/lib/pms/task-project";
 import { listTaskAttachments } from "@/lib/pms/task-attachments";
 import { resolveTaskSources } from "@/lib/im/task-cards";
-import { hasAnyOrcaTaskPermission, isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { hasAnyOrcaTaskPermission, hasOrcaAdmin, isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { getTaskOrcaRun } from "@/lib/orca/task-loop";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
@@ -80,7 +80,9 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
   let orcaRun: TaskDetailData["orcaRun"] = null;
   let orcaDispatchOptions: TaskDetailData["orcaDispatchOptions"] = null;
   let orcaLinks: TaskDetailData["orcaLinks"] = [];
+  let canOrcaHandoff = false;
   if (await isOrcaPluginEnabled(db)) {
+    canOrcaHandoff = hasOrcaAdmin(user);
     const [run, dispatchOpts, links] = await Promise.all([
       t.projectId ? getTaskOrcaRun(db, user, t.id) : Promise.resolve(null),
       t.projectId ? getProjectOrcaDispatchOptions(db, user, t.projectId) : Promise.resolve(null),
@@ -144,5 +146,6 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     orcaRun,
     orcaDispatchOptions,
     orcaLinks,
+    canOrcaHandoff,
   };
 }

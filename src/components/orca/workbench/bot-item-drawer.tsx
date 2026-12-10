@@ -1,9 +1,14 @@
 "use client";
 
 import { ExternalLink } from "lucide-react";
+import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
+import { useAction } from "@/components/ui/use-action";
+import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
 import type { BotDetail } from "@/lib/orca/v3/dto";
+import type { DecisionSet } from "@/lib/orca/v3/decision";
+import type { BotItemReplyStateDTO } from "@/lib/orca/types";
 import { ITEM_BUCKET_META, fmtDuration, fmtRelative, isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
-import { ErrorRow, LoadingRow, Mono, NeedsYouReply, OrcaLink, StateDot } from "./parts";
+import { ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { OrcaDrawer } from "./orca-drawer";
 
@@ -32,8 +37,10 @@ export type ItemDto = {
   version: number;
   waitNote?: string | null;
   closeNote?: string | null;
+  decision?: DecisionSet | null;
+  replyState?: BotItemReplyStateDTO | null;
   questions?: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[];
-  chat?: { id: string; title: string | null } | null;
+  chat?: { id: string; sessionId?: string | null; title: string | null } | null;
   links?: ItemLinkDto[];
   updatedAt?: string | null;
 };
@@ -56,11 +63,39 @@ export function BotItemDrawer({
   onClose: () => void;
   onMutated: () => void;
 }) {
+  const { run } = useAction();
   const res = useOrcaResource<BotDetail>(`/api/orca/bots/${encodeURIComponent(botId)}`, { refreshMs: 30_000 });
 
   const detail = res.data;
   const items = Object.values((detail?.itemsByStatus ?? {}) as Record<string, ItemDto[]>).flat();
   const item = items.find((it) => it.uid === itemUid) ?? null;
+
+  const chatSessionId = item?.chat?.sessionId ?? null;
+  const chatHref = chatSessionId
+    ? `/orca?tab=bots&bot=${encodeURIComponent(botId)}&session=${encodeURIComponent(chatSessionId)}`
+    : null;
+
+  const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {
+    if (!item) return { ok: false, error: "工作项不存在" };
+    const r = await run(
+      () =>
+        replyOrcaBotItemAction({
+          botId,
+          itemUid: item.uid,
+          ...(item.number != null ? { itemNumber: item.number } : {}),
+          version: item.version,
+          eventId: item.decision?.eventId ?? null,
+          picks: payload.picks,
+          note: payload.note || undefined,
+        }),
+      { refresh: false },
+    );
+    if (r.ok) {
+      const d = r.data as { hostOffline?: boolean } | undefined;
+      return { ok: true, hostOffline: d?.hostOffline === true };
+    }
+    return { ok: false, code: r.code, error: r.error };
+  };
 
   return (
     <OrcaDrawer open onClose={onClose} title={
@@ -71,7 +106,7 @@ export function BotItemDrawer({
     }>
       {!detail && res.loading && <LoadingRow />}
       {!detail && res.error && <ErrorRow error={res.error} onRetry={res.refresh} />}
-      {detail && !item && <div className="py-6 text-center text-[12.5px] text-ink-4">该工作项不存在或已不在此 Bot 名下</div>}
+      {detail && !item && <div className="py-6 text-center text-[12.5px] text-ink-4">该工作项不存在或已关闭</div>}
       {detail && item && (
         <div className="space-y-4" data-orca-item-drawer>
           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -79,10 +114,13 @@ export function BotItemDrawer({
               <StateDot color={(ITEM_BUCKET_META[item.statusKey] ?? { color: "gray" as const }).color} />
               {(ITEM_BUCKET_META[item.statusKey] ?? { label: item.statusKey }).label}
             </span>
-            {item.chat && (
-              <OrcaLink href={`/orca?tab=sessions&session=${item.chat.id}`} className="text-ink-2 underline-offset-2 hover:underline">
+            {item.chat && chatHref && (
+              <OrcaLink href={chatHref} className="text-ink-2 underline-offset-2 hover:underline">
                 话题：{item.chat.title ?? "未命名"}
               </OrcaLink>
+            )}
+            {item.chat && !chatHref && (
+              <span className="text-ink-3">话题：{item.chat.title ?? "未命名"}</span>
             )}
             {item.updatedAt && <span className="text-[11.5px] text-ink-4">更新 {fmtRelative(item.updatedAt)}</span>}
           </div>
@@ -106,9 +144,19 @@ export function BotItemDrawer({
             <div className="text-[12.5px] text-ink-3"><span className="text-ink-4">关闭说明：</span>{item.closeNote}</div>
           )}
 
-          {item.statusKey === "needs_you" && item.questions && item.questions.length > 0 && item.number != null && (
-            <div className="rounded-[8px] border border-line p-3">
-              <NeedsYouReply botItem={{ botId, uid: item.uid, number: item.number, version: item.version, questions: item.questions }} onAnswered={() => { res.refresh(); onMutated(); }} onConflict={res.refresh} />
+          {item.statusKey === "needs_you" && (
+            <div className="border-y border-line py-3">
+              <DecisionCard
+                decision={item.decision ?? { eventId: null, context: item.waitNote ?? "", questions: [] }}
+                canAnswer
+                replyState={item.replyState ?? null}
+                sessionHref={chatHref}
+                onSubmit={handleSubmit}
+                onRefresh={() => {
+                  res.refresh();
+                  onMutated();
+                }}
+              />
             </div>
           )}
 

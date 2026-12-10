@@ -1,14 +1,24 @@
 "use client";
 
 /**
- * 任务详情页 & 任务抽屉内嵌「Orca 研发协同舱」主装配器。
- * 面板拆分至 src/components/orca/cockpit/*：header / plan / pr / consult / events / botled / recovery / dispatch-form。
+ * 任务详情页 & 任务抽屉内嵌「Orca Bot 联动 / 研发协同舱」主装配器：
+ * - 无研发运行时展示清爽的「Orca Bot」联动小节（已关联 Bot 话题/事项状态、待拍板 DecisionCard、「交给 Orca Bot」与紧凑派单入口）；
+ * - 已有研发运行时渲染瘦身后的闭环协同舱面板。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
+import { ArrowUpRight, Bot, Send } from "lucide-react";
+import { replyTaskBotItemAction } from "@/app/(app)/orca/actions";
+import type { OrcaMergeStrategy, OrcaRunStatus, ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
+import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
+import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
+import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
+import { HandoffDialog } from "@/components/orca/chat/handoff-dialog";
 import { SessionReader } from "@/components/orca/session-reader";
+import { Dot } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
@@ -22,20 +32,193 @@ import { EventsTimeline } from "./cockpit/events-timeline";
 import { BotLedPanel } from "./cockpit/botled-panel";
 import { RecoveryBar } from "./cockpit/recovery-bar";
 import { CockpitDispatchForm } from "./cockpit/dispatch-form";
-import type { OrcaRunStatus, OrcaMergeStrategy } from "@/lib/orca/types";
 
 function isRunningStatus(status: OrcaRunStatus): boolean {
   return ["QUEUED", "PLANNING", "DEVELOPING", "QA_REVIEWING", "CHANGES_REQUESTED", "MERGING"].includes(status);
 }
 
-export function TaskOrcaCockpit({
+/** 无研发运行时的清爽「Orca Bot」小节：关联 Bot 话题/事项 + 内嵌待拍板 DecisionCard + 「交给 Orca Bot」 */
+function TaskOrcaBotSection({
   taskId,
-  initialRun,
+  taskCode,
+  taskTitle,
+  projectId,
+  orcaLinks,
+  canHandoffToBot,
   dispatchOptions,
+  reloadRun,
+  onMutated,
 }: {
   taskId: string;
+  taskCode?: string;
+  taskTitle?: string;
+  projectId?: string | null;
+  orcaLinks: TaskOrcaLinkDTO[];
+  canHandoffToBot: boolean;
+  dispatchOptions: ProjectOrcaDispatchOptionsDTO | null;
+  reloadRun: () => Promise<void>;
+  onMutated: () => void;
+}) {
+  const { run: execAction } = useAction();
+  const hasDispatchForm = Boolean(
+    dispatchOptions && dispatchOptions.enabled && dispatchOptions.bound && dispatchOptions.canDispatch && dispatchOptions.bots.length > 0,
+  );
+
+  if (orcaLinks.length === 0 && !canHandoffToBot && !hasDispatchForm) {
+    return null;
+  }
+
+  const pendingLinks = orcaLinks.filter((l) => l.item && l.item.statusKey === "needs_you" && l.item.decision);
+
+  return (
+    <section
+      className="mt-6 space-y-3 rounded-[10px] border border-line bg-canvas px-4 py-3.5"
+      data-orca-task-bot-section
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+          <Bot className="size-4 text-ink-3" />
+          <span>Orca Bot</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canHandoffToBot && (
+            <HandoffDialog
+              tasks={[{ id: taskId, code: taskCode ?? taskId.slice(0, 8), title: taskTitle ?? "OA 任务", projectId: projectId ?? null }]}
+              oaProjectId={projectId ?? null}
+              source="task_drawer"
+              preferredBots={dispatchOptions?.bots.map((b) => ({ id: b.id, name: b.name, roleTag: b.roleTag, isPrimary: b.isPrimary })) ?? []}
+              onDone={onMutated}
+              trigger={
+                <Button size="xs" variant="primary" data-orca-task-handoff-btn>
+                  <Send className="size-3" />
+                  交给 Orca Bot
+                </Button>
+              }
+            />
+          )}
+        </div>
+      </div>
+
+      {/* 已关联的 Bot 话题与事项状态（对普通成员隐藏未共享会话标题与链接，只显示「已交给 <Bot>」） */}
+      {orcaLinks.length > 0 ? (
+        <div className="divide-y divide-line rounded-[8px] border border-line" data-orca-task-links>
+          {orcaLinks.map((link) => {
+            const itemMeta = link.item ? (ITEM_BUCKET_META[link.item.statusKey] ?? { label: link.item.status, color: "gray" as const }) : null;
+            return (
+              <div
+                key={link.id}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12.5px]"
+                data-orca-task-link-row={link.id}
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-2">
+                  <Dot color={itemMeta ? (itemMeta.color as never) : "blue"} />
+                  <span>已交给 {link.botName ?? "Orca Bot"}</span>
+                  {link.sessionTitle && (
+                    <span className="max-w-[220px] truncate text-ink-3">· 话题『{link.sessionTitle}』</span>
+                  )}
+                  {link.item && (
+                    <span className="inline-flex items-center gap-1 text-ink-3">
+                      {link.item.number != null && (
+                        <span className="font-mono text-[11.5px] tabular-nums">· #{link.item.number}</span>
+                      )}
+                      <span>{itemMeta?.label ?? link.item.status}</span>
+                    </span>
+                  )}
+                </div>
+                {link.sessionHref && (
+                  <Link
+                    href={link.sessionHref}
+                    className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-medium text-ink-2 hover:text-ink hover:underline"
+                    data-orca-task-link-open
+                  >
+                    打开会话
+                    <ArrowUpRight className="size-3" />
+                  </Link>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="text-[12.5px] text-ink-3">
+          可将本任务交给专职 Bot 讨论拆解，或直接派单启动研发闭环。
+        </div>
+      )}
+
+      {/* 关联事项待拍板：直接渲染统一 DecisionCard */}
+      {pendingLinks.map((link) => {
+        const it = link.item!;
+        const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {
+          if (!link.botId) return { ok: false, error: "缺少 Bot 标识" };
+          const r = await execAction(
+            () =>
+              replyTaskBotItemAction(taskId, {
+                botId: link.botId!,
+                itemUid: it.uid,
+                version: it.version,
+                eventId: it.decision?.eventId ?? null,
+                picks: payload.picks,
+                note: payload.note || undefined,
+              }),
+            { refresh: false },
+          );
+          if (r.ok) {
+            const d = r.data as { hostOffline?: boolean } | undefined;
+            onMutated();
+            return { ok: true, hostOffline: d?.hostOffline === true };
+          }
+          return { ok: false, code: r.code, error: r.error };
+        };
+        return (
+          <div key={`dec-${link.id}`} className="border-t border-line pt-3">
+            <DecisionCard
+              decision={it.decision!}
+              title={it.title}
+              density="compact"
+              canAnswer={it.canDecide}
+              sessionHref={link.sessionHref}
+              onSubmit={it.canDecide ? handleSubmit : undefined}
+              onRefresh={onMutated}
+              meta={
+                <>
+                  {link.botName && <span className="text-ink-2">{link.botName}</span>}
+                  {it.number != null && <span className="font-mono text-[11.5px] tabular-nums text-ink-3">#{it.number}</span>}
+                </>
+              }
+            />
+          </div>
+        );
+      })}
+
+      {/* 研发闭环派单入口（有权限且项目已绑定时显示） */}
+      {hasDispatchForm && (
+        <div className="border-t border-line pt-2.5">
+          <CockpitDispatchForm taskId={taskId} dispatchOptions={dispatchOptions!} reloadRun={reloadRun} embedded />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function TaskOrcaCockpit({
+  taskId,
+  taskCode,
+  taskTitle,
+  projectId,
+  initialRun,
+  dispatchOptions,
+  orcaLinks = [],
+  canHandoffToBot = false,
+}: {
+  taskId: string;
+  taskCode?: string;
+  taskTitle?: string;
+  projectId?: string | null;
   initialRun: TaskOrcaRunDTO | null;
   dispatchOptions: ProjectOrcaDispatchOptionsDTO | null;
+  orcaLinks?: TaskOrcaLinkDTO[];
+  canHandoffToBot?: boolean;
 }) {
   const router = useRouter();
   const { run: execAction, pending } = useAction();
@@ -101,14 +284,21 @@ export function TaskOrcaCockpit({
     [selectedOptions],
   );
 
-  // 插件关闭或项目未绑定 Orca 且无历史 Run：完全不渲染
-  if (!runData && (!dispatchOptions || !dispatchOptions.enabled || !dispatchOptions.bound)) {
-    return null;
-  }
-
-  // 尚未发起自动研发流程：紧凑派单入口（复用 TaskOrcaConfigBar）
+  // 无研发运行时渲染清爽的「Orca Bot」联动小节
   if (!runData) {
-    return <CockpitDispatchForm taskId={taskId} dispatchOptions={dispatchOptions!} reloadRun={reloadRun} />;
+    return (
+      <TaskOrcaBotSection
+        taskId={taskId}
+        taskCode={taskCode}
+        taskTitle={taskTitle}
+        projectId={projectId}
+        orcaLinks={orcaLinks}
+        canHandoffToBot={canHandoffToBot}
+        dispatchOptions={dispatchOptions}
+        reloadRun={reloadRun}
+        onMutated={() => router.refresh()}
+      />
+    );
   }
 
   const currentRevision =

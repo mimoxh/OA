@@ -502,8 +502,8 @@ describe("QA-Major 6 · 非超管 orca:admin 不得看到无权的私有 OA 项�
 
 describe("QA-Minor 1 ~ 6", () => {
   it("m1 ~ m4：前端兼容解析、模型显示名 / 配额重置时间、重复输入框、重试按钮权限", () => {
-    const sessionsView = src("src/components/orca/workbench/sessions-view.tsx");
-    assert.match(sessionsView, /Array\.isArray\(d\) \? d : Array\.isArray\(\(d as \{ bots\?: unknown \} \| null\)\?\.bots\)/, "m1：兼容 { bots: [...] } 包装");
+    const handoffDialog = src("src/components/orca/chat/handoff-dialog.tsx");
+    assert.match(handoffDialog, /Array\.isArray\(d\) \? d : Array\.isArray\(d\?\.bots\) \? d\.bots : \[\]/, "m1：兼容 { bots: [...] } 包装");
 
     const usageView = src("src/lib/orca/v3/usage-view.ts");
     for (const key of ["sessionResetsAt", "weeklyResetsAt"]) assert.ok(usageView.includes(key), `m2：${key}`);
@@ -797,9 +797,8 @@ describe("Droid-Major 1 · 中文名专职 Bot 的 slug 目录依赖探测", () 
       assert.equal(parseBotDependencies(null), null);
       assert.equal(parseBotDependencies("null"), null);
       assert.deepEqual(parseBotDependencies(JSON.stringify({ soul: true, memory: false })), { soul: true, memory: false, skills: null });
-      const botsView = src("src/components/orca/workbench/bots-view.tsx");
-      assert.ok(botsView.includes("未探测"));
-      assert.ok(botsView.includes("<DepMark value={r.deps.soul} />"), "soul 为 null 时不得回退成 persona 布尔值");
+      const botsViewSvc = src("src/lib/orca/v3/bots-view.ts");
+      assert.ok(botsViewSvc.includes("soul: botDeps?.soul ?? null"), "soul 为 null 时不得回退成 persona 布尔值");
     } finally {
       fs.rmSync(botsRoot, { recursive: true, force: true });
       fs.rmSync(emptyRoot, { recursive: true, force: true });

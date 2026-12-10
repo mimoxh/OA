@@ -2,9 +2,8 @@
 
 export const ORCA_TABS = [
   { key: "overview", label: "总览", shortLabel: "总览" },
+  { key: "bots", label: "Bot 会话", shortLabel: "会话" },
   { key: "projects", label: "项目", shortLabel: "项目" },
-  { key: "bots", label: "Bot 工作台", shortLabel: "Bot" },
-  { key: "sessions", label: "会话", shortLabel: "会话" },
 ] as const;
 
 export const WORKER_ITEM_LINK_KINDS = ["dispatch", "worker"] as const;
@@ -25,7 +24,12 @@ export type OrcaNav = {
 };
 
 const TAB_KEYS = new Set<string>(ORCA_TABS.map((t) => t.key));
-const LEGACY_TAB_MAP: Record<string, OrcaTab> = { repos: "projects", runs: "overview", hosts: "overview" };
+const LEGACY_TAB_MAP: Record<string, OrcaTab> = {
+  repos: "projects",
+  sessions: "bots",
+  runs: "overview",
+  hosts: "overview",
+};
 
 type SearchParamInput = Record<string, string | string[] | undefined> | URLSearchParams;
 
@@ -49,9 +53,8 @@ export function parseOrcaNav(searchParams: SearchParamInput): OrcaNav {
 
 const TAB_PARAMS: Record<OrcaTab, (keyof OrcaNav)[]> = {
   overview: ["q"],
+  bots: ["bot", "session", "item", "q"],
   projects: ["project", "q"],
-  bots: ["bot", "item", "session", "q"],
-  sessions: ["session", "q"],
 };
 
 /** 生成 /orca 深链：规范参数顺序，丢弃不属于该 tab 的对象参数。 */
@@ -135,6 +138,161 @@ export function foldToolEntries(entries: ReaderEntry[]): FoldedEntry[] {
     }
   }
   flush();
+  return out;
+}
+
+// ── v4 Bot 会话流消息分类、折叠与行内引用解析（纯函数） ──
+
+const SYSTEM_MAIL_PREFIX_RE = /^\s*────\s*From:\s*/;
+const SYSTEM_MAIL_HEADER_RE = /^\s*────\s*From:\s*([^\n(─]+?)(?:\s*\(([^)\n]+)\))?\s*(?:────)?\s*(?:\n|$)/;
+
+/** 判断是否为 Orca 系统信件（以 `──── From:` 开头的 user 消息）。 */
+export function isSystemMailEntry(entry: Pick<ReaderEntry, "kind" | "role" | "content">): boolean {
+  if (entry.kind === "tool_group" || entry.kind === "tool") return false;
+  return entry.role === "user" && SYSTEM_MAIL_PREFIX_RE.test(entry.content);
+}
+
+/** 提取系统信件的发件方与信件类型（如 worker_done / status）。 */
+export function parseSystemMailMeta(content: string): { from: string; mailType: string | null } {
+  const m = SYSTEM_MAIL_HEADER_RE.exec(content);
+  if (!m) return { from: "系统", mailType: null };
+  return {
+    from: m[1].trim() || "系统",
+    mailType: m[2]?.trim() || null,
+  };
+}
+
+/** 判断是否为 Bot 空回复（正文去空白后等于 `NO_REPLY`）。 */
+export function isNoReplyEntry(entry: Pick<ReaderEntry, "kind" | "role" | "content">): boolean {
+  if (entry.kind === "tool_group" || entry.kind === "tool") return false;
+  return entry.role !== "user" && entry.content.trim() === "NO_REPLY";
+}
+
+export type FoldedChatStreamItem =
+  | { type: "entry"; entry: ReaderEntry }
+  | { type: "tools"; key: string; count: number; summary: string; entries: ReaderEntry[] }
+  | {
+      type: "system_mail";
+      key: string;
+      count: number;
+      summary: string;
+      entries: (ReaderEntry & { mailFrom: string; mailType: string | null })[];
+    };
+
+/**
+ * 将会话条目按 v4 会话流规则折叠：
+ * 1. 默认隐藏正文为 `NO_REPLY` 的 Bot 空回复并统计数量（showNoReply=true 时展开）；
+ * 2. 连续的 `──── From:` 系统信件合并为单条可展开的 `系统信件 ×N`；
+ * 3. 连续工具调用沿用 `foldToolEntries` 规则折叠。
+ */
+export function foldChatStreamEntries(
+  entries: ReaderEntry[],
+  opts: { showNoReply?: boolean } = {},
+): { items: FoldedChatStreamItem[]; hiddenNoReplyCount: number } {
+  let hiddenNoReplyCount = 0;
+  const visible: ReaderEntry[] = [];
+  for (const e of entries) {
+    if (isNoReplyEntry(e)) {
+      hiddenNoReplyCount += 1;
+      if (!opts.showNoReply) continue;
+    }
+    visible.push(e);
+  }
+
+  const toolFolded = foldToolEntries(visible);
+  const out: FoldedChatStreamItem[] = [];
+  let mailBucket: (ReaderEntry & { mailFrom: string; mailType: string | null })[] = [];
+
+  const flushMails = () => {
+    if (!mailBucket.length) return;
+    const senders = [...new Set(mailBucket.map((m) => m.mailFrom))];
+    const summary = senders.length <= 2 ? senders.join("、") : `${senders.slice(0, 2).join("、")} 等`;
+    out.push({
+      type: "system_mail",
+      key: mailBucket[0].id,
+      count: mailBucket.length,
+      summary,
+      entries: mailBucket,
+    });
+    mailBucket = [];
+  };
+
+  for (const item of toolFolded) {
+    if (item.type === "tools") {
+      flushMails();
+      out.push(item);
+      continue;
+    }
+    if (isSystemMailEntry(item.entry)) {
+      const meta = parseSystemMailMeta(item.entry.content);
+      mailBucket.push({ ...item.entry, mailFrom: meta.from, mailType: meta.mailType });
+    } else {
+      flushMails();
+      out.push(item);
+    }
+  }
+  flushMails();
+
+  return { items: out, hiddenNoReplyCount };
+}
+
+export type InlineChatRefToken =
+  | { type: "text"; value: string }
+  | { type: "item_ref"; raw: string; number: number }
+  | { type: "task_ref"; raw: string; code: string; taskId: string; title: string; href: string };
+
+const ITEM_REF_RE = /\(item:(\d{1,7})\)|\bItem\s+#(\d{1,7})\b/gi;
+const TASK_CODE_CANDIDATE_RE = /(?<![A-Za-z0-9-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d{1,9})(?![A-Za-z0-9-])/g;
+
+/**
+ * 将纯文本拆分为普通文本、事项芯片（`(item:NN)` / `Item #NN`）与服务端已验权的 OA 任务芯片。
+ * 仅对 `taskRefs` 集合中存在的编号产出 `task_ref`，其余编号保持纯文本（零越权探测泄露）。
+ */
+export function tokenizeChatInlineRefs(
+  text: string,
+  taskRefs: readonly { code: string; taskId: string; title: string; href: string }[] = [],
+): InlineChatRefToken[] {
+  if (!text) return [];
+  const taskByCode = new Map(taskRefs.map((r) => [r.code.toUpperCase(), r]));
+
+  type Span = { start: number; end: number; token: InlineChatRefToken };
+  const spans: Span[] = [];
+
+  for (const m of text.matchAll(ITEM_REF_RE)) {
+    const start = m.index ?? 0;
+    const num = Number(m[1] ?? m[2]);
+    if (Number.isFinite(num) && num > 0) {
+      spans.push({ start, end: start + m[0].length, token: { type: "item_ref", raw: m[0], number: num } });
+    }
+  }
+
+  if (taskByCode.size > 0) {
+    for (const m of text.matchAll(TASK_CODE_CANDIDATE_RE)) {
+      const start = m.index ?? 0;
+      const code = m[1].toUpperCase();
+      const hit = taskByCode.get(code);
+      if (hit) {
+        spans.push({
+          start,
+          end: start + m[0].length,
+          token: { type: "task_ref", raw: m[0], code: hit.code, taskId: hit.taskId, title: hit.title, href: hit.href },
+        });
+      }
+    }
+  }
+
+  if (spans.length === 0) return [{ type: "text", value: text }];
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  const out: InlineChatRefToken[] = [];
+  let cursor = 0;
+  for (const s of spans) {
+    if (s.start < cursor) continue;
+    if (s.start > cursor) out.push({ type: "text", value: text.slice(cursor, s.start) });
+    out.push(s.token);
+    cursor = s.end;
+  }
+  if (cursor < text.length) out.push({ type: "text", value: text.slice(cursor) });
   return out;
 }
 

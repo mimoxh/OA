@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   ListPlus,
   Loader2,
   Lock,
+  Mail,
   Send,
   Server,
   Share2,
@@ -43,10 +44,15 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
-import { foldToolEntries, type ReaderEntry } from "@/lib/orca/v3/ui-shared";
+import {
+  foldChatStreamEntries,
+  tokenizeChatInlineRefs,
+  type FoldedChatStreamItem,
+  type ReaderEntry,
+} from "@/lib/orca/v3/ui-shared";
 import type { ProjectOption } from "@/lib/orca/types";
 
-function formatShortTime(iso: string | null | undefined) {
+export function formatShortTime(iso: string | null | undefined) {
   if (!iso) return "—";
   return iso.replace("T", " ").slice(0, 16);
 }
@@ -58,7 +64,7 @@ function ToolGroupChip({ entry }: { entry: SessionEntryDTO }) {
   const tools = tg?.tools ?? [];
 
   return (
-    <div className="my-2">
+    <div className="my-1.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -81,7 +87,7 @@ function ToolGroupChip({ entry }: { entry: SessionEntryDTO }) {
           {tools.map((t) => (
             <span
               key={t.name}
-              className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-white px-2 py-0.5 font-mono text-[11.5px] tabular-nums text-ink-2"
+              className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-canvas px-2 py-0.5 font-mono text-[11.5px] tabular-nums text-ink-2"
             >
               <span>{t.name}</span>
               <span className="text-ink-4">×{t.count}</span>
@@ -96,7 +102,7 @@ function ToolGroupChip({ entry }: { entry: SessionEntryDTO }) {
 function FoldedToolsChip({ group }: { group: { key: string; count: number; summary: string; entries: ReaderEntry[] } }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="my-2">
+    <div className="my-1.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -124,14 +130,296 @@ function FoldedToolsChip({ group }: { group: { key: string; count: number; summa
   );
 }
 
-function ShareSessionDialog({
+function FoldedSystemMailChip({
+  group,
+  renderInlineRefs,
+}: {
+  group: Extract<FoldedChatStreamItem, { type: "system_mail" }>;
+  renderInlineRefs: (seg: string, key: string) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="my-1.5" data-orca-system-mail-group>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="oa-row-hover inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-line bg-panel-soft px-2.5 py-1 text-[12px] text-ink-3"
+        data-orca-system-mail-toggle
+      >
+        {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+        <Mail className="size-3 shrink-0" />
+        <span>
+          系统信件 <span className="font-mono font-medium tabular-nums text-ink-2">×{group.count}</span>
+        </span>
+        {!open && group.summary && (
+          <span className="truncate text-[11.5px] text-ink-4">· 来自 {group.summary}</span>
+        )}
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-2 border-l border-line pl-3" data-orca-system-mail-expanded>
+          {group.entries.map((m) => (
+            <div key={m.id} className="rounded-[7px] border border-line bg-panel-soft/70 px-3 py-2 text-[12.5px]">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-3">
+                <span className="font-medium text-ink-2">
+                  来自 {m.mailFrom}
+                  {m.mailType && <span className="ml-1.5 font-mono text-[11px] text-ink-4">({m.mailType})</span>}
+                </span>
+                {m.occurredAt && (
+                  <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                    {formatShortTime(m.occurredAt)}
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0 text-[13px] leading-relaxed text-ink-2">
+                <SimpleMarkdown source={m.content} compact renderText={renderInlineRefs} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 共享的会话流渲染核心：供 SessionReader 与三栏 ChatStream 复用。 */
+export function SessionStreamEntries({
+  detail,
+  optimistic = [],
+  onRetryOptimistic,
+  onSelectItemNumber,
+  onLoadMore,
+  loadingMore = false,
+}: {
+  detail: SessionDetailDTO;
+  optimistic?: { id: string; text: string; failed?: boolean }[];
+  onRetryOptimistic?: (id: string) => void;
+  onSelectItemNumber?: (num: number) => void;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+}) {
+  const [showNoReply, setShowNoReply] = useState(false);
+
+  const taskRefs = useMemo(() => detail.taskRefs ?? [], [detail.taskRefs]);
+  const oaSentTexts = useMemo(
+    () => new Set((detail.outbox ?? []).map((o) => o.text.trim()).filter(Boolean)),
+    [detail.outbox],
+  );
+
+  const renderInlineRefs = useCallback(
+    (seg: string, key: string) => {
+      const tokens = tokenizeChatInlineRefs(seg, taskRefs);
+      if (tokens.length === 1 && tokens[0].type === "text") return seg;
+      return (
+        <span key={key}>
+          {tokens.map((tok, idx) => {
+            if (tok.type === "text") return <span key={idx}>{tok.value}</span>;
+            if (tok.type === "item_ref") {
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectItemNumber?.(tok.number)}
+                  className="oa-row-hover mx-0.5 inline-flex items-center rounded-[5px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[11.5px] tabular-nums text-ink-2 hover:border-line-strong hover:text-ink"
+                  data-orca-inline-item-ref={tok.number}
+                >
+                  #{tok.number}
+                </button>
+              );
+            }
+            return (
+              <Link
+                key={idx}
+                href={tok.href}
+                title={tok.title}
+                className="oa-row-hover mx-0.5 inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px font-mono text-[11.5px] tabular-nums text-ink hover:border-line-strong"
+                data-orca-inline-task-ref={tok.code}
+              >
+                <span>{tok.code}</span>
+              </Link>
+            );
+          })}
+        </span>
+      );
+    },
+    [taskRefs, onSelectItemNumber],
+  );
+
+  const { items: foldedItems, hiddenNoReplyCount } = useMemo(
+    () => foldChatStreamEntries(detail.entries as ReaderEntry[], { showNoReply }),
+    [detail.entries, showNoReply],
+  );
+
+  const outboxBubbles = useMemo(() => {
+    const entryTexts = new Set(detail.entries.map((e) => e.content.trim()));
+    const serverRows = (detail.outbox ?? []).filter((o) => o.status !== "delivered" || !entryTexts.has(o.text.trim()));
+    const serverTexts = new Set(serverRows.map((o) => o.text.trim()));
+    const localRows = optimistic.filter((o) => !entryTexts.has(o.text.trim()) && !serverTexts.has(o.text.trim()));
+    return [
+      ...serverRows.map((o) => ({
+        key: o.id,
+        text: o.text,
+        status: o.status,
+        error: o.error,
+        retry: null as string | null,
+      })),
+      ...localRows.map((o) => ({
+        key: o.id,
+        text: o.text,
+        status: (o.failed ? "failed" : "queued") as "queued" | "failed",
+        error: null as string | null,
+        retry: o.failed ? o.id : null,
+      })),
+    ];
+  }, [detail.entries, detail.outbox, optimistic]);
+
+  const statusText = { queued: "已入队", running: "回复中", delivered: "已送达", failed: "发送失败" } as const;
+
+  return (
+    <div className="min-w-0 space-y-3">
+      {detail.hasGap && (
+        <div className="rounded-[7px] border border-line bg-panel-soft px-3 py-1.5 text-center text-[12px] text-ink-3" data-orca-session-gap>
+          更早的历史尚未同步（窗口缺口）
+        </div>
+      )}
+
+      {detail.entries.length === 0 ? (
+        <div className="space-y-3">
+          {detail.lastAsked && (
+            <div className="rounded-[9px] border border-line bg-sunken/70 px-3.5 py-2.5">
+              <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-ink-3">
+                <User className="size-3" />
+                最近提问摘要
+              </div>
+              <SimpleMarkdown source={detail.lastAsked} compact renderText={renderInlineRefs} />
+            </div>
+          )}
+          {detail.lastSaid && detail.lastSaid.trim() !== "NO_REPLY" && (
+            <div className="rounded-[9px] border border-line bg-canvas px-3.5 py-2.5">
+              <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-ink-3">
+                <Bot className="size-3" />
+                {detail.botName ?? detail.agent ?? "Orca 助手"}
+              </div>
+              <SimpleMarkdown source={detail.lastSaid} compact renderText={renderInlineRefs} />
+            </div>
+          )}
+          {!detail.lastAsked && !detail.lastSaid && (
+            <div className="py-8 text-center text-[13px] text-ink-3">该会话暂无可展示的对话轮次记录。</div>
+          )}
+        </div>
+      ) : (
+        <>
+          {foldedItems.map((folded) => {
+            if (folded.type === "tools") {
+              return <FoldedToolsChip key={folded.key} group={folded} />;
+            }
+            if (folded.type === "system_mail") {
+              return <FoldedSystemMailChip key={folded.key} group={folded} renderInlineRefs={renderInlineRefs} />;
+            }
+            const entry = folded.entry;
+            if (entry.kind === "tool_group") {
+              return <ToolGroupChip key={entry.id} entry={entry as SessionEntryDTO} />;
+            }
+            const isUser = entry.role === "user";
+            const fromOa =
+              isUser &&
+              (oaSentTexts.has(entry.content.trim()) ||
+                entry.content.includes("【OA 拍板】") ||
+                entry.content.includes("--- OA 任务上下文"));
+            return (
+              <div
+                key={entry.id}
+                className={cn(
+                  "min-w-0 rounded-[9px] border px-3.5 py-2.5",
+                  isUser ? "border-line bg-sunken/65" : "border-line bg-canvas",
+                )}
+                data-orca-stream-entry={entry.role}
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 text-[12px] text-ink-3">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                    {isUser ? <User className="size-3.5 text-ink-3" /> : <Bot className="size-3.5 text-ink-3" />}
+                    <span>{isUser ? "我" : (detail.botName ?? detail.agent ?? "Orca 助手")}</span>
+                    {fromOa && (
+                      <span className="text-[11px] font-normal text-ink-4" data-orca-from-oa>
+                        由 OA 发送
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                    #{entry.seq + 1}
+                    {entry.occurredAt ? ` · ${formatShortTime(entry.occurredAt)}` : ""}
+                  </span>
+                </div>
+                <div className="min-w-0 break-words text-[14px] leading-relaxed text-ink [overflow-wrap:anywhere]">
+                  <SimpleMarkdown source={entry.content} compact renderText={renderInlineRefs} />
+                </div>
+              </div>
+            );
+          })}
+
+          {outboxBubbles.map((row) => (
+            <div key={row.key} className="ml-auto w-fit max-w-[85%] rounded-[9px] border border-line bg-sunken/65 px-3.5 py-2.5" data-orca-outbox-bubble>
+              <div className="mb-1 flex items-center justify-between gap-3 text-[12px] text-ink-3">
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                  <User className="size-3.5 text-ink-3" />
+                  我（由 OA 发送）
+                </span>
+                <span className={cn("inline-flex items-center gap-1 text-[11.5px]", row.status === "failed" ? "text-danger" : "text-ink-3")}>
+                  {(row.status === "queued" || row.status === "running") && <Loader2 className="size-3 animate-spin" />}
+                  {statusText[row.status as keyof typeof statusText] ?? row.status}
+                  {row.retry && onRetryOptimistic && (
+                    <button type="button" className="ml-1 underline underline-offset-2" onClick={() => onRetryOptimistic(row.retry!)}>
+                      重试
+                    </button>
+                  )}
+                </span>
+              </div>
+              <div className="min-w-0 break-words text-[14px] leading-relaxed text-ink [overflow-wrap:anywhere]">
+                <SimpleMarkdown source={row.text} compact renderText={renderInlineRefs} />
+              </div>
+              {row.error && <div className="mt-1 text-[11.5px] text-danger">{row.error}</div>}
+            </div>
+          ))}
+
+          {hiddenNoReplyCount > 0 && (
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => setShowNoReply((v) => !v)}
+                className="text-[11.5px] text-ink-4 transition-colors duration-[70ms] hover:text-ink-2"
+                data-orca-toggle-noreply
+              >
+                {showNoReply
+                  ? `隐藏 ${hiddenNoReplyCount} 条空回复`
+                  : `显示已隐藏的 ${hiddenNoReplyCount} 条空回复`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {detail.hasMore && onLoadMore && (
+        <div className="flex justify-center pt-2">
+          <Button size="sm" loading={loadingMore} onClick={onLoadMore}>
+            加载更多对话轮次（已加载 {detail.entries.length} / {detail.totalEntries}）
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ShareSessionDialog({
   session,
   projects,
   onChanged,
+  size = "sm",
+  className,
 }: {
   session: SessionDetailDTO;
   projects: ProjectOption[];
   onChanged?: (projectId: string | null) => void;
+  size?: "xs" | "sm";
+  className?: string;
 }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
@@ -155,9 +443,9 @@ function ShareSessionDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="default" data-orca-share-session>
+        <Button size={size} variant="default" className={className} data-orca-share-session>
           <Share2 className="size-3.5" />
-          {session.sharedProjectId ? "管理共享" : "共享至项目"}
+          {session.sharedProjectId ? "管理共享" : "共享到项目"}
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -190,12 +478,16 @@ function ShareSessionDialog({
   );
 }
 
-function ExportDocDialog({
+export function ExportDocDialog({
   session,
   spaces,
+  size = "sm",
+  className,
 }: {
   session: SessionDetailDTO;
   spaces: WritableSpaceOption[];
+  size?: "xs" | "sm";
+  className?: string;
 }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
@@ -225,9 +517,9 @@ function ExportDocDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="default" disabled={spaces.length === 0} data-orca-export-doc>
+        <Button size={size} variant="default" disabled={spaces.length === 0} className={className} data-orca-export-doc>
           <FileUp className="size-3.5" />
-          沉淀为云文档
+          导出为文档
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -289,12 +581,18 @@ function ExportDocDialog({
   );
 }
 
-function ConvertSessionToTaskDialog({
+export function ConvertSessionToTaskDialog({
   session,
   projects,
+  size = "sm",
+  variant = "primary",
+  className,
 }: {
   session: SessionDetailDTO;
   projects: OrcaBoundProjectQuickOption[];
+  size?: "xs" | "sm";
+  variant?: "primary" | "default";
+  className?: string;
 }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
@@ -361,9 +659,9 @@ function ConvertSessionToTaskDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="primary" data-orca-convert-to-task>
+        <Button size={size} variant={variant} className={className} data-orca-convert-to-task>
           <ListPlus className="size-3.5" />
-          转为 OA 开发任务
+          转为开发任务
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -499,6 +797,7 @@ export function SessionReader({
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
+  const [optimistic, setOptimistic] = useState<{ id: string; text: string; failed?: boolean }[]>([]);
 
   const fetchDetail = useCallback(async (sid: string) => {
     const r = await fetch(`/api/orca/sessions/${encodeURIComponent(sid)}?limit=100&offset=0`, { cache: "no-store" });
@@ -524,7 +823,6 @@ export function SessionReader({
     return () => ctrl.abort();
   }, [sessionId]);
 
-  // 实时订阅会话更新事件
   useEffect(() => {
     if (!sessionId) return;
     return subscribeRealtime((ev) => {
@@ -538,7 +836,6 @@ export function SessionReader({
   const detail = sessionId && state.id === sessionId ? state.detail : null;
   const error = sessionId && state.id === sessionId ? state.error : null;
 
-  // 续聊排队/思考态或 outbox 存在非终态条目时自动轮询刷新（outbox 4s，工作态 3s）
   const isWaitingReply = Boolean(detail && (detail.state === "working" || detail.pendingCommand));
   const outboxActive = Boolean(detail?.outbox?.some((o) => o.status === "queued" || o.status === "running"));
   useEffect(() => {
@@ -555,9 +852,6 @@ export function SessionReader({
     }, 4000);
     return () => clearInterval(timer);
   }, [sessionId, outboxActive, fetchDetail]);
-
-  // 乐观 outbox：发送即出泡、输入框立即清空可用；状态轮 detail.outbox 对齐，文本出现在 entries 后收起
-  const [optimistic, setOptimistic] = useState<{ id: string; text: string; failed?: boolean }[]>([]);
 
   const sendReply = () => {
     if (!detail || !detail.canReply || !replyDraft.trim()) return;
@@ -638,7 +932,7 @@ export function SessionReader({
   }
 
   return (
-    <div className="flex min-w-0 flex-col rounded-[10px] border border-line bg-white" data-orca-session-reader>
+    <div className="flex min-w-0 flex-col rounded-[10px] border border-line bg-canvas" data-orca-session-reader>
       {/* 顶栏元信息与操作 */}
       <div className="border-b border-line px-4 py-3.5 sm:px-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -721,7 +1015,7 @@ export function SessionReader({
         </div>
       </div>
 
-      {/* 可点击面包屑（项目 › 工作区 › Bot/Item › Worker › OA 任务） */}
+      {/* 可点击面包屑 */}
       {detail.breadcrumb && detail.breadcrumb.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line px-4 py-2 text-[12px] text-ink-3 sm:px-5" data-orca-session-breadcrumb>
           {detail.breadcrumb.map((crumb, i) => (
@@ -739,118 +1033,15 @@ export function SessionReader({
         </div>
       )}
 
-      {/* 对话正文流 */}
-      <div className="max-h-[68vh] min-w-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
-        {detail.hasGap && (
-          <div className="rounded-[7px] border border-line bg-panel-soft px-3 py-1.5 text-center text-[12px] text-ink-3" data-orca-session-gap>
-            更早的历史尚未同步（窗口缺口）
-          </div>
-        )}
-        {detail.entries.length === 0 ? (
-          <div className="space-y-3">
-            {detail.lastAsked && (
-              <div className="rounded-[9px] border border-line bg-sunken/70 px-3.5 py-2.5">
-                <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-ink-3">
-                  <User className="size-3" />
-                  最近提问摘要
-                </div>
-                <SimpleMarkdown source={detail.lastAsked} compact />
-              </div>
-            )}
-            {detail.lastSaid && (
-              <div className="rounded-[9px] border border-line bg-white px-3.5 py-2.5">
-                <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium text-ink-3">
-                  <Bot className="size-3" />
-                  {detail.botName ?? detail.agent ?? "Orca 助手"}
-                </div>
-                <SimpleMarkdown source={detail.lastSaid} compact />
-              </div>
-            )}
-            {!detail.lastAsked && !detail.lastSaid && (
-              <div className="py-8 text-center text-[13px] text-ink-3">该会话暂无可展示的对话轮次记录。</div>
-            )}
-          </div>
-        ) : (
-          <>
-            {foldToolEntries(detail.entries as ReaderEntry[]).map((folded) => {
-              if (folded.type === "tools") {
-                return <FoldedToolsChip key={folded.key} group={folded} />;
-              }
-              const entry = folded.entry;
-              if (entry.kind === "tool_group") {
-                return <ToolGroupChip key={entry.id} entry={entry as SessionEntryDTO} />;
-              }
-              const isUser = entry.role === "user";
-              return (
-                <div
-                  key={entry.id}
-                  className={cn(
-                    "min-w-0 rounded-[9px] border px-4 py-3",
-                    isUser ? "border-line bg-sunken/65" : "border-line bg-white",
-                  )}
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-3">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
-                      {isUser ? <User className="size-3.5 text-ink-3" /> : <Bot className="size-3.5 text-ink-3" />}
-                      {isUser ? "开发者" : (detail.botName ?? detail.agent ?? "Orca 助手")}
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums text-ink-4">
-                      #{entry.seq + 1}
-                      {entry.occurredAt ? ` · ${formatShortTime(entry.occurredAt)}` : ""}
-                    </span>
-                  </div>
-                  <div className="min-w-0 text-[14px] leading-relaxed text-ink">
-                    <SimpleMarkdown source={entry.content} compact />
-                  </div>
-                </div>
-              );
-            })}
-            {/* 续聊 outbox 气泡：服务端指令行 + 本地乐观行；同文本出现在 entries 后服务端行自然消失、乐观行被过滤 */}
-            {(() => {
-              const entryTexts = new Set(detail.entries.map((e) => e.content.trim()));
-              const serverRows = (detail.outbox ?? []).filter((o) => o.status !== "delivered" || !entryTexts.has(o.text.trim()));
-              const serverTexts = new Set(serverRows.map((o) => o.text.trim()));
-              const localRows = optimistic.filter((o) => !entryTexts.has(o.text.trim()) && !serverTexts.has(o.text.trim()));
-              const rows = [
-                ...serverRows.map((o) => ({ key: o.id, text: o.text, status: o.status, error: o.error, retry: null as string | null })),
-                ...localRows.map((o) => ({ key: o.id, text: o.text, status: (o.failed ? "failed" : "queued") as "queued" | "failed", error: null as string | null, retry: o.failed ? o.id : null })),
-              ];
-              if (!rows.length) return null;
-              const statusText = { queued: "已入队", running: "回复中", delivered: "已送达", failed: "发送失败" } as const;
-              return rows.map((row) => (
-                <div key={row.key} className="ml-auto w-fit max-w-[85%] rounded-[9px] border border-line bg-sunken/65 px-4 py-3" data-orca-outbox-bubble>
-                  <div className="mb-1 flex items-center justify-between gap-3 text-[12px] text-ink-3">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
-                      <User className="size-3.5 text-ink-3" />
-                      我（待送达）
-                    </span>
-                    <span className={cn("inline-flex items-center gap-1 text-[11.5px]", row.status === "failed" ? "text-danger" : "text-ink-3")}>
-                      {(row.status === "queued" || row.status === "running") && <Loader2 className="size-3 animate-spin" />}
-                      {statusText[row.status as keyof typeof statusText] ?? row.status}
-                      {row.retry && (
-                        <button type="button" className="ml-1 underline underline-offset-2" onClick={() => retryOptimistic(row.retry!)}>
-                          重试
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                  <div className="min-w-0 text-[14px] leading-relaxed text-ink">
-                    <SimpleMarkdown source={row.text} compact />
-                  </div>
-                  {row.error && <div className="mt-1 text-[11.5px] text-danger">{row.error}</div>}
-                </div>
-              ));
-            })()}
-          </>
-        )}
-
-        {detail.hasMore && (
-          <div className="flex justify-center pt-2">
-            <Button size="sm" loading={loadingMore} onClick={loadMore}>
-              加载更多对话轮次（已加载 {detail.entries.length} / {detail.totalEntries}）
-            </Button>
-          </div>
-        )}
+      {/* 对话正文流（复用 SessionStreamEntries） */}
+      <div className="max-h-[68vh] min-w-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <SessionStreamEntries
+          detail={detail}
+          optimistic={optimistic}
+          onRetryOptimistic={retryOptimistic}
+          onLoadMore={loadMore}
+          loadingMore={loadingMore}
+        />
       </div>
 
       {/* 底部原上下文续聊输入舱（硬性安全边界：仅 orca:admin 可见可发送；普通项目成员严格只读） */}
@@ -860,13 +1051,14 @@ export function SessionReader({
             <div className="mb-2 flex items-center gap-1.5 text-[12px]" data-orca-session-working>
               <Loader2 className="size-3.5 animate-spin text-[var(--dot-violet)]" />
               <span className="oa-shimmer-text font-medium">
-                {detail.pendingCommand?.status === "QUEUED"
-                  ? "续聊指令已入队，等待 Bridge 节点认领…"
-                  : "Orca 正在原上下文中思考并生成回复…"}
+                {detail.pendingCommand?.statusText ||
+                  (detail.pendingCommand?.status === "QUEUED"
+                    ? "续聊指令已入队，等待 Bridge 节点认领…"
+                    : "Bot 正在处理…")}
               </span>
             </div>
           )}
-          <div className="oa-conic-glow rounded-[9px] border border-line-strong bg-white p-2">
+          <div className="oa-conic-glow rounded-[9px] border border-line-strong bg-canvas p-2">
             <Textarea
               rows={2}
               value={replyDraft}
@@ -900,7 +1092,7 @@ export function SessionReader({
       ) : (
         <div className="flex items-center gap-1.5 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[11.5px] text-ink-4 sm:px-5" data-orca-session-readonly>
           <Lock className="size-3 shrink-0" />
-          <span>{detail.state === "closed" ? "该会话已关闭，仅支持只读回溯。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为 OA 开发任务」。"}</span>
+          <span>{detail.state === "closed" ? "该会话已关闭，仅支持只读回溯。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为开发任务」。"}</span>
         </div>
       )}
     </div>
