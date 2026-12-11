@@ -31,7 +31,9 @@ import {
   botOpenTabsFor,
   buildV3Payload,
   collapseEntries,
+  createCommandEngine,
   collectLocalActivity,
+  decodePercentWithSpanMap,
   collectEmailsDeep,
   collectUsageFromAccountResult,
   extractUsageAccountKey,
@@ -1534,7 +1536,7 @@ describe("[R6 Major 1] botHome 标签页索引：按名字 / id 命中的多条�
     const tabs = botOpenTabsFor(mixed, ["Mimo_mac", "bot-uuid-1"]);
     assert.ok(tabs);
     assert.equal(resolveBotChatState({ id: "t1" }, tabs), "working");
-    assert.equal(resolveBotChatState({ id: "t2" }, tabs), "inactive", "有一条权威条目即可判定");
+    assert.equal(resolveBotChatState({ id: "t2" }, tabs), "waiting", "另一条 botHome 缺 agents → 并集不完整，不得推断 inactive（见 R7 Major 1）");
   });
 
   it("collectLocalActivity 全链路：名字 + id 两条 botHome 取并集；仅有缺 agents 的 botHome 时全部回落 waiting", async () => {
@@ -1648,5 +1650,236 @@ describe("[R6 Major 2] 已确认 inactive / closed 的 Bot 话题不被普通工
     await sync([botChat(inactiveId, "waiting")]);
     await sync([agent(inactiveId)]);
     assert.equal((await rowOf(inactiveId)).state, "working");
+  });
+});
+
+describe("[R7 Blocker] 多层百分号编码（含把十六进制数字本身再编码）的邮箱一律脱敏", () => {
+  const outputs = (input: string) => [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)];
+  const decodeRounds = (s: string, rounds: number) => {
+    let out = s;
+    for (let i = 0; i < rounds; i++) out = out.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+    return out;
+  };
+
+  it("decodePercentWithSpanMap：逐轮解码并合成回到原文的区间映射与 wasEncoded 标记", () => {
+    const raw = "a%25%34%30b";
+    const r1 = decodePercentWithSpanMap(raw);
+    assert.equal(r1.text, "a%40b");
+    assert.deepEqual(r1.start, [0, 1, 4, 7, 10]);
+    assert.deepEqual(r1.end, [1, 4, 7, 10, 11]);
+    assert.deepEqual(r1.enc, [false, true, true, true, false]);
+    const r2 = decodePercentWithSpanMap(r1.text, r1);
+    assert.equal(r2.text, "a@b");
+    assert.deepEqual(r2.start, [0, 1, 10]);
+    assert.deepEqual(r2.end, [1, 10, 11]);
+    assert.deepEqual(r2.enc, [false, true, false]);
+    assert.equal(decodePercentWithSpanMap("plain %ZZ %4").units, 0);
+    assert.equal(decodePercentWithSpanMap("%E4%B8%AD").text, "\uFFFD\uFFFD\uFFFD", "非 ASCII 字节以占位符顶替");
+  });
+
+  it("第二层连十六进制数字也编码：整段替换，原文及 1 ~ 3 轮解码后均无邮箱残留", () => {
+    resetSensitiveEmails();
+    const cases: [string, string][] = [
+      ["alice%25%34%30example.invalid", REDACTED_EMAIL],
+      ["alice%2540%25%36%35xample%252Einvalid", REDACTED_EMAIL],
+      ["alice%40%65xample%2Einvalid", REDACTED_EMAIL],
+      ["alice%25%34%30%25%36%35xample%25%32%45invalid", REDACTED_EMAIL],
+      ["%25%36%31lice%25%34%30example%25%32%65invalid", REDACTED_EMAIL],
+      ["alice%25%32%35%34%30example.invalid", REDACTED_EMAIL],
+      ["https://x.example.org/r?email=alice%25%34%30example.invalid&n=1", `https://x.example.org/r?email=${REDACTED_EMAIL}&n=1`],
+      ["https://x.example.org/u/alice%25%34%30example.invalid/p", `https://x.example.org/u/${REDACTED_EMAIL}/p`],
+      ["联系 bob%25%34%30corp.example 与 carol%40corp.example 处理", `联系 ${REDACTED_EMAIL} 与 ${REDACTED_EMAIL} 处理`],
+      // 只在第 1 轮解码结果里成立、再解一层反而不成形的邮箱也要命中
+      ["x alice%40example.com%252D y", `x ${REDACTED_EMAIL}%252D y`],
+    ];
+    for (const [input, expected] of cases) {
+      for (const out of outputs(input)) {
+        assert.equal(out, expected, input);
+        for (let rounds = 0; rounds <= 3; rounds++) {
+          assert.equal(EMAIL_LIKE.test(decodeRounds(out, rounds)), false, `${rounds} 轮解码后不得残留邮箱：${input} → ${decodeRounds(out, rounds)}`);
+        }
+      }
+    }
+  });
+
+  it("不含邮箱的百分号编码与未编码豁免零误伤", () => {
+    resetSensitiveEmails();
+    for (const input of [
+      "hello%20world",
+      "%E4%B8%AD%E6%96%87",
+      "https://example.com/path?q=100%25",
+      "https://example.com/s?q=%25%34%30&p=%2540&r=%25%32%45",
+      "进度 %25%34%30 与 %25%36%35 单独出现",
+      "https://cdn.example.com/pkg%25%34%301.2.3/index.js",
+      "git clone git@github.com:org/repo%2520name.git",
+      "npm install my-pkg@review.ready.team --tag%253Dx",
+      "bad %ZZ %4 %25%ZZ % tail",
+    ]) {
+      for (const out of outputs(input)) assert.equal(out, input, input);
+    }
+  });
+
+  it("性能：多轮解码在超长输入上仍线性完成", () => {
+    for (const s of ["%25%34%30".repeat(8_000), "a%25%34%30b.co ".repeat(4_000), "%2525".repeat(12_000), `${"x".repeat(60_000)}%25%34%30`]) {
+      const t = Date.now();
+      redactSecrets(s);
+      assert.ok(Date.now() - t < 500, `不得出现超线性耗时：${s.slice(0, 12)}…`);
+    }
+  });
+});
+
+describe("[R7 Major 1] 同 Bot 多条 botHome 部分缺 agents 数组：并集不完整，缺席话题保持 waiting 而非 inactive", () => {
+  it("1 条完整 + 1 条缺 agents：已知打开的标签照常取实时状态，其余未归档话题 waiting；全部完整时才判 inactive", () => {
+    for (const agents of [undefined, null, "oops", {}]) {
+      for (const order of [0, 1]) {
+        const complete = { botHome: true, bot: "Mimo_mac", agents: [{ orcaSessionId: "t-open", state: "working" }, { orcaSessionId: "t-idle", state: "done" }] };
+        const partial = { botHome: true, bot: "bot-uuid-1", ...(agents === undefined ? {} : { agents }) };
+        const idx = botOpenTabIndex(order ? [partial, complete] : [complete, partial], true);
+        const tabs = botOpenTabsFor(idx, ["Mimo_mac", "bot-uuid-1"]);
+        assert.ok(tabs);
+        assert.equal(tabs.hasIncompleteBotHome, true);
+        assert.equal(resolveBotChatState({ id: "t-open" }, tabs), "working");
+        assert.equal(resolveBotChatState({ id: "t-idle" }, tabs), "waiting");
+        assert.equal(resolveBotChatState({ id: "t-in-partial-home" }, tabs), "waiting", "可能开在缺 agents 的那条 botHome 里，绝不误标 inactive");
+        assert.equal(resolveBotChatState({ id: "t-archived", closed: true }, tabs), "closed", "硬关闭不受影响");
+        assert.equal(resolveBotChatState({ id: "home-c", home: true }, tabs), "waiting");
+      }
+    }
+    // 同一个键（都按名字上报）下的两条 botHome 一条完整一条缺 agents，同样不完整
+    const sameKey = botOpenTabsFor(botOpenTabIndex([{ botHome: true, bot: "Mimo_mac", agents: [] }, { botHome: true, bot: "Mimo_mac" }], true), ["Mimo_mac", "bot-uuid-1"]);
+    assert.equal(resolveBotChatState({ id: "t1" }, sameKey), "waiting");
+    // 对照：两条都完整 → 缺席话题 inactive；别的 Bot 的缺 agents 条目不影响本 Bot
+    const full = botOpenTabsFor(
+      botOpenTabIndex([{ botHome: true, bot: "Mimo_mac", agents: [{ orcaSessionId: "t-open", state: "working" }] }, { botHome: true, bot: "bot-uuid-1", agents: [] }, { botHome: true, bot: "OtherBot" }], true),
+      ["Mimo_mac", "bot-uuid-1"],
+    );
+    assert.ok(full);
+    assert.equal(full.hasIncompleteBotHome, false);
+    assert.equal(resolveBotChatState({ id: "t-open" }, full), "working");
+    assert.equal(resolveBotChatState({ id: "t-gone" }, full), "inactive");
+  });
+
+  it("collectLocalActivity 全链路：完整 botHome + 缺 agents 的 botHome → 不在完整条目里的话题上报 waiting", async () => {
+    type OrcaRes = { ok: boolean; result?: unknown; error?: string; _meta?: unknown };
+    const makeRunOrca = (worktrees: unknown[]) => async (args: string[]): Promise<OrcaRes> => {
+      const cmd = args.slice(0, 2).join(" ");
+      if (cmd === "worktree ps") return { ok: true, result: { installationId: "inst-r7", worktrees }, _meta: { runtimeId: "rt-r7" } };
+      if (cmd === "bot list") return { ok: true, result: { bots: [{ id: "bot-uuid-1", name: "Mimo_mac", agent: "codex", paused: false }] } };
+      if (cmd === "bot chats") {
+        return { ok: true, result: { chats: [{ id: "home-c", title: "Home", home: true }, { id: "t-name", title: "A" }, { id: "t-other", title: "B" }, { id: "t-arch", title: "C", closed: true }] } };
+      }
+      if (cmd === "bot item") return { ok: true, result: { items: [] } };
+      if (cmd === "orchestration worker-list") return { ok: true, result: { workers: [] } };
+      if (cmd === "agent read") return { ok: false, error: "skip" };
+      return { ok: true, result: {} };
+    };
+    const home = (bot: unknown, extra: Record<string, unknown>, n: number) => ({ worktreeId: `h${n}::/x/h${n}`, worktreeInstanceId: `h${n}-inst`, displayName: `Home${n}`, botHome: true, bot, ...extra });
+    const states = async (worktrees: unknown[]) => {
+      const activity = await collectLocalActivity({ runOrca: makeRunOrca(worktrees), stateCache: {}, state: { itemVersions: {} } });
+      return new Map((activity.sessions as { orcaSessionId: string; state: string; sessionKind: string }[]).filter((s) => s.sessionKind === "bot_chat").map((s) => [s.orcaSessionId, s.state]));
+    };
+    const partial = await states([home("Mimo_mac", { agents: [{ orcaSessionId: "t-name", agentType: "codex", state: "working" }] }, 1), home("bot-uuid-1", {}, 2)]);
+    assert.equal(partial.get("t-name"), "working");
+    assert.equal(partial.get("t-other"), "waiting", "另一条 botHome 缺 agents：不得推断 inactive");
+    assert.equal(partial.get("t-arch"), "closed");
+    const full = await states([home("Mimo_mac", { agents: [{ orcaSessionId: "t-name", agentType: "codex", state: "working" }] }, 1), home("bot-uuid-1", { agents: [] }, 2)]);
+    assert.equal(full.get("t-other"), "inactive", "对照：两条都带 agents 数组时才判 inactive");
+  });
+});
+
+describe("[R7 Major 2] bot_item.reply：发送前核对本机会话关闭态；已 handoff 送达的重试不重复发信、不换 requestId", () => {
+  type CliResult = { ok: boolean; result?: Record<string, unknown>; error?: string };
+  const basePayload = { botItemUid: "item-r7", itemNumber: 77, orcaBotId: "bot-r7", botName: "Mimo", chatOrcaSessionId: "sess-r7", expectedVersion: 3, questionEventId: "ev_r7", answerText: "【OA 拍板】采用方案 A", transport: "chat" };
+  const makeRunOrca = (calls: string[][], opts: { chats?: unknown; chatsOk?: boolean; handoffResult?: Record<string, unknown> } = {}) => async (args: string[]): Promise<CliResult> => {
+    calls.push(args);
+    if (args[0] === "bot" && args[1] === "item" && args[2] === "show") {
+      return { ok: true, result: { item: { uid: "item-r7", number: 77, title: "R7", status: "needs_you", version: 3, chat: "sess-r7", question: { eventId: "ev_r7", text: "拍板" } } } };
+    }
+    if (args[0] === "bot" && args[1] === "chats") return opts.chatsOk === false ? { ok: false, error: "boom" } : { ok: true, result: { chats: opts.chats ?? [] } as Record<string, unknown> };
+    if (args[0] === "agent" && args[1] === "send") return { ok: true, result: { requestId: "req-chat-r7" } };
+    if (args[0] === "orchestration" && args[1] === "send") return { ok: true, result: opts.handoffResult ?? { requestId: "req-handoff-r7", messageId: "msg_r7" } };
+    return { ok: true, result: {} };
+  };
+  const count = (calls: string[][], a: string, b: string) => calls.filter((c) => c[0] === a && c[1] === b).length;
+  type Out = { done: boolean; result: { via: string; requestId: string | null; deliveredVia?: string; messageId?: string; acknowledged: boolean } };
+  const tick = async (runOrca: (args: string[]) => Promise<CliResult>, cmd: Record<string, unknown>, progress: Record<string, unknown>[] = []) => {
+    const engine = createCommandEngine({ runOrca, exec: async () => { throw new Error("unexpected"); }, statePath: null, reportProgress: async (body: Record<string, unknown>) => { progress.push(body); } });
+    return (await engine.tick({ commandType: "bot_item.reply", hostKind: "local", payload: basePayload, ...cmd } as never)) as Out;
+  };
+
+  it("(a) item show 只有会话 ID，本机 bot chats --all 显示 closed: true → 0 次 agent send、仅 1 次 handoff", async () => {
+    for (const hit of [{ id: "sess-r7", closed: true }, { id: "sess-r7", state: "archived" }, { id: "x", orcaSessionId: "sess-r7", closedAt: "2026-01-01T00:00:00Z" }]) {
+      const calls: string[][] = [];
+      const progress: Record<string, unknown>[] = [];
+      const out = await tick(makeRunOrca(calls, { chats: [{ id: "other", closed: false }, hit] }), { id: "cmd-r7-a" }, progress);
+      assert.equal(out.done, true);
+      assert.equal(out.result.via, "mail");
+      assert.equal(out.result.deliveredVia, "handoff");
+      assert.equal(count(calls, "agent", "send"), 0, "绝不向本机已关闭的会话 agent send");
+      assert.equal(count(calls, "orchestration", "send"), 1);
+      const probe = calls.find((c) => c[0] === "bot" && c[1] === "chats");
+      assert.deepEqual(probe?.slice(0, 5), ["bot", "chats", "--bot", "Mimo", "--all"]);
+      assert.ok(probe?.includes("--json"));
+      const mail = calls.find((c) => c[0] === "orchestration") as string[];
+      assert.equal(mail[mail.indexOf("--to") + 1], "bot:bot-r7");
+      assert.equal(mail[mail.indexOf("--item") + 1], "77");
+      assert.equal(mail[mail.indexOf("--type") + 1], "handoff");
+      const cp = progress.map((e) => e.checkpoint as Record<string, unknown> | undefined).find((c) => c?.deliveredVia === "handoff");
+      assert.ok(cp, "handoff 送达后落盘 deliveredVia 检查点");
+      assert.equal(cp.requestId, "req-handoff-r7");
+      assert.equal(cp.messageId, "msg_r7");
+    }
+  });
+
+  it("(a) 对照：本机显示未关闭 / 列表里没有该会话 / 探测失败 → 仍首选 agent send，不发 handoff", async () => {
+    for (const opts of [{ chats: [{ id: "sess-r7", closed: false }] }, { chats: [{ id: "other", closed: true }] }, { chatsOk: false }]) {
+      const calls: string[][] = [];
+      const out = await tick(makeRunOrca(calls, opts), { id: "cmd-r7-open" });
+      assert.equal(out.result.via, "chat");
+      assert.equal(count(calls, "agent", "send"), 1);
+      assert.equal(count(calls, "orchestration", "send"), 0);
+    }
+  });
+
+  it("(b) 已 handoff 送达的同 requestId 重试：不再调用 orchestration send / agent send，requestId 保持不变", async () => {
+    // 第一次：handoff 送达，取出落盘的检查点
+    const firstCalls: string[][] = [];
+    const progress: Record<string, unknown>[] = [];
+    const first = await tick(makeRunOrca(firstCalls, { chats: [{ id: "sess-r7", closed: true }] }), { id: "cmd-r7-b" }, progress);
+    assert.equal(first.result.requestId, "req-handoff-r7");
+    const checkpoint = progress.map((e) => e.checkpoint as Record<string, unknown> | undefined).find((c) => c?.deliveredVia === "handoff");
+    assert.ok(checkpoint);
+    // 重试：事项仍在 needs_you（Bot 还没确认），带着同一检查点重领；若再发信会拿到新的 requestId
+    const retryCalls: string[][] = [];
+    const retryProgress: Record<string, unknown>[] = [];
+    const retry = await tick(makeRunOrca(retryCalls, { chats: [{ id: "sess-r7", closed: true }], handoffResult: { requestId: "req-handoff-NEW" } }), { id: "cmd-r7-b", checkpoint }, retryProgress);
+    assert.equal(retry.done, true);
+    assert.equal(count(retryCalls, "orchestration", "send"), 0, "不得重复发 handoff");
+    assert.equal(count(retryCalls, "agent", "send"), 0);
+    assert.equal(count(retryCalls, "bot", "chats"), 0, "已送达无需再探测");
+    assert.equal(retry.result.requestId, "req-handoff-r7", "requestId 不变");
+    assert.equal(retry.result.via, "mail");
+    assert.equal(retry.result.deliveredVia, "handoff");
+    assert.equal(retry.result.messageId, "msg_r7");
+    assert.equal(retry.result.acknowledged, false);
+    assert.equal(retryProgress.some((e) => (e.checkpoint as { requestId?: string } | undefined)?.requestId === "req-handoff-NEW"), false);
+    const wait = retryCalls.find((c) => c[0] === "agent" && c[1] === "wait");
+    assert.ok(wait?.includes("--request-id=req-handoff-r7"), "复用原 requestId 继续等待确认");
+  });
+
+  it("(b) handoff 结果不带 requestId（只有 messageId）时同样落盘 deliveredVia，重试不重复发信", async () => {
+    const progress: Record<string, unknown>[] = [];
+    const first = await tick(makeRunOrca([], { chats: [{ id: "sess-r7", closed: true }], handoffResult: { messageId: "msg_only" } }), { id: "cmd-r7-c" }, progress);
+    assert.equal(first.result.requestId, null);
+    assert.equal(first.result.messageId, "msg_only");
+    const checkpoint = progress.map((e) => e.checkpoint as Record<string, unknown> | undefined).find((c) => c?.deliveredVia === "handoff");
+    assert.ok(checkpoint);
+    assert.equal("requestId" in checkpoint, false);
+    const retryCalls: string[][] = [];
+    const retry = await tick(makeRunOrca(retryCalls, { chats: [{ id: "sess-r7", closed: true }] }), { id: "cmd-r7-c", checkpoint });
+    assert.equal(count(retryCalls, "orchestration", "send"), 0);
+    assert.equal(count(retryCalls, "agent", "send"), 0);
+    assert.equal(retry.result.requestId, null);
+    assert.equal(retry.result.messageId, "msg_only");
   });
 });

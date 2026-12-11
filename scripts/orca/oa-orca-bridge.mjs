@@ -215,51 +215,93 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
 
 /** 一个百分号编码单元：`%XX`，或任意层 `%25` 嵌套后的 `%25…XX`（`%2540` / `%252540` 均视为同一个最终字符）。 */
 const PERCENT_UNIT_RE = /%(?:25)*[0-9A-Fa-f]{2}/g;
+/** 严格单层百分号编码字节：`%XX`。 */
+const PERCENT_BYTE_RE = /%[0-9A-Fa-f]{2}/g;
+/** 严格逐层解码的轮数：覆盖 1 层、2 层（含 `%25%34%30` 这类把十六进制数字本身再编码的形态）并留一层余量。 */
+const PERCENT_DECODE_ROUNDS = 3;
 
 /**
- * 任意字符百分号编码的邮箱（`alice%40%65xample%2Einvalid`、双层 `alice%2540%2565xample%252Einvalid` 等）：
- * 把全文按编码单元逐个彻底解码成一份「解码视图」（ASCII 单元还原为原字符，非 ASCII 字节以占位符顶替，保留解码位 → 原文位映射），
- * 在解码视图上跑通用邮箱候选规则；凡命中且原文跨度内含至少一个编码单元的，无任何豁免一律把原文整段替换为 [REDACTED_EMAIL]。
- * 原文跨度不含编码单元的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）。线性时间。
+ * 带源码区间映射的一轮百分号解码：把 text 中每个 unitRe 命中的编码单元解码为一个字符
+ * （ASCII 还原为原字符，非 ASCII 字节以 U+FFFD 占位，不可能构成邮箱），其余字符原样保留。
+ * 返回 { text, start, end, enc, units }：解码后第 i 个字符对应最初原文的 [start[i], end[i]) 区间，
+ * enc[i] 表示该字符是否经过任何一轮百分号解码。传入上一轮结果 prev 即可逐轮合成回到最初原文的映射。线性时间。
+ * @param {string} text
+ * @param {{ start: number[], end: number[], enc: boolean[] } | null} [prev]
+ * @param {RegExp} [unitRe]
+ * @returns {{ text: string, start: number[], end: number[], enc: boolean[], units: number }}
  */
-function redactPercentEncodedEmails(input) {
-  if (!input.includes("%")) return input;
-  let decoded = "";
-  const rawStart = [];
-  const rawEnd = [];
+export function decodePercentWithSpanMap(text, prev = null, unitRe = PERCENT_BYTE_RE) {
+  const start = [];
+  const end = [];
+  const enc = [];
+  let out = "";
   let last = 0;
   let units = 0;
   const pushPlain = (from, to) => {
     for (let i = from; i < to; i++) {
-      rawStart.push(i);
-      rawEnd.push(i + 1);
+      start.push(prev ? prev.start[i] : i);
+      end.push(prev ? prev.end[i] : i + 1);
+      enc.push(prev ? prev.enc[i] : false);
     }
-    decoded += input.slice(from, to);
+    out += text.slice(from, to);
   };
-  PERCENT_UNIT_RE.lastIndex = 0;
-  for (let m = PERCENT_UNIT_RE.exec(input); m; m = PERCENT_UNIT_RE.exec(input)) {
+  unitRe.lastIndex = 0;
+  for (let m = unitRe.exec(text); m; m = unitRe.exec(text)) {
     pushPlain(last, m.index);
     const code = parseInt(m[0].slice(-2), 16);
-    decoded += code < 0x80 ? String.fromCharCode(code) : "\uFFFD";
-    rawStart.push(m.index);
-    rawEnd.push(m.index + m[0].length);
+    out += code < 0x80 ? String.fromCharCode(code) : "\uFFFD";
     last = m.index + m[0].length;
+    start.push(prev ? prev.start[m.index] : m.index);
+    end.push(prev ? prev.end[last - 1] : last);
+    enc.push(true);
     units++;
   }
-  if (!units) return input;
-  pushPlain(last, input.length);
-  const spans = [];
+  unitRe.lastIndex = 0;
+  pushPlain(last, text.length);
+  return { text: out, start, end, enc, units };
+}
+
+/** 在一份解码视图上找邮箱候选：命中且区间内至少一个字符经过百分号解码的，记下其原文区间。 */
+function collectEncodedEmailSpans(view, spans) {
   EMAIL_CANDIDATE_RE.lastIndex = 0;
-  for (let m = EMAIL_CANDIDATE_RE.exec(decoded); m; m = EMAIL_CANDIDATE_RE.exec(decoded)) {
-    const from = rawStart[m.index];
-    const to = rawEnd[m.index + m[0].length - 1];
-    if (to - from !== m[0].length) spans.push([from, to]);
+  for (let m = EMAIL_CANDIDATE_RE.exec(view.text); m; m = EMAIL_CANDIDATE_RE.exec(view.text)) {
+    const to = m.index + m[0].length;
+    let encoded = false;
+    for (let i = m.index; i < to && !encoded; i++) encoded = view.enc[i];
+    if (encoded) spans.push([view.start[m.index], view.end[to - 1]]);
   }
   EMAIL_CANDIDATE_RE.lastIndex = 0;
+}
+
+/**
+ * 任意字符、任意层百分号编码的邮箱（`alice%40%65xample%2Einvalid`、双层 `alice%2540%2565xample%252Einvalid`、
+ * 连十六进制数字都再编码的 `alice%25%34%30example.invalid` 等）：
+ * 1. 严格逐层解码 PERCENT_DECODE_ROUNDS 轮（每轮只把 `%XX` 还原一层，并合成回到原文的区间映射），在每一轮的解码结果上跑通用邮箱候选规则；
+ * 2. 另按「编码单元」一次解到底（`%25` 任意层嵌套视为同一字符）再跑一遍，覆盖更深的 `%25` 嵌套。
+ * 凡命中且区间内至少一个字符经过解码的，无任何豁免把对应的原文区间（重叠则合并）整段替换为 [REDACTED_EMAIL]。
+ * 完全未编码的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）。线性时间。
+ */
+function redactPercentEncodedEmails(input) {
+  if (!input.includes("%")) return input;
+  const spans = [];
+  let view = null;
+  for (let round = 0; round < PERCENT_DECODE_ROUNDS; round++) {
+    view = decodePercentWithSpanMap(view ? view.text : input, view);
+    if (!view.units) break;
+    collectEncodedEmailSpans(view, spans);
+  }
+  const collapsed = decodePercentWithSpanMap(input, null, PERCENT_UNIT_RE);
+  if (collapsed.units) collectEncodedEmailSpans(collapsed, spans);
   if (!spans.length) return input;
+  spans.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
   let out = "";
   let pos = 0;
   for (const [from, to] of spans) {
+    if (from < pos) {
+      // 与上一段重叠：已替换的部分不重复输出，只把替换范围延伸到更靠后的结尾
+      if (to > pos) pos = to;
+      continue;
+    }
     out += input.slice(pos, from) + REDACTED_EMAIL;
     pos = to;
   }
@@ -321,7 +363,7 @@ export function redactSecrets(input) {
 
 /** 仅做邮箱脱敏（本机已知账号邮箱精确匹配 + 标准邮箱模式），不误伤 SSH 仓库地址与 npm scope 包名。 */
 export function redactEmails(input) {
-  if (typeof input !== "string" || !input || (!input.includes("@") && !/%(?:25)*40/i.test(input))) return input ?? "";
+  if (typeof input !== "string" || !input || (!input.includes("@") && !input.includes("%"))) return input ?? "";
   return redactEmailCandidates(input.replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL));
 }
 
@@ -1970,13 +2012,14 @@ export function botOpenTabIndex(rawWorktrees, psOk) {
   for (const wt of rawWorktrees) {
     if (wt?.botHome !== true) continue;
     const keys = typeof wt.bot === "string" ? [wt.bot] : [wt.bot?.id, wt.bot?.name];
-    // agents 字段缺失 / 非数组不是「权威的空标签栏」：该条目不参与判定（不建条目、不置 authoritative）
+    // agents 字段缺失 / 非数组不是「权威的空标签栏」：不置 authoritative，并把该 Bot 标记为 incomplete（标签并集不完整）
     const authoritative = Array.isArray(wt.agents);
     const agents = authoritative ? wt.agents : [];
     for (const key of keys) {
       if (typeof key !== "string" || !key) continue;
-      const entry = index.get(key) || { authoritative: false, openTabIds: new Set(), openTabStateById: new Map() };
+      const entry = index.get(key) || { authoritative: false, incomplete: false, openTabIds: new Set(), openTabStateById: new Map() };
       if (authoritative) entry.authoritative = true;
+      else entry.incomplete = true;
       for (const agent of agents) {
         const id = typeof agent?.orcaSessionId === "string" && agent.orcaSessionId ? agent.orcaSessionId : null;
         if (!id) continue;
@@ -1995,17 +2038,22 @@ export function botOpenTabIndex(rawWorktrees, psOk) {
  * 取某个 Bot 的打开标签集合：把按名字与按 id（以及调用方给出的任何别名键）命中的全部 botHome 条目取并集，绝不互相覆盖；
  * 同一 orcaSessionId 在多条目中出现时 working 优先。至少一条命中条目带有数组形态的 agents 才返回结果，
  * 否则返回 null（调用方按「无 botHome 信息」fail-safe 回落 waiting）。
+ * 只要有任意一条命中的 botHome 条目缺 agents 数组，结果就带 hasIncompleteBotHome = true 且 authoritative = false：
+ * 并集不完整，已知打开的标签仍按其实时状态取值，但不在并集里的话题不得推断为 inactive。
  */
 export function botOpenTabsFor(index, keys) {
   if (!(index instanceof Map)) return null;
-  const merged = { authoritative: true, openTabIds: new Set(), openTabStateById: new Map() };
+  const merged = { authoritative: true, hasIncompleteBotHome: false, openTabIds: new Set(), openTabStateById: new Map() };
   let found = false;
+  let incomplete = false;
   const seen = new Set();
   for (const key of Array.isArray(keys) ? keys : [keys]) {
     if (typeof key !== "string" || !key) continue;
     const entry = index.get(key);
-    if (!entry || seen.has(entry) || entry.authoritative !== true) continue;
+    if (!entry || seen.has(entry)) continue;
     seen.add(entry);
+    if (entry.incomplete === true) incomplete = true;
+    if (entry.authoritative !== true) continue;
     found = true;
     for (const id of entry.openTabIds) merged.openTabIds.add(id);
     for (const [id, st] of entry.openTabStateById) {
@@ -2013,21 +2061,26 @@ export function botOpenTabsFor(index, keys) {
       if (prev === undefined || (prev !== "working" && st === "working")) merged.openTabStateById.set(id, st);
     }
   }
-  return found ? merged : null;
+  if (!found) return null;
+  if (incomplete) {
+    merged.authoritative = false;
+    merged.hasIncompleteBotHome = true;
+  }
+  return merged;
 }
 
 /**
  * 结合 botHome 标签页索引判定 bot_chat 状态：
  * 1. 硬关闭（closed / archived 标记）永远 closed；2. home 会话按标签页实况取 working / waiting，绝不 inactive；
- * 3. 群成员会话恒 waiting；4. 普通话题：无权威 botHome 信息（tabs 为空或 authoritative !== true）或标签页仍开着 → working / waiting，
- *    标签页已关 → inactive（可回复、UI 折叠）。
+ * 3. 群成员会话恒 waiting；4. 普通话题：无权威 botHome 信息（tabs 为空或 authoritative !== true，含部分 botHome 条目缺 agents 数组）
+ *    或标签页仍开着 → working / waiting；仅当命中的 botHome 条目全部带 agents 数组且标签页不在其中 → inactive（可回复、UI 折叠）。
  */
 export function resolveBotChatState(ch, tabs) {
   if (isBotChatClosed(ch)) return "closed";
   const live = tabs?.openTabStateById?.get(String(ch.id)) === "working" ? "working" : "waiting";
   if (ch.home === true) return live;
   if (String(ch.id).startsWith("bot-group-member-") || ch.kind === "group" || ch.chatKind === "group") return "waiting";
-  if (!tabs || tabs.authoritative !== true || tabs.openTabIds.has(String(ch.id))) return live;
+  if (!tabs || tabs.authoritative !== true || tabs.hasIncompleteBotHome === true || tabs.incomplete === true || tabs.openTabIds.has(String(ch.id))) return live;
   return "inactive";
 }
 
@@ -4505,8 +4558,10 @@ function isNeedsYouItemStatus(status) {
  * v4 统一拍板回写通道（v3SimpleCommand 与 legacy executeClaimedCommand 共用）：
  * 1. `orca bot item show <uid> --json` 核验仍处于 needs_you 且 version / eventId 一致；
  * 2. 首选 `orca agent send --id=orca_session_id:<chatOrcaSessionId> --text=<answerText> [--retry-request <id>] --json`；
+ *    发送前用本机只读 `orca bot chats --bot <bot> --all --json` 核对该会话，确认已关闭则不发 agent send；
  *    若原会话不存在/已关闭/被拒，兜底 `orca orchestration send --to bot:<orcaBotId> [--item <n>] --type handoff --subject "主人拍板：Item #<n>" --body-file <tmp> --json`；
- * 3. 上报 requestId 进度检查点防重放，再 `orca agent wait --request-id=<id> --timeout 120 --json`；
+ * 3. 上报进度检查点防重放（handoff 送达记 deliveredVia: "handoff" 与 requestId / messageId；
+ *    重领时检查点已标记 handoff 送达的，不再发信、不换 requestId，直接进入等待确认），再 `orca agent wait --request-id=<id> --timeout 120 --json`；
  * 4. 再 `orca bot item show <uid> --json` 回传最新快照与 acknowledged 标记。
  */
 async function executeBotItemReplyV4(cmd, deps) {
@@ -4531,6 +4586,9 @@ async function executeBotItemReplyV4(cmd, deps) {
     typeof loadedCp.requestId === "string" && loadedCp.requestId.trim()
       ? safeId(loadedCp.requestId.trim(), "requestId")
       : null;
+  // 上一次已通过 handoff 送达并落盘检查点：重领时保持幂等，不再发第二封 handoff，也不换 requestId
+  const priorHandoff = loadedCp.deliveredVia === "handoff" || (loadedCp.via === "mail" && Boolean(priorRequestId));
+  const priorMessageId = typeof loadedCp.messageId === "string" && loadedCp.messageId.trim() ? sanitizeOrcaText(loadedCp.messageId.trim()).slice(0, 200) : null;
 
   // 1. 核验事项当前仍为 needs_you 且版本 / eventId 一致
   const beforeRes = await showItem();
@@ -4541,14 +4599,15 @@ async function executeBotItemReplyV4(cmd, deps) {
   const beforeEventId = before.question?.eventId ?? before.question?.id ?? null;
 
   // 若是断电重领且此前已发出 requestId，而事项已离开 needs_you 或问题已变更，直接视为已确认完成
-  if (priorRequestId && (!isNeedsYouItemStatus(before.status) || (p.questionEventId && beforeEventId && String(p.questionEventId) !== String(beforeEventId)))) {
+  if ((priorRequestId || priorHandoff) && (!isNeedsYouItemStatus(before.status) || (p.questionEventId && beforeEventId && String(p.questionEventId) !== String(beforeEventId)))) {
     const normalized = normalizeV3Item({ ...before, uid: before.uid || itemUid });
     return {
       replied: true,
       delivered: true,
-      via: loadedCp.via === "mail" ? "mail" : "chat",
+      via: priorHandoff || loadedCp.via === "mail" ? "mail" : "chat",
       acknowledged: true,
       requestId: priorRequestId,
+      ...(priorHandoff ? { deliveredVia: "handoff" } : {}),
       botItemUid: itemUid,
       version: normalized.version,
       item: normalized,
@@ -4558,7 +4617,7 @@ async function executeBotItemReplyV4(cmd, deps) {
   if (!isNeedsYouItemStatus(before.status)) {
     throw new Error(`question_changed：Bot 工作项 ${label} 已不在待拍板状态（当前状态：${sanitizeOrcaText(String(before.status || "unknown"))}）`);
   }
-  if (Number.isInteger(p.expectedVersion) && Number.isInteger(before.version) && before.version !== p.expectedVersion) {
+  if (!priorHandoff && Number.isInteger(p.expectedVersion) && Number.isInteger(before.version) && before.version !== p.expectedVersion) {
     throw new Error(`version_conflict：回复 Bot 工作项 ${label} 失败：版本冲突（期望 v${p.expectedVersion}，当前 v${before.version}）`);
   }
   if (p.questionEventId && beforeEventId && String(p.questionEventId) !== String(beforeEventId)) {
@@ -4578,12 +4637,27 @@ async function executeBotItemReplyV4(cmd, deps) {
         : typeof before.chat?.id === "string" && before.chat.id.trim()
           ? before.chat.id.trim()
           : null;
-  let via = "chat";
+  let via = priorHandoff ? "mail" : "chat";
   let requestId = priorRequestId;
-  let deliveredOk = false;
+  let messageId = priorHandoff ? priorMessageId : null;
+  let deliveredOk = priorHandoff;
   let primaryError = null;
 
-  if (chatOrcaSessionId) {
+  // 事项快照只给了会话 ID（没有关闭标记）时，发送前用本机只读 bot chats --all 核对：确认该会话 closed 就不发 agent send。
+  // 已向原会话发出过 requestId 的重领不核对（--retry-request 由 Orca 回放首次结果，改走 handoff 反而会重复送达）；探测失败按未关闭处理。
+  let chatClosedLocally = false;
+  if (chatOrcaSessionId && !deliveredOk && !priorRequestId) {
+    const botKeys = [...new Set([p.botName, p.orcaBotId, p.botId].filter((v) => typeof v === "string" && v.trim() && !v.startsWith("-") && !/[\r\n\x00]/.test(v)).map((v) => v.trim()))];
+    for (const botKey of botKeys) {
+      const chatsRes = await deps.runOrca(["bot", "chats", "--bot", botKey, "--all", ...envArgs, "--json"], 20_000);
+      if (!chatsRes.ok) continue;
+      const hit = (Array.isArray(chatsRes.result?.chats) ? chatsRes.result.chats : []).find((c) => c && typeof c === "object" && (String(c.id ?? "") === chatOrcaSessionId || String(c.orcaSessionId ?? "") === chatOrcaSessionId));
+      if (hit) chatClosedLocally = isBotChatClosed(hit);
+      break;
+    }
+  }
+
+  if (chatOrcaSessionId && !deliveredOk && !chatClosedLocally) {
     const safeChatId = safeId(chatOrcaSessionId, "chatOrcaSessionId");
     const sendArgs = [
       "agent",
@@ -4640,19 +4714,29 @@ async function executeBotItemReplyV4(cmd, deps) {
       via = "mail";
       const nextReqId = mailRes.result?.requestId || mailRes.result?.id;
       if (nextReqId) requestId = safeId(String(nextReqId), "requestId");
+      const nextMessageId = mailRes.result?.messageId;
+      if (typeof nextMessageId === "string" && nextMessageId.trim()) messageId = sanitizeOrcaText(nextMessageId.trim()).slice(0, 200);
     } finally {
       tmp.cleanup();
     }
   }
 
-  // 3. 上报 requestId 检查点防重放，再等待 Bot 处理（最长 120s）
-  if (requestId) {
-    const cpPayload = { requestId, via, botItemUid: itemUid };
+  // 3. 上报检查点防重放（handoff 送达即使没有 requestId 也落盘 deliveredVia，重领不再重复发信），再等待 Bot 处理（最长 120s）
+  if ((requestId || via === "mail") && !priorHandoff) {
+    const cpPayload = {
+      ...(requestId ? { requestId } : {}),
+      via,
+      deliveredVia: via === "mail" ? "handoff" : "chat",
+      ...(messageId ? { messageId } : {}),
+      botItemUid: itemUid,
+    };
     if (typeof deps.saveCheckpoint === "function") {
       await deps.saveCheckpoint(cpPayload, "WAIT_BOT_ACK", `已送达 Bot 会话，等待确认…`);
     } else if (typeof deps.reportProgress === "function") {
       await deps.reportProgress({ phase: "WAIT_BOT_ACK", checkpoint: cpPayload, statusText: `已送达 Bot 会话，等待确认…` });
     }
+  }
+  if (requestId) {
     await deps.runOrca(["agent", "wait", `--request-id=${requestId}`, "--timeout", "120", ...envArgs, "--json"], 130_000);
   }
 
@@ -4674,6 +4758,7 @@ async function executeBotItemReplyV4(cmd, deps) {
     via,
     acknowledged,
     requestId: requestId || null,
+    ...(via === "mail" ? { deliveredVia: "handoff", ...(messageId ? { messageId } : {}) } : {}),
     botItemUid: itemUid,
     version: item ? item.version : null,
     ...(item ? { item } : {}),
