@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.5.2";
+export const BRIDGE_VERSION = "3.5.3";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -107,19 +107,70 @@ const SLACK_TOKEN_RE = /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{16,}\b/g;
 const OA_TOKENS_RE = /(?<![A-Za-z0-9])(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
 const AUTH_SECRET_ENV_RE = /(\bAUTH_SECRET\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`#]+)/g;
 /**
- * 标准用户邮箱（仅匹配 local@domain.tld）：
- * - 前置断言排除 URL userinfo（`https://user@host` / `ssh://git@host`）与 `@scope/pkg` 包名（无 local 部分）；
- * - 后置断言要求域名在非域名字符处结束（禁止回溯截短域名），并排除 scp 风格 SSH 仓库地址
- *   （`git@github.com:org/repo.git` / `git@gitlab.corp.example:group/repo.git`：域名后紧跟「:」+ 非空白）；
- * - TLD 必须为字母，`pkg@1.2.3` 版本号、`image@sha256:...` 摘要、`HEAD@{1}` 均不会命中。
+ * 邮箱候选（local@domain.tld）：仅负责找出形似邮箱的片段，是否脱敏由 shouldRedactEmailCandidate 按上下文判定。
+ * - 域名必须在非域名字符处结束（禁止回溯截短域名），TLD 必须为字母；
+ * - 前置断言要求 local 部分取完整词段（`-john@x.com` 连同前导符号整体命中，`@scope/pkg` 这类无 local 部分的包名天然不命中）。
  */
-const EMAIL_RE =
-  /(?<![A-Za-z0-9@/\\])[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])(?!:[^\s])/g;
-const EMAIL_SCAN_RE = /[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}/g;
+const EMAIL_CANDIDATE_RE =
+  /(?<![A-Za-z0-9._%+@\\-])[A-Za-z0-9._%+-]{1,64}@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})(?![A-Za-z0-9-]|\.[A-Za-z0-9])/g;
+/** 整串纯邮箱（账号敏感邮箱登记专用）：不允许出现 `:` 与 `/`，scp / ssh / URL 地址绝不会被登记。 */
+const PURE_EMAIL_RE = /^[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$/;
+/** 只从具有明确邮箱 / 登录身份语义的字段收集账号邮箱。 */
+const EMAIL_SEMANTIC_KEY_RE = /mail|login|user|account|owner|identity|principal/i;
+/** 紧邻的 SSH / SCP 类命令（允许中间夹带 `-p 2222` / `-i key` 之类选项）。 */
+const SSH_COMMAND_PREFIX_RE = /(?:^|[\s;|&(`'"$])(?:ssh|scp|sftp|rsync|mosh|autossh)(?:\s+-{1,2}[A-Za-z][A-Za-z0-9-]*(?:[\s=]+(?!-)[^\s@]+)?)*\s+$/;
+/** 冒号后的 scp 路径特征：`:/`、`:~`、`:./`、`:../`、`:org/repo(.git)`、`:repo.git`。 */
+const SCP_PATH_AFTER_COLON_RE = /^:(?:[/~]|\.\.?\/|[A-Za-z0-9_][A-Za-z0-9_.-]*\/|[A-Za-z0-9_][A-Za-z0-9_.-]*\.git\b)/;
+/** 语义化版本号形态的「域名」（`1.2.3` / `1.2.3-beta.1` 的数字段开头），属于 npm 版本而非邮箱。 */
+const SEMVER_LIKE_DOMAIN_RE = /^\d+\.\d+/;
 export const REDACTED_EMAIL = "[REDACTED_EMAIL]";
 /** 本机 `orca account list` 采集到的真实账号邮箱（小写）：无论出现在何种上下文都精确脱敏。 */
 const knownSensitiveEmails = new Set();
 let knownSensitiveEmailRe = null;
+
+/**
+ * 按上下文判定邮箱候选是否需要脱敏：
+ * - 放行：SSH / SCP 语法（紧邻 ssh / scp 等命令、local 为 `git`、或冒号后直接跟路径特征）、
+ *   npm 包版本 / dist-tag（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`）、URL 内部（`scheme://...` 同一 token 中的 userinfo 或路径段）；
+ * - 其余真实标准邮箱一律脱敏，包括紧跟英文冒号 + 空格 / 标签（`alice@example.com: owner`、`foo@bar.com:123`）、
+ *   中文冒号、逗号、括号、引号或换行的情形。
+ */
+function shouldRedactEmailCandidate(match, domain, offset, whole) {
+  const local = match.slice(0, match.indexOf("@"));
+  const after = whole.slice(offset + match.length);
+  // 1. scp：冒号后紧跟路径特征
+  if (after.startsWith(":") && SCP_PATH_AFTER_COLON_RE.test(after)) return false;
+  // 2. git@host（SSH 远端用户名）
+  if (local.toLowerCase() === "git") return false;
+  const lineStart = Math.max(whole.lastIndexOf("\n", offset - 1) + 1, offset - 400);
+  const before = whole.slice(lineStart, offset);
+  // 3. 紧邻 ssh / scp 等命令
+  if (SSH_COMMAND_PREFIX_RE.test(before)) return false;
+  // 4. npm 版本 / dist-tag：域名呈语义化版本形态，或位于 @scope/pkg@... token 内
+  if (SEMVER_LIKE_DOMAIN_RE.test(domain)) return false;
+  const tokenStart = Math.max(
+    before.lastIndexOf(" "),
+    before.lastIndexOf("\t"),
+    before.lastIndexOf('"'),
+    before.lastIndexOf("'"),
+    before.lastIndexOf("`"),
+    before.lastIndexOf("("),
+    before.lastIndexOf("<"),
+    before.lastIndexOf("["),
+  );
+  const token = before.slice(tokenStart + 1);
+  if (/^@[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]*$/.test(token)) return false;
+  // 5. URL 内部（userinfo 或路径段中的 @）
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/.test(token)) return false;
+  return true;
+}
+
+function redactEmailCandidates(input) {
+  return input.replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
+    shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
+  );
+}
+
 const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password)=)[^&\s"'`<>#]+/gi;
 const SENSITIVE_QUERY_KEY_RE = /^(?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password|sig|signature|auth)$/i;
 const HOST_PATH_RE =
@@ -162,27 +213,32 @@ export function redactSecrets(input) {
     .replace(AUTH_SECRET_ENV_RE, `$1${REDACTED}`)
     .replace(QUERY_SECRET_RE, `$1${REDACTED}`)
     .replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL)
-    .replace(EMAIL_RE, REDACTED_EMAIL);
+    .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) => (shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m));
 }
 
 /** 仅做邮箱脱敏（本机已知账号邮箱精确匹配 + 标准邮箱模式），不误伤 SSH 仓库地址与 npm scope 包名。 */
 export function redactEmails(input) {
   if (typeof input !== "string" || !input || !input.includes("@")) return input ?? "";
-  return input.replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL).replace(EMAIL_RE, REDACTED_EMAIL);
+  return redactEmailCandidates(input.replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL));
 }
 
-/** 从任意 JSON 值（如 `orca account list --json` 结果）中提取全部邮箱地址（小写去重）。 */
-export function collectEmailsDeep(value, out = new Set(), depth = 0) {
+/**
+ * 从 `orca account list --json` 结果中提取账号邮箱（小写去重）：
+ * 只收集具有邮箱 / 登录语义的字段（或其数组元素），且整串必须是纯邮箱（不含 `:` 与 `/`），
+ * `user@host.com:/var/data` 之类 scp / ssh 地址绝不会被登记为敏感邮箱。
+ */
+export function collectEmailsDeep(value, out = new Set(), depth = 0, keyHint = "") {
   if (depth > 12 || value === null || value === undefined) return out;
   if (typeof value === "string") {
-    if (value.includes("@")) for (const m of value.match(EMAIL_SCAN_RE) || []) out.add(m.toLowerCase());
+    const v = value.trim();
+    if (EMAIL_SEMANTIC_KEY_RE.test(keyHint) && v.length <= 254 && PURE_EMAIL_RE.test(v)) out.add(v.toLowerCase());
     return out;
   }
   if (Array.isArray(value)) {
-    for (const v of value.slice(0, 2000)) collectEmailsDeep(v, out, depth + 1);
+    for (const v of value.slice(0, 2000)) collectEmailsDeep(v, out, depth + 1, keyHint);
     return out;
   }
-  if (typeof value === "object") for (const v of Object.values(value)) collectEmailsDeep(v, out, depth + 1);
+  if (typeof value === "object") for (const [k, v] of Object.entries(value)) collectEmailsDeep(v, out, depth + 1, k);
   return out;
 }
 
@@ -190,14 +246,14 @@ export function collectEmailsDeep(value, out = new Set(), depth = 0) {
 export function registerSensitiveEmails(emails) {
   for (const e of emails || []) {
     const v = typeof e === "string" ? e.trim().toLowerCase() : "";
-    if (v && v.includes("@") && v.length <= 254) knownSensitiveEmails.add(v);
+    if (v && v.length <= 254 && PURE_EMAIL_RE.test(v)) knownSensitiveEmails.add(v);
   }
   knownSensitiveEmailRe = knownSensitiveEmails.size
     ? new RegExp(
-        [...knownSensitiveEmails]
+        `(?<![A-Za-z0-9._%+-])(?:${[...knownSensitiveEmails]
           .sort((a, b) => b.length - a.length)
           .map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-          .join("|"),
+          .join("|")})(?![A-Za-z0-9-]|\\.[A-Za-z0-9])`,
         "gi",
       )
     : null;
@@ -2426,8 +2482,9 @@ function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvide
  * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`），按来源严格分层：
  *   1) 当前显式激活 / 选中账号（`top.currentAccount`、activeAccountId / selected / active 反查到的账号）：providerAccountId > subject > email(lower)；
  *   2) 用量行自身元数据（row / usageMetadata）：providerAccountId > subject > email；
- *   3) `top.systemDefault`：仅当不存在与之不同的显式选中账号时才采用，杜绝切换账号后仍复用旧 systemDefault 的 `g:`；
- * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位hex>`）：accountId / activeAccountId / currentAccount.id；
+ *   3) `top.systemDefault`：仅当 Target 标注为 systemDefault、无任何显式选中、或选中的就是它本身时才采用；
+ *      显式选中了非默认账号却反查不到云端身份时，直接为 activeAccountId / selectedAccountId 生成 `l:`，绝不借用 systemDefault 的 `g:`；
+ * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位hex>`）：accountId / activeAccountId / selectedAccountId / currentAccount.id；
  * - 无任何标识返回 null。
  */
 export function extractUsageAccountKey(accountResult, key, canonicalProvider, row) {
@@ -2472,20 +2529,32 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const rowHash = globalIdentity([meta, asObj(meta?.account), row]);
   if (rowHash) return rowHash;
 
-  // 第一梯队 3：systemDefault —— 只有当没有显式选中账号，或显式选中账号就是 systemDefault 本身时才可采用
-  const idOf = (a) => {
-    for (const v of [a?.id, a?.accountId, a?.uuid]) {
-      if (typeof v === "string" && v.trim()) return v.trim();
-    }
-    return null;
-  };
+  // 第一梯队 3：systemDefault —— 只有在以下任一情形才可采用：
+  //   a) Orca 明确标注 `<provider>Target: "systemDefault"`；
+  //   b) 既无显式选中账号对象、也无 activeAccountId / selectedAccountId；
+  //   c) 显式选中的账号（id / activeAccountId / selectedAccountId）就是 systemDefault 本身。
+  // 显式选中了非默认账号却反查不到其云端身份时，绝不借用 systemDefault 的 g:（否则切换两个无法反查的账号会共用同一 g:），
+  // 而是直接为该选中账号生成本机键 l:<12hex>。
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const idOf = (a) => str(a?.id) || str(a?.accountId) || str(a?.uuid);
+  const selectedId = str(top?.activeAccountId) || str(top?.selectedAccountId);
+  const rateLimitsObj = asObj(accountResult?.rateLimits);
+  const targetHint = rateLimitsObj
+    ? str(rateLimitsObj[`${safeKey}Target`]) || str(rateLimitsObj[`${camelKey}Target`]) || str(rateLimitsObj[`${camelProvider}Target`])
+    : null;
   const sdId = idOf(systemDefault);
-  const explicitIds = explicitAccounts.map(idOf).filter(Boolean);
+  const selectedIds = [selectedId, ...explicitAccounts.map(idOf)].filter(Boolean);
   const systemDefaultIsSelected =
-    explicitAccounts.length === 0 || (sdId !== null && explicitIds.length > 0 && explicitIds.every((id) => id === sdId));
+    targetHint === "systemDefault" ||
+    (explicitAccounts.length === 0 && !selectedId) ||
+    (sdId !== null && selectedIds.length > 0 && selectedIds.every((id) => id === sdId));
   if (systemDefault && systemDefaultIsSelected) {
     const sdHash = globalIdentity([systemDefault]);
     if (sdHash) return sdHash;
+  }
+  if (selectedId && !systemDefaultIsSelected) {
+    const selectedLocal = hashPrefixedAccountKey("l", "local", selectedId);
+    if (selectedLocal) return selectedLocal;
   }
 
   // 第二梯队：仅当无任何跨机稳定身份时的本地兜底（l:<12hex>）
@@ -2494,6 +2563,7 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
     meta?.accountId,
     meta?.account?.id,
     top?.activeAccountId,
+    top?.selectedAccountId,
     currentAccount?.id,
     ...activeAccounts.map((a) => a?.accountId),
     ...activeAccounts.map((a) => a?.id),

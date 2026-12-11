@@ -3,7 +3,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
-import { normalizeChatState, partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { normalizeChatState, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
@@ -137,7 +137,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "v3_bot_detail");
   const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
-  const pageLimit = Math.max(1, Math.min(50, opts.limit ?? 20));
+  const pageLimit = normalizePageLimit(opts.limit, 20, 50);
 
   const b = await client.orcaBot.findUnique({ where: { id } });
   if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");

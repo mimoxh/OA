@@ -52,6 +52,13 @@ export type BotSessionPartitionRow = {
   lastActivityAt: Date;
 };
 
+/** 分页条数统一整数归一化：非数字回落默认值，向下取整后钳位到 [1, max]（`limit=1.5` 与 `limit=1` 完全等价）。 */
+export function normalizePageLimit(raw: unknown, fallback: number, max: number): number {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+  const v = Number.isFinite(n) ? Math.floor(n) : fallback;
+  return Math.max(1, Math.min(max, v));
+}
+
 /** 解析 Bot 话题列表查询模式：onlyClosed / state=closed > includeClosed / state=all > 默认仅未关闭（open）。 */
 export function resolveBotChatStateMode(input: ListBotChatsInput): "open" | "all" | "closed" {
   if (input.onlyClosed === true || input.state === "closed") return "closed";
@@ -167,7 +174,7 @@ export async function listBotChats(
   if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
 
   const stateMode = resolveBotChatStateMode(input);
-  const limit = Math.max(1, Math.min(100, input.limit ?? 30));
+  const limit = normalizePageLimit(input.limit, 30, 100);
 
   const [allSessions, botItems] = await Promise.all([
     loadBotSessionPartitionRows(client, bot.id),

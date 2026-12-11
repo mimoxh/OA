@@ -19,8 +19,8 @@ function okJson(obj: unknown) {
 }
 
 describe("OA <-> Orca Bridge v3.0.0 双向执行引擎单测", () => {
-  it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.5.2 版本号", () => {
-    assert.equal(BRIDGE_VERSION, "3.5.2");
+  it("parseArgs 支持 --run-commands 与 --poll 并保持 v3.5.3 版本号", () => {
+    assert.equal(BRIDGE_VERSION, "3.5.3");
     const parsed = parseArgs(["--run-commands", "--poll", "5", "--orca", "/usr/local/bin/orca"], {} as NodeJS.ProcessEnv);
     assert.equal(parsed.mode, "commands");
     assert.equal(parsed.pollSec, 5);

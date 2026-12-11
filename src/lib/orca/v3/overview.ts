@@ -576,22 +576,26 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
   for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
   const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
-  const closedAgentSessionIds = resolvedAgentSessionIds.length
+  // 关闭态统一走 isClosedChatState（closed / archived，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已关闭都不再计入进行中
+  const resolvedRows = resolvedAgentSessionIds.length
+    ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true } })
+    : [];
+  const agentOrcaIds = [...new Set([...resolvedRows.map((r) => r.orcaSessionId), ...agentRows.map((a) => a.orcaSessionId).filter((x): x is string => !!x)])];
+  const closedAgentOrcaIds = agentOrcaIds.length
     ? new Set(
-        (
-          await client.orcaSession.findMany({
-            where: { id: { in: resolvedAgentSessionIds }, state: "closed" },
-            select: { id: true },
-          })
-        ).map((r) => r.id),
+        (await client.orcaSession.findMany({ where: { orcaSessionId: { in: agentOrcaIds } }, select: { orcaSessionId: true, state: true } }))
+          .filter((r) => isClosedChatState(r.state))
+          .map((r) => r.orcaSessionId),
       )
     : new Set<string>();
-  const visibleActiveAgents = closedAgentSessionIds.size
-    ? activeAgents.filter((a) => {
-        const sid = (a as { sessionId?: string | null }).sessionId;
-        return !sid || !closedAgentSessionIds.has(sid);
-      })
-    : activeAgents;
+  const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isClosedChatState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
+  const visibleActiveAgents = activeAgents.filter((a) => {
+    const row = a as { sessionId?: string | null; orcaSessionId?: string | null; state?: string | null };
+    if (isClosedChatState(row.state)) return false;
+    if (row.sessionId && closedAgentSessionIds.has(row.sessionId)) return false;
+    if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) return false;
+    return true;
+  });
 
   const countsOut = {
     ...counts,

@@ -5,7 +5,7 @@
  * 1. 签发 15 分钟一次性配对码（macOS / Linux 与 Windows PowerShell 双命令复制）；
  * 2. 已接入节点只读列表（名称、平台、在线状态、最近心跳、Bridge 版本，零 Token 前缀 / 零宿主机路径）；
  * 3. 单行撤销接入（带二次确认，调用 revokeNodeAction）；
- * 4. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.2）一键复制升级命令。
+ * 4. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.3）一键复制升级命令。
  */
 import { useCallback, useState } from "react";
 import { ArrowUpCircle, Check, Copy, KeyRound, Loader2, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
@@ -23,7 +23,7 @@ import { Field, Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 
-const RECOMMENDED_BRIDGE_VERSION = "3.5.2";
+const RECOMMENDED_BRIDGE_VERSION = "3.5.3";
 
 function CommandBox({
   label,

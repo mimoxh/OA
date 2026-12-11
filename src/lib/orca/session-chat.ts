@@ -1144,6 +1144,7 @@ export async function handleSessionOrItemCommandComplete(
             : null;
 
     if (rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && cmd.host) {
+      // 迟到的成功回执即便携带 state=waiting，upsertIncrementalSession 也会保持库中已关闭（closed / archived）会话不被重新打开
       const upserted = await upsertIncrementalSession(client, cmd.host, {
         ...rawSession,
         state: rawSession.state ?? "waiting",

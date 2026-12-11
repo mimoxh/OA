@@ -3,11 +3,12 @@
  *
  * 要点：
  * - 过滤存量 Bridge 3.2.0 上报的 6 条非提供商垃圾行（...Target / ...Accounts / ...Configured 或无 status 且无百分比）；
- * - 同一提供商下：强跨机键 `g:<12hex>` 相等即跨主机无条件合并；本机弱键 `l:<12hex>` 只在同一主机内按相等合并，
- *   跨主机 `l:` 必须走时间窗指纹（planType 不冲突，且共享非空 resetsAt 在 ±5000ms 内一致）；
+ * - 同一提供商下：强跨机键 `g:<12hex>` 相等即跨主机无条件合并；本地弱键（`l:<12hex>` 与旧版 3.5.0 无前缀 `<12hex>`）
+ *   只在同一主机内按相等合并，跨主机必须走时间窗指纹（planType 不冲突，且共享非空 resetsAt 在 ±5000ms 内一致）；
  * - 双 null 记录仅在无冲突时合并（均无 resetsAt，或共享 resetsAt 在 ±5000ms 内一致且 planType 不冲突）；
- * - 弱键指纹存在 ≥2 个兼容候选即视为歧义，绝不任取其一合并；不同 `g:` 绝不误合；
- * - 同账号多主机快照按 window kind / bucket 名逐项合并（共有项取最新 updatedAt，最新快照缺失项从较旧快照补齐），超过 15 分钟标记 stale；
+ * - 先按确定性签名排序，再构建全局兼容关系图：弱键节点同时兼容两个互不兼容的候选即为歧义、不参与自动合并，
+ *   合并分量必须两两兼容（至多 1 个 `g:`），结果与输入顺序完全无关；不同 `g:` 绝不误合；
+ * - 同账号多主机快照按 window kind / bucket 名逐项合并（共有项取最新 updatedAt，最新快照缺失项从较旧快照补齐，独有 bucket 不截断），超过 15 分钟标记 stale；
  * - 输出 peak、providers、unavailable，严禁出现任何邮箱、账号 ID 或凭据。
  */
 import type { DbClient } from "@/lib/db";
@@ -77,9 +78,33 @@ function isGlobalAccountKey(key: string | null | undefined): key is string {
   return typeof key === "string" && GLOBAL_ACCOUNT_KEY_RE.test(key);
 }
 
-/** 本机随机弱键 `l:<12hex>`：只在同一主机内具有身份意义，跨主机相等不代表同一账号。 */
-function isLocalAccountKey(key: string | null | undefined): key is string {
-  return typeof key === "string" && key.startsWith("l:");
+/**
+ * 本地弱键：本机随机 `l:<12hex>` 与旧版 3.5.0 无前缀 `<12hex>` 同属此类——只在同一主机内具有身份意义，
+ * 跨主机哈希相等绝不能绕过 planType / resetsAt 冲突校验。
+ */
+function isWeakAccountKey(key: string | null | undefined): key is string {
+  return typeof key === "string" && !!key && !isGlobalAccountKey(key);
+}
+
+/** 行的确定性排序签名（与输入 / Map 迭代顺序无关）。 */
+function usageRowSignature(r: NormalizedRow): string {
+  return JSON.stringify([
+    r.instanceId,
+    r.accountKey ?? "",
+    r.planType ?? "",
+    r.updatedAt?.getTime() ?? 0,
+    r.sessionPercent,
+    r.sessionResetsAt,
+    r.weeklyPercent,
+    r.weeklyResetsAt,
+    r.monthlyPercent,
+    r.monthlyResetsAt,
+    r.buckets.map((b) => [b.name, b.usedPercent, b.resetsAt]),
+  ]);
+}
+
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 const PROVIDER_ALIASES: Record<string, string> = {
@@ -339,7 +364,8 @@ export function mergeUsageGroupSnapshots(rows: readonly NormalizedRow[]): { wind
       buckets.push(b);
     }
   }
-  return { windows, buckets: buckets.slice(0, 16) };
+  // 不做条数截断：跨主机合并去重后的每个独有 bucket 都要完整保留（单主机解析阶段已限 8 个）
+  return { windows, buckets };
 }
 
 /** 纯聚合函数（便于单元测试与服务端复用）。 */
@@ -441,16 +467,18 @@ export function aggregateUsageFromInstances(
       continue;
     }
 
-    // 1) 精确身份匹配：相同非空 accountKey 直接合并为同一账号
-    const keyedGroups = new Map<string, UsageGroup>();
-    const unkeyedGroups: UsageGroup[] = [];
-    for (const r of activeRows) {
+    // 0) 先按确定性签名排序，保证结果与输入 / Map 迭代顺序完全无关
+    const sortedRows = [...activeRows].sort((a, b) => compareStrings(usageRowSignature(a), usageRowSignature(b)));
+
+    // 1) 精确身份分组：强跨机键 g: 跨主机按值合并；弱键（l: / 旧版 12hex）只在同一主机内按值合并；无键各自成组
+    const exactGroups = new Map<string, UsageGroup>();
+    const singletonGroups: UsageGroup[] = [];
+    for (const r of sortedRows) {
       if (r.accountKey) {
-        // g: / 旧版 12hex 跨主机按值精确合并；l: 是本机随机弱键，只在同一主机内按值合并
-        const groupKey = isLocalAccountKey(r.accountKey) ? `${r.accountKey}@${r.instanceId}` : r.accountKey;
-        const existing = keyedGroups.get(groupKey);
+        const groupKey = isWeakAccountKey(r.accountKey) ? `${r.accountKey}@${r.instanceId}` : r.accountKey;
+        const existing = exactGroups.get(groupKey);
         if (!existing) {
-          keyedGroups.set(groupKey, {
+          exactGroups.set(groupKey, {
             rows: [r],
             hosts: new Set([r.hostName]),
             instanceIds: new Set([r.instanceId]),
@@ -465,7 +493,7 @@ export function aggregateUsageFromInstances(
           if (shouldTakeRowAsLatest(existing.latest, r)) existing.latest = r;
         }
       } else {
-        unkeyedGroups.push({
+        singletonGroups.push({
           rows: [r],
           hosts: new Set([r.hostName]),
           instanceIds: new Set([r.instanceId]),
@@ -475,32 +503,60 @@ export function aggregateUsageFromInstances(
         });
       }
     }
+    const groupSignature = (g: UsageGroup) => `${g.globalKey ? 0 : 1}|${g.globalKey ?? ""}|${g.rows.map(usageRowSignature).sort(compareStrings)[0]}`;
+    const initialGroups = [...exactGroups.values(), ...singletonGroups].sort((a, b) => compareStrings(groupSignature(a), groupSignature(b)));
 
-    // 确定性排序：强跨机身份 g: 优先，其次旧版/本地 key，最后无 key，保证跨主机合并顺序无关
-    const initialGroups: UsageGroup[] = [
-      ...[...keyedGroups.entries()]
-        .sort(([ka], [kb]) => {
-          const ga = isGlobalAccountKey(ka) ? 0 : 1;
-          const gb = isGlobalAccountKey(kb) ? 0 : 1;
-          return ga - gb || ka.localeCompare(kb);
-        })
-        .map(([, g]) => g),
-      ...unkeyedGroups.sort(
-        (a, b) =>
-          a.latest.instanceId.localeCompare(b.latest.instanceId) ||
-          (a.latest.planType ?? "").localeCompare(b.latest.planType ?? "") ||
-          (b.latest.updatedAt?.getTime() ?? 0) - (a.latest.updatedAt?.getTime() ?? 0),
-      ),
-    ];
-
-    // 2) 跨机窗口指纹兜底匹配（兼容旧版 3.5.0 / 跨主机 l: / null），严守不同 g: 绝不合并红线；
-    //    兼容候选 ≥2 即为歧义，绝不任取其一乱合，只在唯一匹配时合并
-    const mergedGroups: UsageGroup[] = [];
-    for (const candidate of initialGroups) {
-      const compatible = mergedGroups.filter((target) => canFallbackMerge(target, candidate));
-      if (compatible.length === 1) mergeUsageGroupInto(compatible[0], candidate);
-      else mergedGroups.push(candidate);
+    // 2) 跨机窗口指纹兜底匹配：构建全局兼容关系图（对称、与顺序无关），再做歧义裁决
+    //    - 弱键节点的兼容邻居若彼此并非两两兼容（即它同时像两个不同账号）→ 歧义，该节点不参与自动合并；
+    //    - 剔除歧义节点后按连通分量合并，且分量必须两两兼容（至多 1 个 g:，主机互不重叠），否则整分量保持独立；
+    //    - 不同 g: 永远不兼容，严守不同 g: 绝不误合红线。
+    const n = initialGroups.length;
+    const compat: boolean[][] = Array.from({ length: n }, () => new Array<boolean>(n).fill(false));
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = initialGroups[i];
+        const b = initialGroups[j];
+        if (a.globalKey !== null && b.globalKey !== null) continue;
+        if (canFallbackMerge(a, b)) compat[i][j] = compat[j][i] = true;
+      }
     }
+    const isClique = (nodes: readonly number[]) => {
+      for (let x = 0; x < nodes.length; x++) for (let y = x + 1; y < nodes.length; y++) if (!compat[nodes[x]][nodes[y]]) return false;
+      return true;
+    };
+    const neighbors = (i: number) => initialGroups.map((_, j) => j).filter((j) => compat[i][j]);
+    const ambiguous = new Set<number>();
+    for (let i = 0; i < n; i++) {
+      if (initialGroups[i].globalKey !== null) continue;
+      if (!isClique(neighbors(i))) ambiguous.add(i);
+    }
+    const visited = new Set<number>();
+    const mergedGroups: UsageGroup[] = [];
+    for (let i = 0; i < n; i++) {
+      if (visited.has(i)) continue;
+      visited.add(i);
+      if (ambiguous.has(i)) {
+        mergedGroups.push(initialGroups[i]);
+        continue;
+      }
+      const component = [i];
+      for (let k = 0; k < component.length; k++) {
+        for (const j of neighbors(component[k])) {
+          if (visited.has(j) || ambiguous.has(j)) continue;
+          visited.add(j);
+          component.push(j);
+        }
+      }
+      component.sort((x, y) => x - y);
+      if (component.length > 1 && isClique(component)) {
+        const target = initialGroups[component[0]];
+        for (const j of component.slice(1)) mergeUsageGroupInto(target, initialGroups[j]);
+        mergedGroups.push(target);
+      } else {
+        for (const j of component) mergedGroups.push(initialGroups[j]);
+      }
+    }
+    mergedGroups.sort((a, b) => compareStrings(groupSignature(a), groupSignature(b)));
 
     let providerPeak = 0;
     const accounts: UsageAccountDTO[] = [];

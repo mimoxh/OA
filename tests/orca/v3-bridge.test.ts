@@ -141,7 +141,7 @@ describe("Orca bridge v3 collection", () => {
     const peers = await collectPeers({ orcaBin: "orca", exec: miniOrcaExec(calls) });
     const payload = buildV3Payload("inventory", { ...sections, peers });
 
-    assert.equal(BRIDGE_VERSION, "3.5.2");
+    assert.equal(BRIDGE_VERSION, "3.5.3");
     assert.equal(payload.instance.installationId, "inst-local");
     assert.equal(payload.instance.runtimeId, "runtime-1");
     assert.equal(payload.instance.agents[0].id, "antigravity");

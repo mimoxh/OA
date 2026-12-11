@@ -1,4 +1,6 @@
-// Orca v4 异构挑刺 BLOCK 根治回归：1 Blocker（Bridge 邮箱明文泄露）+ 6 Major（关闭态翻转 / 状态规范化 / 计数与游标 / 账号身份优先序 / 弱键误合 / 快照合并）
+// Orca v4 异构挑刺 BLOCK 根治回归：
+// 第一轮：1 Blocker（Bridge 邮箱明文泄露）+ 6 Major（关闭态翻转 / 状态规范化 / 计数与游标 / 账号身份优先序 / 弱键误合 / 快照合并）；
+// 第二轮：1 Blocker（邮箱上下文误伤 / 漏脱敏 / scp 误登记）+ 5 Major（迟到成功回执、archived activeAgents、未反查选中账号、弱键顺序与旧版哈希、bucket 截断）+ 1 Minor（小数 limit）
 import "./setup-db";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -10,7 +12,8 @@ import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { issueBridgePairToken } from "@/lib/orca/bridge";
 import { getSessionDetail } from "@/lib/orca/service";
-import { handleSessionOrItemCommandFail } from "@/lib/orca/session-chat";
+import { upsertIncrementalSession } from "@/lib/orca/commands";
+import { handleSessionOrItemCommandComplete, handleSessionOrItemCommandFail } from "@/lib/orca/session-chat";
 import { getV3Bot } from "@/lib/orca/v3/bots-view";
 import {
   applySessionStateEvent,
@@ -19,7 +22,7 @@ import {
   normalizeChatState,
   sessionEventHitsCurrent,
 } from "@/lib/orca/v3/chat-state";
-import { listBotChats, partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { listBotChats, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { aggregateUsageFromInstances } from "@/lib/orca/v3/usage-view";
 import {
@@ -28,6 +31,7 @@ import {
   collectEmailsDeep,
   extractUsageAccountKey,
   REDACTED_EMAIL,
+  redactEmails,
   redactSecrets,
   registerSensitiveEmails,
   resetSensitiveEmails,
@@ -643,5 +647,312 @@ describe("[Major 6] 同账号多主机快照合并：windows 按 kind、buckets 
     );
     assert.equal(acct.updatedAt, T_NEW);
     assert.equal(dto.providers.find((p) => p.provider === "gemini")?.peakPercent, 92, "峰值同样覆盖补齐的旧快照项");
+  });
+});
+
+// ───────────────────────────── 第二轮复核（9e97ff7 → 根治）─────────────────────────────
+
+describe("[R2 Blocker] 邮箱上下文判定：冒号标签必须脱敏；SSH / SCP / npm 版本 / URL 路径必须放行；scp 地址绝不登记为敏感邮箱", () => {
+  it("未登记邮箱后接冒号标签、中文冒号、逗号、括号、引号、换行时全部脱敏", () => {
+    resetSensitiveEmails();
+    const cases: [string, string][] = [
+      ["tester@example.com: admin", `${REDACTED_EMAIL}: admin`],
+      ["alice@example.com: owner", `${REDACTED_EMAIL}: owner`],
+      ["foo@bar.com:123", `${REDACTED_EMAIL}:123`],
+      ["alice@example.com:admin", `${REDACTED_EMAIL}:admin`],
+      ["负责人 alice@example.com：张三", `负责人 ${REDACTED_EMAIL}：张三`],
+      ["alice@example.com, bob@example.org", `${REDACTED_EMAIL}, ${REDACTED_EMAIL}`],
+      ["(alice@example.com)", `(${REDACTED_EMAIL})`],
+      ["\"alice@example.com\"", `"${REDACTED_EMAIL}"`],
+      ["alice@example.com\nnext", `${REDACTED_EMAIL}\nnext`],
+      ["user@163.com", REDACTED_EMAIL],
+      ["mailto:x@y.com", `mailto:${REDACTED_EMAIL}`],
+    ];
+    for (const [input, expected] of cases) {
+      assert.equal(redactSecrets(input), expected, input);
+      assert.equal(sanitizeOrcaText(input), expected, input);
+      assert.equal(redactEmails(input), expected, input);
+    }
+  });
+
+  it("SSH / SCP 语法、npm 版本与 dist-tag、URL 内的 @ 原样保留", () => {
+    resetSensitiveEmails();
+    const keep = [
+      "ssh deploy@prod.example.com",
+      "ssh user@host.example.com",
+      "ssh -p 2222 -i id_key deploy@prod.example.com",
+      "scp user@host.com:/tmp/a .",
+      "rsync -av ./dist deploy@cdn.example.com:/srv/www",
+      "git@github.com:org/repo.git",
+      "git clone git@gitlab.company.example:group/sub/repo.git",
+      "user@host.com:~/data",
+      "user@host.com:./relative",
+      "deploy@srv.example.com:org/repo.git",
+      "@scope/pkg@1.2.3-beta.1",
+      "npm i @scope/pkg@1.0.0 pkg@1.2.3-rc.1 pkg@next.1",
+      "https://example.com/u/@alice.dev",
+      "https://cdn.example.com/pkg@1.2.3/index.js",
+      "https://example.com/pkg@1.2.3/a.js",
+      "https://user@github.com/org/repo",
+      "ssh://git@github.com/org/repo.git",
+      "pnpm add @astryxdesign/ui",
+    ];
+    for (const input of keep) {
+      assert.equal(redactSecrets(input), input, `不得误伤：${input}`);
+      assert.equal(redactEmails(input), input, `不得误伤：${input}`);
+    }
+    // 整条上下文混排：真实邮箱脱敏，同句的 SSH / npm / URL 保留
+    assert.equal(
+      sanitizeOrcaText("找 alice@example.com: owner，执行 ssh deploy@prod.example.com 并装 @scope/pkg@1.2.3-beta.1"),
+      `找 ${REDACTED_EMAIL}: owner，执行 ssh deploy@prod.example.com 并装 @scope/pkg@1.2.3-beta.1`,
+    );
+  });
+
+  it("账号敏感邮箱扫描只收邮箱语义字段中的纯邮箱，scp / ssh 地址绝不被登记", () => {
+    resetSensitiveEmails();
+    const found = collectEmailsDeep({
+      claude: {
+        currentAccount: { email: " Owner@Corp.Example ", login: "bob@corp.example", user: "user@host.com:/var/data" },
+        accounts: [{ email: "deploy@prod.example.com:/srv" }, { userEmail: "carol@corp.example" }],
+        note: "random@notes.example",
+      },
+    });
+    assert.deepEqual([...found].sort(), ["bob@corp.example", "carol@corp.example", "owner@corp.example"]);
+    assert.equal(found.has("user@host.com"), false);
+    assert.equal(registerSensitiveEmails(["user@host.com:/var/data", "ssh deploy@prod.example.com", "x@y.com/path"]), 0, "非纯邮箱一律拒绝登记");
+    // scp 地址未被登记 → 仍按 scp 语法放行
+    assert.equal(redactSecrets("scp user@host.com:/var/data ."), "scp user@host.com:/var/data .");
+    resetSensitiveEmails();
+  });
+});
+
+describe("[R2 Major 1] 迟到的成功回执携带 state=waiting 绝不重新打开已关闭会话", () => {
+  it("upsertIncrementalSession：closed / ARCHIVED 行保持关闭，未关闭行正常更新", async () => {
+    const hostKey = `${nodeId}:local`;
+    const mk = (orcaSessionId: string, state: string) =>
+      db.orcaSession.create({
+        data: { sessionKey: `${hostKey}:${orcaSessionId}`, hostId, orcaSessionId, sessionKind: "bot_chat", title: "回执话题", state, lastActivityAt: new Date() },
+      });
+    const closed = await mk(`r2-closed-${suffix}`, "closed");
+    const archived = await mk(`r2-arch-${suffix}`, " ARCHIVED ");
+    const working = await mk(`r2-work-${suffix}`, "working");
+    for (const s of [closed, archived, working]) {
+      await upsertIncrementalSession(db, { id: hostId, hostKey }, { orcaSessionId: s.orcaSessionId, title: "回执话题", state: "waiting", lastSaid: "迟到回执" });
+    }
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: closed.id } })).state, "closed");
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: archived.id } })).state, " ARCHIVED ");
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: working.id } })).state, "waiting");
+  });
+
+  it("handleSessionOrItemCommandComplete(session.send_message)：带 session 与不带 session 的迟到成功回执都不改回 waiting", async () => {
+    const hostKey = `${nodeId}:local`;
+    const withSession = await db.orcaSession.create({
+      data: { sessionKey: `${hostKey}:r2-late-a-${suffix}`, hostId, orcaSessionId: `r2-late-a-${suffix}`, sessionKind: "bot_chat", title: "A", state: "closed", lastActivityAt: new Date() },
+    });
+    await handleSessionOrItemCommandComplete(
+      db,
+      { id: `cmd-r2-a-${suffix}`, commandType: "session.send_message", sessionId: withSession.id, payloadJson: "{}", host: { id: hostId, hostKey } },
+      { replyText: "迟到的回复", session: { orcaSessionId: withSession.orcaSessionId, title: "A", state: "waiting" } },
+    );
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: withSession.id } })).state, "closed");
+
+    const noSession = await db.orcaSession.create({
+      data: { sessionKey: `${hostKey}:r2-late-b-${suffix}`, hostId, orcaSessionId: `r2-late-b-${suffix}`, sessionKind: "bot_chat", title: "B", state: "archived", lastActivityAt: new Date() },
+    });
+    await handleSessionOrItemCommandComplete(
+      db,
+      { id: `cmd-r2-b-${suffix}`, commandType: "session.send_message", sessionId: noSession.id, payloadJson: "{}", host: { id: hostId, hostKey } },
+      { replyText: "迟到的回复" },
+    );
+    const after = await db.orcaSession.findUniqueOrThrow({ where: { id: noSession.id } });
+    assert.equal(after.state, "archived");
+    assert.equal(after.messageCount, 1, "回复轮次照常追加，仅状态保持关闭");
+  });
+});
+
+describe("[R2 Major 2] overview.activeAgents 统一用 isClosedChatState 过滤 closed / archived（大小写与空白不敏感）", () => {
+  it("关联会话为 ARCHIVED / ' Closed ' 的工作区 Agent 不进进行中，开放会话照常展示", async () => {
+    // 早先的同步会经 legacy fold 为该主机建好实例；没有时再补建
+    const inst =
+      (await db.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: hostId }, { nodeId }] } })) ??
+      (await db.orcaInstance.create({ data: { installationId: `r2-inst-${suffix}`, name: "R2Host", legacyHostId: hostId, nodeId, lastHeartbeatAt: new Date() } }));
+    const ids = { archived: `r2-ag-arch-${suffix}`, closed: `r2-ag-closed-${suffix}`, open: `r2-ag-open-${suffix}` };
+    const states: Record<keyof typeof ids, string> = { archived: "ARCHIVED", closed: " Closed ", open: "waiting" };
+    for (const k of Object.keys(ids) as (keyof typeof ids)[]) {
+      await db.orcaSession.create({
+        data: { sessionKey: `${hostId}:r2ag:${ids[k]}`, hostId, instanceId: inst.id, orcaSessionId: ids[k], sessionKind: "workspace_agent", title: k, state: states[k], lastActivityAt: new Date() },
+      });
+      await db.orcaWorktree.create({
+        data: {
+          instanceId: inst.id,
+          workspaceKey: `r2-wt-${k}-${suffix}`,
+          kind: "git",
+          name: `wt-${k}`,
+          isMain: false,
+          isArchived: false,
+          agentsJson: JSON.stringify([{ agentType: "claude", state: "working", orcaSessionId: ids[k] }]),
+          lastActivityAt: new Date(),
+          lastSeenAt: new Date(),
+        },
+      });
+    }
+    const ov = (await loadOrcaOverview(db, admin)) as unknown as { activeAgents: { orcaSessionId?: string | null }[] };
+    const shown = new Set(ov.activeAgents.map((a) => a.orcaSessionId));
+    assert.equal(shown.has(ids.archived), false, "ARCHIVED 会话不得进入 activeAgents");
+    assert.equal(shown.has(ids.closed), false, "' Closed ' 会话不得进入 activeAgents");
+    assert.equal(shown.has(ids.open), true, "开放会话照常展示");
+  });
+});
+
+describe("[R2 Major 3] 显式选中却无法反查的账号绝不借用 systemDefault 的 g:；仅 selectedAccountId 也产出 l:", () => {
+  const key = (top: Record<string, unknown>, extraRateLimits: Record<string, unknown> = {}) =>
+    extractUsageAccountKey({ codex: top, rateLimits: { codex: { status: "ok" }, ...extraRateLimits } }, "codex", "codex", { status: "ok" }) as string | null;
+  const sd = { providerAccountId: "acct_sd_default" };
+
+  it("切换两个无法反查的 activeAccountId：各自产出不同的 l:，且都不等于 systemDefault 的 g:", () => {
+    const sdKey = key({ systemDefault: sd });
+    const a = key({ activeAccountId: "acc-one", systemDefault: sd });
+    const b = key({ activeAccountId: "acc-two", systemDefault: sd });
+    assert.match(String(sdKey), /^g:[0-9a-f]{12}$/);
+    assert.match(String(a), /^l:[0-9a-f]{12}$/);
+    assert.match(String(b), /^l:[0-9a-f]{12}$/);
+    assert.notEqual(a, b);
+    assert.notEqual(a, sdKey);
+    const sel = key({ selectedAccountId: "acc-one", systemDefault: sd });
+    assert.equal(sel, a, "selectedAccountId 与 activeAccountId 同值时产出同一 l:");
+  });
+
+  it("仅有 selectedAccountId（无 systemDefault）时产出 l: 而不是 null", () => {
+    assert.match(String(key({ selectedAccountId: "only-selected" })), /^l:[0-9a-f]{12}$/);
+  });
+
+  it("选中的就是 systemDefault 本身，或 Orca 标注 Target=systemDefault 时才采用其 g:", () => {
+    const sdKey = key({ systemDefault: sd });
+    assert.equal(key({ activeAccountId: "sd-id", systemDefault: { id: "sd-id", ...sd } }), sdKey);
+    assert.equal(key({ activeAccountId: "local-uuid", systemDefault: sd }, { codexTarget: "systemDefault" }), sdKey);
+  });
+});
+
+describe("[R2 Major 4] 弱键（l: 与旧版无前缀 12hex）跨机必须过冲突校验，合并结果与输入顺序完全无关", () => {
+  const stable = (dto: ReturnType<typeof aggregateUsageFromInstances>) => JSON.stringify({ ...dto, generatedAt: "" });
+  function permutations<T>(items: readonly T[]): T[][] {
+    if (items.length <= 1) return [items.slice()];
+    return items.flatMap((x, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [x, ...rest]));
+  }
+
+  it("旧版无前缀 12hex：同主机同 key 合并；跨主机 planType 冲突或 resetsAt 相差 >5s 时绝不合并；无冲突共享 resetsAt 时合并", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h1", [
+          { provider: "claude", status: "ok", planType: "pro", accountKey: "aabbccddeeff", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "codex", status: "ok", accountKey: "112233445566", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "gemini", status: "ok", accountKey: "abcdefabcdef", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "kimi", status: "ok", accountKey: "999999999999", sessionPercent: 10, updatedAt: T_OLD },
+          { provider: "kimi", status: "ok", accountKey: "999999999999", weeklyPercent: 12, updatedAt: T_NEW },
+        ]),
+        inst("h2", [
+          { provider: "claude", status: "ok", planType: "max", accountKey: "aabbccddeeff", sessionPercent: 20, sessionResetsAt: R, updatedAt: T_NEW },
+          { provider: "codex", status: "ok", accountKey: "112233445566", sessionPercent: 20, sessionResetsAt: R_PLUS_60S, updatedAt: T_NEW },
+          { provider: "gemini", status: "ok", accountKey: "abcdefabcdef", sessionPercent: 20, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW },
+        ]),
+      ],
+      NOW,
+    );
+    assert.equal(accountsOf(dto, "claude").length, 2, "旧版哈希相等但 planType 冲突 -> 不合并");
+    assert.equal(accountsOf(dto, "codex").length, 2, "旧版哈希相等但 resetsAt 相差 60s -> 不合并");
+    assert.equal(accountsOf(dto, "gemini").length, 1, "旧版哈希相等且共享 resetsAt ±5s 内 -> 合并");
+    assert.equal(accountsOf(dto, "kimi").length, 1, "同主机同旧版哈希 -> 同一账号");
+  });
+
+  it("链式兼容（A~B、B~C 但 A≁C）：B 为歧义节点不合并，任意输入顺序结果完全一致", () => {
+    const hosts = [
+      inst("h1", [{ provider: "claude", status: "ok", planType: "pro", accountKey: null, sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD }]),
+      inst("h2", [{ provider: "claude", status: "ok", accountKey: null, sessionPercent: 20, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW }]),
+      inst("h3", [{ provider: "claude", status: "ok", planType: "max", accountKey: null, sessionPercent: 30, sessionResetsAt: R, updatedAt: T_OLD }]),
+    ];
+    const outputs = permutations(hosts).map((order) => aggregateUsageFromInstances(order, NOW));
+    for (const o of outputs) assert.equal(stable(o), stable(outputs[0]), "结果必须与输入顺序无关");
+    assert.equal(accountsOf(outputs[0], "claude").length, 3, "h2 同时兼容两个互斥候选 -> 歧义，三者均独立");
+  });
+
+  it("两个不同 g: 互争同一弱键：弱键保持独立；一致的多主机弱键与唯一 g: 整体合并；乱序结果一致", () => {
+    const contested = [
+      inst("h1", [{ provider: "codex", status: "ok", accountKey: "g:111111111111", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD }]),
+      inst("h2", [{ provider: "codex", status: "ok", accountKey: "g:222222222222", sessionPercent: 20, sessionResetsAt: R, updatedAt: T_OLD }]),
+      inst("h3", [{ provider: "codex", status: "ok", accountKey: "l:cccccccccccc", sessionPercent: 30, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW }]),
+    ];
+    const contestedOut = permutations(contested).map((order) => aggregateUsageFromInstances(order, NOW));
+    for (const o of contestedOut) assert.equal(stable(o), stable(contestedOut[0]));
+    assert.equal(accountsOf(contestedOut[0], "codex").length, 3);
+
+    const consistent = [
+      inst("h1", [{ provider: "codex", status: "ok", accountKey: "g:111111111111", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD }]),
+      inst("h2", [{ provider: "codex", status: "ok", accountKey: "l:dddddddddddd", sessionPercent: 20, sessionResetsAt: R_PLUS_3S, updatedAt: T_OLD }]),
+      inst("h3", [{ provider: "codex", status: "ok", accountKey: null, sessionPercent: 30, sessionResetsAt: R, updatedAt: T_NEW }]),
+    ];
+    const consistentOut = permutations(consistent).map((order) => aggregateUsageFromInstances(order, NOW));
+    for (const o of consistentOut) assert.equal(stable(o), stable(consistentOut[0]));
+    const [acct] = accountsOf(consistentOut[0], "codex");
+    assert.equal(accountsOf(consistentOut[0], "codex").length, 1);
+    assert.deepEqual(acct.hosts, ["h1", "h2", "h3"]);
+  });
+
+  it("单主机内多行乱序：行顺序不影响结果", () => {
+    const rows = [
+      { provider: "kimi", status: "ok", accountKey: "l:eeeeeeeeeeee", sessionPercent: 10, updatedAt: T_OLD },
+      { provider: "kimi", status: "ok", accountKey: "l:eeeeeeeeeeee", weeklyPercent: 33, updatedAt: T_OLD },
+      { provider: "kimi", status: "ok", accountKey: null, monthlyPercent: 44, updatedAt: T_OLD },
+    ];
+    const outs = permutations(rows).map((r) => aggregateUsageFromInstances([inst("h1", r)], NOW));
+    for (const o of outs) assert.equal(stable(o), stable(outs[0]));
+  });
+});
+
+describe("[R2 Major 5] 3 台主机 × 8 个独有 bucket 同账号合并后完整返回 24 个，不再截断为 16", () => {
+  it("24 个独有 bucket 全部保留", () => {
+    const hostRows = (h: string, offset: number) =>
+      inst(h, [
+        {
+          provider: "gemini",
+          status: "ok",
+          accountKey: "g:abababababab",
+          buckets: Array.from({ length: 8 }, (_, i) => ({ name: `${h}-bucket-${i}`, usedPercent: offset + i, resetsAt: R })),
+          updatedAt: offset === 0 ? T_NEW : T_OLD,
+        },
+      ]);
+    const dto = aggregateUsageFromInstances([hostRows("h1", 0), hostRows("h2", 10), hostRows("h3", 20)], NOW);
+    const [acct] = accountsOf(dto, "gemini");
+    assert.equal(accountsOf(dto, "gemini").length, 1);
+    assert.equal(acct.buckets.length, 24);
+    for (const h of ["h1", "h2", "h3"]) {
+      assert.equal(acct.buckets.filter((b) => b.name.startsWith(`${h}-`)).length, 8, `${h} 的 8 个独有 bucket 全部保留`);
+    }
+  });
+});
+
+describe("[R2 Minor 1] limit 统一整数归一化：limit=1.5 与 limit=1 等价，有剩余话题时返回 nextCursor", () => {
+  it("normalizePageLimit", () => {
+    assert.equal(normalizePageLimit(1.5, 30, 100), 1);
+    assert.equal(normalizePageLimit("2.9", 30, 100), 2);
+    assert.equal(normalizePageLimit(0.4, 30, 100), 1);
+    assert.equal(normalizePageLimit(Number.NaN, 30, 100), 30);
+    assert.equal(normalizePageLimit(undefined, 30, 100), 30);
+    assert.equal(normalizePageLimit(1e9, 30, 100), 100);
+  });
+
+  it("listBotChats(limit=1.5)：返回 1 条且 nextCursor 非空，翻页结果与 limit=1 完全一致", async () => {
+    const botId = await makeBot("frac");
+    const now = Date.now();
+    await makeSession({ botId, state: "waiting", lastActivityAt: new Date(now - 1000) });
+    await makeSession({ botId, state: "waiting", lastActivityAt: new Date(now - 2000) });
+    const frac = await listBotChats(db, admin, botId, { limit: 1.5 });
+    const one = await listBotChats(db, admin, botId, { limit: 1 });
+    assert.equal(frac.topics.length, 1);
+    assert.ok(frac.nextCursor, "有剩余话题时必须返回 nextCursor");
+    assert.equal(frac.nextCursor, one.nextCursor);
+    const next = await listBotChats(db, admin, botId, { limit: 1.5, cursor: frac.nextCursor });
+    assert.equal(next.topics.length, 1);
+    assert.notEqual(next.topics[0].sessionId, frac.topics[0].sessionId);
+    assert.equal(next.nextCursor, null);
   });
 });

@@ -417,7 +417,7 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
 
 describe("问题 2：Bridge 3.5.1 账号云端身份提取、服务端 sanitizeAccountKey 与跨机同账号去重", () => {
   it("Bridge 3.5.1 extractUsageAccountKey：跨机相同 subject/email/providerAccountId 产出一致 g:<12hex>，不同账号绝不碰撞，本地兜底产出 l:<12hex>，零明文泄露", () => {
-    assert.equal(BRIDGE_VERSION, "3.5.2");
+    assert.equal(BRIDGE_VERSION, "3.5.3");
 
     // 1. Antigravity 真机场景：Win 与 Mac 的 activeAccountId 为不同随机 UUID，但 currentAccount.subject / email 一致
     const winAntigravity = {
@@ -497,13 +497,14 @@ describe("问题 2：Bridge 3.5.1 账号云端身份提取、服务端 sanitizeA
     assert.match(otherKey, /^g:[0-9a-f]{12}$/);
     assert.notEqual(otherKey, winKey, "不同 subject/email 必须产出不同的 g:<12hex>");
 
-    // 4. Codex：仅有 systemDefault.providerAccountId -> 跨机产出一致的 g:<12hex>
+    // 4. Codex：仅有 systemDefault.providerAccountId（无显式选中账号，或 Orca 标注 codexTarget=systemDefault）-> 跨机产出一致的 g:<12hex>
+    //    （显式 activeAccountId 指向反查不到的非默认账号时改为 l:，见 v4-block-review-fixes 第二轮 Major 3）
     const codexWin = {
       codex: { activeAccountId: "local-codex-win", systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
-      rateLimits: { codex: { status: "ok", session: { usedPercent: 12 } } },
+      rateLimits: { codex: { status: "ok", session: { usedPercent: 12 } }, codexTarget: "systemDefault" },
     };
     const codexMac = {
-      codex: { activeAccountId: "local-codex-mac", systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
+      codex: { systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
       rateLimits: { codex: { status: "ok", session: { usedPercent: 15 } } },
     };
     const codexWinKey = extractUsageAccountKey(codexWin, "codex", "codex", codexWin.rateLimits.codex);
