@@ -3,9 +3,11 @@
  *
  * 要点：
  * - 过滤存量 Bridge 3.2.0 上报的 6 条非提供商垃圾行（...Target / ...Accounts / ...Configured 或无 status 且无百分比）；
- * - 同一提供商下优先按非空 accountKey（如 `g:<12hex>`）精确合并；
- * - 兼容旧版 3.5.0 / 本地 `l:` / `null` 时按跨机重置时间窗口指纹（±5000ms）或双 null 兜底合并，同时严守「不同 `g:` 绝不误合」红线；
- * - 合并时取最新 updatedAt 行并记录去重后的上报主机列表，超过 15 分钟标记 stale；
+ * - 同一提供商下：强跨机键 `g:<12hex>` 相等即跨主机无条件合并；本机弱键 `l:<12hex>` 只在同一主机内按相等合并，
+ *   跨主机 `l:` 必须走时间窗指纹（planType 不冲突，且共享非空 resetsAt 在 ±5000ms 内一致）；
+ * - 双 null 记录仅在无冲突时合并（均无 resetsAt，或共享 resetsAt 在 ±5000ms 内一致且 planType 不冲突）；
+ * - 弱键指纹存在 ≥2 个兼容候选即视为歧义，绝不任取其一合并；不同 `g:` 绝不误合；
+ * - 同账号多主机快照按 window kind / bucket 名逐项合并（共有项取最新 updatedAt，最新快照缺失项从较旧快照补齐），超过 15 分钟标记 stale；
  * - 输出 peak、providers、unavailable，严禁出现任何邮箱、账号 ID 或凭据。
  */
 import type { DbClient } from "@/lib/db";
@@ -73,6 +75,11 @@ export function sanitizeAccountKey(raw: unknown): string | null {
 
 function isGlobalAccountKey(key: string | null | undefined): key is string {
   return typeof key === "string" && GLOBAL_ACCOUNT_KEY_RE.test(key);
+}
+
+/** 本机随机弱键 `l:<12hex>`：只在同一主机内具有身份意义，跨主机相等不代表同一账号。 */
+function isLocalAccountKey(key: string | null | undefined): key is string {
+  return typeof key === "string" && key.startsWith("l:");
 }
 
 const PROVIDER_ALIASES: Record<string, string> = {
@@ -149,7 +156,8 @@ function isGarbageUsageRow(row: Record<string, unknown>): boolean {
   return false;
 }
 
-type NormalizedRow = {
+/** 规范化后的单主机单提供商用量行（mergeUsageGroupSnapshots 的输入形状，便于单测直接构造）。 */
+export type NormalizedRow = {
   provider: string;
   hostName: string;
   instanceId: string;
@@ -232,17 +240,19 @@ function hasDisjointHosts(a: UsageGroup, b: UsageGroup): boolean {
   return true;
 }
 
-function resetsMatchWithinTolerance(a: UsageGroup, b: UsageGroup): boolean {
+/** 比较两组的共有非空重置时间：返回共享数量与是否存在超出 ±5000ms 的冲突。 */
+function compareGroupResets(a: UsageGroup, b: UsageGroup): { shared: number; conflict: boolean; aHasAny: boolean; bHasAny: boolean } {
   const mapA = collectGroupResetMap(a);
   const mapB = collectGroupResetMap(b);
   let shared = 0;
+  let conflict = false;
   for (const [key, tsA] of mapA.entries()) {
     const tsB = mapB.get(key);
     if (tsB === undefined) continue;
     shared++;
-    if (Math.abs(tsA - tsB) > RESET_TIME_TOLERANCE_MS) return false;
+    if (Math.abs(tsA - tsB) > RESET_TIME_TOLERANCE_MS) conflict = true;
   }
-  return shared > 0;
+  return { shared, conflict, aHasAny: mapA.size > 0, bHasAny: mapB.size > 0 };
 }
 
 function shouldTakeRowAsLatest(cur: NormalizedRow, candidate: NormalizedRow): boolean {
@@ -268,19 +278,26 @@ function shouldTakeRowAsLatest(cur: NormalizedRow, candidate: NormalizedRow): bo
   return candidate.instanceId.localeCompare(cur.instanceId) < 0;
 }
 
+/** 最新优先的确定性行序（与 shouldTakeRowAsLatest 同一口径）。 */
+function rowsLatestFirst(rows: readonly NormalizedRow[]): NormalizedRow[] {
+  return [...rows].sort((a, b) => (shouldTakeRowAsLatest(b, a) ? -1 : shouldTakeRowAsLatest(a, b) ? 1 : 0));
+}
+
 function canFallbackMerge(target: UsageGroup, source: UsageGroup): boolean {
-  // 1. 仅允许来自不同主机的记录跨机兜底合并
+  // 1. 仅允许来自不同主机的记录跨机兜底合并（同主机同账号已在精确分组阶段合并）
   if (!hasDisjointHosts(target, source)) return false;
-  // 2. 多账号防误合红线：两条记录均持有强跨机身份（g:...）且值不同，绝对禁止合并
-  if (target.globalKey !== null && source.globalKey !== null && target.globalKey !== source.globalKey) {
-    return false;
-  }
+  // 2. 多账号防误合红线：两组均持有强跨机身份（g:...）时，相等早已在精确分组阶段合并，不同则绝对禁止
+  if (target.globalKey !== null && source.globalKey !== null) return target.globalKey === source.globalKey;
   // 3. planType 必须不冲突（均空、一方空或相等）
   if (!plansCompatible(target, source)) return false;
-  // 4. 存在至少一个双方均非空的重置时间且全部共有重置时间在 ±5000ms 内一致，或双方 accountKey 均为 null
-  if (resetsMatchWithinTolerance(target, source)) return true;
-  if (target.exactKeys.size === 0 && source.exactKeys.size === 0) return true;
-  return false;
+  // 4. 共享的非空重置时间任一超出 ±5000ms 即冲突，绝不合并
+  const resets = compareGroupResets(target, source);
+  if (resets.conflict) return false;
+  // 5. 弱键（l: / 旧版 12hex / g: 对无键）跨机：必须有至少一个共享非空 resetsAt 作为正向指纹证据
+  if (resets.shared > 0) return true;
+  // 6. 双 null：没有任何共享证据时，仅当双方都完全没有 resetsAt（无从冲突）才合并
+  const bothUnkeyed = target.exactKeys.size === 0 && source.exactKeys.size === 0;
+  return bothUnkeyed && !resets.aHasAny && !resets.bHasAny;
 }
 
 function mergeUsageGroupInto(target: UsageGroup, source: UsageGroup) {
@@ -290,6 +307,39 @@ function mergeUsageGroupInto(target: UsageGroup, source: UsageGroup) {
   for (const k of source.exactKeys) target.exactKeys.add(k);
   if (!target.globalKey && source.globalKey) target.globalKey = source.globalKey;
   if (shouldTakeRowAsLatest(target.latest, source.latest)) target.latest = source.latest;
+}
+
+function bucketMergeKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
+ * 同账号多主机快照逐项合并：
+ * - windows 按 kind 合并：共有 kind 取最新快照的值，最新快照缺失的 kind（如 weekly）从较旧快照补齐；
+ * - buckets 按规范化 bucket 名合并：共有 bucket 取最新快照，最新快照缺失的独有 bucket 从较旧快照补齐。
+ */
+export function mergeUsageGroupSnapshots(rows: readonly NormalizedRow[]): { windows: UsageWindowDTO[]; buckets: UsageBucketDTO[] } {
+  const ordered = rowsLatestFirst(rows);
+  const windows: UsageWindowDTO[] = [];
+  const pickWindow = (kind: UsageWindowDTO["kind"], pct: (r: NormalizedRow) => number | null, reset: (r: NormalizedRow) => string | null) => {
+    const hit = ordered.find((r) => pct(r) !== null);
+    if (hit) windows.push({ kind, usedPercent: pct(hit)!, resetsAt: reset(hit) });
+  };
+  pickWindow("session", (r) => r.sessionPercent, (r) => r.sessionResetsAt);
+  pickWindow("weekly", (r) => r.weeklyPercent, (r) => r.weeklyResetsAt);
+  pickWindow("monthly", (r) => r.monthlyPercent, (r) => r.monthlyResetsAt);
+
+  const buckets: UsageBucketDTO[] = [];
+  const seen = new Set<string>();
+  for (const r of ordered) {
+    for (const b of r.buckets) {
+      const key = bucketMergeKey(b.name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      buckets.push(b);
+    }
+  }
+  return { windows, buckets: buckets.slice(0, 16) };
 }
 
 /** 纯聚合函数（便于单元测试与服务端复用）。 */
@@ -396,9 +446,11 @@ export function aggregateUsageFromInstances(
     const unkeyedGroups: UsageGroup[] = [];
     for (const r of activeRows) {
       if (r.accountKey) {
-        const existing = keyedGroups.get(r.accountKey);
+        // g: / 旧版 12hex 跨主机按值精确合并；l: 是本机随机弱键，只在同一主机内按值合并
+        const groupKey = isLocalAccountKey(r.accountKey) ? `${r.accountKey}@${r.instanceId}` : r.accountKey;
+        const existing = keyedGroups.get(groupKey);
         if (!existing) {
-          keyedGroups.set(r.accountKey, {
+          keyedGroups.set(groupKey, {
             rows: [r],
             hosts: new Set([r.hostName]),
             instanceIds: new Set([r.instanceId]),
@@ -441,20 +493,13 @@ export function aggregateUsageFromInstances(
       ),
     ];
 
-    // 2) 跨机窗口指纹兜底匹配（兼容旧版 3.5.0 / l: / null），严守不同 g: 绝不合并红线
+    // 2) 跨机窗口指纹兜底匹配（兼容旧版 3.5.0 / 跨主机 l: / null），严守不同 g: 绝不合并红线；
+    //    兼容候选 ≥2 即为歧义，绝不任取其一乱合，只在唯一匹配时合并
     const mergedGroups: UsageGroup[] = [];
     for (const candidate of initialGroups) {
       const compatible = mergedGroups.filter((target) => canFallbackMerge(target, candidate));
-      if (compatible.length === 0) {
-        mergedGroups.push(candidate);
-        continue;
-      }
-      const distinctGlobalTargets = new Set(compatible.map((g) => g.globalKey).filter((x): x is string => !!x));
-      if (distinctGlobalTargets.size > 1) {
-        mergedGroups.push(candidate);
-        continue;
-      }
-      mergeUsageGroupInto(compatible[0], candidate);
+      if (compatible.length === 1) mergeUsageGroupInto(compatible[0], candidate);
+      else mergedGroups.push(candidate);
     }
 
     let providerPeak = 0;
@@ -463,16 +508,7 @@ export function aggregateUsageFromInstances(
     for (const group of mergedGroups) {
       idx++;
       const latest = group.latest;
-      const windows: UsageWindowDTO[] = [];
-      if (latest.sessionPercent !== null) {
-        windows.push({ kind: "session", usedPercent: latest.sessionPercent, resetsAt: latest.sessionResetsAt });
-      }
-      if (latest.weeklyPercent !== null) {
-        windows.push({ kind: "weekly", usedPercent: latest.weeklyPercent, resetsAt: latest.weeklyResetsAt });
-      }
-      if (latest.monthlyPercent !== null) {
-        windows.push({ kind: "monthly", usedPercent: latest.monthlyPercent, resetsAt: latest.monthlyResetsAt });
-      }
+      const { windows, buckets } = mergeUsageGroupSnapshots(group.rows);
 
       for (const w of windows) {
         if (w.usedPercent > providerPeak) providerPeak = w.usedPercent;
@@ -480,7 +516,7 @@ export function aggregateUsageFromInstances(
           globalPeak = { provider, label, window: w.kind, usedPercent: w.usedPercent };
         }
       }
-      for (const b of latest.buckets) {
+      for (const b of buckets) {
         if (b.usedPercent > providerPeak) providerPeak = b.usedPercent;
         if (!globalPeak || b.usedPercent > globalPeak.usedPercent) {
           globalPeak = { provider, label, window: b.name, usedPercent: b.usedPercent };
@@ -494,7 +530,7 @@ export function aggregateUsageFromInstances(
         planType,
         hosts: [...group.hosts].sort(),
         windows,
-        buckets: latest.buckets,
+        buckets,
         updatedAt: latest.updatedAt?.toISOString() ?? null,
         stale,
       });

@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronUp, Loader2, Lock, PanelRight } from "lucide-react";
 import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
 import { SESSION_STATE_META, type SessionDetailDTO } from "@/lib/orca/types";
+import { isClosedChatState } from "@/lib/orca/v3/chat-state";
 import type { BotRow } from "@/lib/orca/v3/dto";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
@@ -174,7 +175,7 @@ export function ChatStream({
       </div>
 
       {/* 已关闭话题顶部只读提示条 */}
-      {detail.state === "closed" && (
+      {isClosedChatState(detail.state) && (
         <div
           className="flex shrink-0 items-center gap-1.5 border-b border-line bg-panel-soft/60 px-3.5 py-1.5 text-[12px] text-ink-3"
           data-orca-chat-closed-banner

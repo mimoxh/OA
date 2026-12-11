@@ -13,6 +13,7 @@ import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
+import { isClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -503,26 +504,29 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       take: 40,
     });
     const activeOrcaIds = [...new Set(rawActiveBotChats.map((s) => s.orcaSessionId))];
+    // 同 orcaSessionId 任一副本处于关闭态（closed / archived，大小写与空白不敏感）即整体视为关闭，统一走 normalizeChatState 口径
     const closedOrcaIds = activeOrcaIds.length
       ? new Set(
           (
             await client.orcaSession.findMany({
-              where: { sessionKind: "bot_chat", orcaSessionId: { in: activeOrcaIds }, state: "closed" },
-              select: { orcaSessionId: true },
+              where: { sessionKind: "bot_chat", orcaSessionId: { in: activeOrcaIds } },
+              select: { orcaSessionId: true, state: true },
             })
-          ).map((r) => r.orcaSessionId),
+          )
+            .filter((r) => isClosedChatState(r.state))
+            .map((r) => r.orcaSessionId),
         )
       : new Set<string>();
     const seenBotChatOrcaIds = new Set<string>();
     for (const s of rawActiveBotChats) {
-      if (closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
+      if (isClosedChatState(s.state) || closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
       seenBotChatOrcaIds.add(s.orcaSessionId);
       activeBotChats.push({
         sessionId: s.id,
         botId: s.botId,
         botName: s.bot ? cleanRequired(s.bot.name) : null,
         title: cleanRequired(s.title),
-        state: s.state,
+        state: normalizeChatState(s.state),
         lastSaid: cleanText(s.lastSaid),
         lastActivityAt: s.lastActivityAt.toISOString(),
         href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,

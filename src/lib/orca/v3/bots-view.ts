@@ -3,7 +3,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
-import { partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { normalizeChatState, partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
@@ -160,8 +160,8 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     }),
     client.orcaSession.findMany({
       where: { botId: b.id },
+      // 不做条数截断：closedTopicCount 与分区必须基于该 Bot 的完整会话集合（窄字段），开放话题再多也不失真
       orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
-      take: 600,
       select: {
         id: true,
         orcaSessionId: true,
@@ -303,7 +303,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     id: s.id,
     orcaSessionId: s.orcaSessionId,
     title: cleanRequired(s.title),
-    state: s.state,
+    state: normalizeChatState(s.state),
     lastActivityAt: s.lastActivityAt.toISOString(),
     href: `/orca?tab=bots&bot=${b.id}&session=${s.id}`,
   });

@@ -1,0 +1,647 @@
+// Orca v4 异构挑刺 BLOCK 根治回归：1 Blocker（Bridge 邮箱明文泄露）+ 6 Major（关闭态翻转 / 状态规范化 / 计数与游标 / 账号身份优先序 / 弱键误合 / 快照合并）
+import "./setup-db";
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+import { NextRequest } from "next/server";
+import { db } from "@/lib/db";
+import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
+import type { CurrentUser } from "@/lib/auth/dal";
+import { issueBridgePairToken } from "@/lib/orca/bridge";
+import { getSessionDetail } from "@/lib/orca/service";
+import { handleSessionOrItemCommandFail } from "@/lib/orca/session-chat";
+import { getV3Bot } from "@/lib/orca/v3/bots-view";
+import {
+  applySessionStateEvent,
+  compareIdBytes,
+  isClosedChatState,
+  normalizeChatState,
+  sessionEventHitsCurrent,
+} from "@/lib/orca/v3/chat-state";
+import { listBotChats, partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { aggregateUsageFromInstances } from "@/lib/orca/v3/usage-view";
+import {
+  buildV3Payload,
+  collapseEntries,
+  collectEmailsDeep,
+  extractUsageAccountKey,
+  REDACTED_EMAIL,
+  redactSecrets,
+  registerSensitiveEmails,
+  resetSensitiveEmails,
+  sanitizeOrcaText,
+} from "../../scripts/orca/oa-orca-bridge.mjs";
+
+// 明文邮箱探测：域名必须在非域名字符处结束（禁止回溯截短），scp 风格 SSH 仓库地址不计入
+const EMAIL_LIKE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-]|\.[A-Za-z0-9])(?!:[^\s])/;
+
+function makeAdmin(id: string): CurrentUser {
+  return {
+    id,
+    name: "管理员",
+    email: `${id}@block-review.test`,
+    avatarColor: "#334155",
+    title: null,
+    roleKey: "admin",
+    roleName: "超级管理员",
+    roles: [],
+    departmentId: null,
+    departmentName: null,
+    permissions: ["admin", "orca:admin", "orca:view", "pms:view"],
+    dataScopes: { ...ALL_DATA_SCOPES, pms: "ALL" },
+    superAdmin: true,
+    railPins: [],
+    railOrder: [],
+  } as CurrentUser;
+}
+
+const suffix = Math.random().toString(36).slice(2, 8);
+let admin: CurrentUser;
+let nodeId: string;
+let hostId: string;
+
+const published: { userIds: string[]; event: Record<string, unknown> }[] = [];
+let rt: Server;
+
+async function makeBot(label: string): Promise<string> {
+  const bot = await db.orcaBot.create({
+    data: { botKey: `blk-${label}-${suffix}`, hostId, orcaBotId: `blk-bot-${label}-${suffix}`, name: `Bot-${label}` },
+  });
+  return bot.id;
+}
+
+let sessionSeq = 0;
+async function makeSession(data: {
+  botId?: string | null;
+  orcaSessionId?: string;
+  state: string;
+  title?: string;
+  lastActivityAt: Date;
+  id?: string;
+  chatKind?: string;
+  sessionKind?: string;
+}) {
+  sessionSeq++;
+  const orcaSessionId = data.orcaSessionId ?? `blk-s-${sessionSeq}-${suffix}`;
+  return db.orcaSession.create({
+    data: {
+      ...(data.id ? { id: data.id } : {}),
+      sessionKey: `${hostId}:blk:${sessionSeq}:${orcaSessionId}`,
+      hostId,
+      botId: data.botId ?? null,
+      orcaSessionId,
+      sessionKind: data.sessionKind ?? "bot_chat",
+      isHomeChat: false,
+      chatKind: data.chatKind ?? "topic",
+      title: data.title ?? `话题-${sessionSeq}`,
+      state: data.state,
+      lastActivityAt: data.lastActivityAt,
+    },
+  });
+}
+
+before(async () => {
+  rt = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        published.push(...(JSON.parse(body) as { batch: typeof published }).batch);
+      } catch {}
+      res.writeHead(200).end("{}");
+    });
+  });
+  await new Promise<void>((r) => rt.listen(0, "127.0.0.1", r));
+  process.env.REALTIME_INTERNAL_URL = `http://127.0.0.1:${(rt.address() as AddressInfo).port}`;
+
+  await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
+  const role = await db.role.create({
+    data: { key: `blk-${suffix}`, name: "blk", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true },
+  });
+  const adminRow = await db.user.create({
+    data: { email: `blk-admin-${suffix}@oa.test`, name: "管理员", passwordHash: "h", roleId: role.id },
+  });
+  admin = makeAdmin(adminRow.id);
+
+  const node = await db.orcaBridgeNode.create({
+    data: { name: `BlkNode-${suffix}`, tokenHash: `hash-blk-${suffix}`, tokenPrefix: `oa_blk_${suffix}`, platform: "win32", bridgeVersion: "3.5.2" },
+  });
+  nodeId = node.id;
+  const host = await db.orcaHost.create({
+    data: { hostKey: `${nodeId}:local`, nodeId, orcaHostId: "local", name: "BlkHost", kind: "local", platform: "win32" },
+  });
+  hostId = host.id;
+});
+
+after(async () => {
+  resetSensitiveEmails();
+  await new Promise<void>((r) => rt.close(() => r()));
+});
+
+describe("[Blocker] Bridge 全链路邮箱脱敏：inventory sessions[].entries[].content 零明文邮箱，且不误伤 SSH 仓库地址与 npm scope 包名", () => {
+  it("sanitizeOrcaText / redactSecrets 把标准用户邮箱替换为 [REDACTED_EMAIL]，非邮箱形态原样保留", () => {
+    resetSensitiveEmails();
+    assert.equal(REDACTED_EMAIL, "[REDACTED_EMAIL]");
+    const leaks = [
+      ["请联系 Dev.User@Company.Example 处理", `请联系 ${REDACTED_EMAIL} 处理`],
+      ["Co-Authored-By: Claude <noreply@anthropic.com>", `Co-Authored-By: Claude <${REDACTED_EMAIL}>`],
+      ["mailto:x_y+z@sub.mail.example.org", `mailto:${REDACTED_EMAIL}`],
+      ["结尾 foo@bar.co.uk.", `结尾 ${REDACTED_EMAIL}.`],
+      ["a@b.com: thanks", `${REDACTED_EMAIL}: thanks`],
+    ] as const;
+    for (const [input, expected] of leaks) {
+      assert.equal(sanitizeOrcaText(input), expected, input);
+      assert.equal(redactSecrets(input), expected, input);
+    }
+
+    const safe = [
+      "git clone git@github.com:org/repo.git",
+      "remote: git@gitlab.company.example:group/sub/repo.git",
+      "ssh://git@github.com/org/repo.git",
+      "https://user@github.com/org/repo",
+      "pnpm add @astryxdesign/ui @scope/pkg",
+      "import x from \"@astryxdesign/ui\"",
+      "pkg@1.2.3",
+      "image@sha256:abcdef",
+      "HEAD@{1}",
+    ];
+    for (const input of safe) assert.equal(sanitizeOrcaText(input), input, `不得误伤：${input}`);
+  });
+
+  it("collapseEntries 产出的 entries[].content 与 buildV3Payload(inventory) 整包均无明文邮箱", () => {
+    resetSensitiveEmails();
+    const raw = Array.from({ length: 12 }, (_, i) => ({
+      kind: "message",
+      role: i % 2 ? "assistant" : "user",
+      text: `第 ${i} 条：请把报告发给 owner${i}@company.example，仓库 git@github.com:org/repo.git，依赖 @astryxdesign/ui`,
+      timestamp: "2026-12-10T00:00:00.000Z",
+    }));
+    const entries = collapseEntries(raw) as { content: string }[];
+    assert.equal(entries.length, 12);
+    for (const e of entries) {
+      assert.doesNotMatch(e.content, EMAIL_LIKE, e.content);
+      assert.match(e.content, /\[REDACTED_EMAIL\]/);
+      assert.match(e.content, /git@github\.com:org\/repo\.git/, "SSH 仓库地址保留");
+      assert.match(e.content, /@astryxdesign\/ui/, "npm scope 包名保留");
+    }
+
+    // 未经 sanitize 的原始字符串直接进入组包，也会被 buildV3Payload 最后一道深度脱敏兜底
+    const payload = buildV3Payload(
+      "inventory",
+      {
+        instance: { installationId: null, name: "host" },
+        sessions: [
+          {
+            orcaSessionId: `blk-email-${suffix}`,
+            title: "联系 lead@company.example",
+            entries: raw.map((r, i) => ({ seq: i, kind: "message", role: "user", content: r.text })),
+          },
+        ],
+      },
+      { now: new Date("2026-12-10T00:00:00.000Z"), platform: "win32" },
+    );
+    const json = JSON.stringify(payload);
+    assert.doesNotMatch(json, EMAIL_LIKE, "inventory 载荷中不得出现任何明文邮箱");
+    assert.equal((json.match(/\[REDACTED_EMAIL\]/g) ?? []).length, 13, "12 条正文 + 1 个标题全部替换");
+    assert.match(json, /git@github\.com:org\/repo\.git/);
+    assert.match(json, /@astryxdesign\/ui/);
+    assert.equal((payload as { sessions: { orcaSessionId: string }[] }).sessions[0].orcaSessionId, `blk-email-${suffix}`, "标识符字段不被改写");
+  });
+
+  it("orca account list 采集到的本机真实账号邮箱登记后，即便出现在常规模式漏网的上下文中也会被精确脱敏", () => {
+    resetSensitiveEmails();
+    const accountResult = {
+      claude: { currentAccount: { id: "u1", email: "Owner.Real@Corp.Example" } },
+      rateLimits: { claudeAccounts: [{ id: "u1", email: "owner.real@corp.example", active: true }] },
+    };
+    const found = collectEmailsDeep(accountResult);
+    assert.deepEqual([...found], ["owner.real@corp.example"]);
+    assert.equal(registerSensitiveEmails(found), 1);
+    // 前缀为「/」时常规模式按 URL userinfo 处理而放行；登记后的真实账号邮箱仍必须脱敏
+    assert.equal(sanitizeOrcaText("路径 /OWNER.REAL@corp.example/x"), `路径 /${REDACTED_EMAIL}/x`);
+    assert.equal(sanitizeOrcaText("git@github.com:org/repo.git"), "git@github.com:org/repo.git");
+    resetSensitiveEmails();
+  });
+});
+
+describe("[Major 1] waiting → closed 翻转：保留计数与缺口标记、迟到失败不改回 waiting、同步路由实时广播", () => {
+  it("同步把会话翻转为 closed 且 entries 为空：messageCount / isPartialTail（hasGap）/ 已有轮次全部保留，并广播 orca.session.updated(closed)", async () => {
+    const { POST: postPair } = await import("@/app/api/orca/bridge/pair/route");
+    const { POST: postSync } = await import("@/app/api/orca/bridge/sync/route");
+    const pair = await issueBridgePairToken(db, admin, { nodeName: `BlkSync-${suffix}` });
+    const pairRes = await postPair(
+      new NextRequest("http://127.0.0.1/api/orca/bridge/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pair.code, platform: "win32", bridgeVersion: "3.5.2" }),
+      }),
+    );
+    assert.equal(pairRes.status, 200);
+    const { token } = (await pairRes.json()) as { token: string };
+    const orcaSessionId = `blk-flip-${suffix}`;
+    const sync = async (session: Record<string, unknown>) => {
+      const res = await postSync(
+        new NextRequest("http://127.0.0.1/api/orca/bridge/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            bridgeVersion: "3.5.2",
+            platform: "win32",
+            hosts: [{ orcaHostId: "local", name: "BlkSyncHost", kind: "local", platform: "win32", online: true, sessions: [{ orcaSessionId, sessionKind: "bot_chat", title: "翻转话题", ...session }] }],
+          }),
+        }),
+      );
+      assert.equal(res.status, 200);
+      return (await res.json()) as Record<string, unknown>;
+    };
+
+    await sync({
+      state: "waiting",
+      isPartialTail: true,
+      entries: [
+        { seq: 0, kind: "message", role: "user", content: "第一问" },
+        { seq: 1, kind: "message", role: "assistant", content: "第一答" },
+        { seq: 2, kind: "message", role: "user", content: "第二问" },
+      ],
+    });
+    const before = await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId } });
+    assert.equal(before.state, "waiting");
+    assert.equal(before.messageCount, 3);
+    assert.equal(before.isPartialTail, true);
+
+    published.length = 0;
+    const body = await sync({ state: "closed", entries: [] });
+    assert.equal("closedSessionIds" in body, false, "内部广播清单不回传给 Bridge");
+    const after = await db.orcaSession.findUniqueOrThrow({ where: { id: before.id } });
+    assert.equal(after.state, "closed");
+    assert.equal(after.messageCount, 3, "关闭翻转 + 空 entries 严禁清零 messageCount");
+    assert.equal(after.isPartialTail, true, "关闭翻转 + 空 entries 严禁抹掉缺口标记");
+    assert.equal(await db.orcaSessionEntry.count({ where: { sessionId: before.id } }), 3, "已有轮次原样保留");
+
+    const detail = await getSessionDetail(db, admin, before.id);
+    assert.equal(detail.state, "closed");
+    assert.equal(detail.canReply, false);
+    assert.equal(detail.hasGap, true);
+    assert.equal(detail.messageCount, 3);
+
+    const ev = published.find((p) => p.event.type === "orca.session.updated" && p.event.sessionId === before.id);
+    assert.ok(ev, "sync 翻转 closed 必须广播 orca.session.updated");
+    assert.equal(ev.event.state, "closed");
+    assert.equal(ev.event.orcaSessionId, orcaSessionId);
+    assert.ok(ev.userIds.includes(admin.id), "管理员收到关闭广播");
+
+    // 已关闭再次上报不重复广播
+    published.length = 0;
+    await sync({ state: "closed" });
+    assert.equal(published.some((p) => p.event.sessionId === before.id), false);
+    const again = await db.orcaSession.findUniqueOrThrow({ where: { id: before.id } });
+    assert.equal(again.messageCount, 3);
+    assert.equal(again.isPartialTail, true);
+  });
+
+  it("迟到的 session.send_message 失败回调：closed / ARCHIVED 会话绝不改回 waiting；未关闭会话正常回落 waiting", async () => {
+    const closed = await makeSession({ state: "closed", lastActivityAt: new Date() });
+    const archived = await makeSession({ state: " ARCHIVED ", lastActivityAt: new Date() });
+    const working = await makeSession({ state: "working", lastActivityAt: new Date() });
+    for (const s of [closed, archived, working]) {
+      await handleSessionOrItemCommandFail(db, { id: `cmd-${s.id}`, commandType: "session.send_message", sessionId: s.id, payloadJson: "{}" }, "bridge timeout");
+    }
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: closed.id } })).state, "closed");
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: archived.id } })).state, " ARCHIVED ");
+    assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: working.id } })).state, "waiting");
+  });
+
+  it("chat-workspace 实时事件：按行 id 或同 orcaSessionId 副本命中当前会话，收到 closed 立即切只读并禁用输入", () => {
+    const current = { sessionId: "row-a", orcaSessionId: "orca-x" };
+    assert.equal(sessionEventHitsCurrent({ type: "orca.session.updated", sessionId: "row-a" }, current), true);
+    assert.equal(sessionEventHitsCurrent({ type: "orca.session.updated", sessionId: "row-b", orcaSessionId: "orca-x" }, current), true);
+    assert.equal(sessionEventHitsCurrent({ type: "orca.session.updated", sessionId: "row-b", orcaSessionId: "orca-y" }, current), false);
+    assert.equal(sessionEventHitsCurrent({ type: "orca.session.updated", sessionId: "row-a" }, { sessionId: null, orcaSessionId: null }), false);
+
+    const detail = { id: "row-a", state: "waiting", canReply: true };
+    const closedDetail = applySessionStateEvent(detail, { type: "orca.session.updated", state: "closed" });
+    assert.deepEqual(closedDetail, { id: "row-a", state: "closed", canReply: false });
+    assert.equal(applySessionStateEvent(detail, { type: "orca.session.updated", state: "ARCHIVED" }).state, "closed");
+    assert.equal(applySessionStateEvent(detail, { type: "orca.session.updated", state: "working" }), detail, "非关闭事件原样返回，交给详情重拉");
+  });
+});
+
+describe("[Major 2] normalizeChatState 统一口径：大小写 / 空白 / archived 归入关闭态，同 orcaSessionId 权威 closed 不被较新 waiting 遮蔽", () => {
+  it("normalizeChatState / isClosedChatState", () => {
+    assert.equal(normalizeChatState(" CLOSED "), "closed");
+    assert.equal(normalizeChatState("ARCHIVED"), "closed");
+    assert.equal(normalizeChatState("archived"), "closed");
+    assert.equal(normalizeChatState(" Working "), "working");
+    assert.equal(normalizeChatState(null), "waiting");
+    assert.equal(normalizeChatState("   "), "waiting");
+    assert.equal(isClosedChatState(" Archived"), true);
+    assert.equal(isClosedChatState("waiting"), false);
+  });
+
+  it("partitionBotSessions：较新的旧缓存 waiting 副本不遮蔽权威 closed；ARCHIVED / 空白大写 CLOSED 都进入关闭分区", () => {
+    const t = (s: number) => new Date(Date.UTC(2026, 11, 10, 0, 0, s));
+    const base = { isHomeChat: false, chatKind: "topic", groupKey: null };
+    const p = partitionBotSessions([
+      { ...base, id: "r-new-waiting", orcaSessionId: "dup", state: "waiting", lastActivityAt: t(50) },
+      { ...base, id: "r-old-closed", orcaSessionId: "dup", state: "closed", lastActivityAt: t(10) },
+      { ...base, id: "r-arch", orcaSessionId: "arch", state: "ARCHIVED", lastActivityAt: t(40) },
+      { ...base, id: "r-upper", orcaSessionId: "upper", state: " CLOSED ", lastActivityAt: t(30) },
+      { ...base, id: "r-open", orcaSessionId: "open", state: "working", lastActivityAt: t(20) },
+    ]);
+    assert.deepEqual(p.openTopics.map((s) => s.id), ["r-open"]);
+    assert.deepEqual(p.closedTopics.map((s) => s.id).sort(), ["r-arch", "r-old-closed", "r-upper"]);
+    assert.equal(p.closedTopicCount, 3);
+  });
+
+  it("listBotChats / getV3Bot / overview：DTO state 一律规范化小写，ARCHIVED 不进开放分区与进行中", async () => {
+    const botId = await makeBot("norm");
+    const now = Date.now();
+    await makeSession({ botId, state: "ARCHIVED", title: "归档话题", lastActivityAt: new Date(now - 1000) });
+    await makeSession({ botId, state: " CLOSED ", title: "大写关闭", lastActivityAt: new Date(now - 2000) });
+    const open = await makeSession({ botId, state: " Waiting ", title: "开放话题", lastActivityAt: new Date(now - 3000) });
+    // 同 orcaSessionId：较新的旧缓存 working 副本 + 权威 archived 副本
+    const dupOrca = `blk-dup-${suffix}`;
+    const staleWorking = await makeSession({ botId, orcaSessionId: dupOrca, state: "working", title: "旧缓存", lastActivityAt: new Date(now) });
+    await makeSession({ botId, orcaSessionId: dupOrca, state: "archived", title: "权威归档", lastActivityAt: new Date(now - 5000) });
+
+    const chats = await listBotChats(db, admin, botId, { limit: 100 });
+    assert.deepEqual(chats.topics.map((t) => t.sessionId), [open.id]);
+    assert.equal(chats.topics[0].state, "waiting", "DTO 透出规范化小写 state");
+    assert.equal(chats.closedTopicCount, 3);
+    const closedPage = await listBotChats(db, admin, botId, { onlyClosed: true, limit: 100 });
+    assert.equal(closedPage.topics.length, 3);
+    assert.equal(closedPage.topics.every((t) => t.state === "closed"), true, "折叠区精确比较 === \"closed\" 也不丢行");
+
+    const detail = await getV3Bot(db, admin, botId);
+    assert.deepEqual(detail.chats.topics.map((t) => t.id), [open.id]);
+    assert.equal(detail.chats.topics[0].state, "waiting");
+    assert.equal(detail.closedTopicCount, 3);
+
+    const ov = (await loadOrcaOverview(db, admin)) as unknown as { activeBotChats: { sessionId: string }[] };
+    assert.equal(ov.activeBotChats.some((c) => c.sessionId === staleWorking.id), false, "同 orcaSessionId 存在 archived 副本时不进进行中");
+  });
+});
+
+describe("[Major 3] closedTopicCount 不受 600 条截断影响 + 同时间戳大小写 ID 游标零漏行", () => {
+  it("600 条开放话题 + 第 601 条关闭话题：closedTopicCount === 1（listBotChats 与 getV3Bot 一致）", async () => {
+    const botId = await makeBot("many");
+    const now = Date.now();
+    await db.orcaSession.createMany({
+      data: Array.from({ length: 600 }, (_, i) => ({
+        sessionKey: `${hostId}:blk-many:${i}:${suffix}`,
+        hostId,
+        botId,
+        orcaSessionId: `blk-many-${i}-${suffix}`,
+        sessionKind: "bot_chat",
+        isHomeChat: false,
+        chatKind: "topic",
+        title: `开放-${i}`,
+        state: "waiting",
+        lastActivityAt: new Date(now - i * 10),
+      })),
+    });
+    await makeSession({ botId, state: "closed", title: "最旧的关闭话题", lastActivityAt: new Date(now - 60_000) });
+
+    const chats = await listBotChats(db, admin, botId, { limit: 20 });
+    assert.equal(chats.closedTopicCount, 1);
+    assert.equal(chats.topics.length, 20);
+    const detail = await getV3Bot(db, admin, botId);
+    assert.equal(detail.closedTopicCount, 1);
+    const closedPage = await listBotChats(db, admin, botId, { onlyClosed: true, limit: 20 });
+    assert.deepEqual(closedPage.topics.map((t) => t.title), ["最旧的关闭话题"]);
+  });
+
+  it("同 lastActivityAt 下 ca / cA 大小写不同 ID：limit=1 连续翻页零漏行零重复", async () => {
+    const botId = await makeBot("cursor");
+    const ts = new Date(Date.UTC(2026, 11, 10, 8, 0, 0));
+    const ids = [`${suffix}ca`, `${suffix}cA`, `${suffix}cB`, `${suffix}cb`];
+    for (const id of ids) await makeSession({ id, botId, state: "waiting", lastActivityAt: ts });
+    // 本地化排序与字节序在大小写上相反：此前 localeCompare 排序 + 字节序游标会漏行
+    assert.ok(`${suffix}ca`.localeCompare(`${suffix}cA`) < 0 && compareIdBytes(`${suffix}ca`, `${suffix}cA`) > 0);
+
+    for (const mode of ["open", "all"] as const) {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 10; page++) {
+        const r = await listBotChats(db, admin, botId, { state: mode, limit: 1, cursor });
+        seen.push(...r.topics.map((t) => t.sessionId));
+        cursor = r.nextCursor;
+        if (!cursor) break;
+      }
+      assert.deepEqual(seen, [...ids].sort(compareIdBytes), `${mode}：字节序连续翻页零漏行零重复`);
+    }
+  });
+});
+
+describe("[Major 4] Bridge extractUsageAccountKey：显式选中账号严格优先于 systemDefault，补读 currentAccount.providerAccountId", () => {
+  const key = (top: Record<string, unknown>) =>
+    extractUsageAccountKey({ codex: top, rateLimits: { codex: { status: "ok" } } }, "codex", "codex", { status: "ok" }) as string | null;
+
+  it("切换选中账号而 systemDefault 未变：不再复用旧 systemDefault 的 g:", () => {
+    const sdOnly = key({ systemDefault: { id: "old", providerAccountId: "acct_old" } });
+    const newEmailOnly = key({ currentAccount: { id: "new", email: "new@company.example" } });
+    const switched = key({
+      activeAccountId: "new",
+      currentAccount: { id: "new", email: "new@company.example" },
+      systemDefault: { id: "old", providerAccountId: "acct_old" },
+    });
+    assert.match(String(sdOnly), /^g:[0-9a-f]{12}$/);
+    assert.equal(switched, newEmailOnly, "显式选中账号的身份优先");
+    assert.notEqual(switched, sdOnly, "不得复用旧 systemDefault 的 g:");
+
+    const viaAccounts = key({
+      activeAccountId: "a2",
+      accounts: [{ id: "a1", providerAccountId: "acct_old" }, { id: "a2", providerAccountId: "acct_new" }],
+      systemDefault: { id: "a1", providerAccountId: "acct_old" },
+    });
+    assert.equal(viaAccounts, key({ systemDefault: { providerAccountId: "acct_new" } }));
+  });
+
+  it("currentAccount.providerAccountId + activeAccountId：产出 g:，绝不跌落 l:", () => {
+    const k = key({ activeAccountId: "u-local-1", currentAccount: { id: "u-local-1", providerAccountId: "acct_cur_123" } });
+    assert.match(String(k), /^g:[0-9a-f]{12}$/);
+    assert.equal(k, key({ systemDefault: { providerAccountId: "acct_cur_123" } }), "同一 providerAccountId 跨来源产出同一 g:");
+  });
+
+  it("systemDefault 仅在无显式选中账号或其本身即选中账号时采用；选中账号无云端身份时回落 l:", () => {
+    const same = key({ activeAccountId: "sd-1", currentAccount: { id: "sd-1" }, systemDefault: { id: "sd-1", providerAccountId: "acct_sd" } });
+    assert.equal(same, key({ systemDefault: { providerAccountId: "acct_sd" } }));
+    const other = key({ activeAccountId: "x-9", currentAccount: { id: "x-9" }, systemDefault: { id: "sd-1", providerAccountId: "acct_sd" } });
+    assert.match(String(other), /^l:[0-9a-f]{12}$/);
+  });
+});
+
+type UsageRow = Record<string, unknown>;
+const inst = (id: string, rows: UsageRow[]) => ({
+  id,
+  name: id,
+  usageJson: JSON.stringify(rows),
+  lastInventoryAt: new Date("2026-12-10T00:00:00.000Z"),
+  lastHeartbeatAt: null,
+});
+const NOW = new Date("2026-12-10T00:05:00.000Z");
+const T_OLD = "2026-12-10T00:01:00.000Z";
+const T_NEW = "2026-12-10T00:04:00.000Z";
+const R = "2026-12-10T05:00:00.000Z";
+const R_PLUS_3S = "2026-12-10T05:00:03.000Z";
+const R_PLUS_60S = "2026-12-10T05:01:00.000Z";
+const accountsOf = (dto: ReturnType<typeof aggregateUsageFromInstances>, provider: string) =>
+  dto.providers.find((p) => p.provider === provider)?.accounts ?? [];
+
+describe("[Major 5] usage-view 弱键 l: / 双 null 防过度合并与歧义候选", () => {
+  it("跨主机相同 l: 不再无条件合并；无 resetsAt 证据或 planType 冲突时保持分立，共享 resetsAt ±5s 内才合并；同主机相同 l: 合并", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h1", [
+          { provider: "claude", status: "ok", accountKey: "l:aaaaaaaaaaaa", sessionPercent: 10, updatedAt: T_OLD },
+          { provider: "codex", status: "ok", planType: "pro", accountKey: "l:bbbbbbbbbbbb", sessionPercent: 20, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "gemini", status: "ok", planType: "pro", accountKey: "l:cccccccccccc", sessionPercent: 30, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "kimi", status: "ok", accountKey: "l:dddddddddddd", sessionPercent: 40, updatedAt: T_OLD },
+          { provider: "kimi", status: "ok", accountKey: "l:dddddddddddd", weeklyPercent: 41, updatedAt: T_NEW },
+        ]),
+        inst("h2", [
+          { provider: "claude", status: "ok", accountKey: "l:aaaaaaaaaaaa", sessionPercent: 11, updatedAt: T_NEW },
+          { provider: "codex", status: "ok", planType: "pro", accountKey: "l:bbbbbbbbbbbb", sessionPercent: 21, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW },
+          { provider: "gemini", status: "ok", planType: "max", accountKey: "l:cccccccccccc", sessionPercent: 31, sessionResetsAt: R, updatedAt: T_NEW },
+        ]),
+      ],
+      NOW,
+    );
+    assert.equal(accountsOf(dto, "claude").length, 2, "跨主机 l: 相等但无指纹证据 -> 不合并");
+    assert.equal(accountsOf(dto, "codex").length, 1, "跨主机 l: + 共享 resetsAt 在 ±5s 内 + planType 一致 -> 合并");
+    assert.deepEqual(accountsOf(dto, "codex")[0].hosts, ["h1", "h2"]);
+    assert.equal(accountsOf(dto, "gemini").length, 2, "planType 冲突 -> 不合并");
+    assert.equal(accountsOf(dto, "kimi").length, 1, "同主机相同 l: -> 同一账号");
+  });
+
+  it("双 null：resetsAt 冲突（>5s）或 planType 冲突绝不合并；均无 resetsAt 或共享 resetsAt 一致时合并；一方有 resetsAt 另一方无则不合并", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h1", [
+          { provider: "claude", status: "ok", accountKey: null, sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "codex", status: "ok", planType: "pro", accountKey: null, sessionPercent: 20, updatedAt: T_OLD },
+          { provider: "gemini", status: "ok", accountKey: null, monthlyPercent: 30, updatedAt: T_OLD },
+          { provider: "kimi", status: "ok", accountKey: null, sessionPercent: 40, sessionResetsAt: R, updatedAt: T_OLD },
+          { provider: "grok", status: "ok", accountKey: null, sessionPercent: 50, sessionResetsAt: R, updatedAt: T_OLD },
+        ]),
+        inst("h2", [
+          { provider: "claude", status: "ok", accountKey: null, sessionPercent: 11, sessionResetsAt: R_PLUS_60S, updatedAt: T_NEW },
+          { provider: "codex", status: "ok", planType: "max", accountKey: null, sessionPercent: 21, updatedAt: T_NEW },
+          { provider: "gemini", status: "ok", accountKey: null, monthlyPercent: 31, updatedAt: T_NEW },
+          { provider: "kimi", status: "ok", accountKey: null, sessionPercent: 41, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW },
+          { provider: "grok", status: "ok", accountKey: null, sessionPercent: 51, updatedAt: T_NEW },
+        ]),
+      ],
+      NOW,
+    );
+    assert.equal(accountsOf(dto, "claude").length, 2, "resetsAt 相差 60s -> 不合并");
+    assert.equal(accountsOf(dto, "codex").length, 2, "planType 冲突 -> 不合并");
+    assert.equal(accountsOf(dto, "gemini").length, 1, "均无 resetsAt 且 planType 不冲突 -> 合并");
+    assert.equal(accountsOf(dto, "kimi").length, 1, "共享 resetsAt 在 ±5s 内 -> 合并");
+    assert.equal(accountsOf(dto, "grok").length, 2, "一方有 resetsAt、一方没有：无共享证据 -> 不合并");
+  });
+
+  it("弱键指纹存在 ≥2 个兼容候选即歧义：不任取其一，保持独立账号", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h1", [{ provider: "claude", status: "ok", planType: "pro", accountKey: "l:aaaaaaaaaaaa", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD }]),
+        inst("h2", [{ provider: "claude", status: "ok", planType: "max", accountKey: "l:bbbbbbbbbbbb", sessionPercent: 20, sessionResetsAt: R, updatedAt: T_OLD }]),
+        inst("h3", [{ provider: "claude", status: "ok", accountKey: null, sessionPercent: 30, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW }]),
+      ],
+      NOW,
+    );
+    const accounts = accountsOf(dto, "claude");
+    assert.equal(accounts.length, 3, "h3 同时兼容 h1 与 h2（两者 planType 冲突互不合并）-> 歧义，不合并");
+    assert.deepEqual(accounts.map((a) => a.hosts.join(",")).sort(), ["h1", "h2", "h3"]);
+
+    // 唯一兼容候选时正常合并
+    const unique = aggregateUsageFromInstances(
+      [
+        inst("h1", [{ provider: "claude", status: "ok", planType: "pro", accountKey: "l:aaaaaaaaaaaa", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD }]),
+        inst("h3", [{ provider: "claude", status: "ok", accountKey: null, sessionPercent: 30, sessionResetsAt: R_PLUS_3S, updatedAt: T_NEW }]),
+      ],
+      NOW,
+    );
+    assert.equal(accountsOf(unique, "claude").length, 1);
+  });
+
+  it("强跨机键 g: 相等跨主机无条件合并，不同 g: 即使 resetsAt 偶合也绝不合并", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h1", [
+          { provider: "claude", status: "ok", accountKey: "g:111111111111", sessionPercent: 10, updatedAt: T_OLD },
+          { provider: "codex", status: "ok", accountKey: "g:222222222222", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+        ]),
+        inst("h2", [
+          { provider: "claude", status: "ok", accountKey: "g:111111111111", sessionPercent: 20, sessionResetsAt: R_PLUS_60S, updatedAt: T_NEW },
+          { provider: "codex", status: "ok", accountKey: "g:333333333333", sessionPercent: 10, sessionResetsAt: R, updatedAt: T_OLD },
+        ]),
+      ],
+      NOW,
+    );
+    assert.equal(accountsOf(dto, "claude").length, 1);
+    assert.equal(accountsOf(dto, "codex").length, 2);
+  });
+});
+
+describe("[Major 6] 同账号多主机快照合并：windows 按 kind、buckets 按规范化名逐项合并，旧快照独有项补齐", () => {
+  it("最新快照缺失的 weekly 与独有 bucket 从较旧快照补齐，共有项取最新 updatedAt", () => {
+    const dto = aggregateUsageFromInstances(
+      [
+        inst("h-old", [
+          {
+            provider: "gemini",
+            status: "ok",
+            planType: "pro",
+            accountKey: "g:abcabcabcabc",
+            sessionPercent: 10,
+            sessionResetsAt: R,
+            weeklyPercent: 77,
+            weeklyResetsAt: "2026-12-14T00:00:00.000Z",
+            buckets: [
+              { name: "Pro", usedPercent: 15, resetsAt: R },
+              { name: "Flash", usedPercent: 92, resetsAt: R },
+            ],
+            updatedAt: T_OLD,
+          },
+        ]),
+        inst("h-new", [
+          {
+            provider: "gemini",
+            status: "ok",
+            planType: "pro",
+            accountKey: "g:abcabcabcabc",
+            sessionPercent: 25,
+            sessionResetsAt: R,
+            buckets: [{ name: " pro ", usedPercent: 33, resetsAt: R }],
+            updatedAt: T_NEW,
+          },
+        ]),
+      ],
+      NOW,
+    );
+    const [acct] = accountsOf(dto, "gemini");
+    assert.ok(acct);
+    assert.deepEqual(acct.hosts, ["h-new", "h-old"]);
+    assert.deepEqual(
+      acct.windows.map((w) => [w.kind, w.usedPercent]),
+      [
+        ["session", 25],
+        ["weekly", 77],
+      ],
+      "session 取最新，weekly 从旧快照补齐",
+    );
+    assert.deepEqual(
+      acct.buckets.map((b) => [b.name, b.usedPercent]),
+      [
+        [" pro ", 33],
+        ["Flash", 92],
+      ],
+      "pro 共有取最新，Flash 独有从旧快照补齐",
+    );
+    assert.equal(acct.updatedAt, T_NEW);
+    assert.equal(dto.providers.find((p) => p.provider === "gemini")?.peakPercent, 92, "峰值同样覆盖补齐的旧快照项");
+  });
+});

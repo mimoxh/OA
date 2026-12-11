@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.5.1";
+export const BRIDGE_VERSION = "3.5.2";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -106,6 +106,20 @@ const GL_PAT_RE = /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{16,}\b/g;
 const SLACK_TOKEN_RE = /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{16,}\b/g;
 const OA_TOKENS_RE = /(?<![A-Za-z0-9])(?:oa_orca|oapair|oacat|whsec|hpair)_[A-Za-z0-9_-]{6,}\b/g;
 const AUTH_SECRET_ENV_RE = /(\bAUTH_SECRET\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'`#]+)/g;
+/**
+ * 标准用户邮箱（仅匹配 local@domain.tld）：
+ * - 前置断言排除 URL userinfo（`https://user@host` / `ssh://git@host`）与 `@scope/pkg` 包名（无 local 部分）；
+ * - 后置断言要求域名在非域名字符处结束（禁止回溯截短域名），并排除 scp 风格 SSH 仓库地址
+ *   （`git@github.com:org/repo.git` / `git@gitlab.corp.example:group/repo.git`：域名后紧跟「:」+ 非空白）；
+ * - TLD 必须为字母，`pkg@1.2.3` 版本号、`image@sha256:...` 摘要、`HEAD@{1}` 均不会命中。
+ */
+const EMAIL_RE =
+  /(?<![A-Za-z0-9@/\\])[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])(?!:[^\s])/g;
+const EMAIL_SCAN_RE = /[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}/g;
+export const REDACTED_EMAIL = "[REDACTED_EMAIL]";
+/** 本机 `orca account list` 采集到的真实账号邮箱（小写）：无论出现在何种上下文都精确脱敏。 */
+const knownSensitiveEmails = new Set();
+let knownSensitiveEmailRe = null;
 const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password)=)[^&\s"'`<>#]+/gi;
 const SENSITIVE_QUERY_KEY_RE = /^(?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password|sig|signature|auth)$/i;
 const HOST_PATH_RE =
@@ -146,7 +160,71 @@ export function redactSecrets(input) {
     .replace(SLACK_TOKEN_RE, REDACTED)
     .replace(OA_TOKENS_RE, REDACTED)
     .replace(AUTH_SECRET_ENV_RE, `$1${REDACTED}`)
-    .replace(QUERY_SECRET_RE, `$1${REDACTED}`);
+    .replace(QUERY_SECRET_RE, `$1${REDACTED}`)
+    .replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL)
+    .replace(EMAIL_RE, REDACTED_EMAIL);
+}
+
+/** 仅做邮箱脱敏（本机已知账号邮箱精确匹配 + 标准邮箱模式），不误伤 SSH 仓库地址与 npm scope 包名。 */
+export function redactEmails(input) {
+  if (typeof input !== "string" || !input || !input.includes("@")) return input ?? "";
+  return input.replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL).replace(EMAIL_RE, REDACTED_EMAIL);
+}
+
+/** 从任意 JSON 值（如 `orca account list --json` 结果）中提取全部邮箱地址（小写去重）。 */
+export function collectEmailsDeep(value, out = new Set(), depth = 0) {
+  if (depth > 12 || value === null || value === undefined) return out;
+  if (typeof value === "string") {
+    if (value.includes("@")) for (const m of value.match(EMAIL_SCAN_RE) || []) out.add(m.toLowerCase());
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const v of value.slice(0, 2000)) collectEmailsDeep(v, out, depth + 1);
+    return out;
+  }
+  if (typeof value === "object") for (const v of Object.values(value)) collectEmailsDeep(v, out, depth + 1);
+  return out;
+}
+
+/** 登记本机真实账号邮箱，之后所有脱敏（redactSecrets / sanitizeOrcaText / redactEmailsDeep）都会精确替换。 */
+export function registerSensitiveEmails(emails) {
+  for (const e of emails || []) {
+    const v = typeof e === "string" ? e.trim().toLowerCase() : "";
+    if (v && v.includes("@") && v.length <= 254) knownSensitiveEmails.add(v);
+  }
+  knownSensitiveEmailRe = knownSensitiveEmails.size
+    ? new RegExp(
+        [...knownSensitiveEmails]
+          .sort((a, b) => b.length - a.length)
+          .map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join("|"),
+        "gi",
+      )
+    : null;
+  return knownSensitiveEmails.size;
+}
+
+/** 测试辅助：清空已登记的本机账号邮箱。 */
+export function resetSensitiveEmails() {
+  knownSensitiveEmails.clear();
+  knownSensitiveEmailRe = null;
+}
+
+/** 标识符字段（id / xxxId / xxxKey / uid / fingerprint）不做邮箱改写，避免破坏服务端关联键。 */
+const EMAIL_EXEMPT_KEY_RE = /^(?:id|uid|fingerprint)$|(?:Id|Ids|Key|Keys)$/;
+
+/** 深度遍历载荷中的全部字符串值做邮箱脱敏（上传前的最后一道全链路兜底）。 */
+export function redactEmailsDeep(value, depth = 0) {
+  if (depth > 40) return value;
+  if (typeof value === "string") return redactEmails(value);
+  if (Array.isArray(value)) return value.map((v) => redactEmailsDeep(v, depth + 1));
+  if (value && typeof value === "object") {
+    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return value;
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = EMAIL_EXEMPT_KEY_RE.test(k) && typeof v === "string" ? v : redactEmailsDeep(v, depth + 1);
+    return out;
+  }
+  return value;
 }
 
 export function stripHostPaths(input) {
@@ -2111,6 +2189,8 @@ export async function collectLocalInventory(deps = {}) {
   const workerCursors = deps.state?.workerCursors && typeof deps.state.workerCursors === "object" ? { ...deps.state.workerCursors } : {};
   const { workers, nextWorkerCursors, ok: workersOk } = await collectV3Workers(runOrca, envLocal, timeoutMs, workspaceKeyByRawId, workerCursors);
 
+  // 本机真实账号邮箱一经采集即登记为敏感词：后续组包时会对全部字符串做精确脱敏（含此前已采集的会话正文）
+  if (accountRes.ok) registerSensitiveEmails(collectEmailsDeep(accountRes.result));
   const usage = collectUsageFromAccountResult(accountRes.result);
   const rawPorts = Array.isArray(portsRes.result?.ports) ? portsRes.result.ports : [];
   const ports = rawPorts.slice(0, 200).map((p) => ({ port: Number(p.port), protocol: cleanV3Text(p.protocol, 20) })).filter((p) => Number.isInteger(p.port));
@@ -2343,8 +2423,11 @@ function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvide
 
 /**
  * 提取脱敏后的 AI 提供商账号身份标识（原始邮箱与 ID 永不离开本机）：
- * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`）：providerAccountId > subject > email(lower)；
- * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位sha256 hex>`）：accountId / activeAccountId / currentAccount.id；
+ * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`），按来源严格分层：
+ *   1) 当前显式激活 / 选中账号（`top.currentAccount`、activeAccountId / selected / active 反查到的账号）：providerAccountId > subject > email(lower)；
+ *   2) 用量行自身元数据（row / usageMetadata）：providerAccountId > subject > email；
+ *   3) `top.systemDefault`：仅当不存在与之不同的显式选中账号时才采用，杜绝切换账号后仍复用旧 systemDefault 的 `g:`；
+ * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位hex>`）：accountId / activeAccountId / currentAccount.id；
  * - 无任何标识返回 null。
  */
 export function extractUsageAccountKey(accountResult, key, canonicalProvider, row) {
@@ -2361,7 +2444,13 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
     row?.usageMetadata && typeof row.usageMetadata === "object" && !Array.isArray(row.usageMetadata)
       ? row.usageMetadata
       : null;
+  const asObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+  const currentAccount = asObj(top?.currentAccount);
+  const systemDefault = asObj(top?.systemDefault);
   const activeAccounts = findActiveUsageAccounts(accountResult, top, safeKey, camelKey, camelProvider);
+  const hasAnyIdentity = (a) =>
+    !!a && [a.id, a.accountId, a.uuid, a.providerAccountId, a.subject, a.email, a.accountEmail].some((v) => typeof v === "string" && v.trim());
+  const explicitAccounts = [currentAccount, ...activeAccounts].filter(hasAnyIdentity);
 
   const firstHash = (prefix, domain, values) => {
     for (const v of values) {
@@ -2370,38 +2459,34 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
     }
     return null;
   };
+  const globalIdentity = (sources) =>
+    firstHash("g", "pid", sources.map((a) => a?.providerAccountId)) ||
+    firstHash("g", "sub", sources.map((a) => a?.subject)) ||
+    firstHash("g", "email", sources.map((a) => a?.email ?? a?.accountEmail));
 
-  // 第一梯队 1：providerAccountId
-  const pidHash = firstHash("g", "pid", [
-    top?.systemDefault?.providerAccountId,
-    ...activeAccounts.map((a) => a?.providerAccountId),
-    meta?.providerAccountId,
-    meta?.account?.providerAccountId,
-    row?.providerAccountId,
-  ]);
-  if (pidHash) return pidHash;
+  // 第一梯队 1：当前显式激活 / 选中账号（含 currentAccount.providerAccountId），严格优先于 systemDefault
+  const explicitHash = globalIdentity(explicitAccounts);
+  if (explicitHash) return explicitHash;
 
-  // 第一梯队 2：subject
-  const subHash = firstHash("g", "sub", [
-    top?.currentAccount?.subject,
-    ...activeAccounts.map((a) => a?.subject),
-    meta?.subject,
-    meta?.account?.subject,
-    row?.subject,
-  ]);
-  if (subHash) return subHash;
+  // 第一梯队 2：用量行自身携带的身份
+  const rowHash = globalIdentity([meta, asObj(meta?.account), row]);
+  if (rowHash) return rowHash;
 
-  // 第一梯队 3：email（trim + lowercase）
-  const emailHash = firstHash("g", "email", [
-    top?.currentAccount?.email,
-    ...activeAccounts.map((a) => a?.email),
-    top?.systemDefault?.email,
-    meta?.email,
-    meta?.account?.email,
-    row?.email,
-    row?.accountEmail,
-  ]);
-  if (emailHash) return emailHash;
+  // 第一梯队 3：systemDefault —— 只有当没有显式选中账号，或显式选中账号就是 systemDefault 本身时才可采用
+  const idOf = (a) => {
+    for (const v of [a?.id, a?.accountId, a?.uuid]) {
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return null;
+  };
+  const sdId = idOf(systemDefault);
+  const explicitIds = explicitAccounts.map(idOf).filter(Boolean);
+  const systemDefaultIsSelected =
+    explicitAccounts.length === 0 || (sdId !== null && explicitIds.length > 0 && explicitIds.every((id) => id === sdId));
+  if (systemDefault && systemDefaultIsSelected) {
+    const sdHash = globalIdentity([systemDefault]);
+    if (sdHash) return sdHash;
+  }
 
   // 第二梯队：仅当无任何跨机稳定身份时的本地兜底（l:<12hex>）
   return firstHash("l", "local", [
@@ -2409,7 +2494,7 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
     meta?.accountId,
     meta?.account?.id,
     top?.activeAccountId,
-    top?.currentAccount?.id,
+    currentAccount?.id,
     ...activeAccounts.map((a) => a?.accountId),
     ...activeAccounts.map((a) => a?.id),
   ]);
@@ -2564,7 +2649,7 @@ async function waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId, env
 /** 组装服务端 zod 契约对应的 v3 同步载荷。 */
 export function buildV3Payload(layer, sections = {}, deps = {}) {
   const instance = sections.instance || {};
-  return {
+  return redactEmailsDeep({
     protocolVersion: 3,
     bridgeVersion: BRIDGE_VERSION,
     platform: deps.platform ?? process.platform,
@@ -2589,7 +2674,7 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
     ...(sections.usage !== undefined ? { usage: sections.usage } : {}),
     ...(sections.ports !== undefined ? { ports: sections.ports } : {}),
     ...(sections.complete !== undefined ? { complete: sections.complete } : {}),
-  };
+  });
 }
 
 // ── 6. 防提示词注入围栏与双向指令执行引擎（Phase 2） ──

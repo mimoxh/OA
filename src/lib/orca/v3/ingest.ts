@@ -18,6 +18,7 @@ import { assertValidInstallationId } from "./installation-id";
 import { withOrcaTransaction } from "./tx";
 import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
+import { isClosedChatState } from "./chat-state";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 export { sanitizeAccountKey } from "./usage-view";
@@ -483,7 +484,7 @@ export async function ingestBridgeSyncV3(
     return { nodeId: node.id, hostsUpserted: 0, reposUpserted: 0, botsUpserted: 0, sessionsUpserted: 0, entriesUpserted: 0, catalogSnapshotsUpdated: 0, syncedAt: now.toISOString(), instanceId: instance.id, layer: payload.layer };
   }
 
-  const counters: LegacyIngestCounters = { hostsUpserted: 0, reposUpserted: 0, botsUpserted: 0, sessionsUpserted: 0, entriesUpserted: 0, catalogSnapshotsUpdated: 0 };
+  const counters: LegacyIngestCounters = { hostsUpserted: 0, reposUpserted: 0, botsUpserted: 0, sessionsUpserted: 0, entriesUpserted: 0, catalogSnapshotsUpdated: 0, closedSessionIds: new Set<string>() };
   const setups = payload.setups ?? [];
   const bots = payload.bots ?? [];
   // 同一 orcaSessionId 的 bot_chat 与 workspace_agent 双视角先合并，bot_chat / 主页会话身份优先
@@ -764,7 +765,7 @@ export async function ingestBridgeSyncV3(
     });
     if (s.sessionKind === "bot_chat" && s.state === "closed") {
       // 同步将同实例/同 Bot 下可能残留的同 orcaSessionId 副本行一并翻转为 closed，杜绝活跃列表串行
-      await client.orcaSession.updateMany({
+      const siblingRows = await client.orcaSession.findMany({
         where: {
           orcaSessionId: s.orcaSessionId,
           sessionKind: "bot_chat",
@@ -774,8 +775,12 @@ export async function ingestBridgeSyncV3(
             ...(row.botId ? [{ botId: row.botId }] : []),
           ],
         },
-        data: { state: "closed" },
+        select: { id: true, state: true },
       });
+      if (siblingRows.length) {
+        await client.orcaSession.updateMany({ where: { id: { in: siblingRows.map((r) => r.id) } }, data: { state: "closed" } });
+        for (const r of siblingRows) if (!isClosedChatState(r.state)) counters.closedSessionIds?.add(r.id);
+      }
     }
   }
 
@@ -792,6 +797,7 @@ export async function ingestBridgeSyncV3(
     entriesUpserted: counters.entriesUpserted,
     catalogSnapshotsUpdated: counters.catalogSnapshotsUpdated,
     syncedAt: now.toISOString(),
+    closedSessionIds: [...(counters.closedSessionIds ?? [])],
     instanceId: instance.id,
     layer: payload.layer,
   };

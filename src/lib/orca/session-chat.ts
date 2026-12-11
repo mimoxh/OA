@@ -63,6 +63,7 @@ import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, mergeBotActiveItem } from "./v3/bot-item-store";
 export { loadBotItemReplyStates };
 import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
+import { isClosedChatState } from "./v3/chat-state";
 import { syncBotLedRuns } from "./v3/bot-led";
 import {
   formatDecisionAnswer,
@@ -79,7 +80,13 @@ import {
 } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
 
-async function publishSessionUpdated(client: DbClient, sessionId: string, state: string, sharedProjectId: string | null) {
+async function publishSessionUpdated(
+  client: DbClient,
+  sessionId: string,
+  state: string,
+  sharedProjectId: string | null,
+  extra: { orcaSessionId?: string | null } = {},
+) {
   try {
     const userIds = new Set<string>();
     // 通知管理员与（若已共享）该项目成员
@@ -96,12 +103,38 @@ async function publishSessionUpdated(client: DbClient, sessionId: string, state:
       for (const m of members) userIds.add(m.userId);
     }
     if (!userIds.size) return;
-    const event = { type: "orca.session.updated", sessionId, state, at: new Date().toISOString() };
+    const event = {
+      type: "orca.session.updated",
+      sessionId,
+      state,
+      ...(extra.orcaSessionId ? { orcaSessionId: extra.orcaSessionId } : {}),
+      at: new Date().toISOString(),
+    };
     if (hasRealtimeBuffer()) queueEvent([...userIds], event);
     else await publish([{ userIds: [...userIds], event }]);
   } catch {
     // ignore realtime failure
   }
+}
+
+/**
+ * Bridge 同步把既有会话翻转为关闭态后调用：逐个广播 `orca.session.updated`（state = "closed"，附 orcaSessionId），
+ * 让空闲停留在该会话上的 Bot 会话工作区立即切换为只读态，无需等待轮询。
+ */
+export async function publishOrcaSessionsClosed(client: DbClient, sessionIds: readonly string[]): Promise<number> {
+  const ids = [...new Set(sessionIds.filter((x) => typeof x === "string" && x))];
+  if (!ids.length) return 0;
+  const rows = await client.orcaSession.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, orcaSessionId: true, state: true, sharedProjectId: true },
+  });
+  let published = 0;
+  for (const r of rows) {
+    if (!isClosedChatState(r.state)) continue;
+    await publishSessionUpdated(client, r.id, "closed", r.sharedProjectId, { orcaSessionId: r.orcaSessionId });
+    published++;
+  }
+  return published;
 }
 
 // ── 1. 跨端原上下文续聊（严格仅限 orca:admin） ──
@@ -137,7 +170,7 @@ export async function sendOrcaSessionMessage(
     },
   });
   if (!session) throw new OrcaPluginError(404, "not_found", "会话不存在");
-  if (session.state === "closed") {
+  if (isClosedChatState(session.state)) {
     throw new OrcaPluginError(409, "session_closed", "该会话已关闭，无法继续发送消息");
   }
 
@@ -1120,7 +1153,7 @@ export async function handleSessionOrItemCommandComplete(
       syncedSessionId = upserted.id;
     } else if (syncedSessionId) {
       // 无完整 entries 时至少把新增回复轮次追加到库中并切回 waiting
-      const existing = await client.orcaSession.findUnique({ where: { id: syncedSessionId }, select: { id: true, sharedProjectId: true } });
+      const existing = await client.orcaSession.findUnique({ where: { id: syncedSessionId }, select: { id: true, sharedProjectId: true, state: true } });
       if (existing) {
         const lastEntry = await client.orcaSessionEntry.findFirst({
           where: { sessionId: syncedSessionId },
@@ -1159,7 +1192,8 @@ export async function handleSessionOrItemCommandComplete(
         await client.orcaSession.update({
           where: { id: syncedSessionId },
           data: {
-            state: "waiting",
+            // 迟到回执同样不得把已关闭会话改回 waiting
+            ...(isClosedChatState(existing.state) ? {} : { state: "waiting" }),
             messageCount: msgCount,
             ...(replyText ? { lastSaid: replyText.slice(0, 2000) } : {}),
             lastActivityAt: new Date(),
@@ -1227,7 +1261,8 @@ export async function handleSessionOrItemCommandFail(
   if (cmd.sessionId) {
     const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, sharedProjectId: true, state: true } });
     if (s) {
-      const nextState = cmd.commandType === "session.send_message" ? "waiting" : s.state;
+      // 迟到的 send_message 失败回调绝不把已关闭（closed / archived）会话改回 waiting：关闭态是 Orca 的权威终态
+      const nextState = cmd.commandType === "session.send_message" && !isClosedChatState(s.state) ? "waiting" : s.state;
       if (nextState !== s.state) {
         await client.orcaSession.update({ where: { id: s.id }, data: { state: nextState } });
       }

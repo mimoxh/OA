@@ -10,6 +10,7 @@ import { useMemo, useState } from "react";
 import { FolderKanban, Hash, Loader2, Lock, Plus, Send, X } from "lucide-react";
 import { sendOrcaSessionMessageAction } from "@/app/(app)/orca/actions";
 import type { SessionDetailDTO } from "@/lib/orca/types";
+import { isClosedChatState } from "@/lib/orca/v3/chat-state";
 import type { BotRow } from "@/lib/orca/v3/dto";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -99,7 +100,7 @@ export function ChatComposer({
   const isWaitingReply = Boolean(detail.state === "working" || detail.pendingCommand);
 
   const send = () => {
-    if (!detail.canReply || detail.state === "closed" || !draft.trim() || pending) return;
+    if (!detail.canReply || isClosedChatState(detail.state) || !draft.trim() || pending) return;
     const msg = draft.trim();
     const taskIdsToSend = allTaskIds;
     const projToSend = projectId;
@@ -126,7 +127,7 @@ export function ChatComposer({
   };
 
   // 已关闭会话：只读 + 「在新话题里继续」入口
-  if (detail.state === "closed" || !detail.canReply) {
+  if (isClosedChatState(detail.state) || !detail.canReply) {
     return (
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[12px] text-ink-3 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))]"
@@ -134,9 +135,9 @@ export function ChatComposer({
       >
         <span className="inline-flex items-center gap-1.5 text-ink-4">
           <Lock className="size-3.5 shrink-0" />
-          <span>{detail.state === "closed" ? "该话题已在 Orca 中关闭，无法继续发送消息。" : "当前会话仅支持只读查阅。"}</span>
+          <span>{isClosedChatState(detail.state) ? "该话题已在 Orca 中关闭，无法继续发送消息。" : "当前会话仅支持只读查阅。"}</span>
         </span>
-        {detail.state === "closed" && bots.length > 0 && (
+        {isClosedChatState(detail.state) && bots.length > 0 && (
           <NewTopicDialog
             bots={bots}
             defaultBotId={detail.botId ?? undefined}

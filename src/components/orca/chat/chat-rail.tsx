@@ -12,6 +12,7 @@ import { ChevronDown, ChevronRight, Loader2, MoreHorizontal, Search, X } from "l
 import { updateBotRoleTagAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, BOT_ROLE_TAGS, type BotRoleTag } from "@/lib/orca/types";
 import type { BotChatsGroupDTO, BotRow, SessionListPage, SessionRow } from "@/lib/orca/v3/dto";
+import { isClosedChatState } from "@/lib/orca/v3/chat-state";
 import { fmtRelative } from "@/lib/orca/v3/ui-shared";
 import { Dot } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -135,7 +136,7 @@ function BotGroupSection({
             setClosed((prev) => ({
               ...prev,
               loading: false,
-              rows: d.topics.filter((t) => t.state === "closed"),
+              rows: d.topics.filter((t) => isClosedChatState(t.state)),
               nextCursor: d.nextCursor,
               loadedNonce: refreshNonce,
             }));
@@ -148,8 +149,8 @@ function BotGroupSection({
   }, [expanded, refreshNonce, bot.id]);
 
   const loading = expanded && chats === null;
-  const openTopics = chats ? chats.topics.filter((c) => c.state !== "closed") : [];
-  const openGroups = chats ? chats.groups.filter((c) => c.state !== "closed") : [];
+  const openTopics = chats ? chats.topics.filter((c) => !isClosedChatState(c.state)) : [];
+  const openGroups = chats ? chats.groups.filter((c) => !isClosedChatState(c.state)) : [];
 
   const loadClosed = async (cursor?: string | null, append = false) => {
     setClosed((prev) => ({ ...prev, open: true, loading: true }));
@@ -162,7 +163,7 @@ function BotGroupSection({
         return;
       }
       const d = (await r.json()) as BotChatsGroupDTO;
-      const closedRows = d.topics.filter((t) => t.state === "closed");
+      const closedRows = d.topics.filter((t) => isClosedChatState(t.state));
       setClosed((prev) => ({
         open: true,
         loading: false,
@@ -489,10 +490,10 @@ export function ChatRail({
                 )}
               >
                 <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className={cn("min-w-0 flex-1 truncate font-medium", s.state === "closed" ? "text-ink-3" : "text-ink")}>
+                  <span className={cn("min-w-0 flex-1 truncate font-medium", isClosedChatState(s.state) ? "text-ink-3" : "text-ink")}>
                     {s.displayTitle}
                   </span>
-                  {s.state === "closed" && (
+                  {isClosedChatState(s.state) && (
                     <span className="shrink-0 text-[10.5px] text-ink-4">已关闭</span>
                   )}
                   <Mono className="shrink-0 text-[10.5px] text-ink-4">{fmtRelative(s.lastActivityAt)}</Mono>

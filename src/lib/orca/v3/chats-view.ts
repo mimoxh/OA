@@ -1,12 +1,15 @@
 /**
  * Orca v4 Bot 会话分组服务（仅 orca:admin 可见）：
- * 按 主会话（home）/ 话题（topics，默认严格排除 state === "closed"，支持 includeClosed / onlyClosed / state=all|closed&cursor= 懒加载）/ 群组（groups）分组，
+ * 按 主会话（home）/ 话题（topics，默认严格排除关闭态（closed / archived，大小写与空白不敏感），支持 includeClosed / onlyClosed / state=all|closed&cursor= 懒加载）/ 群组（groups）分组，
  * 并关联本会话的待拍板状态（pendingDecision）与事项编号（itemNumbers）。
  */
 import type { DbClient } from "@/lib/db";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../guard";
 import { cleanRequired, cleanText } from "./access";
+import { compareIdBytes, isClosedChatState, normalizeChatState } from "./chat-state";
 import { itemStatusKey } from "./view-helpers";
+
+export { compareIdBytes, isClosedChatState, normalizeChatState };
 
 export type BotChatRowDTO = {
   sessionId: string;
@@ -49,11 +52,6 @@ export type BotSessionPartitionRow = {
   lastActivityAt: Date;
 };
 
-/** 判定会话是否已在 Orca 中关闭。 */
-export function isClosedChatState(state: string | null | undefined): boolean {
-  return typeof state === "string" && state.trim().toLowerCase() === "closed";
-}
-
 /** 解析 Bot 话题列表查询模式：onlyClosed / state=closed > includeClosed / state=all > 默认仅未关闭（open）。 */
 export function resolveBotChatStateMode(input: ListBotChatsInput): "open" | "all" | "closed" {
   if (input.onlyClosed === true || input.state === "closed") return "closed";
@@ -61,21 +59,42 @@ export function resolveBotChatStateMode(input: ListBotChatsInput): "open" | "all
   return "open";
 }
 
+/** 按 lastActivityAt desc, id asc（字节序，与游标 `>` 比较完全一致）确定性排序。 */
+export function sortBotSessions<T extends Pick<BotSessionPartitionRow, "id" | "lastActivityAt">>(sessions: readonly T[]): T[] {
+  return [...sessions].sort(
+    (a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime() || compareIdBytes(a.id, b.id),
+  );
+}
+
+/** 游标过滤：严格位于 `<ts>|<id>` 之后（与 sortBotSessions 同一全序，同时间戳桶内按字节序推进，零漏行）。 */
+export function isAfterBotChatCursor(s: Pick<BotSessionPartitionRow, "id" | "lastActivityAt">, cursor: string | null | undefined): boolean {
+  if (!cursor) return true;
+  const sep = cursor.indexOf("|");
+  if (sep <= 0) return true;
+  const ts = Number(cursor.slice(0, sep));
+  const id = cursor.slice(sep + 1);
+  if (!Number.isFinite(ts) || !id) return true;
+  const t = s.lastActivityAt.getTime();
+  return t < ts || (t === ts && compareIdBytes(s.id, id) > 0);
+}
+
 /**
  * 统一 Bot 会话去重、排序与分组口径（供 listBotChats 与 getV3Bot 共用）：
- * - 按 lastActivityAt desc, id asc 稳定排序；
- * - 按 orcaSessionId 去重（同一 Bot 不重复展示同一底层会话）；
+ * - 按 lastActivityAt desc, id asc（字节序）稳定排序；
+ * - 按 orcaSessionId 去重（同一 Bot 不重复展示同一底层会话）：任一副本为权威 closed / archived 时，
+ *   以最新的关闭副本为代表，绝不让较新的旧缓存 waiting 副本遮蔽关闭态；
  * - 拆分 home / openTopics / closedTopics / openGroupRows / closedGroupRows，并输出准确的 closedTopicCount。
  */
 export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions: readonly T[]) {
-  const sorted = [...sessions].sort(
-    (a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime() || a.id.localeCompare(b.id),
-  );
+  const sorted = sortBotSessions(sessions);
 
   const dedupedByOrcaId = new Map<string, T>();
   for (const s of sorted) {
-    if (!dedupedByOrcaId.has(s.orcaSessionId)) dedupedByOrcaId.set(s.orcaSessionId, s);
+    const cur = dedupedByOrcaId.get(s.orcaSessionId);
+    if (!cur) dedupedByOrcaId.set(s.orcaSessionId, s);
+    else if (!isClosedChatState(cur.state) && isClosedChatState(s.state)) dedupedByOrcaId.set(s.orcaSessionId, s);
   }
+  const deduped = sortBotSessions([...dedupedByOrcaId.values()]);
 
   const home: T[] = [];
   const openTopics: T[] = [];
@@ -85,7 +104,7 @@ export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions:
   const closedGroupRows: T[] = [];
   const allGroupRows: T[] = [];
 
-  for (const s of dedupedByOrcaId.values()) {
+  for (const s of deduped) {
     const closed = isClosedChatState(s.state);
     if (s.isHomeChat) {
       home.push(s);
@@ -112,6 +131,26 @@ export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions:
   };
 }
 
+/**
+ * 全量轻量加载某 Bot 的会话分区行（不截断，仅取分区所需的窄字段）：
+ * closedTopicCount 与游标分页都基于完整集合计算，开放话题再多也不会让关闭计数失真或深页漏行。
+ */
+export async function loadBotSessionPartitionRows(client: DbClient, botId: string): Promise<BotSessionPartitionRow[]> {
+  return client.orcaSession.findMany({
+    where: { botId },
+    orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
+    select: {
+      id: true,
+      orcaSessionId: true,
+      state: true,
+      isHomeChat: true,
+      chatKind: true,
+      groupKey: true,
+      lastActivityAt: true,
+    },
+  });
+}
+
 export async function listBotChats(
   client: DbClient,
   user: OrcaActor,
@@ -131,22 +170,7 @@ export async function listBotChats(
   const limit = Math.max(1, Math.min(100, input.limit ?? 30));
 
   const [allSessions, botItems] = await Promise.all([
-    client.orcaSession.findMany({
-      where: { botId: bot.id },
-      orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
-      take: 600,
-      select: {
-        id: true,
-        orcaSessionId: true,
-        title: true,
-        state: true,
-        isHomeChat: true,
-        chatKind: true,
-        groupKey: true,
-        lastSaid: true,
-        lastActivityAt: true,
-      },
-    }),
+    loadBotSessionPartitionRows(client, bot.id),
     client.orcaBotItem.findMany({
       where: { botId: bot.id, chatOrcaId: { not: null } },
       select: { chatOrcaId: true, number: true, status: true },
@@ -172,38 +196,13 @@ export async function listBotChats(
 
   const partitioned = partitionBotSessions(allSessions);
 
-  const toRow = (s: (typeof allSessions)[number], kind: BotChatRowDTO["kind"]): BotChatRowDTO => {
-    const pendingCount = pendingByChat.get(s.orcaSessionId) ?? 0;
-    return {
-      sessionId: s.id,
-      orcaSessionId: s.orcaSessionId,
-      title: cleanRequired(s.title),
-      kind,
-      state: s.state,
-      lastActivityAt: s.lastActivityAt.toISOString(),
-      lastSaid: cleanText(s.lastSaid)?.slice(0, 200) ?? null,
-      pendingDecision: pendingCount > 0,
-      pendingCount,
-      itemNumbers: numbersByChat.get(s.orcaSessionId) ?? [],
-    };
-  };
-
-  let filteredTopics =
+  const sourceTopics =
     stateMode === "open"
       ? partitioned.openTopics
       : stateMode === "closed"
         ? partitioned.closedTopics
         : partitioned.allTopics;
-
-  if (input.cursor) {
-    const [tsRaw, id] = input.cursor.split("|");
-    const ts = Number(tsRaw);
-    if (Number.isFinite(ts) && id) {
-      filteredTopics = filteredTopics.filter(
-        (s) => s.lastActivityAt.getTime() < ts || (s.lastActivityAt.getTime() === ts && s.id > id),
-      );
-    }
-  }
+  const filteredTopics = input.cursor ? sourceTopics.filter((s) => isAfterBotChatCursor(s, input.cursor)) : sourceTopics;
 
   const pageTopics = filteredTopics.slice(0, limit);
   const lastTopic = pageTopics.length === limit && filteredTopics.length > limit ? pageTopics[pageTopics.length - 1] : null;
@@ -215,19 +214,46 @@ export async function listBotChats(
       : stateMode === "closed"
         ? partitioned.closedGroupRows
         : partitioned.allGroupRows;
-  const groupsMap = new Map<string, (typeof allSessions)[number]>();
+  const groupsMap = new Map<string, BotSessionPartitionRow>();
   for (const s of groupSource) {
     const key = s.groupKey ?? s.orcaSessionId;
     if (!groupsMap.has(key)) groupsMap.set(key, s);
   }
-  const groups = [...groupsMap.values()].map((s) => toRow(s, "group"));
+  const groupRows = [...groupsMap.values()];
+
+  // 仅为本页实际展示的行补拉标题与摘要（宽字段），避免全量加载长文本
+  const shownIds = [...new Set([...partitioned.home, ...pageTopics, ...groupRows].map((s) => s.id))];
+  const details = shownIds.length
+    ? await client.orcaSession.findMany({
+        where: { id: { in: shownIds } },
+        select: { id: true, title: true, lastSaid: true },
+      })
+    : [];
+  const detailById = new Map(details.map((d) => [d.id, d]));
+
+  const toRow = (s: BotSessionPartitionRow, kind: BotChatRowDTO["kind"]): BotChatRowDTO => {
+    const pendingCount = pendingByChat.get(s.orcaSessionId) ?? 0;
+    const d = detailById.get(s.id);
+    return {
+      sessionId: s.id,
+      orcaSessionId: s.orcaSessionId,
+      title: cleanRequired(d?.title ?? ""),
+      kind,
+      state: normalizeChatState(s.state),
+      lastActivityAt: s.lastActivityAt.toISOString(),
+      lastSaid: cleanText(d?.lastSaid ?? null)?.slice(0, 200) ?? null,
+      pendingDecision: pendingCount > 0,
+      pendingCount,
+      itemNumbers: numbersByChat.get(s.orcaSessionId) ?? [],
+    };
+  };
 
   return {
     botId: bot.id,
     botName: cleanRequired(bot.name),
     home: partitioned.home.map((s) => toRow(s, "home")),
     topics: pageTopics.map((s) => toRow(s, "topic")),
-    groups,
+    groups: groupRows.map((s) => toRow(s, "group")),
     closedTopicCount: partitioned.closedTopicCount,
     nextCursor,
   };

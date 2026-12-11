@@ -14,6 +14,7 @@ import type { SessionDetailDTO } from "@/lib/orca/types";
 import type { BotChatsGroupDTO, BotRow } from "@/lib/orca/v3/dto";
 import type { OrcaNav } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
+import { applySessionStateEvent, sessionEventHitsCurrent } from "@/lib/orca/v3/chat-state";
 import { useAction } from "@/components/ui/use-action";
 import { BotItemDrawer } from "@/components/orca/workbench/bot-item-drawer";
 import { OrcaDrawer } from "@/components/orca/workbench/orca-drawer";
@@ -102,10 +103,20 @@ export function ChatWorkspace({
     pendingTopicRef.current = pendingTopic;
   }, [pendingTopic]);
 
+  // 当前会话的 orcaSessionId（同一底层会话可能存在多台主机的副本行，关闭广播可能命中任一副本）
+  const currentOrcaSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    currentOrcaSessionIdRef.current = detail?.orcaSessionId ?? null;
+  }, [detail?.orcaSessionId]);
+
   useEffect(() => {
     return subscribeRealtime((ev) => {
       if (ev.type !== "orca.session.updated") return;
-      if (sessionId && ev.sessionId === sessionId) {
+      if (sessionId && sessionEventHitsCurrent(ev, { sessionId, orcaSessionId: currentOrcaSessionIdRef.current })) {
+        // Bridge 同步把当前会话翻转为关闭态：先同步切为只读（禁用输入舱），再拉取权威详情
+        setSessionState((prev) =>
+          prev.id === sessionId && prev.detail ? { ...prev, detail: applySessionStateEvent(prev.detail, ev) } : prev,
+        );
         void fetchSessionDetail(sessionId).catch(() => {});
       }
       setRailRefreshNonce((n) => n + 1);

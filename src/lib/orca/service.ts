@@ -76,6 +76,7 @@ import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } f
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { isClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 
 // ── 管理端查询（严格仅 orca:admin） ──
 
@@ -390,7 +391,7 @@ export function mapSessionSummary(s: {
     branch: s.branch,
     agent: s.agent,
     title: s.title,
-    state: s.state,
+    state: normalizeChatState(s.state),
     isHomeChat: s.isHomeChat,
     messageCount: s.messageCount,
     lastAsked: s.lastAsked,
@@ -750,7 +751,7 @@ export async function getSessionDetail(
     hasGap: s.isPartialTail === true,
     breadcrumb,
     outbox,
-    canReply: isAdmin && s.state !== "closed",
+    canReply: isAdmin && !isClosedChatState(s.state),
     hostOnline,
     pendingCommand: pendingCmd
       ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingStatusText, createdAt: pendingCmd.createdAt.toISOString() }

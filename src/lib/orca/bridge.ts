@@ -18,6 +18,7 @@ import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
 import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./v3/session-dedupe";
 import { isClosedItemStatus } from "./v3/view-helpers";
+import { isClosedChatState } from "./v3/chat-state";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -691,6 +692,8 @@ export type LegacyIngestCounters = {
   sessionsUpserted: number;
   entriesUpserted: number;
   catalogSnapshotsUpdated: number;
+  /** 本次同步由非关闭态翻转为关闭态的既有会话行 id（供同步路由广播实时事件） */
+  closedSessionIds?: Set<string>;
 };
 
 /** 单台 legacy/v2 主机的幂等投影；v3 ingest 复用同一代码路径维护兼容行。 */
@@ -988,7 +991,7 @@ export async function ingestLegacyHost(
     const cleanAsked = redactOptional(s.lastAsked)?.slice(0, 2000) ?? null;
     const cleanSaid = redactOptional(s.lastSaid)?.slice(0, 2000) ?? null;
 
-    const messageCount =
+    let messageCount =
       s.messageCount !== undefined
         ? s.messageCount
         : s.entries
@@ -999,13 +1002,23 @@ export async function ingestLegacyHost(
     // 遇到同 orcaSessionId 的「空 workspace_agent」上报时只刷新状态与活跃时间，绝不降级身份、清空 Bot 归属、覆盖标题或反悔已关闭态。
     const existingRow = await client.orcaSession.findUnique({
       where: { sessionKey },
-      select: { id: true, sessionKind: true, isHomeChat: true, botId: true, state: true, messageCount: true, lastActivityAt: true },
+      select: { id: true, sessionKind: true, isHomeChat: true, botId: true, state: true, messageCount: true, isPartialTail: true, lastActivityAt: true },
     });
+    // 本次未携带任何新轮次（entries 省略或为空数组，常见于关闭态翻转的轻量上报）：库中已有轮次原样保留，
+    // 消息计数与缺口标记（isPartialTail → hasGap）也必须随之保留，严禁被清零 / 抹掉。
+    const carriesNoEntries = !s.entries || s.entries.length === 0;
+    if (existingRow && carriesNoEntries && !(typeof messageCount === "number" && messageCount > 0)) messageCount = undefined;
+    const nextIsPartialTail = existingRow && carriesNoEntries ? existingRow.isPartialTail : s.isPartialTail === true;
+    const wasClosed = existingRow ? isClosedChatState(existingRow.state) : false;
+    const markClosedFlip = (nextState: string) => {
+      if (existingRow && !wasClosed && isClosedChatState(nextState)) counters.closedSessionIds?.add(existingRow.id);
+    };
     const lastActivityAt = parseDateSafe(s.lastActivityAt, existingRow?.lastActivityAt ?? now);
     const cleanWorktreeName = s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null;
     const cleanBranch = s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null;
     if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
-      const nextState = existingRow.state === "closed" && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
+      const nextState = wasClosed && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
+      markClosedFlip(nextState);
       await client.orcaSession.update({
         where: { id: existingRow.id },
         data: {
@@ -1026,13 +1039,13 @@ export async function ingestLegacyHost(
       ? await client.orcaSession.update({
           where: { id: existingRow.id },
           data: {
-            state: existingRow.state === "closed" ? "closed" : s.state,
+            state: wasClosed ? "closed" : s.state,
             ...(repoId ? { repoId } : {}),
             ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
             ...(cleanBranch ? { branch: cleanBranch } : {}),
             ...(s.agent ? { agent: s.agent } : {}),
             ...(messageCount !== undefined ? { messageCount } : {}),
-            isPartialTail: s.isPartialTail === true,
+            isPartialTail: nextIsPartialTail,
             lastAsked: cleanAsked,
             lastSaid: cleanSaid,
             ...(lastActivityAt > existingRow.lastActivityAt ? { lastActivityAt } : {}),
@@ -1054,7 +1067,7 @@ export async function ingestLegacyHost(
             state: s.state,
             isHomeChat: s.isHomeChat,
             messageCount: messageCount ?? 0,
-            isPartialTail: s.isPartialTail === true,
+            isPartialTail: nextIsPartialTail,
             lastAsked: cleanAsked,
             lastSaid: cleanSaid,
             lastActivityAt,
@@ -1070,12 +1083,13 @@ export async function ingestLegacyHost(
             state: s.state,
             isHomeChat: s.isHomeChat,
             ...(messageCount !== undefined ? { messageCount } : {}),
-            isPartialTail: s.isPartialTail === true,
+            isPartialTail: nextIsPartialTail,
             ...(s.lastAsked !== undefined ? { lastAsked: cleanAsked } : {}),
             ...(s.lastSaid !== undefined ? { lastSaid: cleanSaid } : {}),
             lastActivityAt,
           },
         });
+    markClosedFlip(sessionRow.state);
     counters.sessionsUpserted++;
 
     if (s.entries !== undefined) {
@@ -1098,6 +1112,8 @@ export type BridgeSyncStats = {
   entriesUpserted: number;
   catalogSnapshotsUpdated: number;
   syncedAt: string;
+  /** 本次同步翻转为关闭态的既有会话行 id；仅供同步路由广播实时事件，不回传给 Bridge */
+  closedSessionIds?: string[];
 };
 
 /**
@@ -1125,6 +1141,7 @@ export async function ingestBridgeSync(
     sessionsUpserted: 0,
     entriesUpserted: 0,
     catalogSnapshotsUpdated: 0,
+    closedSessionIds: new Set<string>(),
   };
 
   for (const h of payload.hosts) {
@@ -1191,5 +1208,6 @@ export async function ingestBridgeSync(
     entriesUpserted: counters.entriesUpserted,
     catalogSnapshotsUpdated: counters.catalogSnapshotsUpdated,
     syncedAt: now.toISOString(),
+    closedSessionIds: [...(counters.closedSessionIds ?? [])],
   };
 }
