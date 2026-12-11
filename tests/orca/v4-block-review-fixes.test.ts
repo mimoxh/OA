@@ -2048,6 +2048,29 @@ describe("[R9 误伤修复] ssh URL authority 里带编码的登录名不是编�
     }
   });
 
+  it("scheme 大小写不敏感：SSH:// 与 Git+SSH:// 的带编码登录名同样保留，查询串编码邮箱照常脱敏", () => {
+    resetSensitiveEmails();
+    for (const input of [
+      "SSH://ci%2Ddeploy@host.example.invalid/org/repo.git",
+      "Git+SSH://ci%2Ddeploy@host.example.invalid/org/repo.git",
+      "GIT+SSH://ci%2Ddeploy@host.example.invalid:2222/org/repo.git",
+      "Ssh://my%20user@git.example.com/org/repo.git",
+      "sSh://%6Dy.user@git.example.com/org/repo.git",
+    ]) {
+      for (const out of outputs(input)) assert.equal(out, input, input);
+    }
+    const cases: [string, string][] = [
+      ["SSH://ci%2Ddeploy@host.example.invalid/org/repo.git?email=alice%40example.com", `SSH://ci%2Ddeploy@host.example.invalid/org/repo.git?email=${REDACTED_EMAIL}`],
+      ["Git+SSH://ci%2Ddeploy@host.example.invalid/r#to=alice%2540example%252Ecom", `Git+SSH://ci%2Ddeploy@host.example.invalid/r#to=${REDACTED_EMAIL}`],
+    ];
+    for (const [input, expected] of cases) {
+      for (const out of outputs(input)) assert.equal(out, expected, input);
+    }
+    for (const out of outputs("SSH://alice%40example.com@git.example.org/repo.git")) {
+      assert.equal(out.includes("alice"), false, out);
+    }
+  });
+
   it("ssh URL 查询串 / 片段里的编码邮箱照常脱敏，authority 不受影响", () => {
     resetSensitiveEmails();
     const cases: [string, string][] = [

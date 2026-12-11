@@ -238,7 +238,7 @@ const SSH_URL_USERINFO_TOKEN_RE = /^(?:git\+)?ssh:\/\/[^\/?#@]*$/i;
  */
 function sshAuthorityAtPositions(text) {
   const out = new Set();
-  if (!text.includes("ssh://")) return out;
+  if (!/ssh:\/\//i.test(text)) return out;
   SSH_URL_AUTHORITY_RE.lastIndex = 0;
   for (let m = SSH_URL_AUTHORITY_RE.exec(text); m; m = SSH_URL_AUTHORITY_RE.exec(text)) {
     const at = m[1].lastIndexOf("@");
