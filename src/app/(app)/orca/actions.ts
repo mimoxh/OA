@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import {
   issueBridgePairToken,
+  removeRevokedBridgeNode,
   resolveOriginFromHeaders,
   revokeBridgeNode,
 } from "@/lib/orca/bridge";
@@ -69,6 +70,14 @@ export async function revokeNodeAction(nodeId: string) {
   return runAction("orca:admin", async (user) => {
     await revokeBridgeNode(db, user, nodeId);
     revalidateOrca();
+  });
+}
+
+export async function removeRevokedNodeAction(nodeId: string) {
+  return runAction(null, async (user) => {
+    const res = await removeRevokedBridgeNode(db, user, nodeId);
+    revalidateOrca();
+    return res;
   });
 }
 

@@ -5,11 +5,12 @@
  * 1. 签发 15 分钟一次性配对码（macOS / Linux 与 Windows PowerShell 双命令复制）；
  * 2. 已接入节点只读列表（名称、平台、在线状态、最近心跳、Bridge 版本，零 Token 前缀 / 零宿主机路径）；
  * 3. 单行撤销接入（带二次确认，调用 revokeNodeAction）；
- * 4. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.4）一键复制升级命令。
+ * 4. 已撤销节点移除记录（带二次确认，调用 removeRevokedNodeAction）；
+ * 5. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.4）一键复制升级命令。
  */
 import { useCallback, useState } from "react";
-import { ArrowUpCircle, Check, Copy, KeyRound, Loader2, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
-import { issuePairCodeAction, revokeNodeAction } from "@/app/(app)/orca/actions";
+import { ArrowUpCircle, Check, Copy, Eraser, KeyRound, Loader2, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { issuePairCodeAction, removeRevokedNodeAction, revokeNodeAction } from "@/app/(app)/orca/actions";
 import type { IssuedBridgePairToken } from "@/lib/orca/bridge";
 import type { BridgeNodeDTO } from "@/lib/orca/types";
 import { isBridgeVersionAtLeast, MIN_DECISION_REPLY_BRIDGE_VERSION } from "@/lib/orca/v3/decision";
@@ -123,6 +124,13 @@ export function OrcaNodeAccessDialog() {
       onSuccess: () => void loadNodes(),
     });
 
+  const handleRemove = (nodeId: string, name: string) =>
+    run(() => removeRevokedNodeAction(nodeId), {
+      refresh: false,
+      success: `已移除节点「${name}」的记录`,
+      onSuccess: () => void loadNodes(),
+    });
+
   return (
     <Dialog
       open={open}
@@ -145,7 +153,7 @@ export function OrcaNodeAccessDialog() {
       <DialogContent
         size="lg"
         title="Orca 节点接入配置"
-        description="在此接入新的开发机 Bridge 节点、查看已接入节点状态、升级旧版 Bridge 或撤销接入。"
+        description="在此接入新的开发机 Bridge 节点、查看已接入节点状态、升级旧版 Bridge、撤销接入或移除已撤销节点记录。"
         footer={
           <Button variant="default" onClick={() => setOpen(false)}>
             关闭
@@ -356,6 +364,21 @@ export function OrcaNodeAccessDialog() {
                           >
                             <Trash2 className="size-3" />
                             撤销接入
+                          </ConfirmButton>
+                        )}
+                        {!node.enabled && (
+                          <ConfirmButton
+                            size="xs"
+                            variant="ghost"
+                            danger
+                            title={`移除已撤销节点「${node.name}」的记录？`}
+                            description="将永久删除这条已撤销节点的记录，并一并清理它名下残留的旧主机、仓库、Bot、会话快照（含会话正文）与指令记录，无法恢复；任务上指向这些旧会话的关联会保留，但不能再打开会话。其他节点（包括同一台机器重新配对后的新节点）及其数据不受影响。若该节点的仓库或 Bot 仍被 OA 项目绑定、已共享到项目或存在任务研发记录，系统会拒绝移除。"
+                            confirmText="确认移除"
+                            onConfirm={() => handleRemove(node.id, node.name)}
+                            data-orca-node-remove={node.id}
+                          >
+                            <Eraser className="size-3" />
+                            移除记录
                           </ConfirmButton>
                         )}
                       </div>
