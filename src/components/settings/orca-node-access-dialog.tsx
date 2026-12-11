@@ -14,7 +14,7 @@ import { issuePairCodeAction, removeRevokedNodeAction, revokeNodeAction } from "
 import type { IssuedBridgePairToken } from "@/lib/orca/bridge";
 import type { BridgeNodeDTO } from "@/lib/orca/types";
 import { isBridgeVersionAtLeast, MIN_DECISION_REPLY_BRIDGE_VERSION } from "@/lib/orca/v3/decision";
-import { fmtRelative } from "@/lib/orca/v3/ui-shared";
+import { fmtRelative, REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION } from "@/lib/orca/v3/ui-shared";
 import { copyWithToast } from "@/lib/clipboard";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -372,7 +372,7 @@ export function OrcaNodeAccessDialog() {
                             variant="ghost"
                             danger
                             title={`移除已撤销节点「${node.name}」的记录？`}
-                            description="将永久删除这条已撤销节点的记录，并一并清理它名下残留的旧主机、仓库、Bot、会话快照（含会话正文）与已结束的指令记录，无法恢复。其他节点（包括同一台机器重新配对后的新节点）及其数据不受影响。出现以下任一情况时系统会拒绝移除且不改动任何数据：该节点的仓库或 Bot 仍被 OA 项目绑定；存在任务研发记录；会话已共享到项目、被任务关联或绑定了项目群话题；仍有排队中或执行中的指令。"
+                            description={REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION}
                             confirmText="确认移除"
                             onConfirm={() => handleRemove(node.id, node.name)}
                             data-orca-node-remove={node.id}

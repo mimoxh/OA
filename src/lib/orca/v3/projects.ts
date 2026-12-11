@@ -2,7 +2,8 @@
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { reconcileOrcaProjects } from "./reconcile";
-import { pickDefaultHostSetup } from "./dispatch-host";
+import { hostSetupBindability, pickDefaultHostSetup } from "./dispatch-host";
+import { withOrcaWriteTransaction } from "./tx";
 import type { SetupFacts } from "./types";
 
 function parseJsonArray(raw: string | null | undefined): unknown[] {
@@ -148,12 +149,17 @@ export async function reconcileAndPersistProjects(client: DbClient) {
   for (const binding of bindings) {
     const setup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: binding.repoId, removedAt: null } });
     if (!setup?.projectId) continue;
-    await client.projectOrcaBinding.update({
-      where: { id: binding.id },
-      data: {
-        ...(binding.orcaProjectRefId ? {} : { orcaProjectRefId: setup.projectId }),
-        ...(binding.defaultHostSetupId ? {} : { defaultHostSetupId: setup.id }),
-      },
+    // 上提写入占写锁并复核可绑定性：节点在归并中途被撤销/移除时绝不写入悬空默认检出
+    await withOrcaWriteTransaction(client, async (tx) => {
+      let liftDefault = !binding.defaultHostSetupId;
+      if (liftDefault && (await hostSetupBindability(tx, setup.id)) !== "ok") liftDefault = false;
+      await tx.projectOrcaBinding.update({
+        where: { id: binding.id },
+        data: {
+          ...(binding.orcaProjectRefId ? {} : { orcaProjectRefId: setup.projectId }),
+          ...(liftDefault ? { defaultHostSetupId: setup.id } : {}),
+        },
+      });
     });
   }
 
@@ -198,9 +204,19 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       }
     }
     if (changed) {
-      await client.projectOrcaBinding.update({
-        where: { id: binding.id },
-        data: { orcaProjectRefId: nextProjectRefId, defaultHostSetupId: nextDefaultSetupId },
+      // 修复写入占写锁并复核可绑定性：重选结果不可绑定时按“无可用重选”处理（置空而非写入悬空 id）
+      await withOrcaWriteTransaction(client, async (tx) => {
+        if (
+          nextDefaultSetupId &&
+          nextDefaultSetupId !== binding.defaultHostSetupId &&
+          (await hostSetupBindability(tx, nextDefaultSetupId)) !== "ok"
+        ) {
+          nextDefaultSetupId = null;
+        }
+        await tx.projectOrcaBinding.update({
+          where: { id: binding.id },
+          data: { orcaProjectRefId: nextProjectRefId, defaultHostSetupId: nextDefaultSetupId },
+        });
       });
       await audit(client, {
         entityType: "orca_binding",

@@ -250,3 +250,39 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   });
   return { setup, options, selection, pushRemoteName };
 }
+
+/** 从 installationId 解析合成实例的归属节点 id（legacy-node:<id> / peer-view:<id>:<rest>） */
+function syntheticOwnerNodeId(installationId: string): string | null {
+  const legacy = "legacy-node:";
+  if (installationId.startsWith(legacy)) return installationId.slice(legacy.length) || null;
+  const peer = "peer-view:";
+  if (installationId.startsWith(peer)) {
+    const rest = installationId.slice(peer.length);
+    const sep = rest.indexOf(":");
+    return (sep >= 0 ? rest.slice(0, sep) : rest) || null;
+  }
+  return null;
+}
+
+/** 检出作为项目默认检出的可绑定性：missing = 检出/实例不存在或已移除；node_revoked = 归属节点已撤销或删除 */
+export async function hostSetupBindability(client: DbClient, setupId: string): Promise<"ok" | "missing" | "node_revoked"> {
+  const setup = await client.orcaHostSetup.findUnique({
+    where: { id: setupId },
+    select: { id: true, removedAt: true, instance: { select: { id: true, nodeId: true, installationId: true } } },
+  });
+  if (!setup || setup.removedAt || !setup.instance) return "missing";
+  const ownerNodeId = setup.instance.nodeId ?? syntheticOwnerNodeId(setup.instance.installationId);
+  if (!ownerNodeId) return "ok";
+  const node = await client.orcaBridgeNode.findUnique({ where: { id: ownerNodeId }, select: { enabled: true } });
+  if (!node || node.enabled !== true) return "node_revoked";
+  return "ok";
+}
+
+/** 可绑定性断言：不可绑定时抛出面向用户的 OrcaPluginError */
+export async function assertBindableHostSetup(client: DbClient, setupId: string): Promise<void> {
+  const state = await hostSetupBindability(client, setupId);
+  if (state === "missing") throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+  if (state === "node_revoked") {
+    throw new OrcaPluginError(409, "host_setup_node_revoked", "默认主机检出所属的同步节点已撤销或已移除，无法设为默认检出");
+  }
+}

@@ -10,13 +10,13 @@
  */
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
-import { withOrcaTransaction } from "./v3/tx";
+import { withOrcaTransaction, withOrcaWriteTransaction } from "./v3/tx";
 import { arr, itemStatusKey } from "./v3/view-helpers";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
 import { listLinkedTasksForSession } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
-import { assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
+import { assertBindableHostSetup, assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -1195,7 +1195,8 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     if (!mounted) throw new OrcaPluginError(400, "invalid_payload", "lead Bot 必须先装配到本项目");
   }
 
-  return client.$transaction(async (tx) => {
+  return withOrcaWriteTransaction(client, async (tx) => {
+    if (v.defaultHostSetupId) await assertBindableHostSetup(tx, v.defaultHostSetupId);
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
     if (isPrimary) {
@@ -1432,34 +1433,48 @@ export async function updateProjectBindingPolicy(
     }
   }
 
-  const updated = await client.projectOrcaBinding.update({
-    where: { id: existing.id },
-    data: {
-      ...(validatedBranch !== undefined ? { targetBranch: validatedBranch } : {}),
-      ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
-      ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
-      ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
-      ...(v.autoPostMergeBotId !== undefined ? { autoPostMergeBotId: v.autoPostMergeBotId || null } : {}),
-      ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
-      ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
-      ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
-      ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
-      ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
-      ...(v.leadBotId !== undefined ? { leadBotId: v.leadBotId || null } : {}),
-      ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
-      ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
-      ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),
-    },
+  const updated = await withOrcaWriteTransaction(client, async (tx) => {
+    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true } });
+    if (!current) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
+    if (v.defaultHostSetupId) {
+      if (v.defaultHostSetupId !== current.defaultHostSetupId) {
+        await assertBindableHostSetup(tx, v.defaultHostSetupId);
+      } else {
+        // 既有值未变更：只要求检出行仍存在（节点已撤销时沿用旧值的其他策略修改仍可用）
+        const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
+        if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+      }
+    }
+    const row = await tx.projectOrcaBinding.update({
+      where: { id: existing.id },
+      data: {
+        ...(validatedBranch !== undefined ? { targetBranch: validatedBranch } : {}),
+        ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
+        ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
+        ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
+        ...(v.autoPostMergeBotId !== undefined ? { autoPostMergeBotId: v.autoPostMergeBotId || null } : {}),
+        ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
+        ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
+        ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
+        ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
+        ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
+        ...(v.leadBotId !== undefined ? { leadBotId: v.leadBotId || null } : {}),
+        ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
+        ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
+        ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),
+      },
+    });
+    await audit(tx, {
+      entityType: "orca_binding",
+      entityId: row.id,
+      action: "update_policy",
+      detail: `更新项目「${project.name}」仓库「${existing.repo.displayName}」研发策略（触发：${row.triggerStatus ?? "MANUAL"}，模式：${row.defaultExecutionMode}，QA：${row.enableQaReview ? "开" : "关"}，双远端：${row.syncDualRemotes ? "开" : "关"}）`,
+      userId: user.id,
+    });
+    return row;
   });
 
   const masked = maskEncryptedWakeWebhook(updated.wakeWebhookUrlEncrypted);
-  await audit(client, {
-    entityType: "orca_binding",
-    entityId: updated.id,
-    action: "update_policy",
-    detail: `更新项目「${project.name}」仓库「${existing.repo.displayName}」研发策略（触发：${updated.triggerStatus ?? "MANUAL"}，模式：${updated.defaultExecutionMode}，QA：${updated.enableQaReview ? "开" : "关"}，双远端：${updated.syncDualRemotes ? "开" : "关"}）`,
-    userId: user.id,
-  });
 
   return {
     id: updated.id,

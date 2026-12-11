@@ -4,6 +4,7 @@ import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
+import { assertBindableHostSetup } from "./dispatch-host";
 import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
 import { resolveTaskMentions } from "./task-mentions";
 
@@ -161,6 +162,7 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) {
     throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该逻辑项目且未被移除");
   }
+  await assertBindableHostSetup(client, v.defaultHostSetupId);
   if (!setup.legacyRepoId) throw new OrcaPluginError(409, "host_unmanaged", "该检出没有对应的受管仓库，无法绑定");
   if (v.workMode === "BOT_LED") {
     if (!v.leadBotId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");

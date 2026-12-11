@@ -19,7 +19,7 @@ import { upsertWorkerReports } from "./v3/worker-store";
 import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./v3/session-dedupe";
 import { isClosedItemStatus } from "./v3/view-helpers";
 import { chatStateTier, isHardClosedChatState } from "./v3/chat-state";
-import { withOrcaTransaction } from "./v3/tx";
+import { withOrcaWriteTransaction } from "./v3/tx";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -369,100 +369,86 @@ type RevokedNodeRemovalRefs = {
   nodeId: string;
   hostIds: string[];
   repoIds: string[];
-  botIds: string[];
-  sessionIds: string[];
-  commandIds: string[];
   synthInstanceIds: string[];
-  synthSetupIds: string[];
   virtualUserIds: string[];
   counts: { hosts: number; repos: number; bots: number; sessions: number; commands: number };
 };
 
+/** 合成实例（legacy-node:<id> / peer-view:<id>:*）匹配参数 */
+function syntheticInstanceArgs(nodeId: string): { legacyInstId: string; peerPrefix: string } {
+  return { legacyInstId: `legacy-node:${nodeId}`, peerPrefix: `peer-view:${nodeId}:` };
+}
+
 async function collectRevokedNodeRemovalRefs(client: DbClient, nodeId: string): Promise<RevokedNodeRemovalRefs> {
   const hosts = await client.orcaHost.findMany({ where: { nodeId }, select: { id: true } });
   const hostIds = hosts.map((h) => h.id);
-  const repos = await client.orcaRepo.findMany({ where: { hostId: { in: hostIds } }, select: { id: true } });
+  const repos = await client.orcaRepo.findMany({ where: { host: { nodeId } }, select: { id: true } });
   const repoIds = repos.map((r) => r.id);
-  const bots = await client.orcaBot.findMany({ where: { hostId: { in: hostIds } }, select: { id: true } });
-  const botIds = bots.map((b) => b.id);
-  const sessions = await client.orcaSession.findMany({ where: { hostId: { in: hostIds } }, select: { id: true } });
-  const sessionIds = sessions.map((s) => s.id);
-  const commands = await client.orcaCommand.findMany({ where: { nodeId }, select: { id: true } });
-  const commandIds = commands.map((c) => c.id);
+  const { legacyInstId, peerPrefix } = syntheticInstanceArgs(nodeId);
   const synthInstances = await client.orcaInstance.findMany({
     where: {
-      OR: [{ installationId: `legacy-node:${nodeId}` }, { installationId: { startsWith: `peer-view:${nodeId}:` } }],
+      OR: [{ installationId: legacyInstId }, { installationId: { startsWith: peerPrefix } }],
     },
     select: { id: true },
   });
   const synthInstanceIds = synthInstances.map((i) => i.id);
-  const synthSetups = await client.orcaHostSetup.findMany({ where: { instanceId: { in: synthInstanceIds } }, select: { id: true } });
-  const synthSetupIds = synthSetups.map((s) => s.id);
   const virtualUsers = await client.orcaBotVirtualUser.findMany({
-    where: { bot: { hostId: { in: hostIds } } },
+    where: { bot: { host: { nodeId } } },
     select: { userId: true },
   });
   const virtualUserIds = virtualUsers.map((v) => v.userId);
   const [hostCount, repoCount, botCount, sessionCount, commandCount] = await Promise.all([
     client.orcaHost.count({ where: { nodeId } }),
-    client.orcaRepo.count({ where: { hostId: { in: hostIds } } }),
-    client.orcaBot.count({ where: { hostId: { in: hostIds } } }),
-    client.orcaSession.count({ where: { hostId: { in: hostIds } } }),
+    client.orcaRepo.count({ where: { host: { nodeId } } }),
+    client.orcaBot.count({ where: { host: { nodeId } } }),
+    client.orcaSession.count({ where: { host: { nodeId } } }),
     client.orcaCommand.count({ where: { nodeId } }),
   ]);
   return {
     nodeId,
     hostIds,
     repoIds,
-    botIds,
-    sessionIds,
-    commandIds,
     synthInstanceIds,
-    synthSetupIds,
     virtualUserIds,
     counts: { hosts: hostCount, repos: repoCount, bots: botCount, sessions: sessionCount, commands: commandCount },
   };
 }
 
-async function collectRevokedNodeBlockers(client: DbClient, refs: RevokedNodeRemovalRefs): Promise<string[]> {
-  const { hostIds, botIds, sessionIds, commandIds, synthInstanceIds, synthSetupIds } = refs;
-  const [bindingCount, projectBotCount, taskRunCount, imThreadCount, sharedSessionCount, taskLinkCount, unsettledCommandCount] = await Promise.all([
-    client.projectOrcaBinding.count({
-      where: {
-        OR: [
-          { repo: { hostId: { in: hostIds } } },
-          { defaultHostSetupId: { in: synthSetupIds } },
-          { leadBotId: { in: botIds } },
-          { autoPostMergeBotId: { in: botIds } },
-        ],
-      },
-    }),
-    client.projectOrcaBot.count({ where: { bot: { hostId: { in: hostIds } } } }),
-    client.taskOrcaRun.count({
-      where: {
-        OR: [
-          { targetRepo: { hostId: { in: hostIds } } },
-          { assignedBot: { hostId: { in: hostIds } } },
-          { targetHostSetupId: { in: synthSetupIds } },
-          { targetInstanceId: { in: synthInstanceIds } },
-          { sourceSessionId: { in: sessionIds } },
-          { planSessionId: { in: sessionIds } },
-          { devSessionId: { in: sessionIds } },
-          { qaSessionId: { in: sessionIds } },
-        ],
-      },
-    }),
-    client.orcaImThreadBinding.count({
-      where: { OR: [{ orcaBot: { hostId: { in: hostIds } } }, { sessionId: { in: sessionIds } }] },
-    }),
-    client.orcaSession.count({ where: { hostId: { in: hostIds }, sharedProjectId: { not: null } } }),
-    client.orcaTaskLink.count({
-      where: { OR: [{ botId: { in: botIds } }, { sessionId: { in: sessionIds } }, { commandId: { in: commandIds } }] },
-    }),
-    client.orcaCommand.count({ where: { nodeId: refs.nodeId, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } } }),
+/** 阻断统计：全部用按 nodeId 参数化的关联子查询，绝不构造随数据量增长的 id IN 列表（规避 P2029） */
+async function collectRevokedNodeBlockers(client: DbClient, nodeId: string): Promise<string[]> {
+  const { legacyInstId, peerPrefix } = syntheticInstanceArgs(nodeId);
+  const q = (strings: TemplateStringsArray, ...params: string[]) =>
+    client.$queryRaw<{ c: bigint | number }[]>(strings, ...params).then((rows) => Number(rows[0]?.c ?? 0));
+  const [bindingCount, defaultSetupCount, projectBotCount, taskRunCount, imThreadCount, sharedSessionCount, taskLinkCount, unsettledCommandCount] = await Promise.all([
+    q`SELECT COUNT(*) AS c FROM "ProjectOrcaBinding" b
+      WHERE EXISTS (SELECT 1 FROM "OrcaRepo" r JOIN "OrcaHost" h ON r."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND r."id" = b."repoId")
+        OR EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND (o."id" = b."leadBotId" OR o."id" = b."autoPostMergeBotId"))`,
+    q`SELECT COUNT(*) AS c FROM "ProjectOrcaBinding" b
+      WHERE b."defaultHostSetupId" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "OrcaHostSetup" s JOIN "OrcaInstance" i ON s."instanceId" = i."id"
+        WHERE s."id" = b."defaultHostSetupId"
+          AND (i."nodeId" = ${nodeId} OR i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))`,
+    q`SELECT COUNT(*) AS c FROM "ProjectOrcaBot" pb
+      WHERE EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND o."id" = pb."botId")`,
+    q`SELECT COUNT(*) AS c FROM "TaskOrcaRun" t
+      WHERE EXISTS (SELECT 1 FROM "OrcaRepo" r JOIN "OrcaHost" h ON r."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND r."id" = t."targetRepoId")
+        OR EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND o."id" = t."assignedBotId")
+        OR EXISTS (SELECT 1 FROM "OrcaHostSetup" s JOIN "OrcaInstance" i ON s."instanceId" = i."id" WHERE s."id" = t."targetHostSetupId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
+        OR EXISTS (SELECT 1 FROM "OrcaInstance" i WHERE i."id" = t."targetInstanceId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
+        OR EXISTS (SELECT 1 FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND (s."id" = t."sourceSessionId" OR s."id" = t."planSessionId" OR s."id" = t."devSessionId" OR s."id" = t."qaSessionId"))`,
+    q`SELECT COUNT(*) AS c FROM "OrcaImThreadBinding" x
+      WHERE EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND o."id" = x."orcaBotId")
+        OR EXISTS (SELECT 1 FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND s."id" = x."sessionId")`,
+    q`SELECT COUNT(*) AS c FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND s."sharedProjectId" IS NOT NULL`,
+    q`SELECT COUNT(*) AS c FROM "OrcaTaskLink" l
+      WHERE EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND o."id" = l."botId")
+        OR EXISTS (SELECT 1 FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND s."id" = l."sessionId")
+        OR EXISTS (SELECT 1 FROM "OrcaCommand" cmd WHERE cmd."nodeId" = ${nodeId} AND cmd."id" = l."commandId")`,
+    q`SELECT COUNT(*) AS c FROM "OrcaCommand" WHERE "nodeId" = ${nodeId} AND "status" IN ('QUEUED', 'CLAIMED', 'RUNNING')`,
   ]);
   return [
     bindingCount ? `项目仓库绑定 ${bindingCount} 个` : null,
+    defaultSetupCount ? `项目默认检出引用 ${defaultSetupCount} 个` : null,
     projectBotCount ? `项目 Bot ${projectBotCount} 个` : null,
     taskRunCount ? `任务研发记录 ${taskRunCount} 条` : null,
     imThreadCount ? `项目群话题 ${imThreadCount} 个` : null,
@@ -472,12 +458,25 @@ async function collectRevokedNodeBlockers(client: DbClient, refs: RevokedNodeRem
   ].filter((x): x is string => Boolean(x));
 }
 
+function nodeInUseMessage(blockers: string[]): string {
+  return `该节点仍被 OA 业务数据引用（${blockers.join("、")}），为避免连带删除这些数据，暂不能移除记录；请先解除对应绑定、改选项目默认检出、取消共享或任务关联，并等待或取消未结束的指令`;
+}
+
+const REMOVAL_CHUNK_SIZE = 100;
+
+function chunkList<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
 /** 移除已撤销节点记录：先取写锁并以原子守卫删除阻断并发业务引用，再清理兼容标量 */
 export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor, nodeId: string): Promise<{ nodeId: string; nodeName: string }> {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, actor, `remove_node:${nodeId}`);
 
-  return withOrcaTransaction(client, async (tx) => {
+  const { legacyInstId, peerPrefix } = syntheticInstanceArgs(nodeId);
+  return withOrcaWriteTransaction(client, async (tx) => {
     const locked = await tx.orcaBridgeNode.updateMany({ where: { id: nodeId, enabled: false }, data: { enabled: false } });
     if (locked.count === 0) {
       const existing = await tx.orcaBridgeNode.findUnique({ where: { id: nodeId } });
@@ -488,14 +487,9 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
     if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
 
     const refs = await collectRevokedNodeRemovalRefs(tx, nodeId);
-    const collectBlockers = (currentRefs: RevokedNodeRemovalRefs) => collectRevokedNodeBlockers(tx, currentRefs);
-    const blockers = await collectBlockers(refs);
+    const blockers = await collectRevokedNodeBlockers(tx, nodeId);
     if (blockers.length) {
-      throw new OrcaPluginError(
-        409,
-        "node_in_use",
-        `该节点仍被 OA 业务数据引用（${blockers.join("、")}），为避免连带删除这些数据，暂不能移除记录；请先解除对应绑定、取消共享或任务关联，并等待或取消未结束的指令`,
-      );
+      throw new OrcaPluginError(409, "node_in_use", nodeInUseMessage(blockers));
     }
 
     const deleted = await tx.$executeRaw`
@@ -503,6 +497,17 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
       WHERE "id" = ${nodeId} AND "enabled" = 0
         AND NOT EXISTS (SELECT 1 FROM "OrcaCommand" c WHERE c."nodeId" = ${nodeId} AND c."status" IN ('QUEUED', 'CLAIMED', 'RUNNING'))
         AND NOT EXISTS (SELECT 1 FROM "OrcaTaskLink" l WHERE l."commandId" IN (SELECT "id" FROM "OrcaCommand" WHERE "nodeId" = ${nodeId}))
+        AND NOT EXISTS (
+          SELECT 1 FROM "ProjectOrcaBinding" b
+          JOIN "OrcaHostSetup" s ON s."id" = b."defaultHostSetupId"
+          JOIN "OrcaInstance" i ON i."id" = s."instanceId"
+          WHERE i."nodeId" = ${nodeId} OR i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "TaskOrcaRun" t
+          WHERE EXISTS (SELECT 1 FROM "OrcaHostSetup" s JOIN "OrcaInstance" i ON s."instanceId" = i."id" WHERE s."id" = t."targetHostSetupId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
+            OR EXISTS (SELECT 1 FROM "OrcaInstance" i WHERE i."id" = t."targetInstanceId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
+        )
         AND NOT EXISTS (
           SELECT 1 FROM "OrcaHost" h WHERE h."nodeId" = ${nodeId} AND (
             EXISTS (SELECT 1 FROM "OrcaRepo" r WHERE r."hostId" = h."id" AND (
@@ -522,30 +527,27 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
           )
         )`;
     if (deleted !== 1) {
-      const freshRefs = await collectRevokedNodeRemovalRefs(tx, nodeId);
-      const freshBlockers = await collectBlockers(freshRefs);
+      const freshBlockers = await collectRevokedNodeBlockers(tx, nodeId);
       throw new OrcaPluginError(
         409,
         "node_in_use",
-        freshBlockers.length
-          ? `该节点仍被 OA 业务数据引用（${freshBlockers.join("、")}），为避免连带删除这些数据，暂不能移除记录；请先解除对应绑定、取消共享或任务关联，并等待或取消未结束的指令`
-          : "节点状态已变化，请刷新后重试",
+        freshBlockers.length ? nodeInUseMessage(freshBlockers) : "节点状态已变化，请刷新后重试",
       );
     }
 
     await tx.orcaBridgePairToken.updateMany({ where: { consumedNodeId: nodeId }, data: { consumedNodeId: null } });
-    if (refs.synthInstanceIds.length) {
-      await tx.orcaInstance.deleteMany({ where: { id: { in: refs.synthInstanceIds } } });
+    for (const ids of chunkList(refs.synthInstanceIds, REMOVAL_CHUNK_SIZE)) {
+      await tx.orcaInstance.deleteMany({ where: { id: { in: ids } } });
     }
     await tx.orcaInstance.updateMany({ where: { nodeId }, data: { nodeId: null } });
-    if (refs.hostIds.length) {
-      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: refs.hostIds } }, data: { legacyHostId: null } });
+    for (const ids of chunkList(refs.hostIds, REMOVAL_CHUNK_SIZE)) {
+      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: ids } }, data: { legacyHostId: null } });
     }
-    if (refs.repoIds.length) {
-      await tx.orcaHostSetup.updateMany({ where: { legacyRepoId: { in: refs.repoIds } }, data: { legacyRepoId: null } });
+    for (const ids of chunkList(refs.repoIds, REMOVAL_CHUNK_SIZE)) {
+      await tx.orcaHostSetup.updateMany({ where: { legacyRepoId: { in: ids } }, data: { legacyRepoId: null } });
     }
-    if (refs.virtualUserIds.length) {
-      await tx.user.updateMany({ where: { id: { in: refs.virtualUserIds } }, data: { active: false } });
+    for (const ids of chunkList(refs.virtualUserIds, REMOVAL_CHUNK_SIZE)) {
+      await tx.user.updateMany({ where: { id: { in: ids } }, data: { active: false } });
     }
 
     await audit(tx, {
