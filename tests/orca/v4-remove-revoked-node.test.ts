@@ -9,7 +9,10 @@ import type { CurrentUser } from "@/lib/auth/dal";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { removeRevokedBridgeNode } from "@/lib/orca/bridge";
-import { updateProjectBindingPolicy } from "@/lib/orca/service";
+import { bindRepoToProject, updateProjectBindingPolicy } from "@/lib/orca/service";
+import { bindLogicalProject } from "@/lib/orca/v3/write-actions";
+import { moveRepo } from "@/lib/orca/v3/legacy-fold";
+import { reconcileAndPersistProjects } from "@/lib/orca/v3/projects";
 import { withOrcaWriteTransaction } from "@/lib/orca/v3/tx";
 import { setSessionSharedProject } from "@/lib/orca/service";
 import { OrcaPluginError } from "@/lib/orca/guard";
@@ -957,5 +960,508 @@ d.close();`;
     const elapsed = await volumeRemovalCase(1500);
     console.log(`[v4-remove-revoked-node] 1500 会话体积移除耗时 ${elapsed}ms`);
   });
-});
+  async function createSetupOnInstance(instanceId: string, tag: string, orcaProjectId?: string) {
+    return db.orcaHostSetup.create({
+      data: {
+        instanceId,
+        orcaRepoId: `setup-${tag}-${suffix}`,
+        displayName: `Setup-${tag}-${suffix}`,
+        kind: "git",
+        ...(orcaProjectId ? { projectId: orcaProjectId } : {}),
+      },
+    });
+  }
 
+  it("脱管实例的检出不可新绑定：三入口均 409 host_setup_unmanaged，沿用旧值仍可改其他字段", async () => {
+    const tag = "unmanaged";
+    const keeper = await createNode(`${tag}-k`, true);
+    const keeperAssets = await createCoreAssets(keeper.id, `${tag}-k`);
+    const revoked = await createNode(`${tag}-r`, false);
+    await createCoreAssets(revoked.id, tag);
+    const { instance, setup } = await createSynthSetup(revoked.id, tag, "real");
+    await removeRevokedBridgeNode(db, admin, revoked.id);
+    const instAfter = await db.orcaInstance.findUniqueOrThrow({ where: { id: instance.id } });
+    assert.equal(instAfter.nodeId, null, "真实实例在节点移除后脱管");
+    assert.ok(await db.orcaHostSetup.findUnique({ where: { id: setup.id } }), "真实实例的检出存活");
+
+    const { project } = await createProjectAndTask(tag);
+    const binding = await db.projectOrcaBinding.create({
+      data: { projectId: project.id, repoId: keeperAssets.repo.id, isPrimary: true },
+    });
+    const err1 = await expectPluginError(
+      updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: keeperAssets.repo.id, defaultHostSetupId: setup.id }),
+      409,
+      "host_setup_unmanaged",
+    );
+    assert.match(err1.message, /脱管/);
+    assert.equal((await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } })).defaultHostSetupId, null);
+
+    const repo2 = await db.orcaRepo.create({
+      data: { repoKey: `${keeper.id}:repo2-${tag}`, hostId: keeperAssets.host.id, orcaRepoId: `repo2-${tag}-${suffix}`, displayName: `Repo2-${tag}` },
+    });
+    await expectPluginError(
+      bindRepoToProject(db, admin, { projectId: project.id, repoId: repo2.id, defaultHostSetupId: setup.id }),
+      409,
+      "host_setup_unmanaged",
+    );
+    assert.equal(await db.projectOrcaBinding.count({ where: { repoId: repo2.id } }), 0);
+
+    const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
+    await db.orcaHostSetup.update({ where: { id: setup.id }, data: { projectId: op.id } });
+    const { project: project2 } = await createProjectAndTask(`${tag}-2`);
+    await expectPluginError(
+      bindLogicalProject(db, admin, op.id, { mode: "bind", oaProjectId: project2.id, defaultHostSetupId: setup.id, workMode: "WORKER_DIRECT" }),
+      409,
+      "host_setup_unmanaged",
+    );
+    assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project2.id } }), 0);
+
+    // 沿用既有值（不重新传入 defaultHostSetupId）：其他策略字段仍可编辑
+    await db.projectOrcaBinding.update({ where: { id: binding.id }, data: { defaultHostSetupId: setup.id } });
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: keeperAssets.repo.id, enableQaReview: false });
+    const kept = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    assert.equal(kept.enableQaReview, false);
+    assert.equal(kept.defaultHostSetupId, setup.id);
+    await db.projectOrcaBinding.update({ where: { id: binding.id }, data: { defaultHostSetupId: null } });
+  });
+
+  it("PINNED 受管判据：peer-view 检出 PINNED 绑定被拒、AUTO 接受，切到 PINNED 同样被拒", async () => {
+    const tag = "pinned-crit";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const { setup } = await createSynthSetup(node.id, tag, "peer");
+    const { project } = await createProjectAndTask(tag);
+
+    await expectPluginError(
+      bindRepoToProject(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: setup.id, hostPolicy: "PINNED" }),
+      409,
+      "host_setup_unmanaged",
+    );
+    assert.equal(await db.projectOrcaBinding.count({ where: { repoId: assets.repo.id } }), 0);
+
+    const bound = await bindRepoToProject(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: setup.id, hostPolicy: "AUTO" });
+    assert.ok(bound.id);
+    const binding = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: project.id, repoId: assets.repo.id } });
+    assert.equal(binding.defaultHostSetupId, setup.id);
+    assert.equal(binding.hostPolicy, "AUTO");
+
+    await expectPluginError(
+      updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, hostPolicy: "PINNED" }),
+      409,
+      "host_setup_unmanaged",
+    );
+    assert.equal((await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } })).hostPolicy, "AUTO");
+  });
+
+  it("真实实例 PINNED 默认检出策略更新与移除节点并发：结果必居其一，绝不脱管", async () => {
+    async function runAfterHops<T>(fn: () => Promise<T>, hops: number): Promise<T> {
+      for (let hop = 0; hop < hops; hop += 1) {
+        if (hop % 2 === 0) await Promise.resolve();
+        else await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return fn();
+    }
+    async function settle<T>(p: Promise<T>) {
+      try {
+        return { ok: true as const, value: await p };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    }
+
+    let policyWon = 0;
+    let removeWon = 0;
+    for (let i = 0; i < 32; i += 1) {
+      const tag = `pinrace-${i}`;
+      const keeper = await createNode(`${tag}-k`, true);
+      const keeperAssets = await createCoreAssets(keeper.id, `${tag}-k`);
+      const node = await createNode(tag, true);
+      await createCoreAssets(node.id, tag);
+      const orcaProject = await db.orcaProject.create({
+        data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` },
+      });
+      const { instance, setup } = await createSynthSetup(node.id, tag, "real", orcaProject.id);
+      const { project } = await createProjectAndTask(tag);
+      const binding = await db.projectOrcaBinding.create({
+        data: { projectId: project.id, repoId: keeperAssets.repo.id, isPrimary: true, orcaProjectRefId: orcaProject.id },
+      });
+
+      const policy = () =>
+        runAfterHops(
+          () =>
+            updateProjectBindingPolicy(db, admin, {
+              projectId: project.id,
+              repoId: keeperAssets.repo.id,
+              defaultHostSetupId: setup.id,
+              hostPolicy: "PINNED",
+            }),
+          i % 4,
+        );
+      const remove = () =>
+        runAfterHops(async () => {
+          await db.orcaBridgeNode.update({ where: { id: node.id }, data: { enabled: false } });
+          await removeRevokedBridgeNode(db, admin, node.id);
+        }, (i + 2) % 4);
+      const [pr, rr] = await Promise.all([settle(policy()), settle(remove())]);
+
+      const after = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+      if (pr.ok) {
+        policyWon += 1;
+        assert.ok(!rr.ok, "策略成功后移除必须被拒绝");
+        assert.ok(rr.error instanceof OrcaPluginError && rr.error.status === 409 && rr.error.code === "node_in_use");
+        assert.equal(after.defaultHostSetupId, setup.id);
+        const inst = await db.orcaInstance.findUniqueOrThrow({ where: { id: instance.id } });
+        assert.equal(inst.nodeId, node.id, "策略成功后实例绝不脱管");
+        // 回合收尾：恢复节点可用（移除已被守卫拒绝，实例从未脱管）
+        await db.orcaBridgeNode.update({ where: { id: node.id }, data: { enabled: true } });
+      } else {
+        removeWon += 1;
+        assert.ok(pr.error instanceof OrcaPluginError && pr.error.status === 409, `策略失败应为 409，实际 ${String(pr.error)}`);
+        assert.ok(
+          ["host_setup_node_revoked", "host_setup_unmanaged"].includes((pr.error as OrcaPluginError).code),
+          `策略失败码非法: ${(pr.error as OrcaPluginError).code}`,
+        );
+        assert.ok(rr.ok, `策略被拒时移除必须成功: ${rr.ok ? "" : String(rr.error)}`);
+        assert.equal(after.defaultHostSetupId, null);
+      }
+    }
+    console.log(`[v4-remove-revoked-node] PINNED 真实实例竞争：策略胜 ${policyWon}，移除胜 ${removeWon}`);
+    assert.equal(policyWon + removeWon, 32);
+  });
+
+  function zeroFoldResult() {
+    return {
+      instancesCreated: 0,
+      hostsFolded: 0,
+      reposMoved: 0,
+      botsMoved: 0,
+      bindingsMoved: 0,
+      sessionsMerged: 0,
+      sessionsReparented: 0,
+      peerLinksUpserted: 0,
+      peerViewInstances: 0,
+    };
+  }
+
+  async function setupMoveRepoFixture(tag: string, authorityOnRevokedNode: boolean) {
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const lr = await db.orcaRepo.create({
+      data: { repoKey: `${node.id}:lr-${tag}`, hostId: assets.host.id, orcaRepoId: `lr-${tag}-${suffix}`, displayName: `LR-${tag}` },
+    });
+    const er = assets.repo;
+    const authorityNode = authorityOnRevokedNode ? await createNode(`${tag}-auth`, false) : node;
+    if (authorityOnRevokedNode) await createCoreAssets(authorityNode.id, `${tag}-auth`);
+    const { setup: shadow } = await createSynthSetup(node.id, `${tag}-sh`, "legacy");
+    const { setup: authority } = await createSynthSetup(authorityNode.id, `${tag}-au`, "real");
+    await db.orcaHostSetup.update({ where: { id: shadow.id }, data: { legacyRepoId: er.id } });
+    await db.orcaHostSetup.update({ where: { id: authority.id }, data: { legacyRepoId: lr.id } });
+    const { project } = await createProjectAndTask(tag);
+    return { node, assets, er, lr, shadow, authority, project };
+  }
+
+  it("moveRepo 重指默认检出：权威可绑定则改指、撤销则置空、无关默认不受影响", async () => {
+    // (a) 权威检出可绑定 → 重指
+    const fa = await setupMoveRepoFixture("mvrepo-a", false);
+    const bindingA = await db.projectOrcaBinding.create({
+      data: { projectId: fa.project.id, repoId: fa.er.id, isPrimary: true, defaultHostSetupId: fa.shadow.id },
+    });
+    await moveRepo(db, { id: fa.er.id, orcaRepoId: fa.er.orcaRepoId }, { id: fa.lr.id }, zeroFoldResult());
+    const afterA = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: bindingA.id } });
+    assert.equal(afterA.repoId, fa.lr.id);
+    assert.equal(afterA.defaultHostSetupId, fa.authority.id, "默认检出应重指到权威检出");
+    assert.equal(await db.orcaHostSetup.count({ where: { legacyRepoId: fa.er.id } }), 0, "影子检出一并删除");
+    assert.equal(await db.orcaRepo.findUnique({ where: { id: fa.er.id } }), null);
+
+    // (b) 权威检出位于撤销节点 → 置空而非悬空
+    const fb = await setupMoveRepoFixture("mvrepo-b", true);
+    const bindingB = await db.projectOrcaBinding.create({
+      data: { projectId: fb.project.id, repoId: fb.er.id, isPrimary: true, defaultHostSetupId: fb.shadow.id },
+    });
+    await moveRepo(db, { id: fb.er.id, orcaRepoId: fb.er.orcaRepoId }, { id: fb.lr.id }, zeroFoldResult());
+    const afterB = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: bindingB.id } });
+    assert.equal(afterB.defaultHostSetupId, null, "撤销节点上的权威检出不可继承");
+    assert.equal(await db.orcaHostSetup.count({ where: { id: fb.shadow.id } }), 0);
+
+    // (c) 默认检出指向其他检出 → 不受影响
+    const fc = await setupMoveRepoFixture("mvrepo-c", false);
+    const otherNode = await createNode("mvrepo-c-other", true);
+    await createCoreAssets(otherNode.id, "mvrepo-c-other");
+    const { setup: otherSetup } = await createSynthSetup(otherNode.id, "mvrepo-c-o", "real");
+    const bindingC = await db.projectOrcaBinding.create({
+      data: { projectId: fc.project.id, repoId: fc.er.id, isPrimary: true, defaultHostSetupId: otherSetup.id },
+    });
+    await moveRepo(db, { id: fc.er.id, orcaRepoId: fc.er.orcaRepoId }, { id: fc.lr.id }, zeroFoldResult());
+    const afterC = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: bindingC.id } });
+    assert.equal(afterC.defaultHostSetupId, otherSetup.id, "指向其他检出的默认不受影响");
+    assert.equal(afterC.repoId, fc.lr.id);
+  });
+
+  it("moveRepo 与撤销并移除权威节点并发：默认检出永不悬空、属主节点必存活且可用", async () => {
+    async function runAfterHops<T>(fn: () => Promise<T>, hops: number): Promise<T> {
+      for (let hop = 0; hop < hops; hop += 1) {
+        if (hop % 2 === 0) await Promise.resolve();
+        else await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return fn();
+    }
+    async function settle<T>(p: Promise<T>) {
+      try {
+        return { ok: true as const, value: await p };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    }
+
+    const trackedBindingIds: string[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      const tag = `mvrace-${i}`;
+      const fx = await setupMoveRepoFixture(tag, false);
+      const binding = await db.projectOrcaBinding.create({
+        data: { projectId: fx.project.id, repoId: fx.er.id, isPrimary: true, defaultHostSetupId: fx.shadow.id },
+      });
+      trackedBindingIds.push(binding.id);
+
+      const move = () => runAfterHops(() => moveRepo(db, { id: fx.er.id, orcaRepoId: fx.er.orcaRepoId }, { id: fx.lr.id }, zeroFoldResult()), i % 4);
+      const remove = () =>
+        runAfterHops(async () => {
+          await db.orcaBridgeNode.update({ where: { id: fx.node.id }, data: { enabled: false } });
+          await removeRevokedBridgeNode(db, admin, fx.node.id);
+        }, (i + 2) % 4);
+      const [mr, rr] = await Promise.all([settle(move()), settle(remove())]);
+      assert.ok(mr.ok, `moveRepo 本身不应失败: ${mr.ok ? "" : String(mr.error)}`);
+      if (!rr.ok) {
+        // 移除被守卫拒绝：恢复节点可用后再校验属主可用性
+        assert.ok(rr.error instanceof OrcaPluginError && (rr.error as OrcaPluginError).code === "node_in_use", `移除只应被 node_in_use 拦截: ${String(rr.error)}`);
+        await db.orcaBridgeNode.update({ where: { id: fx.node.id }, data: { enabled: true } });
+      }
+
+      const rows = await db.projectOrcaBinding.findMany({
+        where: { id: { in: trackedBindingIds }, defaultHostSetupId: { not: null } },
+        select: { id: true, defaultHostSetupId: true },
+      });
+      for (const row of rows) {
+        const setup = await db.orcaHostSetup.findUnique({ where: { id: row.defaultHostSetupId! }, include: { instance: true } });
+        assert.ok(setup, `绑定 ${row.id} 默认检出悬空`);
+        const ownerNodeId =
+          setup.instance.nodeId ??
+          (setup.instance.installationId.startsWith("legacy-node:") ? setup.instance.installationId.slice("legacy-node:".length) : null) ??
+          (setup.instance.installationId.startsWith("peer-view:") ? setup.instance.installationId.split(":")[1] : null);
+        assert.ok(ownerNodeId, `绑定 ${row.id} 默认检出属主不可解析`);
+        const owner = await db.orcaBridgeNode.findUnique({ where: { id: ownerNodeId } });
+        assert.ok(owner?.enabled, `绑定 ${row.id} 默认检出属主节点必须存在且可用`);
+      }
+    }
+  });
+
+  it("reconcile 上提为条件写入：快照后手工改默认检出不被覆盖", async () => {
+    const tag = "lift-cas";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const { instance, setup } = await createSynthSetup(node.id, tag, "real");
+    assert.ok(instance.nodeId);
+    await db.orcaHostSetup.update({ where: { id: setup.id }, data: { legacyRepoId: assets.repo.id } });
+    const manualSetup = await createSetupOnInstance(instance.id, `${tag}-manual`);
+    const { project } = await createProjectAndTask(tag);
+    const binding = await db.projectOrcaBinding.create({
+      data: { projectId: project.id, repoId: assets.repo.id, isPrimary: true, hostPolicy: "PINNED" },
+    });
+    assert.equal(binding.orcaProjectRefId, null);
+
+    let triggered = false;
+    const proxied = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "orcaHostSetup") {
+          return new Proxy(target.orcaHostSetup, {
+            get(inner, innerProp) {
+              const orig = Reflect.get(inner, innerProp);
+              if (innerProp === "findFirst") {
+                return async (...args: unknown[]) => {
+                  if (!triggered) {
+                    triggered = true;
+                    await updateProjectBindingPolicy(db, admin, {
+                      projectId: project.id,
+                      repoId: assets.repo.id,
+                      defaultHostSetupId: manualSetup.id,
+                    });
+                  }
+                  return (orig as (...a: unknown[]) => Promise<unknown>).apply(inner, args);
+                };
+              }
+              return typeof orig === "function" ? (orig as (...a: unknown[]) => unknown).bind(inner) : orig;
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    await reconcileAndPersistProjects(proxied);
+    assert.ok(triggered, "代理拦截应当触发");
+    const after = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    assert.equal(after.defaultHostSetupId, manualSetup.id, "手工设置的默认检出不得被上提覆盖");
+    await db.projectOrcaBinding.update({ where: { id: binding.id }, data: { defaultHostSetupId: null, hostPolicy: "AUTO" } });
+  });
+
+  it("reconcile 修复为 CAS 写入：快照后手工变更则跳过且不写修复审计", async () => {
+    const tag = "repair-cas";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const { instance: oldInstance, setup: setupOld } = await createSynthSetup(node.id, `${tag}-old`, "real");
+    const manualSetup = await createSetupOnInstance(oldInstance.id, `${tag}-manual`);
+    // 先跑一次 reconcile 让分组稳定（两个检出各归各的逻辑项目）
+    await reconcileAndPersistProjects(db);
+    const old = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: setupOld.id } });
+    const manual = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: manualSetup.id } });
+    assert.ok(old.projectId && manual.projectId && old.projectId !== manual.projectId, "两个检出应归属不同逻辑项目");
+
+    const { project } = await createProjectAndTask(tag);
+    const binding = await db.projectOrcaBinding.create({
+      data: {
+        projectId: project.id,
+        repoId: assets.repo.id,
+        isPrimary: true,
+        hostPolicy: "PINNED",
+        orcaProjectRefId: manual.projectId,
+        defaultHostSetupId: setupOld.id,
+      },
+    });
+
+    let triggered = false;
+    const proxied = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "orcaHostSetup") {
+          return new Proxy(target.orcaHostSetup, {
+            get(inner, innerProp) {
+              const orig = Reflect.get(inner, innerProp);
+              if (innerProp === "findUnique") {
+                return async (...args: unknown[]) => {
+                  const where = (args[0] as { where?: { id?: string } } | undefined)?.where;
+                  if (!triggered && where?.id === setupOld.id) {
+                    triggered = true;
+                    await updateProjectBindingPolicy(db, admin, {
+                      projectId: project.id,
+                      repoId: assets.repo.id,
+                      defaultHostSetupId: manualSetup.id,
+                    });
+                  }
+                  return (orig as (...a: unknown[]) => Promise<unknown>).apply(inner, args);
+                };
+              }
+              return typeof orig === "function" ? (orig as (...a: unknown[]) => unknown).bind(inner) : orig;
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    await reconcileAndPersistProjects(proxied);
+    assert.ok(triggered, "代理拦截应当触发");
+    const after = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    assert.equal(after.defaultHostSetupId, manualSetup.id, "修复不得覆盖手工变更");
+    assert.equal(after.orcaProjectRefId, manual.projectId, "CAS 跳过时归属引用也不被修复改写");
+    const repairAudit = await db.auditLog.findFirst({
+      where: { action: "repair_project_binding", entityId: binding.id },
+    });
+    assert.equal(repairAudit, null, "CAS 跳过时不写修复审计");
+    await db.projectOrcaBinding.update({ where: { id: binding.id }, data: { defaultHostSetupId: null, hostPolicy: "AUTO" } });
+  });
+
+  it("bindLogicalProject 事务内节点被撤销：整体 409 回滚且节点随后可移除", async () => {
+    for (const mode of ["bind", "create"] as const) {
+      const tag = `lp-${mode}`;
+      const node = await createNode(tag, true);
+      const assets = await createCoreAssets(node.id, tag);
+      const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
+      const { setup } = await createSynthSetup(node.id, tag, "real", op.id);
+      await db.orcaHostSetup.update({ where: { id: setup.id }, data: { legacyRepoId: assets.repo.id } });
+
+      const input =
+        mode === "bind"
+          ? { mode, oaProjectId: (await createProjectAndTask(tag)).project.id, defaultHostSetupId: setup.id, workMode: "WORKER_DIRECT" as const }
+          : { mode, newProject: { name: `LP新项目-${tag}-${suffix}` }, defaultHostSetupId: setup.id, workMode: "WORKER_DIRECT" as const };
+
+      const proxied = new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop === "$transaction") {
+            return async (fn: unknown, opts?: unknown) => {
+              await db.orcaBridgeNode.update({ where: { id: node.id }, data: { enabled: false } });
+              const real = Reflect.get(target, prop) as (f: unknown, o?: unknown) => Promise<unknown>;
+              return real.call(target, fn, opts);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      await expectPluginError(bindLogicalProject(proxied, admin, op.id, input), 409, "host_setup_node_revoked");
+      assert.equal(await db.projectOrcaBinding.count({ where: { repoId: assets.repo.id } }), 0, `${mode} 模式不得留下绑定`);
+      if (mode === "create") {
+        assert.equal(await db.project.count({ where: { name: `LP新项目-${tag}-${suffix}` } }), 0, "create 模式不得留下新项目");
+      }
+      // 节点已撤销且无任何引用：移除成功
+      await removeRevokedBridgeNode(db, admin, node.id);
+      assert.equal(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }), null);
+    }
+  });
+
+  it("bindLogicalProject 后段失败整体回滚：非法 pushRemoteName 不留绑定；正常路径仍成功", async () => {
+    const tag = "lp-rollback";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
+    const { setup } = await createSynthSetup(node.id, tag, "real", op.id);
+    await db.orcaHostSetup.update({ where: { id: setup.id }, data: { legacyRepoId: assets.repo.id } });
+    const { project } = await createProjectAndTask(tag);
+
+    await expectPluginError(
+      bindLogicalProject(db, admin, op.id, {
+        mode: "bind",
+        oaProjectId: project.id,
+        defaultHostSetupId: setup.id,
+        workMode: "WORKER_DIRECT",
+        pushRemoteName: "nonexistent-remote",
+      }),
+      400,
+      "push_remote_forbidden",
+    );
+    assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project.id, repoId: assets.repo.id } }), 0, "后段失败不得留下绑定");
+
+    const ok = await bindLogicalProject(db, admin, op.id, {
+      mode: "bind",
+      oaProjectId: project.id,
+      defaultHostSetupId: setup.id,
+      workMode: "WORKER_DIRECT",
+    });
+    assert.ok(ok);
+    const binding = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: project.id, repoId: assets.repo.id } });
+    assert.equal(binding.defaultHostSetupId, setup.id);
+    assert.equal(binding.orcaProjectRefId, op.id);
+  });
+
+  it("任务历史报告引用的会话阻断移除，删除事件后放行", async () => {
+    const tag = "evtsession";
+    const node = await createNode(tag, false);
+    const assets = await createCoreAssets(node.id, tag);
+    const keeper = await createNode(`${tag}-k`, true);
+    const keeperAssets = await createCoreAssets(keeper.id, `${tag}-k`);
+    const { project, task } = await createProjectAndTask(tag);
+    const run = await db.taskOrcaRun.create({
+      data: { taskId: task.id, projectId: project.id, targetRepoId: keeperAssets.repo.id, assignedBotId: keeperAssets.bot.id, baseBranch: "main", status: "COMPLETED" },
+    });
+    const event = await db.taskOrcaEvent.create({
+      data: { runId: run.id, kind: "bot_consult", title: "会诊报告", bodyMarkdown: "引用撤销节点会话", relatedSessionId: assets.session.id },
+    });
+
+    const err = await expectPluginError(removeRevokedBridgeNode(db, admin, node.id), 409, "node_in_use");
+    assert.match(err.message, /任务历史报告引用的会话 1 条/);
+    assert.ok(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }));
+    assert.ok(await db.orcaSession.findUnique({ where: { id: assets.session.id } }), "会话未被改动");
+
+    await db.taskOrcaEvent.delete({ where: { id: event.id } });
+    await removeRevokedBridgeNode(db, admin, node.id);
+    assert.equal(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }), null);
+  });
+
+});

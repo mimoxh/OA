@@ -264,25 +264,29 @@ function syntheticOwnerNodeId(installationId: string): string | null {
   return null;
 }
 
-/** 检出作为项目默认检出的可绑定性：missing = 检出/实例不存在或已移除；node_revoked = 归属节点已撤销或删除 */
-export async function hostSetupBindability(client: DbClient, setupId: string): Promise<"ok" | "missing" | "node_revoked"> {
+/** 检出作为项目默认检出的可绑定性：missing = 检出/实例不存在或已移除；node_revoked = 归属节点已撤销或删除；unmanaged = 实例已脱管（无有效同步节点），pinned 时还要求满足派单受管判据 */
+export async function hostSetupBindability(client: DbClient, setupId: string, opts: { pinned?: boolean } = {}): Promise<"ok" | "missing" | "node_revoked" | "unmanaged"> {
   const setup = await client.orcaHostSetup.findUnique({
     where: { id: setupId },
-    select: { id: true, removedAt: true, instance: { select: { id: true, nodeId: true, installationId: true } } },
+    select: { id: true, removedAt: true, instance: { select: { id: true, nodeId: true, installationId: true, authority: true } } },
   });
   if (!setup || setup.removedAt || !setup.instance) return "missing";
   const ownerNodeId = setup.instance.nodeId ?? syntheticOwnerNodeId(setup.instance.installationId);
-  if (!ownerNodeId) return "ok";
+  if (!ownerNodeId) return "unmanaged";
   const node = await client.orcaBridgeNode.findUnique({ where: { id: ownerNodeId }, select: { enabled: true } });
   if (!node || node.enabled !== true) return "node_revoked";
+  if (opts.pinned && !(setup.instance.authority === "bridge" && !!setup.instance.nodeId)) return "unmanaged";
   return "ok";
 }
 
 /** 可绑定性断言：不可绑定时抛出面向用户的 OrcaPluginError */
-export async function assertBindableHostSetup(client: DbClient, setupId: string): Promise<void> {
-  const state = await hostSetupBindability(client, setupId);
+export async function assertBindableHostSetup(client: DbClient, setupId: string, opts: { pinned?: boolean } = {}): Promise<void> {
+  const state = await hostSetupBindability(client, setupId, opts);
   if (state === "missing") throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
   if (state === "node_revoked") {
     throw new OrcaPluginError(409, "host_setup_node_revoked", "默认主机检出所属的同步节点已撤销或已移除，无法设为默认检出");
+  }
+  if (state === "unmanaged") {
+    throw new OrcaPluginError(409, "host_setup_unmanaged", "默认主机检出所属实例已脱管（没有有效的同步节点），无法设为默认检出");
   }
 }

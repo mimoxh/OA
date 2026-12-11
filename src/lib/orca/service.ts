@@ -972,6 +972,28 @@ const syncNewProjectSchema = z.object({
 
 export type SyncRepoToNewProjectInput = z.input<typeof syncNewProjectSchema>;
 
+/** 同步新建项目的 PMS 权限前置校验（pms:write + PMS 应用未停用）；供 bindLogicalProject 在事务外预检复用 */
+export async function assertCanSyncCreateProject(client: DbClient, user: OrcaActor): Promise<void> {
+  if (!hasPermission(user.permissions, "pms:write")) {
+    throw new OrcaPluginError(403, "forbidden", "需要 PMS 新建项目权限（pms:write）才能同步创建开发项目");
+  }
+  const disabled = await getDisabledApps(client);
+  if (disabled.has("pms")) {
+    throw new OrcaPluginError(403, "pms_disabled", "PMS 项目应用当前已停用，请先启用 PMS 后再同步创建项目");
+  }
+}
+
+/** assertCanManageTargetProject 的事务外预检封装（拒绝时的 denied 审计须落库，不能随业务事务回滚） */
+export async function assertCanManageOrcaTargetProject(
+  client: DbClient,
+  user: OrcaActor,
+  projectId: string,
+  entityType: string,
+  actionDesc: string,
+): Promise<{ id: string; code: string; name: string }> {
+  return assertCanManageTargetProject(client, user, projectId, entityType, actionDesc);
+}
+
 /** 一键将 Orca 仓库同步创建为 OA 开发项目，并原子建立仓库绑定 + 专职 Bot 装配 + 审计日志 */
 export async function syncRepoToNewProject(
   client: DbClient,
@@ -980,13 +1002,7 @@ export async function syncRepoToNewProject(
 ): Promise<{ project: { id: string; code: string; name: string }; bindingId: string; botCount: number }> {
   await assertOrcaPluginEnabled(client);
   await assertOrcaAdmin(client, user, "sync_repo_to_new_project");
-  if (!hasPermission(user.permissions, "pms:write")) {
-    throw new OrcaPluginError(403, "forbidden", "需要 PMS 新建项目权限（pms:write）才能同步创建开发项目");
-  }
-  const disabled = await getDisabledApps(client);
-  if (disabled.has("pms")) {
-    throw new OrcaPluginError(403, "pms_disabled", "PMS 项目应用当前已停用，请先启用 PMS 后再同步创建项目");
-  }
+  await assertCanSyncCreateProject(client, user);
 
   const parsed = syncNewProjectSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1021,7 +1037,7 @@ export async function syncRepoToNewProject(
   }
   const primaryBotId = v.primaryBotId && uniqueBotIds.includes(v.primaryBotId) ? v.primaryBotId : (uniqueBotIds[0] ?? null);
 
-  return client.$transaction(async (tx) => {
+  return withOrcaTransaction(client, async (tx) => {
     let code = v.code || "";
     if (code) {
       const dup = await tx.project.findUnique({ where: { code }, select: { id: true } });
@@ -1196,7 +1212,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   }
 
   return withOrcaWriteTransaction(client, async (tx) => {
-    if (v.defaultHostSetupId) await assertBindableHostSetup(tx, v.defaultHostSetupId);
+    if (v.defaultHostSetupId) await assertBindableHostSetup(tx, v.defaultHostSetupId, { pinned: (v.hostPolicy ?? "AUTO") === "PINNED" });
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
     if (isPrimary) {
@@ -1308,7 +1324,7 @@ export async function setProjectBots(client: DbClient, user: OrcaActor, rawInput
   const bots = botIds.length ? await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true, name: true } }) : [];
   if (bots.length !== botIds.length) throw new OrcaPluginError(400, "invalid_bot", "所选 Bot 包含不存在的记录");
 
-  await client.$transaction(async (tx) => {
+  await withOrcaTransaction(client, async (tx) => {
     await tx.projectOrcaBot.deleteMany({ where: { projectId, botId: { notIn: botIds } } });
     for (const botId of botIds) {
       await tx.projectOrcaBot.upsert({
@@ -1434,16 +1450,18 @@ export async function updateProjectBindingPolicy(
   }
 
   const updated = await withOrcaWriteTransaction(client, async (tx) => {
-    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true } });
+    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true } });
     if (!current) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
-    if (v.defaultHostSetupId) {
-      if (v.defaultHostSetupId !== current.defaultHostSetupId) {
-        await assertBindableHostSetup(tx, v.defaultHostSetupId);
-      } else {
-        // 既有值未变更：只要求检出行仍存在（节点已撤销时沿用旧值的其他策略修改仍可用）
-        const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
-        if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
-      }
+    const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : current.defaultHostSetupId;
+    const effectivePolicy = v.hostPolicy ?? current.hostPolicy;
+    const defaultChanges = v.defaultHostSetupId !== undefined && (v.defaultHostSetupId || null) !== current.defaultHostSetupId;
+    const switchesToPinned = effectivePolicy === "PINNED" && current.hostPolicy !== "PINNED";
+    if (effectiveDefaultSetupId && (defaultChanges || switchesToPinned)) {
+      await assertBindableHostSetup(tx, effectiveDefaultSetupId, { pinned: effectivePolicy === "PINNED" });
+    } else if (v.defaultHostSetupId) {
+      // 既有值未变更且未新切 PINNED：只要求检出行仍存在（节点已撤销时沿用旧值的其他策略修改仍可用）
+      const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
+      if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
     }
     const row = await tx.projectOrcaBinding.update({
       where: { id: existing.id },

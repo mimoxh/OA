@@ -4,6 +4,8 @@ import { audit } from "@/lib/services/notify";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, type OrcaActor } from "../guard";
 import { describeSetupRemotes } from "./canonical-remote";
 import { reconcileAndPersistProjects } from "./projects";
+import { hostSetupBindability } from "./dispatch-host";
+import { withOrcaWriteTransaction } from "./tx";
 
 function arr(raw: string | null | undefined): unknown[] {
   try {
@@ -156,7 +158,7 @@ async function upsertPeerLink(
   else await client.orcaPeerLink.create({ data: { fromInstanceId: input.fromInstanceId, environmentId: input.environmentId, ...data } });
 }
 
-async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: string }, lr: { id: string }, result: FoldLegacyResult) {
+export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: string }, lr: { id: string }, result: FoldLegacyResult) {
   const bindings = await client.projectOrcaBinding.findMany({ where: { repoId: er.id } });
   for (const b of bindings) {
     const dup = await client.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: b.projectId, repoId: lr.id } } });
@@ -170,12 +172,16 @@ async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: string }
   }
   await client.taskOrcaRun.updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
   await client.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
-  const shadowSetup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
-  const authoritySetup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id }, select: { id: true } });
-  if (shadowSetup && authoritySetup) {
-    await client.projectOrcaBinding.updateMany({ where: { defaultHostSetupId: shadowSetup.id }, data: { defaultHostSetupId: authoritySetup.id } });
-  }
-  await client.orcaHostSetup.deleteMany({ where: { legacyRepoId: er.id } });
+  // 影子检出删除与默认检出改指同事务：按条件改指（并发手工值不覆盖），权威检出不可绑定时置空，绝不留指向已删影子
+  await withOrcaWriteTransaction(client, async (tx) => {
+    const shadowSetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
+    const authoritySetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id }, select: { id: true } });
+    if (shadowSetup) {
+      const target = authoritySetup && (await hostSetupBindability(tx, authoritySetup.id)) === "ok" ? authoritySetup.id : null;
+      await tx.projectOrcaBinding.updateMany({ where: { defaultHostSetupId: shadowSetup.id }, data: { defaultHostSetupId: target } });
+    }
+    await tx.orcaHostSetup.deleteMany({ where: { legacyRepoId: er.id } });
+  });
   await client.orcaRepo.delete({ where: { id: er.id } });
   result.reposMoved++;
 }

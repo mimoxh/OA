@@ -419,7 +419,7 @@ async function collectRevokedNodeBlockers(client: DbClient, nodeId: string): Pro
   const { legacyInstId, peerPrefix } = syntheticInstanceArgs(nodeId);
   const q = (strings: TemplateStringsArray, ...params: string[]) =>
     client.$queryRaw<{ c: bigint | number }[]>(strings, ...params).then((rows) => Number(rows[0]?.c ?? 0));
-  const [bindingCount, defaultSetupCount, projectBotCount, taskRunCount, imThreadCount, sharedSessionCount, taskLinkCount, unsettledCommandCount] = await Promise.all([
+  const [bindingCount, defaultSetupCount, projectBotCount, taskRunCount, eventSessionCount, imThreadCount, sharedSessionCount, taskLinkCount, unsettledCommandCount] = await Promise.all([
     q`SELECT COUNT(*) AS c FROM "ProjectOrcaBinding" b
       WHERE EXISTS (SELECT 1 FROM "OrcaRepo" r JOIN "OrcaHost" h ON r."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND r."id" = b."repoId")
         OR EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND (o."id" = b."leadBotId" OR o."id" = b."autoPostMergeBotId"))`,
@@ -436,6 +436,7 @@ async function collectRevokedNodeBlockers(client: DbClient, nodeId: string): Pro
         OR EXISTS (SELECT 1 FROM "OrcaHostSetup" s JOIN "OrcaInstance" i ON s."instanceId" = i."id" WHERE s."id" = t."targetHostSetupId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
         OR EXISTS (SELECT 1 FROM "OrcaInstance" i WHERE i."id" = t."targetInstanceId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
         OR EXISTS (SELECT 1 FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND (s."id" = t."sourceSessionId" OR s."id" = t."planSessionId" OR s."id" = t."devSessionId" OR s."id" = t."qaSessionId"))`,
+    q`SELECT COUNT(*) AS c FROM "TaskOrcaEvent" e JOIN "OrcaSession" s ON s."id" = e."relatedSessionId" JOIN "OrcaHost" h ON h."id" = s."hostId" WHERE e."relatedSessionId" IS NOT NULL AND h."nodeId" = ${nodeId}`,
     q`SELECT COUNT(*) AS c FROM "OrcaImThreadBinding" x
       WHERE EXISTS (SELECT 1 FROM "OrcaBot" o JOIN "OrcaHost" h ON o."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND o."id" = x."orcaBotId")
         OR EXISTS (SELECT 1 FROM "OrcaSession" s JOIN "OrcaHost" h ON s."hostId" = h."id" WHERE h."nodeId" = ${nodeId} AND s."id" = x."sessionId")`,
@@ -451,6 +452,7 @@ async function collectRevokedNodeBlockers(client: DbClient, nodeId: string): Pro
     defaultSetupCount ? `项目默认检出引用 ${defaultSetupCount} 个` : null,
     projectBotCount ? `项目 Bot ${projectBotCount} 个` : null,
     taskRunCount ? `任务研发记录 ${taskRunCount} 条` : null,
+    eventSessionCount ? `任务历史报告引用的会话 ${eventSessionCount} 条` : null,
     imThreadCount ? `项目群话题 ${imThreadCount} 个` : null,
     sharedSessionCount ? `已共享到项目的会话 ${sharedSessionCount} 个` : null,
     taskLinkCount ? `任务关联 ${taskLinkCount} 条` : null,
@@ -507,6 +509,12 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
           SELECT 1 FROM "TaskOrcaRun" t
           WHERE EXISTS (SELECT 1 FROM "OrcaHostSetup" s JOIN "OrcaInstance" i ON s."instanceId" = i."id" WHERE s."id" = t."targetHostSetupId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
             OR EXISTS (SELECT 1 FROM "OrcaInstance" i WHERE i."id" = t."targetInstanceId" AND (i."installationId" = ${legacyInstId} OR substr(i."installationId", 1, length(${peerPrefix})) = ${peerPrefix}))
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "TaskOrcaEvent" e
+          JOIN "OrcaSession" s ON s."id" = e."relatedSessionId"
+          JOIN "OrcaHost" h ON h."id" = s."hostId"
+          WHERE e."relatedSessionId" IS NOT NULL AND h."nodeId" = ${nodeId}
         )
         AND NOT EXISTS (
           SELECT 1 FROM "OrcaHost" h WHERE h."nodeId" = ${nodeId} AND (
