@@ -99,7 +99,7 @@ export function ChatComposer({
   const isWaitingReply = Boolean(detail.state === "working" || detail.pendingCommand);
 
   const send = () => {
-    if (!detail.canReply || !draft.trim() || pending) return;
+    if (!detail.canReply || detail.state === "closed" || !draft.trim() || pending) return;
     const msg = draft.trim();
     const taskIdsToSend = allTaskIds;
     const projToSend = projectId;
@@ -134,7 +134,7 @@ export function ChatComposer({
       >
         <span className="inline-flex items-center gap-1.5 text-ink-4">
           <Lock className="size-3.5 shrink-0" />
-          <span>{detail.state === "closed" ? "该会话已关闭，无法继续发送消息。" : "当前会话仅支持只读查阅。"}</span>
+          <span>{detail.state === "closed" ? "该话题已在 Orca 中关闭，无法继续发送消息。" : "当前会话仅支持只读查阅。"}</span>
         </span>
         {detail.state === "closed" && bots.length > 0 && (
           <NewTopicDialog

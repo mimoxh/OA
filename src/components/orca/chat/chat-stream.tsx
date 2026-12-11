@@ -4,7 +4,7 @@
  * 三栏 Bot 会话中栏（会话流 + 事项状态条 + 内嵌 compact 拍板卡 + 输入舱）。
  */
 import { useMemo, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronUp, Loader2, PanelRight } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, Loader2, Lock, PanelRight } from "lucide-react";
 import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
 import { SESSION_STATE_META, type SessionDetailDTO } from "@/lib/orca/types";
 import type { BotRow } from "@/lib/orca/v3/dto";
@@ -173,6 +173,17 @@ export function ChatStream({
         </div>
       </div>
 
+      {/* 已关闭话题顶部只读提示条 */}
+      {detail.state === "closed" && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-b border-line bg-panel-soft/60 px-3.5 py-1.5 text-[12px] text-ink-3"
+          data-orca-chat-closed-banner
+        >
+          <Lock className="size-3.5 shrink-0 text-ink-4" />
+          <span className="min-w-0 flex-1 truncate">该话题已在 Orca 中关闭，无法继续发送消息，当前仅支持只读浏览历史记录。</span>
+        </div>
+      )}
+
       {/* 事项状态条（单行紧凑提示，点击在右栏定位展开） */}
       {openItems.length > 0 && (
         <div
@@ -278,7 +289,7 @@ export function ChatStream({
               decision={activePendingItem.decision ?? { eventId: null, context: activePendingItem.waitNote ?? "", questions: [] }}
               title={activePendingItem.title}
               density="compact"
-              canAnswer
+              canAnswer={detail.state !== "closed"}
               replyState={activePendingItem.replyState ?? null}
               onSubmit={handleDecisionSubmit}
               onRefresh={onMutated}

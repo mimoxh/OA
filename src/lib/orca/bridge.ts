@@ -975,12 +975,18 @@ export async function ingestLegacyHost(
   // 3. Sessions & Entries（增量：仅当上报了 entries 时更新轮次，且绝不覆盖管理员设置的 sharedProjectId）
   for (const s of dedupeSessionsByOrcaId(h.sessions)) {
     const sessionKey = `${hostKey}:${s.orcaSessionId}`;
-    const botId = s.orcaBotId ? (botIdByOrcaId.get(s.orcaBotId) ?? null) : null;
+    let botId = s.orcaBotId ? (botIdByOrcaId.get(s.orcaBotId) ?? null) : null;
+    if (!botId && s.orcaBotId) {
+      const existingBot = await client.orcaBot.findFirst({
+        where: { hostId: hostRow.id, orcaBotId: s.orcaBotId },
+        select: { id: true },
+      });
+      botId = existingBot?.id ?? null;
+    }
     const repoId = s.orcaRepoId ? (repoIdByOrcaId.get(s.orcaRepoId) ?? null) : null;
     const cleanTitle = redactSecrets(s.title?.trim() || "未命名会话").slice(0, 300);
     const cleanAsked = redactOptional(s.lastAsked)?.slice(0, 2000) ?? null;
     const cleanSaid = redactOptional(s.lastSaid)?.slice(0, 2000) ?? null;
-    const lastActivityAt = parseDateSafe(s.lastActivityAt, now);
 
     const messageCount =
       s.messageCount !== undefined
@@ -990,18 +996,20 @@ export async function ingestLegacyHost(
           : undefined;
 
     // 防御加固：库中已是 Bot 对话 / 主页会话 / 已归属 Bot / 已有正文的行，
-    // 遇到同 orcaSessionId 的「空 workspace_agent」上报时只刷新状态与活跃时间，绝不降级身份、清空 Bot 归属或覆盖标题。
+    // 遇到同 orcaSessionId 的「空 workspace_agent」上报时只刷新状态与活跃时间，绝不降级身份、清空 Bot 归属、覆盖标题或反悔已关闭态。
     const existingRow = await client.orcaSession.findUnique({
       where: { sessionKey },
-      select: { id: true, sessionKind: true, isHomeChat: true, botId: true, messageCount: true, lastActivityAt: true },
+      select: { id: true, sessionKind: true, isHomeChat: true, botId: true, state: true, messageCount: true, lastActivityAt: true },
     });
+    const lastActivityAt = parseDateSafe(s.lastActivityAt, existingRow?.lastActivityAt ?? now);
     const cleanWorktreeName = s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null;
     const cleanBranch = s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null;
     if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
+      const nextState = existingRow.state === "closed" && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
       await client.orcaSession.update({
         where: { id: existingRow.id },
         data: {
-          state: s.state,
+          state: nextState,
           ...(repoId ? { repoId } : {}),
           ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
           ...(cleanSaid !== null ? { lastSaid: cleanSaid } : {}),
@@ -1013,11 +1021,12 @@ export async function ingestLegacyHost(
     }
 
     const identityProtectedWorkspaceAgent = existingRow && isIdentityProtectedSessionRow(existingRow) && s.sessionKind === "workspace_agent";
+    const resolvedBotId = botId ?? (s.orcaBotId === null ? null : existingRow?.botId ?? null);
     const sessionRow = identityProtectedWorkspaceAgent
       ? await client.orcaSession.update({
           where: { id: existingRow.id },
           data: {
-            state: s.state,
+            state: existingRow.state === "closed" ? "closed" : s.state,
             ...(repoId ? { repoId } : {}),
             ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
             ...(cleanBranch ? { branch: cleanBranch } : {}),
@@ -1036,7 +1045,7 @@ export async function ingestLegacyHost(
             orcaSessionId: s.orcaSessionId,
             sessionKind: s.sessionKind,
             hostId: hostRow.id,
-            botId,
+            botId: resolvedBotId,
             repoId,
             worktreeName: cleanWorktreeName,
             branch: cleanBranch,
@@ -1052,7 +1061,7 @@ export async function ingestLegacyHost(
           },
           update: {
             sessionKind: s.sessionKind,
-            botId,
+            botId: resolvedBotId,
             repoId,
             worktreeName: cleanWorktreeName,
             branch: cleanBranch,
@@ -1062,8 +1071,8 @@ export async function ingestLegacyHost(
             isHomeChat: s.isHomeChat,
             ...(messageCount !== undefined ? { messageCount } : {}),
             isPartialTail: s.isPartialTail === true,
-            lastAsked: cleanAsked,
-            lastSaid: cleanSaid,
+            ...(s.lastAsked !== undefined ? { lastAsked: cleanAsked } : {}),
+            ...(s.lastSaid !== undefined ? { lastSaid: cleanSaid } : {}),
             lastActivityAt,
           },
         });

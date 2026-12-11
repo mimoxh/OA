@@ -3,6 +3,7 @@ import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaAct
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
+import { partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
@@ -125,6 +126,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
 
 export type GetV3BotOptions = {
   items?: "open" | "closed" | "all";
+  includeClosed?: boolean;
   cursor?: string | null;
   limit?: number;
 };
@@ -137,15 +139,10 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
   const pageLimit = Math.max(1, Math.min(50, opts.limit ?? 20));
 
-  const b = await client.orcaBot.findUnique({
-    where: { id },
-    include: {
-      sessions: { orderBy: { lastActivityAt: "desc" }, take: 50 },
-    },
-  });
+  const b = await client.orcaBot.findUnique({ where: { id } });
   if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
 
-  const [instance, automations, allBotItems] = await Promise.all([
+  const [instance, automations, allBotItems, botSessions] = await Promise.all([
     b.instanceId ? client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : Promise.resolve(null),
     b.instanceId ? client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     client.orcaBotItem.findMany({
@@ -160,6 +157,21 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       include: { links: { orderBy: { position: "asc" } } },
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
       take: itemMode === "open" ? 100 : 300,
+    }),
+    client.orcaSession.findMany({
+      where: { botId: b.id },
+      orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
+      take: 600,
+      select: {
+        id: true,
+        orcaSessionId: true,
+        title: true,
+        state: true,
+        isHomeChat: true,
+        chatKind: true,
+        groupKey: true,
+        lastActivityAt: true,
+      },
     }),
   ]);
 
@@ -273,8 +285,12 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     return dto;
   });
 
-  // 群组按 groupKey 去重并排除出 topics
-  const groupRows = b.sessions.filter((s) => s.chatKind === "group" || s.groupKey);
+  // 与 listBotChats 共享同一套排序、去重与 closed 过滤口径：默认严格排除 state === "closed"
+  const chatPartitions = partitionBotSessions(botSessions);
+  const includeClosedChats = opts.includeClosed === true;
+  const groupRows = includeClosedChats ? chatPartitions.allGroupRows : chatPartitions.openGroupRows;
+  const topicRows = includeClosedChats ? chatPartitions.allTopics.slice(0, 100) : chatPartitions.openTopics.slice(0, 50);
+
   const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string }>();
   for (const s of groupRows) {
     const key = s.groupKey ?? s.orcaSessionId;
@@ -283,7 +299,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
-  const chatRow = (s: (typeof b.sessions)[number]) => ({
+  const chatRow = (s: (typeof botSessions)[number]) => ({
     id: s.id,
     orcaSessionId: s.orcaSessionId,
     title: cleanRequired(s.title),
@@ -308,11 +324,13 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     itemsByStatus,
     ...(itemMode === "closed" ? { closedItems: mappedItems } : {}),
     closedItemCount,
+    closedTopicCount: chatPartitions.closedTopicCount,
     nextItemsCursor,
     chats: {
-      home: b.sessions.filter((s) => s.isHomeChat).map(chatRow),
-      topics: b.sessions.filter((s) => !s.isHomeChat && s.chatKind !== "group" && !s.groupKey).map(chatRow),
+      home: chatPartitions.home.map(chatRow),
+      topics: topicRows.map(chatRow),
       groups: [...groupsByKey.values()],
+      closedTopicCount: chatPartitions.closedTopicCount,
     },
     automations: automations.map((a) => ({
       id: a.id,

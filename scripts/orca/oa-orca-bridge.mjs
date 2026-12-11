@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.5.0";
+export const BRIDGE_VERSION = "3.5.1";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -861,6 +861,14 @@ function normalizeSessionState(raw) {
   return "waiting";
 }
 
+function isBotChatClosed(ch) {
+  if (!ch || typeof ch !== "object") return false;
+  if (ch.closed === true || ch.isClosed === true || ch.archived === true) return true;
+  if (ch.closedAt) return true;
+  const st = String(ch.state || ch.status || "").trim().toLowerCase();
+  return st === "closed" || st === "archived";
+}
+
 function toIsoTime(v) {
   if (!v) return null;
   if (typeof v === "number") {
@@ -1158,7 +1166,7 @@ export async function collectFromOrca(options = {}, deps = {}) {
           branch: null,
           agent: typeof b.agent === "string" ? b.agent : null,
           title: sanitizeOrcaText(String(ch.title || `${botName} 对话`)).slice(0, 300),
-          state: ch.closed ? "closed" : "waiting",
+          state: isBotChatClosed(ch) ? "closed" : "waiting",
           isHomeChat: ch.home === true,
           lastAsked: ch.lastAsked ? sanitizeOrcaText(String(ch.lastAsked)).slice(0, 2000) : null,
           lastSaid: ch.lastSaid ? sanitizeOrcaText(String(ch.lastSaid)).slice(0, 2000) : null,
@@ -1180,7 +1188,7 @@ export async function collectFromOrca(options = {}, deps = {}) {
       const state = normalizeSessionState(ag.state);
       const dispatchId = typeof ag.dispatchId === "string" ? ag.dispatchId : null;
       if (existing) {
-        existing.state = state;
+        if (existing.state !== "closed") existing.state = state;
         if (!existing.orcaRepoId && repoIdFromWt) existing.orcaRepoId = repoIdFromWt;
         if (!existing.worktreeName && ag.workspace) existing.worktreeName = String(ag.workspace);
         if (lastIso > existing.lastActivityAt) existing.lastActivityAt = lastIso;
@@ -1243,7 +1251,7 @@ export async function collectFromOrca(options = {}, deps = {}) {
           record.entries = collapseEntries(readRes.result.entries);
           record.isPartialTail = Boolean(readRes.result?.limited || readRes.result?.truncated || readRes.result?.hasMore);
           record.messageCount = record.entries.filter((e) => e.kind === "message").length;
-          if (readRes.result.state) record.state = normalizeSessionState(readRes.result.state);
+          if (record.state !== "closed" && readRes.result.state) record.state = normalizeSessionState(readRes.result.state);
         }
         nextCache[cacheKey] = stamp;
       }
@@ -1908,7 +1916,7 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
         orcaBotId,
         agent: cleanV3Text(b.agent, 80),
         title: cleanV3Text(ch.title || `${botName} 对话`, 300) || `${botName} 对话`,
-        state: ch.closed ? "closed" : "waiting",
+        state: isBotChatClosed(ch) ? "closed" : "waiting",
         isHomeChat: ch.home === true,
         lastAsked: cleanV3Text(ch.lastAsked, 2000),
         lastSaid: cleanV3Text(ch.lastSaid, 2000),
@@ -2268,38 +2276,143 @@ function hashAccountKey(raw) {
   return createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
 }
 
-function extractUsageAccountKey(accountResult, key, canonicalProvider, row) {
-  const candidates = [];
-  const top = (accountResult && typeof accountResult === "object"
-    ? accountResult[key] || accountResult[canonicalProvider] || accountResult[canonicalProvider.replace(/-([a-z])/g, (_, c) => c.toUpperCase())]
-    : null);
-  if (top && typeof top === "object" && !Array.isArray(top)) {
-    if (typeof top.activeAccountId === "string") candidates.push(top.activeAccountId);
-    if (typeof top.systemDefault?.providerAccountId === "string") candidates.push(top.systemDefault.providerAccountId);
-    if (typeof top.currentAccount?.subject === "string") candidates.push(top.currentAccount.subject);
-    if (typeof top.currentAccount?.id === "string") candidates.push(top.currentAccount.id);
-    if (typeof top.systemDefault?.email === "string") candidates.push(top.systemDefault.email.toLowerCase());
-    if (typeof top.currentAccount?.email === "string") candidates.push(top.currentAccount.email.toLowerCase());
+function hashPrefixedAccountKey(prefix, domain, raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = domain === "email" ? trimmed.toLowerCase() : trimmed;
+  const h = hashAccountKey(`${domain}:${normalized}`);
+  return h ? `${prefix}:${h}` : null;
+}
+
+function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvider) {
+  const matched = [];
+  const pushUnique = (acc) => {
+    if (acc && typeof acc === "object" && !Array.isArray(acc) && !matched.includes(acc)) {
+      matched.push(acc);
+    }
+  };
+  const activeId =
+    (typeof top?.activeAccountId === "string" && top.activeAccountId.trim()) ||
+    (typeof top?.selectedAccountId === "string" && top.selectedAccountId.trim()) ||
+    null;
+
+  const topAccounts = Array.isArray(top?.accounts) ? top.accounts : [];
+  if (activeId) {
+    pushUnique(
+      topAccounts.find(
+        (a) =>
+          a &&
+          typeof a === "object" &&
+          (String(a.id || "").trim() === activeId ||
+            String(a.accountId || "").trim() === activeId ||
+            String(a.uuid || "").trim() === activeId),
+      ),
+    );
   }
-  const meta = row?.usageMetadata;
-  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
-    if (typeof meta.providerAccountId === "string") candidates.push(meta.providerAccountId);
-    if (typeof meta.accountId === "string") candidates.push(meta.accountId);
-    if (typeof meta.subject === "string") candidates.push(meta.subject);
-    if (typeof meta.email === "string") candidates.push(meta.email.toLowerCase());
+  pushUnique(
+    topAccounts.find((a) => a && typeof a === "object" && (a.active === true || a.selected === true || a.isActive === true)),
+  );
+
+  const rateLimits = accountResult?.rateLimits;
+  if (rateLimits && typeof rateLimits === "object" && !Array.isArray(rateLimits)) {
+    const seenList = new Set();
+    for (const listKey of [`${key}Accounts`, `${camelKey}Accounts`, `${camelProvider}Accounts`]) {
+      const list = rateLimits[listKey];
+      if (!Array.isArray(list) || seenList.has(list)) continue;
+      seenList.add(list);
+      pushUnique(
+        list.find((a) => a && typeof a === "object" && (a.active === true || a.selected === true || a.isActive === true)),
+      );
+      if (activeId) {
+        pushUnique(
+          list.find(
+            (a) =>
+              a &&
+              typeof a === "object" &&
+              (String(a.id || "").trim() === activeId ||
+                String(a.accountId || "").trim() === activeId ||
+                String(a.uuid || "").trim() === activeId),
+          ),
+        );
+      }
+    }
   }
-  if (row && typeof row === "object" && !Array.isArray(row)) {
-    if (typeof row.providerAccountId === "string") candidates.push(row.providerAccountId);
-    if (typeof row.accountId === "string") candidates.push(row.accountId);
-    if (typeof row.subject === "string") candidates.push(row.subject);
-    if (typeof row.email === "string") candidates.push(row.email.toLowerCase());
-    if (typeof row.accountEmail === "string") candidates.push(row.accountEmail.toLowerCase());
-  }
-  for (const c of candidates) {
-    const h = hashAccountKey(c);
-    if (h) return h;
-  }
-  return null;
+  return matched;
+}
+
+/**
+ * 提取脱敏后的 AI 提供商账号身份标识（原始邮箱与 ID 永不离开本机）：
+ * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`）：providerAccountId > subject > email(lower)；
+ * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位sha256 hex>`）：accountId / activeAccountId / currentAccount.id；
+ * - 无任何标识返回 null。
+ */
+export function extractUsageAccountKey(accountResult, key, canonicalProvider, row) {
+  const safeKey = typeof key === "string" ? key : "";
+  const safeProvider = typeof canonicalProvider === "string" ? canonicalProvider : safeKey;
+  const camelProvider = safeProvider.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  const camelKey = safeKey.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  const rawTop =
+    accountResult && typeof accountResult === "object" && !Array.isArray(accountResult)
+      ? accountResult[safeKey] || accountResult[safeProvider] || accountResult[camelProvider] || accountResult[camelKey] || null
+      : null;
+  const top = rawTop && typeof rawTop === "object" && !Array.isArray(rawTop) ? rawTop : null;
+  const meta =
+    row?.usageMetadata && typeof row.usageMetadata === "object" && !Array.isArray(row.usageMetadata)
+      ? row.usageMetadata
+      : null;
+  const activeAccounts = findActiveUsageAccounts(accountResult, top, safeKey, camelKey, camelProvider);
+
+  const firstHash = (prefix, domain, values) => {
+    for (const v of values) {
+      const h = hashPrefixedAccountKey(prefix, domain, v);
+      if (h) return h;
+    }
+    return null;
+  };
+
+  // 第一梯队 1：providerAccountId
+  const pidHash = firstHash("g", "pid", [
+    top?.systemDefault?.providerAccountId,
+    ...activeAccounts.map((a) => a?.providerAccountId),
+    meta?.providerAccountId,
+    meta?.account?.providerAccountId,
+    row?.providerAccountId,
+  ]);
+  if (pidHash) return pidHash;
+
+  // 第一梯队 2：subject
+  const subHash = firstHash("g", "sub", [
+    top?.currentAccount?.subject,
+    ...activeAccounts.map((a) => a?.subject),
+    meta?.subject,
+    meta?.account?.subject,
+    row?.subject,
+  ]);
+  if (subHash) return subHash;
+
+  // 第一梯队 3：email（trim + lowercase）
+  const emailHash = firstHash("g", "email", [
+    top?.currentAccount?.email,
+    ...activeAccounts.map((a) => a?.email),
+    top?.systemDefault?.email,
+    meta?.email,
+    meta?.account?.email,
+    row?.email,
+    row?.accountEmail,
+  ]);
+  if (emailHash) return emailHash;
+
+  // 第二梯队：仅当无任何跨机稳定身份时的本地兜底（l:<12hex>）
+  return firstHash("l", "local", [
+    row?.accountId,
+    meta?.accountId,
+    meta?.account?.id,
+    top?.activeAccountId,
+    top?.currentAccount?.id,
+    ...activeAccounts.map((a) => a?.accountId),
+    ...activeAccounts.map((a) => a?.id),
+  ]);
 }
 
 /**

@@ -16,9 +16,11 @@ import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
 import { withOrcaTransaction } from "./tx";
+import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
+export { sanitizeAccountKey } from "./usage-view";
 
 const dateish = z.union([z.string().max(80), z.number()]).nullish();
 const clean = (v: string | null | undefined) => (v ? sanitizeOrcaText(v) : v);
@@ -215,7 +217,11 @@ export const bridgeSyncV3PayloadSchema = z.object({
     status: z.enum(["ok", "unavailable"]).nullish(),
     errorKind: z.enum(["auth", "network", "unknown"]).nullish(),
     planType: z.string().max(120).nullish(),
-    accountKey: z.string().max(64).nullish(),
+    accountKey: z
+      .string()
+      .max(64)
+      .nullish()
+      .transform((v) => (v === undefined ? undefined : sanitizeAccountKey(v))),
     sessionPercent: z.number().nullish(),
     sessionResetsAt: dateish,
     sessionWindowMinutes: z.number().int().min(1).max(100_000).nullish(),
@@ -753,8 +759,24 @@ export async function ingestBridgeSyncV3(
         dispatchId: s.dispatchId ?? null,
         branch: deriveBranch({ branch: row.branch ?? s.branch ?? null }, worktree),
         title: deriveSessionTitle(s.title, { worktreeName: s.worktreeName ?? worktree?.name ?? null, botName: bot?.name ?? null, agent: s.agent ?? null, isHomeChat: s.isHomeChat }),
+        ...(s.sessionKind === "bot_chat" ? { state: s.state } : {}),
       },
     });
+    if (s.sessionKind === "bot_chat" && s.state === "closed") {
+      // 同步将同实例/同 Bot 下可能残留的同 orcaSessionId 副本行一并翻转为 closed，杜绝活跃列表串行
+      await client.orcaSession.updateMany({
+        where: {
+          orcaSessionId: s.orcaSessionId,
+          sessionKind: "bot_chat",
+          state: { not: "closed" },
+          OR: [
+            { instanceId: instance.id },
+            ...(row.botId ? [{ botId: row.botId }] : []),
+          ],
+        },
+        data: { state: "closed" },
+      });
+    }
   }
 
   if (payload.bots?.some((b) => b.items.length)) await syncBotLedRuns(client);

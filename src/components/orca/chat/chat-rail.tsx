@@ -26,6 +26,7 @@ type ClosedCache = {
   loading: boolean;
   rows: BotChatsGroupDTO["topics"];
   nextCursor: string | null;
+  loadedNonce: number;
 };
 
 function ChatItemButton({
@@ -34,6 +35,7 @@ function ChatItemButton({
   lastActivityAt,
   itemNumbers,
   selected,
+  closed = false,
   onClick,
 }: {
   title: string;
@@ -41,6 +43,7 @@ function ChatItemButton({
   lastActivityAt: string;
   itemNumbers: number[];
   selected: boolean;
+  closed?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -49,17 +52,25 @@ function ChatItemButton({
       onClick={onClick}
       className={cn(
         "oa-row-hover flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12.5px]",
-        selected ? "bg-active font-medium text-ink" : "text-ink-2 hover:text-ink",
+        selected ? "bg-active font-medium text-ink" : closed ? "text-ink-3 hover:text-ink-2" : "text-ink-2 hover:text-ink",
       )}
       data-orca-rail-chat
       data-orca-rail-chat-selected={selected ? "1" : "0"}
+      data-orca-rail-chat-closed={closed ? "1" : "0"}
     >
       {pendingDecision ? (
         <Dot color="orange" className="shrink-0" />
+      ) : closed ? (
+        <Dot color="gray" className="shrink-0" />
       ) : (
         <span className="inline-block size-[7px] shrink-0" aria-hidden />
       )}
       <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
+      {closed && (
+        <span className="shrink-0 text-[10.5px] text-ink-4" data-orca-rail-closed-badge>
+          已关闭
+        </span>
+      )}
       {itemNumbers.length > 0 && (
         <Mono className="shrink-0 text-[10.5px] text-ink-4">#{itemNumbers[0]}</Mono>
       )}
@@ -87,12 +98,22 @@ function BotGroupSection({
 }) {
   const { run } = useAction();
   const [chats, setChats] = useState<BotChatsGroupDTO | null>(null);
-  const [closed, setClosed] = useState<ClosedCache>({ open: false, loading: false, rows: [], nextCursor: null });
+  const [closed, setClosed] = useState<ClosedCache>({
+    open: false,
+    loading: false,
+    rows: [],
+    nextCursor: null,
+    loadedNonce: -1,
+  });
+  const closedOpenRef = useRef(false);
+  useEffect(() => {
+    closedOpenRef.current = closed.open;
+  }, [closed.open]);
 
   useEffect(() => {
     if (!expanded) return;
     const ctrl = new AbortController();
-    fetch(`/api/orca/bots/${encodeURIComponent(bot.id)}/chats?state=open&limit=30`, {
+    fetch(`/api/orca/bots/${encodeURIComponent(bot.id)}/chats?state=open&limit=100`, {
       cache: "no-store",
       signal: ctrl.signal,
     })
@@ -101,24 +122,53 @@ function BotGroupSection({
         if (!ctrl.signal.aborted && d) setChats(d);
       })
       .catch(() => {});
+
+    // 若已关闭话题分区当前处于展开状态，同步刷新确保新关闭的话题即时落入列表
+    if (closedOpenRef.current) {
+      fetch(`/api/orca/bots/${encodeURIComponent(bot.id)}/chats?onlyClosed=1&limit=20`, {
+        cache: "no-store",
+        signal: ctrl.signal,
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<BotChatsGroupDTO>) : null))
+        .then((d) => {
+          if (!ctrl.signal.aborted && d) {
+            setClosed((prev) => ({
+              ...prev,
+              loading: false,
+              rows: d.topics.filter((t) => t.state === "closed"),
+              nextCursor: d.nextCursor,
+              loadedNonce: refreshNonce,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => ctrl.abort();
   }, [expanded, refreshNonce, bot.id]);
 
   const loading = expanded && chats === null;
+  const openTopics = chats ? chats.topics.filter((c) => c.state !== "closed") : [];
+  const openGroups = chats ? chats.groups.filter((c) => c.state !== "closed") : [];
 
   const loadClosed = async (cursor?: string | null, append = false) => {
     setClosed((prev) => ({ ...prev, open: true, loading: true }));
     try {
-      const sp = new URLSearchParams({ state: "closed", limit: "20" });
+      const sp = new URLSearchParams({ onlyClosed: "1", limit: "20" });
       if (cursor) sp.set("cursor", cursor);
       const r = await fetch(`/api/orca/bots/${encodeURIComponent(bot.id)}/chats?${sp.toString()}`, { cache: "no-store" });
-      if (!r.ok) return;
+      if (!r.ok) {
+        setClosed((prev) => ({ ...prev, loading: false }));
+        return;
+      }
       const d = (await r.json()) as BotChatsGroupDTO;
+      const closedRows = d.topics.filter((t) => t.state === "closed");
       setClosed((prev) => ({
         open: true,
         loading: false,
-        rows: append ? [...prev.rows, ...d.topics] : d.topics,
+        rows: append ? [...prev.rows, ...closedRows] : closedRows,
         nextCursor: d.nextCursor,
+        loadedNonce: refreshNonce,
       }));
     } catch {
       setClosed((prev) => ({ ...prev, loading: false }));
@@ -128,7 +178,7 @@ function BotGroupSection({
   const toggleClosed = () => {
     if (closed.open) {
       setClosed((prev) => ({ ...prev, open: false }));
-    } else if (closed.rows.length > 0) {
+    } else if (closed.rows.length > 0 && closed.loadedNonce === refreshNonce) {
       setClosed((prev) => ({ ...prev, open: true }));
     } else {
       void loadClosed(null, false);
@@ -227,13 +277,13 @@ function BotGroupSection({
                 </div>
               )}
 
-              {/* 话题 */}
+              {/* 话题（仅展示未关闭活跃话题；已关闭话题默认折叠在底部按需展开） */}
               <div>
                 <div className="px-2 py-0.5 text-[11px] font-medium text-ink-4">话题</div>
-                {chats.topics.length === 0 ? (
+                {openTopics.length === 0 ? (
                   <div className="px-2 py-1 text-[11.5px] text-ink-4">暂无活跃话题</div>
                 ) : (
-                  chats.topics.map((c) => (
+                  openTopics.map((c) => (
                     <ChatItemButton
                       key={c.sessionId}
                       title={c.title}
@@ -256,7 +306,7 @@ function BotGroupSection({
                     >
                       {closed.open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
                       <span>
-                        已关闭 <Mono>{chats.closedTopicCount}</Mono>
+                        已关闭话题 (<Mono>{chats.closedTopicCount}</Mono>)
                       </span>
                     </button>
                     {closed.open && (
@@ -275,6 +325,7 @@ function BotGroupSection({
                             lastActivityAt={c.lastActivityAt}
                             itemNumbers={c.itemNumbers}
                             selected={selectedSessionId === c.sessionId}
+                            closed
                             onClick={() => onSelectSession(bot.id, c.sessionId)}
                           />
                         ))}
@@ -295,10 +346,10 @@ function BotGroupSection({
               </div>
 
               {/* 群组 */}
-              {chats.groups.length > 0 && (
+              {openGroups.length > 0 && (
                 <div>
                   <div className="px-2 py-0.5 text-[11px] font-medium text-ink-4">群组</div>
-                  {chats.groups.map((c) => (
+                  {openGroups.map((c) => (
                     <ChatItemButton
                       key={c.sessionId}
                       title={c.title}
@@ -438,7 +489,12 @@ export function ChatRail({
                 )}
               >
                 <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className="min-w-0 flex-1 truncate font-medium text-ink">{s.displayTitle}</span>
+                  <span className={cn("min-w-0 flex-1 truncate font-medium", s.state === "closed" ? "text-ink-3" : "text-ink")}>
+                    {s.displayTitle}
+                  </span>
+                  {s.state === "closed" && (
+                    <span className="shrink-0 text-[10.5px] text-ink-4">已关闭</span>
+                  )}
                   <Mono className="shrink-0 text-[10.5px] text-ink-4">{fmtRelative(s.lastActivityAt)}</Mono>
                 </div>
                 {s.snippet && (

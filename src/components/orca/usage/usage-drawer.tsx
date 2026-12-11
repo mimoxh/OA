@@ -7,7 +7,7 @@
  * - 未接入 / 无数据提供商折叠在底部；零邮箱、账号 ID、凭据信息。
  */
 import { useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Server } from "lucide-react";
 import type { OrcaUsageDTO } from "@/lib/orca/v3/dto";
 import { fmtRelative } from "@/lib/orca/v3/ui-shared";
 import { Dot } from "@/components/ui/badge";
@@ -184,50 +184,73 @@ export function UsageDrawer({
             {usage.providers.map((p) => (
               <div key={p.provider} className="py-3.5 first:pt-0" data-orca-usage-provider={p.provider}>
                 <div className="space-y-3">
-                  {p.accounts.map((acct, idx) => (
-                    <div key={acct.key} data-orca-usage-account={acct.key}>
-                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Dot color={thresholdColor(p.peakPercent)} />
-                          <span className="text-[13.5px] font-semibold text-ink">
-                            {p.label}
-                            {p.accounts.length > 1 && (
-                              <Mono className="ml-1 text-[11.5px] font-normal text-ink-4">#{idx + 1}</Mono>
+                  {p.accounts.map((acct, idx) => {
+                    const acctPeak = Math.max(
+                      0,
+                      ...acct.windows.map((w) => w.usedPercent),
+                      ...acct.buckets.map((b) => b.usedPercent),
+                    );
+                    return (
+                      <div key={acct.key} data-orca-usage-account={acct.key}>
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Dot color={thresholdColor(acctPeak)} />
+                            <span className="text-[13.5px] font-semibold text-ink">
+                              {p.label}
+                              {p.accounts.length > 1 && (
+                                <Mono className="ml-1 text-[11.5px] font-normal text-ink-4">#{idx + 1}</Mono>
+                              )}
+                            </span>
+                            {acct.stale && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--dot-amber)]"
+                                data-orca-usage-stale
+                              >
+                                <Dot color="orange" />
+                                数据已过期
+                              </span>
                             )}
-                          </span>
-                          {acct.stale && (
-                            <span
-                              className="inline-flex items-center gap-1 text-[11.5px] text-[var(--dot-amber)]"
-                              data-orca-usage-stale
-                            >
-                              <Dot color="orange" />
-                              数据已过期
-                            </span>
-                          )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-ink-4">
+                            {acct.planType && <span className="text-ink-3">{acct.planType}</span>}
+                            {acct.hosts.length > 1 && (
+                              <span data-orca-usage-host-count>
+                                <Mono>{acct.hosts.length}</Mono> 台主机
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-ink-4">
-                          {acct.planType && <span className="text-ink-3">{acct.planType}</span>}
-                          {acct.hosts.length > 1 && (
-                            <span data-orca-usage-host-count>
-                              <Mono>{acct.hosts.length}</Mono> 台主机
-                            </span>
-                          )}
-                        </div>
-                      </div>
 
-                      <div className="space-y-0.5 pl-4">
-                        {acct.windows.map((w) => (
-                          <UsageBarRow
-                            key={w.kind}
-                            label={WINDOW_LABELS[w.kind]}
-                            usedPercent={w.usedPercent}
-                            resetsAt={w.resetsAt}
-                          />
-                        ))}
-                        <BucketsSection buckets={acct.buckets} />
+                        {acct.hosts.length > 0 && (
+                          <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1.5 pl-4" data-orca-usage-hosts>
+                            {acct.hosts.map((host) => (
+                              <span
+                                key={host}
+                                title={host}
+                                className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-3"
+                                data-orca-usage-host={host}
+                              >
+                                <Server className="size-2.5 shrink-0 text-ink-4" />
+                                <span className="truncate">{host}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="space-y-0.5 pl-4">
+                          {acct.windows.map((w) => (
+                            <UsageBarRow
+                              key={w.kind}
+                              label={WINDOW_LABELS[w.kind]}
+                              usedPercent={w.usedPercent}
+                              resetsAt={w.resetsAt}
+                            />
+                          ))}
+                          <BucketsSection buckets={acct.buckets} />
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             ))}

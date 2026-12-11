@@ -1092,7 +1092,7 @@ export function SessionReader({
       ) : (
         <div className="flex items-center gap-1.5 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[11.5px] text-ink-4 sm:px-5" data-orca-session-readonly>
           <Lock className="size-3 shrink-0" />
-          <span>{detail.state === "closed" ? "该会话已关闭，仅支持只读回溯。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为开发任务」。"}</span>
+          <span>{detail.state === "closed" ? "该话题已在 Orca 中关闭，无法继续发送消息（仅支持只读浏览历史记录）。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为开发任务」。"}</span>
         </div>
       )}
     </div>

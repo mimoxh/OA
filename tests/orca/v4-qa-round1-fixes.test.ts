@@ -726,8 +726,8 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
         { provider: "claude", sessionPercent: 40, sessionResetsAt: sReset, weeklyPercent: 72, weeklyResetsAt: wReset, updatedAt: t1 },
         // 未在 PROVIDER_ALIASES 中的 camelCase 提供商名
         { provider: "githubCopilot", status: "ok", sessionPercent: 22, updatedAt: t2 },
-        // 仅含 sessionResetsAt 无 weeklyResetsAt：不得误合并到带 accountKey 的另一行
-        { provider: "codex", sessionPercent: 15, sessionResetsAt: sReset, updatedAt: t1 },
+        // 仅含 sessionResetsAt 但重置时间不同：不得误合并到带 accountKey 的另一行
+        { provider: "codex", sessionPercent: 15, sessionResetsAt: "2026-12-11T09:00:00.000Z", updatedAt: t1 },
       ]),
       lastInventoryAt: new Date(t1),
       lastHeartbeatAt: new Date(t1),
@@ -758,7 +758,7 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
 
       const codex = dto.providers.find((p) => p.provider === "codex");
       assert.ok(codex);
-      assert.equal(codex.accounts.length, 2, "缺少 weeklyResetsAt 的 3.2.0 行不应与带 accountKey 行误合并");
+      assert.equal(codex.accounts.length, 2, "重置时间不一致的 3.2.0 行不应与带 accountKey 行误合并");
     }
   });
 

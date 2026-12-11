@@ -95,13 +95,13 @@ describe("v4 AI 提供商用量采集与聚合（U1, U2, U3, U5）", () => {
 
     const claude = rows.find((r: { provider: string }) => r.provider === "claude");
     assert.ok(claude);
-    assert.match(claude.accountKey, /^[0-9a-f]{12}$/, "accountKey 必须是 SHA-256 前 12 位 hex");
+    assert.match(claude.accountKey, /^g:[0-9a-f]{12}$/, "含邮箱等跨机云端身份时 accountKey 必须是 g:<12位hex>");
     assert.equal(claude.planType, "max");
     assert.equal(claude.sessionPercent, 42.5);
     assert.equal(claude.weeklyPercent, 78);
 
     const codex = rows.find((r: { provider: string }) => r.provider === "codex");
-    assert.match(codex.accountKey, /^[0-9a-f]{12}$/, "来自顶层 systemDefault.email 的账号同样应生成 12 位 hex accountKey");
+    assert.match(codex.accountKey, /^g:[0-9a-f]{12}$/, "来自顶层 systemDefault.email 的账号同样应生成 g:<12位hex> accountKey");
 
     const kimi = rows.find((r: { provider: string }) => r.provider === "kimi");
     assert.equal(kimi.status, "unavailable");

@@ -484,14 +484,40 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     };
   };
 
-  // v4 进行中：活跃 Bot 会话与事项（仅管理员），点击直达 Bot 会话
-  const activeBotChats = access.admin
-    ? (await client.orcaSession.findMany({
-        where: { sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
-        include: { bot: { select: { id: true, name: true } } },
-        orderBy: { lastActivityAt: "desc" },
-        take: 15,
-      })).map((s) => ({
+  // v4 进行中：活跃 Bot 会话与事项（仅管理员），点击直达 Bot 会话；严格排除已关闭会话（含同 orcaSessionId 已关闭行）
+  const activeBotChats: {
+    sessionId: string;
+    botId: string | null;
+    botName: string | null;
+    title: string;
+    state: string;
+    lastSaid: string | null;
+    lastActivityAt: string;
+    href: string;
+  }[] = [];
+  if (access.admin) {
+    const rawActiveBotChats = await client.orcaSession.findMany({
+      where: { sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
+      include: { bot: { select: { id: true, name: true } } },
+      orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
+      take: 40,
+    });
+    const activeOrcaIds = [...new Set(rawActiveBotChats.map((s) => s.orcaSessionId))];
+    const closedOrcaIds = activeOrcaIds.length
+      ? new Set(
+          (
+            await client.orcaSession.findMany({
+              where: { sessionKind: "bot_chat", orcaSessionId: { in: activeOrcaIds }, state: "closed" },
+              select: { orcaSessionId: true },
+            })
+          ).map((r) => r.orcaSessionId),
+        )
+      : new Set<string>();
+    const seenBotChatOrcaIds = new Set<string>();
+    for (const s of rawActiveBotChats) {
+      if (closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
+      seenBotChatOrcaIds.add(s.orcaSessionId);
+      activeBotChats.push({
         sessionId: s.id,
         botId: s.botId,
         botName: s.bot ? cleanRequired(s.bot.name) : null,
@@ -500,8 +526,10 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
         lastSaid: cleanText(s.lastSaid),
         lastActivityAt: s.lastActivityAt.toISOString(),
         href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
-      }))
-    : [];
+      });
+      if (activeBotChats.length >= 15) break;
+    }
+  }
 
   const doneDispatchIds = visibleRecentDone.map((w) => w.dispatchId);
   const doneLinks = doneDispatchIds.length ? await client.orcaBotItemLink.findMany({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: { in: doneDispatchIds } }, select: { ref: true, prJson: true } }) : [];
@@ -543,6 +571,23 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
   const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
   for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
+  const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
+  const closedAgentSessionIds = resolvedAgentSessionIds.length
+    ? new Set(
+        (
+          await client.orcaSession.findMany({
+            where: { id: { in: resolvedAgentSessionIds }, state: "closed" },
+            select: { id: true },
+          })
+        ).map((r) => r.id),
+      )
+    : new Set<string>();
+  const visibleActiveAgents = closedAgentSessionIds.size
+    ? activeAgents.filter((a) => {
+        const sid = (a as { sessionId?: string | null }).sessionId;
+        return !sid || !closedAgentSessionIds.has(sid);
+      })
+    : activeAgents;
 
   const countsOut = {
     ...counts,
@@ -559,7 +604,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     activeBotChats,
     activeWorkers: visibleActiveWorkers.map(workerDto),
     recentDone: recentDoneRows,
-    activeAgents,
+    activeAgents: visibleActiveAgents,
     instances: visibleInstances.map((i) => access.admin
       ? { id: i.id, name: cleanRequired(i.name), platform: i.platform, online: online.get(i.id) === true, lastHeartbeatAt: i.lastHeartbeatAt?.toISOString() ?? null,
           orcaVersion: i.orcaVersion ?? null, bridgeVersion: i.bridgeVersion, protocolVersion: i.protocolVersion,
