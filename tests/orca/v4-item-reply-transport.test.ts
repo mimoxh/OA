@@ -163,9 +163,10 @@ describe("v4 拍板服务端校验与回写传输（D7 ~ D10, D15）", () => {
     assert.equal(out.result.requestId, "req-d7-001");
     assert.equal(out.result.item.status, "in_progress");
 
-    // 校验严格调用顺序：show -> 本机只读 bot chats 核对关闭态 -> agent send -> agent wait -> show，零 bot item set
+    // 校验严格调用顺序：show -> 本机只读 bot chats 核对关闭态（按 botName、orcaBotId 各查一次，列表里都没有该会话）-> agent send -> agent wait -> show，零 bot item set
     assert.deepEqual(calls.map((c) => `${c[0]} ${c[1]}${c[2] === "show" ? " show" : ""}`), [
       "bot item show",
+      "bot chats",
       "bot chats",
       "agent send",
       "agent wait",

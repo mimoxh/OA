@@ -217,8 +217,11 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
 const PERCENT_UNIT_RE = /%(?:25)*[0-9A-Fa-f]{2}/g;
 /** 严格单层百分号编码字节：`%XX`。 */
 const PERCENT_BYTE_RE = /%[0-9A-Fa-f]{2}/g;
-/** 严格逐层解码的轮数：覆盖 1 层、2 层（含 `%25%34%30` 这类把十六进制数字本身再编码的形态）并留一层余量。 */
-const PERCENT_DECODE_ROUNDS = 3;
+/**
+ * 严格逐层解码的安全上限：正常情况下解到不动点（某一轮不再有任何 `%XX` 可展开）即停，
+ * 该上限只用于给恶意构造的超深嵌套输入封顶（每轮线性，总耗时 ≤ 上限 × 线性）。
+ */
+const MAX_DECODE_ROUNDS = 32;
 
 /**
  * 带源码区间映射的一轮百分号解码：把 text 中每个 unitRe 命中的编码单元解码为一个字符
@@ -276,7 +279,8 @@ function collectEncodedEmailSpans(view, spans) {
 /**
  * 任意字符、任意层百分号编码的邮箱（`alice%40%65xample%2Einvalid`、双层 `alice%2540%2565xample%252Einvalid`、
  * 连十六进制数字都再编码的 `alice%25%34%30example.invalid` 等）：
- * 1. 严格逐层解码 PERCENT_DECODE_ROUNDS 轮（每轮只把 `%XX` 还原一层，并合成回到原文的区间映射），在每一轮的解码结果上跑通用邮箱候选规则；
+ * 1. 严格逐层解码直到不动点（每轮只把 `%XX` 还原一层并合成回到原文的区间映射，某一轮没有任何编码单元可展开即停，
+ *    MAX_DECODE_ROUNDS 仅作防 DoS 上限），在每一轮的解码结果上跑通用邮箱候选规则；
  * 2. 另按「编码单元」一次解到底（`%25` 任意层嵌套视为同一字符）再跑一遍，覆盖更深的 `%25` 嵌套。
  * 凡命中且区间内至少一个字符经过解码的，无任何豁免把对应的原文区间（重叠则合并）整段替换为 [REDACTED_EMAIL]。
  * 完全未编码的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）。线性时间。
@@ -285,8 +289,10 @@ function redactPercentEncodedEmails(input) {
   if (!input.includes("%")) return input;
   const spans = [];
   let view = null;
-  for (let round = 0; round < PERCENT_DECODE_ROUNDS; round++) {
+  let rounds = 0;
+  while (rounds++ < MAX_DECODE_ROUNDS) {
     view = decodePercentWithSpanMap(view ? view.text : input, view);
+    // 不动点：本轮没有任何 %XX 被展开，解码结果与上一轮完全一致
     if (!view.units) break;
     collectEncodedEmailSpans(view, spans);
   }
@@ -4644,15 +4650,18 @@ async function executeBotItemReplyV4(cmd, deps) {
   let primaryError = null;
 
   // 事项快照只给了会话 ID（没有关闭标记）时，发送前用本机只读 bot chats --all 核对：确认该会话 closed 就不发 agent send。
-  // 已向原会话发出过 requestId 的重领不核对（--retry-request 由 Orca 回放首次结果，改走 handoff 反而会重复送达）；探测失败按未关闭处理。
+  // 已向原会话发出过 requestId 的重领不核对（--retry-request 由 Orca 回放首次结果，改走 handoff 反而会重复送达）。
+  // 依次用 botName、orcaBotId 查询：某次列表里找到目标会话即按其关闭标记定论并停止；查询失败或列表里没有目标会话都继续试下一个，
+  // 全部查完仍未找到按未关闭处理。
   let chatClosedLocally = false;
   if (chatOrcaSessionId && !deliveredOk && !priorRequestId) {
-    const botKeys = [...new Set([p.botName, p.orcaBotId, p.botId].filter((v) => typeof v === "string" && v.trim() && !v.startsWith("-") && !/[\r\n\x00]/.test(v)).map((v) => v.trim()))];
+    const botKeys = [...new Set([p.botName, p.orcaBotId || p.botId].filter((v) => typeof v === "string" && v.trim() && !v.startsWith("-") && !/[\r\n\x00]/.test(v)).map((v) => v.trim()))];
     for (const botKey of botKeys) {
       const chatsRes = await deps.runOrca(["bot", "chats", "--bot", botKey, "--all", ...envArgs, "--json"], 20_000);
       if (!chatsRes.ok) continue;
       const hit = (Array.isArray(chatsRes.result?.chats) ? chatsRes.result.chats : []).find((c) => c && typeof c === "object" && (String(c.id ?? "") === chatOrcaSessionId || String(c.orcaSessionId ?? "") === chatOrcaSessionId));
-      if (hit) chatClosedLocally = isBotChatClosed(hit);
+      if (!hit) continue;
+      chatClosedLocally = isBotChatClosed(hit);
       break;
     }
   }

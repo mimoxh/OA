@@ -1883,3 +1883,137 @@ describe("[R7 Major 2] bot_item.reply：发送前核对本机会话关闭态；�
     assert.equal(retry.result.messageId, "msg_only");
   });
 });
+
+describe("[R8 Blocker] 百分号解码迭代到不动点：4 层、5 层乃至更深的逐字符编码邮箱一律脱敏", () => {
+  const outputs = (input: string) => [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)];
+  /** 逐字符编码一层：每个字符（含上一层产生的 `%` 与十六进制数字）都写成 %XX。 */
+  const encodeAll = (s: string) => [...s].map((ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`).join("");
+  const layers = (s: string, n: number) => {
+    let out = s;
+    for (let i = 0; i < n; i++) out = encodeAll(out);
+    return out;
+  };
+  const decodeOnce = (s: string) => s.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  const assertNoEmailAtAnyDepth = (out: string, label: string) => {
+    let cur = out;
+    for (let i = 0; i <= 40; i++) {
+      assert.equal(EMAIL_LIKE.test(cur), false, `${label}：第 ${i} 轮解码后残留邮箱 ${cur.slice(0, 80)}`);
+      const next = decodeOnce(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+  };
+
+  it("1 ~ 8 层：只编码 @、整串逐字符编码、夹在 URL 查询串里，全部整段替换且任意轮解码后无残留", () => {
+    resetSensitiveEmails();
+    for (let n = 1; n <= 8; n++) {
+      const cases: [string, string][] = [
+        [`alice${layers("@", n)}example.invalid`, REDACTED_EMAIL],
+        [`alice${layers("@", n)}${layers("e", n)}xample${layers(".", n)}invalid`, REDACTED_EMAIL],
+        [`https://x.example.org/r?email=alice${layers("@", n)}example.invalid&n=1`, `https://x.example.org/r?email=${REDACTED_EMAIL}&n=1`],
+        [`联系 bob${layers("@", n)}corp.example 处理`, `联系 ${REDACTED_EMAIL} 处理`],
+      ];
+      // 整串逐字符编码的长度按 3^n 增长，只测到 5 层
+      if (n <= 5) cases.push([layers("alice@example.invalid", n), REDACTED_EMAIL]);
+      for (const [input, expected] of cases) {
+        for (const out of outputs(input)) {
+          assert.equal(out, expected, `${n} 层：${input.slice(0, 60)}`);
+          assertNoEmailAtAnyDepth(out, `${n} 层`);
+        }
+      }
+    }
+  });
+
+  it("4 层、5 层逐字符编码的 @ 展开过程与任务单示例一致", () => {
+    assert.equal(layers("@", 1), "%40");
+    assert.equal(layers("@", 2), "%25%34%30");
+    assert.equal(layers("@", 4).length, 81);
+    assert.equal(layers("@", 5).length, 243);
+    for (const n of [4, 5]) {
+      let cur = layers("@", n);
+      for (let i = 0; i < n; i++) cur = decodeOnce(cur);
+      assert.equal(cur, "@");
+      assert.equal(redactEmails(`a${layers("@", n)}b.co`), REDACTED_EMAIL);
+    }
+  });
+
+  it("不含邮箱的多层编码零误伤；超深嵌套有安全上限、耗时受控", () => {
+    resetSensitiveEmails();
+    for (const input of ["hello%20world", "%E4%B8%AD%E6%96%87", "https://example.com/path?q=100%25", layers("hello world", 4), `q=${layers("%", 5)}&p=${layers("/", 4)}`, `仅 ${layers("@", 5)} 单独出现`]) {
+      for (const out of outputs(input)) assert.equal(out, input, input.slice(0, 60));
+    }
+    for (const s of [`a%${"25".repeat(40_000)}40b.co`, layers("alice@example.invalid", 7), `${"%25".repeat(20_000)}`, `x${layers("@", 9)}y.co `.repeat(3)]) {
+      const t = Date.now();
+      const out = redactSecrets(s);
+      assert.ok(Date.now() - t < 1500, `耗时受控：${s.slice(0, 16)}…（${Date.now() - t}ms）`);
+      assert.equal(typeof out, "string");
+    }
+    // %25 任意层嵌套（超过迭代上限）仍由「按编码单元一次解到底」的视图命中
+    assert.equal(redactEmails(`alice%${"25".repeat(60)}40example.invalid`), REDACTED_EMAIL);
+  });
+});
+
+describe("[R8 Major] bot_item.reply 关闭态探测：botName 列表里没有目标会话时继续按 orcaBotId 查询", () => {
+  type CliResult = { ok: boolean; result?: Record<string, unknown>; error?: string };
+  const payload = { botItemUid: "item-r8", itemNumber: 78, orcaBotId: "bot-r8", botName: "Mimo", chatOrcaSessionId: "sess-r8", expectedVersion: 3, questionEventId: "ev_r8", answerText: "【OA 拍板】采用方案 A", transport: "chat" };
+  const run = async (chatsBySelector: Record<string, CliResult>, extraPayload: Record<string, unknown> = {}) => {
+    const calls: string[][] = [];
+    const runOrca = async (args: string[]): Promise<CliResult> => {
+      calls.push(args);
+      if (args[0] === "bot" && args[1] === "item" && args[2] === "show") {
+        return { ok: true, result: { item: { uid: "item-r8", number: 78, title: "R8", status: "needs_you", version: 3, chat: "sess-r8", question: { eventId: "ev_r8", text: "拍板" } } } };
+      }
+      if (args[0] === "bot" && args[1] === "chats") return chatsBySelector[args[3]] ?? { ok: true, result: { chats: [] } };
+      if (args[0] === "agent" && args[1] === "send") return { ok: true, result: { requestId: "req-chat-r8" } };
+      if (args[0] === "orchestration" && args[1] === "send") return { ok: true, result: { requestId: "req-handoff-r8" } };
+      return { ok: true, result: {} };
+    };
+    const engine = createCommandEngine({ runOrca, exec: async () => { throw new Error("unexpected"); }, statePath: null });
+    const out = (await engine.tick({ id: "cmd-r8", commandType: "bot_item.reply", hostKind: "local", payload: { ...payload, ...extraPayload } } as never)) as { done: boolean; result: { via: string } };
+    const count = (a: string, b: string) => calls.filter((c) => c[0] === a && c[1] === b).length;
+    return { out, calls, count, selectors: calls.filter((c) => c[0] === "bot" && c[1] === "chats").map((c) => c[3]) };
+  };
+  const list = (...chats: unknown[]): CliResult => ({ ok: true, result: { chats } });
+
+  it("botName 查询成功但不含目标会话，orcaBotId 查询返回该会话且 closed / archived → 0 次 agent send、1 次 handoff", async () => {
+    for (const hit of [{ id: "sess-r8", closed: true }, { id: "sess-r8", archived: true }, { id: "sess-r8", state: "Archived" }]) {
+      for (const first of [list(), list({ id: "other-1", closed: true }, { id: "other-2" }), { ok: true, result: {} } as CliResult]) {
+        const r = await run({ Mimo: first, "bot-r8": list({ id: "other-3" }, hit) });
+        assert.deepEqual(r.selectors, ["Mimo", "bot-r8"], "第一个 selector 未命中时必须继续查第二个");
+        assert.equal(r.out.result.via, "mail");
+        assert.equal(r.count("agent", "send"), 0, "绝不向已关闭会话 agent send");
+        assert.equal(r.count("orchestration", "send"), 1);
+        const mail = r.calls.find((c) => c[0] === "orchestration") as string[];
+        assert.equal(mail[mail.indexOf("--to") + 1], "bot:bot-r8");
+        assert.equal(mail[mail.indexOf("--type") + 1], "handoff");
+      }
+    }
+  });
+
+  it("第一个 selector 就找到目标会话 → 立即按其状态定论，不再查第二个", async () => {
+    const closed = await run({ Mimo: list({ id: "sess-r8", closed: true }), "bot-r8": list({ id: "sess-r8", closed: false }) });
+    assert.deepEqual(closed.selectors, ["Mimo"]);
+    assert.equal(closed.count("agent", "send"), 0);
+    assert.equal(closed.count("orchestration", "send"), 1);
+    const open = await run({ Mimo: list({ id: "sess-r8", closed: false }), "bot-r8": list({ id: "sess-r8", closed: true }) });
+    assert.deepEqual(open.selectors, ["Mimo"]);
+    assert.equal(open.out.result.via, "chat");
+    assert.equal(open.count("agent", "send"), 1);
+    assert.equal(open.count("orchestration", "send"), 0);
+  });
+
+  it("botName 查询失败也继续查 orcaBotId；所有候选都查完仍未找到 → 按未关闭处理仍首选 agent send；botName 与 orcaBotId 相同只查一次", async () => {
+    const failedFirst = await run({ Mimo: { ok: false, error: "boom" }, "bot-r8": list({ id: "sess-r8", closed: true }) });
+    assert.deepEqual(failedFirst.selectors, ["Mimo", "bot-r8"]);
+    assert.equal(failedFirst.count("agent", "send"), 0);
+    assert.equal(failedFirst.count("orchestration", "send"), 1);
+    const none = await run({ Mimo: list({ id: "other" }), "bot-r8": list({ id: "other", closed: true }) });
+    assert.deepEqual(none.selectors, ["Mimo", "bot-r8"]);
+    assert.equal(none.out.result.via, "chat");
+    assert.equal(none.count("agent", "send"), 1);
+    assert.equal(none.count("orchestration", "send"), 0);
+    const same = await run({ "bot-r8": list({ id: "other" }) }, { botName: "bot-r8" });
+    assert.deepEqual(same.selectors, ["bot-r8"]);
+    assert.equal(same.count("agent", "send"), 1);
+  });
+});
