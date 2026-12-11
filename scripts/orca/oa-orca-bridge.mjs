@@ -128,13 +128,23 @@ const SCP_PATH_AFTER_COLON_RE = /^:(?:[/~]|\.\.?\/|[A-Za-z0-9_][A-Za-z0-9_.-]*\/
 /** 语义化版本号形态的「域名」（`1.2.3` / `1.2.3-beta.1` 的数字段开头），属于 npm 版本而非邮箱。 */
 const SEMVER_LIKE_DOMAIN_RE = /^\d+\.\d+/;
 /**
- * npm 带点号 dist-tag（`my-pkg@next.release` / `pkg@canary.experimental`）：恰好两段，首段为常见预发布 / dist-tag 词根，
- * 次段不是常见邮箱顶级域；local 部分须是合法 npm 包名（小写、不以 . / _ 开头、不含 % +）。
- * `alice@example.com`、`alice@dev.io`、`alice@dev.example.com` 均不命中，照常脱敏。
+ * npm 带点号 dist-tag 的首段词根（`next` / `beta` / `canary` / …）：仅在包安装命令上下文中用于豁免判定，
+ * 见 shouldRedactEmailCandidate；不再作为脱离上下文的放行依据。
  */
 const NPM_DIST_TAG_DOMAIN_RE =
   /^(?:next|beta|alpha|canary|rc|dev|latest|nightly|experimental|preview|stable|insiders?)\.([a-z][a-z0-9-]*)$/;
 const NPM_PACKAGE_NAME_RE = /^[a-z0-9][a-z0-9._~-]*$/;
+/**
+ * 包安装命令上下文（npm install / i / add、pnpm add / install / i / dlx、yarn add / dlx、bun add / install / i / x、
+ * npx / pnpx / bunx，允许中间夹带任意选项与前置包名参数，且命令与候选之间不得出现命令分隔符）：
+ * 只有处于该上下文时，带点号的 dist-tag（`my-pkg@next.release`）才可豁免脱敏。
+ */
+const NPM_INSTALL_CONTEXT_RE =
+  /(?:^|[\s;|&(`'"$])(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i|dlx)|yarn\s+(?:global\s+)?(?:add|dlx)|bun\s+(?:add|install|i|x)|npx|pnpx|bunx)(?:\s+[^\s;|&]+)*\s+["']?$/;
+/** 恰好两段的小写带点号域名（`next.release` / `review.ready`），配合安装上下文与词根 / 顶级域判定 dist-tag。 */
+const NPM_TWO_LABEL_DOMAIN_RE = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/;
+/** `%40`（含多重 `%25` 嵌套编码）形式的邮箱：无任何豁免，一律脱敏。 */
+const ENCODED_EMAIL_RE = /[A-Za-z0-9._+-]{1,64}%(?:25)*40(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/gi;
 const COMMON_EMAIL_TLDS = new Set(
   "com net org edu gov mil int io co ai app dev me info biz xyz tech cloud site online email mail page work team inc ltd llc invalid test example local localhost internal corp lan home cn jp kr uk de fr us ca au in ru br es it nl se ch tw hk sg eu nz be at dk fi no pl pt ie il mx ar za tr ua vn th id my ph".split(" "),
 );
@@ -149,27 +159,23 @@ let knownSensitiveEmailRe = null;
 
 /**
  * 按上下文判定邮箱候选是否需要脱敏：
+ * - 最优先：URL 查询串 `?` 与片段 `#` 中的邮箱绝不豁免（candidate 位于 scheme URL 的 `?` / `#` 之后，
+ *   或前文以 `?email=` / `&to=` / `#contact=` 之类查询参数形态结尾），一律脱敏；
  * - 放行：SSH / SCP 语法（冒号后直接跟非空白路径特征，或紧邻 ssh / scp / git clone / git remote add 等命令；
  *   仅 local 为 `git` 不足以放行，`Contact git@example.com: admin` 照常脱敏）、
- *   npm 包版本 / dist-tag（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`、`my-pkg@next.release`）、
- *   URL 路径段内的 `@`（`https://host/u/@alice.dev`、`/pkg@1.2.3/index.js`）与 URL authority 的 userinfo（`scheme://user@host`）；
- *   URL 查询串 `?` 与片段 `#` 中的邮箱绝不豁免；
+ *   npm 包版本（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`）与 URL 路径段内的 `@`（`https://host/u/@alice.dev`、
+ *   `/pkg@1.2.3/index.js`）及 URL authority 的 userinfo（`scheme://user@host`）；
+ * - npm 带点号 dist-tag（`my-pkg@next.release`）仅在包安装命令上下文（npm / pnpm / yarn / bun / npx 等
+ *   install / add / dlx / x）中放行：域名须恰好两段小写标签，且首段是常见 dist-tag 词根或次段不是常见邮箱顶级域；
+ *   脱离安装上下文（裸文本、echo 参数、URL 查询串）一律按邮箱脱敏，`npm install alice@example.com` 也照常脱敏；
  * - 其余真实标准邮箱一律脱敏，包括紧跟英文冒号 + 空格 / 标签（`alice@example.com: owner`、`foo@bar.com:123`）、
  *   中文冒号、逗号、括号、引号或换行的情形。
  */
 function shouldRedactEmailCandidate(match, domain, offset, whole) {
   const local = match.slice(0, match.indexOf("@"));
   const after = whole.slice(offset + match.length);
-  // 1. scp：冒号后紧跟路径特征
-  if (after.startsWith(":") && SCP_PATH_AFTER_COLON_RE.test(after)) return false;
   const lineStart = Math.max(whole.lastIndexOf("\n", offset - 1) + 1, offset - 400);
   const before = whole.slice(lineStart, offset);
-  // 2. 紧邻 ssh / scp / git clone / git remote add 等命令
-  if (SSH_COMMAND_PREFIX_RE.test(before)) return false;
-  // 3. npm 版本 / dist-tag：域名呈语义化版本形态、合法带点号 dist-tag，或位于 @scope/pkg@... token 内
-  if (SEMVER_LIKE_DOMAIN_RE.test(domain)) return false;
-  const distTag = NPM_DIST_TAG_DOMAIN_RE.exec(domain);
-  if (distTag && !COMMON_EMAIL_TLDS.has(distTag[1]) && NPM_PACKAGE_NAME_RE.test(local)) return false;
   const tokenStart = Math.max(
     before.lastIndexOf(" "),
     before.lastIndexOf("\t"),
@@ -181,17 +187,37 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
     before.lastIndexOf("["),
   );
   const token = before.slice(tokenStart + 1);
+  // 1. URL 查询串 / 片段中的邮箱绝不豁免：candidate 位于 URL 的 ? 或 # 之后，或前文以查询参数形态（?email= / &to= / #contact=）结尾
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s]*[?#]/.test(token)) return true;
+  if (/[?&#;][A-Za-z0-9_.\[\]%-]*=$/.test(before)) return true;
+  // 2. scp：冒号后紧跟路径特征
+  if (after.startsWith(":") && SCP_PATH_AFTER_COLON_RE.test(after)) return false;
+  // 3. 紧邻 ssh / scp / git clone / git remote add 等命令
+  if (SSH_COMMAND_PREFIX_RE.test(before)) return false;
+  // 4. npm 语义化版本形态域名、@scope/pkg@... token 内
+  if (SEMVER_LIKE_DOMAIN_RE.test(domain)) return false;
   if (/^@[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]*$/.test(token)) return false;
-  // 4. URL 路径段中的 @（不含 ? 查询串与 # 片段），或 URL authority 的 userinfo
+  // 5. npm 带点号 dist-tag：仅在包安装命令上下文中放行（两段小写标签，首段为 dist-tag 词根或次段不是常见邮箱顶级域）
+  if (
+    NPM_INSTALL_CONTEXT_RE.test(before) &&
+    NPM_PACKAGE_NAME_RE.test(local) &&
+    NPM_TWO_LABEL_DOMAIN_RE.test(domain) &&
+    (NPM_DIST_TAG_DOMAIN_RE.test(domain) || !COMMON_EMAIL_TLDS.has(domain.split(".")[1]))
+  ) {
+    return false;
+  }
+  // 6. URL 路径段中的 @（不含 ? 查询串与 # 片段），或 URL authority 的 userinfo
   if (URL_PATH_TOKEN_RE.test(token)) return false;
   if (URL_USERINFO_TOKEN_RE.test(token)) return false;
   return true;
 }
 
 function redactEmailCandidates(input) {
-  return input.replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
-    shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
-  );
+  return input
+    .replace(ENCODED_EMAIL_RE, REDACTED_EMAIL)
+    .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
+      shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
+    );
 }
 
 const QUERY_SECRET_RE = /([?&](?:token|access_token|private_token|auth_token|api_key|apikey|secret|client_secret|password)=)[^&\s"'`<>#]+/gi;
@@ -223,7 +249,7 @@ const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/;
  */
 export function redactSecrets(input) {
   if (typeof input !== "string" || !input) return input ?? "";
-  return input
+  const redacted = input
     .replace(PEM_PRIVATE_KEY_RE, REDACTED)
     .replace(AUTH_BEARER_HEADER_RE, `$1${REDACTED}`)
     .replace(BARE_BEARER_RE, `$1${REDACTED}`)
@@ -235,13 +261,13 @@ export function redactSecrets(input) {
     .replace(OA_TOKENS_RE, REDACTED)
     .replace(AUTH_SECRET_ENV_RE, `$1${REDACTED}`)
     .replace(QUERY_SECRET_RE, `$1${REDACTED}`)
-    .replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL)
-    .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) => (shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m));
+    .replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL);
+  return redactEmailCandidates(redacted);
 }
 
 /** 仅做邮箱脱敏（本机已知账号邮箱精确匹配 + 标准邮箱模式），不误伤 SSH 仓库地址与 npm scope 包名。 */
 export function redactEmails(input) {
-  if (typeof input !== "string" || !input || !input.includes("@")) return input ?? "";
+  if (typeof input !== "string" || !input || (!input.includes("@") && !/%(?:25)*40/i.test(input))) return input ?? "";
   return redactEmailCandidates(input.replace(knownSensitiveEmailRe ?? /(?!)/g, REDACTED_EMAIL));
 }
 
@@ -2505,6 +2531,9 @@ function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvide
  * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`），按来源严格分层：
  *   1) 当前显式激活 / 选中账号（`top.currentAccount`、activeAccountId / selected / active 反查到的账号）：providerAccountId > subject > email(lower)；
  *   2) 用量行自身元数据（row / usageMetadata）：providerAccountId > subject > email；
+ *      存在显式 selectedId 且无法反查时，若行元数据指向别的账号、或与 systemDefault 共享身份
+ *      （同 providerAccountId / subject / email，或账号 id 就是 systemDefault 自身），则视为冲突并跳过本层，
+ *      绝不把别的账号 / systemDefault 的云端身份错挂到显式账号上；
  *   3) `top.systemDefault`：存在显式非空 activeAccountId / selectedAccountId 时，仅当它就是 systemDefault 自身 ID 才采用，
  *      否则无论 Target 是否标注 systemDefault，都直接为该显式 ID 生成 `l:`，绝不借用 systemDefault 的 `g:`；
  *      无显式 ID 时，Target 标注为 systemDefault、无任何显式账号对象、或显式账号对象就是它本身才采用；
@@ -2555,8 +2584,38 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const explicitHash = globalIdentity(explicitAccounts);
   if (explicitHash) return explicitHash;
 
-  // 第一梯队 2：用量行自身携带的身份
-  const rowHash = globalIdentity([meta, asObj(meta?.account), row]);
+  // 第一梯队 2：用量行自身携带的身份。
+  //   存在显式 selectedId 且走到本层（即无法反查出云端身份）时做冲突检测：行元数据指向别的账号，
+  //   或与 systemDefault 共享身份（同 providerAccountId / subject / email，或账号 id 就是 systemDefault 自身），
+  //   即视为冲突并跳过 rowHash，落入后续层为该显式 ID 生成 l:，绝不错挂别的账号 / systemDefault 的 g:。
+  const rowSources = [meta, asObj(meta?.account), row];
+  let rowHash = globalIdentity(rowSources);
+  if (rowHash && selectedId) {
+    const sdIdentity = systemDefault;
+    const sdOwnId = idOf(sdIdentity);
+    const sharesSystemDefaultIdentity = (src) => {
+      if (!sdIdentity || selectedId === sdOwnId) return false;
+      const srcId = src === asObj(meta?.account) ? idOf(src) : str(src?.accountId);
+      if (srcId !== null && sdOwnId !== null && srcId === sdOwnId) return true;
+      const pidA = str(src?.providerAccountId);
+      const pidB = str(sdIdentity.providerAccountId);
+      if (pidA !== null && pidB !== null && pidA === pidB) return true;
+      const subA = str(src?.subject);
+      const subB = str(sdIdentity.subject);
+      if (subA !== null && subB !== null && subA === subB) return true;
+      const mailA = str(src?.email ?? src?.accountEmail)?.toLowerCase() ?? null;
+      const mailB = str(sdIdentity.email ?? sdIdentity.accountEmail)?.toLowerCase() ?? null;
+      if (mailA !== null && mailB !== null && mailA === mailB) return true;
+      return false;
+    };
+    const conflicted = rowSources.some((src) => {
+      if (!src) return false;
+      const srcId = src === asObj(meta?.account) ? idOf(src) : str(src.accountId);
+      if (srcId !== null && srcId !== selectedId) return true;
+      return sharesSystemDefaultIdentity(src);
+    });
+    if (conflicted) rowHash = null;
+  }
   if (rowHash) return rowHash;
 
   // 第一梯队 3：systemDefault。

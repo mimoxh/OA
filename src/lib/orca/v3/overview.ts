@@ -550,53 +550,59 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
 
   const agentWhere = access.admin ? { isArchived: false, removedAt: null } : { isArchived: false, removedAt: null, instance: { hostSetups: { some: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null } } } };
-  const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: { lastActivityAt: "desc" }, take: 200 });
-  const activeAgents: unknown[] = [];
-  for (const wt of agentWts) {
-    if (activeAgents.length >= 30) break;
-    for (const a of arr(wt.agentsJson)) {
-      const ao = readWorktreeAgent(a);
-      if (!ao || !isActiveAgentState(ao.state)) continue;
-      if (!access.admin && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
-      activeAgents.push({
-        workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,
-        agent: ao.agent, state: ao.state,
-        tool: access.admin ? ao.tool : null,
-        lastSaid: access.admin ? cleanText(ao.lastSaid) ?? null : null,
-        instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
-        orcaProjectId: wt.hostSetup?.projectId ?? null,
-        projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
-        // 先保留原始 orcaSessionId 用于关闭 / 归档过滤，过滤完成后再对非管理员脱敏置空
-        orcaSessionId: ao.orcaSessionId ?? null, sessionId: null,
-        updatedAt: wt.lastActivityAt?.toISOString() ?? wt.updatedAt.toISOString(),
-      });
-      if (activeAgents.length >= 30) break;
+  // 分批扫描工作区（每批 200 条、最多 10 批）：候选不设 30 条上限，先做关闭 / 归档过滤再计数，
+  // 避免 30 个更新的已关闭会话（残留 working 快照）把更旧的开放会话挤出 activeAgents
+  const visibleActiveAgents: unknown[] = [];
+  for (let batch = 0; batch < 10 && visibleActiveAgents.length < 30; batch++) {
+    const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
+    if (agentWts.length === 0) break;
+    const activeAgents: unknown[] = [];
+    for (const wt of agentWts) {
+      for (const a of arr(wt.agentsJson)) {
+        const ao = readWorktreeAgent(a);
+        if (!ao || !isActiveAgentState(ao.state)) continue;
+        if (!access.admin && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
+        activeAgents.push({
+          workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,
+          agent: ao.agent, state: ao.state,
+          tool: access.admin ? ao.tool : null,
+          lastSaid: access.admin ? cleanText(ao.lastSaid) ?? null : null,
+          instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
+          orcaProjectId: wt.hostSetup?.projectId ?? null,
+          projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
+          // 先保留原始 orcaSessionId 用于关闭 / 归档过滤，过滤完成后再对非管理员脱敏置空
+          orcaSessionId: ao.orcaSessionId ?? null, sessionId: null,
+          updatedAt: wt.lastActivityAt?.toISOString() ?? wt.updatedAt.toISOString(),
+        });
+      }
     }
+    const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
+    const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
+    for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
+    const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
+    // 关闭态统一走 isClosedChatState（closed / archived，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已关闭都不再计入进行中
+    const resolvedRows = resolvedAgentSessionIds.length
+      ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true } })
+      : [];
+    const agentOrcaIds = [...new Set([...resolvedRows.map((r) => r.orcaSessionId), ...agentRows.map((a) => a.orcaSessionId).filter((x): x is string => !!x)])];
+    const closedAgentOrcaIds = agentOrcaIds.length
+      ? new Set(
+          (await client.orcaSession.findMany({ where: { orcaSessionId: { in: agentOrcaIds } }, select: { orcaSessionId: true, state: true } }))
+            .filter((r) => isClosedChatState(r.state))
+            .map((r) => r.orcaSessionId),
+        )
+      : new Set<string>();
+    const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isClosedChatState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
+    for (const a of activeAgents) {
+      const row = a as { sessionId?: string | null; orcaSessionId?: string | null; state?: string | null };
+      if (isClosedChatState(row.state)) continue;
+      if (row.sessionId && closedAgentSessionIds.has(row.sessionId)) continue;
+      if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) continue;
+      visibleActiveAgents.push(a);
+      if (visibleActiveAgents.length >= 30) break;
+    }
+    if (agentWts.length < 200) break;
   }
-  const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
-  const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
-  for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
-  const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
-  // 关闭态统一走 isClosedChatState（closed / archived，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已关闭都不再计入进行中
-  const resolvedRows = resolvedAgentSessionIds.length
-    ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true } })
-    : [];
-  const agentOrcaIds = [...new Set([...resolvedRows.map((r) => r.orcaSessionId), ...agentRows.map((a) => a.orcaSessionId).filter((x): x is string => !!x)])];
-  const closedAgentOrcaIds = agentOrcaIds.length
-    ? new Set(
-        (await client.orcaSession.findMany({ where: { orcaSessionId: { in: agentOrcaIds } }, select: { orcaSessionId: true, state: true } }))
-          .filter((r) => isClosedChatState(r.state))
-          .map((r) => r.orcaSessionId),
-      )
-    : new Set<string>();
-  const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isClosedChatState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
-  const visibleActiveAgents = activeAgents.filter((a) => {
-    const row = a as { sessionId?: string | null; orcaSessionId?: string | null; state?: string | null };
-    if (isClosedChatState(row.state)) return false;
-    if (row.sessionId && closedAgentSessionIds.has(row.sessionId)) return false;
-    if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) return false;
-    return true;
-  });
   // 关闭 / 归档过滤完成之后才对非管理员脱敏：普通成员看不到 orcaSessionId 与会话行 id
   if (!access.admin) {
     for (const a of visibleActiveAgents) {
