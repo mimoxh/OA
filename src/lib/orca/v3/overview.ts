@@ -2,7 +2,6 @@
 import type { DbClient } from "@/lib/db";
 import {
   assertOrcaPluginEnabled,
-  assertOrcaMemberView,
   canApproveOrMergeOrcaTask,
   hasPmsView,
   isPmsAppEnabled,
@@ -10,7 +9,7 @@ import {
 } from "@/lib/orca/guard";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
-import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
+import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
@@ -114,8 +113,8 @@ export async function computeOrcaCounts(client: DbClient, now = new Date()): Pro
 }
 
 export async function computeOrcaCountsForMember(client: DbClient, access: Awaited<ReturnType<typeof resolveV3Access>>, now = new Date()): Promise<OrcaOverviewCountsDTO> {
-  const orcaIds = [...(access.orcaProjectIds ?? [])];
-  const projectIds = [...(access.projectIds ?? [])];
+  const orcaIds = [...(access.orcaProjectIds)];
+  const projectIds = [...(access.projectIds)];
   const setups = await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } });
   const instanceIds = [...new Set(setups.map((s) => s.instanceId))];
   const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds }, authority: "bridge" } });
@@ -139,13 +138,84 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
   };
 }
 
+
+/** v5 并集计数：所有权范围（自有实例 / 可用 Bot）∪ 成员规则范围，按实体去重，绝不计入两者之外的行。 */
+async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = new Date()): Promise<OrcaOverviewCountsDTO> {
+  const orcaIds = [...access.orcaProjectIds];
+  const projectIds = [...access.projectIds];
+  const memberSetups = orcaIds.length
+    ? await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } })
+    : [];
+  const memberInstanceIds = new Set(memberSetups.map((x) => x.instanceId));
+  const allInstanceIds = new Set([...access.scope.ownedInstanceIds, ...memberInstanceIds]);
+  const instances = allInstanceIds.size
+    ? await client.orcaInstance.findMany({ where: { id: { in: [...allInstanceIds] }, authority: "bridge" } })
+    : [];
+  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const onlineIds = new Set(instances.filter((i) => isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)).map((i) => i.id));
+  // 离线配对仅统计自有实例发出的链路
+  const peerLinks = access.scope.ownedInstanceIds.size
+    ? await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: [...access.scope.ownedInstanceIds] } } })
+    : [];
+  const deadPeerLinks = peerLinks.filter((l) => !l.reachable && (!l.peerInstanceId || !onlineIds.has(l.peerInstanceId))).length;
+
+  // 逻辑项目：所有规则（仅自有实例上的 setup 参与跨机判定）∪ 成员规则（沿用成员口径），按项目去重
+  const ownedProjects = access.ownedOrcaProjectIds.size
+    ? await client.orcaProject.findMany({
+        where: { id: { in: [...access.ownedOrcaProjectIds] } },
+        include: { hostSetups: { where: { removedAt: null, instanceId: { in: [...access.scope.ownedInstanceIds] } }, select: { instanceId: true } } },
+      })
+    : [];
+  const memberProjects = orcaIds.length
+    ? await client.orcaProject.findMany({ where: { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } })
+    : [];
+  const projectIdSet = new Set<string>();
+  let crossMachine = 0;
+  for (const pr of ownedProjects) {
+    projectIdSet.add(pr.id);
+    if (new Set(pr.hostSetups.map((x) => x.instanceId)).size > 1) crossMachine++;
+  }
+  for (const pr of memberProjects) {
+    if (projectIdSet.has(pr.id)) continue;
+    projectIdSet.add(pr.id);
+    if (new Set(pr.hostSetups.map((x) => x.instanceId)).size > 1) crossMachine++;
+  }
+
+  const botMounts = projectIds.length ? await client.projectOrcaBot.findMany({ where: { projectId: { in: projectIds } }, select: { botId: true } }) : [];
+  const botIdSet = new Set([...access.scope.botIds, ...botMounts.map((b) => b.botId)]);
+
+  const workers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } }, take: 500 });
+  const visibleWorkers = await filterVisibleWorkers(client, access, workers);
+
+  // 会话：自有主机 / 可用 Bot 的会话 ∪ 共享到成员可见项目的会话，按 orcaSessionId 去重
+  const sessionWhere: Record<string, unknown>[] = [];
+  if (access.scope.ownedHostIds.size) sessionWhere.push({ hostId: { in: [...access.scope.ownedHostIds] } });
+  if (access.scope.botIds.size) sessionWhere.push({ botId: { in: [...access.scope.botIds] } });
+  if (projectIds.length) sessionWhere.push({ sharedProjectId: { in: projectIds } });
+  const sessionRows = sessionWhere.length
+    ? await client.orcaSession.findMany({ where: { OR: sessionWhere }, select: { orcaSessionId: true } })
+    : [];
+
+  return {
+    instancesOnline: onlineIds.size,
+    instancesTotal: instances.length,
+    deadPeerLinks,
+    projects: projectIdSet.size,
+    crossMachineProjects: crossMachine,
+    bots: botIdSet.size,
+    runningWorkers: visibleWorkers.length,
+    sessions: new Set(sessionRows.map((x) => x.orcaSessionId)).size,
+  };
+}
+
 export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaMemberView(client, user, "v3_overview");
   const access = await resolveV3Access(client, user);
   const now = new Date();
-  const counts = access.admin ? await computeOrcaCounts(client, now) : await computeOrcaCountsForMember(client, access, now);
+  const counts = await computeOrcaCountsUnion(client, access, now);
   const instances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, orderBy: { name: "asc" } });
+  const ownsInst = (id: string | null | undefined) => ownsInstance(access, id);
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const online = new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)]));
@@ -316,7 +386,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
                 }
               : {}),
           },
-          ...(linkedItem && access.admin
+          ...(linkedItem && canUseBot(access, linkedItem.botId)
             ? {
                 botItem: {
                   botId: linkedItem.botId,
@@ -384,13 +454,9 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
 
   // 2) 独立 Bot 事项待拍板（已与可见 OA 任务合并的跳过，避免重复）
-  const visibleBotIds = access.admin
-    ? null
-    : new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] } }, select: { botId: true } })).map((x) => x.botId));
-  const memberItemRuns = access.admin
-    ? []
-    : await client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
-  const linkedItemUids = access.admin ? null : new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
+  const visibleBotIds = new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...access.projectIds] } }, select: { botId: true } })).map((x) => x.botId));
+  const memberItemRuns = await client.taskOrcaRun.findMany({ where: { projectId: { in: [...access.projectIds] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
+  const linkedItemUids = new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
   const memberTaskByItemUid = new Map(memberItemRuns.filter((r) => r.botItemUid).map((r) => [r.botItemUid!, r.taskId]));
 
   for (const it of needsItems) {
@@ -399,8 +465,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
     const lightTask = taskLinkByUid.get(it.uid) ?? (chatSessionId ? taskLinkBySession.get(chatSessionId) : undefined);
 
-    if (!access.admin) {
-      const hasRunLink = visibleBotIds?.has(it.botId) && linkedItemUids?.has(it.uid);
+    if (!canUseBot(access, it.botId)) {
+      const hasRunLink = visibleBotIds.has(it.botId) && linkedItemUids.has(it.uid);
       const hasLightLink = !!lightTask;
       if (!hasRunLink && !hasLightLink) continue;
     }
@@ -409,7 +475,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const replyState = replyStates.get(key) ?? null;
     const memberTaskId = memberTaskByItemUid.get(it.uid) ?? lightTask?.taskId ?? null;
     // 成员模式下深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
-    const href = access.admin
+    const href = canUseBot(access, it.botId)
       ? chatSessionId
         ? `/orca?tab=bots&bot=${it.botId}&session=${chatSessionId}&item=${encodeURIComponent(it.uid)}`
         : `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`
@@ -433,7 +499,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
         version: it.version,
         decision,
         replyState,
-        chatSessionId: access.admin ? chatSessionId : null,
+        chatSessionId: canUseBot(access, it.botId) ? chatSessionId : null,
         questions: decisionToLegacyQuestions(decision),
       },
       ...(lightTask ? { linkedTask: { taskId: lightTask.taskId, taskCode: lightTask.taskCode, href: `/pms/tasks/${lightTask.taskId}`, canDecide: lightTask.canDecide } } : {}),
@@ -447,12 +513,11 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const recentDone = await client.orcaWorker.findMany({ where: { settledAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, orderBy: { settledAt: "desc" }, take: 30 });
   const visibleActiveWorkers = await filterVisibleWorkers(client, access, activeWorkers);
   const visibleRecentDone = await filterVisibleWorkers(client, access, recentDone);
-  let visibleInstances = instances;
-  if (!access.admin) {
-    const visibleSetups = await client.orcaHostSetup.findMany({ where: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null }, select: { instanceId: true } });
-    const ids = new Set(visibleSetups.map((s) => s.instanceId));
-    visibleInstances = instances.filter((i) => ids.has(i.id));
-  }
+  const visibleSetups = access.orcaProjectIds.size
+    ? await client.orcaHostSetup.findMany({ where: { projectId: { in: [...access.orcaProjectIds] }, removedAt: null }, select: { instanceId: true } })
+    : [];
+  const memberVisibleInstanceIds = new Set(visibleSetups.map((x) => x.instanceId));
+  const visibleInstances = instances.filter((i) => ownsInst(i.id) || memberVisibleInstanceIds.has(i.id));
   const instanceName = new Map(instances.map((i) => [i.id, i.name]));
 
   const allWorkerRows = [...visibleActiveWorkers, ...visibleRecentDone];
@@ -464,7 +529,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
   const workerDto = (w: typeof activeWorkers[number]) => {
     const setup = w.hostSetupId ? wSetupById.get(w.hostSetupId) : null;
-    return {
+    const owned = ownsInst(w.executorInstanceId) || ownsInst(w.originInstanceId);
+    const row = {
       dispatchId: w.dispatchId,
       title: cleanText(w.title),
       state: w.state,
@@ -483,6 +549,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       lastSaid: cleanText(w.lastSaid),
       startedAt: w.startedAt?.toISOString() ?? null,
     };
+    return owned ? row : stripInternalHostsDeep(row);
   };
 
   // v4 进行中：活跃 Bot 会话与事项（仅管理员），点击直达 Bot 会话；严格排除已关闭会话（含同 orcaSessionId 已关闭行）
@@ -496,9 +563,9 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     lastActivityAt: string;
     href: string;
   }[] = [];
-  if (access.admin) {
+  if (access.scope.botIds.size || access.scope.ownedHostIds.size) {
     const rawActiveBotChats = await client.orcaSession.findMany({
-      where: { sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
+      where: { OR: [{ botId: { in: [...access.scope.botIds] } }, { hostId: { in: [...access.scope.ownedHostIds] } }], sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
       include: { bot: { select: { id: true, name: true } } },
       orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
       take: 40,
@@ -543,13 +610,23 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
   const doneRuns = doneDispatchIds.length ? await client.taskOrcaRun.findMany({ where: { remoteDispatchId: { in: doneDispatchIds }, prUrl: { not: null } }, select: { remoteDispatchId: true, prUrl: true } }) : [];
   for (const r of doneRuns) if (r.remoteDispatchId && r.prUrl && !prByDispatch.has(r.remoteDispatchId)) prByDispatch.set(r.remoteDispatchId, r.prUrl);
-  const recentDoneRows: unknown[] = visibleRecentDone.map((w) => ({ ...workerDto(w), kind: "worker", summary: cleanText(w.lastSaid ?? w.activity), prUrl: prByDispatch.get(w.dispatchId) ?? null, settledAt: w.settledAt?.toISOString() ?? null }));
-  if (access.admin) {
-    const closedItems = await client.orcaBotItem.findMany({ where: { closedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, include: { bot: { select: { name: true } } }, orderBy: { closedAt: "desc" }, take: 30 });
-    for (const it of closedItems) recentDoneRows.push({ kind: "item", botId: it.botId, botName: cleanRequired(it.bot.name), uid: it.uid, number: it.number, title: cleanRequired(it.title), summary: cleanText(it.closeNote), at: it.closedAt!.toISOString() });
+  const recentDoneRows: unknown[] = visibleRecentDone.map((w) => {
+    const owned = ownsInst(w.executorInstanceId) || ownsInst(w.originInstanceId);
+    const row = { ...workerDto(w), kind: "worker", summary: cleanText(w.lastSaid ?? w.activity), prUrl: prByDispatch.get(w.dispatchId) ?? null, settledAt: w.settledAt?.toISOString() ?? null };
+    return owned ? row : stripInternalHostsDeep(row);
+  });
+  if (access.scope.botIds.size) {
+    const closedItems = await client.orcaBotItem.findMany({ where: { botId: { in: [...access.scope.botIds] }, closedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, include: { bot: { select: { name: true } } }, orderBy: { closedAt: "desc" }, take: 30 });
+    for (const it of closedItems) {
+      const row = { kind: "item", botId: it.botId, botName: cleanRequired(it.bot.name), uid: it.uid, number: it.number, title: cleanRequired(it.title), summary: cleanText(it.closeNote), at: it.closedAt!.toISOString() };
+      recentDoneRows.push(access.scope.ownedBotIds.has(it.botId) ? row : stripInternalHostsDeep(row));
+    }
   }
 
-  const agentWhere = access.admin ? { isArchived: false, removedAt: null } : { isArchived: false, removedAt: null, instance: { hostSetups: { some: { projectId: { in: [...(access.orcaProjectIds ?? [])] }, removedAt: null } } } };
+  const memberSetupInstanceWhere = { instance: { hostSetups: { some: { projectId: { in: [...access.orcaProjectIds] }, removedAt: null } } } };
+  const agentWhere = access.orcaProjectIds.size === 0
+    ? { isArchived: false, removedAt: null, instanceId: { in: [...access.scope.ownedInstanceIds] } }
+    : { isArchived: false, removedAt: null, OR: [{ instanceId: { in: [...access.scope.ownedInstanceIds] } }, memberSetupInstanceWhere] };
   // 分批扫描工作区（每批 200 条、最多 10 批）：候选不设 30 条上限，先做关闭 / 归档过滤再计数，
   // 避免 30 个更新的已关闭会话（残留 working 快照）把更旧的开放会话挤出 activeAgents
   const visibleActiveAgents: unknown[] = [];
@@ -561,12 +638,12 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       for (const a of arr(wt.agentsJson)) {
         const ao = readWorktreeAgent(a);
         if (!ao || !isActiveAgentState(ao.state)) continue;
-        if (!access.admin && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
+        if (!ownsInst(wt.instanceId) && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
         activeAgents.push({
           workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,
           agent: ao.agent, state: ao.state,
-          tool: access.admin ? ao.tool : null,
-          lastSaid: access.admin ? cleanText(ao.lastSaid) ?? null : null,
+          tool: ownsInst(wt.instanceId) ? ao.tool : null,
+          lastSaid: ownsInst(wt.instanceId) ? cleanText(ao.lastSaid) ?? null : null,
           instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
           orcaProjectId: wt.hostSetup?.projectId ?? null,
           projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
@@ -604,9 +681,9 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     if (agentWts.length < 200) break;
   }
   // 关闭 / 归档过滤完成之后才对非管理员脱敏：普通成员看不到 orcaSessionId 与会话行 id
-  if (!access.admin) {
-    for (const a of visibleActiveAgents) {
-      const row = a as { orcaSessionId?: string | null; sessionId?: string | null };
+  for (const a of visibleActiveAgents) {
+    const row = a as { instanceId?: string; orcaSessionId?: string | null; sessionId?: string | null };
+    if (!ownsInst(row.instanceId)) {
       row.orcaSessionId = null;
       row.sessionId = null;
     }
@@ -619,7 +696,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     offlinePairings: counts.deadPeerLinks,
   };
 
-  const pendingByInstance = access.admin ? new Map((await client.orcaCommand.groupBy({ by: ["targetInstanceId"], where: { targetInstanceId: { in: instances.map((i) => i.id) }, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, _count: { _all: true } })).map((g) => [g.targetInstanceId, g._count._all])) : new Map<string, number>();
+  const pendingByInstance = access.scope.ownedInstanceIds.size ? new Map((await client.orcaCommand.groupBy({ by: ["targetInstanceId"], where: { targetInstanceId: { in: [...access.scope.ownedInstanceIds] }, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, _count: { _all: true } })).map((g) => [g.targetInstanceId, g._count._all])) : new Map<string, number>();
 
   const dto = {
     counts: countsOut,
@@ -628,14 +705,15 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     activeWorkers: visibleActiveWorkers.map(workerDto),
     recentDone: recentDoneRows,
     activeAgents: visibleActiveAgents,
-    instances: visibleInstances.map((i) => access.admin
+    instances: visibleInstances.map((i) => ownsInst(i.id)
       ? { id: i.id, name: cleanRequired(i.name), platform: i.platform, online: online.get(i.id) === true, lastHeartbeatAt: i.lastHeartbeatAt?.toISOString() ?? null,
           orcaVersion: i.orcaVersion ?? null, bridgeVersion: i.bridgeVersion, protocolVersion: i.protocolVersion,
           lastActivitySyncAt: i.lastActivitySyncAt?.toISOString() ?? null, lastInventoryAt: i.lastInventoryAt?.toISOString() ?? null,
           pendingCommands: pendingByInstance.get(i.id) ?? 0 }
-      : { id: i.id, name: cleanRequired(i.name), online: online.get(i.id) === true }),
+      : stripInternalHostsDeep({ id: i.id, name: cleanRequired(i.name), online: online.get(i.id) === true })),
   };
-  return access.admin ? dto : stripInternalHostsDeep(dto);
+  // 行级投影已在构造时裁剪（非自有行经 stripInternalHostsDeep 脱敏），直接返回
+  return dto;
 }
 
 /**
@@ -644,7 +722,6 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
  */
 export async function countOrcaAttention(client: DbClient, user: OrcaActor): Promise<number> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaMemberView(client, user, "v3_overview_count");
   const access = await resolveV3Access(client, user);
 
   const [needsItems, oaRuns] = await Promise.all([
@@ -676,12 +753,12 @@ export async function countOrcaAttention(client: DbClient, user: OrcaActor): Pro
     }
   }
 
-  if (access.admin) {
-    for (const it of needsItems) {
-      if (!mergedBotItemKeys.has(`${it.botId}|${it.uid}`)) total++;
-    }
-    return total;
+  for (const it of needsItems) {
+    if (mergedBotItemKeys.has(`${it.botId}|${it.uid}`)) continue;
+    if (canUseBot(access, it.botId)) total++;
   }
+  const remaining = needsItems.filter((it) => !mergedBotItemKeys.has(`${it.botId}|${it.uid}`) && !canUseBot(access, it.botId));
+  if (!remaining.length) return total;
 
   const chatOrcaIds = [...new Set(needsItems.map((it) => it.chatOrcaId).filter((x): x is string => !!x))];
   const itemChatSessions = chatOrcaIds.length
@@ -716,8 +793,8 @@ export async function countOrcaAttention(client: DbClient, user: OrcaActor): Pro
           take: 100,
         })
       : Promise.resolve([]),
-    client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] } }, select: { botId: true } }),
-    client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds ?? [])] }, botItemUid: { not: null } }, select: { botItemUid: true } }),
+    client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds)] } }, select: { botId: true } }),
+    client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds)] }, botItemUid: { not: null } }, select: { botItemUid: true } }),
   ]);
 
   const linkedUids = new Set<string>();
@@ -730,8 +807,7 @@ export async function countOrcaAttention(client: DbClient, user: OrcaActor): Pro
   const visibleBotIds = new Set(visibleBotRows.map((x) => x.botId));
   const runLinkedUids = new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
 
-  for (const it of needsItems) {
-    if (mergedBotItemKeys.has(`${it.botId}|${it.uid}`)) continue;
+  for (const it of remaining) {
     const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
     const hasRunLink = visibleBotIds.has(it.botId) && runLinkedUids.has(it.uid);
     const hasLightLink = linkedUids.has(it.uid) || (chatSessionId ? linkedSessions.has(chatSessionId) : false);

@@ -73,7 +73,7 @@ describe("v4 总览「需要处理」瘦身（N5）", () => {
     const suffix = Math.random().toString(36).slice(2, 8);
     const role = await db.role.create({ data: { key: `v4n5-${suffix}`, name: "v4n5", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
     const admin = await db.user.create({ data: { email: `v4n5-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
-    const node = await db.orcaBridgeNode.create({ data: { name: `Offline-${suffix}`, tokenHash: `hash-n5-${suffix}`, tokenPrefix: `oa_n5_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0" } });
+    const node = await db.orcaBridgeNode.create({ data: { name: `Offline-${suffix}`, tokenHash: `hash-n5-${suffix}`, tokenPrefix: `oa_n5_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0", createdById: admin.id } });
     const host = await db.orcaHost.create({ data: { hostKey: `${node.id}:local`, nodeId: node.id, orcaHostId: "local", name: "OfflineHost" } });
     // 1. 离线主机（10 分钟前心跳）
     const inst = await db.orcaInstance.create({

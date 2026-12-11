@@ -54,6 +54,7 @@ function revalidateOrca(projectId?: string | null) {
   revalidatePath("/orca");
   revalidatePath("/work");
   revalidatePath("/pms");
+  revalidatePath("/pms/projects");
   if (projectId) revalidatePath(`/pms/projects/${projectId}`);
   else revalidatePath("/pms", "layout");
 }
@@ -403,7 +404,7 @@ export async function unlinkOrcaTaskLinkAction(linkId: string) {
 export async function bindLogicalProjectAction(logicalProjectId: string, input: unknown) {
   return runAction("orca:admin", async (user) => {
     const r = await bindLogicalProject(db, user, logicalProjectId, input);
-    revalidateOrca();
+    revalidateOrca(r.projectId);
     return r;
   });
 }

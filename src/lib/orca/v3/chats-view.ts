@@ -4,7 +4,8 @@
  * 并关联本会话的待拍板状态（pendingDecision）与事项编号（itemNumbers）。
  */
 import type { DbClient } from "@/lib/db";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../guard";
+import type { OrcaActor } from "../guard";
+import { assertOrcaBotAccess } from "../ownership";
 import { cleanRequired, cleanText } from "./access";
 import { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveChatState, normalizeChatState } from "./chat-state";
 import { itemStatusKey } from "./view-helpers";
@@ -171,14 +172,12 @@ export async function listBotChats(
   botId: string,
   input: ListBotChatsInput = {},
 ): Promise<BotChatsGroupDTO> {
-  await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `v4_bot_chats:${botId}`);
+  await assertOrcaBotAccess(client, user, botId, `v4_bot_chats:${botId}`);
 
-  const bot = await client.orcaBot.findUnique({
+  const bot = await client.orcaBot.findUniqueOrThrow({
     where: { id: botId },
     select: { id: true, name: true },
   });
-  if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
 
   const stateMode = resolveBotChatStateMode(input);
   const limit = normalizePageLimit(input.limit, 30, 100);

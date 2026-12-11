@@ -203,7 +203,7 @@ export type TaskInput = pmsService.TaskInput;
 /** 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务） */
 export async function createTask(projectId: string | null, input: TaskInput) {
   return runAction("pms:view", async (user) => {
-    const task = await db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input));
+    const task = await pmsService.withPmsDenialAudit(user, () => db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input)));
     await queueTaskChanged(db, [task.id]);
     revalidatePms();
     return { id: task.id, projectId: task.projectId };
@@ -214,7 +214,7 @@ export async function updateTask(id: string, input: TaskInput) {
   return runAction("pms:view", async (user) => {
     // 改动前的受众也要收到刷新（换负责人 / 协作人、关闭来源会话可见后，原来能看到的人的卡片随之变为无权限）
     const before = await taskAudienceIds(db, id);
-    await db.$transaction((tx) => pmsService.updateTask(tx, user, id, input));
+    await pmsService.withPmsDenialAudit(user, () => db.$transaction((tx) => pmsService.updateTask(tx, user, id, input)));
     if (input.status === "TODO" || input.assigneeId) {
       await maybeAutoTriggerOrcaForTask(db, user, id).catch(() => {});
     }

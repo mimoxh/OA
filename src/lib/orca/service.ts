@@ -29,7 +29,6 @@ import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { audit, notify } from "@/lib/services/notify";
 import {
-  assertOrcaAdmin,
   assertOrcaPluginEnabled,
   assertOrcaView,
   hasOrcaAdmin,
@@ -74,9 +73,36 @@ import {
 } from "./types";
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
+import { loadOwnershipScope } from "./ownership";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
+
+
+/** v5：变异操作的资产所有权门槛 —— 严格按用户私有，授权仅授予只读可见性，写操作必须本人所有。 */
+async function assertOwnedRepo(client: DbClient, user: OrcaActor, repoId: string, action: string) {
+  const ownership = await loadOwnershipScope(client, user);
+  const repo = await client.orcaRepo.findUnique({ where: { id: repoId }, select: { id: true, hostId: true } });
+  if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在或无权访问");
+  if (!ownership.ownedHostIds.has(repo.hostId)) {
+    await recordOrcaDeniedAudit(client, user, "orca_repo", repoId, `越权拦截：尝试操作他人仓库（${action}）`);
+    throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在或无权访问");
+  }
+  return repo;
+}
+
+async function assertOwnedBotRows(client: DbClient, user: OrcaActor, botIds: string[], action: string) {
+  if (!botIds.length) return;
+  const ownership = await loadOwnershipScope(client, user);
+  const rows = await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true, hostId: true, ownerUserId: true } });
+  for (const b of rows) {
+    const owned = b.ownerUserId === user.id || ownership.ownedHostIds.has(b.hostId);
+    if (!owned) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", b.id, `越权拦截：尝试操作他人 Bot（${action}）`);
+      throw new OrcaPluginError(404, "not_found", "所选 Bot 不存在或无权操作");
+    }
+  }
+}
 
 // ── 管理端查询（严格仅 orca:admin） ──
 
@@ -85,16 +111,19 @@ export async function listBridgeNodesAndHosts(
   user: OrcaActor,
 ): Promise<{ nodes: BridgeNodeDTO[]; hosts: HostDTO[] }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "list_nodes_and_hosts");
+  const ownership = await loadOwnershipScope(client, user);
+  const ownedNodeIds = [...ownership.ownedNodeIds];
 
   const [nodes, hosts] = await Promise.all([
     client.orcaBridgeNode.findMany({
+      where: { id: { in: ownedNodeIds } },
       orderBy: [{ createdAt: "desc" }],
       include: {
         hosts: { select: { id: true, online: true } },
       },
     }),
     client.orcaHost.findMany({
+      where: { nodeId: { in: ownedNodeIds } },
       orderBy: [{ online: "desc" }, { lastSeenAt: "desc" }],
       include: {
         node: { select: { id: true, name: true } },
@@ -143,11 +172,11 @@ export async function listRawRepos(
   filters: { hostId?: string; bound?: "all" | "bound" | "unbound"; q?: string } = {},
 ): Promise<AdminRepoDTO[]> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "list_raw_repos");
   const oaAccess = await resolveV3Access(client, user);
 
   const q = filters.q?.trim();
   const where: Prisma.OrcaRepoWhereInput = {
+    hostId: { in: [...oaAccess.scope.ownedHostIds] },
     ...(filters.hostId ? { hostId: filters.hostId } : {}),
     ...(filters.bound === "bound" ? { bindings: { some: {} } } : {}),
     ...(filters.bound === "unbound" ? { bindings: { none: {} } } : {}),
@@ -189,11 +218,11 @@ export async function listRawBots(
   filters: { hostId?: string; roleTag?: string } = {},
 ): Promise<AdminBotDTO[]> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "list_raw_bots");
   const oaAccess = await resolveV3Access(client, user);
 
   const rows = await client.orcaBot.findMany({
     where: {
+      hostId: { in: [...oaAccess.scope.ownedHostIds] },
       ...(filters.hostId ? { hostId: filters.hostId } : {}),
       ...(filters.roleTag ? { roleTag: filters.roleTag } : {}),
     },
@@ -255,6 +284,7 @@ export async function listAccessibleBoundProjects(
               currentBranch: true,
               remotesJson: true,
               lastSyncedAt: true,
+              hostId: true,
               host: { select: { name: true, online: true } },
             },
           },
@@ -289,7 +319,10 @@ export async function listAccessibleBoundProjects(
   const lpNodeById = new Map(lpNodes.map((n) => [n.id, n]));
   const lpById = new Map(logicalProjects.map((lp) => [lp.id, lp]));
 
-  const isAdminViewer = hasOrcaAdmin(user);
+  const ownership = await loadOwnershipScope(client, user);
+  // 逻辑项目是否完全落在自有实例上（所有者投影）；否则成员投影脱敏
+  const access_isOwnerOfLp = (lp: { hostSetups: { instanceId: string }[] }, scope: { ownedInstanceIds: Set<string> }) =>
+    lp.hostSetups.length > 0 && lp.hostSetups.every((st) => scope.ownedInstanceIds.has(st.instanceId));
   const cards = projects.map((p) => {
     let latest: Date | null = null;
     const repos = p.orcaBindings.map((b) => {
@@ -303,7 +336,7 @@ export async function listAccessibleBoundProjects(
         hostOnline: b.repo.host.online,
         currentBranch: b.repo.currentBranch,
         // 成员侧只展示平台标识（GitHub / 内网 Git），绝不渲染内网主机名 / IP
-        hostLabel: primaryRemote ? (isAdminViewer ? remoteHostLabel(primaryRemote) : memberRemoteHostLabel(remoteHostLabel(primaryRemote))) : null,
+        hostLabel: primaryRemote ? (ownership.ownedHostIds.has(b.repo.hostId) ? remoteHostLabel(primaryRemote) : memberRemoteHostLabel(remoteHostLabel(primaryRemote))) : null,
         isPrimary: b.isPrimary,
       };
     });
@@ -314,9 +347,10 @@ export async function listAccessibleBoundProjects(
       const primarySetup = lp.hostSetups[0] ?? null;
       const remoteKeys = arr(lp.remoteKeysJson).map(String);
       return [{
+        __owned: access_isOwnerOfLp(lp, ownership),
         displayName: lp.displayName,
         // 原始 remoteKeysJson 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
-        remoteSummary: remoteKeys.length ? (isAdminViewer ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
+        remoteSummary: remoteKeys.length ? (access_isOwnerOfLp(lp, ownership) ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
         branch: primarySetup?.currentBranch ?? primarySetup?.defaultBranch ?? null,
         hosts: lp.hostSetups.map((st) => {
           const node = st.instance.nodeId ? lpNodeById.get(st.instance.nodeId) ?? null : null;
@@ -325,7 +359,12 @@ export async function listAccessibleBoundProjects(
         }),
       }];
     });
+    const fullyOwned =
+      repos.length + logical.length > 0 &&
+      p.orcaBindings.every((b) => ownership.ownedHostIds.has(b.repo.hostId)) &&
+      logical.every((lp) => lp.__owned === true);
     return {
+      __fullyOwned: fullyOwned,
       projectId: p.id,
       code: p.code,
       name: p.name,
@@ -345,8 +384,13 @@ export async function listAccessibleBoundProjects(
       lastSyncedAt: latest ? (latest as Date).toISOString() : null,
     };
   });
-  // 纵深防御：非 orca:admin 的整份 DTO 再过一遍内网 host / IP 净化
-  return isAdminViewer ? cards : stripInternalHostsDeep(cards);
+  // 纵深防御：按行所有权净化 —— 自有主机 / 全自有检出的条目保留所有者视图；他人资产（成员规则共享）一律递归净化内网 host / IP
+  return cards.map((card) => {
+    const projected = card.__fullyOwned ? card : stripInternalHostsDeep(card);
+    const { __fullyOwned: _ignoredOwnedFlag, ...rest } = projected;
+    void _ignoredOwnedFlag;
+    return { ...rest, logical: rest.logical.map(({ __owned: _ignoredLpOwned, ...lp }) => { void _ignoredLpOwned; return lp; }) };
+  }) as MemberBoundProjectCardDTO[];
 }
 
 // ── 会话列表与详情（严格隐私隔离） ──
@@ -420,37 +464,26 @@ export async function listSessions(
   } = {},
 ): Promise<{ items: SessionSummaryDTO[]; total: number }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, "list_sessions");
-
-  const isAdmin = hasOrcaAdmin(user);
+  const access = await resolveV3Access(client, user);
   const andClauses: Prisma.OrcaSessionWhereInput[] = [];
 
-  if (!isAdmin) {
-    // 非管理员严禁查询私有会话
-    if (filters.scope === "private") {
-      await recordOrcaDeniedAudit(client, user, "orca_session", "private", "非管理员尝试筛选未共享的私人 Orca 会话");
-      throw new OrcaPluginError(403, "forbidden", "未共享的 Orca 私人会话仅对管理员可见");
+  // 可见性 = 自有主机 ∪ 可用 Bot ∪ 成员规则共享项目（结构化并集）
+  const visOr: Prisma.OrcaSessionWhereInput[] = [];
+  if (access.scope.ownedHostIds.size) visOr.push({ hostId: { in: [...access.scope.ownedHostIds] } });
+  if (access.scope.botIds.size) visOr.push({ botId: { in: [...access.scope.botIds] } });
+  if (access.projectIds.size) visOr.push({ sharedProjectId: { in: [...access.projectIds] } });
+  if (!visOr.length) return { items: [], total: 0 };
+  andClauses.push({ OR: visOr });
+  const pmsReady = hasPmsView(user) && (await isPmsAppEnabled(client));
+  if (filters.projectId) {
+    if (!access.projectIds.has(filters.projectId) || !pmsReady || !(await canViewProject(user, filters.projectId, client))) {
+      await recordOrcaDeniedAudit(client, user, "orca_session", filters.projectId, "越权拦截：无权访问该项目的 Orca 共享会话");
+      throw new OrcaPluginError(403, "forbidden", "没有访问该项目关联会话的权限");
     }
-    const pmsReady = hasPmsView(user) && (await isPmsAppEnabled(client));
-    if (filters.projectId) {
-      if (!pmsReady || !(await canViewProject(user, filters.projectId, client))) {
-        await recordOrcaDeniedAudit(client, user, "orca_session", filters.projectId, "越权拦截：无权访问该项目的 Orca 共享会话");
-        throw new OrcaPluginError(403, "forbidden", "没有访问该项目关联会话的权限");
-      }
-      andClauses.push({ sharedProjectId: filters.projectId });
-    } else {
-      if (!pmsReady) return { items: [], total: 0 };
-      const pScope = await projectScopeWhere(client, user);
-      const visibleProjects = await client.project.findMany({ where: pScope, select: { id: true } });
-      const ids = visibleProjects.map((p) => p.id);
-      if (ids.length === 0) return { items: [], total: 0 };
-      andClauses.push({ sharedProjectId: { in: ids } });
-    }
-  } else {
-    if (filters.scope === "shared") andClauses.push({ sharedProjectId: { not: null } });
-    if (filters.scope === "private") andClauses.push({ sharedProjectId: null });
-    if (filters.projectId) andClauses.push({ sharedProjectId: filters.projectId });
+    andClauses.push({ sharedProjectId: filters.projectId });
   }
+  if (filters.scope === "shared") andClauses.push({ sharedProjectId: { not: null } });
+  if (filters.scope === "private") andClauses.push({ sharedProjectId: null });
 
   if (filters.botId) andClauses.push({ botId: filters.botId });
   if (filters.repoId) andClauses.push({ repoId: filters.repoId });
@@ -501,7 +534,6 @@ export async function getSessionDetail(
   opts: { offset?: number; limit?: number } = {},
 ): Promise<SessionDetailDTO> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaView(client, user, `session:${sessionId}`);
 
   const s = await client.orcaSession.findUnique({
     where: { id: sessionId },
@@ -514,12 +546,15 @@ export async function getSessionDetail(
   });
   if (!s) throw new OrcaPluginError(404, "not_found", "会话不存在");
 
-  const isAdmin = hasOrcaAdmin(user);
-  if (!isAdmin) {
-    if (!s.sharedProjectId) {
-      await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：非管理员尝试读取未共享私人会话");
-      throw new OrcaPluginError(403, "forbidden", "该会话为未共享的私人会话，仅管理员可见");
-    }
+  const access = await resolveV3Access(client, user);
+  const owned = access.scope.ownedHostIds.has(s.hostId) || (!!s.botId && access.scope.ownedBotIds.has(s.botId));
+  const sharedVisibleToMember = !!s.sharedProjectId && access.projectIds.has(s.sharedProjectId);
+  if (!owned && !sharedVisibleToMember && !(!!s.botId && access.scope.botIds.has(s.botId))) {
+    await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：无权读取他人私有 Orca 会话");
+    throw new OrcaPluginError(404, "not_found", "会话不存在或无权访问");
+  }
+  const isAdmin = owned;
+  if (!owned && s.sharedProjectId) {
     if (!hasPmsView(user) || !(await isPmsAppEnabled(client)) || !(await canViewProject(user, s.sharedProjectId, client))) {
       await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, `越权拦截：无权访问项目 ${s.sharedProjectId} 的共享会话`);
       throw new OrcaPluginError(403, "forbidden", "你没有访问该项目共享会话的权限");
@@ -771,14 +806,22 @@ export async function getProjectOrcaSummary(
   projectId: string,
 ): Promise<ProjectOrcaSummaryDTO> {
   if (!(await isOrcaPluginEnabled(client))) {
-    return { enabled: false, showTab: false, canManage: false, isAdmin: false, bindings: [], bots: [], sharedSessions: [] };
+    return { enabled: false, showTab: false, canManage: false, isAdmin: false, connected: [], bindings: [], bots: [], sharedSessions: [] };
   }
-  if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client)) || !(await canViewProject(user, projectId, client))) {
-    return { enabled: true, showTab: false, canManage: false, isAdmin: false, bindings: [], bots: [], sharedSessions: [] };
+  if (!hasPmsView(user) || !(await isPmsAppEnabled(client)) || !(await canViewProject(user, projectId, client))) {
+    return { enabled: true, showTab: false, canManage: false, isAdmin: false, connected: [], bindings: [], bots: [], sharedSessions: [] };
   }
 
   const isAdmin = hasOrcaAdmin(user);
-  const canManage = isAdmin && (isOrcaSuperAdmin(user) || (await canManageProject(user, projectId, client)));
+  const projectManager = await canManageProject(user, projectId, client);
+  // 绑定人兜底：亲手绑定过本项目 Orca 仓库的成员，即使没有 orca:view 也能看到已连接状态
+  const isBinder = !hasOrcaView(user) && !isAdmin && !projectManager
+    ? Boolean(await client.projectOrcaBinding.findFirst({ where: { projectId, createdById: user.id }, select: { id: true } }))
+    : false;
+  if (!hasOrcaView(user) && !isAdmin && !projectManager && !isBinder) {
+    return { enabled: true, showTab: false, canManage: false, isAdmin: false, connected: [], bindings: [], bots: [], sharedSessions: [] };
+  }
+  const canManage = isAdmin && (isOrcaSuperAdmin(user) || projectManager);
 
   const [bindings, bots, sharedSessions] = await Promise.all([
     client.projectOrcaBinding.findMany({
@@ -905,11 +948,23 @@ export async function getProjectOrcaSummary(
     }
   }
 
+  // 已连接清单：每条绑定一项；优先逻辑项目名（customName || displayName），退回 legacy 仓库名，统一脱敏
+  const connectedRefIds = [...new Set(bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x))];
+  const connectedProjects = connectedRefIds.length
+    ? await client.orcaProject.findMany({ where: { id: { in: connectedRefIds } }, select: { id: true, customName: true, displayName: true } })
+    : [];
+  const connectedNameByRef = new Map(connectedProjects.map((lp) => [lp.id, lp.customName || lp.displayName]));
+  const connected: ProjectOrcaSummaryDTO["connected"] = bindings.map((b) => ({
+    orcaProjectId: b.orcaProjectRefId ?? null,
+    name: sanitizeOrcaText((b.orcaProjectRefId ? connectedNameByRef.get(b.orcaProjectRefId) : null) || b.repo.displayName).slice(0, 120),
+  }));
+
   const summary: ProjectOrcaSummaryDTO = {
     enabled: true,
     showTab,
     canManage,
     isAdmin,
+    connected,
     logicalProjects,
     bindings: bindings.map((b) => {
       const safe = projectRepoForMember(b.repo);
@@ -978,7 +1033,6 @@ export async function syncRepoToNewProject(
   rawInput: SyncRepoToNewProjectInput,
 ): Promise<{ project: { id: string; code: string; name: string }; bindingId: string; botCount: number }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "sync_repo_to_new_project");
   if (!hasPermission(user.permissions, "pms:write")) {
     throw new OrcaPluginError(403, "forbidden", "需要 PMS 新建项目权限（pms:write）才能同步创建开发项目");
   }
@@ -993,17 +1047,19 @@ export async function syncRepoToNewProject(
   }
   const v = parsed.data;
 
+  await assertOwnedRepo(client, user, v.repoId, "sync_repo_to_new_project");
   const repo = await client.orcaRepo.findUnique({
     where: { id: v.repoId },
     include: { host: { select: { name: true } } },
   });
-  if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在");
+  if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在或无权访问");
 
   const uniqueBotIds = [...new Set(v.botIds)];
   const bots = uniqueBotIds.length
     ? await client.orcaBot.findMany({ where: { id: { in: uniqueBotIds } }, select: { id: true, name: true } })
     : [];
   if (bots.length !== uniqueBotIds.length) throw new OrcaPluginError(400, "invalid_bot", "所选 Orca 专职 Bot 中包含不存在的记录");
+  await assertOwnedBotRows(client, user, uniqueBotIds, "sync_repo_to_new_project");
 
   const memberIds = [...new Set(v.memberIds.filter((id) => id && id !== user.id))];
   if (memberIds.length) {
@@ -1145,7 +1201,6 @@ async function assertCanManageTargetProject(
 
 export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawInput: z.input<typeof bindRepoSchema>) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "bind_repo_to_project");
   const parsed = bindRepoSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "绑定参数不正确");
   const v = parsed.data;
@@ -1166,11 +1221,12 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     repoId = setup?.legacyRepoId ?? null;
   }
   if (!repoId) throw new OrcaPluginError(400, "invalid_payload", "缺少 repoId，且无法从 orcaProjectRefId 提升 legacy 仓库");
+  await assertOwnedRepo(client, user, repoId, "bind_repo_to_project");
   const repo = await client.orcaRepo.findUnique({
     where: { id: repoId },
     select: { id: true, displayName: true, defaultBranch: true, currentBranch: true },
   });
-  if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在");
+  if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在或无权访问");
   if (!liftedProjectRefId) {
     liftedProjectRefId = (await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
   }
@@ -1245,7 +1301,6 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
 
 export async function unbindRepoFromProject(client: DbClient, user: OrcaActor, projectId: string, repoId: string): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `unbind_repo:${projectId}:${repoId}`);
   await assertCanManageTargetProject(client, user, projectId, "orca_binding", "unbind_repo_from_project");
   const row = await client.projectOrcaBinding.findUnique({
     where: { projectId_repoId: { projectId, repoId } },
@@ -1270,12 +1325,12 @@ export async function unbindRepoFromProject(client: DbClient, user: OrcaActor, p
 
 export async function updateBotRoleTag(client: DbClient, user: OrcaActor, botId: string, roleTag: string): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `update_bot_role:${botId}`);
   if (!(BOT_ROLE_TAGS as readonly string[]).includes(roleTag)) {
     throw new OrcaPluginError(400, "invalid_role_tag", "不支持的 Bot 角色分类");
   }
+  await assertOwnedBotRows(client, user, [botId], "update_bot_role");
   const bot = await client.orcaBot.findUnique({ where: { id: botId } });
-  if (!bot) throw new OrcaPluginError(404, "not_found", "Orca Bot 不存在");
+  if (!bot) throw new OrcaPluginError(404, "not_found", "Orca Bot 不存在或无权操作");
   await client.orcaBot.update({ where: { id: botId }, data: { roleTag: roleTag as BotRoleTag } });
   await audit(client, {
     entityType: "orca_bot",
@@ -1294,7 +1349,6 @@ const setProjectBotsSchema = z.object({
 
 export async function setProjectBots(client: DbClient, user: OrcaActor, rawInput: z.input<typeof setProjectBotsSchema>): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `set_project_bots:${rawInput.projectId}`);
   const parsed = setProjectBotsSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "参数不正确");
   const { projectId } = parsed.data;
@@ -1305,6 +1359,7 @@ export async function setProjectBots(client: DbClient, user: OrcaActor, rawInput
 
   const bots = botIds.length ? await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true, name: true } }) : [];
   if (bots.length !== botIds.length) throw new OrcaPluginError(400, "invalid_bot", "所选 Bot 包含不存在的记录");
+  await assertOwnedBotRows(client, user, botIds, "set_project_bots");
 
   await client.$transaction(async (tx) => {
     await tx.projectOrcaBot.deleteMany({ where: { projectId, botId: { notIn: botIds } } });
@@ -1355,7 +1410,6 @@ export async function updateProjectBindingPolicy(
   rawInput: UpdateProjectBindingPolicyInput,
 ): Promise<{ id: string; hasWakeWebhook: boolean; wakeWebhookMasked: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `update_binding_policy:${rawInput.projectId}`);
   const parsed = updateBindingPolicySchema.safeParse(rawInput);
   if (!parsed.success) {
     throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "策略参数不正确");
@@ -1474,7 +1528,7 @@ export async function setProjectBotAllowIm(
   input: { projectId: string; botId: string; allowProjectIm: boolean },
 ): Promise<{ allowProjectIm: boolean }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `set_project_bot_im:${input.projectId}:${input.botId}`);
+  await assertOwnedBotRows(client, user, [input.botId], "set_project_bot_im");
   const project = await assertCanManageTargetProject(client, user, input.projectId, "orca_project_bot", "set_project_bot_im");
 
   const existing = await client.projectOrcaBot.findUnique({
@@ -1506,13 +1560,20 @@ export async function setSessionSharedProject(
   projectId: string | null,
 ): Promise<{ sessionId: string; sharedProjectId: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `share_session:${sessionId}`);
 
   const session = await client.orcaSession.findUnique({
     where: { id: sessionId },
-    select: { id: true, title: true, sharedProjectId: true },
+    select: { id: true, title: true, sharedProjectId: true, hostId: true, botId: true },
   });
   if (!session) throw new OrcaPluginError(404, "not_found", "会话不存在");
+  {
+    const ownership = await loadOwnershipScope(client, user);
+    const owned = ownership.ownedHostIds.has(session.hostId) || (!!session.botId && ownership.ownedBotIds.has(session.botId));
+    if (!owned) {
+      await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：尝试共享他人 Orca 会话");
+      throw new OrcaPluginError(404, "not_found", "会话不存在或无权操作");
+    }
+  }
 
   // 取消共享或改绑原关联项目时，非超管需对原项目具备管理权限
   if (session.sharedProjectId && session.sharedProjectId !== projectId) {

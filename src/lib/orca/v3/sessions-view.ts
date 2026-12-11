@@ -1,10 +1,9 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaMemberView, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleOaProject, canSeeOaProject, cleanRequired, RESTRICTED_OA_PROJECT, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
-import { hasOrcaAdmin } from "@/lib/orca/guard";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 
 export type V3SessionListInput = {
@@ -18,49 +17,42 @@ function rowText(r: { title: string; lastAsked: string | null; lastSaid: string 
 
 export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V3SessionListInput) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaMemberView(client, user, "v3_sessions");
   const access = await resolveV3Access(client, user);
-  const admin = hasOrcaAdmin(user);
-  if (!admin) {
-    // 越权筛选一律先审计再 403：绝不静默回退成「其他有权项目」的会话列表。
-    if (input.scope === "private") {
-      await recordOrcaDeniedAudit(client, user, "orca_session", "v3_sessions:scope=private", "越权访问被拦截：非 orca:admin 请求未共享的私有 Orca 会话（scope=private）");
-      throw new OrcaPluginError(403, "forbidden", "仅 Orca 管理员可查看未共享的私有会话");
-    }
-    if (input.projectId && access.projectIds?.has(input.projectId) !== true) {
-      await recordOrcaDeniedAudit(client, user, "orca_session", `v3_sessions:project=${input.projectId.slice(0, 80)}`, `越权访问被拦截：非 orca:admin 按无权项目筛选 Orca 会话（projectId: ${input.projectId.slice(0, 80)}）`);
-      throw new OrcaPluginError(403, "forbidden", "无权查看该项目的 Orca 会话");
-    }
+  if (input.projectId && !access.projectIds.has(input.projectId)) {
+    await recordOrcaDeniedAudit(client, user, "orca_session", `v3_sessions:project=${input.projectId.slice(0, 80)}`, `越权访问被拦截：按无权项目筛选 Orca 会话（projectId: ${input.projectId.slice(0, 80)}）`);
+    throw new OrcaPluginError(403, "forbidden", "无权查看该项目的 Orca 会话");
   }
   const limit = Math.max(1, Math.min(100, input.limit ?? 40));
   const offset = Math.max(0, input.offset ?? 0);
   const q = input.q?.trim().slice(0, 120) || "";
   const clauses: Record<string, unknown>[] = [];
-  if (!admin) {
-    const ids = [...(access.projectIds ?? [])];
-    if (!ids.length) return { items: [], total: 0, nextCursor: null };
-    clauses.push({ sharedProjectId: input.projectId ?? { in: ids } });
-  } else {
-    if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
-    if (input.scope === "private") clauses.push({ sharedProjectId: null });
-    if (input.projectId) clauses.push({ sharedProjectId: input.projectId });
-    if (input.orcaProjectId) {
-      const [setupRows, bindingRows] = await Promise.all([
-        client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectId, removedAt: null }, select: { id: true } }),
-        client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: input.orcaProjectId }, select: { projectId: true } }),
-      ]);
-      const setupIds = setupRows.map((s) => s.id);
-      const visibleBoundOaIds = bindingRows
-        .map((b) => b.projectId)
-        .filter((pid) => canSeeOaProject(access, pid));
-      clauses.push({
-        OR: [
-          { orcaProjectRefId: input.orcaProjectId },
-          ...(setupIds.length ? [{ hostSetupId: { in: setupIds } }] : []),
-          ...(visibleBoundOaIds.length ? [{ sharedProjectId: { in: visibleBoundOaIds } }] : []),
-        ],
-      });
-    }
+  // 可见性 = 自有主机 ∪ 可用 Bot ∪ 成员规则共享项目（结构化并集，无任何全量回退）
+  const visibilityOr: Record<string, unknown>[] = [];
+  if (access.scope.ownedHostIds.size) visibilityOr.push({ hostId: { in: [...access.scope.ownedHostIds] } });
+  if (access.scope.botIds.size) visibilityOr.push({ botId: { in: [...access.scope.botIds] } });
+  if (access.projectIds.size) visibilityOr.push({ sharedProjectId: { in: [...access.projectIds] } });
+  if (!visibilityOr.length) return { items: [], total: 0, nextCursor: null };
+  clauses.push({ OR: visibilityOr });
+  if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
+  if (input.scope === "private") clauses.push({ sharedProjectId: null });
+  if (input.projectId) clauses.push({ sharedProjectId: input.projectId });
+  if (input.orcaProjectId) {
+    // 逻辑项目筛选：仅当该项目对当前用户可见（自有或成员规则）时才生效，setup 只取自有实例上的
+    const orcaVisible = access.ownedOrcaProjectIds.has(input.orcaProjectId) || access.orcaProjectIds.has(input.orcaProjectId);
+    if (!orcaVisible) return { items: [], total: 0, nextCursor: null };
+    const [setupRows, bindingRows] = await Promise.all([
+      client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectId, removedAt: null, instanceId: { in: [...access.scope.ownedInstanceIds] } }, select: { id: true } }),
+      client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: input.orcaProjectId }, select: { projectId: true } }),
+    ]);
+    const setupIds = setupRows.map((s) => s.id);
+    const visibleBoundOaIds = bindingRows
+      .map((b) => b.projectId)
+      .filter((pid) => access.projectIds.has(pid) && canSeeOaProject(access, pid));
+    const orcaClause: Record<string, unknown>[] = [];
+    if (access.ownedOrcaProjectIds.has(input.orcaProjectId)) orcaClause.push({ orcaProjectRefId: input.orcaProjectId });
+    if (setupIds.length) orcaClause.push({ hostSetupId: { in: setupIds } });
+    if (visibleBoundOaIds.length) orcaClause.push({ sharedProjectId: { in: visibleBoundOaIds } });
+    if (orcaClause.length) clauses.push({ OR: orcaClause });
   }
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });
@@ -162,6 +154,10 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   });
   const last = items[items.length-1];
   const lastRow = last ? page[page.length-1] : null;
-  const result = { items, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
-  return admin ? result : stripMemberSensitive(result);
+  const strippedItems = items.map((item, i) => {
+    const row = page[i];
+    const owned = (row.hostId && access.scope.ownedHostIds.has(row.hostId)) || (row.botId && access.scope.ownedBotIds.has(row.botId));
+    return owned ? item : stripMemberSensitive(item);
+  });
+  return { items: strippedItems, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
 }

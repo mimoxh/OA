@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaBotAccess, loadOwnershipScope } from "@/lib/orca/ownership";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
 import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
@@ -37,7 +38,11 @@ const botTopicSchema = z.object({
  */
 export async function enqueueBotTopic(client: DbClient, user: OrcaActor, botId: string, raw: unknown) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "bot_start_topic");
+  const botAccess = await assertOrcaBotAccess(client, user, botId, "bot_start_topic");
+  if (!botAccess.isOwner) {
+    await recordOrcaDeniedAudit(client, user, "orca_bot", botId, "越权拦截：被授权用户尝试驱动他人 Bot 开话题");
+    throw new OrcaPluginError(403, "forbidden", "仅 Bot 所有者可发起话题");
+  }
   const v = parseInput(botTopicSchema, raw);
   const bot = await client.orcaBot.findUnique({ where: { id: botId } });
   if (!bot?.instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址受管实例");
@@ -153,7 +158,7 @@ const bindLogicalSchema = z.object({
 /** E9：逻辑项目级绑定入口。解析 setup -> legacy repo -> 委托 bindRepoToProject / syncRepoToNewProject。 */
 export async function bindLogicalProject(client: DbClient, user: OrcaActor, logicalProjectId: string, raw: unknown) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "logical_project_bind");
+  const ownership = await loadOwnershipScope(client, user);
   const parsed = bindLogicalSchema.safeParse(raw);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "绑定参数不正确");
   const v = parsed.data;
@@ -161,11 +166,19 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) {
     throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该逻辑项目且未被移除");
   }
+  if (!ownership.ownedInstanceIds.has(setup.instanceId)) {
+    await recordOrcaDeniedAudit(client, user, "orca_project", logicalProjectId, "越权拦截：尝试绑定他人实例上的逻辑项目检出");
+    throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+  }
   if (!setup.legacyRepoId) throw new OrcaPluginError(409, "host_unmanaged", "该检出没有对应的受管仓库，无法绑定");
   if (v.workMode === "BOT_LED") {
     if (!v.leadBotId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
-    const lead = await client.orcaBot.findUnique({ where: { id: v.leadBotId }, select: { roleTag: true } });
+    const lead = await client.orcaBot.findUnique({ where: { id: v.leadBotId }, select: { roleTag: true, hostId: true, ownerUserId: true } });
     if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
+    if (!(lead.ownerUserId === user.id || ownership.ownedHostIds.has(lead.hostId))) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", v.leadBotId, "越权拦截：尝试将他人 Bot 设为 lead");
+      throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是本人所有的 Bot");
+    }
   }
   const { bindRepoToProject, syncRepoToNewProject, setProjectBots, updateProjectBindingPolicy } = await import("@/lib/orca/service");
 
@@ -196,15 +209,20 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   const binding = await client.projectOrcaBinding.findFirst({ where: { projectId, orcaProjectRefId: logicalProjectId } })
     ?? await client.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId, repoId: setup.legacyRepoId } } });
   if (!binding) throw new OrcaPluginError(500, "internal_error", "绑定行创建失败");
-  if (binding.repoId !== setup.legacyRepoId || !binding.orcaProjectRefId) {
-    await client.projectOrcaBinding.update({ where: { id: binding.id }, data: { orcaProjectRefId: logicalProjectId } });
+  const bindingPatch: { repoId?: string; orcaProjectRefId?: string; createdById?: string } = {};
+  if (binding.repoId !== setup.legacyRepoId) bindingPatch.repoId = setup.legacyRepoId;
+  if (!binding.orcaProjectRefId) bindingPatch.orcaProjectRefId = logicalProjectId;
+  if (!binding.createdById) bindingPatch.createdById = user.id;
+  if (Object.keys(bindingPatch).length > 0) {
+    await client.projectOrcaBinding.update({ where: { id: binding.id }, data: bindingPatch });
   }
+  const effectiveRepoId = bindingPatch.repoId ?? binding.repoId;
   if (v.botIds?.length) {
     await setProjectBots(client, user, { projectId, botIds: v.botIds, primaryBotId: v.leadBotId ?? null });
   }
   await updateProjectBindingPolicy(client, user, {
     projectId,
-    repoId: binding.repoId,
+    repoId: effectiveRepoId,
     defaultHostSetupId: v.defaultHostSetupId,
     hostPolicy: v.hostPolicy ?? "AUTO",
     pushRemoteName: v.pushRemoteName ?? undefined,

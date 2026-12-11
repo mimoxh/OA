@@ -1,15 +1,25 @@
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { hasOrcaAdmin, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
+import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
+import { resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
 import { stripHostPaths } from "@/lib/orca/redact";
 
+/**
+ * v5 严格所有权访问范围：orca:admin（hasAdminPerm）只是「对自己资产的管理写」能力，绝不隐含可见性。
+ * 可见性 = 所有权（scope，含 Bot 授权）∪ 项目共享成员规则（projectIds / orcaProjectIds，仅当满足成员前提时填充）。
+ */
 export type V3Access = {
-  admin: boolean;
-  projectIds: Set<string> | null;
-  orcaProjectIds: Set<string> | null;
+  hasAdminPerm: boolean;
+  scope: OrcaScope;
+  /** 成员规则：可见 OA 项目中有绑定 / 共享会话的项目 id */
+  projectIds: Set<string>;
+  /** 成员规则：绑定到可见 OA 项目的逻辑 OrcaProject id */
+  orcaProjectIds: Set<string>;
+  /** 所有规则：有 ≥1 个未移除 hostSetup 落在自有实例（或 legacy repo 落在自主机）的逻辑 OrcaProject id */
+  ownedOrcaProjectIds: Set<string>;
   /**
    * 当前用户按 PMS 数据范围可见的 OA 项目 id；null 表示不限（仅超级管理员）。
-   * orca:admin 只代表可管理 Orca 仓库资产，关联展示 OA 项目 / 任务时必须再按此集合过滤。
+   * 关联展示 OA 项目 / 任务时必须再按此集合过滤。
    */
   oaVisibleProjectIds: Set<string> | null;
 };
@@ -25,23 +35,40 @@ async function resolveOaVisibleProjectIds(client: DbClient, user: OrcaActor): Pr
   return new Set(rows.map((r) => r.id));
 }
 
-/** v3 成员投影访问范围：admin 全量；member 仅限其可见 OA 项目绑定到的逻辑 OrcaProject。 */
+/** v5 访问范围：成员规则集合仅在满足成员前提（orca:view + pms:view + PMS 启用）时填充，对 orca:admin 持有者也一样。 */
 export async function resolveV3Access(client: DbClient, user: OrcaActor): Promise<V3Access> {
-  const oaVisibleProjectIds = await resolveOaVisibleProjectIds(client, user);
-  if (hasOrcaAdmin(user)) return { admin: true, projectIds: null, orcaProjectIds: null, oaVisibleProjectIds };
-  const scope = await projectScopeWhere(client, user);
-  const rows = await client.projectOrcaBinding.findMany({
-    where: { project: scope },
-    select: { projectId: true, orcaProjectRefId: true },
-  });
-  const shared = await client.orcaSession.findMany({ where: { sharedProject: scope }, select: { sharedProjectId: true }, distinct: ["sharedProjectId"] });
-  return {
-    admin: false,
-    projectIds: new Set([...rows.map((r) => r.projectId), ...shared.map((r) => r.sharedProjectId).filter((x): x is string => !!x)]),
-    orcaProjectIds: new Set(rows.map((r) => r.orcaProjectRefId).filter((x): x is string => !!x)),
-    oaVisibleProjectIds,
-  };
+  const [scope, oaVisibleProjectIds] = await Promise.all([resolveOrcaScope(client, user), resolveOaVisibleProjectIds(client, user)]);
+  const memberOk = hasOrcaView(user) && hasPmsView(user) && (await isPmsAppEnabled(client));
+  let projectIds = new Set<string>();
+  let orcaProjectIds = new Set<string>();
+  if (memberOk) {
+    const pscope = await projectScopeWhere(client, user);
+    const rows = await client.projectOrcaBinding.findMany({
+      where: { project: pscope },
+      select: { projectId: true, orcaProjectRefId: true },
+    });
+    const shared = await client.orcaSession.findMany({ where: { sharedProject: pscope }, select: { sharedProjectId: true }, distinct: ["sharedProjectId"] });
+    projectIds = new Set([...rows.map((r) => r.projectId), ...shared.map((r) => r.sharedProjectId).filter((x): x is string => !!x)]);
+    orcaProjectIds = new Set(rows.map((r) => r.orcaProjectRefId).filter((x): x is string => !!x));
+  }
+  // 所有规则：自有实例上的未移除 setup
+  const ownedOrcaProjectIds = new Set<string>();
+  if (scope.ownedInstanceIds.size) {
+    const setups = await client.orcaHostSetup.findMany({
+      where: { removedAt: null, projectId: { not: null }, instanceId: { in: [...scope.ownedInstanceIds] } },
+      select: { projectId: true },
+    });
+    for (const st of setups) if (st.projectId) ownedOrcaProjectIds.add(st.projectId);
+  }
+  return { hasAdminPerm: hasOrcaAdmin(user), scope, projectIds, orcaProjectIds, ownedOrcaProjectIds, oaVisibleProjectIds };
 }
+
+// ── 行级助手 ──
+export const ownsHost = (access: V3Access, hostId: string | null | undefined): boolean => !!hostId && access.scope.ownedHostIds.has(hostId);
+export const ownsInstance = (access: V3Access, instanceId: string | null | undefined): boolean => !!instanceId && access.scope.ownedInstanceIds.has(instanceId);
+export const ownsBot = (access: V3Access, botId: string | null | undefined): boolean => !!botId && access.scope.ownedBotIds.has(botId);
+export const canUseBot = (access: V3Access, botId: string | null | undefined): boolean => !!botId && access.scope.botIds.has(botId);
+export const ownsOrcaProject = (access: V3Access, orcaProjectId: string | null | undefined): boolean => !!orcaProjectId && access.ownedOrcaProjectIds.has(orcaProjectId);
 
 /** OA 侧 Project / Task 元数据（名称、编码、任务标题）是否可向当前用户展示：与是否持有 orca:admin 无关。 */
 export function canSeeOaProject(access: Pick<V3Access, "oaVisibleProjectIds">, projectId: string | null | undefined): boolean {
@@ -58,19 +85,21 @@ export function cleanRequired(value: string): string {
 }
 
 export function accessibleOrcaProject(access: V3Access, orcaProjectId: string | null | undefined): boolean {
-  return access.admin || (!!orcaProjectId && access.orcaProjectIds?.has(orcaProjectId) === true);
+  return !!orcaProjectId && access.orcaProjectIds.has(orcaProjectId);
 }
 
 export function accessibleOaProject(access: V3Access, projectId: string | null | undefined): boolean {
-  return access.admin || (!!projectId && access.projectIds?.has(projectId) === true);
+  return !!projectId && access.projectIds.has(projectId);
 }
 
 /** 成员可见 Worker：Setup 属于可见 OrcaProject 且 dispatch 关联可见 OA 任务，或会话已共享到可见 OA 项目。 */
-export async function filterVisibleWorkers<T extends { dispatchId: string; hostSetupId: string | null; orcaSessionId: string | null }>(client: DbClient, access: V3Access, rows: T[]): Promise<T[]> {
-  if (access.admin) return rows;
-  const projectIds = access.projectIds ?? new Set<string>();
-  const orcaProjectIds = access.orcaProjectIds ?? new Set<string>();
-  if (!projectIds.size) return [];
+export async function filterVisibleWorkers<T extends { dispatchId: string; hostSetupId: string | null; orcaSessionId: string | null; instanceId?: string | null; originInstanceId?: string | null; executorInstanceId?: string | null }>(client: DbClient, access: V3Access, rows: T[]): Promise<T[]> {
+  const projectIds = access.projectIds;
+  const orcaProjectIds = access.orcaProjectIds;
+  // v5：OrcaWorker 的实例字段是 originInstanceId/executorInstanceId（跨机合成时两者不同），任一 owned 即视为自有
+  const ownsWorker = (w: { instanceId?: string | null; originInstanceId?: string | null; executorInstanceId?: string | null }) =>
+    [w.instanceId, w.originInstanceId, w.executorInstanceId].some((id) => !!id && access.scope.ownedInstanceIds.has(id));
+  if (!projectIds.size) return rows.filter((w) => ownsWorker(w));
   const workerSessionOrcaIds = rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x);
   // TaskOrcaRun.plan/dev/qaSessionId 存的是 OA OrcaSession.id 主键：先把 worker 的 orcaSessionId 解析成行 id 再比对。
   const workerSessionRows = workerSessionOrcaIds.length
@@ -92,6 +121,7 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const runSessionOk = new Set(workerSessionRows.filter((s) => runSessionRowIds.has(s.id)).map((s) => s.orcaSessionId));
   const sharedSessionOk = new Set(workerSessionRows.filter((s) => s.sharedProjectId && projectIds.has(s.sharedProjectId)).map((s) => s.orcaSessionId));
   return rows.filter((w) => {
+    if (ownsWorker(w)) return true;
     const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || (w.orcaSessionId && runSessionOk.has(w.orcaSessionId))));
     const shared = !!(w.orcaSessionId && sharedSessionOk.has(w.orcaSessionId));
     return setupLinked || shared;

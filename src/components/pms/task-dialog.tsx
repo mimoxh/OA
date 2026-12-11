@@ -47,6 +47,7 @@ export function TaskDialog({
   types,
   defaultStatus = "TODO",
   orcaDispatchOptions = null,
+  canAssign = true,
   trigger,
 }: {
   projectId: string;
@@ -55,6 +56,8 @@ export function TaskDialog({
   types: { id: string; name: string }[];
   defaultStatus?: string;
   orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
+  /** 负责人指派权（项目任务仅项目管理者） */
+  canAssign?: boolean;
   trigger: ReactNode;
 }) {
   const router = useRouter();
@@ -219,8 +222,8 @@ export function TaskDialog({
               ))}
             </Select>
           </Field>
-          <Field label="负责人">
-            <Select value={form.assigneeId} onChange={set("assigneeId")} data-task-assignee-select>
+          <Field label="负责人" hint={canAssign ? undefined : "仅项目管理者可安排负责人"}>
+            <Select value={form.assigneeId} onChange={set("assigneeId")} disabled={!canAssign} title={canAssign ? undefined : "仅项目管理者可安排负责人"} data-task-assignee-select>
               <option value="">未指派</option>
               {canAssignOrca && orcaDispatchOptions && (
                 <optgroup label="Orca 专职研发团队">

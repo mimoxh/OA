@@ -3,7 +3,6 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import {
-  assertOrcaMemberView,
   assertOrcaPluginEnabled,
   hasPmsView,
   isPmsAppEnabled,
@@ -26,7 +25,6 @@ export async function GET(req: NextRequest) {
     await assertOrcaPluginEnabled(db);
     const user = await getCurrentUser();
     if (!user) throw new OrcaPluginError(401, "unauthorized", "请先登录");
-    await assertOrcaMemberView(db, user, "task_picker");
 
     if (!hasPmsView(user) || !(await isPmsAppEnabled(db))) {
       return Response.json({ tasks: [] }, { headers: { "Cache-Control": "no-store" } });

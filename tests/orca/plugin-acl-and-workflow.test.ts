@@ -472,12 +472,15 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
   });
 
   it("4. 一键同步建开发项目 + 装配 Bot + 会话共享 + 严格 RBAC 隐私隔离（剥离 localPath / activeItems / 私人会话）", async () => {
-    // 非管理员严禁访问原始节点、原始仓库池、原始 Bot 池与未共享私人会话
-    await expectOrcaError(() => listBridgeNodesAndHosts(db, memberActor), 403, "forbidden");
-    await expectOrcaError(() => listRawRepos(db, memberActor), 403, "forbidden");
-    await expectOrcaError(() => listRawBots(db, memberActor), 403, "forbidden");
-    await expectOrcaError(() => listSessions(db, memberActor, { scope: "private" }), 403, "forbidden");
-    await expectOrcaError(() => getSessionDetail(db, memberActor, privateSessionId), 403, "forbidden");
+    // v5 严格所有权：原始节点/仓库/Bot 池严格限于所有者 —— 非所有者不再 403 而是空集（零泄露，连存在性都不暴露）；
+    // 未共享私人会话 404；无 orca:admin 的成员建项目写操作仍 403
+    const memberNodesHosts = await listBridgeNodesAndHosts(db, memberActor);
+    assert.equal(JSON.stringify(memberNodesHosts).includes("MimoDesktop"), false, "非所有者 nodes/hosts 零泄露");
+    assert.deepEqual(await listRawRepos(db, memberActor), [], "非所有者仓库池为空");
+    assert.deepEqual(await listRawBots(db, memberActor), [], "非所有者 Bot 池为空");
+    const memberPrivSessions = await listSessions(db, memberActor, { scope: "private" });
+    assert.equal(memberPrivSessions.total ?? memberPrivSessions.items.length, 0, "非所有者私人会话为零");
+    await expectOrcaError(() => getSessionDetail(db, memberActor, privateSessionId), 404, "not_found");
     await expectOrcaError(() => syncRepoToNewProject(db, memberActor, { repoId: oaRepoId, name: "越权项目" }), 403, "forbidden");
 
     // 一键同步建私有开发项目，加入研发成员 memberActor，装配 Mimo(主责) + 前端工程师
@@ -548,8 +551,8 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     // 跨项目隔离：outsiderActor 无法访问 OADEV 面板与共享会话；noOrcaActor 同样被拦截
     const outsiderSummary = await getProjectOrcaSummary(db, outsiderActor, syncedProjectId);
     assert.equal(outsiderSummary.showTab, false);
-    await expectOrcaError(() => getSessionDetail(db, outsiderActor, sharedSessionId), 403, "forbidden");
-    await expectOrcaError(() => getSessionDetail(db, noOrcaActor, sharedSessionId), 403, "forbidden");
+    await expectOrcaError(() => getSessionDetail(db, outsiderActor, sharedSessionId), 404, "not_found");
+    await expectOrcaError(() => getSessionDetail(db, noOrcaActor, sharedSessionId), 404, "not_found");
 
     // 成员列表查询与全局搜索只命中已共享会话，绝不泄露私有会话或未导入仓库
     const memberSessions = await listSessions(db, memberActor, { q: "隐私" });
@@ -602,12 +605,12 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     assert.deepEqual(await listAccessibleBoundProjects(db, orcaViewNoPmsActor), []);
     assert.equal((await getProjectOrcaSummary(db, orcaViewNoPmsActor, pubSynced.project.id)).showTab, false);
     assert.deepEqual(await listSessions(db, orcaViewNoPmsActor), { items: [], total: 0 });
-    await expectOrcaError(() => listSessions(db, orcaViewNoPmsActor, { projectId: pubSynced.project.id }), 403, "forbidden");
-    await expectOrcaError(() => getSessionDetail(db, orcaViewNoPmsActor, privateSessionId), 403, "forbidden");
+    assert.deepEqual(await listSessions(db, orcaViewNoPmsActor, { projectId: pubSynced.project.id }), { items: [], total: 0 }, "v5：无 pms:view 时按项目过滤会话同为空集（零泄露）");
+    await expectOrcaError(() => getSessionDetail(db, orcaViewNoPmsActor, privateSessionId), 404, "not_found");
     await expectOrcaError(
       () => exportSessionToDoc(db, orcaViewNoPmsActor, { sessionId: privateSessionId, spaceId: publicSpaceId }),
-      403,
-      "forbidden",
+      404,
+      "not_found",
     );
     assert.deepEqual(await searchOrcaForUser(db, orcaViewNoPmsActor, "管理员私人"), []);
 
@@ -617,7 +620,7 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     assert.deepEqual(await listAccessibleBoundProjects(db, memberActor), []);
     assert.equal((await getProjectOrcaSummary(db, memberActor, syncedProjectId)).showTab, false);
     assert.deepEqual(await listSessions(db, memberActor), { items: [], total: 0 });
-    await expectOrcaError(() => getSessionDetail(db, memberActor, sharedSessionId), 403, "forbidden");
+    await expectOrcaError(() => getSessionDetail(db, memberActor, sharedSessionId), 404, "not_found");
     assert.deepEqual(await searchOrcaForUser(db, memberActor, "架构讨论"), []);
     await setPmsEnabled(true);
 
@@ -636,8 +639,9 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
         caught = e;
       }
       assert.ok(caught instanceof OrcaPluginError);
-      assert.equal(caught.status, 403);
-      assert.equal(caught.code, "forbidden");
+      // v5：管理写 = orca:admin + 项目管理权 + 资产所有权 —— 越权表现为 403（无项目/角色能力）或 404（他人资产），两者皆为硬拒绝
+      assert.ok(caught.status === 403 || caught.status === 404, `应为 403/404，实际 ${caught.status}`);
+      assert.ok(caught.code === "forbidden" || caught.code === "not_found", `code 应为 forbidden/not_found，实际 ${caught.code}`);
       assert.ok(!caught.message.includes("OA 核心研发"), "错误消息不得泄露他人私有项目名称");
     }
 
@@ -649,7 +653,10 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     await unbindRepoFromProject(db, adminActor, syncedProjectId, extraRepoId);
     await setProjectBots(db, adminActor, { projectId: syncedProjectId, botIds: [mimoBotId], primaryBotId: mimoBotId });
     await setSessionSharedProject(db, adminActor, sharedSessionId, null);
-    await expectOrcaError(() => getSessionDetail(db, memberActor, sharedSessionId), 403, "forbidden");
+    await expectOrcaError(() => getSessionDetail(db, memberActor, sharedSessionId), 404, "not_found");
+
+    // v5：非节点接入人轮换/吊销他人节点 → 404 + orca_bridge denied 审计（覆盖越权审计面）
+    await expectOrcaError(() => rotateBridgeNodeToken(db, memberActor, nodeId), 404, "not_found");
 
     // 轮换与吊销节点 Token
     const rotated = await rotateBridgeNodeToken(db, adminActor, nodeId);

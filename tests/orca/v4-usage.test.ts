@@ -202,7 +202,7 @@ describe("v4 AI 提供商用量采集与聚合（U1, U2, U3, U5）", () => {
     assert.equal(dto.unavailable.find((u) => u.provider === "minimax")?.reason, "error");
   });
 
-  it("U3：GET /api/orca/usage 严格仅限 orca:admin，普通成员 403 + denied 审计，管理员 200", async () => {
+  it("U3：GET /api/orca/usage 需 orca:view/orca:admin，无权限 403 + denied 审计，无 owned instance 空 DTO，管理员 200", async () => {
     const suffix = Math.random().toString(36).slice(2, 8);
     const role = await db.role.create({ data: { key: `v4usage-${suffix}`, name: "v4usage", permissions: JSON.stringify(["orca:view"]), permVersion: 2, system: true } });
     const adminDb = await db.user.create({ data: { email: `v4u-admin-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
@@ -212,12 +212,18 @@ describe("v4 AI 提供商用量采集与聚合（U1, U2, U3, U5）", () => {
     currentUser = null;
     assert.equal((await getUsageRoute()).status, 401);
 
-    // 普通成员 -> 403 + denied 审计
-    currentUser = makeUser(memberDb.id, ["orca:view", "pms:view"], false);
+    // v5：usage 门槛改为 orca:view || orca:admin —— 无 orca 权限的用户 403 + denied 审计
+    currentUser = makeUser(memberDb.id, ["pms:view"], false);
     const beforeDenied = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
     const deniedRes = await getUsageRoute();
     assert.equal(deniedRes.status, 403);
     assert.ok((await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } })) > beforeDenied);
+
+    // 持 orca:view 但无 owned instance 的普通成员 → 200 空 DTO
+    currentUser = makeUser(memberDb.id, ["orca:view", "pms:view"], false);
+    const memberRes = await getUsageRoute();
+    assert.equal(memberRes.status, 200, "orca:view 成员 usage 应 200");
+    assert.deepEqual((await memberRes.json()).providers ?? [], [], "无 owned instance → 空 providers");
 
     // 管理员 -> 200
     currentUser = makeUser(adminDb.id, ["admin", "orca:admin"], true);

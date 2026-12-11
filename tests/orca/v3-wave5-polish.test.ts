@@ -99,6 +99,9 @@ async function bootTwoHosts() {
   const macSetup = setups.find((s) => s.instance.name !== "MimoDesktop")!;
   const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: winSetup.instanceId, name: "Mimo" } });
   const owner = await createUser("owner");
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: owner.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: owner.id } });
   return { win, mac, payloads, winSetup, macSetup, bot, owner, admin: superAdmin(owner.id) };
 }
 type TwoHosts = Awaited<ReturnType<typeof bootTwoHosts>>;

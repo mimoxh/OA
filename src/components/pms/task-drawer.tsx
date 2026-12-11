@@ -231,7 +231,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   const [subDraft, setSubDraft] = useState("");
   const [log, setLog] = useState({ hours: "", date: toDateInput(new Date()), note: "" });
   const t = detail.task;
-  const { project, members, people, milestones, types, parentOptions, canEdit, canManage, canDelete, source } = detail;
+  const { project, members, people, milestones, types, parentOptions, canEdit, canManage, canDelete, source, canAssign, canManageCollaborators } = detail;
   const ro = !canEdit;
   const projectTask = !!t.projectId;
   const save = (patch: TaskInput) => updateTask(t.id, patch);
@@ -261,6 +261,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   // 子任务的右键菜单（改状态 / 负责人 / 类型 / 里程碑等）只对项目任务提供：独立任务没有类型与里程碑
   const subtaskMenu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId: currentUserId,
     members,
     types,
@@ -400,25 +401,29 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
             <InlineSelect readOnly={ro} value={t.priority} options={priorityOptions} onSave={(v) => save({ priority: v as "LOW" })} />
           </Property>
           <Property label="负责人" icon={<UserRound />}>
-            <InlineSelect
-              readOnly={ro}
-              allowEmpty
-              emptyLabel="取消指派"
-              placeholder="未指派"
-              value={t.assigneeId}
-              options={memberOptions}
-              onSave={(v) => save({ assigneeId: v || null })}
-            />
+            <span title={canAssign ? undefined : "仅项目管理者可安排负责人"} className="block min-w-0">
+              <InlineSelect
+                readOnly={ro || !canAssign}
+                allowEmpty
+                emptyLabel="取消指派"
+                placeholder="未指派"
+                value={t.assigneeId}
+                options={memberOptions}
+                onSave={(v) => save({ assigneeId: v || null })}
+              />
+            </span>
           </Property>
           <Property label="协作人" icon={<Users />}>
             <div className="py-1" data-task-collaborators>
-              <MemberMultiSelect
-                members={peopleOptions}
-                value={t.collaboratorIds}
-                disabled={ro || pending}
-                addLabel="添加协作人"
-                onChange={(ids) => run(() => save({ collaboratorIds: ids }), { success: "协作人已更新" })}
-              />
+              <span title={canManageCollaborators ? undefined : "仅任务负责人或项目管理者可管理协作者"} className="block min-w-0">
+                <MemberMultiSelect
+                  members={peopleOptions}
+                  value={t.collaboratorIds}
+                  disabled={ro || pending || !canManageCollaborators}
+                  addLabel="添加协作人"
+                  onChange={(ids) => run(() => save({ collaboratorIds: ids }), { success: "协作人已更新" })}
+                />
+              </span>
             </div>
           </Property>
           <Property label="所属项目" icon={<FolderKanban />}>
@@ -621,7 +626,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               e.preventDefault();
               const title = subDraft.trim();
               if (!title) return;
-              run(() => createTask(t.projectId, { title, parentId: t.id, assigneeId: t.assigneeId, ...(projectTask ? { typeId: t.typeId } : {}) }), {
+              run(() => createTask(t.projectId, { title, parentId: t.id, ...(canAssign ? { assigneeId: t.assigneeId } : {}), ...(projectTask ? { typeId: t.typeId } : {}) }), {
                 success: "子任务已添加",
                 onSuccess: () => setSubDraft(""),
               });

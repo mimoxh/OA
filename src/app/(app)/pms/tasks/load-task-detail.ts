@@ -140,6 +140,8 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     parentOptions,
     canEdit,
     canManage,
+    canAssign: t.projectId ? canManage : true,
+    canManageCollaborators: t.projectId ? canManage || t.assigneeId === user.id : true,
     canDelete,
     source: sources[t.id] ?? { state: "none" },
     attachments,

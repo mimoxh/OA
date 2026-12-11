@@ -3,8 +3,8 @@ import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
-import { hasOrcaView } from "@/lib/orca/guard";
 import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
+import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
@@ -58,7 +58,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
   // Orca 扩展插件：默认关闭时零查询、零页签渲染；启用后仅对已绑定仓库项目或具管理权的管理员挂载「代码与 Orca」页签
   const orcaEnabled = await isAppEnabled("orca");
-  const orcaSummary = orcaEnabled && hasOrcaView(user) ? await getProjectOrcaSummary(db, user, id) : null;
+  const orcaSummary = orcaEnabled ? await getProjectOrcaSummary(db, user, id) : null;
   const showOrcaTab = Boolean(orcaSummary?.showTab);
   const views: { key: View; label: string }[] = showOrcaTab
     ? [...BASE_VIEWS, { key: "orca", label: "代码与 Orca" }]
@@ -133,6 +133,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const milestoneOptions = project.milestones.map((m) => ({ id: m.id, name: m.name }));
   const path = `/pms/projects/${id}`;
   const taskHref = (tid: string) => hrefWith(path, sp, { task: tid });
+  const orcaTab = resolveProjectOrcaTab(orcaSummary);
+  const orcaConnectedFirst = orcaSummary?.connected[0] ?? null;
+  const orcaConnectedExtra = (orcaSummary?.connected.length ?? 0) - 1;
 
   const drawer = taskId ? await loadTaskDetail(user, taskId) : null;
 
@@ -180,6 +183,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               milestones={milestoneOptions}
               types={project.taskTypes}
               orcaDispatchOptions={orcaDispatchOptions}
+              canAssign={canManage}
               trigger={
                 <Button variant="primary" size="sm" aria-label="新建任务">
                   <Plus className="size-3.5" />
@@ -225,6 +229,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 milestones={milestoneOptions}
                 types={project.taskTypes}
                 orcaDispatchOptions={orcaDispatchOptions}
+                canAssign={canManage}
                 trigger={
                   <Button variant="primary">
                     <Plus className="size-3.5" />
@@ -247,6 +252,22 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           description={project.description}
         />
         <ProjectProperties project={header} users={users} canManage={canManage} />
+        {orcaTab.showTab && orcaTab.chipLabel && orcaConnectedFirst && (
+          <div className="mt-2 flex min-w-0 items-center">
+            <Link
+              href={hrefWith(path, {}, { view: "orca" })}
+              title={`已连接 Orca：${orcaTab.chipLabel}`}
+              aria-label={`已连接 Orca：${orcaTab.chipLabel}`}
+              className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
+            >
+              <span className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--dot-teal)]" aria-hidden />
+              <span className="truncate">
+                已连接 Orca：{orcaConnectedFirst.name}
+                {orcaConnectedExtra > 0 && <span className="font-mono tabular-nums"> 等 {orcaConnectedExtra + 1} 个</span>}
+              </span>
+            </Link>
+          </div>
+        )}
 
         <div className="mt-6 mb-5 flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none] max-md:mt-4 max-md:mb-3">
           {/* 手机上看板 / 列表 / 时间线合并为一个「任务」标签（按状态分组的列表） */}
@@ -333,6 +354,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             members={memberUsers}
             types={project.taskTypes}
             canEdit={canEdit}
+            canAssign={canManage}
             meId={user.id}
             projectStart={project.startDate}
             projectEnd={project.endDate}

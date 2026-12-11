@@ -9,7 +9,7 @@ import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
-import { assertEditTasks, assertManageProject, canEditProjectTasks } from "@/lib/pms/access";
+import { assertEditTasks, assertManageProject, canAssignTaskAssignee, canEditProjectTasks, PmsForbiddenError } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import { nextTaskNo } from "@/lib/pms/task-no";
 import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-access";
@@ -153,6 +153,21 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
   }
   if (pid) {
     await assertEditTasks(user, pid, client);
+    // 项目任务：负责人 / 协作者指派仅项目管理者（创建时无负责人概念，非管理者一律不得携带）
+    if (!(await canAssignTaskAssignee(user, pid, client))) {
+      if (data.assigneeId) {
+        throw new PmsForbiddenError("仅项目管理者可安排任务负责人", {
+          entityId: pid,
+          detail: `越权拦截：非项目管理者尝试在创建任务时指派负责人（projectId: ${pid}）`,
+        });
+      }
+      if ((input.collaboratorIds ?? []).length > 0) {
+        throw new PmsForbiddenError("仅任务负责人或项目管理者可管理协作者", {
+          entityId: pid,
+          detail: `越权拦截：非项目管理者尝试在创建任务时设置协作者（projectId: ${pid}）`,
+        });
+      }
+    }
     const project = await client.project.findUnique({ where: { id: pid } });
     if (!project) throw new Error("项目不存在");
     await checkTaskRefs(client, pid, data, undefined, user);
@@ -208,6 +223,31 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const start = patch.startDate !== undefined ? patch.startDate : before.startDate;
   const due = patch.dueDate !== undefined ? patch.dueDate : before.dueDate;
   if (start && due && start > due) throw new Error("截止日期不能早于开始日期");
+
+  // 项目任务：负责人变更仅项目管理者；协作者变更仅任务负责人或项目管理者（与现状相同的提交视为无操作放行）
+  if (before.projectId) {
+    const manager = await canAssignTaskAssignee(user, before.projectId, client);
+    if (!manager && patch.assigneeId !== undefined && patch.assigneeId !== before.assigneeId) {
+      throw new PmsForbiddenError("仅项目管理者可安排任务负责人", {
+        entityId: taskId,
+        detail: `越权拦截：非项目管理者尝试变更任务负责人（taskId: ${taskId}）`,
+      });
+    }
+    if (input.collaboratorIds !== undefined) {
+      const collabAllowed = manager || before.assigneeId === user.id;
+      if (!collabAllowed) {
+        const incoming = new Set(input.collaboratorIds);
+        const existing = new Set((await client.taskCollaborator.findMany({ where: { taskId }, select: { userId: true } })).map((c) => c.userId));
+        const differs = incoming.size !== existing.size || [...incoming].some((id) => !existing.has(id));
+        if (differs) {
+          throw new PmsForbiddenError("仅任务负责人或项目管理者可管理协作者", {
+            entityId: taskId,
+            detail: `越权拦截：非负责人/非项目管理者尝试变更任务协作者（taskId: ${taskId}）`,
+          });
+        }
+      }
+    }
+  }
 
   await checkTaskRefs(client, before.projectId, patch, taskId, user);
   const extra: Prisma.TaskUncheckedUpdateInput = {};
@@ -579,4 +619,27 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
   if (targetProjectId) await audit(client, { entityType: "project", entityId: targetProjectId, action: "task_moved", detail: before.title, userId: user.id });
   const after = (await client.task.findUniqueOrThrow({ where: { id: taskId } })) as Task;
   return { before: before as unknown as Task, after };
+}
+
+/**
+ * 事务外落越权审计：PmsForbiddenError 在服务内抛出时事务会回滚，
+ * 调用方必须用本助手包裹（事务）调用，确保 denied 审计用根连接写入且不重复。
+ */
+export async function withPmsDenialAudit<T>(user: { id: string }, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof PmsForbiddenError && !(err as PmsForbiddenError & { denialRecorded?: boolean }).denialRecorded) {
+      (err as PmsForbiddenError & { denialRecorded?: boolean }).denialRecorded = true;
+      const { db: rootDb } = await import("@/lib/db");
+      await audit(rootDb, {
+        entityType: "task",
+        entityId: err.deniedAudit.entityId,
+        action: "denied",
+        detail: err.deniedAudit.detail,
+        userId: user.id,
+      });
+    }
+    throw err;
+  }
 }

@@ -89,6 +89,7 @@ const TASK_ICONS: TaskMenuIcons = {
 
 export function useTaskMenuController({
   canEdit,
+  canAssign,
   meId,
   members,
   types,
@@ -98,6 +99,8 @@ export function useTaskMenuController({
   onAfterDelete,
 }: {
   canEdit: boolean | ((task: TaskMenuTarget) => boolean);
+  /** 负责人指派权（项目任务仅项目管理者）；缺省 true，越权时服务端 403 提示兜底 */
+  canAssign?: boolean | ((task: TaskMenuTarget) => boolean);
   meId?: string;
   members?: TaskMenuMember[];
   types?: TaskMenuType[];
@@ -115,6 +118,7 @@ export function useTaskMenuController({
   const [sheetTarget, setSheetTarget] = useState<TaskMenuTarget | null>(null);
 
   const canEditTask = (task: TaskMenuTarget) => (typeof canEdit === "function" ? canEdit(task) : canEdit);
+  const canAssignTask = (task: TaskMenuTarget) => (typeof canAssign === "function" ? canAssign(task) : canAssign !== false);
 
   const applyPatch = (task: TaskMenuTarget, patch: TaskMenuPatch, successMessage: string) => {
     if (patch.status && Object.keys(patch).length === 1 && onStatusChange) {
@@ -129,6 +133,7 @@ export function useTaskMenuController({
       task,
       {
         canEdit: canEditTask(task),
+        canAssign: canAssignTask(task),
         meId,
         members,
         types,
@@ -232,7 +237,7 @@ export function useTaskMenuController({
         createTask(subtaskParent.projectId, {
           title,
           parentId: subtaskParent.id,
-          assigneeId: subtaskParent.assigneeId ?? null,
+          ...(canAssignTask(subtaskParent) ? { assigneeId: subtaskParent.assigneeId ?? null } : {}),
           typeId: subtaskParent.typeId ?? null,
         }),
       {

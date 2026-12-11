@@ -24,6 +24,7 @@ import { actionDef, parseActionInput } from "./registry";
 import { activeTrustRule, countTrustedRuns, TrustRateLimited, type TrustRule } from "./trust";
 import { applyUndo, isExternalUndo } from "./undo";
 import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
+import { withPmsDenialAudit } from "@/lib/pms/service";
 
 /** 确认 / 撤销时的业务错误：原因直接展示给用户 */
 export class ActionGatewayError extends Error {}
@@ -199,12 +200,14 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     draft = result;
   } else {
     const { result, flush } = await withRealtimeBuffer(() =>
-      client.$transaction(async (tx) => {
-        await requireMember(tx, chat.conversationId, chat.botUserId);
-        const created = await claim(tx);
-        const out = await def.execute({ ...ctx, client: tx }, plan.payload, { draftId: created.id });
-        return postCard(tx, chat, await record(tx, created.id, out), ctx.user.name);
-      }),
+      withPmsDenialAudit(ctx.user, () =>
+        client.$transaction(async (tx) => {
+          await requireMember(tx, chat.conversationId, chat.botUserId);
+          const created = await claim(tx);
+          const out = await def.execute({ ...ctx, client: tx }, plan.payload, { draftId: created.id });
+          return postCard(tx, chat, await record(tx, created.id, out), ctx.user.name);
+        }),
+      ),
     );
     await flush();
     draft = result;
@@ -305,12 +308,14 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
       }
     } else {
       const { result, flush } = await withRealtimeBuffer(() =>
-        client.$transaction(async (tx) => {
-          // 先占位再执行：并发重复确认只有一个能成功
-          const claimed = await tx.aiActionDraft.updateMany({ where, data: claim });
-          if (!claimed.count) throw new AlreadyHandled("该卡片已处理");
-          return done(tx, await def.execute({ ...ctx, client: tx }, payload, execOpts));
-        }),
+        withPmsDenialAudit(ctx.user, () =>
+          client.$transaction(async (tx) => {
+            // 先占位再执行：并发重复确认只有一个能成功
+            const claimed = await tx.aiActionDraft.updateMany({ where, data: claim });
+            if (!claimed.count) throw new AlreadyHandled("该卡片已处理");
+            return done(tx, await def.execute({ ...ctx, client: tx }, payload, execOpts));
+          }),
+        ),
       );
       await flush();
       next = result;
@@ -367,13 +372,15 @@ export async function undoActionDraft(dbClient: DbClient, draftId: string, actor
       await audit(client, { entityType: "ai_draft", entityId: draft.id, action: "undone", detail: `${label(draft.actionName)}：${message}`, userId: actorId });
     } else {
       const { result, flush } = await withRealtimeBuffer(() =>
-        client.$transaction(async (tx) => {
-          const claimed = await tx.aiActionDraft.updateMany({ where, data: { status: "UNDONE", undoneAt: now } });
-          if (!claimed.count) throw new ActionGatewayError("该操作已撤销");
-          const m = await applyUndo({ ...ctx, client: tx }, spec);
-          await audit(tx, { entityType: "ai_draft", entityId: draft.id, action: "undone", detail: `${label(draft.actionName!)}：${m}`, userId: actorId });
-          return m;
-        }),
+        withPmsDenialAudit(ctx.user, () =>
+          client.$transaction(async (tx) => {
+            const claimed = await tx.aiActionDraft.updateMany({ where, data: { status: "UNDONE", undoneAt: now } });
+            if (!claimed.count) throw new ActionGatewayError("该操作已撤销");
+            const m = await applyUndo({ ...ctx, client: tx }, spec);
+            await audit(tx, { entityType: "ai_draft", entityId: draft.id, action: "undone", detail: `${label(draft.actionName!)}：${m}`, userId: actorId });
+            return m;
+          }),
+        ),
       );
       await flush();
       message = result;

@@ -595,6 +595,8 @@ export type ProjectOrcaSummaryDTO = {
   showTab: boolean;
   canManage: boolean;
   isAdmin: boolean;
+  /** 每条绑定一项的已连接清单：优先逻辑项目名，退回仓库名（已脱敏） */
+  connected: { orcaProjectId: string | null; name: string }[];
   logicalProjects?: ProjectOrcaLogicalProjectDTO[];
   bindings: ProjectBindingItemDTO[];
   bots: ProjectBotItemDTO[];
@@ -1004,3 +1006,11 @@ export function projectBotForMember(b: RawBotRecord): SafeBotDTO {
 
 /** 会话共享/绑定对话框用的 OA 项目选项。 */
 export type ProjectOption = { id: string; code: string; name: string };
+
+/** 项目页「已连接 Orca」页签 / 状态行的纯展示推导（前后端、测试共用） */
+export function resolveProjectOrcaTab(summary: Pick<ProjectOrcaSummaryDTO, "showTab" | "connected"> | null | undefined): { showTab: boolean; chipLabel: string | null } {
+  if (!summary?.showTab || summary.connected.length === 0) return { showTab: summary?.showTab === true, chipLabel: null };
+  const first = summary.connected[0].name;
+  const extra = summary.connected.length - 1;
+  return { showTab: true, chipLabel: extra > 0 ? `${first} 等 ${extra + 1} 个` : first };
+}

@@ -20,7 +20,6 @@ import { getLogicalProject, listLogicalProjects } from "@/lib/orca/v3/projects-v
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { resolveTaskMentions } from "@/lib/orca/v3/task-mentions";
-import { loadOrcaUsage } from "@/lib/orca/v3/usage-view";
 import { enqueueBotTopic } from "@/lib/orca/v3/write-actions";
 import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
 
@@ -43,7 +42,6 @@ let getBotDetailRoute: typeof import("@/app/api/orca/bots/[id]/route").GET;
 let getBotChatsRoute: typeof import("@/app/api/orca/bots/[id]/chats/route").GET;
 let getUsageRoute: typeof import("@/app/api/orca/usage/route").GET;
 let getNodesRoute: typeof import("@/app/api/orca/nodes/route").GET;
-let getLogicalProjectTasksRoute: typeof import("@/app/api/orca/projects/logical/[id]/tasks/route").GET;
 let getTaskPickerRoute: typeof import("@/app/api/orca/task-picker/route").GET;
 
 function makeUser(
@@ -98,7 +96,6 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     ({ GET: getBotChatsRoute } = await import("@/app/api/orca/bots/[id]/chats/route"));
     ({ GET: getUsageRoute } = await import("@/app/api/orca/usage/route"));
     ({ GET: getNodesRoute } = await import("@/app/api/orca/nodes/route"));
-    ({ GET: getLogicalProjectTasksRoute } = await import("@/app/api/orca/projects/logical/[id]/tasks/route"));
     ({ GET: getTaskPickerRoute } = await import("@/app/api/orca/task-picker/route"));
 
     await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
@@ -137,6 +134,10 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     });
     const payloads = retargetV3Payloads(buildV3Payloads(), `acl-win-${suffix}`, `acl-mac-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: saDb.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: saDb.id } });
+
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: node.id } });
     const host = await db.orcaHost.findFirstOrThrow({ where: { nodeId: node.id } });
@@ -230,6 +231,11 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     }
     await db.projectOrcaBinding.create({
       data: { projectId: privProj.id, repoId: privRepo.id, orcaProjectRefId: privateLogicalProjectId, isPrimary: true },
+    });
+    // v5 适配：受限占位场景要求同一逻辑项目同时挂在「可见 + 不可见」两个 OA 项目上
+    // （新模型下不再存在 orca:admin 全量可见逻辑项目，仅绑定不可见项目时整个逻辑项目即不可见）
+    await db.projectOrcaBinding.create({
+      data: { projectId: visProj.id, repoId: privRepo.id, orcaProjectRefId: privateLogicalProjectId, isPrimary: false },
     });
     await db.projectOrcaBot.create({ data: { projectId: visProj.id, botId, isPrimary: true } });
     await db.projectOrcaBot.create({ data: { projectId: privProj.id, botId, isPrimary: true } });
@@ -349,40 +355,53 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     });
   });
 
-  it("P1：非管理员访问 bots / bots/[id] / bots/[id]/chats / usage / nodes / logical tasks 与管理写操作一律 403", async () => {
+  it("P1：v5 严格所有权 —— 非所有者读面为空或 404，越权写一律 404 + denied 审计，绝不泄露他人资产", async () => {
     currentUser = ordinaryMember;
 
-    const routeChecks: [string, Promise<Response>][] = [
-      ["GET /api/orca/bots", getBotsRoute(new NextRequest("http://localhost/api/orca/bots"))],
-      ["GET /api/orca/bots/[id]", getBotDetailRoute(new NextRequest(`http://localhost/api/orca/bots/${botId}`), { params: Promise.resolve({ id: botId }) })],
-      ["GET /api/orca/bots/[id]/chats", getBotChatsRoute(new NextRequest(`http://localhost/api/orca/bots/${botId}/chats`), { params: Promise.resolve({ id: botId }) })],
-      ["GET /api/orca/usage", getUsageRoute()],
-      ["GET /api/orca/nodes", getNodesRoute()],
-      ["GET /api/orca/projects/logical/[id]/tasks", getLogicalProjectTasksRoute(new NextRequest(`http://localhost/api/orca/projects/logical/${logicalProjectId}/tasks`), { params: Promise.resolve({ id: logicalProjectId }) })],
-    ];
-    for (const [label, p] of routeChecks) {
-      const res = await p;
-      assert.equal(res.status, 403, `${label} 对普通成员必须返回 403，实际 ${res.status}`);
-    }
+    // 读路由：普通成员（orca:view，无节点无授权）—— 列表 200 但为空 / 仅成员投影；他人资产 404
+    const botsRes = await getBotsRoute(new NextRequest("http://localhost/api/orca/bots"));
+    assert.equal(botsRes.status, 200, `GET /api/orca/bots 实际 ${botsRes.status}`);
+    assert.deepEqual((await botsRes.json()).bots ?? [], [], "非所有者 bot 列表必须为空（项目挂载面走 getProjectOrcaSummary，不进管理列表）");
 
-    const svcChecks: [string, () => Promise<unknown>][] = [
-      ["listV3Bots", () => listV3Bots(db, ordinaryMember)],
+    for (const [label, p, expect] of [
+      ["GET /api/orca/bots/[id]", getBotDetailRoute(new NextRequest(`http://localhost/api/orca/bots/${botId}`), { params: Promise.resolve({ id: botId }) }), 404],
+      ["GET /api/orca/bots/[id]/chats", getBotChatsRoute(new NextRequest(`http://localhost/api/orca/bots/${botId}/chats`), { params: Promise.resolve({ id: botId }) }), 404],
+      ["GET /api/orca/usage", getUsageRoute(), 200],
+      ["GET /api/orca/nodes", getNodesRoute(), 200],
+    ] as [string, Promise<Response>, number][]) {
+      const res = await p;
+      assert.equal(res.status, expect, `${label} 对普通成员应 ${expect}，实际 ${res.status}`);
+    }
+    const usageBody = await (await getUsageRoute()).json();
+    assert.deepEqual(usageBody.providers ?? [], [], "无 owned instance → usage 为空 DTO");
+    const nodesBody = await (await getNodesRoute()).json();
+    assert.equal(JSON.stringify(nodesBody).includes(`AclHost-${suffix}`), false, "nodes 不得泄露他人节点");
+
+    // 服务层读：空 / 404，绝不 200 出他人数据
+    assert.deepEqual(await listV3Bots(db, ordinaryMember), [], "listV3Bots 非所有者 → []");
+    for (const [label, fn] of [
       ["getV3Bot", () => getV3Bot(db, ordinaryMember, botId)],
       ["listBotChats", () => listBotChats(db, ordinaryMember, botId)],
-      ["loadOrcaUsage", () => loadOrcaUsage(db, ordinaryMember)],
-      ["listBridgeNodesAndHosts", () => listBridgeNodesAndHosts(db, ordinaryMember)],
-      ["loadLogicalProjectTasks", () => loadLogicalProjectTasks(db, ordinaryMember, logicalProjectId)],
+    ] as [string, () => Promise<unknown>][]) {
+      await assert.rejects(fn, (err: unknown) => err instanceof OrcaPluginError && err.status === 404, `${label} 非所有者必须 404`);
+    }
+    const nodes = await listBridgeNodesAndHosts(db, ordinaryMember);
+    assert.equal(JSON.stringify(nodes).includes(`AclHost-${suffix}`), false, "listBridgeNodesAndHosts 不得含他人节点");
+
+    // 写操作：他人资产一律 404 not_found + denied 审计
+    const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: ordinaryMember.id } });
+    for (const [label, fn] of [
       ["enqueueBotTopic", () => enqueueBotTopic(db, ordinaryMember, botId, { subject: "x", body: "y" })],
       ["sendOrcaSessionMessage", () => sendOrcaSessionMessage(db, ordinaryMember, sharedSessionId, { message: "hi" })],
       ["replyOrcaBotItem", () => replyOrcaBotItem(db, ordinaryMember, { botId, itemUid: linkedItemUid, version: 1, note: "hi" })],
-    ];
-    for (const [label, fn] of svcChecks) {
+    ] as [string, () => Promise<unknown>][]) {
       await assert.rejects(
         fn,
-        (err: unknown) => err instanceof OrcaPluginError && err.status === 403,
-        `${label} 对普通成员必须抛 403 OrcaPluginError`,
+        (err: unknown) => err instanceof OrcaPluginError && err.status === 404,
+        `${label} 对他人资产必须 404（即便会话已共享到成员可见项目，写权限仍属所有者/被授权人）`,
       );
     }
+    assert.ok(await db.auditLog.count({ where: { action: "denied", userId: ordinaryMember.id } }) > deniedBefore, "越权写必须留下 denied 审计");
   });
 
   it("P2：成员视角全部响应零宿主机磁盘路径、零内网地址、零 /orca?tab= 管理深链", async () => {
@@ -407,26 +426,37 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
   });
 
   it("P3：orca:admin 看不到的私有 OA 项目在所有接口显示受限占位，且绝不泄露私密项目名或任务标题", async () => {
-    const [logicalList, privLogicalDetail, privLogicalTasks, botsList, overview, privSessDetail, mentions] =
+    const [logicalList, privLogicalDetail, privLogicalTasks, botsList, overview, mentions] =
       await Promise.all([
         listLogicalProjects(db, scopedOrcaAdmin),
         getLogicalProject(db, scopedOrcaAdmin, privateLogicalProjectId),
         loadLogicalProjectTasks(db, scopedOrcaAdmin, privateLogicalProjectId),
         listV3Bots(db, scopedOrcaAdmin),
         loadOrcaOverview(db, scopedOrcaAdmin),
-        getSessionDetail(db, scopedOrcaAdmin, privateSessionId),
         resolveTaskMentions(db, scopedOrcaAdmin, `探测 ${privateTaskCode}`),
       ]);
+    // v5：未共享的私人会话对非所有者直接 404（连存在性都不泄露），不再返回任何受限占位详情
+    await assert.rejects(
+      () => getSessionDetail(db, scopedOrcaAdmin, privateSessionId),
+      (err: unknown) => err instanceof OrcaPluginError && err.status === 404,
+      "私密会话对非所有者必须 404",
+    );
+    const privSessDetail = null;
 
     const lpRow = logicalList.find((p) => p.id === privateLogicalProjectId);
     assert.ok(lpRow);
-    assert.equal(lpRow.boundProjects[0]?.restricted, true);
-    assert.equal(lpRow.boundProjects[0]?.name, RESTRICTED_OA_PROJECT.name);
+    // v5：同一逻辑项目同时挂在可见 + 不可见 OA 项目上 —— 不可见的一条必须以受限占位出现，可见的一条正常展示
+    const lpRestricted = lpRow.boundProjects.filter((b) => b.restricted);
+    assert.ok(lpRestricted.length >= 1, "受限绑定必须存在");
+    assert.equal(lpRestricted[0]?.name, RESTRICTED_OA_PROJECT.name);
+    assert.ok(lpRow.boundProjects.some((b) => !b.restricted && b.projectId === visibleProjectId), "可见绑定正常展示");
 
-    assert.equal(privLogicalDetail.boundProjects[0]?.restricted, true);
+    const detailRestricted = privLogicalDetail.boundProjects.filter((b) => b.restricted);
+    assert.ok(detailRestricted.length >= 1, "详情里受限绑定必须占位");
+    assert.equal(detailRestricted[0]?.name, RESTRICTED_OA_PROJECT.name);
     assert.equal(privLogicalTasks.bound, true);
-    assert.equal(privLogicalTasks.restricted, true);
-    assert.deepEqual(privLogicalTasks.tasks, []);
+    assert.equal(privLogicalTasks.restricted, false, "存在可见绑定 → 整体非 restricted");
+    assert.ok(privLogicalTasks.tasks.every((t) => !t.title.includes("绝密")), "任务列表绝不出现私密项目任务");
     assert.deepEqual(mentions, []);
 
     const blob = JSON.stringify({ logicalList, privLogicalDetail, privLogicalTasks, botsList, overview, privSessDetail });
@@ -438,7 +468,8 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
   it("P4：未共享会话成员 403；任务上的关联仅展示「已交给 <Bot>」，隐藏未共享会话标题与链接", async () => {
     await assert.rejects(
       () => getSessionDetail(db, ordinaryMember, privateSessionId),
-      (err: unknown) => err instanceof OrcaPluginError && err.status === 403,
+      (err: unknown) => err instanceof OrcaPluginError && err.status === 404,
+      "v5：未共享会话对非所有者 404（不泄露存在性）",
     );
 
     const memberLinks = await listOrcaLinksForTask(db, ordinaryMember, visibleTaskId);

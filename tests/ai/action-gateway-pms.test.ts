@@ -27,7 +27,7 @@ before(async () => {
         name: "Alpha",
         ownerId: ids.admin,
         status: "ACTIVE",
-        members: { create: [{ userId: ids.alice, role: "member" }, { userId: ids.bob, role: "member" }, { userId: ids.vic, role: "viewer" }] },
+        members: { create: [{ userId: ids.alice, role: "owner" }, { userId: ids.bob, role: "member" }, { userId: ids.vic, role: "viewer" }] },
       },
     })
   ).id;
@@ -158,6 +158,27 @@ describe("项目与任务域：创建独立任务", () => {
     assert.equal((await confirmDraft(db, batch.result.draftId, ids.alice)).status, "CONFIRMED");
     const parent = await db.task.findFirstOrThrow({ where: { title: "发布 1.0" }, include: { subtasks: true } });
     assert.deepEqual(parent.subtasks.map((s) => s.title).sort(), ["发版说明", "回归测试"]);
+  });
+
+  it("非项目管理者显式指派负责人 / 协作人被判拒绝；不显式指派则创建为未指派", async () => {
+    const ctx = await f.ctx("bob");
+    const assign = await f.call(ctx, "pms_create_task", { title: "越权指派", project: "Alpha", assignee: "alice" });
+    assert.equal(assign.ok, false);
+    assert.match(assign.result.error, /仅项目管理者可安排任务负责人/);
+    const collab = await f.call(ctx, "pms_create_task", { title: "越权协作", project: "Alpha", collaborators: ["alice"] });
+    assert.equal(collab.ok, false);
+    assert.match(collab.result.error, /协作者/);
+    const plain = await f.call(ctx, "pms_create_task", { title: "未指派任务", project: "Alpha" });
+    assert.equal(plain.ok, true, JSON.stringify(plain.result));
+    assert.equal((await confirmDraft(db, plain.result.draftId, ids.bob)).status, "CONFIRMED");
+    const t = await db.task.findFirstOrThrow({ where: { title: "未指派任务" } });
+    assert.equal(t.assigneeId, null, "非管理者默认不指派");
+    assert.equal(t.reporterId, ids.bob);
+    // 更新路径同样拒绝
+    const upd = await f.call(ctx, "pms_update_task", { taskId: t.id, assignee: "bob" });
+    assert.equal(upd.ok, false);
+    assert.match(upd.result.error, /仅项目管理者可安排任务负责人/);
+    await db.task.delete({ where: { id: t.id } });
   });
 
   it("只读成员与非成员不能在项目中创建任务；独立任务不能设置里程碑", async () => {

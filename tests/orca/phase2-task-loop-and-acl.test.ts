@@ -381,7 +381,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
       // 插件关闭时严禁把任务指派给虚拟执行者
       await assert.rejects(
         () =>
-          pmsService.createTask(db, reporterUser, boundProjectId, {
+          pmsService.createTask(db, adminUser, boundProjectId, {
             title: "插件关闭时尝试指派 Orca",
             assigneeId: vu.userId,
           }),
@@ -435,7 +435,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     // 2. 未绑定 Orca 的项目不允许指派 Orca
     await assert.rejects(
       () =>
-        pmsService.createTask(db, reporterUser, unboundProjectId, {
+        pmsService.createTask(db, adminUser, unboundProjectId, {
           title: "未绑定项目试图指派 Orca",
           assigneeId: primaryVu.userId,
         }),
@@ -445,7 +445,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     // 3. 已绑定项目不允许跨项目指派未挂载的 Bot
     await assert.rejects(
       () =>
-        pmsService.createTask(db, reporterUser, boundProjectId, {
+        pmsService.createTask(db, adminUser, boundProjectId, {
           title: "跨项目试图指派未挂载 Bot",
           assigneeId: unmountedVu.userId,
         }),
@@ -807,11 +807,11 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     // 1. 普通成员严禁跨端发消息续聊或回复 Needs you
     await assert.rejects(
       () => sendOrcaSessionMessage(db, reporterUser, sharedSessionId, { message: "普通成员越权续聊" }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
     await assert.rejects(
       () => replyOrcaBotItem(db, reporterUser, { botId: primaryBotId, itemNumber: 86, comment: "越权回复" }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
 
     // 2. 管理员跨端续聊 -> Bridge 增量回写新消息
@@ -854,7 +854,7 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
           projectId: boundProjectId,
           title: "试图偷转管理员私密会话",
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403,
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404,
     );
 
     const converted = await convertSessionToTask(db, reporterUser, sharedSessionId, {
@@ -1053,6 +1053,6 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
         body: JSON.stringify({ botId: primaryBotId, itemNumber: 86, comment: "越权" }),
       }),
     );
-    assert.equal(botRepDenied.status, 403);
+    assert.equal(botRepDenied.status, 404, "v5：非所有者/非被授权人回复他人 Bot 事项 → 404");
   });
 });

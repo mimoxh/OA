@@ -45,7 +45,7 @@ import { collectDailyReport } from "@/lib/ai/daily-report";
 import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
-import { canShowOrcaNavEntry, hasOrcaAdmin } from "@/lib/orca/guard";
+import { canShowOrcaNavEntry } from "@/lib/orca/guard";
 import { countOrcaAttention } from "@/lib/orca/v3/overview";
 
 function greeting(h: number) {
@@ -336,13 +336,18 @@ export default async function WorkPage() {
     canShowOrcaNavEntry(db, user, enabled),
   ]);
   const orcaMetric = showOrca
-    ? hasOrcaAdmin(user)
-      ? await countOrcaAttention(db, user)
-          .then((n) => ({ value: n, hint: "待拍板与待合并事项" }))
-          .catch(() => ({ value: 0, hint: "待拍板与待合并事项" }))
-      : await db.project
+    ? await (async () => {
+        const { loadOwnershipScope } = await import("@/lib/orca/ownership");
+        const ownership = await loadOwnershipScope(db, user);
+        if (ownership.ownedNodeIds.size > 0 || ownership.botIds.size > 0) {
+          return countOrcaAttention(db, user)
+            .then((n) => ({ value: n, hint: "待拍板与待合并事项" }))
+            .catch(() => ({ value: 0, hint: "待拍板与待合并事项" }));
+        }
+        return db.project
           .count({ where: { AND: [pmsScope, { orcaBindings: { some: {} } }] } })
-          .then((n) => ({ value: n, hint: "已绑定 Orca 的可见项目" }))
+          .then((n) => ({ value: n, hint: "已绑定 Orca 的可见项目" }));
+      })()
     : null;
   const receivable = receivables.reduce((s, i) => s + i.amount - i.paidAmount, 0);
 

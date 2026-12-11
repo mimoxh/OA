@@ -32,6 +32,7 @@ import {
   type OrcaDraftDispatchConfig,
 } from "@/components/orca/task-orca-assign-bar";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
+import { useTaskProjectCanManage } from "./task-project-picker";
 import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
 
 export const taskPermalink = (taskId: string) => `/pms/tasks/${taskId}`;
@@ -153,6 +154,10 @@ export function NewTaskDialog({
   const [open, setOpen] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() => blankTaskQuickValue(meId));
+  const [assigneeTouched, setAssigneeTouched] = useState(false);
+  const projectCanManage = useTaskProjectCanManage(form.projectId, form.project?.canManage);
+  // 项目任务且非项目管理者：负责人 / 协作人控件锁定；未手动改过的默认负责人（自己）在提交时丢弃
+  const assignLocked = Boolean(form.projectId) && projectCanManage === false;
   const orcaOptions = useProjectOrcaDispatchOptions(open ? form.projectId : null, null, orcaEnabled);
   const [orcaConfigOverride, setOrcaConfigOverride] = useState<{ projectId: string | null; config: OrcaDraftDispatchConfig } | null>(null);
   const orcaConfig =
@@ -197,14 +202,15 @@ export function NewTaskDialog({
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
-    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, form.assigneeId);
+    const submitAssigneeId = assignLocked && !assigneeTouched ? null : form.assigneeId;
+    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig };
     run(
       () =>
         createTask(form.projectId, {
           title: form.title.trim(),
           description: snapDesc.trim() || null,
-          assigneeId: form.assigneeId,
+          assigneeId: submitAssigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
           dueDate: form.dueDate || null,
@@ -260,6 +266,7 @@ export function NewTaskDialog({
       onOpenChange={(v) => {
         if (v) {
           clearInlineBlobs();
+          setAssigneeTouched(false);
           setForm(blankTaskQuickValue(meId));
         } else {
           clearInlineBlobs();
@@ -292,9 +299,12 @@ export function NewTaskDialog({
           <TaskQuickFields
             value={form}
             onChange={(next) => {
+              if (next.assigneeId !== form.assigneeId) setAssigneeTouched(true);
               // 切换出原项目或改为独立任务时，若原负责人是 Orca 虚拟 Bot 则重置为自己
               if (next.projectId !== form.projectId && findOrcaBotByVirtualUserId(orcaOptions, next.assigneeId)) {
                 setForm({ ...next, assigneeId: meId });
+              } else if (next.projectId !== form.projectId && next.projectId && next.project?.canManage === false && !assigneeTouched) {
+                setForm({ ...next, assigneeId: null });
               } else {
                 setForm(next);
               }
@@ -304,6 +314,8 @@ export function NewTaskDialog({
             quickAssignees={[{ id: meId, label: "指派给我" }]}
             onStageInlineImage={stageInlineImage}
             disabled={busy}
+            canAssign={!assignLocked}
+            canManageCollaborators={!assignLocked}
           />
           <div className="mt-2.5 space-y-2.5">
             <TaskOrcaQuickBotPicker
@@ -311,8 +323,11 @@ export function NewTaskDialog({
               projectId={form.projectId}
               options={orcaOptions}
               assigneeId={form.assigneeId}
-              onSelectBotUser={(virtualUserId) => setForm((f) => ({ ...f, assigneeId: virtualUserId }))}
-              disabled={busy}
+              onSelectBotUser={(virtualUserId) => {
+                setAssigneeTouched(true);
+                setForm((f) => ({ ...f, assigneeId: virtualUserId }));
+              }}
+              disabled={busy || assignLocked}
             />
             <TaskOrcaConfigBar
               options={orcaOptions}

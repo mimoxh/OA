@@ -161,6 +161,9 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
 
     const payloads = retargetV3Payloads(buildV3Payloads(), `qa1-win-${suffix}`, `qa1-mac-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: saDb.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: saDb.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: node.id } });
     const host = await db.orcaHost.findFirstOrThrow({ where: { nodeId: node.id } });
@@ -459,17 +462,17 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
     assert.equal(ovMember.attention.some((a) => a.botItem?.uid === ceoBotItemUid), false);
     assert.equal(JSON.stringify(ovMember).includes(ceoStandaloneTaskCode), false);
 
-    // 2. 非超管 orca:admin：管理 Bot 资产可见该 Bot 事项，但绝不能看到无权查看的他人独立任务 linkedTask
+    // 2. v5 严格所有权：非超管 orca:admin 不拥有该 Bot（所有权属于 superAdmin）—— 连 Bot 事项本身都不可见（比旧模型更强的零泄露）
     const ovScopedAdmin = await loadOrcaOverview(db, scopedOrcaAdmin);
     const ceoAttnForScoped = ovScopedAdmin.attention.find((a) => a.botItem?.uid === ceoBotItemUid);
-    assert.ok(ceoAttnForScoped, "orca:admin 管理 Orca Bot 时可见 Bot 事项本身");
-    assert.equal(ceoAttnForScoped.linkedTask, undefined, "非超管 orca:admin 绝不能看到无权独立任务的 linkedTask");
+    assert.equal(ceoAttnForScoped, undefined, "v5：非所有者 orca:admin 连他人 Bot 事项本身都不可见");
     assert.equal(JSON.stringify(ovScopedAdmin).includes(ceoStandaloneTaskCode), false, "非超管 orca:admin 总览零私密独立任务编号泄露");
+    assert.equal(JSON.stringify(ovScopedAdmin).includes(`CEO_PRIVATE_BOT_ITEM_CANARY_${suffix}`), false, "非所有者 orca:admin 总览零私密 Bot 事项泄露");
 
-    // 3. 另一名非参与超管同样受 taskVisibleWhere 约束，看不到他人私密独立任务 linkedTask
+    // 3. 另一名非参与超管同样受严格所有权 + taskVisibleWhere 约束，看不到他人 Bot 事项与独立任务 linkedTask
     const ovOtherSuper = await loadOrcaOverview(db, otherSuperAdmin);
     const ceoAttnForOtherSuper = ovOtherSuper.attention.find((a) => a.botItem?.uid === ceoBotItemUid);
-    assert.equal(ceoAttnForOtherSuper?.linkedTask, undefined, "非参与超管也不得看到他人独立任务的 linkedTask");
+    assert.equal(ceoAttnForOtherSuper, undefined, "v5：非所有者超管同样看不到他人 Bot 事项");
 
     // 4. 任务本人（superAdmin）可见 linkedTask 且 canDecide === true
     const ovOwner = await loadOrcaOverview(db, superAdmin);
@@ -702,12 +705,14 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       assert.equal(cnt, ov.counts.attention, `${actor.name} 的 /work 计数必须严格等于 /orca 总览 attention 数量`);
     }
 
-    // 具体断言：对 superAdmin 而言，BOT_LED(run+item) 去重为 1（不会双计）；对 scopedOrcaAdmin 排除私密项目 run
-    const [saCnt, scopedCnt] = await Promise.all([
-      countOrcaAttention(db, superAdmin),
-      countOrcaAttention(db, scopedOrcaAdmin),
+    // v5：数值差不再恒为 1（非所有者 orca:admin 见不到任何他人资产）。改为金丝雀断言：
+    // superAdmin（资产所有者）attention 含私密项目 AWAITING_APPROVAL run；scopedOrcaAdmin 完全不含其任何痕迹
+    const [saOv, scopedOv] = await Promise.all([
+      loadOrcaOverview(db, superAdmin),
+      loadOrcaOverview(db, scopedOrcaAdmin),
     ]);
-    assert.equal(saCnt - scopedCnt, 1, "scopedOrcaAdmin 必须比 superAdmin 少计 1 条无权私密项目的 AWAITING_APPROVAL run");
+    assert.ok(saOv.attention.some((a) => a.kind === "awaiting_approval" && a.oaTask?.taskId === privProjectTaskId), "所有者可见自己私密项目的 AWAITING_APPROVAL run");
+    assert.equal(scopedOv.attention.some((a) => a.oaTask?.taskId === privProjectTaskId), false, "非所有者 orca:admin 看不到他人私密项目 run");
   });
 
   it("[Minor-3] usage-view 修复 camelCase 转 kebab-case 正则顺序，并跨 Bridge 3.5.0/3.2.0 合并同重置时间账号", () => {

@@ -184,6 +184,12 @@ export async function canShowOrcaNavEntry(
 ): Promise<boolean> {
   const on = enabledApps ? enabledApps.has("orca") : await isOrcaPluginEnabled(client);
   if (!on) return false;
+  // v5：拥有桥节点 / Bot（含被授权）即可见入口，无需 orca:view
+  const ownedNodes = await client.orcaBridgeNode.count({ where: { createdById: user.id } });
+  if (ownedNodes > 0) return true;
+  const anyBot = await client.orcaBot.count({ where: { OR: [{ ownerUserId: user.id }, { grants: { some: { granteeUserId: user.id } } }] } });
+  if (anyBot > 0) return true;
+  // orca:admin 持有者始终可见入口（即便暂无资产 —— 用于配对接入与管理空态）
   if (hasOrcaAdmin(user)) return true;
   if (!hasOrcaView(user)) return false;
   if (!hasPmsView(user)) return false;

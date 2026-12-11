@@ -38,6 +38,7 @@ export function Timeline({
   members = [],
   types = [],
   canEdit = false,
+  canAssign = true,
   meId,
   projectStart,
   projectEnd,
@@ -49,6 +50,8 @@ export function Timeline({
   members?: UserOption[];
   types?: TaskTypeOption[];
   canEdit?: boolean;
+  /** 负责人指派权（项目任务仅项目管理者） */
+  canAssign?: boolean;
   meId?: string;
   projectStart: Date | null;
   projectEnd: Date | null;
@@ -57,6 +60,7 @@ export function Timeline({
   const taskHref = (id: string) => `/pms/projects/${projectId}?view=timeline&task=${id}`;
   const menu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId,
     members,
     types,

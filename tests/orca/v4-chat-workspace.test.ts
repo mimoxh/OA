@@ -89,6 +89,9 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
       data: { email: `v4chat-admin-${suffix}@oa.test`, name: "管理员", passwordHash: "h", roleId: role.id },
     });
     admin = makeAdmin(adminRow.id);
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     winNode = await db.orcaBridgeNode.create({
       data: {
@@ -102,6 +105,9 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     });
     const raw = retargetV3Payloads(buildV3Payloads(), `chat-win-${suffix}`, `chat-mac-${suffix}`);
     await ingestBridgeSyncV3(db, winNode, raw.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: winNode.id } });
     instanceId = inst.id;

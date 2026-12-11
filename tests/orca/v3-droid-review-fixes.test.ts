@@ -540,6 +540,9 @@ async function bootTwoHostFixture() {
   assert.ok(winSetup && macSetup, "two OA setups required");
   const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: winSetup.instanceId } });
   const { user, project } = await createUserAndProject();
+  // v5 适配：夹具资产统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: user.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: user.id } });
   await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id, isPrimary: true } });
   const actor = adminActor(user.id);
   return { win, mac, winSetup, macSetup, bot, user, project, actor };
@@ -737,6 +740,9 @@ describe("M8/M9 real-shape group sessions and titles", () => {
     const grouped = await db.orcaSession.count({ where: { groupKey: { contains: ":group:group-dev" } } });
     assert.equal(grouped, 4);
     const { user } = await createUserAndProject();
+    // v5 适配：资产归属主测试用户
+    await db.orcaBridgeNode.updateMany({ data: { createdById: user.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: user.id } });
     const actor = { id: user.id, permissions: ["orca:admin", "orca:view", "pms:view"], dataScopes: {}, roleKey: "admin" } as never;
     const page = await listV3Sessions(db, actor, { kind: "group_chat", limit: 20 });
     assert.equal(page.total, 1);

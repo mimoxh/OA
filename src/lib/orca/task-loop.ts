@@ -45,7 +45,6 @@ import {
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
   canApproveOrMergeOrcaTask,
-  hasOrcaAdmin,
   hasOrcaDispatch,
   hasOrcaView,
   hasPmsView,
@@ -55,6 +54,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { loadOwnershipScope } from "./ownership";
 import {
   assertSafeGitBranchName,
   isSafeGitBranchName,
@@ -142,6 +142,7 @@ export async function getTaskOrcaRun(
           id: true,
           displayName: true,
           remotesJson: true,
+          hostId: true,
           host: { select: { name: true, online: true } },
         },
       },
@@ -154,7 +155,7 @@ export async function getTaskOrcaRun(
           virtualUser: { select: { userId: true } },
         },
       },
-      sourceSession: { select: { id: true, title: true, sharedProjectId: true } },
+      sourceSession: { select: { id: true, title: true, sharedProjectId: true, hostId: true, botId: true } },
       events: { orderBy: { createdAt: "asc" }, take: 120 },
     },
   });
@@ -282,11 +283,13 @@ export async function getTaskOrcaRun(
 
 
   const canDispatch = canEdit && hasOrcaDispatch(user);
-  // Major 7 防线：非 orca:admin 仅当来源会话已共享到当前项目时才可见 sourceSession 标题与入口
+  // Major 7 防线：来源会话仅当「自有资产」或「已共享到当前项目」时才可见标题与入口
+  const ownership = await loadOwnershipScope(client, user);
+  const ownedSource = !!run.sourceSession && (ownership.ownedHostIds.has(run.sourceSession.hostId) || (!!run.sourceSession.botId && ownership.ownedBotIds.has(run.sourceSession.botId)));
   const sourceSessionVisible =
-    !!run.sourceSession && (hasOrcaAdmin(user) || run.sourceSession.sharedProjectId === run.projectId);
+    !!run.sourceSession && (ownedSource || run.sourceSession.sharedProjectId === run.projectId);
 
-  const isAdminViewer = hasOrcaAdmin(user);
+  const isAdminViewer = ownership.ownedHostIds.has(run.targetRepo.hostId);
   const dto: TaskOrcaRunDTO = {
     id: run.id,
     workMode: run.workMode ?? null,
@@ -639,18 +642,20 @@ export async function dispatchTaskToOrca(
   if (v.sourceSessionId) {
     const ss = await client.orcaSession.findUnique({
       where: { id: v.sourceSessionId },
-      select: { id: true, sharedProjectId: true },
+      select: { id: true, sharedProjectId: true, hostId: true, botId: true },
     });
     if (!ss) {
       throw new OrcaPluginError(404, "not_found", "指定的来源 Orca 会话不存在");
     }
-    if (!hasOrcaAdmin(user) && ss.sharedProjectId !== task.projectId) {
+    const ssOwnership = await loadOwnershipScope(client, user);
+    const ssOwned = ssOwnership.ownedHostIds.has(ss.hostId) || (!!ss.botId && ssOwnership.ownedBotIds.has(ss.botId));
+    if (!ssOwned && ss.sharedProjectId !== task.projectId) {
       await recordOrcaDeniedAudit(
         client,
         user,
         "orca_session",
         ss.id,
-        `越权拦截：非管理员尝试将未共享到项目 ${task.projectId} 的会话 ${ss.id} 绑定为任务来源会话`,
+        `越权拦截：尝试将无权访问的会话 ${ss.id} 绑定为任务来源会话`,
       );
       throw new OrcaPluginError(403, "forbidden", "无权关联未共享给当前项目的 Orca 会话");
     }

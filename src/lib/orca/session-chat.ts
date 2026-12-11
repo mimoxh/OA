@@ -37,7 +37,6 @@ import {
 } from "./commands";
 import {
   assertCanApproveOrMergeOrcaTask,
-  assertOrcaAdmin,
   assertOrcaPluginEnabled,
   assertOrcaTaskAccess,
   hasOrcaDispatch,
@@ -49,6 +48,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { loadOwnershipScope, assertOrcaBotOwner } from "./ownership";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -173,8 +173,6 @@ export async function sendOrcaSessionMessage(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; sessionId: string; state: string; linkedTaskIds?: string[] }> {
   await assertOrcaPluginEnabled(client);
-  // 铁律：所有未共享私人会话、Home 会话及已共享会话的直接续聊，均严格仅限 orca:admin
-  await assertOrcaAdmin(client, user, `session_reply:${sessionId}`);
 
   const parsed = sendSessionMessageSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -189,6 +187,15 @@ export async function sendOrcaSessionMessage(
     },
   });
   if (!session) throw new OrcaPluginError(404, "not_found", "会话不存在");
+  // 铁律：会话续聊是对宿主资产的写操作，严格仅限所有者（授权只读，不写）
+  {
+    const ownership = await loadOwnershipScope(client, user);
+    const owned = ownership.ownedHostIds.has(session.hostId) || (!!session.botId && ownership.ownedBotIds.has(session.botId));
+    if (!owned) {
+      await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：尝试在他人会话中发送消息");
+      throw new OrcaPluginError(404, "not_found", "会话不存在或无权操作");
+    }
+  }
   if (isHardClosedChatState(session.state)) {
     throw new OrcaPluginError(409, "session_closed", "该会话已关闭，无法继续发送消息");
   }
@@ -325,7 +332,7 @@ export async function submitBotItemDecision(
 
   let taskProjectId: string | null = null;
   if (input.via.kind === "admin") {
-    await assertOrcaAdmin(client, user, `reply_bot_item:${input.botId}:${input.itemUid}`);
+    await assertOrcaBotOwner(client, user, input.botId, `reply_bot_item:${input.itemUid}`);
   } else {
     await assertOrcaTaskAccess(client, user, input.via.taskId, "bot_item_reply");
     const task = await client.task.findUnique({
@@ -523,7 +530,7 @@ export async function replyOrcaBotItem(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; botId: string; itemNumber: number; itemUid: string; sessionId: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, `reply_bot_item:${rawInput.botId}:${rawInput.itemUid ?? rawInput.itemNumber ?? ""}`);
+  await assertOrcaBotOwner(client, user, rawInput.botId, `reply_bot_item:${rawInput.itemUid ?? rawInput.itemNumber ?? ""}`);
 
   const parsed = replyBotItemSchema.safeParse(rawInput);
   if (!parsed.success) {

@@ -69,6 +69,7 @@ export function TaskBoard({
   types = [],
   milestones = [],
   canEdit,
+  canAssign = true,
   meId,
 }: {
   projectId: string;
@@ -78,6 +79,8 @@ export function TaskBoard({
   types?: TaskTypeOption[];
   milestones?: { id: string; name: string }[];
   canEdit: boolean;
+  /** 负责人指派权（项目任务仅项目管理者） */
+  canAssign?: boolean;
   meId?: string;
 }) {
   const openTask = useOpenTask();
@@ -111,6 +114,7 @@ export function TaskBoard({
 
   const menu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId,
     members,
     types,

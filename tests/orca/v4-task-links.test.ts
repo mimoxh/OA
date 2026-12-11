@@ -90,6 +90,9 @@ async function bootEnv() {
 
   const winNode = await db.orcaBridgeNode.create({ data: { name: `WinTL-${suffix}`, tokenHash: `h-tlw-${suffix}`, tokenPrefix: `oa_tlw_${suffix}`, platform: "win32", bridgeVersion: "3.5.0", lastSyncedAt: new Date() } });
   const macNode = await db.orcaBridgeNode.create({ data: { name: `MacTL-${suffix}`, tokenHash: `h-tlm-${suffix}`, tokenPrefix: `oa_tlm_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0", lastSyncedAt: new Date() } });
+  // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: superAdminDb.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: superAdminDb.id } });
   const payloads = retargetV3Payloads(buildV3Payloads(), `tl-win-${suffix}`, `tl-mac-${suffix}`);
   await ingestBridgeSyncV3(db, winNode, payloads.windows, new Date());
   await ingestBridgeSyncV3(db, macNode, payloads.mac, new Date());
@@ -162,16 +165,24 @@ async function bootEnv() {
 }
 
 describe("v4 项目任务联动、轻量关联、任务选择器、被动识别与会话分组（T1 ~ T4）", () => {
-  it("T1：逻辑项目任务列表区分已绑定 / 未绑定 / 无权私有项目，屏蔽 DONE 且 member 返回 403", async () => {
+  it("T1：逻辑项目任务列表区分已绑定 / 未绑定 / 无权私有项目，屏蔽 DONE 且外部人 404 / 项目成员 200 成员投影", async () => {
     const ctx = await bootEnv();
 
-    // member -> 403
+    // v5：logical tasks 不再有 orca:admin 读门 —— 项目成员按成员规则 200（成员投影），毫无权限的外部人 404
     currentUser = ctx.member;
+    const memberRes = await getLogicalProjectTasksRoute(
+      new NextRequest(`http://x/api/orca/projects/logical/${ctx.boundSetup.projectId}/tasks`),
+      { params: Promise.resolve({ id: ctx.boundSetup.projectId! }) },
+    );
+    assert.equal(memberRes.status, 200, "项目成员对可见逻辑项目任务列表 200");
+    const memberDto = await memberRes.json();
+    assert.equal(JSON.stringify(memberDto).includes("TOP_SECRET"), false, "成员投影零泄露");
+    currentUser = ctx.outsider;
     const denied = await getLogicalProjectTasksRoute(
       new NextRequest(`http://x/api/orca/projects/logical/${ctx.boundSetup.projectId}/tasks`),
       { params: Promise.resolve({ id: ctx.boundSetup.projectId! }) },
     );
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 404, "外部成员（非项目成员、非所有者）必须 404");
 
     // 未绑定逻辑项目 -> bound: false
     currentUser = ctx.superAdmin;
@@ -193,14 +204,17 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.deepEqual(bound.tasks.map((t: { id: string }) => t.id).sort(), [ctx.task1.id, ctx.task2.id].sort());
     assert.equal(bound.tasks.some((t: { id: string }) => t.id === ctx.taskDone.id), false, "已完成任务不进入进行中列表");
 
-    // 仅持有 orca:admin 但无权访问 secretProject 的管理员 -> restricted: true，零私有任务泄露
+    // v5：仅持有 orca:admin 但无权访问 secretProject 且不拥有任何资产的管理员 —— 该逻辑项目整体不可见 → 404（比受限占位更强，连存在性都不泄露）
     if (ctx.secretSetup.id !== ctx.unboundSetup.id) {
-      const restricted = await loadLogicalProjectTasks(db, ctx.orcaOnlyAdmin, ctx.secretSetup.projectId!);
-      assert.equal(restricted.bound, true);
-      assert.equal(restricted.restricted, true);
-      assert.deepEqual(restricted.tasks, []);
-      assert.equal(JSON.stringify(restricted).includes("TOP_SECRET_TASK_ALPHA"), false);
-      assert.equal(JSON.stringify(restricted).includes("绝密私有项目"), false);
+      await assert.rejects(
+        () => loadLogicalProjectTasks(db, ctx.orcaOnlyAdmin, ctx.secretSetup.projectId!),
+        (e: unknown) => {
+          assert.ok(e instanceof OrcaPluginError && e.status === 404, "应 404");
+          assert.equal(JSON.stringify({ m: (e as Error).message }).includes("TOP_SECRET_TASK_ALPHA"), false);
+          assert.equal(JSON.stringify({ m: (e as Error).message }).includes("绝密私有项目"), false);
+          return true;
+        },
+      );
     }
   });
 
@@ -279,6 +293,8 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
         fingerprint: `fp-t2-${ctx.suffix}`,
       },
     });
+    // v5 适配：未共享会话对非所有者 404 —— 先共享到 visibleProject，orca:admin 项目成员经成员规则可读详情
+    await db.orcaSession.update({ where: { id: createdSession.id }, data: { sharedProjectId: ctx.visibleProject.id, sharedAt: new Date() } });
     const sessDetail = await getSessionDetail(db, ctx.orcaOnlyAdmin, createdSession.id);
     assert.equal(typeof sessDetail.hostOnline, "boolean");
     assert.ok(Array.isArray(sessDetail.items));

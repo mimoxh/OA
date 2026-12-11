@@ -16,6 +16,7 @@ import { publishBaseChanged } from "./events";
 import { BaseError, resolveRowSource, type BaseContext, type RowSource } from "./source";
 import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/entity";
 import { removeView, saveView, type SaveViewInput } from "./views";
+import { withPmsDenialAudit } from "@/lib/pms/service";
 
 export interface ResolvedTable {
   tableRef: string;
@@ -251,7 +252,7 @@ function applyScopeDefaults(tableRef: string, input: RowInput, scope: Record<str
 export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput, scope?: Record<string, string>) {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const data = applyScopeDefaults(tableRef, input, scope);
-  const row = await inTransaction(ctx, (tx) => source.create(tx, tableRef, data));
+  const row = await withPmsDenialAudit(ctx.user, () => inTransaction(ctx, (tx) => source.create(tx, tableRef, data)));
   await publishRows(tableRef, await audienceOf(ctx, tableRef, source, [row.id]), [row.id]);
   return row;
 }
@@ -266,7 +267,7 @@ export async function getRows(ctx: BaseContext, appKey: string, tableKey: string
 export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch) {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const before = tableRef === "pms.task" ? await audienceOf(ctx, tableRef, source, [rowId]) : [ctx.user.id];
-  const row = await inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch));
+  const row = await withPmsDenialAudit(ctx.user, () => inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch)));
   const after = await audienceOf(ctx, tableRef, source, [rowId]);
   await publishRows(tableRef, [...new Set([...before, ...after])], [rowId]);
   return row;

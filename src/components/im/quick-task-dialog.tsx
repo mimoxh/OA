@@ -13,6 +13,7 @@ import { Checkbox } from "@/components/ui/input";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "@/components/pms/task-quick-form";
+import { useTaskProjectCanManage } from "@/components/pms/task-project-picker";
 import { commitTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { MemberOption } from "@/lib/oa/types";
@@ -116,6 +117,9 @@ function QuickTaskDialog({
   const orcaOptions = useProjectOrcaDispatchOptions(form.projectId, null, orcaEnabled);
   const [orcaConfigOverride, setOrcaConfigOverride] = useState<{ projectId: string | null; config: OrcaDraftDispatchConfig } | null>(null);
   const [assigneeTouched, setAssigneeTouched] = useState(false);
+  const projectCanManage = useTaskProjectCanManage(form.projectId, form.project?.canManage);
+  // 项目任务且非项目管理者：负责人 / 协作人控件锁定；未手动改过的默认负责人（自己 / 来源 Bot）在提交时丢弃
+  const assignLocked = Boolean(form.projectId) && projectCanManage === false;
   const orcaConfig =
     orcaConfigOverride && orcaConfigOverride.projectId === form.projectId
       ? orcaConfigOverride.config
@@ -217,7 +221,8 @@ function QuickTaskDialog({
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
-    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, effectiveAssigneeId);
+    const submitAssigneeId = assignLocked && !assigneeTouched ? null : effectiveAssigneeId;
+    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig };
     run(
       () =>
@@ -227,7 +232,7 @@ function QuickTaskDialog({
           threadRootId: message ? null : threadRootId,
           title,
           description: snapDesc.trim() || null,
-          assigneeId: effectiveAssigneeId,
+          assigneeId: submitAssigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
           dueDate: form.dueDate || null,
@@ -319,6 +324,8 @@ function QuickTaskDialog({
               if (next.assigneeId !== effectiveAssigneeId) setAssigneeTouched(true);
               if (next.projectId !== form.projectId && findOrcaBotByVirtualUserId(orcaOptions, next.assigneeId)) {
                 setForm({ ...next, assigneeId: me.id });
+              } else if (next.projectId !== form.projectId && next.projectId && next.project?.canManage === false && !assigneeTouched) {
+                setForm({ ...next, assigneeId: null });
               } else {
                 setForm(next);
               }
@@ -328,6 +335,8 @@ function QuickTaskDialog({
             quickAssignees={quickAssignees}
             onStageInlineImage={stageInlineImage}
             disabled={busy}
+            canAssign={!assignLocked}
+            canManageCollaborators={!assignLocked}
           />
           <div className="mt-2.5 space-y-2.5">
             <TaskOrcaQuickBotPicker
@@ -339,7 +348,7 @@ function QuickTaskDialog({
                 setAssigneeTouched(true);
                 setForm((f) => ({ ...f, assigneeId: virtualUserId }));
               }}
-              disabled={busy}
+              disabled={busy || assignLocked}
             />
             <TaskOrcaConfigBar
               options={orcaOptions}

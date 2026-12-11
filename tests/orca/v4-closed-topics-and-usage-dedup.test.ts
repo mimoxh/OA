@@ -115,6 +115,9 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
     installationId = `pol-win-${suffix}`;
     const payloads = retargetV3Payloads(buildV3Payloads(), installationId, `pol-mac-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: node.id } });
     instId = inst.id;
@@ -957,13 +960,13 @@ describe("[标签页活跃话题] 服务端：inactive 折叠计数、详情可�
     const adminRow = await db.user.create({ data: { email: `tab-admin-${sfx2}@oa.test`, name: "管理员", passwordHash: "h", roleId: role.id } });
     admin2 = makeAdmin(adminRow.id);
     const node = await db.orcaBridgeNode.create({
-      data: { name: `TabNode-${sfx2}`, tokenHash: `hash-tab-${sfx2}`, tokenPrefix: `oa_tab_${sfx2}`, platform: "darwin", bridgeVersion: "3.5.4" },
+      data: { name: `TabNode-${sfx2}`, tokenHash: `hash-tab-${sfx2}`, tokenPrefix: `oa_tab_${sfx2}`, platform: "darwin", bridgeVersion: "3.5.4", createdById: adminRow.id },
     });
     const inst = await db.orcaInstance.create({ data: { installationId: `tab-inst-${sfx2}`, name: "TabHost", nodeId: node.id, lastHeartbeatAt: new Date() } });
     instId2 = inst.id;
     const host = await db.orcaHost.create({ data: { hostKey: `${node.id}:local`, nodeId: node.id, orcaHostId: "local", name: "TabHost", kind: "local", online: true } });
     hostId2 = host.id;
-    const bot = await db.orcaBot.create({ data: { botKey: `tab-bot-${sfx2}`, hostId: hostId2, instanceId: instId2, orcaBotId: `tab-orca-bot-${sfx2}`, name: "TabBot" } });
+    const bot = await db.orcaBot.create({ data: { botKey: `tab-bot-${sfx2}`, hostId: hostId2, instanceId: instId2, orcaBotId: `tab-orca-bot-${sfx2}`, name: "TabBot", ownerUserId: adminRow.id } });
     botId2 = bot.id;
   });
 

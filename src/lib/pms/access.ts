@@ -37,3 +37,31 @@ export async function assertManageProject(user: PmsActor, projectId: string, cli
 export async function assertEditTasks(user: PmsActor, projectId: string, client: DbClient = db) {
   if (!(await canEditProjectTasks(user, projectId, client))) throw new Error("只有项目成员可以编辑该项目的任务");
 }
+
+/** 任务指派越权错误：携带越权审计信息，由调用方在事务外落审计（事务内写入会随回滚丢失） */
+export class PmsForbiddenError extends Error {
+  status = 403;
+  code = "forbidden";
+  deniedAudit: { entityId: string; detail: string };
+  constructor(message: string, deniedAudit: { entityId: string; detail: string }) {
+    super(message);
+    this.name = "PmsForbiddenError";
+    this.deniedAudit = deniedAudit;
+  }
+}
+
+/** 任务负责人指派权：仅项目管理者（项目任务）；独立任务走既有参与人规则 */
+export async function canAssignTaskAssignee(user: PmsActor, projectId: string, client: DbClient = db) {
+  return canManageProject(user, projectId, client);
+}
+
+/** 协作者管理权：项目任务为任务负责人或项目管理者；独立任务保持既有规则（此处放行，由参与人规则兜底） */
+export async function canManageTaskCollaborators(
+  user: PmsActor,
+  task: { projectId: string | null; assigneeId: string | null },
+  client: DbClient = db,
+) {
+  if (!task.projectId) return true;
+  if (task.assigneeId && task.assigneeId === user.id) return true;
+  return canManageProject(user, task.projectId, client);
+}

@@ -10,7 +10,29 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 import { listTaskProjectsAction } from "@/app/(app)/messages/task-actions";
 
-export type TaskProjectOption = { id: string; name: string; code: string; icon: string };
+export type TaskProjectOption = { id: string; name: string; code: string; icon: string; canManage?: boolean };
+
+/** 所选项目的负责人指派 / 成员管理权（canManage）：随项目列表异步水合；null 表示独立任务或尚未加载 */
+export function useTaskProjectCanManage(projectId: string | null, hint?: boolean): boolean | null {
+  const [loaded, setLoaded] = useState<{ projectId: string | null; canManage: boolean | null }>({ projectId: null, canManage: null });
+  useEffect(() => {
+    if (!projectId || hint !== undefined) return;
+    let alive = true;
+    loadTaskProjects()
+      .then((list) => {
+        if (!alive) return;
+        const found = list.find((p) => p.id === projectId);
+        setLoaded({ projectId, canManage: found ? found.canManage !== false : null });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [projectId, hint]);
+  if (!projectId) return null;
+  if (hint !== undefined) return hint;
+  return loaded.projectId === projectId ? loaded.canManage : null;
+}
 
 let cache: Promise<TaskProjectOption[]> | null = null;
 

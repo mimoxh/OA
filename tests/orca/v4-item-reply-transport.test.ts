@@ -34,6 +34,9 @@ async function bootFixture(bridgeVersion = "3.5.0") {
   const memberDb = await db.user.create({ data: { email: `v4tr-m-${suffix}@oa.test`, name: "小李", passwordHash: "h", roleId: role.id } });
   const winNode = await db.orcaBridgeNode.create({ data: { name: `WinTr-${suffix}`, tokenHash: `h-trw-${suffix}`, tokenPrefix: `oa_trw_${suffix}`, platform: "win32", bridgeVersion, lastSyncedAt: new Date() } });
   const macNode = await db.orcaBridgeNode.create({ data: { name: `MacTr-${suffix}`, tokenHash: `h-trm-${suffix}`, tokenPrefix: `oa_trm_${suffix}`, platform: "darwin", bridgeVersion, lastSyncedAt: new Date() } });
+  // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: adminDb.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: adminDb.id } });
   const payloads = retargetV3Payloads(buildV3Payloads(), `tr-win-${suffix}`, `tr-mac-${suffix}`);
   payloads.windows.bridgeVersion = bridgeVersion;
   payloads.mac.bridgeVersion = bridgeVersion;

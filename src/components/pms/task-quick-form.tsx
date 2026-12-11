@@ -50,6 +50,8 @@ export function TaskQuickFields({
   quickAssignees = [],
   onStageInlineImage,
   disabled,
+  canAssign = true,
+  canManageCollaborators = true,
 }: {
   value: TaskQuickValue;
   onChange: (next: TaskQuickValue) => void;
@@ -62,6 +64,10 @@ export function TaskQuickFields({
   /** 富文本描述里粘贴/插入本地图片时的暂存回调 */
   onStageInlineImage?: (file: File) => string;
   disabled?: boolean;
+  /** 负责人指派权（项目任务仅项目管理者；独立任务不受影响） */
+  canAssign?: boolean;
+  /** 协作人管理权（项目任务为负责人或项目管理者；独立任务不受影响） */
+  canManageCollaborators?: boolean;
 }) {
   const set = (patch: Partial<TaskQuickValue>) => onChange({ ...value, ...patch });
   return (
@@ -97,7 +103,7 @@ export function TaskQuickFields({
                 <button
                   key={q.id}
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || !canAssign}
                   onClick={() => set({ assigneeId: q.id })}
                   className={cn(
                     "rounded px-1.5 py-0.5 text-[11px] font-normal pointer-coarse:px-2 pointer-coarse:py-1",
@@ -110,7 +116,9 @@ export function TaskQuickFields({
             </span>
           )}
         </span>
-        <MemberSelect members={assignees} value={value.assigneeId} disabled={disabled} placeholder="未指派" onChange={(id) => set({ assigneeId: id })} />
+        <span title={canAssign ? undefined : "仅项目管理者可安排负责人"} className="block">
+          <MemberSelect members={assignees} value={value.assigneeId} disabled={disabled || !canAssign} placeholder="未指派" onChange={(id) => set({ assigneeId: id })} />
+        </span>
       </div>
       <Field label="优先级">
         <Select value={value.priority} disabled={disabled} onChange={(e) => set({ priority: e.target.value as TaskPriorityValue })}>
@@ -126,14 +134,16 @@ export function TaskQuickFields({
       </Field>
       <div className="col-span-2 max-md:col-span-1">
         <span className="mb-1 block text-xs font-medium text-ink-2">协作人</span>
-        <MemberMultiSelect
-          members={people}
-          value={value.collaboratorIds}
-          disabled={disabled}
-          exclude={value.assigneeId ? [value.assigneeId] : []}
-          addLabel="添加协作人"
-          onChange={(ids) => set({ collaboratorIds: ids })}
-        />
+        <span title={canManageCollaborators ? undefined : "仅任务负责人或项目管理者可管理协作者"} className="block">
+          <MemberMultiSelect
+            members={people}
+            value={value.collaboratorIds}
+            disabled={disabled || !canManageCollaborators}
+            exclude={value.assigneeId ? [value.assigneeId] : []}
+            addLabel="添加协作人"
+            onChange={(ids) => set({ collaboratorIds: ids })}
+          />
+        </span>
       </div>
     </div>
   );

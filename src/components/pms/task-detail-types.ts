@@ -69,6 +69,10 @@ export type TaskDetailData = {
   canEdit: boolean;
   /** 可删除他人的评论 / 工时（项目负责人或管理员；独立任务为创建人） */
   canManage: boolean;
+  /** 可安排 / 变更负责人（项目任务仅项目管理者；独立任务按既有参与人规则） */
+  canAssign: boolean;
+  /** 可管理协作人（项目任务为负责人或项目管理者；独立任务按既有规则） */
+  canManageCollaborators: boolean;
   canDelete: boolean;
   /** 来源对话（按当前查看者解析） */
   source: TaskSourceInfo;

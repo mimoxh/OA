@@ -1,12 +1,11 @@
 /**
- * Orca v4 逻辑项目联动 OA 任务列表 loader（仅 orca:admin，且严格受 PMS 项目与任务可见性约束）。
+ * Orca v4 逻辑项目联动 OA 任务列表 loader（所有者 / 成员规则可见，且严格受 PMS 项目与任务可见性约束）。
  */
 import type { DbClient } from "@/lib/db";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
 import {
-  assertOrcaAdmin,
   assertOrcaPluginEnabled,
   hasPmsView,
   isPmsAppEnabled,
@@ -54,9 +53,8 @@ export async function loadLogicalProjectTasks(
   logicalProjectId: string,
 ): Promise<LogicalProjectTasksDTO> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_project_tasks");
   const access = await resolveV3Access(client, user);
-  if (!accessibleOrcaProject(access, logicalProjectId)) {
+  if (!access.ownedOrcaProjectIds.has(logicalProjectId) && !accessibleOrcaProject(access, logicalProjectId)) {
     throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
   }
 

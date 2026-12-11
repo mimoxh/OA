@@ -346,7 +346,7 @@ export async function resolveTaskSources(client: DbClient, viewer: TaskCardActor
 
 // ── 可选项目 ──
 
-export type WritableProject = { id: string; name: string; code: string; icon: string };
+export type WritableProject = { id: string; name: string; code: string; icon: string; canManage: boolean };
 
 /** 当前用户可以在其中新建任务的项目（项目负责人 / 非只读成员；有 pms:manage 时为数据范围内全部项目），不含遗留个人待办 */
 export async function listWritableProjects(client: DbClient, user: TaskCardActor): Promise<WritableProject[]> {
@@ -354,10 +354,19 @@ export async function listWritableProjects(client: DbClient, user: TaskCardActor
   if (!hasPermission(user.permissions, "pms:manage")) {
     and.push({ OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, role: { in: ["owner", "member"] } } } }] });
   }
-  return client.project.findMany({
+  const rows = await client.project.findMany({
     where: { AND: and },
     orderBy: [{ updatedAt: "desc" }],
     take: 200,
-    select: { id: true, name: true, code: true, icon: true },
+    select: { id: true, name: true, code: true, icon: true, ownerId: true, members: { where: { userId: user.id }, select: { role: true } } },
   });
+  // canManage 与 canManageProject 对齐：pms:manage（列表已按数据范围过滤）或项目负责人
+  const manageAll = hasPermission(user.permissions, "pms:manage");
+  return rows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    code: p.code,
+    icon: p.icon,
+    canManage: manageAll || p.ownerId === user.id || p.members[0]?.role === "owner",
+  }));
 }

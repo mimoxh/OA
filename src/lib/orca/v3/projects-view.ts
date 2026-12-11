@@ -1,5 +1,5 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
@@ -59,7 +59,6 @@ function workspacePorts(raw: string | null | undefined): { port: number; protoco
 
 export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_projects");
   const access = await resolveV3Access(client, user);
   const rows = await client.orcaProject.findMany({
     include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false, removedAt: null }, select: { id: true, agentsJson: true } } } } },
@@ -71,11 +70,16 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   const visibleTaskWhere = pmsOk ? await taskVisibleWhere(client, user) : null;
   const out = [];
   for (const p of rows) {
-    if (!accessibleOrcaProject(access, p.id)) continue;
-    const crossMachine = new Set(p.hostSetups.map((s) => s.instanceId)).size > 1;
-    const nonArchivedWts = p.hostSetups.flatMap((s) => s.worktrees);
+    // 可见性：所有规则（仅自有实例 setup 参与计数，他人检出绝不出现）∪ 成员规则（沿用今日成员投影口径）
+    const owned = access.ownedOrcaProjectIds.has(p.id);
+    const memberVisible = accessibleOrcaProject(access, p.id);
+    if (!owned && !memberVisible) continue;
+    const visibleSetups = owned ? p.hostSetups.filter((x) => access.scope.ownedInstanceIds.has(x.instanceId)) : p.hostSetups;
+    const proj = { ...p, hostSetups: visibleSetups };
+    const crossMachine = new Set(visibleSetups.map((s) => s.instanceId)).size > 1;
+    const nonArchivedWts = visibleSetups.flatMap((s) => s.worktrees);
     const activeAgentCount = nonArchivedWts.reduce((n, w) => n + arr(w.agentsJson).filter((a) => isActiveAgentState(readWorktreeAgent(a)?.state)).length, 0);
-    const unpushedCount = p.hostSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
+    const unpushedCount = visibleSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
     const boundProjects = await boundProjectsFor(client, p.id, access);
     const visibleBoundIds = boundProjects.filter((b) => !b.restricted).map((b) => b.projectId);
     const openTaskCount =
@@ -86,7 +90,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
             },
           })
         : 0;
-    const setupIds = p.hostSetups.map((s) => s.id);
+    const setupIds = proj.hostSetups.map((s) => s.id);
     const activeChatCount = await client.orcaSession.count({
       where: {
         state: { not: "closed" },
@@ -108,18 +112,18 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
       provider: p.provider,
       webUrl: p.webUrl,
       category: logicalProjectCategory(p.kind, crossMachine),
-      readiness: p.hostSetups.length ? "ready" : "no_ready_setup",
-      remote: remoteSummaryFor(p, p.hostSetups),
+      readiness: proj.hostSetups.length ? "ready" : "no_ready_setup",
+      remote: remoteSummaryFor(p, proj.hostSetups),
       crossMachine,
-      setupCount: p.hostSetups.length,
+      setupCount: proj.hostSetups.length,
       worktreeCount: nonArchivedWts.length,
       activeAgentCount,
       openTaskCount,
       activeChatCount,
       unpushedCount,
       boundProjects,
-      mergeSource: await mergeSourceFor(client, p.hostSetups.map((s) => s.orcaRepoId), p.hostSetups.length, crossMachine),
-      instances: [...new Map(p.hostSetups.map((s) => [s.instanceId, { id: s.instanceId, name: cleanRequired(s.instance.name), online: online.get(s.instanceId) === true, dirExists: s.dirExists, ready: s.dirExists && online.get(s.instanceId) === true }])).values()],
+      mergeSource: await mergeSourceFor(client, proj.hostSetups.map((s) => s.orcaRepoId), proj.hostSetups.length, crossMachine),
+      instances: [...new Map(proj.hostSetups.map((s) => [s.instanceId, { id: s.instanceId, name: cleanRequired(s.instance.name), online: online.get(s.instanceId) === true, dirExists: s.dirExists, ready: s.dirExists && online.get(s.instanceId) === true }])).values()],
       lastActivityAt: p.lastActivityAt?.toISOString() ?? null,
     });
   }
@@ -127,7 +131,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
 }
 
 /** E3 逻辑项目详情（管理员）。same builder 被 E10 成员投影复用（admin=false 剥离敏感字段）。 */
-export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null }) {
+export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null }) {
   const p = await client.orcaProject.findUnique({
     where: { id },
     include: {
@@ -135,8 +139,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     },
   });
   if (!p) return null;
-  const activeSetups = p.hostSetups.filter((s) => !s.removedAt);
-  const removedSetups = p.hostSetups.filter((s) => !!s.removedAt);
+  // 所有规则：他人实例上的检出绝不出现（计数 / 矩阵 / 移除列表一并排除）；成员投影（ownedInstanceIds 未传）沿用今日全量成员口径
+  const scopedSetups = opts.ownedInstanceIds ? p.hostSetups.filter((s) => opts.ownedInstanceIds!.has(s.instanceId)) : p.hostSetups;
+  const activeSetups = scopedSetups.filter((s) => !s.removedAt);
+  const removedSetups = scopedSetups.filter((s) => !!s.removedAt);
   const instanceIds = [...new Set(p.hostSetups.map((s) => s.instanceId))];
   const { instances, online } = await instanceOnlineMap(client, instanceIds);
   const crossMachine = new Set(activeSetups.map((s) => s.instanceId)).size > 1;
@@ -274,8 +280,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   const sugByRef = new Map(sugSetupRows.map((x) => [x.orcaRepoId, x]));
   const side = (ref: string) => { const st = sugByRef.get(ref); return { setupRef: ref, displayName: st ? cleanRequired(st.displayName) : ref, instanceName: st?.instance?.name ?? null }; };
 
-  // 没有本项目活跃检出的受管实例
-  const allBridge = await client.orcaInstance.findMany({ where: { authority: "bridge" }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true } });
+  // 没有本项目活跃检出的受管实例（仅自有实例；成员投影为空）
+  const allBridge = opts.admin
+    ? await client.orcaInstance.findMany({ where: { authority: "bridge", ...(opts.ownedInstanceIds ? { id: { in: [...opts.ownedInstanceIds] } } : {}) }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true } })
+    : [];
   const withSetup = new Set(activeSetups.map((s) => s.instanceId));
   const { online: onlineAll } = await instanceOnlineMap(client, allBridge.map((i) => i.id));
   const instancesWithoutCheckout = allBridge.filter((i) => !withSetup.has(i.id)).map((i) => ({ id: i.id, name: cleanRequired(i.name), online: onlineAll.get(i.id) === true }));
@@ -305,10 +313,14 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
 
 export async function getLogicalProject(client: DbClient, user: OrcaActor, id: string) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_project_detail");
   const access = await resolveV3Access(client, user);
-  if (!accessibleOrcaProject(access, id)) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
-  const detail = await buildLogicalProjectDetail(client, id, { admin: true, oaAccess: access });
+  const owned = access.ownedOrcaProjectIds.has(id);
+  const memberVisible = accessibleOrcaProject(access, id);
+  if (!owned && !memberVisible) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+  // 所有者：所有者投影且仅含自有实例检出；成员：今日成员投影（admin=false 剥离敏感字段）
+  const detail = owned
+    ? await buildLogicalProjectDetail(client, id, { admin: true, ownedInstanceIds: access.scope.ownedInstanceIds, oaAccess: access })
+    : await buildLogicalProjectDetail(client, id, { admin: false, oaAccess: access });
   if (!detail) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
   return detail;
 }

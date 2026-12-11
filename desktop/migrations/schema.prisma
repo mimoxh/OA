@@ -150,6 +150,8 @@ model User {
   orcaBridgeNodes       OrcaBridgeNode[]      @relation("OrcaBridgeNodeCreator")
   orcaBridgePairTokens  OrcaBridgePairToken[] @relation("OrcaBridgePairTokenCreator")
   orcaVirtualBot        OrcaBotVirtualUser?
+  orcaBotGrants         OrcaBotGrant[]        @relation("OrcaBotGrantee")
+  orcaBotGrantsGiven    OrcaBotGrant[]        @relation("OrcaBotGranter")
   orcaCommandsRequested OrcaCommand[]         @relation("OrcaCommandRequester")
 }
 
@@ -2385,6 +2387,11 @@ model OrcaBot {
   itemsSyncedAt   DateTime?
   // coordinator | frontend | docs | release | general
   roleTag         String           @default("general")
+  // v5：所属用户（所在桥节点 createdById 的冗余快照）；为空 = 无主，任何人不可见
+  ownerUserId     String?
+  // v5：受控虚拟 OA User（与 OrcaBotVirtualUser 映射保持一致，用于通讯录 / 消息原生单聊）
+  virtualUserId   String?          @unique
+  grants          OrcaBotGrant[]
   lastSyncedAt    DateTime         @default(now())
   projectBots     ProjectOrcaBot[]
   sessions        OrcaSession[]
@@ -2399,6 +2406,7 @@ model OrcaBot {
   @@index([hostId])
   @@index([name])
   @@index([instanceId])
+  @@index([ownerUserId])
 }
 
 // Orca 研发会话（sharedProjectId == null 的会话 100% 仅 orca:admin 可见；项目删除时 SET NULL）
@@ -2543,6 +2551,21 @@ model OrcaBotVirtualUser {
   userId    String   @unique
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+}
+
+// v5：Bot 使用授权（仅 Bot 所有者可授予 / 收回；被授权人可见可用该 Bot，不含主机其他资产）
+model OrcaBotGrant {
+  id            String   @id @default(cuid())
+  botId         String
+  bot           OrcaBot  @relation(fields: [botId], references: [id], onDelete: Cascade)
+  granteeUserId String
+  grantee       User     @relation("OrcaBotGrantee", fields: [granteeUserId], references: [id], onDelete: Cascade)
+  grantedById   String?
+  grantedBy     User?    @relation("OrcaBotGranter", fields: [grantedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+
+  @@unique([botId, granteeUserId])
+  @@index([granteeUserId])
 }
 
 // 任务自动研发主状态与产出物表（Phase 2 全闭环状态机）

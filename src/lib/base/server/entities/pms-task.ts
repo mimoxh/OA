@@ -12,6 +12,7 @@ import type { ViewFilter } from "@/lib/docs/database/types";
 import { hasPermission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
+import { PmsForbiddenError } from "@/lib/pms/access";
 import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
 import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
@@ -28,6 +29,7 @@ const day = (d: Date | null | undefined): string | undefined => (d ? format(d, "
 
 function asBaseError(e: unknown): never {
   if (e instanceof BaseError) throw e;
+  if (e instanceof PmsForbiddenError) throw new BaseError(403, e.message);
   if (e instanceof Error) throw new BaseError(422, e.message);
   throw e;
 }

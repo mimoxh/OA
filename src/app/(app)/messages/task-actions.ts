@@ -16,6 +16,7 @@ import {
   setTaskStatusFromCard,
 } from "@/lib/im/task-cards";
 import { canViewTask } from "@/lib/pms/task-access";
+import { withPmsDenialAudit } from "@/lib/pms/service";
 
 const id = z.string().min(1).max(64);
 const STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
@@ -61,7 +62,7 @@ const createSchema = z.object({
 export async function createTaskFromMessage(input: z.input<typeof createSchema>) {
   return runAction("pms:view", async (user) => {
     const v = parseInput(createSchema, input);
-    const res = await db.$transaction((tx) => createTaskFromMessageCore(tx, user, v));
+    const res = await withPmsDenialAudit(user, () => db.$transaction((tx) => createTaskFromMessageCore(tx, user, v)));
     await queueTaskChanged(db, [res.taskId]);
     revalidateTasks();
     return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null };

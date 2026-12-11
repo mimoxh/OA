@@ -138,7 +138,7 @@ before(async () => {
   admin = makeAdmin(adminRow.id);
 
   const node = await db.orcaBridgeNode.create({
-    data: { name: `BlkNode-${suffix}`, tokenHash: `hash-blk-${suffix}`, tokenPrefix: `oa_blk_${suffix}`, platform: "win32", bridgeVersion: "3.5.2" },
+    data: { name: `BlkNode-${suffix}`, tokenHash: `hash-blk-${suffix}`, tokenPrefix: `oa_blk_${suffix}`, platform: "win32", bridgeVersion: "3.5.2" , createdById: adminRow.id },
   });
   nodeId = node.id;
   const host = await db.orcaHost.create({
