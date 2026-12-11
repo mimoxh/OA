@@ -1213,6 +1213,17 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
 
   return withOrcaWriteTransaction(client, async (tx) => {
     if (v.defaultHostSetupId) await assertBindableHostSetup(tx, v.defaultHostSetupId, { pinned: (v.hostPolicy ?? "AUTO") === "PINNED" });
+    // 锁内重算逻辑项目上提与归属：并发归并/拆分后绝不写入跨逻辑项目的默认检出
+    let effectiveRefId = liftedProjectRefId;
+    if (!v.orcaProjectRefId) {
+      effectiveRefId = (await tx.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
+    }
+    if (v.defaultHostSetupId && effectiveRefId) {
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true } });
+      if (!owned || owned.projectId !== effectiveRefId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+    }
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
     if (isPrimary) {
@@ -1226,7 +1237,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
-        orcaProjectRefId: liftedProjectRefId,
+        orcaProjectRefId: effectiveRefId,
         defaultHostSetupId: v.defaultHostSetupId ?? null,
         hostPolicy: v.hostPolicy ?? "AUTO",
         defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
@@ -1240,7 +1251,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
-        orcaProjectRefId: liftedProjectRefId,
+        orcaProjectRefId: effectiveRefId,
         defaultHostSetupId: v.defaultHostSetupId ?? null,
         hostPolicy: v.hostPolicy ?? "AUTO",
         defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
@@ -1450,7 +1461,7 @@ export async function updateProjectBindingPolicy(
   }
 
   const updated = await withOrcaWriteTransaction(client, async (tx) => {
-    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true } });
+    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true, orcaProjectRefId: true } });
     if (!current) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
     const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : current.defaultHostSetupId;
     const effectivePolicy = v.hostPolicy ?? current.hostPolicy;
@@ -1458,6 +1469,13 @@ export async function updateProjectBindingPolicy(
     const switchesToPinned = effectivePolicy === "PINNED" && current.hostPolicy !== "PINNED";
     if (effectivePolicy === "PINNED" && !effectiveDefaultSetupId && (v.hostPolicy !== undefined || v.defaultHostSetupId !== undefined)) {
       throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
+    }
+    // 锁内复核默认检出归属：检出在预检后被并发归并/拆分到其他逻辑项目时拒绝写入（只用锁内值）
+    if (effectiveDefaultSetupId && current.orcaProjectRefId) {
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true } });
+      if (!owned || owned.projectId !== current.orcaProjectRefId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
     }
     if (effectiveDefaultSetupId && (defaultChanges || switchesToPinned)) {
       await assertBindableHostSetup(tx, effectiveDefaultSetupId, { pinned: effectivePolicy === "PINNED" });

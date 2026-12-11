@@ -143,6 +143,13 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     orderBy: { id: "asc" },
   });
   if (!setups.length) {
+    // 固定/指定宿主机绝不回退 legacy 仓库路由或改派其他宿主机
+    if (input.requestedHostSetupId) {
+      throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");
+    }
+    if (input.binding.hostPolicy === "PINNED") {
+      throw new OrcaPluginError(409, "pinned_setup_not_ready", "固定默认宿主机当前不可用，已拒绝静默改派");
+    }
     if (input.binding.orcaProjectRefId) {
       throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
     }

@@ -98,28 +98,34 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       remoteKeysJson: JSON.stringify(group.remoteKeys),
       primaryRemoteKey: group.primaryRemoteKey,
     };
-    let projectId: string;
-    if (target) {
-      claimed.add(target.id);
-      projectId = target.id;
-      await client.orcaProject.update({ where: { id: target.id }, data });
-    } else {
-      const created = await client.orcaProject.create({ data });
-      projectId = created.id;
-      existingProjects.push({ ...created, hostSetups: [] } as typeof existingProjects[number]);
-      claimed.add(created.id);
-    }
-    projectIdByKey.set(group.key, projectId);
-
-    for (const ref of group.setupRefs) {
-      const setup = setupByRef.get(ref);
-      if (!setup) continue;
-      if (setup.projectId && setup.projectId !== projectId) previousToSurvivor.set(setup.projectId, projectId);
-      if (setup.projectId !== projectId) {
-        await client.orcaHostSetup.update({ where: { id: setup.id }, data: { projectId } });
-        setup.projectId = projectId;
+    // 每组持久化整体占写锁：锁内复核目标项目仍存在（快照后被级联删除则改走新建分支），
+    // 检出重指派用 updateMany——并发移除合成实例导致检出消失时静默跳过（绝不抛 P2025/P2003）。
+    let projectId = "";
+    await withOrcaWriteTransaction(client, async (tx) => {
+      const targetAlive = target ? await tx.orcaProject.findUnique({ where: { id: target.id }, select: { id: true } }) : null;
+      if (target && targetAlive) {
+        claimed.add(target.id);
+        projectId = target.id;
+        await tx.orcaProject.update({ where: { id: target.id }, data });
+      } else {
+        const created = await tx.orcaProject.create({ data });
+        projectId = created.id;
+        existingProjects.push({ ...created, hostSetups: [] } as typeof existingProjects[number]);
+        claimed.add(created.id);
       }
-    }
+      for (const ref of group.setupRefs) {
+        const setup = setupByRef.get(ref);
+        if (!setup) continue;
+        if (setup.projectId !== projectId) {
+          const res = await tx.orcaHostSetup.updateMany({ where: { id: setup.id }, data: { projectId } });
+          if (res.count > 0) {
+            if (setup.projectId) previousToSurvivor.set(setup.projectId, projectId);
+            setup.projectId = projectId;
+          }
+        }
+      }
+    });
+    projectIdByKey.set(group.key, projectId);
   }
 
   // 未再被任何活跃 Setup 持有的旧项目：只有明确归并血统（previousToSurvivor）才迁移引用；
