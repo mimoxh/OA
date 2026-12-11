@@ -497,14 +497,14 @@ describe("问题 2：Bridge 3.5.1 账号云端身份提取、服务端 sanitizeA
     assert.match(otherKey, /^g:[0-9a-f]{12}$/);
     assert.notEqual(otherKey, winKey, "不同 subject/email 必须产出不同的 g:<12hex>");
 
-    // 4. Codex：仅有 systemDefault.providerAccountId（无显式选中账号，或 Orca 标注 codexTarget=systemDefault）-> 跨机产出一致的 g:<12hex>
+    // 4. Codex 真机形态（Windows / MacBook 一致）：activeAccountId: null + accounts: [] + systemDefault.providerAccountId -> 跨机产出一致的 g:<12hex>
     //    （显式 activeAccountId 指向反查不到的非默认账号时改为 l:，见 v4-block-review-fixes 第二轮 Major 3）
     const codexWin = {
-      codex: { activeAccountId: "local-codex-win", systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
+      codex: { activeAccountId: null, accounts: [], systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
       rateLimits: { codex: { status: "ok", session: { usedPercent: 12 } }, codexTarget: "systemDefault" },
     };
     const codexMac = {
-      codex: { systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
+      codex: { activeAccountId: null, accounts: [], systemDefault: { providerAccountId: "acct_codex_37876b9ee6dd" } },
       rateLimits: { codex: { status: "ok", session: { usedPercent: 15 } } },
     };
     const codexWinKey = extractUsageAccountKey(codexWin, "codex", "codex", codexWin.rateLimits.codex);

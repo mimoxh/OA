@@ -566,7 +566,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
         instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
         orcaProjectId: wt.hostSetup?.projectId ?? null,
         projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
-        orcaSessionId: access.admin ? ao.orcaSessionId : null, sessionId: null,
+        // 先保留原始 orcaSessionId 用于关闭 / 归档过滤，过滤完成后再对非管理员脱敏置空
+        orcaSessionId: ao.orcaSessionId ?? null, sessionId: null,
         updatedAt: wt.lastActivityAt?.toISOString() ?? wt.updatedAt.toISOString(),
       });
       if (activeAgents.length >= 30) break;
@@ -596,6 +597,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) return false;
     return true;
   });
+  // 关闭 / 归档过滤完成之后才对非管理员脱敏：普通成员看不到 orcaSessionId 与会话行 id
+  if (!access.admin) {
+    for (const a of visibleActiveAgents) {
+      const row = a as { orcaSessionId?: string | null; sessionId?: string | null };
+      row.orcaSessionId = null;
+      row.sessionId = null;
+    }
+  }
 
   const countsOut = {
     ...counts,

@@ -1,6 +1,7 @@
 // Orca v4 异构挑刺 BLOCK 根治回归：
 // 第一轮：1 Blocker（Bridge 邮箱明文泄露）+ 6 Major（关闭态翻转 / 状态规范化 / 计数与游标 / 账号身份优先序 / 弱键误合 / 快照合并）；
 // 第二轮：1 Blocker（邮箱上下文误伤 / 漏脱敏 / scp 误登记）+ 5 Major（迟到成功回执、archived activeAgents、未反查选中账号、弱键顺序与旧版哈希、bucket 截断）+ 1 Minor（小数 limit）
+// 第三轮：1 Blocker（git@ 标签 / URL 查询串邮箱 / npm 带点 dist-tag）+ 2 Major（普通成员 activeAgents 漏滤 ARCHIVED、显式未反查账号附 Target=systemDefault 仍借用 g:）
 import "./setup-db";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -826,10 +827,10 @@ describe("[R2 Major 3] 显式选中却无法反查的账号绝不借用 systemDe
     assert.match(String(key({ selectedAccountId: "only-selected" })), /^l:[0-9a-f]{12}$/);
   });
 
-  it("选中的就是 systemDefault 本身，或 Orca 标注 Target=systemDefault 时才采用其 g:", () => {
+  it("选中的就是 systemDefault 本身，或无显式 ID 且 Orca 标注 Target=systemDefault 时才采用其 g:", () => {
     const sdKey = key({ systemDefault: sd });
     assert.equal(key({ activeAccountId: "sd-id", systemDefault: { id: "sd-id", ...sd } }), sdKey);
-    assert.equal(key({ activeAccountId: "local-uuid", systemDefault: sd }, { codexTarget: "systemDefault" }), sdKey);
+    assert.equal(key({ activeAccountId: null, accounts: [], systemDefault: sd }, { codexTarget: "systemDefault" }), sdKey);
   });
 });
 
@@ -954,5 +955,157 @@ describe("[R2 Minor 1] limit 统一整数归一化：limit=1.5 与 limit=1 等�
     assert.equal(next.topics.length, 1);
     assert.notEqual(next.topics[0].sessionId, frac.topics[0].sessionId);
     assert.equal(next.nextCursor, null);
+  });
+});
+
+describe("[R3 Blocker] 邮箱脱敏最后三处边界：git@ 仅在真实 SSH/SCP 语法下保留、URL 查询串 / 片段不豁免、npm 带点 dist-tag 放行", () => {
+  const check = (input: string, expected: string) => {
+    assert.equal(redactSecrets(input), expected, input);
+    assert.equal(sanitizeOrcaText(input), expected, input);
+    assert.equal(redactEmails(input), expected, input);
+  };
+
+  it("(a) git@host 后跟空白 / 普通标签必须脱敏；后跟真实路径或紧邻 ssh / scp / git clone / git remote 才保留", () => {
+    resetSensitiveEmails();
+    check("Contact git@example.com: admin", `Contact ${REDACTED_EMAIL}: admin`);
+    check("Contact git@example.com for access", `Contact ${REDACTED_EMAIL} for access`);
+    check("git@example.com:admin", `${REDACTED_EMAIL}:admin`);
+    for (const keep of [
+      "git@github.com:org/repo.git",
+      "git@host.example.com:/data/repo.git",
+      "git@host.example.com:org/sub/repo.git",
+      "git@host.example.com:./repo",
+      "git@host.example.com:repo.git",
+      "ssh -T git@github.com",
+      "scp git@host.example.com:/data/a .",
+      "git clone git@gitlab.company.example:group",
+      "git clone --depth 1 git@gitlab.company.example:group",
+      "git remote add origin git@example.com:org",
+      "git remote set-url upstream git@example.com:org",
+      "ssh://git@github.com/org/repo.git",
+    ]) check(keep, keep);
+  });
+
+  it("(b) URL 查询串 / 片段中的邮箱必须脱敏，只有 URL 路径段内的 @ 豁免", () => {
+    resetSensitiveEmails();
+    check("https://example.com/reset?email=alice@example.invalid", `https://example.com/reset?email=${REDACTED_EMAIL}`);
+    check("https://example.com/invite?to=bob@corp.example&x=1", `https://example.com/invite?to=${REDACTED_EMAIL}&x=1`);
+    check("https://example.com/page#carol@corp.example", `https://example.com/page#${REDACTED_EMAIL}`);
+    check("http://example.com?u=dave@corp.example", `http://example.com?u=${REDACTED_EMAIL}`);
+    for (const keep of ["https://example.com/u/@alice.dev", "https://cdn.example.com/pkg@1.2.3/index.js", "https://cdn.example.com/npm/my-pkg@next.release/dist/a.js?v=1"]) check(keep, keep);
+  });
+
+  it("(c) npm 带点号 dist-tag 放行，普通邮箱照常脱敏", () => {
+    resetSensitiveEmails();
+    for (const keep of ["my-pkg@next.release", "@scope/pkg@1.2.3-beta.1", "pkg@next.1", "pkg@canary.experimental", "npm i my-pkg@beta.preview"]) check(keep, keep);
+    check("alice@example.com", REDACTED_EMAIL);
+    check("alice@example.invalid", REDACTED_EMAIL);
+    check("alice@dev.io", REDACTED_EMAIL);
+    check("alice@next.com", REDACTED_EMAIL);
+    check("alice@dev.example.com", REDACTED_EMAIL);
+    check("Alice.Smith@next.release", REDACTED_EMAIL);
+  });
+});
+
+describe("[R3 Major 1] 普通项目成员 activeAgents：先按原始 orcaSessionId 过滤 ARCHIVED / closed，再脱敏置空", () => {
+  it("管理员与普通项目成员双视角：ARCHIVED / closed 工作区均不出现在 activeAgents，成员侧 orcaSessionId / sessionId 置空", async () => {
+    const inst =
+      (await db.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: hostId }, { nodeId }] } })) ??
+      (await db.orcaInstance.create({ data: { installationId: `r3-inst-${suffix}`, name: "R3Host", legacyHostId: hostId, nodeId, lastHeartbeatAt: new Date() } }));
+    const role = await db.role.create({ data: { key: `r3-role-${suffix}`, name: "成员", permissions: JSON.stringify(["orca:view", "pms:view"]), permVersion: 2, system: false } });
+    const memberUser = await db.user.create({ data: { email: `r3-member-${suffix}@oa.test`, name: "R3 成员", passwordHash: "x", roleId: role.id } });
+    const member = {
+      ...makeAdmin(memberUser.id),
+      name: "R3 成员",
+      roleKey: "member",
+      roleName: "成员",
+      permissions: ["orca:view", "pms:view"],
+      dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" },
+      superAdmin: false,
+    } as CurrentUser;
+    const oaProject = await db.project.create({ data: { code: `R3${suffix}`.slice(0, 20).toUpperCase(), name: "R3 成员项目", ownerId: memberUser.id } });
+    const repo = await db.orcaRepo.create({ data: { repoKey: `r3-repo-${suffix}`, hostId, orcaRepoId: `r3-orepo-${suffix}`, displayName: "R3Repo" } });
+    const logical = await db.orcaProject.create({ data: { projectKey: `r3-proj-${suffix}`, kind: "git", displayName: "R3Logical" } });
+    const setup = await db.orcaHostSetup.create({ data: { instanceId: inst.id, projectId: logical.id, orcaRepoId: `r3-orepo-${suffix}`, displayName: "R3Repo", kind: "git" } });
+    await db.projectOrcaBinding.create({ data: { projectId: oaProject.id, repoId: repo.id, isPrimary: true, orcaProjectRefId: logical.id, defaultHostSetupId: setup.id } });
+
+    const ids = { archived: `r3-ag-arch-${suffix}`, closed: `r3-ag-closed-${suffix}`, open: `r3-ag-open-${suffix}` };
+    const states: Record<keyof typeof ids, string> = { archived: "ARCHIVED", closed: " Closed ", open: "waiting" };
+    const wsKeys: Record<keyof typeof ids, string> = { archived: `r3-wt-archived-${suffix}`, closed: `r3-wt-closed-${suffix}`, open: `r3-wt-open-${suffix}` };
+    for (const k of Object.keys(ids) as (keyof typeof ids)[]) {
+      await db.orcaSession.create({
+        data: { sessionKey: `${hostId}:r3ag:${ids[k]}`, hostId, instanceId: inst.id, orcaSessionId: ids[k], sessionKind: "workspace_agent", title: k, state: states[k], lastActivityAt: new Date(Date.now() + 60_000) },
+      });
+      await db.orcaWorktree.create({
+        data: {
+          instanceId: inst.id,
+          hostSetupId: setup.id,
+          workspaceKey: wsKeys[k],
+          kind: "git",
+          name: `r3-${k}`,
+          isMain: false,
+          isArchived: false,
+          agentsJson: JSON.stringify([{ agentType: "claude", state: "working", orcaSessionId: ids[k] }]),
+          lastActivityAt: new Date(Date.now() + 60_000),
+          lastSeenAt: new Date(),
+        },
+      });
+    }
+
+    type Agent = { workspaceKey: string; orcaSessionId?: string | null; sessionId?: string | null };
+    const adminOv = (await loadOrcaOverview(db, admin)) as unknown as { activeAgents: Agent[] };
+    const adminKeys = new Set(adminOv.activeAgents.map((a) => a.workspaceKey));
+    assert.equal(adminKeys.has(wsKeys.archived), false, "管理员：ARCHIVED 不进 activeAgents");
+    assert.equal(adminKeys.has(wsKeys.closed), false, "管理员：' Closed ' 不进 activeAgents");
+    assert.equal(adminKeys.has(wsKeys.open), true, "管理员：开放会话照常展示");
+    assert.equal(adminOv.activeAgents.find((a) => a.workspaceKey === wsKeys.open)?.orcaSessionId, ids.open, "管理员保留 orcaSessionId");
+
+    const memberOv = (await loadOrcaOverview(db, member)) as unknown as { activeAgents: Agent[] };
+    const memberKeys = new Set(memberOv.activeAgents.map((a) => a.workspaceKey));
+    assert.equal(memberKeys.has(wsKeys.archived), false, "普通成员：ARCHIVED 不进 activeAgents");
+    assert.equal(memberKeys.has(wsKeys.closed), false, "普通成员：' Closed ' 不进 activeAgents");
+    assert.equal(memberKeys.has(wsKeys.open), true, "普通成员：可见项目的开放会话照常展示");
+    for (const a of memberOv.activeAgents) {
+      assert.equal(a.orcaSessionId, null, "普通成员侧 orcaSessionId 脱敏置空");
+      assert.equal(a.sessionId, null, "普通成员侧 sessionId 置空");
+    }
+  });
+});
+
+describe("[R3 Major 2] 显式 activeAccountId / selectedAccountId 无法反查时，即使 codexTarget=systemDefault 也绝不借用 systemDefault 的 g:", () => {
+  const key = (top: Record<string, unknown>, extraRateLimits: Record<string, unknown> = {}) =>
+    extractUsageAccountKey({ codex: top, rateLimits: { codex: { status: "ok" }, ...extraRateLimits } }, "codex", "codex", { status: "ok" }) as string | null;
+  const sd = { id: "sd-real-id", providerAccountId: "acct_sd_default" };
+  const target = { codexTarget: "systemDefault" };
+
+  it("两个不同的无法反查 activeAccountId / selectedAccountId 附 Target=systemDefault 分别产出不同的 l:", () => {
+    const sdKey = key({ activeAccountId: null, accounts: [], systemDefault: sd }, target);
+    assert.match(String(sdKey), /^g:[0-9a-f]{12}$/, "真机形态（activeAccountId: null）照常产出 systemDefault 的 g:");
+    const a = key({ activeAccountId: "unresolved-a", accounts: [], systemDefault: sd }, target);
+    const b = key({ activeAccountId: "unresolved-b", accounts: [], systemDefault: sd }, target);
+    const selA = key({ selectedAccountId: "unresolved-a", systemDefault: sd }, target);
+    const selC = key({ selectedAccountId: "unresolved-c", systemDefault: sd }, target);
+    for (const k of [a, b, selA, selC]) {
+      assert.match(String(k), /^l:[0-9a-f]{12}$/);
+      assert.notEqual(k, sdKey, "绝不借用 systemDefault 的 g:");
+    }
+    assert.notEqual(a, b, "两个不同的显式 ID 不得共用同一键");
+    assert.notEqual(selA, selC);
+    assert.equal(selA, a, "selectedAccountId 与 activeAccountId 同值产出同一 l:");
+  });
+
+  it("显式 ID 能在 accounts / rateLimits.*Accounts / 对应的 currentAccount 中反查出云端身份时仍产出 g:；冲突的 currentAccount 不参与反查", () => {
+    const viaAccounts = key({ activeAccountId: "acc-x", accounts: [{ id: "acc-x", providerAccountId: "acct_x" }], systemDefault: sd }, target);
+    assert.equal(viaAccounts, key({ activeAccountId: null, systemDefault: { providerAccountId: "acct_x" } }));
+    const viaRateLimits = key({ activeAccountId: "acc-y", systemDefault: sd }, { ...target, codexAccounts: [{ id: "acc-y", providerAccountId: "acct_y" }] });
+    assert.equal(viaRateLimits, key({ activeAccountId: null, systemDefault: { providerAccountId: "acct_y" } }));
+    const viaCurrent = key({ activeAccountId: "acc-z", currentAccount: { id: "acc-z", subject: "sub_z" }, systemDefault: sd }, target);
+    assert.equal(viaCurrent, key({ activeAccountId: null, systemDefault: { subject: "sub_z" } }));
+    const conflicting = key({ activeAccountId: "acc-q", currentAccount: { id: "someone-else", providerAccountId: "acct_other" }, systemDefault: sd }, target);
+    assert.match(String(conflicting), /^l:[0-9a-f]{12}$/, "currentAccount 指向别的账号时不得借用其身份");
+    assert.equal(key({ activeAccountId: "sd-real-id", systemDefault: sd }, target), sdKey(), "显式 ID 就是 systemDefault 自身时采用其 g:");
+    function sdKey() {
+      return key({ activeAccountId: null, accounts: [], systemDefault: sd });
+    }
   });
 });

@@ -117,12 +117,31 @@ const EMAIL_CANDIDATE_RE =
 const PURE_EMAIL_RE = /^[A-Za-z0-9_][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$/;
 /** 只从具有明确邮箱 / 登录身份语义的字段收集账号邮箱。 */
 const EMAIL_SEMANTIC_KEY_RE = /mail|login|user|account|owner|identity|principal/i;
-/** 紧邻的 SSH / SCP 类命令（允许中间夹带 `-p 2222` / `-i key` 之类选项）。 */
-const SSH_COMMAND_PREFIX_RE = /(?:^|[\s;|&(`'"$])(?:ssh|scp|sftp|rsync|mosh|autossh)(?:\s+-{1,2}[A-Za-z][A-Za-z0-9-]*(?:[\s=]+(?!-)[^\s@]+)?)*\s+$/;
+/**
+ * 紧邻的 SSH / SCP / Git 远端类命令（允许中间夹带 `-p 2222` / `-i key` / `--depth 1` 之类选项）：
+ * ssh / scp / sftp / rsync / mosh / autossh，以及 git clone / git remote add|set-url <name> / git fetch|pull|push|ls-remote / git submodule add。
+ */
+const SSH_COMMAND_PREFIX_RE =
+  /(?:^|[\s;|&(`'"$])(?:ssh|scp|sftp|rsync|mosh|autossh|git\s+(?:clone|fetch|pull|push|ls-remote|submodule\s+add|remote\s+(?:add|set-url)(?:\s+--?[A-Za-z][A-Za-z0-9-]*)*\s+[A-Za-z0-9._-]+))(?:\s+-{1,2}[A-Za-z][A-Za-z0-9-]*(?:[\s=]+(?!-)[^\s@]+)?)*\s+$/;
 /** 冒号后的 scp 路径特征：`:/`、`:~`、`:./`、`:../`、`:org/repo(.git)`、`:repo.git`。 */
 const SCP_PATH_AFTER_COLON_RE = /^:(?:[/~]|\.\.?\/|[A-Za-z0-9_][A-Za-z0-9_.-]*\/|[A-Za-z0-9_][A-Za-z0-9_.-]*\.git\b)/;
 /** 语义化版本号形态的「域名」（`1.2.3` / `1.2.3-beta.1` 的数字段开头），属于 npm 版本而非邮箱。 */
 const SEMVER_LIKE_DOMAIN_RE = /^\d+\.\d+/;
+/**
+ * npm 带点号 dist-tag（`my-pkg@next.release` / `pkg@canary.experimental`）：恰好两段，首段为常见预发布 / dist-tag 词根，
+ * 次段不是常见邮箱顶级域；local 部分须是合法 npm 包名（小写、不以 . / _ 开头、不含 % +）。
+ * `alice@example.com`、`alice@dev.io`、`alice@dev.example.com` 均不命中，照常脱敏。
+ */
+const NPM_DIST_TAG_DOMAIN_RE =
+  /^(?:next|beta|alpha|canary|rc|dev|latest|nightly|experimental|preview|stable|insiders?)\.([a-z][a-z0-9-]*)$/;
+const NPM_PACKAGE_NAME_RE = /^[a-z0-9][a-z0-9._~-]*$/;
+const COMMON_EMAIL_TLDS = new Set(
+  "com net org edu gov mil int io co ai app dev me info biz xyz tech cloud site online email mail page work team inc ltd llc invalid test example local localhost internal corp lan home cn jp kr uk de fr us ca au in ru br es it nl se ch tw hk sg eu nz be at dk fi no pl pt ie il mx ar za tr ua vn th id my ph".split(" "),
+);
+/** URL 路径段内的位置（scheme://host/...，且尚未进入 `?` 查询串或 `#` 片段）。 */
+const URL_PATH_TOKEN_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\s]+\/[^?#\s]*$/;
+/** URL authority 中的 userinfo 位置（`ssh://git@host/...`、`https://user@github.com/org/repo`）：这是登录名 + 主机，不是邮箱。 */
+const URL_USERINFO_TOKEN_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/$/;
 export const REDACTED_EMAIL = "[REDACTED_EMAIL]";
 /** 本机 `orca account list` 采集到的真实账号邮箱（小写）：无论出现在何种上下文都精确脱敏。 */
 const knownSensitiveEmails = new Set();
@@ -130,8 +149,11 @@ let knownSensitiveEmailRe = null;
 
 /**
  * 按上下文判定邮箱候选是否需要脱敏：
- * - 放行：SSH / SCP 语法（紧邻 ssh / scp 等命令、local 为 `git`、或冒号后直接跟路径特征）、
- *   npm 包版本 / dist-tag（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`）、URL 内部（`scheme://...` 同一 token 中的 userinfo 或路径段）；
+ * - 放行：SSH / SCP 语法（冒号后直接跟非空白路径特征，或紧邻 ssh / scp / git clone / git remote add 等命令；
+ *   仅 local 为 `git` 不足以放行，`Contact git@example.com: admin` 照常脱敏）、
+ *   npm 包版本 / dist-tag（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`、`my-pkg@next.release`）、
+ *   URL 路径段内的 `@`（`https://host/u/@alice.dev`、`/pkg@1.2.3/index.js`）与 URL authority 的 userinfo（`scheme://user@host`）；
+ *   URL 查询串 `?` 与片段 `#` 中的邮箱绝不豁免；
  * - 其余真实标准邮箱一律脱敏，包括紧跟英文冒号 + 空格 / 标签（`alice@example.com: owner`、`foo@bar.com:123`）、
  *   中文冒号、逗号、括号、引号或换行的情形。
  */
@@ -140,14 +162,14 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
   const after = whole.slice(offset + match.length);
   // 1. scp：冒号后紧跟路径特征
   if (after.startsWith(":") && SCP_PATH_AFTER_COLON_RE.test(after)) return false;
-  // 2. git@host（SSH 远端用户名）
-  if (local.toLowerCase() === "git") return false;
   const lineStart = Math.max(whole.lastIndexOf("\n", offset - 1) + 1, offset - 400);
   const before = whole.slice(lineStart, offset);
-  // 3. 紧邻 ssh / scp 等命令
+  // 2. 紧邻 ssh / scp / git clone / git remote add 等命令
   if (SSH_COMMAND_PREFIX_RE.test(before)) return false;
-  // 4. npm 版本 / dist-tag：域名呈语义化版本形态，或位于 @scope/pkg@... token 内
+  // 3. npm 版本 / dist-tag：域名呈语义化版本形态、合法带点号 dist-tag，或位于 @scope/pkg@... token 内
   if (SEMVER_LIKE_DOMAIN_RE.test(domain)) return false;
+  const distTag = NPM_DIST_TAG_DOMAIN_RE.exec(domain);
+  if (distTag && !COMMON_EMAIL_TLDS.has(distTag[1]) && NPM_PACKAGE_NAME_RE.test(local)) return false;
   const tokenStart = Math.max(
     before.lastIndexOf(" "),
     before.lastIndexOf("\t"),
@@ -160,8 +182,9 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
   );
   const token = before.slice(tokenStart + 1);
   if (/^@[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]*$/.test(token)) return false;
-  // 5. URL 内部（userinfo 或路径段中的 @）
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/.test(token)) return false;
+  // 4. URL 路径段中的 @（不含 ? 查询串与 # 片段），或 URL authority 的 userinfo
+  if (URL_PATH_TOKEN_RE.test(token)) return false;
+  if (URL_USERINFO_TOKEN_RE.test(token)) return false;
   return true;
 }
 
@@ -2482,8 +2505,9 @@ function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvide
  * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`），按来源严格分层：
  *   1) 当前显式激活 / 选中账号（`top.currentAccount`、activeAccountId / selected / active 反查到的账号）：providerAccountId > subject > email(lower)；
  *   2) 用量行自身元数据（row / usageMetadata）：providerAccountId > subject > email；
- *   3) `top.systemDefault`：仅当 Target 标注为 systemDefault、无任何显式选中、或选中的就是它本身时才采用；
- *      显式选中了非默认账号却反查不到云端身份时，直接为 activeAccountId / selectedAccountId 生成 `l:`，绝不借用 systemDefault 的 `g:`；
+ *   3) `top.systemDefault`：存在显式非空 activeAccountId / selectedAccountId 时，仅当它就是 systemDefault 自身 ID 才采用，
+ *      否则无论 Target 是否标注 systemDefault，都直接为该显式 ID 生成 `l:`，绝不借用 systemDefault 的 `g:`；
+ *      无显式 ID 时，Target 标注为 systemDefault、无任何显式账号对象、或显式账号对象就是它本身才采用；
  * - 第二梯队（无跨机身份时的本机兜底，返回 `l:<12位hex>`）：accountId / activeAccountId / selectedAccountId / currentAccount.id；
  * - 无任何标识返回 null。
  */
@@ -2507,7 +2531,13 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const activeAccounts = findActiveUsageAccounts(accountResult, top, safeKey, camelKey, camelProvider);
   const hasAnyIdentity = (a) =>
     !!a && [a.id, a.accountId, a.uuid, a.providerAccountId, a.subject, a.email, a.accountEmail].some((v) => typeof v === "string" && v.trim());
-  const explicitAccounts = [currentAccount, ...activeAccounts].filter(hasAnyIdentity);
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const idOf = (a) => str(a?.id) || str(a?.accountId) || str(a?.uuid);
+  // 显式非空 activeAccountId / selectedAccountId：一旦存在，就是本行用量的权威账号
+  const selectedId = str(top?.activeAccountId) || str(top?.selectedAccountId);
+  // 有显式选中 ID 时，只认与之对应（或自身无 ID、无冲突）的账号对象；currentAccount / active 标记指向别的账号即冲突，不参与反查
+  const matchesSelected = (a) => !selectedId || idOf(a) === null || idOf(a) === selectedId;
+  const explicitAccounts = [currentAccount, ...activeAccounts].filter(hasAnyIdentity).filter(matchesSelected);
 
   const firstHash = (prefix, domain, values) => {
     for (const v of values) {
@@ -2529,30 +2559,28 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const rowHash = globalIdentity([meta, asObj(meta?.account), row]);
   if (rowHash) return rowHash;
 
-  // 第一梯队 3：systemDefault —— 只有在以下任一情形才可采用：
-  //   a) Orca 明确标注 `<provider>Target: "systemDefault"`；
-  //   b) 既无显式选中账号对象、也无 activeAccountId / selectedAccountId；
-  //   c) 显式选中的账号（id / activeAccountId / selectedAccountId）就是 systemDefault 本身。
-  // 显式选中了非默认账号却反查不到其云端身份时，绝不借用 systemDefault 的 g:（否则切换两个无法反查的账号会共用同一 g:），
-  // 而是直接为该选中账号生成本机键 l:<12hex>。
-  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
-  const idOf = (a) => str(a?.id) || str(a?.accountId) || str(a?.uuid);
-  const selectedId = str(top?.activeAccountId) || str(top?.selectedAccountId);
+  // 第一梯队 3：systemDefault。
+  //   - 存在显式非空 activeAccountId / selectedAccountId 时：除非它就是 systemDefault 自身的 ID，否则无论是否标注
+  //     `<provider>Target: "systemDefault"`，都绝不借用 systemDefault 的 g:（否则两个无法反查的不同账号会共用同一 g:），
+  //     直接为该显式 ID 生成本机键 l:<12hex>；
+  //   - 不存在显式 ID（真实 Orca Codex 形态：`activeAccountId: null, accounts: []`）时，满足以下任一即采用 systemDefault：
+  //     a) Orca 明确标注 `<provider>Target: "systemDefault"`；b) 无任何显式选中账号对象；c) 显式账号对象就是 systemDefault 本身。
   const rateLimitsObj = asObj(accountResult?.rateLimits);
   const targetHint = rateLimitsObj
     ? str(rateLimitsObj[`${safeKey}Target`]) || str(rateLimitsObj[`${camelKey}Target`]) || str(rateLimitsObj[`${camelProvider}Target`])
     : null;
   const sdId = idOf(systemDefault);
   const selectedIds = [selectedId, ...explicitAccounts.map(idOf)].filter(Boolean);
-  const systemDefaultIsSelected =
-    targetHint === "systemDefault" ||
-    (explicitAccounts.length === 0 && !selectedId) ||
-    (sdId !== null && selectedIds.length > 0 && selectedIds.every((id) => id === sdId));
+  const systemDefaultIsSelected = selectedId
+    ? sdId !== null && selectedId === sdId
+    : targetHint === "systemDefault" ||
+      explicitAccounts.length === 0 ||
+      (sdId !== null && selectedIds.length > 0 && selectedIds.every((id) => id === sdId));
   if (systemDefault && systemDefaultIsSelected) {
     const sdHash = globalIdentity([systemDefault]);
     if (sdHash) return sdHash;
   }
-  if (selectedId && !systemDefaultIsSelected) {
+  if (selectedId) {
     const selectedLocal = hashPrefixedAccountKey("l", "local", selectedId);
     if (selectedLocal) return selectedLocal;
   }
