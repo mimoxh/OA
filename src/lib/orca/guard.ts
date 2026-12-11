@@ -17,6 +17,8 @@ export type OrcaActor = ScopeSubject & {
 export class OrcaPluginError extends Error {
   status: number;
   code: string;
+  /** 事务内抛出的越权拒绝：回滚后由外层在根客户端上补写 denied 审计 */
+  deniedAudit?: { entityType: string; entityId: string; detail: string; userId: string | null };
 
   constructor(status: number, code: string, message: string) {
     super(message);
@@ -85,8 +87,11 @@ export async function recordOrcaDeniedAudit(
 
 export async function assertOrcaAdmin(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
   if (!hasOrcaAdmin(user)) {
-    await recordOrcaDeniedAudit(client, user, "orca_bridge", resourceDesc ?? "orca:admin", `越权访问被拦截：缺少 orca:admin（${resourceDesc ?? "管理操作"}）`);
-    throw new OrcaPluginError(403, "forbidden", "仅具备「Orca 研发协同 · 插件管理」权限的管理员可执行此操作");
+    const detail = `越权访问被拦截：缺少 orca:admin（${resourceDesc ?? "管理操作"}）`;
+    await recordOrcaDeniedAudit(client, user, "orca_bridge", resourceDesc ?? "orca:admin", detail);
+    const err = new OrcaPluginError(403, "forbidden", "仅具备「Orca 研发协同 · 插件管理」权限的管理员可执行此操作");
+    err.deniedAudit = { entityType: "orca_bridge", entityId: resourceDesc ?? "orca:admin", detail, userId: user.id ?? null };
+    throw err;
   }
 }
 

@@ -126,6 +126,9 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   requestedPushRemoteName?: string | null;
   baseBranch: string;
 }): Promise<ResolvedDispatchHost> {
+  if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
+    throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
+  }
   if (input.binding.defaultHostSetupId) {
     const defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.binding.defaultHostSetupId }, select: { projectId: true } });
     if (!defaultSetup || (input.binding.orcaProjectRefId && defaultSetup.projectId !== input.binding.orcaProjectRefId)) {

@@ -159,21 +159,31 @@ async function upsertPeerLink(
 }
 
 export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: string }, lr: { id: string }, result: FoldLegacyResult) {
-  const bindings = await client.projectOrcaBinding.findMany({ where: { repoId: er.id } });
-  for (const b of bindings) {
-    const dup = await client.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: b.projectId, repoId: lr.id } } });
-    if (dup) {
-      if (b.isPrimary && !dup.isPrimary) await client.projectOrcaBinding.update({ where: { id: dup.id }, data: { isPrimary: true } });
-      await client.projectOrcaBinding.delete({ where: { id: b.id } });
-    } else {
-      await client.projectOrcaBinding.update({ where: { id: b.id }, data: { repoId: lr.id } });
-    }
-    result.bindingsMoved++;
-  }
-  await client.taskOrcaRun.updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
-  await client.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
-  // 影子检出删除与默认检出改指同事务：按条件改指（并发手工值不覆盖），权威检出不可绑定时置空，绝不留指向已删影子
+  // 整体单事务：锁内复核影子/权威仓库及权威宿主节点仍存在且可用；
+  // 并发撤销/移除权威节点时整体 no-op（不写任何行、不计数），绝不抛 P2003/P2025。
   await withOrcaWriteTransaction(client, async (tx) => {
+    const shadowRepo = await tx.orcaRepo.findUnique({ where: { id: er.id }, select: { id: true } });
+    if (!shadowRepo) return;
+    const authorityRepo = await tx.orcaRepo.findUnique({
+      where: { id: lr.id },
+      select: { id: true, host: { select: { id: true, node: { select: { id: true, enabled: true } } } } },
+    });
+    if (!authorityRepo?.host?.node || authorityRepo.host.node.enabled !== true) return;
+
+    const bindings = await tx.projectOrcaBinding.findMany({ where: { repoId: er.id } });
+    for (const b of bindings) {
+      const dup = await tx.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: b.projectId, repoId: lr.id } } });
+      if (dup) {
+        if (b.isPrimary && !dup.isPrimary) await tx.projectOrcaBinding.update({ where: { id: dup.id }, data: { isPrimary: true } });
+        await tx.projectOrcaBinding.delete({ where: { id: b.id } });
+      } else {
+        await tx.projectOrcaBinding.update({ where: { id: b.id }, data: { repoId: lr.id } });
+      }
+      result.bindingsMoved++;
+    }
+    await tx.taskOrcaRun.updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
+    await tx.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
+    // 影子检出删除与默认检出改指同锁内完成：按条件改指（并发手工值不覆盖），权威检出不可绑定时置空，绝不留指向已删影子
     const shadowSetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
     const authoritySetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id }, select: { id: true } });
     if (shadowSetup) {
@@ -181,9 +191,9 @@ export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: s
       await tx.projectOrcaBinding.updateMany({ where: { defaultHostSetupId: shadowSetup.id }, data: { defaultHostSetupId: target } });
     }
     await tx.orcaHostSetup.deleteMany({ where: { legacyRepoId: er.id } });
+    await tx.orcaRepo.delete({ where: { id: er.id } });
+    result.reposMoved++;
   });
-  await client.orcaRepo.delete({ where: { id: er.id } });
-  result.reposMoved++;
 }
 
 async function moveBot(client: DbClient, eb: { id: string; orcaBotId: string }, lb: { id: string }, result: FoldLegacyResult) {
@@ -261,20 +271,29 @@ export async function foldLegacyViews(client: DbClient, opts: { now?: Date } = {
 
   const localHosts = hosts.filter((h) => h.kind === "local");
   const instanceByHostId = new Map<string, { id: string }>();
+  const assetInclude = {
+    repos: { select: { id: true, orcaRepoId: true, repoKey: true } },
+    bots: { select: { id: true, orcaBotId: true, botKey: true } },
+    sessions: { select: { id: true, orcaSessionId: true, sessionKey: true } },
+  } as const;
   for (const host of localHosts) {
-    const before = (await client.orcaInstance.findUnique({ where: { installationId: `legacy-node:${host.nodeId}` } }))
-      ?? (await client.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: host.id }, { nodeId: host.nodeId }] } }));
-    const inst = await ensureLocalInstance(client, host, now);
-    if (!before) result.instancesCreated++;
-    instanceByHostId.set(host.id, inst);
-    // v3 实例的 native Setup 行比 legacy 兼容投影更完整；折叠只借用它的身份，
-    // 不用 v2 兼容行回写/降级 native facts。
-    if (inst.protocolVersion < 3) await projectLegacyHostToNative(client, host, inst, now);
+    // 每个宿主机迭代各自占写锁：锁内重读宿主，快照后被移除的行整体跳过（绝不 P2025）
+    await withOrcaWriteTransaction(client, async (tx) => {
+      const fresh = await tx.orcaHost.findUnique({ where: { id: host.id } });
+      if (!fresh) return;
+      const before = (await tx.orcaInstance.findUnique({ where: { installationId: `legacy-node:${fresh.nodeId}` } }))
+        ?? (await tx.orcaInstance.findFirst({ where: { OR: [{ legacyHostId: fresh.id }, { nodeId: fresh.nodeId }] } }));
+      const inst = await ensureLocalInstance(tx, fresh, now);
+      if (!before) result.instancesCreated++;
+      instanceByHostId.set(fresh.id, inst);
+      // v3 实例的 native Setup 行比 legacy 兼容投影更完整；折叠只借用它的身份，
+      // 不用 v2 兼容行回写/降级 native facts。
+      if (inst.protocolVersion < 3) await projectLegacyHostToNative(tx, fresh, inst, now);
+    }, { timeout: 60000 });
   }
 
   for (const env of hosts.filter((h) => h.kind === "environment")) {
-    const ownerInstance = await client.orcaInstance.findUnique({ where: { nodeId: env.nodeId } });
-    if (!ownerInstance) continue;
+    // 权威选择评分允许基于快照；其余决策与写入全部在锁内基于重读行做出
     const envAssets = new Set([...env.repos.map((r) => `r:${r.orcaRepoId}`), ...env.bots.map((b) => `b:${b.orcaBotId}`)]);
     let authority: (typeof localHosts)[number] | null = null;
     let authorityScore = 0;
@@ -294,78 +313,99 @@ export async function foldLegacyViews(client: DbClient, opts: { now?: Date } = {
       }
     }
 
-    const envIsEmpty = env.repos.length === 0 && env.bots.length === 0 && env.sessions.length === 0;
-    if (!authority && !envIsEmpty) {
-      const installationId = `peer-view:${env.nodeId}:${env.orcaHostId}`;
-      const provisional = await client.orcaInstance.upsert({
-        where: { installationId },
-        create: { installationId, name: env.name, platform: env.platform, authority: "peer_view", protocolVersion: 2 },
-        update: { name: env.name, platform: env.platform },
-      });
-      result.peerViewInstances++;
-      await projectLegacyHostToNative(client, env, provisional, now);
-      await upsertPeerLink(client, {
+    // 每个环境迭代各自占写锁：环境宿主 / 属主实例 / 权威宿主 / 权威节点 / 目标实例任一在快照后
+    // 被移除或撤销时整体跳过（不写 peer-link、不迁移、不删除环境宿主、不计数），绝不抛 P2003/P2025。
+    await withOrcaWriteTransaction(client, async (tx) => {
+      const freshEnv = await tx.orcaHost.findUnique({ where: { id: env.id }, include: assetInclude });
+      if (!freshEnv) return;
+      const ownerInstance = await tx.orcaInstance.findUnique({ where: { nodeId: freshEnv.nodeId } });
+      if (!ownerInstance) return;
+
+      let freshAuthority: typeof freshEnv | null = null;
+      let targetInstance: { id: string } | null = null;
+      if (authority) {
+        freshAuthority = await tx.orcaHost.findUnique({ where: { id: authority.id }, include: assetInclude });
+        if (!freshAuthority) return;
+        const authorityNode = await tx.orcaBridgeNode.findUnique({ where: { id: freshAuthority.nodeId }, select: { id: true, enabled: true } });
+        if (!authorityNode || authorityNode.enabled !== true) return;
+        const mapped = instanceByHostId.get(freshAuthority.id);
+        targetInstance = mapped ? await tx.orcaInstance.findUnique({ where: { id: mapped.id }, select: { id: true } }) : null;
+        if (!targetInstance) return;
+      }
+
+      const envIsEmpty = freshEnv.repos.length === 0 && freshEnv.bots.length === 0 && freshEnv.sessions.length === 0;
+      if (!freshAuthority && !envIsEmpty) {
+        const installationId = `peer-view:${freshEnv.nodeId}:${freshEnv.orcaHostId}`;
+        const provisional = await tx.orcaInstance.upsert({
+          where: { installationId },
+          create: { installationId, name: freshEnv.name, platform: freshEnv.platform, authority: "peer_view", protocolVersion: 2 },
+          update: { name: freshEnv.name, platform: freshEnv.platform },
+        });
+        result.peerViewInstances++;
+        await projectLegacyHostToNative(tx, freshEnv, provisional, now);
+        await upsertPeerLink(tx, {
+          fromInstanceId: ownerInstance.id,
+          environmentId: freshEnv.orcaHostId,
+          name: freshEnv.name,
+          reachable: freshEnv.online,
+          peerInstanceId: provisional.id,
+          now,
+        });
+        result.peerLinksUpserted++;
+        return;
+      }
+
+      await upsertPeerLink(tx, {
         fromInstanceId: ownerInstance.id,
-        environmentId: env.orcaHostId,
-        name: env.name,
-        reachable: env.online,
-        peerInstanceId: provisional.id,
+        environmentId: freshEnv.orcaHostId,
+        name: freshEnv.name,
+        reachable: freshEnv.online,
+        peerInstanceId: freshAuthority ? (targetInstance?.id ?? null) : null,
         now,
       });
       result.peerLinksUpserted++;
-      continue;
-    }
 
-    const targetInstance = authority ? instanceByHostId.get(authority.id) : null;
-    await upsertPeerLink(client, {
-      fromInstanceId: ownerInstance.id,
-      environmentId: env.orcaHostId,
-      name: env.name,
-      reachable: env.online,
-      peerInstanceId: authority ? (targetInstance?.id ?? null) : null,
-      now,
-    });
-    result.peerLinksUpserted++;
+      if (freshAuthority && targetInstance) {
+        const authorityNodeId = freshAuthority.nodeId;
+        for (const er of freshEnv.repos) {
+          const lr = freshAuthority.repos.find((r) => r.orcaRepoId === er.orcaRepoId);
+          if (lr) await moveRepo(tx, er, lr, result);
+          else {
+            await tx.orcaRepo.update({ where: { id: er.id }, data: { hostId: freshAuthority.id, repoKey: `${freshAuthority.hostKey}:${er.orcaRepoId}` } });
+            // peer_view 阶段投出的 native Setup 不能随临时实例级联丢失；跟随 legacy repo 并入权威实例。
+            await tx.orcaHostSetup.updateMany({ where: { legacyRepoId: er.id }, data: { instanceId: targetInstance.id } });
+            result.reposMoved++;
+          }
+        }
+        for (const eb of freshEnv.bots) {
+          const lb = freshAuthority.bots.find((b) => b.orcaBotId === eb.orcaBotId);
+          if (lb) await moveBot(tx, eb, lb, result);
+          else {
+            await tx.orcaBot.update({ where: { id: eb.id }, data: { hostId: freshAuthority.id, botKey: `${freshAuthority.hostKey}:${eb.orcaBotId}`, instanceId: targetInstance.id } });
+            result.botsMoved++;
+          }
+        }
+        for (const es of freshEnv.sessions) {
+          const ls = freshAuthority.sessions.find((s) => s.orcaSessionId === es.orcaSessionId);
+          if (ls) await mergeSessionInto(tx, es, ls, result);
+          else {
+            await tx.orcaSession.update({
+              where: { id: es.id },
+              data: { hostId: freshAuthority.id, sessionKey: `${freshAuthority.hostKey}:${es.orcaSessionId}`, instanceId: targetInstance.id },
+            });
+            result.sessionsReparented++;
+          }
+        }
+        await tx.orcaCommand.updateMany({
+          where: { hostId: freshEnv.id, status: "QUEUED" },
+          data: { hostId: freshAuthority.id, nodeId: authorityNodeId, targetInstanceId: targetInstance.id },
+        });
+        result.hostsFolded++;
+      }
 
-    if (authority && targetInstance) {
-      for (const er of env.repos) {
-        const lr = authority.repos.find((r) => r.orcaRepoId === er.orcaRepoId);
-        if (lr) await moveRepo(client, er, lr, result);
-        else {
-          await client.orcaRepo.update({ where: { id: er.id }, data: { hostId: authority.id, repoKey: `${authority.hostKey}:${er.orcaRepoId}` } });
-          // peer_view 阶段投出的 native Setup 不能随临时实例级联丢失；跟随 legacy repo 并入权威实例。
-          await client.orcaHostSetup.updateMany({ where: { legacyRepoId: er.id }, data: { instanceId: targetInstance.id } });
-          result.reposMoved++;
-        }
-      }
-      for (const eb of env.bots) {
-        const lb = authority.bots.find((b) => b.orcaBotId === eb.orcaBotId);
-        if (lb) await moveBot(client, eb, lb, result);
-        else {
-          await client.orcaBot.update({ where: { id: eb.id }, data: { hostId: authority.id, botKey: `${authority.hostKey}:${eb.orcaBotId}`, instanceId: targetInstance.id } });
-          result.botsMoved++;
-        }
-      }
-      for (const es of env.sessions) {
-        const ls = authority.sessions.find((s) => s.orcaSessionId === es.orcaSessionId);
-        if (ls) await mergeSessionInto(client, es, ls, result);
-        else {
-          await client.orcaSession.update({
-            where: { id: es.id },
-            data: { hostId: authority.id, sessionKey: `${authority.hostKey}:${es.orcaSessionId}`, instanceId: targetInstance.id },
-          });
-          result.sessionsReparented++;
-        }
-      }
-      await client.orcaCommand.updateMany({
-        where: { hostId: env.id, status: "QUEUED" },
-        data: { hostId: authority.id, nodeId: authority.nodeId, targetInstanceId: targetInstance.id },
-      });
-      result.hostsFolded++;
-    }
-
-    await client.orcaInstance.deleteMany({ where: { installationId: `peer-view:${env.nodeId}:${env.orcaHostId}`, authority: "peer_view" } });
-    await client.orcaHost.delete({ where: { id: env.id } });
+      await tx.orcaInstance.deleteMany({ where: { installationId: `peer-view:${freshEnv.nodeId}:${freshEnv.orcaHostId}`, authority: "peer_view" } });
+      await tx.orcaHost.delete({ where: { id: freshEnv.id } });
+    }, { timeout: 60000 });
   }
 
   await reconcileAndPersistProjects(client);

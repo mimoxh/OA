@@ -142,21 +142,36 @@ export async function reconcileAndPersistProjects(client: DbClient) {
   }
 
   // 兼容绑定上提：legacy repo -> HostSetup -> OrcaProject。
-  const bindings = await client.projectOrcaBinding.findMany({
+  // 锁前查询只提供绑定 id；全部决策在写锁内基于重读行做出（条件写入，绝不覆盖并发手工值）。
+  const liftCandidates = await client.projectOrcaBinding.findMany({
     where: { OR: [{ orcaProjectRefId: null }, { defaultHostSetupId: null }] },
-    include: { repo: { select: { id: true } } },
+    select: { id: true },
   });
-  for (const binding of bindings) {
-    const setup = await client.orcaHostSetup.findFirst({ where: { legacyRepoId: binding.repoId, removedAt: null } });
-    if (!setup?.projectId) continue;
-    // 上提写入占写锁并复核可绑定性：节点在归并中途被撤销/移除时绝不写入悬空默认检出；
-    // 条件式写入（compare-and-swap）：快照后被人手工写入的非空值绝不覆盖
+  for (const { id } of liftCandidates) {
     await withOrcaWriteTransaction(client, async (tx) => {
-      if (!binding.orcaProjectRefId) {
-        await tx.projectOrcaBinding.updateMany({ where: { id: binding.id, orcaProjectRefId: null }, data: { orcaProjectRefId: setup.projectId } });
+      const cur = await tx.projectOrcaBinding.findUnique({
+        where: { id },
+        select: { id: true, repoId: true, orcaProjectRefId: true, defaultHostSetupId: true, hostPolicy: true },
+      });
+      if (!cur || (cur.orcaProjectRefId && cur.defaultHostSetupId)) return;
+      const setup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: cur.repoId, removedAt: null } });
+      if (!setup?.projectId) return;
+      let effectiveRef = cur.orcaProjectRefId;
+      if (!effectiveRef) {
+        if (cur.defaultHostSetupId) {
+          const chosen = await tx.orcaHostSetup.findUnique({ where: { id: cur.defaultHostSetupId }, select: { projectId: true } });
+          // 默认检出已属于另一个逻辑项目：视为人工选择，本绑定完全不动（不写引用也不写默认）
+          if (chosen?.projectId && chosen.projectId !== setup.projectId) return;
+        }
+        const lifted = await tx.projectOrcaBinding.updateMany({ where: { id, orcaProjectRefId: null }, data: { orcaProjectRefId: setup.projectId } });
+        if (lifted.count > 0) effectiveRef = setup.projectId;
       }
-      if (!binding.defaultHostSetupId && (await hostSetupBindability(tx, setup.id)) === "ok") {
-        await tx.projectOrcaBinding.updateMany({ where: { id: binding.id, defaultHostSetupId: null }, data: { defaultHostSetupId: setup.id } });
+      if (
+        !cur.defaultHostSetupId &&
+        effectiveRef === setup.projectId &&
+        (await hostSetupBindability(tx, setup.id, { pinned: cur.hostPolicy === "PINNED" })) === "ok"
+      ) {
+        await tx.projectOrcaBinding.updateMany({ where: { id, defaultHostSetupId: null }, data: { defaultHostSetupId: setup.id } });
       }
     });
   }
@@ -174,59 +189,61 @@ export async function reconcileAndPersistProjects(client: DbClient) {
   }
 
   // SPLIT/MERGE/RENAME 后修复绑定默认主机与逻辑项目引用。
-  const repairBindings = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: { not: null } } });
-  for (const binding of repairBindings) {
-    const currentDefault = binding.defaultHostSetupId
-      ? await client.orcaHostSetup.findUnique({ where: { id: binding.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true } })
-      : null;
-    let nextProjectRefId = binding.orcaProjectRefId;
-    let nextDefaultSetupId = binding.defaultHostSetupId;
-    let changed = false;
-    if (currentDefault && binding.orcaProjectRefId && currentDefault.projectId !== binding.orcaProjectRefId) {
-      if (binding.hostPolicy === "PINNED") {
-        nextProjectRefId = currentDefault.projectId;
-        changed = true;
-      } else {
-        const repick = await pickDefaultHostSetup(client, binding.orcaProjectRefId);
-        nextDefaultSetupId = repick?.id ?? null;
-        changed = true;
-      }
-    } else if (!currentDefault || currentDefault.removedAt) {
-      const repick = binding.orcaProjectRefId ? await pickDefaultHostSetup(client, binding.orcaProjectRefId) : null;
-      if (repick) {
-        nextDefaultSetupId = repick.id;
-        changed = true;
-      } else if (binding.defaultHostSetupId) {
-        nextDefaultSetupId = null;
-        changed = true;
-      }
-    }
-    if (changed) {
-      // 修复写入占写锁并复核可绑定性：重选结果不可绑定时按“无可用重选”处理（置空而非写入悬空 id）；
-      // compare-and-swap：快照值已被并发修改时整行放弃修复（含审计）
-      const written = await withOrcaWriteTransaction(client, async (tx) => {
-        if (
-          nextDefaultSetupId &&
-          nextDefaultSetupId !== binding.defaultHostSetupId &&
-          (await hostSetupBindability(tx, nextDefaultSetupId, { pinned: binding.hostPolicy === "PINNED" })) !== "ok"
-        ) {
-          nextDefaultSetupId = null;
+  // 锁前查询只提供绑定 id；全部决策在写锁内基于重读行做出（tx 读取 + 条件写入 + 同事务审计），
+  // 快照后人工写入的默认检出（含属于其他逻辑项目者）绝不被清除或改写。
+  const repairCandidates = await client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: { not: null } }, select: { id: true } });
+  for (const { id } of repairCandidates) {
+    await withOrcaWriteTransaction(client, async (tx) => {
+      const binding = await tx.projectOrcaBinding.findUnique({ where: { id } });
+      if (!binding || !binding.orcaProjectRefId) return;
+      const currentDefault = binding.defaultHostSetupId
+        ? await tx.orcaHostSetup.findUnique({ where: { id: binding.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true } })
+        : null;
+      let nextProjectRefId: string | null = binding.orcaProjectRefId;
+      let nextDefaultSetupId = binding.defaultHostSetupId;
+      let changed = false;
+      if (currentDefault && binding.orcaProjectRefId && currentDefault.projectId !== binding.orcaProjectRefId) {
+        if (binding.hostPolicy === "PINNED") {
+          nextProjectRefId = currentDefault.projectId;
+          changed = true;
+        } else {
+          const repick = await pickDefaultHostSetup(tx, binding.orcaProjectRefId);
+          nextDefaultSetupId = repick?.id ?? null;
+          changed = true;
         }
-        const res = await tx.projectOrcaBinding.updateMany({
-          where: { id: binding.id, defaultHostSetupId: binding.defaultHostSetupId, orcaProjectRefId: binding.orcaProjectRefId },
-          data: { orcaProjectRefId: nextProjectRefId, defaultHostSetupId: nextDefaultSetupId },
-        });
-        return res.count;
+      } else if (!currentDefault || currentDefault.removedAt) {
+        const repick = binding.orcaProjectRefId ? await pickDefaultHostSetup(tx, binding.orcaProjectRefId) : null;
+        if (repick) {
+          nextDefaultSetupId = repick.id;
+          changed = true;
+        } else if (binding.defaultHostSetupId) {
+          nextDefaultSetupId = null;
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      // 重选结果不可绑定时按“无可用重选”处理（置空而非写入悬空 id）；
+      // compare-and-swap：锁内快照值仍被并发修改时整行放弃修复（含审计）
+      if (
+        nextDefaultSetupId &&
+        nextDefaultSetupId !== binding.defaultHostSetupId &&
+        (await hostSetupBindability(tx, nextDefaultSetupId, { pinned: binding.hostPolicy === "PINNED" })) !== "ok"
+      ) {
+        nextDefaultSetupId = null;
+      }
+      const res = await tx.projectOrcaBinding.updateMany({
+        where: { id: binding.id, defaultHostSetupId: binding.defaultHostSetupId, orcaProjectRefId: binding.orcaProjectRefId },
+        data: { orcaProjectRefId: nextProjectRefId, defaultHostSetupId: nextDefaultSetupId },
       });
-      if (written === 0) continue;
-      await audit(client, {
+      if (res.count === 0) return;
+      await audit(tx, {
         entityType: "orca_binding",
         entityId: binding.id,
         action: "repair_project_binding",
         detail: `项目归并后修复绑定：logicalProject ${binding.orcaProjectRefId ?? "—"} -> ${nextProjectRefId ?? "—"}，defaultHostSetup ${binding.defaultHostSetupId ?? "—"} -> ${nextDefaultSetupId ?? "—"}`,
         userId: null,
       });
-    }
+    });
   }
 
   // 建议持久化：候选 upsert PENDING；消失的 PENDING 删除。

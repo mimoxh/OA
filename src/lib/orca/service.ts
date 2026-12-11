@@ -1145,14 +1145,11 @@ async function assertCanManageTargetProject(
   }
   if (!isOrcaSuperAdmin(user)) {
     if (!hasPmsView(user) || !(await canManageProject(user, projectId, client))) {
-      await recordOrcaDeniedAudit(
-        client,
-        user,
-        entityType,
-        projectId,
-        `越权拦截：非项目管理员尝试执行 ${actionDesc}（projectId: ${projectId}）`,
-      );
-      throw new OrcaPluginError(403, "forbidden", "你没有该目标项目的管理权限，无法执行此操作");
+      const detail = `越权拦截：非项目管理员尝试执行 ${actionDesc}（projectId: ${projectId}）`;
+      await recordOrcaDeniedAudit(client, user, entityType, projectId, detail);
+      const err = new OrcaPluginError(403, "forbidden", "你没有该目标项目的管理权限，无法执行此操作");
+      err.deniedAudit = { entityType, entityId: projectId, detail, userId: user.id ?? null };
+      throw err;
     }
   }
   const project = await client.project.findUnique({ where: { id: projectId }, select: { id: true, code: true, name: true } });
@@ -1200,6 +1197,9 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
   }
 
+  if ((v.hostPolicy ?? "AUTO") === "PINNED" && !v.defaultHostSetupId) {
+    throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
+  }
   await assertValidBindingTargets(client, {
     orcaProjectRefId: liftedProjectRefId,
     defaultHostSetupId: v.defaultHostSetupId ?? null,
@@ -1456,6 +1456,9 @@ export async function updateProjectBindingPolicy(
     const effectivePolicy = v.hostPolicy ?? current.hostPolicy;
     const defaultChanges = v.defaultHostSetupId !== undefined && (v.defaultHostSetupId || null) !== current.defaultHostSetupId;
     const switchesToPinned = effectivePolicy === "PINNED" && current.hostPolicy !== "PINNED";
+    if (effectivePolicy === "PINNED" && !effectiveDefaultSetupId && (v.hostPolicy !== undefined || v.defaultHostSetupId !== undefined)) {
+      throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
+    }
     if (effectiveDefaultSetupId && (defaultChanges || switchesToPinned)) {
       await assertBindableHostSetup(tx, effectiveDefaultSetupId, { pinned: effectivePolicy === "PINNED" });
     } else if (v.defaultHostSetupId) {

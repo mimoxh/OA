@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
 import { assertBindableHostSetup } from "./dispatch-host";
@@ -183,7 +183,9 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
     await assertCanManageOrcaTargetProject(client, user, v.oaProjectId, "orca_binding", "bind_repo_to_project");
   }
 
-  return withOrcaWriteTransaction(client, async (tx) => {
+  let boundResult: { bindingId: string; projectId: string; logicalProjectId: string };
+  try {
+    boundResult = await withOrcaWriteTransaction(client, async (tx) => {
     // 事务内复核：检出仍存在、属于该逻辑项目、节点未被撤销/移除（预检与入事务之间存在竞态窗口）
     const fresh = await tx.orcaHostSetup.findUnique({
       where: { id: v.defaultHostSetupId },
@@ -238,5 +240,17 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
     });
     await audit(tx, { entityType: "orca_project", entityId: logicalProjectId, action: v.mode === "create" ? "logical_project_bind_create" : "logical_project_bind", detail: ` binding=${binding.id} project=${projectId}`, userId: user.id });
     return { bindingId: binding.id, projectId, logicalProjectId };
-  }, { timeout: 20000 });
+    }, { timeout: 20000 });
+  } catch (err) {
+    // 锁内越权拒绝随回滚丢失 denied 审计：在根客户端上补写一次后再抛出（预检拒绝在 try 外，不会重复写）
+    if (err instanceof OrcaPluginError && err.deniedAudit) {
+      const full = client as unknown as { $transaction?: unknown };
+      if (typeof full.$transaction === "function") {
+        const da = err.deniedAudit;
+        await recordOrcaDeniedAudit(client, da.userId ? { id: da.userId } : null, da.entityType, da.entityId, da.detail);
+      }
+    }
+    throw err;
+  }
+  return boundResult;
 }
