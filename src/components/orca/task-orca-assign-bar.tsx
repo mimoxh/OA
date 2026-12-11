@@ -13,18 +13,16 @@ import {
   type OrcaExecutionMode,
   type ProjectOrcaDispatchOptionsDTO,
 } from "@/lib/orca/types";
+import {
+  defaultOrcaDraftConfig,
+  orcaDraftChosenHost,
+  orcaDraftInheritedPushRemote,
+  orcaDraftWithHost,
+  type OrcaDraftDispatchConfig,
+} from "@/lib/orca/dispatch-draft";
 import { Field, Input, Select } from "@/components/ui/input";
 
-export type OrcaDraftDispatchConfig = {
-  targetRepoId: string;
-  baseBranch: string;
-  executionMode: OrcaExecutionMode;
-  acceptanceNotes: string;
-  /** 执行主机检出："auto" 由服务端自动优选 */
-  hostSetupId: string | "auto";
-  workMode: "BOT_LED" | "WORKER_DIRECT";
-  pushRemoteName: string | null;
-};
+export { defaultOrcaDraftConfig, type OrcaDraftDispatchConfig };
 
 export function useProjectOrcaDispatchOptions(
   projectId: string | null,
@@ -60,20 +58,6 @@ export function useProjectOrcaDispatchOptions(
   if (!enabled || !projectId) return null;
   if (initialOptions && initialOptions.projectId === projectId) return initialOptions;
   return loaded.projectId === projectId ? loaded.data : null;
-}
-
-export function defaultOrcaDraftConfig(options: ProjectOrcaDispatchOptionsDTO | null): OrcaDraftDispatchConfig {
-  const primary = options?.repos.find((r) => r.isPrimary) ?? options?.repos[0];
-  const autoHost = options?.hostOptions?.find((h) => h.autoSelected);
-  return {
-    targetRepoId: primary?.id ?? "",
-    baseBranch: primary?.targetBranch ?? "main",
-    executionMode: primary?.defaultExecutionMode ?? "PLAN_FIRST",
-    acceptanceNotes: "",
-    hostSetupId: "auto",
-    workMode: options?.defaultWorkMode === "BOT_LED" && options.leadBotId ? "BOT_LED" : "WORKER_DIRECT",
-    pushRemoteName: autoHost?.pushRemoteName ?? null,
-  };
 }
 
 export function findOrcaBotByVirtualUserId(options: ProjectOrcaDispatchOptionsDTO | null, assigneeId: string | null) {
@@ -158,9 +142,7 @@ export function TaskOrcaConfigBar({
                       disabled={disabled}
                       data-orca-config-host
                       onChange={(e) => {
-                        const setupId = e.target.value;
-                        const host = hosts.find((h) => h.setupId === setupId);
-                        onChange({ ...value, hostSetupId: setupId === "auto" ? "auto" : setupId, pushRemoteName: host?.pushRemoteName ?? (setupId === "auto" ? auto?.pushRemoteName ?? null : null) });
+                        onChange(orcaDraftWithHost(value, e.target.value));
                       }}
                     >
                       <option value="auto">
@@ -250,9 +232,7 @@ export function TaskOrcaConfigBar({
               })()}
             </Field>
             {(() => {
-              const hosts = options.hostOptions ?? [];
-              const auto = hosts.find((h) => h.autoSelected);
-              const chosen = value.hostSetupId === "auto" ? auto : hosts.find((h) => h.setupId === value.hostSetupId);
+              const chosen = orcaDraftChosenHost(options, value.hostSetupId);
               const remotes = chosen?.remotes ?? [];
               if (remotes.length <= 1) return null;
               return (
@@ -263,7 +243,7 @@ export function TaskOrcaConfigBar({
                     data-orca-config-pushremote
                     onChange={(e) => onChange({ ...value, pushRemoteName: e.target.value || null })}
                   >
-                    <option value="">默认（{chosen?.pushRemoteName ?? "origin"}）</option>
+                    <option value="">默认（{orcaDraftInheritedPushRemote(chosen) ?? "origin"}）</option>
                     {remotes.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}

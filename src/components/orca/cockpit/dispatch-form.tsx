@@ -6,6 +6,7 @@ import { Bot, Play } from "lucide-react";
 import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import { TaskOrcaConfigBar, defaultOrcaDraftConfig } from "@/components/orca/task-orca-assign-bar";
+import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
@@ -44,7 +45,7 @@ export function CockpitDispatchForm({
           startNow: true,
           hostSetupId: config.hostSetupId === "auto" ? undefined : config.hostSetupId,
           workMode: config.workMode,
-          pushRemoteName: config.pushRemoteName ?? undefined,
+          pushRemoteName: orcaDraftPushRemoteOverride(config),
         }),
       {
         success: "已派单给 Orca 专职研发团队",

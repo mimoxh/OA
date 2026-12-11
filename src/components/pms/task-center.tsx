@@ -31,6 +31,7 @@ import {
   useProjectOrcaDispatchOptions,
   type OrcaDraftDispatchConfig,
 } from "@/components/orca/task-orca-assign-bar";
+import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
 import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
 
@@ -235,7 +236,7 @@ export function NewTaskDialog({
                     acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
                     hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
                     workMode: snapOrcaConfig.workMode,
-                    pushRemoteName: snapOrcaConfig.pushRemoteName ?? undefined,
+                    pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
                     startNow: true,
                   });
                 }

@@ -39,6 +39,8 @@ export type DispatchHostOptionDTO = {
   currentBranch: string | null;
   defaultBranch: string | null;
   pushRemoteName: string | null;
+  /** 不传单次覆盖时派单在该检出上实际使用的 push 远端：绑定配置优先，其次检出自身默认远端 */
+  defaultPushRemoteName: string | null;
   /** 该检出的远端名列表（仅名字，供推送远端选择器） */
   remotes: string[];
 };
@@ -287,6 +289,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       currentBranch: s.currentBranch,
       defaultBranch: s.defaultBranch,
       pushRemoteName: s.pushRemoteName,
+      defaultPushRemoteName: input.binding.pushRemoteName ?? s.pushRemoteName ?? null,
       remotes: arr(s.remotesJson).map((x) => x && typeof x === "object" ? (x as { name?: unknown }).name : null).filter((x): x is string => typeof x === "string" && !!x),
     };
   });

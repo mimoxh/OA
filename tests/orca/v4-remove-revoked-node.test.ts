@@ -18,6 +18,9 @@ import { withOrcaWriteTransaction } from "@/lib/orca/v3/tx";
 import { setSessionSharedProject } from "@/lib/orca/service";
 import { OrcaPluginError } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
+import { dispatchTaskToOrca } from "@/lib/orca/task-loop";
+import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { defaultOrcaDraftConfig, orcaDraftChosenHost, orcaDraftInheritedPushRemote, orcaDraftPushRemoteOverride, orcaDraftWithHost } from "@/lib/orca/dispatch-draft";
 import { listV3Bots } from "@/lib/orca/v3/bots-view";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
@@ -2522,6 +2525,97 @@ d.close();`;
     // 没有任何就绪检出具备该远端（B 离线）时才报 400 push_remote_forbidden
     await db.orcaInstance.update({ where: { id: instB.id }, data: { lastHeartbeatAt: new Date(Date.now() - 24 * 3600_000) } });
     await expectPluginError(resolve({ pushRemoteName: "fork" }), 400, "push_remote_forbidden");
+  });
+
+  it("派单表单默认继承绑定 push 远端：原样提交走 B/fork，仅显式选择才提交单次覆盖", async () => {
+    const tag = "draft-push";
+    const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
+    const nodeA = await createNode(`${tag}-a`, true);
+    const nodeB = await createNode(`${tag}-b`, true);
+    const assets = await createCoreAssets(nodeA.id, tag);
+    // A/B 都有 origin 且检出自身默认远端都是 origin；只有 B 有 fork
+    const { instance: instA, setup: setupA } = await createSynthSetup(nodeA.id, `${tag}-a`, "real", op.id);
+    const { instance: instB, setup: setupB } = await createSynthSetup(nodeB.id, `${tag}-b`, "real", op.id);
+    const online = { protocolVersion: 3, lastHeartbeatAt: new Date() };
+    await db.orcaInstance.update({ where: { id: instA.id }, data: online });
+    await db.orcaInstance.update({ where: { id: instB.id }, data: online });
+    const origin = { name: "origin", url: `https://git.example.com/${tag}/a.git` };
+    await db.orcaHostSetup.update({ where: { id: setupA.id }, data: { pushRemoteName: "origin", remotesJson: JSON.stringify([origin]) } });
+    await db.orcaHostSetup.update({
+      where: { id: setupB.id },
+      data: { pushRemoteName: "origin", remotesJson: JSON.stringify([origin, { name: "fork", url: `https://git.example.com/${tag}/fork.git` }]) },
+    });
+    const { project, task } = await createProjectAndTask(tag);
+    taskSeq += 1;
+    const task2 = await db.task.create({ data: { projectId: project.id, no: taskSeq, title: `移除节点测试任务-${tag}-2`, reporterId: adminDbId } });
+    await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: assets.repo.id, isPrimary: true, orcaProjectRefId: op.id } });
+    await db.projectOrcaBot.create({ data: { projectId: project.id, botId: assets.bot.id, isPrimary: true } });
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, hostPolicy: "AUTO", pushRemoteName: "fork" });
+
+    // 派单选项：预选 B，继承远端为绑定配置的 fork（检出自身默认远端仍如实返回 origin）
+    const options = await getProjectOrcaDispatchOptions(db, admin, project.id);
+    const auto = options.hostOptions?.find((h) => h.autoSelected);
+    assert.equal(auto?.setupId, setupB.id);
+    assert.equal(auto?.pushRemoteName, "origin");
+    assert.equal(auto?.defaultPushRemoteName, "fork");
+    assert.equal(options.hostOptions?.find((h) => h.setupId === setupA.id)?.defaultPushRemoteName, "fork");
+
+    // 表单默认值：不带任何单次覆盖，展示的默认远端是 fork
+    const draft = defaultOrcaDraftConfig(options);
+    assert.equal(draft.hostSetupId, "auto");
+    assert.equal(draft.pushRemoteName, null);
+    assert.equal(orcaDraftPushRemoteOverride(draft), undefined);
+    assert.equal(orcaDraftInheritedPushRemote(orcaDraftChosenHost(options, draft.hostSetupId)), "fork");
+
+    const submit = (taskId: string, config: typeof draft) =>
+      dispatchTaskToOrca(db, admin, {
+        taskId,
+        targetRepoId: config.targetRepoId,
+        assignedBotId: assets.bot.id,
+        baseBranch: config.baseBranch,
+        executionMode: config.executionMode,
+        startNow: true,
+        hostSetupId: config.hostSetupId === "auto" ? undefined : config.hostSetupId,
+        workMode: config.workMode,
+        pushRemoteName: orcaDraftPushRemoteOverride(config),
+      } as never, { wakeFetch: (async () => new Response(null, { status: 204 })) as never });
+    const landed = async (res: { runId: string; commandId: string | null }) => {
+      const run = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: res.runId } });
+      const cmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId! } });
+      const payload = JSON.parse(cmd.payloadJson) as { hostSetupId?: string; pushRemoteName?: string };
+      return { run, cmd, payload };
+    };
+
+    // 原样提交：任务与排队命令都落在 B/fork
+    const untouched = await landed(await submit(task.id, draft));
+    assert.equal(untouched.run.targetHostSetupId, setupB.id);
+    assert.equal(untouched.run.targetInstanceId, instB.id);
+    assert.equal(untouched.run.pushRemoteName, "fork");
+    assert.equal(untouched.payload.hostSetupId, setupB.id);
+    assert.equal(untouched.payload.pushRemoteName, "fork");
+    assert.equal(untouched.cmd.targetInstanceId, instB.id);
+    assert.equal(untouched.cmd.nodeId, nodeB.id);
+
+    // 用户显式选择 origin 才提交单次覆盖，命令按覆盖值下发
+    const explicit = { ...draft, pushRemoteName: "origin" };
+    assert.equal(orcaDraftPushRemoteOverride(explicit), "origin");
+    const overridden = await landed(await submit(task2.id, explicit));
+    assert.equal(overridden.run.pushRemoteName, "origin");
+    assert.equal(overridden.payload.pushRemoteName, "origin");
+    assert.equal(overridden.payload.hostSetupId, overridden.run.targetHostSetupId);
+
+    // 切换主机检出会清空单次覆盖，回到继承绑定配置
+    const switched = orcaDraftWithHost(explicit, setupB.id);
+    assert.equal(switched.hostSetupId, setupB.id);
+    assert.equal(orcaDraftPushRemoteOverride(switched), undefined);
+    assert.equal(orcaDraftInheritedPushRemote(orcaDraftChosenHost(options, switched.hostSetupId)), "fork");
+    assert.equal(orcaDraftWithHost(switched, "auto").hostSetupId, "auto");
+
+    // 绑定未配置 push 远端时继承检出自身默认远端
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, pushRemoteName: null });
+    const plain = await getProjectOrcaDispatchOptions(db, admin, project.id);
+    assert.ok(plain.hostOptions?.length === 2 && plain.hostOptions.every((h) => h.defaultPushRemoteName === "origin"));
+    assert.equal(orcaDraftPushRemoteOverride(defaultOrcaDraftConfig(plain)), undefined);
   });
 
 });
