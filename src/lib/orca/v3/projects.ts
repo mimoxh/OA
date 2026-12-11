@@ -6,6 +6,8 @@ import { hostSetupBindability, pickDefaultHostSetup } from "./dispatch-host";
 import { withOrcaWriteTransaction } from "./tx";
 import type { SetupFacts } from "./types";
 
+const SETUP_ID_CHUNK = 100;
+
 function parseJsonArray(raw: string | null | undefined): unknown[] {
   if (!raw) return [];
   try {
@@ -47,12 +49,11 @@ async function loadSetupFacts(client: DbClient): Promise<SetupFacts[]> {
 
 /** 全量重算并持久化 OrcaProject 归并结果；幂等且稳定。 */
 export async function reconcileAndPersistProjects(client: DbClient) {
-  const [setups, overrideRows, suggestionRows, hostSetups, existingProjects] = await Promise.all([
+  const [setups, overrideRows, suggestionRows, hostSetups] = await Promise.all([
     loadSetupFacts(client),
     client.orcaProjectMergeOverride.findMany({ orderBy: { createdAt: "asc" } }),
     client.orcaProjectMergeSuggestion.findMany({ select: { pairKey: true, status: true } }),
-    client.orcaHostSetup.findMany({ include: { instance: { select: { installationId: true } } } }),
-    client.orcaProject.findMany({ include: { hostSetups: { select: { id: true, orcaRepoId: true } } }, orderBy: { createdAt: "asc" } }),
+    client.orcaHostSetup.findMany({ select: { id: true, orcaRepoId: true } }),
   ]);
   const result = reconcileOrcaProjects({
     setups,
@@ -73,22 +74,7 @@ export async function reconcileAndPersistProjects(client: DbClient) {
 
   const sortedGroups = [...result.groups].sort((a, b) => b.setupRefs.length - a.setupRefs.length || a.key.localeCompare(b.key));
   for (const group of sortedGroups) {
-    let target = existingProjects.find((p) => !claimed.has(p.id) && p.projectKey === group.key) ?? null;
-    if (!target) {
-      const counts = new Map<string, number>();
-      for (const ref of group.setupRefs) {
-        const setup = setupByRef.get(ref);
-        if (!setup?.projectId || claimed.has(setup.projectId)) continue;
-        counts.set(setup.projectId, (counts.get(setup.projectId) ?? 0) + 1);
-      }
-      const maxCount = Math.max(0, ...counts.values());
-      target = maxCount > 0
-        ? (existingProjects
-            .filter((p) => counts.get(p.id) === maxCount)
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))[0] ?? null)
-        : null;
-    }
-
+    const groupSetupIds = group.setupRefs.map((ref) => setupByRef.get(ref)?.id).filter((x): x is string => !!x);
     const data = {
       projectKey: group.key,
       kind: group.kind,
@@ -98,34 +84,51 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       remoteKeysJson: JSON.stringify(group.remoteKeys),
       primaryRemoteKey: group.primaryRemoteKey,
     };
-    // 每组持久化整体占写锁：锁内复核目标项目仍存在（快照后被级联删除则改走新建分支），
-    // 检出重指派用 updateMany——并发移除合成实例导致检出消失时静默跳过（绝不抛 P2025/P2003）。
-    let projectId = "";
+    // 每组持久化整体占写锁，全部决策基于锁内重读（锁前快照只提供分组与检出 id）：
+    // - 检出已全部被并发移除：整组跳过，不新建无检出的空逻辑项目；
+    // - 目标项目先按唯一键 projectKey 锁内重查，再按存活检出的多数归属定位，都没有才新建——
+    //   并发归并即使锁前都读到空快照也不会撞 projectKey 唯一约束（P2002）；
+    // - 检出重指派用 updateMany，绝不抛 P2025/P2003。
+    let projectId: string | null = null;
     await withOrcaWriteTransaction(client, async (tx) => {
-      const targetAlive = target ? await tx.orcaProject.findUnique({ where: { id: target.id }, select: { id: true } }) : null;
-      if (target && targetAlive) {
-        claimed.add(target.id);
-        projectId = target.id;
-        await tx.orcaProject.update({ where: { id: target.id }, data });
-      } else {
-        const created = await tx.orcaProject.create({ data });
-        projectId = created.id;
-        existingProjects.push({ ...created, hostSetups: [] } as typeof existingProjects[number]);
-        claimed.add(created.id);
+      const alive: { id: string; projectId: string | null }[] = [];
+      for (let i = 0; i < groupSetupIds.length; i += SETUP_ID_CHUNK) {
+        alive.push(...(await tx.orcaHostSetup.findMany({
+          where: { id: { in: groupSetupIds.slice(i, i + SETUP_ID_CHUNK) } },
+          select: { id: true, projectId: true },
+        })));
       }
-      for (const ref of group.setupRefs) {
-        const setup = setupByRef.get(ref);
-        if (!setup) continue;
-        if (setup.projectId !== projectId) {
-          const res = await tx.orcaHostSetup.updateMany({ where: { id: setup.id }, data: { projectId } });
-          if (res.count > 0) {
-            if (setup.projectId) previousToSurvivor.set(setup.projectId, projectId);
-            setup.projectId = projectId;
-          }
+      if (!alive.length) return;
+      let targetId = (await tx.orcaProject.findUnique({ where: { projectKey: group.key }, select: { id: true } }))?.id ?? null;
+      if (targetId && claimed.has(targetId)) targetId = null;
+      if (!targetId) {
+        const counts = new Map<string, number>();
+        for (const setup of alive) {
+          if (!setup.projectId || claimed.has(setup.projectId)) continue;
+          counts.set(setup.projectId, (counts.get(setup.projectId) ?? 0) + 1);
+        }
+        const maxCount = Math.max(0, ...counts.values());
+        if (maxCount > 0) {
+          const top = await tx.orcaProject.findMany({
+            where: { id: { in: [...counts.keys()].filter((id) => counts.get(id) === maxCount) } },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            select: { id: true },
+            take: 1,
+          });
+          targetId = top[0]?.id ?? null;
         }
       }
+      if (targetId) await tx.orcaProject.update({ where: { id: targetId }, data });
+      else targetId = (await tx.orcaProject.create({ data })).id;
+      claimed.add(targetId);
+      for (const setup of alive) {
+        if (setup.projectId === targetId) continue;
+        const res = await tx.orcaHostSetup.updateMany({ where: { id: setup.id }, data: { projectId: targetId } });
+        if (res.count > 0 && setup.projectId) previousToSurvivor.set(setup.projectId, targetId);
+      }
+      projectId = targetId;
     });
-    projectIdByKey.set(group.key, projectId);
+    if (projectId) projectIdByKey.set(group.key, projectId);
   }
 
   // 未再被任何活跃 Setup 持有的旧项目：只有明确归并血统（previousToSurvivor）才迁移引用；

@@ -129,12 +129,14 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
   }
-  if (input.binding.defaultHostSetupId) {
+  // 默认检出一致性校验延后到“无 v3 检出”的固定/指定拒绝之后：物理缺失的旧默认值不得掩盖 409
+  const assertDefaultSetupConsistent = async () => {
+    if (!input.binding.defaultHostSetupId) return;
     const defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.binding.defaultHostSetupId }, select: { projectId: true } });
     if (!defaultSetup || (input.binding.orcaProjectRefId && defaultSetup.projectId !== input.binding.orcaProjectRefId)) {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
-  }
+  };
   const setups = await client.orcaHostSetup.findMany({
     where: input.binding.orcaProjectRefId
       ? { projectId: input.binding.orcaProjectRefId, removedAt: null }
@@ -150,6 +152,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     if (input.binding.hostPolicy === "PINNED") {
       throw new OrcaPluginError(409, "pinned_setup_not_ready", "固定默认宿主机当前不可用，已拒绝静默改派");
     }
+    await assertDefaultSetupConsistent();
     if (input.binding.orcaProjectRefId) {
       throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
     }
@@ -168,6 +171,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       pushRemoteName: fallbackSetup.pushRemoteName,
     };
   }
+  await assertDefaultSetupConsistent();
 
   const instanceIds = [...new Set(setups.map((s) => s.instanceId))];
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instanceIds.map((i) => setups.find((s) => s.instanceId === i)?.instance.nodeId).filter((x): x is string => !!x) } } });

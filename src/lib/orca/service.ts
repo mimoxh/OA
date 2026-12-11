@@ -1218,9 +1218,15 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     if (!v.orcaProjectRefId) {
       effectiveRefId = (await tx.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
     }
-    if (v.defaultHostSetupId && effectiveRefId) {
-      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true } });
-      if (!owned || owned.projectId !== effectiveRefId) {
+    if (v.defaultHostSetupId) {
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, legacyRepoId: true } });
+      if (!owned || (effectiveRefId && owned.projectId !== effectiveRefId)) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+      // 仓库尚无逻辑项目：随默认检出同步上提，保证保存后派单能命中该检出；
+      // PINNED 且无从上提时只接受该仓库自身的检出
+      if (!effectiveRefId) effectiveRefId = owned.projectId;
+      if (!effectiveRefId && (v.hostPolicy ?? "AUTO") === "PINNED" && owned.legacyRepoId !== repo.id) {
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
     }
@@ -1484,6 +1490,23 @@ export async function updateProjectBindingPolicy(
       const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
       if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
     }
+    // 未上提的旧绑定（orcaProjectRefId 为空）新设/变更默认检出或新切 PINNED：
+    // 以仓库检出当前归属的逻辑项目为准，跨逻辑项目一律拒绝；一致时同步上提引用，
+    // 保证保存成功后派单解析必然命中该检出（绝不保存成功却 409 pinned_setup_not_ready）
+    let liftedRefId: string | null = null;
+    if (effectiveDefaultSetupId && !current.orcaProjectRefId && (defaultChanges || switchesToPinned)) {
+      const chosen = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true, legacyRepoId: true } });
+      if (!chosen) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+      const repoProjectId =
+        (await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: existing.repoId, removedAt: null }, select: { projectId: true } }))?.projectId ?? null;
+      if (repoProjectId && chosen.projectId !== repoProjectId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+      liftedRefId = chosen.projectId;
+      if (!liftedRefId && effectivePolicy === "PINNED" && chosen.legacyRepoId !== existing.repoId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+    }
     const row = await tx.projectOrcaBinding.update({
       where: { id: existing.id },
       data: {
@@ -1495,6 +1518,7 @@ export async function updateProjectBindingPolicy(
         ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
         ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
         ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
+        ...(liftedRefId ? { orcaProjectRefId: liftedRefId } : {}),
         ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
         ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
         ...(v.leadBotId !== undefined ? { leadBotId: v.leadBotId || null } : {}),
