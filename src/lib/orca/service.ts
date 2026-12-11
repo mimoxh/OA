@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
+import { withOrcaTransaction } from "./v3/tx";
 import { arr, itemStatusKey } from "./v3/view-helpers";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
@@ -1524,23 +1525,34 @@ export async function setSessionSharedProject(
     project = await assertCanManageTargetProject(client, user, projectId, "orca_session", "share_session_to_project");
   }
 
-  await client.orcaSession.update({
-    where: { id: sessionId },
-    data: {
-      sharedProjectId: project?.id ?? null,
-      sharedAt: project ? new Date() : null,
-      sharedById: project ? user.id : null,
-    },
-  });
+  await withOrcaTransaction(client, async (tx) => {
+    const current = await tx.orcaSession.findUnique({
+      where: { id: sessionId },
+      select: { id: true, sharedProjectId: true },
+    });
+    if (!current) throw new OrcaPluginError(404, "not_found", "会话不存在");
+    if (current.sharedProjectId !== session.sharedProjectId) {
+      throw new OrcaPluginError(409, "conflict", "会话共享状态已变化，请刷新后重试");
+    }
 
-  await audit(client, {
-    entityType: "orca_session",
-    entityId: sessionId,
-    action: project ? "share_session" : "unshare_session",
-    detail: project
-      ? `将会话「${session.title.slice(0, 60)}」共享至项目「${project.name}」（${project.code}）`
-      : `取消会话「${session.title.slice(0, 60)}」的项目共享，恢复为仅管理员私有`,
-    userId: user.id,
+    await tx.orcaSession.update({
+      where: { id: sessionId },
+      data: {
+        sharedProjectId: project?.id ?? null,
+        sharedAt: project ? new Date() : null,
+        sharedById: project ? user.id : null,
+      },
+    });
+
+    await audit(tx, {
+      entityType: "orca_session",
+      entityId: sessionId,
+      action: project ? "share_session" : "unshare_session",
+      detail: project
+        ? `将会话「${session.title.slice(0, 60)}」共享至项目「${project.name}」（${project.code}）`
+        : `取消会话「${session.title.slice(0, 60)}」的项目共享，恢复为仅管理员私有`,
+      userId: user.id,
+    });
   });
 
   return { sessionId, sharedProjectId: project?.id ?? null };

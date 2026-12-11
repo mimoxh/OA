@@ -56,16 +56,16 @@ export function DialogContent({
         )}
       >
         <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-2.5">
-          <div>
-            <D.Title className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{title}</D.Title>
+          <div className="min-w-0 flex-1">
+            <D.Title className="text-[16px] font-semibold tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">{title}</D.Title>
             {description ? (
-              <D.Description className="mt-1 text-[13.5px] text-ink-3">{description}</D.Description>
+              <D.Description className="mt-1 text-[13.5px] text-ink-3 [overflow-wrap:anywhere]">{description}</D.Description>
             ) : (
               <D.Description className="sr-only">{typeof title === "string" ? title : "对话框"}</D.Description>
             )}
           </div>
           <D.Close
-            className="oa-btn-ghost flex size-7 items-center justify-center rounded-[7px] text-ink-3"
+            className="oa-btn-ghost flex size-7 shrink-0 items-center justify-center rounded-[7px] text-ink-3"
             aria-label="关闭"
           >
             <X className="size-4" />

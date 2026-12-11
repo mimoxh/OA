@@ -7,6 +7,7 @@ import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { removeRevokedBridgeNode } from "@/lib/orca/bridge";
+import { setSessionSharedProject } from "@/lib/orca/service";
 import { OrcaPluginError } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { listV3Bots } from "@/lib/orca/v3/bots-view";
@@ -181,9 +182,55 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
       },
     });
     const command = await db.orcaCommand.create({
-      data: { nodeId, hostId: host.id, commandType: "session.send_message", payloadJson: "{}" },
+      data: { nodeId, hostId: host.id, commandType: "session.send_message", payloadJson: "{}", status: "SUCCEEDED" },
     });
     return { host, repo, bot, session, command };
+  }
+
+  async function createRemovalCandidate(tag: string) {
+    const node = await createNode(tag, false);
+    const assets = await createCoreAssets(node.id, tag);
+    const entry = await db.orcaSessionEntry.create({
+      data: {
+        sessionId: assets.session.id,
+        seq: 0,
+        fingerprint: `fp-${tag}-${suffix}`,
+        kind: "message",
+        role: "assistant",
+        content: `候选会话-${tag}`,
+      },
+    });
+    const pairToken = await createPairToken(node.id, tag);
+    const instance = await db.orcaInstance.create({
+      data: {
+        installationId: `inst-${tag}-${suffix}`,
+        name: `Inst-${tag}-${suffix}`,
+        authority: "bridge",
+        nodeId: node.id,
+        legacyHostId: assets.host.id,
+      },
+    });
+    return { node, ...assets, entry, pairToken, instance };
+  }
+
+  async function snapshotRemovalCandidate(candidate: Awaited<ReturnType<typeof createRemovalCandidate>>) {
+    return {
+      node: await db.orcaBridgeNode.findUnique({ where: { id: candidate.node.id } }),
+      host: await db.orcaHost.findUnique({ where: { id: candidate.host.id } }),
+      repo: await db.orcaRepo.findUnique({ where: { id: candidate.repo.id } }),
+      bot: await db.orcaBot.findUnique({ where: { id: candidate.bot.id } }),
+      session: await db.orcaSession.findUnique({ where: { id: candidate.session.id } }),
+      entries: await db.orcaSessionEntry.findMany({
+        where: { sessionId: candidate.session.id },
+        orderBy: [{ seq: "asc" }, { id: "asc" }],
+      }),
+      commands: await db.orcaCommand.findMany({
+        where: { nodeId: candidate.node.id },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      }),
+      pairToken: await db.orcaBridgePairToken.findUnique({ where: { id: candidate.pairToken.id } }),
+      instance: await db.orcaInstance.findUnique({ where: { id: candidate.instance.id } }),
+    };
   }
 
   it("插件停用时返回 403 plugin_disabled 且节点仍保留", async () => {
@@ -249,13 +296,79 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
     assert.equal((await db.orcaInstance.findUniqueOrThrow({ where: { id: instance.id } })).legacyHostId, host.id);
   });
 
+  it("未结束的 QUEUED/CLAIMED/RUNNING 指令会阻断移除，且任何事物都不变", async () => {
+    for (const status of ["QUEUED", "CLAIMED", "RUNNING"] as const) {
+      const tag = `cmd-${status.toLowerCase()}`;
+      const candidate = await createRemovalCandidate(tag);
+      const targetNode = await createNode(`${tag}-target`, true);
+      const targetInstance = await db.orcaInstance.create({
+        data: { installationId: `inst-${tag}-target-${suffix}`, name: `Target-${tag}-${suffix}`, authority: "bridge", nodeId: targetNode.id },
+      });
+      await db.orcaCommand.update({
+        where: { id: candidate.command.id },
+        data: { status, targetInstanceId: targetInstance.id },
+      });
+      const before = await snapshotRemovalCandidate(candidate);
+
+      const err = await expectPluginError(removeRevokedBridgeNode(db, admin, candidate.node.id), 409, "node_in_use");
+      assert.match(err.message, /未结束的指令 1 条/);
+      assert.deepEqual(await snapshotRemovalCandidate(candidate), before);
+    }
+  });
+
+  it("旧会话被任务关联时返回 409 node_in_use，且关联和节点资产都不变", async () => {
+    const candidate = await createRemovalCandidate("task-link-session");
+    const { project, task } = await createProjectAndTask("task-link-session");
+    const link = await db.orcaTaskLink.create({
+      data: {
+        taskId: task.id,
+        projectId: project.id,
+        sessionId: candidate.session.id,
+        source: "task_drawer",
+        createdById: adminDbId,
+      },
+    });
+    const beforeGraph = await snapshotRemovalCandidate(candidate);
+    const beforeLink = await db.orcaTaskLink.findUniqueOrThrow({ where: { id: link.id } });
+
+    const err = await expectPluginError(removeRevokedBridgeNode(db, admin, candidate.node.id), 409, "node_in_use");
+    assert.match(err.message, /任务关联 1 条/);
+    assert.deepEqual(await snapshotRemovalCandidate(candidate), beforeGraph);
+    assert.deepEqual(await db.orcaTaskLink.findUniqueOrThrow({ where: { id: link.id } }), beforeLink);
+  });
+
+  it("新节点任务研发记录引用旧会话时返回 409 node_in_use，且记录和节点资产都不变", async () => {
+    const candidate = await createRemovalCandidate("run-source-session");
+    const targetNode = await createNode("run-source-target", true);
+    const targetAssets = await createCoreAssets(targetNode.id, "run-source-target");
+    const { project, task } = await createProjectAndTask("run-source-session");
+    const run = await db.taskOrcaRun.create({
+      data: {
+        taskId: task.id,
+        projectId: project.id,
+        targetRepoId: targetAssets.repo.id,
+        assignedBotId: targetAssets.bot.id,
+        sourceSessionId: candidate.session.id,
+        baseBranch: "main",
+        status: "QUEUED",
+      },
+    });
+    const beforeGraph = await snapshotRemovalCandidate(candidate);
+    const beforeRun = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } });
+
+    const err = await expectPluginError(removeRevokedBridgeNode(db, admin, candidate.node.id), 409, "node_in_use");
+    assert.match(err.message, /任务研发记录 1 条/);
+    assert.deepEqual(await snapshotRemovalCandidate(candidate), beforeGraph);
+    assert.deepEqual(await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } }), beforeRun);
+  });
+
   it("成功移除已撤销节点：级联清理旧资产、保留真实实例身份且绝不影响同机重新配对的新节点", async () => {
     const n1 = await createNode("old", false);
     const n2Seed = await createNode("new", true);
     const n2 = await db.orcaBridgeNode.update({ where: { id: n2Seed.id }, data: { name: n1.name } });
     assert.equal(n2.platform, n1.platform);
     const oldAssets = await createCoreAssets(n1.id, "old");
-    const oldCommand2 = await db.orcaCommand.create({ data: { nodeId: n1.id, commandType: "task.cancel_requested", payloadJson: "{}" } });
+    const oldCommand2 = await db.orcaCommand.create({ data: { nodeId: n1.id, commandType: "task.cancel_requested", payloadJson: "{}", status: "FAILED" } });
     const oldEntry = await db.orcaSessionEntry.create({
       data: { sessionId: oldAssets.session.id, seq: 0, fingerprint: `fp-old-${suffix}`, kind: "message", role: "assistant", content: "旧会话正文" },
     });
@@ -294,17 +407,6 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
     });
 
     const { project, task } = await createProjectAndTask("main");
-    const taskLink = await db.orcaTaskLink.create({
-      data: {
-        taskId: task.id,
-        projectId: project.id,
-        botId: oldAssets.bot.id,
-        sessionId: oldAssets.session.id,
-        commandId: oldAssets.command.id,
-        source: "task_drawer",
-        createdById: adminDbId,
-      },
-    });
 
     const newAssets = await createCoreAssets(n2.id, "new");
     const newPairToken = await createPairToken(n2.id, "new");
@@ -365,10 +467,6 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
     assert.equal(await db.orcaInstance.findUnique({ where: { id: peerInstance.id } }), null);
     assert.equal(await db.orcaHostSetup.findUnique({ where: { id: peerSetup.id } }), null);
 
-    const linkAfter = await db.orcaTaskLink.findUniqueOrThrow({ where: { id: taskLink.id } });
-    assert.equal(linkAfter.botId, null);
-    assert.equal(linkAfter.sessionId, null);
-    assert.equal(linkAfter.commandId, null);
     assert.equal((await db.user.findUniqueOrThrow({ where: { id: oldBotUser.id } })).active, false);
 
     assert.deepEqual(await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: n2.id } }), beforeN2.node);
@@ -437,5 +535,79 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
       ports: [],
     } as never, new Date());
     assert.equal((await db.orcaInstance.findUniqueOrThrow({ where: { id: i1.id } })).nodeId, n3.id);
+  });
+
+  it("共享会话与移除节点并发时结果必居其一，绝不出现共享成功但会话被删", async () => {
+    async function runAfterHops<T>(fn: () => Promise<T>, hops: number): Promise<T> {
+      for (let hop = 0; hop < hops; hop += 1) {
+        if (hop % 2 === 0) await Promise.resolve();
+        else await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return fn();
+    }
+
+    let shareWon = 0;
+    let removeWon = 0;
+    for (let i = 0; i < 32; i += 1) {
+      const tag = `race-${i}`;
+      const node = await createNode(tag, false);
+      const host = await createHost(node.id, tag);
+      const session = await db.orcaSession.create({
+        data: {
+          sessionKey: `${node.id}:session-${tag}`,
+          hostId: host.id,
+          orcaSessionId: `session-${tag}-${suffix}`,
+          title: `Race-${tag}-${suffix}`,
+          state: "waiting",
+        },
+      });
+      const entry = await db.orcaSessionEntry.create({
+        data: {
+          sessionId: session.id,
+          seq: 0,
+          fingerprint: `fp-${tag}-${suffix}`,
+          kind: "message",
+          role: "assistant",
+          content: "并发竞态会话正文",
+        },
+      });
+      const { project } = await createProjectAndTask(tag);
+
+      const share = () => runAfterHops(() => setSessionSharedProject(db, admin, session.id, project.id), i % 4);
+      const remove = () => runAfterHops(() => removeRevokedBridgeNode(db, admin, node.id), (i + 1) % 4);
+      let sharePromise: Promise<unknown>;
+      let removePromise: Promise<unknown>;
+      if (i % 2 === 0) {
+        sharePromise = share();
+        removePromise = remove();
+      } else {
+        removePromise = remove();
+        sharePromise = share();
+      }
+      const [shareResult, removeResult] = await Promise.allSettled([sharePromise, removePromise]);
+
+      if (shareResult.status === "fulfilled") {
+        shareWon += 1;
+        assert.equal(removeResult.status, "rejected", `第 ${i} 轮：共享成功后移除必须被拒绝`);
+        if (removeResult.status === "rejected") {
+          assert.ok(removeResult.reason instanceof OrcaPluginError, `第 ${i} 轮移除错误类型`);
+          assert.equal((removeResult.reason as OrcaPluginError).status, 409);
+          assert.equal((removeResult.reason as OrcaPluginError).code, "node_in_use");
+        }
+        const sessionAfter = await db.orcaSession.findUniqueOrThrow({ where: { id: session.id } });
+        assert.equal(sessionAfter.sharedProjectId, project.id);
+        assert.ok(await db.orcaSessionEntry.findUnique({ where: { id: entry.id } }));
+        assert.ok(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }));
+      } else {
+        removeWon += 1;
+        assert.ok(shareResult.reason instanceof OrcaPluginError, `第 ${i} 轮共享错误类型`);
+        assert.equal((shareResult.reason as OrcaPluginError).status, 404);
+        assert.equal((shareResult.reason as OrcaPluginError).code, "not_found");
+        assert.equal(removeResult.status, "fulfilled", `第 ${i} 轮：共享 404 时移除必须成功`);
+        assert.equal(await db.orcaSession.findUnique({ where: { id: session.id } }), null);
+        assert.equal(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }), null);
+      }
+    }
+    console.log(`[v4-remove-revoked-node] 并发结果：共享先完成 ${shareWon} 次，移除先完成 ${removeWon} 次`);
   });
 });

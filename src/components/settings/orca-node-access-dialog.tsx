@@ -301,7 +301,7 @@ export function OrcaNodeAccessDialog() {
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2 text-[13px]">
                           <Dot color={!node.enabled ? "red" : online ? "green" : "gray"} />
-                          <span className="font-medium text-ink">{node.name}</span>
+                          <span className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">{node.name}</span>
                           <span className="text-[12px] text-ink-3">{platformLabel(node.platform)}</span>
                           <span className="text-[12px] text-ink-3">
                             {!node.enabled ? "已撤销" : online ? "在线" : "离线"}
@@ -372,7 +372,7 @@ export function OrcaNodeAccessDialog() {
                             variant="ghost"
                             danger
                             title={`移除已撤销节点「${node.name}」的记录？`}
-                            description="将永久删除这条已撤销节点的记录，并一并清理它名下残留的旧主机、仓库、Bot、会话快照（含会话正文）与指令记录，无法恢复；任务上指向这些旧会话的关联会保留，但不能再打开会话。其他节点（包括同一台机器重新配对后的新节点）及其数据不受影响。若该节点的仓库或 Bot 仍被 OA 项目绑定、已共享到项目或存在任务研发记录，系统会拒绝移除。"
+                            description="将永久删除这条已撤销节点的记录，并一并清理它名下残留的旧主机、仓库、Bot、会话快照（含会话正文）与已结束的指令记录，无法恢复。其他节点（包括同一台机器重新配对后的新节点）及其数据不受影响。出现以下任一情况时系统会拒绝移除且不改动任何数据：该节点的仓库或 Bot 仍被 OA 项目绑定；存在任务研发记录；会话已共享到项目、被任务关联或绑定了项目群话题；仍有排队中或执行中的指令。"
                             confirmText="确认移除"
                             onConfirm={() => handleRemove(node.id, node.name)}
                             data-orca-node-remove={node.id}
