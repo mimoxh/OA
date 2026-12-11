@@ -5,12 +5,13 @@ import { BOTS, type BotKey } from "./bots";
 import { botKindOf, type BotKind } from "@/lib/ai/shared";
 import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
+import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
 const liteUser = { id: true, name: true, avatarColor: true } as const;
 export const userLiteSelect = liteUser;
-const peerSelect = { ...liteUser, isBot: true, aiAgent: { select: { provider: { select: { kind: true } } } } } as const;
+const peerSelect = { ...liteUser, isBot: true, aiAgent: { select: { provider: { select: { kind: true } } } }, orcaVirtualBot: { select: { botId: true } } } as const;
 
 export type MemberRow = ConversationMember & { user?: Pick<User, "id" | "name" | "avatarColor"> };
 export type MessageRow = Message & { sender?: Pick<User, "id" | "name" | "avatarColor"> | null };
@@ -26,7 +27,7 @@ export function toConversationDTO(
   conv: Conversation,
   info: {
     memberCount: number;
-    peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean; aiAgent?: { provider: { kind: string } } | null }) | null;
+    peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean; aiAgent?: { provider: { kind: string } } | null; orcaVirtualBot?: { botId: string } | null }) | null;
     peerLastReadSeq?: number | null;
     peerRemark?: string | null;
   },
@@ -253,23 +254,59 @@ export async function listConversations(userId: string, client: DbClient = db): 
     },
   });
   const remarks = await remarksP;
-  const list = rows.map((m) => {
+  // Orca Bot 单聊：批量化可见性门控（插件关闭或未授权者一律不可见）与 DTO 装配
+  const directPeerIds = rows.filter((m) => m.conversation.type === "DIRECT").map((m) => m.conversation.members[0]?.userId).filter((x): x is string => !!x);
+  const orcaPeerMap = await resolveOrcaVirtualPeers(client, [...new Set(directPeerIds)]);
+  let orcaAllowed = new Set<string>();
+  let orcaMeta = new Map<string, import("@/lib/orca/im-dm").OrcaDmBotMeta>();
+  let orcaPreviews = new Map<string, { preview: string | null; lastMessageAt: Date | null }>();
+  if (orcaPeerMap.size) {
+    const botIds = [...new Set(orcaPeerMap.values())];
+    [orcaAllowed, orcaMeta, orcaPreviews] = await Promise.all([
+      accessibleOrcaBotIds(client, userId, botIds),
+      loadOrcaDmBotMeta(client, botIds),
+      loadOrcaDmPreviews(client, botIds),
+    ]);
+  }
+  const visibleRows = rows.filter((m) => {
+    if (m.conversation.type !== "DIRECT") return true;
+    const peerId = m.conversation.members[0]?.userId;
+    const botId = peerId ? orcaPeerMap.get(peerId) : undefined;
+    return !botId || orcaAllowed.has(botId);
+  });
+  const list = visibleRows.map((m) => {
     const peerMember = m.conversation.members[0];
-    return {
-      member: m,
-      conv: m.conversation,
-      dto: toConversationDTO(
-        m,
-        m.conversation,
-        {
-          memberCount: m.conversation._count.members,
-          peer: peerMember?.user ?? null,
-          peerLastReadSeq: peerMember?.lastReadSeq ?? null,
-          peerRemark: peerMember ? (remarks[peerMember.userId] ?? null) : null,
-        },
-        m.conversation.messages[0] ?? null,
-      ),
-    };
+    const dto = toConversationDTO(
+      m,
+      m.conversation,
+      {
+        memberCount: m.conversation._count.members,
+        peer: peerMember?.user ?? null,
+        peerLastReadSeq: peerMember?.lastReadSeq ?? null,
+        peerRemark: peerMember ? (remarks[peerMember.userId] ?? null) : null,
+      },
+      m.conversation.messages[0] ?? null,
+    );
+    const orcaBotId = peerMember ? orcaPeerMap.get(peerMember.userId) : undefined;
+    if (orcaBotId) {
+      const meta = orcaMeta.get(orcaBotId);
+      const pv = orcaPreviews.get(orcaBotId);
+      if (meta) {
+        dto.orca = {
+          botId: meta.botId,
+          botName: meta.botName,
+          online: meta.online,
+          pendingDecisionCount: meta.pendingDecisionCount,
+          isOwner: meta.ownerUserId === userId,
+          preview: pv?.preview ?? null,
+        };
+        // Orca DM 不含 IM 消息：列表预览取自最近会话动态
+        dto.lastMessage = null;
+        dto.unread = 0;
+        if (pv?.lastMessageAt) dto.lastMessageAt = pv.lastMessageAt.toISOString();
+      }
+    }
+    return { member: m, conv: m.conversation, dto };
   });
   return list
     .filter((x) => !x.member.hidden || x.dto.unread > 0)
@@ -299,6 +336,7 @@ export async function getConversation(
     },
   });
   if (!member) return null;
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const conv = member.conversation;
   const peerMember = conv.members.find((m) => m.userId !== userId) ?? null;
   const peerRemark = conv.type === "DIRECT" ? await getRemark(client, userId, peerMember?.userId) : null;
@@ -313,6 +351,21 @@ export async function getConversation(
     },
     conv.messages[0] ?? null,
   );
+  if (conv.type === "DIRECT" && peerMember) {
+    const orcaRows = await resolveOrcaVirtualPeers(client, [peerMember.userId]);
+    const orcaBotId = orcaRows.get(peerMember.userId);
+    if (orcaBotId) {
+      const [metaMap, pvMap] = await Promise.all([loadOrcaDmBotMeta(client, [orcaBotId]), loadOrcaDmPreviews(client, [orcaBotId])]);
+      const meta = metaMap.get(orcaBotId);
+      const pv = pvMap.get(orcaBotId);
+      if (meta) {
+        dto.orca = { botId: meta.botId, botName: meta.botName, online: meta.online, pendingDecisionCount: meta.pendingDecisionCount, isOwner: meta.ownerUserId === userId, preview: pv?.preview ?? null };
+        dto.lastMessage = null;
+        dto.unread = 0;
+        if (pv?.lastMessageAt) dto.lastMessageAt = pv.lastMessageAt.toISOString();
+      }
+    }
+  }
   const members =
     conv.type === "GROUP"
       ? conv.members.map((m) => ({
@@ -336,6 +389,7 @@ export async function listMessages(
     where: { conversationId_userId: { conversationId, userId } },
   });
   if (!member) return null;
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
   const include = { sender: { select: liteUser } };
 
@@ -398,6 +452,7 @@ export async function listThreadMessages(
     where: { conversationId_userId: { conversationId, userId } },
   });
   if (!member) return null;
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const include = { sender: { select: liteUser } };
   const rootRow = await client.message.findUnique({ where: { id: rootId }, include });
   if (!rootRow || rootRow.conversationId !== conversationId || rootRow.threadRootId) return null;
@@ -426,6 +481,7 @@ export async function searchConversationMessages(
     where: { conversationId_userId: { conversationId, userId } },
   });
   if (!member) return null;
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const q = (opts.q ?? "").trim().slice(0, 100);
   const kind = opts.kind ?? "all";
   const limit = Math.min(Math.max(opts.limit ?? 30, 1), 50);
@@ -487,6 +543,7 @@ export async function getMessageReceipts(
     where: { conversationId_userId: { conversationId, userId } },
   });
   if (!member) return null;
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const [msg, members] = await Promise.all([
     client.message.findUnique({
       where: { conversationId_seq: { conversationId, seq } },

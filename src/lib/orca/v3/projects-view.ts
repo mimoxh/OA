@@ -6,7 +6,7 @@ import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resol
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
-import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 
 function shas(raw: string): string[] { return recentCommitShas(raw); }
@@ -216,7 +216,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
         if (opts.admin) {
           if (worker && link) {
             const originName = worker.originInstanceId ? instancesById.get(worker.originInstanceId)?.name ?? null : null;
-            source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: `/orca?tab=bots&bot=${link.item.bot.id}&item=${encodeURIComponent(link.item.uid)}` };
+            source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: orcaBotChatHref(link.item.bot.id, { item: link.item.uid }) };
           } else if (worker) {
             source = { label: "来源：派单 Worker", href: null };
           } else if (w.lineageOrigin) {

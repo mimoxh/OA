@@ -2,27 +2,22 @@ import { redirect } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
-import { getOrCreateDirect } from "@/lib/im/service";
-import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { resolveMessagesRedirect } from "@/lib/im/messages-nav";
 import { EmptyState } from "@/components/ui/page";
 
+const str = (v: string | string[] | undefined) => (typeof v === "string" && v.trim() ? v.trim() : null);
+
 export default async function MessagesPage({ searchParams }: PageProps<"/messages">) {
-  const { to } = await searchParams;
+  const sp = await searchParams;
   const user = await requireUser();
-  if (typeof to === "string" && to && to !== user.id) {
-    // 目标成员存在且未停用时直达单聊（Webhook 机器人仅创建者本人、AI Agent 仅对其可见的成员可直达）；否则回落到空态
-    const target = await db.user.findFirst({
-      where: {
-        id: to,
-        active: true,
-        OR: [{ isBot: false }, visibleBotUserWhere(user)],
-      },
-      select: { id: true },
-    });
-    if (target) {
-      const conv = await db.$transaction((tx) => getOrCreateDirect(tx, user.id, to));
-      redirect(`/messages/${conv.id}`);
-    }
+  // ?to=<userId> / ?orcaBot=<botId>：解析失败一律回落空态，不暴露目标是否存在
+  const resolved = await resolveMessagesRedirect(db, user, { to: str(sp.to), orcaBot: str(sp.orcaBot), topic: str(sp.topic), item: str(sp.item) });
+  if (resolved) {
+    const params = new URLSearchParams();
+    if (resolved.topic) params.set("topic", resolved.topic);
+    if (resolved.item) params.set("item", resolved.item);
+    const qs = params.toString();
+    redirect(`/messages/${resolved.conversationId}${qs ? `?${qs}` : ""}`);
   }
   return (
     <div className="flex min-h-app items-center justify-center p-6">

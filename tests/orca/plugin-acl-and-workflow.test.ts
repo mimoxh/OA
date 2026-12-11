@@ -468,7 +468,8 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
       assert.ok(memberDetail.breadcrumb.every((c) => !c.href || !c.href.startsWith("/orca")), "成员面包屑不得包含 /orca 链接");
     }
     const adminDetail2 = await getSessionDetail(db, adminActor, sharedSessionId);
-    assert.ok(adminDetail2.breadcrumb?.some((c) => c.href?.startsWith("/orca")), "管理员面包屑应包含 /orca 深链");
+    // v5 起 Bot 面包屑深链指向 /messages IM 原生会话（/orca 不再承载 Bot 会话）
+    assert.ok(adminDetail2.breadcrumb?.some((c) => c.href?.startsWith("/messages?orcaBot=")), "管理员面包屑应包含 Bot 的 /messages 深链");
   });
 
   it("4. 一键同步建开发项目 + 装配 Bot + 会话共享 + 严格 RBAC 隐私隔离（剥离 localPath / activeItems / 私人会话）", async () => {

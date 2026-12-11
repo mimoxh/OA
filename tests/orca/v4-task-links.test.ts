@@ -263,7 +263,7 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     const adminLinks = await listOrcaLinksForTask(db, ctx.superAdmin, ctx.task1.id);
     assert.equal(adminLinks.length, 1);
     assert.equal(adminLinks[0].sessionId, createdSession.id);
-    assert.ok(adminLinks[0].sessionHref?.includes(`/orca?tab=bots`));
+    assert.ok(adminLinks[0].sessionHref?.includes(`/messages?orcaBot=`), `v5 起深链指向 IM 原生会话：${adminLinks[0].sessionHref}`);
 
     const memberLinks = await listOrcaLinksForTask(db, ctx.member, ctx.task1.id);
     assert.equal(memberLinks.length, 1);

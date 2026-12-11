@@ -293,7 +293,7 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     const botDetail = await getV3Bot(db, admin, botId);
     for (const c of [...botDetail.chats.home, ...botDetail.chats.topics]) {
       assert.equal(c.href.includes("tab=sessions"), false, `Bot 详情会话链接不应包含 tab=sessions: ${c.href}`);
-      assert.ok(c.href.includes("tab=bots&bot="));
+      assert.ok(c.href.startsWith("/messages?orcaBot="), `v5 起 Bot 会话深链指向 IM 原生 /messages：${c.href}`);
     }
   });
 
@@ -370,7 +370,7 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     const links = await listOrcaLinksForTask(db, admin, taskId);
     const link = links.find((l) => l.sessionId === createdChat.sessionId);
     assert.ok(link, "新话题完成后应自动回填 OrcaTaskLink.sessionId");
-    assert.equal(link.sessionHref, `/orca?tab=bots&bot=${botId}&session=${createdChat.sessionId}`);
+    assert.equal(link.sessionHref, `/messages?orcaBot=${botId}&topic=${createdChat.sessionId}`);
 
     // 3. 按逻辑项目筛选相关会话可查到新话题
     const byProj = await listV3Sessions(db, admin, { orcaProjectId: logicalProjectId, limit: 10 });

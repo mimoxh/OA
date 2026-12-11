@@ -1,7 +1,6 @@
 import "./setup-db";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import { normalizeActionItems, toSheetActions, type ActionMenuItem } from "@/components/ui/action-menu";
@@ -303,10 +302,6 @@ describe("子页面创建全类型与 /api/docs/import 非 page 父节点守卫"
     await db.$disconnect();
     if (process.env.ATTACHMENT_DIR) {
       rmSync(process.env.ATTACHMENT_DIR, { recursive: true, force: true });
-    }
-    const root = path.resolve(__dirname, "../..");
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-      rmSync(path.join(root, `prisma/docs-upload-test.db${suffix}`), { force: true });
     }
   });
 

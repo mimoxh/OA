@@ -834,10 +834,11 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
   });
 
   it("[Minor-5] 移动端会话流容器采用 min-h-0 弹性分配、置顶 DecisionCard 高度封顶且输入舱 shrink-0，避免 390×844 底部发送按钮裁切", () => {
-    const wsSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-workspace.tsx"), "utf8");
+    // v5：ChatWorkspace 已删除，移动端正文高度约束由 IM 原生 OrcaBotChatView（h-app）承接
+    const wsSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/orca-bot-chat-view.tsx"), "utf8");
     const streamSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-stream.tsx"), "utf8");
     const composerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-composer.tsx"), "utf8");
-    assert.match(wsSrc, /h-\[calc\(100dvh-268px\)\]/);
+    assert.match(wsSrc, /h-app/, "会话视图根容器须使用 h-app 固定高度（含移动端 tabbar/safe-area 扣除）");
     assert.match(streamSrc, /className="min-h-0 flex-1 overflow-y-auto/);
     assert.match(streamSrc, /max-h-\[min\(32dvh,188px\)\]/);
     assert.match(composerSrc, /className="shrink-0 border-t border-line bg-panel-soft\/40/);

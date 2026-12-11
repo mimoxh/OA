@@ -68,6 +68,26 @@ export function accessibleBotWhere(userId: string): Prisma.OrcaBotWhereInput {
   return { OR: [ownedBotWhere(userId), { grants: { some: { granteeUserId: userId } } }] };
 }
 
+/** Orca 虚拟执行者 User 行的可见性过滤：仅当查看者可访问对应 Bot（所有者或被授权人）时该行才存在 */
+export function orcaVirtualUserWhere(viewerId: string): Prisma.UserWhereInput {
+  return { isBot: true, active: true, orcaVirtualBot: { bot: accessibleBotWhere(viewerId) } };
+}
+
+/** 反查虚拟 User 对应的 Orca Bot */
+export async function resolveOrcaBotForVirtualUser(client: DbClient, userId: string): Promise<{ botId: string } | null> {
+  const row = await client.orcaBotVirtualUser.findUnique({ where: { userId }, select: { botId: true } });
+  return row ? { botId: row.botId } : null;
+}
+
+/** 虚拟执行者可用性守卫：插件开启 + 查看者可访问该 Bot（所有者或被授权人，无超管旁路） */
+export async function canUseOrcaVirtualUser(client: DbClient, viewer: { id: string }, virtualUserId: string): Promise<boolean> {
+  const { isOrcaPluginEnabled } = await import("./guard");
+  if (!(await isOrcaPluginEnabled(client))) return false;
+  const resolved = await resolveOrcaBotForVirtualUser(client, virtualUserId);
+  if (!resolved) return false;
+  return canAccessOrcaBot(client, viewer, resolved.botId);
+}
+
 /** ownerUserId 优先；为空（历史数据未回填）时回退所在节点接入人 */
 export function isBotOwner(
   bot: { ownerUserId?: string | null; host?: { node?: { createdById: string | null } | null } | null },

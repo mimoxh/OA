@@ -418,7 +418,8 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
   });
 
   it("前端组件契约检查：左栏过滤已关闭 + 默认折叠「已关闭话题」+ 顶/底只读提示 + 用量多主机标签", () => {
-    const railSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-rail.tsx"), "utf8");
+    // v5：ChatRail 已随 /orca Bot 会话页签移除，话题侧栏契约由 IM 原生 OrcaBotChatView 承接
+    const railSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/orca-bot-chat-view.tsx"), "utf8");
     const streamSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-stream.tsx"), "utf8");
     const composerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-composer.tsx"), "utf8");
     const usageDrawerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/usage/usage-drawer.tsx"), "utf8");

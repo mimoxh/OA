@@ -10,6 +10,8 @@ import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { contactsDeptScope } from "@/lib/contacts";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { loadContactsOrcaBots } from "@/lib/orca/contacts";
+import { getMemberOptions } from "@/lib/oa/server";
 import { getRemarkMap } from "@/lib/im/remarks";
 import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR, BOT_KIND_TITLE, botKindOf, type BotKind } from "@/lib/ai/shared";
 import { groupByPinyin, INDEX_LETTERS, letterAnchorId } from "@/lib/pinyin";
@@ -42,14 +44,19 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const q = typeof sp.q === "string" ? sp.q.trim() : "";
 
   const BOTS_KEY = "bots";
-  const showBotsOnly = deptId === BOTS_KEY;
+  const ORCA_KEY = "orca";
+  const showBotsOnly = deptId === BOTS_KEY || deptId === ORCA_KEY;
   const botWhere = visibleBotUserWhere(user);
-  const [depts, counts, botCount, remarks] = await Promise.all([
+  const [depts, counts, botCount, remarks, orcaBotsAll] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
     db.user.groupBy({ by: ["departmentId"], where: { active: true, isBot: false }, _count: { _all: true } }),
     db.user.count({ where: botWhere }),
     getRemarkMap(db, user.id),
+    // Orca Bot 分组：插件关闭或无可访问 bot 时零查询早退
+    loadContactsOrcaBots(db, user),
   ]);
+  // 授权对话框候选成员：仅当用户拥有自有 Orca Bot 时才补拉（普通成员零额外查询）
+  const grantMemberOptions = orcaBotsAll.some((b) => b.isOwner) ? await getMemberOptions() : [];
   // 搜索同时匹配自己设置的备注
   const remarkHitIds = q ? Object.entries(remarks).filter(([, r]) => r.toLowerCase().includes(q.toLowerCase())).map(([id]) => id) : [];
   const byRemark = remarkHitIds.length ? [{ id: { in: remarkHitIds } }] : [];
@@ -63,6 +70,15 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const search = q
     ? { OR: [{ name: { contains: q } }, { email: { contains: q } }, { title: { contains: q } }, { phone: { contains: q } }, ...byRemark] }
     : {};
+  // Orca Bot：名称 / 专长（loader 内）+ 备注匹配
+  const orcaBots = q
+    ? orcaBotsAll.filter((b) => {
+        const ql = q.toLowerCase();
+        return b.botName.toLowerCase().includes(ql) || (b.specialty ?? "").toLowerCase().includes(ql) || (remarks[b.virtualUserId] ?? "").toLowerCase().includes(ql);
+      })
+    : orcaBotsAll;
+  // 部门分组下不展示机器人；Orca Bot 仅在「全部成员」与「Orca Bot」分组展示
+  const orcaBotsShown = deptIds ? [] : orcaBots;
   const [users, bots] = await Promise.all([
     showBotsOnly
       ? Promise.resolve([])
@@ -72,7 +88,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           orderBy: { name: "asc" },
         }),
     // 机器人无部门：仅在「全部成员」与「机器人」分组下展示当前用户可见的机器人（自己的 Webhook 机器人 + 对自己开放的 AI Agent）
-    deptIds
+    deptIds || deptId === ORCA_KEY
       ? Promise.resolve([])
       : db.user.findMany({
           where: { AND: [botWhere, ...(q ? [{ OR: [{ name: { contains: q } }, { title: { contains: q } }, ...byRemark] }] : [])] },
@@ -96,7 +112,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const groups = groupByPinyin(users, shownName);
   const subDepts = scope ? flat.filter((d) => scope.children.some((c) => c.id === d.id)) : [];
 
-  const selectedName = showBotsOnly ? "机器人" : deptId ? flat.find((d) => d.id === deptId)?.name ?? "部门" : "全部成员";
+  const selectedName = deptId === BOTS_KEY ? "机器人" : deptId === ORCA_KEY ? "Orca Bot" : deptId ? flat.find((d) => d.id === deptId)?.name ?? "部门" : "全部成员";
 
   return (
     <div className="flex min-h-app">
@@ -106,7 +122,8 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           {flat.map((d) => (
             <DeptLink key={d.id} href={hrefFor(d.id)} label={d.name} count={countMap.get(d.id) ?? 0} depth={d.depth} active={deptId === d.id} />
           ))}
-          {botCount > 0 && <DeptLink href={hrefFor(BOTS_KEY)} label="机器人" count={botCount} active={showBotsOnly} />}
+          {botCount > 0 && <DeptLink href={hrefFor(BOTS_KEY)} label="机器人" count={botCount} active={deptId === BOTS_KEY} />}
+          {orcaBotsAll.length > 0 && <DeptLink href={hrefFor(ORCA_KEY)} label="Orca Bot" count={orcaBotsAll.length} active={deptId === ORCA_KEY} />}
         </nav>
       </ContextPanel>
       <div className="min-w-0 flex-1">
@@ -118,6 +135,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
               { id: null, label: "全部成员", count: total },
               ...flat.map((d) => ({ id: d.id, label: d.name, count: countMap.get(d.id) ?? 0 })),
               ...(botCount > 0 ? [{ id: BOTS_KEY, label: "机器人", count: botCount }] : []),
+              ...(orcaBotsAll.length > 0 ? [{ id: ORCA_KEY, label: "Orca Bot", count: orcaBotsAll.length }] : []),
             ].map((d) => {
               const active = (d.id ?? "") === deptId;
               return (
@@ -149,7 +167,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
           )}
           {/* overflow-clip 而不是 overflow-hidden：保留圆角裁切，同时不打断手机端字母分组标题的吸顶 */}
           <div className="mt-4 divide-y divide-line overflow-clip rounded-lg border border-line bg-white max-md:mr-3">
-            {users.length === 0 && bots.length === 0 ? (
+            {users.length === 0 && bots.length === 0 && orcaBotsShown.length === 0 ? (
               <div className="p-4">
                 <EmptyState icon={<Users />} title="没有找到成员" description="换个搜索词或部门试试。" />
               </div>
@@ -192,6 +210,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                 )),
               ])
             )}
+            {deptId === BOTS_KEY ? null : null}
             {bots.map((b) => {
               const kind: BotKind = botKindOf(b) ?? "webhook";
               const description = kind === "webhook" ? (b.webhookConnector?.description ?? null) : b.title;
@@ -230,6 +249,57 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                 </MemberCard>
               );
             })}
+            {deptId !== BOTS_KEY && orcaBotsShown.length > 0 && (
+              <>
+                <div className="bg-sidebar px-4 py-1 text-xs font-semibold text-ink-2" data-orca-contacts-group>
+                  Orca Bot
+                </div>
+                {orcaBotsShown.map((ob) => (
+                  <MemberCard
+                    key={ob.botId}
+                    grantMembers={ob.isOwner ? grantMemberOptions : undefined}
+                    member={{
+                      id: ob.virtualUserId,
+                      name: ob.botName,
+                      email: "",
+                      phone: null,
+                      title: "Orca Bot",
+                      avatarColor: ob.avatarColor ?? "#787774",
+                      departmentName: null,
+                      roleName: "Orca Bot",
+                      isBot: true,
+                      botKind: "orca",
+                      description: ob.specialty,
+                      remark: remarks[ob.virtualUserId] ?? null,
+                      orcaBotId: ob.botId,
+                      orcaIsOwner: ob.isOwner,
+                      orcaOwnerUserId: ob.ownerUserId,
+                      orcaOwnerName: ob.ownerName,
+                      orcaOnline: ob.online,
+                      orcaHostName: ob.hostName,
+                    }}
+                  >
+                    <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-orca-bot={ob.botId}>
+                      <Avatar name={remarks[ob.virtualUserId] || ob.botName} color={ob.avatarColor} size={36} />
+                      <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-ink" data-contact-name>{remarks[ob.virtualUserId] || ob.botName}</span>
+                          <Badge color="green">Orca</Badge>
+                        </span>
+                        <span className="block truncate text-xs text-ink-3">{ob.specialty ?? ob.roleTag ?? "专职研发 Bot"}</span>
+                      </span>
+                      <span className="hidden w-32 items-center gap-1.5 text-sm text-ink-2 sm:flex">
+                        <span className={cn("inline-block size-[7px] rounded-full", ob.online ? "bg-[var(--dot-teal)]" : "bg-[var(--dot-gray)]")} aria-hidden />
+                        {ob.online ? "在线" : "离线"}
+                      </span>
+                      <span className="hidden min-w-0 flex-1 truncate text-sm text-ink-3 md:block">
+                        {[ob.hostName, !ob.isOwner && ob.ownerName ? `由 ${ob.ownerName} 授权` : null].filter(Boolean).join(" · ") || "—"}
+                      </span>
+                    </button>
+                  </MemberCard>
+                ))}
+              </>
+            )}
           </div>
         </Page>
         <LetterIndex letters={INDEX_LETTERS} available={groups.map((g) => g.letter)} />

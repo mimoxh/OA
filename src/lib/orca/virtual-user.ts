@@ -120,6 +120,7 @@ export async function ensureOrcaBotVirtualUser(
     await client.orcaBotVirtualUser.create({
       data: { botId: bot.id, userId: user.id },
     });
+    await client.orcaBot.updateMany({ where: { id: bot.id, virtualUserId: null }, data: { virtualUserId: user.id } });
     return { userId: user.id, name: desiredName, avatarColor: desiredColor };
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
@@ -127,7 +128,10 @@ export async function ensureOrcaBotVirtualUser(
         where: { botId: bot.id },
         include: { user: { select: { id: true, name: true, avatarColor: true } } },
       });
-      if (retry) return { userId: retry.userId, name: retry.user.name, avatarColor: retry.user.avatarColor };
+      if (retry) {
+        await client.orcaBot.updateMany({ where: { id: bot.id, virtualUserId: null }, data: { virtualUserId: retry.userId } });
+        return { userId: retry.userId, name: retry.user.name, avatarColor: retry.user.avatarColor };
+      }
     }
     throw e;
   }

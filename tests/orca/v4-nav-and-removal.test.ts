@@ -35,14 +35,24 @@ const ADDED_V4_ROUTE_FILES = [
 ];
 
 describe("v4 导航兼容与 15 个运维路由彻底裁剪（N1, N2）", () => {
-  it("N1：仅有 3 个页签；runs/hosts/sessions/repos 旧书签精准映射，worker 参数被静默忽略", () => {
-    assert.deepEqual(ORCA_TABS.map((t) => t.key), ["overview", "bots", "projects"]);
+  it("N1：v5 仅 2 个页签；runs/hosts/repos 旧书签精准映射；tab=bots/sessions 报重定向意图；worker 参数被静默忽略", () => {
+    assert.deepEqual(ORCA_TABS.map((t) => t.key), ["overview", "projects"]);
     assert.deepEqual(parseOrcaNav({ tab: "runs", worker: "ctx_123" }), { tab: "overview" });
     assert.deepEqual(parseOrcaNav({ tab: "hosts" }), { tab: "overview" });
-    assert.deepEqual(parseOrcaNav({ tab: "sessions", session: "s_old" }), { tab: "bots", session: "s_old" });
+    // v5 Module 5：tab=sessions/bots 不再映射到 bots 页签，而是 /messages 重定向意图
+    assert.deepEqual(parseOrcaNav({ tab: "sessions", session: "s_old" }), { tab: "overview", session: "s_old", legacyBotChat: { session: "s_old" } });
     assert.deepEqual(parseOrcaNav({ tab: "repos", project: "p1" }), { tab: "projects", project: "p1" });
     assert.equal(buildOrcaHref({ tab: "overview" }), "/orca?tab=overview");
-    assert.equal(buildOrcaHref({ tab: "bots", bot: "b1", session: "s1" }), "/orca?tab=bots&bot=b1&session=s1");
+    // v5：/orca 源码中不存在「Bot 会话」页签 UI
+    const workbenchDir = path.resolve(process.cwd(), "src/components/orca/workbench");
+    for (const f of fs.readdirSync(workbenchDir)) {
+      if (!f.endsWith(".tsx") && !f.endsWith(".ts")) continue;
+      const content = fs.readFileSync(path.join(workbenchDir, f), "utf8");
+      assert.equal(content.includes("Bot 会话"), false, `${f} 不应再包含「Bot 会话」`);
+    }
+    // ChatWorkspace 已删除
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-workspace.tsx")), false, "chat-workspace 应已删除");
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-rail.tsx")), false, "chat-rail 应已删除");
   });
 
   it("N2：15 个运维路由文件、2 个运维服务文件与 6 个已下线前端视图文件均已彻底删除，4 个 v4 新路由已到位", () => {

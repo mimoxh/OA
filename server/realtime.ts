@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Redis as RedisClient } from "ioredis";
 import { WebSocketServer, WebSocket } from "ws";
 import { db } from "@/lib/db";
+import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import { verifyScopedToken } from "@/lib/auth/token";
 import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
@@ -215,8 +216,18 @@ const memberCache = new Map<string, { userIds: string[]; expires: number }>();
 async function memberIds(conversationId: string): Promise<string[]> {
   const hit = memberCache.get(conversationId);
   if (hit && hit.expires > Date.now()) return hit.userIds;
-  const rows = await db.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
-  const userIds = rows.map((r) => r.userId);
+  const rows = await db.conversationMember.findMany({
+    where: { conversationId },
+    select: { userId: true, user: { select: { orcaVirtualBot: { select: { botId: true, userId: true } } } } },
+  });
+  let userIds = rows.map((r) => r.userId);
+  // Orca 虚拟用户对端会话：仅插件开启且所有者/被授权人可收到定向投递与信令（成员行被强行插入也不够）
+  const orcaMember = rows.find((r) => r.user?.orcaVirtualBot);
+  if (orcaMember?.user?.orcaVirtualBot) {
+    const virtualUserId = orcaMember.userId;
+    const checks = await Promise.all(userIds.map(async (id) => ((await canUseOrcaVirtualUser(db, { id }, virtualUserId)) ? id : null)));
+    userIds = checks.filter((x): x is string => !!x);
+  }
   memberCache.set(conversationId, { userIds, expires: Date.now() + 60_000 });
   return userIds;
 }

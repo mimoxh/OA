@@ -7,7 +7,7 @@ import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decis
 import type { BotDetail } from "@/lib/orca/v3/dto";
 import type { DecisionSet } from "@/lib/orca/v3/decision";
 import type { BotItemReplyStateDTO } from "@/lib/orca/types";
-import { ITEM_BUCKET_META, fmtDuration, fmtRelative, isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, ITEM_BUCKET_META, fmtDuration, fmtRelative, isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
 import { ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { OrcaDrawer } from "./orca-drawer";
@@ -72,7 +72,7 @@ export function BotItemDrawer({
 
   const chatSessionId = item?.chat?.sessionId ?? null;
   const chatHref = chatSessionId
-    ? `/orca?tab=bots&bot=${encodeURIComponent(botId)}&session=${encodeURIComponent(chatSessionId)}`
+    ? orcaBotChatHref(botId, { session: chatSessionId })
     : null;
 
   const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {

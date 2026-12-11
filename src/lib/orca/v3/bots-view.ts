@@ -8,7 +8,7 @@ import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { normalizeChatState, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
-import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
+import { isWorkerItemLinkKind, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
 /**
  * Bot 依赖探测结果。Bridge 找不到 Bot 目录时上报 null（未知），与「探测到但文件不存在」的 false 严格区分；
@@ -315,7 +315,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     title: cleanRequired(s.title),
     state: normalizeChatState(s.state),
     lastActivityAt: s.lastActivityAt.toISOString(),
-    href: `/orca?tab=bots&bot=${b.id}&session=${s.id}`,
+    href: orcaBotChatHref(b.id, { session: s.id }),
   });
 
   const detail = {

@@ -75,7 +75,7 @@ import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } f
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadOwnershipScope } from "./ownership";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
-import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 
 
@@ -622,11 +622,11 @@ export async function getSessionDetail(
   }
   if (isAdmin && s.botId) {
     const botRow = await client.orcaBot.findUnique({ where: { id: s.botId }, select: { id: true, name: true } });
-    if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: `/orca?tab=bots&bot=${botRow.id}` });
+    if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: orcaBotChatHref(botRow.id) });
   }
   if (s.dispatchId) {
     const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
-    if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: `/orca?tab=bots&bot=${itemLink.item.botId}&item=${encodeURIComponent(itemLink.item.uid)}` });
+    if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: orcaBotChatHref(itemLink.item.botId, { item: itemLink.item.uid }) });
   }
   // outbox：最近 24h 内该会话的 session.send_message 指令（仅管理员或指令发起人可见）
   const outboxRows = await client.orcaCommand.findMany({
@@ -1815,7 +1815,7 @@ export async function searchOrcaForUser(
         title: s.title,
         subtitle: [s.bot?.name ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
         badge: "会话",
-        href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
+        href: s.botId ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
       });
     }
   } else {

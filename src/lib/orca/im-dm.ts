@@ -1,0 +1,118 @@
+/**
+ * Orca Bot DM ↔ IM 集成（v5 Phase 1 Module 4）
+ * 纯数据层：批量化解析 Orca 虚拟用户对端、可见性门控、DTO 装配。
+ * 不依赖 next、不依赖 im/service（避免环）。
+ */
+import type { DbClient } from "@/lib/db";
+import { isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
+import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
+import { cleanText } from "@/lib/orca/v3/access";
+import { canAccessOrcaBot } from "@/lib/orca/ownership";
+
+export type OrcaDmBotMeta = {
+  botId: string;
+  botName: string;
+  online: boolean;
+  pendingDecisionCount: number;
+  ownerUserId: string | null;
+  virtualUserId: string;
+};
+
+/** 批量：给定一组对端 userId，返回其中 Orca 虚拟用户的 userId → botId 映射 */
+export async function resolveOrcaVirtualPeers(client: DbClient, userIds: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!userIds.length) return map;
+  const rows = await client.orcaBotVirtualUser.findMany({ where: { userId: { in: userIds } }, select: { userId: true, botId: true } });
+  for (const r of rows) map.set(r.userId, r.botId);
+  return map;
+}
+
+/**
+ * 批量门控：viewer 对一组 Orca botId 的可用性（插件开启 + 所有者/被授权）。
+ * 返回可访问的 botId 集合。插件关闭时为空集 —— 所有 Orca DM 对所有人不可见。
+ */
+export async function accessibleOrcaBotIds(client: DbClient, viewerId: string, botIds: string[]): Promise<Set<string>> {
+  const ok = new Set<string>();
+  if (!botIds.length) return ok;
+  if (!(await isOrcaPluginEnabled(client))) return ok;
+  const uniq = [...new Set(botIds)];
+  const results = await Promise.all(uniq.map((id) => canAccessOrcaBot(client, { id: viewerId }, id)));
+  uniq.forEach((id, i) => {
+    if (results[i]) ok.add(id);
+  });
+  return ok;
+}
+
+/** 批量装配 DM 所需的 bot 元数据（不含 preview，preview 装配见 loadOrcaDmPreviews） */
+export async function loadOrcaDmBotMeta(client: DbClient, botIds: string[]): Promise<Map<string, OrcaDmBotMeta>> {
+  const out = new Map<string, OrcaDmBotMeta>();
+  if (!botIds.length) return out;
+  const rows = await client.orcaBot.findMany({
+    where: { id: { in: botIds } },
+    include: { virtualUser: { select: { userId: true } } },
+  });
+  const instanceIds = rows.map((b) => b.instanceId).filter((x): x is string => !!x);
+  const instances = instanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instanceIds } } }) : [];
+  const instanceById = new Map(instances.map((i) => [i.id, i]));
+  const nodeIds = instances.map((i) => i.nodeId).filter((x): x is string => !!x);
+  const nodes = nodeIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: nodeIds } } }) : [];
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const now = new Date();
+  const itemCounts = await client.orcaBotItem.groupBy({ by: ["botId", "status"], where: { botId: { in: botIds } }, _count: { _all: true } });
+  const needsByBot = new Map<string, number>();
+  for (const g of itemCounts) {
+    if (itemStatusKey(g.status) === "needs_you") needsByBot.set(g.botId, (needsByBot.get(g.botId) ?? 0) + g._count._all);
+  }
+  for (const b of rows) {
+    if (!b.virtualUser) continue;
+    const inst = b.instanceId ? instanceById.get(b.instanceId) : undefined;
+    out.set(b.id, {
+      botId: b.id,
+      botName: b.name,
+      online: inst ? isInstanceOnline(inst, inst.nodeId ? nodeById.get(inst.nodeId) : null, now) : false,
+      pendingDecisionCount: needsByBot.get(b.id) ?? 0,
+      ownerUserId: b.ownerUserId,
+      virtualUserId: b.virtualUser.userId,
+    });
+  }
+  return out;
+}
+
+/** 批量装配 preview：每个 bot 取最近有活动的未关闭 session 的 lastSaid（≤80 字符）；返回 botId → { preview, lastMessageAt } */
+export async function loadOrcaDmPreviews(client: DbClient, botIds: string[]): Promise<Map<string, { preview: string | null; lastMessageAt: Date | null }>> {
+  const out = new Map<string, { preview: string | null; lastMessageAt: Date | null }>();
+  if (!botIds.length) return out;
+  const rows = await client.orcaSession.findMany({
+    where: { botId: { in: botIds }, state: { not: "closed" } },
+    orderBy: { lastActivityAt: "desc" },
+    select: { botId: true, lastSaid: true, lastActivityAt: true },
+  });
+  for (const r of rows) {
+    if (!r.botId || out.has(r.botId)) continue;
+    const cleaned = r.lastSaid ? cleanText(r.lastSaid) : null;
+    out.set(r.botId, { preview: cleaned ? cleaned.slice(0, 80) : null, lastMessageAt: r.lastActivityAt });
+  }
+  return out;
+}
+
+/** 单会话判定：该 DIRECT 会话的对端是否为 Orca 虚拟用户；是则返回 { botId, peerUserId } */
+export async function orcaDirectPeer(client: DbClient, conversationId: string, userId: string): Promise<{ botId: string; peerUserId: string } | null> {
+  const peer = await client.conversationMember.findFirst({
+    where: { conversationId, userId: { not: userId }, user: { orcaVirtualBot: { isNot: null } } },
+    select: { userId: true, user: { select: { orcaVirtualBot: { select: { botId: true } } } } },
+  });
+  if (!peer?.user?.orcaVirtualBot) return null;
+  return { botId: peer.user.orcaVirtualBot.botId, peerUserId: peer.userId };
+}
+
+/**
+ * 中央成员门控：非 Orca DM 恒 true；Orca DM 仅当插件开启且 viewer 可访问该 bot。
+ * 行被强行插入也不足以获得可见性 —— 所有 IM 读写路径经此门。
+ */
+export async function isOrcaDirectAllowed(client: DbClient, conversationId: string, userId: string): Promise<boolean> {
+  const peer = await orcaDirectPeer(client, conversationId, userId);
+  if (!peer) return true;
+  if (!(await isOrcaPluginEnabled(client))) return false;
+  return canAccessOrcaBot(client, { id: userId }, peer.botId);
+}

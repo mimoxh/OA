@@ -2,6 +2,7 @@
  * Orca v4 逻辑项目联动 OA 任务列表 loader（所有者 / 成员规则可见，且严格受 PMS 项目与任务可见性约束）。
  */
 import type { DbClient } from "@/lib/db";
+import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
@@ -216,8 +217,8 @@ export async function loadLogicalProjectTasks(
         sessionId: link.sessionId,
         sessionHref: link.sessionId
           ? link.botId
-            ? `/orca?tab=bots&bot=${link.botId}&session=${link.sessionId}`
-            : `/orca?tab=bots&session=${link.sessionId}`
+            ? orcaBotChatHref(link.botId, { session: link.sessionId })
+            : `/orca?tab=overview&session=${link.sessionId}`
           : null,
         itemNumber: it?.number ?? null,
         itemStatusKey: it ? itemStatusKey(it.status) : null,
@@ -232,7 +233,7 @@ export async function loadLogicalProjectTasks(
         botId: run.assignedBotId,
         botName: cleanRequired(run.assignedBot.name),
         sessionId: sid,
-        sessionHref: sid ? `/orca?tab=bots&bot=${run.assignedBotId}&session=${sid}` : null,
+        sessionHref: sid && run.assignedBotId ? orcaBotChatHref(run.assignedBotId, { session: sid }) : sid ? `/orca?tab=overview&session=${sid}` : null,
         itemNumber: it?.number ?? run.botItemNumber ?? null,
         itemStatusKey: it ? itemStatusKey(it.status) : null,
       };

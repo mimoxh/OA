@@ -14,7 +14,7 @@ import { useAction } from "@/components/ui/use-action";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
 import type { OrcaAttentionItem, OrcaOverviewDTO } from "@/lib/orca/v3/dto";
 import type { DecisionSet } from "@/lib/orca/v3/decision";
-import { fmtRelative } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, fmtRelative } from "@/lib/orca/v3/ui-shared";
 import { Chip, ErrorRow, LoadingRow, Mono, OrcaLink, SectionTitle } from "./parts";
 
 const SOURCE_ORDER: { key: "bot_item" | "oa_task"; label: string }[] = [
@@ -184,9 +184,9 @@ function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated:
   const chatSessionId = botMeta?.chatSessionId ?? null;
   const sessionHref =
     chatSessionId && botMeta
-      ? `/orca?tab=bots&bot=${botMeta.botId}&session=${chatSessionId}&item=${encodeURIComponent(botMeta.uid)}`
+      ? orcaBotChatHref(botMeta.botId, { session: chatSessionId, item: botMeta.uid })
       : botMeta
-        ? `/orca?tab=bots&bot=${botMeta.botId}&item=${encodeURIComponent(botMeta.uid)}`
+        ? orcaBotChatHref(botMeta.botId, { item: botMeta.uid })
         : item.href ?? null;
   const canAnswer = isMergedBotLed ? Boolean(item.oaTask?.canDecide) : Boolean(item.botItem);
 
@@ -314,7 +314,7 @@ export function OverviewView({
       <section>
         <SectionTitle>进行中</SectionTitle>
         {overview.activeBotChats.length === 0 && overview.activeAgents.length === 0 ? (
-          <div className="py-2 text-[12.5px] text-ink-4">当前没有活跃的 Bot 会话或 Agent</div>
+          <div className="py-2 text-[12.5px] text-ink-4">当前没有活跃会话或 Agent</div>
         ) : (
           <div className="divide-y divide-line rounded-[9px] border border-line">
             {overview.activeBotChats.map((c) => (
@@ -327,7 +327,7 @@ export function OverviewView({
             ))}
             {overview.activeAgents.map((a, i) => {
               const aa = a as { workspaceKey: string; workspaceName: string; branch: string | null; agent: string | null; state: string | null; tool?: string | null; lastSaid?: string | null; instanceName: string; projectName: string | null; orcaProjectId?: string | null; sessionId?: string | null };
-              const href = aa.sessionId ? `/orca?tab=bots&session=${aa.sessionId}` : aa.orcaProjectId ? `/orca?tab=projects&project=${aa.orcaProjectId}` : "/orca?tab=projects";
+              const href = aa.sessionId ? `/orca?tab=overview&session=${aa.sessionId}` : aa.orcaProjectId ? `/orca?tab=projects&project=${aa.orcaProjectId}` : "/orca?tab=projects";
               return (
                 <OrcaLink key={`${aa.workspaceKey}-${i}`} href={href} className="oa-row-hover flex items-center gap-3 px-3.5 py-2.5">
                   <Dot color="blue" />
@@ -354,7 +354,7 @@ export function OverviewView({
           <div className="divide-y divide-line rounded-[9px] border border-line">
             {overview.recentDone.map((row, i) => {
               const r = row as { kind: string; dispatchId?: string; uid?: string; botId?: string; title?: string | null; summary?: string | null; prUrl?: string | null; settledAt?: string | null; at?: string; botName?: string; number?: number | null };
-              const href = r.botId && r.uid ? `/orca?tab=bots&bot=${r.botId}&item=${encodeURIComponent(r.uid)}` : "/orca?tab=overview";
+              const href = r.botId && r.uid ? orcaBotChatHref(r.botId, { item: r.uid }) : "/orca?tab=overview";
               return (
                 <div key={`${r.kind}-${r.dispatchId ?? r.uid ?? i}`} className="oa-row-hover flex items-center gap-3 px-3.5 py-2.5">
                   <Dot color={r.kind === "item" ? "purple" : "green"} />

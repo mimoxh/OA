@@ -20,6 +20,7 @@ import {
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
 import { assertCanApproveOrMergeOrcaTask, assertOrcaPluginEnabled, assertOrcaTaskAccess, OrcaPluginError } from "@/lib/orca/guard";
+import { grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
 import {
   convertSessionToTask,
   replyOrcaBotItem,
@@ -406,5 +407,29 @@ export async function bindLogicalProjectAction(logicalProjectId: string, input: 
     const r = await bindLogicalProject(db, user, logicalProjectId, input);
     revalidateOrca(r.projectId);
     return r;
+  });
+}
+
+export async function grantOrcaBotAction(botId: string, granteeUserId: string) {
+  return runAction("orca:view", async (user) => {
+    const res = await grantOrcaBot(db, user, botId, granteeUserId);
+    revalidateOrca();
+    revalidatePath("/contacts");
+    return res;
+  });
+}
+
+export async function revokeOrcaBotGrantAction(botId: string, granteeUserId: string) {
+  return runAction("orca:view", async (user) => {
+    const res = await revokeOrcaBotGrant(db, user, botId, granteeUserId);
+    revalidateOrca();
+    revalidatePath("/contacts");
+    return res;
+  });
+}
+
+export async function listOrcaBotGrantsAction(botId: string) {
+  return runAction("orca:view", async (user) => {
+    return listOrcaBotGrants(db, user, botId);
   });
 }

@@ -902,9 +902,26 @@ function maybeNotifyPush(e: RealtimeEvent) {
   void showMobileNotification({ conversationId: n.conversationId, title: n.title, body: n.body, path: n.path, channel: n.channel });
 }
 
+let orcaRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleOrcaConvRefresh() {
+  if (orcaRefreshTimer) return;
+  orcaRefreshTimer = setTimeout(() => {
+    orcaRefreshTimer = null;
+    for (const [id, conv] of state.convs) {
+      if (conv.orca) void fetchConversation(id);
+    }
+  }, 1000);
+}
+
 function handleEvent(e: RealtimeEvent) {
   const meId = state.meId;
   switch (e.type) {
+    case "orca.session.updated":
+    case "orca.bot.item.updated":
+    case "orca.item.updated":
+      // Orca 会话 / 事项动态：防抖刷新会话列表中的 Orca 条目（在线状态、待拍板数、预览）
+      scheduleOrcaConvRefresh();
+      break;
     case "push.notify":
       maybeNotifyPush(e);
       break;

@@ -16,7 +16,7 @@ import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
-import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/types";
 import { taskCode } from "@/lib/pms/task-project";
 
@@ -477,8 +477,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     // 成员模式下深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
     const href = canUseBot(access, it.botId)
       ? chatSessionId
-        ? `/orca?tab=bots&bot=${it.botId}&session=${chatSessionId}&item=${encodeURIComponent(it.uid)}`
-        : `/orca?tab=bots&bot=${it.botId}&item=${encodeURIComponent(it.uid)}`
+        ? orcaBotChatHref(it.botId, { session: chatSessionId, item: it.uid })
+        : orcaBotChatHref(it.botId, { item: it.uid })
       : memberTaskId
         ? `/pms/tasks/${memberTaskId}`
         : undefined;
@@ -596,7 +596,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
         state: normalizeChatState(s.state),
         lastSaid: cleanText(s.lastSaid),
         lastActivityAt: s.lastActivityAt.toISOString(),
-        href: s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
+        href: s.botId ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
       });
       if (activeBotChats.length >= 15) break;
     }

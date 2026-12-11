@@ -58,28 +58,32 @@ export const HERMES_DEFAULT_MODEL = "hermes-agent";
 export const HERMES_DEFAULT_PORT = 8642;
 
 /** IM 中机器人类型：通讯录 / 会话头 / 选人列表的标识 */
-export type BotKind = "webhook" | "hermes" | "ai";
+export type BotKind = "webhook" | "hermes" | "ai" | "orca";
 
 export const BOT_KIND_BADGE: Record<BotKind, string> = {
   hermes: "Hermes",
   ai: "内置 AI",
   webhook: "Webhook",
+  orca: "Orca",
 };
 
-export const BOT_KIND_BADGE_COLOR = { hermes: "purple", ai: "blue", webhook: "gray" } as const satisfies Record<BotKind, string>;
+export const BOT_KIND_BADGE_COLOR = { hermes: "purple", ai: "blue", webhook: "gray", orca: "green" } as const satisfies Record<BotKind, string>;
 
 export const BOT_KIND_TITLE: Record<BotKind, string> = {
   hermes: "Hermes Agent",
   ai: "内置 AI 助手",
   webhook: "Webhook 机器人",
+  orca: "Orca Bot",
 };
 
 export function botKindOf(user: {
   isBot?: boolean | null;
   aiAgent?: { provider: { kind: string } } | null;
   webhookConnector?: unknown;
+  orcaVirtualBot?: unknown;
 }): BotKind | null {
   if (!user.isBot) return null;
+  if (user.orcaVirtualBot) return "orca";
   if (user.aiAgent) return user.aiAgent.provider.kind === "HERMES" ? "hermes" : "ai";
   return "webhook";
 }

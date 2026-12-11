@@ -8,6 +8,7 @@
  * - 成员查看任务关联时，若会话未共享到其可见项目，绝不泄露 sessionId / 会话标题 / /orca 管理端链接。
  */
 import type { DbClient } from "@/lib/db";
+import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskCode } from "@/lib/pms/task-project";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
@@ -435,7 +436,7 @@ export async function listOrcaLinksForTask(
         sessionId: s.id,
         sessionTitle: cleanRequired(s.title),
         sessionState: s.state,
-        sessionHref: botId ? `/orca?tab=bots&bot=${botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`,
+        sessionHref: botId ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
         sessionShared: !!s.sharedProjectId,
       };
     }

@@ -364,7 +364,11 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     assert.equal(humanHit, null);
     const visibleBotHit = await db.user.findFirst({ where: { id: vu.userId, AND: [visibleBotUserWhere(adminUser)] } });
     assert.equal(visibleBotHit, null);
-    await assert.rejects(() => imService.getOrCreateDirect(db, adminUser.id, vu.userId), /Webhook 机器人/);
+    // v5 起 Orca Bot 是所有者/被授权人的 IM 单聊对端（不再是 Webhook 机器人式全面隔离）；
+    // 普通成员既不能在通讯录看到它，也不能与它建立单聊（存在性零泄露，报「会话不存在」）。
+    const orcaDm = await imService.getOrCreateDirect(db, adminUser.id, vu.userId);
+    assert.ok(orcaDm?.id, "所有者可将 Orca Bot 作为单聊对端");
+    await assert.rejects(() => imService.getOrCreateDirect(db, reporterUser.id, vu.userId), /会话不存在/);
 
     // 2. 插件开启时：Base 字典与项目派单选项可见；插件关闭时：立即可见性清零且指派与全部 Phase 2 API 返回 403
     const baseOpen = await listAccessibleOrcaVirtualUsersForBase(db, reporterUser);
