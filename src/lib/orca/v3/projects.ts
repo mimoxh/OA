@@ -85,7 +85,8 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       primaryRemoteKey: group.primaryRemoteKey,
     };
     // 每组持久化整体占写锁，全部决策基于锁内重读（锁前快照只提供分组与检出 id）：
-    // - 检出已全部被并发移除：整组跳过，不新建无检出的空逻辑项目；
+    // - 只统计锁内仍活跃（未物理删除、未软移除）的检出；一个都不剩则整组跳过，
+    //   不新建空逻辑项目，也不把已软移除的检出重新挂到项目上；
     // - 目标项目先按唯一键 projectKey 锁内重查，再按存活检出的多数归属定位，都没有才新建——
     //   并发归并即使锁前都读到空快照也不会撞 projectKey 唯一约束（P2002）；
     // - 检出重指派用 updateMany，绝不抛 P2025/P2003。
@@ -94,7 +95,7 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       const alive: { id: string; projectId: string | null }[] = [];
       for (let i = 0; i < groupSetupIds.length; i += SETUP_ID_CHUNK) {
         alive.push(...(await tx.orcaHostSetup.findMany({
-          where: { id: { in: groupSetupIds.slice(i, i + SETUP_ID_CHUNK) } },
+          where: { id: { in: groupSetupIds.slice(i, i + SETUP_ID_CHUNK) }, removedAt: null },
           select: { id: true, projectId: true },
         })));
       }

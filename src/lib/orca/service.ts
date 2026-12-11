@@ -16,7 +16,7 @@ import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
 import { listLinkedTasksForSession } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
-import { assertBindableHostSetup, assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
+import { assertBindableHostSetup, assertValidBindingTargets, legacyRepoLogicalProjectId, pickDefaultHostSetup } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -1186,7 +1186,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   });
   if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在");
   if (!liftedProjectRefId) {
-    liftedProjectRefId = (await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
+    liftedProjectRefId = await legacyRepoLogicalProjectId(client, repo.id);
   }
 
   const rawTargetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
@@ -1200,11 +1200,11 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   if ((v.hostPolicy ?? "AUTO") === "PINNED" && !v.defaultHostSetupId) {
     throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
   }
+  // push 远端在写锁内按最终逻辑项目（含本次上提）校验，这里只预检默认检出
   await assertValidBindingTargets(client, {
     orcaProjectRefId: liftedProjectRefId,
     defaultHostSetupId: v.defaultHostSetupId ?? null,
     hostPolicy: v.hostPolicy ?? "AUTO",
-    pushRemoteName: v.pushRemoteName ?? null,
   });
   if (v.leadBotId) {
     const mounted = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: v.projectId, botId: v.leadBotId } }, select: { id: true } });
@@ -1216,7 +1216,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     // 锁内重算逻辑项目上提与归属：并发归并/拆分后绝不写入跨逻辑项目的默认检出
     let effectiveRefId = liftedProjectRefId;
     if (!v.orcaProjectRefId) {
-      effectiveRefId = (await tx.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
+      effectiveRefId = await legacyRepoLogicalProjectId(tx, repo.id);
     }
     if (v.defaultHostSetupId) {
       const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, legacyRepoId: true } });
@@ -1230,6 +1230,13 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
     }
+    await assertValidBindingTargets(tx, {
+      orcaProjectRefId: effectiveRefId,
+      legacyRepoId: repo.id,
+      defaultHostSetupId: v.defaultHostSetupId ?? null,
+      hostPolicy: v.hostPolicy ?? "AUTO",
+      pushRemoteName: v.pushRemoteName ?? null,
+    });
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
     if (isPrimary) {
@@ -1424,12 +1431,11 @@ export async function updateProjectBindingPolicy(
   }
   const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : existing.defaultHostSetupId;
   const effectiveHostPolicy = v.hostPolicy ?? existing.hostPolicy;
-  const effectivePushRemoteName = v.pushRemoteName !== undefined ? v.pushRemoteName || null : existing.pushRemoteName;
+  // push 远端在写锁内按最终逻辑项目（含本次上提）校验，这里只预检默认检出
   await assertValidBindingTargets(client, {
     orcaProjectRefId: existing.orcaProjectRefId,
     defaultHostSetupId: effectiveDefaultSetupId,
     hostPolicy: effectiveHostPolicy,
-    pushRemoteName: effectivePushRemoteName,
   });
   const effectiveWorkMode = v.defaultWorkMode ?? existing.defaultWorkMode;
   if (effectiveWorkMode === "BOT_LED") {
@@ -1467,7 +1473,7 @@ export async function updateProjectBindingPolicy(
   }
 
   const updated = await withOrcaWriteTransaction(client, async (tx) => {
-    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true, orcaProjectRefId: true } });
+    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true, orcaProjectRefId: true, pushRemoteName: true } });
     if (!current) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
     const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : current.defaultHostSetupId;
     const effectivePolicy = v.hostPolicy ?? current.hostPolicy;
@@ -1497,8 +1503,7 @@ export async function updateProjectBindingPolicy(
     if (effectiveDefaultSetupId && !current.orcaProjectRefId && (defaultChanges || switchesToPinned)) {
       const chosen = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true, legacyRepoId: true } });
       if (!chosen) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
-      const repoProjectId =
-        (await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: existing.repoId, removedAt: null }, select: { projectId: true } }))?.projectId ?? null;
+      const repoProjectId = await legacyRepoLogicalProjectId(tx, existing.repoId);
       if (repoProjectId && chosen.projectId !== repoProjectId) {
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
@@ -1507,6 +1512,13 @@ export async function updateProjectBindingPolicy(
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
     }
+    await assertValidBindingTargets(tx, {
+      orcaProjectRefId: current.orcaProjectRefId ?? liftedRefId,
+      legacyRepoId: existing.repoId,
+      defaultHostSetupId: effectiveDefaultSetupId,
+      hostPolicy: effectivePolicy,
+      pushRemoteName: v.pushRemoteName !== undefined ? v.pushRemoteName || null : current.pushRemoteName,
+    });
     const row = await tx.projectOrcaBinding.update({
       where: { id: existing.id },
       data: {

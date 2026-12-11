@@ -2215,4 +2215,150 @@ d.close();`;
     assert.equal(fallback.setup.legacyRepoId, assets.repo.id);
   });
 
+  it("reconcile 锁内只归组活跃检出：快照后被软移除的唯一检出不重新归组、不留空活跃项目", async () => {
+    const tag = "soft-removed";
+    const node = await createNode(tag, true);
+    const { setup } = await createSynthSetup(node.id, tag, "real");
+    const projectIdsBefore = new Set((await db.orcaProject.findMany({ select: { id: true } })).map((p) => p.id));
+
+    let fired = false;
+    const proxied = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "orcaProjectMergeOverride") {
+          return new Proxy(target.orcaProjectMergeOverride, {
+            get(inner, innerProp) {
+              const orig = Reflect.get(inner, innerProp);
+              if (innerProp === "findMany") {
+                return async (...args: unknown[]) => {
+                  const out = await (orig as (...a: unknown[]) => Promise<unknown>).apply(inner, args);
+                  if (!fired) {
+                    fired = true;
+                    await db.orcaHostSetup.update({ where: { id: setup.id }, data: { removedAt: new Date() } });
+                  }
+                  return out;
+                };
+              }
+              return typeof orig === "function" ? (orig as (...a: unknown[]) => unknown).bind(inner) : orig;
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await reconcileAndPersistProjects(proxied);
+    assert.ok(fired, "钩子应当触发");
+    const after = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: setup.id } });
+    assert.ok(after.removedAt, "检出保持软移除");
+    assert.equal(after.projectId, null, "已软移除的检出不得被重新挂到逻辑项目");
+    const created = (await db.orcaProject.findMany({ select: { id: true } })).filter((p) => !projectIdsBefore.has(p.id));
+    assert.deepEqual(created, [], "不得为已软移除的检出新建空逻辑项目");
+  });
+
+  it("绑定仓库归属口径统一：仓库检出已软移除时两个写入口对跨逻辑项目默认检出同样 400", async () => {
+    const tag = "soft-owner";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const p1 = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-p1-${suffix}`, kind: "git", displayName: `P1-${tag}-${suffix}` } });
+    const p2 = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-p2-${suffix}`, kind: "git", displayName: `P2-${tag}-${suffix}` } });
+    const { instance, setup: repoSetup } = await createSynthSetup(node.id, tag, "real", p1.id);
+    await db.orcaHostSetup.update({ where: { id: repoSetup.id }, data: { legacyRepoId: assets.repo.id, removedAt: new Date() } });
+    const otherSetup = await createSetupOnInstance(instance.id, `${tag}-x`, p2.id);
+    const sameProjectSetup = await createSetupOnInstance(instance.id, `${tag}-same`, p1.id);
+    const { project } = await createProjectAndTask(tag);
+    const binding = await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: assets.repo.id, isPrimary: true } });
+    const { project: project2 } = await createProjectAndTask(`${tag}-b`);
+
+    for (const hostPolicy of ["AUTO", "PINNED"] as const) {
+      await expectPluginError(
+        updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: otherSetup.id, hostPolicy }),
+        400,
+        "invalid_default_setup",
+      );
+      await expectPluginError(
+        bindRepoToProject(db, admin, { projectId: project2.id, repoId: assets.repo.id, defaultHostSetupId: otherSetup.id, hostPolicy }),
+        400,
+        "invalid_default_setup",
+      );
+    }
+    const unchanged = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    assert.equal(unchanged.defaultHostSetupId, null);
+    assert.equal(unchanged.orcaProjectRefId, null);
+    assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project2.id } }), 0, "不得留下绑定行");
+
+    // 同一逻辑项目的活跃检出在两个入口同样被接受并上提到同一引用
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: sameProjectSetup.id });
+    await bindRepoToProject(db, admin, { projectId: project2.id, repoId: assets.repo.id, defaultHostSetupId: sameProjectSetup.id });
+    const viaPolicy = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    const viaBind = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: project2.id, repoId: assets.repo.id } });
+    assert.equal(viaPolicy.orcaProjectRefId, p1.id);
+    assert.equal(viaBind.orcaProjectRefId, p1.id);
+    assert.equal(viaPolicy.defaultHostSetupId, sameProjectSetup.id);
+    assert.equal(viaBind.defaultHostSetupId, sameProjectSetup.id);
+  });
+
+  it("push 远端按上提后的最终逻辑项目校验：范围外远端写入即拒，保存成功的远端派单可用", async () => {
+    const tag = "push-scope";
+    const node = await createNode(tag, true);
+    const assets = await createCoreAssets(node.id, tag);
+    const p2 = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-p2-${suffix}`, kind: "git", displayName: `P2-${tag}-${suffix}` } });
+    const p3 = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-p3-${suffix}`, kind: "git", displayName: `P3-${tag}-${suffix}` } });
+    const { instance, setup: target } = await createSynthSetup(node.id, tag, "real", p2.id);
+    await db.orcaInstance.update({ where: { id: instance.id }, data: { protocolVersion: 3, lastHeartbeatAt: new Date() } });
+    await db.orcaHostSetup.update({
+      where: { id: target.id },
+      data: { remotesJson: JSON.stringify([{ name: "origin", url: `https://git.example.com/${tag}/target.git` }]) },
+    });
+    // 无关逻辑项目的检出才有 fork 远端：旧的全局范围会放行它
+    const unrelated = await createSetupOnInstance(instance.id, `${tag}-unrelated`, p3.id);
+    await db.orcaHostSetup.update({
+      where: { id: unrelated.id },
+      data: { remotesJson: JSON.stringify([{ name: "fork", url: `https://git.example.com/${tag}/fork.git` }]) },
+    });
+    const { project } = await createProjectAndTask(tag);
+    const binding = await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: assets.repo.id, isPrimary: true } });
+    const { project: project2 } = await createProjectAndTask(`${tag}-b`);
+    const repo2 = await db.orcaRepo.create({
+      data: { repoKey: `${node.id}:repo2-${tag}`, hostId: assets.host.id, orcaRepoId: `repo2-${tag}-${suffix}`, displayName: `Repo2-${tag}` },
+    });
+
+    // (a) AUTO + 本次上提到 p2：p2 范围内没有 fork 远端 → 两个入口都在写入时拒绝
+    await expectPluginError(
+      updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: target.id, pushRemoteName: "fork" }),
+      400,
+      "push_remote_forbidden",
+    );
+    const unchanged = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } });
+    assert.equal(unchanged.defaultHostSetupId, null);
+    assert.equal(unchanged.orcaProjectRefId, null);
+    assert.equal(unchanged.pushRemoteName, null);
+    await expectPluginError(
+      bindRepoToProject(db, admin, { projectId: project2.id, repoId: repo2.id, defaultHostSetupId: target.id, pushRemoteName: "fork" }),
+      400,
+      "push_remote_forbidden",
+    );
+    assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project2.id } }), 0, "不得留下绑定行");
+
+    // (b) 最终逻辑项目范围内的远端：保存成功且派单直接可用
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, defaultHostSetupId: target.id, pushRemoteName: "origin" });
+    await bindRepoToProject(db, admin, { projectId: project2.id, repoId: repo2.id, defaultHostSetupId: target.id, pushRemoteName: "origin" });
+    for (const [row, legacyRepoId] of [
+      [await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: binding.id } }), assets.repo.id],
+      [await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: project2.id, repoId: repo2.id } }), repo2.id],
+    ] as const) {
+      assert.equal(row.orcaProjectRefId, p2.id);
+      assert.equal(row.pushRemoteName, "origin");
+      const resolved = await resolveDispatchHostSetup(db, { binding: row, legacyRepoId, baseBranch: "main" });
+      assert.equal(resolved.setup.id, target.id);
+      assert.equal(resolved.pushRemoteName, "origin");
+    }
+
+    // (c) 已上提绑定沿用旧远端改其他字段不受影响；改成范围外远端仍被拒
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, enableQaReview: false });
+    await expectPluginError(
+      updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, pushRemoteName: "fork" }),
+      400,
+      "push_remote_forbidden",
+    );
+  });
+
 });

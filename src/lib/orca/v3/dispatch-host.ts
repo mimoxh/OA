@@ -96,8 +96,15 @@ function setupHasSafePushRemote(setup: { remotesJson: string; forkOfKey: string 
   return !(setup.forkOfKey && key === setup.forkOfKey);
 }
 
+/** 绑定仓库所属的逻辑项目（两个绑定写入口共用）：按 legacy 仓库对应的检出行判定，软移除的检出同样计入归属 */
+export async function legacyRepoLogicalProjectId(client: DbClient, legacyRepoId: string): Promise<string | null> {
+  return (await client.orcaHostSetup.findUnique({ where: { legacyRepoId }, select: { projectId: true } }))?.projectId ?? null;
+}
+
+/** push 远端按派单同一范围校验：PINNED 取默认检出；有逻辑项目取其活跃检出；否则取 legacy 仓库自身的活跃检出（没有则走无校验的 legacy 路由） */
 export async function assertValidBindingTargets(client: DbClient, input: {
   orcaProjectRefId?: string | null;
+  legacyRepoId?: string | null;
   defaultHostSetupId?: string | null;
   hostPolicy?: string | null;
   pushRemoteName?: string | null;
@@ -112,7 +119,15 @@ export async function assertValidBindingTargets(client: DbClient, input: {
   if (!input.pushRemoteName) return;
   const candidates = input.hostPolicy === "PINNED" && defaultSetup
     ? [defaultSetup]
-    : await client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectRefId ?? undefined, removedAt: null }, select: { remotesJson: true, forkOfKey: true } });
+    : await client.orcaHostSetup.findMany({
+        where: input.orcaProjectRefId
+          ? { projectId: input.orcaProjectRefId, removedAt: null }
+          : input.legacyRepoId
+            ? { legacyRepoId: input.legacyRepoId, removedAt: null }
+            : { removedAt: null },
+        select: { remotesJson: true, forkOfKey: true },
+      });
+  if (!candidates.length && !input.orcaProjectRefId && input.legacyRepoId) return;
   if (!candidates.some((s) => setupHasSafePushRemote(s, input.pushRemoteName!))) {
     throw new OrcaPluginError(400, "push_remote_forbidden", "指定 push 远端不存在、指向上游或不是安全 fork 远端");
   }
