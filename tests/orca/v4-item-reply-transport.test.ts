@@ -426,3 +426,106 @@ describe("v4 拍板服务端校验与回写传输（D7 ~ D10, D15）", () => {
     assert.equal(sendCall[sendCall.indexOf("--retry-request") + 1], "req-prev-55");
   });
 });
+
+describe("[R6 Major 3] 原会话已硬关闭的 bot_item.reply：服务端不再把关闭会话作为投递目标，Bridge 直接走 handoff 送达 Bot", () => {
+  const makeRunOrca = (calls: string[][], chat: unknown, version = 3) => {
+    let status = "needs_you";
+    return async (args: string[]): Promise<CliResult> => {
+      calls.push(args);
+      if (args[0] === "bot" && args[1] === "item" && args[2] === "show") {
+        return { ok: true, result: { item: { uid: "item-needs-you", number: 88, title: "拍板事项", status, version, chat, question: status === "needs_you" ? { eventId: "ev_item_88", text: "确认？" } : null } } };
+      }
+      if (args[0] === "orchestration" && args[1] === "send") {
+        status = "in_progress";
+        return { ok: true, result: { requestId: "req-r6-handoff" } };
+      }
+      if (args[0] === "agent" && args[1] === "send") {
+        status = "in_progress";
+        return { ok: true, result: { requestId: "req-r6-chat" } };
+      }
+      return { ok: true, result: {} };
+    };
+  };
+  const assertHandoffOnly = (calls: string[][], orcaBotId: string) => {
+    assert.equal(calls.some((c) => c[0] === "agent" && c[1] === "send"), false, "绝不向已硬关闭的原会话 agent send");
+    const orch = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
+    assert.equal(orch.length, 1, "恰好一次 orchestration send");
+    assert.equal(orch[0][orch[0].indexOf("--to") + 1], `bot:${orcaBotId}`);
+    assert.equal(orch[0][orch[0].indexOf("--item") + 1], "88");
+    assert.equal(orch[0][orch[0].indexOf("--type") + 1], "handoff");
+  };
+
+  it("服务端：原会话为 ARCHIVED / closed 时载荷置空 chatOrcaSessionId 并标记 chatClosed + preferHandoff；Bridge 按该载荷只走 handoff", async () => {
+    for (const closedState of [" ARCHIVED ", "closed"]) {
+      const ctx = await bootFixture("3.5.4");
+      const owner = await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-bot-home-0", OR: [{ instanceId: ctx.inst.id }, { hostId: ctx.bot.hostId }] } });
+      await db.orcaSession.update({ where: { id: owner.id }, data: { state: closedState } });
+      const res = await submitBotItemDecision(db, ctx.admin, {
+        via: { kind: "admin" },
+        botId: ctx.bot.id,
+        itemUid: ctx.item.uid,
+        version: ctx.item.version,
+        eventId: "ev_item_88",
+        picks: { q_1: ["确认启动"] },
+      });
+      assert.equal(res.queued, true);
+      const cmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId } });
+      const payload = JSON.parse(cmd.payloadJson) as Record<string, unknown>;
+      assert.equal(payload.chatOrcaSessionId, null, `${closedState}：硬关闭原会话不得写入载荷`);
+      assert.equal(payload.chatClosed, true);
+      assert.equal(payload.preferHandoff, true);
+      assert.equal(payload.orcaBotId, ctx.bot.orcaBotId);
+
+      // Bridge：本机事项快照仍指着原会话（字符串形态，无关闭标记），也不得回落去 agent send
+      const calls: string[][] = [];
+      const engine = createCommandEngine({ runOrca: makeRunOrca(calls, "sess-bot-home-0", ctx.item.version), exec: async () => { throw new Error("unexpected"); }, statePath: null });
+      const out = (await engine.tick({ id: cmd.id, commandType: cmd.commandType, hostKind: "local", payload } as never)) as { done: boolean; result: { via: string; delivered: boolean; acknowledged: boolean } };
+      assert.equal(out.done, true);
+      assert.equal(out.result.via, "mail");
+      assert.equal(out.result.delivered, true);
+      assert.equal(out.result.acknowledged, true);
+      assertHandoffOnly(calls, ctx.bot.orcaBotId);
+    }
+  });
+
+  it("服务端：原会话未硬关闭（waiting / inactive）时照常把它作为首选投递目标，不带 preferHandoff", async () => {
+    for (const openState of ["waiting", "inactive"]) {
+      const ctx = await bootFixture("3.5.4");
+      await db.orcaSession.updateMany({ where: { orcaSessionId: "sess-bot-home-0", OR: [{ instanceId: ctx.inst.id }, { hostId: ctx.bot.hostId }] }, data: { state: openState } });
+      const res = await submitBotItemDecision(db, ctx.admin, { via: { kind: "admin" }, botId: ctx.bot.id, itemUid: ctx.item.uid, version: ctx.item.version, eventId: "ev_item_88", picks: { q_1: ["确认启动"] } });
+      const payload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId } })).payloadJson) as Record<string, unknown>;
+      assert.equal(payload.chatOrcaSessionId, "sess-bot-home-0", openState);
+      assert.equal("preferHandoff" in payload, false);
+      assert.equal("chatClosed" in payload, false);
+    }
+  });
+
+  it("Bridge：载荷仍带 chatOrcaSessionId，但本机事项快照里的会话带 closed / archived 标记时同样跳过 agent send 走 handoff", async () => {
+    for (const chat of [{ id: "sess-old", closed: true }, { id: "sess-old", state: "Archived" }]) {
+      const calls: string[][] = [];
+      const engine = createCommandEngine({ runOrca: makeRunOrca(calls, chat), exec: async () => { throw new Error("unexpected"); }, statePath: null });
+      const out = (await engine.tick({
+        id: `cmd-r6-${JSON.stringify(chat).length}`,
+        commandType: "bot_item.reply",
+        hostKind: "local",
+        payload: { botItemUid: "item-needs-you", itemNumber: 88, orcaBotId: "bot-r6", botName: "Mimo", chatOrcaSessionId: "sess-old", expectedVersion: 3, questionEventId: "ev_item_88", answerText: "【OA 拍板】采用方案 A", transport: "chat" },
+      } as never)) as { done: boolean; result: { via: string } };
+      assert.equal(out.done, true);
+      assert.equal(out.result.via, "mail");
+      assertHandoffOnly(calls, "bot-r6");
+    }
+  });
+
+  it("Bridge：无关闭证据时仍首选原会话 agent send（不误走 handoff）", async () => {
+    const calls: string[][] = [];
+    const engine = createCommandEngine({ runOrca: makeRunOrca(calls, { id: "sess-open" }), exec: async () => { throw new Error("unexpected"); }, statePath: null });
+    const out = (await engine.tick({
+      id: "cmd-r6-open",
+      commandType: "bot_item.reply",
+      hostKind: "local",
+      payload: { botItemUid: "item-needs-you", itemNumber: 88, orcaBotId: "bot-r6", chatOrcaSessionId: "sess-open", expectedVersion: 3, questionEventId: "ev_item_88", answerText: "【OA 拍板】采用方案 A", transport: "chat" },
+    } as never)) as { done: boolean; result: { via: string } };
+    assert.equal(out.result.via, "chat");
+    assert.equal(calls.some((c) => c[0] === "orchestration"), false);
+  });
+});

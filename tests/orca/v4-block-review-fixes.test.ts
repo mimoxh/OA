@@ -27,8 +27,11 @@ import { listBotChats, normalizePageLimit, partitionBotSessions } from "@/lib/or
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { aggregateUsageFromInstances } from "@/lib/orca/v3/usage-view";
 import {
+  botOpenTabIndex,
+  botOpenTabsFor,
   buildV3Payload,
   collapseEntries,
+  collectLocalActivity,
   collectEmailsDeep,
   collectUsageFromAccountResult,
   extractUsageAccountKey,
@@ -37,6 +40,7 @@ import {
   redactSecrets,
   registerSensitiveEmails,
   resetSensitiveEmails,
+  resolveBotChatState,
   sanitizeOrcaText,
 } from "../../scripts/orca/oa-orca-bridge.mjs";
 
@@ -1422,5 +1426,227 @@ describe("[R5 Major] 统一冲突口径：无 id 的 currentAccount 共享 syste
     const mac = key({ activeAccountId: "uuid-mac", currentAccount: { id: "uuid-mac", subject: "google-sub-1", email: "owner@company.example" } });
     assert.ok(win);
     assert.equal(win, mac, "跨机同 subject/email 依旧产出一致 g:");
+  });
+});
+
+describe("[R6 Blocker] 任意字符百分号编码的邮箱（1 层 / 2 层）一律脱敏，普通百分号编码不误伤", () => {
+  const outputs = (input: string) => [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)];
+  const decodeTwice = (s: string) => {
+    let out = s;
+    for (let i = 0; i < 2; i++) {
+      try {
+        out = decodeURIComponent(out);
+      } catch {
+        out = out.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+      }
+    }
+    return out;
+  };
+
+  it("@ / 点号 / 普通字母任意组合编码：整段替换为 [REDACTED_EMAIL]，两轮解码后无邮箱残留", () => {
+    resetSensitiveEmails();
+    const cases: [string, string][] = [
+      ["alice%40%65xample%2Einvalid", REDACTED_EMAIL],
+      ["alice%2540%2565xample%252Einvalid", REDACTED_EMAIL],
+      ["%61lice@example.invalid", REDACTED_EMAIL],
+      ["%61%6C%69%63%65%40%65%78%61%6D%70%6C%65%2E%69%6E%76%61%6C%69%64", REDACTED_EMAIL],
+      ["al%69ce@ex%61mple.inval%69d", REDACTED_EMAIL],
+      ["alice%252540%252565xample%25252Einvalid", REDACTED_EMAIL],
+      ["https://x.example.org/r?email=alice%40%65xample%2Einvalid&n=1", `https://x.example.org/r?email=${REDACTED_EMAIL}&n=1`],
+      ["https://x.example.org/u/alice%40%65xample%2Einvalid/p", `https://x.example.org/u/${REDACTED_EMAIL}/p`],
+      ["to%3Dalice%2540%2565xample%252Einvalid%26x", `to%3D${REDACTED_EMAIL}%26x`],
+      ["联系 bob%40c%6Frp.example 处理", `联系 ${REDACTED_EMAIL} 处理`],
+      ["npm install alice%40%65xample.com", `npm install ${REDACTED_EMAIL}`],
+    ];
+    for (const [input, expected] of cases) {
+      for (const out of outputs(input)) {
+        assert.equal(out, expected, input);
+        assert.equal(EMAIL_LIKE.test(decodeTwice(out)), false, `两轮解码后不得残留邮箱：${input} → ${decodeTwice(out)}`);
+      }
+    }
+  });
+
+  it("不含邮箱的百分号编码原样保留；未编码的 SSH / npm / URL 路径豁免不受影响", () => {
+    resetSensitiveEmails();
+    for (const input of [
+      "hello%20world",
+      "%E4%B8%AD%E6%96%87",
+      "https://example.com/path?q=100%25",
+      "https://example.com/s?q=%E4%B8%AD%E6%96%87%20a%2Bb&p=50%25&r=%2Fhome",
+      "折扣 100%25 off，进度 %2F %3A %40 单独出现",
+      "https://cdn.example.com/pkg%401.2.3/index.js",
+      "npm install %40scope%2Fpkg@1.2.3",
+      "git clone git@github.com:org/repo%20name.git",
+      "https://example.com/u/@alice.dev?tab=%E4%B8%AD",
+      "npm install my-pkg@review.ready.team --tag%3Dx",
+      "bad %ZZ %4 % tail",
+    ]) {
+      for (const out of outputs(input)) assert.equal(out, input, input);
+    }
+  });
+
+  it("性能：超长百分号串与超长普通串线性完成", () => {
+    for (const s of ["%61".repeat(20_000), "%2540".repeat(12_000), "a%40".repeat(15_000), `${"x".repeat(60_000)}%40`, "%25".repeat(30_000)]) {
+      const t = Date.now();
+      redactSecrets(s);
+      assert.ok(Date.now() - t < 300, `不得出现超线性耗时：${s.slice(0, 12)}…`);
+    }
+  });
+});
+
+describe("[R6 Major 1] botHome 标签页索引：按名字 / id 命中的多条目取并集；agents 缺失绝不当作权威空列表", () => {
+  it("(a) 同一 Bot 分别以名字与 id 上报两条 botHome：两边的打开标签取并集，working 优先，互不覆盖", () => {
+    const idx = botOpenTabIndex(
+      [
+        { botHome: true, bot: "Mimo_mac", agents: [{ orcaSessionId: "t-name", state: "working" }, { orcaSessionId: "t-both", state: "done" }] },
+        { botHome: true, bot: "bot-uuid-1", agents: [{ orcaSessionId: "t-id", state: "working" }, { orcaSessionId: "t-both", state: "working" }] },
+      ],
+      true,
+    );
+    for (const keys of [["Mimo_mac", "bot-uuid-1"], ["bot-uuid-1", "Mimo_mac"]]) {
+      const tabs = botOpenTabsFor(idx, keys);
+      assert.ok(tabs);
+      assert.equal(resolveBotChatState({ id: "t-name" }, tabs), "working", "按名字上报的条目里开着的话题");
+      assert.equal(resolveBotChatState({ id: "t-id" }, tabs), "working", "按 id 上报的条目里开着的话题");
+      assert.equal(resolveBotChatState({ id: "t-both" }, tabs), "working", "两条目都有时 working 优先");
+      assert.equal(resolveBotChatState({ id: "t-closed-tab" }, tabs), "inactive", "两条目都没有 → inactive");
+    }
+    assert.equal(botOpenTabsFor(idx, ["OtherBot", "other-id"]), null, "其他 Bot 无条目 → null（fail-safe）");
+    assert.equal(botOpenTabsFor(null, ["Mimo_mac"]), null);
+  });
+
+  it("(b) botHome 条目存在但 agents 缺失 / 非数组：不视为权威空列表，话题回落 waiting；另一条目带数组 agents 时以其为准", () => {
+    for (const agents of [undefined, null, "oops", { 0: { orcaSessionId: "t1" } }]) {
+      const idx = botOpenTabIndex([{ botHome: true, bot: { id: "bot-uuid-1", name: "Mimo_mac" }, ...(agents === undefined ? {} : { agents }) }], true);
+      const tabs = botOpenTabsFor(idx, ["Mimo_mac", "bot-uuid-1"]);
+      assert.equal(tabs, null, "无权威 agents → 无标签页信息");
+      assert.equal(resolveBotChatState({ id: "t1" }, tabs), "waiting", "fail-safe：绝不误判 inactive");
+      assert.equal(resolveBotChatState({ id: "t1" }, idx.get("Mimo_mac")), "waiting", "直接取条目也按非权威处理");
+      assert.equal(resolveBotChatState({ id: "t1", closed: true }, tabs), "closed");
+    }
+    const mixed = botOpenTabIndex(
+      [
+        { botHome: true, bot: "Mimo_mac" },
+        { botHome: true, bot: "bot-uuid-1", agents: [{ orcaSessionId: "t1", state: "working" }] },
+      ],
+      true,
+    );
+    const tabs = botOpenTabsFor(mixed, ["Mimo_mac", "bot-uuid-1"]);
+    assert.ok(tabs);
+    assert.equal(resolveBotChatState({ id: "t1" }, tabs), "working");
+    assert.equal(resolveBotChatState({ id: "t2" }, tabs), "inactive", "有一条权威条目即可判定");
+  });
+
+  it("collectLocalActivity 全链路：名字 + id 两条 botHome 取并集；仅有缺 agents 的 botHome 时全部回落 waiting", async () => {
+    type OrcaRes = { ok: boolean; result?: unknown; error?: string; _meta?: unknown };
+    const makeRunOrca = (worktrees: unknown[]) => async (args: string[]): Promise<OrcaRes> => {
+      const cmd = args.slice(0, 2).join(" ");
+      if (cmd === "worktree ps") return { ok: true, result: { installationId: "inst-r6", worktrees }, _meta: { runtimeId: "rt-r6" } };
+      if (cmd === "bot list") return { ok: true, result: { bots: [{ id: "bot-uuid-1", name: "Mimo_mac", agent: "codex", paused: false }] } };
+      if (cmd === "bot chats") {
+        return { ok: true, result: { chats: [{ id: "home-c", title: "Home", home: true }, { id: "t-name", title: "A" }, { id: "t-id", title: "B" }, { id: "t-gone", title: "C" }] } };
+      }
+      if (cmd === "bot item") return { ok: true, result: { items: [] } };
+      if (cmd === "orchestration worker-list") return { ok: true, result: { workers: [] } };
+      if (cmd === "agent read") return { ok: false, error: "skip" };
+      return { ok: true, result: {} };
+    };
+    const home = (bot: unknown, extra: Record<string, unknown>, n: number) => ({ worktreeId: `h${n}::/x/h${n}`, worktreeInstanceId: `h${n}-inst`, displayName: `Home${n}`, botHome: true, bot, ...extra });
+    const states = async (worktrees: unknown[]) => {
+      const activity = await collectLocalActivity({ runOrca: makeRunOrca(worktrees), stateCache: {}, state: { itemVersions: {} } });
+      return new Map((activity.sessions as { orcaSessionId: string; state: string; sessionKind: string }[]).filter((s) => s.sessionKind === "bot_chat").map((s) => [s.orcaSessionId, s.state]));
+    };
+    const union = await states([
+      home("Mimo_mac", { agents: [{ orcaSessionId: "t-name", agentType: "codex", state: "working" }] }, 1),
+      home("bot-uuid-1", { agents: [{ orcaSessionId: "t-id", agentType: "codex", state: "working" }] }, 2),
+    ]);
+    assert.equal(union.get("t-name"), "working");
+    assert.equal(union.get("t-id"), "working", "按 id 上报的 botHome 里开着的话题不被按名字的条目覆盖成 inactive");
+    assert.equal(union.get("t-gone"), "inactive");
+    assert.equal(union.get("home-c"), "waiting");
+
+    const missing = await states([home("Mimo_mac", {}, 1)]);
+    for (const id of ["t-name", "t-id", "t-gone", "home-c"]) assert.equal(missing.get(id), "waiting", `agents 缺失 fail-safe：${id}`);
+  });
+});
+
+describe("[R6 Major 2] 已确认 inactive / closed 的 Bot 话题不被普通工作区 working 快照顶回活跃", () => {
+  it("workspace_agent 快照（空行与带正文两种）不改 state、不广播；权威 bot_chat 同步才回开", async () => {
+    const { POST: postPair } = await import("@/app/api/orca/bridge/pair/route");
+    const { POST: postSync } = await import("@/app/api/orca/bridge/sync/route");
+    const pair = await issueBridgePairToken(db, admin, { nodeName: `BlkR6-${suffix}` });
+    const pairRes = await postPair(
+      new NextRequest("http://127.0.0.1/api/orca/bridge/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pair.code, platform: "darwin", bridgeVersion: "3.5.4" }),
+      }),
+    );
+    assert.equal(pairRes.status, 200);
+    const { token } = (await pairRes.json()) as { token: string };
+    const sync = async (sessions: Record<string, unknown>[]) => {
+      const res = await postSync(
+        new NextRequest("http://127.0.0.1/api/orca/bridge/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            bridgeVersion: "3.5.4",
+            platform: "darwin",
+            hosts: [{ orcaHostId: "local", name: "BlkR6Host", kind: "local", platform: "darwin", online: true, sessions }],
+          }),
+        }),
+      );
+      assert.equal(res.status, 200, await res.clone().text());
+    };
+    const inactiveId = `blk-r6-inactive-${suffix}`;
+    const closedId = `blk-r6-closed-${suffix}`;
+    const botChat = (orcaSessionId: string, state: string) => ({ orcaSessionId, sessionKind: "bot_chat", title: "R6 话题", state });
+    await sync([
+      { ...botChat(inactiveId, "waiting"), entries: [{ seq: 0, kind: "message", role: "user", content: "问" }] },
+      botChat(closedId, "waiting"),
+    ]);
+    await sync([botChat(inactiveId, "inactive"), botChat(closedId, "closed")]);
+    const rowOf = (orcaSessionId: string) => db.orcaSession.findFirstOrThrow({ where: { orcaSessionId } });
+    const inactiveRow = await rowOf(inactiveId);
+    const closedRow = await rowOf(closedId);
+    assert.equal(inactiveRow.state, "inactive");
+    assert.equal(closedRow.state, "closed");
+
+    const agent = (orcaSessionId: string, extra: Record<string, unknown> = {}) => ({ orcaSessionId, sessionKind: "workspace_agent", title: "codex", state: "working", worktreeName: "feat-x", agent: "codex", ...extra });
+    for (const [label, extra] of [
+      ["空 workspace_agent 快照", {}],
+      ["带正文的 workspace_agent 快照", { entries: [{ seq: 5, kind: "message", role: "assistant", content: "工作区输出" }], lastSaid: "工作区输出" }],
+    ] as const) {
+      published.length = 0;
+      await sync([agent(inactiveId, extra), agent(closedId, extra)]);
+      const a = await rowOf(inactiveId);
+      const c = await rowOf(closedId);
+      assert.equal(a.state, "inactive", `${label}：inactive 话题不得被顶回 working`);
+      assert.equal(a.sessionKind, "bot_chat");
+      assert.equal(c.state, "closed", `${label}：closed 话题保持关闭`);
+      assert.equal(
+        published.some((p) => p.event.type === "orca.session.updated" && (p.event.sessionId === a.id || p.event.sessionId === c.id)),
+        false,
+        `${label}：不得广播激活`,
+      );
+    }
+
+    // 同一次同步里 bot_chat（inactive）与工作区快照（working）并存：仍以权威 Bot 视角为准
+    await sync([agent(inactiveId), botChat(inactiveId, "inactive")]);
+    assert.equal((await rowOf(inactiveId)).state, "inactive");
+
+    // 权威 Bot 聊天同步（标签页重新打开）才回开并广播
+    published.length = 0;
+    await sync([botChat(inactiveId, "working")]);
+    const reopened = await rowOf(inactiveId);
+    assert.equal(reopened.state, "working");
+    const ev = published.find((p) => p.event.type === "orca.session.updated" && p.event.sessionId === reopened.id);
+    assert.ok(ev, "权威回开必须广播");
+    assert.equal(ev.event.state, "working");
+
+    // 活跃的 bot_chat 遇到工作区 working 快照照常刷新状态（未回归）
+    await sync([botChat(inactiveId, "waiting")]);
+    await sync([agent(inactiveId)]);
+    assert.equal((await rowOf(inactiveId)).state, "working");
   });
 });

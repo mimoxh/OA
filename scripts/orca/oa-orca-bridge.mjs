@@ -213,8 +213,61 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
   return true;
 }
 
+/** 一个百分号编码单元：`%XX`，或任意层 `%25` 嵌套后的 `%25…XX`（`%2540` / `%252540` 均视为同一个最终字符）。 */
+const PERCENT_UNIT_RE = /%(?:25)*[0-9A-Fa-f]{2}/g;
+
+/**
+ * 任意字符百分号编码的邮箱（`alice%40%65xample%2Einvalid`、双层 `alice%2540%2565xample%252Einvalid` 等）：
+ * 把全文按编码单元逐个彻底解码成一份「解码视图」（ASCII 单元还原为原字符，非 ASCII 字节以占位符顶替，保留解码位 → 原文位映射），
+ * 在解码视图上跑通用邮箱候选规则；凡命中且原文跨度内含至少一个编码单元的，无任何豁免一律把原文整段替换为 [REDACTED_EMAIL]。
+ * 原文跨度不含编码单元的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）。线性时间。
+ */
+function redactPercentEncodedEmails(input) {
+  if (!input.includes("%")) return input;
+  let decoded = "";
+  const rawStart = [];
+  const rawEnd = [];
+  let last = 0;
+  let units = 0;
+  const pushPlain = (from, to) => {
+    for (let i = from; i < to; i++) {
+      rawStart.push(i);
+      rawEnd.push(i + 1);
+    }
+    decoded += input.slice(from, to);
+  };
+  PERCENT_UNIT_RE.lastIndex = 0;
+  for (let m = PERCENT_UNIT_RE.exec(input); m; m = PERCENT_UNIT_RE.exec(input)) {
+    pushPlain(last, m.index);
+    const code = parseInt(m[0].slice(-2), 16);
+    decoded += code < 0x80 ? String.fromCharCode(code) : "\uFFFD";
+    rawStart.push(m.index);
+    rawEnd.push(m.index + m[0].length);
+    last = m.index + m[0].length;
+    units++;
+  }
+  if (!units) return input;
+  pushPlain(last, input.length);
+  const spans = [];
+  EMAIL_CANDIDATE_RE.lastIndex = 0;
+  for (let m = EMAIL_CANDIDATE_RE.exec(decoded); m; m = EMAIL_CANDIDATE_RE.exec(decoded)) {
+    const from = rawStart[m.index];
+    const to = rawEnd[m.index + m[0].length - 1];
+    if (to - from !== m[0].length) spans.push([from, to]);
+  }
+  EMAIL_CANDIDATE_RE.lastIndex = 0;
+  if (!spans.length) return input;
+  let out = "";
+  let pos = 0;
+  for (const [from, to] of spans) {
+    out += input.slice(pos, from) + REDACTED_EMAIL;
+    pos = to;
+  }
+  return out + input.slice(pos);
+}
+
 function redactEmailCandidates(input) {
-  return input
+  return redactPercentEncodedEmails(input)
     .replace(ENCODED_EMAIL_RE, (m) => (m.includes("%") ? REDACTED_EMAIL : m))
     .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
       shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
@@ -1917,10 +1970,13 @@ export function botOpenTabIndex(rawWorktrees, psOk) {
   for (const wt of rawWorktrees) {
     if (wt?.botHome !== true) continue;
     const keys = typeof wt.bot === "string" ? [wt.bot] : [wt.bot?.id, wt.bot?.name];
-    const agents = Array.isArray(wt.agents) ? wt.agents : [];
+    // agents 字段缺失 / 非数组不是「权威的空标签栏」：该条目不参与判定（不建条目、不置 authoritative）
+    const authoritative = Array.isArray(wt.agents);
+    const agents = authoritative ? wt.agents : [];
     for (const key of keys) {
       if (typeof key !== "string" || !key) continue;
-      const entry = index.get(key) || { openTabIds: new Set(), openTabStateById: new Map() };
+      const entry = index.get(key) || { authoritative: false, openTabIds: new Set(), openTabStateById: new Map() };
+      if (authoritative) entry.authoritative = true;
       for (const agent of agents) {
         const id = typeof agent?.orcaSessionId === "string" && agent.orcaSessionId ? agent.orcaSessionId : null;
         if (!id) continue;
@@ -1936,16 +1992,42 @@ export function botOpenTabIndex(rawWorktrees, psOk) {
 }
 
 /**
+ * 取某个 Bot 的打开标签集合：把按名字与按 id（以及调用方给出的任何别名键）命中的全部 botHome 条目取并集，绝不互相覆盖；
+ * 同一 orcaSessionId 在多条目中出现时 working 优先。至少一条命中条目带有数组形态的 agents 才返回结果，
+ * 否则返回 null（调用方按「无 botHome 信息」fail-safe 回落 waiting）。
+ */
+export function botOpenTabsFor(index, keys) {
+  if (!(index instanceof Map)) return null;
+  const merged = { authoritative: true, openTabIds: new Set(), openTabStateById: new Map() };
+  let found = false;
+  const seen = new Set();
+  for (const key of Array.isArray(keys) ? keys : [keys]) {
+    if (typeof key !== "string" || !key) continue;
+    const entry = index.get(key);
+    if (!entry || seen.has(entry) || entry.authoritative !== true) continue;
+    seen.add(entry);
+    found = true;
+    for (const id of entry.openTabIds) merged.openTabIds.add(id);
+    for (const [id, st] of entry.openTabStateById) {
+      const prev = merged.openTabStateById.get(id);
+      if (prev === undefined || (prev !== "working" && st === "working")) merged.openTabStateById.set(id, st);
+    }
+  }
+  return found ? merged : null;
+}
+
+/**
  * 结合 botHome 标签页索引判定 bot_chat 状态：
  * 1. 硬关闭（closed / archived 标记）永远 closed；2. home 会话按标签页实况取 working / waiting，绝不 inactive；
- * 3. 群成员会话恒 waiting；4. 普通话题：无 botHome 信息或标签页仍开着 → working / waiting，标签页已关 → inactive（可回复、UI 折叠）。
+ * 3. 群成员会话恒 waiting；4. 普通话题：无权威 botHome 信息（tabs 为空或 authoritative !== true）或标签页仍开着 → working / waiting，
+ *    标签页已关 → inactive（可回复、UI 折叠）。
  */
 export function resolveBotChatState(ch, tabs) {
   if (isBotChatClosed(ch)) return "closed";
-  const live = tabs?.openTabStateById.get(String(ch.id)) === "working" ? "working" : "waiting";
+  const live = tabs?.openTabStateById?.get(String(ch.id)) === "working" ? "working" : "waiting";
   if (ch.home === true) return live;
   if (String(ch.id).startsWith("bot-group-member-") || ch.kind === "group" || ch.chatKind === "group") return "waiting";
-  if (!tabs || tabs.openTabIds.has(String(ch.id))) return live;
+  if (!tabs || tabs.authoritative !== true || tabs.openTabIds.has(String(ch.id))) return live;
   return "inactive";
 }
 
@@ -2144,7 +2226,7 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
         orcaBotId,
         agent: cleanV3Text(b.agent, 80),
         title: cleanV3Text(ch.title || `${botName} 对话`, 300) || `${botName} 对话`,
-        state: resolveBotChatState(ch, opts.botOpenTabs?.get(botName) || opts.botOpenTabs?.get(orcaBotId) || null),
+        state: resolveBotChatState(ch, botOpenTabsFor(opts.botOpenTabs, [botName, orcaBotId])),
         isHomeChat: ch.home === true,
         lastAsked: cleanV3Text(ch.lastAsked, 2000),
         lastSaid: cleanV3Text(ch.lastSaid, 2000),
@@ -4484,8 +4566,12 @@ async function executeBotItemReplyV4(cmd, deps) {
   }
 
   // 2. 送达：首选原会话 agent send；失败或无会话时兜底 orchestration send --type handoff
-  const chatOrcaSessionId =
-    typeof p.chatOrcaSessionId === "string" && p.chatOrcaSessionId.trim()
+  // 原会话已硬关闭（OA 标记 preferHandoff / chatClosed，或本机事项快照里的会话带 closed / archived 标记）：
+  // 绝不向关闭会话 agent send（也不回落到事项快照里的 chat），直接走 handoff 送达 Bot
+  const skipChat = p.preferHandoff === true || p.chatClosed === true || (before.chat && typeof before.chat === "object" && isBotChatClosed(before.chat));
+  const chatOrcaSessionId = skipChat
+    ? null
+    : typeof p.chatOrcaSessionId === "string" && p.chatOrcaSessionId.trim()
       ? p.chatOrcaSessionId.trim()
       : typeof before.chat === "string" && before.chat.trim()
         ? before.chat.trim()

@@ -64,7 +64,7 @@ import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, me
 export { loadBotItemReplyStates };
 import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
 import { isHardClosedChatState, normalizeChatState } from "./v3/chat-state";
-import { syncBotLedRuns } from "./v3/bot-led";
+import { isChatHardClosed, syncBotLedRuns } from "./v3/bot-led";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -429,6 +429,10 @@ export async function submitBotItemDecision(
         select: { id: true, orcaSessionId: true, sharedProjectId: true, state: true },
       })
     : null;
+  // 原会话已在 Orca 硬关闭（closed / archived，任一副本行为准）：不再把它作为首选投递目标，指令改走 handoff 直达 Bot
+  const chatClosed = chatOrcaSessionId
+    ? await isChatHardClosed(client, chatOrcaSessionId, [...(target.instanceId ? [{ instanceId: target.instanceId }] : []), { hostId: bot.host.id }])
+    : false;
 
   const submitterName = user.name ?? (input.via.kind === "admin" ? "管理员" : "负责人");
   const answerText = formatDecisionAnswer({
@@ -456,7 +460,8 @@ export async function submitBotItemDecision(
       itemNumber: item.number ?? null,
       orcaBotId: bot.orcaBotId,
       botName: bot.name,
-      chatOrcaSessionId: chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null,
+      chatOrcaSessionId: chatClosed ? null : (chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null),
+      ...(chatClosed ? { chatClosed: true, preferHandoff: true } : {}),
       questionEventId: currentEventId,
       expectedVersion: item.version,
       answerText,

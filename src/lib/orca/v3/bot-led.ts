@@ -1,5 +1,6 @@
 /** Orca v3/v4 BOT_LED：Bot 工作项与 OA 任务研发运行的双向同步。 */
 import type { DbClient } from "@/lib/db";
+import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
@@ -238,6 +239,9 @@ export async function enqueueBotItemReply(
         select: { id: true, orcaSessionId: true },
       })
     : null;
+  const chatClosed = chatOrcaSessionId
+    ? await isChatHardClosed(client, chatOrcaSessionId, [{ instanceId }, { hostId: run.assignedBot.hostId }])
+    : false;
 
   const answerText = formatDecisionAnswer({
     itemNumber: run.botItemNumber ?? item?.number ?? null,
@@ -266,7 +270,8 @@ export async function enqueueBotItemReply(
       botItemUid: run.botItemUid,
       itemUid: run.botItemUid,
       itemNumber: run.botItemNumber ?? item?.number ?? null,
-      chatOrcaSessionId: chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null,
+      chatOrcaSessionId: chatClosed ? null : (chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null),
+      ...(chatClosed ? { chatClosed: true, preferHandoff: true } : {}),
       questionEventId: decisionSet?.eventId ?? null,
       expectedVersion: item?.version ?? null,
       answerText,
@@ -277,4 +282,14 @@ export async function enqueueBotItemReply(
   });
   const enriched = cmd as typeof cmd & { hostOffline?: boolean; message?: string };
   return { commandId: cmd.id, queued: true, hostOffline: enriched.hostOffline, message: enriched.message };
+}
+
+/** 事项原会话是否已硬关闭：同一 orcaSessionId 在给定范围内的任一副本行为 closed / archived 即视为关闭（硬关闭绝不回开）。 */
+export async function isChatHardClosed(
+  client: DbClient,
+  orcaSessionId: string,
+  scope: ({ instanceId: string } | { hostId: string })[],
+): Promise<boolean> {
+  const rows = await client.orcaSession.findMany({ where: { orcaSessionId, OR: scope }, select: { state: true } });
+  return rows.some((r) => isHardClosedChatState(r.state));
 }

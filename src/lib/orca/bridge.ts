@@ -1021,8 +1021,12 @@ export async function ingestLegacyHost(
     const lastActivityAt = parseDateSafe(s.lastActivityAt, existingRow?.lastActivityAt ?? now);
     const cleanWorktreeName = s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null;
     const cleanBranch = s.branch ? redactSecrets(s.branch.replace(/^refs\/heads\//, "")) : null;
+    // Bot 话题的折叠态（inactive / closed）只由权威 Bot 聊天同步（botHome 标签页实况）或用户显式发消息唤醒来改变：
+    // 普通工作区 agent 快照（sessionKind !== "bot_chat"）即便上报 working，也绝不把它顶回活跃、不触发状态广播。
+    const keepFoldedBotChatState =
+      !!existingRow && existingRow.sessionKind === "bot_chat" && s.sessionKind !== "bot_chat" && chatStateTier(existingRow.state) !== "active";
     if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
-      const nextState = wasClosed && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
+      const nextState = keepFoldedBotChatState ? existingRow.state : wasClosed && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
       markClosedFlip(nextState);
       markStateFlip(nextState);
       await client.orcaSession.update({
@@ -1045,7 +1049,7 @@ export async function ingestLegacyHost(
       ? await client.orcaSession.update({
           where: { id: existingRow.id },
           data: {
-            state: wasClosed ? "closed" : s.state,
+            state: keepFoldedBotChatState ? existingRow.state : wasClosed ? "closed" : s.state,
             ...(repoId ? { repoId } : {}),
             ...(cleanWorktreeName ? { worktreeName: cleanWorktreeName } : {}),
             ...(cleanBranch ? { branch: cleanBranch } : {}),
