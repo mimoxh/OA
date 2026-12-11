@@ -37,7 +37,7 @@ import {
   type WritableSpaceOption,
 } from "@/lib/orca/types";
 import { subscribeRealtime } from "@/components/realtime/provider";
-import { isClosedChatState } from "@/lib/orca/v3/chat-state";
+import { isHardClosedChatState, isInactiveChatState } from "@/lib/orca/v3/chat-state";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
@@ -1048,6 +1048,11 @@ export function SessionReader({
       {/* 底部原上下文续聊输入舱（硬性安全边界：仅 orca:admin 可见可发送；普通项目成员严格只读） */}
       {detail.canReply ? (
         <div className="border-t border-line bg-panel-soft/60 px-4 py-3 sm:px-5" data-orca-session-reply-box>
+          {isInactiveChatState(detail.state) && (
+            <div className="mb-2 text-[11.5px] text-ink-4" data-orca-session-inactive-hint>
+              该话题标签页已在 Orca 关闭，发送消息可重新唤醒
+            </div>
+          )}
           {isWaitingReply && (
             <div className="mb-2 flex items-center gap-1.5 text-[12px]" data-orca-session-working>
               <Loader2 className="size-3.5 animate-spin text-[var(--dot-violet)]" />
@@ -1093,7 +1098,7 @@ export function SessionReader({
       ) : (
         <div className="flex items-center gap-1.5 border-t border-line bg-panel-soft/50 px-4 py-2.5 text-[11.5px] text-ink-4 sm:px-5" data-orca-session-readonly>
           <Lock className="size-3 shrink-0" />
-          <span>{isClosedChatState(detail.state) ? "该话题已在 Orca 中关闭，无法继续发送消息（仅支持只读浏览历史记录）。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为开发任务」。"}</span>
+          <span>{isHardClosedChatState(detail.state) ? "该话题已在 Orca 中归档关闭，无法继续发送消息（仅支持只读浏览历史记录）。" : "共享会话仅支持只读查阅，如需跟进请点击右上角「转为开发任务」。"}</span>
         </div>
       )}
     </div>

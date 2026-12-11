@@ -18,7 +18,7 @@ import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
 import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtectedSessionRow, isProtectedSessionRow } from "./v3/session-dedupe";
 import { isClosedItemStatus } from "./v3/view-helpers";
-import { isClosedChatState } from "./v3/chat-state";
+import { chatStateTier, isHardClosedChatState } from "./v3/chat-state";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -603,7 +603,7 @@ const sessionInputSchema = z.object({
   branch: z.string().max(200).nullish(),
   agent: z.string().max(60).nullish(),
   title: z.string().max(300).optional().default("未命名会话"),
-  state: z.enum(["working", "waiting", "blocked", "done", "closed"]).optional().default("waiting"),
+  state: z.enum(["working", "waiting", "blocked", "done", "closed", "inactive"]).optional().default("waiting"),
   isHomeChat: z.boolean().optional().default(false),
   messageCount: z.number().int().min(0).max(100_000).optional(),
   lastAsked: z.string().max(2000).nullish(),
@@ -694,6 +694,8 @@ export type LegacyIngestCounters = {
   catalogSnapshotsUpdated: number;
   /** 本次同步由非关闭态翻转为关闭态的既有会话行 id（供同步路由广播实时事件） */
   closedSessionIds?: Set<string>;
+  /** 本次同步状态分层（active / inactive / closed）发生变化的既有会话行 id（供同步路由广播实时事件） */
+  stateChangedSessionIds?: Set<string>;
 };
 
 /** 单台 legacy/v2 主机的幂等投影；v3 ingest 复用同一代码路径维护兼容行。 */
@@ -1009,9 +1011,12 @@ export async function ingestLegacyHost(
     const carriesNoEntries = !s.entries || s.entries.length === 0;
     if (existingRow && carriesNoEntries && !(typeof messageCount === "number" && messageCount > 0)) messageCount = undefined;
     const nextIsPartialTail = existingRow && carriesNoEntries ? existingRow.isPartialTail : s.isPartialTail === true;
-    const wasClosed = existingRow ? isClosedChatState(existingRow.state) : false;
+    const wasClosed = existingRow ? isHardClosedChatState(existingRow.state) : false;
     const markClosedFlip = (nextState: string) => {
-      if (existingRow && !wasClosed && isClosedChatState(nextState)) counters.closedSessionIds?.add(existingRow.id);
+      if (existingRow && !wasClosed && isHardClosedChatState(nextState)) counters.closedSessionIds?.add(existingRow.id);
+    };
+    const markStateFlip = (nextState: string) => {
+      if (existingRow && chatStateTier(existingRow.state) !== chatStateTier(nextState)) counters.stateChangedSessionIds?.add(existingRow.id);
     };
     const lastActivityAt = parseDateSafe(s.lastActivityAt, existingRow?.lastActivityAt ?? now);
     const cleanWorktreeName = s.worktreeName ? sanitizeDisplayName(s.worktreeName, "workspace") : null;
@@ -1019,6 +1024,7 @@ export async function ingestLegacyHost(
     if (existingRow && isProtectedSessionRow(existingRow) && isEmptyWorkspaceAgentReport(s)) {
       const nextState = wasClosed && isIdentityProtectedSessionRow(existingRow) ? "closed" : s.state;
       markClosedFlip(nextState);
+      markStateFlip(nextState);
       await client.orcaSession.update({
         where: { id: existingRow.id },
         data: {
@@ -1090,6 +1096,7 @@ export async function ingestLegacyHost(
           },
         });
     markClosedFlip(sessionRow.state);
+    markStateFlip(sessionRow.state);
     counters.sessionsUpserted++;
 
     if (s.entries !== undefined) {
@@ -1114,6 +1121,8 @@ export type BridgeSyncStats = {
   syncedAt: string;
   /** 本次同步翻转为关闭态的既有会话行 id；仅供同步路由广播实时事件，不回传给 Bridge */
   closedSessionIds?: string[];
+  /** 本次同步状态分层发生变化的既有会话行 id；仅供同步路由广播实时事件，不回传给 Bridge */
+  stateChangedSessionIds?: string[];
 };
 
 /**
@@ -1142,6 +1151,7 @@ export async function ingestBridgeSync(
     entriesUpserted: 0,
     catalogSnapshotsUpdated: 0,
     closedSessionIds: new Set<string>(),
+    stateChangedSessionIds: new Set<string>(),
   };
 
   for (const h of payload.hosts) {
@@ -1209,5 +1219,6 @@ export async function ingestBridgeSync(
     catalogSnapshotsUpdated: counters.catalogSnapshotsUpdated,
     syncedAt: now.toISOString(),
     closedSessionIds: [...(counters.closedSessionIds ?? [])],
+    stateChangedSessionIds: [...(counters.stateChangedSessionIds ?? [])],
   };
 }

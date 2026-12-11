@@ -285,7 +285,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     return dto;
   });
 
-  // 与 listBotChats 共享同一套排序、去重与 closed 过滤口径：默认严格排除 state === "closed"
+  // 与 listBotChats 共享同一套排序、去重与折叠过滤口径：默认严格排除折叠态（硬关闭 + inactive）
   const chatPartitions = partitionBotSessions(botSessions);
   const includeClosedChats = opts.includeClosed === true;
   const groupRows = includeClosedChats ? chatPartitions.allGroupRows : chatPartitions.openGroupRows;
@@ -325,12 +325,16 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     ...(itemMode === "closed" ? { closedItems: mappedItems } : {}),
     closedItemCount,
     closedTopicCount: chatPartitions.closedTopicCount,
+    inactiveTopicCount: chatPartitions.inactiveTopicCount,
+    archivedTopicCount: chatPartitions.archivedTopicCount,
     nextItemsCursor,
     chats: {
       home: chatPartitions.home.map(chatRow),
       topics: topicRows.map(chatRow),
       groups: [...groupsByKey.values()],
       closedTopicCount: chatPartitions.closedTopicCount,
+      inactiveTopicCount: chatPartitions.inactiveTopicCount,
+      archivedTopicCount: chatPartitions.archivedTopicCount,
     },
     automations: automations.map((a) => ({
       id: a.id,

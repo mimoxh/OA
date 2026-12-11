@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronUp, Loader2, Lock, PanelRight } from "lucide-react";
 import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
 import { SESSION_STATE_META, type SessionDetailDTO } from "@/lib/orca/types";
-import { isClosedChatState } from "@/lib/orca/v3/chat-state";
+import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import type { BotRow } from "@/lib/orca/v3/dto";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
@@ -174,14 +174,14 @@ export function ChatStream({
         </div>
       </div>
 
-      {/* 已关闭话题顶部只读提示条 */}
-      {isClosedChatState(detail.state) && (
+      {/* 已归档关闭话题顶部只读提示条 */}
+      {isHardClosedChatState(detail.state) && (
         <div
           className="flex shrink-0 items-center gap-1.5 border-b border-line bg-panel-soft/60 px-3.5 py-1.5 text-[12px] text-ink-3"
           data-orca-chat-closed-banner
         >
           <Lock className="size-3.5 shrink-0 text-ink-4" />
-          <span className="min-w-0 flex-1 truncate">该话题已在 Orca 中关闭，无法继续发送消息，当前仅支持只读浏览历史记录。</span>
+          <span className="min-w-0 flex-1 truncate">该话题已在 Orca 中归档关闭，无法继续发送消息，当前仅支持只读浏览历史记录。</span>
         </div>
       )}
 

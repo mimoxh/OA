@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.5.3";
+export const BRIDGE_VERSION = "3.5.4";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -131,8 +131,7 @@ const SEMVER_LIKE_DOMAIN_RE = /^\d+\.\d+/;
  * npm 带点号 dist-tag 的首段词根（`next` / `beta` / `canary` / …）：仅在包安装命令上下文中用于豁免判定，
  * 见 shouldRedactEmailCandidate；不再作为脱离上下文的放行依据。
  */
-const NPM_DIST_TAG_DOMAIN_RE =
-  /^(?:next|beta|alpha|canary|rc|dev|latest|nightly|experimental|preview|stable|insiders?)\.([a-z][a-z0-9-]*)$/;
+const NPM_DIST_TAG_DOMAIN_RE = /^(?:next|beta|alpha|canary|rc|dev|latest|nightly|experimental|preview|stable|insiders?)\./;
 const NPM_PACKAGE_NAME_RE = /^[a-z0-9][a-z0-9._~-]*$/;
 /**
  * 包安装命令上下文（npm install / i / add、pnpm add / install / i / dlx、yarn add / dlx、bun add / install / i / x、
@@ -141,13 +140,15 @@ const NPM_PACKAGE_NAME_RE = /^[a-z0-9][a-z0-9._~-]*$/;
  */
 const NPM_INSTALL_CONTEXT_RE =
   /(?:^|[\s;|&(`'"$])(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i|dlx)|yarn\s+(?:global\s+)?(?:add|dlx)|bun\s+(?:add|install|i|x)|npx|pnpx|bunx)(?:\s+[^\s;|&]+)*\s+["']?$/;
-/** 恰好两段的小写带点号域名（`next.release` / `review.ready`），配合安装上下文与词根 / 顶级域判定 dist-tag。 */
-const NPM_TWO_LABEL_DOMAIN_RE = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/;
-/** `%40`（含多重 `%25` 嵌套编码）形式的邮箱：无任何豁免，一律脱敏。 */
-const ENCODED_EMAIL_RE = /[A-Za-z0-9._+-]{1,64}%(?:25)*40(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/gi;
-const COMMON_EMAIL_TLDS = new Set(
-  "com net org edu gov mil int io co ai app dev me info biz xyz tech cloud site online email mail page work team inc ltd llc invalid test example local localhost internal corp lan home cn jp kr uk de fr us ca au in ru br es it nl se ch tw hk sg eu nz be at dk fi no pl pt ie il mx ar za tr ua vn th id my ph".split(" "),
+/** 多段小写带点号域名（`next.release` / `review.ready.team`），配合安装上下文与词根 / 顶级域判定 dist-tag。 */
+const NPM_DOTTED_TAG_RE = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
+/** 安装上下文内判定 dist-tag 时使用的窄口径邮箱顶级域：COMMON_EMAIL_TLDS 去掉 app / dev / xyz 等词典词顶级域（它们更常出现在 dist-tag 末尾）。 */
+const INSTALL_CONTEXT_EMAIL_TLDS = new Set(
+  "com net org edu gov mil int io co ai me info biz invalid test example local localhost internal corp lan home cn jp kr uk de fr us ca au in ru br es it nl se ch tw hk sg eu nz be at dk fi no pl pt ie il mx ar za tr ua vn th id my ph".split(" "),
 );
+/** 百分号编码邮箱（`%40` / `%2540` 编码的 `@`、`%2E` 编码的域名点号、`%2B` / `%2D` / `%5F` 编码的 local 字符，含多重 `%25` 嵌套）：无任何豁免一律脱敏；不含 `%` 的命中交还原生候选通道按上下文判定。 */
+const ENCODED_EMAIL_RE =
+  /(?:[A-Za-z0-9._+-]|%(?:25)*(?:2[BDE]|5F)){1,64}(?:@|%(?:25)*40)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.|%(?:25)*2E))+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9]|%(?:25)*2E[A-Za-z0-9])/gi;
 /** URL 路径段内的位置（scheme://host/...，且尚未进入 `?` 查询串或 `#` 片段）。 */
 const URL_PATH_TOKEN_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\s]+\/[^?#\s]*$/;
 /** URL authority 中的 userinfo 位置（`ssh://git@host/...`、`https://user@github.com/org/repo`）：这是登录名 + 主机，不是邮箱。 */
@@ -165,8 +166,8 @@ let knownSensitiveEmailRe = null;
  *   仅 local 为 `git` 不足以放行，`Contact git@example.com: admin` 照常脱敏）、
  *   npm 包版本（`@scope/pkg@1.0.0`、`pkg@1.2.3-rc.1`）与 URL 路径段内的 `@`（`https://host/u/@alice.dev`、
  *   `/pkg@1.2.3/index.js`）及 URL authority 的 userinfo（`scheme://user@host`）；
- * - npm 带点号 dist-tag（`my-pkg@next.release`）仅在包安装命令上下文（npm / pnpm / yarn / bun / npx 等
- *   install / add / dlx / x）中放行：域名须恰好两段小写标签，且首段是常见 dist-tag 词根或次段不是常见邮箱顶级域；
+ * - npm 带点号 dist-tag（`my-pkg@next.release` / `my-pkg@review.ready.team`）仅在包安装命令上下文（npm / pnpm / yarn / bun / npx 等
+ *   install / add / dlx / x）中放行：域名须为多段小写标签，且首段是常见 dist-tag 词根或末段不在窄口径邮箱顶级域内；
  *   脱离安装上下文（裸文本、echo 参数、URL 查询串）一律按邮箱脱敏，`npm install alice@example.com` 也照常脱敏；
  * - 其余真实标准邮箱一律脱敏，包括紧跟英文冒号 + 空格 / 标签（`alice@example.com: owner`、`foo@bar.com:123`）、
  *   中文冒号、逗号、括号、引号或换行的情形。
@@ -201,8 +202,8 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
   if (
     NPM_INSTALL_CONTEXT_RE.test(before) &&
     NPM_PACKAGE_NAME_RE.test(local) &&
-    NPM_TWO_LABEL_DOMAIN_RE.test(domain) &&
-    (NPM_DIST_TAG_DOMAIN_RE.test(domain) || !COMMON_EMAIL_TLDS.has(domain.split(".")[1]))
+    NPM_DOTTED_TAG_RE.test(domain) &&
+    (NPM_DIST_TAG_DOMAIN_RE.test(domain) || !INSTALL_CONTEXT_EMAIL_TLDS.has(domain.split(".").at(-1)))
   ) {
     return false;
   }
@@ -214,7 +215,7 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
 
 function redactEmailCandidates(input) {
   return input
-    .replace(ENCODED_EMAIL_RE, REDACTED_EMAIL)
+    .replace(ENCODED_EMAIL_RE, (m) => (m.includes("%") ? REDACTED_EMAIL : m))
     .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
       shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
     );
@@ -1904,6 +1905,50 @@ export function botHomePathIndex(rawWorktrees) {
   return index;
 }
 
+/**
+ * Orca 里真正打开的标签页索引（botHome === true 工作区的 agents[]）：Map<botKey, { openTabIds, openTabStateById }>。
+ * 键与 botHomePathIndex 同口径（字符串 wt.bot，或 wt.bot.id / wt.bot.name）；同一 orcaSessionId 重复出现时 working 优先；
+ * botHome 工作区 agents 为空也建立条目（空集合，表示「找到了但什么都没开」）；同一 Bot 多个 botHome 取并集。
+ * psOk !== true 或 rawWorktrees 非数组时返回空 Map（调用方按「无 botHome 信息」 fail-safe 处理）。
+ */
+export function botOpenTabIndex(rawWorktrees, psOk) {
+  const index = new Map();
+  if (psOk !== true || !Array.isArray(rawWorktrees)) return index;
+  for (const wt of rawWorktrees) {
+    if (wt?.botHome !== true) continue;
+    const keys = typeof wt.bot === "string" ? [wt.bot] : [wt.bot?.id, wt.bot?.name];
+    const agents = Array.isArray(wt.agents) ? wt.agents : [];
+    for (const key of keys) {
+      if (typeof key !== "string" || !key) continue;
+      const entry = index.get(key) || { openTabIds: new Set(), openTabStateById: new Map() };
+      for (const agent of agents) {
+        const id = typeof agent?.orcaSessionId === "string" && agent.orcaSessionId ? agent.orcaSessionId : null;
+        if (!id) continue;
+        entry.openTabIds.add(id);
+        const st = normalizeSessionState(agent.state);
+        const prev = entry.openTabStateById.get(id);
+        if (prev === undefined || (prev !== "working" && st === "working")) entry.openTabStateById.set(id, st);
+      }
+      index.set(key, entry);
+    }
+  }
+  return index;
+}
+
+/**
+ * 结合 botHome 标签页索引判定 bot_chat 状态：
+ * 1. 硬关闭（closed / archived 标记）永远 closed；2. home 会话按标签页实况取 working / waiting，绝不 inactive；
+ * 3. 群成员会话恒 waiting；4. 普通话题：无 botHome 信息或标签页仍开着 → working / waiting，标签页已关 → inactive（可回复、UI 折叠）。
+ */
+export function resolveBotChatState(ch, tabs) {
+  if (isBotChatClosed(ch)) return "closed";
+  const live = tabs?.openTabStateById.get(String(ch.id)) === "working" ? "working" : "waiting";
+  if (ch.home === true) return live;
+  if (String(ch.id).startsWith("bot-group-member-") || ch.kind === "group" || ch.chatKind === "group") return "waiting";
+  if (!tabs || tabs.openTabIds.has(String(ch.id))) return live;
+  return "inactive";
+}
+
 const V3_SETTLED_COLLECT_STATES = new Set(["succeeded", "failed", "completed", "done", "stopped", "canceled", "cancelled", "error"]);
 
 /** Worker 列表 + 非终态 worker-show/worker-read 增量（inventory/activity 共用同一映射与游标持久化）。 */
@@ -2099,7 +2144,7 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
         orcaBotId,
         agent: cleanV3Text(b.agent, 80),
         title: cleanV3Text(ch.title || `${botName} 对话`, 300) || `${botName} 对话`,
-        state: isBotChatClosed(ch) ? "closed" : "waiting",
+        state: resolveBotChatState(ch, opts.botOpenTabs?.get(botName) || opts.botOpenTabs?.get(orcaBotId) || null),
         isHomeChat: ch.home === true,
         lastAsked: cleanV3Text(ch.lastAsked, 2000),
         lastSaid: cleanV3Text(ch.lastSaid, 2000),
@@ -2262,6 +2307,7 @@ export async function collectLocalInventory(deps = {}) {
     withDependencies: true,
     botsRoot: deps.botsRoot,
     botHomePaths: botHomePathIndex(psRes.result?.worktrees),
+    botOpenTabs: botOpenTabIndex(psRes.result?.worktrees, psRes.ok === true),
     folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees),
   });
   const bots = botSection.bots;
@@ -2369,7 +2415,7 @@ export async function collectLocalActivity(deps = {}) {
   }
   const worktrees = [...wtMap.values()].filter((w) => !w.isArchived).slice(0, 1000);
 
-  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: false, folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees) });
+  const botSection = await collectV3BotSection(runOrca, envLocal, timeoutMs, { withTools: false, botOpenTabs: botOpenTabIndex(psRes.result?.worktrees, psRes.ok === true), folderWorkspaceKeyByName: folderWorkspaceKeysByName(worktrees) });
   const state = deps.state ?? {};
   const itemVersions = state.itemVersions && typeof state.itemVersions === "object" ? state.itemVersions : {};
   const nextItemVersions = { ...itemVersions };
@@ -2531,9 +2577,9 @@ function findActiveUsageAccounts(accountResult, top, key, camelKey, camelProvide
  * - 第一梯队（跨机稳定云端身份，返回 `g:<12位sha256 hex>`），按来源严格分层：
  *   1) 当前显式激活 / 选中账号（`top.currentAccount`、activeAccountId / selected / active 反查到的账号）：providerAccountId > subject > email(lower)；
  *   2) 用量行自身元数据（row / usageMetadata）：providerAccountId > subject > email；
- *      存在显式 selectedId 且无法反查时，若行元数据指向别的账号、或与 systemDefault 共享身份
- *      （同 providerAccountId / subject / email，或账号 id 就是 systemDefault 自身），则视为冲突并跳过本层，
- *      绝不把别的账号 / systemDefault 的云端身份错挂到显式账号上；
+ *      存在显式 selectedId 且无法反查时，行元数据按与显式账号完全一致的冲突口径判定
+ *      （id 与 selectedId 不同，或无 id 却与 systemDefault 共享 providerAccountId / subject / email 身份），
+ *      冲突即跳过本层，绝不把别的账号 / systemDefault 的云端身份错挂到显式账号上；
  *   3) `top.systemDefault`：存在显式非空 activeAccountId / selectedAccountId 时，仅当它就是 systemDefault 自身 ID 才采用，
  *      否则无论 Target 是否标注 systemDefault，都直接为该显式 ID 生成 `l:`，绝不借用 systemDefault 的 `g:`；
  *      无显式 ID 时，Target 标注为 systemDefault、无任何显式账号对象、或显式账号对象就是它本身才采用；
@@ -2564,9 +2610,28 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const idOf = (a) => str(a?.id) || str(a?.accountId) || str(a?.uuid);
   // 显式非空 activeAccountId / selectedAccountId：一旦存在，就是本行用量的权威账号
   const selectedId = str(top?.activeAccountId) || str(top?.selectedAccountId);
+  const sdId = idOf(systemDefault);
+  // 统一冲突口径（显式账号反查与用量行元数据共用）：id 与 selectedId 不同即冲突；
+  // 无 id 但与 systemDefault 共享身份（同 providerAccountId / subject / email，或账号 id 就是 systemDefault 自身）
+  // 且 selectedId 并非 systemDefault 自身时也冲突；id === selectedId 的来源绝不冲突
+  const sharesSystemDefault = (src, srcId) => {
+    if (!systemDefault || !selectedId || selectedId === sdId) return false;
+    if (srcId !== null && sdId !== null && srcId === sdId) return true;
+    const pidA = str(src?.providerAccountId);
+    const pidB = str(systemDefault.providerAccountId);
+    if (pidA !== null && pidB !== null && pidA === pidB) return true;
+    const subA = str(src?.subject);
+    const subB = str(systemDefault.subject);
+    if (subA !== null && subB !== null && subA === subB) return true;
+    const mailA = str(src?.email ?? src?.accountEmail)?.toLowerCase() ?? null;
+    const mailB = str(systemDefault.email ?? systemDefault.accountEmail)?.toLowerCase() ?? null;
+    if (mailA !== null && mailB !== null && mailA === mailB) return true;
+    return false;
+  };
+  const conflictsWithSelected = (src, srcId) =>
+    !!selectedId && ((srcId !== null && srcId !== selectedId) || (srcId === null && sharesSystemDefault(src, srcId)));
   // 有显式选中 ID 时，只认与之对应（或自身无 ID、无冲突）的账号对象；currentAccount / active 标记指向别的账号即冲突，不参与反查
-  const matchesSelected = (a) => !selectedId || idOf(a) === null || idOf(a) === selectedId;
-  const explicitAccounts = [currentAccount, ...activeAccounts].filter(hasAnyIdentity).filter(matchesSelected);
+  const explicitAccounts = [currentAccount, ...activeAccounts].filter(hasAnyIdentity).filter((a) => !conflictsWithSelected(a, idOf(a)));
 
   const firstHash = (prefix, domain, values) => {
     for (const v of values) {
@@ -2591,29 +2656,8 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const rowSources = [meta, asObj(meta?.account), row];
   let rowHash = globalIdentity(rowSources);
   if (rowHash && selectedId) {
-    const sdIdentity = systemDefault;
-    const sdOwnId = idOf(sdIdentity);
-    const sharesSystemDefaultIdentity = (src) => {
-      if (!sdIdentity || selectedId === sdOwnId) return false;
-      const srcId = src === asObj(meta?.account) ? idOf(src) : str(src?.accountId);
-      if (srcId !== null && sdOwnId !== null && srcId === sdOwnId) return true;
-      const pidA = str(src?.providerAccountId);
-      const pidB = str(sdIdentity.providerAccountId);
-      if (pidA !== null && pidB !== null && pidA === pidB) return true;
-      const subA = str(src?.subject);
-      const subB = str(sdIdentity.subject);
-      if (subA !== null && subB !== null && subA === subB) return true;
-      const mailA = str(src?.email ?? src?.accountEmail)?.toLowerCase() ?? null;
-      const mailB = str(sdIdentity.email ?? sdIdentity.accountEmail)?.toLowerCase() ?? null;
-      if (mailA !== null && mailB !== null && mailA === mailB) return true;
-      return false;
-    };
-    const conflicted = rowSources.some((src) => {
-      if (!src) return false;
-      const srcId = src === asObj(meta?.account) ? idOf(src) : str(src.accountId);
-      if (srcId !== null && srcId !== selectedId) return true;
-      return sharesSystemDefaultIdentity(src);
-    });
+    const rowSourceId = (src) => (src === row ? str(src.accountId) : idOf(src));
+    const conflicted = rowSources.some((src) => !!src && conflictsWithSelected(src, rowSourceId(src)));
     if (conflicted) rowHash = null;
   }
   if (rowHash) return rowHash;
@@ -2628,7 +2672,6 @@ export function extractUsageAccountKey(accountResult, key, canonicalProvider, ro
   const targetHint = rateLimitsObj
     ? str(rateLimitsObj[`${safeKey}Target`]) || str(rateLimitsObj[`${camelKey}Target`]) || str(rateLimitsObj[`${camelProvider}Target`])
     : null;
-  const sdId = idOf(systemDefault);
   const selectedIds = [selectedId, ...explicitAccounts.map(idOf)].filter(Boolean);
   const systemDefaultIsSelected = selectedId
     ? sdId !== null && selectedId === sdId

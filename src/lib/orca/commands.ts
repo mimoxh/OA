@@ -21,7 +21,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
-import { isClosedChatState } from "./v3/chat-state";
+import { isHardClosedChatState } from "./v3/chat-state";
 import { alignTailWindowByMessages, contentFingerprint } from "./v3/session-align";
 
 export const DEFAULT_COMMAND_LEASE_MS = 5 * 60_000;
@@ -567,7 +567,7 @@ export type IncrementalSessionPayload = {
   branch?: string | null;
   agent?: string | null;
   title?: string | null;
-  state?: "working" | "waiting" | "blocked" | "done" | "closed";
+  state?: "working" | "waiting" | "blocked" | "done" | "closed" | "inactive";
   lastAsked?: string | null;
   lastSaid?: string | null;
   sharedProjectId?: string | null;
@@ -829,7 +829,7 @@ export async function upsertIncrementalSession(
 
   const existing = await client.orcaSession.findUnique({ where: { sessionKey }, select: { id: true, sharedProjectId: true, instanceId: true, sessionKind: true, isHomeChat: true, botId: true, messageCount: true, state: true } });
   // 指令回执（含迟到的成功回执）绝不把已关闭（closed / archived）会话改回 waiting 等开放态：关闭态只由 Orca 同步权威改写
-  const keepClosed = !!existing && isClosedChatState(existing.state) && !isClosedChatState(input.state);
+  const keepClosed = !!existing && isHardClosedChatState(existing.state) && !isHardClosedChatState(input.state);
   // 已是 Bot 对话 / 主页会话的行，绝不被增量回写里的 workspace_agent / worker_dispatch 视角降级
   const keepKind = !!existing && (existing.sessionKind === "bot_chat" || existing.isHomeChat) && input.sessionKind !== "bot_chat";
 

@@ -12,7 +12,7 @@ import { ChevronDown, ChevronRight, Loader2, MoreHorizontal, Search, X } from "l
 import { updateBotRoleTagAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, BOT_ROLE_TAGS, type BotRoleTag } from "@/lib/orca/types";
 import type { BotChatsGroupDTO, BotRow, SessionListPage, SessionRow } from "@/lib/orca/v3/dto";
-import { isClosedChatState } from "@/lib/orca/v3/chat-state";
+import { isFoldedTopicState, isHardClosedChatState, isInactiveChatState } from "@/lib/orca/v3/chat-state";
 import { fmtRelative } from "@/lib/orca/v3/ui-shared";
 import { Dot } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -37,6 +37,7 @@ function ChatItemButton({
   itemNumbers,
   selected,
   closed = false,
+  inactive = false,
   onClick,
 }: {
   title: string;
@@ -45,6 +46,7 @@ function ChatItemButton({
   itemNumbers: number[];
   selected: boolean;
   closed?: boolean;
+  inactive?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -53,15 +55,16 @@ function ChatItemButton({
       onClick={onClick}
       className={cn(
         "oa-row-hover flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12.5px]",
-        selected ? "bg-active font-medium text-ink" : closed ? "text-ink-3 hover:text-ink-2" : "text-ink-2 hover:text-ink",
+        selected ? "bg-active font-medium text-ink" : closed || inactive ? "text-ink-3 hover:text-ink-2" : "text-ink-2 hover:text-ink",
       )}
       data-orca-rail-chat
       data-orca-rail-chat-selected={selected ? "1" : "0"}
       data-orca-rail-chat-closed={closed ? "1" : "0"}
+      data-orca-rail-chat-inactive={inactive ? "1" : "0"}
     >
       {pendingDecision ? (
         <Dot color="orange" className="shrink-0" />
-      ) : closed ? (
+      ) : closed || inactive ? (
         <Dot color="gray" className="shrink-0" />
       ) : (
         <span className="inline-block size-[7px] shrink-0" aria-hidden />
@@ -70,6 +73,11 @@ function ChatItemButton({
       {closed && (
         <span className="shrink-0 text-[10.5px] text-ink-4" data-orca-rail-closed-badge>
           已关闭
+        </span>
+      )}
+      {!closed && inactive && (
+        <span className="shrink-0 text-[10.5px] text-ink-4" data-orca-rail-inactive-badge>
+          已收起
         </span>
       )}
       {itemNumbers.length > 0 && (
@@ -136,7 +144,7 @@ function BotGroupSection({
             setClosed((prev) => ({
               ...prev,
               loading: false,
-              rows: d.topics.filter((t) => isClosedChatState(t.state)),
+              rows: d.topics.filter((t) => isFoldedTopicState(t.state)),
               nextCursor: d.nextCursor,
               loadedNonce: refreshNonce,
             }));
@@ -149,8 +157,8 @@ function BotGroupSection({
   }, [expanded, refreshNonce, bot.id]);
 
   const loading = expanded && chats === null;
-  const openTopics = chats ? chats.topics.filter((c) => !isClosedChatState(c.state)) : [];
-  const openGroups = chats ? chats.groups.filter((c) => !isClosedChatState(c.state)) : [];
+  const openTopics = chats ? chats.topics.filter((c) => !isFoldedTopicState(c.state)) : [];
+  const openGroups = chats ? chats.groups.filter((c) => !isFoldedTopicState(c.state)) : [];
 
   const loadClosed = async (cursor?: string | null, append = false) => {
     setClosed((prev) => ({ ...prev, open: true, loading: true }));
@@ -163,7 +171,7 @@ function BotGroupSection({
         return;
       }
       const d = (await r.json()) as BotChatsGroupDTO;
-      const closedRows = d.topics.filter((t) => isClosedChatState(t.state));
+      const closedRows = d.topics.filter((t) => isFoldedTopicState(t.state));
       setClosed((prev) => ({
         open: true,
         loading: false,
@@ -307,7 +315,7 @@ function BotGroupSection({
                     >
                       {closed.open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
                       <span>
-                        已关闭话题 (<Mono>{chats.closedTopicCount}</Mono>)
+                        历史 / 已关闭话题 (<Mono>{chats.closedTopicCount}</Mono>)
                       </span>
                     </button>
                     {closed.open && (
@@ -326,7 +334,8 @@ function BotGroupSection({
                             lastActivityAt={c.lastActivityAt}
                             itemNumbers={c.itemNumbers}
                             selected={selectedSessionId === c.sessionId}
-                            closed
+                            closed={isHardClosedChatState(c.state)}
+                            inactive={isInactiveChatState(c.state)}
                             onClick={() => onSelectSession(bot.id, c.sessionId)}
                           />
                         ))}
@@ -490,11 +499,14 @@ export function ChatRail({
                 )}
               >
                 <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className={cn("min-w-0 flex-1 truncate font-medium", isClosedChatState(s.state) ? "text-ink-3" : "text-ink")}>
+                  <span className={cn("min-w-0 flex-1 truncate font-medium", isFoldedTopicState(s.state) ? "text-ink-3" : "text-ink")}>
                     {s.displayTitle}
                   </span>
-                  {isClosedChatState(s.state) && (
+                  {isHardClosedChatState(s.state) && (
                     <span className="shrink-0 text-[10.5px] text-ink-4">已关闭</span>
+                  )}
+                  {isInactiveChatState(s.state) && (
+                    <span className="shrink-0 text-[10.5px] text-ink-4">已收起</span>
                   )}
                   <Mono className="shrink-0 text-[10.5px] text-ink-4">{fmtRelative(s.lastActivityAt)}</Mono>
                 </div>

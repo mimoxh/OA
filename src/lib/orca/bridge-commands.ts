@@ -46,7 +46,7 @@ const incrementalSessionSchema = z.object({
   branch: z.string().max(200).nullish(),
   agent: z.string().max(60).nullish(),
   title: z.string().max(300).nullish(),
-  state: z.enum(["working", "waiting", "blocked", "done", "closed"]).optional(),
+  state: z.enum(["working", "waiting", "blocked", "done", "closed", "inactive"]).optional(),
   lastAsked: z.string().max(2000).nullish(),
   lastSaid: z.string().max(2000).nullish(),
   isPartialTail: z.boolean().optional(),

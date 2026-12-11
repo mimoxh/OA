@@ -1,15 +1,16 @@
 /**
  * Orca v4 Bot 会话分组服务（仅 orca:admin 可见）：
- * 按 主会话（home）/ 话题（topics，默认严格排除关闭态（closed / archived，大小写与空白不敏感），支持 includeClosed / onlyClosed / state=all|closed&cursor= 懒加载）/ 群组（groups）分组，
+ * 按 主会话（home）/ 话题（topics，默认严格排除折叠态（硬关闭 closed / archived 与标签页关闭 inactive，大小写与空白不敏感），支持 includeClosed / onlyClosed / state=all|closed&cursor= 懒加载）/ 群组（groups）分组，
  * 并关联本会话的待拍板状态（pendingDecision）与事项编号（itemNumbers）。
  */
 import type { DbClient } from "@/lib/db";
 import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../guard";
 import { cleanRequired, cleanText } from "./access";
-import { compareIdBytes, isClosedChatState, normalizeChatState } from "./chat-state";
+import { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveChatState, normalizeChatState } from "./chat-state";
 import { itemStatusKey } from "./view-helpers";
 
-export { compareIdBytes, isClosedChatState, normalizeChatState };
+export { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveChatState, normalizeChatState };
+export { isClosedChatState } from "./chat-state";
 
 export type BotChatRowDTO = {
   sessionId: string;
@@ -31,6 +32,8 @@ export type BotChatsGroupDTO = {
   topics: BotChatRowDTO[];
   groups: BotChatRowDTO[];
   closedTopicCount: number;
+  inactiveTopicCount: number;
+  archivedTopicCount: number;
   nextCursor: string | null;
 };
 
@@ -88,18 +91,20 @@ export function isAfterBotChatCursor(s: Pick<BotSessionPartitionRow, "id" | "las
 /**
  * 统一 Bot 会话去重、排序与分组口径（供 listBotChats 与 getV3Bot 共用）：
  * - 按 lastActivityAt desc, id asc（字节序）稳定排序；
- * - 按 orcaSessionId 去重（同一 Bot 不重复展示同一底层会话）：任一副本为权威 closed / archived 时，
- *   以最新的关闭副本为代表，绝不让较新的旧缓存 waiting 副本遮蔽关闭态；
- * - 拆分 home / openTopics / closedTopics / openGroupRows / closedGroupRows，并输出准确的 closedTopicCount。
+ * - 按 orcaSessionId 去重（同一 Bot 不重复展示同一底层会话）：状态分层权重 closed(2) > inactive(1) > active(0)，
+ *   仅当候选副本权重更高时才替换代表行，绝不让较新的旧缓存副本遮蔽更重分层的状态；
+ * - 拆分 home / openTopics / closedTopics（折叠 = inactive + 硬关闭）/ openGroupRows / closedGroupRows，
+ *   并输出准确的 closedTopicCount（= 折叠总数，口径不变）与 inactiveTopicCount / archivedTopicCount。
  */
 export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions: readonly T[]) {
   const sorted = sortBotSessions(sessions);
 
+  const stateRank = (state: string) => (isHardClosedChatState(state) ? 2 : isInactiveChatState(state) ? 1 : 0);
   const dedupedByOrcaId = new Map<string, T>();
   for (const s of sorted) {
     const cur = dedupedByOrcaId.get(s.orcaSessionId);
     if (!cur) dedupedByOrcaId.set(s.orcaSessionId, s);
-    else if (!isClosedChatState(cur.state) && isClosedChatState(s.state)) dedupedByOrcaId.set(s.orcaSessionId, s);
+    else if (stateRank(s.state) > stateRank(cur.state)) dedupedByOrcaId.set(s.orcaSessionId, s);
   }
   const deduped = sortBotSessions([...dedupedByOrcaId.values()]);
 
@@ -112,7 +117,7 @@ export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions:
   const allGroupRows: T[] = [];
 
   for (const s of deduped) {
-    const closed = isClosedChatState(s.state);
+    const closed = isFoldedTopicState(s.state);
     if (s.isHomeChat) {
       home.push(s);
     } else if (s.chatKind === "group" || s.groupKey) {
@@ -135,6 +140,8 @@ export function partitionBotSessions<T extends BotSessionPartitionRow>(sessions:
     closedGroupRows,
     allGroupRows,
     closedTopicCount: closedTopics.length,
+    inactiveTopicCount: closedTopics.filter((s) => isInactiveChatState(s.state)).length,
+    archivedTopicCount: closedTopics.filter((s) => isHardClosedChatState(s.state)).length,
   };
 }
 
@@ -262,6 +269,8 @@ export async function listBotChats(
     topics: pageTopics.map((s) => toRow(s, "topic")),
     groups: groupRows.map((s) => toRow(s, "group")),
     closedTopicCount: partitioned.closedTopicCount,
+    inactiveTopicCount: partitioned.inactiveTopicCount,
+    archivedTopicCount: partitioned.archivedTopicCount,
     nextCursor,
   };
 }

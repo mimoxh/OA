@@ -1307,3 +1307,120 @@ describe("[R4 Minor] activeAgents 分批扫描：30 个更新的已关闭会话�
     }
   });
 });
+
+describe("[R5 Blocker] % 编码邮箱（含编码点号与混合形态）一律脱敏且无解码残留", () => {
+  const check = (input: string, expected: string) => {
+    assert.equal(redactSecrets(input), expected, input);
+    assert.equal(sanitizeOrcaText(input), expected, input);
+    assert.equal(redactEmails(input), expected, input);
+  };
+
+  it("编码 @ 与编码点号的各种组合一律脱敏，双重 decode 后无 @example 残留", () => {
+    resetSensitiveEmails();
+    const cases: [string, string][] = [
+      ["alice%40example%2Einvalid", REDACTED_EMAIL],
+      ["alice%2540example%252Einvalid", REDACTED_EMAIL],
+      ["alice%40example%2einvalid", REDACTED_EMAIL],
+      ["alice@example%2Einvalid", REDACTED_EMAIL],
+      ["a%2Eb%40example.com", REDACTED_EMAIL],
+      ["https://x.example.com/r?email=alice%40example.com", `https://x.example.com/r?email=${REDACTED_EMAIL}`],
+      ["user%40dev.shop", REDACTED_EMAIL],
+      ["to=bob%2540corp.example", `to=${REDACTED_EMAIL}`],
+      ["npm install alice%40example.com", `npm install ${REDACTED_EMAIL}`],
+    ];
+    for (const [input, expected] of cases) {
+      check(input, expected);
+      for (const out of [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)]) {
+        let dd = out;
+        try { dd = decodeURIComponent(decodeURIComponent(out)); } catch { /* ignore */ }
+        assert.equal(dd.includes("@example"), false, `双重 decode 后不得残留 @example：${input} → ${dd}`);
+      }
+    }
+    // a%2Eb%40example.com 不得残留 local 片段
+    const out = redactSecrets("a%2Eb%40example.com");
+    assert.equal(out, REDACTED_EMAIL, "整个编码邮箱（含编码 local 点号）整体脱敏，无 local 残留");
+    // 性能：不得出现灾难性回溯
+    for (const s of ["a.".repeat(25_000), "%2E".repeat(16_000)]) {
+      const t = Date.now();
+      redactSecrets(s);
+      assert.ok(Date.now() - t < 200, "编码邮箱正则不得灾难性回溯");
+    }
+  });
+});
+
+describe("[R5 Major] 安装上下文 dist-tag 多段标签：末段非窄口径邮箱 TLD 或首段词根才放行", () => {
+  const check = (input: string, expected: string) => {
+    assert.equal(redactSecrets(input), expected, input);
+    assert.equal(sanitizeOrcaText(input), expected, input);
+    assert.equal(redactEmails(input), expected, input);
+  };
+
+  it("多段 dist-tag 放行；邮箱形态即便在安装上下文也照脱；脱离安装上下文一律脱敏", () => {
+    resetSensitiveEmails();
+    for (const keep of [
+      "npm install my-pkg@review.ready.team",
+      "npm install my-pkg@review.ready",
+      "pnpm add my-pkg@next.dev",
+      "npx my-pkg@next.release.team",
+      "npm install my-pkg@next.release",
+      "npm i my-pkg@beta.preview",
+    ]) check(keep, keep);
+    for (const [input, expected] of [
+      ["npm install alice@example.com", `npm install ${REDACTED_EMAIL}`],
+      ["npm install alice@mail.example.com", `npm install ${REDACTED_EMAIL}`],
+      ["my-pkg@review.ready.team", REDACTED_EMAIL],
+      ["echo my-pkg@next.release.team", `echo ${REDACTED_EMAIL}`],
+      ["alice@dev.shop", REDACTED_EMAIL],
+    ] as const) check(input, expected);
+  });
+});
+
+describe("[R5 Major] 统一冲突口径：无 id 的 currentAccount 共享 systemDefault 身份不再错挂 g:；行元数据 flat id 参与冲突判定", () => {
+  const key = (top: Record<string, unknown>, row: Record<string, unknown> = { status: "ok" }, extraRateLimits: Record<string, unknown> = {}) =>
+    extractUsageAccountKey({ codex: top, rateLimits: { codex: row, codexTarget: "systemDefault", ...extraRateLimits } }, "codex", "codex", row) as string | null;
+  const sd = { id: "sd-real-id", providerAccountId: "acct_sd_default", email: "default@example.com" };
+
+  it("(a) id-less currentAccount 携带 systemDefault providerAccountId / email（大小写不同）+ 无法反查显式 ID → 各自独立 l:", () => {
+    const def = key({ activeAccountId: null, accounts: [], systemDefault: sd });
+    assert.match(String(def), /^g:[0-9a-f]{12}$/);
+    const aPid = key({ activeAccountId: "unresolved-a", accounts: [], currentAccount: { providerAccountId: "acct_sd_default" }, systemDefault: sd });
+    const bPid = key({ activeAccountId: "unresolved-b", accounts: [], currentAccount: { providerAccountId: "acct_sd_default" }, systemDefault: sd });
+    const aMail = key({ activeAccountId: "unresolved-a", accounts: [], currentAccount: { email: "DEFAULT@example.com" }, systemDefault: sd });
+    for (const k of [aPid, bPid, aMail]) {
+      assert.match(String(k), /^l:[0-9a-f]{12}$/);
+      assert.notEqual(k, def, "绝不错挂 systemDefault 的 g:");
+    }
+    assert.notEqual(aPid, bPid);
+    assert.equal(aPid, aMail, "同一显式 ID 产出同一 l:");
+  });
+
+  it("(b) 行元数据 flat usageMetadata.id 参与冲突：指向别的账号 → l:；等于显式 ID → 照常 rowHash g:", () => {
+    const def = key({ activeAccountId: null, accounts: [], systemDefault: sd });
+    const other = key(
+      { activeAccountId: "unresolved-a", accounts: [], systemDefault: sd },
+      { status: "ok", usageMetadata: { id: "other-acc", providerAccountId: "acct_other" } },
+    );
+    assert.match(String(other), /^l:[0-9a-f]{12}$/);
+    assert.notEqual(other, def);
+    const self = key(
+      { activeAccountId: "unresolved-a", accounts: [], systemDefault: sd },
+      { status: "ok", usageMetadata: { id: "unresolved-a", providerAccountId: "acct_a" } },
+    );
+    const gA = key({ activeAccountId: null, systemDefault: { providerAccountId: "acct_a" } });
+    assert.equal(self, gA, "行元数据 id 与显式 ID 一致时照常采用 rowHash");
+  });
+
+  it("(c) id-less currentAccount 携带非默认身份（subject）照常产出该身份 g:", () => {
+    const c = key({ activeAccountId: "unresolved-a", accounts: [], currentAccount: { subject: "sub_z" }, systemDefault: sd });
+    const gZ = key({ activeAccountId: null, systemDefault: { subject: "sub_z" } });
+    assert.match(String(c), /^g:[0-9a-f]{12}$/);
+    assert.equal(c, gZ);
+  });
+
+  it("(d) Antigravity 跨机同账号 g: 一致性保持不变", () => {
+    const win = key({ activeAccountId: "uuid-win", currentAccount: { id: "uuid-win", subject: "google-sub-1", email: "Owner@Company.Example" } });
+    const mac = key({ activeAccountId: "uuid-mac", currentAccount: { id: "uuid-mac", subject: "google-sub-1", email: "owner@company.example" } });
+    assert.ok(win);
+    assert.equal(win, mac, "跨机同 subject/email 依旧产出一致 g:");
+  });
+});

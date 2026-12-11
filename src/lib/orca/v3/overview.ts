@@ -13,7 +13,7 @@ import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, cleanRequired, cleanText, filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
-import { isClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
+import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -504,7 +504,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       take: 40,
     });
     const activeOrcaIds = [...new Set(rawActiveBotChats.map((s) => s.orcaSessionId))];
-    // 同 orcaSessionId 任一副本处于关闭态（closed / archived，大小写与空白不敏感）即整体视为关闭，统一走 normalizeChatState 口径
+    // 同 orcaSessionId 任一副本处于折叠态（closed / archived / inactive，大小写与空白不敏感）即整体视为折叠，统一走 normalizeChatState 口径
     const closedOrcaIds = activeOrcaIds.length
       ? new Set(
           (
@@ -513,13 +513,13 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
               select: { orcaSessionId: true, state: true },
             })
           )
-            .filter((r) => isClosedChatState(r.state))
+            .filter((r) => isFoldedTopicState(r.state))
             .map((r) => r.orcaSessionId),
         )
       : new Set<string>();
     const seenBotChatOrcaIds = new Set<string>();
     for (const s of rawActiveBotChats) {
-      if (isClosedChatState(s.state) || closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
+      if (isFoldedTopicState(s.state) || closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
       seenBotChatOrcaIds.add(s.orcaSessionId);
       activeBotChats.push({
         sessionId: s.id,
@@ -580,7 +580,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
     for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
     const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
-    // 关闭态统一走 isClosedChatState（closed / archived，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已关闭都不再计入进行中
+    // 折叠态统一走 isFoldedTopicState（closed / archived / inactive，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已折叠都不再计入进行中
     const resolvedRows = resolvedAgentSessionIds.length
       ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true } })
       : [];
@@ -588,14 +588,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const closedAgentOrcaIds = agentOrcaIds.length
       ? new Set(
           (await client.orcaSession.findMany({ where: { orcaSessionId: { in: agentOrcaIds } }, select: { orcaSessionId: true, state: true } }))
-            .filter((r) => isClosedChatState(r.state))
+            .filter((r) => isFoldedTopicState(r.state))
             .map((r) => r.orcaSessionId),
         )
       : new Set<string>();
-    const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isClosedChatState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
+    const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isFoldedTopicState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
     for (const a of activeAgents) {
       const row = a as { sessionId?: string | null; orcaSessionId?: string | null; state?: string | null };
-      if (isClosedChatState(row.state)) continue;
+      if (isFoldedTopicState(row.state)) continue;
       if (row.sessionId && closedAgentSessionIds.has(row.sessionId)) continue;
       if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) continue;
       visibleActiveAgents.push(a);
