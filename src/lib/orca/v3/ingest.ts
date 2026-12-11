@@ -15,7 +15,7 @@ import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtecte
 import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
-import { withOrcaTransaction } from "./tx";
+import { withOrcaTransaction, withOrcaWriteTransaction } from "./tx";
 import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
@@ -589,7 +589,10 @@ export async function ingestBridgeSyncV3(
       setupIdByOrcaId.set(s.orcaRepoId, row.id);
     }
     if (payload.complete?.setups) {
-      await client.orcaHostSetup.updateMany({ where: { instanceId: instance.id, orcaRepoId: { notIn: setups.map((s) => s.orcaRepoId) }, removedAt: null }, data: { removedAt: now } });
+      // 软移除必须占写锁：与项目归并的分组持久化互斥，绝不在其锁内重读与挂载之间穿插
+      await withOrcaWriteTransaction(client, (tx) =>
+        tx.orcaHostSetup.updateMany({ where: { instanceId: instance.id, orcaRepoId: { notIn: setups.map((s) => s.orcaRepoId) }, removedAt: null }, data: { removedAt: now } }),
+      );
     }
   }
 

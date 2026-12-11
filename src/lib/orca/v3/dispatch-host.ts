@@ -4,7 +4,7 @@ import { OrcaPluginError } from "@/lib/orca/guard";
 import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
-import { selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
+import { evaluateHostSetupCandidate, selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 
@@ -228,12 +228,25 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     };
   });
   const pinned = input.requestedHostSetupId ?? (input.binding.hostPolicy === "PINNED" ? input.binding.defaultHostSetupId : null);
+  // 未固定/未指定宿主机且明确配置了 push 远端：只在具备该安全远端的就绪检出中选机，
+  // 与保存口径（任一检出具备即可）自洽；没有任何就绪检出具备时保持原选机并按契约报 push_remote_forbidden
+  const explicitPush = input.requestedPushRemoteName ?? input.binding.pushRemoteName ?? null;
+  let selectable = candidates;
+  if (!pinned && explicitPush) {
+    const setupById = new Map(setups.map((s) => [s.id, s]));
+    const capable = candidates.filter((c) => evaluateHostSetupCandidate(c).ready && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
+    if (capable.length) selectable = capable;
+  }
   let selection: HostSelectionResult;
   try {
-    selection = selectHostSetup({ candidates, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
+    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
   } catch (e) {
     if (e instanceof HostSelectionError) throw new OrcaPluginError(409, e.code, e.message);
     throw e;
+  }
+  if (selectable !== candidates) {
+    const kept = new Set(selection.candidates.map((c) => c.setupId));
+    selection = { ...selection, candidates: [...selection.candidates, ...candidates.filter((c) => !kept.has(c.setupId)).map(evaluateHostSetupCandidate)] };
   }
   if (input.requestedHostSetupId && selection.selected.setupId !== input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");

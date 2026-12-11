@@ -2361,4 +2361,167 @@ d.close();`;
     );
   });
 
+  it("reconcile 挂载只认活跃检出：锁内重读后被软移除则删除刚新建的空逻辑项目", async () => {
+    const tag = "interleave";
+    const node = await createNode(tag, true);
+    const { setup } = await createSynthSetup(node.id, tag, "real");
+    const projectIdsBefore = new Set((await db.orcaProject.findMany({ select: { id: true } })).map((p) => p.id));
+
+    // 模拟同连接穿插：分组事务内刚新建项目之后、挂载检出之前，该检出被软移除
+    let fired = false;
+    const proxied = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "$transaction") {
+          return (fn: (tx: unknown) => Promise<unknown>, opts?: unknown) =>
+            (Reflect.get(target, prop) as (f: unknown, o?: unknown) => Promise<unknown>).call(
+              target,
+              (tx: typeof db) =>
+                fn(
+                  new Proxy(tx, {
+                    get(txTarget, txProp, txReceiver) {
+                      if (txProp === "orcaProject") {
+                        return new Proxy(txTarget.orcaProject, {
+                          get(inner, innerProp) {
+                            const orig = Reflect.get(inner, innerProp);
+                            if (innerProp === "create") {
+                              return async (...args: unknown[]) => {
+                                const out = await (orig as (...a: unknown[]) => Promise<unknown>).apply(inner, args);
+                                if (!fired) {
+                                  fired = true;
+                                  await txTarget.orcaHostSetup.update({ where: { id: setup.id }, data: { removedAt: new Date() } });
+                                }
+                                return out;
+                              };
+                            }
+                            return typeof orig === "function" ? (orig as (...a: unknown[]) => unknown).bind(inner) : orig;
+                          },
+                        });
+                      }
+                      return Reflect.get(txTarget, txProp, txReceiver);
+                    },
+                  }),
+                ),
+              opts,
+            );
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await reconcileAndPersistProjects(proxied);
+    assert.ok(fired, "钩子应当触发");
+    const after = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: setup.id } });
+    assert.ok(after.removedAt);
+    assert.equal(after.projectId, null, "已软移除的检出不得被挂载");
+    const created = (await db.orcaProject.findMany({ select: { id: true } })).filter((p) => !projectIdsBefore.has(p.id));
+    assert.deepEqual(created, [], "刚新建的空逻辑项目必须在同一事务内删除");
+  });
+
+  it("ingest 软移除检出走写锁事务，且同步后不产生 0 活跃检出的逻辑项目", async () => {
+    const tag = "ingest-soft";
+    const node = await createNode(tag, true);
+    const payload = {
+      protocolVersion: 3,
+      bridgeVersion: "3.5.0",
+      platform: "darwin",
+      syncedAt: new Date().toISOString(),
+      layer: "inventory",
+      instance: { installationId: `inst-${tag}-${suffix}`, runtimeId: `runtime-${tag}-${suffix}`, name: `Machine-${tag}-${suffix}`, platform: "darwin", agents: [] },
+      complete: { setups: true, worktrees: true, bots: true, items: true, automations: true, workers: true },
+      peers: [], setups: [], worktrees: [], bots: [], automations: [], runs: [], workers: [], sessions: [], usage: [], ports: [],
+    };
+    const first = await ingestBridgeSyncV3(db, node, payload as never, new Date());
+    const setup = await createSetupOnInstance(first.instanceId, tag);
+    await reconcileAndPersistProjects(db);
+    const assigned = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: setup.id } });
+    assert.ok(assigned.projectId, "检出先获得逻辑项目");
+
+    // 根连接上不得直接软移除检出（必须在 withOrcaWriteTransaction 内）
+    let rootSoftRemovals = 0;
+    const proxied = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "orcaHostSetup") {
+          return new Proxy(target.orcaHostSetup, {
+            get(inner, innerProp) {
+              const orig = Reflect.get(inner, innerProp);
+              if (innerProp === "updateMany") {
+                return (args: { data?: { removedAt?: unknown } }) => {
+                  if (args?.data?.removedAt) rootSoftRemovals += 1;
+                  return (orig as (a: unknown) => unknown).call(inner, args);
+                };
+              }
+              return typeof orig === "function" ? (orig as (...a: unknown[]) => unknown).bind(inner) : orig;
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await ingestBridgeSyncV3(proxied, node, payload as never, new Date());
+    assert.equal(rootSoftRemovals, 0, "软移除不得绕过写锁事务");
+    const after = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: setup.id } });
+    assert.ok(after.removedAt, "清单外的检出被软移除");
+    assert.equal(await db.orcaProject.count({ where: { id: assigned.projectId! } }), 0, "失去全部活跃检出且无引用的逻辑项目被清理");
+
+    // 真并发：软移除同步与归并同时进行，新出现的逻辑项目都必须有活跃检出
+    const before = new Set((await db.orcaProject.findMany({ select: { id: true } })).map((p) => p.id));
+    for (let round = 0; round < 4; round++) {
+      await createSetupOnInstance(first.instanceId, `${tag}-r${round}`);
+      await Promise.all([ingestBridgeSyncV3(db, node, payload as never, new Date()), reconcileAndPersistProjects(db)]);
+    }
+    const fresh = await db.orcaProject.findMany({ where: { hostSetups: { none: { removedAt: null } } }, select: { id: true } });
+    assert.deepEqual(fresh.filter((p) => !before.has(p.id)), [], "不产生 0 活跃检出的逻辑项目");
+  });
+
+  it("AUTO 派单：配置 push 远端时稳定选中具备该安全远端的就绪检出", async () => {
+    const tag = "auto-push";
+    const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
+    const nodeA = await createNode(`${tag}-a`, true);
+    const nodeB = await createNode(`${tag}-b`, true);
+    const assets = await createCoreAssets(nodeA.id, tag);
+    // A 稳定顺序在前但缺 fork 远端；B 具备
+    const { instance: instA, setup: lacking } = await createSynthSetup(nodeA.id, `${tag}-a`, "real", op.id);
+    const { instance: instB, setup: capable } = await createSynthSetup(nodeB.id, `${tag}-b`, "real", op.id);
+    const online = { protocolVersion: 3, lastHeartbeatAt: new Date() };
+    await db.orcaInstance.update({ where: { id: instA.id }, data: online });
+    await db.orcaInstance.update({ where: { id: instB.id }, data: online });
+    await db.orcaHostSetup.update({ where: { id: lacking.id }, data: { remotesJson: JSON.stringify([{ name: "origin", url: `https://git.example.com/${tag}/a.git` }]) } });
+    await db.orcaHostSetup.update({
+      where: { id: capable.id },
+      data: { remotesJson: JSON.stringify([{ name: "origin", url: `https://git.example.com/${tag}/a.git` }, { name: "fork", url: `https://git.example.com/${tag}/fork.git` }]) },
+    });
+    const { project } = await createProjectAndTask(tag);
+    await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: assets.repo.id, isPrimary: true, orcaProjectRefId: op.id } });
+    const resolve = (binding: { pushRemoteName: string | null; hostPolicy?: string; defaultHostSetupId?: string | null }, extra: { requestedPushRemoteName?: string } = {}) =>
+      resolveDispatchHostSetup(db, {
+        binding: { hostPolicy: "AUTO", defaultHostSetupId: null, orcaProjectRefId: op.id, ...binding },
+        legacyRepoId: assets.repo.id,
+        baseBranch: "main",
+        ...extra,
+      });
+
+    // 基线：无 push 远端时按稳定顺序选中 A
+    const baseline = await resolve({ pushRemoteName: null });
+    assert.equal(baseline.setup.id, lacking.id);
+
+    // 保存入口放行（B 具备该远端），派单必须稳定选中 B 而不是报 400
+    await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, pushRemoteName: "fork" });
+    for (let i = 0; i < 3; i++) {
+      const resolved = await resolve({ pushRemoteName: "fork" });
+      assert.equal(resolved.setup.id, capable.id);
+      assert.equal(resolved.pushRemoteName, "fork");
+      assert.equal(resolved.options.length, 2, "候选清单仍列出全部检出");
+      assert.ok(resolved.options.every((o) => o.ready), "未选中的就绪检出仍标记为就绪");
+      assert.equal(resolved.selection.candidates.length, 2);
+    }
+    // 派单时临时指定的 push 远端同样参与筛选
+    assert.equal((await resolve({ pushRemoteName: null }, { requestedPushRemoteName: "fork" })).setup.id, capable.id);
+
+    // PINNED 不改派：固定在缺远端的 A 上仍按契约报错
+    await expectPluginError(resolve({ pushRemoteName: "fork", hostPolicy: "PINNED", defaultHostSetupId: lacking.id }), 400, "push_remote_forbidden");
+
+    // 没有任何就绪检出具备该远端（B 离线）时才报 400 push_remote_forbidden
+    await db.orcaInstance.update({ where: { id: instB.id }, data: { lastHeartbeatAt: new Date(Date.now() - 24 * 3600_000) } });
+    await expectPluginError(resolve({ pushRemoteName: "fork" }), 400, "push_remote_forbidden");
+  });
+
 });

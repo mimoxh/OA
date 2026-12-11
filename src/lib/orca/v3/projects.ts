@@ -119,14 +119,23 @@ export async function reconcileAndPersistProjects(client: DbClient) {
           targetId = top[0]?.id ?? null;
         }
       }
+      const createdNow = !targetId;
       if (targetId) await tx.orcaProject.update({ where: { id: targetId }, data });
       else targetId = (await tx.orcaProject.create({ data })).id;
-      claimed.add(targetId);
+      const moved: [string, string][] = [];
       for (const setup of alive) {
         if (setup.projectId === targetId) continue;
-        const res = await tx.orcaHostSetup.updateMany({ where: { id: setup.id }, data: { projectId: targetId } });
-        if (res.count > 0 && setup.projectId) previousToSurvivor.set(setup.projectId, targetId);
+        // 只挂载仍活跃的检出：重读之后被软移除的行不再改挂
+        const res = await tx.orcaHostSetup.updateMany({ where: { id: setup.id, removedAt: null }, data: { projectId: targetId } });
+        if (res.count > 0 && setup.projectId) moved.push([setup.projectId, targetId]);
       }
+      // 本次新建的项目最终没有任何活跃检出：同一事务内删除，绝不留下 0 活跃检出的逻辑项目
+      if (createdNow && (await tx.orcaHostSetup.count({ where: { projectId: targetId, removedAt: null } })) === 0) {
+        await tx.orcaProject.delete({ where: { id: targetId } });
+        return;
+      }
+      for (const [from, to] of moved) previousToSurvivor.set(from, to);
+      claimed.add(targetId);
       projectId = targetId;
     });
     if (projectId) projectIdByKey.set(group.key, projectId);
