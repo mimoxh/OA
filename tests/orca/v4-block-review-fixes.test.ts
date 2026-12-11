@@ -1937,7 +1937,7 @@ describe("[R8 Blocker] 百分号解码迭代到不动点：4 层、5 层乃至�
     }
   });
 
-  it("不含邮箱的多层编码零误伤；超深嵌套有安全上限、耗时受控", () => {
+  it("不含邮箱的多层编码零误伤；超长超深嵌套耗时受控", () => {
     resetSensitiveEmails();
     for (const input of ["hello%20world", "%E4%B8%AD%E6%96%87", "https://example.com/path?q=100%25", layers("hello world", 4), `q=${layers("%", 5)}&p=${layers("/", 4)}`, `仅 ${layers("@", 5)} 单独出现`]) {
       for (const out of outputs(input)) assert.equal(out, input, input.slice(0, 60));
@@ -1948,8 +1948,134 @@ describe("[R8 Blocker] 百分号解码迭代到不动点：4 层、5 层乃至�
       assert.ok(Date.now() - t < 1500, `耗时受控：${s.slice(0, 16)}…（${Date.now() - t}ms）`);
       assert.equal(typeof out, "string");
     }
-    // %25 任意层嵌套（超过迭代上限）仍由「按编码单元一次解到底」的视图命中
+    // %25 任意层嵌套同样整段替换
     assert.equal(redactEmails(`alice%${"25".repeat(60)}40example.invalid`), REDACTED_EMAIL);
+  });
+});
+
+describe("[R9 Blocker] 百分号解码没有轮数上限：33 层、50 层逐字符编码的邮箱迭代到真正的不动点", () => {
+  const outputs = (input: string) => [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)];
+  const decodeOnce = (s: string) => s.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  const roundsToFixedPoint = (s: string) => {
+    let cur = s;
+    let n = 0;
+    for (;;) {
+      const next = decodeOnce(cur);
+      if (next === cur) return n;
+      cur = next;
+      n++;
+    }
+  };
+  /**
+   * 把 ch 逐字符编码成恰好需要 depth 轮严格解码才能还原的串：每层挑当前串里的一个字符（`%` 或十六进制数字，位置伪随机）
+   * 写成 %XX，长度每层只加 2；跳过不增加解码轮数的选择，也不走纯 `%25` 嵌套的捷径。
+   */
+  const deepEncode = (ch: string, depth: number) => {
+    let cur = `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`;
+    let seed = 7;
+    while (roundsToFixedPoint(cur) < depth) {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const i = seed % cur.length;
+      const next = `${cur.slice(0, i)}%${cur.charCodeAt(i).toString(16).toUpperCase().padStart(2, "0")}${cur.slice(i + 1)}`;
+      if (roundsToFixedPoint(next) > roundsToFixedPoint(cur)) cur = next;
+    }
+    return cur;
+  };
+
+  it("33 层、50 层逐字符编码的 URL 查询串邮箱整段替换，任意轮解码后无残留", () => {
+    resetSensitiveEmails();
+    for (const depth of [33, 34, 50]) {
+      const at = deepEncode("@", depth);
+      const dot = deepEncode(".", depth);
+      assert.equal(roundsToFixedPoint(at), depth);
+      assert.equal(/^%(?:25)*40$/.test(at), false, "不是纯 %25 嵌套");
+      let cur = at;
+      for (let i = 0; i < depth; i++) cur = decodeOnce(cur);
+      assert.equal(cur, "@");
+      const cases: [string, string][] = [
+        [`https://x.example.org/r?email=alice${at}example.invalid&n=1`, `https://x.example.org/r?email=${REDACTED_EMAIL}&n=1`],
+        [`https://x.example.org/r?email=alice${at}example${dot}invalid#top`, `https://x.example.org/r?email=${REDACTED_EMAIL}#top`],
+        [`alice${at}example.invalid`, REDACTED_EMAIL],
+        [`联系 bob${at}corp.example 处理`, `联系 ${REDACTED_EMAIL} 处理`],
+      ];
+      for (const [input, expected] of cases) {
+        for (const out of outputs(input)) {
+          assert.equal(out, expected, `${depth} 层：${input.slice(0, 60)}`);
+          let view = out;
+          for (let i = 0; i <= depth + 2; i++) {
+            assert.equal(EMAIL_LIKE.test(view), false, `${depth} 层：第 ${i} 轮解码后残留邮箱`);
+            view = decodeOnce(view);
+          }
+        }
+      }
+      // 不含邮箱的同深度编码零误伤
+      for (const input of [`仅 ${at} 单独出现`, `https://example.com/p?q=${deepEncode(" ", depth)}&r=1`]) {
+        for (const out of outputs(input)) assert.equal(out, input);
+      }
+    }
+  });
+
+  it("超长超深的恶意输入触顶工作量预算时 fail-closed：残余编码串整段替换，不留可继续解码的邮箱，耗时受控", () => {
+    resetSensitiveEmails();
+    // 需要约 1000 轮才能解完的嵌套，每轮都要重新扫描后面 11 万字符的普通编码文本（总工作量约 1 亿字符，远超预算）
+    let deep = "%40";
+    for (let i = 0; i < 2000; i++) deep = i % 2 ? deep.replace("%", "%25") : `%${deep.charCodeAt(1).toString(16)}${deep.slice(0, 1)}${deep.slice(2)}`.replace(/^(%..)(%)/, "$2$1");
+    const input = `alice${deep}example.invalid ${"hello%20world ".repeat(8000)}tail`;
+    const t = Date.now();
+    const out = redactSecrets(input);
+    assert.ok(Date.now() - t < 3000, `耗时受控（${Date.now() - t}ms）`);
+    assert.equal(out.includes("alice"), false, "未收敛的残余编码串整段替换");
+    assert.ok(out.startsWith(REDACTED_EMAIL));
+    assert.ok(out.endsWith("hello%20world tail"), "已收敛的普通编码文本原样保留");
+  });
+});
+
+describe("[R9 误伤修复] ssh URL authority 里带编码的登录名不是编码邮箱", () => {
+  const outputs = (input: string) => [redactSecrets(input), sanitizeOrcaText(input), redactEmails(input)];
+
+  it("ssh:// 与 git+ssh:// 的 userinfo@host 原样保留，仍是可解析地址", () => {
+    resetSensitiveEmails();
+    for (const input of [
+      "ssh://my%20user@git.example.com/org/repo.git",
+      "git+ssh://my%20user@git.example.com/org/repo.git",
+      "ssh://my%2Duser@git.example.com:2222/org/repo.git",
+      "ssh://%6Dy.user@git.example.com/org/repo.git",
+      "ssh://my%2520user@git.example.com/org/repo.git",
+      "git clone ssh://deploy%2Bci@git.example.com/org/repo.git 完成",
+      "remote: ssh://my%20user@git.example.com",
+    ]) {
+      for (const out of outputs(input)) assert.equal(out, input, input);
+    }
+  });
+
+  it("ssh URL 查询串 / 片段里的编码邮箱照常脱敏，authority 不受影响", () => {
+    resetSensitiveEmails();
+    const cases: [string, string][] = [
+      ["ssh://user@host/path?email=alice%40example.com", `ssh://user@host/path?email=${REDACTED_EMAIL}`],
+      ["ssh://my%20user@git.example.com/org/repo.git?email=alice%40example.com&x=1", `ssh://my%20user@git.example.com/org/repo.git?email=${REDACTED_EMAIL}&x=1`],
+      ["ssh://my%20user@git.example.com/org/repo.git#to=alice%2540example%252Ecom", `ssh://my%20user@git.example.com/org/repo.git#to=${REDACTED_EMAIL}`],
+      ["ssh://my%20user@git.example.com/r?to=bob@example.com", `ssh://my%20user@git.example.com/r?to=${REDACTED_EMAIL}`],
+      ["ssh://git.example.com/r?u=my%20user@git.example.com", `ssh://git.example.com/r?u=${REDACTED_EMAIL}`],
+    ];
+    for (const [input, expected] of cases) {
+      for (const out of outputs(input)) assert.equal(out, expected, input);
+    }
+  });
+
+  it("豁免只覆盖 authority 的字面 @：userinfo 里藏的编码邮箱、非 ssh scheme、已登记账号邮箱仍然脱敏", () => {
+    resetSensitiveEmails();
+    for (const out of outputs("ssh://alice%40example.com@git.example.org/repo.git")) {
+      assert.equal(out.includes("alice"), false, out);
+      assert.equal(out.includes(REDACTED_EMAIL), true);
+    }
+    for (const out of outputs("https://x.example.org/r?u=my%2Duser@git.example.com")) assert.equal(out, `https://x.example.org/r?u=${REDACTED_EMAIL}`);
+    for (const out of outputs("notssh://my%2Duser@git.example.com/x")) assert.equal(out.includes("git.example.com"), false, out);
+    registerSensitiveEmails(["real.owner@corp.example"]);
+    try {
+      for (const out of outputs("ssh://real%2Eowner@corp.example/repo.git")) assert.equal(out, `ssh://${REDACTED_EMAIL}/repo.git`);
+    } finally {
+      resetSensitiveEmails();
+    }
   });
 });
 

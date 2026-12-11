@@ -210,6 +210,8 @@ function shouldRedactEmailCandidate(match, domain, offset, whole) {
   // 6. URL 路径段中的 @（不含 ? 查询串与 # 片段），或 URL authority 的 userinfo
   if (URL_PATH_TOKEN_RE.test(token)) return false;
   if (URL_USERINFO_TOKEN_RE.test(token)) return false;
+  // 7. ssh URL authority 里带编码登录名的后半段（`ssh://my%20user@git.example.com/...`）
+  if (SSH_URL_USERINFO_TOKEN_RE.test(token)) return false;
   return true;
 }
 
@@ -218,10 +220,33 @@ const PERCENT_UNIT_RE = /%(?:25)*[0-9A-Fa-f]{2}/g;
 /** 严格单层百分号编码字节：`%XX`。 */
 const PERCENT_BYTE_RE = /%[0-9A-Fa-f]{2}/g;
 /**
- * 严格逐层解码的安全上限：正常情况下解到不动点（某一轮不再有任何 `%XX` 可展开）即停，
- * 该上限只用于给恶意构造的超深嵌套输入封顶（每轮线性，总耗时 ≤ 上限 × 线性）。
+ * 严格逐层解码没有轮数上限：每轮至少展开一个 `%XX`（3 字符缩成 1 字符），长度严格减少，必然在 ≤ length / 2 轮内到达不动点。
+ * 这里只限制总工作量（各轮解码文本长度之和，下限 400 万字符，超长输入按 4 × 长度放宽）：普通长度的字符串无论 33 层、50 层
+ * 都自然解到不动点；只有恶意构造的超长超深输入才会触顶，届时对仍未收敛的残余编码串 fail-closed 整段脱敏。
  */
-const MAX_DECODE_ROUNDS = 32;
+const PERCENT_DECODE_MIN_WORK_BUDGET = 4_000_000;
+/** `ssh://` / `git+ssh://` URL 的 authority（`userinfo@host`，不含路径、`?` 查询串与 `#` 片段）。 */
+const SSH_URL_AUTHORITY_RE = /(?<![A-Za-z0-9+.-])(?:git\+)?ssh:\/\/([^\/?#\s"'`<>]*)/gi;
+/** 原生候选通道：候选位于 ssh URL authority 内（前面只有 scheme 与带编码的 userinfo 前半段）。 */
+const SSH_URL_USERINFO_TOKEN_RE = /^(?:git\+)?ssh:\/\/[^\/?#@]*$/i;
+
+/**
+ * 找出 text 中每个 ssh URL authority 里分隔 userinfo 与 host 的字面 `@` 的位置。
+ * `ssh://my%20user@git.example.com/org/repo.git` 的 `my%20user@git.example.com` 是登录名 + 主机，不是编码邮箱。
+ * @param {string} text
+ * @returns {Set<number>}
+ */
+function sshAuthorityAtPositions(text) {
+  const out = new Set();
+  if (!text.includes("ssh://")) return out;
+  SSH_URL_AUTHORITY_RE.lastIndex = 0;
+  for (let m = SSH_URL_AUTHORITY_RE.exec(text); m; m = SSH_URL_AUTHORITY_RE.exec(text)) {
+    const at = m[1].lastIndexOf("@");
+    if (at >= 0) out.add(m.index + m[0].length - m[1].length + at);
+  }
+  SSH_URL_AUTHORITY_RE.lastIndex = 0;
+  return out;
+}
 
 /**
  * 带源码区间映射的一轮百分号解码：把 text 中每个 unitRe 命中的编码单元解码为一个字符
@@ -264,14 +289,21 @@ export function decodePercentWithSpanMap(text, prev = null, unitRe = PERCENT_BYT
   return { text: out, start, end, enc, units };
 }
 
-/** 在一份解码视图上找邮箱候选：命中且区间内至少一个字符经过百分号解码的，记下其原文区间。 */
-function collectEncodedEmailSpans(view, spans) {
+/**
+ * 在一份解码视图上找邮箱候选：命中且区间内至少一个字符经过百分号解码的，记下其原文区间。
+ * 例外：候选的 `@` 就是 ssh URL authority 里那个字面 `@`（sshAts）时，它是「带编码的登录名 + 主机」，不替换；
+ * 解码后恰为本机已登记账号邮箱的仍然脱敏。
+ */
+function collectEncodedEmailSpans(view, spans, sshAts) {
   EMAIL_CANDIDATE_RE.lastIndex = 0;
   for (let m = EMAIL_CANDIDATE_RE.exec(view.text); m; m = EMAIL_CANDIDATE_RE.exec(view.text)) {
     const to = m.index + m[0].length;
     let encoded = false;
     for (let i = m.index; i < to && !encoded; i++) encoded = view.enc[i];
-    if (encoded) spans.push([view.start[m.index], view.end[to - 1]]);
+    if (!encoded) continue;
+    const at = m.index + m[0].indexOf("@");
+    if (sshAts.size && !view.enc[at] && sshAts.has(view.start[at]) && !knownSensitiveEmails.has(m[0].toLowerCase())) continue;
+    spans.push([view.start[m.index], view.end[to - 1]]);
   }
   EMAIL_CANDIDATE_RE.lastIndex = 0;
 }
@@ -279,25 +311,55 @@ function collectEncodedEmailSpans(view, spans) {
 /**
  * 任意字符、任意层百分号编码的邮箱（`alice%40%65xample%2Einvalid`、双层 `alice%2540%2565xample%252Einvalid`、
  * 连十六进制数字都再编码的 `alice%25%34%30example.invalid` 等）：
- * 1. 严格逐层解码直到不动点（每轮只把 `%XX` 还原一层并合成回到原文的区间映射，某一轮没有任何编码单元可展开即停，
- *    MAX_DECODE_ROUNDS 仅作防 DoS 上限），在每一轮的解码结果上跑通用邮箱候选规则；
+ * 1. 严格逐层解码直到真正的不动点（每轮只把 `%XX` 还原一层并合成回到原文的区间映射，没有任何编码单元可展开才停，
+ *    不设轮数上限），在每一轮的解码结果上跑通用邮箱候选规则；仅当总工作量超出预算（恶意超长超深输入）时，
+ *    把仍含未展开编码单元的原文片段 fail-closed 整段替换；
  * 2. 另按「编码单元」一次解到底（`%25` 任意层嵌套视为同一字符）再跑一遍，覆盖更深的 `%25` 嵌套。
  * 凡命中且区间内至少一个字符经过解码的，无任何豁免把对应的原文区间（重叠则合并）整段替换为 [REDACTED_EMAIL]。
- * 完全未编码的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）。线性时间。
+ * 完全未编码的命中留给后续原生候选通道按上下文判定（SSH / npm / URL 路径豁免不受影响）；
+ * ssh URL authority 里「带编码的登录名 + 主机」不算编码邮箱，其查询串 / 片段里的编码邮箱照常脱敏。
  */
+function hasPercentByte(text) {
+  PERCENT_BYTE_RE.lastIndex = 0;
+  const hit = PERCENT_BYTE_RE.test(text);
+  PERCENT_BYTE_RE.lastIndex = 0;
+  return hit;
+}
+
 function redactPercentEncodedEmails(input) {
   if (!input.includes("%")) return input;
   const spans = [];
+  const sshAts = sshAuthorityAtPositions(input);
+  const budget = Math.max(PERCENT_DECODE_MIN_WORK_BUDGET, input.length * 4);
   let view = null;
-  let rounds = 0;
-  while (rounds++ < MAX_DECODE_ROUNDS) {
-    view = decodePercentWithSpanMap(view ? view.text : input, view);
-    // 不动点：本轮没有任何 %XX 被展开，解码结果与上一轮完全一致
-    if (!view.units) break;
-    collectEncodedEmailSpans(view, spans);
+  let text = input;
+  let work = 0;
+  // 不动点：text 中不再有任何 %XX 可展开。每轮至少展开一个单元、长度严格减少，循环必然终止。
+  while (hasPercentByte(text)) {
+    if (work >= budget) {
+      // 超长超深的恶意输入：不再继续展开，把仍含未展开编码单元的原文片段（按空白分隔的整段）fail-closed 替换
+      PERCENT_BYTE_RE.lastIndex = 0;
+      for (let m = PERCENT_BYTE_RE.exec(text); m; m = PERCENT_BYTE_RE.exec(text)) {
+        let from = view ? view.start[m.index] : m.index;
+        let to = view ? view.end[m.index + 2] : m.index + 3;
+        while (from > 0 && !/\s/.test(input[from - 1])) from--;
+        while (to < input.length && !/\s/.test(input[to])) to++;
+        spans.push([from, to]);
+        // 同一原文片段里的其余残余单元不必重复登记
+        while (PERCENT_BYTE_RE.lastIndex < text.length && (view ? view.start[PERCENT_BYTE_RE.lastIndex] : PERCENT_BYTE_RE.lastIndex) < to) {
+          PERCENT_BYTE_RE.lastIndex++;
+        }
+      }
+      PERCENT_BYTE_RE.lastIndex = 0;
+      break;
+    }
+    work += text.length;
+    view = decodePercentWithSpanMap(text, view);
+    text = view.text;
+    collectEncodedEmailSpans(view, spans, sshAts);
   }
   const collapsed = decodePercentWithSpanMap(input, null, PERCENT_UNIT_RE);
-  if (collapsed.units) collectEncodedEmailSpans(collapsed, spans);
+  if (collapsed.units) collectEncodedEmailSpans(collapsed, spans, sshAts);
   if (!spans.length) return input;
   spans.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
   let out = "";
@@ -315,8 +377,12 @@ function redactPercentEncodedEmails(input) {
 }
 
 function redactEmailCandidates(input) {
-  return redactPercentEncodedEmails(input)
-    .replace(ENCODED_EMAIL_RE, (m) => (m.includes("%") ? REDACTED_EMAIL : m))
+  const decoded = redactPercentEncodedEmails(input);
+  const sshAts = sshAuthorityAtPositions(decoded);
+  return decoded
+    .replace(ENCODED_EMAIL_RE, (m, offset) =>
+      m.includes("%") && !(m.includes("@") && sshAts.has(offset + m.lastIndexOf("@"))) ? REDACTED_EMAIL : m,
+    )
     .replace(EMAIL_CANDIDATE_RE, (m, domain, offset, whole) =>
       shouldRedactEmailCandidate(m, domain, offset, whole) ? REDACTED_EMAIL : m,
     );
