@@ -52,3 +52,14 @@ export function orcaDraftInheritedPushRemote(host: HostOption | null): string | 
 export function orcaDraftPushRemoteOverride(config: Pick<OrcaDraftDispatchConfig, "pushRemoteName">): string | undefined {
   return config.pushRemoteName?.trim() || undefined;
 }
+
+/** 所选检出是否不具备继承的默认 push 远端（不显式改选就会被派单拒绝） */
+export function orcaDraftInheritedPushRemoteMissing(host: HostOption | null): boolean {
+  const inherited = orcaDraftInheritedPushRemote(host);
+  return !!host && !!inherited && host.remotes.length > 0 && !host.remotes.includes(inherited);
+}
+
+/** 推送远端选择器是否展示：有多个远端可选，或唯一远端不是继承的默认远端（必须留出显式改选入口） */
+export function orcaDraftShowsPushRemotePicker(host: HostOption | null): boolean {
+  return !!host && (host.remotes.length > 1 || orcaDraftInheritedPushRemoteMissing(host));
+}

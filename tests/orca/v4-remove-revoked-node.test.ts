@@ -20,7 +20,7 @@ import { OrcaPluginError } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { dispatchTaskToOrca } from "@/lib/orca/task-loop";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
-import { defaultOrcaDraftConfig, orcaDraftChosenHost, orcaDraftInheritedPushRemote, orcaDraftPushRemoteOverride, orcaDraftWithHost } from "@/lib/orca/dispatch-draft";
+import { defaultOrcaDraftConfig, orcaDraftChosenHost, orcaDraftInheritedPushRemote, orcaDraftInheritedPushRemoteMissing, orcaDraftPushRemoteOverride, orcaDraftShowsPushRemotePicker, orcaDraftWithHost } from "@/lib/orca/dispatch-draft";
 import { listV3Bots } from "@/lib/orca/v3/bots-view";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
@@ -2611,11 +2611,42 @@ d.close();`;
     assert.equal(orcaDraftInheritedPushRemote(orcaDraftChosenHost(options, switched.hostSetupId)), "fork");
     assert.equal(orcaDraftWithHost(switched, "auto").hostSetupId, "auto");
 
+    // 手动切到只有 origin 的检出 A：覆盖被清空、继承的 fork 该检出没有，远端选择器必须保持可见
+    const onA = orcaDraftWithHost(draft, setupA.id);
+    const hostA = orcaDraftChosenHost(options, onA.hostSetupId);
+    assert.deepEqual(hostA?.remotes, ["origin"]);
+    assert.equal(orcaDraftPushRemoteOverride(onA), undefined);
+    assert.equal(orcaDraftInheritedPushRemoteMissing(hostA), true);
+    assert.equal(orcaDraftShowsPushRemotePicker(hostA), true);
+    assert.equal(orcaDraftShowsPushRemotePicker(orcaDraftChosenHost(options, "auto")), true, "多远端检出照常展示");
+    assert.equal(orcaDraftInheritedPushRemoteMissing(orcaDraftChosenHost(options, "auto")), false);
+    assert.equal(orcaDraftShowsPushRemotePicker(null), false);
+    taskSeq += 1;
+    const task3 = await db.task.create({ data: { projectId: project.id, no: taskSeq, title: `移除节点测试任务-${tag}-3`, reporterId: adminDbId } });
+    // 不改选直接提交会被拒绝，且不落任何研发流程
+    await expectPluginError(submit(task3.id, onA), 400, "push_remote_forbidden");
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId: task3.id } }), 0);
+    // 用户在选择器里选中 origin：提交带显式覆盖，并在 A 正常排队
+    const pickedOnA = { ...onA, pushRemoteName: "origin" };
+    assert.equal(orcaDraftPushRemoteOverride(pickedOnA), "origin");
+    const queuedOnA = await landed(await submit(task3.id, pickedOnA));
+    assert.equal(queuedOnA.run.targetHostSetupId, setupA.id);
+    assert.equal(queuedOnA.run.targetInstanceId, instA.id);
+    assert.equal(queuedOnA.run.pushRemoteName, "origin");
+    assert.equal(queuedOnA.payload.hostSetupId, setupA.id);
+    assert.equal(queuedOnA.payload.pushRemoteName, "origin");
+    assert.equal(queuedOnA.cmd.targetInstanceId, instA.id);
+    assert.equal(queuedOnA.cmd.nodeId, nodeA.id);
+    assert.equal(queuedOnA.cmd.status, "QUEUED");
+
     // 绑定未配置 push 远端时继承检出自身默认远端
     await updateProjectBindingPolicy(db, admin, { projectId: project.id, repoId: assets.repo.id, pushRemoteName: null });
     const plain = await getProjectOrcaDispatchOptions(db, admin, project.id);
     assert.ok(plain.hostOptions?.length === 2 && plain.hostOptions.every((h) => h.defaultPushRemoteName === "origin"));
     assert.equal(orcaDraftPushRemoteOverride(defaultOrcaDraftConfig(plain)), undefined);
+    // 唯一远端就是继承远端时无需选择器
+    assert.equal(orcaDraftShowsPushRemotePicker(orcaDraftChosenHost(plain, setupA.id)), false);
+    assert.equal(orcaDraftShowsPushRemotePicker(orcaDraftChosenHost(plain, setupB.id)), true);
   });
 
 });

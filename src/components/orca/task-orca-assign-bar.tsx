@@ -17,6 +17,8 @@ import {
   defaultOrcaDraftConfig,
   orcaDraftChosenHost,
   orcaDraftInheritedPushRemote,
+  orcaDraftInheritedPushRemoteMissing,
+  orcaDraftShowsPushRemotePicker,
   orcaDraftWithHost,
   type OrcaDraftDispatchConfig,
 } from "@/lib/orca/dispatch-draft";
@@ -234,7 +236,8 @@ export function TaskOrcaConfigBar({
             {(() => {
               const chosen = orcaDraftChosenHost(options, value.hostSetupId);
               const remotes = chosen?.remotes ?? [];
-              if (remotes.length <= 1) return null;
+              if (!orcaDraftShowsPushRemotePicker(chosen)) return null;
+              const inheritedMissing = orcaDraftInheritedPushRemoteMissing(chosen);
               return (
                 <Field label="推送远端">
                   <Select
@@ -243,7 +246,7 @@ export function TaskOrcaConfigBar({
                     data-orca-config-pushremote
                     onChange={(e) => onChange({ ...value, pushRemoteName: e.target.value || null })}
                   >
-                    <option value="">默认（{orcaDraftInheritedPushRemote(chosen) ?? "origin"}）</option>
+                    <option value="">默认（{orcaDraftInheritedPushRemote(chosen) ?? "origin"}{inheritedMissing ? "，该检出没有此远端" : ""}）</option>
                     {remotes.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}
