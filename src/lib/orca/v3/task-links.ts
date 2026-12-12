@@ -26,7 +26,7 @@ import { sanitizeOrcaText } from "../redact";
 import { canSeeOaProject, canUseBot, cleanRequired, cleanText, resolveV3Access } from "./access";
 import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
-import { maskHiddenTaskAssignees } from "../bot-identity";
+import { loadHiddenBotsById, maskHiddenTaskAssignees, redactBotIdentityText, type HiddenBotIdentity } from "../bot-identity";
 
 export type OrcaTaskLinkSource = "composer" | "task_drawer" | "project_view" | "text_detect" | "run";
 
@@ -426,7 +426,17 @@ export async function listOrcaLinksForTask(
     };
   };
 
-  const sessionVisibility = (
+  // 会话可见不等于其所属私有 Bot 可见：无权 Bot 的会话标题按该 Bot 的全部名称（当前名 + 更名留痕里的历史名称）脱敏
+  const hiddenBotCache = new Map<string, HiddenBotIdentity | null>();
+  const ownSessionTitle = async (s: { title: string; botId: string | null }): Promise<string> => {
+    const title = cleanRequired(s.title);
+    if (!s.botId || access.scope.botIds.has(s.botId)) return title;
+    if (!hiddenBotCache.has(s.botId)) hiddenBotCache.set(s.botId, (await loadHiddenBotsById(client, user, [s.botId])).get(s.botId) ?? null);
+    const hidden = hiddenBotCache.get(s.botId);
+    return hidden ? redactBotIdentityText(title, [hidden], { strict: true }) : title;
+  };
+
+  const sessionVisibility = async (
     botId: string | null,
     s: { id: string; orcaSessionId: string; title: string; state: string; sharedProjectId: string | null; hostId: string; botId: string | null } | null,
   ) => {
@@ -436,7 +446,7 @@ export async function listOrcaLinksForTask(
     if (owned) {
       return {
         sessionId: s.id,
-        sessionTitle: cleanRequired(s.title),
+        sessionTitle: await ownSessionTitle(s),
         sessionState: s.state,
         sessionHref: botId && canUseBot(access, botId) ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
         sessionShared: !!s.sharedProjectId,
@@ -445,7 +455,7 @@ export async function listOrcaLinksForTask(
     if (sharedVisible) {
       return {
         sessionId: s.id,
-        sessionTitle: cleanRequired(s.title),
+        sessionTitle: await ownSessionTitle(s),
         sessionState: s.state,
         sessionHref: `/pms/projects/${s.sharedProjectId}?view=orca&session=${s.id}`,
         sessionShared: true,
@@ -466,7 +476,7 @@ export async function listOrcaLinksForTask(
       (l.botId && l.session?.orcaSessionId ? itemByBotChat.get(`${l.botId}|${l.session.orcaSessionId}`) : null) ??
       null;
     if (resolvedItem) seenItems.add(`${resolvedItem.botId}|${resolvedItem.uid}`);
-    const sv = sessionVisibility(l.botId, l.session);
+    const sv = await sessionVisibility(l.botId, l.session);
     out.push({
       id: l.id,
       source: l.source as OrcaTaskLinkSource,
@@ -496,7 +506,7 @@ export async function listOrcaLinksForTask(
     const dupSession = !!(runSession && seenSessions.has(runSession.id));
     const dupItem = !!(runItem && seenItems.has(`${runItem.botId}|${runItem.uid}`));
     if (!dupSession && !dupItem) {
-      const sv = sessionVisibility(run.assignedBotId, runSession);
+      const sv = await sessionVisibility(run.assignedBotId, runSession);
       out.push({
         id: `run:${run.id}`,
         source: "run",

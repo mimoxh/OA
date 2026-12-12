@@ -13,12 +13,13 @@ import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts, listS
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { claimOrphanBridgeNode, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
-import { convertSessionToTask, replyOrcaBotItem, sendOrcaSessionMessage, submitBotItemDecision } from "@/lib/orca/session-chat";
+import { convertSessionToTask, orcaSessionAudienceIds, replyOrcaBotItem, sendOrcaSessionMessage, submitBotItemDecision } from "@/lib/orca/session-chat";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "@/lib/orca/bridge";
 import { dispatchTaskToOrca, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun } from "@/lib/orca/task-loop";
 import { ensureOrcaBotVirtualUser, getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
@@ -1741,6 +1742,113 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     assert.equal(redactBotIdentityText("请mimo看一下", h), "请Orca Bot看一下", "紧贴中文仍替换");
     assert.equal(redactBotIdentityText("链接 https://x.test/b-mimo/chat", h), "链接 https://x.test//chat", "URL 里的 Bot id 仍抹除");
     assert.deepEqual(redactBotIdentityDeep({ url: "https://github.com/mimoxh/oa", note: "mimo 提交" }, h), { url: "https://github.com/mimoxh/oa", note: "Orca Bot 提交" });
+  });
+
+  it("R10-1/2 Bridge 更名「岚」→「霁」后：任务关联与研发运行对 S/B 不露「岚迭代规划」；planMarkdown 里中文逗号后的 Bot 名照常脱敏、URL 原样保留", async () => {
+    const node = await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: ids.nodeA } });
+    const sync = (botName: string) =>
+      ingestBridgeSyncV3(db, node, inventoryPayload("inst-qa-a", { machine: "OwnerNode", repoKey: "repo-alpha", projectKey: "github:acme/alpha", localPath: "/private/owner-alpha", botKey: "bot-alpha", botName }), new Date());
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    try {
+      await sync("岚");
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { sharedProjectId: null, sharedAt: null, sharedById: null } });
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, ids.project);
+      await sync("霁");
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { title: "岚迭代规划" } });
+
+      const task = await createProjectTask(ownerActor(), "QA R10 更名后的任务关联");
+      const dispatched = await dispatchTaskToOrca(db, ownerActor(), { taskId: task.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false, sourceSessionId: ids.sessionA });
+      await db.taskOrcaRun.update({
+        where: { id: dispatched.runId },
+        data: { planMarkdown: "仓库 https://github.com/mimoxh/oa，由 岚 负责；参考 https://github.com/org/repo，霁 已完成（见 https://github.com/org/repo/pull/1）。" },
+      });
+      await db.orcaTaskLink.create({ data: { taskId: task.id, projectId: ids.project, botId: ids.botA, sessionId: ids.sessionA, source: "task_drawer", createdById: ids.owner } });
+
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const links = await listOrcaLinksForTask(db, actor, task.id);
+        const withSession = links.filter((l) => l.sessionId === ids.sessionA);
+        assert.ok(withSession.length > 0, `${label} 共享会话的任务关联仍可见`);
+        for (const l of withSession) assert.equal(l.sessionTitle, "Orca Bot 迭代规划", `${label} 任务关联标题按历史名称脱敏`);
+        assert.equal(/岚|霁|AlphaBot/.test(JSON.stringify(links)), false, `${label} 任务关联不含新旧名称`);
+        assert.equal(JSON.stringify(links).includes(ids.botA), false, `${label} 任务关联不含 Bot id`);
+
+        const run = await getTaskOrcaRun(db, actor, task.id);
+        assert.ok(run, `${label} 研发运行可见`);
+        assert.equal(run.sourceSessionTitle, "Orca Bot 迭代规划", `${label} 研发运行来源会话标题按历史名称脱敏`);
+        assert.equal(
+          run.planMarkdown,
+          "仓库 https://github.com/mimoxh/oa，由 Orca Bot 负责；参考 https://github.com/org/repo，Orca Bot 已完成（见 https://github.com/org/repo/pull/1）。",
+          `${label} planMarkdown：URL 原样保留，中文逗号后的 Bot 名脱敏`,
+        );
+        assert.equal(/岚|霁|AlphaBot/.test(JSON.stringify(run)), false, `${label} 研发运行不含新旧名称`);
+      }
+      const ownerLinks = await listOrcaLinksForTask(db, ownerActor(), task.id);
+      assert.equal(ownerLinks.some((l) => l.sessionTitle === "岚迭代规划"), true, "所有者看到原文");
+      assert.equal((await getTaskOrcaRun(db, ownerActor(), task.id))?.sourceSessionTitle, "岚迭代规划");
+    } finally {
+      await sync("AlphaBot");
+      await db.auditLog.deleteMany({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ids.botA } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { title: sessionBefore.title, sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+
+    // URL 只吃合法 ASCII URL 字符：中文标点 / 中文 / 括号 / 引号 / 尖括号都是边界
+    const h = [{ botId: "b-lan", name: "岚", virtualUserId: null }];
+    assert.equal(redactBotIdentityText("https://github.com/mimoxh/oa，由 岚 负责", h), "https://github.com/mimoxh/oa，由 Orca Bot 负责");
+    assert.equal(redactBotIdentityText("https://github.com/org/repo，岚 已完成", h), "https://github.com/org/repo，Orca Bot 已完成");
+    for (const sep of ["，", "。", "、", "；", "：", "！", "？", "（", "）", "【", "】", "<", ">", "(", ")", "\""]) {
+      assert.equal(redactBotIdentityText(`https://github.com/org/repo${sep}岚`, h), `https://github.com/org/repo${sep}Orca Bot`, `边界「${sep}」之后的 Bot 名照常脱敏`);
+    }
+    const mimo = [{ botId: "b-mimo", name: "mimo", virtualUserId: null }];
+    assert.equal(redactBotIdentityText("https://github.com/mimoxh/oa，mimo 已完成", mimo), "https://github.com/mimoxh/oa，Orca Bot 已完成");
+    assert.equal(redactBotIdentityText("见 https://github.com/mimo/oa?x=mimo#mimo 与 mimo", mimo), "见 https://github.com/mimo/oa?x=mimo#mimo 与 Orca Bot", "URL 自身仍完整保留");
+  });
+
+  it("R10-3 会话状态广播的接收人：未共享私有会话只发给所有者与 Bot 被授权人，超管 S / 项目成员 B 不在其中", async () => {
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    const strangerRow = await db.user.findUniqueOrThrow({ where: { id: ids.strangerAdmin } });
+    // S 在库里是真正的超级管理员（admin + orca:admin），旧实现会因此收到广播
+    const adminRole = await db.role.create({ data: { key: `qa-r10-admin-${Date.now()}`, name: "qa-r10-admin", permissions: JSON.stringify(["admin", "orca:admin", "orca:view", "pms:view"]), permVersion: 1 } });
+    const audience = async (input: Parameters<typeof orcaSessionAudienceIds>[1]) => (await orcaSessionAudienceIds(db, input)).sort();
+    try {
+      await db.user.update({ where: { id: ids.strangerAdmin }, data: { roleId: adminRole.id } });
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { sharedProjectId: null, sharedAt: null, sharedById: null } });
+
+      assert.deepEqual(await audience({ sessionId: ids.sessionA, sharedProjectId: null }), [ids.owner], "未共享：只有所有者 A");
+      // 调用方传入过期的 sharedProjectId 也不会把项目成员带进来（以库内会话为准）
+      assert.deepEqual(await audience({ sessionId: ids.sessionA, sharedProjectId: ids.project }), [ids.owner]);
+
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.grantee);
+      const granted = await audience({ sessionId: ids.sessionA, sharedProjectId: null });
+      assert.deepEqual(granted, [ids.owner, ids.grantee].sort(), "未共享：所有者 A ∪ 有效 OrcaBotGrant 被授权人");
+      assert.equal(granted.includes(ids.strangerAdmin), false, "无权超管 S 不接收");
+      assert.equal(granted.includes(ids.member), false, "无权成员 B 不接收");
+      // 按工作项 uid / 指令 id 广播（找不到会话行）：只按给出的 Bot 计算；什么都没有则无人接收
+      assert.deepEqual(await audience({ sessionId: "item-bot-alpha", botId: ids.botA }), [ids.owner, ids.grantee].sort());
+      assert.deepEqual(await audience({ sessionId: "qa-r10-unknown" }), []);
+      await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.grantee);
+      assert.deepEqual(await audience({ sessionId: ids.sessionA }), [ids.owner], "撤销授权后不再接收");
+
+      // 已共享：项目成员按项目可见性接收（事件只有会话 id 与状态，不带 botId / botName）
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, ids.project);
+      assert.deepEqual(await audience({ sessionId: ids.sessionA }), [ids.owner, ids.member, ids.strangerAdmin].sort());
+
+      const src = readFileSync(new URL("../../src/lib/orca/session-chat.ts", import.meta.url), "utf8");
+      const fn = src.slice(src.indexOf("async function publishSessionUpdated("), src.indexOf("export async function publishOrcaSessionsClosed"));
+      assert.match(fn, /const userIds = await orcaSessionAudienceIds\(client, \{ sessionId, sharedProjectId, botId: extra\.botId \}\);/, "广播走统一的接收人计算");
+      assert.equal(/"admin"|orca:admin|permissions/.test(src.slice(src.indexOf("export async function orcaSessionAudienceIds("), src.indexOf("export async function publishOrcaSessionsClosed"))), false, "接收人计算不看 admin / orca:admin 权限");
+      assert.equal(/botId|botName/.test(fn.slice(fn.indexOf("const event = {"), fn.indexOf("if (hasRealtimeBuffer())"))), false, "事件体不带 botId / botName");
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId: ids.botA, granteeUserId: ids.grantee } });
+      await db.user.update({ where: { id: ids.strangerAdmin }, data: { roleId: strangerRow.roleId } });
+      await db.role.delete({ where: { id: adminRole.id } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
   });
 });
 

@@ -80,29 +80,55 @@ import {
 } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
 
+/**
+ * `orca.session.updated` 的接收人（v5 严格所有权，admin / orca:admin 不构成接收资格）：
+ * - 会话所在节点的接入人；
+ * - 会话所属 Bot（及调用方显式给出的 Bot）的所有者与有效 OrcaBotGrant 被授权人；
+ * - 会话已共享到项目时，该项目的成员。
+ * 找不到会话（如按工作项 uid / 指令 id 广播）时只按给出的 Bot 计算；两者都没有则无人接收。
+ */
+export async function orcaSessionAudienceIds(
+  client: DbClient,
+  input: { sessionId: string; sharedProjectId?: string | null; botId?: string | null },
+): Promise<string[]> {
+  const session = await client.orcaSession.findUnique({
+    where: { id: input.sessionId },
+    select: { botId: true, sharedProjectId: true, host: { select: { node: { select: { createdById: true } } } } },
+  });
+  const candidates = new Set<string>();
+  if (session?.host.node.createdById) candidates.add(session.host.node.createdById);
+  const botIds = [...new Set([session?.botId, input.botId].filter((x): x is string => !!x))];
+  if (botIds.length) {
+    const bots = await client.orcaBot.findMany({
+      where: { id: { in: botIds } },
+      select: { ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { select: { granteeUserId: true } } },
+    });
+    for (const b of bots) {
+      const owner = b.ownerUserId ?? b.host.node.createdById;
+      if (owner) candidates.add(owner);
+      for (const g of b.grants) candidates.add(g.granteeUserId);
+    }
+  }
+  const sharedProjectId = session ? session.sharedProjectId : input.sharedProjectId ?? null;
+  if (sharedProjectId) {
+    const members = await client.projectMember.findMany({ where: { projectId: sharedProjectId }, select: { userId: true } });
+    for (const m of members) candidates.add(m.userId);
+  }
+  if (!candidates.size) return [];
+  const active = await client.user.findMany({ where: { id: { in: [...candidates] }, active: true, isBot: false }, select: { id: true } });
+  return active.map((u) => u.id);
+}
+
 async function publishSessionUpdated(
   client: DbClient,
   sessionId: string,
   state: string,
   sharedProjectId: string | null,
-  extra: { orcaSessionId?: string | null } = {},
+  extra: { orcaSessionId?: string | null; botId?: string | null } = {},
 ) {
   try {
-    const userIds = new Set<string>();
-    // 通知管理员与（若已共享）该项目成员
-    const admins = await client.user.findMany({
-      where: { active: true, isBot: false },
-      select: { id: true, role: { select: { permissions: true } }, userRoles: { select: { role: { select: { permissions: true } } } } },
-    });
-    for (const u of admins) {
-      const perms = [u.role.permissions, ...u.userRoles.map((r) => r.role.permissions)].join(" ");
-      if (perms.includes('"admin"') || perms.includes('"orca:admin"')) userIds.add(u.id);
-    }
-    if (sharedProjectId) {
-      const members = await client.projectMember.findMany({ where: { projectId: sharedProjectId }, select: { userId: true } });
-      for (const m of members) userIds.add(m.userId);
-    }
-    if (!userIds.size) return;
+    const userIds = await orcaSessionAudienceIds(client, { sessionId, sharedProjectId, botId: extra.botId });
+    if (!userIds.length) return;
     const event = {
       type: "orca.session.updated",
       sessionId,
@@ -110,8 +136,8 @@ async function publishSessionUpdated(
       ...(extra.orcaSessionId ? { orcaSessionId: extra.orcaSessionId } : {}),
       at: new Date().toISOString(),
     };
-    if (hasRealtimeBuffer()) queueEvent([...userIds], event);
-    else await publish([{ userIds: [...userIds], event }]);
+    if (hasRealtimeBuffer()) queueEvent(userIds, event);
+    else await publish([{ userIds, event }]);
   } catch {
     // ignore realtime failure
   }
@@ -1108,7 +1134,7 @@ export async function handleSessionOrItemCommandComplete(
       const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, state: true, sharedProjectId: true } });
       if (s) await publishSessionUpdated(client, s.id, s.state, s.sharedProjectId);
     } else {
-      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "updated", null);
+      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "updated", null, { botId });
     }
     return;
   }
@@ -1332,7 +1358,7 @@ export async function handleSessionOrItemCommandFail(
     if (fallbackSession) {
       await publishSessionUpdated(client, fallbackSession.id, fallbackSession.state, fallbackSession.sharedProjectId);
     } else {
-      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "failed", null);
+      await publishSessionUpdated(client, typeof payload.botItemUid === "string" ? payload.botItemUid : cmd.id, "failed", null, { botId: typeof payload.botId === "string" ? payload.botId : null });
     }
   }
 

@@ -530,11 +530,12 @@ export async function listSessions(
     client.orcaSession.count({ where }),
   ]);
 
-  // 共享会话可见不等于其私有 Bot 可见：无权 Bot 的 id / 名称置空
+  // 共享会话可见不等于其私有 Bot 可见：无权 Bot 的 id / 名称置空，标题 / 摘要按其全部名称（含更名留痕里的历史名称）脱敏
+  const listBotNameHistory = await loadBotNameHistory(client, rows.filter((s) => !!s.botId && !access.scope.botIds.has(s.botId)).map((s) => s.botId));
   return {
     items: rows.map((s) =>
       s.botId && !access.scope.botIds.has(s.botId)
-        ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null }], { strict: true })
+        ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: listBotNameHistory.get(s.botId) ?? [] }], { strict: true })
         : mapSessionSummary(s),
     ),
     total,

@@ -56,7 +56,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { canAccessOrcaBot, loadOwnershipScope } from "./ownership";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, redactBotIdentityDeep } from "./bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
   isSafeGitBranchName,
@@ -290,6 +290,10 @@ export async function getTaskOrcaRun(
   const ownedSource = !!run.sourceSession && (ownership.ownedHostIds.has(run.sourceSession.hostId) || (!!run.sourceSession.botId && ownership.ownedBotIds.has(run.sourceSession.botId)));
   const sourceSessionVisible =
     !!run.sourceSession && (ownedSource || run.sourceSession.sharedProjectId === run.projectId);
+  // 来源会话经项目共享可见，但其所属私有 Bot 未必可见：标题按该 Bot 的全部名称（当前名 + 更名留痕里的历史名称）脱敏
+  const sourceBotHidden = sourceSessionVisible && run.sourceSession?.botId ? (await loadHiddenBotsById(client, user, [run.sourceSession.botId])).get(run.sourceSession.botId) : undefined;
+  const rawSourceTitle = sanitizeOrcaOptional(run.sourceSession?.title ?? null);
+  const sourceSessionTitle = rawSourceTitle && sourceBotHidden ? redactBotIdentityText(rawSourceTitle, [sourceBotHidden], { strict: true }) : rawSourceTitle;
 
   const isAdminViewer = ownership.ownedHostIds.has(run.targetRepo.hostId);
   const dto: TaskOrcaRunDTO = {
@@ -323,7 +327,7 @@ export async function getTaskOrcaRun(
     acceptanceNotes: sanitizeOrcaOptional(run.acceptanceNotes),
     includeDocsAndAttachments: run.includeDocsAndAttachments,
     sourceSessionId: sourceSessionVisible ? run.sourceSessionId : null,
-    sourceSessionTitle: sourceSessionVisible ? sanitizeOrcaOptional(run.sourceSession?.title ?? null) : null,
+    sourceSessionTitle: sourceSessionVisible ? sourceSessionTitle : null,
     status: normalizeRunStatus(run.status),
     statusText: sanitizeOrcaOptional(run.statusText),
     statusUpdatedAt: run.statusUpdatedAt?.toISOString() ?? null,

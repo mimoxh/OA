@@ -97,6 +97,11 @@ export async function loadHiddenBotIdentities(
   return rows.map((r) => ({ ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) }));
 }
 
+/** Bot id → 无权 Bot 身份（含更名留痕里的历史名称）。各出口按会话 / 运行所属 Bot 脱敏时统一走这里，不要自己内联拼名称集合 */
+export async function loadHiddenBotsById(client: DbClient, viewer: { id: string }, botIds: readonly (string | null | undefined)[]): Promise<Map<string, HiddenBotIdentity>> {
+  return new Map((await loadHiddenBotIdentities(client, viewer, { botIds })).map((h) => [h.botId, h]));
+}
+
 /** 虚拟用户 id → 无权 Bot 身份（用于任务负责人 / 评论作者等 User 维度的出口） */
 export async function loadHiddenOrcaVirtualUsers(
   client: DbClient,
@@ -445,11 +450,12 @@ export async function searchAuditForViewer(
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const WORD_CHAR = /[\p{L}\p{N}]/u;
-const URL_SPLIT_RE = /(https?:\/\/[^\s"'<>]+)/gi;
+/** URL 只含合法 ASCII URL 字符：遇到中文、中文标点、空白、括号、引号、尖括号即结束，后面的文字照常脱敏 */
+const URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'*+,;=%]+";
 
 /**
  * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。
- * 非 strict 下 URL（`http(s)://…`）片段不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
+ * 非 strict 下 URL（`http(s)://` 起、只含合法 ASCII URL 字符的片段）不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
  * - 默认：单字名称（如「岚」）只在独立成词时替换（前后不是文字 / 数字），避免把「山岚」这类普通词改坏；
  * - strict：用于「这段内容本身就属于该 Bot」的出口（它自己的会话标题 / 摘要）。名称紧贴中文也替换
  *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字仍只按独立成词处理。
@@ -475,17 +481,15 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
       return `${/^[A-Za-z0-9_]/.test(name) ? "(?<![A-Za-z0-9_])" : ""}${body}${/[A-Za-z0-9_]$/.test(name) ? "(?![A-Za-z0-9_])" : ""}`;
     })
     .join("|");
-  const re = new RegExp(pattern, "giu");
-  const replace = (part: string) =>
-    part.replace(re, (m: string, offset: number, whole: string) => {
-      if (!opts.strict) return HIDDEN_ORCA_BOT_NAME;
-      const prev = whole.slice(0, offset).at(-1) ?? "";
-      const next = whole.slice(offset + m.length)[0] ?? "";
-      return `${WORD_CHAR.test(prev) ? " " : ""}${HIDDEN_ORCA_BOT_NAME}${WORD_CHAR.test(next) ? " " : ""}`;
-    });
-  if (opts.strict) return replace(out);
-  // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字
-  return out.split(URL_SPLIT_RE).map((part, i) => (i % 2 === 1 ? part : replace(part))).join("");
+  const replaced = (m: string, offset: number, whole: string) => {
+    if (!opts.strict) return HIDDEN_ORCA_BOT_NAME;
+    const prev = whole.slice(0, offset).at(-1) ?? "";
+    const next = whole.slice(offset + m.length)[0] ?? "";
+    return `${WORD_CHAR.test(prev) ? " " : ""}${HIDDEN_ORCA_BOT_NAME}${WORD_CHAR.test(next) ? " " : ""}`;
+  };
+  if (opts.strict) return out.replace(new RegExp(pattern, "giu"), replaced);
+  // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字。单趟匹配「URL | 名称」，URL 在前先被吃掉
+  return out.replace(new RegExp(`(${URL_SOURCE})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => (url ? m : replaced(m, offset, whole)));
 }
 
 /** 对整份 DTO 的所有字符串做 redactBotIdentityText（纵深防御：事件标题 / 正文 / payload 里夹带的 Bot 身份） */
