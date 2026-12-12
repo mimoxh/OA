@@ -6,6 +6,7 @@ import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { normalizeChatState, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { opaqueGroupKey } from "@/lib/orca/v3/session-derive";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
@@ -341,7 +342,8 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     chats: {
       home: chatPartitions.home.map(chatRow),
       topics: topicRows.map(chatRow),
-      groups: [...groupsByKey.values()],
+      // 被授权人不是节点接入人：分组键换成不可逆短哈希，不带出 installationId
+      groups: [...groupsByKey.values()].map((g) => (isOwner || !g.groupKey.includes(":group:") ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
       closedTopicCount: chatPartitions.closedTopicCount,
       inactiveTopicCount: chatPartitions.inactiveTopicCount,
       archivedTopicCount: chatPartitions.archivedTopicCount,

@@ -512,6 +512,12 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
     });
     assert.equal(superReply.queued, true);
 
+    // v5 R12：事项与待拍板原文按事项自己的 Bot 鉴权 —— 未获该 Bot 授权时任务侧拿不到事项；授权后 canDecide 仍与后端一致
+    for (const [viewer, taskId] of [[taskCreator, sharedStandaloneTaskId], [standaloneAssignee, sharedStandaloneTaskId], [standaloneCollab, sharedStandaloneTaskId], [scopedOrcaAdmin, visibleProjectTaskId]] as const) {
+      assert.equal((await listOrcaLinksForTask(db, viewer, taskId)).some((l) => l.item), false, "无 Bot 授权：任务关联不带私有事项与拍板原文");
+      await db.orcaBotGrant.create({ data: { botId, granteeUserId: viewer.id, grantedById: superAdmin.id } });
+    }
+
     // 2. 独立任务创建人（普通成员）与独立任务负责人（普通成员）：前后端均允许拍板
     const creatorLinks = await listOrcaLinksForTask(db, taskCreator, sharedStandaloneTaskId);
     assert.equal(creatorLinks[0]?.item?.canDecide, true);
@@ -609,6 +615,7 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       picks: { q_1: ["灰度发布"] },
     });
     assert.equal(scopedAdminHttp403.status, 403, "非 PM/非创建人的 orca:admin 在项目任务 POST item-reply 必须返回 403");
+    await db.orcaBotGrant.deleteMany({ where: { botId, granteeUserId: { in: [taskCreator.id, standaloneAssignee.id, standaloneCollab.id, scopedOrcaAdmin.id] } } });
   });
 
   it("[Major-3] 成员工作台 loadOrcaOverview 对轻量 OrcaTaskLink 返回精确 linkedTask.canDecide", async () => {

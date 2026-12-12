@@ -411,8 +411,10 @@ export async function listOrcaLinksForTask(
     }
   }
 
+  // 事项（标题 / 状态 / 待拍板原文）属于它自己的 Bot：只有该 Bot（it.botId）的所有者或被授权人拿得到。
+  // 任务可见、项目成员身份、对别的 Bot 的授权都不算数；无权时与「没有事项」同形
   const mapItem = (it: (typeof itemRows)[number] | null | undefined): TaskOrcaLinkDTO["item"] => {
-    if (!it) return null;
+    if (!it || !canUseBot(access, it.botId)) return null;
     const statusKey = itemStatusKey(it.status);
     return {
       uid: it.uid,

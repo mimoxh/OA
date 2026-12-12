@@ -480,11 +480,20 @@ export async function searchAuditForViewer(
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+/** URL 里的常规字符（路径 / query / fragment）：中文、中文标点、空白，以及分号、感叹号、星号、单双引号、各类括号、尖括号都是边界 */
+const URL_CHARS = "A-Za-z0-9\\-._~:/?#@$&+=%";
 /**
- * URL 只吃路径 / query / fragment 里的常规字符：遇到中文、中文标点、空白，以及英文逗号、分号、感叹号、星号、
- * 单双引号、各类括号、尖括号这些常见分隔标点即结束，后面的文字照常脱敏
+ * 非 strict 脱敏要跳过的 URL 片段：
+ * - authority 可以是 IPv6 字面量（`http://[2001:db8::1]:8080/x`），方括号只在这里合法；
+ * - 英文逗号只有后面还接着 URL 字符才算 URL 的一部分（`/v1/a,b/items`）。逗号后紧跟某个待脱敏名称、且名称之后不再是
+ *   URL 的延续（`https://example.com/a,SecretBot` 后面是结尾 / 空白 / 标点）时，逗号是句子里的分隔符，URL 到逗号前为止；
+ *   名称之后还有路径延续（`/v1/foo,SecretBot/bar`、`,SecretBot.json`）则仍是 URL。
  */
-const URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#@$&+=%]+";
+function urlSource(names: readonly string[]): string {
+  const sentenceComma = names.length ? `(?!(?:${names.map(escapeRegExp).join("|")})(?![.:~\\-]*[A-Za-z0-9_/?#&=%@+$]))` : "";
+  const rest = `(?:[${URL_CHARS}]|,${sentenceComma}(?=[${URL_CHARS}]))`;
+  return `https?:\\/\\/(?:\\[[0-9A-Fa-f:.]+\\]${rest}*|${rest}+)`;
+}
 
 /**
  * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。
@@ -522,7 +531,7 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
   };
   if (opts.strict) return out.replace(new RegExp(pattern, "giu"), replaced);
   // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字。单趟匹配「URL | 名称」，URL 在前先被吃掉
-  return out.replace(new RegExp(`(${URL_SOURCE})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => (url ? m : replaced(m, offset, whole)));
+  return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => (url ? m : replaced(m, offset, whole)));
 }
 
 /** 对整份 DTO 的所有字符串做 redactBotIdentityText（纵深防御：事件标题 / 正文 / payload 里夹带的 Bot 身份） */

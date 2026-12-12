@@ -473,7 +473,10 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     );
 
     const memberLinks = await listOrcaLinksForTask(db, ordinaryMember, visibleTaskId);
-    const privLink = memberLinks.find((l) => l.item?.uid === linkedItemUid);
+    // v5 R12：事项与待拍板原文属于它自己的 Bot，无 Bot 所有权 / 授权的成员拿不到（与没有事项同形）
+    assert.equal(memberLinks.some((l) => l.item), false);
+    assert.equal(JSON.stringify(memberLinks).includes(linkedItemUid), false);
+    const privLink = memberLinks[0];
     assert.ok(privLink);
     assert.equal(privLink.botId, null, "Round 2：无 Bot 所有权/授权时不得泄露 botId");
     assert.equal(privLink.botName, null, "Round 2：无 Bot 所有权/授权时不得泄露 Bot 名称");

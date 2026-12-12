@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
+import { opaqueGroupKey } from "./v3/session-derive";
 import { arr, itemStatusKey } from "./v3/view-helpers";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
@@ -401,7 +402,8 @@ const SESSION_HOST_KEYS = ["nodeId", "hostId", "hostName", "hostPlatform", "inst
 
 /**
  * 会话所在的外部节点 / 主机元数据只给该节点的接入人（ownedHostIds）。
- * 会话经项目共享或 Bot 授权可读时，项目成员、Bot 被授权人与非所有者超管拿到的 DTO 里这些字段一律置空，hostOnline 不带出，sessionKey 换成 OA 会话 id。
+ * 会话经项目共享或 Bot 授权可读时，项目成员、Bot 被授权人与非所有者超管拿到的 DTO 里这些字段一律置空，hostOnline 不带出，
+ * sessionKey 换成 OA 会话 id，groupKey 换成不可逆短哈希。
  */
 export function hideSessionHostForNonOwner<T extends object>(dto: T, ownsHost: boolean): T {
   if (ownsHost) return dto;
@@ -409,6 +411,8 @@ export function hideSessionHostForNonOwner<T extends object>(dto: T, ownsHost: b
   for (const key of SESSION_HOST_KEYS) if (key in out) out[key] = null;
   // sessionKey = `<hostKey>:<orcaSessionId>`，hostKey 里带节点 id：非接入人只拿 OA 会话 id
   if ("sessionKey" in out) out.sessionKey = typeof out.id === "string" ? out.id : "";
+  // groupKey = `<installationId>:group:…`：换成不可逆短哈希，分组照常、实例 id 不外露
+  if (typeof out.groupKey === "string") out.groupKey = opaqueGroupKey(out.groupKey);
   delete out.hostOnline;
   return out as T;
 }

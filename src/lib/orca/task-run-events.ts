@@ -8,8 +8,43 @@ import { loadHiddenBotIdentitiesForViewers, redactBotIdentityText } from "./bot-
  * 任务运行事件按接收人分桶：任务可见不等于 Bot 可见。statusText 里会带负责 Bot / 会诊 Bot 的名字
  * （「已派单给 X…」「正在等待 @X 回写…」），只有该 Bot 的所有者与 OrcaBotGrant 被授权人收到原文；
  * 其余接收人（普通项目成员、非所有者超管）收到的是换成通用占位后的文本。
- * 涉及的 Bot = 本次运行的负责 Bot + 运行事件里出现过的 Bot + 项目挂载的 Bot。
+ * 涉及的 Bot = 本次运行的负责 Bot + 运行事件里出现过的 Bot + 项目挂载的 Bot
+ * + 来源 / 规划 / 开发 / QA 会话与 Bot 主会话所属的 Bot + 任务关联行（OrcaTaskLink）的 Bot 及其会话所属的 Bot；
+ * 每个 Bot 连同更名留痕里的历史名称一起脱敏。
  */
+export async function taskRunEventBotIds(client: DbClient, taskId: string, projectId: string): Promise<string[]> {
+  const [run, mounted, links] = await Promise.all([
+    client.taskOrcaRun.findUnique({
+      where: { taskId },
+      select: {
+        assignedBotId: true,
+        sourceSessionId: true,
+        planSessionId: true,
+        devSessionId: true,
+        qaSessionId: true,
+        botChatOrcaId: true,
+        events: { where: { actorBotId: { not: null } }, select: { actorBotId: true }, distinct: ["actorBotId"] },
+      },
+    }),
+    client.projectOrcaBot.findMany({ where: { projectId }, select: { botId: true } }),
+    client.orcaTaskLink.findMany({ where: { taskId }, select: { botId: true, session: { select: { botId: true } } } }),
+  ]);
+  const sessionIds = [run?.sourceSessionId, run?.planSessionId, run?.devSessionId, run?.qaSessionId].filter((x): x is string => !!x);
+  const sessionOr = [...(sessionIds.length ? [{ id: { in: sessionIds } }] : []), ...(run?.botChatOrcaId ? [{ orcaSessionId: run.botChatOrcaId }] : [])];
+  const sessions = sessionOr.length ? await client.orcaSession.findMany({ where: { OR: sessionOr, botId: { not: null } }, select: { botId: true } }) : [];
+  return [
+    ...new Set(
+      [
+        run?.assignedBotId,
+        ...(run?.events ?? []).map((e) => e.actorBotId),
+        ...mounted.map((m) => m.botId),
+        ...sessions.map((s) => s.botId),
+        ...links.flatMap((l) => [l.botId, l.session?.botId]),
+      ].filter((x): x is string => !!x),
+    ),
+  ];
+}
+
 export async function buildTaskRunEventBatch(
   client: DbClient,
   taskId: string,
@@ -21,11 +56,7 @@ export async function buildTaskRunEventBatch(
   if (!userIds.length) return [];
   const base = { type: "orca.run.updated", taskId, projectId, status, at: new Date().toISOString() };
   if (!statusText) return [{ userIds, event: { ...base, statusText } }];
-  const [run, mounted] = await Promise.all([
-    client.taskOrcaRun.findUnique({ where: { taskId }, select: { assignedBotId: true, events: { where: { actorBotId: { not: null } }, select: { actorBotId: true }, distinct: ["actorBotId"] } } }),
-    client.projectOrcaBot.findMany({ where: { projectId }, select: { botId: true } }),
-  ]);
-  const hiddenByViewer = await loadHiddenBotIdentitiesForViewers(client, userIds, [run?.assignedBotId, ...(run?.events ?? []).map((e) => e.actorBotId), ...mounted.map((m) => m.botId)]);
+  const hiddenByViewer = await loadHiddenBotIdentitiesForViewers(client, userIds, await taskRunEventBotIds(client, taskId, projectId));
   const buckets = new Map<string, string[]>();
   for (const userId of userIds) {
     const hidden = hiddenByViewer.get(userId) ?? [];

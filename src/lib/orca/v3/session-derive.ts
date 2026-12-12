@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /** Orca v3 会话展示标题、群会话 key 与分支推导（纯函数）。 */
 
 // 与 src/lib/orca/redact.ts 相同的宿主机路径识别范围；这里删除片段而不是替换占位符。
@@ -53,4 +54,12 @@ export function deriveBranch(
   worktree?: { branch?: string | null } | null,
 ): string | null {
   return session.branch ?? worktree?.branch ?? null;
+}
+
+/**
+ * groupKey 形如 `<installationId>:group:…`，内嵌外部实例 id。给非节点接入人的 DTO 一律换成不可逆短哈希：
+ * 同一分组仍得到同一个键（分组 / 去重照常），但拿不到 installationId
+ */
+export function opaqueGroupKey(groupKey: string | null | undefined): string | null {
+  return groupKey ? `grp_${createHash("sha256").update(groupKey).digest("hex").slice(0, 12)}` : null;
 }
