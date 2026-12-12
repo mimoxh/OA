@@ -74,22 +74,30 @@ export function groupKeyInstallationId(groupKey: string | null | undefined): str
 
 /**
  * 必须换成不透明短哈希的 groupKey 集合（按分组整体判定，同组多条会话结论一致）：
- * 组内任一会话的来源实例已失效（stale），或键里内嵌的 installationId 解析不到查看者自有的有效实例
- * （实例已删除 / 已失效 / 属于他人）。不含 installationId 的键只在组内会话来源实例失效时才需要脱敏。
+ * 组内任一会话的来源实例已失效（stale）或不属于查看者、任一会话落在他人主机上，或键里内嵌的 installationId
+ * 解析不到查看者自有的有效实例（实例已删除 / 已失效 / 属于他人）。
+ * rows 必须是分组的完整会话集合（由 loadOpaqueGroupKeys 按键从库里解析），不能是搜索 / 分页 / 折叠过滤后的子集，
+ * 否则同一分组会随过滤条件在原始键与短哈希之间跳变。
  */
 export function groupKeysToOpaque(
-  rows: readonly { groupKey: string | null; instanceId: string | null }[],
+  rows: readonly { groupKey: string | null; instanceId: string | null; hostId?: string | null }[],
   ctx: {
     staleInstanceIds: ReadonlySet<string>;
     /** installationId -> 现存 OrcaInstance.id */
     instanceIdByInstallation: ReadonlyMap<string, string>;
     ownedInstanceIds: ReadonlySet<string>;
+    /** 传入时，落在他人主机上的会话同样让整组脱敏（与会话列表按行所在主机脱敏同口径） */
+    ownedHostIds?: ReadonlySet<string>;
   },
 ): Set<string> {
   const out = new Set<string>();
   for (const row of rows) {
     if (!row.groupKey || out.has(row.groupKey)) continue;
-    if (row.instanceId && ctx.staleInstanceIds.has(row.instanceId)) {
+    if (row.instanceId && (ctx.staleInstanceIds.has(row.instanceId) || !ctx.ownedInstanceIds.has(row.instanceId))) {
+      out.add(row.groupKey);
+      continue;
+    }
+    if (ctx.ownedHostIds && row.hostId && !ctx.ownedHostIds.has(row.hostId)) {
       out.add(row.groupKey);
       continue;
     }

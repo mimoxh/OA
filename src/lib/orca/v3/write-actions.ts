@@ -5,6 +5,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type O
 import { assertOrcaBotAccess, loadOwnershipScope } from "@/lib/orca/ownership";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
+import { canAccessLogicalProject, resolveV3Access } from "./access";
 import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
 import { loadVisibleProjectIdentities } from "./project-identity";
 import { withOrcaTransaction } from "./tx";
@@ -50,8 +51,18 @@ export async function enqueueBotTopic(client: DbClient, user: OrcaActor, botId: 
 
   let logicalProjectName: string | null = null;
   if (v.orcaProjectRefId) {
-    // 手工名，否则由有效（非 stale）检出重算的派生名：失效检出派生的名称不进话题简报
-    logicalProjectName = (await loadVisibleProjectIdentities(client, [v.orcaProjectRefId], null)).get(v.orcaProjectRefId)?.name ?? null;
+    // 引用的逻辑项目必须对调用方可见（自有有效检出 ∪ 绑定到可见 OA 项目，与逻辑项目详情 404 同一判定）；
+    // 同时给了 oaProjectId 时还必须确实绑定到该 OA 项目。无权、不存在与未绑定不可区分：一律 404 + denied 审计，不写任何数据、不下发命令
+    const access = await resolveV3Access(client, user);
+    const visible = canAccessLogicalProject(access, v.orcaProjectRefId);
+    const unbound = visible && !!v.oaProjectId
+      && (await client.projectOrcaBinding.count({ where: { projectId: v.oaProjectId, orcaProjectRefId: v.orcaProjectRefId } })) === 0;
+    if (!visible || unbound) {
+      await recordOrcaDeniedAudit(client, user, "orca_project", v.orcaProjectRefId, unbound ? "越权拦截：发起 Bot 话题时引用了未绑定到所选 OA 项目的逻辑项目" : "越权拦截：发起 Bot 话题时引用了无权访问的逻辑项目");
+      throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+    }
+    // 手工名，否则由调用方可见的有效检出重算的派生名（有自有检出时只取自有检出）：失效检出与他人检出派生的名称不进话题简报
+    logicalProjectName = (await loadVisibleProjectIdentities(client, [v.orcaProjectRefId], access.scope.ownedInstanceIds)).get(v.orcaProjectRefId)?.name ?? null;
   }
 
   const explicitTaskIds = v.taskIds ?? [];

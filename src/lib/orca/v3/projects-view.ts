@@ -2,12 +2,14 @@ import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
-import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
+import { accessibleOrcaProject, canAccessLogicalProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
 import { buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
-import { deriveVisibleProjectIdentity } from "@/lib/orca/v3/project-identity";
+import { deriveVisibleProjectIdentity, memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
+import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
+import { memberSafeRemoteKey, memberSafeWebUrl, stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr, type OrcaScope } from "@/lib/orca/ownership";
 
@@ -21,8 +23,11 @@ async function instanceOnlineMap(client: DbClient, instanceIds: string[]) {
   return { instances, online: new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)])) };
 }
 
-/** 远端摘要只由可见有效检出重算出的 remoteKeys / primaryRemoteKey 生成，绝不读 OrcaProject 行上的聚合快照。 */
-function remoteSummaryFor(identity: { remoteKeys: string[]; primaryRemoteKey: string | null }, setups: { isFork: boolean; forkOfKey: string | null; pushRemoteKey: string | null }[]) {
+/**
+ * 远端摘要只由可见有效检出重算出的 remoteKeys / primaryRemoteKey 生成，绝不读 OrcaProject 行上的聚合快照。
+ * identity 传未脱敏的原始身份（提供方按原始 key 判定）；memberSafe 为真（成员投影，检出都是他人的）时标签一律由脱敏后的 key 生成。
+ */
+function remoteSummaryFor(identity: { remoteKeys: string[]; primaryRemoteKey: string | null }, setups: { isFork: boolean; forkOfKey: string | null; pushRemoteKey: string | null }[], memberSafe: boolean) {
   const anyFork = setups.find((s) => s.isFork);
   return describeRemoteSummary({
     remoteKeys: identity.remoteKeys,
@@ -30,6 +35,16 @@ function remoteSummaryFor(identity: { remoteKeys: string[]; primaryRemoteKey: st
     isFork: !!anyFork?.isFork,
     forkOfKey: anyFork?.forkOfKey ?? null,
     pushRemoteKey: anyFork?.pushRemoteKey ?? null,
+    ...(memberSafe ? { safeKey: memberSafeRemoteKey } : {}),
+  });
+}
+
+/** 成员投影下他人检出的远端条目：内网远端只留名称（url 置空），其余字符串再过一遍内网主机净化。 */
+function memberSafeRemotes(remotes: unknown[]): unknown[] {
+  return remotes.map((r) => {
+    const url = r && typeof r === "object" && typeof (r as { url?: unknown }).url === "string" ? (r as { url: string }).url : null;
+    const key = url ? canonicalRemoteKey(url) : null;
+    return stripInternalHostsDeep(key && memberSafeRemoteKey(key) !== key ? { ...(r as object), url: null } : r);
   });
 }
 
@@ -88,7 +103,9 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
     const visibleSetups = owned ? p.hostSetups.filter((x) => access.scope.ownedInstanceIds.has(x.instanceId)) : p.hostSetups;
     const proj = { ...p, hostSetups: visibleSetups };
     // 名称 / 别名 / 远端只从当前查看者可见的有效检出重算：失效检出与他人检出的远端主机名、仓库名、派生标题都不进 DTO
-    const identity = deriveVisibleProjectIdentity(p, visibleSetups);
+    const rawIdentity = deriveVisibleProjectIdentity(p, visibleSetups);
+    // 成员投影（没有自有检出，身份全由他人检出派生）：他人仍有效检出的内网远端主机同样不外露，原始内网远端只给检出所有者本人
+    const identity = owned ? rawIdentity : memberSafeProjectIdentity(rawIdentity);
     const crossMachine = new Set(visibleSetups.map((s) => s.instanceId)).size > 1;
     const nonArchivedWts = visibleSetups.flatMap((s) => s.worktrees);
     const activeAgentCount = visibleSetups.reduce((count, setup) => count + setup.worktrees.reduce((n, w) => n + arr(w.agentsJson).map(readWorktreeAgent).filter((a) => isActiveAgentState(a?.state) && canProjectSessionSnapshot(agentVisibility, { instanceId: setup.instanceId, orcaSessionId: a?.orcaSessionId }, access.scope.ownedInstanceIds.has(setup.instanceId))).length, 0), 0);
@@ -130,10 +147,10 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
       remoteKeys: identity.remoteKeys,
       primaryRemoteKey: identity.primaryRemoteKey,
       provider: p.provider,
-      webUrl: p.webUrl,
+      webUrl: owned ? p.webUrl : memberSafeWebUrl(p.webUrl),
       category: logicalProjectCategory(p.kind, crossMachine),
       readiness: proj.hostSetups.length ? "ready" : "no_ready_setup",
-      remote: remoteSummaryFor(identity, proj.hostSetups),
+      remote: remoteSummaryFor(rawIdentity, proj.hostSetups, !owned),
       crossMachine,
       setupCount: proj.hostSetups.length,
       worktreeCount: nonArchivedWts.length,
@@ -166,7 +183,11 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   const activeSetups = scopedSetups.filter((s) => !s.removedAt);
   const removedSetups = scopedSetups.filter((s) => !!s.removedAt);
   // 名称 / 别名 / 远端只从当前投影可见的有效检出重算：失效检出与（所有者投影下）他人检出的远端主机名、仓库名、派生标题都不进 DTO
-  const identity = deriveVisibleProjectIdentity(p, activeSetups);
+  const rawIdentity = deriveVisibleProjectIdentity(p, activeSetups);
+  // 成员投影（未按自有实例收窄，检出都是他人的）：远端 key / 远端摘要 / 检出远端条目 / PR 链接里的内网主机一律脱敏；
+  // 原始内网远端只出现在检出所有者本人的投影（ownedInstanceIds 收窄后只剩自有检出）
+  const memberSafe = !opts.ownedInstanceIds;
+  const identity = memberSafe ? memberSafeProjectIdentity(rawIdentity) : rawIdentity;
   const instanceIds = [...new Set(p.hostSetups.map((s) => s.instanceId))];
   const { instances, online } = await instanceOnlineMap(client, instanceIds);
   const crossMachine = new Set(activeSetups.map((s) => s.instanceId)).size > 1;
@@ -254,10 +275,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
       dirExists: s.dirExists,
       removedAt: s.removedAt?.toISOString() ?? null,
       ...(opts.admin ? { localPath: s.localPath } : {}),
-      remotes: stripJsonHostPaths(arr(s.remotesJson)),
+      remotes: memberSafe ? memberSafeRemotes(stripJsonHostPaths(arr(s.remotesJson))) : stripJsonHostPaths(arr(s.remotesJson)),
       pushRemoteName: opts.admin ? s.pushRemoteName : null,
       isFork: s.isFork,
-      pushRemoteKey: s.pushRemoteKey,
+      pushRemoteKey: memberSafe && s.pushRemoteKey ? memberSafeRemoteKey(s.pushRemoteKey) : s.pushRemoteKey,
       unpushedBranches: unpushed,
       compare,
       branches,
@@ -279,6 +300,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
         let linkedIssue: unknown = null;
         try { linkedPr = w.linkedPrJson ? stripJsonHostPaths(JSON.parse(w.linkedPrJson)) : null; } catch { linkedPr = null; }
         try { linkedIssue = w.linkedIssueJson ? stripJsonHostPaths(JSON.parse(w.linkedIssueJson)) : null; } catch { linkedIssue = null; }
+        if (memberSafe) {
+          linkedPr = stripInternalHostsDeep(linkedPr);
+          linkedIssue = stripInternalHostsDeep(linkedIssue);
+        }
         const unpushedSet = new Set(unpushed);
         return {
           workspaceKey: w.workspaceKey, kind: w.kind, name: cleanRequired(w.name), branch: w.branch,
@@ -363,10 +388,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     remoteKeys: identity.remoteKeys,
     primaryRemoteKey: identity.primaryRemoteKey,
     provider: p.provider,
-    webUrl: p.webUrl,
+    webUrl: memberSafe ? memberSafeWebUrl(p.webUrl) : p.webUrl,
     category: logicalProjectCategory(p.kind, crossMachine),
     readiness: activeSetups.length ? "ready" : "no_ready_setup",
-    remote: remoteSummaryFor(identity, activeSetups),
+    remote: remoteSummaryFor(rawIdentity, activeSetups, memberSafe),
     boundProjects: await boundProjectsFor(client, p.id, opts.oaAccess ?? null),
     mergeSource: await mergeSourceFor(client, repoIds, activeSetups.length, crossMachine),
     instancesWithoutCheckout,
@@ -381,8 +406,7 @@ export async function getLogicalProject(client: DbClient, user: OrcaActor, id: s
   await assertOrcaPluginEnabled(client);
   const access = await resolveV3Access(client, user);
   const owned = access.ownedOrcaProjectIds.has(id);
-  const memberVisible = accessibleOrcaProject(access, id);
-  if (!owned && !memberVisible) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
+  if (!canAccessLogicalProject(access, id)) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
   // 所有者：所有者投影且仅含自有实例检出；成员：今日成员投影（admin=false 剥离敏感字段）
   const detail = owned
     ? await buildLogicalProjectDetail(client, id, { admin: true, ownedInstanceIds: access.scope.ownedInstanceIds, oaAccess: access, accessibleBotIds: access.scope.botIds, sessionScope: access.scope, sharedProjectIds: access.projectIds })

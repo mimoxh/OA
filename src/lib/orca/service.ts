@@ -73,9 +73,9 @@ import {
   type WritableSpaceOption,
 } from "./types";
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
-import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
+import { canAccessLogicalProject, canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadStaleInstanceIds } from "./v3/session-link";
-import { deriveVisibleProjectIdentity, loadVisibleProjectIdentities } from "./v3/project-identity";
+import { deriveVisibleProjectIdentity, loadVisibleProjectIdentities, LOGICAL_PROJECT_FALLBACK_NAME } from "./v3/project-identity";
 import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
@@ -808,7 +808,9 @@ export async function getSessionDetail(
       const setup = await client.orcaHostSetup.findUnique({ where: { id: s.hostSetupId }, select: { projectId: true } });
       orcaProjectId = setup?.projectId ?? null;
     }
-    if (orcaProjectId) {
+    // 会话行上存的逻辑项目引用是历史数据（发起话题时写入 / 检出归属）：读时独立复核当前查看者对该逻辑项目的访问权
+    //（自有有效检出 ∪ 绑定到可见 OA 项目），无权时整块不输出——私有名称、id 与绑定项目都不带出
+    if (orcaProjectId && canAccessLogicalProject(oaAccess, orcaProjectId)) {
       const lp = await client.orcaProject.findUnique({ where: { id: orcaProjectId }, select: { id: true } });
       if (lp) {
         const identity = (await loadVisibleProjectIdentities(client, [lp.id], oaAccess.scope.ownedInstanceIds)).get(lp.id);
@@ -819,7 +821,7 @@ export async function getSessionDetail(
         });
         sessionProject = {
           orcaProjectId: lp.id,
-          displayName: sanitizeOrcaText(identity?.displayName ?? ""),
+          displayName: sanitizeOrcaText(identity?.displayName ?? LOGICAL_PROJECT_FALLBACK_NAME),
           boundProjects: bRows.map((b, idx) =>
             canSeeOaProject(oaAccess, b.project.id)
               ? { projectId: b.project.id, code: b.project.code, name: sanitizeOrcaText(b.project.name), restricted: false }
@@ -970,13 +972,19 @@ export async function getProjectOrcaSummary(
     });
   }
 
+  // 绑定逻辑项目的查看者级身份，与逻辑项目详情同一个有效检出范围：查看者有自有有效检出时只由自有检出派生（所有者规则），
+  // 否则取全部有效检出并做内网远端脱敏（成员规则）。下面的逻辑项目投影与已连接清单共用这一份结果
+  const viewerIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), scope.ownedInstanceIds);
+
   // E10：逻辑项目投影（admin/member 同一 builder 两种投影；member 无 localPath/端口/来源链接）
   const logicalProjects: NonNullable<ProjectOrcaSummaryDTO["logicalProjects"]> = [];
   {
     const { buildLogicalProjectDetail } = await import("@/lib/orca/v3/projects-view");
     const refIds = bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x);
     for (const refId of [...new Set(refIds)]) {
-      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds, sessionScope: scope, sharedProjectIds: new Set([projectId]) });
+      // 所有者规则：查看者在该逻辑项目上有自有有效检出时，检出 / 名称 / 远端只取自有实例上的（他人检出的自动名与内网镜像远端不出现）
+      const ownedCheckoutsOnly = viewerIdentities.get(refId)?.owned === true;
+      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, ownedInstanceIds: ownedCheckoutsOnly ? scope.ownedInstanceIds : null, accessibleBotIds: scope.botIds, sessionScope: scope, sharedProjectIds: new Set([projectId]) });
       if (!detail || detail.setups.length === 0) continue;
       const binding = bindings.find((b) => b.orcaProjectRefId === refId);
       logicalProjects.push({
@@ -1034,11 +1042,12 @@ export async function getProjectOrcaSummary(
     }
   }
 
-  // 已连接清单：每条绑定一项；优先逻辑项目名（手工名，否则由有效检出重算的派生名，与上面的成员投影同口径），退回 legacy 仓库名，统一脱敏
-  const connectedIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), null);
+  // 已连接清单：每条绑定一项。逻辑项目绑定用查看者级身份（手工名，否则由查看者可见的有效检出重算的派生名）；
+  // 对查看者没有任何有效检出时给中性占位，绝不回退到 legacy 仓库名（它可能正是失效 / 已移除检出的仓库名）。
+  // 只有没挂逻辑项目的纯 legacy 绑定才用 legacy 仓库名，统一脱敏
   const connected: ProjectOrcaSummaryDTO["connected"] = bindings.map((b) => ({
     orcaProjectId: b.orcaProjectRefId ?? null,
-    name: sanitizeOrcaText((b.orcaProjectRefId ? connectedIdentities.get(b.orcaProjectRefId)?.name : null) || b.repo.displayName).slice(0, 120),
+    name: sanitizeOrcaText(b.orcaProjectRefId ? viewerIdentities.get(b.orcaProjectRefId)?.displayName ?? LOGICAL_PROJECT_FALLBACK_NAME : b.repo.displayName).slice(0, 120),
   }));
 
   // 共享会话所属的无权 Bot：更名留痕里的历史名称一并用于标题 / 摘要脱敏（Bot 更名后旧标题里的旧名同样不外露）

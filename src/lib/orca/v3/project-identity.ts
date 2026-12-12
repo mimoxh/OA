@@ -5,6 +5,7 @@
  * 手工项目名（customName）是用户显式设置的，原样保留。
  */
 import type { DbClient } from "@/lib/db";
+import { memberSafeRemoteKey, redactInternalHosts } from "@/lib/orca/remotes";
 import { describeSetupRemotes } from "./canonical-remote";
 import { describeProjectMembers } from "./reconcile";
 import { loadStaleInstanceIds } from "./session-link";
@@ -77,16 +78,37 @@ export function deriveVisibleProjectIdentity(
 }
 
 /**
- * 批量加载逻辑项目的可见身份。可见集合 = 有效（未移除、非 stale 实例）检出；
- * 传入 ownedInstanceIds 且查看者在该项目上有自有检出时只取自有检出（所有者规则），否则沿用成员口径取全部有效检出。
+ * 成员投影（查看者在该逻辑项目上没有自有有效检出，身份由他人检出派生）：远端 key / 主远端 / 归并 key 里的内网主机
+ * 一律按成员规则脱敏，名称与别名里的内网地址换成占位符。原始内网远端只留给检出所有者本人的投影。
+ */
+export function memberSafeProjectIdentity<T extends VisibleProjectIdentity>(identity: T): T {
+  const unique = (values: string[]) => [...new Set(values)];
+  return {
+    ...identity,
+    displayName: redactInternalHosts(identity.displayName),
+    name: identity.name === null ? null : redactInternalHosts(identity.name),
+    aliases: unique(identity.aliases.map(redactInternalHosts)),
+    remoteKeys: unique(identity.remoteKeys.map(memberSafeRemoteKey)),
+    primaryRemoteKey: identity.primaryRemoteKey === null ? null : memberSafeRemoteKey(identity.primaryRemoteKey),
+    projectKey: memberSafeRemoteKey(identity.projectKey),
+  };
+}
+
+/** 查看者级身份：owned = 查看者在该逻辑项目上有自有有效检出（所有者投影，只由自有检出派生）。 */
+export type ViewerProjectIdentity = VisibleProjectIdentity & { owned: boolean };
+
+/**
+ * 批量加载逻辑项目的查看者级身份，与逻辑项目详情同一个有效检出范围：有效 = 未移除且不在 stale 实例上；
+ * 查看者有自有有效检出时只取自有检出（所有者规则，他人检出的名称 / 远端绝不参与）；
+ * 否则按成员口径取全部有效检出并做内网远端脱敏。没有任何有效检出时名称回落手工名 / 中性占位，绝不读行上的聚合快照。
  */
 export async function loadVisibleProjectIdentities(
   client: DbClient,
   projectIds: readonly (string | null | undefined)[],
-  ownedInstanceIds: ReadonlySet<string> | null,
-): Promise<Map<string, VisibleProjectIdentity>> {
+  ownedInstanceIds: ReadonlySet<string>,
+): Promise<Map<string, ViewerProjectIdentity>> {
   const ids = [...new Set(projectIds.filter((x): x is string => !!x))];
-  const out = new Map<string, VisibleProjectIdentity>();
+  const out = new Map<string, ViewerProjectIdentity>();
   if (!ids.length) return out;
   const projects = await client.orcaProject.findMany({
     where: { id: { in: ids } },
@@ -103,8 +125,8 @@ export async function loadVisibleProjectIdentities(
   const stale = await loadStaleInstanceIds(client, projects.flatMap((p) => p.hostSetups.map((s) => s.instanceId)));
   for (const p of projects) {
     const live = p.hostSetups.filter((s) => !stale.has(s.instanceId));
-    const own = ownedInstanceIds ? live.filter((s) => ownedInstanceIds.has(s.instanceId)) : [];
-    out.set(p.id, deriveVisibleProjectIdentity(p, own.length ? own : live));
+    const own = live.filter((s) => ownedInstanceIds.has(s.instanceId));
+    out.set(p.id, own.length ? { ...deriveVisibleProjectIdentity(p, own), owned: true } : { ...memberSafeProjectIdentity(deriveVisibleProjectIdentity(p, live)), owned: false });
   }
   return out;
 }

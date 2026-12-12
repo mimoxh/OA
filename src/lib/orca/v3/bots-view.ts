@@ -331,8 +331,9 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
-  // 来源实例已失效（节点删除后会话仍留在存活主机上）或不属于查看者的分组键同样脱敏，与会话列表同一判定
-  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, groupRows, workerAccess.scope.ownedInstanceIds);
+  // 来源实例已失效（节点删除后会话仍留在存活主机上）或不属于查看者的分组键同样脱敏，与会话列表同一判定：
+  // 按库里的完整分组解析，折叠掉的关闭会话照样参与，默认视图与展开关闭会话的视图得到同一个键
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, groupRows.map((s) => s.groupKey), workerAccess.scope);
   const chatRow = (s: (typeof botSessions)[number]) => ({
     id: s.id,
     orcaSessionId: s.orcaSessionId,

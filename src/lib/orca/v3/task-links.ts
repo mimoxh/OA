@@ -179,8 +179,9 @@ export async function buildTaskBriefContext(
       select: { orcaProjectRefId: true },
     });
     if (binding?.orcaProjectRefId) {
-      // 手工名，否则由有效（非 stale）检出重算的派生名：失效检出派生的名称不进任务简报
-      const name = (await loadVisibleProjectIdentities(client, [binding.orcaProjectRefId], null)).get(binding.orcaProjectRefId)?.name;
+      // 手工名，否则由调用方可见的有效检出重算的派生名（与逻辑项目详情同一个查看者级检出范围：有自有检出时只取自有检出）：
+      // 失效检出与他人检出派生的名称不进任务简报
+      const name = (await loadVisibleProjectIdentities(client, [binding.orcaProjectRefId], access.scope.ownedInstanceIds)).get(binding.orcaProjectRefId)?.name;
       if (name) logicalProjectName = cleanRequired(name);
     }
   }

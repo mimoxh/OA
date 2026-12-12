@@ -396,11 +396,13 @@ describe("R29 删除前基线：节点 F 存活时其检出仍是有效成员", 
     assert.equal(shared.remoteSummary?.includes(INTRANET_HOST), false, "删除前内网远端主机名应已脱敏");
     assert.equal(shared.remoteSummary?.includes("内网 Git"), true, "删除前卡片应带脱敏后的内网远端标识");
 
-    // 仅项目成员：成员口径下两侧检出都可见，名称与远端含节点 F 一侧
+    // 仅项目成员：成员口径下两侧检出都可见，名称含节点 F 一侧；他人仍有效检出的内网远端只以脱敏形态出现，原始内网主机名不外露
     const memberRow = await listRow(memberActor(), ids.logicalShared);
     assert.equal(memberRow.displayName, names.staleShared);
     assert.equal(memberRow.setupCount, 2);
-    assert.equal(memberRow.remoteKeys.some((k) => k.includes(INTRANET_HOST)), true);
+    assert.equal(memberRow.remoteKeys.some((k) => k.includes(INTRANET_HOST)), false, "成员列表不应包含他人检出的原始内网主机名");
+    assert.deepEqual([...memberRow.remoteKeys].sort(), [`git:内网地址/${names.vaultShared}`, names.sharedKey].sort(), "成员列表只含脱敏后的内网远端 key");
+    assertNoNeedles(memberRow, [INTRANET_HOST, INTRANET_OWNER], "删除前成员列表");
 
     // 自有分支：只由自有检出重算，他人检出（哪怕仍有效）的远端 / 派生名从不出现
     const ownRow = await listRow(viewerActor(), ids.logicalShared);

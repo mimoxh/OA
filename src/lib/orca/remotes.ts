@@ -241,6 +241,18 @@ export function memberRemoteHostLabel(host: string | null | undefined): string |
   return h;
 }
 
+/**
+ * canonical remote key 的成员投影：内网主机的 key 换成 `git:内网地址/<仓库短名>`（不带主机、端口与 owner 路径）；
+ * GitHub / 公网主机的 key 以及不是远端的 key（folder / local-git / split 等）原样返回。幂等。
+ */
+export function memberSafeRemoteKey(key: string): string {
+  // canonical 远端 key 必有 `<host>/<path>`；`git:<installationId>:<repoId>` 这类本地归并 key 没有斜杠，不在此列
+  const m = /^git:([^/]+)\/(.+)$/i.exec(key.trim());
+  if (!m || !isInternalHost(m[1].replace(/:\d+$/, ""))) return key;
+  const short = m[2].split("/").filter(Boolean).pop();
+  return short ? `git:${INTERNAL_HOST_PLACEHOLDER}/${short}` : `git:${INTERNAL_HOST_PLACEHOLDER}`;
+}
+
 /** canonical remote key（github:owner/repo、git:host/owner/repo）-> 成员可见的脱敏仓库简称。 */
 export function memberRemoteKeyLabel(key: string | null | undefined): string | null {
   const raw = (key ?? "").trim();

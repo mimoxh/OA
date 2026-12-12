@@ -124,6 +124,11 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
       data: { code: oaProjectCode, name: `会话联调项目-${suffix}`, ownerId: admin.id },
     });
     oaProjectId = oaProj.id;
+    // 话题同时带 OA 项目与逻辑项目引用时，逻辑项目必须确实绑定到该 OA 项目（v5 P1 QA round 30）
+    const boundSetup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: lp.id, instanceId, removedAt: null, legacyRepoId: { not: null } } });
+    await db.projectOrcaBinding.create({
+      data: { projectId: oaProj.id, repoId: boundSetup.legacyRepoId!, isPrimary: true, targetBranch: "main", orcaProjectRefId: lp.id, createdById: admin.id },
+    });
     const task = await db.task.create({
       data: { projectId: oaProj.id, no: 18, title: "打通三栏会话工作区", status: "IN_PROGRESS", priority: "HIGH", reporterId: admin.id },
     });

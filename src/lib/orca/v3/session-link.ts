@@ -63,25 +63,29 @@ export async function dropStaleInstanceRows<T extends { instanceId: string | nul
 
 /**
  * 群会话 groupKey（`<installationId>:group:…`）的对外形态：返回必须换成不透明短哈希的 groupKey 集合。
- * 来源实例失效（会话行的 instanceId 或键里内嵌的 installationId 指向 stale / 已删除实例）或不属于查看者时一律脱敏，
- * 原始 installationId 只留给仍然有效的自有实例；判定以分组为单位，同组会话得到同一个键。
+ * 判定以完整分组为单位：按候选键从库里取出该键下的全部会话行（不受调用方的搜索词、分页、去重、折叠关闭会话等过滤影响），
+ * 组内任一会话的来源实例失效 / 不属于查看者、任一会话落在他人主机上，或键里内嵌的 installationId 解析不到查看者自有的有效实例时整组脱敏。
+ * 因此同一分组在未筛选列表、搜索结果、任意分页、默认与展开关闭会话的 Bot 详情里得到的都是同一个键。
  */
 export async function loadOpaqueGroupKeys(
   client: DbClient,
-  rows: readonly { groupKey: string | null; instanceId: string | null }[],
-  ownedInstanceIds: ReadonlySet<string>,
+  groupKeys: readonly (string | null | undefined)[],
+  scope: { ownedInstanceIds: ReadonlySet<string>; ownedHostIds: ReadonlySet<string> },
 ): Promise<Set<string>> {
-  const grouped = rows.filter((r) => !!r.groupKey);
-  if (!grouped.length) return new Set();
-  const installationIds = [...new Set(grouped.map((r) => groupKeyInstallationId(r.groupKey)).filter((x): x is string => !!x))];
+  const keys = [...new Set(groupKeys.filter((k): k is string => !!k))];
+  if (!keys.length) return new Set();
+  const members = await client.orcaSession.findMany({ where: { groupKey: { in: keys } }, select: { groupKey: true, instanceId: true, hostId: true } });
+  const installationIds = [...new Set(keys.map((k) => groupKeyInstallationId(k)).filter((x): x is string => !!x))];
   const instances = installationIds.length
     ? await client.orcaInstance.findMany({ where: { installationId: { in: installationIds } }, select: { id: true, installationId: true } })
     : [];
-  const staleInstanceIds = await loadStaleInstanceIds(client, [...grouped.map((r) => r.instanceId), ...instances.map((i) => i.id)]);
-  return groupKeysToOpaque(grouped, {
+  const staleInstanceIds = await loadStaleInstanceIds(client, [...members.map((r) => r.instanceId), ...instances.map((i) => i.id)]);
+  // 候选键自身也参与判定：即便键下没有任何带来源实例的会话行，内嵌 installationId 仍须解析到自有有效实例
+  return groupKeysToOpaque([...members, ...keys.map((groupKey) => ({ groupKey, instanceId: null, hostId: null }))], {
     staleInstanceIds,
     instanceIdByInstallation: new Map(instances.map((i) => [i.installationId, i.id])),
-    ownedInstanceIds,
+    ownedInstanceIds: scope.ownedInstanceIds,
+    ownedHostIds: scope.ownedHostIds,
   });
 }
 

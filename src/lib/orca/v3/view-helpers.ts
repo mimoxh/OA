@@ -103,17 +103,20 @@ export function describeRemoteSummary(input: {
   isFork: boolean;
   forkOfKey: string | null;
   pushRemoteKey: string | null;
+  /** 成员投影：标签由脱敏后的 key 生成（内网主机不进标签）；提供方仍按原始 key 判定，只是平台名 */
+  safeKey?: (key: string) => string;
 }): RemoteSummaryDTO {
   const keys = input.remoteKeys;
   const primaryKey = input.primaryKey ?? keys[0] ?? null;
   if (!primaryKey) return { primary: null, mirrors: [], fork: null, summary: "无远端" };
-  const primary = { provider: providerLabelOf(primaryKey), label: keyLabel(primaryKey) };
-  const mirrors = keys.filter((k) => k !== primaryKey).map((k) => ({ provider: providerLabelOf(k), label: keyLabel(k) }));
+  const label = (key: string) => keyLabel(input.safeKey ? input.safeKey(key) : key);
+  const primary = { provider: providerLabelOf(primaryKey), label: label(primaryKey) };
+  const mirrors = keys.filter((k) => k !== primaryKey).map((k) => ({ provider: providerLabelOf(k), label: label(k) }));
   let summary = `主远端 ${primary.provider}`;
   if (mirrors.length) summary += ` · 镜像 ${mirrors.map((m) => m.provider).join("、")}`;
   let fork: RemoteSummaryDTO["fork"] = null;
   if (input.isFork && input.forkOfKey) {
-    fork = { forkOf: keyLabel(input.forkOfKey), pushTo: input.pushRemoteKey ? keyLabel(input.pushRemoteKey) : keyLabel(primaryKey) };
+    fork = { forkOf: label(input.forkOfKey), pushTo: input.pushRemoteKey ? label(input.pushRemoteKey) : label(primaryKey) };
     summary = `Fork 自 ${fork.forkOf} · 推送到 ${fork.pushTo}`;
   }
   return { primary, mirrors, fork, summary };

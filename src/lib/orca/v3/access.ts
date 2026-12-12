@@ -89,6 +89,14 @@ export function accessibleOrcaProject(access: V3Access, orcaProjectId: string | 
   return !!orcaProjectId && access.orcaProjectIds.has(orcaProjectId);
 }
 
+/**
+ * 逻辑项目对当前用户是否可见：自有有效检出所有权 ∪ 绑定到当前用户可见的 OA 项目（成员规则）。
+ * 逻辑项目详情 404、Bot 话题引用校验与会话详情的历史引用复核共用这一个判定。
+ */
+export function canAccessLogicalProject(access: V3Access, orcaProjectId: string | null | undefined): boolean {
+  return ownsOrcaProject(access, orcaProjectId) || accessibleOrcaProject(access, orcaProjectId);
+}
+
 export function accessibleOaProject(access: V3Access, projectId: string | null | undefined): boolean {
   return !!projectId && access.projectIds.has(projectId);
 }

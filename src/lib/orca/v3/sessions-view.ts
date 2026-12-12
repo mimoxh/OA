@@ -115,8 +115,9 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const setupById = new Map(setups.map((s)=>[s.id,s]));
   // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
   const projectIdentities = await loadVisibleProjectIdentities(client, setups.map((s) => s.projectId), access.scope.ownedInstanceIds);
-  // 群会话来源实例已失效（节点删除）或不属于查看者时，groupKey 换成不透明短哈希；按分组整体判定，同组会话的键保持一致
-  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, [...unique.values()], access.scope.ownedInstanceIds);
+  // 群会话来源实例已失效（节点删除）或不属于查看者时，groupKey 换成不透明短哈希；按库里的完整分组判定（与搜索词 / 分页 / 去重无关），
+  // 同一分组在任何筛选条件下得到的都是同一个键
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, page.map((r) => r.groupKey), access.scope);
   const pageInstanceIds = [...new Set(page.map((r) => r.instanceId).filter((x): x is string => !!x))];
   const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
   // stale 实例（节点 / 主机已删除）的 id / 名称不进会话列表
