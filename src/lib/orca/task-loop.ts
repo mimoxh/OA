@@ -27,7 +27,7 @@ import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
-import { canAssignTaskAssignee } from "@/lib/pms/access";
+import { canAssignTaskAssignee, canViewProject } from "@/lib/pms/access";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
@@ -45,7 +45,9 @@ import {
   assertCanApproveOrMergeOrcaTask,
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
+  assertOrcaTaskAccess,
   canApproveOrMergeOrcaTask,
+  findOrcaTaskAccessDenial,
   hasOrcaDispatch,
   hasOrcaView,
   hasPmsView,
@@ -282,11 +284,12 @@ export async function getTaskOrcaRun(
     if (item) {
       const wRefs = item.links.map((l) => l.ref);
       const wRowsAll = wRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: wRefs } } }) : [];
-      // Fail-closed：orcaSessionId 为空、会话未入库或挂在无权 Bot 会话上的 Worker 整条隐藏（dispatchId / 标题 / 状态一律不进 DTO）；
-      // 会话存在性与权限由同一次查询判定，不留并发同步窗口
+      // Fail-closed：orcaSessionId 为空、会话未入库、挂在无权 Bot 会话上，或挂在他人节点未共享的无 Bot 会话上的 Worker 整条隐藏
+      // （dispatchId / 标题 / 状态一律不进 DTO）；会话存在性与权限由同一次查询判定，不留并发同步窗口。
+      // 项目共享只认当前用户确有访问权的运行所属项目（pms:view 与 PMS 启用已在入口校验）
       const hiddenItemWorkerIds = await loadFailClosedHiddenWorkerDispatchIds(client, wRowsAll, {
         userId: user.id,
-        sharedProjectIds: new Set([run.projectId]),
+        sharedProjectIds: new Set((await canViewProject(user, run.projectId, client)) ? [run.projectId] : []),
       });
       const wRows = wRowsAll.filter((w) => !hiddenItemWorkerIds.has(w.dispatchId));
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
@@ -661,6 +664,31 @@ function assertCheckpointCurrentRound(checkpoint: Record<string, unknown> | null
 
 export type DispatchTaskToOrcaInput = z.input<typeof dispatchTaskSchema>;
 
+/**
+ * 派单 / 会诊写锁事务内的入口基础权限复查，必须传入 reloadFreshUserForTx 重新加载的用户。
+ * 与写锁前的入口守卫（requireOrcaRouteUser("dispatch") + assertOrcaTaskAccess）逐项同义：
+ * 插件启用 → orca:dispatch → PMS 应用启用 → pms:view + Orca 任务权限 → 任务在其项目数据范围内可见。
+ * 事务内写的拒绝审计会随回滚丢失，拒绝时把审计文案交给 onDenied，由调用方在事务回滚后补写。
+ */
+async function assertDispatchEntryInTx(
+  tx: DbClient,
+  freshUser: OrcaActor,
+  taskId: string,
+  actionName: string,
+  onDenied: (auditDetail: string) => void,
+): Promise<void> {
+  await assertOrcaPluginEnabled(tx);
+  if (!hasOrcaDispatch(freshUser)) {
+    onDenied(`越权访问被拦截：缺少 orca:dispatch（${actionName}）`);
+    throw new OrcaPluginError(403, "forbidden", "没有调用与派单 Orca 研发 Bot 的权限（需要 orca:dispatch）");
+  }
+  const denial = await findOrcaTaskAccessDenial(tx, freshUser, taskId, actionName);
+  if (denial) {
+    onDenied(denial.auditDetail);
+    throw denial.error;
+  }
+}
+
 export async function dispatchTaskToOrca(
   client: DbClient,
   user: OrcaActor,
@@ -675,6 +703,7 @@ export async function dispatchTaskToOrca(
     throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "派单参数不正确");
   }
   const v = parsed.data;
+  await assertOrcaTaskAccess(client, user, v.taskId, `dispatch_task:${v.taskId}`);
 
   const task = await client.task.findUnique({
     where: { id: v.taskId },
@@ -841,8 +870,9 @@ export async function dispatchTaskToOrca(
     validSourceSessionId = ss.id;
   }
 
-  const virtualUser = await ensureOrcaBotVirtualUser(client, bot);
-  if (!(await canAssignTaskAssignee(user, task.projectId, client)) && task.assigneeId !== virtualUser.userId) {
+  // 虚拟执行者只在写锁内全部鉴权通过之后才懒创建 / 同步；写锁外只读已有绑定做快速失败，被拒绝的派单不留下任何虚拟用户写入
+  const existingVirtualUser = await client.orcaBotVirtualUser.findUnique({ where: { botId: bot.id }, select: { userId: true } });
+  if (!(await canAssignTaskAssignee(user, task.projectId, client)) && (!existingVirtualUser || task.assigneeId !== existingVirtualUser.userId)) {
     await recordOrcaDeniedAudit(client, user, "task", task.id, `越权拦截：非项目管理者尝试经 Orca 派单变更任务负责人（taskId: ${task.id}）`);
     throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
   }
@@ -855,8 +885,9 @@ export async function dispatchTaskToOrca(
       : `已派单给 ${bot.name}（免确认直通模式），排队等待拉起开发 Worker…`
     : "已配置 Orca 研发参数，等待手动触发";
 
-  // 写锁外的校验只是快速失败：操作者权限、任务派单权与所选 Bot（含 BOT_LED lead Bot）的访问权必须在写锁事务内用最新数据复查，
-  // 进入写锁前已被撤权 / 降级 / 停用的派单一律 403，0 写入运行、0 入队指令
+  // 写锁外的校验只是快速失败：操作者的全部入口权限（orca:dispatch、pms:view、PMS 启用、任务可见）、任务派单权与所选 Bot
+  // （含 BOT_LED lead Bot）的访问权必须在写锁事务内用最新数据复查，进入写锁前已被撤权 / 降级 / 停用的派单一律 403，
+  // 0 写入运行、0 入队指令、0 虚拟执行者写入（仅事务外补写拒绝审计）
   const needsApprovalRight = executionMode === "DIRECT_DEVELOP"
     || (!!existingRun && normalizeRunStatus(existingRun.status) === "MERGED" && !!v.allowRestartAfterMerged);
   const dispatchBotIds = [...new Set([chosenProjectBot.botId, bot.id])];
@@ -867,15 +898,11 @@ export async function dispatchTaskToOrca(
     deniedAudit = auditDetail;
     return new OrcaPluginError(403, code, message);
   };
-  const { saved: run, queuedCommandId: commandId } = await runSqliteImmediateTx(client, async (tx) => {
+  const { saved: run, queuedCommandId: commandId, virtualUserId } = await runSqliteImmediateTx(client, async (tx) => {
     const freshUser = await reloadFreshUserForTx(tx, user);
-    if (!hasOrcaDispatch(freshUser)) {
-      throw denyInTx(`越权访问被拦截：缺少 orca:dispatch（dispatch_task:${task.id}）`, "forbidden", "没有调用与派单 Orca 研发 Bot 的权限（需要 orca:dispatch）");
-    }
+    await assertDispatchEntryInTx(tx, freshUser, task.id, `dispatch_task:${task.id}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
-    if (!freshTask || !(await canViewTask(tx, freshUser, freshTask.id))) {
-      throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
-    }
+    if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
     if (freshTask.projectId !== task.projectId) throw runRoundConflictError();
     if (!(await canEditTask(tx, freshUser, freshTask))) {
       throw denyInTx(`越权拦截：派单提交前已失去任务编辑权限（taskId: ${task.id}）`, "forbidden", "没有编辑该任务的权限，无法派单给 Orca");
@@ -887,7 +914,8 @@ export async function dispatchTaskToOrca(
         APPROVAL_DENIED_TEXT,
       );
     }
-    if (!(await canAssignTaskAssignee(freshUser, task.projectId!, tx)) && freshTask.assigneeId !== virtualUser.userId) {
+    const freshVirtualUser = await tx.orcaBotVirtualUser.findUnique({ where: { botId: bot.id }, select: { userId: true } });
+    if (!(await canAssignTaskAssignee(freshUser, task.projectId!, tx)) && (!freshVirtualUser || freshTask.assigneeId !== freshVirtualUser.userId)) {
       throw denyInTx(`越权拦截：非项目管理者尝试经 Orca 派单变更任务负责人（taskId: ${task.id}）`, "forbidden", "仅项目管理者可安排任务负责人");
     }
     for (const botId of dispatchBotIds) {
@@ -909,6 +937,8 @@ export async function dispatchTaskToOrca(
     if ((!existingRun && freshExistingRun) || (existingRun && (!freshExistingRun || freshExistingRun.status !== existingRun.status))) {
       throw runRoundConflictError();
     }
+    // 权限、Bot 授权与轮次复查全部通过之后才懒创建 / 同步虚拟执行者：此前任何拒绝都不产生虚拟用户或绑定写入
+    const virtualUser = await ensureOrcaBotVirtualUser(tx, bot);
     const roundEventPayload = {
       roundStart: true,
       workMode,
@@ -1049,7 +1079,7 @@ export async function dispatchTaskToOrca(
       });
       queuedCommandId = cmd.id;
     }
-    return { saved, queuedCommandId };
+    return { saved, queuedCommandId, virtualUserId: virtualUser.userId };
   }, RECEIPT_TX_OPTIONS).catch(async (err) => {
     if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, deniedAudit);
     throw err;
@@ -1067,7 +1097,7 @@ export async function dispatchTaskToOrca(
   await queueTaskChanged(client, [task.id]);
   await publishTaskRunEvent(client, task.id, task.projectId, nextStatus, statusText);
 
-  return { runId: run.id, commandId, status: nextStatus, virtualUserId: virtualUser.userId };
+  return { runId: run.id, commandId, status: nextStatus, virtualUserId };
 }
 
 /**
@@ -1658,6 +1688,7 @@ export async function requestBotConsult(
 
   const parsed = consultBotSchema.safeParse(rawInput);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "会诊参数不正确");
+  await assertOrcaTaskAccess(client, user, taskId, `bot_consult:${taskId}`);
 
   const task = await client.task.findUnique({
     where: { id: taskId },
@@ -1701,7 +1732,7 @@ export async function requestBotConsult(
   }
 
   const cleanPrompt = sanitizeOrcaText(parsed.data.prompt);
-  // 以上只是快速失败。权限复查、Bot 访问权复查、运行读取 / 首次 DRAFT 创建、会诊事件与会诊指令入队全部在同一个写锁事务内完成：
+  // 以上只是快速失败。入口权限（orca:dispatch、pms:view、PMS 启用、任务可见）复查、Bot 访问权复查、运行读取 / 首次 DRAFT 创建、会诊事件与会诊指令入队全部在同一个写锁事务内完成：
   // 并发中止要么整体先于会诊（409，0 指令入队），要么整体在其之后；入队失败或撤权时首次创建的 DRAFT 一并回滚
   await opts.beforeCommit?.();
   const wakes: (() => Promise<boolean>)[] = [];
@@ -1712,13 +1743,9 @@ export async function requestBotConsult(
   };
   const { cmd, run, botName } = await runSqliteImmediateTx(client, async (tx) => {
     const freshUser = await reloadFreshUserForTx(tx, user);
-    if (!hasOrcaDispatch(freshUser)) {
-      throw denyInTx(`越权访问被拦截：缺少 orca:dispatch（bot_consult:${taskId}）`, "forbidden", "没有调用与派单 Orca 研发 Bot 的权限（需要 orca:dispatch）");
-    }
+    await assertDispatchEntryInTx(tx, freshUser, task.id, `bot_consult:${taskId}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
-    if (!freshTask || !(await canViewTask(tx, freshUser, freshTask.id))) {
-      throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
-    }
+    if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
     if (!(await canEditTask(tx, freshUser, freshTask))) {
       throw denyInTx(`越权拦截：会诊提交前已失去任务编辑权限（taskId: ${task.id}）`, "forbidden", "没有编辑该任务的权限，无法呼叫专职 Bot 会诊");
     }
@@ -2192,8 +2219,10 @@ export async function cancelOrcaRun(
         throw new OrcaPluginError(409, "already_merged", "该任务 PR 已合并完成，无法中止");
       }
 
+      // 清理是终态下的收尾动作，不随中止作废：同轮已排队 / 已认领的清理指令保留原状态，其回执照常结算 worktreeCleaned
+      // （回执只写清理标记，不改运行状态）；跨轮次仍由 roundToken 守卫拦截
       await tx.orcaCommand.updateMany({
-        where: { taskId: task.id, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } },
+        where: { taskId: task.id, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] }, commandType: { not: "task.cleanup_worktree" } },
         data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "操作者手动中止" },
       });
 

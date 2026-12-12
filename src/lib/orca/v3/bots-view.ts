@@ -225,7 +225,8 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   // 关联到无权 Bot 会话的 Worker 整条隐藏：不进 workerByDispatch，其事项链接也整条丢弃，
   // 因为链接自身的 title 就是 Worker 标题的拷贝，保留即泄漏
   const workerAccess = await resolveV3Access(client, user);
-  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、带有 orcaSessionId、其会话已入库、且通过私有 Bot 会话访问校验」时才输出。
+  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、带有 orcaSessionId、其会话已入库、且通过会话访问校验」时才输出：
+  // Bot 会话按 Bot 访问权，无 Bot 会话按主机节点所有权，否则须已共享到当前用户可见的项目（与会话详情同一判定）。
   // 会话的存在性与权限由同一次查询判定；Worker 行未同步、orcaSessionId 为空或会话行未同步时无法验证归属，
   // 链接（含标题拷贝与 dispatchId）一律隐藏
   const hiddenWorkerDispatchIds = await loadFailClosedHiddenWorkerDispatchIds(client, workerRows, {

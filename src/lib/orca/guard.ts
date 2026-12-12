@@ -237,18 +237,42 @@ export async function assertOrcaMemberView(client: DbClient, user: OrcaActor, re
  * 不可见一律 404（不泄露任务是否存在），PMS 停用为 403。
  */
 export async function assertOrcaTaskAccess(client: DbClient, user: OrcaActor, taskId: string, actionName: string): Promise<void> {
+  const denial = await findOrcaTaskAccessDenial(client, user, taskId, actionName);
+  if (!denial) return;
+  await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, denial.auditDetail);
+  throw denial.error;
+}
+
+/**
+ * assertOrcaTaskAccess 的无副作用版本：只判定，不写审计、不抛错；通过时返回 null。
+ * 写锁事务内的入口权限复查用它（传入 reloadFreshUserForTx 重新加载的用户）：事务内写的拒绝审计会随回滚丢失，
+ * 调用方应在事务回滚后用 auditDetail 补写。
+ */
+export async function findOrcaTaskAccessDenial(
+  client: DbClient,
+  user: OrcaActor,
+  taskId: string,
+  actionName: string,
+): Promise<{ error: OrcaPluginError; auditDetail: string } | null> {
   if (!(await isPmsAppEnabled(client))) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：PMS 应用已停用时尝试执行 ${actionName}`);
-    throw new OrcaPluginError(403, "forbidden", "PMS 应用已停用，无法操作任务研发流程");
+    return {
+      error: new OrcaPluginError(403, "forbidden", "PMS 应用已停用，无法操作任务研发流程"),
+      auditDetail: `越权拦截：PMS 应用已停用时尝试执行 ${actionName}`,
+    };
   }
   if (!hasPmsView(user) || !hasAnyOrcaTaskPermission(user)) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：缺少 pms:view 或 Orca 任务权限时尝试执行 ${actionName}`);
-    throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限及 Orca 研发查看/派单/管理权限");
+    return {
+      error: new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限及 Orca 研发查看/派单/管理权限"),
+      auditDetail: `越权拦截：缺少 pms:view 或 Orca 任务权限时尝试执行 ${actionName}`,
+    };
   }
   if (!(await canViewTask(client, user, taskId))) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：尝试对不可见任务执行 ${actionName}`);
-    throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+    return {
+      error: new OrcaPluginError(404, "not_found", "任务不存在或无权访问"),
+      auditDetail: `越权拦截：尝试对不可见任务执行 ${actionName}`,
+    };
   }
+  return null;
 }
 
 /**

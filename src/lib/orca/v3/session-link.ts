@@ -77,6 +77,7 @@ export type WorkerSessionViewer = {
 type WorkerSessionAclRow = {
   botId: string | null;
   sharedProjectId: string | null;
+  host: { node: { createdById: string | null } | null } | null;
   bot: { ownerUserId: string | null; host: { node: { createdById: string | null } | null } | null; grants: { id: string }[] } | null;
 };
 
@@ -84,6 +85,7 @@ function workerSessionAclSelect(userId: string) {
   return {
     botId: true,
     sharedProjectId: true,
+    host: { select: { node: { select: { createdById: true } } } },
     bot: {
       select: {
         ownerUserId: true,
@@ -94,19 +96,25 @@ function workerSessionAclSelect(userId: string) {
   } as const;
 }
 
-/** 私有 Bot 会话访问校验：Bot 所有者 / 被授权人，或会话已共享到查看者可见的项目；无 Bot 会话不受此规则约束。 */
-function passesBotSessionAcl(row: WorkerSessionAclRow, viewer: WorkerSessionViewer): boolean {
-  if (!row.botId) return true;
-  if (row.bot && (isBotOwner(row.bot, { id: viewer.userId }) || row.bot.grants.length > 0)) return true;
+/**
+ * Worker 会话访问校验，与会话详情（getSessionDetail）同一判定：
+ * Bot 会话只跟随 Bot 访问权（所有者 / 被授权人）；无 Bot 会话只跟随主机节点所有权（host.node.createdById）；
+ * 两者之外仅当会话已共享到查看者可见的项目（sharedProjectIds）时放行。
+ */
+function passesWorkerSessionAcl(row: WorkerSessionAclRow, viewer: WorkerSessionViewer): boolean {
+  const privatelyVisible = row.botId
+    ? !!row.bot && (isBotOwner(row.bot, { id: viewer.userId }) || row.bot.grants.length > 0)
+    : !!row.host?.node && row.host.node.createdById === viewer.userId;
+  if (privatelyVisible) return true;
   return !!row.sharedProjectId && viewer.sharedProjectIds?.has(row.sharedProjectId) === true;
 }
 
 /**
  * 事项链接 / 事项 Worker 投影的 fail-closed 隐藏集合（Bot 详情与任务页 botLed.workers 共用）。
- * Worker 会话的「是否已入库」与「是否有权」由同一次 OrcaSession 查询的同一份结果判定（Bot 归属与授权随行加载），
+ * Worker 会话的「是否已入库」与「是否有权」由同一次 OrcaSession 查询的同一份结果判定（主机节点归属、Bot 归属与授权随行加载），
  * 两者之间不存在可被并发同步插入的窗口。以下 Worker 一律隐藏（标题 / 摘要 / dispatchId 均不输出）：
- * orcaSessionId 为空；该次查询未命中任何会话行；任一 Bot 绑定副本行未通过私有 Bot 会话访问校验；
- * 或其项目任务运行通过 plan/dev/qaSessionId 引用了无权的 Bot 会话。
+ * orcaSessionId 为空；该次查询未命中任何会话行；任一副本行未通过会话访问校验（Bot 会话按 Bot 访问权，
+ * 无 Bot 会话按主机节点所有权，或已共享到查看者可见的项目）；或其项目任务运行通过 plan/dev/qaSessionId 引用了无权会话。
  */
 export async function loadFailClosedHiddenWorkerDispatchIds(
   client: DbClient,
@@ -130,7 +138,7 @@ export async function loadFailClosedHiddenWorkerDispatchIds(
   }
   for (const w of workers) {
     const sessionRows = w.orcaSessionId ? rowsByOrcaId.get(w.orcaSessionId) : undefined;
-    if (!sessionRows?.length || sessionRows.some((r) => !passesBotSessionAcl(r, viewer))) hidden.add(w.dispatchId);
+    if (!sessionRows?.length || sessionRows.some((r) => !passesWorkerSessionAcl(r, viewer))) hidden.add(w.dispatchId);
   }
 
   const dispatchIds = [...new Set(workers.map((w) => w.dispatchId).filter((id) => !hidden.has(id)))];
@@ -149,10 +157,10 @@ export async function loadFailClosedHiddenWorkerDispatchIds(
   const runSessionById = new Map(runSessionRows.map((r) => [r.id, r]));
   for (const run of runs) {
     if (!run.remoteDispatchId) continue;
-    const referencesHiddenBotSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
+    const referencesHiddenSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
       .map((id) => (id ? runSessionById.get(id) : null))
-      .some((row) => !!row && !passesBotSessionAcl(row, viewer));
-    if (referencesHiddenBotSession) hidden.add(run.remoteDispatchId);
+      .some((row) => !!row && !passesWorkerSessionAcl(row, viewer));
+    if (referencesHiddenSession) hidden.add(run.remoteDispatchId);
   }
   return hidden;
 }
