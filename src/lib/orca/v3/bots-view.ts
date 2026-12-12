@@ -1,7 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleBotWhere, assertOrcaBotAccess, canSeeSessionProjection } from "@/lib/orca/ownership";
-import { loadHiddenBotSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
+import { loadHiddenBotSessionWorkerDispatchIds, loadUnverifiedSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -230,7 +230,14 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     workerRows,
     (row) => canSeeSessionProjection(workerAccess.scope, workerAccess.projectIds, row),
   );
-  const workerByDispatch = new Map(workerRows.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId)).map((w) => [w.dispatchId, w]));
+  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、其会话（若有）也已入库、且通过私有 Bot 会话过滤」时才输出。
+  // Worker 行或其会话行尚未同步时无法验证它是否挂在他人的私有 Bot 会话上，链接（含标题拷贝与 dispatchId）一律隐藏
+  const unverifiedWorkerDispatchIds = await loadUnverifiedSessionWorkerDispatchIds(client, workerRows);
+  const workerByDispatch = new Map(
+    workerRows
+      .filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId) && !unverifiedWorkerDispatchIds.has(w.dispatchId))
+      .map((w) => [w.dispatchId, w]),
+  );
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
   const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
   const instName = new Map(instRows.map((i) => [i.id, i.name]));
@@ -283,7 +290,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       replyState: replyStates.get(`${b.id}|${it.uid}`) ?? null,
       questions: decisionToLegacyQuestions(decision),
       chat: it.chatOrcaId ? { id: chatSessionId ?? it.chatOrcaId, sessionId: chatSessionId, title: cleanText(it.chatTitle) } : null,
-      links: it.links.filter((l) => !isWorkerItemLinkKind(l.kind) || !hiddenWorkerDispatchIds.has(l.ref)).map((l) => {
+      links: it.links.filter((l) => !isWorkerItemLinkKind(l.kind) || workerByDispatch.has(l.ref)).map((l) => {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
           kind: l.kind,

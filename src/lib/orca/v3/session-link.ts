@@ -67,6 +67,23 @@ export async function loadHiddenBotSessionWorkerDispatchIds(
   return hidden;
 }
 
+/**
+ * 归属无法验证的 Worker dispatchId：Worker 带有 orcaSessionId，但该会话在库里还没有任何一行（尚未同步）。
+ * 这时无从判断它是否挂在他人的私有 Bot 会话上，事项链接 / 事项 Worker 投影必须 fail-closed 整条隐藏。
+ */
+export async function loadUnverifiedSessionWorkerDispatchIds(
+  client: DbClient,
+  workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
+): Promise<Set<string>> {
+  const orcaIds = [...new Set(workers.map((w) => w.orcaSessionId).filter((x): x is string => !!x))];
+  const unverified = new Set<string>();
+  if (!orcaIds.length) return unverified;
+  const rows = await client.orcaSession.findMany({ where: { orcaSessionId: { in: orcaIds } }, select: { orcaSessionId: true } });
+  const synced = new Set(rows.map((r) => r.orcaSessionId));
+  for (const w of workers) if (w.orcaSessionId && !synced.has(w.orcaSessionId)) unverified.add(w.dispatchId);
+  return unverified;
+}
+
 export async function buildSessionRowResolver(
   client: DbClient,
   pairs: readonly { instanceId?: string | null; orcaSessionId?: string | null }[],

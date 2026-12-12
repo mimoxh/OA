@@ -11,6 +11,26 @@ function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** 绑定研发轮次的任务指令：其认领与进度 / 完成 / 失败回执只对所属轮次、且未中止的运行生效。停止、清理、会诊属于收尾 / 旁路指令，不在此列。 */
+const ROUND_BOUND_TASK_COMMANDS: ReadonlySet<string> = new Set([
+  "task.plan_requested",
+  "task.plan_feedback",
+  "task.direct_develop",
+  "task.develop_approved",
+  "task.changes_requested",
+  "task.merge_requested",
+  "task.bot_led_handoff",
+]);
+
+export function isRoundBoundTaskCommand(commandType: string): boolean {
+  return ROUND_BOUND_TASK_COMMANDS.has(commandType);
+}
+
+/** 合并与交接必须携带与运行一致的 roundToken：运行已有 token 时，缺 token 的指令同样视为旧轮次。 */
+export function requiresRoundTokenMatch(commandType: string): boolean {
+  return commandType === "task.merge_requested" || commandType === "task.bot_led_handoff";
+}
+
 export function botLedRoundMarker(roundToken: string): string {
   return `OA-ROUND:${sha256Hex(roundToken).slice(0, 12)}`;
 }

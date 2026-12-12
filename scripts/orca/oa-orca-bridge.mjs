@@ -4323,7 +4323,8 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     const wtHandle = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
     const wtPath = wtHandle && (statePath || memoryHandles) ? resolveLocalWorktreeHandle(statePath, wtHandle, memoryHandles) : null;
     const worktreeRemains = Boolean(wtPath && fs.existsSync(wtPath));
-    if (deps.onTaskCanceled && cmd.taskId) await deps.onTaskCanceled(cmd.taskId);
+    // 带上被取消轮次的 roundToken：同一任务上新一轮已启动的引擎不属于这次取消
+    if (deps.onTaskCanceled && cmd.taskId) await deps.onTaskCanceled(cmd.taskId, commandRoundToken(cmd));
     return {
       canceled: true,
       stopped: failures.length === 0,
@@ -5641,6 +5642,22 @@ const backgroundSimpleCommands = new Set();
 const MAX_BACKGROUND_SIMPLE_COMMANDS = 3;
 const DEFAULT_BRIDGE_LEASE_MS = 5 * 60_000;
 
+/** 指令所属研发轮次（服务端在派单 / 开发 / 返工 / 合并 / 取消指令的 payload 里下发）；没有则为 null。 */
+export function commandRoundToken(cmd) {
+  const token = cmd?.payload?.roundToken;
+  return typeof token === "string" && token ? token : null;
+}
+
+/**
+ * task.cancel_requested 是否应停掉某个活跃引擎：只停同一任务、同一轮次的引擎。
+ * 取消指令带 roundToken 时只匹配同 token 的引擎；旧版取消指令不带 token 时只匹配同样不带 token 的引擎，
+ * 因此新一轮（带另一个 token）的引擎永远不会被上一轮的取消误杀。
+ */
+export function cancelTargetsEngine(engineCmd, taskId, cancelRoundToken) {
+  if (!engineCmd?.taskId || engineCmd.taskId !== taskId) return false;
+  return commandRoundToken(engineCmd) === (cancelRoundToken ?? null);
+}
+
 /** 指令已被服务端结束或不再属于本节点（HTTP 404/409）：停止本地执行，不回写失败。 */
 export class CommandLostError extends Error {}
 /** 进度上报的纯传输失败：保留检查点下轮续跑，不把指令判为失败。 */
@@ -5838,10 +5855,10 @@ export async function runCommandsOnce(opts, io = {}) {
           timers: io.timers,
           command: cmd,
           ctxConfig: { url: cfg.url, token: cfg.token, orcaBin, forgejoToken: cfg.forgejoToken, statePath },
-          // 任务被中止：同一任务仍在本机分段推进的研发指令立即停止 tick
-          onTaskCanceled: async (taskId) => {
+          // 任务被中止：同一任务、同一轮次仍在本机推进的指令立即停止 tick；其它轮次的引擎不受影响
+          onTaskCanceled: async (taskId, cancelRoundToken) => {
             for (const other of [...activeV3CommandEngines.values()]) {
-              if (other.cmd.id !== cmd.id && other.cmd.taskId && other.cmd.taskId === taskId) {
+              if (other.cmd.id !== cmd.id && cancelTargetsEngine(other.cmd, taskId, cancelRoundToken)) {
                 other.lost = true;
                 if (!other.running) dropEngine(other.cmd);
               }
