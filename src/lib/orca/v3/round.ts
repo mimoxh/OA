@@ -11,7 +11,7 @@ function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** 绑定研发轮次的任务指令：其认领与进度 / 完成 / 失败回执只对所属轮次、且未中止的运行生效。停止、清理、会诊属于收尾 / 旁路指令，不在此列。 */
+/** 绑定研发轮次的任务指令：其认领与进度 / 完成 / 失败回执只对所属轮次、且未中止的运行生效。停止、清理、会诊属于收尾 / 旁路指令，不在此列（清理与会诊另由 isRoundGuardedTaskCommand 按轮次守卫）。 */
 const ROUND_BOUND_TASK_COMMANDS: ReadonlySet<string> = new Set([
   "task.plan_requested",
   "task.plan_feedback",
@@ -26,9 +26,25 @@ export function isRoundBoundTaskCommand(commandType: string): boolean {
   return ROUND_BOUND_TASK_COMMANDS.has(commandType);
 }
 
-/** 合并与交接必须携带与运行一致的 roundToken：运行已有 token 时，缺 token 的指令同样视为旧轮次。 */
+/**
+ * 必须携带与运行一致的 roundToken 的指令：运行已有 token 时，缺 token 的指令同样视为旧轮次。
+ * 合并与交接之外，清理与会诊这两类旁路指令也按派发时的轮次绑定：旧轮次的清理 / 会诊回执绝不写进重派后的新一轮。
+ */
 export function requiresRoundTokenMatch(commandType: string): boolean {
-  return commandType === "task.merge_requested" || commandType === "task.bot_led_handoff";
+  return commandType === "task.merge_requested"
+    || commandType === "task.bot_led_handoff"
+    || commandType === "task.cleanup_worktree"
+    || commandType === "task.bot_consult";
+}
+
+/** 运行已中止时不得认领、回执不得写回的指令：全部轮次指令，外加会诊（清理正是终态下的收尾动作，不在此列）。 */
+export function isCanceledRunBlockedCommand(commandType: string): boolean {
+  return isRoundBoundTaskCommand(commandType) || commandType === "task.bot_consult";
+}
+
+/** 认领前必须在写锁内核对轮次的任务指令：轮次指令 + 清理 + 会诊。 */
+export function isRoundGuardedTaskCommand(commandType: string): boolean {
+  return isRoundBoundTaskCommand(commandType) || commandType === "task.cleanup_worktree" || commandType === "task.bot_consult";
 }
 
 export function botLedRoundMarker(roundToken: string): string {

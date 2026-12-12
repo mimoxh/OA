@@ -16,7 +16,7 @@ import { claimOrphanBridgeNode, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGr
 import { convertSessionToTask, orcaSessionAudienceIds, replyOrcaBotItem, sendOrcaSessionMessage, submitBotItemDecision } from "@/lib/orca/session-chat";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "@/lib/orca/bridge";
-import { approvePlanAndDevelop, dispatchTaskToOrca, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun, submitPlanFeedback } from "@/lib/orca/task-loop";
+import { approvePlanAndDevelop, dispatchTaskToOrca as dispatchTaskToOrcaRaw, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun, submitPlanFeedback } from "@/lib/orca/task-loop";
 import { ensureOrcaBotVirtualUser, getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { buildTaskRunEventBatch, taskRunEventBotIds } from "@/lib/orca/task-run-events";
 import { getV3Bot, listV3Bots } from "@/lib/orca/v3/bots-view";
@@ -60,6 +60,12 @@ function routeUserOf(key: string, permissions: string[], scope: "ALL" | "SELF" =
 }
 
 const ids: Record<string, string> = {};
+
+/** 派单在写锁事务内按数据库角色重新鉴权：先把合成 actor 的权限 / 数据范围同步成数据库角色，再派单。 */
+const dispatchTaskToOrca: typeof dispatchTaskToOrcaRaw = async (client, user, ...rest) => {
+  await syncActorRole(db, user);
+  return dispatchTaskToOrcaRaw(client, user, ...rest);
+};
 
 function actorOf(key: string, permissions: string[], scope: "ALL" | "SELF" = "SELF"): OrcaActor {
   return { id: ids[key], name: key, departmentId: null, permissions, dataScopes: { ...ALL_DATA_SCOPES, pms: scope } };

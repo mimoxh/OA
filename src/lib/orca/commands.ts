@@ -22,7 +22,7 @@ import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanit
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
 import { runSqliteImmediateTx } from "./v3/tx";
-import { isRoundBoundTaskCommand, requiresRoundTokenMatch } from "./v3/round";
+import { isCanceledRunBlockedCommand, isRoundGuardedTaskCommand, requiresRoundTokenMatch } from "./v3/round";
 import { isHardClosedChatState } from "./v3/chat-state";
 import { alignTailWindowByMessages, contentFingerprint } from "./v3/session-align";
 
@@ -472,7 +472,7 @@ export async function claimOrcaCommands(
       }
     }
     let res: { count: number };
-    const roundBound = !!cand.taskId && isRoundBoundTaskCommand(cand.commandType);
+    const roundBound = !!cand.taskId && isRoundGuardedTaskCommand(cand.commandType);
     if (roundBound && cand.taskId) {
       const outcome = await runSqliteImmediateTx(client, async (tx) => {
         const run = await tx.taskOrcaRun.findUnique({
@@ -489,10 +489,12 @@ export async function claimOrcaCommands(
           }
         }
         // 无 roundToken 的运行属于历史遗留 / token 丢失场景：失败与进度回执会从指令恢复 token，claim 不得误杀。
-        // 未携带 token 的轮次指令：运行已中止一律作废；合并 / 交接在运行已有 token 时缺 token 同样作废
+        // 未携带 token 的指令：运行已中止一律作废；合并 / 交接 / 清理 / 会诊在运行已有 token 时缺 token 同样作废。
+        // 清理是终态（含已中止）下的收尾动作，不因运行已中止而作废，只按轮次 token 拦截
+        const canceledBlocks = isCanceledRunBlockedCommand(cand.commandType);
         const stale = payloadRoundToken
-          ? !run || run.status === "CANCELED" || (runToken !== null && runToken !== payloadRoundToken)
-          : !!run && (run.status === "CANCELED" || (runToken !== null && requiresRoundTokenMatch(cand.commandType)));
+          ? !run || (canceledBlocks && run.status === "CANCELED") || (runToken !== null && runToken !== payloadRoundToken)
+          : !!run && ((canceledBlocks && run.status === "CANCELED") || (runToken !== null && requiresRoundTokenMatch(cand.commandType)));
         if (stale) {
           await tx.orcaCommand.updateMany({
             where: claimWhere,

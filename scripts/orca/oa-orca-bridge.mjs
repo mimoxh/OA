@@ -5651,10 +5651,12 @@ export function commandRoundToken(cmd) {
 /**
  * task.cancel_requested 是否应停掉某个活跃引擎：只停同一任务、同一轮次的引擎。
  * 取消指令带 roundToken 时只匹配同 token 的引擎；旧版取消指令不带 token 时只匹配同样不带 token 的引擎，
- * 因此新一轮（带另一个 token）的引擎永远不会被上一轮的取消误杀。
+ * 因此新一轮（带另一个 token）的引擎永远不会被上一轮的取消误杀。清理引擎是终态运行的收尾动作，永远不属于取消目标。
  */
 export function cancelTargetsEngine(engineCmd, taskId, cancelRoundToken) {
   if (!engineCmd?.taskId || engineCmd.taskId !== taskId) return false;
+  // 清理是终态（含已中止）运行的收尾动作：带着同一轮次 token 也不属于被取消的研发推进
+  if (engineCmd.commandType === "task.cleanup_worktree") return false;
   return commandRoundToken(engineCmd) === (cancelRoundToken ?? null);
 }
 

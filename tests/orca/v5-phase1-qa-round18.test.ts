@@ -522,7 +522,20 @@ describe("R18-3 botLed.workers 私有 Bot 会话过滤", () => {
       },
     });
     const wPrivate = await mkWorker(1, secretOrcaId);
-    const wPublic = await mkWorker(2, null);
+    // 普通 Worker 挂在已入库的无 Bot 会话上：orcaSessionId 为空的 Worker 自 R20 起默认隐藏（见 round20 R20-1）
+    const publicOrcaId = "r18-public-session-orca-id";
+    await db.orcaSession.create({
+      data: {
+        sessionKey: `r18-public-${Math.random().toString(36).slice(2)}`,
+        orcaSessionId: publicOrcaId,
+        sessionKind: "worker_dispatch",
+        hostId: ids.hostA,
+        instanceId: ids.instanceA,
+        title: "R18 公开 Worker 会话",
+        state: "working",
+      },
+    });
+    const wPublic = await mkWorker(2, publicOrcaId);
 
     const task = await createTask();
     await dispatchFresh(task.id, "BOT_LED", ids.botA);

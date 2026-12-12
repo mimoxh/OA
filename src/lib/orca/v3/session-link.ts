@@ -1,5 +1,6 @@
 /** worktree agent 的原始 orcaSessionId -> OA OrcaSession.id 主键（按 (instanceId, orcaSessionId) 批量关联）。 */
 import type { DbClient } from "@/lib/db";
+import { isBotOwner } from "@/lib/orca/ownership";
 
 export type SessionRowResolver = (instanceId: string | null | undefined, orcaSessionId: string | null | undefined) => string | null;
 
@@ -67,21 +68,93 @@ export async function loadHiddenBotSessionWorkerDispatchIds(
   return hidden;
 }
 
+export type WorkerSessionViewer = {
+  userId: string;
+  /** 会话经项目共享对查看者开放的项目集合（与 canSeeSessionProjection 的 sharedProjectIds 同义）。 */
+  sharedProjectIds: ReadonlySet<string> | null | undefined;
+};
+
+type WorkerSessionAclRow = {
+  botId: string | null;
+  sharedProjectId: string | null;
+  bot: { ownerUserId: string | null; host: { node: { createdById: string | null } | null } | null; grants: { id: string }[] } | null;
+};
+
+function workerSessionAclSelect(userId: string) {
+  return {
+    botId: true,
+    sharedProjectId: true,
+    bot: {
+      select: {
+        ownerUserId: true,
+        host: { select: { node: { select: { createdById: true } } } },
+        grants: { where: { granteeUserId: userId }, select: { id: true } },
+      },
+    },
+  } as const;
+}
+
+/** 私有 Bot 会话访问校验：Bot 所有者 / 被授权人，或会话已共享到查看者可见的项目；无 Bot 会话不受此规则约束。 */
+function passesBotSessionAcl(row: WorkerSessionAclRow, viewer: WorkerSessionViewer): boolean {
+  if (!row.botId) return true;
+  if (row.bot && (isBotOwner(row.bot, { id: viewer.userId }) || row.bot.grants.length > 0)) return true;
+  return !!row.sharedProjectId && viewer.sharedProjectIds?.has(row.sharedProjectId) === true;
+}
+
 /**
- * 归属无法验证的 Worker dispatchId：Worker 带有 orcaSessionId，但该会话在库里还没有任何一行（尚未同步）。
- * 这时无从判断它是否挂在他人的私有 Bot 会话上，事项链接 / 事项 Worker 投影必须 fail-closed 整条隐藏。
+ * 事项链接 / 事项 Worker 投影的 fail-closed 隐藏集合（Bot 详情与任务页 botLed.workers 共用）。
+ * Worker 会话的「是否已入库」与「是否有权」由同一次 OrcaSession 查询的同一份结果判定（Bot 归属与授权随行加载），
+ * 两者之间不存在可被并发同步插入的窗口。以下 Worker 一律隐藏（标题 / 摘要 / dispatchId 均不输出）：
+ * orcaSessionId 为空；该次查询未命中任何会话行；任一 Bot 绑定副本行未通过私有 Bot 会话访问校验；
+ * 或其项目任务运行通过 plan/dev/qaSessionId 引用了无权的 Bot 会话。
  */
-export async function loadUnverifiedSessionWorkerDispatchIds(
+export async function loadFailClosedHiddenWorkerDispatchIds(
   client: DbClient,
   workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
+  viewer: WorkerSessionViewer,
 ): Promise<Set<string>> {
+  const hidden = new Set<string>();
+  if (!workers.length) return hidden;
   const orcaIds = [...new Set(workers.map((w) => w.orcaSessionId).filter((x): x is string => !!x))];
-  const unverified = new Set<string>();
-  if (!orcaIds.length) return unverified;
-  const rows = await client.orcaSession.findMany({ where: { orcaSessionId: { in: orcaIds } }, select: { orcaSessionId: true } });
-  const synced = new Set(rows.map((r) => r.orcaSessionId));
-  for (const w of workers) if (w.orcaSessionId && !synced.has(w.orcaSessionId)) unverified.add(w.dispatchId);
-  return unverified;
+  const rows = orcaIds.length
+    ? await client.orcaSession.findMany({
+        where: { orcaSessionId: { in: orcaIds } },
+        select: { orcaSessionId: true, ...workerSessionAclSelect(viewer.userId) },
+      })
+    : [];
+  const rowsByOrcaId = new Map<string, WorkerSessionAclRow[]>();
+  for (const r of rows) {
+    const list = rowsByOrcaId.get(r.orcaSessionId);
+    if (list) list.push(r);
+    else rowsByOrcaId.set(r.orcaSessionId, [r]);
+  }
+  for (const w of workers) {
+    const sessionRows = w.orcaSessionId ? rowsByOrcaId.get(w.orcaSessionId) : undefined;
+    if (!sessionRows?.length || sessionRows.some((r) => !passesBotSessionAcl(r, viewer))) hidden.add(w.dispatchId);
+  }
+
+  const dispatchIds = [...new Set(workers.map((w) => w.dispatchId).filter((id) => !hidden.has(id)))];
+  if (!dispatchIds.length) return hidden;
+  const runs = await client.taskOrcaRun.findMany({
+    where: { remoteDispatchId: { in: dispatchIds } },
+    select: { remoteDispatchId: true, planSessionId: true, devSessionId: true, qaSessionId: true },
+  });
+  const sessionRowIds = [...new Set(runs.flatMap((r) => [r.planSessionId, r.devSessionId, r.qaSessionId]).filter((x): x is string => !!x))];
+  const runSessionRows = sessionRowIds.length
+    ? await client.orcaSession.findMany({
+        where: { id: { in: sessionRowIds } },
+        select: { id: true, ...workerSessionAclSelect(viewer.userId) },
+      })
+    : [];
+  const runSessionById = new Map(runSessionRows.map((r) => [r.id, r]));
+  for (const run of runs) {
+    if (!run.remoteDispatchId) continue;
+    const referencesHiddenBotSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
+      .map((id) => (id ? runSessionById.get(id) : null))
+      .some((row) => !!row && !passesBotSessionAcl(row, viewer));
+    if (referencesHiddenBotSession) hidden.add(run.remoteDispatchId);
+  }
+  return hidden;
 }
 
 export async function buildSessionRowResolver(

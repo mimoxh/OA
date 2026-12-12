@@ -1,7 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
-import { accessibleBotWhere, assertOrcaBotAccess, canSeeSessionProjection } from "@/lib/orca/ownership";
-import { loadHiddenBotSessionWorkerDispatchIds, loadUnverifiedSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
+import { accessibleBotWhere, assertOrcaBotAccess } from "@/lib/orca/ownership";
+import { loadFailClosedHiddenWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -225,17 +225,16 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   // 关联到无权 Bot 会话的 Worker 整条隐藏：不进 workerByDispatch，其事项链接也整条丢弃，
   // 因为链接自身的 title 就是 Worker 标题的拷贝，保留即泄漏
   const workerAccess = await resolveV3Access(client, user);
-  const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(
-    client,
-    workerRows,
-    (row) => canSeeSessionProjection(workerAccess.scope, workerAccess.projectIds, row),
-  );
-  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、其会话（若有）也已入库、且通过私有 Bot 会话过滤」时才输出。
-  // Worker 行或其会话行尚未同步时无法验证它是否挂在他人的私有 Bot 会话上，链接（含标题拷贝与 dispatchId）一律隐藏
-  const unverifiedWorkerDispatchIds = await loadUnverifiedSessionWorkerDispatchIds(client, workerRows);
+  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、带有 orcaSessionId、其会话已入库、且通过私有 Bot 会话访问校验」时才输出。
+  // 会话的存在性与权限由同一次查询判定；Worker 行未同步、orcaSessionId 为空或会话行未同步时无法验证归属，
+  // 链接（含标题拷贝与 dispatchId）一律隐藏
+  const hiddenWorkerDispatchIds = await loadFailClosedHiddenWorkerDispatchIds(client, workerRows, {
+    userId: user.id,
+    sharedProjectIds: workerAccess.projectIds,
+  });
   const workerByDispatch = new Map(
     workerRows
-      .filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId) && !unverifiedWorkerDispatchIds.has(w.dispatchId))
+      .filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId))
       .map((w) => [w.dispatchId, w]),
   );
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
