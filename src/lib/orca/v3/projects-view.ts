@@ -3,7 +3,7 @@ import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, 
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
-import { buildSessionRowResolver, canProjectSessionSnapshot, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -61,10 +61,13 @@ function workspacePorts(raw: string | null | undefined): { port: number; protoco
 export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
   const access = await resolveV3Access(client, user);
-  const rows = await client.orcaProject.findMany({
+  const rawRows = await client.orcaProject.findMany({
     include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false, removedAt: null }, select: { id: true, agentsJson: true } } } } },
     orderBy: [{ lastActivityAt: "desc" }, { displayName: "asc" }],
   });
+  // stale 实例（nodeId / legacyHostId 悬挂在已删除节点或主机上）的检出对所有者与成员投影一律不存在：不进入检出 / 实例列表与任何计数
+  const staleInstanceIds = await loadStaleInstanceIds(client, rawRows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)));
+  const rows = rawRows.map((p) => ({ ...p, hostSetups: p.hostSetups.filter((s) => !staleInstanceIds.has(s.instanceId)) }));
   const instanceIds = [...new Set(rows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)))];
   const { online } = await instanceOnlineMap(client, instanceIds);
   const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
@@ -146,13 +149,15 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
 
 /** E3 逻辑项目详情（管理员）。same builder 被 E10 成员投影复用（admin=false 剥离敏感字段）。 */
 export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null; accessibleBotIds?: ReadonlySet<string> | null; sessionScope?: OrcaScope | null; sharedProjectIds?: ReadonlySet<string> | null }) {
-  const p = await client.orcaProject.findUnique({
+  const raw = await client.orcaProject.findUnique({
     where: { id },
     include: {
       hostSetups: { include: { instance: { select: { id: true, name: true } }, worktrees: { where: { removedAt: null }, orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
     },
   });
-  if (!p) return null;
+  if (!raw) return null;
+  // stale 实例（nodeId / legacyHostId 悬挂在已删除节点或主机上）的检出对所有者与成员投影一律不存在：检出、移除列表、分支矩阵与实例名都不含它
+  const p = { ...raw, hostSetups: await dropStaleInstanceRows(client, raw.hostSetups) };
   // 所有规则：他人实例上的检出绝不出现（计数 / 矩阵 / 移除列表一并排除）；成员投影（ownedInstanceIds 未传）沿用今日全量成员口径
   const scopedSetups = opts.ownedInstanceIds ? p.hostSetups.filter((s) => opts.ownedInstanceIds!.has(s.instanceId)) : p.hostSetups;
   const activeSetups = scopedSetups.filter((s) => !s.removedAt);
@@ -318,14 +323,16 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   // 该项目 setup 涉及的待定归并建议
   const repoIds = activeSetups.map((s) => s.orcaRepoId);
   const pendingSugs = opts.admin ? await client.orcaProjectMergeSuggestion.findMany({ where: { status: "PENDING", OR: [{ setupRefA: { in: repoIds } }, { setupRefB: { in: repoIds } }] } }) : [];
-  const sugSetupRows = pendingSugs.length ? await client.orcaHostSetup.findMany({ where: { orcaRepoId: { in: pendingSugs.flatMap((x) => [x.setupRefA, x.setupRefB]) } }, include: { instance: { select: { name: true } } } }) : [];
+  const sugSetupRows = pendingSugs.length ? await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { orcaRepoId: { in: pendingSugs.flatMap((x) => [x.setupRefA, x.setupRefB]) } }, include: { instance: { select: { name: true } } } })) : [];
   const sugByRef = new Map(sugSetupRows.map((x) => [x.orcaRepoId, x]));
   const side = (ref: string) => { const st = sugByRef.get(ref); return { setupRef: ref, displayName: st ? cleanRequired(st.displayName) : ref, instanceName: st?.instance?.name ?? null }; };
 
   // 没有本项目活跃检出的受管实例（仅自有实例；成员投影为空）
-  const allBridge = opts.admin
+  const allBridgeRaw = opts.admin
     ? await client.orcaInstance.findMany({ where: { authority: "bridge", ...(opts.ownedInstanceIds ? { id: { in: [...opts.ownedInstanceIds] } } : {}) }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true } })
     : [];
+  const staleBridgeIds = await loadStaleInstanceIds(client, allBridgeRaw.map((i) => i.id));
+  const allBridge = allBridgeRaw.filter((i) => !staleBridgeIds.has(i.id));
   const withSetup = new Set(activeSetups.map((s) => s.instanceId));
   const { online: onlineAll } = await instanceOnlineMap(client, allBridge.map((i) => i.id));
   const instancesWithoutCheckout = allBridge.filter((i) => !withSetup.has(i.id)).map((i) => ({ id: i.id, name: cleanRequired(i.name), online: onlineAll.get(i.id) === true }));

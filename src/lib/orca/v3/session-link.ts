@@ -49,6 +49,17 @@ export async function loadInstanceNodeResolution(
   return { nodeByInstance, staleInstanceIds };
 }
 
+/** stale 实例 id 集合（nodeId / legacyHostId 悬挂在已删除节点或主机上）：实例列表、检出、计数与可选派单主机投影统一剔除。 */
+export async function loadStaleInstanceIds(client: DbClient, instanceIds: readonly (string | null | undefined)[]): Promise<Set<string>> {
+  return (await loadInstanceNodeResolution(client, instanceIds)).staleInstanceIds;
+}
+
+/** 剔除落在 stale 实例上的行（检出 / 工作区等带 instanceId 的投影行）；纯 legacy、现存节点与 node-less 实例的行原样保留。 */
+export async function dropStaleInstanceRows<T extends { instanceId: string | null }>(client: DbClient, rows: readonly T[]): Promise<T[]> {
+  const stale = await loadStaleInstanceIds(client, rows.map((r) => r.instanceId));
+  return stale.size ? rows.filter((r) => !r.instanceId || !stale.has(r.instanceId)) : [...rows];
+}
+
 /** instance -> 所属 bridge node；nodeId 缺失时仅经 legacyHost 解析，且解析结果必须是现存的 OrcaBridgeNode 行（节点已删除但 id 仍留在实例标量上 = 不可解析），无法解析则 fail-closed。 */
 export async function loadInstanceNodeIds(client: DbClient, instanceIds: readonly (string | null | undefined)[]): Promise<Map<string, string | null>> {
   return (await loadInstanceNodeResolution(client, instanceIds)).nodeByInstance;

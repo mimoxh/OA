@@ -2,7 +2,7 @@ import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { canSeeSessionProjection, resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
-import { isSameSourceSessionRow, loadHiddenSessionWorkerDispatchIds, loadInstanceNodeIds } from "@/lib/orca/v3/session-link";
+import { dropStaleInstanceRows, isSameSourceSessionRow, loadHiddenSessionWorkerDispatchIds, loadInstanceNodeIds } from "@/lib/orca/v3/session-link";
 import { stripHostPaths } from "@/lib/orca/redact";
 
 /**
@@ -119,7 +119,8 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
     && [w.executorInstanceId, w.originInstanceId, w.instanceId].some((instanceId) => !!instanceId && isSameSourceSessionRow(row, instanceId, workerNodeByInstance)));
   const sessionRowIds = workerSessionRows.map((s) => s.id);
   const [setups, linkedRuns] = await Promise.all([
-    client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) } }, select: { id: true, projectId: true } }),
+    // stale 实例上的检出不构成成员可见依据
+    client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) } }, select: { id: true, projectId: true, instanceId: true } }).then((found) => dropStaleInstanceRows(client, found)),
     client.taskOrcaRun.findMany({ where: { projectId: { in: [...projectIds] }, OR: [
       { remoteDispatchId: { in: rows.map((w) => w.dispatchId) } },
       { devSessionId: { in: sessionRowIds } },

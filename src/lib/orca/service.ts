@@ -74,6 +74,7 @@ import {
 } from "./types";
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
+import { loadStaleInstanceIds } from "./v3/session-link";
 import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
@@ -325,10 +326,13 @@ export async function listAccessibleBoundProjects(
 
   // v3：逻辑项目摘要（实例在线状态批量解析，成员安全，无路径）
   const refIds = projects.flatMap((p) => p.orcaBindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x));
-  const logicalProjects = refIds.length ? await client.orcaProject.findMany({
+  const rawLogicalProjects = refIds.length ? await client.orcaProject.findMany({
     where: { id: { in: refIds } },
     include: { hostSetups: { where: { removedAt: null }, include: { instance: true } } },
   }) : [];
+  // stale 实例（节点 / 主机已删除）的检出不进入成员卡片的主机列表、分支与所有权判定
+  const staleLpInstanceIds = await loadStaleInstanceIds(client, rawLogicalProjects.flatMap((lp) => lp.hostSetups.map((st) => st.instanceId)));
+  const logicalProjects = rawLogicalProjects.map((lp) => ({ ...lp, hostSetups: lp.hostSetups.filter((st) => !staleLpInstanceIds.has(st.instanceId)) }));
   const lpInstanceNodeIds = logicalProjects.flatMap((lp) => lp.hostSetups.map((st) => st.instance.nodeId).filter((x): x is string => !!x));
   const lpNodes = lpInstanceNodeIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: lpInstanceNodeIds } } }) : [];
   const lpNodeById = new Map(lpNodes.map((n) => [n.id, n]));

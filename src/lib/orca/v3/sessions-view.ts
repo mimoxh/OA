@@ -7,6 +7,7 @@ import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
 import { ownsSessionRow, privateSessionOr } from "@/lib/orca/ownership";
+import { loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -112,7 +113,9 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const setupById = new Map(setups.map((s)=>[s.id,s]));
   const pageInstanceIds = [...new Set(page.map((r) => r.instanceId).filter((x): x is string => !!x))];
   const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
-  const instanceNameById = new Map(instanceRows.map((i) => [i.id, i.name]));
+  // stale 实例（节点 / 主机已删除）的 id / 名称不进会话列表
+  const stalePageInstanceIds = await loadStaleInstanceIds(client, [...pageInstanceIds, ...setups.map((s) => s.instanceId)]);
+  const instanceNameById = new Map(instanceRows.filter((i) => !stalePageInstanceIds.has(i.id)).map((i) => [i.id, i.name]));
   const sessionIds = page.map((r)=>r.id);
   const dispatchIds = page.map((r)=>r.dispatchId).filter((x): x is string =>!!x);
   const linkedRuns = await client.taskOrcaRun.findMany({ where: { OR: [
@@ -159,8 +162,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
       item: item && access.scope.botIds.has(item.botId) ? { botId: item.botId, uid: item.uid, number: item.number } : null,
       workerDispatchId: s.dispatchId ?? null,
       messageCountText: s.isPartialTail ? `至少 ${s.messageCount} 条` : `${s.messageCount} 条`,
-      instanceId: s.instanceId ?? null,
-      instanceName: setup?.instance?.name ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
+      instanceId: s.instanceId && !stalePageInstanceIds.has(s.instanceId) ? s.instanceId : null,
+      instanceName: setup?.instance?.name && !stalePageInstanceIds.has(setup.instanceId) ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
       projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
       chatKind: s.chatKind,
       groupKey: s.groupKey,

@@ -121,7 +121,7 @@ import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr, itemStatusKey, readWorktreeAgent } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
-import { canProjectSessionSnapshot, canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadVisibleSessionRowIds } from "./v3/session-link";
+import { canProjectSessionSnapshot, canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
@@ -278,7 +278,9 @@ export async function getTaskOrcaRun(
   const execEffectiveInstId = workerRow?.executorInstanceId ?? run.targetInstanceId ?? null;
   const execInstanceIds = [...new Set([workerRow?.executorInstanceId, workerRow?.originInstanceId, run.targetInstanceId].filter((x): x is string => !!x))];
   const execInstances = execInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: execInstanceIds } }, select: { id: true, name: true, nodeId: true, lastHeartbeatAt: true, runtimeId: true, runtimeChangedAt: true, protocolVersion: true, authority: true } }) : [];
-  const execInstName = new Map(execInstances.map((i) => [i.id, i.name]));
+  // stale 实例（节点 / 主机已删除）的名称不进任务运行 DTO
+  const staleExecInstanceIds = await loadStaleInstanceIds(client, execInstanceIds);
+  const execInstName = new Map(execInstances.filter((i) => !staleExecInstanceIds.has(i.id)).map((i) => [i.id, i.name]));
   const execNodes = execInstanceIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: execInstances.map((i) => i.nodeId).filter((x): x is string => !!x) } } }) : [];
   const execNodeById = new Map(execNodes.map((n) => [n.id, n]));
   const execOnline = new Map(execInstances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? execNodeById.get(i.nodeId) ?? null : null)]));

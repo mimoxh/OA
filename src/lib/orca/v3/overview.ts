@@ -1,4 +1,5 @@
 /** Orca v3/v4 总览 loader（计数与待拍板队列唯一入口）。 */
+import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import {
   assertOrcaPluginEnabled,
@@ -11,7 +12,7 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
-import { areSameSourceSessionRows, buildSessionRowResolver, canProjectSessionSnapshot, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
+import { areSameSourceSessionRows, buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
@@ -89,16 +90,28 @@ function summarizePlanMarkdown(raw: string | null | undefined): string | null {
   return out || null;
 }
 
+/** 至少还有一个「未移除且不在 stale 实例上」检出的逻辑项目；hostSetups 只保留这些检出。 */
+async function liveSetupProjects(client: DbClient, where: Prisma.OrcaProjectWhereInput) {
+  const rows = await client.orcaProject.findMany({ where, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } });
+  const stale = await loadStaleInstanceIds(client, rows.flatMap((p) => p.hostSetups.map((s) => s.instanceId)));
+  return rows
+    .map((p) => ({ ...p, hostSetups: p.hostSetups.filter((s) => !stale.has(s.instanceId)) }))
+    .filter((p) => p.hostSetups.length > 0);
+}
+
 export async function computeOrcaCounts(client: DbClient, now = new Date()): Promise<OrcaOverviewCountsDTO> {
-  const instances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, include: { peerLinks: true } });
+  const allInstances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, include: { peerLinks: true } });
+  // 已删除节点 / 主机遗留的 stale 实例及其检出不计入实例数与项目数
+  const staleInstanceIds = await loadStaleInstanceIds(client, allInstances.map((i) => i.id));
+  const instances = allInstances.filter((i) => !staleInstanceIds.has(i.id));
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const onlineIds = new Set(instances.filter((i) => isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)).map((i) => i.id));
   const peerLinks = await client.orcaPeerLink.findMany();
   const deadPeerLinks = peerLinks.filter((l) => !l.reachable && (!l.peerInstanceId || !onlineIds.has(l.peerInstanceId))).length;
-  const projects = await client.orcaProject.findMany({ where: { hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } });
+  const projects = await liveSetupProjects(client, { hostSetups: { some: { removedAt: null } } });
   const crossMachineProjects = projects.filter((p) => new Set(p.hostSetups.map((s) => s.instanceId)).size > 1).length;
-  const bots = await client.orcaBot.count({ where: { instanceId: { in: instances.map((i) => i.id) } } });
+  const bots = await client.orcaBot.count({ where: { instanceId: { in: allInstances.map((i) => i.id) } } });
   const runningWorkers = await client.orcaWorker.count({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } } });
   const sessionGroups = await client.orcaSession.groupBy({ by: ["orcaSessionId"], _count: { _all: true } });
   return {
@@ -116,7 +129,7 @@ export async function computeOrcaCounts(client: DbClient, now = new Date()): Pro
 export async function computeOrcaCountsForMember(client: DbClient, access: Awaited<ReturnType<typeof resolveV3Access>>, now = new Date()): Promise<OrcaOverviewCountsDTO> {
   const orcaIds = [...(access.orcaProjectIds)];
   const projectIds = [...(access.projectIds)];
-  const setups = await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } });
+  const setups = await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } }));
   const instanceIds = [...new Set(setups.map((s) => s.instanceId))];
   const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds }, authority: "bridge" } });
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
@@ -126,7 +139,7 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
   const workers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } }, take: 500 });
   const visibleWorkers = await filterVisibleWorkers(client, access, workers);
   const sessions = await client.orcaSession.findMany({ where: { sharedProjectId: { in: projectIds } }, select: { orcaSessionId: true } });
-  const projects = await client.orcaProject.findMany({ where: { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } });
+  const projects = await liveSetupProjects(client, { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } });
   return {
     instancesOnline: online,
     instancesTotal: instances.length,
@@ -144,8 +157,9 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
 async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = new Date()): Promise<OrcaOverviewCountsDTO> {
   const orcaIds = [...access.orcaProjectIds];
   const projectIds = [...access.projectIds];
+  // 成员规则只认现存节点上的检出：stale 实例（节点 / 主机已删除）及其检出不进入实例集合与项目计数
   const memberSetups = orcaIds.length
-    ? await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } })
+    ? await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } }))
     : [];
   const memberInstanceIds = new Set(memberSetups.map((x) => x.instanceId));
   const allInstanceIds = new Set([...access.scope.ownedInstanceIds, ...memberInstanceIds]);
@@ -169,7 +183,7 @@ async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = 
       })
     : [];
   const memberProjects = orcaIds.length
-    ? await client.orcaProject.findMany({ where: { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null }, select: { instanceId: true } } } })
+    ? await liveSetupProjects(client, { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } })
     : [];
   const projectIdSet = new Set<string>();
   let crossMachine = 0;
@@ -212,7 +226,10 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const access = await resolveV3Access(client, user);
   const now = new Date();
   const counts = await computeOrcaCountsUnion(client, access, now);
-  const instances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, orderBy: { name: "asc" } });
+  // stale 实例（nodeId / legacyHostId 悬挂在已删除节点或主机上）不进入实例列表、名称映射与在线状态
+  const allBridgeInstances = await client.orcaInstance.findMany({ where: { authority: "bridge" }, orderBy: { name: "asc" } });
+  const staleInstanceIds = await loadStaleInstanceIds(client, allBridgeInstances.map((i) => i.id));
+  const instances = allBridgeInstances.filter((i) => !staleInstanceIds.has(i.id));
   const ownsInst = (id: string | null | undefined) => ownsInstance(access, id);
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -497,7 +514,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const visibleActiveWorkers = await filterVisibleWorkers(client, access, activeWorkers);
   const visibleRecentDone = await filterVisibleWorkers(client, access, recentDone);
   const visibleSetups = access.orcaProjectIds.size
-    ? await client.orcaHostSetup.findMany({ where: { projectId: { in: [...access.orcaProjectIds] }, removedAt: null }, select: { instanceId: true } })
+    ? await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { projectId: { in: [...access.orcaProjectIds] }, removedAt: null }, select: { instanceId: true } }))
     : [];
   const memberVisibleInstanceIds = new Set(visibleSetups.map((x) => x.instanceId));
   const visibleInstances = instances.filter((i) => ownsInst(i.id) || memberVisibleInstanceIds.has(i.id));
@@ -626,6 +643,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       for (const a of arr(wt.agentsJson)) {
         const ao = readWorktreeAgent(a);
         if (!ao || !isActiveAgentState(ao.state)) continue;
+        if (agentVisibility.staleInstanceIds.has(wt.instanceId)) continue;
         if (!canProjectSessionSnapshot(agentVisibility, { instanceId: wt.instanceId, orcaSessionId: ao.orcaSessionId }, ownsInst(wt.instanceId))) continue;
         if (!ownsInst(wt.instanceId) && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
         activeAgents.push({
