@@ -264,6 +264,16 @@ export function orcaErrorResponse(err: unknown): Response {
   if (err instanceof OrcaPluginError) {
     return Response.json({ error: err.message, code: err.code }, { status: err.status, headers: { "Cache-Control": "no-store" } });
   }
+  if (
+    err instanceof Error
+    && typeof (err as { status?: unknown }).status === "number"
+    && typeof (err as { code?: unknown }).code === "string"
+  ) {
+    return Response.json(
+      { error: err.message, code: (err as unknown as { code: string }).code },
+      { status: (err as unknown as { status: number }).status, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   console.error("[orca] 未处理的服务端错误", err);
   return Response.json({ error: "服务器内部错误", code: "internal_error" }, { status: 500, headers: { "Cache-Control": "no-store" } });
 }

@@ -10,6 +10,7 @@ import type { OrcaBoundProjectQuickOption, WritableSpaceOption } from "@/lib/orc
 import { UsageCapsule } from "@/components/orca/usage/usage-capsule";
 import { SessionPeekDrawer } from "@/components/orca/chat/session-peek-drawer";
 import { refreshOrcaPendingCount } from "@/components/orca/orca-pending-count";
+import { OrcaNodeAccessDialog } from "@/components/settings/orca-node-access-dialog";
 import { useOrcaNav } from "./use-orca-nav";
 import { useOrcaResource } from "./use-orca-resource";
 import { OverviewView } from "./overview-view";
@@ -60,6 +61,7 @@ export function OrcaWorkbench({
           description="分发任务、跟进拍板、查看项目"
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <OrcaNodeAccessDialog triggerLabel="接入我的节点" />
               <UsageCapsule />
               <Button size="sm" variant="default" onClick={refreshAll} data-orca-refresh>
                 <RefreshCw className="size-3.5" />

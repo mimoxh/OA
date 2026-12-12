@@ -39,6 +39,7 @@ export function ChatStream({
   onRetryFetch,
   onMutated,
   onTopicCreated,
+  onWriteFailure,
 }: {
   sessionId: string | null;
   detail: SessionDetailDTO | null;
@@ -58,6 +59,7 @@ export function ChatStream({
   onRetryFetch: () => void;
   onMutated: () => void;
   onTopicCreated: (info: { botId: string; subject: string; commandId: string; hostOffline: boolean }) => void;
+  onWriteFailure?: () => void;
 }) {
   const { run } = useAction();
   const [activeDecisionUid, setActiveDecisionUid] = useState<string | null>(null);
@@ -142,6 +144,7 @@ export function ChatStream({
       onMutated();
       return { ok: true, hostOffline: d?.hostOffline === true };
     }
+    if (r.code === "not_found" || r.code === "forbidden") onWriteFailure?.();
     return { ok: false, code: r.code, error: r.error };
   };
 
@@ -290,7 +293,7 @@ export function ChatStream({
               decision={activePendingItem.decision ?? { eventId: null, context: activePendingItem.waitNote ?? "", questions: [] }}
               title={activePendingItem.title}
               density="compact"
-              canAnswer={detail.state !== "closed"}
+              canAnswer={detail.canReply === true && detail.state !== "closed"}
               replyState={activePendingItem.replyState ?? null}
               onSubmit={handleDecisionSubmit}
               onRefresh={onMutated}
@@ -316,6 +319,7 @@ export function ChatStream({
         onOptimisticFail={onOptimisticFail}
         onSent={onMutated}
         onTopicCreated={onTopicCreated}
+        onWriteFailure={onWriteFailure}
       />
     </div>
   );

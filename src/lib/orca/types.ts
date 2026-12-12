@@ -2,9 +2,9 @@
  * Orca 研发协同共享类型、枚举标签与安全投影（前后端共用，不依赖 next/* 或数据库）。
  *
  * 安全投影红线：
- * - projectRepoForMember：严格剥离宿主机磁盘绝对路径 localPath；
+ * - projectRepoForMember：成员安全基线，严格剥离宿主机磁盘绝对路径 localPath；所有权感知的调用方只可补回本人宿主路径；
  * - projectBotForMember：严格剥离 Bot 全局待拍板 activeItems 与私聊计数 chatCount；
- * - 任何普通成员（非 orca:admin）接口 / RSC Props 必须经由对应投影函数生成。
+ * - 项目共享接口 / RSC Props 必须经由对应投影函数生成，再按资产所有权决定附加字段。
  */
 import type { StatusMeta } from "@/lib/labels";
 import { redactOptional, redactSecrets } from "./redact";
@@ -940,7 +940,6 @@ type RawRepoRecord = {
   host: { name: string; online: boolean; platform: string | null };
 };
 
-/** 面向普通项目成员投影仓库：严格不包含 localPath */
 export function remoteHostLabel(remote: OrcaRemote): string | null {
   const raw = remote.url?.trim() ?? "";
   if (!raw) return null;
@@ -951,6 +950,7 @@ export function remoteHostLabel(remote: OrcaRemote): string | null {
   return scp?.[1] ?? null;
 }
 
+/** 成员安全仓库投影基线：严格不包含 localPath（owner 的补回发生在服务层） */
 export function projectRepoForMember(r: RawRepoRecord): SafeRepoDTO {
   const safeRemotes = parseRemotesJson(r.remotesJson).map((remote) => ({ name: remote.name, provider: remote.provider, // 成员投影只给平台标识（GitHub / 内网 Git），绝不输出内网主机名 / IP
     hostLabel: memberRemoteHostLabel(remoteHostLabel(remote)) }));

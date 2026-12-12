@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { SpotlightSurface } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
+import { OrcaNodeAccessDialog } from "@/components/settings/orca-node-access-dialog";
 
 function fmtTime(iso: string | null) {
   if (!iso) return "—";
@@ -230,6 +231,7 @@ export function OrcaMemberHub({ projects, overview }: { projects: MemberBoundPro
           icon={<GitBranch strokeWidth={1.75} />}
           title="我参与的 Orca 研发项目"
           description="以下为当前账号有权访问且已关联 Orca 仓库的 OA 开发项目，点击可进入项目的「代码与 Orca」研发面板。"
+          actions={<OrcaNodeAccessDialog triggerLabel="接入我的节点" />}
         />
 
         {counts && (

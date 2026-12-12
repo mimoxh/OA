@@ -18,19 +18,24 @@ export type MessagesRedirectInput = {
 
 /** 解析 /messages 的跳转目标会话 id；null = 空态。调用方负责 redirect/渲染。 */
 export async function resolveMessagesRedirect(client: DbClient & { $transaction: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T> }, user: { id: string; permissions: readonly string[]; roles: readonly { id: string }[] }, input: MessagesRedirectInput): Promise<{ conversationId: string; topic?: string; item?: string } | null> {
+  const pluginEnabled = await isOrcaPluginEnabled(client);
   // ?orcaBot=<botId>：插件开启 + 所有者/被授权 → 确保虚拟用户并直达单聊
   if (input.orcaBot) {
-    if (!(await isOrcaPluginEnabled(client))) return null;
+    if (!pluginEnabled) return null;
     if (!(await canAccessOrcaBot(client, user, input.orcaBot))) return null;
     const bot = await client.orcaBot.findUnique({ where: { id: input.orcaBot }, select: { id: true, name: true, roleTag: true } });
     if (!bot) return null;
     const vu = await ensureOrcaBotVirtualUser(client, bot);
-    const conv = await client.$transaction((tx) => getOrCreateDirect(tx, user.id, vu.userId));
-    return {
-      conversationId: conv.id,
-      ...(input.topic ? { topic: input.topic } : {}),
-      ...(input.item ? { item: input.item } : {}),
-    };
+    try {
+      const conv = await client.$transaction((tx) => getOrCreateDirect(tx, user.id, vu.userId));
+      return {
+        conversationId: conv.id,
+        ...(input.topic ? { topic: input.topic } : {}),
+        ...(input.item ? { item: input.item } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
   // ?to=<userId>：人类成员、可见 Webhook/AI 机器人、可访问的 Orca 虚拟用户
   if (input.to && input.to !== user.id) {
@@ -38,13 +43,17 @@ export async function resolveMessagesRedirect(client: DbClient & { $transaction:
       where: {
         id: input.to,
         active: true,
-        OR: [{ isBot: false }, visibleBotUserWhere(user), orcaVirtualUserWhere(user.id)],
+        OR: [{ isBot: false }, visibleBotUserWhere(user), ...(pluginEnabled ? [orcaVirtualUserWhere(user.id)] : [])],
       },
       select: { id: true },
     });
     if (target) {
-      const conv = await client.$transaction((tx) => getOrCreateDirect(tx, user.id, input.to!));
-      return { conversationId: conv.id };
+      try {
+        const conv = await client.$transaction((tx) => getOrCreateDirect(tx, user.id, input.to!));
+        return { conversationId: conv.id };
+      } catch {
+        return null;
+      }
     }
   }
   return null;

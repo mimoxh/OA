@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
+import { withPmsDenialAudit } from "@/lib/pms/service";
 import {
   issueBridgePairToken,
   resolveOriginFromHeaders,
@@ -61,14 +62,14 @@ function revalidateOrca(projectId?: string | null) {
 }
 
 export async function issuePairCodeAction(input: { nodeName?: string | null } = {}) {
-  return runAction("orca:admin", async (user) => {
+  return runAction("orca:view", async (user) => {
     const baseUrl = await resolveOriginFromRequest();
     return issueBridgePairToken(db, user, { nodeName: input.nodeName, baseUrl });
   });
 }
 
 export async function revokeNodeAction(nodeId: string) {
-  return runAction("orca:admin", async (user) => {
+  return runAction("orca:view", async (user) => {
     await revokeBridgeNode(db, user, nodeId);
     revalidateOrca();
   });
@@ -132,7 +133,7 @@ export async function sendOrcaSessionMessageAction(
   message: string,
   opts?: { taskIds?: string[]; oaProjectId?: string | null; source?: "composer" | "task_drawer" | "project_view" },
 ) {
-  return runAction("orca:admin", async (user) => {
+  return runAction(null, async (user) => {
     const res = await sendOrcaSessionMessage(db, user, sessionId, {
       message,
       ...(opts?.taskIds ? { taskIds: opts.taskIds } : {}),
@@ -155,7 +156,7 @@ export async function replyOrcaBotItemAction(input: {
   comment?: string;
   version?: number;
 }) {
-  return runAction("orca:admin", async (user) => {
+  return runAction(null, async (user) => {
     const res = await replyOrcaBotItem(db, user, input);
     revalidateOrca();
     return res;
@@ -173,7 +174,7 @@ export async function convertSessionToTaskAction(sessionId: string, input: Conve
 
 export async function dispatchTaskToOrcaAction(input: DispatchTaskToOrcaInput) {
   return runAction("orca:dispatch", async (user) => {
-    const res = await dispatchTaskToOrca(db, user, input);
+    const res = await withPmsDenialAudit(user, () => dispatchTaskToOrca(db, user, input));
     revalidatePath("/pms", "layout");
     revalidatePath(`/pms/tasks/${input.taskId}`);
     return res;
@@ -340,14 +341,14 @@ export async function startBotTopicAction(
     source?: "composer" | "task_drawer" | "project_view";
   },
 ) {
-  return runAction("orca:admin", async (user) => {
+  return runAction(null, async (user) => {
     const res = await enqueueBotTopic(db, user, botId, input);
     revalidateOrca(input.oaProjectId ?? null);
     return res;
   });
 }
 
-/** v4 轻量「交给 Orca Bot」（项目视图与任务抽屉共用，仅 orca:admin）：新开话题或发往已有会话并写入 OrcaTaskLink。 */
+/** v4 轻量「交给 Orca Bot」（项目视图与任务抽屉共用，Bot 所有者或被授权人）：新开话题或发往已有会话并写入 OrcaTaskLink。 */
 export async function handoffTaskToBotAction(input: {
   botId: string;
   mode: "new_topic" | "existing_session";
@@ -359,7 +360,7 @@ export async function handoffTaskToBotAction(input: {
   orcaProjectRefId?: string | null;
   source?: "task_drawer" | "project_view";
 }) {
-  return runAction("orca:admin", async (user) => {
+  return runAction(null, async (user) => {
     const source = input.source ?? "task_drawer";
     const taskIds = input.taskIds.filter(Boolean).slice(0, 5);
     if (taskIds.length === 0) throw new OrcaPluginError(400, "invalid_payload", "请至少选择一个任务");

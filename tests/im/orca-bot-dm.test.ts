@@ -116,9 +116,9 @@ describe("授权前隐私矩阵（A=所有者，B=普通人，S=超级管理员+
     assert.equal(await resolveMessagesRedirect(db, { id: ids.sam, permissions: [], roles: [] }, { orcaBot: ids.bot }), null);
   });
 
-  it("getOrCreateDirect：B/S 抛「会话不存在」", async () => {
-    await expectThrow(() => db.$transaction((tx) => getOrCreateDirect(tx, ids.bob, ids.vu)), "会话不存在");
-    await expectThrow(() => db.$transaction((tx) => getOrCreateDirect(tx, ids.sam, ids.vu)), "会话不存在");
+  it("getOrCreateDirect：B/S 与未知用户同形报错（不泄露虚拟用户存在性）", async () => {
+    await expectThrow(() => db.$transaction((tx) => getOrCreateDirect(tx, ids.bob, ids.vu)), "用户不存在或已停用");
+    await expectThrow(() => db.$transaction((tx) => getOrCreateDirect(tx, ids.sam, ids.vu)), "用户不存在或已停用");
   });
 
   it("A 的会话对 B/S 完全不可见（list/get/messages/requireMember/send）", async () => {
@@ -238,14 +238,131 @@ describe("导航与重定向解析（Module 5）", () => {
 
   it("resolveLegacyBotChatRedirect：A → /messages 深链；B/S/未知 → /orca", async () => {
     const a = await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", bot: ids.bot, session: "sess-1" });
-    assert.equal(a, `/messages?orcaBot=${ids.bot}&topic=sess-1`);
+    assert.equal(a, `/messages?orcaBot=${ids.bot}`, "无效 sessionId 不随深链保留");
     assert.equal(await resolveLegacyBotChatRedirect(db, actor("bob"), { tab: "bots", bot: ids.bot }), "/orca");
     assert.equal(await resolveLegacyBotChatRedirect(db, actor("sam"), { tab: "bots", bot: ids.bot }), "/orca");
     assert.equal(await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", bot: "nonexistent" }), "/orca");
-    // 无 bot 的会话：反查 botId 成功则走 bot 路径；否则 overview 只读
+    // 未知会话一律回落 /orca，绝不保留无效 id
     const noBot = await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "sessions", session: "no-such-session" });
-    assert.equal(noBot, "/orca?tab=overview&session=no-such-session");
+    assert.equal(noBot, "/orca");
     // 正常页签不产生重定向
     assert.equal(await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "overview" }), null);
+  });
+});
+
+describe("QA round 1：撤权文件检索 / 存在性同形 / 插件关闭导航", () => {
+  it("撤销后 searchImFiles 不出现 Orca 会话（含 conversationId 过滤），且实时事件携带 botId/virtualUserId", async () => {
+    await grantOrcaBot(db, actor("alice"), ids.bot, ids.bob);
+    const nav = await resolveMessagesRedirect(db, { id: ids.bob, permissions: [], roles: [] }, { orcaBot: ids.bot });
+    assert.ok(nav);
+    const att = await db.attachment.create({
+      data: {
+        key: `orca-dm-file-${Math.random().toString(36).slice(2)}`,
+        filename: "round1-note.txt",
+        mimeType: "text/plain",
+        size: 12,
+        uploaderId: ids.bob,
+        conversationId: nav!.conversationId,
+      },
+    });
+    await db.message.create({
+      data: {
+        conversationId: nav!.conversationId,
+        seq: 900,
+        senderId: ids.vu,
+        type: "FILE",
+        content: JSON.stringify({ attachmentId: att.id }),
+        text: "[文件]",
+      },
+    });
+    const { searchImFiles } = await import("@/lib/im/files-query");
+    const before = await searchImFiles(db, ids.bob, { q: "round1-note" });
+    assert.ok(before.conversations.some((c) => c.id === nav!.conversationId), "授权时文件会话可见");
+    assert.ok(before.items.some((x) => x.attachmentId === att.id), "授权时文件条目可见");
+
+    const batches: unknown[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: unknown, init?: { body?: unknown }) => {
+      if (init?.body) batches.push(JSON.parse(String(init.body)));
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    try {
+      await revokeOrcaBotGrant(db, actor("alice"), ids.bot, ids.bob);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    const events = batches.flatMap((b) => ((b as { batch?: { userIds: string[]; event: Record<string, unknown> }[] }).batch ?? []));
+    assert.ok(
+      events.some((x) => x.userIds.includes(ids.bob) && x.event.type === "orca.bot.revoked" && x.event.botId === ids.bot && x.event.virtualUserId === ids.vu),
+      "撤权事件投递给 B 且携带 botId/virtualUserId",
+    );
+
+    const after = await searchImFiles(db, ids.bob, { q: "round1-note" });
+    assert.equal(after.conversations.some((c) => c.id === nav!.conversationId), false, "撤销后会话选项消失");
+    assert.equal(after.items.some((x) => x.attachmentId === att.id), false, "撤销后文件条目消失");
+    const filtered = await searchImFiles(db, ids.bob, { conversationId: nav!.conversationId });
+    assert.equal(filtered.items.length, 0);
+    assert.equal(filtered.conversations.some((c) => c.id === nav!.conversationId), false);
+  });
+
+  it("外部 Orca 虚拟用户与未知用户报错逐字相同；插件关闭同样同形", async () => {
+    const unknown = "user-does-not-exist";
+    const directBot = await db.$transaction((tx) => getOrCreateDirect(tx, ids.bob, ids.vu)).then(() => null, (e: Error) => e.message);
+    const directUnknown = await db.$transaction((tx) => getOrCreateDirect(tx, ids.bob, unknown)).then(() => null, (e: Error) => e.message);
+    assert.equal(directBot, directUnknown);
+    assert.equal(directBot, "用户不存在或已停用");
+
+    const groupBot = await db.$transaction((tx) => createGroup(tx, ids.bob, "gx", [ids.vu])).then(() => null, (e: Error) => e.message);
+    const groupUnknown = await db.$transaction((tx) => createGroup(tx, ids.bob, "gx", [unknown])).then(() => null, (e: Error) => e.message);
+    assert.equal(groupBot, groupUnknown);
+    assert.equal(groupBot, "有成员不存在或已停用");
+
+    const g = await db.$transaction((tx) => createGroup(tx, ids.alice, "members", [ids.bob]));
+    const { addGroupMembers } = await import("@/lib/im/service");
+    const addBot = await addGroupMembers(db, g.id, ids.bob, [ids.vu]).then(() => null, (e: Error) => e.message);
+    const addUnknown = await addGroupMembers(db, g.id, ids.bob, [unknown]).then(() => null, (e: Error) => e.message);
+    assert.equal(addBot, addUnknown);
+    assert.equal(addBot, "有成员不存在或已停用");
+
+    await setPlugin(false);
+    const offBot = await db.$transaction((tx) => getOrCreateDirect(tx, ids.alice, ids.vu)).then(() => null, (e: Error) => e.message);
+    assert.equal(offBot, directUnknown);
+    await setPlugin(true);
+
+    const ownerGroup = await db.$transaction((tx) => createGroup(tx, ids.alice, "owner-group", [ids.vu])).then(() => null, (e: Error) => e.message);
+    assert.equal(ownerGroup, "Orca Bot 暂不支持加入群聊");
+  });
+
+  it("插件关闭 ?to=<虚拟用户> 返回 null 且不抛错；插件开启的外来虚拟用户同样 null", async () => {
+    await setPlugin(false);
+    assert.equal(await resolveMessagesRedirect(db, { id: ids.alice, permissions: [], roles: [] }, { to: ids.vu }), null);
+    await setPlugin(true);
+    assert.equal(await resolveMessagesRedirect(db, { id: ids.bob, permissions: [], roles: [] }, { to: ids.vu }), null);
+  });
+
+  it("legacy redirect：有效 bot 会话保留 topic；未知/外部/worker sessionId 一律精确回落 /orca", async () => {
+    const botRow = await db.orcaBot.findUniqueOrThrow({ where: { id: ids.bot } });
+    const mkSession = async (key: string, kind: string, withBot: boolean) =>
+      db.orcaSession.create({
+        data: {
+          sessionKey: key,
+          orcaSessionId: key,
+          sessionKind: kind,
+          hostId: botRow.hostId,
+          botId: withBot ? ids.bot : null,
+          title: key,
+          state: "waiting",
+        },
+      });
+    const botSess = await mkSession(`legacy-bot-${Math.random()}`, "bot_chat", true);
+    const workerSess = await mkSession(`legacy-worker-${Math.random()}`, "worker_dispatch", false);
+
+    const valid = await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", bot: ids.bot, session: botSess.id });
+    assert.equal(valid, `/messages?orcaBot=${ids.bot}&topic=${botSess.id}`);
+    const bogus = await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", bot: ids.bot, session: "bogus-session" });
+    assert.equal(bogus, `/messages?orcaBot=${ids.bot}`);
+    assert.equal(await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", session: "bogus-session" }), "/orca");
+    assert.equal(await resolveLegacyBotChatRedirect(db, actor("bob"), { tab: "bots", session: botSess.id }), "/orca");
+    assert.equal(await resolveLegacyBotChatRedirect(db, actor("alice"), { tab: "bots", session: workerSess.id }), "/orca");
   });
 });

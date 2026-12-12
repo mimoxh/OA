@@ -23,6 +23,7 @@ export function NewTopicDialog({
   defaultSubject = "",
   trigger,
   onCreated,
+  onWriteFailure,
 }: {
   bots: Pick<BotRow, "id" | "name" | "roleTag" | "online">[];
   defaultBotId?: string;
@@ -31,6 +32,7 @@ export function NewTopicDialog({
   defaultSubject?: string;
   trigger?: ReactNode;
   onCreated: (info: { botId: string; subject: string; commandId: string; hostOffline: boolean }) => void;
+  onWriteFailure?: () => void;
 }) {
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
@@ -85,7 +87,9 @@ export function NewTopicDialog({
           });
         },
       },
-    );
+    ).then((r) => {
+      if (!r.ok && (r.code === "not_found" || r.code === "forbidden")) onWriteFailure?.();
+    });
   };
 
   return (

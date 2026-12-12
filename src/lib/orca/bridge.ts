@@ -9,11 +9,12 @@ import { saveSnapshot, snapshotSchema } from "@/lib/im/orca-catalog-sync";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
-import { assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "./guard";
+import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "./guard";
 import { assertOwnsNode } from "./ownership";
 import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
+import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
@@ -161,6 +162,7 @@ export async function issueBridgePairToken(
   now = new Date(),
 ): Promise<IssuedBridgePairToken> {
   await assertOrcaPluginEnabled(client);
+  await assertOrcaView(client, actor, "issue_pair_code");
   const nodeName = input.nodeName?.trim().slice(0, 60) || null;
   const { code, hash, prefix } = generatePairCode();
   const expiresAt = new Date(now.getTime() + BRIDGE_PAIR_TTL_MS);
@@ -915,6 +917,7 @@ export async function ingestLegacyHost(
         lastSyncedAt: now,
       },
     });
+    await ensureOrcaBotVirtualUser(client, botRow);
     // v2 兼容扩展：若携带 version/links，则同步 native OrcaBotItem；普通 v2 快照不受影响。
     for (const it of b.activeItems ?? []) {
       if (it.version === undefined) continue;
@@ -1205,6 +1208,11 @@ export async function ingestBridgeSync(
         data: { ownerUserId: ownerRow.createdById },
       });
     }
+  }
+
+  {
+    const nodeBots = await client.orcaBot.findMany({ where: { host: { nodeId: node.id } }, select: { id: true, name: true, roleTag: true } });
+    for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
   }
 
   // v2 兼容扩展：部分后期 v2 Bridge 已上报 worker 摘要；仅本机 local 视角参与合成，环境副本不重复计数。

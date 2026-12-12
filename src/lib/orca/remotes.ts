@@ -211,7 +211,10 @@ export function redactInternalHosts(input: string): string {
     .replace(INTERNAL_BARE_RE, INTERNAL_HOST_PLACEHOLDER);
 }
 
-/** 递归净化成员 DTO：*Url 字段若指向内网直接置 null，其余字符串遮蔽内网 host / IP。 */
+/** 递归净化成员 DTO：*Url 字段若指向内网直接置 null，其余字符串遮蔽内网 host / IP；
+ * 宿主桥节点 / Orca installationId 等内部身份字段对非所有者整体移除。 */
+const INTERNAL_IDENTITY_KEYS = new Set(["hostNodeId", "nodeId", "installationId"]);
+
 export function stripInternalHostsDeep<T>(value: T, key?: string): T {
   if (typeof value === "string") {
     if (key && /url$/i.test(key) && /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())) return (isInternalWebUrl(value) ? null : value) as T;
@@ -219,7 +222,11 @@ export function stripInternalHostsDeep<T>(value: T, key?: string): T {
   }
   if (Array.isArray(value)) return value.map((v) => stripInternalHostsDeep(v, key)) as T;
   if (value && typeof value === "object" && !(value instanceof Date)) {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripInternalHostsDeep(v, k)])) as T;
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([k]) => !INTERNAL_IDENTITY_KEYS.has(k))
+        .map(([k, v]) => [k, stripInternalHostsDeep(v, k)]),
+    ) as T;
   }
   return value;
 }

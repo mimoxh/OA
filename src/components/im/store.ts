@@ -913,6 +913,25 @@ function scheduleOrcaConvRefresh() {
   }, 1000);
 }
 
+
+function removeConversationLocal(convId: string) {
+  if (state.convs.delete(convId)) sortConvs();
+  state.messages.delete(convId);
+  state.members.delete(convId);
+  state.typing.delete(convId);
+  typingLists.delete(convId);
+  let statusRemoved = false;
+  for (const [k, item] of state.botStatuses) {
+    if (item.conversationId === convId) {
+      state.botStatuses.delete(k);
+      statusRemoved = true;
+    }
+  }
+  if (statusRemoved) rebuildBotStatusCaches();
+  emit();
+  window.dispatchEvent(new CustomEvent("im:conversation-removed", { detail: convId }));
+}
+
 function handleEvent(e: RealtimeEvent) {
   const meId = state.meId;
   switch (e.type) {
@@ -922,6 +941,16 @@ function handleEvent(e: RealtimeEvent) {
       // Orca 会话 / 事项动态：防抖刷新会话列表中的 Orca 条目（在线状态、待拍板数、预览）
       scheduleOrcaConvRefresh();
       break;
+    case "orca.bot.revoked": {
+      const botId = typeof e.botId === "string" ? e.botId : null;
+      const virtualUserId = typeof e.virtualUserId === "string" ? e.virtualUserId : null;
+      for (const conv of state.convs.values()) {
+        if (conv.orca?.botId === botId || (virtualUserId && conv.peerId === virtualUserId)) {
+          removeConversationLocal(conv.id);
+        }
+      }
+      break;
+    }
     case "push.notify":
       maybeNotifyPush(e);
       break;
@@ -995,21 +1024,7 @@ function handleEvent(e: RealtimeEvent) {
     }
     case "conversation.removed": {
       const convId = e.conversationId as string;
-      if (state.convs.delete(convId)) sortConvs();
-      state.messages.delete(convId);
-      state.members.delete(convId);
-      state.typing.delete(convId);
-      typingLists.delete(convId);
-      let statusRemoved = false;
-      for (const [k, item] of state.botStatuses) {
-        if (item.conversationId === convId) {
-          state.botStatuses.delete(k);
-          statusRemoved = true;
-        }
-      }
-      if (statusRemoved) rebuildBotStatusCaches();
-      emit();
-      window.dispatchEvent(new CustomEvent("im:conversation-removed", { detail: convId }));
+      removeConversationLocal(convId);
       toast.info("你已不在该群聊中");
       break;
     }

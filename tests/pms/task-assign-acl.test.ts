@@ -254,3 +254,54 @@ describe("Base 行写路径（/api/base/pms/task）", () => {
     routeUser = null;
   });
 });
+
+describe("QA round 1：Base 行写越权审计（PmsForbiddenError 不被吞）", () => {
+  it("createRow 指派负责人、updateRow 改负责人/协作者、Base 移入项目 → 各 403 且恰好新增一条 denied 审计", async () => {
+    const member = await actor("member");
+    const ctx = { client: db, user: member };
+    const base = await import("@/lib/base/server/service");
+
+    const countDenied = (entityId: string) => db.auditLog.count({ where: { entityType: "task", entityId, action: "denied" } });
+    const projectDeniedBefore = await countDenied(ids.project);
+    await assert.rejects(
+      base.createRow(ctx, "pms", "task", {
+        title: "Base 越权负责人",
+        properties: { sys_assignee: ids.member },
+        relations: { sys_project: [ids.project] },
+      }),
+      (e: unknown) => e instanceof PmsForbiddenError && e.message === "仅项目管理者可安排任务负责人",
+    );
+    assert.equal(await countDenied(ids.project), projectDeniedBefore + 1, "createRow 负责人越权恰好一条审计");
+
+    const assigneeBefore = await countDenied(ids.assignedTask);
+    await assert.rejects(
+      base.updateRow(ctx, "pms", "task", ids.assignedTask, { properties: { sys_assignee: ids.owner } }),
+      (e: unknown) => e instanceof PmsForbiddenError && e.message === "仅项目管理者可安排任务负责人",
+    );
+    assert.equal(await countDenied(ids.assignedTask), assigneeBefore + 1, "updateRow 负责人越权恰好一条审计");
+
+    // 上一个对照用例会把 assignedTask 的负责人改为 member；协作者管理对负责人合法，
+    // 这里另建一个负责人为 assignee 的任务，确保 member 既非负责人也非项目管理者。
+    const owner = await actor("owner");
+    const collabTask = await pms.createTask(db, owner, ids.project, { title: "Base 协作者越权目标", assigneeId: ids.assignee });
+    const collabBefore = await countDenied(collabTask.id);
+    await assert.rejects(
+      base.updateRow(ctx, "pms", "task", collabTask.id, { properties: { sys_collaborators: [ids.member] } }),
+      (e: unknown) => e instanceof PmsForbiddenError && e.message === "仅任务负责人或项目管理者可管理协作者",
+    );
+    assert.equal(await countDenied(collabTask.id), collabBefore + 1, "updateRow 协作者越权恰好一条审计");
+
+    const movingTask = await db.task.create({
+      data: { projectId: null, no: 9001, title: "Base 越权移入项目", status: "TODO", priority: "MEDIUM", assigneeId: ids.member, reporterId: ids.member },
+    });
+    const moveBefore = await countDenied(movingTask.id);
+    await assert.rejects(
+      base.updateRow(ctx, "pms", "task", movingTask.id, { relations: { sys_project: [ids.project] } }),
+      (e: unknown) => e instanceof PmsForbiddenError && e.message === "仅项目管理者可安排任务负责人",
+    );
+    assert.equal(await countDenied(movingTask.id), moveBefore + 1, "Base 移入项目越权恰好一条审计");
+    const unchanged = await db.task.findUniqueOrThrow({ where: { id: movingTask.id } });
+    assert.equal(unchanged.projectId, null);
+    assert.equal(unchanged.assigneeId, ids.member);
+  });
+});

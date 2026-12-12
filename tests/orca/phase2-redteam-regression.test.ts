@@ -249,7 +249,7 @@ before(async () => {
   boundProjectId = synced.project.id;
   await db.projectMember.createMany({
     data: [
-      { projectId: boundProjectId, userId: reporterUser.id, role: "MEMBER" },
+      { projectId: boundProjectId, userId: reporterUser.id, role: "owner" },
       { projectId: boundProjectId, userId: peerMemberUser.id, role: "MEMBER" },
       { projectId: boundProjectId, userId: noOrcaViewUser.id, role: "MEMBER" },
     ],

@@ -248,7 +248,7 @@ export async function deleteTask(id: string) {
 export async function moveTaskToProject(id: string, projectId: string | null) {
   return runAction("pms:view", async (user) => {
     const before = await taskAudienceIds(db, id);
-    const { after } = await db.$transaction((tx) => pmsService.moveTaskToProject(tx, user, id, projectId || null));
+    const { after } = await pmsService.withPmsDenialAudit(user, () => db.$transaction((tx) => pmsService.moveTaskToProject(tx, user, id, projectId || null)));
     await queueTaskChanged(db, [id], before);
     revalidatePms();
     return { projectId: after.projectId };

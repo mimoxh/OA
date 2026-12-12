@@ -130,8 +130,8 @@ describe("Orca v3 sync convergence fixture", () => {
     const run = await db.taskOrcaRun.create({
       data: { taskId: task.id, projectId: project.id, targetRepoId: shadowRepo.id, assignedBotId: shadowBot.id, baseBranch: "main", sourceSessionId: shadowSession.id },
     });
-    const vuUser = await db.user.create({ data: { email: `fold-bot-${suffix}@oa.test`, name: "影子 Bot", passwordHash: "h", roleId: role.id, isBot: true } });
-    await db.orcaBotVirtualUser.create({ data: { botId: shadowBot.id, userId: vuUser.id } });
+    const shadowVirtual = await db.orcaBotVirtualUser.findUniqueOrThrow({ where: { botId: shadowBot.id } });
+    const vuUser = await db.user.findUniqueOrThrow({ where: { id: shadowVirtual.userId } });
     await db.orcaSession.update({ where: { id: shadowSession.id }, data: { sharedProjectId: project.id, sharedAt: new Date(), sharedById: user.id } });
 
     await ingestBridgeSync(db, nodes.windows, payloads.windows, new Date(Date.UTC(2026, 11, 8, 15, 10)));
@@ -146,7 +146,8 @@ describe("Orca v3 sync convergence fixture", () => {
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } })).assignedBotId, authBot.id);
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } })).sourceSessionId, authSession.id);
     assert.equal(await db.projectOrcaBot.count({ where: { projectId: project.id, botId: authBot.id } }), 1);
-    assert.equal((await db.orcaBotVirtualUser.findUniqueOrThrow({ where: { userId: vuUser.id } })).botId, authBot.id);
+    assert.equal(await db.orcaBotVirtualUser.count({ where: { userId: vuUser.id } }), 0, "权威 Bot 已有虚拟用户时，影子虚拟用户映射被合并清除");
+    assert.ok((await db.orcaBotVirtualUser.findUniqueOrThrow({ where: { botId: authBot.id } })).userId, "权威 Bot 保留可用虚拟用户");
     assert.equal((await db.orcaSession.findUniqueOrThrow({ where: { id: authSession.id } })).sharedProjectId, project.id);
     assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project.id } }), 1);
 

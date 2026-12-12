@@ -304,7 +304,7 @@ before(async () => {
   privateSessionId = (await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-private-1" } })).id;
   sharedSessionId = (await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-shared-1" } })).id;
 
-  // 创建已绑定开发项目 + 挂载 3 个专职 Bot，并拉入 reporter 和 peerMember 为普通项目成员
+  // 创建已绑定开发项目 + 挂载 3 个专职 Bot，并拉入 reporter 为项目管理者、peerMember 为普通项目成员
   const synced = await syncRepoToNewProject(db, adminUser, {
     repoId,
     name: "OA 二期研发项目",
@@ -316,7 +316,7 @@ before(async () => {
   boundProjectId = synced.project.id;
   await db.projectMember.createMany({
     data: [
-      { projectId: boundProjectId, userId: reporterUser.id, role: "MEMBER" },
+      { projectId: boundProjectId, userId: reporterUser.id, role: "owner" },
       { projectId: boundProjectId, userId: peerMemberUser.id, role: "MEMBER" },
     ],
   });
@@ -365,10 +365,10 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     const visibleBotHit = await db.user.findFirst({ where: { id: vu.userId, AND: [visibleBotUserWhere(adminUser)] } });
     assert.equal(visibleBotHit, null);
     // v5 起 Orca Bot 是所有者/被授权人的 IM 单聊对端（不再是 Webhook 机器人式全面隔离）；
-    // 普通成员既不能在通讯录看到它，也不能与它建立单聊（存在性零泄露，报「会话不存在」）。
+    // 普通成员既不能在通讯录看到它，也不能与它建立单聊（存在性零泄露，报「用户不存在或已停用」）。
     const orcaDm = await imService.getOrCreateDirect(db, adminUser.id, vu.userId);
     assert.ok(orcaDm?.id, "所有者可将 Orca Bot 作为单聊对端");
-    await assert.rejects(() => imService.getOrCreateDirect(db, reporterUser.id, vu.userId), /会话不存在/);
+    await assert.rejects(() => imService.getOrCreateDirect(db, reporterUser.id, vu.userId), /用户不存在或已停用/);
 
     // 2. 插件开启时：Base 字典与项目派单选项可见；插件关闭时：立即可见性清零且指派与全部 Phase 2 API 返回 403
     const baseOpen = await listAccessibleOrcaVirtualUsersForBase(db, reporterUser);
@@ -810,7 +810,7 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
 
     // 1. 普通成员严禁跨端发消息续聊或回复 Needs you
     await assert.rejects(
-      () => sendOrcaSessionMessage(db, reporterUser, sharedSessionId, { message: "普通成员越权续聊" }),
+      () => sendOrcaSessionMessage(db, reporterUser, sharedSessionId, { message: "未授权成员越权续聊" }),
       (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
     await assert.rejects(

@@ -234,6 +234,23 @@ describe("项目与任务域：创建独立任务", () => {
     const submove = await f.call(ctx, "pms_update_task", { taskId: "TSK-2", project: "Alpha" });
     assert.equal(submove.ok, false, "编号已失效，旧的 TSK-2 不再指向该任务或命中别的任务");
   });
+
+  it("非目标项目管理者确认 AI 移入带负责人任务：执行失败、任务不变且恰好一条 denied 审计", async () => {
+    const deniedCount = (taskId: string) => db.auditLog.count({ where: { entityType: "task", entityId: taskId, action: "denied" } });
+    const t = await db.task.create({
+      data: { projectId: null, no: 9101, title: "AI 越权移入项目", status: "TODO", priority: "MEDIUM", assigneeId: ids.bob, reporterId: ids.bob },
+    });
+    const before = await deniedCount(t.id);
+    const move = await f.call(await f.ctx("bob"), "pms_update_task", { taskId: t.id, project: "Alpha" });
+    assert.equal(move.ok, true, JSON.stringify(move.result));
+    assert.equal(move.result.status, "pending_confirmation");
+    const out = await confirmDraft(db, move.result.draftId, ids.bob);
+    assert.equal(out.status, "FAILED");
+    assert.equal(await deniedCount(t.id), before + 1, "AI 移入项目越权恰好一条审计");
+    const unchanged = await task(t.id);
+    assert.equal(unchanged.projectId, null);
+    assert.equal(unchanged.assigneeId, ids.bob);
+  });
 });
 
 describe("项目与任务域：更新与评论", () => {

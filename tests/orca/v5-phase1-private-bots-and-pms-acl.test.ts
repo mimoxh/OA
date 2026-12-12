@@ -123,9 +123,9 @@ describe("v5 Phase 1 · Module 1：/orca 绑定后项目页显示「已连接 Or
     assert.equal(summary.isAdmin, false);
     assert.equal(summary.canManage, false);
     assert.equal(summary.connected.length, 1);
-    // 对照：非绑定人、非管理者、无 Orca 权限的用户不可见
-    const hidden = await getProjectOrcaSummary(db, { ...actorOf("memberView", ["pms:view"], "SELF"), id: ids.noPms }, ids.project);
-    assert.equal(hidden.showTab, false, "无 Orca 权限且非管理者/非绑定人不可见");
+    // 对照：非绑定人、非项目成员、无 Orca 权限的用户不可见
+    const hidden = await getProjectOrcaSummary(db, { ...actorOf("memberView", ["pms:view"], "SELF"), id: ids.outsider }, ids.project);
+    assert.equal(hidden.showTab, false, "无 Orca 权限且非项目成员/非绑定人不可见");
   });
 
   it("mode=create：新建项目同样落库正确并立即可见", async () => {
@@ -229,7 +229,7 @@ describe("v5 Phase 1 · 严格按用户所有权红队矩阵", () => {
     await assert.rejects(getSessionDetail(db, memberActor, privateSess.id), /不存在|无权/, "未共享私有会话对成员隐藏");
   });
 
-  it("R6/R7：授权后被授权人只读可见（不多不少），收回后立即不可见", async () => {
+  it("R6/R7：授权后被授权人可见且可写（不多不少），收回后立即不可见", async () => {
     await transferMacToOutsider();
     const { getV3Bot, listV3Bots } = await import("@/lib/orca/v3/bots-view");
     const { grantOrcaBot, revokeOrcaBotGrant } = await import("@/lib/orca/ownership");
@@ -252,13 +252,10 @@ describe("v5 Phase 1 · 严格按用户所有权红队矩阵", () => {
     const ownerView = await getV3Bot(db, adminActor(), bot.id);
     assert.ok(JSON.stringify(ownerView).includes(bot.botKey), "所有者保留完整投影");
 
-    // 被授权人不能执行写操作（驱动话题）
+    // 被授权人可以驱动话题（授权可写；授权管理本身仍仅所有者）
     const { enqueueBotTopic } = await import("@/lib/orca/v3/write-actions");
-    await assert.rejects(
-      enqueueBotTopic(db, granteeActor, bot.id, { subject: "x", body: "y" }),
-      /仅 Bot 所有者|无权/,
-      "授权只读不写",
-    );
+    const topic = await enqueueBotTopic(db, granteeActor, bot.id, { subject: "授权写回归", body: "请处理" });
+    assert.equal(topic.queued, true);
 
     // R7：收回后立即不可见 + denied 审计
     await revokeOrcaBotGrant(db, adminActor(), bot.id, ids.grantee);

@@ -16,6 +16,7 @@ import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-a
 import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
 import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
+import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
@@ -314,7 +315,10 @@ export async function resolveTaskSources(client: DbClient, viewer: TaskCardActor
   const memberships = convIds.length
     ? await client.conversationMember.findMany({ where: { userId: viewer.id, conversationId: { in: convIds } }, select: { conversationId: true } })
     : [];
-  const mine = new Set(memberships.map((m) => m.conversationId));
+  const mine = new Set<string>();
+  for (const m of memberships) {
+    if (await isOrcaDirectAllowed(client, m.conversationId, viewer.id)) mine.add(m.conversationId);
+  }
   const convs = mine.size ? await client.conversation.findMany({ where: { id: { in: [...mine] } }, select: { id: true, type: true, name: true, botKey: true } }) : [];
   const names = new Map<string, string>();
   for (const c of convs) names.set(c.id, await conversationNameFor(client, c, viewer.id));

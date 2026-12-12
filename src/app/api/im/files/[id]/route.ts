@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth/dal";
 import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
+import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
 
 /** 页内播放的音视频按真实类型返回（不是 HTML / SVG，nosniff 下不会被当成页面执行） */
 const SAFE_INLINE_MEDIA = new Set(Object.values(MEDIA_MIME_BY_EXT));
@@ -23,7 +24,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/files/[id
       where: { conversationId_userId: { conversationId: att.conversationId, userId: user.id } },
       select: { userId: true },
     });
-    if (!member) return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
+    if (!member || !(await isOrcaDirectAllowed(db, att.conversationId, user.id))) {
+      return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
+    }
   }
 
   const forceDownload = req.nextUrl.searchParams.get("download") === "1";

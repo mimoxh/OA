@@ -48,11 +48,11 @@ export function ProjectOrcaTab({
     <div className="space-y-8" data-project-orca-tab>
       {/* 1. 绑定关系（简洁只读，去掉底层主机检出运维细节） */}
       <Section
-        title={`已绑定 Orca 项目（${lps.length + legacyBindings.length}）`}
+        title={`已绑定 Orca 项目（${summary.connected.length || lps.length + legacyBindings.length}）`}
         className="mt-0"
         actions={summary.canManage ? <ManageProjectReposDialog projectId={projectId} summary={summary} /> : undefined}
       >
-        {lps.length === 0 && legacyBindings.length === 0 ? (
+        {lps.length === 0 && legacyBindings.length === 0 && summary.connected.length === 0 ? (
           <EmptyState
             icon={<FolderGit2 strokeWidth={1.6} />}
             title="本项目尚未绑定 Orca 项目"
@@ -62,6 +62,13 @@ export function ProjectOrcaTab({
           <div className="space-y-2.5">
             {lps.map((lp) => (
               <LogicalCheckoutBlock key={lp.orcaProjectId} lp={lp} summary={summary} />
+            ))}
+            {lps.length === 0 && legacyBindings.length === 0 && summary.connected.map((c) => (
+              <div key={c.orcaProjectId ?? c.name} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[9px] border border-line px-3.5 py-2.5" data-project-orca-connected={c.orcaProjectId ?? c.name}>
+                <GitBranch className="size-3.5 shrink-0 text-ink-4" />
+                <span className="text-[13.5px] font-medium text-ink">{c.name}</span>
+                <span className="text-[11.5px] text-ink-3">已连接</span>
+              </div>
             ))}
             {legacyBindings.map((b) => (
               <div key={b.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[9px] border border-line px-3.5 py-2.5" data-project-orca-repo={b.repo.displayName}>

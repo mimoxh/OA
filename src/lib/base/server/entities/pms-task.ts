@@ -29,7 +29,7 @@ const day = (d: Date | null | undefined): string | undefined => (d ? format(d, "
 
 function asBaseError(e: unknown): never {
   if (e instanceof BaseError) throw e;
-  if (e instanceof PmsForbiddenError) throw new BaseError(403, e.message);
+  if (e instanceof PmsForbiddenError) throw e;
   if (e instanceof Error) throw new BaseError(422, e.message);
   throw e;
 }

@@ -27,6 +27,7 @@ import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
+import { canAssignTaskAssignee } from "@/lib/pms/access";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
@@ -522,7 +523,6 @@ export async function dispatchTaskToOrca(
     await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, "越权拦截：尝试将无项目独立任务派单给 Orca");
     throw new OrcaPluginError(400, "standalone_not_allowed", "独立任务无法指派给 Orca，请先将任务归入已绑定 Orca 的开发项目");
   }
-
   // 校验目标仓库必须在当前项目的 ProjectOrcaBinding 白名单内（防篡改参数跨项目偷调仓库）
   const bindings = await client.projectOrcaBinding.findMany({
     where: { projectId: task.projectId },
@@ -663,6 +663,10 @@ export async function dispatchTaskToOrca(
   }
 
   const virtualUser = await ensureOrcaBotVirtualUser(client, bot);
+  if (!(await canAssignTaskAssignee(user, task.projectId, client)) && task.assigneeId !== virtualUser.userId) {
+    await recordOrcaDeniedAudit(client, user, "task", task.id, `越权拦截：非项目管理者尝试经 Orca 派单变更任务负责人（taskId: ${task.id}）`);
+    throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
+  }
   const roundToken = randomUUID();
   const now = new Date();
   const nextStatus: OrcaRunStatus = v.startNow ? "QUEUED" : "DRAFT";

@@ -546,12 +546,15 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
+          assigneeId: true,
           orcaRun: { select: { id: true, status: true } },
           assignee: { select: { id: true, isBot: true, orcaVirtualBot: { select: { botId: true } } } },
+          collaborators: { select: { userId: true } },
         },
       },
       orcaRun: { select: { id: true, status: true } },
       assignee: { select: { id: true, isBot: true, orcaVirtualBot: { select: { botId: true } } } },
+      collaborators: { select: { userId: true } },
     },
   });
   if (!before) throw new Error("任务不存在");
@@ -564,6 +567,25 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
     throw new Error("该任务或子任务有正在进行的 Orca 自动研发流程，请先中止后再移动项目");
   }
   await assertEditTask(client, user, before);
+  if (targetProjectId) {
+    const movingNodes = [
+      { id: before.id, assigneeId: before.assigneeId, collaborators: before.collaborators },
+      ...before.subtasks.map((st) => ({ id: st.id, assigneeId: st.assigneeId, collaborators: st.collaborators })),
+    ];
+    const cannotAssignInTarget = !(await canAssignTaskAssignee(user, targetProjectId, client));
+    if (cannotAssignInTarget && movingNodes.some((n) => n.assigneeId)) {
+      throw new PmsForbiddenError("仅项目管理者可安排任务负责人", {
+        entityId: taskId,
+        detail: `越权拦截：非目标项目管理者尝试把已指派负责人的任务移入项目（taskId: ${taskId}, projectId: ${targetProjectId}）`,
+      });
+    }
+    if (cannotAssignInTarget && movingNodes.some((n) => n.collaborators.length > 0)) {
+      throw new PmsForbiddenError("仅任务负责人或项目管理者可管理协作者", {
+        entityId: taskId,
+        detail: `越权拦截：非目标项目管理者尝试把已指派协作者的任务移入项目（taskId: ${taskId}, projectId: ${targetProjectId}）`,
+      });
+    }
+  }
   let target: { id: string; name: string } | null = null;
   if (targetProjectId) {
     target = await client.project.findUnique({ where: { id: targetProjectId }, select: { id: true, name: true, ownerId: true } });

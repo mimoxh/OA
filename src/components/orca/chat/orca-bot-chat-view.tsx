@@ -88,6 +88,7 @@ function TopicSidebar({
   selectedSessionId,
   onSelectSession,
   onTopicCreated,
+  onWriteFailure,
 }: {
   bot: BotRow;
   chats: BotChatsGroupDTO | null;
@@ -95,6 +96,7 @@ function TopicSidebar({
   selectedSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onTopicCreated: (info: { botId: string; subject: string; commandId: string; hostOffline: boolean }) => void;
+  onWriteFailure?: () => void;
 }) {
   const [closedOpen, setClosedOpen] = useState(false);
   const [closedRows, setClosedRows] = useState<BotChatsGroupDTO["topics"]>([]);
@@ -215,6 +217,7 @@ function TopicSidebar({
           defaultBotId={bot.id}
           projects={[]}
           onCreated={onTopicCreated}
+          onWriteFailure={onWriteFailure}
           trigger={
             <button
               type="button"
@@ -267,6 +270,17 @@ export function OrcaBotChatView({
   const [sessionState, setSessionState] = useState<{ id: string | null; detail: SessionDetailDTO | null; error: string | null }>({ id: null, detail: null, error: null });
   const [loadingMore, setLoadingMore] = useState(false);
   const [optimisticState, setOptimisticState] = useState<{ sid: string | null; rows: { id: string; text: string; failed?: boolean }[] }>({ sid: null, rows: [] });
+
+  const enterFatal = useCallback(() => {
+    setFatal("forbidden");
+    setChats(null);
+    setChatsError(null);
+    setPendingTopic(null);
+    setSessionState({ id: null, detail: null, error: null });
+    setOptimisticState({ sid: null, rows: [] });
+    setFocusedItem({ sid: null, num: null });
+  }, []);
+
   // URL 导航状态同步（replaceState：无服务器往返、不重挂载）
   const syncUrl = useCallback(
     (sid: string | null, item: string | null) => {
@@ -308,18 +322,18 @@ export function OrcaBotChatView({
         if (!hit) throw new Error("forbidden");
         if (!ctrl.signal.aborted) setBot(hit);
       })
-      .catch((e) => {
-        if (!ctrl.signal.aborted) setFatal(e instanceof Error ? e.message : "会话不可用");
+      .catch(() => {
+        if (!ctrl.signal.aborted) enterFatal();
       });
     return () => ctrl.abort();
-  }, [botId]);
+  }, [botId, enterFatal]);
 
   // 加载话题列表
   const refreshChats = useCallback(() => {
     fetch(`/api/orca/bots/${encodeURIComponent(botId)}/chats?state=open&limit=100`, { cache: "no-store" })
       .then(async (r) => {
         if (r.status === 403 || r.status === 404) {
-          setFatal("forbidden");
+          enterFatal();
           return;
         }
         const d = r.ok ? ((await r.json()) as BotChatsGroupDTO) : null;
@@ -329,7 +343,7 @@ export function OrcaBotChatView({
         } else setChatsError("加载话题失败");
       })
       .catch(() => setChatsError("加载话题失败"));
-  }, [botId]);
+  }, [botId, enterFatal]);
 
   useEffect(() => {
     refreshChats();
@@ -347,13 +361,13 @@ export function OrcaBotChatView({
   const fetchSessionDetail = useCallback(async (sid: string) => {
     const r = await fetch(`/api/orca/sessions/${encodeURIComponent(sid)}?limit=100&offset=0`, { cache: "no-store" });
     if (r.status === 403 || r.status === 404) {
-      setFatal("forbidden");
+      enterFatal();
       return;
     }
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error(d?.error || `HTTP ${r.status}`);
     setSessionState({ id: sid, detail: d as SessionDetailDTO, error: null });
-  }, []);
+  }, [enterFatal]);
 
   useEffect(() => {
     if (!effectiveTopicId) return;
@@ -361,7 +375,7 @@ export function OrcaBotChatView({
     fetch(`/api/orca/sessions/${encodeURIComponent(effectiveTopicId)}?limit=100&offset=0`, { signal: ctrl.signal, cache: "no-store" })
       .then(async (r) => {
         if (r.status === 403 || r.status === 404) {
-          if (!ctrl.signal.aborted) setFatal("forbidden");
+          if (!ctrl.signal.aborted) enterFatal();
           return;
         }
         const d = await r.json().catch(() => null);
@@ -372,7 +386,7 @@ export function OrcaBotChatView({
         if (!ctrl.signal.aborted) setSessionState({ id: effectiveTopicId, detail: null, error: e instanceof Error ? e.message : "加载会话失败" });
       });
     return () => ctrl.abort();
-  }, [effectiveTopicId]);
+  }, [effectiveTopicId, enterFatal]);
 
   const loadingSession = Boolean(effectiveTopicId) && sessionState.id !== effectiveTopicId;
   const detail = effectiveTopicId && sessionState.id === effectiveTopicId ? sessionState.detail : null;
@@ -390,6 +404,10 @@ export function OrcaBotChatView({
 
   useEffect(() => {
     return subscribeRealtime((ev) => {
+      if (ev.type === "orca.bot.revoked") {
+        if (ev.botId === botId) enterFatal();
+        return;
+      }
       if (ev.type !== "orca.session.updated") return;
       const sid = topicIdRef.current;
       if (sid && sessionEventHitsCurrent(ev, { sessionId: sid, orcaSessionId: currentOrcaSessionIdRef.current })) {
@@ -400,7 +418,13 @@ export function OrcaBotChatView({
       const pt = pendingTopicRef.current;
       if (pt && ev.sessionId && ev.sessionId !== sid) {
         fetch(`/api/orca/bots/${encodeURIComponent(pt.botId)}/chats?state=open&limit=20`, { cache: "no-store" })
-          .then((r) => (r.ok ? r.json() : null))
+          .then(async (r) => {
+            if (r.status === 403 || r.status === 404) {
+              enterFatal();
+              return null;
+            }
+            return r.ok ? r.json() : null;
+          })
           .then((d: BotChatsGroupDTO | null) => {
             const hit = d?.topics.find((t) => t.sessionId === ev.sessionId || t.title === pt.subject);
             if (hit) {
@@ -411,7 +435,7 @@ export function OrcaBotChatView({
           .catch(() => {});
       }
     });
-  }, [fetchSessionDetail, selectSession]);
+  }, [fetchSessionDetail, selectSession, enterFatal, botId]);
 
   // 新建话题轮询兜底（30 秒）
   useEffect(() => {
@@ -419,6 +443,10 @@ export function OrcaBotChatView({
     const poll = async () => {
       try {
         const r = await fetch(`/api/orca/bots/${encodeURIComponent(pendingTopic.botId)}/chats?state=open&limit=20`, { cache: "no-store" });
+        if (r.status === 403 || r.status === 404) {
+          enterFatal();
+          return;
+        }
         if (!r.ok) return;
         const d = (await r.json()) as BotChatsGroupDTO;
         const hit = d.topics.find((t) => t.title === pendingTopic.subject) ?? d.topics.find((t) => new Date(t.lastActivityAt).getTime() >= pendingTopic.startedAt - 2000);
@@ -439,7 +467,7 @@ export function OrcaBotChatView({
       void poll();
     }, 2000);
     return () => clearInterval(timer);
-  }, [pendingTopic, selectSession]);
+  }, [pendingTopic, selectSession, enterFatal]);
 
   // 思考态轮询
   const isWaitingReply = Boolean(detail && (detail.state === "working" || detail.pendingCommand));
@@ -457,6 +485,10 @@ export function OrcaBotChatView({
     setLoadingMore(true);
     try {
       const r = await fetch(`/api/orca/sessions/${encodeURIComponent(detail.id)}?limit=100&offset=${detail.entries.length}`, { cache: "no-store" });
+      if (r.status === 403 || r.status === 404) {
+        enterFatal();
+        return;
+      }
       const d = (await r.json()) as SessionDetailDTO;
       if (r.ok) {
         setSessionState((prev) => (prev.detail && prev.id === detail.id ? { ...prev, detail: { ...d, entries: [...prev.detail.entries, ...d.entries] } } : prev));
@@ -483,6 +515,7 @@ export function OrcaBotChatView({
           sid: effectiveTopicId ?? null,
           rows: (prev.sid === effectiveTopicId ? prev.rows : []).map((o) => (o.id === id ? { ...o, failed: true } : o)),
         }));
+        if (r.code === "not_found" || r.code === "forbidden") enterFatal();
       }
     });
   };
@@ -563,10 +596,11 @@ export function OrcaBotChatView({
     },
     onMutated: handleMutated,
     onTopicCreated: handleTopicCreated,
+    onWriteFailure: enterFatal,
   };
 
   const sidebar = (
-    <TopicSidebar bot={bot} chats={chats} chatsError={chatsError} selectedSessionId={effectiveTopicId} onSelectSession={selectSession} onTopicCreated={handleTopicCreated} />
+    <TopicSidebar bot={bot} chats={chats} chatsError={chatsError} selectedSessionId={effectiveTopicId} onSelectSession={selectSession} onTopicCreated={handleTopicCreated} onWriteFailure={enterFatal} />
   );
 
   return (

@@ -1,7 +1,7 @@
 /**
  * Orca v5 严格按用户所有权模型（不依赖 next/*）：
  * 桥节点及其下一切资产仅对接入人（OrcaBridgeNode.createdById）可见；
- * orca:admin / 超管不再有他人资产可见性，唯一例外是 Bot 授权（OrcaBotGrant）与既有项目共享成员投影。
+ * orca:admin / 超管不再有他人资产可见性，唯一例外是 Bot 授权（OrcaBotGrant，开放该 Bot 的会话/事项写）与既有项目共享成员投影。
  */
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
@@ -33,9 +33,10 @@ export async function resolveOrcaScope(client: DbClient, user: { id: string }): 
       select: { id: true },
     });
     for (const i of instances) ownedInstanceIds.add(i.id);
-    const bots = await client.orcaBot.findMany({ where: ownedBotWhere(user.id), select: { id: true } });
-    for (const b of bots) ownedBotIds.add(b.id);
   }
+  // ownerUserId 是权威归属，不能因节点归属数据缺失而漏算；历史 null owner 则由 ownedBotWhere 回退到节点接入人
+  const bots = await client.orcaBot.findMany({ where: ownedBotWhere(user.id), select: { id: true } });
+  for (const b of bots) ownedBotIds.add(b.id);
   const grants = await client.orcaBotGrant.findMany({ where: { granteeUserId: user.id }, select: { botId: true } });
   const grantedBotIds = new Set(grants.map((g) => g.botId).filter((id) => !ownedBotIds.has(id)));
   return {
@@ -216,12 +217,12 @@ export async function grantOrcaBot(client: DbClient, user: OrcaActor, botId: str
 /** 收回授权（仅所有者）；提交后向被收回人推送实时事件使其界面即时移除该 Bot */
 export async function revokeOrcaBotGrant(client: DbClient, user: OrcaActor, botId: string, granteeUserId: string) {
   await assertOrcaBotOwner(client, user, botId, "revoke_bot_grant");
-  const bot = await client.orcaBot.findUniqueOrThrow({ where: { id: botId }, select: { name: true } });
+  const bot = await client.orcaBot.findUniqueOrThrow({ where: { id: botId }, select: { name: true, virtualUserId: true } });
   await client.orcaBotGrant.deleteMany({ where: { botId, granteeUserId } });
   await audit(client, { entityType: "orca_bot", entityId: botId, action: "revoke_grant", detail: `收回 ${granteeUserId} 对 Bot「${bot.name}」的使用授权`, userId: user.id });
   try {
     const { hasRealtimeBuffer, queueEvent } = await import("@/lib/realtime/buffer");
-    const event = { type: "orca.bot.revoked", botId, at: new Date().toISOString() };
+    const event = { type: "orca.bot.revoked", botId, virtualUserId: bot.virtualUserId ?? null, at: new Date().toISOString() };
     if (hasRealtimeBuffer()) queueEvent([granteeUserId], event);
     else {
       const { publish } = await import("@/lib/realtime/publish");
@@ -255,9 +256,13 @@ export async function claimOrphanBridgeNode(client: DbClient, user: OrcaActor, n
   }
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId }, select: { id: true, name: true, createdById: true } });
   if (!node) throw new OrcaPluginError(404, "not_found", "节点不存在");
-  if (node.createdById !== null) throw new OrcaPluginError(409, "invalid_payload", "该节点已有接入人");
-  await client.orcaBridgeNode.update({ where: { id: nodeId }, data: { createdById: user.id } });
-  await client.orcaBot.updateMany({ where: { host: { nodeId }, OR: [{ ownerUserId: null }, { ownerUserId: { not: user.id } }] }, data: { ownerUserId: user.id } });
+  if (node.createdById !== null) throw new OrcaPluginError(409, "already_claimed", "该节点已有接入人");
+  const { withOrcaTransaction } = await import("./v3/tx");
+  await withOrcaTransaction(client, async (tx) => {
+    const claimed = await tx.orcaBridgeNode.updateMany({ where: { id: nodeId, createdById: null }, data: { createdById: user.id } });
+    if (claimed.count !== 1) throw new OrcaPluginError(409, "already_claimed", "该节点已被认领");
+    await tx.orcaBot.updateMany({ where: { host: { nodeId }, ownerUserId: null }, data: { ownerUserId: user.id } });
+  });
   await audit(client, { entityType: "orca_bridge", entityId: nodeId, action: "claim_orphan_node", detail: `认领无主节点「${node.name}」`, userId: user.id });
   return { claimed: true as const };
 }

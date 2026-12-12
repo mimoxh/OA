@@ -190,7 +190,7 @@ async function assertBotOwnership(
   client: DbClient,
   actorId: string,
   targetUserIds: string[],
-  opts: { requireEnabled?: boolean; context?: "direct" | "group" } = {},
+  opts: { requireEnabled?: boolean; context?: "direct" | "group"; notFoundMessage?: string } = {},
 ) {
   if (!targetUserIds.length) return;
   const bots = await client.user.findMany({
@@ -205,9 +205,11 @@ async function assertBotOwnership(
   let viewer: AiViewer | null | undefined;
   for (const bot of bots) {
     if (bot.orcaVirtualBot) {
-      // Orca Bot：群聊/加成员一律拒绝；单聊仅所有者/被授权人（插件开启）可用
+      // Orca Bot：先按“目标用户是否存在”同款失败关闭，避免泄露虚拟用户存在性；确认可用后才适用群聊限制
+      if (!(await canUseOrcaVirtualUser(client, { id: actorId }, bot.id))) {
+        throw new Error(opts.notFoundMessage ?? "用户不存在或已停用");
+      }
       if (opts.context === "group") throw new Error("Orca Bot 暂不支持加入群聊");
-      if (!(await canUseOrcaVirtualUser(client, { id: actorId }, bot.id))) throw new Error("会话不存在");
       continue;
     }
     if (bot.aiAgent) {
@@ -303,7 +305,7 @@ export async function getOrCreateBotConversation(client: DbClient, userId: strin
 export async function createGroup(client: DbClient, ownerId: string, name: string | undefined, memberIds: string[]): Promise<Conversation> {
   const others = [...new Set(memberIds.filter((id) => id !== ownerId))];
   if (!others.length) throw new Error("群聊至少需要选择 1 位其他成员");
-  await assertBotOwnership(client, ownerId, others, { context: "group" });
+  await assertBotOwnership(client, ownerId, others, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: [ownerId, ...others] }, active: true }, select: userLiteSelect });
   if (users.length !== others.length + 1) throw new Error("有成员不存在或已停用");
   const owner = users.find((u) => u.id === ownerId)!;
@@ -346,7 +348,7 @@ export async function addGroupMembers(client: DbClient, conversationId: string, 
   const existing = new Set(await conversationUserIds(client, conversationId));
   const ids = [...new Set(userIds)].filter((id) => !existing.has(id));
   if (!ids.length) throw new Error("所选成员已在群聊中");
-  await assertBotOwnership(client, actorId, ids, { context: "group" });
+  await assertBotOwnership(client, actorId, ids, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: ids }, active: true }, select: userLiteSelect });
   if (users.length !== ids.length) throw new Error("有成员不存在或已停用");
   await client.conversationMember.createMany({ data: ids.map((userId) => ({ conversationId, userId })) });

@@ -5,7 +5,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaBot } from "@/lib/orca/ownership";
+import { canAccessOrcaBot, loadOwnershipScope } from "@/lib/orca/ownership";
 import { parseOrcaNav, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
 export type LegacyRedirectInput = Record<string, string | string[] | undefined>;
@@ -16,17 +16,25 @@ export async function resolveLegacyBotChatRedirect(client: DbClient, user: { id:
   if (!nav.legacyBotChat) return null;
   const { bot, session, item } = nav.legacyBotChat;
 
-  // 解析 botId：显式 bot 参数优先，否则从会话反查
-  let botId = bot ?? null;
-  if (!botId && session) {
-    const row = await client.orcaSession.findUnique({ where: { id: session }, select: { botId: true } });
-    botId = row?.botId ?? null;
-  }
+  const pluginEnabled = await isOrcaPluginEnabled(client);
+  const sessionRow = session
+    ? await client.orcaSession.findUnique({
+        where: { id: session },
+        select: { botId: true, hostId: true, instanceId: true, sessionKind: true },
+      })
+    : null;
 
-  if (botId && (await isOrcaPluginEnabled(client)) && (await canAccessOrcaBot(client, user, botId))) {
-    return orcaBotChatHref(botId, { session: session ?? null, item: item ?? null });
+  let botId = bot ?? null;
+  if (!botId && sessionRow) botId = sessionRow.botId ?? null;
+
+  if (botId && pluginEnabled && (await canAccessOrcaBot(client, user, botId))) {
+    const validSession = sessionRow?.botId === botId ? session ?? null : null;
+    return orcaBotChatHref(botId, { session: validSession, item: item ?? null });
   }
-  // 无 bot 的会话（工作台 agent / worker 会话）：落回总览只读抽屉
-  if (!botId && session) return `/orca?tab=overview&session=${encodeURIComponent(session)}`;
+  // 无 bot 的会话（工作台 agent / worker 会话）：只有所有权范围内可读者才保留只读抽屉深链
+  if (!bot && sessionRow && !sessionRow.botId && sessionRow.sessionKind !== "worker_dispatch" && pluginEnabled) {
+    const scope = await loadOwnershipScope(client, user);
+    if (scope.ownedHostIds.has(sessionRow.hostId)) return `/orca?tab=overview&session=${encodeURIComponent(session!)}`;
+  }
   return "/orca";
 }

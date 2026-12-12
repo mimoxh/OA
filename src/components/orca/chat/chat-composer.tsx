@@ -27,6 +27,7 @@ export function ChatComposer({
   onOptimisticFail,
   onSent,
   onTopicCreated,
+  onWriteFailure,
 }: {
   detail: SessionDetailDTO;
   bots: BotRow[];
@@ -35,6 +36,7 @@ export function ChatComposer({
   onOptimisticFail: (tempId: string) => void;
   onSent: () => void;
   onTopicCreated: (info: { botId: string; subject: string; commandId: string; hostOffline: boolean }) => void;
+  onWriteFailure?: () => void;
 }) {
   const { run, pending } = useAction();
   const [draft, setDraft] = useState("");
@@ -122,7 +124,10 @@ export function ChatComposer({
         onSuccess: () => onSent(),
       },
     ).then((r) => {
-      if (!r.ok) onOptimisticFail(tempId);
+      if (!r.ok) {
+        onOptimisticFail(tempId);
+        if (r.code === "not_found" || r.code === "forbidden") onWriteFailure?.();
+      }
     });
   };
 
@@ -145,6 +150,7 @@ export function ChatComposer({
             defaultProjectId={defaultOaProjectId ?? undefined}
             defaultSubject={`续：${detail.title}`.slice(0, 150)}
             onCreated={onTopicCreated}
+            onWriteFailure={onWriteFailure}
             trigger={
               <Button size="xs" variant="default" data-orca-continue-new-topic>
                 <Plus className="size-3" />

@@ -19,6 +19,7 @@ import { withOrcaTransaction } from "./tx";
 import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
+import { ensureOrcaBotVirtualUser } from "../virtual-user";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 export { sanitizeAccountKey } from "./usage-view";
@@ -798,6 +799,19 @@ export async function ingestBridgeSyncV3(
   if (payload.bots?.some((b) => b.items.length)) await syncBotLedRuns(client);
 
   if (payload.setups !== undefined) await reconcileAndPersistProjects(client);
+
+  // v5：新入库 / 历史遗留 Bot 回填 ownerUserId = 节点接入人（仅补缺），并确保每个 Bot 都有受控虚拟用户
+  {
+    const ownerRow = await client.orcaBridgeNode.findUnique({ where: { id: node.id }, select: { createdById: true } });
+    if (ownerRow?.createdById) {
+      await client.orcaBot.updateMany({
+        where: { ownerUserId: null, host: { nodeId: node.id } },
+        data: { ownerUserId: ownerRow.createdById },
+      });
+    }
+    const nodeBots = await client.orcaBot.findMany({ where: { host: { nodeId: node.id } }, select: { id: true, name: true, roleTag: true } });
+    for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
+  }
 
   return {
     nodeId: node.id,
