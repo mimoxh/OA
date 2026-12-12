@@ -476,14 +476,8 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     // v5 R12：事项与待拍板原文属于它自己的 Bot，无 Bot 所有权 / 授权的成员拿不到（与没有事项同形）
     assert.equal(memberLinks.some((l) => l.item), false);
     assert.equal(JSON.stringify(memberLinks).includes(linkedItemUid), false);
-    const privLink = memberLinks[0];
-    assert.ok(privLink);
-    assert.equal(privLink.botId, null, "Round 2：无 Bot 所有权/授权时不得泄露 botId");
-    assert.equal(privLink.botName, null, "Round 2：无 Bot 所有权/授权时不得泄露 Bot 名称");
-    assert.equal(privLink.sessionShared, false);
-    assert.equal(privLink.sessionId, null);
-    assert.equal(privLink.sessionTitle, null);
-    assert.equal(privLink.sessionHref, null);
+    assert.equal(memberLinks.length, 0, "R22：未共享会话的关联行整条省略，不再返回脱敏占位行");
+    assert.equal(JSON.stringify(memberLinks).includes(privateSessionId), false);
 
     // 关联到已共享会话时，成员拿到的 sessionHref 指向 /pms/projects/... 而非 /orca?tab=...
     const sharedLinkRow = await db.orcaTaskLink.create({

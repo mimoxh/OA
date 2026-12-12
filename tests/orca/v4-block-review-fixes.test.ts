@@ -1041,7 +1041,7 @@ describe("[R3 Major 1] 普通项目成员 activeAgents：先按原始 orcaSessio
     const wsKeys: Record<keyof typeof ids, string> = { archived: `r3-wt-archived-${suffix}`, closed: `r3-wt-closed-${suffix}`, open: `r3-wt-open-${suffix}` };
     for (const k of Object.keys(ids) as (keyof typeof ids)[]) {
       await db.orcaSession.create({
-        data: { sessionKey: `${hostId}:r3ag:${ids[k]}`, hostId, instanceId: inst.id, orcaSessionId: ids[k], sessionKind: "workspace_agent", title: k, state: states[k], lastActivityAt: new Date(Date.now() + 60_000) },
+        data: { sessionKey: `${hostId}:r3ag:${ids[k]}`, hostId, instanceId: inst.id, orcaSessionId: ids[k], sessionKind: "workspace_agent", title: k, state: states[k], lastActivityAt: new Date(Date.now() + 60_000), ...(k === "open" ? { sharedProjectId: oaProject.id, sharedAt: new Date(), sharedById: memberUser.id } : {}) },
       });
       await db.orcaWorktree.create({
         data: {
@@ -1281,7 +1281,7 @@ describe("[R4 Minor] activeAgents 分批扫描：30 个更新的已关闭会话�
     const openKey = `r4-wt-open-${suffix}`;
     const openSessId = `r4-ag-open-${suffix}`;
     await db.orcaSession.create({
-      data: { sessionKey: `${hostId}:r4ag:${openSessId}`, hostId, instanceId: inst.id, orcaSessionId: openSessId, sessionKind: "workspace_agent", title: "open", state: "waiting", lastActivityAt: new Date(now - 3600_000) },
+      data: { sessionKey: `${hostId}:r4ag:${openSessId}`, hostId, instanceId: inst.id, orcaSessionId: openSessId, sessionKind: "workspace_agent", title: "open", state: "waiting", lastActivityAt: new Date(now - 3600_000), sharedProjectId: oaProject.id, sharedAt: new Date(), sharedById: memberUser.id },
     });
     await db.orcaWorktree.create({
       data: {

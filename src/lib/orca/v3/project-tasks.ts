@@ -15,6 +15,7 @@ import {
 } from "../guard";
 import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access } from "./access";
 import { itemStatusKey } from "./view-helpers";
+import { loadVisibleSessionRowIds } from "./session-link";
 
 export type LogicalProjectTaskRowDTO = {
   id: string;
@@ -160,11 +161,21 @@ export async function loadLogicalProjectTasks(
       ])
     : [[], []];
 
+  const visibleSessionIds = await loadVisibleSessionRowIds(
+    client,
+    [
+      ...links.map((l) => l.sessionId),
+      ...runs.flatMap((r) => [r.sourceSessionId, r.planSessionId, r.devSessionId]),
+    ],
+    { userId: user.id, sharedProjectIds: access.projectIds },
+  );
+  const visibleLinks = links.filter((l) => !l.sessionId || visibleSessionIds.has(l.sessionId));
+
   // 收集关联的 Bot 事项以便展示「Bot 处理中 · #92」
   const botIds = new Set<string>();
   const itemUids = new Set<string>();
   const chatOrcaIds = new Set<string>();
-  for (const l of links) {
+  for (const l of visibleLinks) {
     if (l.botId) botIds.add(l.botId);
     if (l.botItemUid) itemUids.add(l.botItemUid);
     if (l.session?.orcaSessionId) chatOrcaIds.add(l.session.orcaSessionId);
@@ -193,8 +204,8 @@ export async function loadLogicalProjectTasks(
     }
   }
 
-  const latestLinkByTask = new Map<string, (typeof links)[number]>();
-  for (const l of links) {
+  const latestLinkByTask = new Map<string, (typeof visibleLinks)[number]>();
+  for (const l of visibleLinks) {
     if (!latestLinkByTask.has(l.taskId)) latestLinkByTask.set(l.taskId, l);
   }
   const runByTask = new Map(runs.map((r) => [r.taskId, r]));
@@ -232,7 +243,7 @@ export async function loadLogicalProjectTasks(
         (run.botItemUid ? itemByBotUid.get(`${run.assignedBotId}|${run.botItemUid}`) : null) ??
         (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
         null;
-      const sid = run.sourceSessionId ?? run.planSessionId ?? run.devSessionId ?? null;
+      const sid = [run.sourceSessionId, run.planSessionId, run.devSessionId].find((id) => !!id && visibleSessionIds.has(id)) ?? null;
       const runBotUsable = canUseBot(access, run.assignedBotId);
       botLink = {
         botId: runBotUsable ? run.assignedBotId : null,

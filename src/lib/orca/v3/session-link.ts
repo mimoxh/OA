@@ -9,11 +9,11 @@ export type SessionRowResolver = (instanceId: string | null | undefined, orcaSes
  * 找不到匹配行时返回 null，前端据此不渲染无效深链（/api/orca/sessions/[id] 只接受 OA 主键）。
  */
 /**
- * 工作树 agent / Worker 快照里的原始 orcaSessionId 中，属于「当前用户无权查看的 Bot 会话」的集合。
- * Bot 绑定会话不跟随主机 / 实例所有权：同一 orcaSessionId 只要有任一 Bot 绑定副本行对当前用户不可见，
- * 投影端就必须整条过滤（不输出原始会话标识、标题、状态与最近摘要）。未入库或无 Bot 的会话不在集合内。
+ * 工作树 agent / Worker 快照里的原始 orcaSessionId 中，属于「当前用户无权查看的会话」的集合。
+ * 会话不跟随主机 / 实例所有权：同一 orcaSessionId 只要有任一副本行对当前用户不可见，
+ * 投影端就必须整条过滤（不输出原始会话标识、标题、状态与最近摘要）。未入库的会话不在集合内。
  */
-export async function loadHiddenBotSessionOrcaIds(
+export async function loadHiddenSessionOrcaIds(
   client: DbClient,
   orcaSessionIds: readonly (string | null | undefined)[],
   canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
@@ -22,7 +22,7 @@ export async function loadHiddenBotSessionOrcaIds(
   const hidden = new Set<string>();
   if (!orcaIds.length) return hidden;
   const rows = await client.orcaSession.findMany({
-    where: { orcaSessionId: { in: orcaIds }, botId: { not: null } },
+    where: { orcaSessionId: { in: orcaIds } },
     select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
   });
   for (const r of rows) if (!canSee(r)) hidden.add(r.orcaSessionId);
@@ -31,18 +31,18 @@ export async function loadHiddenBotSessionOrcaIds(
 
 
 /**
- * 必须整条隐藏的 Worker dispatchId：既包括 Worker 直接挂着的无权 Bot 会话，
- * 也包括项目任务运行通过 plan/dev/qaSessionId 引用无权 Bot 会话后形成的间接关联。
+ * 必须整条隐藏的 Worker dispatchId：既包括 Worker 直接挂着的无权会话，
+ * 也包括项目任务运行通过 plan/dev/qaSessionId 引用无权会话后形成的间接关联。
  * 该集合是最高优先级否认规则，实例所有权 / setup 关联 / 项目共享分支都不能把它重新放行。
  */
-export async function loadHiddenBotSessionWorkerDispatchIds(
+export async function loadHiddenSessionWorkerDispatchIds(
   client: DbClient,
   workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
   canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
 ): Promise<Set<string>> {
   const hidden = new Set<string>();
   if (!workers.length) return hidden;
-  const hiddenOrcaIds = await loadHiddenBotSessionOrcaIds(client, workers.map((w) => w.orcaSessionId), canSee);
+  const hiddenOrcaIds = await loadHiddenSessionOrcaIds(client, workers.map((w) => w.orcaSessionId), canSee);
   for (const w of workers) if (w.orcaSessionId && hiddenOrcaIds.has(w.orcaSessionId)) hidden.add(w.dispatchId);
 
   const dispatchIds = [...new Set(workers.map((w) => w.dispatchId))];
@@ -60,10 +60,10 @@ export async function loadHiddenBotSessionWorkerDispatchIds(
   const sessionById = new Map(sessionRows.map((r) => [r.id, r]));
   for (const run of runs) {
     if (!run.remoteDispatchId) continue;
-    const referencesHiddenBotSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
+    const referencesHiddenSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
       .map((id) => (id ? sessionById.get(id) : null))
-      .some((row) => !!row?.botId && !canSee(row));
-    if (referencesHiddenBotSession) hidden.add(run.remoteDispatchId);
+      .some((row) => !!row && !canSee(row));
+    if (referencesHiddenSession) hidden.add(run.remoteDispatchId);
   }
   return hidden;
 }
@@ -163,6 +163,31 @@ export async function loadFailClosedHiddenWorkerDispatchIds(
     if (referencesHiddenSession) hidden.add(run.remoteDispatchId);
   }
   return hidden;
+}
+
+
+/** 会话行 id 中当前用户有权查看的集合（同一会话 ACL；不存在的 id 不在集合内）。 */
+export async function loadVisibleSessionRowIds(
+  client: DbClient,
+  sessionRowIds: readonly (string | null | undefined)[],
+  viewer: WorkerSessionViewer,
+): Promise<Set<string>> {
+  const ids = [...new Set(sessionRowIds.filter((x): x is string => !!x))];
+  if (!ids.length) return new Set();
+  const rows = await client.orcaSession.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, ...workerSessionAclSelect(viewer.userId) },
+  });
+  return new Set(rows.filter((row) => passesWorkerSessionAcl(row, viewer)).map((row) => row.id));
+}
+
+/** 当前用户是否可查看指定会话行；行不存在与无权访问均返回 false。 */
+export async function canViewerAccessSessionRow(
+  client: DbClient,
+  sessionRowId: string,
+  viewer: WorkerSessionViewer,
+): Promise<boolean> {
+  return (await loadVisibleSessionRowIds(client, [sessionRowId], viewer)).has(sessionRowId);
 }
 
 export async function buildSessionRowResolver(

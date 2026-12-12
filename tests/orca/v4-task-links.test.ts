@@ -265,12 +265,8 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.ok(adminLinks[0].sessionHref?.includes(`/messages?orcaBot=`), `v5 起深链指向 IM 原生会话：${adminLinks[0].sessionHref}`);
 
     const memberLinks = await listOrcaLinksForTask(db, ctx.member, ctx.task1.id);
-    assert.equal(memberLinks.length, 1);
-    assert.equal(memberLinks[0].sessionId, null, "未共享会话不得向普通成员泄露 sessionId");
-    assert.equal(memberLinks[0].sessionTitle, null, "未共享会话不得向普通成员泄露会话标题");
-    assert.equal(memberLinks[0].sessionHref, null, "未共享会话不得向普通成员泄露 /orca 深链");
-    assert.equal(memberLinks[0].botId, null, "Round 2：无授权成员不得看到 botId");
-    assert.equal(memberLinks[0].botName, null, "Round 2：无授权成员不得看到 Bot 名称");
+    assert.equal(memberLinks.length, 0, "R22：未共享会话的关联行整条省略，不再返回脱敏占位行");
+    assert.equal(JSON.stringify(memberLinks).includes(createdSession.id), false, "未共享会话不得向普通成员泄露 sessionId");
 
     // loadTaskDetail 同时带出 orcaLinks（项目任务与独立任务均支持）
     const detail = await loadTaskDetail(ctx.superAdmin, ctx.task1.id);

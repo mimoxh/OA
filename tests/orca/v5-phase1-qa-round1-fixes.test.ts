@@ -1928,7 +1928,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       // 路径二：显式关联行 —— 关联的 Bot 是 B，会话是 Bot A 的未共享会话
       await db.orcaTaskLink.create({ data: { taskId: task.id, projectId: ids.project, botId: ids.botB, sessionId: ids.sessionA, source: "task_drawer", createdById: ids.owner } });
       const viaLink = await listOrcaLinksForTask(db, memberActor(), task.id);
-      assert.equal(viaLink.some((l) => l.source === "task_drawer"), true);
+      assert.equal(viaLink.some((l) => l.source === "task_drawer"), false, "R22：未共享会话的显式关联行整条省略");
       assertHidden(viaLink, "任务关联行");
 
       // 会话自己的所有者照常看到；成员拿到 Bot A 的授权后才看到，撤权即失

@@ -113,16 +113,18 @@ export async function reportBridgeCommandProgress(
     let runCheckpointJson = checkpointJson;
     let runId: string | null = null;
     let rejectedReceipt = false;
+    let cleanedCleanupReceipt = false;
     if (cmd.taskId) {
       try {
         const payload = JSON.parse(cmd.payloadJson) as { runId?: unknown };
         runId = typeof payload.runId === "string" ? payload.runId : null;
       } catch {}
       const run = runId
-        ? await tx.taskOrcaRun.findUnique({ where: { id: runId }, select: { id: true, status: true, checkpointJson: true } })
-        : await tx.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId }, select: { id: true, status: true, checkpointJson: true } });
+        ? await tx.taskOrcaRun.findUnique({ where: { id: runId }, select: { id: true, status: true, checkpointJson: true, worktreeCleaned: true } })
+        : await tx.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId }, select: { id: true, status: true, checkpointJson: true, worktreeCleaned: true } });
       // 旧轮次指令、或运行已进入不可回退终态：绝不覆写新轮次 checkpoint、绝不复活已中止运行
       if (run && cmd.commandType.startsWith("task.") && isRejectedRoundReceipt(cmd, run)) rejectedReceipt = true;
+      if (run && cmd.commandType === "task.cleanup_worktree" && run.worktreeCleaned) cleanedCleanupReceipt = true;
       if (checkpointJson !== undefined) {
         const checkpointObject = checkpointClean && typeof checkpointClean === "object" && !Array.isArray(checkpointClean)
           ? checkpointClean as Record<string, unknown>
@@ -159,7 +161,7 @@ export async function reportBridgeCommandProgress(
           lastProgressAt: now,
         },
       });
-      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && !rejectedReceipt) {
+      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && !rejectedReceipt && !cleanedCleanupReceipt) {
         await tx.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson: runCheckpointJson } });
       }
     } else {

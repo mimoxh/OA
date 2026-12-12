@@ -543,22 +543,34 @@ describe("R21-3 写锁内复查全部入口权限；虚拟执行者只在鉴权�
   it("b. 写锁前 PMS 应用被停用、或 Orca 权限被全部撤销：派单与会诊同样 403 且 0 入队", async () => {
     const task = await createTask();
     const pr = await prReady();
+    const prBefore = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: pr.run.id } });
     try {
       await expectPluginError(dispatchTaskToOrca(db, ownerActor(), planFirstInput(task.id), { wakeFetch: wakeOk, beforeCommit: async () => { await setPmsApp(false); } }), 403, "forbidden");
-      await expectPluginError(requestBotConsult(db, ownerActor(), pr.task.id, { botId: ids.botA, prompt: "PMS 停用" }, { wakeFetch: wakeOk }), 403, "forbidden");
+    } finally {
+      await setPmsApp(true);
+    }
+    try {
+      await expectPluginError(requestBotConsult(db, ownerActor(), pr.task.id, { botId: ids.botA, prompt: "PMS 停用" }, { wakeFetch: wakeOk, beforeCommit: async () => { await setPmsApp(false); } }), 403, "forbidden");
     } finally {
       await setPmsApp(true);
     }
     const revokeOrca = async () => { await syncActorRole(db, actorOf("owner", ["pms:view"], "ALL")); };
     try {
       await expectPluginError(dispatchTaskToOrca(db, ownerActor(), planFirstInput(task.id), { wakeFetch: wakeOk, beforeCommit: revokeOrca }), 403, "forbidden");
-      await expectPluginError(requestBotConsult(db, ownerActor(), pr.task.id, { botId: ids.botA, prompt: "Orca 权限撤销" }, { wakeFetch: wakeOk }), 403, "forbidden");
+    } finally {
+      await restoreOwner();
+    }
+    try {
+      await expectPluginError(requestBotConsult(db, ownerActor(), pr.task.id, { botId: ids.botA, prompt: "Orca 权限撤销" }, { wakeFetch: wakeOk, beforeCommit: revokeOrca }), 403, "forbidden");
     } finally {
       await restoreOwner();
     }
     assert.equal(await db.taskOrcaRun.count({ where: { taskId: task.id } }), 0);
     assert.equal(await commandCount(task.id), 0);
     assert.equal(await commandCount(pr.task.id, "task.bot_consult"), 0);
+    assert.equal(await consultEventCount(pr.run.id), 0, "会诊：0 事件写入");
+    const prAfter = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: pr.run.id } });
+    assert.equal(prAfter.updatedAt.getTime(), prBefore.updatedAt.getTime(), "会诊被拒：运行 0 写入");
   });
 
   it("c. 写锁前撤销 Bot 授权：派单 403，运行、指令、OrcaBotVirtualUser 与虚拟 User 写入均为 0（仅写拒绝审计）", async () => {

@@ -1392,6 +1392,7 @@ describe("Droid 关键 Minor", () => {
     const member = plainMember(memberUser.id);
     const project = await createBoundProject(ctx, { ownerId: memberUser.id, code: "MCP" });
     const devSession = await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-w-work-001", instanceId: ctx.winSetup.instanceId } });
+    await db.orcaSession.update({ where: { id: devSession.id }, data: { sharedProjectId: project.id, sharedAt: new Date(), sharedById: memberUser.id } });
     // 干扰项：另一条会话的 orcaSessionId 恰好等于 devSession 的主键形态不可能出现，但旧实现拿 orcaSessionId 去比对主键 → 永远匹配不上
     const { task } = await createRun(ctx, project, { reporterId: memberUser.id, data: { devSessionId: devSession.id, status: "DEVELOPING" } });
     assert.notEqual(devSession.id, devSession.orcaSessionId);

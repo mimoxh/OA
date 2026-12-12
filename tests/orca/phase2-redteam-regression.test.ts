@@ -880,7 +880,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
           sourceSessionId: m7PrivateSessionId,
           startNow: false,
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
 
     // 管理员可以将私密会话关联到自己派发的任务，但普通项目成员读取该任务研发态时必须隐藏 sourceSessionId 与 sourceSessionTitle

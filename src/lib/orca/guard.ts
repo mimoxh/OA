@@ -1,6 +1,7 @@
 /**
  * Orca 插件开关守卫与细粒度 RBAC 权限校验（不依赖 next/*，API / RSC / Server Actions / 测试共用）。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
 import { projectScopeWhere, type ScopeSubject } from "@/lib/auth/data-scope";
@@ -64,6 +65,9 @@ export function hasAnyOrcaTaskPermission(user: Pick<OrcaActor, "permissions">): 
   return hasOrcaView(user) || hasOrcaDispatch(user) || hasOrcaAdmin(user);
 }
 
+type DeniedAuditEntry = { entityType: string; entityId: string; detail: string; userId: string | null };
+const deniedAuditStorage = new AsyncLocalStorage<DeniedAuditEntry[]>();
+
 export async function recordOrcaDeniedAudit(
   client: DbClient,
   user: Pick<OrcaActor, "id"> | null,
@@ -71,16 +75,33 @@ export async function recordOrcaDeniedAudit(
   entityId: string,
   detail: string,
 ): Promise<void> {
+  const entry = { entityType, entityId, detail, userId: user?.id ?? null };
+  const store = deniedAuditStorage.getStore();
+  if (store) {
+    store.push(entry);
+    return;
+  }
   try {
-    await audit(client, {
-      entityType,
-      entityId,
-      action: "denied",
-      detail,
-      userId: user?.id ?? null,
-    });
+    await audit(client, { ...entry, action: "denied" });
   } catch {
     // 审计失败不覆盖原始拒绝异常
+  }
+}
+
+/** 在可能回滚的写事务外层运行 fn：其间产生的拒绝审计先缓冲，fn 结束（成功或失败）后用根客户端补写，不随回滚丢失。已处于缓冲中时直接复用外层缓冲。 */
+export async function withDeferredDeniedAudits<T>(rootClient: DbClient, fn: () => Promise<T>): Promise<T> {
+  if (deniedAuditStorage.getStore()) return fn();
+  const store: DeniedAuditEntry[] = [];
+  try {
+    return await deniedAuditStorage.run(store, fn);
+  } finally {
+    for (const entry of store) {
+      try {
+        await audit(rootClient, { ...entry, action: "denied" });
+      } catch {
+        // 审计失败不覆盖原始异常
+      }
+    }
   }
 }
 

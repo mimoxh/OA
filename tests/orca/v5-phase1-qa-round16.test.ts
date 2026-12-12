@@ -519,6 +519,9 @@ describe("R16-4 工作树 / 项目 / 总览会话投影过滤他人私有 Bot �
         title: "R16 主机普通会话",
         state: "working",
         lastSaid: HOST_SESSION_SAID,
+        sharedProjectId: ids.project,
+        sharedAt: new Date(),
+        sharedById: ids.owner,
       },
     });
     await db.orcaWorktree.create({

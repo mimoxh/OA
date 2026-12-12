@@ -14,19 +14,20 @@ import { getTaskHref } from "@/lib/pms/links";
 import { taskCode } from "@/lib/pms/task-project";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import {
-  assertCanApproveOrMergeOrcaTask,
   assertOrcaPluginEnabled,
   canApproveOrMergeOrcaTask,
   hasPmsView,
   isPmsAppEnabled,
   OrcaPluginError,
   recordOrcaDeniedAudit,
+  reloadFreshUserForTx,
   type OrcaActor,
 } from "../guard";
 import { sanitizeOrcaText } from "../redact";
 import { canSeeOaProject, canUseBot, cleanRequired, cleanText, resolveV3Access } from "./access";
 import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
+import { runSqliteImmediateTx } from "./tx";
 import { loadHiddenBotsById, maskHiddenTaskAssignees, redactBotIdentityText, type HiddenBotIdentity } from "../bot-identity";
 
 export type OrcaTaskLinkSource = "composer" | "task_drawer" | "project_view" | "text_detect" | "run";
@@ -312,22 +313,77 @@ export async function backfillTaskLinksForCommand(
 }
 
 /** 取消一条轻量任务关联（仅 orca:admin 或该任务的拍板权限人，且任务必须对当前用户可见）。 */
-export async function unlinkOrcaTaskLink(client: DbClient, user: OrcaActor, linkId: string): Promise<{ deleted: true }> {
+export async function unlinkOrcaTaskLink(
+  client: DbClient,
+  user: OrcaActor,
+  linkId: string,
+  opts: { beforeCommit?: () => Promise<void> } = {},
+): Promise<{ deleted: true }> {
   await assertOrcaPluginEnabled(client);
-  const row = await client.orcaTaskLink.findUnique({
-    where: { id: linkId },
-    include: { task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true } } },
-  });
-  if (!row) throw new OrcaPluginError(404, "not_found", "任务关联不存在");
-  // 任务本身对该用户不可见 → 404（不借 403/404 差异泄露任务存在性）；可见但无能力 → 403
-  const visibleWhere = await taskVisibleWhere(client, user);
-  const visible = await client.task.findFirst({ where: { AND: [{ id: row.task.id }, visibleWhere] }, select: { id: true } });
-  if (!visible) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId, "越权拦截：尝试解除不可见任务的 Orca 关联");
-    throw new OrcaPluginError(404, "not_found", "任务关联不存在");
+
+  const check = async (c: DbClient, u: OrcaActor) => {
+    const row = await c.orcaTaskLink.findUnique({
+      where: { id: linkId },
+      include: {
+        task: { select: { id: true, projectId: true, reporterId: true, assigneeId: true } },
+        session: { select: { id: true, sharedProjectId: true, hostId: true, botId: true } },
+      },
+    });
+    if (!row) {
+      return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: null } } as const;
+    }
+    const visibleWhere = await taskVisibleWhere(c, u);
+    const visible = await c.task.findFirst({ where: { AND: [{ id: row.task.id }, visibleWhere] }, select: { id: true } });
+    if (!visible) {
+      return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除不可见任务的 Orca 关联" } } as const;
+    }
+    if (!(await canApproveOrMergeOrcaTask(c, u, row.task))) {
+      return {
+        denial: {
+          status: 403,
+          code: "forbidden",
+          message: "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作",
+          audit: `越权拦截：非项目管理员且非任务创建人尝试执行 unlink_orca_task（taskId: ${row.task.id}, projectId: ${row.task.projectId ?? "none"}）`,
+        },
+      } as const;
+    }
+    if (row.sessionId && row.session) {
+      const access = await resolveV3Access(c, u);
+      const sessionVisible = canSeePrivateSession(access.scope, row.session) || !!(row.session.sharedProjectId && canSeeOaProject(access, row.session.sharedProjectId));
+      if (!sessionVisible) {
+        return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除无权查看的私有会话的任务关联" } } as const;
+      }
+    }
+    return { row } as const;
+  };
+
+  const pre = await check(client, user);
+  if (!("row" in pre)) {
+    if (pre.denial.audit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId, pre.denial.audit);
+    throw new OrcaPluginError(pre.denial.status, pre.denial.code, pre.denial.message);
   }
-  await assertCanApproveOrMergeOrcaTask(client, user, row.task, "unlink_orca_task");
-  await client.orcaTaskLink.delete({ where: { id: row.id } });
+
+  await opts.beforeCommit?.();
+  let deniedAudit: string | null = null;
+  let denialError: OrcaPluginError | null = null;
+  try {
+    await runSqliteImmediateTx(client, async (tx) => {
+      const freshUser = await reloadFreshUserForTx(tx, user);
+      const fresh = await check(tx, freshUser);
+      if (!("row" in fresh)) {
+        deniedAudit = fresh.denial.audit;
+        denialError = new OrcaPluginError(fresh.denial.status, fresh.denial.code, fresh.denial.message);
+        throw denialError;
+      }
+      await tx.orcaTaskLink.delete({ where: { id: fresh.row!.id } });
+    });
+  } catch (error) {
+    if (denialError && error === denialError) {
+      if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId, deniedAudit);
+      throw denialError;
+    }
+    throw error;
+  }
   return { deleted: true };
 }
 
@@ -441,6 +497,8 @@ export async function listOrcaLinksForTask(
 
   // 会话的可见性只看这条会话自己：无 Bot 会话所在节点归我、或其所属 Bot（s.botId）我是所有者 / 被授权人、或它已共享到我可见的项目。
   // 关联行 / 运行上的 Bot 是另一回事（可以是别的 Bot），对它的授权绝不能用来打开这条会话
+  const sessionVisible = (s: { sharedProjectId: string | null; hostId: string; botId: string | null }) =>
+    canSeePrivateSession(access.scope, s) || !!(s.sharedProjectId && canSeeOaProject(access, s.sharedProjectId));
   const sessionVisibility = async (
     s: { id: string; orcaSessionId: string; title: string; state: string; sharedProjectId: string | null; hostId: string; botId: string | null } | null,
   ) => {
@@ -473,6 +531,7 @@ export async function listOrcaLinksForTask(
   const seenItems = new Set<string>();
 
   for (const l of links) {
+    if (l.session && !sessionVisible(l.session)) continue;
     if (l.sessionId) seenSessions.add(l.sessionId);
     const resolvedItem =
       (l.botId && l.botItemUid ? itemByBotUid.get(`${l.botId}|${l.botItemUid}`) : null) ??
@@ -534,8 +593,10 @@ export async function listLinkedTasksForSession(
 ): Promise<SessionLinkedTaskDTO[]> {
   if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
   const access = await resolveV3Access(client, user);
-  const sessionRow = await client.orcaSession.findUnique({ where: { id: session.id }, select: { hostId: true, botId: true } });
+  const sessionRow = await client.orcaSession.findUnique({ where: { id: session.id }, select: { hostId: true, botId: true, sharedProjectId: true } });
   const isOwner = !!sessionRow && ownsSessionRow(access.scope, sessionRow);
+  const sessionVisible = !!sessionRow && (canSeePrivateSession(access.scope, sessionRow) || !!(sessionRow.sharedProjectId && canSeeOaProject(access, sessionRow.sharedProjectId)));
+  if (!sessionVisible) return [];
 
   const [links, runs] = await Promise.all([
     client.orcaTaskLink.findMany({

@@ -3,7 +3,7 @@ import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, 
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
-import { buildSessionRowResolver, loadHiddenBotSessionOrcaIds, loadHiddenBotSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, loadHiddenSessionOrcaIds, loadHiddenSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -70,7 +70,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
   const visibleTaskWhere = pmsOk ? await taskVisibleWhere(client, user) : null;
   // 活跃 agent 计数同样不计入他人私有 Bot 会话（与详情 / 总览投影同一可见性条件）
-  const hiddenAgentOrcaIds = await loadHiddenBotSessionOrcaIds(
+  const hiddenAgentOrcaIds = await loadHiddenSessionOrcaIds(
     client,
     rows.flatMap((p) => p.hostSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)))),
     (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
@@ -164,7 +164,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   // worker lineage：workspaceKey+instance -> worker；worker dispatchId -> bot item link
   const wtKeys = activeSetups.flatMap((s) => s.worktrees.map((w) => ({ instanceId: s.instanceId, workspaceKey: w.workspaceKey })));
   const rawWorkers = wtKeys.length ? await client.orcaWorker.findMany({ where: { OR: wtKeys.map((k) => ({ executorInstanceId: k.instanceId, workspaceKey: k.workspaceKey })) }, orderBy: { updatedAt: "desc" }, take: 500 }) : [];
-  const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(client, rawWorkers, (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row));
+  const hiddenWorkerDispatchIds = await loadHiddenSessionWorkerDispatchIds(client, rawWorkers, (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row));
   const workers = rawWorkers.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId));
   const workerByWt = new Map<string, typeof workers[number]>();
   for (const w of workers) {
@@ -195,7 +195,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     : () => null;
   // 工作树 agent 快照指向 Bot 绑定会话时，必须按统一条件（Bot 访问权 ∪ 合法项目共享）判定；
   // 无权会话整条过滤——所有者投影与成员投影都不输出其原始标识、状态、工具与最近摘要。未传 sessionScope 时按全部无权处理。
-  const hiddenAgentOrcaIds = await loadHiddenBotSessionOrcaIds(
+  const hiddenAgentOrcaIds = await loadHiddenSessionOrcaIds(
     client,
     scopedSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId))),
     (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row),

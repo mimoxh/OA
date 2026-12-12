@@ -25,7 +25,7 @@ import { canAssignTaskAssignee, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import * as pmsService from "@/lib/pms/service";
 import { taskCode } from "@/lib/pms/task-project";
-import { hasRealtimeBuffer, queueEvent } from "@/lib/realtime/buffer";
+import { hasRealtimeBuffer, queueEvent, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
@@ -47,6 +47,7 @@ import {
   OrcaPluginError,
   recordOrcaDeniedAudit,
   reloadFreshUserForTx,
+  withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
 import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
@@ -81,6 +82,8 @@ import {
 } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
 import { runSqliteImmediateTx } from "./v3/tx";
+import { resolveV3Access } from "./v3/access";
+import { canViewerAccessSessionRow } from "./v3/session-link";
 
 /**
  * `orca.session.updated` 的接收人（v5 严格所有权，admin / orca:admin 不构成接收资格）：
@@ -722,7 +725,7 @@ export async function convertSessionToTask(
   user: OrcaActor,
   sessionId: string,
   rawInput: ConvertSessionToTaskInput,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<{ taskId: string; code: string; href: string; projectId: string; runId: string | null; commandId: string | null }> {
   await assertOrcaPluginEnabled(client);
   if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) {
@@ -738,16 +741,42 @@ export async function convertSessionToTask(
   }
   const v = parsed.data;
 
-  if (!(await canEditProjectTasks(user, v.projectId, client))) {
-    await recordOrcaDeniedAudit(
-      client,
-      user,
-      "orca_session",
-      sessionId,
-      `越权拦截：无权在项目 ${v.projectId} 中创建任务（会话转任务）`,
-    );
-    throw new OrcaPluginError(403, "forbidden", "你没有在目标项目中创建任务的权限");
+  async function authorize(c: DbClient, u: OrcaActor): Promise<{ shouldDispatch: boolean; bindingCount: number }> {
+    if (!(await canEditProjectTasks(u, v.projectId, c))) {
+      await recordOrcaDeniedAudit(
+        c,
+        u,
+        "orca_session",
+        sessionId,
+        `越权拦截：无权在项目 ${v.projectId} 中创建任务（会话转任务）`,
+      );
+      throw new OrcaPluginError(403, "forbidden", "你没有在目标项目中创建任务的权限");
+    }
+
+    const bindingCount = await c.projectOrcaBinding.count({ where: { projectId: v.projectId } });
+    const ownership = await loadOwnershipScope(c, u);
+    const usableBotIds = [...ownership.botIds];
+    const botCount = usableBotIds.length
+      ? await c.projectOrcaBot.count({ where: { projectId: v.projectId, botId: { in: usableBotIds } } })
+      : 0;
+    if (v.assignedBotId && bindingCount > 0 && hasOrcaDispatch(u)) {
+      const assignedMount = await c.projectOrcaBot.findUnique({
+        where: { projectId_botId: { projectId: v.projectId, botId: v.assignedBotId } },
+        select: { id: true },
+      });
+      if (!assignedMount || !ownership.botIds.has(v.assignedBotId)) {
+        await recordOrcaDeniedAudit(c, u, "orca_task_run", v.projectId, `越权拦截：尝试向无权使用的 Orca Bot ${v.assignedBotId} 派单（会话转任务）`);
+        throw new OrcaPluginError(403, "bot_not_mounted", "所选 Orca 专职 Bot 未挂载到当前项目，已拦截跨项目调用");
+      }
+    }
+    if (bindingCount > 0 && botCount > 0 && hasOrcaDispatch(u) && !(await canAssignTaskAssignee(u, v.projectId, c))) {
+      await recordOrcaDeniedAudit(c, u, "task", v.projectId, `越权拦截：非项目管理者尝试经会话转任务并派单变更任务负责人（projectId: ${v.projectId}）`);
+      throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
+    }
+    return { shouldDispatch: bindingCount > 0 && botCount > 0 && hasOrcaDispatch(u), bindingCount };
   }
+
+  const preAuthorization = await authorize(client, user);
 
   if (v.baseBranch?.trim()) {
     try {
@@ -775,80 +804,78 @@ export async function convertSessionToTask(
   ].join("\n");
   const finalDescription = v.description?.trim() || defaultDesc;
 
-  const bindingCount = await client.projectOrcaBinding.count({ where: { projectId: v.projectId } });
-  const ownership = await loadOwnershipScope(client, user);
-  const usableBotIds = [...ownership.botIds];
-  const botCount = usableBotIds.length
-    ? await client.projectOrcaBot.count({ where: { projectId: v.projectId, botId: { in: usableBotIds } } })
-    : 0;
-  if (v.assignedBotId && bindingCount > 0 && hasOrcaDispatch(user)) {
-    const assignedMount = await client.projectOrcaBot.findUnique({
-      where: { projectId_botId: { projectId: v.projectId, botId: v.assignedBotId } },
-      select: { id: true },
-    });
-    if (!assignedMount || !ownership.botIds.has(v.assignedBotId)) {
-      await recordOrcaDeniedAudit(client, user, "orca_task_run", v.projectId, `越权拦截：尝试向无权使用的 Orca Bot ${v.assignedBotId} 派单（会话转任务）`);
-      throw new OrcaPluginError(403, "bot_not_mounted", "所选 Orca 专职 Bot 未挂载到当前项目，已拦截跨项目调用");
+  await opts.beforeCommit?.();
+  const wakes: (() => Promise<boolean>)[] = [];
+  const { result, flush } = await withDeferredDeniedAudits(client, () => withRealtimeBuffer(() => runSqliteImmediateTx(client, async (tx) => {
+    const freshUser = await reloadFreshUserForTx(tx, user);
+    if (!hasPmsView(freshUser) || !(await isPmsAppEnabled(tx))) {
+      throw new OrcaPluginError(403, "pms_disabled", "需要 PMS 访问权限且 PMS 应用处于启用状态");
     }
-  }
-  if (bindingCount > 0 && botCount > 0 && hasOrcaDispatch(user) && !(await canAssignTaskAssignee(user, v.projectId, client))) {
-    await recordOrcaDeniedAudit(client, user, "task", v.projectId, `越权拦截：非项目管理者尝试经会话转任务并派单变更任务负责人（projectId: ${v.projectId}）`);
-    throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
-  }
+    const sessionAccess = await resolveV3Access(tx, freshUser);
+    if (!(await canViewerAccessSessionRow(tx, sessionId, { userId: freshUser.id, sharedProjectIds: sessionAccess.projectIds }))) {
+      await recordOrcaDeniedAudit(tx, freshUser, "orca_session", sessionId.slice(0, 64), "越权拦截：会话不存在或无权访问，已拒绝会话转任务");
+      throw new OrcaPluginError(404, "not_found", "会话不存在或无权访问");
+    }
+    const freshAuthorization = await authorize(tx, freshUser);
+    if (preAuthorization.shouldDispatch && preAuthorization.bindingCount > 0 && freshAuthorization.bindingCount === 0) {
+      await recordOrcaDeniedAudit(tx, freshUser, "orca_task_run", v.projectId, "越权拦截：会话转任务提交前项目已解除全部 Orca 仓库绑定");
+      throw new OrcaPluginError(403, "project_not_bound", "当前项目尚未绑定 Orca 代码仓库，请联系管理员在项目「代码与 Orca」中绑定");
+    }
+    const { shouldDispatch } = freshAuthorization;
+    const actor: pmsService.ServiceActor = {
+      ...freshUser,
+      name: freshUser.name ?? "成员",
+    };
+    const task = await pmsService.createTask(tx, actor, v.projectId, {
+      title: v.title,
+      description: finalDescription,
+      priority: v.priority,
+      status: "TODO",
+    });
 
-  const actor: pmsService.ServiceActor = {
-    ...user,
-    name: user.name ?? "成员",
-  };
-  const task = await pmsService.createTask(client, actor, v.projectId, {
-    title: v.title,
-    description: finalDescription,
-    priority: v.priority,
-    status: "TODO",
-  });
+    let runId: string | null = null;
+    let commandId: string | null = null;
+    if (shouldDispatch) {
+      const dispatched = await dispatchTaskToOrca(
+        tx,
+        freshUser,
+        {
+          taskId: task.id,
+          targetRepoId: v.targetRepoId,
+          assignedBotId: v.assignedBotId,
+          baseBranch: v.baseBranch,
+          executionMode: v.executionMode,
+          acceptanceNotes: v.acceptanceNotes,
+          sourceSessionId: sessionId,
+          startNow: v.autoDispatch,
+        },
+        { wakeFetch: opts.wakeFetch, deferWake: (wake) => wakes.push(wake) },
+      );
+      runId = dispatched.runId;
+      commandId = dispatched.commandId;
+    }
 
-  // 如果项目已绑定 Orca 且用户具备派单权限并指定了 Bot/仓库，建立 TaskOrcaRun 并可选立即派发
-  let runId: string | null = null;
-  let commandId: string | null = null;
+    await audit(tx, {
+      entityType: "orca_session",
+      entityId: sessionId,
+      action: "convert_to_task",
+      detail: `将 Orca 会话「${detail.title.slice(0, 60)}」转为项目「${project.name}」任务 ${taskCode({ no: task.no, project })}`,
+      userId: freshUser.id,
+    });
+    await queueTaskChanged(tx, [task.id]);
 
-  if (bindingCount > 0 && botCount > 0 && hasOrcaDispatch(user)) {
-    const dispatched = await dispatchTaskToOrca(
-      client,
-      user,
-      {
-        taskId: task.id,
-        targetRepoId: v.targetRepoId,
-        assignedBotId: v.assignedBotId,
-        baseBranch: v.baseBranch,
-        executionMode: v.executionMode,
-        acceptanceNotes: v.acceptanceNotes,
-        sourceSessionId: sessionId,
-        startNow: v.autoDispatch,
-      },
-      opts,
-    );
-    runId = dispatched.runId;
-    commandId = dispatched.commandId;
-  }
-
-  await audit(client, {
-    entityType: "orca_session",
-    entityId: sessionId,
-    action: "convert_to_task",
-    detail: `将 Orca 会话「${detail.title.slice(0, 60)}」转为项目「${project.name}」任务 ${taskCode({ no: task.no, project })}`,
-    userId: user.id,
-  });
-
-  await queueTaskChanged(client, [task.id]);
-
-  return {
-    taskId: task.id,
-    code: taskCode({ no: task.no, project }),
-    href: getTaskHref({ id: task.id, projectId: project.id }),
-    projectId: project.id,
-    runId,
-    commandId,
-  };
+    return {
+      taskId: task.id,
+      code: taskCode({ no: task.no, project }),
+      href: getTaskHref({ id: task.id, projectId: project.id }),
+      projectId: project.id,
+      runId,
+      commandId,
+    };
+  }, { timeout: 30_000, maxWait: 5_000 })));
+  await flush();
+  for (const wake of wakes) void wake();
+  return result;
 }
 
 /** 列出当前用户有权建任务的已绑定 Orca 项目（供 SessionReader「转为 OA 开发任务」弹窗使用） */
