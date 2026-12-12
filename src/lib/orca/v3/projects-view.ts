@@ -7,6 +7,7 @@ import { buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRo
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { deriveVisibleProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr, type OrcaScope } from "@/lib/orca/ownership";
 
@@ -20,12 +21,12 @@ async function instanceOnlineMap(client: DbClient, instanceIds: string[]) {
   return { instances, online: new Map(instances.map((i) => [i.id, isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)])) };
 }
 
-function remoteSummaryFor(p: { remoteKeysJson: string; primaryRemoteKey: string | null }, setups: { remotesJson: string; isFork: boolean; forkOfKey: string | null; pushRemoteKey: string | null }[]) {
-  const keys = arr(p.remoteKeysJson).map(String);
+/** 远端摘要只由可见有效检出重算出的 remoteKeys / primaryRemoteKey 生成，绝不读 OrcaProject 行上的聚合快照。 */
+function remoteSummaryFor(identity: { remoteKeys: string[]; primaryRemoteKey: string | null }, setups: { isFork: boolean; forkOfKey: string | null; pushRemoteKey: string | null }[]) {
   const anyFork = setups.find((s) => s.isFork);
   return describeRemoteSummary({
-    remoteKeys: keys,
-    primaryKey: p.primaryRemoteKey,
+    remoteKeys: identity.remoteKeys,
+    primaryKey: identity.primaryRemoteKey,
     isFork: !!anyFork?.isFork,
     forkOfKey: anyFork?.forkOfKey ?? null,
     pushRemoteKey: anyFork?.pushRemoteKey ?? null,
@@ -62,7 +63,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   await assertOrcaPluginEnabled(client);
   const access = await resolveV3Access(client, user);
   const rawRows = await client.orcaProject.findMany({
-    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true } }, worktrees: { where: { isArchived: false, removedAt: null }, select: { id: true, agentsJson: true } } } } },
+    include: { hostSetups: { where: { removedAt: null }, include: { instance: { select: { id: true, name: true, installationId: true } }, worktrees: { where: { isArchived: false, removedAt: null }, select: { id: true, agentsJson: true } } } } },
     orderBy: [{ lastActivityAt: "desc" }, { displayName: "asc" }],
   });
   // stale 实例（nodeId / legacyHostId 悬挂在已删除节点或主机上）的检出对所有者与成员投影一律不存在：不进入检出 / 实例列表与任何计数
@@ -86,6 +87,8 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
     if (!owned && !memberVisible) continue;
     const visibleSetups = owned ? p.hostSetups.filter((x) => access.scope.ownedInstanceIds.has(x.instanceId)) : p.hostSetups;
     const proj = { ...p, hostSetups: visibleSetups };
+    // 名称 / 别名 / 远端只从当前查看者可见的有效检出重算：失效检出与他人检出的远端主机名、仓库名、派生标题都不进 DTO
+    const identity = deriveVisibleProjectIdentity(p, visibleSetups);
     const crossMachine = new Set(visibleSetups.map((s) => s.instanceId)).size > 1;
     const nonArchivedWts = visibleSetups.flatMap((s) => s.worktrees);
     const activeAgentCount = visibleSetups.reduce((count, setup) => count + setup.worktrees.reduce((n, w) => n + arr(w.agentsJson).map(readWorktreeAgent).filter((a) => isActiveAgentState(a?.state) && canProjectSessionSnapshot(agentVisibility, { instanceId: setup.instanceId, orcaSessionId: a?.orcaSessionId }, access.scope.ownedInstanceIds.has(setup.instanceId))).length, 0), 0);
@@ -120,17 +123,17 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
       : 0;
     out.push({
       id: p.id,
-      projectKey: p.projectKey,
+      projectKey: identity.projectKey,
       kind: p.kind,
-      displayName: cleanRequired(p.customName || p.displayName),
-      aliases: arr(p.aliasesJson).map(String).map(cleanRequired),
-      remoteKeys: arr(p.remoteKeysJson).map(String),
-      primaryRemoteKey: p.primaryRemoteKey,
+      displayName: cleanRequired(identity.displayName),
+      aliases: identity.aliases.map(cleanRequired),
+      remoteKeys: identity.remoteKeys,
+      primaryRemoteKey: identity.primaryRemoteKey,
       provider: p.provider,
       webUrl: p.webUrl,
       category: logicalProjectCategory(p.kind, crossMachine),
       readiness: proj.hostSetups.length ? "ready" : "no_ready_setup",
-      remote: remoteSummaryFor(p, proj.hostSetups),
+      remote: remoteSummaryFor(identity, proj.hostSetups),
       crossMachine,
       setupCount: proj.hostSetups.length,
       worktreeCount: nonArchivedWts.length,
@@ -152,7 +155,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   const raw = await client.orcaProject.findUnique({
     where: { id },
     include: {
-      hostSetups: { include: { instance: { select: { id: true, name: true } }, worktrees: { where: { removedAt: null }, orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
+      hostSetups: { include: { instance: { select: { id: true, name: true, installationId: true } }, worktrees: { where: { removedAt: null }, orderBy: { name: "asc" } } }, orderBy: { id: "asc" } },
     },
   });
   if (!raw) return null;
@@ -162,6 +165,8 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   const scopedSetups = opts.ownedInstanceIds ? p.hostSetups.filter((s) => opts.ownedInstanceIds!.has(s.instanceId)) : p.hostSetups;
   const activeSetups = scopedSetups.filter((s) => !s.removedAt);
   const removedSetups = scopedSetups.filter((s) => !!s.removedAt);
+  // 名称 / 别名 / 远端只从当前投影可见的有效检出重算：失效检出与（所有者投影下）他人检出的远端主机名、仓库名、派生标题都不进 DTO
+  const identity = deriveVisibleProjectIdentity(p, activeSetups);
   const instanceIds = [...new Set(p.hostSetups.map((s) => s.instanceId))];
   const { instances, online } = await instanceOnlineMap(client, instanceIds);
   const crossMachine = new Set(activeSetups.map((s) => s.instanceId)).size > 1;
@@ -320,12 +325,24 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
     matrix.push({ branch, rows });
   }
 
-  // 该项目 setup 涉及的待定归并建议
+  // 该项目 setup 涉及的待定归并建议：两端都必须解析到当前投影可见的有效检出（未移除、非 stale 实例，所有者投影下还须落在自有实例）；
+  // 任一端缺失、不可见或指向失效实例时整条不输出，setupRef / 名称 / 实例名都不外露
   const repoIds = activeSetups.map((s) => s.orcaRepoId);
-  const pendingSugs = opts.admin ? await client.orcaProjectMergeSuggestion.findMany({ where: { status: "PENDING", OR: [{ setupRefA: { in: repoIds } }, { setupRefB: { in: repoIds } }] } }) : [];
-  const sugSetupRows = pendingSugs.length ? await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { orcaRepoId: { in: pendingSugs.flatMap((x) => [x.setupRefA, x.setupRefB]) } }, include: { instance: { select: { name: true } } } })) : [];
-  const sugByRef = new Map(sugSetupRows.map((x) => [x.orcaRepoId, x]));
-  const side = (ref: string) => { const st = sugByRef.get(ref); return { setupRef: ref, displayName: st ? cleanRequired(st.displayName) : ref, instanceName: st?.instance?.name ?? null }; };
+  const pendingSugRows = opts.admin && repoIds.length ? await client.orcaProjectMergeSuggestion.findMany({ where: { status: "PENDING", OR: [{ setupRefA: { in: repoIds } }, { setupRefB: { in: repoIds } }] } }) : [];
+  const sugSetupRows = pendingSugRows.length
+    ? await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { removedAt: null, orcaRepoId: { in: pendingSugRows.flatMap((x) => [x.setupRefA, x.setupRefB]) } }, include: { instance: { select: { name: true } } }, orderBy: { id: "asc" } }))
+    : [];
+  const sugByRef = new Map<string, typeof sugSetupRows[number]>();
+  for (const row of sugSetupRows) {
+    if (opts.ownedInstanceIds && !opts.ownedInstanceIds.has(row.instanceId)) continue;
+    if (!sugByRef.has(row.orcaRepoId)) sugByRef.set(row.orcaRepoId, row);
+  }
+  const side = (st: typeof sugSetupRows[number]) => ({ setupRef: st.orcaRepoId, displayName: cleanRequired(st.displayName), instanceName: cleanRequired(st.instance.name) });
+  const pendingSuggestions = pendingSugRows.flatMap((sg) => {
+    const a = sugByRef.get(sg.setupRefA);
+    const b = sugByRef.get(sg.setupRefB);
+    return a && b ? [{ id: sg.id, rule: sg.rule, reason: cleanText(sg.reason), a: side(a), b: side(b) }] : [];
+  });
 
   // 没有本项目活跃检出的受管实例（仅自有实例；成员投影为空）
   const allBridgeRaw = opts.admin
@@ -339,21 +356,21 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
 
   return {
     id: p.id,
-    projectKey: p.projectKey,
+    projectKey: identity.projectKey,
     kind: p.kind,
-    displayName: cleanRequired(p.customName || p.displayName),
-    aliases: arr(p.aliasesJson).map(String),
-    remoteKeys: arr(p.remoteKeysJson).map(String),
-    primaryRemoteKey: p.primaryRemoteKey,
+    displayName: cleanRequired(identity.displayName),
+    aliases: identity.aliases.map(cleanRequired),
+    remoteKeys: identity.remoteKeys,
+    primaryRemoteKey: identity.primaryRemoteKey,
     provider: p.provider,
     webUrl: p.webUrl,
     category: logicalProjectCategory(p.kind, crossMachine),
     readiness: activeSetups.length ? "ready" : "no_ready_setup",
-    remote: remoteSummaryFor(p, activeSetups),
+    remote: remoteSummaryFor(identity, activeSetups),
     boundProjects: await boundProjectsFor(client, p.id, opts.oaAccess ?? null),
     mergeSource: await mergeSourceFor(client, repoIds, activeSetups.length, crossMachine),
     instancesWithoutCheckout,
-    pendingSuggestions: pendingSugs.map((sg) => ({ id: sg.id, rule: sg.rule, reason: cleanText(sg.reason), a: side(sg.setupRefA), b: side(sg.setupRefB) })),
+    pendingSuggestions,
     setups: setupDtos,
     removedSetups: removedSetups.map(setupDto),
     branchMatrix: matrix,

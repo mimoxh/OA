@@ -6,6 +6,7 @@ import { assertOrcaBotAccess, loadOwnershipScope } from "@/lib/orca/ownership";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
 import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
+import { loadVisibleProjectIdentities } from "./project-identity";
 import { withOrcaTransaction } from "./tx";
 import { resolveTaskMentions } from "./task-mentions";
 
@@ -49,11 +50,8 @@ export async function enqueueBotTopic(client: DbClient, user: OrcaActor, botId: 
 
   let logicalProjectName: string | null = null;
   if (v.orcaProjectRefId) {
-    const lp = await client.orcaProject.findUnique({
-      where: { id: v.orcaProjectRefId },
-      select: { customName: true, displayName: true },
-    });
-    if (lp) logicalProjectName = lp.customName || lp.displayName;
+    // 手工名，否则由有效（非 stale）检出重算的派生名：失效检出派生的名称不进话题简报
+    logicalProjectName = (await loadVisibleProjectIdentities(client, [v.orcaProjectRefId], null)).get(v.orcaProjectRefId)?.name ?? null;
   }
 
   const explicitTaskIds = v.taskIds ?? [];

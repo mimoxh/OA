@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { isInstanceOnline } from "./v3/instance-online";
 import { opaqueGroupKey } from "./v3/session-derive";
-import { arr, itemStatusKey } from "./v3/view-helpers";
+import { itemStatusKey } from "./v3/view-helpers";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
 import { listLinkedTasksForSession } from "./v3/task-links";
@@ -75,6 +75,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadStaleInstanceIds } from "./v3/session-link";
+import { deriveVisibleProjectIdentity, loadVisibleProjectIdentities } from "./v3/project-identity";
 import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
@@ -364,11 +365,13 @@ export async function listAccessibleBoundProjects(
       const lp = lpById.get(b.orcaProjectRefId);
       if (!lp) return [];
       const primarySetup = lp.hostSetups[0] ?? null;
-      const remoteKeys = arr(lp.remoteKeysJson).map(String);
+      // 名称与远端只从卡片上仍有效的检出重算：OrcaProject 行上的聚合快照可能还带着已删除节点检出的内网远端与派生名
+      const identity = deriveVisibleProjectIdentity(lp, lp.hostSetups);
+      const remoteKeys = identity.remoteKeys;
       return [{
         __owned: access_isOwnerOfLp(lp, ownership),
-        displayName: lp.displayName,
-        // 原始 remoteKeysJson 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
+        displayName: identity.displayName,
+        // 远端 key 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
         remoteSummary: remoteKeys.length ? (access_isOwnerOfLp(lp, ownership) ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
         branch: primarySetup?.currentBranch ?? primarySetup?.defaultBranch ?? null,
         hosts: lp.hostSetups.map((st) => {
@@ -806,8 +809,9 @@ export async function getSessionDetail(
       orcaProjectId = setup?.projectId ?? null;
     }
     if (orcaProjectId) {
-      const lp = await client.orcaProject.findUnique({ where: { id: orcaProjectId }, select: { id: true, displayName: true, customName: true } });
+      const lp = await client.orcaProject.findUnique({ where: { id: orcaProjectId }, select: { id: true } });
       if (lp) {
+        const identity = (await loadVisibleProjectIdentities(client, [lp.id], oaAccess.scope.ownedInstanceIds)).get(lp.id);
         const bRows = await client.projectOrcaBinding.findMany({
           where: { orcaProjectRefId: lp.id },
           include: { project: { select: { id: true, code: true, name: true } } },
@@ -815,7 +819,7 @@ export async function getSessionDetail(
         });
         sessionProject = {
           orcaProjectId: lp.id,
-          displayName: sanitizeOrcaText(lp.customName || lp.displayName),
+          displayName: sanitizeOrcaText(identity?.displayName ?? ""),
           boundProjects: bRows.map((b, idx) =>
             canSeeOaProject(oaAccess, b.project.id)
               ? { projectId: b.project.id, code: b.project.code, name: sanitizeOrcaText(b.project.name), restricted: false }
@@ -947,16 +951,23 @@ export async function getProjectOrcaSummary(
       include: {
         hostSetups: {
           where: { removedAt: null, instanceId: { in: [...scope.ownedInstanceIds] } },
-          include: { instance: { select: { name: true } } },
+          include: { instance: { select: { name: true, installationId: true } } },
         },
       },
     });
-    availableLogicalProjects = rows.map((lp) => ({
-      id: lp.id,
-      displayName: lp.displayName,
-      remoteSummary: arr(lp.remoteKeysJson).map(String).filter(Boolean).join(" + ") || null,
-      setups: lp.hostSetups.map((st) => ({ id: st.id, instanceName: st.instance.name, ready: st.dirExists !== false })),
-    }));
+    const staleOwnInstanceIds = await loadStaleInstanceIds(client, rows.flatMap((lp) => lp.hostSetups.map((st) => st.instanceId)));
+    availableLogicalProjects = rows.flatMap((lp) => {
+      const ownSetups = lp.hostSetups.filter((st) => !staleOwnInstanceIds.has(st.instanceId));
+      if (!ownSetups.length) return [];
+      // 候选只描述接入人自己的有效检出：名称与远端摘要从这些检出重算，不带出他人 / 失效检出的远端与派生名
+      const identity = deriveVisibleProjectIdentity(lp, ownSetups);
+      return [{
+        id: lp.id,
+        displayName: identity.displayName,
+        remoteSummary: identity.remoteKeys.join(" + ") || null,
+        setups: ownSetups.map((st) => ({ id: st.id, instanceName: st.instance.name, ready: st.dirExists !== false })),
+      }];
+    });
   }
 
   // E10：逻辑项目投影（admin/member 同一 builder 两种投影；member 无 localPath/端口/来源链接）
@@ -1023,15 +1034,11 @@ export async function getProjectOrcaSummary(
     }
   }
 
-  // 已连接清单：每条绑定一项；优先逻辑项目名（customName || displayName），退回 legacy 仓库名，统一脱敏
-  const connectedRefIds = [...new Set(bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x))];
-  const connectedProjects = connectedRefIds.length
-    ? await client.orcaProject.findMany({ where: { id: { in: connectedRefIds } }, select: { id: true, customName: true, displayName: true } })
-    : [];
-  const connectedNameByRef = new Map(connectedProjects.map((lp) => [lp.id, lp.customName || lp.displayName]));
+  // 已连接清单：每条绑定一项；优先逻辑项目名（手工名，否则由有效检出重算的派生名，与上面的成员投影同口径），退回 legacy 仓库名，统一脱敏
+  const connectedIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), null);
   const connected: ProjectOrcaSummaryDTO["connected"] = bindings.map((b) => ({
     orcaProjectId: b.orcaProjectRefId ?? null,
-    name: sanitizeOrcaText((b.orcaProjectRefId ? connectedNameByRef.get(b.orcaProjectRefId) : null) || b.repo.displayName).slice(0, 120),
+    name: sanitizeOrcaText((b.orcaProjectRefId ? connectedIdentities.get(b.orcaProjectRefId)?.name : null) || b.repo.displayName).slice(0, 120),
   }));
 
   // 共享会话所属的无权 Bot：更名留痕里的历史名称一并用于标题 / 摘要脱敏（Bot 更名后旧标题里的旧名同样不外露）

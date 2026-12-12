@@ -7,7 +7,9 @@ import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
 import { ownsSessionRow, privateSessionOr } from "@/lib/orca/ownership";
-import { loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
+import { loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
+import { opaqueGroupKey } from "@/lib/orca/v3/session-derive";
+import { loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -109,8 +111,12 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const page = deduped.slice(offset, offset + limit);
 
   const setupIds = page.map((r)=>r.hostSetupId).filter((x): x is string =>!!x);
-  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { project: { select: { customName: true, displayName: true } }, instance: { select: { name: true } } } });
+  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { instance: { select: { name: true } } } });
   const setupById = new Map(setups.map((s)=>[s.id,s]));
+  // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
+  const projectIdentities = await loadVisibleProjectIdentities(client, setups.map((s) => s.projectId), access.scope.ownedInstanceIds);
+  // 群会话来源实例已失效（节点删除）或不属于查看者时，groupKey 换成不透明短哈希；按分组整体判定，同组会话的键保持一致
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, [...unique.values()], access.scope.ownedInstanceIds);
   const pageInstanceIds = [...new Set(page.map((r) => r.instanceId).filter((x): x is string => !!x))];
   const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
   // stale 实例（节点 / 主机已删除）的 id / 名称不进会话列表
@@ -164,9 +170,9 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
       messageCountText: s.isPartialTail ? `至少 ${s.messageCount} 条` : `${s.messageCount} 条`,
       instanceId: s.instanceId && !stalePageInstanceIds.has(s.instanceId) ? s.instanceId : null,
       instanceName: setup?.instance?.name && !stalePageInstanceIds.has(setup.instanceId) ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
-      projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
+      projectName: setup?.projectId && projectIdentities.get(setup.projectId)?.name ? cleanRequired(projectIdentities.get(setup.projectId)!.name!) : null,
       chatKind: s.chatKind,
-      groupKey: s.groupKey,
+      groupKey: s.groupKey && opaqueGroupKeys.has(s.groupKey) ? opaqueGroupKey(s.groupKey) : s.groupKey,
       dispatchId: s.dispatchId,
       linkedTaskId: linked?.taskId ?? null,
       linkedTaskCode: linked ? taskCode(linked.task) : null,

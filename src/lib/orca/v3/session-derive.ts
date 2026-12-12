@@ -58,8 +58,45 @@ export function deriveBranch(
 
 /**
  * groupKey 形如 `<installationId>:group:…`，内嵌外部实例 id。给非节点接入人的 DTO 一律换成不可逆短哈希：
- * 同一分组仍得到同一个键（分组 / 去重照常），但拿不到 installationId
+ * 同一分组仍得到同一个键（分组 / 去重照常），但拿不到 installationId。已是短哈希的键原样返回（幂等），
+ * 因此同一分组无论经过几道脱敏、对哪类查看者，得到的都是同一个不透明键。
  */
 export function opaqueGroupKey(groupKey: string | null | undefined): string | null {
-  return groupKey ? `grp_${createHash("sha256").update(groupKey).digest("hex").slice(0, 12)}` : null;
+  if (!groupKey) return null;
+  return /^grp_[0-9a-f]{12}$/.test(groupKey) ? groupKey : `grp_${createHash("sha256").update(groupKey).digest("hex").slice(0, 12)}`;
+}
+
+/** groupKey 内嵌的来源实例 installationId（`<installationId>:group:…`）；不是该形态时返回 null。 */
+export function groupKeyInstallationId(groupKey: string | null | undefined): string | null {
+  const at = groupKey ? groupKey.indexOf(":group:") : -1;
+  return at > 0 ? groupKey!.slice(0, at) : null;
+}
+
+/**
+ * 必须换成不透明短哈希的 groupKey 集合（按分组整体判定，同组多条会话结论一致）：
+ * 组内任一会话的来源实例已失效（stale），或键里内嵌的 installationId 解析不到查看者自有的有效实例
+ * （实例已删除 / 已失效 / 属于他人）。不含 installationId 的键只在组内会话来源实例失效时才需要脱敏。
+ */
+export function groupKeysToOpaque(
+  rows: readonly { groupKey: string | null; instanceId: string | null }[],
+  ctx: {
+    staleInstanceIds: ReadonlySet<string>;
+    /** installationId -> 现存 OrcaInstance.id */
+    instanceIdByInstallation: ReadonlyMap<string, string>;
+    ownedInstanceIds: ReadonlySet<string>;
+  },
+): Set<string> {
+  const out = new Set<string>();
+  for (const row of rows) {
+    if (!row.groupKey || out.has(row.groupKey)) continue;
+    if (row.instanceId && ctx.staleInstanceIds.has(row.instanceId)) {
+      out.add(row.groupKey);
+      continue;
+    }
+    const installationId = groupKeyInstallationId(row.groupKey);
+    if (!installationId) continue;
+    const sourceInstanceId = ctx.instanceIdByInstallation.get(installationId);
+    if (!sourceInstanceId || ctx.staleInstanceIds.has(sourceInstanceId) || !ctx.ownedInstanceIds.has(sourceInstanceId)) out.add(row.groupKey);
+  }
+  return out;
 }

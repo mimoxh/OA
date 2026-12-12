@@ -27,6 +27,7 @@ import { sanitizeOrcaText } from "../redact";
 import { canSeeOaProject, canUseBot, cleanRequired, cleanText, resolveV3Access } from "./access";
 import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
+import { loadVisibleProjectIdentities } from "./project-identity";
 import { runSqliteImmediateTx } from "./tx";
 import { loadHiddenBotsById, maskHiddenTaskAssignees, redactBotIdentityText, type HiddenBotIdentity } from "../bot-identity";
 
@@ -178,11 +179,9 @@ export async function buildTaskBriefContext(
       select: { orcaProjectRefId: true },
     });
     if (binding?.orcaProjectRefId) {
-      const lp = await client.orcaProject.findUnique({
-        where: { id: binding.orcaProjectRefId },
-        select: { customName: true, displayName: true },
-      });
-      if (lp) logicalProjectName = cleanRequired(lp.customName || lp.displayName);
+      // 手工名，否则由有效（非 stale）检出重算的派生名：失效检出派生的名称不进任务简报
+      const name = (await loadVisibleProjectIdentities(client, [binding.orcaProjectRefId], null)).get(binding.orcaProjectRefId)?.name;
+      if (name) logicalProjectName = cleanRequired(name);
     }
   }
 

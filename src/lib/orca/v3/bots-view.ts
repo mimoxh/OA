@@ -1,7 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleBotWhere, assertOrcaBotAccess } from "@/lib/orca/ownership";
-import { loadFailClosedHiddenWorkerDispatchIds } from "@/lib/orca/v3/session-link";
+import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -184,6 +184,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
         isHomeChat: true,
         chatKind: true,
         groupKey: true,
+        instanceId: true,
         lastActivityAt: true,
         host: { select: { node: { select: { createdById: true } } } },
       },
@@ -330,6 +331,8 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
+  // 来源实例已失效（节点删除后会话仍留在存活主机上）或不属于查看者的分组键同样脱敏，与会话列表同一判定
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, groupRows, workerAccess.scope.ownedInstanceIds);
   const chatRow = (s: (typeof botSessions)[number]) => ({
     id: s.id,
     orcaSessionId: s.orcaSessionId,
@@ -364,7 +367,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       topics: topicRows.map(chatRow),
       // 分组键带着外部 installationId：只有当组内每个成员会话所在主机都属于当前查看者节点时才原样返回，
       // 否则（含 Bot 所有者但主机是他人的情况）一律换成不可逆短哈希；内部归组仍用原始键，分组保持完整
-      groups: [...groupsByKey.values()].map(({ allOwnedByViewer, ...g }) => (allOwnedByViewer || !g.groupKey.includes(":group:") ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
+      groups: [...groupsByKey.values()].map(({ allOwnedByViewer, ...g }) => ((allOwnedByViewer || !g.groupKey.includes(":group:")) && !opaqueGroupKeys.has(g.groupKey) ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
       closedTopicCount: chatPartitions.closedTopicCount,
       inactiveTopicCount: chatPartitions.inactiveTopicCount,
       archivedTopicCount: chatPartitions.archivedTopicCount,

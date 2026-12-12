@@ -3,6 +3,8 @@ import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { reconcileOrcaProjects } from "./reconcile";
 import { pickDefaultHostSetup } from "./dispatch-host";
+import { parseSetupRemotes } from "./project-identity";
+import { dropStaleInstanceRows, loadStaleInstanceIds } from "./session-link";
 import type { SetupFacts } from "./types";
 
 function parseJsonArray(raw: string | null | undefined): unknown[] {
@@ -21,22 +23,23 @@ function shas(rows: unknown[], key: string): string[] {
     .filter((x) => /^[0-9a-f]{7,64}$/i.test(x));
 }
 
+/**
+ * 归并输入只取有效检出：已移除的检出，以及落在 stale 实例（nodeId / legacyHostId 悬挂在已删除节点或主机上）上的检出都不参与，
+ * 因此逻辑项目的名称 / 别名 / 远端 key 与归并建议不会再由失效检出派生。
+ */
 async function loadSetupFacts(client: DbClient): Promise<SetupFacts[]> {
-  const rows = await client.orcaHostSetup.findMany({
+  const rows = await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({
     where: { removedAt: null, instance: { authority: { in: ["bridge", "peer_view"] } } },
     include: { instance: { select: { installationId: true } } },
     orderBy: { orcaRepoId: "asc" },
-  });
+  }));
   return rows.map((r) => ({
     ref: r.orcaRepoId,
     installationId: r.instance.installationId,
     displayName: r.displayName,
     kind: r.kind === "folder" ? "folder" : "git",
     orcaProjectId: r.orcaProjectId,
-    remotes: parseJsonArray(r.remotesJson)
-      .map((x) => x as { name?: unknown; url?: unknown })
-      .filter((x) => typeof x.name === "string" && typeof x.url === "string")
-      .map((x) => ({ name: x.name as string, url: x.url as string })),
+    remotes: parseSetupRemotes(r.remotesJson),
     upstreamUrl: null,
     rootCommits: shas(parseJsonArray(r.rootCommitsJson), "sha"),
     recentCommitShas: shas(parseJsonArray(r.recentCommitsJson), "sha"),
@@ -53,11 +56,20 @@ export async function reconcileAndPersistProjects(client: DbClient) {
     client.orcaHostSetup.findMany({ include: { instance: { select: { installationId: true } } } }),
     client.orcaProject.findMany({ include: { hostSetups: { select: { id: true, orcaRepoId: true } } }, orderBy: { createdAt: "asc" } }),
   ]);
+  // 手工项目名（RENAME）锚定在某个检出 ref 上：锚点检出随节点删除失效后，改锚到同一逻辑项目里仍有效的检出，手工名不随节点删除丢失
+  const liveRefs = new Set(setups.map((s) => s.ref));
+  const staleInstanceIds = await loadStaleInstanceIds(client, hostSetups.map((s) => s.instanceId));
+  const renameAnchor = (ref: string): string => {
+    if (liveRefs.has(ref)) return ref;
+    const projectIds = new Set(hostSetups.filter((s) => s.orcaRepoId === ref && !s.removedAt && staleInstanceIds.has(s.instanceId)).map((s) => s.projectId).filter((x): x is string => !!x));
+    if (!projectIds.size) return ref;
+    return hostSetups.filter((s) => liveRefs.has(s.orcaRepoId) && !!s.projectId && projectIds.has(s.projectId)).map((s) => s.orcaRepoId).sort()[0] ?? ref;
+  };
   const result = reconcileOrcaProjects({
     setups,
     overrides: overrideRows.map((o) => ({
       kind: o.kind as "SPLIT" | "MERGE" | "RENAME",
-      setupRefA: o.setupRefA,
+      setupRefA: o.kind === "RENAME" ? renameAnchor(o.setupRefA) : o.setupRefA,
       setupRefB: o.setupRefB,
       customName: o.customName,
       createdAt: o.createdAt.getTime(),

@@ -2,6 +2,7 @@
 import type { DbClient } from "@/lib/db";
 import { isBotOwner } from "@/lib/orca/ownership";
 import { isFoldedTopicState } from "@/lib/orca/v3/chat-state";
+import { groupKeyInstallationId, groupKeysToOpaque } from "@/lib/orca/v3/session-derive";
 
 export type SessionRowResolver = (instanceId: string | null | undefined, orcaSessionId: string | null | undefined) => string | null;
 
@@ -58,6 +59,30 @@ export async function loadStaleInstanceIds(client: DbClient, instanceIds: readon
 export async function dropStaleInstanceRows<T extends { instanceId: string | null }>(client: DbClient, rows: readonly T[]): Promise<T[]> {
   const stale = await loadStaleInstanceIds(client, rows.map((r) => r.instanceId));
   return stale.size ? rows.filter((r) => !r.instanceId || !stale.has(r.instanceId)) : [...rows];
+}
+
+/**
+ * 群会话 groupKey（`<installationId>:group:…`）的对外形态：返回必须换成不透明短哈希的 groupKey 集合。
+ * 来源实例失效（会话行的 instanceId 或键里内嵌的 installationId 指向 stale / 已删除实例）或不属于查看者时一律脱敏，
+ * 原始 installationId 只留给仍然有效的自有实例；判定以分组为单位，同组会话得到同一个键。
+ */
+export async function loadOpaqueGroupKeys(
+  client: DbClient,
+  rows: readonly { groupKey: string | null; instanceId: string | null }[],
+  ownedInstanceIds: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const grouped = rows.filter((r) => !!r.groupKey);
+  if (!grouped.length) return new Set();
+  const installationIds = [...new Set(grouped.map((r) => groupKeyInstallationId(r.groupKey)).filter((x): x is string => !!x))];
+  const instances = installationIds.length
+    ? await client.orcaInstance.findMany({ where: { installationId: { in: installationIds } }, select: { id: true, installationId: true } })
+    : [];
+  const staleInstanceIds = await loadStaleInstanceIds(client, [...grouped.map((r) => r.instanceId), ...instances.map((i) => i.id)]);
+  return groupKeysToOpaque(grouped, {
+    staleInstanceIds,
+    instanceIdByInstallation: new Map(instances.map((i) => [i.installationId, i.id])),
+    ownedInstanceIds,
+  });
 }
 
 /** instance -> 所属 bridge node；nodeId 缺失时仅经 legacyHost 解析，且解析结果必须是现存的 OrcaBridgeNode 行（节点已删除但 id 仍留在实例标量上 = 不可解析），无法解析则 fail-closed。 */

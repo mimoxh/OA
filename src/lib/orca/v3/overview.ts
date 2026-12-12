@@ -11,6 +11,7 @@ import {
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
+import { loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { areSameSourceSessionRows, buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
@@ -522,8 +523,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
 
   const allWorkerRows = [...visibleActiveWorkers, ...visibleRecentDone];
   const wSetupIds = allWorkerRows.map((w) => w.hostSetupId).filter((x): x is string => !!x);
-  const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds } }, include: { project: { select: { id: true, displayName: true, customName: true } } } }) : [];
+  const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds } }, select: { id: true, projectId: true } }) : [];
   const wSetupById = new Map(wSetups.map((x) => [x.id, x]));
+  // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
+  const wProjectIdentities = await loadVisibleProjectIdentities(client, wSetups.map((x) => x.projectId), access.scope.ownedInstanceIds);
+  const projectNameOf = (identities: typeof wProjectIdentities, projectId: string | null | undefined) => {
+    const name = projectId ? identities.get(projectId)?.name : null;
+    return name ? cleanRequired(name) : null;
+  };
   const wtKeys = allWorkerRows.filter((w) => w.executorInstanceId && w.workspaceKey).map((w) => `${w.executorInstanceId}|${w.workspaceKey}`);
   const wtRows = wtKeys.length ? await client.orcaWorktree.findMany({ where: { removedAt: null, OR: wtKeys.map((k) => { const [instanceId, workspaceKey] = k.split("|"); return { instanceId, workspaceKey }; }) }, select: { instanceId: true, workspaceKey: true, name: true } }) : [];
   const wtName = new Map(wtRows.map((x) => [`${x.instanceId}|${x.workspaceKey}`, x.name]));
@@ -543,7 +550,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       executorInstanceName: w.executorInstanceId ? instanceName.get(w.executorInstanceId) ?? null : cleanText(w.executorHostLabel),
       crossMachine: !!(w.originInstanceId && w.executorInstanceId && w.originInstanceId !== w.executorInstanceId),
       orcaProjectId: setup?.projectId ?? null,
-      projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
+      projectName: projectNameOf(wProjectIdentities, setup?.projectId),
       workspaceName: w.executorInstanceId && w.workspaceKey ? wtName.get(`${w.executorInstanceId}|${w.workspaceKey}`) ?? null : null,
       activity: cleanText(w.activity),
       lastSaid: cleanText(w.lastSaid),
@@ -630,8 +637,9 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   // 避免 30 个更新的已关闭会话（残留 working 快照）把更旧的开放会话挤出 activeAgents
   const visibleActiveAgents: unknown[] = [];
   for (let batch = 0; batch < 10 && visibleActiveAgents.length < 30; batch++) {
-    const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
+    const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { select: { projectId: true } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
     if (agentWts.length === 0) break;
+    const agentProjectIdentities = await loadVisibleProjectIdentities(client, agentWts.map((wt) => wt.hostSetup?.projectId), access.scope.ownedInstanceIds);
     const activeAgents: unknown[] = [];
     // 工作树 agent 快照指向他人私有 Bot 会话时整条过滤：主机 / 实例所有权与项目成员身份都不覆盖 Bot 绑定会话
     const agentVisibility = await loadSessionOrcaIdVisibility(
@@ -653,7 +661,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
           lastSaid: ownsInst(wt.instanceId) ? cleanText(ao.lastSaid) ?? null : null,
           instanceId: wt.instanceId, instanceName: cleanRequired(wt.instance.name),
           orcaProjectId: wt.hostSetup?.projectId ?? null,
-          projectName: wt.hostSetup?.project ? cleanRequired(wt.hostSetup.project.customName || wt.hostSetup.project.displayName) : null,
+          projectName: projectNameOf(agentProjectIdentities, wt.hostSetup?.projectId),
           // 先保留原始 orcaSessionId 用于关闭 / 归档过滤，过滤完成后再对非管理员脱敏置空
           orcaSessionId: ao.orcaSessionId ?? null, sessionId: null,
           updatedAt: wt.lastActivityAt?.toISOString() ?? wt.updatedAt.toISOString(),
