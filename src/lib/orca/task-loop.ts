@@ -84,6 +84,7 @@ import {
   type OrcaCommit,
   type OrcaExecutionMode,
   type OrcaMergeStrategy,
+  type OrcaPlanAnswersRecord,
   type OrcaPlanQuestion,
   type OrcaRunStatus,
   type TaskOrcaEventDTO,
@@ -375,7 +376,8 @@ export async function getTaskOrcaRun(
     planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
     // BOT_LED 任务始终直接从 OrcaBotItem.questionJson 归一问题，绝不信任已持久化的旧错误形状 questionsJson
     questions: itemBotHidden ? [] : botLedItemQuestions !== null ? sanitizeQuestions(botLedItemQuestions) : sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
-    answers: itemBotHidden ? null : parsePlanAnswersJson(run.answersJson),
+    // 读取端双保险：无权查看事项 Bot 时不给回答；回答必须属于本轮（最近一次派单之后提交），上一轮残留绝不透出
+    answers: itemBotHidden ? null : await loadCurrentRoundAnswers(client, run),
     commits: parseCommitsJson(run.commitShasJson).map((c) => ({
       ...c,
       message: sanitizeOrcaText(c.message),
@@ -534,6 +536,53 @@ void _freshPlanSessionId;
 void _freshBotItemUid;
 void _freshBotItemNumber;
 void _freshBotChatOrcaId;
+
+/**
+ * 重派开启新一轮时必须清空的跨轮交互字段：上一轮（可能属于另一个 Bot / 另一种工作模式）的提问、
+ * 拍板回答与拍板人一律不带进新一轮；事项关联（botItemUid / botItemNumber / botChatOrcaId）已在 FRESH_ROUND_ARTIFACT_RESET 中清空。
+ */
+const FRESH_ROUND_INTERACTION_RESET = {
+  questionsJson: "[]",
+  answersJson: null,
+  approvedAt: null,
+  approvedById: null,
+} as const;
+
+/** 当前轮次的起点：最近一次派单（开启新一轮）事件的时间；没有派单事件的历史运行返回 null。 */
+async function loadRoundStartedAt(client: DbClient, runId: string): Promise<Date | null> {
+  const row = await client.taskOrcaEvent.findFirst({
+    where: {
+      runId,
+      kind: "status_note",
+      OR: [
+        { payloadJson: { contains: '"roundStart":true' } },
+        {
+          actorUserId: { not: null },
+          OR: [{ title: { startsWith: DISPATCH_NOW_EVENT_TITLE_PREFIX } }, { title: { startsWith: DISPATCH_CONFIG_EVENT_TITLE_PREFIX } }],
+        },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { createdAt: true },
+  });
+  return row?.createdAt ?? null;
+}
+
+/**
+ * 读取端兜底：只认本轮（最近一次派单之后）提交的拍板回答。
+ * 早于本轮起点、或在已有轮次起点时无法判定提交时间的回答，一律视为上一轮残留，绝不透出 / 复用 / 下发。
+ */
+export function currentRoundAnswers(raw: string | null | undefined, roundStartedAt: Date | null): OrcaPlanAnswersRecord | null {
+  const parsed = parsePlanAnswersJson(raw);
+  if (!parsed || !roundStartedAt) return parsed;
+  const submittedAt = parsed.submittedAt ? Date.parse(parsed.submittedAt) : NaN;
+  return Number.isFinite(submittedAt) && submittedAt >= roundStartedAt.getTime() ? parsed : null;
+}
+
+async function loadCurrentRoundAnswers(client: DbClient, run: { id: string; answersJson: string | null }): Promise<OrcaPlanAnswersRecord | null> {
+  if (!run.answersJson) return null;
+  return currentRoundAnswers(run.answersJson, await loadRoundStartedAt(client, run.id));
+}
 
 function checkpointRoundToken(checkpoint: Record<string, unknown> | null | undefined): string | null {
   return typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
@@ -816,8 +865,7 @@ export async function dispatchTaskToOrca(
       triggeredById: user.id,
       // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
       ...FRESH_ROUND_ARTIFACT_RESET,
-      questionsJson: "[]",
-      ...(executionMode === "PLAN_FIRST" ? { approvedAt: null, approvedById: null, answersJson: null } : {}),
+      ...FRESH_ROUND_INTERACTION_RESET,
       checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
     },
   });
@@ -1273,7 +1321,7 @@ export async function approvePlanAndDevelop(
         submittedByName: user.name ?? "负责人",
         submittedAt: new Date().toISOString(),
       }
-    : parsePlanAnswersJson(run.answersJson);
+    : await loadCurrentRoundAnswers(client, run);
 
   const questions = parsePlanQuestionsJson(run.questionsJson);
   const bodyMd = hasNewAnswers ? formatAnswersMarkdown(questions, parsed.data) : "已确认当前需求规格与实施方案，批准启动编码开发。";
@@ -1678,7 +1726,7 @@ export async function reviewQaNeedsReview(
       remoteDispatchId: run.remoteDispatchId,
       remoteWorktreeRef: run.remoteWorktreeRef,
       feedback,
-      answers: parsePlanAnswersJson(run.answersJson),
+      answers: await loadCurrentRoundAnswers(client, run),
     },
     requestedById: user.id,
     wakeFetch: opts.wakeFetch,
@@ -2377,7 +2425,7 @@ export async function buildBridgeTaskContext(
     refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
     planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
     questions: sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
-    answers: parsePlanAnswersJson(run.answersJson),
+    answers: await loadCurrentRoundAnswers(client, run),
     comments: comments.reverse().map((c) => ({
       id: c.id,
       authorName: c.author.name,

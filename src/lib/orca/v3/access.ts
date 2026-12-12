@@ -1,7 +1,8 @@
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
-import { resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
+import { canSeeSessionProjection, resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
+import { loadHiddenBotSessionOrcaIds } from "@/lib/orca/v3/session-link";
 import { stripHostPaths } from "@/lib/orca/redact";
 
 /**
@@ -99,8 +100,12 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   // v5：OrcaWorker 的实例字段是 originInstanceId/executorInstanceId（跨机合成时两者不同），任一 owned 即视为自有
   const ownsWorker = (w: { instanceId?: string | null; originInstanceId?: string | null; executorInstanceId?: string | null }) =>
     [w.instanceId, w.originInstanceId, w.executorInstanceId].some((id) => !!id && access.scope.ownedInstanceIds.has(id));
-  if (!projectIds.size) return rows.filter((w) => ownsWorker(w));
   const workerSessionOrcaIds = rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x);
+  // 实例所有权不覆盖 Bot 绑定会话：Worker 的会话属于当前用户无权的 Bot（且未经合法项目共享开放）时，
+  // 不能凭「自有实例」可见，只能再走成员规则（任务关联 / 会话共享）
+  const hiddenBotSessionIds = await loadHiddenBotSessionOrcaIds(client, workerSessionOrcaIds, (row) => canSeeSessionProjection(access.scope, projectIds, row));
+  const ownsVisibleWorker = (w: T) => ownsWorker(w) && !(w.orcaSessionId && hiddenBotSessionIds.has(w.orcaSessionId));
+  if (!projectIds.size) return rows.filter((w) => ownsVisibleWorker(w));
   // TaskOrcaRun.plan/dev/qaSessionId 存的是 OA OrcaSession.id 主键：先把 worker 的 orcaSessionId 解析成行 id 再比对。
   const workerSessionRows = workerSessionOrcaIds.length
     ? await client.orcaSession.findMany({ where: { orcaSessionId: { in: workerSessionOrcaIds } }, select: { id: true, orcaSessionId: true, sharedProjectId: true } })
@@ -121,7 +126,7 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const runSessionOk = new Set(workerSessionRows.filter((s) => runSessionRowIds.has(s.id)).map((s) => s.orcaSessionId));
   const sharedSessionOk = new Set(workerSessionRows.filter((s) => s.sharedProjectId && projectIds.has(s.sharedProjectId)).map((s) => s.orcaSessionId));
   return rows.filter((w) => {
-    if (ownsWorker(w)) return true;
+    if (ownsVisibleWorker(w)) return true;
     const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || (w.orcaSessionId && runSessionOk.has(w.orcaSessionId))));
     const shared = !!(w.orcaSessionId && sharedSessionOk.has(w.orcaSessionId));
     return setupLinked || shared;

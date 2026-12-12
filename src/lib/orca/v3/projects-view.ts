@@ -3,12 +3,12 @@ import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, 
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
-import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, loadHiddenBotSessionOrcaIds } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
-import { canSeePrivateSession, privateSessionOr, type OrcaScope } from "@/lib/orca/ownership";
+import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr, type OrcaScope } from "@/lib/orca/ownership";
 
 function shas(raw: string): string[] { return recentCommitShas(raw); }
 
@@ -69,6 +69,12 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   const { online } = await instanceOnlineMap(client, instanceIds);
   const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
   const visibleTaskWhere = pmsOk ? await taskVisibleWhere(client, user) : null;
+  // 活跃 agent 计数同样不计入他人私有 Bot 会话（与详情 / 总览投影同一可见性条件）
+  const hiddenAgentOrcaIds = await loadHiddenBotSessionOrcaIds(
+    client,
+    rows.flatMap((p) => p.hostSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)))),
+    (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
+  );
   const out = [];
   for (const p of rows) {
     // 可见性：所有规则（仅自有实例 setup 参与计数，他人检出绝不出现）∪ 成员规则（沿用今日成员投影口径）
@@ -79,7 +85,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
     const proj = { ...p, hostSetups: visibleSetups };
     const crossMachine = new Set(visibleSetups.map((s) => s.instanceId)).size > 1;
     const nonArchivedWts = visibleSetups.flatMap((s) => s.worktrees);
-    const activeAgentCount = nonArchivedWts.reduce((n, w) => n + arr(w.agentsJson).filter((a) => isActiveAgentState(readWorktreeAgent(a)?.state)).length, 0);
+    const activeAgentCount = nonArchivedWts.reduce((n, w) => n + arr(w.agentsJson).map(readWorktreeAgent).filter((a) => isActiveAgentState(a?.state) && !(a?.orcaSessionId && hiddenAgentOrcaIds.has(a.orcaSessionId))).length, 0);
     const unpushedCount = visibleSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
     const boundProjects = await boundProjectsFor(client, p.id, access);
     const visibleBoundIds = boundProjects.filter((b) => !b.restricted).map((b) => b.projectId);
@@ -139,7 +145,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
 }
 
 /** E3 逻辑项目详情（管理员）。same builder 被 E10 成员投影复用（admin=false 剥离敏感字段）。 */
-export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null; accessibleBotIds?: ReadonlySet<string> | null; sessionScope?: OrcaScope | null }) {
+export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null; accessibleBotIds?: ReadonlySet<string> | null; sessionScope?: OrcaScope | null; sharedProjectIds?: ReadonlySet<string> | null }) {
   const p = await client.orcaProject.findUnique({
     where: { id },
     include: {
@@ -185,6 +191,13 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
         opts.sessionScope ? (row) => canSeePrivateSession(opts.sessionScope!, row) : undefined,
       )
     : () => null;
+  // 工作树 agent 快照指向 Bot 绑定会话时，必须按统一条件（Bot 访问权 ∪ 合法项目共享）判定；
+  // 无权会话整条过滤——所有者投影与成员投影都不输出其原始标识、状态、工具与最近摘要。未传 sessionScope 时按全部无权处理。
+  const hiddenAgentOrcaIds = await loadHiddenBotSessionOrcaIds(
+    client,
+    scopedSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId))),
+    (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row),
+  );
 
   const setupDto = (s: typeof p.hostSetups[number]) => {
     const branches = branchesOf(s.branchesJson);
@@ -260,7 +273,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
           linkedPr, linkedIssue,
           botOrcaId: opts.admin && canShowWorktreeBot(s.instanceId, w.botOrcaId) ? w.botOrcaId : null,
           source,
-          agents: arr(w.agentsJson).map(readWorktreeAgent).filter((a): a is NonNullable<ReturnType<typeof readWorktreeAgent>> => !!a).map((a) => ({
+          agents: arr(w.agentsJson).map(readWorktreeAgent).filter((a): a is NonNullable<ReturnType<typeof readWorktreeAgent>> => !!a && !(a.orcaSessionId && hiddenAgentOrcaIds.has(a.orcaSessionId))).map((a) => ({
             agent: a.agent, state: a.state, tool: a.tool, lastSaid: cleanText(a.lastSaid) ?? null,
             orcaSessionId: opts.admin ? a.orcaSessionId : null,
             // 只有真实存在的 OA 会话行才给深链 id；否则为 null，前端不渲染无效链接
@@ -341,8 +354,8 @@ export async function getLogicalProject(client: DbClient, user: OrcaActor, id: s
   if (!owned && !memberVisible) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在或无权访问");
   // 所有者：所有者投影且仅含自有实例检出；成员：今日成员投影（admin=false 剥离敏感字段）
   const detail = owned
-    ? await buildLogicalProjectDetail(client, id, { admin: true, ownedInstanceIds: access.scope.ownedInstanceIds, oaAccess: access, accessibleBotIds: access.scope.botIds, sessionScope: access.scope })
-    : await buildLogicalProjectDetail(client, id, { admin: false, oaAccess: access, accessibleBotIds: access.scope.botIds });
+    ? await buildLogicalProjectDetail(client, id, { admin: true, ownedInstanceIds: access.scope.ownedInstanceIds, oaAccess: access, accessibleBotIds: access.scope.botIds, sessionScope: access.scope, sharedProjectIds: access.projectIds })
+    : await buildLogicalProjectDetail(client, id, { admin: false, oaAccess: access, accessibleBotIds: access.scope.botIds, sessionScope: access.scope, sharedProjectIds: access.projectIds });
   if (!detail) throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
   return detail;
 }

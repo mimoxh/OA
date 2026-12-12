@@ -481,8 +481,25 @@ export async function submitBotItemDecision(
   const wakes: (() => Promise<boolean>)[] = [];
   await opts.beforeCommit?.();
   let cmd: Awaited<ReturnType<typeof enqueueOrcaCommand>>;
+  // 事务内的拒绝审计会随回滚丢失：记下任务授权复查是否失败，回滚后在事务外补写拒绝审计
+  const taskRecheck = { denied: false };
   try {
     cmd = await runSqliteImmediateTx(client, async (tx) => {
+      // 任务入口：任务可见性与当前拍板权（项目角色 / 任务创建人 / 负责人）必须在写锁内按最新数据复查，
+      // 与 Bot 访问权、事项归属、任务关联一起原子通过后才入队
+      let freshTaskProjectId = taskProjectId;
+      if (input.via.kind === "task") {
+        const freshTask = await tx.task.findUnique({
+          where: { id: input.via.taskId },
+          select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
+        });
+        if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+        taskRecheck.denied = true;
+        await assertOrcaTaskAccess(tx, user, freshTask.id, "bot_item_reply");
+        await assertCanApproveOrMergeOrcaTask(tx, user, freshTask, "bot_item_reply");
+        taskRecheck.denied = false;
+        freshTaskProjectId = freshTask.projectId;
+      }
       if (!(await canAccessOrcaBot(tx, user, bot.id))) {
         throw new OrcaPluginError(
           403,
@@ -515,7 +532,7 @@ export async function submitBotItemDecision(
         nodeId: bot.host.nodeId,
         targetInstanceId: target.instanceId,
         hostId: bot.host.id,
-        projectId: taskProjectId ?? ownerSession?.sharedProjectId ?? null,
+        projectId: freshTaskProjectId ?? ownerSession?.sharedProjectId ?? null,
         taskId: input.via.kind === "task" ? input.via.taskId : null,
         sessionId: ownerSession?.id ?? null,
         commandType: "bot_item.reply",
@@ -551,7 +568,9 @@ export async function submitBotItemDecision(
       return created;
     });
   } catch (err) {
-    if (err instanceof OrcaPluginError && err.status === 403 && err.code === "forbidden") {
+    if (err instanceof OrcaPluginError && taskRecheck.denied && input.via.kind === "task") {
+      await recordOrcaDeniedAudit(client, user, "orca_task_run", input.via.taskId, `越权拦截：提交拍板时任务拍板权限已失效（taskId: ${input.via.taskId}，事项 ${input.itemUid}）`);
+    } else if (err instanceof OrcaPluginError && err.status === 403 && err.code === "forbidden") {
       await recordOrcaDeniedAudit(client, user, "orca_bot", bot.id, `越权操作被拦截：提交拍板时 Bot 授权已失效（${input.itemUid}）`);
     }
     throw err;

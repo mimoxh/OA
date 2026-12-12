@@ -961,7 +961,7 @@ export async function getProjectOrcaSummary(
     const { buildLogicalProjectDetail } = await import("@/lib/orca/v3/projects-view");
     const refIds = bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x);
     for (const refId of [...new Set(refIds)]) {
-      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds, sessionScope: scope });
+      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds, sessionScope: scope, sharedProjectIds: new Set([projectId]) });
       if (!detail || detail.setups.length === 0) continue;
       const binding = bindings.find((b) => b.orcaProjectRefId === refId);
       logicalProjects.push({

@@ -7,6 +7,27 @@ export type SessionRowResolver = (instanceId: string | null | undefined, orcaSes
  * 同一 orcaSessionId 可能在多台实例的 legacy host 下各有一行：优先同实例行，其次尚未归属实例的 legacy 行。
  * 找不到匹配行时返回 null，前端据此不渲染无效深链（/api/orca/sessions/[id] 只接受 OA 主键）。
  */
+/**
+ * 工作树 agent / Worker 快照里的原始 orcaSessionId 中，属于「当前用户无权查看的 Bot 会话」的集合。
+ * Bot 绑定会话不跟随主机 / 实例所有权：同一 orcaSessionId 只要有任一 Bot 绑定副本行对当前用户不可见，
+ * 投影端就必须整条过滤（不输出原始会话标识、标题、状态与最近摘要）。未入库或无 Bot 的会话不在集合内。
+ */
+export async function loadHiddenBotSessionOrcaIds(
+  client: DbClient,
+  orcaSessionIds: readonly (string | null | undefined)[],
+  canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
+): Promise<Set<string>> {
+  const orcaIds = [...new Set(orcaSessionIds.filter((x): x is string => !!x))];
+  const hidden = new Set<string>();
+  if (!orcaIds.length) return hidden;
+  const rows = await client.orcaSession.findMany({
+    where: { orcaSessionId: { in: orcaIds }, botId: { not: null } },
+    select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
+  });
+  for (const r of rows) if (!canSee(r)) hidden.add(r.orcaSessionId);
+  return hidden;
+}
+
 export async function buildSessionRowResolver(
   client: DbClient,
   pairs: readonly { instanceId?: string | null; orcaSessionId?: string | null }[],

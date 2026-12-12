@@ -11,7 +11,7 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
-import { buildSessionRowResolver } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, loadHiddenBotSessionOrcaIds } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
@@ -19,7 +19,7 @@ import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/types";
 import { taskCode } from "@/lib/pms/task-project";
-import { canSeePrivateSession, privateSessionOr } from "@/lib/orca/ownership";
+import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr } from "@/lib/orca/ownership";
 
 export type OrcaAttentionBotItemDTO = {
   botId: string | null;
@@ -619,10 +619,17 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { include: { project: { select: { id: true, displayName: true, customName: true } } } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
     if (agentWts.length === 0) break;
     const activeAgents: unknown[] = [];
+    // 工作树 agent 快照指向他人私有 Bot 会话时整条过滤：主机 / 实例所有权与项目成员身份都不覆盖 Bot 绑定会话
+    const hiddenAgentOrcaIds = await loadHiddenBotSessionOrcaIds(
+      client,
+      agentWts.flatMap((wt) => arr(wt.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)),
+      (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
+    );
     for (const wt of agentWts) {
       for (const a of arr(wt.agentsJson)) {
         const ao = readWorktreeAgent(a);
         if (!ao || !isActiveAgentState(ao.state)) continue;
+        if (ao.orcaSessionId && hiddenAgentOrcaIds.has(ao.orcaSessionId)) continue;
         if (!ownsInst(wt.instanceId) && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
         activeAgents.push({
           workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,

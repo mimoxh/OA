@@ -57,6 +57,25 @@ function settledState(state: string | null | undefined): boolean {
   return ["succeeded", "failed", "canceled", "cancelled", "done", "settled"].includes(String(state || "").toLowerCase());
 }
 
+/**
+ * syncBotLedRuns 唯一允许写回的运行状态（明确白名单）：已交接且仍在进行中的 BOT_LED 运行。
+ * 终态（MERGED / DONE / CANCELED / FAILED）与尚未触发的 DRAFT 一律不在其中——陈旧同步绝不能把刚中止的运行重新激活。
+ */
+export const BOT_LED_SYNC_ACTIVE_STATUSES = [
+  "QUEUED",
+  "PLANNING",
+  "AWAITING_APPROVAL",
+  "DEVELOPING",
+  "QA_REVIEWING",
+  "PR_READY",
+  "CHANGES_REQUESTED",
+  "MERGING",
+] as const;
+
+function isBotLedSyncActiveStatus(status: string | null | undefined): boolean {
+  return (BOT_LED_SYNC_ACTIVE_STATUSES as readonly string[]).includes(String(status ?? ""));
+}
+
 async function linkRunToItem(
   client: DbClient,
   run: {
@@ -80,7 +99,7 @@ async function linkRunToItem(
   );
   if (hit) {
     await client.taskOrcaRun.updateMany({
-      where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, botItemUid: null },
+      where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, botItemUid: null, status: { in: [...BOT_LED_SYNC_ACTIVE_STATUSES] } },
       data: { botItemUid: hit.uid },
     });
   }
@@ -92,7 +111,7 @@ export async function syncBotLedRuns(
   hooks: { beforeWriteBack?: (run: { id: string; taskId: string }) => Promise<void> } = {},
 ): Promise<{ scanned: number; linked: number; updated: number }> {
   const runs = await client.taskOrcaRun.findMany({
-    where: { workMode: "BOT_LED", status: { notIn: ["MERGED", "DONE", "CANCELED", "FAILED"] } },
+    where: { workMode: "BOT_LED", status: { in: [...BOT_LED_SYNC_ACTIVE_STATUSES] } },
     include: { task: { select: { id: true, projectId: true } } },
     orderBy: { updatedAt: "asc" },
     take: 200,
@@ -104,11 +123,14 @@ export async function syncBotLedRuns(
     await linkRunToItem(client, run);
     const fresh = await client.taskOrcaRun.findUnique({
       where: { id: run.id },
-      select: { status: true, updatedAt: true, botItemUid: true, workMode: true, assignedBotId: true, questionsJson: true },
+      select: { status: true, updatedAt: true, botItemUid: true, workMode: true, assignedBotId: true, questionsJson: true, checkpointJson: true },
     });
     if (!fresh || fresh.workMode !== "BOT_LED" || fresh.assignedBotId !== run.assignedBotId) continue;
+    // 候选读取之后运行已被中止 / 进入终态：绝不把终态采纳为写回的匹配状态
+    if (!isBotLedSyncActiveStatus(fresh.status)) continue;
     run.status = fresh.status;
     run.updatedAt = fresh.updatedAt;
+    run.checkpointJson = fresh.checkpointJson;
     run.botItemUid = fresh.botItemUid;
     run.questionsJson = fresh.questionsJson;
     if (!beforeUid && run.botItemUid) linked++;
@@ -158,14 +180,17 @@ export async function syncBotLedRuns(
     const writeBack = async (data: Record<string, unknown>, withEvent: boolean): Promise<boolean> => {
       await hooks.beforeWriteBack?.({ id: run.id, taskId: run.taskId });
       return runSqliteImmediateTx(client, async (tx) => {
-        // roundToken 位于 checkpointJson，任何变化都会推动 updatedAt，因此 updatedAt 守卫同时覆盖轮次令牌竞态。
+        // 只作用于活跃非终态的同一轮运行：状态必须仍是读取时的活跃状态（白名单），roundToken 所在的 checkpointJson 与 updatedAt 一并锁定。
+        // 运行已中止 / 终态 / 改派 / 开启新一轮时命中 0 行：0 更新、0 事件、0 实时推送。
+        if (!isBotLedSyncActiveStatus(run.status)) return false;
         const claimed = await tx.taskOrcaRun.updateMany({
           where: {
             id: run.id,
             workMode: "BOT_LED",
             assignedBotId: run.assignedBotId,
             botItemUid: run.botItemUid,
-            status: run.status,
+            AND: [{ status: run.status }, { status: { in: [...BOT_LED_SYNC_ACTIVE_STATUSES] } }],
+            checkpointJson: run.checkpointJson,
             updatedAt: run.updatedAt,
           },
           data,

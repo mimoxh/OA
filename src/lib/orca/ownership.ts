@@ -66,6 +66,20 @@ export function canSeePrivateSession(scope: OrcaScope, s: { hostId: string | nul
   return !!s.hostId && scope.ownedHostIds.has(s.hostId);
 }
 
+/**
+ * 会话投影的统一可见性：私有可见（无 Bot 会话跟随主机所有权，Bot 会话只跟随 Bot 访问权），
+ * 或已通过项目共享对当前用户开放（sharedProjectId 属于其可见项目）。
+ * 所有把会话投影到工作树 / 逻辑项目 / 总览 / Worker 的读取端都必须用这同一条件。
+ */
+export function canSeeSessionProjection(
+  scope: OrcaScope | null | undefined,
+  sharedProjectIds: ReadonlySet<string> | null | undefined,
+  s: { hostId: string | null; botId: string | null; sharedProjectId?: string | null },
+): boolean {
+  if (scope && canSeePrivateSession(scope, s)) return true;
+  return !!s.sharedProjectId && sharedProjectIds?.has(s.sharedProjectId) === true;
+}
+
 export function ownsSessionRow(scope: OrcaScope, s: { hostId: string | null; botId: string | null }): boolean {
   if (s.botId) return scope.ownedBotIds.has(s.botId);
   return !!s.hostId && scope.ownedHostIds.has(s.hostId);
