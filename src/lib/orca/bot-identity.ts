@@ -121,8 +121,11 @@ function parseAssigneeAudit(detail: string | null): AssigneeAudit {
 export type TaskActivityRedaction = {
   /** 与这些任务实际关联过的无权 Bot（含留痕里的历史名称） */
   hidden: HiddenBotIdentity[];
-  /** 任务动态文案脱敏：只处理结构化指派槽位，其余文案（标题 / 状态等）原样返回 */
-  redact: (detail: string) => string;
+  /**
+   * 任务动态文案脱敏：只处理结构化指派槽位，其余文案（标题 / 状态等）原样返回。
+   * taskId 用于升级前只存 `{ from, to }` 的留痕：该任务上对不上真人 / 有权 Bot 的槽位一律视为无权 Bot 的历史旧名。
+   */
+  redact: (detail: string, taskId?: string) => string;
 };
 
 /**
@@ -131,7 +134,9 @@ export type TaskActivityRedaction = {
  * - 负责人变更留痕（TASK_ASSIGNEE_AUDIT）里出现过的历史负责人及当时名称，改派、卸载、更名后仍在；
  * - 任务及子任务研发运行的负责 Bot 与事件（含会诊）里的 Bot；
  * - 每一条带人名槽位的动态（「将任务指派给 <名>」等）逐条处理（不看时间窗口、不看是否被后续改派覆盖）：槽位整体等于上述任一名称，
- *   或等于某个无权 Bot 的当前名称 / 虚拟用户名即替换；「Orca · <名>」形态的槽位默认拒绝，只有对得上查看者有权的 Bot 才保留。
+ *   或等于某个无权 Bot 的当前名称 / 虚拟用户名即替换；「Orca · <名>」形态的槽位默认拒绝，只有对得上查看者有权的 Bot 才保留；
+ * - 升级前的留痕只有 `{ from, to }`、没记名称：无权 Bot 事后更名，旧名已无处可查。这类任务上的槽位改为默认拒绝——
+ *   只有等于在册真人姓名、留痕里其他人的名称或查看者有权 Bot 的名称才保留。
  */
 export async function loadTaskActivityRedaction(
   client: DbClient,
@@ -142,10 +147,10 @@ export async function loadTaskActivityRedaction(
   const [runs, assigneeLogs] = taskIds.length
     ? await Promise.all([
         client.taskOrcaRun.findMany({ where: { taskId: { in: taskIds } }, select: { assignedBotId: true, events: { select: { actorBotId: true } } } }),
-        client.auditLog.findMany({ where: { entityType: TASK_ASSIGNEE_AUDIT, entityId: { in: taskIds } }, select: { detail: true } }),
+        client.auditLog.findMany({ where: { entityType: TASK_ASSIGNEE_AUDIT, entityId: { in: taskIds } }, select: { detail: true, entityId: true } }),
       ])
     : [[], []];
-  const history = assigneeLogs.map((l) => parseAssigneeAudit(l.detail));
+  const history = assigneeLogs.map((l) => ({ ...parseAssigneeAudit(l.detail), taskId: l.entityId }));
   const runBotIds = runs.flatMap((r) => [r.assignedBotId, ...r.events.map((e) => e.actorBotId)]);
   const direct = await loadHiddenBotIdentities(client, viewer, { botIds: runBotIds, userIds: [...(input.userIds ?? []), ...history.flatMap((h) => [h.from, h.to])] });
 
@@ -185,7 +190,27 @@ export async function loadTaskActivityRedaction(
     }
   }
 
-  const redact = (detail: string): string => replaceActivitySlots(detail, (slot) => hiddenNames.has(slot) || (ORCA_USER_PREFIX.test(slot) && !knownVisible.has(slot)));
+  // 只存 `{ from, to }` 的旧留痕：指向无权 Bot 却没记当时名称的任务，槽位默认拒绝
+  const namelessTasks = new Set(
+    history.filter((h) => ([[h.from, h.fromName], [h.to, h.toName]] as const).some(([id, name]) => !!id && !name && byUser.has(id))).map((h) => h.taskId),
+  );
+  const humanNames = new Set<string>();
+  if (namelessTasks.size) {
+    const unknown = [...new Set((input.details ?? []).flatMap(activitySlots))].filter((n) => !hiddenNames.has(n) && !knownVisible.has(n));
+    if (unknown.length) {
+      for (const u of await client.user.findMany({ where: { name: { in: unknown }, isBot: false }, select: { name: true } })) humanNames.add(u.name.trim());
+    }
+  }
+  // 详情页不传 taskId：传入的任务（本任务 + 子任务）里只要有一条这样的留痕就按默认拒绝处理
+  const strictFor = (taskId?: string) => (taskId ? namelessTasks.has(taskId) : namelessTasks.size > 0);
+
+  const redact = (detail: string, taskId?: string): string => {
+    const strict = strictFor(taskId);
+    return replaceActivitySlots(
+      detail,
+      (slot) => hiddenNames.has(slot) || (ORCA_USER_PREFIX.test(slot) && !knownVisible.has(slot)) || (strict && !knownVisible.has(slot) && !humanNames.has(slot)),
+    );
+  };
   return { hidden, redact };
 }
 
@@ -202,7 +227,8 @@ const AUDIT_BOT_LIST_RE = /(专职 Bot 团队：|装配 Bot：)([^\n]*)$/;
 /**
  * 审计列表（设置 › 操作审计）对当前查看者的脱敏：`task` 行按任务动态规则处理指派槽位；`orca_*` 行里的 Bot 名槽位
  * （`Bot「<名>」`、`请求「<名>」`、`专职 Bot 团队：…`、`装配 Bot：…`）默认拒绝——只有对得上查看者有权 Bot 的当前名称才保留，
- * 其余（含已更名的旧名）一律显示为通用占位。超级管理员同样适用。
+ * 其余（含已更名的旧名）一律显示为通用占位。`orca_session` 行（共享 / 续聊 / 转任务 / 沉淀文档）带着会话标题：
+ * 按 entityId 找到会话，其 Bot 对查看者不可见时，整条文案按该 Bot 的名称做会话标题同款脱敏。超级管理员同样适用。
  */
 export async function redactAuditDetailsForViewer<T extends { entityType: string; entityId: string; detail: string | null }>(
   client: DbClient,
@@ -212,6 +238,10 @@ export async function redactAuditDetailsForViewer<T extends { entityType: string
   const taskRows = rows.filter((r) => r.entityType === "task" && activitySlots(r.detail).length > 0);
   const orcaRows = rows.filter((r) => r.entityType.startsWith("orca_") && r.detail);
   if (!taskRows.length && !orcaRows.length) return [...rows];
+  const sessionIds = [...new Set(orcaRows.filter((r) => r.entityType === "orca_session").map((r) => r.entityId))];
+  const sessions = sessionIds.length ? await client.orcaSession.findMany({ where: { id: { in: sessionIds } }, select: { id: true, botId: true } }) : [];
+  const sessionHidden = new Map((await loadHiddenBotIdentities(client, viewer, { botIds: sessions.map((s) => s.botId) })).map((h) => [h.botId, h]));
+  const hiddenBySession = new Map(sessions.flatMap((s) => (s.botId && sessionHidden.has(s.botId) ? [[s.id, sessionHidden.get(s.botId)!] as const] : [])));
   const [task, visibleBots] = await Promise.all([
     taskRows.length ? loadTaskActivityRedaction(client, viewer, { taskIds: taskRows.map((r) => r.entityId), details: taskRows.map((r) => r.detail) }) : null,
     orcaRows.length ? client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { name: true } }) : [],
@@ -228,8 +258,12 @@ export async function redactAuditDetailsForViewer<T extends { entityType: string
       );
   return rows.map((r) => {
     if (!r.detail) return r;
-    if (r.entityType === "task" && task) return { ...r, detail: task.redact(r.detail) };
-    if (r.entityType.startsWith("orca_")) return { ...r, detail: redactOrca(r.detail) };
+    if (r.entityType === "task" && task) return { ...r, detail: task.redact(r.detail, r.entityId) };
+    if (r.entityType.startsWith("orca_")) {
+      const bot = r.entityType === "orca_session" ? hiddenBySession.get(r.entityId) : undefined;
+      const detail = redactOrca(r.detail);
+      return { ...r, detail: bot ? redactBotIdentityText(detail, [bot], { strict: true }) : detail };
+    }
     return r;
   });
 }

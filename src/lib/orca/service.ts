@@ -74,7 +74,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadOwnershipScope, ownedBotWhere } from "./ownership";
-import { loadHiddenBotIdentities, redactBotIdentityDeep } from "./bot-identity";
+import { loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
@@ -1838,67 +1838,90 @@ export async function searchOrcaForUser(
   limit = 5,
 ): Promise<{ type: string; group: string; id: string; title: string; subtitle?: string; badge?: string; href: string; icon?: string }[]> {
   if (!(await isOrcaPluginEnabled(client)) || !hasOrcaView(user)) return [];
-  const isAdmin = hasOrcaAdmin(user);
   const hits: { type: string; group: string; id: string; title: string; subtitle?: string; badge?: string; href: string; icon?: string }[] = [];
+  const scope = await loadOwnershipScope(client, user);
+  const ownedHostIds = [...scope.ownedHostIds];
+  const botIds = [...scope.botIds];
+  const textMatch: Prisma.OrcaSessionWhereInput = { OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }] };
 
-  if (isAdmin) {
-    const [repos, sessions] = await Promise.all([
-      client.orcaRepo.findMany({
-        where: { OR: [{ displayName: { contains: q } }, { currentBranch: { contains: q } }] },
-        select: { id: true, displayName: true, currentBranch: true, host: { select: { name: true } } },
-        take: limit,
-      }),
-      client.orcaSession.findMany({
-        where: { OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }] },
-        select: { id: true, botId: true, title: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
-        orderBy: { lastActivityAt: "desc" },
-        take: limit,
-      }),
-    ]);
-    for (const r of repos) {
-      hits.push({
-        type: "orca_repo",
-        group: "Orca 研发",
-        id: r.id,
-        title: r.displayName,
-        subtitle: [r.host.name, r.currentBranch].filter(Boolean).join(" · "),
-        badge: "仓库",
-        href: `/orca?tab=projects&q=${encodeURIComponent(r.displayName)}`,
-      });
-    }
-    for (const s of sessions) {
-      hits.push({
-        type: "orca_session",
-        group: "Orca 研发",
-        id: s.id,
-        title: s.title,
-        subtitle: [s.bot?.name ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
-        badge: "会话",
-        href: s.botId ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
-      });
-    }
-  } else {
-    // 非管理员只能搜到已共享给本人可见项目的会话（需 PMS 已启用且具备 pms:view；绝不暴露未共享会话、原始仓库池或 localPath）
-    if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
+  // 私有资产严格按个人归属：仓库只看自己接入的主机；会话只看自有主机 ∪ 可用 Bot（所有者 / 被授权人）。超管、orca:admin 同样适用
+  const privateOr: Prisma.OrcaSessionWhereInput[] = [];
+  if (ownedHostIds.length) privateOr.push({ hostId: { in: ownedHostIds } });
+  if (botIds.length) privateOr.push({ botId: { in: botIds } });
+  const [repos, ownSessions] = await Promise.all([
+    ownedHostIds.length
+      ? client.orcaRepo.findMany({
+          where: { hostId: { in: ownedHostIds }, OR: [{ displayName: { contains: q } }, { currentBranch: { contains: q } }] },
+          select: { id: true, displayName: true, currentBranch: true, host: { select: { name: true } } },
+          take: limit,
+        })
+      : [],
+    privateOr.length
+      ? client.orcaSession.findMany({
+          where: { AND: [{ OR: privateOr }, textMatch] },
+          select: { id: true, botId: true, title: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
+          orderBy: { lastActivityAt: "desc" },
+          take: limit,
+        })
+      : [],
+  ]);
+  for (const r of repos) {
+    hits.push({
+      type: "orca_repo",
+      group: "Orca 研发",
+      id: r.id,
+      title: r.displayName,
+      subtitle: [r.host.name, r.currentBranch].filter(Boolean).join(" · "),
+      badge: "仓库",
+      href: `/orca?tab=projects&q=${encodeURIComponent(r.displayName)}`,
+    });
+  }
+  for (const s of ownSessions) {
+    const botVisible = !!s.botId && scope.botIds.has(s.botId);
+    hits.push({
+      type: "orca_session",
+      group: "Orca 研发",
+      id: s.id,
+      title: s.title,
+      subtitle: [(botVisible ? s.bot?.name : null) ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
+      badge: "会话",
+      href: botVisible ? orcaBotChatHref(s.botId!, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+    });
+  }
+
+  // 经项目共享可见的会话（需 PMS 已启用且具备 pms:view；绝不暴露未共享会话、原始仓库池或 localPath）。
+  // 会话所属 Bot 对查看者不可见时：标题 / 摘要先按该 Bot 脱敏，再用脱敏后的文本判断是否命中——拿私有 Bot 名搜不到它
+  if (hasPmsView(user) && (await isPmsAppEnabled(client))) {
     const pScope = await projectScopeWhere(client, user);
     const visibleProjects = await client.project.findMany({ where: pScope, select: { id: true } });
     const ids = visibleProjects.map((p) => p.id);
+    const seen = new Set(ownSessions.map((s) => s.id));
     if (ids.length) {
       const sessions = await client.orcaSession.findMany({
-        where: {
-          sharedProjectId: { in: ids },
-          OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }],
-        },
-        select: { id: true, title: true, sharedProjectId: true, sharedProject: { select: { name: true, code: true } } },
+        where: { AND: [{ sharedProjectId: { in: ids } }, { id: { notIn: [...seen] } }, textMatch] },
+        select: { id: true, botId: true, title: true, lastAsked: true, lastSaid: true, sharedProjectId: true, sharedProject: { select: { name: true, code: true } } },
         orderBy: { lastActivityAt: "desc" },
-        take: limit,
+        take: limit * 10,
       });
+      const hidden = await loadHiddenBotIdentities(client, user, { botIds: sessions.map((s) => s.botId) });
+      const hiddenById = new Map(hidden.map((h) => [h.botId, h]));
+      const needle = q.toLowerCase();
+      let shared = 0;
       for (const s of sessions) {
+        if (shared >= limit) break;
+        const bot = s.botId ? hiddenById.get(s.botId) : undefined;
+        let title = s.title;
+        if (bot) {
+          const clean = (v: string | null) => redactBotIdentityText(v ?? "", [bot], { strict: true });
+          title = clean(s.title);
+          if (![title, clean(s.lastAsked), clean(s.lastSaid)].some((v) => v.toLowerCase().includes(needle))) continue;
+        }
+        shared++;
         hits.push({
           type: "orca_session",
           group: "Orca 研发",
           id: s.id,
-          title: s.title,
+          title,
           subtitle: s.sharedProject?.name ?? "共享研发会话",
           badge: s.sharedProject?.code ?? "会话",
           href: `/pms/projects/${s.sharedProjectId}?view=orca&session=${s.id}`,

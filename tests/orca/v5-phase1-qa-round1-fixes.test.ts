@@ -9,7 +9,7 @@ import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { bindLogicalProject, enqueueBotTopic } from "@/lib/orca/v3/write-actions";
-import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts, listSessions, setProjectBots, updateProjectBindingPolicy } from "@/lib/orca/service";
+import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts, listSessions, searchOrcaForUser, setProjectBots, setSessionSharedProject, updateProjectBindingPolicy } from "@/lib/orca/service";
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { claimOrphanBridgeNode, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
@@ -1339,6 +1339,131 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       assert.match(pageSrc, /\{rows\.map\(\(r\) => \(/);
     } finally {
       await db.auditLog.deleteMany({ where: { id: { in: created } } });
+      await removeBot(lan);
+    }
+  });
+
+  it("R7-1/R7-2 全局搜索：超管 S 搜不到他人私有会话 / Bot 链接，共享会话标题脱敏且私有 Bot 名不构成命中；真实共享操作的审计行对 S 零泄露", async () => {
+    const lan = await createOwnerBot("岚");
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    const since = new Date();
+    const find = async (actor: OrcaActor, q: string) => (await searchOrcaForUser(db, actor, q, 5)).filter((h) => h.id === ids.sessionA);
+    const noLeak = (hits: unknown, label: string) => {
+      const json = JSON.stringify(hits);
+      assert.equal(json.includes("岚"), false, `${label} 搜索结果不得含私有 Bot 名`);
+      assert.equal(json.includes(lan.id), false, `${label} 搜索结果不得含私有 Bot 链接`);
+    };
+    try {
+      // 私有（未共享）会话：只有所有者搜得到
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { botId: lan.id, title: "岚研发会话", lastAsked: "请岚排查登录问题", lastSaid: "Orca · 岚 已定位", sharedProjectId: null, sharedAt: null, sharedById: null },
+      });
+      for (const q of ["研发会话", "岚", "登录问题"]) {
+        const all = await searchOrcaForUser(db, strangerActor(), q, 5);
+        assert.deepEqual(all, [], `超管 S 搜「${q}」不返回他人任何 Orca 私有资产`);
+        assert.deepEqual(await find(memberActor(), q), []);
+      }
+      const ownerPrivate = await find(ownerActor(), "岚");
+      assert.equal(ownerPrivate.length, 1);
+      assert.equal(ownerPrivate[0].title, "岚研发会话");
+      assert.equal(ownerPrivate[0].href.includes(lan.id), true, "所有者仍直达自己的 Bot 会话");
+      assert.equal((await searchOrcaForUser(db, strangerActor(), "repo", 20)).some((h) => h.type === "orca_repo"), false, "超管 S 搜不到他人仓库");
+
+      // 真实共享操作
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, ids.project);
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const hits = await find(actor, "研发会话");
+        assert.equal(hits.length, 1, `${label} 仍能搜到共享会话`);
+        assert.equal(hits[0].title, "Orca Bot 研发会话");
+        assert.equal(hits[0].href, `/pms/projects/${ids.project}?view=orca&session=${ids.sessionA}`);
+        noLeak(hits, label);
+        assert.equal((await find(actor, "登录问题")).length, 1, `${label} 按摘要里的普通词仍命中`);
+        noLeak(await find(actor, "登录问题"), label);
+        for (const q of ["岚", "岚研发", "Orca · 岚", "请岚"]) assert.deepEqual(await find(actor, q), [], `${label} 拿私有 Bot 名「${q}」搜不到共享会话`);
+        noLeak(await searchOrcaForUser(db, actor, "岚", 20), label);
+      }
+      // 授权后可见原文并可按 Bot 名命中；撤权即失
+      await grantOrcaBot(db, ownerActor(), lan.id, ids.member);
+      const granted = await find(memberActor(), "岚");
+      assert.equal(granted.length, 1);
+      assert.equal(granted[0].title, "岚研发会话");
+      await revokeOrcaBotGrant(db, ownerActor(), lan.id, ids.member);
+      assert.deepEqual(await find(memberActor(), "岚"), []);
+
+      // R7-2：共享 / 取消共享真实写出的审计行
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, null);
+      const logs = await db.auditLog.findMany({ where: { entityType: "orca_session", entityId: ids.sessionA, action: { in: ["share_session", "unshare_session"] }, createdAt: { gte: since } }, orderBy: { createdAt: "asc" } });
+      assert.equal(logs.length, 2);
+      assert.equal(logs.every((l) => l.detail?.includes("会话「岚研发会话」")), true, "库内审计保留原文");
+      const extra = [
+        { entityType: "orca_session", entityId: ids.sessionA, detail: "在 Orca 会话「Orca · 岚」发送跨端续聊指令" },
+        { entityType: "orca_session", entityId: ids.sessionA, detail: "将会话「岚 · Agent」沉淀为云文档「岚 · Agent」（docId: d1）" },
+      ];
+      const forStranger = await redactAuditDetailsForViewer(db, strangerActor(), [...logs, ...extra]);
+      assert.equal(forStranger.some((r) => r.detail?.includes("岚")), false, "S 审计页零泄露单字 Bot 名");
+      assert.equal(forStranger[0].detail?.startsWith("将会话「Orca Bot 研发会话」共享至项目「"), true);
+      assert.equal(forStranger[1].detail, "取消会话「Orca Bot 研发会话」的项目共享，恢复为仅管理员私有");
+      assert.equal(forStranger[2].detail, "在 Orca 会话「Orca Bot」发送跨端续聊指令");
+      assert.equal(forStranger[3].detail, "将会话「Orca Bot · Agent」沉淀为云文档「Orca Bot · Agent」（docId: d1）");
+      const forOwner = await redactAuditDetailsForViewer(db, ownerActor(), logs);
+      assert.deepEqual(forOwner.map((r) => r.detail), logs.map((l) => l.detail), "所有者看到原文");
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId: lan.id } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: {
+          botId: sessionBefore.botId, title: sessionBefore.title, lastAsked: sessionBefore.lastAsked, lastSaid: sessionBefore.lastSaid,
+          sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById,
+        },
+      });
+      await removeBot(lan);
+    }
+  });
+
+  it("R7-3 升级前只存 { from, to } 的指派留痕：改派给真人且 Bot 事后更名后，S/B 的任务详情与审计页看不到旧名", async () => {
+    const viewer = (actor: OrcaActor) => ({ ...actor }) as unknown as CurrentUser;
+    const lan = await createOwnerBot("岚");
+    try {
+      const memberName = (await db.user.findUniqueOrThrow({ where: { id: ids.member } })).name;
+      const task = await createProjectTask(ownerActor(), "QA R7 旧留痕 + 更名");
+      const other = await createProjectTask(ownerActor(), "QA R7 无留痕对照");
+      const t0 = new Date(Date.now() - 60_000);
+      const at = (ms: number) => new Date(t0.getTime() + ms);
+      // 升级前的数据：动态里是当时的名字，留痕只有用户 id
+      await db.auditLog.create({ data: { entityType: "task", entityId: task.id, action: "updated", detail: "将任务指派给 岚", userId: ids.owner, createdAt: at(0) } });
+      await db.auditLog.create({ data: { entityType: TASK_ASSIGNEE_AUDIT, entityId: task.id, action: "updated", detail: JSON.stringify({ from: null, to: lan.virtualUserId }), userId: ids.owner, createdAt: at(0) } });
+      await db.auditLog.create({ data: { entityType: "task", entityId: task.id, action: "updated", detail: `将任务指派给 ${memberName}`, userId: ids.owner, createdAt: at(5_000) } });
+      await db.auditLog.create({ data: { entityType: TASK_ASSIGNEE_AUDIT, entityId: task.id, action: "updated", detail: JSON.stringify({ from: lan.virtualUserId, to: ids.member }), userId: ids.owner, createdAt: at(5_000) } });
+      await db.auditLog.create({ data: { entityType: "task", entityId: task.id, action: "updated", detail: "将标题改为「岚的旧标题」", userId: ids.owner, createdAt: at(6_000) } });
+      await db.task.update({ where: { id: task.id }, data: { assigneeId: ids.member } });
+      await db.auditLog.create({ data: { entityType: "task", entityId: other.id, action: "updated", detail: "将任务指派给 已离职同事", userId: ids.owner, createdAt: at(0) } });
+      // Bot 事后更名：旧名「岚」在库里已无处可查
+      await db.orcaBot.update({ where: { id: lan.id }, data: { name: "霁" } });
+      await db.user.update({ where: { id: lan.virtualUserId }, data: { name: "Orca · 霁" } });
+
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const detail = await loadTaskDetail(viewer(actor), task.id);
+        assert.ok(detail);
+        const details = detail.task.activity.map((a) => a.detail);
+        assert.equal(details.includes("将任务指派给 岚"), false, `${label} 旧名不可见`);
+        assert.equal(details.includes("将任务指派给 Orca Bot"), true, `${label} 旧名槽位换成占位`);
+        assert.equal(details.includes(`将任务指派给 ${memberName}`), true, `${label} 改派给真人的动态保留`);
+        assert.equal(details.includes("将标题改为「岚的旧标题」"), true, `${label} 非指派动态原样`);
+        assert.equal(JSON.stringify(detail.task.activity.filter((a) => a.detail?.startsWith("将任务指派给"))).includes("岚"), false);
+        assert.equal(JSON.stringify(detail).includes("霁"), false, `${label} 新名同样不可见`);
+        const control = await loadTaskDetail(viewer(actor), other.id);
+        assert.ok(control);
+        assert.equal(control.task.activity.some((a) => a.detail === "将任务指派给 已离职同事"), true, `${label} 没有这类留痕的任务不受影响`);
+      }
+      const rows = await db.auditLog.findMany({ where: { entityType: "task", entityId: { in: [task.id, other.id] }, detail: { startsWith: "将任务指派给" } }, orderBy: [{ createdAt: "asc" }, { entityId: "asc" }] });
+      const forStranger = await redactAuditDetailsForViewer(db, strangerActor(), rows);
+      assert.equal(forStranger.some((r) => r.detail?.includes("岚")), false, "审计页同样不显示旧名");
+      assert.equal(forStranger.some((r) => r.detail === `将任务指派给 ${memberName}`), true);
+      assert.equal(forStranger.some((r) => r.detail === "将任务指派给 已离职同事"), true, "审计页按任务区分，其他任务的槽位不受影响");
+      const ownerDetail = await loadTaskDetail(viewer(ownerActor()), task.id);
+      assert.equal(ownerDetail?.task.activity.some((a) => a.detail === "将任务指派给 岚"), true, "所有者看到原文");
+    } finally {
       await removeBot(lan);
     }
   });
