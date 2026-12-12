@@ -1,4 +1,5 @@
 /** Orca v3 Git 远端 canonical key 归一化（纯函数，不依赖数据库或 next/*）。 */
+import { IPV6_ZONE_ID_SOURCE } from "./ip-literal";
 
 export type SetupRemoteInput = {
   orcaProjectId?: string | null;
@@ -14,6 +15,9 @@ export type SetupRemoteFacts = {
   pushRemoteName: string | null;
   pushRemoteKey: string | null;
 };
+
+/** SCP 风格的方括号 IPv6 主机，可带 %zone（zone 语法只在 ip-literal 定义一处），host 整段保留 zone 交给分类。 */
+const SCP_BRACKET_IPV6_RE = new RegExp(String.raw`^(?:[^@\s]+@)?\[([0-9a-fA-F:.]+(?:%${IPV6_ZONE_ID_SOURCE})?)\]:(\S+)$`);
 
 function trimRepoPath(path: string): string {
   let out = path.replace(/[?#].*$/, "").replace(/\/+$/, "");
@@ -57,7 +61,7 @@ export function parseRemoteLocation(raw: string | null | undefined): { host: str
   }
 
   // scp 风格：[user@]host:owner/repo.git；方括号 IPv6 先走专用分支，单个字母 host 按 Windows 盘符处理
-  const scpV6 = /^(?:[^@\s]+@)?\[([0-9a-fA-F:.]+)\]:(\S+)$/.exec(input);
+  const scpV6 = SCP_BRACKET_IPV6_RE.exec(input);
   if (scpV6) return { host: scpV6[1].toLowerCase(), path: scpV6[2] };
   const scp = /^(?:[^@\s]+@)?([^:\/\s]+):(\S+)$/.exec(input);
   if (!scp) return null;

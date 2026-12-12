@@ -4,7 +4,7 @@
  */
 import { redactSecrets } from "./redact";
 import { parseRemoteLocation } from "./v3/canonical-remote";
-import { classifyIpHost, isNonPublicIpLiteralStrict, parseIpv6Literal } from "./v3/ip-literal";
+import { classifyIpHost, IPV6_ZONE_ID_SOURCE, isNonPublicIpLiteralStrict, parseIpv6Literal } from "./v3/ip-literal";
 
 export type GitProvider = "forgejo" | "github" | "gitlab" | "other";
 
@@ -179,31 +179,39 @@ export const INTERNAL_HOST_PLACEHOLDER = "内网地址";
 export const INTERNAL_GIT_LABEL = "内网 Git";
 
 // 单趟脱敏按整 token 分类，五个互斥形状依次尝试：URL / SCP 远端 / 方括号 IPv6 / 无括号 IPv6 / 域名或 IPv4。
-// URL 与 SCP 的结尾在代码里按括号配对确定；域名 token 是以 . 连接的完整标签序列（标签是 ASCII 段或非 ASCII 字母数字段），整体分类，绝不匹配其内部子串。
+// URL 与 SCP token 一直延伸到空白或中文 / 全角标点；只有 token 前紧邻一个开定界符（ ( [ { < " ' ` ）时，才在与之配对的闭定界符处结束。
+// 域名 token 是以 . 连接的完整标签序列，标签是连续的字母 / 数字 / 组合记号 / - / _（Unicode 感知，ASCII 与非 ASCII 混排仍是同一个标签），
+// 整体交给 isInternalHost 分类，绝不匹配其内部子串；标签中途若开始一个 URL / SCP 远端（见https://…），域名 token 在那里结束。
+// scoped IPv6 的 zone 只用 ip-literal 的 IPV6_ZONE_ID_SOURCE 这一套语法，地址连同 %zone 整段分类。
 // 正则一律经 new RegExp 构造：命名分组、后行断言与 \p{…} 超出 tsconfig ES2017 的字面量语法检查。
-const TOKEN_STOP = String.raw`\s"'\x60<>\u2018\u2019\u201c\u201d\u3000-\u303f\uff00-\uffef`;
-const HOST_LABEL = String.raw`(?:[a-z0-9_-]+|(?:(?![\x00-\x7f])[\p{L}\p{N}\p{M}])+)`;
-const HOST_TOKEN_SOURCE = String.raw`${HOST_LABEL}(?:\.${HOST_LABEL})*`;
+const TOKEN_STOP = String.raw`\s\u2018\u2019\u201c\u201d\u3000-\u303f\uff00-\uffef`;
+const LABEL_CHAR = String.raw`[\p{L}\p{N}\p{M}_-]`;
+const URL_HEAD = String.raw`\b[a-z][a-z0-9+.-]{0,31}:\/\/`;
+const SCP_HEAD = String.raw`(?<![a-z0-9_.@-])[a-z0-9_.-]{1,64}@(?:\[[0-9a-f:.]+(?:%${IPV6_ZONE_ID_SOURCE})?\]|[\p{L}\p{N}\p{M}_.-]{1,253}):`;
+const TOKEN_BREAK = `(?!${URL_HEAD}|${SCP_HEAD})`;
+const HOST_TOKEN_SOURCE = String.raw`${LABEL_CHAR}(?:${TOKEN_BREAK}${LABEL_CHAR})*(?:\.${TOKEN_BREAK}${LABEL_CHAR}(?:${TOKEN_BREAK}${LABEL_CHAR})*)*`;
 const REDACTION_RE = new RegExp(
   [
-    String.raw`(?<url>(?<urlHead>\b[a-z][a-z0-9+.-]{0,31}:\/\/)[^${TOKEN_STOP}]*)`,
-    String.raw`(?<scp>(?<scpHead>(?<![a-z0-9_.@-])[a-z0-9_.-]{1,64}@(?:\[[0-9a-f:.%]+\]|[\p{L}\p{N}\p{M}_.-]{1,253}):)[^${TOKEN_STOP}]+)`,
-    String.raw`(?<bracket>\[(?<bracketAddr>[0-9a-f:.]+)(?:%[0-9a-z_.-]+)?\](?::\d{1,5})?)`,
-    String.raw`(?<v6>(?<![a-z0-9_.\[-])(?<v6Prefix>(?:[a-z0-9_-]{0,63}[-_])?)(?<v6Addr>(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?:(?:\.\d{1,3}){3})?)(?:%[0-9a-z_]+)?(?![a-z0-9_:]|\.[a-z0-9_]))`,
+    String.raw`(?<url>(?<urlHead>${URL_HEAD})[^${TOKEN_STOP}]*)`,
+    String.raw`(?<scp>(?<scpHead>${SCP_HEAD})[^${TOKEN_STOP}]+)`,
+    String.raw`(?<bracket>\[(?<bracketAddr>[0-9a-f:.]+(?:%${IPV6_ZONE_ID_SOURCE})?)\](?::\d{1,5})?)`,
+    // 前缀是同一 token 里排在地址之前的部分（mirror-、地址、lab.home.arpa-），以 - / _ 或非 ASCII 字符收尾
+    String.raw`(?<v6>(?<![\p{L}\p{N}\p{M}_.\[-])(?<v6Prefix>(?:[\p{L}\p{N}\p{M}_.-]*(?:[-_]|(?![\x00-\x7f])[\p{L}\p{N}\p{M}]))?)(?<v6Addr>(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?:(?:\.\d{1,3}){3})?)(?![a-z0-9_:]|\.[a-z0-9_]))`,
     `(?<host>${HOST_TOKEN_SOURCE})`,
   ].join("|"),
   "giu",
 );
 const HOST_AT_RE = new RegExp(HOST_TOKEN_SOURCE, "yiu");
 const PORT_AT_RE = new RegExp(String.raw`:\d{1,5}(?![\p{L}\p{N}_])`, "yu");
-const URL_BRACKET_HOST_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#\s]*@)?\[([^\]\s]*)\]/i;
+const ZONE_AT_RE = new RegExp(`%${IPV6_ZONE_ID_SOURCE}`, "y");
 const DOTTED_QUAD_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-const QUAD_TAIL_RE = /^(.*[^.])?([-_])(\d{1,3}(?:\.\d{1,3}){3})$/;
-const BRACKET_CLOSER: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+const QUAD_TAIL_RE = /^(.*?)(\d{1,3}(?:\.\d{1,3}){3})$/;
+const LITERAL_BOUNDARY_RE = /(?:[-_]|[^\x00-\x7f])$/;
+const TOKEN_CLOSER: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'", "\x60": "\x60" };
 
 /**
- * URL 的 host 判定：WHATWG 解析出的 hostname，以及 authority 里方括号 IPv6 的原文写法（保留点分尾段），任一非公网即 internal；
- * 解析失败按 internal（fail-closed），没有 host 为 none。
+ * URL 的 host 判定：只看 WHATWG 解析出的 hostname（IP 字面量已归一化，分类只依赖数值，与原始写法无关）；
+ * 解析失败按 internal（fail-closed，带 %zone 的方括号 IPv6 即属此类），没有 host 为 none。
  */
 function urlHostVerdict(raw: string): "public" | "internal" | "none" {
   let host: string;
@@ -213,9 +221,7 @@ function urlHostVerdict(raw: string): "public" | "internal" | "none" {
     return "internal";
   }
   if (!host) return "none";
-  if (isInternalHost(host)) return "internal";
-  const literal = URL_BRACKET_HOST_RE.exec(raw)?.[1];
-  return literal && isInternalHost(literal) ? "internal" : "public";
+  return isInternalHost(host) ? "internal" : "public";
 }
 
 /** URL 的主机是否是内网地址（解析失败视为不安全）。 */
@@ -241,22 +247,24 @@ export function isNonPublicRemoteUrl(raw: string | null | undefined): boolean {
 }
 
 /**
- * URL / SCP token 的结尾：从 from 起按括号配对扫描，在第一个没有对应开括号的闭括号处截断（Markdown 的 `](url)`、`(url)`），
- * 再去掉句末标点；`?tag[]=x`、authority 里的 `[ipv6]` 这类成对括号留在 token 内。
+ * URL / SCP token 的结尾。opener 是 token 前紧邻的字符：它是开定界符（Markdown 的 `](url)`、`(url)`、`<url>`、`"url"`）时，
+ * token 在与之配对、且没有在 token 内被同一种开定界符配上的闭定界符处结束（`(https://en.wikipedia.org/wiki/Foo_(bar))` 停在最后一个括号）；
+ * 没有前导定界符时 token 内的任何括号 / 引号都属于 token 本身（`?note=ok)&tag=x`）。最后去掉句末标点。
  */
-function tokenEnd(run: string, from: number): number {
-  const expected: string[] = [];
+function tokenEnd(run: string, from: number, opener: string | undefined): number {
   let end = run.length;
-  for (let i = from; i < run.length; i += 1) {
-    const ch = run[i];
-    const closer = BRACKET_CLOSER[ch];
-    if (closer) expected.push(closer);
-    else if (ch === ")" || ch === "]" || ch === "}") {
-      if (expected[expected.length - 1] !== ch) {
-        end = i;
-        break;
-      }
-      expected.pop();
+  const closer = opener === undefined ? undefined : TOKEN_CLOSER[opener];
+  if (closer) {
+    let depth = 0;
+    for (let i = from; i < run.length; i += 1) {
+      const ch = run[i];
+      if (ch === closer) {
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+        depth -= 1;
+      } else if (ch === opener) depth += 1;
     }
   }
   while (end > from && ".,;:!?".includes(run[end - 1])) end -= 1;
@@ -269,15 +277,24 @@ function redactHostToken(token: string, known: ReadonlySet<string>): string | nu
   if (known.has(lower)) return INTERNAL_HOST_PLACEHOLDER;
   if (DOTTED_QUAD_RE.test(token)) return isNonPublicIpLiteralStrict(token) ? INTERNAL_HOST_PLACEHOLDER : null;
   if (classifyIpHost(lower) !== "not_ip") {
-    // 末段是数字的 token 不是域名（版本号 / 小数 / 日期原样保留）；只认 - / _ 之后收尾的完整点分四段：mirror-10.0.0.1、10.0.0.1-10.0.0.9
+    // 末段是数字的 token 不可能是域名（版本号 / 小数 / 日期原样保留）；只认排在 - / _ / 非 ASCII 字符之后收尾的完整点分四段：
+    // mirror-10.0.0.1、10.0.0.1-10.0.0.9、地址是10.0.0.1
     const tail = token.length <= 255 ? QUAD_TAIL_RE.exec(token) : null;
-    if (!tail) return null;
-    const head = tail[1] ? redactHostToken(tail[1], known) : null;
-    const quad = isNonPublicIpLiteralStrict(tail[3]) ? INTERNAL_HOST_PLACEHOLDER : null;
-    return head === null && quad === null ? null : `${head ?? tail[1] ?? ""}${tail[2]}${quad ?? tail[3]}`;
+    if (!tail || !LITERAL_BOUNDARY_RE.test(tail[1])) return null;
+    const prefix = redactLiteralPrefix(tail[1], known);
+    const quad = isNonPublicIpLiteralStrict(tail[2]) ? INTERNAL_HOST_PLACEHOLDER : null;
+    return prefix === tail[1] && quad === null ? null : `${prefix}${quad ?? tail[2]}`;
   }
   if (lower === "localhost") return INTERNAL_HOST_PLACEHOLDER;
   return lower.includes(".") && isInternalHost(lower) ? INTERNAL_HOST_PLACEHOLDER : null;
+}
+
+/** 同一 token 里排在 IP 字面量之前的那一段（mirror-、地址是、lab.home.arpa-）：去掉收尾的 - / _ 后按域名 token 脱敏。 */
+function redactLiteralPrefix(prefix: string, known: ReadonlySet<string>): string {
+  const sep = /[-_]$/.test(prefix) ? prefix.slice(-1) : "";
+  const head = prefix.slice(0, prefix.length - sep.length);
+  if (!head || head.endsWith(".")) return prefix;
+  return `${redactHostToken(head, known) ?? head}${sep}`;
 }
 
 const NO_KNOWN_HOST_SET: ReadonlySet<string> = new Set<string>();
@@ -320,12 +337,12 @@ function redactText(input: string, known: ReadonlySet<string>): string {
     let text = m[0];
     let consumed = m[0].length;
     if (g.url !== undefined) {
-      consumed = tokenEnd(m[0], g.urlHead.length);
+      consumed = tokenEnd(m[0], g.urlHead.length, input[m.index - 1]);
       text = m[0].slice(0, consumed);
       // 公网 URL 成原子 token 原样保留；host 缺失或解析异常一律按内网遮蔽
       if (urlHostVerdict(text) !== "public") text = `[${INTERNAL_HOST_PLACEHOLDER}]`;
     } else if (g.scp !== undefined) {
-      const end = tokenEnd(m[0], g.scpHead.length);
+      const end = tokenEnd(m[0], g.scpHead.length, input[m.index - 1]);
       if (end === g.scpHead.length) {
         // 没有路径就不是 SCP 远端：只放过 user@，主机留给后面的规则
         consumed = m[0].indexOf("@") + 1;
@@ -344,13 +361,23 @@ function redactText(input: string, known: ReadonlySet<string>): string {
       let addr = g.v6Addr;
       let trailing = "";
       // 「地址 fe80::1: 不通」的尾随冒号不属于字面量
-      if (addr.endsWith(":") && !addr.endsWith("::") && !parseIpv6Literal(addr.toLowerCase())) {
+      if (addr.endsWith(":") && !addr.endsWith("::") && !parseIpv6Literal(addr)) {
         addr = addr.slice(0, -1);
         trailing = ":";
       }
       // 只认含十六进制位的合法 IPv6 字面量：时间戳 12:34:56、MAC、作用域运算符 :: 都不是地址，退回按域名 token 处理
-      if (/[0-9a-f]/i.test(addr) && parseIpv6Literal(addr.toLowerCase())) {
-        if (isNonPublicIpLiteralStrict(addr) || known.has(addr.toLowerCase())) text = `${g.v6Prefix}${INTERNAL_HOST_PLACEHOLDER}${trailing}`;
+      if (/[0-9a-f]/i.test(addr) && parseIpv6Literal(addr)) {
+        // 紧跟其后的 %zone 属于字面量（句末的 . 不算），连同地址整段分类：带 zone 即非公网
+        let zone = "";
+        if (!trailing) {
+          ZONE_AT_RE.lastIndex = m.index + m[0].length;
+          zone = (ZONE_AT_RE.exec(input)?.[0] ?? "").replace(/\.+$/, "");
+          if (zone === "%") zone = "";
+        }
+        const literal = addr + zone;
+        const internal = isNonPublicIpLiteralStrict(literal) || known.has(literal.toLowerCase());
+        text = `${redactLiteralPrefix(g.v6Prefix, known)}${internal ? INTERNAL_HOST_PLACEHOLDER : literal}${trailing}`;
+        consumed = m[0].length + zone.length;
       } else {
         ({ text, consumed } = hostAt(m.index));
       }

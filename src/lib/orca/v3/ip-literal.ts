@@ -42,12 +42,15 @@ export function parseIpv4Literal(input: string): number[] | null {
   return bytes;
 }
 
-function parseDottedDecimalQuad(input: string): number[] | null {
+const DOTTED_QUAD_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/** IPv6 里的 IPv4 尾段（WHATWG 口径）：恰好四段十进制，每段 0-255 且不带前导 0。 */
+function parseEmbeddedIpv4(input: string): number[] | null {
   const parts = input.split(".");
   if (parts.length !== 4) return null;
   const out: number[] = [];
   for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
     const value = Number(part);
     if (value > 255) return null;
     out.push(value);
@@ -64,7 +67,7 @@ function parseIpv6Side(input: string, allowIpv4Tail: boolean): number[] | null {
     const piece = pieces[i];
     if (piece.includes(".")) {
       if (!allowIpv4Tail || i !== pieces.length - 1) return null;
-      const v4 = parseDottedDecimalQuad(piece);
+      const v4 = parseEmbeddedIpv4(piece);
       if (!v4) return null;
       groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
       continue;
@@ -75,9 +78,9 @@ function parseIpv6Side(input: string, allowIpv4Tail: boolean): number[] | null {
   return groups;
 }
 
-/** 完整 IPv6 字面量：至多一个 `::`（必须压缩至少一组），可带严格点分十进制 IPv4 尾段，返回 16 字节。 */
-export function parseIpv6Literal(input: string): number[] | null {
-  if (!input || input.includes("%")) return null;
+/** 不带 zone 的 IPv6 地址 -> 16 字节：至多一个 `::`（必须压缩至少一组），可带 IPv4 尾段。 */
+function parseIpv6Address(input: string): number[] | null {
+  if (!input) return null;
   const sides = input.split("::");
   if (sides.length > 2) return null;
   const compressed = sides.length === 2;
@@ -93,6 +96,24 @@ export function parseIpv6Literal(input: string): number[] | null {
   }
   if (explicit.length !== 8) return null;
   return explicit.flatMap((g) => [(g >> 8) & 255, g & 255]);
+}
+
+/**
+ * scoped IPv6 的 zone id（`%` 之后的部分，RFC 4007 / RFC 6874）：接口名字符 `[A-Za-z0-9._~-]` 或 `%XX` 百分号编码，至少一个；
+ * `fe80::1%eth0` 与 URL 写法 `fe80::1%25eth0` 同属这一语法。全仓只有这一处定义，文本扫描与远端解析的正则都由它拼出。
+ */
+export const IPV6_ZONE_ID_SOURCE = String.raw`(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+`;
+const IPV6_ZONE_ID_RE = new RegExp(`^${IPV6_ZONE_ID_SOURCE}$`);
+
+/** 解析后的 IPv6 字面量：128 位数值 + 是否带 `%zone` 作用域。分类只看这两项，与原始拼写无关。 */
+export type Ipv6Literal = { bytes: number[]; scoped: boolean };
+
+/** 完整 IPv6 字面量（不带方括号，可带 `%zone`）；地址或 zone 任一不合法即 null。 */
+export function parseIpv6Literal(input: string): Ipv6Literal | null {
+  const percent = input.indexOf("%");
+  if (percent !== -1 && !IPV6_ZONE_ID_RE.test(input.slice(percent + 1))) return null;
+  const bytes = parseIpv6Address(percent === -1 ? input : input.slice(0, percent));
+  return bytes ? { bytes, scoped: percent !== -1 } : null;
 }
 
 /** RFC1918 / 回环 / 链路本地 / CGNAT / IETF 协议段 / 基准测试段 / 多播与保留段；文档示例段（192.0.2 等）仍按公网处理。 */
@@ -111,11 +132,15 @@ const zeroRange = (bytes: readonly number[], start: number, end: number) => byte
 const embeddedV4NonPublic = (bytes: readonly number[], start: number) => isNonPublicIpv4(bytes.slice(start, start + 4));
 
 /**
- * IPv6 非公网：未指定 / 回环 / ULA / 链路本地 / site-local / 多播 / 本地用途 NAT64（RFC 8215 64:ff9b:1::/48 整段）/
- * discard 与 dummy 前缀 / 基准测试 / ORCHID / SRv6 SID，以及各类内嵌 IPv4（mapped、compatible、SIIT、NAT64、6to4、Teredo、ISATAP）按内嵌地址分类。
+ * IPv6 非公网，只由 128 位数值与是否带 zone 决定（同一地址的任何写法、经 WHATWG URL 归一化前后结论一致）：
+ * 带 `%zone` 的地址只在本机链路上有意义，一律非公网；其余按数值：未指定 / 回环 / ULA / 链路本地 / site-local / 多播 /
+ * 本地用途 NAT64（RFC 8215 64:ff9b:1::/48 整段）/ discard 与 dummy 前缀 / 基准测试 / ORCHID / SRv6 SID，
+ * 以及各类内嵌 IPv4（mapped、compatible、SIIT、NAT64、6to4、Teredo、ISATAP）按内嵌地址分类。
  * 文档示例段（2001:db8::/32、3fff::/20）与 IPv4 文档段同一口径，仍按公网处理。
  */
-export function isNonPublicIpv6(bytes: readonly number[]): boolean {
+export function isNonPublicIpv6(literal: Ipv6Literal): boolean {
+  if (literal.scoped) return true;
+  const { bytes } = literal;
   if (bytes.every((b) => b === 0)) return true;
   if (zeroRange(bytes, 0, 15) && bytes[15] === 1) return true;
   if ((bytes[0] & 0xfe) === 0xfc) return true;
@@ -153,39 +178,27 @@ export function isNonPublicIpv6(bytes: readonly number[]): boolean {
   return false;
 }
 
-/** 以点分 IPv4 尾段书写的 IPv6（2001:db8::10.0.0.1）：尾段本身非公网时从严按非公网，文本里不留内网 IPv4。 */
-const nonPublicDottedTail = (text: string, bytes: readonly number[]) => text.includes(".") && isNonPublicIpv4(bytes.slice(12, 16));
-
-/** host（小写、不带方括号）是否按 IP 字面量处理；主机名里绝不会有冒号，IPv6 解析失败按非公网 fail-closed。 */
+/** host（小写、不带方括号）是否按 IP 字面量处理；主机名里绝不会有冒号，IPv6 解析失败按非公网 fail-closed。IPv4 只按 WHATWG 解析出的 32 位数值分类。 */
 export function classifyIpHost(host: string): "public" | "non_public" | "not_ip" {
   const input = host.trim().toLowerCase();
   if (input.includes(":")) {
-    if (input.includes("%")) return "non_public";
-    const bytes = parseIpv6Literal(input);
-    if (!bytes) return "non_public";
-    return isNonPublicIpv6(bytes) || nonPublicDottedTail(input, bytes) ? "non_public" : "public";
+    const literal = parseIpv6Literal(input);
+    return !literal || isNonPublicIpv6(literal) ? "non_public" : "public";
   }
   const withoutDot = input.endsWith(".") ? input.slice(0, -1) : input;
   const labels = withoutDot.split(".");
   const last = labels[labels.length - 1] ?? "";
   if (!/^\d+$/.test(last) && !/^0x[0-9a-f]*$/i.test(last)) return "not_ip";
   const parsed = parseIpv4Literal(withoutDot);
-  if (!parsed) return "non_public";
-  let nonPublic = isNonPublicIpv4(parsed);
-  // 四段全数字且带前导 0 时同时按直观十进制再判一次：010.0.0.1 这类既像八进制公网又像十进制内网，从严遮蔽
-  if (!nonPublic && labels.length === 4 && labels.every((p) => /^\d+$/.test(p)) && labels.some((p) => p.length > 1 && p.startsWith("0"))) {
-    const decimal = labels.map((p) => Number(p));
-    if (decimal.every((n) => n <= 255) && isNonPublicIpv4(decimal)) nonPublic = true;
-  }
-  return nonPublic ? "non_public" : "public";
+  return !parsed || isNonPublicIpv4(parsed) ? "non_public" : "public";
 }
 
-/** 自由文本中的严格 IP 字面量（点分十进制四段或完整 IPv6）是否非公网；无效输入一律 false。 */
+/** 自由文本中的严格 IP 字面量（四段点分数字或完整 IPv6，可带 `%zone`）是否非公网，与 classifyIpHost 同一数值口径；不是合法字面量一律 false。 */
 export function isNonPublicIpLiteralStrict(text: string): boolean {
   if (text.includes(":")) {
-    const bytes = parseIpv6Literal(text.toLowerCase());
-    return !!bytes && (isNonPublicIpv6(bytes) || nonPublicDottedTail(text, bytes));
+    const literal = parseIpv6Literal(text);
+    return !!literal && isNonPublicIpv6(literal);
   }
-  const v4 = parseDottedDecimalQuad(text);
+  const v4 = DOTTED_QUAD_RE.test(text) ? parseIpv4Literal(text) : null;
   return !!v4 && isNonPublicIpv4(v4);
 }

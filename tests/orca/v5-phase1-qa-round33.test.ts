@@ -377,6 +377,9 @@ describe("R33 纯函数文本脱敏", () => {
       "[PR](https://github.com/a/b/pull/1)。",
       "8.8.8.8:53 example.com:8080",
       "git@github.com:acme/x.git",
+      // 分类只看 128 位数值：文档前缀 2001:db8::/32 下的点分写法与 WHATWG 归一化后的十六进制写法同为公网
+      "http://[2001:db8::10.0.0.1]/x",
+      "http://[2001:db8::a00:1]/x",
     ]) {
       assert.equal(redactInternalHosts(unchanged), unchanged, unchanged);
     }
@@ -396,7 +399,7 @@ describe("R33 纯函数文本脱敏", () => {
       ["::1", "内网地址"],
       ["::ffff:10.0.0.1", "内网地址"],
       ["lab.home.arpa", "内网地址"],
-      ["内网lab.home.arpa挂了", "内网内网地址挂了"],
+      ["内网：lab.home.arpa 挂了", "内网：内网地址 挂了"],
       ["文件.home.arpa", "内网地址"],
       ["10.0.0.1", "内网地址"],
       ["地址是10.0.0.1。", "地址是内网地址。"],
@@ -406,10 +409,11 @@ describe("R33 纯函数文本脱敏", () => {
       ["1:2:10.0.0.1", "1:2:内网地址"],
       ["https://lab.home.arpa/x?tag[]=1", "[内网地址]"],
       ["[a](https://github.com/y)和[b](https://lab.home.arpa/x)", "[a](https://github.com/y)和[b]([内网地址])"],
-      ["https://github.com/a/b，内网lab.home.arpa", "https://github.com/a/b，内网内网地址"],
+      ["https://github.com/a/b，内网 lab.home.arpa", "https://github.com/a/b，内网 内网地址"],
       ["git@github.com:a/b，lab.home.arpa", "git@github.com:a/b，内网地址"],
       ["git@lab.home.arpa:team/repo.git", "[内网地址]"],
-      ["http://[2001:db8::10.0.0.1]/x", "[内网地址]"],
+      ["http://[2001:db8::5efe:10.0.0.1]/x", "[内网地址]"],
+      ["http://[2001:db8::5efe:a00:1]/x", "[内网地址]"],
       ["http://[64:ff9b:1:a00:0:100::]:3000/x?y[]=1", "[内网地址]"],
       ["host[fe80::1]:22 down", "host[内网地址] down"],
       ["x[::ffff:10.0.0.1]", "x[内网地址]"],
@@ -419,14 +423,14 @@ describe("R33 纯函数文本脱敏", () => {
       assert.equal(redactInternalHosts(input), output, input);
       assert.equal(redactInternalHosts(output), output, `${input} 幂等`);
     }
-    assert.equal(redactKnownHosts("nas-repo nasa nas nas:22 连接nas失败", ["nas"]), "nas-repo nasa 内网地址 内网地址 连接内网地址失败");
+    assert.equal(redactKnownHosts("nas-repo nasa nas nas:22 连接 nas 失败", ["nas"]), "nas-repo nasa 内网地址 内网地址 连接 内网地址 失败");
   });
 
   it("isInternalHost / memberSafeRemoteKey / memberSafeWebUrl 分类", () => {
-    for (const host of ["64:ff9b:1:a00:0:100::", "[64:ff9b:1:a00:0:100::]", "64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff", "64:ff9b::10.0.0.1", "64:ff9b::a00:1", "100::1", "100:0:0:1::1", "fec0::1", "ff02::1", "2001:2::1", "2001:10::1", "2001:0:a00:1::1", "2001:db8::5efe:10.0.0.1", "2001:db8::200:5efe:c0a8:1", "2001:db8::10.0.0.1", "2002:a00:1::", "2002:0a00:0001::", "fe80::1", "5f00::1", "198.18.0.1", "192.0.0.8", "文件服务器", "git_server"]) {
+    for (const host of ["64:ff9b:1:a00:0:100::", "[64:ff9b:1:a00:0:100::]", "64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff", "64:ff9b::10.0.0.1", "64:ff9b::a00:1", "100::1", "100:0:0:1::1", "fec0::1", "ff02::1", "2001:2::1", "2001:10::1", "2001:0:a00:1::1", "2001:db8::5efe:10.0.0.1", "2001:db8::200:5efe:c0a8:1", "2001:db8::5efe:a00:1", "2002:a00:1::", "2002:0a00:0001::", "fe80::1", "5f00::1", "198.18.0.1", "192.0.0.8", "文件服务器", "git_server"]) {
       assert.equal(isInternalHost(host), true, `${host} 应判内网`);
     }
-    for (const host of ["2001:db8::1", "2606:4700::1111", "64:ff9b::8.8.8.8", "64:ff9b:2::1", "2002:808:808::", "2001:db8::5efe:8.8.8.8", "2001:20::1", "100:0:0:2::1", "3fff::1", "198.17.0.1", "192.0.2.1", "svc.home.arpa.例子.com", "10.0.0.1.example.com", "github.com"]) {
+    for (const host of ["2001:db8::1", "2001:db8::10.0.0.1", "2001:db8::a00:1", "2606:4700::1111", "64:ff9b::8.8.8.8", "64:ff9b:2::1", "2002:808:808::", "2001:db8::5efe:8.8.8.8", "2001:20::1", "100:0:0:2::1", "3fff::1", "198.17.0.1", "192.0.2.1", "svc.home.arpa.例子.com", "10.0.0.1.example.com", "github.com"]) {
       assert.equal(isInternalHost(host), false, `${host} 应判公网`);
     }
     assert.equal(memberSafeRemoteKey("git:[64:ff9b:1:a00:0:100::]/org/repo"), "git:内网地址/repo");
