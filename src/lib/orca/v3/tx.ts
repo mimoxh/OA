@@ -1,8 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbClient, Tx } from "@/lib/db";
 
 type TransactionalClient = {
   $transaction<R>(fn: (tx: Tx) => Promise<R>, options?: { timeout?: number; maxWait?: number }): Promise<R>;
 };
+
+type OrcaTxScope = { active: boolean };
+const orcaTxStorage = new AsyncLocalStorage<OrcaTxScope>();
+
+/** 当前异步上下文是否仍处于 withOrcaTransaction 打开的写事务内。 */
+export function isInsideOrcaTransaction(): boolean {
+  return orcaTxStorage.getStore()?.active === true;
+}
 
 /** 在根客户端上开启事务；若调用方已经处于事务中则直接复用当前事务客户端。 */
 export function withOrcaTransaction<R>(
@@ -11,7 +20,18 @@ export function withOrcaTransaction<R>(
   options: { timeout?: number; maxWait?: number } = {},
 ): Promise<R> {
   const full = client as unknown as Partial<TransactionalClient>;
-  if (typeof full.$transaction === "function") return full.$transaction((tx) => fn(tx), options);
+  if (typeof full.$transaction === "function") {
+    return full.$transaction((tx) => {
+      const scope: OrcaTxScope = { active: true };
+      return orcaTxStorage.run(scope, async () => {
+        try {
+          return await fn(tx);
+        } finally {
+          scope.active = false;
+        }
+      });
+    }, options);
+  }
   return fn(client);
 }
 

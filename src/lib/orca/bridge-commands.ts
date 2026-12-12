@@ -75,7 +75,8 @@ const failSchema = z.object({
 /**
  * 进度回执：指令归属 / 活跃态复查、续租、run 的读取、roundToken 与终态校验、checkpoint 写回与状态推进
  * 全部在同一个写锁事务内完成。指令已被中止 / 改派置为终态时 409；指令仍活跃但属于旧轮次、
- * 或运行已中止 / 已合并时安全忽略：只续租并更新指令自身，对 run 0 写 checkpoint、0 改状态。
+ * 或运行已中止 / 已合并时安全忽略：只续租并更新指令自身，对 run 0 写 checkpoint、0 改状态；
+ * 停止指令的进度回执永远不写 taskOrcaRun.checkpointJson，且旧轮次回执不继承新轮次 roundToken。
  */
 export async function reportBridgeCommandProgress(
   client: DbClient,
@@ -130,10 +131,10 @@ export async function reportBridgeCommandProgress(
           ? checkpointClean as Record<string, unknown>
           : null;
         if (checkpointObject) {
-          storedCheckpointJson = JSON.stringify(withAuthoritativeRoundToken(checkpointObject, cmd.payloadJson, run?.checkpointJson));
+          storedCheckpointJson = JSON.stringify(withAuthoritativeRoundToken(checkpointObject, cmd.payloadJson, rejectedReceipt ? null : run?.checkpointJson));
           runCheckpointJson = storedCheckpointJson;
         } else {
-          const authoritative = withAuthoritativeRoundToken({}, cmd.payloadJson, run?.checkpointJson);
+          const authoritative = withAuthoritativeRoundToken({}, cmd.payloadJson, rejectedReceipt ? null : run?.checkpointJson);
           if (authoritative.roundToken) runCheckpointJson = JSON.stringify(authoritative);
         }
       }
@@ -161,7 +162,7 @@ export async function reportBridgeCommandProgress(
           lastProgressAt: now,
         },
       });
-      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && !rejectedReceipt && !cleanedCleanupReceipt) {
+      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && cmd.commandType !== "task.cancel_requested" && !rejectedReceipt && !cleanedCleanupReceipt) {
         await tx.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson: runCheckpointJson } });
       }
     } else {

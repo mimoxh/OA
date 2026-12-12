@@ -1920,7 +1920,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       // 路径一：研发运行的虚拟关联 —— 负责 Bot 是 B，来源会话是 Bot A 的未共享会话
       const task = await createProjectTask(ownerActor(), "QA R11 跨 Bot 来源会话");
       const dispatched = await dispatchTaskToOrca(db, ownerActor(), { taskId: task.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false, sourceSessionId: ids.sessionA });
-      await db.taskOrcaRun.update({ where: { id: dispatched.runId }, data: { assignedBotId: ids.botB } });
+      await db.taskOrcaRun.update({ where: { id: dispatched.runId }, data: { assignedBotId: ids.botB, workMode: "BOT_LED", botItemUid: "item-bot-zeta", botChatOrcaId: "home-bot-zeta" } });
       const viaRun = await listOrcaLinksForTask(db, memberActor(), task.id);
       assert.deepEqual(viaRun.map((l) => l.source), ["run"]);
       assertHidden(viaRun, "研发运行关联");

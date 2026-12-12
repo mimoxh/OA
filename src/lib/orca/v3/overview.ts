@@ -11,7 +11,7 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
-import { buildSessionRowResolver, loadHiddenSessionOrcaIds } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, canProjectSessionSnapshot, loadSessionOrcaIdVisibility } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
@@ -620,7 +620,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     if (agentWts.length === 0) break;
     const activeAgents: unknown[] = [];
     // 工作树 agent 快照指向他人私有 Bot 会话时整条过滤：主机 / 实例所有权与项目成员身份都不覆盖 Bot 绑定会话
-    const hiddenAgentOrcaIds = await loadHiddenSessionOrcaIds(
+    const agentVisibility = await loadSessionOrcaIdVisibility(
       client,
       agentWts.flatMap((wt) => arr(wt.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)),
       (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
@@ -629,7 +629,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       for (const a of arr(wt.agentsJson)) {
         const ao = readWorktreeAgent(a);
         if (!ao || !isActiveAgentState(ao.state)) continue;
-        if (ao.orcaSessionId && hiddenAgentOrcaIds.has(ao.orcaSessionId)) continue;
+        if (!canProjectSessionSnapshot(agentVisibility, ao.orcaSessionId, ownsInst(wt.instanceId))) continue;
         if (!ownsInst(wt.instanceId) && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
         activeAgents.push({
           workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,

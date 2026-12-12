@@ -330,12 +330,19 @@ export async function unlinkOrcaTaskLink(
       },
     });
     if (!row) {
-      return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: null } } as const;
+      return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除不存在的任务关联" } } as const;
     }
     const visibleWhere = await taskVisibleWhere(c, u);
     const visible = await c.task.findFirst({ where: { AND: [{ id: row.task.id }, visibleWhere] }, select: { id: true } });
     if (!visible) {
       return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除不可见任务的 Orca 关联" } } as const;
+    }
+    if (row.sessionId && row.session) {
+      const access = await resolveV3Access(c, u);
+      const sessionVisible = canSeePrivateSession(access.scope, row.session) || !!(row.session.sharedProjectId && canSeeOaProject(access, row.session.sharedProjectId));
+      if (!sessionVisible) {
+        return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除无权查看的私有会话的任务关联" } } as const;
+      }
     }
     if (!(await canApproveOrMergeOrcaTask(c, u, row.task))) {
       return {
@@ -347,19 +354,12 @@ export async function unlinkOrcaTaskLink(
         },
       } as const;
     }
-    if (row.sessionId && row.session) {
-      const access = await resolveV3Access(c, u);
-      const sessionVisible = canSeePrivateSession(access.scope, row.session) || !!(row.session.sharedProjectId && canSeeOaProject(access, row.session.sharedProjectId));
-      if (!sessionVisible) {
-        return { denial: { status: 404, code: "not_found", message: "任务关联不存在", audit: "越权拦截：尝试解除无权查看的私有会话的任务关联" } } as const;
-      }
-    }
     return { row } as const;
   };
 
   const pre = await check(client, user);
   if (!("row" in pre)) {
-    if (pre.denial.audit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId, pre.denial.audit);
+    if (pre.denial.audit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId.slice(0, 64), pre.denial.audit);
     throw new OrcaPluginError(pre.denial.status, pre.denial.code, pre.denial.message);
   }
 
@@ -379,7 +379,7 @@ export async function unlinkOrcaTaskLink(
     });
   } catch (error) {
     if (denialError && error === denialError) {
-      if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId, deniedAudit);
+      if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_link", linkId.slice(0, 64), deniedAudit);
       throw denialError;
     }
     throw error;
@@ -569,16 +569,18 @@ export async function listOrcaLinksForTask(
     const dupItem = !!(runItem && seenItems.has(`${runItem.botId}|${runItem.uid}`));
     if (!dupSession && !dupItem) {
       const sv = await sessionVisibility(runSession);
-      out.push({
-        id: `run:${run.id}`,
-        source: "run",
-        botId: canUseBot(access, run.assignedBotId) ? run.assignedBotId : null,
-        botName: canUseBot(access, run.assignedBotId) ? cleanRequired(run.assignedBot.name) : null,
-        ...sv,
-        item: mapItem(runItem),
-        createdAt: run.createdAt.toISOString(),
-        canUnlink: false,
-      });
+      if (sv.sessionId || (canUseBot(access, run.assignedBotId) && !!(run.botItemUid || run.botChatOrcaId))) {
+        out.push({
+          id: `run:${run.id}`,
+          source: "run",
+          botId: canUseBot(access, run.assignedBotId) ? run.assignedBotId : null,
+          botName: canUseBot(access, run.assignedBotId) ? cleanRequired(run.assignedBot.name) : null,
+          ...sv,
+          item: mapItem(runItem),
+          createdAt: run.createdAt.toISOString(),
+          canUnlink: false,
+        });
+      }
     }
   }
 

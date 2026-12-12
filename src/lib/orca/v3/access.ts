@@ -102,7 +102,7 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
     [w.instanceId, w.originInstanceId, w.executorInstanceId].some((id) => !!id && access.scope.ownedInstanceIds.has(id));
   const workerSessionOrcaIds = rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x);
   // 私有 Bot 会话关联是最高优先级否认：实例所有权、setup/任务关联与项目共享都不能把隐藏 Worker 重新放行
-  const hiddenWorkerDispatchIds = await loadHiddenSessionWorkerDispatchIds(client, rows, (row) => canSeeSessionProjection(access.scope, projectIds, row));
+  const hiddenWorkerDispatchIds = await loadHiddenSessionWorkerDispatchIds(client, rows, (row) => canSeeSessionProjection(access.scope, projectIds, row), ownsWorker);
   const visibleRows = rows.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId));
   const ownsVisibleWorker = (w: T) => ownsWorker(w);
   if (!projectIds.size) return visibleRows.filter((w) => ownsVisibleWorker(w));

@@ -8,25 +8,50 @@ export type SessionRowResolver = (instanceId: string | null | undefined, orcaSes
  * 同一 orcaSessionId 可能在多台实例的 legacy host 下各有一行：优先同实例行，其次尚未归属实例的 legacy 行。
  * 找不到匹配行时返回 null，前端据此不渲染无效深链（/api/orca/sessions/[id] 只接受 OA 主键）。
  */
-/**
- * 工作树 agent / Worker 快照里的原始 orcaSessionId 中，属于「当前用户无权查看的会话」的集合。
- * 会话不跟随主机 / 实例所有权：同一 orcaSessionId 只要有任一副本行对当前用户不可见，
- * 投影端就必须整条过滤（不输出原始会话标识、标题、状态与最近摘要）。未入库的会话不在集合内。
- */
-export async function loadHiddenSessionOrcaIds(
+type SessionProjectionRow = { hostId: string | null; botId: string | null; sharedProjectId: string | null };
+export type SessionOrcaIdVisibility = { visible: Set<string>; hidden: Set<string> };
+
+/** visible = 命中 ≥1 行且全部副本行通过 canSee；hidden = 命中行但任一副本不通过；两者之外 = 未入库。 */
+export async function loadSessionOrcaIdVisibility(
   client: DbClient,
   orcaSessionIds: readonly (string | null | undefined)[],
-  canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
-): Promise<Set<string>> {
+  canSee: (row: SessionProjectionRow) => boolean,
+): Promise<SessionOrcaIdVisibility> {
   const orcaIds = [...new Set(orcaSessionIds.filter((x): x is string => !!x))];
+  const visible = new Set<string>();
   const hidden = new Set<string>();
-  if (!orcaIds.length) return hidden;
+  if (!orcaIds.length) return { visible, hidden };
   const rows = await client.orcaSession.findMany({
     where: { orcaSessionId: { in: orcaIds } },
     select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
   });
-  for (const r of rows) if (!canSee(r)) hidden.add(r.orcaSessionId);
-  return hidden;
+  const rowsByOrcaId = new Map<string, SessionProjectionRow[]>();
+  for (const r of rows) {
+    const list = rowsByOrcaId.get(r.orcaSessionId);
+    if (list) list.push(r);
+    else rowsByOrcaId.set(r.orcaSessionId, [r]);
+  }
+  for (const [orcaId, copies] of rowsByOrcaId) {
+    if (copies.some((r) => !canSee(r))) hidden.add(orcaId);
+    else visible.add(orcaId);
+  }
+  return { visible, hidden };
+}
+
+/** 快照（工作树 agent / Worker）fail-closed 投影判定：未入库或无会话标识时仅快照所在节点的所有者可见。 */
+export function canProjectSessionSnapshot(vis: SessionOrcaIdVisibility, orcaSessionId: string | null | undefined, ownsNode: boolean): boolean {
+  if (orcaSessionId && vis.hidden.has(orcaSessionId)) return false;
+  if (orcaSessionId && vis.visible.has(orcaSessionId)) return true;
+  return ownsNode;
+}
+
+/** 命中行但任一副本不可见的原始 orcaSessionId 集合；投影端统一用 canProjectSessionSnapshot 判定。 */
+export async function loadHiddenSessionOrcaIds(
+  client: DbClient,
+  orcaSessionIds: readonly (string | null | undefined)[],
+  canSee: (row: SessionProjectionRow) => boolean,
+): Promise<Set<string>> {
+  return (await loadSessionOrcaIdVisibility(client, orcaSessionIds, canSee)).hidden;
 }
 
 
@@ -35,15 +60,16 @@ export async function loadHiddenSessionOrcaIds(
  * 也包括项目任务运行通过 plan/dev/qaSessionId 引用无权会话后形成的间接关联。
  * 该集合是最高优先级否认规则，实例所有权 / setup 关联 / 项目共享分支都不能把它重新放行。
  */
-export async function loadHiddenSessionWorkerDispatchIds(
+export async function loadHiddenSessionWorkerDispatchIds<W extends { dispatchId: string; orcaSessionId: string | null }>(
   client: DbClient,
-  workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
-  canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
+  workers: readonly W[],
+  canSee: (row: SessionProjectionRow) => boolean,
+  ownsWorkerNode: (w: W) => boolean,
 ): Promise<Set<string>> {
   const hidden = new Set<string>();
   if (!workers.length) return hidden;
-  const hiddenOrcaIds = await loadHiddenSessionOrcaIds(client, workers.map((w) => w.orcaSessionId), canSee);
-  for (const w of workers) if (w.orcaSessionId && hiddenOrcaIds.has(w.orcaSessionId)) hidden.add(w.dispatchId);
+  const visibility = await loadSessionOrcaIdVisibility(client, workers.map((w) => w.orcaSessionId), canSee);
+  for (const w of workers) if (!canProjectSessionSnapshot(visibility, w.orcaSessionId, ownsWorkerNode(w))) hidden.add(w.dispatchId);
 
   const dispatchIds = [...new Set(workers.map((w) => w.dispatchId))];
   const runs = await client.taskOrcaRun.findMany({

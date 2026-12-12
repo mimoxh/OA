@@ -223,18 +223,15 @@ export async function loadLogicalProjectTasks(
         (link.botId && link.session?.orcaSessionId ? itemByBotChat.get(`${link.botId}|${link.session.orcaSessionId}`) : null) ??
         null;
       const linkBotUsable = !!link.botId && canUseBot(access, link.botId);
-      const hideLinkBot = !!link.botId && !linkBotUsable;
       botLink = {
         botId: linkBotUsable ? link.botId : null,
         botName: linkBotUsable && link.bot ? cleanRequired(link.bot.name) : null,
-        sessionId: hideLinkBot ? null : link.sessionId,
-        sessionHref: hideLinkBot
-          ? null
-          : link.sessionId
-            ? linkBotUsable && link.botId
-              ? orcaBotChatHref(link.botId, { session: link.sessionId })
-              : `/orca?tab=overview&session=${link.sessionId}`
-            : null,
+        sessionId: link.sessionId,
+        sessionHref: link.sessionId
+          ? linkBotUsable && link.botId
+            ? orcaBotChatHref(link.botId, { session: link.sessionId })
+            : `/orca?tab=overview&session=${link.sessionId}`
+          : null,
         itemNumber: linkBotUsable ? it?.number ?? null : null,
         itemStatusKey: linkBotUsable && it ? itemStatusKey(it.status) : null,
       };
@@ -248,8 +245,8 @@ export async function loadLogicalProjectTasks(
       botLink = {
         botId: runBotUsable ? run.assignedBotId : null,
         botName: runBotUsable ? cleanRequired(run.assignedBot.name) : null,
-        sessionId: runBotUsable ? sid : null,
-        sessionHref: runBotUsable ? (sid && run.assignedBotId ? orcaBotChatHref(run.assignedBotId, { session: sid }) : sid ? `/orca?tab=overview&session=${sid}` : null) : null,
+        sessionId: sid,
+        sessionHref: sid ? (runBotUsable ? orcaBotChatHref(run.assignedBotId, { session: sid }) : `/orca?tab=overview&session=${sid}`) : null,
         itemNumber: runBotUsable ? it?.number ?? run.botItemNumber ?? null : null,
         itemStatusKey: runBotUsable && it ? itemStatusKey(it.status) : null,
       };

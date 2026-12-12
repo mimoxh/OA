@@ -27,7 +27,7 @@ import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
-import { canAssignTaskAssignee, canViewProject } from "@/lib/pms/access";
+import { canAssignTaskAssignee } from "@/lib/pms/access";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
@@ -121,6 +121,7 @@ import { isInstanceOnline } from "./v3/instance-online";
 import { itemStatusKey } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
 import { canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadVisibleSessionRowIds } from "./v3/session-link";
+import { resolveV3Access } from "./v3/access";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
@@ -196,7 +197,7 @@ export async function getTaskOrcaRun(
   const itemBotHidden = run.workMode === "BOT_LED" && !ownership.botIds.has(run.assignedBotId);
   const sessionViewer = {
     userId: user.id,
-    sharedProjectIds: new Set((await canViewProject(user, run.projectId, client)) ? [run.projectId] : []),
+    sharedProjectIds: (await resolveV3Access(client, user)).projectIds,
   };
   const visibleSessionIds = await loadVisibleSessionRowIds(
     client,
@@ -268,6 +269,7 @@ export async function getTaskOrcaRun(
       client,
       [workerRow],
       (row) => canSeeSessionProjection(ownership, sessionViewer.sharedProjectIds, row),
+      (w) => [w.executorInstanceId, w.originInstanceId].some((id) => !!id && ownership.ownedInstanceIds.has(id)),
     );
     if (hiddenWorkerDispatchIds.has(workerRow.dispatchId)) workerRow = null;
   }
@@ -295,7 +297,7 @@ export async function getTaskOrcaRun(
       const wRowsAll = wRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: wRefs } } }) : [];
       // Fail-closed：orcaSessionId 为空、会话未入库、挂在无权 Bot 会话上，或挂在他人节点未共享的无 Bot 会话上的 Worker 整条隐藏
       // （dispatchId / 标题 / 状态一律不进 DTO）；会话存在性与权限由同一次查询判定，不留并发同步窗口。
-      // 项目共享只认当前用户确有访问权的运行所属项目（pms:view 与 PMS 启用已在入口校验）
+      // 项目共享只认当前用户确有访问权的全部可见项目（pms:view 与 PMS 启用已在入口校验）
       const hiddenItemWorkerIds = await loadFailClosedHiddenWorkerDispatchIds(client, wRowsAll, sessionViewer);
       const wRows = wRowsAll.filter((w) => !hiddenItemWorkerIds.has(w.dispatchId));
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
@@ -457,7 +459,7 @@ export async function getTaskOrcaRun(
     createdAt: run.createdAt.toISOString(),
   };
   // 私有 Bot 身份脱敏：任务可见不等于 Bot 可见。无权查看者（含超管 / 项目管理者）保留运行态、方案、分支 / PR 与拍板能力，
-  // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id，也拿不到这些 Bot 的会话 id。
+  // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id；会话 id 一律按各会话自身 ACL 判定。
   const hiddenBots = await loadHiddenBotIdentities(client, user, {
     // 只收与本次运行实际关联的 Bot（负责 Bot、事件 / 会诊里的 Bot），不拿项目其它挂载 Bot 的名字去改写方案正文
     botIds: [run.assignedBotId, ...run.events.flatMap((e) => {
@@ -470,7 +472,7 @@ export async function getTaskOrcaRun(
   if (hiddenBots.length) {
     const assignedHidden = hiddenBotIds.has(run.assignedBotId);
     const maskEvent = <E extends { actorBotId?: string | null; actorBotName: string | null; relatedSessionId: string | null }>(e: E, botId: string | null): E =>
-      botId && hiddenBotIds.has(botId) ? { ...e, ...("actorBotId" in e ? { actorBotId: null } : {}), actorBotName: HIDDEN_ORCA_BOT_NAME, relatedSessionId: null } : e;
+      botId && hiddenBotIds.has(botId) ? { ...e, ...("actorBotId" in e ? { actorBotId: null } : {}), actorBotName: HIDDEN_ORCA_BOT_NAME } : e;
     const eventBotId = new Map(run.events.map((e) => [e.id, e.actorBotId]));
     const safeEvents = dto.events.map((e) => maskEvent(e, e.actorBotId));
     safeDto = redactBotIdentityDeep(
@@ -487,9 +489,6 @@ export async function getTaskOrcaRun(
               assignedBotId: "",
               assignedBot: { id: "", name: HIDDEN_ORCA_BOT_NAME, roleTag: normalizeBotRoleTag(null), specialty: null, virtualUserId: null },
               botLed: dto.botLed ? { ...dto.botLed, bot: { id: "", name: HIDDEN_ORCA_BOT_NAME } } : dto.botLed,
-              planSessionId: null,
-              devSessionId: null,
-              qaSessionId: null,
               recovery: dto.recovery ? { ...dto.recovery, canRetryStep: false } : dto.recovery,
             }
           : {}),
@@ -601,13 +600,13 @@ function checkpointRoundToken(checkpoint: Record<string, unknown> | null | undef
   return typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
 }
 
-/** 旧轮次回执判定：交接 / 合并 / 清理 / 会诊回执在运行已有 roundToken 时必须携带同一 token；其余指令仅在双方都有 token 且不一致时视为旧轮次。 */
+/** 旧轮次回执判定：交接 / 合并 / 清理 / 会诊 / 停止回执在运行已有 roundToken 时必须携带同一 token；其余指令仅在双方都有 token 且不一致时视为旧轮次。停止指令不放进 requiresRoundTokenMatch：认领逻辑仍须兼容无 token 的 legacy 停止指令。 */
 export function isStaleRoundCommand(cmd: { commandType: string; payloadJson?: string | null }, run: { checkpointJson: string | null }): boolean {
   const runToken = checkpointRoundToken(safeJsonObject(run.checkpointJson));
   const payload = safeJsonObject(cmd.payloadJson);
   const cmdToken = typeof payload?.roundToken === "string" ? payload.roundToken : null;
   if (cmd.commandType === "task.bot_led_handoff") return runToken ? cmdToken !== runToken : !!cmdToken;
-  if (requiresRoundTokenMatch(cmd.commandType)) return !!runToken && cmdToken !== runToken;
+  if (requiresRoundTokenMatch(cmd.commandType) || cmd.commandType === "task.cancel_requested") return !!runToken && cmdToken !== runToken;
   return !!runToken && !!cmdToken && cmdToken !== runToken;
 }
 
@@ -892,7 +891,10 @@ export async function dispatchTaskToOrca(
     await assertDispatchEntryInTx(tx, freshUser, task.id, `dispatch_task:${task.id}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
     if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
-    if (freshTask.projectId !== task.projectId) throw runRoundConflictError();
+    if (freshTask.projectId !== task.projectId) {
+      deniedAudit = "并发冲突拦截：派单提交前任务已被移到其它项目，已拒绝派单（run_changed）";
+      throw runRoundConflictError();
+    }
     if (!(await canEditTask(tx, freshUser, freshTask))) {
       throw denyInTx(`越权拦截：派单提交前已失去任务编辑权限（taskId: ${task.id}）`, "forbidden", "没有编辑该任务的权限，无法派单给 Orca");
     }
@@ -931,6 +933,7 @@ export async function dispatchTaskToOrca(
       throw denyInTx(`越权拦截：派单提交前仓库 ${repo.id} 已不在项目 ${task.projectId} 的 Orca 绑定白名单内`, "repo_not_bound", "所选代码仓库不属于当前项目的 Orca 绑定白名单，已拦截跨项目调用");
     }
     if (freshBinding.id !== chosenBinding.id || freshBinding.updatedAt.getTime() !== chosenBinding.updatedAt.getTime()) {
+      deniedAudit = `并发冲突拦截：派单提交前仓库 ${repo.id} 的项目绑定已被删除重建或变更，已拒绝派单（run_changed）`;
       throw runRoundConflictError();
     }
     let freshHost;
@@ -2240,13 +2243,12 @@ export async function cancelOrcaRun(
         },
       });
       if (!freshRun) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
-      if (freshRun.status === "MERGED") {
-        throw new OrcaPluginError(409, "already_merged", "该任务 PR 已合并完成，无法中止");
-      }
-
       const cancelCheckpoint = (safeJsonObject(freshRun.checkpointJson) ?? {}) as Record<string, unknown>;
       const freshToken = checkpointRoundToken(cancelCheckpoint);
       if (freshToken !== targetRoundToken) throw runRoundConflictError();
+      if (freshRun.status === "MERGED") {
+        throw new OrcaPluginError(409, "already_merged", "该任务 PR 已合并完成，无法中止");
+      }
       const payloadRoundToken = (payloadJson: string) => {
         const payload = safeJsonObject(payloadJson);
         return payload && typeof payload.roundToken === "string" ? payload.roundToken : null;
@@ -2939,6 +2941,7 @@ async function applyTaskCommandProgress(
   if (!cmd.taskId) return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
+  if (cmd.commandType === "task.cancel_requested") return;
   if (isRejectedRoundReceipt(cmd, run)) return;
   if (cmd.commandType === "task.cleanup_worktree" && run.worktreeCleaned) return;
 
@@ -2954,16 +2957,19 @@ async function applyTaskCommandProgress(
     syncedSessionId = upserted.id;
   }
 
+  const sideCommand = cmd.commandType === "task.cleanup_worktree" || cmd.commandType === "task.bot_consult";
   const nextStatus =
-    input.phaseStatus && TASK_PROGRESS_STATUSES.has(input.phaseStatus as OrcaRunStatus)
-      ? (input.phaseStatus as OrcaRunStatus)
-      : run.status === "QUEUED" || run.status === "CHANGES_REQUESTED"
-        ? cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback"
-          ? "PLANNING"
-          : cmd.commandType === "task.merge_requested"
-            ? "MERGING"
-            : "DEVELOPING"
-        : normalizeRunStatus(run.status);
+    sideCommand
+      ? normalizeRunStatus(run.status)
+      : input.phaseStatus && TASK_PROGRESS_STATUSES.has(input.phaseStatus as OrcaRunStatus)
+        ? (input.phaseStatus as OrcaRunStatus)
+        : run.status === "QUEUED" || run.status === "CHANGES_REQUESTED"
+          ? cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback"
+            ? "PLANNING"
+            : cmd.commandType === "task.merge_requested"
+              ? "MERGING"
+              : "DEVELOPING"
+          : normalizeRunStatus(run.status);
 
   const cleanText = sanitizeOrcaOptional(input.statusText?.trim() || null)?.slice(0, 300) ?? run.statusText;
   const cleanBranch = sanitizeBranch(input.workBranch);

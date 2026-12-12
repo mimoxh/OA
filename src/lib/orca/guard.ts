@@ -10,6 +10,7 @@ import { canManageProject } from "@/lib/pms/access";
 import { canViewTask } from "@/lib/pms/task-access";
 import { hasPermission, isSuperAdminPermissions, type ModuleKey } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
+import { isInsideOrcaTransaction, runSqliteImmediateTx } from "./v3/tx";
 
 export type OrcaActor = ScopeSubject & {
   name?: string;
@@ -68,6 +69,20 @@ export function hasAnyOrcaTaskPermission(user: Pick<OrcaActor, "permissions">): 
 type DeniedAuditEntry = { entityType: string; entityId: string; detail: string; userId: string | null };
 const deniedAuditStorage = new AsyncLocalStorage<DeniedAuditEntry[]>();
 
+const DENIED_AUDIT_TX_OPTIONS = { timeout: 30_000, maxWait: 30_000 };
+
+async function persistDeniedAudits(client: DbClient, entries: readonly DeniedAuditEntry[]): Promise<void> {
+  if (!entries.length) return;
+  const write = async (c: DbClient) => { for (const entry of entries) await audit(c, { ...entry, action: "denied" }); };
+  try {
+    // 调用方自己的写事务尚未结束：只能随该事务落库（再开事务会与自身互锁）
+    if (isInsideOrcaTransaction()) await write(client);
+    else await runSqliteImmediateTx(client, write, DENIED_AUDIT_TX_OPTIONS);
+  } catch {
+    // 审计失败不覆盖原始拒绝异常
+  }
+}
+
 export async function recordOrcaDeniedAudit(
   client: DbClient,
   user: Pick<OrcaActor, "id"> | null,
@@ -81,27 +96,17 @@ export async function recordOrcaDeniedAudit(
     store.push(entry);
     return;
   }
-  try {
-    await audit(client, { ...entry, action: "denied" });
-  } catch {
-    // 审计失败不覆盖原始拒绝异常
-  }
+  await persistDeniedAudits(client, [entry]);
 }
 
-/** 在可能回滚的写事务外层运行 fn：其间产生的拒绝审计先缓冲，fn 结束（成功或失败）后用根客户端补写，不随回滚丢失。已处于缓冲中时直接复用外层缓冲。 */
+/** 在可能回滚的写事务外层运行 fn：其间产生的拒绝审计先缓冲，fn 结束（成功或失败）后补写，不随回滚丢失。补写与 runSqliteImmediateTx 走同一串行写事务入口，在自己的事务中提交，绝不会落进其它请求尚未提交的事务。已处于缓冲中时直接复用外层缓冲。 */
 export async function withDeferredDeniedAudits<T>(rootClient: DbClient, fn: () => Promise<T>): Promise<T> {
   if (deniedAuditStorage.getStore()) return fn();
   const store: DeniedAuditEntry[] = [];
   try {
     return await deniedAuditStorage.run(store, fn);
   } finally {
-    for (const entry of store) {
-      try {
-        await audit(rootClient, { ...entry, action: "denied" });
-      } catch {
-        // 审计失败不覆盖原始异常
-      }
-    }
+    await persistDeniedAudits(rootClient, store);
   }
 }
 
