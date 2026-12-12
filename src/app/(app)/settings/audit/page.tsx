@@ -10,7 +10,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, searchAuditForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
 
 export const metadata = { title: "操作审计" };
 
@@ -43,18 +43,18 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
     ...(entityType ? { entityType } : {}),
     ...(action ? { action } : {}),
     ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
-    ...(q ? { OR: [{ detail: { contains: q } }, { entityId: { contains: q } }] } : {}),
   };
+  // 关键字按「查看者看到的详情」筛选：先脱敏再匹配、计数、分页，拿无权 Bot 的名字筛不出被脱敏的行
+  const hit = q ? await searchAuditForViewer(db, viewer, where, q, { skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE }) : null;
 
   const [rawRows, total, types, actions, operators] = await Promise.all([
     db.auditLog.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
+      where: hit ? { id: { in: hit.ids } } : where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...(hit ? {} : { skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE }),
       include: { user: { select: { id: true, name: true, avatarColor: true } } },
     }),
-    db.auditLog.count({ where }),
+    hit ? hit.total : db.auditLog.count({ where }),
     db.auditLog.groupBy({ by: ["entityType"], where: visible, _count: { _all: true }, orderBy: { entityType: "asc" } }),
     db.auditLog.groupBy({ by: ["action"], where: entityType ? { ...visible, entityType } : visible, _count: { _all: true }, orderBy: { action: "asc" } }),
     db.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),

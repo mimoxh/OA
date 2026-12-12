@@ -143,7 +143,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       })),
       timeLogs: t.timeLogs.map((l) => ({ id: l.id, hours: l.hours, date: l.date, note: l.note, userId: l.userId, user: l.user })),
       comments: comments.map((c) => ({ id: c.id, content: c.authorId && hiddenUsers.has(c.authorId) ? redactBotIdentityText(c.content, [hiddenUsers.get(c.authorId)!]) : c.content, createdAt: c.createdAt, authorId: maskId(c.authorId), author: maskPerson(c.authorId, c.author) })),
-      activity: activity.map((a) => ({ id: a.id, detail: a.detail ? redactActivity(a.detail) : a.detail, createdAt: a.createdAt, user: maskPerson(a.userId, a.user) })),
+      activity: activity.map((a) => ({ id: a.id, detail: a.detail ? redactActivity(a.detail, { taskId: t.id, id: a.id }) : a.detail, createdAt: a.createdAt, user: maskPerson(a.userId, a.user) })),
     },
     project: t.project,
     members,
