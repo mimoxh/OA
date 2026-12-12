@@ -340,7 +340,7 @@ export async function listAccessibleBoundProjects(
   const lpById = new Map(logicalProjects.map((lp) => [lp.id, lp]));
 
   const ownership = await loadOwnershipScope(client, user);
-  // 绑定展示名与已连接清单同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位，绝不外露 legacy 仓库名 / 手工名
+  // 绑定仓库名与逻辑项目名共用同一条有效检出闸门：有有效检出时展示调用方 / 查看者级身份名，否则同一中性占位，绝不外露 legacy 仓库名 / 手工名
   const bindingIdentities = await loadVisibleProjectIdentities(client, projects.flatMap((p) => p.orcaBindings.map((b) => b.orcaProjectRefId)), ownership.ownedInstanceIds);
   // 逻辑项目是否完全落在自有实例上（所有者投影）；否则成员投影脱敏
   const access_isOwnerOfLp = (lp: { hostSetups: { instanceId: string }[] }, scope: { ownedInstanceIds: Set<string> }) =>
@@ -374,7 +374,7 @@ export async function listAccessibleBoundProjects(
       const remoteKeys = identity.remoteKeys;
       return [{
         __owned: ownedLp,
-        displayName: identity.displayName,
+        displayName: bindingRepoDisplayName(b, bindingIdentities, identity.displayName),
         // 远端 key 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
         remoteSummary: remoteKeys.length ? (access_isOwnerOfLp(lp, ownership) ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
         branch: primarySetup?.currentBranch ?? primarySetup?.defaultBranch ?? null,

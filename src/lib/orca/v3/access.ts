@@ -36,6 +36,13 @@ async function resolveOaVisibleProjectIds(client: DbClient, user: OrcaActor): Pr
   return new Set(rows.map((r) => r.id));
 }
 
+/** 单个 OA 项目对用户是否存在且可见（pms:view + PMS 启用 + 数据范围，超级管理员不限）；只查 Project 与数据范围，绝不查询 ProjectOrcaBinding。 */
+export async function isOaProjectVisibleToUser(client: DbClient, user: OrcaActor, projectId: string): Promise<boolean> {
+  if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return false;
+  const where = isOrcaSuperAdmin(user) ? { id: projectId } : { AND: [{ id: projectId }, await projectScopeWhere(client, user)] };
+  return !!(await client.project.findFirst({ where, select: { id: true } }));
+}
+
 /** v5 访问范围：成员规则集合仅在满足成员前提（orca:view + pms:view + PMS 启用）时填充，对 orca:admin 持有者也一样。 */
 export async function resolveV3Access(client: DbClient, user: OrcaActor): Promise<V3Access> {
   const [scope, oaVisibleProjectIds] = await Promise.all([resolveOrcaScope(client, user), resolveOaVisibleProjectIds(client, user)]);

@@ -114,14 +114,16 @@ export function collectInternalRemoteHosts(setups: readonly { remotesJson: strin
  * 绑定在成员 / 摘要 DTO 里的展示名：纯 legacy 绑定（无逻辑项目引用）原样用 legacy 仓库名；
  * 逻辑项目绑定只在查看者仍有有效检出（未移除且不在 stale 实例）时用查看者级身份名，
  * 其余一律中性占位——没有有效检出时连手工名与 legacy 仓库名都不外露（它们可能正是失效检出的名字）。
+ * liveName 是调用方在有有效检出时要展示的名字（成员卡片的 logical 行由卡片上的全部有效检出派生）；无有效检出时所有调用方都得到同一个中性占位。
  */
 export function bindingRepoDisplayName(
   binding: { orcaProjectRefId: string | null; repo: { displayName: string } },
   identities: ReadonlyMap<string, ViewerProjectIdentity>,
+  liveName?: string,
 ): string {
   if (!binding.orcaProjectRefId) return binding.repo.displayName;
   const identity = identities.get(binding.orcaProjectRefId);
-  if (identity?.hasLiveCheckout === true) return identity.displayName;
+  if (identity?.hasLiveCheckout === true) return liveName ?? identity.displayName;
   return LOGICAL_PROJECT_FALLBACK_NAME;
 }
 

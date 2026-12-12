@@ -4,6 +4,7 @@
  */
 import { redactSecrets } from "./redact";
 import { parseRemoteLocation } from "./v3/canonical-remote";
+import { classifyIpHost, isNonPublicIpLiteralStrict } from "./v3/ip-literal";
 
 export type GitProvider = "forgejo" | "github" | "gitlab" | "other";
 
@@ -148,19 +149,25 @@ export function safeExternalWebUrl(url: string | null | undefined): string | nul
 /** 内网主机名后缀：host 等于后缀或以「.后缀」结尾即内网（isInternalHost 与文本脱敏共用这一个清单）。 */
 const INTERNAL_NAME_SUFFIXES = ["localhost", "local", "lan", "internal", "intranet", "home.arpa", "corp", "home", "private", "localdomain"] as const;
 
-const IPV4_PRIVATE_RE = /^(?:127\.|10\.|0\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+/** host[:port] / [v6]:port / 裸 IPv6 的主机部分；两个及以上冒号即按裸 IPv6 整体保留。 */
+export function hostOfHostPort(input: string): string {
+  const value = input.trim();
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    return end === -1 ? value.slice(1) : value.slice(1, end);
+  }
+  if ((value.match(/:/g) ?? []).length >= 2) return value;
+  return value.replace(/:\d+$/, "");
+}
 
-/** 内网 / 局域网 / 回环 / 链路本地 / CGNAT 主机（RFC1918、.local/.lan/.internal/.corp 等、IPv6 ULA 等）。 */
+/** 内网 / 局域网 / 回环 / 链路本地 / CGNAT 主机（RFC1918、.local/.lan/.internal/.corp 等、IPv6 ULA 与内嵌 IPv4）。 */
 export function isInternalHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  // IPv4-mapped IPv6（::ffff:10.0.0.1）按内嵌的 IPv4 分类
-  const v4 = h.startsWith("::ffff:") ? h.slice("::ffff:".length) : h;
+  let h = hostOfHostPort(host.trim().toLowerCase()).replace(/\.$/, "");
+  h = h.replace(/^\[/, "").replace(/\]$/, "");
+  const ip = classifyIpHost(h);
+  if (ip !== "not_ip") return ip === "non_public";
   return (
     INTERNAL_NAME_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`)) ||
-    IPV4_PRIVATE_RE.test(v4) ||
-    h === "::1" ||
-    /^f[cd][0-9a-f]{0,2}:/.test(h) ||
-    /^fe[89ab][0-9a-f]:/.test(h) ||
     // 没有点的单段主机名（如 git-server、nas）只可能在内网解析
     (/^[a-z0-9-]+$/.test(h) && !/^\d+$/.test(h))
   );
@@ -171,13 +178,14 @@ export function isInternalHost(host: string): boolean {
 export const INTERNAL_HOST_PLACEHOLDER = "内网地址";
 export const INTERNAL_GIT_LABEL = "内网 Git";
 
-const PRIVATE_IPV4 = String.raw`(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|127(?:\.\d{1,3}){3}|169\.254(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}|0(?:\.\d{1,3}){3})`;
 const PRIVATE_NAME_SUFFIX = INTERNAL_NAME_SUFFIXES.map((s) => s.replace(/\./g, "\\.")).join("|");
 const PRIVATE_NAME = String.raw`(?:localhost|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:${PRIVATE_NAME_SUFFIX}))`;
-// 任意 scheme 的 URL token 与显式 user@ 的 SCP token：先按形状切 token，再解析 host 分类（解析失败按内网处理），线性时间
-const SCHEME_URL_TOKEN_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'\x60<>)\]]*/gi;
-const SCP_TOKEN_RE = /(?<![\w.@-])[a-z0-9_.-]+@(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):[^\s"'\x60<>)\]]+/gi;
-const INTERNAL_BARE_RE = new RegExp(String.raw`(?<![\w.-])(?:${PRIVATE_IPV4}|${PRIVATE_NAME})(?::\d{1,5})?(?![\w-]|\.\d)`, "gi");
+// 单趟脱敏的六个互斥形状：URL 先整体成 token（公网 URL 内部绝不再被后续规则扫到），再是 SCP / 方括号 IPv6 / 已知主机 / 裸 IPv4 / 内网域名
+const URL_TOKEN_SOURCE = String.raw`\b[a-z][a-z0-9+.-]*:\/\/(?:(?:[^\s"'\x60<>()\[\]/?#]*@)?\[[^\s"'\x60<>()\[\]/?#@]*\])?[^\s"'\x60<>)\]]*`;
+const SCP_TOKEN_SOURCE = String.raw`(?<![\w.@-])[a-z0-9_.-]+@(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+):[^\s"'\x60<>)\]]+`;
+const BRACKET_IPV6_SOURCE = String.raw`(?<![\w\])])\[[0-9a-f:.]+\](?::\d{1,5})?`;
+const BARE_QUAD_SOURCE = String.raw`(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?![\w-]|\.\d)`;
+const BARE_NAME_SOURCE = String.raw`(?<![\w.-])${PRIVATE_NAME}(?::\d{1,5})?(?![a-z0-9_-]|\.[a-z0-9_-])`;
 
 /** URL 的主机是否是内网地址（解析失败视为不安全）。 */
 export function isInternalWebUrl(url: string | null | undefined): boolean {
@@ -206,24 +214,63 @@ export function isNonPublicRemoteUrl(raw: string | null | undefined): boolean {
   return !host || isInternalHost(host);
 }
 
-/** 把任意文本里的内网 URL / IP / SCP 远端 / 内网主机名替换为占位符（公网地址与站内相对路由不受影响）。幂等。 */
+function redactToken(match: string, urlToken?: string, scpToken?: string, bracketV6?: string, knownHost?: string, bareQuad?: string, bareName?: string): string {
+  if (urlToken) {
+    try {
+      const host = new URL(match).hostname;
+      // host 缺失或解析异常一律按内网遮蔽；公网 URL 原样保留且成原子 token
+      return host && !isInternalHost(host) ? match : `[${INTERNAL_HOST_PLACEHOLDER}]`;
+    } catch {
+      return `[${INTERNAL_HOST_PLACEHOLDER}]`;
+    }
+  }
+  if (scpToken) {
+    const host = remoteUrlHost(match);
+    return host && isInternalHost(host) ? `[${INTERNAL_HOST_PLACEHOLDER}]` : match;
+  }
+  if (bracketV6) {
+    const inner = match.slice(1, match.indexOf("]"));
+    return isNonPublicIpLiteralStrict(inner) ? `[${INTERNAL_HOST_PLACEHOLDER}]` : match;
+  }
+  if (knownHost) return INTERNAL_HOST_PLACEHOLDER;
+  if (bareQuad) {
+    const ip = match.replace(/:\d{1,5}$/, "");
+    return isNonPublicIpLiteralStrict(ip) ? INTERNAL_HOST_PLACEHOLDER : match;
+  }
+  if (bareName) return INTERNAL_HOST_PLACEHOLDER;
+  return match;
+}
+
+function normalizeKnownHosts(hosts: readonly string[]): string[] {
+  return [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))].sort((a, b) => b.length - a.length);
+}
+
+function buildRedactionRegex(hosts: readonly string[]): RegExp {
+  const known = hosts.length
+    ? String.raw`(?<![a-z0-9.-])(?:${hosts.map(escapeRegExpText).join("|")})(?::\d{1,5})?(?![a-z0-9-]|\.[a-z0-9])`
+    : String.raw`(?!)`;
+  return new RegExp(`(${URL_TOKEN_SOURCE})|(${SCP_TOKEN_SOURCE})|(${BRACKET_IPV6_SOURCE})|(${known})|(${BARE_QUAD_SOURCE})|(${BARE_NAME_SOURCE})`, "gi");
+}
+
+const NO_HOSTS_REDACTION_RE = buildRedactionRegex([]);
+let lastKnownHostsKey = "";
+let lastKnownHostsRegex: RegExp | null = null;
+
+function redactionRegexFor(hosts: readonly string[]): RegExp {
+  const unique = normalizeKnownHosts(hosts);
+  if (!unique.length) return NO_HOSTS_REDACTION_RE;
+  const key = unique.join("\n");
+  if (!lastKnownHostsRegex || lastKnownHostsKey !== key) {
+    lastKnownHostsKey = key;
+    lastKnownHostsRegex = buildRedactionRegex(unique);
+  }
+  return lastKnownHostsRegex;
+}
+
+/** 把任意文本里的内网 URL / IP / SCP 远端 / 内网主机名替换为占位符（公网地址与站内相对路由不受影响）。单趟完成且幂等。 */
 export function redactInternalHosts(input: string): string {
   if (!input) return input;
-  return input
-    .replace(SCHEME_URL_TOKEN_RE, (m) => {
-      try {
-        const host = new URL(m).hostname;
-        // host 缺失或解析异常一律按内网遮蔽；公网 URL 原样保留
-        return host && !isInternalHost(host) ? m : `[${INTERNAL_HOST_PLACEHOLDER}]`;
-      } catch {
-        return `[${INTERNAL_HOST_PLACEHOLDER}]`;
-      }
-    })
-    .replace(SCP_TOKEN_RE, (m) => {
-      const host = remoteUrlHost(m);
-      return host && isInternalHost(host) ? `[${INTERNAL_HOST_PLACEHOLDER}]` : m;
-    })
-    .replace(INTERNAL_BARE_RE, INTERNAL_HOST_PLACEHOLDER);
+  return input.replace(NO_HOSTS_REDACTION_RE, redactToken);
 }
 
 function escapeRegExpText(s: string): string {
@@ -235,13 +282,8 @@ function escapeRegExpText(s: string): string {
  * 最长优先、可吞掉 :port、前不能紧跟主机名字符、后不能是主机名延续或域名段（nas 命中，nasa / nas-repo / nas.example.com 不命中）。
  */
 export function redactKnownHosts(input: string, hosts: readonly string[]): string {
-  const out = redactInternalHosts(input);
-  const unique = [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))].sort((a, b) => b.length - a.length);
-  if (!unique.length) return out;
-  return unique.reduce(
-    (text, host) => text.replace(new RegExp(`(?<![a-z0-9.-])${escapeRegExpText(host)}(?::\\d{1,5})?(?![a-z0-9-]|\\.[a-z0-9])`, "gi"), INTERNAL_HOST_PLACEHOLDER),
-    out,
-  );
+  if (!input) return input;
+  return input.replace(redactionRegexFor(hosts), redactToken);
 }
 
 /** 递归净化成员 DTO：*Url 字段若指向内网直接置 null，其余字符串遮蔽内网 host / IP；
@@ -293,7 +335,9 @@ export function memberRemoteHostLabel(host: string | null | undefined): string |
 export function memberSafeRemoteKey(key: string): string {
   // canonical 远端 key 必有 `<host>/<path>`；`git:<installationId>:<repoId>` 这类本地归并 key 没有斜杠，不在此列
   const m = /^git:([^/]+)\/(.+)$/i.exec(key.trim());
-  if (!m || !isInternalHost(m[1].replace(/:\d+$/, ""))) return key;
+  if (!m) return key;
+  const host = hostOfHostPort(m[1]);
+  if (!isInternalHost(host)) return key;
   const short = m[2].split("/").filter(Boolean).pop();
   return short ? `git:${INTERNAL_HOST_PLACEHOLDER}/${short}` : `git:${INTERNAL_HOST_PLACEHOLDER}`;
 }
@@ -305,7 +349,7 @@ export function memberRemoteKeyLabel(key: string | null | undefined): string | n
   if (/^github:/i.test(raw)) return `GitHub ${raw.slice("github:".length)}`;
   const body = raw.replace(/^git:/i, "");
   const slash = body.indexOf("/");
-  const host = (slash === -1 ? body : body.slice(0, slash)).replace(/:\d+$/, "");
+  const host = hostOfHostPort(slash === -1 ? body : body.slice(0, slash));
   const repoPath = slash === -1 ? "" : body.slice(slash + 1);
   const label = memberRemoteHostLabel(host) ?? INTERNAL_GIT_LABEL;
   if (label === INTERNAL_GIT_LABEL) {

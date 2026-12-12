@@ -1,11 +1,11 @@
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { assertOrcaPluginEnabled, assertOrcaView, hasPmsView, isPmsAppEnabled, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "@/lib/orca/guard";
 import { assertOrcaBotAccess, loadOwnershipScope } from "@/lib/orca/ownership";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
-import { canAccessLogicalProject, canSeeOaProject, resolveV3Access } from "./access";
+import { canAccessLogicalProject, isOaProjectVisibleToUser, resolveV3Access } from "./access";
 import { buildTaskBriefContext, createOrcaTaskLinks } from "./task-links";
 import { loadVisibleProjectIdentities } from "./project-identity";
 import { runSqliteImmediateTx, withOrcaTransaction } from "./tx";
@@ -47,16 +47,11 @@ async function authorizeBotTopicSubject(c: DbClient, u: OrcaActor, botId: string
 async function authorizeBotTopicInput(c: DbClient, u: OrcaActor, botId: string, v: z.output<typeof botTopicSchema>): Promise<{ bot: NonNullable<Awaited<ReturnType<DbClient["orcaBot"]["findUnique"]>>>; access: Awaited<ReturnType<typeof resolveV3Access>> }> {
   const bot = await c.orcaBot.findUnique({ where: { id: botId } });
   if (!bot?.instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址受管实例");
-  const access = await resolveV3Access(c, u);
-  const pmsOk = hasPmsView(u) && (await isPmsAppEnabled(c));
-  if (v.oaProjectId) {
-    const projectVisible = pmsOk && canSeeOaProject(access, v.oaProjectId)
-      && !!(await c.project.findUnique({ where: { id: v.oaProjectId }, select: { id: true } }));
-    if (!projectVisible) {
-      await recordOrcaDeniedAudit(c, u, "project", v.oaProjectId, "越权拦截：发起 Bot 话题时引用了不存在或无权访问的 OA 项目");
-      throw new OrcaPluginError(404, "not_found", "关联的 OA 项目不存在或无权访问");
-    }
+  if (v.oaProjectId && !(await isOaProjectVisibleToUser(c, u, v.oaProjectId))) {
+    await recordOrcaDeniedAudit(c, u, "project", v.oaProjectId, "越权拦截：发起 Bot 话题时引用了不存在或无权访问的 OA 项目");
+    throw new OrcaPluginError(404, "not_found", "关联的 OA 项目不存在或无权访问");
   }
+  const access = await resolveV3Access(c, u);
   if (v.orcaProjectRefId) {
     // 引用的逻辑项目必须对调用方可见（自有有效检出 ∪ 绑定到可见 OA 项目，与逻辑项目详情 404 同一判定）；
     // 同时给了 oaProjectId 时还必须确实绑定到该 OA 项目。无权、不存在与未绑定不可区分：一律 404 + denied 审计，不写任何数据、不下发命令
