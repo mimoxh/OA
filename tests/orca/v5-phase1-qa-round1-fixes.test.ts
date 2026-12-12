@@ -2581,6 +2581,8 @@ describe("3. 被授权人可读可写，授权管理仍仅所有者", () => {
   it("grantee 发消息/拍板/新话题成功且 canReply=true；不能管理授权；撤销后全部 404", async () => {
     const owner = actorOf("owner", ["orca:view", "orca:admin"], "ALL");
     const grantee = actorOf("grantee", ["orca:view"], "ALL");
+    // 写锁内按数据库角色重新鉴权：先把合成 actor 的权限同步进 DB 角色
+    await syncActorRole(db, grantee);
     await grantOrcaBot(db, owner, ids.botA, ids.grantee);
 
     const detail = await getSessionDetail(db, grantee, ids.sessionA);

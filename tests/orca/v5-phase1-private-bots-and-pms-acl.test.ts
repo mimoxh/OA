@@ -13,6 +13,7 @@ import { getProjectOrcaSummary } from "@/lib/orca/service";
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import type { OrcaActor } from "@/lib/orca/guard";
 import { buildV3Payloads } from "./v3-fixture";
+import { syncActorRole } from "./actor-role";
 
 const ids: Record<string, string> = {};
 
@@ -253,7 +254,9 @@ describe("v5 Phase 1 · 严格按用户所有权红队矩阵", () => {
     assert.ok(JSON.stringify(ownerView).includes(bot.botKey), "所有者保留完整投影");
 
     // 被授权人可以驱动话题（授权可写；授权管理本身仍仅所有者）
+    // 写锁内按数据库角色重新鉴权：先把合成 actor 的权限同步进 DB 角色
     const { enqueueBotTopic } = await import("@/lib/orca/v3/write-actions");
+    await syncActorRole(db, granteeActor);
     const topic = await enqueueBotTopic(db, granteeActor, bot.id, { subject: "授权写回归", body: "请处理" });
     assert.equal(topic.queued, true);
 

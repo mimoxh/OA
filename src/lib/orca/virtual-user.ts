@@ -11,6 +11,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
+import { bindingRepoDisplayName, loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { canViewProject } from "@/lib/pms/access";
 import {
@@ -357,6 +358,9 @@ export async function getProjectOrcaDispatchOptions(
     });
   }
 
+  // 绑定展示名与项目 Orca 摘要同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位
+  const bindingIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), ownership.ownedInstanceIds);
+
   const primaryBinding = bindings[0];
   const primaryBot = projectBots[0]?.bot;
   let hostOptions: ProjectOrcaDispatchOptionsDTO["hostOptions"] = [];
@@ -384,7 +388,7 @@ export async function getProjectOrcaDispatchOptions(
     leadBotId: primaryBinding?.leadBotId && ownership.botIds.has(primaryBinding.leadBotId) ? primaryBinding.leadBotId : null,
     repos: bindings.map((b) => ({
       id: b.repo.id,
-      displayName: b.repo.displayName,
+      displayName: bindingRepoDisplayName(b, bindingIdentities),
       hostName: b.repo.host.name,
       hostOnline: b.repo.host.online,
       targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",

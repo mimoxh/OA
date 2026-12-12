@@ -5,7 +5,7 @@
  * 手工项目名（customName）是用户显式设置的，原样保留。
  */
 import type { DbClient } from "@/lib/db";
-import { memberSafeRemoteKey, redactInternalHosts } from "@/lib/orca/remotes";
+import { isInternalHost, memberSafeRemoteKey, redactKnownHosts, remoteUrlHost } from "@/lib/orca/remotes";
 import { describeSetupRemotes } from "./canonical-remote";
 import { describeProjectMembers } from "./reconcile";
 import { loadStaleInstanceIds } from "./session-link";
@@ -81,21 +81,52 @@ export function deriveVisibleProjectIdentity(
  * 成员投影（查看者在该逻辑项目上没有自有有效检出，身份由他人检出派生）：远端 key / 主远端 / 归并 key 里的内网主机
  * 一律按成员规则脱敏，名称与别名里的内网地址换成占位符。原始内网远端只留给检出所有者本人的投影。
  */
-export function memberSafeProjectIdentity<T extends VisibleProjectIdentity>(identity: T): T {
+export function memberSafeProjectIdentity<T extends VisibleProjectIdentity>(identity: T, internalHosts: readonly string[] = []): T {
   const unique = (values: string[]) => [...new Set(values)];
+  const redact = (text: string) => redactKnownHosts(text, internalHosts);
   return {
     ...identity,
-    displayName: redactInternalHosts(identity.displayName),
-    name: identity.name === null ? null : redactInternalHosts(identity.name),
-    aliases: unique(identity.aliases.map(redactInternalHosts)),
+    displayName: redact(identity.displayName),
+    name: identity.name === null ? null : redact(identity.name),
+    // 含可识别非公网主机的别名整条丢弃（不以脱敏形态保留），其余去重
+    aliases: unique(identity.aliases.filter((a) => redact(a) === a)),
     remoteKeys: unique(identity.remoteKeys.map(memberSafeRemoteKey)),
     primaryRemoteKey: identity.primaryRemoteKey === null ? null : memberSafeRemoteKey(identity.primaryRemoteKey),
     projectKey: memberSafeRemoteKey(identity.projectKey),
   };
 }
 
-/** 查看者级身份：owned = 查看者在该逻辑项目上有自有有效检出（所有者投影，只由自有检出派生）。 */
-export type ViewerProjectIdentity = VisibleProjectIdentity & { owned: boolean };
+/** 检出集合里的内网远端主机清单：每个远端的 host（内网时）+ native `git:<host>/...` projectId 的 host（内网时），去重。 */
+export function collectInternalRemoteHosts(setups: readonly { remotesJson: string; orcaProjectId?: string | null }[]): string[] {
+  const out = new Set<string>();
+  for (const s of setups) {
+    for (const remote of parseSetupRemotes(s.remotesJson)) {
+      const host = remoteUrlHost(remote.url);
+      if (host && isInternalHost(host)) out.add(host);
+    }
+    const native = /^git:([^/]+)\/.+/i.exec(s.orcaProjectId?.trim() ?? "")?.[1] ?? null;
+    if (native && isInternalHost(native)) out.add(native.toLowerCase());
+  }
+  return [...out];
+}
+
+/**
+ * 绑定在成员 / 摘要 DTO 里的展示名：纯 legacy 绑定（无逻辑项目引用）原样用 legacy 仓库名；
+ * 逻辑项目绑定只在查看者仍有有效检出（未移除且不在 stale 实例）时用查看者级身份名，
+ * 其余一律中性占位——没有有效检出时连手工名与 legacy 仓库名都不外露（它们可能正是失效检出的名字）。
+ */
+export function bindingRepoDisplayName(
+  binding: { orcaProjectRefId: string | null; repo: { displayName: string } },
+  identities: ReadonlyMap<string, ViewerProjectIdentity>,
+): string {
+  if (!binding.orcaProjectRefId) return binding.repo.displayName;
+  const identity = identities.get(binding.orcaProjectRefId);
+  if (identity?.hasLiveCheckout === true) return identity.displayName;
+  return LOGICAL_PROJECT_FALLBACK_NAME;
+}
+
+/** 查看者级身份：owned = 查看者在该逻辑项目上有自有有效检出（所有者投影，只由自有检出派生）；hasLiveCheckout = 该项目还有任何未移除且非 stale 的检出。 */
+export type ViewerProjectIdentity = VisibleProjectIdentity & { owned: boolean; hasLiveCheckout: boolean };
 
 /**
  * 批量加载逻辑项目的查看者级身份，与逻辑项目详情同一个有效检出范围：有效 = 未移除且不在 stale 实例上；
@@ -126,7 +157,9 @@ export async function loadVisibleProjectIdentities(
   for (const p of projects) {
     const live = p.hostSetups.filter((s) => !stale.has(s.instanceId));
     const own = live.filter((s) => ownedInstanceIds.has(s.instanceId));
-    out.set(p.id, own.length ? { ...deriveVisibleProjectIdentity(p, own), owned: true } : { ...memberSafeProjectIdentity(deriveVisibleProjectIdentity(p, live)), owned: false });
+    out.set(p.id, own.length
+      ? { ...deriveVisibleProjectIdentity(p, own), owned: true, hasLiveCheckout: live.length > 0 }
+      : { ...memberSafeProjectIdentity(deriveVisibleProjectIdentity(p, live), collectInternalRemoteHosts(live)), owned: false, hasLiveCheckout: live.length > 0 });
   }
   return out;
 }

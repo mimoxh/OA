@@ -75,7 +75,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canAccessLogicalProject, canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadStaleInstanceIds } from "./v3/session-link";
-import { deriveVisibleProjectIdentity, loadVisibleProjectIdentities, LOGICAL_PROJECT_FALLBACK_NAME } from "./v3/project-identity";
+import { bindingRepoDisplayName, collectInternalRemoteHosts, deriveVisibleProjectIdentity, loadVisibleProjectIdentities, LOGICAL_PROJECT_FALLBACK_NAME, memberSafeProjectIdentity } from "./v3/project-identity";
 import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
@@ -340,6 +340,8 @@ export async function listAccessibleBoundProjects(
   const lpById = new Map(logicalProjects.map((lp) => [lp.id, lp]));
 
   const ownership = await loadOwnershipScope(client, user);
+  // 绑定展示名与已连接清单同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位，绝不外露 legacy 仓库名 / 手工名
+  const bindingIdentities = await loadVisibleProjectIdentities(client, projects.flatMap((p) => p.orcaBindings.map((b) => b.orcaProjectRefId)), ownership.ownedInstanceIds);
   // 逻辑项目是否完全落在自有实例上（所有者投影）；否则成员投影脱敏
   const access_isOwnerOfLp = (lp: { hostSetups: { instanceId: string }[] }, scope: { ownedInstanceIds: Set<string> }) =>
     lp.hostSetups.length > 0 && lp.hostSetups.every((st) => scope.ownedInstanceIds.has(st.instanceId));
@@ -351,7 +353,7 @@ export async function listAccessibleBoundProjects(
       const primaryRemote = remotes.find((r) => r.name === "origin") ?? remotes[0] ?? null;
       return {
         id: b.repo.id,
-        displayName: b.repo.displayName,
+        displayName: bindingRepoDisplayName(b, bindingIdentities),
         hostName: b.repo.host.name,
         hostOnline: b.repo.host.online,
         currentBranch: b.repo.currentBranch,
@@ -366,10 +368,12 @@ export async function listAccessibleBoundProjects(
       if (!lp) return [];
       const primarySetup = lp.hostSetups[0] ?? null;
       // 名称与远端只从卡片上仍有效的检出重算：OrcaProject 行上的聚合快照可能还带着已删除节点检出的内网远端与派生名
-      const identity = deriveVisibleProjectIdentity(lp, lp.hostSetups);
+      const rawIdentity = deriveVisibleProjectIdentity(lp, lp.hostSetups);
+      const ownedLp = access_isOwnerOfLp(lp, ownership);
+      const identity = ownedLp ? rawIdentity : memberSafeProjectIdentity(rawIdentity, collectInternalRemoteHosts(lp.hostSetups));
       const remoteKeys = identity.remoteKeys;
       return [{
-        __owned: access_isOwnerOfLp(lp, ownership),
+        __owned: ownedLp,
         displayName: identity.displayName,
         // 远端 key 含内网 IP：成员侧改为脱敏后的平台标识 / 仓库简称
         remoteSummary: remoteKeys.length ? (access_isOwnerOfLp(lp, ownership) ? remoteKeys.join(" + ") : [...new Set(remoteKeys.map((k) => memberRemoteKeyLabel(k)).filter((x): x is string => !!x))].join(" + ")) : null,
@@ -1042,12 +1046,12 @@ export async function getProjectOrcaSummary(
     }
   }
 
-  // 已连接清单：每条绑定一项。逻辑项目绑定用查看者级身份（手工名，否则由查看者可见的有效检出重算的派生名）；
-  // 对查看者没有任何有效检出时给中性占位，绝不回退到 legacy 仓库名（它可能正是失效 / 已移除检出的仓库名）。
+  // 已连接清单：每条绑定一项。逻辑项目绑定只在查看者仍有有效检出时用查看者级身份名（手工名优先），
+  // 没有任何有效检出（已移除 / stale 实例）时给中性占位，绝不回退到 legacy 仓库名或手工名（它们可能正是失效检出的名字）。
   // 只有没挂逻辑项目的纯 legacy 绑定才用 legacy 仓库名，统一脱敏
   const connected: ProjectOrcaSummaryDTO["connected"] = bindings.map((b) => ({
     orcaProjectId: b.orcaProjectRefId ?? null,
-    name: sanitizeOrcaText(b.orcaProjectRefId ? viewerIdentities.get(b.orcaProjectRefId)?.displayName ?? LOGICAL_PROJECT_FALLBACK_NAME : b.repo.displayName).slice(0, 120),
+    name: sanitizeOrcaText(bindingRepoDisplayName(b, viewerIdentities)).slice(0, 120),
   }));
 
   // 共享会话所属的无权 Bot：更名留痕里的历史名称一并用于标题 / 摘要脱敏（Bot 更名后旧标题里的旧名同样不外露）
@@ -1060,7 +1064,7 @@ export async function getProjectOrcaSummary(
     connected,
     logicalProjects,
     bindings: bindings.map((b) => {
-      const safe = projectRepoForMember(b.repo);
+      const safe = { ...projectRepoForMember(b.repo), displayName: sanitizeOrcaText(bindingRepoDisplayName(b, viewerIdentities)) };
       const ownsRepoHost = scope.ownedHostIds.has(b.repo.hostId);
       const repo = ownsRepoHost
         ? { ...safe, localPath: b.repo.localPath, remotes: parseRemotesJson(b.repo.remotesJson).map((r) => ({ name: r.name, provider: r.provider, url: r.url, webUrl: r.webUrl })) }

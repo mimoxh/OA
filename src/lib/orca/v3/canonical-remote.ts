@@ -33,30 +33,45 @@ function keyFrom(host: string, path: string): string | null {
   return `git:${cleanHost}/${parts.join("/")}`;
 }
 
-/** 把 https/ssh/git/scp 风格远端归一为 github:<owner>/<repo> 或 git:<host>/<path>；本地路径与残缺输入返回 null。 */
-export function canonicalRemoteKey(raw: string | null | undefined): string | null {
+/**
+ * 远端地址的 host / path 解析（canonical key 推导与内网分类共用这一个入口）：
+ * 支持 http(s)/ssh/git scheme（host 取 URL.hostname，去端口与 userinfo）与 SCP 风格 [user@]host:path
+ * （含单段主机 nas:repo 与方括号 IPv6 git@[fd00::1]:team/repo.git）；
+ * 返回小写、无方括号、无端口、无 userinfo 的 host；本地路径、file://、Windows 盘符、UNC 与残缺输入返回 null。
+ */
+export function parseRemoteLocation(raw: string | null | undefined): { host: string; path: string } | null {
   const input = raw?.trim();
   if (!input) return null;
   if (/^(?:\.{1,2}\/|~\/|\/)/.test(input)) return null;
   if (/^[a-zA-Z]:[\\/]/.test(input) || input.startsWith("\\\\") || input.startsWith("//")) return null;
   if (/^file:\/\//i.test(input)) return null;
 
-  const scheme = /^(https?|ssh|git):\/\//i.exec(input)?.[1]?.toLowerCase() ?? null;
-  if (scheme) {
+  if (/^(?:https?|ssh|git):\/\//i.test(input)) {
     try {
       const url = new URL(input);
       if (!url.hostname) return null;
-      return keyFrom(url.hostname, url.pathname);
+      return { host: url.hostname.replace(/^\[|\]$/g, "").toLowerCase(), path: url.pathname };
     } catch {
       return null;
     }
   }
 
-  // scp 风格：[user@]host:owner/repo.git。单个字母 host 按 Windows 盘符处理。
+  // scp 风格：[user@]host:owner/repo.git；方括号 IPv6 先走专用分支，单个字母 host 按 Windows 盘符处理
+  const scpV6 = /^(?:[^@\s]+@)?\[([0-9a-fA-F:.]+)\]:(\S+)$/.exec(input);
+  if (scpV6) return { host: scpV6[1].toLowerCase(), path: scpV6[2] };
   const scp = /^(?:[^@\s]+@)?([^:\/\s]+):(\S+)$/.exec(input);
   if (!scp) return null;
   if (/^[a-zA-Z]$/.test(scp[1])) return null;
-  return keyFrom(scp[1], scp[2]);
+  return { host: scp[1].toLowerCase(), path: scp[2] };
+}
+
+/** 把 https/ssh/git/scp 风格远端归一为 github:<owner>/<repo> 或 git:<host>/<path>；本地路径与残缺输入返回 null。 */
+export function canonicalRemoteKey(raw: string | null | undefined): string | null {
+  const loc = parseRemoteLocation(raw);
+  if (!loc) return null;
+  // IPv6 host 在 key 里保持历史上的方括号写法（key 参与项目归并，不能漂移）
+  const keyHost = loc.host.includes(":") ? `[${loc.host}]` : loc.host;
+  return keyFrom(keyHost, loc.path);
 }
 
 /** Orca native projectId 归一化；repo:<uuid> 不是远端身份，返回 null。 */

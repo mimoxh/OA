@@ -86,6 +86,7 @@ import {
 import { resolveTaskMentions } from "./v3/task-mentions";
 import { runSqliteImmediateTx } from "./v3/tx";
 import { resolveV3Access } from "./v3/access";
+import { bindingRepoDisplayName, loadVisibleProjectIdentities } from "./v3/project-identity";
 import { canViewerAccessSessionRow } from "./v3/session-link";
 
 /**
@@ -941,6 +942,7 @@ export async function listConvertibleBoundProjectsForUser(
         select: {
           isPrimary: true,
           targetBranch: true,
+          orcaProjectRefId: true,
           repo: { select: { id: true, displayName: true, defaultBranch: true, currentBranch: true } },
         },
       },
@@ -954,6 +956,8 @@ export async function listConvertibleBoundProjectsForUser(
     },
   });
 
+  // 绑定展示名与项目 Orca 摘要同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位
+  const bindingIdentities = await loadVisibleProjectIdentities(client, projects.flatMap((p) => p.orcaBindings.map((b) => b.orcaProjectRefId)), ownership.ownedInstanceIds);
   const out: OrcaBoundProjectQuickOption[] = [];
   for (const p of projects) {
     if (!(await canEditProjectTasks(user, p.id, client))) continue;
@@ -963,7 +967,7 @@ export async function listConvertibleBoundProjectsForUser(
       name: p.name,
       repos: p.orcaBindings.map((b) => ({
         id: b.repo.id,
-        displayName: b.repo.displayName,
+        displayName: bindingRepoDisplayName(b, bindingIdentities),
         targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
         isPrimary: b.isPrimary,
       })),
