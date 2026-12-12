@@ -99,7 +99,6 @@ let primaryBotId = "";
 let frontendBotId = "";
 let boundProjectId = "";
 let unboundProjectId = "";
-let privateSessionId = "";
 let sharedSessionId = "";
 
 before(async () => {
@@ -236,7 +235,6 @@ before(async () => {
   repoId = (await db.orcaRepo.findFirstOrThrow({ where: { hostId, orcaRepoId: "rt-repo" } })).id;
   primaryBotId = (await db.orcaBot.findFirstOrThrow({ where: { hostId, orcaBotId: "rt-bot-mimo" } })).id;
   frontendBotId = (await db.orcaBot.findFirstOrThrow({ where: { hostId, orcaBotId: "rt-bot-fe" } })).id;
-  privateSessionId = (await db.orcaSession.findFirstOrThrow({ where: { hostId, orcaSessionId: "rt-sess-private" } })).id;
   sharedSessionId = (await db.orcaSession.findFirstOrThrow({ where: { hostId, orcaSessionId: "rt-sess-shared" } })).id;
 
   const synced = await syncRepoToNewProject(db, adminUser, {
@@ -860,6 +858,18 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
   });
 
   it("【Major 7】sourceSessionId IDOR 阻断：普通成员严禁挂载未共享私密会话，且读取任务研发态不泄露私密会话标题", async () => {
+    // R15 后 Bot 会话只跟随 Bot 访问权；本用例继续使用无 Bot 的主机私密会话验证 sourceSessionId IDOR
+    const hostOnlyPrivateSession = await db.orcaSession.create({
+      data: {
+        sessionKey: `m7-host-only-${Date.now()}`,
+        orcaSessionId: `m7-host-only-orca-${Date.now()}`,
+        sessionKind: "workspace_agent",
+        hostId,
+        title: "绝密战略并购会话-禁止泄露给普通成员",
+        state: "waiting",
+      },
+    });
+    const m7PrivateSessionId = hostOnlyPrivateSession.id;
     const t1 = await pmsService.createTask(db, reporterUser, boundProjectId, { title: "M7 非法挂载私密会话" });
     await assert.rejects(
       () =>
@@ -867,7 +877,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
           taskId: t1.id,
           targetRepoId: repoId,
           assignedBotId: primaryBotId,
-          sourceSessionId: privateSessionId,
+          sourceSessionId: m7PrivateSessionId,
           startNow: false,
         }),
       (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
@@ -879,7 +889,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
       taskId: t2.id,
       targetRepoId: repoId,
       assignedBotId: primaryBotId,
-      sourceSessionId: privateSessionId,
+      sourceSessionId: m7PrivateSessionId,
       startNow: false,
     });
 
@@ -889,7 +899,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
     assert.equal(viewAsMember.sourceSessionTitle, null, "普通成员不可见未共享的私密会话标题");
 
     const viewAsAdmin = await getTaskOrcaRun(db, adminUser, t2.id);
-    assert.equal(viewAsAdmin?.sourceSessionId, privateSessionId);
+    assert.equal(viewAsAdmin?.sourceSessionId, m7PrivateSessionId);
     assert.match(String(viewAsAdmin?.sourceSessionTitle), /绝密战略并购会话/);
   });
 

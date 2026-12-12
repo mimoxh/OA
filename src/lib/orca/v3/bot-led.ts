@@ -6,7 +6,7 @@ import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from
 import { assertOrcaItemBotAccess } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
-import { withOrcaTransaction } from "@/lib/orca/v3/tx";
+import { runSqliteImmediateTx, withOrcaTransaction } from "@/lib/orca/v3/tx";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -78,11 +78,19 @@ async function linkRunToItem(
     (it: { uid: string; title: string; description: string | null }) =>
       `${it.title}\n${it.description ?? ""}`.includes("OA-TASK:") && `${it.title}\n${it.description ?? ""}`.includes(marker),
   );
-  if (hit) await client.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: hit.uid } });
+  if (hit) {
+    await client.taskOrcaRun.updateMany({
+      where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, botItemUid: null },
+      data: { botItemUid: hit.uid },
+    });
+  }
 }
 
 /** 将 Orca Bot 工作项状态映射回 BOT_LED 的 TaskOrcaRun。 */
-export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: number; linked: number; updated: number }> {
+export async function syncBotLedRuns(
+  client: DbClient,
+  hooks: { beforeWriteBack?: (run: { id: string; taskId: string }) => Promise<void> } = {},
+): Promise<{ scanned: number; linked: number; updated: number }> {
   const runs = await client.taskOrcaRun.findMany({
     where: { workMode: "BOT_LED", status: { notIn: ["MERGED", "DONE", "CANCELED", "FAILED"] } },
     include: { task: { select: { id: true, projectId: true } } },
@@ -94,11 +102,16 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
   for (const run of runs) {
     const beforeUid = run.botItemUid;
     await linkRunToItem(client, run);
-    if (!beforeUid) {
-      const fresh = await client.taskOrcaRun.findUnique({ where: { id: run.id }, select: { botItemUid: true } });
-      run.botItemUid = fresh?.botItemUid ?? null;
-      if (run.botItemUid) linked++;
-    }
+    const fresh = await client.taskOrcaRun.findUnique({
+      where: { id: run.id },
+      select: { status: true, updatedAt: true, botItemUid: true, workMode: true, assignedBotId: true, questionsJson: true },
+    });
+    if (!fresh || fresh.workMode !== "BOT_LED" || fresh.assignedBotId !== run.assignedBotId) continue;
+    run.status = fresh.status;
+    run.updatedAt = fresh.updatedAt;
+    run.botItemUid = fresh.botItemUid;
+    run.questionsJson = fresh.questionsJson;
+    if (!beforeUid && run.botItemUid) linked++;
     if (!run.botItemUid) continue;
     const item = await client.orcaBotItem.findUnique({
       where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } },
@@ -142,26 +155,44 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
       statusText = "专职 Bot 正在规划/拆解任务";
     }
     if (!status) continue;
+    const writeBack = async (data: Record<string, unknown>, withEvent: boolean): Promise<boolean> => {
+      await hooks.beforeWriteBack?.({ id: run.id, taskId: run.taskId });
+      return runSqliteImmediateTx(client, async (tx) => {
+        // roundToken 位于 checkpointJson，任何变化都会推动 updatedAt，因此 updatedAt 守卫同时覆盖轮次令牌竞态。
+        const claimed = await tx.taskOrcaRun.updateMany({
+          where: {
+            id: run.id,
+            workMode: "BOT_LED",
+            assignedBotId: run.assignedBotId,
+            botItemUid: run.botItemUid,
+            status: run.status,
+            updatedAt: run.updatedAt,
+          },
+          data,
+        });
+        if (claimed.count !== 1) return false;
+        if (withEvent) {
+          await tx.taskOrcaEvent.create({
+            data: {
+              runId: run.id,
+              kind: "status_note",
+              title: `${BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX}${status}`,
+              bodyMarkdown: item.title,
+              payloadJson: JSON.stringify({ itemBotId: run.assignedBotId, hasPrivateItemDetail: true }),
+              actorBotId: run.assignedBotId,
+            },
+          });
+        }
+        return true;
+      });
+    };
     if (normalizeRunStatus(run.status) === status) {
       if (patch.questionsJson && run.questionsJson !== patch.questionsJson) {
-        await client.taskOrcaRun.update({ where: { id: run.id }, data: { questionsJson: String(patch.questionsJson) } });
-        updated++;
+        if (await writeBack({ questionsJson: String(patch.questionsJson) }, false)) updated++;
       }
       continue;
     }
-    await client.taskOrcaRun.update({
-      where: { id: run.id },
-      data: { ...patch, status, statusText, statusUpdatedAt: new Date() },
-    });
-    await client.taskOrcaEvent.create({
-      data: {
-        runId: run.id,
-        kind: "status_note",
-        title: `${BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX}${status}`,
-        bodyMarkdown: item.title,
-        actorBotId: run.assignedBotId,
-      },
-    });
+    if (!(await writeBack({ ...patch, status, statusText, statusUpdatedAt: new Date() }, true))) continue;
     await publishTaskRunEvent(client, run.taskId, run.projectId, status, statusText);
     updated++;
   }

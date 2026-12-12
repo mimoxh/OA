@@ -19,6 +19,7 @@ import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/types";
 import { taskCode } from "@/lib/pms/task-project";
+import { canSeePrivateSession, privateSessionOr } from "@/lib/orca/ownership";
 
 export type OrcaAttentionBotItemDTO = {
   botId: string | null;
@@ -188,9 +189,7 @@ async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = 
   const visibleWorkers = await filterVisibleWorkers(client, access, workers);
 
   // 会话：自有主机 / 可用 Bot 的会话 ∪ 共享到成员可见项目的会话，按 orcaSessionId 去重
-  const sessionWhere: Record<string, unknown>[] = [];
-  if (access.scope.ownedHostIds.size) sessionWhere.push({ hostId: { in: [...access.scope.ownedHostIds] } });
-  if (access.scope.botIds.size) sessionWhere.push({ botId: { in: [...access.scope.botIds] } });
+  const sessionWhere: Record<string, unknown>[] = privateSessionOr(access.scope) as Record<string, unknown>[];
   if (projectIds.length) sessionWhere.push({ sharedProjectId: { in: projectIds } });
   const sessionRows = sessionWhere.length
     ? await client.orcaSession.findMany({ where: { OR: sessionWhere }, select: { orcaSessionId: true } })
@@ -242,16 +241,17 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const itemChatSessions = chatOrcaIds.length
     ? await client.orcaSession.findMany({
         where: { orcaSessionId: { in: chatOrcaIds } },
-        select: { id: true, orcaSessionId: true, instanceId: true, hostId: true },
+        select: { id: true, orcaSessionId: true, instanceId: true, hostId: true, botId: true, sharedProjectId: true },
         orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
       })
     : [];
+  const visibleItemChatSessions = itemChatSessions.filter((s) => canSeePrivateSession(access.scope, s) || (!!s.sharedProjectId && access.projectIds.has(s.sharedProjectId)));
   const chatSessionByItem = (bot: { instanceId: string | null; hostId: string } | null, chatOrcaId: string | null): string | null => {
     if (!chatOrcaId) return null;
-    const exact = itemChatSessions.find(
+    const exact = visibleItemChatSessions.find(
       (s) => s.orcaSessionId === chatOrcaId && ((bot?.instanceId && s.instanceId === bot.instanceId) || (bot && s.hostId === bot.hostId)),
     );
-    return (exact ?? itemChatSessions.find((s) => s.orcaSessionId === chatOrcaId))?.id ?? null;
+    return (exact ?? visibleItemChatSessions.find((s) => s.orcaSessionId === chatOrcaId))?.id ?? null;
   };
 
   // 为 BOT_LED 的 oaRuns 预加载关联的 OrcaBotItem（即便状态刚变更也能准确读取）
@@ -546,9 +546,10 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     lastActivityAt: string;
     href: string;
   }[] = [];
-  if (access.scope.botIds.size || access.scope.ownedHostIds.size) {
+  const activeChatVisibility = privateSessionOr(access.scope);
+  if (activeChatVisibility.length) {
     const rawActiveBotChats = await client.orcaSession.findMany({
-      where: { OR: [{ botId: { in: [...access.scope.botIds] } }, { hostId: { in: [...access.scope.ownedHostIds] } }], sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
+      where: { OR: activeChatVisibility, sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
       include: { bot: { select: { id: true, name: true } } },
       orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
       take: 40,
@@ -638,13 +639,20 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       }
     }
     const agentRows = activeAgents as { instanceId: string; orcaSessionId?: string | null; sessionId?: string | null }[];
-    const resolveSessionRow = await buildSessionRowResolver(client, agentRows);
+    const resolveSessionRow = await buildSessionRowResolver(client, agentRows, (row) => canSeePrivateSession(access.scope, row) || (!!row.sharedProjectId && access.projectIds.has(row.sharedProjectId)));
     for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
     const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
     // 折叠态统一走 isFoldedTopicState（closed / archived / inactive，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已折叠都不再计入进行中
     const resolvedRows = resolvedAgentSessionIds.length
-      ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true } })
+      ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true, hostId: true, botId: true, sharedProjectId: true } })
       : [];
+    const visibleResolvedSessionIds = new Set(resolvedRows.filter((r) => canSeePrivateSession(access.scope, r) || (!!r.sharedProjectId && access.projectIds.has(r.sharedProjectId))).map((r) => r.id));
+    for (const a of agentRows) {
+      if (a.sessionId && !visibleResolvedSessionIds.has(a.sessionId)) {
+        a.sessionId = null;
+        a.orcaSessionId = null;
+      }
+    }
     const agentOrcaIds = [...new Set([...resolvedRows.map((r) => r.orcaSessionId), ...agentRows.map((a) => a.orcaSessionId).filter((x): x is string => !!x)])];
     const closedAgentOrcaIds = agentOrcaIds.length
       ? new Set(

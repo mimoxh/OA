@@ -9,6 +9,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
+import { canSeePrivateSession, ownsSessionRow } from "@/lib/orca/ownership";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskCode } from "@/lib/pms/task-project";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
@@ -438,15 +439,14 @@ export async function listOrcaLinksForTask(
     return hidden ? redactBotIdentityText(title, [hidden], { strict: true }) : title;
   };
 
-  // 会话的可见性只看这条会话自己：其所在节点归我、或其所属 Bot（s.botId）我是所有者 / 被授权人、或它已共享到我可见的项目。
+  // 会话的可见性只看这条会话自己：无 Bot 会话所在节点归我、或其所属 Bot（s.botId）我是所有者 / 被授权人、或它已共享到我可见的项目。
   // 关联行 / 运行上的 Bot 是另一回事（可以是别的 Bot），对它的授权绝不能用来打开这条会话
   const sessionVisibility = async (
     s: { id: string; orcaSessionId: string; title: string; state: string; sharedProjectId: string | null; hostId: string; botId: string | null } | null,
   ) => {
     if (!s) return { sessionId: null, sessionTitle: null, sessionState: null, sessionHref: null, sessionShared: false };
     const sharedVisible = !!(s.sharedProjectId && canSeeOaProject(access, s.sharedProjectId));
-    const owned = access.scope.ownedHostIds.has(s.hostId) || canUseBot(access, s.botId);
-    if (owned) {
+    if (canSeePrivateSession(access.scope, s)) {
       return {
         sessionId: s.id,
         sessionTitle: await ownSessionTitle(s),
@@ -535,7 +535,7 @@ export async function listLinkedTasksForSession(
   if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
   const access = await resolveV3Access(client, user);
   const sessionRow = await client.orcaSession.findUnique({ where: { id: session.id }, select: { hostId: true, botId: true } });
-  const isOwner = !!sessionRow && (access.scope.ownedHostIds.has(sessionRow.hostId) || (!!sessionRow.botId && access.scope.ownedBotIds.has(sessionRow.botId)));
+  const isOwner = !!sessionRow && ownsSessionRow(access.scope, sessionRow);
 
   const [links, runs] = await Promise.all([
     client.orcaTaskLink.findMany({

@@ -6,6 +6,7 @@ import { hideSessionHostForNonOwner, mapSessionSummary } from "@/lib/orca/servic
 import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
+import { ownsSessionRow, privateSessionOr } from "@/lib/orca/ownership";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -30,9 +31,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const q = input.q?.trim().slice(0, 120) || "";
   const clauses: Record<string, unknown>[] = [];
   // 可见性 = 自有主机 ∪ 可用 Bot ∪ 成员规则共享项目（结构化并集，无任何全量回退）
-  const visibilityOr: Record<string, unknown>[] = [];
-  if (access.scope.ownedHostIds.size) visibilityOr.push({ hostId: { in: [...access.scope.ownedHostIds] } });
-  if (access.scope.botIds.size) visibilityOr.push({ botId: { in: [...access.scope.botIds] } });
+  const visibilityOr: Record<string, unknown>[] = privateSessionOr(access.scope) as Record<string, unknown>[];
   if (access.projectIds.size) visibilityOr.push({ sharedProjectId: { in: [...access.projectIds] } });
   if (!visibilityOr.length) return { items: [], total: 0, nextCursor: null };
   clauses.push({ OR: visibilityOr });
@@ -175,7 +174,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const lastRow = last ? page[page.length-1] : null;
   const strippedItems = items.map((item, i) => {
     const row = page[i];
-    const owned = (row.hostId && access.scope.ownedHostIds.has(row.hostId)) || (row.botId && access.scope.ownedBotIds.has(row.botId));
+    const owned = ownsSessionRow(access.scope, row);
     // 外部节点 / 主机 / 实例信息只给该节点的接入人（Bot 所有者不等于节点接入人）
     return hideSessionHostForNonOwner(owned ? item : stripMemberSensitive(item), !!row.hostId && access.scope.ownedHostIds.has(row.hostId));
   });

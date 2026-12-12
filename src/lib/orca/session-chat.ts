@@ -48,7 +48,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -79,10 +79,11 @@ import {
   isItemLinkedToTask,
 } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
+import { runSqliteImmediateTx } from "./v3/tx";
 
 /**
  * `orca.session.updated` 的接收人（v5 严格所有权，admin / orca:admin 不构成接收资格）：
- * - 会话所在节点的接入人；
+ * - 无 Bot 会话所在节点的接入人；
  * - 会话所属 Bot（及调用方显式给出的 Bot）的所有者与有效 OrcaBotGrant 被授权人；
  * - 会话已共享到项目时，该项目的成员。
  * 找不到会话（如按工作项 uid / 指令 id 广播）时只按给出的 Bot 计算；两者都没有则无人接收。
@@ -96,7 +97,7 @@ export async function orcaSessionAudienceIds(
     select: { botId: true, sharedProjectId: true, host: { select: { node: { select: { createdById: true } } } } },
   });
   const candidates = new Set<string>();
-  if (session?.host.node.createdById) candidates.add(session.host.node.createdById);
+  if (session?.host.node.createdById && !session.botId) candidates.add(session.host.node.createdById);
   const botIds = [...new Set([session?.botId, input.botId].filter((x): x is string => !!x))];
   if (botIds.length) {
     const bots = await client.orcaBot.findMany({
@@ -215,9 +216,7 @@ export async function sendOrcaSessionMessage(
   if (!session) throw new OrcaPluginError(404, "not_found", "会话不存在");
   {
     const ownership = await loadOwnershipScope(client, user);
-    const owned = ownership.ownedHostIds.has(session.hostId) || (!!session.botId && ownership.ownedBotIds.has(session.botId));
-    const granted = !!session.botId && ownership.botIds.has(session.botId);
-    if (!owned && !granted) {
+    if (!canSeePrivateSession(ownership, session)) {
       await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：尝试在他人会话中发送消息");
       throw new OrcaPluginError(404, "not_found", "会话不存在或无权操作");
     }
@@ -353,7 +352,7 @@ export async function submitBotItemDecision(
   client: DbClient,
   user: OrcaActor,
   input: SubmitBotItemDecisionInput,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<SubmitBotItemDecisionResult> {
   await assertOrcaPluginEnabled(client);
 
@@ -479,49 +478,87 @@ export async function submitBotItemDecision(
     submittedBy: submitterName,
   });
 
-  if (input.via.kind === "task" && !(await canAccessOrcaBot(client, user, input.botId))) {
-    throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+  const wakes: (() => Promise<boolean>)[] = [];
+  await opts.beforeCommit?.();
+  let cmd: Awaited<ReturnType<typeof enqueueOrcaCommand>>;
+  try {
+    cmd = await runSqliteImmediateTx(client, async (tx) => {
+      if (!(await canAccessOrcaBot(tx, user, bot.id))) {
+        throw new OrcaPluginError(
+          403,
+          "forbidden",
+          input.via.kind === "task" ? "无权访问该事项所属的 Bot，不能在任务里拍板" : "无权访问该 Bot，不能提交拍板",
+        );
+      }
+      const freshItem = await tx.orcaBotItem.findUnique({
+        where: { botId_uid: { botId: bot.id, uid: input.itemUid } },
+      });
+      if (!freshItem) throw new OrcaPluginError(404, "not_found", "Bot 工作项不存在");
+      if (itemStatusKey(freshItem.status) !== "needs_you") {
+        throw new OrcaPluginError(409, "question_changed", "该事项已不在待拍板状态，请刷新后查看");
+      }
+      if (freshItem.version !== input.version) {
+        throw new OrcaPluginError(409, "version_conflict", "该事项已更新，请刷新后重试");
+      }
+      const freshDecisionSet = normalizeDecision(freshItem.questionJson) ?? { eventId: null, context: "", questions: [] };
+      const freshEventId = freshDecisionSet.eventId ?? null;
+      if (input.eventId !== undefined && (input.eventId ?? null) !== freshEventId) {
+        throw new OrcaPluginError(409, "question_changed", "该事项的提问已变更，请刷新后重试");
+      }
+      if (input.eventId === undefined && freshEventId !== currentEventId) {
+        throw new OrcaPluginError(409, "question_changed", "该事项的提问已变更，请刷新后重试");
+      }
+      if (input.via.kind === "task" && !(await isItemLinkedToTask(tx, input.via.taskId, bot.id, freshItem))) {
+        throw new OrcaPluginError(404, "not_found", "该 Bot 工作项未关联到此任务");
+      }
+      const created = await enqueueOrcaCommand(tx, {
+        nodeId: bot.host.nodeId,
+        targetInstanceId: target.instanceId,
+        hostId: bot.host.id,
+        projectId: taskProjectId ?? ownerSession?.sharedProjectId ?? null,
+        taskId: input.via.kind === "task" ? input.via.taskId : null,
+        sessionId: ownerSession?.id ?? null,
+        commandType: "bot_item.reply",
+        payload: {
+          transport: "chat",
+          botId: bot.id,
+          botItemUid: freshItem.uid,
+          itemUid: freshItem.uid,
+          itemNumber: freshItem.number ?? null,
+          orcaBotId: bot.orcaBotId,
+          botName: bot.name,
+          chatOrcaSessionId: chatClosed ? null : (chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null),
+          ...(chatClosed ? { chatClosed: true, preferHandoff: true } : {}),
+          questionEventId: freshEventId,
+          expectedVersion: freshItem.version,
+          answerText,
+          repliedByName: submitterName,
+          ...(input.via.kind === "task"
+            ? { taskId: input.via.taskId, ...(input.via.runId ? { runId: input.via.runId } : {}) }
+            : {}),
+        },
+        requestedById: user.id,
+        wakeFetch: opts.wakeFetch,
+        deferWake: (task) => wakes.push(task),
+      });
+      await audit(tx, {
+        entityType: input.via.kind === "task" ? "orca_task_run" : "orca_bot",
+        entityId: input.via.kind === "task" ? input.via.taskId : bot.id,
+        action: "reply_item",
+        detail: `通过 Bot 会话提交拍板：Bot「${bot.name}」Item ${item.number != null ? `#${item.number}` : item.uid}`,
+        userId: user.id,
+      });
+      return created;
+    });
+  } catch (err) {
+    if (err instanceof OrcaPluginError && err.status === 403 && err.code === "forbidden") {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", bot.id, `越权操作被拦截：提交拍板时 Bot 授权已失效（${input.itemUid}）`);
+    }
+    throw err;
   }
-
-  const cmd = await enqueueOrcaCommand(client, {
-    nodeId: bot.host.nodeId,
-    targetInstanceId: target.instanceId,
-    hostId: bot.host.id,
-    projectId: taskProjectId ?? ownerSession?.sharedProjectId ?? null,
-    taskId: input.via.kind === "task" ? input.via.taskId : null,
-    sessionId: ownerSession?.id ?? null,
-    commandType: "bot_item.reply",
-    payload: {
-      transport: "chat",
-      botId: bot.id,
-      botItemUid: item.uid,
-      itemUid: item.uid,
-      itemNumber: item.number ?? null,
-      orcaBotId: bot.orcaBotId,
-      botName: bot.name,
-      chatOrcaSessionId: chatClosed ? null : (chatOrcaSessionId ?? ownerSession?.orcaSessionId ?? null),
-      ...(chatClosed ? { chatClosed: true, preferHandoff: true } : {}),
-      questionEventId: currentEventId,
-      expectedVersion: item.version,
-      answerText,
-      repliedByName: submitterName,
-      ...(input.via.kind === "task"
-        ? { taskId: input.via.taskId, ...(input.via.runId ? { runId: input.via.runId } : {}) }
-        : {}),
-    },
-    requestedById: user.id,
-    wakeFetch: opts.wakeFetch,
-  });
+  for (const wake of wakes) void wake();
 
   const enriched = cmd as typeof cmd & { hostOffline?: boolean; message?: string };
-
-  await audit(client, {
-    entityType: input.via.kind === "task" ? "orca_task_run" : "orca_bot",
-    entityId: input.via.kind === "task" ? input.via.taskId : bot.id,
-    action: "reply_item",
-    detail: `通过 Bot 会话提交拍板：Bot「${bot.name}」Item ${item.number != null ? `#${item.number}` : item.uid}`,
-    userId: user.id,
-  });
 
   if (ownerSession) {
     await publishSessionUpdated(client, ownerSession.id, ownerSession.state, ownerSession.sharedProjectId);

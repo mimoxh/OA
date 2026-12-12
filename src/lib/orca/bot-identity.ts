@@ -403,12 +403,13 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
     : [];
   const sessionHidden = new Map((await loadHiddenBotIdentities(client, viewer, { botIds: sessions.map((s) => s.botId) })).map((h) => [h.botId, h]));
   const hiddenBySession = new Map(sessions.flatMap((s) => (s.botId && sessionHidden.has(s.botId) ? [[s.id, sessionHidden.get(s.botId)!] as const] : [])));
-  // 会话对查看者可见 = 自有主机上的会话，或其 Bot 是查看者可用的 Bot；已删除的会话一律按不可见处理
-  const visibleSessionIds = new Set(sessions.filter((s) => s.host.node.createdById === viewer.id || (!!s.botId && !sessionHidden.has(s.botId))).map((s) => s.id));
   const [task, visibleBots] = await Promise.all([
     taskRows.length ? loadTaskActivityRedaction(client, viewer, { taskIds: taskRows.map((r) => r.entityId), details: taskRows.map((r) => r.detail) }) : null,
-    orcaRows.length ? client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { name: true } }) : [],
+    orcaRows.length ? client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { id: true, name: true } }) : [],
   ]);
+  const accessibleSessionBotIds = new Set(visibleBots.map((b) => b.id));
+  // 会话对查看者可见 = 无 Bot 会话且主机归查看者，或其 Bot 是查看者可用的 Bot；已删除的会话 / Bot 一律按不可见处理
+  const visibleSessionIds = new Set(sessions.filter((s) => (s.botId ? accessibleSessionBotIds.has(s.botId) : s.host.node.createdById === viewer.id)).map((s) => s.id));
   const visible = new Set(visibleBots.map((b) => norm(b.name)));
   const keep = (name: string) => (visible.has(norm(name)) ? name : HIDDEN_ORCA_BOT_NAME);
   const redactOrca = (detail: string) =>

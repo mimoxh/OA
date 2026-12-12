@@ -74,7 +74,7 @@ import {
 } from "./types";
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
-import { accessibleBotWhere, loadOwnershipScope, ownedBotWhere } from "./ownership";
+import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -502,9 +502,7 @@ export async function listSessions(
   const andClauses: Prisma.OrcaSessionWhereInput[] = [];
 
   // 可见性 = 自有主机 ∪ 可用 Bot ∪ 成员规则共享项目（结构化并集）
-  const visOr: Prisma.OrcaSessionWhereInput[] = [];
-  if (access.scope.ownedHostIds.size) visOr.push({ hostId: { in: [...access.scope.ownedHostIds] } });
-  if (access.scope.botIds.size) visOr.push({ botId: { in: [...access.scope.botIds] } });
+  const visOr: Prisma.OrcaSessionWhereInput[] = privateSessionOr(access.scope);
   if (access.projectIds.size) visOr.push({ sharedProjectId: { in: [...access.projectIds] } });
   if (!visOr.length) return { items: [], total: 0 };
   andClauses.push({ OR: visOr });
@@ -601,10 +599,10 @@ export async function getSessionDetail(
   if (!s) throw new OrcaPluginError(404, "not_found", "会话不存在");
 
   const access = await resolveV3Access(client, user);
-  const owned = access.scope.ownedHostIds.has(s.hostId) || (!!s.botId && access.scope.ownedBotIds.has(s.botId));
+  const owned = ownsSessionRow(access.scope, s);
   const canWriteBotSession = !!s.botId && access.scope.botIds.has(s.botId);
   const sharedVisibleToMember = !!s.sharedProjectId && access.projectIds.has(s.sharedProjectId);
-  if (!owned && !sharedVisibleToMember && !canWriteBotSession) {
+  if (!canSeePrivateSession(access.scope, s) && !sharedVisibleToMember) {
     await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：无权读取他人私有 Orca 会话");
     throw new OrcaPluginError(404, "not_found", "会话不存在或无权访问");
   }
@@ -963,7 +961,7 @@ export async function getProjectOrcaSummary(
     const { buildLogicalProjectDetail } = await import("@/lib/orca/v3/projects-view");
     const refIds = bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x);
     for (const refId of [...new Set(refIds)]) {
-      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds });
+      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds, sessionScope: scope });
       if (!detail || detail.setups.length === 0) continue;
       const binding = bindings.find((b) => b.orcaProjectRefId === refId);
       logicalProjects.push({
@@ -1672,7 +1670,7 @@ export async function setSessionSharedProject(
   if (!session) throw new OrcaPluginError(404, "not_found", "会话不存在");
   {
     const ownership = await loadOwnershipScope(client, user);
-    const owned = ownership.ownedHostIds.has(session.hostId) || (!!session.botId && ownership.ownedBotIds.has(session.botId));
+    const owned = ownsSessionRow(ownership, session);
     if (!owned) {
       await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：尝试共享他人 Orca 会话");
       throw new OrcaPluginError(404, "not_found", "会话不存在或无权操作");
@@ -1886,13 +1884,10 @@ export async function searchOrcaForUser(
   const hits: { type: string; group: string; id: string; title: string; subtitle?: string; badge?: string; href: string; icon?: string }[] = [];
   const scope = await loadOwnershipScope(client, user);
   const ownedHostIds = [...scope.ownedHostIds];
-  const botIds = [...scope.botIds];
   const textMatch: Prisma.OrcaSessionWhereInput = { OR: [{ title: { contains: q } }, { lastAsked: { contains: q } }, { lastSaid: { contains: q } }] };
 
   // 私有资产严格按个人归属：仓库只看自己接入的主机；会话只看自有主机 ∪ 可用 Bot（所有者 / 被授权人）。超管、orca:admin 同样适用
-  const privateOr: Prisma.OrcaSessionWhereInput[] = [];
-  if (ownedHostIds.length) privateOr.push({ hostId: { in: ownedHostIds } });
-  if (botIds.length) privateOr.push({ botId: { in: botIds } });
+  const privateOr = privateSessionOr(scope);
   const [repos, ownSessions] = await Promise.all([
     ownedHostIds.length
       ? client.orcaRepo.findMany({

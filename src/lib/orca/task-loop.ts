@@ -55,7 +55,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { assertOrcaItemBotAccess, canAccessOrcaBot, loadOwnershipScope } from "./ownership";
+import { assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession, loadOwnershipScope } from "./ownership";
 import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
@@ -102,12 +102,13 @@ import {
   enqueueBotItemReply,
   staleBotAssignmentError,
 } from "./v3/bot-led";
-import { withOrcaTransaction } from "./v3/tx";
+import { runSqliteImmediateTx } from "./v3/tx";
 import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { itemStatusKey } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
+import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
 const MAX_DOC_CONTENT_CHARS = 20_000;
 const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
@@ -172,15 +173,13 @@ export async function getTaskOrcaRun(
   });
   if (!run) return null;
 
-  // 事项内容跟随「事项所属 Bot」的访问权，而不是任务 / 项目可见性。事件里的 actorBotId 可能是 Worker 或会诊 Bot，
-  // 因此优先取事件 actorBotId，其次取事件 payload 里持久化的 itemBotId，缺失时才回退到运行负责 Bot。
-  const eventItemBotId = (e: (typeof run.events)[number]): string => {
-    const payload = safeJsonObject(e.payloadJson) as Record<string, unknown> | null;
-    return e.actorBotId ?? (typeof payload?.itemBotId === "string" ? payload.itemBotId : null) ?? run.assignedBotId;
-  };
-  const itemEventBotIds = run.workMode === "BOT_LED" ? [...new Set([run.assignedBotId, ...run.events.map(eventItemBotId)])] : [];
-  const hiddenItemBots = itemEventBotIds.length ? await loadHiddenBotsById(client, user, itemEventBotIds) : new Map<string, never>();
-  const itemBotHidden = run.workMode === "BOT_LED" && hiddenItemBots.has(run.assignedBotId);
+  // 事项内容跟随「事件写入时所属 Bot」的访问权，而不是当前运行模式 / 当前负责 Bot；无法可靠归属的历史事件一律按不可见处理。
+  const ownership = await loadOwnershipScope(client, user);
+  const eventPrivacy = classifyRunItemEvents(
+    { workMode: run.workMode, assignedBotId: run.assignedBotId },
+    run.events.map((e) => ({ kind: e.kind, title: e.title, payloadJson: e.payloadJson, actorBotId: e.actorBotId, actorUserId: e.actorUserId })),
+  );
+  const itemBotHidden = run.workMode === "BOT_LED" && !ownership.botIds.has(run.assignedBotId);
 
   const [canApproveOrMerge, canEdit, pendingCommandCount, actorNames] = await Promise.all([
     canApproveOrMergeOrcaTask(client, user, task),
@@ -195,14 +194,14 @@ export async function getTaskOrcaRun(
   ]);
 
   const remotes = parseRemotesJson(run.targetRepo.remotesJson);
-  const events: TaskOrcaEventDTO[] = run.events.map((e) => {
+  const events: TaskOrcaEventDTO[] = run.events.map((e, index) => {
     const payload = safeJsonObject(e.payloadJson) ? (sanitizeOrcaJsonValue(safeJsonObject(e.payloadJson)) as Record<string, unknown>) : null;
-    const privateItemEvent = run.workMode === "BOT_LED" && hiddenItemBots.has(eventItemBotId(e));
+    const privacy = eventPrivacy[index];
+    const privateItemEvent = privacy.itemEvent && (!privacy.botId || !ownership.botIds.has(privacy.botId));
     const handoffNote = e.kind === "status_note" && e.title === BOT_LED_HANDOFF_EVENT_TITLE;
     const itemSyncNote = e.kind === "status_note" && e.title.startsWith(BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX);
-    const decisionEvent = run.workMode === "BOT_LED" && (e.kind === "plan_feedback" || e.kind === "plan_approved");
     const neutralizeContent = privateItemEvent && (handoffNote || itemSyncNote);
-    const neutralizeDecision = privateItemEvent && decisionEvent;
+    const neutralizeDecision = privateItemEvent && privacy.decision;
     return {
       id: e.id,
       kind: e.kind,
@@ -327,8 +326,7 @@ export async function getTaskOrcaRun(
 
   const canDispatch = canEdit && hasOrcaDispatch(user);
   // Major 7 防线：来源会话仅当「自有资产」或「已共享到当前项目」时才可见标题与入口
-  const ownership = await loadOwnershipScope(client, user);
-  const ownedSource = !!run.sourceSession && (ownership.ownedHostIds.has(run.sourceSession.hostId) || (!!run.sourceSession.botId && ownership.ownedBotIds.has(run.sourceSession.botId)));
+  const ownedSource = !!run.sourceSession && canSeePrivateSession(ownership, run.sourceSession);
   const sourceSessionVisible =
     !!run.sourceSession && (ownedSource || run.sourceSession.sharedProjectId === run.projectId);
   // 来源会话经项目共享可见，但其所属私有 Bot 未必可见：标题按该 Bot 的全部名称（当前名 + 更名留痕里的历史名称）脱敏
@@ -427,7 +425,10 @@ export async function getTaskOrcaRun(
   // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id，也拿不到这些 Bot 的会话 id。
   const hiddenBots = await loadHiddenBotIdentities(client, user, {
     // 只收与本次运行实际关联的 Bot（负责 Bot、事件 / 会诊里的 Bot），不拿项目其它挂载 Bot 的名字去改写方案正文
-    botIds: [run.assignedBotId, ...run.events.map((e) => e.actorBotId)],
+    botIds: [run.assignedBotId, ...run.events.flatMap((e) => {
+      const payload = safeJsonObject(e.payloadJson) as Record<string, unknown> | null;
+      return [e.actorBotId, typeof payload?.itemBotId === "string" ? payload.itemBotId : null];
+    })],
   });
   const hiddenBotIds = new Set(hiddenBots.map((h) => h.botId));
   let safeDto = dto;
@@ -744,7 +745,7 @@ export async function dispatchTaskToOrca(
       throw new OrcaPluginError(404, "not_found", "指定的来源 Orca 会话不存在");
     }
     const ssOwnership = await loadOwnershipScope(client, user);
-    const ssOwned = ssOwnership.ownedHostIds.has(ss.hostId) || (!!ss.botId && ssOwnership.ownedBotIds.has(ss.botId));
+    const ssOwned = canSeePrivateSession(ssOwnership, ss);
     if (!ssOwned && ss.sharedProjectId !== task.projectId) {
       await recordOrcaDeniedAudit(
         client,
@@ -815,6 +816,7 @@ export async function dispatchTaskToOrca(
       triggeredById: user.id,
       // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
       ...FRESH_ROUND_ARTIFACT_RESET,
+      questionsJson: "[]",
       ...(executionMode === "PLAN_FIRST" ? { approvedAt: null, approvedById: null, answersJson: null } : {}),
       checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
     },
@@ -833,9 +835,10 @@ export async function dispatchTaskToOrca(
       runId: run.id,
       kind: "status_note",
       title: v.startNow
-        ? `已派单给专职 Bot「${bot.name}」（${executionMode === "PLAN_FIRST" ? "先规划待拍板" : "直接开发提 PR"}）`
-        : `已保存 Orca 研发配置（待触发）`,
+        ? `${DISPATCH_NOW_EVENT_TITLE_PREFIX}${bot.name}」（${executionMode === "PLAN_FIRST" ? "先规划待拍板" : "直接开发提 PR"}）`
+        : `${DISPATCH_CONFIG_EVENT_TITLE_PREFIX}（待触发）`,
       bodyMarkdown: `目标仓库：\`${repo.displayName}\` · 基线分支：\`${baseBranch}\`${acceptanceNotes ? `\n\n**补充验收要求**：${acceptanceNotes}` : ""}`,
+      payloadJson: JSON.stringify({ roundStart: true, workMode }),
       actorUserId: user.id,
       actorBotId: bot.id,
       actorBotName: bot.name,
@@ -1128,7 +1131,7 @@ export async function submitPlanFeedback(
   if (run.workMode === "BOT_LED") {
     const authorizedBotId = run.assignedBotId;
     const wakes: (() => Promise<boolean>)[] = [];
-    const reply = await withOrcaTransaction(client, async (tx) => {
+    const reply = await runSqliteImmediateTx(client, async (tx) => {
       const claimed = await tx.taskOrcaRun.updateMany({
         where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
         data: {
@@ -1150,7 +1153,7 @@ export async function submitPlanFeedback(
           planVersion: run.currentPlanVersion || 1,
           title: `负责人提交方案反馈（针对 v${Math.max(1, run.currentPlanVersion)}）`,
           bodyMarkdown: sanitizeOrcaText(bodyMd),
-          payloadJson: JSON.stringify({ ...cleanAnswers, itemBotId: authorizedBotId }),
+          payloadJson: JSON.stringify({ ...cleanAnswers, itemBotId: authorizedBotId, hasPrivateItemDetail: true }),
           actorUserId: user.id,
         },
       });
@@ -1290,7 +1293,7 @@ export async function approvePlanAndDevelop(
   if (run.workMode === "BOT_LED") {
     const authorizedBotId = run.assignedBotId;
     const wakes: (() => Promise<boolean>)[] = [];
-    const reply = await withOrcaTransaction(client, async (tx) => {
+    const reply = await runSqliteImmediateTx(client, async (tx) => {
       const claimed = await tx.taskOrcaRun.updateMany({
         where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
         data: {
@@ -1318,7 +1321,7 @@ export async function approvePlanAndDevelop(
           planVersion: run.currentPlanVersion || 1,
           title: `已拍板确认方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开发`,
           bodyMarkdown: sanitizeOrcaText(bodyMd),
-          payloadJson: JSON.stringify(cleanAnswers ? { ...cleanAnswers, itemBotId: authorizedBotId } : { itemBotId: authorizedBotId }),
+          payloadJson: JSON.stringify(cleanAnswers ? { ...cleanAnswers, itemBotId: authorizedBotId, hasPrivateItemDetail: true } : { itemBotId: authorizedBotId, hasPrivateItemDetail: true }),
           actorUserId: user.id,
         },
       });
@@ -2633,7 +2636,7 @@ export async function handleTaskCommandComplete(
       },
     });
     await client.taskOrcaEvent.create({
-      data: { runId: run.id, kind: "status_note", title: BOT_LED_HANDOFF_EVENT_TITLE, bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
+      data: { runId: run.id, kind: "status_note", title: BOT_LED_HANDOFF_EVENT_TITLE, bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, payloadJson: JSON.stringify({ itemBotId: run.assignedBotId, hasPrivateItemDetail: true }), actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
     });
     await publishTaskRunEvent(client, task.id, run.projectId, "PLANNING", "已交接给专职 Bot，正在规划/拆解任务");
     return;

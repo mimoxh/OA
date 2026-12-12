@@ -53,6 +53,24 @@ export async function resolveOrcaScope(client: DbClient, user: { id: string }): 
 /** 兼容别名：解析所有权范围 */
 export const loadOwnershipScope = resolveOrcaScope;
 
+/** 私有会话可见性：host 所有权只覆盖无 Bot 会话；Bot 会话只跟随 Bot 访问权。 */
+export function privateSessionOr(scope: OrcaScope): Prisma.OrcaSessionWhereInput[] {
+  const out: Prisma.OrcaSessionWhereInput[] = [];
+  if (scope.ownedHostIds.size) out.push({ hostId: { in: [...scope.ownedHostIds] }, botId: null });
+  if (scope.botIds.size) out.push({ botId: { in: [...scope.botIds] } });
+  return out;
+}
+
+export function canSeePrivateSession(scope: OrcaScope, s: { hostId: string | null; botId: string | null }): boolean {
+  if (s.botId) return scope.botIds.has(s.botId);
+  return !!s.hostId && scope.ownedHostIds.has(s.hostId);
+}
+
+export function ownsSessionRow(scope: OrcaScope, s: { hostId: string | null; botId: string | null }): boolean {
+  if (s.botId) return scope.ownedBotIds.has(s.botId);
+  return !!s.hostId && scope.ownedHostIds.has(s.hostId);
+}
+
 export function ownedNodeWhere(userId: string): Prisma.OrcaBridgeNodeWhereInput {
   return { createdById: userId };
 }
