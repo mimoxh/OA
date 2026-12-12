@@ -46,6 +46,39 @@ export async function loadHiddenOrcaVirtualUsers(
   return new Map(hidden.filter((h) => h.virtualUserId).map((h) => [h.virtualUserId!, h]));
 }
 
+/**
+ * 任务历史里可能出现的全部无权 Bot：动态 / 评论只存名字（「将任务指派给 X」），
+ * 任务改派、Bot 从项目卸载后既查不到当前负责人也查不到项目挂载，因此不能只看当前状态。
+ * 收集范围 = 传入的 Bot id / 虚拟用户 id ∪ 该任务及子任务历史 run（主责 / 会诊 / 事件）涉及的 Bot
+ * ∪ 名称出现在给定文案里的任意无权 Bot（含已改派、已卸载的）。
+ */
+export async function loadHiddenBotsForTaskHistory(
+  client: DbClient,
+  viewer: { id: string },
+  input: { taskIds: readonly string[]; userIds?: readonly (string | null | undefined)[]; botIds?: readonly (string | null | undefined)[]; texts: readonly (string | null | undefined)[] },
+): Promise<HiddenBotIdentity[]> {
+  const taskIds = [...new Set(input.taskIds.filter(Boolean))];
+  const runs = taskIds.length
+    ? await client.taskOrcaRun.findMany({
+        where: { taskId: { in: taskIds } },
+        select: { assignedBotId: true, events: { select: { actorBotId: true } } },
+      })
+    : [];
+  const runBotIds = runs.flatMap((r) => [r.assignedBotId, ...r.events.map((e) => e.actorBotId)]);
+  const direct = await loadHiddenBotIdentities(client, viewer, { botIds: [...(input.botIds ?? []), ...runBotIds], userIds: input.userIds });
+  const texts = input.texts.filter((x): x is string => !!x);
+  if (!texts.length) return direct;
+  const seen = new Set(direct.map((h) => h.botId));
+  const others = await client.orcaBot.findMany({
+    where: { AND: [{ NOT: accessibleBotWhere(viewer.id) }, ...(seen.size ? [{ id: { notIn: [...seen] } }] : [])] },
+    select: { id: true, name: true, virtualUser: { select: { userId: true } } },
+  });
+  const named = others
+    .filter((b) => b.name.trim().length >= 2 && b.name !== HIDDEN_ORCA_BOT_NAME && texts.some((t) => t.includes(b.name)))
+    .map((b) => ({ botId: b.id, name: b.name, virtualUserId: b.virtualUser?.userId ?? null }));
+  return [...direct, ...named];
+}
+
 /** 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除 */
 export function redactBotIdentityText(text: string, hidden: readonly HiddenBotIdentity[]): string {
   let out = text;

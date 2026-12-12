@@ -48,7 +48,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotAccess } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotAccess, canAccessOrcaBot } from "./ownership";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -305,7 +305,8 @@ export type SubmitBotItemDecisionInput = {
 
 export type SubmitBotItemDecisionResult = {
   commandId: string;
-  botId: string;
+  /** 任务入口的拍板人未必有权访问该 Bot：无权时 botId / sessionId 一律为 null */
+  botId: string | null;
   itemUid: string;
   itemNumber: number | null;
   sessionId: string | null;
@@ -495,12 +496,14 @@ export async function submitBotItemDecision(
     await publishSessionUpdated(client, ownerSession.id, ownerSession.state, ownerSession.sharedProjectId);
   }
 
+  // 任务入口按任务角色放行拍板，不代表拍板人有权看到 Bot：响应里不回传无权 Bot / 其会话的标识
+  const botVisible = input.via.kind === "admin" || (await canAccessOrcaBot(client, user, bot.id));
   return {
     commandId: cmd.id,
-    botId: bot.id,
+    botId: botVisible ? bot.id : null,
     itemUid: item.uid,
     itemNumber: item.number,
-    sessionId: ownerSession?.id ?? null,
+    sessionId: botVisible ? ownerSession?.id ?? null : null,
     queued: true,
     hostOffline: enriched.hostOffline,
     message: enriched.message,
@@ -556,7 +559,7 @@ export async function replyOrcaBotItem(
     );
     return {
       commandId: res.commandId,
-      botId: res.botId,
+      botId: v.botId,
       itemNumber: res.itemNumber ?? v.itemNumber ?? 0,
       itemUid: res.itemUid,
       sessionId: res.sessionId,
@@ -603,7 +606,7 @@ export async function replyOrcaBotItem(
   );
   return {
     commandId: res.commandId,
-    botId: res.botId,
+    botId: v.botId,
     itemNumber: res.itemNumber ?? v.itemNumber ?? 0,
     itemUid: res.itemUid,
     sessionId: res.sessionId,

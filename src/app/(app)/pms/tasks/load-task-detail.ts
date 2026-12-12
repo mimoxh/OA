@@ -11,7 +11,7 @@ import { hasAnyOrcaTaskPermission, hasOrcaAdmin, isOrcaPluginEnabled } from "@/l
 import { getTaskOrcaRun } from "@/lib/orca/task-loop";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactBotIdentityText } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenBotsForTaskHistory, redactBotIdentityText } from "@/lib/orca/bot-identity";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
 const person = { select: { name: true, avatarColor: true } } as const;
@@ -45,18 +45,14 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     listTaskAttachments(db, user, t.id, { scope: "ATTACHMENT" }),
   ]);
 
-  // 他人私有 Orca Bot（负责人 / 评论作者 / 动态里的名字）对无权查看者统一脱敏为通用占位
-  const hiddenUsers = await loadHiddenOrcaVirtualUsers(db, user, [
-    t.assigneeId,
-    ...t.subtasks.map((s) => s.assigneeId),
-    ...comments.map((c) => c.authorId),
-    ...activity.map((a) => a.userId),
-    // 「将任务指派给 X」类动态只存名字：按项目已挂载 Bot 一并擦除
-    ...(t.projectId
-      ? (await db.projectOrcaBot.findMany({ where: { projectId: t.projectId }, select: { bot: { select: { virtualUser: { select: { userId: true } } } } } })).map((pb) => pb.bot.virtualUser?.userId)
-      : []),
-  ]);
-  const hiddenList = [...hiddenUsers.values()];
+  // 他人私有 Orca Bot（负责人 / 评论作者 / 动态里的名字）对无权查看者统一脱敏为通用占位。
+  // 动态只存名字，任务改派、Bot 卸载后仍要擦除：按任务全部历史（动态 / 评论文案、历史 run）收集，不依赖当前负责人或项目挂载。
+  const hiddenList = await loadHiddenBotsForTaskHistory(db, user, {
+    taskIds: [t.id, ...t.subtasks.map((s) => s.id)],
+    userIds: [t.assigneeId, ...t.subtasks.map((s) => s.assigneeId), ...comments.map((c) => c.authorId), ...activity.map((a) => a.userId)],
+    texts: [...comments.map((c) => c.content), ...activity.map((a) => a.detail)],
+  });
+  const hiddenUsers = new Map(hiddenList.filter((h) => h.virtualUserId).map((h) => [h.virtualUserId!, h]));
   const maskId = <T extends string | null>(id: T): T => (id && hiddenUsers.has(id) ? (HIDDEN_ORCA_ASSIGNEE_ID as T) : id);
   const maskPerson = <P extends { name: string; avatarColor: string } | null>(id: string | null, p: P): P => (p && id && hiddenUsers.has(id) ? ({ ...p, name: HIDDEN_ORCA_BOT_NAME } as P) : p);
 

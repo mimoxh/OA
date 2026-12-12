@@ -6,7 +6,7 @@ import { Bot, Play } from "lucide-react";
 import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import { TaskOrcaConfigBar, defaultOrcaDraftConfig } from "@/components/orca/task-orca-assign-bar";
-import { keepSelectableBotId } from "@/lib/orca/dispatch-options-live";
+import { resolveDispatchBotId } from "@/lib/orca/dispatch-options-live";
 import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
@@ -26,15 +26,16 @@ export function CockpitDispatchForm({
   const primaryBot = dispatchOptions.bots.find((b) => b.isPrimary) ?? dispatchOptions.bots[0];
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [pickedBotId, setDBotId] = useState(primaryBot?.id ?? "");
-  // 选中的 Bot 被撤权（不在候选里）时清空选中态，绝不带着已撤权 Bot 提交
-  const dBotId = keepSelectableBotId(dispatchOptions, pickedBotId, "");
+  // 选中的 Bot 被撤权（不在候选里）时同步切到剩余可用 Bot，绝不带着已撤权 Bot 提交，也不让 <select> 与状态失步
+  const dBotId = resolveDispatchBotId(dispatchOptions, pickedBotId);
   const [config, setConfig] = useState(() => defaultOrcaDraftConfig(dispatchOptions));
   const selectedBot = dispatchOptions.bots.find((b) => b.id === dBotId) ?? null;
+  const canSubmit = !!dBotId && !!config.targetRepoId;
 
   if (!dispatchOptions.canDispatch || !dispatchOptions.bots.length) return null;
 
   const submitDispatch = () => {
-    if (!config.targetRepoId || !dBotId) return;
+    if (!canSubmit) return;
     void execAction(
       () =>
         dispatchTaskToOrcaAction({
@@ -86,6 +87,7 @@ export function CockpitDispatchForm({
         <div className="mt-3 space-y-3 border-t border-line pt-3">
           <Field label="交给哪个 Bot" required>
             <Select value={dBotId} onChange={(e) => setDBotId(e.target.value)} data-orca-cockpit-bot>
+              {!dBotId && <option value="">请选择 Bot</option>}
               {dispatchOptions.bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   Orca · {b.name}（{BOT_ROLE_META[b.roleTag].label}
@@ -105,7 +107,7 @@ export function CockpitDispatchForm({
             <Button size="sm" onClick={() => setDispatchOpen(false)}>
               取消
             </Button>
-            <Button size="sm" variant="primary" loading={pending} onClick={submitDispatch} data-orca-cockpit-confirm-dispatch>
+            <Button size="sm" variant="primary" loading={pending} disabled={!canSubmit} onClick={submitDispatch} data-orca-cockpit-confirm-dispatch>
               启动 Orca 研发
             </Button>
           </div>

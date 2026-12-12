@@ -19,3 +19,13 @@ export function removeRevokedBotFromDispatchOptions(
 export function keepSelectableBotId<T extends string | null>(options: ProjectOrcaDispatchOptionsDTO | null, selected: T, empty: T): T {
   return selected && options?.bots.some((b) => b.id === selected) ? selected : empty;
 }
+
+/**
+ * 派单表单实际选中的 Bot：所选 Bot 仍在候选里则保留；被撤权 / 卸载后同步切到剩余的主责（否则第一个）Bot，
+ * 没有任何候选时为空串。<select> 的值、提交用的 botId 与按钮可用性都只认这个返回值。
+ */
+export function resolveDispatchBotId(options: ProjectOrcaDispatchOptionsDTO | null, picked: string | null): string {
+  const bots = options?.bots ?? [];
+  if (picked && bots.some((b) => b.id === picked)) return picked;
+  return (bots.find((b) => b.isPrimary) ?? bots[0])?.id ?? "";
+}

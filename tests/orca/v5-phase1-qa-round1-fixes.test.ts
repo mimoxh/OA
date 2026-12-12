@@ -19,11 +19,12 @@ import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "
 import { dispatchTaskToOrca, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun } from "@/lib/orca/task-loop";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
 import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
-import { keepSelectableBotId, removeRevokedBotFromDispatchOptions } from "@/lib/orca/dispatch-options-live";
+import { keepSelectableBotId, removeRevokedBotFromDispatchOptions, resolveDispatchBotId } from "@/lib/orca/dispatch-options-live";
 import { queryRows } from "@/lib/base/server/service";
 import type { BaseContext } from "@/lib/base/server/source";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
@@ -805,7 +806,143 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     assert.match(cockpitSrc, /const dispatchOptions = useLiveOrcaDispatchOptions\(initialDispatchOptions\)/);
     assert.match(cockpitSrc, /keepSelectableBotId\(dispatchOptions, pickedConsultBotId, null\)/);
     const formSrc = readFileSync(new URL("../../src/components/orca/cockpit/dispatch-form.tsx", import.meta.url), "utf8");
-    assert.match(formSrc, /keepSelectableBotId\(dispatchOptions, pickedBotId, ""\)/);
+    assert.match(formSrc, /resolveDispatchBotId\(dispatchOptions, pickedBotId\)/);
+  });
+
+  // ── Round 4：v3 会话列表、任务拍板响应、改派 + 卸载后的历史文案、派单表单选中态 ──
+
+  it("R4-1 listV3Sessions 对无权者置空共享会话的私有 Bot id / 名称，按无权 botId 过滤返回空", async () => {
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    await db.orcaSession.update({ where: { id: ids.sessionA }, data: { sharedProjectId: ids.project, sharedAt: new Date(), sharedById: ids.owner } });
+    try {
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const list = await listV3Sessions(db, actor, {});
+        const row = list.items.find((s) => s.id === ids.sessionA);
+        assert.ok(row, `${label} 列表仍含共享会话`);
+        assert.equal(row.botId, null);
+        assert.equal(row.botName, null);
+        assert.equal(row.item, null);
+        assertNoBotLeak(list, `${label} v3 会话列表`);
+        assertNoBotLeak(await listV3Sessions(db, actor, { q: "主会话" }), `${label} v3 会话搜索`);
+        assert.deepEqual(await listV3Sessions(db, actor, { botId: ids.botA }), { items: [], total: 0, nextCursor: null }, `${label} 按无权 Bot 过滤视同无结果`);
+      }
+
+      const ownerList = await listV3Sessions(db, ownerActor(), { botId: ids.botA });
+      const ownerRow = ownerList.items.find((s) => s.id === ids.sessionA);
+      assert.equal(ownerRow?.botId, ids.botA, "所有者按 Bot 过滤可见");
+      assert.equal(ownerRow?.botName, "AlphaBot");
+
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+      try {
+        const granted = await listV3Sessions(db, memberActor(), { botId: ids.botA });
+        assert.equal(granted.items.find((s) => s.id === ids.sessionA)?.botName, "AlphaBot", "授权后成员看到会话所属 Bot");
+      } finally {
+        await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+      }
+      assert.equal((await listV3Sessions(db, memberActor(), { botId: ids.botA })).total, 0, "撤权后按该 Bot 过滤立即为空");
+      assert.equal((await listV3Sessions(db, memberActor(), {})).items.find((s) => s.id === ids.sessionA)?.botId, null, "撤权后立即置空");
+    } finally {
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("R4-2 任务入口拍板成功，但无权拍板人的响应不含私有 botId / sessionId；所有者仍拿到", async () => {
+    const { task, runId } = await createOwnerDispatchedTask("QA R4 任务拍板响应脱敏");
+    const itemBefore = await db.orcaBotItem.findUniqueOrThrow({ where: { botId_uid: { botId: ids.botA, uid: ids.itemA } } });
+    await db.orcaBotItem.update({ where: { id: itemBefore.id }, data: { chatOrcaId: "home-bot-alpha" } });
+    try {
+      const input = { botId: ids.botA, itemUid: ids.itemA, version: itemBefore.version, picks: {}, note: "按任务角色拍板", via: { kind: "task" as const, taskId: task.id, runId } };
+      const res = await submitBotItemDecision(db, strangerActor(), input);
+      assert.ok(res.commandId, "无 Bot 授权的项目管理者仍可经任务拍板");
+      assert.equal(res.queued, true);
+      assert.equal(res.botId, null);
+      assert.equal(res.sessionId, null);
+      assertNoBotLeak(res, "任务拍板响应");
+      assert.equal(JSON.stringify(res).includes(ids.sessionA), false, "任务拍板响应不得含私有 Bot 会话 id");
+      const cmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId } });
+      assert.equal(cmd.sessionId, ids.sessionA, "指令仍投递到 Bot 原会话");
+
+      const ownerRes = await submitBotItemDecision(db, ownerActor(), input);
+      assert.equal(ownerRes.botId, ids.botA);
+      assert.equal(ownerRes.sessionId, ids.sessionA);
+    } finally {
+      await db.orcaBotItem.update({ where: { id: itemBefore.id }, data: { chatOrcaId: itemBefore.chatOrcaId } });
+    }
+  });
+
+  it("R4-3 任务改派且 Bot 从项目卸载后，任务详情的历史动态 / 评论对无权者仍零泄露私有 Bot 名称", async () => {
+    const vuId = await botVirtualUserId();
+    const owner = { ...ownerActor(), name: "owner" };
+    const task = await createProjectTask(ownerActor(), "QA R4 改派卸载历史脱敏");
+    await pms.updateTask(db, owner, task.id, { assigneeId: vuId });
+    await pms.updateTask(db, owner, task.id, { assigneeId: ids.member });
+    await db.auditLog.create({ data: { entityType: "task", entityId: task.id, action: "update", detail: "将任务指派给 AlphaBot", userId: ids.owner } });
+    await db.auditLog.create({ data: { entityType: "task", entityId: task.id, action: "update", detail: "负责人由 AlphaBot 改为 member", userId: ids.owner } });
+    await db.comment.create({ data: { targetType: "task", targetId: task.id, authorId: ids.owner, content: "之前交给 AlphaBot 做过一版" } });
+    const mount = await db.projectOrcaBot.findFirstOrThrow({ where: { projectId: ids.project, botId: ids.botA } });
+    await db.projectOrcaBot.delete({ where: { id: mount.id } });
+    const viewer = (actor: OrcaActor) => ({ ...actor }) as unknown as CurrentUser;
+    try {
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const detail = await loadTaskDetail(viewer(actor), task.id);
+        assert.ok(detail, `${label} 仍可查看任务`);
+        assert.equal(detail.task.assigneeId, ids.member, "当前负责人是真人，原样返回");
+        assert.equal(detail.task.activity.some((a) => a.detail === "将任务指派给 Orca Bot"), true, "历史指派动态保留、Bot 名称换成占位");
+        assert.equal(detail.task.activity.some((a) => a.detail === "负责人由 Orca Bot 改为 member"), true);
+        assert.equal(detail.task.comments.some((c) => c.content === "之前交给 Orca Bot 做过一版"), true);
+        assertNoIdentityLeak(detail, vuId, `${label} 改派 + 卸载后的任务详情`);
+      }
+      const ownerDetail = await loadTaskDetail(viewer(ownerActor()), task.id);
+      assert.equal(ownerDetail?.task.activity.some((a) => a.detail === "将任务指派给 AlphaBot"), true, "所有者看到真实历史");
+
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+      try {
+        const granted = await loadTaskDetail(viewer(memberActor()), task.id);
+        assert.equal(granted?.task.activity.some((a) => a.detail === "将任务指派给 AlphaBot"), true, "授权后成员看到真实历史");
+      } finally {
+        await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+      }
+      assertNoIdentityLeak(await loadTaskDetail(viewer(memberActor()), task.id), vuId, "撤权后的任务详情");
+    } finally {
+      await db.projectOrcaBot.create({ data: { id: mount.id, projectId: mount.projectId, botId: mount.botId, isPrimary: mount.isPrimary, createdById: mount.createdById } });
+    }
+  });
+
+  it("R4-4 派单表单：被选 Bot 撤权后选中态同步切到剩余 Bot，无候选时为空且提交禁用", async () => {
+    await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+    let granted: Awaited<ReturnType<typeof getProjectOrcaDispatchOptions>>;
+    try {
+      granted = await getProjectOrcaDispatchOptions(db, memberActor(), ids.project);
+    } finally {
+      await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+    }
+    const alpha = granted.bots.find((b) => b.id === ids.botA);
+    assert.ok(alpha);
+    const other = { ...alpha, id: "bot-other", name: "OtherBot", virtualUserId: "vu-other", isPrimary: false };
+    const third = { ...other, id: "bot-third", name: "ThirdBot", virtualUserId: "vu-third", isPrimary: true };
+    const two = { ...granted, bots: [alpha, other] };
+
+    assert.equal(resolveDispatchBotId(two, ids.botA), ids.botA, "仍在候选里的选中 Bot 保留");
+    assert.equal(resolveDispatchBotId(two, "bot-other"), "bot-other");
+    const afterRevoke = removeRevokedBotFromDispatchOptions(two, ids.botA);
+    assert.equal(resolveDispatchBotId(afterRevoke, ids.botA), "bot-other", "被选 Bot 撤权后受控状态同步切到剩余 Bot，与 <select> 显示一致");
+    assert.equal(resolveDispatchBotId(removeRevokedBotFromDispatchOptions({ ...granted, bots: [alpha, other, third] }, ids.botA), ids.botA), "bot-third", "剩余候选优先主责 Bot");
+    assert.equal(resolveDispatchBotId(removeRevokedBotFromDispatchOptions(granted, ids.botA), ids.botA), "", "无剩余候选时为空");
+    assert.equal(resolveDispatchBotId(null, ids.botA), "");
+    assert.equal(resolveDispatchBotId(two, ""), ids.botA, "未选择时落到主责 Bot");
+
+    const formSrc = readFileSync(new URL("../../src/components/orca/cockpit/dispatch-form.tsx", import.meta.url), "utf8");
+    assert.match(formSrc, /const dBotId = resolveDispatchBotId\(dispatchOptions, pickedBotId\)/, "<select> 值与提交 botId 同源");
+    assert.match(formSrc, /<Select value=\{dBotId\}/);
+    assert.match(formSrc, /assignedBotId: dBotId/);
+    assert.match(formSrc, /const canSubmit = !!dBotId && !!config\.targetRepoId/);
+    assert.match(formSrc, /if \(!canSubmit\) return;/);
+    assert.match(formSrc, /disabled=\{!canSubmit\} onClick=\{submitDispatch\}/, "不可提交时按钮禁用，绝不出现启用按钮点击无请求");
+    assert.match(formSrc, /\{!dBotId && <option value="">请选择 Bot<\/option>\}/, "无选中 Bot 时渲染受控空选项");
+    assert.equal(formSrc.includes("keepSelectableBotId"), false);
   });
 });
 
