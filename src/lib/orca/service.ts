@@ -397,6 +397,22 @@ export async function listAccessibleBoundProjects(
 
 // ── 会话列表与详情（严格隐私隔离） ──
 
+const SESSION_HOST_KEYS = ["nodeId", "hostId", "hostName", "hostPlatform", "instanceId", "instanceName"] as const;
+
+/**
+ * 会话所在的外部节点 / 主机元数据只给该节点的接入人（ownedHostIds）。
+ * 会话经项目共享或 Bot 授权可读时，项目成员、Bot 被授权人与非所有者超管拿到的 DTO 里这些字段一律置空，hostOnline 不带出，sessionKey 换成 OA 会话 id。
+ */
+export function hideSessionHostForNonOwner<T extends object>(dto: T, ownsHost: boolean): T {
+  if (ownsHost) return dto;
+  const out = { ...dto } as Record<string, unknown>;
+  for (const key of SESSION_HOST_KEYS) if (key in out) out[key] = null;
+  // sessionKey = `<hostKey>:<orcaSessionId>`，hostKey 里带节点 id：非接入人只拿 OA 会话 id
+  if ("sessionKey" in out) out.sessionKey = typeof out.id === "string" ? out.id : "";
+  delete out.hostOnline;
+  return out as T;
+}
+
 export function mapSessionSummary(s: {
   id: string;
   sessionKey: string;
@@ -493,7 +509,11 @@ export async function listSessions(
     andClauses.push({ botId: filters.botId });
   }
   if (filters.repoId) andClauses.push({ repoId: filters.repoId });
-  if (filters.hostId) andClauses.push({ hostId: filters.hostId });
+  if (filters.hostId) {
+    // 按他人主机过滤视同无结果，不构成存在性探针
+    if (!access.scope.ownedHostIds.has(filters.hostId)) return { items: [], total: 0 };
+    andClauses.push({ hostId: filters.hostId });
+  }
   if (filters.kind && ["bot_chat", "workspace_agent", "worker_dispatch"].includes(filters.kind)) {
     andClauses.push({ sessionKind: filters.kind });
   }
@@ -534,9 +554,12 @@ export async function listSessions(
   const listBotNameHistory = await loadBotNameHistory(client, rows.filter((s) => !!s.botId && !access.scope.botIds.has(s.botId)).map((s) => s.botId));
   return {
     items: rows.map((s) =>
-      s.botId && !access.scope.botIds.has(s.botId)
-        ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: listBotNameHistory.get(s.botId) ?? [] }], { strict: true })
-        : mapSessionSummary(s),
+      hideSessionHostForNonOwner(
+        s.botId && !access.scope.botIds.has(s.botId)
+          ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: listBotNameHistory.get(s.botId) ?? [] }], { strict: true })
+          : mapSessionSummary(s),
+        access.scope.ownedHostIds.has(s.hostId),
+      ),
     ),
     total,
   };
@@ -799,8 +822,10 @@ export async function getSessionDetail(
   const botHidden = hiddenBots.length > 0;
   const own = <T,>(v: T): T => redactBotIdentityDeep(v, hiddenBots, { strict: true });
 
+  // 外部节点 / 主机信息（hostId / hostName / hostOnline）只给该节点的接入人
+  const ownsHost = access.scope.ownedHostIds.has(s.hostId);
   return {
-    ...own(mapSessionSummary(s)),
+    ...hideSessionHostForNonOwner(own(mapSessionSummary(s)), ownsHost),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
     ...(botHidden ? { botId: null, botName: null } : {}),
     entries: own(mappedEntries),
@@ -810,7 +835,7 @@ export async function getSessionDetail(
     breadcrumb: botHidden ? own(breadcrumb.filter((c) => c.type !== "bot" && c.type !== "item")) : breadcrumb,
     outbox: own(outbox),
     canReply: (owned || canWriteBotSession) && !isHardClosedChatState(s.state),
-    hostOnline,
+    ...(ownsHost ? { hostOnline } : {}),
     pendingCommand: pendingCmd
       ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingStatusText, createdAt: pendingCmd.createdAt.toISOString() }
       : null,
@@ -1034,7 +1059,8 @@ export async function getProjectOrcaSummary(
       bot: projectBotForMember(pb.bot),
     })),
     sharedSessions: sharedSessions.map((s) => {
-      const dto = mapSessionSummary(s);
+      // 外部节点 / 主机信息只给该节点的接入人
+      const dto = hideSessionHostForNonOwner(mapSessionSummary(s), scope.ownedHostIds.has(s.hostId));
       if (!dto.botId || scope.botIds.has(dto.botId)) return dto;
       // 无权查看该会话所属的私有 Bot：id / 名称置空，标题与摘要里它自己的名字（任意长度）一并换成通用占位
       return redactBotIdentityDeep({ ...dto, botId: null, botName: null }, [{ botId: dto.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: sharedBotNameHistory.get(dto.botId) ?? [] }], { strict: true });
@@ -1702,7 +1728,7 @@ export function buildSessionExportMarkdown(detail: SessionDetailDTO): string {
   lines.push("## 会话元信息");
   lines.push("");
   lines.push(`- **会话类型**：${SESSION_KIND_LABELS[detail.sessionKind] ?? detail.sessionKind}`);
-  lines.push(`- **主机环境**：${detail.hostName}`);
+  if (detail.hostName) lines.push(`- **主机环境**：${detail.hostName}`);
   if (detail.repoName) lines.push(`- **关联仓库**：${detail.repoName}${detail.branch ? `（分支 \`${detail.branch}\`）` : ""}`);
   if (detail.botName) lines.push(`- **专职 Bot**：${detail.botName}`);
   if (detail.agent) lines.push(`- **执行基座**：\`${detail.agent}\``);

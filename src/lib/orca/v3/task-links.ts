@@ -436,19 +436,20 @@ export async function listOrcaLinksForTask(
     return hidden ? redactBotIdentityText(title, [hidden], { strict: true }) : title;
   };
 
+  // 会话的可见性只看这条会话自己：其所在节点归我、或其所属 Bot（s.botId）我是所有者 / 被授权人、或它已共享到我可见的项目。
+  // 关联行 / 运行上的 Bot 是另一回事（可以是别的 Bot），对它的授权绝不能用来打开这条会话
   const sessionVisibility = async (
-    botId: string | null,
     s: { id: string; orcaSessionId: string; title: string; state: string; sharedProjectId: string | null; hostId: string; botId: string | null } | null,
   ) => {
     if (!s) return { sessionId: null, sessionTitle: null, sessionState: null, sessionHref: null, sessionShared: false };
     const sharedVisible = !!(s.sharedProjectId && canSeeOaProject(access, s.sharedProjectId));
-    const owned = access.scope.ownedHostIds.has(s.hostId) || (!!s.botId && access.scope.ownedBotIds.has(s.botId)) || (!!botId && access.scope.botIds.has(botId));
+    const owned = access.scope.ownedHostIds.has(s.hostId) || canUseBot(access, s.botId);
     if (owned) {
       return {
         sessionId: s.id,
         sessionTitle: await ownSessionTitle(s),
         sessionState: s.state,
-        sessionHref: botId && canUseBot(access, botId) ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+        sessionHref: s.botId && canUseBot(access, s.botId) ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
         sessionShared: !!s.sharedProjectId,
       };
     }
@@ -476,7 +477,7 @@ export async function listOrcaLinksForTask(
       (l.botId && l.session?.orcaSessionId ? itemByBotChat.get(`${l.botId}|${l.session.orcaSessionId}`) : null) ??
       null;
     if (resolvedItem) seenItems.add(`${resolvedItem.botId}|${resolvedItem.uid}`);
-    const sv = await sessionVisibility(l.botId, l.session);
+    const sv = await sessionVisibility(l.session);
     out.push({
       id: l.id,
       source: l.source as OrcaTaskLinkSource,
@@ -506,7 +507,7 @@ export async function listOrcaLinksForTask(
     const dupSession = !!(runSession && seenSessions.has(runSession.id));
     const dupItem = !!(runItem && seenItems.has(`${runItem.botId}|${runItem.uid}`));
     if (!dupSession && !dupItem) {
-      const sv = await sessionVisibility(run.assignedBotId, runSession);
+      const sv = await sessionVisibility(runSession);
       out.push({
         id: `run:${run.id}`,
         source: "run",

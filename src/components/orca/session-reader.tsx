@@ -950,10 +950,12 @@ export function SessionReader({
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-ink-3">
               <StatusBadge map={SESSION_STATE_META} value={detail.state} />
               <span>{SESSION_KIND_LABELS[detail.sessionKind] ?? detail.sessionKind}</span>
-              <span className="inline-flex items-center gap-1">
-                <Server className="size-3 text-ink-4" />
-                {detail.hostName}
-              </span>
+              {detail.hostName && (
+                <span className="inline-flex items-center gap-1">
+                  <Server className="size-3 text-ink-4" />
+                  {detail.hostName}
+                </span>
+              )}
               {detail.botName && (
                 <span className="inline-flex items-center gap-1">
                   <Bot className="size-3 text-ink-4" />

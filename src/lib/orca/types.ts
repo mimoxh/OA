@@ -493,8 +493,9 @@ export type SessionSummaryDTO = {
   sessionKey: string;
   orcaSessionId: string;
   sessionKind: string;
-  hostId: string;
-  hostName: string;
+  /** 会话所在节点 / 主机只对该节点的接入人给出；其余查看者（项目成员、Bot 被授权人、非所有者超管）为 null */
+  hostId: string | null;
+  hostName: string | null;
   botId: string | null;
   botName: string | null;
   repoId: string | null;

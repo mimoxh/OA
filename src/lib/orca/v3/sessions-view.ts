@@ -2,7 +2,7 @@ import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleOaProject, canSeeOaProject, cleanRequired, RESTRICTED_OA_PROJECT, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { mmddHm } from "@/lib/orca/v3/view-helpers";
-import { mapSessionSummary } from "@/lib/orca/service";
+import { hideSessionHostForNonOwner, mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
@@ -59,6 +59,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   }
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });
+  // 按他人主机 / 实例过滤视同无结果，不构成存在性探针
+  if ((input.hostId && !access.scope.ownedHostIds.has(input.hostId)) || (input.instanceId && !access.scope.ownedInstanceIds.has(input.instanceId))) return { items: [], total: 0, nextCursor: null };
   if (input.hostId) clauses.push({ hostId: input.hostId });
   if (input.instanceId) clauses.push({ instanceId: input.instanceId });
   if (input.kind && ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(input.kind)) clauses.push({ sessionKind: input.kind });
@@ -174,7 +176,8 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const strippedItems = items.map((item, i) => {
     const row = page[i];
     const owned = (row.hostId && access.scope.ownedHostIds.has(row.hostId)) || (row.botId && access.scope.ownedBotIds.has(row.botId));
-    return owned ? item : stripMemberSensitive(item);
+    // 外部节点 / 主机 / 实例信息只给该节点的接入人（Bot 所有者不等于节点接入人）
+    return hideSessionHostForNonOwner(owned ? item : stripMemberSensitive(item), !!row.hostId && access.scope.ownedHostIds.has(row.hostId));
   });
   return { items: strippedItems, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
 }

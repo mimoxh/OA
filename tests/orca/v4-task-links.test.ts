@@ -296,7 +296,11 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     // v5 适配：未共享会话对非所有者 404 —— 先共享到 visibleProject，orca:admin 项目成员经成员规则可读详情
     await db.orcaSession.update({ where: { id: createdSession.id }, data: { sharedProjectId: ctx.visibleProject.id, sharedAt: new Date() } });
     const sessDetail = await getSessionDetail(db, ctx.orcaOnlyAdmin, createdSession.id);
-    assert.equal(typeof sessDetail.hostOnline, "boolean");
+    // v5 R11：主机在线态 / 主机信息只给节点接入人，共享项目成员（含 orca:admin）拿不到
+    assert.equal("hostOnline" in sessDetail, false);
+    assert.equal(sessDetail.hostId, null);
+    assert.equal(sessDetail.hostName, null);
+    assert.equal(typeof (await getSessionDetail(db, ctx.superAdmin, createdSession.id)).hostOnline, "boolean");
     assert.ok(Array.isArray(sessDetail.items));
     assert.deepEqual((sessDetail.linkedTasks ?? []).map((t) => t.id).sort(), [ctx.task1.id, ctx.task2.id].sort());
     assert.deepEqual((sessDetail.taskRefs ?? []).map((r) => r.code), [`${ctx.pubCode}-11`], "taskRefs 仅命中当前用户可见的真实任务，过滤 UTF-8 与无权私有任务");

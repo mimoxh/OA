@@ -7,7 +7,7 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
-import { accessibleBotWhere } from "./ownership";
+import { accessibleBotWhere, isBotOwner } from "./ownership";
 
 /** 无权查看的 Orca 虚拟负责人对外统一显示名 */
 export const HIDDEN_ORCA_BOT_NAME = "Orca Bot";
@@ -95,6 +95,36 @@ export async function loadHiddenBotIdentities(
   });
   const history = await loadBotNameHistory(client, rows.map((r) => r.id));
   return rows.map((r) => ({ ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) }));
+}
+
+/**
+ * 一批查看者 × 一批 Bot：每个查看者无权查看（既非所有者也未获授权）的那部分 Bot 身份，含更名留痕里的历史名称。
+ * 供实时广播按接收人分桶脱敏；判定与 accessibleBotWhere 一致，不看 admin / orca:admin 权限
+ */
+export async function loadHiddenBotIdentitiesForViewers(
+  client: DbClient,
+  viewerIds: readonly string[],
+  botIds: readonly (string | null | undefined)[],
+): Promise<Map<string, HiddenBotIdentity[]>> {
+  const ids = [...new Set(botIds.filter((x): x is string => !!x))];
+  const out = new Map<string, HiddenBotIdentity[]>(viewerIds.map((id) => [id, []]));
+  if (!ids.length || !viewerIds.length) return out;
+  const rows = await client.orcaBot.findMany({
+    where: { id: { in: ids } },
+    select: {
+      ...BOT_IDENTITY_SELECT,
+      ownerUserId: true,
+      host: { select: { node: { select: { createdById: true } } } },
+      grants: { where: { granteeUserId: { in: [...viewerIds] } }, select: { granteeUserId: true } },
+    },
+  });
+  const history = await loadBotNameHistory(client, rows.map((r) => r.id));
+  for (const r of rows) {
+    const identity: HiddenBotIdentity = { ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) };
+    const granted = new Set(r.grants.map((g) => g.granteeUserId));
+    for (const viewerId of viewerIds) if (!isBotOwner(r, { id: viewerId }) && !granted.has(viewerId)) out.get(viewerId)!.push(identity);
+  }
+  return out;
 }
 
 /** Bot id → 无权 Bot 身份（含更名留痕里的历史名称）。各出口按会话 / 运行所属 Bot 脱敏时统一走这里，不要自己内联拼名称集合 */
@@ -450,8 +480,11 @@ export async function searchAuditForViewer(
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const WORD_CHAR = /[\p{L}\p{N}]/u;
-/** URL 只含合法 ASCII URL 字符：遇到中文、中文标点、空白、括号、引号、尖括号即结束，后面的文字照常脱敏 */
-const URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'*+,;=%]+";
+/**
+ * URL 只吃路径 / query / fragment 里的常规字符：遇到中文、中文标点、空白，以及英文逗号、分号、感叹号、星号、
+ * 单双引号、各类括号、尖括号这些常见分隔标点即结束，后面的文字照常脱敏
+ */
+const URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#@$&+=%]+";
 
 /**
  * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。

@@ -18,6 +18,7 @@ import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "@/lib/orca/bridge";
 import { dispatchTaskToOrca, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun } from "@/lib/orca/task-loop";
 import { ensureOrcaBotVirtualUser, getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { buildTaskRunEventBatch } from "@/lib/orca/task-run-events";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
@@ -1849,6 +1850,235 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
       });
     }
+  });
+
+  it("R11-1 任务关联：只获授权 Bot B 的成员看不到 Bot A 未共享来源会话的 id / 标题 / 链接（关联行与研发运行两条路径）", async () => {
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    const foreignActor = actorOf("foreign", ["orca:view", "orca:admin", "pms:view"], "ALL");
+    const assertHidden = (links: Awaited<ReturnType<typeof listOrcaLinksForTask>>, label: string) => {
+      assert.ok(links.length > 0, `${label} 关联行仍在`);
+      for (const l of links) {
+        assert.equal(l.sessionId, null, `${label} 不带会话 id`);
+        assert.equal(l.sessionTitle, null, `${label} 不带会话标题`);
+        assert.equal(l.sessionHref, null, `${label} 不带会话链接`);
+        assert.equal(l.sessionState, null);
+        assert.equal(l.botId, ids.botB, `${label} 自己获授权的 Bot B 照常显示`);
+        assert.equal(l.botName, "ZetaBot");
+      }
+      const json = JSON.stringify(links);
+      assert.equal(json.includes(ids.sessionA), false, `${label} 不含 Bot A 的会话 id`);
+      assert.equal(/AlphaBot|私有排障/.test(json), false, `${label} 不含 Bot A 名称与会话标题`);
+      assert.equal(json.includes(ids.botA), false, `${label} 不含 Bot A id`);
+    };
+    try {
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { title: "AlphaBot 私有排障", sharedProjectId: null, sharedAt: null, sharedById: null } });
+      await grantOrcaBot(db, foreignActor, ids.botB, ids.member);
+
+      // 路径一：研发运行的虚拟关联 —— 负责 Bot 是 B，来源会话是 Bot A 的未共享会话
+      const task = await createProjectTask(ownerActor(), "QA R11 跨 Bot 来源会话");
+      const dispatched = await dispatchTaskToOrca(db, ownerActor(), { taskId: task.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false, sourceSessionId: ids.sessionA });
+      await db.taskOrcaRun.update({ where: { id: dispatched.runId }, data: { assignedBotId: ids.botB } });
+      const viaRun = await listOrcaLinksForTask(db, memberActor(), task.id);
+      assert.deepEqual(viaRun.map((l) => l.source), ["run"]);
+      assertHidden(viaRun, "研发运行关联");
+
+      // 路径二：显式关联行 —— 关联的 Bot 是 B，会话是 Bot A 的未共享会话
+      await db.orcaTaskLink.create({ data: { taskId: task.id, projectId: ids.project, botId: ids.botB, sessionId: ids.sessionA, source: "task_drawer", createdById: ids.owner } });
+      const viaLink = await listOrcaLinksForTask(db, memberActor(), task.id);
+      assert.equal(viaLink.some((l) => l.source === "task_drawer"), true);
+      assertHidden(viaLink, "任务关联行");
+
+      // 会话自己的所有者照常看到；成员拿到 Bot A 的授权后才看到，撤权即失
+      const ownerLinks = await listOrcaLinksForTask(db, ownerActor(), task.id);
+      assert.equal(ownerLinks.some((l) => l.sessionId === ids.sessionA && l.sessionTitle === "AlphaBot 私有排障" && !!l.sessionHref), true, "节点所有者看到原文");
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+      try {
+        const granted = await listOrcaLinksForTask(db, memberActor(), task.id);
+        assert.equal(granted.some((l) => l.sessionId === ids.sessionA && l.sessionTitle === "AlphaBot 私有排障"), true, "获 Bot A 授权后可见");
+      } finally {
+        await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+      }
+      assertHidden(await listOrcaLinksForTask(db, memberActor(), task.id), "撤销 Bot A 授权后");
+
+      // 共享到成员可见的项目后：会话可见，但标题里 Bot A 的名字仍脱敏，链接走项目页而不是 Bot B 的聊天页
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, ids.project);
+      const shared = (await listOrcaLinksForTask(db, memberActor(), task.id)).filter((l) => l.sessionId === ids.sessionA);
+      assert.ok(shared.length > 0);
+      for (const l of shared) {
+        assert.equal(l.sessionTitle, "Orca Bot 私有排障");
+        assert.equal(l.sessionHref, `/pms/projects/${ids.project}?view=orca&session=${ids.sessionA}`);
+      }
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { granteeUserId: ids.member, botId: { in: [ids.botA, ids.botB] } } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { title: sessionBefore.title, sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("R11-2 任务运行事件按接收人分桶：所有者 / 被授权人收到含 Bot 名的原文，未授权项目成员与未授权超管的载荷里 0 处私有 Bot 名称", async () => {
+    const strangerRow = await db.user.findUniqueOrThrow({ where: { id: ids.strangerAdmin } });
+    const adminRole = await db.role.create({ data: { key: `qa-r11-admin-${Date.now()}`, name: "qa-r11-admin", permissions: JSON.stringify(["admin", "orca:admin", "orca:view", "pms:view"]), permVersion: 1 } });
+    const node = await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: ids.nodeA } });
+    const sync = (botName: string) =>
+      ingestBridgeSyncV3(db, node, inventoryPayload("inst-qa-a", { machine: "OwnerNode", repoKey: "repo-alpha", projectKey: "github:acme/alpha", localPath: "/private/owner-alpha", botKey: "bot-alpha", botName }), new Date());
+    try {
+      await db.user.update({ where: { id: ids.strangerAdmin }, data: { roleId: adminRole.id } });
+      await db.projectMember.create({ data: { projectId: ids.project, userId: ids.grantee, role: "member" } });
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.grantee);
+      const task = await createProjectTask(ownerActor(), "QA R11 运行事件广播");
+      await dispatchTaskToOrca(db, ownerActor(), { taskId: task.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false });
+
+      const textFor = async (statusText: string | null) => {
+        const batch = await buildTaskRunEventBatch(db, task.id, ids.project, "QUEUED", statusText);
+        const all = batch.flatMap((b) => b.userIds);
+        assert.equal(new Set(all).size, all.length, "每个接收人只在一个桶里");
+        for (const key of ["owner", "grantee", "member", "strangerAdmin"]) assert.equal(all.includes(ids[key]), true, `${key} 在接收人里`);
+        for (const b of batch) {
+          assert.equal(b.event.type, "orca.run.updated");
+          assert.equal(b.event.taskId, task.id);
+          assert.equal(b.event.status, "QUEUED");
+        }
+        return (key: string) => batch.find((b) => b.userIds.includes(ids[key]))!.event;
+      };
+
+      for (const [raw, safe] of [
+        ["已派单给 AlphaBot，排队等待只读摸底代码并完善需求规划…", "已派单给 Orca Bot，排队等待只读摸底代码并完善需求规划…"],
+        ["已派单给 AlphaBot（免确认直通模式），排队等待拉起开发 Worker…", "已派单给 Orca Bot（免确认直通模式），排队等待拉起开发 Worker…"],
+        ["正在等待 @AlphaBot 回写专项会诊报告…", "正在等待 @Orca Bot 回写专项会诊报告…"],
+        ["已提交第 v1 版方案修订意见，等待 alphabot 更新规划…", "已提交第 v1 版方案修订意见，等待 Orca Bot 更新规划…"],
+      ] as const) {
+        const eventOf = await textFor(raw);
+        for (const key of ["owner", "grantee"]) assert.equal(eventOf(key).statusText, raw, `${key} 收到原文`);
+        for (const key of ["member", "strangerAdmin"]) {
+          const event = eventOf(key);
+          assert.equal(event.statusText, safe, `${key} 收到脱敏文本`);
+          assert.equal(/alphabot/i.test(JSON.stringify(event)), false, `${key} 的载荷不含私有 Bot 名称`);
+          assert.equal(JSON.stringify(event).includes(ids.botA), false, `${key} 的载荷不含 Bot id`);
+        }
+      }
+
+      // 不含 Bot 名的状态：所有人同一份；空文本照常下发
+      const plain = await buildTaskRunEventBatch(db, task.id, ids.project, "CANCELED", "研发流程已中止");
+      assert.equal(plain.length, 1);
+      assert.equal((await buildTaskRunEventBatch(db, task.id, ids.project, "CANCELED", null)).length, 1);
+
+      // Bot 事后更名：旧状态文本里的旧名对无权者同样不外露
+      await sync("岚");
+      await sync("霁");
+      const renamed = await textFor("已派单给 岚，排队等待…；霁 已接手");
+      assert.equal(renamed("owner").statusText, "已派单给 岚，排队等待…；霁 已接手");
+      for (const key of ["member", "strangerAdmin"]) assert.equal(/岚|霁/.test(JSON.stringify(renamed(key))), false, `${key} 不含新旧名称`);
+
+      // 撤销授权后，原被授权人落回脱敏桶
+      await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.grantee);
+      const revoked = await textFor("已派单给 霁，排队等待…");
+      assert.equal(revoked("grantee").statusText, "已派单给 Orca Bot，排队等待…");
+      assert.equal(revoked("owner").statusText, "已派单给 霁，排队等待…");
+
+      const src = readFileSync(new URL("../../src/lib/orca/task-run-events.ts", import.meta.url), "utf8");
+      const fn = src.slice(src.indexOf("export async function publishTaskRunEvent("));
+      assert.match(fn, /const batch = await buildTaskRunEventBatch\(client, taskId, projectId, status, statusText\);/, "广播只走分桶后的载荷");
+      assert.equal(/taskAudienceIds|statusText,\s*at:/.test(fn), false, "发布函数不再自己拼未脱敏事件");
+    } finally {
+      await sync("AlphaBot");
+      await db.auditLog.deleteMany({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ids.botA } });
+      await db.orcaBotGrant.deleteMany({ where: { botId: ids.botA, granteeUserId: ids.grantee } });
+      await db.projectMember.deleteMany({ where: { projectId: ids.project, userId: ids.grantee } });
+      await db.user.update({ where: { id: ids.strangerAdmin }, data: { roleId: strangerRow.roleId } });
+      await db.role.delete({ where: { id: adminRole.id } });
+    }
+  });
+
+  it("R11-3 共享会话响应：非节点所有者（项目成员 / 非所有者超管 / Bot 被授权人）拿不到 hostId / hostName / hostOnline / 实例信息，所有者照常", async () => {
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA }, include: { host: true } });
+    const hostNeedles = [sessionBefore.hostId, sessionBefore.host.name, ids.nodeA, ...(sessionBefore.instanceId ? [sessionBefore.instanceId] : [])];
+    const granteeActor = actorOf("grantee", ["pms:view", "orca:view"], "ALL");
+    const assertNoHost = (dto: unknown, label: string) => {
+      const json = JSON.stringify(dto);
+      for (const needle of hostNeedles) assert.equal(json.includes(needle), false, `${label} 不含外部节点 / 主机标识 ${needle}`);
+      assert.equal(/"hostOnline"|"hostPlatform"|"nodeId":"/.test(json), false, `${label} 不带主机在线 / 平台 / 节点字段`);
+    };
+    await db.orcaSession.update({ where: { id: ids.sessionA }, data: { sharedProjectId: ids.project, sharedAt: new Date(), sharedById: ids.owner } });
+    await db.projectMember.create({ data: { projectId: ids.project, userId: ids.grantee, role: "member" } });
+    await grantOrcaBot(db, ownerActor(), ids.botA, ids.grantee);
+    try {
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()], ["Bot 被授权人", granteeActor]] as const) {
+        const detail = await getSessionDetail(db, actor, ids.sessionA);
+        assert.equal(detail.id, ids.sessionA, `${label} 仍可读共享会话`);
+        assert.equal(detail.hostId, null);
+        assert.equal(detail.hostName, null);
+        assert.equal("hostOnline" in detail, false);
+        assertNoHost(detail, `${label} 会话详情`);
+
+        const list = await listSessions(db, actor, { projectId: ids.project });
+        const row = list.items.find((s) => s.id === ids.sessionA);
+        assert.ok(row, `${label} 列表仍含共享会话`);
+        assert.equal(row.hostId, null);
+        assert.equal(row.hostName, null);
+        assertNoHost(list, `${label} 会话列表`);
+        assert.deepEqual(await listSessions(db, actor, { hostId: sessionBefore.hostId }), { items: [], total: 0 }, `${label} 按他人主机过滤视同无结果`);
+
+        const shared = (await getProjectOrcaSummary(db, actor, ids.project)).sharedSessions;
+        const sharedRow = shared.find((s) => s.id === ids.sessionA);
+        assert.ok(sharedRow, `${label} 项目摘要仍含共享会话`);
+        assert.equal(sharedRow.hostId, null);
+        assert.equal(sharedRow.hostName, null);
+        assertNoHost(shared, `${label} 项目摘要共享会话`);
+
+        const v3 = await listV3Sessions(db, actor, {});
+        const v3Row = v3.items.find((s) => s.id === ids.sessionA);
+        assert.ok(v3Row, `${label} v3 列表仍含共享会话`);
+        assert.equal(v3Row.hostId, null);
+        assert.equal(v3Row.hostName, null);
+        assert.equal(v3Row.instanceId, null);
+        assert.equal(v3Row.instanceName, null);
+        assertNoHost(v3Row, `${label} v3 会话列表`);
+        assert.deepEqual(await listV3Sessions(db, actor, { hostId: sessionBefore.hostId }), { items: [], total: 0, nextCursor: null }, `${label} v3 按他人主机过滤视同无结果`);
+      }
+      // 被授权人仍可回复（只是看不到主机信息）
+      assert.equal((await getSessionDetail(db, granteeActor, ids.sessionA)).canReply, true);
+
+      const ownerDetail = await getSessionDetail(db, ownerActor(), ids.sessionA);
+      assert.equal(ownerDetail.hostId, sessionBefore.hostId);
+      assert.equal(ownerDetail.hostName, sessionBefore.host.name);
+      assert.equal(typeof ownerDetail.hostOnline, "boolean");
+      const ownerRow = (await listSessions(db, ownerActor(), { hostId: sessionBefore.hostId })).items.find((s) => s.id === ids.sessionA);
+      assert.equal(ownerRow?.hostName, sessionBefore.host.name, "节点所有者按主机过滤可见");
+      assert.equal((await getProjectOrcaSummary(db, ownerActor(), ids.project)).sharedSessions.find((s) => s.id === ids.sessionA)?.hostId, sessionBefore.hostId);
+      assert.equal((await listV3Sessions(db, ownerActor(), { hostId: sessionBefore.hostId })).items.find((s) => s.id === ids.sessionA)?.hostId, sessionBefore.hostId);
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId: ids.botA, granteeUserId: ids.grantee } });
+      await db.projectMember.deleteMany({ where: { projectId: ids.project, userId: ids.grantee } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("R11-4 非 strict URL 跳过在英文逗号 / 引号 / 分号 / 括号处结束：其后的私有 Bot 名照常脱敏，常规 URL（路径 / query / fragment）原样保留", () => {
+    const h = [{ botId: "b-secret", name: "SecretBot", virtualUserId: null }];
+    assert.equal(redactBotIdentityText("https://example.com/a,SecretBot", h), "https://example.com/a,Orca Bot");
+    assert.equal(redactBotIdentityText("'https://example.com/a'SecretBot", h), "'https://example.com/a'Orca Bot");
+    assert.equal(redactBotIdentityText("https://example.com/SecretBot/repo, SecretBot", h), "https://example.com/SecretBot/repo, Orca Bot", "URL 内的同名路径保留");
+    for (const sep of [",", "'", "\"", ";", "<", ">", "(", ")", "[", "]", "{", "}", "!", "*"]) {
+      assert.equal(redactBotIdentityText(`https://example.com/a${sep}SecretBot`, h), `https://example.com/a${sep}Orca Bot`, `边界「${sep}」之后的 Bot 名照常脱敏`);
+      assert.equal(redactBotIdentityText(`https://example.com/a${sep} SecretBot 已完成`, h), `https://example.com/a${sep} Orca Bot 已完成`);
+    }
+    for (const url of [
+      "https://example.com/SecretBot/repo/pull/12",
+      "https://example.com/a?a=1&b=2",
+      "https://example.com/a?bot=SecretBot&b=2#sec",
+      "http://secretbot.example.com:8080/x/y.z~w-v_u?q=%E5%B2%9A+1#SecretBot",
+      "https://user@example.com/@SecretBot/repo",
+    ]) {
+      assert.equal(redactBotIdentityText(url, h), url, "常规 URL 不改写");
+      assert.equal(redactBotIdentityText(`见 ${url} 与 SecretBot`, h), `见 ${url} 与 Orca Bot`);
+      assert.equal(redactBotIdentityText(`(${url}), SecretBot; "${url}" 'SecretBot'`, h), `(${url}), Orca Bot; "${url}" 'Orca Bot'`);
+    }
+    assert.deepEqual(redactBotIdentityDeep({ md: "[PR](https://example.com/SecretBot/repo), SecretBot 已提交" }, h), { md: "[PR](https://example.com/SecretBot/repo), Orca Bot 已提交" });
   });
 });
 
