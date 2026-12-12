@@ -5,7 +5,7 @@ import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
-import { HIDDEN_ORCA_BOT_NAME, redactBotIdentityDeep, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -73,7 +73,17 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
     take: 2000,
   });
-  const filteredRows = q ? rows.filter((r) => rowText(r, r.entries).title.includes(q) || (r.lastAsked ?? "").includes(q) || (r.lastSaid ?? "").includes(q) || r.entries.some((e) => e.content.includes(q))) : rows;
+  // 共享会话所属的无权 Bot：当前名称 + 更名留痕里的历史名称。关键字按脱敏后的文本匹配——拿私有 Bot 的新旧名都搜不到它的会话
+  const botNameHistory = await loadBotNameHistory(client, rows.filter((s) => !!s.botId && !access.scope.botIds.has(s.botId)).map((s) => s.botId));
+  const hiddenBotsOf = (s: { botId: string | null; bot: { name: string } | null }): HiddenBotIdentity[] =>
+    s.botId && !access.scope.botIds.has(s.botId) ? [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: botNameHistory.get(s.botId) ?? [] }] : [];
+  const filteredRows = q
+    ? rows.filter((r) => {
+        const hiddenBots = hiddenBotsOf(r);
+        const shown = (v: string | null | undefined) => (hiddenBots.length ? redactBotIdentityText(v ?? "", hiddenBots, { strict: true }) : v ?? "");
+        return shown(rowText(r, r.entries).title).includes(q) || shown(r.lastAsked).includes(q) || shown(r.lastSaid).includes(q) || r.entries.some((e) => shown(e.content).includes(q));
+      })
+    : rows;
 
   // 先按 orcaSessionId 去重，再分页； owning instance 行优先。
   const unique = new Map<string, typeof filteredRows[number]>();
@@ -123,7 +133,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const items = page.map((s) => {
     // 共享会话对项目成员可见，但其 Bot 仅对所有者 / 被授权人可见：无权者拿不到 Bot id、名称与工作项归属
     const botHidden = !!s.botId && !access.scope.botIds.has(s.botId);
-    const hiddenBots: HiddenBotIdentity[] = botHidden ? [{ botId: s.botId!, name: s.bot?.name ?? "", virtualUserId: null }] : [];
+    const hiddenBots = hiddenBotsOf(s);
     const sharedVisible = !s.sharedProjectId || canSeeOaProject(access, s.sharedProjectId);
     const base = mapSessionSummary(sharedVisible ? s : { ...s, sharedProject: s.sharedProject ? { name: RESTRICTED_OA_PROJECT.name, code: "" } : null });
     const setup = s.hostSetupId ? setupById.get(s.hostSetupId) : null;

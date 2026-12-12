@@ -74,7 +74,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadOwnershipScope, ownedBotWhere } from "./ownership";
-import { loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
+import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
@@ -990,6 +990,8 @@ export async function getProjectOrcaSummary(
     name: sanitizeOrcaText((b.orcaProjectRefId ? connectedNameByRef.get(b.orcaProjectRefId) : null) || b.repo.displayName).slice(0, 120),
   }));
 
+  // 共享会话所属的无权 Bot：更名留痕里的历史名称一并用于标题 / 摘要脱敏（Bot 更名后旧标题里的旧名同样不外露）
+  const sharedBotNameHistory = await loadBotNameHistory(client, sharedSessions.filter((s) => !!s.botId && !scope.botIds.has(s.botId)).map((s) => s.botId));
   const summary: ProjectOrcaSummaryDTO = {
     enabled: true,
     showTab,
@@ -1034,7 +1036,7 @@ export async function getProjectOrcaSummary(
       const dto = mapSessionSummary(s);
       if (!dto.botId || scope.botIds.has(dto.botId)) return dto;
       // 无权查看该会话所属的私有 Bot：id / 名称置空，标题与摘要里它自己的名字（任意长度）一并换成通用占位
-      return redactBotIdentityDeep({ ...dto, botId: null, botName: null }, [{ botId: dto.botId, name: s.bot?.name ?? "", virtualUserId: null }], { strict: true });
+      return redactBotIdentityDeep({ ...dto, botId: null, botName: null }, [{ botId: dto.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: sharedBotNameHistory.get(dto.botId) ?? [] }], { strict: true });
     }),
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),

@@ -23,7 +23,7 @@ import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees, redactAuditDetailsForViewer, redactBotIdentityText, redactTaskActivityDetail, searchAuditForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, INTERNAL_AUDIT_ENTITY_TYPES, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees, ORCA_BOT_RENAME_AUDIT, redactAuditDetailsForViewer, redactBotIdentityDeep, redactBotIdentityText, redactTaskActivityDetail, searchAuditForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
 import { keepSelectableBotId, removeRevokedBotFromDispatchOptions, resolveDispatchBotId, resolveDispatchWorkMode, shouldRenderDispatchForm } from "@/lib/orca/dispatch-options-live";
 import { queryRows } from "@/lib/base/server/service";
 import type { BaseContext } from "@/lib/base/server/source";
@@ -1615,6 +1615,132 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       await db.user.delete({ where: { id: human.id } });
       await removeBot(lan);
     }
+  });
+
+  it("R9-1 同任务、同操作人、同毫秒：无名 { from, to } 隐藏 Bot 留痕与同名真人「岚」的指派并存，任务详情 / 审计列表 / 审计搜索对 S/B 0 泄露", async () => {
+    const viewer = (actor: OrcaActor) => ({ ...actor }) as unknown as CurrentUser;
+    const lan = await createOwnerBot("岚");
+    const memberRow = await db.user.findUniqueOrThrow({ where: { id: ids.member } });
+    const human = await db.user.create({ data: { email: `qa-r9-lan-${Date.now()}@oa.test`, name: "岚", passwordHash: "x", roleId: memberRow.roleId } });
+    try {
+      const at = new Date(Date.now() - 60_000);
+      const log = (entityType: string, entityId: string, detail: string, createdAt = at) =>
+        db.auditLog.create({ data: { entityType, entityId, action: "updated", detail, userId: ids.owner, createdAt } });
+      // 两种落库顺序都要挡住：真人行先写 / Bot 行先写（同一毫秒，只能靠 id 排序，时间上无法区分）
+      for (const humanFirst of [true, false]) {
+        const task = await createProjectTask(ownerActor(), `QA R9 同毫秒 ${humanFirst ? "真人先" : "Bot 先"}`);
+        const writeHuman = async () => {
+          await log("task", task.id, "将任务指派给 岚");
+          await log(TASK_ASSIGNEE_AUDIT, task.id, JSON.stringify({ from: lan.virtualUserId, to: human.id }));
+        };
+        const writeBot = async () => {
+          await log("task", task.id, "将任务指派给 岚");
+          await log(TASK_ASSIGNEE_AUDIT, task.id, JSON.stringify({ from: null, to: lan.virtualUserId }));
+        };
+        if (humanFirst) { await writeHuman(); await writeBot(); } else { await writeBot(); await writeHuman(); }
+        // 一分钟后才指派给真人的那条不在碰撞窗口内，照常显示
+        const later = await log("task", task.id, "将任务指派给 岚", new Date(at.getTime() + 60_000 - 1));
+        await log(TASK_ASSIGNEE_AUDIT, task.id, JSON.stringify({ from: human.id, to: human.id }), new Date(at.getTime() + 60_000 - 1));
+        await db.task.update({ where: { id: task.id }, data: { assigneeId: human.id } });
+        await db.orcaBot.update({ where: { id: lan.id }, data: { name: "霁" } });
+        await db.user.update({ where: { id: lan.virtualUserId }, data: { name: "Orca · 霁" } });
+
+        const where = { entityType: "task", entityId: task.id };
+        const rows = await db.auditLog.findMany({ where: { ...where, detail: { startsWith: "将任务指派给" } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+        assert.equal(rows.length, 3);
+        for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+          const detail = await loadTaskDetail(viewer(actor), task.id);
+          assert.ok(detail);
+          const byId = new Map(detail.task.activity.map((a) => [a.id, a.detail]));
+          const audit = new Map((await redactAuditDetailsForViewer(db, actor, rows)).map((r) => [r.id, r.detail]));
+          for (const r of rows) {
+            const expected = r.id === later.id ? "将任务指派给 岚" : "将任务指派给 Orca Bot";
+            assert.equal(byId.get(r.id), expected, `${label} 任务详情（${humanFirst ? "真人先" : "Bot 先"}）`);
+            assert.equal(audit.get(r.id), expected, `${label} 审计列表与任务详情口径一致`);
+          }
+          const hit = await searchAuditForViewer(db, actor, where, "岚", { skip: 0, take: 30 });
+          assert.deepEqual(hit, { total: 1, ids: [later.id] }, `${label} 审计搜「岚」只剩窗口外的真人指派`);
+        }
+      }
+    } finally {
+      await db.task.updateMany({ where: { assigneeId: human.id }, data: { assigneeId: null } });
+      await db.auditLog.deleteMany({ where: { entityType: TASK_ASSIGNEE_AUDIT, detail: { contains: human.id } } });
+      await db.user.delete({ where: { id: human.id } });
+      await removeBot(lan);
+    }
+  });
+
+  it("R9-2 Bridge 同步把私有 Bot「岚」更名为「霁」：共享会话详情 / 项目摘要 / V3 列表 / 全局搜索对 S/B 不露「岚迭代规划」，搜「岚」0 条；更名留痕不进审计页", async () => {
+    const node = await db.orcaBridgeNode.findUniqueOrThrow({ where: { id: ids.nodeA } });
+    const sync = (botName: string) =>
+      ingestBridgeSyncV3(db, node, inventoryPayload("inst-qa-a", { machine: "OwnerNode", repoKey: "repo-alpha", projectKey: "github:acme/alpha", localPath: "/private/owner-alpha", botKey: "bot-alpha", botName }), new Date());
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    const find = async (actor: OrcaActor, q: string) => (await searchOrcaForUser(db, actor, q, 5)).filter((h) => h.id === ids.sessionA);
+    try {
+      await sync("岚");
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { title: "岚迭代规划", lastAsked: "请岚排期", lastSaid: "Orca · 岚 已排期", sharedProjectId: null, sharedAt: null, sharedById: null } });
+      await setSessionSharedProject(db, ownerActor(), ids.sessionA, ids.project);
+      // 真实 Bridge 同步更名（同步会带回会话原标题，这里保留用户改过的标题）
+      await sync("霁");
+      assert.equal((await db.orcaBot.findUniqueOrThrow({ where: { id: ids.botA } })).name, "霁");
+      const renames = await db.auditLog.findMany({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ids.botA }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+      assert.deepEqual(renames.map((r) => [r.action, r.detail]), [
+        ["rename", JSON.stringify({ fromName: "AlphaBot", toName: "岚" })],
+        ["rename", JSON.stringify({ fromName: "岚", toName: "霁" })],
+      ], "每次更名各记一条结构化留痕");
+      await sync("霁");
+      assert.equal(await db.auditLog.count({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ids.botA } }), 2, "名称未变不重复留痕");
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { title: "岚迭代规划", lastAsked: "请岚排期", lastSaid: "Orca · 岚 已排期" } });
+
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const detail = await getSessionDetail(db, actor, ids.sessionA);
+        const summary = (await getProjectOrcaSummary(db, actor, ids.project)).sharedSessions.find((x) => x.id === ids.sessionA);
+        const v3 = (await listV3Sessions(db, actor, {})).items.find((x) => x.id === ids.sessionA);
+        const hits = await find(actor, "迭代规划");
+        assert.equal(hits.length, 1, `${label} 按普通词仍能搜到`);
+        for (const [surface, dto] of [["详情", detail], ["项目页", summary], ["V3 列表", v3], ["全局搜索", hits[0]]] as const) {
+          assert.ok(dto, `${label} ${surface}`);
+          assert.equal(dto.title, "Orca Bot 迭代规划", `${label} ${surface} 标题按历史名称脱敏`);
+          assert.equal(/岚|霁|AlphaBot/.test(JSON.stringify(dto)), false, `${label} ${surface} 新旧名称都不出现`);
+        }
+        for (const q of ["岚", "岚迭代规划", "霁", "alphabot"]) {
+          assert.deepEqual(await find(actor, q), [], `${label} 全局搜「${q}」0 条`);
+          assert.equal((await listV3Sessions(db, actor, { q })).items.some((x) => x.id === ids.sessionA), false, `${label} V3 列表搜「${q}」0 条`);
+        }
+        assert.equal((await listV3Sessions(db, actor, { q: "迭代规划" })).items.some((x) => x.id === ids.sessionA), true, `${label} V3 列表按普通词仍能搜到`);
+      }
+      assert.equal((await find(ownerActor(), "岚"))[0]?.title, "岚迭代规划", "所有者看到原文");
+
+      // 更名留痕不进设置审计页；即便被传进脱敏函数也不带出详情
+      const pageSrc = readFileSync(new URL("../../src/app/(app)/settings/audit/page.tsx", import.meta.url), "utf8");
+      assert.match(pageSrc, /NOT: \{ entityType: \{ in: \[\.\.\.INTERNAL_AUDIT_ENTITY_TYPES\] \} \}/);
+      assert.deepEqual([...INTERNAL_AUDIT_ENTITY_TYPES].sort(), [ORCA_BOT_RENAME_AUDIT, TASK_ASSIGNEE_AUDIT].sort());
+      const visible = { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } };
+      assert.equal(await db.auditLog.count({ where: { AND: [visible, { entityId: ids.botA, entityType: ORCA_BOT_RENAME_AUDIT }] } }), 0);
+      for (const q of ["岚", "霁", "fromName"]) {
+        const hit = await searchAuditForViewer(db, strangerActor(), { ...visible, entityId: ids.botA }, q, { skip: 0, take: 30 });
+        assert.equal(hit.total, 0, `审计页搜「${q}」筛不出更名留痕`);
+      }
+      assert.equal((await redactAuditDetailsForViewer(db, strangerActor(), renames)).every((r) => r.detail === null), true);
+    } finally {
+      await sync("AlphaBot");
+      await db.auditLog.deleteMany({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ids.botA } });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { title: sessionBefore.title, lastAsked: sessionBefore.lastAsked, lastSaid: sessionBefore.lastSaid, sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("R9-3 非 strict 文本脱敏不改 URL：Bot「mimo」不损坏 https://github.com/mimoxh/oa，URL 之外的同名独立词照常替换", () => {
+    const h = [{ botId: "b-mimo", name: "mimo", virtualUserId: null }];
+    assert.equal(redactBotIdentityText("仓库 https://github.com/mimoxh/oa 已同步", h), "仓库 https://github.com/mimoxh/oa 已同步");
+    assert.equal(redactBotIdentityText("见 https://github.com/mimo/oa 与 http://mimo.example.com/x?bot=mimo", h), "见 https://github.com/mimo/oa 与 http://mimo.example.com/x?bot=mimo", "URL 片段整体跳过");
+    assert.equal(redactBotIdentityText("mimoxh、xmimo、mimo_1 与 Mimo2 都是别的词", h), "mimoxh、xmimo、mimo_1 与 Mimo2 都是别的词", "两侧紧贴 [A-Za-z0-9_] 不替换，不论大小写");
+    assert.equal(redactBotIdentityText("交给 mimo 处理，MIMO 已回复（mimo）；仓库 https://github.com/mimoxh/oa", h), "交给 Orca Bot 处理，Orca Bot 已回复（Orca Bot）；仓库 https://github.com/mimoxh/oa");
+    assert.equal(redactBotIdentityText("请mimo看一下", h), "请Orca Bot看一下", "紧贴中文仍替换");
+    assert.equal(redactBotIdentityText("链接 https://x.test/b-mimo/chat", h), "链接 https://x.test//chat", "URL 里的 Bot id 仍抹除");
+    assert.deepEqual(redactBotIdentityDeep({ url: "https://github.com/mimoxh/oa", note: "mimo 提交" }, h), { url: "https://github.com/mimoxh/oa", note: "Orca Bot 提交" });
   });
 });
 

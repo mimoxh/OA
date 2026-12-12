@@ -46,7 +46,36 @@ function identityNames(h: HiddenBotIdentity): string[] {
   return [...out];
 }
 
-/** 给定 Bot id / 虚拟用户 id 中，当前查看者既非所有者也未获授权的那部分 */
+/**
+ * Bot 更名的内部结构化留痕（AuditLog.entityType）：entityId 为 Bot id，detail 为 JSON `{ fromName, toName }`。
+ * Bridge 同步发现名称变化时写入；只供脱敏读取历史名称，不在设置审计页展示
+ */
+export const ORCA_BOT_RENAME_AUDIT = "orca_bot_rename";
+
+export function botRenameAuditDetail(fromName: string, toName: string): string {
+  return JSON.stringify({ fromName, toName });
+}
+
+/** Bot id → 更名留痕里出现过的全部名称（任意次更名的新旧名） */
+export async function loadBotNameHistory(client: DbClient, botIds: readonly (string | null | undefined)[]): Promise<Map<string, string[]>> {
+  const ids = [...new Set(botIds.filter((x): x is string => !!x))];
+  const out = new Map<string, string[]>();
+  if (!ids.length) return out;
+  const logs = await client.auditLog.findMany({ where: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: { in: ids } }, select: { entityId: true, detail: true } });
+  for (const l of logs) {
+    let v: Record<string, unknown>;
+    try {
+      v = JSON.parse(l.detail ?? "") as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const names = out.get(l.entityId) ?? out.set(l.entityId, []).get(l.entityId)!;
+    for (const n of [v.fromName, v.toName]) if (typeof n === "string" && n.trim() && !names.includes(n)) names.push(n);
+  }
+  return out;
+}
+
+/** 给定 Bot id / 虚拟用户 id 中，当前查看者既非所有者也未获授权的那部分（aliases 带上更名留痕里的历史名称） */
 export async function loadHiddenBotIdentities(
   client: DbClient,
   viewer: { id: string },
@@ -64,7 +93,8 @@ export async function loadHiddenBotIdentities(
     },
     select: BOT_IDENTITY_SELECT,
   });
-  return rows.map(toHiddenIdentity);
+  const history = await loadBotNameHistory(client, rows.map((r) => r.id));
+  return rows.map((r) => ({ ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) }));
 }
 
 /** 虚拟用户 id → 无权 Bot 身份（用于任务负责人 / 评论作者等 User 维度的出口） */
@@ -82,6 +112,8 @@ export async function loadHiddenOrcaVirtualUsers(
  * （用户 id + 当时的显示名，Bot 事后更名也能溯源旧名），不进任务动态列表
  */
 export const TASK_ASSIGNEE_AUDIT = "task_assignee";
+/** 只供脱敏内部使用、不在审计列表展示的 AuditLog 类型 */
+export const INTERNAL_AUDIT_ENTITY_TYPES: readonly string[] = [TASK_ASSIGNEE_AUDIT, ORCA_BOT_RENAME_AUDIT];
 /**
  * 任务动态里带人名的结构化文案：奇数捕获组是固定文字，偶数捕获组是人名槽位。
  * 现行写入只有「将任务指派给 <名>」，其余是历史 / 外部写入过的同类格式。
@@ -121,6 +153,9 @@ function parseAssigneeAudit(detail: string | null): AssigneeAudit {
   }
 }
 
+/** 无名留痕与指派动态的配对碰撞窗口：同任务、同操作人在这段时间内的指派动态无法靠时间区分，统一替换 */
+const PAIR_COLLISION_MS = 1000;
+
 export type TaskActivityRedaction = {
   /** 与这些任务实际关联过的无权 Bot（含留痕里的历史名称） */
   hidden: HiddenBotIdentity[];
@@ -141,8 +176,9 @@ export type TaskActivityRedaction = {
  *   或等于某个无权 Bot 的当前名称 / 虚拟用户名即替换；「Orca · <名>」形态的槽位默认拒绝，只有对得上查看者有权的 Bot 才保留；
  * - 升级前的留痕只有 `{ from, to }`、没记名称：无权 Bot 事后更名，旧名已无处可查。这类任务上的槽位改为默认拒绝——
  *   只保留本任务登记过的真人（留痕里的 from / to、当前负责人、协作者，按用户 id 认定，不看全库重名）与查看者有权 Bot 的名称；
- *   且 `to` 指向无权 Bot 的那条留痕按操作人 + 时间就近配对到具体的「将任务指派给 <名>」动态，配对上的那一条必定替换，
- *   即便槽位恰好与本任务某位真人同名。
+ *   且 `to` 指向无权 Bot 的那条留痕按操作人 + 时间配对到具体的「将任务指派给 <名>」动态：同任务、同操作人在碰撞窗口内
+ *   （含同毫秒）的指派动态全部替换（分不清哪一条是 Bot，安全优先），窗口内没有时取时间最近的一条；
+ *   配对上的动态必定替换，即便槽位恰好与本任务某位真人同名。
  * 名称比对不分大小写。
  */
 export async function loadTaskActivityRedaction(
@@ -154,10 +190,10 @@ export async function loadTaskActivityRedaction(
   const [runs, assigneeLogs] = taskIds.length
     ? await Promise.all([
         client.taskOrcaRun.findMany({ where: { taskId: { in: taskIds } }, select: { assignedBotId: true, events: { select: { actorBotId: true } } } }),
-        client.auditLog.findMany({ where: { entityType: TASK_ASSIGNEE_AUDIT, entityId: { in: taskIds } }, select: { detail: true, entityId: true, userId: true, createdAt: true } }),
+        client.auditLog.findMany({ where: { entityType: TASK_ASSIGNEE_AUDIT, entityId: { in: taskIds } }, select: { id: true, detail: true, entityId: true, userId: true, createdAt: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
       ])
     : [[], []];
-  const history = assigneeLogs.map((l) => ({ ...parseAssigneeAudit(l.detail), taskId: l.entityId, userId: l.userId, createdAt: l.createdAt }));
+  const history = assigneeLogs.map((l) => ({ ...parseAssigneeAudit(l.detail), id: l.id, taskId: l.entityId, userId: l.userId, createdAt: l.createdAt }));
   const runBotIds = runs.flatMap((r) => [r.assignedBotId, ...r.events.map((e) => e.actorBotId)]);
   const direct = await loadHiddenBotIdentities(client, viewer, { botIds: runBotIds, userIds: [...(input.userIds ?? []), ...history.flatMap((h) => [h.from, h.to])] });
 
@@ -181,17 +217,31 @@ export async function loadTaskActivityRedaction(
   if (lookup.length) {
     // 数据库的等值比较区分大小写：先用 contains 取候选，再在内存里按不分大小写的整体相等确认
     const bare = [...new Set(lookup.map((n) => n.replace(ORCA_USER_PREFIX, "").trim()).filter(Boolean))];
+    // 已更名的 Bot：槽位里是旧名，按更名留痕找回
+    const renameLogs = await client.auditLog.findMany({
+      where: { entityType: ORCA_BOT_RENAME_AUDIT, OR: bare.map((n) => ({ detail: { contains: n } })) },
+      select: { entityId: true },
+    });
+    const renamedIds = [...new Set(renameLogs.map((l) => l.entityId))];
     const candidates = await client.orcaBot.findMany({
-      where: { OR: [...bare.map((n) => ({ name: { contains: n } })), ...lookup.map((n) => ({ virtualUser: { user: { name: { contains: n } } } }))] },
+      where: {
+        OR: [
+          ...bare.map((n) => ({ name: { contains: n } })),
+          ...lookup.map((n) => ({ virtualUser: { user: { name: { contains: n } } } })),
+          ...(renamedIds.length ? [{ id: { in: renamedIds } }] : []),
+        ],
+      },
       select: { ...BOT_IDENTITY_SELECT, id: true },
     });
-    const bots = candidates.filter((b) => identityNames(toHiddenIdentity(b)).some((n) => lookup.includes(norm(n))));
+    const nameHistory = await loadBotNameHistory(client, candidates.map((b) => b.id));
+    const withHistory = (b: (typeof candidates)[number]): HiddenBotIdentity => ({ ...toHiddenIdentity(b), aliases: nameHistory.get(b.id) ?? [] });
+    const bots = candidates.filter((b) => identityNames(withHistory(b)).some((n) => lookup.includes(norm(n))));
     const accessible = bots.length
       ? new Set((await client.orcaBot.findMany({ where: { AND: [{ id: { in: bots.map((b) => b.id) } }, accessibleBotWhere(viewer.id)] }, select: { id: true } })).map((b) => b.id))
       : new Set<string>();
     const seen = new Set(hidden.map((h) => h.botId));
     for (const b of bots) {
-      const identity = toHiddenIdentity(b);
+      const identity = withHistory(b);
       if (accessible.has(b.id)) for (const n of identityNames(identity)) knownVisible.add(norm(n));
       else {
         if (!seen.has(b.id)) hidden.push(identity);
@@ -215,7 +265,7 @@ export async function loadTaskActivityRedaction(
       client.auditLog.findMany({
         where: { entityType: "task", entityId: { in: strictIds }, detail: { startsWith: "将任务指派给 " } },
         select: { id: true, entityId: true, userId: true, createdAt: true },
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       }),
     ]);
     const idsByTask = new Map<string, Set<string>>(strictIds.map((id) => [id, new Set<string>()]));
@@ -236,12 +286,22 @@ export async function loadTaskActivityRedaction(
       const allowed = allowedByTask.get(taskId) ?? allowedByTask.set(taskId, new Set()).get(taskId)!;
       for (const id of set) if (!byUser.has(id) && nameById.has(id)) allowed.add(nameById.get(id)!);
     }
-    // 同一操作人、时间最近的「将任务指派给 …」动态就是这条留痕对应的那一条（同一事务写入）；每条动态只配对一次
-    const targets = history.filter((h) => !!h.to && !h.toName && byUser.has(h.to)).sort((x, y) => +x.createdAt - +y.createdAt);
+    // 留痕与它对应的「将任务指派给 …」动态在同一次写入里先后落库（同一操作人，时间相差毫秒级）。
+    // 同一操作人短时间内连续指派（含同毫秒）时，无法靠时间分辨哪一条动态指向隐藏 Bot：
+    // 安全优先，碰撞窗口内同任务、同操作人的指派动态全部替换；窗口内一条都没有时退回时间最近的一条。
+    const targets = history
+      .filter((h) => !!h.to && !h.toName && byUser.has(h.to))
+      .sort((x, y) => +x.createdAt - +y.createdAt || x.id.localeCompare(y.id));
     for (const h of targets) {
+      const mine = slotRows.filter((r) => r.entityId === h.taskId && r.userId === h.userId);
+      const near = mine.filter((r) => Math.abs(+r.createdAt - +h.createdAt) <= PAIR_COLLISION_MS);
+      if (near.length) {
+        for (const r of near) forcedRowIds.add(r.id);
+        continue;
+      }
       let best: (typeof slotRows)[number] | null = null;
-      for (const r of slotRows) {
-        if (r.entityId !== h.taskId || r.userId !== h.userId || forcedRowIds.has(r.id)) continue;
+      for (const r of mine) {
+        if (forcedRowIds.has(r.id)) continue;
         if (!best || Math.abs(+r.createdAt - +h.createdAt) < Math.abs(+best.createdAt - +h.createdAt)) best = r;
       }
       if (best) forcedRowIds.add(best.id);
@@ -326,6 +386,7 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
       );
   return rows.map((r) => {
     if (!r.detail) return r;
+    if (INTERNAL_AUDIT_ENTITY_TYPES.includes(r.entityType)) return { ...r, detail: null };
     if (r.entityType === "task" && task) return { ...r, detail: task.redact(r.detail, { taskId: r.entityId, id: r.id }) };
     if (r.entityType === "orca_session" && !visibleSessionIds.has(r.entityId)) {
       const bot = hiddenBySession.get(r.entityId);
@@ -384,10 +445,11 @@ export async function searchAuditForViewer(
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+const URL_SPLIT_RE = /(https?:\/\/[^\s"'<>]+)/gi;
 
 /**
- * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写
- * （非 strict 下，大小写与名称不一致的命中若紧贴英文字母 / 数字则视为别的词，不替换）。
+ * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。
+ * 非 strict 下 URL（`http(s)://…`）片段不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
  * - 默认：单字名称（如「岚」）只在独立成词时替换（前后不是文字 / 数字），避免把「山岚」这类普通词改坏；
  * - strict：用于「这段内容本身就属于该 Bot」的出口（它自己的会话标题 / 摘要）。名称紧贴中文也替换
  *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字仍只按独立成词处理。
@@ -402,24 +464,28 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
   // 单趟替换、长名优先：「Orca · 岚」整体 →「Orca Bot」，不会再被「岚」二次命中
   const names = [...new Set(hidden.flatMap(identityNames))].sort((a, b) => b.length - a.length);
   if (!names.length) return out;
+  // ASCII 字母 / 数字开头（结尾）的名称，该侧不得紧贴 [A-Za-z0-9_]（不论大小写是否一致）：Bot「mimo」不改「mimoxh」。
+  // strict 下只对单个 ASCII 字符这样处理，其余名称紧贴文字也替换
   const pattern = names
     .map((name) => {
       const single = [...name].length < 2;
-      const bounded = single && (!opts.strict || /^[\x00-\x7f]$/.test(name));
-      return bounded ? `(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])` : escapeRegExp(name);
+      const body = escapeRegExp(name);
+      if (single && (!opts.strict || /^[\x00-\x7f]$/.test(name))) return `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`;
+      if (opts.strict) return body;
+      return `${/^[A-Za-z0-9_]/.test(name) ? "(?<![A-Za-z0-9_])" : ""}${body}${/[A-Za-z0-9_]$/.test(name) ? "(?![A-Za-z0-9_])" : ""}`;
     })
     .join("|");
-  const exact = new Set(names);
-  return out.replace(new RegExp(pattern, "giu"), (m: string, offset: number, whole: string) => {
-    const prev = whole.slice(0, offset).at(-1) ?? "";
-    const next = whole.slice(offset + m.length)[0] ?? "";
-    if (!opts.strict) {
-      // 大小写不同的命中只在独立成词时替换：Bot「Mimo」不该改坏 URL 里的「mimoxh」
-      const glued = /[A-Za-z0-9]/.test(prev) || /[A-Za-z0-9]/.test(next);
-      return !exact.has(m) && glued ? m : HIDDEN_ORCA_BOT_NAME;
-    }
-    return `${WORD_CHAR.test(prev) ? " " : ""}${HIDDEN_ORCA_BOT_NAME}${WORD_CHAR.test(next) ? " " : ""}`;
-  });
+  const re = new RegExp(pattern, "giu");
+  const replace = (part: string) =>
+    part.replace(re, (m: string, offset: number, whole: string) => {
+      if (!opts.strict) return HIDDEN_ORCA_BOT_NAME;
+      const prev = whole.slice(0, offset).at(-1) ?? "";
+      const next = whole.slice(offset + m.length)[0] ?? "";
+      return `${WORD_CHAR.test(prev) ? " " : ""}${HIDDEN_ORCA_BOT_NAME}${WORD_CHAR.test(next) ? " " : ""}`;
+    });
+  if (opts.strict) return replace(out);
+  // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字
+  return out.split(URL_SPLIT_RE).map((part, i) => (i % 2 === 1 ? part : replace(part))).join("");
 }
 
 /** 对整份 DTO 的所有字符串做 redactBotIdentityText（纵深防御：事件标题 / 正文 / payload 里夹带的 Bot 身份） */

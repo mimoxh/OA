@@ -9,6 +9,7 @@ import { saveSnapshot, snapshotSchema } from "@/lib/im/orca-catalog-sync";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
+import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "./bot-identity";
 import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, type OrcaActor } from "./guard";
 import { assertOwnsNode } from "./ownership";
 import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
@@ -892,6 +893,11 @@ export async function ingestLegacyHost(
         updatedAt: it.updatedAt ?? null,
       }));
 
+    // 更名留痕：脱敏出口靠它在 Bot 更名后仍能认出旧名（旧会话标题 / 旧动态里的名字）
+    const prevBot = await client.orcaBot.findUnique({ where: { botKey }, select: { id: true, name: true } });
+    if (prevBot && prevBot.name !== b.name) {
+      await audit(client, { entityType: ORCA_BOT_RENAME_AUDIT, entityId: prevBot.id, action: "rename", detail: botRenameAuditDetail(prevBot.name, b.name) });
+    }
     const botRow = await client.orcaBot.upsert({
       where: { botKey },
       create: {

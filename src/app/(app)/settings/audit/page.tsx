@@ -10,7 +10,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, searchAuditForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, searchAuditForViewer, INTERNAL_AUDIT_ENTITY_TYPES } from "@/lib/orca/bot-identity";
 
 export const metadata = { title: "操作审计" };
 
@@ -35,8 +35,8 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
   const from = parseDay(fromStr, false);
   const to = parseDay(toStr, true);
 
-  // 负责人变更的结构化留痕只供任务详情脱敏使用（与「将任务指派给 …」动态一一对应），不在审计列表重复展示
-  const visible: Prisma.AuditLogWhereInput = { NOT: { entityType: TASK_ASSIGNEE_AUDIT } };
+  // 负责人变更、Bot 更名的结构化留痕只供脱敏读取历史名称，不在审计列表展示
+  const visible: Prisma.AuditLogWhereInput = { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } };
   const where: Prisma.AuditLogWhereInput = {
     ...visible,
     ...(operator ? { userId: operator === "system" ? null : operator } : {}),
