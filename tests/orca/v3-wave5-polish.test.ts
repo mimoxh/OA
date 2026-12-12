@@ -292,7 +292,7 @@ describe("wave5 Major 3 · 审批后重试开启全新开发轮次", () => {
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { task, run } = await createRun(ctx, project, {
       reporterId: ctx.owner.id,
-      data: { status: "DEVELOPING", checkpointJson: JSON.stringify({ roundToken: "server-round", hostReason: "pin" }) },
+      data: { status: "DEVELOPING", checkpointJson: JSON.stringify({ hostReason: "pin" }) },
     });
     await handleTaskCommandComplete(db, {
       id: "cmd-spoof", taskId: task.id, projectId: project.id, commandType: "task.direct_develop",
@@ -305,6 +305,24 @@ describe("wave5 Major 3 · 审批后重试开启全新开发轮次", () => {
     });
     const checkpoint = JSON.parse((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: run.id } })).checkpointJson!);
     assert.equal(checkpoint.roundToken, "command-round");
+
+    // 跨轮次（指令 token 与运行 checkpoint token 不一致）的完成回执整条忽略：状态与 roundToken 均不变
+    const crossRound = await createRun(ctx, project, {
+      reporterId: ctx.owner.id,
+      data: { status: "DEVELOPING", checkpointJson: JSON.stringify({ roundToken: "server-round", hostReason: "pin" }) },
+    });
+    await handleTaskCommandComplete(db, {
+      id: "cmd-cross-round", taskId: crossRound.task.id, projectId: project.id, commandType: "task.direct_develop",
+      payloadJson: JSON.stringify({ taskId: crossRound.task.id, roundToken: "command-round" }), requestedById: ctx.owner.id, targetInstanceId: ctx.winSetup.instanceId, host: null,
+    }, {
+      workBranch: "oa-wave5",
+      remoteWorktreeRef: "wt-wave5",
+      qaVerdict: "NEEDS_REVIEW",
+      checkpoint: { roundToken: "bridge-spoof", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" },
+    });
+    const crossRoundRun = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: crossRound.run.id } });
+    assert.equal(crossRoundRun.status, "DEVELOPING");
+    assert.equal(JSON.parse(crossRoundRun.checkpointJson!).roundToken, "server-round");
 
     const legacyRows = await createRun(ctx, project, {
       reporterId: ctx.owner.id,
@@ -683,6 +701,11 @@ describe("wave5 R4 · roundToken 服务端独占 / PLAN_FIRST 重派清空拍板
       data: { status: "FAILED", checkpointJson: JSON.stringify({ failedStep: "push", roundToken: "old-round", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" }) },
     });
     await expectPluginError(resumeOrcaRunStep(db, ctx.admin, staleRows.task.id, { wakeFetch: wakeOk }), 409, "stale_checkpoint");
+    // token 丢失（无 roundToken）的运行：指令仍可认领，失败回执负责把 token 恢复进 checkpoint
+    await db.taskOrcaRun.update({
+      where: { id: staleRows.run.id },
+      data: { status: "FAILED", checkpointJson: JSON.stringify({ failedStep: "push", workBranch: "oa-wave5", remoteWorktreeRef: "wt-wave5" }) },
+    });
     await claimAsWindows(ctx, staleRetry.commandId!);
     await progressWithoutRoundToken(ctx, staleRetry.commandId!);
     await failBridgeCommand(db, ctx.win.node, staleRetry.commandId!, { error: "push failed", checkpoint: { failedStep: "push" } });

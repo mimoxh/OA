@@ -1,6 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
-import { accessibleBotWhere, assertOrcaBotAccess } from "@/lib/orca/ownership";
+import { accessibleBotWhere, assertOrcaBotAccess, canSeeSessionProjection } from "@/lib/orca/ownership";
+import { loadHiddenBotSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -221,7 +222,15 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
 
   const workerRefs = selectedItems.flatMap((it) => it.links.filter((l) => isWorkerItemLinkKind(l.kind)).map((l) => l.ref));
   const workerRows = workerRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: workerRefs } } }) : [];
-  const workerByDispatch = new Map(workerRows.map((w) => [w.dispatchId, w]));
+  // 关联到无权 Bot 会话的 Worker 整条隐藏：不进 workerByDispatch，其事项链接也整条丢弃，
+  // 因为链接自身的 title 就是 Worker 标题的拷贝，保留即泄漏
+  const workerAccess = await resolveV3Access(client, user);
+  const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(
+    client,
+    workerRows,
+    (row) => canSeeSessionProjection(workerAccess.scope, workerAccess.projectIds, row),
+  );
+  const workerByDispatch = new Map(workerRows.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId)).map((w) => [w.dispatchId, w]));
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
   const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
   const instName = new Map(instRows.map((i) => [i.id, i.name]));
@@ -274,7 +283,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       replyState: replyStates.get(`${b.id}|${it.uid}`) ?? null,
       questions: decisionToLegacyQuestions(decision),
       chat: it.chatOrcaId ? { id: chatSessionId ?? it.chatOrcaId, sessionId: chatSessionId, title: cleanText(it.chatTitle) } : null,
-      links: it.links.map((l) => {
+      links: it.links.filter((l) => !isWorkerItemLinkKind(l.kind) || !hiddenWorkerDispatchIds.has(l.ref)).map((l) => {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
           kind: l.kind,

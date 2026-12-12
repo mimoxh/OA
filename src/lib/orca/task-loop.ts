@@ -279,7 +279,14 @@ export async function getTaskOrcaRun(
     const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] } }, orderBy: { position: "asc" } } } });
     if (item) {
       const wRefs = item.links.map((l) => l.ref);
-      const wRows = wRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: wRefs } } }) : [];
+      const wRowsAll = wRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: wRefs } } }) : [];
+      // 关联到无权 Bot 会话的 Worker 整条隐藏：dispatchId / 标题 / 状态一律不进 DTO
+      const hiddenItemWorkerIds = await loadHiddenBotSessionWorkerDispatchIds(
+        client,
+        wRowsAll,
+        (row) => canSeeSessionProjection(ownership, new Set([run.projectId]), row),
+      );
+      const wRows = wRowsAll.filter((w) => !hiddenItemWorkerIds.has(w.dispatchId));
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
       const wInsts = wInstIds.length ? await client.orcaInstance.findMany({ where: { id: { in: wInstIds } }, select: { id: true, name: true } }) : [];
       const wInstName = new Map(wInsts.map((i) => [i.id, i.name]));
@@ -585,6 +592,15 @@ function checkpointRoundToken(checkpoint: Record<string, unknown> | null | undef
   return typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
 }
 
+/** 旧轮次回执判定：交接回执在运行已有 roundToken 时必须携带同一 token；其余指令仅在双方都有 token 且不一致时视为旧轮次。 */
+export function isStaleRoundCommand(cmd: { commandType: string; payloadJson?: string | null }, run: { checkpointJson: string | null }): boolean {
+  const runToken = checkpointRoundToken(safeJsonObject(run.checkpointJson));
+  const payload = safeJsonObject(cmd.payloadJson);
+  const cmdToken = typeof payload?.roundToken === "string" ? payload.roundToken : null;
+  if (cmd.commandType === "task.bot_led_handoff") return runToken ? cmdToken !== runToken : !!cmdToken;
+  return !!runToken && !!cmdToken && cmdToken !== runToken;
+}
+
 /** roundToken 由服务端独占：取 cmd.payload.roundToken ?? 现有 run checkpoint.roundToken，Bridge 上报的值一律不采信。 */
 export function withAuthoritativeRoundToken(
   checkpoint: Record<string, unknown>,
@@ -881,6 +897,14 @@ export async function dispatchTaskToOrca(
         checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
       },
     });
+
+    // 重新派单开启新一轮：上一轮遗留的待执行指令一律作废（cancel_requested 无轮次状态、用于停止旧远端 Worker，保留）
+    if (freshExistingRun) {
+      await tx.orcaCommand.updateMany({
+        where: { taskId: task.id, status: "QUEUED", commandType: { not: "task.cancel_requested" } },
+        data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "任务已重新派单，上一轮遗留指令已取消" },
+      });
+    }
 
     // 同步任务负责人为受控虚拟执行者
     if (task.assigneeId !== virtualUser.userId) {
@@ -1934,7 +1958,7 @@ export async function cancelOrcaRun(
   client: DbClient,
   user: OrcaActor,
   taskId: string,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<{ status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "cancelOrcaRun");
   if (run.status === "MERGED") {
@@ -1942,61 +1966,98 @@ export async function cancelOrcaRun(
   }
 
   const now = new Date();
-  await client.orcaCommand.updateMany({
-    where: { taskId: task.id, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } },
-    data: { status: "CANCELED", completedAt: now, errorMessage: "操作者手动中止" },
-  });
-
-  const cancelCheckpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
-  const qaDispatchId = typeof cancelCheckpoint.qaDispatchId === "string" ? cancelCheckpoint.qaDispatchId : null;
-  if (run.remoteDispatchId || qaDispatchId || run.remoteWorktreeRef) {
-    try {
-      const commandTarget = await resolveRunCommandTarget(client, run, binding, { allowRemovedSetup: true });
-      await enqueueOrcaCommand(client, {
-        nodeId: commandTarget.nodeId,
-        targetInstanceId: commandTarget.targetInstanceId,
-        hostId: commandTarget.hostId,
-        projectId: run.projectId,
-        taskId: task.id,
-        commandType: "task.cancel_requested",
-        payload: {
-          runId: run.id,
-          taskId: task.id,
-          ...runExecutionPayloadFields(run, commandTarget),
-          remoteDispatchId: run.remoteDispatchId ?? undefined,
-          qaDispatchId: qaDispatchId ?? undefined,
-          remoteWorktreeRef: run.remoteWorktreeRef ?? undefined,
-        },
-        requestedById: user.id,
-        wakeFetch: opts.wakeFetch,
+  const statusText = "研发流程已中止";
+  await opts.beforeCommit?.();
+  const wakes: (() => Promise<boolean>)[] = [];
+  const denied = { task: false };
+  try {
+    await runSqliteImmediateTx(client, async (tx) => {
+      const freshUser = await reloadFreshUserForTx(tx, user);
+      const freshTask = await tx.task.findUnique({
+        where: { id: task.id },
+        select: { id: true, projectId: true, reporterId: true, assigneeId: true, status: true },
       });
-    } catch (error) {
-      await client.taskOrcaEvent.create({
+      if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+      if (!(await canApproveOrMergeOrcaTask(tx, freshUser, freshTask))) {
+        denied.task = true;
+        throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
+      }
+      // 中止必须赢过并发的状态推进：锁内重读最新 run 后无条件落 CANCELED，不加轮次锁
+      const freshRun = await tx.taskOrcaRun.findUnique({
+        where: { id: run.id },
+        include: {
+          targetRepo: { include: { host: { select: { id: true, nodeId: true, orcaHostId: true } } } },
+          assignedBot: { select: { id: true, orcaBotId: true, name: true, agent: true } },
+        },
+      });
+      if (!freshRun) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
+      if (freshRun.status === "MERGED") {
+        throw new OrcaPluginError(409, "already_merged", "该任务 PR 已合并完成，无法中止");
+      }
+
+      await tx.orcaCommand.updateMany({
+        where: { taskId: task.id, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } },
+        data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "操作者手动中止" },
+      });
+
+      await tx.taskOrcaRun.update({
+        where: { id: freshRun.id },
+        data: { status: "CANCELED", statusText, statusUpdatedAt: now },
+      });
+
+      const cancelCheckpoint = (safeJsonObject(freshRun.checkpointJson) ?? {}) as Record<string, unknown>;
+      const qaDispatchId = typeof cancelCheckpoint.qaDispatchId === "string" ? cancelCheckpoint.qaDispatchId : null;
+      if (freshRun.remoteDispatchId || qaDispatchId || freshRun.remoteWorktreeRef) {
+        try {
+          const commandTarget = await resolveRunCommandTarget(tx, freshRun, binding, { allowRemovedSetup: true });
+          await enqueueOrcaCommand(tx, {
+            nodeId: commandTarget.nodeId,
+            targetInstanceId: commandTarget.targetInstanceId,
+            hostId: commandTarget.hostId,
+            projectId: freshRun.projectId,
+            taskId: task.id,
+            commandType: "task.cancel_requested",
+            payload: {
+              runId: freshRun.id,
+              taskId: task.id,
+              ...runExecutionPayloadFields(freshRun, commandTarget),
+              remoteDispatchId: freshRun.remoteDispatchId ?? undefined,
+              qaDispatchId: qaDispatchId ?? undefined,
+              remoteWorktreeRef: freshRun.remoteWorktreeRef ?? undefined,
+            },
+            requestedById: user.id,
+            wakeFetch: opts.wakeFetch,
+            deferWake: (t) => wakes.push(t),
+          });
+        } catch (error) {
+          await tx.taskOrcaEvent.create({
+            data: {
+              runId: freshRun.id,
+              kind: "status_note",
+              title: "远端停止指令入队失败",
+              bodyMarkdown: `已中止本地运行，但远端 Worker 停止指令未能入队：${error instanceof Error ? error.message : "未知错误"}`,
+              actorUserId: user.id,
+            },
+          });
+        }
+      }
+
+      await tx.taskOrcaEvent.create({
         data: {
-          runId: run.id,
-          kind: "status_note",
-          title: "远端停止指令入队失败",
-          bodyMarkdown: `已中止本地运行，但远端 Worker 停止指令未能入队：${error instanceof Error ? error.message : "未知错误"}`,
+          runId: freshRun.id,
+          kind: "canceled",
+          title: "已中止 Orca 自动研发流程",
           actorUserId: user.id,
         },
       });
+    });
+  } catch (err) {
+    if (err instanceof OrcaPluginError && denied.task) {
+      await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, `越权拦截：非项目管理员且非任务创建人尝试执行 cancelOrcaRun（taskId: ${task.id}, projectId: ${task.projectId ?? "none"}）`);
     }
+    throw err;
   }
-
-  const statusText = "研发流程已中止";
-  await client.taskOrcaRun.update({
-    where: { id: run.id },
-    data: { status: "CANCELED", statusText, statusUpdatedAt: now },
-  });
-
-  await client.taskOrcaEvent.create({
-    data: {
-      runId: run.id,
-      kind: "canceled",
-      title: "已中止 Orca 自动研发流程",
-      actorUserId: user.id,
-    },
-  });
+  for (const wake of wakes) void wake();
 
   await audit(client, {
     entityType: "orca_task_run",
@@ -2550,6 +2611,7 @@ export async function handleTaskCommandProgress(
     taskId: string | null;
     projectId: string | null;
     commandType: string;
+    payloadJson?: string | null;
     targetInstanceId?: string | null;
     host: { id: string; hostKey: string } | null;
   },
@@ -2566,6 +2628,7 @@ export async function handleTaskCommandProgress(
   if (!cmd.taskId) return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
+  if (isStaleRoundCommand(cmd, run)) return;
 
   // 研发会话严格归属到指令目标实例（cmd.targetInstanceId / run.targetInstanceId）对应的主机，不采信 cmd.host
   const sessionHome = await resolveCommandSessionHome(client, cmd, run);
@@ -2652,6 +2715,7 @@ export async function handleTaskCommandComplete(
     },
   });
   if (!run) return;
+  if (isStaleRoundCommand(cmd, run)) return;
 
   const task = run.task;
   const now = new Date();
@@ -2669,10 +2733,6 @@ export async function handleTaskCommandComplete(
 
   // 0) BOT_LED handoff 完成：绑定 Orca Bot 工作项句柄，后续由 syncBotLedRuns 接管状态映射
   if (cmd.commandType === "task.bot_led_handoff") {
-    const cmdPayload = safeJsonObject(cmd.payloadJson) as Record<string, unknown> | null;
-    const commandRoundToken = typeof cmdPayload?.roundToken === "string" ? cmdPayload.roundToken : null;
-    const runRoundToken = checkpointRoundToken(safeJsonObject(run.checkpointJson));
-    if (commandRoundToken && commandRoundToken !== runRoundToken) return;
     const botItemUid = typeof rawResult.botItemUid === "string" && isSafeOrcaIdentifier(rawResult.botItemUid) ? rawResult.botItemUid : null;
     const botItemNumber = typeof rawResult.itemNumber === "number" && Number.isInteger(rawResult.itemNumber) ? rawResult.itemNumber : null;
     const botChatOrcaId = typeof rawResult.orcaSessionId === "string" && isSafeOrcaIdentifier(rawResult.orcaSessionId) ? rawResult.orcaSessionId : null;
@@ -3188,6 +3248,7 @@ export async function handleTaskCommandFail(
   if (!cmd.taskId) return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
+  if (isStaleRoundCommand(cmd, run)) return;
 
   const cleanErr = sanitizeOrcaText(errorMessage).slice(0, 2000);
   const now = new Date();

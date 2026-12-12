@@ -107,6 +107,14 @@ async function linkRunToItem(
   if (!hit) {
     hit = candidates.find((it) => {
       if (it.text.includes("OA-ROUND:")) return false;
+      if (roundToken) {
+        // 有 roundToken 的运行只认「本轮远端新建」的无标记事项：远端创建时间必须严格晚于本轮派单，
+        // 缺少远端创建时间的旧事项一律不回链，防止重派后吸收上一轮残留工作项
+        if (!roundStartedAt) return false;
+        if (it.createdAt < roundStartedAt) return false;
+        if (!it.orcaCreatedAt || it.orcaCreatedAt <= roundStartedAt) return false;
+        return true;
+      }
       if (!roundStartedAt) return true;
       if (it.createdAt < roundStartedAt) return false;
       if (it.orcaCreatedAt && it.orcaCreatedAt < roundStartedAt) return false;

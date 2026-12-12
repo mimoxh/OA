@@ -21,6 +21,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
+import { runSqliteImmediateTx } from "./v3/tx";
 import { isHardClosedChatState } from "./v3/chat-state";
 import { alignTailWindowByMessages, contentFingerprint } from "./v3/session-align";
 
@@ -445,21 +446,66 @@ export async function claimOrcaCommands(
   const claimed: ClaimedCommandDTO[] = [];
   for (const cand of candidates) {
     if (claimed.length >= limit) break;
-    const res = await client.orcaCommand.updateMany({
-      where: {
-        id: cand.id,
-        AND: [ownership],
-        OR: [
-          { status: "QUEUED" },
-          { status: { in: ["CLAIMED", "RUNNING"] }, claimLeaseUntil: { lte: now } },
-        ],
-      },
-      data: {
-        status: "CLAIMED",
-        attemptCount: { increment: 1 },
-        claimLeaseUntil: leaseUntil,
-      },
-    });
+    const claimWhere: Prisma.OrcaCommandWhereInput = {
+      id: cand.id,
+      AND: [ownership],
+      OR: [
+        { status: "QUEUED" },
+        { status: { in: ["CLAIMED", "RUNNING"] }, claimLeaseUntil: { lte: now } },
+      ],
+    };
+    const claimData = {
+      status: "CLAIMED" as const,
+      attemptCount: { increment: 1 },
+      claimLeaseUntil: leaseUntil,
+    };
+    // 携带研发轮次 roundToken 的任务指令：认领前必须在写锁内核对轮次仍有效，
+    // 旧轮次（已中止 / 已重派 / token 不符）的指令就地作废，绝不下发给 Bridge
+    let payloadRoundToken: string | null = null;
+    if (cand.taskId && cand.commandType.startsWith("task.")) {
+      try {
+        const parsed = JSON.parse(cand.payloadJson) as { roundToken?: unknown } | null;
+        if (parsed && typeof parsed.roundToken === "string" && parsed.roundToken) payloadRoundToken = parsed.roundToken;
+      } catch {
+        payloadRoundToken = null;
+      }
+    }
+    let res: { count: number };
+    if (payloadRoundToken && cand.taskId) {
+      const outcome = await runSqliteImmediateTx(client, async (tx) => {
+        const run = await tx.taskOrcaRun.findUnique({
+          where: { taskId: cand.taskId! },
+          select: { status: true, checkpointJson: true },
+        });
+        let runToken: string | null = null;
+        if (run?.checkpointJson) {
+          try {
+            const cp = JSON.parse(run.checkpointJson) as { roundToken?: unknown } | null;
+            if (cp && typeof cp.roundToken === "string") runToken = cp.roundToken;
+          } catch {
+            runToken = null;
+          }
+        }
+        // 无 roundToken 的运行属于历史遗留 / token 丢失场景：失败与进度回执会从指令恢复 token，claim 不得误杀
+        const stale = !run || run.status === "CANCELED" || (runToken !== null && runToken !== payloadRoundToken);
+        if (stale) {
+          await tx.orcaCommand.updateMany({
+            where: claimWhere,
+            data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "研发轮次已中止或已重派，旧轮次指令已自动取消" },
+          });
+          return { stale: true as const, count: 0 };
+        }
+        const claimedRes = await tx.orcaCommand.updateMany({ where: claimWhere, data: claimData });
+        return { stale: false as const, count: claimedRes.count };
+      });
+      if (outcome.stale) continue;
+      res = { count: outcome.count };
+    } else {
+      res = await client.orcaCommand.updateMany({
+        where: claimWhere,
+        data: claimData,
+      });
+    }
     if (res.count !== 1) continue;
     if (cand.errorMessage?.includes("离线，指令已排队")) {
       await client.orcaCommand.update({ where: { id: cand.id }, data: { errorMessage: null } });

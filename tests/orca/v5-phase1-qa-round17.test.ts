@@ -392,6 +392,12 @@ describe("R17-2 BOT_LED 同 Bot 新轮次绝不回链旧工作项", () => {
       title: `OA-TASK: T (${taskFallback.id})`,
       description: "本轮新创建但未写 marker",
     });
+    // 无标记 fallback 仅认「本轮远端新建」：远端创建时间必须严格晚于本轮派单
+    const fallbackRoundStart = (await db.taskOrcaEvent.findFirstOrThrow({ where: { runId: runFallback.id, kind: "status_note" }, orderBy: { createdAt: "desc" } })).createdAt;
+    await db.orcaBotItem.update({
+      where: { botId_uid: { botId: ids.botA, uid: fallback.uid } },
+      data: { orcaCreatedAt: new Date(fallbackRoundStart.getTime() + 5_000) },
+    });
     await syncBotLedRuns(db);
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: runFallback.id } })).botItemUid, fallback.uid);
   });

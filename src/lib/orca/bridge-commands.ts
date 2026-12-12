@@ -26,6 +26,7 @@ import {
   handleTaskCommandComplete,
   handleTaskCommandFail,
   handleTaskCommandProgress,
+  isStaleRoundCommand,
   withAuthoritativeRoundToken,
 } from "./task-loop";
 
@@ -101,6 +102,8 @@ export async function reportBridgeCommandProgress(
   let storedCheckpointJson = checkpointJson;
   let runCheckpointJson = checkpointJson;
   let runId: string | null = null;
+  // 旧轮次指令上报的 checkpoint 绝不能覆写 run 当前的 checkpointJson（否则旧 token 回灌）
+  let staleRoundReceipt = false;
   if (cmd.taskId && checkpointJson !== undefined) {
     try {
       const payload = JSON.parse(cmd.payloadJson) as { runId?: unknown };
@@ -109,6 +112,7 @@ export async function reportBridgeCommandProgress(
     const run = runId
       ? await client.taskOrcaRun.findUnique({ where: { id: runId }, select: { id: true, checkpointJson: true } })
       : await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId }, select: { id: true, checkpointJson: true } });
+    if (run && isStaleRoundCommand(cmd, run)) staleRoundReceipt = true;
     const checkpointObject = checkpointClean && typeof checkpointClean === "object" && !Array.isArray(checkpointClean)
       ? checkpointClean as Record<string, unknown>
       : null;
@@ -143,7 +147,7 @@ export async function reportBridgeCommandProgress(
         lastProgressAt: now,
       },
     });
-    if (cmd.taskId && runCheckpointJson !== undefined) {
+    if (cmd.taskId && runCheckpointJson !== undefined && !staleRoundReceipt) {
       await client.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson: runCheckpointJson } });
     }
   } else {
