@@ -773,7 +773,7 @@ describe("M6 bot item reply payloads", () => {
     const ctx = await bootTwoHostFixture();
     const { run } = await createCrossHostRun(ctx, true);
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { workMode: "BOT_LED", botItemUid: "item-needs-you", botItemNumber: 88 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok" });
+    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok", authorizedBotId: ctx.bot.id });
     const first = await latestCommand("bot_item.reply");
     assert.equal(first.payload.botItemUid, "item-needs-you");
     assert.equal(first.payload.itemNumber, 88);

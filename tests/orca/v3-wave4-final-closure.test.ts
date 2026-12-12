@@ -1080,7 +1080,7 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { run } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { workMode: "BOT_LED", botItemUid: item.uid, botItemNumber: item.number, status: "AWAITING_APPROVAL" } });
     await db.orcaBotItem.update({ where: { id: item.id }, data: { status: "needs-you", version: 9 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进" });
+    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进", authorizedBotId: ctx.bot.id });
     const ledCmd = await db.orcaCommand.findFirstOrThrow({ where: { commandType: "bot_item.reply" }, orderBy: { createdAt: "desc" } });
     const led = JSON.parse(ledCmd.payloadJson) as Record<string, unknown>;
     assert.equal(led.expectedVersion, 9);

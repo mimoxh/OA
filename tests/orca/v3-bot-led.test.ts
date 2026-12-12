@@ -105,7 +105,7 @@ describe("orca v3 bot-led sync", () => {
     const ctx = await boot();
     const x = await makeRun(ctx, 9);
     await db.taskOrcaRun.update({ where: { id: x.run.id }, data: { botItemUid: "item-needs-you" } });
-    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意" });
+    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意", authorizedBotId: ctx.bot.id });
     const cmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId } });
     assert.equal(cmd.commandType, "bot_item.reply");
     assert.equal(cmd.targetInstanceId, ctx.bot.instanceId);
@@ -136,7 +136,7 @@ describe("orca v3 bot-led sync", () => {
     const x = await makeRun(ctx, 30);
     await db.taskOrcaRun.update({ where: { id: x.run.id }, data: { botItemUid: "item-needs-you" } });
     await db.orcaInstance.update({ where: { id: ctx.bot.instanceId! }, data: { lastHeartbeatAt: new Date(Date.now() - 10 * 60_000) } });
-    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "feedback", text: "请修改" });
+    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "feedback", text: "请修改", authorizedBotId: ctx.bot.id });
     assert.equal(res.hostOffline, true);
     assert.ok((res.message ?? "").includes("离线"));
   });
@@ -144,7 +144,7 @@ describe("orca v3 bot-led sync", () => {
   it("unbound runs cannot be replied and manual binding validates bot ownership", async () => {
     const ctx = await boot();
     const x = await makeRun(ctx, 40);
-    await assert.rejects(enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意" }), /尚未关联/);
+    await assert.rejects(enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意", authorizedBotId: ctx.bot.id }), /尚未关联/);
     const otherBot = await db.orcaBot.findFirstOrThrow({ where: { id: { not: ctx.bot.id } } });
     const otherItem = await db.orcaBotItem.create({ data: { botId: otherBot.id, uid: `other-${Date.now()}`, title: "other bot item", status: "planned" } });
     const { bindBotItemToTask } = await import("@/lib/orca/v3/bot-led");

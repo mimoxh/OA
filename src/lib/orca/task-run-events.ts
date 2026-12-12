@@ -51,16 +51,23 @@ export async function buildTaskRunEventBatch(
   projectId: string,
   status: string,
   statusText: string | null,
+  opts: { privateBotId?: string | null; neutralText?: string } = {},
 ): Promise<PublishItem[]> {
   const userIds = await taskAudienceIds(client, taskId);
   if (!userIds.length) return [];
   const base = { type: "orca.run.updated", taskId, projectId, status, at: new Date().toISOString() };
   if (!statusText) return [{ userIds, event: { ...base, statusText } }];
-  const hiddenByViewer = await loadHiddenBotIdentitiesForViewers(client, userIds, await taskRunEventBotIds(client, taskId, projectId));
-  const buckets = new Map<string, string[]>();
+  const botIds = await taskRunEventBotIds(client, taskId, projectId);
+  if (opts.privateBotId) botIds.push(opts.privateBotId);
+  const hiddenByViewer = await loadHiddenBotIdentitiesForViewers(client, userIds, botIds);
+  const buckets = new Map<string | null, string[]>();
   for (const userId of userIds) {
     const hidden = hiddenByViewer.get(userId) ?? [];
-    const text = hidden.length ? redactBotIdentityText(statusText, hidden, { strict: true }) : statusText;
+    const text = opts.privateBotId && hidden.some((h) => h.botId === opts.privateBotId)
+      ? opts.neutralText ?? null
+      : hidden.length
+        ? redactBotIdentityText(statusText, hidden, { strict: true })
+        : statusText;
     buckets.set(text, [...(buckets.get(text) ?? []), userId]);
   }
   return [...buckets].map(([text, ids]) => ({ userIds: ids, event: { ...base, statusText: text } }));
@@ -72,9 +79,10 @@ export async function publishTaskRunEvent(
   projectId: string,
   status: string,
   statusText: string | null,
+  opts: { privateBotId?: string | null; neutralText?: string } = {},
 ) {
   try {
-    const batch = await buildTaskRunEventBatch(client, taskId, projectId, status, statusText);
+    const batch = await buildTaskRunEventBatch(client, taskId, projectId, status, statusText, opts);
     if (!batch.length) return;
     if (hasRealtimeBuffer()) for (const item of batch) queueEvent(item.userIds, item.event);
     else await publish(batch);

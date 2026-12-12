@@ -245,7 +245,7 @@ describe("orca v3 API routes", () => {
     void memberDb;
   });
 
-  it("member overview: bot-item attention links OA task, zero /orca hrefs, zero host paths; member cards carry logical summary", async () => {
+  it("member overview: no-access bot-item attention is zero; granted bot item links bot chat, zero /orca hrefs/host paths; member cards carry logical summary", async () => {
     const { member, memberDb } = await boot(); currentUser = member;
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
@@ -261,11 +261,18 @@ describe("orca v3 API routes", () => {
     assert.equal(res.status, 200);
     const ov = await res.json();
     const botItems = ov.attention.filter((a: { source: string }) => a.source === "bot_item");
-    assert.ok(botItems.length > 0, "成员应看到关联到自己项目任务的 needs_you 事项");
-    assert.ok(botItems.every((a: { href?: string }) => a.href === `/pms/tasks/${task.id}`), "成员模式 bot item 深链必须指向 OA 任务页");
+    assert.equal(botItems.length, 0, "R14：无 Bot 访问权的项目成员不再看到关联任务的 needs_you 事项");
     assert.ok(ov.attention.every((a: { href?: string }) => !a.href || !a.href.startsWith("/orca")), "成员 attention 不得出现 /orca 管理端深链");
     const ovJson = JSON.stringify(ov);
     assert.ok(!ovJson.includes("/Users/") && !ovJson.includes("C:\\") && !ovJson.includes("localPath"), "成员 overview JSON 不得泄露主机路径");
+    assert.equal(ovJson.includes(uid), false, "无 Bot 访问权时事项 uid 不外露");
+
+    await db.orcaBotGrant.create({ data: { botId: bot.id, granteeUserId: memberDb.id, grantedById: memberDb.id } });
+    const grantedOv = await (await getOverview()).json();
+    const grantedItems = grantedOv.attention.filter((a: { source: string; botItem?: { uid?: string }; href?: string }) => a.source === "bot_item" && a.botItem?.uid === uid);
+    assert.equal(grantedItems.length, 1, "授权后成员可看到该 Bot 的 needs_you 事项");
+    assert.ok(grantedItems[0].href?.startsWith(`/messages?orcaBot=${bot.id}`), "授权后 bot item 深链指向该 Bot 会话");
+    await db.orcaBotGrant.deleteMany({ where: { botId: bot.id, granteeUserId: memberDb.id } });
 
     const { listAccessibleBoundProjects } = await import("@/lib/orca/service");
     const cards = await listAccessibleBoundProjects(db, member);

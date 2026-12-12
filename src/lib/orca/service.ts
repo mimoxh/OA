@@ -74,7 +74,7 @@ import {
 } from "./types";
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
-import { loadOwnershipScope, ownedBotWhere } from "./ownership";
+import { accessibleBotWhere, loadOwnershipScope, ownedBotWhere } from "./ownership";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -97,11 +97,11 @@ async function assertOwnedRepo(client: DbClient, user: OrcaActor, repoId: string
 export async function assertOwnedBotRows(client: DbClient, user: OrcaActor, botIds: string[], action: string) {
   if (!botIds.length) return;
   const ownership = await loadOwnershipScope(client, user);
-  const rows = await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true, hostId: true, ownerUserId: true } });
-  for (const b of rows) {
-    const owned = b.ownerUserId === user.id || ownership.ownedHostIds.has(b.hostId);
-    if (!owned) {
-      await recordOrcaDeniedAudit(client, user, "orca_bot", b.id, `越权拦截：尝试操作他人 Bot（${action}）`);
+  const rows = await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true } });
+  const found = new Set(rows.map((b) => b.id));
+  for (const id of botIds) {
+    if (!found.has(id) || !ownership.ownedBotIds.has(id)) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", id, `越权拦截：尝试操作他人 Bot（${action}）`);
       throw new OrcaPluginError(404, "not_found", "所选 Bot 不存在或无权操作");
     }
   }
@@ -135,6 +135,15 @@ export async function listBridgeNodesAndHosts(
     }),
   ]);
 
+  const accessibleBotCounts = hosts.length
+    ? await client.orcaBot.groupBy({
+        by: ["hostId"],
+        where: { AND: [{ hostId: { in: hosts.map((h) => h.id) } }, accessibleBotWhere(user.id)] },
+        _count: { _all: true },
+      })
+    : [];
+  const accessibleBotCountByHost = new Map(accessibleBotCounts.map((g) => [g.hostId, g._count._all]));
+
   return {
     nodes: nodes.map((n) => ({
       id: n.id,
@@ -162,7 +171,7 @@ export async function listBridgeNodesAndHosts(
       online: h.online,
       agents: parseHostAgentsJson(h.agentsJson),
       repoCount: h._count.repos,
-      botCount: h._count.bots,
+      botCount: accessibleBotCountByHost.get(h.id) ?? 0,
       sessionCount: h._count.sessions,
       lastSeenAt: h.lastSeenAt.toISOString(),
     })),
@@ -225,9 +234,12 @@ export async function listRawBots(
 
   const rows = await client.orcaBot.findMany({
     where: {
-      hostId: { in: [...oaAccess.scope.ownedHostIds] },
-      ...(filters.hostId ? { hostId: filters.hostId } : {}),
-      ...(filters.roleTag ? { roleTag: filters.roleTag } : {}),
+      AND: [
+        accessibleBotWhere(user.id),
+        { hostId: { in: [...oaAccess.scope.ownedHostIds] } },
+        ...(filters.hostId ? [{ hostId: filters.hostId }] : []),
+        ...(filters.roleTag ? [{ roleTag: filters.roleTag }] : []),
+      ],
     },
     orderBy: [{ name: "asc" }],
     include: {
@@ -902,7 +914,7 @@ export async function getProjectOrcaSummary(
   // 项目挂载 Bot 仅对所有者或被授权人可见
   const bots = mountedBots.filter((pb) => scope.botIds.has(pb.botId));
   const ownsBoundAsset = bindings.some((b) => scope.ownedHostIds.has(b.repo.hostId))
-    || bots.some((pb) => scope.ownedBotIds.has(pb.botId) || scope.ownedHostIds.has(pb.bot.hostId));
+    || bots.some((pb) => scope.ownedBotIds.has(pb.botId));
   const isAdmin = hasOrcaAdmin(user) && ownsBoundAsset;
   const canManage = hasOrcaAdmin(user) && (isOrcaSuperAdmin(user) || projectManager);
   const showTab = bindings.length > 0 || canManage;
@@ -951,7 +963,7 @@ export async function getProjectOrcaSummary(
     const { buildLogicalProjectDetail } = await import("@/lib/orca/v3/projects-view");
     const refIds = bindings.map((b) => b.orcaProjectRefId).filter((x): x is string => !!x);
     for (const refId of [...new Set(refIds)]) {
-      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin });
+      const detail = await buildLogicalProjectDetail(client, refId, { admin: isAdmin, accessibleBotIds: scope.botIds });
       if (!detail || detail.setups.length === 0) continue;
       const binding = bindings.find((b) => b.orcaProjectRefId === refId);
       logicalProjects.push({
@@ -1892,7 +1904,7 @@ export async function searchOrcaForUser(
     privateOr.length
       ? client.orcaSession.findMany({
           where: { AND: [{ OR: privateOr }, textMatch] },
-          select: { id: true, botId: true, title: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
+          select: { id: true, botId: true, title: true, lastAsked: true, lastSaid: true, bot: { select: { name: true } }, host: { select: { name: true } }, sharedProjectId: true },
           orderBy: { lastActivityAt: "desc" },
           take: limit,
         })
@@ -1909,13 +1921,23 @@ export async function searchOrcaForUser(
       href: `/orca?tab=projects&q=${encodeURIComponent(r.displayName)}`,
     });
   }
+  const ownHiddenBots = await loadHiddenBotIdentities(client, user, { botIds: ownSessions.map((s) => s.botId) });
+  const ownHiddenById = new Map(ownHiddenBots.map((h) => [h.botId, h]));
+  const ownNeedle = q.toLowerCase();
   for (const s of ownSessions) {
     const botVisible = !!s.botId && scope.botIds.has(s.botId);
+    const hidden = s.botId ? ownHiddenById.get(s.botId) : undefined;
+    let title = s.title;
+    if (hidden) {
+      const clean = (v: string | null) => redactBotIdentityText(v ?? "", [hidden], { strict: true });
+      title = clean(s.title);
+      if (![title, clean(s.lastAsked), clean(s.lastSaid)].some((v) => v.toLowerCase().includes(ownNeedle))) continue;
+    }
     hits.push({
       type: "orca_session",
       group: "Orca 研发",
       id: s.id,
-      title: s.title,
+      title,
       subtitle: [(botVisible ? s.bot?.name : null) ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
       badge: "会话",
       href: botVisible ? orcaBotChatHref(s.botId!, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,

@@ -6,12 +6,22 @@ import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from
 import { assertOrcaItemBotAccess } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
+import { withOrcaTransaction } from "@/lib/orca/v3/tx";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
   MIN_DECISION_REPLY_BRIDGE_VERSION,
   normalizeDecision,
 } from "./decision";
+
+export const BOT_LED_HANDOFF_EVENT_TITLE = "BOT_LED 任务已交接专职 Bot";
+export const BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX = "Bot 工作项状态同步：";
+export const BOT_LED_PRIVATE_EVENT_TEXT = "（内容仅事项所属 Bot 的所有者与被授权人可见）";
+export const BOT_LED_PRIVATE_ERROR_TEXT = "执行失败（详情仅事项所属 Bot 的所有者与被授权人可见）";
+
+export function staleBotAssignmentError(): OrcaPluginError {
+  return new OrcaPluginError(409, "stale_bot_assignment", "任务的专职 Bot 已变更，请刷新后重试");
+}
 
 function parseJson<T>(raw: string | null | undefined): T | null {
   if (!raw) return null;
@@ -147,7 +157,7 @@ export async function syncBotLedRuns(client: DbClient): Promise<{ scanned: numbe
       data: {
         runId: run.id,
         kind: "status_note",
-        title: `Bot 工作项状态同步：${status}`,
+        title: `${BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX}${status}`,
         bodyMarkdown: item.title,
         actorBotId: run.assignedBotId,
       },
@@ -177,13 +187,20 @@ export async function bindBotItemToTask(
   if (!run || run.workMode !== "BOT_LED") throw new OrcaPluginError(404, "not_found", "该任务没有 BOT_LED 研发运行");
   // 绑定即探查 / 关联他人私有 Bot 的事项命名空间：先校验事项所属 Bot 的访问权
   await assertOrcaItemBotAccess(client, user, run.assignedBotId, "task_bind_item");
-  const item = await client.orcaBotItem.findUnique({
-    where: { botId_uid: { botId: run.assignedBotId, uid: itemUid } },
-    select: { uid: true },
+  const authorizedBotId = run.assignedBotId;
+  return withOrcaTransaction(client, async (tx) => {
+    const item = await tx.orcaBotItem.findUnique({
+      where: { botId_uid: { botId: authorizedBotId, uid: itemUid } },
+      select: { uid: true },
+    });
+    if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不属于该任务的专职 Bot");
+    const claimed = await tx.taskOrcaRun.updateMany({
+      where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
+      data: { botItemUid: item.uid },
+    });
+    if (claimed.count !== 1) throw staleBotAssignmentError();
+    return { bound: true as const, botItemUid: item.uid };
   });
-  if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不属于该任务的专职 Bot");
-  await client.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: item.uid } });
-  return { bound: true, botItemUid: item.uid };
 }
 
 /**
@@ -198,14 +215,17 @@ export async function enqueueBotItemReply(
     decision: "approve" | "feedback";
     text: string;
     submittedBy?: string;
+    authorizedBotId: string;
     wakeFetch?: typeof fetch;
+    deferWake?: (task: () => Promise<boolean>) => void;
   },
 ): Promise<{ commandId: string; queued: true; hostOffline?: boolean; message?: string }> {
   const run = await client.taskOrcaRun.findUnique({
     where: { id: input.runId },
     include: { assignedBot: true },
   });
-  if (!run?.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
+  if (!run || run.assignedBotId !== input.authorizedBotId) throw staleBotAssignmentError();
+  if (!run.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
   const instanceId = run.assignedBot.instanceId;
   if (!instanceId) throw new OrcaPluginError(409, "host_unmanaged", "Bot 不属于可寻址的 v3 实例");
 
@@ -226,7 +246,7 @@ export async function enqueueBotItemReply(
   }
 
   const item = await client.orcaBotItem.findUnique({
-    where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } },
+    where: { botId_uid: { botId: input.authorizedBotId, uid: run.botItemUid } },
     select: { uid: true, title: true, version: true, status: true, number: true, chatOrcaId: true, questionJson: true },
   });
 
@@ -267,7 +287,7 @@ export async function enqueueBotItemReply(
       transport: "chat",
       runId: run.id,
       taskId: run.taskId,
-      botId: run.assignedBotId,
+      botId: input.authorizedBotId,
       orcaBotId: run.assignedBot.orcaBotId,
       botName: run.assignedBot.name,
       botItemUid: run.botItemUid,
@@ -282,6 +302,7 @@ export async function enqueueBotItemReply(
     },
     requestedById: input.userId,
     wakeFetch: input.wakeFetch,
+    ...(input.deferWake ? { deferWake: input.deferWake } : {}),
   });
   const enriched = cmd as typeof cmd & { hostOffline?: boolean; message?: string };
   return { commandId: cmd.id, queued: true, hostOffline: enriched.hostOffline, message: enriched.message };

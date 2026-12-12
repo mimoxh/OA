@@ -300,6 +300,9 @@ describe("v4 总览 BOT_LED 合并去重与 OA 任务 DecisionSet 补齐（D12�
     const payloads = retargetV3Payloads(buildV3Payloads(), `dec-win-${suffix}`, `dec-mac-${suffix}`);
     await ingestBridgeSyncV3(db, winNode, payloads.windows, new Date());
     await ingestBridgeSyncV3(db, macNode, payloads.mac, new Date());
+    // v5 严格所有权：测试用户作为节点接入人与 Bot 所有者
+    await db.orcaBridgeNode.updateMany({ data: { createdById: user.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: user.id } });
 
     const winInst = await db.orcaInstance.findUniqueOrThrow({ where: { installationId: `dec-win-${suffix}` } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: winInst.id, name: "Mimo" } });

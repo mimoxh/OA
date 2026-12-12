@@ -619,29 +619,49 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
   });
 
   it("[Major-3] 成员工作台 loadOrcaOverview 对轻量 OrcaTaskLink 返回精确 linkedTask.canDecide", async () => {
-    const [ovCreator, ovOwner, ovMember, ovAssignee] = await Promise.all([
+    // R14：无 Bot 访问权时，项目成员 / 任务参与人即使有任务链接也看不到独立 Bot 事项卡
+    const [beforeCreator, beforeOwner, beforeMember, beforeAssignee] = await Promise.all([
       loadOrcaOverview(db, taskCreator),
       loadOrcaOverview(db, projectOwner),
       loadOrcaOverview(db, projectMember),
       loadOrcaOverview(db, standaloneAssignee),
     ]);
+    assert.equal(beforeCreator.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeOwner.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeMember.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeAssignee.attention.some((a) => a.botItem?.uid === sharedStandaloneItemUid), false);
 
-    const creatorItem = ovCreator.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(creatorItem?.linkedTask);
-    assert.equal(creatorItem.linkedTask.canDecide, true, "任务创建人在成员总览对轻量关联事项必须 canDecide=true");
+    // 授权后事项可见；canDecide 仍严格跟随任务角色而不是 Bot 授权本身
+    await db.orcaBotGrant.createMany({
+      data: [taskCreator, projectOwner, projectMember, standaloneAssignee].map((u) => ({ botId, granteeUserId: u.id, grantedById: superAdmin.id })),
+    });
+    try {
+      const [ovCreator, ovOwner, ovMember, ovAssignee] = await Promise.all([
+        loadOrcaOverview(db, taskCreator),
+        loadOrcaOverview(db, projectOwner),
+        loadOrcaOverview(db, projectMember),
+        loadOrcaOverview(db, standaloneAssignee),
+      ]);
 
-    const ownerItem = ovOwner.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(ownerItem?.linkedTask);
-    assert.equal(ownerItem.linkedTask.canDecide, true, "项目管理员在成员总览对轻量关联事项必须 canDecide=true");
+      const creatorItem = ovCreator.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(creatorItem?.linkedTask);
+      assert.equal(creatorItem.linkedTask.canDecide, true, "任务创建人在成员总览对轻量关联事项必须 canDecide=true");
 
-    const memberItem = ovMember.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(memberItem?.linkedTask);
-    assert.equal(memberItem.linkedTask.canDecide, false, "普通项目成员在成员总览对轻量关联事项必须保持只读 canDecide=false");
+      const ownerItem = ovOwner.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(ownerItem?.linkedTask);
+      assert.equal(ownerItem.linkedTask.canDecide, true, "项目管理员在成员总览对轻量关联事项必须 canDecide=true");
 
-    const standaloneAssigneeItem = ovAssignee.attention.find((a) => a.botItem?.uid === sharedStandaloneItemUid);
-    assert.ok(standaloneAssigneeItem?.linkedTask);
-    assert.equal(standaloneAssigneeItem.linkedTask.taskCode, sharedStandaloneTaskCode);
-    assert.equal(standaloneAssigneeItem.linkedTask.canDecide, true, "独立任务负责人在成员总览必须 canDecide=true");
+      const memberItem = ovMember.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(memberItem?.linkedTask);
+      assert.equal(memberItem.linkedTask.canDecide, false, "普通项目成员在成员总览对轻量关联事项必须保持只读 canDecide=false");
+
+      const standaloneAssigneeItem = ovAssignee.attention.find((a) => a.botItem?.uid === sharedStandaloneItemUid);
+      assert.ok(standaloneAssigneeItem?.linkedTask);
+      assert.equal(standaloneAssigneeItem.linkedTask.taskCode, sharedStandaloneTaskCode);
+      assert.equal(standaloneAssigneeItem.linkedTask.canDecide, true, "独立任务负责人在成员总览必须 canDecide=true");
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId, granteeUserId: { in: [taskCreator.id, projectOwner.id, projectMember.id, standaloneAssignee.id] } } });
+    }
   });
 
   it("[Major-4] Bridge 3.5.0 工具进度 statusText 合并落库并透传给 getSessionDetail，未上报时为 null（绝不返回 INITIATE）且保留 requestId", async () => {

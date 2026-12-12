@@ -93,7 +93,16 @@ import {
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
-import { botItemQuestions, enqueueBotItemReply } from "./v3/bot-led";
+import {
+  BOT_LED_HANDOFF_EVENT_TITLE,
+  BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX,
+  BOT_LED_PRIVATE_ERROR_TEXT,
+  BOT_LED_PRIVATE_EVENT_TEXT,
+  botItemQuestions,
+  enqueueBotItemReply,
+  staleBotAssignmentError,
+} from "./v3/bot-led";
+import { withOrcaTransaction } from "./v3/tx";
 import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { itemStatusKey } from "./v3/view-helpers";
@@ -163,6 +172,16 @@ export async function getTaskOrcaRun(
   });
   if (!run) return null;
 
+  // 事项内容跟随「事项所属 Bot」的访问权，而不是任务 / 项目可见性。事件里的 actorBotId 可能是 Worker 或会诊 Bot，
+  // 因此优先取事件 actorBotId，其次取事件 payload 里持久化的 itemBotId，缺失时才回退到运行负责 Bot。
+  const eventItemBotId = (e: (typeof run.events)[number]): string => {
+    const payload = safeJsonObject(e.payloadJson) as Record<string, unknown> | null;
+    return e.actorBotId ?? (typeof payload?.itemBotId === "string" ? payload.itemBotId : null) ?? run.assignedBotId;
+  };
+  const itemEventBotIds = run.workMode === "BOT_LED" ? [...new Set([run.assignedBotId, ...run.events.map(eventItemBotId)])] : [];
+  const hiddenItemBots = itemEventBotIds.length ? await loadHiddenBotsById(client, user, itemEventBotIds) : new Map<string, never>();
+  const itemBotHidden = run.workMode === "BOT_LED" && hiddenItemBots.has(run.assignedBotId);
+
   const [canApproveOrMerge, canEdit, pendingCommandCount, actorNames] = await Promise.all([
     canApproveOrMergeOrcaTask(client, user, task),
     canEditTask(client, user, task),
@@ -176,20 +195,29 @@ export async function getTaskOrcaRun(
   ]);
 
   const remotes = parseRemotesJson(run.targetRepo.remotesJson);
-  const events: TaskOrcaEventDTO[] = run.events.map((e) => ({
-    id: e.id,
-    kind: e.kind,
-    planVersion: e.planVersion,
-    title: sanitizeOrcaText(e.title),
-    bodyMarkdown: sanitizeOrcaOptional(e.bodyMarkdown),
-    payload: safeJsonObject(e.payloadJson) ? (sanitizeOrcaJsonValue(safeJsonObject(e.payloadJson)) as Record<string, unknown>) : null,
-    actorUserId: e.actorUserId,
-    actorUserName: e.actorUserId ? (actorNames.get(e.actorUserId) ?? null) : null,
-    actorBotId: e.actorBotId,
-    actorBotName: e.actorBotName,
-    relatedSessionId: e.relatedSessionId,
-    createdAt: e.createdAt.toISOString(),
-  }));
+  const events: TaskOrcaEventDTO[] = run.events.map((e) => {
+    const payload = safeJsonObject(e.payloadJson) ? (sanitizeOrcaJsonValue(safeJsonObject(e.payloadJson)) as Record<string, unknown>) : null;
+    const privateItemEvent = run.workMode === "BOT_LED" && hiddenItemBots.has(eventItemBotId(e));
+    const handoffNote = e.kind === "status_note" && e.title === BOT_LED_HANDOFF_EVENT_TITLE;
+    const itemSyncNote = e.kind === "status_note" && e.title.startsWith(BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX);
+    const decisionEvent = run.workMode === "BOT_LED" && (e.kind === "plan_feedback" || e.kind === "plan_approved");
+    const neutralizeContent = privateItemEvent && (handoffNote || itemSyncNote);
+    const neutralizeDecision = privateItemEvent && decisionEvent;
+    return {
+      id: e.id,
+      kind: e.kind,
+      planVersion: e.planVersion,
+      title: sanitizeOrcaText(e.title),
+      bodyMarkdown: neutralizeContent ? null : neutralizeDecision ? BOT_LED_PRIVATE_EVENT_TEXT : sanitizeOrcaOptional(e.bodyMarkdown),
+      payload: neutralizeContent || neutralizeDecision ? null : payload,
+      actorUserId: e.actorUserId,
+      actorUserName: e.actorUserId ? (actorNames.get(e.actorUserId) ?? null) : null,
+      actorBotId: e.actorBotId,
+      actorBotName: e.actorBotName,
+      relatedSessionId: e.relatedSessionId,
+      createdAt: e.createdAt.toISOString(),
+    };
+  });
 
   const planRevisions: TaskOrcaPlanRevisionDTO[] = events
     .filter((e) => e.kind === "plan_revision" && e.planVersion != null)
@@ -230,7 +258,7 @@ export async function getTaskOrcaRun(
   if (run.workMode === "BOT_LED" && run.botItemUid) {
     // 事项属于它自己的 Bot：任务可见不等于 Bot 可见。无权查看者拿不到事项本体（uid / 标题 / 状态 / 拍板原文一律不出 DTO），
     // 只保留 worker 运行态（标题也抹除）；questions 置空数组，绝不回退到 run 上持久化的旧问题
-    const itemBotVisible = !(await loadHiddenBotsById(client, user, [run.assignedBotId])).has(run.assignedBotId);
+    const itemBotVisible = !itemBotHidden;
     const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] } }, orderBy: { position: "asc" } } } });
     if (item) {
       const wRefs = item.links.map((l) => l.ref);
@@ -348,8 +376,8 @@ export async function getTaskOrcaRun(
     refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
     planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
     // BOT_LED 任务始终直接从 OrcaBotItem.questionJson 归一问题，绝不信任已持久化的旧错误形状 questionsJson
-    questions: botLedItemQuestions !== null ? sanitizeQuestions(botLedItemQuestions) : sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
-    answers: parsePlanAnswersJson(run.answersJson),
+    questions: itemBotHidden ? [] : botLedItemQuestions !== null ? sanitizeQuestions(botLedItemQuestions) : sanitizeQuestions(parsePlanQuestionsJson(run.questionsJson)),
+    answers: itemBotHidden ? null : parsePlanAnswersJson(run.answersJson),
     commits: parseCommitsJson(run.commitShasJson).map((c) => ({
       ...c,
       message: sanitizeOrcaText(c.message),
@@ -364,7 +392,7 @@ export async function getTaskOrcaRun(
     mergeStrategy: run.mergeStrategy ? normalizeMergeStrategy(run.mergeStrategy) : null,
     mergeCommitSha: run.mergeCommitSha,
     worktreeCleaned: run.worktreeCleaned,
-    lastError: sanitizeOrcaOptional(run.lastError),
+    lastError: itemBotHidden && run.lastError ? BOT_LED_PRIVATE_ERROR_TEXT : sanitizeOrcaOptional(run.lastError),
     planSessionId: run.planSessionId,
     devSessionId: run.devSessionId,
     qaSessionId: run.qaSessionId,
@@ -1097,6 +1125,57 @@ export async function submitPlanFeedback(
   const now = new Date();
   const statusText = `已提交第 v${Math.max(1, run.currentPlanVersion)} 版方案修订意见，等待 ${run.assignedBot.name} 更新规划…`;
 
+  if (run.workMode === "BOT_LED") {
+    const authorizedBotId = run.assignedBotId;
+    const wakes: (() => Promise<boolean>)[] = [];
+    const reply = await withOrcaTransaction(client, async (tx) => {
+      const claimed = await tx.taskOrcaRun.updateMany({
+        where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
+        data: {
+          answersJson: JSON.stringify(cleanAnswers),
+          status: "QUEUED",
+          statusText,
+          statusUpdatedAt: now,
+          lastError: null,
+        },
+      });
+      if (claimed.count !== 1) throw staleBotAssignmentError();
+      if (!(await canAccessOrcaBot(tx, user, authorizedBotId))) {
+        throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+      }
+      await tx.taskOrcaEvent.create({
+        data: {
+          runId: run.id,
+          kind: "plan_feedback",
+          planVersion: run.currentPlanVersion || 1,
+          title: `负责人提交方案反馈（针对 v${Math.max(1, run.currentPlanVersion)}）`,
+          bodyMarkdown: sanitizeOrcaText(bodyMd),
+          payloadJson: JSON.stringify({ ...cleanAnswers, itemBotId: authorizedBotId }),
+          actorUserId: user.id,
+        },
+      });
+      return enqueueBotItemReply(tx, {
+        runId: run.id,
+        userId: user.id,
+        decision: "feedback",
+        text: bodyMd,
+        submittedBy: user.name ?? "负责人",
+        authorizedBotId,
+        wakeFetch: opts.wakeFetch,
+        deferWake: (task) => wakes.push(task),
+      });
+    });
+    for (const wake of wakes) void wake();
+    await audit(client, {
+      entityType: "orca_task_run",
+      entityId: task.id,
+      action: "feedback_plan",
+      detail: `提交任务 ${taskCode(task)} BOT_LED 工作项反馈意见`,
+      userId: user.id,
+    });
+    return { commandId: reply.commandId, status: "QUEUED" };
+  }
+
   await client.taskOrcaRun.update({
     where: { id: run.id },
     data: {
@@ -1120,17 +1199,6 @@ export async function submitPlanFeedback(
     },
   });
 
-  if (run.workMode === "BOT_LED") {
-    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "feedback", text: bodyMd, submittedBy: user.name ?? "负责人", wakeFetch: opts.wakeFetch });
-    await audit(client, {
-      entityType: "orca_task_run",
-      entityId: task.id,
-      action: "feedback_plan",
-      detail: `提交任务 ${taskCode(task)} BOT_LED 工作项反馈意见`,
-      userId: user.id,
-    });
-    return { commandId: reply.commandId, status: "QUEUED" };
-  }
 
   const commandTarget = await resolveRunCommandTarget(client, run, binding);
   const cmd = await enqueueOrcaCommand(client, {
@@ -1219,6 +1287,64 @@ export async function approvePlanAndDevelop(
       }
     : { ...oldCheckpoint, roundToken };
 
+  if (run.workMode === "BOT_LED") {
+    const authorizedBotId = run.assignedBotId;
+    const wakes: (() => Promise<boolean>)[] = [];
+    const reply = await withOrcaTransaction(client, async (tx) => {
+      const claimed = await tx.taskOrcaRun.updateMany({
+        where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
+        data: {
+          ...(freshRound ? DEVELOP_ROUND_ARTIFACT_RESET : {}),
+          checkpointJson: JSON.stringify(nextCheckpoint),
+          ...(cleanAnswers ? { answersJson: JSON.stringify(cleanAnswers) } : {}),
+          status: "QUEUED",
+          statusText,
+          statusUpdatedAt: now,
+          ...(freshRound && run.approvedAt ? {} : { approvedById: user.id, approvedAt: now }),
+          lastError: null,
+        },
+      });
+      if (claimed.count !== 1) throw staleBotAssignmentError();
+      if (!(await canAccessOrcaBot(tx, user, authorizedBotId))) {
+        throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+      }
+      if (task.status === "TODO") {
+        await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
+      }
+      await tx.taskOrcaEvent.create({
+        data: {
+          runId: run.id,
+          kind: "plan_approved",
+          planVersion: run.currentPlanVersion || 1,
+          title: `已拍板确认方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开发`,
+          bodyMarkdown: sanitizeOrcaText(bodyMd),
+          payloadJson: JSON.stringify(cleanAnswers ? { ...cleanAnswers, itemBotId: authorizedBotId } : { itemBotId: authorizedBotId }),
+          actorUserId: user.id,
+        },
+      });
+      return enqueueBotItemReply(tx, {
+        runId: run.id,
+        userId: user.id,
+        decision: "approve",
+        text: bodyMd,
+        submittedBy: user.name ?? "负责人",
+        authorizedBotId,
+        wakeFetch: opts.wakeFetch,
+        deferWake: (task) => wakes.push(task),
+      });
+    });
+    for (const wake of wakes) void wake();
+    await audit(client, {
+      entityType: "orca_task_run",
+      entityId: task.id,
+      action: "approve_plan",
+      detail: `拍板确认任务 ${taskCode(task)} BOT_LED 工作项决策`,
+      userId: user.id,
+    });
+    await queueTaskChanged(client, [task.id]);
+    return { commandId: reply.commandId, status: "QUEUED" };
+  }
+
   await client.taskOrcaRun.update({
     where: { id: run.id },
     data: {
@@ -1250,18 +1376,6 @@ export async function approvePlanAndDevelop(
     },
   });
 
-  if (run.workMode === "BOT_LED") {
-    const reply = await enqueueBotItemReply(client, { runId: run.id, userId: user.id, decision: "approve", text: bodyMd, submittedBy: user.name ?? "负责人", wakeFetch: opts.wakeFetch });
-    await audit(client, {
-      entityType: "orca_task_run",
-      entityId: task.id,
-      action: "approve_plan",
-      detail: `拍板确认任务 ${taskCode(task)} BOT_LED 工作项决策`,
-      userId: user.id,
-    });
-    await queueTaskChanged(client, [task.id]);
-    return { commandId: reply.commandId, status: "QUEUED" };
-  }
 
   const commandTarget = await resolveRunCommandTarget(client, run, binding);
   const cmd = await enqueueOrcaCommand(client, {
@@ -2519,7 +2633,7 @@ export async function handleTaskCommandComplete(
       },
     });
     await client.taskOrcaEvent.create({
-      data: { runId: run.id, kind: "status_note", title: "BOT_LED 任务已交接专职 Bot", bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
+      data: { runId: run.id, kind: "status_note", title: BOT_LED_HANDOFF_EVENT_TITLE, bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
     });
     await publishTaskRunEvent(client, task.id, run.projectId, "PLANNING", "已交接给专职 Bot，正在规划/拆解任务");
     return;

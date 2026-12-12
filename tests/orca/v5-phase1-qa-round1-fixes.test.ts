@@ -2013,7 +2013,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
 
       const src = readFileSync(new URL("../../src/lib/orca/task-run-events.ts", import.meta.url), "utf8");
       const fn = src.slice(src.indexOf("export async function publishTaskRunEvent("));
-      assert.match(fn, /const batch = await buildTaskRunEventBatch\(client, taskId, projectId, status, statusText\);/, "广播只走分桶后的载荷");
+      assert.match(fn, /const batch = await buildTaskRunEventBatch\(client, taskId, projectId, status, statusText, opts\);/, "广播只走分桶后的载荷");
       assert.equal(/taskAudienceIds|statusText,\s*at:/.test(fn), false, "发布函数不再自己拼未脱敏事件");
     } finally {
       await sync("AlphaBot");

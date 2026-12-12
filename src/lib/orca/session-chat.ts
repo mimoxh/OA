@@ -48,7 +48,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot } from "./ownership";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -478,6 +478,10 @@ export async function submitBotItemDecision(
     note: note || undefined,
     submittedBy: submitterName,
   });
+
+  if (input.via.kind === "task" && !(await canAccessOrcaBot(client, user, input.botId))) {
+    throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+  }
 
   const cmd = await enqueueOrcaCommand(client, {
     nodeId: bot.host.nodeId,
@@ -1366,12 +1370,15 @@ export async function handleSessionOrItemCommandFail(
     const runId = typeof payload.runId === "string" ? payload.runId : null;
     const taskId = typeof payload.taskId === "string" ? payload.taskId : null;
     const run = runId
-      ? await client.taskOrcaRun.findUnique({ where: { id: runId }, select: { taskId: true, projectId: true, status: true } })
+      ? await client.taskOrcaRun.findUnique({ where: { id: runId }, select: { taskId: true, projectId: true, status: true, assignedBotId: true } })
       : taskId
-        ? await client.taskOrcaRun.findUnique({ where: { taskId }, select: { taskId: true, projectId: true, status: true } })
+        ? await client.taskOrcaRun.findUnique({ where: { taskId }, select: { taskId: true, projectId: true, status: true, assignedBotId: true } })
         : null;
     if (run) {
-      await publishTaskRunEvent(client, run.taskId, run.projectId, run.status, `拍板送达失败：${cleanErr}`);
+      await publishTaskRunEvent(client, run.taskId, run.projectId, run.status, `拍板送达失败：${cleanErr}`, {
+        privateBotId: typeof payload.botId === "string" ? payload.botId : run.assignedBotId,
+        neutralText: "拍板送达失败",
+      });
     }
   }
 

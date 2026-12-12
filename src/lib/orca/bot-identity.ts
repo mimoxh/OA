@@ -485,18 +485,26 @@ const URL_CHARS = "A-Za-z0-9\\-._~:/?#@$&+=%";
 /**
  * 非 strict 脱敏要跳过的 URL 片段：
  * - authority 可带 userinfo（`http://user:pass@host/x`），也可以是 IPv6 字面量（`http://[2001:db8::1]:8080/x`），方括号只在这里合法；
- * - 英文逗号只有后面还接着 URL 字符才算 URL 的一部分（`/v1/a,b/items`）。逗号后紧跟「一个或多个逗号相连的待脱敏名称」、且最后
- *   一个名称之后不再是 URL 的延续（`https://example.com/a,SecretBot` 后面是结尾 / 空白 / 标点）时，逗号是句子里的分隔符，URL 到
- *   逗号前为止；名称之后还有路径延续（`/v1/foo,SecretBot/bar`、`,SecretBot.json`）则仍是 URL。
+ * - 英文逗号（可连续）只有后面还接着 URL 字符才算 URL 的一部分（`/v1/a,b/items`）。逗号后紧跟「一个或多个逗号相连的待脱敏名称」、
+ *   且最后一个名称之后不再是 URL 的延续（`https://example.com/a,SecretBot` 后面是结尾 / 空白 / 标点）时，逗号是句子里的分隔符，
+ *   URL 到逗号前为止；名称之后还有路径延续（`/v1/foo,SecretBot/bar`、`,SecretBot.json`）则仍是 URL。
+ * - userinfo 按 RFC 3986 接受 unreserved / pct-encoded / sub-delims / ":"；带 sub-delims 的候选整体必须能被 new URL 解析才按 URL 保护。
  */
 function urlSource(names: readonly string[]): string {
   const alt = names.map(escapeRegExp).join("|");
-  // 逗号后是「一个或多个待脱敏名称（逗号相连）」且其后不再有 URL 延续 → 句子里的逗号，URL 到逗号前为止
-  const sentenceComma = names.length ? `(?!(?:${alt})(?:,(?:${alt}))*(?![.:~\\-]*[A-Za-z0-9_/?#&=%@+$]|,[${URL_CHARS}]))` : "";
-  const rest = `(?:[${URL_CHARS}]|,${sentenceComma}(?=[${URL_CHARS}]))`;
-  // authority 可带 userinfo（`user[:pass]@`）；userinfo 后不跟主机时（`http://user@ 正文`）URL 到 @ 为止
-  const userinfo = `(?:[A-Za-z0-9\\-._~%$&+=:]+@)?`;
-  return `https?:\\/\\/(?:${userinfo}\\[[0-9A-Fa-f:.]+\\]${rest}*|${rest}+)`;
+  // 逗号（可连续）后是「一个或多个待脱敏名称（逗号相连）」且其后不再有 URL 延续 → 句子里的逗号，URL 到逗号前为止
+  const sentenceComma = names.length ? `(?!,*(?:${alt})(?:,+(?:${alt}))*(?![.:~\\-]*[A-Za-z0-9_/?#&=%@+$]|,+[${URL_CHARS}]))` : "";
+  const rest = `(?:[${URL_CHARS}]|,${sentenceComma}(?=[${URL_CHARS},]))`;
+  // RFC 3986 userinfo：unreserved / pct-encoded / sub-delims / ":"；只有后面紧跟主机（IPv6 字面量或 reg-name 起始字符）才算 authority
+  const userinfo = `[A-Za-z0-9\\-._~!$&'()*+,;=:%]+@`;
+  return `https?:\\/\\/(?:(?:${userinfo})?\\[[0-9A-Fa-f:.]+\\]${rest}*|${userinfo}(?=[A-Za-z0-9])${rest}+|${rest}+)`;
+}
+
+/** userinfo 里带 sub-delims（! ' ( ) * , ;）的片段只有整体能被 new URL 解析才按 URL 保护，否则按普通文字脱敏 */
+const EXT_USERINFO_RE = /^https?:\/\/[^/?#@]*[!'()*,;][^/?#@]*@/i;
+function isProtectedUrl(candidate: string): boolean {
+  if (!EXT_USERINFO_RE.test(candidate)) return true;
+  try { new URL(candidate); return true; } catch { return false; }
 }
 
 /**
@@ -546,12 +554,17 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
     const innerNames = names.filter((n) => !singleAsciiAlnum(n));
     const innerPattern = innerNames.length ? buildPattern(innerNames) : null;
     return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => {
-      if (url) return innerPattern ? m.replace(new RegExp(innerPattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole)) : m;
+      if (url && isProtectedUrl(m)) return innerPattern ? m.replace(new RegExp(innerPattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole)) : m;
+      if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole));
       return replaced(m, offset, whole);
     });
   }
   // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字。单趟匹配「URL | 名称」，URL 在前先被吃掉
-  return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => (url ? m : replaced(m, offset, whole)));
+  return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => {
+    if (url && isProtectedUrl(m)) return m;
+    if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole));
+    return replaced(m, offset, whole);
+  });
 }
 
 /** 对整份 DTO 的所有字符串做 redactBotIdentityText（纵深防御：事件标题 / 正文 / payload 里夹带的 Bot 身份） */

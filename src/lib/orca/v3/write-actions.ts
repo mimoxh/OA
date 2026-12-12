@@ -171,9 +171,9 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   const legacyRepoId = setup.legacyRepoId;
   if (v.workMode === "BOT_LED") {
     if (!v.leadBotId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
-    const lead = await client.orcaBot.findUnique({ where: { id: v.leadBotId }, select: { roleTag: true, hostId: true, ownerUserId: true } });
+    const lead = await client.orcaBot.findUnique({ where: { id: v.leadBotId }, select: { roleTag: true } });
     if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
-    if (!(lead.ownerUserId === user.id || ownership.ownedHostIds.has(lead.hostId))) {
+    if (!ownership.ownedBotIds.has(v.leadBotId)) {
       await recordOrcaDeniedAudit(client, user, "orca_bot", v.leadBotId, "越权拦截：尝试将他人 Bot 设为 lead");
       throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是本人所有的 Bot");
     }

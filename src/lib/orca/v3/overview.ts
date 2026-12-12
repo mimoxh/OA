@@ -340,6 +340,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     if (!accessibleOaProject(access, r.projectId)) continue;
     // orca:admin 只管理 Orca 资产：OA 任务标题 / 项目名必须再过一次该用户的 PMS 项目可见范围
     if (!canSeeOaProject(access, r.projectId)) continue;
+    if (r.workMode === "BOT_LED" && r.status === "AWAITING_APPROVAL" && !canUseBot(access, r.assignedBotId)) continue;
 
     const canDecide = await canApproveOrMergeOrcaTask(client, user, r.task);
     const code = taskCode(r.task);
@@ -452,35 +453,18 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     }
   }
 
-  // 2) 独立 Bot 事项待拍板（已与可见 OA 任务合并的跳过，避免重复）
-  const visibleBotIds = new Set((await client.projectOrcaBot.findMany({ where: { projectId: { in: [...access.projectIds] } }, select: { botId: true } })).map((x) => x.botId));
-  const memberItemRuns = await client.taskOrcaRun.findMany({ where: { projectId: { in: [...access.projectIds] }, botItemUid: { not: null } }, select: { botItemUid: true, taskId: true } });
-  const linkedItemUids = new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
-  const memberTaskByItemUid = new Map(memberItemRuns.filter((r) => r.botItemUid).map((r) => [r.botItemUid!, r.taskId]));
-
+  // 2) 独立 Bot 事项待拍板（已与可见 OA 任务合并的跳过，避免重复）：事项内容只属于可用 Bot 的所有者 / 被授权人
   for (const it of needsItems) {
+    if (!canUseBot(access, it.botId)) continue;
     const key = `${it.botId}|${it.uid}`;
     if (mergedBotItemKeys.has(key)) continue;
     const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
     const lightTask = taskLinkByUid.get(it.uid) ?? (chatSessionId ? taskLinkBySession.get(chatSessionId) : undefined);
-
-    if (!canUseBot(access, it.botId)) {
-      const hasRunLink = visibleBotIds.has(it.botId) && linkedItemUids.has(it.uid);
-      const hasLightLink = !!lightTask;
-      if (!hasRunLink && !hasLightLink) continue;
-    }
-
     const decision = normalizedByKey.get(key) ?? null;
     const replyState = replyStates.get(key) ?? null;
-    const memberTaskId = memberTaskByItemUid.get(it.uid) ?? lightTask?.taskId ?? null;
-    // 成员模式下深链指向关联 OA 任务页，绝不暴露 /orca 管理端深链
-    const href = canUseBot(access, it.botId)
-      ? chatSessionId
-        ? orcaBotChatHref(it.botId, { session: chatSessionId, item: it.uid })
-        : orcaBotChatHref(it.botId, { item: it.uid })
-      : memberTaskId
-        ? `/pms/tasks/${memberTaskId}`
-        : undefined;
+    const href = chatSessionId
+      ? orcaBotChatHref(it.botId, { session: chatSessionId, item: it.uid })
+      : orcaBotChatHref(it.botId, { item: it.uid });
 
     attention.push({
       id: `bot_item:${it.id}`,
@@ -491,14 +475,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       href,
       severity: "action",
       botItem: {
-        botId: canUseBot(access, it.botId) ? it.botId : null,
-        botName: canUseBot(access, it.botId) ? cleanRequired(it.bot?.name ?? "") : null,
+        botId: it.botId,
+        botName: cleanRequired(it.bot?.name ?? ""),
         uid: it.uid,
         number: it.number,
         version: it.version,
         decision,
         replyState,
-        chatSessionId: canUseBot(access, it.botId) ? chatSessionId : null,
+        chatSessionId,
         questions: decisionToLegacyQuestions(decision),
       },
       ...(lightTask ? { linkedTask: { taskId: lightTask.taskId, taskCode: lightTask.taskCode, href: `/pms/tasks/${lightTask.taskId}`, canDecide: lightTask.canDecide } } : {}),
@@ -585,6 +569,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       : new Set<string>();
     const seenBotChatOrcaIds = new Set<string>();
     for (const s of rawActiveBotChats) {
+      if (s.botId && !access.scope.botIds.has(s.botId)) continue;
       if (isFoldedTopicState(s.state) || closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
       seenBotChatOrcaIds.add(s.orcaSessionId);
       activeBotChats.push({
@@ -745,6 +730,7 @@ export async function countOrcaAttention(client: DbClient, user: OrcaActor): Pro
   for (const r of oaRuns) {
     if (!accessibleOaProject(access, r.projectId)) continue;
     if (!canSeeOaProject(access, r.projectId)) continue;
+    if (r.status === "AWAITING_APPROVAL" && r.workMode === "BOT_LED" && !canUseBot(access, r.assignedBotId)) continue;
     total++;
     if (r.status === "AWAITING_APPROVAL" && r.workMode === "BOT_LED" && r.botItemUid) {
       const key = `${r.assignedBotId}|${r.botItemUid}`;
@@ -755,62 +741,6 @@ export async function countOrcaAttention(client: DbClient, user: OrcaActor): Pro
   for (const it of needsItems) {
     if (mergedBotItemKeys.has(`${it.botId}|${it.uid}`)) continue;
     if (canUseBot(access, it.botId)) total++;
-  }
-  const remaining = needsItems.filter((it) => !mergedBotItemKeys.has(`${it.botId}|${it.uid}`) && !canUseBot(access, it.botId));
-  if (!remaining.length) return total;
-
-  const chatOrcaIds = [...new Set(needsItems.map((it) => it.chatOrcaId).filter((x): x is string => !!x))];
-  const itemChatSessions = chatOrcaIds.length
-    ? await client.orcaSession.findMany({
-        where: { orcaSessionId: { in: chatOrcaIds } },
-        select: { id: true, orcaSessionId: true, instanceId: true, hostId: true },
-        orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
-      })
-    : [];
-  const chatSessionByItem = (bot: { instanceId: string | null; hostId: string } | null, chatOrcaId: string | null): string | null => {
-    if (!chatOrcaId) return null;
-    const exact = itemChatSessions.find(
-      (s) => s.orcaSessionId === chatOrcaId && ((bot?.instanceId && s.instanceId === bot.instanceId) || (bot && s.hostId === bot.hostId)),
-    );
-    return (exact ?? itemChatSessions.find((s) => s.orcaSessionId === chatOrcaId))?.id ?? null;
-  };
-
-  const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
-  const itemSessionIds = [...new Set(itemChatSessions.map((s) => s.id))];
-  const itemUidsAll = [...new Set(needsItems.map((it) => it.uid))];
-  const taskLinkOr: Record<string, unknown>[] = [];
-  if (itemUidsAll.length) taskLinkOr.push({ botItemUid: { in: itemUidsAll } });
-  if (itemSessionIds.length) taskLinkOr.push({ sessionId: { in: itemSessionIds } });
-  const visibleTaskWhere = pmsOk && taskLinkOr.length ? await taskVisibleWhere(client, user) : null;
-
-  const [taskLinkRows, visibleBotRows, memberItemRuns] = await Promise.all([
-    visibleTaskWhere
-      ? client.orcaTaskLink.findMany({
-          where: { AND: [{ OR: taskLinkOr }, { task: { is: visibleTaskWhere } }] },
-          select: { botItemUid: true, sessionId: true, task: { select: { projectId: true } } },
-          orderBy: { createdAt: "desc" },
-          take: 100,
-        })
-      : Promise.resolve([]),
-    client.projectOrcaBot.findMany({ where: { projectId: { in: [...(access.projectIds)] } }, select: { botId: true } }),
-    client.taskOrcaRun.findMany({ where: { projectId: { in: [...(access.projectIds)] }, botItemUid: { not: null } }, select: { botItemUid: true } }),
-  ]);
-
-  const linkedUids = new Set<string>();
-  const linkedSessions = new Set<string>();
-  for (const l of taskLinkRows) {
-    if (l.task.projectId && !canSeeOaProject(access, l.task.projectId)) continue;
-    if (l.botItemUid) linkedUids.add(l.botItemUid);
-    if (l.sessionId) linkedSessions.add(l.sessionId);
-  }
-  const visibleBotIds = new Set(visibleBotRows.map((x) => x.botId));
-  const runLinkedUids = new Set(memberItemRuns.map((r) => r.botItemUid).filter((x): x is string => !!x));
-
-  for (const it of remaining) {
-    const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
-    const hasRunLink = visibleBotIds.has(it.botId) && runLinkedUids.has(it.uid);
-    const hasLightLink = linkedUids.has(it.uid) || (chatSessionId ? linkedSessions.has(chatSessionId) : false);
-    if (hasRunLink || hasLightLink) total++;
   }
   return total;
 }
