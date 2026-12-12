@@ -10,7 +10,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
-import { TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
 
 export const metadata = { title: "操作审计" };
 
@@ -23,7 +23,7 @@ function parseDay(v: string, endOfDay: boolean): Date | null {
 }
 
 export default async function AuditPage({ searchParams }: PageProps<"/settings/audit">) {
-  await requirePermission("settings:audit");
+  const viewer = await requirePermission("settings:audit");
   const sp = await searchParams;
   const operator = str(sp.operator);
   const entityType = str(sp.entityType);
@@ -46,7 +46,7 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
     ...(q ? { OR: [{ detail: { contains: q } }, { entityId: { contains: q } }] } : {}),
   };
 
-  const [rows, total, types, actions, operators] = await Promise.all([
+  const [rawRows, total, types, actions, operators] = await Promise.all([
     db.auditLog.findMany({
       where,
       orderBy: { createdAt: "desc" },
@@ -59,6 +59,12 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
     db.auditLog.groupBy({ by: ["action"], where: entityType ? { ...visible, entityType } : visible, _count: { _all: true }, orderBy: { action: "asc" } }),
     db.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
+  // 审计详情里的他人私有 Orca Bot 名称对无权查看者（含超级管理员）统一显示为通用占位
+  const [redacted, hiddenOperators] = await Promise.all([
+    redactAuditDetailsForViewer(db, viewer, rawRows),
+    loadHiddenOrcaVirtualUsers(db, viewer, rawRows.map((r) => r.userId)),
+  ]);
+  const rows = redacted.map((r) => (r.user && hiddenOperators.has(r.user.id) ? { ...r, user: { ...r.user, name: HIDDEN_ORCA_BOT_NAME } } : r));
   const filtered = !!(operator || entityType || action || fromStr || toStr || q);
 
   return (

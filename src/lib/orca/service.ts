@@ -74,6 +74,7 @@ import {
 import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } from "./remotes";
 import { canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadOwnershipScope, ownedBotWhere } from "./ownership";
+import { loadHiddenBotIdentities, redactBotIdentityDeep } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
@@ -531,7 +532,11 @@ export async function listSessions(
 
   // 共享会话可见不等于其私有 Bot 可见：无权 Bot 的 id / 名称置空
   return {
-    items: rows.map((s) => ({ ...mapSessionSummary(s), ...(s.botId && !access.scope.botIds.has(s.botId) ? { botId: null, botName: null } : {}) })),
+    items: rows.map((s) =>
+      s.botId && !access.scope.botIds.has(s.botId)
+        ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null }], { strict: true })
+        : mapSessionSummary(s),
+    ),
     total,
   };
 }
@@ -787,23 +792,28 @@ export async function getSessionDetail(
     return cleaned ? cleaned.slice(0, 120) : null;
   })();
 
+  // 共享到项目的会话对项目成员可读，但其所属私有 Bot 的身份仅所有者 / 被授权人可见：
+  // id / 名称置空、工作项不带出，会话自身内容（标题、摘要、面包屑、正文）里它的名字（任意长度）一并换成通用占位
+  const hiddenBots = s.botId && !access.scope.botIds.has(s.botId) ? await loadHiddenBotIdentities(client, user, { botIds: [s.botId] }) : [];
+  const botHidden = hiddenBots.length > 0;
+  const own = <T,>(v: T): T => redactBotIdentityDeep(v, hiddenBots, { strict: true });
+
   return {
-    ...mapSessionSummary(s),
+    ...own(mapSessionSummary(s)),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
-    // 共享到项目的会话对项目成员可读，但其所属私有 Bot 的身份仅所有者 / 被授权人可见
-    ...(s.botId && !access.scope.botIds.has(s.botId) ? { botId: null, botName: null } : {}),
-    entries: mappedEntries,
+    ...(botHidden ? { botId: null, botName: null } : {}),
+    entries: own(mappedEntries),
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,
     hasGap: s.isPartialTail === true,
-    breadcrumb,
-    outbox,
+    breadcrumb: botHidden ? own(breadcrumb.filter((c) => c.type !== "bot" && c.type !== "item")) : breadcrumb,
+    outbox: own(outbox),
     canReply: (owned || canWriteBotSession) && !isHardClosedChatState(s.state),
     hostOnline,
     pendingCommand: pendingCmd
       ? { id: pendingCmd.id, status: pendingCmd.status, statusText: pendingStatusText, createdAt: pendingCmd.createdAt.toISOString() }
       : null,
-    items: sessionItems,
+    items: botHidden ? [] : sessionItems,
     linkedTasks,
     project: sessionProject,
     taskRefs,
@@ -1022,11 +1032,9 @@ export async function getProjectOrcaSummary(
     })),
     sharedSessions: sharedSessions.map((s) => {
       const dto = mapSessionSummary(s);
-      if (dto.botId && !scope.botIds.has(dto.botId)) {
-        dto.botId = null;
-        dto.botName = null;
-      }
-      return dto;
+      if (!dto.botId || scope.botIds.has(dto.botId)) return dto;
+      // 无权查看该会话所属的私有 Bot：id / 名称置空，标题与摘要里它自己的名字（任意长度）一并换成通用占位
+      return redactBotIdentityDeep({ ...dto, botId: null, botName: null }, [{ botId: dto.botId, name: s.bot?.name ?? "", virtualUserId: null }], { strict: true });
     }),
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),

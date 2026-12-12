@@ -157,7 +157,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
       linkedTaskId: linked?.taskId ?? null,
       linkedTaskCode: linked ? taskCode(linked.task) : null,
       snippet: q ? cleanText(matchedEntry?.content ?? scalarMatch)?.slice(0,240) ?? null : null,
-    }), hiddenBots);
+    }), hiddenBots, { strict: true });
   });
   const last = items[items.length-1];
   const lastRow = last ? page[page.length-1] : null;

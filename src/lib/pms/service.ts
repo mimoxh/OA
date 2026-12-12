@@ -202,7 +202,10 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     },
   });
   await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: "创建了任务", userId: user.id });
-  if (t.assigneeId) await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: t.id, action: "changed", detail: taskAssigneeAuditDetail(null, t.assigneeId), userId: user.id });
+  if (t.assigneeId) {
+    const to = await client.user.findUnique({ where: { id: t.assigneeId }, select: { id: true, name: true } });
+    await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: t.id, action: "changed", detail: taskAssigneeAuditDetail(null, to), userId: user.id });
+  }
   if (data.parentId) {
     await audit(client, { entityType: "task", entityId: data.parentId, action: "subtask", detail: `添加了子任务「${t.title}」`, userId: user.id });
   }
@@ -308,8 +311,10 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   if (patch.assigneeId !== undefined && patch.assigneeId !== before.assigneeId) {
     const u = patch.assigneeId ? await client.user.findUnique({ where: { id: patch.assigneeId } }) : null;
     changes.push(u ? `将任务指派给 ${u.name}` : "取消了指派");
-    // 结构化留痕负责人变更涉及的用户 id：动态文案只有名字，读取侧据此精确识别历史负责人（不进任务动态列表）
-    await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: taskId, action: "changed", detail: taskAssigneeAuditDetail(before.assigneeId, u?.id ?? null), userId: user.id });
+    // 结构化留痕负责人变更涉及的用户 id 与当时的显示名：动态文案只有名字，读取侧据此精确识别历史负责人，
+    // Bot 事后更名也能对上旧名（不进任务动态列表）
+    const prev = before.assigneeId ? await client.user.findUnique({ where: { id: before.assigneeId }, select: { id: true, name: true } }) : null;
+    await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: taskId, action: "changed", detail: taskAssigneeAuditDetail(prev, u), userId: user.id });
     if (u && u.id !== user.id) await notifyAssignee(client, user, before, u.id);
   }
   if (patch.startDate !== undefined && +(patch.startDate ?? 0) !== +(before.startDate ?? 0))
