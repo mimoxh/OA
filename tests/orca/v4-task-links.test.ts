@@ -220,7 +220,6 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
 
   it("T2：发起新话题批量附带任务 -> 指令与上下文围栏分离 -> 完成后自动建会话并回填 OrcaTaskLink -> 任务侧权限隔离展示", async () => {
     const ctx = await bootEnv();
-
     // 批量携带 2 个任务发起话题（验证 @@unique([commandId, taskId]) 允许同一指令多任务）
     const enq = await enqueueBotTopic(db, ctx.superAdmin, ctx.bot.id, {
       subject: "并行推进 v4 两项需求",
@@ -259,7 +258,7 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.equal(links.length, 2);
     assert.ok(links.every((l) => l.sessionId === createdSession.id), "bot.start_topic 完成后必须回填全部 OrcaTaskLink.sessionId");
 
-    // 管理员从任务侧可见完整 sessionId / sessionHref；普通成员在会话未共享时看不到未共享 sessionId/标题//orca深链
+    // 管理员从任务侧可见完整 sessionId / sessionHref；无授权成员看不到未共享 sessionId/标题//orca深链，且 Round 2 起也看不到 Bot 身份
     const adminLinks = await listOrcaLinksForTask(db, ctx.superAdmin, ctx.task1.id);
     assert.equal(adminLinks.length, 1);
     assert.equal(adminLinks[0].sessionId, createdSession.id);
@@ -270,7 +269,8 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.equal(memberLinks[0].sessionId, null, "未共享会话不得向普通成员泄露 sessionId");
     assert.equal(memberLinks[0].sessionTitle, null, "未共享会话不得向普通成员泄露会话标题");
     assert.equal(memberLinks[0].sessionHref, null, "未共享会话不得向普通成员泄露 /orca 深链");
-    assert.equal(memberLinks[0].botName, "Mimo");
+    assert.equal(memberLinks[0].botId, null, "Round 2：无授权成员不得看到 botId");
+    assert.equal(memberLinks[0].botName, null, "Round 2：无授权成员不得看到 Bot 名称");
 
     // loadTaskDetail 同时带出 orcaLinks（项目任务与独立任务均支持）
     const detail = await loadTaskDetail(ctx.superAdmin, ctx.task1.id);

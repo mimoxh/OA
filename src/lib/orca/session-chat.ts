@@ -686,7 +686,21 @@ export async function convertSessionToTask(
   const finalDescription = v.description?.trim() || defaultDesc;
 
   const bindingCount = await client.projectOrcaBinding.count({ where: { projectId: v.projectId } });
-  const botCount = await client.projectOrcaBot.count({ where: { projectId: v.projectId } });
+  const ownership = await loadOwnershipScope(client, user);
+  const usableBotIds = [...ownership.botIds];
+  const botCount = usableBotIds.length
+    ? await client.projectOrcaBot.count({ where: { projectId: v.projectId, botId: { in: usableBotIds } } })
+    : 0;
+  if (v.assignedBotId && bindingCount > 0 && hasOrcaDispatch(user)) {
+    const assignedMount = await client.projectOrcaBot.findUnique({
+      where: { projectId_botId: { projectId: v.projectId, botId: v.assignedBotId } },
+      select: { id: true },
+    });
+    if (!assignedMount || !ownership.botIds.has(v.assignedBotId)) {
+      await recordOrcaDeniedAudit(client, user, "orca_task_run", v.projectId, `越权拦截：尝试向无权使用的 Orca Bot ${v.assignedBotId} 派单（会话转任务）`);
+      throw new OrcaPluginError(403, "bot_not_mounted", "所选 Orca 专职 Bot 未挂载到当前项目，已拦截跨项目调用");
+    }
+  }
   if (bindingCount > 0 && botCount > 0 && hasOrcaDispatch(user) && !(await canAssignTaskAssignee(user, v.projectId, client))) {
     await recordOrcaDeniedAudit(client, user, "task", v.projectId, `越权拦截：非项目管理者尝试经会话转任务并派单变更任务负责人（projectId: ${v.projectId}）`);
     throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
@@ -756,6 +770,7 @@ export async function listConvertibleBoundProjectsForUser(
     return [];
   }
   const scope = await projectScopeWhere(client, user);
+  const ownership = await loadOwnershipScope(client, user);
   const projects = await client.project.findMany({
     where: { AND: [scope, { orcaBindings: { some: {} } }] },
     orderBy: [{ updatedAt: "desc" }],
@@ -794,7 +809,7 @@ export async function listConvertibleBoundProjectsForUser(
         targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
         isPrimary: b.isPrimary,
       })),
-      bots: p.orcaBots.map((pb) => ({
+      bots: p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id)).map((pb) => ({
         id: pb.bot.id,
         name: pb.bot.name,
         roleTag: normalizeBotRoleTag(pb.bot.roleTag),

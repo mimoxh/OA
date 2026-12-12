@@ -13,7 +13,7 @@ import {
   OrcaPluginError,
   type OrcaActor,
 } from "../guard";
-import { accessibleOrcaProject, canSeeOaProject, cleanRequired, resolveV3Access } from "./access";
+import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access } from "./access";
 import { itemStatusKey } from "./view-helpers";
 
 export type LogicalProjectTaskRowDTO = {
@@ -112,7 +112,7 @@ export async function loadLogicalProjectTasks(
   ]);
 
   const projectBots = [...new Map(
-    projectBotRows.map((pb) => [
+    projectBotRows.filter((pb) => canUseBot(access, pb.bot.id)).map((pb) => [
       pb.bot.id,
       { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: pb.isPrimary },
     ]),
@@ -132,7 +132,7 @@ export async function loadLogicalProjectTasks(
       status: true,
       priority: true,
       projectId: true,
-      assignee: { select: { id: true, name: true, avatarColor: true } },
+      assignee: { select: { id: true, name: true, avatarColor: true, orcaVirtualBot: { select: { botId: true } } } },
       project: { select: { id: true, code: true } },
     },
     orderBy: [{ updatedAt: "desc" }],
@@ -211,15 +211,19 @@ export async function loadLogicalProjectTasks(
         (link.botId && link.botItemUid ? itemByBotUid.get(`${link.botId}|${link.botItemUid}`) : null) ??
         (link.botId && link.session?.orcaSessionId ? itemByBotChat.get(`${link.botId}|${link.session.orcaSessionId}`) : null) ??
         null;
+      const linkBotUsable = !!link.botId && canUseBot(access, link.botId);
+      const hideLinkBot = !!link.botId && !linkBotUsable;
       botLink = {
-        botId: link.botId,
-        botName: link.bot ? cleanRequired(link.bot.name) : null,
-        sessionId: link.sessionId,
-        sessionHref: link.sessionId
-          ? link.botId
-            ? orcaBotChatHref(link.botId, { session: link.sessionId })
-            : `/orca?tab=overview&session=${link.sessionId}`
-          : null,
+        botId: linkBotUsable ? link.botId : null,
+        botName: linkBotUsable && link.bot ? cleanRequired(link.bot.name) : null,
+        sessionId: hideLinkBot ? null : link.sessionId,
+        sessionHref: hideLinkBot
+          ? null
+          : link.sessionId
+            ? linkBotUsable && link.botId
+              ? orcaBotChatHref(link.botId, { session: link.sessionId })
+              : `/orca?tab=overview&session=${link.sessionId}`
+            : null,
         itemNumber: it?.number ?? null,
         itemStatusKey: it ? itemStatusKey(it.status) : null,
       };
@@ -229,11 +233,12 @@ export async function loadLogicalProjectTasks(
         (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
         null;
       const sid = run.sourceSessionId ?? run.planSessionId ?? run.devSessionId ?? null;
+      const runBotUsable = canUseBot(access, run.assignedBotId);
       botLink = {
-        botId: run.assignedBotId,
-        botName: cleanRequired(run.assignedBot.name),
-        sessionId: sid,
-        sessionHref: sid && run.assignedBotId ? orcaBotChatHref(run.assignedBotId, { session: sid }) : sid ? `/orca?tab=overview&session=${sid}` : null,
+        botId: runBotUsable ? run.assignedBotId : null,
+        botName: runBotUsable ? cleanRequired(run.assignedBot.name) : null,
+        sessionId: runBotUsable ? sid : null,
+        sessionHref: runBotUsable ? (sid && run.assignedBotId ? orcaBotChatHref(run.assignedBotId, { session: sid }) : sid ? `/orca?tab=overview&session=${sid}` : null) : null,
         itemNumber: it?.number ?? run.botItemNumber ?? null,
         itemStatusKey: it ? itemStatusKey(it.status) : null,
       };
@@ -246,7 +251,11 @@ export async function loadLogicalProjectTasks(
       priority: t.priority,
       projectId: t.projectId,
       projectCode: t.project?.code ?? null,
-      assignee: t.assignee,
+      assignee: t.assignee
+        ? t.assignee.orcaVirtualBot?.botId && !canUseBot(access, t.assignee.orcaVirtualBot.botId)
+          ? { id: "", name: "Orca Bot", avatarColor: t.assignee.avatarColor }
+          : { id: t.assignee.id, name: t.assignee.name, avatarColor: t.assignee.avatarColor }
+        : null,
       href: getTaskHref({ id: t.id, projectId: t.projectId }),
       botLink,
     };

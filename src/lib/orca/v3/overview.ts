@@ -21,8 +21,8 @@ import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/ty
 import { taskCode } from "@/lib/pms/task-project";
 
 export type OrcaAttentionBotItemDTO = {
-  botId: string;
-  botName: string;
+  botId: string | null;
+  botName: string | null;
   uid: string;
   number: number | null;
   version: number;
@@ -41,8 +41,8 @@ export type OrcaAttentionOaTaskDTO = {
   canDecide: boolean;
   version: number;
   botItem?: {
-    botId: string;
-    botName: string;
+    botId: string | null;
+    botName: string | null;
     uid: string;
     number: number | null;
     version: number;
@@ -132,7 +132,7 @@ export async function computeOrcaCountsForMember(client: DbClient, access: Await
     deadPeerLinks: 0,
     projects: projects.length,
     crossMachineProjects: projects.filter((p) => new Set(p.hostSetups.map((s) => s.instanceId)).size > 1).length,
-    bots: new Set(botMounts.map((b) => b.botId)).size,
+    bots: new Set(botMounts.map((b) => b.botId).filter((id) => access.scope.botIds.has(id))).size,
     runningWorkers: visibleWorkers.length,
     sessions: new Set(sessions.map((s) => s.orcaSessionId)).size,
   };
@@ -182,8 +182,7 @@ async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = 
     if (new Set(pr.hostSetups.map((x) => x.instanceId)).size > 1) crossMachine++;
   }
 
-  const botMounts = projectIds.length ? await client.projectOrcaBot.findMany({ where: { projectId: { in: projectIds } }, select: { botId: true } }) : [];
-  const botIdSet = new Set([...access.scope.botIds, ...botMounts.map((b) => b.botId)]);
+  const botIdSet = new Set(access.scope.botIds);
 
   const workers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } }, take: 500 });
   const visibleWorkers = await filterVisibleWorkers(client, access, workers);
@@ -375,13 +374,13 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
             ...(linkedItem
               ? {
                   botItem: {
-                    botId: linkedItem.botId,
-                    botName: cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name),
+                    botId: canUseBot(access, linkedItem.botId) ? linkedItem.botId : null,
+                    botName: canUseBot(access, linkedItem.botId) ? cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name) : null,
                     uid: linkedItem.uid,
                     number: linkedItem.number,
                     version: linkedItem.version,
                     replyState,
-                    chatSessionId,
+                    chatSessionId: canUseBot(access, linkedItem.botId) ? chatSessionId : null,
                   },
                 }
               : {}),
@@ -492,8 +491,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       href,
       severity: "action",
       botItem: {
-        botId: it.botId,
-        botName: cleanRequired(it.bot?.name ?? ""),
+        botId: canUseBot(access, it.botId) ? it.botId : null,
+        botName: canUseBot(access, it.botId) ? cleanRequired(it.bot?.name ?? "") : null,
         uid: it.uid,
         number: it.number,
         version: it.version,

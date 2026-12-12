@@ -98,10 +98,11 @@ export async function checkTaskRefs(
   data: Partial<z.output<typeof taskSchema>>,
   taskId?: string,
   actor?: ServiceActor,
+  opts: { checkBotAccess?: boolean } = {},
 ) {
   if (data.assigneeId) {
     if (actor) {
-      await validateTaskAssigneeWithOrca(client, actor, projectId, data.assigneeId);
+      await validateTaskAssigneeWithOrca(client, actor, projectId, data.assigneeId, opts);
     } else {
       const u = await client.user.findUnique({ where: { id: data.assigneeId } });
       if (!u || !u.active || u.isBot) throw new Error("负责人不存在或已停用");
@@ -249,7 +250,9 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     }
   }
 
-  await checkTaskRefs(client, before.projectId, patch, taskId, user);
+  await checkTaskRefs(client, before.projectId, patch, taskId, user, {
+    checkBotAccess: patch.assigneeId !== undefined && patch.assigneeId !== before.assigneeId,
+  });
   const extra: Prisma.TaskUncheckedUpdateInput = {};
   if (patch.status && patch.status !== before.status) {
     extra.completedAt = patch.status === "DONE" ? new Date() : null;

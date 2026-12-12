@@ -564,17 +564,26 @@ export async function dispatchTaskToOrca(
       },
     },
   });
+  const ownership = await loadOwnershipScope(client, user);
+  const usableProjectBots = projectBots.filter((pb) => ownership.botIds.has(pb.botId));
   if (projectBots.length === 0) {
     throw new OrcaPluginError(400, "no_project_bot", "当前项目尚未装配 Orca 专职 Bot，请先在项目「代码与 Orca」中装配 Bot 团队");
   }
-  const chosenProjectBot = v.assignedBotId ? projectBots.find((pb) => pb.botId === v.assignedBotId) : projectBots[0];
+  if (!v.assignedBotId && usableProjectBots.length === 0) {
+    await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, "越权拦截：项目已挂载的 Orca Bot 均无权使用，尝试默认派单");
+    throw new OrcaPluginError(400, "no_project_bot", "当前项目尚未装配 Orca 专职 Bot，请先在项目「代码与 Orca」中装配 Bot 团队");
+  }
+  const chosenProjectBot = v.assignedBotId ? usableProjectBots.find((pb) => pb.botId === v.assignedBotId) : usableProjectBots[0];
   if (!chosenProjectBot) {
+    const mounted = projectBots.some((pb) => pb.botId === v.assignedBotId);
     await recordOrcaDeniedAudit(
       client,
       user,
       "orca_task_run",
       task.id,
-      `越权拦截：专职 Bot ${v.assignedBotId} 未挂载到项目 ${task.projectId}`,
+      mounted
+        ? `越权拦截：尝试向无权使用的 Orca Bot ${v.assignedBotId} 派单`
+        : `越权拦截：专职 Bot ${v.assignedBotId} 未挂载到项目 ${task.projectId}`,
     );
     throw new OrcaPluginError(403, "bot_not_mounted", "所选 Orca 专职 Bot 未挂载到当前项目，已拦截跨项目调用");
   }
@@ -589,7 +598,10 @@ export async function dispatchTaskToOrca(
   }
   const executionMode: OrcaExecutionMode = v.executionMode ?? normalizeExecutionMode(chosenBinding.defaultExecutionMode);
   const workMode = v.workMode ?? chosenBinding.defaultWorkMode ?? "WORKER_DIRECT";
-  const leadBot = chosenBinding.leadBotId ? projectBots.find((pb) => pb.botId === chosenBinding.leadBotId)?.bot : null;
+  const leadBot = chosenBinding.leadBotId ? usableProjectBots.find((pb) => pb.botId === chosenBinding.leadBotId)?.bot : null;
+  if (workMode === "BOT_LED" && chosenBinding.leadBotId && !leadBot) {
+    await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, `越权拦截：BOT_LED lead Bot ${chosenBinding.leadBotId} 无权使用，尝试派单`);
+  }
   if (workMode === "BOT_LED" && (!leadBot || normalizeBotRoleTag(leadBot.roleTag) !== "coordinator")) {
     throw new OrcaPluginError(400, "lead_bot_required", "BOT_LED 模式要求项目绑定一位 coordinator 角色的 lead Bot");
   }
@@ -1285,6 +1297,17 @@ export async function requestBotConsult(
       "orca_task_run",
       task.id,
       `越权拦截：尝试呼叫未挂载到项目 ${task.projectId} 的专职 Bot（${parsed.data.botId}）会诊`,
+    );
+    throw new OrcaPluginError(403, "bot_not_mounted", "所选专职 Bot 未挂载到当前项目，已拦截跨项目调用");
+  }
+  const consultOwnership = await loadOwnershipScope(client, user);
+  if (!consultOwnership.botIds.has(parsed.data.botId)) {
+    await recordOrcaDeniedAudit(
+      client,
+      user,
+      "orca_task_run",
+      task.id,
+      `越权拦截：尝试呼叫无权使用的专职 Bot（${parsed.data.botId}）会诊`,
     );
     throw new OrcaPluginError(403, "bot_not_mounted", "所选专职 Bot 未挂载到当前项目，已拦截跨项目调用");
   }

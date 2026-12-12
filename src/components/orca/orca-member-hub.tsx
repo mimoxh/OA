@@ -157,16 +157,17 @@ function MemberAttentionRow({ item }: { item: OrcaAttentionItem }) {
   }
 
   // BOT_LED 或关联任务的 Bot 待拍板：成员仅在具备拍板权（任务创建人/项目管理员/独立任务负责人）时可提交，其余只读
-  const canAnswer = Boolean(item.oaTask?.canDecide ?? item.linkedTask?.canDecide);
-  const taskId = item.oaTask?.taskId ?? item.linkedTask?.taskId ?? null;
   const botMeta = item.oaTask?.botItem ?? item.botItem ?? null;
+  const canAnswer = Boolean(item.oaTask?.canDecide ?? item.linkedTask?.canDecide) && (!!botMeta?.botId || !!item.oaTask);
+  const taskId = item.oaTask?.taskId ?? item.linkedTask?.taskId ?? null;
 
   const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {
-    if (!taskId || !botMeta) return { ok: false, error: "仅可通过关联任务拍板" };
+    const botId = botMeta?.botId;
+    if (!taskId || !botMeta || (!botId && !item.oaTask)) return { ok: false, error: "仅可通过关联任务拍板" };
     const r = await run(
       () =>
         replyTaskBotItemAction(taskId, {
-          botId: botMeta.botId,
+          ...(botId ? { botId } : {}),
           itemUid: botMeta.uid,
           version: botMeta.version,
           eventId: decision.eventId,
@@ -194,7 +195,7 @@ function MemberAttentionRow({ item }: { item: OrcaAttentionItem }) {
         onRefresh={() => router.refresh()}
         meta={
           <>
-            {botMeta && (
+            {botMeta && (botMeta.botName || botMeta.number != null) && (
               <span className="text-ink-2">
                 {botMeta.botName}
                 {botMeta.number != null && <span className="ml-1 font-mono text-[11.5px] tabular-nums text-ink-3">#{botMeta.number}</span>}

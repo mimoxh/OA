@@ -183,12 +183,12 @@ function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated:
   const replyState = botMeta?.replyState ?? null;
   const chatSessionId = botMeta?.chatSessionId ?? null;
   const sessionHref =
-    chatSessionId && botMeta
+    chatSessionId && botMeta?.botId
       ? orcaBotChatHref(botMeta.botId, { session: chatSessionId, item: botMeta.uid })
-      : botMeta
+      : botMeta?.botId
         ? orcaBotChatHref(botMeta.botId, { item: botMeta.uid })
         : item.href ?? null;
-  const canAnswer = isMergedBotLed ? Boolean(item.oaTask?.canDecide) : Boolean(item.botItem);
+  const canAnswer = isMergedBotLed ? Boolean(item.oaTask?.canDecide) : Boolean(item.botItem?.botId);
 
   const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {
     if (isMergedBotLed && item.oaTask) {
@@ -196,7 +196,7 @@ function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated:
       const r = await run(
         () =>
           replyTaskBotItemAction(item.oaTask!.taskId, {
-            ...(bi ? { botId: bi.botId, itemUid: bi.uid } : {}),
+            ...(bi ? { ...(bi.botId ? { botId: bi.botId } : {}), itemUid: bi.uid } : {}),
             version: bi?.version ?? item.oaTask!.version,
             eventId: decision.eventId,
             picks: payload.picks,
@@ -207,12 +207,14 @@ function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated:
       return extractResult(r);
     }
 
-    if (!item.botItem) return { ok: false, error: "缺少事项标识" };
+    if (!item.botItem?.botId) return { ok: false, error: "缺少事项标识" };
     const bi = item.botItem;
+    const botId = bi.botId;
+    if (!botId) return { ok: false, error: "缺少事项标识" };
     const r = await run(
       () =>
         replyOrcaBotItemAction({
-          botId: bi.botId,
+          botId,
           itemUid: bi.uid,
           ...(bi.number != null ? { itemNumber: bi.number } : {}),
           version: bi.version,
@@ -241,7 +243,7 @@ function AttentionRow({ item, onMutated }: { item: OrcaAttentionItem; onMutated:
         onRefresh={onMutated}
         meta={
           <>
-            {botMeta && (
+            {botMeta && (botMeta.botName || botMeta.number != null) && (
               <span className="text-ink-2">
                 {botMeta.botName}
                 {botMeta.number != null && <Mono className="ml-1 text-[11.5px] text-ink-3">#{botMeta.number}</Mono>}

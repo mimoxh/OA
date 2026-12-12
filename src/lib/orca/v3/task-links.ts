@@ -23,7 +23,7 @@ import {
   type OrcaActor,
 } from "../guard";
 import { sanitizeOrcaText } from "../redact";
-import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access } from "./access";
+import { canSeeOaProject, canUseBot, cleanRequired, cleanText, resolveV3Access } from "./access";
 import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
 
@@ -436,7 +436,7 @@ export async function listOrcaLinksForTask(
         sessionId: s.id,
         sessionTitle: cleanRequired(s.title),
         sessionState: s.state,
-        sessionHref: botId ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+        sessionHref: botId && canUseBot(access, botId) ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
         sessionShared: !!s.sharedProjectId,
       };
     }
@@ -468,8 +468,8 @@ export async function listOrcaLinksForTask(
     out.push({
       id: l.id,
       source: l.source as OrcaTaskLinkSource,
-      botId: l.botId,
-      botName: l.bot ? cleanRequired(l.bot.name) : null,
+      botId: canUseBot(access, l.botId) ? l.botId : null,
+      botName: canUseBot(access, l.botId) && l.bot ? cleanRequired(l.bot.name) : null,
       ...sv,
       item: mapItem(resolvedItem),
       createdAt: l.createdAt.toISOString(),
@@ -498,8 +498,8 @@ export async function listOrcaLinksForTask(
       out.push({
         id: `run:${run.id}`,
         source: "run",
-        botId: run.assignedBotId,
-        botName: cleanRequired(run.assignedBot.name),
+        botId: canUseBot(access, run.assignedBotId) ? run.assignedBotId : null,
+        botName: canUseBot(access, run.assignedBotId) ? cleanRequired(run.assignedBot.name) : null,
         ...sv,
         item: mapItem(runItem),
         createdAt: run.createdAt.toISOString(),

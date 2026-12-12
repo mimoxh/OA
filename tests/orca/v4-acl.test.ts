@@ -465,7 +465,7 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     assert.equal(blob.includes(privateProjectId), false, "不得泄露受限 OA 项目 ID");
   });
 
-  it("P4：未共享会话成员 403；任务上的关联仅展示「已交给 <Bot>」，隐藏未共享会话标题与链接", async () => {
+  it("P4：未共享会话成员 403；任务关联对无权成员同时隐藏 Bot 身份、未共享会话标题与链接", async () => {
     await assert.rejects(
       () => getSessionDetail(db, ordinaryMember, privateSessionId),
       (err: unknown) => err instanceof OrcaPluginError && err.status === 404,
@@ -473,13 +473,14 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
     );
 
     const memberLinks = await listOrcaLinksForTask(db, ordinaryMember, visibleTaskId);
-    const privLink = memberLinks.find((l) => l.botId === botId);
+    const privLink = memberLinks.find((l) => l.item?.uid === linkedItemUid);
     assert.ok(privLink);
+    assert.equal(privLink.botId, null, "Round 2：无 Bot 所有权/授权时不得泄露 botId");
+    assert.equal(privLink.botName, null, "Round 2：无 Bot 所有权/授权时不得泄露 Bot 名称");
     assert.equal(privLink.sessionShared, false);
     assert.equal(privLink.sessionId, null);
     assert.equal(privLink.sessionTitle, null);
     assert.equal(privLink.sessionHref, null);
-    assert.ok(privLink.botName);
 
     // 关联到已共享会话时，成员拿到的 sessionHref 指向 /pms/projects/... 而非 /orca?tab=...
     const sharedLinkRow = await db.orcaTaskLink.create({

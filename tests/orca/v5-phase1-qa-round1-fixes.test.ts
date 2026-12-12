@@ -3,7 +3,7 @@
 import "./setup-db";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { before, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
@@ -13,10 +13,13 @@ import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts, setPr
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { claimOrphanBridgeNode, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
-import { replyOrcaBotItem, sendOrcaSessionMessage, submitBotItemDecision } from "@/lib/orca/session-chat";
+import { convertSessionToTask, replyOrcaBotItem, sendOrcaSessionMessage, submitBotItemDecision } from "@/lib/orca/session-chat";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "@/lib/orca/bridge";
-import { dispatchTaskToOrca } from "@/lib/orca/task-loop";
+import { dispatchTaskToOrca, requestBotConsult } from "@/lib/orca/task-loop";
+import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
 
@@ -366,6 +369,230 @@ describe("Round 2. 项目摘要中的挂载私有 Bot 零泄露", () => {
   });
 });
 
+
+describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可访问 Bot 收口", () => {
+  const createdTaskIds = new Set<string>();
+
+  const ownerActor = () => actorOf("owner", ["pms:view", "orca:view", "orca:dispatch", "orca:admin"], "ALL");
+  const strangerActor = () => actorOf("strangerAdmin", ["admin", "pms:view"], "ALL");
+  const memberActor = () => actorOf("member", ["pms:view", "orca:view", "orca:dispatch"], "SELF");
+
+  function assertNoBotLeak(dto: unknown, label: string) {
+    const json = JSON.stringify(dto);
+    assert.equal(json.includes(ids.botA), false, `${label} 不得含 Bot id`);
+    assert.equal(json.includes("AlphaBot"), false, `${label} 不得含 Bot 名称`);
+  }
+
+  async function createProjectTask(actor: OrcaActor, title: string, assigneeId?: string) {
+    const task = await pms.createTask(db, { ...actor, name: actor.name ?? "actor" }, ids.project, {
+      title,
+      ...(assigneeId ? { assigneeId } : {}),
+    });
+    createdTaskIds.add(task.id);
+    return task;
+  }
+
+  async function createOwnerDispatchedTask(title: string) {
+    const task = await createProjectTask(ownerActor(), title);
+    const dispatched = await dispatchTaskToOrca(db, ownerActor(), {
+      taskId: task.id,
+      hostSetupId: ids.setupA,
+      assignedBotId: ids.botA,
+      executionMode: "PLAN_FIRST",
+      startNow: false,
+    });
+    await db.taskOrcaRun.update({
+      where: { id: dispatched.runId },
+      data: { status: "AWAITING_APPROVAL", workMode: "BOT_LED", botItemUid: ids.itemA },
+    });
+    return { task, runId: dispatched.runId };
+  }
+
+  async function cleanupTask(taskId: string) {
+    const runIds = (await db.taskOrcaRun.findMany({ where: { taskId }, select: { id: true } })).map((r) => r.id);
+    if (runIds.length) await db.taskOrcaEvent.deleteMany({ where: { runId: { in: runIds } } });
+    await db.taskOrcaRun.deleteMany({ where: { taskId } });
+    await db.taskCollaborator.deleteMany({ where: { taskId } });
+    await db.comment.deleteMany({ where: { targetType: "task", targetId: taskId } });
+    await db.task.deleteMany({ where: { id: taskId } });
+  }
+
+  after(async () => {
+    for (const taskId of createdTaskIds) await cleanupTask(taskId);
+  });
+
+  it("派单候选严格限于所有者/被授权人，leadBotId 同步脱敏", async () => {
+    await createOwnerDispatchedTask("QA R2 派单选项背景任务");
+    const bindingBefore = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: ids.binding } });
+    await db.projectOrcaBinding.update({ where: { id: ids.binding }, data: { leadBotId: ids.botA } });
+    try {
+      const ownerOptions = await getProjectOrcaDispatchOptions(db, ownerActor(), ids.project);
+      assert.equal(ownerOptions.bots.some((b) => b.id === ids.botA), true, "所有者看到 BotA");
+      assert.equal(ownerOptions.leadBotId, ids.botA);
+
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const options = await getProjectOrcaDispatchOptions(db, actor, ids.project);
+        assert.deepEqual(options.bots, [], `${label}看不到挂载 Bot`);
+        assert.equal(options.leadBotId, null, `${label}看不到 leadBotId`);
+        assertNoBotLeak(options, `${label}派单候选`);
+      }
+    } finally {
+      await db.projectOrcaBinding.update({ where: { id: ids.binding }, data: { leadBotId: bindingBefore.leadBotId } });
+    }
+  });
+
+  it("/orca 总览对非所有者零泄露且计数不含挂载 Bot", async () => {
+    await createOwnerDispatchedTask("QA R2 总览背景任务");
+
+    for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+      const overview = await loadOrcaOverview(db, actor);
+      assert.equal(overview.counts.bots, 0, `${label} counts.bots 不含他人挂载 Bot`);
+      assertNoBotLeak(overview, `${label} /orca 总览`);
+    }
+
+    const ownerOverview = await loadOrcaOverview(db, ownerActor());
+    assert.ok(ownerOverview.counts.bots >= 1, "所有者计数包含自己的 Bot");
+  });
+
+  it("逻辑项目任务保留任务行与事项状态但掏空无权 Bot 链接和负责人身份", async () => {
+    const { task } = await createOwnerDispatchedTask("QA R2 项目任务背景任务");
+
+    for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+      const dto = await loadLogicalProjectTasks(db, actor, ids.logicalA);
+      assert.deepEqual(dto.projectBots, [], `${label} projectBots 为空`);
+      const row = dto.tasks.find((t) => t.id === task.id);
+      assert.ok(row, `${label}仍看到 run 关联的可见任务行`);
+      assert.equal(row.status, "TODO");
+      assert.ok(row.botLink, `${label}仍保留 botLink 事项状态壳`);
+      assert.equal(row.botLink.botId, null);
+      assert.equal(row.botLink.botName, null);
+      assert.equal(row.botLink.sessionId, null);
+      assert.equal(row.botLink.sessionHref, null);
+      assert.equal(row.botLink.itemNumber, 1, "事项编号保留");
+      assert.equal(row.assignee?.id, "", `${label}负责人 id 掏空`);
+      assert.equal(row.assignee?.name, "Orca Bot", `${label}负责人使用通用占位`);
+      assertNoBotLeak(dto, `${label}逻辑项目任务`);
+    }
+
+    const ownerDto = await loadLogicalProjectTasks(db, ownerActor(), ids.logicalA);
+    assert.equal(ownerDto.projectBots.some((b) => b.id === ids.botA), true, "所有者 projectBots 含 BotA");
+    const ownerRow = ownerDto.tasks.find((t) => t.id === task.id);
+    assert.equal(ownerRow?.botLink?.botName, "AlphaBot");
+    assert.equal(ownerRow?.assignee?.name.includes("AlphaBot"), true);
+  });
+
+  it("直接派单、会话转任务与会诊写路径在创建任何记录前拒绝无权 Bot", async () => {
+    for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+      const explicitTask = await createProjectTask(ownerActor(), `QA R2 显式派单拒绝 ${label}`);
+      await expectPluginError(
+        dispatchTaskToOrca(db, actor, { taskId: explicitTask.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false }),
+        403,
+        "bot_not_mounted",
+      );
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: explicitTask.id } }), 0, `${label}显式派单不得创建 run`);
+      assert.equal((await db.task.findUniqueOrThrow({ where: { id: explicitTask.id } })).assigneeId, null, `${label}显式派单不得变更负责人`);
+
+      await expectPluginError(
+        dispatchTaskToOrca(db, actor, { taskId: explicitTask.id, hostSetupId: ids.setupA, executionMode: "PLAN_FIRST", startNow: false }),
+        400,
+        "no_project_bot",
+      );
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: explicitTask.id } }), 0, `${label}默认派单不得创建 run`);
+      assert.ok(
+        await db.auditLog.findFirst({ where: { entityType: "orca_task_run", entityId: explicitTask.id, action: "denied", userId: actor.id } }),
+        `${label}派单拒绝写入 denied 审计`,
+      );
+
+      const consultTask = await createProjectTask(ownerActor(), `QA R2 会诊拒绝 ${label}`);
+      await expectPluginError(requestBotConsult(db, actor, consultTask.id, { botId: ids.botA, prompt: "请会诊" }), 403, "bot_not_mounted");
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: consultTask.id } }), 0, `${label}会诊不得创建 run`);
+    }
+
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    await db.orcaSession.update({ where: { id: ids.sessionA }, data: { sharedProjectId: ids.project, sharedAt: new Date(), sharedById: ids.owner } });
+    try {
+      const beforeCount = await db.task.count({ where: { projectId: ids.project } });
+      await expectPluginError(
+        convertSessionToTask(db, strangerActor(), ids.sessionA, { projectId: ids.project, title: "QA R2 会话转任务拒绝", assignedBotId: ids.botA }),
+        403,
+        "bot_not_mounted",
+      );
+      const afterCount = await db.task.count({ where: { projectId: ids.project } });
+      assert.equal(afterCount, beforeCount, "会话转任务预检失败不得创建任务");
+    } finally {
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("授权后立即可派单，撤销后立即恢复零可见且写入被拒绝", async () => {
+    const bot = await db.orcaBot.findUniqueOrThrow({ where: { id: ids.botA } });
+    assert.ok(bot.virtualUserId, "fixture Bot 已有虚拟用户");
+    const grantedTask = await createProjectTask(ownerActor(), "QA R2 授权后可派单", bot.virtualUserId!);
+    const revokedTask = await createProjectTask(ownerActor(), "QA R2 撤销后拒绝", bot.virtualUserId!);
+    const member = memberActor();
+
+    await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+    try {
+      const options = await getProjectOrcaDispatchOptions(db, member, ids.project);
+      assert.equal(options.bots.some((b) => b.id === ids.botA), true, "授权后成员看到 BotA");
+      const dispatched = await dispatchTaskToOrca(db, member, {
+        taskId: grantedTask.id,
+        hostSetupId: ids.setupA,
+        assignedBotId: ids.botA,
+        executionMode: "PLAN_FIRST",
+        startNow: false,
+      });
+      assert.ok(dispatched.runId, "被授权成员可对已指派给该 Bot 虚拟用户的任务派单");
+    } finally {
+      await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+    }
+
+    const revokedOptions = await getProjectOrcaDispatchOptions(db, member, ids.project);
+    assert.deepEqual(revokedOptions.bots, [], "撤销后成员派单候选立即为空");
+    await expectPluginError(
+      dispatchTaskToOrca(db, member, { taskId: revokedTask.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false }),
+      403,
+      "bot_not_mounted",
+    );
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId: revokedTask.id } }), 0, "撤销后派单不得创建 run");
+
+    const strangerOptions = await getProjectOrcaDispatchOptions(db, strangerActor(), ids.project);
+    assert.deepEqual(strangerOptions.bots, [], "超管非所有者始终不可见");
+    await expectPluginError(
+      dispatchTaskToOrca(db, strangerActor(), { taskId: revokedTask.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: false }),
+      403,
+      "bot_not_mounted",
+    );
+  });
+
+  it("任务负责人指派校验与未知用户同形；未变更负责人时普通编辑不受新增拦截影响", async () => {
+    const bot = await db.orcaBot.findUniqueOrThrow({ where: { id: ids.botA } });
+    assert.ok(bot.virtualUserId);
+    const task = await createProjectTask(ownerActor(), "QA R2 指派校验");
+    const stranger = { ...strangerActor(), name: "strangerAdmin" };
+    const owner = { ...ownerActor(), name: "owner" };
+
+    await assert.rejects(
+      pms.updateTask(db, stranger, task.id, { assigneeId: bot.virtualUserId! }),
+      (e: unknown) => e instanceof Error && e.message === "负责人不存在或已停用",
+    );
+    assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).assigneeId, null, "无权指派不得变更负责人");
+    assert.ok(
+      await db.auditLog.findFirst({ where: { entityType: "orca_bot", entityId: ids.botA, action: "denied", userId: ids.strangerAdmin } }),
+      "无权指派写入 denied 审计",
+    );
+
+    await pms.updateTask(db, owner, task.id, { assigneeId: bot.virtualUserId! });
+    assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).assigneeId, bot.virtualUserId, "所有者可指派自己的 Bot");
+
+    const edited = await pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（已编辑）", assigneeId: bot.virtualUserId! });
+    assert.equal(edited.after.title, "QA R2 指派校验（已编辑）", "负责人未实际变化时不触发新增 Bot 使用权拦截");
+  });
+});
+
 describe("3. 被授权人可读可写，授权管理仍仅所有者", () => {
   it("grantee 发消息/拍板/新话题成功且 canReply=true；不能管理授权；撤销后全部 404", async () => {
     const owner = actorOf("owner", ["orca:view", "orca:admin"], "ALL");
@@ -440,14 +667,20 @@ describe("6. PMS 负责人/协作者指派不可经 Orca 或移入项目绕过",
     const owner = actorOf("owner", ["pms:view", "orca:view", "orca:dispatch", "orca:admin"], "SELF");
     const serviceMember = { ...member, name: "member" };
     const task = await pms.createTask(db, serviceMember, ids.project, { title: "QA 派单权限任务" });
-    await assert.rejects(
-      dispatchTaskToOrca(db, member, { taskId: task.id, hostSetupId: ids.setupA, executionMode: "PLAN_FIRST", startNow: false }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.message === "仅项目管理者可安排任务负责人",
-    );
-    const unchanged = await db.task.findUniqueOrThrow({ where: { id: task.id } });
-    assert.equal(unchanged.assigneeId, null);
-    assert.equal(await db.taskOrcaRun.count({ where: { taskId: task.id } }), 0, "403 前不得创建 run");
-    assert.ok(await db.auditLog.findFirst({ where: { entityType: "task", entityId: task.id, action: "denied", userId: ids.member } }), "派单越权审计存在");
+    // 本用例验证 PMS 负责人写 ACL；临时授权让成员通过新的 Bot 使用权前置过滤，触达原断言路径
+    await grantOrcaBot(db, owner, ids.botA, ids.member);
+    try {
+      await assert.rejects(
+        dispatchTaskToOrca(db, member, { taskId: task.id, hostSetupId: ids.setupA, executionMode: "PLAN_FIRST", startNow: false }),
+        (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.message === "仅项目管理者可安排任务负责人",
+      );
+      const unchanged = await db.task.findUniqueOrThrow({ where: { id: task.id } });
+      assert.equal(unchanged.assigneeId, null);
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: task.id } }), 0, "403 前不得创建 run");
+      assert.ok(await db.auditLog.findFirst({ where: { entityType: "task", entityId: task.id, action: "denied", userId: ids.member } }), "派单越权审计存在");
+    } finally {
+      await revokeOrcaBotGrant(db, owner, ids.botA, ids.member);
+    }
 
     const ok = await dispatchTaskToOrca(db, owner, { taskId: task.id, hostSetupId: ids.setupA, executionMode: "PLAN_FIRST", startNow: false });
     assert.ok(ok.runId, "项目管理者仍可派单");

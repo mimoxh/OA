@@ -25,6 +25,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { resolveOrcaScope } from "./ownership";
 import {
   normalizeBotRoleTag,
   normalizeExecutionMode,
@@ -152,6 +153,7 @@ export async function validateTaskAssigneeWithOrca(
   actor: OrcaActor,
   projectId: string | null,
   assigneeId: string | null | undefined,
+  opts: { checkBotAccess?: boolean } = {},
 ): Promise<AssigneeValidationResult> {
   if (!assigneeId) return { isOrcaBot: false };
 
@@ -174,6 +176,15 @@ export async function validateTaskAssigneeWithOrca(
 
   if (!u.orcaVirtualBot) {
     throw new Error("该机器人账号不能作为任务负责人");
+  }
+
+  // 无权使用（非所有者 / 非被授权人）的 Orca Bot 与未知负责人同形，绝不泄露 Bot 存在性
+  if ((opts.checkBotAccess ?? true) && (await isOrcaPluginEnabled(client))) {
+    const ownership = await resolveOrcaScope(client, actor);
+    if (!ownership.botIds.has(u.orcaVirtualBot.botId)) {
+      await recordOrcaDeniedAudit(client, actor, "orca_bot", u.orcaVirtualBot.botId, "越权拦截：尝试将任务指派给无权使用的 Orca Bot");
+      throw new Error("负责人不存在或已停用");
+    }
   }
 
   // 插件关闭时彻底禁止指派给 Orca 虚拟执行者
@@ -242,7 +253,8 @@ export async function listAccessibleOrcaVirtualUsersForBase(
   if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
 
   const scope = await projectScopeWhere(client, user);
-  const projectBots = await client.projectOrcaBot.findMany({
+  const ownership = await resolveOrcaScope(client, user);
+  const projectBots = (await client.projectOrcaBot.findMany({
     where: {
       project: { AND: [scope, { orcaBindings: { some: {} } }] },
     },
@@ -256,7 +268,7 @@ export async function listAccessibleOrcaVirtualUsersForBase(
         },
       },
     },
-  });
+  })).filter((pb) => ownership.botIds.has(pb.bot.id));
 
   const byUserId = new Map<string, { id: string; name: string; avatarColor: string; title: string | null }>();
   for (const pb of projectBots) {
@@ -290,7 +302,8 @@ export async function getProjectOrcaDispatchOptions(
   if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) return { ...empty, enabled: true };
   if (!(await canViewProject(user, projectId, client))) return { ...empty, enabled: true };
 
-  const [bindings, projectBots] = await Promise.all([
+  const ownership = await resolveOrcaScope(client, user);
+  const [bindings, mountedProjectBots] = await Promise.all([
     client.projectOrcaBinding.findMany({
       where: { projectId },
       orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
@@ -324,6 +337,7 @@ export async function getProjectOrcaDispatchOptions(
     }),
   ]);
 
+  const projectBots = mountedProjectBots.filter((pb) => ownership.botIds.has(pb.botId));
   const bound = bindings.length > 0;
   const canDispatch = bound && hasOrcaDispatch(user);
   if (!bound) return { enabled: true, bound: false, canDispatch: false, projectId, repos: [], bots: [] };
@@ -367,7 +381,7 @@ export async function getProjectOrcaDispatchOptions(
     projectId,
     hostOptions,
     defaultWorkMode: primaryBinding?.defaultWorkMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
-    leadBotId: primaryBinding?.leadBotId ?? null,
+    leadBotId: primaryBinding?.leadBotId && ownership.botIds.has(primaryBinding.leadBotId) ? primaryBinding.leadBotId : null,
     repos: bindings.map((b) => ({
       id: b.repo.id,
       displayName: b.repo.displayName,

@@ -374,7 +374,7 @@ export async function listAccessibleBoundProjects(
       status: p.status,
       repos,
       logical,
-      bots: p.orcaBots.map((pb) => ({
+      bots: p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id)).map((pb) => ({
         id: pb.bot.id,
         name: pb.bot.name,
         roleTag: normalizeBotRoleTag(pb.bot.roleTag),

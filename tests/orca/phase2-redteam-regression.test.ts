@@ -44,6 +44,7 @@ import {
 import { convertSessionToTask } from "@/lib/orca/session-chat";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { OrcaPluginError } from "@/lib/orca/guard";
+import { grantOrcaBot } from "@/lib/orca/ownership";
 import { assertSafeGitBranchName, sanitizeOrcaText, stripHostPaths } from "@/lib/orca/redact";
 import { assertRolesGrantable } from "@/lib/auth/admin-guard";
 import { NON_ASSIGNABLE_ROLE_KEYS } from "@/lib/ai/admin";
@@ -260,6 +261,12 @@ before(async () => {
     primaryBotId,
   });
   await setSessionSharedProject(db, adminUser, sharedSessionId, boundProjectId);
+
+  // Round 2 起项目挂载不再授予 Bot 使用权；本文件验证项目/任务 ACL，显式授权项目成员使用 mounted Bots
+  for (const botId of [primaryBotId, frontendBotId]) {
+    await grantOrcaBot(db, adminUser, botId, reporterUser.id);
+    await grantOrcaBot(db, adminUser, botId, peerMemberUser.id);
+  }
 
   const unbound = await db.project.create({
     data: {
