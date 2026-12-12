@@ -723,6 +723,9 @@ const convertSessionToTaskSchema = z.object({
 
 export type ConvertSessionToTaskInput = z.input<typeof convertSessionToTaskSchema>;
 
+/** 脱敏与上限收敛后什么都不剩时的固定非空任务标题。 */
+export const ORCA_TASK_FALLBACK_TITLE = "Orca 任务";
+
 export async function convertSessionToTask(
   client: DbClient,
   user: OrcaActor,
@@ -865,7 +868,7 @@ export async function convertSessionToTask(
       name: freshUser.name ?? "成员",
     };
     const task = await pmsService.createTask(tx, actor, v.projectId, {
-      title: cleanSource(v.title, TASK_TITLE_MAX),
+      title: cleanSource(v.title, TASK_TITLE_MAX).trim() || ORCA_TASK_FALLBACK_TITLE,
       description: v.description?.trim() ? cleanSource(v.description.trim(), TASK_DESCRIPTION_MAX) : buildDefaultDesc(freshDetail),
       priority: v.priority,
       status: "TODO",

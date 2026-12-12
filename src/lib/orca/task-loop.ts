@@ -96,7 +96,7 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
-import { taskRunProgressWrites, taskRunReceiptScope, type TaskRunProgressField } from "./run-write-policy";
+import { taskCompleteReceiptWritesSession, taskRunProgressWrites, taskRunReceiptScope, type TaskRunProgressField } from "./run-write-policy";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import {
   BOT_LED_HANDOFF_EVENT_TITLE,
@@ -3057,8 +3057,9 @@ async function applyTaskCommandComplete(
   const now = new Date();
   let syncedSessionId: string | null = null;
   const rawSession = rawResult.session as IncrementalSessionPayload | null | undefined;
-  const sessionHome = await resolveCommandSessionHome(client, cmd, run);
-  if (rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && sessionHome.host) {
+  const writesSession = taskCompleteReceiptWritesSession(cmd.commandType);
+  const sessionHome = writesSession ? await resolveCommandSessionHome(client, cmd, run) : { host: null, instanceId: null, repoId: null };
+  if (writesSession && rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && sessionHome.host) {
     const upserted = await upsertIncrementalSession(client, sessionHome.host, {
       ...rawSession,
       repoId: sessionHome.repoId,

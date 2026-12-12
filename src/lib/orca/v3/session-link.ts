@@ -13,7 +13,7 @@ export function sessionSnapshotKey(instanceId: string, orcaSessionId: string): s
   return `${instanceId}\u0000${orcaSessionId}`;
 }
 
-/** instance -> 所属 bridge node；nodeId 缺失时仅经 legacyHost 解析，无法解析则 fail-closed。 */
+/** instance -> 所属 bridge node；nodeId 缺失时仅经 legacyHost 解析，且解析结果必须是现存的 OrcaBridgeNode 行（节点已删除但 id 仍留在实例标量上 = 不可解析），无法解析则 fail-closed。 */
 export async function loadInstanceNodeIds(client: DbClient, instanceIds: readonly (string | null | undefined)[]): Promise<Map<string, string | null>> {
   const ids = [...new Set(instanceIds.filter((x): x is string => !!x))];
   const out = new Map<string, string | null>(ids.map((id) => [id, null]));
@@ -27,9 +27,17 @@ export async function loadInstanceNodeIds(client: DbClient, instanceIds: readonl
     ? await client.orcaHost.findMany({ where: { id: { in: legacyHostIds } }, select: { id: true, nodeId: true } })
     : [];
   const legacyNodeByHost = new Map(legacyHosts.map((h) => [h.id, h.nodeId]));
+  const candidates = new Map<string, string>();
   for (const instance of instances) {
-    out.set(instance.id, instance.nodeId ?? (instance.legacyHostId ? legacyNodeByHost.get(instance.legacyHostId) ?? null : null));
+    const candidate = instance.nodeId ?? (instance.legacyHostId ? legacyNodeByHost.get(instance.legacyHostId) ?? null : null);
+    if (candidate) candidates.set(instance.id, candidate);
   }
+  const candidateNodeIds = [...new Set(candidates.values())];
+  const existingNodes = candidateNodeIds.length
+    ? await client.orcaBridgeNode.findMany({ where: { id: { in: candidateNodeIds } }, select: { id: true } })
+    : [];
+  const existingNodeIds = new Set(existingNodes.map((n) => n.id));
+  for (const [instanceId, nodeId] of candidates) if (existingNodeIds.has(nodeId)) out.set(instanceId, nodeId);
   return out;
 }
 

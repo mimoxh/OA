@@ -508,21 +508,22 @@ function isProtectedUrl(candidate: string): boolean {
   try { new URL(candidate); return true; } catch { return false; }
 }
 
-/**
- * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。
- * 非 strict 下 URL（`http(s)://` 起、只含合法 ASCII URL 字符的片段）不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
- * - 默认：单字名称（如「岚」）只在独立成词时替换（前后不是文字 / 数字），避免把「山岚」这类普通词改坏；
- * - strict：用于「这段内容本身就属于该 Bot」的出口（它自己的会话标题 / 摘要）。名称紧贴中文也替换
- *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字只按 ASCII 词界处理——
- *   紧贴中文 / 标点也替换（「由X发起」→「由 Orca Bot 发起」），但不在 Next / x1 / a_x 这类词内部命中，且不出现在 URL 内部。
- */
-export function redactBotIdentityText(text: string, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): string {
-  if (!hidden.length || !text) return text;
+function stripHiddenBotIds(text: string, hidden: readonly HiddenBotIdentity[]): string {
   let out = text;
   for (const h of hidden) {
     out = out.split(h.botId).join("");
     if (h.virtualUserId) out = out.split(h.virtualUserId).join("");
   }
+  return out;
+}
+
+function redactHiddenBotNames(
+  text: string,
+  hidden: readonly HiddenBotIdentity[],
+  opts: { strict?: boolean } = {},
+  isKept?: (start: number, end: number) => boolean,
+): string {
+  const out = text;
   // 单趟替换、长名优先：「Orca · 岚」整体 →「Orca Bot」，不会再被「岚」二次命中
   const names = [...new Set(hidden.flatMap(identityNames))].sort((a, b) => b.length - a.length);
   if (!names.length) return out;
@@ -542,7 +543,8 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
       })
       .join("|");
   const pattern = buildPattern(names);
-  const replaced = (m: string, offset: number, whole: string) => {
+  const replaced = (m: string, offset: number, whole: string, base = 0) => {
+    if (isKept?.(base + offset, base + offset + m.length)) return m;
     if (!opts.strict) return HIDDEN_ORCA_BOT_NAME;
     const prev = whole.slice(0, offset).at(-1) ?? "";
     const next = whole.slice(offset + m.length)[0] ?? "";
@@ -551,26 +553,40 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
   if (opts.strict) {
     // 单个 ASCII 字母 / 数字的名称在 URL 里绝不替换（`https://example.com/x/y?z=1` 原样保留）；
     // 更长名称保持 strict 语义，URL 内部也替换。无单 ASCII 名称时路径与之前完全一致
-    if (!names.some(singleAsciiAlnum)) return out.replace(new RegExp(pattern, "giu"), replaced);
+    if (!names.some(singleAsciiAlnum)) return out.replace(new RegExp(pattern, "giu"), (m: string, offset: number, whole: string) => replaced(m, offset, whole));
     const innerNames = names.filter((n) => !singleAsciiAlnum(n));
     const innerPattern = innerNames.length ? buildPattern(innerNames) : null;
     return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => {
-      if (url && isProtectedUrl(m)) return innerPattern ? m.replace(new RegExp(innerPattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole)) : m;
-      if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole));
+      if (url && isProtectedUrl(m)) return innerPattern ? m.replace(new RegExp(innerPattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole, offset)) : m;
+      if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole, offset));
       return replaced(m, offset, whole);
     });
   }
   // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字。单趟匹配「URL | 名称」，URL 在前先被吃掉
   return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => {
     if (url && isProtectedUrl(m)) return m;
-    if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole));
+    if (url) return m.replace(new RegExp(pattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole, offset));
     return replaced(m, offset, whole);
   });
 }
 
 /**
+ * 文本内出现的无权 Bot 名称替换为通用占位，id / 虚拟用户 id 直接抹除。名称不限长度、不分大小写。
+ * 非 strict 下 URL（`http(s)://` 起、只含合法 ASCII URL 字符的片段）不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
+ * - 默认：单字名称（如「岚」）只在独立成词时替换（前后不是文字 / 数字），避免把「山岚」这类普通词改坏；
+ * - strict：用于「这段内容本身就属于该 Bot」的出口（它自己的会话标题 / 摘要）。名称紧贴中文也替换
+ *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字只按 ASCII 词界处理——
+ *   紧贴中文 / 标点也替换（「由X发起」→「由 Orca Bot 发起」），但不在 Next / x1 / a_x 这类词内部命中，且不出现在 URL 内部。
+ */
+export function redactBotIdentityText(text: string, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): string {
+  if (!hidden.length || !text) return text;
+  return redactHiddenBotNames(stripHiddenBotIds(text, hidden), hidden, opts);
+}
+
+/**
  * 把已脱敏文本收敛到字段上限（短名称换成更长占位后可能超长）：截断点不落在占位符内部、不拆 UTF-16 代理对；
- * 截断改变词界 / URL 边界使名称重新可匹配时，回退到首个命中位置，直到再次脱敏为不动点。
+ * 完整占位符内部的子串永不当成残留原名（半个占位符也绝不保留）；截断改变词界 / URL 边界使名称在占位符之外
+ * 或跨占位符边界重新可匹配时，回退到首个命中位置，直到再次脱敏为不动点。
  */
 export function clampRedactedBotIdentityText(redacted: string, max: number, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): string {
   if (redacted.length <= max) return redacted;
@@ -581,7 +597,17 @@ export function clampRedactedBotIdentityText(redacted: string, max: number, hidd
     }
     if (cut > 0 && /[\uD800-\uDBFF]/.test(redacted[cut - 1])) cut -= 1;
     const candidate = redacted.slice(0, cut).trimEnd();
-    const again = redactBotIdentityText(candidate, hidden, opts);
+    const stripped = stripHiddenBotIds(candidate, hidden);
+    // 完整占位符 token（自左向右的字面出现）内部的命中不是残留原名：二次检查只认 token 之外或跨 token 边界的命中
+    const starts = new Set<number>();
+    for (let i = candidate.indexOf(HIDDEN_ORCA_BOT_NAME); i !== -1; i = candidate.indexOf(HIDDEN_ORCA_BOT_NAME, i + HIDDEN_ORCA_BOT_NAME.length)) starts.add(i);
+    const insideToken = (start: number, end: number) => {
+      for (let k = 0; k < HIDDEN_ORCA_BOT_NAME.length; k++) {
+        if (starts.has(start - k) && end <= start - k + HIDDEN_ORCA_BOT_NAME.length) return true;
+      }
+      return false;
+    };
+    const again = stripped !== candidate ? stripped : redactHiddenBotNames(candidate, hidden, opts, insideToken);
     if (again === candidate) return candidate;
     let i = 0;
     while (i < candidate.length && i < again.length && candidate[i] === again[i]) i++;

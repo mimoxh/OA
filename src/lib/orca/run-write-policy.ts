@@ -49,6 +49,24 @@ export function taskRunReceiptScope(commandType: string, kind: TaskRunReceiptKin
   return TASK_COMMAND_RUN_RECEIPT_SCOPES[commandType as TaskCommandType][kind];
 }
 
+/** 完成回执允许持久化（创建 / 更新 / 关联）OrcaSession 的指令：7 个主流程指令与会诊自有会话。清理 / 停止以及未登记的 task.* 一律 0 会话写入。 */
+export const TASK_COMMAND_COMPLETE_SESSION_WRITES = {
+  "task.plan_requested": true,
+  "task.plan_feedback": true,
+  "task.develop_approved": true,
+  "task.direct_develop": true,
+  "task.changes_requested": true,
+  "task.merge_requested": true,
+  "task.bot_led_handoff": true,
+  "task.bot_consult": true,
+  "task.cleanup_worktree": false,
+  "task.cancel_requested": false,
+} as const satisfies Record<TaskCommandType, boolean>;
+export function taskCompleteReceiptWritesSession(commandType: string): boolean {
+  if (!Object.hasOwn(TASK_COMMAND_COMPLETE_SESSION_WRITES, commandType)) return false;
+  return TASK_COMMAND_COMPLETE_SESSION_WRITES[commandType as TaskCommandType];
+}
+
 export function taskRunProgressWrites(commandType: string): ReadonlySet<TaskRunProgressField> {
   if (taskRunReceiptScope(commandType, "progress") !== "main") return new Set();
   if (!Object.hasOwn(TASK_COMMAND_RUN_PROGRESS_WRITES, commandType)) return new Set();
