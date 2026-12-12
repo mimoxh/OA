@@ -29,7 +29,7 @@ export async function resolveOrcaScope(client: DbClient, user: { id: string }): 
     const hosts = await client.orcaHost.findMany({ where: { nodeId: { in: [...ownedNodeIds] } }, select: { id: true } });
     for (const h of hosts) ownedHostIds.add(h.id);
     const instances = await client.orcaInstance.findMany({
-      where: { OR: [{ nodeId: { in: [...ownedNodeIds] } }, { legacyHostId: { in: [...ownedHostIds] } }] },
+      where: { OR: [{ nodeId: { in: [...ownedNodeIds] } }, { nodeId: null, legacyHostId: { in: [...ownedHostIds] } }] },
       select: { id: true },
     });
     for (const i of instances) ownedInstanceIds.add(i.id);
