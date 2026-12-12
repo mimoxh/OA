@@ -451,7 +451,7 @@ export async function restoreRowDeliverables(client: DbClient, table: TableRef, 
   let restored = 0;
   for (const a of anchors) {
     const r = await client.baseDeliverableVersion.updateMany({
-      where: { tableKind: table.tableKind, tableRef: table.tableRef, rowId: a.rowId, fieldId: a.fieldId, deletedAt: a.deletedAt! },
+      where: { tableKind: table.tableKind, tableRef: table.tableRef, rowId: a.rowId, fieldId: a.fieldId, deletedAt: a.deletedAt!, version: { gt: 0 } },
       data: { deletedAt: null },
     });
     restored += r.count;
