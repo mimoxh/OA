@@ -849,10 +849,8 @@ export async function getProjectOrcaSummary(
     }),
   ]);
 
-  const isBinder = bindings.some((b) => b.createdById === user.id);
-  const broadAudience = hasOrcaView(user) || hasOrcaAdmin(user) || projectManager || isBinder;
-  // 项目挂载 Bot 属于项目共享投影；无 Orca 入口的新受众只保留自己可访问的 Bot
-  const bots = broadAudience ? mountedBots : mountedBots.filter((pb) => scope.botIds.has(pb.botId));
+  // 项目挂载 Bot 仅对所有者或被授权人可见
+  const bots = mountedBots.filter((pb) => scope.botIds.has(pb.botId));
   const ownsBoundAsset = bindings.some((b) => scope.ownedHostIds.has(b.repo.hostId))
     || bots.some((pb) => scope.ownedBotIds.has(pb.botId) || scope.ownedHostIds.has(pb.bot.hostId));
   const isAdmin = hasOrcaAdmin(user) && ownsBoundAsset;
@@ -951,11 +949,11 @@ export async function getProjectOrcaSummary(
           pushRemoteName: binding.pushRemoteName ?? null,
           targetBranch: binding.targetBranch ?? null,
           defaultWorkMode: binding.defaultWorkMode ?? null,
-          leadBotId: binding.leadBotId ?? null,
+          leadBotId: binding.leadBotId && scope.botIds.has(binding.leadBotId) ? binding.leadBotId : null,
           enableQaReview: binding.enableQaReview,
           qaAgent: binding.qaAgent ?? null,
           qaModel: binding.qaModel ?? null,
-          autoPostMergeBotId: binding.autoPostMergeBotId ?? null,
+          autoPostMergeBotId: binding.autoPostMergeBotId && scope.botIds.has(binding.autoPostMergeBotId) ? binding.autoPostMergeBotId : null,
         } : null,
       });
     }
@@ -993,7 +991,7 @@ export async function getProjectOrcaSummary(
         enableQaReview: b.enableQaReview,
         triggerStatus: b.triggerStatus,
         defaultExecutionMode: normalizeExecutionMode(b.defaultExecutionMode),
-        autoPostMergeBotId: b.autoPostMergeBotId,
+        autoPostMergeBotId: b.autoPostMergeBotId && scope.botIds.has(b.autoPostMergeBotId) ? b.autoPostMergeBotId : null,
         syncDualRemotes: b.syncDualRemotes,
         ...(isAdmin
           ? {
@@ -1012,7 +1010,14 @@ export async function getProjectOrcaSummary(
       // 始终走安全投影：项目成员绝不接触 activeItems / chatCount
       bot: projectBotForMember(pb.bot),
     })),
-    sharedSessions: sharedSessions.map(mapSessionSummary),
+    sharedSessions: sharedSessions.map((s) => {
+      const dto = mapSessionSummary(s);
+      if (dto.botId && !scope.botIds.has(dto.botId)) {
+        dto.botId = null;
+        dto.botName = null;
+      }
+      return dto;
+    }),
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),
   };
@@ -1376,15 +1381,26 @@ export async function setProjectBots(client: DbClient, user: OrcaActor, rawInput
 
   const bots = botIds.length ? await client.orcaBot.findMany({ where: { id: { in: botIds } }, select: { id: true, name: true } }) : [];
   if (bots.length !== botIds.length) throw new OrcaPluginError(400, "invalid_bot", "所选 Bot 包含不存在的记录");
-  await assertOwnedBotRows(client, user, botIds, "set_project_bots");
+
+  const scope = await loadOwnershipScope(client, user);
+  const existingMounts = await client.projectOrcaBot.findMany({
+    where: { projectId },
+    select: { botId: true, isPrimary: true },
+  });
+  const existingIds = new Set(existingMounts.map((m) => m.botId));
+  const visibleExistingIds = existingMounts.filter((m) => scope.botIds.has(m.botId)).map((m) => m.botId);
+  const ownershipRequiredIds = botIds.filter((botId) => !existingIds.has(botId) || !scope.botIds.has(botId));
+  await assertOwnedBotRows(client, user, ownershipRequiredIds, "set_project_bots");
+  const hiddenPrimaryMounted = existingMounts.some((m) => m.isPrimary && !scope.botIds.has(m.botId));
+  const effectivePrimaryBotId = hiddenPrimaryMounted ? null : primaryBotId;
 
   await withOrcaTransaction(client, async (tx) => {
-    await tx.projectOrcaBot.deleteMany({ where: { projectId, botId: { notIn: botIds } } });
+    await tx.projectOrcaBot.deleteMany({ where: { projectId, botId: { notIn: botIds, in: visibleExistingIds } } });
     for (const botId of botIds) {
       await tx.projectOrcaBot.upsert({
         where: { projectId_botId: { projectId, botId } },
-        create: { projectId, botId, isPrimary: botId === primaryBotId, allowProjectIm: false, createdById: user.id },
-        update: { isPrimary: botId === primaryBotId },
+        create: { projectId, botId, isPrimary: botId === effectivePrimaryBotId, allowProjectIm: false, createdById: user.id },
+        update: { isPrimary: botId === effectivePrimaryBotId },
       });
     }
     const names = bots.map((b) => (b.id === primaryBotId ? `${b.name}(主责)` : b.name)).join("、") || "无";
@@ -1440,9 +1456,17 @@ export async function updateProjectBindingPolicy(
   });
   if (!existing) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
 
-  if (v.autoPostMergeBotId) {
+  const scope = await loadOwnershipScope(client, user);
+  const inputAutoPostMergeBotId = v.autoPostMergeBotId === null && existing.autoPostMergeBotId && !scope.botIds.has(existing.autoPostMergeBotId)
+    ? undefined
+    : v.autoPostMergeBotId;
+  const inputLeadBotId = v.leadBotId === null && existing.leadBotId && !scope.botIds.has(existing.leadBotId)
+    ? undefined
+    : v.leadBotId;
+
+  if (inputAutoPostMergeBotId) {
     const mounted = await client.projectOrcaBot.findUnique({
-      where: { projectId_botId: { projectId: v.projectId, botId: v.autoPostMergeBotId } },
+      where: { projectId_botId: { projectId: v.projectId, botId: inputAutoPostMergeBotId } },
       select: { id: true },
     });
     if (!mounted) {
@@ -1469,7 +1493,7 @@ export async function updateProjectBindingPolicy(
   });
   const effectiveWorkMode = v.defaultWorkMode ?? existing.defaultWorkMode;
   if (effectiveWorkMode === "BOT_LED") {
-    const leadId = v.leadBotId !== undefined ? v.leadBotId : existing.leadBotId;
+    const leadId = inputLeadBotId !== undefined ? inputLeadBotId : existing.leadBotId;
     if (!leadId) throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 模式必须指定 lead Bot");
     const lead = await client.orcaBot.findUnique({ where: { id: leadId }, select: { roleTag: true } });
     if (!lead || lead.roleTag !== "coordinator") throw new OrcaPluginError(400, "invalid_payload", "BOT_LED 的 lead Bot 必须是 coordinator 角色");
@@ -1509,13 +1533,13 @@ export async function updateProjectBindingPolicy(
       ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
       ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
       ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
-      ...(v.autoPostMergeBotId !== undefined ? { autoPostMergeBotId: v.autoPostMergeBotId || null } : {}),
+      ...(inputAutoPostMergeBotId !== undefined ? { autoPostMergeBotId: inputAutoPostMergeBotId || null } : {}),
       ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
       ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
       ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
       ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
       ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
-      ...(v.leadBotId !== undefined ? { leadBotId: v.leadBotId || null } : {}),
+      ...(inputLeadBotId !== undefined ? { leadBotId: inputLeadBotId || null } : {}),
       ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
       ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
       ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),

@@ -9,7 +9,7 @@ import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { bindLogicalProject, enqueueBotTopic } from "@/lib/orca/v3/write-actions";
-import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts } from "@/lib/orca/service";
+import { getProjectOrcaSummary, getSessionDetail, listBridgeNodesAndHosts, setProjectBots, updateProjectBindingPolicy } from "@/lib/orca/service";
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { claimOrphanBridgeNode, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
@@ -256,6 +256,113 @@ describe("1/10. 项目 Orca 摘要隐私与无 orca:view 成员投影", () => {
     assert.equal(json.includes("/private/"), false);
     assert.equal(json.includes("ZetaBot"), false);
     assert.equal(json.includes("AlphaBot"), false, "无 Orca 入口成员不得到私有/挂载 Bot 清单");
+  });
+});
+
+describe("Round 2. 项目摘要中的挂载私有 Bot 零泄露", () => {
+  it("已挂载私有 Bot 投影：非所有者/非被授权人不得看到 id、名称、策略引用或共享会话 Bot 字段", async () => {
+    const ownerActor = actorOf("owner", ["admin", "pms:view"], "ALL");
+    const strangerActor = actorOf("strangerAdmin", ["admin", "pms:view"], "ALL");
+    const memberActor = actorOf("member", ["pms:view", "orca:view"], "SELF");
+    const memberNoOrcaActor = actorOf("member", ["pms:view"], "SELF");
+    const bindingBefore = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: ids.binding } });
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    await db.projectOrcaBinding.update({
+      where: { id: ids.binding },
+      data: { leadBotId: ids.botA, autoPostMergeBotId: ids.botA },
+    });
+    await db.orcaSession.update({
+      where: { id: ids.sessionA },
+      data: { sharedProjectId: ids.project, sharedAt: new Date(), sharedById: ids.owner },
+    });
+
+    const summaryFor = (actor: OrcaActor) => getProjectOrcaSummary(db, actor, ids.project);
+    const assertHidden = (summary: Awaited<ReturnType<typeof summaryFor>>, label: string) => {
+      assert.deepEqual(summary.bots.map((b) => b.bot.id), [], `${label} 不得看到挂载 Bot`);
+      const json = JSON.stringify(summary);
+      assert.equal(json.includes(ids.botA), false, `${label} 摘要 JSON 不得含 Bot id`);
+      assert.equal(json.includes("AlphaBot"), false, `${label} 摘要 JSON 不得含 Bot 名称`);
+      assert.equal(summary.logicalProjects?.[0]?.policy?.leadBotId ?? null, null, `${label} policy.leadBotId 必须置空`);
+      assert.equal(summary.logicalProjects?.[0]?.policy?.autoPostMergeBotId ?? null, null, `${label} policy.autoPostMergeBotId 必须置空`);
+      assert.equal(summary.bindings[0]?.autoPostMergeBotId ?? null, null, `${label} binding.autoPostMergeBotId 必须置空`);
+      const shared = summary.sharedSessions.find((s) => s.id === ids.sessionA);
+      assert.ok(shared, `${label} 仍看到显式共享到项目的会话`);
+      assert.equal(shared.botId, null, `${label} 共享会话 botId 必须置空`);
+      assert.equal(shared.botName, null, `${label} 共享会话 botName 必须置空`);
+    };
+
+    try {
+      const ownerSummary = await summaryFor(ownerActor);
+      assert.deepEqual(ownerSummary.bots.map((b) => b.bot.id), [ids.botA]);
+      assert.equal(ownerSummary.bots[0]?.bot.name, "AlphaBot");
+      assert.equal(ownerSummary.logicalProjects?.[0]?.policy?.leadBotId, ids.botA);
+      assert.equal(ownerSummary.logicalProjects?.[0]?.policy?.autoPostMergeBotId, ids.botA);
+      assert.equal(ownerSummary.bindings[0]?.autoPostMergeBotId, ids.botA);
+      assert.equal(ownerSummary.sharedSessions.find((s) => s.id === ids.sessionA)?.botName, "AlphaBot");
+
+      assertHidden(await summaryFor(strangerActor), "超管非所有者");
+      assertHidden(await summaryFor(memberActor), "orca:view 项目成员");
+      assertHidden(await summaryFor(memberNoOrcaActor), "无 orca:view 项目成员");
+
+      await grantOrcaBot(db, ownerActor, ids.botA, ids.member);
+      try {
+        assert.deepEqual((await summaryFor(memberActor)).bots.map((b) => b.bot.id), [ids.botA], "授权后成员立即可见该 Bot");
+        assertHidden(await summaryFor(strangerActor), "授权他人后超管非所有者");
+      } finally {
+        await revokeOrcaBotGrant(db, ownerActor, ids.botA, ids.member);
+      }
+      assertHidden(await summaryFor(memberActor), "撤销授权后的项目成员");
+      assertHidden(await summaryFor(strangerActor), "撤销授权后的超管非所有者");
+    } finally {
+      await db.projectOrcaBinding.update({
+        where: { id: ids.binding },
+        data: { leadBotId: bindingBefore.leadBotId, autoPostMergeBotId: bindingBefore.autoPostMergeBotId },
+      });
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+    }
+  });
+
+  it("无权管理者保存不破坏隐藏挂载或隐藏策略 Bot；所有者空保存仍可卸载", async () => {
+    const ownerActor = actorOf("owner", ["admin", "pms:view"], "ALL");
+    const strangerActor = actorOf("strangerAdmin", ["admin", "pms:view"], "ALL");
+    const bindingBefore = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: ids.binding } });
+    const mountBefore = await db.projectOrcaBot.findUniqueOrThrow({ where: { projectId_botId: { projectId: ids.project, botId: ids.botA } } });
+
+    try {
+      await setProjectBots(db, strangerActor, { projectId: ids.project, botIds: [] });
+      const hiddenMount = await db.projectOrcaBot.findUniqueOrThrow({ where: { projectId_botId: { projectId: ids.project, botId: ids.botA } } });
+      assert.equal(hiddenMount.isPrimary, mountBefore.isPrimary, "隐藏主责挂载不被无权管理者改动");
+
+      await db.projectOrcaBinding.update({
+        where: { id: ids.binding },
+        data: { leadBotId: ids.botA, autoPostMergeBotId: ids.botA },
+      });
+      await updateProjectBindingPolicy(db, strangerActor, {
+        projectId: ids.project,
+        repoId: ids.repoA,
+        leadBotId: null,
+        autoPostMergeBotId: null,
+      });
+      const kept = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: ids.binding } });
+      assert.equal(kept.leadBotId, ids.botA, "隐藏 leadBotId 不被无权管理者清空");
+      assert.equal(kept.autoPostMergeBotId, ids.botA, "隐藏 autoPostMergeBotId 不被无权管理者清空");
+
+      await setProjectBots(db, ownerActor, { projectId: ids.project, botIds: [] });
+      assert.equal(await db.projectOrcaBot.count({ where: { projectId: ids.project, botId: ids.botA } }), 0, "所有者空保存仍按原行为卸载可见 Bot");
+    } finally {
+      await db.projectOrcaBinding.update({
+        where: { id: ids.binding },
+        data: { leadBotId: bindingBefore.leadBotId, autoPostMergeBotId: bindingBefore.autoPostMergeBotId },
+      });
+      await db.projectOrcaBot.upsert({
+        where: { projectId_botId: { projectId: ids.project, botId: ids.botA } },
+        create: { projectId: ids.project, botId: ids.botA, isPrimary: true, allowProjectIm: mountBefore.allowProjectIm, createdById: ids.owner },
+        update: { isPrimary: true, allowProjectIm: mountBefore.allowProjectIm, createdById: ids.owner },
+      });
+    }
   });
 });
 

@@ -16,6 +16,7 @@ import {
   rotateBridgeNodeToken,
 } from "@/lib/orca/bridge";
 import { canShowOrcaNavEntry, isOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { grantOrcaBot, revokeOrcaBotGrant } from "@/lib/orca/ownership";
 import {
   bindRepoToProject,
   exportSessionToDoc,
@@ -517,8 +518,17 @@ describe("Orca 插件全链路集成测试（开关隔离 / 配对防重放 / �
     // outsiderActor 看不到私有项目 OADEV
     assert.deepEqual(await listAccessibleBoundProjects(db, outsiderActor), []);
 
-    // 项目内「代码与 Orca」面板：memberActor 可见，但严格剥离 localPath、activeItems 与未挂载资产
-    const memberSummary = await getProjectOrcaSummary(db, memberActor, syncedProjectId);
+    // 项目内「代码与 Orca」面板：memberActor 可见，但严格剥离 localPath、activeItems 与未挂载资产；
+    // Bot 投影本身仅限所有者/被授权人，这里临时授权以验证安全投影形状。
+    await grantOrcaBot(db, adminActor, mimoBotId, memberActor.id);
+    await grantOrcaBot(db, adminActor, feBotId, memberActor.id);
+    let memberSummary!: Awaited<ReturnType<typeof getProjectOrcaSummary>>;
+    try {
+      memberSummary = await getProjectOrcaSummary(db, memberActor, syncedProjectId);
+    } finally {
+      await revokeOrcaBotGrant(db, adminActor, mimoBotId, memberActor.id);
+      await revokeOrcaBotGrant(db, adminActor, feBotId, memberActor.id);
+    }
     assert.equal(memberSummary.showTab, true);
     assert.equal(memberSummary.canManage, false);
     assert.equal(memberSummary.bindings.length, 1);
