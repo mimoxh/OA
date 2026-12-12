@@ -568,6 +568,27 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
   });
 }
 
+/**
+ * 把已脱敏文本收敛到字段上限（短名称换成更长占位后可能超长）：截断点不落在占位符内部、不拆 UTF-16 代理对；
+ * 截断改变词界 / URL 边界使名称重新可匹配时，回退到首个命中位置，直到再次脱敏为不动点。
+ */
+export function clampRedactedBotIdentityText(redacted: string, max: number, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): string {
+  if (redacted.length <= max) return redacted;
+  let cut = max;
+  for (;;) {
+    for (let k = 1; k < HIDDEN_ORCA_BOT_NAME.length && k <= cut; k++) {
+      if (redacted.startsWith(HIDDEN_ORCA_BOT_NAME, cut - k)) { cut -= k; break; }
+    }
+    if (cut > 0 && /[\uD800-\uDBFF]/.test(redacted[cut - 1])) cut -= 1;
+    const candidate = redacted.slice(0, cut).trimEnd();
+    const again = redactBotIdentityText(candidate, hidden, opts);
+    if (again === candidate) return candidate;
+    let i = 0;
+    while (i < candidate.length && i < again.length && candidate[i] === again[i]) i++;
+    cut = Math.min(i, cut - 1);
+  }
+}
+
 /** 对整份 DTO 的所有字符串做 redactBotIdentityText（纵深防御：事件标题 / 正文 / payload 里夹带的 Bot 身份） */
 export function redactBotIdentityDeep<T>(value: T, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): T {
   if (!hidden.length) return value;

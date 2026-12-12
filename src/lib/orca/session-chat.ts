@@ -24,6 +24,7 @@ import {
 import { canAssignTaskAssignee, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import * as pmsService from "@/lib/pms/service";
+import { TASK_DESCRIPTION_MAX, TASK_TITLE_MAX } from "@/lib/pms/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { hasRealtimeBuffer, queueEvent, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { publish } from "@/lib/realtime/publish";
@@ -52,10 +53,10 @@ import {
   type OrcaActor,
 } from "./guard";
 import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
-import { loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
+import { clampRedactedBotIdentityText, loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
-import { dispatchTaskToOrca } from "./task-loop";
+import { dispatchTaskToOrca, ORCA_ACCEPTANCE_NOTES_MAX } from "./task-loop";
 import { publishTaskRunEvent } from "./task-run-events";
 import {
   normalizeBotRoleTag,
@@ -709,14 +710,14 @@ export async function replyOrcaBotItem(
 
 const convertSessionToTaskSchema = z.object({
   projectId: z.string().min(1, "请选择目标已绑定开发项目"),
-  title: z.string().trim().min(1, "请填写任务标题").max(200, "标题不能超过 200 字"),
-  description: z.string().trim().max(50_000).nullish(),
+  title: z.string().trim().min(1, "请填写任务标题").max(TASK_TITLE_MAX, "标题不能超过 200 字"),
+  description: z.string().trim().max(TASK_DESCRIPTION_MAX).nullish(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional().default("MEDIUM"),
   targetRepoId: z.string().min(1).optional(),
   assignedBotId: z.string().min(1).optional(),
   baseBranch: z.string().trim().max(120).optional(),
   executionMode: z.enum(ORCA_EXECUTION_MODES).optional().default("PLAN_FIRST"),
-  acceptanceNotes: z.string().trim().max(4000).nullish(),
+  acceptanceNotes: z.string().trim().max(ORCA_ACCEPTANCE_NOTES_MAX).nullish(),
   autoDispatch: z.boolean().optional().default(true),
 });
 
@@ -844,7 +845,7 @@ export async function convertSessionToTask(
     const freshDetail = await getSessionDetail(tx, freshUser, sessionId, { limit: 30, offset: 0 });
     const sourceRow = await tx.orcaSession.findUnique({ where: { id: sessionId }, select: { botId: true } });
     const hiddenSourceBots = sourceRow?.botId ? await loadHiddenBotIdentities(tx, freshUser, { botIds: [sourceRow.botId] }) : [];
-    const cleanSource = (text: string) => hiddenSourceBots.length ? redactBotIdentityText(text, hiddenSourceBots, { strict: true }) : text;
+    const cleanSource = (text: string, max: number) => hiddenSourceBots.length ? clampRedactedBotIdentityText(redactBotIdentityText(text, hiddenSourceBots, { strict: true }), max, hiddenSourceBots, { strict: true }) : text;
     const freshAuthorization = await authorize(tx, freshUser);
     if (preAuthorization.shouldDispatch && preAuthorization.bindingCount > 0 && freshAuthorization.bindingCount === 0) {
       await recordOrcaDeniedAudit(tx, freshUser, "orca_task_run", v.projectId, "越权拦截：会话转任务提交前项目已解除全部 Orca 仓库绑定");
@@ -864,8 +865,8 @@ export async function convertSessionToTask(
       name: freshUser.name ?? "成员",
     };
     const task = await pmsService.createTask(tx, actor, v.projectId, {
-      title: cleanSource(v.title).slice(0, 200),
-      description: v.description?.trim() ? cleanSource(v.description.trim()) : buildDefaultDesc(freshDetail),
+      title: cleanSource(v.title, TASK_TITLE_MAX),
+      description: v.description?.trim() ? cleanSource(v.description.trim(), TASK_DESCRIPTION_MAX) : buildDefaultDesc(freshDetail),
       priority: v.priority,
       status: "TODO",
     });
@@ -882,7 +883,7 @@ export async function convertSessionToTask(
           assignedBotId: v.assignedBotId,
           baseBranch: v.baseBranch,
           executionMode: v.executionMode,
-          acceptanceNotes: v.acceptanceNotes == null ? v.acceptanceNotes : cleanSource(v.acceptanceNotes),
+          acceptanceNotes: v.acceptanceNotes == null ? v.acceptanceNotes : cleanSource(v.acceptanceNotes, ORCA_ACCEPTANCE_NOTES_MAX),
           sourceSessionId: sessionId,
           startNow: v.autoDispatch,
         },

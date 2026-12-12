@@ -96,7 +96,7 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
-import { isSideTaskCommand, taskRunProgressWrites, type TaskRunProgressField } from "./run-write-policy";
+import { taskRunProgressWrites, taskRunReceiptScope, type TaskRunProgressField } from "./run-write-policy";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import {
   BOT_LED_HANDOFF_EVENT_TITLE,
@@ -509,6 +509,8 @@ export async function getTaskOrcaRun(
 
 // ── 1. 派单给 Orca 专职 Bot（创建 / 启动自动研发闭环） ──
 
+export const ORCA_ACCEPTANCE_NOTES_MAX = 4000;
+
 const dispatchTaskSchema = z.object({
   taskId: z.string().min(1),
   targetRepoId: z.string().min(1).optional(),
@@ -518,7 +520,7 @@ const dispatchTaskSchema = z.object({
   workMode: z.enum(["WORKER_DIRECT", "BOT_LED"]).optional(),
   baseBranch: z.string().trim().max(120).optional(),
   executionMode: z.enum(ORCA_EXECUTION_MODES).optional(),
-  acceptanceNotes: z.string().trim().max(4000).nullish(),
+  acceptanceNotes: z.string().trim().max(ORCA_ACCEPTANCE_NOTES_MAX).nullish(),
   includeDocsAndAttachments: z.boolean().optional().default(true),
   sourceSessionId: z.string().min(1).nullish(),
   /** false 表示仅保存 DRAFT 配置，不立即入队触发 */
@@ -2946,10 +2948,10 @@ async function applyTaskCommandProgress(
   },
 ) {
   if (!cmd.taskId) return;
-  const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
-  if (!run) return;
   const writes = taskRunProgressWrites(cmd.commandType);
   if (writes.size === 0) return;
+  const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
+  if (!run) return;
   if (isRejectedRoundReceipt(cmd, run)) return;
 
   // 研发会话严格归属到指令目标实例（cmd.targetInstanceId / run.targetInstanceId）对应的主机，不采信 cmd.host
@@ -3039,6 +3041,7 @@ async function applyTaskCommandComplete(
   opts: { wakeFetch?: typeof fetch; deferWake?: (task: () => Promise<boolean>) => void } = {},
 ) {
   if (!cmd.taskId) return;
+  if (taskRunReceiptScope(cmd.commandType, "complete") === "none") return;
   const run = await client.taskOrcaRun.findUnique({
     where: { taskId: cmd.taskId },
     include: {
@@ -3592,6 +3595,8 @@ async function applyTaskCommandFail(
   opts: { failedStep?: string | null } = {},
 ) {
   if (!cmd.taskId) return;
+  const scope = taskRunReceiptScope(cmd.commandType, "fail");
+  if (scope === "none") return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
   if (isRejectedRoundReceipt(cmd, run)) return;
@@ -3602,9 +3607,7 @@ async function applyTaskCommandFail(
 
   // 失败步落进 run checkpointJson（脱敏），供 recovery.failedStep 单步恢复使用；
   // side command 中只有清理失败允许保留 cleanup 恢复语义，会诊 / 停止绝不触碰运行 checkpoint
-  const mayWriteRunCheckpoint = isSideTaskCommand(cmd.commandType)
-    ? cmd.commandType === "task.cleanup_worktree" && opts.failedStep === "cleanup"
-    : true;
+  const mayWriteRunCheckpoint = scope === "main" || (cmd.commandType === "task.cleanup_worktree" && opts.failedStep === "cleanup");
   const existing = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
   const merged = withAuthoritativeRoundToken({ ...existing, ...(opts.failedStep ? { failedStep: opts.failedStep } : {}) }, cmd.payloadJson, run.checkpointJson);
   if (mayWriteRunCheckpoint && (opts.failedStep || merged.roundToken !== existing.roundToken)) {
@@ -3641,6 +3644,8 @@ async function applyTaskCommandFail(
     await publishTaskRunEvent(client, run.taskId, run.projectId, run.status, "专职 Bot 会诊执行失败");
     return;
   }
+
+  if (scope !== "main") return;
 
   await client.taskOrcaRun.update({
     where: { id: run.id },

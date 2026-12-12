@@ -422,7 +422,7 @@ describe("B4 stale project rebinding safeguards", () => {
 });
 
 describe("M13/M17 atomic command settle", () => {
-  async function makeTaskCommand(kind: "task.plan_requested" | "task.stop_requested") {
+  async function makeTaskCommand(kind: "task.plan_requested" | "task.direct_develop") {
     const { node } = await createNode();
     await ingestBridgeSyncV3(db, node, inventoryPayload(`inst-${kind}`), new Date());
     const host = await db.orcaHost.findFirstOrThrow();
@@ -460,7 +460,7 @@ describe("M13/M17 atomic command settle", () => {
   });
 
   it("fail rolls back when handler throws, then retry succeeds", async () => {
-    const { node, command, run } = await makeTaskCommand("task.stop_requested");
+    const { node, command, run } = await makeTaskCommand("task.direct_develop");
     let once = true;
     await assert.rejects(failBridgeCommand(db, node, command.id, { error: "stop failed" }, {
       taskFailHandler: async (tx, cmd, result, opts) => {

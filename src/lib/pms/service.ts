@@ -39,9 +39,12 @@ export const TASK_STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 
+export const TASK_TITLE_MAX = 200;
+export const TASK_DESCRIPTION_MAX = 50_000;
+
 export const taskSchema = z.object({
-  title: z.string().trim().min(1, "请填写任务标题").max(200, "标题过长"),
-  description: optStr(50000),
+  title: z.string().trim().min(1, "请填写任务标题").max(TASK_TITLE_MAX, "标题过长"),
+  description: optStr(TASK_DESCRIPTION_MAX),
   status: z.enum(TASK_STATUSES),
   priority: z.enum(PRIORITIES),
   assigneeId: optStr(50),

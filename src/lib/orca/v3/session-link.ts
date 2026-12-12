@@ -1,11 +1,12 @@
 /** worktree agent 的原始 orcaSessionId -> OA OrcaSession.id 主键（按 (instanceId, orcaSessionId) 批量关联）。 */
 import type { DbClient } from "@/lib/db";
 import { isBotOwner } from "@/lib/orca/ownership";
+import { isFoldedTopicState } from "@/lib/orca/v3/chat-state";
 
 export type SessionRowResolver = (instanceId: string | null | undefined, orcaSessionId: string | null | undefined) => string | null;
 
 type SessionProjectionRow = { hostId: string | null; botId: string | null; sharedProjectId: string | null };
-type SessionSourceRow = { instanceId: string | null; host: { nodeId: string } | null };
+export type SessionSourceRow = { instanceId: string | null; host: { nodeId: string } | null };
 export type SessionOrcaIdVisibility = { visible: Set<string>; hidden: Set<string> };
 
 export function sessionSnapshotKey(instanceId: string, orcaSessionId: string): string {
@@ -32,15 +33,29 @@ export async function loadInstanceNodeIds(client: DbClient, instanceIds: readonl
   return out;
 }
 
-/** 同源判定：实例行只认同 instanceId；legacy 行只认快照实例所属 node。其它节点的行既不放行也不否认。 */
+/** 同源判定：快照 ACL、关闭态折叠与深链解析的唯一同源判定；实例无法解析到桥节点时一律不匹配（fail-closed）。实例行只认同 instanceId；legacy 行只认快照实例所属 node。其它节点的行既不放行也不否认。 */
 export function isSameSourceSessionRow(
   row: SessionSourceRow,
   instanceId: string,
   nodeByInstance: ReadonlyMap<string, string | null>,
 ): boolean {
-  if (row.instanceId) return row.instanceId === instanceId;
   const nodeId = nodeByInstance.get(instanceId);
-  return !!nodeId && row.host?.nodeId === nodeId;
+  if (!nodeId) return false;
+  if (row.instanceId) return row.instanceId === instanceId;
+  return row.host?.nodeId === nodeId;
+}
+
+/** 两条会话行互为同源副本：任一侧带 instanceId 时按该实例走 isSameSourceSessionRow；两侧都是 legacy 行时要求同一桥节点。 */
+export function areSameSourceSessionRows(a: SessionSourceRow, b: SessionSourceRow, nodeByInstance: ReadonlyMap<string, string | null>): boolean {
+  if (a.instanceId) return isSameSourceSessionRow(b, a.instanceId, nodeByInstance);
+  if (b.instanceId) return isSameSourceSessionRow(a, b.instanceId, nodeByInstance);
+  return !!a.host?.nodeId && a.host.nodeId === b.host?.nodeId;
+}
+
+/** 同一 orcaSessionId 的候选行（已按优先顺序排列）中挑出与快照同源的一行：优先实例行，其次同桥节点的 legacy 行。 */
+export function pickSameSourceSessionRow<R extends SessionSourceRow>(candidates: readonly R[], instanceId: string, nodeByInstance: ReadonlyMap<string, string | null>): R | null {
+  const same = candidates.filter((r) => isSameSourceSessionRow(r, instanceId, nodeByInstance));
+  return same.find((r) => !!r.instanceId) ?? same[0] ?? null;
 }
 
 function snapshotRefsOf(
@@ -52,6 +67,27 @@ function snapshotRefsOf(
     byKey.set(sessionSnapshotKey(s.instanceId, s.orcaSessionId), { instanceId: s.instanceId, orcaSessionId: s.orcaSessionId });
   }
   return [...byKey.values()];
+}
+
+/** 快照的同源会话副本中任一处于折叠态（closed / archived / inactive）的快照键集合，键 = sessionSnapshotKey(instanceId, orcaSessionId)；其它节点上同原始 id 的会话行不参与。 */
+export async function loadFoldedSessionSnapshotKeys(
+  client: DbClient,
+  snapshots: readonly { instanceId: string | null | undefined; orcaSessionId: string | null | undefined }[],
+): Promise<Set<string>> {
+  const refs = snapshotRefsOf(snapshots);
+  const folded = new Set<string>();
+  if (!refs.length) return folded;
+  const nodeByInstance = await loadInstanceNodeIds(client, refs.map((r) => r.instanceId));
+  const orcaIds = [...new Set(refs.map((r) => r.orcaSessionId))];
+  const rows = await client.orcaSession.findMany({
+    where: { orcaSessionId: { in: orcaIds } },
+    select: { orcaSessionId: true, state: true, instanceId: true, host: { select: { nodeId: true } } },
+  });
+  for (const ref of refs) {
+    const hit = rows.some((row) => row.orcaSessionId === ref.orcaSessionId && isFoldedTopicState(row.state) && isSameSourceSessionRow(row, ref.instanceId, nodeByInstance));
+    if (hit) folded.add(sessionSnapshotKey(ref.instanceId, ref.orcaSessionId));
+  }
+  return folded;
 }
 
 /** visible / hidden 键均为 sessionSnapshotKey(instanceId, orcaSessionId)；visible = 同源命中 ≥1 行且全部副本行通过 canSee；hidden = 同源命中行但任一副本不通过；两者之外 = 未入库 / 无同源行。 */
@@ -329,21 +365,15 @@ export async function buildSessionRowResolver(
     },
     orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
   });
-  const exact = new Map<string, string>();
-  const legacy = new Map<string, string>();
-  for (const r of rows) {
-    if (canSee && !canSee(r)) continue;
-    if (r.instanceId) {
-      const key = `${r.instanceId}|${r.orcaSessionId}`;
-      if (!exact.has(key)) exact.set(key, r.id);
-    } else if (r.host?.nodeId) {
-      const key = `${r.host.nodeId}|${r.orcaSessionId}`;
-      if (!legacy.has(key)) legacy.set(key, r.id);
-    }
+  const visibleRows = canSee ? rows.filter((r) => canSee(r)) : rows;
+  const byOrcaId = new Map<string, typeof visibleRows>();
+  for (const r of visibleRows) {
+    const list = byOrcaId.get(r.orcaSessionId);
+    if (list) list.push(r);
+    else byOrcaId.set(r.orcaSessionId, [r]);
   }
   return (instanceId, orcaSessionId) => {
     if (!instanceId || !orcaSessionId) return null;
-    const nodeId = nodeByInstance.get(instanceId);
-    return exact.get(`${instanceId}|${orcaSessionId}`) ?? (nodeId ? legacy.get(`${nodeId}|${orcaSessionId}`) ?? null : null);
+    return pickSameSourceSessionRow(byOrcaId.get(orcaSessionId) ?? [], instanceId, nodeByInstance)?.id ?? null;
   };
 }

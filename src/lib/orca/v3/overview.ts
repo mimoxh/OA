@@ -11,7 +11,7 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
-import { buildSessionRowResolver, canProjectSessionSnapshot, loadSessionOrcaIdVisibility } from "@/lib/orca/v3/session-link";
+import { areSameSourceSessionRows, buildSessionRowResolver, canProjectSessionSnapshot, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
@@ -550,29 +550,26 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   if (activeChatVisibility.length) {
     const rawActiveBotChats = await client.orcaSession.findMany({
       where: { OR: activeChatVisibility, sessionKind: "bot_chat", state: { in: ["working", "blocked"] } },
-      include: { bot: { select: { id: true, name: true } } },
+      include: { bot: { select: { id: true, name: true } }, host: { select: { nodeId: true } } },
       orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
       take: 40,
     });
     const activeOrcaIds = [...new Set(rawActiveBotChats.map((s) => s.orcaSessionId))];
-    // 同 orcaSessionId 任一副本处于折叠态（closed / archived / inactive，大小写与空白不敏感）即整体视为折叠，统一走 normalizeChatState 口径
-    const closedOrcaIds = activeOrcaIds.length
-      ? new Set(
-          (
-            await client.orcaSession.findMany({
-              where: { sessionKind: "bot_chat", orcaSessionId: { in: activeOrcaIds } },
-              select: { orcaSessionId: true, state: true },
-            })
-          )
-            .filter((r) => isFoldedTopicState(r.state))
-            .map((r) => r.orcaSessionId),
-        )
-      : new Set<string>();
-    const seenBotChatOrcaIds = new Set<string>();
+    // 折叠判定只认同源副本：其它节点上同原始 id 的关闭 / 归档会话绝不折叠本节点的进行中会话
+    const copies = activeOrcaIds.length
+      ? await client.orcaSession.findMany({
+          where: { sessionKind: "bot_chat", orcaSessionId: { in: activeOrcaIds } },
+          select: { id: true, orcaSessionId: true, state: true, instanceId: true, host: { select: { nodeId: true } } },
+        })
+      : [];
+    const chatNodeByInstance = await loadInstanceNodeIds(client, [...rawActiveBotChats, ...copies].map((r) => r.instanceId));
+    const emittedBotChats: { orcaSessionId: string; instanceId: string | null; host: { nodeId: string } | null }[] = [];
     for (const s of rawActiveBotChats) {
       if (s.botId && !access.scope.botIds.has(s.botId)) continue;
-      if (isFoldedTopicState(s.state) || closedOrcaIds.has(s.orcaSessionId) || seenBotChatOrcaIds.has(s.orcaSessionId)) continue;
-      seenBotChatOrcaIds.add(s.orcaSessionId);
+      const foldedByCopy = copies.some((c) => c.id !== s.id && c.orcaSessionId === s.orcaSessionId && isFoldedTopicState(c.state) && areSameSourceSessionRows(s, c, chatNodeByInstance));
+      if (isFoldedTopicState(s.state) || foldedByCopy) continue;
+      if (emittedBotChats.some((emitted) => emitted.orcaSessionId === s.orcaSessionId && areSameSourceSessionRows(emitted, s, chatNodeByInstance))) continue;
+      emittedBotChats.push({ orcaSessionId: s.orcaSessionId, instanceId: s.instanceId, host: s.host });
       activeBotChats.push({
         sessionId: s.id,
         botId: s.botId,
@@ -649,31 +646,26 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const resolveSessionRow = await buildSessionRowResolver(client, agentRows, (row) => canSeePrivateSession(access.scope, row) || (!!row.sharedProjectId && access.projectIds.has(row.sharedProjectId)));
     for (const a of agentRows) a.sessionId = resolveSessionRow(a.instanceId, a.orcaSessionId);
     const resolvedAgentSessionIds = [...new Set(agentRows.map((a) => a.sessionId).filter((x): x is string => !!x))];
-    // 折叠态统一走 isFoldedTopicState（closed / archived / inactive，大小写与空白不敏感）；关联会话行本身或同 orcaSessionId 的任一副本已折叠都不再计入进行中
+    // 折叠态统一走 isFoldedTopicState（closed / archived / inactive，大小写与空白不敏感）
     const resolvedRows = resolvedAgentSessionIds.length
-      ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, orcaSessionId: true, state: true, hostId: true, botId: true, sharedProjectId: true } })
+      ? await client.orcaSession.findMany({ where: { id: { in: resolvedAgentSessionIds } }, select: { id: true, state: true, hostId: true, botId: true, sharedProjectId: true } })
       : [];
     const visibleResolvedSessionIds = new Set(resolvedRows.filter((r) => canSeePrivateSession(access.scope, r) || (!!r.sharedProjectId && access.projectIds.has(r.sharedProjectId))).map((r) => r.id));
+    const foldedAgentKeys = await loadFoldedSessionSnapshotKeys(client, agentRows.map((a) => ({ instanceId: a.instanceId, orcaSessionId: a.orcaSessionId ?? null })));
+    const foldedAgents = new Set<unknown>(agentRows.filter((a) => !!a.orcaSessionId && foldedAgentKeys.has(sessionSnapshotKey(a.instanceId, a.orcaSessionId!))));
     for (const a of agentRows) {
       if (a.sessionId && !visibleResolvedSessionIds.has(a.sessionId)) {
         a.sessionId = null;
         a.orcaSessionId = null;
       }
     }
-    const agentOrcaIds = [...new Set([...resolvedRows.map((r) => r.orcaSessionId), ...agentRows.map((a) => a.orcaSessionId).filter((x): x is string => !!x)])];
-    const closedAgentOrcaIds = agentOrcaIds.length
-      ? new Set(
-          (await client.orcaSession.findMany({ where: { orcaSessionId: { in: agentOrcaIds } }, select: { orcaSessionId: true, state: true } }))
-            .filter((r) => isFoldedTopicState(r.state))
-            .map((r) => r.orcaSessionId),
-        )
-      : new Set<string>();
-    const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isFoldedTopicState(r.state) || closedAgentOrcaIds.has(r.orcaSessionId)).map((r) => r.id));
+    // 只认快照同源副本：其它节点上同原始 id 的关闭 / 归档会话绝不折叠本节点快照
+    const closedAgentSessionIds = new Set(resolvedRows.filter((r) => isFoldedTopicState(r.state)).map((r) => r.id));
     for (const a of activeAgents) {
       const row = a as { sessionId?: string | null; orcaSessionId?: string | null; state?: string | null };
       if (isFoldedTopicState(row.state)) continue;
+      if (foldedAgents.has(a)) continue;
       if (row.sessionId && closedAgentSessionIds.has(row.sessionId)) continue;
-      if (row.orcaSessionId && closedAgentOrcaIds.has(row.orcaSessionId)) continue;
       visibleActiveAgents.push(a);
       if (visibleActiveAgents.length >= 30) break;
     }
