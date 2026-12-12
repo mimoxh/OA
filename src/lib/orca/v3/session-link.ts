@@ -28,6 +28,45 @@ export async function loadHiddenBotSessionOrcaIds(
   return hidden;
 }
 
+
+/**
+ * 必须整条隐藏的 Worker dispatchId：既包括 Worker 直接挂着的无权 Bot 会话，
+ * 也包括项目任务运行通过 plan/dev/qaSessionId 引用无权 Bot 会话后形成的间接关联。
+ * 该集合是最高优先级否认规则，实例所有权 / setup 关联 / 项目共享分支都不能把它重新放行。
+ */
+export async function loadHiddenBotSessionWorkerDispatchIds(
+  client: DbClient,
+  workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
+  canSee: (row: { hostId: string | null; botId: string | null; sharedProjectId: string | null }) => boolean,
+): Promise<Set<string>> {
+  const hidden = new Set<string>();
+  if (!workers.length) return hidden;
+  const hiddenOrcaIds = await loadHiddenBotSessionOrcaIds(client, workers.map((w) => w.orcaSessionId), canSee);
+  for (const w of workers) if (w.orcaSessionId && hiddenOrcaIds.has(w.orcaSessionId)) hidden.add(w.dispatchId);
+
+  const dispatchIds = [...new Set(workers.map((w) => w.dispatchId))];
+  const runs = await client.taskOrcaRun.findMany({
+    where: { remoteDispatchId: { in: dispatchIds } },
+    select: { remoteDispatchId: true, planSessionId: true, devSessionId: true, qaSessionId: true },
+  });
+  const sessionRowIds = [...new Set(runs.flatMap((r) => [r.planSessionId, r.devSessionId, r.qaSessionId]).filter((x): x is string => !!x))];
+  const sessionRows = sessionRowIds.length
+    ? await client.orcaSession.findMany({
+        where: { id: { in: sessionRowIds } },
+        select: { id: true, hostId: true, botId: true, sharedProjectId: true },
+      })
+    : [];
+  const sessionById = new Map(sessionRows.map((r) => [r.id, r]));
+  for (const run of runs) {
+    if (!run.remoteDispatchId) continue;
+    const referencesHiddenBotSession = [run.planSessionId, run.devSessionId, run.qaSessionId]
+      .map((id) => (id ? sessionById.get(id) : null))
+      .some((row) => !!row?.botId && !canSee(row));
+    if (referencesHiddenBotSession) hidden.add(run.remoteDispatchId);
+  }
+  return hidden;
+}
+
 export async function buildSessionRowResolver(
   client: DbClient,
   pairs: readonly { instanceId?: string | null; orcaSessionId?: string | null }[],

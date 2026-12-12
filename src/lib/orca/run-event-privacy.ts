@@ -1,8 +1,8 @@
 /** BOT_LED 事项事件的历史归属判定（纯函数，不依赖 next/db）。 */
-import { BOT_LED_HANDOFF_EVENT_TITLE, BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX } from "./v3/bot-led";
+import { BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX } from "./v3/bot-led";
+import { BOT_LED_HANDOFF_EVENT_TITLE, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./v3/round";
 
-export const DISPATCH_NOW_EVENT_TITLE_PREFIX = "已派单给专职 Bot「";
-export const DISPATCH_CONFIG_EVENT_TITLE_PREFIX = "已保存 Orca 研发配置";
+export { DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./v3/round";
 
 type Payload = Record<string, unknown>;
 

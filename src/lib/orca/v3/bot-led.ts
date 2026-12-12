@@ -2,11 +2,11 @@
 import type { DbClient } from "@/lib/db";
 import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
-import { assertOrcaItemBotAccess } from "@/lib/orca/ownership";
+import { assertCanApproveOrMergeOrcaTask, canApproveOrMergeOrcaTask, OrcaPluginError, reloadFreshUserForTx, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaItemBotAccess, canAccessOrcaBot } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
-import { runSqliteImmediateTx, withOrcaTransaction } from "@/lib/orca/v3/tx";
+import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -14,14 +14,11 @@ import {
   normalizeDecision,
 } from "./decision";
 
-export const BOT_LED_HANDOFF_EVENT_TITLE = "BOT_LED 任务已交接专职 Bot";
+export { BOT_LED_HANDOFF_EVENT_TITLE, staleBotAssignmentError } from "./round";
+import { botItemHistoryKey, botLedRoundMarker, loadRoundStartedAt, loadUsedBotItemKeys, staleBotAssignmentError } from "./round";
 export const BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX = "Bot 工作项状态同步：";
 export const BOT_LED_PRIVATE_EVENT_TEXT = "（内容仅事项所属 Bot 的所有者与被授权人可见）";
 export const BOT_LED_PRIVATE_ERROR_TEXT = "执行失败（详情仅事项所属 Bot 的所有者与被授权人可见）";
-
-export function staleBotAssignmentError(): OrcaPluginError {
-  return new OrcaPluginError(409, "stale_bot_assignment", "任务的专职 Bot 已变更，请刷新后重试");
-}
 
 function parseJson<T>(raw: string | null | undefined): T | null {
   if (!raw) return null;
@@ -83,26 +80,54 @@ async function linkRunToItem(
     taskId: string;
     assignedBotId: string;
     botItemUid: string | null;
+    status: string;
+    updatedAt: Date;
+    checkpointJson: string | null;
   },
 ): Promise<void> {
   if (run.botItemUid) return;
+  const roundStartedAt = await loadRoundStartedAt(client, run.id);
+  const used = await loadUsedBotItemKeys(client, run.id, roundStartedAt);
+  const checkpoint = parseJson<Record<string, unknown>>(run.checkpointJson);
+  const roundToken = typeof checkpoint?.roundToken === "string" ? checkpoint.roundToken : null;
+  const marker = roundToken ? botLedRoundMarker(roundToken) : null;
   const rows = await client.orcaBotItem.findMany({
     where: { botId: run.assignedBotId },
-    select: { uid: true, title: true, description: true },
+    select: { uid: true, title: true, description: true, createdAt: true, orcaCreatedAt: true },
     orderBy: { updatedAt: "desc" },
     take: 100,
   });
-  const marker = `(${run.taskId})`;
-  const hit = rows.find(
-    (it: { uid: string; title: string; description: string | null }) =>
-      `${it.title}\n${it.description ?? ""}`.includes("OA-TASK:") && `${it.title}\n${it.description ?? ""}`.includes(marker),
-  );
-  if (hit) {
-    await client.taskOrcaRun.updateMany({
-      where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, botItemUid: null, status: { in: [...BOT_LED_SYNC_ACTIVE_STATUSES] } },
-      data: { botItemUid: hit.uid },
+  const taskMarker = `(${run.taskId})`;
+  const candidates = rows
+    .map((it) => ({ ...it, text: `${it.title}\n${it.description ?? ""}` }))
+    .filter((it) => it.text.includes("OA-TASK:") && it.text.includes(taskMarker))
+    .filter((it) => !used.has(botItemHistoryKey(run.assignedBotId, it.uid)));
+  const exact = marker ? candidates.filter((it) => it.text.includes(marker)) : [];
+  let hit: (typeof candidates)[number] | undefined = exact[0];
+  if (!hit) {
+    hit = candidates.find((it) => {
+      if (it.text.includes("OA-ROUND:")) return false;
+      if (!roundStartedAt) return true;
+      if (it.createdAt < roundStartedAt) return false;
+      if (it.orcaCreatedAt && it.orcaCreatedAt < roundStartedAt) return false;
+      return true;
     });
   }
+  if (!hit) return;
+  await runSqliteImmediateTx(client, async (tx) => {
+    await tx.taskOrcaRun.updateMany({
+      where: {
+        id: run.id,
+        workMode: "BOT_LED",
+        assignedBotId: run.assignedBotId,
+        botItemUid: null,
+        AND: [{ status: run.status }, { status: { in: [...BOT_LED_SYNC_ACTIVE_STATUSES] } }],
+        updatedAt: run.updatedAt,
+        checkpointJson: run.checkpointJson,
+      },
+      data: { botItemUid: hit.uid },
+    });
+  });
 }
 
 /** 将 Orca Bot 工作项状态映射回 BOT_LED 的 TaskOrcaRun。 */
@@ -244,7 +269,19 @@ export async function bindBotItemToTask(
   // 绑定即探查 / 关联他人私有 Bot 的事项命名空间：先校验事项所属 Bot 的访问权
   await assertOrcaItemBotAccess(client, user, run.assignedBotId, "task_bind_item");
   const authorizedBotId = run.assignedBotId;
-  return withOrcaTransaction(client, async (tx) => {
+  return runSqliteImmediateTx(client, async (tx) => {
+    const freshUser = await reloadFreshUserForTx(tx, user);
+    const freshTask = await tx.task.findUnique({
+      where: { id: taskId },
+      select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
+    });
+    if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+    if (!(await canApproveOrMergeOrcaTask(tx, freshUser, freshTask))) {
+      throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
+    }
+    if (!(await canAccessOrcaBot(tx, freshUser, authorizedBotId))) {
+      throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+    }
     const item = await tx.orcaBotItem.findUnique({
       where: { botId_uid: { botId: authorizedBotId, uid: itemUid } },
       select: { uid: true },

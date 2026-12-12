@@ -46,6 +46,7 @@ import {
   isPmsAppEnabled,
   OrcaPluginError,
   recordOrcaDeniedAudit,
+  reloadFreshUserForTx,
   type OrcaActor,
 } from "./guard";
 import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
@@ -485,6 +486,7 @@ export async function submitBotItemDecision(
   const taskRecheck = { denied: false };
   try {
     cmd = await runSqliteImmediateTx(client, async (tx) => {
+      const freshUser = await reloadFreshUserForTx(tx, user);
       // 任务入口：任务可见性与当前拍板权（项目角色 / 任务创建人 / 负责人）必须在写锁内按最新数据复查，
       // 与 Bot 访问权、事项归属、任务关联一起原子通过后才入队
       let freshTaskProjectId = taskProjectId;
@@ -495,12 +497,12 @@ export async function submitBotItemDecision(
         });
         if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
         taskRecheck.denied = true;
-        await assertOrcaTaskAccess(tx, user, freshTask.id, "bot_item_reply");
-        await assertCanApproveOrMergeOrcaTask(tx, user, freshTask, "bot_item_reply");
+        await assertOrcaTaskAccess(tx, freshUser, freshTask.id, "bot_item_reply");
+        await assertCanApproveOrMergeOrcaTask(tx, freshUser, freshTask, "bot_item_reply");
         taskRecheck.denied = false;
         freshTaskProjectId = freshTask.projectId;
       }
-      if (!(await canAccessOrcaBot(tx, user, bot.id))) {
+      if (!(await canAccessOrcaBot(tx, freshUser, bot.id))) {
         throw new OrcaPluginError(
           403,
           "forbidden",

@@ -3,7 +3,7 @@ import { assertOrcaPluginEnabled, hasPmsView, isPmsAppEnabled, OrcaPluginError, 
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { accessibleOrcaProject, canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, type V3Access } from "@/lib/orca/v3/access";
-import { buildSessionRowResolver, loadHiddenBotSessionOrcaIds } from "@/lib/orca/v3/session-link";
+import { buildSessionRowResolver, loadHiddenBotSessionOrcaIds, loadHiddenBotSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { arr, branchesOf, describeRemoteSummary, isActiveAgentState, logicalProjectCategory, readWorktreeAgent } from "@/lib/orca/v3/view-helpers";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -163,7 +163,9 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
 
   // worker lineage：workspaceKey+instance -> worker；worker dispatchId -> bot item link
   const wtKeys = activeSetups.flatMap((s) => s.worktrees.map((w) => ({ instanceId: s.instanceId, workspaceKey: w.workspaceKey })));
-  const workers = wtKeys.length ? await client.orcaWorker.findMany({ where: { OR: wtKeys.map((k) => ({ executorInstanceId: k.instanceId, workspaceKey: k.workspaceKey })) }, orderBy: { updatedAt: "desc" }, take: 500 }) : [];
+  const rawWorkers = wtKeys.length ? await client.orcaWorker.findMany({ where: { OR: wtKeys.map((k) => ({ executorInstanceId: k.instanceId, workspaceKey: k.workspaceKey })) }, orderBy: { updatedAt: "desc" }, take: 500 }) : [];
+  const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(client, rawWorkers, (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row));
+  const workers = rawWorkers.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId));
   const workerByWt = new Map<string, typeof workers[number]>();
   for (const w of workers) {
     const key = `${w.executorInstanceId}|${w.workspaceKey}`;

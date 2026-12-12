@@ -33,6 +33,7 @@ import type { BaseContext } from "@/lib/base/server/source";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { getEnabledAppKeys } from "@/lib/apps-store";
+import { syncActorRole } from "./actor-role";
 import { NextRequest } from "next/server";
 
 // 路由 / Server Action 入口测试：dal 打桩为可切换的 currentUser（路由 / action 模块在桩就位后动态 import）
@@ -892,6 +893,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
 
       await grantOrcaBot(db, ownerActor(), ids.botA, ids.strangerAdmin);
       try {
+        await syncActorRole(db, strangerActor());
         const res = await submitBotItemDecision(db, strangerActor(), input);
         assert.ok(res.commandId, "被授权的项目管理者可经任务拍板");
         assert.equal(res.queued, true);
@@ -902,6 +904,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.strangerAdmin);
       }
 
+      await syncActorRole(db, ownerActor());
       const ownerRes = await submitBotItemDecision(db, ownerActor(), input);
       assert.equal(ownerRes.botId, ids.botA);
       assert.equal(ownerRes.sessionId, ids.sessionA);
@@ -2393,6 +2396,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       // 授权后：事项与拍板可见，回复成功入队
       await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
       try {
+        await syncActorRole(db, actorOf("member", ["pms:view", "orca:view"], "SELF"));
         const grantedDto = await getTaskOrcaRun(db, actorOf("member", ["pms:view", "orca:view"], "SELF"), task.id);
         assert.equal(grantedDto?.botLed?.item?.uid, ids.itemA, "授权后看到事项");
         assert.ok(grantedDto?.botLed?.item?.decision, "授权后看到拍板原文");
@@ -2411,6 +2415,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         const fb = await submitPlanFeedback(db, actorOf("member", ["pms:view", "orca:view"], "SELF"), task.id, { answers: [], extraFeedback: "授权后反馈" });
         assert.ok(fb.commandId, "授权后方案反馈入队");
         await db.taskOrcaRun.update({ where: { id: runId }, data: { status: "AWAITING_APPROVAL" } });
+        await syncActorRole(db, ownerActor());
         const ap = await approvePlanAndDevelop(db, ownerActor(), task.id, {});
         assert.ok(ap.commandId, "所有者方案拍板入队");
         await db.taskOrcaRun.update({ where: { id: runId }, data: { status: "AWAITING_APPROVAL" } });
@@ -2422,6 +2427,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       const ownerDto = await getTaskOrcaRun(db, ownerActor(), task.id);
       assert.equal(ownerDto?.botLed?.item?.uid, ids.itemA);
       const itemNow = await db.orcaBotItem.findUniqueOrThrow({ where: { id: item.id } });
+      await syncActorRole(db, ownerActor());
       const ownerRes = await submitBotItemDecision(db, ownerActor(), { botId: ids.botA, itemUid: ids.itemA, version: itemNow.version, picks: {}, note: "所有者拍板", via: { kind: "task", taskId: task.id, runId } });
       assert.ok(ownerRes.commandId, "所有者拍板入队");
     } finally {

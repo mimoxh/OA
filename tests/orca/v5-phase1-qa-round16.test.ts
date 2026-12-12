@@ -14,6 +14,7 @@ import { submitBotItemDecision } from "@/lib/orca/session-chat";
 import { getProjectOrcaSummary } from "@/lib/orca/service";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { getLogicalProject, listLogicalProjects } from "@/lib/orca/v3/projects-view";
+import { syncActorRole } from "./actor-role";
 
 const currentUser: CurrentUser | null = null;
 const dalPath = require.resolve("@/lib/auth/dal");
@@ -180,6 +181,9 @@ before(async () => {
   for (const key of ["owner", "member", "userB", "grantee"]) {
     ids[key] = (await db.user.create({ data: { email: `qa-r16-${key}-${suffix}@oa.test`, name: key, passwordHash: "x", roleId: role.id } })).id;
   }
+  await syncActorRole(db, ownerActor());
+  await syncActorRole(db, memberActor());
+  await syncActorRole(db, granteeActor());
 
   const node = await db.orcaBridgeNode.create({
     data: { name: "R16OwnerNode", tokenHash: `qa-r16-a-${suffix}`, tokenPrefix: `oa_qa_r16_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0", lastSyncedAt: new Date(), createdById: ids.owner },

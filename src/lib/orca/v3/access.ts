@@ -2,7 +2,7 @@ import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { canSeeSessionProjection, resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
-import { loadHiddenBotSessionOrcaIds } from "@/lib/orca/v3/session-link";
+import { loadHiddenBotSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
 import { stripHostPaths } from "@/lib/orca/redact";
 
 /**
@@ -93,7 +93,7 @@ export function accessibleOaProject(access: V3Access, projectId: string | null |
   return !!projectId && access.projectIds.has(projectId);
 }
 
-/** 成员可见 Worker：Setup 属于可见 OrcaProject 且 dispatch 关联可见 OA 任务，或会话已共享到可见 OA 项目。 */
+/** 成员可见 Worker：先整条剔除无权私有 Bot 会话关联，再按实例所有权、可见项目 setup/任务关联或合法会话共享放行。 */
 export async function filterVisibleWorkers<T extends { dispatchId: string; hostSetupId: string | null; orcaSessionId: string | null; instanceId?: string | null; originInstanceId?: string | null; executorInstanceId?: string | null }>(client: DbClient, access: V3Access, rows: T[]): Promise<T[]> {
   const projectIds = access.projectIds;
   const orcaProjectIds = access.orcaProjectIds;
@@ -101,11 +101,11 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const ownsWorker = (w: { instanceId?: string | null; originInstanceId?: string | null; executorInstanceId?: string | null }) =>
     [w.instanceId, w.originInstanceId, w.executorInstanceId].some((id) => !!id && access.scope.ownedInstanceIds.has(id));
   const workerSessionOrcaIds = rows.map((w) => w.orcaSessionId).filter((x): x is string => !!x);
-  // 实例所有权不覆盖 Bot 绑定会话：Worker 的会话属于当前用户无权的 Bot（且未经合法项目共享开放）时，
-  // 不能凭「自有实例」可见，只能再走成员规则（任务关联 / 会话共享）
-  const hiddenBotSessionIds = await loadHiddenBotSessionOrcaIds(client, workerSessionOrcaIds, (row) => canSeeSessionProjection(access.scope, projectIds, row));
-  const ownsVisibleWorker = (w: T) => ownsWorker(w) && !(w.orcaSessionId && hiddenBotSessionIds.has(w.orcaSessionId));
-  if (!projectIds.size) return rows.filter((w) => ownsVisibleWorker(w));
+  // 私有 Bot 会话关联是最高优先级否认：实例所有权、setup/任务关联与项目共享都不能把隐藏 Worker 重新放行
+  const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(client, rows, (row) => canSeeSessionProjection(access.scope, projectIds, row));
+  const visibleRows = rows.filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId));
+  const ownsVisibleWorker = (w: T) => ownsWorker(w);
+  if (!projectIds.size) return visibleRows.filter((w) => ownsVisibleWorker(w));
   // TaskOrcaRun.plan/dev/qaSessionId 存的是 OA OrcaSession.id 主键：先把 worker 的 orcaSessionId 解析成行 id 再比对。
   const workerSessionRows = workerSessionOrcaIds.length
     ? await client.orcaSession.findMany({ where: { orcaSessionId: { in: workerSessionOrcaIds } }, select: { id: true, orcaSessionId: true, sharedProjectId: true } })
@@ -125,7 +125,7 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const runSessionRowIds = new Set(linkedRuns.flatMap((r) => [r.devSessionId, r.qaSessionId, r.planSessionId]).filter((x): x is string => !!x));
   const runSessionOk = new Set(workerSessionRows.filter((s) => runSessionRowIds.has(s.id)).map((s) => s.orcaSessionId));
   const sharedSessionOk = new Set(workerSessionRows.filter((s) => s.sharedProjectId && projectIds.has(s.sharedProjectId)).map((s) => s.orcaSessionId));
-  return rows.filter((w) => {
+  return visibleRows.filter((w) => {
     if (ownsVisibleWorker(w)) return true;
     const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || (w.orcaSessionId && runSessionOk.has(w.orcaSessionId))));
     const shared = !!(w.orcaSessionId && sharedSessionOk.has(w.orcaSessionId));

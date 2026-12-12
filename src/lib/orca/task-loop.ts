@@ -53,9 +53,10 @@ import {
   isPmsAppEnabled,
   OrcaPluginError,
   recordOrcaDeniedAudit,
+  reloadFreshUserForTx,
   type OrcaActor,
 } from "./guard";
-import { assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession, loadOwnershipScope } from "./ownership";
+import { assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession, canSeeSessionProjection, loadOwnershipScope } from "./ownership";
 import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
@@ -101,13 +102,21 @@ import {
   BOT_LED_PRIVATE_EVENT_TEXT,
   botItemQuestions,
   enqueueBotItemReply,
-  staleBotAssignmentError,
 } from "./v3/bot-led";
 import { runSqliteImmediateTx } from "./v3/tx";
+import {
+  assertRunRoundUnchanged,
+  botItemHistoryKey,
+  botLedRoundMarker,
+  runRoundConflictError,
+  loadRoundStartedAt,
+  runRoundLockWhere,
+} from "./v3/round";
 import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { itemStatusKey } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
+import { loadHiddenBotSessionWorkerDispatchIds } from "./v3/session-link";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
@@ -238,9 +247,17 @@ export async function getTaskOrcaRun(
   const consultations = events.filter((e) => e.kind === "bot_consult");
 
   // E11：执行现场 / BOT_LED / 恢复信号（不含任何主机路径）
-  const workerRow = run.remoteDispatchId
+  let workerRow = run.remoteDispatchId
     ? await client.orcaWorker.findUnique({ where: { dispatchId: run.remoteDispatchId } })
     : null;
+  if (workerRow) {
+    const hiddenWorkerDispatchIds = await loadHiddenBotSessionWorkerDispatchIds(
+      client,
+      [workerRow],
+      (row) => canSeeSessionProjection(ownership, new Set([run.projectId]), row),
+    );
+    if (hiddenWorkerDispatchIds.has(workerRow.dispatchId)) workerRow = null;
+  }
   // 执行现场主机：优先 worker 上报的 executor；worker 行尚未产生时回退到 run.targetInstanceId（派发时已选定的权威主机）
   const execEffectiveInstId = workerRow?.executorInstanceId ?? run.targetInstanceId ?? null;
   const execInstanceIds = [...new Set([workerRow?.executorInstanceId, workerRow?.originInstanceId, run.targetInstanceId].filter((x): x is string => !!x))];
@@ -548,26 +565,6 @@ const FRESH_ROUND_INTERACTION_RESET = {
   approvedById: null,
 } as const;
 
-/** 当前轮次的起点：最近一次派单（开启新一轮）事件的时间；没有派单事件的历史运行返回 null。 */
-async function loadRoundStartedAt(client: DbClient, runId: string): Promise<Date | null> {
-  const row = await client.taskOrcaEvent.findFirst({
-    where: {
-      runId,
-      kind: "status_note",
-      OR: [
-        { payloadJson: { contains: '"roundStart":true' } },
-        {
-          actorUserId: { not: null },
-          OR: [{ title: { startsWith: DISPATCH_NOW_EVENT_TITLE_PREFIX } }, { title: { startsWith: DISPATCH_CONFIG_EVENT_TITLE_PREFIX } }],
-        },
-      ],
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { createdAt: true },
-  });
-  return row?.createdAt ?? null;
-}
-
 /**
  * 读取端兜底：只认本轮（最近一次派单之后）提交的拍板回答。
  * 早于本轮起点、或在已有轮次起点时无法判定提交时间的回答，一律视为上一轮残留，绝不透出 / 复用 / 下发。
@@ -754,7 +751,7 @@ export async function dispatchTaskToOrca(
   // Blocker 3 防线 A：严禁通过普通 dispatch 静默覆写待拍板/活跃/已合并的 TaskOrcaRun
   const existingRun = await client.taskOrcaRun.findUnique({
     where: { taskId: task.id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, workMode: true, assignedBotId: true, botItemUid: true },
   });
   if (existingRun) {
     const curStatus = normalizeRunStatus(existingRun.status);
@@ -822,75 +819,92 @@ export async function dispatchTaskToOrca(
       : `已派单给 ${bot.name}（免确认直通模式），排队等待拉起开发 Worker…`
     : "已配置 Orca 研发参数，等待手动触发";
 
-  const run = await client.taskOrcaRun.upsert({
-    where: { taskId: task.id },
-    create: {
-      taskId: task.id,
-      projectId: task.projectId,
-      targetRepoId: repo.id,
-      assignedBotId: bot.id,
-      baseBranch,
-      workMode,
-      orcaProjectRefId: hostResolution.setup.projectId,
-      targetHostSetupId: hostResolution.setup.id,
-      targetInstanceId: hostResolution.setup.instanceId,
-      pushRemoteName: effectivePushRemoteName,
-      executionMode,
-      acceptanceNotes,
-      includeDocsAndAttachments: v.includeDocsAndAttachments,
-      sourceSessionId: validSourceSessionId,
-      status: nextStatus,
-      statusText,
-      statusUpdatedAt: now,
-      triggeredById: user.id,
-      checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
-    },
-    update: {
-      projectId: task.projectId,
-      targetRepoId: repo.id,
-      assignedBotId: bot.id,
-      baseBranch,
-      workMode,
-      orcaProjectRefId: hostResolution.setup.projectId,
-      targetHostSetupId: hostResolution.setup.id,
-      targetInstanceId: hostResolution.setup.instanceId,
-      pushRemoteName: effectivePushRemoteName,
-      executionMode,
-      acceptanceNotes,
-      includeDocsAndAttachments: v.includeDocsAndAttachments,
-      ...(validSourceSessionId ? { sourceSessionId: validSourceSessionId } : {}),
-      status: nextStatus,
-      statusText,
-      statusUpdatedAt: now,
-      triggeredById: user.id,
-      // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
-      ...FRESH_ROUND_ARTIFACT_RESET,
-      ...FRESH_ROUND_INTERACTION_RESET,
-      checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
-    },
-  });
-
-  // 同步任务负责人为受控虚拟执行者
-  if (task.assigneeId !== virtualUser.userId) {
-    await client.task.update({
-      where: { id: task.id },
-      data: { assigneeId: virtualUser.userId },
+  const run = await runSqliteImmediateTx(client, async (tx) => {
+    const freshExistingRun = await tx.taskOrcaRun.findUnique({
+      where: { taskId: task.id },
+      select: { id: true, status: true, workMode: true, assignedBotId: true, botItemUid: true },
     });
-  }
+    if ((!existingRun && freshExistingRun) || (existingRun && (!freshExistingRun || freshExistingRun.status !== existingRun.status))) {
+      throw runRoundConflictError();
+    }
+    const roundEventPayload = {
+      roundStart: true,
+      workMode,
+      ...(freshExistingRun?.workMode === "BOT_LED" && freshExistingRun.botItemUid
+        ? { prevItemKey: botItemHistoryKey(freshExistingRun.assignedBotId, freshExistingRun.botItemUid) }
+        : {}),
+    };
+    const saved = await tx.taskOrcaRun.upsert({
+      where: { taskId: task.id },
+      create: {
+        taskId: task.id,
+        projectId: task.projectId!,
+        targetRepoId: repo.id,
+        assignedBotId: bot.id,
+        baseBranch,
+        workMode,
+        orcaProjectRefId: hostResolution.setup.projectId,
+        targetHostSetupId: hostResolution.setup.id,
+        targetInstanceId: hostResolution.setup.instanceId,
+        pushRemoteName: effectivePushRemoteName,
+        executionMode,
+        acceptanceNotes,
+        includeDocsAndAttachments: v.includeDocsAndAttachments,
+        sourceSessionId: validSourceSessionId,
+        status: nextStatus,
+        statusText,
+        statusUpdatedAt: now,
+        triggeredById: user.id,
+        checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
+      },
+      update: {
+        projectId: task.projectId!,
+        targetRepoId: repo.id,
+        assignedBotId: bot.id,
+        baseBranch,
+        workMode,
+        orcaProjectRefId: hostResolution.setup.projectId,
+        targetHostSetupId: hostResolution.setup.id,
+        targetInstanceId: hostResolution.setup.instanceId,
+        pushRemoteName: effectivePushRemoteName,
+        executionMode,
+        acceptanceNotes,
+        includeDocsAndAttachments: v.includeDocsAndAttachments,
+        ...(validSourceSessionId ? { sourceSessionId: validSourceSessionId } : {}),
+        status: nextStatus,
+        statusText,
+        statusUpdatedAt: now,
+        triggeredById: user.id,
+        // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
+        ...FRESH_ROUND_ARTIFACT_RESET,
+        ...FRESH_ROUND_INTERACTION_RESET,
+        checkpointJson: JSON.stringify({ roundToken, hostReason: hostResolution.selection.reasonLabel }),
+      },
+    });
 
-  await client.taskOrcaEvent.create({
-    data: {
-      runId: run.id,
-      kind: "status_note",
-      title: v.startNow
-        ? `${DISPATCH_NOW_EVENT_TITLE_PREFIX}${bot.name}」（${executionMode === "PLAN_FIRST" ? "先规划待拍板" : "直接开发提 PR"}）`
-        : `${DISPATCH_CONFIG_EVENT_TITLE_PREFIX}（待触发）`,
-      bodyMarkdown: `目标仓库：\`${repo.displayName}\` · 基线分支：\`${baseBranch}\`${acceptanceNotes ? `\n\n**补充验收要求**：${acceptanceNotes}` : ""}`,
-      payloadJson: JSON.stringify({ roundStart: true, workMode }),
-      actorUserId: user.id,
-      actorBotId: bot.id,
-      actorBotName: bot.name,
-    },
+    // 同步任务负责人为受控虚拟执行者
+    if (task.assigneeId !== virtualUser.userId) {
+      await tx.task.update({
+        where: { id: task.id },
+        data: { assigneeId: virtualUser.userId },
+      });
+    }
+
+    await tx.taskOrcaEvent.create({
+      data: {
+        runId: saved.id,
+        kind: "status_note",
+        title: v.startNow
+          ? `${DISPATCH_NOW_EVENT_TITLE_PREFIX}${bot.name}」（${executionMode === "PLAN_FIRST" ? "先规划待拍板" : "直接开发提 PR"}）`
+          : `${DISPATCH_CONFIG_EVENT_TITLE_PREFIX}（待触发）`,
+        bodyMarkdown: `目标仓库：\`${repo.displayName}\` · 基线分支：\`${baseBranch}\`${acceptanceNotes ? `\n\n**补充验收要求**：${acceptanceNotes}` : ""}`,
+        payloadJson: JSON.stringify(roundEventPayload),
+        actorUserId: user.id,
+        actorBotId: bot.id,
+        actorBotName: bot.name,
+      },
+    });
+    return saved;
   });
 
   let commandId: string | null = null;
@@ -935,8 +949,8 @@ export async function dispatchTaskToOrca(
         pushRemoteName: effectivePushRemoteName ?? undefined,
         qaAgent: chosenBinding.qaAgent ?? undefined,
         qaModel: chosenBinding.qaModel ?? undefined,
-        subject: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id})` : undefined,
-        body: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id})\n\n${sanitizeOrcaText(task.title)}` : undefined,
+        subject: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id}) [${botLedRoundMarker(roundToken)}]` : undefined,
+        body: workMode === "BOT_LED" ? `OA-TASK: ${taskCode(task)} (${task.id}) [${botLedRoundMarker(roundToken)}]\n\n${sanitizeOrcaText(task.title)}` : undefined,
         includeDocsAndAttachments: v.includeDocsAndAttachments,
         acceptanceNotes,
         sourceSessionId: run.sourceSessionId,
@@ -1148,7 +1162,7 @@ export async function submitPlanFeedback(
   user: OrcaActor,
   taskId: string,
   rawInput: PlanDecisionInput,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<{ commandId: string; status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "feedbackPlan");
   // BOT_LED 的反馈最终写入事项所属 Bot：任务拍板权不代表 Bot 访问权，在任何写入 / 校验之前统一拦截
@@ -1175,25 +1189,41 @@ export async function submitPlanFeedback(
   const bodyMd = formatAnswersMarkdown(questions, parsed.data) || "请按当前上下文进一步完善方案";
   const now = new Date();
   const statusText = `已提交第 v${Math.max(1, run.currentPlanVersion)} 版方案修订意见，等待 ${run.assignedBot.name} 更新规划…`;
+  const data = {
+    answersJson: JSON.stringify(cleanAnswers),
+    status: "QUEUED",
+    statusText,
+    statusUpdatedAt: now,
+    lastError: null,
+  };
 
-  if (run.workMode === "BOT_LED") {
-    const authorizedBotId = run.assignedBotId;
-    const wakes: (() => Promise<boolean>)[] = [];
-    const reply = await runSqliteImmediateTx(client, async (tx) => {
-      const claimed = await tx.taskOrcaRun.updateMany({
-        where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
-        data: {
-          answersJson: JSON.stringify(cleanAnswers),
-          status: "QUEUED",
-          statusText,
-          statusUpdatedAt: now,
-          lastError: null,
-        },
+  await opts.beforeCommit?.();
+  const wakes: (() => Promise<boolean>)[] = [];
+  const denied = { task: false, bot: false };
+  let commandId: string;
+  try {
+    commandId = await runSqliteImmediateTx(client, async (tx) => {
+      const freshUser = await reloadFreshUserForTx(tx, user);
+      const freshTask = await tx.task.findUnique({
+        where: { id: task.id },
+        select: { id: true, projectId: true, reporterId: true, assigneeId: true, status: true },
       });
-      if (claimed.count !== 1) throw staleBotAssignmentError();
-      if (!(await canAccessOrcaBot(tx, user, authorizedBotId))) {
+      if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+      if (!(await canApproveOrMergeOrcaTask(tx, freshUser, freshTask))) {
+        denied.task = true;
+        throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
+      }
+      const freshRun = await tx.taskOrcaRun.findUnique({
+        where: { id: run.id },
+        select: { id: true, workMode: true, assignedBotId: true, status: true, updatedAt: true, checkpointJson: true },
+      });
+      assertRunRoundUnchanged(run, freshRun);
+      if (run.workMode === "BOT_LED" && !(await canAccessOrcaBot(tx, freshUser, run.assignedBotId))) {
+        denied.bot = true;
         throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
       }
+      const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
+      if (claimed.count !== 1) throw runRoundConflictError();
       await tx.taskOrcaEvent.create({
         data: {
           runId: run.id,
@@ -1201,93 +1231,74 @@ export async function submitPlanFeedback(
           planVersion: run.currentPlanVersion || 1,
           title: `负责人提交方案反馈（针对 v${Math.max(1, run.currentPlanVersion)}）`,
           bodyMarkdown: sanitizeOrcaText(bodyMd),
-          payloadJson: JSON.stringify({ ...cleanAnswers, itemBotId: authorizedBotId, hasPrivateItemDetail: true }),
+          payloadJson: JSON.stringify(run.workMode === "BOT_LED" ? { ...cleanAnswers, itemBotId: run.assignedBotId, hasPrivateItemDetail: true } : cleanAnswers),
           actorUserId: user.id,
         },
       });
-      return enqueueBotItemReply(tx, {
-        runId: run.id,
-        userId: user.id,
-        decision: "feedback",
-        text: bodyMd,
-        submittedBy: user.name ?? "负责人",
-        authorizedBotId,
+      if (run.workMode === "BOT_LED") {
+        const reply = await enqueueBotItemReply(tx, {
+          runId: run.id,
+          userId: user.id,
+          decision: "feedback",
+          text: bodyMd,
+          submittedBy: user.name ?? "负责人",
+          authorizedBotId: run.assignedBotId,
+          wakeFetch: opts.wakeFetch,
+          deferWake: (task) => wakes.push(task),
+        });
+        return reply.commandId;
+      }
+      const commandTarget = await resolveRunCommandTarget(tx, run, binding);
+      const cmd = await enqueueOrcaCommand(tx, {
+        nodeId: commandTarget.nodeId,
+        targetInstanceId: commandTarget.targetInstanceId,
+        hostId: commandTarget.hostId,
+        projectId: run.projectId,
+        taskId: task.id,
+        commandType: "task.plan_feedback",
+        payload: {
+          runId: run.id,
+          taskId: task.id,
+          taskCode: taskCode(task),
+          projectId: run.projectId,
+          ...runExecutionPayloadFields(run, commandTarget),
+          baseBranch: run.baseBranch,
+          assignedBotId: run.assignedBotId,
+          orcaBotId: run.assignedBot.orcaBotId,
+          botName: run.assignedBot.name,
+          botAgent: run.assignedBot.agent,
+          currentPlanVersion: run.currentPlanVersion,
+          planSessionId: run.planSessionId,
+          answers: cleanAnswers,
+        },
+        requestedById: user.id,
         wakeFetch: opts.wakeFetch,
         deferWake: (task) => wakes.push(task),
       });
+      return cmd.id;
     });
-    for (const wake of wakes) void wake();
-    await audit(client, {
-      entityType: "orca_task_run",
-      entityId: task.id,
-      action: "feedback_plan",
-      detail: `提交任务 ${taskCode(task)} BOT_LED 工作项反馈意见`,
-      userId: user.id,
-    });
-    return { commandId: reply.commandId, status: "QUEUED" };
+  } catch (err) {
+    if (err instanceof OrcaPluginError && denied.task) {
+      await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, `越权拦截：非项目管理员且非任务创建人尝试执行 feedbackPlan（taskId: ${task.id}, projectId: ${task.projectId ?? "none"}）`);
+    } else if (err instanceof OrcaPluginError && denied.bot) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", run.assignedBotId, `越权拦截：提交方案反馈时 Bot 授权已失效（taskId: ${task.id}）`);
+    }
+    throw err;
   }
-
-  await client.taskOrcaRun.update({
-    where: { id: run.id },
-    data: {
-      answersJson: JSON.stringify(cleanAnswers),
-      status: "QUEUED",
-      statusText,
-      statusUpdatedAt: now,
-      lastError: null,
-    },
-  });
-
-  await client.taskOrcaEvent.create({
-    data: {
-      runId: run.id,
-      kind: "plan_feedback",
-      planVersion: run.currentPlanVersion || 1,
-      title: `负责人提交方案反馈（针对 v${Math.max(1, run.currentPlanVersion)}）`,
-      bodyMarkdown: sanitizeOrcaText(bodyMd),
-      payloadJson: JSON.stringify(cleanAnswers),
-      actorUserId: user.id,
-    },
-  });
-
-
-  const commandTarget = await resolveRunCommandTarget(client, run, binding);
-  const cmd = await enqueueOrcaCommand(client, {
-    nodeId: commandTarget.nodeId,
-    targetInstanceId: commandTarget.targetInstanceId,
-    hostId: commandTarget.hostId,
-    projectId: run.projectId,
-    taskId: task.id,
-    commandType: "task.plan_feedback",
-    payload: {
-      runId: run.id,
-      taskId: task.id,
-      taskCode: taskCode(task),
-      projectId: run.projectId,
-      ...runExecutionPayloadFields(run, commandTarget),
-      baseBranch: run.baseBranch,
-      assignedBotId: run.assignedBotId,
-      orcaBotId: run.assignedBot.orcaBotId,
-      botName: run.assignedBot.name,
-      botAgent: run.assignedBot.agent,
-      currentPlanVersion: run.currentPlanVersion,
-      planSessionId: run.planSessionId,
-      answers: cleanAnswers,
-    },
-    requestedById: user.id,
-    wakeFetch: opts.wakeFetch,
-  });
-
+  for (const wake of wakes) void wake();
   await audit(client, {
     entityType: "orca_task_run",
     entityId: task.id,
     action: "feedback_plan",
-    detail: `提交任务 ${taskCode(task)} 方案修订意见，请求「${run.assignedBot.name}」更新规划`,
+    detail: run.workMode === "BOT_LED"
+      ? `提交任务 ${taskCode(task)} BOT_LED 工作项反馈意见`
+      : `提交任务 ${taskCode(task)} 方案修订意见，请求「${run.assignedBot.name}」更新规划`,
     userId: user.id,
   });
-
-  await publishTaskRunEvent(client, task.id, run.projectId, "QUEUED", statusText);
-  return { commandId: cmd.id, status: "QUEUED" };
+  if (run.workMode !== "BOT_LED") {
+    await publishTaskRunEvent(client, task.id, run.projectId, "QUEUED", statusText);
+  }
+  return { commandId, status: "QUEUED" };
 }
 
 /** 确认方案并拍板派发隔离 Worktree Worker 开始开发（含独立 QA 挑刺开关） */
@@ -1296,7 +1307,7 @@ export async function approvePlanAndDevelop(
   user: OrcaActor,
   taskId: string,
   rawInput: PlanDecisionInput = {},
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<{ commandId: string; status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "approvePlan");
   // BOT_LED 的拍板最终写入事项所属 Bot：任务拍板权不代表 Bot 访问权，在任何写入 / 校验之前统一拦截
@@ -1337,29 +1348,45 @@ export async function approvePlanAndDevelop(
         ...(typeof oldCheckpoint.hostReason === "string" ? { hostReason: oldCheckpoint.hostReason } : {}),
       }
     : { ...oldCheckpoint, roundToken };
+  const data = {
+    ...(freshRound ? DEVELOP_ROUND_ARTIFACT_RESET : {}),
+    checkpointJson: JSON.stringify(nextCheckpoint),
+    ...(cleanAnswers ? { answersJson: JSON.stringify(cleanAnswers) } : {}),
+    status: "QUEUED",
+    statusText,
+    statusUpdatedAt: now,
+    ...(freshRound && run.approvedAt ? {} : { approvedById: user.id, approvedAt: now }),
+    lastError: null,
+  };
 
-  if (run.workMode === "BOT_LED") {
-    const authorizedBotId = run.assignedBotId;
-    const wakes: (() => Promise<boolean>)[] = [];
-    const reply = await runSqliteImmediateTx(client, async (tx) => {
-      const claimed = await tx.taskOrcaRun.updateMany({
-        where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
-        data: {
-          ...(freshRound ? DEVELOP_ROUND_ARTIFACT_RESET : {}),
-          checkpointJson: JSON.stringify(nextCheckpoint),
-          ...(cleanAnswers ? { answersJson: JSON.stringify(cleanAnswers) } : {}),
-          status: "QUEUED",
-          statusText,
-          statusUpdatedAt: now,
-          ...(freshRound && run.approvedAt ? {} : { approvedById: user.id, approvedAt: now }),
-          lastError: null,
-        },
+  await opts.beforeCommit?.();
+  const wakes: (() => Promise<boolean>)[] = [];
+  const denied = { task: false, bot: false };
+  let commandId: string;
+  try {
+    commandId = await runSqliteImmediateTx(client, async (tx) => {
+      const freshUser = await reloadFreshUserForTx(tx, user);
+      const freshTask = await tx.task.findUnique({
+        where: { id: task.id },
+        select: { id: true, projectId: true, reporterId: true, assigneeId: true, status: true },
       });
-      if (claimed.count !== 1) throw staleBotAssignmentError();
-      if (!(await canAccessOrcaBot(tx, user, authorizedBotId))) {
+      if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在");
+      if (!(await canApproveOrMergeOrcaTask(tx, freshUser, freshTask))) {
+        denied.task = true;
+        throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
+      }
+      const freshRun = await tx.taskOrcaRun.findUnique({
+        where: { id: run.id },
+        select: { id: true, workMode: true, assignedBotId: true, status: true, updatedAt: true, checkpointJson: true },
+      });
+      assertRunRoundUnchanged(run, freshRun);
+      if (run.workMode === "BOT_LED" && !(await canAccessOrcaBot(tx, freshUser, run.assignedBotId))) {
+        denied.bot = true;
         throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
       }
-      if (task.status === "TODO") {
+      const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
+      if (claimed.count !== 1) throw runRoundConflictError();
+      if (freshTask.status === "TODO") {
         await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
       }
       await tx.taskOrcaEvent.create({
@@ -1369,107 +1396,81 @@ export async function approvePlanAndDevelop(
           planVersion: run.currentPlanVersion || 1,
           title: `已拍板确认方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开发`,
           bodyMarkdown: sanitizeOrcaText(bodyMd),
-          payloadJson: JSON.stringify(cleanAnswers ? { ...cleanAnswers, itemBotId: authorizedBotId, hasPrivateItemDetail: true } : { itemBotId: authorizedBotId, hasPrivateItemDetail: true }),
+          payloadJson: run.workMode === "BOT_LED"
+            ? JSON.stringify(cleanAnswers ? { ...cleanAnswers, itemBotId: run.assignedBotId, hasPrivateItemDetail: true } : { itemBotId: run.assignedBotId, hasPrivateItemDetail: true })
+            : cleanAnswers ? JSON.stringify(cleanAnswers) : null,
           actorUserId: user.id,
         },
       });
-      return enqueueBotItemReply(tx, {
-        runId: run.id,
-        userId: user.id,
-        decision: "approve",
-        text: bodyMd,
-        submittedBy: user.name ?? "负责人",
-        authorizedBotId,
+      if (run.workMode === "BOT_LED") {
+        const reply = await enqueueBotItemReply(tx, {
+          runId: run.id,
+          userId: user.id,
+          decision: "approve",
+          text: bodyMd,
+          submittedBy: user.name ?? "负责人",
+          authorizedBotId: run.assignedBotId,
+          wakeFetch: opts.wakeFetch,
+          deferWake: (task) => wakes.push(task),
+        });
+        return reply.commandId;
+      }
+      const commandTarget = await resolveRunCommandTarget(tx, run, binding);
+      const cmd = await enqueueOrcaCommand(tx, {
+        nodeId: commandTarget.nodeId,
+        targetInstanceId: commandTarget.targetInstanceId,
+        hostId: commandTarget.hostId,
+        projectId: run.projectId,
+        taskId: task.id,
+        commandType: "task.develop_approved",
+        payload: {
+          roundToken,
+          runId: run.id,
+          taskId: task.id,
+          taskCode: taskCode(task),
+          projectId: run.projectId,
+          ...runExecutionPayloadFields(run, commandTarget),
+          baseBranch: run.baseBranch,
+          workBranch: freshRound ? null : run.workBranch,
+          assignedBotId: run.assignedBotId,
+          orcaBotId: run.assignedBot.orcaBotId,
+          botName: run.assignedBot.name,
+          botAgent: run.assignedBot.agent,
+          enableQaReview,
+          qaAgent: binding?.qaAgent ?? undefined,
+          qaModel: binding?.qaModel ?? undefined,
+          currentPlanVersion: run.currentPlanVersion,
+          answers: cleanAnswers,
+        },
+        requestedById: user.id,
         wakeFetch: opts.wakeFetch,
         deferWake: (task) => wakes.push(task),
       });
+      return cmd.id;
     });
-    for (const wake of wakes) void wake();
-    await audit(client, {
-      entityType: "orca_task_run",
-      entityId: task.id,
-      action: "approve_plan",
-      detail: `拍板确认任务 ${taskCode(task)} BOT_LED 工作项决策`,
-      userId: user.id,
-    });
-    await queueTaskChanged(client, [task.id]);
-    return { commandId: reply.commandId, status: "QUEUED" };
+  } catch (err) {
+    if (err instanceof OrcaPluginError && denied.task) {
+      await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, `越权拦截：非项目管理员且非任务创建人尝试执行 approvePlan（taskId: ${task.id}, projectId: ${task.projectId ?? "none"}）`);
+    } else if (err instanceof OrcaPluginError && denied.bot) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", run.assignedBotId, `越权拦截：拍板确认时 Bot 授权已失效（taskId: ${task.id}）`);
+    }
+    throw err;
   }
-
-  await client.taskOrcaRun.update({
-    where: { id: run.id },
-    data: {
-      ...(freshRound ? DEVELOP_ROUND_ARTIFACT_RESET : {}),
-      checkpointJson: JSON.stringify(nextCheckpoint),
-      ...(cleanAnswers ? { answersJson: JSON.stringify(cleanAnswers) } : {}),
-      status: "QUEUED",
-      statusText,
-      statusUpdatedAt: now,
-      ...(freshRound && run.approvedAt ? {} : { approvedById: user.id, approvedAt: now }),
-      lastError: null,
-    },
-  });
-
-  // 任务状态推进到进行中（若仍在 TODO）
-  if (task.status === "TODO") {
-    await client.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
-  }
-
-  await client.taskOrcaEvent.create({
-    data: {
-      runId: run.id,
-      kind: "plan_approved",
-      planVersion: run.currentPlanVersion || 1,
-      title: `已拍板确认方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开发`,
-      bodyMarkdown: sanitizeOrcaText(bodyMd),
-      payloadJson: cleanAnswers ? JSON.stringify(cleanAnswers) : null,
-      actorUserId: user.id,
-    },
-  });
-
-
-  const commandTarget = await resolveRunCommandTarget(client, run, binding);
-  const cmd = await enqueueOrcaCommand(client, {
-    nodeId: commandTarget.nodeId,
-    targetInstanceId: commandTarget.targetInstanceId,
-    hostId: commandTarget.hostId,
-    projectId: run.projectId,
-    taskId: task.id,
-    commandType: "task.develop_approved",
-    payload: {
-      roundToken,
-      runId: run.id,
-      taskId: task.id,
-      taskCode: taskCode(task),
-      projectId: run.projectId,
-      ...runExecutionPayloadFields(run, commandTarget),
-      baseBranch: run.baseBranch,
-      workBranch: freshRound ? null : run.workBranch,
-      assignedBotId: run.assignedBotId,
-      orcaBotId: run.assignedBot.orcaBotId,
-      botName: run.assignedBot.name,
-      botAgent: run.assignedBot.agent,
-      enableQaReview,
-      qaAgent: binding?.qaAgent ?? undefined,
-      qaModel: binding?.qaModel ?? undefined,
-      currentPlanVersion: run.currentPlanVersion,
-      answers: cleanAnswers,
-    },
-    requestedById: user.id,
-    wakeFetch: opts.wakeFetch,
-  });
-
+  for (const wake of wakes) void wake();
   await audit(client, {
     entityType: "orca_task_run",
     entityId: task.id,
     action: "approve_plan",
-    detail: `拍板确认任务 ${taskCode(task)} 方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开始开发（独立 QA：${enableQaReview ? "开启" : "关闭"}）`,
+    detail: run.workMode === "BOT_LED"
+      ? `拍板确认任务 ${taskCode(task)} BOT_LED 工作项决策`
+      : `拍板确认任务 ${taskCode(task)} 方案 v${Math.max(1, run.currentPlanVersion)}，派发 Worker 开始开发（独立 QA：${enableQaReview ? "开启" : "关闭"}）`,
     userId: user.id,
   });
-
   await queueTaskChanged(client, [task.id]);
-  await publishTaskRunEvent(client, task.id, run.projectId, "QUEUED", statusText);
-  return { commandId: cmd.id, status: "QUEUED" };
+  if (run.workMode !== "BOT_LED") {
+    await publishTaskRunEvent(client, task.id, run.projectId, "QUEUED", statusText);
+  }
+  return { commandId, status: "QUEUED" };
 }
 
 // ── 3. 多 Bot 专项会诊 / 接力 ──
@@ -2668,11 +2669,15 @@ export async function handleTaskCommandComplete(
 
   // 0) BOT_LED handoff 完成：绑定 Orca Bot 工作项句柄，后续由 syncBotLedRuns 接管状态映射
   if (cmd.commandType === "task.bot_led_handoff") {
+    const cmdPayload = safeJsonObject(cmd.payloadJson) as Record<string, unknown> | null;
+    const commandRoundToken = typeof cmdPayload?.roundToken === "string" ? cmdPayload.roundToken : null;
+    const runRoundToken = checkpointRoundToken(safeJsonObject(run.checkpointJson));
+    if (commandRoundToken && commandRoundToken !== runRoundToken) return;
     const botItemUid = typeof rawResult.botItemUid === "string" && isSafeOrcaIdentifier(rawResult.botItemUid) ? rawResult.botItemUid : null;
     const botItemNumber = typeof rawResult.itemNumber === "number" && Number.isInteger(rawResult.itemNumber) ? rawResult.itemNumber : null;
     const botChatOrcaId = typeof rawResult.orcaSessionId === "string" && isSafeOrcaIdentifier(rawResult.orcaSessionId) ? rawResult.orcaSessionId : null;
-    await client.taskOrcaRun.update({
-      where: { id: run.id },
+    const claimed = await client.taskOrcaRun.updateMany({
+      where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, checkpointJson: run.checkpointJson },
       data: {
         botItemUid: botItemUid ?? run.botItemUid,
         botItemNumber: botItemNumber ?? run.botItemNumber,
@@ -2683,8 +2688,21 @@ export async function handleTaskCommandComplete(
         lastError: null,
       },
     });
+    if (claimed.count !== 1) return;
     await client.taskOrcaEvent.create({
-      data: { runId: run.id, kind: "status_note", title: BOT_LED_HANDOFF_EVENT_TITLE, bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null, payloadJson: JSON.stringify({ itemBotId: run.assignedBotId, hasPrivateItemDetail: true }), actorBotId: run.assignedBotId, actorBotName: run.assignedBot.name },
+      data: {
+        runId: run.id,
+        kind: "status_note",
+        title: BOT_LED_HANDOFF_EVENT_TITLE,
+        bodyMarkdown: botItemUid ? `Bot 工作项：${botItemUid}` : null,
+        payloadJson: JSON.stringify({
+          itemBotId: run.assignedBotId,
+          hasPrivateItemDetail: true,
+          ...(botItemUid ? { itemKey: botItemHistoryKey(run.assignedBotId, botItemUid) } : {}),
+        }),
+        actorBotId: run.assignedBotId,
+        actorBotName: run.assignedBot.name,
+      },
     });
     await publishTaskRunEvent(client, task.id, run.projectId, "PLANNING", "已交接给专职 Bot，正在规划/拆解任务");
     return;

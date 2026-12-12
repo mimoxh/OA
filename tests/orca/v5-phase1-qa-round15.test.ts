@@ -9,6 +9,7 @@ import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { syncActorRole } from "./actor-role";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import {
   BOT_LED_HANDOFF_EVENT_TITLE,
@@ -245,6 +246,11 @@ before(async () => {
   for (const key of ["owner", "member", "userB", "grantee"]) {
     ids[key] = (await db.user.create({ data: { email: `qa-r15-${key}-${suffix}@oa.test`, name: key, passwordHash: "x", roleId: role.id } })).id;
   }
+
+  await syncActorRole(db, ownerActor());
+  await syncActorRole(db, memberActor());
+  await syncActorRole(db, userBActor());
+  await syncActorRole(db, granteeActor());
 
   const node = await db.orcaBridgeNode.create({
     data: { name: "R15OwnerNode", tokenHash: `qa-r15-a-${suffix}`, tokenPrefix: `oa_qa_r15_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0", lastSyncedAt: new Date(), createdById: ids.owner },

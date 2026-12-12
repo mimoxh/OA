@@ -1,0 +1,109 @@
+/** Orca 研发运行轮次的共享判定与匿名化键（不依赖 next/*，不引用 task-loop / bot-led，避免循环依赖）。 */
+import { createHash } from "node:crypto";
+import type { DbClient } from "@/lib/db";
+import { OrcaPluginError } from "@/lib/orca/guard";
+
+export const DISPATCH_NOW_EVENT_TITLE_PREFIX = "已派单给专职 Bot「";
+export const DISPATCH_CONFIG_EVENT_TITLE_PREFIX = "已保存 Orca 研发配置";
+export const BOT_LED_HANDOFF_EVENT_TITLE = "BOT_LED 任务已交接专职 Bot";
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function botLedRoundMarker(roundToken: string): string {
+  return `OA-ROUND:${sha256Hex(roundToken).slice(0, 12)}`;
+}
+
+export function botItemHistoryKey(botId: string, uid: string): string {
+  return sha256Hex(`${botId}|${uid}`).slice(0, 32);
+}
+
+export type RunRoundSnapshot = {
+  id: string;
+  workMode: string;
+  assignedBotId: string;
+  status: string;
+  updatedAt: Date;
+  checkpointJson: string | null;
+};
+
+export function runRoundLockWhere(run: RunRoundSnapshot) {
+  return {
+    id: run.id,
+    workMode: run.workMode,
+    assignedBotId: run.assignedBotId,
+    status: run.status,
+    updatedAt: run.updatedAt,
+    checkpointJson: run.checkpointJson,
+  };
+}
+
+export function runRoundConflictError(): OrcaPluginError {
+  return new OrcaPluginError(409, "run_changed", "研发运行已变更（已中止、重派或状态变化），请刷新后重试");
+}
+
+export function staleBotAssignmentError(): OrcaPluginError {
+  return new OrcaPluginError(409, "stale_bot_assignment", "任务的专职 Bot 已变更，请刷新后重试");
+}
+
+export function assertRunRoundUnchanged(snapshot: RunRoundSnapshot, fresh: RunRoundSnapshot | null): void {
+  if (!fresh) throw runRoundConflictError();
+  if (fresh.workMode !== snapshot.workMode || fresh.assignedBotId !== snapshot.assignedBotId) throw staleBotAssignmentError();
+  if (
+    fresh.status !== snapshot.status
+    || fresh.updatedAt.getTime() !== snapshot.updatedAt.getTime()
+    || fresh.checkpointJson !== snapshot.checkpointJson
+  ) throw runRoundConflictError();
+}
+
+/** 当前轮次的起点：最近一次派单（开启新一轮）事件的时间；没有派单事件的历史运行返回 null。 */
+export async function loadRoundStartedAt(client: DbClient, runId: string): Promise<Date | null> {
+  const row = await client.taskOrcaEvent.findFirst({
+    where: {
+      runId,
+      kind: "status_note",
+      OR: [
+        { payloadJson: { contains: '"roundStart":true' } },
+        {
+          actorUserId: { not: null },
+          OR: [{ title: { startsWith: DISPATCH_NOW_EVENT_TITLE_PREFIX } }, { title: { startsWith: DISPATCH_CONFIG_EVENT_TITLE_PREFIX } }],
+        },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { createdAt: true },
+  });
+  return row?.createdAt ?? null;
+}
+
+/**
+ * 运行历史里已经使用过的工作项匿名键：既包含新一轮事件显式记录的 prevItemKey，
+ * 也包含本轮开始前旧事件上的 itemKey / legacy 交接正文反推出的历史键。
+ */
+export async function loadUsedBotItemKeys(client: DbClient, runId: string, roundStartedAt: Date | null): Promise<Set<string>> {
+  const rows = await client.taskOrcaEvent.findMany({
+    where: { runId, kind: "status_note" },
+    select: { title: true, bodyMarkdown: true, payloadJson: true, actorBotId: true, createdAt: true },
+  });
+  const used = new Set<string>();
+  for (const e of rows) {
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = e.payloadJson ? JSON.parse(e.payloadJson) as unknown : null;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+    if (typeof payload.prevItemKey === "string") used.add(payload.prevItemKey);
+    if (!roundStartedAt || e.createdAt >= roundStartedAt) continue;
+    if (typeof payload.itemKey === "string") used.add(payload.itemKey);
+    if (e.title === BOT_LED_HANDOFF_EVENT_TITLE) {
+      const match = /^Bot 工作项：(.+)$/.exec(e.bodyMarkdown ?? "");
+      const uid = match?.[1]?.trim();
+      const botId = e.actorBotId ?? (typeof payload.itemBotId === "string" ? payload.itemBotId : null);
+      if (uid && botId) used.add(botItemHistoryKey(botId, uid));
+    }
+  }
+  return used;
+}

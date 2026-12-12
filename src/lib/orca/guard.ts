@@ -4,6 +4,7 @@
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
 import { projectScopeWhere, type ScopeSubject } from "@/lib/auth/data-scope";
+import { collectUserRoles, mergeRoleAccess, USER_ACCESS_INCLUDE } from "@/lib/auth/access";
 import { canManageProject } from "@/lib/pms/access";
 import { canViewTask } from "@/lib/pms/task-access";
 import { hasPermission, isSuperAdminPermissions, type ModuleKey } from "@/lib/permissions";
@@ -81,6 +82,24 @@ export async function recordOrcaDeniedAudit(
   } catch {
     // 审计失败不覆盖原始拒绝异常
   }
+}
+
+
+/** 写事务内重新加载用户有效权限：绝不复用请求开始时的 permissions/dataScopes。 */
+export async function reloadFreshUserForTx(tx: DbClient, user: OrcaActor): Promise<OrcaActor> {
+  const row = await tx.user.findUnique({ where: { id: user.id }, include: USER_ACCESS_INCLUDE });
+  if (!row || !row.active || row.isBot) {
+    throw new OrcaPluginError(403, "forbidden", "账号已停用或不存在，无法执行该操作");
+  }
+  const access = mergeRoleAccess(collectUserRoles(row));
+  return {
+    ...user,
+    id: row.id,
+    name: row.name,
+    departmentId: row.departmentId,
+    permissions: access.permissions,
+    dataScopes: access.dataScopes,
+  };
 }
 
 export async function assertOrcaAdmin(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
