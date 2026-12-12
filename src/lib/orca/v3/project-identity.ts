@@ -5,7 +5,7 @@
  * 手工项目名（customName）是用户显式设置的，原样保留。
  */
 import type { DbClient } from "@/lib/db";
-import { isInternalHost, memberSafeRemoteKey, redactKnownHosts, remoteUrlHost } from "@/lib/orca/remotes";
+import { hostOfHostPort, isInternalHost, memberSafeRemoteKey, redactKnownHosts, remoteUrlHost } from "@/lib/orca/remotes";
 import { describeSetupRemotes } from "./canonical-remote";
 import { describeProjectMembers } from "./reconcile";
 import { loadStaleInstanceIds } from "./session-link";
@@ -105,7 +105,9 @@ export function collectInternalRemoteHosts(setups: readonly { remotesJson: strin
       if (host && isInternalHost(host)) out.add(host);
     }
     const native = /^git:([^/]+)\/.+/i.exec(s.orcaProjectId?.trim() ?? "")?.[1] ?? null;
-    if (native && isInternalHost(native)) out.add(native.toLowerCase());
+    // native key 的 host 段可能带端口或方括号；清单里统一放裸 host，文本脱敏按整 token 比对
+    const nativeHost = native ? hostOfHostPort(native.toLowerCase()) : null;
+    if (nativeHost && isInternalHost(nativeHost)) out.add(nativeHost);
   }
   return [...out];
 }

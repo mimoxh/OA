@@ -95,20 +95,26 @@ export function parseIpv6Literal(input: string): number[] | null {
   return explicit.flatMap((g) => [(g >> 8) & 255, g & 255]);
 }
 
-/** RFC1918 / 回环 / 链路本地 / CGNAT / 多播与保留段；文档示例段（192.0.2 等）仍按公网处理。 */
+/** RFC1918 / 回环 / 链路本地 / CGNAT / IETF 协议段 / 基准测试段 / 多播与保留段；文档示例段（192.0.2 等）仍按公网处理。 */
 export function isNonPublicIpv4(bytes: readonly number[]): boolean {
-  const [a, b] = bytes;
+  const [a, b, c] = bytes;
   return a === 0 || a === 10 || a === 127 || a >= 224
     || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168);
+    || (a === 192 && b === 168)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 198 && (b === 18 || b === 19));
 }
 
 const zeroRange = (bytes: readonly number[], start: number, end: number) => bytes.slice(start, end).every((b) => b === 0);
 const embeddedV4NonPublic = (bytes: readonly number[], start: number) => isNonPublicIpv4(bytes.slice(start, start + 4));
 
-/** IPv6 非公网：未指定 / 回环 / ULA / 链路本地 / site-local / 多播，以及各类内嵌 IPv4 按内嵌地址分类。 */
+/**
+ * IPv6 非公网：未指定 / 回环 / ULA / 链路本地 / site-local / 多播 / 本地用途 NAT64（RFC 8215 64:ff9b:1::/48 整段）/
+ * discard 与 dummy 前缀 / 基准测试 / ORCHID / SRv6 SID，以及各类内嵌 IPv4（mapped、compatible、SIIT、NAT64、6to4、Teredo、ISATAP）按内嵌地址分类。
+ * 文档示例段（2001:db8::/32、3fff::/20）与 IPv4 文档段同一口径，仍按公网处理。
+ */
 export function isNonPublicIpv6(bytes: readonly number[]): boolean {
   if (bytes.every((b) => b === 0)) return true;
   if (zeroRange(bytes, 0, 15) && bytes[15] === 1) return true;
@@ -122,12 +128,33 @@ export function isNonPublicIpv6(bytes: readonly number[]): boolean {
   if (zeroRange(bytes, 0, 12)) return embeddedV4NonPublic(bytes, 12);
   // SIIT ::ffff:0:0:0/96
   if (zeroRange(bytes, 0, 8) && bytes[8] === 0xff && bytes[9] === 0xff && bytes[10] === 0 && bytes[11] === 0) return embeddedV4NonPublic(bytes, 12);
-  // NAT64 64:ff9b::/96
-  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && zeroRange(bytes, 4, 12)) return embeddedV4NonPublic(bytes, 12);
+  const hextet = (i: number) => (bytes[i * 2] << 8) | bytes[i * 2 + 1];
+  const [h0, h1, h2, h3] = [hextet(0), hextet(1), hextet(2), hextet(3)];
+  if (h0 === 0x0064 && h1 === 0xff9b) {
+    // RFC 8215 本地用途 NAT64 64:ff9b:1::/48：整段只在本地网络内有意义
+    if (h2 === 0x0001) return true;
+    // 公用 NAT64 64:ff9b::/96 按内嵌 IPv4 分类
+    if (zeroRange(bytes, 4, 12)) return embeddedV4NonPublic(bytes, 12);
+  }
+  // discard-only 100::/64（RFC 6666）与 dummy 100:0:0:1::/64（RFC 9780）
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && (h3 === 0 || h3 === 1)) return true;
+  if (h0 === 0x2001) {
+    // Teredo 2001::/32：服务器 IPv4 在字节 4-7，客户端 IPv4 取反后在字节 12-15
+    if (h1 === 0) return embeddedV4NonPublic(bytes, 4) || isNonPublicIpv4(bytes.slice(12, 16).map((b) => b ^ 0xff));
+    // 基准测试 2001:2::/48（RFC 5180）与已废弃的 ORCHID 2001:10::/28（RFC 4843）
+    if ((h1 === 0x0002 && h2 === 0) || (h1 & 0xfff0) === 0x0010) return true;
+  }
   // 6to4 2002::/16，内嵌 IPv4 在字节 2-5
-  if (bytes[0] === 0x20 && bytes[1] === 0x02) return embeddedV4NonPublic(bytes, 2);
+  if (h0 === 0x2002) return embeddedV4NonPublic(bytes, 2);
+  // SRv6 SID 5f00::/16（RFC 9602）
+  if (h0 === 0x5f00) return true;
+  // ISATAP 接口标识 ::0:5efe:a.b.c.d / ::200:5efe:a.b.c.d
+  if ((bytes[8] & 0xfd) === 0 && bytes[9] === 0 && bytes[10] === 0x5e && bytes[11] === 0xfe) return embeddedV4NonPublic(bytes, 12);
   return false;
 }
+
+/** 以点分 IPv4 尾段书写的 IPv6（2001:db8::10.0.0.1）：尾段本身非公网时从严按非公网，文本里不留内网 IPv4。 */
+const nonPublicDottedTail = (text: string, bytes: readonly number[]) => text.includes(".") && isNonPublicIpv4(bytes.slice(12, 16));
 
 /** host（小写、不带方括号）是否按 IP 字面量处理；主机名里绝不会有冒号，IPv6 解析失败按非公网 fail-closed。 */
 export function classifyIpHost(host: string): "public" | "non_public" | "not_ip" {
@@ -136,7 +163,7 @@ export function classifyIpHost(host: string): "public" | "non_public" | "not_ip"
     if (input.includes("%")) return "non_public";
     const bytes = parseIpv6Literal(input);
     if (!bytes) return "non_public";
-    return isNonPublicIpv6(bytes) ? "non_public" : "public";
+    return isNonPublicIpv6(bytes) || nonPublicDottedTail(input, bytes) ? "non_public" : "public";
   }
   const withoutDot = input.endsWith(".") ? input.slice(0, -1) : input;
   const labels = withoutDot.split(".");
@@ -157,7 +184,7 @@ export function classifyIpHost(host: string): "public" | "non_public" | "not_ip"
 export function isNonPublicIpLiteralStrict(text: string): boolean {
   if (text.includes(":")) {
     const bytes = parseIpv6Literal(text.toLowerCase());
-    return !!bytes && isNonPublicIpv6(bytes);
+    return !!bytes && (isNonPublicIpv6(bytes) || nonPublicDottedTail(text, bytes));
   }
   const v4 = parseDottedDecimalQuad(text);
   return !!v4 && isNonPublicIpv4(v4);
