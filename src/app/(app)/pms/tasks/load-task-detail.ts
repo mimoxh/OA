@@ -11,7 +11,7 @@ import { hasAnyOrcaTaskPermission, hasOrcaAdmin, isOrcaPluginEnabled } from "@/l
 import { getTaskOrcaRun } from "@/lib/orca/task-loop";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenBotsForTaskHistory, redactBotIdentityText } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenBotsForTaskHistory, redactBotIdentityText, redactTaskActivityDetail } from "@/lib/orca/bot-identity";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
 const person = { select: { name: true, avatarColor: true } } as const;
@@ -46,11 +46,12 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
   ]);
 
   // 他人私有 Orca Bot（负责人 / 评论作者 / 动态里的名字）对无权查看者统一脱敏为通用占位。
-  // 动态只存名字，任务改派、Bot 卸载后仍要擦除：按任务全部历史（动态 / 评论文案、历史 run）收集，不依赖当前负责人或项目挂载。
+  // 只收集与本任务实际关联过的 Bot（当前 / 历史负责人、评论作者、研发运行与事件），改派、卸载后仍在；绝不拿无关 Bot 名去扫评论。
   const hiddenList = await loadHiddenBotsForTaskHistory(db, user, {
-    taskIds: [t.id, ...t.subtasks.map((s) => s.id)],
+    taskId: t.id,
+    subtaskIds: t.subtasks.map((s) => s.id),
     userIds: [t.assigneeId, ...t.subtasks.map((s) => s.assigneeId), ...comments.map((c) => c.authorId), ...activity.map((a) => a.userId)],
-    texts: [...comments.map((c) => c.content), ...activity.map((a) => a.detail)],
+    activity,
   });
   const hiddenUsers = new Map(hiddenList.filter((h) => h.virtualUserId).map((h) => [h.virtualUserId!, h]));
   const maskId = <T extends string | null>(id: T): T => (id && hiddenUsers.has(id) ? (HIDDEN_ORCA_ASSIGNEE_ID as T) : id);
@@ -142,7 +143,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       })),
       timeLogs: t.timeLogs.map((l) => ({ id: l.id, hours: l.hours, date: l.date, note: l.note, userId: l.userId, user: l.user })),
       comments: comments.map((c) => ({ id: c.id, content: redactBotIdentityText(c.content, hiddenList), createdAt: c.createdAt, authorId: maskId(c.authorId), author: maskPerson(c.authorId, c.author) })),
-      activity: activity.map((a) => ({ id: a.id, detail: a.detail ? redactBotIdentityText(a.detail, hiddenList) : a.detail, createdAt: a.createdAt, user: maskPerson(a.userId, a.user) })),
+      activity: activity.map((a) => ({ id: a.id, detail: a.detail ? redactTaskActivityDetail(a.detail, hiddenList) : a.detail, createdAt: a.createdAt, user: maskPerson(a.userId, a.user) })),
     },
     project: t.project,
     members,

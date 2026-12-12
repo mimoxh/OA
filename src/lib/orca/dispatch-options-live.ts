@@ -29,3 +29,21 @@ export function resolveDispatchBotId(options: ProjectOrcaDispatchOptionsDTO | nu
   if (picked && bots.some((b) => b.id === picked)) return picked;
   return (bots.find((b) => b.isPrimary) ?? bots[0])?.id ?? "";
 }
+
+/**
+ * 派单表单实际生效的闭环模式：BOT_LED 只在项目主责 Bot 仍是当前查看者可用的候选时成立；
+ * 主责 Bot 被撤权 / 卸载后自动降级为 WORKER_DIRECT，避免带着旧模式提交被服务端以 lead_bot_required 拒绝。
+ */
+export function resolveDispatchWorkMode(options: ProjectOrcaDispatchOptionsDTO | null, workMode: "BOT_LED" | "WORKER_DIRECT"): "BOT_LED" | "WORKER_DIRECT" {
+  if (workMode !== "BOT_LED") return "WORKER_DIRECT";
+  return options?.leadBotId && options.bots.some((b) => b.id === options.leadBotId) ? "BOT_LED" : "WORKER_DIRECT";
+}
+
+/**
+ * 派单表单是否保持渲染：有候选时渲染；曾经有过候选、因撤权变成空列表时仍保持挂载
+ * （表单内展示「暂无可用 Bot」空选项与禁用的提交按钮），不整块消失。
+ */
+export function shouldRenderDispatchForm(options: ProjectOrcaDispatchOptionsDTO | null, hadBots: boolean): boolean {
+  if (!options || !options.enabled || !options.bound || !options.canDispatch) return false;
+  return options.bots.length > 0 || hadBots;
+}

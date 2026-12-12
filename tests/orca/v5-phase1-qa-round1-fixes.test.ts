@@ -17,14 +17,14 @@ import { convertSessionToTask, replyOrcaBotItem, sendOrcaSessionMessage, submitB
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { exchangeBridgePairCode, issueBridgePairToken, revokeBridgeNode } from "@/lib/orca/bridge";
 import { dispatchTaskToOrca, getTaskOrcaRun, requestBotConsult, resumeOrcaRunStep, retryOrcaRun } from "@/lib/orca/task-loop";
-import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { ensureOrcaBotVirtualUser, getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
-import { keepSelectableBotId, removeRevokedBotFromDispatchOptions, resolveDispatchBotId } from "@/lib/orca/dispatch-options-live";
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees, redactBotIdentityText, redactTaskActivityDetail } from "@/lib/orca/bot-identity";
+import { keepSelectableBotId, removeRevokedBotFromDispatchOptions, resolveDispatchBotId, resolveDispatchWorkMode, shouldRenderDispatchForm } from "@/lib/orca/dispatch-options-live";
 import { queryRows } from "@/lib/base/server/service";
 import type { BaseContext } from "@/lib/base/server/source";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
@@ -421,6 +421,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     await db.taskOrcaRun.deleteMany({ where: { taskId } });
     await db.taskCollaborator.deleteMany({ where: { taskId } });
     await db.comment.deleteMany({ where: { targetType: "task", targetId: taskId } });
+    await db.orcaCommand.deleteMany({ where: { taskId } });
     await db.task.deleteMany({ where: { id: taskId } });
   }
 
@@ -941,8 +942,192 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     assert.match(formSrc, /const canSubmit = !!dBotId && !!config\.targetRepoId/);
     assert.match(formSrc, /if \(!canSubmit\) return;/);
     assert.match(formSrc, /disabled=\{!canSubmit\} onClick=\{submitDispatch\}/, "不可提交时按钮禁用，绝不出现启用按钮点击无请求");
-    assert.match(formSrc, /\{!dBotId && <option value="">请选择 Bot<\/option>\}/, "无选中 Bot 时渲染受控空选项");
+    assert.match(formSrc, /\{!dBotId && <option value="">暂无可用 Bot<\/option>\}/, "无选中 Bot 时渲染受控空选项");
     assert.equal(formSrc.includes("keepSelectableBotId"), false);
+  });
+
+  // ── Round 5：单字 Bot 名 / 无关评论零误伤；主责 Bot 撤权后的闭环模式与空候选表单 ──
+
+  /** 在所有者节点上再造一个私有 Bot（含虚拟用户），用完即删 */
+  async function createOwnerBot(name: string, roleTag = "general") {
+    const base = await db.orcaBot.findUniqueOrThrow({ where: { id: ids.botA } });
+    const key = `qa-r5-${Math.random().toString(36).slice(2, 10)}`;
+    const bot = await db.orcaBot.create({
+      data: { botKey: key, hostId: base.hostId, instanceId: base.instanceId, orcaBotId: key, name, agent: base.agent, roleTag, ownerUserId: ids.owner },
+    });
+    const vu = await ensureOrcaBotVirtualUser(db, bot);
+    return { id: bot.id, name, virtualUserId: vu.userId, userName: vu.name };
+  }
+  async function removeBot(bot: { id: string; virtualUserId: string }) {
+    await db.projectOrcaBot.deleteMany({ where: { botId: bot.id } });
+    await db.orcaBotGrant.deleteMany({ where: { botId: bot.id } });
+    await db.orcaBot.deleteMany({ where: { id: bot.id } });
+    await db.auditLog.deleteMany({ where: { userId: bot.virtualUserId } });
+    await db.user.deleteMany({ where: { id: bot.virtualUserId } });
+  }
+
+  it("R5-1 单字私有 Bot 名「岚」在共享会话标题与改派 + 卸载后的任务动态中零泄露；无关任务评论原样保留", async () => {
+    const owner = { ...ownerActor(), name: "owner" };
+    const viewer = (actor: OrcaActor) => ({ ...actor }) as unknown as CurrentUser;
+    const lan = await createOwnerBot("岚");
+    const dev = await createOwnerBot("开发");
+    const env = await createOwnerBot("环境");
+    const sessionBefore = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    try {
+      for (const b of [lan, dev, env]) await db.projectOrcaBot.create({ data: { projectId: ids.project, botId: b.id, isPrimary: false, createdById: ids.owner } });
+
+      // 改派 + 卸载：真实写路径产生「将任务指派给 Orca · 岚」动态
+      const task = await createProjectTask(ownerActor(), "QA R5 单字名历史脱敏");
+      await pms.updateTask(db, owner, task.id, { assigneeId: lan.virtualUserId });
+      await pms.updateTask(db, owner, task.id, { assigneeId: ids.member });
+      await db.projectOrcaBot.deleteMany({ where: { projectId: ids.project, botId: lan.id } });
+      const rawActivity = await db.auditLog.findMany({ where: { entityType: "task", entityId: task.id } });
+      assert.equal(rawActivity.some((a) => a.detail === `将任务指派给 ${lan.userName}`), true, "fixture：动态里存的是虚拟用户显示名");
+      assert.equal(lan.userName.includes("岚"), true);
+
+      // 留痕上线前的旧动态（没有结构化留痕）：按名称槽位整体相等兜底
+      const legacyTask = await createProjectTask(ownerActor(), "QA R5 旧动态兜底");
+      await db.auditLog.create({ data: { entityType: "task", entityId: legacyTask.id, action: "updated", detail: "将任务指派给 岚", userId: ids.owner } });
+      await db.auditLog.create({ data: { entityType: "task", entityId: legacyTask.id, action: "updated", detail: `将任务指派给 ${lan.userName}`, userId: ids.owner } });
+
+      // 无关任务：与任何 Bot 都没有关联，即使库里（且同项目挂载）有名为「开发」「环境」的私有 Bot
+      const plainTask = await createProjectTask(ownerActor(), "QA R5 无关任务");
+      await pms.updateTask(db, owner, plainTask.id, { assigneeId: ids.member });
+      await db.comment.create({ data: { targetType: "task", targetId: plainTask.id, authorId: ids.member, content: "开发环境已经准备好" } });
+      await db.comment.create({ data: { targetType: "task", targetId: plainTask.id, authorId: ids.member, content: "山岚很美，岚 也不错" } });
+
+      // 共享会话挂到单字名 Bot 上，标题留空走兜底标题
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { botId: lan.id, title: "", worktreeName: "岚", sharedProjectId: ids.project, sharedAt: new Date(), sharedById: ids.owner },
+      });
+
+      for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
+        const detail = await loadTaskDetail(viewer(actor), task.id);
+        assert.ok(detail, `${label} 仍可查看任务`);
+        assert.equal(detail.task.activity.some((a) => a.detail === "将任务指派给 Orca Bot"), true, `${label} 历史指派保留为占位`);
+        assert.equal(JSON.stringify(detail).includes("岚"), false, `${label} 改派 + 卸载后任务详情不得含单字 Bot 名`);
+        assert.equal(JSON.stringify(detail).includes(lan.virtualUserId), false);
+
+        const legacy = await loadTaskDetail(viewer(actor), legacyTask.id);
+        assert.equal(JSON.stringify(legacy).includes("岚"), false, `${label} 旧动态同样零泄露`);
+        assert.equal(legacy?.task.activity.filter((a) => a.detail === "将任务指派给 Orca Bot").length, 2);
+
+        const plain = await loadTaskDetail(viewer(actor), plainTask.id);
+        assert.deepEqual(plain?.task.comments.map((c) => c.content), ["开发环境已经准备好", "山岚很美，岚 也不错"], `${label} 无关任务评论 100% 原样保留`);
+
+        const list = await listV3Sessions(db, actor, {});
+        const row = list.items.find((s) => s.id === ids.sessionA);
+        assert.ok(row, `${label} 列表仍含共享会话`);
+        assert.equal(row.botId, null);
+        assert.equal(row.botName, null);
+        assert.equal(row.displayTitle.startsWith("Orca Bot · "), true, `${label} 兜底标题用通用占位`);
+        assert.equal(JSON.stringify(row).includes("岚"), false, `${label} 共享会话条目不得含单字 Bot 名`);
+        assert.equal(JSON.stringify(row).includes(lan.id), false);
+      }
+
+      const ownerDetail = await loadTaskDetail(viewer(ownerActor()), task.id);
+      assert.equal(ownerDetail?.task.activity.some((a) => a.detail === `将任务指派给 ${lan.userName}`), true, "所有者看到真实历史");
+      const ownerRow = (await listV3Sessions(db, ownerActor(), {})).items.find((s) => s.id === ids.sessionA);
+      assert.equal(ownerRow?.botName, "岚");
+      assert.equal(ownerRow?.displayTitle.startsWith("岚 · "), true);
+
+      // 纯函数：单字名只在独立成词时替换，任意长度的整体槽位都替换
+      const hidden = [{ botId: lan.id, name: "岚", virtualUserId: lan.virtualUserId, userName: lan.userName }];
+      assert.equal(redactBotIdentityText("交给 岚 处理，山岚不变", hidden), "交给 Orca Bot 处理，山岚不变");
+      assert.equal(redactBotIdentityText(`${lan.userName} 已提交方案`, hidden), "Orca Bot 已提交方案");
+      assert.equal(redactTaskActivityDetail("将任务指派给 岚", hidden), "将任务指派给 Orca Bot");
+      assert.equal(redactTaskActivityDetail("将任务指派给 山岚", hidden), "将任务指派给 山岚", "同字不同名的真人不受影响");
+    } finally {
+      await db.orcaSession.update({
+        where: { id: ids.sessionA },
+        data: { botId: sessionBefore.botId, title: sessionBefore.title, worktreeName: sessionBefore.worktreeName, sharedProjectId: sessionBefore.sharedProjectId, sharedAt: sessionBefore.sharedAt, sharedById: sessionBefore.sharedById },
+      });
+      for (const b of [lan, dev, env]) await removeBot(b);
+    }
+  });
+
+  it("R5-2 主责 Bot 撤权后闭环模式降级为 WORKER_DIRECT 并以剩余 Bot 派单入队；最后一个候选撤权后表单仍渲染且禁用提交", async () => {
+    const lead = await createOwnerBot("LeadBot", "coordinator");
+    const bindingBefore = await db.projectOrcaBinding.findUniqueOrThrow({ where: { id: ids.binding } });
+    const member = memberActor();
+    try {
+      await db.projectOrcaBot.create({ data: { projectId: ids.project, botId: lead.id, isPrimary: false, createdById: ids.owner } });
+      await db.projectOrcaBinding.update({ where: { id: ids.binding }, data: { leadBotId: lead.id, defaultWorkMode: "BOT_LED" } });
+      await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
+      await grantOrcaBot(db, ownerActor(), lead.id, ids.member);
+
+      const before = await getProjectOrcaDispatchOptions(db, member, ids.project);
+      assert.equal(before.leadBotId, lead.id);
+      assert.equal(resolveDispatchWorkMode(before, "BOT_LED"), "BOT_LED", "主责 Bot 可用时 BOT_LED 成立");
+      assert.equal(resolveDispatchBotId(before, lead.id), lead.id);
+
+      // A 撤销主责 Bot 授权：内存候选与服务端重拉一致
+      await revokeOrcaBotGrant(db, ownerActor(), lead.id, ids.member);
+      const inMemory = removeRevokedBotFromDispatchOptions(before, lead.id);
+      const refetched = await getProjectOrcaDispatchOptions(db, member, ids.project);
+      for (const [label, opts] of [["内存候选", inMemory], ["服务端重拉", refetched]] as const) {
+        assert.equal(resolveDispatchBotId(opts, lead.id), ids.botA, `${label}：选中态切到剩余授权 Bot`);
+        assert.equal(resolveDispatchWorkMode(opts, "BOT_LED"), "WORKER_DIRECT", `${label}：旧 BOT_LED 自动降级`);
+        assert.equal(resolveDispatchWorkMode(opts, "WORKER_DIRECT"), "WORKER_DIRECT");
+      }
+
+      // 表单按派生值提交：成功创建 run 并入队指令（不再 lead_bot_required）
+      const bot = await db.orcaBot.findUniqueOrThrow({ where: { id: ids.botA } });
+      const task = await createProjectTask(ownerActor(), "QA R5 主责撤权后直驱派单", bot.virtualUserId!);
+      await expectPluginError(
+        dispatchTaskToOrca(db, member, { taskId: task.id, hostSetupId: ids.setupA, assignedBotId: ids.botA, executionMode: "PLAN_FIRST", startNow: true, workMode: "BOT_LED" }),
+        400,
+        "lead_bot_required",
+      );
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: task.id } }), 0, "对照：带旧 BOT_LED 提交会被拒绝且无 run");
+      const dispatched = await dispatchTaskToOrca(db, member, {
+        taskId: task.id,
+        hostSetupId: ids.setupA,
+        assignedBotId: resolveDispatchBotId(refetched, lead.id),
+        executionMode: "PLAN_FIRST",
+        startNow: true,
+        workMode: resolveDispatchWorkMode(refetched, "BOT_LED"),
+      });
+      assert.ok(dispatched.runId);
+      assert.ok(dispatched.commandId, "指令已入队");
+      const run = await db.taskOrcaRun.findUniqueOrThrow({ where: { id: dispatched.runId } });
+      assert.equal(run.workMode, "WORKER_DIRECT");
+      assert.equal(run.assignedBotId, ids.botA);
+      assert.equal(await db.orcaCommand.count({ where: { id: dispatched.commandId! } }), 1);
+      await db.orcaCommand.deleteMany({ where: { taskId: task.id } });
+
+      // 撤销最后一个候选：表单保持渲染、选中为空、不可提交
+      await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
+      const empty = removeRevokedBotFromDispatchOptions(refetched, ids.botA);
+      assert.deepEqual(empty?.bots, []);
+      assert.deepEqual((await getProjectOrcaDispatchOptions(db, member, ids.project)).bots, []);
+      assert.equal(resolveDispatchBotId(empty, ids.botA), "");
+      assert.equal(shouldRenderDispatchForm(empty, true), true, "出现过候选后被撤权清空：表单保持挂载");
+      assert.equal(shouldRenderDispatchForm(empty, false), false, "从未有过候选：不渲染派单入口");
+      assert.equal(shouldRenderDispatchForm(refetched, false), true);
+      assert.equal(shouldRenderDispatchForm({ ...refetched, canDispatch: false }, true), false);
+      assert.equal(shouldRenderDispatchForm(null, true), false);
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId: { in: [ids.botA, lead.id] }, granteeUserId: ids.member } });
+      await db.projectOrcaBinding.update({ where: { id: ids.binding }, data: { leadBotId: bindingBefore.leadBotId, defaultWorkMode: bindingBefore.defaultWorkMode } });
+      await removeBot(lead);
+    }
+
+    const formSrc = readFileSync(new URL("../../src/components/orca/cockpit/dispatch-form.tsx", import.meta.url), "utf8");
+    assert.match(formSrc, /const config = \{ \.\.\.draftConfig, workMode: resolveDispatchWorkMode\(dispatchOptions, draftConfig\.workMode\) \}/, "提交与界面共用派生后的闭环模式");
+    assert.match(formSrc, /workMode: config\.workMode/);
+    assert.equal(/bots\.length\) return null/.test(formSrc), false, "候选为空时表单不再整块返回 null");
+    assert.match(formSrc, /<Select value=\{dBotId\} disabled=\{!dispatchOptions\.bots\.length\}/);
+    const cockpitSrc = readFileSync(new URL("../../src/components/orca/task-orca-cockpit.tsx", import.meta.url), "utf8");
+    assert.match(cockpitSrc, /const hasDispatchForm = shouldRenderDispatchForm\(dispatchOptions, hadDispatchBots\)/);
+    assert.match(cockpitSrc, /if \(hasDispatchBots && !hadDispatchBots\) setHadDispatchBots\(true\)/);
+    const barSrc = readFileSync(new URL("../../src/components/orca/task-orca-assign-bar.tsx", import.meta.url), "utf8");
+    assert.match(barSrc, /const value = \{ \.\.\.draftValue, workMode: resolveDispatchWorkMode\(options, draftValue\.workMode\) \}/);
+    for (const file of ["pms/task-dialog.tsx", "pms/task-center.tsx", "im/quick-task-dialog.tsx"]) {
+      const src = readFileSync(new URL(`../../src/components/${file}`, import.meta.url), "utf8");
+      assert.match(src, /workMode: resolveDispatchWorkMode\(orca(Dispatch)?Options, orcaConfig\.workMode\)/, `${file} 提交前同样降级闭环模式`);
+    }
   });
 });
 

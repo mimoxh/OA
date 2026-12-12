@@ -17,7 +17,7 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_ASSIGNEE_ID, TASK_ASSIGNEE_AUDIT, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -202,6 +202,7 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     },
   });
   await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: "创建了任务", userId: user.id });
+  if (t.assigneeId) await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: t.id, action: "changed", detail: taskAssigneeAuditDetail(null, t.assigneeId), userId: user.id });
   if (data.parentId) {
     await audit(client, { entityType: "task", entityId: data.parentId, action: "subtask", detail: `添加了子任务「${t.title}」`, userId: user.id });
   }
@@ -307,6 +308,8 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   if (patch.assigneeId !== undefined && patch.assigneeId !== before.assigneeId) {
     const u = patch.assigneeId ? await client.user.findUnique({ where: { id: patch.assigneeId } }) : null;
     changes.push(u ? `将任务指派给 ${u.name}` : "取消了指派");
+    // 结构化留痕负责人变更涉及的用户 id：动态文案只有名字，读取侧据此精确识别历史负责人（不进任务动态列表）
+    await audit(client, { entityType: TASK_ASSIGNEE_AUDIT, entityId: taskId, action: "changed", detail: taskAssigneeAuditDetail(before.assigneeId, u?.id ?? null), userId: user.id });
     if (u && u.id !== user.id) await notifyAssignee(client, user, before, u.id);
   }
   if (patch.startDate !== undefined && +(patch.startDate ?? 0) !== +(before.startDate ?? 0))

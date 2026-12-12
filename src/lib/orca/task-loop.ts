@@ -380,9 +380,9 @@ export async function getTaskOrcaRun(
   };
   // 私有 Bot 身份脱敏：任务可见不等于 Bot 可见。无权查看者（含超管 / 项目管理者）保留运行态、方案、分支 / PR 与拍板能力，
   // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id，也拿不到这些 Bot 的会话 id。
-  const mountedBots = await client.projectOrcaBot.findMany({ where: { projectId: run.projectId }, select: { botId: true } });
   const hiddenBots = await loadHiddenBotIdentities(client, user, {
-    botIds: [run.assignedBotId, ...run.events.map((e) => e.actorBotId), ...mountedBots.map((pb) => pb.botId)],
+    // 只收与本次运行实际关联的 Bot（负责 Bot、事件 / 会诊里的 Bot），不拿项目其它挂载 Bot 的名字去改写方案正文
+    botIds: [run.assignedBotId, ...run.events.map((e) => e.actorBotId)],
   });
   const hiddenBotIds = new Set(hiddenBots.map((h) => h.botId));
   let safeDto = dto;

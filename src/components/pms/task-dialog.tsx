@@ -27,6 +27,7 @@ import {
   type DraftAttachments,
   type PendingInlineImage,
 } from "./task-draft-attachments";
+import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 
 type Form = {
   title: string;
@@ -100,7 +101,7 @@ export function TaskDialog({
     const snapDraft = attachments;
     const snapInline = [...inlineImagesRef.current];
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null);
-    const snapOrcaConfig = { ...orcaConfig };
+    const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaDispatchOptions, orcaConfig.workMode) };
     const payload: TaskInput = {
       title: form.title,
       description: snapDesc || null,

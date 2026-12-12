@@ -13,7 +13,7 @@ import {
   type OrcaExecutionMode,
   type ProjectOrcaDispatchOptionsDTO,
 } from "@/lib/orca/types";
-import { removeRevokedBotFromDispatchOptions } from "@/lib/orca/dispatch-options-live";
+import { removeRevokedBotFromDispatchOptions, resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { Field, Input, Select } from "@/components/ui/input";
 
@@ -113,7 +113,7 @@ export function findOrcaBotByVirtualUserId(options: ProjectOrcaDispatchOptionsDT
 export function TaskOrcaConfigBar({
   options,
   assigneeId,
-  value,
+  value: draftValue,
   onChange,
   disabled,
 }: {
@@ -124,6 +124,8 @@ export function TaskOrcaConfigBar({
   disabled?: boolean;
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // 主责 Bot 不在可用候选里（被撤权 / 卸载）时，BOT_LED 一律按 WORKER_DIRECT 展示与回写
+  const value = { ...draftValue, workMode: resolveDispatchWorkMode(options, draftValue.workMode) };
 
   if (!options || !options.enabled || !options.bound || !options.canDispatch) return null;
   const bot = findOrcaBotByVirtualUserId(options, assigneeId);

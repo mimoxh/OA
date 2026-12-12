@@ -15,7 +15,7 @@ import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { useLiveOrcaDispatchOptions } from "@/components/orca/task-orca-assign-bar";
-import { keepSelectableBotId } from "@/lib/orca/dispatch-options-live";
+import { keepSelectableBotId, shouldRenderDispatchForm } from "@/lib/orca/dispatch-options-live";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
 import { HandoffDialog } from "@/components/orca/chat/handoff-dialog";
 import { SessionReader } from "@/components/orca/session-reader";
@@ -62,9 +62,11 @@ function TaskOrcaBotSection({
   onMutated: () => void;
 }) {
   const { run: execAction } = useAction();
-  const hasDispatchForm = Boolean(
-    dispatchOptions && dispatchOptions.enabled && dispatchOptions.bound && dispatchOptions.canDispatch && dispatchOptions.bots.length > 0,
-  );
+  // 派单栏出现过候选后，即使候选被实时撤权清空也保持表单挂载（空选项 + 禁用提交），不整块消失
+  const hasDispatchBots = shouldRenderDispatchForm(dispatchOptions, false);
+  const [hadDispatchBots, setHadDispatchBots] = useState(hasDispatchBots);
+  if (hasDispatchBots && !hadDispatchBots) setHadDispatchBots(true);
+  const hasDispatchForm = shouldRenderDispatchForm(dispatchOptions, hadDispatchBots);
 
   if (orcaLinks.length === 0 && !canHandoffToBot && !hasDispatchForm) {
     return null;

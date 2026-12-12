@@ -34,6 +34,7 @@ import {
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
 import { useTaskProjectCanManage } from "./task-project-picker";
 import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
+import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 
 export const taskPermalink = (taskId: string) => `/pms/tasks/${taskId}`;
 
@@ -204,7 +205,7 @@ export function NewTaskDialog({
     const snapInline = [...inlineImagesRef.current];
     const submitAssigneeId = assignLocked && !assigneeTouched ? null : form.assigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
-    const snapOrcaConfig = { ...orcaConfig };
+    const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
     run(
       () =>
         createTask(form.projectId, {

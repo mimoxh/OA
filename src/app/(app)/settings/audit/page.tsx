@@ -10,6 +10,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
+import { TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
 
 export const metadata = { title: "操作审计" };
 
@@ -34,7 +35,10 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
   const from = parseDay(fromStr, false);
   const to = parseDay(toStr, true);
 
+  // 负责人变更的结构化留痕只供任务详情脱敏使用（与「将任务指派给 …」动态一一对应），不在审计列表重复展示
+  const visible: Prisma.AuditLogWhereInput = { NOT: { entityType: TASK_ASSIGNEE_AUDIT } };
   const where: Prisma.AuditLogWhereInput = {
+    ...visible,
     ...(operator ? { userId: operator === "system" ? null : operator } : {}),
     ...(entityType ? { entityType } : {}),
     ...(action ? { action } : {}),
@@ -51,8 +55,8 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
       include: { user: { select: { id: true, name: true, avatarColor: true } } },
     }),
     db.auditLog.count({ where }),
-    db.auditLog.groupBy({ by: ["entityType"], _count: { _all: true }, orderBy: { entityType: "asc" } }),
-    db.auditLog.groupBy({ by: ["action"], where: entityType ? { entityType } : {}, _count: { _all: true }, orderBy: { action: "asc" } }),
+    db.auditLog.groupBy({ by: ["entityType"], where: visible, _count: { _all: true }, orderBy: { entityType: "asc" } }),
+    db.auditLog.groupBy({ by: ["action"], where: entityType ? { ...visible, entityType } : visible, _count: { _all: true }, orderBy: { action: "asc" } }),
     db.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
   const filtered = !!(operator || entityType || action || fromStr || toStr || q);

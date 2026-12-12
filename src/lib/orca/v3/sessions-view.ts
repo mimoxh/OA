@@ -5,7 +5,7 @@ import { mmddHm } from "@/lib/orca/v3/view-helpers";
 import { mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
-import { redactBotIdentityDeep, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, redactBotIdentityDeep, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -134,7 +134,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     const wtBranch = s.instanceId && s.worktreeKey ? branchByWt.get(`${s.instanceId}|${s.worktreeKey}`) ?? null : null;
     const needsFallbackTitle = !s.title.trim() || s.title === "未命名会话" || (titleCounts.get(s.title) ?? 0) > 1;
     const displayTitle = needsFallbackTitle
-      ? `${(botHidden ? null : s.bot?.name) ?? s.worktreeName ?? "会话"} · ${s.agent ?? "agent"} · ${mmddHm(s.lastActivityAt)}`
+      ? `${botHidden ? HIDDEN_ORCA_BOT_NAME : s.bot?.name ?? s.worktreeName ?? "会话"} · ${s.agent ?? "agent"} · ${mmddHm(s.lastActivityAt)}`
       : s.title;
     const item = s.dispatchId ? itemByDispatch.get(s.dispatchId) ?? null : null;
     return redactBotIdentityDeep(stripJsonHostPaths({

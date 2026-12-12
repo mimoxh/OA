@@ -36,6 +36,7 @@ import {
   taskDraftFromMessage,
 } from "./quick-task-model";
 import { useGroupMembers } from "./store";
+import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 
 type OpenArgs = { message?: MessageDTO | null; threadRootId?: string | null };
 type QuickTaskApi = { open: (args?: OpenArgs) => void };
@@ -223,7 +224,7 @@ function QuickTaskDialog({
     const snapInline = [...inlineImagesRef.current];
     const submitAssigneeId = assignLocked && !assigneeTouched ? null : effectiveAssigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
-    const snapOrcaConfig = { ...orcaConfig };
+    const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
     run(
       () =>
         createTaskFromMessage({
