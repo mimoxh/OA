@@ -26,6 +26,7 @@ import { sanitizeOrcaText } from "../redact";
 import { canSeeOaProject, canUseBot, cleanRequired, cleanText, resolveV3Access } from "./access";
 import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
+import { maskHiddenTaskAssignees } from "../bot-identity";
 
 export type OrcaTaskLinkSource = "composer" | "task_drawer" | "project_view" | "text_detect" | "run";
 
@@ -149,11 +150,12 @@ export async function buildTaskBriefContext(
           status: true,
           priority: true,
           projectId: true,
+          assigneeId: true,
           assignee: { select: { name: true } },
           project: { select: { id: true, code: true, name: true } },
         },
       });
-      const filtered = found.filter((t) => !t.projectId || canSeeOaProject(access, t.projectId));
+      const filtered = (await maskHiddenTaskAssignees(client, user, found)).filter((t) => !t.projectId || canSeeOaProject(access, t.projectId));
       const byId = new Map(filtered.map((t) => [t.id, t]));
       if (input.strictTaskIds !== false && byId.size !== uniqueIds.length) {
         throw new OrcaPluginError(404, "not_found", "部分任务不存在或无权访问");

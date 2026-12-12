@@ -6,6 +6,7 @@ import { Bot, Play } from "lucide-react";
 import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import { TaskOrcaConfigBar, defaultOrcaDraftConfig } from "@/components/orca/task-orca-assign-bar";
+import { keepSelectableBotId } from "@/lib/orca/dispatch-options-live";
 import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
@@ -24,7 +25,9 @@ export function CockpitDispatchForm({
   const { run: execAction, pending } = useAction();
   const primaryBot = dispatchOptions.bots.find((b) => b.isPrimary) ?? dispatchOptions.bots[0];
   const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [dBotId, setDBotId] = useState(primaryBot?.id ?? "");
+  const [pickedBotId, setDBotId] = useState(primaryBot?.id ?? "");
+  // 选中的 Bot 被撤权（不在候选里）时清空选中态，绝不带着已撤权 Bot 提交
+  const dBotId = keepSelectableBotId(dispatchOptions, pickedBotId, "");
   const [config, setConfig] = useState(() => defaultOrcaDraftConfig(dispatchOptions));
   const selectedBot = dispatchOptions.bots.find((b) => b.id === dBotId) ?? null;
 

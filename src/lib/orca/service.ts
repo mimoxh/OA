@@ -486,7 +486,11 @@ export async function listSessions(
   if (filters.scope === "shared") andClauses.push({ sharedProjectId: { not: null } });
   if (filters.scope === "private") andClauses.push({ sharedProjectId: null });
 
-  if (filters.botId) andClauses.push({ botId: filters.botId });
+  if (filters.botId) {
+    // 按无权 Bot 过滤视同无结果，不构成存在性探针
+    if (!access.scope.botIds.has(filters.botId)) return { items: [], total: 0 };
+    andClauses.push({ botId: filters.botId });
+  }
   if (filters.repoId) andClauses.push({ repoId: filters.repoId });
   if (filters.hostId) andClauses.push({ hostId: filters.hostId });
   if (filters.kind && ["bot_chat", "workspace_agent", "worker_dispatch"].includes(filters.kind)) {
@@ -525,7 +529,11 @@ export async function listSessions(
     client.orcaSession.count({ where }),
   ]);
 
-  return { items: rows.map(mapSessionSummary), total };
+  // 共享会话可见不等于其私有 Bot 可见：无权 Bot 的 id / 名称置空
+  return {
+    items: rows.map((s) => ({ ...mapSessionSummary(s), ...(s.botId && !access.scope.botIds.has(s.botId) ? { botId: null, botName: null } : {}) })),
+    total,
+  };
 }
 
 export async function getSessionDetail(
@@ -782,6 +790,8 @@ export async function getSessionDetail(
   return {
     ...mapSessionSummary(s),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
+    // 共享到项目的会话对项目成员可读，但其所属私有 Bot 的身份仅所有者 / 被授权人可见
+    ...(s.botId && !access.scope.botIds.has(s.botId) ? { botId: null, botName: null } : {}),
     entries: mappedEntries,
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,

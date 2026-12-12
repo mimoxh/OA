@@ -17,6 +17,7 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
+import { HIDDEN_ORCA_ASSIGNEE_ID } from "@/lib/orca/bot-identity";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -217,6 +218,11 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   if (!before) throw new Error("任务不存在");
   await assertEditTask(client, user, before);
   checkTaskExtras(input);
+  // 无权查看的 Orca Bot 负责人在读侧是统一占位 id；表单原样回传它等于「负责人未改动」
+  if (input.assigneeId === HIDDEN_ORCA_ASSIGNEE_ID) {
+    input = { ...input };
+    delete input.assigneeId;
+  }
   const data = parseInput(taskSchema.partial(), input);
   const patch = pickProvided(data, input);
   if (!before.projectId && ((patch.milestoneId !== undefined && patch.milestoneId !== null) || (patch.typeId !== undefined && patch.typeId !== null)))

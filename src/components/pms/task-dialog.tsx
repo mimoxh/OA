@@ -15,6 +15,7 @@ import {
   defaultOrcaDraftConfig,
   findOrcaBotByVirtualUserId,
   TaskOrcaConfigBar,
+  useLiveOrcaDispatchOptions,
   type OrcaDraftDispatchConfig,
 } from "@/components/orca/task-orca-assign-bar";
 import { TaskRichEditor } from "./task-rich-editor";
@@ -46,7 +47,7 @@ export function TaskDialog({
   milestones,
   types,
   defaultStatus = "TODO",
-  orcaDispatchOptions = null,
+  orcaDispatchOptions: initialOrcaDispatchOptions = null,
   canAssign = true,
   trigger,
 }: {
@@ -63,6 +64,7 @@ export function TaskDialog({
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  const orcaDispatchOptions = useLiveOrcaDispatchOptions(initialOrcaDispatchOptions);
   const blank: Form = { title: "", description: "", status: defaultStatus, priority: "MEDIUM", assigneeId: "", startDate: "", dueDate: "", estimateHours: "", milestoneId: "", typeId: types[0]?.id ?? "" };
   const [open, setOpen] = useState(false);
   const [committing, setCommitting] = useState(false);

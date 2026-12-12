@@ -28,7 +28,7 @@ export function BotLedPanel({ ctx }: { ctx: CockpitCtx }) {
     const r = await execAction(
       () =>
         replyTaskBotItemAction(taskId, {
-          botId: botLed.bot.id,
+          botId: botLed.bot.id || undefined,
           itemUid: item.uid,
           version: item.version,
           eventId: decision?.eventId ?? null,

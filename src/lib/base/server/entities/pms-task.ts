@@ -18,6 +18,7 @@ import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { listAccessibleOrcaVirtualUsersForBase } from "@/lib/orca/virtual-user";
+import { HIDDEN_ORCA_ASSIGNEE_ID, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
@@ -225,9 +226,16 @@ async function batchPerms(ctx: BaseContext, rows: TaskRow[]): Promise<Map<string
   return out;
 }
 
+/** 负责人是他人私有 Orca Bot 的行：无权查看者拿到统一占位 id，不含真实虚拟用户 id */
+async function maskHiddenAssignees<T extends { assigneeId: string | null }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
+  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.map((t) => t.assigneeId));
+  if (!hidden.size) return rows;
+  return rows.map((t) => (t.assigneeId && hidden.has(t.assigneeId) ? { ...t, assigneeId: HIDDEN_ORCA_ASSIGNEE_ID } : t));
+}
+
 async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], fields: FieldDefinition[]): Promise<RowDTO[]> {
   if (!ids.length) return [];
-  const rows = await ctx.client.task.findMany({ where: { id: { in: ids } }, include: ROW_INCLUDE });
+  const rows = await maskHiddenAssignees(ctx, await ctx.client.task.findMany({ where: { id: { in: ids } }, include: ROW_INCLUDE }));
   const byId = new Map(rows.map((t) => [t.id, t]));
   const perms = await batchPerms(ctx, rows);
 
@@ -459,14 +467,22 @@ export const pmsTaskAdapter: EntityAdapter = {
   loadRows: (ctx, tableRef, ids, fields) => loadRows(ctx, tableRef, ids, fields),
   loadSlim: async (ctx, where, cap) => {
     const rows = await ctx.client.task.findMany({ where: where as Where, include: ROW_INCLUDE, take: cap, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] });
-    return rows.map(slimRow);
+    return (await maskHiddenAssignees(ctx, rows)).map(slimRow);
   },
   groupCounts: async (ctx, where, fieldId) => {
     const column: Record<string, string> = { sys_status: "status", sys_priority: "priority", sys_assignee: "assigneeId", sys_project: "projectId", sys_milestone: "milestoneId" };
     const col = column[fieldId];
     if (!col) return null;
     const rows = (await ctx.client.task.groupBy({ by: [col], where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
-    return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+    if (fieldId !== "sys_assignee") return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+    // 他人私有 Orca Bot 负责人的分组键合并为统一占位，不外泄虚拟用户 id
+    const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.map((r) => r[col]));
+    const merged = new Map<string | null, number>();
+    for (const r of rows) {
+      const key = r[col] && hidden.has(r[col]) ? HIDDEN_ORCA_ASSIGNEE_ID : (r[col] ?? null);
+      merged.set(key, (merged.get(key) ?? 0) + r._count._all);
+    }
+    return [...merged].map(([key, count]) => ({ key, count }));
   },
   // 状态 / 优先级是枚举列（值域就是选项，非空）：按选项顺序分桶下推排序，2 万行也不走内存评估
   rankColumn: (field) => (field.id === "sys_status" || field.id === "sys_priority" ? (field.system?.key ?? null) : null),

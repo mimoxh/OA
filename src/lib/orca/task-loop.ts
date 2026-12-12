@@ -55,7 +55,8 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope } from "./ownership";
+import { canAccessOrcaBot, loadOwnershipScope } from "./ownership";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, redactBotIdentityDeep } from "./bot-identity";
 import {
   assertSafeGitBranchName,
   isSafeGitBranchName,
@@ -377,8 +378,46 @@ export async function getTaskOrcaRun(
     updatedAt: run.updatedAt.toISOString(),
     createdAt: run.createdAt.toISOString(),
   };
+  // 私有 Bot 身份脱敏：任务可见不等于 Bot 可见。无权查看者（含超管 / 项目管理者）保留运行态、方案、分支 / PR 与拍板能力，
+  // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id，也拿不到这些 Bot 的会话 id。
+  const mountedBots = await client.projectOrcaBot.findMany({ where: { projectId: run.projectId }, select: { botId: true } });
+  const hiddenBots = await loadHiddenBotIdentities(client, user, {
+    botIds: [run.assignedBotId, ...run.events.map((e) => e.actorBotId), ...mountedBots.map((pb) => pb.botId)],
+  });
+  const hiddenBotIds = new Set(hiddenBots.map((h) => h.botId));
+  let safeDto = dto;
+  if (hiddenBots.length) {
+    const assignedHidden = hiddenBotIds.has(run.assignedBotId);
+    const maskEvent = <E extends { actorBotId?: string | null; actorBotName: string | null; relatedSessionId: string | null }>(e: E, botId: string | null): E =>
+      botId && hiddenBotIds.has(botId) ? { ...e, ...("actorBotId" in e ? { actorBotId: null } : {}), actorBotName: HIDDEN_ORCA_BOT_NAME, relatedSessionId: null } : e;
+    const eventBotId = new Map(run.events.map((e) => [e.id, e.actorBotId]));
+    const safeEvents = dto.events.map((e) => maskEvent(e, e.actorBotId));
+    safeDto = redactBotIdentityDeep(
+      {
+        ...dto,
+        events: safeEvents,
+        consultations: safeEvents.filter((e) => e.kind === "bot_consult"),
+        planRevisions: dto.planRevisions.map((p) => {
+          const src = run.events.find((e) => e.kind === "plan_revision" && e.planVersion === p.version && e.createdAt.toISOString() === p.createdAt);
+          return maskEvent(p, src ? eventBotId.get(src.id) ?? null : null);
+        }),
+        ...(assignedHidden
+          ? {
+              assignedBotId: "",
+              assignedBot: { id: "", name: HIDDEN_ORCA_BOT_NAME, roleTag: normalizeBotRoleTag(null), specialty: null, virtualUserId: null },
+              botLed: dto.botLed ? { ...dto.botLed, bot: { id: "", name: HIDDEN_ORCA_BOT_NAME } } : dto.botLed,
+              planSessionId: null,
+              devSessionId: null,
+              qaSessionId: null,
+              recovery: dto.recovery ? { ...dto.recovery, canRetryStep: false } : dto.recovery,
+            }
+          : {}),
+      },
+      hiddenBots,
+    );
+  }
   // 纵深防御：成员侧整份任务研发 DTO（含方案 / 事件正文 / PR 链接）不输出任何内网 host / IP URL
-  return isAdminViewer ? dto : stripInternalHostsDeep(dto);
+  return isAdminViewer ? safeDto : stripInternalHostsDeep(safeDto);
 }
 
 // ── 1. 派单给 Orca 专职 Bot（创建 / 启动自动研发闭环） ──
@@ -1784,6 +1823,16 @@ export async function cancelOrcaRun(
   return { status: "CANCELED" };
 }
 
+/**
+ * 重试 / 单步恢复会重新驱动该 run 的负责 Bot：审批权只覆盖方案拍板与合并，不等于可操控他人私有 Bot。
+ * 非所有者且未获授权 → denied 审计 + 403（文案不含 Bot 身份）。
+ */
+async function assertCanDriveRunBot(client: DbClient, user: OrcaActor, run: { taskId: string; assignedBotId: string }, action: string) {
+  if (await canAccessOrcaBot(client, user, run.assignedBotId)) return;
+  await recordOrcaDeniedAudit(client, user, "orca_task_run", run.taskId, `越权拦截：无权使用该任务的负责 Orca Bot（${action}）`);
+  throw new OrcaPluginError(403, "forbidden", "你无权使用该任务的负责 Bot，无法重试或恢复研发流程");
+}
+
 /** 失败或已中止后一键重试（重新触发规划或开发） */
 export async function retryOrcaRun(
   client: DbClient,
@@ -1802,6 +1851,7 @@ export async function retryOrcaRun(
   if (!["FAILED", "CANCELED", "DRAFT"].includes(run.status)) {
     throw new OrcaPluginError(409, "invalid_state", "仅失败、已中止或待触发状态支持重试");
   }
+  await assertCanDriveRunBot(client, user, run, "retryOrcaRun");
 
   if (run.approvedAt && run.currentPlanVersion > 0) {
     const res = await approvePlanAndDevelop(client, user, taskId, {}, opts);
@@ -1840,6 +1890,7 @@ export async function resumeOrcaRunStep(
   if (!["FAILED", "CANCELED"].includes(run.status)) {
     throw new OrcaPluginError(409, "invalid_state", "仅失败或已中止状态支持单步恢复");
   }
+  await assertCanDriveRunBot(client, user, run, "resumeOrcaRunStep");
   const checkpoint = (safeJsonObject(run.checkpointJson) ?? null) as Record<string, unknown> | null;
   const failedStep = checkpoint && typeof checkpoint.failedStep === "string" ? checkpoint.failedStep : null;
 

@@ -13,6 +13,8 @@ import {
   type OrcaExecutionMode,
   type ProjectOrcaDispatchOptionsDTO,
 } from "@/lib/orca/types";
+import { removeRevokedBotFromDispatchOptions } from "@/lib/orca/dispatch-options-live";
+import { subscribeRealtime } from "@/components/realtime/provider";
 import { Field, Input, Select } from "@/components/ui/input";
 
 export type OrcaDraftDispatchConfig = {
@@ -25,6 +27,33 @@ export type OrcaDraftDispatchConfig = {
   workMode: "BOT_LED" | "WORKER_DIRECT";
   pushRemoteName: string | null;
 };
+
+/**
+ * 派单候选随撤权实时收敛：收到本人的 `orca.bot.revoked` 后立即从内存候选摘掉该 Bot，
+ * 并静默重拉一次 dispatch-options（无需刷新页面）。上游 options 引用变化时自动回到上游值。
+ */
+export function useLiveOrcaDispatchOptions(options: ProjectOrcaDispatchOptionsDTO | null): ProjectOrcaDispatchOptionsDTO | null {
+  const [live, setLive] = useState<{ source: ProjectOrcaDispatchOptionsDTO; data: ProjectOrcaDispatchOptionsDTO | null } | null>(null);
+
+  useEffect(() => {
+    if (!options) return;
+    return subscribeRealtime((ev) => {
+      if (ev.type !== "orca.bot.revoked" || typeof ev.botId !== "string") return;
+      const botId = ev.botId;
+      setLive((prev) => ({ source: options, data: removeRevokedBotFromDispatchOptions(prev && prev.source === options ? prev.data : options, botId) }));
+      fetch(`/api/orca/projects/${encodeURIComponent(options.projectId)}/dispatch-options`, { cache: "no-store" })
+        .then(async (r) => (r.ok ? ((await r.json()) as ProjectOrcaDispatchOptionsDTO) : null))
+        .then((d) => {
+          if (d) setLive({ source: options, data: removeRevokedBotFromDispatchOptions(d, botId) });
+        })
+        .catch(() => {
+          // 重拉失败时保留已摘除被撤权 Bot 的内存候选
+        });
+    });
+  }, [options]);
+
+  return live && live.source === options ? live.data : options;
+}
 
 export function useProjectOrcaDispatchOptions(
   projectId: string | null,
@@ -57,9 +86,9 @@ export function useProjectOrcaDispatchOptions(
     return () => ctrl.abort();
   }, [enabled, projectId, initialOptions]);
 
-  if (!enabled || !projectId) return null;
-  if (initialOptions && initialOptions.projectId === projectId) return initialOptions;
-  return loaded.projectId === projectId ? loaded.data : null;
+  const base =
+    !enabled || !projectId ? null : initialOptions && initialOptions.projectId === projectId ? initialOptions : loaded.projectId === projectId ? loaded.data : null;
+  return useLiveOrcaDispatchOptions(base);
 }
 
 export function defaultOrcaDraftConfig(options: ProjectOrcaDispatchOptionsDTO | null): OrcaDraftDispatchConfig {

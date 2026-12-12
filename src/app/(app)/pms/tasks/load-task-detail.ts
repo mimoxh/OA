@@ -11,6 +11,7 @@ import { hasAnyOrcaTaskPermission, hasOrcaAdmin, isOrcaPluginEnabled } from "@/l
 import { getTaskOrcaRun } from "@/lib/orca/task-loop";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactBotIdentityText } from "@/lib/orca/bot-identity";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
 const person = { select: { name: true, avatarColor: true } } as const;
@@ -43,6 +44,21 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
     resolveTaskSources(db, user, [t.id]),
     listTaskAttachments(db, user, t.id, { scope: "ATTACHMENT" }),
   ]);
+
+  // 他人私有 Orca Bot（负责人 / 评论作者 / 动态里的名字）对无权查看者统一脱敏为通用占位
+  const hiddenUsers = await loadHiddenOrcaVirtualUsers(db, user, [
+    t.assigneeId,
+    ...t.subtasks.map((s) => s.assigneeId),
+    ...comments.map((c) => c.authorId),
+    ...activity.map((a) => a.userId),
+    // 「将任务指派给 X」类动态只存名字：按项目已挂载 Bot 一并擦除
+    ...(t.projectId
+      ? (await db.projectOrcaBot.findMany({ where: { projectId: t.projectId }, select: { bot: { select: { virtualUser: { select: { userId: true } } } } } })).map((pb) => pb.bot.virtualUser?.userId)
+      : []),
+  ]);
+  const hiddenList = [...hiddenUsers.values()];
+  const maskId = <T extends string | null>(id: T): T => (id && hiddenUsers.has(id) ? (HIDDEN_ORCA_ASSIGNEE_ID as T) : id);
+  const maskPerson = <P extends { name: string; avatarColor: string } | null>(id: string | null, p: P): P => (p && id && hiddenUsers.has(id) ? ({ ...p, name: HIDDEN_ORCA_BOT_NAME } as P) : p);
 
   let members = people;
   let milestones: TaskDetailData["milestones"] = [];
@@ -104,7 +120,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       description: t.description,
       status: t.status,
       priority: t.priority,
-      assigneeId: t.assigneeId,
+      assigneeId: maskId(t.assigneeId),
       reporterId: t.reporterId,
       reporter: t.reporter,
       collaboratorIds: t.collaborators.map((c) => c.userId),
@@ -122,15 +138,15 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
         title: s.title,
         status: s.status,
         priority: s.priority,
-        assigneeId: s.assigneeId,
+        assigneeId: maskId(s.assigneeId),
         dueDate: s.dueDate,
         typeId: s.typeId,
         milestoneId: s.milestoneId,
-        assignee: s.assignee,
+        assignee: maskPerson(s.assigneeId, s.assignee),
       })),
       timeLogs: t.timeLogs.map((l) => ({ id: l.id, hours: l.hours, date: l.date, note: l.note, userId: l.userId, user: l.user })),
-      comments: comments.map((c) => ({ id: c.id, content: c.content, createdAt: c.createdAt, authorId: c.authorId, author: c.author })),
-      activity: activity.map((a) => ({ id: a.id, detail: a.detail, createdAt: a.createdAt, user: a.user })),
+      comments: comments.map((c) => ({ id: c.id, content: redactBotIdentityText(c.content, hiddenList), createdAt: c.createdAt, authorId: maskId(c.authorId), author: maskPerson(c.authorId, c.author) })),
+      activity: activity.map((a) => ({ id: a.id, detail: a.detail ? redactBotIdentityText(a.detail, hiddenList) : a.detail, createdAt: a.createdAt, user: maskPerson(a.userId, a.user) })),
     },
     project: t.project,
     members,

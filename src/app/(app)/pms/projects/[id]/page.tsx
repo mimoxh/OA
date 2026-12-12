@@ -1,3 +1,4 @@
+import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -100,6 +101,13 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     _count: { _all: true },
   });
 
+  // 负责人是他人私有 Orca Bot 时，无权查看者只拿到通用占位（不含 Bot 名称与虚拟用户 id）
+  const hiddenAssignees = await loadHiddenOrcaVirtualUsers(db, user, tasks.map((t) => t.assigneeId));
+  for (const t of tasks) {
+    if (!t.assigneeId || !hiddenAssignees.has(t.assigneeId)) continue;
+    t.assigneeId = HIDDEN_ORCA_ASSIGNEE_ID;
+    t.assignee = { name: HIDDEN_ORCA_BOT_NAME, avatarColor: t.assignee?.avatarColor ?? "" };
+  }
   const commentMap = new Map(commentCounts.map((c) => [c.targetId, c._count._all]));
   const top = tasks.filter((t) => !t.parentId);
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));

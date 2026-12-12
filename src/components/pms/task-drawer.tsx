@@ -71,6 +71,7 @@ import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { TaskAttachmentsPanel } from "./task-attachments-panel";
 import { TaskRichContent, TaskRichEditor } from "./task-rich-editor";
 import { TaskOrcaCockpit } from "@/components/orca/task-orca-cockpit";
+import { useLiveOrcaDispatchOptions } from "@/components/orca/task-orca-assign-bar";
 import type { DrawerTask, TaskDetailData } from "./task-detail-types";
 
 export type { DrawerTask, TaskDetailData } from "./task-detail-types";
@@ -236,9 +237,11 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   const projectTask = !!t.projectId;
   const save = (patch: TaskInput) => updateTask(t.id, patch);
 
-  const orcaBots = detail.orcaDispatchOptions?.enabled && detail.orcaDispatchOptions.bound ? detail.orcaDispatchOptions.bots : [];
+  // 负责人候选里的 Orca Bot 随撤权实时收敛
+  const orcaOptions = useLiveOrcaDispatchOptions(detail.orcaDispatchOptions ?? null);
+  const orcaBots = orcaOptions?.enabled && orcaOptions.bound ? orcaOptions.bots : [];
   const visibleOrcaBots = orcaBots.filter(
-    (b) => detail.orcaDispatchOptions?.canDispatch || t.assigneeId === b.virtualUserId,
+    (b) => orcaOptions?.canDispatch || t.assigneeId === b.virtualUserId,
   );
   const memberOptions = [
     ...members.map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
