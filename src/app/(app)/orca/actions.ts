@@ -21,7 +21,7 @@ import {
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
 import { assertCanApproveOrMergeOrcaTask, assertOrcaPluginEnabled, assertOrcaTaskAccess, OrcaPluginError } from "@/lib/orca/guard";
-import { grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
+import { assertOrcaItemBotAccess, grantOrcaBot, listOrcaBotGrants, revokeOrcaBotGrant } from "@/lib/orca/ownership";
 import {
   convertSessionToTask,
   replyOrcaBotItem,
@@ -215,6 +215,7 @@ export async function replyTaskBotItemAction(
       if (run && !run.botItemUid) throw new OrcaPluginError(409, "bot_item_not_bound", "BOT_LED 任务尚未关联 Bot 工作项");
       throw new OrcaPluginError(404, "run_not_found", "该任务尚未关联 Bot 工作项");
     }
+    await assertOrcaItemBotAccess(db, user, botId, `task_item_reply:${itemUid}`);
 
     let picks = input.picks;
     let note = input.note ?? input.answer;

@@ -3,6 +3,7 @@ import type { DbClient } from "@/lib/db";
 import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertCanApproveOrMergeOrcaTask, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaItemBotAccess } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
 import {
@@ -174,6 +175,8 @@ export async function bindBotItemToTask(
     select: { id: true, assignedBotId: true, workMode: true },
   });
   if (!run || run.workMode !== "BOT_LED") throw new OrcaPluginError(404, "not_found", "该任务没有 BOT_LED 研发运行");
+  // 绑定即探查 / 关联他人私有 Bot 的事项命名空间：先校验事项所属 Bot 的访问权
+  await assertOrcaItemBotAccess(client, user, run.assignedBotId, "task_bind_item");
   const item = await client.orcaBotItem.findUnique({
     where: { botId_uid: { botId: run.assignedBotId, uid: itemUid } },
     select: { uid: true },

@@ -33,6 +33,8 @@ async function boot() {
   const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date(Date.UTC(2026, 11, 8, 16)));
   const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
+  // 任务侧拍板 / botLed 事项可见性要求事项所属 Bot 的访问权：fixture 用户直接持有授权
+  await db.orcaBotGrant.create({ data: { botId: bot.id, granteeUserId: user.id, grantedById: user.id } });
   const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null } } });
   const repo = await db.orcaRepo.findUniqueOrThrow({ where: { id: setup.legacyRepoId! } });
   return { user, bot, repo };
@@ -207,6 +209,13 @@ describe("orca v3 bot-led sync", () => {
     await db.projectMember.create({ data: { projectId: x.project.id, userId: mgrDb.id, role: "owner" } });
     const item2 = await db.orcaBotItem.findUniqueOrThrow({ where: { id: item.id } });
     currentUser = makeRouteUser(mgrDb.id, ["orca:view", "pms:view"]);
+    // 项目管理员但无该 Bot 授权：统一 403 且不入队；授权后方可拍板
+    const beforeMgr = await db.orcaCommand.count();
+    const noGrant = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
+    assert.equal(noGrant.status, 403);
+    assert.equal((await noGrant.json()).code, "forbidden");
+    assert.equal(await db.orcaCommand.count(), beforeMgr, "无 Bot 授权不得入队");
+    await db.orcaBotGrant.create({ data: { botId: ctx.bot.id, granteeUserId: mgrDb.id, grantedById: ctx.user.id } });
     const ok2 = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
     assert.equal(ok2.status, 200);
 

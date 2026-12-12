@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { assertCanApproveOrMergeOrcaTask, orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
 import { readOrcaJsonBody, requireOrcaRouteUser } from "@/lib/orca/route-guard";
+import { assertOrcaItemBotAccess } from "@/lib/orca/ownership";
 import { submitBotItemDecision } from "@/lib/orca/session-chat";
 import { normalizeDecision } from "@/lib/orca/v3/decision";
 
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: st
       }
       throw new OrcaPluginError(404, "run_not_found", "该任务尚未关联 Bot 工作项");
     }
+    await assertOrcaItemBotAccess(db, user, botId, `task_item_reply:${itemUid}`);
 
     // 若调用方传入新格式 picks 直接转发；否则将旧 optionLabel/answer 归一成 picks/note
     let picks = v.picks;

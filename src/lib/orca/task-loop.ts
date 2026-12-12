@@ -55,7 +55,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { canAccessOrcaBot, loadOwnershipScope } from "./ownership";
+import { assertOrcaItemBotAccess, canAccessOrcaBot, loadOwnershipScope } from "./ownership";
 import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
@@ -228,6 +228,9 @@ export async function getTaskOrcaRun(
   let botLed: TaskOrcaRunDTO["botLed"] = null;
   let botLedItemQuestions: OrcaPlanQuestion[] | null = null;
   if (run.workMode === "BOT_LED" && run.botItemUid) {
+    // 事项属于它自己的 Bot：任务可见不等于 Bot 可见。无权查看者拿不到事项本体（uid / 标题 / 状态 / 拍板原文一律不出 DTO），
+    // 只保留 worker 运行态（标题也抹除）；questions 置空数组，绝不回退到 run 上持久化的旧问题
+    const itemBotVisible = !(await loadHiddenBotsById(client, user, [run.assignedBotId])).has(run.assignedBotId);
     const item = await client.orcaBotItem.findUnique({ where: { botId_uid: { botId: run.assignedBotId, uid: run.botItemUid } }, include: { links: { where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] } }, orderBy: { position: "asc" } } } });
     if (item) {
       const wRefs = item.links.map((l) => l.ref);
@@ -235,27 +238,37 @@ export async function getTaskOrcaRun(
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
       const wInsts = wInstIds.length ? await client.orcaInstance.findMany({ where: { id: { in: wInstIds } }, select: { id: true, name: true } }) : [];
       const wInstName = new Map(wInsts.map((i) => [i.id, i.name]));
-      const decision = normalizeDecision(item.questionJson);
-      const replyStates = await loadBotItemReplyStates(client, [
-        { botId: run.assignedBotId, uid: item.uid, eventId: decision?.eventId ?? null, hostOnline: execEffectiveInstId ? execOnline.get(execEffectiveInstId) ?? null : null },
-      ]);
-      botLedItemQuestions = botItemQuestions(item);
-      botLed = {
-        bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
-        item: {
-          uid: item.uid, number: item.number, title: sanitizeOrcaText(item.title), status: item.status,
-          statusKey: itemStatusKey(item.status), version: item.version,
-          decision,
-          replyState: replyStates.get(`${run.assignedBotId}|${item.uid}`) ?? null,
-          questions: decisionToLegacyQuestions(decision),
-        },
-        workers: wRows.map((w) => ({
-          dispatchId: w.dispatchId, title: sanitizeOrcaOptional(w.title), state: w.state, agent: w.agent ?? null,
-          executorInstanceName: w.executorInstanceId ? wInstName.get(w.executorInstanceId) ?? null : null,
-          crossMachine: !!(w.originInstanceId && w.executorInstanceId && w.originInstanceId !== w.executorInstanceId),
-          startedAt: w.startedAt?.toISOString() ?? null, settledAt: w.settledAt?.toISOString() ?? null,
-        })),
-      };
+      const workers = wRows.map((w) => ({
+        dispatchId: w.dispatchId, title: itemBotVisible ? sanitizeOrcaOptional(w.title) : null, state: w.state, agent: w.agent ?? null,
+        executorInstanceName: w.executorInstanceId ? wInstName.get(w.executorInstanceId) ?? null : null,
+        crossMachine: !!(w.originInstanceId && w.executorInstanceId && w.originInstanceId !== w.executorInstanceId),
+        startedAt: w.startedAt?.toISOString() ?? null, settledAt: w.settledAt?.toISOString() ?? null,
+      }));
+      if (itemBotVisible) {
+        const decision = normalizeDecision(item.questionJson);
+        const replyStates = await loadBotItemReplyStates(client, [
+          { botId: run.assignedBotId, uid: item.uid, eventId: decision?.eventId ?? null, hostOnline: execEffectiveInstId ? execOnline.get(execEffectiveInstId) ?? null : null },
+        ]);
+        botLedItemQuestions = botItemQuestions(item);
+        botLed = {
+          bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
+          item: {
+            uid: item.uid, number: item.number, title: sanitizeOrcaText(item.title), status: item.status,
+            statusKey: itemStatusKey(item.status), version: item.version,
+            decision,
+            replyState: replyStates.get(`${run.assignedBotId}|${item.uid}`) ?? null,
+            questions: decisionToLegacyQuestions(decision),
+          },
+          workers,
+        };
+      } else {
+        botLedItemQuestions = [];
+        botLed = {
+          bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
+          item: null,
+          workers,
+        };
+      }
     }
   }
 
@@ -1059,6 +1072,8 @@ export async function submitPlanFeedback(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "feedbackPlan");
+  // BOT_LED 的反馈最终写入事项所属 Bot：任务拍板权不代表 Bot 访问权，在任何写入 / 校验之前统一拦截
+  if (run.workMode === "BOT_LED") await assertOrcaItemBotAccess(client, user, run.assignedBotId, "task_plan_feedback");
   if (!["AWAITING_APPROVAL", "FAILED"].includes(run.status)) {
     throw new OrcaPluginError(409, "invalid_state", `当前状态为 ${run.status}，无法提交方案修订意见`);
   }
@@ -1165,6 +1180,8 @@ export async function approvePlanAndDevelop(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; status: OrcaRunStatus }> {
   const { task, run, binding } = await loadTaskAndRunForApproval(client, user, taskId, "approvePlan");
+  // BOT_LED 的拍板最终写入事项所属 Bot：任务拍板权不代表 Bot 访问权，在任何写入 / 校验之前统一拦截
+  if (run.workMode === "BOT_LED") await assertOrcaItemBotAccess(client, user, run.assignedBotId, "task_plan_approve");
   if (!["AWAITING_APPROVAL", "DRAFT", "FAILED", "CANCELED"].includes(run.status)) {
     throw new OrcaPluginError(409, "invalid_state", `当前状态为 ${run.status}，无法执行方案拍板`);
   }

@@ -136,6 +136,19 @@ export async function assertOrcaBotAccess(
   return { bot: { id: bot.id, ownerUserId: bot.ownerUserId ?? null }, isOwner: owned };
 }
 
+/** 任务侧拍板入口：事项所属 Bot 的访问权（所有者或 OrcaBotGrant）。无权 / Bot 不存在统一 403，不区分，记录拒绝审计 */
+export async function assertOrcaItemBotAccess(client: DbClient, user: OrcaActor, botId: string, action: string): Promise<void> {
+  const bot = await client.orcaBot.findUnique({
+    where: { id: botId },
+    select: { id: true, ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { where: { granteeUserId: user.id }, select: { id: true } } },
+  });
+  const owned = bot ? isBotOwner(bot, user) : false;
+  if (!bot || (!owned && bot.grants.length === 0)) {
+    await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：无权访问事项所属 Bot（${action}）`);
+    throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
+  }
+}
+
 /** Bot 所有权守卫：不可见 → 404；可见但非所有者 → 403 */
 export async function assertOrcaBotOwner(
   client: DbClient,

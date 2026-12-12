@@ -224,8 +224,8 @@ export async function loadLogicalProjectTasks(
               ? orcaBotChatHref(link.botId, { session: link.sessionId })
               : `/orca?tab=overview&session=${link.sessionId}`
             : null,
-        itemNumber: it?.number ?? null,
-        itemStatusKey: it ? itemStatusKey(it.status) : null,
+        itemNumber: linkBotUsable ? it?.number ?? null : null,
+        itemStatusKey: linkBotUsable && it ? itemStatusKey(it.status) : null,
       };
     } else if (run) {
       const it =
@@ -239,8 +239,8 @@ export async function loadLogicalProjectTasks(
         botName: runBotUsable ? cleanRequired(run.assignedBot.name) : null,
         sessionId: runBotUsable ? sid : null,
         sessionHref: runBotUsable ? (sid && run.assignedBotId ? orcaBotChatHref(run.assignedBotId, { session: sid }) : sid ? `/orca?tab=overview&session=${sid}` : null) : null,
-        itemNumber: it?.number ?? run.botItemNumber ?? null,
-        itemStatusKey: it ? itemStatusKey(it.status) : null,
+        itemNumber: runBotUsable ? it?.number ?? run.botItemNumber ?? null : null,
+        itemStatusKey: runBotUsable && it ? itemStatusKey(it.status) : null,
       };
     }
     return {

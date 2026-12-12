@@ -43,7 +43,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const access = await resolveV3Access(client, user);
   const allRows = await client.orcaBot.findMany({
     where: { AND: [accessibleBotWhere(user.id), filters.hostId ? { hostId: filters.hostId } : {}, filters.roleTag ? { roleTag: filters.roleTag } : {}] },
-    include: { host: { select: { name: true, online: true } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } }, grants: { select: { granteeUserId: true } }, virtualUser: { select: { userId: true } } },
+    include: { host: { select: { name: true, online: true, node: { select: { createdById: true } } } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } }, grants: { select: { granteeUserId: true } }, virtualUser: { select: { userId: true } } },
     orderBy: { name: "asc" },
   });
   // 所有者显示名（被授权人界面展示「由谁接入」）
@@ -132,8 +132,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       virtualUserId: b.virtualUser?.userId ?? b.virtualUserId ?? null,
       granteeCount: isOwner ? new Set(b.grants.map((g) => g.granteeUserId)).size : 0,
     };
-    // 被授权人：所有者形态剥去主机内部字段（botKey/orcaBotId/localPath/ports 等一律不出行）
-    return isOwner ? dto : (stripInternalHostsDeep(stripMemberSensitive(dto)) as typeof dto);
+    // 主机内部字段（botKey 内嵌 nodeId、orcaBotId 等）只给节点接入人：节点接入人拿到完整所有者形态；
+    // Bot 所有者不等于节点接入人时（ownerUserId 与节点创建人不同）同样剥去，与被授权人同形
+    const ownsHostNode = !!b.host?.node?.createdById && b.host.node.createdById === user.id;
+    return ownsHostNode ? dto : (stripInternalHostsDeep(stripMemberSensitive(dto)) as typeof dto);
   });
 }
 
@@ -182,6 +184,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
         chatKind: true,
         groupKey: true,
         lastActivityAt: true,
+        host: { select: { node: { select: { createdById: true } } } },
       },
     }),
   ]);
@@ -302,11 +305,12 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   const groupRows = includeClosedChats ? chatPartitions.allGroupRows : chatPartitions.openGroupRows;
   const topicRows = includeClosedChats ? chatPartitions.allTopics.slice(0, 100) : chatPartitions.openTopics.slice(0, 50);
 
-  const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string }>();
+  const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string; allOwnedByViewer: boolean }>();
   for (const s of groupRows) {
     const key = s.groupKey ?? s.orcaSessionId;
-    const cur = groupsByKey.get(key) ?? { groupKey: key, title: cleanRequired(s.title), members: [], lastActivityAt: s.lastActivityAt.toISOString() };
+    const cur = groupsByKey.get(key) ?? { groupKey: key, title: cleanRequired(s.title), members: [], lastActivityAt: s.lastActivityAt.toISOString(), allOwnedByViewer: true };
     cur.members.push({ sessionId: s.id, orcaSessionId: s.orcaSessionId, botName: cleanRequired(s.title) });
+    if (s.host?.node?.createdById !== user.id) cur.allOwnedByViewer = false;
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
@@ -342,8 +346,9 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     chats: {
       home: chatPartitions.home.map(chatRow),
       topics: topicRows.map(chatRow),
-      // 被授权人不是节点接入人：分组键换成不可逆短哈希，不带出 installationId
-      groups: [...groupsByKey.values()].map((g) => (isOwner || !g.groupKey.includes(":group:") ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
+      // 分组键带着外部 installationId：只有当组内每个成员会话所在主机都属于当前查看者节点时才原样返回，
+      // 否则（含 Bot 所有者但主机是他人的情况）一律换成不可逆短哈希；内部归组仍用原始键，分组保持完整
+      groups: [...groupsByKey.values()].map(({ allOwnedByViewer, ...g }) => (allOwnedByViewer || !g.groupKey.includes(":group:") ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
       closedTopicCount: chatPartitions.closedTopicCount,
       inactiveTopicCount: chatPartitions.inactiveTopicCount,
       archivedTopicCount: chatPartitions.archivedTopicCount,
@@ -363,6 +368,11 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     isOwner,
     virtualUserId: b.virtualUserId ?? null,
   };
-  // 被授权人：剥去主机内部字段与 Bot 内部键；automations 已在查询期剔除
-  return isOwner ? detail : (stripInternalHostsDeep(stripMemberSensitive(detail)) as typeof detail);
+  // 主机内部字段（botKey 内嵌 nodeId、orcaBotId、localPath 等）只给节点接入人：Bot 所有者不等于节点接入人，
+  // ownerUserId 与节点创建人不同的共享场景下，Bot 所有者拿到的也是剥离后的成员形态
+  const hostNodeOwnerId = b.hostId
+    ? (await client.orcaHost.findUnique({ where: { id: b.hostId }, select: { node: { select: { createdById: true } } } }))?.node?.createdById ?? null
+    : null;
+  const ownsHostNode = !!hostNodeOwnerId && hostNodeOwnerId === user.id;
+  return isOwner && ownsHostNode ? detail : (stripInternalHostsDeep(stripMemberSensitive(detail)) as typeof detail);
 }

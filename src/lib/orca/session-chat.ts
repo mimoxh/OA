@@ -48,7 +48,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotAccess, canAccessOrcaBot } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess } from "./ownership";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -331,7 +331,7 @@ export type SubmitBotItemDecisionInput = {
 
 export type SubmitBotItemDecisionResult = {
   commandId: string;
-  /** 任务入口的拍板人未必有权访问该 Bot：无权时 botId / sessionId 一律为 null */
+  /** 统一入口两条路径均已校验 Bot 访问权：有权时回传 Bot id */
   botId: string | null;
   itemUid: string;
   itemNumber: number | null;
@@ -343,7 +343,7 @@ export type SubmitBotItemDecisionResult = {
 
 /**
  * 统一拍板提交入口（管理员入口与任务入口共用）：
- * 1. 鉴权（admin → assertOrcaAdmin；task → assertOrcaTaskAccess + assertCanApproveOrMergeOrcaTask + 关联校验）；
+ * 1. 鉴权（admin → assertOrcaBotAccess；task → assertOrcaTaskAccess + assertCanApproveOrMergeOrcaTask + assertOrcaItemBotAccess（先于一切 Bot / 事项查询，无权统一 403）+ 关联校验）；
  * 2. 校验事项处于 needs_you、version 乐观锁、eventId 未变更；
  * 3. 精确校验每个选中 label 属于当前子问题选项且尊重单选/多选；
  * 4. 校验目标节点 Bridge 版本 ≥ 3.3.0（低版本返 409 bridge_upgrade_required）；
@@ -368,6 +368,7 @@ export async function submitBotItemDecision(
     });
     if (!task) throw new OrcaPluginError(404, "not_found", "任务不存在");
     await assertCanApproveOrMergeOrcaTask(client, user, task, "bot_item_reply");
+    await assertOrcaItemBotAccess(client, user, input.botId, `task_item_reply:${input.itemUid}`);
     taskProjectId = task.projectId;
   }
 
@@ -522,14 +523,12 @@ export async function submitBotItemDecision(
     await publishSessionUpdated(client, ownerSession.id, ownerSession.state, ownerSession.sharedProjectId);
   }
 
-  // 任务入口按任务角色放行拍板，不代表拍板人有权看到 Bot：响应里不回传无权 Bot / 其会话的标识
-  const botVisible = input.via.kind === "admin" || (await canAccessOrcaBot(client, user, bot.id));
   return {
     commandId: cmd.id,
-    botId: botVisible ? bot.id : null,
+    botId: bot.id,
     itemUid: item.uid,
     itemNumber: item.number,
-    sessionId: botVisible ? ownerSession?.id ?? null : null,
+    sessionId: ownerSession?.id ?? null,
     queued: true,
     hostOffline: enriched.hostOffline,
     message: enriched.message,

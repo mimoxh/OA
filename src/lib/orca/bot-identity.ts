@@ -484,15 +484,19 @@ const WORD_CHAR = /[\p{L}\p{N}]/u;
 const URL_CHARS = "A-Za-z0-9\\-._~:/?#@$&+=%";
 /**
  * 非 strict 脱敏要跳过的 URL 片段：
- * - authority 可以是 IPv6 字面量（`http://[2001:db8::1]:8080/x`），方括号只在这里合法；
- * - 英文逗号只有后面还接着 URL 字符才算 URL 的一部分（`/v1/a,b/items`）。逗号后紧跟某个待脱敏名称、且名称之后不再是
- *   URL 的延续（`https://example.com/a,SecretBot` 后面是结尾 / 空白 / 标点）时，逗号是句子里的分隔符，URL 到逗号前为止；
- *   名称之后还有路径延续（`/v1/foo,SecretBot/bar`、`,SecretBot.json`）则仍是 URL。
+ * - authority 可带 userinfo（`http://user:pass@host/x`），也可以是 IPv6 字面量（`http://[2001:db8::1]:8080/x`），方括号只在这里合法；
+ * - 英文逗号只有后面还接着 URL 字符才算 URL 的一部分（`/v1/a,b/items`）。逗号后紧跟「一个或多个逗号相连的待脱敏名称」、且最后
+ *   一个名称之后不再是 URL 的延续（`https://example.com/a,SecretBot` 后面是结尾 / 空白 / 标点）时，逗号是句子里的分隔符，URL 到
+ *   逗号前为止；名称之后还有路径延续（`/v1/foo,SecretBot/bar`、`,SecretBot.json`）则仍是 URL。
  */
 function urlSource(names: readonly string[]): string {
-  const sentenceComma = names.length ? `(?!(?:${names.map(escapeRegExp).join("|")})(?![.:~\\-]*[A-Za-z0-9_/?#&=%@+$]))` : "";
+  const alt = names.map(escapeRegExp).join("|");
+  // 逗号后是「一个或多个待脱敏名称（逗号相连）」且其后不再有 URL 延续 → 句子里的逗号，URL 到逗号前为止
+  const sentenceComma = names.length ? `(?!(?:${alt})(?:,(?:${alt}))*(?![.:~\\-]*[A-Za-z0-9_/?#&=%@+$]|,[${URL_CHARS}]))` : "";
   const rest = `(?:[${URL_CHARS}]|,${sentenceComma}(?=[${URL_CHARS}]))`;
-  return `https?:\\/\\/(?:\\[[0-9A-Fa-f:.]+\\]${rest}*|${rest}+)`;
+  // authority 可带 userinfo（`user[:pass]@`）；userinfo 后不跟主机时（`http://user@ 正文`）URL 到 @ 为止
+  const userinfo = `(?:[A-Za-z0-9\\-._~%$&+=:]+@)?`;
+  return `https?:\\/\\/(?:${userinfo}\\[[0-9A-Fa-f:.]+\\]${rest}*|${rest}+)`;
 }
 
 /**
@@ -500,7 +504,8 @@ function urlSource(names: readonly string[]): string {
  * 非 strict 下 URL（`http(s)://` 起、只含合法 ASCII URL 字符的片段）不改写，ASCII 名称两侧紧贴英文字母 / 数字 / 下划线时视为别的词，不替换。
  * - 默认：单字名称（如「岚」）只在独立成词时替换（前后不是文字 / 数字），避免把「山岚」这类普通词改坏；
  * - strict：用于「这段内容本身就属于该 Bot」的出口（它自己的会话标题 / 摘要）。名称紧贴中文也替换
- *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字仍只按独立成词处理。
+ *   （「岚研发会话」→「Orca Bot 研发会话」），并在占位与相邻文字之间补空格；单个 ASCII 字母 / 数字只按 ASCII 词界处理——
+ *   紧贴中文 / 标点也替换（「由X发起」→「由 Orca Bot 发起」），但不在 Next / x1 / a_x 这类词内部命中，且不出现在 URL 内部。
  */
 export function redactBotIdentityText(text: string, hidden: readonly HiddenBotIdentity[], opts: { strict?: boolean } = {}): string {
   if (!hidden.length || !text) return text;
@@ -513,23 +518,38 @@ export function redactBotIdentityText(text: string, hidden: readonly HiddenBotId
   const names = [...new Set(hidden.flatMap(identityNames))].sort((a, b) => b.length - a.length);
   if (!names.length) return out;
   // ASCII 字母 / 数字开头（结尾）的名称，该侧不得紧贴 [A-Za-z0-9_]（不论大小写是否一致）：Bot「mimo」不改「mimoxh」。
-  // strict 下只对单个 ASCII 字符这样处理，其余名称紧贴文字也替换
-  const pattern = names
-    .map((name) => {
-      const single = [...name].length < 2;
-      const body = escapeRegExp(name);
-      if (single && (!opts.strict || /^[\x00-\x7f]$/.test(name))) return `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`;
-      if (opts.strict) return body;
-      return `${/^[A-Za-z0-9_]/.test(name) ? "(?<![A-Za-z0-9_])" : ""}${body}${/[A-Za-z0-9_]$/.test(name) ? "(?![A-Za-z0-9_])" : ""}`;
-    })
-    .join("|");
+  // strict 下单个 ASCII 字母 / 数字只按 ASCII 词界处理（紧贴中文 / 标点也替换，但绝不在 Next / x1 / a_x 这类词内部命中），
+  // 其余名称紧贴文字也替换
+  const singleAsciiAlnum = (name: string) => /^[A-Za-z0-9]$/.test(name);
+  const buildPattern = (list: readonly string[]) =>
+    list
+      .map((name) => {
+        const single = [...name].length < 2;
+        const body = escapeRegExp(name);
+        if (single && opts.strict && singleAsciiAlnum(name)) return `(?<![A-Za-z0-9_])${body}(?![A-Za-z0-9_])`;
+        if (single && (!opts.strict || /^[\x00-\x7f]$/.test(name))) return `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`;
+        if (opts.strict) return body;
+        return `${/^[A-Za-z0-9_]/.test(name) ? "(?<![A-Za-z0-9_])" : ""}${body}${/[A-Za-z0-9_]$/.test(name) ? "(?![A-Za-z0-9_])" : ""}`;
+      })
+      .join("|");
+  const pattern = buildPattern(names);
   const replaced = (m: string, offset: number, whole: string) => {
     if (!opts.strict) return HIDDEN_ORCA_BOT_NAME;
     const prev = whole.slice(0, offset).at(-1) ?? "";
     const next = whole.slice(offset + m.length)[0] ?? "";
     return `${WORD_CHAR.test(prev) ? " " : ""}${HIDDEN_ORCA_BOT_NAME}${WORD_CHAR.test(next) ? " " : ""}`;
   };
-  if (opts.strict) return out.replace(new RegExp(pattern, "giu"), replaced);
+  if (opts.strict) {
+    // 单个 ASCII 字母 / 数字的名称在 URL 里绝不替换（`https://example.com/x/y?z=1` 原样保留）；
+    // 更长名称保持 strict 语义，URL 内部也替换。无单 ASCII 名称时路径与之前完全一致
+    if (!names.some(singleAsciiAlnum)) return out.replace(new RegExp(pattern, "giu"), replaced);
+    const innerNames = names.filter((n) => !singleAsciiAlnum(n));
+    const innerPattern = innerNames.length ? buildPattern(innerNames) : null;
+    return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => {
+      if (url) return innerPattern ? m.replace(new RegExp(innerPattern, "giu"), (im: string, ioff: number, iwhole: string) => replaced(im, ioff, iwhole)) : m;
+      return replaced(m, offset, whole);
+    });
+  }
   // 非 strict：URL 片段原样保留（Bot id 已在上面抹除），只改写 URL 之外的文字。单趟匹配「URL | 名称」，URL 在前先被吃掉
   return out.replace(new RegExp(`(${urlSource(names)})|${pattern}`, "giu"), (m: string, url: string | undefined, offset: number, whole: string) => (url ? m : replaced(m, offset, whole)));
 }

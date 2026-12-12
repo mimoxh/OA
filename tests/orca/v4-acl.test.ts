@@ -520,6 +520,11 @@ describe("v4 权限与安全隔离回归（P1~P6, D14, T6）", () => {
       "普通项目成员无权通过任务入口拍板",
     );
 
+    // 任务侧拍板还要求事项所属 Bot 的访问权：给创建人与项目管理员授权
+    for (const u of [taskReporter, projectOwner]) {
+      await db.orcaBotGrant.create({ data: { botId, granteeUserId: u.id, grantedById: superAdmin.id } });
+    }
+
     // 2. 任务创建人 → 成功入队
     const repRes = await submitBotItemDecision(db, taskReporter, {
       botId,
