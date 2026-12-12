@@ -2,7 +2,7 @@ import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin, isPmsAppEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { canSeeSessionProjection, resolveOrcaScope, type OrcaScope } from "@/lib/orca/ownership";
-import { loadHiddenSessionWorkerDispatchIds } from "@/lib/orca/v3/session-link";
+import { isSameSourceSessionRow, loadHiddenSessionWorkerDispatchIds, loadInstanceNodeIds } from "@/lib/orca/v3/session-link";
 import { stripHostPaths } from "@/lib/orca/redact";
 
 /**
@@ -108,8 +108,15 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   if (!projectIds.size) return visibleRows.filter((w) => ownsVisibleWorker(w));
   // TaskOrcaRun.plan/dev/qaSessionId 存的是 OA OrcaSession.id 主键：先把 worker 的 orcaSessionId 解析成行 id 再比对。
   const workerSessionRows = workerSessionOrcaIds.length
-    ? await client.orcaSession.findMany({ where: { orcaSessionId: { in: workerSessionOrcaIds } }, select: { id: true, orcaSessionId: true, sharedProjectId: true } })
+    ? await client.orcaSession.findMany({
+        where: { orcaSessionId: { in: workerSessionOrcaIds } },
+        select: { id: true, orcaSessionId: true, sharedProjectId: true, instanceId: true, host: { select: { nodeId: true } } },
+      })
     : [];
+  const workerNodeByInstance = await loadInstanceNodeIds(client, rows.flatMap((w) => [w.executorInstanceId, w.originInstanceId, w.instanceId]));
+  const sameSourceSessionRows = (w: T) => workerSessionRows.filter((row) =>
+    row.orcaSessionId === w.orcaSessionId
+    && [w.executorInstanceId, w.originInstanceId, w.instanceId].some((instanceId) => !!instanceId && isSameSourceSessionRow(row, instanceId, workerNodeByInstance)));
   const sessionRowIds = workerSessionRows.map((s) => s.id);
   const [setups, linkedRuns] = await Promise.all([
     client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) } }, select: { id: true, projectId: true } }),
@@ -123,13 +130,13 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
   const setupOk = new Set(setups.filter((s) => s.projectId && orcaProjectIds.has(s.projectId)).map((s) => s.id));
   const dispatchOk = new Set(linkedRuns.map((r) => r.remoteDispatchId).filter((x): x is string => !!x));
   const runSessionRowIds = new Set(linkedRuns.flatMap((r) => [r.devSessionId, r.qaSessionId, r.planSessionId]).filter((x): x is string => !!x));
-  const runSessionOk = new Set(workerSessionRows.filter((s) => runSessionRowIds.has(s.id)).map((s) => s.orcaSessionId));
-  const sharedSessionOk = new Set(workerSessionRows.filter((s) => s.sharedProjectId && projectIds.has(s.sharedProjectId)).map((s) => s.orcaSessionId));
   return visibleRows.filter((w) => {
     if (ownsVisibleWorker(w)) return true;
-    const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || (w.orcaSessionId && runSessionOk.has(w.orcaSessionId))));
-    const shared = !!(w.orcaSessionId && sharedSessionOk.has(w.orcaSessionId));
-    return setupLinked || shared;
+    const sourceRows = sameSourceSessionRows(w);
+    const runSessionOk = sourceRows.some((row) => runSessionRowIds.has(row.id));
+    const sharedSessionOk = sourceRows.some((row) => !!row.sharedProjectId && projectIds.has(row.sharedProjectId));
+    const setupLinked = !!(w.hostSetupId && setupOk.has(w.hostSetupId) && (dispatchOk.has(w.dispatchId) || runSessionOk));
+    return setupLinked || sharedSessionOk;
   });
 }
 

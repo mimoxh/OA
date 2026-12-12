@@ -165,7 +165,7 @@ export async function loadLogicalProjectTasks(
     client,
     [
       ...links.map((l) => l.sessionId),
-      ...runs.flatMap((r) => [r.sourceSessionId, r.planSessionId, r.devSessionId]),
+      ...runs.flatMap((r) => [r.sourceSessionId, r.planSessionId, r.devSessionId, r.qaSessionId]),
     ],
     { userId: user.id, sharedProjectIds: access.projectIds },
   );
@@ -240,7 +240,7 @@ export async function loadLogicalProjectTasks(
         (run.botItemUid ? itemByBotUid.get(`${run.assignedBotId}|${run.botItemUid}`) : null) ??
         (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
         null;
-      const sid = [run.sourceSessionId, run.planSessionId, run.devSessionId].find((id) => !!id && visibleSessionIds.has(id)) ?? null;
+      const sid = [run.sourceSessionId, run.planSessionId, run.devSessionId, run.qaSessionId].find((id) => !!id && visibleSessionIds.has(id)) ?? null;
       const runBotUsable = canUseBot(access, run.assignedBotId);
       botLink = {
         botId: runBotUsable ? run.assignedBotId : null,

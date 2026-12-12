@@ -96,6 +96,7 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
+import { isSideTaskCommand, taskRunProgressWrites, type TaskRunProgressField } from "./run-write-policy";
 import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import {
   BOT_LED_HANDOFF_EVENT_TITLE,
@@ -118,9 +119,9 @@ import {
 } from "./v3/round";
 import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
-import { itemStatusKey } from "./v3/view-helpers";
+import { arr, itemStatusKey, readWorktreeAgent } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
-import { canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadVisibleSessionRowIds } from "./v3/session-link";
+import { canProjectSessionSnapshot, canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
@@ -342,22 +343,28 @@ export async function getTaskOrcaRun(
   // failedStep 仅来自桥端/服务端落库的 checkpoint（无 checkpoint 时诚实为 null，不做关键词臆测）
   const failedStep: "push" | "pr" | "merge" | "cleanup" | null =
     cpStep && ["push", "pr", "merge", "cleanup"].includes(cpStep) ? cpStep as "push" | "pr" | "merge" | "cleanup" : null;
-  // execution.currentTool：worker 工作区 agentsJson 中当前工具的如实上报
+  // execution.currentTool：只取 Worker 自身 orcaSessionId 的同源 agent；无标识或其它会话快照对任何查看者都不可用
   let currentTool: string | null = null;
-  if (workerRow?.executorInstanceId && workerRow?.workspaceKey) {
+  if (workerRow?.executorInstanceId && workerRow.workspaceKey && workerRow.orcaSessionId) {
     const wtFull = await client.orcaWorktree.findFirst({ where: { instanceId: workerRow.executorInstanceId, workspaceKey: workerRow.workspaceKey, removedAt: null }, select: { agentsJson: true } });
     if (wtFull?.agentsJson) {
-      try {
-        const agents = JSON.parse(wtFull.agentsJson) as { currentTool?: unknown; toolName?: unknown; tool?: unknown; state?: unknown }[];
-        if (Array.isArray(agents)) {
-          const active = agents.find((a) => a && typeof a === "object" && ["working", "running"].includes(String(a.state ?? "").toLowerCase())) ?? agents[0];
-          const t = active && (
-            typeof active.currentTool === "string" ? active.currentTool
-              : typeof active.toolName === "string" ? active.toolName
-                : typeof active.tool === "string" ? active.tool : null);
-          currentTool = t || null;
+      const matching = arr(wtFull.agentsJson).map(readWorktreeAgent).filter((a): a is NonNullable<ReturnType<typeof readWorktreeAgent>> => !!a && a.orcaSessionId === workerRow.orcaSessionId);
+      if (matching.length) {
+        const snapshotVisibility = await loadSessionOrcaIdVisibility(
+          client,
+          [{ instanceId: workerRow.executorInstanceId, orcaSessionId: workerRow.orcaSessionId }],
+          (row) => canSeeSessionProjection(ownership, sessionViewer.sharedProjectIds, row),
+        );
+        const canProject = canProjectSessionSnapshot(
+          snapshotVisibility,
+          { instanceId: workerRow.executorInstanceId, orcaSessionId: workerRow.orcaSessionId },
+          ownership.ownedInstanceIds.has(workerRow.executorInstanceId),
+        );
+        if (canProject) {
+          const active = matching.find((a) => ["working", "running"].includes(String(a.state ?? "").toLowerCase())) ?? matching[0];
+          currentTool = active.tool;
         }
-      } catch { currentTool = null; }
+      }
     }
   }
 
@@ -2941,14 +2948,14 @@ async function applyTaskCommandProgress(
   if (!cmd.taskId) return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });
   if (!run) return;
-  if (cmd.commandType === "task.cancel_requested") return;
+  const writes = taskRunProgressWrites(cmd.commandType);
+  if (writes.size === 0) return;
   if (isRejectedRoundReceipt(cmd, run)) return;
-  if (cmd.commandType === "task.cleanup_worktree" && run.worktreeCleaned) return;
 
   // 研发会话严格归属到指令目标实例（cmd.targetInstanceId / run.targetInstanceId）对应的主机，不采信 cmd.host
-  const sessionHome = await resolveCommandSessionHome(client, cmd, run);
+  const sessionHome = writes.has("stageSession") ? await resolveCommandSessionHome(client, cmd, run) : null;
   let syncedSessionId: string | null = null;
-  if (input.session && sessionHome.host) {
+  if (input.session && sessionHome?.host) {
     const upserted = await upsertIncrementalSession(client, sessionHome.host, {
       ...input.session,
       repoId: sessionHome.repoId,
@@ -2957,19 +2964,16 @@ async function applyTaskCommandProgress(
     syncedSessionId = upserted.id;
   }
 
-  const sideCommand = cmd.commandType === "task.cleanup_worktree" || cmd.commandType === "task.bot_consult";
   const nextStatus =
-    sideCommand
-      ? normalizeRunStatus(run.status)
-      : input.phaseStatus && TASK_PROGRESS_STATUSES.has(input.phaseStatus as OrcaRunStatus)
-        ? (input.phaseStatus as OrcaRunStatus)
-        : run.status === "QUEUED" || run.status === "CHANGES_REQUESTED"
-          ? cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback"
-            ? "PLANNING"
-            : cmd.commandType === "task.merge_requested"
-              ? "MERGING"
-              : "DEVELOPING"
-          : normalizeRunStatus(run.status);
+    input.phaseStatus && TASK_PROGRESS_STATUSES.has(input.phaseStatus as OrcaRunStatus)
+      ? (input.phaseStatus as OrcaRunStatus)
+      : run.status === "QUEUED" || run.status === "CHANGES_REQUESTED"
+        ? cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback"
+          ? "PLANNING"
+          : cmd.commandType === "task.merge_requested"
+            ? "MERGING"
+            : "DEVELOPING"
+        : normalizeRunStatus(run.status);
 
   const cleanText = sanitizeOrcaOptional(input.statusText?.trim() || null)?.slice(0, 300) ?? run.statusText;
   const cleanBranch = sanitizeBranch(input.workBranch);
@@ -2977,32 +2981,33 @@ async function applyTaskCommandProgress(
   const cleanQaDispatchId = sanitizeSafeDispatchId(input.qaDispatchId);
   const cleanWorktreeRef = sanitizeSafeWorktreeRef(input.remoteWorktreeRef);
 
-  const sessionPatch: Record<string, string> = {};
-  if (syncedSessionId) {
-    if (nextStatus === "PLANNING") sessionPatch.planSessionId = syncedSessionId;
-    else if (nextStatus === "QA_REVIEWING") sessionPatch.qaSessionId = syncedSessionId;
-    else sessionPatch.devSessionId = syncedSessionId;
-  }
-
-  let checkpointPatch: Record<string, string> = {};
-  if (cleanQaDispatchId) {
-    const checkpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
-    checkpoint.qaDispatchId = cleanQaDispatchId;
-    checkpointPatch = { checkpointJson: JSON.stringify(redactJsonValue(checkpoint)) };
-  }
+  const progressData = (allowed: ReadonlySet<TaskRunProgressField>) => {
+    const sessionPatch: Record<string, string> = {};
+    if (syncedSessionId && allowed.has("stageSession")) {
+      if (nextStatus === "PLANNING") sessionPatch.planSessionId = syncedSessionId;
+      else if (nextStatus === "QA_REVIEWING") sessionPatch.qaSessionId = syncedSessionId;
+      else sessionPatch.devSessionId = syncedSessionId;
+    }
+    let checkpointPatch: Record<string, string> = {};
+    if (cleanQaDispatchId && allowed.has("qaDispatchId")) {
+      const checkpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+      checkpoint.qaDispatchId = cleanQaDispatchId;
+      checkpointPatch = { checkpointJson: JSON.stringify(redactJsonValue(checkpoint)) };
+    }
+    return {
+      ...(allowed.has("status") ? { status: nextStatus, statusUpdatedAt: new Date() } : {}),
+      ...(allowed.has("statusText") ? { statusText: cleanText } : {}),
+      ...(allowed.has("workBranch") && cleanBranch ? { workBranch: cleanBranch } : {}),
+      ...(allowed.has("remoteDispatchId") && cleanDispatchId ? { remoteDispatchId: cleanDispatchId } : {}),
+      ...(allowed.has("remoteWorktreeRef") && cleanWorktreeRef ? { remoteWorktreeRef: cleanWorktreeRef } : {}),
+      ...checkpointPatch,
+      ...sessionPatch,
+    };
+  };
 
   await client.taskOrcaRun.update({
     where: { id: run.id },
-    data: {
-      status: nextStatus,
-      statusText: cleanText,
-      statusUpdatedAt: new Date(),
-      ...(cleanBranch ? { workBranch: cleanBranch } : {}),
-      ...(cleanDispatchId ? { remoteDispatchId: cleanDispatchId } : {}),
-      ...(cleanWorktreeRef ? { remoteWorktreeRef: cleanWorktreeRef } : {}),
-      ...checkpointPatch,
-      ...sessionPatch,
-    },
+    data: progressData(writes),
   });
 
   await publishTaskRunEvent(client, run.taskId, run.projectId, nextStatus, cleanText);
@@ -3595,10 +3600,14 @@ async function applyTaskCommandFail(
   const cleanErr = sanitizeOrcaText(errorMessage).slice(0, 2000);
   const now = new Date();
 
-  // 失败步落进 run checkpointJson（脱敏），供 recovery.failedStep 单步恢复使用
+  // 失败步落进 run checkpointJson（脱敏），供 recovery.failedStep 单步恢复使用；
+  // side command 中只有清理失败允许保留 cleanup 恢复语义，会诊 / 停止绝不触碰运行 checkpoint
+  const mayWriteRunCheckpoint = isSideTaskCommand(cmd.commandType)
+    ? cmd.commandType === "task.cleanup_worktree" && opts.failedStep === "cleanup"
+    : true;
   const existing = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
   const merged = withAuthoritativeRoundToken({ ...existing, ...(opts.failedStep ? { failedStep: opts.failedStep } : {}) }, cmd.payloadJson, run.checkpointJson);
-  if (opts.failedStep || merged.roundToken !== existing.roundToken) {
+  if (mayWriteRunCheckpoint && (opts.failedStep || merged.roundToken !== existing.roundToken)) {
     await client.taskOrcaRun.update({ where: { id: run.id }, data: { checkpointJson: JSON.stringify(redactJsonValue(merged)) } });
   }
 

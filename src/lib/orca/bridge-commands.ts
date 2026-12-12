@@ -21,6 +21,7 @@ import {
   handleSessionOrItemCommandProgress,
 } from "./session-chat";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
+import { taskRunProgressWrites } from "./run-write-policy";
 import { runSqliteImmediateTx } from "./v3/tx";
 import {
   handleTaskCommandComplete,
@@ -162,7 +163,7 @@ export async function reportBridgeCommandProgress(
           lastProgressAt: now,
         },
       });
-      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && cmd.commandType !== "task.cancel_requested" && !rejectedReceipt && !cleanedCleanupReceipt) {
+      if (cmd.taskId && checkpointJson !== undefined && runCheckpointJson !== undefined && taskRunProgressWrites(cmd.commandType).has("checkpoint") && !rejectedReceipt && !cleanedCleanupReceipt) {
         await tx.taskOrcaRun.updateMany({ where: runId ? { id: runId } : { taskId: cmd.taskId }, data: { checkpointJson: runCheckpointJson } });
       }
     } else {

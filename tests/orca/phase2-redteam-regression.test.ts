@@ -618,6 +618,21 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
       phaseStatus: "PLANNING",
       remoteWorktreeRef: "rt-repo::/Users/alice/private-corp/wt-secret",
     });
+    const claimedPayloadJson = (await db.orcaCommand.findUniqueOrThrow({ where: { id: cmd.id }, select: { payloadJson: true } })).payloadJson;
+    // R24 写白名单：规划指令的进度回执不再写 remoteWorktreeRef，改由开发指令回执落库后再断言脱敏句柄
+    const directProgressCmd = await db.orcaCommand.create({
+      data: {
+        nodeId: bridgeNodeId,
+        hostId,
+        projectId: boundProjectId,
+        taskId: t.id,
+        commandType: "task.direct_develop",
+        payloadJson: claimedPayloadJson,
+        status: "CLAIMED",
+        claimLeaseUntil: new Date(Date.now() + 60_000),
+      },
+    });
+    await reportBridgeCommandProgress(db, node, directProgressCmd.id, { remoteWorktreeRef: "rt-repo::/Users/alice/private-corp/wt-secret" });
 
     await completeBridgeCommand(db, node, cmd.id, {
       refinedSpecMarkdown: "修改 /home/bob/secret-repo/app.ts 并参考 /docs/doc-456",

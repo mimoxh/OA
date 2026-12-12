@@ -4,63 +4,145 @@ import { isBotOwner } from "@/lib/orca/ownership";
 
 export type SessionRowResolver = (instanceId: string | null | undefined, orcaSessionId: string | null | undefined) => string | null;
 
-/**
- * 同一 orcaSessionId 可能在多台实例的 legacy host 下各有一行：优先同实例行，其次尚未归属实例的 legacy 行。
- * 找不到匹配行时返回 null，前端据此不渲染无效深链（/api/orca/sessions/[id] 只接受 OA 主键）。
- */
 type SessionProjectionRow = { hostId: string | null; botId: string | null; sharedProjectId: string | null };
+type SessionSourceRow = { instanceId: string | null; host: { nodeId: string } | null };
 export type SessionOrcaIdVisibility = { visible: Set<string>; hidden: Set<string> };
 
-/** visible = 命中 ≥1 行且全部副本行通过 canSee；hidden = 命中行但任一副本不通过；两者之外 = 未入库。 */
+export function sessionSnapshotKey(instanceId: string, orcaSessionId: string): string {
+  return `${instanceId}\u0000${orcaSessionId}`;
+}
+
+/** instance -> 所属 bridge node；nodeId 缺失时仅经 legacyHost 解析，无法解析则 fail-closed。 */
+export async function loadInstanceNodeIds(client: DbClient, instanceIds: readonly (string | null | undefined)[]): Promise<Map<string, string | null>> {
+  const ids = [...new Set(instanceIds.filter((x): x is string => !!x))];
+  const out = new Map<string, string | null>(ids.map((id) => [id, null]));
+  if (!ids.length) return out;
+  const instances = await client.orcaInstance.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, nodeId: true, legacyHostId: true },
+  });
+  const legacyHostIds = [...new Set(instances.filter((i) => !i.nodeId && i.legacyHostId).map((i) => i.legacyHostId!))];
+  const legacyHosts = legacyHostIds.length
+    ? await client.orcaHost.findMany({ where: { id: { in: legacyHostIds } }, select: { id: true, nodeId: true } })
+    : [];
+  const legacyNodeByHost = new Map(legacyHosts.map((h) => [h.id, h.nodeId]));
+  for (const instance of instances) {
+    out.set(instance.id, instance.nodeId ?? (instance.legacyHostId ? legacyNodeByHost.get(instance.legacyHostId) ?? null : null));
+  }
+  return out;
+}
+
+/** 同源判定：实例行只认同 instanceId；legacy 行只认快照实例所属 node。其它节点的行既不放行也不否认。 */
+export function isSameSourceSessionRow(
+  row: SessionSourceRow,
+  instanceId: string,
+  nodeByInstance: ReadonlyMap<string, string | null>,
+): boolean {
+  if (row.instanceId) return row.instanceId === instanceId;
+  const nodeId = nodeByInstance.get(instanceId);
+  return !!nodeId && row.host?.nodeId === nodeId;
+}
+
+function snapshotRefsOf(
+  snapshots: readonly { instanceId: string | null | undefined; orcaSessionId: string | null | undefined }[],
+) {
+  const byKey = new Map<string, { instanceId: string; orcaSessionId: string }>();
+  for (const s of snapshots) {
+    if (!s.instanceId || !s.orcaSessionId) continue;
+    byKey.set(sessionSnapshotKey(s.instanceId, s.orcaSessionId), { instanceId: s.instanceId, orcaSessionId: s.orcaSessionId });
+  }
+  return [...byKey.values()];
+}
+
+/** visible / hidden 键均为 sessionSnapshotKey(instanceId, orcaSessionId)；visible = 同源命中 ≥1 行且全部副本行通过 canSee；hidden = 同源命中行但任一副本不通过；两者之外 = 未入库 / 无同源行。 */
 export async function loadSessionOrcaIdVisibility(
   client: DbClient,
-  orcaSessionIds: readonly (string | null | undefined)[],
+  snapshots: readonly { instanceId: string | null | undefined; orcaSessionId: string | null | undefined }[],
   canSee: (row: SessionProjectionRow) => boolean,
 ): Promise<SessionOrcaIdVisibility> {
-  const orcaIds = [...new Set(orcaSessionIds.filter((x): x is string => !!x))];
+  const refs = snapshotRefsOf(snapshots);
   const visible = new Set<string>();
   const hidden = new Set<string>();
-  if (!orcaIds.length) return { visible, hidden };
+  if (!refs.length) return { visible, hidden };
+  const nodeByInstance = await loadInstanceNodeIds(client, refs.map((r) => r.instanceId));
+  const orcaIds = [...new Set(refs.map((r) => r.orcaSessionId))];
   const rows = await client.orcaSession.findMany({
     where: { orcaSessionId: { in: orcaIds } },
-    select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
+    select: {
+      orcaSessionId: true,
+      hostId: true,
+      botId: true,
+      sharedProjectId: true,
+      instanceId: true,
+      host: { select: { nodeId: true } },
+    },
   });
-  const rowsByOrcaId = new Map<string, SessionProjectionRow[]>();
-  for (const r of rows) {
-    const list = rowsByOrcaId.get(r.orcaSessionId);
-    if (list) list.push(r);
-    else rowsByOrcaId.set(r.orcaSessionId, [r]);
-  }
-  for (const [orcaId, copies] of rowsByOrcaId) {
-    if (copies.some((r) => !canSee(r))) hidden.add(orcaId);
-    else visible.add(orcaId);
+  for (const ref of refs) {
+    const copies = rows.filter((r) => r.orcaSessionId === ref.orcaSessionId && isSameSourceSessionRow(r, ref.instanceId, nodeByInstance));
+    if (!copies.length) continue;
+    const key = sessionSnapshotKey(ref.instanceId, ref.orcaSessionId);
+    if (copies.some((r) => !canSee(r))) hidden.add(key);
+    else visible.add(key);
   }
   return { visible, hidden };
 }
 
 /** 快照（工作树 agent / Worker）fail-closed 投影判定：未入库或无会话标识时仅快照所在节点的所有者可见。 */
-export function canProjectSessionSnapshot(vis: SessionOrcaIdVisibility, orcaSessionId: string | null | undefined, ownsNode: boolean): boolean {
-  if (orcaSessionId && vis.hidden.has(orcaSessionId)) return false;
-  if (orcaSessionId && vis.visible.has(orcaSessionId)) return true;
+export function canProjectSessionSnapshot(
+  vis: SessionOrcaIdVisibility,
+  snapshot: { instanceId: string | null | undefined; orcaSessionId: string | null | undefined },
+  ownsNode: boolean,
+): boolean {
+  if (snapshot.instanceId && snapshot.orcaSessionId) {
+    const key = sessionSnapshotKey(snapshot.instanceId, snapshot.orcaSessionId);
+    if (vis.hidden.has(key)) return false;
+    if (vis.visible.has(key)) return true;
+  }
   return ownsNode;
 }
 
-/** 命中行但任一副本不可见的原始 orcaSessionId 集合；投影端统一用 canProjectSessionSnapshot 判定。 */
+/** 命中行但任一副本不可见的原始 orcaSessionId 集合；保留 raw-id 口径供既有行级调用使用。 */
 export async function loadHiddenSessionOrcaIds(
   client: DbClient,
   orcaSessionIds: readonly (string | null | undefined)[],
   canSee: (row: SessionProjectionRow) => boolean,
 ): Promise<Set<string>> {
-  return (await loadSessionOrcaIdVisibility(client, orcaSessionIds, canSee)).hidden;
+  const orcaIds = [...new Set(orcaSessionIds.filter((x): x is string => !!x))];
+  if (!orcaIds.length) return new Set();
+  const rows = await client.orcaSession.findMany({
+    where: { orcaSessionId: { in: orcaIds } },
+    select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
+  });
+  const hidden = new Set<string>();
+  const byId = new Map<string, SessionProjectionRow[]>();
+  for (const row of rows) {
+    const list = byId.get(row.orcaSessionId);
+    if (list) list.push(row);
+    else byId.set(row.orcaSessionId, [row]);
+  }
+  for (const [orcaId, copies] of byId) if (copies.some((row) => !canSee(row))) hidden.add(orcaId);
+  return hidden;
 }
 
+type WorkerSessionSource = {
+  dispatchId: string;
+  orcaSessionId: string | null;
+  executorInstanceId?: string | null;
+  originInstanceId?: string | null;
+  instanceId?: string | null;
+};
+
+function workerSourceInstances(w: WorkerSessionSource): string[] {
+  return [...new Set([w.executorInstanceId, w.originInstanceId, w.instanceId].filter((x): x is string => !!x))];
+}
 
 /**
- * 必须整条隐藏的 Worker dispatchId：既包括 Worker 直接挂着的无权会话，
+ * 必须整条隐藏的 Worker dispatchId：既包括 Worker 直接挂着的无权同源会话，
  * 也包括项目任务运行通过 plan/dev/qaSessionId 引用无权会话后形成的间接关联。
  * 该集合是最高优先级否认规则，实例所有权 / setup 关联 / 项目共享分支都不能把它重新放行。
+ * 同源 = Worker 的 executor / origin 实例（或其所属桥节点下的 legacy 行）；其它节点上同原始 id 的会话既不放行也不否认。
  */
-export async function loadHiddenSessionWorkerDispatchIds<W extends { dispatchId: string; orcaSessionId: string | null }>(
+export async function loadHiddenSessionWorkerDispatchIds<W extends WorkerSessionSource>(
   client: DbClient,
   workers: readonly W[],
   canSee: (row: SessionProjectionRow) => boolean,
@@ -68,8 +150,14 @@ export async function loadHiddenSessionWorkerDispatchIds<W extends { dispatchId:
 ): Promise<Set<string>> {
   const hidden = new Set<string>();
   if (!workers.length) return hidden;
-  const visibility = await loadSessionOrcaIdVisibility(client, workers.map((w) => w.orcaSessionId), canSee);
-  for (const w of workers) if (!canProjectSessionSnapshot(visibility, w.orcaSessionId, ownsWorkerNode(w))) hidden.add(w.dispatchId);
+  const snapshots = workers.flatMap((w) => workerSourceInstances(w).map((instanceId) => ({ instanceId, orcaSessionId: w.orcaSessionId })));
+  const visibility = await loadSessionOrcaIdVisibility(client, snapshots, canSee);
+  for (const w of workers) {
+    const keys = workerSourceInstances(w).map((instanceId) => (w.orcaSessionId ? sessionSnapshotKey(instanceId, w.orcaSessionId) : null)).filter((x): x is string => !!x);
+    const hasHidden = keys.some((key) => visibility.hidden.has(key));
+    const hasVisible = keys.some((key) => visibility.visible.has(key));
+    if (hasHidden || (!hasVisible && !ownsWorkerNode(w))) hidden.add(w.dispatchId);
+  }
 
   const dispatchIds = [...new Set(workers.map((w) => w.dispatchId))];
   const runs = await client.taskOrcaRun.findMany({
@@ -101,17 +189,19 @@ export type WorkerSessionViewer = {
 };
 
 type WorkerSessionAclRow = {
+  instanceId: string | null;
   botId: string | null;
   sharedProjectId: string | null;
-  host: { node: { createdById: string | null } | null } | null;
+  host: { nodeId: string; node: { createdById: string | null } | null } | null;
   bot: { ownerUserId: string | null; host: { node: { createdById: string | null } | null } | null; grants: { id: string }[] } | null;
 };
 
 function workerSessionAclSelect(userId: string) {
   return {
+    instanceId: true,
     botId: true,
     sharedProjectId: true,
-    host: { select: { node: { select: { createdById: true } } } },
+    host: { select: { nodeId: true, node: { select: { createdById: true } } } },
     bot: {
       select: {
         ownerUserId: true,
@@ -138,17 +228,20 @@ function passesWorkerSessionAcl(row: WorkerSessionAclRow, viewer: WorkerSessionV
 /**
  * 事项链接 / 事项 Worker 投影的 fail-closed 隐藏集合（Bot 详情与任务页 botLed.workers 共用）。
  * Worker 会话的「是否已入库」与「是否有权」由同一次 OrcaSession 查询的同一份结果判定（主机节点归属、Bot 归属与授权随行加载），
- * 两者之间不存在可被并发同步插入的窗口。以下 Worker 一律隐藏（标题 / 摘要 / dispatchId 均不输出）：
- * orcaSessionId 为空；该次查询未命中任何会话行；任一副本行未通过会话访问校验（Bot 会话按 Bot 访问权，
+ * 两者之间不存在可被并发同步插入的窗口。只有 Worker 来源实例的同源副本参与判定；其它节点上同原始 id 的会话行一律忽略。
+ * 以下 Worker 一律隐藏（标题 / 摘要 / dispatchId 均不输出）：
+ * orcaSessionId 为空；该次查询未命中任何同源会话行；任一同源副本行未通过会话访问校验（Bot 会话按 Bot 访问权，
  * 无 Bot 会话按主机节点所有权，或已共享到查看者可见的项目）；或其项目任务运行通过 plan/dev/qaSessionId 引用了无权会话。
  */
 export async function loadFailClosedHiddenWorkerDispatchIds(
   client: DbClient,
-  workers: readonly { dispatchId: string; orcaSessionId: string | null }[],
+  workers: readonly WorkerSessionSource[],
   viewer: WorkerSessionViewer,
 ): Promise<Set<string>> {
   const hidden = new Set<string>();
   if (!workers.length) return hidden;
+  const sourceInstanceIds = [...new Set(workers.flatMap(workerSourceInstances))];
+  const nodeByInstance = await loadInstanceNodeIds(client, sourceInstanceIds);
   const orcaIds = [...new Set(workers.map((w) => w.orcaSessionId).filter((x): x is string => !!x))];
   const rows = orcaIds.length
     ? await client.orcaSession.findMany({
@@ -156,15 +249,11 @@ export async function loadFailClosedHiddenWorkerDispatchIds(
         select: { orcaSessionId: true, ...workerSessionAclSelect(viewer.userId) },
       })
     : [];
-  const rowsByOrcaId = new Map<string, WorkerSessionAclRow[]>();
-  for (const r of rows) {
-    const list = rowsByOrcaId.get(r.orcaSessionId);
-    if (list) list.push(r);
-    else rowsByOrcaId.set(r.orcaSessionId, [r]);
-  }
   for (const w of workers) {
-    const sessionRows = w.orcaSessionId ? rowsByOrcaId.get(w.orcaSessionId) : undefined;
-    if (!sessionRows?.length || sessionRows.some((r) => !passesWorkerSessionAcl(r, viewer))) hidden.add(w.dispatchId);
+    const copies = !w.orcaSessionId
+      ? []
+      : rows.filter((row) => row.orcaSessionId === w.orcaSessionId && workerSourceInstances(w).some((instanceId) => isSameSourceSessionRow(row, instanceId, nodeByInstance)));
+    if (!copies.length || copies.some((r) => !passesWorkerSessionAcl(r, viewer))) hidden.add(w.dispatchId);
   }
 
   const dispatchIds = [...new Set(workers.map((w) => w.dispatchId).filter((id) => !hidden.has(id)))];
@@ -191,7 +280,6 @@ export async function loadFailClosedHiddenWorkerDispatchIds(
   return hidden;
 }
 
-
 /** 会话行 id 中当前用户有权查看的集合（同一会话 ACL；不存在的 id 不在集合内）。 */
 export async function loadVisibleSessionRowIds(
   client: DbClient,
@@ -216,6 +304,10 @@ export async function canViewerAccessSessionRow(
   return (await loadVisibleSessionRowIds(client, [sessionRowId], viewer)).has(sessionRowId);
 }
 
+/**
+ * 同一 orcaSessionId 可能在多个节点 / 实例下各有一行：只解析与快照同源的行——优先同实例行，其次同一桥节点下尚未归属实例的 legacy 行。
+ * 找不到同源行时返回 null，前端据此不渲染无效深链（/api/orca/sessions/[id] 只接受 OA 主键）。
+ */
 export async function buildSessionRowResolver(
   client: DbClient,
   pairs: readonly { instanceId?: string | null; orcaSessionId?: string | null }[],
@@ -223,24 +315,35 @@ export async function buildSessionRowResolver(
 ): Promise<SessionRowResolver> {
   const orcaIds = [...new Set(pairs.map((p) => p.orcaSessionId).filter((x): x is string => !!x))];
   if (!orcaIds.length) return () => null;
+  const nodeByInstance = await loadInstanceNodeIds(client, pairs.map((p) => p.instanceId));
   const rows = await client.orcaSession.findMany({
     where: { orcaSessionId: { in: orcaIds } },
-    select: { id: true, orcaSessionId: true, instanceId: true, hostId: true, botId: true, sharedProjectId: true },
+    select: {
+      id: true,
+      orcaSessionId: true,
+      instanceId: true,
+      hostId: true,
+      botId: true,
+      sharedProjectId: true,
+      host: { select: { nodeId: true } },
+    },
     orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
   });
   const exact = new Map<string, string>();
-  const unowned = new Map<string, string>();
+  const legacy = new Map<string, string>();
   for (const r of rows) {
     if (canSee && !canSee(r)) continue;
     if (r.instanceId) {
       const key = `${r.instanceId}|${r.orcaSessionId}`;
       if (!exact.has(key)) exact.set(key, r.id);
-    } else if (!unowned.has(r.orcaSessionId)) {
-      unowned.set(r.orcaSessionId, r.id);
+    } else if (r.host?.nodeId) {
+      const key = `${r.host.nodeId}|${r.orcaSessionId}`;
+      if (!legacy.has(key)) legacy.set(key, r.id);
     }
   }
   return (instanceId, orcaSessionId) => {
-    if (!orcaSessionId) return null;
-    return (instanceId ? exact.get(`${instanceId}|${orcaSessionId}`) : null) ?? unowned.get(orcaSessionId) ?? null;
+    if (!instanceId || !orcaSessionId) return null;
+    const nodeId = nodeByInstance.get(instanceId);
+    return exact.get(`${instanceId}|${orcaSessionId}`) ?? (nodeId ? legacy.get(`${nodeId}|${orcaSessionId}`) ?? null : null);
   };
 }

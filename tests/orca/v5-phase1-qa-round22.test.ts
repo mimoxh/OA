@@ -258,6 +258,7 @@ before(async () => {
   });
   ids.nodeB = nodeB.id;
   ids.hostB = (await db.orcaHost.create({ data: { hostKey: `${nodeB.id}:local`, nodeId: nodeB.id, orcaHostId: "local", name: "R22ForeignHost" } })).id;
+  ids.instanceB = (await db.orcaInstance.create({ data: { installationId: `inst-r22-b-${suffix}`, nodeId: nodeB.id, legacyHostId: ids.hostB, name: "R22ForeignInstance" } })).id;
 
   const project = await db.project.create({
     data: {
@@ -358,8 +359,9 @@ describe("R22-1 私有无 Bot 会话在任务执行、总览与逻辑项目任�
     const foreign = await foreignBotlessSession(`r22-overview-foreign-${sfx}`);
     const dispatchId = `r22-overview-dispatch-${sfx}`;
     const secretTitle = `R22 总览私有标题 ${sfx}`;
+    // R24 同源规则：Worker 会话只认其 origin / executor 实例所在节点的行，这里用跨机 Worker（executor 在节点 B）指向节点 B 上的会话
     const worker = await db.orcaWorker.create({
-      data: { dispatchId, orcaSessionId: foreign.orcaSessionId, executorInstanceId: ids.instanceA, originInstanceId: ids.instanceA, hostSetupId: ids.setupA, title: secretTitle, lastSaid: "secret", agent: "codex", state: "working", startedAt: new Date() },
+      data: { dispatchId, orcaSessionId: foreign.orcaSessionId, executorInstanceId: ids.instanceB, originInstanceId: ids.instanceA, hostSetupId: ids.setupA, title: secretTitle, lastSaid: "secret", agent: "codex", state: "working", startedAt: new Date() },
     });
     const access = await resolveV3Access(db, ownerActor());
     assert.deepEqual(await filterVisibleWorkers(db, access, [worker]), []);

@@ -622,14 +622,14 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     // 工作树 agent 快照指向他人私有 Bot 会话时整条过滤：主机 / 实例所有权与项目成员身份都不覆盖 Bot 绑定会话
     const agentVisibility = await loadSessionOrcaIdVisibility(
       client,
-      agentWts.flatMap((wt) => arr(wt.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)),
+      agentWts.flatMap((wt) => arr(wt.agentsJson).map((a) => ({ instanceId: wt.instanceId, orcaSessionId: readWorktreeAgent(a)?.orcaSessionId }))),
       (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
     );
     for (const wt of agentWts) {
       for (const a of arr(wt.agentsJson)) {
         const ao = readWorktreeAgent(a);
         if (!ao || !isActiveAgentState(ao.state)) continue;
-        if (!canProjectSessionSnapshot(agentVisibility, ao.orcaSessionId, ownsInst(wt.instanceId))) continue;
+        if (!canProjectSessionSnapshot(agentVisibility, { instanceId: wt.instanceId, orcaSessionId: ao.orcaSessionId }, ownsInst(wt.instanceId))) continue;
         if (!ownsInst(wt.instanceId) && !accessibleOrcaProject(access, wt.hostSetup?.projectId ?? "")) continue;
         activeAgents.push({
           workspaceKey: wt.workspaceKey, workspaceName: cleanRequired(wt.name), branch: wt.branch ?? null,

@@ -72,7 +72,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
   // 活跃 agent 计数同样不计入他人私有 Bot 会话（与详情 / 总览投影同一可见性条件）
   const agentVisibility = await loadSessionOrcaIdVisibility(
     client,
-    rows.flatMap((p) => p.hostSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId)))),
+    rows.flatMap((p) => p.hostSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => ({ instanceId: s.instanceId, orcaSessionId: readWorktreeAgent(a)?.orcaSessionId }))))),
     (row) => canSeeSessionProjection(access.scope, access.projectIds, row),
   );
   const out = [];
@@ -85,7 +85,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
     const proj = { ...p, hostSetups: visibleSetups };
     const crossMachine = new Set(visibleSetups.map((s) => s.instanceId)).size > 1;
     const nonArchivedWts = visibleSetups.flatMap((s) => s.worktrees);
-    const activeAgentCount = visibleSetups.reduce((count, setup) => count + setup.worktrees.reduce((n, w) => n + arr(w.agentsJson).map(readWorktreeAgent).filter((a) => isActiveAgentState(a?.state) && canProjectSessionSnapshot(agentVisibility, a?.orcaSessionId, access.scope.ownedInstanceIds.has(setup.instanceId))).length, 0), 0);
+    const activeAgentCount = visibleSetups.reduce((count, setup) => count + setup.worktrees.reduce((n, w) => n + arr(w.agentsJson).map(readWorktreeAgent).filter((a) => isActiveAgentState(a?.state) && canProjectSessionSnapshot(agentVisibility, { instanceId: setup.instanceId, orcaSessionId: a?.orcaSessionId }, access.scope.ownedInstanceIds.has(setup.instanceId))).length, 0), 0);
     const unpushedCount = visibleSetups.reduce((n, s) => n + arr(s.unpushedBranchesJson).length, 0);
     const boundProjects = await boundProjectsFor(client, p.id, access);
     const visibleBoundIds = boundProjects.filter((b) => !b.restricted).map((b) => b.projectId);
@@ -202,7 +202,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
   // 无权会话整条过滤——所有者投影与成员投影都不输出其原始标识、状态、工具与最近摘要。未传 sessionScope 时按全部无权处理。
   const agentVisibility = await loadSessionOrcaIdVisibility(
     client,
-    scopedSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => readWorktreeAgent(a)?.orcaSessionId))),
+    scopedSetups.flatMap((s) => s.worktrees.flatMap((w) => arr(w.agentsJson).map((a) => ({ instanceId: s.instanceId, orcaSessionId: readWorktreeAgent(a)?.orcaSessionId })))),
     (row) => canSeeSessionProjection(opts.sessionScope, opts.sharedProjectIds, row),
   );
 
@@ -280,7 +280,7 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
           linkedPr, linkedIssue,
           botOrcaId: opts.admin && canShowWorktreeBot(s.instanceId, w.botOrcaId) ? w.botOrcaId : null,
           source,
-          agents: arr(w.agentsJson).map(readWorktreeAgent).filter((a): a is NonNullable<ReturnType<typeof readWorktreeAgent>> => !!a && canProjectSessionSnapshot(agentVisibility, a.orcaSessionId, opts.sessionScope?.ownedInstanceIds.has(s.instanceId) === true)).map((a) => ({
+          agents: arr(w.agentsJson).map(readWorktreeAgent).filter((a): a is NonNullable<ReturnType<typeof readWorktreeAgent>> => !!a && canProjectSessionSnapshot(agentVisibility, { instanceId: s.instanceId, orcaSessionId: a.orcaSessionId }, opts.sessionScope?.ownedInstanceIds.has(s.instanceId) === true)).map((a) => ({
             agent: a.agent, state: a.state, tool: a.tool, lastSaid: cleanText(a.lastSaid) ?? null,
             orcaSessionId: opts.admin ? a.orcaSessionId : null,
             // 只有真实存在的 OA 会话行才给深链 id；否则为 null，前端不渲染无效链接

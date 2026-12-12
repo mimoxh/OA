@@ -270,6 +270,7 @@ before(async () => {
   });
   ids.nodeB = nodeB.id;
   ids.hostB = (await db.orcaHost.create({ data: { hostKey: `${nodeB.id}:local`, nodeId: nodeB.id, orcaHostId: "local", name: "R21ForeignHost" } })).id;
+  ids.instanceB = (await db.orcaInstance.create({ data: { installationId: `inst-r21-b-${suffix}`, nodeId: nodeB.id, legacyHostId: ids.hostB, name: "R21ForeignInstance" } })).id;
 
   const project = await db.project.create({
     data: {
@@ -309,8 +310,9 @@ describe("R21-1 挂在他人节点未共享无 Bot 会话上的 Worker：会话�
     const dispatchId = `r21-dispatch-${sfx}`;
     const item = await createBotItem(ids.botA, { uid: `r21-links-item-${sfx}`, title: "R21 含 Worker 的事项", status: "in_progress" });
     await db.orcaBotItemLink.create({ data: { itemId: item.id, kind: "dispatch", ref: dispatchId, title: secretTitle, state: "working", position: 0 } });
+    // R24 同源规则：Worker 会话只认其 origin / executor 实例所在节点的行，这里用跨机 Worker（executor 在节点 B）指向节点 B 上的会话
     const worker = await db.orcaWorker.create({
-      data: { dispatchId, originInstanceId: ids.instanceA, executorInstanceId: ids.instanceA, hostSetupId: ids.setupA, title: secretTitle, agent: "codex", state: "working", orcaSessionId, startedAt: new Date() },
+      data: { dispatchId, originInstanceId: ids.instanceA, executorInstanceId: ids.instanceB, hostSetupId: ids.setupA, title: secretTitle, agent: "codex", state: "working", orcaSessionId, startedAt: new Date() },
     });
     const task = await createTask();
     await dispatchFresh(task.id, "BOT_LED", ids.botA);
@@ -399,7 +401,8 @@ describe("R21-1 挂在他人节点未共享无 Bot 会话上的 Worker：会话�
     const dispatchId = `r21-run-dispatch-${sfx}`;
     const { run } = await workerDirectRun("DEVELOPING", { remoteDispatchId: dispatchId });
     const viewer = { userId: ids.owner, sharedProjectIds: new Set([ids.project]) };
-    const worker = { dispatchId, orcaSessionId: ownSessionId };
+    // R24 同源规则：Worker 须带来源实例，才能与同节点会话行匹配
+    const worker = { dispatchId, orcaSessionId: ownSessionId, originInstanceId: ids.instanceA, executorInstanceId: ids.instanceA };
     assert.equal((await loadFailClosedHiddenWorkerDispatchIds(db, [worker], viewer)).has(dispatchId), false, "对照：未引用无权会话时可见");
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { devSessionId: foreign.id } });
     assert.equal((await loadFailClosedHiddenWorkerDispatchIds(db, [worker], viewer)).has(dispatchId), true, "运行引用他人节点未共享无 Bot 会话 → 隐藏");

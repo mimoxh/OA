@@ -52,6 +52,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
+import { loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
 import { dispatchTaskToOrca } from "./task-loop";
@@ -735,7 +736,7 @@ export async function convertSessionToTask(
   }
 
   // 严格复用会话详情 ACL（非管理员严禁转换未共享的私人会话）
-  const detail = await getSessionDetail(client, user, sessionId, { limit: 30, offset: 0 });
+  await getSessionDetail(client, user, sessionId, { limit: 30, offset: 0 });
 
   const parsed = convertSessionToTaskSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -794,17 +795,22 @@ export async function convertSessionToTask(
   });
   if (!project) throw new OrcaPluginError(404, "not_found", "目标 OA 项目不存在");
 
-  // 构造带会话上下文摘要的任务描述
-  const recentSummary = detail.entries
-    .filter((e) => e.kind === "message")
-    .slice(-4)
-    .map((e) => `- **${e.role === "user" ? "开发者" : (detail.botName ?? "Orca")}**：${e.content.slice(0, 360)}`)
-    .join("\n");
-  const defaultDesc = [
-    `> 来源 Orca 会话：**${detail.title}**（主机：${detail.hostName}${detail.botName ? ` · Bot：${detail.botName}` : ""}）`,
-    ...(recentSummary ? ["", "### 会话提纲摘要", recentSummary] : []),
-  ].join("\n");
-  const finalDescription = v.description?.trim() || defaultDesc;
+  // 构造带会话上下文摘要的任务描述；写锁内必须用重新读取并脱敏后的 freshDetail 重建
+  const buildDefaultDesc = (sessionDetail: Awaited<ReturnType<typeof getSessionDetail>>) => {
+    const recentSummary = sessionDetail.entries
+      .filter((e) => e.kind === "message")
+      .slice(-4)
+      .map((e) => `- **${e.role === "user" ? "开发者" : (sessionDetail.botName ?? "Orca")}**：${e.content.slice(0, 360)}`)
+      .join("\n");
+    const sourceMeta = [
+      ...(sessionDetail.hostName ? [`主机：${sessionDetail.hostName}`] : []),
+      ...(sessionDetail.botName ? [`Bot：${sessionDetail.botName}`] : []),
+    ];
+    return [
+      `> 来源 Orca 会话：**${sessionDetail.title}**${sourceMeta.length ? `（${sourceMeta.join(" · ")}）` : ""}`,
+      ...(recentSummary ? ["", "### 会话提纲摘要", recentSummary] : []),
+    ].join("\n");
+  };
 
   await opts.beforeCommit?.();
   const wakes: (() => Promise<boolean>)[] = [];
@@ -835,6 +841,10 @@ export async function convertSessionToTask(
       await recordOrcaDeniedAudit(tx, freshUser, "orca_session", sessionId.slice(0, 64), "越权拦截：会话不存在或无权访问，已拒绝会话转任务");
       throw new OrcaPluginError(404, "not_found", "会话不存在或无权访问");
     }
+    const freshDetail = await getSessionDetail(tx, freshUser, sessionId, { limit: 30, offset: 0 });
+    const sourceRow = await tx.orcaSession.findUnique({ where: { id: sessionId }, select: { botId: true } });
+    const hiddenSourceBots = sourceRow?.botId ? await loadHiddenBotIdentities(tx, freshUser, { botIds: [sourceRow.botId] }) : [];
+    const cleanSource = (text: string) => hiddenSourceBots.length ? redactBotIdentityText(text, hiddenSourceBots, { strict: true }) : text;
     const freshAuthorization = await authorize(tx, freshUser);
     if (preAuthorization.shouldDispatch && preAuthorization.bindingCount > 0 && freshAuthorization.bindingCount === 0) {
       await recordOrcaDeniedAudit(tx, freshUser, "orca_task_run", v.projectId, "越权拦截：会话转任务提交前项目已解除全部 Orca 仓库绑定");
@@ -854,8 +864,8 @@ export async function convertSessionToTask(
       name: freshUser.name ?? "成员",
     };
     const task = await pmsService.createTask(tx, actor, v.projectId, {
-      title: v.title,
-      description: finalDescription,
+      title: cleanSource(v.title).slice(0, 200),
+      description: v.description?.trim() ? cleanSource(v.description.trim()) : buildDefaultDesc(freshDetail),
       priority: v.priority,
       status: "TODO",
     });
@@ -872,7 +882,7 @@ export async function convertSessionToTask(
           assignedBotId: v.assignedBotId,
           baseBranch: v.baseBranch,
           executionMode: v.executionMode,
-          acceptanceNotes: v.acceptanceNotes,
+          acceptanceNotes: v.acceptanceNotes == null ? v.acceptanceNotes : cleanSource(v.acceptanceNotes),
           sourceSessionId: sessionId,
           startNow: v.autoDispatch,
         },
@@ -886,7 +896,7 @@ export async function convertSessionToTask(
       entityType: "orca_session",
       entityId: sessionId,
       action: "convert_to_task",
-      detail: `将 Orca 会话「${detail.title.slice(0, 60)}」转为项目「${project.name}」任务 ${taskCode({ no: task.no, project })}`,
+      detail: `将 Orca 会话「${freshDetail.title.slice(0, 60)}」转为项目「${project.name}」任务 ${taskCode({ no: task.no, project })}`,
       userId: freshUser.id,
     });
     await queueTaskChanged(tx, [task.id]);
