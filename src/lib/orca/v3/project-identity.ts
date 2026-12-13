@@ -5,7 +5,7 @@
  * 手工项目名（customName）是用户显式设置的，原样保留。
  */
 import type { DbClient } from "@/lib/db";
-import { hostOfHostPort, isInternalHost, memberSafeRemoteKey, redactKnownHosts, remoteUrlHost } from "@/lib/orca/remotes";
+import { canonicalHostName, hostOfHostPort, isInternalHost, memberSafeRemoteKey, redactKnownHosts, remoteUrlHost } from "@/lib/orca/remotes";
 import { describeSetupRemotes } from "./canonical-remote";
 import { describeProjectMembers } from "./reconcile";
 import { loadStaleInstanceIds } from "./session-link";
@@ -96,18 +96,21 @@ export function memberSafeProjectIdentity<T extends VisibleProjectIdentity>(iden
   };
 }
 
-/** 检出集合里的内网远端主机清单：每个远端的 host（内网时）+ native `git:<host>/...` projectId 的 host（内网时），去重。 */
+/**
+ * 检出集合里的内网远端主机清单：每个远端的 host（内网时）+ native `git:<host>/...` projectId 的 host（内网时），
+ * 一律登记规范形（IDNA ASCII 形式、不带尾部 DNS 根点：https://ｎａｓ．/… 登记为 nas），去重。
+ */
 export function collectInternalRemoteHosts(setups: readonly { remotesJson: string; orcaProjectId?: string | null }[]): string[] {
   const out = new Set<string>();
   for (const s of setups) {
     for (const remote of parseSetupRemotes(s.remotesJson)) {
       const host = remoteUrlHost(remote.url);
-      if (host && isInternalHost(host)) out.add(host);
+      if (host && isInternalHost(host)) out.add(canonicalHostName(host));
     }
     const native = /^git:([^/]+)\/.+/i.exec(s.orcaProjectId?.trim() ?? "")?.[1] ?? null;
     // native key 的 host 段可能带端口或方括号；清单里统一放裸 host，文本脱敏按整 token 比对
     const nativeHost = native ? hostOfHostPort(native.toLowerCase()) : null;
-    if (nativeHost && isInternalHost(nativeHost)) out.add(nativeHost);
+    if (nativeHost && isInternalHost(nativeHost)) out.add(canonicalHostName(nativeHost));
   }
   return [...out];
 }
