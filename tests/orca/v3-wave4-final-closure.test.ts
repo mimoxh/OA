@@ -1173,7 +1173,7 @@ describe("Droid-Major 5 · complete.agents=false 不清空已存基座模型目�
       assert.equal(ok.complete.usage, true);
       assert.equal((ok.usage as unknown[]).length, 1);
       assert.ok((ok.instance.agents as { modelsComplete?: boolean }[]).every((a) => a.modelsComplete === undefined));
-      assert.equal(BRIDGE_VERSION, "3.5.4");
+      assert.equal(BRIDGE_VERSION, "3.6.0");
     } finally {
       fs.rmSync(botsRoot, { recursive: true, force: true });
     }
