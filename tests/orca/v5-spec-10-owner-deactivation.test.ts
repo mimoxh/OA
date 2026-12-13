@@ -139,7 +139,7 @@ describe("#10 前置（停用前的现状）", () => {
 });
 
 describe("#10 停用所有者", () => {
-  it("他的 Bot 对所有人不可见（含原被授权人），超管入口同样看不到", { todo: "#10 所有者停用级联" }, async () => {
+  it("他的 Bot 对所有人不可见（含原被授权人），超管入口同样看不到", async () => {
     await ensureOwnerDeactivated();
     const contacts = await loadContactsOrcaBots(db, await actorOf(grantee));
     assert.equal(contacts.some((c) => c.botId === bot.id), false, "原被授权人的通讯录里没有该 Bot");
@@ -151,7 +151,7 @@ describe("#10 停用所有者", () => {
     await assertSuperAdminSeesNothing();
   });
 
-  it("在跑的任务被取消，负责人改回未分配", { todo: "#10 所有者停用级联" }, async () => {
+  it("在跑的任务被取消，负责人改回未分配", async () => {
     await ensureOwnerDeactivated();
     const claimed = await node.bridge.claim();
     const run = await taskRunOf(projectManager, taskId);
@@ -163,7 +163,7 @@ describe("#10 停用所有者", () => {
     assert.equal(detail?.task.assigneeId, null);
   });
 
-  it("项目管理者收到通知，通知里没有 Bot 的 id / 名称", { todo: "#10 所有者停用级联" }, async () => {
+  it("项目管理者收到通知，通知里没有 Bot 的 id / 名称", async () => {
     await ensureOwnerDeactivated();
     const list = await notificationsOf(projectManager);
     assert.ok(list.length > notificationsBefore, "项目管理者应收到通知");
@@ -172,7 +172,7 @@ describe("#10 停用所有者", () => {
 });
 
 describe("#10 恢复所有者", () => {
-  it("恢复后所有者能再看到 Bot；原授权清空且不自动恢复；Bot 不再是项目成员；超管仍看不到", { todo: "#10 所有者停用级联" }, async () => {
+  it("恢复后所有者能再看到 Bot；原授权清空且不自动恢复；Bot 不再是项目成员；超管仍看不到", async () => {
     await ensureOwnerRestored();
     const contacts = await loadContactsOrcaBots(db, await actorOf(owner));
     assert.ok(contacts.some((c) => c.botId === bot.id), "所有者能再看到自己的 Bot");
