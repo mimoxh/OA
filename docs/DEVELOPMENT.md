@@ -159,3 +159,43 @@ pnpm next dev --port 3103
 ### 事件类型（服务端 → 客户端）
 
 `message.new` / `message.updated` / `conversation.updated` / `conversation.removed` / `read` / `notification.new` / `typing` / `presence` / `presence.snapshot` / `call.invite` / `call.updated` / `call.ended` / `call.peers` / `call.join-rejected` / `call.peer-joined` / `call.peer-left` / `call.peer-media` / `call.signal`，以及只发给手机连接的 `push.hello` / `push.notify` / `push.clear`（`src/lib/push/types.ts`）。主要载荷定义见 `src/lib/im/types.ts`。
+
+## Orca v5 Phase 2（#99）
+
+前提与 Phase 1 相同：每个 Orca 节点、Bot 严格归属添加人；只有 Bot 所有者（`OrcaBot.ownerUserId`）和显式 `OrcaBotGrant` 被授权人能看到、使用它。超级管理员、`orca:admin`、同项目的其他管理者与成员都没有旁路：对他们来说该 Bot 不存在（403 / 404 + 一条 `denied` 审计，0 写入，0 实时事件）。
+
+### 移除已撤销节点记录（#97 对齐）
+
+`removeRevokedBridgeNode` 只允许节点接入人本人（`createdById`）移除自己已撤销的节点。他人节点、无主节点与不存在的 id 返回同一个 404；写锁内用重新加载的操作人复查账号状态、插件开关、`orca:view`、所有权与撤销状态。
+
+### Bridge 3.6.0
+
+- 主机目录：`instance.agents[]` 只上传 `id / name / isDefault / models[]`，模型只上传 `id / label / isDefault / efforts / defaultEffort`。id 不符合白名单的基座、模型、档位整条丢弃；`description` 与 CLI 返回的其他字段不出本机；标签只要需要脱敏就退回为 id。
+- Bot 当前配置：`bots[].model` / `bots[].effort` 取自 `orca bot list`，没有时读 `bot.json` 的这两个键；读不到就不带该键（服务端保留已有值）。
+- 能力探测：`instance.capabilities.botSetModel = { supported, options }` 来自 `orca agent-context --json` 里 `["bot","set"]` 命令及其参数。本机 Orca 1.4.294 没有 `orca bot set`，探测结果为 `supported: false`。
+- `bot.set_model` 指令：负载只有 `botId / orcaBotId / agent / model / effort`。桥端严格校验字符集（禁止以 `-` 开头、控制字符、空白、shell 元字符，非字符串直接拒绝），按 `orcaBotId` 在本机 `orca bot list` 里解析 Bot（argv 只用本机名称），再对照本机目录复核基座 / 模型 / 档位，最后以参数数组执行 `orca bot set --bot <name> --agent <agent> [--model <model>] [--effort <effort>]`。CLI 不支持时以「当前主机的 Orca CLI 不支持 bot set」失败，OA 侧配置不变。
+
+### 单聊里切换基座 / 模型 / 思考强度
+
+- 接口：`GET / POST /api/orca/bots/[id]/model`（`src/lib/orca/bot-model.ts`）。读取返回当前配置、挂起中的切换、最近一次失败、该 Bot 所在主机上报的目录与是否可切换（`host_unmanaged` / `node_unavailable` / `bridge_upgrade_required` / `cli_unsupported` / `catalog_empty`）。
+- 写入在一个写锁事务里用重新加载的操作人复查：账号状态、插件、`orca:view`、Bot 所有权或授权、主机受管、Bridge ≥ 3.6.0、CLI 能力、所选值属于该主机目录。同一 Bot 同时只有一个挂起的切换（409 `model_switch_pending`）；与当前配置相同则不下发指令。
+- 回执：成功时把 OA 校验过的负载写入 `OrcaBot.agent / model / effort` 并记 `set_model` 审计；失败或回执与请求不一致时配置不变，记录脱敏后的失败原因。`orca.bot.model` 事件只发给所有者与被授权人。
+- 前端：`BotModelSwitcher` 位于 `/messages` Orca Bot 单聊输入框工具栏，桌面三个下拉、手机一个合并芯片；接口 404 或收到 `orca.bot.revoked` 时立即消失。
+
+### 项目成员里的 Orca Bot
+
+- 存储：Bot 项目成员就是 `ProjectOrcaBot` 行，Bot 永远不会成为 `ProjectMember`（`createProject` / `addProjectMember` / 更换负责人都拒绝机器人账号）。因此成员列表、人数、项目群同步、文档空间成员等既有读取天然不含 Bot。
+- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，`/api/orca/projects/[projectId]/bot-members`）。要求操作人能管理该项目，并且拥有该 Bot 或被授权；拉入不要求项目已绑定仓库。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
+- 可见性：项目成员页的「Orca Bot 成员」、项目列表与项目头部的头像和人数、任务详情的成员字典，只对能访问该 Bot 的查看者包含它；其他人看到的人数不变。`orca.project.bots` 事件只发给在项目内的所有者 / 被授权人与操作人。
+
+### 指派 Orca Bot 后自动接手
+
+- 权限：改负责人仅项目管理者，改协作人仅任务负责人或项目管理者（Phase 1 规则）；把 Bot 设为负责人或新增为协作人还要求操作人拥有该 Bot 或被授权，并具备 `orca:dispatch`，Bot 已是该项目成员，项目已绑定 Orca 仓库。涉及 Bot 的任务写入会先取写锁并重新加载操作人。
+- 触发：Bot「新成为」负责人或「新被加入」协作人（创建或更新时）算一次转移。任务写入提交后，`runTaskWriteWithOrcaTakeover`（`src/lib/orca/task-takeover.ts`）按负责人优先的顺序调用 `dispatchTaskToOrca`：`PLAN_FIRST` + `WORKER_DIRECT` + 立即开始，即先规划、出 `DecisionCard` 拍板、再实施。协作 Bot 接手不改任务负责人（`TaskOrcaRun.takeoverRole = "collaborator"`，重试时保持）。
+- 幂等：重复提交相同的负责人 / 协作人、修改其他字段都不是转移。任务已有未结束或已合并的流程（`QUEUED` … `MERGED`）时不重复派单，结果为 `skipped / run_active`。中止、失败或草稿状态下再次转移会开启新一轮；`retryOrcaRun` 照常可用。把 Bot 取消指派不会自动中止正在进行的流程。
+- 环境不满足时的行为：
+  - 项目未绑定仓库：指派本身被拒绝（403 `project_not_bound`，提示先在「代码与 Orca」绑定仓库）。
+  - 没有就绪主机（主机离线、检出被移除、节点停用等）：指派照常成功，接手结果为 `skipped / no_ready_host`，提示主机恢复后在任务的 Orca 面板手动派发，并记一条 `takeover_skipped` 审计。
+  - 提交后、接手前被撤销授权：指派保留，接手结果为 `denied`，不产生运行与指令。
+- 已有「创建后按自选配置派单」的三个对话框在该路径上传 `deferOrcaTakeover`，由它们自己的派单完成接手，避免派两次。
+- 无权查看者：Bot 负责人显示为 Phase 1 的占位（`Orca Bot`），Bot 协作人在任何投影里都不存在；他们保存协作人列表时不会移除看不到的 Bot 协作人；按该虚拟用户 id 做任何筛选（含否定筛选）都与筛一个不存在的 id 结果相同。
