@@ -3,13 +3,14 @@
  * - 提交前，前端把本地附件与描述里的内联图片逐个上传为当前用户私有的暂存令牌：文件本体按正式形态写入
  *   $ATTACHMENT_DIR/task-files/<uuid>，上传人 / 用途 / 时效等元数据写入 $ATTACHMENT_DIR/task-staging/<uuid>.json；
  * - createTask / createTaskFromMessage 在同一个写事务里经唯一入口 attachStagedTaskMedia 逐个判定调用方提交的全部令牌
- *   （仅上传人本人、未被消费、文件完好、未过期），挂接为 TaskAttachment、把描述里的 blob: 占位改写为正式附件地址，
+ *   （仅上传人本人、未被消费、文件完好——普通文件且大小与实时 SHA-256 均与登记一致、未过期），挂接为 TaskAttachment、把描述里的 blob: 占位改写为正式附件地址，
  *   之后同一事务才入队首轮接手指令并在提交后唤醒；任一令牌无效即整体回滚（0 任务、0 run、0 指令）；
  * - 提交成功后删除已消费令牌的元数据；从未被消费的暂存文件过期后由后续暂存上传顺手清理。
  * 不依赖 next/*：API 路由、Server Action 与测试共用。
  */
-import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { DbClient } from "@/lib/db";
 import { checkUpload } from "@/lib/docs/upload-formats";
@@ -43,7 +44,7 @@ const STAGED_SWEEP_BATCH = 500;
 const STAGED_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAGED_META_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json(\.tmp-[0-9a-f-]+)?$/;
 const TOKEN_PREFIX = "tsu_";
-/** 令牌格式不合法、不存在、不属于当前用户、已被消费或文件缺失：一律同形 404，不泄露令牌是否存在 */
+/** 令牌格式不合法、不存在、不属于当前用户、已被消费或文件不完好（缺失 / 非普通文件 / 大小或 SHA-256 不符）：一律同形 404，不泄露令牌是否存在 */
 const STAGED_GONE = "暂存附件不存在或已失效，请重新上传";
 /** 仅本人、未被消费、文件完好但已过可消费时长的令牌 */
 const STAGED_EXPIRED = "暂存附件已过期，请重新上传";
@@ -172,9 +173,39 @@ type StagedTokenVerdict =
   | { kind: "scope_mismatch" };
 
 /**
- * 单个暂存令牌的判定（调用方已持写锁）。判定顺序即语义：格式、存在、归属、是否已被消费、文件完好——任一不满足一律同形 404
- * （他人令牌、已消费令牌无论元数据是否残留、是否已过期都绝不落到 410）；只有本人、未被消费、文件完好但已过可消费时长的令牌是 410；
- * 用途不符只可能出现在本人有效令牌上（400）。
+ * 磁盘上的暂存文件仍是暂存时登记的那一份：路径本身是普通文件（lstat 不跟随符号链接，链接 / 目录 / 设备一律不算）、大小一致，
+ * 且实时计算的内容 SHA-256 与登记值严格一致。以 O_NOFOLLOW 打开并按句柄复核类型与大小，摘要从同一句柄读出，lstat 之后才换上的链接打不开。
+ */
+async function stagedFileIntact(id: string, meta: StagedMeta): Promise<boolean> {
+  let handle: FileHandle | null = null;
+  try {
+    const full = resolveTaskUploadPath(storagePathOf(id));
+    const st = await lstat(full);
+    if (!st.isFile() || st.size !== meta.size) return false;
+    handle = await open(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size !== meta.size) return false;
+    const hash = createHash("sha256");
+    const buf = Buffer.allocUnsafe(Math.min(1 << 20, Math.max(meta.size, 1)));
+    let total = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+      if (!bytesRead) break;
+      hash.update(buf.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    return total === meta.size && hash.digest("hex") === meta.sha256;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
+ * 单个暂存令牌的判定（调用方已持写锁）。判定顺序即语义：格式、存在、归属、是否已被消费、文件完好（普通文件、大小与实时 SHA-256 一致）——
+ * 任一不满足一律同形 404（他人令牌、已消费令牌无论元数据是否残留、是否已过期都绝不落到 410；文件缺失 / 被替换 / 被改写的令牌即便已过期也是 404）；
+ * 只有本人、未被消费、文件完好但已过可消费时长的令牌是 410；用途不符只可能出现在本人有效令牌上（400）。
  */
 async function judgeStagedToken(client: DbClient, actorId: string, token: unknown, scope: TaskAttachmentScope, now: number): Promise<StagedTokenVerdict> {
   if (typeof token !== "string" || !STAGED_TASK_UPLOAD_TOKEN_RE.test(token)) return { kind: "gone" };
@@ -182,9 +213,8 @@ async function judgeStagedToken(client: DbClient, actorId: string, token: unknow
   const meta = await readStagedMeta(id);
   if (!meta || meta.uploaderId !== actorId) return { kind: "gone" };
   if (await client.taskAttachment.findFirst({ where: { storagePath: storagePathOf(id) }, select: { id: true } })) return { kind: "gone" };
-  const size = await stat(resolveTaskUploadPath(storagePathOf(id))).then((st) => st.size, () => -1);
   const createdAt = Date.parse(meta.createdAt);
-  if (size !== meta.size || !Number.isFinite(createdAt)) return { kind: "gone" };
+  if (!Number.isFinite(createdAt) || !(await stagedFileIntact(id, meta))) return { kind: "gone" };
   if (now - createdAt > TASK_STAGED_UPLOAD_TTL_MS) return { kind: "expired" };
   if (meta.scope !== scope) return { kind: "scope_mismatch" };
   return { kind: "ok", id, meta };
@@ -198,7 +228,7 @@ function structureError(issues: readonly { message?: string }[]): TaskAttachment
 /**
  * 新建任务暂存媒体的唯一入口（pms createTask 与消息转任务 createTaskFromMessage 共用），在调用方的写事务内把暂存媒体原子挂接到刚创建的任务：
  * 调用方提交的全部令牌（全部附件令牌与全部内联图片令牌，不论其 blob: 占位是否还在描述里）先逐个完整判定，绝不在判定前丢弃任何一个——
- * 任一令牌格式不合法 / 伪造 / 不存在 / 属于他人 / 已被消费即同形 404，否则任一为本人未消费的过期令牌即 410，整体回滚（0 任务、0 挂接、0 派单）。
+ * 任一令牌格式不合法 / 伪造 / 不存在 / 属于他人 / 已被消费 / 文件不完好即同形 404，否则任一为本人未消费的过期令牌即 410，整体回滚（0 任务、0 挂接、0 派单）。
  * 全部有效后逐个落 TaskAttachment（附件在前、内联图片在后；描述里已删掉的内联图片只校验不落库），一并挂接云文档 / 聊天文件，
  * 并把描述里的 blob: 占位改写为正式附件地址。返回已消费的暂存 id，事务提交后交给 finalizeStagedTaskMedia。
  */
@@ -224,9 +254,12 @@ export async function attachStagedTaskMedia(
   // 写锁先占：「判定未被引用 → 落附件行」对并发消费同一令牌的事务原子（同进程由适配器串行，跨进程由 SQLite 写锁串行）
   if (submitted.length) await acquireOrcaWriteLock(client);
   const verdicts: StagedTokenVerdict[] = [];
-  for (const s of submitted) verdicts.push(await judgeStagedToken(client, actor.id, s.token, s.scope, now));
-  // 404 优先于 410：同一次提交里只要有一个无效 / 他人 / 已消费的令牌，就与单独提交它时的回应完全同形
-  if (verdicts.some((v) => v.kind === "gone")) throw new TaskAttachmentError(404, STAGED_GONE);
+  for (const s of submitted) {
+    const verdict = await judgeStagedToken(client, actor.id, s.token, s.scope, now);
+    // 404 优先于 410：同一次提交里只要有一个无效 / 他人 / 已消费 / 文件不完好的令牌，就与单独提交它时的回应完全同形（结论已定，其余文件不必再读盘算摘要）
+    if (verdict.kind === "gone") throw new TaskAttachmentError(404, STAGED_GONE);
+    verdicts.push(verdict);
+  }
   if (verdicts.some((v) => v.kind === "expired")) throw new TaskAttachmentError(410, STAGED_EXPIRED);
   if (verdicts.some((v) => v.kind === "scope_mismatch")) throw new TaskAttachmentError(400, "暂存附件用途不匹配，请重新上传");
   const seen = new Set<unknown>();
@@ -288,8 +321,9 @@ export async function discardStagedTaskUploads(client: DbClient, actor: { id: st
     for (const id of ids) {
       const meta = await readStagedMeta(id);
       if (!meta || meta.uploaderId !== actor.id) continue;
-      // 已被附件行引用（已消费、提交后删元数据失败）只删残留元数据，文件属于该附件
-      if (!(await tx.taskAttachment.findFirst({ where: { storagePath: storagePathOf(id) }, select: { id: true } }))) await removeTaskUploadFile(storagePathOf(id));
+      // 已被附件行引用（已消费）直接跳过、不做任何删除：文件属于该附件，残留元数据交给 finalize / sweep 收尾，重复撤回幂等
+      if (await tx.taskAttachment.findFirst({ where: { storagePath: storagePathOf(id) }, select: { id: true } })) continue;
+      await removeTaskUploadFile(storagePathOf(id));
       await unlink(metaPath(id)).catch(() => {});
     }
   });
