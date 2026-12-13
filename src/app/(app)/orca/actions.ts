@@ -7,6 +7,7 @@ import { runAction } from "@/lib/action";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 import {
   issueBridgePairToken,
+  removeRevokedBridgeNode,
   resolveOriginFromHeaders,
   revokeBridgeNode,
 } from "@/lib/orca/bridge";
@@ -72,6 +73,14 @@ export async function revokeNodeAction(nodeId: string) {
   return runAction("orca:view", async (user) => {
     await revokeBridgeNode(db, user, nodeId);
     revalidateOrca();
+  });
+}
+
+export async function removeRevokedNodeAction(nodeId: string) {
+  return runAction("orca:view", async (user) => {
+    const res = await removeRevokedBridgeNode(db, user, nodeId);
+    revalidateOrca();
+    return res;
   });
 }
 

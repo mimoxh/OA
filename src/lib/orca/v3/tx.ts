@@ -35,14 +35,26 @@ export function withOrcaTransaction<R>(
   return fn(client);
 }
 
+/** 写锁先占：事务首条语句即写操作，SQLite 在任何读取前拿到写锁（等价 BEGIN IMMEDIATE） */
+export async function acquireOrcaWriteLock(tx: DbClient): Promise<void> {
+  await tx.$executeRaw`UPDATE "OrcaBridgeNode" SET "enabled" = "enabled" WHERE 0`;
+}
+
 /** 串行写事务：进入事务后先取写锁（等价于 BEGIN IMMEDIATE），之后的授权复查与写入对并发写者原子。已处于事务中时复用当前事务。 */
 export function runSqliteImmediateTx<R>(
   client: DbClient,
   fn: (tx: DbClient) => Promise<R>,
   options: { timeout?: number; maxWait?: number } = {},
 ): Promise<R> {
-  return withOrcaTransaction(client, async (tx) => {
-    await tx.$executeRaw`UPDATE "OrcaCommand" SET "id" = "id" WHERE 1 = 0`;
-    return fn(tx);
-  }, options);
+  return withOrcaTransaction(
+    client,
+    async (tx) => {
+      await acquireOrcaWriteLock(tx);
+      return fn(tx);
+    },
+    options,
+  );
 }
+
+/** 先占写锁再执行事务体：进程内由适配器互斥串行化，跨进程由 SQLite 写锁串行化（无 BUSY_SNAPSHOT 升级窗口） */
+export const withOrcaWriteTransaction = runSqliteImmediateTx;

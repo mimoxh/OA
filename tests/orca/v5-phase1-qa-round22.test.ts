@@ -619,7 +619,7 @@ describe("R22-4 写锁内复查仓库绑定与目标检出", () => {
     assert.equal(await commandCount(task.id), 0);
   });
 
-  it("c. 目标检出在写锁前失效：409 no_ready_setup，零写入并写 denied 审计", async () => {
+  it("c. 目标检出在写锁前失效：409 pinned_setup_not_ready（PINNED 绑定的精确错误码），零写入并写 denied 审计", async () => {
     const task = await createTask();
     const auditBefore = await deniedAuditCount();
     try {
@@ -629,7 +629,7 @@ describe("R22-4 写锁内复查仓库绑定与目标检出", () => {
           beforeCommit: async () => { await db.orcaHostSetup.update({ where: { id: ids.setupA }, data: { removedAt: new Date() } }); },
         }),
         409,
-        "no_ready_setup",
+        "pinned_setup_not_ready",
       );
     } finally {
       await db.orcaHostSetup.update({ where: { id: ids.setupA }, data: { removedAt: null } });

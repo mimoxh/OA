@@ -5,15 +5,16 @@
  * 1. 签发 15 分钟一次性配对码（macOS / Linux 与 Windows PowerShell 双命令复制）；
  * 2. 已接入节点只读列表（名称、平台、在线状态、最近心跳、Bridge 版本，零 Token 前缀 / 零宿主机路径）；
  * 3. 单行撤销接入（带二次确认，调用 revokeNodeAction）；
- * 4. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.4）一键复制升级命令。
+ * 4. 已撤销节点移除记录（带二次确认，调用 removeRevokedNodeAction）；
+ * 5. 低版本 Bridge（< 3.3.0 或低于推荐版本 3.5.4）一键复制升级命令。
  */
 import { useCallback, useState } from "react";
-import { ArrowUpCircle, Check, Copy, KeyRound, Loader2, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
-import { issuePairCodeAction, revokeNodeAction } from "@/app/(app)/orca/actions";
+import { ArrowUpCircle, Check, Copy, Eraser, KeyRound, Loader2, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { issuePairCodeAction, removeRevokedNodeAction, revokeNodeAction } from "@/app/(app)/orca/actions";
 import type { IssuedBridgePairToken } from "@/lib/orca/bridge";
 import type { BridgeNodeDTO } from "@/lib/orca/types";
 import { isBridgeVersionAtLeast, MIN_DECISION_REPLY_BRIDGE_VERSION } from "@/lib/orca/v3/decision";
-import { fmtRelative } from "@/lib/orca/v3/ui-shared";
+import { fmtRelative, REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION } from "@/lib/orca/v3/ui-shared";
 import { copyWithToast } from "@/lib/clipboard";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -123,6 +124,13 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
       onSuccess: () => void loadNodes(),
     });
 
+  const handleRemove = (nodeId: string, name: string) =>
+    run(() => removeRevokedNodeAction(nodeId), {
+      refresh: false,
+      success: `已移除节点「${name}」的记录`,
+      onSuccess: () => void loadNodes(),
+    });
+
   return (
     <Dialog
       open={open}
@@ -145,7 +153,7 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
       <DialogContent
         size="lg"
         title="Orca 节点接入配置"
-        description="在此接入新的开发机 Bridge 节点、查看已接入节点状态、升级旧版 Bridge 或撤销接入。"
+        description="在此接入新的开发机 Bridge 节点、查看已接入节点状态、升级旧版 Bridge、撤销接入或移除已撤销节点记录。"
         footer={
           <Button variant="default" onClick={() => setOpen(false)}>
             关闭
@@ -293,7 +301,7 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2 text-[13px]">
                           <Dot color={!node.enabled ? "red" : online ? "green" : "gray"} />
-                          <span className="font-medium text-ink">{node.name}</span>
+                          <span className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">{node.name}</span>
                           <span className="text-[12px] text-ink-3">{platformLabel(node.platform)}</span>
                           <span className="text-[12px] text-ink-3">
                             {!node.enabled ? "已撤销" : online ? "在线" : "离线"}
@@ -356,6 +364,21 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
                           >
                             <Trash2 className="size-3" />
                             撤销接入
+                          </ConfirmButton>
+                        )}
+                        {!node.enabled && (
+                          <ConfirmButton
+                            size="xs"
+                            variant="ghost"
+                            danger
+                            title={`移除已撤销节点「${node.name}」的记录？`}
+                            description={REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION}
+                            confirmText="确认移除"
+                            onConfirm={() => handleRemove(node.id, node.name)}
+                            data-orca-node-remove={node.id}
+                          >
+                            <Eraser className="size-3" />
+                            移除记录
                           </ConfirmButton>
                         )}
                       </div>

@@ -18,6 +18,7 @@ import {
   useLiveOrcaDispatchOptions,
   type OrcaDraftDispatchConfig,
 } from "@/components/orca/task-orca-assign-bar";
+import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { TaskRichEditor } from "./task-rich-editor";
 import {
   commitTaskDraftMedia,
@@ -136,7 +137,7 @@ export function TaskDialog({
                   acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
                   hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
                   workMode: snapOrcaConfig.workMode,
-                  pushRemoteName: snapOrcaConfig.pushRemoteName ?? undefined,
+                  pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
                   startNow: true,
                 });
               }

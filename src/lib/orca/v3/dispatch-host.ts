@@ -4,7 +4,7 @@ import { OrcaPluginError } from "@/lib/orca/guard";
 import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { compareSetupBranches } from "@/lib/orca/v3/branch-compare";
 import { recentCommitShas } from "@/lib/orca/v3/json-utils";
-import { selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
+import { evaluateHostSetupCandidate, selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
 import { dropStaleInstanceRows } from "@/lib/orca/v3/session-link";
@@ -40,6 +40,8 @@ export type DispatchHostOptionDTO = {
   currentBranch: string | null;
   defaultBranch: string | null;
   pushRemoteName: string | null;
+  /** 不传单次覆盖时派单在该检出上实际使用的 push 远端：绑定配置优先，其次检出自身默认远端 */
+  defaultPushRemoteName: string | null;
   /** 该检出的远端名列表（仅名字，供推送远端选择器） */
   remotes: string[];
 };
@@ -98,8 +100,15 @@ function setupHasSafePushRemote(setup: { remotesJson: string; forkOfKey: string 
   return !(setup.forkOfKey && key === setup.forkOfKey);
 }
 
+/** 绑定仓库所属的逻辑项目（两个绑定写入口共用）：按 legacy 仓库对应的检出行判定，软移除的检出同样计入归属 */
+export async function legacyRepoLogicalProjectId(client: DbClient, legacyRepoId: string): Promise<string | null> {
+  return (await client.orcaHostSetup.findUnique({ where: { legacyRepoId }, select: { projectId: true } }))?.projectId ?? null;
+}
+
+/** push 远端按派单同一范围校验：PINNED 取默认检出；有逻辑项目取其活跃检出；否则取 legacy 仓库自身的活跃检出（没有则走无校验的 legacy 路由） */
 export async function assertValidBindingTargets(client: DbClient, input: {
   orcaProjectRefId?: string | null;
+  legacyRepoId?: string | null;
   defaultHostSetupId?: string | null;
   hostPolicy?: string | null;
   pushRemoteName?: string | null;
@@ -114,7 +123,15 @@ export async function assertValidBindingTargets(client: DbClient, input: {
   if (!input.pushRemoteName) return;
   const candidates = input.hostPolicy === "PINNED" && defaultSetup
     ? [defaultSetup]
-    : await client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectRefId ?? undefined, removedAt: null }, select: { remotesJson: true, forkOfKey: true } });
+    : await client.orcaHostSetup.findMany({
+        where: input.orcaProjectRefId
+          ? { projectId: input.orcaProjectRefId, removedAt: null }
+          : input.legacyRepoId
+            ? { legacyRepoId: input.legacyRepoId, removedAt: null }
+            : { removedAt: null },
+        select: { remotesJson: true, forkOfKey: true },
+      });
+  if (!candidates.length && !input.orcaProjectRefId && input.legacyRepoId) return;
   if (!candidates.some((s) => setupHasSafePushRemote(s, input.pushRemoteName!))) {
     throw new OrcaPluginError(400, "push_remote_forbidden", "指定 push 远端不存在、指向上游或不是安全 fork 远端");
   }
@@ -128,12 +145,17 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   requestedPushRemoteName?: string | null;
   baseBranch: string;
 }): Promise<ResolvedDispatchHost> {
-  if (input.binding.defaultHostSetupId) {
+  if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
+    throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
+  }
+  // 默认检出一致性校验延后到“无 v3 检出”的固定/指定拒绝之后：物理缺失的旧默认值不得掩盖 409
+  const assertDefaultSetupConsistent = async () => {
+    if (!input.binding.defaultHostSetupId) return;
     const defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.binding.defaultHostSetupId }, select: { projectId: true } });
     if (!defaultSetup || (input.binding.orcaProjectRefId && defaultSetup.projectId !== input.binding.orcaProjectRefId)) {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
-  }
+  };
   const rawSetups = await client.orcaHostSetup.findMany({
     where: input.binding.orcaProjectRefId
       ? { projectId: input.binding.orcaProjectRefId, removedAt: null }
@@ -144,6 +166,14 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   // stale 实例（节点 / 主机已删除）上的检出既不进入可选宿主机列表，也不作为派单目标；只剩 stale 检出时拒绝派单，绝不回退到 legacy 路由
   const setups = await dropStaleInstanceRows(client, rawSetups);
   if (!setups.length) {
+    // 固定/指定宿主机绝不回退 legacy 仓库路由或改派其他宿主机
+    if (input.requestedHostSetupId) {
+      throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");
+    }
+    if (input.binding.hostPolicy === "PINNED") {
+      throw new OrcaPluginError(409, "pinned_setup_not_ready", "固定默认宿主机当前不可用，已拒绝静默改派");
+    }
+    await assertDefaultSetupConsistent();
     if (input.binding.orcaProjectRefId || rawSetups.length) {
       throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
     }
@@ -162,6 +192,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       pushRemoteName: fallbackSetup.pushRemoteName,
     };
   }
+  await assertDefaultSetupConsistent();
 
   const instanceIds = [...new Set(setups.map((s) => s.instanceId))];
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instanceIds.map((i) => setups.find((s) => s.instanceId === i)?.instance.nodeId).filter((x): x is string => !!x) } } });
@@ -203,12 +234,25 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     };
   });
   const pinned = input.requestedHostSetupId ?? (input.binding.hostPolicy === "PINNED" ? input.binding.defaultHostSetupId : null);
+  // 未固定/未指定宿主机且明确配置了 push 远端：只在具备该安全远端的就绪检出中选机，
+  // 与保存口径（任一检出具备即可）自洽；没有任何就绪检出具备时保持原选机并按契约报 push_remote_forbidden
+  const explicitPush = input.requestedPushRemoteName ?? input.binding.pushRemoteName ?? null;
+  let selectable = candidates;
+  if (!pinned && explicitPush) {
+    const setupById = new Map(setups.map((s) => [s.id, s]));
+    const capable = candidates.filter((c) => evaluateHostSetupCandidate(c).ready && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
+    if (capable.length) selectable = capable;
+  }
   let selection: HostSelectionResult;
   try {
-    selection = selectHostSetup({ candidates, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
+    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
   } catch (e) {
     if (e instanceof HostSelectionError) throw new OrcaPluginError(409, e.code, e.message);
     throw e;
+  }
+  if (selectable !== candidates) {
+    const kept = new Set(selection.candidates.map((c) => c.setupId));
+    selection = { ...selection, candidates: [...selection.candidates, ...candidates.filter((c) => !kept.has(c.setupId)).map(evaluateHostSetupCandidate)] };
   }
   if (input.requestedHostSetupId && selection.selected.setupId !== input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");
@@ -249,8 +293,49 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       currentBranch: s.currentBranch,
       defaultBranch: s.defaultBranch,
       pushRemoteName: s.pushRemoteName,
+      defaultPushRemoteName: input.binding.pushRemoteName ?? s.pushRemoteName ?? null,
       remotes: arr(s.remotesJson).map((x) => x && typeof x === "object" ? (x as { name?: unknown }).name : null).filter((x): x is string => typeof x === "string" && !!x),
     };
   });
   return { setup, options, selection, pushRemoteName };
+}
+
+/** 从 installationId 解析合成实例的归属节点 id（legacy-node:<id> / peer-view:<id>:<rest>） */
+function syntheticOwnerNodeId(installationId: string): string | null {
+  const legacy = "legacy-node:";
+  if (installationId.startsWith(legacy)) return installationId.slice(legacy.length) || null;
+  const peer = "peer-view:";
+  if (installationId.startsWith(peer)) {
+    const rest = installationId.slice(peer.length);
+    const sep = rest.indexOf(":");
+    return (sep >= 0 ? rest.slice(0, sep) : rest) || null;
+  }
+  return null;
+}
+
+/** 检出作为项目默认检出的可绑定性：missing = 检出/实例不存在或已移除；node_revoked = 归属节点已撤销或删除；unmanaged = 实例已脱管（无有效同步节点），pinned 时还要求满足派单受管判据 */
+export async function hostSetupBindability(client: DbClient, setupId: string, opts: { pinned?: boolean } = {}): Promise<"ok" | "missing" | "node_revoked" | "unmanaged"> {
+  const setup = await client.orcaHostSetup.findUnique({
+    where: { id: setupId },
+    select: { id: true, removedAt: true, instance: { select: { id: true, nodeId: true, installationId: true, authority: true } } },
+  });
+  if (!setup || setup.removedAt || !setup.instance) return "missing";
+  const ownerNodeId = setup.instance.nodeId ?? syntheticOwnerNodeId(setup.instance.installationId);
+  if (!ownerNodeId) return "unmanaged";
+  const node = await client.orcaBridgeNode.findUnique({ where: { id: ownerNodeId }, select: { enabled: true } });
+  if (!node || node.enabled !== true) return "node_revoked";
+  if (opts.pinned && !(setup.instance.authority === "bridge" && !!setup.instance.nodeId)) return "unmanaged";
+  return "ok";
+}
+
+/** 可绑定性断言：不可绑定时抛出面向用户的 OrcaPluginError */
+export async function assertBindableHostSetup(client: DbClient, setupId: string, opts: { pinned?: boolean } = {}): Promise<void> {
+  const state = await hostSetupBindability(client, setupId, opts);
+  if (state === "missing") throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+  if (state === "node_revoked") {
+    throw new OrcaPluginError(409, "host_setup_node_revoked", "默认主机检出所属的同步节点已撤销或已移除，无法设为默认检出");
+  }
+  if (state === "unmanaged") {
+    throw new OrcaPluginError(409, "host_setup_unmanaged", "默认主机检出所属实例已脱管（没有有效的同步节点），无法设为默认检出");
+  }
 }

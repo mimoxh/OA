@@ -16,7 +16,7 @@ import { loadBotItemReplyStates } from "./v3/bot-item-store";
 import { normalizeDecision } from "./v3/decision";
 import { listLinkedTasksForSession } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
-import { assertValidBindingTargets, pickDefaultHostSetup } from "./v3/dispatch-host";
+import { assertBindableHostSetup, assertValidBindingTargets, legacyRepoLogicalProjectId, pickDefaultHostSetup } from "./v3/dispatch-host";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -81,7 +81,7 @@ import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, red
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
-import { withOrcaTransaction } from "./v3/tx";
+import { withOrcaTransaction, withOrcaWriteTransaction } from "./v3/tx";
 
 
 /** v5：资产管理写操作严格按用户私有；Bot 授权只开放该 Bot 的会话/事项写，不开放资产管理。 */
@@ -1133,13 +1133,8 @@ const syncNewProjectSchema = z.object({
 
 export type SyncRepoToNewProjectInput = z.input<typeof syncNewProjectSchema>;
 
-/** 一键将 Orca 仓库同步创建为 OA 开发项目，并原子建立仓库绑定 + 专职 Bot 装配 + 审计日志 */
-export async function syncRepoToNewProject(
-  client: DbClient,
-  user: OrcaActor,
-  rawInput: SyncRepoToNewProjectInput,
-): Promise<{ project: { id: string; code: string; name: string }; bindingId: string; botCount: number }> {
-  await assertOrcaPluginEnabled(client);
+/** 同步新建项目的 PMS 权限前置校验（pms:write + PMS 应用未停用）；供 bindLogicalProject 在事务外预检复用 */
+export async function assertCanSyncCreateProject(client: DbClient, user: OrcaActor): Promise<void> {
   if (!hasPermission(user.permissions, "pms:write")) {
     throw new OrcaPluginError(403, "forbidden", "需要 PMS 新建项目权限（pms:write）才能同步创建开发项目");
   }
@@ -1147,6 +1142,27 @@ export async function syncRepoToNewProject(
   if (disabled.has("pms")) {
     throw new OrcaPluginError(403, "pms_disabled", "PMS 项目应用当前已停用，请先启用 PMS 后再同步创建项目");
   }
+}
+
+/** assertCanManageTargetProject 的事务外预检封装（拒绝时的 denied 审计须落库，不能随业务事务回滚） */
+export async function assertCanManageOrcaTargetProject(
+  client: DbClient,
+  user: OrcaActor,
+  projectId: string,
+  entityType: string,
+  actionDesc: string,
+): Promise<{ id: string; code: string; name: string }> {
+  return assertCanManageTargetProject(client, user, projectId, entityType, actionDesc);
+}
+
+/** 一键将 Orca 仓库同步创建为 OA 开发项目，并原子建立仓库绑定 + 专职 Bot 装配 + 审计日志 */
+export async function syncRepoToNewProject(
+  client: DbClient,
+  user: OrcaActor,
+  rawInput: SyncRepoToNewProjectInput,
+): Promise<{ project: { id: string; code: string; name: string }; bindingId: string; botCount: number }> {
+  await assertOrcaPluginEnabled(client);
+  await assertCanSyncCreateProject(client, user);
 
   const parsed = syncNewProjectSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1291,14 +1307,11 @@ export async function assertCanManageTargetProject(
   }
   if (!isOrcaSuperAdmin(user)) {
     if (!hasPmsView(user) || !(await canManageProject(user, projectId, client))) {
-      await recordOrcaDeniedAudit(
-        client,
-        user,
-        entityType,
-        projectId,
-        `越权拦截：非项目管理员尝试执行 ${actionDesc}（projectId: ${projectId}）`,
-      );
-      throw new OrcaPluginError(403, "forbidden", "你没有该目标项目的管理权限，无法执行此操作");
+      const detail = `越权拦截：非项目管理员尝试执行 ${actionDesc}（projectId: ${projectId}）`;
+      await recordOrcaDeniedAudit(client, user, entityType, projectId, detail);
+      const err = new OrcaPluginError(403, "forbidden", "你没有该目标项目的管理权限，无法执行此操作");
+      err.deniedAudit = { entityType, entityId: projectId, detail, userId: user.id ?? null };
+      throw err;
     }
   }
   const project = await client.project.findUnique({ where: { id: projectId }, select: { id: true, code: true, name: true } });
@@ -1335,7 +1348,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
   });
   if (!repo) throw new OrcaPluginError(404, "not_found", "Orca 仓库不存在或无权访问");
   if (!liftedProjectRefId) {
-    liftedProjectRefId = (await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id }, select: { projectId: true } }))?.projectId ?? null;
+    liftedProjectRefId = await legacyRepoLogicalProjectId(client, repo.id);
   }
 
   const rawTargetBranch = v.targetBranch?.trim() || repo.defaultBranch || repo.currentBranch || "main";
@@ -1346,18 +1359,46 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
     throw new OrcaPluginError(400, "invalid_branch", e instanceof Error ? e.message : "目标分支名不合法");
   }
 
+  if ((v.hostPolicy ?? "AUTO") === "PINNED" && !v.defaultHostSetupId) {
+    throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
+  }
+  // push 远端在写锁内按最终逻辑项目（含本次上提）校验，这里只预检默认检出
   await assertValidBindingTargets(client, {
     orcaProjectRefId: liftedProjectRefId,
     defaultHostSetupId: v.defaultHostSetupId ?? null,
     hostPolicy: v.hostPolicy ?? "AUTO",
-    pushRemoteName: v.pushRemoteName ?? null,
   });
   if (v.leadBotId) {
     const mounted = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: v.projectId, botId: v.leadBotId } }, select: { id: true } });
     if (!mounted) throw new OrcaPluginError(400, "invalid_payload", "lead Bot 必须先装配到本项目");
   }
 
-  return withOrcaTransaction(client, async (tx) => {
+  return withOrcaWriteTransaction(client, async (tx) => {
+    if (v.defaultHostSetupId) await assertBindableHostSetup(tx, v.defaultHostSetupId, { pinned: (v.hostPolicy ?? "AUTO") === "PINNED" });
+    // 锁内重算逻辑项目上提与归属：并发归并/拆分后绝不写入跨逻辑项目的默认检出
+    let effectiveRefId = liftedProjectRefId;
+    if (!v.orcaProjectRefId) {
+      effectiveRefId = await legacyRepoLogicalProjectId(tx, repo.id);
+    }
+    if (v.defaultHostSetupId) {
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, legacyRepoId: true } });
+      if (!owned || (effectiveRefId && owned.projectId !== effectiveRefId)) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+      // 仓库尚无逻辑项目：随默认检出同步上提，保证保存后派单能命中该检出；
+      // PINNED 且无从上提时只接受该仓库自身的检出
+      if (!effectiveRefId) effectiveRefId = owned.projectId;
+      if (!effectiveRefId && (v.hostPolicy ?? "AUTO") === "PINNED" && owned.legacyRepoId !== repo.id) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+    }
+    await assertValidBindingTargets(tx, {
+      orcaProjectRefId: effectiveRefId,
+      legacyRepoId: repo.id,
+      defaultHostSetupId: v.defaultHostSetupId ?? null,
+      hostPolicy: v.hostPolicy ?? "AUTO",
+      pushRemoteName: v.pushRemoteName ?? null,
+    });
     const existingCount = await tx.projectOrcaBinding.count({ where: { projectId: v.projectId } });
     const isPrimary = v.isPrimary || existingCount === 0;
     if (isPrimary) {
@@ -1371,7 +1412,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
-        orcaProjectRefId: liftedProjectRefId,
+        orcaProjectRefId: effectiveRefId,
         defaultHostSetupId: v.defaultHostSetupId ?? null,
         hostPolicy: v.hostPolicy ?? "AUTO",
         defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
@@ -1385,7 +1426,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
         isPrimary,
         targetBranch,
         enableQaReview: v.enableQaReview,
-        orcaProjectRefId: liftedProjectRefId,
+        orcaProjectRefId: effectiveRefId,
         defaultHostSetupId: v.defaultHostSetupId ?? null,
         hostPolicy: v.hostPolicy ?? "AUTO",
         defaultWorkMode: v.defaultWorkMode ?? "WORKER_DIRECT",
@@ -1569,12 +1610,11 @@ export async function updateProjectBindingPolicy(
   }
   const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : existing.defaultHostSetupId;
   const effectiveHostPolicy = v.hostPolicy ?? existing.hostPolicy;
-  const effectivePushRemoteName = v.pushRemoteName !== undefined ? v.pushRemoteName || null : existing.pushRemoteName;
+  // push 远端在写锁内按最终逻辑项目（含本次上提）校验，这里只预检默认检出
   await assertValidBindingTargets(client, {
     orcaProjectRefId: existing.orcaProjectRefId,
     defaultHostSetupId: effectiveDefaultSetupId,
     hostPolicy: effectiveHostPolicy,
-    pushRemoteName: effectivePushRemoteName,
   });
   const effectiveWorkMode = v.defaultWorkMode ?? existing.defaultWorkMode;
   if (effectiveWorkMode === "BOT_LED") {
@@ -1611,34 +1651,84 @@ export async function updateProjectBindingPolicy(
     }
   }
 
-  const updated = await client.projectOrcaBinding.update({
-    where: { id: existing.id },
-    data: {
-      ...(validatedBranch !== undefined ? { targetBranch: validatedBranch } : {}),
-      ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
-      ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
-      ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
-      ...(inputAutoPostMergeBotId !== undefined ? { autoPostMergeBotId: inputAutoPostMergeBotId || null } : {}),
-      ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
-      ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
-      ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
-      ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
-      ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
-      ...(inputLeadBotId !== undefined ? { leadBotId: inputLeadBotId || null } : {}),
-      ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
-      ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
-      ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),
-    },
+  const updated = await withOrcaWriteTransaction(client, async (tx) => {
+    const current = await tx.projectOrcaBinding.findUnique({ where: { id: existing.id }, select: { id: true, defaultHostSetupId: true, hostPolicy: true, orcaProjectRefId: true, pushRemoteName: true } });
+    if (!current) throw new OrcaPluginError(404, "not_found", "该项目未绑定指定仓库");
+    const effectiveDefaultSetupId = v.defaultHostSetupId !== undefined ? v.defaultHostSetupId || null : current.defaultHostSetupId;
+    const effectivePolicy = v.hostPolicy ?? current.hostPolicy;
+    const defaultChanges = v.defaultHostSetupId !== undefined && (v.defaultHostSetupId || null) !== current.defaultHostSetupId;
+    const switchesToPinned = effectivePolicy === "PINNED" && current.hostPolicy !== "PINNED";
+    if (effectivePolicy === "PINNED" && !effectiveDefaultSetupId && (v.hostPolicy !== undefined || v.defaultHostSetupId !== undefined)) {
+      throw new OrcaPluginError(400, "pinned_requires_default_setup", "固定宿主机策略（PINNED）必须指定默认主机检出");
+    }
+    // 锁内复核默认检出归属：检出在预检后被并发归并/拆分到其他逻辑项目时拒绝写入（只用锁内值）
+    if (effectiveDefaultSetupId && current.orcaProjectRefId) {
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true } });
+      if (!owned || owned.projectId !== current.orcaProjectRefId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+    }
+    if (effectiveDefaultSetupId && (defaultChanges || switchesToPinned)) {
+      await assertBindableHostSetup(tx, effectiveDefaultSetupId, { pinned: effectivePolicy === "PINNED" });
+    } else if (v.defaultHostSetupId) {
+      // 既有值未变更且未新切 PINNED：只要求检出行仍存在（节点已撤销时沿用旧值的其他策略修改仍可用）
+      const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
+      if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+    }
+    // 未上提的旧绑定（orcaProjectRefId 为空）新设/变更默认检出或新切 PINNED：
+    // 以仓库检出当前归属的逻辑项目为准，跨逻辑项目一律拒绝；一致时同步上提引用，
+    // 保证保存成功后派单解析必然命中该检出（绝不保存成功却 409 pinned_setup_not_ready）
+    let liftedRefId: string | null = null;
+    if (effectiveDefaultSetupId && !current.orcaProjectRefId && (defaultChanges || switchesToPinned)) {
+      const chosen = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true, legacyRepoId: true } });
+      if (!chosen) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+      const repoProjectId = await legacyRepoLogicalProjectId(tx, existing.repoId);
+      if (repoProjectId && chosen.projectId !== repoProjectId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+      liftedRefId = chosen.projectId;
+      if (!liftedRefId && effectivePolicy === "PINNED" && chosen.legacyRepoId !== existing.repoId) {
+        throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
+      }
+    }
+    await assertValidBindingTargets(tx, {
+      orcaProjectRefId: current.orcaProjectRefId ?? liftedRefId,
+      legacyRepoId: existing.repoId,
+      defaultHostSetupId: effectiveDefaultSetupId,
+      hostPolicy: effectivePolicy,
+      pushRemoteName: v.pushRemoteName !== undefined ? v.pushRemoteName || null : current.pushRemoteName,
+    });
+    const row = await tx.projectOrcaBinding.update({
+      where: { id: existing.id },
+      data: {
+        ...(validatedBranch !== undefined ? { targetBranch: validatedBranch } : {}),
+        ...(v.triggerStatus !== undefined ? { triggerStatus: v.triggerStatus } : {}),
+        ...(v.defaultExecutionMode !== undefined ? { defaultExecutionMode: v.defaultExecutionMode } : {}),
+        ...(v.enableQaReview !== undefined ? { enableQaReview: v.enableQaReview } : {}),
+        ...(inputAutoPostMergeBotId !== undefined ? { autoPostMergeBotId: inputAutoPostMergeBotId || null } : {}),
+        ...(v.syncDualRemotes !== undefined ? { syncDualRemotes: v.syncDualRemotes } : {}),
+        ...(nextWebhookEncrypted !== undefined ? { wakeWebhookUrlEncrypted: nextWebhookEncrypted } : {}),
+        ...(v.defaultHostSetupId !== undefined ? { defaultHostSetupId: v.defaultHostSetupId || null } : {}),
+        ...(liftedRefId ? { orcaProjectRefId: liftedRefId } : {}),
+        ...(v.hostPolicy !== undefined ? { hostPolicy: v.hostPolicy } : {}),
+        ...(v.defaultWorkMode !== undefined ? { defaultWorkMode: v.defaultWorkMode } : {}),
+        ...(inputLeadBotId !== undefined ? { leadBotId: inputLeadBotId || null } : {}),
+        ...(v.pushRemoteName !== undefined ? { pushRemoteName: v.pushRemoteName || null } : {}),
+        ...(v.qaAgent !== undefined ? { qaAgent: v.qaAgent || null } : {}),
+        ...(v.qaModel !== undefined ? { qaModel: v.qaModel || null } : {}),
+      },
+    });
+    await audit(tx, {
+      entityType: "orca_binding",
+      entityId: row.id,
+      action: "update_policy",
+      detail: `更新项目「${project.name}」仓库「${existing.repo.displayName}」研发策略（触发：${row.triggerStatus ?? "MANUAL"}，模式：${row.defaultExecutionMode}，QA：${row.enableQaReview ? "开" : "关"}，双远端：${row.syncDualRemotes ? "开" : "关"}）`,
+      userId: user.id,
+    });
+    return row;
   });
 
   const masked = maskEncryptedWakeWebhook(updated.wakeWebhookUrlEncrypted);
-  await audit(client, {
-    entityType: "orca_binding",
-    entityId: updated.id,
-    action: "update_policy",
-    detail: `更新项目「${project.name}」仓库「${existing.repo.displayName}」研发策略（触发：${updated.triggerStatus ?? "MANUAL"}，模式：${updated.defaultExecutionMode}，QA：${updated.enableQaReview ? "开" : "关"}，双远端：${updated.syncDualRemotes ? "开" : "关"}）`,
-    userId: user.id,
-  });
 
   return {
     id: updated.id,
@@ -1711,23 +1801,34 @@ export async function setSessionSharedProject(
     project = await assertCanManageTargetProject(client, user, projectId, "orca_session", "share_session_to_project");
   }
 
-  await client.orcaSession.update({
-    where: { id: sessionId },
-    data: {
-      sharedProjectId: project?.id ?? null,
-      sharedAt: project ? new Date() : null,
-      sharedById: project ? user.id : null,
-    },
-  });
+  await withOrcaTransaction(client, async (tx) => {
+    const current = await tx.orcaSession.findUnique({
+      where: { id: sessionId },
+      select: { id: true, sharedProjectId: true },
+    });
+    if (!current) throw new OrcaPluginError(404, "not_found", "会话不存在");
+    if (current.sharedProjectId !== session.sharedProjectId) {
+      throw new OrcaPluginError(409, "conflict", "会话共享状态已变化，请刷新后重试");
+    }
 
-  await audit(client, {
-    entityType: "orca_session",
-    entityId: sessionId,
-    action: project ? "share_session" : "unshare_session",
-    detail: project
-      ? `将会话「${session.title.slice(0, 60)}」共享至项目「${project.name}」（${project.code}）`
-      : `取消会话「${session.title.slice(0, 60)}」的项目共享，恢复为仅管理员私有`,
-    userId: user.id,
+    await tx.orcaSession.update({
+      where: { id: sessionId },
+      data: {
+        sharedProjectId: project?.id ?? null,
+        sharedAt: project ? new Date() : null,
+        sharedById: project ? user.id : null,
+      },
+    });
+
+    await audit(tx, {
+      entityType: "orca_session",
+      entityId: sessionId,
+      action: project ? "share_session" : "unshare_session",
+      detail: project
+        ? `将会话「${session.title.slice(0, 60)}」共享至项目「${project.name}」（${project.code}）`
+        : `取消会话「${session.title.slice(0, 60)}」的项目共享，恢复为仅管理员私有`,
+      userId: user.id,
+    });
   });
 
   return { sessionId, sharedProjectId: project?.id ?? null };
