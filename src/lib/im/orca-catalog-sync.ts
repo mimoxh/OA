@@ -10,6 +10,7 @@ import {
   type CatalogOrigin,
   type OrcaAgent,
   type OrcaCatalog,
+  type OrcaCatalogSettingsView,
   type OrcaEffort,
   type OrcaModel,
 } from "./orca-catalog-shared";
@@ -313,14 +314,20 @@ export async function loadSnapshots(client: DbClient): Promise<StoredSnapshot[]>
   return out;
 }
 
-export type SnapshotSummary = { host: string; label: string | null; agentCount: number; modelCount: number; syncedAt: Date; via: string };
+/** 快照来源主机的脱敏展示值：不合主机名格式或命中敏感形态（凭据关键词、长随机串等）时为 null，界面只显示「主机名已隐藏」 */
+export function sanitizeSnapshotHost(host: string | null | undefined): string | null {
+  return host && HOST_RE.test(host) && catalogTextSafe(host) ? host : null;
+}
 
-/** 设置页快照列表：标签与计数同样来自过滤后的 payload（损坏的快照计为 0，仍可删除） */
+/** id：不透明的快照行 id（设置页唯一删除标识）；host：脱敏展示值（敏感主机名为 null，绝不回显原文） */
+export type SnapshotSummary = { id: string; host: string | null; label: string | null; agentCount: number; modelCount: number; syncedAt: Date; via: string };
+
+/** 设置页快照列表：主机名、标签与计数都来自净化结果（损坏的快照计为 0，仍可按 id 删除） */
 export async function listSnapshotSummaries(client: DbClient): Promise<SnapshotSummary[]> {
   const rows = await client.orcaCatalogSnapshot.findMany({ orderBy: { syncedAt: "desc" } });
   return rows.map((r) => {
     const agents = parseStoredSnapshotPayload(r.payload)?.agents ?? [];
-    return { host: r.sourceHost, label: sanitizeCatalogLabel(r.sourceLabel), agentCount: agents.length, modelCount: countModels(agents), syncedAt: r.syncedAt, via: r.syncedVia };
+    return { id: r.id, host: sanitizeSnapshotHost(r.sourceHost), label: sanitizeCatalogLabel(r.sourceLabel), agentCount: agents.length, modelCount: countModels(agents), syncedAt: r.syncedAt, via: r.syncedVia };
   });
 }
 
@@ -328,9 +335,23 @@ export async function deleteSnapshot(client: DbClient, host: string) {
   await client.orcaCatalogSnapshot.deleteMany({ where: { sourceHost: host.toLowerCase() } });
 }
 
+/** 设置页按不透明快照 id 删除；返回被删快照的脱敏展示值（供审计），不存在时返回 null */
+export async function deleteSnapshotById(client: DbClient, id: string): Promise<{ host: string | null; label: string | null } | null> {
+  const row = await client.orcaCatalogSnapshot.findUnique({ where: { id }, select: { id: true, sourceHost: true, sourceLabel: true } });
+  if (!row) return null;
+  await client.orcaCatalogSnapshot.deleteMany({ where: { id: row.id } });
+  return { host: sanitizeSnapshotHost(row.sourceHost), label: sanitizeCatalogLabel(row.sourceLabel) };
+}
+
 // ---------- 自定义模型 ----------
 
 export type CustomModel = { id: string; agent: string; modelId: string; label: string | null; efforts: string[]; defaultEffort: string | null };
+
+const SENSITIVE_EFFORT_TEXT = "思考强度或默认强度疑似包含凭据、账号或本地路径，已拒绝保存";
+/** 档位值（自定义模型的档位标签即档位值）与默认档位必须全部不命中敏感形态：手动保存的 schema 与 service 同一规则 */
+function customEffortsSafe(efforts: readonly string[], defaultEffort: string | null | undefined): boolean {
+  return efforts.every((e) => catalogTextSafe(e)) && catalogTextSafe(defaultEffort);
+}
 
 export const customModelSchema = z
   .object({
@@ -350,7 +371,8 @@ export const customModelSchema = z
   .refine((v) => catalogTextSafe(v.agent) && catalogTextSafe(v.modelId) && catalogTextSafe(v.label), {
     message: "基座标识、模型 ID 或显示名称疑似包含凭据、账号或本地路径，已拒绝保存",
     path: ["modelId"],
-  });
+  })
+  .refine((v) => customEffortsSafe(v.efforts, v.defaultEffort), { message: SENSITIVE_EFFORT_TEXT, path: ["efforts"] });
 
 function parseEffortList(raw: string): string[] {
   try {
@@ -361,9 +383,45 @@ function parseEffortList(raw: string): string[] {
   }
 }
 
+type CustomModelRow = { id: string; agent: string; modelId: string; label: string | null; efforts: string; defaultEffort: string | null };
+
+/**
+ * 读取侧净化（含旧版本绕过保存校验写入的存量行）：基座 / 模型 ID / 显示名称不合格式或命中敏感形态 → 整条隐藏（返回 null）；
+ * 档位逐个按格式与敏感规则过滤，默认档位不合格时清空
+ */
+function sanitizeCustomModelRow(r: CustomModelRow): CustomModel | null {
+  if (!AGENT_RE.test(r.agent) || !MODEL_RE.test(r.modelId)) return null;
+  if (!catalogTextSafe(r.agent) || !catalogTextSafe(r.modelId) || !catalogTextSafe(r.label)) return null;
+  const efforts = parseEffortList(r.efforts).filter((e) => catalogTextSafe(e));
+  const defaultEffort = r.defaultEffort && EFFORT_RE.test(r.defaultEffort) && catalogTextSafe(r.defaultEffort) ? r.defaultEffort : null;
+  return { id: r.id, agent: r.agent, modelId: r.modelId, label: r.label, efforts, defaultEffort };
+}
+
+const customModelRows = (client: DbClient): Promise<CustomModelRow[]> => client.orcaCustomModel.findMany({ orderBy: [{ agent: "asc" }, { createdAt: "asc" }] });
+
+/** 可用的自定义模型（目录合并与设置页共用同一份净化结果）：存量敏感条目不返回 */
 export async function listCustomModels(client: DbClient): Promise<CustomModel[]> {
-  const rows = await client.orcaCustomModel.findMany({ orderBy: [{ agent: "asc" }, { createdAt: "asc" }] });
-  return rows.map((r) => ({ id: r.id, agent: r.agent, modelId: r.modelId, label: r.label, efforts: parseEffortList(r.efforts), defaultEffort: r.defaultEffort }));
+  return (await customModelRows(client)).map(sanitizeCustomModelRow).filter((m): m is CustomModel => !!m);
+}
+
+/**
+ * 设置页 DTO（普通 webhook:use 成员与管理员共用，见 OrcaCatalogSettingsView）：快照只给不透明 id + 脱敏主机展示值与净化后的计数，
+ * 自定义模型只给净化后的条目；被隐藏的存量自定义模型仅对管理员给出不透明 id 以便清理，绝不回显其原文。
+ */
+export async function loadOrcaCatalogSettings(client: DbClient, opts: { isAdmin: boolean }): Promise<OrcaCatalogSettingsView> {
+  const [summaries, rows] = await Promise.all([listSnapshotSummaries(client), customModelRows(client)]);
+  const customModels: CustomModel[] = [];
+  const hiddenCustomModelIds: string[] = [];
+  for (const r of rows) {
+    const m = sanitizeCustomModelRow(r);
+    if (m) customModels.push(m);
+    else hiddenCustomModelIds.push(r.id);
+  }
+  return {
+    snapshots: summaries.map((s) => ({ ...s, syncedAt: s.syncedAt.toISOString() })),
+    customModels,
+    hiddenCustomModelIds: opts.isAdmin ? hiddenCustomModelIds : [],
+  };
 }
 
 /** 新增或更新（同一基座下模型 ID 相同即视为同一模型） */
@@ -372,6 +430,8 @@ export async function upsertCustomModel(client: DbClient, input: z.input<typeof 
   if (!r.success) throw new Error(issueText(r.error));
   const v = r.data;
   const efforts = [...new Set(v.efforts)];
+  // 写入前再按同一规则复核一次（schema 之外的调用方也不能写入敏感档位）
+  if (!customEffortsSafe(efforts, v.defaultEffort)) throw new Error(SENSITIVE_EFFORT_TEXT);
   const data = { label: v.label || null, efforts: JSON.stringify(efforts), defaultEffort: v.defaultEffort ?? null };
   const row = await client.orcaCustomModel.upsert({
     where: { agent_modelId: { agent: v.agent, modelId: v.modelId } },
@@ -677,6 +737,6 @@ export async function handleCatalogSync(
 
   const saved = await saveSnapshot(deps.client, parsed.data, via, deps.now?.() ?? new Date());
   deps.onSaved?.();
-  const customModelCount = await deps.client.orcaCustomModel.count();
+  const customModelCount = (await listCustomModels(deps.client)).length;
   return json({ ok: true, via, ...saved, customModelCount });
 }

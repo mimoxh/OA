@@ -105,12 +105,11 @@ const OWN_BOT_QUOTE_RE = /Bot「([^」]+)」/g;
  * 已删除 Orca Bot 的结构化可追溯身份：OrcaBot 行已不存在，但它的受控虚拟用户（邮箱内嵌 Bot id）、更名留痕与 Bot 专属审计行仍在。
  * Bot 删除后没有任何查看者还能被证明有权访问它，这些身份对所有人一律按无权 Bot 处理（fail-closed）：
  * 裸 Bot id / 虚拟用户 id 照常抹除，虚拟用户显示名、更名前后的名称与专属审计行里的名称照常作为该 Bot 的名称参与脱敏。
- * 传 refs 时只解析其中的 Bot id / 虚拟用户 id；不传时返回全库已删除 Bot（审计列表的裸 id 抹除），names: false 时不补名称。
+ * 传 refs 时只解析其中的 Bot id / 虚拟用户 id；不传时返回全库已删除 Bot（审计列表的裸 id 抹除与通用文本通道的名称脱敏）。
  */
 export async function loadDeletedBotIdentities(
   client: DbClient,
   refs?: { botIds?: readonly (string | null | undefined)[]; userIds?: readonly (string | null | undefined)[] },
-  opts: { names?: boolean } = {},
 ): Promise<HiddenBotIdentity[]> {
   const botIdRefs = [...new Set((refs?.botIds ?? []).filter((x): x is string => !!x))];
   const userIdRefs = [...new Set((refs?.userIds ?? []).filter((x): x is string => !!x))];
@@ -139,18 +138,16 @@ export async function loadDeletedBotIdentities(
   const deletedIds = candidateIds.filter((id) => !existing.has(id));
   if (!deletedIds.length) return [];
   const aliasesById = new Map<string, string[]>();
-  if (opts.names !== false) {
-    const [history, ownRows] = await Promise.all([
-      loadBotNameHistory(client, deletedIds),
-      client.auditLog.findMany({ where: { entityType: { in: ["orca_bot", "orca_project_bot_member"] }, entityId: { in: deletedIds }, NOT: { action: "denied" } }, select: { entityId: true, detail: true } }),
-    ]);
-    for (const [id, names] of history) aliasesById.set(id, [...names]);
-    for (const row of ownRows) {
-      const list = aliasesById.get(row.entityId) ?? aliasesById.set(row.entityId, []).get(row.entityId)!;
-      for (const m of (row.detail ?? "").matchAll(OWN_BOT_QUOTE_RE)) {
-        const name = m[1].trim();
-        if (name && name !== HIDDEN_ORCA_BOT_NAME && !list.includes(name)) list.push(name);
-      }
+  const [history, ownRows] = await Promise.all([
+    loadBotNameHistory(client, deletedIds),
+    client.auditLog.findMany({ where: { entityType: { in: ["orca_bot", "orca_project_bot_member"] }, entityId: { in: deletedIds }, NOT: { action: "denied" } }, select: { entityId: true, detail: true } }),
+  ]);
+  for (const [id, names] of history) aliasesById.set(id, [...names]);
+  for (const row of ownRows) {
+    const list = aliasesById.get(row.entityId) ?? aliasesById.set(row.entityId, []).get(row.entityId)!;
+    for (const m of (row.detail ?? "").matchAll(OWN_BOT_QUOTE_RE)) {
+      const name = m[1].trim();
+      if (name && name !== HIDDEN_ORCA_BOT_NAME && !list.includes(name)) list.push(name);
     }
   }
   return deletedIds.map((botId) => {
@@ -518,51 +515,64 @@ function redactSessionAuditDetail(detail: string): string {
 }
 
 /**
+ * 审计详情通用文本通道的查看者上下文（一次列表 / 一次关键字搜索只加载一次）。hidden = 查看者无权的存活 Bot（当前名、
+ * 虚拟用户显示名与更名留痕里的历史名称）+ 全部已删除 Bot（loadDeletedBotIdentities 从虚拟用户邮箱、更名留痕与专属审计行恢复的
+ * 全部历史名称 / 别名——删除后任何人都无法再证明有权），与任务动态、会话等出口的存活隐藏 Bot 走同一套 HiddenBotIdentity / identityNames 投影。
+ * names 为通用通道要替换的全部名称（长名优先），已剔除与查看者有权 Bot 当前名称相同的部分；visibleBots 供模板槽位判断。
+ */
+export type AuditRedactionContext = { hidden: HiddenBotIdentity[]; names: string[]; visibleBots: { id: string; name: string }[] };
+
+export async function loadAuditRedactionContext(client: DbClient, viewer: { id: string }): Promise<AuditRedactionContext> {
+  const [inaccessible, deleted, visibleBots] = await Promise.all([
+    client.orcaBot.findMany({ where: { NOT: accessibleBotWhere(viewer.id) }, select: BOT_IDENTITY_SELECT }),
+    loadDeletedBotIdentities(client),
+    client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: BOT_IDENTITY_SELECT }),
+  ]);
+  const history = await loadBotNameHistory(client, inaccessible.map((b) => b.id));
+  const hidden: HiddenBotIdentity[] = [
+    ...inaccessible.map((b) => ({ ...toHiddenIdentity(b), ...(history.has(b.id) ? { aliases: history.get(b.id)! } : {}) })),
+    ...deleted,
+  ];
+  const visibleNames = new Set(visibleBots.flatMap((b) => identityNames(toHiddenIdentity(b))).map(norm));
+  const names = [...new Set(hidden.flatMap(identityNames))].filter((n) => !visibleNames.has(norm(n))).sort((a, b) => b.length - a.length);
+  return { hidden, names, visibleBots: visibleBots.map((b) => ({ id: b.id, name: b.name })) };
+}
+
+/**
  * 审计列表（设置 › 操作审计）对当前查看者的脱敏：`task` 行按任务动态规则处理指派槽位；`orca_*` 行里的 Bot 名槽位
  * （`Bot「<名>」`、`请求「<名>」`、`专职 Bot 团队：…`、`装配 Bot：…`）默认拒绝——只有对得上查看者有权 Bot 的当前名称才保留，
  * 其余（含已更名的旧名）一律显示为通用占位。`orca_session` 行（共享 / 续聊 / 转任务 / 沉淀文档）带着会话标题：
  * 按 entityId 找到会话，查看者既不拥有其主机、也无权访问其 Bot（或会话已删除）时，标题槽位整段换成通用占位，
- * 不依赖 Bot 当前名称，Bot 事后更名也不会露出旧名。超级管理员同样适用。名称比对不分大小写。
+ * 不依赖 Bot 当前名称，Bot 事后更名也不会露出旧名。之后除结构化指派动态外的每一行详情（任何 entityType 的自由文本）
+ * 再经通用文本通道：无权存活 Bot 与已删除 Bot 的全部名称 / 别名换成占位（与 redactBotIdentityText 同一非 strict 规则）。
+ * 超级管理员同样适用。名称比对不分大小写。关键字搜索（searchAuditForViewer）对同一上下文复用本函数，输出与搜索同一投影。
  */
 export async function redactAuditDetailsForViewer<T extends { id?: string; entityType: string; entityId: string; detail: string | null }>(
   client: DbClient,
   viewer: { id: string },
   inputRows: readonly T[],
+  preloaded?: AuditRedactionContext,
 ): Promise<T[]> {
   if (!inputRows.some((r) => r.detail)) return [...inputRows];
   // 任何 entityType 的自由文本都先抹除查看者无权 Bot 的裸 botId / 虚拟用户 id（不依赖该 Bot 当前仍存在或仍能解析名称）：
   // 已删除的 Bot 经虚拟用户邮箱 / 更名留痕 / 专属审计行溯源，同样抹除
-  const [inaccessible, deleted] = await Promise.all([
-    client.orcaBot.findMany({
-      where: { NOT: accessibleBotWhere(viewer.id) },
-      select: { id: true, virtualUser: { select: { userId: true } } },
-    }),
-    loadDeletedBotIdentities(client, undefined, { names: false }),
-  ]);
-  const hiddenIds: HiddenBotIdentity[] = [
-    ...inaccessible.map((b) => ({ botId: b.id, name: "", virtualUserId: b.virtualUser?.userId ?? null })),
-    ...deleted.map((d) => ({ botId: d.botId, name: "", virtualUserId: d.virtualUserId })),
-  ];
-  const rows = hiddenIds.length
-    ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripHiddenBotIds(r.detail, hiddenIds) }) : r))
+  const ctx = preloaded ?? (await loadAuditRedactionContext(client, viewer));
+  const rows = ctx.hidden.length
+    ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripHiddenBotIds(r.detail, ctx.hidden) }) : r))
     : [...inputRows];
   const taskRows = rows.filter((r) => r.entityType === "task" && activitySlots(r.detail).length > 0);
   const orcaRows = rows.filter((r) => r.entityType.startsWith("orca_") && r.detail);
-  if (!taskRows.length && !orcaRows.length) return rows;
   const sessionIds = [...new Set(orcaRows.filter((r) => r.entityType === "orca_session").map((r) => r.entityId))];
   const sessions = sessionIds.length
     ? await client.orcaSession.findMany({ where: { id: { in: sessionIds } }, select: { id: true, botId: true, host: { select: { node: { select: { createdById: true } } } } } })
     : [];
   const sessionHidden = new Map((await loadHiddenBotIdentities(client, viewer, { botIds: sessions.map((s) => s.botId) })).map((h) => [h.botId, h]));
   const hiddenBySession = new Map(sessions.flatMap((s) => (s.botId && sessionHidden.has(s.botId) ? [[s.id, sessionHidden.get(s.botId)!] as const] : [])));
-  const [task, visibleBots] = await Promise.all([
-    taskRows.length ? loadTaskActivityRedaction(client, viewer, { taskIds: taskRows.map((r) => r.entityId), details: taskRows.map((r) => r.detail) }) : null,
-    orcaRows.length ? client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { id: true, name: true } }) : [],
-  ]);
-  const accessibleSessionBotIds = new Set(visibleBots.map((b) => b.id));
+  const task = taskRows.length ? await loadTaskActivityRedaction(client, viewer, { taskIds: taskRows.map((r) => r.entityId), details: taskRows.map((r) => r.detail) }) : null;
+  const accessibleSessionBotIds = new Set(ctx.visibleBots.map((b) => b.id));
   // 会话对查看者可见 = 无 Bot 会话且主机归查看者，或其 Bot 是查看者可用的 Bot；已删除的会话 / Bot 一律按不可见处理
   const visibleSessionIds = new Set(sessions.filter((s) => (s.botId ? accessibleSessionBotIds.has(s.botId) : s.host.node.createdById === viewer.id)).map((s) => s.id));
-  const visible = new Set(visibleBots.map((b) => norm(b.name)));
+  const visible = new Set(ctx.visibleBots.map((b) => norm(b.name)));
   const keep = (name: string) => (visible.has(norm(name)) ? name : HIDDEN_ORCA_BOT_NAME);
   const redactOrca = (detail: string) =>
     detail
@@ -572,17 +582,20 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
           ? `${lead}${list}`
           : `${lead}${list.split("、").map((part) => { const primary = part.endsWith("(主责)"); const kept = keep(primary ? part.slice(0, -4) : part); return primary ? `${kept}(主责)` : kept; }).join("、")}`,
       );
+  // 通用通道：已写入的占位文字（「Orca Bot」「Orca 会话」）内部的命中不是残留原名，绝不二次替换
+  const generic = (detail: string) => replaceHiddenNames(detail, ctx.names, {}, insidePlaceholder(detail));
   return rows.map((r) => {
     if (!r.detail) return r;
     if (INTERNAL_AUDIT_ENTITY_TYPES.includes(r.entityType)) return { ...r, detail: null };
-    if (r.entityType === "task" && task) return { ...r, detail: task.redact(r.detail, { taskId: r.entityId, id: r.id }) };
+    // 结构化指派动态：槽位按任务动态规则精确处理（同名真人 / 有权 Bot 保留），不再经通用通道
+    if (r.entityType === "task" && task && activitySlots(r.detail).length > 0) return { ...r, detail: task.redact(r.detail, { taskId: r.entityId, id: r.id }) };
     if (r.entityType === "orca_session" && !visibleSessionIds.has(r.entityId)) {
       const bot = hiddenBySession.get(r.entityId);
       const detail = redactSessionAuditDetail(redactOrca(r.detail));
-      return { ...r, detail: bot ? redactBotIdentityText(detail, [bot], { strict: true }) : detail };
+      return { ...r, detail: generic(bot ? redactBotIdentityText(detail, [bot], { strict: true }) : detail) };
     }
-    if (r.entityType.startsWith("orca_")) return { ...r, detail: redactOrca(r.detail) };
-    return r;
+    if (r.entityType.startsWith("orca_")) return { ...r, detail: generic(redactOrca(r.detail)) };
+    return { ...r, detail: generic(r.detail) };
   });
 }
 
@@ -604,6 +617,10 @@ export async function searchAuditForViewer(
 ): Promise<{ total: number; ids: string[] }> {
   const needle = q.trim().toLowerCase();
   const overlapsPlaceholder = [...needle].some((ch) => PLACEHOLDER_CHARS.has(ch));
+  // 与列表输出同一个脱敏上下文：候选必须覆盖「脱敏后才可能命中」的行——抹除裸 id 会让两侧文字相邻（含隐藏 Bot id 的行一律进候选），
+  // 名称 / 标题换成占位后可能按占位文字命中（关键字与占位文字有重叠时，含隐藏 Bot 名称的行同样进候选）
+  const ctx = await loadAuditRedactionContext(client, viewer);
+  const hiddenIds = [...new Set(ctx.hidden.flatMap((h) => [h.botId, h.virtualUserId]).filter((x): x is string => !!x))];
   const candidates = await client.auditLog.findMany({
     where: {
       AND: [
@@ -612,8 +629,13 @@ export async function searchAuditForViewer(
           OR: [
             { detail: { contains: q } },
             { entityId: { contains: q } },
+            ...hiddenIds.map((id) => ({ detail: { contains: id } })),
             ...(overlapsPlaceholder
-              ? [{ entityType: { startsWith: "orca_" } }, ...ACTIVITY_SLOT_PREFIXES.map((prefix) => ({ entityType: "task", detail: { startsWith: prefix } }))]
+              ? [
+                  { entityType: { startsWith: "orca_" } },
+                  ...ACTIVITY_SLOT_PREFIXES.map((prefix) => ({ entityType: "task", detail: { startsWith: prefix } })),
+                  ...ctx.names.map((name) => ({ detail: { contains: name } })),
+                ]
               : []),
           ],
         },
@@ -624,7 +646,7 @@ export async function searchAuditForViewer(
   });
   const ids: string[] = [];
   for (let i = 0; i < candidates.length; i += 500) {
-    for (const r of await redactAuditDetailsForViewer(client, viewer, candidates.slice(i, i + 500))) {
+    for (const r of await redactAuditDetailsForViewer(client, viewer, candidates.slice(i, i + 500), ctx)) {
       if ((r.detail ?? "").toLowerCase().includes(needle) || r.entityId.toLowerCase().includes(needle)) ids.push(r.id);
     }
   }
@@ -675,10 +697,28 @@ function redactHiddenBotNames(
   opts: { strict?: boolean } = {},
   isKept?: (start: number, end: number) => boolean,
 ): string {
-  const out = text;
   // 单趟替换、长名优先：「Orca · 岚」整体 →「Orca Bot」，不会再被「岚」二次命中
-  const names = [...new Set(hidden.flatMap(identityNames))].sort((a, b) => b.length - a.length);
-  if (!names.length) return out;
+  return replaceHiddenNames(text, [...new Set(hidden.flatMap(identityNames))].sort((a, b) => b.length - a.length), opts, isKept);
+}
+
+/** 文本里完整占位文字（HIDDEN_ORCA_BOT_NAME / HIDDEN_ORCA_SESSION_TITLE）覆盖的区间：落在其中的名称命中不替换 */
+function insidePlaceholder(text: string): (start: number, end: number) => boolean {
+  const spans: [number, number][] = [];
+  for (const token of [HIDDEN_ORCA_BOT_NAME, HIDDEN_ORCA_SESSION_TITLE]) {
+    for (let i = text.indexOf(token); i !== -1; i = text.indexOf(token, i + token.length)) spans.push([i, i + token.length]);
+  }
+  return (start, end) => spans.some(([a, b]) => start >= a && end <= b);
+}
+
+/** 按给定名称表（已去重、长名优先）替换文本里的隐藏 Bot 名称；规则见 redactBotIdentityText */
+function replaceHiddenNames(
+  text: string,
+  names: readonly string[],
+  opts: { strict?: boolean } = {},
+  isKept?: (start: number, end: number) => boolean,
+): string {
+  const out = text;
+  if (!names.length || !out) return out;
   // ASCII 字母 / 数字开头（结尾）的名称，该侧不得紧贴 [A-Za-z0-9_]（不论大小写是否一致）：Bot「mimo」不改「mimoxh」。
   // strict 下单个 ASCII 字母 / 数字只按 ASCII 词界处理（紧贴中文 / 标点也替换，但绝不在 Next / x1 / a_x 这类词内部命中），
   // 其余名称紧贴文字也替换

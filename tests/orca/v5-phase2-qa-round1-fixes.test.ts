@@ -604,8 +604,8 @@ describe("R1-8 原子创建 + 接管", () => {
       await db.orcaHostSetup.update({ where: { id: ids.setup }, data: { dirExists: true } });
     }
     assert.deepEqual(describeTakeoverOutcome([], "X"), { tone: "success", message: "任务已创建" });
-    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }], "小研").message, "任务已创建，Orca · 小研 已接手并开始规划");
-    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }]).message, "任务已创建，Orca Bot 已接手并开始规划");
+    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }], "小研").message, "任务已创建，Orca · 小研 已接手，已排入规划队列，等待 Bridge 认领");
+    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }]).message, "任务已创建，Orca Bot 已接手，已排入规划队列，等待 Bridge 认领");
     assert.equal(describeTakeoverOutcome([{ status: "dispatched", hostOffline: true }], "小研").message, "任务已创建，Orca Bot 已排队，主机上线后开始规划");
     assert.equal(describeTakeoverOutcome([{ status: "already_active" }]).tone, "info");
     assert.equal(describeTakeoverOutcome([{ status: "skipped", reason: "no_ready_host" }]).tone, "warning");

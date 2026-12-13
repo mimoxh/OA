@@ -252,7 +252,7 @@ export function NewTaskDialog({
       {
         refresh: false,
         onSuccess: (d) => {
-          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { context: "create" });
           toast[outcome.tone](d.takeover?.length ? outcome.message : form.projectId ? "任务已创建" : "独立任务已创建");
           revokeInlineImages(snapInline);
           inlineImagesRef.current = [];

@@ -2433,9 +2433,15 @@ export function detectBotDependencies(botsRoot, candidates, opts = {}) {
   }
 }
 
+/** 复读值是否明确：显式 null、长度为 0 的空串（= 确认为空 / 默认）或非空白字符串；纯空白字符串与其他类型都不可读 */
+function isExplicitReadbackValue(v) {
+  return v === null || v === "" || (typeof v === "string" && v.trim() !== "");
+}
+
 /**
  * 只读 Bot 目录 bot.json 的 model / effort 两个键（≤256KB，绝不读取或上传任何其他内容）。
- * 键存在且值为字符串或显式 null 时原样返回（null = 文件明确记为空 / 默认）；键缺失或值不可读时省略该键（= 未知）。
+ * 键存在且值为非空白字符串、显式 null 或长度为 0 的空串时原样返回（null / "" = 文件明确记为空 / 默认）；
+ * 键缺失、值不可读或是纯空白字符串（" "、"\t" 等）时省略该键（= 未知）。
  */
 export function readBotModelEffort(botsRoot, candidates, opts = {}) {
   const dir = resolveBotHomeDir(botsRoot, candidates, opts);
@@ -2449,7 +2455,7 @@ export function readBotModelEffort(botsRoot, candidates, opts = {}) {
     if (!meta || typeof meta !== "object") return out;
     for (const key of ["model", "effort"]) {
       if (!Object.prototype.hasOwnProperty.call(meta, key)) continue;
-      if (typeof meta[key] === "string" || meta[key] === null) out[key] = meta[key];
+      if (isExplicitReadbackValue(meta[key])) out[key] = meta[key];
     }
     return out;
   } catch {
@@ -5109,7 +5115,7 @@ export async function executeBotSetModel(cmd, deps) {
   if (!res.ok) throw new Error(`切换 Bot 基座 / 模型失败：${sanitizeOrcaText(String(res.error || "")).slice(0, 500)}`);
 
   // 切换后复读校验：bot list 给出的键优先；bot list 没有该键时才只读 bot.json 的 model/effort 两个键。
-  // 只有复读明确给出的值才算已验证：非空字符串，或显式 null / 空串（= 复读确认该字段为空 / 默认）。键缺失或值不可读 = 未知，
+  // 只有复读明确给出的值才算已验证：非空白字符串，或显式 null / 长度为 0 的空串（= 复读确认该字段为空 / 默认）。键缺失、值不可读或纯空白字符串 = 未知，
   // 三个字段任一未知一律 unverified，绝不把「读不到」当成 null 去和请求比对。三种结论都以契约回执返回，绝不把未证实的结果写成 applied。
   const requested = { agent: p.agent, model: p.model, effort: p.effort };
   const receipt = (status, verified, observed, applied) => ({ status, verified, orcaBotId: p.orcaBotId, requested, observed, applied });
@@ -5118,7 +5124,7 @@ export async function executeBotSetModel(cmd, deps) {
   const after = (Array.isArray(verify.result?.bots) ? verify.result.bots : []).find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
   if (!after) return receipt("unverified", false, null, null);
   const fallback = deps.botsRoot ? readBotModelEffort(deps.botsRoot, [p.orcaBotId, botName]) : {};
-  const explicitValue = (v) => (v === null ? null : typeof v === "string" ? (v.trim() ? v : null) : undefined);
+  const explicitValue = (v) => (!isExplicitReadbackValue(v) ? undefined : v === "" ? null : v);
   const readField = (key) => {
     if (Object.prototype.hasOwnProperty.call(after, key)) return explicitValue(after[key]);
     if (fallback && Object.prototype.hasOwnProperty.call(fallback, key)) return explicitValue(fallback[key]);

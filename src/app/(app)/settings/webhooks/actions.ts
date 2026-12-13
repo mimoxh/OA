@@ -16,7 +16,7 @@ import {
   updateWebhookBot,
 } from "@/lib/im/webhook-admin";
 import { pingConnector, replyEndpoint, typingEndpoint } from "@/lib/im/webhook-outbound";
-import { customModelSchema, deleteCustomModel, deleteSnapshot, revealSyncKey, rotateSyncKey, upsertCustomModel } from "@/lib/im/orca-catalog-sync";
+import { customModelSchema, deleteCustomModel, deleteSnapshotById, revealSyncKey, rotateSyncKey, upsertCustomModel } from "@/lib/im/orca-catalog-sync";
 import { invalidateOrcaCatalogCache } from "@/lib/im/orca-catalog-service";
 
 const id = z.string().min(1);
@@ -128,11 +128,15 @@ export async function removeOrcaCustomModelAction(modelId: string) {
   });
 }
 
-export async function deleteOrcaSnapshotAction(host: string) {
+/** 按不透明快照 id 删除（设置页从不下发原始来源主机名）；审计只记脱敏后的主机展示值 */
+export async function deleteOrcaSnapshotAction(snapshotId: string) {
   return runAction("settings:orca_catalog", async (user) => {
-    const h = parseInput(z.string().trim().min(1).max(64), host);
-    await deleteSnapshot(db, h);
-    await audit(db, { entityType: "orca_catalog", entityId: h, action: "delete_snapshot", userId: user.id });
+    const sid = parseInput(id.max(64), snapshotId);
+    const removed = await deleteSnapshotById(db, sid);
+    if (removed) {
+      const shown = removed.label ?? removed.host ?? "主机名已隐藏";
+      await audit(db, { entityType: "orca_catalog", entityId: sid, action: "delete_snapshot", detail: `删除主机「${shown}」的目录快照`, userId: user.id });
+    }
     catalogChanged();
   });
 }

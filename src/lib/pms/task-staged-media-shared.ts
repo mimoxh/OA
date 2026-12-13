@@ -12,20 +12,44 @@ export const STAGED_INLINE_PLACEHOLDER_RE = /^blob:[^\s()<>"'`\\]{1,300}$/;
 export const MAX_STAGED_TASK_ATTACHMENTS = 20;
 export const MAX_STAGED_TASK_INLINE_IMAGES = 50;
 
-const id = z.string().min(1).max(64);
-const token = z.string().regex(STAGED_TASK_UPLOAD_TOKEN_RE, "暂存附件令牌不合法，请重新上传");
+export type StagedTaskUploadScope = "ATTACHMENT" | "INLINE";
+/** 按 scope 的单次限额：上传端（POST /api/pms/tasks/staged-uploads、前端逐件暂存）与创建端（createTask 携带的令牌）共用 */
+export const STAGED_TASK_UPLOAD_LIMITS: Readonly<Record<StagedTaskUploadScope, number>> = {
+  ATTACHMENT: MAX_STAGED_TASK_ATTACHMENTS,
+  INLINE: MAX_STAGED_TASK_INLINE_IMAGES,
+};
+export function stagedTaskUploadLimitText(scope: StagedTaskUploadScope): string {
+  return scope === "INLINE" ? `单次最多携带 ${MAX_STAGED_TASK_INLINE_IMAGES} 张内联图片` : `单次最多携带 ${MAX_STAGED_TASK_ATTACHMENTS} 个附件`;
+}
 
-export const stagedTaskMediaSchema = z.object({
-  attachmentTokens: z.array(token).max(MAX_STAGED_TASK_ATTACHMENTS, `单次最多携带 ${MAX_STAGED_TASK_ATTACHMENTS} 个附件`).optional(),
+const id = z.string().min(1).max(64);
+/**
+ * 令牌值（及内联占位）在结构层一律放行：格式不合法、伪造、他人、已消费的令牌都由 attachStagedTaskMedia 逐个判定为同形 404，
+ * 绝不在结构层提前报出与之不同的错误；占位地址格式在令牌全部判定之后才检查。
+ */
+const tokenValue = z.unknown();
+
+/** 两条新建任务入口共用的暂存令牌结构（消息转任务只携带这两项，云文档 / 聊天文件另走 docIds / imItems） */
+export const stagedTaskUploadsSchema = z.object({
+  attachmentTokens: z.array(tokenValue).max(MAX_STAGED_TASK_ATTACHMENTS, stagedTaskUploadLimitText("ATTACHMENT")).optional(),
   inlineImages: z
-    .array(z.object({ token, placeholder: z.string().regex(STAGED_INLINE_PLACEHOLDER_RE, "内联图片占位地址不合法") }))
-    .max(MAX_STAGED_TASK_INLINE_IMAGES, `单次最多携带 ${MAX_STAGED_TASK_INLINE_IMAGES} 张内联图片`)
+    .array(z.object({ token: tokenValue, placeholder: z.unknown() }))
+    .max(MAX_STAGED_TASK_INLINE_IMAGES, stagedTaskUploadLimitText("INLINE"))
     .optional(),
+});
+
+export const stagedTaskMediaSchema = stagedTaskUploadsSchema.extend({
   docIds: z.array(id).max(50, "单次最多关联 50 篇云文档").optional(),
   imItems: z.array(z.object({ attachmentId: id, conversationId: id, messageId: id.nullish() })).max(50, "单次最多关联 50 个聊天文件").optional(),
 });
 
-export type StagedTaskMediaInput = z.input<typeof stagedTaskMediaSchema>;
+/** 客户端提交形态（服务端一律按 unknown 接收：先按 stagedTaskMediaSchema 解析结构，再逐个判定令牌） */
+export type StagedTaskMediaInput = {
+  attachmentTokens?: string[];
+  inlineImages?: { token: string; placeholder: string }[];
+  docIds?: string[];
+  imItems?: { attachmentId: string; conversationId: string; messageId?: string | null }[];
+};
 
 export type StagedTaskUploadDTO = {
   token: string;

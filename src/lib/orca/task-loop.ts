@@ -755,6 +755,8 @@ export async function dispatchTaskToOrca(
   hostOffline?: boolean;
   executionMode: OrcaExecutionMode;
   workMode: "WORKER_DIRECT" | "BOT_LED";
+  /** 实际交接目标 Bot（BOT_LED 为主责 Bot）在写锁内的最新名称：操作人对它的访问权已在写锁内复查通过；查不到为 null */
+  targetBotName: string | null;
 }> {
   const takeoverRole = opts.takeoverRole ?? null;
   await assertOrcaPluginEnabled(client);
@@ -955,7 +957,7 @@ export async function dispatchTaskToOrca(
     deniedAudit = auditDetail;
     return new OrcaPluginError(status, code, message);
   };
-  const { saved: run, queuedCommandId: commandId, queuedHostOffline, virtualUserId } = await runSqliteImmediateTx(client, async (tx) => {
+  const { saved: run, queuedCommandId: commandId, queuedHostOffline, virtualUserId, targetBotName } = await runSqliteImmediateTx(client, async (tx) => {
     const freshUser = await reloadFreshUserForTx(tx, user);
     await assertDispatchEntryInTx(tx, freshUser, task.id, `dispatch_task:${task.id}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
@@ -998,6 +1000,9 @@ export async function dispatchTaskToOrca(
         );
       }
     }
+    // 实际交接目标（BOT_LED 为主责 Bot，否则为所选 Bot）对操作人可见：上面已在写锁内用最新数据复查过它的挂载与访问权（不可见早已 403）。
+    // 接手提示按写锁内的最新名称带回；查不到时为 null（前端显示中性占位，绝不回退为表单所选 Bot 的名称）
+    const targetBotName = (await tx.orcaBot.findUnique({ where: { id: bot.id }, select: { name: true } }))?.name ?? null;
     const freshBindings = await tx.projectOrcaBinding.findMany({
       where: { projectId: task.projectId! },
       select: { id: true, repoId: true, updatedAt: true },
@@ -1189,7 +1194,7 @@ export async function dispatchTaskToOrca(
       queuedCommandId = cmd.id;
       queuedHostOffline = (cmd as { hostOffline?: boolean }).hostOffline === true;
     }
-    return { saved, queuedCommandId, queuedHostOffline, virtualUserId: virtualUser.userId };
+    return { saved, queuedCommandId, queuedHostOffline, virtualUserId: virtualUser.userId, targetBotName };
   }, RECEIPT_TX_OPTIONS).catch(async (err) => {
     if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, deniedAudit);
     throw err;
@@ -1218,6 +1223,7 @@ export async function dispatchTaskToOrca(
     hostOffline: queuedHostOffline,
     executionMode,
     workMode: workMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
+    targetBotName,
   };
 }
 

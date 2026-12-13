@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { DocKindIcon, useDocSummary } from "@/components/docs/doc-peek-panel";
 import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { formatBytes } from "@/lib/file-preview/kinds";
-import type { StagedTaskMediaInput, StagedTaskUploadDTO } from "@/lib/pms/task-staged-media-shared";
 import {
   TaskAttachmentPickerDialog,
   type DraftDocPick,
@@ -184,48 +183,8 @@ export function revokeInlineImages(items: readonly PendingInlineImage[]): void {
   }
 }
 
-async function stageFiles(scope: "ATTACHMENT" | "INLINE", files: readonly { file: File; name: string }[]): Promise<{ ok: true; uploads: StagedTaskUploadDTO[] } | { ok: false; error: string }> {
-  const fd = new FormData();
-  fd.set("scope", scope);
-  for (const f of files) fd.append("files", f.file, f.name);
-  try {
-    const res = await fetch("/api/pms/tasks/staged-uploads", { method: "POST", body: fd });
-    const body = (await res.json().catch(() => null)) as { uploads?: StagedTaskUploadDTO[]; error?: string } | null;
-    if (!res.ok || !body?.uploads || body.uploads.length !== files.length) return { ok: false, error: body?.error ?? "附件上传失败" };
-    return { ok: true, uploads: body.uploads };
-  } catch {
-    return { ok: false, error: "附件上传失败，请检查网络后重试" };
-  }
-}
-
 /**
- * 新建任务提交前统一暂存：描述中仍引用着的临时 blob: 内联图片（scope=INLINE）与本地预选附件（scope=ATTACHMENT）
- * 先上传为只对本人有效的暂存令牌，任一上传失败即返回错误——调用方不得创建任务（0 孤儿任务、0 派单）。
- * 全部成功后返回 createTask 的 media：令牌 + 内联占位，以及预选云文档 / 聊天文件 id（includeDocAndIm=false 时由调用方另行传入），
- * 由服务端在创建任务的同一事务里挂接并改写描述中的图片地址，之后才入队 Orca 首轮接手指令。
+ * 提交前暂存：逐件上传（单件一个请求，绝不合批超过 Next proxy 请求体上限），任一失败即撤回已暂存的令牌并中止创建。
+ * 实现位于 next-free 的 @/lib/pms/task-staged-upload-client（测试直接导入并注入 fetch）。
  */
-export async function stageTaskDraftMedia(args: {
-  description: string;
-  draft: DraftAttachments;
-  inlineImages: readonly PendingInlineImage[];
-  includeDocAndIm?: boolean;
-}): Promise<{ ok: true; media: StagedTaskMediaInput | undefined } | { ok: false; error: string }> {
-  const { description, draft, inlineImages, includeDocAndIm = true } = args;
-  const referencedInline = inlineImages.filter((it) => description.includes(it.blobUrl));
-  const media: StagedTaskMediaInput = {};
-  if (referencedInline.length > 0) {
-    const r = await stageFiles("INLINE", referencedInline.map((it) => ({ file: it.file, name: it.file.name || "image.png" })));
-    if (!r.ok) return { ok: false, error: `内联图片上传失败，任务未创建：${r.error}` };
-    media.inlineImages = referencedInline.map((it, i) => ({ token: r.uploads[i].token, placeholder: it.blobUrl }));
-  }
-  if (draft.files.length > 0) {
-    const r = await stageFiles("ATTACHMENT", draft.files.map((f) => ({ file: f, name: f.name })));
-    if (!r.ok) return { ok: false, error: `附件上传失败，任务未创建：${r.error}` };
-    media.attachmentTokens = r.uploads.map((u) => u.token);
-  }
-  if (includeDocAndIm && draft.docs.length > 0) media.docIds = draft.docs.map((d) => d.docId);
-  if (includeDocAndIm && draft.imFiles.length > 0) {
-    media.imItems = draft.imFiles.map((f) => ({ attachmentId: f.attachmentId, conversationId: f.conversationId, messageId: f.messageId ?? null }));
-  }
-  return { ok: true, media: Object.keys(media).length ? media : undefined };
-}
+export { stageTaskDraftMedia } from "@/lib/pms/task-staged-upload-client";

@@ -668,12 +668,12 @@ describe("R2-5 离线 BOT_LED 主责主机 + 在线检出", () => {
 describe("R2-6 接手文案按实际模式 / 排队状态 / 操作上下文生成", () => {
   it("describeTakeoverOutcome：PLAN_FIRST / DIRECT_DEVELOP / BOT_LED × create / update", () => {
     const d = (o: Record<string, unknown>, context: "create" | "update", botName: string | null = "小研") => describeTakeoverOutcome([{ status: "dispatched", queued: true, ...o }], { botName, context }).message;
-    assert.equal(d({ mode: "PLAN_FIRST" }, "create"), "任务已创建，Orca · 小研 已接手并开始规划");
+    assert.equal(d({ mode: "PLAN_FIRST" }, "create"), "任务已创建，Orca · 小研 已接手，已排入规划队列，等待 Bridge 认领");
     assert.equal(d({ mode: "PLAN_FIRST", hostOffline: true }, "create"), "任务已创建，Orca Bot 已排队，主机上线后开始规划");
     assert.equal(d({ mode: "DIRECT_DEVELOP" }, "create"), "任务已创建，Orca · 小研 已接手，已排队进入直接开发实施");
     assert.equal(d({ mode: "DIRECT_DEVELOP", hostOffline: true }, "create"), "任务已创建，Orca Bot 已排队，主机上线后直接进入开发实施");
     assert.equal(d({ mode: "BOT_LED" }, "create"), "任务已创建，已交由 Orca · 小研 主责接手");
-    assert.equal(d({ mode: "PLAN_FIRST" }, "update", null), "任务已更新，Orca Bot 已接手并开始规划");
+    assert.equal(d({ mode: "PLAN_FIRST" }, "update", null), "任务已更新，Orca Bot 已接手，已排入规划队列，等待 Bridge 认领");
     assert.equal(d({ mode: "DIRECT_DEVELOP" }, "update", null), "任务已更新，Orca Bot 已接手，已排队进入直接开发实施");
     assert.equal(d({ mode: "BOT_LED" }, "update", null), "任务已更新，已交由 Orca Bot 主责接手");
     assert.equal(d({ mode: "PLAN_FIRST", queued: false }, "update", null), "任务已更新，Orca Bot 已接手，研发参数已保存，等待手动触发");
@@ -683,7 +683,7 @@ describe("R2-6 接手文案按实际模式 / 排队状态 / 操作上下文生�
       assert.equal(message.includes("任务已创建"), false);
     }
     assert.deepEqual(describeTakeoverOutcome([], { context: "update" }), { tone: "success", message: "任务已更新" });
-    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }], "小研").message, "任务已创建，Orca · 小研 已接手并开始规划", "字符串参数兼容 create 上下文");
+    assert.equal(describeTakeoverOutcome([{ status: "dispatched" }], "小研").message, "任务已创建，Orca · 小研 已接手，已排入规划队列，等待 Bridge 认领", "字符串参数兼容 create 上下文");
   });
 
   it("真实 outcome 带实际首轮模式：编辑指派 = PLAN_FIRST；创建即 DIRECT_DEVELOP 入队 task.direct_develop", async () => {
@@ -692,7 +692,7 @@ describe("R2-6 接手文案按实际模式 / 排队状态 / 操作上下文生�
     assert.equal(updated.orcaTakeover[0]?.status, "dispatched");
     assert.equal(updated.orcaTakeover[0]?.mode, "PLAN_FIRST");
     assert.equal(updated.orcaTakeover[0]?.queued, true);
-    assert.equal(describeTakeoverOutcome(updated.orcaTakeover, { context: "update" }).message, "任务已更新，Orca Bot 已接手并开始规划");
+    assert.equal(describeTakeoverOutcome(updated.orcaTakeover, { context: "update" }).message, "任务已更新，Orca · R2AlphaBot 已接手，已排入规划队列，等待 Bridge 认领", "Bot 名取自服务端带回的实际交接目标");
 
     const created = await createTaskW(u1(), ids.project, { title: "直接开发创建", assigneeId: VU1 }, { executionMode: "DIRECT_DEVELOP" });
     assert.equal(created.takeover[0]?.status, "dispatched");

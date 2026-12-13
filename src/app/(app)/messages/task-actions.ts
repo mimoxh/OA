@@ -19,7 +19,7 @@ import { canViewTask } from "@/lib/pms/task-access";
 import { runTaskCreateWithOrcaTakeover } from "@/lib/orca/task-takeover";
 import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 import { attachStagedTaskMedia, finalizeStagedTaskMedia } from "@/lib/pms/task-staged-media";
-import { stagedTaskMediaSchema } from "@/lib/pms/task-staged-media-shared";
+import { stagedTaskUploadsSchema } from "@/lib/pms/task-staged-media-shared";
 
 const id = z.string().min(1).max(64);
 const STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
@@ -56,8 +56,11 @@ const createSchema = z.object({
     )
     .max(50)
     .optional(),
-  /** 提交前已上传的本地附件 / 内联图片暂存令牌（云文档与聊天文件仍走 docIds / imItems） */
-  stagedMedia: stagedTaskMediaSchema.pick({ attachmentTokens: true, inlineImages: true }).optional(),
+  /**
+   * 提交前已上传的本地附件 / 内联图片暂存令牌（云文档与聊天文件仍走 docIds / imItems）。这里只解析结构，令牌一律原样交给
+   * 与 pms createTask 同一个入口 attachStagedTaskMedia 逐个判定（格式不合法与伪造 / 他人 / 已消费令牌同形 404）
+   */
+  stagedMedia: stagedTaskUploadsSchema.optional(),
 });
 
 /**

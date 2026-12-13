@@ -243,7 +243,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     const res = await rawSave(patch);
     return res.ok ? ({ ok: true, data: undefined } as const) : res;
   };
-  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（不带 Bot 名；编辑已有任务用「任务已更新」上下文）
+  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（Bot 名只取服务端带回的实际交接目标；编辑已有任务用「任务已更新」上下文）
   const toastTakeover = (outcomes?: TakeoverOutcomeLike[] | null) => {
     for (const o of outcomes ?? []) {
       const outcome = describeTakeoverOutcome([o], { context: "update" });

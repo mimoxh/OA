@@ -30,6 +30,11 @@ export type OrcaTakeoverOutcome = {
   mode?: TakeoverMode;
   /** 首轮指令已排队（QUEUED）待 Bridge 认领 */
   queued?: boolean;
+  /**
+   * 实际交接目标 Bot 的名称（BOT_LED 为仓库策略的主责 Bot，可能不是表单所选的 botId）：派单写锁内复查操作人访问权后带回；
+   * null = 对操作人不可见或查不到（前端显示中性占位）。接手提示一律以它为准，绝不用客户端所选 Bot 名拼文案
+   */
+  targetBotName?: string | null;
 };
 
 const NO_READY_HOST_CODES = new Set([
@@ -72,13 +77,22 @@ function takeoverBase(t: TaskBotTransition) {
   return { taskId: t.taskId, botId: t.botId, role: t.role };
 }
 
-/** 派单结果 → 接手成功 outcome：带上实际首轮模式与排队状态，提示文案按实际模式生成 */
+/** 派单结果 → 接手成功 outcome：带上实际首轮模式、排队状态与实际交接目标名称，提示文案按它们生成 */
 function dispatchedOutcome(
   t: TaskBotTransition,
-  res: { runId: string; commandId: string | null; hostOffline?: boolean; executionMode: string; workMode: string },
+  res: { runId: string; commandId: string | null; hostOffline?: boolean; executionMode: string; workMode: string; targetBotName: string | null },
 ): OrcaTakeoverOutcome {
   const mode: TakeoverMode = res.workMode === "BOT_LED" ? "BOT_LED" : res.executionMode === "DIRECT_DEVELOP" ? "DIRECT_DEVELOP" : "PLAN_FIRST";
-  return { ...takeoverBase(t), status: "dispatched", runId: res.runId, commandId: res.commandId, hostOffline: res.hostOffline === true, mode, queued: !!res.commandId };
+  return {
+    ...takeoverBase(t),
+    status: "dispatched",
+    runId: res.runId,
+    commandId: res.commandId,
+    hostOffline: res.hostOffline === true,
+    mode,
+    queued: !!res.commandId,
+    targetBotName: res.targetBotName,
+  };
 }
 
 async function writeTakeoverSkippedAudit(client: DbClient, user: OrcaActor, t: TaskBotTransition, outcome: OrcaTakeoverOutcome): Promise<void> {

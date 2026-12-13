@@ -290,7 +290,7 @@ function QuickTaskDialog({
           inlineImagesRef.current = [];
           onClose();
           const action = { label: "查看任务", onClick: () => router.push(d.href) };
-          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { context: "create" });
           const message = d.takeover?.length ? outcome.message : `已创建任务 ${d.code}`;
           toast[outcome.tone](message, { action });
         },

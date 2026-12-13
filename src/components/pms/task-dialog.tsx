@@ -136,7 +136,7 @@ export function TaskDialog({
       {
         refresh: false,
         onSuccess: (d) => {
-          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { context: "create" });
           toast[outcome.tone](outcome.message);
           revokeInlineImages(snapInline);
           inlineImagesRef.current = [];
