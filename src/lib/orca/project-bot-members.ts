@@ -27,33 +27,11 @@ import { ensureOrcaBotVirtualUser, orcaBotAvatarColor, orcaBotDisplayName } from
 import { hasPermission } from "@/lib/permissions";
 import { runSqliteImmediateTx } from "./v3/tx";
 import { ACTIVE_RUN_STATUSES } from "./task-loop";
-import { normalizeBotRoleTag, type BotRoleTag } from "./types";
+import { normalizeBotRoleTag } from "./types";
 
-export type ProjectBotMemberDTO = {
-  botId: string;
-  virtualUserId: string | null;
-  name: string;
-  botName: string;
-  avatarColor: string;
-  roleTag: BotRoleTag;
-  specialty: string | null;
-  isOwner: boolean;
-  isPrimary: boolean;
-  addedAt: string;
-};
+import { ORCA_PROJECT_BOTS_EVENT, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
 
-export type ProjectBotCandidateDTO = {
-  botId: string;
-  name: string;
-  botName: string;
-  avatarColor: string;
-  roleTag: BotRoleTag;
-  specialty: string | null;
-  isOwner: boolean;
-  paused: boolean;
-};
-
-export const ORCA_PROJECT_BOTS_EVENT = "orca.project.bots";
+export { ORCA_PROJECT_BOTS_EVENT, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
 
 const BOT_MOUNT_SELECT = {
   id: true,

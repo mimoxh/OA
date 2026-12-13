@@ -15,7 +15,7 @@ import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-
 import { Bot } from "lucide-react";
 import { addProjectBotMemberAction, removeProjectBotMemberAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META } from "@/lib/orca/types";
-import type { ProjectBotCandidateDTO, ProjectBotMemberDTO } from "@/lib/orca/project-bot-members";
+import type { ProjectBotCandidateDTO, ProjectBotMemberDTO } from "@/lib/orca/project-bot-members-shared";
 
 export type MemberRow = {
   id: string;
