@@ -47,6 +47,7 @@ import {
 import { normalizeDecision } from "@/lib/orca/v3/decision";
 import { unlinkOrcaTaskLink } from "@/lib/orca/v3/task-links";
 import { bindLogicalProject, enqueueBotTopic } from "@/lib/orca/v3/write-actions";
+import { requestOrcaBotModelSwitch } from "@/lib/orca/bot-model";
 
 async function resolveOriginFromRequest(): Promise<string | null> {
   const h = await headers();
@@ -135,6 +136,10 @@ export async function setProjectBotAllowImAction(input: { projectId: string; bot
     revalidateOrca(input.projectId);
     return res;
   });
+}
+
+export async function switchOrcaBotModelAction(botId: string, selection: { agent: string; model: string | null; effort: string | null }) {
+  return runAction("orca:view", async (user) => requestOrcaBotModelSwitch(db, user, botId, selection));
 }
 
 export async function sendOrcaSessionMessageAction(

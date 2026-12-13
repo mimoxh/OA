@@ -591,4 +591,52 @@ describe("v5 Phase2 · Bot 基座/模型切换", () => {
     assert.equal(evts.length, 1);
     assert.deepEqual(evts[0].userIds, [ids.U1], "撤销后事件只发给所有者");
   });
+  it("16. Server Action 入口：所有者 queued，陌生人 not_found 且 0 指令", async () => {
+    // dal 打桩为可切换 currentUser（actions 模块动态 import，避免污染本文件其余用例）
+    const { getEnabledAppKeys } = await import("@/lib/apps-store");
+    type CU = import("@/lib/auth/dal").CurrentUser;
+    let currentUser: CU | null = null;
+    const dalPath = require.resolve("@/lib/auth/dal");
+    const prevDal = require.cache[dalPath];
+    require.cache[dalPath] = {
+      id: dalPath,
+      filename: dalPath,
+      loaded: true,
+      exports: {
+        getCurrentUser: async () => currentUser,
+        getEnabledApps: async () => getEnabledAppKeys(db),
+        isAppEnabled: async (k: string) => (await getEnabledAppKeys(db)).has(k as never),
+        can: (u: CU, perm: string) => u.permissions.includes("admin") || u.permissions.includes(perm),
+      },
+    } as unknown as NodeJS.Module;
+    try {
+      const { switchOrcaBotModelAction } = await import("@/app/(app)/orca/actions");
+      const routeUserOf = (key: string, permissions: string[]): CU =>
+        ({
+          id: ids[key], name: key, email: `bm-${key}@oa.test`, avatarColor: "#334155", title: null,
+          roleKey: "member", roleName: "r", roles: [], departmentId: null, departmentName: null,
+          permissions, dataScopes: { ...ALL_DATA_SCOPES }, superAdmin: false, railPins: [], railOrder: [],
+        }) as CU;
+
+      const { bot } = await createFixture("action");
+      drainEvents();
+      currentUser = routeUserOf("U1", ["orca:view", "pms:view"]);
+      const res = await switchOrcaBotModelAction(bot.id, { agent: "codex", model: "gpt-6.2-sol", effort: null });
+      assert.equal(res.ok, true, res.ok ? "" : res.error);
+      if (res.ok) {
+        assert.equal((res.data as { status: string }).status, "queued");
+      }
+      assert.equal(await setModelCommandCount(bot.id), 1);
+
+      currentUser = routeUserOf("U3", ["orca:view"]);
+      const denied = await switchOrcaBotModelAction(bot.id, { agent: "codex", model: "gpt-6.2-sol", effort: null });
+      assert.equal(denied.ok, false);
+      if (!denied.ok) assert.equal(denied.code, "not_found");
+      assert.equal(await setModelCommandCount(bot.id), 1, "陌生人不得新增指令");
+
+    } finally {
+      if (prevDal) require.cache[dalPath] = prevDal;
+      else delete require.cache[dalPath];
+    }
+  });
 });

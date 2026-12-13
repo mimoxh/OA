@@ -160,3 +160,96 @@ export function parseBotModelSwitchRecord(raw: string | null | undefined): BotMo
     return null;
   }
 }
+
+/**
+ * 依据目录推导下一次切换选择（切换器视图模型）：
+ * - 换基座 → 该基座的默认模型（isDefault）与其 defaultEffort（须确属该模型档位）；
+ * - 换模型 → 沿用当前档位（新模型仍列出时），否则 defaultEffort，否则 null；model=null 清空档位；
+ * - 换档位 → 必须有非空模型；
+ * - 目标不在目录 / current.agent 为 null 且非换基座 → null。返回值必过 validateBotModelSelection。
+ */
+export function nextBotModelSelection(
+  agents: BotModelCatalogAgent[],
+  current: { agent: string | null; model: string | null; effort: string | null },
+  change: { agent: string } | { model: string | null } | { effort: string | null },
+): BotModelSelection | null {
+  let next: BotModelSelection;
+  if ("agent" in change) {
+    const agent = agents.find((a) => a.id === change.agent);
+    if (!agent) return null;
+    const defModel = agent.models.find((m) => m.isDefault) ?? null;
+    const effort = defModel && defModel.defaultEffort && defModel.efforts.some((e) => e.value === defModel.defaultEffort) ? defModel.defaultEffort : null;
+    next = { agent: agent.id, model: defModel?.id ?? null, effort };
+  } else {
+    if (!current.agent || !agents.some((a) => a.id === current.agent)) return null;
+    const agent = agents.find((a) => a.id === current.agent)!;
+    if ("model" in change) {
+      if (change.model === null) {
+        next = { agent: agent.id, model: null, effort: null };
+      } else {
+        const model = agent.models.find((m) => m.id === change.model);
+        if (!model) return null;
+        const keepEffort = current.effort && model.efforts.some((e) => e.value === current.effort) ? current.effort : null;
+        const defEffort = model.defaultEffort && model.efforts.some((e) => e.value === model.defaultEffort) ? model.defaultEffort : null;
+        next = { agent: agent.id, model: model.id, effort: keepEffort ?? defEffort };
+      }
+    } else {
+      if (!current.model) return null;
+      const model = agent.models.find((m) => m.id === current.model);
+      if (!model) return null;
+      next = { agent: agent.id, model: model.id, effort: change.effort };
+    }
+  }
+  return validateBotModelSelection(agents, next).ok ? next : null;
+}
+
+export type BotModelSwitcherView = {
+  agentLabel: string;
+  modelLabel: string;
+  effortLabel: string;
+  status: "idle" | "pending" | "failed" | "unavailable";
+  statusText: string | null;
+  disabled: boolean;
+  shown: { agent: string | null; model: string | null; effort: string | null };
+};
+
+/** 切换器纯视图模型：shown = 乐观选择 ?? 服务端 pending ?? current；状态优先级 pending > unavailable > failed > idle。 */
+export function describeBotModelSwitcher(state: BotModelStateDTO, optimistic: BotModelSelection | null): BotModelSwitcherView {
+  const shownSrc: { agent: string | null; model: string | null; effort: string | null } = optimistic ?? state.pending ?? state.current;
+  const agentEntry = shownSrc.agent ? state.agents.find((a) => a.id === shownSrc.agent) : null;
+  const modelEntry = agentEntry && shownSrc.model ? agentEntry.models.find((m) => m.id === shownSrc.model) : null;
+  const effortEntry = modelEntry && shownSrc.effort ? modelEntry.efforts.find((e) => e.value === shownSrc.effort) : null;
+
+  const agentLabel = shownSrc.agent ? agentEntry?.name ?? shownSrc.agent : "未设置";
+  const modelLabel = shownSrc.model ? (modelEntry && modelEntry.label !== modelEntry.id ? modelEntry.label : null) ?? shownSrc.model : "默认模型";
+  const effortLabel = shownSrc.model
+    ? shownSrc.effort
+      ? (effortEntry && effortEntry.label !== effortEntry.value ? effortEntry.label : null) ?? shownSrc.effort
+      : "默认"
+    : "默认";
+
+  const isPending = Boolean(optimistic) || Boolean(state.pending);
+  let status: BotModelSwitcherView["status"] = "idle";
+  let statusText: string | null = null;
+  if (isPending) {
+    status = "pending";
+    const offline = state.pending?.hostOffline === true || state.hostOnline === false;
+    statusText = offline ? "已排队，主机上线后生效" : "切换中…";
+  } else if (!state.switchable) {
+    status = "unavailable";
+    statusText = state.unavailableHint;
+  } else if (state.lastError) {
+    status = "failed";
+    statusText = `切换失败：${state.lastError.message}`;
+  }
+
+  return {
+    agentLabel,
+    modelLabel,
+    effortLabel,
+    status,
+    statusText,
+    disabled: isPending || !state.switchable,
+    shown: { agent: shownSrc.agent, model: shownSrc.model, effort: shownSrc.effort },
+  };
+}
