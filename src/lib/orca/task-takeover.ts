@@ -8,11 +8,13 @@ import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { OrcaPluginError, withDeferredDeniedAudits, type OrcaActor } from "./guard";
-import { dispatchTaskToOrca, PROTECTED_RUN_STATUSES } from "./task-loop";
+import { dispatchTaskToOrca, PROTECTED_RUN_STATUSES, stopTaskBotRun } from "./task-loop";
 import { normalizeRunStatus } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 import { currentTakeoverStore, newTakeoverStore, runInTakeoverScope, type TaskBotTransition } from "./task-takeover-scope";
 import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig, type TakeoverMode } from "./task-takeover-shared";
+import { dispatchUnboundDelivery, isProjectUnbound, type UnboundDeliveryResult } from "./unbound-delivery";
+import { runSqliteImmediateTx } from "./v3/tx";
 
 export { noteTaskBotTransition, type TaskBotTransition } from "./task-takeover-scope";
 
@@ -95,6 +97,17 @@ function dispatchedOutcome(
   };
 }
 
+/** 未绑定项目的评论交付结果 → 接手 outcome */
+function unboundOutcome(t: TaskBotTransition, res: UnboundDeliveryResult): OrcaTakeoverOutcome {
+  const base = takeoverBase(t);
+  if (res.status === "dispatched") {
+    return { ...base, status: "dispatched", commandId: res.commandId, hostOffline: res.hostOffline, mode: "PLAN_FIRST", queued: true, targetBotName: res.botName };
+  }
+  if (res.status === "already_active") return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
+  if (res.status === "stale") return { ...base, status: "skipped", reason: "stale", hint: REASON_HINT.stale };
+  return { ...base, status: "denied", reason: "forbidden", hint: REASON_HINT.forbidden };
+}
+
 async function writeTakeoverSkippedAudit(client: DbClient, user: OrcaActor, t: TaskBotTransition, outcome: OrcaTakeoverOutcome): Promise<void> {
   const bot = await client.orcaBot.findUnique({ where: { id: t.botId }, select: { name: true } });
   await audit(client, {
@@ -137,6 +150,11 @@ export async function takeoverTaskByOrcaBot(
   const existing = await db.taskOrcaRun.findUnique({ where: { taskId: t.taskId }, select: { status: true } });
   if (existing && PROTECTED_RUN_STATUSES.has(normalizeRunStatus(existing.status))) {
     return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
+  }
+  // v5 #8：项目没绑 Orca 仓库时 Bot 照常接手，以评论交付方案与成果
+  const task = await db.task.findUnique({ where: { id: t.taskId }, select: { projectId: true } });
+  if (await isProjectUnbound(db, task?.projectId)) {
+    return finish(unboundOutcome(t, await runSqliteImmediateTx(db, (tx) => dispatchUnboundDelivery(tx, user, t, { wakeFetch: opts.wakeFetch }))));
   }
 
   try {
@@ -186,6 +204,11 @@ export async function runTaskWriteWithOrcaTakeover<T>(
       const store = newTakeoverStore();
       const value = await runInTakeoverScope(store, write);
       // 至此 write（调用方事务）已提交；回滚时根本不会走到这里
+      // v5 #8 移出即停：先停被移出的 Bot（同一 Bot 同时被重新指派的除外），再派发新的接手
+      for (const r of store.removals) {
+        if (store.transitions.some((t) => t.taskId === r.taskId && t.botId === r.botId)) continue;
+        await stopTaskBotRun(db, user, r, { wakeFetch: opts.wakeFetch });
+      }
       await opts.beforeTakeover?.();
       const ordered = [...store.transitions].sort((a, b) => (a.role === b.role ? 0 : a.role === "assignee" ? -1 : 1));
       const orcaTakeover: OrcaTakeoverOutcome[] = [];
@@ -205,6 +228,12 @@ async function dispatchCreateTransition(
   opts: { wakeFetch?: typeof fetch; deferWake: (wake: () => Promise<boolean>) => void },
 ): Promise<OrcaTakeoverOutcome> {
   const custom = t.role === "assignee" ? dispatchConfig : undefined;
+  const task = await tx.task.findUnique({ where: { id: t.taskId }, select: { projectId: true } });
+  if (await isProjectUnbound(tx, task?.projectId)) {
+    const outcome = unboundOutcome(t, await dispatchUnboundDelivery(tx, user, t, opts));
+    if (outcome.status === "denied") throw new OrcaPluginError(403, "forbidden", REASON_HINT.forbidden);
+    return outcome;
+  }
   try {
     const res = await dispatchTaskToOrca(
       tx,

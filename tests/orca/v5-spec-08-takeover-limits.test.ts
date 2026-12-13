@@ -74,7 +74,7 @@ describe("#8 负责人 Bot：状态最多到待验收", () => {
     assert.equal(await statusOf(id), "REVIEW");
   });
 
-  it("PR 合并回执后任务状态仍为 REVIEW，不会变成 DONE", { todo: "#8 接手状态上限" }, async () => {
+  it("PR 合并回执后任务状态仍为 REVIEW，不会变成 DONE", async () => {
     const { id } = await mustCreateTask(owner, project.id, { title: "合并回执不完成任务", assigneeId: node.bots.mimo.virtualUserId });
     await deliverPlan(node, id);
     await approvePlan(owner, id);
@@ -104,7 +104,7 @@ describe("#8 协作人 Bot：回执不改变任务状态", () => {
     assert.equal(await statusOf(id), before);
   });
 
-  it("协作人 Bot 的开发进度与完成回执不改变任务状态", { todo: "#8 接手状态上限" }, async () => {
+  it("协作人 Bot 的开发进度与完成回执不改变任务状态", async () => {
     const { id } = await mustCreateTask(owner, project.id, { title: "协作人开发", assigneeId: member.id, collaboratorIds: [node.bots.docs.virtualUserId] });
     await deliverPlan(node, id);
     await approvePlan(owner, id);
@@ -115,7 +115,7 @@ describe("#8 协作人 Bot：回执不改变任务状态", () => {
 });
 
 describe("#8 交付方式：项目没绑 Orca 仓库", () => {
-  it("Bot 照常接手，交付以任务评论出现（经任务详情确认）", { todo: "#8 未绑定仓库的交付" }, async () => {
+  it("Bot 照常接手，交付以任务评论出现（经任务详情确认）", async () => {
     const created = await createTaskAs(owner, unboundProject.id, { title: "未绑定仓库交付", assigneeId: node.bots.mimo.virtualUserId });
     assert.ok(created.ok, created.ok ? "" : `${created.code ?? ""} ${created.error}`);
     assert.equal(created.data.takeover[0]?.status, "dispatched");
@@ -130,7 +130,7 @@ describe("#8 交付方式：项目没绑 Orca 仓库", () => {
 });
 
 describe("#8 把 Bot 移出任务", () => {
-  it("改派给人：立即产生取消指令（假 Bridge 领取到）", { todo: "#8 移出即停" }, async () => {
+  it("改派给人：立即产生取消指令（假 Bridge 领取到）", async () => {
     const { id } = await mustCreateTask(owner, project.id, { title: "移出即停", assigneeId: node.bots.mimo.virtualUserId });
     await deliverPlan(node, id);
     await approvePlan(owner, id);
@@ -157,7 +157,7 @@ describe("#8 把 Bot 移出任务", () => {
     for (const c of before) assert.ok(after.includes(c.id), "Bot 的评论应保留");
   });
 
-  it("改派给人后，任务里多一条 Bot 停止的记录（除改派动态外）", { todo: "#8 移出即停" }, async () => {
+  it("改派给人后，任务里多一条 Bot 停止的记录（除改派动态外）", async () => {
     const { id } = await mustCreateTask(owner, project.id, { title: "移出留痕", assigneeId: node.bots.mimo.virtualUserId });
     await deliverPlan(node, id);
     const before = (await taskDetailOf(projectManager, id))!.task.activity.length;

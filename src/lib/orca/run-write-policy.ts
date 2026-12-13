@@ -20,6 +20,7 @@ export const TASK_COMMAND_RUN_PROGRESS_WRITES = {
   "task.bot_consult": NONE,
   "task.cleanup_worktree": NONE,
   "task.cancel_requested": NONE,
+  "task.deliver_requested": NONE,
 } as const satisfies Record<TaskCommandType, readonly TaskRunProgressField[]>;
 
 export type TaskRunReceiptKind = "progress" | "complete" | "fail";
@@ -32,6 +33,8 @@ export type TaskRunReceiptKind = "progress" | "complete" | "fail";
 export type TaskRunReceiptScope = "main" | "side" | "none";
 const MAIN_RECEIPTS = { progress: "main", complete: "main", fail: "main" } as const;
 const SIDE_RECEIPTS = { progress: "none", complete: "side", fail: "side" } as const;
+/** 不关联 TaskOrcaRun 的任务指令（未绑定项目的评论交付）：回执由各自模块处理，运行 0 写入 */
+const NO_RUN_RECEIPTS = { progress: "none", complete: "none", fail: "none" } as const;
 export const TASK_COMMAND_RUN_RECEIPT_SCOPES = {
   "task.plan_requested": MAIN_RECEIPTS,
   "task.plan_feedback": MAIN_RECEIPTS,
@@ -43,6 +46,7 @@ export const TASK_COMMAND_RUN_RECEIPT_SCOPES = {
   "task.bot_consult": SIDE_RECEIPTS,
   "task.cleanup_worktree": SIDE_RECEIPTS,
   "task.cancel_requested": SIDE_RECEIPTS,
+  "task.deliver_requested": NO_RUN_RECEIPTS,
 } as const satisfies Record<TaskCommandType, Record<TaskRunReceiptKind, TaskRunReceiptScope>>;
 export function taskRunReceiptScope(commandType: string, kind: TaskRunReceiptKind): TaskRunReceiptScope {
   if (!Object.hasOwn(TASK_COMMAND_RUN_RECEIPT_SCOPES, commandType)) return "none";
@@ -61,6 +65,7 @@ export const TASK_COMMAND_COMPLETE_SESSION_WRITES = {
   "task.bot_consult": true,
   "task.cleanup_worktree": false,
   "task.cancel_requested": false,
+  "task.deliver_requested": false,
 } as const satisfies Record<TaskCommandType, boolean>;
 export function taskCompleteReceiptWritesSession(commandType: string): boolean {
   if (!Object.hasOwn(TASK_COMMAND_COMPLETE_SESSION_WRITES, commandType)) return false;

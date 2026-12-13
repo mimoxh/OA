@@ -144,7 +144,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       hasAnyOrcaTaskPermission(user) ? listOrcaLinksForTask(db, user, t.id) : Promise.resolve([]),
     ]);
     orcaRun = run;
-    orcaDispatchOptions = dispatchOpts?.bound ? dispatchOpts : null;
+    orcaDispatchOptions = dispatchOpts?.bound || dispatchOpts?.bots.length ? dispatchOpts : null;
     orcaLinks = links;
   }
 

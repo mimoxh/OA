@@ -3950,6 +3950,55 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     }
   }
 
+  // ── 处理器 3b：task.deliver_requested（v5 #8：项目未绑定 Orca 仓库，Bot 以评论交付方案与成果；不读写任何仓库） ──
+  if (cmd.commandType === "task.deliver_requested") {
+    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
+    await reportProgress({ statusText: `正在由 ${p.botName || "Orca Bot"} 整理方案与成果…` });
+    const collaborator = p.takeoverRole === "collaborator";
+    const instruction = [
+      `你是 OA 任务的${collaborator ? "协作" : "负责"}助手。该任务所在项目没有绑定代码仓库，**不要修改任何仓库文件或执行写操作**，你的交付会以任务评论的形式写回 OA。`,
+      collaborator ? "请只规划并完成你能分担的部分，交给任务负责人。" : "请给出完整的方案与可直接使用的成果。",
+      `输出一个 JSON 代码块（\`\`\`json ... \`\`\`），包含：`,
+      `   - "refinedSpecMarkdown": 完善后的清晰需求 Markdown；`,
+      `   - "planMarkdown": 方案与成果 Markdown；`,
+      `   - "questions": 可选的待确认问题数组（若无歧义可为空数组）。`,
+      "",
+      wrapUntrustedTaskData(`# ${String(p.title || "")}\n\n${String(p.brief || "")}`),
+    ].join("\n");
+    const promptTmp = writeTempPromptFile("deliver", instruction);
+    try {
+      const subject = sanitizeOrcaText(`[OA 任务交付] ${String(p.title || "")}`).slice(0, 120);
+      const sendRes = await runOrca(
+        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
+        60_000,
+      );
+      if (!sendRes.ok) throw new Error(`启动评论交付失败：${sanitizeOrcaText(sendRes.error)}`);
+      const reqId = sendRes.result?.requestId;
+      if (reqId) {
+        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
+        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
+      }
+      let replyText = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
+      const orcaSessionId = sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId;
+      if (orcaSessionId) {
+        const safeSession = assertSafeOrcaIdentifier(String(orcaSessionId), "orcaSessionId");
+        const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${safeSession}`, "--limit", "100", ...envArgs, "--json"], 30_000);
+        if (readRes.ok && Array.isArray(readRes.result?.entries)) {
+          const last = lastAssistantTextFromEntries(collapseEntries(readRes.result.entries));
+          if (last) replyText = last;
+        }
+      }
+      const structured = extractStructuredPlanFromReply(replyText);
+      return {
+        refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
+        planMarkdown: sanitizeOrcaText(structured.planMarkdown),
+        replyText: structured.planMarkdown ? "" : sanitizeOrcaText(replyText).slice(0, 50_000),
+      };
+    } finally {
+      promptTmp.cleanup();
+    }
+  }
+
   // ── 处理器 4：task.bot_consult（专职 Bot 专项会诊 / 合并后自动接力） ──
   if (cmd.commandType === "task.bot_consult") {
     const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");

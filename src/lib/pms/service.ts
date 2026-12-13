@@ -20,7 +20,7 @@ import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
 import { acquireOrcaWriteLock } from "@/lib/orca/v3/tx";
 import { reloadFreshUserForTx } from "@/lib/orca/guard";
 import { resolveOrcaScope } from "@/lib/orca/ownership";
-import { noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
+import { noteTaskBotRemoval, noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
 import { TASK_ASSIGNEE_AUDIT, loadHiddenOrcaVirtualUsers, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
 import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 
@@ -494,6 +494,16 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
       if (!collabWrite.added.includes(id)) continue;
       const botId = collabWrite.orcaBots.get(id);
       if (botId) noteTaskBotTransition({ taskId, botId, virtualUserId: id, role: "collaborator", assignmentVersion: null });
+    }
+  }
+  // v5 #8 移出即停：原负责人 / 被移除的协作人是 Orca 虚拟执行者时，提交后立即停止它在本任务上的运行
+  if (patch.assigneeId !== undefined && before.assigneeId && patch.assigneeId !== before.assigneeId) {
+    const vu = await client.orcaBotVirtualUser.findUnique({ where: { userId: before.assigneeId }, select: { botId: true } });
+    if (vu) noteTaskBotRemoval({ taskId, botId: vu.botId, role: "assignee" });
+  }
+  if (collabWrite?.removed.length) {
+    for (const vu of await client.orcaBotVirtualUser.findMany({ where: { userId: { in: collabWrite.removed } }, select: { botId: true } })) {
+      noteTaskBotRemoval({ taskId, botId: vu.botId, role: "collaborator" });
     }
   }
   return { before, after };

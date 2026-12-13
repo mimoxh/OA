@@ -113,6 +113,7 @@ export const ORCA_COMMAND_TYPES = [
   "task.cancel_requested",
   "task.cleanup_worktree",
   "task.bot_led_handoff",
+  "task.deliver_requested",
   "bot.start_topic",
   "bot.set_model",
   "worktree.launch_agent",

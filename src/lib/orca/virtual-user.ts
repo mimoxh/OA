@@ -211,24 +211,11 @@ export async function validateTaskAssigneeWithOrca(
     throw new OrcaPluginError(400, "standalone_not_allowed", "独立任务无法指派给 Orca 专职研发 Bot，请先将任务归入已绑定 Orca 的开发项目");
   }
 
-  const [bindingCount, projectBot] = await Promise.all([
-    client.projectOrcaBinding.count({ where: { projectId } }),
-    client.projectOrcaBot.findUnique({
-      where: { projectId_botId: { projectId, botId: u.orcaVirtualBot.botId } },
-      select: { id: true },
-    }),
-  ]);
-
-  if (bindingCount === 0) {
-    await recordOrcaDeniedAudit(
-      client,
-      actor,
-      "orca_task_run",
-      projectId,
-      `越权拦截：尝试将未绑定 Orca 仓库的项目（${projectId}）任务指派给 Orca Bot「${u.orcaVirtualBot.bot.name}」`,
-    );
-    throw new OrcaPluginError(403, "project_not_bound", "该项目尚未绑定 Orca 代码仓库，无法指派给 Orca 研发 Bot；请先在项目「代码与 Orca」中绑定仓库");
-  }
+  // v5 #8：项目没绑 Orca 仓库也可以指派（Bot 以评论交付方案与成果），只要求 Bot 是本项目成员
+  const projectBot = await client.projectOrcaBot.findUnique({
+    where: { projectId_botId: { projectId, botId: u.orcaVirtualBot.botId } },
+    select: { id: true },
+  });
 
   if (!projectBot) {
     await recordOrcaDeniedAudit(
@@ -348,8 +335,8 @@ export async function getProjectOrcaDispatchOptions(
 
   const projectBots = mountedProjectBots.filter((pb) => ownership.botIds.has(pb.botId));
   const bound = bindings.length > 0;
-  const canDispatch = bound && hasOrcaDispatch(user);
-  if (!bound) return { enabled: true, bound: false, canDispatch: false, projectId, repos: [], bots: [] };
+  // v5 #8：未绑定仓库的项目也能把可见 Bot 设为负责人 / 协作人（以评论交付），只是没有仓库 / 主机等派单配置
+  const canDispatch = hasOrcaDispatch(user);
 
   const primaryBotIds = viewerPrimaryBotIds(projectBots, (pb) => pb.botId);
   const bots: ProjectOrcaDispatchOptionsDTO["bots"] = [];
@@ -366,6 +353,7 @@ export async function getProjectOrcaDispatchOptions(
       avatarColor: vu.avatarColor,
     });
   }
+  if (!bound) return { enabled: true, bound: false, canDispatch, projectId, repos: [], bots };
 
   // 绑定展示名与项目 Orca 摘要同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位
   const bindingIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), ownership.ownedInstanceIds);

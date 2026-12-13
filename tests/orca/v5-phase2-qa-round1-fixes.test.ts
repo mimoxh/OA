@@ -576,12 +576,11 @@ describe("R1-8 原子创建 + 接管", () => {
     assert.equal(await db.orcaCommand.count({ where: { taskId: res.value.id, commandType: "task.plan_requested", status: "QUEUED" } }), 1);
   });
 
-  it("未绑定项目：403 project_not_bound，整创建回滚且 denied 审计保留", async () => {
+  it("未绑定项目且 Bot 未挂载：403 bot_not_mounted，整创建回滚且 denied 审计保留（v5 #8：未绑定本身不再拒绝）", async () => {
     const unbound = await createProject("unbound", ["U1"]);
     const beforeTasks = await db.task.count({ where: { projectId: unbound.id } });
     const beforeDenied = await db.auditLog.count({ where: { action: "denied", entityId: unbound.id } });
-    const err = await expectPluginError(createTaskW(u1(), unbound.id, { title: "不得创建", assigneeId: VU1 }), 403, "project_not_bound");
-    assert.match(err.message, /尚未绑定/);
+    await expectPluginError(createTaskW(u1(), unbound.id, { title: "不得创建", assigneeId: VU1 }), 403, "bot_not_mounted");
     assert.equal(await db.task.count({ where: { projectId: unbound.id } }), beforeTasks);
     assert.equal(await db.taskOrcaRun.count({ where: { projectId: unbound.id } }), 0);
     assert.equal(await db.orcaCommand.count({ where: { commandType: "task.plan_requested", payloadJson: { contains: unbound.id } } }), 0);

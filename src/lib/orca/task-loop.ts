@@ -121,6 +121,7 @@ import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr, itemStatusKey, readWorktreeAgent } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
+import { applyUnboundDeliveryComplete, applyUnboundDeliveryFail, cancelUnboundDeliveries, UNBOUND_DELIVERY_COMMAND } from "./unbound-delivery";
 import { canProjectSessionSnapshot, canViewerAccessSessionRow, isInstanceTombstone, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
@@ -734,6 +735,16 @@ async function assertTakeoverExpectCurrent(client: DbClient, taskId: string, bot
 }
 
 /** Bot 所在实例此刻是否在线可投递：实例缺失、墓碑 / 失管（无 nodeId）、节点停用或心跳过期一律视为离线 */
+/**
+ * v5 #8 接手状态上限：协作人 Bot 的运行从不改任务状态；负责人 Bot 的运行最多推进到「进行中」「待验收」，
+ * 「完成」必须由所有者、被授权人或项目管理者确认（PR 合并回执也只到待验收）。非接手运行（人工派单）保持原有推进规则。
+ */
+export function takeoverTaskStatusTarget(takeoverRole: string | null | undefined, next: "IN_PROGRESS" | "REVIEW" | "DONE"): "IN_PROGRESS" | "REVIEW" | "DONE" | null {
+  if (takeoverRole === "collaborator") return null;
+  if (takeoverRole === "assignee" && next === "DONE") return "REVIEW";
+  return next;
+}
+
 /** Bot 所在实例可投递（受管、节点启用、未移除）；离线（心跳过期）也算可投递：指令排队，节点上线后领取 */
 async function isBotInstanceAddressable(client: DbClient, instanceId: string | null | undefined): Promise<boolean> {
   if (!instanceId) return false;
@@ -1712,7 +1723,7 @@ export async function approvePlanAndDevelop(
       }
       const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
       if (claimed.count !== 1) throw runRoundConflictError();
-      if (freshTask.status === "TODO") {
+      if (freshTask.status === "TODO" && takeoverTaskStatusTarget(run.takeoverRole, "IN_PROGRESS")) {
         await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
       }
       await tx.taskOrcaEvent.create({
@@ -2146,7 +2157,7 @@ export async function requestChangesOnPr(
       lastError: null,
     });
 
-    if (fresh.task.status === "REVIEW" || fresh.task.status === "DONE") {
+    if ((fresh.task.status === "REVIEW" || fresh.task.status === "DONE") && takeoverTaskStatusTarget(run.takeoverRole, "IN_PROGRESS")) {
       await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS", completedAt: null } });
     }
 
@@ -2446,6 +2457,90 @@ export async function cancelOrcaRun(
 
   await publishTaskRunEvent(client, task.id, run.projectId, "CANCELED", statusText);
   return { status: "CANCELED" };
+}
+
+/**
+ * v5 #8 移出即停（也供 #7 / #10 级联复用）：把 Bot 从任务负责人 / 协作人里移掉后，立即停止它在该任务上的运行——
+ * 本轮未完成的指令作废、运行置为 CANCELED、向 Bot 所在节点下发 task.cancel_requested（停掉进行中的引擎）、未绑定项目的评论交付指令取消；
+ * 已产出的评论、附件与 PR 保留，任务活动记一条。由已通过权限校验的写入（或系统级联）在提交后调用，不再做操作者权限复查。
+ */
+export async function stopTaskBotRun(
+  client: DbClient,
+  actor: { id: string } | null,
+  removal: { taskId: string; botId: string; role?: "assignee" | "collaborator" },
+  opts: { wakeFetch?: typeof fetch; reason?: string } = {},
+): Promise<{ stopped: boolean }> {
+  const now = new Date();
+  const statusText = opts.reason ?? "Bot 已移出任务，研发流程已停止（已有评论、附件与 PR 保留）";
+  const wakes: (() => Promise<boolean>)[] = [];
+  const stopped = await runSqliteImmediateTx(client, async (tx) => {
+    const deliveries = await cancelUnboundDeliveries(tx, removal.taskId, removal.botId);
+    const run = await tx.taskOrcaRun.findUnique({
+      where: { taskId: removal.taskId },
+      include: {
+        targetRepo: { include: { host: { select: { id: true, nodeId: true, orcaHostId: true } } } },
+        assignedBot: { select: { id: true, orcaBotId: true, name: true, agent: true } },
+      },
+    });
+    // 只停该 Bot 以被移出的身份在跑的运行（null = 手动派单，按负责人语义）
+    const roleMatches = !removal.role || (run?.takeoverRole === "collaborator" ? "collaborator" : "assignee") === removal.role;
+    const runActive = !!run && run.assignedBotId === removal.botId && roleMatches && ACTIVE_RUN_STATUSES.has(normalizeRunStatus(run.status));
+    if (run && runActive) {
+      const checkpoint = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
+      const token = checkpointRoundToken(checkpoint);
+      const activeCommands = await tx.orcaCommand.findMany({ where: { taskId: removal.taskId, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, select: { id: true, commandType: true, payloadJson: true } });
+      const tokenOf = (payloadJson: string) => {
+        const payload = safeJsonObject(payloadJson);
+        return payload && typeof payload.roundToken === "string" ? payload.roundToken : null;
+      };
+      const cancelIds = activeCommands
+        .filter((c) => c.commandType !== "task.cleanup_worktree" && c.commandType !== "task.cancel_requested" && (tokenOf(c.payloadJson) === token || !tokenOf(c.payloadJson)))
+        .map((c) => c.id);
+      if (cancelIds.length) {
+        await tx.orcaCommand.updateMany({ where: { id: { in: cancelIds }, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "Bot 已移出任务" } });
+      }
+      await tx.taskOrcaRun.update({ where: { id: run.id }, data: { status: "CANCELED", statusText, statusUpdatedAt: now } });
+      const binding = await tx.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: run.projectId, repoId: run.targetRepoId } } });
+      const qaDispatchId = typeof checkpoint.qaDispatchId === "string" ? checkpoint.qaDispatchId : null;
+      if (!activeCommands.some((c) => c.commandType === "task.cancel_requested" && tokenOf(c.payloadJson) === token)) {
+        try {
+          const target = await resolveRunCommandTarget(tx, run, binding, { allowRemovedSetup: true });
+          await enqueueOrcaCommand(tx, {
+            nodeId: target.nodeId,
+            targetInstanceId: target.targetInstanceId,
+            hostId: target.hostId,
+            projectId: run.projectId,
+            taskId: removal.taskId,
+            commandType: "task.cancel_requested",
+            payload: {
+              ...(token ? { roundToken: token } : {}),
+              runId: run.id,
+              taskId: removal.taskId,
+              ...runExecutionPayloadFields(run, target),
+              remoteDispatchId: run.remoteDispatchId ?? undefined,
+              qaDispatchId: qaDispatchId ?? undefined,
+              remoteWorktreeRef: run.remoteWorktreeRef ?? undefined,
+            },
+            requestedById: actor?.id ?? null,
+            wakeFetch: opts.wakeFetch,
+            deferWake: (t) => wakes.push(t),
+          });
+        } catch (error) {
+          await tx.taskOrcaEvent.create({
+            data: { runId: run.id, kind: "status_note", title: "远端停止指令入队失败", bodyMarkdown: `已停止本地运行，但远端停止指令未能入队：${error instanceof Error ? error.message : "未知错误"}`, actorUserId: actor?.id ?? null },
+          });
+        }
+      }
+      await tx.taskOrcaEvent.create({ data: { runId: run.id, kind: "canceled", title: statusText, actorUserId: actor?.id ?? null } });
+    }
+    if (runActive || deliveries > 0) {
+      await audit(tx, { entityType: "task", entityId: removal.taskId, action: "updated", detail: "Orca Bot 已停止在本任务上的工作（已有评论、附件与 PR 保留）", userId: actor?.id ?? null });
+    }
+    return runActive ? run : null;
+  });
+  for (const wake of wakes) void wake();
+  if (stopped) await publishTaskRunEvent(client, removal.taskId, stopped.projectId, "CANCELED", statusText);
+  return { stopped: !!stopped };
 }
 
 /**
@@ -3135,6 +3230,7 @@ async function applyTaskCommandComplete(
   opts: { wakeFetch?: typeof fetch; deferWake?: (task: () => Promise<boolean>) => void } = {},
 ) {
   if (!cmd.taskId) return;
+  if (cmd.commandType === UNBOUND_DELIVERY_COMMAND) return applyUnboundDeliveryComplete(client, cmd, rawResult);
   if (taskRunReceiptScope(cmd.commandType, "complete") === "none") return;
   const run = await client.taskOrcaRun.findUnique({
     where: { taskId: cmd.taskId },
@@ -3448,8 +3544,8 @@ async function applyTaskCommandComplete(
       return;
     }
 
-    // 任务状态自动推进至 REVIEW（待验收）
-    if (task.status !== "REVIEW" && task.status !== "DONE") {
+    // 任务状态自动推进至 REVIEW（待验收）；协作人 Bot 不改任务状态
+    if (task.status !== "REVIEW" && task.status !== "DONE" && takeoverTaskStatusTarget(run.takeoverRole, "REVIEW")) {
       await client.task.update({ where: { id: task.id }, data: { status: "REVIEW" } });
     }
 
@@ -3555,11 +3651,13 @@ async function applyTaskCommandComplete(
       },
     });
 
-    // 任务自动流转为 DONE（已完成）
-    await client.task.update({
-      where: { id: task.id },
-      data: { status: "DONE", completedAt: now },
-    });
+    // 任务自动流转为 DONE（已完成）；Bot 接手的任务最多停在 REVIEW（待验收），由所有者 / 被授权人 / 项目管理者确认完成，协作人 Bot 不改状态
+    const mergedStatus = takeoverTaskStatusTarget(run.takeoverRole, "DONE");
+    if (mergedStatus === "DONE") {
+      await client.task.update({ where: { id: task.id }, data: { status: "DONE", completedAt: now } });
+    } else if (mergedStatus === "REVIEW" && task.status !== "REVIEW" && task.status !== "DONE") {
+      await client.task.update({ where: { id: task.id }, data: { status: "REVIEW", completedAt: null } });
+    }
 
     const mergeMd = [
       `### Orca PR 已合并并完成收尾`,
@@ -3690,6 +3788,7 @@ async function applyTaskCommandFail(
   opts: { failedStep?: string | null } = {},
 ) {
   if (!cmd.taskId) return;
+  if (cmd.commandType === UNBOUND_DELIVERY_COMMAND) return applyUnboundDeliveryFail(client, cmd);
   const scope = taskRunReceiptScope(cmd.commandType, "fail");
   if (scope === "none") return;
   const run = await client.taskOrcaRun.findUnique({ where: { taskId: cmd.taskId } });

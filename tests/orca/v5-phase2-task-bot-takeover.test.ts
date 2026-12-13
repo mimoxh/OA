@@ -375,15 +375,17 @@ describe("ACL：负责人 / 协作人写入的双校验", () => {
     assert.equal((await collabRows(task.id)).length, 0);
   });
 
-  it("9. 未绑定项目 / 未挂载 Bot / 独立任务 / 无 orca:dispatch → 各自拒绝", async () => {
-    // 未绑定项目（有挂载无绑定）
+  it("9. 未挂载 Bot / 独立任务 / 无 orca:dispatch → 各自拒绝；未绑定项目改为评论交付（v5 #8）", async () => {
+    // 未绑定项目（有挂载无绑定）：v5 #8 起照常指派，Bot 以评论交付（0 run，1 条交付指令）
     const unbound = await db.project.create({
       data: { code: `TKU${suffix}`.toUpperCase().slice(0, 20), name: "未绑定项目", ownerId: ids.U1, status: "ACTIVE", members: { create: [{ userId: ids.U1, role: "owner" }] } },
     });
     await db.projectOrcaBot.create({ data: { projectId: unbound.id, botId: B1, isPrimary: true, createdById: ids.U1 } });
     const t1 = await createTaskIn(unbound.id, ids.U1);
-    const err1 = await expectPluginError(updateTask(u1(), t1.id, { assigneeId: VU1 }), 403, "project_not_bound");
-    assert.match(err1.message, /该项目尚未绑定 Orca 代码仓库，无法指派给 Orca 研发 Bot；请先在项目「代码与 Orca」中绑定仓库/);
+    const unboundRes = await updateTask(u1(), t1.id, { assigneeId: VU1 });
+    assert.equal(unboundRes.orcaTakeover[0]?.status, "dispatched");
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId: t1.id } }), 0);
+    assert.equal(await commandCount(t1.id, "task.deliver_requested"), 1);
 
     // Bot 未挂载：建一个有绑定但只挂载 B2 的项目
     const other = await db.project.create({
@@ -422,7 +424,7 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
     assert.equal(await commandCount(task.id), 1, "仍只有一条指令");
   });
 
-  it("11. run 处于 QUEUED / PLANNING / AWAITING_APPROVAL / DEVELOPING：再加协作人或改派 B2 → already_active run_active，无 denied 审计", async () => {
+  it("11. run 处于 QUEUED / PLANNING / AWAITING_APPROVAL / DEVELOPING：再加协作人 → already_active run_active，无 denied 审计；改派 B2 → 原运行立即停止（v5 #8 移出即停），B2 开启新一轮", async () => {
     for (const status of ["QUEUED", "PLANNING", "AWAITING_APPROVAL", "DEVELOPING"]) {
       const task = await createTaskIn(ids.project, ids.U1);
       await updateTask(u1(), task.id, { assigneeId: VU1 });
@@ -431,10 +433,10 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
       const addCollab = await updateTask(u1(), task.id, { collaboratorIds: [VU1] });
       assert.equal(addCollab.orcaTakeover[0]?.status, "already_active");
       assert.equal(addCollab.orcaTakeover[0]?.reason, "run_active");
-      const reassign = await updateTask(u1(), task.id, { assigneeId: VU2 });
-      assert.equal(reassign.orcaTakeover[0]?.status, "already_active");
-      assert.equal(reassign.orcaTakeover[0]?.reason, "run_active");
       assert.equal(await commandCount(task.id, "task.plan_requested"), 1, `${status} 下不得重复派单`);
+      const reassign = await updateTask(u1(), task.id, { assigneeId: VU2 });
+      assert.equal(reassign.orcaTakeover[0]?.status, "dispatched", "原负责 Bot 的运行已停止，B2 接手");
+      assert.equal(await commandCount(task.id, "task.cancel_requested"), 1, `${status}：原运行收到停止指令`);
       assert.equal(await deniedCount("U1"), deniedBefore, "run_active 静默跳过不写 denied 审计");
     }
   });
@@ -577,7 +579,7 @@ describe("环境：不阻塞合法指派", () => {
 });
 
 describe("竞态：写锁内复查，撤回即拒绝", () => {
-  it("18. 过期操作者 / beforeCommit 撤授权、卸挂载、删绑定 → 拒绝且什么都没发生", async () => {
+  it("18. 过期操作者 / beforeCommit 撤授权、卸挂载 → 拒绝且什么都没发生；删绑定 → 改为评论交付（v5 #8）", async () => {
     // 数据库角色被剥离 orca:dispatch（内存操作者仍有）
     const stripped = u1();
     await syncActorRole(db, { ...stripped, permissions: ["pms:view", "orca:view"] });
@@ -631,13 +633,14 @@ describe("竞态：写锁内复查，撤回即拒绝", () => {
     );
     await db.projectOrcaBot.create({ data: { projectId: ids.project, botId: B1, isPrimary: true, createdById: ids.U1 } });
 
-    // beforeCommit 删除绑定
+    // beforeCommit 删除绑定：v5 #8 起未绑定项目照常可指派，Bot 改以评论交付（0 run，1 条交付指令）
     const t6 = await createTaskIn(ids.project, ids.U1);
-    await assert.rejects(
-      updateTask(u1(), t6.id, { assigneeId: VU1 }, {
-        beforeCommit: async () => { await db.projectOrcaBinding.deleteMany({ where: { projectId: ids.project } }); },
-      }),
-    );
+    const unbound = await updateTask(u1(), t6.id, { assigneeId: VU1 }, {
+      beforeCommit: async () => { await db.projectOrcaBinding.deleteMany({ where: { projectId: ids.project } }); },
+    });
+    assert.equal(unbound.orcaTakeover[0]?.status, "dispatched");
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId: t6.id } }), 0);
+    assert.equal(await commandCount(t6.id, "task.deliver_requested"), 1);
     await db.projectOrcaBinding.create({
       data: { projectId: ids.project, repoId: ids.repo, isPrimary: true, targetBranch: "main", orcaProjectRefId: ids.logical, defaultHostSetupId: ids.setup, hostPolicy: "PINNED", defaultWorkMode: "WORKER_DIRECT", leadBotId: B1, createdById: ids.U1 },
     });

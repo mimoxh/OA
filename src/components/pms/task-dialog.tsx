@@ -81,7 +81,7 @@ export function TaskDialog({
   const busy = pending;
   const selfOption = currentUserId ? members.find((u) => u.id === currentUserId) ?? null : null;
   const canAssignOrca = Boolean(
-    orcaDispatchOptions?.enabled && orcaDispatchOptions.bound && orcaDispatchOptions.canDispatch && orcaDispatchOptions.bots.length > 0,
+    orcaDispatchOptions?.enabled && orcaDispatchOptions.canDispatch && orcaDispatchOptions.bots.length > 0,
   );
 
   const clearInlineBlobs = () => {
@@ -119,7 +119,7 @@ export function TaskDialog({
       milestoneId: form.milestoneId || null,
       typeId: form.typeId || null,
     };
-    const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot
+    const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot && orcaDispatchOptions?.bound
       ? {
           targetRepoId: snapOrcaConfig.targetRepoId || undefined,
           baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
@@ -250,7 +250,7 @@ export function TaskDialog({
               )}
             </Select>
           </Field>
-          {canAssign && canAssignOrca && findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null) && (
+          {canAssign && canAssignOrca && orcaDispatchOptions?.bound && findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null) && (
             <div className="col-span-3 max-md:col-span-2">
               <TaskOrcaConfigBar
                 options={orcaDispatchOptions}

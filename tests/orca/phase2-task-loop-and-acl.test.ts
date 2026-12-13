@@ -451,14 +451,14 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
       (e: unknown) => e instanceof OrcaPluginError && e.status === 400 && e.code === "standalone_not_allowed",
     );
 
-    // 2. 未绑定 Orca 的项目不允许指派 Orca
+    // 2. 未绑定 Orca 的项目：v5 #8 起未绑定本身不再拒绝（Bot 以评论交付），但 Bot 未挂载到该项目照常 403
     await assert.rejects(
       () =>
         pmsService.createTask(db, adminUser, unboundProjectId, {
           title: "未绑定项目试图指派 Orca",
           assigneeId: primaryVu.userId,
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "project_not_bound",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "bot_not_mounted",
     );
 
     // 3. 已绑定项目不允许跨项目指派未挂载的 Bot

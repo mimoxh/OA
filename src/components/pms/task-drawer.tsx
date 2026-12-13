@@ -260,7 +260,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
 
   // 负责人候选里的 Orca Bot 随撤权实时收敛
   const orcaOptions = useLiveOrcaDispatchOptions(detail.orcaDispatchOptions ?? null);
-  const orcaBots = orcaOptions?.enabled && orcaOptions.bound ? orcaOptions.bots : [];
+  const orcaBots = orcaOptions?.enabled ? orcaOptions.bots : [];
   const visibleOrcaBots = orcaBots.filter(
     (b) => orcaOptions?.canDispatch || t.assigneeId === b.virtualUserId,
   );
