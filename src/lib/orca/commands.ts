@@ -384,6 +384,100 @@ export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommand
   return Object.assign(cmd, { queued: true, hostOffline: false });
 }
 
+/** 排队超过这个时长仍未被节点领取，就通知设置人（只通知一次） */
+export const STALE_OFFLINE_COMMAND_MS = 24 * 60 * 60_000;
+const STALE_NOTIFY_BATCH = 200;
+const STALE_NOTIFY_POLL_MS = 10 * 60_000;
+
+/**
+ * 节点离线 24 小时通知：排队超过 24 小时仍未被领取（QUEUED）的指令，给设置人（发出指令的人：发消息 / 设负责人或协作人的人）
+ * 发一条站内通知，返回发出的通知数。每条指令经条件更新 staleNotifiedAt 抢占，重复调用或多实例并发都只通知一次；
+ * 设置人已停用或已看不到该 Bot（Bot 指令按 view 能力，无 Bot 指令按节点所有权）时不通知。now 由调用方传入（调度器 / 测试）。
+ */
+export async function notifyStaleOfflineCommands(client: DbClient, now: Date = new Date()): Promise<number> {
+  const stale = await client.orcaCommand.findMany({
+    where: { status: "QUEUED", staleNotifiedAt: null, requestedById: { not: null }, createdAt: { lt: new Date(now.getTime() - STALE_OFFLINE_COMMAND_MS) } },
+    orderBy: { createdAt: "asc" },
+    take: STALE_NOTIFY_BATCH,
+    select: { id: true, requestedById: true, nodeId: true, sessionId: true, taskId: true, payloadJson: true },
+  });
+  if (!stale.length) return 0;
+  const { notify } = await import("@/lib/services/notify");
+  const { withRealtimeBuffer } = await import("@/lib/realtime/buffer");
+  const { hasOrcaBotCapability } = await import("./ownership");
+  const { getTaskHref } = await import("@/lib/pms/links");
+  let sent = 0;
+  for (const cmd of stale) {
+    const requesterId = cmd.requestedById!;
+    const { result, flush } = await withRealtimeBuffer(() =>
+      runSqliteImmediateTx(client, async (tx) => {
+        const claimed = await tx.orcaCommand.updateMany({ where: { id: cmd.id, status: "QUEUED", staleNotifiedAt: null }, data: { staleNotifiedAt: now } });
+        if (claimed.count !== 1) return false;
+        const requester = await tx.user.findUnique({ where: { id: requesterId }, select: { active: true, isBot: true } });
+        if (!requester?.active || requester.isBot) return false;
+        const task = cmd.taskId
+          ? await tx.task.findUnique({ where: { id: cmd.taskId }, select: { id: true, title: true, projectId: true, orcaRun: { select: { assignedBotId: true } } } })
+          : null;
+        const session = cmd.sessionId ? await tx.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { botId: true } }) : null;
+        const payloadBotId = (() => {
+          try {
+            const id = (JSON.parse(cmd.payloadJson) as { botId?: unknown }).botId;
+            return typeof id === "string" ? id : null;
+          } catch {
+            return null;
+          }
+        })();
+        const botId = task?.orcaRun?.assignedBotId ?? session?.botId ?? payloadBotId;
+        const node = await tx.orcaBridgeNode.findUnique({ where: { id: cmd.nodeId }, select: { createdById: true } });
+        const visible = botId ? await hasOrcaBotCapability(tx, { id: requesterId }, botId, "view") : node?.createdById === requesterId;
+        if (!visible) return false;
+        const bot = botId ? await tx.orcaBot.findUnique({ where: { id: botId }, select: { name: true } }) : null;
+        const who = bot ? `Orca Bot「${bot.name}」` : "Orca 节点";
+        await notify(tx, {
+          userIds: [requesterId],
+          includeActor: true,
+          type: "system",
+          title: `${who}所在电脑已离线超过 24 小时`,
+          body: task
+            ? `任务「${task.title}」的接手请求仍在排队，节点上线后会自动发出；如需尽快处理，可以改派给其他负责人。`
+            : "离线期间发出的消息仍在排队，节点上线后会自动发出。",
+          link: task ? getTaskHref(task) : botId ? `/messages?orcaBot=${botId}` : null,
+        });
+        return true;
+      }),
+    );
+    await flush();
+    if (result) sent += 1;
+  }
+  return sent;
+}
+
+/** 生产调度：由实时服务（server/realtime.ts）定期调用 notifyStaleOfflineCommands；返回停止函数 */
+export function startStaleOfflineCommandNotifier(opts: { client: DbClient; intervalMs?: number; log?: (...args: unknown[]) => void }): () => void {
+  const log = opts.log ?? console.log;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const sent = await notifyStaleOfflineCommands(opts.client, new Date());
+      if (sent) log(`[orca] 已通知 ${sent} 条离线超过 24 小时的排队指令`);
+    } catch (e) {
+      console.error("[orca] 离线排队通知失败", e instanceof Error ? e.message : String(e));
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => void tick(), opts.intervalMs ?? STALE_NOTIFY_POLL_MS);
+  timer.unref();
+  const first = setTimeout(() => void tick(), 30_000);
+  first.unref();
+  return () => {
+    clearInterval(timer);
+    clearTimeout(first);
+  };
+}
+
 /** 指令归属谓词：legacy 空目标按 nodeId；一旦 targetInstanceId 存在，只有该实例当前绑定的节点可操作。 */
 export async function commandOwnershipWhere(client: DbClient, node: { id: string }): Promise<Prisma.OrcaCommandWhereInput> {
   const instance = await client.orcaInstance.findUnique({ where: { nodeId: node.id }, select: { id: true } });

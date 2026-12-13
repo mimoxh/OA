@@ -540,7 +540,7 @@ describe("闭环：规划 → 拍板 → 开发", () => {
 });
 
 describe("环境：不阻塞合法指派", () => {
-  it("17. 无就绪主机 / 主机离线 → 写入照常提交 + skipped no_ready_host + takeover_skipped 审计", async () => {
+  it("17. 无就绪主机 → 写入照常提交 + skipped no_ready_host + takeover_skipped 审计；主机离线 → 接手请求排队（v5 #9）", async () => {
     // 无就绪主机：软移除唯一检出
     await db.orcaHostSetup.update({ where: { id: ids.setup }, data: { removedAt: new Date() } });
     try {
@@ -559,20 +559,17 @@ describe("环境：不阻塞合法指派", () => {
       await db.orcaHostSetup.update({ where: { id: ids.setup }, data: { removedAt: null } });
     }
 
-    // 主机离线（心跳过期、节点启用）：宿主机选择在首次派单时拒绝离线检出（Phase 1 契约，已拒绝静默改派），
-    // 与软移除检出同为 skipped/no_ready_host——指派照常提交，0 run、0 指令、恰一条 takeover_skipped 审计
+    // 主机离线（心跳过期、节点启用）：v5 #9 起接手请求照常入队（hostOffline），节点上线后由 Bridge 领取；不记 takeover_skipped
     await db.orcaInstance.update({ where: { id: ids.instance }, data: { lastHeartbeatAt: new Date(Date.now() - 10 * 60_000) } });
     try {
       const task2 = await createTaskIn(ids.project, ids.U1);
       const res2 = await updateTask(u1(), task2.id, { assigneeId: VU1 });
       assert.equal((await db.task.findUniqueOrThrow({ where: { id: task2.id } })).assigneeId, VU1, "离线同样不得阻塞指派提交");
-      assert.equal(res2.orcaTakeover[0]?.status, "skipped");
-      assert.equal(res2.orcaTakeover[0]?.reason, "no_ready_host");
-      assert.match(res2.orcaTakeover[0]?.hint ?? "", /主机恢复后可在任务的 Orca 面板手动派发/);
-      assert.equal(await db.taskOrcaRun.count({ where: { taskId: task2.id } }), 0);
-      assert.equal(await commandCount(task2.id), 0);
-      const skipAudits2 = await db.auditLog.count({ where: { action: "takeover_skipped", entityId: task2.id } });
-      assert.equal(skipAudits2, 1, "恰一条 takeover_skipped 审计");
+      assert.equal(res2.orcaTakeover[0]?.status, "dispatched");
+      assert.equal(res2.orcaTakeover[0]?.hostOffline, true, "离线主机：指令排队");
+      assert.equal(await db.taskOrcaRun.count({ where: { taskId: task2.id } }), 1);
+      assert.equal(await commandCount(task2.id), 1);
+      assert.equal(await db.auditLog.count({ where: { action: "takeover_skipped", entityId: task2.id } }), 0);
     } finally {
       await db.orcaInstance.update({ where: { id: ids.instance }, data: { lastHeartbeatAt: new Date() } });
     }

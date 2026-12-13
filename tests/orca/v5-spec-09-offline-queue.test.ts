@@ -76,14 +76,14 @@ describe("#9 排队超过 24 小时仍未领取：通知设置人（notifyStaleO
     assert.equal(queued.status, 200, queued.text);
   });
 
-  it("now = 入队 + 23h59m：返回 0，设置人没有新通知", { todo: "#9 24 小时离线通知" }, async () => {
+  it("now = 入队 + 23h59m：返回 0，设置人没有新通知", async () => {
     const notify = notifyStaleOfflineCommands();
     const before = (await notificationsOf(owner)).length;
     assert.equal(await notify(db, new Date(t1.getTime() + 23 * HOUR + 59 * MINUTE)), 0);
     assert.equal((await notificationsOf(owner)).length, before);
   });
 
-  it("now = 入队 + 24h01m：返回 1，设置人收到一条通知，推送只给设置人", { todo: "#9 24 小时离线通知" }, async () => {
+  it("now = 入队 + 24h01m：返回 1，设置人收到一条通知，推送只给设置人", async () => {
     const notify = notifyStaleOfflineCommands();
     const before = (await notificationsOf(owner)).length;
     rt.drain();
@@ -93,7 +93,7 @@ describe("#9 排队超过 24 小时仍未领取：通知设置人（notifyStaleO
     for (const id of recipientsOf(rt.drain())) assert.equal(id, owner.id, "通知推送只给设置人");
   });
 
-  it("重复调用不重复通知", { todo: "#9 24 小时离线通知" }, async () => {
+  it("重复调用不重复通知", async () => {
     const notify = notifyStaleOfflineCommands();
     const now = new Date(t0.getTime() + 24 * HOUR + MINUTE);
     await notify(db, now);
@@ -139,7 +139,7 @@ describe("#9 离线期间的消息排队，上线后按序领取", () => {
 });
 
 describe("#9 离线期间的接手请求排队", () => {
-  it("离线时把 Bot 设为负责人：接手请求排队（不报错），上线后假 Bridge 在先前的消息之后领取到规划指令", { todo: "#9 离线排队接手" }, async () => {
+  it("离线时把 Bot 设为负责人：接手请求排队（不报错），上线后假 Bridge 在先前的消息之后领取到规划指令", async () => {
     const owner = await createUser("接手所有者");
     const manager = await createUser("项目管理者");
     const node = await registerOwnerNode(owner);

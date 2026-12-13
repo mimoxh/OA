@@ -144,6 +144,8 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   requestedHostSetupId?: string | null;
   requestedPushRemoteName?: string | null;
   baseBranch: string;
+  /** 离线排队（v5 #9 自动接手）：只因主机离线而不可用的检出照常选中，指令排队待节点上线 */
+  allowOffline?: boolean;
 }): Promise<ResolvedDispatchHost> {
   if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
@@ -240,12 +242,12 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   let selectable = candidates;
   if (!pinned && explicitPush) {
     const setupById = new Map(setups.map((s) => [s.id, s]));
-    const capable = candidates.filter((c) => evaluateHostSetupCandidate(c).ready && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
+    const capable = candidates.filter((c) => (evaluateHostSetupCandidate(c).ready || (input.allowOffline && evaluateHostSetupCandidate({ ...c, online: true }).ready)) && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
     if (capable.length) selectable = capable;
   }
   let selection: HostSelectionResult;
   try {
-    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
+    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null, allowOffline: input.allowOffline === true });
   } catch (e) {
     if (e instanceof HostSelectionError) throw new OrcaPluginError(409, e.code, e.message);
     throw e;

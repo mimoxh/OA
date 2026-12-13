@@ -612,7 +612,7 @@ describe("R2-4 审计：旧格式私有 Bot 行、操作人分面与已删除 Bo
 });
 
 describe("R2-5 离线 BOT_LED 主责主机 + 在线检出", () => {
-  it("创建即接手返回 skipped / no_ready_host：0 run、0 交接指令、记 takeover_skipped；主机上线后同样创建交由主责 Bot 接手", async () => {
+  it("主责 Bot 主机离线时创建即接手照常排队（v5 #9：dispatched + hostOffline，交接指令待节点上线领取）；主机在线时同样交由主责 Bot 接手", async () => {
     const node2 = await db.orcaBridgeNode.create({
       data: { name: `Lead-${suffix}`, tokenHash: `lead-hash-${suffix}`, tokenPrefix: `lead-${suffix}`, platform: "darwin", bridgeVersion: "3.6.0", enabled: true, lastSyncedAt: new Date(), createdById: ids.U1 },
     });
@@ -643,17 +643,13 @@ describe("R2-5 离线 BOT_LED 主责主机 + 在线检出", () => {
 
     const offline = await createTaskW(u1(), project.id, { title: "离线主责创建", assigneeId: leadVu }, { workMode: "BOT_LED" });
     assert.equal(offline.takeover.length, 1);
-    assert.equal(offline.takeover[0].status, "skipped");
-    assert.equal(offline.takeover[0].reason, "no_ready_host");
-    assert.ok(await db.task.findUnique({ where: { id: offline.value.id } }), "环境性跳过仍提交任务");
-    assert.equal(await db.taskOrcaRun.count({ where: { taskId: offline.value.id } }), 0, "0 run");
-    assert.equal(await db.orcaCommand.count({ where: { taskId: offline.value.id } }), 0, "0 交接指令");
-    const skippedAudit = await db.auditLog.findFirst({ where: { entityType: "orca_task_run", entityId: offline.value.id, action: "takeover_skipped" } });
-    assert.ok(skippedAudit, "记 takeover_skipped 审计");
-    assert.match(skippedAudit.detail ?? "", /无就绪主机/);
-    const offlineCopy = describeTakeoverOutcome(offline.takeover, { botName: "R2LeadBot" });
-    assert.equal(offlineCopy.tone, "warning");
-    assert.match(offlineCopy.message, /^任务已创建，主责 Bot 所在主机当前离线/, "提示按实际原因说明主责 Bot 主机离线");
+    assert.equal(offline.takeover[0].status, "dispatched");
+    assert.equal(offline.takeover[0].hostOffline, true, "主责 Bot 主机离线：交接指令排队");
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId: offline.value.id } }), 1);
+    const queued = await db.orcaCommand.findMany({ where: { taskId: offline.value.id }, select: { status: true, targetInstanceId: true } });
+    assert.deepEqual(queued.map((c) => c.status), ["QUEUED"], "交接指令排队");
+    assert.equal(queued[0].targetInstanceId, inst2.id, "投递到主责 Bot 所在实例");
+    assert.equal(await db.auditLog.count({ where: { entityType: "orca_task_run", entityId: offline.value.id, action: "takeover_skipped" } }), 0);
 
     await db.orcaInstance.update({ where: { id: inst2.id }, data: { lastHeartbeatAt: new Date() } });
     const online = await createTaskW(u1(), project.id, { title: "在线主责创建", assigneeId: leadVu }, { workMode: "BOT_LED" });

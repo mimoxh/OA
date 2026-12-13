@@ -734,12 +734,13 @@ async function assertTakeoverExpectCurrent(client: DbClient, taskId: string, bot
 }
 
 /** Bot 所在实例此刻是否在线可投递：实例缺失、墓碑 / 失管（无 nodeId）、节点停用或心跳过期一律视为离线 */
-async function isBotInstanceOnline(client: DbClient, instanceId: string | null | undefined): Promise<boolean> {
+/** Bot 所在实例可投递（受管、节点启用、未移除）；离线（心跳过期）也算可投递：指令排队，节点上线后领取 */
+async function isBotInstanceAddressable(client: DbClient, instanceId: string | null | undefined): Promise<boolean> {
   if (!instanceId) return false;
   const instance = await client.orcaInstance.findUnique({ where: { id: instanceId } });
-  if (!instance?.nodeId || isInstanceTombstone(instance)) return false;
+  if (!instance?.nodeId || isInstanceTombstone(instance) || instance.authority !== "bridge") return false;
   const node = await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } });
-  return isInstanceOnline(instance, node, new Date());
+  return !!node?.enabled;
 }
 
 export async function dispatchTaskToOrca(
@@ -878,6 +879,7 @@ export async function dispatchTaskToOrca(
     requestedHostSetupId: v.hostSetupId ?? null,
     requestedPushRemoteName: v.pushRemoteName ?? null,
     baseBranch,
+    allowOffline: !!takeoverRole,
   });
   const acceptanceNotes = sanitizeOrcaOptional(v.acceptanceNotes?.trim() || null);
 
@@ -1027,6 +1029,7 @@ export async function dispatchTaskToOrca(
         requestedHostSetupId: v.hostSetupId ?? null,
         requestedPushRemoteName: v.pushRemoteName ?? null,
         baseBranch,
+        allowOffline: !!takeoverRole,
       });
     } catch (error) {
       if (error instanceof OrcaPluginError) deniedAudit = `越权拦截：派单提交前目标检出已失效（${error.code}）`;
@@ -1043,10 +1046,10 @@ export async function dispatchTaskToOrca(
     if ((!existingRun && freshExistingRun) || (existingRun && (!freshExistingRun || freshExistingRun.status !== existingRun.status))) {
       throw runRoundConflictError();
     }
-    // 自动接手只向在线的实际执行方派单：BOT_LED 的首条交接指令投递到主责 Bot 所在实例（而非检出所在实例），
-    // 该实例离线、已失管或无法解析时按无就绪主机环境性跳过——0 run、0 交接指令；手动派单仍按既有语义排队
-    if (takeoverRole && workMode === "BOT_LED" && !(await isBotInstanceOnline(tx, bot.instanceId))) {
-      throw new OrcaPluginError(409, "lead_bot_host_offline", "主责 Bot 所在主机当前离线，Bot 暂未自动接手");
+    // 自动接手：BOT_LED 的首条交接指令投递到主责 Bot 所在实例（而非检出所在实例）。该实例离线时照常排队（v5 #9，节点上线后领取）；
+    // 已失管、节点停用或无法解析时按无就绪主机环境性跳过——0 run、0 交接指令；手动派单仍按既有语义排队
+    if (takeoverRole && workMode === "BOT_LED" && !(await isBotInstanceAddressable(tx, bot.instanceId))) {
+      throw new OrcaPluginError(409, "lead_bot_host_offline", "主责 Bot 所在主机已失管或节点已停用，Bot 暂未自动接手");
     }
     // 权限、Bot 授权与轮次复查全部通过之后才懒创建 / 同步虚拟执行者：此前任何拒绝都不产生虚拟用户或绑定写入
     const virtualUser = await ensureOrcaBotVirtualUser(tx, bot);

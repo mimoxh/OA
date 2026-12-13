@@ -62,7 +62,7 @@ const REASON_HINT: Record<string, string> = {
   forbidden: "当前账号无权驱动该 Bot 接手任务",
   error: "自动接手遇到未知错误，可在任务的 Orca 面板手动派发",
 };
-const LEAD_BOT_OFFLINE_HINT = "主责 Bot 所在主机当前离线，Bot 尚未自动接手；主机上线后可在任务的 Orca 面板手动派发";
+const LEAD_BOT_OFFLINE_HINT = "主责 Bot 所在主机已失管或节点已停用，Bot 尚未自动接手；恢复后可在任务的 Orca 面板手动派发";
 const REASON_LABEL: Record<string, string> = {
   run_active: "已有进行中流程",
   stale: "接手信息已过期",

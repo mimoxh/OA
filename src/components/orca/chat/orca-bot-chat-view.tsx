@@ -620,7 +620,10 @@ export function OrcaBotChatView({
         </div>
         <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-3">
           <Dot color={bot.online ? "green" : "gray"} />
-          <span>{bot.online ? "在线" : "离线"}</span>
+          <span title={bot.online ? undefined : "节点离线：发出的消息和接手请求会排队，节点上线后自动发出"} data-orca-bot-online={bot.online ? "true" : "false"}>
+            {bot.online ? "在线" : "离线"}
+          </span>
+          {!bot.online && <span className="hidden text-ink-4 sm:inline">· 消息排队中，上线后发出</span>}
           {hostName && <span className="hidden text-ink-4 sm:inline">· {hostName}</span>}
         </div>
         {detail && (

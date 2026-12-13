@@ -2702,6 +2702,8 @@ model OrcaCommand {
   lastProgressAt  DateTime?
   requestedById   String?
   requestedBy     User?          @relation("OrcaCommandRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  // 排队超过 24 小时仍未被节点领取时已通知设置人的时刻（只通知一次）
+  staleNotifiedAt DateTime?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
   completedAt     DateTime?
