@@ -97,8 +97,61 @@ export function ownedBotWhere(userId: string): Prisma.OrcaBotWhereInput {
   return { OR: [{ ownerUserId: userId }, { ownerUserId: null, host: { node: { createdById: userId } } }] };
 }
 
+// ───────────── Bot 能力判定（v5 #2：唯一实现，各入口一律经这里，不得自行拼所有权条件；超管无任何例外） ─────────────
+
+/**
+ * view：看到 Bot（通讯录、消息、搜索、选人器、项目成员、审计、实时推送接收资格）；
+ * use：聊天、派任务、进项目、设负责人 / 协作人、处理拍板卡；
+ * manage：切换基座 / 模型 / 思考强度；
+ * grant：增删改授权（仅所有者，被授权人不能转授）。
+ */
+export type OrcaBotCapability = "view" | "use" | "manage" | "grant";
+
+const OWNER_CAPABILITIES: readonly OrcaBotCapability[] = ["view", "use", "manage", "grant"];
+/** 被授权人的能力（授权分级落地前：被授权人等同 view + use + manage） */
+const GRANTEE_CAPABILITIES: readonly OrcaBotCapability[] = ["view", "use", "manage"];
+
+/** 能力判定所需的 Bot 行形状：所有者（ownerUserId ?? 节点接入人）+ 授权行 */
+export type OrcaBotAclRow = {
+  ownerUserId?: string | null;
+  host?: { node?: { createdById: string | null } | null } | null;
+  grants: { granteeUserId: string }[];
+};
+
+/** 读取能力判定所需字段；viewerIds 给出时只取这些人的授权行 */
+export function orcaBotAclSelect(viewerIds?: readonly string[]) {
+  return {
+    ownerUserId: true,
+    host: { select: { node: { select: { createdById: true } } } },
+    grants: { where: viewerIds ? { granteeUserId: { in: [...viewerIds] } } : {}, select: { granteeUserId: true } },
+  } satisfies Prisma.OrcaBotSelect;
+}
+
+/** 某人对某 Bot 的能力集合（Bot 不存在 → 空集） */
+export function orcaBotCapabilitiesOf(bot: OrcaBotAclRow | null | undefined, userId: string): ReadonlySet<OrcaBotCapability> {
+  if (!bot) return new Set();
+  if (isBotOwner(bot, { id: userId })) return new Set(OWNER_CAPABILITIES);
+  return new Set(bot.grants.some((g) => g.granteeUserId === userId) ? GRANTEE_CAPABILITIES : []);
+}
+
+export function hasBotCapability(bot: OrcaBotAclRow | null | undefined, userId: string, capability: OrcaBotCapability): boolean {
+  return orcaBotCapabilitiesOf(bot, userId).has(capability);
+}
+
+/** 授权行上「被授权人拥有该能力」的条件 */
+function granteeCapabilityWhere(userId: string, capability: OrcaBotCapability): Prisma.OrcaBotGrantWhereInput | null {
+  return GRANTEE_CAPABILITIES.includes(capability) ? { granteeUserId: userId } : null;
+}
+
+/** 「userId 对 Bot 拥有该能力」的查询条件（列表 / 计数 / 关联过滤共用） */
+export function orcaBotCapabilityWhere(userId: string, capability: OrcaBotCapability): Prisma.OrcaBotWhereInput {
+  const grant = granteeCapabilityWhere(userId, capability);
+  return grant ? { OR: [ownedBotWhere(userId), { grants: { some: grant } }] } : ownedBotWhere(userId);
+}
+
+/** 可见（view）Bot 的查询条件 */
 export function accessibleBotWhere(userId: string): Prisma.OrcaBotWhereInput {
-  return { OR: [ownedBotWhere(userId), { grants: { some: { granteeUserId: userId } } }] };
+  return orcaBotCapabilityWhere(userId, "view");
 }
 
 /** Orca 虚拟执行者 User 行的可见性过滤：仅当查看者可访问对应 Bot（所有者或被授权人）时该行才存在 */
@@ -112,13 +165,18 @@ export async function resolveOrcaBotForVirtualUser(client: DbClient, userId: str
   return row ? { botId: row.botId } : null;
 }
 
-/** 虚拟执行者可用性守卫：插件开启 + 查看者可访问该 Bot（所有者或被授权人，无超管旁路） */
+/** 虚拟执行者可用性守卫：插件开启 + 查看者对该 Bot 有 use 能力（无超管旁路） */
 export async function canUseOrcaVirtualUser(client: DbClient, viewer: { id: string }, virtualUserId: string): Promise<boolean> {
   const { isOrcaPluginEnabled } = await import("./guard");
   if (!(await isOrcaPluginEnabled(client))) return false;
   const resolved = await resolveOrcaBotForVirtualUser(client, virtualUserId);
   if (!resolved) return false;
-  return canAccessOrcaBot(client, viewer, resolved.botId);
+  return hasOrcaBotCapability(client, viewer, resolved.botId, "use");
+}
+
+/** Bot 的有效所有者：ownerUserId 优先；为空（历史数据未回填）时回退所在节点接入人 */
+export function orcaBotOwnerId(bot: { ownerUserId?: string | null; host?: { node?: { createdById: string | null } | null } | null }): string | null {
+  return bot.ownerUserId ?? bot.host?.node?.createdById ?? null;
 }
 
 /** ownerUserId 优先；为空（历史数据未回填）时回退所在节点接入人 */
@@ -131,69 +189,95 @@ export function isBotOwner(
   return bot.host?.node?.createdById === user.id;
 }
 
-export async function canAccessOrcaBot(client: DbClient, user: { id: string }, botId: string): Promise<boolean> {
-  const bot = await client.orcaBot.findUnique({
-    where: { id: botId },
-    select: { ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { where: { granteeUserId: user.id }, select: { id: true } } },
-  });
-  if (!bot) return false;
-  return isBotOwner(bot, user) || bot.grants.length > 0;
+export async function hasOrcaBotCapability(client: DbClient, user: { id: string }, botId: string, capability: OrcaBotCapability): Promise<boolean> {
+  const bot = await client.orcaBot.findUnique({ where: { id: botId }, select: orcaBotAclSelect([user.id]) });
+  return hasBotCapability(bot, user.id, capability);
 }
 
-export async function canManageOrcaBotGrants(client: DbClient, user: { id: string }, botId: string): Promise<boolean> {
-  const bot = await client.orcaBot.findUnique({
-    where: { id: botId },
-    select: { ownerUserId: true, host: { select: { node: { select: { createdById: true } } } } },
-  });
-  return !!bot && isBotOwner(bot, user);
-}
+const CAPABILITY_DENIED_MESSAGE: Record<OrcaBotCapability, string> = {
+  view: "Bot 不存在",
+  use: "无权使用该 Bot",
+  manage: "只有 Bot 所有者或管理级被授权人可以切换基座 / 模型 / 思考强度",
+  grant: "仅 Bot 的添加人可执行此操作",
+};
 
-/** Bot 可见性守卫：所有者或被授权人；否则 denied 审计 + 404（不泄露存在性） */
-export async function assertOrcaBotAccess(
+const CAPABILITY_DENIED_AUDIT: Record<OrcaBotCapability, string> = {
+  view: "无权访问该 Bot",
+  use: "无权使用该 Bot",
+  manage: "无 Bot 管理权限",
+  grant: "非 Bot 添加人",
+};
+
+export type OrcaBotCapabilityDenyOptions = {
+  /** 看不到 Bot（或 Bot 不存在）时的响应：默认 404 not_found（不泄露存在性）；任务侧入口用 403 统一口径 */
+  hidden?: { status: 403; message: string; auditText: string };
+  /** 插件开关是否已由调用方检查过（默认在这里检查） */
+  skipPluginCheck?: boolean;
+};
+
+/**
+ * Bot 能力守卫：插件开启 → 看得到（否则 denied 审计 + 404，不泄露存在性）→ 拥有所需能力（否则 denied 审计 + 403）。
+ * 每次拒绝恰好一条拒绝审计。
+ */
+export async function assertOrcaBotCapability(
   client: DbClient,
   user: OrcaActor,
   botId: string,
+  capability: OrcaBotCapability,
   action: string,
+  opts: OrcaBotCapabilityDenyOptions = {},
 ): Promise<{ bot: { id: string; ownerUserId: string | null }; isOwner: boolean }> {
-  await assertOrcaPluginEnabled(client);
-  const bot = await client.orcaBot.findUnique({
-    where: { id: botId },
-    select: { id: true, ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { where: { granteeUserId: user.id }, select: { id: true } } },
-  });
-  const owned = bot ? isBotOwner(bot, user) : false;
-  if (!bot || (!owned && bot.grants.length === 0)) {
+  if (!opts.skipPluginCheck) await assertOrcaPluginEnabled(client);
+  const bot = await client.orcaBot.findUnique({ where: { id: botId }, select: { id: true, ...orcaBotAclSelect([user.id]) } });
+  const caps = orcaBotCapabilitiesOf(bot, user.id);
+  if (!bot || !caps.has("view")) {
+    if (opts.hidden) {
+      await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：${opts.hidden.auditText}（${action}）`);
+      throw new OrcaPluginError(403, "forbidden", opts.hidden.message);
+    }
     await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权访问被拦截：无权访问该 Bot（${action}）`);
     throw new OrcaPluginError(404, "not_found", "Bot 不存在");
   }
-  return { bot: { id: bot.id, ownerUserId: bot.ownerUserId ?? null }, isOwner: owned };
+  if (!caps.has(capability)) {
+    await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：${CAPABILITY_DENIED_AUDIT[capability]}（${action}）`);
+    throw new OrcaPluginError(403, "forbidden", CAPABILITY_DENIED_MESSAGE[capability]);
+  }
+  return { bot: { id: bot.id, ownerUserId: bot.ownerUserId ?? null }, isOwner: caps.has("grant") };
 }
 
-/** 任务侧拍板入口：事项所属 Bot 的访问权（所有者或 OrcaBotGrant）。无权 / Bot 不存在统一 403，不区分，记录拒绝审计 */
+/** 任务侧拍板入口：事项所属 Bot 的 use 能力。无权 / Bot 不存在统一 403，不区分，记录拒绝审计 */
 export async function assertOrcaItemBotAccess(client: DbClient, user: OrcaActor, botId: string, action: string): Promise<void> {
-  const bot = await client.orcaBot.findUnique({
-    where: { id: botId },
-    select: { id: true, ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { where: { granteeUserId: user.id }, select: { id: true } } },
+  await assertOrcaBotCapability(client, user, botId, "use", action, {
+    skipPluginCheck: true,
+    hidden: { status: 403, message: "无权访问该事项所属的 Bot，不能在任务里拍板", auditText: "无权访问事项所属 Bot" },
   });
-  const owned = bot ? isBotOwner(bot, user) : false;
-  if (!bot || (!owned && bot.grants.length === 0)) {
-    await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：无权访问事项所属 Bot（${action}）`);
-    throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
-  }
 }
 
-/** Bot 所有权守卫：不可见 → 404；可见但非所有者 → 403 */
-export async function assertOrcaBotOwner(
-  client: DbClient,
-  user: OrcaActor,
-  botId: string,
-  action: string,
-): Promise<{ bot: { id: string } }> {
-  const { bot, isOwner } = await assertOrcaBotAccess(client, user, botId, action);
-  if (!isOwner) {
-    await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：非 Bot 添加人（${action}）`);
-    throw new OrcaPluginError(403, "forbidden", "仅 Bot 的添加人可执行此操作");
-  }
+/** Bot 所有权守卫（grant 能力）：不可见 → 404；可见但非所有者 → 403 */
+export async function assertOrcaBotOwner(client: DbClient, user: OrcaActor, botId: string, action: string): Promise<{ bot: { id: string } }> {
+  const { bot } = await assertOrcaBotCapability(client, user, botId, "grant", action);
   return { bot };
+}
+
+/** 一批 Bot 的实时事件受众：对任一 Bot 拥有该能力的在职真人（所有者 + 对应级别的被授权人），无超管旁路 */
+export async function orcaBotsAudienceIds(client: DbClient, botIds: readonly string[], capability: OrcaBotCapability = "view"): Promise<string[]> {
+  const ids = [...new Set(botIds.filter(Boolean))];
+  if (!ids.length) return [];
+  const bots = await client.orcaBot.findMany({ where: { id: { in: ids } }, select: orcaBotAclSelect() });
+  const candidates = new Set<string>();
+  for (const bot of bots) {
+    for (const userId of [orcaBotOwnerId(bot), ...bot.grants.map((g) => g.granteeUserId)]) {
+      if (userId && hasBotCapability(bot, userId, capability)) candidates.add(userId);
+    }
+  }
+  if (!candidates.size) return [];
+  const active = await client.user.findMany({ where: { id: { in: [...candidates] }, active: true, isBot: false }, select: { id: true } });
+  return active.map((u) => u.id);
+}
+
+/** Bot 实时事件的受众（单个 Bot） */
+export async function orcaBotAudienceIds(client: DbClient, botId: string, capability: OrcaBotCapability = "view"): Promise<string[]> {
+  return orcaBotsAudienceIds(client, [botId], capability);
 }
 
 export async function assertOwnsNode(client: DbClient, user: OrcaActor, nodeId: string, action: string) {

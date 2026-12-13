@@ -5,7 +5,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import type { OrcaActor } from "../guard";
-import { assertOrcaBotAccess } from "../ownership";
+import { assertOrcaBotCapability } from "../ownership";
 import { cleanRequired, cleanText } from "./access";
 import { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveChatState, normalizeChatState } from "./chat-state";
 import { itemStatusKey } from "./view-helpers";
@@ -172,7 +172,7 @@ export async function listBotChats(
   botId: string,
   input: ListBotChatsInput = {},
 ): Promise<BotChatsGroupDTO> {
-  await assertOrcaBotAccess(client, user, botId, `v4_bot_chats:${botId}`);
+  await assertOrcaBotCapability(client, user, botId, "view", `v4_bot_chats:${botId}`);
 
   const bot = await client.orcaBot.findUniqueOrThrow({
     where: { id: botId },

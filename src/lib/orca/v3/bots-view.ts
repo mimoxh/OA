@@ -1,6 +1,6 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
-import { accessibleBotWhere, assertOrcaBotAccess } from "@/lib/orca/ownership";
+import { accessibleBotWhere, assertOrcaBotCapability } from "@/lib/orca/ownership";
 import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
@@ -168,7 +168,7 @@ export type GetV3BotOptions = {
 const CLOSED_STATUS_RAW = ["done", "completed", "complete", "canceled", "cancelled", "abandoned", "closed"];
 
 export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, opts: GetV3BotOptions = {}) {
-  const { isOwner } = await assertOrcaBotAccess(client, user, id, "v3_bot_detail");
+  const { isOwner } = await assertOrcaBotCapability(client, user, id, "view", "v3_bot_detail");
   const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
   const pageLimit = normalizePageLimit(opts.limit, 20, 50);
 

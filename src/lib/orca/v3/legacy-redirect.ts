@@ -5,7 +5,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaBot, loadOwnershipScope } from "@/lib/orca/ownership";
+import { hasOrcaBotCapability, loadOwnershipScope } from "@/lib/orca/ownership";
 import { parseOrcaNav, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
 export type LegacyRedirectInput = Record<string, string | string[] | undefined>;
@@ -27,7 +27,7 @@ export async function resolveLegacyBotChatRedirect(client: DbClient, user: { id:
   let botId = bot ?? null;
   if (!botId && sessionRow) botId = sessionRow.botId ?? null;
 
-  if (botId && pluginEnabled && (await canAccessOrcaBot(client, user, botId))) {
+  if (botId && pluginEnabled && (await hasOrcaBotCapability(client, user, botId, "view"))) {
     const validSession = sessionRow?.botId === botId ? session ?? null : null;
     return orcaBotChatHref(botId, { session: validSession, item: item ?? null });
   }

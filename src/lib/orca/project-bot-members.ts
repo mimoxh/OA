@@ -21,8 +21,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { accessibleBotWhere, assertOrcaBotAccess } from "./ownership";
-import { orcaBotAudienceIds } from "./bot-model";
+import { accessibleBotWhere, assertOrcaBotCapability, isBotOwner, orcaBotAudienceIds } from "./ownership";
 import { ensureOrcaBotVirtualUser, orcaBotAvatarColor, orcaBotDisplayName } from "./virtual-user";
 import { hasPermission } from "@/lib/permissions";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -81,7 +80,7 @@ function toMemberDTO(m: MountRow, viewerId: string): ProjectBotMemberDTO {
     avatarColor: orcaBotAvatarColor(m.bot.roleTag),
     roleTag,
     specialty: m.bot.specialty ?? null,
-    isOwner: (m.bot.ownerUserId ?? m.bot.host?.node?.createdById ?? null) === viewerId,
+    isOwner: isBotOwner(m.bot, { id: viewerId }),
     isPrimary: m.isPrimary,
     addedAt: m.createdAt.toISOString(),
   };
@@ -150,7 +149,7 @@ export async function listProjectBotCandidates(client: DbClient, viewer: OrcaAct
     avatarColor: orcaBotAvatarColor(b.roleTag),
     roleTag: normalizeBotRoleTag(b.roleTag),
     specialty: b.specialty ?? null,
-    isOwner: (b.ownerUserId ?? b.host?.node?.createdById ?? null) === viewer.id,
+    isOwner: isBotOwner(b, viewer),
     paused: b.paused,
   }));
 }
@@ -181,7 +180,7 @@ async function authorizeProjectBotMemberWrite(
     await recordOrcaDeniedAudit(client, user, "orca_project_bot", projectId, `越权拦截：非项目管理者尝试管理 Orca Bot 成员（${action}）`);
     throw new OrcaPluginError(403, "forbidden", "只有项目负责人或项目管理员可以管理项目成员");
   }
-  await assertOrcaBotAccess(client, user, botId, action);
+  await assertOrcaBotCapability(client, user, botId, "use", action);
 }
 
 /** 事件受众：Bot 受众（所有者 + 被授权人）∩（项目所有者 + 项目成员）∪ 操作者本人。 */

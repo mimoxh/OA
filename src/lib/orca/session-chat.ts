@@ -54,7 +54,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotAccess, assertOrcaItemBotAccess, canAccessOrcaBot, canSeePrivateSession } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotCapability, assertOrcaItemBotAccess, hasOrcaBotCapability, canSeePrivateSession, orcaBotsAudienceIds } from "./ownership";
 import { clampRedactedBotIdentityText, loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
@@ -109,17 +109,7 @@ export async function orcaSessionAudienceIds(
   const candidates = new Set<string>();
   if (session?.host.node.createdById && !session.botId) candidates.add(session.host.node.createdById);
   const botIds = [...new Set([session?.botId, input.botId].filter((x): x is string => !!x))];
-  if (botIds.length) {
-    const bots = await client.orcaBot.findMany({
-      where: { id: { in: botIds } },
-      select: { ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { select: { granteeUserId: true } } },
-    });
-    for (const b of bots) {
-      const owner = b.ownerUserId ?? b.host.node.createdById;
-      if (owner) candidates.add(owner);
-      for (const g of b.grants) candidates.add(g.granteeUserId);
-    }
-  }
+  for (const id of await orcaBotsAudienceIds(client, botIds, "view")) candidates.add(id);
   const sharedProjectId = session ? session.sharedProjectId : input.sharedProjectId ?? null;
   if (sharedProjectId) {
     const members = await client.projectMember.findMany({ where: { projectId: sharedProjectId }, select: { userId: true } });
@@ -352,7 +342,7 @@ export type SubmitBotItemDecisionResult = {
 
 /**
  * 统一拍板提交入口（管理员入口与任务入口共用）：
- * 1. 鉴权（admin → assertOrcaBotAccess；task → assertOrcaTaskAccess + assertCanApproveOrMergeOrcaTask + assertOrcaItemBotAccess（先于一切 Bot / 事项查询，无权统一 403）+ 关联校验）；
+ * 1. 鉴权（admin → assertOrcaBotCapability(use)；task → assertOrcaTaskAccess + assertCanApproveOrMergeOrcaTask + assertOrcaItemBotAccess（先于一切 Bot / 事项查询，无权统一 403）+ 关联校验）；
  * 2. 校验事项处于 needs_you、version 乐观锁、eventId 未变更；
  * 3. 精确校验每个选中 label 属于当前子问题选项且尊重单选/多选；
  * 4. 校验目标节点 Bridge 版本 ≥ 3.3.0（低版本返 409 bridge_upgrade_required）；
@@ -368,7 +358,7 @@ export async function submitBotItemDecision(
 
   let taskProjectId: string | null = null;
   if (input.via.kind === "admin") {
-    await assertOrcaBotAccess(client, user, input.botId, `reply_bot_item:${input.itemUid}`);
+    await assertOrcaBotCapability(client, user, input.botId, "use", `reply_bot_item:${input.itemUid}`);
   } else {
     await assertOrcaTaskAccess(client, user, input.via.taskId, "bot_item_reply");
     const task = await client.task.findUnique({
@@ -511,7 +501,7 @@ export async function submitBotItemDecision(
         taskRecheck.denied = false;
         freshTaskProjectId = freshTask.projectId;
       }
-      if (!(await canAccessOrcaBot(tx, freshUser, bot.id))) {
+      if (!(await hasOrcaBotCapability(tx, freshUser, bot.id, "use"))) {
         throw new OrcaPluginError(
           403,
           "forbidden",
@@ -629,7 +619,7 @@ export async function replyOrcaBotItem(
   opts: { wakeFetch?: typeof fetch } = {},
 ): Promise<{ commandId: string; botId: string; itemNumber: number; itemUid: string; sessionId: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaBotAccess(client, user, rawInput.botId, `reply_bot_item:${rawInput.itemUid ?? rawInput.itemNumber ?? ""}`);
+  await assertOrcaBotCapability(client, user, rawInput.botId, "use", `reply_bot_item:${rawInput.itemUid ?? rawInput.itemNumber ?? ""}`);
 
   const parsed = replyBotItemSchema.safeParse(rawInput);
   if (!parsed.success) {

@@ -3,7 +3,7 @@ import type { DbClient } from "@/lib/db";
 import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertCanApproveOrMergeOrcaTask, canApproveOrMergeOrcaTask, OrcaPluginError, reloadFreshUserForTx, type OrcaActor } from "@/lib/orca/guard";
-import { assertOrcaItemBotAccess, canAccessOrcaBot } from "@/lib/orca/ownership";
+import { assertOrcaItemBotAccess, hasOrcaBotCapability } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
 import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
@@ -287,7 +287,7 @@ export async function bindBotItemToTask(
     if (!(await canApproveOrMergeOrcaTask(tx, freshUser, freshTask))) {
       throw new OrcaPluginError(403, "forbidden", "仅项目管理员（或超级管理员）及该任务创建人可执行方案拍板、修改意见、打回修改、合并 PR 或中止操作");
     }
-    if (!(await canAccessOrcaBot(tx, freshUser, authorizedBotId))) {
+    if (!(await hasOrcaBotCapability(tx, freshUser, authorizedBotId, "use"))) {
       throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
     }
     const item = await tx.orcaBotItem.findUnique({

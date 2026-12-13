@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
 import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "@/lib/orca/guard";
-import { assertOrcaBotAccess, loadOwnershipScope } from "@/lib/orca/ownership";
+import { assertOrcaBotCapability, loadOwnershipScope } from "@/lib/orca/ownership";
 import { sanitizeOrcaText } from "@/lib/orca/redact";
 import { audit } from "@/lib/services/notify";
 import { canAccessLogicalProject, isOaProjectVisibleToUser, resolveV3Access } from "./access";
@@ -37,7 +37,7 @@ const botTopicSchema = z.object({
 async function authorizeBotTopicSubject(c: DbClient, u: OrcaActor, botId: string): Promise<void> {
   await assertOrcaPluginEnabled(c);
   await assertOrcaView(c, u, "bot_start_topic");
-  await assertOrcaBotAccess(c, u, botId, "bot_start_topic");
+  await assertOrcaBotCapability(c, u, botId, "use", "bot_start_topic");
 }
 
 /**

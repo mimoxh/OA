@@ -5,7 +5,7 @@
 import type { DbClient } from "@/lib/db";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaBot, orcaVirtualUserWhere } from "@/lib/orca/ownership";
+import { hasOrcaBotCapability, orcaVirtualUserWhere } from "@/lib/orca/ownership";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
 import { getOrCreateDirect } from "@/lib/im/service";
 
@@ -22,7 +22,7 @@ export async function resolveMessagesRedirect(client: DbClient & { $transaction:
   // ?orcaBot=<botId>：插件开启 + 所有者/被授权 → 确保虚拟用户并直达单聊
   if (input.orcaBot) {
     if (!pluginEnabled) return null;
-    if (!(await canAccessOrcaBot(client, user, input.orcaBot))) return null;
+    if (!(await hasOrcaBotCapability(client, user, input.orcaBot, "view"))) return null;
     const bot = await client.orcaBot.findUnique({ where: { id: input.orcaBot }, select: { id: true, name: true, roleTag: true } });
     if (!bot) return null;
     const vu = await ensureOrcaBotVirtualUser(client, bot);

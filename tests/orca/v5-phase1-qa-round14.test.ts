@@ -389,7 +389,7 @@ before(async () => {
 });
 
 describe("R14-1 私有 BOT_LED 事项内容不抵达无 Bot 访问权用户", () => {
-  it("任务 DTO / 总览 / 总览路由三重出口零泄露，授权与所有者可见；实时事件按 privateBotId 中性化", async () => {
+  it("任务 DTO / 总览 / 总览路由三重出口零泄露，授权与所有者可见；实时事件只推给负责 Bot 的可见者", async () => {
     const { task } = await createSecretRun();
     const viewers: [string, OrcaActor][] = [
       ["项目成员", memberActor()],
@@ -439,7 +439,7 @@ describe("R14-1 私有 BOT_LED 事项内容不抵达无 Bot 访问权用户", ()
     const ownerEvent = batch.find((b) => b.userIds.includes(ids.owner))?.event as { statusText?: string | null } | undefined;
     const memberEvent = batch.find((b) => b.userIds.includes(ids.member))?.event as { statusText?: string | null } | undefined;
     assert.equal(ownerEvent?.statusText, `拍板送达失败：${SECRET}`);
-    assert.equal(memberEvent?.statusText, "拍板送达失败");
+    assert.equal(memberEvent, undefined, "无权看到负责 Bot 的项目成员不在运行事件接收人里（v5 负责人决定 A）");
 
     await grantOrcaBot(db, ownerActor(), ids.botA, ids.member);
     try {

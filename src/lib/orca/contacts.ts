@@ -5,7 +5,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { accessibleBotWhere, isBotOwner } from "@/lib/orca/ownership";
+import { accessibleBotWhere, isBotOwner, orcaBotOwnerId } from "@/lib/orca/ownership";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { cleanText } from "@/lib/orca/v3/access";
@@ -52,7 +52,7 @@ export async function loadContactsOrcaBots(client: DbClient, user: { id: string 
   const nodeIds = instances.map((i) => i.nodeId).filter((x): x is string => !!x);
   const nodes = nodeIds.length ? await client.orcaBridgeNode.findMany({ where: { id: { in: nodeIds } } }) : [];
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const effectiveOwnerIdOf = (b: (typeof rows)[number]) => b.ownerUserId ?? b.host?.node?.createdById ?? null;
+  const effectiveOwnerIdOf = orcaBotOwnerId;
   const ownerIds = [...new Set(rows.map((b) => effectiveOwnerIdOf(b)).filter((x): x is string => !!x))];
   const owners = ownerIds.length ? await client.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, name: true } }) : [];
   const ownerNameById = new Map(owners.map((u) => [u.id, u.name]));

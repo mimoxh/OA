@@ -7,7 +7,7 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
-import { accessibleBotWhere, isBotOwner } from "./ownership";
+import { accessibleBotWhere, hasBotCapability, orcaBotAclSelect } from "./ownership";
 
 /** 无权查看的 Orca 虚拟负责人对外统一显示名 */
 export const HIDDEN_ORCA_BOT_NAME = "Orca Bot";
@@ -202,16 +202,13 @@ export async function loadHiddenBotIdentitiesForViewers(
     where: { id: { in: ids } },
     select: {
       ...BOT_IDENTITY_SELECT,
-      ownerUserId: true,
-      host: { select: { node: { select: { createdById: true } } } },
-      grants: { where: { granteeUserId: { in: [...viewerIds] } }, select: { granteeUserId: true } },
+      ...orcaBotAclSelect(viewerIds),
     },
   });
   const history = await loadBotNameHistory(client, rows.map((r) => r.id));
   for (const r of rows) {
     const identity: HiddenBotIdentity = { ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) };
-    const granted = new Set(r.grants.map((g) => g.granteeUserId));
-    for (const viewerId of viewerIds) if (!isBotOwner(r, { id: viewerId }) && !granted.has(viewerId)) out.get(viewerId)!.push(identity);
+    for (const viewerId of viewerIds) if (!hasBotCapability(r, viewerId, "view")) out.get(viewerId)!.push(identity);
   }
   return out;
 }

@@ -17,7 +17,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { assertOrcaBotAccess } from "./ownership";
+import { assertOrcaBotCapability, orcaBotAudienceIds, type OrcaBotCapability } from "./ownership";
 import { sanitizeOrcaText } from "./redact";
 import { enqueueOrcaCommand } from "./commands";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -38,21 +38,8 @@ import {
   type BotModelSwitchRecord,
 } from "./bot-model-shared";
 
-/** Bot 实时事件的受众：所有者（ownerUserId ?? 节点接入人）+ 全部被授权人，过滤停用与虚拟账号。 */
-export async function orcaBotAudienceIds(client: DbClient, botId: string): Promise<string[]> {
-  const bot = await client.orcaBot.findUnique({
-    where: { id: botId },
-    select: { ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, grants: { select: { granteeUserId: true } } },
-  });
-  if (!bot) return [];
-  const candidates = new Set<string>();
-  const owner = bot.ownerUserId ?? bot.host.node.createdById;
-  if (owner) candidates.add(owner);
-  for (const g of bot.grants) candidates.add(g.granteeUserId);
-  if (!candidates.size) return [];
-  const active = await client.user.findMany({ where: { id: { in: [...candidates] }, active: true, isBot: false }, select: { id: true } });
-  return active.map((u) => u.id);
-}
+/** Bot 实时事件的受众（所有者 + 被授权人，过滤停用与虚拟账号）：统一能力判定在 ownership.ts */
+export { orcaBotAudienceIds };
 
 const UNAVAILABLE_HINTS: Record<NonNullable<BotModelStateDTO["unavailableReason"]>, string> = {
   host_unmanaged: "该 Bot 所在主机尚未配对受管 Bridge，无法切换基座 / 模型",
@@ -131,15 +118,15 @@ async function livePendingCommand(client: DbClient, commandId: string | null): P
   return client.orcaCommand.findFirst({ where: { id: commandId, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, select: { id: true } });
 }
 
-async function authorizeBotModel(c: DbClient, u: OrcaActor, botId: string, action: string): Promise<void> {
+async function authorizeBotModel(c: DbClient, u: OrcaActor, botId: string, capability: OrcaBotCapability, action: string): Promise<void> {
   await assertOrcaPluginEnabled(c);
   await assertOrcaView(c, u, action);
-  await assertOrcaBotAccess(c, u, botId, action);
+  await assertOrcaBotCapability(c, u, botId, capability, action);
 }
 
 export async function getOrcaBotModelState(client: DbClient, user: OrcaActor, botId: string): Promise<BotModelStateDTO> {
   return withDeferredDeniedAudits(client, async () => {
-    await authorizeBotModel(client, user, botId, "bot_model_view");
+    await authorizeBotModel(client, user, botId, "view", "bot_model_view");
     const { bot, instance, node } = await loadBotAssets(client, botId);
     if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
     const hostOnline = instance ? isInstanceOnline(instance, node) : false;
@@ -234,7 +221,7 @@ export async function requestOrcaBotModelSwitch(
   opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
 ): Promise<{ status: "queued" | "unchanged"; commandId?: string; hostOffline?: boolean; state: BotModelStateDTO }> {
   return withDeferredDeniedAudits(client, async () => {
-    await authorizeBotModel(client, user, botId, "bot_set_model");
+    await authorizeBotModel(client, user, botId, "manage", "bot_set_model");
     const sel = parseSwitchInput(raw);
 
     await opts.beforeCommit?.();
@@ -248,7 +235,7 @@ export async function requestOrcaBotModelSwitch(
           await recordOrcaDeniedAudit(tx, user, "orca_bot", botId, "越权拦截：切换 Bot 模型提交前账号已停用");
           throw error;
         }
-        await authorizeBotModel(tx, fresh, botId, "bot_set_model");
+        await authorizeBotModel(tx, fresh, botId, "manage", "bot_set_model");
 
         const { bot, instance, node } = await loadBotAssets(tx, botId);
         if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");

@@ -8,7 +8,7 @@ import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { cleanText } from "@/lib/orca/v3/access";
-import { canAccessOrcaBot } from "@/lib/orca/ownership";
+import { hasOrcaBotCapability } from "@/lib/orca/ownership";
 
 export type OrcaDmBotMeta = {
   botId: string;
@@ -37,7 +37,7 @@ export async function accessibleOrcaBotIds(client: DbClient, viewerId: string, b
   if (!botIds.length) return ok;
   if (!(await isOrcaPluginEnabled(client))) return ok;
   const uniq = [...new Set(botIds)];
-  const results = await Promise.all(uniq.map((id) => canAccessOrcaBot(client, { id: viewerId }, id)));
+  const results = await Promise.all(uniq.map((id) => hasOrcaBotCapability(client, { id: viewerId }, id, "view")));
   uniq.forEach((id, i) => {
     if (results[i]) ok.add(id);
   });
@@ -114,5 +114,5 @@ export async function isOrcaDirectAllowed(client: DbClient, conversationId: stri
   const peer = await orcaDirectPeer(client, conversationId, userId);
   if (!peer) return true;
   if (!(await isOrcaPluginEnabled(client))) return false;
-  return canAccessOrcaBot(client, { id: userId }, peer.botId);
+  return hasOrcaBotCapability(client, { id: userId }, peer.botId, "view");
 }

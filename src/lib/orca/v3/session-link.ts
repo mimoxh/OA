@@ -1,6 +1,6 @@
 /** worktree agent 的原始 orcaSessionId -> OA OrcaSession.id 主键（按 (instanceId, orcaSessionId) 批量关联）。 */
 import type { DbClient } from "@/lib/db";
-import { isBotOwner } from "@/lib/orca/ownership";
+import { hasBotCapability, orcaBotAclSelect, type OrcaBotAclRow } from "@/lib/orca/ownership";
 import { isFoldedTopicState } from "@/lib/orca/v3/chat-state";
 import { groupKeyInstallationId, groupKeysToOpaque } from "@/lib/orca/v3/session-derive";
 
@@ -309,7 +309,7 @@ type WorkerSessionAclRow = {
   botId: string | null;
   sharedProjectId: string | null;
   host: { nodeId: string; node: { createdById: string | null } | null } | null;
-  bot: { ownerUserId: string | null; host: { node: { createdById: string | null } | null } | null; grants: { id: string }[] } | null;
+  bot: OrcaBotAclRow | null;
 };
 
 function workerSessionAclSelect(userId: string) {
@@ -318,13 +318,7 @@ function workerSessionAclSelect(userId: string) {
     botId: true,
     sharedProjectId: true,
     host: { select: { nodeId: true, node: { select: { createdById: true } } } },
-    bot: {
-      select: {
-        ownerUserId: true,
-        host: { select: { node: { select: { createdById: true } } } },
-        grants: { where: { granteeUserId: userId }, select: { id: true } },
-      },
-    },
+    bot: { select: orcaBotAclSelect([userId]) },
   } as const;
 }
 
@@ -335,7 +329,7 @@ function workerSessionAclSelect(userId: string) {
  */
 function passesWorkerSessionAcl(row: WorkerSessionAclRow, viewer: WorkerSessionViewer): boolean {
   const privatelyVisible = row.botId
-    ? !!row.bot && (isBotOwner(row.bot, { id: viewer.userId }) || row.bot.grants.length > 0)
+    ? hasBotCapability(row.bot, viewer.userId, "view")
     : !!row.host?.node && row.host.node.createdById === viewer.userId;
   if (privatelyVisible) return true;
   return !!row.sharedProjectId && viewer.sharedProjectIds?.has(row.sharedProjectId) === true;

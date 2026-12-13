@@ -58,7 +58,7 @@ import {
   reloadFreshUserForTx,
   type OrcaActor,
 } from "./guard";
-import { assertOrcaItemBotAccess, canAccessOrcaBot, canSeeSessionProjection, loadOwnershipScope } from "./ownership";
+import { assertOrcaItemBotAccess, hasOrcaBotCapability, canSeeSessionProjection, loadOwnershipScope } from "./ownership";
 import { HIDDEN_ORCA_BOT_NAME, TASK_ASSIGNEE_AUDIT, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
@@ -990,7 +990,7 @@ export async function dispatchTaskToOrca(
     }
     for (const botId of dispatchBotIds) {
       const mounted = await tx.projectOrcaBot.count({ where: { projectId: task.projectId!, botId } });
-      if (!mounted || !(await canAccessOrcaBot(tx, freshUser, botId))) {
+      if (!mounted || !(await hasOrcaBotCapability(tx, freshUser, botId, "use"))) {
         throw denyInTx(
           mounted
             ? `越权拦截：派单提交前已失去 Orca Bot ${botId} 的使用权（所有者 / 授权已变更）`
@@ -1360,7 +1360,7 @@ async function runGuardedRunWrite<R>(
         select: { id: true, workMode: true, assignedBotId: true, status: true, updatedAt: true, checkpointJson: true },
       });
       assertRunRoundUnchanged(run, freshRun);
-      if (opts.requireBotAccess && !(await canAccessOrcaBot(tx, freshUser, run.assignedBotId))) {
+      if (opts.requireBotAccess && !(await hasOrcaBotCapability(tx, freshUser, run.assignedBotId, "use"))) {
         denied.bot = true;
         throw new OrcaPluginError(403, "forbidden", "你无权使用该任务的负责 Bot，无法重试或恢复研发流程");
       }
@@ -1536,7 +1536,7 @@ export async function submitPlanFeedback(
         select: { id: true, workMode: true, assignedBotId: true, status: true, updatedAt: true, checkpointJson: true },
       });
       assertRunRoundUnchanged(run, freshRun);
-      if (run.workMode === "BOT_LED" && !(await canAccessOrcaBot(tx, freshUser, run.assignedBotId))) {
+      if (run.workMode === "BOT_LED" && !(await hasOrcaBotCapability(tx, freshUser, run.assignedBotId, "use"))) {
         denied.bot = true;
         throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
       }
@@ -1699,7 +1699,7 @@ export async function approvePlanAndDevelop(
         select: { id: true, workMode: true, assignedBotId: true, status: true, updatedAt: true, checkpointJson: true },
       });
       assertRunRoundUnchanged(run, freshRun);
-      if ((run.workMode === "BOT_LED" || opts.requireBotAccess) && !(await canAccessOrcaBot(tx, freshUser, run.assignedBotId))) {
+      if ((run.workMode === "BOT_LED" || opts.requireBotAccess) && !(await hasOrcaBotCapability(tx, freshUser, run.assignedBotId, "use"))) {
         denied.bot = true;
         throw new OrcaPluginError(
           403,
@@ -1847,7 +1847,7 @@ export async function requestBotConsult(
     );
     throw new OrcaPluginError(403, "bot_not_mounted", "所选专职 Bot 未挂载到当前项目，已拦截跨项目调用");
   }
-  if (!(await canAccessOrcaBot(client, user, consultBotId))) {
+  if (!(await hasOrcaBotCapability(client, user, consultBotId, "use"))) {
     await recordOrcaDeniedAudit(
       client,
       user,
@@ -1891,7 +1891,7 @@ export async function requestBotConsult(
     if (!projectBot) {
       throw denyInTx(`越权拦截：尝试呼叫未挂载到项目 ${projectId} 的专职 Bot（${consultBotId}）会诊`, "bot_not_mounted", "所选专职 Bot 未挂载到当前项目，已拦截跨项目调用");
     }
-    if (!(await canAccessOrcaBot(tx, freshUser, consultBotId))) {
+    if (!(await hasOrcaBotCapability(tx, freshUser, consultBotId, "use"))) {
       throw denyInTx(`越权拦截：尝试呼叫无权使用的专职 Bot（${consultBotId}）会诊`, "bot_not_mounted", "所选专职 Bot 未挂载到当前项目，已拦截跨项目调用");
     }
 
@@ -2450,7 +2450,7 @@ export async function cancelOrcaRun(
  * 非所有者且未获授权 → denied 审计 + 403（文案不含 Bot 身份）。
  */
 async function assertCanDriveRunBot(client: DbClient, user: OrcaActor, run: { taskId: string; assignedBotId: string }, action: string) {
-  if (await canAccessOrcaBot(client, user, run.assignedBotId)) return;
+  if (await hasOrcaBotCapability(client, user, run.assignedBotId, "use")) return;
   await recordOrcaDeniedAudit(client, user, "orca_task_run", run.taskId, `越权拦截：无权使用该任务的负责 Orca Bot（${action}）`);
   throw new OrcaPluginError(403, "forbidden", "你无权使用该任务的负责 Bot，无法重试或恢复研发流程");
 }

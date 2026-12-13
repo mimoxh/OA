@@ -3,7 +3,7 @@
 // 列：通讯录、消息会话列表与话题、全局搜索、Bot 列表与详情、项目派发选项、项目 Bot 成员、任务详情、审计列表、Bot 单聊消息接口、模型接口、授权接口，
 // 外加 IM 选人器（建群 / 拉人候选）。
 // 非所有者且无授权者（含超管、项目管理者）在所有列表 / 搜索 / 选择器里看不到 Bot 的名称与 ID，直取得到 404 / 403，
-// 越权写之后所有者视角数据不变、所有者能在审计列表看到拒绝记录；实时推送只投给所有者与有权的被授权人。
+// 越权写之后所有者视角数据不变、所有者能在审计列表看到拒绝记录；Bot 相关（Orca 侧）实时推送的接收人恰好是所有者与有权的被授权人。
 import "./setup-db";
 import {
   actorOf,
@@ -489,13 +489,29 @@ describe("#2 实时推送出口：Bot 相关推送只投给所有者与有权的
     for (const id of recipientsOf(items)) assert.ok(authorized().has(id), `推送接收人 ${id} 无权看到该 Bot`);
   });
 
-  it("任务进度（Bot 负责的任务回执）：推给无权者（含停用账号）的任务事件里没有 Bot 的 id / 名称", async () => {
+  it("任务进度（Bot 负责的任务回执）：Orca 侧事件的接收人恰好是所有者与有权的被授权人，推给其他人的事件里没有 Bot 的 id / 名称", async () => {
     rt.drain();
     const progress = await node.bridge.progress(planCommandId, { phaseStatus: "PLANNING", statusText: "正在规划" });
     assert.equal(progress.status, 200, progress.text);
     await rt.settle();
     const items = rt.drain();
-    assert.ok(items.some((i) => i.event.type === "orca.run.updated"), "应推送任务运行进度");
-    for (const id of unauthorized()) for (const json of eventsFor(items, id)) assertNoLeak(json, botMarkers(bot), "推给无权者的任务进度");
+    const orcaItems = items.filter((i) => String(i.event.type).startsWith("orca."));
+    assert.ok(orcaItems.some((i) => i.event.type === "orca.run.updated"), "应推送任务运行进度");
+    assert.deepEqual([...recipientsOf(orcaItems)].sort(), [...authorized()].sort(), "Orca 侧事件只推给所有者与有权的被授权人");
+    for (const id of unauthorized()) for (const json of eventsFor(items, id)) assertNoLeak(json, botMarkers(bot), "推给无权者的任务事件");
+  });
+
+  it("把 Bot 设为负责人（自动接手）：Orca 侧事件的接收人恰好是所有者与有权的被授权人；任务事件照常推给项目成员且不含 Bot 身份", async () => {
+    rt.drain();
+    const task = await mustCreateTask(cast.owner, project.id, { title: "隐私矩阵推送任务", assigneeId: bot.virtualUserId });
+    assert.equal(task.takeover[0]?.status, "dispatched");
+    await rt.settle();
+    const items = rt.drain();
+    const orcaItems = items.filter((i) => String(i.event.type).startsWith("orca."));
+    assert.ok(orcaItems.some((i) => i.event.type === "orca.run.updated" && i.event.taskId === task.id), "应推送接手状态");
+    assert.deepEqual([...recipientsOf(orcaItems)].sort(), [...authorized()].sort(), "Orca 侧事件只推给所有者与有权的被授权人");
+    const pmsItems = items.filter((i) => !String(i.event.type).startsWith("orca."));
+    assert.ok(recipientsOf(pmsItems).has(cast.member.id), "普通任务事件照常推给项目成员");
+    for (const id of unauthorized()) for (const json of eventsFor(items, id)) assertNoLeak(json, botMarkers(bot), "推给无权者的任务事件");
   });
 });
