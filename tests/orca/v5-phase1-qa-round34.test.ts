@@ -540,8 +540,8 @@ describe("R34-M2 带 %zone 的 IPv6：一套语法，整段分类", () => {
         projectKey: "git:内网地址/repo",
       });
     }
-    // 句末的 . 不属于 zone；zone 之后的内容不影响结论
-    assert.equal(redactInternalHosts("ping 2001:db8::1%eth0."), "ping 内网地址.");
+    // zone 语法里的每个合法字符（含 . ）都属于字面量，不按句末标点裁掉（R35）；zone 之后的内容不影响结论
+    assert.equal(redactInternalHosts("ping 2001:db8::1%eth0."), "ping 内网地址");
     assert.equal(redactInternalHosts("2001:db8::1%eth0，fe80::1%en0。"), "内网地址，内网地址。");
     assert.equal(redactInternalHosts("2001:db8::1%eth0:foo"), "内网地址:foo");
     // 不带 zone 时仍只看 128 位数值；% 后没有 zone 的不是 scoped 字面量
