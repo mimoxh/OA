@@ -382,6 +382,9 @@ export async function revokeOrcaBotGrant(client: DbClient, user: OrcaActor, botI
   const bot = await client.orcaBot.findUniqueOrThrow({ where: { id: botId }, select: { name: true, virtualUserId: true } });
   await client.orcaBotGrant.deleteMany({ where: { botId, granteeUserId } });
   await audit(client, { entityType: "orca_bot", entityId: botId, action: "revoke_grant", detail: `收回 ${granteeUserId} 对 Bot「${bot.name}」的使用授权`, userId: user.id });
+  // v5 #7：被收回授权的人引入的这只 Bot 退出那些项目（所有者本人引入的不受影响）
+  const { cascadeGrantRevoked } = await import("./bot-member-cascade");
+  await cascadeGrantRevoked(client, { botId, granteeUserId, actorId: user.id });
   try {
     const { hasRealtimeBuffer, queueEvent } = await import("@/lib/realtime/buffer");
     const event = { type: "orca.bot.revoked", botId, virtualUserId: bot.virtualUserId ?? null, at: new Date().toISOString() };

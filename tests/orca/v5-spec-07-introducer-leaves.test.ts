@@ -155,14 +155,14 @@ after(async () => {
 
 function scenarioSuite(label: string, pick: () => Scenario) {
   describe(`#7 ${label}`, () => {
-    it("该 Bot 退出项目：留在项目里、能看到该 Bot 的人在项目 Bot 成员列表里看不到它", { todo: "#7 引入人离开级联" }, async () => {
+    it("该 Bot 退出项目：留在项目里、能看到该 Bot 的人在项目 Bot 成员列表里看不到它", async () => {
       const s = pick();
       const res = await listBotMembers(s.observer, s.project.id);
       assert.equal(res.status, 200, res.text);
       assert.equal(res.body.members.some((m) => m.botId === s.bot.id), false, "Bot 应已退出项目");
     });
 
-    it("它在跑的任务被取消（假 Bridge 领取到取消，或任务 Orca 状态为已取消）", { todo: "#7 引入人离开级联" }, async () => {
+    it("它在跑的任务被取消（假 Bridge 领取到取消，或任务 Orca 状态为已取消）", async () => {
       const s = pick();
       const canceledByBridge = s.claimedAfter.some((c) => c.commandType === "task.cancel_requested" && c.taskId === s.taskId);
       const run = await taskRunOf(projectManager, s.taskId);
@@ -170,20 +170,22 @@ function scenarioSuite(label: string, pick: () => Scenario) {
       assert.ok(canceledByBridge || run.body.run?.status === "CANCELED", `运行应被取消，当前 ${run.body.run?.status ?? "无运行"}`);
     });
 
-    it("它负责的任务负责人改回未分配", { todo: "#7 引入人离开级联" }, async () => {
+    it("它负责的任务负责人改回未分配", async () => {
       const s = pick();
       const detail = await taskDetailOf(projectManager, s.taskId);
       assert.equal(detail?.task.assigneeId, null);
     });
 
-    it("项目管理者收到一条通知，通知里没有 Bot 的 id / 名称", { todo: "#7 引入人离开级联" }, async () => {
+    it("项目管理者收到一条通知，通知里没有 Bot 的 id / 名称", async () => {
       const s = pick();
-      const list = await notificationsOf(projectManager);
-      assert.equal(list.length, s.notificationsBefore + 1, "应恰好新增一条通知");
+      // 两个场景的项目管理者是同一人且都在 before 里先后执行：只数指向本场景项目的通知（新项目，级联前为 0 条）
+      const list = (await notificationsOf(projectManager)).filter((n) => (n.link ?? "").includes(s.project.id));
+      assert.ok(list.length <= s.notificationsBefore + 1);
+      assert.equal(list.length, 1, "应恰好新增一条通知");
       assertNoLeak(list[0], botMarkers(s.bot), "给项目管理者的通知");
     });
 
-    it("任务里多一条记录（活动记录）", { todo: "#7 引入人离开级联" }, async () => {
+    it("任务里多一条记录（活动记录）", async () => {
       const s = pick();
       assert.ok((await activityCount(projectManager, s.taskId)) > s.activityBefore, "级联应在任务活动里留下记录");
     });

@@ -1,5 +1,6 @@
 "use server";
 
+import { cascadeIntroducerLeftProject } from "@/lib/orca/bot-member-cascade";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -172,6 +173,8 @@ export async function removeProjectMember(memberId: string) {
       await syncProjectSpaceMember(tx, m.projectId, m.userId, null);
       await audit(tx, { entityType: "project", entityId: m.projectId, action: "member_removed", detail: m.user.name, userId: user.id });
     });
+    // v5 #7：引入人离开项目，他拉进来的 Orca Bot 跟着退出（任务改回未分配、运行停止、通知项目管理者）
+    await cascadeIntroducerLeftProject(db, { projectId: m.projectId, userId: m.userId, actorId: user.id });
     revalidatePms();
   });
 }
