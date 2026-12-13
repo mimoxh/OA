@@ -182,26 +182,50 @@ export function hostToAscii(host: string): string | null {
 const ASCII_ONLY_RE = /^[\x00-\x7f]*$/;
 /** UTS #46 的四个标签分隔符里非 ASCII 的三个：。 ． ｡ */
 const IDNA_DOT_RE = /[\u3002\uFF0E\uFF61]/g;
+/**
+ * IDNA 忽略、肉眼也看不见的码点（字符类片段）。标签字符、。 之后的前瞻与可见拼写的剥离都只用这一个定义，三处不会各认各的：
+ * 格式字符 \p{Cf}（软连字符 U+00AD、零宽字符、BOM、方向标记等），加上 Default_Ignorable_Code_Point 里不属于 \p{Cf} 的码点——
+ * U+034F、U+115F / U+1160、U+17B4 / U+17B5、U+180B–U+180D、U+180F、U+3164、U+FE00–U+FE0F、U+FFA0 与补充平面的变体选择符 U+E0100–U+E01EF 等。
+ * UTS #46 映射为「忽略」的码点全部在这个集合里。
+ */
+const IDNA_IGNORED_CHAR_SOURCE = String.raw`\p{Cf}\p{Default_Ignorable_Code_Point}`;
 // 经 new RegExp 构造：\p{…} 超出 tsconfig ES2017 的字面量语法检查
-const INVISIBLE_RE = new RegExp(String.raw`[\p{Cf}\p{Default_Ignorable_Code_Point}]`, "gu");
+const INVISIBLE_RE = new RegExp(`[${IDNA_IGNORED_CHAR_SOURCE}]`, "gu");
 
 /**
  * 可见拼写：IDNA 点 。 ． ｡ 折成 . ，其余按 NFKC 折成半角（１０ -> 10、ａ -> a、－ -> -），
- * 并去掉不可见的格式 / 可忽略字符（软连字符 U+00AD、零宽字符、BOM、方向标记、变体选择符等）。
+ * 并去掉 IDNA 忽略字符（IDNA_IGNORED_CHAR_SOURCE：软连字符 U+00AD、零宽字符、BOM、方向标记、U+034F、变体选择符等）。
  */
 function foldHostText(text: string): string {
   return ASCII_ONLY_RE.test(text) ? text : text.replace(IDNA_DOT_RE, ".").normalize("NFKC").replace(INVISIBLE_RE, "");
 }
 
 /**
- * 小写主机的 WHATWG ASCII 形式（IDNA 自己会忽略软连字符、零宽空格、BOM 等）；因为夹了 IDNA 不接受的不可见字符
- * （零宽连字符、方向标记等）而没有合法形式的，按去掉不可见字符后的可见拼写再取一次——看起来是同一个主机，结论也相同。
+ * 小写主机的 WHATWG ASCII 形式（IDNA 自己会忽略软连字符、零宽空格、BOM、U+034F 等）；因为夹了 IDNA 不接受的不可见字符
+ * （零宽连字符、方向标记等）而没有合法形式的，按去掉 IDNA 忽略字符后的可见拼写再取一次——看起来是同一个主机，结论也相同。
  */
 function asciiHostForm(lower: string): string | null {
   const ascii = hostToAscii(lower);
   if (ascii !== null || ASCII_ONLY_RE.test(lower)) return ascii;
   const visible = lower.replace(INVISIBLE_RE, "");
   return visible === lower ? null : hostToAscii(visible);
+}
+
+/**
+ * 没有合法 ASCII 形式的小写主机的可见拼写。ssh / git URL 的 opaque host 里非 ASCII 字符是百分号编码的，先解码再折叠，
+ * 其中的 IDNA 点（含尾部的根点 ． ｡ 。）才与直接写出来的是同一个结论。
+ */
+function visibleHostName(lower: string): string {
+  const visible = foldHostText(lower).toLowerCase();
+  if (!lower.includes("%")) return visible;
+  try {
+    const decoded = foldHostText(decodeURIComponent(lower)).toLowerCase();
+    // 解码后只剩点（其余都是 IDNA 忽略字符）的不是主机名，仍按原文
+    return /[^.]/.test(decoded) ? decoded : visible;
+  } catch {
+    // 不是合法的百分号编码
+    return visible;
+  }
 }
 
 /**
@@ -212,7 +236,7 @@ function asciiHostForm(lower: string): string | null {
 export function canonicalHostName(host: string): string {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (h.includes(":")) return h;
-  return (asciiHostForm(h) ?? foldHostText(h)).replace(/\.+$/, "");
+  return (asciiHostForm(h) ?? visibleHostName(h)).replace(/\.+$/, "");
 }
 
 /**
@@ -237,30 +261,37 @@ export const INTERNAL_GIT_LABEL = "内网 Git";
 
 // 单趟脱敏按整 token 分类，五个互斥形状依次尝试：URL / SCP 远端 / 方括号 IPv6 / 无括号 IPv6 / 域名或 IPv4。
 // 主正则只认 URL / SCP 的头部（scheme:// 、user@host:），token 的结尾由 tokenEnd 从头部之后按位置向前扫一遍得出：
-// URL 先取完整 authority（到第一个 / ? # \ 为止，其中 IDNA 的全角字母数字、－ ＿、全角点 ． ｡ 与不可见的格式字符属于主机名，不算正文标点），
+// URL 先取完整 authority（到第一个 / ? # \ 为止，其中 IDNA 的全角字母数字、－ ＿、全角点 ． ｡ 与 IDNA 忽略字符属于主机名，不算正文标点），
 // 之后的路径 / 查询串与 SCP 的路径一直延伸到空白或中文 / 全角标点；只有 token 前紧邻一个开定界符（ ( [ { < " ' ` ）时，才在与之配对的闭定界符处结束。
-// 域名 token 是以 . ． ｡ 。 连接的完整标签序列，标签是连续的字母 / 数字 / 组合记号 / 格式字符（软连字符、零宽字符等 IDNA 会忽略的码点）/ - / _
+// 域名 token 是以 . ． ｡ 。 连接的完整标签序列，标签是连续的字母 / 数字 / 组合记号 / IDNA 忽略字符（IDNA_IGNORED_CHAR_SOURCE）/ - / _
 // 及其全角写法 － ＿（Unicode 感知，ASCII 与非 ASCII、全角与半角混排仍是同一个标签），整体取 IDNA ASCII 形式交给 isInternalHost 分类，绝不匹配其内部子串；
 // 标签中途若开始一个 URL / SCP 远端（见https://…），域名 token 在那里结束。
-// 。 既是 IDNA 的标签分隔符又是中文句号：它后面紧跟 ASCII / 全角 ASCII 字母数字（docs。home。arpa、svc.home.arpa。example.com），或后面的标签之后
-// 还有域名点（svc.home.arpa。例子.com；URL 的 authority 里还包括标签之后就是 / 或 :端口）时连接标签，否则是句号（lab.home.arpa。下一句）。
+// 。 既是 IDNA 的标签分隔符又是中文句号，分不清时一律按句号读（fail-closed：宁可多遮一个写法罕见的公网域名，也不让中文正文里的内网主机透出）。
+// 它后面紧跟（可隔着 IDNA 忽略字符）ASCII / 全角 ASCII 字母数字（docs。home。arpa、svc.home.arpa。example.com），或后面的标签之后还有
+// . ． ｡ 这样明确的域名点（svc.home.arpa。例子.com）时连接标签，否则是句号（lab.home.arpa。下一句）。后面的标签之后又是一个 。 的不算：
+// 裸文本里的 svc.home.arpa。例子。com 与「lab.home.arpa。已完成。CI 通过」是同一个形状，第一个 。 按句号读，前面的内网主机照常脱敏。
+// 。 之后只剩一个标签（lab.home.arpa。CI 已通过、https://lab.home.arpa。CI 已通过）同样有歧义，见 redactHostToken 与 redactText 的 URL 分支。
 // 。 连出的候选若没有合法的主机形式（10.0.0.1。2 分钟），。 退回句号，各段各自分类。
+// URL 的 authority 里多三种没有歧义的情形（readAuthorityDots）：标签之后就是路径或 :端口；标签与 / ? # \ : 之间的 。 是 DNS 根点
+// （https://docs.home.arpa。/x）；主机后面明确跟着路径或端口时，其中一连串 。 都连接标签（https://svc.home.arpa。例子。com/org/r/pull/1）。
+// SCP 主机的最后一个标签与 : 之间的 。 同样是根点（git@docs.home.arpa。:org/r.git）。
 // 无括号 IPv6 的候选连同紧跟其后的完整 %zone 一起匹配；zone 只用 ip-literal 的 IPV6_ZONE_ID_SOURCE 这一套语法，地址连同 %zone 整段分类。
 // 正则一律经 new RegExp 构造：命名分组、后行断言与 \p{…} 超出 tsconfig ES2017 的字面量语法检查。
 const TOKEN_STOP = String.raw`\s\u2018\u2019\u201c\u201d\u3000-\u303f\uff00-\uffef`;
 const IDNA_DOTS = String.raw`\uFF0E\uFF61`;
 const FULLWIDTH_HYPHENS = String.raw`\uFF0D\uFF3F`;
 // 拼进字符类时放在最后（以字面量 - 收尾）
-const LABEL_CLASS = String.raw`\p{L}\p{N}\p{M}\p{Cf}_${FULLWIDTH_HYPHENS}-`;
+const LABEL_CLASS = String.raw`\p{L}\p{N}\p{M}${IDNA_IGNORED_CHAR_SOURCE}_${FULLWIDTH_HYPHENS}-`;
 const LABEL_CHAR = `[${LABEL_CLASS}]`;
-/** 。 之后紧跟（可隔着格式字符）ASCII 字母数字或其全角写法。 */
-const ASCII_LABEL_AHEAD = String.raw`\p{Cf}*[A-Za-z0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]`;
+/** 。 之后紧跟（可隔着 IDNA 忽略字符）ASCII 字母数字或其全角写法。 */
+const ASCII_LABEL_AHEAD = String.raw`[${IDNA_IGNORED_CHAR_SOURCE}]*[A-Za-z0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]`;
 /** 连接标签的 。（SCP 主机与无括号 IPv6 的前缀用）。 */
 const IDEOGRAPHIC_DOT = String.raw`\u3002(?=${ASCII_LABEL_AHEAD}|${LABEL_CHAR}+[.${IDNA_DOTS}]${LABEL_CHAR})`;
-/** URL authority 里连接标签的 。：标签之后就是路径或端口时也算。 */
-const AUTHORITY_DOT = String.raw`\u3002(?=${ASCII_LABEL_AHEAD}|${LABEL_CHAR}+(?:[.${IDNA_DOTS}]${LABEL_CHAR}|\/|:\d))`;
 const URL_HEAD = String.raw`\b[a-z][a-z0-9+.-]{0,31}:\/\/`;
-const SCP_HEAD = String.raw`(?<![a-z0-9_.@-])[a-z0-9_.-]{1,64}@(?:\[[0-9a-f:.]+(?:%${IPV6_ZONE_ID_SOURCE})?\]|(?:[.${IDNA_DOTS}${LABEL_CLASS}]|${IDEOGRAPHIC_DOT}){1,253}):`;
+/** 紧跟在一个标签之后（中间可以隔着 IDNA 忽略字符）：DNS 根点的位置。 */
+const AFTER_LABEL = String.raw`(?<=(?![${IDNA_IGNORED_CHAR_SOURCE}])${LABEL_CHAR}[${IDNA_IGNORED_CHAR_SOURCE}]*)`;
+// 主机的最后一个标签与 : 之间可以有一个 。 根点
+const SCP_HEAD = String.raw`(?<![a-z0-9_.@-])[a-z0-9_.-]{1,64}@(?:\[[0-9a-f:.]+(?:%${IPV6_ZONE_ID_SOURCE})?\]|(?:[.${IDNA_DOTS}${LABEL_CLASS}]|${IDEOGRAPHIC_DOT}){1,253}(?:${AFTER_LABEL}\u3002)?):`;
 const TOKEN_BREAK = `(?!${URL_HEAD}|${SCP_HEAD})`;
 const LABEL = `${LABEL_CHAR}(?:${TOKEN_BREAK}${LABEL_CHAR})*`;
 // 域名 token 里的 。 按真正会被匹配的标签判断（标签在 URL / SCP 头部之前结束）
@@ -273,7 +304,7 @@ const REDACTION_RE = new RegExp(
     String.raw`(?<bracket>\[(?<bracketAddr>[0-9a-f:.]+(?:%${IPV6_ZONE_ID_SOURCE})?)\](?::\d{1,5})?)`,
     // 前缀是同一 token 里排在地址之前的部分（mirror-、地址、lab.home.arpa-），以 - / _（含全角写法）、。 或非 ASCII 字符收尾；
     // 地址之后要么是完整的 %zone，要么不能再接标签字符（否则只是更长 token 的一段）
-    String.raw`(?<v6>(?<![.${IDNA_DOTS}\[${LABEL_CLASS}])(?<v6Prefix>(?:(?:[.${IDNA_DOTS}${LABEL_CLASS}]|${IDEOGRAPHIC_DOT})*(?:[-_${FULLWIDTH_HYPHENS}\u3002]|(?![\x00-\x7f])[\p{L}\p{N}\p{M}\p{Cf}]))?)(?<v6Addr>(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?:(?:\.\d{1,3}){3})?)(?:(?<v6Zone>%${IPV6_ZONE_ID_SOURCE})|(?![a-z0-9_:]|\.[a-z0-9_])))`,
+    String.raw`(?<v6>(?<![.${IDNA_DOTS}\[${LABEL_CLASS}])(?<v6Prefix>(?:(?:[.${IDNA_DOTS}${LABEL_CLASS}]|${IDEOGRAPHIC_DOT})*(?:[-_${FULLWIDTH_HYPHENS}\u3002]|(?![\x00-\x7f])[\p{L}\p{N}\p{M}${IDNA_IGNORED_CHAR_SOURCE}]))?)(?<v6Addr>(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?:(?:\.\d{1,3}){3})?)(?:(?<v6Zone>%${IPV6_ZONE_ID_SOURCE})|(?![a-z0-9_:]|\.[a-z0-9_])))`,
     `(?<host>${HOST_TOKEN_SOURCE})`,
   ].join("|"),
   "giu",
@@ -289,8 +320,73 @@ const SINGLE_LABEL_RE = new RegExp(`^${LABEL_CHAR}+$`, "u");
 const TOKEN_CLOSER: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}", "<": ">", '"': '"', "'": "'", "\x60": "\x60" };
 /** authority 在这些字符处结束（WHATWG 对 http(s) 把 \ 当作 /）。 */
 const AUTHORITY_END = "/?#\\";
-/** token 末尾不属于它的句末标点（全角点只可能出现在 authority 末尾）。 */
-const TRAILING_PUNCTUATION = ".,;:!?\uFF0E\uFF61";
+const HARD_DOTS = ".\uFF0E\uFF61";
+/** authority 里标签与这些字符之间的 。 是 DNS 根点。 */
+const AUTHORITY_ROOT_END = "/?#\\:";
+/** token 末尾不属于它的句末标点（全角点与 。 只可能出现在 authority 末尾）。 */
+const TRAILING_PUNCTUATION = ".,;:!?\u3002\uFF0E\uFF61";
+
+const ASCII_LABEL_AT_RE = new RegExp(ASCII_LABEL_AHEAD, "yu");
+const LABEL_RUN_AT_RE = new RegExp(`${LABEL_CHAR}*`, "yu");
+/** 一个标签之后以 . ． ｡ 连着的其余标签，末尾可以带一个根点。 */
+const DOTTED_LABELS_AT_RE = new RegExp(`(?:[.${IDNA_DOTS}]${LABEL_CHAR}+)*[.${IDNA_DOTS}]?`, "yu");
+const AFTER_LABEL_AT_RE = new RegExp(AFTER_LABEL, "yu");
+/** 主机之后明确是 URL 的其余部分：路径或 :端口（? 与 # 不算：「可以吗?」「问题#12」是正文）。 */
+const URL_REST_AT_RE = /\/|:\d/y;
+/** joins：在 authority 里连接标签的 。 的下标；roots：其中的 DNS 根点。 */
+type AuthorityDots = { joins: ReadonlySet<number>; roots: ReadonlySet<number> };
+const NO_AUTHORITY_DOTS: AuthorityDots = { joins: new Set<number>(), roots: new Set<number>() };
+
+/** sticky 正则从 index 起匹配到的结尾下标；不匹配时为 -1。 */
+function matchEndAt(re: RegExp, text: string, index: number): number {
+  re.lastIndex = index;
+  return re.test(text) ? re.lastIndex : -1;
+}
+
+/**
+ * 。 在 URL authority 里的读法（文本里每个 。 都按「它在 authority 里」定一次，tokenEnd 只查走到的那些）。
+ * 与裸域名相同的两种：。 后面紧跟（可隔着 IDNA 忽略字符）ASCII / 全角 ASCII 字母数字，或后面的标签之后是 . ． ｡ 再接标签。
+ * authority 里多出来的三种，主机后面都明确跟着 URL 的其余部分，没有句号的读法：
+ * 后面的标签之后就是路径或 :端口（https://svc.home.arpa。io/x）；
+ * 标签（其后可以隔着 IDNA 忽略字符）与 / ? # \ : 之间的 。 是 DNS 根点（https://docs.home.arpa。/x）；
+ * 一连串 。：。 紧跟在标签之后，后面的标签（连同以 . ． ｡ 接着的其余标签）之后或者就是路径 / :端口，或者又是一个同样成立的 。
+ * （https://svc.home.arpa。例子。com/org/r/pull/1）。
+ * 没有路径 / 端口收尾的一串 。 不算（fail-closed）：https://lab.home.arpa。已完成。CI 通过 与 https://svc.home.arpa。例子。com 的第一个 。 仍是句号。
+ * 从右往左一趟：一个 。 只看它后面那一段标签和这段之后的那个字符，后者是 。 时沿用已经得出的结论，每段只扫一次（线性，链长不限）。
+ */
+function readAuthorityDots(input: string): AuthorityDots {
+  let at = input.lastIndexOf("\u3002");
+  if (at === -1) return NO_AUTHORITY_DOTS;
+  const joins = new Set<number>();
+  const roots = new Set<number>();
+  // 一连串 。 里已经成立的那些：排在它前面、与它只隔着标签的 。 沿用它的结论
+  const chained = new Set<number>();
+  for (; at !== -1; at = at === 0 ? -1 : input.lastIndexOf("\u3002", at - 1)) {
+    // 根点与一连串 。 只在 。 紧跟着一个标签时成立：authority 开头、@ 或方括号 IPv6 之后的 。 不算
+    const afterLabel = matchEndAt(AFTER_LABEL_AT_RE, input, at) !== -1;
+    const labelEnd = matchEndAt(LABEL_RUN_AT_RE, input, at + 1);
+    const labelNext = input[labelEnd] ?? "";
+    if (labelEnd === at + 1) {
+      // 后面没有标签：后面是 authority 的结尾或端口时是根点
+      if (afterLabel && labelNext && AUTHORITY_ROOT_END.includes(labelNext)) {
+        joins.add(at);
+        roots.add(at);
+      }
+      continue;
+    }
+    const end = matchEndAt(DOTTED_LABELS_AT_RE, input, labelEnd);
+    if (afterLabel && (input[end] === "\u3002" ? chained.has(end) : matchEndAt(URL_REST_AT_RE, input, end) !== -1)) chained.add(at);
+    if (
+      chained.has(at) ||
+      matchEndAt(URL_REST_AT_RE, input, labelEnd) !== -1 ||
+      matchEndAt(ASCII_LABEL_AT_RE, input, at + 1) !== -1 ||
+      (labelNext !== "" && HARD_DOTS.includes(labelNext) && matchEndAt(LABEL_RUN_AT_RE, input, labelEnd + 1) > labelEnd + 1)
+    ) {
+      joins.add(at);
+    }
+  }
+  return { joins, roots };
+}
 
 type TokenRuns = { authority: RegExp; rest: RegExp };
 
@@ -299,8 +395,9 @@ function tokenRuns(delimiters: string): TokenRuns {
   const excluded = [...delimiters].map((ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`).join("");
   const plain = (extra: string) => `[^${TOKEN_STOP}${excluded}${extra}]`;
   return {
-    // 格式字符（U+FEFF 在 JS 里算 \s）在 authority 里由 IDNA 忽略、在路径里是普通字符，都不结束 token
-    authority: new RegExp(String.raw`(?:${plain(String.raw`/?#\\`)}|[${IDNA_DOTS}${FULLWIDTH_HYPHENS}]|\p{Cf}|(?=[\uff00-\uffef])[\p{L}\p{N}]|${AUTHORITY_DOT})*`, "yu"),
+    // IDNA 忽略字符（U+FEFF 在 JS 里算 \s，U+FFA0 落在全角标点的区间里）在 authority 里属于主机名，U+FEFF 在路径里是普通字符，都不结束 token。
+    // authority 里的 。 不在这里：它连不连接标签由 readAuthorityDots 定，tokenEnd 逐个查
+    authority: new RegExp(String.raw`(?:${plain(String.raw`/?#\\`)}|[${IDNA_DOTS}${FULLWIDTH_HYPHENS}${IDNA_IGNORED_CHAR_SOURCE}]|(?=[\uff00-\uffef])[\p{L}\p{N}])*`, "yu"),
     rest: new RegExp(String.raw`(?:${plain("")}|\uFEFF)*`, "yu"),
   };
 }
@@ -358,8 +455,9 @@ export function isNonPublicRemoteUrl(raw: string | null | undefined): boolean {
  * opener 是 token 前紧邻的字符：它是开定界符（Markdown 的 `](url)`、`(url)`、`<url>`、`"url"`）时，
  * token 在与之配对、且没有在 token 内被同一种开定界符配上的闭定界符处结束（`(https://en.wikipedia.org/wiki/Foo_(bar))` 停在最后一个括号）；
  * 没有前导定界符时 token 内的任何括号 / 引号都属于 token 本身（`?note=ok)&tag=x`）。最后去掉句末标点。
+ * joins 是 readAuthorityDots 给出的、在 authority 里连接标签的 。 的下标（SCP 远端只有路径，用不到）。
  */
-function tokenEnd(input: string, from: number, opener: string | undefined, authority: boolean): number {
+function tokenEnd(input: string, from: number, opener: string | undefined, authority: boolean, joins: ReadonlySet<number> = NO_AUTHORITY_DOTS.joins): number {
   const closer = opener === undefined ? undefined : TOKEN_CLOSER[opener];
   const runs = closer === undefined ? PLAIN_TOKEN_RUNS : DELIMITED_TOKEN_RUNS[opener as string];
   let end = from;
@@ -378,6 +476,8 @@ function tokenEnd(input: string, from: number, opener: string | undefined, autho
       end += 1;
     } else if (closer !== undefined && ch === opener) {
       depth += 1;
+      end += 1;
+    } else if (inAuthority && ch === "\u3002" && joins.has(end)) {
       end += 1;
     } else if (inAuthority && AUTHORITY_END.includes(ch)) {
       inAuthority = false;
@@ -426,9 +526,8 @@ function redactIdeographicParts(token: string, known: ReadonlySet<string>): stri
 function redactWholeHostToken(token: string, known: ReadonlySet<string>): string | null {
   const raw = token.toLowerCase();
   if (known.has(raw)) return INTERNAL_HOST_PLACEHOLDER;
-  const whole = asciiHostForm(raw);
   // 。 连出的候选没有合法的主机形式（10.0.0.1。2 分钟、lab.home.arpa。2 个）：。 退回句号
-  if (whole === null && token.includes("\u3002")) return redactIdeographicParts(token, known);
+  if (token.includes("\u3002") && asciiHostForm(raw) === null) return redactIdeographicParts(token, known);
   // 先折成可见的半角拼写，数字结尾的 token 才与半角写法走同一套字面量规则：１０.０.０.１ 即 10.0.0.1，１０.５ 仍是小数
   const folded = foldHostText(token);
   const lower = folded.toLowerCase();
@@ -448,11 +547,11 @@ function redactWholeHostToken(token: string, known: ReadonlySet<string>): string
   if (lower === "localhost") return INTERNAL_HOST_PLACEHOLDER;
   // 单段名字只有在已知主机清单里才会命中
   if (!lower.includes(".") && !known.size) return null;
-  // 域名按 IDNA ASCII 形式整体分类，与 URL 里同一主机经 WHATWG 归一化后的结论一致；没有合法 ASCII 形式的按折叠后的可见拼写分类。
-  // 尾部的 DNS 根点不算主机名的一部分（已知主机清单同样去掉），所以归一成 nas. 的写法（标签后面只剩一个软连字符标签）仍按 nas 命中
-  const ascii = (whole ?? lower).replace(/\.+$/, "");
-  if (known.has(ascii)) return INTERNAL_HOST_PLACEHOLDER;
-  return ascii.includes(".") && isInternalHost(ascii) ? INTERNAL_HOST_PLACEHOLDER : null;
+  // 域名按规范形整体分类（canonicalHostName：IDNA ASCII 形式，与 URL 里同一主机经 WHATWG 归一化后的结论一致；没有合法 ASCII 形式的取可见拼写）。
+  // 规范形不带尾部的 DNS 根点（已知主机清单同样去掉），所以归一成 nas. 的写法（标签后面只剩一个软连字符标签）仍按 nas 命中
+  const canonical = canonicalHostName(token);
+  if (known.has(canonical)) return INTERNAL_HOST_PLACEHOLDER;
+  return canonical.includes(".") && isInternalHost(canonical) ? INTERNAL_HOST_PLACEHOLDER : null;
 }
 
 /** 同一 token 里排在 IP 字面量之前的那一段（mirror-、地址是、lab.home.arpa-）：去掉收尾的 - / _（含全角写法）或 。 后按域名 token 脱敏。 */
@@ -502,6 +601,8 @@ function redactText(input: string, known: ReadonlySet<string>): string {
     }
     return { text: redacted, consumed };
   };
+  // 遇到第一个 URL 才定 。 在 authority 里的读法
+  let authorityDots: AuthorityDots | undefined;
   let out = "";
   let last = 0;
   REDACTION_RE.lastIndex = 0;
@@ -510,13 +611,23 @@ function redactText(input: string, known: ReadonlySet<string>): string {
     let text = m[0];
     let consumed = m[0].length;
     if (g.url !== undefined) {
-      const end = tokenEnd(input, m.index + m[0].length, input[m.index - 1], true);
+      authorityDots ??= readAuthorityDots(input);
+      const end = tokenEnd(input, m.index + m[0].length, input[m.index - 1], true, authorityDots.joins);
       consumed = end - m.index;
       text = input.slice(m.index, end);
       // 完整 URL 交给 WHATWG 解析：公网 URL 成原子 token 原样保留；host 缺失或解析异常一律按内网遮蔽
       let verdict = urlHostVerdict(text);
-      // 。 只会在 authority 里被接进 token；连出的 authority 解析不成合法 URL 时 。 退回句号，URL 在第一个 。 之前结束，其后的正文留给后面的规则
-      let stop = verdict === "invalid" ? text.indexOf("\u3002", m[0].length) : -1;
+      // 。 只会在 authority 里被接进 token；连出的 authority 解析不成合法 URL 时 。 退回句号，URL 在第一个 。 之前结束，其后的正文留给后面的规则。
+      // 两种情形不在 。 处结束、整个 token 一起遮蔽：根点后面是路径 / 端口，没有句号读法；只因夹了 IDNA 不接受的不可见字符才解析失败的
+      // （https://docs.example。<U+115F>internal/x 去掉它之后能解析），毛病不在 。 上，与不带 。 的同类 URL 一样整条按内网处理
+      let stop = -1;
+      if (verdict === "invalid" && text.includes("\u3002", m[0].length)) {
+        const visible = text.replace(INVISIBLE_RE, "");
+        if (visible === text || urlHostVerdict(visible) === "invalid") {
+          stop = text.indexOf("\u3002", m[0].length);
+          while (stop !== -1 && authorityDots.roots.has(m.index + stop)) stop = text.indexOf("\u3002", stop + 1);
+        }
+      }
       if (verdict === "public") {
         // 公网 URL 以「。+ 单个标签」收尾（https://lab.home.arpa。CI 已通过）时与域名 token 同一条 fail-closed 规则：
         // 句号读法下最后一个 。 之前的主机或之后的标签需要脱敏，就在那里结束；否则 。 分出的某一段需要脱敏，就在第一个 。 处结束，
@@ -538,9 +649,8 @@ function redactText(input: string, known: ReadonlySet<string>): string {
     } else if (g.scp !== undefined) {
       const end = tokenEnd(input, m.index + m[0].length, input[m.index - 1], false);
       if (end === m.index + m[0].length) {
-        // 没有路径就不是 SCP 远端：只放过 user@，主机留给后面的规则
-        consumed = m[0].indexOf("@") + 1;
-        text = m[0].slice(0, consumed);
+        // 没有路径就不是 SCP 远端：@ 之前的部分按域名 token 处理（lab.home.arpa@x: 照常脱敏），@ 之后留给后面的规则
+        ({ text, consumed } = hostAt(m.index));
       } else {
         consumed = end - m.index;
         text = input.slice(m.index, end);
