@@ -10,8 +10,10 @@ import { resolveTaskSources } from "@/lib/im/task-cards";
 import { hasAnyOrcaTaskPermission, hasOrcaAdmin, isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { getTaskOrcaRun } from "@/lib/orca/task-loop";
 import { listOrcaLinksForTask } from "@/lib/orca/v3/task-links";
-import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { getProjectOrcaDispatchOptions, orcaBotAvatarColor, orcaBotDisplayName } from "@/lib/orca/virtual-user";
+import { accessibleBotWhere } from "@/lib/orca/ownership";
 import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadTaskActivityRedaction, redactBotIdentityText } from "@/lib/orca/bot-identity";
+import { listProjectBotMembers } from "@/lib/orca/project-bot-members";
 import type { TaskDetailData } from "@/components/pms/task-detail-types";
 
 const person = { select: { name: true, avatarColor: true } } as const;
@@ -50,7 +52,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
   // 真人写的评论正文不做任何名称替换（只脱敏作者身份）；Bot 名称替换只作用于系统生成的指派动态与无权 Bot 自己发出的评论。
   const { hidden: hiddenList, redact: redactActivity } = await loadTaskActivityRedaction(db, user, {
     taskIds: [t.id, ...t.subtasks.map((s) => s.id)],
-    userIds: [t.assigneeId, ...t.subtasks.map((s) => s.assigneeId), ...comments.map((c) => c.authorId), ...activity.map((a) => a.userId)],
+    userIds: [t.assigneeId, ...t.subtasks.map((s) => s.assigneeId), ...t.collaborators.map((c) => c.userId), ...comments.map((c) => c.authorId), ...activity.map((a) => a.userId)],
     details: activity.map((a) => a.detail),
   });
   const hiddenUsers = new Map(hiddenList.filter((h) => h.virtualUserId).map((h) => [h.virtualUserId!, h]));
@@ -76,6 +78,26 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       canManageProject(user, t.projectId),
     ]);
     members = project?.members.map((m) => m.user) ?? [];
+    // 查看者可见的 Orca Bot 项目成员（含虚拟用户）并入成员字典：协作人 / 负责人选择器可挑选，无权查看者零追加
+    const botMembers = await listProjectBotMembers(db, user, t.projectId);
+    for (const b of botMembers) {
+      if (b.virtualUserId) members.push({ id: b.virtualUserId, name: b.name, avatarColor: b.avatarColor, orcaBot: true });
+    }
+    // 任务当前引用（负责人 / 协作人）但已不再是项目成员的可见 Bot 也要入字典，否则 chip / 负责人标签没有名字；
+    // 一条查询按 accessibleBotWhere 过滤，无权查看者零追加
+    if (await isOrcaPluginEnabled(db)) {
+      const memberIds = new Set(members.map((m) => m.id));
+      const refIds = [...new Set([t.assigneeId, ...t.collaborators.map((c) => c.userId)].filter((x): x is string => !!x && !memberIds.has(x) && !hiddenUsers.has(x)))];
+      if (refIds.length) {
+        const referenced = await db.orcaBotVirtualUser.findMany({
+          where: { userId: { in: refIds }, bot: accessibleBotWhere(user.id) },
+          select: { userId: true, bot: { select: { name: true, roleTag: true } } },
+        });
+        for (const r of referenced) {
+          members.push({ id: r.userId, name: orcaBotDisplayName(r.bot.name), avatarColor: orcaBotAvatarColor(r.bot.roleTag), orcaBot: true });
+        }
+      }
+    }
     milestones = project?.milestones ?? [];
     types = project?.taskTypes ?? [];
     parentOptions = parents;
@@ -120,7 +142,7 @@ export async function loadTaskDetail(user: CurrentUser, taskId: string): Promise
       assigneeId: maskId(t.assigneeId),
       reporterId: t.reporterId,
       reporter: t.reporter,
-      collaboratorIds: t.collaborators.map((c) => c.userId),
+      collaboratorIds: t.collaborators.map((c) => c.userId).filter((id) => !hiddenUsers.has(id)),
       startDate: t.startDate,
       dueDate: t.dueDate,
       estimateHours: t.estimateHours,

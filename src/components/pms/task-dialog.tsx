@@ -115,7 +115,8 @@ export function TaskDialog({
       milestoneId: form.milestoneId || null,
       typeId: form.typeId || null,
     };
-    run(() => createTask(projectId, payload), {
+    // 显式派单路径（用户已选 Orca Bot 并将在附件提交后以自选配置派单）推迟自动接手，避免重复派单
+    run(() => createTask(projectId, payload, snapOrcaBot ? { deferOrcaTakeover: true } : undefined), {
       refresh: false,
       success: snapOrcaBot ? `任务已创建并派单给 Orca · ${snapOrcaBot.name}` : "任务已创建",
       onSuccess: (d) => {

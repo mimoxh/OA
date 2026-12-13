@@ -38,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Properties, Property } from "@/components/ui/page";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { toast } from "sonner";
 import { useAction } from "@/components/ui/use-action";
 import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
@@ -235,7 +236,25 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   const { project, members, people, milestones, types, parentOptions, canEdit, canManage, canDelete, source, canAssign, canManageCollaborators } = detail;
   const ro = !canEdit;
   const projectTask = !!t.projectId;
-  const save = (patch: TaskInput) => updateTask(t.id, patch);
+  const rawSave = (patch: TaskInput) => updateTask(t.id, patch);
+  // 既有消费方按 void data 使用：剥掉 orcaTakeover 载荷（接管提示只走 saveWithTakeover 路径）
+  const save = async (patch: TaskInput) => {
+    const res = await rawSave(patch);
+    return res.ok ? ({ ok: true, data: undefined } as const) : res;
+  };
+  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（不带 Bot 名）
+  const toastTakeover = (outcomes?: { status: string; hint?: string; hostOffline?: boolean }[] | null) => {
+    for (const o of outcomes ?? []) {
+      if (o.status === "started") toast.success(o.hostOffline ? "Orca Bot 已排队，主机上线后开始规划" : "Orca Bot 已接手，正在规划方案");
+      else if (o.hint) toast.info(o.hint);
+    }
+  };
+  const saveWithTakeover = async (patch: TaskInput) => {
+    const res = await rawSave(patch);
+    if (!res.ok) return res;
+    toastTakeover(res.data?.orcaTakeover);
+    return { ok: true, data: undefined } as const;
+  };
 
   // 负责人候选里的 Orca Bot 随撤权实时收敛
   const orcaOptions = useLiveOrcaDispatchOptions(detail.orcaDispatchOptions ?? null);
@@ -244,7 +263,8 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     (b) => orcaOptions?.canDispatch || t.assigneeId === b.virtualUserId,
   );
   const memberOptions = [
-    ...members.map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
+    // orcaBot 成员条目由下方 visibleOrcaBots 统一提供（含主责标记），此处去重避免同一 Bot 出现两次
+    ...members.filter((u) => !u.orcaBot).map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
     ...visibleOrcaBots.map((b) => ({
       value: b.virtualUserId,
       label: (
@@ -256,6 +276,10 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     })),
   ];
   const peopleOptions: MemberOption[] = people.map((u) => ({ ...u, title: null, department: null }));
+  // 协作人列表里的 Orca Bot（查看者可见的 Bot 条目）：始终并入 members，既有协作人的 chip 才有名字；
+  // 不可派单 / 不可管理时通过 exclude 仅展示不可新选（服务端仍会校验新增）
+  const orcaCollabOptions: MemberOption[] = members.filter((u) => u.orcaBot).map((u) => ({ ...u, title: null, department: null }));
+  const orcaCollabExclude = canManageCollaborators && orcaOptions?.canDispatch ? [] : orcaCollabOptions.map((o) => o.id);
   const totalHours = t.timeLogs.reduce((s, l) => s + l.hours, 0);
   const subDone = t.subtasks.filter((s) => s.status === "DONE").length;
   const memberNames = members.map((m) => m.name);
@@ -412,7 +436,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
                 placeholder="未指派"
                 value={t.assigneeId}
                 options={memberOptions}
-                onSave={(v) => save({ assigneeId: v || null })}
+                onSave={(v) => saveWithTakeover({ assigneeId: v || null })}
               />
             </span>
           </Property>
@@ -420,11 +444,12 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
             <div className="py-1" data-task-collaborators>
               <span title={canManageCollaborators ? undefined : "仅任务负责人或项目管理者可管理协作者"} className="block min-w-0">
                 <MemberMultiSelect
-                  members={peopleOptions}
+                  members={[...peopleOptions, ...orcaCollabOptions]}
                   value={t.collaboratorIds}
                   disabled={ro || pending || !canManageCollaborators}
+                  exclude={orcaCollabExclude}
                   addLabel="添加协作人"
-                  onChange={(ids) => run(() => save({ collaboratorIds: ids }), { success: "协作人已更新" })}
+                  onChange={(ids) => run(() => saveWithTakeover({ collaboratorIds: ids }), { success: "协作人已更新" })}
                 />
               </span>
             </div>

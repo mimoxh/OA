@@ -17,7 +17,10 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID, TASK_ASSIGNEE_AUDIT, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
+import { acquireOrcaWriteLock } from "@/lib/orca/v3/tx";
+import { reloadFreshUserForTx } from "@/lib/orca/guard";
+import { noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
+import { HIDDEN_ORCA_ASSIGNEE_ID, TASK_ASSIGNEE_AUDIT, loadHiddenOrcaVirtualUsers, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -89,11 +92,61 @@ function checkTaskExtras(input: TaskInput) {
   }
 }
 
-/** 协作人必须全部是在职非机器人成员，返回去重后的 id */
-async function checkCollaborators(client: DbClient, ids: readonly string[]): Promise<string[]> {
+/**
+ * 协作人校验：人类在职非机器人；Orca 虚拟执行者仅在「新增」时经 validateTaskAssigneeWithOrca 校验
+ * （已挂载的旧协作人随任务保留，不因操作者变更而被逐出）；其余机器人一律拒绝。
+ * 返回去重后的 id 与其中 Orca Bot 的 userId → botId 映射。
+ */
+async function checkCollaborators(
+  client: DbClient,
+  actor: ServiceActor,
+  projectId: string | null,
+  ids: readonly string[],
+  opts: { existingIds?: ReadonlySet<string> } = {},
+): Promise<{ ids: string[]; orcaBots: Map<string, string> }> {
   const unique = [...new Set(ids)];
-  if (unique.length && (await client.user.count({ where: { id: { in: unique }, active: true, isBot: false } })) !== unique.length) throw new Error("有协作人不存在或已停用");
-  return unique;
+  const orcaBots = new Map<string, string>();
+  if (!unique.length) return { ids: unique, orcaBots };
+  const rows = await client.user.findMany({
+    where: { id: { in: unique } },
+    select: { id: true, active: true, isBot: true, orcaVirtualBot: { select: { botId: true } } },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const humans: string[] = [];
+  for (const id of unique) {
+    const r = byId.get(id);
+    if (r && r.active && !r.isBot) {
+      humans.push(id);
+      continue;
+    }
+    if (r?.active && r.isBot && r.orcaVirtualBot) {
+      // 已是协作人的不重复校验（避免授权收回后无法编辑任务）；新增才走完整 Bot 授权链
+      if (!opts.existingIds?.has(id)) {
+        await validateTaskAssigneeWithOrca(client, actor, projectId, id, { role: "collaborator" });
+      }
+      orcaBots.set(id, r.orcaVirtualBot.botId);
+      continue;
+    }
+    throw new Error("有协作人不存在或已停用");
+  }
+  return { ids: unique, orcaBots };
+}
+
+/** 输入涉及 Orca 虚拟执行者时：先占写锁并把操作者替换为事务内最新加载的 actor（防撤权 / 降级 / 停用竞态）；不涉及则原样返回 */
+async function freshActorForBotWrite(client: DbClient, user: ServiceActor, input: TaskInput, entityId: string): Promise<ServiceActor> {
+  const ids = [input.assigneeId, ...(input.collaboratorIds ?? [])].filter((x): x is string => typeof x === "string" && !!x);
+  if (!ids.length) return user;
+  const hits = await client.orcaBotVirtualUser.count({ where: { userId: { in: ids } } });
+  if (!hits) return user;
+  await acquireOrcaWriteLock(client);
+  try {
+    return (await reloadFreshUserForTx(client, user as never)) as ServiceActor;
+  } catch {
+    throw new PmsForbiddenError("账号已停用或不存在，无法执行该操作", {
+      entityId,
+      detail: "越权拦截：任务写入提交前账号已停用或不存在",
+    });
+  }
 }
 
 export async function checkTaskRefs(
@@ -145,6 +198,8 @@ export async function notifyAssignee(client: DbClient, user: ServiceActor, task:
 /** 新建任务：projectId 为空时创建独立任务（不需要项目权限，也不能设置里程碑 / 任务类型）；有父任务时项目跟随父任务 */
 export async function createTask(client: DbClient, user: ServiceActor, projectId: string | null | undefined, input: TaskInput): Promise<Task> {
   checkTaskExtras(input);
+  // Orca Bot 写入：写锁先占 + 事务内最新操作者（防撤权竞态）；不涉及 Bot 的写入行为逐字节不变
+  user = await freshActorForBotWrite(client, user, input, projectId ?? "standalone");
   const data = parseInput(taskSchema, { ...input, status: input.status ?? "TODO", priority: input.priority ?? "MEDIUM" });
   if (data.startDate && data.dueDate && data.startDate > data.dueDate) throw new Error("截止日期不能早于开始日期");
   let pid = projectId ?? null;
@@ -182,7 +237,8 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
       await validateTaskAssigneeWithOrca(client, user, null, data.assigneeId);
     }
   }
-  const collaboratorIds = await checkCollaborators(client, input.collaboratorIds ?? []);
+  const collab = await checkCollaborators(client, user, pid, input.collaboratorIds ?? []);
+  const collaboratorIds = collab.ids;
   if (input.sourceConversationId) {
     const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: input.sourceConversationId, userId: user.id } } });
     if (!member) throw new Error("你不在来源会话中");
@@ -213,18 +269,30 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     await audit(client, { entityType: "task", entityId: data.parentId, action: "subtask", detail: `添加了子任务「${t.title}」`, userId: user.id });
   }
   await notifyAssignee(client, user, t, t.assigneeId);
-  const invited = collaboratorIds.filter((id) => id !== user.id);
+  const botUserIds = new Set(collab.orcaBots.keys());
+  const invited = collaboratorIds.filter((id) => id !== user.id && !botUserIds.has(id));
   if (invited.length) {
     await notify(client, { userIds: invited, actorId: user.id, type: "task", title: `${user.name} 邀请你协作任务「${t.title}」`, link: getTaskHref(t) });
+  }
+  // Bot 接手转移点：新建即指派 / 新建即协作（读取方在事务提交后才派单；回滚则随作用域丢弃）
+  if (t.assigneeId) {
+    const vu = await client.orcaBotVirtualUser.findUnique({ where: { userId: t.assigneeId }, select: { botId: true } });
+    if (vu) noteTaskBotTransition({ taskId: t.id, botId: vu.botId, virtualUserId: t.assigneeId, role: "assignee" });
+  }
+  for (const id of collaboratorIds) {
+    const botId = collab.orcaBots.get(id);
+    if (botId) noteTaskBotTransition({ taskId: t.id, botId, virtualUserId: id, role: "collaborator" });
   }
   return t;
 }
 
 export async function updateTask(client: DbClient, user: ServiceActor, taskId: string, input: TaskInput): Promise<{ before: Task; after: Task }> {
+  checkTaskExtras(input);
+  // Orca Bot 写入：写锁先占 + 事务内最新操作者（防撤权竞态）；不涉及 Bot 的写入行为逐字节不变
+  user = await freshActorForBotWrite(client, user, input, taskId);
   const before = await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } });
   if (!before) throw new Error("任务不存在");
   await assertEditTask(client, user, before);
-  checkTaskExtras(input);
   // 无权查看的 Orca Bot 负责人在读侧是统一占位 id；表单原样回传它等于「负责人未改动」
   if (input.assigneeId === HIDDEN_ORCA_ASSIGNEE_ID) {
     input = { ...input };
@@ -238,6 +306,15 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const due = patch.dueDate !== undefined ? patch.dueDate : before.dueDate;
   if (start && due && start > due) throw new Error("截止日期不能早于开始日期");
 
+  // 操作者无权查看的 Bot 协作人：对比较与移除而言完全不存在（R8 隐匿保留）
+  const existingCollabRows = input.collaboratorIds !== undefined
+    ? await client.taskCollaborator.findMany({ where: { taskId }, select: { userId: true } })
+    : [];
+  const existingCollabIds = new Set(existingCollabRows.map((c) => c.userId));
+  const hiddenCollabs = input.collaboratorIds !== undefined
+    ? await loadHiddenOrcaVirtualUsers(client, user, [...existingCollabIds])
+    : new Map();
+
   // 项目任务：负责人变更仅项目管理者；协作者变更仅任务负责人或项目管理者（与现状相同的提交视为无操作放行）
   if (before.projectId) {
     const manager = await canAssignTaskAssignee(user, before.projectId, client);
@@ -250,9 +327,10 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     if (input.collaboratorIds !== undefined) {
       const collabAllowed = manager || before.assigneeId === user.id;
       if (!collabAllowed) {
-        const incoming = new Set(input.collaboratorIds);
-        const existing = new Set((await client.taskCollaborator.findMany({ where: { taskId }, select: { userId: true } })).map((c) => c.userId));
-        const differs = incoming.size !== existing.size || [...incoming].some((id) => !existing.has(id));
+        // 比较只针对操作者可见部分：隐匿 Bot 协作人既不计入既有集合，也不因输入缺失而视为变更
+        const incoming = new Set(input.collaboratorIds.filter((id) => !hiddenCollabs.has(id)));
+        const visibleExisting = new Set([...existingCollabIds].filter((id) => !hiddenCollabs.has(id)));
+        const differs = incoming.size !== visibleExisting.size || [...incoming].some((id) => !visibleExisting.has(id));
         if (differs) {
           throw new PmsForbiddenError("仅任务负责人或项目管理者可管理协作者", {
             entityId: taskId,
@@ -286,18 +364,24 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     if (before.reporterId !== user.id) throw new Error("只有创建人可以修改来源会话可见性");
     extra.sourceVisible = input.sourceVisible;
   }
+  // 协作者校验必须在首次写入之前全部完成：被拒的调用即使以根 client 调用也不留任何写入
+  let collabWrite: { ids: string[]; added: string[]; removed: string[]; orcaBots: Map<string, string> } | null = null;
+  if (input.collaboratorIds !== undefined) {
+    const collab = await checkCollaborators(client, user, before.projectId, input.collaboratorIds, { existingIds: existingCollabIds });
+    const added = collab.ids.filter((id) => !existingCollabIds.has(id));
+    // 隐匿 Bot 协作人绝不因输入缺失而被移除
+    const removed = [...existingCollabIds].filter((id) => !collab.ids.includes(id) && !hiddenCollabs.has(id));
+    collabWrite = { ids: collab.ids, added, removed, orcaBots: collab.orcaBots };
+  }
+
   const after = await client.task.update({ where: { id: taskId }, data: { ...patch, ...extra } });
 
   let collaboratorsChanged = false;
-  if (input.collaboratorIds !== undefined) {
-    const ids = await checkCollaborators(client, input.collaboratorIds);
-    const existing = new Set((await client.taskCollaborator.findMany({ where: { taskId }, select: { userId: true } })).map((c) => c.userId));
-    const added = ids.filter((id) => !existing.has(id));
-    const removed = [...existing].filter((id) => !ids.includes(id));
-    if (removed.length) await client.taskCollaborator.deleteMany({ where: { taskId, userId: { in: removed } } });
-    if (added.length) await client.taskCollaborator.createMany({ data: added.map((userId) => ({ taskId, userId })) });
+  if (collabWrite) {
+    if (collabWrite.removed.length) await client.taskCollaborator.deleteMany({ where: { taskId, userId: { in: collabWrite.removed } } });
+    if (collabWrite.added.length) await client.taskCollaborator.createMany({ data: collabWrite.added.map((userId) => ({ taskId, userId })) });
     collaboratorsChanged = true;
-    const invited = added.filter((id) => id !== user.id);
+    const invited = collabWrite.added.filter((id) => id !== user.id && !collabWrite!.orcaBots.has(id));
     if (invited.length) {
       await notify(client, { userIds: invited, actorId: user.id, type: "task", title: `${user.name} 邀请你协作任务「${before.title}」`, link: getTaskHref(before) });
     }
@@ -345,6 +429,18 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
       title: `${user.name} 完成了任务「${before.title}」`,
       link: getTaskHref(before),
     });
+  }
+  // Bot 接手转移点：负责人新变为 Orca 虚拟执行者 / 新增协作人中的 Orca 虚拟执行者（按输入顺序）
+  if (patch.assigneeId && patch.assigneeId !== before.assigneeId) {
+    const vu = await client.orcaBotVirtualUser.findUnique({ where: { userId: patch.assigneeId }, select: { botId: true } });
+    if (vu) noteTaskBotTransition({ taskId, botId: vu.botId, virtualUserId: patch.assigneeId, role: "assignee" });
+  }
+  if (collabWrite) {
+    for (const id of collabWrite.ids) {
+      if (!collabWrite.added.includes(id)) continue;
+      const botId = collabWrite.orcaBots.get(id);
+      if (botId) noteTaskBotTransition({ taskId, botId, virtualUserId: id, role: "collaborator" });
+    }
   }
   return { before, after };
 }

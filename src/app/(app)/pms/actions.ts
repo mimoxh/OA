@@ -18,6 +18,7 @@ import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
+import { runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -205,12 +206,17 @@ export async function deleteMilestone(id: string) {
 export type TaskInput = pmsService.TaskInput;
 
 /** 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务） */
-export async function createTask(projectId: string | null, input: TaskInput) {
+export async function createTask(projectId: string | null, input: TaskInput, opts: { deferOrcaTakeover?: boolean } = {}) {
   return runAction("pms:view", async (user) => {
-    const task = await pmsService.withPmsDenialAudit(user, () => db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input)));
+    const { value: task, orcaTakeover } = await runTaskWriteWithOrcaTakeover(
+      db,
+      user,
+      () => db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input)),
+      { deferTakeover: opts.deferOrcaTakeover },
+    );
     await queueTaskChanged(db, [task.id]);
     revalidatePms();
-    return { id: task.id, projectId: task.projectId };
+    return { id: task.id, projectId: task.projectId, orcaTakeover };
   });
 }
 
@@ -218,12 +224,13 @@ export async function updateTask(id: string, input: TaskInput) {
   return runAction("pms:view", async (user) => {
     // 改动前的受众也要收到刷新（换负责人 / 协作人、关闭来源会话可见后，原来能看到的人的卡片随之变为无权限）
     const before = await taskAudienceIds(db, id);
-    await pmsService.withPmsDenialAudit(user, () => db.$transaction((tx) => pmsService.updateTask(tx, user, id, input)));
-    if (input.status === "TODO" || input.assigneeId) {
+    const { orcaTakeover } = await runTaskWriteWithOrcaTakeover(db, user, () => db.$transaction((tx) => pmsService.updateTask(tx, user, id, input)));
+    if (input.status === "TODO") {
       await maybeAutoTriggerOrcaForTask(db, user, id).catch(() => {});
     }
     await queueTaskChanged(db, [id], before);
     revalidatePms();
+    return { orcaTakeover };
   });
 }
 

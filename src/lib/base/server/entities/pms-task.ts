@@ -19,6 +19,7 @@ import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { listAccessibleOrcaVirtualUsersForBase } from "@/lib/orca/virtual-user";
 import { HIDDEN_ORCA_ASSIGNEE_ID, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { accessibleBotWhere } from "@/lib/orca/ownership";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
@@ -37,7 +38,12 @@ function asBaseError(e: unknown): never {
 
 // ── 筛选 / 排序下推 ──
 
-function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition): Where | null {
+/** 用户行对查看者的可见性：人类全员可见；Orca 虚拟执行者仅 Bot 所有者 / 被授权人可见（防过滤探针） */
+function visibleUserPredicate(viewerId: string) {
+  return { OR: [{ isBot: false }, { orcaVirtualBot: { bot: accessibleBotWhere(viewerId) } }] };
+}
+
+function compileFilter(ctx: BaseContext, f: ViewFilter, field: FieldDefinition): Where | null {
   if (!isSystemFieldId(field.id)) return null; // 扩展列进内存评估
   const v = f.value;
   switch (field.id) {
@@ -50,21 +56,33 @@ function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition)
       const column = field.system!.key;
       return idFilterWhere(column, f.operator, v);
     }
-    case "sys_assignee":
+    case "sys_assignee": {
+      // 正向匹配需同步满足「该用户行对查看者可见」：隐藏的 Bot 负责人过滤恒不命中，无法被探针确认
+      if ((f.operator === "equals" || f.operator === "contains") && typeof v === "string" && v) {
+        return { assigneeId: v, assignee: visibleUserPredicate(ctx.user.id) } as Where;
+      }
+      // 负向匹配同理：对查看者隐藏的 id 等价于不存在的 id——所有行都命中，不能反向确认「哪一行有该 Bot」
+      if ((f.operator === "not_equals" || f.operator === "not_contains") && typeof v === "string" && v) {
+        return { NOT: { assigneeId: v, assignee: visibleUserPredicate(ctx.user.id) } } as Where;
+      }
       return idFilterWhere("assigneeId", f.operator, v);
+    }
     case "sys_reporter":
       return idFilterWhere("reporterId", f.operator, v);
     case "sys_collaborators": {
       const id = typeof v === "string" ? v : "";
       switch (f.operator) {
         case "contains":
-          return id ? { collaborators: { some: { userId: id } } } : null;
+          // 与 sys_assignee 同理：隐藏 Bot 协作人过滤恒不命中
+          return id ? { collaborators: { some: { userId: id, user: visibleUserPredicate(ctx.user.id) } } } : null;
         case "not_contains":
-          return id ? { NOT: { collaborators: { some: { userId: id } } } } : null;
+          // 与正向同理：隐藏 id 等价于不存在的 id，负向过滤不得反向暴露「哪一行有该 Bot」
+          return id ? { NOT: { collaborators: { some: { userId: id, user: visibleUserPredicate(ctx.user.id) } } } } : null;
         case "is_empty":
-          return { collaborators: { none: {} } };
+          // 「可见协作人」为空：隐藏 Bot 协作人对查看者不计数
+          return { collaborators: { none: { user: visibleUserPredicate(ctx.user.id) } } };
         case "is_not_empty":
-          return { collaborators: { some: {} } };
+          return { collaborators: { some: { user: visibleUserPredicate(ctx.user.id) } } };
         default:
           return null;
       }
@@ -226,11 +244,16 @@ async function batchPerms(ctx: BaseContext, rows: TaskRow[]): Promise<Map<string
   return out;
 }
 
-/** 负责人是他人私有 Orca Bot 的行：无权查看者拿到统一占位 id，不含真实虚拟用户 id */
-async function maskHiddenAssignees<T extends { assigneeId: string | null }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
-  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.map((t) => t.assigneeId));
+/** 负责人 / 协作人是他人私有 Orca Bot 的行：无权查看者负责人为统一占位 id，协作人列表彻底不含隐藏虚拟用户 id */
+async function maskHiddenAssignees<T extends { assigneeId: string | null; collaborators?: { userId: string }[] }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
+  const ids = rows.flatMap((t) => [t.assigneeId, ...(t.collaborators ?? []).map((c) => c.userId)]);
+  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, ids);
   if (!hidden.size) return rows;
-  return rows.map((t) => (t.assigneeId && hidden.has(t.assigneeId) ? { ...t, assigneeId: HIDDEN_ORCA_ASSIGNEE_ID } : t));
+  return rows.map((t) => ({
+    ...t,
+    assigneeId: t.assigneeId && hidden.has(t.assigneeId) ? HIDDEN_ORCA_ASSIGNEE_ID : t.assigneeId,
+    ...(t.collaborators ? { collaborators: t.collaborators.filter((c) => !hidden.has(c.userId)) } : {}),
+  }));
 }
 
 async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], fields: FieldDefinition[]): Promise<RowDTO[]> {

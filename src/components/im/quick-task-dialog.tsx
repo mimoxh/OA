@@ -215,6 +215,23 @@ function QuickTaskDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conv.type, conv.peerId, conv.name, conv.avatarColor, peerHuman, groupMembers, people, byId, me, orcaOptions]);
 
+  // 协作人候选：项目可派单时并入 Orca 专职 Bot（与负责人候选同一批，id 去重）
+  const collabPeopleWithOrca = useMemo(() => {
+    if (!orcaOptions?.enabled || !orcaOptions.bound || !orcaOptions.canDispatch) return people;
+    const seen = new Set(people.map((m) => m.id));
+    const extras: MemberOption[] = orcaOptions.bots
+      .filter((b) => !seen.has(b.virtualUserId))
+      .map((b) => ({
+        id: b.virtualUserId,
+        name: `Orca · ${b.name}`,
+        avatarColor: b.avatarColor,
+        title: b.isPrimary ? "Orca 主责编排" : "Orca 专职协办",
+        department: "Orca 研发团队",
+        isBot: true,
+      }));
+    return [...people, ...extras];
+  }, [people, orcaOptions]);
+
   const quickAssignees = [{ id: me.id, label: "我" }, ...(peerHuman ? [{ id: conv.peerId!, label: conv.peerRemark || conv.name }] : [])];
 
   const submit = () => {
@@ -248,7 +265,7 @@ function QuickTaskDialog({
             conversationId: f.conversationId,
             messageId: f.messageId ?? null,
           })),
-        }),
+        }, snapOrcaBot ? { deferOrcaTakeover: true } : undefined),
       {
         refresh: false,
         onSuccess: (d) => {
@@ -333,7 +350,7 @@ function QuickTaskDialog({
               }
             }}
             assignees={assignees}
-            people={people}
+            people={collabPeopleWithOrca}
             quickAssignees={quickAssignees}
             onStageInlineImage={stageInlineImage}
             disabled={busy}

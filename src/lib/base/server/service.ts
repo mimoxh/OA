@@ -17,6 +17,7 @@ import { BaseError, resolveRowSource, type BaseContext, type RowSource } from ".
 import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/entity";
 import { removeView, saveView, type SaveViewInput } from "./views";
 import { withPmsDenialAudit } from "@/lib/pms/service";
+import { runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 
 export interface ResolvedTable {
   tableRef: string;
@@ -252,7 +253,11 @@ function applyScopeDefaults(tableRef: string, input: RowInput, scope: Record<str
 export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput, scope?: Record<string, string>) {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const data = applyScopeDefaults(tableRef, input, scope);
-  const row = await withPmsDenialAudit(ctx.user, () => inTransaction(ctx, (tx) => source.create(tx, tableRef, data)));
+  const write = () => inTransaction(ctx, (tx) => source.create(tx, tableRef, data));
+  // pms.task 行经 Orca 接管作用域：Bot 负责人 / 协作人转移在事务提交后自动派单（结果不回传给 Base 客户端）
+  const row = tableRef === "pms.task"
+    ? (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
+    : await withPmsDenialAudit(ctx.user, write);
   await publishRows(tableRef, await audienceOf(ctx, tableRef, source, [row.id]), [row.id]);
   return row;
 }
@@ -267,7 +272,10 @@ export async function getRows(ctx: BaseContext, appKey: string, tableKey: string
 export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch) {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const before = tableRef === "pms.task" ? await audienceOf(ctx, tableRef, source, [rowId]) : [ctx.user.id];
-  const row = await withPmsDenialAudit(ctx.user, () => inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch)));
+  const write = () => inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch));
+  const row = tableRef === "pms.task"
+    ? (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
+    : await withPmsDenialAudit(ctx.user, write);
   const after = await audienceOf(ctx, tableRef, source, [rowId]);
   await publishRows(tableRef, [...new Set([...before, ...after])], [rowId]);
   return row;

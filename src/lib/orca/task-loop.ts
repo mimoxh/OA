@@ -27,7 +27,7 @@ import { getDocAccess, loadDocUser } from "@/lib/docs/access";
 import { docToMarkdown } from "@/lib/docs/markdown";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
-import { canAssignTaskAssignee } from "@/lib/pms/access";
+import { canAssignTaskAssignee, canManageTaskCollaborators } from "@/lib/pms/access";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
@@ -531,7 +531,7 @@ const dispatchTaskSchema = z.object({
   allowRestartAfterMerged: z.boolean().optional().default(false),
 });
 
-const PROTECTED_RUN_STATUSES = new Set<OrcaRunStatus>([
+export const PROTECTED_RUN_STATUSES = new Set<OrcaRunStatus>([
   "QUEUED",
   "PLANNING",
   "AWAITING_APPROVAL",
@@ -707,8 +707,9 @@ export async function dispatchTaskToOrca(
   client: DbClient,
   user: OrcaActor,
   rawInput: DispatchTaskToOrcaInput,
-  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void } = {},
-): Promise<{ runId: string; commandId: string | null; status: OrcaRunStatus; virtualUserId: string }> {
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator" } = {},
+): Promise<{ runId: string; commandId: string | null; status: OrcaRunStatus; virtualUserId: string; hostOffline?: boolean }> {
+  const takeoverRole = opts.takeoverRole ?? null;
   await assertOrcaPluginEnabled(client);
   await assertOrcaDispatch(client, user, `dispatch_task:${rawInput.taskId}`);
 
@@ -871,7 +872,12 @@ export async function dispatchTaskToOrca(
 
   // 虚拟执行者只在写锁内全部鉴权通过之后才懒创建 / 同步；写锁外只读已有绑定做快速失败，被拒绝的派单不留下任何虚拟用户写入
   const existingVirtualUser = await client.orcaBotVirtualUser.findUnique({ where: { botId: bot.id }, select: { userId: true } });
-  if (!(await canAssignTaskAssignee(user, task.projectId, client)) && (!existingVirtualUser || task.assigneeId !== existingVirtualUser.userId)) {
+  if (takeoverRole === "collaborator") {
+    if (!(await canManageTaskCollaborators(user, task, client))) {
+      await recordOrcaDeniedAudit(client, user, "task", task.id, `越权拦截：无权管理协作人者尝试经 Orca 派单让协作 Bot 接手（taskId: ${task.id}）`);
+      throw new OrcaPluginError(403, "forbidden", "仅任务负责人或项目管理者可管理协作者");
+    }
+  } else if (!(await canAssignTaskAssignee(user, task.projectId, client)) && (!existingVirtualUser || task.assigneeId !== existingVirtualUser.userId)) {
     await recordOrcaDeniedAudit(client, user, "task", task.id, `越权拦截：非项目管理者尝试经 Orca 派单变更任务负责人（taskId: ${task.id}）`);
     throw new OrcaPluginError(403, "forbidden", "仅项目管理者可安排任务负责人");
   }
@@ -897,7 +903,7 @@ export async function dispatchTaskToOrca(
     deniedAudit = auditDetail;
     return new OrcaPluginError(status, code, message);
   };
-  const { saved: run, queuedCommandId: commandId, virtualUserId } = await runSqliteImmediateTx(client, async (tx) => {
+  const { saved: run, queuedCommandId: commandId, queuedHostOffline, virtualUserId } = await runSqliteImmediateTx(client, async (tx) => {
     const freshUser = await reloadFreshUserForTx(tx, user);
     await assertDispatchEntryInTx(tx, freshUser, task.id, `dispatch_task:${task.id}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
@@ -917,7 +923,14 @@ export async function dispatchTaskToOrca(
       );
     }
     const freshVirtualUser = await tx.orcaBotVirtualUser.findUnique({ where: { botId: bot.id }, select: { userId: true } });
-    if (!(await canAssignTaskAssignee(freshUser, task.projectId!, tx)) && (!freshVirtualUser || freshTask.assigneeId !== freshVirtualUser.userId)) {
+    if (takeoverRole === "collaborator") {
+      const stillCollaborator = freshVirtualUser
+        ? (await tx.taskCollaborator.count({ where: { taskId: task.id, userId: freshVirtualUser.userId } })) > 0
+        : false;
+      if (!(await canManageTaskCollaborators(freshUser, freshTask, tx)) || !stillCollaborator) {
+        throw denyInTx("越权拦截：协作 Bot 接手提交前已不再是任务协作人或操作人无权管理协作人", "forbidden", "该 Bot 已不再是任务协作人，无法接手");
+      }
+    } else if (!(await canAssignTaskAssignee(freshUser, task.projectId!, tx)) && (!freshVirtualUser || freshTask.assigneeId !== freshVirtualUser.userId)) {
       throw denyInTx(`越权拦截：非项目管理者尝试经 Orca 派单变更任务负责人（taskId: ${task.id}）`, "forbidden", "仅项目管理者可安排任务负责人");
     }
     for (const botId of dispatchBotIds) {
@@ -1002,6 +1015,7 @@ export async function dispatchTaskToOrca(
         statusText,
         statusUpdatedAt: now,
         triggeredById: user.id,
+        takeoverRole,
         checkpointJson: JSON.stringify({ roundToken, hostReason: freshHost.selection.reasonLabel }),
       },
       update: {
@@ -1022,6 +1036,7 @@ export async function dispatchTaskToOrca(
         statusText,
         statusUpdatedAt: now,
         triggeredById: user.id,
+        takeoverRole,
         // 全新一轮派单：上一轮（失败 / 中止 / 已合并）的执行产物与检查点一律清空，绝不带进新一轮
         ...FRESH_ROUND_ARTIFACT_RESET,
         ...FRESH_ROUND_INTERACTION_RESET,
@@ -1037,8 +1052,8 @@ export async function dispatchTaskToOrca(
       });
     }
 
-    // 同步任务负责人为受控虚拟执行者
-    if (freshTask.assigneeId !== virtualUser.userId) {
+    // 同步任务负责人为受控虚拟执行者（协作 Bot 接手不改写负责人：人类负责人保留）
+    if (takeoverRole !== "collaborator" && freshTask.assigneeId !== virtualUser.userId) {
       await tx.task.update({
         where: { id: task.id },
         data: { assigneeId: virtualUser.userId },
@@ -1061,6 +1076,7 @@ export async function dispatchTaskToOrca(
     });
     // 首轮指令与运行状态同一事务入队：并发中止 / 重派要么整体先于本次派单，要么整体在其之后，不会留下无主的旧轮次指令
     let queuedCommandId: string | null = null;
+    let queuedHostOffline = false;
     if (v.startNow) {
       const commandType = workMode === "BOT_LED" ? "task.bot_led_handoff" : executionMode === "PLAN_FIRST" ? "task.plan_requested" : "task.direct_develop";
       // 首次派单路由：WORKER_DIRECT 的 nodeId / targetInstanceId / hostId / orcaRepoId 全部来自实际选定的执行 Setup 所在实例，
@@ -1113,8 +1129,9 @@ export async function dispatchTaskToOrca(
         deferWake: (t) => wakes.push(t),
       });
       queuedCommandId = cmd.id;
+      queuedHostOffline = (cmd as { hostOffline?: boolean }).hostOffline === true;
     }
-    return { saved, queuedCommandId, virtualUserId: virtualUser.userId };
+    return { saved, queuedCommandId, queuedHostOffline, virtualUserId: virtualUser.userId };
   }, RECEIPT_TX_OPTIONS).catch(async (err) => {
     if (deniedAudit) await recordOrcaDeniedAudit(client, user, "orca_task_run", task.id, deniedAudit);
     throw err;
@@ -1135,7 +1152,7 @@ export async function dispatchTaskToOrca(
   await queueTaskChanged(client, [task.id]);
   await publishTaskRunEvent(client, task.id, task.projectId, nextStatus, statusText);
 
-  return { runId: run.id, commandId, status: nextStatus, virtualUserId };
+  return { runId: run.id, commandId, status: nextStatus, virtualUserId, hostOffline: queuedHostOffline };
 }
 
 /**
@@ -2371,7 +2388,7 @@ export async function retryOrcaRun(
   client: DbClient,
   user: OrcaActor,
   taskId: string,
-  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void> } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; takeoverRole?: "assignee" | "collaborator" } = {},
 ): Promise<{ commandId: string | null; status: OrcaRunStatus }> {
   await assertOrcaPluginEnabled(client);
   const retryTask = await client.task.findUnique({ where: { id: taskId }, include: { project: { select: { id: true, code: true, name: true } } } });
@@ -2406,7 +2423,7 @@ export async function retryOrcaRun(
       includeDocsAndAttachments: run.includeDocsAndAttachments,
       startNow: true,
     },
-    opts,
+    { ...opts, takeoverRole: run.takeoverRole === "collaborator" ? "collaborator" : opts.takeoverRole },
   );
   return { commandId: res.commandId, status: res.status };
 }

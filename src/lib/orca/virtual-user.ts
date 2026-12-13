@@ -13,7 +13,7 @@ import type { DbClient } from "@/lib/db";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
 import { bindingRepoDisplayName, loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { canViewProject } from "@/lib/pms/access";
+import { PmsForbiddenError, canViewProject } from "@/lib/pms/access";
 import {
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
@@ -154,8 +154,9 @@ export async function validateTaskAssigneeWithOrca(
   actor: OrcaActor,
   projectId: string | null,
   assigneeId: string | null | undefined,
-  opts: { checkBotAccess?: boolean } = {},
+  opts: { checkBotAccess?: boolean; role?: "assignee" | "collaborator" } = {},
 ): Promise<AssigneeValidationResult> {
+  const missingMsg = opts.role === "collaborator" ? "有协作人不存在或已停用" : "负责人不存在或已停用";
   if (!assigneeId) return { isOrcaBot: false };
 
   const u = await client.user.findUnique({
@@ -172,10 +173,11 @@ export async function validateTaskAssigneeWithOrca(
       },
     },
   });
-  if (!u || !u.active) throw new Error("负责人不存在或已停用");
+  if (!u || !u.active) throw new Error(missingMsg);
   if (!u.isBot) return { isOrcaBot: false };
 
   if (!u.orcaVirtualBot) {
+    if (opts.role === "collaborator") throw new Error("有协作人不存在或已停用");
     throw new Error("该机器人账号不能作为任务负责人");
   }
 
@@ -183,8 +185,12 @@ export async function validateTaskAssigneeWithOrca(
   if ((opts.checkBotAccess ?? true) && (await isOrcaPluginEnabled(client))) {
     const ownership = await resolveOrcaScope(client, actor);
     if (!ownership.botIds.has(u.orcaVirtualBot.botId)) {
-      await recordOrcaDeniedAudit(client, actor, "orca_bot", u.orcaVirtualBot.botId, "越权拦截：尝试将任务指派给无权使用的 Orca Bot");
-      throw new Error("负责人不存在或已停用");
+      const detail = opts.role === "collaborator" ? "越权拦截：尝试将无权使用的 Orca Bot 加为任务协作人" : "越权拦截：尝试将任务指派给无权使用的 Orca Bot";
+      await recordOrcaDeniedAudit(client, actor, "orca_bot", u.orcaVirtualBot.botId, detail);
+      // 审计已写（或已延期登记）：置 denialRecorded，避免 withPmsDenialAudit 重复落第二条
+      const err = new PmsForbiddenError(missingMsg, { entityId: u.orcaVirtualBot.botId, detail });
+      (err as PmsForbiddenError & { denialRecorded?: boolean }).denialRecorded = true;
+      throw err;
     }
   }
 
@@ -219,7 +225,7 @@ export async function validateTaskAssigneeWithOrca(
       projectId,
       `越权拦截：尝试将未绑定 Orca 仓库的项目（${projectId}）任务指派给 Orca Bot「${u.orcaVirtualBot.bot.name}」`,
     );
-    throw new OrcaPluginError(403, "project_not_bound", "该项目尚未绑定 Orca 代码仓库，无法指派给 Orca 研发 Bot");
+    throw new OrcaPluginError(403, "project_not_bound", "该项目尚未绑定 Orca 代码仓库，无法指派给 Orca 研发 Bot；请先在项目「代码与 Orca」中绑定仓库");
   }
 
   if (!projectBot) {
