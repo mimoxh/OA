@@ -27,6 +27,7 @@ import * as pmsService from "@/lib/pms/service";
 import { TASK_DESCRIPTION_MAX, TASK_TITLE_MAX } from "@/lib/pms/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { hasRealtimeBuffer, queueEvent, withRealtimeBuffer } from "@/lib/realtime/buffer";
+import { applyBotModelSwitchReceipt } from "./bot-model";
 import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
@@ -1226,6 +1227,12 @@ export async function handleSessionOrItemCommandComplete(
 ) {
   const payload = safeJsonObject(cmd.payloadJson) ?? {};
 
+  // 0) Bot 基座/模型切换回执：应用新配置或记录失败，随即返回
+  if (cmd.commandType === "bot.set_model") {
+    await applyBotModelSwitchReceipt(client, cmd, rawResult, null);
+    return;
+  }
+
   // 1) Bot Item 拍板完成：刷新 native OrcaBotItem 与 activeItemsJson 快照（不再存选项）并推送实时事件
   if (cmd.commandType === "bot_item.reply") {
     const botId = typeof payload.botId === "string" ? payload.botId : null;
@@ -1472,6 +1479,11 @@ export async function handleSessionOrItemCommandFail(
 ) {
   const payload = safeJsonObject(cmd.payloadJson) ?? {};
   const cleanErr = sanitizeOrcaText(errorMessage).slice(0, 500);
+  // Bot 基座/模型切换失败回执：原配置不动，记录脱敏失败原因
+  if (cmd.commandType === "bot.set_model") {
+    await applyBotModelSwitchReceipt(client, cmd, null, cleanErr);
+    return;
+  }
   if (cmd.sessionId) {
     const s = await client.orcaSession.findUnique({ where: { id: cmd.sessionId }, select: { id: true, sharedProjectId: true, state: true } });
     if (s) {

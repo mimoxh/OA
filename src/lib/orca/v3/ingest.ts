@@ -114,6 +114,9 @@ const botSchema = z.object({
   orcaBotId: z.string().min(1).max(200),
   name: z.string().min(1).max(120),
   agent: z.string().max(80).nullish(),
+  // 键存在才写入（undefined = 保留；null = 清除）
+  model: z.string().max(160).nullish(),
+  effort: z.string().max(40).nullish(),
   specialty: z.string().max(500).nullish(),
   paused: z.boolean().optional().default(false),
   chatCount: z.number().int().min(0).optional().default(0),
@@ -195,6 +198,9 @@ export const bridgeSyncV3PayloadSchema = z.object({
     platform: z.string().max(40).nullish(),
     orcaVersion: z.string().max(40).nullish(),
     agents: z.array(agentSchema).max(64).optional().default([]),
+    capabilities: z.object({
+      botSetModel: z.object({ supported: z.boolean(), options: z.array(z.string().max(40)).max(16).optional().default([]) }).optional(),
+    }).optional(),
   }),
   peers: z.array(z.object({
     environmentId: z.string().min(1).max(200),
@@ -469,6 +475,10 @@ export async function ingestBridgeSyncV3(
   });
   await upsertPeers(client, instance.id, payload.peers, now);
   // usage / ports：采集失败（complete.<section> === false）时保留上一次有效快照，绝不用空数组清空
+  // capabilities 仅 inventory 层且确携带时权威；缺席 = 保留已存快照
+  if (payload.layer === "inventory" && payload.instance.capabilities !== undefined) {
+    await client.orcaInstance.update({ where: { id: instance.id }, data: { capabilitiesJson: JSON.stringify(payload.instance.capabilities) } });
+  }
   if (payload.usage !== undefined && payload.complete?.usage !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { usageJson: JSON.stringify(payload.usage) } });
   if (payload.ports !== undefined && payload.complete?.ports !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { portsJson: JSON.stringify(payload.ports) } });
   await client.orcaBridgeNode.update({
@@ -513,6 +523,8 @@ export async function ingestBridgeSyncV3(
       orcaBotId: b.orcaBotId,
       name: sanitizeDisplayName(b.name, "bot"),
       agent: b.agent ?? null,
+      model: b.model,
+      effort: b.effort,
       specialty: clean(b.specialty) ?? null,
       paused: b.paused,
       chatCount: b.chatCount,

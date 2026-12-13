@@ -2391,6 +2391,13 @@ model OrcaBot {
   ownerUserId     String?
   // v5：受控虚拟 OA User（与 OrcaBotVirtualUser 映射保持一致，用于通讯录 / 消息原生单聊）
   virtualUserId   String?          @unique
+  // 当前模型 / 推理档位（agent 为基座；由同步快照或 bot.set_model 回执写入）
+  model           String?
+  effort          String?
+  // 进行中的 bot.set_model 指令 id（空 = 无挂起切换；普通标量，不做关联）
+  modelSwitchCommandId String?
+  // 最近一次切换请求 JSON：{ state, commandId, agent, model, effort, requestedById, requestedAt, settledAt?, error? }
+  modelSwitchJson String?
   grants          OrcaBotGrant[]
   lastSyncedAt    DateTime         @default(now())
   projectBots     ProjectOrcaBot[]
@@ -2583,6 +2590,8 @@ model TaskOrcaRun {
   workBranch                String?
   // PLAN_FIRST | DIRECT_DEVELOP
   executionMode             String          @default("PLAN_FIRST")
+  // v5 P2：Bot 以何种身份自动接手任务：assignee | collaborator；null = 手动派单（按负责人语义）
+  takeoverRole              String?
   acceptanceNotes           String?
   includeDocsAndAttachments Boolean         @default(true)
   sourceSessionId           String?
@@ -2719,6 +2728,8 @@ model OrcaInstance {
   bridgeVersion      String?
   authority          String           @default("bridge")
   agentsJson         String           @default("[]")
+  // JSON: { botSetModel?: { supported: boolean, options: string[] } }（Bridge ≥ 3.6.0 上报的能力；空 = 未知）
+  capabilitiesJson   String?
   usageJson          String?
   portsJson          String?
   lastHeartbeatAt    DateTime?

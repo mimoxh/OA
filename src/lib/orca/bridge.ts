@@ -13,6 +13,7 @@ import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "./bot-identity";
 import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "./guard";
 import { assertOwnsNode } from "./ownership";
 import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
+import { isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
@@ -811,6 +812,9 @@ const botInputSchema = z.object({
   orcaBotId: z.string().min(1).max(200),
   name: z.string().min(1).max(120),
   agent: z.string().max(60).nullish(),
+  // 键存在才写入（undefined = 保留；null = 清除）；不安全的 id 一律按 null 入库
+  model: z.string().max(160).nullish(),
+  effort: z.string().max(40).nullish(),
   specialty: z.string().max(1000).nullish(),
   paused: z.boolean().optional().default(false),
   chatCount: z.number().int().min(0).max(100_000).optional().default(0),
@@ -1124,10 +1128,15 @@ export async function ingestLegacyHost(
       }));
 
     // 更名留痕：脱敏出口靠它在 Bot 更名后仍能认出旧名（旧会话标题 / 旧动态里的名字）
-    const prevBot = await client.orcaBot.findUnique({ where: { botKey }, select: { id: true, name: true } });
+    const prevBot = await client.orcaBot.findUnique({ where: { botKey }, select: { id: true, name: true, modelSwitchCommandId: true } });
     if (prevBot && prevBot.name !== b.name) {
       await audit(client, { entityType: ORCA_BOT_RENAME_AUDIT, entityId: prevBot.id, action: "rename", detail: botRenameAuditDetail(prevBot.name, b.name) });
     }
+    // model/effort 键存在才写入（undefined = 保留）；值不过安全校验一律按 null 入库。
+    // 切换挂起（modelSwitchCommandId 非空）期间 agent/model/effort 由回执独占，同步快照绝不覆盖。
+    const switchPending = !!prevBot?.modelSwitchCommandId;
+    const syncModel = b.model === undefined ? undefined : b.model !== null && isSafeBotModelId(b.model) ? b.model : null;
+    const syncEffort = b.effort === undefined ? undefined : b.effort !== null && isSafeBotModelEffort(b.effort) ? b.effort : null;
     const botRow = await client.orcaBot.upsert({
       where: { botKey },
       create: {
@@ -1136,6 +1145,8 @@ export async function ingestLegacyHost(
         orcaBotId: b.orcaBotId,
         name: b.name,
         agent: b.agent ?? null,
+        ...(syncModel !== undefined ? { model: syncModel } : {}),
+        ...(syncEffort !== undefined ? { effort: syncEffort } : {}),
         specialty: redactOptional(b.specialty),
         paused: b.paused,
         chatCount: b.chatCount,
@@ -1145,7 +1156,13 @@ export async function ingestLegacyHost(
       },
       update: {
         name: b.name,
-        agent: b.agent ?? null,
+        ...(switchPending
+          ? {}
+          : {
+              agent: b.agent ?? null,
+              ...(syncModel !== undefined ? { model: syncModel } : {}),
+              ...(syncEffort !== undefined ? { effort: syncEffort } : {}),
+            }),
         specialty: redactOptional(b.specialty),
         paused: b.paused,
         chatCount: b.chatCount,
