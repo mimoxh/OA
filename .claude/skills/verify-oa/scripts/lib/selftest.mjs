@@ -203,6 +203,31 @@ async function fxWorkbenchSection(tmp) {
   }
 }
 
+/** m12: the browser dies while a CDP request is pending; the request must fail, not hang. */
+async function fxCdpDisconnect(tmp) {
+  const port = await freePort();
+  const b = await launchBrowser({ port, profileDir: path.join(tmp, "m12-profile"), logFile: path.join(tmp, "m12-browser.log") });
+  const rec = { pid: b.pid, start: b.start ?? findProcess(b.pid)?.start ?? null, role: "selftest-browser" };
+  try {
+    const page = await Page.connect({ cdpPort: port, baseUrl: "http://127.0.0.1:9", evidenceDir: path.join(tmp, "m12-page") });
+    const pending = page.send("Runtime.evaluate", { expression: "new Promise(() => {})", awaitPromise: true });
+    const t0 = Date.now();
+    const kill = killOwnedTree(rec);
+    const outcome = await Promise.race([
+      pending.then(
+        () => "resolved",
+        (e) => `rejected: ${e.message}`,
+      ),
+      sleep(15_000).then(() => "still pending after 15s"),
+    ]);
+    const ms = Date.now() - t0;
+    const next = await Promise.race([page.send("Runtime.evaluate", { expression: "1" }).then(() => "resolved", (e) => `rejected: ${e.message}`), sleep(5000).then(() => "still pending after 5s")]);
+    return { ok: /^rejected: .*connection/.test(outcome) && /^rejected/.test(next), detail: { kill: kill.action, pendingRequest: outcome, afterMs: ms, nextRequest: next } };
+  } finally {
+    if (findProcess(rec.pid)) killOwnedTree(rec);
+  }
+}
+
 const FIXTURES = [
   ["B2 sync-claude-copy: .claude/skills is a junction to a directory outside the repo", fxSyncJunction],
   ["B3 cleanup: the recorded start fingerprint is null", fxNullFingerprint],
@@ -210,6 +235,7 @@ const FIXTURES = [
   ["M5 cleanup: next-env.d.ts edited after the snapshot; a dist dir this launch did not create", fxRepoFiles],
   ["M7 oa-approval: only the applicant's old notification for the instance exists", fxOldNotification],
   ["M10 login-workbench: the 工作空间应用 section is removed", fxWorkbenchSection],
+  ["m12 cdp: the browser dies while a CDP request is pending", fxCdpDisconnect],
 ];
 
 export async function selftest() {

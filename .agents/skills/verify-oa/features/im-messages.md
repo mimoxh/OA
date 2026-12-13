@@ -4,7 +4,8 @@ Chat between users, in direct chats, group chats and bot conversations (系统�
 
 ## Sub-features
 
-- Text message in a group chat via the Tiptap composer, Enter to send: **driven** (`im-send-message`).
+- Open a group chat from the conversation list on `/messages`: **driven** (`im-send-message`, both users).
+- Text message in a group chat via the Tiptap composer, Enter to send: **driven**.
 - Live delivery to another member's open conversation (realtime `message.new`): **driven**.
 - Persistence and ordering (`Message.seq` = previous max + 1; still there after reload): **driven**.
 - These sub-features are **not yet driven**:
@@ -43,9 +44,9 @@ Steps in `scripts/journeys/im-send-message.mjs`:
 
 | Step | Handle | Observable |
 | --- | --- | --- |
-| find the group | `sql: SELECT id FROM "Conversation" WHERE type='GROUP' AND name='全员群'` | seed precondition |
-| receiver opens it first | `actor("sales", "sales@demo.com")`, `goto("/messages/<id>")`, wait `css=.im-composer` | screenshot `receiver-before` |
-| sender opens it | `login()` (admin), `goto("/messages/<id>")` | `db-before.json`: count, max seq |
+| find the group | `sql: SELECT id FROM "Conversation" WHERE type='GROUP' AND name='全员群'` | seed precondition; the id only picks the list row |
+| receiver opens it first | `actor("sales", "sales@demo.com")`, `goto("/messages")`, row `css=[data-conv-row='<id>'] a` must show 全员群, `click` it → URL `/messages/<id>`, wait `css=.im-composer` | `conversation-list`, `receiver-before` |
+| sender opens it | `login()` (admin), the same list click | `conversation-list`, `db-before.json`: count, max seq |
 | type + send | `click("css=.im-composer")`, `type(text)`, `press("Enter")` | `sender-typed`, then `sender-after-send` with `text~=<text>` |
 | side effect | `sql: "Message" WHERE conversationId=? AND text=?` | exactly 1 row, `senderId`=admin, `type`=`TEXT`, `seq`=max+1 → `db-after.json` |
 | live fan-out | receiver `waitFor("text~=<text>")` without navigation | `actor-sales/screens/*-receiver-after-live.png` |

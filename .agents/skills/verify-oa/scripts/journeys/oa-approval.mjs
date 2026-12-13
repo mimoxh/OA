@@ -4,10 +4,18 @@
 // and the applicant's detail page showing the final state.
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** The applicant's result notification for this approval. */
-export function applicantResultCheck({ sql, applicantId, instanceId }) {
-  const rows = sql(`SELECT type, title, link, createdAt FROM "Notification" WHERE userId=? AND link LIKE ?`, [applicantId, `%${instanceId}%`]);
-  return { ok: rows.length >= 1, rows, msg: "applicant got a result notification" };
+/**
+ * The applicant's result notification for this approval: exactly one notification that did not exist before the
+ * decision (beforeIds), with the instance link, type "approval", the approver as actor and the approved-title text
+ * written by finalize() in src/lib/services/approval.ts.
+ */
+export function applicantResultCheck({ sql, applicantId, approverId, instanceId, title, beforeIds }) {
+  if (!Array.isArray(beforeIds)) throw new Error("applicantResultCheck needs the applicant's notification ids from before the decision");
+  const before = new Set(beforeIds);
+  const want = { type: "approval", link: `/oa/approvals/${instanceId}`, actorId: approverId, title: `你的「${title}」已审批通过` };
+  const rows = sql(`SELECT id, type, title, body, link, actorId, createdAt FROM "Notification" WHERE userId=? ORDER BY createdAt`, [applicantId]).filter((r) => !before.has(r.id));
+  const match = rows.filter((r) => r.type === want.type && r.link === want.link && r.actorId === want.actorId && r.title === want.title);
+  return { ok: match.length === 1, rows, match, want, msg: `exactly one new result notification for the applicant matching ${JSON.stringify(want)} (new: ${rows.length}, matching: ${match.length})` };
 }
 
 export default async function ({ page, actor, login, sql, save, fact, assert }) {
@@ -55,6 +63,8 @@ export default async function ({ page, actor, login, sql, save, fact, assert }) 
   await approver.waitForUrl(new RegExp(`/oa/approvals/${inst[0].id}$`));
   await approver.waitFor("css=[data-decision-bar]");
   await approver.shot("approver-detail");
+  // the applicant's notifications before the decision: the result notification must be a new row
+  const beforeIds = sql(`SELECT id FROM "Notification" WHERE userId=?`, [dev.id]).map((r) => r.id);
   await approver.click("text=同意");
   await approver.waitFor("css=[role=dialog] textarea");
   await approver.fill("css=[role=dialog] textarea", comment);
@@ -70,8 +80,8 @@ export default async function ({ page, actor, login, sql, save, fact, assert }) 
     await sleep(250);
   }
   const tasks2 = sql(`SELECT step, approverId, status, comment, actedAt FROM "ApprovalTask" WHERE instanceId=?`, [inst[0].id]);
-  const result = applicantResultCheck({ sql, applicantId: dev.id, approverId: pm.id, instanceId: inst[0].id, title });
-  const notifDev = result.rows;
+  const result = applicantResultCheck({ sql, applicantId: dev.id, approverId: pm.id, instanceId: inst[0].id, title, beforeIds });
+  const notifDev = { before: beforeIds.length, new: result.rows, matching: result.match };
   save("db-after-approve.json", { instance: final, tasks: tasks2, applicantNotifications: notifDev });
   assert(final.status === "APPROVED" && final.finishedAt != null, `instance APPROVED with finishedAt (got ${final.status})`);
   assert(tasks2[0].status === "APPROVED" && tasks2[0].comment === comment, "task APPROVED with the typed comment");

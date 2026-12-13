@@ -23,7 +23,7 @@ Projects (`Project`, `PRJ…`) with members, milestones, task types and a docume
 
 1. The rail's 工作台 tile, or the PMS module → **全部项目** (`/pms`, project cards) → click a project name → the board (`/pms/projects/<id>`).
 2. Top bar **新建任务** → the dialog → **创建任务**.
-3. The assignee opens **我的任务** (`/pms/my-tasks`) or the 我的任务 widget on `/work`.
+3. The assignee opens **我的任务** (`/pms/my-tasks`). The 我的任务 widget on `/work` is a different entry: its link goes to the task center `/pms/tasks`.
 - **Other entry points (not yet driven):**
   - the `aria=新建任务` button (shown only in the mobile top bar);
   - **添加任务** in a column;

@@ -1,6 +1,21 @@
-// Journey: IM — admin sends a text message in 全员群 through the composer; sales sees it arrive live.
-// Proves: UI send path (Enter in the Tiptap composer → server action), the Message row (side effect),
-// realtime fan-out to another logged-in member (no reload), and persistence across reload.
+// Journey: IM — admin opens 全员群 from the conversation list and sends a text message through the composer;
+// sales, with the same group open, sees it arrive live.
+// Proves: /messages list → group, UI send path (Enter in the Tiptap composer → server action), the Message row
+// (side effect), realtime fan-out to another logged-in member (no reload), and persistence across reload.
+
+/** Open a conversation the way a user does: /messages, then click its row in the conversation list. */
+async function openFromList(p, conversationId, name) {
+  await p.goto("/messages");
+  const row = `css=[data-conv-row='${conversationId}'] a`;
+  await p.waitFor(row);
+  const label = await p.text(row);
+  if (!label || !label.includes(name)) throw new Error(`conversation row ${conversationId} shows ${JSON.stringify(label)}, expected ${name}`);
+  await p.shot("conversation-list");
+  await p.click(row);
+  await p.waitForUrl(new RegExp(`/messages/${conversationId}$`));
+  await p.waitFor("css=.im-composer");
+}
+
 export default async function ({ page, actor, login, sql, save, fact, assert }) {
   const group = sql(`SELECT id, lastSeq FROM "Conversation" WHERE type='GROUP' AND name='全员群'`)[0];
   assert(group, "seed has the 全员群 group conversation");
@@ -11,13 +26,11 @@ export default async function ({ page, actor, login, sql, save, fact, assert }) 
 
   // receiver first, so the message can only reach them through realtime
   const sales = await actor("sales", "sales@demo.com");
-  await sales.goto(`/messages/${group.id}`);
-  await sales.waitFor("css=.im-composer");
+  await openFromList(sales, group.id, "全员群");
   await sales.shot("receiver-before");
 
   await login();
-  await page.goto(`/messages/${group.id}`);
-  await page.waitFor("css=.im-composer");
+  await openFromList(page, group.id, "全员群");
   const before = sql(`SELECT COUNT(*) AS n, MAX(seq) AS maxSeq FROM "Message" WHERE conversationId=?`, [group.id])[0];
   save("db-before.json", before);
   await page.shot("sender-before");

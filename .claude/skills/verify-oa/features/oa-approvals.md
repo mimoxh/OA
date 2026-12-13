@@ -44,7 +44,7 @@ Steps in `scripts/journeys/oa-approval.mjs`:
 | fill | `fill("label=审批标题", title)`, `fill("label=审批内容", content)` | `applicant-form-filled` |
 | submit | `click("text=提交审批")` → URL `/oa/approvals/<cuid>` | `applicant-submitted`; `ApprovalInstance` row PENDING with `formData.content`; `ApprovalTask` PENDING for pm; a `Notification` for pm linking to the instance → `db-after-submit.json` |
 | approver | `actor("pm", "pm@demo.com")`, `goto("/oa/approvals")`, `click("text=<title>")`, wait `css=[data-decision-bar]` | `approver-list`, `approver-detail` |
-| decide | `click("text=同意")`, `fill("css=[role=dialog] textarea", comment)`, `click("text=确认同意")`, wait for the decision bar to go hidden | `approver-dialog`, `approver-after`; instance `APPROVED` + `finishedAt`, task `APPROVED` with the comment, a `Notification` for dev → `db-after-approve.json` |
+| decide | record dev's existing `Notification` ids, then `click("text=同意")`, `fill("css=[role=dialog] textarea", comment)`, `click("text=确认同意")`, wait for the decision bar to go hidden | `approver-dialog`, `approver-after`; instance `APPROVED` + `finishedAt`, task `APPROVED` with the comment; exactly one **new** `Notification` for dev with `link=/oa/approvals/<id>`, `type=approval`, `actorId`=pm and title `你的「<title>」已审批通过` → `db-after-approve.json` |
 | applicant sees the result | `goto("/oa/approvals/<id>")`, text `已通过` and the comment | `applicant-sees-approved` |
 
 Other handles: list rows are `[data-approval-row=<id>]`, and each row's menu is `aria=审批「<title>」更多操作`. Dynamic form fields have no `name`; use `label=<field label>` (from `formSchema` in `src/lib/setup/defaults.ts`). Labels for status values come from `src/lib/labels.ts` (`PENDING` 审批中, `APPROVED` 已通过, …).
@@ -55,3 +55,4 @@ Other handles: list rows are `[data-approval-row=<id>]`, and each row's menu is 
 - `date` and `select` fields (请假, 出差, 费用报销) go through the browser's native controls. Use `selectOption` for `<select>`. Typing into `type=date` is locale-dependent (the browser is launched with `--lang=zh-CN`) and has **not** been verified by a journey yet.
 - The `user` field type (知会人) is a custom MemberSelect popover, not a native select. It is not yet driven.
 - The dialog's textarea is the only textarea inside `[role=dialog]`; scope to the dialog, because the detail page also has a comment box.
+- Several notifications share the instance link (the approver's 待你审批, the applicant's result). "Some notification links to the instance" proves nothing; compare against the ids recorded before the decision and match type, actor and title (`finalize()` in `src/lib/services/approval.ts`).

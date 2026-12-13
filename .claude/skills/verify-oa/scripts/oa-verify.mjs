@@ -2,38 +2,45 @@
 // verify-oa: launch / doctor / drive / sql / cleanup an isolated OA web instance.
 // Usage: node .agents/skills/verify-oa/scripts/oa-verify.mjs <command> [--slot N] [...]
 // Run from anywhere; paths resolve from this file. Requires Node 22+ and the repo's node_modules.
+// Contract: stdout carries exactly one JSON document per run; progress, child output and stacks go to stderr or log files.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { listProcesses, findProcess, processTree, listenerPids, portFree, killOwnedTree, forceKillTree, sleep } from "./lib/proc.mjs";
-import { REPO, ARTIFACTS, layout, readState, writeState, stamp, codeVersion, query, openDbReadonly, repoRequire, instanceEnv } from "./lib/instance.mjs";
-import { launchBrowser, Page } from "./lib/cdp.mjs";
-import { beginRepoFiles, recordTypegen, endRepoFiles, removeOwnedDir } from "./lib/repo-files.mjs";
+import { listProcesses, findProcess, ownedPids, listenersOwned, listenerPids, portFree, killOwnedTree, forceKillTree, sleep } from "./lib/proc.mjs";
+import { REPO, ARTIFACTS, INSTANCES, layout, parseSlot, readState, writeState, stamp, codeVersion, query, openDbReadonly, repoRequire, instanceEnv } from "./lib/instance.mjs";
+import { launchBrowser, Page, REDACTED } from "./lib/cdp.mjs";
+import { beginRepoFiles, recordTypegen, endRepoFiles, markOwnedDir, readOwner, removeOwnedDir } from "./lib/repo-files.mjs";
+import { acquireLock } from "./lib/lock.mjs";
+
+const out = (obj) => process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
+const log = (...a) => console.error("[verify-oa]", ...a);
+
+function fail(msg, extra = {}, code = 1) {
+  out({ ok: false, error: msg, ...extra });
+  process.exit(code);
+}
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const opt = (name, dflt) => {
   const i = argv.indexOf(`--${name}`);
-  return i >= 0 ? (argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : true) : dflt;
+  return i >= 0 ? (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") ? argv[i + 1] : true) : dflt;
 };
-const slot = Number(opt("slot", process.env.OA_VERIFY_SLOT ?? 0));
-const L = layout(slot);
+let slot, L;
+try {
+  slot = parseSlot(opt("slot", process.env.OA_VERIFY_SLOT ?? "0"));
+  L = layout(slot);
+} catch (e) {
+  fail(e.message, { usage: "oa-verify.mjs <command> [--slot N]" }, 2);
+}
 const BIN = {
   prisma: path.join(REPO, "node_modules/prisma/build/index.js"),
   tsx: path.join(REPO, "node_modules/tsx/dist/cli.mjs"),
   next: path.join(REPO, "node_modules/next/dist/bin/next"),
 };
 const DEMO = { email: "admin@demo.com", password: "123456" };
-
-const log = (...a) => console.error("[verify-oa]", ...a);
-const out = (obj) => console.log(JSON.stringify(obj, null, 2));
-
-function fail(msg, extra = {}) {
-  out({ ok: false, error: msg, ...extra });
-  process.exit(1);
-}
 
 // ───────────────────────── launch ─────────────────────────
 
@@ -46,11 +53,22 @@ function runStep(name, args, env, logFile, timeoutMs) {
   return Date.now() - t0;
 }
 
-function spawnServer(name, args, env, logDir) {
-  const fd = fs.openSync(path.join(logDir, `${name}.log`), "a");
+/** Spawn a detached server and record its PID with the OS start fingerprint (null when the OS would not tell us). */
+async function spawnServer(role, args, env, logDir) {
+  const fd = fs.openSync(path.join(logDir, `${role}.log`), "a");
   const child = spawn(process.execPath, args, { cwd: REPO, env, stdio: ["ignore", fd, fd], detached: true, windowsHide: true });
   child.unref();
-  return child.pid;
+  let start = null;
+  for (let i = 0; i < 20 && !start; i++) {
+    start = findProcess(child.pid)?.start ?? null;
+    if (!start) await sleep(150);
+  }
+  return { pid: child.pid, start, role };
+}
+
+function noteFingerprint(state, rec) {
+  if (rec.start) return;
+  state.warnings.push(`no start fingerprint for ${rec.role} pid ${rec.pid}; cleanup will refuse to kill it, so stop it by hand`);
 }
 
 async function httpOk(url, { timeout = 3000, cookie } = {}) {
@@ -67,19 +85,26 @@ async function waitHttp(url, pred, timeoutMs, what) {
   let last;
   while (Date.now() < deadline) {
     last = await httpOk(url, { timeout: 60_000 });
-    if (pred(last)) return last;
+    try {
+      if (pred(last)) return last;
+    } catch {}
     await sleep(1000);
   }
   throw new Error(`${what} not ready after ${timeoutMs / 1000}s (last: ${last?.status} ${last?.error ?? last?.body?.slice(0, 120)})`);
 }
 
-/** Every PID listening on our ports must belong to a process tree we spawned. */
+/** Every PID listening on the web/collab/realtime ports must belong to a process tree we spawned and fingerprinted. */
 function portOwnership(state, procs = listProcesses()) {
   const ours = new Set();
-  for (const rec of Object.values(state.pids)) if (rec && findProcess(rec.pid, procs)?.start === rec.start) for (const p of processTree(rec.pid, procs)) ours.add(p);
+  for (const k of ["web", "collab", "realtime"]) {
+    const rec = state.pids[k];
+    if (!rec) continue;
+    const { status, pids } = ownedPids(rec, procs);
+    if (status === "owned") for (const p of pids) ours.add(p);
+  }
   const res = {};
-  for (const [k, port] of Object.entries(state.ports)) {
-    if (k === "cdp") continue;
+  for (const k of ["web", "collab", "realtime"]) {
+    const port = state.ports[k];
     const pids = listenerPids(port);
     res[k] = { port, listeners: pids, ours: pids.length > 0 && pids.every((p) => ours.has(p)) };
   }
@@ -103,20 +128,43 @@ function seedChecks() {
   }
 }
 
+/** Start this slot's browser; its record lands in state before anything can fail, so cleanup can always find it. */
+async function startBrowser(state, { profileDir, headless = true }) {
+  try {
+    const b = await launchBrowser({ port: state.ports.cdp, profileDir, logFile: path.join(state.evidenceDir, "logs", "browser.log"), headless });
+    state.pids.browser = { pid: b.pid, start: b.start, role: "browser" };
+    noteFingerprint(state, state.pids.browser);
+    writeState(L, state);
+    return b;
+  } catch (e) {
+    if (e.rec) {
+      state.pids.browser = e.rec;
+      writeState(L, state);
+    }
+    throw e;
+  }
+}
+
+/** Refuse to talk CDP unless every listener on the CDP port is our recorded browser. */
+function assertCdpOwned(state) {
+  const own = listenersOwned(state.ports.cdp, state.pids.browser);
+  if (!own.ok) throw new Error(`CDP port ${state.ports.cdp}: listener ${JSON.stringify(own.listeners)} is not our recorded browser (${own.why}); refusing to connect`);
+}
+
 /** Log in through the real /login form in a private browser and keep the session cookie for doctor. */
 async function browserLogin(state, evidenceDir) {
-  const b = await launchBrowser({ port: state.ports.cdp, profileDir: L.profileDir, logFile: path.join(state.evidenceDir, "logs", "browser.log") });
-  state.pids.browser = { pid: b.pid, start: findProcess(b.pid)?.start ?? null, role: "browser" };
-  writeState(L, state);
-  const page = await Page.connect({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir });
+  const b = await startBrowser(state, { profileDir: L.profileDir });
+  let page;
   try {
+    assertCdpOwned(state);
+    page = await Page.connect({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir });
     await loginAs(page, DEMO.email, DEMO.password);
     const cookie = (await page.cookies()).find((c) => c.name === state.cookieName);
     if (!cookie) throw new Error(`no ${state.cookieName} cookie after login`);
     fs.writeFileSync(L.sessionFile, JSON.stringify({ email: DEMO.email, cookie: `${cookie.name}=${cookie.value}`, at: new Date().toISOString() }));
     return { browser: b.version, landed: await page.url() };
   } finally {
-    await page.close();
+    if (page) await page.close();
     await closeBrowser(state);
   }
 }
@@ -124,8 +172,9 @@ async function browserLogin(state, evidenceDir) {
 async function closeBrowser(state) {
   const rec = state.pids.browser;
   if (!rec) return;
-  for (let i = 0; i < 20 && findProcess(rec.pid); i++) await sleep(250);
-  if (findProcess(rec.pid)) killOwnedTree(rec);
+  for (let i = 0; i < 20 && findProcess(rec.pid)?.start === rec.start; i++) await sleep(250);
+  const r = findProcess(rec.pid) ? killOwnedTree(rec) : { action: "exited" };
+  if (r.action === "refused-no-fingerprint" || r.action === "skipped-pid-reused") return; // keep the record: cleanup reports it
   delete state.pids.browser;
   writeState(L, state);
 }
@@ -133,14 +182,24 @@ async function closeBrowser(state) {
 export async function loginAs(page, email, password) {
   await page.goto("/login");
   await page.fill("css=input[name=email]", email);
-  await page.fill("css=input[name=password]", password);
+  await page.fill("css=input[name=password]", password, { secret: true });
   await page.click("css=form button[type=submit]");
   await page.waitForUrl(/\/(messages|work|oa|pms|docs|settings)/, { timeout: 120_000 });
+}
+
+function healthJson(r) {
+  try {
+    return JSON.parse(r.body);
+  } catch {
+    return {};
+  }
 }
 
 async function launch() {
   const existing = readState(L);
   if (existing || fs.existsSync(L.stateDir)) fail(`slot ${slot} already has state at ${L.stateDir}. Run doctor (if it should be running) or cleanup first.`, { state: existing });
+  const distAbs = path.join(REPO, L.distDir);
+  if (fs.existsSync(distAbs)) fail(`${L.distDir} already exists and this launch did not create it; run cleanup, or remove it by hand if it is not in use`, { owner: readOwner(distAbs) });
   for (const [k, f] of Object.entries(BIN)) if (!fs.existsSync(f)) fail(`missing ${k} at ${f}: install dependencies first (see SKILL.md "Prerequisites").`);
   const major = Number(process.versions.node.split(".")[0]);
   if (major < 22) fail(`Node ${process.versions.node} too old; need 22+ (global WebSocket/fetch)`);
@@ -149,18 +208,19 @@ async function launch() {
   if (busy.length) fail(`ports busy for slot ${slot}; pick another --slot. Not touching foreign processes.`, { busy });
 
   const t0 = Date.now();
+  const launchId = `${stamp()}-${crypto.randomBytes(4).toString("hex")}`;
   const evidenceDir = path.join(ARTIFACTS, `${L.name}-${stamp()}`);
   const logDir = path.join(evidenceDir, "logs");
   fs.mkdirSync(logDir, { recursive: true });
-  fs.mkdirSync(L.stateDir, { recursive: true });
-  // next dev's typegen rewrites tsconfig.json / next-env.d.ts to include our distDir; keep originals to restore on cleanup
-  beginRepoFiles({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir });
+  markOwnedDir(L.stateDir, { slot, launchId });
+  markOwnedDir(distAbs, { slot, launchId });
   const secret = crypto.randomBytes(32).toString("hex");
   const env = instanceEnv(L, secret);
   fs.writeFileSync(path.join(L.stateDir, "auth-secret"), secret);
   const state = {
     slot,
     name: L.name,
+    launchId,
     status: "starting",
     baseUrl: `http://127.0.0.1:${L.ports.web}`,
     ports: L.ports,
@@ -174,9 +234,19 @@ async function launch() {
     launchedAt: new Date().toISOString(),
     pids: {},
     timings: {},
+    warnings: [],
   };
   writeState(L, state);
   log(`evidence → ${evidenceDir}`);
+  // next dev's typegen rewrites tsconfig.json / next-env.d.ts for our distDir: register, and hold the checkout's
+  // typegen lock until the server is ready and what it wrote is recorded
+  beginRepoFiles({ repo: REPO, registryDir: INSTANCES, slot, launchId });
+  let typegenOpen = true;
+  const closeTypegen = () => {
+    if (!typegenOpen) return;
+    typegenOpen = false;
+    recordTypegen({ repo: REPO, registryDir: INSTANCES, slot, warnings: state.warnings });
+  };
 
   try {
     const setupLog = path.join(logDir, "setup.log");
@@ -193,20 +263,22 @@ async function launch() {
     writeState(L, state);
 
     log("starting collab, realtime, web…");
-    const procs0 = () => listProcesses();
-    const started = {
-      collab: spawnServer("collab", [BIN.tsx, "server/collab.ts"], env, logDir),
-      realtime: spawnServer("realtime", [BIN.tsx, "server/realtime.ts"], env, logDir),
-      web: spawnServer("web", [BIN.next, "dev", "--port", String(L.ports.web), "--hostname", "127.0.0.1"], env, logDir),
-    };
-    await sleep(500);
-    const procs = procs0();
-    for (const [k, pid] of Object.entries(started)) state.pids[k] = { pid, start: findProcess(pid, procs)?.start ?? null, role: k };
-    writeState(L, state);
+    for (const [role, args] of [
+      ["collab", [BIN.tsx, "server/collab.ts"]],
+      ["realtime", [BIN.tsx, "server/realtime.ts"]],
+      ["web", [BIN.next, "dev", "--port", String(L.ports.web), "--hostname", "127.0.0.1"]],
+    ]) {
+      state.pids[role] = await spawnServer(role, args, env, logDir);
+      noteFingerprint(state, state.pids[role]);
+      writeState(L, state);
+    }
 
     const t1 = Date.now();
-    await waitHttp(`http://127.0.0.1:${L.ports.collab}/health`, (r) => r.status === 200 && JSON.parse(r.body).ok === true, 90_000, "collab /health");
-    await waitHttp(`http://127.0.0.1:${L.ports.realtime}/health`, (r) => r.status === 200 && JSON.parse(r.body).ok === true, 90_000, "realtime /health");
+    const collabHealth = healthJson(await waitHttp(`http://127.0.0.1:${L.ports.collab}/health`, (r) => r.status === 200 && JSON.parse(r.body).ok === true, 90_000, "collab /health"));
+    const rtHealth = healthJson(await waitHttp(`http://127.0.0.1:${L.ports.realtime}/health`, (r) => r.status === 200 && JSON.parse(r.body).ok === true, 90_000, "realtime /health"));
+    state.health = { collab: collabHealth, realtime: rtHealth };
+    if (collabHealth.redis !== false || rtHealth.redis !== false)
+      throw new Error(`a sidecar joined Redis (collab redis=${collabHealth.redis}, realtime redis=${rtHealth.redis}); the instance would share a bus with other servers`);
     const login = await waitHttp(`${state.baseUrl}/login`, (r) => r.status === 200 && r.body.includes("登录协作空间"), 300_000, "web /login");
     if (!login.body.includes("admin@demo.com")) throw new Error("web /login lacks the demo-account hint: web is not reading this instance's seeded DB");
     const anon = await httpOk(`${state.baseUrl}/api/realtime-token`);
@@ -221,21 +293,27 @@ async function launch() {
     const t2 = Date.now();
     state.loginProbe = await browserLogin(state, path.join(evidenceDir, "launch-login"));
     state.timings.loginProbe = Date.now() - t2;
-    recordTypegen({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir });
+    closeTypegen();
+    if (!readOwner(distAbs)) state.warnings.push(`${L.distDir} lost its ownership marker while next dev ran; cleanup will leave it in place`);
     state.status = "ready";
     state.timings.total = Date.now() - t0;
     writeState(L, state);
     fs.writeFileSync(path.join(evidenceDir, "launch.json"), JSON.stringify({ ...state, authSecret: "(in state dir)" }, null, 2));
-    out({ ok: true, status: "ready", slot, baseUrl: state.baseUrl, ports: state.ports, evidenceDir, seed: state.seed, timings: state.timings, login: DEMO });
+    out({ ok: true, status: "ready", slot, baseUrl: state.baseUrl, ports: state.ports, evidenceDir, seed: state.seed, health: state.health, timings: state.timings, warnings: state.warnings, login: { email: DEMO.email, password: REDACTED } });
   } catch (e) {
+    try {
+      closeTypegen();
+    } catch (e2) {
+      log(`recording typegen failed: ${e2.message}`);
+    }
     state.status = "failed";
     state.error = String(e.message || e);
     writeState(L, state);
     fs.writeFileSync(path.join(evidenceDir, "launch.json"), JSON.stringify(state, null, 2));
     log(`launch failed: ${state.error}`);
     log("tearing down what we started (evidence kept)…");
-    await cleanup({ quiet: true });
-    fail(state.error, { evidenceDir });
+    const report = await cleanup({ quiet: true });
+    fail(state.error, { evidenceDir, cleanup: report });
   }
 }
 
@@ -245,16 +323,14 @@ async function doctor() {
   const state = readState(L);
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, ok, detail });
-  if (!state) {
-    out({ verdict: "not-drivable", slot, checks: [{ name: "state", ok: false, detail: `no instance state at ${L.stateFile}; run launch` }] });
-    process.exit(1);
-  }
+  if (!state) fail(`no instance state at ${L.stateFile}; run launch`, { verdict: "not-drivable", slot, checks: [{ name: "state", ok: false }] });
   add("status", state.status === "ready", state.status + (state.error ? `: ${state.error}` : ""));
   const procs = listProcesses();
   for (const k of ["web", "collab", "realtime"]) {
     const rec = state.pids[k];
     const live = rec && findProcess(rec.pid, procs);
-    add(`process:${k}`, !!live && live.start === rec.start, live ? (live.start === rec.start ? `pid ${rec.pid} alive` : `pid ${rec.pid} reused by another process`) : `pid ${rec?.pid} gone`);
+    const same = !!live && !!rec.start && !!live.start && live.start === rec.start;
+    add(`process:${k}`, same, !live ? `pid ${rec?.pid} gone` : !rec.start || !live.start ? `pid ${rec.pid} has no start fingerprint; ownership unknown` : same ? `pid ${rec.pid} alive` : `pid ${rec.pid} reused by another process`);
   }
   if (state.pids.browser && findProcess(state.pids.browser.pid, procs)) add("browser:leftover", true, `browser pid ${state.pids.browser.pid} still running (a drive is active or crashed); cleanup kills it`);
   const own = portOwnership(state, procs);
@@ -262,9 +338,8 @@ async function doctor() {
 
   const collab = await httpOk(`http://127.0.0.1:${state.ports.collab}/health`);
   const rt = await httpOk(`http://127.0.0.1:${state.ports.realtime}/health`);
-  let collabJ = {}, rtJ = {};
-  try { collabJ = JSON.parse(collab.body); } catch {}
-  try { rtJ = JSON.parse(rt.body); } catch {}
+  const collabJ = healthJson(collab);
+  const rtJ = healthJson(rt);
   add("collab:health", collab.status === 200 && collabJ.ok === true && collabJ.redis === false, collab.body || collab.error);
   add("realtime:health", rt.status === 200 && rtJ.ok === true && rtJ.redis === false, rt.body || rt.error);
   const login = await httpOk(`${state.baseUrl}/login`, { timeout: 60_000 });
@@ -272,7 +347,13 @@ async function doctor() {
 
   const now = codeVersion();
   add("code:head", now.head === state.code.head, now.head === state.code.head ? `launched at ${state.code.head.slice(0, 10)} (${state.code.branch})` : `HEAD moved ${state.code.head.slice(0, 10)} → ${now.head.slice(0, 10)}; relaunch`);
-  add("code:worktree", now.dirty === state.code.dirty, now.dirty === state.code.dirty ? "no uncommitted change since launch" : "uncommitted changes differ from launch; web hot-reloads but collab/realtime do not — relaunch if server/ or src/lib changed");
+  const before = state.code.dirty ?? {};
+  const changed = ["files", "staged", "unstaged", "untracked"].filter((k) => JSON.stringify(now.dirty[k]) !== JSON.stringify(before[k]));
+  add(
+    "code:worktree",
+    changed.length === 0,
+    changed.length === 0 ? "no uncommitted change since launch (content hashes match)" : `uncommitted ${changed.join(", ")} changed since launch; web hot-reloads but collab/realtime do not — relaunch if server/ or src/lib changed`,
+  );
 
   try {
     const db = openDbReadonly(L);
@@ -285,27 +366,43 @@ async function doctor() {
   }
 
   let session = null;
-  try { session = JSON.parse(fs.readFileSync(L.sessionFile, "utf8")); } catch {}
+  try {
+    session = JSON.parse(fs.readFileSync(L.sessionFile, "utf8"));
+  } catch {}
   if (!session) add("auth:session", false, "no saved session (launch login probe did not finish)");
   else {
     const tok = await httpOk(`${state.baseUrl}/api/realtime-token`, { cookie: session.cookie, timeout: 60_000 });
-    let tj = {};
-    try { tj = JSON.parse(tok.body); } catch {}
+    const tj = healthJson(tok);
     const urlOk = typeof tj.url === "string" && tj.url.includes(`:${state.ports.realtime}`);
     add("auth:session", tok.status === 200 && !!tj.token && urlOk, `GET /api/realtime-token → ${tok.status}${urlOk ? ", points at our realtime port" : `, url=${tj.url}`}`);
     if (tj.token) {
       const wsOk = await new Promise((resolve) => {
         const ws = new WebSocket(`ws://127.0.0.1:${state.ports.realtime}/?token=${encodeURIComponent(tj.token)}&client=web`);
-        const t = setTimeout(() => { try { ws.close(); } catch {} resolve("timeout"); }, 5000);
-        ws.onmessage = () => { clearTimeout(t); ws.close(); resolve("message"); };
-        ws.onerror = () => { clearTimeout(t); resolve("error"); };
-        ws.onclose = (ev) => { clearTimeout(t); resolve(`closed ${ev.code}`); };
+        const t = setTimeout(() => {
+          try {
+            ws.close();
+          } catch {}
+          resolve("timeout");
+        }, 5000);
+        ws.onmessage = () => {
+          clearTimeout(t);
+          ws.close();
+          resolve("message");
+        };
+        ws.onerror = () => {
+          clearTimeout(t);
+          resolve("error");
+        };
+        ws.onclose = (ev) => {
+          clearTimeout(t);
+          resolve(`closed ${ev.code}`);
+        };
       });
       add("auth:realtime-ws", wsOk === "message", `realtime accepted the token: ${wsOk}`);
     }
   }
   const verdict = checks.every((c) => c.ok) ? "drivable" : "not-drivable";
-  const report = { verdict, slot, baseUrl: state.baseUrl, at: new Date().toISOString(), checks };
+  const report = { ok: verdict === "drivable", verdict, slot, baseUrl: state.baseUrl, at: new Date().toISOString(), warnings: state.warnings ?? [], checks };
   if (state.evidenceDir && fs.existsSync(state.evidenceDir)) fs.writeFileSync(path.join(state.evidenceDir, `doctor-${stamp()}.json`), JSON.stringify(report, null, 2));
   out(report);
   process.exit(verdict === "drivable" ? 0 : 1);
@@ -315,65 +412,81 @@ async function doctor() {
 
 async function drive() {
   const journeyArg = argv[1];
-  if (!journeyArg || journeyArg.startsWith("--")) fail("usage: drive <journey-name|path.mjs> [--slot N] [--headed]");
+  if (!journeyArg || journeyArg.startsWith("--")) fail("usage: drive <journey-name|path.mjs> [--slot N] [--headed]", {}, 2);
   const file = fs.existsSync(journeyArg) ? path.resolve(journeyArg) : path.join(path.dirname(fileURLToPath(import.meta.url)), "journeys", `${journeyArg}.mjs`);
-  if (!fs.existsSync(file)) fail(`journey not found: ${file}`);
+  if (!fs.existsSync(file)) fail(`journey not found: ${file}`, {}, 2);
+  const state0 = readState(L);
+  if (!state0 || state0.status !== "ready") fail(`slot ${slot} not ready (status ${state0?.status}); launch, then doctor`);
+  // one driver per instance: the lock is held for the whole drive
+  let releaseDrive;
+  try {
+    releaseDrive = acquireLock(path.join(L.stateDir, "drive.lock"), { timeoutMs: 0, what: `slot ${slot}'s driver lock` });
+  } catch (e) {
+    fail(`${e.message}; one driver per instance — wait for it to finish`);
+  }
   const state = readState(L);
-  if (!state || state.status !== "ready") fail(`slot ${slot} not ready (status ${state?.status}); launch, then doctor`);
-  if (state.pids.browser && findProcess(state.pids.browser.pid)) fail(`a browser for slot ${slot} is already running (pid ${state.pids.browser.pid}); one driver per instance — wait for it or cleanup`);
+  if (state.pids.browser && findProcess(state.pids.browser.pid)) {
+    releaseDrive();
+    fail(`a browser for slot ${slot} is still recorded and running (pid ${state.pids.browser.pid}); run cleanup`);
+  }
   const name = path.basename(file, ".mjs");
   const dir = path.join(state.evidenceDir, "journeys", `${stamp()}-${name}`);
   fs.mkdirSync(dir, { recursive: true });
   const result = { journey: name, slot, baseUrl: state.baseUrl, code: codeVersion(), startedAt: new Date().toISOString(), status: "running", facts: {} };
   // fresh profile per run: no cookies or storage carried over from an earlier drive
   const profileDir = path.join(L.stateDir, `browser-${stamp()}-${name}`);
-  const b = await launchBrowser({ port: state.ports.cdp, profileDir, logFile: path.join(state.evidenceDir, "logs", "browser.log"), headless: !opt("headed", false) });
-  state.pids.browser = { pid: b.pid, start: findProcess(b.pid)?.start ?? null, role: "browser" };
-  writeState(L, state);
-  result.browser = b.version;
-  const page = await Page.connect({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir: dir });
   const actors = [];
-  const ctx = {
-    page,
-    baseUrl: state.baseUrl,
-    ports: state.ports,
-    evidenceDir: dir,
-    login: (email = DEMO.email, password = DEMO.password) => loginAs(page, email, password),
-    /** Second user in an isolated browser context, logged in through /login. Evidence under actor-<name>/. */
-    actor: async (name, email, password = DEMO.password) => {
-      const p = await Page.openIsolated({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir: path.join(dir, `actor-${name}`) });
-      actors.push(p);
-      await loginAs(p, email, password);
-      return p;
-    },
-    sql: (s, params) => query(L, s, params),
-    save: (fname, data) => fs.writeFileSync(path.join(dir, fname), typeof data === "string" ? data : JSON.stringify(data, null, 2)),
-    fact: (k, v) => {
-      result.facts[k] = v;
-      page.step("fact", { [k]: v });
-    },
-    assert: (cond, msg) => {
-      if (!cond) throw new Error(`assertion failed: ${msg}`);
-      page.step("assert", { ok: true, msg });
-    },
-  };
+  let page;
   try {
+    const b = await startBrowser(state, { profileDir, headless: !opt("headed", false) });
+    result.browser = b.version;
+    assertCdpOwned(state);
+    page = await Page.connect({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir: dir });
+    const ctx = {
+      page,
+      baseUrl: state.baseUrl,
+      ports: state.ports,
+      evidenceDir: dir,
+      login: (email = DEMO.email, password = DEMO.password) => loginAs(page, email, password),
+      /** Second user in an isolated browser context, logged in through /login. Evidence under actor-<name>/. */
+      actor: async (actorName, email, password = DEMO.password) => {
+        assertCdpOwned(state);
+        const p = await Page.openIsolated({ cdpPort: state.ports.cdp, baseUrl: state.baseUrl, evidenceDir: path.join(dir, `actor-${actorName}`) });
+        actors.push(p);
+        await loginAs(p, email, password);
+        return p;
+      },
+      sql: (s, params) => query(L, s, params),
+      save: (fname, data) => fs.writeFileSync(path.join(dir, fname), typeof data === "string" ? data : JSON.stringify(data, null, 2)),
+      fact: (k, v) => {
+        result.facts[k] = v;
+        page.step("fact", { [k]: v });
+      },
+      assert: (cond, msg) => {
+        if (!cond) throw new Error(`assertion failed: ${msg}`);
+        page.step("assert", { ok: true, msg });
+      },
+    };
     const mod = await import(pathToFileURL(file).href);
     await mod.default(ctx);
     result.status = "pass";
   } catch (e) {
     result.status = "fail";
-    result.error = String(e.stack || e);
-    try { await page.shot("failure"); } catch {}
+    result.error = String(e.message || e);
+    log(e.stack || e);
+    try {
+      if (page) await page.shot("failure");
+    } catch {}
   } finally {
     result.finishedAt = new Date().toISOString();
     for (const a of actors) await a.close();
-    await page.close();
+    if (page) await page.close();
     await closeBrowser(state);
     fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(result, null, 2));
+    releaseDrive();
   }
-  out({ ...result, evidence: dir });
+  out({ ok: result.status === "pass", ...result, evidence: dir });
   process.exit(result.status === "pass" ? 0 : 1);
 }
 
@@ -381,29 +494,40 @@ async function drive() {
 
 async function cleanup({ quiet = false } = {}) {
   const state = readState(L);
-  const report = { slot, at: new Date().toISOString(), killed: [], restored: [], removed: [], warnings: [] };
+  const report = { slot, at: new Date().toISOString(), killed: [], refused: [], restored: [], removed: [], warnings: [...(state?.warnings ?? [])] };
   if (state) {
-    const procs = listProcesses();
-    // listeners first recorded at launch are descendants; killing the roots' trees covers them
-    for (const rec of Object.values(state.pids)) if (rec) report.killed.push({ role: rec.role, ...killOwnedTree(rec, procs) });
+    const recs = Object.values(state.pids ?? {}).filter(Boolean);
+    const kill = (force) => {
+      const procs = listProcesses();
+      for (const rec of recs) {
+        const r = force ? forceKillTree(rec, procs) : killOwnedTree(rec, procs);
+        if (!r) continue;
+        if (r.action === "refused-no-fingerprint" || r.action === "skipped-pid-reused") {
+          if (!report.refused.some((x) => x.pid === rec.pid)) report.refused.push({ role: rec.role, ...r });
+        } else report.killed.push({ role: rec.role, ...r });
+      }
+    };
+    kill(false);
+    const listening = () => Object.entries(state.ports).filter(([, p]) => listenerPids(p).length > 0);
     const deadline = Date.now() + 20_000;
-    let still = [];
-    while (Date.now() < deadline) {
-      still = Object.entries(state.ports).filter(([, p]) => listenerPids(p).length > 0);
-      if (!still.length) break;
+    let still = listening();
+    while (still.length && Date.now() < deadline) {
       await sleep(500);
+      still = listening();
     }
     if (still.length) {
-      const procs2 = listProcesses();
-      for (const rec of Object.values(state.pids)) if (rec) forceKillTree(rec, procs2);
+      kill(true);
       await sleep(1000);
-      still = Object.entries(state.ports).filter(([, p]) => listenerPids(p).length > 0);
+      still = listening();
     }
     report.portsStillListening = still.map(([k, p]) => ({ k, port: p, listeners: listenerPids(p) }));
+    if (report.refused.length) report.warnings.push(`refused to kill pid(s) ${report.refused.map((r) => `${r.pid} (${r.role}, ${r.action})`).join(", ")}: ownership cannot be proven; stop them by hand`);
     if (report.portsStillListening.length) report.warnings.push("some ports still have listeners we could not attribute to our recorded PIDs; nothing else was killed");
   }
-  endRepoFiles({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir, report });
-  for (const d of [L.stateDir, path.join(REPO, L.distDir)]) await removeOwnedDir(d, { repo: REPO, report });
+  endRepoFiles({ repo: REPO, registryDir: INSTANCES, slot, report });
+  const launchId = state?.launchId ?? readOwner(L.stateDir)?.launchId ?? null;
+  if (report.refused.length || report.portsStillListening?.length) report.warnings.push("instance directories kept because processes may still use them; run cleanup again after stopping them");
+  else for (const d of [path.join(REPO, L.distDir), L.stateDir]) await removeOwnedDir(d, { repo: REPO, launchId, report });
   if (state?.evidenceDir) {
     report.evidenceDir = state.evidenceDir;
     report.evidenceKept = fs.existsSync(state.evidenceDir);
@@ -416,14 +540,15 @@ async function cleanup({ quiet = false } = {}) {
 
 // ───────────────────────── prereq ─────────────────────────
 
-/** Can this checkout run an instance? --fix repairs the two known gaps (native sqlite binary, generated Prisma client). */
+/** Can this checkout run an instance? --fix repairs what `pnpm install --ignore-scripts` leaves out (native sqlite binaries, generated Prisma client). */
 async function prereq() {
   const fix = !!opt("fix", false);
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, ok, detail });
+  const toStderr = { stdio: ["ignore", 2, 2], windowsHide: true };
   add("node>=22", Number(process.versions.node.split(".")[0]) >= 22, process.version);
   const nm = path.join(REPO, "node_modules");
-  add("node_modules", fs.existsSync(path.join(nm, ".pnpm")), fs.existsSync(nm) ? "present" : "missing: pnpm install --frozen-lockfile (on a machine without Python: add --ignore-scripts, then prereq --fix)");
+  add("node_modules", fs.existsSync(path.join(nm, ".pnpm")), fs.existsSync(nm) ? "present" : "missing: pnpm install --frozen-lockfile --ignore-scripts, then prereq --fix");
   if (fs.existsSync(path.join(nm, ".pnpm"))) {
     const pnpmDir = path.join(nm, ".pnpm");
     const prebuild = fs.readdirSync(pnpmDir).filter((d) => d.startsWith("prebuild-install@")).map((d) => path.join(pnpmDir, d, "node_modules/prebuild-install/bin.js"))[0];
@@ -432,7 +557,8 @@ async function prereq() {
       const probe = () => spawnSync(process.execPath, ["-e", `const D=require(${JSON.stringify(dir)});new D(':memory:').close()`], { encoding: "utf8", windowsHide: true });
       let r = probe();
       if (r.status !== 0 && fix && prebuild) {
-        spawnSync(process.execPath, [prebuild], { cwd: dir, encoding: "utf8", windowsHide: true, stdio: "inherit" });
+        log(`fetching the prebuilt binary for ${d}…`);
+        spawnSync(process.execPath, [prebuild], { cwd: dir, ...toStderr });
         r = probe();
       }
       add(`native:${d}`, r.status === 0, r.status === 0 ? "loads" : `does not load${fix ? "" : " (run prereq --fix)"}: ${(r.stderr || "").split("\n")[0]}`);
@@ -440,7 +566,8 @@ async function prereq() {
   }
   const gen = path.join(REPO, "src/generated/prisma/client.ts");
   if (!fs.existsSync(gen) && fix && fs.existsSync(BIN.prisma)) {
-    spawnSync(process.execPath, [BIN.prisma, "generate"], { cwd: REPO, env: { ...process.env, DATABASE_URL: "file:./prisma/unused-by-generate.db" }, stdio: "inherit", windowsHide: true });
+    log("prisma generate (with a placeholder DATABASE_URL; generate never opens it)…");
+    spawnSync(process.execPath, [BIN.prisma, "generate"], { cwd: REPO, env: { ...process.env, DATABASE_URL: "file:./prisma/unused-by-generate.db" }, ...toStderr });
   }
   add("prisma-client", fs.existsSync(gen), fs.existsSync(gen) ? "generated" : "missing (run prereq --fix)");
   try {
@@ -470,6 +597,7 @@ async function main() {
       return;
     }
     case "sql":
+      if (!argv[1] || argv[1].startsWith("--")) fail('usage: sql "SELECT …" [--slot N]', {}, 2);
       return out(query(L, argv[1]));
     case "prereq":
       return prereq();
@@ -483,12 +611,11 @@ async function main() {
     case "status":
       return out(readState(L) ?? { slot, status: "absent" });
     default:
-      console.error("usage: oa-verify.mjs prereq [--fix]|launch|doctor|drive <journey>|sql \"SELECT …\"|status|cleanup [--slot N]");
-      process.exit(2);
+      fail(`unknown command ${JSON.stringify(cmd ?? "")}`, { usage: 'oa-verify.mjs prereq [--fix] | launch | doctor | drive <journey> [--headed] | sql "SELECT …" | status | cleanup | selftest  [--slot N]' }, 2);
   }
 }
 
 main().catch((e) => {
-  console.error(e.stack || e);
-  process.exit(1);
+  log(e.stack || e);
+  fail(String(e.message || e));
 });

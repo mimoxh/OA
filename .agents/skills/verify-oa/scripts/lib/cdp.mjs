@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { sleep } from "./proc.mjs";
+import { sleep, findProcess, listenersOwned, portFree } from "./proc.mjs";
 
 const isWin = process.platform === "win32";
 const isMac = process.platform === "darwin";
@@ -34,9 +34,17 @@ export function findBrowser() {
   return hit;
 }
 
-/** Start a private headless browser (own profile dir, own CDP port). Returns { pid, exe, close }. */
+export const REDACTED = "[redacted]";
+const CDP_TIMEOUT = 120_000;
+
+/**
+ * Start a private headless browser (own profile dir, own CDP port). Returns { pid, start, exe, version }.
+ * The port must be free before the start, and the CDP endpoint is accepted only when every listener on it belongs to
+ * the browser we spawned (verified by start fingerprint), so we never attach to someone else's browser.
+ */
 export async function launchBrowser({ port, profileDir, logFile, headless = true, width = 1440, height = 900 }) {
   const exe = findBrowser();
+  if (!(await portFree(port))) throw new Error(`CDP port ${port} is already in use; refusing to start or attach a browser there`);
   fs.mkdirSync(profileDir, { recursive: true });
   const log = fs.openSync(logFile, "a");
   const args = [
@@ -57,15 +65,91 @@ export async function launchBrowser({ port, profileDir, logFile, headless = true
   ];
   const child = spawn(exe, args, { stdio: ["ignore", log, log], detached: !isWin, windowsHide: true });
   child.unref();
+  let start = null;
+  for (let i = 0; i < 20 && !start; i++) {
+    start = findProcess(child.pid)?.start ?? null;
+    if (!start) await sleep(150);
+  }
+  const rec = { pid: child.pid, start, role: "browser" };
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/json/version`);
-      if (r.ok) return { pid: child.pid, exe, version: (await r.json()).Browser };
-    } catch {}
+      const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) });
+      if (r.ok) {
+        const version = (await r.json()).Browser;
+        const own = listenersOwned(port, rec);
+        if (!own.ok) {
+          const err = new Error(`CDP port ${port} answers, but its listener ${JSON.stringify(own.listeners)} is not our browser pid ${child.pid} (${own.why}); refusing to attach`);
+          err.rec = rec;
+          throw err;
+        }
+        return { ...rec, exe, version };
+      }
+    } catch (e) {
+      if (e.rec) throw e;
+    }
     await sleep(250);
   }
-  throw new Error(`browser did not open CDP port ${port} within 30s (see ${logFile})`);
+  const err = new Error(`browser did not open CDP port ${port} within 30s (see ${logFile})`);
+  err.rec = rec;
+  throw err;
+}
+
+/** One request/response channel on a CDP websocket, with a timeout per request and rejection of everything pending on close. */
+function channel(ws, label) {
+  const pending = new Map();
+  let n = 0;
+  let closed = null;
+  const failAll = (why) => {
+    closed = closed ?? why;
+    for (const [id, p] of pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(`${p.method}: ${why}`));
+      pending.delete(id);
+    }
+  };
+  ws.addEventListener("close", () => failAll(`CDP ${label} connection closed`));
+  ws.addEventListener("error", () => failAll(`CDP ${label} connection failed`));
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    const p = msg.id && pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message}`));
+    else p.resolve(msg.result);
+  });
+  return {
+    pending,
+    send(method, params = {}, timeoutMs = CDP_TIMEOUT) {
+      if (closed) return Promise.reject(new Error(`${method}: ${closed}`));
+      return new Promise((resolve, reject) => {
+        const id = ++n;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`${method}: no CDP response within ${timeoutMs}ms`));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, method, timer });
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (e) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(new Error(`${method}: ${e.message}`));
+        }
+      });
+    },
+  };
+}
+
+async function openWs(url, label) {
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`CDP ${label} websocket did not open within 15s`)), 15_000);
+    ws.onopen = () => (clearTimeout(t), resolve());
+    ws.onerror = () => (clearTimeout(t), reject(new Error(`CDP ${label} websocket failed`)));
+  });
+  return ws;
 }
 
 /**
@@ -126,8 +210,8 @@ export class Page {
     this.baseUrl = baseUrl;
     this.dir = evidenceDir;
     this.timeout = defaultTimeout;
-    this.id = 0;
-    this.pending = new Map();
+    this.rpc = channel(ws, "page");
+    this.pending = this.rpc.pending;
     this.listeners = new Set();
     this.inflight = new Map();
     this.shotN = 0;
@@ -136,29 +220,20 @@ export class Page {
     this.stepsFile = path.join(this.dir, "steps.jsonl");
     this.consoleFile = path.join(this.dir, "console.jsonl");
     this.networkFile = path.join(this.dir, "network.jsonl");
-    ws.onmessage = (ev) => {
+    ws.addEventListener("message", (ev) => {
       const msg = JSON.parse(String(ev.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject, method } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`${method}: ${msg.error.message}`));
-        else resolve(msg.result);
-      } else if (msg.method) {
+      if (msg.method && !msg.id) {
         this.#onEvent(msg);
         for (const l of this.listeners) l(msg);
       }
-    };
+    });
   }
 
   static async connect({ cdpPort, baseUrl, evidenceDir }) {
-    const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`, { signal: AbortSignal.timeout(10_000) })).json();
     let target = list.find((t) => t.type === "page");
-    if (!target) target = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT" })).json();
-    const ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve;
-      ws.onerror = () => reject(new Error("CDP websocket failed"));
-    });
+    if (!target) target = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT", signal: AbortSignal.timeout(10_000) })).json();
+    const ws = await openWs(target.webSocketDebuggerUrl, "page");
     const page = new Page({ ws, baseUrl, evidenceDir });
     await page.send("Page.enable");
     await page.send("Runtime.enable");
@@ -170,34 +245,17 @@ export class Page {
 
   /** A second user: fresh browser context (own cookies/storage) in the same browser, as a separate Page. */
   static async openIsolated({ cdpPort, baseUrl, evidenceDir }) {
-    const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).json();
-    const bws = new WebSocket(webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      bws.onopen = resolve;
-      bws.onerror = () => reject(new Error("CDP browser websocket failed"));
-    });
-    let n = 0;
-    const call = (method, params = {}) =>
-      new Promise((resolve, reject) => {
-        const id = ++n;
-        const onMsg = (ev) => {
-          const m = JSON.parse(String(ev.data));
-          if (m.id !== id) return;
-          bws.removeEventListener("message", onMsg);
-          if (m.error) reject(new Error(`${method}: ${m.error.message}`));
-          else resolve(m.result);
-        };
-        bws.addEventListener("message", onMsg);
-        bws.send(JSON.stringify({ id, method, params }));
-      });
-    const { browserContextId } = await call("Target.createBrowserContext", { disposeOnDetach: false });
-    const { targetId } = await call("Target.createTarget", { url: "about:blank", browserContextId });
-    bws.close();
-    const ws = new WebSocket(`ws://127.0.0.1:${cdpPort}/devtools/page/${targetId}`);
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve;
-      ws.onerror = () => reject(new Error("CDP page websocket failed"));
-    });
+    const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${cdpPort}/json/version`, { signal: AbortSignal.timeout(10_000) })).json();
+    const bws = await openWs(webSocketDebuggerUrl, "browser");
+    const b = channel(bws, "browser");
+    let targetId;
+    try {
+      const { browserContextId } = await b.send("Target.createBrowserContext", { disposeOnDetach: false }, 30_000);
+      ({ targetId } = await b.send("Target.createTarget", { url: "about:blank", browserContextId }, 30_000));
+    } finally {
+      bws.close();
+    }
+    const ws = await openWs(`ws://127.0.0.1:${cdpPort}/devtools/page/${targetId}`, "page");
     const page = new Page({ ws, baseUrl, evidenceDir });
     page.secondary = true;
     for (const d of ["Page.enable", "Runtime.enable", "Network.enable", "Log.enable"]) await page.send(d);
@@ -205,12 +263,8 @@ export class Page {
     return page;
   }
 
-  send(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const n = ++this.id;
-      this.pending.set(n, { resolve, reject, method });
-      this.ws.send(JSON.stringify({ id: n, method, params }));
-    });
+  send(method, params = {}, timeoutMs) {
+    return this.rpc.send(method, params, timeoutMs);
   }
 
   #append(file, obj) {
@@ -309,7 +363,8 @@ export class Page {
         const x = b.left + b.width / 2, y = b.top + b.height / 2;
         const top = document.elementFromPoint(x, y);
         const hit = !!top && (top === el || el.contains(top) || top.contains(el));
-        return { ok: true, x, y, hit, tag: el.tagName, text: (el.innerText || el.value || '').slice(0, 80) };
+        const secret = el.type === 'password' || /pass|secret|token|otp/i.test([el.getAttribute('name'), el.getAttribute('autocomplete'), el.id].join(' '));
+        return { ok: true, x, y, hit, tag: el.tagName, text: secret ? (el.value ? '[redacted]' : '') : (el.innerText || el.value || '').slice(0, 80) };
       })()`);
       if (r.ok && (!hittable || r.hit)) return r;
       last = r.ok ? "covered by another element" : r.why;
@@ -379,10 +434,19 @@ export class Page {
     this.step("press", { key, modifiers });
   }
 
-  /** Types into the focused element like an IME commit (fires beforeinput/input). */
-  async type(text) {
+  /** Is the focused element (or the element at loc) a password-like field? Its text is never written to the steps log. */
+  async isSecretField(loc) {
+    const target = loc ? `${FIND_FN}(${JSON.stringify(loc)})` : "document.activeElement";
+    return this.eval(`(() => { const el = ${target}; if (!el) return false;
+      const attrs = [el.getAttribute('type'), el.getAttribute('name'), el.getAttribute('autocomplete'), el.id].join(' ');
+      return el.type === 'password' || /pass|secret|token|otp/i.test(attrs); })()`);
+  }
+
+  /** Types into the focused element like an IME commit (fires beforeinput/input). Password fields are logged redacted. */
+  async type(text, { secret } = {}) {
+    const hide = secret ?? (await this.isSecretField());
     await this.send("Input.insertText", { text });
-    this.step("type", { text });
+    this.step("type", { text: hide ? REDACTED : text });
   }
 
   async selectAll() {
@@ -392,14 +456,16 @@ export class Page {
   }
 
   /** Click the field, replace its content with text, then check the value took. */
-  async fill(loc, text) {
+  async fill(loc, text, { secret } = {}) {
+    const hide = secret ?? (await this.isSecretField(loc));
     await this.click(loc);
     await this.selectAll();
     await this.press("Backspace");
-    if (text) await this.type(text);
+    if (text) await this.type(text, { secret: hide });
     const v = await this.eval(`(() => { const el = ${FIND_FN}(${JSON.stringify(loc)}); return el ? (el.value ?? el.innerText) : null; })()`);
-    if (v !== null && v.trim() !== text.trim()) throw new Error(`fill "${loc}": value is ${JSON.stringify(v)}, expected ${JSON.stringify(text)}`);
-    this.step("fill", { loc, text });
+    if (v !== null && v.trim() !== text.trim())
+      throw new Error(`fill "${loc}": value is ${hide ? `${REDACTED} (${v.length} chars)` : JSON.stringify(v)}, expected ${hide ? `${REDACTED} (${text.length} chars)` : JSON.stringify(text)}`);
+    this.step("fill", { loc, text: hide ? REDACTED : text });
   }
 
   /** Native <select>: focus it and step with arrow keys until the wanted option is selected (keyboard path, fires change). */
@@ -443,7 +509,7 @@ export class Page {
   async close() {
     if (!this.secondary) {
       try {
-        await this.send("Browser.close");
+        await this.send("Browser.close", {}, 5000);
       } catch {}
     }
     try {

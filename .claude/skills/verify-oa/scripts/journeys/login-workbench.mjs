@@ -1,10 +1,22 @@
 // Journey: 登录 / 工作台 — anonymous deep link is bounced to /login?next=…, a wrong password is refused,
 // the right one lands back on the deep link with an HttpOnly session cookie, and the rail reaches 工作台 (/work).
-/** Page expression: the module entry links on 工作台. */
-export const WORKBENCH_APPS_EXPR = `[...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => /^\\/(oa|pms|crm|erp|finance|wms|tms|docs)(\\/|$)/.test(h))`;
+/** Page expression: the links inside 工作台's 「工作空间应用」 section only (src/app/(app)/work/page.tsx). */
+export const WORKBENCH_APPS_EXPR = `(() => {
+  const h = [...document.querySelectorAll('h2')].find((el) => el.textContent.trim() === '工作空间应用');
+  const section = h && h.closest('section');
+  if (!section) return { section: false, hrefs: [] };
+  return { section: true, hrefs: [...section.querySelectorAll('a[href]')].map((a) => a.getAttribute('href')) };
+})()`;
 
-export function workbenchAppsCheck(hrefs) {
-  return { ok: Array.isArray(hrefs) && hrefs.length >= 5, msg: `工作台 lists module entries (${hrefs?.length} links)` };
+/** The app tiles admin@demo.com must see: 云文档 plus each module's metric link (metrics in work/page.tsx). */
+export const EXPECTED_APPS = ["/docs", "/oa/approvals", "/pms", "/crm/customers", "/erp", "/finance/invoices", "/wms/inventory", "/tms/orders"];
+
+export function workbenchAppsCheck(found) {
+  if (!found?.section) return { ok: false, msg: "工作台 has no 「工作空间应用」 section" };
+  const missing = EXPECTED_APPS.filter((h) => !found.hrefs.includes(h));
+  const modules = [...new Set(found.hrefs.map((h) => h.split(/[/?#]/)[1]).filter(Boolean))];
+  const ok = missing.length === 0 && modules.length >= EXPECTED_APPS.length;
+  return { ok, missing, modules, msg: `「工作空间应用」 links ${modules.length} distinct modules (${modules.join(", ")})${missing.length ? `; missing ${missing.join(", ")}` : ""}` };
 }
 
 export default async function ({ page, sql, save, fact, assert }) {
@@ -17,7 +29,7 @@ export default async function ({ page, sql, save, fact, assert }) {
 
   // wrong password: inline error, no session cookie
   await page.fill("css=input[name=email]", "admin@demo.com");
-  await page.fill("css=input[name=password]", "wrong-password");
+  await page.fill("css=input[name=password]", "wrong-password", { secret: true });
   await page.click("css=form button[type=submit]");
   await page.waitForText("邮箱或密码错误", { timeout: 30_000 });
   await page.shot("login-wrong-password");
@@ -25,7 +37,7 @@ export default async function ({ page, sql, save, fact, assert }) {
   assert(cookieName === null, "still anonymous after a wrong password (/api/realtime-token → 401)");
 
   // right password: back to the deep link
-  await page.fill("css=input[name=password]", "123456");
+  await page.fill("css=input[name=password]", "123456", { secret: true });
   await page.click("css=form button[type=submit]");
   await page.waitForUrl(/\/oa\/approvals$/, { timeout: 120_000 });
   await page.shot("after-login-deeplink");
