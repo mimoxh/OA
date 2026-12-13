@@ -27,7 +27,7 @@ import { stageTaskDraftMedia } from "@/lib/pms/task-staged-upload-client";
 import { UPLOAD_MAX_BYTES } from "@/lib/docs/upload-formats";
 import { customModelSchema, deleteSnapshotById, listCustomModels, loadOrcaCatalogSettings, upsertCustomModel } from "@/lib/im/orca-catalog-sync";
 import { loadAuditListForViewer } from "@/lib/audit-view";
-import { botRenameAuditDetail, HIDDEN_ORCA_BOT_NAME, ORCA_BOT_RENAME_AUDIT, redactAuditDetailsForViewer } from "@/lib/orca/bot-identity";
+import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "@/lib/orca/bot-identity";
 import { executeBotSetModel, readBotModelEffort } from "../../scripts/orca/oa-orca-bridge.mjs";
 import { syncActorRole } from "./actor-role";
 
@@ -720,8 +720,8 @@ describe("R3-1 设置页 Orca 模型目录 DTO：存量敏感自定义模型 / �
   });
 });
 
-describe("R3-3 私有 Bot 的历史名称在通用审计详情里：无权查看者（含 Bot 删除后的所有人）投影彻底脱敏、q 搜 0 命中，输出与搜索共用同一投影", () => {
-  it("存活隐藏 Bot 与已删除 Bot 的当前名、虚拟用户名、更名前旧名都经同一文本通道替换为占位", async () => {
+describe("R3-3 私有 Bot 的历史名称在通用审计详情里（v5 #4 整条过滤）：无权查看者（含 Bot 删除后的所有人）整条看不到、q 搜 0 命中", () => {
+  it("提到存活隐藏 Bot 与已删除 Bot 的当前名、虚拟用户名、更名前旧名或 Bot id 的行整条不可见", async () => {
     const name = `R3Vanish${suffix}`;
     const oldName = `R3OldName${suffix}`;
     const base = await db.orcaBot.findUniqueOrThrow({ where: { id: DEV } });
@@ -740,34 +740,16 @@ describe("R3-3 私有 Bot 的历史名称在通用审计详情里：无权查看
       webhook: await mk("webhook_connector", "r3-wc", `转发到 Orca · ${name}`),
       glued: await mk("project", ids.project, `ab${bot.id}cd-${suffix}`),
     };
-    const expected: Record<keyof typeof generic, string> = {
-      project: `例行巡检：${HIDDEN_ORCA_BOT_NAME} 与 ${HIDDEN_ORCA_BOT_NAME} 均已完成交接`,
-      run: `Bot ${HIDDEN_ORCA_BOT_NAME} 回报研发进度（${HIDDEN_ORCA_BOT_NAME} 旧会话已归档）`,
-      title: `将标题改为「交给 ${HIDDEN_ORCA_BOT_NAME} 的需求」`,
-      webhook: `转发到 ${HIDDEN_ORCA_BOT_NAME}`,
-      glued: `abcd-${suffix}`,
-    };
     const genericIds = new Set(Object.values(generic).map((r) => r.id));
     const u4 = () => actorOf("U4", ADMIN_PERMS);
 
     const assertRedacted = async (label: string, viewer: OrcaActor) => {
       const list = await loadAuditListForViewer(db, viewer, { page: 1, pageSize: 500 });
-      const mine = list.rows.filter((r) => genericIds.has(r.id));
-      assert.equal(mine.length, genericIds.size, `${label}：通用行照常可见`);
-      for (const [key, row] of Object.entries(generic) as [keyof typeof generic, { id: string }][]) {
-        assert.equal(mine.find((r) => r.id === row.id)?.detail, expected[key], `${label}：${key} 通用详情脱敏`);
-      }
-      const json = JSON.stringify(mine.map((r) => [r.detail, r.entityId]));
-      for (const secret of [name, oldName, bot.id, vu.userId]) assert.equal(json.toLowerCase().includes(secret.toLowerCase()), false, `${label}：不得泄露 ${secret}`);
-      for (const q of [name, oldName, oldName.toLowerCase(), `Orca · ${name}`, bot.id]) {
+      assert.deepEqual(list.rows.filter((r) => genericIds.has(r.id)).map((r) => r.id), [], `${label}：涉及该 Bot 的行整条不可见`);
+      for (const q of [name, oldName, oldName.toLowerCase(), `Orca · ${name}`, bot.id, "巡检", `cd-${suffix}`]) {
         const hit = await loadAuditListForViewer(db, viewer, { q, page: 1, pageSize: 50 });
         assert.equal(hit.rows.filter((r) => genericIds.has(r.id)).length, 0, `${label}：q=${q} 0 命中`);
       }
-      // 搜索与输出同一投影：按占位文字、按抹除 id 后相邻拼出的文字都能命中对应行
-      const byPlaceholder = await loadAuditListForViewer(db, viewer, { q: `巡检：${HIDDEN_ORCA_BOT_NAME} 与`, page: 1, pageSize: 50 });
-      assert.deepEqual(byPlaceholder.rows.map((r) => r.id), [generic.project.id], `${label}：脱敏后的展示文字可被搜到`);
-      const glued = await loadAuditListForViewer(db, viewer, { q: `abcd-${suffix}`, page: 1, pageSize: 50 });
-      assert.deepEqual(glued.rows.map((r) => r.id), [generic.glued.id], `${label}：抹除裸 id 后的展示文字可被搜到`);
     };
 
     await assertRedacted("删除前 · 无授权超管", u4());
@@ -779,11 +761,5 @@ describe("R3-3 私有 Bot 的历史名称在通用审计详情里：无权查看
     assert.ok(await db.user.findUnique({ where: { id: vu.userId } }), "fixture：虚拟用户账号仍在，Bot 行已删除");
     await assertRedacted("删除后 · 无授权超管", u4());
     await assertRedacted("删除后 · 原所有者（已无人可证明有权）", u1());
-  });
-
-  it("通用通道不在已写入的占位文字内部二次替换：名为 Orca / Bot 的隐藏 Bot 也不会把「Orca Bot」改坏", async () => {
-    const ctx = { hidden: [], names: ["Orca", "Bot"], visibleBots: [] };
-    const [row] = await redactAuditDetailsForViewer(db, u1(), [{ id: "r3-x", entityType: "project", entityId: "p", detail: "交给 Orca Bot 处理；Bot 已回复，Orca 会话已归档" }], ctx);
-    assert.equal(row.detail, "交给 Orca Bot 处理；Orca Bot 已回复，Orca 会话已归档");
   });
 });

@@ -18,7 +18,8 @@ import { claimOrcaCommands, encryptWakeWebhookUrl } from "@/lib/orca/commands";
 import { completeBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID, redactAuditDetailsForViewer } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_ASSIGNEE_ID } from "@/lib/orca/bot-identity";
+import { loadAuditListForViewer } from "@/lib/audit-view";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import { queryRows } from "@/lib/base/server/service";
 import type { BaseContext } from "@/lib/base/server/source";
@@ -785,7 +786,7 @@ describe("隐私：无权查看者零泄露", () => {
     }
   });
 
-  it("24. 审计脱敏：U4 看不到 Bot 名（占位替代），U1 可见", async () => {
+  it("24. 审计整条过滤（v5 #4）：U4 的审计列表里没有涉及该 Bot 的记录，U1 可见原文", async () => {
     const task = await createTaskIn(ids.project, ids.U1);
     await updateTask(u1(), task.id, { assigneeId: VU1 });
     const botRow = await db.orcaBot.findUniqueOrThrow({ where: { id: B1 } });
@@ -793,12 +794,12 @@ describe("隐私：无权查看者零泄露", () => {
       where: { entityType: { in: ["orca_task_run", "orca_bot", "task"] }, entityId: { in: [task.id, B1] } },
     });
     assert.ok(rows.length > 0);
-    const redactedU4 = await redactAuditDetailsForViewer(db, { id: ids.U4 }, rows);
-    for (const r of redactedU4) {
+    const rowIds = new Set(rows.map((r) => r.id));
+    const listed = async (userId: string) => (await loadAuditListForViewer(db, { id: userId }, { page: 1, pageSize: 1000 })).rows.filter((r) => rowIds.has(r.id));
+    for (const r of await listed(ids.U4)) {
       assert.ok(!(r.detail ?? "").includes(botRow.name), `U4 审计不得含 Bot 名: ${r.detail}`);
     }
-    const redactedU1 = await redactAuditDetailsForViewer(db, { id: ids.U1 }, rows);
-    assert.ok(redactedU1.some((r) => (r.detail ?? "").includes(botRow.name)), "U1 应看到 Bot 名");
+    assert.ok((await listed(ids.U1)).some((r) => (r.detail ?? "").includes(botRow.name)), "U1 应看到 Bot 名");
   });
 });
 

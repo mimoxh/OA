@@ -27,7 +27,7 @@ import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/l
 import { describeTakeoverOutcome } from "@/lib/orca/task-takeover-shared";
 import { buildBridgeTaskContext, streamBridgeTaskAttachment } from "@/lib/orca/task-loop";
 import { loadAuditListForViewer } from "@/lib/audit-view";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, TASK_ASSIGNEE_AUDIT, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
+import { TASK_ASSIGNEE_AUDIT, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
 import { hashInboundToken } from "@/lib/im/webhook-crypto";
 import { TaskAttachmentError } from "@/lib/pms/task-attachments";
 import { attachStagedTaskMedia, finalizeStagedTaskMedia, stageTaskUpload } from "@/lib/pms/task-staged-media";
@@ -552,9 +552,12 @@ describe("R2-4 审计：旧格式私有 Bot 行、操作人分面与已删除 Bo
       const q = await loadAuditListForViewer(db, actor, { q: "R2GammaBot", page: 1, pageSize: 50 });
       assert.equal(q.rows.some((r) => legacyIds.has(r.id)), false, `${label}：搜索不命中旧格式行`);
     }
-    // 项目级 Bot 团队配置与越权拦截仍可见
-    const shared = await db.auditLog.create({ data: { entityType: "orca_project_bot", entityId: ids.project, action: "update_bots", detail: "更新项目「R2 项目 main」（RT）专职 Bot 团队：R2AlphaBot(主责)", userId: ids.U1 } });
+    // 项目级 Bot 团队配置不是单个私有 Bot 的专属动作：不点名私有 Bot 时人人可见；点名了查看者无权的 Bot 则按 v5 #4 整条不可见
+    const shared = await db.auditLog.create({ data: { entityType: "orca_project_bot", entityId: ids.project, action: "update_bots", detail: "更新项目「R2 项目 main」（RT）专职 Bot 团队：无", userId: ids.U1 } });
     assert.ok((await loadAuditListForViewer(db, u4(), { page: 1, pageSize: 200 })).rows.some((r) => r.id === shared.id), "update_bots 不是单个私有 Bot 的专属动作");
+    const named = await db.auditLog.create({ data: { entityType: "orca_project_bot", entityId: ids.project, action: "update_bots", detail: "更新项目「R2 项目 main」（RT）专职 Bot 团队：R2AlphaBot(主责)", userId: ids.U1 } });
+    assert.equal((await loadAuditListForViewer(db, u4(), { page: 1, pageSize: 200 })).rows.some((r) => r.id === named.id), false, "点名私有 Bot 的行对无权者整条不可见");
+    assert.ok((await loadAuditListForViewer(db, u1(), { page: 1, pageSize: 200 })).rows.some((r) => r.id === named.id), "所有者可见");
   });
 
   it("操作人分面只认查看者可见的审计行：只在私有 Bot 专属行出现的操作人不进超管的候选", async () => {
@@ -568,7 +571,7 @@ describe("R2-4 审计：旧格式私有 Bot 行、操作人分面与已删除 Bo
     assert.equal(owner.operators.some((o) => o.id === ids.U7), true, "Bot 所有者能看到对应行，操作人照常出现");
   });
 
-  it("私有 Bot 删除后：通用详情里的 Bot id / 虚拟用户 id / 名称与指派动态、操作人仍对无权超管彻底脱敏，q 搜 0 命中", async () => {
+  it("私有 Bot 删除后：带 Bot id / 虚拟用户 id / 名称的通用行、指派动态与 Bot 作为操作人的行对无权超管整条不可见（v5 #4），q 搜 0 命中", async () => {
     const name = `R2Vanish${suffix}`;
     const base = await db.orcaBot.findUniqueOrThrow({ where: { id: B3 } });
     const bot = await db.orcaBot.create({
@@ -588,11 +591,8 @@ describe("R2-4 审计：旧格式私有 Bot 行、操作人分面与已删除 Bo
       const list = await loadAuditListForViewer(db, u4(), { page: 1, pageSize: 500 });
       const json = JSON.stringify(list.rows.map((r) => ({ detail: r.detail, entityId: r.entityId, userId: r.userId, user: r.user })));
       for (const secret of [bot.id, vu.userId, name]) assert.equal(json.includes(secret), false, `${label}：不得泄露 ${secret === name ? "Bot 名" : "id"}`);
-      assert.equal(list.rows.find((r) => r.id === assign.id)?.detail, `将任务指派给 ${HIDDEN_ORCA_BOT_NAME}`, `${label}：指派动态脱敏`);
-      assert.match(list.rows.find((r) => r.id === generic.id)?.detail ?? "", new RegExp(`^通用拒绝 audit-- Bot「${HIDDEN_ORCA_BOT_NAME}」$`), `${label}：通用行抹除裸 id 与名称槽位`);
-      const op = list.rows.find((r) => r.id === byBot.id);
-      assert.equal(op?.user?.name, HIDDEN_ORCA_BOT_NAME, `${label}：操作人显示通用占位`);
-      assert.equal(op?.userId, HIDDEN_ORCA_ASSIGNEE_ID, `${label}：操作人 id 换成占位`);
+      // v5 #4 整条过滤：指派动态、带 Bot 身份的通用行、Bot 作为操作人的行都整条不可见
+      for (const row of [assign, generic, byBot]) assert.equal(list.rows.some((r) => r.id === row.id), false, `${label}：${row.entityType}/${row.action} 整条不可见`);
       for (const q of [bot.id, vu.userId, name]) {
         const hit = await loadAuditListForViewer(db, u4(), { q, page: 1, pageSize: 20 });
         assert.equal(hit.total, 0, `${label}：q=${q === name ? "Bot 名" : "id"} 0 命中`);
@@ -607,7 +607,7 @@ describe("R2-4 审计：旧格式私有 Bot 行、操作人分面与已删除 Bo
     assert.ok(await db.user.findUnique({ where: { id: vu.userId } }), "fixture：虚拟用户账号仍在");
     await check("删除后");
     const ownerAfter = await loadAuditListForViewer(db, u1(), { page: 1, pageSize: 500 });
-    assert.equal(ownerAfter.rows.find((r) => r.id === assign.id)?.detail, `将任务指派给 ${HIDDEN_ORCA_BOT_NAME}`, "删除后已无人可证明有权：一律脱敏");
+    assert.equal(ownerAfter.rows.some((r) => r.id === assign.id), false, "删除后已无人可证明有权：整条不可见");
   });
 });
 

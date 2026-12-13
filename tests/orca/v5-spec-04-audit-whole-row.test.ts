@@ -92,7 +92,7 @@ describe("#4 所有者与被授权人：完整记录", () => {
 
 describe("#4 非所有者、非被授权人（含超管）：整条不可见", () => {
   for (const [label, viewer] of [["超管", () => superAdmin], ["项目管理者", () => projectManager], ["普通成员", () => member]] as const) {
-    it(`${label}的审计列表不包含任何涉及该私有 Bot 的记录（整条不返回，而不是遮挡名字）`, { todo: "#4 审计整条过滤" }, async () => {
+    it(`${label}的审计列表不包含任何涉及该私有 Bot 的记录（整条不返回，而不是遮挡名字）`, async () => {
       const botRows = new Set(await ownerBotRowIds());
       assert.ok(botRows.size > 0, "所有者视角应有涉及该 Bot 的记录");
       const { rows } = await auditOf(viewer());

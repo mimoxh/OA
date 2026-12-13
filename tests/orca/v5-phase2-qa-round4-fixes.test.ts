@@ -22,7 +22,7 @@ import { getEnabledAppKeys } from "@/lib/apps-store";
 import { TaskAttachmentError } from "@/lib/pms/task-attachments";
 import { attachStagedTaskMedia, stageTaskUpload } from "@/lib/pms/task-staged-media";
 import { loadAuditListForViewer } from "@/lib/audit-view";
-import { botRenameAuditDetail, HIDDEN_ORCA_BOT_NAME, ORCA_BOT_RENAME_AUDIT } from "@/lib/orca/bot-identity";
+import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "@/lib/orca/bot-identity";
 import { syncActorRole } from "./actor-role";
 
 const suffix = Math.random().toString(36).slice(2, 8);
@@ -191,7 +191,7 @@ after(async () => {
   if (attachmentDir) fs.rmSync(attachmentDir, { recursive: true, force: true });
 });
 
-describe("R4-M3 审计自由文本：URL 路径里的旧名、紧贴中文的单字旧名、携带已删除 Bot id 的同名详情对所有查看者 0 泄露，可见同名 Bot 的对照行原样保留", () => {
+describe("R4-M3 审计自由文本（v5 #4 整条过滤）：提到已删除 / 隐藏 Bot（含 URL 里的旧名、对象 id / 操作人 / 详情 id 归属）的行整条不可见，可见同名 Bot 的对照行原样保留", () => {
   const pathOld = `R4PathOld${suffix}`;
   const twin = `R4Twin${suffix}`;
   const u2 = () => actorOf("U2");
@@ -205,69 +205,39 @@ describe("R4-M3 审计自由文本：URL 路径里的旧名、紧贴中文的单
     return { id: bot.id, name, virtualUserId: vu.userId };
   }
   const mk = (entityType: string, entityId: string, detail: string, action = "updated", userId = ids.U1) => db.auditLog.create({ data: { entityType, entityId, action, detail, userId } });
-  /** 指定查看者的审计列表里这些行的展示详情（行 id → detail）与对象 id（行 id → entityId） */
-  async function listedRows(viewer: OrcaActor, rowIds: readonly string[]) {
+  /** 指定查看者的审计列表里这些行中可见的那部分（行 id → detail） */
+  async function listed(viewer: OrcaActor, rowIds: readonly string[]) {
     const list = await loadAuditListForViewer(db, viewer, { page: 1, pageSize: 500 });
-    const mine = list.rows.filter((r) => rowIds.includes(r.id));
-    assert.equal(mine.length, rowIds.length, "通用行照常可见");
-    return { details: new Map(mine.map((r) => [r.id, r.detail])), entityIds: new Map(mine.map((r) => [r.id, r.entityId])) };
+    return new Map(list.rows.filter((r) => rowIds.includes(r.id)).map((r) => [r.id, r.detail]));
   }
-  const listed = async (viewer: OrcaActor, rowIds: readonly string[]) => (await listedRows(viewer, rowIds)).details;
-  /** q 搜索命中的这些行（列表服务真实接线，按脱敏后的详情匹配） */
   async function searched(viewer: OrcaActor, q: string, rowIds: readonly string[]) {
     const hit = await loadAuditListForViewer(db, viewer, { q, page: 1, pageSize: 200 });
     return hit.rows.filter((r) => rowIds.includes(r.id)).map((r) => r.id).sort();
   }
 
-  it("已删除隐藏 Bot：URL 路径 / query / fragment / 主机里的历史名与紧贴中文的单字旧名对查看者（含原所有者、无授权超管）全部脱敏，q 搜 0 命中且按展示文字可搜到", async () => {
+  it("已删除隐藏 Bot：URL 路径 / query / 主机里的历史名、独立成词的单字旧名所在行对所有查看者（含原所有者）整条不可见，q 搜 0 命中", async () => {
     const ghost = await mkBot("U2", `R4Ghost${suffix}`);
     const mist = await mkBot("U2", `R4Mist${suffix}`);
-    // Bridge 同步发现的更名留痕：URL 里出现的是 ghost 的旧名，「岚」是 mist 的单字旧名
     await db.auditLog.create({ data: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: ghost.id, action: "rename", detail: botRenameAuditDetail(pathOld, ghost.name) } });
     await db.auditLog.create({ data: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: mist.id, action: "rename", detail: botRenameAuditDetail("岚", mist.name) } });
     const rows = {
-      urlPath: await mk("webhook_connector", "r4-wc", `回调地址 https://hooks.example.test/orca/${pathOld}/notify?bot=${pathOld.toLowerCase()}#${pathOld} 已更新`),
+      urlPath: await mk("webhook_connector", "r4-wc", `回调地址 https://hooks.example.test/orca/${pathOld}/notify?bot=${pathOld.toLowerCase()} 已更新`),
       urlHost: await mk("project", ids.project, `镜像 http://${pathOld.toLowerCase()}.example.test/x 已下线`),
-      urlEncoded: await mk("project", ids.project, "下载 https://hooks.example.test/bots/%E5%B2%9A/notify?who=%e5%b2%9a&x=1 完成"),
-      urlEscaped: await mk("project", ids.project, `检索 https://hooks.example.test/search?q=old%20${pathOld}%2Fnotify 无结果`),
-      cjk: await mk("project", ids.project, "由岚完成部署，岚已确认；交给岚复核"),
-      cjkOrca: await mk("orca_task_run", ids.project, "Orca · 岚回报进度"),
+      single: await mk("project", ids.project, "交给 岚 复核"),
     };
-    const expected: Record<keyof typeof rows, string> = {
-      urlPath: `回调地址 https://hooks.example.test/orca/${HIDDEN_ORCA_BOT_NAME}/notify?bot=${HIDDEN_ORCA_BOT_NAME}#${HIDDEN_ORCA_BOT_NAME} 已更新`,
-      urlHost: `镜像 http://${HIDDEN_ORCA_BOT_NAME}.example.test/x 已下线`,
-      urlEncoded: `下载 https://hooks.example.test/bots/${HIDDEN_ORCA_BOT_NAME}/notify?who=${HIDDEN_ORCA_BOT_NAME}&x=1 完成`,
-      urlEscaped: `检索 https://hooks.example.test/search?q=old%20${HIDDEN_ORCA_BOT_NAME}%2Fnotify 无结果`,
-      cjk: `由${HIDDEN_ORCA_BOT_NAME}完成部署，${HIDDEN_ORCA_BOT_NAME}已确认；交给${HIDDEN_ORCA_BOT_NAME}复核`,
-      cjkOrca: `${HIDDEN_ORCA_BOT_NAME}回报进度`,
-    };
-    const rowIds = Object.values(rows).map((r) => r.id);
-
-    // 存活隐藏 Bot：URL 路径里的旧名（含 %XX 编码形态）同样不外露（URL 不再整体跳过）
-    const live = await listed(u1(), rowIds);
-    assert.equal(live.get(rows.urlPath.id), expected.urlPath, "存活隐藏 Bot 的 URL 旧名脱敏");
-    assert.equal(live.get(rows.urlEncoded.id), expected.urlEncoded, "存活隐藏 Bot 的 URL 编码旧名脱敏");
+    const plain = await mk("project", ids.project, `山岚开发环境 ${suffix} 已就绪`);
+    const rowIds = [...Object.values(rows), plain].map((r) => r.id);
+    assert.deepEqual([...(await listed(u1(), rowIds)).keys()], [plain.id], "存活隐藏 Bot：提到其旧名的行整条不可见");
 
     await db.orcaBot.delete({ where: { id: ghost.id } });
     await db.orcaBot.delete({ where: { id: mist.id } });
-    assert.ok(await db.user.findUnique({ where: { id: mist.virtualUserId } }), "fixture：虚拟用户账号仍在，Bot 行已删除");
-
     for (const [label, viewer] of [["查看者 U1", u1()], ["原所有者 U2（删除后已无人可证明有权）", u2()], ["无授权超管 U4", u4()]] as const) {
-      const shown = await listed(viewer, rowIds);
-      for (const key of Object.keys(rows) as (keyof typeof rows)[]) assert.equal(shown.get(rows[key].id), expected[key], `${label}：${key} 列表脱敏`);
-      const json = JSON.stringify([...shown.values()]).toLowerCase();
-      for (const secret of [pathOld, "岚", ghost.name, mist.name]) assert.equal(json.includes(secret.toLowerCase()), false, `${label}：列表不得出现「${secret}」`);
-      for (const q of [pathOld, pathOld.toLowerCase(), `/orca/${pathOld}/notify`, `${pathOld.toLowerCase()}.example.test`, "%E5%B2%9A", "%e5%b2%9a", "岚", "由岚完成", "岚已确认", "Orca · 岚"]) {
-        assert.deepEqual(await searched(viewer, q, rowIds), [], `${label}：q=${q} 0 命中`);
-      }
-      // 列表与搜索同一投影：按展示出来的占位文字可以搜到对应行
-      assert.deepEqual(await searched(viewer, `/orca/${HIDDEN_ORCA_BOT_NAME}/notify`, rowIds), [rows.urlPath.id], `${label}：按 URL 展示文字命中`);
-      assert.deepEqual(await searched(viewer, `/bots/${HIDDEN_ORCA_BOT_NAME}/notify`, rowIds), [rows.urlEncoded.id], `${label}：按编码 URL 的展示文字命中`);
-      assert.deepEqual(await searched(viewer, `由${HIDDEN_ORCA_BOT_NAME}完成部署`, rowIds), [rows.cjk.id], `${label}：按中文邻接展示文字命中`);
+      assert.deepEqual([...(await listed(viewer, rowIds)).keys()], [plain.id], `${label}：只剩不涉及 Bot 的行（单字旧名紧贴文字的普通词不算涉及）`);
+      for (const q of [pathOld, pathOld.toLowerCase(), `/orca/${pathOld}/notify`, "岚 复核"]) assert.deepEqual(await searched(viewer, q, rowIds), [], `${label}：q=${q} 0 命中`);
     }
   });
 
-  it("归属已删除隐藏 Bot（详情里的 Bot id / 虚拟用户 id、对象 id 或操作人是其虚拟用户）的同名详情：即便查看者另有一只同名可见 Bot 也强制脱敏、q 搜 0 命中；归属可见同名 Bot 的对照行原样保留且 q 正常命中", async () => {
+  it("归属已删除隐藏 Bot（详情里的 Bot id / 虚拟用户 id、对象 id 或操作人是其虚拟用户）的行：即便查看者另有一只同名可见 Bot 也整条不可见；归属可见同名 Bot 的对照行原样保留且 q 正常命中", async () => {
     const hidden = await mkBot("U2", twin);
     const visible = await mkBot("U1", twin);
     const rows = {
@@ -283,75 +253,45 @@ describe("R4-M3 审计自由文本：URL 路径里的旧名、紧贴中文的单
       plain: await mk("project", ids.project, `周报提到 ${twin}`),
     };
     const rowIds = Object.values(rows).map((r) => r.id);
-    const hiddenRows = [rows.hiddenById, rows.hiddenByVu, rows.hiddenByEntityOrca, rows.hiddenByEntity, rows.hiddenByOperator];
     const controlRows = [rows.visibleById, rows.visibleByEntityOrca, rows.visibleByEntity, rows.visibleByOperator, rows.plain];
-    const redacted = {
-      byId: `Bot （${HIDDEN_ORCA_BOT_NAME}）完成交接，${HIDDEN_ORCA_BOT_NAME} 已归档`,
-      byVu: `运行 audit- 由 ${HIDDEN_ORCA_BOT_NAME} 接手`,
-      model: `切换 ${HIDDEN_ORCA_BOT_NAME} 的模型为 gpt-6.2-sol`,
-      forward: `转发到 ${HIDDEN_ORCA_BOT_NAME}`,
-      report: `${HIDDEN_ORCA_BOT_NAME} 已提交周报`,
-    };
 
     await db.orcaBot.delete({ where: { id: hidden.id } });
-    const { details: shown, entityIds } = await listedRows(u1(), rowIds);
-    assert.equal(shown.get(rows.hiddenById.id), redacted.byId, "详情里带已删除 Bot id：裸 id 抹除且同名强制脱敏");
-    assert.equal(shown.get(rows.hiddenByVu.id), redacted.byVu, "详情里带已删除 Bot 的虚拟用户 id：同样强制脱敏");
-    assert.equal(shown.get(rows.hiddenByEntityOrca.id), redacted.model, "对象 id 是已删除 Bot（orca_* 行）：强制脱敏");
-    assert.equal(shown.get(rows.hiddenByEntity.id), redacted.forward, "对象 id 是已删除 Bot（通用行）：强制脱敏");
-    assert.equal(shown.get(rows.hiddenByOperator.id), redacted.report, "操作人是已删除 Bot 的虚拟用户：强制脱敏");
-    for (const r of controlRows) assert.equal(shown.get(r.id), r.detail, "归属可见同名 Bot（及不带任何 Bot id）的对照行原样保留");
-    const exposed = JSON.stringify([...shown.values(), ...entityIds.values()]);
-    assert.equal(exposed.includes(hidden.id) || exposed.includes(hidden.virtualUserId), false, "详情与对象 id 都不外露已删除 Bot 的 id");
-    for (const r of [rows.hiddenByEntityOrca, rows.hiddenByEntity]) assert.equal(entityIds.get(r.id), "", "对象 id 是已删除 Bot：裸 id 抹除");
-    for (const r of [rows.visibleByEntityOrca, rows.visibleByEntity]) assert.equal(entityIds.get(r.id), visible.id, "可见 Bot 的对象 id 照常");
-
-    assert.deepEqual(await searched(u1(), twin, rowIds), controlRows.map((r) => r.id).sort(), "q=同名：只命中可见同名 Bot 的对照行，隐藏行 0 命中");
+    const shown = await listed(u1(), rowIds);
+    assert.deepEqual([...shown.keys()].sort(), controlRows.map((r) => r.id).sort(), "归属已删除 Bot 的行整条不可见");
+    for (const r of controlRows) assert.equal(shown.get(r.id), r.detail, "对照行原样保留");
+    assert.deepEqual(await searched(u1(), twin, rowIds), controlRows.map((r) => r.id).sort(), "q=同名：只命中可见同名 Bot 的对照行");
     assert.deepEqual(await searched(u1(), twin.toLowerCase(), rowIds), controlRows.map((r) => r.id).sort(), "不分大小写");
-    for (const q of [hidden.id, hidden.virtualUserId, `Orca · ${twin} 已归档`]) {
-      assert.deepEqual((await searched(u1(), q, rowIds)).filter((id) => hiddenRows.some((r) => r.id === id)), [], `q=${q}：隐藏行 0 命中`);
-    }
-    // 搜索候选覆盖「只靠对象 id 归属」的行：按展示出来的占位文字能搜到，与列表同一投影
-    assert.deepEqual(await searched(u1(), redacted.forward, rowIds), [rows.hiddenByEntity.id], "q=占位展示文字：命中对象 id 归属已删除 Bot 的通用行");
-    assert.deepEqual(await searched(u1(), redacted.model, rowIds), [rows.hiddenByEntityOrca.id]);
-    assert.deepEqual(await searched(u1(), redacted.report, rowIds), [rows.hiddenByOperator.id], "q=占位展示文字：命中操作人归属已删除 Bot 的通用行");
-    assert.deepEqual(await searched(u1(), `${twin}）完成交接`, rowIds), [rows.visibleById.id]);
+    for (const q of [hidden.id, hidden.virtualUserId]) assert.deepEqual(await searched(u1(), q, rowIds), [], `q=${q} 0 命中`);
 
-    // 无授权超管：可见同名 Bot 对他同样是无权 Bot，两组行全部脱敏，两只 Bot 的 id 都不外露
-    const { details: admin, entityIds: adminEntityIds } = await listedRows(u4(), rowIds);
-    for (const r of [rows.hiddenById, rows.visibleById]) assert.equal(admin.get(r.id), redacted.byId);
-    for (const r of [rows.hiddenByEntity, rows.visibleByEntity]) assert.equal(admin.get(r.id), redacted.forward);
-    for (const r of [rows.hiddenByOperator, rows.visibleByOperator]) assert.equal(admin.get(r.id), redacted.report);
-    assert.equal(admin.get(rows.plain.id), `周报提到 ${HIDDEN_ORCA_BOT_NAME}`);
-    assert.equal(/R4Twin/i.test(JSON.stringify([...admin.values()])), false);
-    assert.equal(JSON.stringify([...admin.values(), ...adminEntityIds.values()]).includes(visible.id), false);
+    // 无授权超管：可见同名 Bot 对他同样是无权 Bot，两组行全部整条不可见
+    assert.deepEqual([...(await listed(u4(), rowIds)).keys()], [], "超管看不到任何一行");
     for (const q of [twin, visible.id, hidden.id]) assert.deepEqual(await searched(u4(), q, rowIds), [], `超管 q=${q} 0 命中`);
   });
 
-  it("可见 Bot 的名称不被更短的已删除 Bot 单字旧名拆坏；已写入的占位文字不被二次替换（已删除 Bot 名为 Bot / 单字旧名「会」）", async () => {
+  it("可见 Bot 的名称不被更短的已删除 Bot 单字旧名拆开命中；名为 Bot 的已删除 Bot 不会让含「Orca Bot」等通用词的行消失", async () => {
     const lan = await mkBot("U1", "小岚");
+    const gone = await mkBot("U2", "岚");
     const odd = await mkBot("U2", "Bot");
-    await db.auditLog.create({ data: { entityType: ORCA_BOT_RENAME_AUDIT, entityId: odd.id, action: "rename", detail: botRenameAuditDetail("会", "Bot") } });
+    await db.orcaBot.delete({ where: { id: gone.id } });
     await db.orcaBot.delete({ where: { id: odd.id } });
     const rows = {
-      visibleName: await mk("project", ids.project, "交给小岚处理，岚已确认"),
-      placeholder: await mk("project", ids.project, `交给 ${HIDDEN_ORCA_BOT_NAME} 处理；Bot 已回复，Orca 会话已归档，会后跟进`),
+      visibleName: await mk("project", ids.project, "交给 小岚 处理"),
+      deletedName: await mk("project", ids.project, "交给 岚 复核"),
+      generic: await mk("project", ids.project, "交给 Orca Bot 处理；Bot 已回复"),
     };
     const rowIds = Object.values(rows).map((r) => r.id);
-    const placeholderExpected = `交给 ${HIDDEN_ORCA_BOT_NAME} 处理；${HIDDEN_ORCA_BOT_NAME} 已回复，Orca 会话已归档，${HIDDEN_ORCA_BOT_NAME}后跟进`;
     const shown = await listed(u1(), rowIds);
-    assert.equal(shown.get(rows.visibleName.id), `交给小岚处理，${HIDDEN_ORCA_BOT_NAME}已确认`, "可见 Bot「小岚」完整保留，单独出现的已删除旧名「岚」照常脱敏");
-    assert.equal(shown.get(rows.placeholder.id), placeholderExpected, "占位文字「Orca Bot」「Orca 会话」内部不二次替换");
+    assert.equal(shown.get(rows.visibleName.id), rows.visibleName.detail, "可见 Bot「小岚」所在行保留");
+    assert.equal(shown.has(rows.deletedName.id), false, "独立出现的已删除 Bot 名「岚」所在行不可见");
+    assert.equal(shown.get(rows.generic.id), rows.generic.detail, "通用词不构成对某只 Bot 的指认");
     assert.deepEqual(await searched(u1(), "小岚", rowIds), [rows.visibleName.id]);
-    assert.deepEqual(await searched(u1(), "会后", rowIds), []);
-    assert.deepEqual(await searched(u1(), "Orca 会话已归档", rowIds), [rows.placeholder.id]);
     const admin = await listed(u4(), rowIds);
-    assert.equal(admin.get(rows.visibleName.id), `交给${HIDDEN_ORCA_BOT_NAME}处理，${HIDDEN_ORCA_BOT_NAME}已确认`, "对无权超管该 Bot 名照常脱敏");
-    assert.equal(admin.get(rows.placeholder.id), placeholderExpected);
+    assert.equal(admin.has(rows.visibleName.id), false, "对无权超管：提到「小岚」的行整条不可见");
+    assert.equal(admin.get(rows.generic.id), rows.generic.detail);
     await db.orcaBot.delete({ where: { id: lan.id } });
   });
 
-  it("隐藏 Bot 很多时关键字搜索照常可用：候选条件分批查询，单条查询不超出 SQLite 表达式树深度上限，命中与列表同一投影", async () => {
+  it("隐藏 Bot 很多时列表与关键字搜索照常可用（候选经 json_each 一条查询取得，不受绑定参数上限约束）", async () => {
     const base = await db.orcaBot.findUniqueOrThrow({ where: { id: DEV } });
     const key = (i: number) => `r4-bulk-${suffix}-${i}`;
     await db.orcaBot.createMany({
@@ -359,10 +299,11 @@ describe("R4-M3 审计自由文本：URL 路径里的旧名、紧贴中文的单
     });
     try {
       const row = await mk("project", ids.project, `R4Bulk7x${suffix} 已交付周报`);
-      assert.equal((await listed(u1(), [row.id])).get(row.id), `${HIDDEN_ORCA_BOT_NAME} 已交付周报`);
-      assert.deepEqual(await searched(u1(), `${HIDDEN_ORCA_BOT_NAME} 已交付周报`, [row.id]), [row.id], "关键字与占位文字重叠：候选条件远超 1000 个仍能查询");
-      assert.deepEqual(await searched(u1(), "已交付周报", [row.id]), [row.id]);
+      const plain = await mk("project", ids.project, `R4 批量巡检 ${suffix} 已交付周报`);
+      assert.deepEqual([...(await listed(u1(), [row.id, plain.id])).keys()], [plain.id]);
+      assert.deepEqual(await searched(u1(), "已交付周报", [row.id, plain.id]), [plain.id]);
       assert.deepEqual(await searched(u1(), `R4Bulk7x${suffix}`, [row.id]), [], "隐藏 Bot 名 0 命中");
+      assert.deepEqual(await searched(u2(), `R4Bulk7x${suffix}`, [row.id]), [row.id], "所有者照常命中");
     } finally {
       await db.orcaBot.deleteMany({ where: { botKey: { startsWith: `r4-bulk-${suffix}-` } } });
     }

@@ -441,7 +441,7 @@ describe("R1-3 bot.set_model 回执契约", () => {
 });
 
 describe("R1-4 审计可见性与裸 id 脱敏", () => {
-  it("无授权超管看不到私有 Bot 行 / 计数 / q 命中；通用行裸 botId 被抹除，所有者与授权人可见", async () => {
+  it("无授权超管看不到私有 Bot 行 / 计数 / q 命中；带私有 botId 的通用行整条不可见（v5 #4），所有者与授权人可见", async () => {
     const project = await createProject("audit", ["U1", "U2", "U3"]);
     await addProjectBotMember(db, u1(), { projectId: project.id, botId: B3 });
     const res = await requestOrcaBotModelSwitch(db, u1(), B3, { agent: "codex", model: "gpt-6.2-sol", effort: null });
@@ -455,10 +455,8 @@ describe("R1-4 审计可见性与裸 id 脱敏", () => {
     const hidden = await loadAuditListForViewer(db, u4(), { page: 1, pageSize: 100 });
     assert.equal(hidden.rows.some((r) => r.entityId === B3), false, "行不得携带私有 botId");
     assert.equal(hidden.rows.some((r) => (r.detail ?? "").includes(B3) || (r.detail ?? "").includes(vu)), false, "详情不得泄露 botId / 虚拟用户 id");
-    const generic = hidden.rows.find((r) => r.entityType === "orca_task_run" && r.entityId === project.id);
-    assert.ok(generic, "通用 orca_task_run 行仍可见");
-    assert.equal((generic.detail ?? "").includes(B3), false);
-    assert.equal((generic.detail ?? "").includes(vu), false);
+    // v5 #4 整条过滤：详情里带私有 botId / 虚拟用户 id 的通用行对无权者整条不可见（不再抹除裸 id 后展示）
+    assert.equal(hidden.rows.some((r) => r.entityType === "orca_task_run" && r.entityId === project.id), false, "带私有 Bot 身份的通用行整条不可见");
     const memberType = hidden.types.find((t) => t.entityType === "orca_project_bot_member");
     assert.equal(memberType, undefined, "类型计数不得暴露私有 Bot 成员行");
     const q = await loadAuditListForViewer(db, u4(), { q: B3, page: 1, pageSize: 20 });
