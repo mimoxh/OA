@@ -20,6 +20,7 @@ import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
 import { ensureOrcaBotVirtualUser } from "../virtual-user";
+import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 export { sanitizeAccountKey } from "./usage-view";
@@ -284,7 +285,7 @@ function parseStoredAgents(raw: string | null | undefined): AgentInput[] {
   if (!raw) return [];
   try {
     const parsed = z.array(agentSchema).safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : [];
+    return parsed.success ? (sanitizeIngestAgentCatalog(parsed.data) as AgentInput[]) : [];
   } catch {
     return [];
   }
@@ -455,7 +456,7 @@ export async function ingestBridgeSyncV3(
   let agentsSnapshot: AgentInput[] | undefined;
   if (agentsProvided) {
     const prior = await client.orcaInstance.findUnique({ where: { installationId }, select: { agentsJson: true } });
-    agentsSnapshot = mergeAgentCatalog(parseStoredAgents(prior?.agentsJson), payload.instance.agents, payload.complete?.agents === true);
+    agentsSnapshot = mergeAgentCatalog(parseStoredAgents(prior?.agentsJson), sanitizeIngestAgentCatalog(payload.instance.agents) as AgentInput[], payload.complete?.agents === true);
   }
   const heartbeat = await recordV3InstanceHeartbeat(client, node, {
     installationId: payload.instance.installationId,

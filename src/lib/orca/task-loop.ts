@@ -59,7 +59,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { assertOrcaItemBotAccess, canAccessOrcaBot, canSeeSessionProjection, loadOwnershipScope } from "./ownership";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, TASK_ASSIGNEE_AUDIT, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
   isSafeGitBranchName,
@@ -305,7 +305,8 @@ export async function getTaskOrcaRun(
       const wRows = wRowsAll.filter((w) => !hiddenItemWorkerIds.has(w.dispatchId));
       const wInstIds = [...new Set(wRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
       const wInsts = wInstIds.length ? await client.orcaInstance.findMany({ where: { id: { in: wInstIds } }, select: { id: true, name: true } }) : [];
-      const wInstName = new Map(wInsts.map((i) => [i.id, i.name]));
+      const staleWInstIds = await loadStaleInstanceIds(client, wInstIds);
+      const wInstName = new Map(wInsts.filter((i) => !staleWInstIds.has(i.id)).map((i) => [i.id, i.name]));
       const workers = wRows.map((w) => ({
         dispatchId: w.dispatchId, title: itemBotVisible ? sanitizeOrcaOptional(w.title) : null, state: w.state, agent: w.agent ?? null,
         executorInstanceName: w.executorInstanceId ? wInstName.get(w.executorInstanceId) ?? null : null,
@@ -703,11 +704,40 @@ async function assertDispatchEntryInTx(
   }
 }
 
+
+type TakeoverExpect = { botId: string; virtualUserId: string; role: "assignee" | "collaborator"; assignmentVersion: string | null };
+
+function takeoverStaleError(): OrcaPluginError {
+  return new OrcaPluginError(409, "takeover_stale", "任务负责人或协作人已变更，已放弃过期的自动接手");
+}
+
+async function assertTakeoverStateCurrent(client: DbClient, taskId: string, expect: TakeoverExpect): Promise<void> {
+  if (expect.role === "assignee") {
+    const [task, auditRow] = await Promise.all([
+      client.task.findUnique({ where: { id: taskId }, select: { assigneeId: true } }),
+      client.auditLog.findFirst({
+        where: { entityType: TASK_ASSIGNEE_AUDIT, entityId: taskId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true },
+      }),
+    ]);
+    if (task?.assigneeId !== expect.virtualUserId || (auditRow?.id ?? null) !== expect.assignmentVersion) throw takeoverStaleError();
+    return;
+  }
+  const count = await client.taskCollaborator.count({ where: { taskId, userId: expect.virtualUserId } });
+  if (!count) throw takeoverStaleError();
+}
+
+async function assertTakeoverExpectCurrent(client: DbClient, taskId: string, botId: string, expect: TakeoverExpect): Promise<void> {
+  if (botId !== expect.botId) throw takeoverStaleError();
+  await assertTakeoverStateCurrent(client, taskId, expect);
+}
+
 export async function dispatchTaskToOrca(
   client: DbClient,
   user: OrcaActor,
   rawInput: DispatchTaskToOrcaInput,
-  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator" } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator"; takeoverExpect?: TakeoverExpect } = {},
 ): Promise<{ runId: string; commandId: string | null; status: OrcaRunStatus; virtualUserId: string; hostOffline?: boolean }> {
   const takeoverRole = opts.takeoverRole ?? null;
   await assertOrcaPluginEnabled(client);
@@ -726,6 +756,10 @@ export async function dispatchTaskToOrca(
   });
   if (!task || !(await canViewTask(client, user, task.id))) {
     throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+  }
+  if (opts.takeoverExpect) {
+    if (v.assignedBotId !== opts.takeoverExpect.botId) throw takeoverStaleError();
+    await assertTakeoverStateCurrent(client, task.id, opts.takeoverExpect);
   }
   if (!(await canEditTask(client, user, task))) {
     throw new OrcaPluginError(403, "forbidden", "没有编辑该任务的权限，无法派单给 Orca");
@@ -817,6 +851,7 @@ export async function dispatchTaskToOrca(
     throw new OrcaPluginError(400, "lead_bot_required", "BOT_LED 模式要求项目绑定一位 coordinator 角色的 lead Bot");
   }
   const bot = workMode === "BOT_LED" && leadBot ? leadBot : chosenProjectBot.bot;
+  if (opts.takeoverExpect) await assertTakeoverExpectCurrent(client, task.id, chosenProjectBot.botId, opts.takeoverExpect);
   await resolveDispatchHostSetup(client, {
     binding: chosenBinding,
     legacyRepoId: repo.id,
@@ -908,6 +943,7 @@ export async function dispatchTaskToOrca(
     await assertDispatchEntryInTx(tx, freshUser, task.id, `dispatch_task:${task.id}`, (detail) => { deniedAudit = detail; });
     const freshTask = await tx.task.findUnique({ where: { id: task.id } });
     if (!freshTask) throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+    if (opts.takeoverExpect) await assertTakeoverExpectCurrent(tx, task.id, chosenProjectBot.botId, opts.takeoverExpect);
     if (freshTask.projectId !== task.projectId) {
       deniedAudit = "并发冲突拦截：派单提交前任务已被移到其它项目，已拒绝派单（run_changed）";
       throw runRoundConflictError();

@@ -171,10 +171,10 @@ describe("v5-phase2 项目 Bot 成员", () => {
     const vu = await virtualUserRowsOf(B1);
     assert.ok(vu.virtualUserId);
     assert.equal(vu.mappings, 1);
-    const logs = await db.auditLog.findMany({ where: { action: "member_bot_added", entityId: p.id } });
+    const logs = await db.auditLog.findMany({ where: { action: "member_bot_added", entityType: "orca_project_bot_member", entityId: B1 } });
     assert.equal(logs.length, 1);
     assert.equal(logs[0].userId, ids.U1);
-    assert.match(logs[0].detail ?? "", /^将 Bot「[^」]+」加入项目成员$/);
+    assert.match(logs[0].detail ?? "", /^将 Bot「[^」]+」加入项目「[^」]+」成员$/);
     const evts = botEvents(drainEvents());
     assert.equal(evts.length, 1);
     assert.equal(evts[0].event.action, "added");
@@ -191,7 +191,7 @@ describe("v5-phase2 项目 Bot 成员", () => {
     const again = await addProjectBotMember(db, u2(), { projectId: p2.id, botId: B1 });
     assert.equal(again.status, "exists");
     assert.equal(await db.projectOrcaBot.count({ where: { projectId: p2.id, botId: B1 } }), 1);
-    assert.equal(await db.auditLog.count({ where: { action: "member_bot_added", entityId: p2.id } }), 1);
+    assert.equal(await db.auditLog.count({ where: { action: "member_bot_added", entityType: "orca_project_bot_member", entityId: B1 } }), 2, "两个项目各一条加入审计");
     assert.equal(botEvents(drainEvents()).length, 0);
   });
 
@@ -471,9 +471,9 @@ describe("v5-phase2 项目 Bot 成员", () => {
     assert.equal(await db.projectOrcaBot.count({ where: { projectId: p.id, botId: B1 } }), 0);
     const b3Mount = await db.projectOrcaBot.findUniqueOrThrow({ where: { projectId_botId: { projectId: p.id, botId: B3 } } });
     assert.equal(b3Mount.isPrimary, true, "最早剩余挂载晋升主责");
-    const logs = await db.auditLog.findMany({ where: { action: "member_bot_removed", entityId: p.id } });
+    const logs = await db.auditLog.findMany({ where: { action: "member_bot_removed", entityType: "orca_project_bot_member", entityId: B1 } });
     assert.equal(logs.length, 1);
-    assert.match(logs[0].detail ?? "", /^将 Bot「[^」]+」移出项目成员$/);
+    assert.match(logs[0].detail ?? "", /^将 Bot「[^」]+」移出项目「[^」]+」成员$/);
     const evts = botEvents(drainEvents());
     assert.equal(evts.length, 1);
     assert.equal(evts[0].event.action, "removed");

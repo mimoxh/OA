@@ -1,4 +1,3 @@
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { formatDateTime } from "@/lib/format";
@@ -10,7 +9,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactAuditDetailsForViewer, searchAuditForViewer, INTERNAL_AUDIT_ENTITY_TYPES } from "@/lib/orca/bot-identity";
+import { loadAuditListForViewer } from "@/lib/audit-view";
 
 export const metadata = { title: "操作审计" };
 
@@ -35,36 +34,16 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
   const from = parseDay(fromStr, false);
   const to = parseDay(toStr, true);
 
-  // 负责人变更、Bot 更名的结构化留痕只供脱敏读取历史名称，不在审计列表展示
-  const visible: Prisma.AuditLogWhereInput = { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } };
-  const where: Prisma.AuditLogWhereInput = {
-    ...visible,
-    ...(operator ? { userId: operator === "system" ? null : operator } : {}),
-    ...(entityType ? { entityType } : {}),
-    ...(action ? { action } : {}),
-    ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
-  };
-  // 关键字按「查看者看到的详情」筛选：先脱敏再匹配、计数、分页，拿无权 Bot 的名字筛不出被脱敏的行
-  const hit = q ? await searchAuditForViewer(db, viewer, where, q, { skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE }) : null;
-
-  const [rawRows, total, types, actions, operators] = await Promise.all([
-    db.auditLog.findMany({
-      where: hit ? { id: { in: hit.ids } } : where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      ...(hit ? {} : { skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE }),
-      include: { user: { select: { id: true, name: true, avatarColor: true } } },
-    }),
-    hit ? hit.total : db.auditLog.count({ where }),
-    db.auditLog.groupBy({ by: ["entityType"], where: visible, _count: { _all: true }, orderBy: { entityType: "asc" } }),
-    db.auditLog.groupBy({ by: ["action"], where: entityType ? { ...visible, entityType } : visible, _count: { _all: true }, orderBy: { action: "asc" } }),
-    db.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-  ]);
-  // 审计详情里的他人私有 Orca Bot 名称对无权查看者（含超级管理员）统一显示为通用占位
-  const [redacted, hiddenOperators] = await Promise.all([
-    redactAuditDetailsForViewer(db, viewer, rawRows),
-    loadHiddenOrcaVirtualUsers(db, viewer, rawRows.map((r) => r.userId)),
-  ]);
-  const rows = redacted.map((r) => (r.user && hiddenOperators.has(r.user.id) ? { ...r, user: { ...r.user, name: HIDDEN_ORCA_BOT_NAME } } : r));
+  const { rows, total, types, actions, operators } = await loadAuditListForViewer(db, viewer, {
+    operator,
+    entityType,
+    action,
+    from,
+    to,
+    q,
+    page,
+    pageSize: PAGE_SIZE,
+  });
   const filtered = !!(operator || entityType || action || fromStr || toStr || q);
 
   return (

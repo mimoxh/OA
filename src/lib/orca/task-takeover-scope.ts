@@ -5,7 +5,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type TaskBotTransition = { taskId: string; botId: string; virtualUserId: string; role: "assignee" | "collaborator" };
+export type TaskBotTransition = { taskId: string; botId: string; virtualUserId: string; role: "assignee" | "collaborator"; assignmentVersion: string | null };
 
 export type TakeoverStore = { transitions: TaskBotTransition[] };
 

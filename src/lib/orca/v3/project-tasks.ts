@@ -16,6 +16,7 @@ import {
 import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access } from "./access";
 import { itemStatusKey } from "./view-helpers";
 import { loadVisibleSessionRowIds } from "./session-link";
+import { viewerPrimaryBotIds } from "../project-bot-members-shared";
 
 export type LogicalProjectTaskRowDTO = {
   id: string;
@@ -112,10 +113,19 @@ export async function loadLogicalProjectTasks(
     }),
   ]);
 
+  const visibleProjectBots = projectBotRows.filter((pb) => canUseBot(access, pb.bot.id));
+  const projectBotsByProject = new Map<string, typeof visibleProjectBots>();
+  for (const pb of visibleProjectBots) {
+    const list = projectBotsByProject.get(pb.projectId) ?? [];
+    list.push(pb);
+    projectBotsByProject.set(pb.projectId, list);
+  }
+  const primaryProjectBotIds = new Set<string>();
+  for (const rows of projectBotsByProject.values()) for (const id of viewerPrimaryBotIds(rows, (pb) => pb.bot.id)) primaryProjectBotIds.add(id);
   const projectBots = [...new Map(
-    projectBotRows.filter((pb) => canUseBot(access, pb.bot.id)).map((pb) => [
+    visibleProjectBots.map((pb) => [
       pb.bot.id,
-      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: pb.isPrimary },
+      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: primaryProjectBotIds.has(pb.bot.id) },
     ]),
   ).values()];
 

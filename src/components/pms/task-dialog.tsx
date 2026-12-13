@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
@@ -9,7 +10,6 @@ import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { UserOption } from "@/lib/crm/types";
 import { createTask, type TaskInput } from "@/app/(app)/pms/actions";
-import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import {
   defaultOrcaDraftConfig,
@@ -29,6 +29,7 @@ import {
   type PendingInlineImage,
 } from "./task-draft-attachments";
 import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
+import { describeTakeoverOutcome, type OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
 type Form = {
   title: string;
@@ -115,33 +116,30 @@ export function TaskDialog({
       milestoneId: form.milestoneId || null,
       typeId: form.typeId || null,
     };
-    // 显式派单路径（用户已选 Orca Bot 并将在附件提交后以自选配置派单）推迟自动接手，避免重复派单
-    run(() => createTask(projectId, payload, snapOrcaBot ? { deferOrcaTakeover: true } : undefined), {
+    const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot
+      ? {
+          targetRepoId: snapOrcaConfig.targetRepoId || undefined,
+          baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
+          executionMode: snapOrcaConfig.executionMode,
+          acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+          hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
+          workMode: snapOrcaConfig.workMode,
+          pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
+        }
+      : undefined;
+    run(() => createTask(projectId, payload, orcaDispatch ? { orcaDispatch } : undefined), {
       refresh: false,
-      success: snapOrcaBot ? `任务已创建并派单给 Orca · ${snapOrcaBot.name}` : "任务已创建",
       onSuccess: (d) => {
+        const outcome = describeTakeoverOutcome(d.takeover ?? [], snapOrcaBot?.name);
+        toast[outcome.tone](outcome.message);
         inlineImagesRef.current = [];
         void (async () => {
-          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0 || snapOrcaBot) {
+          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
             setCommitting(true);
             try {
-              if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
-                await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
-              }
-              if (snapOrcaBot) {
-                await dispatchTaskToOrcaAction({
-                  taskId: d.id,
-                  targetRepoId: snapOrcaConfig.targetRepoId || undefined,
-                  assignedBotId: snapOrcaBot.id,
-                  baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
-                  executionMode: snapOrcaConfig.executionMode,
-                  acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
-                  hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
-                  workMode: snapOrcaConfig.workMode,
-                  pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
-                  startNow: true,
-                });
-              }
+              await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+            } catch {
+              toast.error("任务已创建，但附件上传失败，请在任务详情重新上传");
             } finally {
               setCommitting(false);
             }

@@ -313,7 +313,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             >
               {v.label}
               {v.key === "milestones" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.milestones.length}</span>}
-              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.members.length}</span>}
+              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.members.length + projectBotMembers.length}</span>}
             </Link>
           ))}
           {!canEdit && <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-ink-3 max-md:hidden">只读：你不是该项目成员</span>}

@@ -25,7 +25,7 @@ export async function loadInstanceNodeResolution(
   if (!ids.length) return { nodeByInstance, staleInstanceIds };
   const instances = await client.orcaInstance.findMany({
     where: { id: { in: ids } },
-    select: { id: true, nodeId: true, legacyHostId: true },
+    select: { id: true, nodeId: true, legacyHostId: true, authority: true },
   });
   const legacyHostIds = [...new Set(instances.filter((i) => i.nodeId === null && i.legacyHostId !== null).map((i) => i.legacyHostId!))];
   const legacyHosts = legacyHostIds.length
@@ -43,6 +43,10 @@ export async function loadInstanceNodeResolution(
     : [];
   const existingNodeIds = new Set(existingNodes.map((n) => n.id));
   for (const instance of instances) {
+    if (instance.authority === "removed") {
+      staleInstanceIds.add(instance.id);
+      continue;
+    }
     const candidate = candidates.get(instance.id);
     if (candidate !== undefined && existingNodeIds.has(candidate)) nodeByInstance.set(instance.id, candidate);
     else if (instance.nodeId !== null || instance.legacyHostId !== null) staleInstanceIds.add(instance.id);

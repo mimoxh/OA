@@ -27,6 +27,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { resolveOrcaScope } from "./ownership";
+import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import {
   normalizeBotRoleTag,
   normalizeExecutionMode,
@@ -349,6 +350,7 @@ export async function getProjectOrcaDispatchOptions(
   const canDispatch = bound && hasOrcaDispatch(user);
   if (!bound) return { enabled: true, bound: false, canDispatch: false, projectId, repos: [], bots: [] };
 
+  const primaryBotIds = viewerPrimaryBotIds(projectBots, (pb) => pb.botId);
   const bots: ProjectOrcaDispatchOptionsDTO["bots"] = [];
   for (const pb of projectBots) {
     const vu = await ensureOrcaBotVirtualUser(client, pb.bot);
@@ -357,7 +359,7 @@ export async function getProjectOrcaDispatchOptions(
       name: pb.bot.name,
       roleTag: normalizeBotRoleTag(pb.bot.roleTag),
       specialty: pb.bot.specialty,
-      isPrimary: pb.isPrimary,
+      isPrimary: primaryBotIds.has(pb.botId),
       allowProjectIm: pb.allowProjectIm,
       virtualUserId: vu.userId,
       avatarColor: vu.avatarColor,

@@ -29,3 +29,8 @@ export type ProjectBotCandidateDTO = {
 };
 
 export const ORCA_PROJECT_BOTS_EVENT = "orca.project.bots";
+
+/** 查看者可见挂载按 [isPrimary desc, createdAt asc] 排列时，只有第一个对该查看者显示为主责。 */
+export function viewerPrimaryBotIds<T>(visibleMounts: readonly T[], botIdOf: (mount: T) => string): Set<string> {
+  return new Set(visibleMounts.length ? [botIdOf(visibleMounts[0])] : []);
+}

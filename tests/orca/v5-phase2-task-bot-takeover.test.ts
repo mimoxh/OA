@@ -12,7 +12,7 @@ import type { CurrentUser } from "@/lib/auth/dal";
 import { OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
 import { PmsForbiddenError } from "@/lib/pms/access";
 import * as pms from "@/lib/pms/service";
-import { runTaskWriteWithOrcaTakeover, type OrcaTakeoverOutcome } from "@/lib/orca/task-takeover";
+import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover, type OrcaTakeoverOutcome } from "@/lib/orca/task-takeover";
 import { cancelOrcaRun, getTaskOrcaRun, retryOrcaRun, approvePlanAndDevelop } from "@/lib/orca/task-loop";
 import { claimOrcaCommands, encryptWakeWebhookUrl } from "@/lib/orca/commands";
 import { completeBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
@@ -137,8 +137,10 @@ async function writeTask<T>(actor: OrcaActor, fn: (tx: never) => Promise<T>, opt
 }
 const updateTask = (actor: OrcaActor, taskId: string, input: pms.TaskInput, opts: { beforeCommit?: () => Promise<void>; beforeTakeover?: () => Promise<void> } = {}) =>
   writeTask(actor, (tx) => pms.updateTask(tx, actor as never, taskId, input), opts);
-const createTaskW = (actor: OrcaActor, projectId: string, input: pms.TaskInput) =>
-  writeTask(actor, (tx) => pms.createTask(tx, actor as never, projectId, input));
+const createTaskW = async (actor: OrcaActor, projectId: string, input: pms.TaskInput) => {
+  const res = await runTaskCreateWithOrcaTakeover(db, actor, (tx) => pms.createTask(tx, actor as never, projectId, input), { wakeFetch });
+  return { value: res.value, orcaTakeover: res.takeover };
+};
 
 const commandCount = (taskId: string, commandType?: string) =>
   db.orcaCommand.count({ where: { taskId, ...(commandType ? { commandType } : {}) } });
@@ -282,13 +284,13 @@ after(async () => {
 });
 
 describe("ACL：负责人 / 协作人写入的双校验", () => {
-  it("1. U1 设负责人 = B1 → started，PLAN_FIRST / WORKER_DIRECT / takeoverRole=assignee，恰一条 plan 指令", async () => {
+  it("1. U1 设负责人 = B1 → dispatched，PLAN_FIRST / WORKER_DIRECT / takeoverRole=assignee，恰一条 plan 指令", async () => {
     const task = await createTaskIn(ids.project, ids.U1);
     wakeCalls.length = 0;
     const { orcaTakeover } = await updateTask(u1(), task.id, { assigneeId: VU1 });
     assert.equal(orcaTakeover.length, 1);
     const out = orcaTakeover[0];
-    assert.equal(out.status, "started");
+    assert.equal(out.status, "dispatched");
     assert.equal(out.botId, B1);
     assert.equal(out.role, "assignee");
     assert.ok(out.runId);
@@ -307,7 +309,7 @@ describe("ACL：负责人 / 协作人写入的双校验", () => {
   it("2. U2（被授权 + 项目管理者）同样可指派并启动", async () => {
     const task = await createTaskIn(ids.project, ids.U1);
     const { orcaTakeover } = await updateTask(u2(), task.id, { assigneeId: VU1 });
-    assert.equal(orcaTakeover[0]?.status, "started");
+    assert.equal(orcaTakeover[0]?.status, "dispatched");
     assert.equal(await commandCount(task.id, "task.plan_requested"), 1);
   });
 
@@ -329,11 +331,11 @@ describe("ACL：负责人 / 协作人写入的双校验", () => {
     await assertNothingHappened(task.id, null, vuBefore);
   });
 
-  it("5. U5（T2 负责人 + 授权）加 B1 为协作人 → started，takeoverRole=collaborator，负责人仍是人类", async () => {
+  it("5. U5（T2 负责人 + 授权）加 B1 为协作人 → dispatched，takeoverRole=collaborator，负责人仍是人类", async () => {
     const task = await createTaskIn(ids.project, ids.U1, { assigneeId: ids.U5 });
     const { orcaTakeover } = await updateTask(u5(), task.id, { collaboratorIds: [VU1] });
     assert.equal(orcaTakeover.length, 1);
-    assert.equal(orcaTakeover[0].status, "started");
+    assert.equal(orcaTakeover[0].status, "dispatched");
     assert.equal(orcaTakeover[0].role, "collaborator");
     const collabs = await collabRows(task.id);
     assert.deepEqual(collabs.map((c) => c.userId), [VU1]);
@@ -420,17 +422,17 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
     assert.equal(await commandCount(task.id), 1, "仍只有一条指令");
   });
 
-  it("11. run 处于 QUEUED / PLANNING / AWAITING_APPROVAL / DEVELOPING：再加协作人或改派 B2 → skipped run_active，无 denied 审计", async () => {
+  it("11. run 处于 QUEUED / PLANNING / AWAITING_APPROVAL / DEVELOPING：再加协作人或改派 B2 → already_active run_active，无 denied 审计", async () => {
     for (const status of ["QUEUED", "PLANNING", "AWAITING_APPROVAL", "DEVELOPING"]) {
       const task = await createTaskIn(ids.project, ids.U1);
       await updateTask(u1(), task.id, { assigneeId: VU1 });
       await db.taskOrcaRun.update({ where: { taskId: task.id }, data: { status, statusUpdatedAt: new Date() } });
       const deniedBefore = await deniedCount("U1");
       const addCollab = await updateTask(u1(), task.id, { collaboratorIds: [VU1] });
-      assert.equal(addCollab.orcaTakeover[0]?.status, "skipped");
+      assert.equal(addCollab.orcaTakeover[0]?.status, "already_active");
       assert.equal(addCollab.orcaTakeover[0]?.reason, "run_active");
       const reassign = await updateTask(u1(), task.id, { assigneeId: VU2 });
-      assert.equal(reassign.orcaTakeover[0]?.status, "skipped");
+      assert.equal(reassign.orcaTakeover[0]?.status, "already_active");
       assert.equal(reassign.orcaTakeover[0]?.reason, "run_active");
       assert.equal(await commandCount(task.id, "task.plan_requested"), 1, `${status} 下不得重复派单`);
       assert.equal(await deniedCount("U1"), deniedBefore, "run_active 静默跳过不写 denied 审计");
@@ -445,7 +447,7 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
     assert.equal((await runOf(task.id))!.status, "CANCELED");
     await updateTask(u1(), task.id, { assigneeId: ids.U5 });
     const again = await updateTask(u1(), task.id, { assigneeId: VU1 });
-    assert.equal(again.orcaTakeover[0]?.status, "started", "中止后的再次转移应开新轮");
+    assert.equal(again.orcaTakeover[0]?.status, "dispatched", "中止后的再次转移应开新轮");
     const second = (await runOf(task.id))!;
     const cp1 = JSON.parse(first.checkpointJson ?? "{}") as { roundToken?: string };
     const cp2 = JSON.parse(second.checkpointJson ?? "{}") as { roundToken?: string };
@@ -458,7 +460,7 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
     await updateTask(u5(), task2.id, { collaboratorIds: [] });
     assert.equal((await collabRows(task2.id)).length, 0);
     const reAdd = await updateTask(u5(), task2.id, { collaboratorIds: [VU1] });
-    assert.equal(reAdd.orcaTakeover[0]?.status, "started");
+    assert.equal(reAdd.orcaTakeover[0]?.status, "dispatched");
     assert.equal((await runOf(task2.id))!.takeoverRole, "collaborator");
   });
 
@@ -483,14 +485,14 @@ describe("幂等：转移才派发，进行中静默跳过", () => {
     assert.equal(await commandCount(task.id, "task.plan_requested"), 1);
   });
 
-  it("15. 一次写入同时设负责人 B1 + 协作人 B2 → 负责人 started，协作人 skipped run_active", async () => {
+  it("15. 一次写入同时设负责人 B1 + 协作人 B2 → 负责人 dispatched，协作人 already_active run_active", async () => {
     const task = await createTaskIn(ids.project, ids.U1);
     const { orcaTakeover } = await updateTask(u1(), task.id, { assigneeId: VU1, collaboratorIds: [VU2] });
     assert.equal(orcaTakeover.length, 2);
     const assigneeOut = orcaTakeover.find((o) => o.role === "assignee");
     const collabOut = orcaTakeover.find((o) => o.role === "collaborator");
-    assert.equal(assigneeOut?.status, "started");
-    assert.equal(collabOut?.status, "skipped");
+    assert.equal(assigneeOut?.status, "dispatched");
+    assert.equal(collabOut?.status, "already_active");
     assert.equal(collabOut?.reason, "run_active");
     assert.equal(await commandCount(task.id, "task.plan_requested"), 1);
   });
@@ -803,20 +805,12 @@ describe("隐私：无权查看者零泄露", () => {
   });
 });
 
-describe("创建路径与 deferTakeover", () => {
-  it("25. createTask 即指派 B1 → started；deferTakeover 则跳过（显式派单路径）", async () => {
+describe("创建路径原子接管", () => {
+  it("25. createTask 即指派 B1 → 同一事务内 dispatched，恰一条 plan 指令", async () => {
     const created = await createTaskW(u1(), ids.project, { title: "创建即指派", assigneeId: VU1 });
-    assert.equal(created.orcaTakeover[0]?.status, "started");
+    assert.equal(created.orcaTakeover[0]?.status, "dispatched");
     assert.equal(await commandCount(created.value.id, "task.plan_requested"), 1);
-
-    const deferred = await runTaskWriteWithOrcaTakeover(
-      db,
-      u1(),
-      () => db.$transaction((tx) => pms.createTask(tx, u1() as never, ids.project, { title: "推迟接管", assigneeId: VU1 })),
-      { wakeFetch, deferTakeover: true },
-    );
-    assert.equal(deferred.orcaTakeover.length, 0, "deferTakeover 不自动派单");
-    assert.equal(await db.taskOrcaRun.count({ where: { taskId: deferred.value.id } }), 0);
-    assert.equal((await db.task.findUniqueOrThrow({ where: { id: deferred.value.id } })).assigneeId, VU1, "指派照常提交");
+    assert.equal((await runOf(created.value.id))?.status, "QUEUED");
+    assert.equal((await db.task.findUniqueOrThrow({ where: { id: created.value.id } })).assigneeId, VU1, "指派照常提交");
   });
 });

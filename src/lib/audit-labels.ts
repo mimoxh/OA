@@ -9,6 +9,7 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   orca_bridge: "Orca Bridge 节点",
   orca_binding: "Orca 项目仓库绑定",
   orca_project_bot: "Orca 项目专职 Bot",
+  orca_project_bot_member: "Orca 项目 Bot 成员",
   orca_project_sync: "Orca 同步建项目",
   orca_session: "Orca 研发会话",
   orca_bot: "Orca 专职 Bot",

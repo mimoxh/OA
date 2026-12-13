@@ -10,6 +10,7 @@ import type { StatusMeta } from "@/lib/labels";
 import { redactOptional, redactSecrets } from "./redact";
 import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
 import { normalizeDecision, type DecisionSet } from "./v3/decision";
+import { isSafeBotCatalogLabel, isSafeBotModelAgent, isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -857,22 +858,28 @@ export function parseWorktreesJson(raw: string | null | undefined): OrcaWorktree
 export function parseHostAgentsJson(raw: string | null | undefined): OrcaHostAgent[] {
   const v = safeJsonParse(raw);
   if (!Array.isArray(v)) return [];
-  return v
-    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof x.id === "string")
-    .map((x) => ({
+  const out: OrcaHostAgent[] = [];
+  for (const x of v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && isSafeBotModelAgent(x.id))) {
+    const namePresent = typeof x.name === "string" && x.name.trim().length > 0;
+    if (namePresent && !isSafeBotCatalogLabel(x.name)) continue;
+    const models = [];
+    for (const m of (Array.isArray(x.models) ? x.models : []).filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && isSafeBotModelId(m.id))) {
+      const labelPresent = typeof m.label === "string" && m.label.trim().length > 0;
+      if (labelPresent && !isSafeBotCatalogLabel(m.label)) continue;
+      models.push({
+        id: String(m.id),
+        label: labelPresent ? String(m.label).trim() : String(m.id),
+        efforts: Array.isArray(m.efforts) ? m.efforts.filter((e): e is string => typeof e === "string" && isSafeBotModelEffort(e)) : undefined,
+      });
+    }
+    out.push({
       id: String(x.id),
-      name: typeof x.name === "string" ? x.name : null,
+      name: namePresent ? String(x.name).trim() : null,
       isDefault: x.isDefault === true,
-      models: Array.isArray(x.models)
-        ? x.models
-            .filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && typeof m.id === "string")
-            .map((m) => ({
-              id: String(m.id),
-              label: typeof m.label === "string" && m.label ? m.label : String(m.id),
-              efforts: Array.isArray(m.efforts) ? m.efforts.filter((e): e is string => typeof e === "string") : undefined,
-            }))
-        : [],
-    }));
+      models,
+    });
+  }
+  return out;
 }
 
 export function parseBotItemsJson(raw: string | null | undefined): OrcaBotItem[] {

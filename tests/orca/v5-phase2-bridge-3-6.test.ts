@@ -147,22 +147,15 @@ describe("Bridge 3.6.0 · 目录严格脱敏（inventory）", () => {
       assert.equal(serialized.includes(leak), false, `payload 不得包含 ${leak}`);
     }
     const agents = payload.instance.agents as Array<Record<string, unknown>>;
-    assert.equal(agents.length, 3);
+    assert.equal(agents.length, 1, "显式名称 / 标签不安全的基座与模型按零容忍整体丢弃");
     for (const a of agents) {
       assert.deepEqual(Object.keys(a).sort(), ["id", "isDefault", "models", "name"], "agent 只允许白名单键");
       for (const m of a.models as Array<Record<string, unknown>>) {
         assert.deepEqual(Object.keys(m).sort(), ["defaultEffort", "efforts", "id", "isDefault", "label"], "model 只允许白名单键");
       }
     }
-    // 安全条目完整保留；需脱敏的标签回退为 id
-    const claude = agents.find((a) => a.id === "claude")!;
-    assert.equal(claude.name, "claude", "含宿主路径的基座名回退为 id");
-    const opus = (claude.models as Array<Record<string, unknown>>).find((m) => m.id === "opus")!;
-    assert.equal(opus.label, "opus", "含令牌的标签回退为 id");
-    assert.deepEqual((opus.efforts as unknown[]).map((e) => (typeof e === "string" ? e : (e as { value: string }).value)), ["high", "low"], "非法档位 HIGH; id 被丢弃");
-    assert.equal(opus.defaultEffort, "high");
-    const gpt = (agents.find((a) => a.id === "codex")!.models as Array<Record<string, unknown>>)[0];
-    assert.equal(gpt.label, "gpt-6.2-sol", "含邮箱的标签回退为 id");
+    assert.equal(agents.some((a) => a.id === "claude"), false, "宿主路径基座名导致整个基座丢弃");
+    assert.equal(agents.some((a) => a.id === "codex"), false, "邮箱模型标签导致该模型丢弃；无剩余安全模型的基座不再上传");
     const mimo = (agents.find((a) => a.id === "mimo")!.models as Array<Record<string, unknown>>)[0];
     assert.equal(mimo.label, "Mimo Pro", "干净标签原样保留");
     assert.equal(mimo.defaultEffort, null, "不合法 defaultEffort 置空");
@@ -344,6 +337,8 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
   } = {}) {
     const argvLog: string[][] = [];
     let switched = false;
+    let setModel: string | undefined;
+    let setEffort: string | undefined;
     const runOrca = async (args: string[]) => {
       argvLog.push([...args]);
       const j = args.join(" ");
@@ -355,7 +350,15 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
         if (overrides.verifyAgent !== undefined && overrides.verifyAgent !== null && switched) {
           return { ok: true, result: { bots: [{ id: "bot-1", name: "研发 助手", agent: overrides.verifyAgent }] } };
         }
-        const bots = (overrides.bots ?? [BOT]).map((b) => (b && typeof b === "object" && (b as { id?: string }).id === "bot-1" && switched ? { ...(b as object), agent: "codex" } : b));
+        const bots = (overrides.bots ?? [BOT]).map((b) => {
+          if (!(b && typeof b === "object" && (b as { id?: string }).id === "bot-1" && switched)) return b;
+          return {
+            ...(b as object),
+            agent: "codex",
+            ...(setModel !== undefined ? { model: setModel } : {}),
+            ...(setEffort !== undefined ? { effort: setEffort } : {}),
+          };
+        });
         return { ok: true, result: { bots } };
       }
       if (args[0] === "agent" && args[1] === "installed") {
@@ -368,6 +371,8 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
       }
       if (args[0] === "bot" && args[1] === "set") {
         switched = true;
+        setModel = args.includes("--model") ? args[args.indexOf("--model") + 1] : undefined;
+        setEffort = args.includes("--effort") ? args[args.indexOf("--effort") + 1] : undefined;
         return overrides.setResult ?? { ok: true, result: {} };
       }
       return { ok: false, error: `unexpected ${j}` };
@@ -382,7 +387,14 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
   it("快乐路径：argv 精确、本机名（含中文与空格）为单一 argv 元素、返回 applied", async () => {
     const { runOrca, botSetCalls } = makeRunner();
     const result = await executeBotSetModel(cmd(goodPayload) as never, deps(runOrca) as never);
-    assert.deepEqual(result, { applied: true, orcaBotId: "bot-1", agent: "codex", model: "gpt-6.2-sol", effort: "high" });
+    assert.deepEqual(result, {
+      status: "applied",
+      verified: true,
+      orcaBotId: "bot-1",
+      requested: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+      observed: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+      applied: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+    });
     assert.equal(botSetCalls().length, 1);
     assert.deepEqual(botSetCalls()[0], ["bot", "set", "--bot", "研发 助手", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "high", "--environment", "local", "--json"]);
   });
@@ -390,7 +402,14 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
   it("model/effort 为 null 时 argv 不含 --model / --effort", async () => {
     const { runOrca, botSetCalls } = makeRunner();
     const result = await executeBotSetModel(cmd({ orcaBotId: "bot-1", agent: "codex", model: null, effort: null }) as never, deps(runOrca) as never);
-    assert.deepEqual(result, { applied: true, orcaBotId: "bot-1", agent: "codex", model: null, effort: null });
+    assert.deepEqual(result, {
+      status: "applied",
+      verified: true,
+      orcaBotId: "bot-1",
+      requested: { agent: "codex", model: null, effort: null },
+      observed: { agent: "codex", model: null, effort: null },
+      applied: { agent: "codex", model: null, effort: null },
+    });
     const argv = botSetCalls()[0];
     assert.equal(argv.includes("--model"), false);
     assert.equal(argv.includes("--effort"), false);
@@ -489,10 +508,12 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
       assert.equal(msg.includes(home), false, "错误不得包含宿主路径");
       assert.equal(msg.includes("someone"), false);
     }
-    // post-verify：agent 未生效 → 明确报错
+    // post-verify：复读缺少 model/effort 来源 → unverified 回执（不抛出；由 OA 按失败收尾）
     {
       const { runOrca: r2 } = makeRunner({ verifyAgent: "claude" });
-      await assert.rejects(() => executeBotSetModel(cmd(goodPayload) as never, deps(r2) as never), /切换后校验失败：Bot 基座未生效/);
+      const unverified = await executeBotSetModel(cmd(goodPayload) as never, deps(r2) as never);
+      assert.equal((unverified as { status?: string }).status, "unverified");
+      assert.equal((unverified as { applied?: unknown }).applied, null);
     }
   });
 });
@@ -510,13 +531,17 @@ describe("Bridge 3.6.0 · 引擎集成（runCommandsOnce → complete/fail 回�
   const MODELS = [{ id: "gpt-6.2-sol", efforts: ["low", "high"] }];
   function engineScript(setResult: ExecResult | null): Handler {
     let switched = false;
+    let model: string | undefined;
+    let effort: string | undefined;
     return (args) => {
       if (args[0] === "agent-context") return okJson({ commands: [{ command: "bot set", path: ["bot", "set"], flags: ["bot", "agent", "model", "effort", "json"] }] });
-      if (args[0] === "bot" && args[1] === "list") return okJson({ bots: [{ id: "bot-1", name: "研发 助手", agent: switched ? "codex" : "claude" }] });
+      if (args[0] === "bot" && args[1] === "list") return okJson({ bots: [{ id: "bot-1", name: "研发 助手", agent: switched ? "codex" : "claude", ...(switched && model !== undefined ? { model } : {}), ...(switched && effort !== undefined ? { effort } : {}) }] });
       if (args[0] === "agent" && args[1] === "installed") return okJson({ agents: [{ id: "claude" }, { id: "codex" }] });
       if (args[0] === "agent" && args[1] === "models") return okJson({ models: MODELS });
       if (args[0] === "bot" && args[1] === "set") {
         switched = true;
+        model = args.includes("--model") ? args[args.indexOf("--model") + 1] : undefined;
+        effort = args.includes("--effort") ? args[args.indexOf("--effort") + 1] : undefined;
         return setResult ?? okJson({});
       }
       return undefined;
@@ -547,7 +572,14 @@ describe("Bridge 3.6.0 · 引擎集成（runCommandsOnce → complete/fail 回�
     assert.equal(code, 0);
     const complete = posted.find((p) => p.url.endsWith("/commands/c-set/complete"));
     assert.ok(complete, "应上报 complete");
-    assert.deepEqual(complete.body, { applied: true, orcaBotId: "bot-1", agent: "codex", model: "gpt-6.2-sol", effort: "high" });
+    assert.deepEqual(complete.body, {
+      status: "applied",
+      verified: true,
+      orcaBotId: "bot-1",
+      requested: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+      observed: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+      applied: { agent: "codex", model: "gpt-6.2-sol", effort: "high" },
+    });
     assert.equal(posted.some((p) => p.url.endsWith("/commands/c-set/fail")), false);
   });
 

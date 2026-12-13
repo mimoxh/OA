@@ -13,7 +13,7 @@ import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "./bot-identity";
 import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "./guard";
 import { assertOwnsNode } from "./ownership";
 import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
-import { isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
+import { isSafeBotModelEffort, isSafeBotModelId, sanitizeIngestAgentCatalog } from "./bot-model-shared";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
@@ -575,9 +575,9 @@ export async function removeRevokedBridgeNode(
     for (const ids of chunkList(refs.synthInstanceIds, REMOVAL_CHUNK_SIZE)) {
       await tx.orcaInstance.deleteMany({ where: { id: { in: ids } } });
     }
-    await tx.orcaInstance.updateMany({ where: { nodeId }, data: { nodeId: null } });
+    await tx.orcaInstance.updateMany({ where: { nodeId }, data: { nodeId: null, authority: "removed" } });
     for (const ids of chunkList(refs.hostIds, REMOVAL_CHUNK_SIZE)) {
-      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: ids } }, data: { legacyHostId: null } });
+      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: ids } }, data: { legacyHostId: null, authority: "removed" } });
     }
     for (const ids of chunkList(refs.repoIds, REMOVAL_CHUNK_SIZE)) {
       await tx.orcaHostSetup.updateMany({ where: { legacyRepoId: { in: ids } }, data: { legacyRepoId: null } });
@@ -948,7 +948,8 @@ export async function ingestLegacyHost(
   const hostKey = `${node.id}:${h.orcaHostId}`;
   // agents 为 undefined 表示本层未上报（v3 activity/heartbeat），绝不覆盖既有基座清单；数组（含空）为权威快照。
   const agentsProvided = h.agents !== undefined;
-  const agentsSummary = (h.agents ?? []).map((a) => ({
+  const safeAgents = sanitizeIngestAgentCatalog(h.agents ?? []);
+  const agentsSummary = safeAgents.map((a) => ({
     id: a.id,
     name: a.name ?? null,
     isDefault: a.isDefault === true,
@@ -984,7 +985,7 @@ export async function ingestLegacyHost(
   counters.hostsUpserted++;
 
   // 向后兼容：把基座与模型同步进 OA 现有的 OrcaCatalogSnapshot 表
-  if ((h.agents ?? []).length > 0) {
+  if (safeAgents.length > 0) {
     const candidate = {
       version: 1 as const,
       source: {
@@ -994,8 +995,8 @@ export async function ingestLegacyHost(
         generator: `oa-orca-bridge/${bridgeVersion ?? "1"}`,
       },
       generatedAt: now.toISOString(),
-      defaultAgent: (h.agents ?? []).find((a) => a.isDefault)?.id ?? null,
-      agents: (h.agents ?? [])
+      defaultAgent: safeAgents.find((a) => a.isDefault)?.id ?? null,
+      agents: safeAgents
         .filter((a) => /^[a-z0-9][a-z0-9._-]*$/.test(a.id.toLowerCase()))
         .map((a) => ({
           id: a.id.toLowerCase(),
@@ -1008,7 +1009,7 @@ export async function ingestLegacyHost(
             .map((m) => ({
               id: m.id,
               label: m.label ?? m.id,
-              description: m.description ?? null,
+              description: null,
               isDefault: m.isDefault === true,
               efforts: (m.efforts ?? [])
                 .map((e) => (typeof e === "string" ? { value: e.toLowerCase(), label: e } : { value: e.value.toLowerCase(), label: e.label ?? e.value }))

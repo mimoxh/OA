@@ -17,7 +17,7 @@ import { BaseError, resolveRowSource, type BaseContext, type RowSource } from ".
 import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/entity";
 import { removeView, saveView, type SaveViewInput } from "./views";
 import { withPmsDenialAudit } from "@/lib/pms/service";
-import { runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 
 export interface ResolvedTable {
   tableRef: string;
@@ -254,9 +254,12 @@ export async function createRow(ctx: BaseContext, appKey: string, tableKey: stri
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const data = applyScopeDefaults(tableRef, input, scope);
   const write = () => inTransaction(ctx, (tx) => source.create(tx, tableRef, data));
-  // pms.task 行经 Orca 接管作用域：Bot 负责人 / 协作人转移在事务提交后自动派单（结果不回传给 Base 客户端）
+  // pms.task 行：根连接可走原子创建 + 接管；已经处于调用方事务时保留原作用域接管（无法再开外层原子事务）
+  const canOuterTx = typeof (ctx.client as unknown as { $transaction?: unknown }).$transaction === "function";
   const row = tableRef === "pms.task"
-    ? (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
+    ? canOuterTx
+      ? (await runTaskCreateWithOrcaTakeover(ctx.client as never, ctx.user as never, (tx) => source.create({ ...ctx, client: tx as never }, tableRef, data))).value
+      : (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
     : await withPmsDenialAudit(ctx.user, write);
   await publishRows(tableRef, await audienceOf(ctx, tableRef, source, [row.id]), [row.id]);
   return row;

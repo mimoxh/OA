@@ -558,28 +558,46 @@ export const SAFE_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@+\[\]-]{0,159}$/;
 export const SAFE_EFFORT_RE = /^[a-z][a-z0-9_-]{0,23}$/;
 
+const SENSITIVE_CATALOG_KEYWORD_RE = /(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|apikey|access[_-]?key|bearer|credential|private[_-]?key|session[_-]?key)/i;
+const CATALOG_AT_SUFFIX_RE = /^(?:\d[0-9A-Za-z_-]{0,31}|latest|preview|default)$/;
+const SENSITIVE_PATH_SEGMENT_RE = /^(?:users|home|root|private|etc|var|tmp|opt|mnt|srv|volumes|library|applications|system|\.ssh|\.env|\.aws|\.config|\.gnupg)$/i;
+const CATALOG_LABEL_RE = /^[\p{L}\p{N} ._:()\[\]\/+@-]+$/u;
+
+/** 目录 id / 标签的敏感形态判定（与 OA isSensitiveBotCatalogText 逐条同规）：命中即整体丢弃。 */
+export function isSensitiveCatalogText(v) {
+  if (typeof v !== "string" || !v) return false;
+  if (redactSecrets(v) !== v || sanitizeOrcaText(v) !== v) return true;
+  if (SENSITIVE_CATALOG_KEYWORD_RE.test(v)) return true;
+  const atCount = (v.match(/@/g) ?? []).length;
+  if (atCount > 1) return true;
+  if (atCount === 1) {
+    const at = v.indexOf("@");
+    if (v.slice(0, at).includes(":")) return true;
+    if (!CATALOG_AT_SUFFIX_RE.test(v.slice(at + 1))) return true;
+  }
+  if (v.includes("\\") || v.startsWith("~") || /^[A-Za-z]:[\\/]/.test(v) || v.includes("/.") || v.toLowerCase().includes("file:")) return true;
+  if (v.split("/").some((seg) => SENSITIVE_PATH_SEGMENT_RE.test(seg))) return true;
+  for (const m of v.matchAll(/[A-Za-z0-9]{20,}/g)) {
+    if (/[A-Za-z]/.test(m[0]) && /\d/.test(m[0])) return true;
+  }
+  return false;
+}
+
 export function isSafeAgentId(v) {
-  return typeof v === "string" && SAFE_AGENT_ID_RE.test(v);
+  return typeof v === "string" && SAFE_AGENT_ID_RE.test(v) && !isSensitiveCatalogText(v);
 }
 
 export function isSafeModelId(v) {
-  return typeof v === "string" && SAFE_MODEL_ID_RE.test(v) && !v.includes("..") && !v.includes("//");
+  return typeof v === "string" && SAFE_MODEL_ID_RE.test(v) && !v.includes("..") && !v.includes("//") && !isSensitiveCatalogText(v);
 }
 
 export function isSafeEffort(v) {
-  return typeof v === "string" && SAFE_EFFORT_RE.test(v);
+  return typeof v === "string" && SAFE_EFFORT_RE.test(v) && !isSensitiveCatalogText(v);
 }
 
-/** 自由文本标签脱敏：先 sanitizeOrcaText；若仍含 @ / 宿主机路径片段 / 脱敏标记，则回退为纯 id（标签不值得泄露） */
-function catalogLabel(rawText, max, fallbackId) {
-  if (typeof rawText !== "string" || !rawText.trim()) return fallbackId;
-  const clean = sanitizeOrcaText(rawText).slice(0, max);
-  if (!clean) return fallbackId;
-  // 任何需要脱敏的痕迹都回退为纯 id：标签不值得泄露
-  if (clean !== rawText.slice(0, max)) return fallbackId;
-  if (clean.includes("@") || clean.includes("[REDACTED") || clean.includes("[HOST_PATH]")) return fallbackId;
-  if (/[\\/\uFF0F](?:users|home|root|private|etc|var|opt|mnt|srv)\b/i.test(clean) || /[A-Za-z]:[\\/]/.test(clean)) return fallbackId;
-  return clean;
+/** 目录展示标签白名单：非空 1..120、有限标点字符集且不命中敏感形态。 */
+export function isSafeCatalogLabel(v) {
+  return typeof v === "string" && v.trim().length >= 1 && v.trim().length <= 120 && CATALOG_LABEL_RE.test(v.trim()) && !isSensitiveCatalogText(v.trim());
 }
 
 /**
@@ -589,10 +607,14 @@ function catalogLabel(rawText, max, fallbackId) {
 export function sanitizeAgentCatalogEntry(rawAgent, rawModels) {
   const id = typeof rawAgent?.id === "string" ? rawAgent.id : "";
   if (!isSafeAgentId(id)) return null;
+  const namePresent = typeof rawAgent?.name === "string" && rawAgent.name.trim().length > 0;
+  if (namePresent && !isSafeCatalogLabel(rawAgent.name)) return null;
   const models = [];
   for (const m of (Array.isArray(rawModels) ? rawModels : []).slice(0, 200)) {
     const mid = typeof m?.id === "string" ? m.id : "";
     if (!isSafeModelId(mid)) continue;
+    const labelPresent = typeof m?.label === "string" && m.label.trim().length > 0;
+    if (labelPresent && !isSafeCatalogLabel(m.label)) continue;
     const efforts = [];
     if (Array.isArray(m.efforts)) {
       for (const e of m.efforts.slice(0, 16)) {
@@ -601,13 +623,15 @@ export function sanitizeAgentCatalogEntry(rawAgent, rawModels) {
         } else if (e && typeof e === "object") {
           const value = typeof e.value === "string" ? e.value : "";
           if (!isSafeEffort(value)) continue;
-          efforts.push({ value, label: catalogLabel(e.label, 80, value) });
+          const effortLabelPresent = typeof e.label === "string" && e.label.trim().length > 0;
+          if (effortLabelPresent && !isSafeCatalogLabel(e.label)) continue;
+          efforts.push({ value, label: effortLabelPresent ? e.label.trim() : value });
         }
       }
     }
     models.push({
       id: mid,
-      label: catalogLabel(m.label, 120, mid),
+      label: labelPresent ? m.label.trim() : mid,
       isDefault: m.isDefault === true,
       efforts,
       defaultEffort: isSafeEffort(m.defaultEffort) ? m.defaultEffort : null,
@@ -615,9 +639,10 @@ export function sanitizeAgentCatalogEntry(rawAgent, rawModels) {
   }
   return {
     id,
-    name: typeof rawAgent.name === "string" ? catalogLabel(rawAgent.name, 80, id) : null,
+    name: namePresent ? rawAgent.name.trim() : null,
     isDefault: rawAgent.default === true || rawAgent.isDefault === true,
     models,
+    ...(rawAgent.modelsComplete === false ? { modelsComplete: false } : {}),
   };
 }
 
@@ -3247,7 +3272,9 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
       runtimeId: instance.runtimeId ?? null,
       name: cleanV3Text(instance.name || os.hostname() || "local", 120) || "local",
       platform: instance.platform ?? deps.platform ?? process.platform,
-      agents: Array.isArray(instance.agents) ? instance.agents : [],
+      agents: Array.isArray(instance.agents)
+        ? instance.agents.map((a) => sanitizeAgentCatalogEntry(a, a?.models)).filter(Boolean)
+        : [],
       ...(typeof instance.orcaVersion === "string" && instance.orcaVersion ? { orcaVersion: instance.orcaVersion } : {}),
       ...(instance.capabilities && typeof instance.capabilities === "object" && instance.capabilities.botSetModel && typeof instance.capabilities.botSetModel === "object"
         ? {
@@ -5075,15 +5102,40 @@ export async function executeBotSetModel(cmd, deps) {
   const res = await deps.runOrca(buildBotSetArgs({ botName, agent: p.agent, model: p.model, effort: p.effort }, envArgs), 60_000);
   if (!res.ok) throw new Error(`切换 Bot 基座 / 模型失败：${sanitizeOrcaText(String(res.error || "")).slice(0, 500)}`);
 
-  // 切换后只读校验（best effort）：能读到 agent 且与请求不一致即视为未生效
+  // 切换后复读校验：bot list 的字符串值优先；键缺席时才只读 bot.json 的 model/effort 两个键。三种结论都以契约回执返回，绝不把未证实的结果写成 applied。
+  const requested = { agent: p.agent, model: p.model, effort: p.effort };
+  const receipt = (status, verified, observed, applied) => ({ status, verified, orcaBotId: p.orcaBotId, requested, observed, applied });
   const verify = await deps.runOrca(["bot", "list", ...envArgs, "--json"], 30_000);
-  if (verify.ok) {
-    const after = (Array.isArray(verify.result?.bots) ? verify.result.bots : []).find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
-    if (after && typeof after.agent === "string" && after.agent && after.agent !== p.agent) {
-      throw new Error("切换后校验失败：Bot 基座未生效");
-    }
-  }
-  return { applied: true, orcaBotId: p.orcaBotId, agent: p.agent, model: p.model, effort: p.effort };
+  if (!verify.ok) return receipt("unverified", false, null, null);
+  const after = (Array.isArray(verify.result?.bots) ? verify.result.bots : []).find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
+  if (!after) return receipt("unverified", false, null, null);
+  const fallback = deps.botsRoot ? readBotModelEffort(deps.botsRoot, [p.orcaBotId, botName]) : {};
+  const readField = (key) => {
+    if (Object.prototype.hasOwnProperty.call(after, key)) return typeof after[key] === "string" ? after[key] : undefined;
+    return typeof fallback?.[key] === "string" ? fallback[key] : undefined;
+  };
+  const observedRaw = {
+    agent: typeof after.agent === "string" && after.agent ? after.agent : undefined,
+    model: readField("model"),
+    effort: readField("effort"),
+  };
+  const unknown = {
+    agent: observedRaw.agent === undefined,
+    model: requested.model !== null && observedRaw.model === undefined,
+    effort: requested.effort !== null && observedRaw.effort === undefined,
+  };
+  if (unknown.agent || unknown.model || unknown.effort) return receipt("unverified", false, null, null);
+  // 请求为 null 的字段，复读不到（undefined）按 null 参与一致性判断
+  const observed = {
+    agent: observedRaw.agent ?? null,
+    model: observedRaw.model ?? null,
+    effort: observedRaw.effort ?? null,
+  };
+  const equal = observed.agent === requested.agent && observed.model === requested.model && observed.effort === requested.effort;
+  // 复读到的不安全值绝不上传：mismatch 时只要任一字段不过白名单，observed 整体置空
+  const observedSafe = isSafeAgentId(observed.agent) && (observed.model === null || isSafeModelId(observed.model)) && (observed.effort === null || isSafeEffort(observed.effort));
+  if (!equal) return receipt("mismatch", true, observedSafe ? observed : null, null);
+  return receipt("applied", true, observed, { agent: observed.agent, model: observed.model, effort: observed.effort });
 }
 
 async function v3SimpleCommand(cmd, deps) {

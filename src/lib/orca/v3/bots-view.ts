@@ -1,7 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleBotWhere, assertOrcaBotAccess } from "@/lib/orca/ownership";
-import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys } from "@/lib/orca/v3/session-link";
+import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { stripInternalHostsDeep } from "@/lib/orca/remotes";
@@ -11,6 +11,7 @@ import { opaqueGroupKey } from "@/lib/orca/v3/session-derive";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { isWorkerItemLinkKind, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
+import { viewerPrimaryBotIds } from "@/lib/orca/project-bot-members-shared";
 
 /**
  * Bot 依赖探测结果。Bridge 找不到 Bot 目录时上报 null（未知），与「探测到但文件不存在」的 false 严格区分；
@@ -59,7 +60,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const keys = [...byKey.values()];
 
   const botIds = keys.map((b) => b.id);
-  const peerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
+  const rawPeerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
+  const rawPeerInstanceIds = [...new Set(rawPeerLinks.map((l) => l.peerInstanceId).filter((x): x is string => !!x))];
+  const stalePeerInstanceIds = await loadStaleInstanceIds(client, rawPeerInstanceIds);
+  const peerLinks = rawPeerLinks.filter((l) => !l.peerInstanceId || !stalePeerInstanceIds.has(l.peerInstanceId));
   const peersByFrom = new Map<string, typeof peerLinks>();
   for (const l of peerLinks) {
     const list = peersByFrom.get(l.fromInstanceId) ?? [];
@@ -79,6 +83,20 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const homeWtSet = new Set(homeWts.map((w) => `${w.instanceId}|${w.botOrcaId}`));
   const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
   const homeChatSet = new Set(homeChatCounts.map((x) => x.botId));
+  const mountedProjectIds = [...new Set(keys.flatMap((b) => b.projectBots.map((pb) => pb.project.id)))];
+  const allMounts = mountedProjectIds.length
+    ? await client.projectOrcaBot.findMany({
+        where: { projectId: { in: mountedProjectIds } },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        select: { projectId: true, botId: true },
+      })
+    : [];
+  const primaryByProjectBot = new Map<string, boolean>();
+  for (const projectId of mountedProjectIds) {
+    const visible = allMounts.filter((m) => m.projectId === projectId && access.scope.botIds.has(m.botId));
+    const primaryIds = viewerPrimaryBotIds(visible, (m) => m.botId);
+    for (const m of visible) primaryByProjectBot.set(`${projectId}\0${m.botId}`, primaryIds.has(m.botId));
+  }
 
   return keys.map((b) => {
     const isOwner = access.scope.ownedBotIds.has(b.id);
@@ -126,8 +144,8 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       chatCount: b.chatCount,
       // 挂载的 OA 项目按当前用户的 PMS 可见范围展示；无权查看的私有项目只给脱敏占位
       mountedProjects: b.projectBots.map((pb, index) => (canSeeOaProject(access, pb.project.id)
-        ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary, restricted: false }
-        : { projectId: `restricted:${index}`, projectCode: RESTRICTED_OA_PROJECT.code, projectName: RESTRICTED_OA_PROJECT.name, isPrimary: pb.isPrimary, restricted: true })),
+        ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: primaryByProjectBot.get(`${pb.project.id}\0${b.id}`) ?? false, restricted: false }
+        : { projectId: `restricted:${index}`, projectCode: RESTRICTED_OA_PROJECT.code, projectName: RESTRICTED_OA_PROJECT.name, isPrimary: primaryByProjectBot.get(`${pb.project.id}\0${b.id}`) ?? false, restricted: true })),
       isOwner,
       ownerName: b.ownerUserId ? ownerNameById.get(b.ownerUserId) ?? null : null,
       virtualUserId: b.virtualUser?.userId ?? b.virtualUserId ?? null,
@@ -241,10 +259,12 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   );
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
   const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
-  const instName = new Map(instRows.map((i) => [i.id, i.name]));
+  const staleInstIds = await loadStaleInstanceIds(client, [...(b.instanceId ? [b.instanceId] : []), ...instIds]);
+  const instName = new Map(instRows.filter((i) => !staleInstIds.has(i.id)).map((i) => [i.id, i.name]));
+  const visibleInstance = instance && !staleInstIds.has(instance.id) ? instance : null;
 
-  const instNode = instance?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } }) : null;
-  const hostOnline = instance ? isInstanceOnline(instance, instNode) : false;
+  const instNode = visibleInstance?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: visibleInstance.nodeId } }) : null;
+  const hostOnline = visibleInstance ? isInstanceOnline(visibleInstance, instNode) : false;
 
   const decisions = new Map(selectedItems.map((it) => [it.id, normalizeDecision(it.questionJson)]));
   const replyStates = await loadBotItemReplyStates(
@@ -353,7 +373,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     roleTag: b.roleTag,
     paused: b.paused,
     online: hostOnline,
-    instance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
+    instance: visibleInstance ? { id: visibleInstance.id, name: cleanRequired(visibleInstance.name), platform: visibleInstance.platform } : null,
     tools: stripJsonHostPaths(arr(b.toolsJson)),
     itemCounts: b.itemCountsJson ? stripJsonHostPaths(JSON.parse(b.itemCountsJson)) : null,
     itemsByStatus,

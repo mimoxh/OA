@@ -149,6 +149,25 @@ export async function loadHiddenOrcaVirtualUsers(
 export const TASK_ASSIGNEE_AUDIT = "task_assignee";
 /** 只供脱敏内部使用、不在审计列表展示的 AuditLog 类型 */
 export const INTERNAL_AUDIT_ENTITY_TYPES: readonly string[] = [TASK_ASSIGNEE_AUDIT, ORCA_BOT_RENAME_AUDIT];
+
+/** 设置 › 操作审计的查看者可见范围：内部留痕排除 + Bot 独占审计默认拒绝（已删除 Bot 也不可见）。 */
+export async function loadAuditVisibilityWhere(client: DbClient, viewer: { id: string }): Promise<Prisma.AuditLogWhereInput> {
+  const bots = await client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { id: true } });
+  const allowedBotIds = bots.map((b) => b.id);
+  const mounts = allowedBotIds.length
+    ? await client.projectOrcaBot.findMany({ where: { botId: { in: allowedBotIds } }, select: { id: true } })
+    : [];
+  const allowedMountIds = mounts.map((m) => m.id);
+  return {
+    AND: [
+      { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } },
+      { NOT: { AND: [{ entityType: { in: ["orca_bot", "orca_project_bot_member"] } }, { entityId: { notIn: allowedBotIds } }] } },
+      { NOT: { AND: [{ entityType: "orca_command" }, { action: "bot_start_topic" }, { entityId: { notIn: allowedBotIds } }] } },
+      { NOT: { AND: [{ entityType: "orca_project_bot" }, { action: "toggle_project_im" }, { entityId: { notIn: allowedMountIds } }] } },
+    ],
+  };
+}
+
 /**
  * 任务动态里带人名的结构化文案：奇数捕获组是固定文字，偶数捕获组是人名槽位。
  * 现行写入只有「将任务指派给 <名>」，其余是历史 / 外部写入过的同类格式。
@@ -392,11 +411,21 @@ function redactSessionAuditDetail(detail: string): string {
 export async function redactAuditDetailsForViewer<T extends { id?: string; entityType: string; entityId: string; detail: string | null }>(
   client: DbClient,
   viewer: { id: string },
-  rows: readonly T[],
+  inputRows: readonly T[],
 ): Promise<T[]> {
+  if (!inputRows.some((r) => r.detail)) return [...inputRows];
+  // 任何 entityType 的自由文本都先抹除查看者无权 Bot 的裸 botId / 虚拟用户 id（不依赖该 Bot 当前仍存在或仍能解析名称）
+  const inaccessible = await client.orcaBot.findMany({
+    where: { NOT: accessibleBotWhere(viewer.id) },
+    select: { id: true, virtualUser: { select: { userId: true } } },
+  });
+  const hiddenIds: HiddenBotIdentity[] = inaccessible.map((b) => ({ botId: b.id, name: "", virtualUserId: b.virtualUser?.userId ?? null }));
+  const rows = hiddenIds.length
+    ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripHiddenBotIds(r.detail, hiddenIds) }) : r))
+    : [...inputRows];
   const taskRows = rows.filter((r) => r.entityType === "task" && activitySlots(r.detail).length > 0);
   const orcaRows = rows.filter((r) => r.entityType.startsWith("orca_") && r.detail);
-  if (!taskRows.length && !orcaRows.length) return [...rows];
+  if (!taskRows.length && !orcaRows.length) return rows;
   const sessionIds = [...new Set(orcaRows.filter((r) => r.entityType === "orca_session").map((r) => r.entityId))];
   const sessions = sessionIds.length
     ? await client.orcaSession.findMany({ where: { id: { in: sessionIds } }, select: { id: true, botId: true, host: { select: { node: { select: { createdById: true } } } } } })

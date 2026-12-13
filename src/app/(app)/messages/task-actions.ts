@@ -16,7 +16,8 @@ import {
   setTaskStatusFromCard,
 } from "@/lib/im/task-cards";
 import { canViewTask } from "@/lib/pms/task-access";
-import { runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import { runTaskCreateWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
 const id = z.string().min(1).max(64);
 const STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
@@ -59,18 +60,18 @@ const createSchema = z.object({
  * 消息 / 会话一键转任务：校验会话成员身份与消息未撤回 → 建任务（记录来源会话与消息）→ 按需向原会话或原话题发送交互式任务卡片。
  * 不关联项目即独立任务 TSK-*，选项目即项目任务。
  */
-export async function createTaskFromMessage(input: z.input<typeof createSchema>, opts: { deferOrcaTakeover?: boolean } = {}) {
+export async function createTaskFromMessage(input: z.input<typeof createSchema>, opts: { orcaDispatch?: OrcaCreateDispatchConfig } = {}) {
   return runAction("pms:view", async (user) => {
     const v = parseInput(createSchema, input);
-    const { value: res, orcaTakeover } = await runTaskWriteWithOrcaTakeover(
+    const { value: res, takeover } = await runTaskCreateWithOrcaTakeover(
       db,
       user,
-      () => db.$transaction((tx) => createTaskFromMessageCore(tx, user, v)),
-      { deferTakeover: opts.deferOrcaTakeover },
+      (tx) => createTaskFromMessageCore(tx, user, v),
+      { dispatch: opts.orcaDispatch },
     );
     await queueTaskChanged(db, [res.taskId]);
     revalidateTasks();
-    return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null, orcaTakeover };
+    return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null, takeover };
   });
 }
 

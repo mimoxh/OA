@@ -117,6 +117,18 @@ async function createFixture(tag: string, opts: { capabilities?: string | null; 
   return { node, host, instance, bot };
 }
 
+function setModelReceipt(bot: { orcaBotId: string }, requested: { agent: string; model: string | null; effort: string | null }, overrides: Record<string, unknown> = {}) {
+  return {
+    status: "applied",
+    verified: true,
+    orcaBotId: bot.orcaBotId,
+    requested,
+    observed: requested,
+    applied: requested,
+    ...overrides,
+  };
+}
+
 async function deniedCount(userId: string, botId?: string): Promise<number> {
   return db.auditLog.count({ where: { action: "denied", userId, ...(botId ? { entityId: botId } : {}) } });
 }
@@ -451,7 +463,8 @@ describe("v5 Phase2 · Bot 基座/模型切换", () => {
     const claimed = await claimOrcaCommands(db, { id: node.id }, { limit: 10 });
     const cmd = claimed.find((c) => c.id === res.commandId);
     assert.ok(cmd, "指令可被认领");
-    await completeBridgeCommand(db, { id: node.id }, cmd!.id, { applied: { agent: "codex", model: "gpt-6.2-sol", effort: null } });
+    const wanted = { agent: "codex", model: "gpt-6.2-sol", effort: null };
+    await completeBridgeCommand(db, { id: node.id }, cmd!.id, setModelReceipt(bot, wanted));
     const after = await db.orcaBot.findUniqueOrThrow({ where: { id: bot.id } });
     assert.equal(after.agent, "codex");
     assert.equal(after.model, "gpt-6.2-sol");
@@ -517,7 +530,12 @@ describe("v5 Phase2 · Bot 基座/模型切换", () => {
     const { node, bot } = await createFixture("mismatch");
     const res = await requestOrcaBotModelSwitch(db, u1(), bot.id, { agent: "codex", model: "gpt-6.2-sol" });
     await claimOrcaCommands(db, { id: node.id }, { limit: 10 });
-    await completeBridgeCommand(db, { id: node.id }, res.commandId!, { applied: { agent: "claude", model: null, effort: null } });
+    const wanted = { agent: "codex", model: "gpt-6.2-sol", effort: null };
+    await completeBridgeCommand(db, { id: node.id }, res.commandId!, setModelReceipt(bot, wanted, {
+      status: "mismatch",
+      observed: { agent: "claude", model: null, effort: null },
+      applied: null,
+    }));
     const after = await db.orcaBot.findUniqueOrThrow({ where: { id: bot.id } });
     assert.equal(after.agent, "claude", "配置不动");
     assert.equal(after.modelSwitchCommandId, null, "挂起收尾");

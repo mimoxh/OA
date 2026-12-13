@@ -28,6 +28,7 @@ import { TASK_DESCRIPTION_MAX, TASK_TITLE_MAX } from "@/lib/pms/service";
 import { taskCode } from "@/lib/pms/task-project";
 import { hasRealtimeBuffer, queueEvent, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { applyBotModelSwitchReceipt } from "./bot-model";
+import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import { publish } from "@/lib/realtime/publish";
 import { audit } from "@/lib/services/notify";
 import {
@@ -972,12 +973,16 @@ export async function listConvertibleBoundProjectsForUser(
         targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
         isPrimary: b.isPrimary,
       })),
-      bots: p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id)).map((pb) => ({
-        id: pb.bot.id,
-        name: pb.bot.name,
-        roleTag: normalizeBotRoleTag(pb.bot.roleTag),
-        isPrimary: pb.isPrimary,
-      })),
+      bots: (() => {
+        const visible = p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id));
+        const primaryIds = viewerPrimaryBotIds(visible, (pb) => pb.bot.id);
+        return visible.map((pb) => ({
+          id: pb.bot.id,
+          name: pb.bot.name,
+          roleTag: normalizeBotRoleTag(pb.bot.roleTag),
+          isPrimary: primaryIds.has(pb.bot.id),
+        }));
+      })(),
     });
   }
   return out;

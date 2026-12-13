@@ -29,7 +29,7 @@ import { runSqliteImmediateTx } from "./v3/tx";
 import { ACTIVE_RUN_STATUSES } from "./task-loop";
 import { normalizeBotRoleTag } from "./types";
 
-import { ORCA_PROJECT_BOTS_EVENT, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
+import { ORCA_PROJECT_BOTS_EVENT, viewerPrimaryBotIds, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
 
 export { ORCA_PROJECT_BOTS_EVENT, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
 
@@ -106,10 +106,15 @@ export async function loadVisibleProjectBotMembers(
     orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
     select: BOT_MOUNT_SELECT,
   })) as MountRow[];
+  const byProject = new Map<string, MountRow[]>();
   for (const m of mounts) {
-    const list = out.get(m.projectId) ?? [];
-    list.push(toMemberDTO(m, viewer.id));
-    out.set(m.projectId, list);
+    const list = byProject.get(m.projectId) ?? [];
+    list.push(m);
+    byProject.set(m.projectId, list);
+  }
+  for (const [projectId, visible] of byProject) {
+    const primaryIds = viewerPrimaryBotIds(visible, (m) => m.botId);
+    out.set(projectId, visible.map((m) => ({ ...toMemberDTO(m, viewer.id), isPrimary: primaryIds.has(m.botId) })));
   }
   return out;
 }
@@ -227,12 +232,18 @@ export async function addProjectBotMember(
           where: { projectId_botId: { projectId, botId } },
           select: BOT_MOUNT_SELECT,
         });
+        const viewerMember = async (mount: MountRow, virtualUserId: string) => {
+          const visible = await loadVisibleProjectBotMembers(tx, fresh, [projectId]);
+          const dto = visible.get(projectId)?.find((m) => m.botId === mount.botId);
+          return { ...(dto ?? { ...toMemberDTO(mount, fresh.id), isPrimary: false }), virtualUserId };
+        };
         if (existing) {
           // 幂等：老挂载补齐虚拟用户（鉴权已全部通过），但不产生任何写审计 / 事件
           const vu = await ensureOrcaBotVirtualUser(tx, bot);
-          return { status: "exists" as const, member: { ...toMemberDTO(existing as MountRow, fresh.id), virtualUserId: vu.userId } };
+          return { status: "exists" as const, member: await viewerMember(existing as MountRow, vu.userId) };
         }
 
+        const project = await tx.project.findUnique({ where: { id: projectId }, select: { name: true } });
         const mountCount = await tx.projectOrcaBot.count({ where: { projectId } });
         await tx.projectOrcaBot.create({
           data: { projectId, botId, isPrimary: mountCount === 0, allowProjectIm: false, createdById: fresh.id },
@@ -240,16 +251,16 @@ export async function addProjectBotMember(
         // 虚拟用户严格在全部鉴权之后创建：被拒的调用绝不留下虚拟用户或映射行
         const vu = await ensureOrcaBotVirtualUser(tx, bot);
         await audit(tx, {
-          entityType: "orca_project_bot",
-          entityId: projectId,
+          entityType: "orca_project_bot_member",
+          entityId: botId,
           action: "member_bot_added",
-          detail: `将 Bot「${bot.name}」加入项目成员`,
+          detail: `将 Bot「${bot.name}」加入项目「${project?.name ?? "未知项目"}」成员`,
           userId: fresh.id,
         });
         const audience = await projectBotEventAudience(tx, projectId, botId, fresh.id);
         queueEvent(audience, { type: ORCA_PROJECT_BOTS_EVENT, projectId, botId, action: "added", at: new Date().toISOString() });
         const mount = (await tx.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId, botId } }, select: BOT_MOUNT_SELECT })) as MountRow;
-        return { status: "added" as const, member: { ...toMemberDTO(mount, fresh.id), virtualUserId: vu.userId } };
+        return { status: "added" as const, member: await viewerMember(mount, vu.userId) };
       }),
     );
     await flush();
@@ -295,6 +306,7 @@ export async function removeProjectBotMember(
           throw new OrcaPluginError(409, "bot_has_active_runs", "该 Bot 仍有进行中的任务研发流程，请先中止后再移出");
         }
 
+        const project = await tx.project.findUnique({ where: { id: projectId }, select: { name: true } });
         const audience = await projectBotEventAudience(tx, projectId, botId, fresh.id);
         await tx.projectOrcaBot.delete({ where: { id: mount.id } });
         if (mount.isPrimary) {
@@ -302,10 +314,10 @@ export async function removeProjectBotMember(
           if (next) await tx.projectOrcaBot.update({ where: { id: next.id }, data: { isPrimary: true } });
         }
         await audit(tx, {
-          entityType: "orca_project_bot",
-          entityId: projectId,
+          entityType: "orca_project_bot_member",
+          entityId: botId,
           action: "member_bot_removed",
-          detail: `将 Bot「${mount.bot.name}」移出项目成员`,
+          detail: `将 Bot「${mount.bot.name}」移出项目「${project?.name ?? "未知项目"}」成员`,
           userId: fresh.id,
         });
         queueEvent(audience, { type: ORCA_PROJECT_BOTS_EVENT, projectId, botId, action: "removed", at: new Date().toISOString() });

@@ -619,21 +619,36 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     const stranger = { ...strangerActor(), name: "strangerAdmin" };
     const owner = { ...ownerActor(), name: "owner" };
 
+    const beforeBotDenied = await db.auditLog.count({ where: { entityType: "orca_bot", entityId: ids.botA, action: "denied", userId: ids.strangerAdmin } });
     await assert.rejects(
-      pms.updateTask(db, stranger, task.id, { assigneeId: bot.virtualUserId! }),
+      pms.withPmsDenialAudit(stranger, () => pms.updateTask(db, stranger, task.id, { assigneeId: bot.virtualUserId! })),
       (e: unknown) => e instanceof Error && e.message === "负责人不存在或已停用",
     );
     assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).assigneeId, null, "无权指派不得变更负责人");
-    assert.ok(
-      await db.auditLog.findFirst({ where: { entityType: "orca_bot", entityId: ids.botA, action: "denied", userId: ids.strangerAdmin } }),
-      "无权指派写入 denied 审计",
+    const denied = await db.auditLog.findFirst({
+      where: { entityType: "task", entityId: task.id, action: "denied", userId: ids.strangerAdmin },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+    assert.equal(denied?.detail, "越权拦截：提交了不存在、已停用或无权使用的任务成员", "无权指派写入同形 task denied 审计");
+    assert.equal(
+      await db.auditLog.count({ where: { entityType: "orca_bot", entityId: ids.botA, action: "denied", userId: ids.strangerAdmin } }),
+      beforeBotDenied,
+      "同形拒绝不再暴露或写入 orca_bot 侧信道审计",
     );
 
     await pms.updateTask(db, owner, task.id, { assigneeId: bot.virtualUserId! });
     assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).assigneeId, bot.virtualUserId, "所有者可指派自己的 Bot");
 
-    const edited = await pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（已编辑）", assigneeId: bot.virtualUserId! });
-    assert.equal(edited.after.title, "QA R2 指派校验（已编辑）", "负责人未实际变化时不触发新增 Bot 使用权拦截");
+    await assert.rejects(
+      pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（显式回传）", assigneeId: bot.virtualUserId! }),
+      (e: unknown) => e instanceof Error && e.message === "负责人不存在或已停用",
+      "即使负责人未变，显式回传无权 Bot 真实 id 也与未知用户同形拒绝",
+    );
+    assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).title, "QA R2 指派校验", "显式回传拒绝时零写入");
+
+    const edited = await pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（已编辑）", assigneeId: HIDDEN_ORCA_ASSIGNEE_ID });
+    assert.equal(edited.after.title, "QA R2 指派校验（已编辑）", "负责人占位回传表示未变更，不触发新增 Bot 使用权拦截");
+    assert.equal(edited.after.assigneeId, bot.virtualUserId, "占位回传不覆盖真实负责人");
   });
 
   // ── Round 3：身份投影（PMS 任务 / 研发运行 / 共享会话）与派单栏撤权刷新 ──
@@ -1378,8 +1393,10 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       assert.equal(renamed[8].detail, "将任务指派给 Orca Bot");
 
       const pageSrc = readFileSync(new URL("../../src/app/(app)/settings/audit/page.tsx", import.meta.url), "utf8");
-      assert.match(pageSrc, /redactAuditDetailsForViewer\(db, viewer, rawRows\)/, "审计页渲染前按查看者脱敏");
-      assert.match(pageSrc, /const rows = redacted\.map/);
+      const auditViewSrc = readFileSync(new URL("../../src/lib/audit-view.ts", import.meta.url), "utf8");
+      assert.match(pageSrc, /loadAuditListForViewer\(db, viewer,/, "审计页经查看者感知服务取数");
+      assert.match(auditViewSrc, /redactAuditDetailsForViewer\(client, viewer, rawRows\)/, "审计列表渲染前按查看者脱敏");
+      assert.match(auditViewSrc, /const rows = redacted\.map/);
       assert.equal(/\{rawRows\.map/.test(pageSrc), false, "页面只渲染脱敏后的行");
       assert.match(pageSrc, /\{rows\.map\(\(r\) => \(/);
     } finally {
@@ -1590,9 +1607,11 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       assert.deepEqual(ownerHit, { total: 1, ids: [logs[0].id] }, "所有者按原文命中自己的会话");
 
       const pageSrc = readFileSync(new URL("../../src/app/(app)/settings/audit/page.tsx", import.meta.url), "utf8");
-      assert.match(pageSrc, /searchAuditForViewer\(db, viewer, where, q,/, "审计页关键字走脱敏后筛选");
-      assert.equal(/detail: \{ contains: q \}/.test(pageSrc), false, "页面不再按库内原文匹配关键字");
-      assert.match(pageSrc, /hit \? hit\.total : db\.auditLog\.count/, "计数基于脱敏后的命中");
+      const auditViewSrc = readFileSync(new URL("../../src/lib/audit-view.ts", import.meta.url), "utf8");
+      assert.match(pageSrc, /loadAuditListForViewer\(db, viewer,/, "审计页经查看者感知服务取数");
+      assert.match(auditViewSrc, /searchAuditForViewer\(client, viewer, where, q,/, "审计关键字走脱敏后筛选");
+      assert.equal(/detail: \{ contains: q \}/.test(auditViewSrc), false, "列表服务不按库内原文直接返回命中");
+      assert.match(auditViewSrc, /hit \? hit\.total : client\.auditLog\.count/, "计数基于脱敏后的命中");
     } finally {
       await db.auditLog.deleteMany({ where: { id: { in: created } } });
       await db.orcaSession.update({
@@ -1757,8 +1776,8 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       assert.equal((await find(ownerActor(), "岚"))[0]?.title, "岚迭代规划", "所有者看到原文");
 
       // 更名留痕不进设置审计页；即便被传进脱敏函数也不带出详情
-      const pageSrc = readFileSync(new URL("../../src/app/(app)/settings/audit/page.tsx", import.meta.url), "utf8");
-      assert.match(pageSrc, /NOT: \{ entityType: \{ in: \[\.\.\.INTERNAL_AUDIT_ENTITY_TYPES\] \} \}/);
+      const auditIdentitySrc = readFileSync(new URL("../../src/lib/orca/bot-identity.ts", import.meta.url), "utf8");
+      assert.match(auditIdentitySrc, /NOT: \{ entityType: \{ in: \[\.\.\.INTERNAL_AUDIT_ENTITY_TYPES\] \} \}/, "审计可见性 where 排除内部留痕");
       assert.deepEqual([...INTERNAL_AUDIT_ENTITY_TYPES].sort(), [ORCA_BOT_RENAME_AUDIT, TASK_ASSIGNEE_AUDIT].sort());
       const visible = { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } };
       assert.equal(await db.auditLog.count({ where: { AND: [visible, { entityId: ids.botA, entityType: ORCA_BOT_RENAME_AUDIT }] } }), 0);

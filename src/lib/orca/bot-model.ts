@@ -31,6 +31,7 @@ import {
   isSafeBotModelId,
   parseBotModelCatalog,
   parseBotModelSwitchRecord,
+  parseBotSetModelReceipt,
   validateBotModelSelection,
   type BotModelSelection,
   type BotModelStateDTO,
@@ -310,7 +311,7 @@ export async function requestOrcaBotModelSwitch(
 
 type ReceiptCommand = { id: string; payloadJson: string; commandType: string };
 
-type ReceiptPayload = { botId: string; agent: string; model: string | null; effort: string | null };
+type ReceiptPayload = { botId: string; orcaBotId: string | null; agent: string; model: string | null; effort: string | null };
 
 /** 解析并复核 bot.set_model 指令负载（纵深防御：入队时已校验，这里绝不信任存量行） */
 function parseReceiptPayload(cmd: ReceiptCommand): ReceiptPayload | null {
@@ -323,7 +324,7 @@ function parseReceiptPayload(cmd: ReceiptCommand): ReceiptPayload | null {
     if (!isSafeBotModelAgent(agent)) return null;
     if (model !== null && !isSafeBotModelId(model)) return null;
     if (effort !== null && !isSafeBotModelEffort(effort)) return null;
-    return { botId: o.botId, agent, model, effort };
+    return { botId: o.botId, orcaBotId: typeof o.orcaBotId === "string" ? o.orcaBotId : null, agent, model, effort };
   } catch {
     return null;
   }
@@ -397,8 +398,8 @@ async function settleSwitchReceipt(
 }
 
 /**
- * bot.set_model 指令回执：成功时以 OA 侧校验过的负载为权威应用新配置（桥端 applied 仅做一致性核对），
- * 失败时原配置不动、记录脱敏后的失败原因。写锁事务与实时缓冲由 complete/failBridgeCommand 提供。
+ * bot.set_model 指令回执：仅当桥端契约回执为 applied 且 requested/applied/orcaBotId 与 OA 指令负载逐项一致时才写入新配置；
+ * mismatch / unverified / 旧格式或任何不一致一律按失败收尾，原配置不动。写锁事务与实时缓冲由 complete/failBridgeCommand 提供。
  */
 export async function applyBotModelSwitchReceipt(
   client: DbClient,
@@ -415,7 +416,7 @@ export async function applyBotModelSwitchReceipt(
       if (o && typeof o.botId === "string") botId = o.botId;
     } catch { /* ignore */ }
     if (botId) {
-      await settleSwitchReceipt(client, cmd, { botId, agent: "unknown", model: null, effort: null }, { ok: false, error: error ?? "指令负载校验失败" });
+      await settleSwitchReceipt(client, cmd, { botId, orcaBotId: null, agent: "unknown", model: null, effort: null }, { ok: false, error: error ?? "指令负载校验失败" });
     }
     return;
   }
@@ -423,13 +424,30 @@ export async function applyBotModelSwitchReceipt(
     await settleSwitchReceipt(client, cmd, payload, { ok: false, error });
     return;
   }
-  // 成功路径：桥端 applied 与请求不一致时按失败处理；除此之外以 OA 侧校验过的负载为权威
-  const result = rawResult ?? {};
-  const appliedObj = result.applied && typeof result.applied === "object" && !Array.isArray(result.applied) ? (result.applied as Record<string, unknown>) : null;
-  const mismatch = appliedObj && typeof appliedObj.agent === "string" && appliedObj.agent !== payload.agent;
-  if (mismatch) {
-    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "桥端回执与请求不一致" });
+  const receipt = parseBotSetModelReceipt(rawResult);
+  if (!receipt) {
+    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "桥端回执格式不合法，未确认切换结果，原配置已保留（请升级 Bridge）" });
     return;
   }
-  await settleSwitchReceipt(client, cmd, payload, { ok: true, applied: { agent: payload.agent, model: payload.model, effort: payload.effort } });
+  const sameSelection = (a: { agent: string; model: string | null; effort: string | null }, b: { agent: string; model: string | null; effort: string | null }) =>
+    a.agent === b.agent && a.model === b.model && a.effort === b.effort;
+  const wanted = { agent: payload.agent, model: payload.model, effort: payload.effort };
+  if (receipt.status === "mismatch") {
+    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "切换后复读的配置与目标不一致，原配置已保留" });
+    return;
+  }
+  if (receipt.status === "unverified") {
+    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "无法验证切换结果，原配置已保留" });
+    return;
+  }
+  if (
+    receipt.orcaBotId !== payload.orcaBotId ||
+    !receipt.applied ||
+    !sameSelection(receipt.applied, wanted) ||
+    !sameSelection(receipt.requested, wanted)
+  ) {
+    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "桥端回执与请求不一致，原配置已保留" });
+    return;
+  }
+  await settleSwitchReceipt(client, cmd, payload, { ok: true, applied: receipt.applied });
 }

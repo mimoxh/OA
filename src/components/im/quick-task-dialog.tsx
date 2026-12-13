@@ -18,7 +18,6 @@ import { commitTaskDraftMedia, type PendingInlineImage } from "@/components/pms/
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { createTaskFromMessage } from "@/app/(app)/messages/task-actions";
-import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import {
   defaultOrcaDraftConfig,
   findOrcaBotByVirtualUserId,
@@ -38,6 +37,7 @@ import {
 } from "./quick-task-model";
 import { useGroupMembers } from "./store";
 import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
+import { describeTakeoverOutcome, type OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
 type OpenArgs = { message?: MessageDTO | null; threadRootId?: string | null };
 type QuickTaskApi = { open: (args?: OpenArgs) => void };
@@ -265,47 +265,49 @@ function QuickTaskDialog({
             conversationId: f.conversationId,
             messageId: f.messageId ?? null,
           })),
-        }, snapOrcaBot ? { deferOrcaTakeover: true } : undefined),
+        }, snapOrcaBot
+          ? {
+              orcaDispatch: {
+                targetRepoId: snapOrcaConfig.targetRepoId || undefined,
+                baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
+                executionMode: snapOrcaConfig.executionMode,
+                acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+                hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
+                workMode: snapOrcaConfig.workMode,
+                pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
+              } satisfies OrcaCreateDispatchConfig,
+            }
+          : undefined),
       {
         refresh: false,
         onSuccess: (d) => {
           inlineImagesRef.current = [];
           void (async () => {
-            if (snapDraft.files.length > 0 || snapInline.length > 0 || snapOrcaBot) {
+            let mediaFailed = false;
+            if (snapDraft.files.length > 0 || snapInline.length > 0) {
               setCommitting(true);
               try {
-                if (snapDraft.files.length > 0 || snapInline.length > 0) {
-                  await commitTaskDraftMedia({
-                    taskId: d.taskId,
-                    description: snapDesc,
-                    draft: snapDraft,
-                    inlineImages: snapInline,
-                    skipDocAndIm: true,
-                  });
-                }
-                if (snapOrcaBot) {
-                  await dispatchTaskToOrcaAction({
-                    taskId: d.taskId,
-                    targetRepoId: snapOrcaConfig.targetRepoId || undefined,
-                    assignedBotId: snapOrcaBot.id,
-                    baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
-                    executionMode: snapOrcaConfig.executionMode,
-                    acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
-                    hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
-                    workMode: snapOrcaConfig.workMode,
-                    pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
-                    startNow: true,
-                  });
-                }
+                await commitTaskDraftMedia({
+                  taskId: d.taskId,
+                  description: snapDesc,
+                  draft: snapDraft,
+                  inlineImages: snapInline,
+                  skipDocAndIm: true,
+                });
+              } catch {
+                mediaFailed = true;
               } finally {
                 setCommitting(false);
               }
             }
             onClose();
-            toast.success(
-              snapOrcaBot ? `已创建任务 ${d.code} 并派单给 Orca · ${snapOrcaBot.name}` : `已创建任务 ${d.code}`,
-              { action: { label: "查看任务", onClick: () => router.push(d.href) } },
-            );
+            const action = { label: "查看任务", onClick: () => router.push(d.href) };
+            if (mediaFailed) toast.error("任务已创建，但附件上传失败，请在任务详情重新上传", { action });
+            else {
+              const outcome = describeTakeoverOutcome(d.takeover ?? [], snapOrcaBot?.name);
+              const message = d.takeover?.length ? outcome.message : `已创建任务 ${d.code}`;
+              toast[outcome.tone](message, { action });
+            }
           })();
         },
       },

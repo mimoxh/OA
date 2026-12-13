@@ -39,6 +39,7 @@ import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Properties, Property } from "@/components/ui/page";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { toast } from "sonner";
+import { describeTakeoverOutcome } from "@/lib/orca/task-takeover-shared";
 import { useAction } from "@/components/ui/use-action";
 import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
@@ -243,10 +244,10 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     return res.ok ? ({ ok: true, data: undefined } as const) : res;
   };
   // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（不带 Bot 名）
-  const toastTakeover = (outcomes?: { status: string; hint?: string; hostOffline?: boolean }[] | null) => {
+  const toastTakeover = (outcomes?: { status: string; reason?: string; hint?: string; hostOffline?: boolean }[] | null) => {
     for (const o of outcomes ?? []) {
-      if (o.status === "started") toast.success(o.hostOffline ? "Orca Bot 已排队，主机上线后开始规划" : "Orca Bot 已接手，正在规划方案");
-      else if (o.hint) toast.info(o.hint);
+      const outcome = describeTakeoverOutcome([o]);
+      toast[outcome.tone](outcome.message);
     }
   };
   const saveWithTakeover = async (patch: TaskInput) => {

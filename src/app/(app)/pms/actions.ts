@@ -18,7 +18,8 @@ import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
-import { runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -206,17 +207,17 @@ export async function deleteMilestone(id: string) {
 export type TaskInput = pmsService.TaskInput;
 
 /** 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务） */
-export async function createTask(projectId: string | null, input: TaskInput, opts: { deferOrcaTakeover?: boolean } = {}) {
+export async function createTask(projectId: string | null, input: TaskInput, opts: { orcaDispatch?: OrcaCreateDispatchConfig } = {}) {
   return runAction("pms:view", async (user) => {
-    const { value: task, orcaTakeover } = await runTaskWriteWithOrcaTakeover(
+    const { value: task, takeover } = await runTaskCreateWithOrcaTakeover(
       db,
       user,
-      () => db.$transaction((tx) => pmsService.createTask(tx, user, projectId, input)),
-      { deferTakeover: opts.deferOrcaTakeover },
+      (tx) => pmsService.createTask(tx, user, projectId, input),
+      { dispatch: opts.orcaDispatch },
     );
     await queueTaskChanged(db, [task.id]);
     revalidatePms();
-    return { id: task.id, projectId: task.projectId, orcaTakeover };
+    return { id: task.id, projectId: task.projectId, takeover };
   });
 }
 

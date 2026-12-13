@@ -43,6 +43,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
+import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import {
   BOT_ROLE_TAGS,
   normalizeBotRoleTag,
@@ -253,6 +254,22 @@ export async function listRawBots(
     },
   });
 
+  const ownership = await loadOwnershipScope(client, user);
+  const mountedProjectIds = [...new Set(rows.flatMap((b) => b.projectBots.map((pb) => pb.project.id)))];
+  const allMounts = mountedProjectIds.length
+    ? await client.projectOrcaBot.findMany({
+        where: { projectId: { in: mountedProjectIds } },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        select: { projectId: true, botId: true },
+      })
+    : [];
+  const primaryByProjectBot = new Map<string, boolean>();
+  for (const projectId of mountedProjectIds) {
+    const visible = allMounts.filter((m) => m.projectId === projectId && ownership.botIds.has(m.botId));
+    const primaryIds = viewerPrimaryBotIds(visible, (m) => m.botId);
+    for (const m of visible) primaryByProjectBot.set(`${projectId}\0${m.botId}`, primaryIds.has(m.botId));
+  }
+
   return rows.map((b) => ({
     ...projectBotForMember(b),
     botKey: b.botKey,
@@ -263,7 +280,7 @@ export async function listRawBots(
       ...(canSeeOaProject(oaAccess, pb.project.id)
         ? { projectId: pb.project.id, projectCode: pb.project.code, projectName: pb.project.name }
         : { projectId: `restricted:${index}`, projectCode: "", projectName: RESTRICTED_OA_PROJECT.name }),
-      isPrimary: pb.isPrimary,
+      isPrimary: primaryByProjectBot.get(`${pb.project.id}\0${b.id}`) ?? false,
     })),
   }));
 }
@@ -399,13 +416,17 @@ export async function listAccessibleBoundProjects(
       status: p.status,
       repos,
       logical,
-      bots: p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id)).map((pb) => ({
-        id: pb.bot.id,
-        name: pb.bot.name,
-        roleTag: normalizeBotRoleTag(pb.bot.roleTag),
-        isPrimary: pb.isPrimary,
-        specialty: pb.bot.specialty,
-      })),
+      bots: (() => {
+        const visible = p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id));
+        const primaryIds = viewerPrimaryBotIds(visible, (pb) => pb.bot.id);
+        return visible.map((pb) => ({
+          id: pb.bot.id,
+          name: pb.bot.name,
+          roleTag: normalizeBotRoleTag(pb.bot.roleTag),
+          isPrimary: primaryIds.has(pb.bot.id),
+          specialty: pb.bot.specialty,
+        }));
+      })(),
       sharedSessionCount: p._count.orcaSessions,
       lastSyncedAt: latest ? (latest as Date).toISOString() : null,
     };
@@ -1089,13 +1110,16 @@ export async function getProjectOrcaSummary(
         repo,
       };
     }),
-    bots: bots.map((pb) => ({
-      id: pb.id,
-      isPrimary: pb.isPrimary,
-      allowProjectIm: pb.allowProjectIm,
-      // 始终走安全投影：项目成员绝不接触 activeItems / chatCount
-      bot: projectBotForMember(pb.bot),
-    })),
+    bots: (() => {
+      const primaryIds = viewerPrimaryBotIds(bots, (pb) => pb.botId);
+      return bots.map((pb) => ({
+        id: pb.id,
+        isPrimary: primaryIds.has(pb.botId),
+        allowProjectIm: pb.allowProjectIm,
+        // 始终走安全投影：项目成员绝不接触 activeItems / chatCount
+        bot: projectBotForMember(pb.bot),
+      }));
+    })(),
     sharedSessions: sharedSessions.map((s) => {
       // 外部节点 / 主机信息只给该节点的接入人
       const dto = hideSessionHostForNonOwner(mapSessionSummary(s), scope.ownedHostIds.has(s.hostId));
