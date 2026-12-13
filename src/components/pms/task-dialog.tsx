@@ -21,9 +21,9 @@ import {
 import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { TaskRichEditor } from "./task-rich-editor";
 import {
-  commitTaskDraftMedia,
-  draftAttachmentCount,
   emptyDraftAttachments,
+  revokeInlineImages,
+  stageTaskDraftMedia,
   TaskDraftAttachmentsBar,
   type DraftAttachments,
   type PendingInlineImage,
@@ -70,13 +70,12 @@ export function TaskDialog({
   const orcaDispatchOptions = useLiveOrcaDispatchOptions(initialOrcaDispatchOptions);
   const blank: Form = { title: "", description: "", status: defaultStatus, priority: "MEDIUM", assigneeId: "", startDate: "", dueDate: "", estimateHours: "", milestoneId: "", typeId: types[0]?.id ?? "" };
   const [open, setOpen] = useState(false);
-  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<Form>(blank);
   const [orcaConfig, setOrcaConfig] = useState<OrcaDraftDispatchConfig>(() => defaultOrcaDraftConfig(orcaDispatchOptions));
   const [attachments, setAttachments] = useState<DraftAttachments>(() => emptyDraftAttachments());
   const inlineImagesRef = useRef<PendingInlineImage[]>([]);
   const { run, pending } = useAction();
-  const busy = pending || committing;
+  const busy = pending;
   const canAssignOrca = Boolean(
     orcaDispatchOptions?.enabled && orcaDispatchOptions.bound && orcaDispatchOptions.canDispatch && orcaDispatchOptions.bots.length > 0,
   );
@@ -127,31 +126,28 @@ export function TaskDialog({
           pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
         }
       : undefined;
-    run(() => createTask(projectId, payload, orcaDispatch ? { orcaDispatch } : undefined), {
-      refresh: false,
-      onSuccess: (d) => {
-        const outcome = describeTakeoverOutcome(d.takeover ?? [], snapOrcaBot?.name);
-        toast[outcome.tone](outcome.message);
-        inlineImagesRef.current = [];
-        void (async () => {
-          if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
-            setCommitting(true);
-            try {
-              await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
-            } catch {
-              toast.error("任务已创建，但附件上传失败，请在任务详情重新上传");
-            } finally {
-              setCommitting(false);
-            }
-          }
+    // 附件与内联图片先暂存为本人令牌（任一失败即中止，不创建任务），再随 createTask 同一事务挂接，之后才入队 Orca 首轮接手指令
+    run(
+      async () => {
+        const staged = await stageTaskDraftMedia({ description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+        if (!staged.ok) return { ok: false as const, error: staged.error };
+        return createTask(projectId, payload, { ...(orcaDispatch ? { orcaDispatch } : {}), ...(staged.media ? { media: staged.media } : {}) });
+      },
+      {
+        refresh: false,
+        onSuccess: (d) => {
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
+          toast[outcome.tone](outcome.message);
+          revokeInlineImages(snapInline);
+          inlineImagesRef.current = [];
           setOpen(false);
           const next = new URLSearchParams(params.toString());
           next.set("task", d.id);
           router.replace(`${pathname}?${next}`, { scroll: false });
           router.refresh();
-        })();
+        },
       },
-    });
+    );
   };
   return (
     <Dialog

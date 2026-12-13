@@ -7,7 +7,7 @@ import { resolveRunMetadata, type ConnectorRunDefaults } from "@/lib/im/webhook-
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { NewWebhookBotButton, WebhookBotList, type WebhookBotRow } from "@/components/settings/webhook-bots";
 import { OrcaCatalogButton } from "@/components/settings/orca-catalog-panel";
-import { getSyncKeyInfo, listCustomModels } from "@/lib/im/orca-catalog-sync";
+import { getSyncKeyInfo, listCustomModels, listSnapshotSummaries } from "@/lib/im/orca-catalog-sync";
 
 export const metadata = { title: "我的 Webhook 机器人" };
 
@@ -37,10 +37,7 @@ export default async function WebhooksPage() {
   const isAdmin = can(user, "settings:orca_catalog");
   const [connectors, snapshots, customModels, syncKey] = await Promise.all([
     listOwnedWebhookConnectors(db, user.id),
-    db.orcaCatalogSnapshot.findMany({
-      orderBy: { syncedAt: "desc" },
-      select: { sourceHost: true, sourceLabel: true, agentCount: true, modelCount: true, syncedAt: true, syncedVia: true },
-    }),
+    listSnapshotSummaries(db),
     listCustomModels(db),
     isAdmin ? getSyncKeyInfo(db) : Promise.resolve(null),
   ]);
@@ -74,12 +71,12 @@ export default async function WebhooksPage() {
   }));
 
   const snapshotRows = snapshots.map((s) => ({
-    host: s.sourceHost,
-    label: s.sourceLabel,
+    host: s.host,
+    label: s.label,
     agentCount: s.agentCount,
     modelCount: s.modelCount,
     syncedAt: s.syncedAt.toISOString(),
-    via: s.syncedVia,
+    via: s.via,
   }));
 
   return (

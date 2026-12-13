@@ -334,6 +334,8 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
     installedFail?: boolean;
     modelsFail?: boolean;
     verifyAgent?: string | null;
+    /** 切换后 bot list 对未指定的 model / effort 显式返回 null（复读明确确认为空 / 默认） */
+    explicitNullReadback?: boolean;
   } = {}) {
     const argvLog: string[][] = [];
     let switched = false;
@@ -355,8 +357,8 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
           return {
             ...(b as object),
             agent: "codex",
-            ...(setModel !== undefined ? { model: setModel } : {}),
-            ...(setEffort !== undefined ? { effort: setEffort } : {}),
+            ...(setModel !== undefined ? { model: setModel } : overrides.explicitNullReadback ? { model: null } : {}),
+            ...(setEffort !== undefined ? { effort: setEffort } : overrides.explicitNullReadback ? { effort: null } : {}),
           };
         });
         return { ok: true, result: { bots } };
@@ -399,8 +401,18 @@ describe("Bridge 3.6.0 · executeBotSetModel", () => {
     assert.deepEqual(botSetCalls()[0], ["bot", "set", "--bot", "研发 助手", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "high", "--environment", "local", "--json"]);
   });
 
-  it("model/effort 为 null 时 argv 不含 --model / --effort", async () => {
-    const { runOrca, botSetCalls } = makeRunner();
+  it("model/effort 为 null 时 argv 不含 --model / --effort；复读未明确给出 model/effort 时只报 unverified", async () => {
+    const { runOrca: silentRunOrca } = makeRunner();
+    const silent = await executeBotSetModel(cmd({ orcaBotId: "bot-1", agent: "codex", model: null, effort: null }) as never, deps(silentRunOrca) as never);
+    assert.deepEqual(silent, {
+      status: "unverified",
+      verified: false,
+      orcaBotId: "bot-1",
+      requested: { agent: "codex", model: null, effort: null },
+      observed: null,
+      applied: null,
+    }, "复读缺 model / effort 键不得伪造成已验证的 null");
+    const { runOrca, botSetCalls } = makeRunner({ explicitNullReadback: true });
     const result = await executeBotSetModel(cmd({ orcaBotId: "bot-1", agent: "codex", model: null, effort: null }) as never, deps(runOrca) as never);
     assert.deepEqual(result, {
       status: "applied",

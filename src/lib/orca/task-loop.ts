@@ -121,7 +121,7 @@ import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr, itemStatusKey, readWorktreeAgent } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
-import { canProjectSessionSnapshot, canViewerAccessSessionRow, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
+import { canProjectSessionSnapshot, canViewerAccessSessionRow, isInstanceTombstone, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
@@ -733,12 +733,29 @@ async function assertTakeoverExpectCurrent(client: DbClient, taskId: string, bot
   await assertTakeoverStateCurrent(client, taskId, expect);
 }
 
+/** Bot 所在实例此刻是否在线可投递：实例缺失、墓碑 / 失管（无 nodeId）、节点停用或心跳过期一律视为离线 */
+async function isBotInstanceOnline(client: DbClient, instanceId: string | null | undefined): Promise<boolean> {
+  if (!instanceId) return false;
+  const instance = await client.orcaInstance.findUnique({ where: { id: instanceId } });
+  if (!instance?.nodeId || isInstanceTombstone(instance)) return false;
+  const node = await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } });
+  return isInstanceOnline(instance, node, new Date());
+}
+
 export async function dispatchTaskToOrca(
   client: DbClient,
   user: OrcaActor,
   rawInput: DispatchTaskToOrcaInput,
   opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator"; takeoverExpect?: TakeoverExpect } = {},
-): Promise<{ runId: string; commandId: string | null; status: OrcaRunStatus; virtualUserId: string; hostOffline?: boolean }> {
+): Promise<{
+  runId: string;
+  commandId: string | null;
+  status: OrcaRunStatus;
+  virtualUserId: string;
+  hostOffline?: boolean;
+  executionMode: OrcaExecutionMode;
+  workMode: "WORKER_DIRECT" | "BOT_LED";
+}> {
   const takeoverRole = opts.takeoverRole ?? null;
   await assertOrcaPluginEnabled(client);
   await assertOrcaDispatch(client, user, `dispatch_task:${rawInput.taskId}`);
@@ -1021,6 +1038,11 @@ export async function dispatchTaskToOrca(
     if ((!existingRun && freshExistingRun) || (existingRun && (!freshExistingRun || freshExistingRun.status !== existingRun.status))) {
       throw runRoundConflictError();
     }
+    // 自动接手只向在线的实际执行方派单：BOT_LED 的首条交接指令投递到主责 Bot 所在实例（而非检出所在实例），
+    // 该实例离线、已失管或无法解析时按无就绪主机环境性跳过——0 run、0 交接指令；手动派单仍按既有语义排队
+    if (takeoverRole && workMode === "BOT_LED" && !(await isBotInstanceOnline(tx, bot.instanceId))) {
+      throw new OrcaPluginError(409, "lead_bot_host_offline", "主责 Bot 所在主机当前离线，Bot 暂未自动接手");
+    }
     // 权限、Bot 授权与轮次复查全部通过之后才懒创建 / 同步虚拟执行者：此前任何拒绝都不产生虚拟用户或绑定写入
     const virtualUser = await ensureOrcaBotVirtualUser(tx, bot);
     const roundEventPayload = {
@@ -1188,7 +1210,15 @@ export async function dispatchTaskToOrca(
   await queueTaskChanged(client, [task.id]);
   await publishTaskRunEvent(client, task.id, task.projectId, nextStatus, statusText);
 
-  return { runId: run.id, commandId, status: nextStatus, virtualUserId, hostOffline: queuedHostOffline };
+  return {
+    runId: run.id,
+    commandId,
+    status: nextStatus,
+    virtualUserId,
+    hostOffline: queuedHostOffline,
+    executionMode,
+    workMode: workMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
+  };
 }
 
 /**

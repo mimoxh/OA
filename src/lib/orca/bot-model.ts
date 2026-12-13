@@ -398,8 +398,9 @@ async function settleSwitchReceipt(
 }
 
 /**
- * bot.set_model 指令回执：仅当桥端契约回执为 applied 且 requested/applied/orcaBotId 与 OA 指令负载逐项一致时才写入新配置；
- * mismatch / unverified / 旧格式或任何不一致一律按失败收尾，原配置不动。写锁事务与实时缓冲由 complete/failBridgeCommand 提供。
+ * bot.set_model 指令回执：仅当桥端契约回执为 applied，且 orcaBotId 与 requested / observed / applied 三组值都与 OA 指令负载逐字段一致时
+ * 才写入新配置（写入的是桥端复读到的 observed）；observed 缺失或不完整、mismatch / unverified / 旧格式或任何不一致一律按失败收尾，原配置不动。
+ * 写锁事务与实时缓冲由 complete/failBridgeCommand 提供。
  */
 export async function applyBotModelSwitchReceipt(
   client: DbClient,
@@ -440,14 +441,20 @@ export async function applyBotModelSwitchReceipt(
     await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "无法验证切换结果，原配置已保留" });
     return;
   }
+  if (!receipt.observed || receipt.observed.agent === null) {
+    await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "桥端回执缺少完整的复读结果，未确认切换结果，原配置已保留" });
+    return;
+  }
+  const observed = { agent: receipt.observed.agent, model: receipt.observed.model, effort: receipt.observed.effort };
   if (
     receipt.orcaBotId !== payload.orcaBotId ||
     !receipt.applied ||
     !sameSelection(receipt.applied, wanted) ||
-    !sameSelection(receipt.requested, wanted)
+    !sameSelection(receipt.requested, wanted) ||
+    !sameSelection(observed, wanted)
   ) {
     await settleSwitchReceipt(client, cmd, payload, { ok: false, error: "桥端回执与请求不一致，原配置已保留" });
     return;
   }
-  await settleSwitchReceipt(client, cmd, payload, { ok: true, applied: receipt.applied });
+  await settleSwitchReceipt(client, cmd, payload, { ok: true, applied: observed });
 }

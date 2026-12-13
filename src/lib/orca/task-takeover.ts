@@ -12,7 +12,7 @@ import { dispatchTaskToOrca, PROTECTED_RUN_STATUSES } from "./task-loop";
 import { normalizeRunStatus } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 import { currentTakeoverStore, newTakeoverStore, runInTakeoverScope, type TaskBotTransition } from "./task-takeover-scope";
-import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig } from "./task-takeover-shared";
+import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig, type TakeoverMode } from "./task-takeover-shared";
 
 export { noteTaskBotTransition, type TaskBotTransition } from "./task-takeover-scope";
 
@@ -26,9 +26,14 @@ export type OrcaTakeoverOutcome = {
   runId?: string;
   commandId?: string | null;
   hostOffline?: boolean;
+  /** 实际派出的首轮模式：PLAN_FIRST 先规划 / DIRECT_DEVELOP 直接开发 / BOT_LED 交由主责 Bot */
+  mode?: TakeoverMode;
+  /** 首轮指令已排队（QUEUED）待 Bridge 认领 */
+  queued?: boolean;
 };
 
 const NO_READY_HOST_CODES = new Set([
+  "lead_bot_host_offline",
   "no_ready_setup",
   "host_setup_not_ready",
   "pinned_setup_not_ready",
@@ -52,6 +57,7 @@ const REASON_HINT: Record<string, string> = {
   forbidden: "当前账号无权驱动该 Bot 接手任务",
   error: "自动接手遇到未知错误，可在任务的 Orca 面板手动派发",
 };
+const LEAD_BOT_OFFLINE_HINT = "主责 Bot 所在主机当前离线，Bot 尚未自动接手；主机上线后可在任务的 Orca 面板手动派发";
 const REASON_LABEL: Record<string, string> = {
   run_active: "已有进行中流程",
   stale: "接手信息已过期",
@@ -64,6 +70,15 @@ const REASON_LABEL: Record<string, string> = {
 
 function takeoverBase(t: TaskBotTransition) {
   return { taskId: t.taskId, botId: t.botId, role: t.role };
+}
+
+/** 派单结果 → 接手成功 outcome：带上实际首轮模式与排队状态，提示文案按实际模式生成 */
+function dispatchedOutcome(
+  t: TaskBotTransition,
+  res: { runId: string; commandId: string | null; hostOffline?: boolean; executionMode: string; workMode: string },
+): OrcaTakeoverOutcome {
+  const mode: TakeoverMode = res.workMode === "BOT_LED" ? "BOT_LED" : res.executionMode === "DIRECT_DEVELOP" ? "DIRECT_DEVELOP" : "PLAN_FIRST";
+  return { ...takeoverBase(t), status: "dispatched", runId: res.runId, commandId: res.commandId, hostOffline: res.hostOffline === true, mode, queued: !!res.commandId };
 }
 
 async function writeTakeoverSkippedAudit(client: DbClient, user: OrcaActor, t: TaskBotTransition, outcome: OrcaTakeoverOutcome): Promise<void> {
@@ -82,7 +97,9 @@ function mapDispatchError(t: TaskBotTransition, err: unknown): OrcaTakeoverOutco
   if (err instanceof OrcaPluginError) {
     if (err.code === "takeover_stale") return { ...base, status: "skipped", reason: "stale", hint: REASON_HINT.stale };
     if (RUN_ACTIVE_CODES.has(err.code)) return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
-    if (NO_READY_HOST_CODES.has(err.code)) return { ...base, status: "skipped", reason: "no_ready_host", hint: REASON_HINT.no_ready_host };
+    if (NO_READY_HOST_CODES.has(err.code)) {
+      return { ...base, status: "skipped", reason: "no_ready_host", hint: err.code === "lead_bot_host_offline" ? LEAD_BOT_OFFLINE_HINT : REASON_HINT.no_ready_host };
+    }
     if (PROJECT_NOT_BOUND_CODES.has(err.code)) return { ...base, status: "skipped", reason: "project_not_bound", hint: REASON_HINT.project_not_bound };
     if (BOT_UNAVAILABLE_CODES.has(err.code)) return { ...base, status: "skipped", reason: "bot_unavailable", hint: REASON_HINT.bot_unavailable };
     if (err.status === 403 || err.status === 404) return { ...base, status: "denied", reason: "forbidden", hint: REASON_HINT.forbidden };
@@ -115,7 +132,7 @@ export async function takeoverTaskByOrcaBot(
       { taskId: t.taskId, assignedBotId: t.botId, executionMode: "PLAN_FIRST", workMode: "WORKER_DIRECT", startNow: true },
       { wakeFetch: opts.wakeFetch, takeoverRole: t.role, takeoverExpect: t },
     );
-    return { ...base, status: "dispatched", runId: res.runId, commandId: res.commandId, hostOffline: res.hostOffline === true };
+    return dispatchedOutcome(t, res);
   } catch (err) {
     if (err instanceof OrcaPluginError && err.code === "bot_not_mounted") {
       // 挂载仍在但操作者已失去 Bot 使用权 = 权限失败（denied）；挂载确实被卸才是环境性 bot_unavailable
@@ -173,7 +190,6 @@ async function dispatchCreateTransition(
   dispatchConfig: OrcaCreateDispatchConfig | undefined,
   opts: { wakeFetch?: typeof fetch; deferWake: (wake: () => Promise<boolean>) => void },
 ): Promise<OrcaTakeoverOutcome> {
-  const base = takeoverBase(t);
   const custom = t.role === "assignee" ? dispatchConfig : undefined;
   try {
     const res = await dispatchTaskToOrca(
@@ -193,7 +209,7 @@ async function dispatchCreateTransition(
       },
       { wakeFetch: opts.wakeFetch, takeoverRole: t.role, takeoverExpect: t, deferWake: opts.deferWake },
     );
-    return { ...base, status: "dispatched", runId: res.runId, commandId: res.commandId, hostOffline: res.hostOffline === true };
+    return dispatchedOutcome(t, res);
   } catch (err) {
     const mapped = mapDispatchError(t, err);
     if (!mapped) throw err;

@@ -2,6 +2,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import {
+  HIDDEN_ORCA_ASSIGNEE_ID,
   HIDDEN_ORCA_BOT_NAME,
   loadAuditVisibilityWhere,
   loadHiddenOrcaVirtualUsers,
@@ -20,7 +21,7 @@ export type AuditListFilters = {
   pageSize: number;
 };
 
-/** 审计列表查询：可见性 where 先作用于关键字搜索、总数、分页与类型 / 动作计数，再对行做身份脱敏。 */
+/** 审计列表查询：可见性 where 先作用于关键字搜索、总数、分页与类型 / 动作 / 操作人三个分面，再对行做身份脱敏。 */
 export async function loadAuditListForViewer(client: DbClient, viewer: { id: string }, filters: AuditListFilters) {
   const page = Math.max(1, Math.floor(filters.page || 1));
   const pageSize = Math.max(1, Math.floor(filters.pageSize || 30));
@@ -45,12 +46,18 @@ export async function loadAuditListForViewer(client: DbClient, viewer: { id: str
     hit ? hit.total : client.auditLog.count({ where }),
     client.auditLog.groupBy({ by: ["entityType"], where: visibility, _count: { _all: true }, orderBy: { entityType: "asc" } }),
     client.auditLog.groupBy({ by: ["action"], where: filters.entityType ? { AND: [visibility, { entityType: filters.entityType }] } : visibility, _count: { _all: true }, orderBy: { action: "asc" } }),
-    client.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    // 操作人分面同样只认查看者可见的审计行：只在私有 Bot 专属行里出现过的操作人不进候选
+    client.user.findMany({ where: { isBot: false, auditLogs: { some: visibility } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
   const [redacted, hiddenOperators] = await Promise.all([
     redactAuditDetailsForViewer(client, viewer, rawRows),
     loadHiddenOrcaVirtualUsers(client, viewer, rawRows.map((r) => r.userId)),
   ]);
-  const rows = redacted.map((r) => (r.user && hiddenOperators.has(r.user.id) ? { ...r, user: { ...r.user, name: HIDDEN_ORCA_BOT_NAME } } : r));
+  // 无权（含已删除）Bot 的虚拟用户作为操作人：名称与 id 一并换成统一占位
+  const rows = redacted.map((r) =>
+    r.user && hiddenOperators.has(r.user.id)
+      ? { ...r, userId: HIDDEN_ORCA_ASSIGNEE_ID, user: { ...r.user, id: HIDDEN_ORCA_ASSIGNEE_ID, name: HIDDEN_ORCA_BOT_NAME } }
+      : r,
+  );
   return { rows, total, types, actions, operators };
 }

@@ -197,15 +197,21 @@ export type BotSetModelReceipt = {
   applied: { agent: string; model: string | null; effort: string | null } | null;
 };
 
+const hasOwn = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+
+/**
+ * 回执里的一组 agent / model / effort：三个键必须显式出现（缺键 = 未知，绝不当作 null），值只能是通过白名单的字符串或显式 null。
+ * 任一键缺失或值不可读即整组无效。
+ */
 function receiptSelection(raw: unknown, opts: { nullableAgent: boolean }): { agent: string | null; model: string | null; effort: string | null } | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  const agent = typeof o.agent === "string" && isSafeBotModelAgent(o.agent) ? o.agent : null;
-  if (!agent && !opts.nullableAgent) return null;
-  if (o.agent !== null && o.agent !== undefined && agent === null) return null;
-  const model = o.model === null || o.model === undefined ? null : typeof o.model === "string" && isSafeBotModelId(o.model) ? o.model : undefined;
-  const effort = o.effort === null || o.effort === undefined ? null : typeof o.effort === "string" && isSafeBotModelEffort(o.effort) ? o.effort : undefined;
-  if (model === undefined || effort === undefined) return null;
+  if (!hasOwn(o, "agent") || !hasOwn(o, "model") || !hasOwn(o, "effort")) return null;
+  const agent = o.agent === null ? null : typeof o.agent === "string" && isSafeBotModelAgent(o.agent) ? o.agent : undefined;
+  const model = o.model === null ? null : typeof o.model === "string" && isSafeBotModelId(o.model) ? o.model : undefined;
+  const effort = o.effort === null ? null : typeof o.effort === "string" && isSafeBotModelEffort(o.effort) ? o.effort : undefined;
+  if (agent === undefined || model === undefined || effort === undefined) return null;
+  if (agent === null && !opts.nullableAgent) return null;
   return { agent, model, effort };
 }
 
@@ -213,7 +219,11 @@ function sameModelSelection(a: { agent: string | null; model: string | null; eff
   return a.agent === b.agent && a.model === b.model && a.effort === b.effort;
 }
 
-/** bot.set_model 桥端回执的严格契约解析；旧版扁平 `{applied:true,…}` 与任何不变量违规一律返回 null。 */
+/**
+ * bot.set_model 桥端回执的严格契约解析；旧版扁平 `{applied:true,…}` 与任何不变量违规一律返回 null。
+ * applied 回执必须同时携带完整且显式的 requested / observed / applied（三键齐全），且 observed.agent / model / effort
+ * 与 requested、applied 逐字段严格相等：observed 为 null、缺字段或任一字段不一致都不是 applied。
+ */
 export function parseBotSetModelReceipt(raw: unknown): BotSetModelReceipt | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -242,7 +252,8 @@ export function parseBotSetModelReceipt(raw: unknown): BotSetModelReceipt | null
     applied,
   };
   if (receipt.status === "applied") {
-    if (!receipt.verified || !receipt.applied || !sameModelSelection(receipt.applied, receipt.requested)) return null;
+    if (!receipt.verified || !receipt.applied || !receipt.observed) return null;
+    if (!sameModelSelection(receipt.applied, receipt.requested) || !sameModelSelection(receipt.observed, receipt.requested) || !sameModelSelection(receipt.observed, receipt.applied)) return null;
   } else if (receipt.status === "mismatch") {
     if (!receipt.verified || receipt.applied !== null) return null;
   } else {

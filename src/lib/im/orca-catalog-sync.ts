@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { ORCA_AGENT_LABELS } from "@/components/im/orca-agent-icons.generated";
+import { isSensitiveBotCatalogText } from "@/lib/orca/bot-model-shared";
 import {
   AGENT_PRESETS,
   SYNC_GUIDE,
   SYNC_STALE_MS,
+  type CatalogOrigin,
   type OrcaAgent,
   type OrcaCatalog,
   type OrcaEffort,
@@ -168,18 +170,88 @@ function normalizeAgent(a: z.output<typeof agentSchema>): SnapshotAgent {
   };
 }
 
+// ---------- 敏感目录项过滤（与 Bridge isSensitiveCatalogText / bot-model-shared isSensitiveBotCatalogText 同一规则） ----------
+
+/** 文本为空或不命中敏感形态（凭据、账号、本地路径、长随机串）才可出现在目录里 */
+const catalogTextSafe = (v: string | null | undefined): boolean => !v || !isSensitiveBotCatalogText(v);
+
+/** 模型 id / 标签敏感 → 整条丢弃；档位 value / 标签敏感 → 该档位丢弃；默认档位与描述敏感只清空该字段 */
+function sanitizeCatalogModel(m: OrcaModel): OrcaModel | null {
+  if (!catalogTextSafe(m.id) || !catalogTextSafe(m.label)) return null;
+  return {
+    ...m,
+    description: m.description && catalogTextSafe(m.description) ? m.description : null,
+    efforts: m.efforts.filter((e) => catalogTextSafe(e.value) && catalogTextSafe(e.label)),
+    defaultEffort: m.defaultEffort && catalogTextSafe(m.defaultEffort) ? m.defaultEffort : null,
+  };
+}
+
+function sanitizeConfigured(c: { model: string | null; effort: string | null } | null): { model: string | null; effort: string | null } | null {
+  if (!c) return null;
+  const model = c.model && catalogTextSafe(c.model) ? c.model : null;
+  const effort = c.effort && catalogTextSafe(c.effort) ? c.effort : null;
+  return model || effort ? { model, effort } : null;
+}
+
+/** 快照 / 目录的显示标签（来源主机标签等）：敏感即置空 */
+export function sanitizeCatalogLabel(v: string | null | undefined): string | null {
+  const t = v?.trim();
+  return t && catalogTextSafe(t) ? t : null;
+}
+
+/** 快照基座整条过滤：基座 id 或显式名称敏感 → 整座丢弃（与 Bridge 同规），其模型 / 档位 / 当前配置逐项过滤 */
+export function sanitizeSnapshotAgents(agents: readonly SnapshotAgent[]): SnapshotAgent[] {
+  const out: SnapshotAgent[] = [];
+  for (const a of agents) {
+    if (!catalogTextSafe(a.id) || !catalogTextSafe(a.name)) continue;
+    const models = a.models.map(sanitizeCatalogModel).filter((m): m is OrcaModel => !!m);
+    out.push({ ...a, models, modelSource: models.length ? a.modelSource : null, configured: sanitizeConfigured(a.configured) });
+  }
+  return out;
+}
+
+/**
+ * 目录出口的最终过滤（GET /api/im/webhooks/orca-catalog、resolveOrcaCatalog）：本机 Orca、同步快照、自定义模型同一规则整条丢弃，
+ * 默认基座只认留下的基座，自定义模型计数按留下的条目重算，来源标签 / 主机敏感时不外露。
+ */
+export function sanitizeOrcaCatalog(catalog: OrcaCatalog): OrcaCatalog {
+  const agents: OrcaAgent[] = [];
+  for (const a of catalog.agents) {
+    if (!catalogTextSafe(a.id) || !catalogTextSafe(a.label)) continue;
+    const models = a.models.map(sanitizeCatalogModel).filter((m): m is OrcaModel => !!m);
+    agents.push({ ...a, models, modelSource: models.length ? a.modelSource : null, configured: sanitizeConfigured(a.configured) });
+  }
+  const defaultAgent = catalog.defaultAgent && agents.some((a) => a.id === catalog.defaultAgent) ? catalog.defaultAgent : null;
+  for (const a of agents) a.isDefault = a.id === defaultAgent;
+  const origin: CatalogOrigin =
+    catalog.origin.kind === "synced"
+      ? { ...catalog.origin, host: catalogTextSafe(catalog.origin.host) ? catalog.origin.host : "orca-host", label: sanitizeCatalogLabel(catalog.origin.label) }
+      : catalog.origin.kind === "local"
+        ? { kind: "local", host: catalog.origin.host && catalogTextSafe(catalog.origin.host) ? catalog.origin.host : null }
+        : catalog.origin;
+  return {
+    ...catalog,
+    agents,
+    defaultAgent,
+    origin,
+    customModelCount: agents.reduce((n, a) => n + a.models.filter((m) => m.custom).length, 0),
+  };
+}
+
+const countModels = (agents: readonly { models: readonly unknown[] }[]) => agents.reduce((n, a) => n + a.models.length, 0);
+
 export function normalizeSnapshot(v: z.output<typeof snapshotSchema>) {
-  const agents = v.agents.map(normalizeAgent);
+  const agents = sanitizeSnapshotAgents(v.agents.map(normalizeAgent));
   const defaultAgent =
     (v.defaultAgent && agents.some((a) => a.id === v.defaultAgent) ? v.defaultAgent : null) ?? agents.find((a) => a.isDefault)?.id ?? null;
   for (const a of agents) a.isDefault = a.id === defaultAgent;
   return {
     host: v.source.host.toLowerCase(),
-    label: v.source.label?.trim() || null,
+    label: sanitizeCatalogLabel(v.source.label),
     defaultAgent,
     agents,
     agentCount: agents.length,
-    modelCount: agents.reduce((n, a) => n + a.models.length, 0),
+    modelCount: countModels(agents),
   };
 }
 
@@ -201,31 +273,55 @@ export async function saveSnapshot(client: DbClient, v: z.output<typeof snapshot
   return { host: n.host, label: n.label, agentCount: n.agentCount, modelCount: n.modelCount, syncedAt: now.toISOString(), unchanged: prev?.payload === payload };
 }
 
-/** 读取全部快照（最近同步的在前）；单条损坏只跳过该条 */
+/**
+ * 解析库内快照 payload：存量（含旧版 Bridge 写入的）快照按写入同一规则重新过滤敏感目录项，
+ * 默认基座只认过滤后留下的基座；损坏或不合 schema 的 payload 返回 null。
+ */
+function parseStoredSnapshotPayload(payload: string): { defaultAgent: string | null; agents: SnapshotAgent[] } | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  const p = storedPayloadSchema.safeParse(json);
+  if (!p.success) return null;
+  const agents = sanitizeSnapshotAgents(p.data.agents.map(normalizeAgent));
+  const defaultAgent = p.data.defaultAgent && agents.some((a) => a.id === p.data.defaultAgent) ? p.data.defaultAgent : null;
+  for (const a of agents) a.isDefault = a.id === defaultAgent;
+  return { defaultAgent, agents };
+}
+
+/** 读取全部快照（最近同步的在前）；单条损坏只跳过该条。计数按过滤后的目录重算，绝不沿用库内存量计数 */
 export async function loadSnapshots(client: DbClient): Promise<StoredSnapshot[]> {
   const rows = await client.orcaCatalogSnapshot.findMany({ orderBy: { syncedAt: "desc" } });
   const out: StoredSnapshot[] = [];
   for (const r of rows) {
-    let json: unknown;
-    try {
-      json = JSON.parse(r.payload);
-    } catch {
-      continue;
-    }
-    const p = storedPayloadSchema.safeParse(json);
-    if (!p.success) continue;
+    const parsed = parseStoredSnapshotPayload(r.payload);
+    if (!parsed) continue;
     out.push({
       host: r.sourceHost,
-      label: r.sourceLabel,
+      label: sanitizeCatalogLabel(r.sourceLabel),
       via: r.syncedVia,
       syncedAt: r.syncedAt,
-      agentCount: r.agentCount,
-      modelCount: r.modelCount,
-      defaultAgent: p.data.defaultAgent,
-      agents: p.data.agents.map(normalizeAgent),
+      agentCount: parsed.agents.length,
+      modelCount: countModels(parsed.agents),
+      defaultAgent: parsed.defaultAgent,
+      agents: parsed.agents,
     });
   }
   return out;
+}
+
+export type SnapshotSummary = { host: string; label: string | null; agentCount: number; modelCount: number; syncedAt: Date; via: string };
+
+/** 设置页快照列表：标签与计数同样来自过滤后的 payload（损坏的快照计为 0，仍可删除） */
+export async function listSnapshotSummaries(client: DbClient): Promise<SnapshotSummary[]> {
+  const rows = await client.orcaCatalogSnapshot.findMany({ orderBy: { syncedAt: "desc" } });
+  return rows.map((r) => {
+    const agents = parseStoredSnapshotPayload(r.payload)?.agents ?? [];
+    return { host: r.sourceHost, label: sanitizeCatalogLabel(r.sourceLabel), agentCount: agents.length, modelCount: countModels(agents), syncedAt: r.syncedAt, via: r.syncedVia };
+  });
 }
 
 export async function deleteSnapshot(client: DbClient, host: string) {
@@ -250,6 +346,10 @@ export const customModelSchema = z
   .refine((v) => !v.defaultEffort || !v.efforts.length || v.efforts.includes(v.defaultEffort), {
     message: "默认思考强度需在可用强度列表中",
     path: ["defaultEffort"],
+  })
+  .refine((v) => catalogTextSafe(v.agent) && catalogTextSafe(v.modelId) && catalogTextSafe(v.label), {
+    message: "基座标识、模型 ID 或显示名称疑似包含凭据、账号或本地路径，已拒绝保存",
+    path: ["modelId"],
   });
 
 function parseEffortList(raw: string): string[] {
@@ -409,7 +509,7 @@ export function resolveOrcaCatalog(input: {
       base = { ...base, warnings: input.cli.status === "error" ? [base.warnings[0], SYNC_GUIDE] : [SYNC_GUIDE] };
     }
   }
-  return applyCustomModels(base, input.customs);
+  return sanitizeOrcaCatalog(applyCustomModels(base, input.customs));
 }
 
 /** 本机 Orca 目录转换为快照（OA 与 Orca 同机时自动记录，CLI 暂时不可用时仍有最近的真实目录可用） */

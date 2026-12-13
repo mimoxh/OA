@@ -1,0 +1,256 @@
+/**
+ * 新建任务的暂存媒体（纯应用层，无新增迁移）——消除「任务已入队 Orca 首轮指令、附件还在路上」的首轮上下文竞态：
+ * - 提交前，前端把本地附件与描述里的内联图片逐个上传为当前用户私有的暂存令牌：文件本体按正式形态写入
+ *   $ATTACHMENT_DIR/task-files/<uuid>，上传人 / 用途 / 时效等元数据写入 $ATTACHMENT_DIR/task-staging/<uuid>.json；
+ * - createTask 在同一个写事务里校验令牌（仅上传人本人、未过期、文件完好、未被任何附件行引用）、挂接为 TaskAttachment、
+ *   把描述里的 blob: 占位改写为正式附件地址，之后同一事务才入队首轮接手指令并在提交后唤醒；任一令牌无效即整体回滚（0 任务、0 run、0 指令）；
+ * - 提交成功后删除已消费令牌的元数据；从未被消费的暂存文件过期后由后续暂存上传顺手清理。
+ * 不依赖 next/*：API 路由、Server Action 与测试共用。
+ */
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { DbClient } from "@/lib/db";
+import { checkUpload } from "@/lib/docs/upload-formats";
+import { acquireOrcaWriteLock } from "@/lib/orca/v3/tx";
+import { replaceInlineBlobUrls } from "./task-rich";
+import {
+  attachDocsToTask,
+  attachImFilesToTask,
+  nextTaskAttachmentSortOrder,
+  removeTaskUploadFile,
+  requireEditableTask,
+  resolveTaskUploadPath,
+  TaskAttachmentError,
+  taskStagingDir,
+  writeTaskUploadFile,
+  type TaskAttachmentActor,
+} from "./task-attachments";
+import { isImageAttachmentMime, isInlineDisplayImageMime, taskAttachmentFileUrl, type TaskAttachmentScope } from "./task-attachment-types";
+import { stagedTaskMediaSchema, type StagedTaskMediaInput, type StagedTaskUploadDTO } from "./task-staged-media-shared";
+
+/** 暂存令牌自上传起的可消费时长（前端在提交时才上传，紧接着就调用 createTask） */
+export const TASK_STAGED_UPLOAD_TTL_MS = 60 * 60_000;
+/** 未被消费的暂存文件超过该时长后才会被清理（远大于可消费时长：清理绝不与消费并发） */
+const STAGED_SWEEP_AGE_MS = 6 * 3600_000;
+const STAGED_SWEEP_BATCH = 500;
+const STAGED_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STAGED_META_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json(\.tmp-[0-9a-f-]+)?$/;
+const TOKEN_PREFIX = "tsu_";
+/** 令牌不存在、不属于当前用户、文件缺失或已被消费：一律同形回应，不泄露令牌是否存在 */
+const STAGED_GONE = "暂存附件不存在或已失效，请重新上传";
+
+type StagedMeta = {
+  v: 1;
+  uploaderId: string;
+  scope: TaskAttachmentScope;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  sha256: string;
+  createdAt: string;
+};
+
+const metaPath = (id: string) => path.join(taskStagingDir(), `${id}.json`);
+const storagePathOf = (id: string) => `task-files/${id}`;
+
+function parseDim(v: number | null | undefined): number | null {
+  if (v == null) return null;
+  return Number.isInteger(v) && v > 0 && v <= 20000 ? v : null;
+}
+
+async function readStagedMeta(id: string): Promise<StagedMeta | null> {
+  if (!STAGED_ID_RE.test(id)) return null;
+  try {
+    const o = JSON.parse(await readFile(metaPath(id), "utf8")) as Record<string, unknown>;
+    if (o?.v !== 1 || typeof o.uploaderId !== "string" || (o.scope !== "ATTACHMENT" && o.scope !== "INLINE")) return null;
+    if (typeof o.fileName !== "string" || typeof o.mimeType !== "string" || typeof o.size !== "number" || typeof o.sha256 !== "string" || typeof o.createdAt !== "string") return null;
+    return {
+      v: 1,
+      uploaderId: o.uploaderId,
+      scope: o.scope,
+      fileName: o.fileName,
+      mimeType: o.mimeType,
+      size: o.size,
+      width: typeof o.width === "number" ? o.width : null,
+      height: typeof o.height === "number" ? o.height : null,
+      sha256: o.sha256,
+      createdAt: o.createdAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 清理过期暂存：元数据超过 STAGED_SWEEP_AGE_MS 时，若文件从未被附件行引用则连同文件删除，已被引用（提交后删元数据失败）则只删元数据。
+ * 半写入的元数据临时文件同样按时长清理。返回处理的条目数。
+ */
+export async function sweepStagedTaskUploads(client: DbClient, now = new Date()): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(taskStagingDir());
+  } catch {
+    return 0;
+  }
+  let handled = 0;
+  for (const name of names) {
+    if (handled >= STAGED_SWEEP_BATCH) break;
+    const m = STAGED_META_FILE_RE.exec(name);
+    if (!m) continue;
+    const full = path.join(taskStagingDir(), name);
+    const mtime = await stat(full).then((st) => st.mtimeMs, () => null);
+    if (mtime === null || now.getTime() - mtime < STAGED_SWEEP_AGE_MS) continue;
+    if (!m[2]) {
+      const storagePath = storagePathOf(m[1]);
+      const referenced = await client.taskAttachment.findFirst({ where: { storagePath }, select: { id: true } });
+      if (!referenced) await removeTaskUploadFile(storagePath);
+    }
+    await unlink(full).catch(() => {});
+    handled += 1;
+  }
+  return handled;
+}
+
+/** 上传一个暂存文件（与正式任务附件同一套魔数 + 扩展名校验，INLINE 仅限安全图片），返回只对上传人本人有效的令牌 */
+export async function stageTaskUpload(
+  client: DbClient,
+  actor: { id: string },
+  file: { name: string; bytes: Uint8Array; width?: number | null; height?: number | null },
+  opts: { scope?: TaskAttachmentScope; now?: Date } = {},
+): Promise<StagedTaskUploadDTO> {
+  const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
+  const check = checkUpload(file.name, file.bytes);
+  if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
+  if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
+    throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
+  }
+  const now = opts.now ?? new Date();
+  await sweepStagedTaskUploads(client, now).catch(() => 0);
+
+  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
+  const id = storagePath.slice("task-files/".length);
+  const image = isImageAttachmentMime(check.mediaType);
+  const meta: StagedMeta = {
+    v: 1,
+    uploaderId: actor.id,
+    scope,
+    fileName: check.fileName,
+    mimeType: check.mediaType,
+    size: file.bytes.byteLength,
+    width: image ? parseDim(file.width) : null,
+    height: image ? parseDim(file.height) : null,
+    sha256,
+    createdAt: now.toISOString(),
+  };
+  try {
+    await mkdir(taskStagingDir(), { recursive: true });
+    const tmp = path.join(taskStagingDir(), `${id}.json.tmp-${randomUUID()}`);
+    await writeFile(tmp, JSON.stringify(meta));
+    await rename(tmp, metaPath(id));
+  } catch (e) {
+    await removeTaskUploadFile(storagePath);
+    throw e;
+  }
+  return { token: `${TOKEN_PREFIX}${id}`, scope, fileName: meta.fileName, mimeType: meta.mimeType, size: meta.size, isImage: isInlineDisplayImageMime(meta.mimeType) };
+}
+
+/**
+ * 在调用方的写事务内把暂存媒体原子挂接到刚创建的任务：校验每个令牌（仅上传人本人、未过期、用途一致、文件完好、未被任何附件行引用），
+ * 逐个落 TaskAttachment（附件在前、内联图片在后），一并挂接云文档 / 聊天文件，并把描述里的 blob: 占位改写为正式附件地址。
+ * 任一校验失败抛 TaskAttachmentError（调用方事务随之整体回滚，0 挂接）。返回已消费的暂存 id，事务提交后交给 finalizeStagedTaskMedia。
+ */
+export async function attachStagedTaskMedia(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  raw: StagedTaskMediaInput | null | undefined,
+  opts: { now?: Date } = {},
+): Promise<{ consumed: string[] }> {
+  if (!raw) return { consumed: [] };
+  const parsed = stagedTaskMediaSchema.safeParse(raw);
+  if (!parsed.success) throw new TaskAttachmentError(400, parsed.error.issues[0]?.message ?? "暂存附件参数不正确");
+  const media = parsed.data;
+  const attachmentTokens = media.attachmentTokens ?? [];
+  const inlineAll = media.inlineImages ?? [];
+  if (!attachmentTokens.length && !inlineAll.length && !media.docIds?.length && !media.imItems?.length) return { consumed: [] };
+
+  await requireEditableTask(client, actor, taskId);
+  const description = (await client.task.findUnique({ where: { id: taskId }, select: { description: true } }))?.description ?? "";
+  // 只挂接描述里仍引用着的内联图片（编辑中删掉的图片不落库）
+  const wanted = [
+    ...attachmentTokens.map((token) => ({ token, scope: "ATTACHMENT" as const, placeholder: null as string | null })),
+    ...inlineAll.filter((it) => description.includes(it.placeholder)).map((it) => ({ token: it.token, scope: "INLINE" as const, placeholder: it.placeholder })),
+  ];
+  const seen = new Set<string>();
+  for (const w of wanted) {
+    if (seen.has(w.token)) throw new TaskAttachmentError(400, "同一暂存附件不能重复使用");
+    seen.add(w.token);
+  }
+
+  const now = (opts.now ?? new Date()).getTime();
+  const staged: { id: string; scope: TaskAttachmentScope; placeholder: string | null; meta: StagedMeta }[] = [];
+  // 写锁先占：「未被引用 → 落附件行」对并发消费同一令牌的事务原子（同进程由适配器串行，跨进程由 SQLite 写锁串行）
+  if (wanted.length) await acquireOrcaWriteLock(client);
+  for (const w of wanted) {
+    const id = w.token.slice(TOKEN_PREFIX.length);
+    const meta = await readStagedMeta(id);
+    if (!meta || meta.uploaderId !== actor.id) throw new TaskAttachmentError(404, STAGED_GONE);
+    const createdAt = Date.parse(meta.createdAt);
+    if (!Number.isFinite(createdAt) || now - createdAt > TASK_STAGED_UPLOAD_TTL_MS) throw new TaskAttachmentError(410, "暂存附件已过期，请重新上传");
+    if (meta.scope !== w.scope) throw new TaskAttachmentError(400, "暂存附件用途不匹配，请重新上传");
+    const size = await stat(resolveTaskUploadPath(storagePathOf(id))).then((st) => st.size, () => -1);
+    if (size !== meta.size) throw new TaskAttachmentError(404, STAGED_GONE);
+    if (await client.taskAttachment.findFirst({ where: { storagePath: storagePathOf(id) }, select: { id: true } })) throw new TaskAttachmentError(404, STAGED_GONE);
+    staged.push({ id, scope: w.scope, placeholder: w.placeholder, meta });
+  }
+
+  const replacements = new Map<string, string>();
+  let order = staged.length ? await nextTaskAttachmentSortOrder(client, taskId) : 0;
+  for (const s of staged) {
+    const row = await client.taskAttachment.create({
+      data: {
+        taskId,
+        kind: "UPLOAD",
+        scope: s.scope,
+        storagePath: storagePathOf(s.id),
+        fileName: s.meta.fileName,
+        mimeType: s.meta.mimeType,
+        size: s.meta.size,
+        width: s.meta.width,
+        height: s.meta.height,
+        sha256: s.meta.sha256,
+        createdById: actor.id,
+        sortOrder: order++,
+      },
+    });
+    if (s.placeholder) replacements.set(s.placeholder, taskAttachmentFileUrl(taskId, row.id));
+  }
+  if (media.docIds?.length) await attachDocsToTask(client, actor, taskId, media.docIds);
+  if (media.imItems?.length) await attachImFilesToTask(client, actor, taskId, media.imItems);
+  if (replacements.size) {
+    const next = replaceInlineBlobUrls(description, replacements);
+    if (next !== description) await client.task.update({ where: { id: taskId }, data: { description: next } });
+  }
+  return { consumed: staged.map((s) => s.id) };
+}
+
+/** 同一批暂存上传中途失败时撤回已暂存的部分（只撤回本人的、尚未被任何附件行引用的令牌） */
+export async function discardStagedTaskUploads(client: DbClient, actor: { id: string }, tokens: readonly string[]): Promise<void> {
+  for (const token of tokens) {
+    const id = token.startsWith(TOKEN_PREFIX) ? token.slice(TOKEN_PREFIX.length) : "";
+    const meta = await readStagedMeta(id);
+    if (!meta || meta.uploaderId !== actor.id) continue;
+    if (!(await client.taskAttachment.findFirst({ where: { storagePath: storagePathOf(id) }, select: { id: true } }))) await removeTaskUploadFile(storagePathOf(id));
+    await unlink(metaPath(id)).catch(() => {});
+  }
+}
+
+/** 事务提交后删除已消费令牌的元数据（失败无妨：清理时发现文件已被引用只删元数据） */
+export async function finalizeStagedTaskMedia(consumed: readonly string[]): Promise<void> {
+  for (const id of consumed) {
+    if (STAGED_ID_RE.test(id)) await unlink(metaPath(id)).catch(() => {});
+  }
+}

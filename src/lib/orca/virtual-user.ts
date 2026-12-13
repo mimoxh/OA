@@ -26,6 +26,7 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { orcaBotVirtualEmail } from "./bot-identity";
 import { resolveOrcaScope } from "./ownership";
 import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import {
@@ -96,7 +97,7 @@ export async function ensureOrcaBotVirtualUser(
   }
 
   const role = await ensureOrcaBotRole(client);
-  const email = `orca-bot-${bot.id}@orca.bot.invalid`;
+  const email = orcaBotVirtualEmail(bot.id);
 
   try {
     let user = await client.user.findUnique({ where: { email }, select: { id: true, name: true, avatarColor: true } });

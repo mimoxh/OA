@@ -2433,7 +2433,10 @@ export function detectBotDependencies(botsRoot, candidates, opts = {}) {
   }
 }
 
-/** 只读 Bot 目录 bot.json 的 model / effort 两个键（≤256KB，绝不读取或上传任何其他内容）。 */
+/**
+ * 只读 Bot 目录 bot.json 的 model / effort 两个键（≤256KB，绝不读取或上传任何其他内容）。
+ * 键存在且值为字符串或显式 null 时原样返回（null = 文件明确记为空 / 默认）；键缺失或值不可读时省略该键（= 未知）。
+ */
 export function readBotModelEffort(botsRoot, candidates, opts = {}) {
   const dir = resolveBotHomeDir(botsRoot, candidates, opts);
   if (!dir) return {};
@@ -2443,8 +2446,11 @@ export function readBotModelEffort(botsRoot, candidates, opts = {}) {
     if (!st.isFile() || st.size > 256 * 1024) return {};
     const meta = JSON.parse(fs.readFileSync(file, "utf8"));
     const out = {};
-    if (typeof meta?.model === "string") out.model = meta.model;
-    if (typeof meta?.effort === "string") out.effort = meta.effort;
+    if (!meta || typeof meta !== "object") return out;
+    for (const key of ["model", "effort"]) {
+      if (!Object.prototype.hasOwnProperty.call(meta, key)) continue;
+      if (typeof meta[key] === "string" || meta[key] === null) out[key] = meta[key];
+    }
     return out;
   } catch {
     return {};
@@ -5102,7 +5108,9 @@ export async function executeBotSetModel(cmd, deps) {
   const res = await deps.runOrca(buildBotSetArgs({ botName, agent: p.agent, model: p.model, effort: p.effort }, envArgs), 60_000);
   if (!res.ok) throw new Error(`切换 Bot 基座 / 模型失败：${sanitizeOrcaText(String(res.error || "")).slice(0, 500)}`);
 
-  // 切换后复读校验：bot list 的字符串值优先；键缺席时才只读 bot.json 的 model/effort 两个键。三种结论都以契约回执返回，绝不把未证实的结果写成 applied。
+  // 切换后复读校验：bot list 给出的键优先；bot list 没有该键时才只读 bot.json 的 model/effort 两个键。
+  // 只有复读明确给出的值才算已验证：非空字符串，或显式 null / 空串（= 复读确认该字段为空 / 默认）。键缺失或值不可读 = 未知，
+  // 三个字段任一未知一律 unverified，绝不把「读不到」当成 null 去和请求比对。三种结论都以契约回执返回，绝不把未证实的结果写成 applied。
   const requested = { agent: p.agent, model: p.model, effort: p.effort };
   const receipt = (status, verified, observed, applied) => ({ status, verified, orcaBotId: p.orcaBotId, requested, observed, applied });
   const verify = await deps.runOrca(["bot", "list", ...envArgs, "--json"], 30_000);
@@ -5110,27 +5118,19 @@ export async function executeBotSetModel(cmd, deps) {
   const after = (Array.isArray(verify.result?.bots) ? verify.result.bots : []).find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
   if (!after) return receipt("unverified", false, null, null);
   const fallback = deps.botsRoot ? readBotModelEffort(deps.botsRoot, [p.orcaBotId, botName]) : {};
+  const explicitValue = (v) => (v === null ? null : typeof v === "string" ? (v.trim() ? v : null) : undefined);
   const readField = (key) => {
-    if (Object.prototype.hasOwnProperty.call(after, key)) return typeof after[key] === "string" ? after[key] : undefined;
-    return typeof fallback?.[key] === "string" ? fallback[key] : undefined;
+    if (Object.prototype.hasOwnProperty.call(after, key)) return explicitValue(after[key]);
+    if (fallback && Object.prototype.hasOwnProperty.call(fallback, key)) return explicitValue(fallback[key]);
+    return undefined;
   };
   const observedRaw = {
-    agent: typeof after.agent === "string" && after.agent ? after.agent : undefined,
+    agent: typeof after.agent === "string" && after.agent.trim() ? after.agent : undefined,
     model: readField("model"),
     effort: readField("effort"),
   };
-  const unknown = {
-    agent: observedRaw.agent === undefined,
-    model: requested.model !== null && observedRaw.model === undefined,
-    effort: requested.effort !== null && observedRaw.effort === undefined,
-  };
-  if (unknown.agent || unknown.model || unknown.effort) return receipt("unverified", false, null, null);
-  // 请求为 null 的字段，复读不到（undefined）按 null 参与一致性判断
-  const observed = {
-    agent: observedRaw.agent ?? null,
-    model: observedRaw.model ?? null,
-    effort: observedRaw.effort ?? null,
-  };
+  if (observedRaw.agent === undefined || observedRaw.model === undefined || observedRaw.effort === undefined) return receipt("unverified", false, null, null);
+  const observed = { agent: observedRaw.agent, model: observedRaw.model, effort: observedRaw.effort };
   const equal = observed.agent === requested.agent && observed.model === requested.model && observed.effort === requested.effort;
   // 复读到的不安全值绝不上传：mismatch 时只要任一字段不过白名单，observed 整体置空
   const observedSafe = isSafeAgentId(observed.agent) && (observed.model === null || isSafeModelId(observed.model)) && (observed.effort === null || isSafeEffort(observed.effort));

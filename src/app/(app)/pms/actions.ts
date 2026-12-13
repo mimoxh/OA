@@ -20,6 +20,8 @@ import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
+import { attachStagedTaskMedia, finalizeStagedTaskMedia } from "@/lib/pms/task-staged-media";
+import type { StagedTaskMediaInput } from "@/lib/pms/task-staged-media-shared";
 
 const ROLES = ["owner", "member", "viewer"] as const;
 
@@ -206,15 +208,24 @@ export async function deleteMilestone(id: string) {
 
 export type TaskInput = pmsService.TaskInput;
 
-/** 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务） */
-export async function createTask(projectId: string | null, input: TaskInput, opts: { orcaDispatch?: OrcaCreateDispatchConfig } = {}) {
+/**
+ * 新建任务：projectId 为空即独立任务（有父任务时项目跟随父任务）。
+ * media 为提交前已上传的暂存附件 / 内联图片令牌与要关联的云文档、聊天文件：与任务同一事务挂接，之后才入队 Orca 首轮接手指令。
+ */
+export async function createTask(projectId: string | null, input: TaskInput, opts: { orcaDispatch?: OrcaCreateDispatchConfig; media?: StagedTaskMediaInput } = {}) {
   return runAction("pms:view", async (user) => {
+    const consumed: string[] = [];
     const { value: task, takeover } = await runTaskCreateWithOrcaTakeover(
       db,
       user,
-      (tx) => pmsService.createTask(tx, user, projectId, input),
+      async (tx) => {
+        const created = await pmsService.createTask(tx, user, projectId, input);
+        consumed.push(...(await attachStagedTaskMedia(tx, user, created.id, opts.media)).consumed);
+        return created;
+      },
       { dispatch: opts.orcaDispatch },
     );
+    await finalizeStagedTaskMedia(consumed);
     await queueTaskChanged(db, [task.id]);
     revalidatePms();
     return { id: task.id, projectId: task.projectId, takeover };

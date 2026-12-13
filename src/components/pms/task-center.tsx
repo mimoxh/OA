@@ -34,7 +34,7 @@ import {
 import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
 import { useTaskProjectCanManage } from "./task-project-picker";
-import { commitTaskDraftMedia, draftAttachmentCount, type PendingInlineImage } from "./task-draft-attachments";
+import { revokeInlineImages, stageTaskDraftMedia, type PendingInlineImage } from "./task-draft-attachments";
 import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 import { describeTakeoverOutcome, type OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
@@ -155,7 +155,6 @@ export function NewTaskDialog({
   const params = useSearchParams();
   const { run, pending } = useAction();
   const [open, setOpen] = useState(false);
-  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() => blankTaskQuickValue(meId));
   const [assigneeTouched, setAssigneeTouched] = useState(false);
   const projectCanManage = useTaskProjectCanManage(form.projectId, form.project?.canManage);
@@ -215,7 +214,7 @@ export function NewTaskDialog({
     return blobUrl;
   };
 
-  const busy = pending || committing;
+  const busy = pending;
 
   const submit = () => {
     if (!form.title.trim() || busy) return;
@@ -236,39 +235,32 @@ export function NewTaskDialog({
           pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
         }
       : undefined;
+    // 附件与内联图片先暂存为本人令牌（任一失败即中止，不创建任务），再随 createTask 同一事务挂接，之后才入队 Orca 首轮接手指令
     run(
-      () =>
-        createTask(form.projectId, {
+      async () => {
+        const staged = await stageTaskDraftMedia({ description: snapDesc, draft: snapDraft, inlineImages: snapInline });
+        if (!staged.ok) return { ok: false as const, error: staged.error };
+        return createTask(form.projectId, {
           title: form.title.trim(),
           description: snapDesc.trim() || null,
           assigneeId: submitAssigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
           dueDate: form.dueDate || null,
-        }, orcaDispatch ? { orcaDispatch } : undefined),
+        }, { ...(orcaDispatch ? { orcaDispatch } : {}), ...(staged.media ? { media: staged.media } : {}) });
+      },
       {
         refresh: false,
         onSuccess: (d) => {
-          const outcome = describeTakeoverOutcome(d.takeover ?? [], snapOrcaBot?.name);
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
           toast[outcome.tone](d.takeover?.length ? outcome.message : form.projectId ? "任务已创建" : "独立任务已创建");
+          revokeInlineImages(snapInline);
           inlineImagesRef.current = [];
-          void (async () => {
-            if (draftAttachmentCount(snapDraft) > 0 || snapInline.length > 0) {
-              setCommitting(true);
-              try {
-                await commitTaskDraftMedia({ taskId: d.id, description: snapDesc, draft: snapDraft, inlineImages: snapInline });
-              } catch {
-                toast.error("任务已创建，但附件上传失败，请在任务详情重新上传");
-              } finally {
-                setCommitting(false);
-              }
-            }
-            setOpen(false);
-            const next = new URLSearchParams(params.toString());
-            next.set("task", d.id);
-            router.replace(`${pathname}?${next}`, { scroll: false });
-            router.refresh();
-          })();
+          setOpen(false);
+          const next = new URLSearchParams(params.toString());
+          next.set("task", d.id);
+          router.replace(`${pathname}?${next}`, { scroll: false });
+          router.refresh();
         },
       },
     );

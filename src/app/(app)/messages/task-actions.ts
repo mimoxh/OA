@@ -18,6 +18,8 @@ import {
 import { canViewTask } from "@/lib/pms/task-access";
 import { runTaskCreateWithOrcaTakeover } from "@/lib/orca/task-takeover";
 import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
+import { attachStagedTaskMedia, finalizeStagedTaskMedia } from "@/lib/pms/task-staged-media";
+import { stagedTaskMediaSchema } from "@/lib/pms/task-staged-media-shared";
 
 const id = z.string().min(1).max(64);
 const STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
@@ -54,6 +56,8 @@ const createSchema = z.object({
     )
     .max(50)
     .optional(),
+  /** 提交前已上传的本地附件 / 内联图片暂存令牌（云文档与聊天文件仍走 docIds / imItems） */
+  stagedMedia: stagedTaskMediaSchema.pick({ attachmentTokens: true, inlineImages: true }).optional(),
 });
 
 /**
@@ -62,13 +66,20 @@ const createSchema = z.object({
  */
 export async function createTaskFromMessage(input: z.input<typeof createSchema>, opts: { orcaDispatch?: OrcaCreateDispatchConfig } = {}) {
   return runAction("pms:view", async (user) => {
-    const v = parseInput(createSchema, input);
+    const { stagedMedia, ...v } = parseInput(createSchema, input);
+    const consumed: string[] = [];
+    // 来源消息资料、暂存附件 / 内联图片与任务同一事务挂接，之后才入队 Orca 首轮接手指令
     const { value: res, takeover } = await runTaskCreateWithOrcaTakeover(
       db,
       user,
-      (tx) => createTaskFromMessageCore(tx, user, v),
+      async (tx) => {
+        const created = await createTaskFromMessageCore(tx, user, v);
+        consumed.push(...(await attachStagedTaskMedia(tx, user, created.taskId, stagedMedia)).consumed);
+        return created;
+      },
       { dispatch: opts.orcaDispatch },
     );
+    await finalizeStagedTaskMedia(consumed);
     await queueTaskChanged(db, [res.taskId]);
     revalidateTasks();
     return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null, takeover };

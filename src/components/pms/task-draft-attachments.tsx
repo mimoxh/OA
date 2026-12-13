@@ -1,19 +1,16 @@
 "use client";
 
 /**
- * 新建任务弹窗内的紧凑「附件与关联资料」挂载条 + 创建后自动提交本地文件 / 内联图片 / 关联资料的工具函数。
+ * 新建任务弹窗内的紧凑「附件与关联资料」挂载条 + 提交前把本地文件 / 内联图片暂存为令牌、随 createTask 原子挂接的工具函数。
  * 供 TaskQuickFields（/pms/tasks、/pms/my-tasks 新建弹窗与 IM 转为任务弹窗）及项目页 TaskDialog 共用。
  */
 import { useState } from "react";
 import { FileText, Paperclip, Plus, X } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DocKindIcon, useDocSummary } from "@/components/docs/doc-peek-panel";
 import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { formatBytes } from "@/lib/file-preview/kinds";
-import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
-import { replaceInlineBlobUrls } from "@/lib/pms/task-rich";
-import { updateTask } from "@/app/(app)/pms/actions";
+import type { StagedTaskMediaInput, StagedTaskUploadDTO } from "@/lib/pms/task-staged-media-shared";
 import {
   TaskAttachmentPickerDialog,
   type DraftDocPick,
@@ -178,89 +175,57 @@ export function TaskDraftAttachmentsBar({
   );
 }
 
+/** 释放编辑器为待上传内联图片生成的临时 blob: 地址 */
+export function revokeInlineImages(items: readonly PendingInlineImage[]): void {
+  for (const it of items) {
+    try {
+      URL.revokeObjectURL(it.blobUrl);
+    } catch {}
+  }
+}
+
+async function stageFiles(scope: "ATTACHMENT" | "INLINE", files: readonly { file: File; name: string }[]): Promise<{ ok: true; uploads: StagedTaskUploadDTO[] } | { ok: false; error: string }> {
+  const fd = new FormData();
+  fd.set("scope", scope);
+  for (const f of files) fd.append("files", f.file, f.name);
+  try {
+    const res = await fetch("/api/pms/tasks/staged-uploads", { method: "POST", body: fd });
+    const body = (await res.json().catch(() => null)) as { uploads?: StagedTaskUploadDTO[]; error?: string } | null;
+    if (!res.ok || !body?.uploads || body.uploads.length !== files.length) return { ok: false, error: body?.error ?? "附件上传失败" };
+    return { ok: true, uploads: body.uploads };
+  } catch {
+    return { ok: false, error: "附件上传失败，请检查网络后重试" };
+  }
+}
+
 /**
- * 新建任务成功后统一落库：
- * 1) 上传描述中引用的临时 blob: 内联图片（scope="INLINE"），把描述里的临时地址替换为正式地址并写回；
- * 2) 上传本地预选附件（scope="ATTACHMENT"）；
- * 3) 若未由服务端原子写入（skipDocAndIm=false），关联预选云文档与聊天文件。
+ * 新建任务提交前统一暂存：描述中仍引用着的临时 blob: 内联图片（scope=INLINE）与本地预选附件（scope=ATTACHMENT）
+ * 先上传为只对本人有效的暂存令牌，任一上传失败即返回错误——调用方不得创建任务（0 孤儿任务、0 派单）。
+ * 全部成功后返回 createTask 的 media：令牌 + 内联占位，以及预选云文档 / 聊天文件 id（includeDocAndIm=false 时由调用方另行传入），
+ * 由服务端在创建任务的同一事务里挂接并改写描述中的图片地址，之后才入队 Orca 首轮接手指令。
  */
-export async function commitTaskDraftMedia(args: {
-  taskId: string;
+export async function stageTaskDraftMedia(args: {
   description: string;
   draft: DraftAttachments;
   inlineImages: readonly PendingInlineImage[];
-  skipDocAndIm?: boolean;
-}): Promise<void> {
-  const { taskId, description, draft, inlineImages, skipDocAndIm = false } = args;
-  const errors: string[] = [];
-
-  try {
-    // 1. 内联图片替换
-    const referencedInline = inlineImages.filter((it) => description.includes(it.blobUrl));
-    if (referencedInline.length > 0) {
-      const replacements = new Map<string, string>();
-      for (const item of referencedInline) {
-        const fd = new FormData();
-        fd.set("scope", "INLINE");
-        fd.append("files", item.file, item.file.name || "image.png");
-        const res = await fetch(`/api/pms/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: fd });
-        const body = (await res.json().catch(() => null)) as { attachment?: TaskAttachmentDTO; attachments?: TaskAttachmentDTO[]; error?: string } | null;
-        const att = body?.attachment ?? body?.attachments?.[0];
-        if (res.ok && att?.url) {
-          replacements.set(item.blobUrl, att.url);
-        } else {
-          errors.push(body?.error ?? `内联图片「${item.file.name}」上传失败`);
-        }
-      }
-      if (replacements.size > 0) {
-        const nextDesc = replaceInlineBlobUrls(description, replacements);
-        if (nextDesc !== description) {
-          const r = await updateTask(taskId, { description: nextDesc });
-          if (!r.ok) errors.push(r.error);
-        }
-      }
-    }
-
-    // 2. 本地附件上传
-    if (draft.files.length > 0) {
-      const fd = new FormData();
-      fd.set("scope", "ATTACHMENT");
-      for (const f of draft.files) fd.append("files", f, f.name);
-      const res = await fetch(`/api/pms/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: fd });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        errors.push(body?.error ?? "部分本地附件上传失败");
-      }
-    }
-
-    // 3. 云文档与聊天文件关联（非 IM 原子建任务路径）
-    if (!skipDocAndIm && (draft.docs.length > 0 || draft.imFiles.length > 0)) {
-      const res = await fetch(`/api/pms/tasks/${encodeURIComponent(taskId)}/attachments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          docIds: draft.docs.map((d) => d.docId),
-          imItems: draft.imFiles.map((f) => ({
-            attachmentId: f.attachmentId,
-            conversationId: f.conversationId,
-            messageId: f.messageId ?? null,
-          })),
-        }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        errors.push(body?.error ?? "部分关联资料添加失败");
-      }
-    }
-  } finally {
-    for (const it of inlineImages) {
-      try {
-        URL.revokeObjectURL(it.blobUrl);
-      } catch {}
-    }
+  includeDocAndIm?: boolean;
+}): Promise<{ ok: true; media: StagedTaskMediaInput | undefined } | { ok: false; error: string }> {
+  const { description, draft, inlineImages, includeDocAndIm = true } = args;
+  const referencedInline = inlineImages.filter((it) => description.includes(it.blobUrl));
+  const media: StagedTaskMediaInput = {};
+  if (referencedInline.length > 0) {
+    const r = await stageFiles("INLINE", referencedInline.map((it) => ({ file: it.file, name: it.file.name || "image.png" })));
+    if (!r.ok) return { ok: false, error: `内联图片上传失败，任务未创建：${r.error}` };
+    media.inlineImages = referencedInline.map((it, i) => ({ token: r.uploads[i].token, placeholder: it.blobUrl }));
   }
-
-  if (errors.length) {
-    toast.error(errors[0]);
+  if (draft.files.length > 0) {
+    const r = await stageFiles("ATTACHMENT", draft.files.map((f) => ({ file: f, name: f.name })));
+    if (!r.ok) return { ok: false, error: `附件上传失败，任务未创建：${r.error}` };
+    media.attachmentTokens = r.uploads.map((u) => u.token);
   }
+  if (includeDocAndIm && draft.docs.length > 0) media.docIds = draft.docs.map((d) => d.docId);
+  if (includeDocAndIm && draft.imFiles.length > 0) {
+    media.imItems = draft.imFiles.map((f) => ({ attachmentId: f.attachmentId, conversationId: f.conversationId, messageId: f.messageId ?? null }));
+  }
+  return { ok: true, media: Object.keys(media).length ? media : undefined };
 }

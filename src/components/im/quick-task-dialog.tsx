@@ -14,7 +14,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "@/components/pms/task-quick-form";
 import { useTaskProjectCanManage } from "@/components/pms/task-project-picker";
-import { commitTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
+import { revokeInlineImages, stageTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { createTaskFromMessage } from "@/app/(app)/messages/task-actions";
@@ -106,7 +106,6 @@ function QuickTaskDialog({
   const groupMembers = useGroupMembers(conv.id);
   const defaultProjectId = conv.bizType === "project" && conv.bizId ? conv.bizId : null;
   const defaultProject = defaultProjectId ? { id: defaultProjectId, code: "", name: conv.name.replace(/^项目 · /, ""), icon: "💻" } : null;
-  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() =>
     blankTaskQuickValue(
       me.id,
@@ -187,7 +186,7 @@ function QuickTaskDialog({
     return blobUrl;
   };
 
-  const busy = pending || committing;
+  const busy = pending;
 
   const people = useMemo(() => memberOptions.filter((m) => !m.isBot), [memberOptions]);
   const byId = useMemo(() => new Map(people.map((m) => [m.id, m])), [people]);
@@ -243,9 +242,13 @@ function QuickTaskDialog({
     const submitAssigneeId = assignLocked && !assigneeTouched ? null : effectiveAssigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
+    // 本地附件与内联图片先暂存为本人令牌（任一失败即中止，不创建任务），云文档 / 聊天文件仍按 id 传；
+    // 全部随 createTaskFromMessage 同一事务挂接，之后才入队 Orca 首轮接手指令
     run(
-      () =>
-        createTaskFromMessage({
+      async () => {
+        const staged = await stageTaskDraftMedia({ description: snapDesc, draft: snapDraft, inlineImages: snapInline, includeDocAndIm: false });
+        if (!staged.ok) return { ok: false as const, error: staged.error };
+        return createTaskFromMessage({
           conversationId: conv.id,
           messageId: message?.id ?? null,
           threadRootId: message ? null : threadRootId,
@@ -265,6 +268,7 @@ function QuickTaskDialog({
             conversationId: f.conversationId,
             messageId: f.messageId ?? null,
           })),
+          ...(staged.media ? { stagedMedia: { attachmentTokens: staged.media.attachmentTokens, inlineImages: staged.media.inlineImages } } : {}),
         }, snapOrcaBot
           ? {
               orcaDispatch: {
@@ -277,38 +281,18 @@ function QuickTaskDialog({
                 pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
               } satisfies OrcaCreateDispatchConfig,
             }
-          : undefined),
+          : undefined);
+      },
       {
         refresh: false,
         onSuccess: (d) => {
+          revokeInlineImages(snapInline);
           inlineImagesRef.current = [];
-          void (async () => {
-            let mediaFailed = false;
-            if (snapDraft.files.length > 0 || snapInline.length > 0) {
-              setCommitting(true);
-              try {
-                await commitTaskDraftMedia({
-                  taskId: d.taskId,
-                  description: snapDesc,
-                  draft: snapDraft,
-                  inlineImages: snapInline,
-                  skipDocAndIm: true,
-                });
-              } catch {
-                mediaFailed = true;
-              } finally {
-                setCommitting(false);
-              }
-            }
-            onClose();
-            const action = { label: "查看任务", onClick: () => router.push(d.href) };
-            if (mediaFailed) toast.error("任务已创建，但附件上传失败，请在任务详情重新上传", { action });
-            else {
-              const outcome = describeTakeoverOutcome(d.takeover ?? [], snapOrcaBot?.name);
-              const message = d.takeover?.length ? outcome.message : `已创建任务 ${d.code}`;
-              toast[outcome.tone](message, { action });
-            }
-          })();
+          onClose();
+          const action = { label: "查看任务", onClick: () => router.push(d.href) };
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { botName: snapOrcaBot?.name, context: "create" });
+          const message = d.takeover?.length ? outcome.message : `已创建任务 ${d.code}`;
+          toast[outcome.tone](message, { action });
         },
       },
     );

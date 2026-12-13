@@ -14,7 +14,16 @@ export function sessionSnapshotKey(instanceId: string, orcaSessionId: string): s
   return `${instanceId}\u0000${orcaSessionId}`;
 }
 
-/** 批量解析实例所属现存桥节点，并标出 nodeId / legacyHostId 悬挂在已删除节点或主机上的 stale 实例。 */
+/**
+ * 撤销节点移除留下的实例墓碑：现行移除写 authority "removed"；升级前的移除只清空 nodeId 与 legacyHostId、authority 仍是 "bridge"。
+ * ingest 写入的受管 bridge 实例必带 nodeId（legacy 投影另带 legacyHostId），两者皆空的 bridge 行只可能是这种历史墓碑；peer_view 等非 bridge 权威不在此列。
+ * 只有同一 installationId 在新节点上的心跳重新写回 nodeId（authority 回到 "bridge"）才会解除墓碑。
+ */
+export function isInstanceTombstone(instance: { authority: string; nodeId: string | null; legacyHostId: string | null }): boolean {
+  return instance.authority === "removed" || (instance.authority === "bridge" && instance.nodeId === null && instance.legacyHostId === null);
+}
+
+/** 批量解析实例所属现存桥节点，并标出墓碑实例（isInstanceTombstone）与 nodeId / legacyHostId 悬挂在已删除节点或主机上的 stale 实例。 */
 export async function loadInstanceNodeResolution(
   client: DbClient,
   instanceIds: readonly (string | null | undefined)[],
@@ -43,7 +52,7 @@ export async function loadInstanceNodeResolution(
     : [];
   const existingNodeIds = new Set(existingNodes.map((n) => n.id));
   for (const instance of instances) {
-    if (instance.authority === "removed") {
+    if (isInstanceTombstone(instance)) {
       staleInstanceIds.add(instance.id);
       continue;
     }

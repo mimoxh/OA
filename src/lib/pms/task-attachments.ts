@@ -62,6 +62,11 @@ export function taskFilesDir(): string {
   return path.join(attachmentRootDir(), "task-files");
 }
 
+/** 新建任务暂存媒体的元数据目录（$ATTACHMENT_DIR/task-staging/<uuid>.json；文件本体按正式形态写在 task-files/<uuid>） */
+export function taskStagingDir(): string {
+  return path.join(attachmentRootDir(), "task-staging");
+}
+
 export function resolveTaskUploadPath(storagePath: string): string {
   if (!STORAGE_PATH_RE.test(storagePath)) throw new TaskAttachmentError(400, "非法的文件存储路径");
   const base = path.resolve(attachmentRootDir());
@@ -70,7 +75,7 @@ export function resolveTaskUploadPath(storagePath: string): string {
   return full;
 }
 
-async function writeTaskUploadFile(bytes: Uint8Array): Promise<{ storagePath: string; sha256: string }> {
+export async function writeTaskUploadFile(bytes: Uint8Array): Promise<{ storagePath: string; sha256: string }> {
   const id = randomUUID();
   const storagePath = `task-files/${id}`;
   const dir = taskFilesDir();
@@ -109,7 +114,7 @@ export async function purgeTaskUploadFiles(storagePaths: readonly (string | null
 
 // ───────────── 权限与辅助 ─────────────
 
-async function requireEditableTask(client: DbClient, user: TaskActor, taskId: string) {
+export async function requireEditableTask(client: DbClient, user: TaskActor, taskId: string) {
   if (!taskId || taskId.length > 64) throw new TaskAttachmentError(404, "任务不存在或无权访问");
   const task = await client.task.findUnique({
     where: { id: taskId },
@@ -124,7 +129,7 @@ async function requireEditableTask(client: DbClient, user: TaskActor, taskId: st
   return task;
 }
 
-async function nextSortOrder(client: DbClient, taskId: string): Promise<number> {
+export async function nextTaskAttachmentSortOrder(client: DbClient, taskId: string): Promise<number> {
   const agg = await client.taskAttachment.aggregate({ where: { taskId }, _max: { sortOrder: true } });
   return (agg._max.sortOrder ?? -1) + 1;
 }
@@ -302,7 +307,7 @@ export async function uploadTaskAttachment(
 
   const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
   try {
-    const sortOrder = await nextSortOrder(client, taskId);
+    const sortOrder = await nextTaskAttachmentSortOrder(client, taskId);
     const created = await client.taskAttachment.create({
       data: {
         taskId,
@@ -362,7 +367,7 @@ export async function attachDocsToTask(
   }
   if (!validated.length) return [];
 
-  let order = await nextSortOrder(client, taskId);
+  let order = await nextTaskAttachmentSortOrder(client, taskId);
   const created: TaskAttachment[] = [];
   for (const item of validated) {
     const row = await client.taskAttachment.create({
@@ -517,7 +522,7 @@ export async function attachImFilesToTask(
   }
   if (!validated.length) return [];
 
-  let order = await nextSortOrder(client, taskId);
+  let order = await nextTaskAttachmentSortOrder(client, taskId);
   const created: TaskAttachment[] = [];
   for (const v of validated) {
     const row = await client.taskAttachment.create({

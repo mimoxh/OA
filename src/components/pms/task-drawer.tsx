@@ -39,7 +39,7 @@ import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Properties, Property } from "@/components/ui/page";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { toast } from "sonner";
-import { describeTakeoverOutcome } from "@/lib/orca/task-takeover-shared";
+import { describeTakeoverOutcome, type TakeoverOutcomeLike } from "@/lib/orca/task-takeover-shared";
 import { useAction } from "@/components/ui/use-action";
 import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
@@ -243,10 +243,10 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     const res = await rawSave(patch);
     return res.ok ? ({ ok: true, data: undefined } as const) : res;
   };
-  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（不带 Bot 名）
-  const toastTakeover = (outcomes?: { status: string; reason?: string; hint?: string; hostOffline?: boolean }[] | null) => {
+  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（不带 Bot 名；编辑已有任务用「任务已更新」上下文）
+  const toastTakeover = (outcomes?: TakeoverOutcomeLike[] | null) => {
     for (const o of outcomes ?? []) {
-      const outcome = describeTakeoverOutcome([o]);
+      const outcome = describeTakeoverOutcome([o], { context: "update" });
       toast[outcome.tone](outcome.message);
     }
   };

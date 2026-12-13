@@ -75,7 +75,96 @@ export async function loadBotNameHistory(client: DbClient, botIds: readonly (str
   return out;
 }
 
-/** 给定 Bot id / 虚拟用户 id 中，当前查看者既非所有者也未获授权的那部分（aliases 带上更名留痕里的历史名称） */
+/** Orca 受控虚拟用户的邮箱（内嵌 Bot id）：Bot 行删除后仍可据此溯源到原 Bot */
+const VIRTUAL_EMAIL_PREFIX = "orca-bot-";
+const VIRTUAL_EMAIL_SUFFIX = "@orca.bot.invalid";
+export function orcaBotVirtualEmail(botId: string): string {
+  return `${VIRTUAL_EMAIL_PREFIX}${botId}${VIRTUAL_EMAIL_SUFFIX}`;
+}
+export function orcaBotIdFromVirtualEmail(email: string | null | undefined): string | null {
+  if (!email || !email.startsWith(VIRTUAL_EMAIL_PREFIX) || !email.endsWith(VIRTUAL_EMAIL_SUFFIX)) return null;
+  const id = email.slice(VIRTUAL_EMAIL_PREFIX.length, email.length - VIRTUAL_EMAIL_SUFFIX.length);
+  return id || null;
+}
+
+/**
+ * Bot 专属审计行：entityId 即真实写路径写下的 Bot id（Bot 删除后这些行仍在，是已删除 Bot 的结构化身份来源）。
+ * 越权拦截（denied）行的 entityId 来自请求参数、可能是任意串，不作为身份来源；同时只认形如持久 id 的串，绝不把短词当成 id 去抹除。
+ */
+const BOT_EXCLUSIVE_AUDIT_WHERE: Prisma.AuditLogWhereInput = {
+  AND: [
+    { OR: [{ entityType: { in: ["orca_bot", "orca_project_bot_member", ORCA_BOT_RENAME_AUDIT] } }, { entityType: "orca_command", action: "bot_start_topic" }] },
+    { NOT: { action: "denied" } },
+  ],
+};
+const PERSISTED_BOT_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** Bot 专属审计行文案里 Bot 自己的名称槽位（`Bot「<名>」`） */
+const OWN_BOT_QUOTE_RE = /Bot「([^」]+)」/g;
+
+/**
+ * 已删除 Orca Bot 的结构化可追溯身份：OrcaBot 行已不存在，但它的受控虚拟用户（邮箱内嵌 Bot id）、更名留痕与 Bot 专属审计行仍在。
+ * Bot 删除后没有任何查看者还能被证明有权访问它，这些身份对所有人一律按无权 Bot 处理（fail-closed）：
+ * 裸 Bot id / 虚拟用户 id 照常抹除，虚拟用户显示名、更名前后的名称与专属审计行里的名称照常作为该 Bot 的名称参与脱敏。
+ * 传 refs 时只解析其中的 Bot id / 虚拟用户 id；不传时返回全库已删除 Bot（审计列表的裸 id 抹除），names: false 时不补名称。
+ */
+export async function loadDeletedBotIdentities(
+  client: DbClient,
+  refs?: { botIds?: readonly (string | null | undefined)[]; userIds?: readonly (string | null | undefined)[] },
+  opts: { names?: boolean } = {},
+): Promise<HiddenBotIdentity[]> {
+  const botIdRefs = [...new Set((refs?.botIds ?? []).filter((x): x is string => !!x))];
+  const userIdRefs = [...new Set((refs?.userIds ?? []).filter((x): x is string => !!x))];
+  if (refs && !botIdRefs.length && !userIdRefs.length) return [];
+  const virtualEmail = { startsWith: VIRTUAL_EMAIL_PREFIX, endsWith: VIRTUAL_EMAIL_SUFFIX };
+  const users = await client.user.findMany({
+    where: refs
+      ? {
+          email: virtualEmail,
+          OR: [...(userIdRefs.length ? [{ id: { in: userIdRefs } }] : []), ...(botIdRefs.length ? [{ email: { in: botIdRefs.map(orcaBotVirtualEmail) } }] : [])],
+        }
+      : { email: virtualEmail },
+    select: { id: true, name: true, email: true },
+  });
+  const userByBot = new Map<string, { id: string; name: string }>();
+  for (const u of users) {
+    const botId = orcaBotIdFromVirtualEmail(u.email);
+    if (botId) userByBot.set(botId, u);
+  }
+  const auditBotIds = refs
+    ? []
+    : (await client.auditLog.findMany({ where: BOT_EXCLUSIVE_AUDIT_WHERE, select: { entityId: true }, distinct: ["entityId"] })).map((r) => r.entityId).filter((id) => PERSISTED_BOT_ID_RE.test(id));
+  const candidateIds = [...new Set([...botIdRefs, ...userByBot.keys(), ...auditBotIds])];
+  if (!candidateIds.length) return [];
+  const existing = new Set((await client.orcaBot.findMany({ where: { id: { in: candidateIds } }, select: { id: true } })).map((b) => b.id));
+  const deletedIds = candidateIds.filter((id) => !existing.has(id));
+  if (!deletedIds.length) return [];
+  const aliasesById = new Map<string, string[]>();
+  if (opts.names !== false) {
+    const [history, ownRows] = await Promise.all([
+      loadBotNameHistory(client, deletedIds),
+      client.auditLog.findMany({ where: { entityType: { in: ["orca_bot", "orca_project_bot_member"] }, entityId: { in: deletedIds }, NOT: { action: "denied" } }, select: { entityId: true, detail: true } }),
+    ]);
+    for (const [id, names] of history) aliasesById.set(id, [...names]);
+    for (const row of ownRows) {
+      const list = aliasesById.get(row.entityId) ?? aliasesById.set(row.entityId, []).get(row.entityId)!;
+      for (const m of (row.detail ?? "").matchAll(OWN_BOT_QUOTE_RE)) {
+        const name = m[1].trim();
+        if (name && name !== HIDDEN_ORCA_BOT_NAME && !list.includes(name)) list.push(name);
+      }
+    }
+  }
+  return deletedIds.map((botId) => {
+    const user = userByBot.get(botId) ?? null;
+    const aliases = aliasesById.get(botId) ?? [];
+    const bare = user?.name.replace(ORCA_USER_PREFIX, "").trim() || aliases[0] || "";
+    return { botId, name: bare, virtualUserId: user?.id ?? null, userName: user?.name ?? null, ...(aliases.length ? { aliases } : {}) };
+  });
+}
+
+/**
+ * 给定 Bot id / 虚拟用户 id 中，当前查看者既非所有者也未获授权的那部分（aliases 带上更名留痕里的历史名称）。
+ * 已删除的 Bot（只剩虚拟用户 / 专属审计等结构化身份）同样计入：删除后任何人都无法被证明有权访问它。
+ */
 export async function loadHiddenBotIdentities(
   client: DbClient,
   viewer: { id: string },
@@ -94,7 +183,10 @@ export async function loadHiddenBotIdentities(
     select: BOT_IDENTITY_SELECT,
   });
   const history = await loadBotNameHistory(client, rows.map((r) => r.id));
-  return rows.map((r) => ({ ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) }));
+  const hidden: HiddenBotIdentity[] = rows.map((r) => ({ ...toHiddenIdentity(r), ...(history.has(r.id) ? { aliases: history.get(r.id)! } : {}) }));
+  const seen = new Set(hidden.map((h) => h.botId));
+  for (const d of await loadDeletedBotIdentities(client, { botIds, userIds })) if (!seen.has(d.botId)) hidden.push(d);
+  return hidden;
 }
 
 /**
@@ -150,7 +242,16 @@ export const TASK_ASSIGNEE_AUDIT = "task_assignee";
 /** 只供脱敏内部使用、不在审计列表展示的 AuditLog 类型 */
 export const INTERNAL_AUDIT_ENTITY_TYPES: readonly string[] = [TASK_ASSIGNEE_AUDIT, ORCA_BOT_RENAME_AUDIT];
 
-/** 设置 › 操作审计的查看者可见范围：内部留痕排除 + Bot 独占审计默认拒绝（已删除 Bot 也不可见）。 */
+/** 私有 Bot 成员挂载增删动作：现行行的 entityId 是 Bot id；升级前的旧格式行（entityType orca_project_bot）entityId 是项目 id，无法证明查看者对该 Bot 有权 */
+export const ORCA_BOT_MEMBER_AUDIT_ACTIONS: readonly string[] = ["member_bot_added", "member_bot_removed"];
+/** orca_project_bot 下不指向单个私有 Bot 的动作（项目级 Bot 团队配置与越权拦截）；toggle_project_im 另须挂载属于查看者有权的 Bot，其余动作一律默认拒绝 */
+const ORCA_PROJECT_BOT_SHARED_ACTIONS: readonly string[] = ["update_bots", "denied"];
+
+/**
+ * 设置 › 操作审计的查看者可见范围：内部留痕排除 + Bot 独占审计默认拒绝（已删除 Bot 也不可见）。
+ * 私有 Bot 专属动作必须带可验证的授权 Bot 引用：entityId 不是查看者有权 Bot（或其挂载）的行——含 entityId 指向项目的旧格式
+ * member_bot_added / member_bot_removed 行与 orca_project_bot 下的未知动作——对任何人（含超管）不展示、不计总数、不进分面。
+ */
 export async function loadAuditVisibilityWhere(client: DbClient, viewer: { id: string }): Promise<Prisma.AuditLogWhereInput> {
   const bots = await client.orcaBot.findMany({ where: accessibleBotWhere(viewer.id), select: { id: true } });
   const allowedBotIds = bots.map((b) => b.id);
@@ -162,8 +263,16 @@ export async function loadAuditVisibilityWhere(client: DbClient, viewer: { id: s
     AND: [
       { NOT: { entityType: { in: [...INTERNAL_AUDIT_ENTITY_TYPES] } } },
       { NOT: { AND: [{ entityType: { in: ["orca_bot", "orca_project_bot_member"] } }, { entityId: { notIn: allowedBotIds } }] } },
+      { NOT: { AND: [{ action: { in: [...ORCA_BOT_MEMBER_AUDIT_ACTIONS] } }, { entityId: { notIn: allowedBotIds } }] } },
       { NOT: { AND: [{ entityType: "orca_command" }, { action: "bot_start_topic" }, { entityId: { notIn: allowedBotIds } }] } },
-      { NOT: { AND: [{ entityType: "orca_project_bot" }, { action: "toggle_project_im" }, { entityId: { notIn: allowedMountIds } }] } },
+      {
+        NOT: {
+          AND: [
+            { entityType: "orca_project_bot" },
+            { NOT: { OR: [{ action: { in: [...ORCA_PROJECT_BOT_SHARED_ACTIONS] } }, { AND: [{ action: "toggle_project_im" }, { entityId: { in: allowedMountIds } }] }] } },
+          ],
+        },
+      },
     ],
   };
 }
@@ -249,9 +358,16 @@ export async function loadTaskActivityRedaction(
     : [[], []];
   const history = assigneeLogs.map((l) => ({ ...parseAssigneeAudit(l.detail), id: l.id, taskId: l.entityId, userId: l.userId, createdAt: l.createdAt }));
   const runBotIds = runs.flatMap((r) => [r.assignedBotId, ...r.events.map((e) => e.actorBotId)]);
-  const direct = await loadHiddenBotIdentities(client, viewer, { botIds: runBotIds, userIds: [...(input.userIds ?? []), ...history.flatMap((h) => [h.from, h.to])] });
+  const historyUserIds = [...new Set(history.flatMap((h) => [h.from, h.to]).filter((x): x is string => !!x))];
+  const [direct, existingHistoryUsers] = await Promise.all([
+    loadHiddenBotIdentities(client, viewer, { botIds: runBotIds, userIds: [...(input.userIds ?? []), ...historyUserIds] }),
+    historyUserIds.length
+      ? client.user.findMany({ where: { id: { in: historyUserIds } }, select: { id: true } }).then((rows) => new Set(rows.map((u) => u.id)))
+      : Promise.resolve(new Set<string>()),
+  ]);
 
-  // 留痕里的历史名称：属于无权 Bot 的并入其别名；属于其他人（真人 / 有权 Bot）的记为「已知可见」
+  // 留痕里的历史名称：属于无权 Bot（含已删除 Bot）的并入其别名；属于其他人（真人 / 有权 Bot）的记为「已知可见」。
+  // 账号已不存在的留痕身份无法证明是真人：「Orca · <名>」形态的名称不当作已知可见，仍按默认拒绝
   const byUser = new Map(direct.filter((h) => h.virtualUserId).map((h) => [h.virtualUserId!, { ...h, aliases: [...(h.aliases ?? [])] }]));
   const knownVisible = new Set<string>();
   for (const h of history) {
@@ -259,7 +375,7 @@ export async function loadTaskActivityRedaction(
       if (!id || !name) continue;
       const bot = byUser.get(id);
       if (bot) bot.aliases.push(name);
-      else knownVisible.add(norm(name));
+      else if (existingHistoryUsers.has(id) || !ORCA_USER_PREFIX.test(name.trim())) knownVisible.add(norm(name));
     }
   }
   const hidden: HiddenBotIdentity[] = direct.map((h) => (h.virtualUserId ? byUser.get(h.virtualUserId)! : h));
@@ -414,12 +530,19 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
   inputRows: readonly T[],
 ): Promise<T[]> {
   if (!inputRows.some((r) => r.detail)) return [...inputRows];
-  // 任何 entityType 的自由文本都先抹除查看者无权 Bot 的裸 botId / 虚拟用户 id（不依赖该 Bot 当前仍存在或仍能解析名称）
-  const inaccessible = await client.orcaBot.findMany({
-    where: { NOT: accessibleBotWhere(viewer.id) },
-    select: { id: true, virtualUser: { select: { userId: true } } },
-  });
-  const hiddenIds: HiddenBotIdentity[] = inaccessible.map((b) => ({ botId: b.id, name: "", virtualUserId: b.virtualUser?.userId ?? null }));
+  // 任何 entityType 的自由文本都先抹除查看者无权 Bot 的裸 botId / 虚拟用户 id（不依赖该 Bot 当前仍存在或仍能解析名称）：
+  // 已删除的 Bot 经虚拟用户邮箱 / 更名留痕 / 专属审计行溯源，同样抹除
+  const [inaccessible, deleted] = await Promise.all([
+    client.orcaBot.findMany({
+      where: { NOT: accessibleBotWhere(viewer.id) },
+      select: { id: true, virtualUser: { select: { userId: true } } },
+    }),
+    loadDeletedBotIdentities(client, undefined, { names: false }),
+  ]);
+  const hiddenIds: HiddenBotIdentity[] = [
+    ...inaccessible.map((b) => ({ botId: b.id, name: "", virtualUserId: b.virtualUser?.userId ?? null })),
+    ...deleted.map((d) => ({ botId: d.botId, name: "", virtualUserId: d.virtualUserId })),
+  ];
   const rows = hiddenIds.length
     ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripHiddenBotIds(r.detail, hiddenIds) }) : r))
     : [...inputRows];

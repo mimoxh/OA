@@ -23,10 +23,12 @@ describe("orca v3 runningWorkers 口径：跨机合并 worker 不丢不重", () 
     const payloads = retargetV3Payloads(buildV3Payloads(), winInstall, `macbook-install-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { installationId: winInstall } });
-    // 跨机合并 worker：origin 与 executor 不同实例，coordinatedFrom 非空，仍在运行
+    // 跨机合并 worker：origin 与 executor 不同实例，coordinatedFrom 非空，仍在运行。
+    // 执行机是自己配对了 Bridge 的受管实例（与下一个用例同形）：authority=bridge 却既无 nodeId 也无 legacyHostId 的行是撤销节点移除留下的墓碑
+    const macNode = await db.orcaBridgeNode.create({ data: { name: "MacBook", tokenHash: `h-rwm-${suffix}`, tokenPrefix: `oa_orca_rwm_${suffix}`, platform: "darwin", enabled: true, lastSyncedAt: new Date(), createdById: u.id } });
     const macInst = await db.orcaInstance.upsert({
       where: { installationId: "macbook-install" },
-      create: { installationId: "macbook-install", name: "MacBook", platform: "darwin", authority: "bridge", lastHeartbeatAt: new Date() },
+      create: { installationId: "macbook-install", name: "MacBook", platform: "darwin", authority: "bridge", protocolVersion: 3, nodeId: macNode.id, lastHeartbeatAt: new Date() },
       update: {},
     });
     const before = await computeOrcaCounts(db);
