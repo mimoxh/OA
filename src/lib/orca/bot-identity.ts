@@ -382,22 +382,27 @@ export async function loadTaskActivityRedaction(
   const slots = [...new Set((input.details ?? []).flatMap(activitySlots).map(norm).filter((x) => !hiddenNames.has(x)))];
   const lookup = slots.filter((n) => !knownVisible.has(n) || ORCA_USER_PREFIX.test(n));
   if (lookup.length) {
-    // 数据库的等值比较区分大小写：先用 contains 取候选，再在内存里按不分大小写的整体相等确认
-    const bare = [...new Set(lookup.map((n) => n.replace(ORCA_USER_PREFIX, "").trim()).filter(Boolean))];
+    // 数据库的等值比较区分大小写、LIKE 只对 ASCII 不分大小写：先按每个名称最长的 LIKE 安全片段取候选（有名称没有安全片段时不按名称预筛），
+    // 再在内存里按不分大小写的整体相等确认（「ÖRSTED」的槽位小写成「örsted」后照样找得回来）
+    const bare = [...new Set(lookup.map((n) => n.replace(ORCA_USER_PREFIX, "").trim() || n))];
+    const runs = [...new Set(bare.map((n) => longestLikeRun(n)))];
+    // 更名留痕的 detail 是 JSON：按名称的 JSON 转义形态取片段
+    const jsonRuns = [...new Set(bare.map((n) => longestLikeRun(JSON.stringify(n).slice(1, -1))))];
     // 已更名的 Bot：槽位里是旧名，按更名留痕找回
     const renameLogs = await client.auditLog.findMany({
-      where: { entityType: ORCA_BOT_RENAME_AUDIT, OR: bare.map((n) => ({ detail: { contains: n } })) },
+      where: { entityType: ORCA_BOT_RENAME_AUDIT, ...(jsonRuns.every(Boolean) ? { OR: jsonRuns.map((r) => ({ detail: { contains: r } })) } : {}) },
       select: { entityId: true },
     });
     const renamedIds = [...new Set(renameLogs.map((l) => l.entityId))];
     const candidates = await client.orcaBot.findMany({
-      where: {
-        OR: [
-          ...bare.map((n) => ({ name: { contains: n } })),
-          ...lookup.map((n) => ({ virtualUser: { user: { name: { contains: n } } } })),
-          ...(renamedIds.length ? [{ id: { in: renamedIds } }] : []),
-        ],
-      },
+      where: runs.every(Boolean)
+        ? {
+            OR: [
+              ...runs.flatMap((r) => [{ name: { contains: r } }, { virtualUser: { user: { name: { contains: r } } } }]),
+              ...(renamedIds.length ? [{ id: { in: renamedIds } }] : []),
+            ],
+          }
+        : {},
       select: { ...BOT_IDENTITY_SELECT, id: true },
     });
     const nameHistory = await loadBotNameHistory(client, candidates.map((b) => b.id));
@@ -555,10 +560,11 @@ export async function loadAuditRedactionContext(client: DbClient, viewer: { id: 
  * 其余（含已更名的旧名）一律显示为通用占位。`orca_session` 行（共享 / 续聊 / 转任务 / 沉淀文档）带着会话标题：
  * 按 entityId 找到会话，查看者既不拥有其主机、也无权访问其 Bot（或会话已删除）时，标题槽位整段换成通用占位，
  * 不依赖 Bot 当前名称，Bot 事后更名也不会露出旧名。之后除结构化指派动态外的每一行详情（任何 entityType 的自由文本）
- * 再经通用文本通道：无权存活 Bot 与已删除 Bot 的全部名称 / 别名换成占位（规则见 replaceAuditNames：URL 内同样替换）。
- * 结构化归属先于抹除裸 id：详情或对象 id 里明确带着某只无权（含已删除）Bot 的 Bot id / 虚拟用户 id、或操作人就是其虚拟用户的行，该 Bot 的当前名与全部历史名
- * 在本行一律替换（即便查看者另有一只同名的有权 Bot），对象 id 里的裸 id 同样抹除；已删除 Bot 的名称与本行归属 Bot 的名称紧贴中文也替换
- * （查看者可访问的会话行里不做紧贴匹配，其标题对查看者本就可见）。
+ * 再经通用文本通道：无权存活 Bot 与已删除 Bot 的全部名称 / 别名换成占位（规则见 replaceAuditNames：URL 内同样替换，%XX 编码形态按百分号
+ * 解码后的文字比对、映射回原串整段替换）。
+ * 结构化归属先于抹除裸 id：详情（含 %XX 编码形态）或对象 id 里明确带着某只无权（含已删除）Bot 的 Bot id / 虚拟用户 id、或操作人就是其虚拟用户的行，
+ * 该 Bot 的当前名与全部历史名在本行一律替换（即便查看者另有一只同名的有权 Bot），详情里编码形态的 id 与对象 id 里的裸 id 同样抹除；无权会话行的
+ * 会话 Bot 同样按本行归属处理；已删除 Bot 的名称与本行归属 Bot 的名称紧贴中文也替换（查看者可访问的会话行里不做紧贴匹配，其标题对查看者本就可见）。
  * 超级管理员同样适用。名称比对不分大小写。关键字搜索（searchAuditForViewer）对同一上下文复用本函数，输出与搜索同一投影。
  */
 export async function redactAuditDetailsForViewer<T extends { id?: string; entityType: string; entityId: string; detail: string | null; userId?: string | null }>(
@@ -571,12 +577,15 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
   // 任何 entityType 的自由文本都先抹除查看者无权 Bot 的裸 botId / 虚拟用户 id（不依赖该 Bot 当前仍存在或仍能解析名称）：
   // 已删除的 Bot 经虚拟用户邮箱 / 更名留痕 / 专属审计行溯源，同样抹除
   const ctx = preloaded ?? (await loadAuditRedactionContext(client, viewer));
-  // 抹除之前先记下每行明确归属的无权 Bot（详情或对象 id 里出现其 Bot id / 虚拟用户 id，或操作人就是其虚拟用户）：抹除之后同名文字就分不清属于谁了
-  const owns = (r: T, h: HiddenBotIdentity) =>
-    (!!h.virtualUserId && r.userId === h.virtualUserId) || [h.botId, h.virtualUserId].some((id) => !!id && ((r.detail ?? "").includes(id) || r.entityId.includes(id)));
-  const forcedByRow = inputRows.map((r) => [...new Set(ctx.hidden.filter((h) => owns(r, h)).flatMap(identityNames))]);
+  // 抹除之前先记下每行明确归属的无权 Bot（详情或对象 id 里出现其 Bot id / 虚拟用户 id——详情含 %XX 编码形态——或操作人就是其虚拟用户）：
+  // 抹除之后同名文字就分不清属于谁了
+  const decodedDetails = inputRows.map((r) => (r.detail?.includes("%") ? decodePercentWithSpans(r.detail).text : ""));
+  const owns = (r: T, i: number, h: HiddenBotIdentity) =>
+    (!!h.virtualUserId && r.userId === h.virtualUserId) ||
+    [h.botId, h.virtualUserId].some((id) => !!id && ((r.detail ?? "").includes(id) || decodedDetails[i].includes(id) || r.entityId.includes(id)));
+  const forcedByRow = inputRows.map((r, i) => [...new Set(ctx.hidden.filter((h) => owns(r, i, h)).flatMap(identityNames))]);
   const rows = ctx.hidden.length
-    ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripHiddenBotIds(r.detail, ctx.hidden) }) : r))
+    ? inputRows.map((r) => (r.detail ? ({ ...r, detail: stripAuditBotIds(r.detail, ctx.hidden) }) : r))
     : [...inputRows];
   const taskRows = rows.filter((r) => r.entityType === "task" && activitySlots(r.detail).length > 0);
   const orcaRows = rows.filter((r) => r.entityType.startsWith("orca_") && r.detail);
@@ -601,15 +610,11 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
           : `${lead}${list.split("、").map((part) => { const primary = part.endsWith("(主责)"); const kept = keep(primary ? part.slice(0, -4) : part); return primary ? `${kept}(主责)` : kept; }).join("、")}`,
       );
   // 通用通道：已写入的占位文字（「Orca Bot」「Orca 会话」）内部的命中不是残留原名，绝不二次替换；
-  // 查看者有权 Bot 的名称出现处（如「小岚」）不被更短的隐藏名称（「岚」）拆开替换，与之同名的隐藏名称照常替换
+  // 查看者有权 Bot 的名称出现处（如「小岚」，含 %E5%B0%8F%E5%B2%9A 这类编码形态）不被更短的隐藏名称（「岚」）拆开替换，与之同名的隐藏名称照常替换
   const visibleNames = ctx.visibleNames ?? [];
   const deletedNames = (ctx.deletedNames ?? []).map(norm);
-  const replaceNames = (detail: string, names: readonly string[], adjacent: readonly string[]) => {
-    if (!names.length) return detail;
-    const placeholder = insidePlaceholder(detail);
-    const visibleSpans = nameSpans(detail, visibleNames);
-    return replaceAuditNames(detail, names, new Set(adjacent), (start, end) => placeholder(start, end) || visibleSpans.some(([a, b]) => a <= start && end <= b && b - a > end - start));
-  };
+  const replaceNames = (detail: string, names: readonly string[], adjacent: readonly string[]) =>
+    names.length ? replaceAuditNames(detail, names, new Set(adjacent), visibleNames) : detail;
   // forced = 本行明确引用的无权 Bot 的全部名称；已删除 Bot 的名称与 forced 一样紧贴中文也替换（查看者可访问的会话行除外）
   const generic = (detail: string, forced: readonly string[], tightDeleted: boolean) =>
     replaceNames(detail, [...ctx.names, ...forced], [...forced.map(norm), ...(tightDeleted ? deletedNames : [])]);
@@ -626,7 +631,8 @@ export async function redactAuditDetailsForViewer<T extends { id?: string; entit
     if (r.entityType === "orca_session" && !visibleSessionIds.has(r.entityId)) {
       const bot = hiddenBySession.get(r.entityId);
       const detail = redactSessionAuditDetail(redactOrca(r.detail));
-      return { ...base, detail: generic(bot ? redactBotIdentityText(detail, [bot], { strict: true }) : detail, forced, true) };
+      // 会话所属的无权 Bot 即本行归属 Bot：strict 替换原文形态之后，其编码形态等再经通用通道按归属强制替换
+      return { ...base, detail: bot ? generic(redactBotIdentityText(detail, [bot], { strict: true }), [...new Set([...forced, ...identityNames(bot)])], true) : generic(detail, forced, true) };
     }
     if (r.entityType.startsWith("orca_")) return { ...base, detail: generic(redactOrca(r.detail), forced, r.entityType !== "orca_session") };
     return { ...base, detail: generic(r.detail, forced, true) };
@@ -638,15 +644,40 @@ const ACTIVITY_SLOT_PREFIXES = ["将任务指派给 ", "负责人由 ", "添加�
 const PLACEHOLDER_CHARS = new Set([...`${HIDDEN_ORCA_BOT_NAME}${HIDDEN_ORCA_SESSION_TITLE} `.toLowerCase()]);
 /**
  * 候选条件随隐藏 Bot 数增长：SQLite 单条查询的 OR 链不得超过表达式树深度上限（1000），绑定参数也有上限（Prisma 按 999 计，
- * 可见性条件自身另占一部分）。每个候选条件只带一个参数，按批查询候选 id 再合并
+ * 可见性条件自身另占一部分）。名称候选条件只带一个参数，按批查询候选 id 再合并
  */
 const CANDIDATE_OR_BATCH = 200;
 const CANDIDATE_ROW_BATCH = 500;
+type AuditCandidate = { id: string; entityType: string; entityId: string; detail: string | null; userId: string | null; createdAt: Date };
+
+/**
+ * SQLite 的 LIKE 只对 ASCII 字母不分大小写（Prisma 的 contains 也不转义 % / _，照通配符处理，只会多取）。把 s 小写后拆成「LIKE 判定与
+ * JS 不分大小写比对（toLowerCase / 正则 iu 折叠）一致」的连续片段：有大小写之分的非 ASCII 字符（Ü / ü…）、会被非 ASCII 字符小写或折叠
+ * 命中的 ASCII 字母（İ → i、K → k、ſ → s）、İ 小写后带出的 U+0307，以及 separators 里的字符都是分隔。文本按 JS 不分大小写含 s ⇒
+ * 每个片段都出现在文本里（ASCII 部分不分大小写），所以按片段预筛始终是超集；一个片段都没有时返回空数组（无法用 LIKE 预筛）
+ */
+function likeSafeRuns(s: string, separators = ""): string[] {
+  const runs: string[] = [];
+  let run = "";
+  for (const ch of s.toLowerCase()) {
+    // 已经小写：非 ASCII 字符大写形态不变即无大小写之分
+    if (!separators.includes(ch) && (ch < "\x80" ? !"iks".includes(ch) : ch !== "\u0307" && ch.toUpperCase() === ch)) run += ch;
+    else if (run) {
+      runs.push(run);
+      run = "";
+    }
+  }
+  if (run) runs.push(run);
+  return runs;
+}
+/** 最长的 LIKE 安全片段（没有时为空串）：每个名称候选条件只带一个参数 */
+const longestLikeRun = (s: string, separators = "") => likeSafeRuns(s, separators).reduce((a, b) => (b.length > a.length ? b : a), "");
 
 /**
  * 审计列表的关键字筛选：按查看者脱敏之后的详情（及对象 id）匹配，不按库内原文——拿无权 Bot 的名字筛不出被脱敏的行。
  * where 是关键字以外的筛选条件。先用原文取候选（脱敏只会替换成占位，所以候选 = 原文命中 ∪ 关键字与占位文字有重叠时的可脱敏行），
- * 逐批脱敏后再匹配，返回命中总数与当前页的行 id（时间倒序）。
+ * 逐批脱敏后再按 JS Unicode 不分大小写匹配，返回命中总数与当前页的行 id（时间倒序）。原文命中按关键字的 LIKE 安全片段预筛
+ * （ÜLNA 与 ülna 靠 ASCII 片段 LNA 进候选）；关键字或某个待替换名称一个安全片段都没有时（如 äöü），按 where 取全部行逐批脱敏比对。
  */
 export async function searchAuditForViewer(
   client: DbClient,
@@ -663,9 +694,34 @@ export async function searchAuditForViewer(
   const ctx = await loadAuditRedactionContext(client, viewer);
   const hiddenIds = [...new Set(ctx.hidden.flatMap((h) => [h.botId, h.virtualUserId]).filter((x): x is string => !!x))];
   const hiddenUserIds = [...new Set(ctx.hidden.map((h) => h.virtualUserId).filter((x): x is string => !!x))];
+  const needleRuns = likeSafeRuns(needle);
+  // 名称里的空格在 query 里可能写成 +：按空格拆开取片段
+  const nameRuns = overlapsPlaceholder ? [...new Set(ctx.names.flatMap((name) => nameForms(name).map((f) => longestLikeRun(f.literal, " "))))] : [];
+  const select = { id: true, entityType: true, entityId: true, detail: true, userId: true, createdAt: true } as const;
+  const ids: string[] = [];
+  const match = async (rows: readonly AuditCandidate[]) => {
+    for (const r of await redactAuditDetailsForViewer(client, viewer, rows, ctx)) {
+      if ((r.detail ?? "").toLowerCase().includes(needle) || r.entityId.toLowerCase().includes(needle)) ids.push(r.id);
+    }
+  };
+  if (!needleRuns.length || nameRuns.includes("")) {
+    // 关键字（或某个待替换名称）没有 LIKE 安全片段，SQL 无法安全预筛：按列表顺序（时间倒序，同一时刻按 id 倒序）游标分页扫描 where 命中的
+    // 全部行，逐页脱敏后比对，内存里只放一页
+    for (let cursor: string | null = null; ; ) {
+      const rows: AuditCandidate[] = await client.auditLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: CANDIDATE_ROW_BATCH, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), select });
+      await match(rows);
+      if (rows.length < CANDIDATE_ROW_BATCH) break;
+      cursor = rows[rows.length - 1].id;
+    }
+    return { total: ids.length, ids: ids.slice(page.skip, page.skip + page.take) };
+  }
+  const candidateIds = new Set<string>();
+  const collect = async (cond: Prisma.AuditLogWhereInput) => {
+    for (const h of await client.auditLog.findMany({ where: { AND: [where, cond] }, select: { id: true } })) candidateIds.add(h.id);
+  };
   const terms: Prisma.AuditLogWhereInput[] = [
-    { detail: { contains: q } },
-    { entityId: { contains: q } },
+    { AND: needleRuns.map((run) => ({ detail: { contains: run } })) },
+    { AND: needleRuns.map((run) => ({ entityId: { contains: run } })) },
     ...hiddenIds.map((id) => ({ detail: { contains: id } })),
     ...hiddenIds.map((id) => ({ entityId: { contains: id } })),
     ...hiddenUserIds.map((id) => ({ userId: id })),
@@ -673,29 +729,25 @@ export async function searchAuditForViewer(
       ? [
           { entityType: { startsWith: "orca_" } },
           ...ACTIVITY_SLOT_PREFIXES.map((prefix) => ({ entityType: "task", detail: { startsWith: prefix } })),
-          ...ctx.names.flatMap((name) => nameForms(name).map((f) => ({ detail: { contains: f.literal } }))),
+          ...nameRuns.map((run) => ({ detail: { contains: run } })),
         ]
       : []),
   ];
-  const candidateIds = new Set<string>();
-  for (let i = 0; i < terms.length; i += CANDIDATE_OR_BATCH) {
-    const hits = await client.auditLog.findMany({ where: { AND: [where, { OR: terms.slice(i, i + CANDIDATE_OR_BATCH) }] }, select: { id: true } });
-    for (const h of hits) candidateIds.add(h.id);
+  for (let i = 0; i < terms.length; i += CANDIDATE_OR_BATCH) await collect({ OR: terms.slice(i, i + CANDIDATE_OR_BATCH) });
+  // 名称 / id 的 %XX 编码形态（逐字节、混合、多重编码）无法枚举成 LIKE 条件：有待抹除的身份时，详情带字面 % 的行一律进候选。
+  // Prisma 的 contains 把 % 当通配符，这里用带 ESCAPE 的原生 LIKE 取这些行，再按 where 分批求交
+  if (ctx.hidden.length) {
+    const encoded = (await client.$queryRaw<{ id: string }[]>`SELECT "id" FROM "AuditLog" WHERE "detail" LIKE '%!%%' ESCAPE '!'`).map((r) => r.id).filter((id) => !candidateIds.has(id));
+    for (let i = 0; i < encoded.length; i += CANDIDATE_ROW_BATCH) await collect({ id: { in: encoded.slice(i, i + CANDIDATE_ROW_BATCH) } });
   }
   const pending = [...candidateIds];
-  const candidates: { id: string; entityType: string; entityId: string; detail: string | null; userId: string | null; createdAt: Date }[] = [];
+  const candidates: AuditCandidate[] = [];
   for (let i = 0; i < pending.length; i += CANDIDATE_ROW_BATCH) {
-    const batch = pending.slice(i, i + CANDIDATE_ROW_BATCH);
-    candidates.push(...(await client.auditLog.findMany({ where: { id: { in: batch } }, select: { id: true, entityType: true, entityId: true, detail: true, userId: true, createdAt: true } })));
+    candidates.push(...(await client.auditLog.findMany({ where: { id: { in: pending.slice(i, i + CANDIDATE_ROW_BATCH) } }, select })));
   }
   // 与列表同序：时间倒序，同一时刻按 id 倒序
   candidates.sort((a, b) => +b.createdAt - +a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  const ids: string[] = [];
-  for (let i = 0; i < candidates.length; i += CANDIDATE_ROW_BATCH) {
-    for (const r of await redactAuditDetailsForViewer(client, viewer, candidates.slice(i, i + CANDIDATE_ROW_BATCH), ctx)) {
-      if ((r.detail ?? "").toLowerCase().includes(needle) || r.entityId.toLowerCase().includes(needle)) ids.push(r.id);
-    }
-  }
+  for (let i = 0; i < candidates.length; i += CANDIDATE_ROW_BATCH) await match(candidates.slice(i, i + CANDIDATE_ROW_BATCH));
   return { total: ids.length, ids: ids.slice(page.skip, page.skip + page.take) };
 }
 
@@ -826,68 +878,183 @@ function replaceSparingSingleAsciiInUrls(
 /** 大小写不敏感粗筛用的规范形：先转小写再转大写（覆盖 Unicode 简单大小写折叠的等价字符），只用来跳过必然不命中的名称 */
 const foldCase = (s: string) => s.toLowerCase().toUpperCase();
 
-function urlEncoded(name: string): string | null {
-  try {
-    const encoded = encodeURIComponent(name);
-    return encoded === name ? null : encoded;
-  } catch {
-    return null;
+/** 百分号解码的最大层数：嵌套在 URL 参数里的二重 / 三重编码（`%25E5%25B2%259A`）也按解码后的文字比对 */
+const PERCENT_DECODE_DEPTH = 4;
+const hexByte = (s: string, i: number) => (s.charCodeAt(i) === 37 && /^[0-9A-Fa-f]{2}$/.test(s.slice(i + 1, i + 3)) ? parseInt(s.slice(i + 1, i + 3), 16) : -1);
+
+/**
+ * 一层百分号解码（无副作用、绝不抛异常）：连续 %XX 字节组成的合法 UTF-8 字符（含 ASCII）解成一个码点，非法 / 不完整的 % 序列与其余字符
+ * 按原字面保留。返回解码文本及其每个 UTF-16 单元在输入里的 [start, end)；一处可解码的序列都没有时返回 null
+ */
+function decodePercentOnce(input: string): { text: string; start: number[]; end: number[] } | null {
+  if (!input.includes("%")) return null;
+  let text = "";
+  const start: number[] = [];
+  const end: number[] = [];
+  let changed = false;
+  for (let i = 0; i < input.length; ) {
+    let ch = input[i];
+    let next = i + 1;
+    const lead = hexByte(input, i);
+    // 首字节决定续字节数；E0 / ED / F0 / F4 的第二字节另有区间（排除超长编码、代理区与 U+10FFFF 以上）
+    const need = lead < 0 ? -1 : lead < 0x80 ? 0 : lead >= 0xc2 && lead <= 0xdf ? 1 : lead >= 0xe0 && lead <= 0xef ? 2 : lead >= 0xf0 && lead <= 0xf4 ? 3 : -1;
+    if (need >= 0) {
+      let cp = need ? lead & (0x3f >> need) : lead;
+      let k = 0;
+      for (; k < need; k++) {
+        const b = hexByte(input, i + 3 * (k + 1));
+        const lo = k === 0 && lead === 0xe0 ? 0xa0 : k === 0 && lead === 0xf0 ? 0x90 : 0x80;
+        const hi = k === 0 && lead === 0xed ? 0x9f : k === 0 && lead === 0xf4 ? 0x8f : 0xbf;
+        if (b < lo || b > hi) break;
+        cp = (cp << 6) | (b & 0x3f);
+      }
+      if (k === need) {
+        ch = String.fromCodePoint(cp);
+        next = i + 3 * (need + 1);
+        changed = true;
+      }
+    }
+    for (let u = 0; u < ch.length; u++) {
+      start.push(i);
+      end.push(next);
+    }
+    text += ch;
+    i = next;
   }
+  return changed ? { text, start, end } : null;
+}
+
+/**
+ * 保源区间映射的百分号解码：逐层解码（最多 PERCENT_DECODE_DEPTH 层），span(start, end) 把解码文本里的区间映射回原串，
+ * 且总是覆盖完整的 %XX 序列（按映射替换不会残留半截字节）
+ */
+function decodePercentWithSpans(input: string): { text: string; span: (start: number, end: number) => [number, number] } {
+  let text = input;
+  let start: number[] | null = null;
+  let end: number[] | null = null;
+  for (let depth = 0; depth < PERCENT_DECODE_DEPTH; depth++) {
+    const layer = decodePercentOnce(text);
+    if (!layer) break;
+    const s0: number[] | null = start;
+    const e0: number[] | null = end;
+    start = s0 ? layer.start.map((s) => s0[s]) : layer.start;
+    end = e0 ? layer.end.map((e) => e0[e - 1]) : layer.end;
+    text = layer.text;
+  }
+  const [s1, e1] = [start, end];
+  return { text, span: (s, e) => (s1 && e1 ? [s1[s], e1[e - 1]] : [s, e]) };
+}
+
+/** 按原串区间整段替换（区间按起点排序；与前一段重叠的并入前一段） */
+function spliceSpans(text: string, spans: readonly (readonly [number, number])[], replacement: string): string {
+  if (!spans.length) return text;
+  let out = "";
+  let last = 0;
+  for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
+    if (start < last) {
+      last = Math.max(last, end);
+      continue;
+    }
+    out += text.slice(last, start) + replacement;
+    last = end;
+  }
+  return out + text.slice(last);
+}
+
+/** 审计详情的 id 抹除：裸 id 之外，按百分号解码文本找到 %XX 编码形态的 Bot id / 虚拟用户 id，映射回原串整段删除 */
+function stripAuditBotIds(text: string, hidden: readonly HiddenBotIdentity[]): string {
+  const out = stripHiddenBotIds(text, hidden);
+  if (!out.includes("%")) return out;
+  const decoded = decodePercentWithSpans(out);
+  const spans: [number, number][] = [];
+  for (const id of hidden.flatMap((h) => [h.botId, h.virtualUserId])) {
+    if (!id) continue;
+    for (let i = decoded.text.indexOf(id); i !== -1; i = decoded.text.indexOf(id, i + id.length)) spans.push(decoded.span(i, i + id.length));
+  }
+  return spliceSpans(out, spans, "");
 }
 
 type NameForm = { literal: string; folded: string };
 const nameFormsCache = new Map<string, NameForm[]>();
-/** 名称在文本里可能出现的形态：原文，及其 URL 编码形态（中文等非 ASCII 名称在链接里通常以 %XX 出现）；按名称缓存 */
+/** 名称在解码后文本里的比对形态：原名，及其百分号解码形态（名称本身含 %XX 时）；按名称缓存 */
 function nameForms(name: string): NameForm[] {
   const cached = nameFormsCache.get(name);
   if (cached) return cached;
-  const encoded = urlEncoded(name);
-  const forms = (encoded ? [name, encoded] : [name]).map((literal) => ({ literal, folded: foldCase(literal) }));
+  const decoded = decodePercentWithSpans(name).text;
+  const forms = (decoded === name ? [name] : [name, decoded]).map((literal) => ({ literal, folded: foldCase(literal) }));
   if (nameFormsCache.size >= 10_000) nameFormsCache.clear();
   nameFormsCache.set(name, forms);
   return forms;
 }
+/** 名称的正则主体：名称里的空格也匹配 query 里表示空格的 + */
+const namePattern = (literal: string) => escapeRegExp(literal).replace(/ /g, "[ +]");
+/** 粗筛：名称（任一形态；空格也可能写成 +）在解码后文本里不分大小写出现过，只用来跳过必然不命中的名称 */
+function nameProbe(decoded: string): (name: string) => boolean {
+  const folded = foldCase(decoded);
+  const plus = folded.includes("+") ? folded.replace(/\+/g, " ") : null;
+  return (name) => nameForms(name).some((f) => folded.includes(f.folded) || (plus !== null && plus.includes(f.folded)));
+}
+/** 受保护的 URL 片段（原串区间）：单个 ASCII 字母 / 数字的名称在其中不替换 */
+function protectedUrlSpans(text: string, names: readonly string[]): [number, number][] {
+  return [...text.matchAll(new RegExp(urlSource(names), "giu"))].filter((m) => isProtectedUrl(m[0])).map((m): [number, number] => [m.index, m.index + m[0].length]);
+}
 
 /**
- * 审计详情通用文本通道的名称替换（单趟、长名优先、不分大小写），在 redactBotIdentityText 非 strict 规则上收紧两处：
- * - URL 不再整体跳过：路径 / query / fragment / 主机里的名称（含 %XX 编码形态）同样替换（单个 ASCII 字母 / 数字的名称在 URL 里仍不替换，与 strict 相同）；
+ * 审计详情通用文本通道的名称替换（单趟、长名优先、不分大小写），在 redactBotIdentityText 非 strict 规则上收紧：
+ * - 先做保源区间映射的百分号解码（逐字节 %XX、混合编码、小写十六进制、多重编码都解成文字），可见 Bot 名称的保护区间、已写入占位文字的区间
+ *   与待替换名称的命中都在这同一份解码文本上计算，命中再映射回原串整段替换：`%E5%B0%8F%E5%B2%9A` 解出可见的「小岚」，不会被更短的「岚」拆开；
+ *   `%4E%6F%72…` 解出的 NorthStar 照常命中，替换覆盖完整的 %XX 序列，不残留半截字节。名称里的空格也匹配 query 里的 +；
+ * - URL 不整体跳过：路径 / query / fragment / 主机里的名称同样替换（单个 ASCII 字母 / 数字的名称在 URL 里仍不替换，与 strict 相同）；
  * - tight（小写）里的单字名称紧贴文字也替换：单字中文名「由岚完成」→「由Orca Bot完成」，单个 ASCII 字母 / 数字按 ASCII 词界处理；
- *   其余单字名称仍只在独立成词时替换（「山岚」不变，编码形态同样要求两侧不是字母 / 数字 / 其他编码字符）。
- * ASCII 字母 / 数字开头（结尾）的名称，该侧不得紧贴 [A-Za-z0-9_]（「mimo」不改「mimoxh」；紧跟在 %XX 编码字符之后算词界，如 `q=old%20mimo`）；
- * isKept 覆盖的区间不替换。
+ *   其余单字名称仍只在独立成词时替换（「山岚」不变，编码形态按解码后的文字同样判断）。
+ * ASCII 字母 / 数字开头（结尾）的名称，该侧不得紧贴 [A-Za-z0-9_]（「mimo」不改「mimoxh」；紧跟在无法解码的 %XX 之后算词界）。
+ * 落在完整占位文字内部、或被更长的可见 Bot 名称（visible）覆盖的命中不替换；与可见名称等长的同名照常替换。
  */
-function replaceAuditNames(text: string, list: readonly string[], tight: ReadonlySet<string>, isKept: (start: number, end: number) => boolean): string {
+function replaceAuditNames(text: string, list: readonly string[], tight: ReadonlySet<string>, visible: readonly string[]): string {
   if (!text) return text;
+  const decoded = decodePercentWithSpans(text);
+  const src = decoded.text;
   // 粗筛：只为本行可能出现的名称（任一形态）构造正则，绝大多数行一个都不剩、直接原样返回
-  const folded = foldCase(text);
-  const names = [...new Set(list)].filter((name) => nameForms(name).some((f) => folded.includes(f.folded))).sort(longestFirst);
+  const names = [...new Set(list)].filter(nameProbe(src)).sort(longestFirst);
   if (!names.length) return text;
   const asciiStart = "(?:(?<![A-Za-z0-9_])|(?<=%[0-9A-Fa-f]{2}))";
   const alternative = (name: string, literal: string) => {
-    const body = escapeRegExp(literal);
+    const body = namePattern(literal);
     if ([...name].length < 2) {
       const adjacent = tight.has(norm(name));
       if (adjacent && singleAsciiAlnum(name)) return `${asciiStart}${body}(?![A-Za-z0-9_])`;
-      if (!adjacent || /^[\x00-\x7f]$/.test(name)) {
-        return literal === name ? `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])` : `(?<![A-Za-z0-9_]|%[0-9A-Fa-f]{2})${body}(?![A-Za-z0-9_%])`;
-      }
-      return body;
+      return !adjacent || /^[\x00-\x7f]$/.test(name) ? `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])` : body;
     }
-    return `${/^[A-Za-z0-9_]/.test(name) ? asciiStart : ""}${body}${/[A-Za-z0-9_]$/.test(name) ? "(?![A-Za-z0-9_])" : ""}`;
+    return `${/^[A-Za-z0-9_]/.test(literal) ? asciiStart : ""}${body}${/[A-Za-z0-9_]$/.test(literal) ? "(?![A-Za-z0-9_])" : ""}`;
   };
-  const buildPattern = (items: readonly string[]) =>
-    items
-      .flatMap((name) => nameForms(name).map((f) => [name, f.literal] as const))
-      .sort((a, b) => b[1].length - a[1].length)
-      .map(([name, literal]) => alternative(name, literal))
-      .join("|");
-  return replaceSparingSingleAsciiInUrls(text, names, buildPattern, (m, offset, _whole, base = 0) => (isKept(base + offset, base + offset + m.length) ? m : HIDDEN_ORCA_BOT_NAME));
+  const pattern = names
+    .flatMap((name) => nameForms(name).map((f) => [name, f.literal] as const))
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([name, literal]) => alternative(name, literal))
+    .join("|");
+  const placeholder = insidePlaceholder(src);
+  const visibleSpans = nameSpans(src, visible);
+  // 原串里的 URL 与解码后才出现的 URL（如 query 参数里编码的 `https%3A%2F%2F…`）都算
+  const urls = names.some(singleAsciiAlnum)
+    ? [...protectedUrlSpans(text, names), ...(src === text ? [] : protectedUrlSpans(src, names).map(([a, b]) => decoded.span(a, b)))]
+    : [];
+  const spans: [number, number][] = [];
+  for (const m of src.matchAll(new RegExp(pattern, "giu"))) {
+    const [start, end] = [m.index, m.index + m[0].length];
+    if (placeholder(start, end) || visibleSpans.some(([a, b]) => a <= start && end <= b && b - a > end - start)) continue;
+    const span = decoded.span(start, end);
+    if (singleAsciiAlnum(m[0]) && urls.some(([a, b]) => a <= span[0] && span[1] <= b)) continue;
+    spans.push(span);
+  }
+  return spliceSpans(text, spans, HIDDEN_ORCA_BOT_NAME);
 }
 
-/** 文本里这些名称（不分大小写）出现的全部区间 */
-function nameSpans(text: string, names: readonly string[]): [number, number][] {
-  const folded = foldCase(text);
-  return names.filter((n) => folded.includes(foldCase(n))).flatMap((n) => [...text.matchAll(new RegExp(escapeRegExp(n), "giu"))].map((m): [number, number] => [m.index, m.index + m[0].length]));
+/** 解码后文本里这些名称（不分大小写，任一形态，空格也匹配 +）出现的全部区间 */
+function nameSpans(decoded: string, names: readonly string[]): [number, number][] {
+  return names
+    .filter(nameProbe(decoded))
+    .flatMap((n) => nameForms(n))
+    .flatMap((f) => [...decoded.matchAll(new RegExp(namePattern(f.literal), "giu"))].map((m): [number, number] => [m.index, m.index + m[0].length]));
 }
 
 /**
