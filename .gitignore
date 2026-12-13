@@ -66,3 +66,7 @@ next-env.d.ts
 .devtest/
 
 database_server/
+
+# verify-oa skill (.agents/skills/verify-oa): evidence is kept, instance state is deleted by cleanup
+/.verify-artifacts/
+/.verify-instances/

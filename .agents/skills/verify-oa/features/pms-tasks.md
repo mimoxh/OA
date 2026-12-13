@@ -1,0 +1,62 @@
+# PMS projects and tasks
+
+Projects (`Project`, `PRJ…`) with members, milestones, task types and a document space; tasks (`Task`) live in a project, or stand alone (独立任务, `projectId` null). The task center (`/pms/tasks`) and 我的任务 (`/pms/my-tasks`) show both kinds.
+
+## Sub-features
+
+- Create a project task from the project board's **新建任务** dialog: title, priority, assignee. **Driven** (`pms-create-task`).
+- Assignee notification and the assignee's 我的任务 view: **driven**.
+- These sub-features are **not yet driven**:
+  - inline **添加任务** at the bottom of a board column;
+  - task detail drawer and page (`/pms/tasks/<id>`): status change, comments, attachments, rich description (`[data-testid=project-task-description-editor]`);
+  - drag between board columns;
+  - views 列表 / 时间线 / 里程碑 / 成员 / 统计 / 多维表格 (`?view=list|timeline|milestones|members|overview|base`);
+  - create, edit and close projects (新建项目, 编辑);
+  - project group chat (创建项目群);
+  - share to chat (分享到会话);
+  - pin to the rail (固定到侧边栏);
+  - independent tasks from the task center;
+  - task from an IM message;
+  - assigning to Orca bots (`Orca 专职研发团队` optgroup).
+
+## How to get to it (user POV)
+
+1. The rail's 工作台 tile, or the PMS module → **全部项目** (`/pms`, project cards) → click a project name → the board (`/pms/projects/<id>`).
+2. Top bar **新建任务** → the dialog → **创建任务**.
+3. The assignee opens **我的任务** (`/pms/my-tasks`) or the 我的任务 widget on `/work`.
+- **Other entry points (not yet driven):**
+  - the `aria=新建任务` button (shown only in the mobile top bar);
+  - **添加任务** in a column;
+  - **新建任务** in `/pms/tasks` and `/pms/my-tasks` (it creates an independent task unless you pick a project);
+  - the IM composer's 新建任务 (`[data-composer-new-task]`).
+
+## Driving it with oa-verify (CDP)
+
+```sh
+node .agents/skills/verify-oa/scripts/oa-verify.mjs drive pms-create-task --slot 0
+```
+
+Steps in `scripts/journeys/pms-create-task.mjs`:
+
+| Step | Handle | Observable |
+| --- | --- | --- |
+| open the project | `login("pm@demo.com")`, `goto("/pms")`, `click("text=协作平台 2.0 开发")` → `/pms/projects/<id>` | `pms-projects`, `project-board` |
+| open the dialog | `click("text=新建任务")`, wait `text=创建任务` | |
+| fill | `fill("label=标题", title)`, `selectOption("label=优先级", "高")`, `selectOption("label=负责人", "孙浩")` | `task-dialog-filled` |
+| create | `click("text=创建任务")`, wait for the dialog to go hidden, `waitForText(title)` | `task-created`; `Task` row: `projectId`, `priority=HIGH`, `assigneeId`=dev, `reporterId`=pm; project task count +1; a `Notification` for dev containing the title → `db-after-create.json` |
+| assignee | `actor("dev", "dev@demo.com")`, `goto("/pms/my-tasks")`, `waitForText(title)` | `actor-dev/screens/*-assignee-my-tasks.png` |
+
+Other handles:
+
+- Project cards: link text is the project name; each card's menu is `aria=项目「<name>」更多操作`.
+- Task cards: `aria=任务「<title>」更多操作`.
+- Assignee select: `[data-task-assignee-select]`.
+- Board search: placeholder `搜索任务标题`.
+
+## Gotchas
+
+- The seed projects are 协作平台 2.0 开发 (`PRJ0001`, owner `pm`; members pm, dev, admin, ceo) and 上海星辰网络 OA 实施 (`PRJ0002`). Only project members appear in 负责人.
+- Opening a project for the first time migrates its legacy document into a new project document space (a `Space` row is created on a GET). Expect that write when you diff the DB around a visit.
+- The creator is stored as `Task.reporterId`; there is no `creatorId` column.
+- Priority and status labels come from `src/lib/labels.ts` (`HIGH` 高, `URGENT` 紧急, `TODO` 待办, …).
+- `selectOption` steps through options with the arrow keys (a native `<select>` with optgroups). It verifies the final option and fails loudly if the label is absent.
