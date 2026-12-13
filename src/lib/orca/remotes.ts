@@ -283,8 +283,9 @@ const FULLWIDTH_HYPHENS = String.raw`\uFF0D\uFF3F`;
 // 拼进字符类时放在最后（以字面量 - 收尾）
 const LABEL_CLASS = String.raw`\p{L}\p{N}\p{M}${IDNA_IGNORED_CHAR_SOURCE}_${FULLWIDTH_HYPHENS}-`;
 const LABEL_CHAR = `[${LABEL_CLASS}]`;
+const ASCII_ALNUM = String.raw`A-Za-z0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A`;
 /** 。 之后紧跟（可隔着 IDNA 忽略字符）ASCII 字母数字或其全角写法。 */
-const ASCII_LABEL_AHEAD = String.raw`[${IDNA_IGNORED_CHAR_SOURCE}]*[A-Za-z0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]`;
+const ASCII_LABEL_AHEAD = String.raw`[${IDNA_IGNORED_CHAR_SOURCE}]*[${ASCII_ALNUM}]`;
 /** 连接标签的 。（SCP 主机与无括号 IPv6 的前缀用）。 */
 const IDEOGRAPHIC_DOT = String.raw`\u3002(?=${ASCII_LABEL_AHEAD}|${LABEL_CHAR}+[.${IDNA_DOTS}]${LABEL_CHAR})`;
 const URL_HEAD = String.raw`\b[a-z][a-z0-9+.-]{0,31}:\/\/`;
@@ -327,6 +328,8 @@ const AUTHORITY_ROOT_END = "/?#\\:";
 const TRAILING_PUNCTUATION = ".,;:!?\u3002\uFF0E\uFF61";
 
 const ASCII_LABEL_AT_RE = new RegExp(ASCII_LABEL_AHEAD, "yu");
+/** 结束在这里的标签整个是 ASCII（含全角写法、- _ 与 IDNA 忽略字符）：com。/、arpa。/ 的 。 之前。 */
+const ASCII_LABEL_BEFORE_AT_RE = new RegExp(String.raw`(?<=(?<!${LABEL_CHAR})[${ASCII_ALNUM}${IDNA_IGNORED_CHAR_SOURCE}_${FULLWIDTH_HYPHENS}-]+)`, "yu");
 const LABEL_RUN_AT_RE = new RegExp(`${LABEL_CHAR}*`, "yu");
 /** 一个标签之后以 . ． ｡ 连着的其余标签，末尾可以带一个根点。 */
 const DOTTED_LABELS_AT_RE = new RegExp(`(?:[.${IDNA_DOTS}]${LABEL_CHAR}+)*[.${IDNA_DOTS}]?`, "yu");
@@ -351,6 +354,8 @@ function matchEndAt(re: RegExp, text: string, index: number): number {
  * 标签（其后可以隔着 IDNA 忽略字符）与 / ? # \ : 之间的 。 是 DNS 根点（https://docs.home.arpa。/x）；
  * 一连串 。：。 紧跟在标签之后，后面的标签（连同以 . ． ｡ 接着的其余标签）之后或者就是路径 / :端口，或者又是一个同样成立的 。
  * （https://svc.home.arpa。例子。com/org/r/pull/1）。
+ * 这一串的收尾也可以是 。 根点：后面是 :端口 时与 . ． ｡ 根点相同（https://svc.home.arpa。例子。com。:8443/org/r）；后面是路径时只在根点收尾的标签整个是 ASCII
+ * 时算（com。/org/r、arpa。/team/r）——中文标签收尾的 https://lab.home.arpa。已完成。/etc/hosts 是正文，与 https://svc.home.arpa。例子。公司。/org/r 同形，仍按句号读。
  * 没有路径 / 端口收尾的一串 。 不算（fail-closed）：https://lab.home.arpa。已完成。CI 通过 与 https://svc.home.arpa。例子。com 的第一个 。 仍是句号。
  * 从右往左一趟：一个 。 只看它后面那一段标签和这段之后的那个字符，后者是 。 时沿用已经得出的结论，每段只扫一次（线性，链长不限）。
  */
@@ -371,6 +376,9 @@ function readAuthorityDots(input: string): AuthorityDots {
       if (afterLabel && labelNext && AUTHORITY_ROOT_END.includes(labelNext)) {
         joins.add(at);
         roots.add(at);
+        // 根点之后明确是 URL 的其余部分时，排在它前面的那串 。 沿用这个结论（与 . ． ｡ 根点相同）：:端口 没有句号的读法；
+        // 路径只在根点收尾的标签整个是 ASCII 时算（com。/org/r），「。已完成。/etc/hosts 已更新」是正文，仍按句号读（fail-closed）
+        if (labelNext === "/" ? matchEndAt(ASCII_LABEL_BEFORE_AT_RE, input, at) !== -1 : matchEndAt(URL_REST_AT_RE, input, at + 1) !== -1) chained.add(at);
       }
       continue;
     }
