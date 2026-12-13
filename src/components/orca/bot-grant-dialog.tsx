@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * Orca Bot 授权管理对话框（v5 Module 4，仅 Bot 所有者可见入口）：
- * - 当前被授权人列表（头像 / 姓名 / 职位 / 授权日期 mono）+「撤销」（ConfirmButton）；
- * - 成员搜索选择（在职非机器人同事，排除所有者本人与已被授权人）+「授权」；
- * - 文案明确：被授权人可查看并使用该 Bot 的会话，仅所有者可授权。
+ * Orca Bot 授权管理对话框（v5 Module 4 / #3 两级授权，仅 Bot 所有者可见入口：通讯录资料卡、Bot 单聊页头）：
+ * - 当前被授权人列表（头像 / 姓名 / 职位 / 级别 / 授权日期 mono）+ 调整级别 +「撤销」（ConfirmButton）；
+ * - 成员搜索选择（在职非机器人同事，排除所有者本人与已被授权人）+ 级别 +「授权」；
+ * - 文案明确：使用级可聊天、派任务、进项目、处理拍板卡；管理级另可切换基座 / 模型；仅所有者可授权，被授权人不能转授。
  */
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -14,11 +14,18 @@ import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { MemberSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
 
-type GrantRow = { userId: string; name: string; avatarColor: string | null; title: string | null; grantedAt: string | Date };
+type GrantLevel = "USE" | "MANAGE";
+type GrantRow = { userId: string; name: string; avatarColor: string | null; title: string | null; level: GrantLevel; grantedAt: string | Date };
+
+const LEVEL_OPTIONS: { value: GrantLevel; label: string }[] = [
+  { value: "USE", label: "使用" },
+  { value: "MANAGE", label: "管理" },
+];
 
 export function BotGrantDialog({
   botId,
@@ -39,6 +46,7 @@ export function BotGrantDialog({
   const { run } = useAction();
   const [grants, setGrants] = useState<GrantRow[] | null>(null);
   const [pick, setPick] = useState<string | null>(null);
+  const [pickLevel, setPickLevel] = useState<GrantLevel>("USE");
 
   const reload = useCallback(async () => {
     const r = await run(() => listOrcaBotGrantsAction(botId), { refresh: false });
@@ -61,12 +69,17 @@ export function BotGrantDialog({
 
   const grant = async () => {
     if (!pick) return;
-    const r = await run(() => grantOrcaBotAction(botId, pick), { refresh: false });
+    const r = await run(() => grantOrcaBotAction(botId, pick, pickLevel), { refresh: false });
     if (r.ok) {
       setPick(null);
       await reload();
       router.refresh();
     }
+  };
+
+  const changeLevel = async (userId: string, level: GrantLevel) => {
+    const r = await run(() => grantOrcaBotAction(botId, userId, level), { refresh: false });
+    if (r.ok) await reload();
   };
 
   const revoke = async (userId: string) => {
@@ -79,7 +92,7 @@ export function BotGrantDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="md" title={`授权管理 · ${botName}`} description="被授权人可以查看并使用这个 Bot 的会话并参与拍板；只有你可以授予或收回授权。">
+      <DialogContent size="md" title={`授权管理 · ${botName}`} description="使用级：聊天、派任务、拉进项目、设为负责人 / 协作人、处理拍板卡；管理级：另可切换基座 / 模型 / 思考强度。只有你可以授予、调整或收回授权，被授权人不能转授。">
         <div className="space-y-4 py-1" data-orca-grant-dialog>
           <div>
             <div className="mb-1.5 text-[12.5px] font-medium text-ink-2">已被授权的成员</div>
@@ -99,6 +112,19 @@ export function BotGrantDialog({
                       <div className="truncate text-[13px] font-medium text-ink">{g.name}</div>
                       {g.title && <div className="truncate text-[11.5px] text-ink-3">{g.title}</div>}
                     </div>
+                    <Select
+                      value={g.level}
+                      onChange={(e) => void changeLevel(g.userId, e.target.value as GrantLevel)}
+                      aria-label={`${g.name} 的授权级别`}
+                      className="h-7 w-[76px] shrink-0 text-[12px]"
+                      data-orca-grant-level
+                    >
+                      {LEVEL_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </Select>
                     <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">
                       {new Date(g.grantedAt).toLocaleDateString("zh-CN")}
                     </span>
@@ -122,6 +148,13 @@ export function BotGrantDialog({
             <div className="mb-1.5 text-[12.5px] font-medium text-ink-2">授权给新成员</div>
             <div className="flex items-center gap-2">
               <MemberSelect members={candidates} value={pick} onChange={setPick} placeholder="搜索并选择成员" className="min-w-0 flex-1" />
+              <Select value={pickLevel} onChange={(e) => setPickLevel(e.target.value as GrantLevel)} aria-label="授权级别" className="w-[76px] shrink-0" data-orca-grant-new-level>
+                {LEVEL_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
               <Button variant="primary" size="md" disabled={!pick} onClick={() => void grant()} data-orca-grant-submit>
                 <KeyRound className="size-3.5" />
                 授权

@@ -81,7 +81,7 @@ after(async () => {
 });
 
 describe("#3 授权级别：授权接口的 level 契约", () => {
-  it("所有者以使用级、管理级授权后，GET 授权列表逐项返回对应 level", { todo: "#3 两级授权" }, async () => {
+  it("所有者以使用级、管理级授权后，GET 授权列表逐项返回对应 level", async () => {
     const bot = node.bots.mimo;
     await grantAs(owner, bot.id, useGrantee, "USE");
     await grantAs(owner, bot.id, manageGrantee, "MANAGE");
@@ -90,20 +90,20 @@ describe("#3 授权级别：授权接口的 level 契约", () => {
     assert.equal(levels[manageGrantee.id], "MANAGE");
   });
 
-  it("POST 不带 level 时缺省视为 MANAGE", { todo: "#3 两级授权" }, async () => {
+  it("POST 不带 level 时缺省视为 MANAGE", async () => {
     const bot = node.bots.mimo;
     await grantAs(owner, bot.id, defaultGrantee);
     assert.equal((await grantLevels(bot.id))[defaultGrantee.id], "MANAGE");
   });
 
-  it("迁移前的旧形状授权（无 level）一律视为 MANAGE", { todo: "#3 两级授权" }, async () => {
+  it("迁移前的旧形状授权（无 level）一律视为 MANAGE", async () => {
     const bot = node.bots.mimo;
     // 种子：迁移前写入的旧授权行只有 botId / granteeUserId / grantedById
     await db.orcaBotGrant.create({ data: { botId: bot.id, granteeUserId: legacyGrantee.id, grantedById: owner.id } });
     assert.equal((await grantLevels(bot.id))[legacyGrantee.id], "MANAGE");
   });
 
-  it("所有者调整授权级别：使用 → 管理 → 使用，列表随之更新", { todo: "#3 两级授权" }, async () => {
+  it("所有者调整授权级别：使用 → 管理 → 使用，列表随之更新", async () => {
     const bot = node.bots.frontend;
     await grantAs(owner, bot.id, useGrantee, "USE");
     assert.equal((await grantLevels(bot.id))[useGrantee.id], "USE");
@@ -163,7 +163,7 @@ describe("#3 使用级：能看到、能单聊、能派发，不能切换模型"
     assert.ok(claimed.some((c) => c.commandType === "bot.start_topic" && c.payload.orcaBotId === bot.orcaBotId));
   });
 
-  it("使用级被授权人调用模型切换接口 403，所有者视角模型保持原值，Bridge 领不到切换指令", { todo: "#3 两级授权" }, async () => {
+  it("使用级被授权人调用模型切换接口 403，所有者视角模型保持原值，Bridge 领不到切换指令", async () => {
     const bot = node.bots.docs;
     await grantAs(owner, bot.id, useGrantee, "USE");
     const before = await modelOf(owner, bot.id);

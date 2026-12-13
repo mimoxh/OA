@@ -17,7 +17,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { assertOrcaBotCapability, orcaBotAudienceIds, type OrcaBotCapability } from "./ownership";
+import { assertOrcaBotCapability, hasOrcaBotCapability, orcaBotAudienceIds, type OrcaBotCapability } from "./ownership";
 import { sanitizeOrcaText } from "./redact";
 import { enqueueOrcaCommand } from "./commands";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -127,6 +127,10 @@ async function authorizeBotModel(c: DbClient, u: OrcaActor, botId: string, capab
 export async function getOrcaBotModelState(client: DbClient, user: OrcaActor, botId: string): Promise<BotModelStateDTO> {
   return withDeferredDeniedAudits(client, async () => {
     await authorizeBotModel(client, user, botId, "view", "bot_model_view");
+    if (!(await hasOrcaBotCapability(client, user, botId, "manage"))) {
+      // 使用级被授权人：看得到 Bot，但不展示当前基座 / 模型与可选目录，也不显示切换器
+      return { botId, canManage: false, current: { agent: null, model: null, effort: null }, pending: null, lastError: null, agents: [], hostOnline: false, switchable: false, unavailableReason: null, unavailableHint: null };
+    }
     const { bot, instance, node } = await loadBotAssets(client, botId);
     if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
     const hostOnline = instance ? isInstanceOnline(instance, node) : false;
@@ -153,6 +157,7 @@ export async function getOrcaBotModelState(client: DbClient, user: OrcaActor, bo
 
     return {
       botId,
+      canManage: true,
       current: { agent: bot.agent ?? null, model: bot.model ?? null, effort: bot.effort ?? null },
       pending,
       lastError,
@@ -286,7 +291,7 @@ export async function requestOrcaBotModelSwitch(
           detail: `请求切换 Bot「${cleanName}」基座/模型：agent=${sel.agent} model=${sel.model ?? "默认"} effort=${sel.effort ?? "默认"}`,
           userId: fresh.id,
         });
-        queueEvent(await orcaBotAudienceIds(tx, botId), { type: ORCA_BOT_MODEL_EVENT, botId, state: "pending", at: new Date().toISOString() });
+        queueEvent(await orcaBotAudienceIds(tx, botId, "manage"), { type: ORCA_BOT_MODEL_EVENT, botId, state: "pending", at: new Date().toISOString() });
         return { status: "queued" as const, commandId: cmd.id, hostOffline: enriched.hostOffline === true };
       }, { timeout: 30_000, maxWait: 5_000 }),
     );
@@ -361,7 +366,7 @@ async function settleSwitchReceipt(
       detail: `Bot「${cleanName}」基座/模型已切换：agent=${fmt(outcome.applied.agent)} model=${fmt(outcome.applied.model)} effort=${fmt(outcome.applied.effort)}（原 agent=${fmt(bot.agent)} model=${fmt(bot.model)} effort=${fmt(bot.effort)}）`,
       userId: command?.requestedById ?? null,
     });
-    queueEvent(await orcaBotAudienceIds(client, bot.id), { type: ORCA_BOT_MODEL_EVENT, botId: bot.id, state: "applied", at: settledAt });
+    queueEvent(await orcaBotAudienceIds(client, bot.id, "manage"), { type: ORCA_BOT_MODEL_EVENT, botId: bot.id, state: "applied", at: settledAt });
     return;
   }
 
@@ -381,7 +386,7 @@ async function settleSwitchReceipt(
     detail: `Bot「${cleanName}」基座/模型切换失败：agent=${fmt(payload.agent)} model=${fmt(payload.model)} effort=${fmt(payload.effort)}，原因：${cleanError}`,
     userId: command?.requestedById ?? null,
   });
-  queueEvent(await orcaBotAudienceIds(client, bot.id), { type: ORCA_BOT_MODEL_EVENT, botId: bot.id, state: "failed", at: settledAt });
+  queueEvent(await orcaBotAudienceIds(client, bot.id, "manage"), { type: ORCA_BOT_MODEL_EVENT, botId: bot.id, state: "failed", at: settledAt });
 }
 
 /**

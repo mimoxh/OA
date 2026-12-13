@@ -2569,6 +2569,8 @@ model OrcaBotGrant {
   grantee       User     @relation("OrcaBotGrantee", fields: [granteeUserId], references: [id], onDelete: Cascade)
   grantedById   String?
   grantedBy     User?    @relation("OrcaBotGranter", fields: [grantedById], references: [id], onDelete: SetNull)
+  // 授权级别：USE（聊天、派任务、进项目、设负责人 / 协作人、处理拍板卡）| MANAGE（另可切换基座 / 模型 / 思考强度）；存量授权为 MANAGE
+  level         String   @default("MANAGE")
   createdAt     DateTime @default(now())
 
   @@unique([botId, granteeUserId])

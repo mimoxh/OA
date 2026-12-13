@@ -407,6 +407,42 @@ describe("#2 隐私矩阵 · 模型接口 /api/orca/bots/[id]/model", () => {
   }
 });
 
+describe("#3 隐私矩阵 · 授权级别：使用级不能切换模型（manage 反例），管理级可以（manage 正例）", () => {
+  const TARGET = { agent: "codex", model: "gpt-test", effort: "high" };
+
+  it("使用级被授权人：GET 不展示切换器（canManage=false、无当前模型与目录）；POST 403，零写入，不下发指令，所有者审计可见拒绝记录", async () => {
+    const before = await ownerModelState();
+    const deniedBefore = await ownerDeniedCount(cast.useGrantee);
+    const get = await callRoute<{ canManage: boolean; current: { agent: string | null }; agents: unknown[] }>(cast.useGrantee, modelGetRoute, { url: `/api/orca/bots/${bot.id}/model`, params: { id: bot.id } });
+    assert.equal(get.status, 200, get.text);
+    assert.equal(get.body.canManage, false);
+    assert.equal(get.body.current.agent, null);
+    assert.deepEqual(get.body.agents, []);
+    const post = await callRoute(cast.useGrantee, modelPostRoute, { url: `/api/orca/bots/${bot.id}/model`, params: { id: bot.id }, body: TARGET });
+    assert.equal(post.status, 403, post.text);
+    assert.deepEqual(await ownerModelState(), before, "所有者视角的当前模型与挂起切换不变");
+    assert.equal((await node.bridge.claim()).length, 0, "不得下发模型切换指令");
+    assert.equal(await ownerDeniedCount(cast.useGrantee), deniedBefore + 1, "所有者的审计列表应有一条拒绝记录");
+  });
+
+  it("管理级被授权人：GET 展示切换器；POST 排队，Bridge 领取到 bot.set_model，applied 回执后所有者视角模型更新", async () => {
+    const get = await callRoute<{ canManage: boolean; current: { agent: string | null } }>(cast.manageGrantee, modelGetRoute, { url: `/api/orca/bots/${bot.id}/model`, params: { id: bot.id } });
+    assert.equal(get.status, 200, get.text);
+    assert.equal(get.body.canManage, true);
+    assert.equal(get.body.current.agent, "codex");
+    const post = await callRoute<{ status: string }>(cast.manageGrantee, modelPostRoute, { url: `/api/orca/bots/${bot.id}/model`, params: { id: bot.id }, body: TARGET });
+    assert.equal(post.status, 200, post.text);
+    assert.equal(post.body.status, "queued");
+    const cmd = (await node.bridge.claim()).find((c) => c.commandType === "bot.set_model" && c.payload.botId === bot.id);
+    assert.ok(cmd, "Bridge 应领取到模型切换指令");
+    const done = await node.bridge.complete(cmd.id, { status: "applied", verified: true, orcaBotId: bot.orcaBotId, requested: TARGET, observed: TARGET, applied: TARGET });
+    assert.equal(done.status, 200, done.text);
+    const after = await ownerModelState();
+    assert.deepEqual(after.current, TARGET);
+    assert.equal(after.pending, null);
+  });
+});
+
 describe("#2 隐私矩阵 · 授权接口 /api/orca/bots/[id]/grants", () => {
   it("所有者：GET 200，列出现有被授权人（不含已收回者）", async () => {
     const ids = await ownerGrantIds();

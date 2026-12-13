@@ -120,7 +120,7 @@ export function BotModelSwitcher({ botId }: { botId: string }) {
     return () => clearInterval(timer);
   }, [pendingActive, gone, refetch]);
 
-  if (gone || !loaded || !state) return null;
+  if (gone || !loaded || !state || !state.canManage) return null;
 
   const view = describeBotModelSwitcher(state, optimistic);
   const status = appliedFlash && view.status === "idle" ? ("applied" as const) : view.status;

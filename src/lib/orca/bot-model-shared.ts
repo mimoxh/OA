@@ -176,6 +176,8 @@ export function validateBotModelSelection(
 
 export type BotModelStateDTO = {
   botId: string;
+  /** 查看者能否切换（所有者 / 管理级被授权人）；false 时其余字段一律为空，界面不显示切换器 */
+  canManage: boolean;
   current: { agent: string | null; model: string | null; effort: string | null };
   pending: (BotModelSelection & { commandId: string; requestedAt: string; requestedByMe: boolean; hostOffline: boolean }) | null;
   lastError: (BotModelSelection & { message: string; at: string }) | null;

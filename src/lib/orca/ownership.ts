@@ -107,15 +107,26 @@ export function ownedBotWhere(userId: string): Prisma.OrcaBotWhereInput {
  */
 export type OrcaBotCapability = "view" | "use" | "manage" | "grant";
 
+/** 授权级别：USE = view + use；MANAGE = view + use + manage。grant 永远只属于所有者（不能转授） */
+export type OrcaBotGrantLevel = "USE" | "MANAGE";
+export const ORCA_BOT_GRANT_LEVELS: readonly OrcaBotGrantLevel[] = ["USE", "MANAGE"];
+
 const OWNER_CAPABILITIES: readonly OrcaBotCapability[] = ["view", "use", "manage", "grant"];
-/** 被授权人的能力（授权分级落地前：被授权人等同 view + use + manage） */
-const GRANTEE_CAPABILITIES: readonly OrcaBotCapability[] = ["view", "use", "manage"];
+const GRANT_LEVEL_CAPABILITIES: Record<OrcaBotGrantLevel, readonly OrcaBotCapability[]> = {
+  USE: ["view", "use"],
+  MANAGE: ["view", "use", "manage"],
+};
+
+/** 存量 / 未知取值按 MANAGE 解读（迁移前的授权保持原有能力） */
+export function normalizeOrcaBotGrantLevel(level: string | null | undefined): OrcaBotGrantLevel {
+  return level === "USE" ? "USE" : "MANAGE";
+}
 
 /** 能力判定所需的 Bot 行形状：所有者（ownerUserId ?? 节点接入人）+ 授权行 */
 export type OrcaBotAclRow = {
   ownerUserId?: string | null;
   host?: { node?: { createdById: string | null } | null } | null;
-  grants: { granteeUserId: string }[];
+  grants: { granteeUserId: string; level?: string | null }[];
 };
 
 /** 读取能力判定所需字段；viewerIds 给出时只取这些人的授权行 */
@@ -123,7 +134,7 @@ export function orcaBotAclSelect(viewerIds?: readonly string[]) {
   return {
     ownerUserId: true,
     host: { select: { node: { select: { createdById: true } } } },
-    grants: { where: viewerIds ? { granteeUserId: { in: [...viewerIds] } } : {}, select: { granteeUserId: true } },
+    grants: { where: viewerIds ? { granteeUserId: { in: [...viewerIds] } } : {}, select: { granteeUserId: true, level: true } },
   } satisfies Prisma.OrcaBotSelect;
 }
 
@@ -131,7 +142,8 @@ export function orcaBotAclSelect(viewerIds?: readonly string[]) {
 export function orcaBotCapabilitiesOf(bot: OrcaBotAclRow | null | undefined, userId: string): ReadonlySet<OrcaBotCapability> {
   if (!bot) return new Set();
   if (isBotOwner(bot, { id: userId })) return new Set(OWNER_CAPABILITIES);
-  return new Set(bot.grants.some((g) => g.granteeUserId === userId) ? GRANTEE_CAPABILITIES : []);
+  const grant = bot.grants.find((g) => g.granteeUserId === userId);
+  return new Set(grant ? GRANT_LEVEL_CAPABILITIES[normalizeOrcaBotGrantLevel(grant.level)] : []);
 }
 
 export function hasBotCapability(bot: OrcaBotAclRow | null | undefined, userId: string, capability: OrcaBotCapability): boolean {
@@ -140,7 +152,9 @@ export function hasBotCapability(bot: OrcaBotAclRow | null | undefined, userId: 
 
 /** 授权行上「被授权人拥有该能力」的条件 */
 function granteeCapabilityWhere(userId: string, capability: OrcaBotCapability): Prisma.OrcaBotGrantWhereInput | null {
-  return GRANTEE_CAPABILITIES.includes(capability) ? { granteeUserId: userId } : null;
+  if (capability === "grant") return null;
+  if (capability === "manage") return { granteeUserId: userId, NOT: { level: "USE" } };
+  return { granteeUserId: userId };
 }
 
 /** 「userId 对 Bot 拥有该能力」的查询条件（列表 / 计数 / 关联过滤共用） */
@@ -324,23 +338,42 @@ export async function listOrcaBotGrants(client: DbClient, user: OrcaActor, botId
     orderBy: { createdAt: "asc" },
     include: { grantee: { select: { id: true, name: true, avatarColor: true, title: true } } },
   });
-  return rows.map((r) => ({ userId: r.granteeUserId, name: r.grantee.name, avatarColor: r.grantee.avatarColor, title: r.grantee.title, grantedAt: r.createdAt }));
+  return rows.map((r) => ({
+    userId: r.granteeUserId,
+    name: r.grantee.name,
+    avatarColor: r.grantee.avatarColor,
+    title: r.grantee.title,
+    level: normalizeOrcaBotGrantLevel(r.level),
+    grantedAt: r.createdAt,
+  }));
 }
 
-/** 授予 Bot 使用权（仅所有者；被授权人须为在职非 Bot 用户且非所有者本人；幂等 upsert） */
-export async function grantOrcaBot(client: DbClient, user: OrcaActor, botId: string, granteeUserId: string) {
+const GRANT_LEVEL_LABEL: Record<OrcaBotGrantLevel, string> = { USE: "使用", MANAGE: "管理" };
+
+/**
+ * 授予或调整 Bot 授权（仅所有者，被授权人不能转授；被授权人须为在职非 Bot 用户且非所有者本人；幂等 upsert）。
+ * level 缺省为 MANAGE；只接受 USE / MANAGE。
+ */
+export async function grantOrcaBot(client: DbClient, user: OrcaActor, botId: string, granteeUserId: string, level: unknown = "MANAGE") {
   await assertOrcaBotOwner(client, user, botId, "grant_bot");
+  if (level !== "USE" && level !== "MANAGE") throw new OrcaPluginError(400, "invalid_payload", "授权级别只能是 USE（使用）或 MANAGE（管理）");
   const bot = await client.orcaBot.findUniqueOrThrow({ where: { id: botId }, select: { name: true, ownerUserId: true } });
   if (granteeUserId === user.id) throw new OrcaPluginError(400, "invalid_payload", "不能授权给自己");
   const grantee = await client.user.findUnique({ where: { id: granteeUserId }, select: { id: true, active: true, isBot: true } });
   if (!grantee || !grantee.active || grantee.isBot) throw new OrcaPluginError(400, "invalid_payload", "被授权人必须是在职成员");
   await client.orcaBotGrant.upsert({
     where: { botId_granteeUserId: { botId, granteeUserId } },
-    create: { botId, granteeUserId, grantedById: user.id },
-    update: { grantedById: user.id },
+    create: { botId, granteeUserId, grantedById: user.id, level },
+    update: { grantedById: user.id, level },
   });
-  await audit(client, { entityType: "orca_bot", entityId: botId, action: "grant", detail: `授权 ${granteeUserId} 使用 Bot「${bot.name}」`, userId: user.id });
-  return { granted: true as const };
+  await audit(client, {
+    entityType: "orca_bot",
+    entityId: botId,
+    action: "grant",
+    detail: `授权 ${granteeUserId} 以「${GRANT_LEVEL_LABEL[level]}」级别使用 Bot「${bot.name}」`,
+    userId: user.id,
+  });
+  return { granted: true as const, level };
 }
 
 /** 收回授权（仅所有者）；提交后向被收回人推送实时事件使其界面即时移除该 Bot */

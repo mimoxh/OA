@@ -17,14 +17,14 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
   }
 }
 
-/** 授予 Bot 使用授权：{ granteeUserId } */
+/** 授予或调整 Bot 授权：{ granteeUserId, level?: "USE" | "MANAGE"（缺省 MANAGE） } */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireOrcaRouteUser("user", "grant_bot");
     const body = await readOrcaJsonBody(req);
     const granteeUserId = typeof body.granteeUserId === "string" ? body.granteeUserId.trim() : "";
     if (!granteeUserId) throw new OrcaPluginError(400, "invalid_payload", "缺少 granteeUserId");
-    const res = await grantOrcaBot(db, user, (await ctx.params).id, granteeUserId);
+    const res = await grantOrcaBot(db, user, (await ctx.params).id, granteeUserId, body.level ?? "MANAGE");
     return Response.json({ ok: true, ...res }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return orcaErrorResponse(err);

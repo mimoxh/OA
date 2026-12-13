@@ -443,9 +443,9 @@ export async function bindLogicalProjectAction(logicalProjectId: string, input: 
   });
 }
 
-export async function grantOrcaBotAction(botId: string, granteeUserId: string) {
+export async function grantOrcaBotAction(botId: string, granteeUserId: string, level: "USE" | "MANAGE" = "MANAGE") {
   return runAction("orca:view", async (user) => {
-    const res = await grantOrcaBot(db, user, botId, granteeUserId);
+    const res = await grantOrcaBot(db, user, botId, granteeUserId, level);
     revalidateOrca();
     revalidatePath("/contacts");
     return res;

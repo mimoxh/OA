@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronRight, Loader2, PanelLeft, PanelRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, KeyRound, Loader2, PanelLeft, PanelRight, Plus } from "lucide-react";
 import { sendOrcaSessionMessageAction } from "@/app/(app)/orca/actions";
 import type { SessionDetailDTO } from "@/lib/orca/types";
 import type { BotChatsGroupDTO, BotRow } from "@/lib/orca/v3/dto";
@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { ChatContextPanel } from "./chat-context-panel";
 import { ChatStream } from "./chat-stream";
 import { NewTopicDialog } from "./new-topic-dialog";
+import { BotGrantDialog } from "@/components/orca/bot-grant-dialog";
+import type { MemberOption } from "@/lib/oa/types";
 
 type PendingNewTopic = { botId: string; subject: string; startedAt: number };
 
@@ -241,6 +243,7 @@ export function OrcaBotChatView({
   initialItemUid,
   options,
   me,
+  grantMembers,
 }: {
   conversation: ConversationDTO;
   botId: string;
@@ -248,8 +251,10 @@ export function OrcaBotChatView({
   initialItemUid: string | null;
   options: WorkbenchOptions;
   me: { id: string; name: string; avatarColor: string };
+  /** 授权管理的候选成员：仅 Bot 所有者传入（显示页头「授权管理」入口） */
+  grantMembers?: MemberOption[];
 }) {
-  void me;
+  const [grantOpen, setGrantOpen] = useState(false);
   const router = useRouter();
   const { run: runRetry } = useAction();
   const [bot, setBot] = useState<BotRow | null>(null);
@@ -626,6 +631,12 @@ export function OrcaBotChatView({
           {!bot.online && <span className="hidden text-ink-4 sm:inline">· 消息排队中，上线后发出</span>}
           {hostName && <span className="hidden text-ink-4 sm:inline">· {hostName}</span>}
         </div>
+        {grantMembers && (
+          <Button size="xs" variant="ghost" onClick={() => setGrantOpen(true)} aria-label="授权管理" data-orca-grant-open>
+            <KeyRound className="size-3.5" />
+            <span className="hidden sm:inline">授权管理</span>
+          </Button>
+        )}
         {detail && (
           <Button size="xs" variant="default" className="lg:hidden" onClick={() => setMobileContextOpen(true)} aria-label="会话上下文" data-orca-context-mobile-btn>
             <PanelRight className="size-3.5" />
@@ -663,6 +674,10 @@ export function OrcaBotChatView({
       {/* 无 session 的独立事项深链：抽屉展示 */}
       {!effectiveTopicId && itemUid && (
         <BotItemDrawer botId={botId} itemUid={itemUid} onClose={() => setItemUid(null)} onMutated={handleMutated} />
+      )}
+
+      {grantMembers && (
+        <BotGrantDialog botId={botId} botName={bot.name} ownerUserId={me.id} members={grantMembers} open={grantOpen} onOpenChange={setGrantOpen} />
       )}
     </div>
   );

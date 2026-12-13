@@ -48,6 +48,7 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
         initialItemUid={typeof sp.item === "string" && sp.item.trim() ? sp.item.trim() : null}
         options={{ projects, convertibleProjects, writableSpaces }}
         me={{ id: user.id, name: user.name, avatarColor: user.avatarColor }}
+        grantMembers={res.conversation.orca.isOwner ? memberOptions.filter((m) => !m.isBot) : undefined}
       />
     );
   }
