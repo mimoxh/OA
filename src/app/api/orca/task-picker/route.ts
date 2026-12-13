@@ -13,7 +13,7 @@ import { canSeeOaProject, resolveV3Access } from "@/lib/orca/v3/access";
 import { resolveTaskCodes } from "@/lib/orca/v3/task-mentions";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
-import { maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 
 export const dynamic = "force-dynamic";

@@ -30,6 +30,7 @@ import {
   Trash2,
   UserRound,
   Users,
+  Sparkles,
   X,
 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
@@ -440,6 +441,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
                 onSave={(v) => saveWithTakeover({ assigneeId: v || null })}
               />
             </span>
+            {t.assignee?.aiAssisted && <AiAssistedMark />}
           </Property>
           <Property label="协作人" icon={<Users />}>
             <div className="py-1" data-task-collaborators>
@@ -453,6 +455,12 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
                   onChange={(ids) => run(() => saveWithTakeover({ collaboratorIds: ids }), { success: "协作人已更新" })}
                 />
               </span>
+              {t.collaboratorIds.some((id) => t.aiAssistedIds.includes(id)) && (
+                <span className="mt-1 block text-[11.5px] text-ink-3" data-task-ai-assisted-collaborators>
+                  {t.collaboratorIds.filter((id) => t.aiAssistedIds.includes(id)).map((id) => members.find((m) => m.id === id)?.name ?? "").filter(Boolean).join("、")}
+                  {" "}由 AI 协助
+                </span>
+              )}
             </div>
           </Property>
           <Property label="所属项目" icon={<FolderKanban />}>
@@ -655,7 +663,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               e.preventDefault();
               const title = subDraft.trim();
               if (!title) return;
-              run(() => createTask(t.projectId, { title, parentId: t.id, ...(canAssign ? { assigneeId: t.assigneeId } : {}), ...(projectTask ? { typeId: t.typeId } : {}) }), {
+              run(() => createTask(t.projectId, { title, parentId: t.id, ...(canAssign && !t.assignee?.aiAssisted ? { assigneeId: t.assigneeId } : {}), ...(projectTask ? { typeId: t.typeId } : {}) }), {
                 success: "子任务已添加",
                 onSuccess: () => setSubDraft(""),
               });
@@ -737,10 +745,11 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-[13px]">
                   <span className="font-medium">{c.author.name}</span>
+                  {c.author.aiAssisted && <AiAssistedMark />}
                   <span className="font-mono text-xs tabular-nums text-ink-3" title={formatDateTime(c.createdAt)} suppressHydrationWarning>
                     {formatRelative(c.createdAt)}
                   </span>
-                  {(c.authorId === currentUserId || canManage) && (
+                  {((c.authorId === currentUserId && !c.author.aiAssisted) || canManage) && (
                     <IconButton className="ml-auto opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100" aria-label="删除评论" onClick={() => run(() => deleteTaskComment(c.id), { success: "评论已删除" })}>
                       <Trash2 className="size-3.5" />
                     </IconButton>
@@ -882,5 +891,15 @@ export function TaskDetailView({
         onDeleted={(parentId) => router.replace(parentId ? `/pms/tasks/${parentId}` : "/pms/tasks")}
       />
     </div>
+  );
+}
+
+/** 他人私有 Orca Bot 投影成引入人时的「由 AI 协助」标记（v5 #6） */
+function AiAssistedMark() {
+  return (
+    <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[11px] text-ink-3" title="该位置实际由引入人带进项目的 AI 助手协助完成" data-ai-assisted>
+      <Sparkles className="size-3" />
+      由 AI 协助
+    </span>
   );
 }

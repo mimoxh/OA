@@ -16,7 +16,7 @@ import { canViewProject } from "@/lib/pms/access";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
-import { maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import { parseFormSchema } from "@/lib/services/approval";
 import { APPROVAL_STATUS, CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";

@@ -11,7 +11,8 @@ import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 export type TaskStatusKey = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
 export type TaskPriorityKey = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 
-type Person = { name: string; avatarColor: string };
+/** aiAssisted：他人私有 Orca Bot 投影成的引入人（v5 #6），界面带「由 AI 协助」标记 */
+type Person = { name: string; avatarColor: string; id?: string; aiAssisted?: boolean };
 
 export type DrawerTask = {
   id: string;
@@ -26,6 +27,10 @@ export type DrawerTask = {
   status: TaskStatusKey;
   priority: TaskPriorityKey;
   assigneeId: string | null;
+  /** 负责人（他人私有 Bot 投影为引入人时 aiAssisted = true） */
+  assignee: { id: string; name: string; aiAssisted: boolean } | null;
+  /** 负责人 / 协作人里由私有 Bot 投影成引入人的人员 id（界面带「由 AI 协助」标记） */
+  aiAssistedIds: string[];
   reporterId: string;
   reporter: Person;
   collaboratorIds: string[];

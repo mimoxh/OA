@@ -1,4 +1,5 @@
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -100,7 +101,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   ]);
   const [projectBotMembers, projectBotCandidates, memberSummaries] = await Promise.all([
     orcaEnabled ? listProjectBotMembers(db, user, id) : Promise.resolve([]),
-    orcaEnabled && canManage ? listProjectBotCandidates(db, user, id) : Promise.resolve([]),
+    orcaEnabled ? listProjectBotCandidates(db, user, id) : Promise.resolve([]),
     loadProjectMemberSummaries(db, user, [project]),
   ]);
   const headerMembers = memberSummaries.get(id)?.members ?? project.members.map((m) => ({ name: m.user.name, avatarColor: m.user.avatarColor }));
@@ -110,12 +111,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     _count: { _all: true },
   });
 
-  // 负责人是他人私有 Orca Bot 时，无权查看者只拿到通用占位（不含 Bot 名称与虚拟用户 id）
+  // 负责人是他人私有 Orca Bot 时，无权查看者看到的是引入人（v5 #6，不含 Bot 名称与虚拟用户 id）
+  const projected = await loadHiddenOrcaUserProjections(db, user, tasks.map((t) => t.assigneeId), id);
   const hiddenAssignees = await loadHiddenOrcaVirtualUsers(db, user, tasks.map((t) => t.assigneeId));
   for (const t of tasks) {
     if (!t.assigneeId || !hiddenAssignees.has(t.assigneeId)) continue;
-    t.assigneeId = HIDDEN_ORCA_ASSIGNEE_ID;
-    t.assignee = { name: HIDDEN_ORCA_BOT_NAME, avatarColor: t.assignee?.avatarColor ?? "" };
+    const intro = projected.get(t.assigneeId);
+    t.assigneeId = intro?.id ?? null;
+    t.assignee = intro ? { name: intro.name, avatarColor: intro.avatarColor } : null;
   }
   const commentMap = new Map(commentCounts.map((c) => [c.targetId, c._count._all]));
   const top = tasks.filter((t) => !t.parentId);

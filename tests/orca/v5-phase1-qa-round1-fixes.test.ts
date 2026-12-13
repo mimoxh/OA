@@ -26,10 +26,11 @@ import { listV3Sessions } from "@/lib/orca/v3/sessions-view";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
-import { HIDDEN_ORCA_ASSIGNEE_ID, HIDDEN_ORCA_BOT_NAME, INTERNAL_AUDIT_ENTITY_TYPES, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees, ORCA_BOT_RENAME_AUDIT, redactBotIdentityDeep, redactBotIdentityText, redactTaskActivityDetail, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, INTERNAL_AUDIT_ENTITY_TYPES, loadHiddenOrcaVirtualUsers, ORCA_BOT_RENAME_AUDIT, redactBotIdentityDeep, redactBotIdentityText, redactTaskActivityDetail, TASK_ASSIGNEE_AUDIT } from "@/lib/orca/bot-identity";
 import { keepSelectableBotId, removeRevokedBotFromDispatchOptions, resolveDispatchBotId, resolveDispatchWorkMode, shouldRenderDispatchForm } from "@/lib/orca/dispatch-options-live";
 import { queryRows } from "@/lib/base/server/service";
 import { loadAuditListForViewer } from "@/lib/audit-view";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import type { BaseContext } from "@/lib/base/server/source";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import type { CurrentUser } from "@/lib/auth/dal";
@@ -249,6 +250,9 @@ before(async () => {
   ids.binding = binding.id;
   await db.projectOrcaBot.create({ data: { projectId: project.id, botId: ids.botA, isPrimary: true, createdById: ids.owner } });
 });
+
+/** v5 #6：无权查看者看到的 Bot 指派动态 = 引入人（fixture 的 Bot 都由用户「owner」拉进项目）+「由 AI 协助」 */
+const ASSIGNED_TO_INTRODUCER = "将任务指派给 owner（由 AI 协助）";
 
 /** v5 #4 整条过滤：查看者审计列表里这些行中可见的那部分（行 id → 原样展示的详情） */
 async function auditVisible(viewer: OrcaActor, rows: readonly { id: string }[], q?: string): Promise<Map<string, string | null>> {
@@ -653,9 +657,10 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     );
     assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).title, "QA R2 指派校验", "显式回传拒绝时零写入");
 
-    const edited = await pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（已编辑）", assigneeId: HIDDEN_ORCA_ASSIGNEE_ID });
-    assert.equal(edited.after.title, "QA R2 指派校验（已编辑）", "负责人占位回传表示未变更，不触发新增 Bot 使用权拦截");
-    assert.equal(edited.after.assigneeId, bot.virtualUserId, "占位回传不覆盖真实负责人");
+    // v5 #6：无权者看到的负责人是引入人（Bot 由所有者拉进项目）；表单原样回传引入人 id 表示未变更
+    const edited = await pms.updateTask(db, stranger, task.id, { title: "QA R2 指派校验（已编辑）", assigneeId: ids.owner });
+    assert.equal(edited.after.title, "QA R2 指派校验（已编辑）", "引入人投影回传表示未变更，不触发新增 Bot 使用权拦截");
+    assert.equal(edited.after.assigneeId, bot.virtualUserId, "投影回传不覆盖真实负责人");
   });
 
   // ── Round 3：身份投影（PMS 任务 / 研发运行 / 共享会话）与派单栏撤权刷新 ──
@@ -671,7 +676,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     assert.equal(JSON.stringify(dto).includes(vuId), false, `${label} 不得含虚拟用户 id`);
   }
 
-  it("R3-1 PMS 任务详情 / 多维表格行 / 分组键对无权者隐藏私有 Bot 名称与虚拟用户 id，占位回传不改负责人", async () => {
+  it("R3-1 PMS 任务详情 / 多维表格行 / 分组键对无权者把私有 Bot 投影为引入人（v5 #6），不含 Bot 名称与虚拟用户 id，投影回传不改负责人", async () => {
     const vuId = await botVirtualUserId();
     const task = await createProjectTask(ownerActor(), "QA R3 看板身份脱敏");
     await pms.updateTask(db, { ...ownerActor(), name: "owner" }, task.id, { assigneeId: vuId });
@@ -681,33 +686,35 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     const viewer = (actor: OrcaActor) => ({ ...actor }) as unknown as CurrentUser;
     const baseCtx = (actor: OrcaActor) => ({ client: db, user: actor }) as unknown as BaseContext;
 
+    const ownerName = (await db.user.findUniqueOrThrow({ where: { id: ids.owner } })).name;
     const check = async (label: string, actor: OrcaActor) => {
       const hidden = await loadHiddenOrcaVirtualUsers(db, actor, [vuId, ids.owner]);
       assert.deepEqual([...hidden.keys()], [vuId], `${label} 仅私有 Bot 虚拟用户被判定为隐藏`);
 
       const detail = await loadTaskDetail(viewer(actor), task.id);
       assert.ok(detail, `${label} 仍可查看任务`);
-      assert.equal(detail.task.assigneeId, HIDDEN_ORCA_ASSIGNEE_ID);
-      assert.equal(detail.task.comments[0]?.author.name, HIDDEN_ORCA_BOT_NAME);
+      assert.equal(detail.task.assigneeId, ids.owner, "负责人投影为引入人");
+      assert.equal(detail.task.comments[0]?.author.name, ownerName, "Bot 评论作者投影为引入人");
+      assert.equal(detail.task.comments[0]?.author.aiAssisted, true);
       assert.equal(detail.task.comments[0]?.content.includes("Orca Bot 已提交方案"), true, "评论正文保留、Bot 名称脱敏");
       assertNoIdentityLeak(detail, vuId, `${label} 任务详情`);
 
       const rows = (await queryRows(baseCtx(actor), "pms", "task", titleFilter)).rows;
       assert.equal(rows.length, 1);
-      assert.equal(rows[0].properties.sys_assignee, HIDDEN_ORCA_ASSIGNEE_ID);
+      assert.equal(rows[0].properties.sys_assignee, ids.owner);
       const grouped = await queryRows(baseCtx(actor), "pms", "task", { ...titleFilter, groupPropertyId: "sys_assignee" });
       assertNoIdentityLeak({ rows, grouped }, vuId, `${label} 多维表格`);
 
-      const [masked] = await maskHiddenTaskAssignees(db, actor, [{ assigneeId: vuId, assignee: { id: vuId, name: "AlphaBot" } }]);
-      assert.deepEqual(masked, { assigneeId: HIDDEN_ORCA_ASSIGNEE_ID, assignee: { id: HIDDEN_ORCA_ASSIGNEE_ID, name: HIDDEN_ORCA_BOT_NAME } });
+      const [masked] = await maskHiddenTaskAssignees(db, actor, [{ assigneeId: vuId, assignee: { id: vuId, name: "AlphaBot" }, projectId: ids.project }]);
+      assert.deepEqual(masked, { assigneeId: ids.owner, assignee: { id: ids.owner, name: ownerName, aiAssisted: true }, projectId: ids.project });
     };
     await check("超管非所有者", strangerActor());
     await check("未授权项目成员", memberActor());
 
-    // 表单把占位 id 原样回传 = 负责人未改动；真实负责人保持不变
-    const edited = await pms.updateTask(db, { ...strangerActor(), name: "strangerAdmin" }, task.id, { title: "QA R3 看板身份脱敏", priority: "HIGH", assigneeId: HIDDEN_ORCA_ASSIGNEE_ID });
+    // 表单把投影出的引入人 id 原样回传 = 负责人未改动；真实负责人保持不变
+    const edited = await pms.updateTask(db, { ...strangerActor(), name: "strangerAdmin" }, task.id, { title: "QA R3 看板身份脱敏", priority: "HIGH", assigneeId: ids.owner });
     assert.equal(edited.after.priority, "HIGH");
-    assert.equal(edited.after.assigneeId, vuId, "占位 id 不会覆盖真实负责人");
+    assert.equal(edited.after.assigneeId, vuId, "引入人 id 不会覆盖真实负责人");
 
     const ownerDetail = await loadTaskDetail(viewer(ownerActor()), task.id);
     assert.equal(ownerDetail?.task.assigneeId, vuId, "所有者看到真实负责人");
@@ -720,11 +727,10 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     } finally {
       await revokeOrcaBotGrant(db, ownerActor(), ids.botA, ids.member);
     }
-    assert.equal((await loadTaskDetail(viewer(memberActor()), task.id))?.task.assigneeId, HIDDEN_ORCA_ASSIGNEE_ID, "撤权后立即恢复占位");
+    assert.equal((await loadTaskDetail(viewer(memberActor()), task.id))?.task.assigneeId, ids.owner, "撤权后立即恢复引入人投影");
 
     const pageSrc = readFileSync(new URL("../../src/app/(app)/pms/projects/[id]/page.tsx", import.meta.url), "utf8");
-    assert.match(pageSrc, /loadHiddenOrcaVirtualUsers\(db, user, tasks\.map/, "项目看板页在序列化前按查看者脱敏负责人");
-    assert.match(pageSrc, /t\.assigneeId = HIDDEN_ORCA_ASSIGNEE_ID/);
+    assert.match(pageSrc, /loadHiddenOrcaUserProjections\(db, user, tasks\.map/, "项目看板页在序列化前按查看者投影负责人");
   });
 
   it("R3-2 getTaskOrcaRun 对无权者脱敏负责 Bot / 会诊 Bot / 事件身份，保留运行态与拍板；retry/resume 不可借机驱动私有 Bot", async () => {
@@ -958,8 +964,8 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         const detail = await loadTaskDetail(viewer(actor), task.id);
         assert.ok(detail, `${label} 仍可查看任务`);
         assert.equal(detail.task.assigneeId, ids.member, "当前负责人是真人，原样返回");
-        assert.equal(detail.task.activity.some((a) => a.detail === "将任务指派给 Orca Bot"), true, "历史指派动态保留、Bot 名称换成占位");
-        assert.equal(detail.task.activity.some((a) => a.detail === "负责人由 Orca Bot 改为 member"), true);
+        assert.equal(detail.task.activity.some((a) => a.detail === ASSIGNED_TO_INTRODUCER), true, "历史指派动态保留、Bot 名称换成占位");
+        assert.equal(detail.task.activity.some((a) => a.detail === "负责人由 owner（由 AI 协助） 改为 member"), true);
         assert.equal(detail.task.comments.some((c) => c.content === "之前交给 AlphaBot 做过一版"), true, "真人评论正文原样保留（R6-3：不对自由文本做名称替换）");
         assertNoIdentityLeak({ ...detail, task: { ...detail.task, comments: [] } }, vuId, `${label} 改派 + 卸载后的任务详情`);
       }
@@ -1074,13 +1080,13 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
         const detail = await loadTaskDetail(viewer(actor), task.id);
         assert.ok(detail, `${label} 仍可查看任务`);
-        assert.equal(detail.task.activity.some((a) => a.detail === "将任务指派给 Orca Bot"), true, `${label} 历史指派保留为占位`);
+        assert.equal(detail.task.activity.some((a) => a.detail === ASSIGNED_TO_INTRODUCER), true, `${label} 历史指派保留为占位`);
         assert.equal(JSON.stringify(detail).includes("岚"), false, `${label} 改派 + 卸载后任务详情不得含单字 Bot 名`);
         assert.equal(JSON.stringify(detail).includes(lan.virtualUserId), false);
 
         const legacy = await loadTaskDetail(viewer(actor), legacyTask.id);
         assert.equal(JSON.stringify(legacy).includes("岚"), false, `${label} 旧动态同样零泄露`);
-        assert.equal(legacy?.task.activity.filter((a) => a.detail === "将任务指派给 Orca Bot").length, 2);
+        assert.equal(legacy?.task.activity.filter((a) => a.detail === ASSIGNED_TO_INTRODUCER).length, 2);
 
         const plain = await loadTaskDetail(viewer(actor), plainTask.id);
         assert.deepEqual(plain?.task.comments.map((c) => c.content), ["开发环境已经准备好", "山岚很美，岚 也不错"], `${label} 无关任务评论 100% 原样保留`);
@@ -1291,8 +1297,8 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
             assert.ok(detail);
             const json = JSON.stringify(detail);
             for (const word of banned) assert.equal(json.includes(word), false, `${stage} ${label} 任务详情不得含「${word}」`);
-            assert.equal(detail.task.activity.filter((a) => a.detail === "将任务指派给 Orca Bot").length, n, `${stage} ${label} 历史 Bot 指派逐条替换`);
-            assert.equal(detail.task.activity.some((a) => a.detail?.startsWith("将任务指派给 ") && a.detail !== "将任务指派给 Orca Bot"), true, `${stage} ${label} 改派给真人的动态保留`);
+            assert.equal(detail.task.activity.filter((a) => a.detail === ASSIGNED_TO_INTRODUCER).length, n, `${stage} ${label} 历史 Bot 指派逐条替换`);
+            assert.equal(detail.task.activity.some((a) => a.detail?.startsWith("将任务指派给 ") && a.detail !== ASSIGNED_TO_INTRODUCER), true, `${stage} ${label} 改派给真人的动态保留`);
           }
         }
       };
@@ -1321,13 +1327,14 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       for (const [label, actor] of [["超管非所有者", strangerActor()], ["未授权项目成员", memberActor()]] as const) {
         const detail = await loadTaskDetail(viewer(actor), task.id);
         assert.ok(detail);
-        assert.equal(detail.task.assigneeId, HIDDEN_ORCA_ASSIGNEE_ID);
+        const ownerName = (await db.user.findUniqueOrThrow({ where: { id: ids.owner } })).name;
+        assert.equal(detail.task.assigneeId, ids.owner, "负责人投影为引入人（v5 #6）");
         assert.equal(detail.task.title, "QA R6 开发环境搭建 v2", `${label} 任务标题不被改写`);
         assert.equal(detail.task.comments[0].content, "开发环境已经准备好", `${label} 真人评论 100% 原样保留`);
-        assert.equal(detail.task.comments[1].authorId, HIDDEN_ORCA_ASSIGNEE_ID, `${label} Bot 评论作者脱敏`);
-        assert.equal(detail.task.comments[1].author?.name, HIDDEN_ORCA_BOT_NAME);
+        assert.equal(detail.task.comments[1].authorId, ids.owner, `${label} Bot 评论作者投影为引入人`);
+        assert.equal(detail.task.comments[1].author?.name, ownerName);
         assert.equal(detail.task.comments[1].content, "Orca Bot 已提交方案");
-        assert.equal(detail.task.activity.some((a) => a.detail === "将任务指派给 Orca Bot"), true);
+        assert.equal(detail.task.activity.some((a) => a.detail === `将任务指派给 ${ownerName}（由 AI 协助）`), true);
         assert.equal(detail.task.activity.some((a) => a.detail === "将标题改为「QA R6 开发环境搭建 v2」"), true, `${label} 非指派动态不被改写`);
         assert.equal(detail.task.activity.some((a) => a.detail?.includes(dev.userName)), false);
         assert.equal(JSON.stringify(detail).includes(dev.virtualUserId), false);
@@ -1488,7 +1495,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         assert.ok(detail);
         const details = detail.task.activity.map((a) => a.detail);
         assert.equal(details.includes("将任务指派给 岚"), false, `${label} 旧名不可见`);
-        assert.equal(details.includes("将任务指派给 Orca Bot"), true, `${label} 旧名槽位换成占位`);
+        assert.equal(details.includes(ASSIGNED_TO_INTRODUCER), true, `${label} 旧名槽位换成占位`);
         assert.equal(details.includes(`将任务指派给 ${memberName}`), true, `${label} 改派给真人的动态保留`);
         assert.equal(details.includes("将标题改为「岚的旧标题」"), true, `${label} 非指派动态原样`);
         assert.equal(JSON.stringify(detail.task.activity.filter((a) => a.detail?.startsWith("将任务指派给"))).includes("岚"), false);
@@ -1616,14 +1623,14 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         const detail = await loadTaskDetail(viewer(actor), task.id);
         assert.ok(detail);
         const assigns = detail.task.activity.filter((a) => a.detail?.startsWith("将任务指派给"));
-        assert.deepEqual(assigns.map((a) => a.detail).sort(), ["将任务指派给 Orca Bot", `将任务指派给 ${memberRow.name}`].sort(), `${label} 同名无关真人不构成放行`);
+        assert.deepEqual(assigns.map((a) => a.detail).sort(), [ASSIGNED_TO_INTRODUCER, `将任务指派给 ${memberRow.name}`].sort(), `${label} 同名无关真人不构成放行`);
         assert.equal(JSON.stringify(assigns).includes("岚"), false);
         assert.equal(JSON.stringify(detail).includes("霁"), false);
 
         const detail2 = await loadTaskDetail(viewer(actor), task2.id);
         assert.ok(detail2);
         const byId = new Map(detail2.task.activity.map((a) => [a.id, a.detail]));
-        assert.equal(byId.get(botRow.id), "将任务指派给 Orca Bot", `${label} 与无名留痕配对上的那条 Bot 指派必定替换，即便本任务有同名真人`);
+        assert.equal(byId.get(botRow.id), ASSIGNED_TO_INTRODUCER, `${label} 与无名留痕配对上的那条 Bot 指派必定替换，即便本任务有同名真人`);
         assert.equal(byId.get(humanRow.id), "将任务指派给 岚", `${label} 本任务登记的真人负责人照常显示`);
       }
       const rows = await db.auditLog.findMany({ where: { entityType: "task", entityId: { in: [task.id, task2.id] }, detail: { startsWith: "将任务指派给" } } });
@@ -1678,7 +1685,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
           const byId = new Map(detail.task.activity.map((a) => [a.id, a.detail]));
           const audit = await auditVisible(actor, rows);
           for (const r of rows) {
-            const expected = r.id === later.id ? "将任务指派给 岚" : "将任务指派给 Orca Bot";
+            const expected = r.id === later.id ? "将任务指派给 岚" : ASSIGNED_TO_INTRODUCER;
             assert.equal(byId.get(r.id), expected, `${label} 任务详情（${humanFirst ? "真人先" : "Bot 先"}）`);
             // v5 #4：任务详情里会被脱敏的指派动态，在审计列表里整条不可见；真人指派原样
             assert.equal(audit.get(r.id), r.id === later.id ? expected : undefined, `${label} 审计列表与任务详情口径一致`);

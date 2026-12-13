@@ -49,7 +49,9 @@ export function Members({
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState("member");
   const [botId, setBotId] = useState("");
-  const showBotBlock = orcaEnabled && (botMembers.length > 0 || (canManage && botCandidates.length > 0));
+  const showBotBlock = orcaEnabled && (botMembers.length > 0 || botCandidates.length > 0);
+  // 负责人决定 B：候选已由服务端按「项目成员 + 对 Bot 有 use 能力」过滤；移出权 = 引入人、Bot 所有者或项目管理者
+  const canRemoveBot = (b: ProjectBotMemberDTO) => canManage || b.isOwner || b.introducedByMe;
   const candidates = users.filter((u) => !members.some((m) => m.user.id === u.id));
   return (
     <div>
@@ -181,7 +183,7 @@ export function Members({
             <Bot className="size-4 text-ink-3" />
             <span className="text-sm font-medium text-ink">Orca Bot 成员</span>
           </div>
-          {canManage && botCandidates.length > 0 && (
+          {botCandidates.length > 0 && (
             <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-sidebar p-3" data-orca-project-bot-add>
               <Select value={botId} onChange={(e) => setBotId(e.target.value)} className="h-7 w-64 text-[13px] max-md:h-9 max-md:min-w-0 max-md:flex-1" aria-label="选择要拉入的 Orca Bot">
                 <option value="">选择要拉入的 Orca Bot</option>
@@ -217,7 +219,7 @@ export function Members({
                 }
                 subtitle={`${BOT_ROLE_META[b.roleTag]?.label ?? b.roleTag}${b.specialty ? ` · ${b.specialty}` : ""}`}
                 badge={
-                  canManage ? (
+                  canRemoveBot(b) ? (
                     <span data-orca-project-bot-row={b.botId}>
                       <IconButton aria-label="移出 Orca Bot" onClick={() => run(() => removeProjectBotMemberAction(projectId, b.botId), { success: "已移出项目" })}>
                         <Trash2 className="size-4" />
@@ -254,7 +256,7 @@ export function Members({
                   </TD>
                   <TD className="text-ink-2">{BOT_ROLE_META[b.roleTag]?.label ?? b.roleTag}</TD>
                   <TD>
-                    {canManage && (
+                    {canRemoveBot(b) && (
                       <IconButton aria-label="移出 Orca Bot" onClick={() => run(() => removeProjectBotMemberAction(projectId, b.botId), { success: "已移出项目" })}>
                         <Trash2 className="size-3.5" />
                       </IconButton>

@@ -21,7 +21,8 @@ import { acquireOrcaWriteLock } from "@/lib/orca/v3/tx";
 import { reloadFreshUserForTx } from "@/lib/orca/guard";
 import { resolveOrcaScope } from "@/lib/orca/ownership";
 import { noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
-import { HIDDEN_ORCA_ASSIGNEE_ID, TASK_ASSIGNEE_AUDIT, loadHiddenOrcaVirtualUsers, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
+import { TASK_ASSIGNEE_AUDIT, loadHiddenOrcaVirtualUsers, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
+import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -334,10 +335,13 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const before = await client.task.findUnique({ where: { id: taskId }, include: { project: true, assignee: true, milestone: true, type: true } });
   if (!before) throw new Error("任务不存在");
   await assertEditTask(client, user, before);
-  // 无权查看的 Orca Bot 负责人在读侧是统一占位 id；表单原样回传它等于「负责人未改动」
-  if (input.assigneeId === HIDDEN_ORCA_ASSIGNEE_ID) {
-    input = { ...input };
-    delete input.assigneeId;
+  // 无权查看的 Orca Bot 负责人在读侧投影为引入人 id（v5 #6）：表单原样回传它等于「负责人未改动」
+  if (input.assigneeId && before.assigneeId && input.assigneeId !== before.assigneeId) {
+    const projected = (await loadHiddenOrcaUserProjections(client, user, [before.assigneeId], before.projectId)).get(before.assigneeId);
+    if (projected && projected.id === input.assigneeId) {
+      input = { ...input };
+      delete input.assigneeId;
+    }
   }
   await assertNoInvisibleTaskPeople(client, user, [input.assigneeId, ...(input.collaboratorIds ?? [])], taskId);
   const data = parseInput(taskSchema.partial(), input);
@@ -356,6 +360,12 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const hiddenCollabs = input.collaboratorIds !== undefined
     ? await loadHiddenOrcaVirtualUsers(client, user, [...existingCollabIds])
     : new Map();
+  // 隐匿 Bot 协作人在读侧投影为引入人 id：表单回传的投影 id（并非真实协作人时）就是那只 Bot，不当成新增真人协作人
+  if (input.collaboratorIds !== undefined && hiddenCollabs.size) {
+    const projected = await loadHiddenOrcaUserProjections(client, user, [...hiddenCollabs.keys()], before.projectId);
+    const projectedIds = new Set([...projected.values()].map((p) => p.id));
+    input = { ...input, collaboratorIds: input.collaboratorIds.filter((id) => !projectedIds.has(id) || existingCollabIds.has(id)) };
+  }
 
   // 项目任务：负责人变更仅项目管理者；协作者变更仅任务负责人或项目管理者（与现状相同的提交视为无操作放行）
   if (before.projectId) {

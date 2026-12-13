@@ -13,6 +13,8 @@ export type ProjectBotMemberDTO = {
   roleTag: BotRoleTag;
   specialty: string | null;
   isOwner: boolean;
+  /** 查看者就是引入人（把它拉进项目的人）：引入人可以把它移出 */
+  introducedByMe: boolean;
   isPrimary: boolean;
   addedAt: string;
 };

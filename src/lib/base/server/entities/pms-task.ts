@@ -18,7 +18,8 @@ import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { listAccessibleOrcaVirtualUsersForBase } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadBotIntroducers } from "@/lib/orca/introducer";
 import { accessibleBotWhere } from "@/lib/orca/ownership";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
@@ -244,16 +245,37 @@ async function batchPerms(ctx: BaseContext, rows: TaskRow[]): Promise<Map<string
   return out;
 }
 
-/** 负责人 / 协作人是他人私有 Orca Bot 的行：无权查看者负责人为统一占位 id，协作人列表彻底不含隐藏虚拟用户 id */
-async function maskHiddenAssignees<T extends { assigneeId: string | null; collaborators?: { userId: string }[] }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
-  const ids = rows.flatMap((t) => [t.assigneeId, ...(t.collaborators ?? []).map((c) => c.userId)]);
-  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, ids);
+/** 他人私有 Orca Bot 的虚拟用户 id → 按任务所属项目投影出的引入人 id（v5 #6）；查不到引入人时为 null */
+async function hiddenAssigneeProjector(ctx: BaseContext, rows: { projectId: string | null; ids: (string | null)[] }[]) {
+  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.flatMap((r) => r.ids));
+  const byProject = new Map<string | null, Map<string, string>>();
+  if (hidden.size) {
+    for (const projectId of new Set(rows.map((r) => r.projectId))) {
+      const intro = await loadBotIntroducers(ctx.client, [...hidden.values()].map((h) => h.botId), projectId);
+      byProject.set(projectId, new Map([...hidden].flatMap(([vu, h]) => (intro.has(h.botId) ? [[vu, intro.get(h.botId)!.id] as const] : []))));
+    }
+  }
+  return {
+    hidden,
+    project: (projectId: string | null, id: string | null): string | null => (id && hidden.has(id) ? (byProject.get(projectId)?.get(id) ?? null) : id),
+  };
+}
+
+/** 负责人 / 协作人是他人私有 Orca Bot 的行：对无权查看者投影为引入人 id（v5 #6），Bot 的虚拟用户 id 绝不出现 */
+async function maskHiddenAssignees<T extends { projectId: string | null; assigneeId: string | null; collaborators?: { userId: string }[] }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
+  const { hidden, project } = await hiddenAssigneeProjector(ctx, rows.map((t) => ({ projectId: t.projectId, ids: [t.assigneeId, ...(t.collaborators ?? []).map((c) => c.userId)] })));
   if (!hidden.size) return rows;
-  return rows.map((t) => ({
-    ...t,
-    assigneeId: t.assigneeId && hidden.has(t.assigneeId) ? HIDDEN_ORCA_ASSIGNEE_ID : t.assigneeId,
-    ...(t.collaborators ? { collaborators: t.collaborators.filter((c) => !hidden.has(c.userId)) } : {}),
-  }));
+  return rows.map((t) => {
+    const collaborators = t.collaborators?.flatMap((c) => {
+      const id = project(t.projectId, c.userId);
+      return id ? [{ ...c, userId: id }] : [];
+    });
+    return {
+      ...t,
+      assigneeId: project(t.projectId, t.assigneeId),
+      ...(collaborators ? { collaborators: collaborators.filter((c, i) => collaborators.findIndex((x) => x.userId === c.userId) === i) } : {}),
+    };
+  });
 }
 
 async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], fields: FieldDefinition[]): Promise<RowDTO[]> {
@@ -498,11 +520,12 @@ export const pmsTaskAdapter: EntityAdapter = {
     if (!col) return null;
     const rows = (await ctx.client.task.groupBy({ by: [col], where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
     if (fieldId !== "sys_assignee") return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
-    // 他人私有 Orca Bot 负责人的分组键合并为统一占位，不外泄虚拟用户 id
-    const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.map((r) => r[col]));
+    // 他人私有 Orca Bot 负责人的分组键按任务所属项目投影为引入人（v5 #6），不外泄虚拟用户 id
+    const byProject = (await ctx.client.task.groupBy({ by: ["assigneeId", "projectId"], where: where as Where, _count: { _all: true } } as never)) as Array<{ assigneeId: string | null; projectId: string | null; _count: { _all: number } }>;
+    const { project } = await hiddenAssigneeProjector(ctx, byProject.map((r) => ({ projectId: r.projectId, ids: [r.assigneeId] })));
     const merged = new Map<string | null, number>();
-    for (const r of rows) {
-      const key = r[col] && hidden.has(r[col]) ? HIDDEN_ORCA_ASSIGNEE_ID : (r[col] ?? null);
+    for (const r of byProject) {
+      const key = project(r.projectId, r.assigneeId);
       merged.set(key, (merged.get(key) ?? 0) + r._count._all);
     }
     return [...merged].map(([key, count]) => ({ key, count }));

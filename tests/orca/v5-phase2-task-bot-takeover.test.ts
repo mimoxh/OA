@@ -18,7 +18,6 @@ import { claimOrcaCommands, encryptWakeWebhookUrl } from "@/lib/orca/commands";
 import { completeBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
-import { HIDDEN_ORCA_ASSIGNEE_ID } from "@/lib/orca/bot-identity";
 import { loadAuditListForViewer } from "@/lib/audit-view";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import { queryRows } from "@/lib/base/server/service";
@@ -665,7 +664,7 @@ describe("竞态：写锁内复查，撤回即拒绝", () => {
 });
 
 describe("隐私：无权查看者零泄露", () => {
-  it("20. Bot 负责人 + Bot 协作人的任务：U3 / U4 / U6 看到占位与空协作，序列化零泄露；U1 / U2 看到真实", async () => {
+  it("20. Bot 负责人 + Bot 协作人的任务：U3 / U4 / U6 看到引入人投影（v5 #6），序列化零泄露；U1 / U2 看到真实", async () => {
     const task = await createTaskIn(ids.project, ids.U1);
     // 负责人 B1（VU1），协作人 B2（VU2）——B2 只有 U1 可见
     await updateTask(u1(), task.id, { assigneeId: VU1, collaboratorIds: [VU2] });
@@ -674,7 +673,8 @@ describe("隐私：无权查看者零泄露", () => {
     for (const [key, perms] of [["U3", BASE_PERMS], ["U4", ["admin", "orca:admin", "orca:view", "orca:dispatch", "pms:view", "pms:manage"]], ["U6", BASE_PERMS]] as const) {
       const detail = await loadTaskDetail(viewerOf(key, [...perms]), task.id);
       assert.ok(detail, `${key} 应能看到任务`);
-      assert.equal(detail!.task.assigneeId, HIDDEN_ORCA_ASSIGNEE_ID, `${key} 的负责人应为占位`);
+      assert.equal(detail!.task.assigneeId, ids.U1, `${key} 的负责人应投影为引入人（v5 #6）`);
+      assert.equal(detail!.task.assignee?.aiAssisted, true);
       assert.equal(detail!.task.collaboratorIds.includes(VU2), false, `${key} 不应看到 Bot 协作人 id`);
       assert.equal(detail!.task.collaboratorIds.includes(VU1), false);
       assert.equal((detail!.members ?? []).some((m) => m.orcaBot), false, `${key} 的成员候选无 Bot 条目`);

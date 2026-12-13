@@ -11,8 +11,6 @@ import { accessibleBotWhere, hasBotCapability, orcaBotAclSelect } from "./owners
 
 /** 无权查看的 Orca 虚拟负责人对外统一显示名 */
 export const HIDDEN_ORCA_BOT_NAME = "Orca Bot";
-/** 无权查看的 Orca 虚拟负责人对外统一占位 id；写入口收到它视为「负责人未改动」 */
-export const HIDDEN_ORCA_ASSIGNEE_ID = "orca-bot-hidden";
 
 /**
  * userName：Bot 虚拟用户在 User 表里的显示名（如「Orca · 岚」），任务动态 / 通知里出现的是它而不是 Bot 原名；
@@ -33,6 +31,10 @@ const ORCA_USER_PREFIX = /^Orca\s*·\s*/i;
 const norm = (s: string) => s.trim().toLowerCase();
 
 /** 该 Bot 可能以整体形式出现的全部名称：Bot 原名、虚拟用户显示名、「Orca · <名>」，以及留痕记下的历史名称 */
+export function botIdentityNames(h: HiddenBotIdentity): string[] {
+  return identityNames(h);
+}
+
 function identityNames(h: HiddenBotIdentity): string[] {
   const out = new Set<string>();
   for (const raw of [h.userName, h.name, ...(h.aliases ?? [])]) {
@@ -271,9 +273,9 @@ const matchActivity = (detail: string | null | undefined) => {
 /** 动态文案里的全部人名槽位（去空白） */
 const activitySlots = (detail: string | null | undefined): string[] => (matchActivity(detail) ?? []).filter((_, i) => i % 2 === 1).map((x) => x.trim()).filter(Boolean);
 /** 逐个槽位判断，命中的换成通用占位，其余文字原样拼回 */
-const replaceActivitySlots = (detail: string, hide: (slot: string) => boolean): string => {
+const replaceActivitySlots = (detail: string, hide: (slot: string) => boolean, replacement: (slot: string) => string = () => HIDDEN_ORCA_BOT_NAME): string => {
   const parts = matchActivity(detail);
-  return parts ? parts.map((part, i) => (i % 2 === 1 && hide(part.trim()) ? HIDDEN_ORCA_BOT_NAME : part)).join("") : detail;
+  return parts ? parts.map((part, i) => (i % 2 === 1 && hide(part.trim()) ? replacement(part.trim()) : part)).join("") : detail;
 };
 
 export function taskAssigneeAuditDetail(from: { id: string; name: string } | null, to: { id: string; name: string } | null): string {
@@ -302,7 +304,7 @@ export type TaskActivityRedaction = {
    * row 用于升级前只存 `{ from, to }` 的留痕：taskId 定位到任务（该任务上只保留本任务登记过的真人 / 有权 Bot 的槽位），
    * id 是这条动态的 AuditLog id（与无名留痕配对上的那一条必定替换）。
    */
-  redact: (detail: string, row?: { taskId?: string; id?: string }) => string;
+  redact: (detail: string, row?: { taskId?: string; id?: string }, replacement?: (slot: string) => string) => string;
 };
 
 /**
@@ -460,14 +462,14 @@ export async function loadTaskActivityRedaction(
   // 详情页不传 taskId：传入的任务（本任务 + 子任务）里只要有一条这样的留痕就按默认拒绝处理
   const allowedAny = new Set([...allowedByTask.values()].flatMap((x) => [...x]));
 
-  const redact = (detail: string, row?: { taskId?: string; id?: string }): string => {
+  const redact = (detail: string, row?: { taskId?: string; id?: string }, replacement?: (slot: string) => string): string => {
     const strict = row?.taskId ? namelessTasks.has(row.taskId) : namelessTasks.size > 0;
     const allowed = row?.taskId ? allowedByTask.get(row.taskId) : allowedAny;
     const forced = !!row?.id && forcedRowIds.has(row.id);
     return replaceActivitySlots(detail, (raw) => {
       const slot = norm(raw);
       return forced || hiddenNames.has(slot) || (ORCA_USER_PREFIX.test(slot) && !knownVisible.has(slot)) || (strict && !knownVisible.has(slot) && !allowed?.has(slot));
-    });
+    }, replacement);
   };
   return { hidden, redact };
 }
@@ -765,20 +767,3 @@ export function redactBotIdentityDeep<T>(value: T, hidden: readonly HiddenBotIde
   return walk(value) as T;
 }
 
-/**
- * 任务行的负责人投影脱敏：负责人是无权查看的 Orca Bot 时，名称换成通用占位、id 换成统一占位 id。
- * 供只读取 `assignee.name`（卡片 / 选择器 / AI 工具结果）的出口复用。
- */
-export async function maskHiddenTaskAssignees<T extends { assigneeId: string | null; assignee: { name: string; id?: string } | null }>(
-  client: DbClient,
-  viewer: { id: string },
-  rows: T[],
-): Promise<T[]> {
-  const hidden = await loadHiddenOrcaVirtualUsers(client, viewer, rows.map((r) => r.assigneeId));
-  if (!hidden.size) return rows;
-  return rows.map((r) =>
-    r.assigneeId && r.assignee && hidden.has(r.assigneeId)
-      ? { ...r, assigneeId: HIDDEN_ORCA_ASSIGNEE_ID, assignee: { ...r.assignee, name: HIDDEN_ORCA_BOT_NAME, ...(r.assignee.id !== undefined ? { id: HIDDEN_ORCA_ASSIGNEE_ID } : {}) } }
-      : r,
-  );
-}

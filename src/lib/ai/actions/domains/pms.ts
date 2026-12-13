@@ -13,7 +13,8 @@ import { getTaskHref } from "@/lib/pms/links";
 import * as pms from "@/lib/pms/service";
 import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import { canEditTask, canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
-import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { introducerDisplayName, maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
@@ -62,8 +63,11 @@ async function findTask(ctx: ActionContext, ref: string) {
   }
   // 不存在与无权查看返回同一结果，避免探测
   if (!task || !(await canViewTask(ctx.client, ctx.user, task.id))) throw new ToolDenied("任务不存在或当前用户无权查看");
-  // 负责人是他人私有 Orca Bot：只脱敏显示名，assigneeId 保持原值供变更比对 / 撤销快照使用（不进入工具输出）
-  if (task.assignee && (await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, [task.assigneeId])).size) task.assignee = { ...task.assignee, name: HIDDEN_ORCA_BOT_NAME };
+  // 负责人是他人私有 Orca Bot：显示名换成引入人（v5 #6），assigneeId 保持原值供变更比对 / 撤销快照使用（不进入工具输出）
+  if (task.assignee && (await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, [task.assigneeId])).size) {
+    const [projected] = await maskHiddenTaskAssignees(ctx.client, ctx.user, [{ assigneeId: task.assigneeId, assignee: { name: task.assignee.name }, projectId: task.projectId }]);
+    task.assignee = { ...task.assignee, name: projected.assignee ? introducerDisplayName(projected.assignee) : HIDDEN_ORCA_BOT_NAME };
+  }
   return task;
 }
 

@@ -8,7 +8,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
-import { maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { getTaskHref } from "@/lib/pms/links";
 import type { AiToolContext } from "./tools";

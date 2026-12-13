@@ -8,7 +8,7 @@ import { getDisabledApps } from "@/lib/apps-store";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { loadLatestDeliverableSummaries } from "@/lib/base/server/deliverables";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
-import { maskHiddenTaskAssignees } from "@/lib/orca/bot-identity";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import {
   canAccessCustomer,

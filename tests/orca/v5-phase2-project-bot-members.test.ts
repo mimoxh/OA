@@ -143,7 +143,7 @@ after(async () => {
 });
 
 describe("v5-phase2 项目 Bot 成员", () => {
-  it("1. 候选列表按授权与项目管理权过滤", async () => {
+  it("1. 候选列表按「项目成员 + 对 Bot 有 use 能力」过滤（负责人决定 B：普通成员也能带自己的 Bot）", async () => {
     const p = await createProjectFixture("cand");
     const c1 = await listProjectBotCandidates(db, u1(), p.id);
     assert.deepEqual(c1.map((c) => c.botId).sort(), [B1, B3].sort());
@@ -154,7 +154,7 @@ describe("v5-phase2 项目 Bot 成员", () => {
     assert.deepEqual(await listProjectBotCandidates(db, u3(), p.id), []);
     assert.deepEqual(await listProjectBotCandidates(db, u4(), p.id), []);
     assert.deepEqual(await listProjectBotCandidates(db, u5(), p.id), []);
-    assert.deepEqual(await listProjectBotCandidates(db, u6(), p.id), []);
+    assert.deepEqual((await listProjectBotCandidates(db, u6(), p.id)).map((c) => c.botId), [B2], "普通成员 U6 的候选是自己的 B2");
   });
 
   it("2. U1 拉入 B1：挂载行 / 虚拟用户 / 审计 / 实时事件受众恰为 {U1,U2}", async () => {
@@ -195,16 +195,15 @@ describe("v5-phase2 项目 Bot 成员", () => {
     assert.equal(botEvents(drainEvents()).length, 0);
   });
 
-  it("4. 拒绝矩阵：B3 零挂载 / 零虚拟用户 / 恰一条 denied / 零事件", async () => {
+  it("4. 拒绝矩阵：B3 零挂载 / 零虚拟用户 / 恰一条 denied / 零事件（负责人决定 B：对 Bot 没有 use 能力的成员一律 404）", async () => {
     const p = await createProjectFixture("deny");
     const before3 = await virtualUserRowsOf(B3);
     assert.equal(before3.virtualUserId, null);
     const cases: { key: string; actor: () => OrcaActor; bot: string; status: number; code: string }[] = [
       { key: "U3", actor: u3, bot: B3, status: 404, code: "not_found" },
       { key: "U4", actor: u4, bot: B3, status: 404, code: "not_found" },
-      { key: "U5", actor: u5, bot: B3, status: 403, code: "forbidden" },
-      { key: "U6", actor: u6, bot: B2, status: 403, code: "forbidden" },
-      { key: "U6", actor: u6, bot: B3, status: 403, code: "forbidden" },
+      { key: "U5", actor: u5, bot: B3, status: 404, code: "not_found" },
+      { key: "U6", actor: u6, bot: B3, status: 404, code: "not_found" },
       { key: "U7", actor: u7, bot: B3, status: 404, code: "not_found" },
     ];
     for (const c of cases) {
@@ -222,6 +221,12 @@ describe("v5-phase2 项目 Bot 成员", () => {
     const err1 = await expectPluginError(addProjectBotMember(db, u3(), { projectId: p.id, botId: "nonexistent-bot" }), 404, "not_found");
     const err2 = await expectPluginError(addProjectBotMember(db, u3(), { projectId: p.id, botId: B3 }), 404, "not_found");
     assert.equal(err1.message, err2.message);
+    // 负责人决定 B：普通成员 U6 把自己的 B2 带进项目成功，引入人就是 U6
+    const own = await addProjectBotMember(db, u6(), { projectId: p.id, botId: B2 });
+    assert.equal(own.status, "added");
+    assert.equal(own.member.introducedByMe, true);
+    assert.equal((await db.projectOrcaBot.findUniqueOrThrow({ where: { projectId_botId: { projectId: p.id, botId: B2 } } })).createdById, ids.U6);
+    drainEvents();
   });
 
   it("5. beforeCommit 竞态：撤授权 / 降级 / 停用 / 撤权限 / 停插件全部 fail-closed", async () => {
@@ -240,14 +245,14 @@ describe("v5-phase2 项目 Bot 成员", () => {
     // 恢复授权供后续用例使用
     await db.orcaBotGrant.create({ data: { botId: B1, granteeUserId: ids.U2, grantedById: ids.U1 } });
 
-    // b. 降级 U2 为 member → 403
+    // b. U2 被移出项目（不再是项目成员；负责人决定 B 后降级为普通成员不再阻止拉 Bot）→ 403
     await expectPluginError(
       addProjectBotMember(db, u2(), { projectId: p.id, botId: B1 }, { beforeCommit: async () => {
-        await db.projectMember.updateMany({ where: { projectId: p.id, userId: ids.U2 }, data: { role: "member" } });
+        await db.projectMember.deleteMany({ where: { projectId: p.id, userId: ids.U2 } });
       } }),
       403, "forbidden",
     );
-    await db.projectMember.updateMany({ where: { projectId: p.id, userId: ids.U2 }, data: { role: "owner" } });
+    await db.projectMember.create({ data: { projectId: p.id, userId: ids.U2, role: "owner" } });
     assert.equal(await db.projectOrcaBot.count({ where: { projectId: p.id } }), 0);
 
     // c. 停用 U2 → 403 且 denied 审计落库
@@ -436,8 +441,8 @@ describe("v5-phase2 项目 Bot 成员", () => {
     await addProjectBotMember(db, u1(), { projectId: p.id, botId: B1 });
     drainEvents();
 
-    // U3 / U4 → 404 + denied，U5 / U6 → 403，挂载不变
-    for (const [actor, status, key] of [[u3(), 404, "U3"], [u4(), 404, "U4"], [u5(), 403, "U5"], [u6(), 403, "U6"]] as const) {
+    // U3 / U4 / U5 / U6（看不到 B1）→ 404 + denied，挂载不变（负责人决定 B：移出要求看得到 Bot 且是引入人 / 所有者 / 项目管理者）
+    for (const [actor, status, key] of [[u3(), 404, "U3"], [u4(), 404, "U4"], [u5(), 404, "U5"], [u6(), 404, "U6"]] as const) {
       const deniedBefore = await deniedCount(ids[key]);
       await expectPluginError(removeProjectBotMember(db, actor, { projectId: p.id, botId: B1 }), status, status === 404 ? "not_found" : "forbidden");
       assert.equal(await db.projectOrcaBot.count({ where: { projectId: p.id, botId: B1 } }), 1);

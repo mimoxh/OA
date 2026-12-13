@@ -29,7 +29,8 @@ import { normalizeDecision, type DecisionSet } from "./decision";
 import { itemStatusKey } from "./view-helpers";
 import { loadVisibleProjectIdentities } from "./project-identity";
 import { runSqliteImmediateTx } from "./tx";
-import { loadHiddenBotsById, maskHiddenTaskAssignees, redactBotIdentityText, type HiddenBotIdentity } from "../bot-identity";
+import { loadHiddenBotsById, redactBotIdentityText, type HiddenBotIdentity } from "../bot-identity";
+import { maskHiddenTaskAssignees } from "../introducer";
 
 export type OrcaTaskLinkSource = "composer" | "task_drawer" | "project_view" | "text_detect" | "run";
 

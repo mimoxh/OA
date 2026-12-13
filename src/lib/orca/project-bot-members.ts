@@ -1,7 +1,8 @@
 /**
  * 模块 3：把个人可见的 Orca Bot 拉进 OA 项目当「项目成员」（严格私有化）。
- * 存储 = 既有 ProjectOrcaBot 挂载行，Bot 绝不落 ProjectMember；仅所有者可拉 / 被授权人可拉，
- * 超管 / orca:admin / 项目管理者 / 其他成员全无旁路：看不到、加不了、收不到事件。
+ * 存储 = 既有 ProjectOrcaBot 挂载行，Bot 绝不落 ProjectMember；createdById 即引入人（拉它进来的人）。
+ * 负责人决定 B：对 Bot 有 use 能力的项目成员（所有者 / 使用级 / 管理级被授权人）都能拉，不要求项目管理权；
+ * 移除：引入人、Bot 所有者或项目管理者（且看得到该 Bot）。超管 / orca:admin / 其他成员全无旁路：看不到、加不了、收不到事件。
  * 写路径复用 bot-model.ts 的事务骨架：预检 → beforeCommit → 写锁内 reloadFreshUserForTx 复检，
  * 拒绝审计经 withDeferredDeniedAudits 落库，实时事件提交后才下发。
  */
@@ -21,7 +22,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { accessibleBotWhere, assertOrcaBotCapability, isBotOwner, orcaBotAudienceIds } from "./ownership";
+import { accessibleBotWhere, assertOrcaBotCapability, isBotOwner, orcaBotAudienceIds, orcaBotCapabilityWhere } from "./ownership";
 import { ensureOrcaBotVirtualUser, orcaBotAvatarColor, orcaBotDisplayName } from "./virtual-user";
 import { hasPermission } from "@/lib/permissions";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -38,6 +39,7 @@ const BOT_MOUNT_SELECT = {
   botId: true,
   isPrimary: true,
   createdAt: true,
+  createdById: true,
   bot: {
     select: {
       id: true,
@@ -58,6 +60,7 @@ type MountRow = {
   botId: string;
   isPrimary: boolean;
   createdAt: Date;
+  createdById: string | null;
   bot: {
     id: string;
     name: string;
@@ -81,6 +84,7 @@ function toMemberDTO(m: MountRow, viewerId: string): ProjectBotMemberDTO {
     roleTag,
     specialty: m.bot.specialty ?? null,
     isOwner: isBotOwner(m.bot, { id: viewerId }),
+    introducedByMe: m.createdById === viewerId,
     isPrimary: m.isPrimary,
     addedAt: m.createdAt.toISOString(),
   };
@@ -130,11 +134,11 @@ export async function listProjectBotCandidates(client: DbClient, viewer: OrcaAct
   if (!hasPermission(viewer.permissions, "orca:view") || !hasPmsView(viewer)) return [];
   if (!(await isPmsAppEnabled(client))) return [];
   if (!(await canViewProject(viewer, projectId, client))) return [];
-  if (!(await canManageProject(viewer, projectId, client))) return [];
+  if (!(await canBringBotIntoProject(client, viewer, projectId))) return [];
   const mounted = await client.projectOrcaBot.findMany({ where: { projectId }, select: { botId: true } });
   const mountedIds = new Set(mounted.map((m) => m.botId));
   const bots = await client.orcaBot.findMany({
-    where: { AND: [accessibleBotWhere(viewer.id), { id: { notIn: [...mountedIds] } }] },
+    where: { AND: [orcaBotCapabilityWhere(viewer.id, "use"), { id: { notIn: [...mountedIds] } }] },
     orderBy: { name: "asc" },
     select: {
       id: true, name: true, roleTag: true, specialty: true, paused: true, ownerUserId: true,
@@ -154,6 +158,15 @@ export async function listProjectBotCandidates(client: DbClient, viewer: OrcaAct
   }));
 }
 
+/** 能把 Bot 带进该项目的人：项目成员（负责人或非只读成员）或项目管理者 */
+async function canBringBotIntoProject(client: DbClient, user: OrcaActor, projectId: string): Promise<boolean> {
+  const project = await client.project.findUnique({ where: { id: projectId }, select: { ownerId: true } });
+  if (project?.ownerId === user.id) return true;
+  const member = await client.projectMember.findUnique({ where: { projectId_userId: { projectId, userId: user.id } }, select: { role: true } });
+  if (member && member.role !== "viewer") return true;
+  return canManageProject(user, projectId, client);
+}
+
 /** 写操作共享鉴权（锁外预检与锁内复检逐字一致，顺序即语义）。 */
 async function authorizeProjectBotMemberWrite(
   client: DbClient,
@@ -161,6 +174,7 @@ async function authorizeProjectBotMemberWrite(
   projectId: string,
   botId: string,
   action: string,
+  mode: "add" | "remove",
 ): Promise<void> {
   await assertOrcaPluginEnabled(client);
   await assertOrcaView(client, user, action);
@@ -176,11 +190,20 @@ async function authorizeProjectBotMemberWrite(
     await recordOrcaDeniedAudit(client, user, "orca_project_bot", projectId, `越权拦截：尝试在不存在或无权访问的项目中管理 Orca Bot 成员（${action}）`);
     throw new OrcaPluginError(404, "not_found", "项目不存在或无权访问");
   }
-  if (!(await canManageProject(user, projectId, client))) {
-    await recordOrcaDeniedAudit(client, user, "orca_project_bot", projectId, `越权拦截：非项目管理者尝试管理 Orca Bot 成员（${action}）`);
-    throw new OrcaPluginError(403, "forbidden", "只有项目负责人或项目管理员可以管理项目成员");
+  if (mode === "add") {
+    if (!(await canBringBotIntoProject(client, user, projectId))) {
+      await recordOrcaDeniedAudit(client, user, "orca_project_bot", projectId, `越权拦截：非项目成员尝试把 Orca Bot 拉进项目（${action}）`);
+      throw new OrcaPluginError(403, "forbidden", "只有项目成员可以把自己能用的 Bot 拉进项目");
+    }
+    await assertOrcaBotCapability(client, user, botId, "use", action);
+    return;
   }
-  await assertOrcaBotCapability(client, user, botId, "use", action);
+  const { isOwner } = await assertOrcaBotCapability(client, user, botId, "view", action);
+  const mount = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId, botId } }, select: { createdById: true } });
+  if (!isOwner && mount?.createdById !== user.id && !(await canManageProject(user, projectId, client))) {
+    await recordOrcaDeniedAudit(client, user, "orca_project_bot", projectId, `越权拦截：非引入人 / 非 Bot 所有者 / 非项目管理者尝试移出 Orca Bot 成员（${action}）`);
+    throw new OrcaPluginError(403, "forbidden", "只有引入人、Bot 所有者或项目管理者可以把 Bot 移出项目");
+  }
 }
 
 /** 事件受众：Bot 受众（所有者 + 被授权人）∩（项目所有者 + 项目成员）∪ 操作者本人。 */
@@ -208,7 +231,7 @@ export async function addProjectBotMember(
 ): Promise<{ status: "added" | "exists"; member: ProjectBotMemberDTO }> {
   const { projectId, botId } = input;
   return withDeferredDeniedAudits(client, async () => {
-    await authorizeProjectBotMemberWrite(client, user, projectId, botId, "project_bot_member_add");
+    await authorizeProjectBotMemberWrite(client, user, projectId, botId, "project_bot_member_add", "add");
     await opts.beforeCommit?.();
     const { result, flush } = await withRealtimeBuffer(() =>
       runSqliteImmediateTx(client, async (tx) => {
@@ -219,7 +242,7 @@ export async function addProjectBotMember(
           await recordOrcaDeniedAudit(tx, user, "orca_project_bot", projectId, "越权拦截：管理 Orca Bot 成员提交前账号已停用");
           throw error;
         }
-        await authorizeProjectBotMemberWrite(tx, fresh, projectId, botId, "project_bot_member_add");
+        await authorizeProjectBotMemberWrite(tx, fresh, projectId, botId, "project_bot_member_add", "add");
 
         const bot = await tx.orcaBot.findUnique({
           where: { id: botId },
@@ -275,7 +298,7 @@ export async function removeProjectBotMember(
 ): Promise<{ status: "removed" }> {
   const { projectId, botId } = input;
   return withDeferredDeniedAudits(client, async () => {
-    await authorizeProjectBotMemberWrite(client, user, projectId, botId, "project_bot_member_remove");
+    await authorizeProjectBotMemberWrite(client, user, projectId, botId, "project_bot_member_remove", "remove");
     await opts.beforeCommit?.();
     const { result, flush } = await withRealtimeBuffer(() =>
       runSqliteImmediateTx(client, async (tx) => {
@@ -286,7 +309,7 @@ export async function removeProjectBotMember(
           await recordOrcaDeniedAudit(tx, user, "orca_project_bot", projectId, "越权拦截：管理 Orca Bot 成员提交前账号已停用");
           throw error;
         }
-        await authorizeProjectBotMemberWrite(tx, fresh, projectId, botId, "project_bot_member_remove");
+        await authorizeProjectBotMemberWrite(tx, fresh, projectId, botId, "project_bot_member_remove", "remove");
 
         const mount = await tx.projectOrcaBot.findUnique({
           where: { projectId_botId: { projectId, botId } },
