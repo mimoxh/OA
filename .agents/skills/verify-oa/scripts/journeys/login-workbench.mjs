@@ -1,5 +1,12 @@
 // Journey: 登录 / 工作台 — anonymous deep link is bounced to /login?next=…, a wrong password is refused,
 // the right one lands back on the deep link with an HttpOnly session cookie, and the rail reaches 工作台 (/work).
+/** Page expression: the module entry links on 工作台. */
+export const WORKBENCH_APPS_EXPR = `[...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => /^\\/(oa|pms|crm|erp|finance|wms|tms|docs)(\\/|$)/.test(h))`;
+
+export function workbenchAppsCheck(hrefs) {
+  return { ok: Array.isArray(hrefs) && hrefs.length >= 5, msg: `工作台 lists module entries (${hrefs?.length} links)` };
+}
+
 export default async function ({ page, sql, save, fact, assert }) {
   // anonymous deep link → login with next=
   await page.goto("/oa/approvals");
@@ -33,9 +40,10 @@ export default async function ({ page, sql, save, fact, assert }) {
   await page.click("css=a[href='/work']");
   await page.waitForUrl(/\/work$/);
   await page.shot("workbench");
-  const tiles = await page.eval(`[...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => /^\\/(oa|pms|crm|erp|finance|wms|tms|docs)(\\/|$)/.test(h))`);
+  const tiles = await page.eval(WORKBENCH_APPS_EXPR);
   save("workbench-links.json", tiles);
-  assert(tiles.length >= 5, `工作台 lists module entries (${tiles.length} links)`);
+  const apps = workbenchAppsCheck(tiles);
+  assert(apps.ok, apps.msg);
   const admin = sql(`SELECT name FROM "User" WHERE email='admin@demo.com'`)[0];
   fact("adminName", admin.name);
 }

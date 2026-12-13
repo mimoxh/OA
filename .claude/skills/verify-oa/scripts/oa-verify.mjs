@@ -10,6 +10,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { listProcesses, findProcess, processTree, listenerPids, portFree, killOwnedTree, forceKillTree, sleep } from "./lib/proc.mjs";
 import { REPO, ARTIFACTS, layout, readState, writeState, stamp, codeVersion, query, openDbReadonly, repoRequire, instanceEnv } from "./lib/instance.mjs";
 import { launchBrowser, Page } from "./lib/cdp.mjs";
+import { beginRepoFiles, recordTypegen, endRepoFiles, removeOwnedDir } from "./lib/repo-files.mjs";
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -153,12 +154,7 @@ async function launch() {
   fs.mkdirSync(logDir, { recursive: true });
   fs.mkdirSync(L.stateDir, { recursive: true });
   // next dev's typegen rewrites tsconfig.json / next-env.d.ts to include our distDir; keep originals to restore on cleanup
-  const snap = {};
-  for (const f of ["tsconfig.json", "next-env.d.ts"]) {
-    const p = path.join(REPO, f);
-    snap[f] = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
-  }
-  fs.writeFileSync(path.join(L.stateDir, "repo-files.snapshot.json"), JSON.stringify(snap));
+  beginRepoFiles({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir });
   const secret = crypto.randomBytes(32).toString("hex");
   const env = instanceEnv(L, secret);
   fs.writeFileSync(path.join(L.stateDir, "auth-secret"), secret);
@@ -225,6 +221,7 @@ async function launch() {
     const t2 = Date.now();
     state.loginProbe = await browserLogin(state, path.join(evidenceDir, "launch-login"));
     state.timings.loginProbe = Date.now() - t2;
+    recordTypegen({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir });
     state.status = "ready";
     state.timings.total = Date.now() - t0;
     writeState(L, state);
@@ -382,24 +379,6 @@ async function drive() {
 
 // ───────────────────────── cleanup ─────────────────────────
 
-function restoreRepoFiles(report) {
-  const snapFile = path.join(L.stateDir, "repo-files.snapshot.json");
-  if (!fs.existsSync(snapFile)) return;
-  const snap = JSON.parse(fs.readFileSync(snapFile, "utf8"));
-  for (const [f, before] of Object.entries(snap)) {
-    const p = path.join(REPO, f);
-    const now = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
-    if (now === before) continue;
-    // only undo what our dev server did: the file must differ solely by lines mentioning our distDir
-    const strip = (s) => (s ?? "").split(/\r?\n/).filter((l) => !l.includes(L.distDir)).join("\n").replace(/,(\s*[\]}])/g, "$1").replace(/\s+/g, "");
-    if (f === "next-env.d.ts" || strip(now) === strip(before)) {
-      if (before === null) fs.rmSync(p, { force: true });
-      else fs.writeFileSync(p, before);
-      report.restored.push(f);
-    } else report.warnings.push(`${f} changed by someone else since launch; left as is`);
-  }
-}
-
 async function cleanup({ quiet = false } = {}) {
   const state = readState(L);
   const report = { slot, at: new Date().toISOString(), killed: [], restored: [], removed: [], warnings: [] };
@@ -423,21 +402,8 @@ async function cleanup({ quiet = false } = {}) {
     report.portsStillListening = still.map(([k, p]) => ({ k, port: p, listeners: listenerPids(p) }));
     if (report.portsStillListening.length) report.warnings.push("some ports still have listeners we could not attribute to our recorded PIDs; nothing else was killed");
   }
-  restoreRepoFiles(report);
-  for (const d of [L.stateDir, path.join(REPO, L.distDir)]) {
-    if (fs.existsSync(d)) {
-      for (let i = 0; i < 10; i++) {
-        try {
-          fs.rmSync(d, { recursive: true, force: true });
-          break;
-        } catch (e) {
-          if (i === 9) report.warnings.push(`could not remove ${d}: ${e.message}`);
-          await sleep(500);
-        }
-      }
-      if (!fs.existsSync(d)) report.removed.push(path.relative(REPO, d));
-    }
-  }
+  endRepoFiles({ repo: REPO, stateDir: L.stateDir, slot, distDir: L.distDir, report });
+  for (const d of [L.stateDir, path.join(REPO, L.distDir)]) await removeOwnedDir(d, { repo: REPO, report });
   if (state?.evidenceDir) {
     report.evidenceDir = state.evidenceDir;
     report.evidenceKept = fs.existsSync(state.evidenceDir);
@@ -507,6 +473,13 @@ async function main() {
       return out(query(L, argv[1]));
     case "prereq":
       return prereq();
+    case "selftest": {
+      const { selftest } = await import("./lib/selftest.mjs");
+      const r = await selftest();
+      out(r);
+      process.exit(r.ok ? 0 : 1);
+      return;
+    }
     case "status":
       return out(readState(L) ?? { slot, status: "absent" });
     default:

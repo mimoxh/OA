@@ -4,6 +4,12 @@
 // and the applicant's detail page showing the final state.
 import { setTimeout as sleep } from "node:timers/promises";
 
+/** The applicant's result notification for this approval. */
+export function applicantResultCheck({ sql, applicantId, instanceId }) {
+  const rows = sql(`SELECT type, title, link, createdAt FROM "Notification" WHERE userId=? AND link LIKE ?`, [applicantId, `%${instanceId}%`]);
+  return { ok: rows.length >= 1, rows, msg: "applicant got a result notification" };
+}
+
 export default async function ({ page, actor, login, sql, save, fact, assert }) {
   const users = Object.fromEntries(sql(`SELECT email, id, name FROM "User" WHERE email IN ('dev@demo.com','pm@demo.com')`).map((u) => [u.email, u]));
   const dev = users["dev@demo.com"];
@@ -64,11 +70,12 @@ export default async function ({ page, actor, login, sql, save, fact, assert }) 
     await sleep(250);
   }
   const tasks2 = sql(`SELECT step, approverId, status, comment, actedAt FROM "ApprovalTask" WHERE instanceId=?`, [inst[0].id]);
-  const notifDev = sql(`SELECT type, title, link, createdAt FROM "Notification" WHERE userId=? AND link LIKE ?`, [dev.id, `%${inst[0].id}%`]);
+  const result = applicantResultCheck({ sql, applicantId: dev.id, approverId: pm.id, instanceId: inst[0].id, title });
+  const notifDev = result.rows;
   save("db-after-approve.json", { instance: final, tasks: tasks2, applicantNotifications: notifDev });
   assert(final.status === "APPROVED" && final.finishedAt != null, `instance APPROVED with finishedAt (got ${final.status})`);
   assert(tasks2[0].status === "APPROVED" && tasks2[0].comment === comment, "task APPROVED with the typed comment");
-  assert(notifDev.length >= 1, "applicant got a result notification");
+  assert(result.ok, result.msg);
 
   // applicant sees the final state on reload
   await page.goto(`/oa/approvals/${inst[0].id}`);
