@@ -469,8 +469,10 @@ export type ProjectInput = z.input<typeof projectSchema> & { memberIds?: string[
 export async function createProject(client: DbClient, user: ServiceActor, input: ProjectInput): Promise<Project> {
   const data = parseInput(projectSchema, input);
   await assertOwnerInScope(client, user, "pms", data.ownerId);
+  const ownerUser = await client.user.findUnique({ where: { id: data.ownerId }, select: { isBot: true, active: true } });
+  if (!ownerUser || !ownerUser.active || ownerUser.isBot) throw new Error("负责人不存在或已停用");
   const memberIds = [...new Set((input.memberIds ?? []).filter((id) => id && id !== data.ownerId))];
-  if (memberIds.length && (await client.user.count({ where: { id: { in: memberIds }, active: true } })) !== memberIds.length) throw new Error("有成员不存在或已停用");
+  if (memberIds.length && (await client.user.count({ where: { id: { in: memberIds }, active: true, isBot: false } })) !== memberIds.length) throw new Error("有成员不存在或已停用");
   const code = await nextCode(client, "PRJ", 3);
   const p = await client.project.create({
     data: {

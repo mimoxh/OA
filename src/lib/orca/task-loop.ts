@@ -127,7 +127,7 @@ import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
 const MAX_DOC_CONTENT_CHARS = 20_000;
-const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
+export const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
   "QUEUED",
   "PLANNING",
   "AWAITING_APPROVAL",

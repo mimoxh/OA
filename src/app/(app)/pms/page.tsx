@@ -12,6 +12,7 @@ import { getActiveUsers } from "@/lib/crm/queries";
 import { ViewSwitch, hrefWith } from "@/components/crm/view-switch";
 import { ProjectDialog } from "@/components/pms/project-dialog";
 import { ProjectListView, type ProjectListItem } from "@/components/pms/project-list-view";
+import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
@@ -47,6 +48,8 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
     db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
   ]);
 
+  // Orca Bot 成员投影：仅对 Bot 所有者 / 被授权人追加可见成员与计数，其他人结果与今天完全一致
+  const memberSummaries = await loadProjectMemberSummaries(db, user, projects);
   const progress = (pid: string) => {
     const rows = taskCounts.filter((t) => t.projectId === pid);
     return {
@@ -74,7 +77,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
       endDate: p.endDate ? p.endDate.toISOString() : null,
       owner: p.owner,
       customer: p.customer,
-      members: p.members.map((m) => m.user),
+      members: memberSummaries.get(p.id)?.members ?? p.members.map((m) => m.user),
       done: pr.done,
       total: pr.total,
       pinned: user.railPins.includes(`project:${p.id}`),

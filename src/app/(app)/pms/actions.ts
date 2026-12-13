@@ -46,7 +46,11 @@ export async function updateProject(id: string, input: Partial<z.input<typeof pr
     const patch = pickProvided(data, input);
     const before = await db.project.findUnique({ where: { id } });
     if (!before) throw new Error("项目不存在");
-    if (patch.ownerId && patch.ownerId !== before.ownerId) await assertOwnerInScope(db, user, "pms", patch.ownerId);
+    if (patch.ownerId && patch.ownerId !== before.ownerId) {
+      await assertOwnerInScope(db, user, "pms", patch.ownerId);
+      const ownerTarget = await db.user.findUnique({ where: { id: patch.ownerId }, select: { isBot: true, active: true } });
+      if (!ownerTarget || !ownerTarget.active || ownerTarget.isBot) throw new Error("用户不存在或已停用");
+    }
     const start = patch.startDate !== undefined ? patch.startDate : before.startDate;
     const end = patch.endDate !== undefined ? patch.endDate : before.endDate;
     if (start && end && start > end) throw new Error("结束日期不能早于开始日期");
@@ -122,7 +126,7 @@ export async function addProjectMember(projectId: string, userId: string, role: 
     await assertManageProject(user, projectId);
     const r = parseInput(z.enum(ROLES, { error: "角色不正确" }), role);
     const target = await db.user.findUnique({ where: { id: userId } });
-    if (!target || !target.active) throw new Error("用户不存在或已停用");
+    if (!target || !target.active || target.isBot) throw new Error("用户不存在或已停用");
     const project = await db.project.findUniqueOrThrow({ where: { id: projectId } });
     await db.$transaction(async (tx) => {
       await tx.projectMember.upsert({

@@ -48,6 +48,7 @@ import { normalizeDecision } from "@/lib/orca/v3/decision";
 import { unlinkOrcaTaskLink } from "@/lib/orca/v3/task-links";
 import { bindLogicalProject, enqueueBotTopic } from "@/lib/orca/v3/write-actions";
 import { requestOrcaBotModelSwitch } from "@/lib/orca/bot-model";
+import { addProjectBotMember, removeProjectBotMember } from "@/lib/orca/project-bot-members";
 
 async function resolveOriginFromRequest(): Promise<string | null> {
   const h = await headers();
@@ -134,6 +135,22 @@ export async function setProjectBotAllowImAction(input: { projectId: string; bot
   return runAction("orca:admin", async (user) => {
     const res = await setProjectBotAllowIm(db, user, input);
     revalidateOrca(input.projectId);
+    return res;
+  });
+}
+
+export async function addProjectBotMemberAction(projectId: string, botId: string) {
+  return runAction("orca:view", async (user) => {
+    const res = await addProjectBotMember(db, user, { projectId, botId });
+    revalidateOrca(projectId);
+    return res;
+  });
+}
+
+export async function removeProjectBotMemberAction(projectId: string, botId: string) {
+  return runAction("orca:view", async (user) => {
+    const res = await removeProjectBotMember(db, user, { projectId, botId });
+    revalidateOrca(projectId);
     return res;
   });
 }

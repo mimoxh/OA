@@ -12,6 +12,10 @@ import { PROJECT_MEMBER_ROLE } from "@/lib/pms/utils";
 import type { UserOption } from "@/lib/crm/types";
 import { addProjectMember, removeProjectMember, updateProjectMember } from "@/app/(app)/pms/actions";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
+import { Bot } from "lucide-react";
+import { addProjectBotMemberAction, removeProjectBotMemberAction } from "@/app/(app)/orca/actions";
+import { BOT_ROLE_META } from "@/lib/orca/types";
+import type { ProjectBotCandidateDTO, ProjectBotMemberDTO } from "@/lib/orca/project-bot-members";
 
 export type MemberRow = {
   id: string;
@@ -28,16 +32,24 @@ export function Members({
   members,
   users,
   canManage,
+  botMembers = [],
+  botCandidates = [],
+  orcaEnabled = false,
 }: {
   projectId: string;
   ownerId: string;
   members: MemberRow[];
   users: UserOption[];
   canManage: boolean;
+  botMembers?: ProjectBotMemberDTO[];
+  botCandidates?: ProjectBotCandidateDTO[];
+  orcaEnabled?: boolean;
 }) {
   const { run, pending } = useAction();
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState("member");
+  const [botId, setBotId] = useState("");
+  const showBotBlock = orcaEnabled && (botMembers.length > 0 || (canManage && botCandidates.length > 0));
   const candidates = users.filter((u) => !members.some((m) => m.user.id === u.id));
   return (
     <div>
@@ -163,6 +175,97 @@ export function Members({
           ))}
         </TBody>
       </Table>
+      {showBotBlock && (
+        <div className="mt-6" data-orca-project-bot-members>
+          <div className="mb-2 flex items-center gap-2">
+            <Bot className="size-4 text-ink-3" />
+            <span className="text-sm font-medium text-ink">Orca Bot 成员</span>
+          </div>
+          {canManage && botCandidates.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-sidebar p-3" data-orca-project-bot-add>
+              <Select value={botId} onChange={(e) => setBotId(e.target.value)} className="h-7 w-64 text-[13px] max-md:h-9 max-md:min-w-0 max-md:flex-1" aria-label="选择要拉入的 Orca Bot">
+                <option value="">选择要拉入的 Orca Bot</option>
+                {botCandidates.map((b) => (
+                  <option key={b.botId} value={b.botId}>
+                    {`Orca · ${b.botName}（${BOT_ROLE_META[b.roleTag]?.label ?? b.roleTag}）${b.isOwner ? "" : " · 已获授权"}`}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!botId}
+                loading={pending}
+                onClick={() => run(() => addProjectBotMemberAction(projectId, botId), { success: "已拉入项目", onSuccess: () => setBotId("") })}
+              >
+                添加
+              </Button>
+            </div>
+          )}
+          <p className="mb-2 text-xs text-ink-3">仅你本人拥有或被授权的 Orca Bot 会显示在这里；其他成员看不到这些 Bot。</p>
+          <MobileList>
+            {botMembers.map((b) => (
+              <MobileCard
+                key={b.botId}
+                icon={<Avatar name={b.name} color={b.avatarColor} size={26} />}
+                title={
+                  <span className="inline-flex items-center gap-1.5">
+                    {b.name}
+                    <span className="shrink-0 rounded-[4px] border border-line px-1 py-px text-[10.5px] leading-[1.5] text-ink-3">Orca</span>
+                    {b.isPrimary && <span className="text-[10.5px] text-ink-3">主责</span>}
+                  </span>
+                }
+                subtitle={`${BOT_ROLE_META[b.roleTag]?.label ?? b.roleTag}${b.specialty ? ` · ${b.specialty}` : ""}`}
+                badge={
+                  canManage ? (
+                    <span data-orca-project-bot-row={b.botId}>
+                      <IconButton aria-label="移出 Orca Bot" onClick={() => run(() => removeProjectBotMemberAction(projectId, b.botId), { success: "已移出项目" })}>
+                        <Trash2 className="size-4" />
+                      </IconButton>
+                    </span>
+                  ) : undefined
+                }
+              />
+            ))}
+          </MobileList>
+          <Table className="max-md:hidden">
+            <THead>
+              <TR>
+                <TH>Bot</TH>
+                <TH>职责</TH>
+                <TH className="w-10" />
+              </TR>
+            </THead>
+            <TBody>
+              {botMembers.map((b) => (
+                <TR key={b.botId} data-orca-project-bot-row={b.botId}>
+                  <TD>
+                    <span className="flex items-center gap-2">
+                      <Avatar name={b.name} color={b.avatarColor} size={26} />
+                      <span>
+                        <span className="flex items-center gap-1.5 font-medium leading-tight">
+                          {b.name}
+                          <span className="shrink-0 rounded-[4px] border border-line px-1 py-px text-[10.5px] leading-[1.5] text-ink-3">Orca</span>
+                          {b.isPrimary && <span className="text-[10.5px] text-ink-3">主责</span>}
+                        </span>
+                        {b.specialty && <span className="block text-xs text-ink-3">{b.specialty}</span>}
+                      </span>
+                    </span>
+                  </TD>
+                  <TD className="text-ink-2">{BOT_ROLE_META[b.roleTag]?.label ?? b.roleTag}</TD>
+                  <TD>
+                    {canManage && (
+                      <IconButton aria-label="移出 Orca Bot" onClick={() => run(() => removeProjectBotMemberAction(projectId, b.botId), { success: "已移出项目" })}>
+                        <Trash2 className="size-3.5" />
+                      </IconButton>
+                    )}
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </div>
+      )}
     </div>
   );
 }

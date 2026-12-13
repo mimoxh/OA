@@ -12,6 +12,9 @@ import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
+import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
+import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
+import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live";
 import { toDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { hrefWith } from "@/components/crm/view-switch";
@@ -95,6 +98,12 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     db.conversation.findUnique({ where: { directKey: bizDirectKey("project", id) }, select: { id: true } }),
     orcaEnabled ? getProjectOrcaDispatchOptions(db, user, id) : Promise.resolve(null),
   ]);
+  const [projectBotMembers, projectBotCandidates, memberSummaries] = await Promise.all([
+    orcaEnabled ? listProjectBotMembers(db, user, id) : Promise.resolve([]),
+    orcaEnabled && canManage ? listProjectBotCandidates(db, user, id) : Promise.resolve([]),
+    loadProjectMemberSummaries(db, user, [project]),
+  ]);
+  const headerMembers = memberSummaries.get(id)?.members ?? project.members.map((m) => ({ name: m.user.name, avatarColor: m.user.avatarColor }));
   const commentCounts = await db.comment.groupBy({
     by: ["targetId"],
     where: { targetType: "task", targetId: { in: tasks.map((t) => t.id) } },
@@ -159,7 +168,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     endDate: project.endDate,
     budget: project.budget,
     visibility: project.visibility,
-    members: memberUsers,
+    members: headerMembers,
     total: top.length,
     done: top.filter((t) => t.status === "DONE").length,
     form: {
@@ -180,6 +189,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   return (
     <>
       <RegisterPageContext entityType="project" entityId={id} />
+      {orcaEnabled && <ProjectBotMembersLive projectId={id} />}
       <TopBar
         crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: `${project.icon} ${project.name}` }]}
         mobileTitle={`${project.icon} ${project.name}`}
@@ -390,6 +400,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             ownerId={project.ownerId}
             users={users}
             canManage={canManage}
+            botMembers={projectBotMembers}
+            botCandidates={projectBotCandidates}
+            orcaEnabled={orcaEnabled}
             members={[...project.members]
               .sort((a, b) => (a.role === "owner" ? -1 : b.role === "owner" ? 1 : 0))
               .map((m) => ({
