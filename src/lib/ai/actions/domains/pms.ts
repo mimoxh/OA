@@ -323,10 +323,11 @@ const createTask = defineWriteAction({
     const standalone = !project || isPersonalTodoProject(project);
     if (standalone) project = null;
     if (project) await requireEdit(ctx, { id: "", projectId: project.id, reporterId: "", assigneeId: null, parentId: null, project });
-    // 项目任务：负责人 / 协作人仅项目管理者可安排；非管理者未显式指定时默认不指派（显式指定在确认执行时会被服务端 403 拦截）
+    // 项目任务：负责人 / 协作人仅项目管理者可安排（普通成员可把负责人设为自己）；非管理者未显式指定时默认不指派
     const projectManager = project ? await canManageProject(ctx.user, project.id, ctx.client) : true;
-    if (project && !projectManager && (input.assignee?.trim() || (input.collaborators ?? []).length > 0)) {
-      throw new ToolDenied(input.assignee?.trim() ? "仅项目管理者可安排任务负责人" : "仅任务负责人或项目管理者可管理协作者");
+    if (project && !projectManager) {
+      if ((input.collaborators ?? []).length > 0) throw new ToolDenied("仅任务负责人或项目管理者可管理协作者");
+      if (input.assignee?.trim() && (await resolveUser(ctx, input.assignee, "负责人")).id !== user.id) throw new ToolDenied("仅项目管理者可安排任务负责人");
     }
     const toTask = async (t: { title: string; description?: string; priority?: (typeof PRIORITIES)[number]; dueDate?: string; startDate?: string; assignee?: string }): Promise<NewTask> => {
       const who = t.assignee ? await resolveUser(ctx, t.assignee, "负责人") : project && !projectManager ? { id: null, name: "未指派" } : { id: user.id, name: user.name };

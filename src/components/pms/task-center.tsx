@@ -221,7 +221,7 @@ export function NewTaskDialog({
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
-    const submitAssigneeId = assignLocked && !assigneeTouched ? null : form.assigneeId;
+    const submitAssigneeId = assignLocked ? (assigneeTouched && form.assigneeId === meId ? meId : null) : form.assigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
     const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot
@@ -321,6 +321,7 @@ export function NewTaskDialog({
             onStageInlineImage={stageInlineImage}
             disabled={busy}
             canAssign={!assignLocked}
+            selfId={meId}
             canManageCollaborators={!assignLocked}
           />
           <div className="mt-2.5 space-y-2.5">

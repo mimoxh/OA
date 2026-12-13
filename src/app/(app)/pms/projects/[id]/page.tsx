@@ -202,6 +202,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               types={project.taskTypes}
               orcaDispatchOptions={orcaDispatchOptions}
               canAssign={canManage}
+              currentUserId={user.id}
               trigger={
                 <Button variant="primary" size="sm" aria-label="新建任务">
                   <Plus className="size-3.5" />
@@ -248,6 +249,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 types={project.taskTypes}
                 orcaDispatchOptions={orcaDispatchOptions}
                 canAssign={canManage}
+                currentUserId={user.id}
                 trigger={
                   <Button variant="primary">
                     <Plus className="size-3.5" />

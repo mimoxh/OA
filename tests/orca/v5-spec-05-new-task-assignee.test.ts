@@ -81,7 +81,7 @@ describe("#5 普通成员新建任务", () => {
     assert.equal((await taskList(projectManager)).get(title), null);
   });
 
-  it("负责人设为自己：成功，负责人是自己", { todo: "#5 普通成员新建任务负责人" }, async () => {
+  it("负责人设为自己：成功，负责人是自己", async () => {
     const title = nextTitle("成员设自己");
     const res = await createTaskAs(memberA, project.id, { title, assigneeId: memberA.id });
     assert.ok(res.ok, res.ok ? "" : `${res.code ?? ""} ${res.error}`);

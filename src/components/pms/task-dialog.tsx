@@ -52,6 +52,7 @@ export function TaskDialog({
   defaultStatus = "TODO",
   orcaDispatchOptions: initialOrcaDispatchOptions = null,
   canAssign = true,
+  currentUserId,
   trigger,
 }: {
   projectId: string;
@@ -60,8 +61,10 @@ export function TaskDialog({
   types: { id: string; name: string }[];
   defaultStatus?: string;
   orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
-  /** 负责人指派权（项目任务仅项目管理者） */
+  /** 负责人指派权（项目任务仅项目管理者；普通成员新建时只能选自己或未指派） */
   canAssign?: boolean;
+  /** 当前用户：无指派权时负责人只提供「未指派 / 自己」 */
+  currentUserId?: string;
   trigger: ReactNode;
 }) {
   const router = useRouter();
@@ -76,6 +79,7 @@ export function TaskDialog({
   const inlineImagesRef = useRef<PendingInlineImage[]>([]);
   const { run, pending } = useAction();
   const busy = pending;
+  const selfOption = currentUserId ? members.find((u) => u.id === currentUserId) ?? null : null;
   const canAssignOrca = Boolean(
     orcaDispatchOptions?.enabled && orcaDispatchOptions.bound && orcaDispatchOptions.canDispatch && orcaDispatchOptions.bots.length > 0,
   );
@@ -221,10 +225,11 @@ export function TaskDialog({
               ))}
             </Select>
           </Field>
-          <Field label="负责人" hint={canAssign ? undefined : "仅项目管理者可安排负责人"}>
-            <Select value={form.assigneeId} onChange={set("assigneeId")} disabled={!canAssign} title={canAssign ? undefined : "仅项目管理者可安排负责人"} data-task-assignee-select>
+          <Field label="负责人" hint={canAssign ? undefined : "只能选自己或未指派，交给他人或 Bot 由项目管理者安排"}>
+            <Select value={form.assigneeId} onChange={set("assigneeId")} disabled={!canAssign && !selfOption} data-task-assignee-select>
               <option value="">未指派</option>
-              {canAssignOrca && orcaDispatchOptions && (
+              {!canAssign && selfOption && <option value={selfOption.id}>{selfOption.name}（我）</option>}
+              {canAssign && canAssignOrca && orcaDispatchOptions && (
                 <optgroup label="Orca 专职研发团队">
                   {orcaDispatchOptions.bots.map((b) => (
                     <option key={b.id} value={b.virtualUserId}>
@@ -234,16 +239,18 @@ export function TaskDialog({
                   ))}
                 </optgroup>
               )}
-              <optgroup label="项目成员">
-                {members.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </optgroup>
+              {canAssign && (
+                <optgroup label="项目成员">
+                  {members.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </Select>
           </Field>
-          {canAssignOrca && findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null) && (
+          {canAssign && canAssignOrca && findOrcaBotByVirtualUserId(orcaDispatchOptions, form.assigneeId || null) && (
             <div className="col-span-3 max-md:col-span-2">
               <TaskOrcaConfigBar
                 options={orcaDispatchOptions}

@@ -94,10 +94,11 @@ describe("创建任务：负责人指派", () => {
     assert.equal(rows[0].userId, ids.member);
   });
 
-  it("普通成员创建项目任务携带负责人（自己）→ 403 + denied 审计", async () => {
+  it("普通成员创建项目任务把负责人设为自己 → 成功（v5 #5：负责人只能是自己或留空）", async () => {
     const member = await actor("member");
-    await expectForbidden(() => txCreate(member, ids.project, { title: "越权自指派", assigneeId: ids.member }), "仅项目管理者可安排任务负责人");
-    assert.ok((await deniedAudits(ids.project)).length >= 2);
+    const t = await txCreate(member, ids.project, { title: "成员自指派", assigneeId: ids.member });
+    assert.equal(t.assigneeId, ids.member);
+    await db.task.delete({ where: { id: t.id } });
   });
 
   it("普通成员创建项目任务不携带负责人 → 成功且未指派", async () => {
@@ -256,7 +257,7 @@ describe("Base 行写路径（/api/base/pms/task）", () => {
 });
 
 describe("QA round 1：Base 行写越权审计（PmsForbiddenError 不被吞）", () => {
-  it("createRow 指派负责人、updateRow 改负责人/协作者、Base 移入项目 → 各 403 且恰好新增一条 denied 审计", async () => {
+  it("createRow 指派他人为负责人、updateRow 改负责人/协作者、Base 移入项目 → 各 403 且恰好新增一条 denied 审计", async () => {
     const member = await actor("member");
     const ctx = { client: db, user: member };
     const base = await import("@/lib/base/server/service");
@@ -266,7 +267,7 @@ describe("QA round 1：Base 行写越权审计（PmsForbiddenError 不被吞）"
     await assert.rejects(
       base.createRow(ctx, "pms", "task", {
         title: "Base 越权负责人",
-        properties: { sys_assignee: ids.member },
+        properties: { sys_assignee: ids.owner },
         relations: { sys_project: [ids.project] },
       }),
       (e: unknown) => e instanceof PmsForbiddenError && e.message === "仅项目管理者可安排任务负责人",

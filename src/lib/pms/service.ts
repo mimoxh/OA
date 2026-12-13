@@ -252,12 +252,12 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
   await assertNoInvisibleTaskPeople(client, user, [data.assigneeId, ...(input.collaboratorIds ?? [])], pid ?? "standalone");
   if (pid) {
     await assertEditTasks(user, pid, client);
-    // 项目任务：负责人 / 协作者指派仅项目管理者（创建时无负责人概念，非管理者一律不得携带）
+    // 项目任务：负责人 / 协作者指派仅项目管理者；普通成员新建任务时负责人只能是自己或留空
     if (!(await canAssignTaskAssignee(user, pid, client))) {
-      if (data.assigneeId) {
+      if (data.assigneeId && data.assigneeId !== user.id) {
         throw new PmsForbiddenError("仅项目管理者可安排任务负责人", {
           entityId: pid,
-          detail: `越权拦截：非项目管理者尝试在创建任务时指派负责人（projectId: ${pid}）`,
+          detail: `越权拦截：非项目管理者尝试在创建任务时指派他人为负责人（projectId: ${pid}）`,
         });
       }
       if ((input.collaboratorIds ?? []).length > 0) {

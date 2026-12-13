@@ -239,7 +239,7 @@ function QuickTaskDialog({
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
-    const submitAssigneeId = assignLocked && !assigneeTouched ? null : effectiveAssigneeId;
+    const submitAssigneeId = assignLocked ? (assigneeTouched && effectiveAssigneeId === me.id ? me.id : null) : effectiveAssigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
     // 本地附件与内联图片先暂存为本人令牌（任一失败即中止，不创建任务），云文档 / 聊天文件仍按 id 传；
@@ -341,6 +341,7 @@ function QuickTaskDialog({
             onStageInlineImage={stageInlineImage}
             disabled={busy}
             canAssign={!assignLocked}
+            selfId={me.id}
             canManageCollaborators={!assignLocked}
           />
           <div className="mt-2.5 space-y-2.5">
