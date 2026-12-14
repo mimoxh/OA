@@ -87,7 +87,7 @@ describe("#13 前置（现状）", () => {
 });
 
 describe("#13 所有者在 Orca 原生群聊里收发", () => {
-  it("@Bot 发消息：假 Bridge 领取到发往该 Bot 的指令，推送只给所有者", { todo: "#13 原生群聊双向收发" }, async () => {
+  it("@Bot 发消息：假 Bridge 领取到发往该 Bot 的指令，推送只给所有者", async () => {
     const groupId = await ownerGroupId();
     const bot = node.bots.mimo;
     rt.drain();
@@ -100,7 +100,7 @@ describe("#13 所有者在 Orca 原生群聊里收发", () => {
     for (const id of recipientsOf(rt.drain())) assert.equal(id, owner.id, "推送只给所有者");
   });
 
-  it("Bridge 同步回的群消息出现在 OA 群聊里，推送只给所有者", { todo: "#13 原生群聊双向收发" }, async () => {
+  it("Bridge 同步回的群消息出现在 OA 群聊里，推送只给所有者", async () => {
     const groupId = await ownerGroupId();
     rt.drain();
     await resync((payload) => {
@@ -115,7 +115,7 @@ describe("#13 所有者在 Orca 原生群聊里收发", () => {
     for (const id of recipientsOf(rt.drain())) assert.equal(id, owner.id, "推送只给所有者");
   });
 
-  it("#任务 引用随指令下发：领取到的指令带上该任务", { todo: "#13 原生群聊双向收发" }, async () => {
+  it("#任务 引用随指令下发：领取到的指令带上该任务", async () => {
     const groupId = await ownerGroupId();
     const bot = node.bots.mimo;
     const sent = await sendImMessage(owner, groupId, messageDoc(`请处理 #${taskCode}`, [{ id: bot.virtualUserId, label: bot.name }]));
@@ -125,7 +125,7 @@ describe("#13 所有者在 Orca 原生群聊里收发", () => {
     assert.ok(Array.isArray(cmd.payload.taskIds) && (cmd.payload.taskIds as string[]).includes(taskId), "指令载荷带上被引用任务的 id");
   });
 
-  it("拍板卡回写：群会话上的待拍板事项出现在 OA 群聊里", { todo: "#13 原生群聊双向收发" }, async () => {
+  it("拍板卡回写：群会话上的待拍板事项出现在 OA 群聊里", async () => {
     const groupId = await ownerGroupId();
     await resync((payload) => {
       const mimo = payload.bots.find((b) => b.orcaBotId === node.bots.mimo.orcaBotId)!;
@@ -137,7 +137,7 @@ describe("#13 所有者在 Orca 原生群聊里收发", () => {
 });
 
 describe("#13 非所有者", () => {
-  it("被授权人、普通成员、超管调用发送接口被拒绝：零写入（所有者视角消息不变）、零推送", { todo: "#13 原生群聊双向收发" }, async () => {
+  it("被授权人、普通成员、超管调用发送接口被拒绝：零写入（所有者视角消息不变）、零推送", async () => {
     const groupId = await ownerGroupId();
     const before = (await messagesOf(owner, groupId)).body.messages.length;
     rt.drain();

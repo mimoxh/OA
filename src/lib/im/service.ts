@@ -10,7 +10,7 @@ import { conversationUserIds, toMessageDTO, userLiteSelect } from "./queries";
 import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
-import { assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
+import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
 import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
@@ -432,7 +432,7 @@ export async function sendTextMessage(
     if (await orcaDirectPeer(client, input.conversationId, input.senderId)) throw new Error("请在 Orca 话题中发送消息");
     await assertDirectBotUsable(client, input.conversationId, input.senderId);
   }
-  if (await orcaNativeGroupOf(client, input.conversationId)) throw new Error("Orca 原生群组目前只读同步");
+  const nativeGroup = await orcaNativeGroupOf(client, input.conversationId);
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
     if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
@@ -441,6 +441,8 @@ export async function sendTextMessage(
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
   }
   const parsed = parseMessageContent(input.content);
+  // v5 #13 Orca 原生群聊：消息经 Bridge 投递给被 @ 的成员 Bot（after 回调入队），不 @ 任何成员 Bot 的消息到不了 Orca
+  if (nativeGroup) await assertNativeGroupMessageTargets(client, input.conversationId, parsed.mentions);
   // AI Studio 话题：首条消息作为话题标题（侧栏历史列表展示）
   if (conv.studio && !conv.name && parsed.text.trim()) {
     await client.conversation.update({ where: { id: input.conversationId }, data: { name: studioSessionTitle(parsed.text) } });

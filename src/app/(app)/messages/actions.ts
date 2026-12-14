@@ -34,6 +34,7 @@ import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { dispatchProjectGroupOrcaMentions } from "@/lib/orca/session-chat";
+import { dispatchNativeGroupMessage } from "@/lib/orca/native-group-messaging";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
   resetConversationRunConfig,
@@ -59,6 +60,8 @@ function scheduleAiReplies(messageId: string, created: boolean) {
 function scheduleOrcaMentions(messageId: string, created: boolean) {
   if (!created) return;
   after(() => dispatchProjectGroupOrcaMentions(db, messageId).then(() => undefined));
+  // v5 #13：Orca 原生群聊里 @ 成员 Bot 的消息投递进它的 Orca 群会话
+  after(() => dispatchNativeGroupMessage(db, messageId).then(() => undefined));
 }
 
 export async function openDirect(userId: string) {

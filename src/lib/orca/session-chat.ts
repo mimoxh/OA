@@ -67,6 +67,7 @@ import {
   type OrcaBoundProjectQuickOption,
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
+import { clearNativeGroupBotStatus, mirrorOrcaNativeGroups, NATIVE_GROUP_COMMAND_MODE } from "./native-group-messaging";
 import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, mergeBotActiveItem } from "./v3/bot-item-store";
 export { loadBotItemReplyStates };
 import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
@@ -1465,6 +1466,12 @@ export async function handleSessionOrItemCommandComplete(
       const s = await client.orcaSession.findUnique({ where: { id: syncedSessionId }, select: { sharedProjectId: true, state: true } });
       await publishSessionUpdated(client, syncedSessionId, s?.state ?? "waiting", s?.sharedProjectId ?? null);
     }
+
+    // v5 #13 Orca 原生群聊：清除所有者端的思考气泡，把群会话上的新回复回写进群聊
+    if (payload.mode === NATIVE_GROUP_COMMAND_MODE) {
+      clearNativeGroupBotStatus(payload);
+      if (syncedSessionId) await mirrorOrcaNativeGroups(client, { sessionIds: [syncedSessionId] });
+    }
   }
 }
 
@@ -1538,4 +1545,5 @@ export async function handleSessionOrItemCommandFail(
     // 在日志中保留脱敏错误，不向群聊刷屏
     void cleanErr;
   }
+  if (cmd.commandType === "session.send_message") clearNativeGroupBotStatus(payload);
 }

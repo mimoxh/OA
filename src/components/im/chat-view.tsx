@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
+  AtSign,
   BellOff,
   BellRing,
   Check,
@@ -413,9 +414,9 @@ export function ChatView({
           focusSeq={focusSeq}
           onClearFocusSeq={clearFocusSeq}
         />
-        {conv.type === "BOT" || conv.orcaGroup ? (
+        {conv.type === "BOT" ? (
           <div className="shrink-0 border-t border-line bg-sidebar px-4 py-3 text-center text-[13px] text-ink-3">
-            {conv.orcaGroup ? "Orca 原生群组目前只读同步" : "机器人会话不支持回复"}
+            机器人会话不支持回复
           </div>
         ) : (
           <Composer
@@ -426,7 +427,12 @@ export function ChatView({
             extraMentionItems={extraMentionItems}
             commands={conv.type === "DIRECT" && liveAiBots.length > 0 ? AI_CHAT_COMMANDS : undefined}
             topBar={
-              (runConfig && runBots.length > 0) || liveAiBots.length > 0 ? (
+              conv.orcaGroup ? (
+                <span className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-ink-3" data-orca-group-hint>
+                  <AtSign className="size-3.5 shrink-0" />
+                  <span className="truncate">@ 群里的 Bot 发送，消息会进入它在 Orca 群组里的会话；输入 # 任务编号可一并带上任务</span>
+                </span>
+              ) : (runConfig && runBots.length > 0) || liveAiBots.length > 0 ? (
                 <>
                   {liveAiBots.length > 0 && <AiChatToolbar key={`ai-${convId}`} conversationId={convId} bots={liveAiBots} />}
                   {liveAiBots.length > 0 && runConfig && runBots.length > 0 && <span className="mx-1 h-4 w-px shrink-0 bg-line" />}

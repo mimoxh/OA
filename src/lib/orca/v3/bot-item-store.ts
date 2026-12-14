@@ -71,7 +71,13 @@ export async function applyBotItemSnapshot(client: DbClient, botRowId: string, r
     orcaUpdatedAt: dt(item.updatedAt),
     closedAt: dt(item.closedAt),
   };
-  if (existing && existing.version === item.version) return { id: existing.id, changed: false };
+  if (existing && existing.version === item.version) {
+    // 事项挂到哪个会话（如 Orca 原生群会话）可以不升版本就变化：只同步这一对字段，其余仍按版本不动
+    if (existing.chatOrcaId !== itemData.chatOrcaId || existing.chatTitle !== itemData.chatTitle) {
+      await client.orcaBotItem.update({ where: { id: existing.id }, data: { chatOrcaId: itemData.chatOrcaId, chatTitle: itemData.chatTitle } });
+    }
+    return { id: existing.id, changed: false };
+  }
   const row = existing
     ? await client.orcaBotItem.update({ where: { id: existing.id }, data: itemData })
     : await client.orcaBotItem.create({ data: itemData });

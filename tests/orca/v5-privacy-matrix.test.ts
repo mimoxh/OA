@@ -21,6 +21,7 @@ import {
   grantAs,
   homeSessionId,
   listGrants,
+  messageDoc,
   messagesOf,
   mustCreateTask,
   postGrant,
@@ -29,6 +30,7 @@ import {
   registerOwnerNode,
   seedProject,
   seedProjectBinding,
+  sendImMessage,
   sessionOf,
   V5_ROLE_LABEL,
   V5_ROLES,
@@ -599,6 +601,28 @@ describe("#12 隐私矩阵 · Orca 原生群聊（会话列表、会话详情、
       const chats = await botChats(cast[role], groupNode.bots.mimo.id);
       if (role === "useGrantee" || role === "manageGrantee") assert.equal(chats.status, 200, chats.text);
       else assert.equal(chats.status, 404, chats.text);
+    });
+  }
+
+  // #13：在原生群聊里 @ 成员 Bot 发消息（真实 sendMessage 动作）
+  for (const role of V5_ROLES) {
+    it(`#13 ${label(role)}：${role === "owner" ? "发送成功，推送只给所有者" : "发送被拒绝，零写入、零推送"}`, async () => {
+      const bot = groupNode.bots.mimo;
+      const text = `#13 矩阵群消息-${role}`;
+      const before = (await messagesOf(cast.owner, groupId)).body.messages.length;
+      rt.drain();
+      const sent = await sendImMessage(cast[role], groupId, messageDoc(text, [{ id: bot.virtualUserId, label: bot.name }]));
+      await rt.settle();
+      const recipients = recipientsOf(rt.drain());
+      if (role === "owner") {
+        assert.ok(sent.ok, sent.ok ? "" : sent.error);
+        assert.ok((await messagesOf(cast.owner, groupId)).body.messages.some((m) => m.text.includes(text)));
+        for (const id of recipients) assert.equal(id, cast.owner.id, "推送只给所有者");
+        return;
+      }
+      assert.equal(sent.ok, false, `${label(role)} 应被拒绝`);
+      assert.equal((await messagesOf(cast.owner, groupId)).body.messages.length, before, "所有者视角零写入");
+      assert.equal(recipients.size, 0, "零推送");
     });
   }
 });

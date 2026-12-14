@@ -111,6 +111,20 @@ export async function orcaNativeGroupOf(client: DbClient, conversationId: string
   return client.orcaNativeGroup.findUnique({ where: { conversationId }, select: { id: true, ownerUserId: true } });
 }
 
+/**
+ * v5 #13 发送前校验（IM 发送事务内）：原生群聊里的消息必须 @ 至少一个成员 Bot，否则到不了 Orca —— 直接拒绝，不落库。
+ * 只在 viewer 已通过中央门控（群组所有者）之后调用。
+ */
+export async function assertNativeGroupMessageTargets(client: DbClient, conversationId: string, mentionIds: readonly string[]): Promise<void> {
+  const group = await client.orcaNativeGroup.findUnique({
+    where: { conversationId },
+    select: { members: { select: { bot: { select: { virtualUser: { select: { userId: true } } } } } } },
+  });
+  if (!group) return;
+  const memberUserIds = new Set(group.members.map((m) => m.bot.virtualUser?.userId).filter((x): x is string => !!x));
+  if (!mentionIds.some((id) => memberUserIds.has(id))) throw new Error("请 @ 群里的 Bot，消息会发到它在 Orca 群组里的会话");
+}
+
 /** Orca 原生群聊的名称与成员由 Orca 同步：OA 里不能改名、加减成员、转让或退出 */
 export async function assertNotOrcaNativeGroup(client: DbClient, conversationId: string): Promise<void> {
   if (await orcaNativeGroupOf(client, conversationId)) throw new Error("Orca 原生群聊的名称与成员由 Orca 同步，不能在 OA 中修改");
