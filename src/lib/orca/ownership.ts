@@ -53,6 +53,11 @@ export async function resolveOrcaScope(client: DbClient, user: { id: string }): 
 /** 兼容别名：解析所有权范围 */
 export const loadOwnershipScope = resolveOrcaScope;
 
+/** v5 #12：Orca 原生群组的群会话（chatKind = "group"）；其实时更新只推给 Bot 所有者（原生群聊只有所有者可见） */
+export function isOrcaGroupSession(s: { chatKind?: string | null }): boolean {
+  return s.chatKind === "group";
+}
+
 /** 私有会话可见性：host 所有权只覆盖无 Bot 会话；Bot 会话只跟随 Bot 访问权。 */
 export function privateSessionOr(scope: OrcaScope): Prisma.OrcaSessionWhereInput[] {
   const out: Prisma.OrcaSessionWhereInput[] = [];
@@ -186,6 +191,14 @@ export async function canUseOrcaVirtualUser(client: DbClient, viewer: { id: stri
   const resolved = await resolveOrcaBotForVirtualUser(client, virtualUserId);
   if (!resolved) return false;
   return hasOrcaBotCapability(client, viewer, resolved.botId, "use");
+}
+
+/**
+ * v5 #12 Orca 原生群聊的唯一可见性判定：严格仅所有者本人（插件开关由调用方检查）。
+ * 被授权人（即便对成员 Bot 有 use / manage）、超管、群主之外的任何人一律不可见，强行插入的成员行也不构成访问权。
+ */
+export function canAccessOrcaNativeGroup(group: { ownerUserId: string } | null | undefined, user: { id: string }): boolean {
+  return !!group && group.ownerUserId === user.id;
 }
 
 /** Bot 的有效所有者：ownerUserId 优先；为空（历史数据未回填）时回退所在节点接入人 */

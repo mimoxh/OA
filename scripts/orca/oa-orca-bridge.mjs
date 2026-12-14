@@ -2357,6 +2357,28 @@ function folderWorkspaceKeysByName(worktrees) {
   return map;
 }
 
+/**
+ * v5 #12 Orca 原生群组元数据：从已采集（已脱敏）的群成员 Bot 会话归并。
+ * 去重键：群工作区 key（ws:<workspaceKey>），没有工作区 key 时按群名（name:<群名>）；
+ * 同一群组被多个成员 Bot 上报时只出现一次，members 列出每个成员 Bot 及其群会话。只含 id 与名称，不含正文、路径或账号。
+ */
+export function deriveV3Groups(sessions) {
+  const groups = new Map();
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    if (!s || s.chatKind !== "group" || !s.orcaBotId || !s.orcaSessionId) continue;
+    const name = cleanV3Text(s.groupName, 160);
+    const workspaceKey = typeof s.workspaceKey === "string" && s.workspaceKey ? s.workspaceKey : null;
+    if (!name && !workspaceKey) continue;
+    const groupKey = workspaceKey ? `ws:${workspaceKey}` : `name:${name}`;
+    const entry = groups.get(groupKey) || { groupKey, workspaceKey, name: name || workspaceKey, members: [] };
+    if (!entry.members.some((m) => m.orcaSessionId === s.orcaSessionId)) {
+      entry.members.push({ orcaBotId: String(s.orcaBotId), orcaSessionId: String(s.orcaSessionId) });
+    }
+    groups.set(groupKey, entry);
+  }
+  return [...groups.values()].slice(0, 200).map((g) => ({ ...g, members: g.members.slice(0, 100) }));
+}
+
 function isExistingDir(dir) {
   try {
     return fs.statSync(dir).isDirectory();
@@ -3309,6 +3331,7 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
     ...(sections.runs !== undefined ? { runs: sections.runs } : {}),
     ...(sections.workers !== undefined ? { workers: sections.workers } : {}),
     ...(sections.sessions !== undefined ? { sessions: sections.sessions } : {}),
+    ...(sections.sessions !== undefined ? { groups: sections.groups ?? deriveV3Groups(sections.sessions) } : {}),
     ...(sections.usage !== undefined ? { usage: sections.usage } : {}),
     ...(sections.ports !== undefined ? { ports: sections.ports } : {}),
     ...(sections.complete !== undefined ? { complete: sections.complete } : {}),

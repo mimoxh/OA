@@ -18,7 +18,7 @@ export function applicantResultCheck({ sql, applicantId, approverId, instanceId,
   return { ok: match.length === 1, rows, match, want, msg: `exactly one new result notification for the applicant matching ${JSON.stringify(want)} (new: ${rows.length}, matching: ${match.length})` };
 }
 
-export default async function ({ page, actor, login, sql, save, fact, assert }) {
+export default async function journey({ page, actor, login, sql, save, fact, assert }) {
   const users = Object.fromEntries(sql(`SELECT email, id, name FROM "User" WHERE email IN ('dev@demo.com','pm@demo.com')`).map((u) => [u.email, u]));
   const dev = users["dev@demo.com"];
   const pm = users["pm@demo.com"];

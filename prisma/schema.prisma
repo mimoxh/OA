@@ -1394,6 +1394,8 @@ model Conversation {
   aiActionPlans    AiActionPlan[]
   aiMcpGrants      AiMcpGrant[]
   orcaImThreads    OrcaImThreadBinding[]
+  // v5 #12：由 Orca 原生群组去重而来的 OA 群聊（仅所有者可见）
+  orcaNativeGroup  OrcaNativeGroup?
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -2407,6 +2409,7 @@ model OrcaBot {
   imThreads       OrcaImThreadBinding[]
   items           OrcaBotItem[]
   taskLinks       OrcaTaskLink[]
+  nativeGroupMembers OrcaNativeGroupMember[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -2456,6 +2459,7 @@ model OrcaSession {
   sourceTaskRuns  TaskOrcaRun[]      @relation("TaskOrcaSourceSession")
   imThreads       OrcaImThreadBinding[]
   taskLinks       OrcaTaskLink[]
+  nativeGroupMembers OrcaNativeGroupMember[]
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 
@@ -3067,4 +3071,39 @@ model OrcaTaskLink {
   @@index([sessionId])
   @@index([botId, botItemUid])
   @@index([projectId])
+}
+
+// v5 #12：Orca 原生群组 → OA 群聊（按「所有者 + 群工作区 key，缺省群名」去重；会话只有所有者一个真人成员，Bot 以虚拟用户入群）
+model OrcaNativeGroup {
+  id             String                  @id @default(cuid())
+  ownerUserId    String
+  // ws:<群工作区 key> | name:<群名>
+  groupKey       String
+  name           String
+  conversationId String                  @unique
+  conversation   Conversation            @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  members        OrcaNativeGroupMember[]
+  lastSyncedAt   DateTime                @default(now())
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@unique([ownerUserId, groupKey])
+  @@index([ownerUserId])
+}
+
+// 原生群组成员：成员 Bot 与它在该群组里的群会话（bot-group-member-*），OA 群聊里 @Bot 的消息经此会话投递
+model OrcaNativeGroupMember {
+  id        String          @id @default(cuid())
+  groupId   String
+  group     OrcaNativeGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  botId     String
+  bot       OrcaBot         @relation(fields: [botId], references: [id], onDelete: Cascade)
+  sessionId String
+  session   OrcaSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@unique([groupId, sessionId])
+  @@index([botId])
+  @@index([sessionId])
 }

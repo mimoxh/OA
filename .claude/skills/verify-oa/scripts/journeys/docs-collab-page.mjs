@@ -4,7 +4,7 @@
 // live co-viewing, and persistence (Document.text / ydoc) without anyone pressing save.
 import { setTimeout as sleep } from "node:timers/promises";
 
-export default async function ({ page, actor, login, sql, save, fact, assert, ports }) {
+export default async function journey({ page, actor, login, sql, save, fact, assert, ports }) {
   const space = sql(`SELECT id FROM "Space" WHERE name='公司知识库'`)[0];
   assert(space, "seed has the 公司知识库 space");
   const title = `verify-oa 文档 ${new Date().toISOString().slice(0, 19)}`;

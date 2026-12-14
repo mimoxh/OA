@@ -188,7 +188,8 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
         void setPrefs({ hidden: true });
         if (active) router.push("/messages");
       },
-      onLeaveGroup: conv.type === "GROUP" ? () => setConfirmLeave(true) : undefined,
+      // Orca 原生群聊的成员由 Orca 同步，不能在 OA 里退出（可以隐藏）
+      onLeaveGroup: conv.type === "GROUP" && !conv.orcaGroup ? () => setConfirmLeave(true) : undefined,
     });
 
   const sheetData = sheetOpen ? toSheetActions(buildMenu(), () => setSheetOpen(false)) : null;
@@ -219,9 +220,9 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                     {BIZ_META[conv.bizType].tag}
                   </span>
                 )}
-                {conv.orca && (
+                {(conv.orca || conv.orcaGroup) && (
                   <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3" data-conv-orca-tag>
-                    Orca
+                    {conv.orcaGroup ? "Orca 群组" : "Orca"}
                   </span>
                 )}
                 {conv.orca && conv.orca.pendingDecisionCount > 0 && (

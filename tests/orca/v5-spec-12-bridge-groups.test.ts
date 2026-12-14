@@ -194,7 +194,7 @@ describe("#12 Bridge 脚本采集 Orca 原生群组（真跑脚本 + 假 orca）
     for (const leak of ["secret-owner", dir, SECRET_TOKEN, SECRET_KEY, SECRET_EMAIL]) assert.ok(!json.includes(leak), `载荷不应出现「${leak}」`);
   });
 
-  it("载荷带群组元数据 groups：同一 Orca 群组只出现一次，含群工作区 key、全部成员 Bot 与群会话", { todo: "#12 采集 Orca 原生群组" }, () => {
+  it("载荷带群组元数据 groups：同一 Orca 群组只出现一次，含群工作区 key、全部成员 Bot 与群会话", () => {
     const groups = (payload as { groups?: unknown }).groups;
     assert.ok(Array.isArray(groups), "载荷应有 groups 段");
     const entries = groups.filter((g) => JSON.stringify(g).includes(GROUP_NAME));

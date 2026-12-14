@@ -74,16 +74,16 @@ describe("#12 前置（现状）", () => {
 });
 
 describe("#12 去重为一个 OA 群聊，仅所有者可见", () => {
-  it("4 个 Bot 同属「开发组」：所有者的会话列表里只有一个名为「开发组」的 OA 群聊", { todo: "#12 Orca 原生群组去重" }, async () => {
+  it("4 个 Bot 同属「开发组」：所有者的会话列表里只有一个名为「开发组」的 OA 群聊", async () => {
     assert.equal((await ownerGroups(GROUP_NAME)).length, 1);
   });
 
-  it("没有群工作区 key 时按群名去重：「测试组」也只出现一个 OA 群聊", { todo: "#12 Orca 原生群组去重" }, async () => {
+  it("没有群工作区 key 时按群名去重：「测试组」也只出现一个 OA 群聊", async () => {
     assert.ok(namedNode);
     assert.equal((await ownerGroups(NAMED_GROUP)).length, 1);
   });
 
-  it("被授权人、超管、普通成员直取该群聊被拒（403 / 404）", { todo: "#12 Orca 原生群组去重" }, async () => {
+  it("被授权人、超管、普通成员直取该群聊被拒（403 / 404）", async () => {
     const [group] = await ownerGroups(GROUP_NAME);
     assert.ok(group, "所有者应有该 OA 群聊");
     assert.equal((await conversationOf(owner, group.id)).status, 200);

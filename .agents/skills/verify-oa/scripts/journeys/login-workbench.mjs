@@ -19,7 +19,7 @@ export function workbenchAppsCheck(found) {
   return { ok, missing, modules, msg: `「工作空间应用」 links ${modules.length} distinct modules (${modules.join(", ")})${missing.length ? `; missing ${missing.join(", ")}` : ""}` };
 }
 
-export default async function ({ page, sql, save, fact, assert }) {
+export default async function journey({ page, sql, save, fact, assert }) {
   // anonymous deep link → login with next=
   await page.goto("/oa/approvals");
   const bounced = await page.url();

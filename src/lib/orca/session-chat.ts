@@ -54,7 +54,7 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { loadOwnershipScope, assertOrcaBotCapability, assertOrcaItemBotAccess, hasOrcaBotCapability, canSeePrivateSession, orcaBotsAudienceIds } from "./ownership";
+import { loadOwnershipScope, assertOrcaBotCapability, assertOrcaItemBotAccess, hasOrcaBotCapability, canSeePrivateSession, isOrcaGroupSession, orcaBotsAudienceIds } from "./ownership";
 import { clampRedactedBotIdentityText, loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
@@ -104,12 +104,13 @@ export async function orcaSessionAudienceIds(
 ): Promise<string[]> {
   const session = await client.orcaSession.findUnique({
     where: { id: input.sessionId },
-    select: { botId: true, sharedProjectId: true, host: { select: { node: { select: { createdById: true } } } } },
+    select: { botId: true, chatKind: true, sharedProjectId: true, host: { select: { node: { select: { createdById: true } } } } },
   });
   const candidates = new Set<string>();
   if (session?.host.node.createdById && !session.botId) candidates.add(session.host.node.createdById);
   const botIds = [...new Set([session?.botId, input.botId].filter((x): x is string => !!x))];
-  for (const id of await orcaBotsAudienceIds(client, botIds, "view")) candidates.add(id);
+  // v5 #12：群会话属于群组所有者的私有群聊，只推给 Bot 所有者（grant 能力仅所有者持有）
+  for (const id of await orcaBotsAudienceIds(client, botIds, session && isOrcaGroupSession(session) ? "grant" : "view")) candidates.add(id);
   const sharedProjectId = session ? session.sharedProjectId : input.sharedProjectId ?? null;
   if (sharedProjectId) {
     const members = await client.projectMember.findMany({ where: { projectId: sharedProjectId }, select: { userId: true } });

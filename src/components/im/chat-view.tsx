@@ -413,9 +413,9 @@ export function ChatView({
           focusSeq={focusSeq}
           onClearFocusSeq={clearFocusSeq}
         />
-        {conv.type === "BOT" ? (
+        {conv.type === "BOT" || conv.orcaGroup ? (
           <div className="shrink-0 border-t border-line bg-sidebar px-4 py-3 text-center text-[13px] text-ink-3">
-            机器人会话不支持回复
+            {conv.orcaGroup ? "Orca 原生群组目前只读同步" : "机器人会话不支持回复"}
           </div>
         ) : (
           <Composer
@@ -496,7 +496,9 @@ function GroupSettings({
   const [addIds, setAddIds] = useState<string[]>([]);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
-  const myRole = members?.find((m) => m.id === me.id)?.role ?? conv.role;
+  // Orca 原生群聊：名称与成员由 Orca 同步，OA 里只读（不改名、不加减成员、不转让、不退出）
+  const readOnly = !!conv.orcaGroup;
+  const myRole = readOnly ? "MEMBER" : (members?.find((m) => m.id === me.id)?.role ?? conv.role);
   const memberIds = useMemo(() => (members ?? []).map((m) => m.id), [members]);
 
   const submitRename = () => {
@@ -524,7 +526,7 @@ function GroupSettings({
         {/* 群名称 */}
         <div className="mb-1 flex items-center justify-between">
           <span className="text-xs font-medium text-ink-3">群名称</span>
-          {!renaming && (
+          {!renaming && !readOnly && (
             <button onClick={() => { setName(conv.name); setRenaming(true); }} className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink" aria-label="重命名">
               <Pencil className="size-3.5" />
             </button>
@@ -565,7 +567,12 @@ function GroupSettings({
             </div>
           </div>
         )}
-        {!adding && (
+        {readOnly && (
+          <p className="mb-2 px-1.5 text-xs leading-5 text-ink-3" data-orca-group-note>
+            这是从 Orca 同步的原生群组，只有你能看到。名称与成员 Bot 以 Orca 为准。
+          </p>
+        )}
+        {!adding && !readOnly && (
           <button
             onClick={() => setAdding(true)}
             className="mb-2 flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-[13px] text-ink-2 hover:bg-hover"
@@ -630,6 +637,7 @@ function GroupSettings({
           })}
         </div>
       </div>
+      {!readOnly && (
       <div className="shrink-0 border-t border-line p-3">
         <button
           onClick={() => setConfirmLeave(true)}
@@ -639,6 +647,7 @@ function GroupSettings({
           退出群聊
         </button>
       </div>
+      )}
       <Dialog open={confirmLeave} onOpenChange={setConfirmLeave}>
         <DialogContent
           title="退出群聊"

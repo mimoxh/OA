@@ -12,6 +12,8 @@ import {
   botChats,
   botMarkers,
   callRoute,
+  conversationOf,
+  conversationsOf,
   createUser,
   deleteGrant,
   enableOrcaAndPms,
@@ -19,6 +21,7 @@ import {
   grantAs,
   homeSessionId,
   listGrants,
+  messagesOf,
   mustCreateTask,
   postGrant,
   RealtimeCapture,
@@ -550,4 +553,52 @@ describe("#2 实时推送出口：Bot 相关推送只投给所有者与有权的
     assert.ok(recipientsOf(pmsItems).has(cast.member.id), "普通任务事件照常推给项目成员");
     for (const id of unauthorized()) for (const json of eventsFor(items, id)) assertNoLeak(json, botMarkers(bot), "推给无权者的任务事件");
   });
+});
+
+describe("#12 隐私矩阵 · Orca 原生群聊（会话列表、会话详情、消息）", () => {
+  const GROUP_NAME = "开发组";
+  let groupNode: OwnerNode;
+  let groupId = "";
+
+  before(async () => {
+    groupNode = await registerOwnerNode(cast.owner, { botGroupChats: true });
+    // 被授权人对群成员 Bot 有使用 / 管理授权：授权不覆盖所有者的原生群聊
+    await grantAs(cast.owner, groupNode.bots.mimo.id, cast.useGrantee, "USE");
+    await grantAs(cast.owner, groupNode.bots.mimo.id, cast.manageGrantee, "MANAGE");
+    const list = await conversationsOf(cast.owner);
+    assert.equal(list.status, 200, list.text);
+    const group = list.body.conversations.find((c) => c.type === "GROUP" && c.name === GROUP_NAME);
+    assert.ok(group, "所有者应有该 Orca 原生群聊");
+    groupId = group.id;
+  });
+
+  for (const role of V5_ROLES) {
+    it(`${label(role)}：${role === "owner" ? "会话列表、详情、消息与群组行均可见" : role === "deactivated" ? "未登录 401" : "会话列表没有、详情与消息 404 / 403"}`, async () => {
+      const list = await conversationsOf(cast[role]);
+      const detail = await conversationOf(cast[role], groupId);
+      const messages = await messagesOf(cast[role], groupId);
+      if (role === "deactivated") {
+        for (const res of [list, detail, messages]) assert.equal(res.status, 401, res.text);
+        return;
+      }
+      assert.equal(list.status, 200, list.text);
+      if (role === "owner") {
+        assert.ok(list.body.conversations.some((c) => c.id === groupId && c.orcaGroup), "所有者的会话列表应有该原生群聊");
+        assert.equal(detail.status, 200, detail.text);
+        assert.equal(messages.status, 200, messages.text);
+        const chats = await botChats(cast.owner, groupNode.bots.mimo.id);
+        assert.ok(chats.body.groups.length >= 1, "所有者在 Bot 话题里能看到群组行");
+        return;
+      }
+      assert.equal(list.body.conversations.some((c) => c.id === groupId || c.name === GROUP_NAME), false, `${label(role)} 的会话列表`);
+      for (const res of [detail, messages]) {
+        assert.ok([403, 404].includes(res.status), `${label(role)}：${res.status} ${res.text}`);
+        assertNoLeak(res.body, [groupId, GROUP_NAME], `${label(role)} 的直取响应`);
+      }
+      // Bot 话题列表沿用 Phase 1 的 Bot 级授权：被授权人看得到成员 Bot 的群会话行（授权不覆盖 OA 原生群聊本身）；其余人 404
+      const chats = await botChats(cast[role], groupNode.bots.mimo.id);
+      if (role === "useGrantee" || role === "manageGrantee") assert.equal(chats.status, 200, chats.text);
+      else assert.equal(chats.status, 404, chats.text);
+    });
+  }
 });

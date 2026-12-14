@@ -8,7 +8,7 @@ import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { cleanText } from "@/lib/orca/v3/access";
-import { hasOrcaBotCapability } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, hasOrcaBotCapability } from "@/lib/orca/ownership";
 
 export type OrcaDmBotMeta = {
   botId: string;
@@ -96,23 +96,40 @@ export async function loadOrcaDmPreviews(client: DbClient, botIds: string[]): Pr
   return out;
 }
 
-/** 单会话判定：该 DIRECT 会话的对端是否为 Orca 虚拟用户；是则返回 { botId, peerUserId } */
+/** 单会话判定：该 DIRECT 会话的对端是否为 Orca 虚拟用户；是则返回 { botId, peerUserId }（群聊里的 Bot 成员不算单聊对端） */
 export async function orcaDirectPeer(client: DbClient, conversationId: string, userId: string): Promise<{ botId: string; peerUserId: string } | null> {
   const peer = await client.conversationMember.findFirst({
-    where: { conversationId, userId: { not: userId }, user: { orcaVirtualBot: { isNot: null } } },
+    where: { conversationId, userId: { not: userId }, conversation: { type: "DIRECT" }, user: { orcaVirtualBot: { isNot: null } } },
     select: { userId: true, user: { select: { orcaVirtualBot: { select: { botId: true } } } } },
   });
   if (!peer?.user?.orcaVirtualBot) return null;
   return { botId: peer.user.orcaVirtualBot.botId, peerUserId: peer.userId };
 }
 
+/** v5 #12：该会话是否为 Orca 原生群聊；是则返回群组 id 与所有者 */
+export async function orcaNativeGroupOf(client: DbClient, conversationId: string): Promise<{ id: string; ownerUserId: string } | null> {
+  return client.orcaNativeGroup.findUnique({ where: { conversationId }, select: { id: true, ownerUserId: true } });
+}
+
+/** Orca 原生群聊的名称与成员由 Orca 同步：OA 里不能改名、加减成员、转让或退出 */
+export async function assertNotOrcaNativeGroup(client: DbClient, conversationId: string): Promise<void> {
+  if (await orcaNativeGroupOf(client, conversationId)) throw new Error("Orca 原生群聊的名称与成员由 Orca 同步，不能在 OA 中修改");
+}
+
 /**
- * 中央成员门控：非 Orca DM 恒 true；Orca DM 仅当插件开启且 viewer 可访问该 bot。
- * 行被强行插入也不足以获得可见性 —— 所有 IM 读写路径经此门。
+ * 中央成员门控（所有 IM 读写路径经此门；成员行被强行插入也不足以获得可见性）：
+ * - Orca 原生群聊：插件开启且 viewer 是群组所有者本人（canAccessOrcaNativeGroup）；
+ * - Orca DM：插件开启且 viewer 可访问该 bot；
+ * - 其余会话恒 true（成员资格由调用方检查）。
  */
 export async function isOrcaDirectAllowed(client: DbClient, conversationId: string, userId: string): Promise<boolean> {
+  const group = await orcaNativeGroupOf(client, conversationId);
+  if (group) return canAccessOrcaNativeGroup(group, { id: userId }) && (await isOrcaPluginEnabled(client));
   const peer = await orcaDirectPeer(client, conversationId, userId);
   if (!peer) return true;
   if (!(await isOrcaPluginEnabled(client))) return false;
   return hasOrcaBotCapability(client, { id: userId }, peer.botId, "view");
 }
+
+/** isOrcaDirectAllowed 的语义名：Orca 相关会话（单聊 / 原生群聊）的中央可见性门控 */
+export const isOrcaConversationAllowed = isOrcaDirectAllowed;

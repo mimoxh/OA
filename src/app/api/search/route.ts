@@ -225,7 +225,12 @@ export async function GET(req: NextRequest) {
             { sender: { name: { contains: q } } },
             ...(remarkIds.length ? [{ senderId: { in: remarkIds } }] : []),
           ],
-          conversation: { studio: false, members: { some: { userId: user.id } } },
+          conversation: {
+            studio: false,
+            members: { some: { userId: user.id } },
+            // Orca 原生群聊：仅所有者本人且插件开启（与 IM 中央门控同一规则）
+            ...(enabled.has("orca") ? { OR: [{ orcaNativeGroup: null }, { orcaNativeGroup: { ownerUserId: user.id } }] } : { orcaNativeGroup: null }),
+          },
         },
         select: {
           id: true,

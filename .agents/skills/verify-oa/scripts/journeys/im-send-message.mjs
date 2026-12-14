@@ -16,7 +16,7 @@ async function openFromList(p, conversationId, name) {
   await p.waitFor("css=.im-composer");
 }
 
-export default async function ({ page, actor, login, sql, save, fact, assert }) {
+export default async function journey({ page, actor, login, sql, save, fact, assert }) {
   const group = sql(`SELECT id, lastSeq FROM "Conversation" WHERE type='GROUP' AND name='全员群'`)[0];
   assert(group, "seed has the 全员群 group conversation");
   const admin = sql(`SELECT id, name FROM "User" WHERE email='admin@demo.com'`)[0];

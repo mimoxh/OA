@@ -6,6 +6,8 @@ import { botKindOf, type BotKind } from "@/lib/ai/shared";
 import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
+import { isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { canAccessOrcaNativeGroup } from "@/lib/orca/ownership";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
@@ -249,11 +251,14 @@ export async function listConversations(userId: string, client: DbClient = db): 
           // 单聊只需对端 1 行（群聊该行结果不使用）
           members: { where: { userId: { not: userId } }, take: 1, include: { user: { select: peerSelect } } },
           messages: { orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
+          orcaNativeGroup: { select: { id: true, ownerUserId: true } },
         },
       },
     },
   });
   const remarks = await remarksP;
+  // Orca 原生群聊：插件开启且本人是群组所有者才出现（成员行本身不构成可见性）
+  const orcaPluginOn = rows.some((m) => m.conversation.orcaNativeGroup) ? await isOrcaPluginEnabled(client) : true;
   // Orca Bot 单聊：批量化可见性门控（插件关闭或未授权者一律不可见）与 DTO 装配
   const directPeerIds = rows.filter((m) => m.conversation.type === "DIRECT").map((m) => m.conversation.members[0]?.userId).filter((x): x is string => !!x);
   const orcaPeerMap = await resolveOrcaVirtualPeers(client, [...new Set(directPeerIds)]);
@@ -269,6 +274,8 @@ export async function listConversations(userId: string, client: DbClient = db): 
     ]);
   }
   const visibleRows = rows.filter((m) => {
+    const nativeGroup = m.conversation.orcaNativeGroup;
+    if (nativeGroup) return orcaPluginOn && canAccessOrcaNativeGroup(nativeGroup, { id: userId });
     if (m.conversation.type !== "DIRECT") return true;
     const peerId = m.conversation.members[0]?.userId;
     const botId = peerId ? orcaPeerMap.get(peerId) : undefined;
@@ -287,7 +294,8 @@ export async function listConversations(userId: string, client: DbClient = db): 
       },
       m.conversation.messages[0] ?? null,
     );
-    const orcaBotId = peerMember ? orcaPeerMap.get(peerMember.userId) : undefined;
+    if (m.conversation.orcaNativeGroup) dto.orcaGroup = { groupId: m.conversation.orcaNativeGroup.id };
+    const orcaBotId = m.conversation.type === "DIRECT" && peerMember ? orcaPeerMap.get(peerMember.userId) : undefined;
     if (orcaBotId) {
       const meta = orcaMeta.get(orcaBotId);
       const pv = orcaPreviews.get(orcaBotId);
@@ -331,6 +339,7 @@ export async function getConversation(
         include: {
           members: { include: { user: { select: peerSelect } } },
           messages: { orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
+          orcaNativeGroup: { select: { id: true } },
         },
       },
     },
@@ -351,6 +360,7 @@ export async function getConversation(
     },
     conv.messages[0] ?? null,
   );
+  if (conv.orcaNativeGroup) dto.orcaGroup = { groupId: conv.orcaNativeGroup.id };
   if (conv.type === "DIRECT" && peerMember) {
     const orcaRows = await resolveOrcaVirtualPeers(client, [peerMember.userId]);
     const orcaBotId = orcaRows.get(peerMember.userId);

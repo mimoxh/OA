@@ -20,6 +20,7 @@ import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
 import { ensureOrcaBotVirtualUser } from "../virtual-user";
+import { syncOrcaNativeGroups } from "../native-groups";
 import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
@@ -221,6 +222,13 @@ export const bridgeSyncV3PayloadSchema = z.object({
   runs: z.array(z.object({ orcaRunId: z.string().max(200), objective: z.string().max(1000), legacy: z.boolean().optional() })).max(1000).optional(),
   workers: z.array(workerSchema).max(1000).optional(),
   sessions: z.array(sessionSchema).max(1000).optional(),
+  // v5 #12：Orca 原生群组元数据（Bridge 从群成员会话归并；服务端与 sessions 取并集，缺席不影响）
+  groups: z.array(z.object({
+    groupKey: z.string().max(400).nullish(),
+    workspaceKey: z.string().max(240).nullish(),
+    name: z.string().max(160).nullish(),
+    members: z.array(z.object({ orcaBotId: z.string().min(1).max(200), orcaSessionId: z.string().min(1).max(200) })).max(100),
+  })).max(200).optional(),
   usage: z.array(z.object({
     provider: z.string().max(100),
     status: z.enum(["ok", "unavailable"]).nullish(),
@@ -827,6 +835,11 @@ export async function ingestBridgeSyncV3(
     }
     const nodeBots = await client.orcaBot.findMany({ where: { host: { nodeId: node.id } }, select: { id: true, name: true, roleTag: true } });
     for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
+  }
+
+  // v5 #12：群会话归并为所有者的 Orca 原生群聊（仅所有者可见）
+  if (payload.sessions !== undefined || payload.groups !== undefined) {
+    await syncOrcaNativeGroups(client, { hostId: legacy.hostId, hostKey, sessions, groups: payload.groups ?? [] }, now);
   }
 
   return {

@@ -3,7 +3,7 @@
 // fields, assignee notified, and the assignee seeing it under 我的任务.
 import { setTimeout as sleep } from "node:timers/promises";
 
-export default async function ({ page, actor, login, sql, save, fact, assert }) {
+export default async function journey({ page, actor, login, sql, save, fact, assert }) {
   const project = sql(`SELECT id, code, name FROM "Project" WHERE name='协作平台 2.0 开发'`)[0];
   assert(project, "seed has project 协作平台 2.0 开发");
   const dev = sql(`SELECT id FROM "User" WHERE email='dev@demo.com'`)[0];
