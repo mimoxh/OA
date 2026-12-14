@@ -129,7 +129,7 @@ function QuickTaskDialog({
 
   // 若来源消息来自项目群内的某 Orca 专职 Bot 且用户尚未手动改负责人，自动派生该 Bot 为默认负责人
   const senderOrcaBot =
-    !assigneeTouched && orcaOptions?.bound && orcaOptions.canDispatch && message?.sender?.id
+    !assigneeTouched && orcaOptions?.enabled && orcaOptions.canDispatch && message?.sender?.id
       ? orcaOptions.bots.find((b) => b.virtualUserId === message.sender?.id) ?? null
       : null;
   const effectiveAssigneeId = senderOrcaBot ? senderOrcaBot.virtualUserId : form.assigneeId;
@@ -193,10 +193,10 @@ function QuickTaskDialog({
   const asOption = (u: UserLite): MemberOption => byId.get(u.id) ?? { ...u, title: null, department: null };
   const peerHuman = conv.type === "DIRECT" && conv.peerId && !conv.peerIsBot;
 
-  // 负责人候选：单聊为自己与对方，群聊为群成员（普通机器人除外），若当前项目已绑定 Orca 且有派单权则并入项目 Orca 专职 Bot
+  // 负责人候选：单聊为自己与对方，群聊为群成员（普通机器人除外），若当前项目可派单则并入项目 Orca 专职 Bot（未绑定仓库的项目同样列出，Bot 以任务评论交付）
   const assignees = useMemo(() => {
     const orcaMembers: MemberOption[] =
-      orcaOptions?.enabled && orcaOptions.bound && orcaOptions.canDispatch
+      orcaOptions?.enabled && orcaOptions.canDispatch
         ? orcaOptions.bots.map((b) => ({
             id: b.virtualUserId,
             name: `Orca · ${b.name}`,
@@ -216,7 +216,7 @@ function QuickTaskDialog({
 
   // 协作人候选：项目可派单时并入 Orca 专职 Bot（与负责人候选同一批，id 去重）
   const collabPeopleWithOrca = useMemo(() => {
-    if (!orcaOptions?.enabled || !orcaOptions.bound || !orcaOptions.canDispatch) return people;
+    if (!orcaOptions?.enabled || !orcaOptions.canDispatch) return people;
     const seen = new Set(people.map((m) => m.id));
     const extras: MemberOption[] = orcaOptions.bots
       .filter((b) => !seen.has(b.virtualUserId))
@@ -269,7 +269,7 @@ function QuickTaskDialog({
             messageId: f.messageId ?? null,
           })),
           ...(staged.media ? { stagedMedia: { attachmentTokens: staged.media.attachmentTokens, inlineImages: staged.media.inlineImages } } : {}),
-        }, snapOrcaBot
+        }, snapOrcaBot && orcaOptions?.bound
           ? {
               orcaDispatch: {
                 targetRepoId: snapOrcaConfig.targetRepoId || undefined,

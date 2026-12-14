@@ -170,7 +170,7 @@ export function NewTaskDialog({
   const inlineImagesRef = useRef<PendingInlineImage[]>([]);
 
   const assigneesWithOrca = useMemo(() => {
-    if (!orcaOptions?.enabled || !orcaOptions.bound || !orcaOptions.canDispatch) return people;
+    if (!orcaOptions?.enabled || !orcaOptions.canDispatch) return people;
     const extras: MemberOption[] = orcaOptions.bots.map((b) => ({
       id: b.virtualUserId,
       name: `Orca · ${b.name}`,
@@ -184,7 +184,7 @@ export function NewTaskDialog({
 
   // 协作人候选：项目可派单时并入 Orca 专职 Bot（与负责人候选同一批，id 去重）
   const collabPeopleWithOrca = useMemo(() => {
-    if (!orcaOptions?.enabled || !orcaOptions.bound || !orcaOptions.canDispatch) return people;
+    if (!orcaOptions?.enabled || !orcaOptions.canDispatch) return people;
     const seen = new Set(people.map((m) => m.id));
     const extras: MemberOption[] = orcaOptions.bots
       .filter((b) => !seen.has(b.virtualUserId))
@@ -224,7 +224,8 @@ export function NewTaskDialog({
     const submitAssigneeId = assignLocked ? (assigneeTouched && form.assigneeId === meId ? meId : null) : form.assigneeId;
     const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
     const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
-    const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot
+    // 未绑定仓库的项目只带负责人、不带仓库 / 分支配置，由服务端走评论交付
+    const orcaDispatch: OrcaCreateDispatchConfig | undefined = snapOrcaBot && orcaOptions?.bound
       ? {
           targetRepoId: snapOrcaConfig.targetRepoId || undefined,
           baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,

@@ -335,11 +335,12 @@ export function TaskOrcaQuickBotPicker({
     return (
       <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3" data-orca-standalone-hint>
         <Info className="size-3 shrink-0" />
-        <span>如需指派给 Orca 专职研发团队，请先在上方归入已绑定 Orca 的开发项目。</span>
+        <span>如需指派给 Orca 专职研发团队，请先在上方归入已挂载 Orca Bot 的项目。</span>
       </div>
     );
   }
-  if (!options || !options.enabled || !options.bound || !options.canDispatch || options.bots.length === 0) return null;
+  // 未绑定仓库的项目同样列出 Bot（v5 #8：Bot 以任务评论交付）；仓库 / 分支配置条仍只在已绑定项目出现
+  if (!options || !options.enabled || !options.canDispatch || options.bots.length === 0) return null;
 
   return (
     <div className="space-y-1.5" data-orca-bot-quick-picker>
