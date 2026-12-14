@@ -11,7 +11,9 @@ import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
 import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
-import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import { canOperateGroupBot, withoutOrcaMembers } from "@/lib/orca/group-branch";
+import { recordOrcaDeniedAudit } from "@/lib/orca/guard";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
 
@@ -89,7 +91,7 @@ export async function appendMessage(
     const conv = await client.conversation.update({
       where: { id: input.conversationId },
       data: { lastSeq: { increment: 1 }, lastMessageAt: now },
-      select: { lastSeq: true },
+      select: { lastSeq: true, type: true },
     });
     const msg = (await client.message.create({
       data: {
@@ -127,21 +129,33 @@ export async function appendMessage(
     }
     const dto = await toMessageDTO(client, msg);
     let ids = await conversationUserIds(client, input.conversationId);
-    // Orca DM 防御性过滤：即使成员行被强行插入，未授权成员也收不到实时事件与推送
-    let orcaDm = false;
-    {
+    let filtered = false;
+    if (conv.type === "DIRECT") {
+      // Orca DM 防御性过滤：即使成员行被强行插入，未授权成员也收不到实时事件与推送
       const orcaMember = await client.conversationMember.findFirst({
         where: { conversationId: input.conversationId, user: { orcaVirtualBot: { isNot: null } } },
         select: { userId: true },
       });
       if (orcaMember) {
-        orcaDm = true;
+        filtered = true;
         const checks = await Promise.all(ids.map(async (id) => ((await canUseOrcaVirtualUser(client, { id }, orcaMember.userId)) ? id : null)));
         ids = checks.filter((x): x is string => !!x);
       }
+    } else if (conv.type === "GROUP") {
+      const nativeGroup = await orcaNativeGroupOf(client, input.conversationId);
+      if (nativeGroup) {
+        // Orca 原生群聊：只推给群组所有者（强行插入的成员行不构成接收资格）
+        filtered = true;
+        ids = ids.filter((id) => canAccessOrcaNativeGroup(nativeGroup, { id }));
+      } else {
+        // 普通群里的私有 Orca Bot（#14）：Bot 虚拟用户不是实时 / 推送接收人
+        const humans = await withoutOrcaMembers(client, input.conversationId, ids);
+        filtered = humans.length !== ids.length;
+        ids = humans;
+      }
     }
     queueEvent(ids, { type: "message.new", conversationId: input.conversationId, message: dto });
-    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId, orcaDm ? ids : undefined);
+    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId, filtered ? ids : undefined);
 
     // 若为话题回复：更新根消息回复计数与最后回复时间，并推送根消息刷新事件
     if (input.threadRootId) {
@@ -347,22 +361,63 @@ export async function renameGroup(client: DbClient, conversationId: string, acto
 export async function addGroupMembers(client: DbClient, conversationId: string, actorId: string, userIds: string[]) {
   await requireMember(client, conversationId, actorId);
   await requireGroup(client, conversationId);
+  const requested = [...new Set(userIds)];
+  // v5 #14 私有 Orca Bot：拉入人须对该 Bot 有 use 能力（插件开启；所有者或使用级以上被授权人，无超管旁路）。
+  // 先于「已在群中」判定，免得无权者借报错探测隐藏 Bot 是否在群里；无权 → 与成员不存在同样拒绝 + 拒绝审计
+  const orcaRows = requested.length
+    ? await client.orcaBotVirtualUser.findMany({ where: { userId: { in: requested } }, select: { userId: true, botId: true } })
+    : [];
+  for (const r of orcaRows) {
+    if (!(await canOperateGroupBot(client, actorId, r.botId))) {
+      await recordOrcaDeniedAudit(client, { id: actorId }, "orca_bot", r.botId, "越权操作被拦截：无权把该 Bot 拉进群聊");
+      throw new Error("有成员不存在或已停用");
+    }
+  }
+  const orcaUserIds = new Set(orcaRows.map((r) => r.userId));
   const existing = new Set(await conversationUserIds(client, conversationId));
-  const ids = [...new Set(userIds)].filter((id) => !existing.has(id));
+  const ids = requested.filter((id) => !existing.has(id));
   if (!ids.length) throw new Error("所选成员已在群聊中");
-  await assertBotOwnership(client, actorId, ids, { context: "group", notFoundMessage: "有成员不存在或已停用" });
+  const humanIds = ids.filter((id) => !orcaUserIds.has(id));
+  await assertBotOwnership(client, actorId, humanIds, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: ids }, active: true }, select: userLiteSelect });
   if (users.length !== ids.length) throw new Error("有成员不存在或已停用");
   await client.conversationMember.createMany({ data: ids.map((userId) => ({ conversationId, userId })) });
-  const actor = await client.user.findUniqueOrThrow({ where: { id: actorId }, select: { name: true } });
-  const names = users.map((u) => u.name).join("、");
-  await systemMessage(client, conversationId, `${actor.name} 邀请 ${names} 加入群聊`, { readBy: actorId });
-  queueEvent(ids, { type: "conversation.updated", conversationId });
+  const addedBots = orcaRows.filter((r) => ids.includes(r.userId));
+  for (const r of addedBots) {
+    await client.orcaGroupBotMember.upsert({
+      where: { conversationId_botId: { conversationId, botId: r.botId } },
+      create: { conversationId, botId: r.botId, addedById: actorId },
+      update: { addedById: actorId },
+    });
+  }
+  const humans = users.filter((u) => !orcaUserIds.has(u.id));
+  if (humans.length) {
+    const actor = await client.user.findUniqueOrThrow({ where: { id: actorId }, select: { name: true } });
+    await systemMessage(client, conversationId, `${actor.name} 邀请 ${humans.map((u) => u.name).join("、")} 加入群聊`, { readBy: actorId });
+    queueEvent(humanIds, { type: "conversation.updated", conversationId });
+  }
+  if (addedBots.length) {
+    // 私有 Bot 进群不发公开系统消息：只通知群里能看到它的人刷新成员列表
+    const audience = new Set(await orcaBotsAudienceIds(client, addedBots.map((r) => r.botId), "view"));
+    queueEvent((await conversationUserIds(client, conversationId)).filter((id) => audience.has(id)), { type: "conversation.updated", conversationId });
+  }
 }
 
 export async function removeGroupMember(client: DbClient, conversationId: string, actorId: string, targetId: string) {
   const actor = await requireMember(client, conversationId, actorId);
   await requireGroup(client, conversationId);
+  // v5 #14 私有 Orca Bot 成员：由对它有 use 能力的人移出（群主 / 管理员看不到它，也不能动它）；无权与不在群里同样措辞
+  const orcaTarget = await client.orcaBotVirtualUser.findUnique({ where: { userId: targetId }, select: { botId: true } });
+  if (orcaTarget) {
+    const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetId } } });
+    if (!member || !(await canOperateGroupBot(client, actorId, orcaTarget.botId))) throw new Error("成员不在群聊中");
+    const audience = new Set(await orcaBotsAudienceIds(client, [orcaTarget.botId], "view"));
+    const notify = (await conversationUserIds(client, conversationId)).filter((id) => audience.has(id));
+    await client.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId: targetId } } });
+    await client.orcaGroupBotMember.deleteMany({ where: { conversationId, botId: orcaTarget.botId } });
+    queueEvent(notify, { type: "conversation.updated", conversationId });
+    return;
+  }
   if (actor.role !== "OWNER" && actor.role !== "ADMIN") throw new Error("只有群主或管理员可以移除成员");
   const target = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetId } } });
   if (!target) throw new Error("成员不在群聊中");
@@ -379,7 +434,8 @@ export async function removeGroupMember(client: DbClient, conversationId: string
 export async function leaveGroup(client: DbClient, conversationId: string, userId: string) {
   const member = await requireMember(client, conversationId, userId);
   await requireGroup(client, conversationId);
-  const count = await client.conversationMember.count({ where: { conversationId } });
+  // 只数真人：群里只剩私有 Orca Bot 时最后一个人退出即解散
+  const count = await client.conversationMember.count({ where: { conversationId, user: { orcaVirtualBot: { is: null } } } });
   if (member.role === "OWNER" && count > 1) throw new Error("群主退出前请先转让群主");
   const user = await client.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } });
   await client.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId } } });
@@ -397,6 +453,7 @@ export async function transferGroupOwner(client: DbClient, conversationId: strin
   await requireGroup(client, conversationId);
   if (actor.role !== "OWNER") throw new Error("只有群主可以转让");
   await requireMember(client, conversationId, targetId);
+  if (await client.orcaBotVirtualUser.findUnique({ where: { userId: targetId }, select: { botId: true } })) throw new Error("成员不在群聊中");
   if (targetId === actorId) throw new Error("不能转让给自己");
   await client.conversationMember.update({ where: { conversationId_userId: { conversationId, userId: targetId } }, data: { role: "OWNER" } });
   await client.conversationMember.update({ where: { conversationId_userId: { conversationId, userId: actorId } }, data: { role: "MEMBER" } });

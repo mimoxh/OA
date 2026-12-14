@@ -1396,6 +1396,7 @@ model Conversation {
   orcaImThreads    OrcaImThreadBinding[]
   // v5 #12：由 Orca 原生群组去重而来的 OA 群聊（仅所有者可见）
   orcaNativeGroup  OrcaNativeGroup?
+  orcaGroupBots    OrcaGroupBotMember[]
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -2410,6 +2411,7 @@ model OrcaBot {
   items           OrcaBotItem[]
   taskLinks       OrcaTaskLink[]
   nativeGroupMembers OrcaNativeGroupMember[]
+  groupBotMembers    OrcaGroupBotMember[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -3106,4 +3108,21 @@ model OrcaNativeGroupMember {
   @@unique([groupId, sessionId])
   @@index([botId])
   @@index([sessionId])
+}
+
+// v5 #14：私有 Bot 被拉进普通 OA 群（谁拉的、#15 私密支线对应的 Orca 话题）。成员只对能 view 该 Bot 的人可见
+model OrcaGroupBotMember {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  botId          String
+  bot            OrcaBot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+  addedById      String?
+  orcaSessionId  String?
+  sessionId      String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([conversationId, botId])
+  @@index([botId])
 }

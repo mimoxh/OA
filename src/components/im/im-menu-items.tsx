@@ -458,6 +458,26 @@ export interface GroupMemberMenuParams {
   onRemoveMember: () => void;
 }
 
+/**
+ * 群里私有 Orca Bot 成员行的菜单：只有能看到它的人（所有者 + 被授权人）才会渲染这一行；
+ * 移出只看 Bot 的 use 能力（服务端 removeGroupMember 再校验），群主/管理员身份不带来任何权限。
+ */
+export function buildOrcaBotMemberMenuItems({
+  canRemove,
+  onOpenChat,
+  onRemoveMember,
+}: {
+  canRemove: boolean;
+  onOpenChat: () => void;
+  onRemoveMember: () => void;
+}): ActionMenuItem[] {
+  return [
+    { key: "open-orca-chat", label: "打开 Bot 会话", icon: <MessageCircle />, onSelect: onOpenChat },
+    { kind: "separator", key: "sep-manage", hidden: !canRemove },
+    { key: "remove-member", label: "移出群聊", icon: <UserMinus />, danger: true, hidden: !canRemove, onSelect: onRemoveMember },
+  ];
+}
+
 /** 构造群设置成员行的统一菜单（桌面右键 + 行尾 ⋯ 同源） */
 export function buildGroupMemberMenuItems({
   member,

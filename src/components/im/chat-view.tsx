@@ -8,14 +8,17 @@ import {
   AtSign,
   BellOff,
   BellRing,
+  Bot,
   Check,
   ChevronLeft,
   DoorOpen,
   Ellipsis,
+  Lock,
   Pencil,
   Phone,
   Pin,
   PinOff,
+  Plus,
   Search,
   Tag,
   UserCog,
@@ -83,7 +86,9 @@ import { AI_CHAT_COMMANDS, BOT_KIND_BADGE, BOT_KIND_TITLE } from "@/lib/ai/share
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MOBILE_DRAWER } from "./drawer";
-import { buildGroupMemberMenuItems } from "./im-menu-items";
+import { buildGroupMemberMenuItems, buildOrcaBotMemberMenuItems } from "./im-menu-items";
+import type { GroupAddableOrcaBot } from "@/lib/orca/group-branch";
+import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
 type Me = UserLite;
 type RightPanel = null | { kind: "settings" } | { kind: "search" } | { kind: "thread"; rootId: string };
@@ -102,6 +107,7 @@ export function ChatView({
   aiBots = [],
   orcaEnabled = false,
   extraMentionItems = [],
+  orcaAddableBots = [],
 }: {
   initialConversation: ConversationDTO;
   initialMembers: GroupMember[] | null;
@@ -119,6 +125,8 @@ export function ChatView({
   orcaEnabled?: boolean;
   /** 项目关联群内已开启 IM 桥接的 Orca 专职 Bot @ 联想候选项 */
   extraMentionItems?: { id: string; label: string; color: string; title: string | null }[];
+  /** 普通群「拉入我的 Orca Bot」候选（当前用户有 use 能力的私有 Bot；插件关闭时为空） */
+  orcaAddableBots?: GroupAddableOrcaBot[];
 }) {
   const router = useRouter();
   const convId = initialConversation.id;
@@ -447,7 +455,14 @@ export function ChatView({
       </div>
 
       {panel?.kind === "settings" && conv.type === "GROUP" && (
-        <GroupSettings conv={conv} me={me} memberOptions={memberOptions} onClose={() => setPanel(null)} onRemark={setRemarkTarget} />
+        <GroupSettings
+          conv={conv}
+          me={me}
+          memberOptions={memberOptions}
+          orcaAddableBots={orcaAddableBots}
+          onClose={() => setPanel(null)}
+          onRemark={setRemarkTarget}
+        />
       )}
       {panel?.kind === "search" && (
         <SearchDrawer conv={conv} onSelectHit={handleSelectSearchHit} onClose={() => setPanel(null)} />
@@ -483,12 +498,14 @@ function GroupSettings({
   conv,
   me,
   memberOptions,
+  orcaAddableBots,
   onClose,
   onRemark,
 }: {
   conv: ConversationDTO;
   me: Me;
   memberOptions: MemberOption[];
+  orcaAddableBots: GroupAddableOrcaBot[];
   onClose: () => void;
   onRemark: (target: RemarkTarget) => void;
 }) {
@@ -506,6 +523,16 @@ function GroupSettings({
   const readOnly = !!conv.orcaGroup;
   const myRole = readOnly ? "MEMBER" : (members?.find((m) => m.id === me.id)?.role ?? conv.role);
   const memberIds = useMemo(() => (members ?? []).map((m) => m.id), [members]);
+  const [pickingBot, setPickingBot] = useState(false);
+  const botCandidates = useMemo(() => {
+    const inGroup = new Set(memberIds);
+    return orcaAddableBots.filter((b) => !inGroup.has(b.userId));
+  }, [orcaAddableBots, memberIds]);
+  const addOrcaBot = (bot: GroupAddableOrcaBot) =>
+    run(() => addChatMembers({ conversationId: conv.id, memberIds: [bot.userId] }), {
+      refresh: false,
+      onSuccess: () => setPickingBot(false),
+    });
 
   const submitRename = () => {
     const v = name.trim();
@@ -587,11 +614,54 @@ function GroupSettings({
             添加成员
           </button>
         )}
+        {!readOnly && orcaAddableBots.length > 0 && (
+          <div className="mb-2" data-orca-group-bot-picker>
+            <button
+              onClick={() => setPickingBot((v) => !v)}
+              aria-expanded={pickingBot}
+              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-[13px] text-ink-2 hover:bg-hover"
+            >
+              <Bot className="size-4" />
+              拉入我的 Orca Bot
+            </button>
+            {pickingBot && (
+              <div className="mt-1 rounded-md border border-line bg-panel p-1.5">
+                <p className="flex items-start gap-1.5 px-1 pb-1.5 text-xs leading-5 text-ink-3">
+                  <Lock className="mt-1 size-3 shrink-0" />
+                  Bot 进群后只有你和被授权的人能看到它，群里其他人（含群主）看不到。
+                </p>
+                {botCandidates.length === 0 ? (
+                  <div className="px-1 py-1.5 text-xs text-ink-3">你的 Orca Bot 都已在群里</div>
+                ) : (
+                  botCandidates.map((b) => (
+                    <button
+                      key={b.botId}
+                      onClick={() => addOrcaBot(b)}
+                      disabled={pending}
+                      data-orca-group-bot-option={b.botId}
+                      className="flex w-full items-center gap-2 rounded px-1 py-1.5 text-left text-[13px] text-ink hover:bg-hover disabled:opacity-50"
+                    >
+                      <Avatar name={b.name} color={b.avatarColor} size={22} />
+                      <span className="min-w-0 flex-1 truncate">{b.name}</span>
+                      <Plus className="size-3.5 shrink-0 text-ink-3" />
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex flex-col">
           {(members ?? []).map((m) => {
             const isMe = m.id === me.id;
             const remark = remarks[m.id] ?? null;
-            const memberMenuItems = buildGroupMemberMenuItems({
+            const memberMenuItems = m.orcaBot
+              ? buildOrcaBotMemberMenuItems({
+                  canRemove: m.orcaBot.canRemove,
+                  onOpenChat: () => router.push(orcaBotChatHref(m.orcaBot!.botId)),
+                  onRemoveMember: () => void run(() => removeChatMember({ conversationId: conv.id, userId: m.id }), { refresh: false }),
+                })
+              : buildGroupMemberMenuItems({
               member: m,
               meId: me.id,
               myRole,
@@ -619,6 +689,16 @@ function GroupSettings({
                     {remark && <span className="text-ink-3">（{m.name}）</span>}
                     {isMe && <span className="text-ink-3">（我）</span>}
                   </span>
+                  {m.orcaBot && (
+                    <span
+                      className="flex shrink-0 items-center gap-1 text-[10px] text-ink-3"
+                      title="私有 Orca Bot：只有你和被授权的人能看到"
+                      data-orca-group-bot-member={m.orcaBot.botId}
+                    >
+                      <Lock className="size-3" />
+                      仅授权可见
+                    </span>
+                  )}
                   {ROLE_LABEL[m.role] && (
                     <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] text-tag-blue-ink">{ROLE_LABEL[m.role]}</span>
                   )}

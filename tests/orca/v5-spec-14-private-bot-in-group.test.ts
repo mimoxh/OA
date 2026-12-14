@@ -78,12 +78,12 @@ describe("#14 前置（现状）", () => {
 });
 
 describe("#14 有权者把私有 Bot 拉进普通群", () => {
-  it("所有者用现有加群成员入口把自己的 Bot 拉进普通群", { todo: "#14 私有 Bot 进普通群" }, async () => {
+  it("所有者用现有加群成员入口把自己的 Bot 拉进普通群", async () => {
     await ensureOwnerAddedBot();
     assert.ok((await memberIdsSeenBy(owner)).includes(node.bots.mimo.virtualUserId));
   });
 
-  it("使用级被授权人也能把被授权的 Bot 拉进自己所在的普通群", { todo: "#14 私有 Bot 进普通群" }, async () => {
+  it("使用级被授权人也能把被授权的 Bot 拉进自己所在的普通群", async () => {
     const res = await addGroupMembersAs(grantee, groupId, [node.bots.docs.virtualUserId]);
     assert.ok(res.ok, res.ok ? "" : res.error);
     assert.ok((await memberIdsSeenBy(grantee)).includes(node.bots.docs.virtualUserId));
@@ -91,13 +91,13 @@ describe("#14 有权者把私有 Bot 拉进普通群", () => {
 });
 
 describe("#14 群内其他人看不到该 Bot", () => {
-  it("所有者与被授权人在成员列表（@ 候选）里看到 Bot", { todo: "#14 私有 Bot 进普通群" }, async () => {
+  it("所有者与被授权人在成员列表（@ 候选）里看到 Bot", async () => {
     await ensureOwnerAddedBot();
     for (const viewer of [owner, grantee]) assert.ok((await memberIdsSeenBy(viewer)).includes(node.bots.mimo.virtualUserId), viewer.name);
   });
 
   for (const [label, viewerOf] of [["群主", () => groupOwner], ["普通成员", () => member], ["超管", () => superAdmin]] as const) {
-    it(`${label}：成员列表（@ 候选）、会话接口响应与搜索里都没有该 Bot`, { todo: "#14 私有 Bot 进普通群" }, async () => {
+    it(`${label}：成员列表（@ 候选）、会话接口响应与搜索里都没有该 Bot`, async () => {
       await ensureOwnerAddedBot();
       const viewer = viewerOf();
       const res = await conversationOf(viewer, groupId);
@@ -116,7 +116,7 @@ describe("#14 无权者经接口拉入他人私有 Bot", () => {
     assert.equal((await memberIdsSeenBy(owner)).includes(node.bots.release.virtualUserId), false);
   });
 
-  it("记拒绝审计：所有者的审计列表能看到这次越权", { todo: "#14 私有 Bot 进普通群" }, async () => {
+  it("记拒绝审计：所有者的审计列表能看到这次越权", async () => {
     const before = (await loadAuditListForViewer(db, await actorOf(owner), { action: "denied", operator: member.id, page: 1, pageSize: 50 })).total;
     const res = await addGroupMembersAs(member, groupId, [node.bots.frontend.virtualUserId]);
     assert.equal(res.ok, false);

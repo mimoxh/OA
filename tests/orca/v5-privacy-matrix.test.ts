@@ -8,12 +8,14 @@ import "./setup-db";
 import {
   actorOf,
   addBotMember,
+  addGroupMembersAs,
   assertNoLeak,
   botChats,
   botMarkers,
   callRoute,
   conversationOf,
   conversationsOf,
+  createGroupAs,
   createUser,
   deleteGrant,
   enableOrcaAndPms,
@@ -623,6 +625,66 @@ describe("#12 隐私矩阵 · Orca 原生群聊（会话列表、会话详情、
       assert.equal(sent.ok, false, `${label(role)} 应被拒绝`);
       assert.equal((await messagesOf(cast.owner, groupId)).body.messages.length, before, "所有者视角零写入");
       assert.equal(recipients.size, 0, "零推送");
+    });
+  }
+});
+
+describe("#14 隐私矩阵 · 普通群里的私有 Bot 成员（成员列表 / @ 候选、成员数、搜索、拉人）", () => {
+  const GROUP_NAME = "#14 矩阵普通群";
+  const humans: V5Role[] = ["owner", "useGrantee", "manageGrantee", "projectManager", "member", "superAdmin", "revokedGrantee"];
+  let groupId = "";
+
+  before(async () => {
+    // 群主是项目管理者；被收回授权者仍在群里；停用账号不能入群
+    const group = await createGroupAs(
+      cast.projectManager,
+      GROUP_NAME,
+      humans.filter((r) => r !== "projectManager").map((r) => cast[r]),
+    );
+    assert.ok(group.ok, group.ok ? "" : group.error);
+    groupId = group.data.conversationId;
+    const added = await addGroupMembersAs(cast.owner, groupId, [bot.virtualUserId]);
+    assert.ok(added.ok, added.ok ? "" : added.error);
+  });
+
+  for (const role of V5_ROLES) {
+    const visible = VISIBLE.has(role);
+    it(`${label(role)}：${role === "deactivated" ? "未登录 401" : visible ? "成员列表里有 Bot（带私有标记）" : "成员列表、成员数、会话响应与搜索里都没有 Bot"}`, async () => {
+      const detail = await conversationOf(cast[role], groupId);
+      if (role === "deactivated") {
+        assert.equal(detail.status, 401, detail.text);
+        return;
+      }
+      assert.equal(detail.status, 200, detail.text);
+      const members = (detail.body.members ?? []) as { id: string; orcaBot?: { botId: string } }[];
+      const list = await conversationsOf(cast[role]);
+      const row = list.body.conversations.find((c) => c.id === groupId);
+      assert.ok(row, `${label(role)} 的会话列表应有该群`);
+      if (visible) {
+        const botRow = members.find((m) => m.id === bot.virtualUserId);
+        assert.ok(botRow, `${label(role)} 应在成员列表看到 Bot`);
+        assert.equal(botRow.orcaBot?.botId, bot.id);
+        assert.equal(row.memberCount, humans.length + 1, "成员数含 Bot");
+        return;
+      }
+      assert.deepEqual(members.map((m) => m.id).sort(), humans.map((r) => cast[r].id).sort(), `${label(role)} 只看到真人成员`);
+      assert.equal(detail.body.conversation.memberCount, humans.length, "会话详情成员数不含 Bot");
+      assert.equal(row.memberCount, humans.length, "会话列表成员数不含 Bot");
+      assertNoLeak(detail.body, botMarkers(bot), `${label(role)} 的群会话响应`);
+      const search = await callRoute(cast[role], searchRoute, { url: `/api/search?q=${encodeURIComponent(bot.name)}` });
+      assertNoLeak(search.body, botMarkers(bot), `${label(role)} 的搜索`);
+    });
+  }
+
+  for (const role of V5_ROLES.filter((r) => r !== "owner")) {
+    it(`${label(role)}：经加群接口拉入所有者另一个私有 Bot → 拒绝、零写入${role === "deactivated" ? "" : "、所有者审计可见"}`, async () => {
+      const target = node.bots.release;
+      const before = role === "deactivated" ? 0 : await ownerDeniedCount(cast[role]);
+      const res = await addGroupMembersAs(cast[role], groupId, [target.virtualUserId]);
+      assert.equal(res.ok, false, `${label(role)} 应被拒绝`);
+      const ownerView = await conversationOf(cast.owner, groupId);
+      assert.equal((ownerView.body.members ?? []).some((m) => m.id === target.virtualUserId), false, "所有者视角零写入");
+      if (role !== "deactivated") assert.equal(await ownerDeniedCount(cast[role]), before + 1, "所有者审计列表多一条拒绝记录");
     });
   }
 });

@@ -35,6 +35,7 @@ import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { dispatchProjectGroupOrcaMentions } from "@/lib/orca/session-chat";
 import { dispatchNativeGroupMessage } from "@/lib/orca/native-group-messaging";
+import { withDeferredDeniedAudits } from "@/lib/orca/guard";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
   resetConversationRunConfig,
@@ -230,7 +231,8 @@ const addMembersSchema = z.object({ conversationId: id, memberIds: z.array(id).m
 export async function addChatMembers(input: z.input<typeof addMembersSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(addMembersSchema, input);
-    await db.$transaction((tx) => addGroupMembers(tx, v.conversationId, user.id, v.memberIds));
+    // 越权拉入私有 Orca Bot 的拒绝审计在事务回滚后补写（withDeferredDeniedAudits）
+    await withDeferredDeniedAudits(db, () => db.$transaction((tx) => addGroupMembers(tx, v.conversationId, user.id, v.memberIds)));
   });
 }
 

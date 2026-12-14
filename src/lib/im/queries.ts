@@ -7,7 +7,8 @@ import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaNativeGroup } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, orcaBotCapabilityWhere } from "@/lib/orca/ownership";
+import { isHiddenOrcaMember, orcaMembersOf, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
@@ -281,13 +282,20 @@ export async function listConversations(userId: string, client: DbClient = db): 
     const botId = peerId ? orcaPeerMap.get(peerId) : undefined;
     return !botId || orcaAllowed.has(botId);
   });
+  // v5 #14：群里的私有 Orca Bot 不计入看不到它的人的成员数
+  const orcaByConv = await orcaMembersOf(client, visibleRows.filter((m) => m.conversation.type === "GROUP").map((m) => m.conversationId));
+  const visibleBots = orcaByConv.size ? await viewerVisibleOrcaBotIds(client, userId) : new Set<string>();
+  const hiddenMemberCount = (conversationId: string) => {
+    const orca = orcaByConv.get(conversationId);
+    return orca ? [...orca.keys()].filter((uid) => isHiddenOrcaMember(uid, orca, visibleBots)).length : 0;
+  };
   const list = visibleRows.map((m) => {
     const peerMember = m.conversation.members[0];
     const dto = toConversationDTO(
       m,
       m.conversation,
       {
-        memberCount: m.conversation._count.members,
+        memberCount: m.conversation._count.members - hiddenMemberCount(m.conversationId),
         peer: peerMember?.user ?? null,
         peerLastReadSeq: peerMember?.lastReadSeq ?? null,
         peerRemark: peerMember ? (remarks[peerMember.userId] ?? null) : null,
@@ -327,11 +335,14 @@ export async function listConversations(userId: string, client: DbClient = db): 
     .map((x) => x.dto);
 }
 
+/** 群成员：私有 Orca Bot 成员（只对能 view 它的人出现）带 orcaBot */
+export type GroupMemberDTO = UserLite & { role: string; lastReadSeq: number; orcaBot?: { botId: string; canRemove: boolean } };
+
 export async function getConversation(
   userId: string,
   conversationId: string,
   client: DbClient = db,
-): Promise<{ conversation: ConversationDTO; members: (UserLite & { role: string; lastReadSeq: number })[] | null } | null> {
+): Promise<{ conversation: ConversationDTO; members: GroupMemberDTO[] | null } | null> {
   const member = await client.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId } },
     include: {
@@ -376,16 +387,31 @@ export async function getConversation(
       }
     }
   }
-  const members =
-    conv.type === "GROUP"
-      ? conv.members.map((m) => ({
+  let members: GroupMemberDTO[] | null = null;
+  if (conv.type === "GROUP") {
+    // v5 #14：私有 Orca Bot 成员只对能 view 该 Bot 的人出现（成员列表、@ 候选、成员数）；移出需 use 能力
+    const orcaMembers = (await orcaMembersOf(client, [conversationId])).get(conversationId);
+    const visibleBots = orcaMembers?.size ? await viewerVisibleOrcaBotIds(client, userId) : new Set<string>();
+    const usableBots = orcaMembers?.size && visibleBots.size
+      ? new Set(
+          (await client.orcaBot.findMany({ where: { AND: [{ id: { in: [...visibleBots] } }, orcaBotCapabilityWhere(userId, "use")] }, select: { id: true } })).map((b) => b.id),
+        )
+      : new Set<string>();
+    members = conv.members
+      .filter((m) => !isHiddenOrcaMember(m.userId, orcaMembers, visibleBots))
+      .map((m) => {
+        const botId = orcaMembers?.get(m.userId);
+        return {
           id: m.user!.id,
           name: m.user!.name,
           avatarColor: m.user!.avatarColor,
           role: m.role,
           lastReadSeq: m.lastReadSeq,
-        }))
-      : null;
+          ...(botId ? { orcaBot: { botId, canRemove: usableBots.has(botId) } } : {}),
+        };
+      });
+    dto.memberCount = members.length;
+  }
   return { conversation: dto, members };
 }
 
@@ -559,8 +585,9 @@ export async function getMessageReceipts(
       where: { conversationId_seq: { conversationId, seq } },
       select: { senderId: true },
     }),
+    // 已读回执只列真人：Orca 虚拟用户（私有 Bot 成员）不读消息，也不能借回执暴露
     client.conversationMember.findMany({
-      where: { conversationId },
+      where: { conversationId, user: { orcaVirtualBot: { is: null } } },
       include: { user: { select: liteUser } },
       orderBy: { joinedAt: "asc" },
     }),

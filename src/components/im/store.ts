@@ -70,7 +70,8 @@ export type ThreadState = {
   hasMore: boolean;
   loading: boolean;
 };
-export type GroupMember = UserLite & { role: string; lastReadSeq?: number };
+/** orcaBot：私有 Orca Bot 成员（只有能 view 该 Bot 的人会收到这一行；canRemove = 当前用户有 use 能力） */
+export type GroupMember = UserLite & { role: string; lastReadSeq?: number; orcaBot?: { botId: string; canRemove: boolean } };
 export type ClientBotStatus = BotWorkingState & {
   /** 超过服务端 expiresAt 时在当前打开的会话内收敛为温和超时提示 */
   timedOut?: boolean;

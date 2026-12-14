@@ -12,6 +12,7 @@ import { listProjectImOrcaMentions } from "@/lib/orca/virtual-user";
 import { listAccessibleBoundProjects, listWritableSpacesForUser } from "@/lib/orca/service";
 import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
 import { OrcaBotChatView } from "@/components/orca/chat/orca-bot-chat-view";
+import { listGroupAddableOrcaBots } from "@/lib/orca/group-branch";
 
 export default async function ChatPage({ params, searchParams }: PageProps<"/messages/[id]">) {
   const { id } = await params;
@@ -23,12 +24,16 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
   const res = await getConversation(user.id, id);
   if (!res) notFound();
   const orcaEnabled = await isOrcaPluginEnabled(db);
-  const [memberOptions, runConfig, aiBots, orcaMentionItems] = await Promise.all([
+  const [memberOptions, runConfig, aiBots, orcaMentionItems, orcaAddableBots] = await Promise.all([
     getMemberOptions({ botViewer: user }),
     getChatRunConfigContext(db, res.conversation.id, user.id),
     getAiChatContext(db, res.conversation.id, user.id),
     orcaEnabled && res.conversation.bizType === "project" && res.conversation.bizId
       ? listProjectImOrcaMentions(db, res.conversation.bizId)
+      : Promise.resolve([]),
+    // #14：普通群（非 Orca 原生群）才能拉入自己的私有 Bot
+    orcaEnabled && res.conversation.type === "GROUP" && !res.conversation.orcaGroup
+      ? listGroupAddableOrcaBots(db, user.id)
       : Promise.resolve([]),
   ]);
   // Orca Bot 单聊：原生 Orca 会话视图替代 IM ChatView
@@ -69,6 +74,7 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
       aiBots={aiBots}
       orcaEnabled={orcaEnabled}
       extraMentionItems={orcaMentionItems}
+      orcaAddableBots={orcaAddableBots}
     />
   );
 }

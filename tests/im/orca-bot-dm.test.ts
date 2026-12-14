@@ -153,11 +153,14 @@ describe("授权前隐私矩阵（A=所有者，B=普通人，S=超级管理员+
     );
   });
 
-  it("群聊创建/加成员：所有人（含 A）被拒绝", async () => {
+  // v5 #14 起：建群时仍不能直接带 Orca Bot；已有普通群里只有所有者 / 使用级以上被授权人能经加成员入口拉入（原断言「A 加成员也被拒」被 #14 取代）
+  it("群聊创建：所有人（含 A）被拒绝；加成员：无权者被拒，所有者 A 可拉入（#14）", async () => {
     await expectThrow(() => db.$transaction((tx) => createGroup(tx, ids.alice, "g1", [ids.vu])), "Orca Bot 暂不支持加入群聊");
     const g = await db.$transaction((tx) => createGroup(tx, ids.alice, "g2", [ids.bob]));
-    const { addGroupMembers } = await import("@/lib/im/service");
-    await expectThrow(() => addGroupMembers(db, g.id, ids.alice, [ids.vu]), "Orca Bot 暂不支持加入群聊");
+    const { addGroupMembers, removeGroupMember } = await import("@/lib/im/service");
+    await expectThrow(() => addGroupMembers(db, g.id, ids.bob, [ids.vu]), "有成员不存在或已停用");
+    await addGroupMembers(db, g.id, ids.alice, [ids.vu]);
+    await removeGroupMember(db, g.id, ids.alice, ids.vu);
   });
 
   it("A 的会话列表：Orca DTO 装配正确（isOwner / unread 0 / 无 IM 消息）", async () => {
