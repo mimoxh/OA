@@ -7,7 +7,7 @@ import type { DbClient } from "@/lib/db";
 import type { ImFileConversationOption, ImFileSearchItem } from "@/lib/pms/task-attachment-types";
 import { accessibleOrcaBotIds, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { getRemarkMap } from "./remarks";
-import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
+import { branchVisibleWhere, viewerVisibleOrcaBotIds, visibleBranchesOf } from "@/lib/orca/group-branch";
 
 export interface SearchImFilesInput {
   q?: string | null;
@@ -128,12 +128,16 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
   const msgTypeWhere: Prisma.MessageWhereInput["type"] =
     kind === "image" ? "IMAGE" : kind === "file" ? "FILE" : { in: ["IMAGE", "FILE"] };
 
+  // v5 #15：看不到的存量支线里的图片 / 文件不出现；v5 Phase 3：能看到的私密支线（伴生会话）里的图片 / 文件归到其公开群
+  const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
+  const branches = await visibleBranchesOf(client, userId, targetConvIds, viewerBots);
+  const publicOf = new Map(branches.map((b) => [b.branchConversationId, b.conversationId]));
+  const scanConvIds = [...targetConvIds, ...publicOf.keys()];
   const baseWhere: Prisma.MessageWhereInput = {
-    conversationId: { in: targetConvIds },
+    conversationId: { in: scanConvIds },
     recalledAt: null,
     type: msgTypeWhere,
-    // v5 #15：看不到的私密支线里的图片 / 文件不出现
-    AND: [await branchVisibleWhereFor(client, userId)],
+    AND: [branchVisibleWhere(viewerBots)],
     ...(matchedAttMap
       ? {
           OR: [...matchedAttMap.keys()].slice(0, 200).map((attId) => ({ content: { contains: attId } })),
@@ -144,7 +148,7 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
   let cursorId = (input.cursor ?? "").trim() || null;
   if (cursorId) {
     const exists = await client.message.findFirst({
-      where: { id: cursorId, conversationId: { in: targetConvIds } },
+      where: { id: cursorId, conversationId: { in: scanConvIds } },
       select: { id: true },
     });
     if (!exists) cursorId = null;
@@ -195,9 +199,10 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
       lastScannedId = msg.id;
       if (!attId) continue;
       const att = attById.get(attId);
-      if (!att || att.conversationId !== msg.conversationId) continue;
+      const conversationId = publicOf.get(msg.conversationId) ?? msg.conversationId;
+      if (!att || att.conversationId !== conversationId) continue;
       if (needle && !att.filename.toLowerCase().includes(needle)) continue;
-      const conv = convMap.get(msg.conversationId);
+      const conv = convMap.get(conversationId);
       if (!conv) continue;
 
       if (items.length >= limit) {
@@ -209,7 +214,7 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
       items.push({
         attachmentId: att.id,
         messageId: msg.id,
-        conversationId: msg.conversationId,
+        conversationId,
         conversationName: conv.name,
         conversationType: conv.type,
         kind: msg.type === "IMAGE" ? "image" : "file",

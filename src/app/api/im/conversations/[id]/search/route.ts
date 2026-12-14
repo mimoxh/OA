@@ -15,11 +15,13 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/conversat
   const senderId = sp.get("senderId") || undefined;
   const before = Number(sp.get("before"));
   const limit = Number(sp.get("limit"));
+  const beforeBranch = Number(sp.get("beforeBranch"));
   const res = await searchConversationMessages(user.id, id, {
     q,
     kind,
     senderId,
     before: Number.isFinite(before) && before > 0 ? before : undefined,
+    beforeBranch: Number.isInteger(beforeBranch) && beforeBranch > 0 ? beforeBranch : undefined,
     limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
   });
   if (!res) return NextResponse.json({ error: "会话不存在" }, { status: 404 });

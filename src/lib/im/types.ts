@@ -115,8 +115,12 @@ export type MessageDTO = {
   threadParticipants: UserLite[];
   /** AI Studio 发送时携带的页面情境 */
   pageContext?: MessagePageContext | null;
-  /** v5 #15 普通群私密支线：只有能 view 该私有 Orca Bot 的人会收到这条消息（其他人根本拿不到它） */
-  orcaBranch?: true;
+  /**
+   * v5 #15 普通群私密支线：只有能 view 该私有 Orca Bot 的人会收到这条消息（其他人根本拿不到它）。
+   * v5 Phase 3：支线消息有独立编号，seq 是锚点（写入时公开群的 lastSeq），orcaBranch.seq 是支线序号（存量支线消息为 0）；
+   * 排序键 (seq, 支线标记, orcaBranch.seq)，支线消息不推进会话 lastSeq、不触发缺口检测。
+   */
+  orcaBranch?: { seq: number };
   createdAt: string;
 };
 
@@ -124,6 +128,8 @@ export type MessageSearchHit = {
   id: string;
   conversationId: string;
   seq: number;
+  /** v5 Phase 3：支线命中（conversationId 是公开群、seq 是锚点） */
+  orcaBranch?: { seq: number };
   type: MessageKind;
   text: string;
   sender: UserLite | null;

@@ -144,9 +144,10 @@ describe("#15 编辑、表情、撤回、回执", () => {
 
   it("支线消息的回执：看不到的人拿不到，看得到的人只看到支线受众", async () => {
     const branch = await mustSend(owner, toBot("回执支线"));
-    const msg = await db.message.findUniqueOrThrow({ where: { id: branch.id }, select: { seq: true } });
-    assert.equal(await getMessageReceipts(member.id, groupId, msg.seq), null);
-    const receipts = await getMessageReceipts(owner.id, groupId, msg.seq);
+    // v5 Phase 3：支线消息在伴生会话里、seq 是锚点（与公开消息同号），回执按消息 id 取
+    const byId = { messageId: branch.id };
+    assert.equal(await getMessageReceipts(member.id, groupId, branch.seq, db, byId), null);
+    const receipts = await getMessageReceipts(owner.id, groupId, branch.seq, db, byId);
     assert.ok(receipts);
     const ids = [...receipts.read, ...receipts.unread].map((u) => u.id);
     assert.deepEqual(ids, [grantee.id]);
@@ -176,7 +177,9 @@ describe("#15 Orca 话题续聊与支线拍板卡", () => {
     });
     assert.equal(await mirrorGroupBranchDecisions(db), 1);
     assert.equal(await mirrorGroupBranchDecisions(db), 0, "幂等");
-    const card = await db.message.findFirstOrThrow({ where: { conversationId: groupId, type: "CARD" }, orderBy: { seq: "desc" } });
+    // v5 Phase 3：支线拍板卡写在群 × Bot 的伴生会话里
+    const companion = await db.orcaGroupBranch.findUniqueOrThrow({ where: { conversationId_botId: { conversationId: groupId, botId: bot.id } } });
+    const card = await db.message.findFirstOrThrow({ where: { conversationId: companion.branchConversationId, type: "CARD" }, orderBy: { seq: "desc" } });
     assert.equal(card.orcaBranchBotId, bot.id);
     for (const t of ["第一轮回答", "第二轮回答"]) {
       assert.ok((await texts(grantee)).includes(t));

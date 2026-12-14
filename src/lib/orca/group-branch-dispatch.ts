@@ -14,7 +14,7 @@ import { extractLinks } from "@/lib/im/content";
 import { activateOutboundBotStatus, clearBotWorkingStatusInBuffer } from "@/lib/im/webhook-bot-status";
 import { hasRealtimeBuffer, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
-import { branchAudience, canOperateGroupBot } from "./group-branch";
+import { branchAudience, canOperateGroupBot, publicConversationIdOf } from "./group-branch";
 import { isOrcaPluginEnabled } from "./guard";
 import { orcaDecisionCard } from "./native-group-messaging";
 import { sanitizeOrcaText } from "./redact";
@@ -62,13 +62,16 @@ export async function dispatchGroupBranchMessage(
         threadRootId: true,
         orcaBranchBotId: true,
         sender: { select: { name: true, isBot: true } },
-        conversation: { select: { type: true, name: true } },
       },
     });
-    if (!msg?.orcaBranchBotId || !msg.senderId || msg.sender?.isBot || msg.type !== "TEXT" || msg.recalledAt || msg.conversation.type !== "GROUP") return null;
+    if (!msg?.orcaBranchBotId || !msg.senderId || msg.sender?.isBot || msg.type !== "TEXT" || msg.recalledAt) return null;
+    // v5 Phase 3：支线消息在伴生会话里，投递、气泡与回写都按它所属的公开群
+    const conversationId = await publicConversationIdOf(client, msg.conversationId);
+    const conversation = await client.conversation.findUnique({ where: { id: conversationId }, select: { type: true, name: true } });
+    if (conversation?.type !== "GROUP") return null;
     const botId = msg.orcaBranchBotId;
     const row = await client.orcaGroupBotMember.findUnique({
-      where: { conversationId_botId: { conversationId: msg.conversationId, botId } },
+      where: { conversationId_botId: { conversationId, botId } },
       select: {
         id: true,
         orcaSessionId: true,
@@ -92,7 +95,7 @@ export async function dispatchGroupBranchMessage(
 
     const instruction = sanitizeOrcaText(msg.text);
     const senderName = msg.sender?.name ?? "成员";
-    const groupName = (msg.conversation.name ?? "群聊").slice(0, 40);
+    const groupName = (conversation.name ?? "群聊").slice(0, 40);
     const cmd = await withOwnRealtimeBuffer(() =>
       runSqliteImmediateTx(client, async (tx) =>
         enqueueOrcaCommand(tx, {
@@ -104,7 +107,7 @@ export async function dispatchGroupBranchMessage(
           payload: {
             mode: GROUP_BRANCH_COMMAND_MODE,
             groupBotMemberId: row.id,
-            conversationId: msg.conversationId,
+            conversationId,
             threadRootId: msg.threadRootId,
             triggerMessageId: msg.id,
             botId,
@@ -123,10 +126,10 @@ export async function dispatchGroupBranchMessage(
       ),
     );
 
-    const recipients = await branchAudience(client, await conversationUserIds(client, msg.conversationId), botId);
+    const recipients = await branchAudience(client, await conversationUserIds(client, conversationId), botId);
     if (recipients.length) {
       await activateOutboundBotStatus({
-        conversationId: msg.conversationId,
+        conversationId,
         threadRootId: msg.threadRootId,
         botUserId: vu.userId,
         botName: `Orca · ${row.bot.name}`,
@@ -186,8 +189,10 @@ export async function completeGroupBranchCommand(
       triggerId ? client.message.findUnique({ where: { id: triggerId }, select: { conversationId: true, orcaBranchBotId: true } }) : null,
       threadRootId ? client.message.findUnique({ where: { id: threadRootId }, select: { conversationId: true, orcaBranchBotId: true } }) : null,
     ]);
-    // 回复 / 话题只挂到同群同支线的消息上，绝不挂到公开消息下
-    const sameBranch = (m: { conversationId: string; orcaBranchBotId: string | null } | null) => !!m && m.conversationId === conversationId && m.orcaBranchBotId === botId;
+    // 回复 / 话题只挂到同群同支线的消息上，绝不挂到公开消息下（支线消息在伴生会话里，按公开群归属判定）
+    const sameGroup = async (m: { conversationId: string } | null) => !!m && (await publicConversationIdOf(client, m.conversationId)) === conversationId;
+    const sameBranch = (m: { orcaBranchBotId: string | null } | null, inGroup: boolean) => inGroup && !!m && m.orcaBranchBotId === botId;
+    const [triggerInGroup, rootInGroup] = await Promise.all([sameGroup(trigger), sameGroup(root)]);
     await appendMessage(client, {
       conversationId,
       senderId: botUserId,
@@ -196,8 +201,8 @@ export async function completeGroupBranchCommand(
       text,
       links: extractLinks(text),
       clientMsgId: `orca-branch-${cmd.id}`,
-      replyToId: sameBranch(trigger) ? triggerId : null,
-      threadRootId: sameBranch(root) ? threadRootId : null,
+      replyToId: sameBranch(trigger, triggerInGroup) ? triggerId : null,
+      threadRootId: sameBranch(root, rootInGroup) ? threadRootId : null,
       orcaBranchBotId: botId,
       readBy: null,
     });

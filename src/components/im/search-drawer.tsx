@@ -94,12 +94,15 @@ export function SearchDrawer({
 
   const loadMore = async () => {
     if (loading || !hasMore || !items.length) return;
-    const before = items[items.length - 1].seq;
+    const last = items[items.length - 1];
+    const before = last.seq;
     setLoading(true);
     try {
       const params = new URLSearchParams({ kind, limit: "30", before: String(before) });
       if (q.trim()) params.set("q", q.trim());
       if (senderId) params.set("senderId", senderId);
+      // 游标是私密支线命中时附带支线序号（与同号公开消息区分）
+      if (last.orcaBranch?.seq) params.set("beforeBranch", String(last.orcaBranch.seq));
       const res = await fetch(`/api/im/conversations/${conv.id}/search?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as { items: MessageSearchHit[]; hasMore: boolean };

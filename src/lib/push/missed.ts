@@ -1,5 +1,6 @@
 import { db, type DbClient } from "@/lib/db";
-import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
+import type { Message } from "@/generated/prisma/client";
+import { branchVisibleWhere, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
 import { buildNotification, collapseByConversation, shouldPush, type PushConversation } from "./rules";
 import type { PushNotification } from "./types";
 
@@ -30,12 +31,40 @@ export async function listMissedPush(
     orderBy: { conversation: { lastMessageAt: "desc" } },
     take: MAX_CONVERSATIONS * 2,
   });
-  // v5 #15：看不到的私密支线消息不补推
-  const branchWhere = await branchVisibleWhereFor(client, userId);
-  const out: PushNotification[] = [];
-  let convs = 0;
+  // v5 #15：看不到的存量支线消息不补推
+  const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
+  const branchWhere = branchVisibleWhere(viewerBots);
+  const byConv = new Map<string, PushNotification[]>();
+  const toNotifications = (conv: PushConversation, muted: boolean, rows: (Message & { sender: { name: string } | null })[]) => {
+    const list: PushNotification[] = [];
+    for (const row of rows) {
+      let content: unknown = null;
+      let mentions: string[] = [];
+      try {
+        content = JSON.parse(row.content);
+      } catch {}
+      try {
+        mentions = JSON.parse(row.mentions);
+      } catch {}
+      const msg = {
+        id: row.id,
+        // v5 Phase 3：支线消息以锚点作 seq（指向公开群的位置）
+        seq: row.orcaBranchAnchorSeq ?? row.seq,
+        type: row.type,
+        senderId: row.senderId,
+        senderName: row.sender?.name ?? null,
+        text: row.text,
+        content,
+        mentions,
+        createdAt: row.createdAt,
+      };
+      const recipient = { userId, muted, isBot: user.isBot, active: user.active };
+      if (shouldPush(conv, msg, recipient)) list.push(buildNotification(conv, msg, userId));
+    }
+    return list;
+  };
   for (const m of members) {
-    if (convs >= MAX_CONVERSATIONS) break;
+    if (byConv.size >= MAX_CONVERSATIONS) break;
     if (m.conversation.lastSeq <= m.lastReadSeq) continue;
     const conv = m.conversation as PushConversation;
     const rows = await client.message.findMany({
@@ -52,34 +81,43 @@ export async function listMissedPush(
       take: PER_CONVERSATION,
       include: { sender: { select: { name: true } } },
     });
-    const list: PushNotification[] = [];
-    for (const row of rows.reverse()) {
-      let content: unknown = null;
-      let mentions: string[] = [];
-      try {
-        content = JSON.parse(row.content);
-      } catch {}
-      try {
-        mentions = JSON.parse(row.mentions);
-      } catch {}
-      const msg = {
-        id: row.id,
-        seq: row.seq,
-        type: row.type,
-        senderId: row.senderId,
-        senderName: row.sender?.name ?? null,
-        text: row.text,
-        content,
-        mentions,
-        createdAt: row.createdAt,
-      };
-      const recipient = { userId, muted: m.muted, isBot: user.isBot, active: user.active };
-      if (shouldPush(conv, msg, recipient)) list.push(buildNotification(conv, msg, userId));
-    }
-    if (list.length) {
-      out.push(...collapseByConversation(list));
-      convs++;
+    const list = toNotifications(conv, m.muted, rows.reverse());
+    if (list.length) byConv.set(conv.id, list);
+  }
+  // v5 Phase 3：能看到的私密支线（伴生会话）上未读的新消息归到其公开群一起补推；公开群的 lastSeq / lastMessageAt 不因支线变化
+  if (viewerBots.size) {
+    const branches = await client.orcaGroupBranch.findMany({
+      where: { botId: { in: [...viewerBots] }, conversation: { members: { some: { userId } } }, branchConversation: { lastMessageAt: { gt: from } } },
+      select: {
+        branchConversationId: true,
+        reads: { where: { userId }, select: { lastReadSeq: true } },
+        conversation: {
+          select: { id: true, type: true, name: true, botKey: true, lastSeq: true, lastMessageAt: true, members: { where: { userId }, select: { muted: true } } },
+        },
+      },
+      take: MAX_CONVERSATIONS,
+    });
+    for (const b of branches) {
+      const { members: own, ...conv } = b.conversation;
+      if (!byConv.has(conv.id) && byConv.size >= MAX_CONVERSATIONS) continue;
+      const rows = await client.message.findMany({
+        where: {
+          conversationId: b.branchConversationId,
+          seq: { gt: b.reads[0]?.lastReadSeq ?? 0 },
+          createdAt: { gt: from },
+          recalledAt: null,
+          type: { not: "SYSTEM" },
+          OR: [{ senderId: null }, { senderId: { not: userId } }],
+        },
+        orderBy: { seq: "desc" },
+        take: PER_CONVERSATION,
+        include: { sender: { select: { name: true } } },
+      });
+      const list = toNotifications(conv as PushConversation, own[0]?.muted ?? false, rows.reverse());
+      if (list.length) byConv.set(conv.id, [...(byConv.get(conv.id) ?? []), ...list]);
     }
   }
+  const out: PushNotification[] = [];
+  for (const list of byConv.values()) out.push(...collapseByConversation(list));
   return out;
 }

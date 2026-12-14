@@ -150,6 +150,8 @@ model User {
   orcaBridgeNodes       OrcaBridgeNode[]      @relation("OrcaBridgeNodeCreator")
   orcaBridgePairTokens  OrcaBridgePairToken[] @relation("OrcaBridgePairTokenCreator")
   orcaVirtualBot        OrcaBotVirtualUser?
+  // v5 Phase 3：普通群私密支线的个人已读位置
+  orcaGroupBranchReads  OrcaGroupBranchRead[]
   orcaBotGrants         OrcaBotGrant[]        @relation("OrcaBotGrantee")
   orcaBotGrantsGiven    OrcaBotGrant[]        @relation("OrcaBotGranter")
   orcaCommandsRequested OrcaCommand[]         @relation("OrcaCommandRequester")
@@ -1397,6 +1399,9 @@ model Conversation {
   // v5 #12：由 Orca 原生群组去重而来的 OA 群聊（仅所有者可见）
   orcaNativeGroup  OrcaNativeGroup?
   orcaGroupBots    OrcaGroupBotMember[]
+  // v5 Phase 3：本群各私有 Bot 的私密支线（伴生会话）；本会话自身是某群的伴生会话时 orcaBranchOf 非空
+  orcaGroupBranches OrcaGroupBranch[]       @relation("OrcaGroupBranchGroup")
+  orcaBranchOf      OrcaGroupBranch?        @relation("OrcaGroupBranchCompanion")
   createdAt        DateTime                   @default(now())
 
   @@index([bizType, bizId])
@@ -1444,6 +1449,8 @@ model Message {
   pageContext    String?
   // v5 #15 普通群私密支线：消息属于哪个私有 Orca Bot 的支线（OrcaBot.id）；只有能 view 该 Bot 的人看得到。删 Bot 后保留原值，按无人可见处理
   orcaBranchBotId String?
+  // v5 Phase 3：伴生会话里的支线消息写入时公开群的 lastSeq（锚点）；对有权者按 (锚点, 支线, 支线序号) 排在公开消息之间。存量支线消息（仍在公开群里）为 NULL
+  orcaBranchAnchorSeq Int?
   threadCount    Int               @default(0)
   threadLastAt   DateTime?
   editedAt       DateTime?
@@ -1456,6 +1463,7 @@ model Message {
   @@index([refType, refId])
   @@index([conversationId, threadRootId, seq])
   @@index([conversationId, orcaBranchBotId])
+  @@index([conversationId, orcaBranchAnchorSeq])
 }
 
 model MessageReaction {
@@ -2415,6 +2423,7 @@ model OrcaBot {
   taskLinks       OrcaTaskLink[]
   nativeGroupMembers OrcaNativeGroupMember[]
   groupBotMembers    OrcaGroupBotMember[]
+  groupBranches      OrcaGroupBranch[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -3128,4 +3137,34 @@ model OrcaGroupBotMember {
 
   @@unique([conversationId, botId])
   @@index([botId])
+}
+
+// v5 Phase 3：普通群 × 私有 Bot 的私密支线。支线消息写在一个隐藏的伴生会话（GROUP、无任何成员）里，有自己的 seq，
+// 绝不占用公开群的序号；只经公开群对能 view 该 Bot 的人呈现。首条支线消息时惰性建立。
+model OrcaGroupBranch {
+  id                   String                @id @default(cuid())
+  conversationId       String
+  conversation         Conversation          @relation("OrcaGroupBranchGroup", fields: [conversationId], references: [id], onDelete: Cascade)
+  botId                String
+  bot                  OrcaBot               @relation(fields: [botId], references: [id], onDelete: Cascade)
+  branchConversationId String                @unique
+  branchConversation   Conversation          @relation("OrcaGroupBranchCompanion", fields: [branchConversationId], references: [id], onDelete: Cascade)
+  reads                OrcaGroupBranchRead[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([conversationId, botId])
+  @@index([botId])
+}
+
+// v5 Phase 3：每人在每条私密支线上的已读位置（伴生会话的 seq）
+model OrcaGroupBranchRead {
+  branchId    String
+  branch      OrcaGroupBranch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastReadSeq Int             @default(0)
+
+  @@id([branchId, userId])
+  @@index([userId])
 }

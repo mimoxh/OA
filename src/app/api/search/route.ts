@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
-import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
+import { branchesByCompanion, branchVisibleWhere, viewerVisibleOrcaBotIds, visibleCompanionConversationWhere } from "@/lib/orca/group-branch";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
@@ -215,31 +215,45 @@ export async function GET(req: NextRequest) {
   if (can("orca:view")) {
     tasks.push(searchOrcaForUser(db, user, q, LIMIT).catch(() => []));
   }
-  const branchWhere = await branchVisibleWhereFor(db, user.id);
+  const viewerBots = await viewerVisibleOrcaBotIds(db, user.id);
+  // v5 Phase 3：能看到的私密支线消息在群的伴生会话里（伴生会话没有成员），单独按「是公开群成员且能看到该 Bot」并入
+  const companionWhere = visibleCompanionConversationWhere(user.id, viewerBots);
   tasks.push(
     db.message
       .findMany({
         where: {
           recalledAt: null,
           type: { not: "SYSTEM" },
-          OR: [
-            { text: { contains: q } },
-            { sender: { name: { contains: q } } },
-            ...(remarkIds.length ? [{ senderId: { in: remarkIds } }] : []),
+          AND: [
+            {
+              OR: [
+                { text: { contains: q } },
+                { sender: { name: { contains: q } } },
+                ...(remarkIds.length ? [{ senderId: { in: remarkIds } }] : []),
+              ],
+            },
+            {
+              OR: [
+                {
+                  conversation: {
+                    studio: false,
+                    members: { some: { userId: user.id } },
+                    // Orca 原生群聊：仅所有者本人且插件开启（与 IM 中央门控同一规则）
+                    ...(enabled.has("orca") ? { OR: [{ orcaNativeGroup: null }, { orcaNativeGroup: { ownerUserId: user.id } }] } : { orcaNativeGroup: null }),
+                  },
+                  // v5 #15：普通群里看不到的存量私密支线消息不进全局搜索
+                  AND: [branchVisibleWhere(viewerBots)],
+                },
+                ...(companionWhere ? [{ conversation: companionWhere }] : []),
+              ],
+            },
           ],
-          conversation: {
-            studio: false,
-            members: { some: { userId: user.id } },
-            // Orca 原生群聊：仅所有者本人且插件开启（与 IM 中央门控同一规则）
-            ...(enabled.has("orca") ? { OR: [{ orcaNativeGroup: null }, { orcaNativeGroup: { ownerUserId: user.id } }] } : { orcaNativeGroup: null }),
-          },
-          // v5 #15：普通群里看不到的私密支线消息不进全局搜索
-          AND: [branchWhere],
         },
         select: {
           id: true,
           conversationId: true,
           seq: true,
+          orcaBranchAnchorSeq: true,
           threadRootId: true,
           text: true,
           sender: { select: { id: true, name: true } },
@@ -254,8 +268,27 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: "desc" },
         take: LIMIT,
       })
-      .then((rows) =>
-        rows.map((m) => {
+      .then(async (rows) => {
+        // 支线命中指向公开群、定位到锚点；群名取公开群
+        const companions = await branchesByCompanion(db, rows.filter((m) => m.orcaBranchAnchorSeq != null).map((m) => m.conversationId));
+        const publicIds = [...new Set([...companions.values()].map((b) => b.conversationId))];
+        const publicNames = new Map(
+          publicIds.length ? (await db.conversation.findMany({ where: { id: { in: publicIds } }, select: { id: true, name: true } })).map((c) => [c.id, c.name] as const) : [],
+        );
+        return rows.map((m) => {
+          const branch = companions.get(m.conversationId);
+          if (branch) {
+            const conversationId = branch.conversationId;
+            return {
+              type: "message",
+              group: "聊天消息",
+              id: m.id,
+              title: snippet(m.text, q, 64),
+              subtitle: [nameOf(m.sender), publicNames.get(conversationId) ?? "群聊", m.threadRootId ? "话题回复" : null].filter(Boolean).join(" · "),
+              href: m.threadRootId ? `/messages/${conversationId}?thread=${m.threadRootId}` : `/messages/${conversationId}?seq=${m.orcaBranchAnchorSeq}`,
+              icon: "💬",
+            };
+          }
           const convName =
             m.conversation.type === "DIRECT"
               ? (nameOf(m.conversation.members[0]?.user) ?? "单聊")
@@ -271,8 +304,8 @@ export async function GET(req: NextRequest) {
               : `/messages/${m.conversationId}?seq=${m.seq}`,
             icon: "💬",
           };
-        }),
-      ),
+        });
+      }),
     db.user
       .findMany({
         where: {

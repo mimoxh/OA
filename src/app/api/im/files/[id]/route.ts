@@ -28,9 +28,14 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/files/[id
     if (!member || !(await isOrcaDirectAllowed(db, att.conversationId, user.id))) {
       return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
     }
-    // v5 #15：私密支线里的附件只对能看到该支线的人开放
+    // v5 #15：私密支线里的附件只对能看到该支线的人开放（存量支线消息在原群里，新的在群的伴生会话里）
+    const companions = await db.orcaGroupBranch.findMany({ where: { conversationId: att.conversationId }, select: { branchConversationId: true } });
     const branchMsg = await db.message.findFirst({
-      where: { conversationId: att.conversationId, orcaBranchBotId: { not: null }, content: { contains: att.id } },
+      where: {
+        conversationId: { in: [att.conversationId, ...companions.map((c) => c.branchConversationId)] },
+        orcaBranchBotId: { not: null },
+        content: { contains: att.id },
+      },
       select: { orcaBranchBotId: true },
     });
     if (branchMsg && !(await canViewBranchMessage(db, user.id, branchMsg))) {

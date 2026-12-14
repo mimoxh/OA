@@ -4,10 +4,18 @@
  * 发送消息：内置助手沿用主动发消息工具（白名单直发，否则 L2 待确认卡）；Hermes 经 MCP 调用时生成 L2 确认卡，确认后以提问人本人身份发到其所在会话。
  */
 import { z } from "zod";
-import type { Prisma } from "@/generated/prisma/client";
 import { BOTS, type BotKey } from "@/lib/im/bots";
 import { addGroupMembers, buildPlainTiptapDoc, createGroup, renameGroup, sendTextMessage, setConversationPrefs } from "@/lib/im/service";
-import { branchVisibleWhere, branchVisibleWhereFor, loadHiddenBranchStats, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
+import {
+  branchAnchorWhere,
+  branchesByCompanion,
+  branchVisibleWhere,
+  compareBranchSortKey,
+  loadBranchSummaries,
+  viewerVisibleOrcaBotIds,
+  visibleBranchesOf,
+  visibleCompanionConversationWhere,
+} from "@/lib/orca/group-branch";
 import { sendImMessageTool } from "../../agent-proactive-tools";
 import { isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
@@ -69,10 +77,10 @@ const listConversations = defineReadAction({
       take: 300,
     });
     const labels = await conversationNames(ctx, members.map((m) => m.conversation));
-    // v5 #15：看不到的私密支线消息不计未读、不作为最后一条消息
+    // v5 #15：看不到的存量支线消息不作为最后一条消息；v5 Phase 3：能看到的私密支线计入未读与最后一条消息
     const visibleBots = await viewerVisibleOrcaBotIds(ctx.client, ctx.user.id);
-    const hidden = await loadHiddenBranchStats(ctx.client, ctx.user.id, members.filter((m) => m.conversation.type === "GROUP").map((m) => ({ conversationId: m.conversationId, lastReadSeq: m.lastReadSeq })), visibleBots);
-    const unreadOf = (m: (typeof members)[number]) => Math.max(0, m.conversation.lastSeq - m.lastReadSeq - (hidden.get(m.conversationId)?.hiddenUnread ?? 0));
+    const branches = await loadBranchSummaries(ctx.client, ctx.user.id, members.filter((m) => m.conversation.type === "GROUP").map((m) => m.conversationId), visibleBots);
+    const unreadOf = (m: (typeof members)[number]) => Math.max(0, m.conversation.lastSeq - m.lastReadSeq) + (branches.get(m.conversationId)?.unread ?? 0);
     const kw = input.keyword?.trim().toLowerCase();
     const picked = members
       .filter((m) => !input.unreadOnly || unreadOf(m) > 0)
@@ -84,11 +92,16 @@ const listConversations = defineReadAction({
       .slice(0, limitOf(input.limit, 20));
     const items = [];
     for (const m of picked) {
-      const last = await ctx.client.message.findFirst({
+      const pubLast = await ctx.client.message.findFirst({
         where: { conversationId: m.conversationId, recalledAt: null, threadRootId: null, AND: [branchVisibleWhere(visibleBots)] },
         orderBy: { seq: "desc" },
         select: { text: true, createdAt: true, sender: { select: { name: true } } },
       });
+      const branchLast = branches.get(m.conversationId)?.last;
+      const last =
+        branchLast && !branchLast.recalledAt && (!pubLast || branchLast.createdAt > pubLast.createdAt)
+          ? { text: branchLast.text, createdAt: branchLast.createdAt, sender: branchLast.senderName ? { name: branchLast.senderName } : null }
+          : pubLast;
       const l = labels.get(m.conversationId)!;
       items.push({
         id: m.conversationId,
@@ -120,20 +133,43 @@ const readMessages = defineReadAction({
   available: always,
   async run(ctx, input) {
     const m = await requireOwnConversation(ctx, input.conversationId);
-    const where: Prisma.MessageWhereInput = {
-      conversationId: m.conversationId,
-      ...(input.threadRootId ? { OR: [{ id: input.threadRootId }, { threadRootId: input.threadRootId }] } : { threadRootId: null }),
-      ...(input.beforeSeq ? { seq: { lt: input.beforeSeq } } : {}),
-      AND: [await branchVisibleWhereFor(ctx.client, ctx.user.id)],
-    };
-    const rows = await ctx.client.message.findMany({
-      where,
-      orderBy: { seq: "desc" },
-      take: limitOf(input.limit, 30, 100),
-      select: { id: true, seq: true, type: true, text: true, createdAt: true, recalledAt: true, threadCount: true, threadRootId: true, sender: { select: { name: true } } },
-    });
+    const visibleBots = await viewerVisibleOrcaBotIds(ctx.client, ctx.user.id);
+    const companions = (await visibleBranchesOf(ctx.client, ctx.user.id, [m.conversationId], visibleBots)).map((b) => b.branchConversationId);
+    const take = limitOf(input.limit, 30, 100);
+    const select = {
+      id: true,
+      seq: true,
+      orcaBranchAnchorSeq: true,
+      orcaBranchBotId: true,
+      type: true,
+      text: true,
+      createdAt: true,
+      recalledAt: true,
+      threadCount: true,
+      threadRootId: true,
+      sender: { select: { name: true } },
+    } as const;
+    const scope = input.threadRootId ? { OR: [{ id: input.threadRootId }, { threadRootId: input.threadRootId }] } : { threadRootId: null };
+    // v5 Phase 3：能看到的私密支线消息（伴生会话）按锚点并入，排序键 (seq|锚点, 支线, 支线序号)
+    const [pub, branch] = await Promise.all([
+      ctx.client.message.findMany({
+        where: { conversationId: m.conversationId, ...scope, ...(input.beforeSeq ? { seq: { lt: input.beforeSeq } } : {}), AND: [branchVisibleWhere(visibleBots)] },
+        orderBy: { seq: "desc" },
+        take,
+        select,
+      }),
+      companions.length
+        ? ctx.client.message.findMany({
+            where: { conversationId: { in: companions }, ...scope, ...(input.beforeSeq ? branchAnchorWhere("before", input.beforeSeq) : {}) },
+            orderBy: [{ orcaBranchAnchorSeq: "desc" }, { seq: "desc" }],
+            take,
+            select,
+          })
+        : Promise.resolve([]),
+    ]);
+    const rows = [...pub, ...branch].sort(compareBranchSortKey).reverse().slice(0, take);
     const label = (await conversationNames(ctx, [m.conversation])).get(m.conversationId)!;
-    const list = rows.reverse();
+    const list = rows.reverse().map((r) => ({ ...r, seq: r.orcaBranchAnchorSeq ?? r.seq }));
     return {
       conversation: { id: m.conversationId, type: m.conversation.type, name: label.name },
       count: list.length,
@@ -166,24 +202,38 @@ const searchMessages = defineReadAction({
   async run(ctx, input) {
     if (input.conversationId) await requireOwnConversation(ctx, input.conversationId);
     const q = input.query.trim();
-    const rows = await ctx.client.message.findMany({
+    const visibleBots = await viewerVisibleOrcaBotIds(ctx.client, ctx.user.id);
+    // v5 Phase 3：能看到的私密支线消息在伴生会话里，命中归到其公开群
+    const companionWhere = visibleCompanionConversationWhere(ctx.user.id, visibleBots);
+    const raw = await ctx.client.message.findMany({
       where: {
-        conversation: { studio: false, members: { some: { userId: ctx.user.id } } },
-        ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+        OR: [
+          {
+            conversation: { studio: false, members: { some: { userId: ctx.user.id } } },
+            ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+            AND: [branchVisibleWhere(visibleBots)],
+          },
+          ...(companionWhere
+            ? [{ conversation: { AND: [companionWhere, ...(input.conversationId ? [{ orcaBranchOf: { is: { conversationId: input.conversationId } } }] : [])] } }]
+            : []),
+        ],
         recalledAt: null,
         text: { contains: q },
-        AND: [await branchVisibleWhereFor(ctx.client, ctx.user.id)],
       },
       orderBy: { createdAt: "desc" },
       take: limitOf(input.limit, 20),
-      select: { id: true, seq: true, text: true, createdAt: true, threadRootId: true, sender: { select: { name: true } }, conversation: { select: { id: true, type: true, name: true, botKey: true } } },
+      select: { id: true, seq: true, orcaBranchAnchorSeq: true, conversationId: true, text: true, createdAt: true, threadRootId: true, sender: { select: { name: true } } },
     });
-    const labels = await conversationNames(ctx, [...new Map(rows.map((r) => [r.conversation.id, r.conversation])).values()]);
+    const companionOf = await branchesByCompanion(ctx.client, raw.filter((r) => r.orcaBranchAnchorSeq != null).map((r) => r.conversationId));
+    const mapped = raw.map((r) => ({ ...r, conversationId: companionOf.get(r.conversationId)?.conversationId ?? r.conversationId, seq: r.orcaBranchAnchorSeq ?? r.seq }));
+    const rows = mapped;
+    const convs = await ctx.client.conversation.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.conversationId))] } }, select: { id: true, type: true, name: true, botKey: true } });
+    const labels = await conversationNames(ctx, convs);
     return {
       count: rows.length,
       items: rows.map((r) => ({
-        conversationId: r.conversation.id,
-        conversation: labels.get(r.conversation.id)?.name ?? "会话",
+        conversationId: r.conversationId,
+        conversation: labels.get(r.conversationId)?.name ?? "会话",
         messageId: r.id,
         seq: r.seq,
         sender: r.sender?.name ?? "系统",

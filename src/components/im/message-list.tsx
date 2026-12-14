@@ -13,6 +13,7 @@ import {
   loadMessagesAround,
   loadOlder,
   markRead,
+  needsBranchRead,
   reloadLatestMessages,
   retryPending,
   useBotStatuses,
@@ -66,7 +67,7 @@ export function MessageList({
   const prependAnchor = useRef<number | null>(null);
   const didInit = useRef(false);
   const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSeqRef = useRef(0);
+  const lastIdRef = useRef<string | null>(null);
   const prevCount = useRef(0);
 
   useEffect(() => {
@@ -172,8 +173,9 @@ export function MessageList({
       return;
     }
     const last = itemsNow[itemsNow.length - 1];
-    const grewNew = !!last && last.seq > lastSeqRef.current;
-    if (last) lastSeqRef.current = Math.max(lastSeqRef.current, last.seq);
+    // 末尾换成了另一条消息（按 id，私密支线消息与同号公开消息的 seq 相同）
+    const grewNew = !!last && last.id !== lastIdRef.current;
+    if (last) lastIdRef.current = last.id;
     const ownPending = (pending?.length ?? 0) > prevCount.current - itemsNow.length;
     prevCount.current = count;
     const box = boxRef.current;
@@ -198,7 +200,8 @@ export function MessageList({
     if (!box || document.hidden || !document.hasFocus()) return;
     if (box.scrollHeight - box.scrollTop - box.clientHeight > 8) return;
     const c = conv;
-    if (c.lastSeq <= c.lastReadSeq) return;
+    // 私密支线消息不推进 lastSeq：当前会话里有别人发来的支线消息时同样要标记已读
+    if (c.lastSeq <= c.lastReadSeq && !needsBranchRead(c.id)) return;
     if (isManuallyUnread(c.id, c.lastSeq)) return;
     const seq = c.lastSeq;
     if (readTimer.current) clearTimeout(readTimer.current);
@@ -248,6 +251,8 @@ export function MessageList({
 
   // 未读分隔线位置
   const dividerSeq = useMemo(() => unreadDividerSeq(items, readAtOpen, me.id), [items, readAtOpen, me.id]);
+  // 同一 seq 可能有公开消息与私密支线消息（锚点），分隔线只画在第一条前
+  const dividerId = useMemo(() => (dividerSeq == null ? null : (items?.find((m) => m.seq === dividerSeq)?.id ?? null)), [items, dividerSeq]);
 
   const typingNames = useMemo(() => {
     const activeBotIds = new Set(botStatuses.map((s) => s.botUserId));
@@ -287,7 +292,7 @@ export function MessageList({
               {daySep && (
                 <div className="px-4 pb-1 pt-4 text-center text-xs text-ink-3">{dayLabel(d)}</div>
               )}
-              {dividerSeq === m.seq && !hasNewer && (
+              {dividerId === m.id && !hasNewer && (
                 <div data-unread className="mx-4 mt-3 flex items-center gap-3">
                   <div className="h-px flex-1 bg-tag-red" />
                   <span className="text-xs text-danger">以下为新消息</span>

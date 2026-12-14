@@ -264,6 +264,8 @@ describe("SQLite migrate：空库初始化、WAL、增量备份与 CLI 已有库
           "OrcaCommand",
           "OrcaCustomModel",
           "OrcaGroupBotMember",
+          "OrcaGroupBranch",
+          "OrcaGroupBranchRead",
           "OrcaHost",
           "OrcaHostSetup",
           "OrcaImThreadBinding",

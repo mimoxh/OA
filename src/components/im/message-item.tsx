@@ -408,13 +408,16 @@ function GroupReceiptStatus({
 
   const others = (members ?? []).filter((m) => m.id !== meId);
   const totalOthers = others.length > 0 ? others.length : Math.max(0, conv.memberCount - 1);
+  // v5 Phase 3：私密支线消息的已读看各人在该支线上的已读位置（按消息 id 取，只列支线受众），不能用公开 lastReadSeq 推算
+  const branch = !!msg.orcaBranch;
+  const receiptUrl = `/api/im/conversations/${conv.id}/receipts?seq=${msg.seq}${branch ? `&messageId=${encodeURIComponent(msg.id)}` : ""}`;
 
   useEffect(() => {
-    if (!open || totalOthers <= 0) return;
+    if ((!open && !branch) || totalOthers <= 0) return;
     let alive = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
-    void fetch(`/api/im/conversations/${conv.id}/receipts?seq=${msg.seq}`, { cache: "no-store" })
+    void fetch(receiptUrl, { cache: "no-store" })
       .then((res) => (res.ok ? (res.json() as Promise<ReceiptData>) : null))
       .then((json) => {
         if (alive && json) setData(json);
@@ -425,12 +428,13 @@ function GroupReceiptStatus({
     return () => {
       alive = false;
     };
-  }, [open, totalOthers, conv.id, msg.seq]);
+  }, [open, branch, totalOthers, receiptUrl]);
 
-  if (totalOthers <= 0) return null;
+  const total = branch ? (data ? data.read.length + data.unread.length : 0) : totalOthers;
+  if (total <= 0) return null;
 
-  const readCount = others.filter((m) => (m.lastReadSeq ?? 0) >= msg.seq).length;
-  const label = readCount >= totalOthers ? "全部已读" : readCount > 0 ? `${readCount}人已读` : "未读";
+  const readCount = branch ? (data?.read.length ?? 0) : others.filter((m) => (m.lastReadSeq ?? 0) >= msg.seq).length;
+  const label = readCount >= total ? "全部已读" : readCount > 0 ? `${readCount}人已读` : "未读";
 
   return (
     <>
@@ -439,7 +443,7 @@ function GroupReceiptStatus({
         onClick={() => setOpen(true)}
         className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] text-ink-3 hover:text-accent"
       >
-        {readCount >= totalOthers ? <CheckCheck className="size-3 text-accent" /> : <Check className="size-3" />}
+        {readCount >= total ? <CheckCheck className="size-3 text-accent" /> : <Check className="size-3" />}
         <span>{label}</span>
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -645,7 +649,8 @@ export function MessageItem({
       onOpenGroupReceipt: showGroupReceipt ? () => setReceiptOpen(true) : undefined,
       onStopAi: stopAi,
       onSendToStudio: studio?.enabled ? (prompt) => studio.run(prompt) : undefined,
-      onConvertToTask: quickTask && canConvertMessage(msg) ? () => quickTask.open({ message: msg }) : undefined,
+      // 私密支线消息不能转成任务（任务卡片会公开到群里）
+      onConvertToTask: quickTask && canConvertMessage(msg) && !msg.orcaBranch ? () => quickTask.open({ message: msg }) : undefined,
       onEdit: canEdit ? startEdit : undefined,
       onRecall: canRecall ? recall : undefined,
     });

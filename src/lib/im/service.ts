@@ -12,7 +12,17 @@ import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
 import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
 import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, orcaBotsAudienceIds } from "@/lib/orca/ownership";
-import { branchAudience, canOperateGroupBot, canViewBranchMessage, resolveGroupBranch, withoutOrcaMembers } from "@/lib/orca/group-branch";
+import {
+  advanceBranchReads,
+  branchAudience,
+  bumpBranchRead,
+  canOperateGroupBot,
+  canViewBranchMessage,
+  ensureGroupBranch,
+  publicConversationIdOf,
+  resolveGroupBranch,
+  withoutOrcaMembers,
+} from "@/lib/orca/group-branch";
 import { recordOrcaDeniedAudit } from "@/lib/orca/guard";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
@@ -45,7 +55,8 @@ async function validateThreadRoot(client: DbClient, conversationId: string, thre
     where: { id: threadRootId },
     select: { conversationId: true, threadRootId: true, type: true, recalledAt: true },
   });
-  if (!root || root.conversationId !== conversationId) throw new Error("话题根消息不存在");
+  // v5 Phase 3：支线话题根在该群的伴生会话里，按公开群归属判定（能否看到由 resolveGroupBranch 判定）
+  if (!root || (await publicConversationIdOf(client, root.conversationId)) !== conversationId) throw new Error("话题根消息不存在");
   if (root.threadRootId) throw new Error("暂不支持在话题回复中再创建子话题");
   if (root.type === "SYSTEM" || root.recalledAt) throw new Error("该消息不支持发起话题");
 }
@@ -81,6 +92,8 @@ export async function appendMessage(
   client: DbClient,
   input: AppendMessageInput,
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
+  // v5 Phase 3：私密支线消息写进伴生会话，绝不占用公开群的序号
+  if (input.orcaBranchBotId) return appendBranchMessage(client, input as AppendMessageInput & { orcaBranchBotId: string });
   if (input.senderId && input.clientMsgId) {
     const dup = await client.message.findFirst({
       where: { conversationId: input.conversationId, senderId: input.senderId, clientMsgId: input.clientMsgId },
@@ -111,17 +124,13 @@ export async function appendMessage(
         replyToId: input.replyToId ?? null,
         threadRootId: input.threadRootId ?? null,
         pageContext: input.pageContext ?? null,
-        orcaBranchBotId: input.orcaBranchBotId ?? null,
-        ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+        // 与会话 lastMessageAt 同一时刻（会话摘要的最后时间 = 最后一条消息的时间）
+        createdAt: now,
       },
       include: { sender: { select: userLiteSelect } },
     })) as MessageWithSender;
-    // 支线消息只对能 view 该 Bot 的人存在：受众先算好，唤醒隐藏会话也只限受众
-    const branchIds = input.orcaBranchBotId
-      ? await branchAudience(client, await conversationUserIds(client, input.conversationId), input.orcaBranchBotId)
-      : null;
     await client.conversationMember.updateMany({
-      where: { conversationId: input.conversationId, hidden: true, ...(branchIds ? { userId: { in: branchIds } } : {}) },
+      where: { conversationId: input.conversationId, hidden: true },
       data: { hidden: false },
     });
     // 发送者/操作者自己的消息不产生未读
@@ -161,12 +170,6 @@ export async function appendMessage(
         ids = humans;
       }
     }
-    if (branchIds) {
-      // 普通群私密支线（#15）：实时事件与推送只给群成员中能 view 该 Bot 的真人
-      const audience = new Set(branchIds);
-      ids = ids.filter((id) => audience.has(id));
-      filtered = true;
-    }
     queueEvent(ids, { type: "message.new", conversationId: input.conversationId, message: dto });
     if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId, filtered ? ids : undefined);
 
@@ -189,6 +192,92 @@ export async function appendMessage(
         include: { sender: { select: userLiteSelect } },
       });
       if (dup) return { message: dup, dto: await toMessageDTO(client, dup), created: false };
+    }
+    throw e;
+  }
+}
+
+/**
+ * v5 Phase 3 普通群私密支线：消息写进群 × Bot 的伴生会话（首条时惰性建立），seq 取伴生会话自己的序号，
+ * orcaBranchAnchorSeq 记此刻公开群的 lastSeq；公开群的 lastSeq / lastMessageAt / 成员已读位置一概不动。
+ * 唤醒隐藏会话、实时事件、推送都只限群成员中能 view 该 Bot 的真人；发送者的支线已读位置随之前进。
+ */
+async function appendBranchMessage(
+  client: DbClient,
+  input: AppendMessageInput & { orcaBranchBotId: string },
+): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
+  const publicId = input.conversationId;
+  const botId = input.orcaBranchBotId;
+  const findDup = async () => {
+    if (!input.senderId || !input.clientMsgId) return null;
+    // 升级前写进公开群的存量支线消息与伴生会话里的新消息一并去重（回复 / 拍板卡按 clientMsgId 幂等）
+    const branch = await client.orcaGroupBranch.findUnique({ where: { conversationId_botId: { conversationId: publicId, botId } }, select: { branchConversationId: true } });
+    return client.message.findFirst({
+      where: {
+        conversationId: { in: [publicId, ...(branch ? [branch.branchConversationId] : [])] },
+        senderId: input.senderId,
+        clientMsgId: input.clientMsgId,
+      },
+      include: { sender: { select: userLiteSelect } },
+    });
+  };
+  const dup = await findDup();
+  if (dup) return { message: dup, dto: await toMessageDTO(client, dup), created: false };
+  try {
+    const now = input.createdAt ?? new Date();
+    const pub = await client.conversation.findUniqueOrThrow({ where: { id: publicId }, select: { lastSeq: true } });
+    const branch = await ensureGroupBranch(client, publicId, botId);
+    const companion = await client.conversation.update({
+      where: { id: branch.branchConversationId },
+      data: { lastSeq: { increment: 1 }, lastMessageAt: now },
+      select: { lastSeq: true },
+    });
+    const msg = (await client.message.create({
+      data: {
+        conversationId: branch.branchConversationId,
+        seq: companion.lastSeq,
+        senderId: input.senderId,
+        clientMsgId: input.clientMsgId ?? null,
+        type: input.type,
+        content: JSON.stringify(input.content),
+        text: input.text,
+        mentions: JSON.stringify(input.mentions ?? []),
+        links: JSON.stringify(input.links ?? []),
+        refType: input.refType ?? null,
+        refId: input.refId ?? null,
+        replyToId: input.replyToId ?? null,
+        threadRootId: input.threadRootId ?? null,
+        pageContext: null,
+        orcaBranchBotId: botId,
+        orcaBranchAnchorSeq: pub.lastSeq,
+        // 与会话 lastMessageAt 同一时刻（会话摘要的最后时间 = 最后一条消息的时间）
+        createdAt: now,
+      },
+      include: { sender: { select: userLiteSelect } },
+    })) as MessageWithSender;
+    // 受众：群成员中能 view 该 Bot 的真人（Bot 虚拟用户不收实时 / 推送）
+    const audience = await withoutOrcaMembers(client, publicId, await branchAudience(client, await conversationUserIds(client, publicId), botId));
+    if (audience.length) {
+      await client.conversationMember.updateMany({ where: { conversationId: publicId, hidden: true, userId: { in: audience } }, data: { hidden: false } });
+    }
+    const readBy = input.readBy === undefined ? input.senderId : input.readBy;
+    if (readBy) await bumpBranchRead(client, branch.id, readBy, msg.seq);
+    const dto = await toMessageDTO(client, msg);
+    queueEvent(audience, { type: "message.new", conversationId: publicId, message: dto });
+    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, publicId, dto, input.senderId, audience);
+    if (input.threadRootId) {
+      const updatedRoot = (await client.message.update({
+        where: { id: input.threadRootId },
+        data: { threadCount: { increment: 1 }, threadLastAt: now },
+        include: { sender: { select: userLiteSelect } },
+      })) as MessageWithSender;
+      queueEvent(audience, { type: "message.updated", conversationId: publicId, message: await toMessageDTO(client, updatedRoot) });
+    }
+    return { message: msg, dto, created: true };
+  } catch (e) {
+    if (input.senderId && input.clientMsgId && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      const again = await findDup();
+      if (again) return { message: again, dto: await toMessageDTO(client, again), created: false };
     }
     throw e;
   }
@@ -454,6 +543,8 @@ export async function leaveGroup(client: DbClient, conversationId: string, userI
   await client.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId } } });
   queueEvent([userId], { type: "conversation.removed", conversationId });
   if (count <= 1) {
+    // v5 Phase 3：私密支线的伴生会话随群一起删除（OrcaGroupBranch 随之级联）
+    await client.conversation.deleteMany({ where: { orcaBranchOf: { conversationId } } });
     await client.conversation.delete({ where: { id: conversationId } });
     return;
   }
@@ -505,7 +596,8 @@ export async function sendTextMessage(
   const nativeGroup = await orcaNativeGroupOf(client, input.conversationId);
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
-    if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
+    // v5 Phase 3：被回复的支线消息在该群的伴生会话里，按公开群归属判定（能否看到由 resolveGroupBranch 判定）
+    if (!target || (await publicConversationIdOf(client, target.conversationId)) !== input.conversationId) throw new Error("回复的消息不存在");
   }
   if (input.threadRootId) {
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
@@ -565,7 +657,8 @@ export async function sendAttachmentMessage(
   }
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
-    if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
+    // v5 Phase 3：被回复的支线消息在该群的伴生会话里，按公开群归属判定（能否看到由 resolveGroupBranch 判定）
+    if (!target || (await publicConversationIdOf(client, target.conversationId)) !== input.conversationId) throw new Error("回复的消息不存在");
   }
   if (input.threadRootId) {
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
@@ -663,7 +756,8 @@ export async function sendBotReplyMessage(
   if (conv.type === "BOT") throw new Error("机器人会话不能回复");
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
-    if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
+    // v5 Phase 3：被回复的支线消息在该群的伴生会话里，按公开群归属判定（能否看到由 resolveGroupBranch 判定）
+    if (!target || (await publicConversationIdOf(client, target.conversationId)) !== input.conversationId) throw new Error("回复的消息不存在");
   }
   if (input.threadRootId) {
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
@@ -759,9 +853,9 @@ async function requireMessageVisible(client: DbClient, userId: string, msg: { or
   if (!(await canViewBranchMessage(client, userId, msg))) throw new Error("消息不存在");
 }
 
-/** 消息更新事件的接收人：支线消息只给群成员中能 view 该 Bot 的人 */
-async function messageEventIds(client: DbClient, msg: { conversationId: string; orcaBranchBotId: string | null }): Promise<string[]> {
-  const ids = await conversationUserIds(client, msg.conversationId);
+/** 消息更新事件的接收人：支线消息只给群成员中能 view 该 Bot 的人（conversationId 为公开会话） */
+async function messageEventIds(client: DbClient, conversationId: string, msg: { orcaBranchBotId: string | null }): Promise<string[]> {
+  const ids = await conversationUserIds(client, conversationId);
   return msg.orcaBranchBotId ? branchAudience(client, ids, msg.orcaBranchBotId) : ids;
 }
 
@@ -771,7 +865,9 @@ export async function editMessage(
 ): Promise<MessageDTO> {
   const msg = await client.message.findUnique({ where: { id: input.messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
-  await requireMember(client, msg.conversationId, input.userId);
+  // v5 Phase 3：伴生会话里的支线消息归属公开群（成员资格、事件都按公开群）
+  const conversationId = await publicConversationIdOf(client, msg.conversationId);
+  await requireMember(client, conversationId, input.userId);
   await requireMessageVisible(client, input.userId, msg);
   if (msg.senderId !== input.userId) throw new Error("只能编辑自己发送的消息");
   if (msg.type !== "TEXT") throw new Error("仅文本消息支持编辑");
@@ -780,10 +876,10 @@ export async function editMessage(
 
   const parsed = parseMessageContent(input.content);
   // v5 #15：编辑不能改变可见范围（公开消息不能借编辑 @ 私有 Bot，支线消息也不能借编辑变公开）
-  const conv = await client.conversation.findUnique({ where: { id: msg.conversationId }, select: { type: true, bizType: true } });
-  if (conv?.type === "GROUP" && !(await orcaNativeGroupOf(client, msg.conversationId))) {
+  const conv = await client.conversation.findUnique({ where: { id: conversationId }, select: { type: true, bizType: true } });
+  if (conv?.type === "GROUP" && !(await orcaNativeGroupOf(client, conversationId))) {
     const branch = await resolveGroupBranch(client, conv, {
-      conversationId: msg.conversationId,
+      conversationId,
       senderId: input.userId,
       mentions: parsed.mentions,
       replyToId: msg.replyToId,
@@ -803,9 +899,9 @@ export async function editMessage(
     include: { sender: { select: userLiteSelect } },
   });
   const dto = await toMessageDTO(client, updated);
-  queueEvent(await messageEventIds(client, msg), {
+  queueEvent(await messageEventIds(client, conversationId, msg), {
     type: "message.updated",
-    conversationId: msg.conversationId,
+    conversationId,
     message: dto,
   });
   return dto;
@@ -819,7 +915,8 @@ export async function toggleReaction(
   if (!emoji || emoji.length > 16) throw new Error("无效的表情");
   const msg = await client.message.findUnique({ where: { id: input.messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
-  await requireMember(client, msg.conversationId, input.userId);
+  const conversationId = await publicConversationIdOf(client, msg.conversationId);
+  await requireMember(client, conversationId, input.userId);
   await requireMessageVisible(client, input.userId, msg);
   if (msg.type === "SYSTEM" || msg.recalledAt) throw new Error("该消息不支持表情回应");
 
@@ -837,9 +934,9 @@ export async function toggleReaction(
     }
   }
   const dto = await toMessageDTO(client, msg);
-  queueEvent(await messageEventIds(client, msg), {
+  queueEvent(await messageEventIds(client, conversationId, msg), {
     type: "message.updated",
-    conversationId: msg.conversationId,
+    conversationId,
     message: dto,
   });
   return { message: dto, added };
@@ -848,7 +945,8 @@ export async function toggleReaction(
 export async function recallMessage(client: DbClient, messageId: string, userId: string) {
   const msg = await client.message.findUnique({ where: { id: messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
-  await requireMember(client, msg.conversationId, userId);
+  const conversationId = await publicConversationIdOf(client, msg.conversationId);
+  await requireMember(client, conversationId, userId);
   await requireMessageVisible(client, userId, msg);
   if (msg.senderId !== userId) throw new Error("只能撤回自己发送的消息");
   if (msg.type !== "TEXT" && msg.type !== "IMAGE" && msg.type !== "FILE") throw new Error("该类型消息不支持撤回");
@@ -860,9 +958,9 @@ export async function recallMessage(client: DbClient, messageId: string, userId:
     include: { sender: { select: userLiteSelect } },
   });
   const dto = await toMessageDTO(client, updated);
-  queueEvent(await messageEventIds(client, msg), {
+  queueEvent(await messageEventIds(client, conversationId, msg), {
     type: "message.updated",
-    conversationId: msg.conversationId,
+    conversationId,
     message: dto,
   });
 }
@@ -872,7 +970,12 @@ export async function markRead(client: DbClient, userId: string, conversationId:
   const conv = await client.conversation.findUnique({ where: { id: conversationId }, select: { lastSeq: true, type: true } });
   if (!conv) throw new Error("会话不存在");
   const next = Math.min(Math.max(0, seq), conv.lastSeq);
-  if (next <= member.lastReadSeq) return;
+  // v5 Phase 3：读到公开序号 next 时，viewer 能看到的各私密支线也读到锚点不超过 next 的最后一条（只通知本人）
+  const branchAdvanced = conv.type === "GROUP" ? await advanceBranchReads(client, userId, conversationId, next) : false;
+  if (next <= member.lastReadSeq) {
+    if (branchAdvanced) queueEvent([userId], { type: "read", conversationId, userId, seq: member.lastReadSeq });
+    return;
+  }
   await client.conversationMember.update({
     where: { conversationId_userId: { conversationId, userId } },
     data: { lastReadSeq: next },

@@ -160,6 +160,33 @@ function putThread(rootId: string, patch: Partial<ThreadState>) {
   state.threads.set(rootId, { ...cur, ...patch });
 }
 
+/**
+ * v5 Phase 3 排序键 (seq, 支线标记, 支线序号)：私密支线消息的 seq 是锚点（与公开消息同号），排在同号公开消息之后；
+ * 去重一律按消息 id。
+ */
+export function compareMessages(a: Pick<MessageDTO, "seq" | "orcaBranch">, b: Pick<MessageDTO, "seq" | "orcaBranch">): number {
+  return a.seq - b.seq || (a.orcaBranch ? 1 : 0) - (b.orcaBranch ? 1 : 0) || (a.orcaBranch?.seq ?? 0) - (b.orcaBranch?.seq ?? 0);
+}
+
+/** 分页游标：游标消息是私密支线消息时附带它的支线序号 */
+function cursorQuery(dir: "before" | "after", m: MessageDTO): string {
+  const branchSeq = m.orcaBranch?.seq ?? 0;
+  return `${dir}=${m.seq}${branchSeq > 0 ? `&${dir}Branch=${branchSeq}` : ""}`;
+}
+
+/** 公开消息里最大的 seq（支线消息不参与缺口检测） */
+function lastPublicSeq(items: readonly MessageDTO[]): number {
+  for (let i = items.length - 1; i >= 0; i--) if (!items[i].orcaBranch) return items[i].seq;
+  return items.length ? items[items.length - 1].seq : 0;
+}
+
+/** 当前打开的会话里到达的、别人发的私密支线消息：等列表滚到底时再标记已读（它们不推进 lastSeq，不能靠 lastSeq > lastReadSeq 触发） */
+const branchReadPending = new Set<string>();
+
+export function needsBranchRead(convId: string): boolean {
+  return branchReadPending.has(convId);
+}
+
 function insertMessage(convId: string, msg: MessageDTO) {
   if (msg.threadRootId) {
     const ts = state.threads.get(msg.threadRootId);
@@ -167,7 +194,7 @@ function insertMessage(convId: string, msg: MessageDTO) {
     if (ts.items.some((m) => m.id === msg.id)) return;
     const items = [...ts.items];
     let i = items.length;
-    while (i > 0 && items[i - 1].seq > msg.seq) i--;
+    while (i > 0 && compareMessages(items[i - 1], msg) > 0) i--;
     items.splice(i, 0, msg);
     putThread(msg.threadRootId, { items });
     return;
@@ -180,9 +207,9 @@ function insertMessage(convId: string, msg: MessageDTO) {
     pending = pending.filter((p) => p.clientMsgId !== msg.clientMsgId);
   }
   const items = [...ms.items];
-  // 按 seq 升序插入（一般即尾部）
+  // 按组合键升序插入（一般即尾部）
   let i = items.length;
-  while (i > 0 && items[i - 1].seq > msg.seq) i--;
+  while (i > 0 && compareMessages(items[i - 1], msg) > 0) i--;
   items.splice(i, 0, msg);
   putMessages(convId, { items, pending });
 }
@@ -210,8 +237,31 @@ function applyUpdatedMessage(convId: string, msg: MessageDTO) {
   }
 }
 
-function summarize(conv: ConversationDTO, msg: MessageDTO, meId: string | null): ConversationDTO {
+function summarize(conv: ConversationDTO, msg: MessageDTO, meId: string | null, opts: { countBranchUnread?: boolean } = {}): ConversationDTO {
   const fromMe = msg.sender?.id === meId;
+  if (msg.orcaBranch) {
+    // v5 Phase 3：私密支线消息不推进 lastSeq / lastReadSeq；别人发的、不在当前打开的会话里时未读 +1
+    const newer = !conv.lastMessageAt || msg.createdAt >= conv.lastMessageAt;
+    const countUnread = opts.countBranchUnread !== false && !fromMe && state.activeConvId !== conv.id;
+    return {
+      ...conv,
+      unread: conv.unread + (countUnread ? 1 : 0),
+      ...(newer
+        ? {
+            lastMessageAt: msg.createdAt,
+            lastMessage: {
+              seq: msg.seq,
+              type: msg.type,
+              text: msg.recalled ? "" : msg.text,
+              senderId: msg.sender?.id ?? null,
+              senderName: msg.sender?.name ?? null,
+              recalled: msg.recalled,
+              createdAt: msg.createdAt,
+            },
+          }
+        : {}),
+    };
+  }
   const lastReadSeq = fromMe ? Math.max(conv.lastReadSeq, msg.seq) : conv.lastReadSeq;
   return {
     ...conv,
@@ -435,24 +485,26 @@ export async function loadOlder(convId: string): Promise<void> {
   if (!ms || ms.loading || !ms.hasMore || !ms.items.length) return;
   putMessages(convId, { loading: true });
   emit();
-  const before = ms.items[0].seq;
   const r = await fetchJson<{ messages: MessageDTO[]; hasMore: boolean }>(
-    `/api/im/conversations/${convId}/messages?before=${before}&limit=50`,
+    `/api/im/conversations/${convId}/messages?${cursorQuery("before", ms.items[0])}&limit=50`,
   );
   const cur = state.messages.get(convId)!;
-  if (r) putMessages(convId, { items: [...r.messages, ...cur.items], hasMore: r.hasMore, loading: false });
+  if (r) {
+    const seen = new Set(cur.items.map((m) => m.id));
+    putMessages(convId, { items: [...r.messages.filter((m) => !seen.has(m.id)), ...cur.items], hasMore: r.hasMore, loading: false });
+  }
   else putMessages(convId, { loading: false });
   emit();
 }
 
-/** 断线/缺口补齐：按 seq 向后拉取直到无更多 */
+/** 断线/缺口补齐：按组合键向后拉取直到无更多（私密支线消息按 id 去重） */
 export async function syncAfter(convId: string, fromSeq?: number) {
   const ms = state.messages.get(convId);
   if (!ms || !ms.items.length || ms.hasNewer) return;
-  let after = fromSeq ?? ms.items[ms.items.length - 1].seq;
+  let cursor = fromSeq != null ? `after=${fromSeq}` : cursorQuery("after", ms.items[ms.items.length - 1]);
   for (;;) {
     const r = await fetchJson<{ messages: MessageDTO[]; hasMore: boolean }>(
-      `/api/im/conversations/${convId}/messages?after=${after}&limit=100`,
+      `/api/im/conversations/${convId}/messages?${cursor}&limit=100`,
     );
     if (!r || !r.messages.length) break;
     const cur = state.messages.get(convId);
@@ -463,18 +515,21 @@ export async function syncAfter(convId: string, fromSeq?: number) {
       const seen = new Set(cur.items.map((m) => m.id));
       const fresh = mainIncoming.filter((m) => !seen.has(m.id));
       if (fresh.length) {
-        putMessages(convId, { items: [...cur.items, ...fresh].sort((a, b) => a.seq - b.seq) });
+        putMessages(convId, { items: [...cur.items, ...fresh].sort(compareMessages) });
       }
     }
     for (const tm of threadIncoming) {
       insertMessage(convId, tm);
     }
-    after = r.messages[r.messages.length - 1].seq;
-    // 同步会话摘要
+    cursor = cursorQuery("after", r.messages[r.messages.length - 1]);
+    // 同步会话摘要：公开序号取最后一条公开消息；私密支线消息只更新预览（补拉到的不再计未读，服务端摘要为准）
     const conv = state.convs.get(convId);
     if (conv && r.messages.length) {
-      const last = r.messages[r.messages.length - 1];
-      patchConv(convId, summarize(conv, last, state.meId));
+      const lastPublic = [...r.messages].reverse().find((m) => !m.orcaBranch);
+      let next = lastPublic ? summarize(conv, lastPublic, state.meId) : conv;
+      const lastBranch = [...r.messages].reverse().find((m) => !!m.orcaBranch);
+      if (lastBranch) next = summarize(next, lastBranch, state.meId, { countBranchUnread: false });
+      patchConv(convId, next);
     }
     emit();
     if (!r.hasMore) break;
@@ -510,9 +565,8 @@ export async function loadOlderThread(convId: string, rootId: string) {
   if (!ts || ts.loading || !ts.hasMore || !ts.items.length) return;
   putThread(rootId, { loading: true });
   emit();
-  const before = ts.items[0].seq;
   const r = await fetchJson<{ root: MessageDTO; messages: MessageDTO[]; hasMore: boolean }>(
-    `/api/im/conversations/${convId}/threads/${rootId}?before=${before}&limit=50`,
+    `/api/im/conversations/${convId}/threads/${rootId}?${cursorQuery("before", ts.items[0])}&limit=50`,
   );
   const cur = state.threads.get(rootId);
   if (r && cur) {
@@ -576,7 +630,7 @@ async function doSend(convId: string, clientMsgId: string, content: unknown, rep
     // message.new 可能已先到：去重 + 移除 pending
     const items = ms.hasNewer || ms.items.some((m) => m.id === dto.id)
       ? ms.items
-      : [...ms.items, dto].sort((a, b) => a.seq - b.seq);
+      : [...ms.items, dto].sort(compareMessages);
     putMessages(convId, { items, pending: ms.pending.filter((p) => p.clientMsgId !== clientMsgId) });
     const conv = state.convs.get(convId);
     if (conv) putConv(summarize(conv, dto, state.meId));
@@ -670,7 +724,7 @@ async function doSendAttachment(convId: string, clientMsgId: string, file: File,
     const dto = r.data;
     const items = ms.hasNewer || ms.items.some((m) => m.id === dto.id)
       ? ms.items
-      : [...ms.items, dto].sort((a, b) => a.seq - b.seq);
+      : [...ms.items, dto].sort(compareMessages);
     putMessages(convId, { items, pending: ms.pending.filter((p) => p.clientMsgId !== clientMsgId) });
     const conv = state.convs.get(convId);
     if (conv) putConv(summarize(conv, dto, state.meId));
@@ -727,8 +781,10 @@ export function discardPending(convId: string, clientMsgId: string) {
 
 export async function markRead(convId: string, seq: number) {
   manualUnreadSeq.delete(convId);
+  branchReadPending.delete(convId);
   const conv = state.convs.get(convId);
-  if (conv && seq > conv.lastReadSeq) patchConv(convId, { lastReadSeq: seq, unread: Math.max(0, conv.lastSeq - seq) });
+  // 公开已读位置不动、只有私密支线未读时也要标记（服务端同步推进支线已读位置）
+  if (conv && (seq > conv.lastReadSeq || conv.unread > 0)) patchConv(convId, { lastReadSeq: Math.max(conv.lastReadSeq, seq), unread: Math.max(0, conv.lastSeq - seq) });
   emit();
   await markConversationRead({ conversationId: convId, seq });
 }
@@ -964,14 +1020,14 @@ function handleEvent(e: RealtimeEvent) {
       const conv = state.convs.get(convId);
       if (conv) {
         putConv(summarize(conv, msg, meId));
-        // 序号缺口（断线漏收，或群里有当前用户看不到的私密支线消息）：以服务端摘要为准重算未读
-        if (conv.type === "GROUP" && msg.seq > conv.lastSeq + 1) void fetchConversation(convId);
+        // 当前打开的会话里别人发来的私密支线消息：列表到底时标记已读
+        if (msg.orcaBranch && msg.sender?.id !== meId && state.activeConvId === convId) branchReadPending.add(convId);
       } else {
         void fetchConversation(convId);
       }
-      // 服务端发消息时顺带把发送者的 lastReadSeq 推进到该 seq，但不另发 read 事件（卡片/系统消息的已读归属不同，跳过）
+      // 服务端发消息时顺带把发送者的 lastReadSeq 推进到该 seq，但不另发 read 事件（卡片/系统消息的已读归属不同，跳过；支线消息的 seq 是锚点，不是已读位置）
       const senderId = msg.sender?.id;
-      if (senderId && senderId !== meId && msg.type !== "CARD" && msg.type !== "SYSTEM") {
+      if (senderId && senderId !== meId && msg.type !== "CARD" && msg.type !== "SYSTEM" && !msg.orcaBranch) {
         const cur = state.convs.get(convId);
         if (cur?.type === "DIRECT" && cur.peerId === senderId && (cur.peerLastReadSeq ?? 0) < msg.seq) {
           patchConv(convId, { peerLastReadSeq: msg.seq });
@@ -986,9 +1042,10 @@ function handleEvent(e: RealtimeEvent) {
       }
       const ms = state.messages.get(convId);
       if (ms && !ms.hasNewer) {
-        const lastSeq = ms.items.length ? ms.items[ms.items.length - 1].seq : 0;
+        const lastSeq = lastPublicSeq(ms.items);
         insertMessage(convId, msg);
-        if (!msg.threadRootId && msg.seq > lastSeq + 1) void syncAfter(convId, lastSeq);
+        // 公开序号缺口（断线漏收）才补拉；私密支线消息从不触发缺口检测
+        if (!msg.threadRootId && !msg.orcaBranch && msg.seq > lastSeq + 1) void syncAfter(convId, lastSeq);
       } else if (msg.threadRootId) {
         insertMessage(convId, msg);
       }
