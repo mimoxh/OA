@@ -29,8 +29,7 @@ let payload: Record<string, unknown> & { sessions: Record<string, unknown>[]; wo
 let calls: string[][] = [];
 
 /** 假 orca：记录 argv，按前缀返回录好的 JSON（Orca CLI --json 外壳 { ok, result, _meta }） */
-const FAKE_ORCA = `#!/usr/bin/env node
-const fs = require("node:fs");
+const FAKE_ORCA_BODY = `const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.V5_FAKE_ORCA_LOG, JSON.stringify(args) + "\\n");
 const table = JSON.parse(fs.readFileSync(process.env.V5_FAKE_ORCA_TABLE, "utf8"));
@@ -40,6 +39,39 @@ const idArg = args.find((a) => a.startsWith("--id="));
 const route = table.routes.find((r) => joined.startsWith(r.prefix) && (r.bot === undefined || r.bot === bot) && (r.id === undefined || idArg === "--id=" + r.id));
 process.stdout.write(JSON.stringify({ ok: true, result: route ? route.result : {}, _meta: table.meta }));
 `;
+
+/**
+ * 写出假 orca，返回传给 Bridge `--orca` 的路径与额外环境变量。
+ * 非 Windows：无扩展名 shebang 脚本。Windows：Bridge 的 execFile 不经 shell，只能执行真正的 .exe，
+ * 于是把 node.exe 硬链接（失败则复制）成 orca.exe，并用 NODE_OPTIONS --require 预加载假 orca 逻辑；
+ * 该预加载文件也会被 Bridge 自己的 node 进程加载，所以只在进程名是 orca.exe 时生效，并在输出后直接退出。
+ */
+function writeFakeOrca(): { bin: string; env: Record<string, string> } {
+  if (process.platform !== "win32") {
+    const fakeOrca = path.join(dir, "orca");
+    fs.writeFileSync(fakeOrca, `#!/usr/bin/env node\n${FAKE_ORCA_BODY}`, { mode: 0o755 });
+    return { bin: fakeOrca, env: {} };
+  }
+  const preload = path.join(dir, "fake-orca.cjs");
+  // node 把首个参数（如 bot）当脚本名并展开成绝对路径：还原成 [execPath, 脚本, ...原始参数]，与 shebang 脚本的 argv 一致。
+  fs.writeFileSync(
+    preload,
+    `const nodePath = require("node:path");
+if (nodePath.basename(process.execPath).toLowerCase() !== "orca.exe") return;
+process.argv.splice(1, 1, __filename, nodePath.relative(process.cwd(), process.argv[1]));
+${FAKE_ORCA_BODY}process.exit(0);
+`,
+  );
+  const fakeOrca = path.join(dir, "orca.exe");
+  try {
+    fs.linkSync(process.execPath, fakeOrca);
+  } catch {
+    fs.copyFileSync(process.execPath, fakeOrca);
+  }
+  // NODE_OPTIONS 引号内的反斜杠是转义符，Windows 路径改用正斜杠；引号兼容带空格的路径。
+  const nodeOptions = [process.env.NODE_OPTIONS, `--require "${preload.replace(/\\/g, "/")}"`].filter(Boolean).join(" ");
+  return { bin: fakeOrca, env: { NODE_OPTIONS: nodeOptions } };
+}
 
 function buildCliTable() {
   const shapes = realShapeCliResults({ installationId: INSTALLATION_ID, botsRoot, joinPath: path.join });
@@ -112,13 +144,12 @@ before(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-v5-bridge-groups-"));
   botsRoot = path.join(dir, "Users", "secret-owner", ".orca", "bots");
   fs.mkdirSync(botsRoot, { recursive: true });
-  const fakeOrca = path.join(dir, "orca");
-  fs.writeFileSync(fakeOrca, FAKE_ORCA, { mode: 0o755 });
+  const fakeOrca = writeFakeOrca();
   fs.writeFileSync(path.join(dir, "table.json"), JSON.stringify(buildCliTable()));
   const logFile = path.join(dir, "calls.jsonl");
-  const stdout = execFileSync(process.execPath, [BRIDGE, "--print-payload", "inventory", "--orca", fakeOrca, "--config", path.join(dir, "bridge.json")], {
+  const stdout = execFileSync(process.execPath, [BRIDGE, "--print-payload", "inventory", "--orca", fakeOrca.bin, "--config", path.join(dir, "bridge.json")], {
     cwd: ROOT,
-    env: { ...process.env, V5_FAKE_ORCA_LOG: logFile, V5_FAKE_ORCA_TABLE: path.join(dir, "table.json") },
+    env: { ...process.env, ...fakeOrca.env, V5_FAKE_ORCA_LOG: logFile, V5_FAKE_ORCA_TABLE: path.join(dir, "table.json") },
     encoding: "utf8",
     timeout: 60_000,
   });

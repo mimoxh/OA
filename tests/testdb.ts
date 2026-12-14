@@ -23,7 +23,16 @@ export function provisionTestDb(root: string, base: string): string {
   for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(path.join(root, file + suffix), { force: true });
   execSync("pnpm exec prisma db push", { cwd: root, env: process.env, stdio: "pipe" });
   process.on("exit", () => {
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(path.join(root, file + suffix), { force: true });
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      try {
+        rmSync(path.join(root, file + suffix), { force: true });
+      } catch (err) {
+        // Windows 不允许删除仍被本进程打开的 sqlite 文件（EPERM / EBUSY）：留到下次运行时由开头的清理删除。
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) continue;
+        throw err;
+      }
+    }
   });
   return file;
 }
