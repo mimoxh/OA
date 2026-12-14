@@ -68,6 +68,7 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { clearNativeGroupBotStatus, mirrorOrcaNativeGroups, NATIVE_GROUP_COMMAND_MODE } from "./native-group-messaging";
+import { completeGroupBranchCommand, failGroupBranchCommand, GROUP_BRANCH_COMMAND_MODE } from "./group-branch-dispatch";
 import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, mergeBotActiveItem } from "./v3/bot-item-store";
 export { loadBotItemReplyStates };
 import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
@@ -1024,6 +1025,8 @@ export async function dispatchProjectGroupOrcaMentions(
     });
     if (!msg || !msg.senderId || !msg.sender || msg.sender.isBot) return [];
     if (msg.type !== "TEXT" || msg.recalledAt) return [];
+    // v5 #15：@ 经 #14 拉入的私有 Bot 的消息是私密支线，由 group-branch-dispatch 投递，不进项目群公开话题
+    if (msg.orcaBranchBotId) return [];
     const conv = msg.conversation;
     if (conv.type !== "GROUP" || conv.bizType !== "project" || !conv.bizId) return [];
 
@@ -1472,6 +1475,10 @@ export async function handleSessionOrItemCommandComplete(
       clearNativeGroupBotStatus(payload);
       if (syncedSessionId) await mirrorOrcaNativeGroups(client, { sessionIds: [syncedSessionId] });
     }
+    // v5 #15 普通群私密支线：记住 Orca 话题，回复与拍板卡写回群里（只对能 view 该 Bot 的人可见）
+    if (payload.mode === GROUP_BRANCH_COMMAND_MODE) {
+      await completeGroupBranchCommand(client, cmd, payload, { replyText, orcaSessionId: returnedOrcaSessionId, sessionId: syncedSessionId });
+    }
   }
 }
 
@@ -1545,5 +1552,8 @@ export async function handleSessionOrItemCommandFail(
     // 在日志中保留脱敏错误，不向群聊刷屏
     void cleanErr;
   }
-  if (cmd.commandType === "session.send_message") clearNativeGroupBotStatus(payload);
+  if (cmd.commandType === "session.send_message") {
+    clearNativeGroupBotStatus(payload);
+    await failGroupBranchCommand(client, payload);
+  }
 }

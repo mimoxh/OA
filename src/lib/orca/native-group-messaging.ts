@@ -182,7 +182,8 @@ export function clearNativeGroupBotStatus(payload: Record<string, unknown>): voi
   });
 }
 
-function decisionCard(item: { uid: string; number: number | null; title: string; questionJson: string | null }, botId: string, botName: string): { card: Card; text: string } | null {
+/** 待拍板事项 → IM 通用卡片（原生群聊与 #15 普通群私密支线共用） */
+export function orcaDecisionCard(item: { uid: string; number: number | null; title: string; questionJson: string | null }, botId: string, botName: string): { card: Card; text: string } | null {
   const decision = normalizeDecision(item.questionJson);
   const lines: string[] = [];
   if (decision?.context) lines.push(decision.context);
@@ -286,7 +287,7 @@ async function mirrorOneGroup(tx: DbClient, groupId: string): Promise<number> {
       take: 20,
     });
     for (const item of items) {
-      const built = decisionCard(item, m.botId, m.bot.name);
+      const built = orcaDecisionCard(item, m.botId, m.bot.name);
       if (!built) continue;
       const res = await appendMessage(tx, {
         conversationId: group.conversationId,

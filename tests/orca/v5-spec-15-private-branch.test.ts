@@ -94,7 +94,7 @@ describe("#15 前置（现状）", () => {
 });
 
 describe("#15 发给私有 Bot 的消息与 Bot 的回复只对有权者可见", () => {
-  it("发给 Bot 的消息只出现在所有者与被授权人的消息列表里；推送接收人只有有权的人", { todo: "#15 普通群私密支线" }, async () => {
+  it("发给 Bot 的消息只出现在所有者与被授权人的消息列表里；推送接收人只有有权的人", async () => {
     await ensureBotInGroup();
     const text = "请帮我私下评估一下预算";
     const unreadBefore = new Map(await Promise.all(OTHERS.map(async ([, v]) => [v().id, await unreadOf(v())] as const)));
@@ -110,7 +110,7 @@ describe("#15 发给私有 Bot 的消息与 Bot 的回复只对有权者可见",
     }
   });
 
-  it("其他成员在群内搜索与全局搜索里搜不到这些消息", { todo: "#15 普通群私密支线" }, async () => {
+  it("其他成员在群内搜索与全局搜索里搜不到这些消息", async () => {
     await ensureBotInGroup();
     const text = "支线关键词甲乙丙";
     const sent = await sendImMessage(owner, groupId, toBot(text));
@@ -127,7 +127,7 @@ describe("#15 发给私有 Bot 的消息与 Bot 的回复只对有权者可见",
     }
   });
 
-  it("Bot 的回复只出现在所有者与被授权人的消息列表里", { todo: "#15 普通群私密支线" }, async () => {
+  it("Bot 的回复只出现在所有者与被授权人的消息列表里", async () => {
     await ensureBotInGroup();
     const sent = await sendImMessage(owner, groupId, toBot("请回复我"));
     assert.ok(sent.ok, sent.ok ? "" : sent.error);
@@ -142,7 +142,7 @@ describe("#15 发给私有 Bot 的消息与 Bot 的回复只对有权者可见",
 });
 
 describe("#15 其他成员不能给该 Bot 发消息", () => {
-  it("直接调接口 @ 该 Bot 发消息被拒绝：零写入（所有者视角）、零推送", { todo: "#15 普通群私密支线" }, async () => {
+  it("直接调接口 @ 该 Bot 发消息被拒绝：零写入（所有者视角）、零推送", async () => {
     await ensureBotInGroup();
     rt.drain();
     for (const [label, viewerOf] of OTHERS) {

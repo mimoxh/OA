@@ -5,6 +5,7 @@ import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
 import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
+import { canViewBranchMessage } from "@/lib/orca/group-branch";
 
 /** 页内播放的音视频按真实类型返回（不是 HTML / SVG，nosniff 下不会被当成页面执行） */
 const SAFE_INLINE_MEDIA = new Set(Object.values(MEDIA_MIME_BY_EXT));
@@ -25,6 +26,14 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/files/[id
       select: { userId: true },
     });
     if (!member || !(await isOrcaDirectAllowed(db, att.conversationId, user.id))) {
+      return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
+    }
+    // v5 #15：私密支线里的附件只对能看到该支线的人开放
+    const branchMsg = await db.message.findFirst({
+      where: { conversationId: att.conversationId, orcaBranchBotId: { not: null }, content: { contains: att.id } },
+      select: { orcaBranchBotId: true },
+    });
+    if (branchMsg && !(await canViewBranchMessage(db, user.id, branchMsg))) {
       return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
     }
   }

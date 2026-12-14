@@ -22,6 +22,7 @@ import { chatStateTier } from "./chat-state";
 import { ensureOrcaBotVirtualUser } from "../virtual-user";
 import { syncOrcaNativeGroups } from "../native-groups";
 import { mirrorOrcaNativeGroups } from "../native-group-messaging";
+import { mirrorGroupBranchDecisions } from "../group-branch-dispatch";
 import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
@@ -845,6 +846,8 @@ export async function ingestBridgeSyncV3(
   // v5 #13：成员 Bot 群会话上的新助手消息与待拍板事项回写进原生群聊（幂等）
   if (payload.sessions !== undefined || payload.groups !== undefined || payload.bots !== undefined) {
     await mirrorOrcaNativeGroups(client, { hostId: legacy.hostId });
+    // v5 #15：普通群私密支线话题上的新待拍板事项写成支线拍板卡
+    await mirrorGroupBranchDecisions(client, { hostId: legacy.hostId });
   }
 
   return {

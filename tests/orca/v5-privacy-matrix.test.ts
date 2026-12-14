@@ -30,6 +30,7 @@ import {
   RealtimeCapture,
   recipientsOf,
   registerOwnerNode,
+  runActionAs,
   seedProject,
   seedProjectBinding,
   sendImMessage,
@@ -53,6 +54,8 @@ import { GET as conversationsRoute } from "@/app/api/im/conversations/route";
 import { GET as conversationRoute } from "@/app/api/im/conversations/[id]/route";
 import { GET as conversationMessagesRoute } from "@/app/api/im/conversations/[id]/messages/route";
 import { GET as searchRoute } from "@/app/api/search/route";
+import { GET as groupSearchRoute } from "@/app/api/im/conversations/[id]/search/route";
+import { markConversationRead } from "@/app/(app)/messages/actions";
 import { GET as botsListRoute } from "@/app/api/orca/bots/route";
 import { GET as botDetailRoute } from "@/app/api/orca/bots/[id]/route";
 import { GET as modelGetRoute, POST as modelPostRoute } from "@/app/api/orca/bots/[id]/model/route";
@@ -675,6 +678,78 @@ describe("#14 隐私矩阵 · 普通群里的私有 Bot 成员（成员列表 / 
       assertNoLeak(search.body, botMarkers(bot), `${label(role)} 的搜索`);
     });
   }
+
+  describe("#15 隐私矩阵 · 普通群私密支线（消息、未读数、搜索、推送接收人）", () => {
+    const BRANCH_TEXT = "#15 矩阵支线消息-预算细节";
+    const REPLY_TEXT = "#15 矩阵支线回复-预算可控";
+    const unreadBefore: Partial<Record<V5Role, number>> = {};
+    let branchRecipients = new Set<string>();
+    let replyRecipients = new Set<string>();
+
+    const unreadOf = async (role: V5Role) => (await conversationsOf(cast[role])).body.conversations.find((c) => c.id === groupId)?.unread ?? 0;
+    const textsOf = async (role: V5Role) => (await messagesOf(cast[role], groupId)).body.messages.map((m) => m.text);
+
+    before(async () => {
+      // 先把所有人都读到最新，再由所有者发一条 @Bot 的支线消息、Bridge 回复一条
+      for (const role of humans) {
+        const list = await messagesOf(cast[role], groupId);
+        const last = list.body.messages.at(-1);
+        if (last) await runActionAs(cast[role], () => markConversationRead({ conversationId: groupId, seq: last.seq }));
+        unreadBefore[role] = await unreadOf(role);
+      }
+      rt.drain();
+      const sent = await sendImMessage(cast.owner, groupId, messageDoc(BRANCH_TEXT, [{ id: bot.virtualUserId, label: bot.name }]));
+      assert.ok(sent.ok, sent.ok ? "" : sent.error);
+      await rt.settle();
+      branchRecipients = recipientsOf(rt.drain());
+      const cmd = await node.bridge.next((c) => JSON.stringify(c.payload).includes(BRANCH_TEXT));
+      assert.ok(cmd, "Bridge 应领取到发往支线 Bot 的指令");
+      const done = await node.bridge.complete(cmd.id, { replyText: REPLY_TEXT });
+      assert.equal(done.status, 200, done.text);
+      await rt.settle();
+      replyRecipients = recipientsOf(rt.drain());
+    });
+
+    for (const role of V5_ROLES) {
+      const visible = VISIBLE.has(role);
+      it(`${label(role)}：${role === "deactivated" ? "未登录 401、不是推送接收人" : visible ? "消息列表有支线消息与回复，是推送接收人" : "消息列表、未读数、群内与全局搜索都没有支线消息，不是推送接收人"}`, async () => {
+        assert.equal(branchRecipients.has(cast[role].id), visible, `${label(role)} 是否为支线消息的推送接收人`);
+        assert.equal(replyRecipients.has(cast[role].id), visible, `${label(role)} 是否为支线回复的推送接收人`);
+        if (role === "deactivated") {
+          assert.equal((await messagesOf(cast[role], groupId)).status, 401);
+          return;
+        }
+        const texts = await textsOf(role);
+        for (const t of [BRANCH_TEXT, REPLY_TEXT]) assert.equal(texts.some((x) => x.includes(t)), visible, `${label(role)} 的消息列表：${t}`);
+        if (visible) return;
+        assert.equal(await unreadOf(role), unreadBefore[role], `${label(role)} 的未读数不受支线影响`);
+        const list = (await conversationsOf(cast[role])).body.conversations.find((c) => c.id === groupId);
+        assertNoLeak(list, [BRANCH_TEXT, REPLY_TEXT, bot.virtualUserId], `${label(role)} 的会话摘要`);
+        for (const q of [BRANCH_TEXT, REPLY_TEXT]) {
+          const inGroup: { status: number; text: string; body: { items: unknown[] } } = await callRoute<{ items: unknown[] }>(cast[role], groupSearchRoute, {
+            url: `/api/im/conversations/${groupId}/search?q=${encodeURIComponent(q)}`,
+            params: { id: groupId },
+          });
+          assert.equal(inGroup.status, 200, inGroup.text);
+          assert.deepEqual(inGroup.body.items, [], `${label(role)} 的群内搜索`);
+          const globalHits = await callRoute(cast[role], searchRoute, { url: `/api/search?q=${encodeURIComponent(q)}` });
+          assertNoLeak(globalHits.body, [q], `${label(role)} 的全局搜索`);
+        }
+      });
+    }
+
+    for (const role of V5_ROLES.filter((r) => !VISIBLE.has(r))) {
+      it(`${label(role)}：直接调接口 @ 该 Bot 发消息 → 拒绝、零写入、零推送`, async () => {
+        const text = `#15 越权支线-${role}`;
+        rt.drain();
+        const sent = await sendImMessage(cast[role], groupId, messageDoc(text, [{ id: bot.virtualUserId, label: bot.name }]));
+        await rt.settle();
+        assert.equal(sent.ok, false, `${label(role)} 应被拒绝`);
+        assert.equal((await textsOf("owner")).some((t) => t.includes(text)), false, "所有者视角零写入");
+        assert.deepEqual(rt.drain(), [], "零推送");
+      });
+    }
+  });
 
   for (const role of V5_ROLES.filter((r) => r !== "owner")) {
     it(`${label(role)}：经加群接口拉入所有者另一个私有 Bot → 拒绝、零写入${role === "deactivated" ? "" : "、所有者审计可见"}`, async () => {

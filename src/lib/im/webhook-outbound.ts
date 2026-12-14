@@ -201,6 +201,8 @@ export async function dispatchMessageWebhooks(messageId: string, client: DbClien
       },
     });
     if (!msg || !msg.senderId || !msg.sender || msg.sender.isBot) return [];
+    // v5 #15：私有 Orca Bot 的私密支线消息不外发给群里的 Webhook 机器人
+    if (msg.orcaBranchBotId) return [];
     if (msg.type === "SYSTEM" || msg.recalledAt) return [];
     const conv = msg.conversation;
     if (conv.type !== "DIRECT" && conv.type !== "GROUP") return [];

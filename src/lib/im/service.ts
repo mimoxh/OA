@@ -12,7 +12,7 @@ import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
 import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
 import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, orcaBotsAudienceIds } from "@/lib/orca/ownership";
-import { canOperateGroupBot, withoutOrcaMembers } from "@/lib/orca/group-branch";
+import { branchAudience, canOperateGroupBot, canViewBranchMessage, resolveGroupBranch, withoutOrcaMembers } from "@/lib/orca/group-branch";
 import { recordOrcaDeniedAudit } from "@/lib/orca/guard";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
@@ -72,6 +72,8 @@ export type AppendMessageInput = {
   silentPush?: boolean;
   /** AI Studio 页面情境 JSON（服务端重验后生成，见 @/lib/ai/studio/sessions） */
   pageContext?: string | null;
+  /** v5 #15 普通群私密支线：消息属于该私有 Orca Bot 的支线，只对能 view 它的人可见（事件 / 推送 / 唤醒同此受众） */
+  orcaBranchBotId?: string | null;
 };
 
 /** 追加消息：原子分配 seq、更新会话摘要、唤醒隐藏成员、派发 message.new（幂等 clientMsgId） */
@@ -109,12 +111,17 @@ export async function appendMessage(
         replyToId: input.replyToId ?? null,
         threadRootId: input.threadRootId ?? null,
         pageContext: input.pageContext ?? null,
+        orcaBranchBotId: input.orcaBranchBotId ?? null,
         ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       },
       include: { sender: { select: userLiteSelect } },
     })) as MessageWithSender;
+    // 支线消息只对能 view 该 Bot 的人存在：受众先算好，唤醒隐藏会话也只限受众
+    const branchIds = input.orcaBranchBotId
+      ? await branchAudience(client, await conversationUserIds(client, input.conversationId), input.orcaBranchBotId)
+      : null;
     await client.conversationMember.updateMany({
-      where: { conversationId: input.conversationId, hidden: true },
+      where: { conversationId: input.conversationId, hidden: true, ...(branchIds ? { userId: { in: branchIds } } : {}) },
       data: { hidden: false },
     });
     // 发送者/操作者自己的消息不产生未读
@@ -153,6 +160,12 @@ export async function appendMessage(
         filtered = humans.length !== ids.length;
         ids = humans;
       }
+    }
+    if (branchIds) {
+      // 普通群私密支线（#15）：实时事件与推送只给群成员中能 view 该 Bot 的真人
+      const audience = new Set(branchIds);
+      ids = ids.filter((id) => audience.has(id));
+      filtered = true;
     }
     queueEvent(ids, { type: "message.new", conversationId: input.conversationId, message: dto });
     if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId, filtered ? ids : undefined);
@@ -481,7 +494,7 @@ export async function sendTextMessage(
     pageContext?: string | null;
   },
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
-  const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true, studio: true, name: true } });
+  const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true, studio: true, name: true, bizType: true } });
   if (!conv) throw new Error("会话不存在");
   await requireMember(client, input.conversationId, input.senderId);
   if (conv.type === "BOT") throw new Error("机器人会话不能回复");
@@ -500,6 +513,16 @@ export async function sendTextMessage(
   const parsed = parseMessageContent(input.content);
   // v5 #13 Orca 原生群聊：消息经 Bridge 投递给被 @ 的成员 Bot（after 回调入队），不 @ 任何成员 Bot 的消息到不了 Orca
   if (nativeGroup) await assertNativeGroupMessageTargets(client, input.conversationId, parsed.mentions);
+  // v5 #15 普通群私密支线：@ 群里的私有 Bot / 跟随支线消息 → 支线消息；越权直接拒绝（不落库）
+  const orcaBranchBotId = nativeGroup
+    ? null
+    : await resolveGroupBranch(client, conv, {
+        conversationId: input.conversationId,
+        senderId: input.senderId,
+        mentions: parsed.mentions,
+        replyToId: input.replyToId,
+        threadRootId: input.threadRootId,
+      });
   // AI Studio 话题：首条消息作为话题标题（侧栏历史列表展示）
   if (conv.studio && !conv.name && parsed.text.trim()) {
     await client.conversation.update({ where: { id: input.conversationId }, data: { name: studioSessionTitle(parsed.text) } });
@@ -516,6 +539,7 @@ export async function sendTextMessage(
     clientMsgId: input.clientMsgId ?? null,
     replyToId: input.replyToId ?? null,
     threadRootId: input.threadRootId ?? null,
+    orcaBranchBotId,
   });
 }
 
@@ -551,6 +575,14 @@ export async function sendAttachmentMessage(
   if (att.uploaderId !== input.senderId || att.conversationId !== input.conversationId) {
     throw new Error("无权发送该附件");
   }
+  // v5 #15：回复 / 话题跟随支线消息的附件同属该支线（发送者须能 view 该 Bot）
+  const orcaBranchBotId = await resolveGroupBranch(client, conv, {
+    conversationId: input.conversationId,
+    senderId: input.senderId,
+    mentions: [],
+    replyToId: input.replyToId,
+    threadRootId: input.threadRootId,
+  });
   const isImage = SAFE_INLINE_IMAGES.has(att.mimeType);
   const url = `/api/im/files/${att.id}`;
   if (isImage) {
@@ -572,6 +604,7 @@ export async function sendAttachmentMessage(
       clientMsgId: input.clientMsgId ?? null,
       replyToId: input.replyToId ?? null,
       threadRootId: input.threadRootId ?? null,
+      orcaBranchBotId,
     });
   }
   const content: FileContent = {
@@ -590,6 +623,7 @@ export async function sendAttachmentMessage(
     clientMsgId: input.clientMsgId ?? null,
     replyToId: input.replyToId ?? null,
     threadRootId: input.threadRootId ?? null,
+    orcaBranchBotId,
   });
 }
 
@@ -634,6 +668,14 @@ export async function sendBotReplyMessage(
   if (input.threadRootId) {
     await validateThreadRoot(client, input.conversationId, input.threadRootId);
   }
+  // v5 #15：Webhook / AI 机器人看不到私有 Bot 的支线消息，不能回复或跟进它们（与消息不存在同样拒绝）
+  await resolveGroupBranch(client, conv, {
+    conversationId: input.conversationId,
+    senderId: input.botUserId,
+    mentions: [],
+    replyToId: input.replyToId,
+    threadRootId: input.threadRootId,
+  });
   const base = {
     conversationId: input.conversationId,
     senderId: input.botUserId,
@@ -712,6 +754,17 @@ export async function shareRefMessage(
   return { conversationId, dto };
 }
 
+/** v5 #15：看不到的支线消息与不存在同样处理（编辑 / 表情 / 撤回都不能借它探测或触达） */
+async function requireMessageVisible(client: DbClient, userId: string, msg: { orcaBranchBotId: string | null }) {
+  if (!(await canViewBranchMessage(client, userId, msg))) throw new Error("消息不存在");
+}
+
+/** 消息更新事件的接收人：支线消息只给群成员中能 view 该 Bot 的人 */
+async function messageEventIds(client: DbClient, msg: { conversationId: string; orcaBranchBotId: string | null }): Promise<string[]> {
+  const ids = await conversationUserIds(client, msg.conversationId);
+  return msg.orcaBranchBotId ? branchAudience(client, ids, msg.orcaBranchBotId) : ids;
+}
+
 export async function editMessage(
   client: DbClient,
   input: { messageId: string; userId: string; content: unknown },
@@ -719,12 +772,25 @@ export async function editMessage(
   const msg = await client.message.findUnique({ where: { id: input.messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
   await requireMember(client, msg.conversationId, input.userId);
+  await requireMessageVisible(client, input.userId, msg);
   if (msg.senderId !== input.userId) throw new Error("只能编辑自己发送的消息");
   if (msg.type !== "TEXT") throw new Error("仅文本消息支持编辑");
   if (msg.recalledAt) throw new Error("已撤回的消息不能编辑");
   if (Date.now() - msg.createdAt.getTime() > EDIT_WINDOW_MS) throw new Error("超过 24 小时的消息不能编辑");
 
   const parsed = parseMessageContent(input.content);
+  // v5 #15：编辑不能改变可见范围（公开消息不能借编辑 @ 私有 Bot，支线消息也不能借编辑变公开）
+  const conv = await client.conversation.findUnique({ where: { id: msg.conversationId }, select: { type: true, bizType: true } });
+  if (conv?.type === "GROUP" && !(await orcaNativeGroupOf(client, msg.conversationId))) {
+    const branch = await resolveGroupBranch(client, conv, {
+      conversationId: msg.conversationId,
+      senderId: input.userId,
+      mentions: parsed.mentions,
+      replyToId: msg.replyToId,
+      threadRootId: msg.threadRootId,
+    });
+    if ((branch ?? null) !== (msg.orcaBranchBotId ?? null)) throw new Error("编辑不能改变消息的可见范围，请重新发送");
+  }
   const updated = await client.message.update({
     where: { id: input.messageId },
     data: {
@@ -737,7 +803,7 @@ export async function editMessage(
     include: { sender: { select: userLiteSelect } },
   });
   const dto = await toMessageDTO(client, updated);
-  queueEvent(await conversationUserIds(client, msg.conversationId), {
+  queueEvent(await messageEventIds(client, msg), {
     type: "message.updated",
     conversationId: msg.conversationId,
     message: dto,
@@ -754,6 +820,7 @@ export async function toggleReaction(
   const msg = await client.message.findUnique({ where: { id: input.messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
   await requireMember(client, msg.conversationId, input.userId);
+  await requireMessageVisible(client, input.userId, msg);
   if (msg.type === "SYSTEM" || msg.recalledAt) throw new Error("该消息不支持表情回应");
 
   const key = { messageId: msg.id, userId: input.userId, emoji };
@@ -770,7 +837,7 @@ export async function toggleReaction(
     }
   }
   const dto = await toMessageDTO(client, msg);
-  queueEvent(await conversationUserIds(client, msg.conversationId), {
+  queueEvent(await messageEventIds(client, msg), {
     type: "message.updated",
     conversationId: msg.conversationId,
     message: dto,
@@ -782,6 +849,7 @@ export async function recallMessage(client: DbClient, messageId: string, userId:
   const msg = await client.message.findUnique({ where: { id: messageId }, include: { sender: { select: userLiteSelect } } });
   if (!msg) throw new Error("消息不存在");
   await requireMember(client, msg.conversationId, userId);
+  await requireMessageVisible(client, userId, msg);
   if (msg.senderId !== userId) throw new Error("只能撤回自己发送的消息");
   if (msg.type !== "TEXT" && msg.type !== "IMAGE" && msg.type !== "FILE") throw new Error("该类型消息不支持撤回");
   if (msg.recalledAt) return;
@@ -792,7 +860,7 @@ export async function recallMessage(client: DbClient, messageId: string, userId:
     include: { sender: { select: userLiteSelect } },
   });
   const dto = await toMessageDTO(client, updated);
-  queueEvent(await conversationUserIds(client, msg.conversationId), {
+  queueEvent(await messageEventIds(client, msg), {
     type: "message.updated",
     conversationId: msg.conversationId,
     message: dto,

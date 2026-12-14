@@ -115,6 +115,8 @@ export type MessageDTO = {
   threadParticipants: UserLite[];
   /** AI Studio 发送时携带的页面情境 */
   pageContext?: MessagePageContext | null;
+  /** v5 #15 普通群私密支线：只有能 view 该私有 Orca Bot 的人会收到这条消息（其他人根本拿不到它） */
+  orcaBranch?: true;
   createdAt: string;
 };
 

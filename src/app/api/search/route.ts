@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
@@ -214,6 +215,7 @@ export async function GET(req: NextRequest) {
   if (can("orca:view")) {
     tasks.push(searchOrcaForUser(db, user, q, LIMIT).catch(() => []));
   }
+  const branchWhere = await branchVisibleWhereFor(db, user.id);
   tasks.push(
     db.message
       .findMany({
@@ -231,6 +233,8 @@ export async function GET(req: NextRequest) {
             // Orca 原生群聊：仅所有者本人且插件开启（与 IM 中央门控同一规则）
             ...(enabled.has("orca") ? { OR: [{ orcaNativeGroup: null }, { orcaNativeGroup: { ownerUserId: user.id } }] } : { orcaNativeGroup: null }),
           },
+          // v5 #15：普通群里看不到的私密支线消息不进全局搜索
+          AND: [branchWhere],
         },
         select: {
           id: true,

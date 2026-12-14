@@ -1,4 +1,4 @@
-import type { Conversation, ConversationMember, Message, User } from "@/generated/prisma/client";
+import type { Conversation, ConversationMember, Message, Prisma, User } from "@/generated/prisma/client";
 import { db, type DbClient } from "@/lib/db";
 import { BIZ_META, isBizType } from "./biz-meta";
 import { BOTS, type BotKey } from "./bots";
@@ -7,8 +7,17 @@ import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaNativeGroup, orcaBotCapabilityWhere } from "@/lib/orca/ownership";
-import { isHiddenOrcaMember, orcaMembersOf, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
+import { canAccessOrcaNativeGroup, orcaBotCapabilityWhere, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import {
+  branchVisibleWhere,
+  branchVisibleWhereFor,
+  isBranchVisible,
+  isHiddenOrcaMember,
+  loadHiddenBranchStats,
+  orcaMembersOf,
+  viewerVisibleOrcaBotIds,
+  type HiddenBranchStats,
+} from "@/lib/orca/group-branch";
 
 const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#cb912f", "#337ea9"];
 
@@ -144,6 +153,7 @@ export function messageDTO(
     threadLastAt: msg.threadLastAt?.toISOString() ?? null,
     threadParticipants: extra?.threadParticipants ?? [],
     ...(msg.pageContext ? { pageContext: parsePageContext(msg.pageContext) } : {}),
+    ...(msg.orcaBranchBotId ? { orcaBranch: true as const } : {}),
     createdAt: msg.createdAt.toISOString(),
   };
 }
@@ -240,8 +250,21 @@ export async function conversationUserIds(client: DbClient, conversationId: stri
   return rows.map((r) => r.userId);
 }
 
+/**
+ * v5 #15：viewer 看不到的私密支线消息不计未读，会话的最后序号 / 时间取最后一条可见消息，
+ * 这样客户端按 lastSeq - lastReadSeq 推算的未读也不会把看不到的消息算进去（遇到序号缺口时客户端重新拉取会话摘要）。
+ */
+function applyHiddenBranchStats(dto: ConversationDTO, member: { lastReadSeq: number }, stats: HiddenBranchStats | undefined) {
+  if (!stats) return;
+  dto.unread = Math.max(0, dto.lastSeq - member.lastReadSeq - stats.hiddenUnread);
+  dto.lastSeq = stats.lastVisibleSeq;
+  dto.lastMessageAt = stats.lastVisibleAt?.toISOString() ?? null;
+}
+
 export async function listConversations(userId: string, client: DbClient = db): Promise<ConversationDTO[]> {
   const remarksP = getRemarkMap(client, userId);
+  // v5 #14 / #15：viewer 能看到的私有 Orca Bot（群成员、私密支线消息的可见性都以此为准；插件关闭时为空）
+  const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
   const rows = await client.conversationMember.findMany({
     // AI Studio 侧栏的情境会话只在侧栏里按话题列出，不进普通 IM 会话列表
     where: { userId, conversation: { studio: false } },
@@ -251,7 +274,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
           _count: { select: { members: true } },
           // 单聊只需对端 1 行（群聊该行结果不使用）
           members: { where: { userId: { not: userId } }, take: 1, include: { user: { select: peerSelect } } },
-          messages: { orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
+          messages: { where: branchVisibleWhere(viewerBots), orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
           orcaNativeGroup: { select: { id: true, ownerUserId: true } },
         },
       },
@@ -283,11 +306,14 @@ export async function listConversations(userId: string, client: DbClient = db): 
     return !botId || orcaAllowed.has(botId);
   });
   // v5 #14：群里的私有 Orca Bot 不计入看不到它的人的成员数
-  const orcaByConv = await orcaMembersOf(client, visibleRows.filter((m) => m.conversation.type === "GROUP").map((m) => m.conversationId));
-  const visibleBots = orcaByConv.size ? await viewerVisibleOrcaBotIds(client, userId) : new Set<string>();
+  const groupRows = visibleRows.filter((m) => m.conversation.type === "GROUP");
+  const [orcaByConv, hiddenBranches] = await Promise.all([
+    orcaMembersOf(client, groupRows.map((m) => m.conversationId)),
+    loadHiddenBranchStats(client, userId, groupRows.map((m) => ({ conversationId: m.conversationId, lastReadSeq: m.lastReadSeq })), viewerBots),
+  ]);
   const hiddenMemberCount = (conversationId: string) => {
     const orca = orcaByConv.get(conversationId);
-    return orca ? [...orca.keys()].filter((uid) => isHiddenOrcaMember(uid, orca, visibleBots)).length : 0;
+    return orca ? [...orca.keys()].filter((uid) => isHiddenOrcaMember(uid, orca, viewerBots)).length : 0;
   };
   const list = visibleRows.map((m) => {
     const peerMember = m.conversation.members[0];
@@ -303,6 +329,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
       m.conversation.messages[0] ?? null,
     );
     if (m.conversation.orcaNativeGroup) dto.orcaGroup = { groupId: m.conversation.orcaNativeGroup.id };
+    applyHiddenBranchStats(dto, m, hiddenBranches.get(m.conversationId));
     const orcaBotId = m.conversation.type === "DIRECT" && peerMember ? orcaPeerMap.get(peerMember.userId) : undefined;
     if (orcaBotId) {
       const meta = orcaMeta.get(orcaBotId);
@@ -343,13 +370,14 @@ export async function getConversation(
   conversationId: string,
   client: DbClient = db,
 ): Promise<{ conversation: ConversationDTO; members: GroupMemberDTO[] | null } | null> {
+  const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
   const member = await client.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId } },
     include: {
       conversation: {
         include: {
           members: { include: { user: { select: peerSelect } } },
-          messages: { orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
+          messages: { where: branchVisibleWhere(viewerBots), orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
           orcaNativeGroup: { select: { id: true } },
         },
       },
@@ -390,8 +418,9 @@ export async function getConversation(
   let members: GroupMemberDTO[] | null = null;
   if (conv.type === "GROUP") {
     // v5 #14：私有 Orca Bot 成员只对能 view 该 Bot 的人出现（成员列表、@ 候选、成员数）；移出需 use 能力
+    applyHiddenBranchStats(dto, member, (await loadHiddenBranchStats(client, userId, [{ conversationId, lastReadSeq: member.lastReadSeq }], viewerBots)).get(conversationId));
     const orcaMembers = (await orcaMembersOf(client, [conversationId])).get(conversationId);
-    const visibleBots = orcaMembers?.size ? await viewerVisibleOrcaBotIds(client, userId) : new Set<string>();
+    const visibleBots = viewerBots;
     const usableBots = orcaMembers?.size && visibleBots.size
       ? new Set(
           (await client.orcaBot.findMany({ where: { AND: [{ id: { in: [...visibleBots] } }, orcaBotCapabilityWhere(userId, "use")] }, select: { id: true } })).map((b) => b.id),
@@ -428,6 +457,8 @@ export async function listMessages(
   if (!(await isOrcaDirectAllowed(client, conversationId, userId))) return null;
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
   const include = { sender: { select: liteUser } };
+  // v5 #15：看不到的私密支线消息不出现（增量同步因此会有序号缺口，客户端按缺口补拉后自然结束）
+  const visible = await branchVisibleWhereFor(client, userId);
 
   let rows: MessageRow[];
   let hasMore = false;
@@ -437,13 +468,13 @@ export async function listMessages(
     const half = Math.max(10, Math.floor(limit / 2));
     const [older, newer] = await Promise.all([
       client.message.findMany({
-        where: { conversationId, threadRootId: null, seq: { lte: opts.around } },
+        where: { conversationId, threadRootId: null, seq: { lte: opts.around }, AND: [visible] },
         orderBy: { seq: "desc" },
         take: half + 1,
         include,
       }),
       client.message.findMany({
-        where: { conversationId, threadRootId: null, seq: { gt: opts.around } },
+        where: { conversationId, threadRootId: null, seq: { gt: opts.around }, AND: [visible] },
         orderBy: { seq: "asc" },
         take: half + 1,
         include,
@@ -455,7 +486,7 @@ export async function listMessages(
   } else if (opts.after != null) {
     // 增量同步包含主消息与话题消息，确保 seq 连续无缺口
     rows = await client.message.findMany({
-      where: { conversationId, seq: { gt: opts.after } },
+      where: { conversationId, seq: { gt: opts.after }, AND: [visible] },
       orderBy: { seq: "asc" },
       take: limit + 1,
       include,
@@ -464,7 +495,7 @@ export async function listMessages(
     rows = rows.slice(0, limit);
   } else {
     rows = await client.message.findMany({
-      where: { conversationId, threadRootId: null, ...(opts.before != null ? { seq: { lt: opts.before } } : {}) },
+      where: { conversationId, threadRootId: null, ...(opts.before != null ? { seq: { lt: opts.before } } : {}), AND: [visible] },
       orderBy: { seq: "desc" },
       take: limit + 1,
       include,
@@ -492,10 +523,12 @@ export async function listThreadMessages(
   const include = { sender: { select: liteUser } };
   const rootRow = await client.message.findUnique({ where: { id: rootId }, include });
   if (!rootRow || rootRow.conversationId !== conversationId || rootRow.threadRootId) return null;
+  const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
+  if (!isBranchVisible(rootRow, viewerBots)) return null;
 
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
   const raw = await client.message.findMany({
-    where: { conversationId, threadRootId: rootId, ...(opts.before != null ? { seq: { lt: opts.before } } : {}) },
+    where: { conversationId, threadRootId: rootId, ...(opts.before != null ? { seq: { lt: opts.before } } : {}), AND: [branchVisibleWhere(viewerBots)] },
     orderBy: { seq: "desc" },
     take: limit + 1,
     include,
@@ -549,6 +582,8 @@ export async function searchConversationMessages(
     where.AND = [textOrSender];
   }
 
+  // v5 #15：看不到的私密支线消息不进群内搜索
+  where.AND = [...((where.AND as Prisma.MessageWhereInput[] | undefined) ?? []), await branchVisibleWhereFor(client, userId)];
   const raw = await client.message.findMany({
     where,
     orderBy: { seq: "desc" },
@@ -583,7 +618,7 @@ export async function getMessageReceipts(
   const [msg, members] = await Promise.all([
     client.message.findUnique({
       where: { conversationId_seq: { conversationId, seq } },
-      select: { senderId: true },
+      select: { senderId: true, orcaBranchBotId: true },
     }),
     // 已读回执只列真人：Orca 虚拟用户（私有 Bot 成员）不读消息，也不能借回执暴露
     client.conversationMember.findMany({
@@ -592,11 +627,19 @@ export async function getMessageReceipts(
       orderBy: { joinedAt: "asc" },
     }),
   ]);
+  // v5 #15：私密支线消息的回执只对能看到它的人开放，名单也只列能看到它的人
+  let branchAudienceIds: Set<string> | null = null;
+  if (msg?.orcaBranchBotId) {
+    const viewerBots = await viewerVisibleOrcaBotIds(client, userId);
+    if (!viewerBots.has(msg.orcaBranchBotId)) return null;
+    branchAudienceIds = new Set(await orcaBotsAudienceIds(client, [msg.orcaBranchBotId], "view"));
+  }
   const senderId = msg?.senderId ?? null;
   const read: UserLite[] = [];
   const unread: UserLite[] = [];
   for (const m of members) {
     if (m.userId === senderId) continue;
+    if (branchAudienceIds && !branchAudienceIds.has(m.userId)) continue;
     const lite: UserLite = { id: m.user.id, name: m.user.name, avatarColor: m.user.avatarColor };
     if (m.lastReadSeq >= seq) read.push(lite);
     else unread.push(lite);

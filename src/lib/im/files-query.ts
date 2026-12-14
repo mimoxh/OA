@@ -7,6 +7,7 @@ import type { DbClient } from "@/lib/db";
 import type { ImFileConversationOption, ImFileSearchItem } from "@/lib/pms/task-attachment-types";
 import { accessibleOrcaBotIds, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { getRemarkMap } from "./remarks";
+import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
 
 export interface SearchImFilesInput {
   q?: string | null;
@@ -131,6 +132,8 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
     conversationId: { in: targetConvIds },
     recalledAt: null,
     type: msgTypeWhere,
+    // v5 #15：看不到的私密支线里的图片 / 文件不出现
+    AND: [await branchVisibleWhereFor(client, userId)],
     ...(matchedAttMap
       ? {
           OR: [...matchedAttMap.keys()].slice(0, 200).map((attId) => ({ content: { contains: attId } })),

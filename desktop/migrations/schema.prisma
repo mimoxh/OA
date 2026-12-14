@@ -1442,6 +1442,8 @@ model Message {
   threadRootId   String?
   // AI Studio 情境指针 JSON：{ route, entityType, entityId, label, emoji }（发送时服务端按发送人权限重验后写入；正文从不信任前端）
   pageContext    String?
+  // v5 #15 普通群私密支线：消息属于哪个私有 Orca Bot 的支线（OrcaBot.id）；只有能 view 该 Bot 的人看得到。删 Bot 后保留原值，按无人可见处理
+  orcaBranchBotId String?
   threadCount    Int               @default(0)
   threadLastAt   DateTime?
   editedAt       DateTime?
@@ -1453,6 +1455,7 @@ model Message {
   @@unique([conversationId, senderId, clientMsgId])
   @@index([refType, refId])
   @@index([conversationId, threadRootId, seq])
+  @@index([conversationId, orcaBranchBotId])
 }
 
 model MessageReaction {

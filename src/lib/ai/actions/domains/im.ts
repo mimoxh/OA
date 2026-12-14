@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { BOTS, type BotKey } from "@/lib/im/bots";
 import { addGroupMembers, buildPlainTiptapDoc, createGroup, renameGroup, sendTextMessage, setConversationPrefs } from "@/lib/im/service";
+import { branchVisibleWhere, branchVisibleWhereFor, loadHiddenBranchStats, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
 import { sendImMessageTool } from "../../agent-proactive-tools";
 import { isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
@@ -68,9 +69,13 @@ const listConversations = defineReadAction({
       take: 300,
     });
     const labels = await conversationNames(ctx, members.map((m) => m.conversation));
+    // v5 #15：看不到的私密支线消息不计未读、不作为最后一条消息
+    const visibleBots = await viewerVisibleOrcaBotIds(ctx.client, ctx.user.id);
+    const hidden = await loadHiddenBranchStats(ctx.client, ctx.user.id, members.filter((m) => m.conversation.type === "GROUP").map((m) => ({ conversationId: m.conversationId, lastReadSeq: m.lastReadSeq })), visibleBots);
+    const unreadOf = (m: (typeof members)[number]) => Math.max(0, m.conversation.lastSeq - m.lastReadSeq - (hidden.get(m.conversationId)?.hiddenUnread ?? 0));
     const kw = input.keyword?.trim().toLowerCase();
     const picked = members
-      .filter((m) => !input.unreadOnly || m.conversation.lastSeq > m.lastReadSeq)
+      .filter((m) => !input.unreadOnly || unreadOf(m) > 0)
       .filter((m) => {
         if (!kw) return true;
         const l = labels.get(m.conversationId)!;
@@ -80,7 +85,7 @@ const listConversations = defineReadAction({
     const items = [];
     for (const m of picked) {
       const last = await ctx.client.message.findFirst({
-        where: { conversationId: m.conversationId, recalledAt: null, threadRootId: null },
+        where: { conversationId: m.conversationId, recalledAt: null, threadRootId: null, AND: [branchVisibleWhere(visibleBots)] },
         orderBy: { seq: "desc" },
         select: { text: true, createdAt: true, sender: { select: { name: true } } },
       });
@@ -90,14 +95,14 @@ const listConversations = defineReadAction({
         type: m.conversation.type,
         name: l.name,
         ...(l.remark ? { remark: l.remark } : {}),
-        unread: Math.max(0, m.conversation.lastSeq - m.lastReadSeq),
+        unread: unreadOf(m),
         pinned: m.pinned,
         muted: m.muted,
         lastMessage: last ? { sender: last.sender?.name ?? "系统", text: clip(last.text, 120), at: iso(last.createdAt) } : null,
         href: `/messages/${m.conversationId}`,
       });
     }
-    return { count: items.length, totalUnread: members.reduce((n, m) => n + Math.max(0, m.conversation.lastSeq - m.lastReadSeq), 0), items };
+    return { count: items.length, totalUnread: members.reduce((n, m) => n + unreadOf(m), 0), items };
   },
 });
 
@@ -119,6 +124,7 @@ const readMessages = defineReadAction({
       conversationId: m.conversationId,
       ...(input.threadRootId ? { OR: [{ id: input.threadRootId }, { threadRootId: input.threadRootId }] } : { threadRootId: null }),
       ...(input.beforeSeq ? { seq: { lt: input.beforeSeq } } : {}),
+      AND: [await branchVisibleWhereFor(ctx.client, ctx.user.id)],
     };
     const rows = await ctx.client.message.findMany({
       where,
@@ -166,6 +172,7 @@ const searchMessages = defineReadAction({
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
         recalledAt: null,
         text: { contains: q },
+        AND: [await branchVisibleWhereFor(ctx.client, ctx.user.id)],
       },
       orderBy: { createdAt: "desc" },
       take: limitOf(input.limit, 20),

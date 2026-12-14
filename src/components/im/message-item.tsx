@@ -11,6 +11,7 @@ import {
   Download,
   Ellipsis,
   Eye,
+  Lock,
   MessageSquareReply,
   MessageSquareText,
   Pencil,
@@ -735,6 +736,16 @@ export function MessageItem({
       )}
       {!editing && msg.editedAt && (
         <div className="mt-0.5 text-right text-[10px] leading-none text-ink-3">已编辑</div>
+      )}
+      {!editing && msg.orcaBranch && (
+        <div
+          className={cn("mt-0.5 flex items-center gap-1 text-[10px] leading-none text-ink-3", mine ? "justify-end" : "justify-start")}
+          title="私密支线：只有你和该 Orca Bot 的被授权人能看到，群里其他人看不到"
+          data-orca-branch
+        >
+          <Lock className="size-2.5" />
+          仅授权可见
+        </div>
       )}
       {!editing && msg.links?.map((r) => <RefPreviewCard key={`${r.type}:${r.id}`} r={r} mine={mine} />)}
 

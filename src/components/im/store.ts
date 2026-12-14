@@ -964,6 +964,8 @@ function handleEvent(e: RealtimeEvent) {
       const conv = state.convs.get(convId);
       if (conv) {
         putConv(summarize(conv, msg, meId));
+        // 序号缺口（断线漏收，或群里有当前用户看不到的私密支线消息）：以服务端摘要为准重算未读
+        if (conv.type === "GROUP" && msg.seq > conv.lastSeq + 1) void fetchConversation(convId);
       } else {
         void fetchConversation(convId);
       }

@@ -1,4 +1,5 @@
 import { db, type DbClient } from "@/lib/db";
+import { branchVisibleWhereFor } from "@/lib/orca/group-branch";
 import { buildNotification, collapseByConversation, shouldPush, type PushConversation } from "./rules";
 import type { PushNotification } from "./types";
 
@@ -29,6 +30,8 @@ export async function listMissedPush(
     orderBy: { conversation: { lastMessageAt: "desc" } },
     take: MAX_CONVERSATIONS * 2,
   });
+  // v5 #15：看不到的私密支线消息不补推
+  const branchWhere = await branchVisibleWhereFor(client, userId);
   const out: PushNotification[] = [];
   let convs = 0;
   for (const m of members) {
@@ -43,6 +46,7 @@ export async function listMissedPush(
         recalledAt: null,
         type: { not: "SYSTEM" },
         OR: [{ senderId: null }, { senderId: { not: userId } }],
+        AND: [branchWhere],
       },
       orderBy: { seq: "desc" },
       take: PER_CONVERSATION,

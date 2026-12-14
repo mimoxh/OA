@@ -121,6 +121,8 @@ export async function dispatchAiReplies(messageId: string, client: DbClient = db
       include: { sender: { select: { id: true, name: true, isBot: true, active: true } }, conversation: { select: { type: true, studio: true } } },
     })) as (TriggerMessage & { conversation: { type: string; studio: boolean } }) | null;
     if (!msg || !msg.sender || msg.sender.isBot || !msg.sender.active || msg.recalledAt || msg.type !== "TEXT") return;
+    // v5 #15：私有 Orca Bot 的私密支线消息不触发内置 AI（其回复会对全群公开）
+    if (msg.orcaBranchBotId) return;
     const agents = (await client.aiAgent.findMany({
       where: { botUser: { isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } } },
       include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
@@ -223,6 +225,8 @@ async function buildHistory(
         {
           conversationId: msg.conversationId,
           recalledAt: null,
+          // v5 #15：私密支线消息不进 AI 上下文
+          orcaBranchBotId: null,
           type: { in: ["TEXT", "CARD"] },
           seq: { lt: msg.seq },
           id: { notIn: excludeIds },

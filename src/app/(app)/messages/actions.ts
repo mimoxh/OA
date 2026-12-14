@@ -35,6 +35,7 @@ import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { dispatchProjectGroupOrcaMentions } from "@/lib/orca/session-chat";
 import { dispatchNativeGroupMessage } from "@/lib/orca/native-group-messaging";
+import { dispatchGroupBranchMessage } from "@/lib/orca/group-branch-dispatch";
 import { withDeferredDeniedAudits } from "@/lib/orca/guard";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
@@ -63,6 +64,8 @@ function scheduleOrcaMentions(messageId: string, created: boolean) {
   after(() => dispatchProjectGroupOrcaMentions(db, messageId).then(() => undefined));
   // v5 #13：Orca 原生群聊里 @ 成员 Bot 的消息投递进它的 Orca 群会话
   after(() => dispatchNativeGroupMessage(db, messageId).then(() => undefined));
+  // v5 #15：普通群里 @ 私有 Bot 的支线消息投递给该 Bot（只有有 use 能力的发送者会走到这里）
+  after(() => dispatchGroupBranchMessage(db, messageId).then(() => undefined));
 }
 
 export async function openDirect(userId: string) {
@@ -103,7 +106,8 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(sendSchema, input);
     const pageContext = v.pageContext ? await studioMessageContext(db, user.id, v.conversationId, v.pageContext) : null;
-    const { dto, created } = await db.$transaction((tx) =>
+    // v5 #15：越权 @ 私有 Bot 的拒绝审计须在发送事务回滚后仍保留
+    const { dto, created } = await withDeferredDeniedAudits(db, () => db.$transaction((tx) =>
       sendTextMessage(tx, {
         conversationId: v.conversationId,
         senderId: user.id,
@@ -113,7 +117,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
         threadRootId: v.threadRootId ?? null,
         pageContext,
       }),
-    );
+    ));
     scheduleWebhooks(dto.id, created);
     scheduleAiReplies(dto.id, created);
     scheduleOrcaMentions(dto.id, created);
