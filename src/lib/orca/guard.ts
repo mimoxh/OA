@@ -1,13 +1,16 @@
 /**
  * Orca 插件开关守卫与细粒度 RBAC 权限校验（不依赖 next/*，API / RSC / Server Actions / 测试共用）。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";
 import { projectScopeWhere, type ScopeSubject } from "@/lib/auth/data-scope";
+import { collectUserRoles, mergeRoleAccess, USER_ACCESS_INCLUDE } from "@/lib/auth/access";
 import { canManageProject } from "@/lib/pms/access";
 import { canViewTask } from "@/lib/pms/task-access";
 import { hasPermission, isSuperAdminPermissions, type ModuleKey } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
+import { isInsideOrcaTransaction, runSqliteImmediateTx } from "./v3/tx";
 
 export type OrcaActor = ScopeSubject & {
   name?: string;
@@ -65,6 +68,23 @@ export function hasAnyOrcaTaskPermission(user: Pick<OrcaActor, "permissions">): 
   return hasOrcaView(user) || hasOrcaDispatch(user) || hasOrcaAdmin(user);
 }
 
+type DeniedAuditEntry = { entityType: string; entityId: string; detail: string; userId: string | null };
+const deniedAuditStorage = new AsyncLocalStorage<DeniedAuditEntry[]>();
+
+const DENIED_AUDIT_TX_OPTIONS = { timeout: 30_000, maxWait: 30_000 };
+
+async function persistDeniedAudits(client: DbClient, entries: readonly DeniedAuditEntry[]): Promise<void> {
+  if (!entries.length) return;
+  const write = async (c: DbClient) => { for (const entry of entries) await audit(c, { ...entry, action: "denied" }); };
+  try {
+    // 调用方自己的写事务尚未结束：只能随该事务落库（再开事务会与自身互锁）
+    if (isInsideOrcaTransaction()) await write(client);
+    else await runSqliteImmediateTx(client, write, DENIED_AUDIT_TX_OPTIONS);
+  } catch {
+    // 审计失败不覆盖原始拒绝异常
+  }
+}
+
 export async function recordOrcaDeniedAudit(
   client: DbClient,
   user: Pick<OrcaActor, "id"> | null,
@@ -72,17 +92,42 @@ export async function recordOrcaDeniedAudit(
   entityId: string,
   detail: string,
 ): Promise<void> {
-  try {
-    await audit(client, {
-      entityType,
-      entityId,
-      action: "denied",
-      detail,
-      userId: user?.id ?? null,
-    });
-  } catch {
-    // 审计失败不覆盖原始拒绝异常
+  const entry = { entityType, entityId, detail, userId: user?.id ?? null };
+  const store = deniedAuditStorage.getStore();
+  if (store) {
+    store.push(entry);
+    return;
   }
+  await persistDeniedAudits(client, [entry]);
+}
+
+/** 在可能回滚的写事务外层运行 fn：其间产生的拒绝审计先缓冲，fn 结束（成功或失败）后补写，不随回滚丢失。补写与 runSqliteImmediateTx 走同一串行写事务入口，在自己的事务中提交，绝不会落进其它请求尚未提交的事务。已处于缓冲中时直接复用外层缓冲。 */
+export async function withDeferredDeniedAudits<T>(rootClient: DbClient, fn: () => Promise<T>): Promise<T> {
+  if (deniedAuditStorage.getStore()) return fn();
+  const store: DeniedAuditEntry[] = [];
+  try {
+    return await deniedAuditStorage.run(store, fn);
+  } finally {
+    await persistDeniedAudits(rootClient, store);
+  }
+}
+
+
+/** 写事务内重新加载用户有效权限：绝不复用请求开始时的 permissions/dataScopes。 */
+export async function reloadFreshUserForTx(tx: DbClient, user: OrcaActor): Promise<OrcaActor> {
+  const row = await tx.user.findUnique({ where: { id: user.id }, include: USER_ACCESS_INCLUDE });
+  if (!row || !row.active || row.isBot) {
+    throw new OrcaPluginError(403, "forbidden", "账号已停用或不存在，无法执行该操作");
+  }
+  const access = mergeRoleAccess(collectUserRoles(row));
+  return {
+    ...user,
+    id: row.id,
+    name: row.name,
+    departmentId: row.departmentId,
+    permissions: access.permissions,
+    dataScopes: access.dataScopes,
+  };
 }
 
 export async function assertOrcaAdmin(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
@@ -189,6 +234,13 @@ export async function canShowOrcaNavEntry(
 ): Promise<boolean> {
   const on = enabledApps ? enabledApps.has("orca") : await isOrcaPluginEnabled(client);
   if (!on) return false;
+  // v5：拥有桥节点 / Bot（含被授权）即可见入口，无需 orca:view
+  const ownedNodes = await client.orcaBridgeNode.count({ where: { createdById: user.id } });
+  if (ownedNodes > 0) return true;
+  const { accessibleBotWhere } = await import("./ownership");
+  const anyBot = await client.orcaBot.count({ where: accessibleBotWhere(user.id) });
+  if (anyBot > 0) return true;
+  // orca:admin 持有者始终可见入口（即便暂无资产 —— 用于配对接入与管理空态）
   if (hasOrcaAdmin(user)) return true;
   if (!hasOrcaView(user)) return false;
   if (!hasPmsView(user)) return false;
@@ -217,18 +269,42 @@ export async function assertOrcaMemberView(client: DbClient, user: OrcaActor, re
  * 不可见一律 404（不泄露任务是否存在），PMS 停用为 403。
  */
 export async function assertOrcaTaskAccess(client: DbClient, user: OrcaActor, taskId: string, actionName: string): Promise<void> {
+  const denial = await findOrcaTaskAccessDenial(client, user, taskId, actionName);
+  if (!denial) return;
+  await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, denial.auditDetail);
+  throw denial.error;
+}
+
+/**
+ * assertOrcaTaskAccess 的无副作用版本：只判定，不写审计、不抛错；通过时返回 null。
+ * 写锁事务内的入口权限复查用它（传入 reloadFreshUserForTx 重新加载的用户）：事务内写的拒绝审计会随回滚丢失，
+ * 调用方应在事务回滚后用 auditDetail 补写。
+ */
+export async function findOrcaTaskAccessDenial(
+  client: DbClient,
+  user: OrcaActor,
+  taskId: string,
+  actionName: string,
+): Promise<{ error: OrcaPluginError; auditDetail: string } | null> {
   if (!(await isPmsAppEnabled(client))) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：PMS 应用已停用时尝试执行 ${actionName}`);
-    throw new OrcaPluginError(403, "forbidden", "PMS 应用已停用，无法操作任务研发流程");
+    return {
+      error: new OrcaPluginError(403, "forbidden", "PMS 应用已停用，无法操作任务研发流程"),
+      auditDetail: `越权拦截：PMS 应用已停用时尝试执行 ${actionName}`,
+    };
   }
   if (!hasPmsView(user) || !hasAnyOrcaTaskPermission(user)) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：缺少 pms:view 或 Orca 任务权限时尝试执行 ${actionName}`);
-    throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限及 Orca 研发查看/派单/管理权限");
+    return {
+      error: new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限及 Orca 研发查看/派单/管理权限"),
+      auditDetail: `越权拦截：缺少 pms:view 或 Orca 任务权限时尝试执行 ${actionName}`,
+    };
   }
   if (!(await canViewTask(client, user, taskId))) {
-    await recordOrcaDeniedAudit(client, user, "orca_task_run", taskId, `越权拦截：尝试对不可见任务执行 ${actionName}`);
-    throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+    return {
+      error: new OrcaPluginError(404, "not_found", "任务不存在或无权访问"),
+      auditDetail: `越权拦截：尝试对不可见任务执行 ${actionName}`,
+    };
   }
+  return null;
 }
 
 /**
@@ -262,6 +338,16 @@ export async function readOrcaJsonBody(req: { text(): Promise<string> }, opts: {
 export function orcaErrorResponse(err: unknown): Response {
   if (err instanceof OrcaPluginError) {
     return Response.json({ error: err.message, code: err.code }, { status: err.status, headers: { "Cache-Control": "no-store" } });
+  }
+  if (
+    err instanceof Error
+    && typeof (err as { status?: unknown }).status === "number"
+    && typeof (err as { code?: unknown }).code === "string"
+  ) {
+    return Response.json(
+      { error: err.message, code: (err as unknown as { code: string }).code },
+      { status: (err as unknown as { status: number }).status, headers: { "Cache-Control": "no-store" } },
+    );
   }
   console.error("[orca] 未处理的服务端错误", err);
   return Response.json({ error: "服务器内部错误", code: "internal_error" }, { status: 500, headers: { "Cache-Control": "no-store" } });

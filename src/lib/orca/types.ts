@@ -2,14 +2,15 @@
  * Orca 研发协同共享类型、枚举标签与安全投影（前后端共用，不依赖 next/* 或数据库）。
  *
  * 安全投影红线：
- * - projectRepoForMember：严格剥离宿主机磁盘绝对路径 localPath；
+ * - projectRepoForMember：成员安全基线，严格剥离宿主机磁盘绝对路径 localPath；所有权感知的调用方只可补回本人宿主路径；
  * - projectBotForMember：严格剥离 Bot 全局待拍板 activeItems 与私聊计数 chatCount；
- * - 任何普通成员（非 orca:admin）接口 / RSC Props 必须经由对应投影函数生成。
+ * - 项目共享接口 / RSC Props 必须经由对应投影函数生成，再按资产所有权决定附加字段。
  */
 import type { StatusMeta } from "@/lib/labels";
 import { redactOptional, redactSecrets } from "./redact";
 import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
 import { normalizeDecision, type DecisionSet } from "./v3/decision";
+import { isSafeBotCatalogLabel, isSafeBotModelAgent, isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -112,7 +113,9 @@ export const ORCA_COMMAND_TYPES = [
   "task.cancel_requested",
   "task.cleanup_worktree",
   "task.bot_led_handoff",
+  "task.deliver_requested",
   "bot.start_topic",
+  "bot.set_model",
   "worktree.launch_agent",
   "setup.create_checkout",
   "worker.stop",
@@ -493,8 +496,9 @@ export type SessionSummaryDTO = {
   sessionKey: string;
   orcaSessionId: string;
   sessionKind: string;
-  hostId: string;
-  hostName: string;
+  /** 会话所在节点 / 主机只对该节点的接入人给出；其余查看者（项目成员、Bot 被授权人、非所有者超管）为 null */
+  hostId: string | null;
+  hostName: string | null;
   botId: string | null;
   botName: string | null;
   repoId: string | null;
@@ -595,6 +599,8 @@ export type ProjectOrcaSummaryDTO = {
   showTab: boolean;
   canManage: boolean;
   isAdmin: boolean;
+  /** 每条绑定一项的已连接清单：优先逻辑项目名，退回仓库名（已脱敏） */
+  connected: { orcaProjectId: string | null; name: string }[];
   logicalProjects?: ProjectOrcaLogicalProjectDTO[];
   bindings: ProjectBindingItemDTO[];
   bots: ProjectBotItemDTO[];
@@ -853,22 +859,28 @@ export function parseWorktreesJson(raw: string | null | undefined): OrcaWorktree
 export function parseHostAgentsJson(raw: string | null | undefined): OrcaHostAgent[] {
   const v = safeJsonParse(raw);
   if (!Array.isArray(v)) return [];
-  return v
-    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && typeof x.id === "string")
-    .map((x) => ({
+  const out: OrcaHostAgent[] = [];
+  for (const x of v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && isSafeBotModelAgent(x.id))) {
+    const namePresent = typeof x.name === "string" && x.name.trim().length > 0;
+    if (namePresent && !isSafeBotCatalogLabel(x.name)) continue;
+    const models = [];
+    for (const m of (Array.isArray(x.models) ? x.models : []).filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && isSafeBotModelId(m.id))) {
+      const labelPresent = typeof m.label === "string" && m.label.trim().length > 0;
+      if (labelPresent && !isSafeBotCatalogLabel(m.label)) continue;
+      models.push({
+        id: String(m.id),
+        label: labelPresent ? String(m.label).trim() : String(m.id),
+        efforts: Array.isArray(m.efforts) ? m.efforts.filter((e): e is string => typeof e === "string" && isSafeBotModelEffort(e)) : undefined,
+      });
+    }
+    out.push({
       id: String(x.id),
-      name: typeof x.name === "string" ? x.name : null,
+      name: namePresent ? String(x.name).trim() : null,
       isDefault: x.isDefault === true,
-      models: Array.isArray(x.models)
-        ? x.models
-            .filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && typeof m.id === "string")
-            .map((m) => ({
-              id: String(m.id),
-              label: typeof m.label === "string" && m.label ? m.label : String(m.id),
-              efforts: Array.isArray(m.efforts) ? m.efforts.filter((e): e is string => typeof e === "string") : undefined,
-            }))
-        : [],
-    }));
+      models,
+    });
+  }
+  return out;
 }
 
 export function parseBotItemsJson(raw: string | null | undefined): OrcaBotItem[] {
@@ -938,7 +950,6 @@ type RawRepoRecord = {
   host: { name: string; online: boolean; platform: string | null };
 };
 
-/** 面向普通项目成员投影仓库：严格不包含 localPath */
 export function remoteHostLabel(remote: OrcaRemote): string | null {
   const raw = remote.url?.trim() ?? "";
   if (!raw) return null;
@@ -949,6 +960,7 @@ export function remoteHostLabel(remote: OrcaRemote): string | null {
   return scp?.[1] ?? null;
 }
 
+/** 成员安全仓库投影基线：严格不包含 localPath（owner 的补回发生在服务层） */
 export function projectRepoForMember(r: RawRepoRecord): SafeRepoDTO {
   const safeRemotes = parseRemotesJson(r.remotesJson).map((remote) => ({ name: remote.name, provider: remote.provider, // 成员投影只给平台标识（GitHub / 内网 Git），绝不输出内网主机名 / IP
     hostLabel: memberRemoteHostLabel(remoteHostLabel(remote)) }));
@@ -1004,3 +1016,11 @@ export function projectBotForMember(b: RawBotRecord): SafeBotDTO {
 
 /** 会话共享/绑定对话框用的 OA 项目选项。 */
 export type ProjectOption = { id: string; code: string; name: string };
+
+/** 项目页「已连接 Orca」页签 / 状态行的纯展示推导（前后端、测试共用） */
+export function resolveProjectOrcaTab(summary: Pick<ProjectOrcaSummaryDTO, "showTab" | "connected"> | null | undefined): { showTab: boolean; chipLabel: string | null } {
+  if (!summary?.showTab || summary.connected.length === 0) return { showTab: summary?.showTab === true, chipLabel: null };
+  const first = summary.connected[0].name;
+  const extra = summary.connected.length - 1;
+  return { showTab: true, chipLabel: extra > 0 ? `${first} 等 ${extra + 1} 个` : first };
+}

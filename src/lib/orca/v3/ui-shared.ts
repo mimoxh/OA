@@ -2,9 +2,16 @@
 
 export const ORCA_TABS = [
   { key: "overview", label: "总览", shortLabel: "总览" },
-  { key: "bots", label: "Bot 会话", shortLabel: "会话" },
   { key: "projects", label: "项目", shortLabel: "项目" },
 ] as const;
+
+/** Orca Bot 单聊深链：/messages 原生承载（v5 Module 4/5） */
+export function orcaBotChatHref(botId: string, opts: { session?: string | null; item?: string | null } = {}): string {
+  const params = new URLSearchParams({ orcaBot: botId });
+  if (opts.session) params.set("topic", opts.session);
+  if (opts.item) params.set("item", opts.item);
+  return `/messages?${params.toString()}`;
+}
 
 export const WORKER_ITEM_LINK_KINDS = ["dispatch", "worker"] as const;
 
@@ -21,12 +28,13 @@ export type OrcaNav = {
   item?: string;
   session?: string;
   q?: string;
+  /** tab=bots / tab=sessions 等旧版 Bot 会话深链 → /messages 重定向意图 */
+  legacyBotChat?: { bot?: string; session?: string; item?: string };
 };
 
 const TAB_KEYS = new Set<string>(ORCA_TABS.map((t) => t.key));
 const LEGACY_TAB_MAP: Record<string, OrcaTab> = {
   repos: "projects",
-  sessions: "bots",
   runs: "overview",
   hosts: "overview",
 };
@@ -41,6 +49,7 @@ function readParam(sp: SearchParamInput, key: string): string {
 
 export function parseOrcaNav(searchParams: SearchParamInput): OrcaNav {
   const rawTab = readParam(searchParams, "tab");
+  const legacyChat = rawTab === "bots" || rawTab === "sessions";
   const tab: OrcaTab = TAB_KEYS.has(rawTab) ? (rawTab as OrcaTab) : LEGACY_TAB_MAP[rawTab] ?? "overview";
   const nav: OrcaNav = { tab };
   const pick = (key: "project" | "bot" | "item" | "session" | "q") => {
@@ -48,13 +57,19 @@ export function parseOrcaNav(searchParams: SearchParamInput): OrcaNav {
     if (v) nav[key] = v;
   };
   pick("project"); pick("bot"); pick("item"); pick("session"); pick("q");
+  const botIdParam = readParam(searchParams, "botId");
+  const sessionIdParam = readParam(searchParams, "sessionId");
+  if (botIdParam && !nav.bot) nav.bot = botIdParam;
+  if (sessionIdParam && !nav.session) nav.session = sessionIdParam;
+  if (legacyChat || (!rawTab && (nav.bot || nav.session))) {
+    nav.legacyBotChat = { ...(nav.bot ? { bot: nav.bot } : {}), ...(nav.session ? { session: nav.session } : {}), ...(nav.item ? { item: nav.item } : {}) };
+  }
   return nav;
 }
 
 const TAB_PARAMS: Record<OrcaTab, (keyof OrcaNav)[]> = {
-  overview: ["q"],
-  bots: ["bot", "session", "item", "q"],
-  projects: ["project", "q"],
+  overview: ["session", "q"],
+  projects: ["project", "session", "q"],
 };
 
 /** 生成 /orca 深链：规范参数顺序，丢弃不属于该 tab 的对象参数。 */

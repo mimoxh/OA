@@ -1,5 +1,5 @@
 /**
- * Orca v4 AI 提供商用量聚合与跨主机去重服务（仅 orca:admin 可见，零邮箱 / 账号 ID 泄露）。
+ * Orca v4 AI 提供商用量聚合与跨主机去重服务（持 orca:view/orca:admin 可见，范围严格限于本人 owned instance，零邮箱 / 账号 ID 泄露）。
  *
  * 要点：
  * - 过滤存量 Bridge 3.2.0 上报的 6 条非提供商垃圾行（...Target / ...Accounts / ...Configured 或无 status 且无百分比）；
@@ -12,7 +12,8 @@
  * - 输出 peak、providers、unavailable，严禁出现任何邮箱、账号 ID 或凭据。
  */
 import type { DbClient } from "@/lib/db";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, type OrcaActor } from "../guard";
+import { assertOrcaPluginEnabled, hasOrcaAdmin, hasOrcaView, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "../guard";
+import { loadOwnershipScope } from "../ownership";
 import { cleanRequired } from "./access";
 
 export type UsageWindowDTO = {
@@ -613,9 +614,17 @@ export function aggregateUsageFromInstances(
 
 export async function loadOrcaUsage(client: DbClient, user: OrcaActor, now = new Date()): Promise<OrcaUsageDTO> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v4_usage");
+  // v5：usage 门槛为 orca:view || orca:admin；聚合范围严格限于本人 owned instance
+  if (!hasOrcaView(user) && !hasOrcaAdmin(user)) {
+    await recordOrcaDeniedAudit(client, user, "orca_bridge", "usage", "越权访问被拦截：缺少 orca:view/orca:admin（用量查看）");
+    throw new OrcaPluginError(403, "forbidden", "没有查看 Orca 用量信息的权限");
+  }
+  const ownership = await loadOwnershipScope(client, user);
+  if (!ownership.ownedInstanceIds.size) {
+    return aggregateUsageFromInstances([], now);
+  }
   const instances = await client.orcaInstance.findMany({
-    where: { authority: "bridge" },
+    where: { authority: "bridge", id: { in: [...ownership.ownedInstanceIds] } },
     select: { id: true, name: true, usageJson: true, lastInventoryAt: true, lastHeartbeatAt: true },
     orderBy: { name: "asc" },
   });

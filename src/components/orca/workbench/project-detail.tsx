@@ -4,7 +4,7 @@
  * Orca v4 只读项目详情 + OA 任务双向联动（蓝图 §6.4）：
  * - 顶栏：项目名、绑定 OA 项目（保留更换绑定/解绑）、项目专职 Bot（保留调整）；
  * - 首屏核心区：「OA 任务」展示 TODO / IN_PROGRESS / REVIEW 任务与统计，支持单条「交给 Bot」、多选「批量交给 Bot」及已关联任务「打开会话」；
- * - 次级区：「相关 Bot 会话」展示最近 5 条；
+ * - 次级区：「相关会话」展示最近 5 条；
  * - 底部默认折叠：「工作区与分支（只读）」，彻底零运维操作按钮。
  */
 import { useMemo, useState } from "react";
@@ -29,7 +29,7 @@ import type {
   LogicalWorktreeRow,
   SessionListPage,
 } from "@/lib/orca/v3/dto";
-import { ITEM_BUCKET_META, PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, ITEM_BUCKET_META, PROJECT_CATEGORY_META, fmtRelative, orcaCompareText } from "@/lib/orca/v3/ui-shared";
 import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
@@ -236,7 +236,7 @@ function ReadOnlyWorktreesSection({ setups }: { setups: LogicalSetupRow[] }) {
                           {a.agent}
                           {a.sessionId && (
                             <OrcaLink
-                              href={`/orca?tab=bots&session=${encodeURIComponent(a.sessionId)}`}
+                              href={`/orca?tab=overview&session=${encodeURIComponent(a.sessionId)}`}
                               className="underline-offset-2 hover:text-ink hover:underline"
                               data-orca-agent-session-link
                             >
@@ -601,23 +601,23 @@ export function ProjectDetail({
         )}
       </section>
 
-      {/* 相关 Bot 会话（最近 5 条） */}
+      {/* 相关会话（最近 5 条） */}
       <section className="space-y-2.5 border-t border-line pt-4" data-orca-project-sessions>
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[13.5px] font-semibold text-ink">相关 Bot 会话</h3>
-          <OrcaLink href="/orca?tab=bots" className="text-[12px] text-ink-3 hover:text-ink hover:underline">
+          <h3 className="text-[13.5px] font-semibold text-ink">相关会话</h3>
+          <OrcaLink href="/messages" className="text-[12px] text-ink-3 hover:text-ink hover:underline">
             全部会话 ▸
           </OrcaLink>
         </div>
 
         {(sessionsRes.data?.items ?? []).length === 0 ? (
-          <div className="text-[12.5px] text-ink-4">暂无与该项目直接关联的 Bot 会话</div>
+          <div className="text-[12.5px] text-ink-4">暂无与该项目直接关联的会话</div>
         ) : (
           <div className="divide-y divide-line rounded-[9px] border border-line">
             {(sessionsRes.data?.items ?? []).slice(0, 5).map((s) => (
               <OrcaLink
                 key={s.id}
-                href={s.botId ? `/orca?tab=bots&bot=${s.botId}&session=${s.id}` : `/orca?tab=bots&session=${s.id}`}
+                href={s.botId ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`}
                 className="oa-row-hover flex items-center gap-2.5 px-3 py-2 text-[13px]"
               >
                 <MessageSquareText className="size-3.5 shrink-0 text-ink-4" />

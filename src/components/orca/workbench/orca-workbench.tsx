@@ -8,8 +8,9 @@ import { ORCA_TABS, type OrcaNav } from "@/lib/orca/v3/ui-shared";
 import type { OrcaOverviewDTO } from "@/lib/orca/v3/dto";
 import type { OrcaBoundProjectQuickOption, WritableSpaceOption } from "@/lib/orca/types";
 import { UsageCapsule } from "@/components/orca/usage/usage-capsule";
-import { ChatWorkspace } from "@/components/orca/chat/chat-workspace";
+import { SessionPeekDrawer } from "@/components/orca/chat/session-peek-drawer";
 import { refreshOrcaPendingCount } from "@/components/orca/orca-pending-count";
+import { OrcaNodeAccessDialog } from "@/components/settings/orca-node-access-dialog";
 import { useOrcaNav } from "./use-orca-nav";
 import { useOrcaResource } from "./use-orca-resource";
 import { OverviewView } from "./overview-view";
@@ -57,9 +58,10 @@ export function OrcaWorkbench({
         <PageHeader
           title="Orca 研发协同"
           icon={<Network strokeWidth={1.75} />}
-          description="与专职 Bot 会话、分发任务、查看项目"
+          description="分发任务、跟进拍板、查看项目"
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <OrcaNodeAccessDialog triggerLabel="接入我的节点" />
               <UsageCapsule />
               <Button size="sm" variant="default" onClick={refreshAll} data-orca-refresh>
                 <RefreshCw className="size-3.5" />
@@ -98,9 +100,17 @@ export function OrcaWorkbench({
               onMutated={refreshAll}
             />
           )}
-          {nav.tab === "bots" && <ChatWorkspace nav={nav} options={options} onMutated={refreshAll} />}
           {nav.tab === "projects" && <ProjectsView nav={nav} options={options} onMutated={refreshAll} />}
         </div>
+
+        {/* 无 Bot 的会话深链（/orca?tab=overview&session=<id>）：只读抽屉 */}
+        {nav.session && (
+          <SessionPeekDrawer
+            sessionId={nav.session}
+            options={options}
+            onClose={() => go({ tab: nav.tab, session: undefined })}
+          />
+        )}
       </Page>
     </>
   );

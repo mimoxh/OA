@@ -7,7 +7,7 @@ import { computePushNotifications, type PushConversation } from "./rules";
  * 新消息写入后调用（与 queueEvent 同一时机）：计算接收人提醒并放进当前请求的缓冲区，事务提交后由驱动发出。
  * 不在缓冲区上下文（种子脚本、离线任务）时直接跳过，不查库。
  */
-export async function queueMessagePush(client: DbClient, conversationId: string, dto: MessageDTO, senderId: string | null) {
+export async function queueMessagePush(client: DbClient, conversationId: string, dto: MessageDTO, senderId: string | null, allowedRecipientIds?: string[]) {
   if (!hasRealtimeBuffer() || dto.type === "SYSTEM") return;
   const conv = await client.conversation.findUnique({
     where: { id: conversationId },
@@ -36,7 +36,7 @@ export async function queueMessagePush(client: DbClient, conversationId: string,
       recalled: dto.recalled,
       createdAt: dto.createdAt,
     },
-    conv.members.map((m) => ({ userId: m.userId, muted: m.muted, isBot: m.user.isBot, active: m.user.active })),
+    conv.members.filter((m) => !allowedRecipientIds || allowedRecipientIds.includes(m.userId)).map((m) => ({ userId: m.userId, muted: m.muted, isBot: m.user.isBot, active: m.user.active })),
   );
   for (const notification of notifications) queuePush({ kind: "notify", notification });
 }

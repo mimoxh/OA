@@ -8,6 +8,7 @@ import { getDisabledApps } from "@/lib/apps-store";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { loadLatestDeliverableSummaries } from "@/lib/base/server/deliverables";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import {
   canAccessCustomer,
@@ -131,7 +132,7 @@ async function resolveOne(user: RefViewer, ref: { type: RefType; id: string }, c
           status: t.status,
           priority: t.priority,
           projectName: t.project?.name ?? null,
-          assignee: t.assignee,
+          assignee: (await maskHiddenTaskAssignees(client, user, [t]))[0].assignee,
           dueDate: day(t.dueDate),
           deliverable: latest
             ? { versionLabel: latest.versionLabel, fileName: latest.fileName, ext: latest.ext, family: latest.family, totalVersions: latest.totalVersions }

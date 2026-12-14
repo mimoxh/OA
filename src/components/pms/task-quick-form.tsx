@@ -50,6 +50,9 @@ export function TaskQuickFields({
   quickAssignees = [],
   onStageInlineImage,
   disabled,
+  canAssign = true,
+  selfId,
+  canManageCollaborators = true,
 }: {
   value: TaskQuickValue;
   onChange: (next: TaskQuickValue) => void;
@@ -62,8 +65,18 @@ export function TaskQuickFields({
   /** 富文本描述里粘贴/插入本地图片时的暂存回调 */
   onStageInlineImage?: (file: File) => string;
   disabled?: boolean;
+  /** 负责人指派权（项目任务仅项目管理者；独立任务不受影响） */
+  canAssign?: boolean;
+  /** 当前用户：无指派权时负责人只能选自己或留空 */
+  selfId?: string;
+  /** 协作人管理权（项目任务为负责人或项目管理者；独立任务不受影响） */
+  canManageCollaborators?: boolean;
 }) {
   const set = (patch: Partial<TaskQuickValue>) => onChange({ ...value, ...patch });
+  const selfOnly = !canAssign && !!selfId;
+  const assigneeOptions = selfOnly ? assignees.filter((m) => m.id === selfId) : assignees;
+  const quickOptions = selfOnly ? quickAssignees.filter((q) => q.id === selfId) : quickAssignees;
+  const assignLockedHint = selfOnly ? "只能选自己或未指派，交给他人或 Bot 由项目管理者安排" : "仅项目管理者可安排负责人";
   return (
     <div className="grid grid-cols-2 gap-3 pb-1 max-md:grid-cols-1">
       <Field label="标题" required className="col-span-2 max-md:col-span-1">
@@ -91,13 +104,13 @@ export function TaskQuickFields({
       <div className="block">
         <span className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-ink-2">
           负责人
-          {quickAssignees.length > 0 && (
+          {quickOptions.length > 0 && (
             <span className="flex items-center gap-1">
-              {quickAssignees.map((q) => (
+              {quickOptions.map((q) => (
                 <button
                   key={q.id}
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || (!canAssign && !selfOnly)}
                   onClick={() => set({ assigneeId: q.id })}
                   className={cn(
                     "rounded px-1.5 py-0.5 text-[11px] font-normal pointer-coarse:px-2 pointer-coarse:py-1",
@@ -110,7 +123,9 @@ export function TaskQuickFields({
             </span>
           )}
         </span>
-        <MemberSelect members={assignees} value={value.assigneeId} disabled={disabled} placeholder="未指派" onChange={(id) => set({ assigneeId: id })} />
+        <span title={canAssign ? undefined : assignLockedHint} className="block">
+          <MemberSelect members={assigneeOptions} value={value.assigneeId} disabled={disabled || (!canAssign && !selfOnly)} placeholder="未指派" onChange={(id) => set({ assigneeId: id })} />
+        </span>
       </div>
       <Field label="优先级">
         <Select value={value.priority} disabled={disabled} onChange={(e) => set({ priority: e.target.value as TaskPriorityValue })}>
@@ -126,14 +141,16 @@ export function TaskQuickFields({
       </Field>
       <div className="col-span-2 max-md:col-span-1">
         <span className="mb-1 block text-xs font-medium text-ink-2">协作人</span>
-        <MemberMultiSelect
-          members={people}
-          value={value.collaboratorIds}
-          disabled={disabled}
-          exclude={value.assigneeId ? [value.assigneeId] : []}
-          addLabel="添加协作人"
-          onChange={(ids) => set({ collaboratorIds: ids })}
-        />
+        <span title={canManageCollaborators ? undefined : "仅任务负责人或项目管理者可管理协作者"} className="block">
+          <MemberMultiSelect
+            members={people}
+            value={value.collaboratorIds}
+            disabled={disabled || !canManageCollaborators}
+            exclude={value.assigneeId ? [value.assigneeId] : []}
+            addLabel="添加协作人"
+            onChange={(ids) => set({ collaboratorIds: ids })}
+          />
+        </span>
       </div>
     </div>
   );

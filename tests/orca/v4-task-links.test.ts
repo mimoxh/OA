@@ -90,6 +90,9 @@ async function bootEnv() {
 
   const winNode = await db.orcaBridgeNode.create({ data: { name: `WinTL-${suffix}`, tokenHash: `h-tlw-${suffix}`, tokenPrefix: `oa_tlw_${suffix}`, platform: "win32", bridgeVersion: "3.5.0", lastSyncedAt: new Date() } });
   const macNode = await db.orcaBridgeNode.create({ data: { name: `MacTL-${suffix}`, tokenHash: `h-tlm-${suffix}`, tokenPrefix: `oa_tlm_${suffix}`, platform: "darwin", bridgeVersion: "3.5.0", lastSyncedAt: new Date() } });
+  // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: superAdminDb.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: superAdminDb.id } });
   const payloads = retargetV3Payloads(buildV3Payloads(), `tl-win-${suffix}`, `tl-mac-${suffix}`);
   await ingestBridgeSyncV3(db, winNode, payloads.windows, new Date());
   await ingestBridgeSyncV3(db, macNode, payloads.mac, new Date());
@@ -162,16 +165,24 @@ async function bootEnv() {
 }
 
 describe("v4 项目任务联动、轻量关联、任务选择器、被动识别与会话分组（T1 ~ T4）", () => {
-  it("T1：逻辑项目任务列表区分已绑定 / 未绑定 / 无权私有项目，屏蔽 DONE 且 member 返回 403", async () => {
+  it("T1：逻辑项目任务列表区分已绑定 / 未绑定 / 无权私有项目，屏蔽 DONE 且外部人 404 / 项目成员 200 成员投影", async () => {
     const ctx = await bootEnv();
 
-    // member -> 403
+    // v5：logical tasks 不再有 orca:admin 读门 —— 项目成员按成员规则 200（成员投影），毫无权限的外部人 404
     currentUser = ctx.member;
+    const memberRes = await getLogicalProjectTasksRoute(
+      new NextRequest(`http://x/api/orca/projects/logical/${ctx.boundSetup.projectId}/tasks`),
+      { params: Promise.resolve({ id: ctx.boundSetup.projectId! }) },
+    );
+    assert.equal(memberRes.status, 200, "项目成员对可见逻辑项目任务列表 200");
+    const memberDto = await memberRes.json();
+    assert.equal(JSON.stringify(memberDto).includes("TOP_SECRET"), false, "成员投影零泄露");
+    currentUser = ctx.outsider;
     const denied = await getLogicalProjectTasksRoute(
       new NextRequest(`http://x/api/orca/projects/logical/${ctx.boundSetup.projectId}/tasks`),
       { params: Promise.resolve({ id: ctx.boundSetup.projectId! }) },
     );
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 404, "外部成员（非项目成员、非所有者）必须 404");
 
     // 未绑定逻辑项目 -> bound: false
     currentUser = ctx.superAdmin;
@@ -193,20 +204,22 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.deepEqual(bound.tasks.map((t: { id: string }) => t.id).sort(), [ctx.task1.id, ctx.task2.id].sort());
     assert.equal(bound.tasks.some((t: { id: string }) => t.id === ctx.taskDone.id), false, "已完成任务不进入进行中列表");
 
-    // 仅持有 orca:admin 但无权访问 secretProject 的管理员 -> restricted: true，零私有任务泄露
+    // v5：仅持有 orca:admin 但无权访问 secretProject 且不拥有任何资产的管理员 —— 该逻辑项目整体不可见 → 404（比受限占位更强，连存在性都不泄露）
     if (ctx.secretSetup.id !== ctx.unboundSetup.id) {
-      const restricted = await loadLogicalProjectTasks(db, ctx.orcaOnlyAdmin, ctx.secretSetup.projectId!);
-      assert.equal(restricted.bound, true);
-      assert.equal(restricted.restricted, true);
-      assert.deepEqual(restricted.tasks, []);
-      assert.equal(JSON.stringify(restricted).includes("TOP_SECRET_TASK_ALPHA"), false);
-      assert.equal(JSON.stringify(restricted).includes("绝密私有项目"), false);
+      await assert.rejects(
+        () => loadLogicalProjectTasks(db, ctx.orcaOnlyAdmin, ctx.secretSetup.projectId!),
+        (e: unknown) => {
+          assert.ok(e instanceof OrcaPluginError && e.status === 404, "应 404");
+          assert.equal(JSON.stringify({ m: (e as Error).message }).includes("TOP_SECRET_TASK_ALPHA"), false);
+          assert.equal(JSON.stringify({ m: (e as Error).message }).includes("绝密私有项目"), false);
+          return true;
+        },
+      );
     }
   });
 
   it("T2：发起新话题批量附带任务 -> 指令与上下文围栏分离 -> 完成后自动建会话并回填 OrcaTaskLink -> 任务侧权限隔离展示", async () => {
     const ctx = await bootEnv();
-
     // 批量携带 2 个任务发起话题（验证 @@unique([commandId, taskId]) 允许同一指令多任务）
     const enq = await enqueueBotTopic(db, ctx.superAdmin, ctx.bot.id, {
       subject: "并行推进 v4 两项需求",
@@ -245,18 +258,15 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
     assert.equal(links.length, 2);
     assert.ok(links.every((l) => l.sessionId === createdSession.id), "bot.start_topic 完成后必须回填全部 OrcaTaskLink.sessionId");
 
-    // 管理员从任务侧可见完整 sessionId / sessionHref；普通成员在会话未共享时看不到未共享 sessionId/标题//orca深链
+    // 管理员从任务侧可见完整 sessionId / sessionHref；无授权成员看不到未共享 sessionId/标题//orca深链，且 Round 2 起也看不到 Bot 身份
     const adminLinks = await listOrcaLinksForTask(db, ctx.superAdmin, ctx.task1.id);
     assert.equal(adminLinks.length, 1);
     assert.equal(adminLinks[0].sessionId, createdSession.id);
-    assert.ok(adminLinks[0].sessionHref?.includes(`/orca?tab=bots`));
+    assert.ok(adminLinks[0].sessionHref?.includes(`/messages?orcaBot=`), `v5 起深链指向 IM 原生会话：${adminLinks[0].sessionHref}`);
 
     const memberLinks = await listOrcaLinksForTask(db, ctx.member, ctx.task1.id);
-    assert.equal(memberLinks.length, 1);
-    assert.equal(memberLinks[0].sessionId, null, "未共享会话不得向普通成员泄露 sessionId");
-    assert.equal(memberLinks[0].sessionTitle, null, "未共享会话不得向普通成员泄露会话标题");
-    assert.equal(memberLinks[0].sessionHref, null, "未共享会话不得向普通成员泄露 /orca 深链");
-    assert.equal(memberLinks[0].botName, "Mimo");
+    assert.equal(memberLinks.length, 0, "R22：未共享会话的关联行整条省略，不再返回脱敏占位行");
+    assert.equal(JSON.stringify(memberLinks).includes(createdSession.id), false, "未共享会话不得向普通成员泄露 sessionId");
 
     // loadTaskDetail 同时带出 orcaLinks（项目任务与独立任务均支持）
     const detail = await loadTaskDetail(ctx.superAdmin, ctx.task1.id);
@@ -279,8 +289,14 @@ describe("v4 项目任务联动、轻量关联、任务选择器、被动识别�
         fingerprint: `fp-t2-${ctx.suffix}`,
       },
     });
+    // v5 适配：未共享会话对非所有者 404 —— 先共享到 visibleProject，orca:admin 项目成员经成员规则可读详情
+    await db.orcaSession.update({ where: { id: createdSession.id }, data: { sharedProjectId: ctx.visibleProject.id, sharedAt: new Date() } });
     const sessDetail = await getSessionDetail(db, ctx.orcaOnlyAdmin, createdSession.id);
-    assert.equal(typeof sessDetail.hostOnline, "boolean");
+    // v5 R11：主机在线态 / 主机信息只给节点接入人，共享项目成员（含 orca:admin）拿不到
+    assert.equal("hostOnline" in sessDetail, false);
+    assert.equal(sessDetail.hostId, null);
+    assert.equal(sessDetail.hostName, null);
+    assert.equal(typeof (await getSessionDetail(db, ctx.superAdmin, createdSession.id)).hostOnline, "boolean");
     assert.ok(Array.isArray(sessDetail.items));
     assert.deepEqual((sessDetail.linkedTasks ?? []).map((t) => t.id).sort(), [ctx.task1.id, ctx.task2.id].sort());
     assert.deepEqual((sessDetail.taskRefs ?? []).map((r) => r.code), [`${ctx.pubCode}-11`], "taskRefs 仅命中当前用户可见的真实任务，过滤 UTF-8 与无权私有任务");

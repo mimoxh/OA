@@ -100,3 +100,34 @@ export async function userRoleIds(client: DbClient, userId: string): Promise<str
   });
   return [...new Set([u.roleId, ...u.userRoles.map((r) => r.roleId)])];
 }
+
+export const SELF_DEACTIVATE_ERROR = "不能停用自己的账号";
+export const BOT_ACCOUNT_MANAGED_ERROR = "机器人账号请在「设置 · Webhook 机器人」中管理";
+
+/**
+ * 批量停用 / 恢复成员账号（设置 › 成员与 v5 #10 共用的唯一入口，不依赖 next/*）：校验（不能停用自己、机器人账号另行管理、
+ * 分级管理员不能管理超管、停用后仍须保留至少一名超管）→ 事务内改状态 + 审计 → 提交后执行 Orca 级联
+ * （停用：所有者的 Bot 停用、授权失效、退出项目与群聊、运行停止、通知项目管理者；恢复：只恢复 Bot 本身）。
+ */
+export async function setUsersActive(client: DbClient, actor: AdminActor, userIds: readonly string[], active: boolean): Promise<{ changed: string[] }> {
+  const ids = [...new Set(userIds.filter(Boolean))];
+  for (const uid of ids) {
+    if (uid === actor.id && !active) throw new Error(SELF_DEACTIVATE_ERROR);
+    const u = await client.user.findUnique({ where: { id: uid }, select: { isBot: true } });
+    if (!u) throw new Error("成员不存在");
+    if (u.isBot) throw new Error(BOT_ACCOUNT_MANAGED_ERROR);
+    await assertCanManageUser(client, actor, uid);
+  }
+  const { assertSuperAdminRemains } = await import("./access");
+  const { audit } = await import("@/lib/services/notify");
+  const changed = await client.$transaction(async (tx) => {
+    const before = await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, active: true } });
+    await tx.user.updateMany({ where: { id: { in: ids } }, data: { active } });
+    if (!active) await assertSuperAdminRemains(tx);
+    for (const uid of ids) await audit(tx, { entityType: "user", entityId: uid, action: active ? "activate" : "deactivate", userId: actor.id });
+    return before.filter((u) => u.active !== active).map((u) => u.id);
+  });
+  const { cascadeOwnerActiveChanged } = await import("@/lib/orca/owner-deactivation");
+  for (const uid of changed) await cascadeOwnerActiveChanged(client, { ownerId: uid, active, actorId: actor.id });
+  return { changed };
+}

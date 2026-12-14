@@ -16,6 +16,10 @@ import {
   setTaskStatusFromCard,
 } from "@/lib/im/task-cards";
 import { canViewTask } from "@/lib/pms/task-access";
+import { runTaskCreateWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
+import { attachStagedTaskMedia, finalizeStagedTaskMedia } from "@/lib/pms/task-staged-media";
+import { stagedTaskUploadsSchema } from "@/lib/pms/task-staged-media-shared";
 
 const id = z.string().min(1).max(64);
 const STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
@@ -52,19 +56,36 @@ const createSchema = z.object({
     )
     .max(50)
     .optional(),
+  /**
+   * 提交前已上传的本地附件 / 内联图片暂存令牌（云文档与聊天文件仍走 docIds / imItems）。这里只解析结构，令牌一律原样交给
+   * 与 pms createTask 同一个入口 attachStagedTaskMedia 逐个判定（格式不合法与伪造 / 他人 / 已消费令牌同形 404）
+   */
+  stagedMedia: stagedTaskUploadsSchema.optional(),
 });
 
 /**
  * 消息 / 会话一键转任务：校验会话成员身份与消息未撤回 → 建任务（记录来源会话与消息）→ 按需向原会话或原话题发送交互式任务卡片。
  * 不关联项目即独立任务 TSK-*，选项目即项目任务。
  */
-export async function createTaskFromMessage(input: z.input<typeof createSchema>) {
+export async function createTaskFromMessage(input: z.input<typeof createSchema>, opts: { orcaDispatch?: OrcaCreateDispatchConfig } = {}) {
   return runAction("pms:view", async (user) => {
-    const v = parseInput(createSchema, input);
-    const res = await db.$transaction((tx) => createTaskFromMessageCore(tx, user, v));
+    const { stagedMedia, ...v } = parseInput(createSchema, input);
+    const consumed: string[] = [];
+    // 来源消息资料、暂存附件 / 内联图片与任务同一事务挂接，之后才入队 Orca 首轮接手指令
+    const { value: res, takeover } = await runTaskCreateWithOrcaTakeover(
+      db,
+      user,
+      async (tx) => {
+        const created = await createTaskFromMessageCore(tx, user, v);
+        consumed.push(...(await attachStagedTaskMedia(tx, user, created.taskId, stagedMedia)).consumed);
+        return created;
+      },
+      { dispatch: opts.orcaDispatch },
+    );
+    await finalizeStagedTaskMedia(consumed);
     await queueTaskChanged(db, [res.taskId]);
     revalidateTasks();
-    return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null };
+    return { taskId: res.taskId, code: res.code, href: res.href, projectId: res.projectId, cardMessageId: res.card?.id ?? null, takeover };
   });
 }
 

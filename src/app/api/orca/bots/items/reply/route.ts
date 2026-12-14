@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await requireOrcaRouteUser("admin", "reply_bot_item");
+    const user = await requireOrcaRouteUser("user", "reply_bot_item");
     const body = await readOrcaJsonBody(req);
 
     // v4 新协议：{ botId, itemUid, version, eventId, picks, note }

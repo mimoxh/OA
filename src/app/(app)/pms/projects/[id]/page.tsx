@@ -1,16 +1,21 @@
+import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
-import { hasOrcaView } from "@/lib/orca/guard";
 import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
+import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/crm/queries";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
+import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
+import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
+import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live";
 import { toDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { hrefWith } from "@/components/crm/view-switch";
@@ -58,7 +63,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
 
   // Orca 扩展插件：默认关闭时零查询、零页签渲染；启用后仅对已绑定仓库项目或具管理权的管理员挂载「代码与 Orca」页签
   const orcaEnabled = await isAppEnabled("orca");
-  const orcaSummary = orcaEnabled && hasOrcaView(user) ? await getProjectOrcaSummary(db, user, id) : null;
+  const orcaSummary = orcaEnabled ? await getProjectOrcaSummary(db, user, id) : null;
   const showOrcaTab = Boolean(orcaSummary?.showTab);
   const views: { key: View; label: string }[] = showOrcaTab
     ? [...BASE_VIEWS, { key: "orca", label: "代码与 Orca" }]
@@ -94,12 +99,27 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     db.conversation.findUnique({ where: { directKey: bizDirectKey("project", id) }, select: { id: true } }),
     orcaEnabled ? getProjectOrcaDispatchOptions(db, user, id) : Promise.resolve(null),
   ]);
+  const [projectBotMembers, projectBotCandidates, memberSummaries] = await Promise.all([
+    orcaEnabled ? listProjectBotMembers(db, user, id) : Promise.resolve([]),
+    orcaEnabled ? listProjectBotCandidates(db, user, id) : Promise.resolve([]),
+    loadProjectMemberSummaries(db, user, [project]),
+  ]);
+  const headerMembers = memberSummaries.get(id)?.members ?? project.members.map((m) => ({ name: m.user.name, avatarColor: m.user.avatarColor }));
   const commentCounts = await db.comment.groupBy({
     by: ["targetId"],
     where: { targetType: "task", targetId: { in: tasks.map((t) => t.id) } },
     _count: { _all: true },
   });
 
+  // 负责人是他人私有 Orca Bot 时，无权查看者看到的是引入人（v5 #6，不含 Bot 名称与虚拟用户 id）
+  const projected = await loadHiddenOrcaUserProjections(db, user, tasks.map((t) => t.assigneeId), id);
+  const hiddenAssignees = await loadHiddenOrcaVirtualUsers(db, user, tasks.map((t) => t.assigneeId));
+  for (const t of tasks) {
+    if (!t.assigneeId || !hiddenAssignees.has(t.assigneeId)) continue;
+    const intro = projected.get(t.assigneeId);
+    t.assigneeId = intro?.id ?? null;
+    t.assignee = intro ? { name: intro.name, avatarColor: intro.avatarColor } : null;
+  }
   const commentMap = new Map(commentCounts.map((c) => [c.targetId, c._count._all]));
   const top = tasks.filter((t) => !t.parentId);
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
@@ -133,6 +153,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const milestoneOptions = project.milestones.map((m) => ({ id: m.id, name: m.name }));
   const path = `/pms/projects/${id}`;
   const taskHref = (tid: string) => hrefWith(path, sp, { task: tid });
+  const orcaTab = resolveProjectOrcaTab(orcaSummary);
+  const orcaConnectedFirst = orcaSummary?.connected[0] ?? null;
+  const orcaConnectedExtra = (orcaSummary?.connected.length ?? 0) - 1;
 
   const drawer = taskId ? await loadTaskDetail(user, taskId) : null;
 
@@ -148,7 +171,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     endDate: project.endDate,
     budget: project.budget,
     visibility: project.visibility,
-    members: memberUsers,
+    members: headerMembers,
     total: top.length,
     done: top.filter((t) => t.status === "DONE").length,
     form: {
@@ -169,6 +192,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   return (
     <>
       <RegisterPageContext entityType="project" entityId={id} />
+      {orcaEnabled && <ProjectBotMembersLive projectId={id} />}
       <TopBar
         crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: `${project.icon} ${project.name}` }]}
         mobileTitle={`${project.icon} ${project.name}`}
@@ -180,6 +204,8 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               milestones={milestoneOptions}
               types={project.taskTypes}
               orcaDispatchOptions={orcaDispatchOptions}
+              canAssign={canManage}
+              currentUserId={user.id}
               trigger={
                 <Button variant="primary" size="sm" aria-label="新建任务">
                   <Plus className="size-3.5" />
@@ -225,6 +251,8 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
                 milestones={milestoneOptions}
                 types={project.taskTypes}
                 orcaDispatchOptions={orcaDispatchOptions}
+                canAssign={canManage}
+                currentUserId={user.id}
                 trigger={
                   <Button variant="primary">
                     <Plus className="size-3.5" />
@@ -247,6 +275,22 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           description={project.description}
         />
         <ProjectProperties project={header} users={users} canManage={canManage} />
+        {orcaTab.showTab && orcaTab.chipLabel && orcaConnectedFirst && (
+          <div className="mt-2 flex min-w-0 items-center">
+            <Link
+              href={hrefWith(path, {}, { view: "orca" })}
+              title={`已连接 Orca：${orcaTab.chipLabel}`}
+              aria-label={`已连接 Orca：${orcaTab.chipLabel}`}
+              className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[12.5px] text-ink-2 transition-colors hover:text-ink"
+            >
+              <span className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--dot-teal)]" aria-hidden />
+              <span className="truncate">
+                已连接 Orca：{orcaConnectedFirst.name}
+                {orcaConnectedExtra > 0 && <span className="font-mono tabular-nums"> 等 {orcaConnectedExtra + 1} 个</span>}
+              </span>
+            </Link>
+          </div>
+        )}
 
         <div className="mt-6 mb-5 flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none] max-md:mt-4 max-md:mb-3">
           {/* 手机上看板 / 列表 / 时间线合并为一个「任务」标签（按状态分组的列表） */}
@@ -274,7 +318,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             >
               {v.label}
               {v.key === "milestones" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.milestones.length}</span>}
-              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.members.length}</span>}
+              {v.key === "members" && <span className="ml-1 rounded bg-hover px-1 font-mono text-[11px] tabular-nums text-ink-2">{project.members.length + projectBotMembers.length}</span>}
             </Link>
           ))}
           {!canEdit && <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-ink-3 max-md:hidden">只读：你不是该项目成员</span>}
@@ -333,6 +377,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             members={memberUsers}
             types={project.taskTypes}
             canEdit={canEdit}
+            canAssign={canManage}
             meId={user.id}
             projectStart={project.startDate}
             projectEnd={project.endDate}
@@ -360,6 +405,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             ownerId={project.ownerId}
             users={users}
             canManage={canManage}
+            botMembers={projectBotMembers}
+            botCandidates={projectBotCandidates}
+            orcaEnabled={orcaEnabled}
             members={[...project.members]
               .sort((a, b) => (a.role === "owner" ? -1 : b.role === "owner" ? 1 : 0))
               .map((m) => ({

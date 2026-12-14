@@ -422,7 +422,7 @@ describe("B4 stale project rebinding safeguards", () => {
 });
 
 describe("M13/M17 atomic command settle", () => {
-  async function makeTaskCommand(kind: "task.plan_requested" | "task.stop_requested") {
+  async function makeTaskCommand(kind: "task.plan_requested" | "task.direct_develop") {
     const { node } = await createNode();
     await ingestBridgeSyncV3(db, node, inventoryPayload(`inst-${kind}`), new Date());
     const host = await db.orcaHost.findFirstOrThrow();
@@ -460,7 +460,7 @@ describe("M13/M17 atomic command settle", () => {
   });
 
   it("fail rolls back when handler throws, then retry succeeds", async () => {
-    const { node, command, run } = await makeTaskCommand("task.stop_requested");
+    const { node, command, run } = await makeTaskCommand("task.direct_develop");
     let once = true;
     await assert.rejects(failBridgeCommand(db, node, command.id, { error: "stop failed" }, {
       taskFailHandler: async (tx, cmd, result, opts) => {
@@ -540,6 +540,9 @@ async function bootTwoHostFixture() {
   assert.ok(winSetup && macSetup, "two OA setups required");
   const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: winSetup.instanceId } });
   const { user, project } = await createUserAndProject();
+  // v5 适配：夹具资产统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: user.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: user.id } });
   await db.projectOrcaBot.create({ data: { projectId: project.id, botId: bot.id, isPrimary: true } });
   const actor = adminActor(user.id);
   return { win, mac, winSetup, macSetup, bot, user, project, actor };
@@ -737,6 +740,9 @@ describe("M8/M9 real-shape group sessions and titles", () => {
     const grouped = await db.orcaSession.count({ where: { groupKey: { contains: ":group:group-dev" } } });
     assert.equal(grouped, 4);
     const { user } = await createUserAndProject();
+    // v5 适配：资产归属主测试用户
+    await db.orcaBridgeNode.updateMany({ data: { createdById: user.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: user.id } });
     const actor = { id: user.id, permissions: ["orca:admin", "orca:view", "pms:view"], dataScopes: {}, roleKey: "admin" } as never;
     const page = await listV3Sessions(db, actor, { kind: "group_chat", limit: 20 });
     assert.equal(page.total, 1);
@@ -767,7 +773,7 @@ describe("M6 bot item reply payloads", () => {
     const ctx = await bootTwoHostFixture();
     const { run } = await createCrossHostRun(ctx, true);
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { workMode: "BOT_LED", botItemUid: "item-needs-you", botItemNumber: 88 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok" });
+    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok", authorizedBotId: ctx.bot.id });
     const first = await latestCommand("bot_item.reply");
     assert.equal(first.payload.botItemUid, "item-needs-you");
     assert.equal(first.payload.itemNumber, 88);

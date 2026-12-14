@@ -1,6 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { queueEvent } from "@/lib/realtime/buffer";
 import { visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
+import { orcaVirtualUserWhere } from "@/lib/orca/ownership";
 import { cleanContactRemark } from "./remark-text";
 import { CONTACT_REMARK_MAX } from "./types";
 
@@ -60,7 +61,7 @@ export async function setContactRemark(
     return { targetId, remark: null };
   }
   const target = await client.user.findFirst({
-    where: { id: targetId, OR: [{ active: true, isBot: false }, visibleBotUserWhere(viewer)] },
+    where: { id: targetId, OR: [{ active: true, isBot: false }, visibleBotUserWhere(viewer), orcaVirtualUserWhere(viewer.id)] },
     select: { id: true },
   });
   if (!target) throw new Error("联系人不存在或你无权查看");

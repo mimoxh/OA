@@ -16,7 +16,7 @@ import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-a
 import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
 import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
-import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
+import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
 import { BOTS, type BotKey } from "./bots";
@@ -156,9 +156,6 @@ export async function createTaskFromMessage(client: DbClient, actor: TaskCardAct
   if (projectId) {
     const p = await client.project.findUnique({ where: { id: projectId }, select: { code: true } });
     if (!p || p.code.startsWith(PERSONAL_TODO_CODE_PREFIX)) throw new Error("项目不存在");
-  }
-  if (input.assigneeId) {
-    await validateTaskAssigneeWithOrca(client, actor, projectId, input.assigneeId);
   }
   const task = await pms.createTask(client, actor, projectId, {
     title: input.title,
@@ -314,7 +311,10 @@ export async function resolveTaskSources(client: DbClient, viewer: TaskCardActor
   const memberships = convIds.length
     ? await client.conversationMember.findMany({ where: { userId: viewer.id, conversationId: { in: convIds } }, select: { conversationId: true } })
     : [];
-  const mine = new Set(memberships.map((m) => m.conversationId));
+  const mine = new Set<string>();
+  for (const m of memberships) {
+    if (await isOrcaDirectAllowed(client, m.conversationId, viewer.id)) mine.add(m.conversationId);
+  }
   const convs = mine.size ? await client.conversation.findMany({ where: { id: { in: [...mine] } }, select: { id: true, type: true, name: true, botKey: true } }) : [];
   const names = new Map<string, string>();
   for (const c of convs) names.set(c.id, await conversationNameFor(client, c, viewer.id));
@@ -346,7 +346,7 @@ export async function resolveTaskSources(client: DbClient, viewer: TaskCardActor
 
 // ── 可选项目 ──
 
-export type WritableProject = { id: string; name: string; code: string; icon: string };
+export type WritableProject = { id: string; name: string; code: string; icon: string; canManage: boolean };
 
 /** 当前用户可以在其中新建任务的项目（项目负责人 / 非只读成员；有 pms:manage 时为数据范围内全部项目），不含遗留个人待办 */
 export async function listWritableProjects(client: DbClient, user: TaskCardActor): Promise<WritableProject[]> {
@@ -354,10 +354,19 @@ export async function listWritableProjects(client: DbClient, user: TaskCardActor
   if (!hasPermission(user.permissions, "pms:manage")) {
     and.push({ OR: [{ ownerId: user.id }, { members: { some: { userId: user.id, role: { in: ["owner", "member"] } } } }] });
   }
-  return client.project.findMany({
+  const rows = await client.project.findMany({
     where: { AND: and },
     orderBy: [{ updatedAt: "desc" }],
     take: 200,
-    select: { id: true, name: true, code: true, icon: true },
+    select: { id: true, name: true, code: true, icon: true, ownerId: true, members: { where: { userId: user.id }, select: { role: true } } },
   });
+  // canManage 与 canManageProject 对齐：pms:manage（列表已按数据范围过滤）或项目负责人
+  const manageAll = hasPermission(user.permissions, "pms:manage");
+  return rows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    code: p.code,
+    icon: p.icon,
+    canManage: manageAll || p.ownerId === user.id || p.members[0]?.role === "owner",
+  }));
 }

@@ -7,7 +7,7 @@ import { resolveRunMetadata, type ConnectorRunDefaults } from "@/lib/im/webhook-
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { NewWebhookBotButton, WebhookBotList, type WebhookBotRow } from "@/components/settings/webhook-bots";
 import { OrcaCatalogButton } from "@/components/settings/orca-catalog-panel";
-import { getSyncKeyInfo, listCustomModels } from "@/lib/im/orca-catalog-sync";
+import { getSyncKeyInfo, loadOrcaCatalogSettings } from "@/lib/im/orca-catalog-sync";
 
 export const metadata = { title: "我的 Webhook 机器人" };
 
@@ -35,13 +35,10 @@ function runDefaults(c: ConnectorRunDefaults) {
 export default async function WebhooksPage() {
   const user = await requirePermission("webhook:use");
   const isAdmin = can(user, "settings:orca_catalog");
-  const [connectors, snapshots, customModels, syncKey] = await Promise.all([
+  // Orca 模型目录只下发净化后的 DTO：敏感存量自定义模型 / 档位与原始敏感主机名零外露，计数按净化结果，删除改用不透明快照 id
+  const [connectors, catalog, syncKey] = await Promise.all([
     listOwnedWebhookConnectors(db, user.id),
-    db.orcaCatalogSnapshot.findMany({
-      orderBy: { syncedAt: "desc" },
-      select: { sourceHost: true, sourceLabel: true, agentCount: true, modelCount: true, syncedAt: true, syncedVia: true },
-    }),
-    listCustomModels(db),
+    loadOrcaCatalogSettings(db, { isAdmin }),
     isAdmin ? getSyncKeyInfo(db) : Promise.resolve(null),
   ]);
   const rows: WebhookBotRow[] = connectors.map((c) => ({
@@ -73,15 +70,6 @@ export default async function WebhooksPage() {
     })),
   }));
 
-  const snapshotRows = snapshots.map((s) => ({
-    host: s.sourceHost,
-    label: s.sourceLabel,
-    agentCount: s.agentCount,
-    modelCount: s.modelCount,
-    syncedAt: s.syncedAt.toISOString(),
-    via: s.syncedVia,
-  }));
-
   return (
     <>
       <TopBar
@@ -91,8 +79,9 @@ export default async function WebhooksPage() {
           <>
             <OrcaCatalogButton
               isAdmin={isAdmin}
-              snapshots={snapshotRows}
-              customModels={customModels}
+              snapshots={catalog.snapshots}
+              customModels={catalog.customModels}
+              hiddenCustomModelIds={catalog.hiddenCustomModelIds}
               syncKey={syncKey}
               fallbackBaseUrl={publicBaseUrl()}
             />

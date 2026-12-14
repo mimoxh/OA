@@ -13,11 +13,11 @@ import { Checkbox } from "@/components/ui/input";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "@/components/pms/task-quick-form";
-import { commitTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
+import { useTaskProjectCanManage } from "@/components/pms/task-project-picker";
+import { revokeInlineImages, stageTaskDraftMedia, type PendingInlineImage } from "@/components/pms/task-draft-attachments";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { createTaskFromMessage } from "@/app/(app)/messages/task-actions";
-import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import {
   defaultOrcaDraftConfig,
   findOrcaBotByVirtualUserId,
@@ -36,6 +36,8 @@ import {
   taskDraftFromMessage,
 } from "./quick-task-model";
 import { useGroupMembers } from "./store";
+import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
+import { describeTakeoverOutcome, type OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
 type OpenArgs = { message?: MessageDTO | null; threadRootId?: string | null };
 type QuickTaskApi = { open: (args?: OpenArgs) => void };
@@ -104,7 +106,6 @@ function QuickTaskDialog({
   const groupMembers = useGroupMembers(conv.id);
   const defaultProjectId = conv.bizType === "project" && conv.bizId ? conv.bizId : null;
   const defaultProject = defaultProjectId ? { id: defaultProjectId, code: "", name: conv.name.replace(/^项目 · /, ""), icon: "💻" } : null;
-  const [committing, setCommitting] = useState(false);
   const [form, setForm] = useState<TaskQuickValue>(() =>
     blankTaskQuickValue(
       me.id,
@@ -117,6 +118,9 @@ function QuickTaskDialog({
   const orcaOptions = useProjectOrcaDispatchOptions(form.projectId, null, orcaEnabled);
   const [orcaConfigOverride, setOrcaConfigOverride] = useState<{ projectId: string | null; config: OrcaDraftDispatchConfig } | null>(null);
   const [assigneeTouched, setAssigneeTouched] = useState(false);
+  const projectCanManage = useTaskProjectCanManage(form.projectId, form.project?.canManage);
+  // 项目任务且非项目管理者：负责人 / 协作人控件锁定；未手动改过的默认负责人（自己 / 来源 Bot）在提交时丢弃
+  const assignLocked = Boolean(form.projectId) && projectCanManage === false;
   const orcaConfig =
     orcaConfigOverride && orcaConfigOverride.projectId === form.projectId
       ? orcaConfigOverride.config
@@ -125,7 +129,7 @@ function QuickTaskDialog({
 
   // 若来源消息来自项目群内的某 Orca 专职 Bot 且用户尚未手动改负责人，自动派生该 Bot 为默认负责人
   const senderOrcaBot =
-    !assigneeTouched && orcaOptions?.bound && orcaOptions.canDispatch && message?.sender?.id
+    !assigneeTouched && orcaOptions?.enabled && orcaOptions.canDispatch && message?.sender?.id
       ? orcaOptions.bots.find((b) => b.virtualUserId === message.sender?.id) ?? null
       : null;
   const effectiveAssigneeId = senderOrcaBot ? senderOrcaBot.virtualUserId : form.assigneeId;
@@ -182,17 +186,17 @@ function QuickTaskDialog({
     return blobUrl;
   };
 
-  const busy = pending || committing;
+  const busy = pending;
 
   const people = useMemo(() => memberOptions.filter((m) => !m.isBot), [memberOptions]);
   const byId = useMemo(() => new Map(people.map((m) => [m.id, m])), [people]);
   const asOption = (u: UserLite): MemberOption => byId.get(u.id) ?? { ...u, title: null, department: null };
   const peerHuman = conv.type === "DIRECT" && conv.peerId && !conv.peerIsBot;
 
-  // 负责人候选：单聊为自己与对方，群聊为群成员（普通机器人除外），若当前项目已绑定 Orca 且有派单权则并入项目 Orca 专职 Bot
+  // 负责人候选：单聊为自己与对方，群聊为群成员（普通机器人除外），若当前项目可派单则并入项目 Orca 专职 Bot（未绑定仓库的项目同样列出，Bot 以任务评论交付）
   const assignees = useMemo(() => {
     const orcaMembers: MemberOption[] =
-      orcaOptions?.enabled && orcaOptions.bound && orcaOptions.canDispatch
+      orcaOptions?.enabled && orcaOptions.canDispatch
         ? orcaOptions.bots.map((b) => ({
             id: b.virtualUserId,
             name: `Orca · ${b.name}`,
@@ -210,6 +214,23 @@ function QuickTaskDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conv.type, conv.peerId, conv.name, conv.avatarColor, peerHuman, groupMembers, people, byId, me, orcaOptions]);
 
+  // 协作人候选：项目可派单时并入 Orca 专职 Bot（与负责人候选同一批，id 去重）
+  const collabPeopleWithOrca = useMemo(() => {
+    if (!orcaOptions?.enabled || !orcaOptions.canDispatch) return people;
+    const seen = new Set(people.map((m) => m.id));
+    const extras: MemberOption[] = orcaOptions.bots
+      .filter((b) => !seen.has(b.virtualUserId))
+      .map((b) => ({
+        id: b.virtualUserId,
+        name: `Orca · ${b.name}`,
+        avatarColor: b.avatarColor,
+        title: b.isPrimary ? "Orca 主责编排" : "Orca 专职协办",
+        department: "Orca 研发团队",
+        isBot: true,
+      }));
+    return [...people, ...extras];
+  }, [people, orcaOptions]);
+
   const quickAssignees = [{ id: me.id, label: "我" }, ...(peerHuman ? [{ id: conv.peerId!, label: conv.peerRemark || conv.name }] : [])];
 
   const submit = () => {
@@ -218,17 +239,22 @@ function QuickTaskDialog({
     const snapDesc = form.description;
     const snapDraft = form.attachments;
     const snapInline = [...inlineImagesRef.current];
-    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, effectiveAssigneeId);
-    const snapOrcaConfig = { ...orcaConfig };
+    const submitAssigneeId = assignLocked ? (assigneeTouched && effectiveAssigneeId === me.id ? me.id : null) : effectiveAssigneeId;
+    const snapOrcaBot = findOrcaBotByVirtualUserId(orcaOptions, submitAssigneeId);
+    const snapOrcaConfig = { ...orcaConfig, workMode: resolveDispatchWorkMode(orcaOptions, orcaConfig.workMode) };
+    // 本地附件与内联图片先暂存为本人令牌（任一失败即中止，不创建任务），云文档 / 聊天文件仍按 id 传；
+    // 全部随 createTaskFromMessage 同一事务挂接，之后才入队 Orca 首轮接手指令
     run(
-      () =>
-        createTaskFromMessage({
+      async () => {
+        const staged = await stageTaskDraftMedia({ description: snapDesc, draft: snapDraft, inlineImages: snapInline, includeDocAndIm: false });
+        if (!staged.ok) return { ok: false as const, error: staged.error };
+        return createTaskFromMessage({
           conversationId: conv.id,
           messageId: message?.id ?? null,
           threadRootId: message ? null : threadRootId,
           title,
           description: snapDesc.trim() || null,
-          assigneeId: effectiveAssigneeId,
+          assigneeId: submitAssigneeId,
           collaboratorIds: form.collaboratorIds,
           priority: form.priority,
           dueDate: form.dueDate || null,
@@ -242,48 +268,31 @@ function QuickTaskDialog({
             conversationId: f.conversationId,
             messageId: f.messageId ?? null,
           })),
-        }),
+          ...(staged.media ? { stagedMedia: { attachmentTokens: staged.media.attachmentTokens, inlineImages: staged.media.inlineImages } } : {}),
+        }, snapOrcaBot && orcaOptions?.bound
+          ? {
+              orcaDispatch: {
+                targetRepoId: snapOrcaConfig.targetRepoId || undefined,
+                baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
+                executionMode: snapOrcaConfig.executionMode,
+                acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
+                hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
+                workMode: snapOrcaConfig.workMode,
+                pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
+              } satisfies OrcaCreateDispatchConfig,
+            }
+          : undefined);
+      },
       {
         refresh: false,
         onSuccess: (d) => {
+          revokeInlineImages(snapInline);
           inlineImagesRef.current = [];
-          void (async () => {
-            if (snapDraft.files.length > 0 || snapInline.length > 0 || snapOrcaBot) {
-              setCommitting(true);
-              try {
-                if (snapDraft.files.length > 0 || snapInline.length > 0) {
-                  await commitTaskDraftMedia({
-                    taskId: d.taskId,
-                    description: snapDesc,
-                    draft: snapDraft,
-                    inlineImages: snapInline,
-                    skipDocAndIm: true,
-                  });
-                }
-                if (snapOrcaBot) {
-                  await dispatchTaskToOrcaAction({
-                    taskId: d.taskId,
-                    targetRepoId: snapOrcaConfig.targetRepoId || undefined,
-                    assignedBotId: snapOrcaBot.id,
-                    baseBranch: snapOrcaConfig.baseBranch.trim() || undefined,
-                    executionMode: snapOrcaConfig.executionMode,
-                    acceptanceNotes: snapOrcaConfig.acceptanceNotes.trim() || null,
-                    hostSetupId: snapOrcaConfig.hostSetupId !== "auto" ? snapOrcaConfig.hostSetupId : undefined,
-                    workMode: snapOrcaConfig.workMode,
-                    pushRemoteName: orcaDraftPushRemoteOverride(snapOrcaConfig),
-                    startNow: true,
-                  });
-                }
-              } finally {
-                setCommitting(false);
-              }
-            }
-            onClose();
-            toast.success(
-              snapOrcaBot ? `已创建任务 ${d.code} 并派单给 Orca · ${snapOrcaBot.name}` : `已创建任务 ${d.code}`,
-              { action: { label: "查看任务", onClick: () => router.push(d.href) } },
-            );
-          })();
+          onClose();
+          const action = { label: "查看任务", onClick: () => router.push(d.href) };
+          const outcome = describeTakeoverOutcome(d.takeover ?? [], { context: "create" });
+          const message = d.takeover?.length ? outcome.message : `已创建任务 ${d.code}`;
+          toast[outcome.tone](message, { action });
         },
       },
     );
@@ -320,15 +329,20 @@ function QuickTaskDialog({
               if (next.assigneeId !== effectiveAssigneeId) setAssigneeTouched(true);
               if (next.projectId !== form.projectId && findOrcaBotByVirtualUserId(orcaOptions, next.assigneeId)) {
                 setForm({ ...next, assigneeId: me.id });
+              } else if (next.projectId !== form.projectId && next.projectId && next.project?.canManage === false && !assigneeTouched) {
+                setForm({ ...next, assigneeId: null });
               } else {
                 setForm(next);
               }
             }}
             assignees={assignees}
-            people={people}
+            people={collabPeopleWithOrca}
             quickAssignees={quickAssignees}
             onStageInlineImage={stageInlineImage}
             disabled={busy}
+            canAssign={!assignLocked}
+            selfId={me.id}
+            canManageCollaborators={!assignLocked}
           />
           <div className="mt-2.5 space-y-2.5">
             <TaskOrcaQuickBotPicker
@@ -340,7 +354,7 @@ function QuickTaskDialog({
                 setAssigneeTouched(true);
                 setForm((f) => ({ ...f, assigneeId: virtualUserId }));
               }}
-              disabled={busy}
+              disabled={busy || assignLocked}
             />
             <TaskOrcaConfigBar
               options={orcaOptions}

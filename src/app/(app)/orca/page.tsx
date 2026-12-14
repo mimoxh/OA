@@ -1,24 +1,31 @@
 import { redirect } from "next/navigation";
 import { isAppEnabled, requireUser } from "@/lib/auth/dal";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { hasOrcaAdmin, hasOrcaView, hasPmsView, isOrcaSuperAdmin } from "@/lib/orca/guard";
+import { hasOrcaView, hasPmsView, isOrcaSuperAdmin } from "@/lib/orca/guard";
+import { loadOwnershipScope } from "@/lib/orca/ownership";
 import { hasPermission } from "@/lib/permissions";
 import { db } from "@/lib/db";
 import { listAccessibleBoundProjects, listWritableSpacesForUser } from "@/lib/orca/service";
 import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
+import { resolveLegacyBotChatRedirect } from "@/lib/orca/v3/legacy-redirect";
 import { OrcaWorkbench } from "@/components/orca/workbench/orca-workbench";
 import { OrcaMemberHub } from "@/components/orca/orca-member-hub";
 
 export const metadata = { title: "Orca 研发协同" };
 
-export default async function OrcaPage() {
+export default async function OrcaPage({ searchParams }: PageProps<"/orca">) {
   const user = await requireUser();
   if (!(await isAppEnabled("orca"))) redirect("/app-disabled?app=orca");
-  if (!hasOrcaView(user)) redirect(`/forbidden?p=${encodeURIComponent("orca:view")}`);
-
-  // 权限分流：非 orca:admin 只能看到成员视角，绝不加载主机/桥节点等原始资产
-  if (!hasOrcaAdmin(user)) {
+  // v5 Module 5：旧版「Bot 会话」深链重定向到 /messages 原生会话（无可闪旧 UI）
+  const legacyTarget = await resolveLegacyBotChatRedirect(db, user, await searchParams);
+  if (legacyTarget) redirect(legacyTarget);
+  // v5 严格按用户所有权：拥有桥资产 / Bot（含被授权）的用户进入所有者投影工作台；
+  // 纯成员（无资产）保留成员中心（成员规则共享内容）；零资产零共享即空态，绝不见他人数据。
+  const ownership = await loadOwnershipScope(db, user);
+  const isOwner = ownership.ownedNodeIds.size > 0 || ownership.botIds.size > 0;
+  if (!isOwner) {
+    if (!hasOrcaView(user)) redirect(`/forbidden?p=${encodeURIComponent("orca:view")}`);
     const [projects, overview] = await Promise.all([
       listAccessibleBoundProjects(db, user),
       loadOrcaOverview(db, user).catch(() => null),

@@ -124,7 +124,7 @@ export function PairNodeDialog({ onPairedRefresh }: { onPairedRefresh?: () => vo
               <ul className="mt-1.5 list-disc space-y-1 pl-4 text-ink-3">
                 <li>桥接脚本仅依赖 Node.js 20+ 内置模块，凭据以 <span className="font-mono">0600</span> 权限保存在本机 <span className="font-mono">~/.orca/oa-orca-bridge.json</span>。</li>
                 <li>所有会话正文上传前在本机自动执行密钥脱敏（Bearer、API Key、GitHub/GitLab PAT、私钥等替换为 <span className="font-mono">[REDACTED]</span>）。</li>
-                <li>同步后的原始仓库、Bot Items 与私人会话默认仅对 <span className="font-mono">orca:admin</span> 可见。</li>
+                <li>同步后的仓库、Bot Items 与私人会话默认仅对该节点的接入人及被授权成员可见。</li>
               </ul>
             </div>
           </div>

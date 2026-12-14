@@ -9,6 +9,7 @@ import type { CurrentUser } from "@/lib/auth/dal";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { removeRevokedBridgeNode } from "@/lib/orca/bridge";
+import { syncActorRole } from "./actor-role";
 import { bindRepoToProject, updateProjectBindingPolicy } from "@/lib/orca/service";
 import { bindLogicalProject } from "@/lib/orca/v3/write-actions";
 import { foldLegacyViews, moveRepo } from "@/lib/orca/v3/legacy-fold";
@@ -103,7 +104,7 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
     currentUser = admin;
   });
 
-  async function createNode(tag: string, enabled: boolean) {
+  async function createNode(tag: string, enabled: boolean, ownerId: string = adminDbId) {
     return db.orcaBridgeNode.create({
       data: {
         name: `Node-${tag}-${suffix}`,
@@ -112,7 +113,7 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
         platform: "darwin",
         bridgeVersion: "3.5.0",
         enabled,
-        createdById: adminDbId,
+        createdById: ownerId,
       },
     });
   }
@@ -255,11 +256,11 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
     assert.ok(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }));
   });
 
-  it("普通成员返回 403 forbidden，写入 denied 审计且节点仍保留", async () => {
+  it("普通成员（非接入人）返回 404 not_found，写入 denied 审计且节点仍保留", async () => {
     const node = await createNode("member-denied", false);
-    await expectPluginError(removeRevokedBridgeNode(db, member, node.id), 403, "forbidden");
+    await expectPluginError(removeRevokedBridgeNode(db, member, node.id), 404, "not_found");
     const denied = await db.auditLog.findFirst({
-      where: { action: "denied", entityType: "orca_bridge", entityId: `remove_node:${node.id}`, userId: memberDbId },
+      where: { action: "denied", entityType: "orca_bridge", entityId: node.id, userId: memberDbId },
     });
     assert.ok(denied);
     assert.ok(await db.orcaBridgeNode.findUnique({ where: { id: node.id } }));
@@ -624,7 +625,7 @@ describe("移除已撤销 Orca Bridge 节点记录", () => {
 
   it("withOrcaWriteTransaction 首条语句即占 SQLite 写锁（跨进程 BEGIN IMMEDIATE 必然 BUSY）", async () => {
     // 注意：同进程第二条连接探测不到冲突（POSIX 锁不按进程内连接隔离），必须用独立子进程做跨进程探针
-    const dbFile = path.resolve(__dirname, "../../prisma/orca-test.db");
+    const dbFile = path.resolve(__dirname, "../..", (process.env.DATABASE_URL ?? "").replace(/^file:/, ""));
     const script = `const Database = require("better-sqlite3");
 const d = new Database(${JSON.stringify(dbFile)}, { timeout: 0 });
 try { d.exec("BEGIN IMMEDIATE"); console.log("NO_BUSY"); d.exec("ROLLBACK"); }
@@ -976,7 +977,7 @@ d.close();`;
     });
   }
 
-  it("脱管实例的检出不可新绑定：三入口均 409 host_setup_unmanaged，沿用旧值仍可改其他字段", async () => {
+  it("脱管实例的检出不可新绑定：两个仓库入口 409 host_setup_unmanaged、逻辑项目入口 404 not_found（v5 脱管实例无属主不可见），沿用旧值仍可改其他字段", async () => {
     const tag = "unmanaged";
     const keeper = await createNode(`${tag}-k`, true);
     const keeperAssets = await createCoreAssets(keeper.id, `${tag}-k`);
@@ -1013,10 +1014,11 @@ d.close();`;
     const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
     await db.orcaHostSetup.update({ where: { id: setup.id }, data: { projectId: op.id } });
     const { project: project2 } = await createProjectAndTask(`${tag}-2`);
+    // v5：节点移除后真实实例不再归属任何人，他人资产不可见 → 404 not_found（同样零写入，且比 409 更强：存在性不可探测）
     await expectPluginError(
       bindLogicalProject(db, admin, op.id, { mode: "bind", oaProjectId: project2.id, defaultHostSetupId: setup.id, workMode: "WORKER_DIRECT" }),
-      409,
-      "host_setup_unmanaged",
+      404,
+      "not_found",
     );
     assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project2.id } }), 0);
 
@@ -1764,7 +1766,8 @@ d.close();`;
     const operatorRow = await db.user.create({ data: { email: `orcaop-${suffix}-${tag}@oa.test`, name: "Orca操作员", passwordHash: "h", roleId: role.id } });
     const operator = makeUser(operatorRow.id, "Orca操作员", ["orca:admin", "orca:view", "pms:view"], false);
 
-    const node = await createNode(tag, true);
+    // v5：实例/Bot/仓库严格按接入人归属，操作员必须是节点接入人本人才谈得上后续的项目管理权校验
+    const node = await createNode(tag, true, operatorRow.id);
     const assets = await createCoreAssets(node.id, tag);
     const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
     const { setup } = await createSynthSetup(node.id, tag, "real", op.id);
@@ -2529,6 +2532,8 @@ d.close();`;
 
   it("派单表单默认继承绑定 push 远端：原样提交走 B/fork，仅显式选择才提交单次覆盖", async () => {
     const tag = "draft-push";
+    // 写事务内会重新加载操作人的数据库角色权限：合成超管的 permissions 必须落库，锁内 orca:dispatch 校验才通过
+    await syncActorRole(db, admin);
     const op = await db.orcaProject.create({ data: { projectKey: `opk-${tag}-${suffix}`, kind: "git", displayName: `OP-${tag}-${suffix}` } });
     const nodeA = await createNode(`${tag}-a`, true);
     const nodeB = await createNode(`${tag}-b`, true);

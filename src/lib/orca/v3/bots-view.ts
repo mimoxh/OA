@@ -1,12 +1,17 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
+import { accessibleBotWhere, assertOrcaBotCapability } from "@/lib/orca/ownership";
+import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
-import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths } from "@/lib/orca/v3/access";
+import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
+import { stripInternalHostsDeep } from "@/lib/orca/remotes";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { normalizeChatState, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
+import { opaqueGroupKey } from "@/lib/orca/v3/session-derive";
 import { decisionToLegacyQuestions, normalizeDecision } from "@/lib/orca/v3/decision";
 import { arr, isClosedItemStatus, itemStatusKey } from "@/lib/orca/v3/view-helpers";
-import { isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
+import { isWorkerItemLinkKind, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
+import { viewerPrimaryBotIds } from "@/lib/orca/project-bot-members-shared";
 
 /**
  * Bot 依赖探测结果。Bridge 找不到 Bot 目录时上报 null（未知），与「探测到但文件不存在」的 false 严格区分；
@@ -37,13 +42,16 @@ async function onlineCtx(client: DbClient, instanceIds: string[]) {
 
 export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { hostId?: string; roleTag?: string } = {}) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_bots");
   const access = await resolveV3Access(client, user);
   const allRows = await client.orcaBot.findMany({
-    where: { ...(filters.hostId ? { hostId: filters.hostId } : {}), ...(filters.roleTag ? { roleTag: filters.roleTag } : {}) },
-    include: { host: { select: { name: true, online: true } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } } },
+    where: { AND: [accessibleBotWhere(user.id), filters.hostId ? { hostId: filters.hostId } : {}, filters.roleTag ? { roleTag: filters.roleTag } : {}] },
+    include: { host: { select: { name: true, online: true, node: { select: { createdById: true } } } }, projectBots: { include: { project: { select: { id: true, code: true, name: true } } } }, grants: { select: { granteeUserId: true } }, virtualUser: { select: { userId: true } } },
     orderBy: { name: "asc" },
   });
+  // 所有者显示名（被授权人界面展示「由谁接入」）
+  const ownerIds = [...new Set(allRows.map((b) => b.ownerUserId).filter((x): x is string => !!x))];
+  const ownerRows = ownerIds.length ? await client.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, name: true } }) : [];
+  const ownerNameById = new Map(ownerRows.map((u) => [u.id, u.name]));
   const instanceIds = allRows.map((b) => b.instanceId).filter((x): x is string => !!x);
   const { instanceById, online } = await onlineCtx(client, instanceIds);
   const rows = allRows.filter((b) => b.instanceId && instanceById.get(b.instanceId)?.authority === "bridge");
@@ -52,7 +60,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const keys = [...byKey.values()];
 
   const botIds = keys.map((b) => b.id);
-  const peerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
+  const rawPeerLinks = await client.orcaPeerLink.findMany({ where: { fromInstanceId: { in: instanceIds }, reachable: true, peerInstanceId: { not: null } }, include: { peerInstance: { select: { id: true, name: true } } } });
+  const rawPeerInstanceIds = [...new Set(rawPeerLinks.map((l) => l.peerInstanceId).filter((x): x is string => !!x))];
+  const stalePeerInstanceIds = await loadStaleInstanceIds(client, rawPeerInstanceIds);
+  const peerLinks = rawPeerLinks.filter((l) => !l.peerInstanceId || !stalePeerInstanceIds.has(l.peerInstanceId));
   const peersByFrom = new Map<string, typeof peerLinks>();
   for (const l of peerLinks) {
     const list = peersByFrom.get(l.fromInstanceId) ?? [];
@@ -72,8 +83,23 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
   const homeWtSet = new Set(homeWts.map((w) => `${w.instanceId}|${w.botOrcaId}`));
   const homeChatCounts = await client.orcaSession.groupBy({ by: ["botId"], where: { botId: { in: botIds }, isHomeChat: true }, _count: { _all: true } });
   const homeChatSet = new Set(homeChatCounts.map((x) => x.botId));
+  const mountedProjectIds = [...new Set(keys.flatMap((b) => b.projectBots.map((pb) => pb.project.id)))];
+  const allMounts = mountedProjectIds.length
+    ? await client.projectOrcaBot.findMany({
+        where: { projectId: { in: mountedProjectIds } },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        select: { projectId: true, botId: true },
+      })
+    : [];
+  const primaryByProjectBot = new Map<string, boolean>();
+  for (const projectId of mountedProjectIds) {
+    const visible = allMounts.filter((m) => m.projectId === projectId && access.scope.botIds.has(m.botId));
+    const primaryIds = viewerPrimaryBotIds(visible, (m) => m.botId);
+    for (const m of visible) primaryByProjectBot.set(`${projectId}\0${m.botId}`, primaryIds.has(m.botId));
+  }
 
   return keys.map((b) => {
+    const isOwner = access.scope.ownedBotIds.has(b.id);
     const instance = b.instanceId ? instanceById.get(b.instanceId) : null;
     const instOnline = instance ? online.get(instance.id) === true : false;
     const schedulableInstances = instance ? [
@@ -84,7 +110,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     const toolsLen = arr(b.toolsJson).length;
     const botDeps = parseBotDependencies(b.dependenciesJson);
     const pendingDecisionCount = counts.needs_you ?? 0;
-    return {
+    const dto = {
       id: b.id,
       botKey: b.botKey,
       orcaBotId: b.orcaBotId,
@@ -118,9 +144,17 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       chatCount: b.chatCount,
       // 挂载的 OA 项目按当前用户的 PMS 可见范围展示；无权查看的私有项目只给脱敏占位
       mountedProjects: b.projectBots.map((pb, index) => (canSeeOaProject(access, pb.project.id)
-        ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: pb.isPrimary, restricted: false }
-        : { projectId: `restricted:${index}`, projectCode: RESTRICTED_OA_PROJECT.code, projectName: RESTRICTED_OA_PROJECT.name, isPrimary: pb.isPrimary, restricted: true })),
+        ? { projectId: pb.project.id, projectCode: pb.project.code as string | null, projectName: cleanRequired(pb.project.name), isPrimary: primaryByProjectBot.get(`${pb.project.id}\0${b.id}`) ?? false, restricted: false }
+        : { projectId: `restricted:${index}`, projectCode: RESTRICTED_OA_PROJECT.code, projectName: RESTRICTED_OA_PROJECT.name, isPrimary: primaryByProjectBot.get(`${pb.project.id}\0${b.id}`) ?? false, restricted: true })),
+      isOwner,
+      ownerName: b.ownerUserId ? ownerNameById.get(b.ownerUserId) ?? null : null,
+      virtualUserId: b.virtualUser?.userId ?? b.virtualUserId ?? null,
+      granteeCount: isOwner ? new Set(b.grants.map((g) => g.granteeUserId)).size : 0,
     };
+    // 主机内部字段（botKey 内嵌 nodeId、orcaBotId 等）只给节点接入人：节点接入人拿到完整所有者形态；
+    // Bot 所有者不等于节点接入人时（ownerUserId 与节点创建人不同）同样剥去，与被授权人同形
+    const ownsHostNode = !!b.host?.node?.createdById && b.host.node.createdById === user.id;
+    return ownsHostNode ? dto : (stripInternalHostsDeep(stripMemberSensitive(dto)) as typeof dto);
   });
 }
 
@@ -134,17 +168,15 @@ export type GetV3BotOptions = {
 const CLOSED_STATUS_RAW = ["done", "completed", "complete", "canceled", "cancelled", "abandoned", "closed"];
 
 export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, opts: GetV3BotOptions = {}) {
-  await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_bot_detail");
+  const { isOwner } = await assertOrcaBotCapability(client, user, id, "view", "v3_bot_detail");
   const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
   const pageLimit = normalizePageLimit(opts.limit, 20, 50);
 
-  const b = await client.orcaBot.findUnique({ where: { id } });
-  if (!b) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
+  const b = await client.orcaBot.findUniqueOrThrow({ where: { id } });
 
   const [instance, automations, allBotItems, botSessions] = await Promise.all([
     b.instanceId ? client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : Promise.resolve(null),
-    b.instanceId ? client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : Promise.resolve([]),
+    b.instanceId && isOwner ? client.orcaAutomation.findMany({ where: { instanceId: b.instanceId, removedAt: null }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     client.orcaBotItem.findMany({
       where: {
         botId: b.id,
@@ -170,7 +202,9 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
         isHomeChat: true,
         chatKind: true,
         groupKey: true,
+        instanceId: true,
         lastActivityAt: true,
+        host: { select: { node: { select: { createdById: true } } } },
       },
     }),
   ]);
@@ -207,13 +241,30 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
 
   const workerRefs = selectedItems.flatMap((it) => it.links.filter((l) => isWorkerItemLinkKind(l.kind)).map((l) => l.ref));
   const workerRows = workerRefs.length ? await client.orcaWorker.findMany({ where: { dispatchId: { in: workerRefs } } }) : [];
-  const workerByDispatch = new Map(workerRows.map((w) => [w.dispatchId, w]));
+  // 关联到无权 Bot 会话的 Worker 整条隐藏：不进 workerByDispatch，其事项链接也整条丢弃，
+  // 因为链接自身的 title 就是 Worker 标题的拷贝，保留即泄漏
+  const workerAccess = await resolveV3Access(client, user);
+  // Fail-closed：Worker 链接只有在「Worker 行已同步入库、带有 orcaSessionId、其会话已入库、且通过会话访问校验」时才输出：
+  // Bot 会话按 Bot 访问权，无 Bot 会话按主机节点所有权，否则须已共享到当前用户可见的项目（与会话详情同一判定）。
+  // 会话的存在性与权限由同一次查询判定；Worker 行未同步、orcaSessionId 为空或会话行未同步时无法验证归属，
+  // 链接（含标题拷贝与 dispatchId）一律隐藏
+  const hiddenWorkerDispatchIds = await loadFailClosedHiddenWorkerDispatchIds(client, workerRows, {
+    userId: user.id,
+    sharedProjectIds: workerAccess.projectIds,
+  });
+  const workerByDispatch = new Map(
+    workerRows
+      .filter((w) => !hiddenWorkerDispatchIds.has(w.dispatchId))
+      .map((w) => [w.dispatchId, w]),
+  );
   const instIds = [...new Set(workerRows.flatMap((w) => [w.executorInstanceId, w.originInstanceId]).filter((x): x is string => !!x))];
   const instRows = instIds.length ? await client.orcaInstance.findMany({ where: { id: { in: instIds } }, select: { id: true, name: true } }) : [];
-  const instName = new Map(instRows.map((i) => [i.id, i.name]));
+  const staleInstIds = await loadStaleInstanceIds(client, [...(b.instanceId ? [b.instanceId] : []), ...instIds]);
+  const instName = new Map(instRows.filter((i) => !staleInstIds.has(i.id)).map((i) => [i.id, i.name]));
+  const visibleInstance = instance && !staleInstIds.has(instance.id) ? instance : null;
 
-  const instNode = instance?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: instance.nodeId } }) : null;
-  const hostOnline = instance ? isInstanceOnline(instance, instNode) : false;
+  const instNode = visibleInstance?.nodeId ? await client.orcaBridgeNode.findUnique({ where: { id: visibleInstance.nodeId } }) : null;
+  const hostOnline = visibleInstance ? isInstanceOnline(visibleInstance, instNode) : false;
 
   const decisions = new Map(selectedItems.map((it) => [it.id, normalizeDecision(it.questionJson)]));
   const replyStates = await loadBotItemReplyStates(
@@ -260,7 +311,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       replyState: replyStates.get(`${b.id}|${it.uid}`) ?? null,
       questions: decisionToLegacyQuestions(decision),
       chat: it.chatOrcaId ? { id: chatSessionId ?? it.chatOrcaId, sessionId: chatSessionId, title: cleanText(it.chatTitle) } : null,
-      links: it.links.map((l) => {
+      links: it.links.filter((l) => !isWorkerItemLinkKind(l.kind) || workerByDispatch.has(l.ref)).map((l) => {
         const worker = isWorkerItemLinkKind(l.kind) ? workerByDispatch.get(l.ref) ?? null : null;
         return {
           kind: l.kind,
@@ -291,24 +342,28 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
   const groupRows = includeClosedChats ? chatPartitions.allGroupRows : chatPartitions.openGroupRows;
   const topicRows = includeClosedChats ? chatPartitions.allTopics.slice(0, 100) : chatPartitions.openTopics.slice(0, 50);
 
-  const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string }>();
+  const groupsByKey = new Map<string, { groupKey: string; title: string; members: { sessionId: string; orcaSessionId: string; botName: string }[]; lastActivityAt: string; allOwnedByViewer: boolean }>();
   for (const s of groupRows) {
     const key = s.groupKey ?? s.orcaSessionId;
-    const cur = groupsByKey.get(key) ?? { groupKey: key, title: cleanRequired(s.title), members: [], lastActivityAt: s.lastActivityAt.toISOString() };
+    const cur = groupsByKey.get(key) ?? { groupKey: key, title: cleanRequired(s.title), members: [], lastActivityAt: s.lastActivityAt.toISOString(), allOwnedByViewer: true };
     cur.members.push({ sessionId: s.id, orcaSessionId: s.orcaSessionId, botName: cleanRequired(s.title) });
+    if (s.host?.node?.createdById !== user.id) cur.allOwnedByViewer = false;
     if (s.lastActivityAt.toISOString() > cur.lastActivityAt) cur.lastActivityAt = s.lastActivityAt.toISOString();
     groupsByKey.set(key, cur);
   }
+  // 来源实例已失效（节点删除后会话仍留在存活主机上）或不属于查看者的分组键同样脱敏，与会话列表同一判定：
+  // 按库里的完整分组解析，折叠掉的关闭会话照样参与，默认视图与展开关闭会话的视图得到同一个键
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, groupRows.map((s) => s.groupKey), workerAccess.scope);
   const chatRow = (s: (typeof botSessions)[number]) => ({
     id: s.id,
     orcaSessionId: s.orcaSessionId,
     title: cleanRequired(s.title),
     state: normalizeChatState(s.state),
     lastActivityAt: s.lastActivityAt.toISOString(),
-    href: `/orca?tab=bots&bot=${b.id}&session=${s.id}`,
+    href: orcaBotChatHref(b.id, { session: s.id }),
   });
 
-  return {
+  const detail = {
     id: b.id,
     botKey: b.botKey,
     orcaBotId: b.orcaBotId,
@@ -318,7 +373,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     roleTag: b.roleTag,
     paused: b.paused,
     online: hostOnline,
-    instance: instance ? { id: instance.id, name: cleanRequired(instance.name), platform: instance.platform } : null,
+    instance: visibleInstance ? { id: visibleInstance.id, name: cleanRequired(visibleInstance.name), platform: visibleInstance.platform } : null,
     tools: stripJsonHostPaths(arr(b.toolsJson)),
     itemCounts: b.itemCountsJson ? stripJsonHostPaths(JSON.parse(b.itemCountsJson)) : null,
     itemsByStatus,
@@ -331,7 +386,9 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     chats: {
       home: chatPartitions.home.map(chatRow),
       topics: topicRows.map(chatRow),
-      groups: [...groupsByKey.values()],
+      // 分组键带着外部 installationId：只有当组内每个成员会话所在主机都属于当前查看者节点时才原样返回，
+      // 否则（含 Bot 所有者但主机是他人的情况）一律换成不可逆短哈希；内部归组仍用原始键，分组保持完整
+      groups: [...groupsByKey.values()].map(({ allOwnedByViewer, ...g }) => ((allOwnedByViewer || !g.groupKey.includes(":group:")) && !opaqueGroupKeys.has(g.groupKey) ? g : { ...g, groupKey: opaqueGroupKey(g.groupKey)! })),
       closedTopicCount: chatPartitions.closedTopicCount,
       inactiveTopicCount: chatPartitions.inactiveTopicCount,
       archivedTopicCount: chatPartitions.archivedTopicCount,
@@ -348,5 +405,14 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
       lastRunAt: a.lastRunAt?.toISOString() ?? null,
       lastRunStatus: a.lastRunStatus,
     })),
+    isOwner,
+    virtualUserId: b.virtualUserId ?? null,
   };
+  // 主机内部字段（botKey 内嵌 nodeId、orcaBotId、localPath 等）只给节点接入人：Bot 所有者不等于节点接入人，
+  // ownerUserId 与节点创建人不同的共享场景下，Bot 所有者拿到的也是剥离后的成员形态
+  const hostNodeOwnerId = b.hostId
+    ? (await client.orcaHost.findUnique({ where: { id: b.hostId }, select: { node: { select: { createdById: true } } } }))?.node?.createdById ?? null
+    : null;
+  const ownsHostNode = !!hostNodeOwnerId && hostNodeOwnerId === user.id;
+  return isOwner && ownsHostNode ? detail : (stripInternalHostsDeep(stripMemberSensitive(detail)) as typeof detail);
 }

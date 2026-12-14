@@ -48,6 +48,7 @@ import {
 } from "@/lib/orca/session-chat";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { OrcaPluginError } from "@/lib/orca/guard";
+import { grantOrcaBot, revokeOrcaBotGrant } from "@/lib/orca/ownership";
 import * as pmsService from "@/lib/pms/service";
 import * as imService from "@/lib/im/service";
 import { visibleBotUserWhere } from "@/lib/ai/visibility";
@@ -119,6 +120,15 @@ async function setPmsEnabled(enabled: boolean) {
     create: { key: "pms", enabled },
     update: { enabled },
   });
+}
+
+async function withTemporaryBotGrant<T>(botId: string, granteeUserId: string, fn: () => Promise<T>): Promise<T> {
+  await grantOrcaBot(db, adminUser, botId, granteeUserId);
+  try {
+    return await fn();
+  } finally {
+    await revokeOrcaBotGrant(db, adminUser, botId, granteeUserId);
+  }
 }
 
 before(async () => {
@@ -304,7 +314,7 @@ before(async () => {
   privateSessionId = (await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-private-1" } })).id;
   sharedSessionId = (await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-shared-1" } })).id;
 
-  // 创建已绑定开发项目 + 挂载 3 个专职 Bot，并拉入 reporter 和 peerMember 为普通项目成员
+  // 创建已绑定开发项目 + 挂载 3 个专职 Bot，并拉入 reporter 为项目管理者、peerMember 为普通项目成员
   const synced = await syncRepoToNewProject(db, adminUser, {
     repoId,
     name: "OA 二期研发项目",
@@ -316,7 +326,7 @@ before(async () => {
   boundProjectId = synced.project.id;
   await db.projectMember.createMany({
     data: [
-      { projectId: boundProjectId, userId: reporterUser.id, role: "MEMBER" },
+      { projectId: boundProjectId, userId: reporterUser.id, role: "owner" },
       { projectId: boundProjectId, userId: peerMemberUser.id, role: "MEMBER" },
     ],
   });
@@ -341,6 +351,11 @@ before(async () => {
   // 共享 sess-shared-1 给 boundProjectId
   await setSessionSharedProject(db, adminUser, sharedSessionId, boundProjectId);
 
+  // Round 2 起项目挂载不再授予 Bot 使用权；本文件多数用例验证项目/任务 ACL，显式授权项目成员使用 mounted Bots
+  for (const botId of [primaryBotId, frontendBotId, docBotId]) {
+    await grantOrcaBot(db, adminUser, botId, reporterUser.id);
+  }
+
   // 创建一个未绑定 Orca 的普通项目
   const unbound = await db.project.create({
     data: {
@@ -364,7 +379,11 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     assert.equal(humanHit, null);
     const visibleBotHit = await db.user.findFirst({ where: { id: vu.userId, AND: [visibleBotUserWhere(adminUser)] } });
     assert.equal(visibleBotHit, null);
-    await assert.rejects(() => imService.getOrCreateDirect(db, adminUser.id, vu.userId), /Webhook 机器人/);
+    // v5 起 Orca Bot 是所有者/被授权人的 IM 单聊对端（不再是 Webhook 机器人式全面隔离）；
+    // 未授权成员既不能在通讯录看到它，也不能与它建立单聊（存在性零泄露，报「用户不存在或已停用」）。
+    const orcaDm = await imService.getOrCreateDirect(db, adminUser.id, vu.userId);
+    assert.ok(orcaDm?.id, "所有者可将 Orca Bot 作为单聊对端");
+    await assert.rejects(() => imService.getOrCreateDirect(db, outsiderUser.id, vu.userId), /用户不存在或已停用/);
 
     // 2. 插件开启时：Base 字典与项目派单选项可见；插件关闭时：立即可见性清零且指派与全部 Phase 2 API 返回 403
     const baseOpen = await listAccessibleOrcaVirtualUsersForBase(db, reporterUser);
@@ -381,7 +400,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
       // 插件关闭时严禁把任务指派给虚拟执行者
       await assert.rejects(
         () =>
-          pmsService.createTask(db, reporterUser, boundProjectId, {
+          pmsService.createTask(db, adminUser, boundProjectId, {
             title: "插件关闭时尝试指派 Orca",
             assigneeId: vu.userId,
           }),
@@ -432,20 +451,20 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
       (e: unknown) => e instanceof OrcaPluginError && e.status === 400 && e.code === "standalone_not_allowed",
     );
 
-    // 2. 未绑定 Orca 的项目不允许指派 Orca
+    // 2. 未绑定 Orca 的项目：v5 #8 起未绑定本身不再拒绝（Bot 以评论交付），但 Bot 未挂载到该项目照常 403
     await assert.rejects(
       () =>
-        pmsService.createTask(db, reporterUser, unboundProjectId, {
+        pmsService.createTask(db, adminUser, unboundProjectId, {
           title: "未绑定项目试图指派 Orca",
           assigneeId: primaryVu.userId,
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "project_not_bound",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "bot_not_mounted",
     );
 
     // 3. 已绑定项目不允许跨项目指派未挂载的 Bot
     await assert.rejects(
       () =>
-        pmsService.createTask(db, reporterUser, boundProjectId, {
+        pmsService.createTask(db, adminUser, boundProjectId, {
           title: "跨项目试图指派未挂载 Bot",
           assigneeId: unmountedVu.userId,
         }),
@@ -740,15 +759,17 @@ describe("Phase 2：任务自动研发全闭环 + 高风险操作 RBAC 强锁 + 
     const prComments = await db.comment.findMany({ where: { targetType: "task", targetId: task.id } });
     assert.ok(prComments.some((c) => c.content.includes("#128") && c.content.includes("https://github.com/acme/oa-core/pull/128")));
 
-    // 7. 多 Bot 会诊接力：召唤同项目的「前端工程师」Bot
-    const consultRes = await requestBotConsult(db, peerMemberUser, task.id, {
-      botId: frontendBotId,
-      prompt: "请从 Obsidian Slate 规范核验 390px 窄屏布局",
-    });
-    const claimConsult = await claimOrcaCommands(db, node);
-    assert.ok(claimConsult.some((c) => c.id === consultRes.commandId && c.commandType === "task.bot_consult"));
-    await completeBridgeCommand(db, node, consultRes.commandId, {
-      reportMarkdown: "### 前端工程师会诊结论\n- 零毛玻璃\n- 390px 单栏零溢出通过",
+    // 7. 多 Bot 会诊接力：召唤同项目的「前端工程师」Bot（Round 2 起临时授权后用普通成员验证）
+    await withTemporaryBotGrant(frontendBotId, peerMemberUser.id, async () => {
+      const res = await requestBotConsult(db, peerMemberUser, task.id, {
+        botId: frontendBotId,
+        prompt: "请从 Obsidian Slate 规范核验 390px 窄屏布局",
+      });
+      const claimConsult = await claimOrcaCommands(db, node);
+      assert.ok(claimConsult.some((c) => c.id === res.commandId && c.commandType === "task.bot_consult"));
+      await completeBridgeCommand(db, node, res.commandId, {
+        reportMarkdown: "### 前端工程师会诊结论\n- 零毛玻璃\n- 390px 单栏零溢出通过",
+      });
     });
     const runAfterConsult = await getTaskOrcaRun(db, reporterUser, task.id);
     assert.ok(runAfterConsult?.events.some((e) => e.kind === "bot_consult" && e.bodyMarkdown?.includes("零毛玻璃")));
@@ -806,12 +827,12 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
 
     // 1. 普通成员严禁跨端发消息续聊或回复 Needs you
     await assert.rejects(
-      () => sendOrcaSessionMessage(db, reporterUser, sharedSessionId, { message: "普通成员越权续聊" }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      () => sendOrcaSessionMessage(db, peerMemberUser, sharedSessionId, { message: "未授权成员越权续聊" }),
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
     await assert.rejects(
-      () => replyOrcaBotItem(db, reporterUser, { botId: primaryBotId, itemNumber: 86, comment: "越权回复" }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      () => replyOrcaBotItem(db, peerMemberUser, { botId: primaryBotId, itemNumber: 86, comment: "越权回复" }),
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
 
     // 2. 管理员跨端续聊 -> Bridge 增量回写新消息
@@ -850,11 +871,11 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     // 4. 会话转任务：普通成员不可转私密会话，但可转已共享给本项目的会话
     await assert.rejects(
       () =>
-        convertSessionToTask(db, reporterUser, privateSessionId, {
+        convertSessionToTask(db, peerMemberUser, privateSessionId, {
           projectId: boundProjectId,
           title: "试图偷转管理员私密会话",
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403,
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404,
     );
 
     const converted = await convertSessionToTask(db, reporterUser, sharedSessionId, {
@@ -1017,12 +1038,14 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     assert.equal(deniedPlan.status, 403);
 
     // 会诊路由与 PR 取消路由验证
-    const consultHttp = await postTaskConsultRoute(
-      new NextRequest(`http://localhost/api/orca/tasks/${t.id}/consult`, {
-        method: "POST",
-        body: JSON.stringify({ botId: frontendBotId, prompt: "检查路由接缝" }),
-      }),
-      { params: Promise.resolve({ taskId: t.id }) },
+    const consultHttp = await withTemporaryBotGrant(frontendBotId, peerMemberUser.id, () =>
+      postTaskConsultRoute(
+        new NextRequest(`http://localhost/api/orca/tasks/${t.id}/consult`, {
+          method: "POST",
+          body: JSON.stringify({ botId: frontendBotId, prompt: "检查路由接缝" }),
+        }),
+        { params: Promise.resolve({ taskId: t.id }) },
+      ),
     );
     assert.equal(consultHttp.status, 200);
 
@@ -1047,12 +1070,13 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     );
     assert.equal(sConvRes.status, 201);
 
+    currentUser = peerMemberUser;
     const botRepDenied = await postBotItemReplyRoute(
       new NextRequest("http://localhost/api/orca/bots/items/reply", {
         method: "POST",
         body: JSON.stringify({ botId: primaryBotId, itemNumber: 86, comment: "越权" }),
       }),
     );
-    assert.equal(botRepDenied.status, 403);
+    assert.equal(botRepDenied.status, 404, "v5：非所有者/非被授权人回复他人 Bot 事项 → 404");
   });
 });

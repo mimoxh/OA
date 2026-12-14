@@ -10,6 +10,8 @@ import { conversationUserIds, toMessageDTO, userLiteSelect } from "./queries";
 import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
+import { isOrcaDirectAllowed, orcaDirectPeer } from "@/lib/orca/im-dm";
+import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
 
@@ -22,6 +24,8 @@ type MessageWithSender = Message & { sender?: Pick<User, "id" | "name" | "avatar
 export async function requireMember(client: DbClient, conversationId: string, userId: string): Promise<ConversationMember> {
   const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
   if (!member) throw new Error("你不在该会话中");
+  // Orca 虚拟用户对端：成员行本身不足以获得访问权 —— 必须插件开启且为该 bot 的所有者/被授权人
+  if (!(await isOrcaDirectAllowed(client, conversationId, userId))) throw new Error("你不在该会话中");
   return member;
 }
 
@@ -120,9 +124,22 @@ export async function appendMessage(
       queuePushClear(readBy, input.conversationId, msg.seq);
     }
     const dto = await toMessageDTO(client, msg);
-    const ids = await conversationUserIds(client, input.conversationId);
+    let ids = await conversationUserIds(client, input.conversationId);
+    // Orca DM 防御性过滤：即使成员行被强行插入，未授权成员也收不到实时事件与推送
+    let orcaDm = false;
+    {
+      const orcaMember = await client.conversationMember.findFirst({
+        where: { conversationId: input.conversationId, user: { orcaVirtualBot: { isNot: null } } },
+        select: { userId: true },
+      });
+      if (orcaMember) {
+        orcaDm = true;
+        const checks = await Promise.all(ids.map(async (id) => ((await canUseOrcaVirtualUser(client, { id }, orcaMember.userId)) ? id : null)));
+        ids = checks.filter((x): x is string => !!x);
+      }
+    }
     queueEvent(ids, { type: "message.new", conversationId: input.conversationId, message: dto });
-    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId);
+    if (!input.createdAt && !input.silentPush) await queueMessagePush(client, input.conversationId, dto, input.senderId, orcaDm ? ids : undefined);
 
     // 若为话题回复：更新根消息回复计数与最后回复时间，并推送根消息刷新事件
     if (input.threadRootId) {
@@ -173,7 +190,7 @@ async function assertBotOwnership(
   client: DbClient,
   actorId: string,
   targetUserIds: string[],
-  opts: { requireEnabled?: boolean } = {},
+  opts: { requireEnabled?: boolean; context?: "direct" | "group"; notFoundMessage?: string } = {},
 ) {
   if (!targetUserIds.length) return;
   const bots = await client.user.findMany({
@@ -182,10 +199,19 @@ async function assertBotOwnership(
       id: true,
       webhookConnector: { select: { enabled: true, createdById: true } },
       aiAgent: { select: { enabled: true, createdById: true, visibility: true, visibleRoleIds: true, provider: { select: { enabled: true } } } },
+      orcaVirtualBot: { select: { botId: true } },
     },
   });
   let viewer: AiViewer | null | undefined;
   for (const bot of bots) {
+    if (bot.orcaVirtualBot) {
+      // Orca Bot：先按“目标用户是否存在”同款失败关闭，避免泄露虚拟用户存在性；确认可用后才适用群聊限制
+      if (!(await canUseOrcaVirtualUser(client, { id: actorId }, bot.id))) {
+        throw new Error(opts.notFoundMessage ?? "用户不存在或已停用");
+      }
+      if (opts.context === "group") throw new Error("Orca Bot 暂不支持加入群聊");
+      continue;
+    }
     if (bot.aiAgent) {
       if (viewer === undefined) viewer = await loadAiViewer(client, actorId);
       if (!viewer || !isAgentVisibleTo(bot.aiAgent, viewer)) throw new Error("只能使用自己创建或对你开放的 AI Agent");
@@ -279,7 +305,7 @@ export async function getOrCreateBotConversation(client: DbClient, userId: strin
 export async function createGroup(client: DbClient, ownerId: string, name: string | undefined, memberIds: string[]): Promise<Conversation> {
   const others = [...new Set(memberIds.filter((id) => id !== ownerId))];
   if (!others.length) throw new Error("群聊至少需要选择 1 位其他成员");
-  await assertBotOwnership(client, ownerId, others);
+  await assertBotOwnership(client, ownerId, others, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: [ownerId, ...others] }, active: true }, select: userLiteSelect });
   if (users.length !== others.length + 1) throw new Error("有成员不存在或已停用");
   const owner = users.find((u) => u.id === ownerId)!;
@@ -322,7 +348,7 @@ export async function addGroupMembers(client: DbClient, conversationId: string, 
   const existing = new Set(await conversationUserIds(client, conversationId));
   const ids = [...new Set(userIds)].filter((id) => !existing.has(id));
   if (!ids.length) throw new Error("所选成员已在群聊中");
-  await assertBotOwnership(client, actorId, ids);
+  await assertBotOwnership(client, actorId, ids, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: ids }, active: true }, select: userLiteSelect });
   if (users.length !== ids.length) throw new Error("有成员不存在或已停用");
   await client.conversationMember.createMany({ data: ids.map((userId) => ({ conversationId, userId })) });
@@ -400,7 +426,10 @@ export async function sendTextMessage(
   if (!conv) throw new Error("会话不存在");
   await requireMember(client, input.conversationId, input.senderId);
   if (conv.type === "BOT") throw new Error("机器人会话不能回复");
-  if (conv.type === "DIRECT") await assertDirectBotUsable(client, input.conversationId, input.senderId);
+  if (conv.type === "DIRECT") {
+    if (await orcaDirectPeer(client, input.conversationId, input.senderId)) throw new Error("请在 Orca 话题中发送消息");
+    await assertDirectBotUsable(client, input.conversationId, input.senderId);
+  }
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
     if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
@@ -443,7 +472,10 @@ export async function sendAttachmentMessage(
   if (!conv) throw new Error("会话不存在");
   await requireMember(client, input.conversationId, input.senderId);
   if (conv.type === "BOT") throw new Error("机器人会话不能发送附件");
-  if (conv.type === "DIRECT") await assertDirectBotUsable(client, input.conversationId, input.senderId);
+  if (conv.type === "DIRECT") {
+    if (await orcaDirectPeer(client, input.conversationId, input.senderId)) throw new Error("请在 Orca 话题中发送消息");
+    await assertDirectBotUsable(client, input.conversationId, input.senderId);
+  }
   if (input.replyToId) {
     const target = await client.message.findUnique({ where: { id: input.replyToId }, select: { conversationId: true } });
     if (!target || target.conversationId !== input.conversationId) throw new Error("回复的消息不存在");
@@ -592,6 +624,7 @@ export async function shareRefMessage(
     if (!conv) throw new Error("会话不存在");
     if (conv.type === "BOT") throw new Error("不能分享到机器人会话");
     await requireMember(client, conversationId, actor.id);
+    if (conv.type === "DIRECT" && (await orcaDirectPeer(client, conversationId, actor.id))) throw new Error("请在 Orca 话题中发送消息");
   } else if (input.targetUserId) {
     const conv = await getOrCreateDirect(client, actor.id, input.targetUserId);
     conversationId = conv.id;

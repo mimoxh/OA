@@ -74,6 +74,15 @@ export type ConversationDTO = {
   } | null;
   lastMessageAt: string | null;
   createdAt: string;
+  /** Orca Bot 单聊：仅所有者/被授权人可见；预览取自最近会话动态而非 IM 消息 */
+  orca?: {
+    botId: string;
+    botName: string;
+    online: boolean;
+    pendingDecisionCount: number;
+    isOwner: boolean;
+    preview: string | null;
+  } | null;
   /** AI Studio 侧栏的情境会话（不在普通 IM 列表中显示） */
   studio?: boolean;
 };

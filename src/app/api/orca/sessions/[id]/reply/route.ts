@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await ctx.params;
-    const user = await requireOrcaRouteUser("admin", `session_reply:${id}`);
+    const user = await requireOrcaRouteUser("user", `session_reply:${id}`);
     const body = await readOrcaJsonBody(req);
     const res = await sendOrcaSessionMessage(db, user, id, {
       message: typeof body.message === "string" ? body.message : "",

@@ -34,6 +34,8 @@ export type SelectHostSetupInput = {
   candidates: HostSelectionCandidate[];
   pinnedSetupId?: string | null;
   botInstanceId?: string | null;
+  /** 离线排队（v5 #9 自动接手）：只因主机离线而不可用的检出也可选中（指令排队，节点上线后投递）；在线就绪的检出始终优先 */
+  allowOffline?: boolean;
 };
 
 export type HostSelectionResult = {
@@ -73,9 +75,16 @@ function stableCompare(a: HostSelectionEvaluated, b: HostSelectionEvaluated): nu
   return String(a.setupRef ?? a.setupId).localeCompare(String(b.setupRef ?? b.setupId)) || String(a.setupId).localeCompare(String(b.setupId));
 }
 
+/** 只因主机离线而不可用、允许离线排队时视为可选 */
+function evaluateWithOfflineQueue(candidate: HostSelectionCandidate, allowOffline: boolean): HostSelectionEvaluated {
+  const evaluated = evaluateHostSetupCandidate(candidate);
+  if (!allowOffline || evaluated.notReadyReason !== "host_offline") return evaluated;
+  return evaluateHostSetupCandidate({ ...candidate, online: undefined }).ready ? { ...candidate, ready: true } : evaluated;
+}
+
 export function selectHostSetup(inputOrCandidates: SelectHostSetupInput | HostSelectionCandidate[], maybeOptions: Omit<SelectHostSetupInput, "candidates"> = {}): HostSelectionResult {
   const input: SelectHostSetupInput = Array.isArray(inputOrCandidates) ? { candidates: inputOrCandidates, ...maybeOptions } : inputOrCandidates;
-  const candidates = input.candidates.map(evaluateHostSetupCandidate);
+  const candidates = input.candidates.map((c) => evaluateWithOfflineQueue(c, input.allowOffline === true));
   const byId = new Map(candidates.map((c) => [String(c.setupId), c]));
   const pinnedId = input.pinnedSetupId ? String(input.pinnedSetupId) : null;
   if (pinnedId) {
@@ -88,7 +97,8 @@ export function selectHostSetup(inputOrCandidates: SelectHostSetupInput | HostSe
   const ready = candidates.filter((c) => c.ready).sort(stableCompare);
   if (!ready.length) throw new HostSelectionError("no_ready_setup", "项目没有可用的在线受控宿主机");
 
-  let pool = ready;
+  const online = ready.filter((c) => c.online !== false);
+  let pool = online.length ? online : ready;
   let reason: HostSelectReasonCode = "stable_order";
   if (input.botInstanceId) {
     const sameHost = pool.filter((c) => String(c.instanceId) === String(input.botInstanceId));

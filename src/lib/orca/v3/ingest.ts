@@ -19,6 +19,8 @@ import { withOrcaTransaction, withOrcaWriteTransaction } from "./tx";
 import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
+import { ensureOrcaBotVirtualUser } from "../virtual-user";
+import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
 
 export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 export { sanitizeAccountKey } from "./usage-view";
@@ -113,6 +115,9 @@ const botSchema = z.object({
   orcaBotId: z.string().min(1).max(200),
   name: z.string().min(1).max(120),
   agent: z.string().max(80).nullish(),
+  // 键存在才写入（undefined = 保留；null = 清除）
+  model: z.string().max(160).nullish(),
+  effort: z.string().max(40).nullish(),
   specialty: z.string().max(500).nullish(),
   paused: z.boolean().optional().default(false),
   chatCount: z.number().int().min(0).optional().default(0),
@@ -194,6 +199,9 @@ export const bridgeSyncV3PayloadSchema = z.object({
     platform: z.string().max(40).nullish(),
     orcaVersion: z.string().max(40).nullish(),
     agents: z.array(agentSchema).max(64).optional().default([]),
+    capabilities: z.object({
+      botSetModel: z.object({ supported: z.boolean(), options: z.array(z.string().max(40)).max(16).optional().default([]) }).optional(),
+    }).optional(),
   }),
   peers: z.array(z.object({
     environmentId: z.string().min(1).max(200),
@@ -277,7 +285,7 @@ function parseStoredAgents(raw: string | null | undefined): AgentInput[] {
   if (!raw) return [];
   try {
     const parsed = z.array(agentSchema).safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : [];
+    return parsed.success ? (sanitizeIngestAgentCatalog(parsed.data) as AgentInput[]) : [];
   } catch {
     return [];
   }
@@ -448,7 +456,7 @@ export async function ingestBridgeSyncV3(
   let agentsSnapshot: AgentInput[] | undefined;
   if (agentsProvided) {
     const prior = await client.orcaInstance.findUnique({ where: { installationId }, select: { agentsJson: true } });
-    agentsSnapshot = mergeAgentCatalog(parseStoredAgents(prior?.agentsJson), payload.instance.agents, payload.complete?.agents === true);
+    agentsSnapshot = mergeAgentCatalog(parseStoredAgents(prior?.agentsJson), sanitizeIngestAgentCatalog(payload.instance.agents) as AgentInput[], payload.complete?.agents === true);
   }
   const heartbeat = await recordV3InstanceHeartbeat(client, node, {
     installationId: payload.instance.installationId,
@@ -468,6 +476,10 @@ export async function ingestBridgeSyncV3(
   });
   await upsertPeers(client, instance.id, payload.peers, now);
   // usage / ports：采集失败（complete.<section> === false）时保留上一次有效快照，绝不用空数组清空
+  // capabilities 仅 inventory 层且确携带时权威；缺席 = 保留已存快照
+  if (payload.layer === "inventory" && payload.instance.capabilities !== undefined) {
+    await client.orcaInstance.update({ where: { id: instance.id }, data: { capabilitiesJson: JSON.stringify(payload.instance.capabilities) } });
+  }
   if (payload.usage !== undefined && payload.complete?.usage !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { usageJson: JSON.stringify(payload.usage) } });
   if (payload.ports !== undefined && payload.complete?.ports !== false) await client.orcaInstance.update({ where: { id: instance.id }, data: { portsJson: JSON.stringify(payload.ports) } });
   await client.orcaBridgeNode.update({
@@ -512,6 +524,8 @@ export async function ingestBridgeSyncV3(
       orcaBotId: b.orcaBotId,
       name: sanitizeDisplayName(b.name, "bot"),
       agent: b.agent ?? null,
+      model: b.model,
+      effort: b.effort,
       specialty: clean(b.specialty) ?? null,
       paused: b.paused,
       chatCount: b.chatCount,
@@ -801,6 +815,19 @@ export async function ingestBridgeSyncV3(
   if (payload.bots?.some((b) => b.items.length)) await syncBotLedRuns(client);
 
   if (payload.setups !== undefined) await reconcileAndPersistProjects(client);
+
+  // v5：新入库 / 历史遗留 Bot 回填 ownerUserId = 节点接入人（仅补缺），并确保每个 Bot 都有受控虚拟用户
+  {
+    const ownerRow = await client.orcaBridgeNode.findUnique({ where: { id: node.id }, select: { createdById: true } });
+    if (ownerRow?.createdById) {
+      await client.orcaBot.updateMany({
+        where: { ownerUserId: null, host: { nodeId: node.id } },
+        data: { ownerUserId: ownerRow.createdById },
+      });
+    }
+    const nodeBots = await client.orcaBot.findMany({ where: { host: { nodeId: node.id } }, select: { id: true, name: true, roleTag: true } });
+    for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
+  }
 
   return {
     nodeId: node.id,

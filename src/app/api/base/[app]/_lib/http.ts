@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser, type CurrentUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { BaseError, type BaseContext } from "@/lib/base/server/source";
+import { PmsForbiddenError } from "@/lib/pms/access";
 
 export type GuardResult = { ok: true; ctx: BaseContext; user: CurrentUser } | { ok: false; response: NextResponse };
 
@@ -18,6 +19,9 @@ export async function guardBaseApi(): Promise<GuardResult> {
 }
 
 export function handleBaseError(err: unknown): NextResponse {
+  if (err instanceof PmsForbiddenError) {
+    return NextResponse.json({ error: err.message, code: err.code }, { status: 403 });
+  }
   if (err instanceof BaseError) {
     return NextResponse.json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
   }

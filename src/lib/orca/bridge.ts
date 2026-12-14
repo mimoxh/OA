@@ -9,10 +9,14 @@ import { saveSnapshot, snapshotSchema } from "@/lib/im/orca-catalog-sync";
 import { hashInboundToken, parseBearer, verifyInboundToken } from "@/lib/im/webhook-crypto";
 import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { audit } from "@/lib/services/notify";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "./guard";
+import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "./bot-identity";
+import { assertOrcaPluginEnabled, assertOrcaView, OrcaPluginError, recordOrcaDeniedAudit, reloadFreshUserForTx, withDeferredDeniedAudits, type OrcaActor } from "./guard";
+import { assertOwnsNode } from "./ownership";
 import { redactOptional, redactSecrets, sanitizeOrcaJsonValue } from "./redact";
+import { isSafeBotModelEffort, isSafeBotModelId, sanitizeIngestAgentCatalog } from "./bot-model-shared";
 import { parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl } from "./remotes";
 import { inferDefaultBotRoleTag, looksLikeHostPath, sanitizeDisplayName } from "./types";
+import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook, mergeSessionEntries } from "./commands";
 import { foldLegacyViews } from "./v3/legacy-fold";
 import { upsertWorkerReports } from "./v3/worker-store";
@@ -153,7 +157,7 @@ export type IssuedBridgePairToken = {
   commands: PairCommandBundle;
 };
 
-/** 签发 15 分钟有效的一次性 Bridge 配对码（仅 orca:admin） */
+/** 签发 15 分钟有效的一次性 Bridge 配对码（v5：全员可配对，节点及资产仅接入人可见） */
 export async function issueBridgePairToken(
   client: DbClient,
   actor: OrcaActor,
@@ -161,7 +165,7 @@ export async function issueBridgePairToken(
   now = new Date(),
 ): Promise<IssuedBridgePairToken> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, "issue_pair_code");
+  await assertOrcaView(client, actor, "issue_pair_code");
   const nodeName = input.nodeName?.trim().slice(0, 60) || null;
   const { code, hash, prefix } = generatePairCode();
   const expiresAt = new Date(now.getTime() + BRIDGE_PAIR_TTL_MS);
@@ -310,7 +314,7 @@ export async function rotateBridgeNodeToken(
   nodeId: string,
 ): Promise<{ nodeId: string; nodeName: string; token: string; tokenPrefix: string }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `rotate_node:${nodeId}`);
+  await assertOwnsNode(client, actor, nodeId, "rotate_node");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
 
@@ -332,7 +336,7 @@ export async function rotateBridgeNodeToken(
 /** 启用 / 停用同步节点（保留已同步数据） */
 export async function setBridgeNodeEnabled(client: DbClient, actor: OrcaActor, nodeId: string, enabled: boolean): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `toggle_node:${nodeId}`);
+  await assertOwnsNode(client, actor, nodeId, "toggle_node");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
   await client.orcaBridgeNode.update({ where: { id: nodeId }, data: { enabled } });
@@ -348,7 +352,7 @@ export async function setBridgeNodeEnabled(client: DbClient, actor: OrcaActor, n
 /** 吊销节点凭证：立即失效 Token 并停用节点，保留已同步的仓库 / 项目绑定数据 */
 export async function revokeBridgeNode(client: DbClient, actor: OrcaActor, nodeId: string): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `revoke_node:${nodeId}`);
+  await assertOwnsNode(client, actor, nodeId, "revoke_node");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
   const revokedHash = `revoked_${nodeId}_${randomBytes(12).toString("hex")}`;
@@ -472,21 +476,45 @@ function chunkList<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-/** 移除已撤销节点记录：先取写锁并以原子守卫删除阻断并发业务引用，再清理兼容标量 */
-export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor, nodeId: string): Promise<{ nodeId: string; nodeName: string }> {
-  await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `remove_node:${nodeId}`);
+/** 移除节点记录的授权（插件启用 + orca:view + 节点接入人本人）：锁外预检与写锁内用 freshActor 原样重跑；超管 / orca:admin 无旁路，他人节点与不存在的节点同为 404 + denied 审计 */
+async function authorizeRevokedNodeRemoval(c: DbClient, u: OrcaActor, nodeId: string): Promise<void> {
+  await assertOrcaPluginEnabled(c);
+  await assertOrcaView(c, u, `remove_node:${nodeId}`);
+  await assertOwnsNode(c, u, nodeId, "remove_revoked_node");
+}
+
+/**
+ * 移除已撤销节点记录（v5：仅节点接入人本人，createdById === actor.id）：先取写锁并以原子守卫删除阻断并发业务引用，再清理兼容标量。
+ * 写锁内重新加载操作人（激活态 / 权限 / 插件启用态）并复查节点所有权与已撤销状态；拒绝时 0 删除，denied 审计经缓冲在回滚后落库。
+ */
+export async function removeRevokedBridgeNode(
+  client: DbClient,
+  actor: OrcaActor,
+  nodeId: string,
+  opts: { beforeCommit?: () => Promise<void> } = {},
+): Promise<{ nodeId: string; nodeName: string }> {
+  return withDeferredDeniedAudits(client, async () => {
+  await authorizeRevokedNodeRemoval(client, actor, nodeId);
+  await opts.beforeCommit?.();
 
   const { legacyInstId, peerPrefix } = syntheticInstanceArgs(nodeId);
   return withOrcaWriteTransaction(client, async (tx) => {
-    const locked = await tx.orcaBridgeNode.updateMany({ where: { id: nodeId, enabled: false }, data: { enabled: false } });
+    let fresh: OrcaActor;
+    try {
+      fresh = await reloadFreshUserForTx(tx, actor);
+    } catch (error) {
+      await recordOrcaDeniedAudit(tx, actor, "orca_bridge", nodeId, "越权操作被拦截：移除节点记录提交前账号已停用（remove_revoked_node）");
+      throw error;
+    }
+    await authorizeRevokedNodeRemoval(tx, fresh, nodeId);
+    const locked = await tx.orcaBridgeNode.updateMany({ where: { id: nodeId, enabled: false, createdById: fresh.id }, data: { enabled: false } });
     if (locked.count === 0) {
-      const existing = await tx.orcaBridgeNode.findUnique({ where: { id: nodeId } });
-      if (!existing) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
+      const existing = await tx.orcaBridgeNode.findUnique({ where: { id: nodeId }, select: { createdById: true } });
+      if (!existing || existing.createdById !== fresh.id) throw new OrcaPluginError(404, "not_found", "节点不存在");
       throw new OrcaPluginError(409, "node_enabled", "请先撤销该节点接入后再移除记录");
     }
     const node = await tx.orcaBridgeNode.findUnique({ where: { id: nodeId } });
-    if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
+    if (!node) throw new OrcaPluginError(404, "not_found", "节点不存在");
 
     const refs = await collectRevokedNodeRemovalRefs(tx, nodeId);
     const blockers = await collectRevokedNodeBlockers(tx, nodeId);
@@ -496,7 +524,7 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
 
     const deleted = await tx.$executeRaw`
       DELETE FROM "OrcaBridgeNode"
-      WHERE "id" = ${nodeId} AND "enabled" = 0
+      WHERE "id" = ${nodeId} AND "enabled" = 0 AND "createdById" = ${fresh.id}
         AND NOT EXISTS (SELECT 1 FROM "OrcaCommand" c WHERE c."nodeId" = ${nodeId} AND c."status" IN ('QUEUED', 'CLAIMED', 'RUNNING'))
         AND NOT EXISTS (SELECT 1 FROM "OrcaTaskLink" l WHERE l."commandId" IN (SELECT "id" FROM "OrcaCommand" WHERE "nodeId" = ${nodeId}))
         AND NOT EXISTS (
@@ -547,9 +575,9 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
     for (const ids of chunkList(refs.synthInstanceIds, REMOVAL_CHUNK_SIZE)) {
       await tx.orcaInstance.deleteMany({ where: { id: { in: ids } } });
     }
-    await tx.orcaInstance.updateMany({ where: { nodeId }, data: { nodeId: null } });
+    await tx.orcaInstance.updateMany({ where: { nodeId }, data: { nodeId: null, authority: "removed" } });
     for (const ids of chunkList(refs.hostIds, REMOVAL_CHUNK_SIZE)) {
-      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: ids } }, data: { legacyHostId: null } });
+      await tx.orcaInstance.updateMany({ where: { legacyHostId: { in: ids } }, data: { legacyHostId: null, authority: "removed" } });
     }
     for (const ids of chunkList(refs.repoIds, REMOVAL_CHUNK_SIZE)) {
       await tx.orcaHostSetup.updateMany({ where: { legacyRepoId: { in: ids } }, data: { legacyRepoId: null } });
@@ -563,16 +591,17 @@ export async function removeRevokedBridgeNode(client: DbClient, actor: OrcaActor
       entityId: nodeId,
       action: "remove",
       detail: `移除已撤销节点「${node.name}」记录（清理主机 ${refs.counts.hosts}、仓库 ${refs.counts.repos}、Bot ${refs.counts.bots}、会话 ${refs.counts.sessions}、指令 ${refs.counts.commands}）`,
-      userId: actor.id,
+      userId: fresh.id,
     });
     return { nodeId, nodeName: node.name };
+  });
   });
 }
 
 /** 彻底删除节点及其同步的主机/仓库/Bot/会话 */
 export async function deleteBridgeNode(client: DbClient, actor: OrcaActor, nodeId: string): Promise<void> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `delete_node:${nodeId}`);
+  await assertOwnsNode(client, actor, nodeId, "delete_node");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
   await client.orcaBridgeNode.delete({ where: { id: nodeId } });
@@ -593,7 +622,7 @@ export async function setBridgeNodeWakeWebhook(
   input: { wakeWebhookUrl?: string; clear?: boolean },
 ): Promise<{ hasWakeWebhook: boolean; wakeWebhookMasked: string | null }> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, actor, `set_node_webhook:${nodeId}`);
+  await assertOwnsNode(client, actor, nodeId, "set_node_webhook");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
 
@@ -783,6 +812,9 @@ const botInputSchema = z.object({
   orcaBotId: z.string().min(1).max(200),
   name: z.string().min(1).max(120),
   agent: z.string().max(60).nullish(),
+  // 键存在才写入（undefined = 保留；null = 清除）；不安全的 id 一律按 null 入库
+  model: z.string().max(160).nullish(),
+  effort: z.string().max(40).nullish(),
   specialty: z.string().max(1000).nullish(),
   paused: z.boolean().optional().default(false),
   chatCount: z.number().int().min(0).max(100_000).optional().default(0),
@@ -916,7 +948,8 @@ export async function ingestLegacyHost(
   const hostKey = `${node.id}:${h.orcaHostId}`;
   // agents 为 undefined 表示本层未上报（v3 activity/heartbeat），绝不覆盖既有基座清单；数组（含空）为权威快照。
   const agentsProvided = h.agents !== undefined;
-  const agentsSummary = (h.agents ?? []).map((a) => ({
+  const safeAgents = sanitizeIngestAgentCatalog(h.agents ?? []);
+  const agentsSummary = safeAgents.map((a) => ({
     id: a.id,
     name: a.name ?? null,
     isDefault: a.isDefault === true,
@@ -952,7 +985,7 @@ export async function ingestLegacyHost(
   counters.hostsUpserted++;
 
   // 向后兼容：把基座与模型同步进 OA 现有的 OrcaCatalogSnapshot 表
-  if ((h.agents ?? []).length > 0) {
+  if (safeAgents.length > 0) {
     const candidate = {
       version: 1 as const,
       source: {
@@ -962,8 +995,8 @@ export async function ingestLegacyHost(
         generator: `oa-orca-bridge/${bridgeVersion ?? "1"}`,
       },
       generatedAt: now.toISOString(),
-      defaultAgent: (h.agents ?? []).find((a) => a.isDefault)?.id ?? null,
-      agents: (h.agents ?? [])
+      defaultAgent: safeAgents.find((a) => a.isDefault)?.id ?? null,
+      agents: safeAgents
         .filter((a) => /^[a-z0-9][a-z0-9._-]*$/.test(a.id.toLowerCase()))
         .map((a) => ({
           id: a.id.toLowerCase(),
@@ -976,7 +1009,7 @@ export async function ingestLegacyHost(
             .map((m) => ({
               id: m.id,
               label: m.label ?? m.id,
-              description: m.description ?? null,
+              description: null,
               isDefault: m.isDefault === true,
               efforts: (m.efforts ?? [])
                 .map((e) => (typeof e === "string" ? { value: e.toLowerCase(), label: e } : { value: e.value.toLowerCase(), label: e.label ?? e.value }))
@@ -1095,6 +1128,16 @@ export async function ingestLegacyHost(
         updatedAt: it.updatedAt ?? null,
       }));
 
+    // 更名留痕：脱敏出口靠它在 Bot 更名后仍能认出旧名（旧会话标题 / 旧动态里的名字）
+    const prevBot = await client.orcaBot.findUnique({ where: { botKey }, select: { id: true, name: true, modelSwitchCommandId: true } });
+    if (prevBot && prevBot.name !== b.name) {
+      await audit(client, { entityType: ORCA_BOT_RENAME_AUDIT, entityId: prevBot.id, action: "rename", detail: botRenameAuditDetail(prevBot.name, b.name) });
+    }
+    // model/effort 键存在才写入（undefined = 保留）；值不过安全校验一律按 null 入库。
+    // 切换挂起（modelSwitchCommandId 非空）期间 agent/model/effort 由回执独占，同步快照绝不覆盖。
+    const switchPending = !!prevBot?.modelSwitchCommandId;
+    const syncModel = b.model === undefined ? undefined : b.model !== null && isSafeBotModelId(b.model) ? b.model : null;
+    const syncEffort = b.effort === undefined ? undefined : b.effort !== null && isSafeBotModelEffort(b.effort) ? b.effort : null;
     const botRow = await client.orcaBot.upsert({
       where: { botKey },
       create: {
@@ -1103,6 +1146,8 @@ export async function ingestLegacyHost(
         orcaBotId: b.orcaBotId,
         name: b.name,
         agent: b.agent ?? null,
+        ...(syncModel !== undefined ? { model: syncModel } : {}),
+        ...(syncEffort !== undefined ? { effort: syncEffort } : {}),
         specialty: redactOptional(b.specialty),
         paused: b.paused,
         chatCount: b.chatCount,
@@ -1112,7 +1157,13 @@ export async function ingestLegacyHost(
       },
       update: {
         name: b.name,
-        agent: b.agent ?? null,
+        ...(switchPending
+          ? {}
+          : {
+              agent: b.agent ?? null,
+              ...(syncModel !== undefined ? { model: syncModel } : {}),
+              ...(syncEffort !== undefined ? { effort: syncEffort } : {}),
+            }),
         specialty: redactOptional(b.specialty),
         paused: b.paused,
         chatCount: b.chatCount,
@@ -1120,6 +1171,7 @@ export async function ingestLegacyHost(
         lastSyncedAt: now,
       },
     });
+    await ensureOrcaBotVirtualUser(client, botRow);
     // v2 兼容扩展：若携带 version/links，则同步 native OrcaBotItem；普通 v2 快照不受影响。
     for (const it of b.activeItems ?? []) {
       if (it.version === undefined) continue;
@@ -1400,6 +1452,22 @@ export async function ingestBridgeSync(
   }
 
   await foldLegacyViews(client, { now });
+
+  // v5：新入库 / 历史遗留 Bot 回填 ownerUserId = 节点接入人（仅补缺，绝不覆盖既有归属）
+  {
+    const ownerRow = await client.orcaBridgeNode.findUnique({ where: { id: node.id }, select: { createdById: true } });
+    if (ownerRow?.createdById) {
+      await client.orcaBot.updateMany({
+        where: { ownerUserId: null, host: { nodeId: node.id } },
+        data: { ownerUserId: ownerRow.createdById },
+      });
+    }
+  }
+
+  {
+    const nodeBots = await client.orcaBot.findMany({ where: { host: { nodeId: node.id } }, select: { id: true, name: true, roleTag: true } });
+    for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
+  }
 
   // v2 兼容扩展：部分后期 v2 Bridge 已上报 worker 摘要；仅本机 local 视角参与合成，环境副本不重复计数。
   const localInstance = await client.orcaInstance.findUnique({ where: { nodeId: node.id } });

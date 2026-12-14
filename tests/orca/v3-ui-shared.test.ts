@@ -17,32 +17,28 @@ import {
 } from "@/lib/orca/v3/ui-shared";
 
 describe("orca v3/v4 ui-shared 纯 helper", () => {
-  it("N1：仅有 3 个页签；parseOrcaNav/buildOrcaHref 兼容 repos/runs/hosts/sessions 旧深链", () => {
+  it("N1：v5 仅 2 个页签；tab=bots/sessions 报重定向意图；repos/runs/hosts 旧深链兼容保留", () => {
     assert.deepEqual(
       ORCA_TABS.map((t) => t.key),
-      ["overview", "bots", "projects"],
+      ["overview", "projects"],
     );
 
+    // v5 Module 5：tab=bots / tab=sessions → legacyBotChat 重定向意图，参数保留供解析
     const nav = parseOrcaNav({ tab: "bots", bot: "b1", session: "s1", item: "uid x", q: "货运" });
-    assert.equal(nav.tab, "bots");
-    assert.equal(nav.bot, "b1");
-    assert.equal(nav.session, "s1");
-    const href = buildOrcaHref(nav);
-    assert.equal(href, `/orca?tab=bots&bot=b1&item=uid+x&session=s1&q=${encodeURIComponent("货运")}`);
-    const back = parseOrcaNav(new URLSearchParams(href.split("?")[1]));
-    assert.deepEqual(back, nav);
+    assert.equal(nav.tab, "overview");
+    assert.deepEqual(nav.legacyBotChat, { bot: "b1", session: "s1", item: "uid x" });
+    assert.deepEqual(parseOrcaNav({ tab: "sessions", session: "s1" }).legacyBotChat, { session: "s1" });
 
     assert.equal(parseOrcaNav({ tab: "nonsense" }).tab, "overview");
     assert.equal(parseOrcaNav({ tab: "repos" }).tab, "projects");
     assert.equal(parseOrcaNav({ tab: "runs" }).tab, "overview");
     assert.equal(parseOrcaNav({ tab: "hosts" }).tab, "overview");
-    assert.deepEqual(parseOrcaNav({ tab: "sessions", session: "s1" }), { tab: "bots", session: "s1" });
     assert.equal(parseOrcaNav({}).tab, "overview");
 
     // 不属于该 tab 的对象参数被丢弃
     assert.equal(buildOrcaHref({ tab: "projects", project: "p1", bot: "b1", item: "i1" }), "/orca?tab=projects&project=p1");
-    assert.equal(buildOrcaHref({ tab: "bots", session: "s1", bot: "b1", project: "p1" }), "/orca?tab=bots&bot=b1&session=s1");
     assert.equal(buildOrcaHref({ tab: "overview", project: "p1" }), "/orca?tab=overview");
+    assert.equal(buildOrcaHref({ tab: "overview", session: "s1" }), "/orca?tab=overview&session=s1");
   });
 
   it("projectMatchesFilter：别名/远端标签大小写不敏感命中；category/bound/agent 过滤", () => {

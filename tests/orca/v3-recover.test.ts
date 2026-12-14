@@ -43,7 +43,7 @@ async function bootFresh() {
   const role = await db.role.create({ data: { key: `v3rec-${suffix}`, name: "v3rec", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
   const adminDb = await db.user.create({ data: { email: `v3rec-admin-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
   const memberDb = await db.user.create({ data: { email: `v3rec-member-${suffix}@oa.test`, name: "member", passwordHash: "h", roleId: role.id } });
-  const node = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-rec-${suffix}`, tokenPrefix: `oa_orca_winrec_${suffix}`, platform: "win32", lastSyncedAt: new Date() } });
+  const node = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-rec-${suffix}`, tokenPrefix: `oa_orca_winrec_${suffix}`, platform: "win32", lastSyncedAt: new Date(), createdById: adminDb.id } });
   const payloads = buildV3Payloads();
   await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
   const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null } } });

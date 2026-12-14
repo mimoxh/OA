@@ -37,6 +37,7 @@ export function TaskList({
   types,
   milestones = [],
   canEdit,
+  canAssign = true,
   meId,
 }: {
   projectId: string;
@@ -47,6 +48,8 @@ export function TaskList({
   types: TaskTypeOption[];
   milestones?: { id: string; name: string }[];
   canEdit: boolean;
+  /** 负责人指派权（项目任务仅项目管理者） */
+  canAssign?: boolean;
   meId?: string;
 }) {
   const openTask = useOpenTask();
@@ -68,6 +71,7 @@ export function TaskList({
 
   const menu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId,
     members,
     types,
@@ -150,15 +154,17 @@ export function TaskList({
           <InlineSelect readOnly={ro} value={t.priority} options={priorityOptions} onSave={(v) => save(t.id, { priority: v as "LOW" })} />
         </TD>
         <TD>
-          <InlineSelect
-            readOnly={ro}
-            allowEmpty
-            emptyLabel="取消指派"
-            placeholder="未指派"
-            value={t.assigneeId}
-            options={memberOptions}
-            onSave={(v) => save(t.id, { assigneeId: v || null })}
-          />
+          <span title={canAssign ? undefined : "仅项目管理者可安排负责人"} className="block min-w-0">
+            <InlineSelect
+              readOnly={ro || !canAssign}
+              allowEmpty
+              emptyLabel="取消指派"
+              placeholder="未指派"
+              value={t.assigneeId}
+              options={memberOptions}
+              onSave={(v) => save(t.id, { assigneeId: v || null })}
+            />
+          </span>
         </TD>
         <TD>
           <InlineDate

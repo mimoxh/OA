@@ -40,6 +40,50 @@ function sortUnique(values: Iterable<string>): string[] {
   return [...new Set(values)].sort();
 }
 
+export type ProjectMemberFacts = {
+  ref: string;
+  displayName: string;
+  lastActivityAt?: number | null;
+  remoteKeys: readonly string[];
+  primaryKey: string | null;
+};
+
+/**
+ * 一组成员检出的对外身份：主远端按多数票，自动名取最近活跃成员，别名 = 成员名 + 远端仓库简称。
+ * 归并持久化与视图层「按可见有效检出实时重算」共用同一规则；成员为空且无手工名时名称回落到 fallbackName。
+ */
+export function describeProjectMembers(
+  membersInput: readonly ProjectMemberFacts[],
+  customName: string | null,
+  fallbackName: string,
+): { displayName: string; aliases: string[]; remoteKeys: string[]; primaryRemoteKey: string | null } {
+  const members = [...membersInput].sort((a, b) => a.ref.localeCompare(b.ref));
+  const counts = new Map<string, number>();
+  for (const m of members) {
+    if (m.primaryKey) counts.set(m.primaryKey, (counts.get(m.primaryKey) ?? 0) + 1);
+  }
+  const primaryRemoteKey = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+  const chosen = [...members].sort(
+    (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.ref.localeCompare(b.ref),
+  )[0];
+  const displayName = customName ?? chosen?.displayName ?? fallbackName;
+
+  const remoteKeys = sortUnique(members.flatMap((m) => m.remoteKeys));
+  const aliasCandidates = [
+    ...members.map((m) => m.displayName),
+    ...remoteKeys.map((k) => k.split("/").pop() ?? k),
+  ].filter((x) => x.trim() && x.toLowerCase() !== displayName.toLowerCase());
+  const seen = new Set<string>();
+  const aliases: string[] = [];
+  for (const alias of aliasCandidates.sort()) {
+    const k = alias.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    aliases.push(alias);
+  }
+  return { displayName, aliases, remoteKeys, primaryRemoteKey };
+}
+
 /** 纯函数项目归并；输出排序稳定，同一输入任意键序都得到同一结果。 */
 export function reconcileOrcaProjects(input: {
   setups: SetupFacts[];
@@ -161,16 +205,6 @@ export function reconcileOrcaProjects(input: {
 
   const groups: ReconciledProjectGroup[] = [...buckets.values()].map((membersInput) => {
     const members = [...membersInput].sort((a, b) => a.ref.localeCompare(b.ref));
-    const counts = new Map<string, number>();
-    for (const m of members) {
-      if (m.primaryKey) counts.set(m.primaryKey, (counts.get(m.primaryKey) ?? 0) + 1);
-    }
-    const primary = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
-    const key = members.length === 1 && members[0].split ? members[0].singletonKey : (primary ?? members.map((m) => m.singletonKey).sort()[0]);
-    const chosen = [...members].sort(
-      (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.ref.localeCompare(b.ref),
-    )[0];
-
     let customName: string | null = null;
     let newestRename: { name: string | null; createdAt: number; order: number } | null = null;
     for (const m of members) {
@@ -180,21 +214,8 @@ export function reconcileOrcaProjects(input: {
       }
     }
     if (newestRename) customName = newestRename.name;
-    const displayName = customName ?? chosen.displayName;
-
-    const remoteKeys = sortUnique(members.flatMap((m) => m.remoteKeys));
-    const aliasCandidates = [
-      ...members.map((m) => m.displayName),
-      ...remoteKeys.map((k) => k.split("/").pop() ?? k),
-    ].filter((x) => x.trim() && x.toLowerCase() !== displayName.toLowerCase());
-    const seen = new Set<string>();
-    const aliases: string[] = [];
-    for (const alias of aliasCandidates.sort()) {
-      const k = alias.toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      aliases.push(alias);
-    }
+    const { displayName, aliases, remoteKeys, primaryRemoteKey: primary } = describeProjectMembers(members, customName, "");
+    const key = members.length === 1 && members[0].split ? members[0].singletonKey : (primary ?? members.map((m) => m.singletonKey).sort()[0]);
 
     const installationIds = sortUnique(members.map((m) => m.installationId));
     const onlyFolders = members.every((m) => m.kind === "folder");

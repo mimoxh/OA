@@ -44,6 +44,7 @@ import {
 import { convertSessionToTask } from "@/lib/orca/session-chat";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { OrcaPluginError } from "@/lib/orca/guard";
+import { grantOrcaBot } from "@/lib/orca/ownership";
 import { assertSafeGitBranchName, sanitizeOrcaText, stripHostPaths } from "@/lib/orca/redact";
 import { assertRolesGrantable } from "@/lib/auth/admin-guard";
 import { NON_ASSIGNABLE_ROLE_KEYS } from "@/lib/ai/admin";
@@ -98,7 +99,6 @@ let primaryBotId = "";
 let frontendBotId = "";
 let boundProjectId = "";
 let unboundProjectId = "";
-let privateSessionId = "";
 let sharedSessionId = "";
 
 before(async () => {
@@ -235,7 +235,6 @@ before(async () => {
   repoId = (await db.orcaRepo.findFirstOrThrow({ where: { hostId, orcaRepoId: "rt-repo" } })).id;
   primaryBotId = (await db.orcaBot.findFirstOrThrow({ where: { hostId, orcaBotId: "rt-bot-mimo" } })).id;
   frontendBotId = (await db.orcaBot.findFirstOrThrow({ where: { hostId, orcaBotId: "rt-bot-fe" } })).id;
-  privateSessionId = (await db.orcaSession.findFirstOrThrow({ where: { hostId, orcaSessionId: "rt-sess-private" } })).id;
   sharedSessionId = (await db.orcaSession.findFirstOrThrow({ where: { hostId, orcaSessionId: "rt-sess-shared" } })).id;
 
   const synced = await syncRepoToNewProject(db, adminUser, {
@@ -249,7 +248,7 @@ before(async () => {
   boundProjectId = synced.project.id;
   await db.projectMember.createMany({
     data: [
-      { projectId: boundProjectId, userId: reporterUser.id, role: "MEMBER" },
+      { projectId: boundProjectId, userId: reporterUser.id, role: "owner" },
       { projectId: boundProjectId, userId: peerMemberUser.id, role: "MEMBER" },
       { projectId: boundProjectId, userId: noOrcaViewUser.id, role: "MEMBER" },
     ],
@@ -260,6 +259,12 @@ before(async () => {
     primaryBotId,
   });
   await setSessionSharedProject(db, adminUser, sharedSessionId, boundProjectId);
+
+  // Round 2 起项目挂载不再授予 Bot 使用权；本文件验证项目/任务 ACL，显式授权项目成员使用 mounted Bots
+  for (const botId of [primaryBotId, frontendBotId]) {
+    await grantOrcaBot(db, adminUser, botId, reporterUser.id);
+    await grantOrcaBot(db, adminUser, botId, peerMemberUser.id);
+  }
 
   const unbound = await db.project.create({
     data: {
@@ -613,6 +618,21 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
       phaseStatus: "PLANNING",
       remoteWorktreeRef: "rt-repo::/Users/alice/private-corp/wt-secret",
     });
+    const claimedPayloadJson = (await db.orcaCommand.findUniqueOrThrow({ where: { id: cmd.id }, select: { payloadJson: true } })).payloadJson;
+    // R24 写白名单：规划指令的进度回执不再写 remoteWorktreeRef，改由开发指令回执落库后再断言脱敏句柄
+    const directProgressCmd = await db.orcaCommand.create({
+      data: {
+        nodeId: bridgeNodeId,
+        hostId,
+        projectId: boundProjectId,
+        taskId: t.id,
+        commandType: "task.direct_develop",
+        payloadJson: claimedPayloadJson,
+        status: "CLAIMED",
+        claimLeaseUntil: new Date(Date.now() + 60_000),
+      },
+    });
+    await reportBridgeCommandProgress(db, node, directProgressCmd.id, { remoteWorktreeRef: "rt-repo::/Users/alice/private-corp/wt-secret" });
 
     await completeBridgeCommand(db, node, cmd.id, {
       refinedSpecMarkdown: "修改 /home/bob/secret-repo/app.ts 并参考 /docs/doc-456",
@@ -853,6 +873,18 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
   });
 
   it("【Major 7】sourceSessionId IDOR 阻断：普通成员严禁挂载未共享私密会话，且读取任务研发态不泄露私密会话标题", async () => {
+    // R15 后 Bot 会话只跟随 Bot 访问权；本用例继续使用无 Bot 的主机私密会话验证 sourceSessionId IDOR
+    const hostOnlyPrivateSession = await db.orcaSession.create({
+      data: {
+        sessionKey: `m7-host-only-${Date.now()}`,
+        orcaSessionId: `m7-host-only-orca-${Date.now()}`,
+        sessionKind: "workspace_agent",
+        hostId,
+        title: "绝密战略并购会话-禁止泄露给普通成员",
+        state: "waiting",
+      },
+    });
+    const m7PrivateSessionId = hostOnlyPrivateSession.id;
     const t1 = await pmsService.createTask(db, reporterUser, boundProjectId, { title: "M7 非法挂载私密会话" });
     await assert.rejects(
       () =>
@@ -860,10 +892,10 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
           taskId: t1.id,
           targetRepoId: repoId,
           assignedBotId: primaryBotId,
-          sourceSessionId: privateSessionId,
+          sourceSessionId: m7PrivateSessionId,
           startNow: false,
         }),
-      (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "forbidden",
+      (e: unknown) => e instanceof OrcaPluginError && e.status === 404 && e.code === "not_found",
     );
 
     // 管理员可以将私密会话关联到自己派发的任务，但普通项目成员读取该任务研发态时必须隐藏 sourceSessionId 与 sourceSessionTitle
@@ -872,7 +904,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
       taskId: t2.id,
       targetRepoId: repoId,
       assignedBotId: primaryBotId,
-      sourceSessionId: privateSessionId,
+      sourceSessionId: m7PrivateSessionId,
       startNow: false,
     });
 
@@ -882,7 +914,7 @@ describe("红队 QA 14 项问题回归单测（4 Blocker + 5 Major + 5 Minor）"
     assert.equal(viewAsMember.sourceSessionTitle, null, "普通成员不可见未共享的私密会话标题");
 
     const viewAsAdmin = await getTaskOrcaRun(db, adminUser, t2.id);
-    assert.equal(viewAsAdmin?.sourceSessionId, privateSessionId);
+    assert.equal(viewAsAdmin?.sourceSessionId, m7PrivateSessionId);
     assert.match(String(viewAsAdmin?.sourceSessionTitle), /绝密战略并购会话/);
   });
 

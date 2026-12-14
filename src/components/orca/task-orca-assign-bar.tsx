@@ -13,6 +13,8 @@ import {
   type OrcaExecutionMode,
   type ProjectOrcaDispatchOptionsDTO,
 } from "@/lib/orca/types";
+import { removeRevokedBotFromDispatchOptions, resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
+import { subscribeRealtime } from "@/components/realtime/provider";
 import {
   defaultOrcaDraftConfig,
   orcaDraftChosenHost,
@@ -25,6 +27,33 @@ import {
 import { Field, Input, Select } from "@/components/ui/input";
 
 export { defaultOrcaDraftConfig, type OrcaDraftDispatchConfig };
+
+/**
+ * 派单候选随撤权实时收敛：收到本人的 `orca.bot.revoked` 后立即从内存候选摘掉该 Bot，
+ * 并静默重拉一次 dispatch-options（无需刷新页面）。上游 options 引用变化时自动回到上游值。
+ */
+export function useLiveOrcaDispatchOptions(options: ProjectOrcaDispatchOptionsDTO | null): ProjectOrcaDispatchOptionsDTO | null {
+  const [live, setLive] = useState<{ source: ProjectOrcaDispatchOptionsDTO; data: ProjectOrcaDispatchOptionsDTO | null } | null>(null);
+
+  useEffect(() => {
+    if (!options) return;
+    return subscribeRealtime((ev) => {
+      if (ev.type !== "orca.bot.revoked" || typeof ev.botId !== "string") return;
+      const botId = ev.botId;
+      setLive((prev) => ({ source: options, data: removeRevokedBotFromDispatchOptions(prev && prev.source === options ? prev.data : options, botId) }));
+      fetch(`/api/orca/projects/${encodeURIComponent(options.projectId)}/dispatch-options`, { cache: "no-store" })
+        .then(async (r) => (r.ok ? ((await r.json()) as ProjectOrcaDispatchOptionsDTO) : null))
+        .then((d) => {
+          if (d) setLive({ source: options, data: removeRevokedBotFromDispatchOptions(d, botId) });
+        })
+        .catch(() => {
+          // 重拉失败时保留已摘除被撤权 Bot 的内存候选
+        });
+    });
+  }, [options]);
+
+  return live && live.source === options ? live.data : options;
+}
 
 export function useProjectOrcaDispatchOptions(
   projectId: string | null,
@@ -57,9 +86,9 @@ export function useProjectOrcaDispatchOptions(
     return () => ctrl.abort();
   }, [enabled, projectId, initialOptions]);
 
-  if (!enabled || !projectId) return null;
-  if (initialOptions && initialOptions.projectId === projectId) return initialOptions;
-  return loaded.projectId === projectId ? loaded.data : null;
+  const base =
+    !enabled || !projectId ? null : initialOptions && initialOptions.projectId === projectId ? initialOptions : loaded.projectId === projectId ? loaded.data : null;
+  return useLiveOrcaDispatchOptions(base);
 }
 
 export function findOrcaBotByVirtualUserId(options: ProjectOrcaDispatchOptionsDTO | null, assigneeId: string | null) {
@@ -70,7 +99,7 @@ export function findOrcaBotByVirtualUserId(options: ProjectOrcaDispatchOptionsDT
 export function TaskOrcaConfigBar({
   options,
   assigneeId,
-  value,
+  value: draftValue,
   onChange,
   disabled,
 }: {
@@ -81,6 +110,8 @@ export function TaskOrcaConfigBar({
   disabled?: boolean;
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // 主责 Bot 不在可用候选里（被撤权 / 卸载）时，BOT_LED 一律按 WORKER_DIRECT 展示与回写
+  const value = { ...draftValue, workMode: resolveDispatchWorkMode(options, draftValue.workMode) };
 
   if (!options || !options.enabled || !options.bound || !options.canDispatch) return null;
   const bot = findOrcaBotByVirtualUserId(options, assigneeId);
@@ -304,11 +335,12 @@ export function TaskOrcaQuickBotPicker({
     return (
       <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3" data-orca-standalone-hint>
         <Info className="size-3 shrink-0" />
-        <span>如需指派给 Orca 专职研发团队，请先在上方归入已绑定 Orca 的开发项目。</span>
+        <span>如需指派给 Orca 专职研发团队，请先在上方归入已挂载 Orca Bot 的项目。</span>
       </div>
     );
   }
-  if (!options || !options.enabled || !options.bound || !options.canDispatch || options.bots.length === 0) return null;
+  // 未绑定仓库的项目同样列出 Bot（v5 #8：Bot 以任务评论交付）；仓库 / 分支配置条仍只在已绑定项目出现
+  if (!options || !options.enabled || !options.canDispatch || options.bots.length === 0) return null;
 
   return (
     <div className="space-y-1.5" data-orca-bot-quick-picker>

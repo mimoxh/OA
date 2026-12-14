@@ -14,13 +14,13 @@ async function boot() {
   const suffix = Math.random().toString(36).slice(2, 8);
   const role = await db.role.create({ data: { key: `v3-dual-${suffix}`, name: "admin", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
   const user = await db.user.create({ data: { email: `v3-dual-${suffix}@oa.test`, name: "admin", passwordHash: "h", roleId: role.id } });
-  const windows = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-d-${suffix}`, tokenPrefix: `oa_orca_wind_${suffix}`, platform: "win32" } });
+  const windows = await db.orcaBridgeNode.create({ data: { name: "MimoDesktop", tokenHash: `hash-win-d-${suffix}`, tokenPrefix: `oa_orca_wind_${suffix}`, platform: "win32", createdById: user.id } });
   const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date());
-  const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null }, instance: { name: "MimoDesktop" } }, include: { instance: true } });
+  const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null }, instance: { installationId: `desktop-install-${suffix}` } }, include: { instance: true } });
   await db.orcaHostSetup.update({ where: { id: setup.id }, data: { remotesJson: JSON.stringify([{ name: "fork", url: "https://github.com/me/repo.git" }, { name: "upstream", url: "https://github.com/org/repo.git" }]), forkOfKey: "github:org/repo", pushRemoteName: "fork", dirExists: true } });
   await db.orcaInstance.update({ where: { id: setup.instanceId }, data: { lastHeartbeatAt: new Date() } });
-  const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
+  const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo", instanceId: setup.instanceId } });
   await db.orcaBot.update({ where: { id: bot.id }, data: { roleTag: "coordinator" } });
   const project = await db.project.create({ data: { code: `DM${suffix}`.slice(0,20), name: "dual", ownerId: user.id, members: { create: [{ userId: user.id, role: "ADMIN" }] } } });
   const binding = await db.projectOrcaBinding.create({ data: { projectId: project.id, repoId: setup.legacyRepoId!, isPrimary: true, orcaProjectRefId: setup.projectId, defaultHostSetupId: setup.id, hostPolicy: "AUTO", defaultWorkMode: "WORKER_DIRECT", leadBotId: bot.id } });

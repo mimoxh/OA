@@ -11,7 +11,8 @@ import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 export type TaskStatusKey = "TODO" | "IN_PROGRESS" | "REVIEW" | "DONE";
 export type TaskPriorityKey = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
 
-type Person = { name: string; avatarColor: string };
+/** aiAssisted：他人私有 Orca Bot 投影成的引入人（v5 #6），界面带「由 AI 协助」标记 */
+type Person = { name: string; avatarColor: string; id?: string; aiAssisted?: boolean };
 
 export type DrawerTask = {
   id: string;
@@ -26,6 +27,10 @@ export type DrawerTask = {
   status: TaskStatusKey;
   priority: TaskPriorityKey;
   assigneeId: string | null;
+  /** 负责人（他人私有 Bot 投影为引入人时 aiAssisted = true） */
+  assignee: { id: string; name: string; aiAssisted: boolean } | null;
+  /** 负责人 / 协作人里由私有 Bot 投影成引入人的人员 id（界面带「由 AI 协助」标记） */
+  aiAssistedIds: string[];
   reporterId: string;
   reporter: Person;
   collaboratorIds: string[];
@@ -69,6 +74,10 @@ export type TaskDetailData = {
   canEdit: boolean;
   /** 可删除他人的评论 / 工时（项目负责人或管理员；独立任务为创建人） */
   canManage: boolean;
+  /** 可安排 / 变更负责人（项目任务仅项目管理者；独立任务按既有参与人规则） */
+  canAssign: boolean;
+  /** 可管理协作人（项目任务为负责人或项目管理者；独立任务按既有规则） */
+  canManageCollaborators: boolean;
   canDelete: boolean;
   /** 来源对话（按当前查看者解析） */
   source: TaskSourceInfo;

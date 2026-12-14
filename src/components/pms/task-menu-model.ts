@@ -42,6 +42,8 @@ export type TaskMenuMilestone = {
 
 export type TaskMenuOptions = {
   canEdit: boolean;
+  /** 可安排负责人（项目任务仅项目管理者；缺省 true 保持既有行为，服务端仍会拦截越权） */
+  canAssign?: boolean;
   meId?: string;
   members?: TaskMenuMember[];
   types?: TaskMenuType[];
@@ -258,7 +260,10 @@ export function buildTaskMenuItems(
         label: "负责人",
         icon: icons.assignee,
         sheetVisible: false,
-        children: assigneeChildren,
+        disabled: options.canAssign === false,
+        children: options.canAssign === false
+          ? [{ kind: "label", key: "assignee-denied-hint", label: "仅项目管理者可安排负责人" }]
+          : assigneeChildren,
       });
     }
 

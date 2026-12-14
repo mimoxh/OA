@@ -1,11 +1,15 @@
 import type { DbClient } from "@/lib/db";
-import { assertOrcaPluginEnabled, assertOrcaMemberView, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
+import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleOaProject, canSeeOaProject, cleanRequired, RESTRICTED_OA_PROJECT, cleanText, resolveV3Access, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
 import { mmddHm } from "@/lib/orca/v3/view-helpers";
-import { mapSessionSummary } from "@/lib/orca/service";
+import { hideSessionHostForNonOwner, mapSessionSummary } from "@/lib/orca/service";
 import { taskCode } from "@/lib/pms/task-project";
-import { hasOrcaAdmin } from "@/lib/orca/guard";
 import { WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
+import { HIDDEN_ORCA_BOT_NAME, loadBotNameHistory, redactBotIdentityDeep, redactBotIdentityText, type HiddenBotIdentity } from "@/lib/orca/bot-identity";
+import { ownsSessionRow, privateSessionOr } from "@/lib/orca/ownership";
+import { loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
+import { opaqueGroupKey } from "@/lib/orca/v3/session-derive";
+import { loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 
 export type V3SessionListInput = {
   q?: string; cursor?: string; limit?: number; offset?: number;
@@ -18,52 +22,47 @@ function rowText(r: { title: string; lastAsked: string | null; lastSaid: string 
 
 export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V3SessionListInput) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaMemberView(client, user, "v3_sessions");
   const access = await resolveV3Access(client, user);
-  const admin = hasOrcaAdmin(user);
-  if (!admin) {
-    // 越权筛选一律先审计再 403：绝不静默回退成「其他有权项目」的会话列表。
-    if (input.scope === "private") {
-      await recordOrcaDeniedAudit(client, user, "orca_session", "v3_sessions:scope=private", "越权访问被拦截：非 orca:admin 请求未共享的私有 Orca 会话（scope=private）");
-      throw new OrcaPluginError(403, "forbidden", "仅 Orca 管理员可查看未共享的私有会话");
-    }
-    if (input.projectId && access.projectIds?.has(input.projectId) !== true) {
-      await recordOrcaDeniedAudit(client, user, "orca_session", `v3_sessions:project=${input.projectId.slice(0, 80)}`, `越权访问被拦截：非 orca:admin 按无权项目筛选 Orca 会话（projectId: ${input.projectId.slice(0, 80)}）`);
-      throw new OrcaPluginError(403, "forbidden", "无权查看该项目的 Orca 会话");
-    }
+  if (input.projectId && !access.projectIds.has(input.projectId)) {
+    await recordOrcaDeniedAudit(client, user, "orca_session", `v3_sessions:project=${input.projectId.slice(0, 80)}`, `越权访问被拦截：按无权项目筛选 Orca 会话（projectId: ${input.projectId.slice(0, 80)}）`);
+    throw new OrcaPluginError(403, "forbidden", "无权查看该项目的 Orca 会话");
   }
+  // 按无权 Bot 筛选与按未知 Bot 筛选不可区分：一律空列表
+  if (input.botId && !access.scope.botIds.has(input.botId)) return { items: [], total: 0, nextCursor: null };
   const limit = Math.max(1, Math.min(100, input.limit ?? 40));
   const offset = Math.max(0, input.offset ?? 0);
   const q = input.q?.trim().slice(0, 120) || "";
   const clauses: Record<string, unknown>[] = [];
-  if (!admin) {
-    const ids = [...(access.projectIds ?? [])];
-    if (!ids.length) return { items: [], total: 0, nextCursor: null };
-    clauses.push({ sharedProjectId: input.projectId ?? { in: ids } });
-  } else {
-    if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
-    if (input.scope === "private") clauses.push({ sharedProjectId: null });
-    if (input.projectId) clauses.push({ sharedProjectId: input.projectId });
-    if (input.orcaProjectId) {
-      const [setupRows, bindingRows] = await Promise.all([
-        client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectId, removedAt: null }, select: { id: true } }),
-        client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: input.orcaProjectId }, select: { projectId: true } }),
-      ]);
-      const setupIds = setupRows.map((s) => s.id);
-      const visibleBoundOaIds = bindingRows
-        .map((b) => b.projectId)
-        .filter((pid) => canSeeOaProject(access, pid));
-      clauses.push({
-        OR: [
-          { orcaProjectRefId: input.orcaProjectId },
-          ...(setupIds.length ? [{ hostSetupId: { in: setupIds } }] : []),
-          ...(visibleBoundOaIds.length ? [{ sharedProjectId: { in: visibleBoundOaIds } }] : []),
-        ],
-      });
-    }
+  // 可见性 = 自有主机 ∪ 可用 Bot ∪ 成员规则共享项目（结构化并集，无任何全量回退）
+  const visibilityOr: Record<string, unknown>[] = privateSessionOr(access.scope) as Record<string, unknown>[];
+  if (access.projectIds.size) visibilityOr.push({ sharedProjectId: { in: [...access.projectIds] } });
+  if (!visibilityOr.length) return { items: [], total: 0, nextCursor: null };
+  clauses.push({ OR: visibilityOr });
+  if (input.scope === "shared") clauses.push({ sharedProjectId: { not: null } });
+  if (input.scope === "private") clauses.push({ sharedProjectId: null });
+  if (input.projectId) clauses.push({ sharedProjectId: input.projectId });
+  if (input.orcaProjectId) {
+    // 逻辑项目筛选：仅当该项目对当前用户可见（自有或成员规则）时才生效，setup 只取自有实例上的
+    const orcaVisible = access.ownedOrcaProjectIds.has(input.orcaProjectId) || access.orcaProjectIds.has(input.orcaProjectId);
+    if (!orcaVisible) return { items: [], total: 0, nextCursor: null };
+    const [setupRows, bindingRows] = await Promise.all([
+      client.orcaHostSetup.findMany({ where: { projectId: input.orcaProjectId, removedAt: null, instanceId: { in: [...access.scope.ownedInstanceIds] } }, select: { id: true } }),
+      client.projectOrcaBinding.findMany({ where: { orcaProjectRefId: input.orcaProjectId }, select: { projectId: true } }),
+    ]);
+    const setupIds = setupRows.map((s) => s.id);
+    const visibleBoundOaIds = bindingRows
+      .map((b) => b.projectId)
+      .filter((pid) => access.projectIds.has(pid) && canSeeOaProject(access, pid));
+    const orcaClause: Record<string, unknown>[] = [];
+    if (access.ownedOrcaProjectIds.has(input.orcaProjectId)) orcaClause.push({ orcaProjectRefId: input.orcaProjectId });
+    if (setupIds.length) orcaClause.push({ hostSetupId: { in: setupIds } });
+    if (visibleBoundOaIds.length) orcaClause.push({ sharedProjectId: { in: visibleBoundOaIds } });
+    if (orcaClause.length) clauses.push({ OR: orcaClause });
   }
   if (input.botId) clauses.push({ botId: input.botId });
   if (input.repoId) clauses.push({ repoId: input.repoId });
+  // 按他人主机 / 实例过滤视同无结果，不构成存在性探针
+  if ((input.hostId && !access.scope.ownedHostIds.has(input.hostId)) || (input.instanceId && !access.scope.ownedInstanceIds.has(input.instanceId))) return { items: [], total: 0, nextCursor: null };
   if (input.hostId) clauses.push({ hostId: input.hostId });
   if (input.instanceId) clauses.push({ instanceId: input.instanceId });
   if (input.kind && ["bot_chat","workspace_agent","worker_dispatch","terminal"].includes(input.kind)) clauses.push({ sessionKind: input.kind });
@@ -78,7 +77,17 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     orderBy: [{ lastActivityAt: "desc" }, { id: "asc" }],
     take: 2000,
   });
-  const filteredRows = q ? rows.filter((r) => rowText(r, r.entries).title.includes(q) || (r.lastAsked ?? "").includes(q) || (r.lastSaid ?? "").includes(q) || r.entries.some((e) => e.content.includes(q))) : rows;
+  // 共享会话所属的无权 Bot：当前名称 + 更名留痕里的历史名称。关键字按脱敏后的文本匹配——拿私有 Bot 的新旧名都搜不到它的会话
+  const botNameHistory = await loadBotNameHistory(client, rows.filter((s) => !!s.botId && !access.scope.botIds.has(s.botId)).map((s) => s.botId));
+  const hiddenBotsOf = (s: { botId: string | null; bot: { name: string } | null }): HiddenBotIdentity[] =>
+    s.botId && !access.scope.botIds.has(s.botId) ? [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: botNameHistory.get(s.botId) ?? [] }] : [];
+  const filteredRows = q
+    ? rows.filter((r) => {
+        const hiddenBots = hiddenBotsOf(r);
+        const shown = (v: string | null | undefined) => (hiddenBots.length ? redactBotIdentityText(v ?? "", hiddenBots, { strict: true }) : v ?? "");
+        return shown(rowText(r, r.entries).title).includes(q) || shown(r.lastAsked).includes(q) || shown(r.lastSaid).includes(q) || r.entries.some((e) => shown(e.content).includes(q));
+      })
+    : rows;
 
   // 先按 orcaSessionId 去重，再分页； owning instance 行优先。
   const unique = new Map<string, typeof filteredRows[number]>();
@@ -102,11 +111,18 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const page = deduped.slice(offset, offset + limit);
 
   const setupIds = page.map((r)=>r.hostSetupId).filter((x): x is string =>!!x);
-  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { project: { select: { customName: true, displayName: true } }, instance: { select: { name: true } } } });
+  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { instance: { select: { name: true } } } });
   const setupById = new Map(setups.map((s)=>[s.id,s]));
+  // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
+  const projectIdentities = await loadVisibleProjectIdentities(client, setups.map((s) => s.projectId), access.scope.ownedInstanceIds);
+  // 群会话来源实例已失效（节点删除）或不属于查看者时，groupKey 换成不透明短哈希；按库里的完整分组判定（与搜索词 / 分页 / 去重无关），
+  // 同一分组在任何筛选条件下得到的都是同一个键
+  const opaqueGroupKeys = await loadOpaqueGroupKeys(client, page.map((r) => r.groupKey), access.scope);
   const pageInstanceIds = [...new Set(page.map((r) => r.instanceId).filter((x): x is string => !!x))];
   const instanceRows = pageInstanceIds.length ? await client.orcaInstance.findMany({ where: { id: { in: pageInstanceIds } }, select: { id: true, name: true } }) : [];
-  const instanceNameById = new Map(instanceRows.map((i) => [i.id, i.name]));
+  // stale 实例（节点 / 主机已删除）的 id / 名称不进会话列表
+  const stalePageInstanceIds = await loadStaleInstanceIds(client, [...pageInstanceIds, ...setups.map((s) => s.instanceId)]);
+  const instanceNameById = new Map(instanceRows.filter((i) => !stalePageInstanceIds.has(i.id)).map((i) => [i.id, i.name]));
   const sessionIds = page.map((r)=>r.id);
   const dispatchIds = page.map((r)=>r.dispatchId).filter((x): x is string =>!!x);
   const linkedRuns = await client.taskOrcaRun.findMany({ where: { OR: [
@@ -126,6 +142,9 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   for (const r of page) titleCounts.set(r.title, (titleCounts.get(r.title) ?? 0) + 1);
 
   const items = page.map((s) => {
+    // 共享会话对项目成员可见，但其 Bot 仅对所有者 / 被授权人可见：无权者拿不到 Bot id、名称与工作项归属
+    const botHidden = !!s.botId && !access.scope.botIds.has(s.botId);
+    const hiddenBots = hiddenBotsOf(s);
     const sharedVisible = !s.sharedProjectId || canSeeOaProject(access, s.sharedProjectId);
     const base = mapSessionSummary(sharedVisible ? s : { ...s, sharedProject: s.sharedProject ? { name: RESTRICTED_OA_PROJECT.name, code: "" } : null });
     const setup = s.hostSetupId ? setupById.get(s.hostSetupId) : null;
@@ -136,32 +155,38 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
     const wtBranch = s.instanceId && s.worktreeKey ? branchByWt.get(`${s.instanceId}|${s.worktreeKey}`) ?? null : null;
     const needsFallbackTitle = !s.title.trim() || s.title === "未命名会话" || (titleCounts.get(s.title) ?? 0) > 1;
     const displayTitle = needsFallbackTitle
-      ? `${s.bot?.name ?? s.worktreeName ?? "会话"} · ${s.agent ?? "agent"} · ${mmddHm(s.lastActivityAt)}`
+      ? `${botHidden ? HIDDEN_ORCA_BOT_NAME : s.bot?.name ?? s.worktreeName ?? "会话"} · ${s.agent ?? "agent"} · ${mmddHm(s.lastActivityAt)}`
       : s.title;
     const item = s.dispatchId ? itemByDispatch.get(s.dispatchId) ?? null : null;
-    return stripJsonHostPaths({
+    return redactBotIdentityDeep(stripJsonHostPaths({
       ...base,
+      ...(botHidden ? { botId: null, botName: null } : {}),
       // 无权查看的私有 OA 项目：不带出真实 id / 名称 / 编码，只标记「已共享到受限项目」
       ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectCode: null, sharedProjectRestricted: true }),
       displayTitle: cleanRequired(displayTitle),
       typeKey,
       branch: s.branch ?? wtBranch,
-      item: item ? { botId: item.botId, uid: item.uid, number: item.number } : null,
+      item: item && access.scope.botIds.has(item.botId) ? { botId: item.botId, uid: item.uid, number: item.number } : null,
       workerDispatchId: s.dispatchId ?? null,
       messageCountText: s.isPartialTail ? `至少 ${s.messageCount} 条` : `${s.messageCount} 条`,
-      instanceId: s.instanceId ?? null,
-      instanceName: setup?.instance?.name ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
-      projectName: setup?.project ? cleanRequired(setup.project.customName || setup.project.displayName) : null,
+      instanceId: s.instanceId && !stalePageInstanceIds.has(s.instanceId) ? s.instanceId : null,
+      instanceName: setup?.instance?.name && !stalePageInstanceIds.has(setup.instanceId) ? cleanRequired(setup.instance.name) : s.instanceId && instanceNameById.get(s.instanceId) ? cleanRequired(instanceNameById.get(s.instanceId)!) : null,
+      projectName: setup?.projectId && projectIdentities.get(setup.projectId)?.name ? cleanRequired(projectIdentities.get(setup.projectId)!.name!) : null,
       chatKind: s.chatKind,
-      groupKey: s.groupKey,
+      groupKey: s.groupKey && opaqueGroupKeys.has(s.groupKey) ? opaqueGroupKey(s.groupKey) : s.groupKey,
       dispatchId: s.dispatchId,
       linkedTaskId: linked?.taskId ?? null,
       linkedTaskCode: linked ? taskCode(linked.task) : null,
       snippet: q ? cleanText(matchedEntry?.content ?? scalarMatch)?.slice(0,240) ?? null : null,
-    });
+    }), hiddenBots, { strict: true });
   });
   const last = items[items.length-1];
   const lastRow = last ? page[page.length-1] : null;
-  const result = { items, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
-  return admin ? result : stripMemberSensitive(result);
+  const strippedItems = items.map((item, i) => {
+    const row = page[i];
+    const owned = ownsSessionRow(access.scope, row);
+    // 外部节点 / 主机 / 实例信息只给该节点的接入人（Bot 所有者不等于节点接入人）
+    return hideSessionHostForNonOwner(owned ? item : stripMemberSensitive(item), !!row.hostId && access.scope.ownedHostIds.has(row.hostId));
+  });
+  return { items: strippedItems, total, nextCursor: lastRow && offset+limit<total ? `${lastRow.lastActivityAt.getTime()}|${lastRow.id}` : null };
 }

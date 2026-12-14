@@ -30,6 +30,7 @@ import {
   Trash2,
   UserRound,
   Users,
+  Sparkles,
   X,
 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
@@ -38,6 +39,8 @@ import { Input } from "@/components/ui/input";
 import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Properties, Property } from "@/components/ui/page";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { toast } from "sonner";
+import { describeTakeoverOutcome, type TakeoverOutcomeLike } from "@/lib/orca/task-takeover-shared";
 import { useAction } from "@/components/ui/use-action";
 import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
@@ -71,6 +74,7 @@ import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { TaskAttachmentsPanel } from "./task-attachments-panel";
 import { TaskRichContent, TaskRichEditor } from "./task-rich-editor";
 import { TaskOrcaCockpit } from "@/components/orca/task-orca-cockpit";
+import { useLiveOrcaDispatchOptions } from "@/components/orca/task-orca-assign-bar";
 import type { DrawerTask, TaskDetailData } from "./task-detail-types";
 
 export type { DrawerTask, TaskDetailData } from "./task-detail-types";
@@ -231,17 +235,38 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   const [subDraft, setSubDraft] = useState("");
   const [log, setLog] = useState({ hours: "", date: toDateInput(new Date()), note: "" });
   const t = detail.task;
-  const { project, members, people, milestones, types, parentOptions, canEdit, canManage, canDelete, source } = detail;
+  const { project, members, people, milestones, types, parentOptions, canEdit, canManage, canDelete, source, canAssign, canManageCollaborators } = detail;
   const ro = !canEdit;
   const projectTask = !!t.projectId;
-  const save = (patch: TaskInput) => updateTask(t.id, patch);
+  const rawSave = (patch: TaskInput) => updateTask(t.id, patch);
+  // 既有消费方按 void data 使用：剥掉 orcaTakeover 载荷（接管提示只走 saveWithTakeover 路径）
+  const save = async (patch: TaskInput) => {
+    const res = await rawSave(patch);
+    return res.ok ? ({ ok: true, data: undefined } as const) : res;
+  };
+  // Bot 自动接手的后续提示：指派 / 协作人保存成功后按接管结果补一条短 toast（Bot 名只取服务端带回的实际交接目标；编辑已有任务用「任务已更新」上下文）
+  const toastTakeover = (outcomes?: TakeoverOutcomeLike[] | null) => {
+    for (const o of outcomes ?? []) {
+      const outcome = describeTakeoverOutcome([o], { context: "update" });
+      toast[outcome.tone](outcome.message);
+    }
+  };
+  const saveWithTakeover = async (patch: TaskInput) => {
+    const res = await rawSave(patch);
+    if (!res.ok) return res;
+    toastTakeover(res.data?.orcaTakeover);
+    return { ok: true, data: undefined } as const;
+  };
 
-  const orcaBots = detail.orcaDispatchOptions?.enabled && detail.orcaDispatchOptions.bound ? detail.orcaDispatchOptions.bots : [];
+  // 负责人候选里的 Orca Bot 随撤权实时收敛
+  const orcaOptions = useLiveOrcaDispatchOptions(detail.orcaDispatchOptions ?? null);
+  const orcaBots = orcaOptions?.enabled ? orcaOptions.bots : [];
   const visibleOrcaBots = orcaBots.filter(
-    (b) => detail.orcaDispatchOptions?.canDispatch || t.assigneeId === b.virtualUserId,
+    (b) => orcaOptions?.canDispatch || t.assigneeId === b.virtualUserId,
   );
   const memberOptions = [
-    ...members.map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
+    // orcaBot 成员条目由下方 visibleOrcaBots 统一提供（含主责标记），此处去重避免同一 Bot 出现两次
+    ...members.filter((u) => !u.orcaBot).map((u) => ({ value: u.id, label: <UserChip name={u.name} color={u.avatarColor} /> })),
     ...visibleOrcaBots.map((b) => ({
       value: b.virtualUserId,
       label: (
@@ -253,6 +278,10 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
     })),
   ];
   const peopleOptions: MemberOption[] = people.map((u) => ({ ...u, title: null, department: null }));
+  // 协作人列表里的 Orca Bot（查看者可见的 Bot 条目）：始终并入 members，既有协作人的 chip 才有名字；
+  // 不可派单 / 不可管理时通过 exclude 仅展示不可新选（服务端仍会校验新增）
+  const orcaCollabOptions: MemberOption[] = members.filter((u) => u.orcaBot).map((u) => ({ ...u, title: null, department: null }));
+  const orcaCollabExclude = canManageCollaborators && orcaOptions?.canDispatch ? [] : orcaCollabOptions.map((o) => o.id);
   const totalHours = t.timeLogs.reduce((s, l) => s + l.hours, 0);
   const subDone = t.subtasks.filter((s) => s.status === "DONE").length;
   const memberNames = members.map((m) => m.name);
@@ -261,6 +290,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
   // 子任务的右键菜单（改状态 / 负责人 / 类型 / 里程碑等）只对项目任务提供：独立任务没有类型与里程碑
   const subtaskMenu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId: currentUserId,
     members,
     types,
@@ -400,25 +430,37 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
             <InlineSelect readOnly={ro} value={t.priority} options={priorityOptions} onSave={(v) => save({ priority: v as "LOW" })} />
           </Property>
           <Property label="负责人" icon={<UserRound />}>
-            <InlineSelect
-              readOnly={ro}
-              allowEmpty
-              emptyLabel="取消指派"
-              placeholder="未指派"
-              value={t.assigneeId}
-              options={memberOptions}
-              onSave={(v) => save({ assigneeId: v || null })}
-            />
+            <span title={canAssign ? undefined : "仅项目管理者可安排负责人"} className="block min-w-0">
+              <InlineSelect
+                readOnly={ro || !canAssign}
+                allowEmpty
+                emptyLabel="取消指派"
+                placeholder="未指派"
+                value={t.assigneeId}
+                options={memberOptions}
+                onSave={(v) => saveWithTakeover({ assigneeId: v || null })}
+              />
+            </span>
+            {t.assignee?.aiAssisted && <AiAssistedMark />}
           </Property>
           <Property label="协作人" icon={<Users />}>
             <div className="py-1" data-task-collaborators>
-              <MemberMultiSelect
-                members={peopleOptions}
-                value={t.collaboratorIds}
-                disabled={ro || pending}
-                addLabel="添加协作人"
-                onChange={(ids) => run(() => save({ collaboratorIds: ids }), { success: "协作人已更新" })}
-              />
+              <span title={canManageCollaborators ? undefined : "仅任务负责人或项目管理者可管理协作者"} className="block min-w-0">
+                <MemberMultiSelect
+                  members={[...peopleOptions, ...orcaCollabOptions]}
+                  value={t.collaboratorIds}
+                  disabled={ro || pending || !canManageCollaborators}
+                  exclude={orcaCollabExclude}
+                  addLabel="添加协作人"
+                  onChange={(ids) => run(() => saveWithTakeover({ collaboratorIds: ids }), { success: "协作人已更新" })}
+                />
+              </span>
+              {t.collaboratorIds.some((id) => t.aiAssistedIds.includes(id)) && (
+                <span className="mt-1 block text-[11.5px] text-ink-3" data-task-ai-assisted-collaborators>
+                  {t.collaboratorIds.filter((id) => t.aiAssistedIds.includes(id)).map((id) => members.find((m) => m.id === id)?.name ?? "").filter(Boolean).join("、")}
+                  {" "}由 AI 协助
+                </span>
+              )}
             </div>
           </Property>
           <Property label="所属项目" icon={<FolderKanban />}>
@@ -621,7 +663,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               e.preventDefault();
               const title = subDraft.trim();
               if (!title) return;
-              run(() => createTask(t.projectId, { title, parentId: t.id, assigneeId: t.assigneeId, ...(projectTask ? { typeId: t.typeId } : {}) }), {
+              run(() => createTask(t.projectId, { title, parentId: t.id, ...(canAssign && !t.assignee?.aiAssisted ? { assigneeId: t.assigneeId } : {}), ...(projectTask ? { typeId: t.typeId } : {}) }), {
                 success: "子任务已添加",
                 onSuccess: () => setSubDraft(""),
               });
@@ -703,10 +745,11 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-[13px]">
                   <span className="font-medium">{c.author.name}</span>
+                  {c.author.aiAssisted && <AiAssistedMark />}
                   <span className="font-mono text-xs tabular-nums text-ink-3" title={formatDateTime(c.createdAt)} suppressHydrationWarning>
                     {formatRelative(c.createdAt)}
                   </span>
-                  {(c.authorId === currentUserId || canManage) && (
+                  {((c.authorId === currentUserId && !c.author.aiAssisted) || canManage) && (
                     <IconButton className="ml-auto opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100" aria-label="删除评论" onClick={() => run(() => deleteTaskComment(c.id), { success: "评论已删除" })}>
                       <Trash2 className="size-3.5" />
                     </IconButton>
@@ -848,5 +891,15 @@ export function TaskDetailView({
         onDeleted={(parentId) => router.replace(parentId ? `/pms/tasks/${parentId}` : "/pms/tasks")}
       />
     </div>
+  );
+}
+
+/** 他人私有 Orca Bot 投影成引入人时的「由 AI 协助」标记（v5 #6） */
+function AiAssistedMark() {
+  return (
+    <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[11px] text-ink-3" title="该位置实际由引入人带进项目的 AI 助手协助完成" data-ai-assisted>
+      <Sparkles className="size-3" />
+      由 AI 协助
+    </span>
   );
 }

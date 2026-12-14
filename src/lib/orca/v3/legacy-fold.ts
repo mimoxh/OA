@@ -1,7 +1,7 @@
 /** Orca v2 环境视角折叠：影子 Host 资产并入权威本机实例，离线空环境只保留 PeerLink。 */
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
-import { assertOrcaAdmin, assertOrcaPluginEnabled, type OrcaActor } from "../guard";
+import { assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../guard";
 import { describeSetupRemotes } from "./canonical-remote";
 import { reconcileAndPersistProjects } from "./projects";
 import { hostSetupBindability } from "./dispatch-host";
@@ -415,7 +415,15 @@ export async function foldLegacyViews(client: DbClient, opts: { now?: Date } = {
 /** 管理员手动触发「一键重整/清理旧视角残留」，写审计后返回折叠计数。 */
 export async function reorganizeLegacyViews(client: DbClient, user: OrcaActor, opts: { now?: Date } = {}) {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "orca_hosts_reorganize");
+  {
+    // 一键重整会跨用户搬迁历史资产行，属全局维护操作：仅 OA 超管
+    const { isOrcaSuperAdmin } = await import("../guard");
+    if (!isOrcaSuperAdmin(user)) {
+      const { recordOrcaDeniedAudit } = await import("../guard");
+      await recordOrcaDeniedAudit(client, user, "orca_host", "reorganize", "越权操作被拦截：非超管尝试一键重整（orca_hosts_reorganize）");
+      throw new OrcaPluginError(403, "forbidden", "仅超级管理员可执行一键重整");
+    }
+  }
   const result = await foldLegacyViews(client, opts);
   await audit(client, {
     entityType: "orca_host",

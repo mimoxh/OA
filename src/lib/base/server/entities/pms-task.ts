@@ -12,11 +12,15 @@ import type { ViewFilter } from "@/lib/docs/database/types";
 import { hasPermission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
+import { PmsForbiddenError } from "@/lib/pms/access";
 import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
 import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { listAccessibleOrcaVirtualUsersForBase } from "@/lib/orca/virtual-user";
+import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { loadBotIntroducers } from "@/lib/orca/introducer";
+import { accessibleBotWhere } from "@/lib/orca/ownership";
 import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
@@ -28,13 +32,19 @@ const day = (d: Date | null | undefined): string | undefined => (d ? format(d, "
 
 function asBaseError(e: unknown): never {
   if (e instanceof BaseError) throw e;
+  if (e instanceof PmsForbiddenError) throw e;
   if (e instanceof Error) throw new BaseError(422, e.message);
   throw e;
 }
 
 // ── 筛选 / 排序下推 ──
 
-function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition): Where | null {
+/** 用户行对查看者的可见性：人类全员可见；Orca 虚拟执行者仅 Bot 所有者 / 被授权人可见（防过滤探针） */
+function visibleUserPredicate(viewerId: string) {
+  return { OR: [{ isBot: false }, { orcaVirtualBot: { bot: accessibleBotWhere(viewerId) } }] };
+}
+
+function compileFilter(ctx: BaseContext, f: ViewFilter, field: FieldDefinition): Where | null {
   if (!isSystemFieldId(field.id)) return null; // 扩展列进内存评估
   const v = f.value;
   switch (field.id) {
@@ -47,21 +57,33 @@ function compileFilter(_ctx: BaseContext, f: ViewFilter, field: FieldDefinition)
       const column = field.system!.key;
       return idFilterWhere(column, f.operator, v);
     }
-    case "sys_assignee":
+    case "sys_assignee": {
+      // 正向匹配需同步满足「该用户行对查看者可见」：隐藏的 Bot 负责人过滤恒不命中，无法被探针确认
+      if ((f.operator === "equals" || f.operator === "contains") && typeof v === "string" && v) {
+        return { assigneeId: v, assignee: visibleUserPredicate(ctx.user.id) } as Where;
+      }
+      // 负向匹配同理：对查看者隐藏的 id 等价于不存在的 id——所有行都命中，不能反向确认「哪一行有该 Bot」
+      if ((f.operator === "not_equals" || f.operator === "not_contains") && typeof v === "string" && v) {
+        return { NOT: { assigneeId: v, assignee: visibleUserPredicate(ctx.user.id) } } as Where;
+      }
       return idFilterWhere("assigneeId", f.operator, v);
+    }
     case "sys_reporter":
       return idFilterWhere("reporterId", f.operator, v);
     case "sys_collaborators": {
       const id = typeof v === "string" ? v : "";
       switch (f.operator) {
         case "contains":
-          return id ? { collaborators: { some: { userId: id } } } : null;
+          // 与 sys_assignee 同理：隐藏 Bot 协作人过滤恒不命中
+          return id ? { collaborators: { some: { userId: id, user: visibleUserPredicate(ctx.user.id) } } } : null;
         case "not_contains":
-          return id ? { NOT: { collaborators: { some: { userId: id } } } } : null;
+          // 与正向同理：隐藏 id 等价于不存在的 id，负向过滤不得反向暴露「哪一行有该 Bot」
+          return id ? { NOT: { collaborators: { some: { userId: id, user: visibleUserPredicate(ctx.user.id) } } } } : null;
         case "is_empty":
-          return { collaborators: { none: {} } };
+          // 「可见协作人」为空：隐藏 Bot 协作人对查看者不计数
+          return { collaborators: { none: { user: visibleUserPredicate(ctx.user.id) } } };
         case "is_not_empty":
-          return { collaborators: { some: {} } };
+          return { collaborators: { some: { user: visibleUserPredicate(ctx.user.id) } } };
         default:
           return null;
       }
@@ -223,9 +245,42 @@ async function batchPerms(ctx: BaseContext, rows: TaskRow[]): Promise<Map<string
   return out;
 }
 
+/** 他人私有 Orca Bot 的虚拟用户 id → 按任务所属项目投影出的引入人 id（v5 #6）；查不到引入人时为 null */
+async function hiddenAssigneeProjector(ctx: BaseContext, rows: { projectId: string | null; ids: (string | null)[] }[]) {
+  const hidden = await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, rows.flatMap((r) => r.ids));
+  const byProject = new Map<string | null, Map<string, string>>();
+  if (hidden.size) {
+    for (const projectId of new Set(rows.map((r) => r.projectId))) {
+      const intro = await loadBotIntroducers(ctx.client, [...hidden.values()].map((h) => h.botId), projectId);
+      byProject.set(projectId, new Map([...hidden].flatMap(([vu, h]) => (intro.has(h.botId) ? [[vu, intro.get(h.botId)!.id] as const] : []))));
+    }
+  }
+  return {
+    hidden,
+    project: (projectId: string | null, id: string | null): string | null => (id && hidden.has(id) ? (byProject.get(projectId)?.get(id) ?? null) : id),
+  };
+}
+
+/** 负责人 / 协作人是他人私有 Orca Bot 的行：对无权查看者投影为引入人 id（v5 #6），Bot 的虚拟用户 id 绝不出现 */
+async function maskHiddenAssignees<T extends { projectId: string | null; assigneeId: string | null; collaborators?: { userId: string }[] }>(ctx: BaseContext, rows: T[]): Promise<T[]> {
+  const { hidden, project } = await hiddenAssigneeProjector(ctx, rows.map((t) => ({ projectId: t.projectId, ids: [t.assigneeId, ...(t.collaborators ?? []).map((c) => c.userId)] })));
+  if (!hidden.size) return rows;
+  return rows.map((t) => {
+    const collaborators = t.collaborators?.flatMap((c) => {
+      const id = project(t.projectId, c.userId);
+      return id ? [{ ...c, userId: id }] : [];
+    });
+    return {
+      ...t,
+      assigneeId: project(t.projectId, t.assigneeId),
+      ...(collaborators ? { collaborators: collaborators.filter((c, i) => collaborators.findIndex((x) => x.userId === c.userId) === i) } : {}),
+    };
+  });
+}
+
 async function loadRows(ctx: BaseContext, tableRef: string, ids: string[], fields: FieldDefinition[]): Promise<RowDTO[]> {
   if (!ids.length) return [];
-  const rows = await ctx.client.task.findMany({ where: { id: { in: ids } }, include: ROW_INCLUDE });
+  const rows = await maskHiddenAssignees(ctx, await ctx.client.task.findMany({ where: { id: { in: ids } }, include: ROW_INCLUDE }));
   const byId = new Map(rows.map((t) => [t.id, t]));
   const perms = await batchPerms(ctx, rows);
 
@@ -457,14 +512,23 @@ export const pmsTaskAdapter: EntityAdapter = {
   loadRows: (ctx, tableRef, ids, fields) => loadRows(ctx, tableRef, ids, fields),
   loadSlim: async (ctx, where, cap) => {
     const rows = await ctx.client.task.findMany({ where: where as Where, include: ROW_INCLUDE, take: cap, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] });
-    return rows.map(slimRow);
+    return (await maskHiddenAssignees(ctx, rows)).map(slimRow);
   },
   groupCounts: async (ctx, where, fieldId) => {
     const column: Record<string, string> = { sys_status: "status", sys_priority: "priority", sys_assignee: "assigneeId", sys_project: "projectId", sys_milestone: "milestoneId" };
     const col = column[fieldId];
     if (!col) return null;
     const rows = (await ctx.client.task.groupBy({ by: [col], where: where as Where, _count: { _all: true } } as never)) as Array<Record<string, string | null> & { _count: { _all: number } }>;
-    return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+    if (fieldId !== "sys_assignee") return rows.map((r) => ({ key: r[col] ?? null, count: r._count._all }));
+    // 他人私有 Orca Bot 负责人的分组键按任务所属项目投影为引入人（v5 #6），不外泄虚拟用户 id
+    const byProject = (await ctx.client.task.groupBy({ by: ["assigneeId", "projectId"], where: where as Where, _count: { _all: true } } as never)) as Array<{ assigneeId: string | null; projectId: string | null; _count: { _all: number } }>;
+    const { project } = await hiddenAssigneeProjector(ctx, byProject.map((r) => ({ projectId: r.projectId, ids: [r.assigneeId] })));
+    const merged = new Map<string | null, number>();
+    for (const r of byProject) {
+      const key = project(r.projectId, r.assigneeId);
+      merged.set(key, (merged.get(key) ?? 0) + r._count._all);
+    }
+    return [...merged].map(([key, count]) => ({ key, count }));
   },
   // 状态 / 优先级是枚举列（值域就是选项，非空）：按选项顺序分桶下推排序，2 万行也不走内存评估
   rankColumn: (field) => (field.id === "sys_status" || field.id === "sys_priority" ? (field.system?.key ?? null) : null),

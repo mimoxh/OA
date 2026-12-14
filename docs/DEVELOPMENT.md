@@ -159,3 +159,53 @@ pnpm next dev --port 3103
 ### 事件类型（服务端 → 客户端）
 
 `message.new` / `message.updated` / `conversation.updated` / `conversation.removed` / `read` / `notification.new` / `typing` / `presence` / `presence.snapshot` / `call.invite` / `call.updated` / `call.ended` / `call.peers` / `call.join-rejected` / `call.peer-joined` / `call.peer-left` / `call.peer-media` / `call.signal`，以及只发给手机连接的 `push.hello` / `push.notify` / `push.clear`（`src/lib/push/types.ts`）。主要载荷定义见 `src/lib/im/types.ts`。
+
+## Orca v5 Phase 2（#99）
+
+前提与 Phase 1 相同：每个 Orca 节点、Bot 严格归属添加人；只有 Bot 所有者（`OrcaBot.ownerUserId`）和显式 `OrcaBotGrant` 被授权人能看到、使用它。超级管理员、`orca:admin`、同项目的其他管理者与成员都没有旁路：对他们来说该 Bot 不存在（403 / 404 + 一条 `denied` 审计，0 写入，0 实时事件）。
+
+### 移除已撤销节点记录（#97 对齐）
+
+`removeRevokedBridgeNode` 只允许节点接入人本人（`createdById`）移除自己已撤销的节点。他人节点、无主节点与不存在的 id 返回同一个 404；写锁内用重新加载的操作人复查账号状态、插件开关、`orca:view`、所有权与撤销状态。移除时真实实例不清行，而是同时清空 `nodeId/legacyHostId` 并打下 `authority: "removed"` 墓碑；共享节点解析与查看者投影把它视作 stale（不脱管复活、不进总览 / 项目 / 派单检出 /用量）。只有同一 `installationId` 在新节点上重新配对并上报心跳时才重新绑定为 `authority: "bridge"`，其他任何路径不得把墓碑翻回。升级前的旧版移除只清空了 `nodeId/legacyHostId`、没有改 authority：`isInstanceTombstone`（`src/lib/orca/v3/session-link.ts`）把「`authority: "bridge"` 且 `nodeId` 与 `legacyHostId` 皆空」的历史行同样判为墓碑（受管 bridge 实例必带 `nodeId`），`peer_view` 等非 bridge 权威不受影响，同样只有同一 `installationId` 重新配对才恢复。
+
+### Bridge 3.6.0
+
+- 主机目录：`instance.agents[]` 只上传 `id / name / isDefault / models[]`，模型只上传 `id / label / isDefault / efforts / defaultEffort`。id 不符合白名单或命中敏感形态的基座、模型、档位整条丢弃；`description` 与 CLI 返回的其他字段不出本机；显式 `name/label` 不符合标签白名单或命中敏感形态时丢弃对应基座 / 模型 / 档位（不再退回 id）。`isSensitiveCatalogText` 与 OA 端 `isSensitiveBotCatalogText` 逐条同规：脱敏后变化、token/secret/password/api-key 等关键词、账号型 `@`、Windows/POSIX 路径或敏感目录段、以及 20 位以上字母数字混合 token 形态一律拒绝。`buildV3Payload` 序列化前再净化一次；OA ingest 入库与 `parseBotModelCatalog` / `parseHostAgentsJson` 读取侧也执行同一零容忍过滤。IM 模型目录的同步快照（`src/lib/im/orca-catalog-sync.ts`）同规：`saveSnapshot` 写入、`loadSnapshots` / `listSnapshotSummaries` 读取（含旧版 Bridge 已入库的历史快照）与 `GET /api/im/webhooks/orca-catalog` 出口（`sanitizeOrcaCatalog`）都按 `isSensitiveBotCatalogText` 整条丢弃基座 / 模型 / 档位，描述与当前配置敏感时清空，默认基座只认留下的基座，基座数 / 模型数 / 自定义模型数按净化后的目录重算（不再沿用库内计数）；手动维护的自定义模型命中敏感形态时拒绝保存。R3：设置 › Webhook 机器人页只下发 `loadOrcaCatalogSettings` 产出的净化 DTO（普通 `webhook:use` 成员与管理员同一份）——`listCustomModels` 读取侧同规过滤存量自定义模型（基座 / 模型 ID / 显示名称敏感整条隐藏，敏感档位逐个丢弃、敏感默认档位清空），快照行只给不透明快照 id 与脱敏主机展示值（敏感主机名为 null，界面显示「主机名已隐藏」），删除按快照 id（`deleteSnapshotById`），页面计数即净化后的条数；被隐藏的存量自定义模型只对管理员给出不透明 id 以便清理。手动保存（`customModelSchema` + `upsertCustomModel`）同样拒绝命中敏感规则的档位值与默认档位。
+- Bot 当前配置：`bots[].model` / `bots[].effort` 取自 `orca bot list`，没有时读 `bot.json` 的这两个键；读不到就不带该键（服务端保留已有值）。
+- 能力探测：`instance.capabilities.botSetModel = { supported, options }` 来自 `orca agent-context --json` 里 `["bot","set"]` 命令及其参数。本机 Orca 1.4.294 没有 `orca bot set`，探测结果为 `supported: false`。
+- `bot.set_model` 指令：负载只有 `botId / orcaBotId / agent / model / effort`。桥端严格校验字符集（禁止以 `-` 开头、控制字符、空白、shell 元字符，非字符串直接拒绝），按 `orcaBotId` 在本机 `orca bot list` 里解析 Bot（argv 只用本机名称），再对照本机目录复核基座 / 模型 / 档位，最后以参数数组执行 `orca bot set --bot <name> --agent <agent> [--model <model>] [--effort <effort>]`。CLI 不支持时以「当前主机的 Orca CLI 不支持 bot set」失败，OA 侧配置不变。执行成功后桥端复读 `bot list`（`bot list` 没有该键时才只从 `bot.json` 补 `model/effort`），并严格返回契约回执 `{status: "applied"|"mismatch"|"unverified", verified, orcaBotId, requested, observed, applied}`：只有复读明确给出的字段才算已验证（非空白字符串，或显式 `null` / 长度为 0 的空串 `""` = 确认为空 / 默认），键缺失、值不可读或纯空白字符串（`" "`、`"\t"` 等，R3）一律 `unverified`，绝不把「读不到」当成 `null` 去比对；`applied` 必须 verified，且完整显式的 observed 与 requested、applied 逐字段一致；复读不一致是 `mismatch`，无法确认是 `unverified`，三者都不抛指令执行异常。
+
+### 单聊里切换基座 / 模型 / 思考强度
+
+- 接口：`GET / POST /api/orca/bots/[id]/model`（`src/lib/orca/bot-model.ts`）。读取返回当前配置、挂起中的切换、最近一次失败、该 Bot 所在主机上报的目录与是否可切换（`host_unmanaged` / `node_unavailable` / `bridge_upgrade_required` / `cli_unsupported` / `catalog_empty`）。
+- 写入在一个写锁事务里用重新加载的操作人复查：账号状态、插件、`orca:view`、Bot 所有权或授权、主机受管、Bridge ≥ 3.6.0、CLI 能力、所选值属于该主机目录。同一 Bot 同时只有一个挂起的切换（409 `model_switch_pending`）；与当前配置相同则不下发指令。
+- 回执：OA 用 `parseBotSetModelReceipt` 严格解析桥端契约（旧版扁平 `{applied:true,…}` 一律非法）。只有 `status="applied"`、`verified=true`、`orcaBotId` 相同，且 `requested / observed / applied` 三组都三键齐全、与 OA 指令负载逐字段一致时，才把复读到的 observed 原子写入 `OrcaBot.agent / model / effort` 并记 `set_model` 审计（observed 为 null、缺字段或任一字段不一致都不是 applied）；`mismatch`、`unverified`、旧格式或任何不一致都按失败收尾，原配置不动。`orca.bot.model` 事件只发给所有者与被授权人。
+- 前端：`BotModelSwitcher` 位于 `/messages` Orca Bot 单聊输入框工具栏，桌面三个下拉、手机一个合并芯片；接口 404 或收到 `orca.bot.revoked` 时立即消失。
+
+
+### 审计列表的 Bot 可见性（R1）
+
+- Bot 成员拉入 / 移出审计使用 `entityType="orca_project_bot_member"`、`entityId=botId`；`task_assignee` 与 Bot 更名留痕是内部实体，不进入设置 › 操作审计。
+- `loadAuditVisibilityWhere` 在计数、分页、关键字搜索与类型 / 动作聚合之前生效：查看者只能看到自己有权的 Bot 的 `orca_bot` / `orca_project_bot_member` 行、`bot_start_topic` 指令行以及对应挂载的 `toggle_project_im` 行；已删除 Bot 默认拒绝。
+- `loadAuditListForViewer` 是 next-free 查询服务。`redactAuditDetailsForViewer` 除了 Bot 名称，还会从所有详情中抹掉查看者无权访问 Bot 的裸 `botId` 与虚拟用户 id；操作人是隐藏 Bot 虚拟用户时显示通用占位（名称与 id 都换成占位）。
+- R2：私有 Bot 专属动作必须带可验证的授权 Bot 引用。升级前的旧格式 `member_bot_added / member_bot_removed` 行（`entityType="orca_project_bot"`、`entityId=projectId`）与 `orca_project_bot` 下除 `update_bots`、`denied`、本人有权挂载的 `toggle_project_im` 以外的动作，对任何人（含超管与 Bot 所有者）都不展示、不计总数、不进分面。操作人分面同样只列出在查看者可见审计行里出现过的人。Bot 删除后，`loadDeletedBotIdentities`（`src/lib/orca/bot-identity.ts`）从受管虚拟用户邮箱（`orca-bot-<botId>@orca.bot.invalid`）、更名留痕与 Bot 专属审计行恢复它的 id / 虚拟用户 id / 历史名称，按「任何人都无法再证明有权」处理：`loadHiddenBotIdentities`、裸 id 抹除、指派动态槽位与操作人占位照常生效，关键字搜索 0 命中。
+- R3：审计详情另有一条通用文本通道（`loadAuditRedactionContext` + `redactAuditDetailsForViewer`）：查看者无权的存活 Bot 与全部已删除 Bot（`loadDeletedBotIdentities` 恢复的当前名、虚拟用户显示名、更名前后的历史名与专属审计行里的名称）按 `redactBotIdentityText` 同一非 strict 规则，在除结构化指派动态外的每一行自由文本里换成占位；与查看者有权 Bot 当前名称相同的不替换，已写入的占位文字内部绝不二次替换。关键字搜索复用同一上下文与同一投影，候选覆盖「脱敏后才可能命中」的行（含隐藏 Bot id 的行；关键字与占位文字重叠时含隐藏 Bot 名称的行），因此拿历史名称搜 0 命中，拿展示出来的占位文字或抹除 id 后的相邻文字照样搜得到。
+
+### 项目成员里的 Orca Bot
+
+- 存储：Bot 项目成员就是 `ProjectOrcaBot` 行，Bot 永远不会成为 `ProjectMember`（`createProject` / `addProjectMember` / 更换负责人都拒绝机器人账号）。因此成员列表、人数、项目群同步、文档空间成员等既有读取天然不含 Bot。
+- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，`/api/orca/projects/[projectId]/bot-members`）。要求操作人能管理该项目，并且拥有该 Bot 或被授权；拉入不要求项目已绑定仓库。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
+- 可见性：项目成员页的「Orca Bot 成员」、项目列表与项目头部的头像和人数、任务详情的成员字典，只对能访问该 Bot 的查看者包含它；其他人看到的人数不变。存储的 `ProjectOrcaBot.isPrimary` 只是排序输入，任何查看者投影都按「可见挂载中排序第一」重算 viewer-scoped isPrimary，因此隐藏主责 Bot 是否存在不会改变可见 Bot 的主责标记。项目成员页徽标人数为人类成员数 + 当前查看者可见 Bot 成员数。`orca.project.bots` 事件只发给在项目内的所有者 / 被授权人与操作人。
+
+### 指派 Orca Bot 后自动接手
+
+- 权限：改负责人仅项目管理者，改协作人仅任务负责人或项目管理者（Phase 1 规则）；把 Bot 设为负责人或新增为协作人还要求操作人拥有该 Bot 或被授权，并具备 `orca:dispatch`，Bot 已是该项目成员，项目已绑定 Orca 仓库。涉及 Bot 的任务写入会先取写锁并重新加载操作人。
+- 触发：Bot「新成为」负责人或「新被加入」协作人（创建或更新时）算一次转移。负责人转移会记录当时最新 `task_assignee` 审计 id 为 `assignmentVersion`；派单在事务前与写锁内都复核负责人 / 协作人和该版本，提交前又被改派则抛 409 `takeover_stale`（更新路径映射为 `skipped/stale`，不写 run、指令或 skipped 审计）。任务更新提交后，`runTaskWriteWithOrcaTakeover`（`src/lib/orca/task-takeover.ts`）按负责人优先的顺序调用 `dispatchTaskToOrca`：`PLAN_FIRST` + `WORKER_DIRECT` + 立即开始，即先规划、出 `DecisionCard` 拍板、再实施。创建路径使用 `runTaskCreateWithOrcaTakeover`：任务、TaskOrcaRun 与首轮 `task.plan_requested` 在同一事务内提交；除无就绪主机 / stale / 已有活跃流程外，任何权限、绑定或未知错误都回滚整个创建（denied 审计经延期存储保留）。协作 Bot 接手不改任务负责人（`TaskOrcaRun.takeoverRole = "collaborator"`，重试时保持）。
+- 幂等：重复提交相同的负责人 / 协作人、修改其他字段都不是转移。任务已有未结束或已合并的流程（`QUEUED` … `MERGED`）时不重复派单，结果为 `already_active / run_active`。中止、失败或草稿状态下再次转移会开启新一轮；`retryOrcaRun` 照常可用。把 Bot 取消指派不会自动中止正在进行的流程。
+- 环境不满足时的行为：
+  - 项目未绑定仓库：指派本身被拒绝（403 `project_not_bound`，提示先在「代码与 Orca」绑定仓库）；创建即指派时整个创建随事务回滚。
+  - 没有就绪主机（主机离线、检出被移除、节点停用等）：指派照常成功，接手结果为 `skipped / no_ready_host`，提示主机恢复后在任务的 Orca 面板手动派发，并记一条 `takeover_skipped` 审计；创建路径同样保留已创建任务。`BOT_LED` 的首条交接指令投递到主责 Bot 所在实例：接手写锁内该实例离线（或墓碑 / 失管）时同样 `skipped / no_ready_host`（409 `lead_bot_host_offline` 映射），0 run、0 交接指令；手动派单仍按既有语义排队。
+  - 提交后、接手前被撤销授权：指派保留，接手结果为 `denied`，不产生运行与指令。
+- 三个创建对话框（项目任务、任务中心、消息转任务）不再创建后二次调用派单接口；同一次 server action 传客户端安全的 `orcaDispatch` 子集，由原子创建接管完成派单。前端统一用 `describeTakeoverOutcome` 根据 `dispatched / already_active / skipped / denied` 出提示，绝不静态声称「已创建并派单」。outcome 带实际首轮模式 `mode`（`PLAN_FIRST` 已排入规划队列、等待 Bridge 认领 / `DIRECT_DEVELOP` 已排队进入直接开发实施 / `BOT_LED` 交由主责 Bot 接手）与 `queued`，文案按模式、排队状态（主机离线时排队等上线）与上下文（`create`「任务已创建」/ `update`「任务已更新」，任务详情编辑指派走 update）生成。R3：outcome 另带 `targetBotName`——`dispatchTaskToOrca` 在写锁内复查操作人对实际交接目标（`BOT_LED` 为仓库策略的主责 Bot，可能不是表单所选的 Bot）的挂载与访问权后带回的最新名称（不可见为 `null`，显示中性占位）；`describeTakeoverOutcome` 以它为准，三个新建弹窗不再把表单所选 Bot 名传进文案。
+- 附件与内联图片不再在创建之后补传（否则首条指令可能先于附件被 Bridge 认领）：对话框提交前先把本地附件（`scope=ATTACHMENT`）与描述里仍引用的 blob: 内联图片（`scope=INLINE`）上传到 `POST /api/pms/tasks/staged-uploads`，得到只对上传人本人有效、1 小时内可用的暂存令牌（文件写入 `$ATTACHMENT_DIR/task-files/<uuid>`，元数据写入 `task-staging/<uuid>.json`，无新增表），任一上传失败即中止提交（0 任务、0 派单）。R3：前端逐件上传（`src/lib/pms/task-staged-upload-client.ts`，每个请求一个文件，单件 ≤ 50 MiB，请求体连同 multipart 封装始终低于 Next proxy 的 60 MiB 请求体缓冲上限，多份大附件不会合批被截断），任一件失败即用 `DELETE /api/pms/tasks/staged-uploads` 撤回本次已暂存的本人令牌；上传端与创建端按 scope 共用同一组限额（`STAGED_TASK_UPLOAD_LIMITS`：普通附件 20、内联图片 50）。随后 `createTask` / `createTaskFromMessage` 携带令牌（项目任务与任务中心另带云文档 / 聊天文件 id），`attachStagedTaskMedia`（`src/lib/pms/task-staged-media.ts`，两条创建入口唯一的令牌校验入口）在创建任务的同一事务里校验令牌归属、时效、用途、文件完好且未被消费，挂接为 `TaskAttachment`，把描述里的 blob: 占位改写为正式附件地址，之后同一事务才入队首轮接手指令；任一令牌无效（含他人令牌，同形 404）整个创建回滚。R3：调用方提交的全部令牌（全部附件令牌与全部内联图片令牌，不论 blob: 占位是否还在描述里）先逐个完整判定，结构层不校验令牌格式；格式不合法、伪造 / 不存在、属于他人、已被消费（无论元数据是否残留、是否已过期）一律完全同形的 404，且 404 优先；只有本人、未被消费、文件完好但已过期的令牌才是 410；描述里已删掉的有效内联图片只校验不落库。提交后删除已消费令牌的元数据，未消费的暂存文件过期后由后续暂存顺手清理。
+- 无权查看者：Bot 负责人显示为 Phase 1 的占位（`Orca Bot`），Bot 协作人在任何投影里都不存在；他们保存协作人列表时不会移除看不到的 Bot 协作人；按该虚拟用户 id 做任何筛选（含否定筛选）都与筛一个不存在的 id 结果相同。显式提交不可见 / 不存在 / 已停用 / 非 Orca 机器人的负责人或协作人时，创建与更新都在任何成员规则校验前以同一个 `PmsForbiddenError` 403 拒绝（负责人为「负责人不存在或已停用」，协作人为「有协作人不存在或已停用」），detail 不含 id，且恰好一条 `task/denied` 审计；可访问的 Orca 虚拟执行者仍继续走挂载 / 派单 / 绑定校验。

@@ -12,6 +12,8 @@ import { Properties, Property } from "@/components/ui/page";
 import { InlineRemarkEditor } from "@/components/im/inline-remark-editor";
 import { BOT_KIND_TITLE, type BotKind } from "@/lib/ai/shared";
 import { copyWithToast } from "@/lib/clipboard";
+import { BotGrantDialog } from "@/components/orca/bot-grant-dialog";
+import type { MemberOption } from "@/lib/oa/types";
 
 export type ContactMember = {
   id: string;
@@ -27,9 +29,17 @@ export type ContactMember = {
   description?: string | null;
   /** 当前用户给对方设置的私有备注 */
   remark?: string | null;
+  /** Orca Bot 变体（v5）：botKind "orca" 时的会话与授权上下文 */
+  orcaBotId?: string;
+  orcaIsOwner?: boolean;
+  orcaOwnerUserId?: string | null;
+  orcaOwnerName?: string | null;
+  orcaOnline?: boolean;
+  orcaHostName?: string | null;
 };
 
-export function MemberCard({ member, canRemark = true, children }: { member: ContactMember; /** 自己的资料卡不能设置备注 */ canRemark?: boolean; children: ReactNode }) {
+export function MemberCard({ member, canRemark = true, grantMembers, children }: { member: ContactMember; /** 自己的资料卡不能设置备注 */ canRemark?: boolean; /** Orca Bot 授权管理对话框的候选成员（仅所有者传入） */ grantMembers?: MemberOption[]; children: ReactNode }) {
+
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -38,6 +48,8 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
   const serverRemark = canRemark ? (member.remark ?? null) : null;
   const remark = saved && saved.base === serverRemark ? saved.value : serverRemark;
   const shown = remark || member.name;
+  const [grantOpen, setGrantOpen] = useState(false);
+  const messageHref = member.botKind === "orca" && member.orcaBotId ? `/messages?orcaBot=${member.orcaBotId}` : `/messages?to=${member.id}`;
 
   const onContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
     if (shouldBypassContextMenu(e)) return;
@@ -46,7 +58,7 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
         key: "message",
         label: "发消息",
         icon: <MessageSquare />,
-        href: `/messages?to=${member.id}`,
+        href: messageHref,
       },
       {
         key: "remark",
@@ -117,7 +129,12 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
                 {remark ? "修改备注" : "设置备注"}
               </Button>
             )}
-            <LinkButton variant="primary" size="md" href={`/messages?to=${member.id}`}>
+            {member.botKind === "orca" && member.orcaIsOwner && grantMembers && (
+              <Button size="md" onClick={() => setGrantOpen(true)} data-testid="orca-grant-open">
+                授权管理
+              </Button>
+            )}
+            <LinkButton variant="primary" size="md" href={messageHref}>
               <MessageSquare className="size-4" />
               发消息
             </LinkButton>
@@ -158,6 +175,16 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
           </Properties>
         )}
         {member.isBot ? (
+          member.botKind === "orca" ? (
+            <Properties>
+              <Property label="类型">Orca Bot</Property>
+              <Property label="状态">{member.orcaOnline ? "在线" : "离线"}</Property>
+              <Property label="主机">{member.orcaHostName ?? "—"}</Property>
+              <Property label="简介">{member.description || "—"}</Property>
+              {!member.orcaIsOwner && member.orcaOwnerName && <Property label="授权">由 {member.orcaOwnerName} 授权</Property>}
+              <Property label="说明">在消息中与该 Bot 的话题会话内沟通研发任务并参与拍板</Property>
+            </Properties>
+          ) : (
           <Properties>
             <Property label="类型">{BOT_KIND_TITLE[member.botKind ?? "webhook"]}</Property>
             <Property label="简介">{member.description || "—"}</Property>
@@ -167,6 +194,7 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
                 : "单聊消息或群聊中 @ 它时，消息会转发给外部服务并由其自动回复"}
             </Property>
           </Properties>
+          )
         ) : (
           <Properties>
             <Property label="部门">{member.departmentName ?? "—"}</Property>
@@ -176,6 +204,16 @@ export function MemberCard({ member, canRemark = true, children }: { member: Con
           </Properties>
         )}
       </DialogContent>
+      {member.botKind === "orca" && member.orcaIsOwner && grantMembers && member.orcaBotId && (
+        <BotGrantDialog
+          botId={member.orcaBotId}
+          botName={member.name}
+          ownerUserId={member.orcaOwnerUserId ?? null}
+          members={grantMembers}
+          open={grantOpen}
+          onOpenChange={setGrantOpen}
+        />
+      )}
     </Dialog>
   );
 }

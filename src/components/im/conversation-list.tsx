@@ -96,6 +96,8 @@ export function ConvAvatar({ conv, size = 36, showPresence }: { conv: Conversati
 }
 
 function previewText(conv: ConversationDTO, remarks: Readonly<Record<string, string>>): string {
+  // Orca Bot 单聊：预览取自最近会话动态
+  if (conv.orca) return conv.orca.preview ?? "暂无动态";
   const lm = conv.lastMessage;
   if (!lm) return "暂无消息";
   const senderName = lm.senderName ? displayName(remarks, lm.senderId, lm.senderName) : null;
@@ -216,6 +218,18 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                   <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3">
                     {BIZ_META[conv.bizType].tag}
                   </span>
+                )}
+                {conv.orca && (
+                  <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3" data-conv-orca-tag>
+                    Orca
+                  </span>
+                )}
+                {conv.orca && conv.orca.pendingDecisionCount > 0 && (
+                  <span
+                    className="inline-block size-[7px] shrink-0 rounded-full bg-[var(--dot-amber)]"
+                    aria-label={`${conv.orca.pendingDecisionCount} 个待拍板`}
+                    data-conv-orca-pending
+                  />
                 )}
               </span>
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{convTime(conv.lastMessageAt)}</span>

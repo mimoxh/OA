@@ -267,20 +267,22 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
     const privSess = await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "s-priv" } });
     await setSessionSharedProject(db, adminUser, pubSess.id, synced.project.id);
 
-    // 3. 普通成员调用管理员端点全部 403
+    // 3. v5 严格所有权：普通成员 —— 绑定到可见项目的逻辑项目走成员投影（200）；nodes/bots 管理列表为空；未共享会话 404
     currentUser = memberUser;
-    for (const res of await Promise.all([
-      getProjects(),
-      getNodes(),
-      getSessionById(new NextRequest(`http://127.0.0.1/api/orca/sessions/${privSess.id}`), { params: Promise.resolve({ id: privSess.id }) }),
-    ])) {
-      assert.equal(res.status, 403);
-    }
+    const memberProjects = await getProjects();
+    assert.equal(memberProjects.status, 200, "成员对可见逻辑项目列表 200（成员投影）");
+    assert.equal(JSON.stringify(await memberProjects.json()).includes("/Users/secret"), false, "成员投影零宿主机路径");
+
+    const memberNodes = await getNodes();
+    assert.equal(memberNodes.status, 200);
+    assert.equal(JSON.stringify(await memberNodes.json()).includes("MimoDesktop"), false, "nodes 不得泄露他人节点");
+
+    const privSessRes = await getSessionById(new NextRequest(`http://127.0.0.1/api/orca/sessions/${privSess.id}`), { params: Promise.resolve({ id: privSess.id }) });
+    assert.equal(privSessRes.status, 404, "未共享会话对非所有者 404");
 
     const memberBots = await getBots(new NextRequest("http://127.0.0.1/api/orca/bots"));
-    assert.equal(memberBots.status, 403);
-    const memberBotsJson = await memberBots.json();
-    assert.equal(memberBotsJson.error?.code ?? memberBotsJson.code, "forbidden");
+    assert.equal(memberBots.status, 200);
+    assert.deepEqual((await memberBots.json()).bots ?? [], [], "非所有者 bot 管理列表为空");
 
     // 4. 普通成员调用 overview 走 member 模式，调用项目端点剥离 localPath 与 activeItems
     const memberOverview = await getOverview();
@@ -328,9 +330,12 @@ describe("API Route 真实处理器契约（/api/orca/** 插件守卫与权限�
       botIds: [bot.id],
     });
     currentUser = noPmsOrcaUser;
+    // v5：overview 不再整体 403 —— 成员规则集在缺少 pms:view 时为空，有 owner 资产才走 owner 投影；该用户一无所有 → 200 空数据
     const noPmsOv = await getOverview();
-    assert.equal(noPmsOv.status, 403);
-    assert.equal(((await noPmsOv.json()) as { code?: string }).code, "forbidden");
+    assert.equal(noPmsOv.status, 200, "v5：无 pms:view 时 overview 退化为空数据而非 403");
+    const noPmsOvJson = await noPmsOv.json();
+    assert.equal((noPmsOvJson.projects ?? []).length, 0, "无 pms:view → 成员项目集为空");
+    assert.equal(JSON.stringify(noPmsOvJson).includes("Seam"), false, "任何项目数据都不得出现");
     const noPmsProj = await getProjectOrca(new NextRequest(`http://127.0.0.1/api/orca/projects/${pubProject.project.id}`), {
       params: Promise.resolve({ projectId: pubProject.project.id }),
     });

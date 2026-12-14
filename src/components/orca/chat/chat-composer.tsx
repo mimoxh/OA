@@ -16,6 +16,7 @@ import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import { BotModelSwitcher } from "./bot-model-switcher";
 import { NewTopicDialog } from "./new-topic-dialog";
 import { TaskChip, TaskPickerPopover, useDetectedTaskMentions, type PickedTaskItem } from "./task-picker";
 
@@ -27,6 +28,7 @@ export function ChatComposer({
   onOptimisticFail,
   onSent,
   onTopicCreated,
+  onWriteFailure,
 }: {
   detail: SessionDetailDTO;
   bots: BotRow[];
@@ -35,6 +37,7 @@ export function ChatComposer({
   onOptimisticFail: (tempId: string) => void;
   onSent: () => void;
   onTopicCreated: (info: { botId: string; subject: string; commandId: string; hostOffline: boolean }) => void;
+  onWriteFailure?: () => void;
 }) {
   const { run, pending } = useAction();
   const [draft, setDraft] = useState("");
@@ -122,7 +125,10 @@ export function ChatComposer({
         onSuccess: () => onSent(),
       },
     ).then((r) => {
-      if (!r.ok) onOptimisticFail(tempId);
+      if (!r.ok) {
+        onOptimisticFail(tempId);
+        if (r.code === "not_found" || r.code === "forbidden") onWriteFailure?.();
+      }
     });
   };
 
@@ -145,6 +151,7 @@ export function ChatComposer({
             defaultProjectId={defaultOaProjectId ?? undefined}
             defaultSubject={`续：${detail.title}`.slice(0, 150)}
             onCreated={onTopicCreated}
+            onWriteFailure={onWriteFailure}
             trigger={
               <Button size="xs" variant="default" data-orca-continue-new-topic>
                 <Plus className="size-3" />
@@ -306,10 +313,13 @@ export function ChatComposer({
           className="min-h-[44px] border-0 bg-transparent px-1.5 py-1 text-[13.5px] shadow-none focus-visible:ring-0"
           data-orca-session-reply-input
         />
-        <div className="mt-1 flex items-center justify-between gap-2 px-1">
-          <span className="text-[11px] text-ink-4">
-            <span className="font-mono">Ctrl/⌘ + Enter</span> 发送
-          </span>
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex min-w-0 items-center gap-2">
+            {detail.sessionKind === "bot_chat" && detail.botId ? <BotModelSwitcher botId={detail.botId} /> : null}
+            <span className="hidden text-[11px] text-ink-4 sm:inline">
+              <span className="font-mono">Ctrl/⌘ + Enter</span> 发送
+            </span>
+          </div>
           <Button
             size="xs"
             variant="primary"

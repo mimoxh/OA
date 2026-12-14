@@ -18,6 +18,15 @@ require.cache[dalPath] = { id: dalPath, filename: dalPath, loaded: true, exports
   can: (u: CurrentUser, p: string) => u.permissions.includes("admin") || u.permissions.includes(p),
 } } as unknown as NodeJS.Module;
 
+// 路由在真实服务端运行时有 work store，测试直接调用没有；与 tests/docs 同法桩掉 revalidatePath
+const nextCacheFile = require.resolve("next/cache");
+require.cache[nextCacheFile] = {
+  id: nextCacheFile,
+  filename: nextCacheFile,
+  loaded: true,
+  exports: { revalidatePath: () => {}, revalidateTag: () => {} },
+} as NodeJS.Module;
+
 let getOverview: typeof import("@/app/api/orca/overview/route").GET;
 let getProjects: typeof import("@/app/api/orca/projects/route").GET;
 let getProjectDetail: typeof import("@/app/api/orca/projects/logical/[id]/route").GET;
@@ -62,6 +71,9 @@ async function bootFresh() {
   const payloads = buildV3Payloads();
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date());
   await ingestBridgeSyncV3(db, mac, payloads.mac, new Date());
+  // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+  await db.orcaBridgeNode.updateMany({ data: { createdById: adminDb.id } });
+  await db.orcaBot.updateMany({ data: { ownerUserId: adminDb.id } });
   return { admin: makeUser(adminDb.id, ["admin"], true, "ALL"), member: makeUser(memberDb.id, ["orca:view", "pms:view"], false), memberDb };
 }
 
@@ -107,7 +119,7 @@ describe("orca v3 API routes", () => {
     assert.equal(new Set(sessions.items.map((s: { orcaSessionId: string }) => s.orcaSessionId)).size, sessions.items.length);
   });
 
-  it("member gets 403 on admin-only routes; overview stays member-projected without host internals", async () => {
+  it("v5 member ownership matrix: project-bound logical projects member-projected, foreign assets empty/404, writes denied+audited", async () => {
     const { admin, member, memberDb } = await boot();
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
@@ -124,26 +136,33 @@ describe("orca v3 API routes", () => {
     const ovText = JSON.stringify(await ovRes.json());
     assert.doesNotMatch(ovText, /\/Users\/|C:\\|D:\\|localPath/i);
     assert.ok(!ovText.includes("PENDING_ITEM_CANARY"));
-    // 管理端点全部 403 forbidden
-    const forbiddenResponses = [
-      await getProjects(),
-      await getProjectDetail(new NextRequest(`http://x/api/orca/projects/logical/${setup.projectId}`), { params: Promise.resolve({ id: setup.projectId! }) }),
-      await getBots(new NextRequest("http://x/api/orca/bots")),
+    // v5 严格所有权：读面不再一律 403 —— 成员对「绑定到可见 OA 项目的逻辑项目」走成员投影（200），
+    // 对他人 Bot/实例资产列表为空或 404；无 owned instance 时 usage 为空 DTO
+    const lpRes = await getProjects();
+    assert.equal(lpRes.status, 200, "成员对绑定到可见项目的逻辑项目列表 200（成员投影）");
+    const detailRes = await getProjectDetail(new NextRequest(`http://x/api/orca/projects/logical/${setup.projectId}`), { params: Promise.resolve({ id: setup.projectId! }) });
+    assert.equal(detailRes.status, 200, "成员对可见逻辑项目详情 200（成员投影）");
+    const detailText = JSON.stringify(await detailRes.json());
+    assert.doesNotMatch(detailText, /\/Users\/|C:\\|D:\\|localPath/i, "成员投影不得含宿主机路径");
+
+    const botsRes = await getBots(new NextRequest("http://x/api/orca/bots"));
+    assert.equal(botsRes.status, 200);
+    assert.deepEqual((await botsRes.json()).bots ?? [], [], "非所有者 bot 管理列表必须为空");
+    for (const r of [
       await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) }),
       await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) }),
-      await getUsage(),
-    ];
-    for (const r of forbiddenResponses) {
-      assert.equal(r.status, 403);
-      const j = await r.json();
-      assert.equal(j.error?.code ?? j.code, "forbidden");
+    ]) {
+      assert.equal(r.status, 404, "他人 Bot 详情/话题必须 404（不泄露存在性）");
     }
-    // denied 审计已落库
-    const deniedCount = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
-    assert.ok(deniedCount > 0, "member 403 必须落 denied 审计");
-    // member 写操作 403
+    const usageRes = await getUsage();
+    assert.equal(usageRes.status, 200, "持有 orca:view 的成员 usage 200");
+    assert.deepEqual((await usageRes.json()).providers ?? [], [], "无 owned instance → usage 空 DTO");
+
+    // 越权写：他人 Bot → 404 + denied 审计
+    const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
     const denied = await postBotTopic(new NextRequest(`http://x/api/orca/bots/${bot.id}/topics`, { method: "POST", body: JSON.stringify({ subject: "x", body: "y" }) }), { params: Promise.resolve({ id: bot.id }) });
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 404, "对他人 Bot 发起话题必须 404");
+    assert.ok(await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } }) > deniedBefore, "越权写必须落 denied 审计");
     void worker;
 
     currentUser = admin;
@@ -226,7 +245,7 @@ describe("orca v3 API routes", () => {
     void memberDb;
   });
 
-  it("member overview: bot-item attention links OA task, zero /orca hrefs, zero host paths; member cards carry logical summary", async () => {
+  it("member overview: no-access bot-item attention is zero; granted bot item links bot chat, zero /orca hrefs/host paths; member cards carry logical summary", async () => {
     const { member, memberDb } = await boot(); currentUser = member;
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
@@ -242,11 +261,18 @@ describe("orca v3 API routes", () => {
     assert.equal(res.status, 200);
     const ov = await res.json();
     const botItems = ov.attention.filter((a: { source: string }) => a.source === "bot_item");
-    assert.ok(botItems.length > 0, "成员应看到关联到自己项目任务的 needs_you 事项");
-    assert.ok(botItems.every((a: { href?: string }) => a.href === `/pms/tasks/${task.id}`), "成员模式 bot item 深链必须指向 OA 任务页");
+    assert.equal(botItems.length, 0, "R14：无 Bot 访问权的项目成员不再看到关联任务的 needs_you 事项");
     assert.ok(ov.attention.every((a: { href?: string }) => !a.href || !a.href.startsWith("/orca")), "成员 attention 不得出现 /orca 管理端深链");
     const ovJson = JSON.stringify(ov);
     assert.ok(!ovJson.includes("/Users/") && !ovJson.includes("C:\\") && !ovJson.includes("localPath"), "成员 overview JSON 不得泄露主机路径");
+    assert.equal(ovJson.includes(uid), false, "无 Bot 访问权时事项 uid 不外露");
+
+    await db.orcaBotGrant.create({ data: { botId: bot.id, granteeUserId: memberDb.id, grantedById: memberDb.id } });
+    const grantedOv = await (await getOverview()).json();
+    const grantedItems = grantedOv.attention.filter((a: { source: string; botItem?: { uid?: string }; href?: string }) => a.source === "bot_item" && a.botItem?.uid === uid);
+    assert.equal(grantedItems.length, 1, "授权后成员可看到该 Bot 的 needs_you 事项");
+    assert.ok(grantedItems[0].href?.startsWith(`/messages?orcaBot=${bot.id}`), "授权后 bot item 深链指向该 Bot 会话");
+    await db.orcaBotGrant.deleteMany({ where: { botId: bot.id, granteeUserId: memberDb.id } });
 
     const { listAccessibleBoundProjects } = await import("@/lib/orca/service");
     const cards = await listAccessibleBoundProjects(db, member);
@@ -284,7 +310,7 @@ describe("orca v3 API routes", () => {
     }
   });
 
-  it("admin bot detail and chats return open items and grouped chats; member 403", async () => {
+  it("admin bot detail and chats return open items and grouped chats; non-owner member 404", async () => {
     const { admin, member, memberDb } = await boot();
     const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: { not: null }, legacyRepoId: { not: null } } });
     const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
@@ -297,8 +323,8 @@ describe("orca v3 API routes", () => {
     await db.orcaBotItem.create({ data: { botId: bot.id, uid: "visible-item", title: "VISIBLE_CANARY item", status: "needs_you" } });
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { botItemUid: "visible-item" } });
     currentUser = member;
-    assert.equal((await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).status, 403);
-    assert.equal((await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) })).status, 403);
+    assert.equal((await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).status, 404);
+    assert.equal((await getBotChats(new NextRequest(`http://x/api/orca/bots/${bot.id}/chats`), { params: Promise.resolve({ id: bot.id }) })).status, 404);
     currentUser = admin;
     const botDetail = await (await getBotDetail(new NextRequest(`http://x/api/orca/bots/${bot.id}`), { params: Promise.resolve({ id: bot.id }) })).json();
     assert.ok(JSON.stringify(botDetail).includes("visible-item"));
@@ -372,7 +398,7 @@ describe("orca v3 API routes", () => {
     // member 403 且无绑定行
     currentUser = member;
     const memberRes = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT" }), params);
-    assert.equal(memberRes.status, 403);
+    assert.equal(memberRes.status, 404, "v5：非所有者绑定他人实例上的检出 → 404（denied 审计在 ownership 断言处落库）");
     assert.equal(await db.projectOrcaBinding.count({ where: { projectId: oaProject.id } }), 0);
 
     // admin WORKER_DIRECT bind → 200 + 绑定字段

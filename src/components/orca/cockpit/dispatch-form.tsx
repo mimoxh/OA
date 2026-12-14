@@ -6,6 +6,7 @@ import { Bot, Play } from "lucide-react";
 import { dispatchTaskToOrcaAction } from "@/app/(app)/orca/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import { TaskOrcaConfigBar, defaultOrcaDraftConfig } from "@/components/orca/task-orca-assign-bar";
+import { resolveDispatchBotId, resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/input";
@@ -25,14 +26,20 @@ export function CockpitDispatchForm({
   const { run: execAction, pending } = useAction();
   const primaryBot = dispatchOptions.bots.find((b) => b.isPrimary) ?? dispatchOptions.bots[0];
   const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [dBotId, setDBotId] = useState(primaryBot?.id ?? "");
-  const [config, setConfig] = useState(() => defaultOrcaDraftConfig(dispatchOptions));
+  const [pickedBotId, setDBotId] = useState(primaryBot?.id ?? "");
+  // 选中的 Bot 被撤权（不在候选里）时同步切到剩余可用 Bot，绝不带着已撤权 Bot 提交，也不让 <select> 与状态失步
+  const dBotId = resolveDispatchBotId(dispatchOptions, pickedBotId);
+  const [draftConfig, setConfig] = useState(() => defaultOrcaDraftConfig(dispatchOptions));
+  // 主责 Bot 被撤权后 BOT_LED 不再成立：闭环模式随候选同步降级为 WORKER_DIRECT，界面与提交参数同源
+  const config = { ...draftConfig, workMode: resolveDispatchWorkMode(dispatchOptions, draftConfig.workMode) };
   const selectedBot = dispatchOptions.bots.find((b) => b.id === dBotId) ?? null;
+  const canSubmit = !!dBotId && !!config.targetRepoId;
 
-  if (!dispatchOptions.canDispatch || !dispatchOptions.bots.length) return null;
+  // 候选被撤权清空时表单保持渲染（空选项 + 禁用提交），是否挂载由上层 shouldRenderDispatchForm 决定
+  if (!dispatchOptions.canDispatch) return null;
 
   const submitDispatch = () => {
-    if (!config.targetRepoId || !dBotId) return;
+    if (!canSubmit) return;
     void execAction(
       () =>
         dispatchTaskToOrcaAction({
@@ -83,7 +90,8 @@ export function CockpitDispatchForm({
       {dispatchOpen && (
         <div className="mt-3 space-y-3 border-t border-line pt-3">
           <Field label="交给哪个 Bot" required>
-            <Select value={dBotId} onChange={(e) => setDBotId(e.target.value)} data-orca-cockpit-bot>
+            <Select value={dBotId} disabled={!dispatchOptions.bots.length} onChange={(e) => setDBotId(e.target.value)} data-orca-cockpit-bot>
+              {!dBotId && <option value="">暂无可用 Bot</option>}
               {dispatchOptions.bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   Orca · {b.name}（{BOT_ROLE_META[b.roleTag].label}
@@ -103,7 +111,7 @@ export function CockpitDispatchForm({
             <Button size="sm" onClick={() => setDispatchOpen(false)}>
               取消
             </Button>
-            <Button size="sm" variant="primary" loading={pending} onClick={submitDispatch} data-orca-cockpit-confirm-dispatch>
+            <Button size="sm" variant="primary" loading={pending} disabled={!canSubmit} onClick={submitDispatch} data-orca-cockpit-confirm-dispatch>
               启动 Orca 研发
             </Button>
           </div>

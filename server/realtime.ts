@@ -4,8 +4,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Redis as RedisClient } from "ioredis";
 import { WebSocketServer, WebSocket } from "ws";
 import { db } from "@/lib/db";
+import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import { verifyScopedToken } from "@/lib/auth/token";
 import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
+import { startStaleOfflineCommandNotifier } from "@/lib/orca/commands";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
 import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
 import { botStatusKey } from "@/lib/im/webhook-bot-status-shared";
@@ -215,8 +217,18 @@ const memberCache = new Map<string, { userIds: string[]; expires: number }>();
 async function memberIds(conversationId: string): Promise<string[]> {
   const hit = memberCache.get(conversationId);
   if (hit && hit.expires > Date.now()) return hit.userIds;
-  const rows = await db.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
-  const userIds = rows.map((r) => r.userId);
+  const rows = await db.conversationMember.findMany({
+    where: { conversationId },
+    select: { userId: true, user: { select: { orcaVirtualBot: { select: { botId: true, userId: true } } } } },
+  });
+  let userIds = rows.map((r) => r.userId);
+  // Orca 虚拟用户对端会话：仅插件开启且所有者/被授权人可收到定向投递与信令（成员行被强行插入也不够）
+  const orcaMember = rows.find((r) => r.user?.orcaVirtualBot);
+  if (orcaMember?.user?.orcaVirtualBot) {
+    const virtualUserId = orcaMember.userId;
+    const checks = await Promise.all(userIds.map(async (id) => ((await canUseOrcaVirtualUser(db, { id }, virtualUserId)) ? id : null)));
+    userIds = checks.filter((x): x is string => !!x);
+  }
   memberCache.set(conversationId, { userIds, expires: Date.now() + 60_000 });
   return userIds;
 }
@@ -630,6 +642,8 @@ heartbeat.unref();
 
 // 内置 AI 助手的定时主动推送：多实例同时轮询时由数据库条件更新抢占，同一任务只会执行一次
 const stopProactiveScheduler = process.env.AI_PROACTIVE_SCHEDULER === "off" ? () => {} : startProactiveScheduler({ log });
+// Orca 节点离线排队超过 24 小时的指令：定期通知设置人（每条指令只通知一次，多实例由条件更新抢占）
+const stopStaleOrcaNotifier = process.env.ORCA_STALE_NOTIFIER === "off" ? () => {} : startStaleOfflineCommandNotifier({ client: db, log });
 
 // 启动时把遗留「个人待办」项目里的任务迁移为独立任务（幂等，失败不影响服务）
 void migrateLegacyPersonalTodoProjects(db).catch((e) => console.error("[pms] 个人待办迁移失败", e));
@@ -691,6 +705,7 @@ async function shutdown() {
   shuttingDown = true;
   clearInterval(heartbeat);
   stopProactiveScheduler();
+  stopStaleOrcaNotifier();
   if (presenceSyncTimer) clearInterval(presenceSyncTimer);
   await Promise.allSettled([...allSockets].map((client) => leaveCallRoom(client)));
   if (redisReady && redisPub) {

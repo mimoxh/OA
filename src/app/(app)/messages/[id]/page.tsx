@@ -9,6 +9,9 @@ import { ChatView } from "@/components/im/chat-view";
 import { getAiChatContext } from "@/lib/ai/runtime";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { listProjectImOrcaMentions } from "@/lib/orca/virtual-user";
+import { listAccessibleBoundProjects, listWritableSpacesForUser } from "@/lib/orca/service";
+import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
+import { OrcaBotChatView } from "@/components/orca/chat/orca-bot-chat-view";
 
 export default async function ChatPage({ params, searchParams }: PageProps<"/messages/[id]">) {
   const { id } = await params;
@@ -28,6 +31,27 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
       ? listProjectImOrcaMentions(db, res.conversation.bizId)
       : Promise.resolve([]),
   ]);
+  // Orca Bot 单聊：原生 Orca 会话视图替代 IM ChatView
+  if (res.conversation.orca) {
+    const [boundProjects, convertibleProjects, writableSpaces] = await Promise.all([
+      listAccessibleBoundProjects(db, user),
+      listConvertibleBoundProjectsForUser(db, user),
+      listWritableSpacesForUser(db, user),
+    ]);
+    const projects = boundProjects.map((p) => ({ id: p.projectId, code: p.code, name: p.name }));
+    return (
+      <OrcaBotChatView
+        key={res.conversation.id}
+        conversation={res.conversation}
+        botId={res.conversation.orca.botId}
+        initialTopicId={typeof sp.topic === "string" && sp.topic.trim() ? sp.topic.trim() : null}
+        initialItemUid={typeof sp.item === "string" && sp.item.trim() ? sp.item.trim() : null}
+        options={{ projects, convertibleProjects, writableSpaces }}
+        me={{ id: user.id, name: user.name, avatarColor: user.avatarColor }}
+        grantMembers={res.conversation.orca.isOwner ? memberOptions.filter((m) => !m.isBot) : undefined}
+      />
+    );
+  }
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
   const initialBotStatuses = listActiveBotStatusesForConversation(res.conversation.id);
   return (

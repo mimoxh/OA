@@ -7,6 +7,7 @@ import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { evaluateHostSetupCandidate, selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
+import { dropStaleInstanceRows } from "@/lib/orca/v3/session-link";
 
 type JsonArray = unknown[];
 
@@ -58,11 +59,12 @@ export type ResolvedDispatchHost = {
 
 
 export async function pickDefaultHostSetup(client: DbClient, projectId: string, opts: { botInstanceId?: string | null } = {}) {
-  const setups = await client.orcaHostSetup.findMany({
+  // stale 实例（节点 / 主机已删除）上的检出不参与默认宿主机选择
+  const setups = await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({
     where: { projectId, removedAt: null },
     include: { instance: true },
     orderBy: { orcaRepoId: "asc" },
-  });
+  }));
   if (!setups.length) return null;
   const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: setups.map((s) => s.instance.nodeId).filter((x): x is string => !!x) } } });
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -142,6 +144,8 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   requestedHostSetupId?: string | null;
   requestedPushRemoteName?: string | null;
   baseBranch: string;
+  /** 离线排队（v5 #9 自动接手）：只因主机离线而不可用的检出照常选中，指令排队待节点上线 */
+  allowOffline?: boolean;
 }): Promise<ResolvedDispatchHost> {
   if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
@@ -154,13 +158,15 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
   };
-  const setups = await client.orcaHostSetup.findMany({
+  const rawSetups = await client.orcaHostSetup.findMany({
     where: input.binding.orcaProjectRefId
       ? { projectId: input.binding.orcaProjectRefId, removedAt: null }
       : { legacyRepoId: input.legacyRepoId, removedAt: null },
     include: { instance: { include: { peerLinks: false } } },
     orderBy: { id: "asc" },
   });
+  // stale 实例（节点 / 主机已删除）上的检出既不进入可选宿主机列表，也不作为派单目标；只剩 stale 检出时拒绝派单，绝不回退到 legacy 路由
+  const setups = await dropStaleInstanceRows(client, rawSetups);
   if (!setups.length) {
     // 固定/指定宿主机绝不回退 legacy 仓库路由或改派其他宿主机
     if (input.requestedHostSetupId) {
@@ -170,7 +176,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
       throw new OrcaPluginError(409, "pinned_setup_not_ready", "固定默认宿主机当前不可用，已拒绝静默改派");
     }
     await assertDefaultSetupConsistent();
-    if (input.binding.orcaProjectRefId) {
+    if (input.binding.orcaProjectRefId || rawSetups.length) {
       throw new OrcaPluginError(409, "no_ready_setup", "绑定 Orca 项目当前没有可用检出，已拒绝改派到无关宿主机");
     }
     // 纯 v2/未升级数据仍走兼容路径：没有 v3 Setup 时回退到 legacy repo/node 路由。
@@ -236,12 +242,12 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   let selectable = candidates;
   if (!pinned && explicitPush) {
     const setupById = new Map(setups.map((s) => [s.id, s]));
-    const capable = candidates.filter((c) => evaluateHostSetupCandidate(c).ready && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
+    const capable = candidates.filter((c) => (evaluateHostSetupCandidate(c).ready || (input.allowOffline && evaluateHostSetupCandidate({ ...c, online: true }).ready)) && setupHasSafePushRemote(setupById.get(c.setupId)!, explicitPush));
     if (capable.length) selectable = capable;
   }
   let selection: HostSelectionResult;
   try {
-    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null });
+    selection = selectHostSetup({ candidates: selectable, pinnedSetupId: pinned, botInstanceId: input.botInstanceId ?? null, allowOffline: input.allowOffline === true });
   } catch (e) {
     if (e instanceof HostSelectionError) throw new OrcaPluginError(409, e.code, e.message);
     throw e;

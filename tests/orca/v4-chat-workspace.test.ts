@@ -89,6 +89,9 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
       data: { email: `v4chat-admin-${suffix}@oa.test`, name: "管理员", passwordHash: "h", roleId: role.id },
     });
     admin = makeAdmin(adminRow.id);
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     winNode = await db.orcaBridgeNode.create({
       data: {
@@ -102,6 +105,9 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     });
     const raw = retargetV3Payloads(buildV3Payloads(), `chat-win-${suffix}`, `chat-mac-${suffix}`);
     await ingestBridgeSyncV3(db, winNode, raw.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: winNode.id } });
     instanceId = inst.id;
@@ -118,6 +124,11 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
       data: { code: oaProjectCode, name: `会话联调项目-${suffix}`, ownerId: admin.id },
     });
     oaProjectId = oaProj.id;
+    // 话题同时带 OA 项目与逻辑项目引用时，逻辑项目必须确实绑定到该 OA 项目（v5 P1 QA round 30）
+    const boundSetup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: lp.id, instanceId, removedAt: null, legacyRepoId: { not: null } } });
+    await db.projectOrcaBinding.create({
+      data: { projectId: oaProj.id, repoId: boundSetup.legacyRepoId!, isPrimary: true, targetBranch: "main", orcaProjectRefId: lp.id, createdById: admin.id },
+    });
     const task = await db.task.create({
       data: { projectId: oaProj.id, no: 18, title: "打通三栏会话工作区", status: "IN_PROGRESS", priority: "HIGH", reporterId: admin.id },
     });
@@ -287,7 +298,7 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     const botDetail = await getV3Bot(db, admin, botId);
     for (const c of [...botDetail.chats.home, ...botDetail.chats.topics]) {
       assert.equal(c.href.includes("tab=sessions"), false, `Bot 详情会话链接不应包含 tab=sessions: ${c.href}`);
-      assert.ok(c.href.includes("tab=bots&bot="));
+      assert.ok(c.href.startsWith("/messages?orcaBot="), `v5 起 Bot 会话深链指向 IM 原生 /messages：${c.href}`);
     }
   });
 
@@ -364,7 +375,7 @@ describe("v4 三栏 Bot 会话工作区（C1, C2, C5）", () => {
     const links = await listOrcaLinksForTask(db, admin, taskId);
     const link = links.find((l) => l.sessionId === createdChat.sessionId);
     assert.ok(link, "新话题完成后应自动回填 OrcaTaskLink.sessionId");
-    assert.equal(link.sessionHref, `/orca?tab=bots&bot=${botId}&session=${createdChat.sessionId}`);
+    assert.equal(link.sessionHref, `/messages?orcaBot=${botId}&topic=${createdChat.sessionId}`);
 
     // 3. 按逻辑项目筛选相关会话可查到新话题
     const byProj = await listV3Sessions(db, admin, { orcaProjectId: logicalProjectId, limit: 10 });

@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.5.4";
+export const BRIDGE_VERSION = "3.6.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -551,6 +551,154 @@ export function assertSafeOrcaIdentifier(raw, label = "标识符") {
     throw new Error(`${label}格式不合法：${sanitizeOrcaText(String(raw ?? "")).slice(0, 80)}`);
   }
   return trimmed;
+}
+
+// ── Bot 基座 / 模型 / 档位目录与 bot.set_model 的严格白名单校验（3.6.0） ──
+export const SAFE_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/@+\[\]-]{0,159}$/;
+export const SAFE_EFFORT_RE = /^[a-z][a-z0-9_-]{0,23}$/;
+
+const SENSITIVE_CATALOG_KEYWORD_RE = /(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|apikey|access[_-]?key|bearer|credential|private[_-]?key|session[_-]?key)/i;
+const CATALOG_AT_SUFFIX_RE = /^(?:\d[0-9A-Za-z_-]{0,31}|latest|preview|default)$/;
+const SENSITIVE_PATH_SEGMENT_RE = /^(?:users|home|root|private|etc|var|tmp|opt|mnt|srv|volumes|library|applications|system|\.ssh|\.env|\.aws|\.config|\.gnupg)$/i;
+const CATALOG_LABEL_RE = /^[\p{L}\p{N} ._:()\[\]\/+@-]+$/u;
+
+/** 目录 id / 标签的敏感形态判定（与 OA isSensitiveBotCatalogText 逐条同规）：命中即整体丢弃。 */
+export function isSensitiveCatalogText(v) {
+  if (typeof v !== "string" || !v) return false;
+  if (redactSecrets(v) !== v || sanitizeOrcaText(v) !== v) return true;
+  if (SENSITIVE_CATALOG_KEYWORD_RE.test(v)) return true;
+  const atCount = (v.match(/@/g) ?? []).length;
+  if (atCount > 1) return true;
+  if (atCount === 1) {
+    const at = v.indexOf("@");
+    if (v.slice(0, at).includes(":")) return true;
+    if (!CATALOG_AT_SUFFIX_RE.test(v.slice(at + 1))) return true;
+  }
+  if (v.includes("\\") || v.startsWith("~") || /^[A-Za-z]:[\\/]/.test(v) || v.includes("/.") || v.toLowerCase().includes("file:")) return true;
+  if (v.split("/").some((seg) => SENSITIVE_PATH_SEGMENT_RE.test(seg))) return true;
+  for (const m of v.matchAll(/[A-Za-z0-9]{20,}/g)) {
+    if (/[A-Za-z]/.test(m[0]) && /\d/.test(m[0])) return true;
+  }
+  return false;
+}
+
+export function isSafeAgentId(v) {
+  return typeof v === "string" && SAFE_AGENT_ID_RE.test(v) && !isSensitiveCatalogText(v);
+}
+
+export function isSafeModelId(v) {
+  return typeof v === "string" && SAFE_MODEL_ID_RE.test(v) && !v.includes("..") && !v.includes("//") && !isSensitiveCatalogText(v);
+}
+
+export function isSafeEffort(v) {
+  return typeof v === "string" && SAFE_EFFORT_RE.test(v) && !isSensitiveCatalogText(v);
+}
+
+/** 目录展示标签白名单：非空 1..120、有限标点字符集且不命中敏感形态。 */
+export function isSafeCatalogLabel(v) {
+  return typeof v === "string" && v.trim().length >= 1 && v.trim().length <= 120 && CATALOG_LABEL_RE.test(v.trim()) && !isSensitiveCatalogText(v.trim());
+}
+
+/**
+ * 严格脱敏构造一条基座目录条目：id 不合法的基座整体丢弃（返回 null）；
+ * 模型 / 档位 id 不合法逐个丢弃；description 与采集结果里的任何其他键绝不上传。
+ */
+export function sanitizeAgentCatalogEntry(rawAgent, rawModels) {
+  const id = typeof rawAgent?.id === "string" ? rawAgent.id : "";
+  if (!isSafeAgentId(id)) return null;
+  const namePresent = typeof rawAgent?.name === "string" && rawAgent.name.trim().length > 0;
+  if (namePresent && !isSafeCatalogLabel(rawAgent.name)) return null;
+  const models = [];
+  for (const m of (Array.isArray(rawModels) ? rawModels : []).slice(0, 200)) {
+    const mid = typeof m?.id === "string" ? m.id : "";
+    if (!isSafeModelId(mid)) continue;
+    const labelPresent = typeof m?.label === "string" && m.label.trim().length > 0;
+    if (labelPresent && !isSafeCatalogLabel(m.label)) continue;
+    const efforts = [];
+    if (Array.isArray(m.efforts)) {
+      for (const e of m.efforts.slice(0, 16)) {
+        if (typeof e === "string") {
+          if (isSafeEffort(e)) efforts.push(e);
+        } else if (e && typeof e === "object") {
+          const value = typeof e.value === "string" ? e.value : "";
+          if (!isSafeEffort(value)) continue;
+          const effortLabelPresent = typeof e.label === "string" && e.label.trim().length > 0;
+          if (effortLabelPresent && !isSafeCatalogLabel(e.label)) continue;
+          efforts.push({ value, label: effortLabelPresent ? e.label.trim() : value });
+        }
+      }
+    }
+    models.push({
+      id: mid,
+      label: labelPresent ? m.label.trim() : mid,
+      isDefault: m.isDefault === true,
+      efforts,
+      defaultEffort: isSafeEffort(m.defaultEffort) ? m.defaultEffort : null,
+    });
+  }
+  return {
+    id,
+    name: namePresent ? rawAgent.name.trim() : null,
+    isDefault: rawAgent.default === true || rawAgent.isDefault === true,
+    models,
+    ...(rawAgent.modelsComplete === false ? { modelsComplete: false } : {}),
+  };
+}
+
+// bot.set_model 负载纵深防御：正则之外再显式拒绝选项前缀 / 控制字符 / 空白 / shell 元字符（非字符串一律拒绝，绝不 coercion）
+const BOT_SET_FORBIDDEN_RE = /[\x00-\x1f\x7f\s\\"'`$;|&<>]/;
+
+function clipBadValue(v) {
+  return sanitizeOrcaText(String(v ?? "")).slice(0, 40);
+}
+
+function assertBotSetCleanString(v, label) {
+  if (typeof v !== "string") throw new Error(`${label}类型不合法，已拒绝执行`);
+  if (!v || v.startsWith("-") || BOT_SET_FORBIDDEN_RE.test(v)) {
+    throw new Error(`${label}含不安全字符「${clipBadValue(v)}」，已拒绝执行`);
+  }
+  return v;
+}
+
+/** 校验并规范化 bot.set_model 负载：{ orcaBotId, agent, model, effort }；effort 必须依附 model。 */
+export function validateBotSetModelPayload(p) {
+  const src = p && typeof p === "object" ? p : {};
+  const orcaBotId = assertSafeOrcaIdentifier(assertNotOptionLike(src.orcaBotId, "orcaBotId"), "orcaBotId");
+  const agent = typeof src.agent === "string" ? src.agent : "";
+  assertBotSetCleanString(agent, "基座标识");
+  if (!isSafeAgentId(agent)) throw new Error(`基座标识「${clipBadValue(agent)}」不合法，已拒绝执行`);
+  const nullIfEmpty = (v) => (v === null || v === undefined || v === "" ? null : v);
+  let model = nullIfEmpty(src.model);
+  let effort = nullIfEmpty(src.effort);
+  if (model !== null) {
+    assertBotSetCleanString(model, "模型标识");
+    if (!isSafeModelId(model)) throw new Error(`模型标识「${clipBadValue(model)}」不合法，已拒绝执行`);
+  }
+  if (effort !== null) {
+    assertBotSetCleanString(effort, "推理档位");
+    if (!isSafeEffort(effort)) throw new Error(`推理档位「${clipBadValue(effort)}」不合法，已拒绝执行`);
+  }
+  if (effort !== null && model === null) throw new Error("选择推理档位前必须先指定模型");
+  return { orcaBotId, agent, model, effort };
+}
+
+/** 本机 bot list 返回的 Bot 名称：非空 ≤120、不以 - 开头、无控制字符 / 换行 / NUL（Unicode 字母与内部空格允许，Bot 名可以是中文） */
+export function assertSafeBotName(raw) {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 120 || raw.startsWith("-") || /[\x00-\x1f\x7f]/.test(raw)) {
+    throw new Error("Bot 名称含不安全字符，已拒绝执行");
+  }
+  return raw;
+}
+
+/** bot set 的 argv（纯数组，绝无 shell 拼接）：环境参数由调用方追加 */
+export function buildBotSetArgs({ botName, agent, model, effort }, envArgs = []) {
+  return [
+    "bot", "set", "--bot", botName, "--agent", agent,
+    ...(model ? ["--model", model] : []),
+    ...(effort ? ["--effort", effort] : []),
+    ...envArgs, "--json",
+  ];
 }
 
 export function assertSafeRemoteName(raw) {
@@ -1305,25 +1453,12 @@ export async function collectFromOrca(options = {}, deps = {}) {
 
     const installedAgents = Array.isArray(installedRes.result?.agents) ? installedRes.result.agents : [];
     const agents = [];
-    for (const a of installedAgents) {
-      if (!a?.id) continue;
+    for (const a of installedAgents.slice(0, 64)) {
+      if (!isSafeAgentId(a?.id)) continue;
       const mRes = await runOrca(["agent", "models", "--agent", String(a.id), ...envArgs, "--json"], timeoutMs);
       const rawModels = mRes.ok && Array.isArray(mRes.result?.models) ? mRes.result.models : [];
-      agents.push({
-        id: String(a.id),
-        name: typeof a.name === "string" ? a.name : null,
-        isDefault: a.default === true,
-        models: rawModels.slice(0, 500).map((m) => ({
-          id: String(m.id),
-          label: typeof m.label === "string" ? m.label : String(m.id),
-          description: typeof m.description === "string" ? m.description.slice(0, 1000) : null,
-          isDefault: m.isDefault === true,
-          efforts: Array.isArray(m.efforts)
-            ? m.efforts.map((e) => (typeof e === "string" ? e : { value: String(e.value), label: e.label ? String(e.label) : undefined }))
-            : [],
-          defaultEffort: typeof m.defaultEffort === "string" ? m.defaultEffort : null,
-        })),
-      });
+      const entry = sanitizeAgentCatalogEntry(a, rawModels);
+      if (entry) agents.push(entry);
     }
 
     // 并行采集仓库、工作区、Bots、Agent 会话列表
@@ -2298,6 +2433,77 @@ export function detectBotDependencies(botsRoot, candidates, opts = {}) {
   }
 }
 
+/** 复读值是否明确：显式 null、长度为 0 的空串（= 确认为空 / 默认）或非空白字符串；纯空白字符串与其他类型都不可读 */
+function isExplicitReadbackValue(v) {
+  return v === null || v === "" || (typeof v === "string" && v.trim() !== "");
+}
+
+/**
+ * 只读 Bot 目录 bot.json 的 model / effort 两个键（≤256KB，绝不读取或上传任何其他内容）。
+ * 键存在且值为非空白字符串、显式 null 或长度为 0 的空串时原样返回（null / "" = 文件明确记为空 / 默认）；
+ * 键缺失、值不可读或是纯空白字符串（" "、"\t" 等）时省略该键（= 未知）。
+ */
+export function readBotModelEffort(botsRoot, candidates, opts = {}) {
+  const dir = resolveBotHomeDir(botsRoot, candidates, opts);
+  if (!dir) return {};
+  try {
+    const file = path.join(dir, "bot.json");
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 256 * 1024) return {};
+    const meta = JSON.parse(fs.readFileSync(file, "utf8"));
+    const out = {};
+    if (!meta || typeof meta !== "object") return out;
+    for (const key of ["model", "effort"]) {
+      if (!Object.prototype.hasOwnProperty.call(meta, key)) continue;
+      if (isExplicitReadbackValue(meta[key])) out[key] = meta[key];
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// agent-context 探测结果进程内缓存 10 分钟（inventory 采集频繁）；null = 未知（payload 省略 capabilities）
+let botSetCapabilityCache = { at: 0, value: undefined };
+const BOT_SET_CAPABILITY_CACHE_MS = 10 * 60_000;
+
+export function resetBotSetCapabilityCache() {
+  botSetCapabilityCache = { at: 0, value: undefined };
+}
+
+/**
+ * 探测本机 Orca CLI 是否支持 `orca bot set`：解析 agent-context 的 commands，path 为 ["bot","set"] 即支持；
+ * options 为其实际 flags 与 ["bot","agent","model","effort"] 的交集。agent-context 失败 / 不可解析 → null（未知）。
+ */
+export async function detectBotSetCapability(runOrca, timeoutMs, opts = {}) {
+  const now = Date.now();
+  if (opts.forceRefresh !== true && botSetCapabilityCache.value !== undefined && now - botSetCapabilityCache.at < BOT_SET_CAPABILITY_CACHE_MS) {
+    return botSetCapabilityCache.value;
+  }
+  let value = null;
+  const res = await runOrca(["agent-context", "--json"], timeoutMs);
+  if (res.ok) {
+    try {
+      const commands = Array.isArray(res.result?.commands) ? res.result.commands : [];
+      const hit = commands.find((c) => Array.isArray(c?.path) && c.path.length === 2 && c.path[0] === "bot" && c.path[1] === "set");
+      if (!hit) {
+        value = { supported: false, options: [] };
+      } else {
+        // 真实 agent-context 的选项清单在 flags（字符串数组）；个别版本可能用 options[{name}]，两者都认
+        const flagNames = new Set(
+          (Array.isArray(hit.flags) ? hit.flags : []).map((f) => String(f)),
+        );
+        if (Array.isArray(hit.options)) for (const o of hit.options) if (o && typeof o.name === "string") flagNames.add(o.name);
+        value = { supported: true, options: ["bot", "agent", "model", "effort"].filter((o) => flagNames.has(o)) };
+      }
+    } catch {
+      value = null;
+    }
+  }
+  botSetCapabilityCache = { at: now, value };
+  return value;
+}
+
 /** Bot 清单 + 每 Bot chats/items（可选 tools）。带 server 字段的远端部署一律丢弃。 */
 async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
   const bots = [];
@@ -2325,10 +2531,17 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
         ].map((t) => ({ name: cleanV3Text(t?.name || t, 120) || String(t), status: cleanV3Text(t?.status || (t?.ok === false ? "error" : "ok"), 60) || "ok" }))
       : [];
     const chats = Array.isArray(chatsRes.result?.chats) ? chatsRes.result.chats : [];
+    // 当前模型 / 档位：bot list 字符串优先，缺失时只读 bot.json 的 model/effort 两个键；
+    // 找到且通过安全校验才上报（缺失 = 省略键，服务端保留既有值）
+    const homeMeta = readBotModelEffort(opts.botsRoot, [orcaBotId, botName], { homePaths: [...(opts.botHomePaths?.get(botName) || []), ...(opts.botHomePaths?.get(orcaBotId) || [])] });
+    const rawModel = typeof b.model === "string" ? b.model : homeMeta.model;
+    const rawEffort = typeof b.effort === "string" ? b.effort : homeMeta.effort;
     bots.push({
       orcaBotId,
       name: cleanV3Text(botName, 120) || botName,
-      agent: cleanV3Text(b.agent, 80),
+      agent: typeof b.agent === "string" && isSafeAgentId(b.agent) ? b.agent : null,
+      ...(isSafeModelId(rawModel) ? { model: rawModel } : {}),
+      ...(isSafeEffort(rawEffort) ? { effort: rawEffort } : {}),
       specialty: cleanV3Text(b.specialty, 500),
       paused: b.paused === true,
       chatCount: chats.length,
@@ -2416,24 +2629,18 @@ export async function collectLocalInventory(deps = {}) {
   let setupsOk = setupsRes.ok === true && repoRes.ok === true;
   const worktreesOk = psRes.ok === true && listRes.ok === true;
 
+  // 目录严格脱敏（3.6.0）：id 不合法的基座 / 模型 / 档位不上传，description 等额外键绝不出本机；
+  // id 未通过校验的基座连 `agent models` 探测都不执行（绝不把未校验 id 放进 argv）
   const agents = [];
-  for (const a of Array.isArray(installedRes.result?.agents) ? installedRes.result.agents : []) {
-    if (!a?.id) continue;
+  for (const a of (Array.isArray(installedRes.result?.agents) ? installedRes.result.agents : []).slice(0, 64)) {
+    if (!isSafeAgentId(a?.id)) continue;
     const mRes = await runOrca(["agent", "models", "--agent", String(a.id), ...envLocal, "--json"], timeoutMs);
     if (!mRes.ok) agentsOk = false;
     const rawModels = mRes.ok && Array.isArray(mRes.result?.models) ? mRes.result.models : [];
+    const entry = sanitizeAgentCatalogEntry(a, rawModels);
+    if (!entry) continue;
     agents.push({
-      id: String(a.id),
-      name: typeof a.name === "string" ? a.name : null,
-      isDefault: a.default === true || a.isDefault === true,
-      models: rawModels.slice(0, 500).map((m) => ({
-        id: String(m.id),
-        label: typeof m.label === "string" ? m.label : String(m.id),
-        description: typeof m.description === "string" ? m.description.slice(0, 500) : null,
-        isDefault: m.isDefault === true,
-        efforts: Array.isArray(m.efforts) ? m.efforts.map((e) => (typeof e === "string" ? e : { value: String(e.value), label: e.label ? String(e.label) : null })) : [],
-        defaultEffort: typeof m.defaultEffort === "string" ? m.defaultEffort : null,
-      })),
+      ...entry,
       // 单个基座 models 探测失败：标注后服务端保留已存目录，不用这次的空数组覆盖
       ...(mRes.ok ? {} : { modelsComplete: false }),
     });
@@ -2569,9 +2776,19 @@ export async function collectLocalInventory(deps = {}) {
 
   const stateCache = deps.stateCache && typeof deps.stateCache === "object" ? deps.stateCache : {};
   const nextCache = await readV3SessionTails(runOrca, sessions, envLocal, timeoutMs, stateCache, deps.includeAllSessionEntries === true);
+  // bot.set_model 能力探测（进程内缓存 10 分钟）：未知（null）时不上报 capabilities
+  const botSetProbe = await detectBotSetCapability(runOrca, timeoutMs);
 
   return {
-    instance: { installationId, runtimeId, name: os.hostname() || "local", platform: deps.platform ?? process.platform, agents, orcaVersion },
+    instance: {
+      installationId,
+      runtimeId,
+      name: os.hostname() || "local",
+      platform: deps.platform ?? process.platform,
+      agents,
+      orcaVersion,
+      ...(botSetProbe ? { capabilities: { botSetModel: botSetProbe } } : {}),
+    },
     setups,
     worktrees,
     bots,
@@ -3067,8 +3284,22 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
       runtimeId: instance.runtimeId ?? null,
       name: cleanV3Text(instance.name || os.hostname() || "local", 120) || "local",
       platform: instance.platform ?? deps.platform ?? process.platform,
-      agents: Array.isArray(instance.agents) ? instance.agents : [],
+      agents: Array.isArray(instance.agents)
+        ? instance.agents.map((a) => sanitizeAgentCatalogEntry(a, a?.models)).filter(Boolean)
+        : [],
       ...(typeof instance.orcaVersion === "string" && instance.orcaVersion ? { orcaVersion: instance.orcaVersion } : {}),
+      ...(instance.capabilities && typeof instance.capabilities === "object" && instance.capabilities.botSetModel && typeof instance.capabilities.botSetModel === "object"
+        ? {
+            capabilities: {
+              botSetModel: {
+                supported: instance.capabilities.botSetModel.supported === true,
+                options: (Array.isArray(instance.capabilities.botSetModel.options) ? instance.capabilities.botSetModel.options : [])
+                  .filter((o) => typeof o === "string" && isSafeAgentId(o))
+                  .slice(0, 16),
+              },
+            },
+          }
+        : {}),
     },
     peers: Array.isArray(sections.peers) ? sections.peers : [],
     ...(sections.setups !== undefined ? { setups: sections.setups } : {}),
@@ -3719,6 +3950,55 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     }
   }
 
+  // ── 处理器 3b：task.deliver_requested（v5 #8：项目未绑定 Orca 仓库，Bot 以评论交付方案与成果；不读写任何仓库） ──
+  if (cmd.commandType === "task.deliver_requested") {
+    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
+    await reportProgress({ statusText: `正在由 ${p.botName || "Orca Bot"} 整理方案与成果…` });
+    const collaborator = p.takeoverRole === "collaborator";
+    const instruction = [
+      `你是 OA 任务的${collaborator ? "协作" : "负责"}助手。该任务所在项目没有绑定代码仓库，**不要修改任何仓库文件或执行写操作**，你的交付会以任务评论的形式写回 OA。`,
+      collaborator ? "请只规划并完成你能分担的部分，交给任务负责人。" : "请给出完整的方案与可直接使用的成果。",
+      `输出一个 JSON 代码块（\`\`\`json ... \`\`\`），包含：`,
+      `   - "refinedSpecMarkdown": 完善后的清晰需求 Markdown；`,
+      `   - "planMarkdown": 方案与成果 Markdown；`,
+      `   - "questions": 可选的待确认问题数组（若无歧义可为空数组）。`,
+      "",
+      wrapUntrustedTaskData(`# ${String(p.title || "")}\n\n${String(p.brief || "")}`),
+    ].join("\n");
+    const promptTmp = writeTempPromptFile("deliver", instruction);
+    try {
+      const subject = sanitizeOrcaText(`[OA 任务交付] ${String(p.title || "")}`).slice(0, 120);
+      const sendRes = await runOrca(
+        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
+        60_000,
+      );
+      if (!sendRes.ok) throw new Error(`启动评论交付失败：${sanitizeOrcaText(sendRes.error)}`);
+      const reqId = sendRes.result?.requestId;
+      if (reqId) {
+        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
+        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
+      }
+      let replyText = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
+      const orcaSessionId = sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId;
+      if (orcaSessionId) {
+        const safeSession = assertSafeOrcaIdentifier(String(orcaSessionId), "orcaSessionId");
+        const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${safeSession}`, "--limit", "100", ...envArgs, "--json"], 30_000);
+        if (readRes.ok && Array.isArray(readRes.result?.entries)) {
+          const last = lastAssistantTextFromEntries(collapseEntries(readRes.result.entries));
+          if (last) replyText = last;
+        }
+      }
+      const structured = extractStructuredPlanFromReply(replyText);
+      return {
+        refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
+        planMarkdown: sanitizeOrcaText(structured.planMarkdown),
+        replyText: structured.planMarkdown ? "" : sanitizeOrcaText(replyText).slice(0, 50_000),
+      };
+    } finally {
+      promptTmp.cleanup();
+    }
+  }
+
   // ── 处理器 4：task.bot_consult（专职 Bot 专项会诊 / 合并后自动接力） ──
   if (cmd.commandType === "task.bot_consult") {
     const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
@@ -4323,7 +4603,8 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     const wtHandle = typeof p.remoteWorktreeRef === "string" ? p.remoteWorktreeRef.trim() : "";
     const wtPath = wtHandle && (statePath || memoryHandles) ? resolveLocalWorktreeHandle(statePath, wtHandle, memoryHandles) : null;
     const worktreeRemains = Boolean(wtPath && fs.existsSync(wtPath));
-    if (deps.onTaskCanceled && cmd.taskId) await deps.onTaskCanceled(cmd.taskId);
+    // 带上被取消轮次的 roundToken：同一任务上新一轮已启动的引擎不属于这次取消
+    if (deps.onTaskCanceled && cmd.taskId) await deps.onTaskCanceled(cmd.taskId, commandRoundToken(cmd));
     return {
       canceled: true,
       stopped: failures.length === 0,
@@ -4840,12 +5121,85 @@ async function executeBotItemReplyV4(cmd, deps) {
   };
 }
 
+/**
+ * bot.set_model（3.6.0）：本机解析 Bot（绝不使用 payload 里的任何名称）、fail-closed 目录复核、
+ * 能力探测后通过 execFile argv 执行 `orca bot set`，切换后只读校验。所有错误信息经 sanitizeOrcaText。
+ */
+export async function executeBotSetModel(cmd, deps) {
+  const p = validateBotSetModelPayload(cmd.payload || {});
+  const envArgs = commandEnvArgs(cmd);
+
+  // 能力探测（绕过 10 分钟缓存，切换前必须拿到当前真实能力）
+  const caps = await detectBotSetCapability(deps.runOrca, 20_000, { forceRefresh: true });
+  if (!caps || caps.supported !== true) throw new Error("当前主机的 Orca CLI 不支持 bot set（需要升级 Orca），已拒绝执行");
+  if (p.model !== null && !caps.options.includes("model")) throw new Error("当前主机的 Orca CLI 不支持为 Bot 指定模型，已拒绝执行");
+  if (p.effort !== null && !caps.options.includes("effort")) throw new Error("当前主机的 Orca CLI 不支持为 Bot 指定推理档位，已拒绝执行");
+
+  // 本机解析目标 Bot：忽略带 server 字段的远端部署，argv 只用本机清单里的 name（绝不使用 payload 中的任何名称）
+  const listRes = await deps.runOrca(["bot", "list", ...envArgs, "--json"], 30_000);
+  const rows = listRes.ok && Array.isArray(listRes.result?.bots) ? listRes.result.bots : [];
+  const local = rows.find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
+  if (!local) throw new Error("本机不存在该 Bot，已拒绝执行");
+  const botName = assertSafeBotName(typeof local.name === "string" ? local.name : "");
+
+  // 本机目录白名单复核（fail closed）：probe 失败即拒绝，绝不猜测
+  const installedRes = await deps.runOrca(["agent", "installed", ...envArgs, "--json"], 30_000);
+  if (!installedRes.ok) throw new Error("无法校验本机基座 / 模型目录，已拒绝执行");
+  const installedIds = (Array.isArray(installedRes.result?.agents) ? installedRes.result.agents : []).map((a) => String(a?.id || "")).filter((x) => isSafeAgentId(x));
+  if (!installedIds.includes(p.agent)) throw new Error("目标基座不在本机已安装目录中，已拒绝执行");
+  if (p.model !== null) {
+    const modelsRes = await deps.runOrca(["agent", "models", "--agent", p.agent, ...envArgs, "--json"], 30_000);
+    if (!modelsRes.ok) throw new Error("无法校验本机基座 / 模型目录，已拒绝执行");
+    const models = Array.isArray(modelsRes.result?.models) ? modelsRes.result.models : [];
+    const hit = models.find((m) => String(m?.id || "") === p.model);
+    if (!hit) throw new Error("目标模型不在该基座的本机目录中，已拒绝执行");
+    if (p.effort !== null) {
+      const efforts = Array.isArray(hit.efforts) ? hit.efforts.map((e) => (typeof e === "string" ? e : String(e?.value ?? ""))) : [];
+      if (!efforts.includes(p.effort)) throw new Error("目标推理档位不在该模型的本机目录中，已拒绝执行");
+    }
+  }
+
+  await deps.reportProgress?.({ phase: "EXECUTE", statusText: "正在切换 Bot 基座 / 模型…" });
+  const res = await deps.runOrca(buildBotSetArgs({ botName, agent: p.agent, model: p.model, effort: p.effort }, envArgs), 60_000);
+  if (!res.ok) throw new Error(`切换 Bot 基座 / 模型失败：${sanitizeOrcaText(String(res.error || "")).slice(0, 500)}`);
+
+  // 切换后复读校验：bot list 给出的键优先；bot list 没有该键时才只读 bot.json 的 model/effort 两个键。
+  // 只有复读明确给出的值才算已验证：非空白字符串，或显式 null / 长度为 0 的空串（= 复读确认该字段为空 / 默认）。键缺失、值不可读或纯空白字符串 = 未知，
+  // 三个字段任一未知一律 unverified，绝不把「读不到」当成 null 去和请求比对。三种结论都以契约回执返回，绝不把未证实的结果写成 applied。
+  const requested = { agent: p.agent, model: p.model, effort: p.effort };
+  const receipt = (status, verified, observed, applied) => ({ status, verified, orcaBotId: p.orcaBotId, requested, observed, applied });
+  const verify = await deps.runOrca(["bot", "list", ...envArgs, "--json"], 30_000);
+  if (!verify.ok) return receipt("unverified", false, null, null);
+  const after = (Array.isArray(verify.result?.bots) ? verify.result.bots : []).find((b) => !b?.server && String(b?.id || b?.name) === p.orcaBotId);
+  if (!after) return receipt("unverified", false, null, null);
+  const fallback = deps.botsRoot ? readBotModelEffort(deps.botsRoot, [p.orcaBotId, botName]) : {};
+  const explicitValue = (v) => (!isExplicitReadbackValue(v) ? undefined : v === "" ? null : v);
+  const readField = (key) => {
+    if (Object.prototype.hasOwnProperty.call(after, key)) return explicitValue(after[key]);
+    if (fallback && Object.prototype.hasOwnProperty.call(fallback, key)) return explicitValue(fallback[key]);
+    return undefined;
+  };
+  const observedRaw = {
+    agent: typeof after.agent === "string" && after.agent.trim() ? after.agent : undefined,
+    model: readField("model"),
+    effort: readField("effort"),
+  };
+  if (observedRaw.agent === undefined || observedRaw.model === undefined || observedRaw.effort === undefined) return receipt("unverified", false, null, null);
+  const observed = { agent: observedRaw.agent, model: observedRaw.model, effort: observedRaw.effort };
+  const equal = observed.agent === requested.agent && observed.model === requested.model && observed.effort === requested.effort;
+  // 复读到的不安全值绝不上传：mismatch 时只要任一字段不过白名单，observed 整体置空
+  const observedSafe = isSafeAgentId(observed.agent) && (observed.model === null || isSafeModelId(observed.model)) && (observed.effort === null || isSafeEffort(observed.effort));
+  if (!equal) return receipt("mismatch", true, observedSafe ? observed : null, null);
+  return receipt("applied", true, observed, { agent: observed.agent, model: observed.model, effort: observed.effort });
+}
+
 async function v3SimpleCommand(cmd, deps) {
   const p = cmd.payload || {};
   const envArgs = commandEnvArgs(cmd);
   const safeId = (v, label) => assertSafeOrcaIdentifier(assertNotOptionLike(v, label), label);
   if (cmd.commandType === "task.bot_led_handoff") return v3StartTopicLike(cmd, deps, "handoff");
   if (cmd.commandType === "bot.start_topic") return v3StartTopicLike(cmd, deps, "question");
+  if (cmd.commandType === "bot.set_model") return executeBotSetModel(cmd, deps);
   if (cmd.commandType === "worker.stop") {
     const id = safeId(p.dispatchId || p.remoteDispatchId, "dispatchId");
     const res = await deps.runOrca(["orchestration", "worker-stop", "--dispatch", id, ...envArgs, "--json"], 30_000);
@@ -5396,7 +5750,7 @@ export function createCommandEngine(deps = {}) {
 
   async function executeSimpleOrCompat(cmd) {
     if ([
-      "task.bot_led_handoff", "bot.start_topic", "worktree.launch_agent", "setup.create_checkout",
+      "task.bot_led_handoff", "bot.start_topic", "bot.set_model", "worktree.launch_agent", "setup.create_checkout",
       "worker.stop", "worker.retry", "worker.send", "bot_item.reply",
     ].includes(cmd.commandType)) {
       const result = await v3SimpleCommand(cmd, engineDeps);
@@ -5641,6 +5995,24 @@ const backgroundSimpleCommands = new Set();
 const MAX_BACKGROUND_SIMPLE_COMMANDS = 3;
 const DEFAULT_BRIDGE_LEASE_MS = 5 * 60_000;
 
+/** 指令所属研发轮次（服务端在派单 / 开发 / 返工 / 合并 / 取消指令的 payload 里下发）；没有则为 null。 */
+export function commandRoundToken(cmd) {
+  const token = cmd?.payload?.roundToken;
+  return typeof token === "string" && token ? token : null;
+}
+
+/**
+ * task.cancel_requested 是否应停掉某个活跃引擎：只停同一任务、同一轮次的引擎。
+ * 取消指令带 roundToken 时只匹配同 token 的引擎；旧版取消指令不带 token 时只匹配同样不带 token 的引擎，
+ * 因此新一轮（带另一个 token）的引擎永远不会被上一轮的取消误杀。清理引擎是终态运行的收尾动作，永远不属于取消目标。
+ */
+export function cancelTargetsEngine(engineCmd, taskId, cancelRoundToken) {
+  if (!engineCmd?.taskId || engineCmd.taskId !== taskId) return false;
+  // 清理是终态（含已中止）运行的收尾动作：带着同一轮次 token 也不属于被取消的研发推进
+  if (engineCmd.commandType === "task.cleanup_worktree") return false;
+  return commandRoundToken(engineCmd) === (cancelRoundToken ?? null);
+}
+
 /** 指令已被服务端结束或不再属于本节点（HTTP 404/409）：停止本地执行，不回写失败。 */
 export class CommandLostError extends Error {}
 /** 进度上报的纯传输失败：保留检查点下轮续跑，不把指令判为失败。 */
@@ -5838,10 +6210,10 @@ export async function runCommandsOnce(opts, io = {}) {
           timers: io.timers,
           command: cmd,
           ctxConfig: { url: cfg.url, token: cfg.token, orcaBin, forgejoToken: cfg.forgejoToken, statePath },
-          // 任务被中止：同一任务仍在本机分段推进的研发指令立即停止 tick
-          onTaskCanceled: async (taskId) => {
+          // 任务被中止：同一任务、同一轮次仍在本机推进的指令立即停止 tick；其它轮次的引擎不受影响
+          onTaskCanceled: async (taskId, cancelRoundToken) => {
             for (const other of [...activeV3CommandEngines.values()]) {
-              if (other.cmd.id !== cmd.id && other.cmd.taskId && other.cmd.taskId === taskId) {
+              if (other.cmd.id !== cmd.id && cancelTargetsEngine(other.cmd, taskId, cancelRoundToken)) {
                 other.lost = true;
                 if (!other.running) dropEngine(other.cmd);
               }

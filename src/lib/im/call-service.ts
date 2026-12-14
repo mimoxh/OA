@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { db, type DbClient } from "@/lib/db";
 import { queueEvent } from "@/lib/realtime/buffer";
+import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
 import { appendMessage, requireMember } from "./service";
 import { STALE_CALL_MS } from "./types";
 import type { CallDTO, CallKind, CallStatus } from "./types";
@@ -180,7 +181,7 @@ export async function actOnCall(
     where: { id: input.callId, conversation: { members: { some: { userId: input.userId } } } },
     select: { conversationId: true },
   });
-  if (!existing) throw new Error("通话不存在或无权限");
+  if (!existing || !(await isOrcaDirectAllowed(client, existing.conversationId, input.userId))) throw new Error("通话不存在或无权限");
   await lockCallConversation(client, existing.conversationId);
   await expireStaleCalls(client, input.userId, existing.conversationId);
   const row = await client.callSession.findUniqueOrThrow({ where: { id: input.callId }, include: callDetails });
@@ -270,7 +271,7 @@ export async function getCallForMember(
     where: { id: callId, conversation: { members: { some: { userId } } } },
     include: callDetails,
   });
-  if (!row) return null;
+  if (!row || !(await isOrcaDirectAllowed(client, row.conversationId, userId))) return null;
   const name = await resolveConvDisplayName(client, row.conversation, userId);
   if (row.status !== "ENDED" && Date.now() - row.startedAt.getTime() >= STALE_CALL_MS) {
     return toCallDTO({ ...row, status: "ENDED" }, name);
@@ -295,6 +296,7 @@ export async function listActiveCallsForUser(
   });
   const res: CallDTO[] = [];
   for (const r of rows) {
+    if (!(await isOrcaDirectAllowed(client, r.conversationId, userId))) continue;
     const name = await resolveConvDisplayName(client, r.conversation, userId);
     res.push(toCallDTO(r, name));
   }

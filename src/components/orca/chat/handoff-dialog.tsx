@@ -7,6 +7,7 @@
  * - 填补充说明，提交后调用 handoffTaskToBotAction，服务端组装围栏简报并写入 OrcaTaskLink。
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import Link from "next/link";
 import { ArrowRight, Bot, Loader2, Send } from "lucide-react";
 import { handoffTaskToBotAction } from "@/app/(app)/orca/actions";
@@ -174,9 +175,9 @@ export function HandoffDialog({
 
   const openChatHref = result
     ? result.sessionId
-      ? `/orca?tab=bots&bot=${encodeURIComponent(result.botId)}&session=${encodeURIComponent(result.sessionId)}`
-      : `/orca?tab=bots&bot=${encodeURIComponent(result.botId)}`
-    : "/orca?tab=bots";
+      ? orcaBotChatHref(result.botId, { session: result.sessionId })
+      : orcaBotChatHref(result.botId)
+    : "/messages";
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>

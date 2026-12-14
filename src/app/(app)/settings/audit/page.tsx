@@ -1,4 +1,3 @@
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { formatDateTime } from "@/lib/format";
@@ -10,6 +9,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/wms/pagination";
+import { loadAuditListForViewer } from "@/lib/audit-view";
 
 export const metadata = { title: "操作审计" };
 
@@ -22,7 +22,7 @@ function parseDay(v: string, endOfDay: boolean): Date | null {
 }
 
 export default async function AuditPage({ searchParams }: PageProps<"/settings/audit">) {
-  await requirePermission("settings:audit");
+  const viewer = await requirePermission("settings:audit");
   const sp = await searchParams;
   const operator = str(sp.operator);
   const entityType = str(sp.entityType);
@@ -34,27 +34,16 @@ export default async function AuditPage({ searchParams }: PageProps<"/settings/a
   const from = parseDay(fromStr, false);
   const to = parseDay(toStr, true);
 
-  const where: Prisma.AuditLogWhereInput = {
-    ...(operator ? { userId: operator === "system" ? null : operator } : {}),
-    ...(entityType ? { entityType } : {}),
-    ...(action ? { action } : {}),
-    ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
-    ...(q ? { OR: [{ detail: { contains: q } }, { entityId: { contains: q } }] } : {}),
-  };
-
-  const [rows, total, types, actions, operators] = await Promise.all([
-    db.auditLog.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
-      include: { user: { select: { id: true, name: true, avatarColor: true } } },
-    }),
-    db.auditLog.count({ where }),
-    db.auditLog.groupBy({ by: ["entityType"], _count: { _all: true }, orderBy: { entityType: "asc" } }),
-    db.auditLog.groupBy({ by: ["action"], where: entityType ? { entityType } : {}, _count: { _all: true }, orderBy: { action: "asc" } }),
-    db.user.findMany({ where: { isBot: false, auditLogs: { some: {} } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-  ]);
+  const { rows, total, types, actions, operators } = await loadAuditListForViewer(db, viewer, {
+    operator,
+    entityType,
+    action,
+    from,
+    to,
+    q,
+    page,
+    pageSize: PAGE_SIZE,
+  });
   const filtered = !!(operator || entityType || action || fromStr || toStr || q);
 
   return (

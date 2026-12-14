@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
-    const user = await requireOrcaRouteUser("admin", "bot_start_topic");
+    const user = await requireOrcaRouteUser("user", "bot_start_topic");
     const body = await readOrcaJsonBody(req);
     return Response.json({ ok: true, ...(await enqueueBotTopic(db, user, (await ctx.params).id, body)) });
   } catch (e) {

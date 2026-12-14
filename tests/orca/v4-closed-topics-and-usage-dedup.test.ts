@@ -115,6 +115,9 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
     installationId = `pol-win-${suffix}`;
     const payloads = retargetV3Payloads(buildV3Payloads(), installationId, `pol-mac-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: adminRow.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: adminRow.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: node.id } });
     instId = inst.id;
@@ -415,7 +418,8 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
   });
 
   it("前端组件契约检查：左栏过滤已关闭 + 默认折叠「已关闭话题」+ 顶/底只读提示 + 用量多主机标签", () => {
-    const railSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-rail.tsx"), "utf8");
+    // v5：ChatRail 已随 /orca Bot 会话页签移除，话题侧栏契约由 IM 原生 OrcaBotChatView 承接
+    const railSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/orca-bot-chat-view.tsx"), "utf8");
     const streamSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-stream.tsx"), "utf8");
     const composerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-composer.tsx"), "utf8");
     const usageDrawerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/usage/usage-drawer.tsx"), "utf8");
@@ -436,7 +440,7 @@ describe("问题 1：已关闭 Bot 话题彻底过滤、统一查询口径与 ac
 
 describe("问题 2：Bridge 3.5.1 账号云端身份提取、服务端 sanitizeAccountKey 与跨机同账号去重", () => {
   it("Bridge 3.5.1 extractUsageAccountKey：跨机相同 subject/email/providerAccountId 产出一致 g:<12hex>，不同账号绝不碰撞，本地兜底产出 l:<12hex>，零明文泄露", () => {
-    assert.equal(BRIDGE_VERSION, "3.5.4");
+    assert.equal(BRIDGE_VERSION, "3.6.0");
 
     // 1. Antigravity 真机场景：Win 与 Mac 的 activeAccountId 为不同随机 UUID，但 currentAccount.subject / email 一致
     const winAntigravity = {
@@ -957,13 +961,13 @@ describe("[标签页活跃话题] 服务端：inactive 折叠计数、详情可�
     const adminRow = await db.user.create({ data: { email: `tab-admin-${sfx2}@oa.test`, name: "管理员", passwordHash: "h", roleId: role.id } });
     admin2 = makeAdmin(adminRow.id);
     const node = await db.orcaBridgeNode.create({
-      data: { name: `TabNode-${sfx2}`, tokenHash: `hash-tab-${sfx2}`, tokenPrefix: `oa_tab_${sfx2}`, platform: "darwin", bridgeVersion: "3.5.4" },
+      data: { name: `TabNode-${sfx2}`, tokenHash: `hash-tab-${sfx2}`, tokenPrefix: `oa_tab_${sfx2}`, platform: "darwin", bridgeVersion: "3.5.4", createdById: adminRow.id },
     });
     const inst = await db.orcaInstance.create({ data: { installationId: `tab-inst-${sfx2}`, name: "TabHost", nodeId: node.id, lastHeartbeatAt: new Date() } });
     instId2 = inst.id;
     const host = await db.orcaHost.create({ data: { hostKey: `${node.id}:local`, nodeId: node.id, orcaHostId: "local", name: "TabHost", kind: "local", online: true } });
     hostId2 = host.id;
-    const bot = await db.orcaBot.create({ data: { botKey: `tab-bot-${sfx2}`, hostId: hostId2, instanceId: instId2, orcaBotId: `tab-orca-bot-${sfx2}`, name: "TabBot" } });
+    const bot = await db.orcaBot.create({ data: { botKey: `tab-bot-${sfx2}`, hostId: hostId2, instanceId: instId2, orcaBotId: `tab-orca-bot-${sfx2}`, name: "TabBot", ownerUserId: adminRow.id } });
     botId2 = bot.id;
   });
 

@@ -3,7 +3,6 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import {
-  assertOrcaMemberView,
   assertOrcaPluginEnabled,
   hasPmsView,
   isPmsAppEnabled,
@@ -14,6 +13,7 @@ import { canSeeOaProject, resolveV3Access } from "@/lib/orca/v3/access";
 import { resolveTaskCodes } from "@/lib/orca/v3/task-mentions";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,6 @@ export async function GET(req: NextRequest) {
     await assertOrcaPluginEnabled(db);
     const user = await getCurrentUser();
     if (!user) throw new OrcaPluginError(401, "unauthorized", "请先登录");
-    await assertOrcaMemberView(db, user, "task_picker");
 
     if (!hasPmsView(user) || !(await isPmsAppEnabled(db))) {
       return Response.json({ tasks: [] }, { headers: { "Cache-Control": "no-store" } });
@@ -59,11 +58,12 @@ export async function GET(req: NextRequest) {
           status: true,
           priority: true,
           projectId: true,
+          assigneeId: true,
           assignee: { select: { name: true } },
           project: { select: { code: true } },
         },
       });
-      const byId = new Map(rows.map((r) => [r.id, r]));
+      const byId = new Map((await maskHiddenTaskAssignees(db, user, rows)).map((r) => [r.id, r]));
       const tasks = matches
         .map((m) => byId.get(m.taskId))
         .filter((r): r is NonNullable<typeof r> => !!r)
@@ -99,6 +99,7 @@ export async function GET(req: NextRequest) {
         status: true,
         priority: true,
         projectId: true,
+        assigneeId: true,
         assignee: { select: { name: true } },
         project: { select: { code: true } },
       },
@@ -106,7 +107,7 @@ export async function GET(req: NextRequest) {
       take: limit,
     });
 
-    const tasks = rows
+    const tasks = (await maskHiddenTaskAssignees(db, user, rows))
       .filter((t) => !t.projectId || canSeeOaProject(access, t.projectId))
       .map((t) => ({
         id: t.id,

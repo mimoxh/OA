@@ -1,20 +1,22 @@
 /**
- * Orca v4 逻辑项目联动 OA 任务列表 loader（仅 orca:admin，且严格受 PMS 项目与任务可见性约束）。
+ * Orca v4 逻辑项目联动 OA 任务列表 loader（所有者 / 成员规则可见，且严格受 PMS 项目与任务可见性约束）。
  */
 import type { DbClient } from "@/lib/db";
+import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
 import {
-  assertOrcaAdmin,
   assertOrcaPluginEnabled,
   hasPmsView,
   isPmsAppEnabled,
   OrcaPluginError,
   type OrcaActor,
 } from "../guard";
-import { accessibleOrcaProject, canSeeOaProject, cleanRequired, resolveV3Access } from "./access";
+import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access } from "./access";
 import { itemStatusKey } from "./view-helpers";
+import { loadVisibleSessionRowIds } from "./session-link";
+import { viewerPrimaryBotIds } from "../project-bot-members-shared";
 
 export type LogicalProjectTaskRowDTO = {
   id: string;
@@ -54,9 +56,8 @@ export async function loadLogicalProjectTasks(
   logicalProjectId: string,
 ): Promise<LogicalProjectTasksDTO> {
   await assertOrcaPluginEnabled(client);
-  await assertOrcaAdmin(client, user, "v3_project_tasks");
   const access = await resolveV3Access(client, user);
-  if (!accessibleOrcaProject(access, logicalProjectId)) {
+  if (!access.ownedOrcaProjectIds.has(logicalProjectId) && !accessibleOrcaProject(access, logicalProjectId)) {
     throw new OrcaPluginError(404, "not_found", "逻辑项目不存在");
   }
 
@@ -112,10 +113,19 @@ export async function loadLogicalProjectTasks(
     }),
   ]);
 
+  const visibleProjectBots = projectBotRows.filter((pb) => canUseBot(access, pb.bot.id));
+  const projectBotsByProject = new Map<string, typeof visibleProjectBots>();
+  for (const pb of visibleProjectBots) {
+    const list = projectBotsByProject.get(pb.projectId) ?? [];
+    list.push(pb);
+    projectBotsByProject.set(pb.projectId, list);
+  }
+  const primaryProjectBotIds = new Set<string>();
+  for (const rows of projectBotsByProject.values()) for (const id of viewerPrimaryBotIds(rows, (pb) => pb.bot.id)) primaryProjectBotIds.add(id);
   const projectBots = [...new Map(
-    projectBotRows.map((pb) => [
+    visibleProjectBots.map((pb) => [
       pb.bot.id,
-      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: pb.isPrimary },
+      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: primaryProjectBotIds.has(pb.bot.id) },
     ]),
   ).values()];
 
@@ -133,7 +143,7 @@ export async function loadLogicalProjectTasks(
       status: true,
       priority: true,
       projectId: true,
-      assignee: { select: { id: true, name: true, avatarColor: true } },
+      assignee: { select: { id: true, name: true, avatarColor: true, orcaVirtualBot: { select: { botId: true } } } },
       project: { select: { id: true, code: true } },
     },
     orderBy: [{ updatedAt: "desc" }],
@@ -161,11 +171,21 @@ export async function loadLogicalProjectTasks(
       ])
     : [[], []];
 
+  const visibleSessionIds = await loadVisibleSessionRowIds(
+    client,
+    [
+      ...links.map((l) => l.sessionId),
+      ...runs.flatMap((r) => [r.sourceSessionId, r.planSessionId, r.devSessionId, r.qaSessionId]),
+    ],
+    { userId: user.id, sharedProjectIds: access.projectIds },
+  );
+  const visibleLinks = links.filter((l) => !l.sessionId || visibleSessionIds.has(l.sessionId));
+
   // 收集关联的 Bot 事项以便展示「Bot 处理中 · #92」
   const botIds = new Set<string>();
   const itemUids = new Set<string>();
   const chatOrcaIds = new Set<string>();
-  for (const l of links) {
+  for (const l of visibleLinks) {
     if (l.botId) botIds.add(l.botId);
     if (l.botItemUid) itemUids.add(l.botItemUid);
     if (l.session?.orcaSessionId) chatOrcaIds.add(l.session.orcaSessionId);
@@ -194,8 +214,8 @@ export async function loadLogicalProjectTasks(
     }
   }
 
-  const latestLinkByTask = new Map<string, (typeof links)[number]>();
-  for (const l of links) {
+  const latestLinkByTask = new Map<string, (typeof visibleLinks)[number]>();
+  for (const l of visibleLinks) {
     if (!latestLinkByTask.has(l.taskId)) latestLinkByTask.set(l.taskId, l);
   }
   const runByTask = new Map(runs.map((r) => [r.taskId, r]));
@@ -212,31 +232,33 @@ export async function loadLogicalProjectTasks(
         (link.botId && link.botItemUid ? itemByBotUid.get(`${link.botId}|${link.botItemUid}`) : null) ??
         (link.botId && link.session?.orcaSessionId ? itemByBotChat.get(`${link.botId}|${link.session.orcaSessionId}`) : null) ??
         null;
+      const linkBotUsable = !!link.botId && canUseBot(access, link.botId);
       botLink = {
-        botId: link.botId,
-        botName: link.bot ? cleanRequired(link.bot.name) : null,
+        botId: linkBotUsable ? link.botId : null,
+        botName: linkBotUsable && link.bot ? cleanRequired(link.bot.name) : null,
         sessionId: link.sessionId,
         sessionHref: link.sessionId
-          ? link.botId
-            ? `/orca?tab=bots&bot=${link.botId}&session=${link.sessionId}`
-            : `/orca?tab=bots&session=${link.sessionId}`
+          ? linkBotUsable && link.botId
+            ? orcaBotChatHref(link.botId, { session: link.sessionId })
+            : `/orca?tab=overview&session=${link.sessionId}`
           : null,
-        itemNumber: it?.number ?? null,
-        itemStatusKey: it ? itemStatusKey(it.status) : null,
+        itemNumber: linkBotUsable ? it?.number ?? null : null,
+        itemStatusKey: linkBotUsable && it ? itemStatusKey(it.status) : null,
       };
     } else if (run) {
       const it =
         (run.botItemUid ? itemByBotUid.get(`${run.assignedBotId}|${run.botItemUid}`) : null) ??
         (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
         null;
-      const sid = run.sourceSessionId ?? run.planSessionId ?? run.devSessionId ?? null;
+      const sid = [run.sourceSessionId, run.planSessionId, run.devSessionId, run.qaSessionId].find((id) => !!id && visibleSessionIds.has(id)) ?? null;
+      const runBotUsable = canUseBot(access, run.assignedBotId);
       botLink = {
-        botId: run.assignedBotId,
-        botName: cleanRequired(run.assignedBot.name),
+        botId: runBotUsable ? run.assignedBotId : null,
+        botName: runBotUsable ? cleanRequired(run.assignedBot.name) : null,
         sessionId: sid,
-        sessionHref: sid ? `/orca?tab=bots&bot=${run.assignedBotId}&session=${sid}` : null,
-        itemNumber: it?.number ?? run.botItemNumber ?? null,
-        itemStatusKey: it ? itemStatusKey(it.status) : null,
+        sessionHref: sid ? (runBotUsable ? orcaBotChatHref(run.assignedBotId, { session: sid }) : `/orca?tab=overview&session=${sid}`) : null,
+        itemNumber: runBotUsable ? it?.number ?? run.botItemNumber ?? null : null,
+        itemStatusKey: runBotUsable && it ? itemStatusKey(it.status) : null,
       };
     }
     return {
@@ -247,7 +269,11 @@ export async function loadLogicalProjectTasks(
       priority: t.priority,
       projectId: t.projectId,
       projectCode: t.project?.code ?? null,
-      assignee: t.assignee,
+      assignee: t.assignee
+        ? t.assignee.orcaVirtualBot?.botId && !canUseBot(access, t.assignee.orcaVirtualBot.botId)
+          ? { id: "", name: "Orca Bot", avatarColor: t.assignee.avatarColor }
+          : { id: t.assignee.id, name: t.assignee.name, avatarColor: t.assignee.avatarColor }
+        : null,
       href: getTaskHref({ id: t.id, projectId: t.projectId }),
       botLink,
     };

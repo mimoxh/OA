@@ -13,6 +13,8 @@ import { getTaskHref } from "@/lib/pms/links";
 import * as pms from "@/lib/pms/service";
 import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import { canEditTask, canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
+import { HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
+import { introducerDisplayName, maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
@@ -61,6 +63,11 @@ async function findTask(ctx: ActionContext, ref: string) {
   }
   // 不存在与无权查看返回同一结果，避免探测
   if (!task || !(await canViewTask(ctx.client, ctx.user, task.id))) throw new ToolDenied("任务不存在或当前用户无权查看");
+  // 负责人是他人私有 Orca Bot：显示名换成引入人（v5 #6），assigneeId 保持原值供变更比对 / 撤销快照使用（不进入工具输出）
+  if (task.assignee && (await loadHiddenOrcaVirtualUsers(ctx.client, ctx.user, [task.assigneeId])).size) {
+    const [projected] = await maskHiddenTaskAssignees(ctx.client, ctx.user, [{ assigneeId: task.assigneeId, assignee: { name: task.assignee.name }, projectId: task.projectId }]);
+    task.assignee = { ...task.assignee, name: projected.assignee ? introducerDisplayName(projected.assignee) : HIDDEN_ORCA_BOT_NAME };
+  }
   return task;
 }
 
@@ -149,13 +156,14 @@ const listTasks = defineReadAction({
           parentId: true,
           projectId: true,
           project: { select: { code: true, name: true, ownerId: true } },
+          assigneeId: true,
           assignee: { select: { name: true } },
         },
       }),
     ]);
     return {
       count,
-      items: rows.map((t) => ({
+      items: (await maskHiddenTaskAssignees(ctx.client, ctx.user, rows)).map((t) => ({
         id: t.id,
         ref: taskCode(t),
         title: t.title,
@@ -263,7 +271,7 @@ const subtaskSchema = z
   })
   .strict();
 
-type NewTask = { title: string; description: string | null; priority: (typeof PRIORITIES)[number]; dueDate: string | null; startDate: string | null; assigneeId: string; assigneeName: string };
+type NewTask = { title: string; description: string | null; priority: (typeof PRIORITIES)[number]; dueDate: string | null; startDate: string | null; assigneeId: string | null; assigneeName: string };
 type CreatePayload = {
   projectId: string | null;
   personal?: boolean;
@@ -319,8 +327,14 @@ const createTask = defineWriteAction({
     const standalone = !project || isPersonalTodoProject(project);
     if (standalone) project = null;
     if (project) await requireEdit(ctx, { id: "", projectId: project.id, reporterId: "", assigneeId: null, parentId: null, project });
+    // 项目任务：负责人 / 协作人仅项目管理者可安排（普通成员可把负责人设为自己）；非管理者未显式指定时默认不指派
+    const projectManager = project ? await canManageProject(ctx.user, project.id, ctx.client) : true;
+    if (project && !projectManager) {
+      if ((input.collaborators ?? []).length > 0) throw new ToolDenied("仅任务负责人或项目管理者可管理协作者");
+      if (input.assignee?.trim() && (await resolveUser(ctx, input.assignee, "负责人")).id !== user.id) throw new ToolDenied("仅项目管理者可安排任务负责人");
+    }
     const toTask = async (t: { title: string; description?: string; priority?: (typeof PRIORITIES)[number]; dueDate?: string; startDate?: string; assignee?: string }): Promise<NewTask> => {
-      const who = t.assignee ? await resolveUser(ctx, t.assignee, "负责人") : { id: user.id, name: user.name };
+      const who = t.assignee ? await resolveUser(ctx, t.assignee, "负责人") : project && !projectManager ? { id: null, name: "未指派" } : { id: user.id, name: user.name };
       const dueDate = dateInput(t.dueDate, "截止日期") ?? null;
       const startDate = dateInput(t.startDate, "开始日期") ?? null;
       if (dueDate && startDate && startDate > dueDate) throw new ToolDenied("截止日期不能早于开始日期");
@@ -472,7 +486,11 @@ const updateTask = defineWriteAction({
     if (input.assignee !== undefined) {
       const who = input.assignee.trim() ? await resolveUser(ctx, input.assignee, "负责人") : null;
       const assigneeId = who?.id ?? null;
-      if (assigneeId !== t.assigneeId) set("assigneeId", "负责人", t.assignee?.name ?? "未指派", who?.name ?? "未指派", assigneeId);
+      if (assigneeId !== t.assigneeId) {
+        // 项目任务：负责人变更仅项目管理者（服务端仍兜底 403，这里提前给出清晰提示）
+        if (t.projectId && !(await canManageProject(ctx.user, t.projectId, ctx.client))) throw new ToolDenied("仅项目管理者可安排任务负责人");
+        set("assigneeId", "负责人", t.assignee?.name ?? "未指派", who?.name ?? "未指派", assigneeId);
+      }
     }
     let move: UpdatePayload["move"];
     if (input.project !== undefined) {

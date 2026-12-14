@@ -150,6 +150,8 @@ model User {
   orcaBridgeNodes       OrcaBridgeNode[]      @relation("OrcaBridgeNodeCreator")
   orcaBridgePairTokens  OrcaBridgePairToken[] @relation("OrcaBridgePairTokenCreator")
   orcaVirtualBot        OrcaBotVirtualUser?
+  orcaBotGrants         OrcaBotGrant[]        @relation("OrcaBotGrantee")
+  orcaBotGrantsGiven    OrcaBotGrant[]        @relation("OrcaBotGranter")
   orcaCommandsRequested OrcaCommand[]         @relation("OrcaCommandRequester")
 }
 
@@ -2385,6 +2387,18 @@ model OrcaBot {
   itemsSyncedAt   DateTime?
   // coordinator | frontend | docs | release | general
   roleTag         String           @default("general")
+  // v5：所属用户（所在桥节点 createdById 的冗余快照）；为空 = 无主，任何人不可见
+  ownerUserId     String?
+  // v5：受控虚拟 OA User（与 OrcaBotVirtualUser 映射保持一致，用于通讯录 / 消息原生单聊）
+  virtualUserId   String?          @unique
+  // 当前模型 / 推理档位（agent 为基座；由同步快照或 bot.set_model 回执写入）
+  model           String?
+  effort          String?
+  // 进行中的 bot.set_model 指令 id（空 = 无挂起切换；普通标量，不做关联）
+  modelSwitchCommandId String?
+  // 最近一次切换请求 JSON：{ state, commandId, agent, model, effort, requestedById, requestedAt, settledAt?, error? }
+  modelSwitchJson String?
+  grants          OrcaBotGrant[]
   lastSyncedAt    DateTime         @default(now())
   projectBots     ProjectOrcaBot[]
   sessions        OrcaSession[]
@@ -2399,6 +2413,7 @@ model OrcaBot {
   @@index([hostId])
   @@index([name])
   @@index([instanceId])
+  @@index([ownerUserId])
 }
 
 // Orca 研发会话（sharedProjectId == null 的会话 100% 仅 orca:admin 可见；项目删除时 SET NULL）
@@ -2545,6 +2560,23 @@ model OrcaBotVirtualUser {
   createdAt DateTime @default(now())
 }
 
+// v5：Bot 使用授权（仅 Bot 所有者可授予 / 收回；被授权人可见可用该 Bot，不含主机其他资产）
+model OrcaBotGrant {
+  id            String   @id @default(cuid())
+  botId         String
+  bot           OrcaBot  @relation(fields: [botId], references: [id], onDelete: Cascade)
+  granteeUserId String
+  grantee       User     @relation("OrcaBotGrantee", fields: [granteeUserId], references: [id], onDelete: Cascade)
+  grantedById   String?
+  grantedBy     User?    @relation("OrcaBotGranter", fields: [grantedById], references: [id], onDelete: SetNull)
+  // 授权级别：USE（聊天、派任务、进项目、设负责人 / 协作人、处理拍板卡）| MANAGE（另可切换基座 / 模型 / 思考强度）；存量授权为 MANAGE
+  level         String   @default("MANAGE")
+  createdAt     DateTime @default(now())
+
+  @@unique([botId, granteeUserId])
+  @@index([granteeUserId])
+}
+
 // 任务自动研发主状态与产出物表（Phase 2 全闭环状态机）
 model TaskOrcaRun {
   id                        String          @id @default(cuid())
@@ -2560,6 +2592,8 @@ model TaskOrcaRun {
   workBranch                String?
   // PLAN_FIRST | DIRECT_DEVELOP
   executionMode             String          @default("PLAN_FIRST")
+  // v5 P2：Bot 以何种身份自动接手任务：assignee | collaborator；null = 手动派单（按负责人语义）
+  takeoverRole              String?
   acceptanceNotes           String?
   includeDocsAndAttachments Boolean         @default(true)
   sourceSessionId           String?
@@ -2670,6 +2704,8 @@ model OrcaCommand {
   lastProgressAt  DateTime?
   requestedById   String?
   requestedBy     User?          @relation("OrcaCommandRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  // 排队超过 24 小时仍未被节点领取时已通知设置人的时刻（只通知一次）
+  staleNotifiedAt DateTime?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
   completedAt     DateTime?
@@ -2696,6 +2732,8 @@ model OrcaInstance {
   bridgeVersion      String?
   authority          String           @default("bridge")
   agentsJson         String           @default("[]")
+  // JSON: { botSetModel?: { supported: boolean, options: string[] } }（Bridge ≥ 3.6.0 上报的能力；空 = 未知）
+  capabilitiesJson   String?
   usageJson          String?
   portsJson          String?
   lastHeartbeatAt    DateTime?

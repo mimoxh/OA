@@ -15,7 +15,16 @@ import { Card } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { AgentIcon } from "@/components/im/agent-icon";
 import { loadOrcaCatalog, useOrcaCatalog } from "@/components/im/use-orca-catalog";
-import { SYNC_STALE_MS, formatSyncTime, originText, relativeTime, type OrcaAgent, type OrcaCatalog } from "@/lib/im/orca-catalog-shared";
+import {
+  SYNC_STALE_MS,
+  formatSyncTime,
+  originText,
+  relativeTime,
+  type OrcaAgent,
+  type OrcaCatalog,
+  type OrcaCustomModelRow,
+  type OrcaSnapshotRow,
+} from "@/lib/im/orca-catalog-shared";
 import {
   addOrcaCustomModelAction,
   deleteOrcaSnapshotAction,
@@ -24,8 +33,7 @@ import {
   rotateOrcaSyncKeyAction,
 } from "@/app/(app)/settings/webhooks/actions";
 
-export type OrcaSnapshotRow = { host: string; label: string | null; agentCount: number; modelCount: number; syncedAt: string; via: string };
-export type OrcaCustomModelRow = { id: string; agent: string; modelId: string; label: string | null; efforts: string[]; defaultEffort: string | null };
+export type { OrcaCustomModelRow, OrcaSnapshotRow };
 export type OrcaSyncKeyRow = { exists: boolean; prefix: string | null; createdAt: string | null; lastUsedAt: string | null };
 
 const VIA_LABEL: Record<string, string> = { token: "同步命令", session: "设置页导入", local: "本机 Orca" };
@@ -250,10 +258,17 @@ function AgentCatalogBrowser({ agents, loading }: { agents: OrcaAgent[]; loading
   );
 }
 
+/** 敏感主机名的脱敏展示（快照行 host 为 null） */
+const HIDDEN_HOST_TEXT = "主机名已隐藏";
+
 export type OrcaCatalogProps = {
   isAdmin: boolean;
+  /** 服务端已净化的快照行（不透明 id + 脱敏主机展示值 + 净化后计数） */
   snapshots: OrcaSnapshotRow[];
+  /** 服务端已净化的自定义模型（存量敏感条目、敏感档位均已剔除） */
   customModels: OrcaCustomModelRow[];
+  /** 仅管理员：被隐藏的存量敏感自定义模型 id（只用于清理，不含任何原文） */
+  hiddenCustomModelIds?: string[];
   /** 仅超级管理员由服务端传入；普通成员为 null，防止向前端下发任何同步密钥元信息 */
   syncKey: OrcaSyncKeyRow | null;
   fallbackBaseUrl: string;
@@ -268,6 +283,7 @@ export function OrcaCatalogPanel({
   isAdmin,
   snapshots,
   customModels,
+  hiddenCustomModelIds = [],
   syncKey,
   fallbackBaseUrl,
   embedded = false,
@@ -417,11 +433,17 @@ export function OrcaCatalogPanel({
         {snapshots.length > 0 && (
           <ul className="divide-y divide-line rounded-md border border-line">
             {snapshots.map((s) => (
-              <li key={s.host} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs">
+              <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs">
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium text-ink">
                     {s.label ? `${s.label} ` : ""}
-                    <span className="font-mono text-ink-2">{s.host}</span>
+                    {s.host ? (
+                      <span className="font-mono text-ink-2">{s.host}</span>
+                    ) : (
+                      <span className="text-ink-3" title="来源主机名疑似包含凭据、账号或本地路径，已隐藏">
+                        {HIDDEN_HOST_TEXT}
+                      </span>
+                    )}
                   </div>
                   <div className="text-ink-3">
                     {s.agentCount} 个基座 · {s.modelCount} 个模型 · {formatSyncTime(s.syncedAt)}（{relativeTime(s.syncedAt)}）
@@ -432,11 +454,11 @@ export function OrcaCatalogPanel({
                   <ConfirmButton
                     variant="ghost"
                     danger
-                    title={`删除主机「${s.label ?? s.host}」的目录快照`}
+                    title={`删除主机「${s.label ?? s.host ?? HIDDEN_HOST_TEXT}」的目录快照`}
                     description="删除后该主机的模型不再出现在选择器中，下次执行同步命令会重新上传。"
                     confirmText="删除"
-                    aria-label={`删除 ${s.host} 的快照`}
-                    onConfirm={() => run(() => deleteOrcaSnapshotAction(s.host), { success: "已删除", onSuccess: () => void loadOrcaCatalog(true) })}
+                    aria-label={`删除 ${s.label ?? s.host ?? HIDDEN_HOST_TEXT} 的快照`}
+                    onConfirm={() => run(() => deleteOrcaSnapshotAction(s.id), { success: "已删除", onSuccess: () => void loadOrcaCatalog(true) })}
                   >
                     <Trash2 className="size-3.5" />
                   </ConfirmButton>
@@ -541,6 +563,38 @@ export function OrcaCatalogPanel({
               </li>
             ))}
           </ul>
+        )}
+        {isAdmin && hiddenCustomModelIds.length > 0 && (
+          <div
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-line px-3 py-2 text-xs text-ink-3"
+            data-testid="orca-hidden-custom-models"
+          >
+            <span>
+              另有 <span className="font-mono tabular-nums">{hiddenCustomModelIds.length}</span> 条历史自定义模型疑似包含凭据、账号或本地路径，已从目录隐藏
+            </span>
+            <ConfirmButton
+              variant="ghost"
+              danger
+              title="清理已隐藏的历史自定义模型"
+              description="这些条目不会出现在任何目录或选择器中；删除后不可恢复。"
+              confirmText="清理"
+              onConfirm={() =>
+                run(
+                  async () => {
+                    for (const id of hiddenCustomModelIds) {
+                      const r = await removeOrcaCustomModelAction(id);
+                      if (!r.ok) return r;
+                    }
+                    return { ok: true as const, data: undefined };
+                  },
+                  { success: "已清理", onSuccess: () => void loadOrcaCatalog(true) },
+                )
+              }
+            >
+              <Trash2 className="size-3.5" />
+              清理
+            </ConfirmButton>
+          </div>
         )}
       </Section>
 

@@ -5,6 +5,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import type { ImFileConversationOption, ImFileSearchItem } from "@/lib/pms/task-attachment-types";
+import { accessibleOrcaBotIds, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { getRemarkMap } from "./remarks";
 
 export interface SearchImFilesInput {
@@ -66,9 +67,22 @@ export async function searchImFiles(client: DbClient, userId: string, input: Sea
     getRemarkMap(client, userId),
   ]);
 
+  const directPeerIds = memberships
+    .filter((m) => m.conversation.type === "DIRECT")
+    .map((m) => m.conversation.members[0]?.user.id)
+    .filter((x): x is string => !!x);
+  const orcaPeers = await resolveOrcaVirtualPeers(client, [...new Set(directPeerIds)]);
+  const allowedOrcaBots = await accessibleOrcaBotIds(client, userId, [...new Set(orcaPeers.values())]);
+  const visibleMemberships = memberships.filter((m) => {
+    if (m.conversation.type !== "DIRECT") return true;
+    const peerId = m.conversation.members[0]?.user.id;
+    const botId = peerId ? orcaPeers.get(peerId) : undefined;
+    return !botId || allowedOrcaBots.has(botId);
+  });
+
   const convMap = new Map<string, ImFileConversationOption>();
   const conversations: ImFileConversationOption[] = [];
-  for (const m of memberships) {
+  for (const m of visibleMemberships) {
     const c = m.conversation;
     const type = c.type === "GROUP" ? "GROUP" : "DIRECT";
     let name: string;

@@ -33,6 +33,8 @@ async function boot() {
   const payloads = retargetV3Payloads(buildV3Payloads(), `desktop-install-${suffix}`, `macbook-install-${suffix}`);
   await ingestBridgeSyncV3(db, windows, payloads.windows, new Date(Date.UTC(2026, 11, 8, 16)));
   const bot = await db.orcaBot.findFirstOrThrow({ where: { name: "Mimo" } });
+  // 任务侧拍板 / botLed 事项可见性要求事项所属 Bot 的访问权：fixture 用户直接持有授权
+  await db.orcaBotGrant.create({ data: { botId: bot.id, granteeUserId: user.id, grantedById: user.id } });
   const setup = await db.orcaHostSetup.findFirstOrThrow({ where: { legacyRepoId: { not: null } } });
   const repo = await db.orcaRepo.findUniqueOrThrow({ where: { id: setup.legacyRepoId! } });
   return { user, bot, repo };
@@ -103,7 +105,7 @@ describe("orca v3 bot-led sync", () => {
     const ctx = await boot();
     const x = await makeRun(ctx, 9);
     await db.taskOrcaRun.update({ where: { id: x.run.id }, data: { botItemUid: "item-needs-you" } });
-    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意" });
+    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意", authorizedBotId: ctx.bot.id });
     const cmd = await db.orcaCommand.findUniqueOrThrow({ where: { id: res.commandId } });
     assert.equal(cmd.commandType, "bot_item.reply");
     assert.equal(cmd.targetInstanceId, ctx.bot.instanceId);
@@ -134,7 +136,7 @@ describe("orca v3 bot-led sync", () => {
     const x = await makeRun(ctx, 30);
     await db.taskOrcaRun.update({ where: { id: x.run.id }, data: { botItemUid: "item-needs-you" } });
     await db.orcaInstance.update({ where: { id: ctx.bot.instanceId! }, data: { lastHeartbeatAt: new Date(Date.now() - 10 * 60_000) } });
-    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "feedback", text: "请修改" });
+    const res = await enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "feedback", text: "请修改", authorizedBotId: ctx.bot.id });
     assert.equal(res.hostOffline, true);
     assert.ok((res.message ?? "").includes("离线"));
   });
@@ -142,7 +144,7 @@ describe("orca v3 bot-led sync", () => {
   it("unbound runs cannot be replied and manual binding validates bot ownership", async () => {
     const ctx = await boot();
     const x = await makeRun(ctx, 40);
-    await assert.rejects(enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意" }), /尚未关联/);
+    await assert.rejects(enqueueBotItemReply(db, { runId: x.run.id, userId: ctx.user.id, decision: "approve", text: "同意", authorizedBotId: ctx.bot.id }), /尚未关联/);
     const otherBot = await db.orcaBot.findFirstOrThrow({ where: { id: { not: ctx.bot.id } } });
     const otherItem = await db.orcaBotItem.create({ data: { botId: otherBot.id, uid: `other-${Date.now()}`, title: "other bot item", status: "planned" } });
     const { bindBotItemToTask } = await import("@/lib/orca/v3/bot-led");
@@ -207,6 +209,13 @@ describe("orca v3 bot-led sync", () => {
     await db.projectMember.create({ data: { projectId: x.project.id, userId: mgrDb.id, role: "owner" } });
     const item2 = await db.orcaBotItem.findUniqueOrThrow({ where: { id: item.id } });
     currentUser = makeRouteUser(mgrDb.id, ["orca:view", "pms:view"]);
+    // 项目管理员但无该 Bot 授权：统一 403 且不入队；授权后方可拍板
+    const beforeMgr = await db.orcaCommand.count();
+    const noGrant = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
+    assert.equal(noGrant.status, 403);
+    assert.equal((await noGrant.json()).code, "forbidden");
+    assert.equal(await db.orcaCommand.count(), beforeMgr, "无 Bot 授权不得入队");
+    await db.orcaBotGrant.create({ data: { botId: ctx.bot.id, granteeUserId: mgrDb.id, grantedById: ctx.user.id } });
     const ok2 = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
     assert.equal(ok2.status, 200);
 

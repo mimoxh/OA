@@ -161,6 +161,9 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
 
     const payloads = retargetV3Payloads(buildV3Payloads(), `qa1-win-${suffix}`, `qa1-mac-${suffix}`);
     await ingestBridgeSyncV3(db, node, payloads.windows, new Date());
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: saDb.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: saDb.id } });
 
     const inst = await db.orcaInstance.findFirstOrThrow({ where: { nodeId: node.id } });
     const host = await db.orcaHost.findFirstOrThrow({ where: { nodeId: node.id } });
@@ -459,17 +462,17 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
     assert.equal(ovMember.attention.some((a) => a.botItem?.uid === ceoBotItemUid), false);
     assert.equal(JSON.stringify(ovMember).includes(ceoStandaloneTaskCode), false);
 
-    // 2. 非超管 orca:admin：管理 Bot 资产可见该 Bot 事项，但绝不能看到无权查看的他人独立任务 linkedTask
+    // 2. v5 严格所有权：非超管 orca:admin 不拥有该 Bot（所有权属于 superAdmin）—— 连 Bot 事项本身都不可见（比旧模型更强的零泄露）
     const ovScopedAdmin = await loadOrcaOverview(db, scopedOrcaAdmin);
     const ceoAttnForScoped = ovScopedAdmin.attention.find((a) => a.botItem?.uid === ceoBotItemUid);
-    assert.ok(ceoAttnForScoped, "orca:admin 管理 Orca Bot 时可见 Bot 事项本身");
-    assert.equal(ceoAttnForScoped.linkedTask, undefined, "非超管 orca:admin 绝不能看到无权独立任务的 linkedTask");
+    assert.equal(ceoAttnForScoped, undefined, "v5：非所有者 orca:admin 连他人 Bot 事项本身都不可见");
     assert.equal(JSON.stringify(ovScopedAdmin).includes(ceoStandaloneTaskCode), false, "非超管 orca:admin 总览零私密独立任务编号泄露");
+    assert.equal(JSON.stringify(ovScopedAdmin).includes(`CEO_PRIVATE_BOT_ITEM_CANARY_${suffix}`), false, "非所有者 orca:admin 总览零私密 Bot 事项泄露");
 
-    // 3. 另一名非参与超管同样受 taskVisibleWhere 约束，看不到他人私密独立任务 linkedTask
+    // 3. 另一名非参与超管同样受严格所有权 + taskVisibleWhere 约束，看不到他人 Bot 事项与独立任务 linkedTask
     const ovOtherSuper = await loadOrcaOverview(db, otherSuperAdmin);
     const ceoAttnForOtherSuper = ovOtherSuper.attention.find((a) => a.botItem?.uid === ceoBotItemUid);
-    assert.equal(ceoAttnForOtherSuper?.linkedTask, undefined, "非参与超管也不得看到他人独立任务的 linkedTask");
+    assert.equal(ceoAttnForOtherSuper, undefined, "v5：非所有者超管同样看不到他人 Bot 事项");
 
     // 4. 任务本人（superAdmin）可见 linkedTask 且 canDecide === true
     const ovOwner = await loadOrcaOverview(db, superAdmin);
@@ -508,6 +511,12 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       via: { kind: "task", taskId: ceoStandaloneTaskId },
     });
     assert.equal(superReply.queued, true);
+
+    // v5 R12：事项与待拍板原文按事项自己的 Bot 鉴权 —— 未获该 Bot 授权时任务侧拿不到事项；授权后 canDecide 仍与后端一致
+    for (const [viewer, taskId] of [[taskCreator, sharedStandaloneTaskId], [standaloneAssignee, sharedStandaloneTaskId], [standaloneCollab, sharedStandaloneTaskId], [scopedOrcaAdmin, visibleProjectTaskId]] as const) {
+      assert.equal((await listOrcaLinksForTask(db, viewer, taskId)).some((l) => l.item), false, "无 Bot 授权：任务关联不带私有事项与拍板原文");
+      await db.orcaBotGrant.create({ data: { botId, granteeUserId: viewer.id, grantedById: superAdmin.id } });
+    }
 
     // 2. 独立任务创建人（普通成员）与独立任务负责人（普通成员）：前后端均允许拍板
     const creatorLinks = await listOrcaLinksForTask(db, taskCreator, sharedStandaloneTaskId);
@@ -606,32 +615,53 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       picks: { q_1: ["灰度发布"] },
     });
     assert.equal(scopedAdminHttp403.status, 403, "非 PM/非创建人的 orca:admin 在项目任务 POST item-reply 必须返回 403");
+    await db.orcaBotGrant.deleteMany({ where: { botId, granteeUserId: { in: [taskCreator.id, standaloneAssignee.id, standaloneCollab.id, scopedOrcaAdmin.id] } } });
   });
 
   it("[Major-3] 成员工作台 loadOrcaOverview 对轻量 OrcaTaskLink 返回精确 linkedTask.canDecide", async () => {
-    const [ovCreator, ovOwner, ovMember, ovAssignee] = await Promise.all([
+    // R14：无 Bot 访问权时，项目成员 / 任务参与人即使有任务链接也看不到独立 Bot 事项卡
+    const [beforeCreator, beforeOwner, beforeMember, beforeAssignee] = await Promise.all([
       loadOrcaOverview(db, taskCreator),
       loadOrcaOverview(db, projectOwner),
       loadOrcaOverview(db, projectMember),
       loadOrcaOverview(db, standaloneAssignee),
     ]);
+    assert.equal(beforeCreator.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeOwner.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeMember.attention.some((a) => a.botItem?.uid === p1LightItemUid), false);
+    assert.equal(beforeAssignee.attention.some((a) => a.botItem?.uid === sharedStandaloneItemUid), false);
 
-    const creatorItem = ovCreator.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(creatorItem?.linkedTask);
-    assert.equal(creatorItem.linkedTask.canDecide, true, "任务创建人在成员总览对轻量关联事项必须 canDecide=true");
+    // 授权后事项可见；canDecide 仍严格跟随任务角色而不是 Bot 授权本身
+    await db.orcaBotGrant.createMany({
+      data: [taskCreator, projectOwner, projectMember, standaloneAssignee].map((u) => ({ botId, granteeUserId: u.id, grantedById: superAdmin.id })),
+    });
+    try {
+      const [ovCreator, ovOwner, ovMember, ovAssignee] = await Promise.all([
+        loadOrcaOverview(db, taskCreator),
+        loadOrcaOverview(db, projectOwner),
+        loadOrcaOverview(db, projectMember),
+        loadOrcaOverview(db, standaloneAssignee),
+      ]);
 
-    const ownerItem = ovOwner.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(ownerItem?.linkedTask);
-    assert.equal(ownerItem.linkedTask.canDecide, true, "项目管理员在成员总览对轻量关联事项必须 canDecide=true");
+      const creatorItem = ovCreator.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(creatorItem?.linkedTask);
+      assert.equal(creatorItem.linkedTask.canDecide, true, "任务创建人在成员总览对轻量关联事项必须 canDecide=true");
 
-    const memberItem = ovMember.attention.find((a) => a.botItem?.uid === p1LightItemUid);
-    assert.ok(memberItem?.linkedTask);
-    assert.equal(memberItem.linkedTask.canDecide, false, "普通项目成员在成员总览对轻量关联事项必须保持只读 canDecide=false");
+      const ownerItem = ovOwner.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(ownerItem?.linkedTask);
+      assert.equal(ownerItem.linkedTask.canDecide, true, "项目管理员在成员总览对轻量关联事项必须 canDecide=true");
 
-    const standaloneAssigneeItem = ovAssignee.attention.find((a) => a.botItem?.uid === sharedStandaloneItemUid);
-    assert.ok(standaloneAssigneeItem?.linkedTask);
-    assert.equal(standaloneAssigneeItem.linkedTask.taskCode, sharedStandaloneTaskCode);
-    assert.equal(standaloneAssigneeItem.linkedTask.canDecide, true, "独立任务负责人在成员总览必须 canDecide=true");
+      const memberItem = ovMember.attention.find((a) => a.botItem?.uid === p1LightItemUid);
+      assert.ok(memberItem?.linkedTask);
+      assert.equal(memberItem.linkedTask.canDecide, false, "普通项目成员在成员总览对轻量关联事项必须保持只读 canDecide=false");
+
+      const standaloneAssigneeItem = ovAssignee.attention.find((a) => a.botItem?.uid === sharedStandaloneItemUid);
+      assert.ok(standaloneAssigneeItem?.linkedTask);
+      assert.equal(standaloneAssigneeItem.linkedTask.taskCode, sharedStandaloneTaskCode);
+      assert.equal(standaloneAssigneeItem.linkedTask.canDecide, true, "独立任务负责人在成员总览必须 canDecide=true");
+    } finally {
+      await db.orcaBotGrant.deleteMany({ where: { botId, granteeUserId: { in: [taskCreator.id, projectOwner.id, projectMember.id, standaloneAssignee.id] } } });
+    }
   });
 
   it("[Major-4] Bridge 3.5.0 工具进度 statusText 合并落库并透传给 getSessionDetail，未上报时为 null（绝不返回 INITIATE）且保留 requestId", async () => {
@@ -702,12 +732,14 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       assert.equal(cnt, ov.counts.attention, `${actor.name} 的 /work 计数必须严格等于 /orca 总览 attention 数量`);
     }
 
-    // 具体断言：对 superAdmin 而言，BOT_LED(run+item) 去重为 1（不会双计）；对 scopedOrcaAdmin 排除私密项目 run
-    const [saCnt, scopedCnt] = await Promise.all([
-      countOrcaAttention(db, superAdmin),
-      countOrcaAttention(db, scopedOrcaAdmin),
+    // v5：数值差不再恒为 1（非所有者 orca:admin 见不到任何他人资产）。改为金丝雀断言：
+    // superAdmin（资产所有者）attention 含私密项目 AWAITING_APPROVAL run；scopedOrcaAdmin 完全不含其任何痕迹
+    const [saOv, scopedOv] = await Promise.all([
+      loadOrcaOverview(db, superAdmin),
+      loadOrcaOverview(db, scopedOrcaAdmin),
     ]);
-    assert.equal(saCnt - scopedCnt, 1, "scopedOrcaAdmin 必须比 superAdmin 少计 1 条无权私密项目的 AWAITING_APPROVAL run");
+    assert.ok(saOv.attention.some((a) => a.kind === "awaiting_approval" && a.oaTask?.taskId === privProjectTaskId), "所有者可见自己私密项目的 AWAITING_APPROVAL run");
+    assert.equal(scopedOv.attention.some((a) => a.oaTask?.taskId === privProjectTaskId), false, "非所有者 orca:admin 看不到他人私密项目 run");
   });
 
   it("[Minor-3] usage-view 修复 camelCase 转 kebab-case 正则顺序，并跨 Bridge 3.5.0/3.2.0 合并同重置时间账号", () => {
@@ -829,10 +861,11 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
   });
 
   it("[Minor-5] 移动端会话流容器采用 min-h-0 弹性分配、置顶 DecisionCard 高度封顶且输入舱 shrink-0，避免 390×844 底部发送按钮裁切", () => {
-    const wsSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-workspace.tsx"), "utf8");
+    // v5：ChatWorkspace 已删除，移动端正文高度约束由 IM 原生 OrcaBotChatView（h-app）承接
+    const wsSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/orca-bot-chat-view.tsx"), "utf8");
     const streamSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-stream.tsx"), "utf8");
     const composerSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/orca/chat/chat-composer.tsx"), "utf8");
-    assert.match(wsSrc, /h-\[calc\(100dvh-268px\)\]/);
+    assert.match(wsSrc, /h-app/, "会话视图根容器须使用 h-app 固定高度（含移动端 tabbar/safe-area 扣除）");
     assert.match(streamSrc, /className="min-h-0 flex-1 overflow-y-auto/);
     assert.match(streamSrc, /max-h-\[min\(32dvh,188px\)\]/);
     assert.match(composerSrc, /className="shrink-0 border-t border-line bg-panel-soft\/40/);

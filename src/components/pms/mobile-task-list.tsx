@@ -28,6 +28,7 @@ export function MobileTaskList({
   types = [],
   milestones = [],
   canEdit = false,
+  canAssign = true,
   meId,
   className,
 }: {
@@ -38,6 +39,8 @@ export function MobileTaskList({
   types?: TaskTypeOption[];
   milestones?: { id: string; name: string }[];
   canEdit?: boolean;
+  /** 负责人指派权（项目任务仅项目管理者） */
+  canAssign?: boolean;
   meId?: string;
   className?: string;
 }) {
@@ -54,6 +57,7 @@ export function MobileTaskList({
 
   const menu = useTaskMenuController({
     canEdit,
+    canAssign,
     meId,
     members,
     types,

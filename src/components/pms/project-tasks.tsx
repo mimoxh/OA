@@ -60,6 +60,7 @@ export function ProjectTasks({
               types={types}
               milestones={milestones}
               canEdit={canEdit}
+              canAssign={canManage}
               meId={meId}
             />
           ) : (
@@ -72,6 +73,7 @@ export function ProjectTasks({
               types={types}
               milestones={milestones}
               canEdit={canEdit}
+              canAssign={canManage}
               meId={meId}
             />
           )}
@@ -85,6 +87,7 @@ export function ProjectTasks({
         types={types}
         milestones={milestones}
         canEdit={canEdit}
+        canAssign={canManage}
         meId={meId}
         className="md:hidden"
       />

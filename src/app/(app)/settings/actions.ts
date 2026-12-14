@@ -27,6 +27,7 @@ import {
   assertRolesGrantable,
   loadRoles,
   setUserRoles,
+  setUsersActive,
   userRoleIds,
 } from "@/lib/auth/admin-guard";
 import { DATA_SCOPE_LABELS, SCOPE_MODULES, normalizeDataScopes, parseDataScopes, roleScope, type DataScopeMap } from "@/lib/auth/data-scope";
@@ -162,14 +163,7 @@ export async function resetMemberPassword(input: { id: string; password: string 
 export async function setMemberActive(memberId: string, active: boolean) {
   return runAction("settings:members", async (user) => {
     const uid = parseInput(id, memberId);
-    if (uid === user.id && !active) throw new Error("不能停用自己的账号");
-    await assertNotBot(uid);
-    await assertCanManageUser(db, user, uid);
-    await db.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: uid }, data: { active: !!active } });
-      if (!active) await assertSuperAdminRemains(tx);
-      await audit(tx, { entityType: "user", entityId: uid, action: active ? "activate" : "deactivate", userId: user.id });
-    });
+    await setUsersActive(db, user, [uid], !!active);
     revalidateOrg();
   });
 }

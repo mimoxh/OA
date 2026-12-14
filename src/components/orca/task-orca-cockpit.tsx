@@ -14,6 +14,8 @@ import type { OrcaMergeStrategy, OrcaRunStatus, ProjectOrcaDispatchOptionsDTO, T
 import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
+import { useLiveOrcaDispatchOptions } from "@/components/orca/task-orca-assign-bar";
+import { keepSelectableBotId, shouldRenderDispatchForm } from "@/lib/orca/dispatch-options-live";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
 import { HandoffDialog } from "@/components/orca/chat/handoff-dialog";
 import { SessionReader } from "@/components/orca/session-reader";
@@ -60,9 +62,11 @@ function TaskOrcaBotSection({
   onMutated: () => void;
 }) {
   const { run: execAction } = useAction();
-  const hasDispatchForm = Boolean(
-    dispatchOptions && dispatchOptions.enabled && dispatchOptions.bound && dispatchOptions.canDispatch && dispatchOptions.bots.length > 0,
-  );
+  // 派单栏出现过候选后，即使候选被实时撤权清空也保持表单挂载（空选项 + 禁用提交），不整块消失
+  const hasDispatchBots = shouldRenderDispatchForm(dispatchOptions, false);
+  const [hadDispatchBots, setHadDispatchBots] = useState(hasDispatchBots);
+  if (hasDispatchBots && !hadDispatchBots) setHadDispatchBots(true);
+  const hasDispatchForm = shouldRenderDispatchForm(dispatchOptions, hadDispatchBots);
 
   if (orcaLinks.length === 0 && !canHandoffToBot && !hasDispatchForm) {
     return null;
@@ -207,7 +211,7 @@ export function TaskOrcaCockpit({
   taskTitle,
   projectId,
   initialRun,
-  dispatchOptions,
+  dispatchOptions: initialDispatchOptions,
   orcaLinks = [],
   canHandoffToBot = false,
 }: {
@@ -222,6 +226,8 @@ export function TaskOrcaCockpit({
 }) {
   const router = useRouter();
   const { run: execAction, pending } = useAction();
+  // 派单 / 会诊候选随撤权实时收敛：本人被撤销某 Bot 授权后候选立即消失，并静默重拉 dispatch-options
+  const dispatchOptions = useLiveOrcaDispatchOptions(initialDispatchOptions);
   const initialKey = `${initialRun?.id ?? "none"}:${initialRun?.updatedAt ?? "none"}`;
   const [liveState, setLiveState] = useState<{ key: string; data: TaskOrcaRunDTO | null } | null>(null);
   const runData = liveState && liveState.key === initialKey ? liveState.data : initialRun;
@@ -262,7 +268,9 @@ export function TaskOrcaCockpit({
   const [extraFeedback, setExtraFeedback] = useState("");
 
   // ── 多 Bot 专项会诊状态 ──
-  const [consultBotId, setConsultBotId] = useState<string | null>(null);
+  const [pickedConsultBotId, setConsultBotId] = useState<string | null>(null);
+  // 选中的会诊 Bot 被撤权（不在候选里）时清空选中态
+  const consultBotId = keepSelectableBotId(dispatchOptions, pickedConsultBotId, null);
   const [consultPrompt, setConsultPrompt] = useState("");
 
   // ── PR 合并 / 打回修改状态 ──

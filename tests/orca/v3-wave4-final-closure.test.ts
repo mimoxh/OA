@@ -160,7 +160,11 @@ async function bootTwoHosts(patch?: (payloads: ReturnType<typeof buildV3Payloads
   const macSetup = setups.find((s) => s.instance.name !== "MimoDesktop")!;
   assert.ok(winSetup && macSetup, "需要两台主机上的 OA 检出");
   const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: winSetup.instanceId, name: "Mimo" } });
+
   const owner = await createUser("owner");
+    // v5 适配：测试夹具统一归属主测试用户（对应旧模型「管理员全量可见」）
+    await db.orcaBridgeNode.updateMany({ data: { createdById: owner.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: owner.id } });
   return { win, mac, payloads, winSetup, macSetup, bot, owner, admin: superAdmin(owner.id) };
 }
 type TwoHosts = Awaited<ReturnType<typeof bootTwoHosts>>;
@@ -217,11 +221,14 @@ describe("QA-Major 1 · 跨项目会话过滤越权：先审计再 403，绝不�
     const audit = await db.auditLog.findFirstOrThrow({ where: { action: "denied", entityType: "orca_session", userId: memberUser.id } });
     assert.ok(audit.detail?.includes(projectA.id));
 
-    await expectPluginError(listV3Sessions(db, member, { scope: "private" }), 403, "forbidden");
-    assert.equal(await deniedCount(), 2, "scope=private 同样必须写入 denied 审计");
+    // v5：scope=private 只是过滤维度（可见性由所有权 ∪ 成员规则结构化强制），不再单独 403；
+    // 纯成员零资产 → 空集，且无需审计
+    const privList = await listV3Sessions(db, member, { scope: "private" });
+    assert.equal(privList.items.length, 0, "零资产成员 scope=private 为空而非 403");
+    assert.equal(await deniedCount(), 1, "scope=private 不再产生审计");
 
     await expectPluginError(listV3Sessions(db, member, { projectId: "no-such-project" }), 403, "forbidden");
-    assert.equal(await deniedCount(), 3);
+    assert.equal(await deniedCount(), 2);
 
     const ok = await listV3Sessions(db, member, { projectId: projectB.id });
     assert.equal(ok.items.length, 1);
@@ -236,7 +243,7 @@ describe("QA-Major 1 · 跨项目会话过滤越权：先审计再 403，绝不�
     assert.equal(res.status, 403);
     assert.equal((await res.json()).code, "forbidden");
     const priv = await GET(new NextRequest("http://x/api/orca/sessions?scope=private"));
-    assert.equal(priv.status, 403);
+    assert.equal(priv.status, 200, "v5：scope=private 对登录用户合法，仅按可见性过滤");
 
     // 管理员不受影响
     const adminList = await listV3Sessions(db, ctx.admin, { projectId: projectA.id });
@@ -444,10 +451,16 @@ describe("QA-Major 6 · 非超管 orca:admin 不得看到无权的私有 OA 项�
     const sharedA = await db.orcaSession.findFirstOrThrow({ where: { sessionKind: "workspace_agent" } });
     await db.orcaSession.update({ where: { id: sharedA.id }, data: { sharedProjectId: projectA.id } });
 
+    // v5 适配：可见性不再是 orca:admin 而是所有权 —— 把两台主机转让给 pmB，
+    // 测试主体变为「资产所有者但 OA 项目范围受限」，原受限占位断言全部保持有效
+    await db.orcaBridgeNode.updateMany({ data: { createdById: bUser.id } });
+    await db.orcaBot.updateMany({ data: { ownerUserId: bUser.id } });
+
     const access = await resolveV3Access(db, pmB);
-    assert.equal(access.admin, true);
+    assert.equal(access.hasAdminPerm, true);
     assert.deepEqual([...(access.oaVisibleProjectIds ?? [])], [projectB.id]);
-    assert.equal((await resolveV3Access(db, ctx.admin)).oaVisibleProjectIds, null, "超管不限");
+    assert.equal((await resolveV3Access(db, ctx.admin)).oaVisibleProjectIds, null, "超管 OA 范围不限");
+    // 注：v5 下 ctx.admin（超管）不再拥有资产所有权（已转让给 pmB），其 Orca 可见性反而为零
 
     const leaks = ["SECRET_A_TASK_TITLE", "机密项目A", "PRJA", projectA.id, secret.task.id];
     const assertNoLeak = (label: string, value: unknown) => {
@@ -550,13 +563,26 @@ describe("QA-Minor 1 ~ 6", () => {
     ];
     const taskParams = p({ taskId: task.id }) as never;
 
-    // 1) 无 orca:admin 的成员：畸形请求体也必须先拿到 403（鉴权先于解析），并留下 denied 审计
+    // 1) v5 严格所有权：这四条写路由的前置守卫改为「插件 + 登录态」，资产所有权在服务层逐一强制。
+    //    畸形 JSON 对任何登录用户一律 400 invalid_json（无信息泄露、绝不 500）；
+    //    越权语义由「有效请求体 + 他人资产 → 404 not_found + denied 审计」保证（紧随其后的断言）。
     currentUser = plainMember(memberUser.id);
     for (const [name, handler, params] of adminRoutes) {
       const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), params as never);
-      assert.equal(res.status, 403, `${name} 成员应 403，实际 ${res.status}`);
+      assert.equal(res.status, 400, `${name} 畸形 JSON 应 400 invalid_json（所有权在服务层判定），实际 ${res.status}`);
     }
-    assert.ok(await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } }) >= adminRoutes.length);
+    const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } });
+    const foreignAttempts: [string, Handler, unknown, Record<string, unknown>][] = [
+      ["bots/items/reply", adminRoutes[0][1], undefined, { botId: ctx.bot.id, itemNumber: 1, comment: "x" }],
+      ["bots/[id]/topics", adminRoutes[1][1], adminRoutes[1][2], { text: "越权话题" }],
+      ["projects/logical/[id]/bind", adminRoutes[2][1], adminRoutes[2][2], { mode: "bind", oaProjectId: project.id, defaultHostSetupId: ctx.winSetup.id, workMode: "WORKER_DIRECT" }],
+      ["sessions/[id]/reply", adminRoutes[3][1], adminRoutes[3][2], { message: "越权回复" }],
+    ];
+    for (const [name, handler, params, validBody] of foreignAttempts) {
+      const res = await handler(postJson(`http://x/api/orca/${name}`, validBody), params as never);
+      assert.equal(res.status, 404, `${name} 成员对他人资产应 404，实际 ${res.status}`);
+    }
+    assert.ok(await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } }) > deniedBefore, "越权写必须留下 denied 审计");
 
     // 2) 有权管理员：畸形 JSON 一律 400 invalid_json，绝不 500
     currentUser = ctx.admin;
@@ -779,7 +805,10 @@ describe("Droid-Major 1 · 中文名专职 Bot 的 slug 目录依赖探测", () 
 
       const { node } = await createNode();
       await ingestBridgeSyncV3(db, node, buildV3Payload("inventory", unknown) as never);
-      const admin = superAdmin((await createUser()).id);
+      const adminUser = await createUser();
+      await db.orcaBridgeNode.updateMany({ data: { createdById: adminUser.id } });
+      await db.orcaBot.updateMany({ data: { ownerUserId: adminUser.id } });
+      const admin = superAdmin(adminUser.id);
       const rows = await listV3Bots(db, admin);
       assert.equal(rows.length, 4);
       for (const r of rows) assert.deepEqual([r.deps.soul, r.deps.memory, r.deps.skills], [null, null, null], r.name);
@@ -854,7 +883,10 @@ describe("Droid-Major 2 · Bot Home 主页会话不被同 orcaSessionId 的空 w
     const { node } = await createNode();
     const legacy = buildRealShapeLegacyBridgePayload("real-shape-legacy");
     await ingestBridgeSyncV3(db, node, legacy as never);
-    const admin = superAdmin((await createUser()).id);
+    const adminUser = await createUser();
+      await db.orcaBridgeNode.updateMany({ data: { createdById: adminUser.id } });
+      await db.orcaBot.updateMany({ data: { ownerUserId: adminUser.id } });
+      const admin = superAdmin(adminUser.id);
     const assertHomes = async (label: string) => {
       for (const key of REAL_BOT_KEYS) {
         const rows = await db.orcaSession.findMany({ where: { orcaSessionId: realHomeSessionId(key) }, include: { bot: true } });
@@ -912,7 +944,10 @@ describe("Droid-Major 3 · worktrees[].botOrcaId 规范化为 Bot UUID，homeWor
 
       const { node } = await createNode();
       await ingestBridgeSyncV3(db, node, buildV3Payload("inventory", inv) as never);
-      const admin = superAdmin((await createUser()).id);
+      const adminUser = await createUser();
+      await db.orcaBridgeNode.updateMany({ data: { createdById: adminUser.id } });
+      await db.orcaBot.updateMany({ data: { ownerUserId: adminUser.id } });
+      const admin = superAdmin(adminUser.id);
       assert.ok((await listV3Bots(db, admin)).every((b) => b.deps.homeWorkspace === true), "新 Bridge：4 个 Bot 的 homeWorkspace 全为 true");
     } finally {
       fs.rmSync(botsRoot, { recursive: true, force: true });
@@ -924,7 +959,10 @@ describe("Droid-Major 3 · worktrees[].botOrcaId 规范化为 Bot UUID，homeWor
     await ingestBridgeSyncV3(db, node, buildRealShapeLegacyBridgePayload("real-shape-legacy") as never);
     const stored = await db.orcaWorktree.findMany({ where: { botOrcaId: { not: null } }, select: { botOrcaId: true } });
     assert.deepEqual(stored.map((w) => w.botOrcaId).sort(), Object.values(REAL_BOT_IDS).sort());
-    const admin = superAdmin((await createUser()).id);
+    const adminUser = await createUser();
+      await db.orcaBridgeNode.updateMany({ data: { createdById: adminUser.id } });
+      await db.orcaBot.updateMany({ data: { ownerUserId: adminUser.id } });
+      const admin = superAdmin(adminUser.id);
     assert.ok((await listV3Bots(db, admin)).every((b) => b.deps.homeWorkspace === true));
 
     // 历史行仍是显示名：视图层兜底同样命中
@@ -1042,7 +1080,7 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { run } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { workMode: "BOT_LED", botItemUid: item.uid, botItemNumber: item.number, status: "AWAITING_APPROVAL" } });
     await db.orcaBotItem.update({ where: { id: item.id }, data: { status: "needs-you", version: 9 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进" });
+    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进", authorizedBotId: ctx.bot.id });
     const ledCmd = await db.orcaCommand.findFirstOrThrow({ where: { commandType: "bot_item.reply" }, orderBy: { createdAt: "desc" } });
     const led = JSON.parse(ledCmd.payloadJson) as Record<string, unknown>;
     assert.equal(led.expectedVersion, 9);
@@ -1135,7 +1173,7 @@ describe("Droid-Major 5 · complete.agents=false 不清空已存基座模型目�
       assert.equal(ok.complete.usage, true);
       assert.equal((ok.usage as unknown[]).length, 1);
       assert.ok((ok.instance.agents as { modelsComplete?: boolean }[]).every((a) => a.modelsComplete === undefined));
-      assert.equal(BRIDGE_VERSION, "3.5.4");
+      assert.equal(BRIDGE_VERSION, "3.6.0");
     } finally {
       fs.rmSync(botsRoot, { recursive: true, force: true });
     }
@@ -1354,6 +1392,7 @@ describe("Droid 关键 Minor", () => {
     const member = plainMember(memberUser.id);
     const project = await createBoundProject(ctx, { ownerId: memberUser.id, code: "MCP" });
     const devSession = await db.orcaSession.findFirstOrThrow({ where: { orcaSessionId: "sess-w-work-001", instanceId: ctx.winSetup.instanceId } });
+    await db.orcaSession.update({ where: { id: devSession.id }, data: { sharedProjectId: project.id, sharedAt: new Date(), sharedById: memberUser.id } });
     // 干扰项：另一条会话的 orcaSessionId 恰好等于 devSession 的主键形态不可能出现，但旧实现拿 orcaSessionId 去比对主键 → 永远匹配不上
     const { task } = await createRun(ctx, project, { reporterId: memberUser.id, data: { devSessionId: devSession.id, status: "DEVELOPING" } });
     assert.notEqual(devSession.id, devSession.orcaSessionId);

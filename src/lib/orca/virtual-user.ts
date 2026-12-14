@@ -11,8 +11,9 @@
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
+import { bindingRepoDisplayName, loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { canViewProject } from "@/lib/pms/access";
+import { PmsForbiddenError, canViewProject } from "@/lib/pms/access";
 import {
   assertOrcaDispatch,
   assertOrcaPluginEnabled,
@@ -25,6 +26,9 @@ import {
   recordOrcaDeniedAudit,
   type OrcaActor,
 } from "./guard";
+import { orcaBotVirtualEmail } from "./bot-identity";
+import { resolveOrcaScope } from "./ownership";
+import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import {
   normalizeBotRoleTag,
   normalizeExecutionMode,
@@ -93,7 +97,7 @@ export async function ensureOrcaBotVirtualUser(
   }
 
   const role = await ensureOrcaBotRole(client);
-  const email = `orca-bot-${bot.id}@orca.bot.invalid`;
+  const email = orcaBotVirtualEmail(bot.id);
 
   try {
     let user = await client.user.findUnique({ where: { email }, select: { id: true, name: true, avatarColor: true } });
@@ -120,6 +124,7 @@ export async function ensureOrcaBotVirtualUser(
     await client.orcaBotVirtualUser.create({
       data: { botId: bot.id, userId: user.id },
     });
+    await client.orcaBot.updateMany({ where: { id: bot.id, virtualUserId: null }, data: { virtualUserId: user.id } });
     return { userId: user.id, name: desiredName, avatarColor: desiredColor };
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
@@ -127,7 +132,10 @@ export async function ensureOrcaBotVirtualUser(
         where: { botId: bot.id },
         include: { user: { select: { id: true, name: true, avatarColor: true } } },
       });
-      if (retry) return { userId: retry.userId, name: retry.user.name, avatarColor: retry.user.avatarColor };
+      if (retry) {
+        await client.orcaBot.updateMany({ where: { id: bot.id, virtualUserId: null }, data: { virtualUserId: retry.userId } });
+        return { userId: retry.userId, name: retry.user.name, avatarColor: retry.user.avatarColor };
+      }
     }
     throw e;
   }
@@ -148,7 +156,9 @@ export async function validateTaskAssigneeWithOrca(
   actor: OrcaActor,
   projectId: string | null,
   assigneeId: string | null | undefined,
+  opts: { checkBotAccess?: boolean; role?: "assignee" | "collaborator" } = {},
 ): Promise<AssigneeValidationResult> {
+  const missingMsg = opts.role === "collaborator" ? "有协作人不存在或已停用" : "负责人不存在或已停用";
   if (!assigneeId) return { isOrcaBot: false };
 
   const u = await client.user.findUnique({
@@ -165,11 +175,25 @@ export async function validateTaskAssigneeWithOrca(
       },
     },
   });
-  if (!u || !u.active) throw new Error("负责人不存在或已停用");
+  if (!u || !u.active) throw new Error(missingMsg);
   if (!u.isBot) return { isOrcaBot: false };
 
   if (!u.orcaVirtualBot) {
+    if (opts.role === "collaborator") throw new Error("有协作人不存在或已停用");
     throw new Error("该机器人账号不能作为任务负责人");
+  }
+
+  // 无权使用（非所有者 / 非被授权人）的 Orca Bot 与未知负责人同形，绝不泄露 Bot 存在性
+  if ((opts.checkBotAccess ?? true) && (await isOrcaPluginEnabled(client))) {
+    const ownership = await resolveOrcaScope(client, actor);
+    if (!ownership.botIds.has(u.orcaVirtualBot.botId)) {
+      const detail = opts.role === "collaborator" ? "越权拦截：尝试将无权使用的 Orca Bot 加为任务协作人" : "越权拦截：尝试将任务指派给无权使用的 Orca Bot";
+      await recordOrcaDeniedAudit(client, actor, "orca_bot", u.orcaVirtualBot.botId, detail);
+      // 审计已写（或已延期登记）：置 denialRecorded，避免 withPmsDenialAudit 重复落第二条
+      const err = new PmsForbiddenError(missingMsg, { entityId: u.orcaVirtualBot.botId, detail });
+      (err as PmsForbiddenError & { denialRecorded?: boolean }).denialRecorded = true;
+      throw err;
+    }
   }
 
   // 插件关闭时彻底禁止指派给 Orca 虚拟执行者
@@ -187,24 +211,11 @@ export async function validateTaskAssigneeWithOrca(
     throw new OrcaPluginError(400, "standalone_not_allowed", "独立任务无法指派给 Orca 专职研发 Bot，请先将任务归入已绑定 Orca 的开发项目");
   }
 
-  const [bindingCount, projectBot] = await Promise.all([
-    client.projectOrcaBinding.count({ where: { projectId } }),
-    client.projectOrcaBot.findUnique({
-      where: { projectId_botId: { projectId, botId: u.orcaVirtualBot.botId } },
-      select: { id: true },
-    }),
-  ]);
-
-  if (bindingCount === 0) {
-    await recordOrcaDeniedAudit(
-      client,
-      actor,
-      "orca_task_run",
-      projectId,
-      `越权拦截：尝试将未绑定 Orca 仓库的项目（${projectId}）任务指派给 Orca Bot「${u.orcaVirtualBot.bot.name}」`,
-    );
-    throw new OrcaPluginError(403, "project_not_bound", "该项目尚未绑定 Orca 代码仓库，无法指派给 Orca 研发 Bot");
-  }
+  // v5 #8：项目没绑 Orca 仓库也可以指派（Bot 以评论交付方案与成果），只要求 Bot 是本项目成员
+  const projectBot = await client.projectOrcaBot.findUnique({
+    where: { projectId_botId: { projectId, botId: u.orcaVirtualBot.botId } },
+    select: { id: true },
+  });
 
   if (!projectBot) {
     await recordOrcaDeniedAudit(
@@ -238,7 +249,8 @@ export async function listAccessibleOrcaVirtualUsersForBase(
   if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) return [];
 
   const scope = await projectScopeWhere(client, user);
-  const projectBots = await client.projectOrcaBot.findMany({
+  const ownership = await resolveOrcaScope(client, user);
+  const projectBots = (await client.projectOrcaBot.findMany({
     where: {
       project: { AND: [scope, { orcaBindings: { some: {} } }] },
     },
@@ -252,7 +264,7 @@ export async function listAccessibleOrcaVirtualUsersForBase(
         },
       },
     },
-  });
+  })).filter((pb) => ownership.botIds.has(pb.bot.id));
 
   const byUserId = new Map<string, { id: string; name: string; avatarColor: string; title: string | null }>();
   for (const pb of projectBots) {
@@ -286,7 +298,8 @@ export async function getProjectOrcaDispatchOptions(
   if (!hasOrcaView(user) || !hasPmsView(user) || !(await isPmsAppEnabled(client))) return { ...empty, enabled: true };
   if (!(await canViewProject(user, projectId, client))) return { ...empty, enabled: true };
 
-  const [bindings, projectBots] = await Promise.all([
+  const ownership = await resolveOrcaScope(client, user);
+  const [bindings, mountedProjectBots] = await Promise.all([
     client.projectOrcaBinding.findMany({
       where: { projectId },
       orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
@@ -320,10 +333,12 @@ export async function getProjectOrcaDispatchOptions(
     }),
   ]);
 
+  const projectBots = mountedProjectBots.filter((pb) => ownership.botIds.has(pb.botId));
   const bound = bindings.length > 0;
-  const canDispatch = bound && hasOrcaDispatch(user);
-  if (!bound) return { enabled: true, bound: false, canDispatch: false, projectId, repos: [], bots: [] };
+  // v5 #8：未绑定仓库的项目也能把可见 Bot 设为负责人 / 协作人（以评论交付），只是没有仓库 / 主机等派单配置
+  const canDispatch = hasOrcaDispatch(user);
 
+  const primaryBotIds = viewerPrimaryBotIds(projectBots, (pb) => pb.botId);
   const bots: ProjectOrcaDispatchOptionsDTO["bots"] = [];
   for (const pb of projectBots) {
     const vu = await ensureOrcaBotVirtualUser(client, pb.bot);
@@ -332,12 +347,16 @@ export async function getProjectOrcaDispatchOptions(
       name: pb.bot.name,
       roleTag: normalizeBotRoleTag(pb.bot.roleTag),
       specialty: pb.bot.specialty,
-      isPrimary: pb.isPrimary,
+      isPrimary: primaryBotIds.has(pb.botId),
       allowProjectIm: pb.allowProjectIm,
       virtualUserId: vu.userId,
       avatarColor: vu.avatarColor,
     });
   }
+  if (!bound) return { enabled: true, bound: false, canDispatch, projectId, repos: [], bots };
+
+  // 绑定展示名与项目 Orca 摘要同一规则：逻辑项目绑定只在仍有有效检出时用查看者级身份名，否则中性占位
+  const bindingIdentities = await loadVisibleProjectIdentities(client, bindings.map((b) => b.orcaProjectRefId), ownership.ownedInstanceIds);
 
   const primaryBinding = bindings[0];
   const primaryBot = projectBots[0]?.bot;
@@ -363,10 +382,10 @@ export async function getProjectOrcaDispatchOptions(
     projectId,
     hostOptions,
     defaultWorkMode: primaryBinding?.defaultWorkMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
-    leadBotId: primaryBinding?.leadBotId ?? null,
+    leadBotId: primaryBinding?.leadBotId && ownership.botIds.has(primaryBinding.leadBotId) ? primaryBinding.leadBotId : null,
     repos: bindings.map((b) => ({
       id: b.repo.id,
-      displayName: b.repo.displayName,
+      displayName: bindingRepoDisplayName(b, bindingIdentities),
       hostName: b.repo.host.name,
       hostOnline: b.repo.host.online,
       targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
