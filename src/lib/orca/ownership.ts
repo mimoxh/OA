@@ -386,6 +386,11 @@ export async function grantOrcaBot(client: DbClient, user: OrcaActor, botId: str
     detail: `授权 ${granteeUserId} 以「${GRANT_LEVEL_LABEL[level]}」级别使用 Bot「${bot.name}」`,
     userId: user.id,
   });
+  // v5 Phase 3：调整后的级别没有 use 能力时，他拉进普通群的这只 Bot 退出（现有 USE / MANAGE 都含 use，为级别扩展预留）
+  if (!GRANT_LEVEL_CAPABILITIES[level].includes("use")) {
+    const { cascadeGrantRevokedGroups } = await import("./group-bot-cascade");
+    await cascadeGrantRevokedGroups(client, { botId, granteeUserId, actorId: user.id });
+  }
   return { granted: true as const, level };
 }
 
@@ -398,6 +403,9 @@ export async function revokeOrcaBotGrant(client: DbClient, user: OrcaActor, botI
   // v5 #7：被收回授权的人引入的这只 Bot 退出那些项目（所有者本人引入的不受影响）
   const { cascadeGrantRevoked } = await import("./bot-member-cascade");
   await cascadeGrantRevoked(client, { botId, granteeUserId, actorId: user.id });
+  // v5 Phase 3：他拉进普通群的这只 Bot 也一起退出
+  const { cascadeGrantRevokedGroups } = await import("./group-bot-cascade");
+  await cascadeGrantRevokedGroups(client, { botId, granteeUserId, actorId: user.id });
   try {
     const { hasRealtimeBuffer, queueEvent } = await import("@/lib/realtime/buffer");
     const event = { type: "orca.bot.revoked", botId, virtualUserId: bot.virtualUserId ?? null, at: new Date().toISOString() };

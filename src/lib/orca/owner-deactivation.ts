@@ -9,6 +9,7 @@ import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { queueEvent } from "@/lib/realtime/buffer";
 import { cascadeBotLeavesProject } from "./bot-member-cascade";
+import { cascadeOwnerDeactivatedGroups } from "./group-bot-cascade";
 import { ownedBotWhere } from "./ownership";
 import { runSqliteImmediateTx } from "./v3/tx";
 
@@ -21,6 +22,8 @@ export async function cascadeOwnerActiveChanged(client: DbClient, input: { owner
     if (virtualUserIds.length) await client.user.updateMany({ where: { id: { in: virtualUserIds }, isBot: true }, data: { active: true } });
     return;
   }
+  // v5 Phase 3：先让 Bot 退出所有普通群（删除 OrcaGroupBotMember 行，恢复账号不会自动回群；此时授权仍在，群里的被授权人也收到刷新）
+  await cascadeOwnerDeactivatedGroups(client, { botIds, actorId: input.actorId });
   const revoked = await runSqliteImmediateTx(client, async (tx) => {
     const grants = await tx.orcaBotGrant.findMany({ where: { botId: { in: botIds } }, select: { botId: true, granteeUserId: true } });
     await tx.orcaBotGrant.deleteMany({ where: { botId: { in: botIds } } });

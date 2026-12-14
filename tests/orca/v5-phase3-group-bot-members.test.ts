@@ -147,7 +147,8 @@ describe("#14 失权与插件关闭后立即隐藏", () => {
     const tmp = await createUser("临时被授权人");
     await grantAs(owner, node.bots.docs.id, tmp, "USE");
     const groupId = await newGroup("失权群", [owner, tmp]);
-    await addBot(tmp, groupId, node.bots.docs.virtualUserId);
+    // 由所有者拉入：被授权人自己拉入的 Bot 会随其授权收回一起退群（见 v5-phase3-group-bot-cascade.test.ts）
+    await addBot(owner, groupId, node.bots.docs.virtualUserId);
     assert.ok((await memberIds(tmp, groupId)).includes(node.bots.docs.virtualUserId));
     const revoked = await deleteGrant(owner, node.bots.docs.id, tmp.id);
     assert.equal(revoked.status, 200, revoked.text);

@@ -24,6 +24,7 @@ import {
   withoutOrcaMembers,
 } from "@/lib/orca/group-branch";
 import { recordOrcaDeniedAudit } from "@/lib/orca/guard";
+import { cascadeIntroducerLeftGroup } from "@/lib/orca/group-bot-cascade";
 import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
 
@@ -531,6 +532,8 @@ export async function removeGroupMember(client: DbClient, conversationId: string
   await client.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId: targetId } } });
   await systemMessage(client, conversationId, `${a.name} 将 ${t.name} 移出群聊`, { readBy: actorId });
   queueEvent([targetId], { type: "conversation.removed", conversationId });
+  // v5 Phase 3：被移出的人拉进群的私有 Bot 一起退出（只通知群里能看到该 Bot 的人）
+  await cascadeIntroducerLeftGroup(client, { conversationId, userId: targetId, actorId });
 }
 
 export async function leaveGroup(client: DbClient, conversationId: string, userId: string) {
@@ -550,6 +553,8 @@ export async function leaveGroup(client: DbClient, conversationId: string, userI
   }
   await systemMessage(client, conversationId, `${user.name} 退出了群聊`, { readBy: userId });
   queueEvent(await conversationUserIds(client, conversationId), { type: "conversation.updated", conversationId });
+  // v5 Phase 3：退群的人拉进群的私有 Bot 一起退出（只通知群里能看到该 Bot 的人）
+  await cascadeIntroducerLeftGroup(client, { conversationId, userId, actorId: userId });
 }
 
 export async function transferGroupOwner(client: DbClient, conversationId: string, actorId: string, targetId: string) {
