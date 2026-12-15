@@ -34,11 +34,7 @@
     "**/*.tsx",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    "**/*.mts",
-    ".next-integ/types/**/*.ts",
-    ".next-integ/dev/types/**/*.ts",
-    ".next-s4/types/**/*.ts",
-    ".next-s4/dev/types/**/*.ts"
+    "**/*.mts"
   ],
   "exclude": ["node_modules", "desktop", "mobile"]
 }

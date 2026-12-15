@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Run node/pnpm/prisma from Windows PowerShell 7 (`pwsh`), not WSL: `better-sqlite3` is a native module.
 - `pnpm dev` starts three processes: web :3000, collab (Hocuspocus) :1234, realtime (ws) :1235. Verify with `pnpm typecheck` and `pnpm lint`.
 - Prisma 7 refuses destructive commands (`db:reset` / `--force-reset`) when an AI agent runs them; the user has to run those. Schema changes are additive via `pnpm db:push`; `pnpm db:seed:im` is idempotent (IM demo data + bot-card backfill + fixups).
-- For E2E, use an isolated instance (`DATABASE_URL=file:./prisma/p1test.db`, `NEXT_DIST_DIR=.next-p1`, `SESSION_COOKIE_NAME=oa_session_p1`, separate ports). Afterwards run `git checkout -- tsconfig.json`, because typegen adds `.next-p1` includes to it.
+- For E2E, use an isolated instance (`DATABASE_URL=file:./prisma/p1test.db`, `NEXT_DIST_DIR=.next-p1`, `SESSION_COOKIE_NAME=oa_session_p1`, separate ports).
 - IM architecture and the Postgres / multi-instance notes are in `docs/DEVELOPMENT.md`.
 - AI Unified Action Gateway: action catalog in `src/lib/ai/actions/catalog.ts` (shared by client and server; risk levels and `legacyAliases`). Zod schemas and prepare/execute live in `src/lib/ai/actions/domains/*`; the gateway (L1 direct execution + undo, L2 confirm, L3 strong confirm) is in `gateway.ts`. Business rules sit in the `next/*`-free services (`src/lib/{pms,crm,docs,inbox}/service.ts`, `src/lib/oa/calendar-service.ts`), which both the page `actions.ts` and the AI call. Tests are `tests/ai/action-gateway-*.test.ts` (shared fixture `tests/ai/gateway-fixture.ts`). Collab tests can start a real Hocuspocus on a random port via `createCollabServer({ port: 0 })` from `server/collab-server.ts`.
 - On the macOS workspace, node/pnpm run natively in bash/zsh (no PowerShell needed).
@@ -100,3 +100,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 |---|---|
 | Exemptions use `-- <reason>; expires YYYY-MM-DD; approved-by: <human>` | `oa/exemption-format` |
 | Read OrcaWorktree/OrcaHostSetup/OrcaAutomation with removedAt in where | `oa/orca-live-rows` + `eslint-suppressions.json` ratchet |
+| Isolated Next instances don't touch tsconfig.json | `next.config.ts` `typescript.tsconfigPath` |
