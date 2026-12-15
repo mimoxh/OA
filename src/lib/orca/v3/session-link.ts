@@ -221,29 +221,6 @@ export function canProjectSessionSnapshot(
   return ownsNode;
 }
 
-/** 命中行但任一副本不可见的原始 orcaSessionId 集合；保留 raw-id 口径供既有行级调用使用。 */
-export async function loadHiddenSessionOrcaIds(
-  client: DbClient,
-  orcaSessionIds: readonly (string | null | undefined)[],
-  canSee: (row: SessionProjectionRow) => boolean,
-): Promise<Set<string>> {
-  const orcaIds = [...new Set(orcaSessionIds.filter((x): x is string => !!x))];
-  if (!orcaIds.length) return new Set();
-  const rows = await client.orcaSession.findMany({
-    where: { orcaSessionId: { in: orcaIds } },
-    select: { orcaSessionId: true, hostId: true, botId: true, sharedProjectId: true },
-  });
-  const hidden = new Set<string>();
-  const byId = new Map<string, SessionProjectionRow[]>();
-  for (const row of rows) {
-    const list = byId.get(row.orcaSessionId);
-    if (list) list.push(row);
-    else byId.set(row.orcaSessionId, [row]);
-  }
-  for (const [orcaId, copies] of byId) if (copies.some((row) => !canSee(row))) hidden.add(orcaId);
-  return hidden;
-}
-
 type WorkerSessionSource = {
   dispatchId: string;
   orcaSessionId: string | null;

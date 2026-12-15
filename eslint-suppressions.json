@@ -44,11 +44,6 @@
       "count": 3
     }
   },
-  "src/lib/orca/v3/session-link.ts": {
-    "oa/orca-session-source": {
-      "count": 1
-    }
-  },
   "src/lib/orca/v3/sessions-view.ts": {
     "oa/orca-live-rows": {
       "count": 1

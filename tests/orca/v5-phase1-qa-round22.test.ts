@@ -18,7 +18,7 @@ import {
 import { claimOrcaCommands, encryptWakeWebhookUrl } from "@/lib/orca/commands";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
 import { ORCA_BOT_ROLE_KEY } from "@/lib/orca/virtual-user";
-import { loadHiddenSessionOrcaIds, loadVisibleSessionRowIds } from "@/lib/orca/v3/session-link";
+import { loadVisibleSessionRowIds } from "@/lib/orca/v3/session-link";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { filterVisibleWorkers, resolveV3Access } from "@/lib/orca/v3/access";
 import { loadLogicalProjectTasks } from "@/lib/orca/v3/project-tasks";
@@ -397,14 +397,10 @@ describe("R22-1 私有无 Bot 会话在任务执行、总览与逻辑项目任�
     assert.ok(await db.orcaTaskLink.findUnique({ where: { id: hiddenLink.id } }), "隐藏只影响投影，关联行本身仍在数据库中");
   });
 
-  it("d. helper 层：loadHiddenSessionOrcaIds 覆盖无 Bot 会话，loadVisibleSessionRowIds 只在可见后返回行 id", async () => {
+  it("d. helper 层：loadVisibleSessionRowIds 只在可见后返回无 Bot 会话的行 id", async () => {
     const sfx = Math.random().toString(36).slice(2, 9);
     const foreign = await foreignBotlessSession(`r22-helper-foreign-${sfx}`);
     const own = await ownBotlessSession(`r22-helper-own-${sfx}`);
-    const canSee = (row: { hostId: string | null; sharedProjectId: string | null }) => row.hostId === ids.hostA || row.sharedProjectId === ids.project;
-    const hidden = await loadHiddenSessionOrcaIds(db, [foreign.orcaSessionId, own.orcaSessionId], canSee);
-    assert.equal(hidden.has(foreign.orcaSessionId), true);
-    assert.equal(hidden.has(own.orcaSessionId), false);
     const viewer = { userId: ids.owner, sharedProjectIds: new Set([ids.project]) };
     assert.equal((await loadVisibleSessionRowIds(db, [foreign.id, own.id], viewer)).has(foreign.id), false);
     assert.equal((await loadVisibleSessionRowIds(db, [foreign.id, own.id], viewer)).has(own.id), true);
