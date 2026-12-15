@@ -1,10 +1,18 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
+import oaPlugin from "./eslint-rules/index.mjs";
 
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    files: ["**/*.{ts,tsx,mjs,js}"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/exemption-format": "error",
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -15,6 +23,7 @@ const eslintConfig = defineConfig([
     "desktop/**",
     "mobile/**",
     "next-env.d.ts",
+    "src/generated/**",
     // 本地调试脚本与数据目录（均在 .gitignore 中）
     ".tmp/**",
     ".standalone-out/**",
