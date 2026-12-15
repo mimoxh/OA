@@ -354,8 +354,7 @@ export function OverviewView({
           <div className="py-2 text-[12.5px] text-ink-4">最近 24 小时暂无完成记录</div>
         ) : (
           <div className="divide-y divide-line rounded-[9px] border border-line">
-            {overview.recentDone.map((row, i) => {
-              const r = row as { kind: string; dispatchId?: string; uid?: string; botId?: string; title?: string | null; summary?: string | null; prUrl?: string | null; settledAt?: string | null; at?: string; botName?: string; number?: number | null };
+            {overview.recentDone.map((r, i) => {
               const href = r.botId && r.uid ? orcaBotChatHref(r.botId, { item: r.uid }) : "/orca?tab=overview";
               return (
                 <div key={`${r.kind}-${r.dispatchId ?? r.uid ?? i}`} className="oa-row-hover flex items-center gap-3 px-3.5 py-2.5">

@@ -8,9 +8,10 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { accessibleBotWhere, hasBotCapability, orcaBotAclSelect } from "./ownership";
+import { HIDDEN_VISIBLE_BOT_NAME } from "./visible-bot-shared";
 
 /** 无权查看的 Orca 虚拟负责人对外统一显示名 */
-export const HIDDEN_ORCA_BOT_NAME = "Orca Bot";
+export const HIDDEN_ORCA_BOT_NAME = HIDDEN_VISIBLE_BOT_NAME;
 
 /**
  * userName：Bot 虚拟用户在 User 表里的显示名（如「Orca · 岚」），任务动态 / 通知里出现的是它而不是 Bot 原名；

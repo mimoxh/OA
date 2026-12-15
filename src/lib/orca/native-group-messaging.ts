@@ -18,13 +18,14 @@ import { extractLinks } from "@/lib/im/content";
 import { hasRealtimeBuffer, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
 import { isOrcaPluginEnabled, reloadFreshUserForTx, type OrcaActor } from "./guard";
-import { canAccessOrcaNativeGroup } from "./ownership";
+import { canAccessOrcaNativeGroup, orcaBotAclSelect, visibleBotIdsOf } from "./ownership";
 import { sanitizeOrcaText } from "./redact";
 import { normalizeDecision } from "./v3/decision";
 import { buildTaskBriefContext } from "./v3/task-links";
 import { resolveTaskMentions } from "./v3/task-mentions";
 import { runSqliteImmediateTx } from "./v3/tx";
 import { orcaBotChatHref } from "./v3/ui-shared";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "./visible-bot-shared";
 
 /** 每个群会话每轮最多回写的助手消息条数（防止首轮同步把长历史整段灌进群聊） */
 const MIRROR_ENTRIES_PER_SESSION = 30;
@@ -183,7 +184,7 @@ export function clearNativeGroupBotStatus(payload: Record<string, unknown>): voi
 }
 
 /** 待拍板事项 → IM 通用卡片（原生群聊与 #15 普通群私密支线共用） */
-export function orcaDecisionCard(item: { uid: string; number: number | null; title: string; questionJson: string | null }, botId: string, botName: string): { card: Card; text: string } | null {
+export function orcaDecisionCard(item: { uid: string; number: number | null; title: string; questionJson: string | null }, botId: VisibleBotId, botName: VisibleBotName): { card: Card; text: string } | null {
   const decision = normalizeDecision(item.questionJson);
   const lines: string[] = [];
   if (decision?.context) lines.push(decision.context);
@@ -243,7 +244,7 @@ async function mirrorOneGroup(tx: DbClient, groupId: string): Promise<number> {
           botId: true,
           createdAt: true,
           session: { select: { id: true, orcaSessionId: true } },
-          bot: { select: { id: true, name: true, ownerUserId: true, host: { select: { node: { select: { createdById: true } } } }, virtualUser: { select: { userId: true } } } },
+          bot: { select: { id: true, name: true, ...orcaBotAclSelect([]), virtualUser: { select: { userId: true } } } },
         },
       },
     },
@@ -286,8 +287,12 @@ async function mirrorOneGroup(tx: DbClient, groupId: string): Promise<number> {
       select: { uid: true, number: true, title: true, questionJson: true, version: true },
       take: 20,
     });
+    // 原生群聊只有群主能看：卡片里的 Bot 身份按群主的可见性给
+    const visible = visibleBotIdsOf([m.bot], group.ownerUserId);
+    const botId = visibleBotId(visible, m.bot.id);
+    const botName = visibleBotName(visible, m.bot.id, m.bot.name);
     for (const item of items) {
-      const built = orcaDecisionCard(item, m.botId, m.bot.name);
+      const built = botId && botName ? orcaDecisionCard(item, botId, botName) : null;
       if (!built) continue;
       const res = await appendMessage(tx, {
         conversationId: group.conversationId,

@@ -11,6 +11,7 @@ import { redactOptional, redactSecrets } from "./redact";
 import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepoWebUrl, type ParsedGitRemote } from "./remotes";
 import { normalizeDecision, type DecisionSet } from "./v3/decision";
 import { isSafeBotCatalogLabel, isSafeBotModelAgent, isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "./visible-bot-shared";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -160,8 +161,8 @@ export type TaskOrcaEventDTO = {
   payload: Record<string, unknown> | null;
   actorUserId: string | null;
   actorUserName: string | null;
-  actorBotId: string | null;
-  actorBotName: string | null;
+  actorBotId: VisibleBotId | null;
+  actorBotName: VisibleBotName | null;
   relatedSessionId: string | null;
   createdAt: string;
 };
@@ -173,7 +174,7 @@ export type TaskOrcaPlanRevisionDTO = {
   planMarkdown: string | null;
   questions: OrcaPlanQuestion[];
   createdAt: string;
-  actorBotName: string | null;
+  actorBotName: VisibleBotName | null;
   relatedSessionId: string | null;
 };
 
@@ -193,7 +194,7 @@ export type TaskOrcaRunDTO = {
   };
   pushRemoteName?: string | null;
   botLed?: {
-    bot: { id: string; name: string };
+    bot: { id: VisibleBotId; name: VisibleBotName };
     item: {
       uid: string;
       number: number | null;
@@ -211,7 +212,7 @@ export type TaskOrcaRunDTO = {
   taskId: string;
   projectId: string;
   targetRepoId: string;
-  assignedBotId: string;
+  assignedBotId: VisibleBotId;
   baseBranch: string;
   workBranch: string | null;
   executionMode: OrcaExecutionMode;
@@ -249,8 +250,8 @@ export type TaskOrcaRunDTO = {
     webUrl: string | null;
   };
   assignedBot: {
-    id: string;
-    name: string;
+    id: VisibleBotId;
+    name: VisibleBotName;
     roleTag: BotRoleTag;
     specialty: string | null;
     virtualUserId: string | null;
@@ -279,8 +280,8 @@ export type ProjectOrcaDispatchRepoOption = {
 };
 
 export type ProjectOrcaDispatchBotOption = {
-  id: string;
-  name: string;
+  id: VisibleBotId;
+  name: VisibleBotName;
   roleTag: BotRoleTag;
   specialty: string | null;
   isPrimary: boolean;
@@ -299,7 +300,7 @@ export type ProjectOrcaDispatchOptionsDTO = {
   hostOptions?: import("@/lib/orca/v3/dispatch-host").DispatchHostOptionDTO[];
   /** 绑定策略默认闭环模式与协调者主责 Bot（供派单配置条默认值） */
   defaultWorkMode?: "WORKER_DIRECT" | "BOT_LED";
-  leadBotId?: string | null;
+  leadBotId?: VisibleBotId | null;
 };
 
 export type OrcaBoundProjectQuickOption = {
@@ -307,7 +308,7 @@ export type OrcaBoundProjectQuickOption = {
   code: string;
   name: string;
   repos: { id: string; displayName: string; targetBranch: string; isPrimary: boolean }[];
-  bots: { id: string; name: string; roleTag: BotRoleTag; isPrimary: boolean }[];
+  bots: { id: VisibleBotId; name: VisibleBotName; roleTag: BotRoleTag; isPrimary: boolean }[];
 };
 
 export type OrcaRemote = ParsedGitRemote;
@@ -463,7 +464,7 @@ export type AdminRepoDTO = SafeRepoDTO & {
 
 /** 项目成员可见的安全专职 Bot DTO（绝不含 activeItems 与私聊计数） */
 export type SafeBotDTO = {
-  id: string;
+  id: VisibleBotId;
   /** 仅管理端 DTO 保留；成员投影必须省略。 */
   botKey?: string;
   hostId: string;
@@ -471,7 +472,7 @@ export type SafeBotDTO = {
   hostOnline: boolean;
   /** 仅管理端 DTO 保留；成员投影必须省略。 */
   orcaBotId?: string;
-  name: string;
+  name: VisibleBotName;
   agent: string | null;
   specialty: string | null;
   paused: boolean;
@@ -499,8 +500,8 @@ export type SessionSummaryDTO = {
   /** 会话所在节点 / 主机只对该节点的接入人给出；其余查看者（项目成员、Bot 被授权人、非所有者超管）为 null */
   hostId: string | null;
   hostName: string | null;
-  botId: string | null;
-  botName: string | null;
+  botId: VisibleBotId | null;
+  botName: VisibleBotName | null;
   repoId: string | null;
   repoName: string | null;
   worktreeName: string | null;
@@ -570,7 +571,7 @@ export type ProjectBindingItemDTO = {
   enableQaReview: boolean;
   triggerStatus: string | null;
   defaultExecutionMode: OrcaExecutionMode;
-  autoPostMergeBotId: string | null;
+  autoPostMergeBotId: VisibleBotId | null;
   syncDualRemotes: boolean;
   hasWakeWebhook?: boolean;
   wakeWebhookMasked?: string | null;
@@ -591,7 +592,7 @@ export type ProjectOrcaLogicalProjectDTO = {
   remote: { primary: { provider: string; label: string } | null; mirrors: { provider: string; label: string }[]; fork: { forkOf: string; pushTo: string } | null; summary: string };
   checkouts: { setupId: string; instanceName: string; instanceOnline: boolean; ready: boolean; notReadyReason: string | null; currentBranch: string | null; headShort: string | null; compare: { relation: string; count: number | null } | null; dirtyCount: number; unpushedCount: number; localPath?: string | null; remotes?: { name: string }[] }[];
   worktrees: { workspaceKey: string; name: string; branch: string | null; headShort: string | null; isMain: boolean; parentWorkspaceKey: string | null; status: string; localOnly: boolean; lastActivityAt?: string | null; agents: { agent: string | null; state: string | null; tool: string | null; lastSaid: string | null }[] }[];
-  policy: { bindingId: string; defaultHostSetupId: string | null; hostPolicy: string | null; pushRemoteName: string | null; targetBranch: string | null; defaultWorkMode: string | null; leadBotId: string | null; enableQaReview: boolean; qaAgent: string | null; qaModel: string | null; autoPostMergeBotId: string | null } | null;
+  policy: { bindingId: string; defaultHostSetupId: string | null; hostPolicy: string | null; pushRemoteName: string | null; targetBranch: string | null; defaultWorkMode: string | null; leadBotId: VisibleBotId | null; enableQaReview: boolean; qaAgent: string | null; qaModel: string | null; autoPostMergeBotId: VisibleBotId | null } | null;
 };
 
 export type ProjectOrcaSummaryDTO = {
@@ -605,7 +606,7 @@ export type ProjectOrcaSummaryDTO = {
   bindings: ProjectBindingItemDTO[];
   bots: ProjectBotItemDTO[];
   sharedSessions: SessionSummaryDTO[];
-  availableBots?: { id: string; name: string; hostName: string; roleTag: BotRoleTag; specialty: string | null; agent: string | null }[];
+  availableBots?: { id: VisibleBotId; name: VisibleBotName; hostName: string; roleTag: BotRoleTag; specialty: string | null; agent: string | null }[];
   /** 仅当 canManage && isAdmin：可绑定的 v3 逻辑项目清单（无路径） */
   availableLogicalProjects?: { id: string; displayName: string; remoteSummary: string | null; setups: { id: string; instanceName: string; ready: boolean }[] }[];
 };
@@ -618,7 +619,7 @@ export type MemberBoundProjectCardDTO = {
   color: string;
   status: string;
   repos: { id: string; displayName: string; hostName: string; hostOnline: boolean; currentBranch: string | null; hostLabel: string | null; isPrimary: boolean }[];
-  bots: { id: string; name: string; roleTag: BotRoleTag; isPrimary: boolean; specialty: string | null }[];
+  bots: { id: VisibleBotId; name: VisibleBotName; roleTag: BotRoleTag; isPrimary: boolean; specialty: string | null }[];
   sharedSessionCount: number;
   lastSyncedAt: string | null;
   /** v3 逻辑项目视角摘要（零路径）：每条绑定一个逻辑项目 */
@@ -998,14 +999,14 @@ type RawBotRecord = {
   host: { name: string; online: boolean };
 };
 
-/** 面向普通项目成员投影专职 Bot：严格不包含 activeItemsJson 与 chatCount */
-export function projectBotForMember(b: RawBotRecord): SafeBotDTO {
+/** 面向普通项目成员投影专职 Bot：严格不包含 activeItemsJson 与 chatCount；调用方先按 viewer 可见集合过滤，visible 即该集合 */
+export function projectBotForMember(b: RawBotRecord, visible: { botIds: VisibleBotIds } | VisibleBotIds): SafeBotDTO {
   return {
-    id: b.id,
+    id: visibleBotId(visible, b.id)!,
     hostId: b.hostId,
     hostName: b.host.name,
     hostOnline: b.host.online,
-    name: b.name,
+    name: visibleBotName(visible, b.id, b.name)!,
     agent: b.agent,
     specialty: b.specialty,
     paused: b.paused,

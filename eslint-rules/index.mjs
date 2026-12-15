@@ -184,10 +184,12 @@ function isGeneratedFile(filename) {
   return /(?:^|\/)src\/generated\//.test(filename.replaceAll("\\", "/"));
 }
 
-const BRAND_PRODUCERS = new Map([
-  ["OrcaWriteTx", "runSqliteImmediateTx"],
-  ["VisibleBotId", "visibleBotId"],
-  ["VisibleBotName", "visibleBotName"],
+/** brand type → how to get one, and the only files allowed to assert it. */
+const BRANDS = new Map([
+  ["OrcaWriteTx", { producer: "runSqliteImmediateTx", files: ["src/lib/orca/v3/tx.ts"] }],
+  ["VisibleBotIds", { producer: "resolveOrcaScope / loadVisibleBotIds / visibleBotIdsOf / assertOrcaBotCapability", files: ["src/lib/orca/ownership.ts"] }],
+  ["VisibleBotId", { producer: "visibleBotId(scope, botId)", files: ["src/lib/orca/visible-bot-shared.ts"] }],
+  ["VisibleBotName", { producer: "visibleBotName(scope, botId, name)", files: ["src/lib/orca/visible-bot-shared.ts"] }],
 ]);
 
 function typeReferenceName(node) {
@@ -216,14 +218,8 @@ function collectTypeNames(node, out, seen = new Set()) {
   }
 }
 
-function isBrandProducerOrTestFile(filename) {
-  const normalized = filename.replaceAll("\\", "/");
-  if (/(?:^|\/)tests\//.test(normalized)) return true;
-  return [
-    "src/lib/orca/v3/tx.ts",
-    "src/lib/orca/visible-bot-shared.ts",
-    "src/lib/orca/ownership.ts",
-  ].some((path) => normalized.endsWith(path));
+function isTestFile(filename) {
+  return /(?:^|\/)tests\//.test(filename.replaceAll("\\", "/"));
 }
 
 const noBrandCastRule = {
@@ -234,24 +230,106 @@ const noBrandCastRule = {
     },
     messages: {
       noBrandCast:
-        "Don't cast to {{type}}; get it from {{producer}} (runSqliteImmediateTx / visibleBotId / visibleBotName). Rule table: AGENTS.md.",
+        "Don't cast to {{type}}; get it from {{producer}}. Only {{files}} may assert it. Rule table: AGENTS.md.",
     },
     schema: [],
   },
   create(context) {
-    if (isBrandProducerOrTestFile(context.filename)) return {};
+    if (isTestFile(context.filename)) return {};
+    const filename = context.filename.replaceAll("\\", "/");
     function check(node) {
       const names = new Set();
       collectTypeNames(node.typeAnnotation, names);
-      for (const [type, producer] of BRAND_PRODUCERS) {
-        if (!names.has(type)) continue;
-        context.report({ node, messageId: "noBrandCast", data: { type, producer } });
+      for (const [type, { producer, files }] of BRANDS) {
+        if (!names.has(type) || files.some((path) => filename.endsWith(path))) continue;
+        context.report({ node, messageId: "noBrandCast", data: { type, producer, files: files.join(", ") } });
         return;
       }
     }
     return {
       TSAsExpression: check,
       TSTypeAssertion: check,
+    };
+  },
+};
+
+const BOT_FIELD_PATTERN = /^(?:bot|[a-z]\w*Bot)(Id|Name)$/;
+const BOT_OBJECT_PATTERN = /^(?:bots?|[a-z]\w*Bots?)$/;
+/** Orca's own bot id (not the OA row id); member projections drop it through stripMemberSensitive. */
+const RAW_ORCA_BOT_ID = "orcaBotId";
+
+/** The `string` keyword inside `string`, `string | null` or `(string | null)[]`. */
+function plainStringNode(node) {
+  if (!node) return null;
+  if (node.type === "TSStringKeyword") return node;
+  if (node.type === "TSUnionType") return node.types.map(plainStringNode).find(Boolean) ?? null;
+  if (node.type === "TSArrayType") return plainStringNode(node.elementType);
+  return null;
+}
+
+function typeLiterals(node) {
+  if (!node) return [];
+  if (node.type === "TSTypeLiteral") return [node];
+  if (node.type === "TSArrayType") return typeLiterals(node.elementType);
+  if (node.type === "TSUnionType" || node.type === "TSIntersectionType") return node.types.flatMap(typeLiterals);
+  return [];
+}
+
+function enclosingTypeName(node) {
+  for (let current = node.parent; current; current = current.parent) {
+    if (current.type === "TSTypeAliasDeclaration" || current.type === "TSInterfaceDeclaration") return current.id.name;
+  }
+  return null;
+}
+
+const visibleBotFieldsRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require VisibleBotId / VisibleBotName for Orca bot identity fields in viewer DTO types",
+    },
+    messages: {
+      plainBotField:
+        "{{dto}}.{{field}} goes to a viewer who may not be allowed to know this bot: type it {{brand}} (src/lib/orca/visible-bot-shared.ts) and fill it with {{producer}}. Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    function report(node, dto, field, kind) {
+      context.report({
+        node,
+        messageId: "plainBotField",
+        data: {
+          dto,
+          field,
+          brand: kind === "Id" ? "VisibleBotId" : "VisibleBotName",
+          producer: kind === "Id" ? "visibleBotId(scope, botId)" : "visibleBotName(scope, botId, name)",
+        },
+      });
+    }
+    return {
+      TSPropertySignature(node) {
+        const field = keyName(node.key);
+        if (!field || field === RAW_ORCA_BOT_ID) return;
+        const dto = enclosingTypeName(node);
+        if (!dto?.endsWith("DTO")) return;
+        const type = node.typeAnnotation?.typeAnnotation;
+        const kind = BOT_FIELD_PATTERN.exec(field)?.[1];
+        if (kind) {
+          const plain = plainStringNode(type);
+          if (plain) report(plain, dto, field, kind);
+          return;
+        }
+        if (!BOT_OBJECT_PATTERN.test(field)) return;
+        for (const literal of typeLiterals(type)) {
+          for (const member of literal.members) {
+            const name = member.type === "TSPropertySignature" ? keyName(member.key) : null;
+            if (name !== "id" && name !== "name") continue;
+            const plain = plainStringNode(member.typeAnnotation?.typeAnnotation);
+            if (plain) report(plain, dto, `${field}.${name}`, name === "id" ? "Id" : "Name");
+          }
+        }
+      },
     };
   },
 };
@@ -295,6 +373,7 @@ const oaPlugin = {
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,
     "orca-live-rows": orcaLiveRowsRule,
+    "visible-bot-fields": visibleBotFieldsRule,
   },
 };
 

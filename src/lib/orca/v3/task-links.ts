@@ -7,6 +7,7 @@
  * - 读取时并入 TaskOrcaRun 的虚拟关联，并经由 session.orcaSessionId === item.chatOrcaId 推导事项状态；
  * - 成员查看任务关联时，若会话未共享到其可见项目，绝不泄露 sessionId / 会话标题 / /orca 管理端链接。
  */
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import type { DbClient } from "@/lib/db";
 import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { canSeePrivateSession, ownsSessionRow } from "@/lib/orca/ownership";
@@ -37,8 +38,8 @@ export type OrcaTaskLinkSource = "composer" | "task_drawer" | "project_view" | "
 export type TaskOrcaLinkDTO = {
   id: string;
   source: OrcaTaskLinkSource;
-  botId: string | null;
-  botName: string | null;
+  botId: VisibleBotId | null;
+  botName: VisibleBotName | null;
   sessionId: string | null;
   sessionTitle: string | null;
   sessionState: string | null;
@@ -506,11 +507,12 @@ export async function listOrcaLinksForTask(
     if (!s) return { sessionId: null, sessionTitle: null, sessionState: null, sessionHref: null, sessionShared: false };
     const sharedVisible = !!(s.sharedProjectId && canSeeOaProject(access, s.sharedProjectId));
     if (canSeePrivateSession(access.scope, s)) {
+      const botId = visibleBotId(access.scope, s.botId);
       return {
         sessionId: s.id,
         sessionTitle: await ownSessionTitle(s),
         sessionState: s.state,
-        sessionHref: s.botId && canUseBot(access, s.botId) ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+        sessionHref: botId ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
         sessionShared: !!s.sharedProjectId,
       };
     }
@@ -543,8 +545,8 @@ export async function listOrcaLinksForTask(
     out.push({
       id: l.id,
       source: l.source as OrcaTaskLinkSource,
-      botId: canUseBot(access, l.botId) ? l.botId : null,
-      botName: canUseBot(access, l.botId) && l.bot ? cleanRequired(l.bot.name) : null,
+      botId: visibleBotId(access.scope, l.botId),
+      botName: visibleBotName(access.scope, l.botId, l.bot ? cleanRequired(l.bot.name) : null),
       ...sv,
       item: mapItem(resolvedItem),
       createdAt: l.createdAt.toISOString(),
@@ -574,8 +576,8 @@ export async function listOrcaLinksForTask(
         out.push({
           id: `run:${run.id}`,
           source: "run",
-          botId: canUseBot(access, run.assignedBotId) ? run.assignedBotId : null,
-          botName: canUseBot(access, run.assignedBotId) ? cleanRequired(run.assignedBot.name) : null,
+          botId: visibleBotId(access.scope, run.assignedBotId),
+          botName: visibleBotName(access.scope, run.assignedBotId, cleanRequired(run.assignedBot.name)),
           ...sv,
           item: mapItem(runItem),
           createdAt: run.createdAt.toISOString(),

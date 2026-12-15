@@ -22,6 +22,13 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["src/lib/orca/**/*.ts", "src/lib/im/**/*.ts", "src/lib/pms/**/*.ts"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/visible-bot-fields": "error",
+    },
+  },
+  {
     files: ["tests/**/*.{ts,tsx,mjs,js}"],
     ignores: ["tests/orca/platform.ts", "tests/setup-tz.mjs"],
     rules: {

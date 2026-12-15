@@ -26,7 +26,7 @@ export function CockpitDispatchForm({
   const { run: execAction, pending } = useAction();
   const primaryBot = dispatchOptions.bots.find((b) => b.isPrimary) ?? dispatchOptions.bots[0];
   const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [pickedBotId, setDBotId] = useState(primaryBot?.id ?? "");
+  const [pickedBotId, setDBotId] = useState<string>(primaryBot?.id ?? "");
   // 选中的 Bot 被撤权（不在候选里）时同步切到剩余可用 Bot，绝不带着已撤权 Bot 提交，也不让 <select> 与状态失步
   const dBotId = resolveDispatchBotId(dispatchOptions, pickedBotId);
   const [draftConfig, setConfig] = useState(() => defaultOrcaDraftConfig(dispatchOptions));

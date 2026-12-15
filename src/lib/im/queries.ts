@@ -7,7 +7,8 @@ import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessageKind, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaNativeGroup, orcaBotCapabilityWhere, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, NO_VISIBLE_BOTS, orcaBotCapabilityWhere, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import { visibleBotId, type VisibleBotId, type VisibleBotIds } from "@/lib/orca/visible-bot-shared";
 import {
   branchAnchorWhere,
   branchesByCompanion,
@@ -308,16 +309,13 @@ export async function listConversations(userId: string, client: DbClient = db): 
   // Orca Bot 单聊：批量化可见性门控（插件关闭或未授权者一律不可见）与 DTO 装配
   const directPeerIds = rows.filter((m) => m.conversation.type === "DIRECT").map((m) => m.conversation.members[0]?.userId).filter((x): x is string => !!x);
   const orcaPeerMap = await resolveOrcaVirtualPeers(client, [...new Set(directPeerIds)]);
-  let orcaAllowed = new Set<string>();
+  let orcaAllowed: VisibleBotIds = NO_VISIBLE_BOTS;
   let orcaMeta = new Map<string, import("@/lib/orca/im-dm").OrcaDmBotMeta>();
   let orcaPreviews = new Map<string, { preview: string | null; lastMessageAt: Date | null }>();
   if (orcaPeerMap.size) {
     const botIds = [...new Set(orcaPeerMap.values())];
-    [orcaAllowed, orcaMeta, orcaPreviews] = await Promise.all([
-      accessibleOrcaBotIds(client, userId, botIds),
-      loadOrcaDmBotMeta(client, botIds),
-      loadOrcaDmPreviews(client, botIds),
-    ]);
+    orcaAllowed = await accessibleOrcaBotIds(client, userId, botIds);
+    [orcaMeta, orcaPreviews] = await Promise.all([loadOrcaDmBotMeta(client, orcaAllowed, botIds), loadOrcaDmPreviews(client, [...orcaAllowed])]);
   }
   const visibleRows = rows.filter((m) => {
     const nativeGroup = m.conversation.orcaNativeGroup;
@@ -385,7 +383,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
 }
 
 /** 群成员：私有 Orca Bot 成员（只对能 view 它的人出现）带 orcaBot */
-export type GroupMemberDTO = UserLite & { role: string; lastReadSeq: number; orcaBot?: { botId: string; canRemove: boolean } };
+export type GroupMemberDTO = UserLite & { role: string; lastReadSeq: number; orcaBot?: { botId: VisibleBotId; canRemove: boolean } };
 
 export async function getConversation(
   userId: string,
@@ -426,7 +424,7 @@ export async function getConversation(
     const orcaRows = await resolveOrcaVirtualPeers(client, [peerMember.userId]);
     const orcaBotId = orcaRows.get(peerMember.userId);
     if (orcaBotId) {
-      const [metaMap, pvMap] = await Promise.all([loadOrcaDmBotMeta(client, [orcaBotId]), loadOrcaDmPreviews(client, [orcaBotId])]);
+      const [metaMap, pvMap] = await Promise.all([loadOrcaDmBotMeta(client, viewerBots, [orcaBotId]), loadOrcaDmPreviews(client, [orcaBotId])]);
       const meta = metaMap.get(orcaBotId);
       const pv = pvMap.get(orcaBotId);
       if (meta) {
@@ -451,7 +449,7 @@ export async function getConversation(
     members = conv.members
       .filter((m) => !isHiddenOrcaMember(m.userId, orcaMembers, visibleBots))
       .map((m) => {
-        const botId = orcaMembers?.get(m.userId);
+        const botId = visibleBotId(visibleBots, orcaMembers?.get(m.userId));
         return {
           id: m.user!.id,
           name: m.user!.name,
@@ -473,7 +471,7 @@ function mergeRows(a: MessageRow[], b: MessageRow[], dir: "asc" | "desc"): Messa
 }
 
 /** viewer 在该会话里能看到的支线伴生会话 id（非群聊 / 看不到任何支线时为空） */
-async function visibleCompanionIds(client: DbClient, userId: string, conversationId: string, viewerBots: ReadonlySet<string>): Promise<string[]> {
+async function visibleCompanionIds(client: DbClient, userId: string, conversationId: string, viewerBots: VisibleBotIds): Promise<string[]> {
   return (await visibleBranchesOf(client, userId, [conversationId], viewerBots)).map((b) => b.branchConversationId);
 }
 

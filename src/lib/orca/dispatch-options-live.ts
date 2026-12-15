@@ -17,7 +17,7 @@ export function removeRevokedBotFromDispatchOptions(
 
 /** 已选中的 Bot 不在当前候选里（被撤权 / 被卸载）时清空选中态 */
 export function keepSelectableBotId<T extends string | null>(options: ProjectOrcaDispatchOptionsDTO | null, selected: T, empty: T): T {
-  return selected && options?.bots.some((b) => b.id === selected) ? selected : empty;
+  return selected && options?.bots.some((b) => (b.id as string) === selected) ? selected : empty;
 }
 
 /**

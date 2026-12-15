@@ -1,6 +1,7 @@
 // IM 数据传输类型：可在客户端组件中 import type（不得引入服务端依赖）
 
 import type { BotKind } from "@/lib/ai/shared";
+import type { VisibleBotId, VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type UserLite = { id: string; name: string; avatarColor: string };
 
@@ -76,8 +77,8 @@ export type ConversationDTO = {
   createdAt: string;
   /** Orca Bot 单聊：仅所有者/被授权人可见；预览取自最近会话动态而非 IM 消息 */
   orca?: {
-    botId: string;
-    botName: string;
+    botId: VisibleBotId;
+    botName: VisibleBotName;
     online: boolean;
     pendingDecisionCount: number;
     isOwner: boolean;

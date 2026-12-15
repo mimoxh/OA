@@ -8,11 +8,12 @@ import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { cleanText } from "@/lib/orca/v3/access";
-import { canAccessOrcaNativeGroup, hasOrcaBotCapability } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS } from "@/lib/orca/ownership";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type OrcaDmBotMeta = {
-  botId: string;
-  botName: string;
+  botId: VisibleBotId;
+  botName: VisibleBotName;
   online: boolean;
   pendingDecisionCount: number;
   ownerUserId: string | null;
@@ -32,21 +33,15 @@ export async function resolveOrcaVirtualPeers(client: DbClient, userIds: string[
  * 批量门控：viewer 对一组 Orca botId 的可用性（插件开启 + 所有者/被授权）。
  * 返回可访问的 botId 集合。插件关闭时为空集 —— 所有 Orca DM 对所有人不可见。
  */
-export async function accessibleOrcaBotIds(client: DbClient, viewerId: string, botIds: string[]): Promise<Set<string>> {
-  const ok = new Set<string>();
-  if (!botIds.length) return ok;
-  if (!(await isOrcaPluginEnabled(client))) return ok;
-  const uniq = [...new Set(botIds)];
-  const results = await Promise.all(uniq.map((id) => hasOrcaBotCapability(client, { id: viewerId }, id, "view")));
-  uniq.forEach((id, i) => {
-    if (results[i]) ok.add(id);
-  });
-  return ok;
+export async function accessibleOrcaBotIds(client: DbClient, viewerId: string, botIds: string[]): Promise<VisibleBotIds> {
+  if (!botIds.length || !(await isOrcaPluginEnabled(client))) return NO_VISIBLE_BOTS;
+  return loadVisibleBotIds(client, viewerId, botIds);
 }
 
-/** 批量装配 DM 所需的 bot 元数据（不含 preview，preview 装配见 loadOrcaDmPreviews） */
-export async function loadOrcaDmBotMeta(client: DbClient, botIds: string[]): Promise<Map<string, OrcaDmBotMeta>> {
+/** 批量装配 DM 所需的 bot 元数据（不含 preview，preview 装配见 loadOrcaDmPreviews）；requested 里 viewer 看不到的 Bot 不返回 */
+export async function loadOrcaDmBotMeta(client: DbClient, visible: VisibleBotIds, requested: readonly string[]): Promise<Map<string, OrcaDmBotMeta>> {
   const out = new Map<string, OrcaDmBotMeta>();
+  const botIds = requested.filter((id) => visible.has(id));
   if (!botIds.length) return out;
   const rows = await client.orcaBot.findMany({
     where: { id: { in: botIds } },
@@ -68,8 +63,8 @@ export async function loadOrcaDmBotMeta(client: DbClient, botIds: string[]): Pro
     if (!b.virtualUser) continue;
     const inst = b.instanceId ? instanceById.get(b.instanceId) : undefined;
     out.set(b.id, {
-      botId: b.id,
-      botName: b.name,
+      botId: visibleBotId(visible, b.id)!,
+      botName: visibleBotName(visible, b.id, b.name)!,
       online: inst ? isInstanceOnline(inst, inst.nodeId ? nodeById.get(inst.nodeId) : null, now) : false,
       pendingDecisionCount: needsByBot.get(b.id) ?? 0,
       ownerUserId: b.ownerUserId,

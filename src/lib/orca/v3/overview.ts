@@ -22,10 +22,11 @@ import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared
 import { parsePlanQuestionsJson, type BotItemReplyStateDTO } from "@/lib/orca/types";
 import { taskCode } from "@/lib/pms/task-project";
 import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr } from "@/lib/orca/ownership";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type OrcaAttentionBotItemDTO = {
-  botId: string | null;
-  botName: string | null;
+  botId: VisibleBotId | null;
+  botName: VisibleBotName | null;
   uid: string;
   number: number | null;
   version: number;
@@ -33,6 +34,21 @@ export type OrcaAttentionBotItemDTO = {
   replyState: BotItemReplyStateDTO | null;
   chatSessionId: string | null;
   questions: { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[];
+};
+
+/** 最近 24 小时完成：worker 与已关闭的 Bot 事项混排，各自独有的字段在另一类行上缺省 */
+export type OrcaRecentDoneDTO = {
+  kind: "worker" | "item";
+  title: string | null;
+  summary: string | null;
+  dispatchId?: string;
+  prUrl?: string | null;
+  settledAt?: string | null;
+  botId?: VisibleBotId | null;
+  botName?: VisibleBotName | null;
+  uid?: string;
+  number?: number | null;
+  at?: string;
 };
 
 export type OrcaAttentionOaTaskDTO = {
@@ -44,8 +60,8 @@ export type OrcaAttentionOaTaskDTO = {
   canDecide: boolean;
   version: number;
   botItem?: {
-    botId: string | null;
-    botName: string | null;
+    botId: VisibleBotId | null;
+    botName: VisibleBotName | null;
     uid: string;
     number: number | null;
     version: number;
@@ -393,8 +409,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
             ...(linkedItem
               ? {
                   botItem: {
-                    botId: canUseBot(access, linkedItem.botId) ? linkedItem.botId : null,
-                    botName: canUseBot(access, linkedItem.botId) ? cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name) : null,
+                    botId: visibleBotId(access.scope, linkedItem.botId),
+                    botName: visibleBotName(access.scope, linkedItem.botId, cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name)),
                     uid: linkedItem.uid,
                     number: linkedItem.number,
                     version: linkedItem.version,
@@ -407,8 +423,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
           ...(linkedItem && canUseBot(access, linkedItem.botId)
             ? {
                 botItem: {
-                  botId: linkedItem.botId,
-                  botName: cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name),
+                  botId: visibleBotId(access.scope, linkedItem.botId),
+                  botName: visibleBotName(access.scope, linkedItem.botId, cleanRequired(linkedItem.bot?.name ?? r.assignedBot.name)),
                   uid: linkedItem.uid,
                   number: linkedItem.number,
                   version: linkedItem.version,
@@ -473,7 +489,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
 
   // 2) 独立 Bot 事项待拍板（已与可见 OA 任务合并的跳过，避免重复）：事项内容只属于可用 Bot 的所有者 / 被授权人
   for (const it of needsItems) {
-    if (!canUseBot(access, it.botId)) continue;
+    const itemBotId = visibleBotId(access.scope, it.botId);
+    if (!itemBotId) continue;
     const key = `${it.botId}|${it.uid}`;
     if (mergedBotItemKeys.has(key)) continue;
     const chatSessionId = chatSessionByItem(it.bot, it.chatOrcaId);
@@ -481,8 +498,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
     const decision = normalizedByKey.get(key) ?? null;
     const replyState = replyStates.get(key) ?? null;
     const href = chatSessionId
-      ? orcaBotChatHref(it.botId, { session: chatSessionId, item: it.uid })
-      : orcaBotChatHref(it.botId, { item: it.uid });
+      ? orcaBotChatHref(itemBotId, { session: chatSessionId, item: it.uid })
+      : orcaBotChatHref(itemBotId, { item: it.uid });
 
     attention.push({
       id: `bot_item:${it.id}`,
@@ -493,8 +510,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       href,
       severity: "action",
       botItem: {
-        botId: it.botId,
-        botName: cleanRequired(it.bot?.name ?? ""),
+        botId: itemBotId,
+        botName: visibleBotName(access.scope, it.botId, cleanRequired(it.bot?.name ?? "")),
         uid: it.uid,
         number: it.number,
         version: it.version,
@@ -562,8 +579,8 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   // v4 进行中：活跃 Bot 会话与事项（仅管理员），点击直达 Bot 会话；严格排除已关闭会话（含同 orcaSessionId 已关闭行）
   const activeBotChats: {
     sessionId: string;
-    botId: string | null;
-    botName: string | null;
+    botId: VisibleBotId | null;
+    botName: VisibleBotName | null;
     title: string;
     state: string;
     lastSaid: string | null;
@@ -594,15 +611,16 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
       if (isFoldedTopicState(s.state) || foldedByCopy) continue;
       if (emittedBotChats.some((emitted) => emitted.orcaSessionId === s.orcaSessionId && areSameSourceSessionRows(emitted, s, chatNodeByInstance))) continue;
       emittedBotChats.push({ orcaSessionId: s.orcaSessionId, instanceId: s.instanceId, host: s.host });
+      const botId = visibleBotId(access.scope, s.botId);
       activeBotChats.push({
         sessionId: s.id,
-        botId: s.botId,
-        botName: s.bot ? cleanRequired(s.bot.name) : null,
+        botId,
+        botName: visibleBotName(access.scope, s.botId, s.bot ? cleanRequired(s.bot.name) : null),
         title: cleanRequired(s.title),
         state: normalizeChatState(s.state),
         lastSaid: cleanText(s.lastSaid),
         lastActivityAt: s.lastActivityAt.toISOString(),
-        href: s.botId ? orcaBotChatHref(s.botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+        href: botId ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
       });
       if (activeBotChats.length >= 15) break;
     }
@@ -616,15 +634,15 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   }
   const doneRuns = doneDispatchIds.length ? await client.taskOrcaRun.findMany({ where: { remoteDispatchId: { in: doneDispatchIds }, prUrl: { not: null } }, select: { remoteDispatchId: true, prUrl: true } }) : [];
   for (const r of doneRuns) if (r.remoteDispatchId && r.prUrl && !prByDispatch.has(r.remoteDispatchId)) prByDispatch.set(r.remoteDispatchId, r.prUrl);
-  const recentDoneRows: unknown[] = visibleRecentDone.map((w) => {
+  const recentDoneRows: OrcaRecentDoneDTO[] = visibleRecentDone.map((w) => {
     const owned = ownsInst(w.executorInstanceId) || ownsInst(w.originInstanceId);
-    const row = { ...workerDto(w), kind: "worker", summary: cleanText(w.lastSaid ?? w.activity), prUrl: prByDispatch.get(w.dispatchId) ?? null, settledAt: w.settledAt?.toISOString() ?? null };
+    const row = { ...workerDto(w), kind: "worker" as const, summary: cleanText(w.lastSaid ?? w.activity), prUrl: prByDispatch.get(w.dispatchId) ?? null, settledAt: w.settledAt?.toISOString() ?? null };
     return owned ? row : stripInternalHostsDeep(row);
   });
   if (access.scope.botIds.size) {
     const closedItems = await client.orcaBotItem.findMany({ where: { botId: { in: [...access.scope.botIds] }, closedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } }, include: { bot: { select: { name: true } } }, orderBy: { closedAt: "desc" }, take: 30 });
     for (const it of closedItems) {
-      const row = { kind: "item", botId: it.botId, botName: cleanRequired(it.bot.name), uid: it.uid, number: it.number, title: cleanRequired(it.title), summary: cleanText(it.closeNote), at: it.closedAt!.toISOString() };
+      const row: OrcaRecentDoneDTO = { kind: "item", botId: visibleBotId(access.scope, it.botId), botName: visibleBotName(access.scope, it.botId, cleanRequired(it.bot.name)), uid: it.uid, number: it.number, title: cleanRequired(it.title), summary: cleanText(it.closeNote), at: it.closedAt!.toISOString() };
       recentDoneRows.push(access.scope.ownedBotIds.has(it.botId) ? row : stripInternalHostsDeep(row));
     }
   }

@@ -7,6 +7,7 @@ import { botStatusKey, botStatusScopeKey } from "@/lib/im/webhook-bot-status-sha
 import { showDesktopNotification } from "@/lib/im/desktop-notify";
 import { clearMobileNotifications, isMobileApp, showMobileNotification, type MobilePushChannelKey } from "@/lib/mobile-bridge";
 import { randomId } from "@/lib/client-id";
+import type { VisibleBotId } from "@/lib/orca/visible-bot-shared";
 import { subscribeRealtime, type RealtimeEvent } from "@/components/realtime/provider";
 import {
   dismissWebhookBotStatusAction as dismissWebhookBotStatusActionRaw,
@@ -71,7 +72,7 @@ export type ThreadState = {
   loading: boolean;
 };
 /** orcaBot：私有 Orca Bot 成员（只有能 view 该 Bot 的人会收到这一行；canRemove = 当前用户有 use 能力） */
-export type GroupMember = UserLite & { role: string; lastReadSeq?: number; orcaBot?: { botId: string; canRemove: boolean } };
+export type GroupMember = UserLite & { role: string; lastReadSeq?: number; orcaBot?: { botId: VisibleBotId; canRemove: boolean } };
 export type ClientBotStatus = BotWorkingState & {
   /** 超过服务端 expiresAt 时在当前打开的会话内收敛为温和超时提示 */
   timedOut?: boolean;

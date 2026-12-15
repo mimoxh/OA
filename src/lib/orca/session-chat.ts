@@ -55,6 +55,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { loadOwnershipScope, assertOrcaBotCapability, assertOrcaItemBotAccess, hasOrcaBotCapability, canSeePrivateSession, isOrcaGroupSession, orcaBotsAudienceIds } from "./ownership";
+import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 import { clampRedactedBotIdentityText, loadHiddenBotIdentities, redactBotIdentityText } from "./bot-identity";
 import { assertSafeGitBranchName, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { getSessionDetail } from "./service";
@@ -1006,8 +1007,8 @@ export async function listConvertibleBoundProjectsForUser(
         const visible = p.orcaBots.filter((pb) => ownership.botIds.has(pb.bot.id));
         const primaryIds = viewerPrimaryBotIds(visible, (pb) => pb.bot.id);
         return visible.map((pb) => ({
-          id: pb.bot.id,
-          name: pb.bot.name,
+          id: visibleBotId(ownership, pb.bot.id)!,
+          name: visibleBotName(ownership, pb.bot.id, pb.bot.name)!,
           roleTag: normalizeBotRoleTag(pb.bot.roleTag),
           isPrimary: primaryIds.has(pb.bot.id),
         }));

@@ -3,6 +3,7 @@
  * 按 主会话（home）/ 话题（topics，默认严格排除折叠态（硬关闭 closed / archived 与标签页关闭 inactive，大小写与空白不敏感），支持 includeClosed / onlyClosed / state=all|closed&cursor= 懒加载）/ 群组（groups）分组，
  * 并关联本会话的待拍板状态（pendingDecision）与事项编号（itemNumbers）。
  */
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import type { DbClient } from "@/lib/db";
 import type { OrcaActor } from "../guard";
 import { assertOrcaBotCapability } from "../ownership";
@@ -27,8 +28,8 @@ export type BotChatRowDTO = {
 };
 
 export type BotChatsGroupDTO = {
-  botId: string;
-  botName: string;
+  botId: VisibleBotId;
+  botName: VisibleBotName;
   home: BotChatRowDTO[];
   topics: BotChatRowDTO[];
   groups: BotChatRowDTO[];
@@ -172,7 +173,7 @@ export async function listBotChats(
   botId: string,
   input: ListBotChatsInput = {},
 ): Promise<BotChatsGroupDTO> {
-  await assertOrcaBotCapability(client, user, botId, "view", `v4_bot_chats:${botId}`);
+  const { visible } = await assertOrcaBotCapability(client, user, botId, "view", `v4_bot_chats:${botId}`);
 
   const bot = await client.orcaBot.findUniqueOrThrow({
     where: { id: botId },
@@ -262,8 +263,8 @@ export async function listBotChats(
   };
 
   return {
-    botId: bot.id,
-    botName: cleanRequired(bot.name),
+    botId: visibleBotId(visible, bot.id)!,
+    botName: visibleBotName(visible, bot.id, cleanRequired(bot.name))!,
     home: partitioned.home.map((s) => toRow(s, "home")),
     topics: pageTopics.map((s) => toRow(s, "topic")),
     groups: groupRows.map((s) => toRow(s, "group")),

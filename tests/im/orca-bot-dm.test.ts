@@ -15,6 +15,7 @@ import { canUseOrcaVirtualUser, grantOrcaBot, revokeOrcaBotGrant } from "@/lib/o
 import { listBotChats } from "@/lib/orca/v3/chats-view";
 import { resolveLegacyBotChatRedirect } from "@/lib/orca/v3/legacy-redirect";
 import { ORCA_TABS, orcaBotChatHref, parseOrcaNav } from "@/lib/orca/v3/ui-shared";
+import type { VisibleBotId } from "@/lib/orca/visible-bot-shared";
 import { DEFAULT_DATA_SCOPES } from "@/lib/auth/data-scope";
 
 const ids: Record<string, string> = {};
@@ -236,7 +237,7 @@ describe("导航与重定向解析（Module 5）", () => {
   it("ORCA_TABS 恰好为 overview/projects；parseOrcaNav 报重定向意图；href helper", () => {
     assert.deepEqual(ORCA_TABS.map((t) => t.key), ["overview", "projects"]);
     assert.deepEqual(parseOrcaNav({ tab: "bots", bot: "b1", session: "s1" }).legacyBotChat, { bot: "b1", session: "s1" });
-    assert.equal(orcaBotChatHref("b1", { session: "s1", item: "i1" }), `/messages?orcaBot=b1&topic=s1&item=i1`);
+    assert.equal(orcaBotChatHref("b1" as VisibleBotId, { session: "s1", item: "i1" }), `/messages?orcaBot=b1&topic=s1&item=i1`);
   });
 
   it("resolveLegacyBotChatRedirect：A → /messages 深链；B/S/未知 → /orca", async () => {

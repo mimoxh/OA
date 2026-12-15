@@ -13,24 +13,23 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled, recordOrcaDeniedAudit } from "./guard";
-import { hasOrcaBotCapability, orcaBotCapabilityWhere, orcaBotsAudienceIds } from "./ownership";
+import { hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS, orcaBotAclSelect, orcaBotCapabilityWhere, orcaBotsAudienceIds, visibleBotIdsOf } from "./ownership";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "./visible-bot-shared";
 
 /** 支线发送规则被拒（调用方原样把 message 作为用户可读的错误） */
 export class OrcaGroupBranchError extends Error {}
 
 /** viewer 能看到（view）的全部 Bot id；插件关闭时为空 */
-export async function viewerVisibleOrcaBotIds(client: DbClient, viewerId: string): Promise<Set<string>> {
-  if (!(await isOrcaPluginEnabled(client))) return new Set();
-  const rows = await client.orcaBot.findMany({ where: orcaBotCapabilityWhere(viewerId, "view"), select: { id: true } });
-  return new Set(rows.map((r) => r.id));
+export async function viewerVisibleOrcaBotIds(client: DbClient, viewerId: string): Promise<VisibleBotIds> {
+  return (await isOrcaPluginEnabled(client)) ? loadVisibleBotIds(client, viewerId) : NO_VISIBLE_BOTS;
 }
 
 /** 消息可见性条件（#15）：非支线消息，或支线 Bot 对 viewer 可见 */
-export function branchVisibleWhere(visibleBotIds: ReadonlySet<string>): Prisma.MessageWhereInput {
+export function branchVisibleWhere(visibleBotIds: VisibleBotIds): Prisma.MessageWhereInput {
   return visibleBotIds.size ? { OR: [{ orcaBranchBotId: null }, { orcaBranchBotId: { in: [...visibleBotIds] } }] } : { orcaBranchBotId: null };
 }
 
-export function isBranchVisible(msg: { orcaBranchBotId?: string | null }, visibleBotIds: ReadonlySet<string>): boolean {
+export function isBranchVisible(msg: { orcaBranchBotId?: string | null }, visibleBotIds: VisibleBotIds): boolean {
   return !msg.orcaBranchBotId || visibleBotIds.has(msg.orcaBranchBotId);
 }
 
@@ -65,7 +64,7 @@ export async function visibleBranchesOf(
   client: DbClient,
   viewerId: string,
   conversationIds: readonly string[],
-  visibleBotIds?: ReadonlySet<string>,
+  visibleBotIds?: VisibleBotIds,
 ): Promise<GroupBranchRef[]> {
   if (!conversationIds.length) return [];
   const bots = visibleBotIds ?? (await viewerVisibleOrcaBotIds(client, viewerId));
@@ -77,7 +76,7 @@ export async function visibleBranchesOf(
 }
 
 /** 跨会话查询（全局搜索、AI 搜索）用：viewer 是其公开群成员、且能看到其 Bot 的伴生会话；看不到任何 Bot 时为 null */
-export function visibleCompanionConversationWhere(viewerId: string, visibleBotIds: ReadonlySet<string>): Prisma.ConversationWhereInput | null {
+export function visibleCompanionConversationWhere(viewerId: string, visibleBotIds: VisibleBotIds): Prisma.ConversationWhereInput | null {
   if (!visibleBotIds.size) return null;
   return { orcaBranchOf: { is: { botId: { in: [...visibleBotIds] }, conversation: { members: { some: { userId: viewerId } } } } } };
 }
@@ -150,7 +149,7 @@ export async function loadBranchSummaries(
   client: DbClient,
   viewerId: string,
   conversationIds: readonly string[],
-  visibleBotIds?: ReadonlySet<string>,
+  visibleBotIds?: VisibleBotIds,
 ): Promise<Map<string, BranchSummary>> {
   const out = new Map<string, BranchSummary>();
   const branches = await visibleBranchesOf(client, viewerId, conversationIds, visibleBotIds);
@@ -318,7 +317,7 @@ export async function orcaMembersOf(client: DbClient, conversationIds: readonly 
 }
 
 /** 群成员 userId 是否对 viewer 隐藏（Orca 虚拟用户且 viewer 看不到该 Bot） */
-export function isHiddenOrcaMember(userId: string, orcaMembers: ReadonlyMap<string, string> | undefined, visibleBotIds: ReadonlySet<string>): boolean {
+export function isHiddenOrcaMember(userId: string, orcaMembers: ReadonlyMap<string, string> | undefined, visibleBotIds: VisibleBotIds): boolean {
   const botId = orcaMembers?.get(userId);
   return !!botId && !visibleBotIds.has(botId);
 }
@@ -335,18 +334,23 @@ export async function canOperateGroupBot(client: DbClient, actorId: string, botI
   return hasOrcaBotCapability(client, { id: actorId }, botId, "use");
 }
 
-export type GroupAddableOrcaBot = { botId: string; userId: string; name: string; avatarColor: string };
+export type GroupAddableOrcaBot = { botId: VisibleBotId; userId: string; name: VisibleBotName; avatarColor: string };
 
 /** 群设置「拉入我的 Orca Bot」候选：viewer 有 use 能力、带虚拟用户的 Bot（插件关闭时为空） */
 export async function listGroupAddableOrcaBots(client: DbClient, viewerId: string): Promise<GroupAddableOrcaBot[]> {
   if (!(await isOrcaPluginEnabled(client))) return [];
   const bots = await client.orcaBot.findMany({
     where: { AND: [orcaBotCapabilityWhere(viewerId, "use"), { virtualUser: { isNot: null } }] },
-    select: { id: true, virtualUser: { select: { userId: true, user: { select: { name: true, avatarColor: true, active: true } } } } },
+    select: {
+      id: true,
+      ...orcaBotAclSelect([viewerId]),
+      virtualUser: { select: { userId: true, user: { select: { name: true, avatarColor: true, active: true } } } },
+    },
     orderBy: { name: "asc" },
     take: 100,
   });
+  const visible = visibleBotIdsOf(bots, viewerId);
   return bots
     .filter((b) => b.virtualUser?.user.active)
-    .map((b) => ({ botId: b.id, userId: b.virtualUser!.userId, name: b.virtualUser!.user.name, avatarColor: b.virtualUser!.user.avatarColor }));
+    .map((b) => ({ botId: visibleBotId(visible, b.id)!, userId: b.virtualUser!.userId, name: visibleBotName(visible, b.id, b.virtualUser!.user.name)!, avatarColor: b.virtualUser!.user.avatarColor }));
 }

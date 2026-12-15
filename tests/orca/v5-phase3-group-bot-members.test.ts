@@ -68,10 +68,10 @@ after(async () => {
 
 describe("#14 拉人与移出", () => {
   it("拉入候选只含当前用户有使用能力的 Bot", async () => {
-    const ownerBots = (await listGroupAddableOrcaBots(db, owner.id)).map((b) => b.botId);
+    const ownerBots: string[] = (await listGroupAddableOrcaBots(db, owner.id)).map((b) => b.botId);
     assert.ok(ownerBots.includes(node.bots.mimo.id));
     assert.ok(ownerBots.includes(node.bots.release.id));
-    const granteeBots = (await listGroupAddableOrcaBots(db, grantee.id)).map((b) => b.botId);
+    const granteeBots: string[] = (await listGroupAddableOrcaBots(db, grantee.id)).map((b) => b.botId);
     assert.deepEqual(granteeBots, [node.bots.mimo.id]);
     assert.deepEqual(await listGroupAddableOrcaBots(db, member.id), []);
     assert.deepEqual(await listGroupAddableOrcaBots(db, groupOwner.id), []);

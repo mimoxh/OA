@@ -28,6 +28,7 @@ import {
 } from "./guard";
 import { orcaBotVirtualEmail } from "./bot-identity";
 import { resolveOrcaScope } from "./ownership";
+import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 import { viewerPrimaryBotIds } from "./project-bot-members-shared";
 import {
   normalizeBotRoleTag,
@@ -343,8 +344,8 @@ export async function getProjectOrcaDispatchOptions(
   for (const pb of projectBots) {
     const vu = await ensureOrcaBotVirtualUser(client, pb.bot);
     bots.push({
-      id: pb.bot.id,
-      name: pb.bot.name,
+      id: visibleBotId(ownership, pb.bot.id)!,
+      name: visibleBotName(ownership, pb.bot.id, pb.bot.name)!,
       roleTag: normalizeBotRoleTag(pb.bot.roleTag),
       specialty: pb.bot.specialty,
       isPrimary: primaryBotIds.has(pb.botId),
@@ -382,7 +383,7 @@ export async function getProjectOrcaDispatchOptions(
     projectId,
     hostOptions,
     defaultWorkMode: primaryBinding?.defaultWorkMode === "BOT_LED" ? "BOT_LED" : "WORKER_DIRECT",
-    leadBotId: primaryBinding?.leadBotId && ownership.botIds.has(primaryBinding.leadBotId) ? primaryBinding.leadBotId : null,
+    leadBotId: visibleBotId(ownership, primaryBinding?.leadBotId),
     repos: bindings.map((b) => ({
       id: b.repo.id,
       displayName: bindingRepoDisplayName(b, bindingIdentities),

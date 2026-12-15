@@ -19,8 +19,10 @@ import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
 import { branchAudience, canOperateGroupBot, publicConversationIdOf } from "./group-branch";
 import { isOrcaPluginEnabled } from "./guard";
 import { orcaDecisionCard } from "./native-group-messaging";
+import { orcaBotAclSelect, orcaBotOwnerId, visibleBotIdsOf } from "./ownership";
 import { sanitizeOrcaText } from "./redact";
 import { runSqliteImmediateTx } from "./v3/tx";
+import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 
 export const GROUP_BRANCH_COMMAND_MODE = "im_branch";
 const MESSAGE_TEXT_MAX = 4900;
@@ -332,12 +334,17 @@ async function mirrorBranchFollowups(client: DbClient, conversationId: string, b
 async function mirrorBranchDecisions(client: DbClient, conversationId: string, botId: string): Promise<number> {
   const row = await client.orcaGroupBotMember.findUnique({
     where: { conversationId_botId: { conversationId, botId } },
-    select: { orcaSessionId: true, bot: { select: { name: true, virtualUser: { select: { userId: true } } } } },
+    select: { orcaSessionId: true, bot: { select: { id: true, name: true, ...orcaBotAclSelect([]), virtualUser: { select: { userId: true } } } } },
   });
   const botUserId = row?.bot.virtualUser?.userId;
   if (!row?.orcaSessionId || !botUserId) return 0;
   const isMember = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: botUserId } }, select: { userId: true } });
   if (!isMember) return 0;
+  // 支线消息只对能 view 该 Bot 的人存在，其中必有 Bot 所有者：卡片里的 Bot 身份按所有者的可见性给（无主 Bot 没有观众）
+  const visible = visibleBotIdsOf([row.bot], orcaBotOwnerId(row.bot) ?? "");
+  const cardBotId = visibleBotId(visible, row.bot.id);
+  const cardBotName = visibleBotName(visible, row.bot.id, row.bot.name);
+  if (!cardBotId || !cardBotName) return 0;
   const items = await client.orcaBotItem.findMany({
     where: { botId, status: "needs_you", chatOrcaId: row.orcaSessionId, closedAt: null },
     select: { uid: true, number: true, title: true, questionJson: true, version: true },
@@ -345,7 +352,7 @@ async function mirrorBranchDecisions(client: DbClient, conversationId: string, b
   });
   let written = 0;
   for (const item of items) {
-    const built = orcaDecisionCard(item, botId, row.bot.name);
+    const built = orcaDecisionCard(item, cardBotId, cardBotName);
     if (!built) continue;
     const res = await appendMessage(client, {
       conversationId,

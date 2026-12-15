@@ -5,7 +5,8 @@
  */
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { hasOrcaBotCapability, loadOwnershipScope } from "@/lib/orca/ownership";
+import { loadOwnershipScope, loadVisibleBotIds } from "@/lib/orca/ownership";
+import { visibleBotId } from "@/lib/orca/visible-bot-shared";
 import { parseOrcaNav, orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
 export type LegacyRedirectInput = Record<string, string | string[] | undefined>;
@@ -27,9 +28,10 @@ export async function resolveLegacyBotChatRedirect(client: DbClient, user: { id:
   let botId = bot ?? null;
   if (!botId && sessionRow) botId = sessionRow.botId ?? null;
 
-  if (botId && pluginEnabled && (await hasOrcaBotCapability(client, user, botId, "view"))) {
-    const validSession = sessionRow?.botId === botId ? session ?? null : null;
-    return orcaBotChatHref(botId, { session: validSession, item: item ?? null });
+  const visibleId = botId && pluginEnabled ? visibleBotId(await loadVisibleBotIds(client, user.id, [botId]), botId) : null;
+  if (visibleId) {
+    const validSession = sessionRow?.botId === visibleId ? session ?? null : null;
+    return orcaBotChatHref(visibleId, { session: validSession, item: item ?? null });
   }
   // 无 bot 的会话（工作台 agent / worker 会话）：只有所有权范围内可读者才保留只读抽屉深链
   if (!bot && sessionRow && !sessionRow.botId && sessionRow.sessionKind !== "worker_dispatch" && pluginEnabled) {

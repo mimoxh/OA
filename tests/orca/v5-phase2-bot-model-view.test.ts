@@ -32,7 +32,7 @@ const AGENTS: BotModelCatalogAgent[] = [
 
 function state(partial: Partial<BotModelStateDTO> = {}): BotModelStateDTO {
   return {
-    botId: "b1",
+    botId: "b1" as BotModelStateDTO["botId"],
     canManage: true,
     current: { agent: "claude", model: "opus", effort: "low" },
     pending: null,

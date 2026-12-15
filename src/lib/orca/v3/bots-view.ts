@@ -1,6 +1,7 @@
 import type { DbClient } from "@/lib/db";
 import { assertOrcaPluginEnabled, type OrcaActor } from "@/lib/orca/guard";
 import { accessibleBotWhere, assertOrcaBotCapability } from "@/lib/orca/ownership";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import { loadFailClosedHiddenWorkerDispatchIds, loadOpaqueGroupKeys, loadStaleInstanceIds } from "@/lib/orca/v3/session-link";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { canSeeOaProject, cleanRequired, cleanText, resolveV3Access, RESTRICTED_OA_PROJECT, stripJsonHostPaths, stripMemberSensitive } from "@/lib/orca/v3/access";
@@ -28,6 +29,9 @@ export function parseBotDependencies(raw: string | null | undefined): { soul: bo
     return null;
   }
 }
+
+/** 两个 loader 的返回类型靠推断，用 satisfies 钉住身份字段必须来自可见性判定 */
+type BotIdentityDTO = { id: VisibleBotId; name: VisibleBotName };
 
 async function onlineCtx(client: DbClient, instanceIds: string[]) {
   const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds } } });
@@ -111,10 +115,10 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
     const botDeps = parseBotDependencies(b.dependenciesJson);
     const pendingDecisionCount = counts.needs_you ?? 0;
     const dto = {
-      id: b.id,
+      id: visibleBotId(access.scope, b.id)!,
       botKey: b.botKey,
       orcaBotId: b.orcaBotId,
-      name: cleanRequired(b.name),
+      name: visibleBotName(access.scope, b.id, cleanRequired(b.name))!,
       agent: b.agent,
       specialty: cleanText(b.specialty),
       roleTag: b.roleTag,
@@ -150,7 +154,7 @@ export async function listV3Bots(client: DbClient, user: OrcaActor, filters: { h
       ownerName: b.ownerUserId ? ownerNameById.get(b.ownerUserId) ?? null : null,
       virtualUserId: b.virtualUser?.userId ?? b.virtualUserId ?? null,
       granteeCount: isOwner ? new Set(b.grants.map((g) => g.granteeUserId)).size : 0,
-    };
+    } satisfies BotIdentityDTO & Record<string, unknown>;
     // 主机内部字段（botKey 内嵌 nodeId、orcaBotId 等）只给节点接入人：节点接入人拿到完整所有者形态；
     // Bot 所有者不等于节点接入人时（ownerUserId 与节点创建人不同）同样剥去，与被授权人同形
     const ownsHostNode = !!b.host?.node?.createdById && b.host.node.createdById === user.id;
@@ -168,11 +172,12 @@ export type GetV3BotOptions = {
 const CLOSED_STATUS_RAW = ["done", "completed", "complete", "canceled", "cancelled", "abandoned", "closed"];
 
 export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, opts: GetV3BotOptions = {}) {
-  const { isOwner } = await assertOrcaBotCapability(client, user, id, "view", "v3_bot_detail");
+  const { isOwner, visible } = await assertOrcaBotCapability(client, user, id, "view", "v3_bot_detail");
   const itemMode = opts.items === "closed" || opts.items === "all" ? opts.items : "open";
   const pageLimit = normalizePageLimit(opts.limit, 20, 50);
 
   const b = await client.orcaBot.findUniqueOrThrow({ where: { id } });
+  const botId = visibleBotId(visible, b.id)!;
 
   const [instance, automations, allBotItems, botSessions] = await Promise.all([
     b.instanceId ? client.orcaInstance.findUnique({ where: { id: b.instanceId } }) : Promise.resolve(null),
@@ -360,14 +365,14 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     title: cleanRequired(s.title),
     state: normalizeChatState(s.state),
     lastActivityAt: s.lastActivityAt.toISOString(),
-    href: orcaBotChatHref(b.id, { session: s.id }),
+    href: orcaBotChatHref(botId, { session: s.id }),
   });
 
   const detail = {
-    id: b.id,
+    id: botId,
     botKey: b.botKey,
     orcaBotId: b.orcaBotId,
-    name: cleanRequired(b.name),
+    name: visibleBotName(visible, b.id, cleanRequired(b.name))!,
     agent: b.agent,
     specialty: cleanText(b.specialty),
     roleTag: b.roleTag,
@@ -407,7 +412,7 @@ export async function getV3Bot(client: DbClient, user: OrcaActor, id: string, op
     })),
     isOwner,
     virtualUserId: b.virtualUserId ?? null,
-  };
+  } satisfies BotIdentityDTO & Record<string, unknown>;
   // 主机内部字段（botKey 内嵌 nodeId、orcaBotId、localPath 等）只给节点接入人：Bot 所有者不等于节点接入人，
   // ownerUserId 与节点创建人不同的共享场景下，Bot 所有者拿到的也是剥离后的成员形态
   const hostNodeOwnerId = b.hostId

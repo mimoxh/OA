@@ -3,6 +3,7 @@
  * 目录投影零容忍：凡未通过安全正则的 id 一律丢弃，绝不回流到任何 DTO。
  */
 import { redactSecrets, sanitizeOrcaText } from "./redact";
+import type { VisibleBotId } from "./visible-bot-shared";
 
 export const MIN_BOT_SET_MODEL_BRIDGE_VERSION = "3.6.0";
 export const BOT_MODEL_AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -175,7 +176,7 @@ export function validateBotModelSelection(
 }
 
 export type BotModelStateDTO = {
-  botId: string;
+  botId: VisibleBotId;
   /** 查看者能否切换（所有者 / 管理级被授权人）；false 时其余字段一律为空，界面不显示切换器 */
   canManage: boolean;
   current: { agent: string | null; model: string | null; effort: string | null };

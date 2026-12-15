@@ -77,7 +77,8 @@ import { memberRemoteHostLabel, memberRemoteKeyLabel, stripInternalHostsDeep } f
 import { canAccessLogicalProject, canSeeOaProject, resolveV3Access, RESTRICTED_OA_PROJECT } from "./v3/access";
 import { loadStaleInstanceIds } from "./v3/session-link";
 import { bindingRepoDisplayName, collectInternalRemoteHosts, deriveVisibleProjectIdentity, loadVisibleProjectIdentities, LOGICAL_PROJECT_FALLBACK_NAME, memberSafeProjectIdentity } from "./v3/project-identity";
-import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr } from "./ownership";
+import { accessibleBotWhere, canSeePrivateSession, loadOwnershipScope, ownedBotWhere, ownsSessionRow, privateSessionOr, type OrcaScope } from "./ownership";
+import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
@@ -271,7 +272,7 @@ export async function listRawBots(
   }
 
   return rows.map((b) => ({
-    ...projectBotForMember(b),
+    ...projectBotForMember(b, ownership),
     botKey: b.botKey,
     orcaBotId: b.orcaBotId,
     chatCount: b.chatCount,
@@ -485,7 +486,7 @@ export function mapSessionSummary(s: {
   bot: { name: string } | null;
   repo: { displayName: string } | null;
   sharedProject: { name: string; code: string } | null;
-}): SessionSummaryDTO {
+}, visible: OrcaScope): SessionSummaryDTO {
   return {
     id: s.id,
     sessionKey: s.sessionKey,
@@ -493,8 +494,8 @@ export function mapSessionSummary(s: {
     sessionKind: s.sessionKind,
     hostId: s.hostId,
     hostName: s.host.name,
-    botId: s.botId,
-    botName: s.bot?.name ?? null,
+    botId: visibleBotId(visible, s.botId),
+    botName: visibleBotName(visible, s.botId, s.bot?.name),
     repoId: s.repoId,
     repoName: s.repo?.displayName ?? null,
     worktreeName: s.worktreeName,
@@ -602,8 +603,8 @@ export async function listSessions(
     items: rows.map((s) =>
       hideSessionHostForNonOwner(
         s.botId && !access.scope.botIds.has(s.botId)
-          ? redactBotIdentityDeep({ ...mapSessionSummary(s), botId: null, botName: null }, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: listBotNameHistory.get(s.botId) ?? [] }], { strict: true })
-          : mapSessionSummary(s),
+          ? redactBotIdentityDeep(mapSessionSummary(s, access.scope), [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: listBotNameHistory.get(s.botId) ?? [] }], { strict: true })
+          : mapSessionSummary(s, access.scope),
         access.scope.ownedHostIds.has(s.hostId),
       ),
     ),
@@ -705,13 +706,16 @@ export async function getSessionDetail(
       if (isAdmin && wt.hostSetup?.projectId) breadcrumb.push({ type: "workspace", label: wt.name, href: `/orca?tab=projects&project=${wt.hostSetup.projectId}` });
     }
   }
-  if (isAdmin && s.botId) {
-    const botRow = await client.orcaBot.findUnique({ where: { id: s.botId }, select: { id: true, name: true } });
-    if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: orcaBotChatHref(botRow.id) });
+  const sessionBotId = visibleBotId(access.scope, s.botId);
+  if (isAdmin && sessionBotId) {
+    const botRow = await client.orcaBot.findUnique({ where: { id: sessionBotId }, select: { name: true } });
+    if (botRow) breadcrumb.push({ type: "bot", label: botRow.name, href: orcaBotChatHref(sessionBotId) });
   }
   if (s.dispatchId) {
     const itemLink = await client.orcaBotItemLink.findFirst({ where: { kind: { in: [...WORKER_ITEM_LINK_KINDS] }, ref: s.dispatchId }, include: { item: { select: { botId: true, uid: true, number: true } } } });
-    if (itemLink && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: orcaBotChatHref(itemLink.item.botId, { item: itemLink.item.uid }) });
+    // 派出本会话的事项可能属于另一只 Bot：只有看得到那只 Bot 的人才有这一节
+    const itemBotId = visibleBotId(access.scope, itemLink?.item.botId);
+    if (itemLink && itemBotId && isAdmin) breadcrumb.push({ type: "item", label: `Item #${itemLink.item.number ?? itemLink.item.uid}`, href: orcaBotChatHref(itemBotId, { item: itemLink.item.uid }) });
   }
   // outbox：最近 24h 内该会话的 session.send_message 指令（仅管理员或指令发起人可见）
   const outboxRows = await client.orcaCommand.findMany({
@@ -874,9 +878,8 @@ export async function getSessionDetail(
   // 外部节点 / 主机信息（hostId / hostName / hostOnline）只给该节点的接入人
   const ownsHost = access.scope.ownedHostIds.has(s.hostId);
   return {
-    ...hideSessionHostForNonOwner(own(mapSessionSummary(s)), ownsHost),
+    ...hideSessionHostForNonOwner(own(mapSessionSummary(s, access.scope)), ownsHost),
     ...(sharedVisible ? {} : { sharedProjectId: null, sharedProjectName: RESTRICTED_OA_PROJECT.name, sharedProjectCode: null, sharedProjectRestricted: true }),
-    ...(botHidden ? { botId: null, botName: null } : {}),
     entries: own(mappedEntries),
     totalEntries,
     hasMore: offset + mappedEntries.length < totalEntries,
@@ -960,8 +963,8 @@ export async function getProjectOrcaSummary(
       select: { id: true, name: true, roleTag: true, specialty: true, agent: true, host: { select: { name: true } } },
     });
     availableBots = ownedBots.map((b) => ({
-      id: b.id,
-      name: b.name,
+      id: visibleBotId(scope, b.id)!,
+      name: visibleBotName(scope, b.id, b.name)!,
       hostName: b.host.name,
       roleTag: normalizeBotRoleTag(b.roleTag),
       specialty: b.specialty,
@@ -1057,11 +1060,11 @@ export async function getProjectOrcaSummary(
           pushRemoteName: binding.pushRemoteName ?? null,
           targetBranch: binding.targetBranch ?? null,
           defaultWorkMode: binding.defaultWorkMode ?? null,
-          leadBotId: binding.leadBotId && scope.botIds.has(binding.leadBotId) ? binding.leadBotId : null,
+          leadBotId: visibleBotId(scope, binding.leadBotId),
           enableQaReview: binding.enableQaReview,
           qaAgent: binding.qaAgent ?? null,
           qaModel: binding.qaModel ?? null,
-          autoPostMergeBotId: binding.autoPostMergeBotId && scope.botIds.has(binding.autoPostMergeBotId) ? binding.autoPostMergeBotId : null,
+          autoPostMergeBotId: visibleBotId(scope, binding.autoPostMergeBotId),
         } : null,
       });
     }
@@ -1098,7 +1101,7 @@ export async function getProjectOrcaSummary(
         enableQaReview: b.enableQaReview,
         triggerStatus: b.triggerStatus,
         defaultExecutionMode: normalizeExecutionMode(b.defaultExecutionMode),
-        autoPostMergeBotId: b.autoPostMergeBotId && scope.botIds.has(b.autoPostMergeBotId) ? b.autoPostMergeBotId : null,
+        autoPostMergeBotId: visibleBotId(scope, b.autoPostMergeBotId),
         syncDualRemotes: b.syncDualRemotes,
         ...(isAdmin
           ? {
@@ -1117,15 +1120,15 @@ export async function getProjectOrcaSummary(
         isPrimary: primaryIds.has(pb.botId),
         allowProjectIm: pb.allowProjectIm,
         // 始终走安全投影：项目成员绝不接触 activeItems / chatCount
-        bot: projectBotForMember(pb.bot),
+        bot: projectBotForMember(pb.bot, scope),
       }));
     })(),
     sharedSessions: sharedSessions.map((s) => {
       // 外部节点 / 主机信息只给该节点的接入人
-      const dto = hideSessionHostForNonOwner(mapSessionSummary(s), scope.ownedHostIds.has(s.hostId));
-      if (!dto.botId || scope.botIds.has(dto.botId)) return dto;
-      // 无权查看该会话所属的私有 Bot：id / 名称置空，标题与摘要里它自己的名字（任意长度）一并换成通用占位
-      return redactBotIdentityDeep({ ...dto, botId: null, botName: null }, [{ botId: dto.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: sharedBotNameHistory.get(dto.botId) ?? [] }], { strict: true });
+      const dto = hideSessionHostForNonOwner(mapSessionSummary(s, scope), scope.ownedHostIds.has(s.hostId));
+      if (!s.botId || scope.botIds.has(s.botId)) return dto;
+      // 无权查看该会话所属的私有 Bot：id / 名称已被 visibleBot 生产者置空，标题与摘要里它自己的名字（任意长度）一并换成通用占位
+      return redactBotIdentityDeep(dto, [{ botId: s.botId, name: s.bot?.name ?? "", virtualUserId: null, aliases: sharedBotNameHistory.get(s.botId) ?? [] }], { strict: true });
     }),
     ...(availableBots ? { availableBots } : {}),
     ...(availableLogicalProjects ? { availableLogicalProjects } : {}),
@@ -2069,7 +2072,7 @@ export async function searchOrcaForUser(
   const ownHiddenById = new Map(ownHiddenBots.map((h) => [h.botId, h]));
   const ownNeedle = q.toLowerCase();
   for (const s of ownSessions) {
-    const botVisible = !!s.botId && scope.botIds.has(s.botId);
+    const botId = visibleBotId(scope, s.botId);
     const hidden = s.botId ? ownHiddenById.get(s.botId) : undefined;
     let title = s.title;
     if (hidden) {
@@ -2082,9 +2085,9 @@ export async function searchOrcaForUser(
       group: "Orca 研发",
       id: s.id,
       title,
-      subtitle: [(botVisible ? s.bot?.name : null) ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
+      subtitle: [visibleBotName(scope, s.botId, s.bot?.name) ?? s.host.name, s.sharedProjectId ? "已共享" : "私有"].join(" · "),
       badge: "会话",
-      href: botVisible ? orcaBotChatHref(s.botId!, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
+      href: botId ? orcaBotChatHref(botId, { session: s.id }) : `/orca?tab=overview&session=${s.id}`,
     });
   }
 

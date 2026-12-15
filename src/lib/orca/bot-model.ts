@@ -18,6 +18,7 @@ import {
   type OrcaActor,
 } from "./guard";
 import { assertOrcaBotCapability, hasOrcaBotCapability, orcaBotAudienceIds, type OrcaBotCapability } from "./ownership";
+import { visibleBotId, type VisibleBotIds } from "./visible-bot-shared";
 import { sanitizeOrcaText } from "./redact";
 import { enqueueOrcaCommand } from "./commands";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -118,18 +119,18 @@ async function livePendingCommand(client: DbClient, commandId: string | null): P
   return client.orcaCommand.findFirst({ where: { id: commandId, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, select: { id: true } });
 }
 
-async function authorizeBotModel(c: DbClient, u: OrcaActor, botId: string, capability: OrcaBotCapability, action: string): Promise<void> {
+async function authorizeBotModel(c: DbClient, u: OrcaActor, botId: string, capability: OrcaBotCapability, action: string): Promise<VisibleBotIds> {
   await assertOrcaPluginEnabled(c);
   await assertOrcaView(c, u, action);
-  await assertOrcaBotCapability(c, u, botId, capability, action);
+  return (await assertOrcaBotCapability(c, u, botId, capability, action)).visible;
 }
 
 export async function getOrcaBotModelState(client: DbClient, user: OrcaActor, botId: string): Promise<BotModelStateDTO> {
   return withDeferredDeniedAudits(client, async () => {
-    await authorizeBotModel(client, user, botId, "view", "bot_model_view");
+    const visible = await authorizeBotModel(client, user, botId, "view", "bot_model_view");
     if (!(await hasOrcaBotCapability(client, user, botId, "manage"))) {
       // 使用级被授权人：看得到 Bot，但不展示当前基座 / 模型与可选目录，也不显示切换器
-      return { botId, canManage: false, current: { agent: null, model: null, effort: null }, pending: null, lastError: null, agents: [], hostOnline: false, switchable: false, unavailableReason: null, unavailableHint: null };
+      return { botId: visibleBotId(visible, botId)!, canManage: false, current: { agent: null, model: null, effort: null }, pending: null, lastError: null, agents: [], hostOnline: false, switchable: false, unavailableReason: null, unavailableHint: null };
     }
     const { bot, instance, node } = await loadBotAssets(client, botId);
     if (!bot) throw new OrcaPluginError(404, "not_found", "Bot 不存在");
@@ -156,7 +157,7 @@ export async function getOrcaBotModelState(client: DbClient, user: OrcaActor, bo
         : null;
 
     return {
-      botId,
+      botId: visibleBotId(visible, botId)!,
       canManage: true,
       current: { agent: bot.agent ?? null, model: bot.model ?? null, effort: bot.effort ?? null },
       pending,

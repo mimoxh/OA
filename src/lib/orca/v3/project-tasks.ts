@@ -1,6 +1,7 @@
 /**
  * Orca v4 逻辑项目联动 OA 任务列表 loader（所有者 / 成员规则可见，且严格受 PMS 项目与任务可见性约束）。
  */
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import type { DbClient } from "@/lib/db";
 import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { getTaskHref } from "@/lib/pms/links";
@@ -29,8 +30,8 @@ export type LogicalProjectTaskRowDTO = {
   assignee: { id: string; name: string; avatarColor: string } | null;
   href: string;
   botLink: {
-    botId: string | null;
-    botName: string | null;
+    botId: VisibleBotId | null;
+    botName: VisibleBotName | null;
     sessionId: string | null;
     sessionHref: string | null;
     itemNumber: number | null;
@@ -43,7 +44,7 @@ export type LogicalProjectTasksDTO = {
   bound: boolean;
   restricted: boolean;
   oaProjects: { id: string; code: string; name: string }[];
-  projectBots: { id: string; name: string; roleTag: string; isPrimary: boolean }[];
+  projectBots: { id: VisibleBotId; name: VisibleBotName; roleTag: string; isPrimary: boolean }[];
   counts: { TODO: number; IN_PROGRESS: number; REVIEW: number };
   tasks: LogicalProjectTaskRowDTO[];
 };
@@ -125,7 +126,7 @@ export async function loadLogicalProjectTasks(
   const projectBots = [...new Map(
     visibleProjectBots.map((pb) => [
       pb.bot.id,
-      { id: pb.bot.id, name: cleanRequired(pb.bot.name), roleTag: pb.bot.roleTag, isPrimary: primaryProjectBotIds.has(pb.bot.id) },
+      { id: visibleBotId(access.scope, pb.bot.id)!, name: visibleBotName(access.scope, pb.bot.id, cleanRequired(pb.bot.name))!, roleTag: pb.bot.roleTag, isPrimary: primaryProjectBotIds.has(pb.bot.id) },
     ]),
   ).values()];
 
@@ -232,18 +233,18 @@ export async function loadLogicalProjectTasks(
         (link.botId && link.botItemUid ? itemByBotUid.get(`${link.botId}|${link.botItemUid}`) : null) ??
         (link.botId && link.session?.orcaSessionId ? itemByBotChat.get(`${link.botId}|${link.session.orcaSessionId}`) : null) ??
         null;
-      const linkBotUsable = !!link.botId && canUseBot(access, link.botId);
+      const botId = visibleBotId(access.scope, link.botId);
       botLink = {
-        botId: linkBotUsable ? link.botId : null,
-        botName: linkBotUsable && link.bot ? cleanRequired(link.bot.name) : null,
+        botId,
+        botName: visibleBotName(access.scope, link.botId, link.bot ? cleanRequired(link.bot.name) : null),
         sessionId: link.sessionId,
         sessionHref: link.sessionId
-          ? linkBotUsable && link.botId
-            ? orcaBotChatHref(link.botId, { session: link.sessionId })
+          ? botId
+            ? orcaBotChatHref(botId, { session: link.sessionId })
             : `/orca?tab=overview&session=${link.sessionId}`
           : null,
-        itemNumber: linkBotUsable ? it?.number ?? null : null,
-        itemStatusKey: linkBotUsable && it ? itemStatusKey(it.status) : null,
+        itemNumber: botId ? it?.number ?? null : null,
+        itemStatusKey: botId && it ? itemStatusKey(it.status) : null,
       };
     } else if (run) {
       const it =
@@ -251,14 +252,14 @@ export async function loadLogicalProjectTasks(
         (run.botChatOrcaId ? itemByBotChat.get(`${run.assignedBotId}|${run.botChatOrcaId}`) : null) ??
         null;
       const sid = [run.sourceSessionId, run.planSessionId, run.devSessionId, run.qaSessionId].find((id) => !!id && visibleSessionIds.has(id)) ?? null;
-      const runBotUsable = canUseBot(access, run.assignedBotId);
+      const botId = visibleBotId(access.scope, run.assignedBotId);
       botLink = {
-        botId: runBotUsable ? run.assignedBotId : null,
-        botName: runBotUsable ? cleanRequired(run.assignedBot.name) : null,
+        botId,
+        botName: visibleBotName(access.scope, run.assignedBotId, cleanRequired(run.assignedBot.name)),
         sessionId: sid,
-        sessionHref: sid ? (runBotUsable ? orcaBotChatHref(run.assignedBotId, { session: sid }) : `/orca?tab=overview&session=${sid}`) : null,
-        itemNumber: runBotUsable ? it?.number ?? run.botItemNumber ?? null : null,
-        itemStatusKey: runBotUsable && it ? itemStatusKey(it.status) : null,
+        sessionHref: sid ? (botId ? orcaBotChatHref(botId, { session: sid }) : `/orca?tab=overview&session=${sid}`) : null,
+        itemNumber: botId ? it?.number ?? run.botItemNumber ?? null : null,
+        itemStatusKey: botId && it ? itemStatusKey(it.status) : null,
       };
     }
     return {

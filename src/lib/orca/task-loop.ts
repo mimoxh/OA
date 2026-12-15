@@ -59,7 +59,8 @@ import {
   type OrcaActor,
 } from "./guard";
 import { assertOrcaItemBotAccess, hasOrcaBotCapability, canSeeSessionProjection, loadOwnershipScope } from "./ownership";
-import { HIDDEN_ORCA_BOT_NAME, TASK_ASSIGNEE_AUDIT, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
+import { HIDDEN_VISIBLE_BOT_ID, HIDDEN_VISIBLE_BOT_NAME, visibleBotId, visibleBotName } from "./visible-bot-shared";
+import { TASK_ASSIGNEE_AUDIT, loadHiddenBotIdentities, loadHiddenBotsById, redactBotIdentityDeep, redactBotIdentityText } from "./bot-identity";
 import {
   assertSafeGitBranchName,
   isSafeGitBranchName,
@@ -237,8 +238,9 @@ export async function getTaskOrcaRun(
       payload: neutralizeContent || neutralizeDecision ? null : payload,
       actorUserId: e.actorUserId,
       actorUserName: e.actorUserId ? (actorNames.get(e.actorUserId) ?? null) : null,
-      actorBotId: e.actorBotId,
-      actorBotName: e.actorBotName,
+      actorBotId: visibleBotId(ownership, e.actorBotId),
+      // 看不到的（或已无法归属的）Bot 仍保留「有一只 Bot 做了这件事」，只给通用占位名
+      actorBotName: visibleBotName(ownership, e.actorBotId, e.actorBotName) ?? (e.actorBotId || e.actorBotName ? HIDDEN_VISIBLE_BOT_NAME : null),
       relatedSessionId: e.relatedSessionId && visibleSessionIds.has(e.relatedSessionId) ? e.relatedSessionId : null,
       createdAt: e.createdAt.toISOString(),
     };
@@ -321,7 +323,7 @@ export async function getTaskOrcaRun(
         ]);
         botLedItemQuestions = botItemQuestions(item);
         botLed = {
-          bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
+          bot: { id: visibleBotId(ownership, run.assignedBot.id) ?? HIDDEN_VISIBLE_BOT_ID, name: visibleBotName(ownership, run.assignedBot.id, sanitizeOrcaText(run.assignedBot.name)) ?? HIDDEN_VISIBLE_BOT_NAME },
           item: {
             uid: item.uid, number: item.number, title: sanitizeOrcaText(item.title), status: item.status,
             statusKey: itemStatusKey(item.status), version: item.version,
@@ -334,7 +336,7 @@ export async function getTaskOrcaRun(
       } else {
         botLedItemQuestions = [];
         botLed = {
-          bot: { id: run.assignedBot.id, name: sanitizeOrcaText(run.assignedBot.name) },
+          bot: { id: visibleBotId(ownership, run.assignedBot.id) ?? HIDDEN_VISIBLE_BOT_ID, name: visibleBotName(ownership, run.assignedBot.id, sanitizeOrcaText(run.assignedBot.name)) ?? HIDDEN_VISIBLE_BOT_NAME },
           item: null,
           workers,
         };
@@ -406,7 +408,7 @@ export async function getTaskOrcaRun(
     taskId: run.taskId,
     projectId: run.projectId,
     targetRepoId: run.targetRepoId,
-    assignedBotId: run.assignedBotId,
+    assignedBotId: visibleBotId(ownership, run.assignedBotId) ?? HIDDEN_VISIBLE_BOT_ID,
     baseBranch: run.baseBranch,
     workBranch: run.workBranch,
     executionMode: normalizeExecutionMode(run.executionMode),
@@ -453,8 +455,8 @@ export async function getTaskOrcaRun(
         : remotes.map((r) => memberSafeWebUrl(r.webUrl)).find((u): u is string => !!u) ?? null,
     },
     assignedBot: {
-      id: run.assignedBot.id,
-      name: run.assignedBot.name,
+      id: visibleBotId(ownership, run.assignedBot.id) ?? HIDDEN_VISIBLE_BOT_ID,
+      name: visibleBotName(ownership, run.assignedBot.id, run.assignedBot.name) ?? HIDDEN_VISIBLE_BOT_NAME,
       roleTag: normalizeBotRoleTag(run.assignedBot.roleTag),
       specialty: run.assignedBot.specialty,
       virtualUserId: run.assignedBot.virtualUser?.userId ?? null,
@@ -471,6 +473,7 @@ export async function getTaskOrcaRun(
   };
   // 私有 Bot 身份脱敏：任务可见不等于 Bot 可见。无权查看者（含超管 / 项目管理者）保留运行态、方案、分支 / PR 与拍板能力，
   // 但拿不到负责 Bot、会诊 Bot 及事件里出现的 Bot id / 名称 / 虚拟用户 id；会话 id 一律按各会话自身 ACL 判定。
+  // 结构化的 id / 名称字段在上面装配时已由 visibleBotId / visibleBotName 换成占位，这里处理其余画像字段与自由文本里的名字。
   const hiddenBots = await loadHiddenBotIdentities(client, user, {
     // 只收与本次运行实际关联的 Bot（负责 Bot、事件 / 会诊里的 Bot），不拿项目其它挂载 Bot 的名字去改写方案正文
     botIds: [run.assignedBotId, ...run.events.flatMap((e) => {
@@ -482,24 +485,12 @@ export async function getTaskOrcaRun(
   let safeDto = dto;
   if (hiddenBots.length) {
     const assignedHidden = hiddenBotIds.has(run.assignedBotId);
-    const maskEvent = <E extends { actorBotId?: string | null; actorBotName: string | null; relatedSessionId: string | null }>(e: E, botId: string | null): E =>
-      botId && hiddenBotIds.has(botId) ? { ...e, ...("actorBotId" in e ? { actorBotId: null } : {}), actorBotName: HIDDEN_ORCA_BOT_NAME } : e;
-    const eventBotId = new Map(run.events.map((e) => [e.id, e.actorBotId]));
-    const safeEvents = dto.events.map((e) => maskEvent(e, e.actorBotId));
     safeDto = redactBotIdentityDeep(
       {
         ...dto,
-        events: safeEvents,
-        consultations: safeEvents.filter((e) => e.kind === "bot_consult"),
-        planRevisions: dto.planRevisions.map((p) => {
-          const src = run.events.find((e) => e.kind === "plan_revision" && e.planVersion === p.version && e.createdAt.toISOString() === p.createdAt);
-          return maskEvent(p, src ? eventBotId.get(src.id) ?? null : null);
-        }),
         ...(assignedHidden
           ? {
-              assignedBotId: "",
-              assignedBot: { id: "", name: HIDDEN_ORCA_BOT_NAME, roleTag: normalizeBotRoleTag(null), specialty: null, virtualUserId: null },
-              botLed: dto.botLed ? { ...dto.botLed, bot: { id: "", name: HIDDEN_ORCA_BOT_NAME } } : dto.botLed,
+              assignedBot: { ...dto.assignedBot, roleTag: normalizeBotRoleTag(null), specialty: null, virtualUserId: null },
               recovery: dto.recovery ? { ...dto.recovery, canRetryStep: false } : dto.recovery,
             }
           : {}),
@@ -2747,7 +2738,7 @@ export type BridgeTaskDocContext =
   | { docId: string; skipped: "no_access" | "not_found" }
   | { docId: string; title: string; kind: string; markdown: string; truncated: boolean };
 
-export type BridgeTaskContextDTO = {
+export type BridgeTaskContextPayload = {
   taskId: string;
   taskCode: string;
   projectId: string;
@@ -2828,7 +2819,7 @@ export async function buildBridgeTaskContext(
   node: { id: string },
   taskId: string,
   commandId: string | null | undefined,
-): Promise<BridgeTaskContextDTO> {
+): Promise<BridgeTaskContextPayload> {
   const { run, cmd } = await assertBridgeNodeActiveTaskCommand(client, node, taskId, commandId);
   const task = run.task;
 

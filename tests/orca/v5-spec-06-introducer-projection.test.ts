@@ -197,7 +197,7 @@ describe("负责人新决定 B：普通项目成员把自己能用的 Bot 带进
 
   const ownerDenied = async (actor: V5User) =>
     (await loadAuditListForViewer(db, await actorOf(bOwner), { action: "denied", operator: actor.id, page: 1, pageSize: 200 })).total;
-  const projectBotIds = async (viewer: V5User) => ((await listBotMembers(viewer, bProject.id)).body.members ?? []).map((m) => m.botId);
+  const projectBotIds = async (viewer: V5User): Promise<string[]> => ((await listBotMembers(viewer, bProject.id)).body.members ?? []).map((m) => m.botId as string);
 
   before(async () => {
     bOwner = await createUser("B所有者");

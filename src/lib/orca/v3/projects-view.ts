@@ -11,6 +11,7 @@ import { collectInternalRemoteHosts, deriveVisibleProjectIdentity, memberSafePro
 import { isNonPublicRemoteUrl, memberSafeRemoteKey, memberSafeWebUrl, redactKnownHosts, stripKnownHostsDeep } from "@/lib/orca/remotes";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { canSeePrivateSession, canSeeSessionProjection, privateSessionOr, type OrcaScope } from "@/lib/orca/ownership";
+import { visibleBotId, type VisibleBotIds } from "@/lib/orca/visible-bot-shared";
 
 function shas(raw: string): string[] { return recentCommitShas(raw); }
 
@@ -171,7 +172,7 @@ export async function listLogicalProjects(client: DbClient, user: OrcaActor) {
 }
 
 /** E3 逻辑项目详情（管理员）。same builder 被 E10 成员投影复用（admin=false 剥离敏感字段）。 */
-export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null; accessibleBotIds?: ReadonlySet<string> | null; sessionScope?: OrcaScope | null; sharedProjectIds?: ReadonlySet<string> | null }) {
+export async function buildLogicalProjectDetail(client: DbClient, id: string, opts: { admin: boolean; ownedInstanceIds?: Set<string> | null; oaAccess?: Pick<V3Access, "oaVisibleProjectIds"> | null; accessibleBotIds?: VisibleBotIds | null; sessionScope?: OrcaScope | null; sharedProjectIds?: ReadonlySet<string> | null }) {
   const raw = await client.orcaProject.findUnique({
     where: { id },
     include: {
@@ -292,9 +293,10 @@ export async function buildLogicalProjectDetail(client: DbClient, id: string, op
         const link = worker ? linkByDispatch.get(worker.dispatchId) ?? null : null;
         let source: { label: string; href: string | null } | null = null;
         if (opts.admin) {
-          if (worker && link && canShowBot(link.item.bot.id)) {
+          const sourceBotId = link && opts.accessibleBotIds ? visibleBotId(opts.accessibleBotIds, link.item.bot.id) : null;
+          if (worker && link && sourceBotId) {
             const originName = worker.originInstanceId ? instancesById.get(worker.originInstanceId)?.name ?? null : null;
-            source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: orcaBotChatHref(link.item.bot.id, { item: link.item.uid }) };
+            source = { label: `来源：${originName ? `${originName} 的 ` : ""}${link.item.bot.name} · Item #${link.item.number ?? link.item.uid}`, href: orcaBotChatHref(sourceBotId, { item: link.item.uid }) };
           } else if (worker) {
             source = { label: "来源：派单 Worker", href: null };
           } else if (w.lineageOrigin) {

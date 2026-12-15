@@ -71,8 +71,8 @@ export function BotItemDrawer({
   const item = items.find((it) => it.uid === itemUid) ?? null;
 
   const chatSessionId = item?.chat?.sessionId ?? null;
-  const chatHref = chatSessionId
-    ? orcaBotChatHref(botId, { session: chatSessionId })
+  const chatHref = detail && chatSessionId
+    ? orcaBotChatHref(detail.id, { session: chatSessionId })
     : null;
 
   const handleSubmit = async (payload: { picks: Record<string, string[]>; note: string }): Promise<DecisionSubmitResult> => {

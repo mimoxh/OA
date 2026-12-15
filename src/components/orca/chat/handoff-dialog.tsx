@@ -60,7 +60,7 @@ export function HandoffDialog({
   const [sessionId, setSessionId] = useState("");
   const [chatsState, setChatsState] = useState<{ botId: string; rows: { sessionId: string; title: string; kind: string }[] } | null>(null);
   const [result, setResult] = useState<{
-    botId: string;
+    botId: BotRow["id"] | null;
     botName: string;
     sessionId: string | null;
     hostOffline: boolean;
@@ -162,7 +162,7 @@ export function HandoffDialog({
         onSuccess: (res) => {
           const r = res as { sessionId?: string; hostOffline?: boolean };
           setResult({
-            botId: effectiveBotId,
+            botId: selectedBot?.id ?? null,
             botName: selectedBot?.name ?? "Bot",
             sessionId: mode === "existing_session" ? effectiveSessionId : (r.sessionId ?? null),
             hostOffline: r.hostOffline === true,
@@ -173,7 +173,7 @@ export function HandoffDialog({
     );
   };
 
-  const openChatHref = result
+  const openChatHref = result?.botId
     ? result.sessionId
       ? orcaBotChatHref(result.botId, { session: result.sessionId })
       : orcaBotChatHref(result.botId)

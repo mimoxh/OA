@@ -125,6 +125,10 @@ test("oa/no-brand-cast", () => {
       },
       {
         code: "const id = value as VisibleBotId;",
+        filename: "src/lib/orca/visible-bot-shared.ts",
+      },
+      {
+        code: "const ids = new Set(list) as VisibleBotIds;",
         filename: "src/lib/orca/ownership.ts",
       },
     ],
@@ -140,9 +144,51 @@ test("oa/no-brand-cast", () => {
         errors: [{ messageId: "noBrandCast" }],
       },
       {
+        // 每个品牌只认自己的生产者文件
+        code: "const id = value as VisibleBotId;",
+        filename: "src/lib/orca/ownership.ts",
+        errors: [{ messageId: "noBrandCast" }],
+      },
+      {
+        code: "const ids = new Set([botId]) as unknown as VisibleBotIds;",
+        filename: "src/lib/orca/bot-model.ts",
+        errors: [{ messageId: "noBrandCast" }],
+      },
+      {
+        code: "const row = value as { kind: string; botId?: VisibleBotId | null };",
+        filename: "src/components/example.tsx",
+        errors: [{ messageId: "noBrandCast" }],
+      },
+      {
         code: "const name = <VisibleBotName>value;",
         filename: "src/example.ts",
         errors: [{ messageId: "noBrandCast" }],
+      },
+    ],
+  });
+});
+
+test("oa/visible-bot-fields", () => {
+  tsTester.run("visible-bot-fields", oaPlugin.rules["visible-bot-fields"] as Rule.RuleModule, {
+    valid: [
+      { code: "export type RowDTO = { botId: VisibleBotId | null; botName: VisibleBotName | null; leadBotId?: VisibleBotId };" },
+      { code: "export type RowDTO = { bot: { id: VisibleBotId; name: VisibleBotName }; bots: { id: VisibleBotId; roleTag: string }[] };" },
+      // 管理端保留的 Orca 原始 id、非 DTO 的数据库行 / 输入类型不在约束内
+      { code: "export type RowDTO = { orcaBotId: string };" },
+      { code: "type MountRow = { botId: string; bot: { id: string; name: string } };" },
+    ],
+    invalid: [
+      {
+        code: "export type RowDTO = { botId: string; botName: string | null };",
+        errors: [{ messageId: "plainBotField" }, { messageId: "plainBotField" }],
+      },
+      {
+        code: "export interface RunDTO { run: { assignedBotId?: string } }",
+        errors: [{ messageId: "plainBotField" }],
+      },
+      {
+        code: "export type RunDTO = { assignedBot: { id: string; name: string } | null; bots: { id: string }[] };",
+        errors: [{ messageId: "plainBotField" }, { messageId: "plainBotField" }, { messageId: "plainBotField" }],
       },
     ],
   });

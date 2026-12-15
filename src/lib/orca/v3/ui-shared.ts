@@ -1,4 +1,5 @@
 /** Orca v3 工作台纯 UI helper（client-safe：无 react/next/server 依赖）。 */
+import type { VisibleBotId } from "@/lib/orca/visible-bot-shared";
 
 export const ORCA_TABS = [
   { key: "overview", label: "总览", shortLabel: "总览" },
@@ -6,7 +7,7 @@ export const ORCA_TABS = [
 ] as const;
 
 /** Orca Bot 单聊深链：/messages 原生承载（v5 Module 4/5） */
-export function orcaBotChatHref(botId: string, opts: { session?: string | null; item?: string | null } = {}): string {
+export function orcaBotChatHref(botId: VisibleBotId, opts: { session?: string | null; item?: string | null } = {}): string {
   const params = new URLSearchParams({ orcaBot: botId });
   if (opts.session) params.set("topic", opts.session);
   if (opts.item) params.set("item", opts.item);

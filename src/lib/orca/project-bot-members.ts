@@ -22,7 +22,8 @@ import {
   withDeferredDeniedAudits,
   type OrcaActor,
 } from "./guard";
-import { accessibleBotWhere, assertOrcaBotCapability, isBotOwner, orcaBotAudienceIds, orcaBotCapabilityWhere } from "./ownership";
+import { accessibleBotWhere, assertOrcaBotCapability, isBotOwner, orcaBotAudienceIds, orcaBotCapabilityWhere, visibleBotIdsOf } from "./ownership";
+import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 import { ensureOrcaBotVirtualUser, orcaBotAvatarColor, orcaBotDisplayName } from "./virtual-user";
 import { hasPermission } from "@/lib/permissions";
 import { runSqliteImmediateTx } from "./v3/tx";
@@ -33,7 +34,7 @@ import { ORCA_PROJECT_BOTS_EVENT, viewerPrimaryBotIds, type ProjectBotCandidateD
 
 export { ORCA_PROJECT_BOTS_EVENT, type ProjectBotCandidateDTO, type ProjectBotMemberDTO } from "./project-bot-members-shared";
 
-const BOT_MOUNT_SELECT = {
+const botMountSelect = (viewerId: string) => ({
   id: true,
   projectId: true,
   botId: true,
@@ -50,9 +51,10 @@ const BOT_MOUNT_SELECT = {
       ownerUserId: true,
       virtualUserId: true,
       host: { select: { node: { select: { createdById: true } } } },
+      grants: { where: { granteeUserId: viewerId }, select: { granteeUserId: true, level: true } },
     },
   },
-} as const;
+}) as const;
 
 type MountRow = {
   id: string;
@@ -70,16 +72,18 @@ type MountRow = {
     ownerUserId: string | null;
     virtualUserId: string | null;
     host: { node: { createdById: string | null } | null } | null;
+    grants: { granteeUserId: string; level: string | null }[];
   };
 };
 
 function toMemberDTO(m: MountRow, viewerId: string): ProjectBotMemberDTO {
+  const visible = visibleBotIdsOf([m.bot], viewerId);
   const roleTag = normalizeBotRoleTag(m.bot.roleTag);
   return {
-    botId: m.botId,
+    botId: visibleBotId(visible, m.bot.id)!,
     virtualUserId: m.bot.virtualUserId ?? null,
     name: orcaBotDisplayName(m.bot.name),
-    botName: m.bot.name,
+    botName: visibleBotName(visible, m.bot.id, m.bot.name)!,
     avatarColor: orcaBotAvatarColor(m.bot.roleTag),
     roleTag,
     specialty: m.bot.specialty ?? null,
@@ -107,7 +111,7 @@ export async function loadVisibleProjectBotMembers(
   const mounts = (await client.projectOrcaBot.findMany({
     where: { projectId: { in: [...projectIds] }, bot: accessibleBotWhere(viewer.id) },
     orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-    select: BOT_MOUNT_SELECT,
+    select: botMountSelect(viewer.id),
   })) as MountRow[];
   const byProject = new Map<string, MountRow[]>();
   for (const m of mounts) {
@@ -143,13 +147,15 @@ export async function listProjectBotCandidates(client: DbClient, viewer: OrcaAct
     select: {
       id: true, name: true, roleTag: true, specialty: true, paused: true, ownerUserId: true,
       host: { select: { node: { select: { createdById: true } } } },
+      grants: { where: { granteeUserId: viewer.id }, select: { granteeUserId: true, level: true } },
     },
     take: 200,
   });
+  const candidateIds = visibleBotIdsOf(bots, viewer.id);
   return bots.map((b) => ({
-    botId: b.id,
+    botId: visibleBotId(candidateIds, b.id)!,
     name: orcaBotDisplayName(b.name),
-    botName: b.name,
+    botName: visibleBotName(candidateIds, b.id, b.name)!,
     avatarColor: orcaBotAvatarColor(b.roleTag),
     roleTag: normalizeBotRoleTag(b.roleTag),
     specialty: b.specialty ?? null,
@@ -252,7 +258,7 @@ export async function addProjectBotMember(
 
         const existing = await tx.projectOrcaBot.findUnique({
           where: { projectId_botId: { projectId, botId } },
-          select: BOT_MOUNT_SELECT,
+          select: botMountSelect(fresh.id),
         });
         const viewerMember = async (mount: MountRow, virtualUserId: string) => {
           const visible = await loadVisibleProjectBotMembers(tx, fresh, [projectId]);
@@ -281,7 +287,7 @@ export async function addProjectBotMember(
         });
         const audience = await projectBotEventAudience(tx, projectId, botId, fresh.id);
         queueEvent(audience, { type: ORCA_PROJECT_BOTS_EVENT, projectId, botId, action: "added", at: new Date().toISOString() });
-        const mount = (await tx.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId, botId } }, select: BOT_MOUNT_SELECT })) as MountRow;
+        const mount = (await tx.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId, botId } }, select: botMountSelect(fresh.id) })) as MountRow;
         return { status: "added" as const, member: await viewerMember(mount, vu.userId) };
       }),
     );

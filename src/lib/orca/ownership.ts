@@ -7,6 +7,7 @@ import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "./guard";
+import type { VisibleBotIds } from "./visible-bot-shared";
 
 export type OrcaScope = {
   userId: string;
@@ -15,8 +16,31 @@ export type OrcaScope = {
   ownedInstanceIds: Set<string>;
   ownedBotIds: Set<string>;
   grantedBotIds: Set<string>;
-  botIds: Set<string>;
+  /** 可见 Bot 全集（所有 ∪ 被授权）；visibleBotId / visibleBotName 只认这份签发过的集合 */
+  botIds: VisibleBotIds;
 };
+
+/** 唯一的 VisibleBotIds 签发点：只在本文件内、对已做过能力判定的 id 调用 */
+function mintVisibleBotIds(ids: Iterable<string>): VisibleBotIds {
+  return new Set(ids) as ReadonlySet<string> as VisibleBotIds;
+}
+
+export const NO_VISIBLE_BOTS: VisibleBotIds = mintVisibleBotIds([]);
+
+/** 已带 ACL 字段（orcaBotAclSelect）的 Bot 行里，viewer 能 view 的那部分 */
+export function visibleBotIdsOf(rows: readonly (OrcaBotAclRow & { id: string })[], viewerId: string): VisibleBotIds {
+  return mintVisibleBotIds(rows.filter((b) => hasBotCapability(b, viewerId, "view")).map((b) => b.id));
+}
+
+/** viewer 能 view 的 Bot id；给出 botIds 时只在其中判定（不检查插件开关，由调用方负责） */
+export async function loadVisibleBotIds(client: DbClient, viewerId: string, botIds?: readonly string[]): Promise<VisibleBotIds> {
+  if (botIds && !botIds.length) return NO_VISIBLE_BOTS;
+  const rows = await client.orcaBot.findMany({
+    where: botIds ? { AND: [{ id: { in: [...new Set(botIds)] } }, accessibleBotWhere(viewerId)] } : accessibleBotWhere(viewerId),
+    select: { id: true },
+  });
+  return mintVisibleBotIds(rows.map((r) => r.id));
+}
 
 /** 一次性解析用户的 Orca 所有权范围（节点 → 主机 / 实例 / Bot 全集 + 被授权 Bot） */
 export async function resolveOrcaScope(client: DbClient, user: { id: string }): Promise<OrcaScope> {
@@ -46,7 +70,7 @@ export async function resolveOrcaScope(client: DbClient, user: { id: string }): 
     ownedInstanceIds,
     ownedBotIds,
     grantedBotIds,
-    botIds: new Set([...ownedBotIds, ...grantedBotIds]),
+    botIds: mintVisibleBotIds([...ownedBotIds, ...grantedBotIds]),
   };
 }
 
@@ -244,7 +268,7 @@ export type OrcaBotCapabilityDenyOptions = {
 
 /**
  * Bot 能力守卫：插件开启 → 看得到（否则 denied 审计 + 404，不泄露存在性）→ 拥有所需能力（否则 denied 审计 + 403）。
- * 每次拒绝恰好一条拒绝审计。
+ * 每次拒绝恰好一条拒绝审计。通过后返回 visible：给 DTO 填这只 Bot 的 id / 名称时交给 visibleBotId / visibleBotName。
  */
 export async function assertOrcaBotCapability(
   client: DbClient,
@@ -253,7 +277,7 @@ export async function assertOrcaBotCapability(
   capability: OrcaBotCapability,
   action: string,
   opts: OrcaBotCapabilityDenyOptions = {},
-): Promise<{ bot: { id: string; ownerUserId: string | null }; isOwner: boolean }> {
+): Promise<{ bot: { id: string; ownerUserId: string | null }; isOwner: boolean; visible: VisibleBotIds }> {
   if (!opts.skipPluginCheck) await assertOrcaPluginEnabled(client);
   const bot = await client.orcaBot.findUnique({ where: { id: botId }, select: { id: true, ...orcaBotAclSelect([user.id]) } });
   const caps = orcaBotCapabilitiesOf(bot, user.id);
@@ -269,7 +293,7 @@ export async function assertOrcaBotCapability(
     await recordOrcaDeniedAudit(client, user, "orca_bot", botId, `越权操作被拦截：${CAPABILITY_DENIED_AUDIT[capability]}（${action}）`);
     throw new OrcaPluginError(403, "forbidden", CAPABILITY_DENIED_MESSAGE[capability]);
   }
-  return { bot: { id: bot.id, ownerUserId: bot.ownerUserId ?? null }, isOwner: caps.has("grant") };
+  return { bot: { id: bot.id, ownerUserId: bot.ownerUserId ?? null }, isOwner: caps.has("grant"), visible: mintVisibleBotIds([bot.id]) };
 }
 
 /** 任务侧拍板入口：事项所属 Bot 的 use 能力。无权 / Bot 不存在统一 403，不区分，记录拒绝审计 */

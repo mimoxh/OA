@@ -5,14 +5,15 @@
  */
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { accessibleBotWhere, isBotOwner, orcaBotOwnerId } from "@/lib/orca/ownership";
+import { accessibleBotWhere, isBotOwner, orcaBotOwnerId, visibleBotIdsOf } from "@/lib/orca/ownership";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { cleanText } from "@/lib/orca/v3/access";
+import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type ContactsOrcaBotRow = {
-  botId: string;
-  botName: string;
+  botId: VisibleBotId;
+  botName: VisibleBotName;
   virtualUserId: string;
   avatarColor: string | null;
   online: boolean;
@@ -37,6 +38,7 @@ export async function loadContactsOrcaBots(client: DbClient, user: { id: string 
     include: {
       virtualUser: { select: { userId: true, user: { select: { avatarColor: true } } } },
       host: { select: { name: true, node: { select: { createdById: true } } } },
+      grants: { where: { granteeUserId: user.id }, select: { granteeUserId: true, level: true } },
     },
     orderBy: { name: "asc" },
   });
@@ -57,11 +59,12 @@ export async function loadContactsOrcaBots(client: DbClient, user: { id: string 
   const owners = ownerIds.length ? await client.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, name: true } }) : [];
   const ownerNameById = new Map(owners.map((u) => [u.id, u.name]));
   const now = new Date();
+  const visibleIds = visibleBotIdsOf(rows, user.id);
   return rows.map((b) => {
     const inst = b.instanceId ? instanceById.get(b.instanceId) : undefined;
     return {
-      botId: b.id,
-      botName: b.name,
+      botId: visibleBotId(visibleIds, b.id)!,
+      botName: visibleBotName(visibleIds, b.id, b.name)!,
       virtualUserId: ensured.get(b.id)!.userId,
       avatarColor: ensured.get(b.id)!.avatarColor || null,
       online: inst ? isInstanceOnline(inst, inst.nodeId ? nodeById.get(inst.nodeId) : null, now) : false,

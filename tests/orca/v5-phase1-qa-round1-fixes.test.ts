@@ -1,6 +1,7 @@
 // OA × Orca v5 Phase 1 QA round-1 修复回归：所有权脱敏、授权可写、绑定原子性、
 // PMS 指派拦截、ingest 虚拟用户、节点配对与无主节点竞态认领。
 import "./setup-db";
+import type { VisibleBotId, VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
@@ -851,7 +852,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     assert.equal(granted.bots.some((b) => b.id === ids.botA), true);
     assert.equal(keepSelectableBotId(granted, ids.botA, ""), ids.botA, "仍在候选里的选中态保留");
 
-    const withLead = { ...granted, leadBotId: ids.botA };
+    const withLead = { ...granted, leadBotId: ids.botA as VisibleBotId };
     const afterRevoke = removeRevokedBotFromDispatchOptions(withLead, ids.botA);
     assert.deepEqual(afterRevoke?.bots, [], "被撤权 Bot 立即从候选消失");
     assert.equal(afterRevoke?.leadBotId, null, "主责 Bot 引用同步清空");
@@ -997,8 +998,8 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     }
     const alpha = granted.bots.find((b) => b.id === ids.botA);
     assert.ok(alpha);
-    const other = { ...alpha, id: "bot-other", name: "OtherBot", virtualUserId: "vu-other", isPrimary: false };
-    const third = { ...other, id: "bot-third", name: "ThirdBot", virtualUserId: "vu-third", isPrimary: true };
+    const other = { ...alpha, id: "bot-other" as VisibleBotId, name: "OtherBot" as VisibleBotName, virtualUserId: "vu-other", isPrimary: false };
+    const third = { ...other, id: "bot-third" as VisibleBotId, name: "ThirdBot" as VisibleBotName, virtualUserId: "vu-third", isPrimary: true };
     const two = { ...granted, bots: [alpha, other] };
 
     assert.equal(resolveDispatchBotId(two, ids.botA), ids.botA, "仍在候选里的选中 Bot 保留");
@@ -1202,6 +1203,27 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     for (const file of ["pms/task-dialog.tsx", "pms/task-center.tsx", "im/quick-task-dialog.tsx"]) {
       const src = readFileSync(new URL(`../../src/components/${file}`, import.meta.url), "utf8");
       assert.match(src, /workMode: resolveDispatchWorkMode\(orca(Dispatch)?Options, orcaConfig\.workMode\)/, `${file} 提交前同样降级闭环模式`);
+    }
+  });
+
+  it("会话面包屑的事项节点跟随派出事项的那只 Bot：自己的会话由他人私有 Bot 派出时，不带出该 Bot 的 id 与事项", async () => {
+    const foreign = await createOwnerBot("ForeignDispatcher");
+    const before = await db.orcaSession.findUniqueOrThrow({ where: { id: ids.sessionA } });
+    const ownerActor = actorOf("owner", ["admin", "pms:view"], "ALL");
+    const dispatchId = "dispatch-foreign-bot";
+    try {
+      await db.orcaBot.update({ where: { id: foreign.id }, data: { ownerUserId: ids.member } });
+      await db.orcaBotItem.create({ data: { botId: foreign.id, uid: "foreign-item", number: 77, title: "他人事项", status: "in_progress", links: { create: { kind: "worker", ref: dispatchId } } } });
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { dispatchId } });
+      const hidden = await getSessionDetail(db, ownerActor, ids.sessionA);
+      assert.equal((hidden.breadcrumb ?? []).some((c) => c.type === "item"), false, "看不到派出 Bot 时没有事项节点");
+      assert.equal(JSON.stringify(hidden).includes(foreign.id), false, "详情不含他人 Bot id");
+      await db.orcaBotGrant.create({ data: { botId: foreign.id, granteeUserId: ids.owner, grantedById: ids.member, level: "USE" } });
+      const granted = await getSessionDetail(db, ownerActor, ids.sessionA);
+      assert.equal((granted.breadcrumb ?? []).find((c) => c.type === "item")?.label, "Item #77", "获授权后事项节点出现");
+    } finally {
+      await db.orcaSession.update({ where: { id: ids.sessionA }, data: { dispatchId: before.dispatchId } });
+      await db.orcaBot.delete({ where: { id: foreign.id } });
     }
   });
 
