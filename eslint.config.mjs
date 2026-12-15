@@ -11,6 +11,12 @@ const eslintConfig = defineConfig([
     plugins: { oa: oaPlugin },
     rules: {
       "oa/exemption-format": "error",
+    },
+  },
+  {
+    files: ["src/**/*.{ts,tsx,mjs,js}", "scripts/**/*.{ts,tsx,mjs,js}"],
+    plugins: { oa: oaPlugin },
+    rules: {
       "oa/orca-live-rows": "error",
     },
   },
