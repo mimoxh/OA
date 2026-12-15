@@ -2,10 +2,22 @@ import test from "node:test";
 import { RuleTester } from "eslint";
 import type { Rule } from "eslint";
 import oaPlugin from "../../eslint-rules/index.mjs";
+import nextTs from "eslint-config-next/typescript";
+
+const tsParser = nextTs.find((config) => config.languageOptions?.parser)?.languageOptions?.parser;
 
 const tester = new RuleTester({
   plugins: { oa: oaPlugin },
   languageOptions: {
+    ecmaVersion: 2022,
+    sourceType: "module",
+  },
+});
+
+const tsTester = new RuleTester({
+  plugins: { oa: oaPlugin },
+  languageOptions: {
+    parser: tsParser,
     ecmaVersion: 2022,
     sourceType: "module",
   },
@@ -91,6 +103,46 @@ test("oa/orca-live-rows", () => {
       {
         code: "tx.orcaAutomation.count();",
         errors: [{ messageId: "missingRemovedAt" }],
+      },
+    ],
+  });
+});
+
+test("oa/no-brand-cast", () => {
+  tsTester.run("no-brand-cast", oaPlugin.rules["no-brand-cast"] as Rule.RuleModule, {
+    valid: [
+      {
+        code: "const tx = value as DbClient;",
+        filename: "src/example.ts",
+      },
+      {
+        code: "const tx = value as OrcaWriteTx;",
+        filename: "src/lib/orca/v3/tx.ts",
+      },
+      {
+        code: "const id = value as VisibleBotId;",
+        filename: "tests/example.ts",
+      },
+      {
+        code: "const id = value as VisibleBotId;",
+        filename: "src/lib/orca/ownership.ts",
+      },
+    ],
+    invalid: [
+      {
+        code: "const tx = value as OrcaWriteTx;",
+        filename: "src/example.ts",
+        errors: [{ messageId: "noBrandCast" }],
+      },
+      {
+        code: "const id = value as VisibleBotId | null;",
+        filename: "src/example.ts",
+        errors: [{ messageId: "noBrandCast" }],
+      },
+      {
+        code: "const name = <VisibleBotName>value;",
+        filename: "src/example.ts",
+        errors: [{ messageId: "noBrandCast" }],
       },
     ],
   });

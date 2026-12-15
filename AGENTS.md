@@ -102,3 +102,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 | Read OrcaWorktree/OrcaHostSetup/OrcaAutomation with removedAt in where | `oa/orca-live-rows` + `eslint-suppressions.json` ratchet |
 | Isolated Next instances don't touch tsconfig.json | `next.config.ts` `typescript.tsconfigPath` |
 | Tests use tests/orca/platform.ts / setup-tz | `no-restricted-*` in eslint.config.mjs tests block |
+| Enqueue Orca commands inside runSqliteImmediateTx | `OrcaWriteTx` parameter type + `oa/no-brand-cast` |

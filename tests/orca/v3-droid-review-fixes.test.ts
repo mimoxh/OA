@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 import "./setup-db";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -663,12 +664,12 @@ describe("B3 follow-up commands route to execution host", () => {
       commandType: "task.direct_develop",
       payload: { orcaRepoId: ctx.winSetup.orcaRepoId, hostSetupId: ctx.winSetup.id, pushRemoteName: "gitea" },
     };
-    const firstCmd = await enqueueOrcaCommand(db, base as never);
+    const firstCmd = await enqueueOrcaCommand(db as OrcaWriteTx, base as never);
     let payload = JSON.parse(firstCmd.payloadJson) as Record<string, unknown>;
     assert.equal(payload.pushRemoteName, "gitea");
     assert.ok(Array.isArray(payload.remotes));
 
-    const secondCmd = await enqueueOrcaCommand(db, { ...base, payload: { orcaRepoId: ctx.winSetup.orcaRepoId, hostSetupId: ctx.winSetup.id, pushRemoteName: null } } as never);
+    const secondCmd = await enqueueOrcaCommand(db as OrcaWriteTx, { ...base, payload: { orcaRepoId: ctx.winSetup.orcaRepoId, hostSetupId: ctx.winSetup.id, pushRemoteName: null } } as never);
     payload = JSON.parse(secondCmd.payloadJson) as Record<string, unknown>;
     assert.equal(payload.pushRemoteName, "origin");
   });
@@ -773,7 +774,7 @@ describe("M6 bot item reply payloads", () => {
     const ctx = await bootTwoHostFixture();
     const { run } = await createCrossHostRun(ctx, true);
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { workMode: "BOT_LED", botItemUid: "item-needs-you", botItemNumber: 88 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok", authorizedBotId: ctx.bot.id });
+    await enqueueBotItemReply(db as OrcaWriteTx, { runId: run.id, userId: ctx.user.id, decision: "approve", text: "ok", authorizedBotId: ctx.bot.id });
     const first = await latestCommand("bot_item.reply");
     assert.equal(first.payload.botItemUid, "item-needs-you");
     assert.equal(first.payload.itemNumber, 88);

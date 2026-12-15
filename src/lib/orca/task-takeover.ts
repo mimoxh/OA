@@ -14,7 +14,7 @@ import { withPmsDenialAudit } from "@/lib/pms/service";
 import { currentTakeoverStore, newTakeoverStore, runInTakeoverScope, type TaskBotTransition } from "./task-takeover-scope";
 import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig, type TakeoverMode } from "./task-takeover-shared";
 import { dispatchUnboundDelivery, isProjectUnbound, type UnboundDeliveryResult } from "./unbound-delivery";
-import { runSqliteImmediateTx } from "./v3/tx";
+import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 
 export { noteTaskBotTransition, type TaskBotTransition } from "./task-takeover-scope";
 
@@ -221,7 +221,7 @@ export async function runTaskWriteWithOrcaTakeover<T>(
 }
 
 async function dispatchCreateTransition(
-  tx: DbClient,
+  tx: OrcaWriteTx,
   user: OrcaActor,
   t: TaskBotTransition,
   dispatchConfig: OrcaCreateDispatchConfig | undefined,
@@ -290,7 +290,7 @@ export async function runTaskCreateWithOrcaTakeover<T>(
       await opts.beforeCommit?.();
       const buffered = await withRealtimeBuffer(async () => {
         const wakes: (() => Promise<boolean>)[] = [];
-        const result = await db.$transaction(async (tx) => {
+        const result = await runSqliteImmediateTx(db, async (tx) => {
           const store = newTakeoverStore();
           const value = await runInTakeoverScope(store, () => create(tx));
           await opts.beforeTakeover?.();

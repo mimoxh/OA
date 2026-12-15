@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 import "./setup-db";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -115,7 +116,7 @@ describe("Orca v3 command routing", () => {
       where: { id: setup.id },
       data: { localPath: "/tmp/controlled-repo", remotesJson: JSON.stringify([{ name: "fork", url: "https://github.com/me/repo.git" }]), pushRemoteName: "fork", forkOfKey: "github:org/repo" },
     });
-    const enriched = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "task.direct_develop", payload: { orcaRepoId: "repo", targetRepoId: repo.id } });
+    const enriched = await enqueueOrcaCommand(db as OrcaWriteTx, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "task.direct_develop", payload: { orcaRepoId: "repo", targetRepoId: repo.id } });
     const enrichedPayload = JSON.parse((await db.orcaCommand.findUniqueOrThrow({ where: { id: enriched.id } })).payloadJson);
     assert.equal(enrichedPayload.checkoutPath, undefined);
     assert.equal(enrichedPayload.pushRemoteName, "fork");
@@ -124,7 +125,7 @@ describe("Orca v3 command routing", () => {
     await db.orcaCommand.update({ where: { id: enriched.id }, data: { status: "SUCCEEDED" } });
 
     await db.orcaInstance.update({ where: { id: instA.id }, data: { lastHeartbeatAt: new Date(Date.now() - 60 * 60_000) } });
-    const queued = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "worker.send", payload: { x: 1 } });
+    const queued = await enqueueOrcaCommand(db as OrcaWriteTx, { nodeId: nodeA.id, targetInstanceId: instA.id, commandType: "worker.send", payload: { x: 1 } });
     assert.equal((queued as { hostOffline?: boolean }).hostOffline, true);
     assert.equal((queued as { queued?: boolean }).queued, true);
     assert.ok((await db.orcaCommand.findUniqueOrThrow({ where: { id: queued.id } })).errorMessage?.includes("离线，指令已排队"));
@@ -134,7 +135,7 @@ describe("Orca v3 command routing", () => {
 
     const peer = await db.orcaInstance.create({ data: { installationId: "peer-view-x", name: "Peer", authority: "peer_view", nodeId: null } });
     await assert.rejects(
-      () => enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: peer.id, commandType: "worker.send", payload: {} }),
+      () => enqueueOrcaCommand(db as OrcaWriteTx, { nodeId: nodeA.id, targetInstanceId: peer.id, commandType: "worker.send", payload: {} }),
       (e: unknown) => (e as { status?: number; code?: string }).status === 409 && (e as { code?: string }).code === "host_unmanaged",
     );
   });
@@ -149,7 +150,7 @@ describe("Orca v3 command routing", () => {
     const project = await db.project.create({ data: { code: `CK${suffix}`.slice(0, 20), name: "checkpoint", ownerId: user.id } });
     const task = await db.task.create({ data: { projectId: project.id, no: 1, title: "checkpoint", reporterId: user.id } });
     const run = await db.taskOrcaRun.create({ data: { taskId: task.id, projectId: project.id, targetRepoId: repo.id, assignedBotId: bot.id, baseBranch: "main" } });
-    const cmd = await enqueueOrcaCommand(db, { nodeId: nodeA.id, targetInstanceId: instA.id, projectId: project.id, taskId: task.id, commandType: "task.direct_develop", payload: { x: 1, runId: run.id } });
+    const cmd = await enqueueOrcaCommand(db as OrcaWriteTx, { nodeId: nodeA.id, targetInstanceId: instA.id, projectId: project.id, taskId: task.id, commandType: "task.direct_develop", payload: { x: 1, runId: run.id } });
     let now = new Date(Date.UTC(2026, 0, 1, 0));
     const first = await claimOrcaCommands(db, nodeA, { now, leaseMs: 15_000 });
     assert.equal(first.length, 1);

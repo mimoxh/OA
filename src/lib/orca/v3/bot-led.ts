@@ -6,7 +6,7 @@ import { assertCanApproveOrMergeOrcaTask, canApproveOrMergeOrcaTask, OrcaPluginE
 import { assertOrcaItemBotAccess, hasOrcaBotCapability } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
-import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
+import { runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -309,7 +309,7 @@ export async function bindBotItemToTask(
  * 供任务方案反馈 / 方案批准（BOT_LED 分支）调用。
  */
 export async function enqueueBotItemReply(
-  client: DbClient,
+  client: OrcaWriteTx,
   input: {
     runId: string;
     userId: string;

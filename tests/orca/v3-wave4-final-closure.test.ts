@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 // Wave 4 终审收口回归：MacBook 红队 QA 6 Major + 6 Minor，Windows Droid 二轮复审 9 Major + 关键 Minor
 import "./setup-db";
 import assert from "node:assert/strict";
@@ -1080,7 +1081,7 @@ describe("Droid-Major 4 · 管理员回复 / 拍板 Bot 工作项的决策正文
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { run } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { workMode: "BOT_LED", botItemUid: item.uid, botItemNumber: item.number, status: "AWAITING_APPROVAL" } });
     await db.orcaBotItem.update({ where: { id: item.id }, data: { status: "needs-you", version: 9 } });
-    await enqueueBotItemReply(db, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进", authorizedBotId: ctx.bot.id });
+    await enqueueBotItemReply(db as OrcaWriteTx, { runId: run.id, userId: ctx.owner.id, decision: "approve", text: "同意，按方案 A 推进", authorizedBotId: ctx.bot.id });
     const ledCmd = await db.orcaCommand.findFirstOrThrow({ where: { commandType: "bot_item.reply" }, orderBy: { createdAt: "desc" } });
     const led = JSON.parse(ledCmd.payloadJson) as Record<string, unknown>;
     assert.equal(led.expectedVersion, 9);
@@ -1382,7 +1383,7 @@ describe("Droid 关键 Minor", () => {
     await db.orcaHostSetup.update({ where: { id: ctx.winSetup.id }, data: { removedAt: new Date() } });
     const before = await db.orcaCommand.count();
     await expectPluginError(approvePlanAndDevelop(db, ctx.admin, task.id, {}), 409, "host_setup_removed");
-    await expectPluginError(enqueueOrcaCommand(db, { nodeId: "", targetInstanceId: ctx.winSetup.instanceId, commandType: "task.direct_develop", payload: { orcaRepoId: ctx.winSetup.orcaRepoId, hostSetupId: ctx.winSetup.id } } as never), 409, "host_setup_removed");
+    await expectPluginError(enqueueOrcaCommand(db as OrcaWriteTx, { nodeId: "", targetInstanceId: ctx.winSetup.instanceId, commandType: "task.direct_develop", payload: { orcaRepoId: ctx.winSetup.orcaRepoId, hostSetupId: ctx.winSetup.id } } as never), 409, "host_setup_removed");
     assert.equal(await db.orcaCommand.count(), before, "没有任何指令入队");
   });
 

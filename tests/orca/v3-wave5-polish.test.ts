@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 // Wave 5 收口回归：成员内网 URL 投影、任务权限硬门、研发轮次 checkpoint、dispatch link kind 与 v3 细节修复。
 import "./setup-db";
 import assert from "node:assert/strict";
@@ -130,7 +131,7 @@ async function createRun(ctx: TwoHosts, project: { id: string }, opts: { reporte
 
 async function enqueueDevelopCommand(taskId: string, roundToken: string | null) {
   const node = await db.orcaBridgeNode.findFirstOrThrow({ where: { name: "MimoDesktop" } });
-  return enqueueOrcaCommand(db, {
+  return enqueueOrcaCommand(db as OrcaWriteTx, {
     nodeId: node.id,
     commandType: "task.develop_approved",
     taskId,

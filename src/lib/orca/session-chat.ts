@@ -250,69 +250,105 @@ export async function sendOrcaSessionMessage(
   const mergedMessageText = contextBlock ? `${cleanMessage}\n\n${contextBlock}` : cleanMessage;
   const now = new Date();
 
-  const cmd = await enqueueOrcaCommand(client, {
-    nodeId: session.host.nodeId,
-    targetInstanceId: (await resolveCommandTarget(client, { sessionId: session.id })).instanceId,
-    hostId: session.host.id,
-    projectId: brief.oaProjectId ?? session.sharedProjectId,
-    taskId: brief.tasks[0]?.id ?? null,
-    sessionId: session.id,
-    commandType: "session.send_message",
-    payload: {
-      mode: "session_reply",
-      sessionId: session.id,
-      orcaSessionId: session.orcaSessionId,
-      sessionKind: session.sessionKind,
-      orcaBotId: session.bot?.orcaBotId ?? null,
-      botName: session.bot?.name ?? null,
-      // v4：主人可信指令与不可信任务简报分离；同时保留合并后的 messageText 兼容旧 Bridge
-      instruction: cleanMessage,
-      ...(contextBlock ? { contextBlock } : {}),
-      messageText: mergedMessageText,
-      ...(brief.tasks.length ? { taskIds: brief.tasks.map((t) => t.id) } : {}),
-      ...(brief.oaProjectId ? { oaProjectId: brief.oaProjectId } : {}),
-      senderName: user.name ?? "管理员",
-    },
-    requestedById: user.id,
-    wakeFetch: opts.wakeFetch,
-  });
+  const wakes: (() => Promise<boolean>)[] = [];
+  // 事务内的拒绝审计会随回滚丢失：记下会话访问复查是否失败，回滚后在事务外补写拒绝审计
+  const recheck = { denied: false };
+  let cmd: Awaited<ReturnType<typeof enqueueOrcaCommand>>;
+  try {
+    cmd = await runSqliteImmediateTx(client, async (tx) => {
+      // 会话归属与关闭状态必须在写锁内按最新数据复查，与入队、任务关联、状态推进一起原子通过
+      const freshSession = await tx.orcaSession.findUnique({
+        where: { id: session.id },
+        include: {
+          host: { select: { id: true, nodeId: true, orcaHostId: true, name: true, kind: true } },
+          bot: { select: { id: true, orcaBotId: true, name: true } },
+        },
+      });
+      if (!freshSession) throw new OrcaPluginError(404, "not_found", "会话不存在");
+      recheck.denied = true;
+      const freshUser = await reloadFreshUserForTx(tx, user);
+      const ownership = await loadOwnershipScope(tx, freshUser);
+      if (!canSeePrivateSession(ownership, freshSession)) {
+        throw new OrcaPluginError(404, "not_found", "会话不存在或无权操作");
+      }
+      recheck.denied = false;
+      if (isHardClosedChatState(freshSession.state)) {
+        throw new OrcaPluginError(409, "session_closed", "该会话已关闭，无法继续发送消息");
+      }
 
-  if (brief.tasks.length > 0) {
-    await createOrcaTaskLinks(client, {
-      tasks: brief.tasks,
-      botId: session.botId,
-      sessionId: session.id,
-      commandId: cmd.id,
-      source: parsed.data.source ?? "composer",
-      createdById: user.id,
+      const created = await enqueueOrcaCommand(tx, {
+        nodeId: freshSession.host.nodeId,
+        targetInstanceId: (await resolveCommandTarget(tx, { sessionId: freshSession.id })).instanceId,
+        hostId: freshSession.host.id,
+        projectId: brief.oaProjectId ?? freshSession.sharedProjectId,
+        taskId: brief.tasks[0]?.id ?? null,
+        sessionId: freshSession.id,
+        commandType: "session.send_message",
+        payload: {
+          mode: "session_reply",
+          sessionId: freshSession.id,
+          orcaSessionId: freshSession.orcaSessionId,
+          sessionKind: freshSession.sessionKind,
+          orcaBotId: freshSession.bot?.orcaBotId ?? null,
+          botName: freshSession.bot?.name ?? null,
+          // v4：主人可信指令与不可信任务简报分离；同时保留合并后的 messageText 兼容旧 Bridge
+          instruction: cleanMessage,
+          ...(contextBlock ? { contextBlock } : {}),
+          messageText: mergedMessageText,
+          ...(brief.tasks.length ? { taskIds: brief.tasks.map((t) => t.id) } : {}),
+          ...(brief.oaProjectId ? { oaProjectId: brief.oaProjectId } : {}),
+          senderName: user.name ?? "管理员",
+        },
+        requestedById: user.id,
+        wakeFetch: opts.wakeFetch,
+        deferWake: (wake) => wakes.push(wake),
+      });
+
+      if (brief.tasks.length > 0) {
+        await createOrcaTaskLinks(tx, {
+          tasks: brief.tasks,
+          botId: freshSession.botId,
+          sessionId: freshSession.id,
+          commandId: created.id,
+          source: parsed.data.source ?? "composer",
+          createdById: user.id,
+        });
+      }
+      if (detectedTasks.length > 0) {
+        await createOrcaTaskLinks(tx, {
+          tasks: detectedTasks,
+          botId: freshSession.botId,
+          sessionId: freshSession.id,
+          source: "text_detect",
+          createdById: user.id,
+        });
+      }
+
+      await tx.orcaSession.update({
+        where: { id: freshSession.id },
+        data: {
+          state: "working",
+          lastAsked: cleanMessage.slice(0, 2000),
+          lastActivityAt: now,
+        },
+      });
+
+      await audit(tx, {
+        entityType: "orca_session",
+        entityId: freshSession.id,
+        action: "send_message",
+        detail: `在 Orca 会话「${freshSession.title.slice(0, 60)}」发送跨端续聊指令`,
+        userId: user.id,
+      });
+      return created;
     });
+  } catch (err) {
+    if (err instanceof OrcaPluginError && recheck.denied) {
+      await recordOrcaDeniedAudit(client, user, "orca_session", sessionId, "越权拦截：发送消息时会话访问权已失效");
+    }
+    throw err;
   }
-  if (detectedTasks.length > 0) {
-    await createOrcaTaskLinks(client, {
-      tasks: detectedTasks,
-      botId: session.botId,
-      sessionId: session.id,
-      source: "text_detect",
-      createdById: user.id,
-    });
-  }
-
-  await client.orcaSession.update({
-    where: { id: session.id },
-    data: {
-      state: "working",
-      lastAsked: cleanMessage.slice(0, 2000),
-      lastActivityAt: now,
-    },
-  });
-
-  await audit(client, {
-    entityType: "orca_session",
-    entityId: session.id,
-    action: "send_message",
-    detail: `在 Orca 会话「${session.title.slice(0, 60)}」发送跨端续聊指令`,
-    userId: user.id,
-  });
+  for (const wake of wakes) void wake();
 
   await publishSessionUpdated(client, session.id, "working", session.sharedProjectId);
   const linkedTaskIds = [...new Set([...brief.tasks.map((t) => t.id), ...detectedTasks.map((t) => t.id)])];
@@ -1066,35 +1102,70 @@ export async function dispatchProjectGroupOrcaMentions(
     if (!matched.length) return [];
 
     const memberIds = await conversationUserIds(client, conv.id);
+    const senderName = msg.sender.name;
     const out: { commandId: string; botId: string; threadRootId: string }[] = [];
 
     for (const pb of matched) {
       const bot = pb.bot;
-      const vu = await ensureOrcaBotVirtualUser(client, bot);
+      const wakes: (() => Promise<boolean>)[] = [];
+      // 虚拟执行者、群成员、话题绑定与指令入队在同一写事务内提交；气泡激活与唤醒留在提交后
+      const { vu, cmd } = await runSqliteImmediateTx(client, async (tx) => {
+        const vu = await ensureOrcaBotVirtualUser(tx, bot);
 
-      // 确保虚拟执行者静默存在于本项目群成员表中，便于回复落库
-      await client.conversationMember.upsert({
-        where: { conversationId_userId: { conversationId: conv.id, userId: vu.userId } },
-        create: { conversationId: conv.id, userId: vu.userId, role: "MEMBER", hidden: true },
-        update: {},
-      });
+        // 确保虚拟执行者静默存在于本项目群成员表中，便于回复落库
+        await tx.conversationMember.upsert({
+          where: { conversationId_userId: { conversationId: conv.id, userId: vu.userId } },
+          create: { conversationId: conv.id, userId: vu.userId, role: "MEMBER", hidden: true },
+          update: {},
+        });
 
-      const binding = await client.orcaImThreadBinding.upsert({
-        where: {
-          conversationId_threadRootId_orcaBotId: {
+        const binding = await tx.orcaImThreadBinding.upsert({
+          where: {
+            conversationId_threadRootId_orcaBotId: {
+              conversationId: conv.id,
+              threadRootId,
+              orcaBotId: bot.id,
+            },
+          },
+          create: {
             conversationId: conv.id,
             threadRootId,
+            projectId,
             orcaBotId: bot.id,
+            createdById: msg.senderId,
           },
-        },
-        create: {
-          conversationId: conv.id,
-          threadRootId,
+          update: {},
+        });
+
+        const created = await enqueueOrcaCommand(tx, {
+          nodeId: bot.host.nodeId,
+          targetInstanceId: (await resolveCommandTarget(tx, { botId: bot.id })).instanceId,
+          hostId: bot.host.id,
           projectId,
-          orcaBotId: bot.id,
-          createdById: msg.senderId,
-        },
-        update: {},
+          sessionId: binding.sessionId,
+          commandType: "session.send_message",
+          payload: {
+            mode: "im_thread",
+            threadBindingId: binding.id,
+            conversationId: conv.id,
+            threadRootId,
+            triggerMessageId: msg.id,
+            projectId,
+            botId: bot.id,
+            orcaBotId: bot.orcaBotId,
+            botName: bot.name,
+            botUserId: vu.userId,
+            botAvatar: vu.avatarColor,
+            orcaSessionId: binding.orcaSessionId,
+            subject: `[项目群话题] ${conv.name ?? "项目群"} · ${msg.text.slice(0, 48)}`,
+            messageText: sanitizeOrcaText(msg.text),
+            senderName,
+          },
+          requestedById: msg.senderId,
+          wakeFetch: opts.wakeFetch,
+          deferWake: (wake) => wakes.push(wake),
+        });
+        return { vu, cmd: created };
       });
 
       const recipients = memberIds.filter((id) => id !== vu.userId);
@@ -1109,34 +1180,7 @@ export async function dispatchProjectGroupOrcaMentions(
         runToken,
         recipientUserIds: recipients,
       });
-
-      const cmd = await enqueueOrcaCommand(client, {
-        nodeId: bot.host.nodeId,
-        targetInstanceId: (await resolveCommandTarget(client, { botId: bot.id })).instanceId,
-        hostId: bot.host.id,
-        projectId,
-        sessionId: binding.sessionId,
-        commandType: "session.send_message",
-        payload: {
-          mode: "im_thread",
-          threadBindingId: binding.id,
-          conversationId: conv.id,
-          threadRootId,
-          triggerMessageId: msg.id,
-          projectId,
-          botId: bot.id,
-          orcaBotId: bot.orcaBotId,
-          botName: bot.name,
-          botUserId: vu.userId,
-          botAvatar: vu.avatarColor,
-          orcaSessionId: binding.orcaSessionId,
-          subject: `[项目群话题] ${conv.name ?? "项目群"} · ${msg.text.slice(0, 48)}`,
-          messageText: sanitizeOrcaText(msg.text),
-          senderName: msg.sender.name,
-        },
-        requestedById: msg.senderId,
-        wakeFetch: opts.wakeFetch,
-      });
+      for (const wake of wakes) void wake();
 
       out.push({ commandId: cmd.id, botId: bot.id, threadRootId });
     }

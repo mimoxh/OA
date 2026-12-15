@@ -5,6 +5,7 @@
  * 没有 TaskOrcaRun；把 Bot 从负责人 / 协作人里移掉时，未完成的交付指令立即取消（cancelUnboundDeliveries）。
  */
 import type { DbClient } from "@/lib/db";
+import type { OrcaWriteTx } from "./v3/tx";
 import { audit } from "@/lib/services/notify";
 import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
 import { reloadFreshUserForTx, type OrcaActor } from "./guard";
@@ -34,7 +35,7 @@ export async function isProjectUnbound(client: DbClient, projectId: string | nul
  * 未绑定项目的接手：在调用方事务（或这里开的写事务）内用最新数据复查——操作者在职、Bot 仍挂在项目上、操作者对 Bot 有 use 能力、
  * 任务的负责人 / 协作人仍是这只 Bot——再入队交付指令。同一任务同一 Bot 已有未完成的交付指令时幂等跳过。
  */
-export async function dispatchUnboundDelivery(tx: DbClient, user: OrcaActor, t: TaskBotTransition, opts: { wakeFetch?: typeof fetch; deferWake?: (wake: () => Promise<boolean>) => void } = {}): Promise<UnboundDeliveryResult> {
+export async function dispatchUnboundDelivery(tx: OrcaWriteTx, user: OrcaActor, t: TaskBotTransition, opts: { wakeFetch?: typeof fetch; deferWake?: (wake: () => Promise<boolean>) => void } = {}): Promise<UnboundDeliveryResult> {
   const fresh = await reloadFreshUserForTx(tx, user);
   const task = await tx.task.findUnique({
     where: { id: t.taskId },

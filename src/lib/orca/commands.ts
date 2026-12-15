@@ -21,7 +21,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
-import { runSqliteImmediateTx } from "./v3/tx";
+import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 import { isCanceledRunBlockedCommand, isRoundGuardedTaskCommand, requiresRoundTokenMatch } from "./v3/round";
 import { isHardClosedChatState } from "./v3/chat-state";
 import { alignTailWindowByMessages, contentFingerprint } from "./v3/session-align";
@@ -262,7 +262,7 @@ async function inferTargetInstanceId(client: DbClient, input: EnqueueCommandInpu
  * 入队一条持久化 Outbox 指令（幂等键冲突时返回已存在的同键记录），
  * 若配置了加密入站唤醒 Webhook 则在后台异步触发轻量唤醒（不阻塞入队）。
  */
-export async function enqueueOrcaCommand(client: DbClient, input: EnqueueCommandInput) {
+export async function enqueueOrcaCommand(client: OrcaWriteTx, input: EnqueueCommandInput) {
   await assertOrcaPluginEnabled(client);
   const idem = input.idempotencyKey?.trim() || null;
   if (idem) {

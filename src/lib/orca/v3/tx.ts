@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbClient, Tx } from "@/lib/db";
 
+declare const orcaWriteTxBrand: unique symbol;
+export type OrcaWriteTx = DbClient & { readonly [orcaWriteTxBrand]: true };
+
 type TransactionalClient = {
   $transaction<R>(fn: (tx: Tx) => Promise<R>, options?: { timeout?: number; maxWait?: number }): Promise<R>;
 };
@@ -43,14 +46,14 @@ export async function acquireOrcaWriteLock(tx: DbClient): Promise<void> {
 /** 串行写事务：进入事务后先取写锁（等价于 BEGIN IMMEDIATE），之后的授权复查与写入对并发写者原子。已处于事务中时复用当前事务。 */
 export function runSqliteImmediateTx<R>(
   client: DbClient,
-  fn: (tx: DbClient) => Promise<R>,
+  fn: (tx: OrcaWriteTx) => Promise<R>,
   options: { timeout?: number; maxWait?: number } = {},
 ): Promise<R> {
   return withOrcaTransaction(
     client,
     async (tx) => {
       await acquireOrcaWriteLock(tx);
-      return fn(tx);
+      return fn(tx as OrcaWriteTx);
     },
     options,
   );

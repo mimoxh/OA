@@ -184,6 +184,78 @@ function isGeneratedFile(filename) {
   return /(?:^|\/)src\/generated\//.test(filename.replaceAll("\\", "/"));
 }
 
+const BRAND_PRODUCERS = new Map([
+  ["OrcaWriteTx", "runSqliteImmediateTx"],
+  ["VisibleBotId", "visibleBotId"],
+  ["VisibleBotName", "visibleBotName"],
+]);
+
+function typeReferenceName(node) {
+  if (!node) return null;
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "TSQualifiedName") return typeReferenceName(node.right);
+  return null;
+}
+
+function collectTypeNames(node, out, seen = new Set()) {
+  if (!node || typeof node !== "object" || seen.has(node)) return;
+  seen.add(node);
+  if (node.type === "TSTypeReference") {
+    const name = typeReferenceName(node.typeName);
+    if (name) out.add(name);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || key === "loc" || key === "range") continue;
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        if (child && typeof child === "object" && typeof child.type === "string") collectTypeNames(child, out, seen);
+      }
+    } else if (value && typeof value === "object" && typeof value.type === "string") {
+      collectTypeNames(value, out, seen);
+    }
+  }
+}
+
+function isBrandProducerOrTestFile(filename) {
+  const normalized = filename.replaceAll("\\", "/");
+  if (/(?:^|\/)tests\//.test(normalized)) return true;
+  return [
+    "src/lib/orca/v3/tx.ts",
+    "src/lib/orca/visible-bot-shared.ts",
+    "src/lib/orca/ownership.ts",
+  ].some((path) => normalized.endsWith(path));
+}
+
+const noBrandCastRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "forbid casting values to branded ownership types outside their producers",
+    },
+    messages: {
+      noBrandCast:
+        "Don't cast to {{type}}; get it from {{producer}} (runSqliteImmediateTx / visibleBotId / visibleBotName). Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    if (isBrandProducerOrTestFile(context.filename)) return {};
+    function check(node) {
+      const names = new Set();
+      collectTypeNames(node.typeAnnotation, names);
+      for (const [type, producer] of BRAND_PRODUCERS) {
+        if (!names.has(type)) continue;
+        context.report({ node, messageId: "noBrandCast", data: { type, producer } });
+        return;
+      }
+    }
+    return {
+      TSAsExpression: check,
+      TSTypeAssertion: check,
+    };
+  },
+};
+
 const orcaLiveRowsRule = {
   meta: {
     type: "problem",
@@ -221,6 +293,7 @@ const orcaLiveRowsRule = {
 const oaPlugin = {
   rules: {
     "exemption-format": exemptionFormatRule,
+    "no-brand-cast": noBrandCastRule,
     "orca-live-rows": orcaLiveRowsRule,
   },
 };

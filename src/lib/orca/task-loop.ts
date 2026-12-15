@@ -106,7 +106,7 @@ import {
   botItemQuestions,
   enqueueBotItemReply,
 } from "./v3/bot-led";
-import { runSqliteImmediateTx } from "./v3/tx";
+import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 import {
   assertRunRoundUnchanged,
   botItemHistoryKey,
@@ -1352,7 +1352,7 @@ async function runGuardedRunWrite<R>(
   task: ApprovalTask,
   run: ApprovalRun,
   actionName: string,
-  fn: (tx: DbClient, fresh: { user: OrcaActor; task: FreshApprovalTask }) => Promise<R>,
+  fn: (tx: OrcaWriteTx, fresh: { user: OrcaActor; task: FreshApprovalTask }) => Promise<R>,
   opts: { beforeCommit?: () => Promise<void>; requireBotAccess?: boolean } = {},
 ): Promise<R> {
   await opts.beforeCommit?.();
@@ -3215,7 +3215,7 @@ export async function handleTaskCommandComplete(
 }
 
 async function applyTaskCommandComplete(
-  client: DbClient,
+  client: OrcaWriteTx,
   cmd: {
     id: string;
     taskId: string | null;

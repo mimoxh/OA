@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 // OA × Orca v5 Phase 1 QA round-14：BOT_LED 私有事项内容边界、拍板原子防护、Bot 归属与 URL 脱敏回归。
 import "./setup-db";
 import assert from "node:assert/strict";
@@ -516,7 +517,7 @@ describe("R14-2 BOT_LED 反馈 / 拍板 / 绑定原子防 stale_bot_assignment",
     await db.taskOrcaRun.update({ where: { id: run.id }, data: { assignedBotId: ids.botB } });
     const commandsBefore = await db.orcaCommand.count();
     await expectPluginError(
-      enqueueBotItemReply(db, { runId: run.id, userId: ids.owner, decision: "feedback", text: "x", authorizedBotId: ids.botA }),
+      enqueueBotItemReply(db as OrcaWriteTx, { runId: run.id, userId: ids.owner, decision: "feedback", text: "x", authorizedBotId: ids.botA }),
       409,
       "stale_bot_assignment",
     );

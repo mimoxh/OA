@@ -1,3 +1,4 @@
+import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 import "./setup-db";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -503,7 +504,7 @@ describe("Phase 2：Outbox 命令队列并发认领、租约超时恢复与加�
     assert.ok(masked && masked.includes("hooks.example.com") && !masked.includes("secret-token-xyz"));
 
     // 3. 并发原子认领 + 租约过期回收
-    const enq = await enqueueOrcaCommand(db, {
+    const enq = await enqueueOrcaCommand(db as OrcaWriteTx, {
       nodeId: bridgeNodeId,
       sessionId: sharedSessionId,
       commandType: "session.send_message",

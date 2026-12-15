@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     plugins: { oa: oaPlugin },
     rules: {
       "oa/exemption-format": "error",
+      "oa/no-brand-cast": "error",
     },
   },
   {
