@@ -99,3 +99,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 | Rule | Enforced by |
 |---|---|
 | Exemptions use `-- <reason>; expires YYYY-MM-DD; approved-by: <human>` | `oa/exemption-format` |
+| Read OrcaWorktree/OrcaHostSetup/OrcaAutomation with removedAt in where | `oa/orca-live-rows` + `eslint-suppressions.json` ratchet |

@@ -109,10 +109,119 @@ const exemptionFormatRule = {
   },
 };
 
+const ORCA_SOFT_DELETED_MODELS = new Map([
+  ["orcaWorktree", "OrcaWorktree"],
+  ["orcaHostSetup", "OrcaHostSetup"],
+  ["orcaAutomation", "OrcaAutomation"],
+]);
+
+const ORCA_READ_METHODS = new Set([
+  "findMany",
+  "findFirst",
+  "findFirstOrThrow",
+  "findUnique",
+  "findUniqueOrThrow",
+  "count",
+  "groupBy",
+  "aggregate",
+]);
+
+function keyName(node) {
+  if (!node) return null;
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? null;
+  }
+  return null;
+}
+
+function unwrapChain(node) {
+  return node?.type === "ChainExpression" ? node.expression : node;
+}
+
+function orcaModelFromMemberObject(node) {
+  let current = unwrapChain(node);
+  while (current?.type === "MemberExpression") {
+    const property = keyName(current.property);
+    if (ORCA_SOFT_DELETED_MODELS.has(property)) return property;
+    current = unwrapChain(current.object);
+  }
+  return null;
+}
+
+function objectProperty(objectExpression, name) {
+  for (const property of objectExpression.properties) {
+    if (property.type === "Property" && keyName(property.key) === name) return property;
+  }
+  return null;
+}
+
+function hasRemovedAtKey(objectExpression) {
+  return objectExpression.properties.some(
+    (property) => property.type === "Property" && keyName(property.key) === "removedAt",
+  );
+}
+
+function hasRemovedAtInWhere(args) {
+  const arg = unwrapChain(args[0]);
+  if (!arg || arg.type !== "ObjectExpression") return false;
+  const whereProperty = objectProperty(arg, "where");
+  const where = unwrapChain(whereProperty?.value);
+  if (!where || where.type !== "ObjectExpression") return false;
+  if (hasRemovedAtKey(where)) return true;
+  const andProperty = objectProperty(where, "AND");
+  const andValue = unwrapChain(andProperty?.value);
+  return (
+    andValue?.type === "ArrayExpression" &&
+    andValue.elements.some(
+      (element) => element?.type === "ObjectExpression" && hasRemovedAtKey(element),
+    )
+  );
+}
+
+function isGeneratedFile(filename) {
+  return /(?:^|\/)src\/generated\//.test(filename.replaceAll("\\", "/"));
+}
+
+const orcaLiveRowsRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require removedAt filters when reading soft-deleted Orca rows",
+    },
+    messages: {
+      missingRemovedAt:
+        "{{model}} rows are soft-deleted: put removedAt in this where (removedAt: null for live rows, removedAt: { not: null } when you really need removed ones). Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    if (isGeneratedFile(context.filename)) return {};
+    return {
+      CallExpression(node) {
+        const callee = unwrapChain(node.callee);
+        if (callee?.type !== "MemberExpression") return;
+        const method = keyName(callee.property);
+        if (!ORCA_READ_METHODS.has(method)) return;
+        const modelKey = orcaModelFromMemberObject(callee.object);
+        if (!modelKey) return;
+        if (hasRemovedAtInWhere(node.arguments)) return;
+        context.report({
+          node,
+          messageId: "missingRemovedAt",
+          data: { model: ORCA_SOFT_DELETED_MODELS.get(modelKey) },
+        });
+      },
+    };
+  },
+};
+
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
     "exemption-format": exemptionFormatRule,
+    "orca-live-rows": orcaLiveRowsRule,
   },
 };
 

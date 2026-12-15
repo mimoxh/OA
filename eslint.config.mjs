@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     plugins: { oa: oaPlugin },
     rules: {
       "oa/exemption-format": "error",
+      "oa/orca-live-rows": "error",
     },
   },
   // Override default ignores of eslint-config-next.

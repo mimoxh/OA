@@ -54,3 +54,44 @@ test("oa/exemption-format", () => {
     ],
   });
 });
+
+test("oa/orca-live-rows", () => {
+  tester.run("orca-live-rows", oaPlugin.rules["orca-live-rows"] as Rule.RuleModule, {
+    valid: [
+      {
+        code: "client.orcaHostSetup.findMany({ where: { removedAt: null, projectId } });",
+      },
+      {
+        code: "tx.orcaWorktree.count({ where: { AND: [{ removedAt: null }, { instanceId }] } });",
+      },
+      {
+        code: "this.client.orcaAutomation.aggregate({ where: { removedAt: { not: null } } });",
+      },
+      {
+        code: "client.orcaProject.findMany({ where: { id } });",
+      },
+    ],
+    invalid: [
+      {
+        code: "client.orcaHostSetup.findUnique({ where: { id } });",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: "client.orcaAutomation.findMany(query);",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: "client.orcaWorktree.findMany({ where });",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: "tx.orcaHostSetup.groupBy({ by: ['projectId'], where: { AND: [{ projectId }] } });",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: "tx.orcaAutomation.count();",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+    ],
+  });
+});
