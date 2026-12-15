@@ -1,0 +1,32 @@
+name: check
+
+on:
+  push:
+    branches: [develop, master, "mimoxh/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # prisma.config.ts refuses to load without it. Nothing connects to this file: each test file points DATABASE_URL at its own database.
+      DATABASE_URL: file:./prisma/ci.db
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from packageManager in package.json; it has to be installed before setup-node can cache its store.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # same as the Dockerfile
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm prisma generate
+      - run: pnpm check

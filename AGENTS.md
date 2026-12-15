@@ -97,7 +97,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Rule table (rule → what enforces it)
 
-`pnpm lint` and `pnpm typecheck` fail on each of these; the lint message names the function to use. An exemption goes on the offending line.
+`pnpm lint` and `pnpm typecheck` fail on each of these; the lint message names the function to use. CI (`.github/workflows/check.yml`) runs the same `pnpm check`. An exemption goes on the offending line.
 
 | Rule | Enforced by |
 |---|---|
