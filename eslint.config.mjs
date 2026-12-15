@@ -14,6 +14,67 @@ const eslintConfig = defineConfig([
       "oa/orca-live-rows": "error",
     },
   },
+  {
+    files: ["tests/**/*.{ts,tsx,mjs,js}"],
+    ignores: ["tests/orca/platform.ts", "tests/setup-tz.mjs"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "node:fs",
+              importNames: ["symlink", "symlinkSync"],
+              message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+            },
+            {
+              name: "fs",
+              importNames: ["symlink", "symlinkSync"],
+              message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+            },
+            {
+              name: "node:fs/promises",
+              importNames: ["symlink"],
+              message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+            },
+            {
+              name: "fs/promises",
+              importNames: ["symlink"],
+              message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+            },
+          ],
+        },
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "fs",
+          property: "symlink",
+          message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+        },
+        {
+          object: "fs",
+          property: "symlinkSync",
+          message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[object.object.name='fs'][object.property.name='promises'][property.name='symlink']",
+          message: "Use symlinkDir/symlinkFileOrJunction from tests/orca/platform.ts so symlink fixtures work on Windows junctions.",
+        },
+        {
+          selector: "AssignmentExpression[left.object.object.name='process'][left.object.property.name='env'][left.property.name='TZ']",
+          message: "Set TZ in tests/setup-tz.mjs, not in individual test files.",
+        },
+        {
+          selector: "AssignmentExpression[left.object.object.name='process'][left.object.property.name='env'][left.property.value='TZ']",
+          message: "Set TZ in tests/setup-tz.mjs, not in individual test files.",
+        },
+      ],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

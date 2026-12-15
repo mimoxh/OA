@@ -25,3 +25,15 @@ export function symlinkFileOrJunction(targetFile: string, linkPath: string): str
     return path.join(junction, path.basename(target));
   }
 }
+
+/** 必须把 linkPath 本身变成非普通文件时使用：优先文件软链，Windows 无权限时退化为指向目标目录的 junction。 */
+export function symlinkFileOrJunctionAtPath(targetFile: string, linkPath: string): void {
+  const target = path.resolve(targetFile);
+  try {
+    fs.symlinkSync(target, linkPath, "file");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EACCES")) throw e;
+    symlinkDir(path.dirname(target), linkPath);
+  }
+}

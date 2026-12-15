@@ -24,6 +24,7 @@ import { attachStagedTaskMedia, stageTaskUpload } from "@/lib/pms/task-staged-me
 import { loadAuditListForViewer } from "@/lib/audit-view";
 import { botRenameAuditDetail, ORCA_BOT_RENAME_AUDIT } from "@/lib/orca/bot-identity";
 import { syncActorRole } from "./actor-role";
+import { symlinkFileOrJunctionAtPath } from "./platform";
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids: Record<string, string> = {};
@@ -360,12 +361,7 @@ describe("R4-M6 暂存文件完整性先于过期判定：等长篡改 / 缺失 
     const copy = path.join(attachmentDir, `r4-copy-${token.slice(4)}`);
     fs.copyFileSync(filePath(token), copy);
     fs.rmSync(filePath(token));
-    try {
-      fs.symlinkSync(copy, filePath(token), "file");
-    } catch (e) {
-      if (process.platform !== "win32") throw e;
-      fs.symlinkSync(attachmentDir, filePath(token), "junction");
-    }
+    symlinkFileOrJunctionAtPath(copy, filePath(token));
     assert.equal(fs.lstatSync(filePath(token)).isSymbolicLink(), true, "fixture：路径是符号链接");
   }
 

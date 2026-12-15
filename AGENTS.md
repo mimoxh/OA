@@ -101,3 +101,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 | Exemptions use `-- <reason>; expires YYYY-MM-DD; approved-by: <human>` | `oa/exemption-format` |
 | Read OrcaWorktree/OrcaHostSetup/OrcaAutomation with removedAt in where | `oa/orca-live-rows` + `eslint-suppressions.json` ratchet |
 | Isolated Next instances don't touch tsconfig.json | `next.config.ts` `typescript.tsconfigPath` |
+| Tests use tests/orca/platform.ts / setup-tz | `no-restricted-*` in eslint.config.mjs tests block |
