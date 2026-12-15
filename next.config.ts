@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
 const distDir = process.env.NEXT_DIST_DIR || ".next";
@@ -7,9 +7,7 @@ const isolatedTsconfigPath = distDir === ".next" ? null : `tsconfig.${distDir.re
 if (isolatedTsconfigPath) {
   // Next 16 不重写 extends 配置；复制根配置，让 typegen 的 distDir include 只落在这个隔离副本里。
   const isolatedTsconfigUrl = new URL(isolatedTsconfigPath, import.meta.url);
-  if (!existsSync(isolatedTsconfigUrl)) {
-    writeFileSync(isolatedTsconfigUrl, readFileSync(new URL("tsconfig.json", import.meta.url)));
-  }
+  writeFileSync(isolatedTsconfigUrl, readFileSync(new URL("tsconfig.json", import.meta.url)));
 }
 
 const nextConfig: NextConfig = {
