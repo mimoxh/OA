@@ -13,7 +13,7 @@ import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { accessibleOrcaProject, accessibleOaProject, canSeeOaProject, canUseBot, cleanRequired, cleanText, filterVisibleWorkers, ownsInstance, resolveV3Access, type V3Access } from "@/lib/orca/v3/access";
 import { loadVisibleProjectIdentities } from "@/lib/orca/v3/project-identity";
 import { arr, isActiveAgentState, readWorktreeAgent, SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
-import { areSameSourceSessionRows, buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
+import { areSameSourceSessionRows, botHomeSources, buildSessionRowResolver, canProjectSessionSnapshot, dropStaleInstanceRows, loadFoldedSessionSnapshotKeys, loadInstanceNodeIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, sessionSnapshotKey } from "@/lib/orca/v3/session-link";
 import { isFoldedTopicState, normalizeChatState } from "@/lib/orca/v3/chat-state";
 import { loadBotItemReplyStates } from "@/lib/orca/v3/bot-item-store";
 import { decisionToLegacyQuestions, normalizeDecision, type DecisionSet } from "@/lib/orca/v3/decision";
@@ -274,18 +274,15 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
   const chatOrcaIds = [...new Set(needsItems.map((it) => it.chatOrcaId).filter((x): x is string => !!x))];
   const itemChatSessions = chatOrcaIds.length
     ? await client.orcaSession.findMany({
-        where: { orcaSessionId: { in: chatOrcaIds } },
+        where: { orcaSessionId: { in: chatOrcaIds }, OR: needsItems.flatMap((it) => botHomeSources(it.bot)) },
         select: { id: true, orcaSessionId: true, instanceId: true, hostId: true, botId: true, sharedProjectId: true },
         orderBy: [{ sessionKind: "asc" }, { lastActivityAt: "desc" }],
       })
     : [];
   const visibleItemChatSessions = itemChatSessions.filter((s) => canSeePrivateSession(access.scope, s) || (!!s.sharedProjectId && access.projectIds.has(s.sharedProjectId)));
-  const chatSessionByItem = (bot: { instanceId: string | null; hostId: string } | null, chatOrcaId: string | null): string | null => {
+  const chatSessionByItem = (bot: { instanceId: string | null; hostId: string }, chatOrcaId: string | null): string | null => {
     if (!chatOrcaId) return null;
-    const exact = visibleItemChatSessions.find(
-      (s) => s.orcaSessionId === chatOrcaId && ((bot?.instanceId && s.instanceId === bot.instanceId) || (bot && s.hostId === bot.hostId)),
-    );
-    return (exact ?? visibleItemChatSessions.find((s) => s.orcaSessionId === chatOrcaId))?.id ?? null;
+    return visibleItemChatSessions.find((s) => s.orcaSessionId === chatOrcaId && ((bot.instanceId && s.instanceId === bot.instanceId) || s.hostId === bot.hostId))?.id ?? null;
   };
 
   // 为 BOT_LED 的 oaRuns 预加载关联的 OrcaBotItem（即便状态刚变更也能准确读取）

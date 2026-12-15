@@ -10,6 +10,11 @@ type SessionProjectionRow = { hostId: string | null; botId: string | null; share
 export type SessionSourceRow = { instanceId: string | null; host: { nodeId: string } | null };
 export type SessionOrcaIdVisibility = { visible: Set<string>; hidden: Set<string>; resolvedInstanceIds: Set<string>; staleInstanceIds: Set<string> };
 
+/** Bot 自己的会话所在的来源（实例行，或其主机下的 legacy 行）：按事项 / 运行上记的原始 chat id 找 Bot 会话时，用它作 where 的 OR */
+export function botHomeSources(bot: { instanceId: string | null; hostId: string }): ({ instanceId: string } | { hostId: string })[] {
+  return [...(bot.instanceId ? [{ instanceId: bot.instanceId }] : []), { hostId: bot.hostId }];
+}
+
 export function sessionSnapshotKey(instanceId: string, orcaSessionId: string): string {
   return `${instanceId}\u0000${orcaSessionId}`;
 }

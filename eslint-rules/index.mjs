@@ -374,6 +374,94 @@ const orcaRunWritesRule = {
   },
 };
 
+/** Where keys that pin an OrcaSession row to one machine (or to one bot, which lives on one machine). */
+const SESSION_SOURCE_KEYS = ["instanceId", "hostId", "host", "botId", "id", "sessionKey"];
+
+/** Object literals an AND / OR list can contribute, looking through spreads and conditionals; null when it is built elsewhere. */
+function listedObjects(node) {
+  const value = unwrapChain(node);
+  if (!value) return [];
+  if (value.type === "ObjectExpression") return [value];
+  if (value.type === "SpreadElement") return listedObjects(value.argument);
+  if (value.type === "ConditionalExpression") return mergeListed([value.consequent, value.alternate]);
+  if (value.type === "ArrayExpression") return mergeListed(value.elements);
+  return null;
+}
+
+function mergeListed(nodes) {
+  const lists = nodes.map(listedObjects);
+  return lists.includes(null) ? null : lists.flat();
+}
+
+function isPinnedToSource(where) {
+  if (SESSION_SOURCE_KEYS.some((key) => objectProperty(where, key))) return true;
+  const and = objectProperty(where, "AND");
+  if (and && (listedObjects(and.value) ?? []).some(isPinnedToSource)) return true;
+  // Every alternative must be pinned; a list built by a helper (botHomeSources) or passed in is taken as a source scope.
+  const or = objectProperty(where, "OR");
+  const branches = or ? listedObjects(or.value) : [];
+  return branches === null || (branches.length > 0 && branches.every(isPinnedToSource));
+}
+
+/** where object literals that filter on the raw orcaSessionId without a source, including those nested in AND / OR. */
+function rawSessionIdWheres(where) {
+  if (where?.type !== "ObjectExpression" || isPinnedToSource(where)) return [];
+  if (objectProperty(where, "orcaSessionId")) return [where];
+  return ["AND", "OR"].flatMap((key) => (listedObjects(objectProperty(where, key)?.value) ?? []).flatMap(rawSessionIdWheres));
+}
+
+/** The object literal behind `helper(...)` when the helper is a function in the same file. */
+function returnedObject(node, program) {
+  if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return null;
+  const fn = program.body.find((item) => item.type === "FunctionDeclaration" && item.id?.name === node.callee.name);
+  const returned = fn?.body.body.find((item) => item.type === "ReturnStatement")?.argument;
+  const value = returned?.type === "TSAsExpression" ? returned.expression : returned;
+  return value?.type === "ObjectExpression" ? value : null;
+}
+
+/** The caller can compare sources itself: it reads both instanceId and host. */
+function selectsSessionSource(args, program) {
+  const select = unwrapChain(objectProperty(args, "select")?.value);
+  if (select?.type === "ObjectExpression") {
+    const parts = [select, ...select.properties.filter((p) => p.type === "SpreadElement").map((p) => returnedObject(p.argument, program))];
+    return ["instanceId", "host"].every((key) => parts.some((part) => part && objectProperty(part, key)));
+  }
+  const include = unwrapChain(objectProperty(args, "include")?.value);
+  return include?.type === "ObjectExpression" && !!objectProperty(include, "host");
+}
+
+const orcaSessionSourceRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require a source machine when looking up OrcaSession by the raw Orca session id",
+    },
+    messages: {
+      unscopedSessionId:
+        "orcaSessionId is only unique on one machine, so this can return another node's session. Pin the where with botId / instanceId / hostId (OR: botHomeSources(bot) for a bot's own chat), or select instanceId and host and match with isSameSourceSessionRow / pickSameSourceSessionRow (src/lib/orca/v3/session-link.ts). Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    if (isGeneratedFile(context.filename)) return {};
+    return {
+      CallExpression(node) {
+        const callee = unwrapChain(node.callee);
+        if (callee?.type !== "MemberExpression") return;
+        const method = keyName(callee.property);
+        if (!ORCA_READ_METHODS.has(method) && !WRITE_METHODS.has(method)) return;
+        const model = unwrapChain(callee.object);
+        if (model?.type !== "MemberExpression" || keyName(model.property) !== "orcaSession") return;
+        const args = unwrapChain(node.arguments[0]);
+        if (args?.type !== "ObjectExpression") return;
+        const wheres = rawSessionIdWheres(unwrapChain(objectProperty(args, "where")?.value));
+        if (!wheres.length || selectsSessionSource(args, context.sourceCode.ast)) return;
+        for (const where of wheres) context.report({ node: where, messageId: "unscopedSessionId" });
+      },
+    };
+  },
+};
+
 const orcaLiveRowsRule = {
   meta: {
     type: "problem",
@@ -414,6 +502,7 @@ const oaPlugin = {
     "no-brand-cast": noBrandCastRule,
     "orca-live-rows": orcaLiveRowsRule,
     "orca-run-writes": orcaRunWritesRule,
+    "orca-session-source": orcaSessionSourceRule,
     "visible-bot-fields": visibleBotFieldsRule,
   },
 };

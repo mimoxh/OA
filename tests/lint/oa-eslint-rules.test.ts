@@ -123,6 +123,27 @@ test("oa/orca-run-writes", () => {
   });
 });
 
+test("oa/orca-session-source", () => {
+  tsTester.run("orca-session-source", oaPlugin.rules["orca-session-source"] as Rule.RuleModule, {
+    valid: [
+      { code: "client.orcaSession.findFirst({ where: { orcaSessionId, botId } });" },
+      { code: "client.orcaSession.findFirst({ where: { orcaSessionId, OR: botHomeSources(bot) } });" },
+      { code: "client.orcaSession.findFirst({ where: { orcaSessionId, OR: [...(instanceId ? [{ instanceId }] : []), { hostId }] } });" },
+      { code: "client.orcaSession.findMany({ where: { orcaSessionId: { in: ids } }, select: { id: true, instanceId: true, host: { select: { nodeId: true } } } });" },
+      { code: "function acl() { return { instanceId: true, host: true } as const; }\nclient.orcaSession.findMany({ where: { orcaSessionId }, select: { id: true, ...acl() } });" },
+      { code: "client.orcaSession.findMany({ where: { sharedProjectId } });" },
+      { code: "client.orcaWorker.findMany({ where: { orcaSessionId } });" },
+    ],
+    invalid: [
+      { code: "client.orcaSession.findFirst({ where: { orcaSessionId: chatOrcaId }, select: { id: true } });", errors: [{ messageId: "unscopedSessionId" }] },
+      { code: "client.orcaSession.findMany({ where: { orcaSessionId: { in: ids } }, select: { orcaSessionId: true, hostId: true, botId: true } });", errors: [{ messageId: "unscopedSessionId" }] },
+      { code: "client.orcaSession.findMany({ where: { OR: [{ id }, { orcaSessionId }] } });", errors: [{ messageId: "unscopedSessionId" }] },
+      { code: "client.orcaSession.findMany({ where: { orcaSessionId, OR: [{ hostId }, { state }] } });", errors: [{ messageId: "unscopedSessionId" }] },
+      { code: "client.orcaSession.updateMany({ where: { orcaSessionId }, data });", errors: [{ messageId: "unscopedSessionId" }] },
+    ],
+  });
+});
+
 test("oa/no-brand-cast", () => {
   tsTester.run("no-brand-cast", oaPlugin.rules["no-brand-cast"] as Rule.RuleModule, {
     valid: [

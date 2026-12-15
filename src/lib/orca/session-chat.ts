@@ -92,7 +92,7 @@ import { resolveTaskMentions } from "./v3/task-mentions";
 import { runSqliteImmediateTx } from "./v3/tx";
 import { resolveV3Access } from "./v3/access";
 import { bindingRepoDisplayName, loadVisibleProjectIdentities } from "./v3/project-identity";
-import { canViewerAccessSessionRow } from "./v3/session-link";
+import { botHomeSources, canViewerAccessSessionRow } from "./v3/session-link";
 
 /**
  * `orca.session.updated` 的接收人（v5 严格所有权，admin / orca:admin 不构成接收资格）：
@@ -1552,8 +1552,9 @@ export async function handleSessionOrItemCommandFail(
   } else if (cmd.commandType === "bot_item.reply") {
     // 即使事项未匹配到已入库会话，也要广播实时事件，确保管理端拍板卡 100% 感知失败
     const chatOrcaId = typeof payload.chatOrcaSessionId === "string" ? payload.chatOrcaSessionId : null;
-    const fallbackSession = chatOrcaId
-      ? await client.orcaSession.findFirst({ where: { orcaSessionId: chatOrcaId }, select: { id: true, state: true, sharedProjectId: true } })
+    const replyBot = typeof payload.botId === "string" ? await client.orcaBot.findUnique({ where: { id: payload.botId }, select: { instanceId: true, hostId: true } }) : null;
+    const fallbackSession = chatOrcaId && replyBot
+      ? await client.orcaSession.findFirst({ where: { orcaSessionId: chatOrcaId, OR: botHomeSources(replyBot) }, select: { id: true, state: true, sharedProjectId: true } })
       : null;
     if (fallbackSession) {
       await publishSessionUpdated(client, fallbackSession.id, fallbackSession.state, fallbackSession.sharedProjectId);

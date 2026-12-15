@@ -20,6 +20,7 @@ const eslintConfig = defineConfig([
     rules: {
       "oa/orca-live-rows": "error",
       "oa/orca-run-writes": "error",
+      "oa/orca-session-source": "error",
     },
   },
   {

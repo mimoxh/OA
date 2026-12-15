@@ -31,6 +31,7 @@ export async function taskRunEventBotIds(client: DbClient, taskId: string, proje
     client.orcaTaskLink.findMany({ where: { taskId }, select: { botId: true, session: { select: { botId: true } } } }),
   ]);
   const sessionIds = [run?.sourceSessionId, run?.planSessionId, run?.devSessionId, run?.qaSessionId].filter((x): x is string => !!x);
+  // 脱敏集合宁多勿漏：改派后 botChatOrcaId 可能仍属于另一台机器上的前任 Bot，这里按原始 id 命中所有机器的会话
   const sessionOr = [...(sessionIds.length ? [{ id: { in: sessionIds } }] : []), ...(run?.botChatOrcaId ? [{ orcaSessionId: run.botChatOrcaId }] : [])];
   const sessions = sessionOr.length ? await client.orcaSession.findMany({ where: { OR: sessionOr, botId: { not: null } }, select: { botId: true } }) : [];
   return [

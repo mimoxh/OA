@@ -11,6 +11,7 @@ import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotName } 
 import type { DbClient } from "@/lib/db";
 import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 import { canSeePrivateSession, ownsSessionRow } from "@/lib/orca/ownership";
+import { botHomeSources } from "@/lib/orca/v3/session-link";
 import { getTaskHref } from "@/lib/pms/links";
 import { taskCode } from "@/lib/pms/task-project";
 import { taskVisibleWhere } from "@/lib/pms/task-access";
@@ -423,7 +424,7 @@ export async function listOrcaLinksForTask(
     client.taskOrcaRun.findUnique({
       where: { taskId },
       include: {
-        assignedBot: { select: { id: true, name: true } },
+        assignedBot: { select: { id: true, name: true, instanceId: true, hostId: true } },
         sourceSession: { select: { id: true, orcaSessionId: true, title: true, state: true, sharedProjectId: true, lastActivityAt: true, hostId: true, botId: true } },
       },
     }),
@@ -563,7 +564,7 @@ export async function listOrcaLinksForTask(
     let runSession = run.sourceSession;
     if (!runSession && run.botChatOrcaId) {
       runSession = await client.orcaSession.findFirst({
-        where: { orcaSessionId: run.botChatOrcaId },
+        where: { orcaSessionId: run.botChatOrcaId, OR: botHomeSources(run.assignedBot) },
         select: { id: true, orcaSessionId: true, title: true, state: true, sharedProjectId: true, lastActivityAt: true, hostId: true, botId: true },
         orderBy: { lastActivityAt: "desc" },
       });
