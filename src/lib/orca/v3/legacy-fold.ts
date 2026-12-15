@@ -5,7 +5,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../gua
 import { describeSetupRemotes } from "./canonical-remote";
 import { reconcileAndPersistProjects } from "./projects";
 import { hostSetupBindability } from "./dispatch-host";
-import { withOrcaWriteTransaction } from "./tx";
+import { orcaRunWrites, withOrcaWriteTransaction, type OrcaWriteTx } from "./tx";
 
 function arr(raw: string | null | undefined): unknown[] {
   try {
@@ -181,7 +181,7 @@ export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: s
       }
       result.bindingsMoved++;
     }
-    await tx.taskOrcaRun.updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
+    await orcaRunWrites(tx).updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
     await tx.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
     // 影子检出删除与默认检出改指同锁内完成：按条件改指（并发手工值不覆盖），权威检出不可绑定时置空，绝不留指向已删影子
     const shadowSetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
@@ -196,7 +196,7 @@ export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: s
   });
 }
 
-async function moveBot(client: DbClient, eb: { id: string; orcaBotId: string }, lb: { id: string }, result: FoldLegacyResult) {
+async function moveBot(client: OrcaWriteTx, eb: { id: string; orcaBotId: string }, lb: { id: string }, result: FoldLegacyResult) {
   const mounts = await client.projectOrcaBot.findMany({ where: { botId: eb.id } });
   for (const m of mounts) {
     const dup = await client.projectOrcaBot.findUnique({ where: { projectId_botId: { projectId: m.projectId, botId: lb.id } } });
@@ -205,7 +205,7 @@ async function moveBot(client: DbClient, eb: { id: string; orcaBotId: string }, 
       await client.projectOrcaBot.delete({ where: { id: m.id } });
     } else await client.projectOrcaBot.update({ where: { id: m.id }, data: { botId: lb.id } });
   }
-  await client.taskOrcaRun.updateMany({ where: { assignedBotId: eb.id }, data: { assignedBotId: lb.id } });
+  await orcaRunWrites(client).updateMany({ where: { assignedBotId: eb.id }, data: { assignedBotId: lb.id } });
   await client.orcaImThreadBinding.updateMany({ where: { orcaBotId: eb.id }, data: { orcaBotId: lb.id } });
   await client.orcaSession.updateMany({ where: { botId: eb.id }, data: { botId: lb.id } });
 
@@ -229,11 +229,11 @@ async function moveBot(client: DbClient, eb: { id: string; orcaBotId: string }, 
   result.botsMoved++;
 }
 
-async function mergeSessionInto(client: DbClient, es: { id: string }, ls: { id: string }, result: FoldLegacyResult) {
-  await client.taskOrcaRun.updateMany({ where: { sourceSessionId: es.id }, data: { sourceSessionId: ls.id } });
-  await client.taskOrcaRun.updateMany({ where: { planSessionId: es.id }, data: { planSessionId: ls.id } });
-  await client.taskOrcaRun.updateMany({ where: { devSessionId: es.id }, data: { devSessionId: ls.id } });
-  await client.taskOrcaRun.updateMany({ where: { qaSessionId: es.id }, data: { qaSessionId: ls.id } });
+async function mergeSessionInto(client: OrcaWriteTx, es: { id: string }, ls: { id: string }, result: FoldLegacyResult) {
+  await orcaRunWrites(client).updateMany({ where: { sourceSessionId: es.id }, data: { sourceSessionId: ls.id } });
+  await orcaRunWrites(client).updateMany({ where: { planSessionId: es.id }, data: { planSessionId: ls.id } });
+  await orcaRunWrites(client).updateMany({ where: { devSessionId: es.id }, data: { devSessionId: ls.id } });
+  await orcaRunWrites(client).updateMany({ where: { qaSessionId: es.id }, data: { qaSessionId: ls.id } });
   await client.orcaImThreadBinding.updateMany({ where: { sessionId: es.id }, data: { sessionId: ls.id } });
   await client.orcaCommand.updateMany({ where: { sessionId: es.id }, data: { sessionId: ls.id } });
 

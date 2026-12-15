@@ -6,7 +6,7 @@ import { assertCanApproveOrMergeOrcaTask, canApproveOrMergeOrcaTask, OrcaPluginE
 import { assertOrcaItemBotAccess, hasOrcaBotCapability } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
-import { runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
+import { orcaRunWrites, runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -123,7 +123,7 @@ async function linkRunToItem(
   }
   if (!hit) return;
   await runSqliteImmediateTx(client, async (tx) => {
-    await tx.taskOrcaRun.updateMany({
+    await orcaRunWrites(tx).updateMany({
       where: {
         id: run.id,
         workMode: "BOT_LED",
@@ -216,7 +216,7 @@ export async function syncBotLedRuns(
         // 只作用于活跃非终态的同一轮运行：状态必须仍是读取时的活跃状态（白名单），roundToken 所在的 checkpointJson 与 updatedAt 一并锁定。
         // 运行已中止 / 终态 / 改派 / 开启新一轮时命中 0 行：0 更新、0 事件、0 实时推送。
         if (!isBotLedSyncActiveStatus(run.status)) return false;
-        const claimed = await tx.taskOrcaRun.updateMany({
+        const claimed = await orcaRunWrites(tx).updateMany({
           where: {
             id: run.id,
             workMode: "BOT_LED",
@@ -295,7 +295,7 @@ export async function bindBotItemToTask(
       select: { uid: true },
     });
     if (!item) throw new OrcaPluginError(404, "not_found", "Bot 工作项不属于该任务的专职 Bot");
-    const claimed = await tx.taskOrcaRun.updateMany({
+    const claimed = await orcaRunWrites(tx).updateMany({
       where: { id: run.id, assignedBotId: authorizedBotId, workMode: "BOT_LED" },
       data: { botItemUid: item.uid },
     });

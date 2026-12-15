@@ -5,7 +5,7 @@ import { reconcileOrcaProjects } from "./reconcile";
 import { hostSetupBindability, pickDefaultHostSetup } from "./dispatch-host";
 import { parseSetupRemotes } from "./project-identity";
 import { dropStaleInstanceRows, loadStaleInstanceIds } from "./session-link";
-import { withOrcaWriteTransaction } from "./tx";
+import { orcaRunWrites, withOrcaWriteTransaction } from "./tx";
 import type { SetupFacts } from "./types";
 
 const SETUP_ID_CHUNK = 100;
@@ -160,9 +160,11 @@ export async function reconcileAndPersistProjects(client: DbClient) {
   for (const stale of staleProjects) {
     const replacement = previousToSurvivor.get(stale.id);
     if (replacement) {
-      await client.projectOrcaBinding.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
-      await client.taskOrcaRun.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
-      await client.orcaSession.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+      await withOrcaWriteTransaction(client, async (tx) => {
+        await tx.projectOrcaBinding.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+        await orcaRunWrites(tx).updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+        await tx.orcaSession.updateMany({ where: { orcaProjectRefId: stale.id }, data: { orcaProjectRefId: replacement } });
+      });
     }
     const refs =
       (await client.orcaHostSetup.count({ where: { projectId: stale.id, removedAt: null } })) +

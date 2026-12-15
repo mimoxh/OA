@@ -59,5 +59,15 @@ export function runSqliteImmediateTx<R>(
   );
 }
 
+type OrcaRunWriteMethod = "create" | "createMany" | "update" | "updateMany" | "upsert" | "delete" | "deleteMany";
+
+/**
+ * TaskOrcaRun 的唯一写入口：只收写锁内的客户端，读状态 → 写 run 才不会夹进别人的派单 / 取消 / 回执。
+ * 直接写 `client.taskOrcaRun.update(...)` 由 oa/orca-run-writes 拦下。
+ */
+export function orcaRunWrites(tx: OrcaWriteTx): Pick<OrcaWriteTx["taskOrcaRun"], OrcaRunWriteMethod> {
+  return tx.taskOrcaRun;
+}
+
 /** 先占写锁再执行事务体：进程内由适配器互斥串行化，跨进程由 SQLite 写锁串行化（无 BUSY_SNAPSHOT 升级窗口） */
 export const withOrcaWriteTransaction = runSqliteImmediateTx;

@@ -334,6 +334,46 @@ const visibleBotFieldsRule = {
   },
 };
 
+const WRITE_METHODS = new Set([
+  "create",
+  "createMany",
+  "createManyAndReturn",
+  "update",
+  "updateMany",
+  "updateManyAndReturn",
+  "upsert",
+  "delete",
+  "deleteMany",
+]);
+
+const orcaRunWritesRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require the write-lock client for TaskOrcaRun writes",
+    },
+    messages: {
+      rawRunWrite:
+        "Write TaskOrcaRun through orcaRunWrites(tx).{{method}}(...) from src/lib/orca/v3/tx.ts, with the tx handed out by runSqliteImmediateTx; a write outside the lock races with dispatch, cancel and receipts. Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    if (isGeneratedFile(context.filename)) return {};
+    return {
+      CallExpression(node) {
+        const callee = unwrapChain(node.callee);
+        if (callee?.type !== "MemberExpression") return;
+        const method = keyName(callee.property);
+        if (!WRITE_METHODS.has(method)) return;
+        const model = unwrapChain(callee.object);
+        if (model?.type !== "MemberExpression" || keyName(model.property) !== "taskOrcaRun") return;
+        context.report({ node, messageId: "rawRunWrite", data: { method } });
+      },
+    };
+  },
+};
+
 const orcaLiveRowsRule = {
   meta: {
     type: "problem",
@@ -373,6 +413,7 @@ const oaPlugin = {
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,
     "orca-live-rows": orcaLiveRowsRule,
+    "orca-run-writes": orcaRunWritesRule,
     "visible-bot-fields": visibleBotFieldsRule,
   },
 };

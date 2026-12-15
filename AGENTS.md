@@ -103,4 +103,5 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 | Isolated Next instances don't touch tsconfig.json | `next.config.ts` `typescript.tsconfigPath` |
 | Tests use tests/orca/platform.ts / setup-tz | `no-restricted-*` in eslint.config.mjs tests block |
 | Enqueue Orca commands inside runSqliteImmediateTx | `OrcaWriteTx` parameter type + `oa/no-brand-cast` |
+| Write `TaskOrcaRun` inside runSqliteImmediateTx, through `orcaRunWrites(tx)` (`src/lib/orca/v3/tx.ts`) | `OrcaWriteTx` parameter type + `oa/orca-run-writes` |
 | A viewer DTO or `/messages?orcaBot=` link carries a Bot id / name only if that viewer may see the Bot | `VisibleBotId` / `VisibleBotName` field types, minted from `VisibleBotIds` (`src/lib/orca/ownership.ts`) + `oa/visible-bot-fields` + `oa/no-brand-cast` |

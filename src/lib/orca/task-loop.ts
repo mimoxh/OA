@@ -107,7 +107,7 @@ import {
   botItemQuestions,
   enqueueBotItemReply,
 } from "./v3/bot-led";
-import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
+import { orcaRunWrites, runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 import {
   assertRunRoundUnchanged,
   botItemHistoryKey,
@@ -1062,7 +1062,7 @@ export async function dispatchTaskToOrca(
         ? { prevItemKey: botItemHistoryKey(freshExistingRun.assignedBotId, freshExistingRun.botItemUid) }
         : {}),
     };
-    const saved = await tx.taskOrcaRun.upsert({
+    const saved = await orcaRunWrites(tx).upsert({
       where: { taskId: task.id },
       create: {
         taskId: task.id,
@@ -1382,8 +1382,8 @@ async function runGuardedRunWrite<R>(
 }
 
 /** 在写锁事务内按轮次快照条件更新 run；并发变更（中止 / 重派 / 状态变化）时抛 409。 */
-async function claimRunRound(tx: DbClient, run: ApprovalRun, data: Parameters<DbClient["taskOrcaRun"]["updateMany"]>[0]["data"]) {
-  const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
+async function claimRunRound(tx: OrcaWriteTx, run: ApprovalRun, data: Parameters<DbClient["taskOrcaRun"]["updateMany"]>[0]["data"]) {
+  const claimed = await orcaRunWrites(tx).updateMany({ where: runRoundLockWhere(run), data });
   if (claimed.count !== 1) throw runRoundConflictError();
 }
 
@@ -1545,7 +1545,7 @@ export async function submitPlanFeedback(
         denied.bot = true;
         throw new OrcaPluginError(403, "forbidden", "无权访问该事项所属的 Bot，不能在任务里拍板");
       }
-      const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
+      const claimed = await orcaRunWrites(tx).updateMany({ where: runRoundLockWhere(run), data });
       if (claimed.count !== 1) throw runRoundConflictError();
       await tx.taskOrcaEvent.create({
         data: {
@@ -1712,7 +1712,7 @@ export async function approvePlanAndDevelop(
           run.workMode === "BOT_LED" ? "无权访问该事项所属的 Bot，不能在任务里拍板" : "你无权使用该任务的负责 Bot，无法重试或恢复研发流程",
         );
       }
-      const claimed = await tx.taskOrcaRun.updateMany({ where: runRoundLockWhere(run), data });
+      const claimed = await orcaRunWrites(tx).updateMany({ where: runRoundLockWhere(run), data });
       if (claimed.count !== 1) throw runRoundConflictError();
       if (freshTask.status === "TODO" && takeoverTaskStatusTarget(run.takeoverRole, "IN_PROGRESS")) {
         await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
@@ -1911,7 +1911,7 @@ export async function requestBotConsult(
         include: { repo: { select: { id: true, orcaRepoId: true, displayName: true, defaultBranch: true, currentBranch: true } } },
       });
       if (!primaryBinding) throw new OrcaPluginError(403, "project_not_bound", "该项目尚未绑定 Orca 代码仓库");
-      consultRun = await tx.taskOrcaRun.create({
+      consultRun = await orcaRunWrites(tx).create({
         data: {
           taskId: task.id,
           projectId,
@@ -2377,7 +2377,7 @@ export async function cancelOrcaRun(
         });
       }
 
-      await tx.taskOrcaRun.update({
+      await orcaRunWrites(tx).update({
         where: { id: freshRun.id },
         data: { status: "CANCELED", statusText, statusUpdatedAt: now },
       });
@@ -2490,7 +2490,7 @@ export async function stopTaskBotRun(
       if (cancelIds.length) {
         await tx.orcaCommand.updateMany({ where: { id: { in: cancelIds }, status: { in: ["QUEUED", "CLAIMED", "RUNNING"] } }, data: { status: "CANCELED", completedAt: now, claimLeaseUntil: null, errorMessage: "Bot 已移出任务" } });
       }
-      await tx.taskOrcaRun.update({ where: { id: run.id }, data: { status: "CANCELED", statusText, statusUpdatedAt: now } });
+      await orcaRunWrites(tx).update({ where: { id: run.id }, data: { status: "CANCELED", statusText, statusUpdatedAt: now } });
       const binding = await tx.projectOrcaBinding.findUnique({ where: { projectId_repoId: { projectId: run.projectId, repoId: run.targetRepoId } } });
       const qaDispatchId = typeof checkpoint.qaDispatchId === "string" ? checkpoint.qaDispatchId : null;
       if (!activeCommands.some((c) => c.commandType === "task.cancel_requested" && tokenOf(c.payloadJson) === token)) {
@@ -3107,7 +3107,7 @@ export async function handleTaskCommandProgress(
 }
 
 async function applyTaskCommandProgress(
-  client: DbClient,
+  client: OrcaWriteTx,
   cmd: {
     id: string;
     taskId: string | null;
@@ -3187,7 +3187,7 @@ async function applyTaskCommandProgress(
     };
   };
 
-  await client.taskOrcaRun.update({
+  await orcaRunWrites(client).update({
     where: { id: run.id },
     data: progressData(writes),
   });
@@ -3254,7 +3254,7 @@ async function applyTaskCommandComplete(
     const botItemUid = typeof rawResult.botItemUid === "string" && isSafeOrcaIdentifier(rawResult.botItemUid) ? rawResult.botItemUid : null;
     const botItemNumber = typeof rawResult.itemNumber === "number" && Number.isInteger(rawResult.itemNumber) ? rawResult.itemNumber : null;
     const botChatOrcaId = typeof rawResult.orcaSessionId === "string" && isSafeOrcaIdentifier(rawResult.orcaSessionId) ? rawResult.orcaSessionId : null;
-    const claimed = await client.taskOrcaRun.updateMany({
+    const claimed = await orcaRunWrites(client).updateMany({
       where: { id: run.id, workMode: "BOT_LED", assignedBotId: run.assignedBotId, checkpointJson: run.checkpointJson },
       data: {
         botItemUid: botItemUid ?? run.botItemUid,
@@ -3294,7 +3294,7 @@ async function applyTaskCommandComplete(
     const questions = sanitizeQuestions(rawResult.questions);
     const statusText = `方案 v${nextVersion} 已回写 OA，等待项目管理员或任务创建人拍板确认`;
 
-    await client.taskOrcaRun.update({
+    await orcaRunWrites(client).update({
       where: { id: run.id },
       data: {
         status: "AWAITING_APPROVAL",
@@ -3409,7 +3409,7 @@ async function applyTaskCommandComplete(
       });
     }
 
-    await client.taskOrcaRun.update({
+    await orcaRunWrites(client).update({
       where: { id: run.id },
       data: {
         statusText: `${title} 已回写`,
@@ -3491,7 +3491,7 @@ async function applyTaskCommandComplete(
       else delete needsReviewCheckpoint.roundToken;
     }
 
-    await client.taskOrcaRun.update({
+    await orcaRunWrites(client).update({
       where: { id: run.id },
       data: {
         status: needsReview ? "QA_REVIEWING" : "PR_READY",
@@ -3599,7 +3599,7 @@ async function applyTaskCommandComplete(
       const next = { ...existing };
       const removedFailedStep = next.failedStep === "cleanup";
       if (removedFailedStep) delete next.failedStep;
-      await client.taskOrcaRun.update({
+      await orcaRunWrites(client).update({
         where: { id: run.id },
         data: { worktreeCleaned: true, ...(removedFailedStep ? { checkpointJson: JSON.stringify(next) } : {}) },
       });
@@ -3627,7 +3627,7 @@ async function applyTaskCommandComplete(
     const summaryNote = sanitizeOrcaOptional(typeof rawResult.summary === "string" ? rawResult.summary : null);
     const statusText = `PR 已合入 \`${run.baseBranch}\`${mergeCommitSha ? `（${mergeCommitSha.slice(0, 7)}）` : ""}${worktreeCleaned ? "，临时 Worktree 已自动清理" : ""}`;
 
-    await client.taskOrcaRun.update({
+    await orcaRunWrites(client).update({
       where: { id: run.id },
       data: {
         status: "MERGED",
@@ -3773,7 +3773,7 @@ export async function handleTaskCommandFail(
 }
 
 async function applyTaskCommandFail(
-  client: DbClient,
+  client: OrcaWriteTx,
   cmd: { id: string; taskId: string | null; projectId: string | null; commandType: string; payloadJson?: string | null },
   errorMessage: string,
   opts: { failedStep?: string | null } = {},
@@ -3796,7 +3796,7 @@ async function applyTaskCommandFail(
   const existing = (safeJsonObject(run.checkpointJson) ?? {}) as Record<string, unknown>;
   const merged = withAuthoritativeRoundToken({ ...existing, ...(opts.failedStep ? { failedStep: opts.failedStep } : {}) }, cmd.payloadJson, run.checkpointJson);
   if (mayWriteRunCheckpoint && (opts.failedStep || merged.roundToken !== existing.roundToken)) {
-    await client.taskOrcaRun.update({ where: { id: run.id }, data: { checkpointJson: JSON.stringify(redactJsonValue(merged)) } });
+    await orcaRunWrites(client).update({ where: { id: run.id }, data: { checkpointJson: JSON.stringify(redactJsonValue(merged)) } });
   }
 
   // 清理指令失败不翻转主流程状态（run 可能已 MERGED/CANCELED），仅记录事件与 checkpoint
@@ -3832,7 +3832,7 @@ async function applyTaskCommandFail(
 
   if (scope !== "main") return;
 
-  await client.taskOrcaRun.update({
+  await orcaRunWrites(client).update({
     where: { id: run.id },
     data: {
       status: "FAILED",

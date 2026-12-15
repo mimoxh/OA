@@ -19,6 +19,7 @@ const eslintConfig = defineConfig([
     plugins: { oa: oaPlugin },
     rules: {
       "oa/orca-live-rows": "error",
+      "oa/orca-run-writes": "error",
     },
   },
   {

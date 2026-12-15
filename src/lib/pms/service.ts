@@ -17,7 +17,7 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
-import { acquireOrcaWriteLock } from "@/lib/orca/v3/tx";
+import { acquireOrcaWriteLock, orcaRunWrites, runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
 import { reloadFreshUserForTx } from "@/lib/orca/guard";
 import { resolveOrcaScope } from "@/lib/orca/ownership";
 import { noteTaskBotRemoval, noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
@@ -719,7 +719,12 @@ export async function deleteTimeLog(client: DbClient, user: ServiceActor, id: st
 }
 
 /** 把任务（连同子任务）移入 / 移出项目：重新编号，里程碑与任务类型清空；子任务跟随父任务 */
-export async function moveTaskToProject(client: DbClient, user: ServiceActor, taskId: string, targetProjectId: string | null): Promise<{ before: Task; after: Task }> {
+/** 移动会删掉任务上非活跃的 Orca 研发运行：先拿写锁再读运行状态，期间新派的单不会被当成旧运行删掉 */
+export function moveTaskToProject(client: DbClient, user: ServiceActor, taskId: string, targetProjectId: string | null): Promise<{ before: Task; after: Task }> {
+  return runSqliteImmediateTx(client, (tx) => moveTaskToProjectLocked(tx, user, taskId, targetProjectId));
+}
+
+async function moveTaskToProjectLocked(client: OrcaWriteTx, user: ServiceActor, taskId: string, targetProjectId: string | null): Promise<{ before: Task; after: Task }> {
   const before = await client.task.findUnique({
     where: { id: taskId },
     include: {
@@ -796,7 +801,7 @@ export async function moveTaskToProject(client: DbClient, user: ServiceActor, ta
   // Minor 14：清理旧项目上的非活跃 TaskOrcaRun（含 MERGED/DRAFT/FAILED/CANCELED），彻底杜绝 projectId 漂移
   const staleRunIds = [before.orcaRun?.id, ...before.subtasks.map((s) => s.orcaRun?.id)].filter((x): x is string => !!x);
   if (staleRunIds.length > 0) {
-    await client.taskOrcaRun.deleteMany({ where: { id: { in: staleRunIds } } });
+    await orcaRunWrites(client).deleteMany({ where: { id: { in: staleRunIds } } });
   }
 
   for (const id of ids) {

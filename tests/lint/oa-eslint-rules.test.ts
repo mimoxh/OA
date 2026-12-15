@@ -108,6 +108,21 @@ test("oa/orca-live-rows", () => {
   });
 });
 
+test("oa/orca-run-writes", () => {
+  tester.run("orca-run-writes", oaPlugin.rules["orca-run-writes"] as Rule.RuleModule, {
+    valid: [
+      { code: "orcaRunWrites(tx).update({ where: { id }, data });" },
+      { code: "client.taskOrcaRun.findUnique({ where: { id } });" },
+      { code: "client.taskOrcaEvent.create({ data });" },
+    ],
+    invalid: [
+      { code: "client.taskOrcaRun.update({ where: { id }, data });", errors: [{ messageId: "rawRunWrite" }] },
+      { code: "await tx.taskOrcaRun.updateMany({ where, data });", errors: [{ messageId: "rawRunWrite" }] },
+      { code: "this.db.taskOrcaRun['deleteMany']({ where });", errors: [{ messageId: "rawRunWrite" }] },
+    ],
+  });
+});
+
 test("oa/no-brand-cast", () => {
   tsTester.run("no-brand-cast", oaPlugin.rules["no-brand-cast"] as Rule.RuleModule, {
     valid: [
