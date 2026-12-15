@@ -15,6 +15,7 @@ import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtecte
 import { applyBotItemSnapshot, botItemSnapshotSchema } from "./bot-item-store";
 import { syncBotLedRuns } from "./bot-led";
 import { assertValidInstallationId } from "./installation-id";
+import { includingRemovedOrcaRows } from "./removed-rows";
 import { withOrcaTransaction, withOrcaWriteTransaction } from "./tx";
 import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
@@ -602,7 +603,8 @@ export async function ingestBridgeSyncV3(
         lastInventoryAt: now,
         removedAt: null,
       };
-      const byLegacy = legacyRepoId ? await client.orcaHostSetup.findUnique({ where: { legacyRepoId } }).catch(() => null) : null;
+      // 重新上报的检出复用并恢复原来的行（legacyRepoId 唯一，已移除的行也占着它）
+      const byLegacy = legacyRepoId ? await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ legacyRepoId }) }).catch(() => null) : null;
       const row = byLegacy
         ? await client.orcaHostSetup.update({ where: { id: byLegacy.id }, data })
         : await client.orcaHostSetup.upsert({
@@ -622,9 +624,10 @@ export async function ingestBridgeSyncV3(
 
   const findSetupId = async (orcaRepoId: string | null | undefined) => {
     if (!orcaRepoId) return null;
+    // 工作区 / 会话记的是属于哪个检出：检出恢复时沿用同一行，移除期间不能把这层归属冲掉
     return setupIdByOrcaId.get(orcaRepoId)
       ?? (await client.orcaHostSetup.findUnique({
-        where: { instanceId_orcaRepoId: { instanceId: instance.id, orcaRepoId } },
+        where: includingRemovedOrcaRows({ instanceId_orcaRepoId: { instanceId: instance.id, orcaRepoId } }),
         select: { id: true },
       }).catch(() => null))?.id
       ?? null;

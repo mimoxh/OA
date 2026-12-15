@@ -2,6 +2,7 @@
 import type { DbClient } from "@/lib/db";
 import { sanitizeOrcaText } from "../redact";
 import { synthesizeWorkers } from "./worker-synth";
+import { includingRemovedOrcaRows } from "./removed-rows";
 import { WORKER_ITEM_LINK_KINDS } from "./ui-shared";
 
 type ReportInput = {
@@ -96,8 +97,9 @@ export async function upsertWorkerReports(client: DbClient, instanceId: string, 
   for (const sw of synthesizeWorkers(reports)) {
     const existing = await client.orcaWorker.findUnique({ where: { dispatchId: sw.dispatchId } });
     const hostInstanceId = sw.executorInstanceId ?? sw.originInstanceId;
+    // Worker 记的是在哪个检出、哪个工作区跑的：跑完后检出或工作区被移除，这层归属仍然成立
     const hostSetup = !sw.hostSetupId && sw.orcaRepoId && hostInstanceId
-      ? await client.orcaHostSetup.findUnique({ where: { instanceId_orcaRepoId: { instanceId: hostInstanceId, orcaRepoId: sw.orcaRepoId } }, select: { id: true } }).catch(() => null)
+      ? await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ instanceId_orcaRepoId: { instanceId: hostInstanceId, orcaRepoId: sw.orcaRepoId } }), select: { id: true } }).catch(() => null)
       : null;
     const merged = {
       orcaTaskId: (sw.originInstanceId ? sw.orcaTaskId : null) ?? existing?.orcaTaskId ?? sw.orcaTaskId ?? null,
@@ -142,7 +144,7 @@ export async function upsertWorkerReports(client: DbClient, instanceId: string, 
     }
     // 没有任何跨机 host 线索、且工作区就在上报实例本机：同样归属到上报实例
     if (!merged.executorInstanceId && !merged.executorHostLabel && merged.workspaceKey && sw.originInstanceId === instanceId && !merged.coordinatedFrom) {
-      const localWt = await client.orcaWorktree.findUnique({ where: { instanceId_workspaceKey: { instanceId, workspaceKey: merged.workspaceKey } }, select: { id: true } });
+      const localWt = await client.orcaWorktree.findUnique({ where: includingRemovedOrcaRows({ instanceId_workspaceKey: { instanceId, workspaceKey: merged.workspaceKey } }), select: { id: true } });
       if (localWt) merged.executorInstanceId = instanceId;
     }
     if (!merged.executorInstanceId && !merged.executorHostLabel) merged.executorHostLabel = "未归属";

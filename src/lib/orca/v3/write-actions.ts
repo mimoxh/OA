@@ -218,8 +218,8 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   const parsed = bindLogicalSchema.safeParse(raw);
   if (!parsed.success) throw new OrcaPluginError(400, "invalid_payload", parsed.error.issues[0]?.message ?? "绑定参数不正确");
   const v = parsed.data;
-  const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId } });
-  if (!setup || setup.projectId !== logicalProjectId || setup.removedAt) {
+  const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId, removedAt: null } });
+  if (!setup || setup.projectId !== logicalProjectId) {
     throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该逻辑项目且未被移除");
   }
   if (!ownership.ownedInstanceIds.has(setup.instanceId)) {
@@ -256,10 +256,10 @@ export async function bindLogicalProject(client: DbClient, user: OrcaActor, logi
   return withDeferredDeniedAudits(client, () => runSqliteImmediateTx(client, async (tx) => {
     // 事务内复核：检出仍存在、属于该逻辑项目、仍在本人实例上、节点未被撤销/移除（预检与入事务之间存在竞态窗口）
     const fresh = await tx.orcaHostSetup.findUnique({
-      where: { id: v.defaultHostSetupId },
-      select: { id: true, projectId: true, removedAt: true, legacyRepoId: true, instanceId: true },
+      where: { id: v.defaultHostSetupId, removedAt: null },
+      select: { id: true, projectId: true, legacyRepoId: true, instanceId: true },
     });
-    if (!fresh || fresh.projectId !== logicalProjectId || fresh.removedAt) {
+    if (!fresh || fresh.projectId !== logicalProjectId) {
       throw new OrcaPluginError(400, "invalid_payload", "默认主机检出必须属于该逻辑项目且未被移除");
     }
     if (!(await loadOwnershipScope(tx, user)).ownedInstanceIds.has(fresh.instanceId)) {

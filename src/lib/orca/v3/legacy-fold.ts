@@ -5,6 +5,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError, type OrcaActor } from "../gua
 import { describeSetupRemotes } from "./canonical-remote";
 import { reconcileAndPersistProjects } from "./projects";
 import { hostSetupBindability } from "./dispatch-host";
+import { includingRemovedOrcaRows } from "./removed-rows";
 import { orcaRunWrites, withOrcaWriteTransaction, type OrcaWriteTx } from "./tx";
 
 function arr(raw: string | null | undefined): unknown[] {
@@ -117,8 +118,9 @@ export async function projectLegacyHostToNative(
       lastInventoryAt: now,
       removedAt: null,
     };
+    // 复用并恢复原来的行（legacyRepoId 唯一，已移除的行也占着它）
     const existing = repo.id
-      ? await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id } }).catch(() => null)
+      ? await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ legacyRepoId: repo.id }) }).catch(() => null)
       : null;
     if (existing) await client.orcaHostSetup.update({ where: { id: existing.id }, data });
     else {
@@ -184,8 +186,9 @@ export async function moveRepo(client: DbClient, er: { id: string; orcaRepoId: s
     await orcaRunWrites(tx).updateMany({ where: { targetRepoId: er.id }, data: { targetRepoId: lr.id } });
     await tx.orcaSession.updateMany({ where: { repoId: er.id }, data: { repoId: lr.id } });
     // 影子检出删除与默认检出改指同锁内完成：按条件改指（并发手工值不覆盖），权威检出不可绑定时置空，绝不留指向已删影子
-    const shadowSetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: er.id }, select: { id: true } });
-    const authoritySetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id }, select: { id: true } });
+    // 影子检出即使已移除也会在下面被物理删除，指向它的默认检出必须一并改指
+    const shadowSetup = await tx.orcaHostSetup.findFirst({ where: includingRemovedOrcaRows({ legacyRepoId: er.id }), select: { id: true } });
+    const authoritySetup = await tx.orcaHostSetup.findFirst({ where: { legacyRepoId: lr.id, removedAt: null }, select: { id: true } });
     if (shadowSetup) {
       const target = authoritySetup && (await hostSetupBindability(tx, authoritySetup.id)) === "ok" ? authoritySetup.id : null;
       await tx.projectOrcaBinding.updateMany({ where: { defaultHostSetupId: shadowSetup.id }, data: { defaultHostSetupId: target } });

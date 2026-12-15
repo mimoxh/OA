@@ -21,6 +21,7 @@ import { assertOrcaPluginEnabled, OrcaPluginError } from "./guard";
 import { isSafeGitBranchName, sanitizeOrcaJsonValue, sanitizeOrcaOptional, sanitizeOrcaText } from "./redact";
 import { looksLikeHostPath, sanitizeDisplayName, type OrcaCommandType } from "./types";
 import { isInstanceOnline } from "./v3/instance-online";
+import { includingRemovedOrcaRows } from "./v3/removed-rows";
 import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 import { isCanceledRunBlockedCommand, isRoundGuardedTaskCommand, requiresRoundTokenMatch } from "./v3/round";
 import { isHardClosedChatState } from "./v3/chat-state";
@@ -168,7 +169,7 @@ export async function resolveCommandTarget(
   let instanceId: string | null = null;
 
   if (input.hostSetupId) {
-    const setup = await client.orcaHostSetup.findUnique({ where: { id: input.hostSetupId }, include: { instance: true } });
+    const setup = await client.orcaHostSetup.findUnique({ where: { id: input.hostSetupId, removedAt: null }, include: { instance: true } });
     if (!setup) throw new OrcaPluginError(404, "not_found", "目标 Orca Setup 不存在");
     instanceId = setup.instanceId;
     legacyHost = setup.instance.legacyHostId ? { id: setup.instance.legacyHostId, nodeId: setup.instance.nodeId ?? "" } : null;
@@ -186,7 +187,8 @@ export async function resolveCommandTarget(
     const repo = await client.orcaRepo.findUnique({ where: { id: input.repoId }, include: { host: { select: { id: true, nodeId: true, kind: true, orcaHostId: true } } } });
     if (!repo) throw new OrcaPluginError(404, "not_found", "目标 Orca 仓库不存在");
     legacyHost = repo.host;
-    const setup = await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repo.id } }).catch(() => null);
+    // 只取仓库所在的机器：检出移除后仓库仍在那台机器上（指令是否还能发往已移除的检出由入队时判断）
+    const setup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ legacyRepoId: repo.id }) }).catch(() => null);
     instanceId = setup?.instanceId ?? null;
   } else {
     throw new OrcaPluginError(400, "invalid_payload", "缺少 Orca 指令目标");
@@ -231,7 +233,8 @@ async function inferTargetInstanceId(client: DbClient, input: EnqueueCommandInpu
   const payload = input.payload as { targetRepoId?: unknown; botId?: unknown; assignedBotId?: unknown; consultBotId?: unknown; targetHostSetupId?: unknown; hostSetupId?: unknown };
   const hostSetupId = typeof payload.hostSetupId === "string" ? payload.hostSetupId : typeof payload.targetHostSetupId === "string" ? payload.targetHostSetupId : null;
   if (hostSetupId) {
-    const row = await client.orcaHostSetup.findUnique({ where: { id: hostSetupId }, select: { instanceId: true } });
+    // 指令点名了这个检出：已移除也要认出它的机器，否则会落到下面按 Bot 推断的另一台机器，而不是入队时的 host_setup_removed
+    const row = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: hostSetupId }), select: { instanceId: true } });
     if (row?.instanceId) return row.instanceId;
   }
   // task.bot_consult 以会诊 Bot 为目标；其他同时带 repo+bot 的任务指令以执行仓为目标。
@@ -242,7 +245,8 @@ async function inferTargetInstanceId(client: DbClient, input: EnqueueCommandInpu
   }
   const repoId = typeof payload.targetRepoId === "string" ? payload.targetRepoId : null;
   if (repoId) {
-    const row = await client.orcaHostSetup.findUnique({ where: { legacyRepoId: repoId }, select: { instanceId: true } }).catch(() => null);
+    // 同上：执行仓的检出已移除时，绝不改派到 Bot 所在的机器
+    const row = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ legacyRepoId: repoId }), select: { instanceId: true } }).catch(() => null);
     if (row?.instanceId) return row.instanceId;
   }
   const botId = typeof payload.botId === "string" ? payload.botId : typeof payload.assignedBotId === "string" ? payload.assignedBotId : null;
@@ -299,21 +303,22 @@ export async function enqueueOrcaCommand(client: OrcaWriteTx, input: EnqueueComm
     const explicitHostSetupId = typeof p.hostSetupId === "string" ? p.hostSetupId : typeof p.targetHostSetupId === "string" ? p.targetHostSetupId : null;
     const orcaRepoId = typeof p.orcaRepoId === "string" ? p.orcaRepoId : null;
     const legacyRepoId = typeof p.targetRepoId === "string" ? p.targetRepoId : null;
+    // 三种定位都要看到已移除的行：命中即拒绝入队，而不是当作「没有检出」丢掉 forkOfKey 等推送保护后照常派发
     let setup = null;
     if (explicitHostSetupId) {
-      setup = await client.orcaHostSetup.findUnique({ where: { id: explicitHostSetupId } });
+      setup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: explicitHostSetupId }) });
       if (!setup || setup.instanceId !== targetInstance.id) {
         throw new OrcaPluginError(409, "host_setup_missing", "指令指定的执行主机检出不存在或不属于目标实例");
       }
-      if (setup.removedAt) {
-        throw new OrcaPluginError(409, "host_setup_removed", "指令指定的执行主机检出已被移除，已拒绝入队");
-      }
     }
     if (!setup && orcaRepoId) {
-      setup = await client.orcaHostSetup.findFirst({ where: { instanceId: targetInstance.id, orcaRepoId } });
+      setup = await client.orcaHostSetup.findFirst({ where: includingRemovedOrcaRows({ instanceId: targetInstance.id, orcaRepoId }) });
     }
     if (!setup && legacyRepoId) {
-      setup = await client.orcaHostSetup.findFirst({ where: { instanceId: targetInstance.id, legacyRepoId } }).catch(() => null);
+      setup = await client.orcaHostSetup.findFirst({ where: includingRemovedOrcaRows({ instanceId: targetInstance.id, legacyRepoId }) }).catch(() => null);
+    }
+    if (setup?.removedAt) {
+      throw new OrcaPluginError(409, "host_setup_removed", "指令指定的执行主机检出已被移除，已拒绝入队");
     }
     if (setup) {
       let remotes: unknown[] = [];
@@ -1050,7 +1055,8 @@ export async function resolveCommandSessionHome(
       if (row) host = row;
     }
     if (run?.targetHostSetupId) {
-      const setup = await client.orcaHostSetup.findUnique({ where: { id: run.targetHostSetupId }, select: { instanceId: true, legacyRepoId: true } });
+      // 会话产生时检出还在：之后被移除也仍归到当时执行的仓库
+      const setup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: run.targetHostSetupId }), select: { instanceId: true, legacyRepoId: true } });
       if (setup && setup.instanceId === instanceId) repoId = setup.legacyRepoId ?? null;
     }
     if (repoId && host) {

@@ -56,14 +56,14 @@ export async function reconcileAndPersistProjects(client: DbClient) {
     loadSetupFacts(client),
     client.orcaProjectMergeOverride.findMany({ orderBy: { createdAt: "asc" } }),
     client.orcaProjectMergeSuggestion.findMany({ select: { pairKey: true, status: true } }),
-    client.orcaHostSetup.findMany({ select: { id: true, orcaRepoId: true, instanceId: true, projectId: true, removedAt: true } }),
+    client.orcaHostSetup.findMany({ where: { removedAt: null }, select: { id: true, orcaRepoId: true, instanceId: true, projectId: true } }),
   ]);
   // 手工项目名（RENAME）锚定在某个检出 ref 上：锚点检出随节点删除失效后，改锚到同一逻辑项目里仍有效的检出，手工名不随节点删除丢失
   const liveRefs = new Set(setups.map((s) => s.ref));
   const staleInstanceIds = await loadStaleInstanceIds(client, hostSetups.map((s) => s.instanceId));
   const renameAnchor = (ref: string): string => {
     if (liveRefs.has(ref)) return ref;
-    const projectIds = new Set(hostSetups.filter((s) => s.orcaRepoId === ref && !s.removedAt && staleInstanceIds.has(s.instanceId)).map((s) => s.projectId).filter((x): x is string => !!x));
+    const projectIds = new Set(hostSetups.filter((s) => s.orcaRepoId === ref && staleInstanceIds.has(s.instanceId)).map((s) => s.projectId).filter((x): x is string => !!x));
     if (!projectIds.size) return ref;
     return hostSetups.filter((s) => liveRefs.has(s.orcaRepoId) && !!s.projectId && projectIds.has(s.projectId)).map((s) => s.orcaRepoId).sort()[0] ?? ref;
   };
@@ -192,8 +192,8 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       let effectiveRef = cur.orcaProjectRefId;
       if (!effectiveRef) {
         if (cur.defaultHostSetupId) {
-          const chosen = await tx.orcaHostSetup.findUnique({ where: { id: cur.defaultHostSetupId }, select: { projectId: true } });
-          // 默认检出已属于另一个逻辑项目：视为人工选择，本绑定完全不动（不写引用也不写默认）
+          const chosen = await tx.orcaHostSetup.findUnique({ where: { id: cur.defaultHostSetupId, removedAt: null }, select: { projectId: true } });
+          // 仍有效的默认检出已属于另一个逻辑项目：视为人工选择，本绑定完全不动（不写引用也不写默认）
           if (chosen?.projectId && chosen.projectId !== setup.projectId) return;
         }
         const lifted = await tx.projectOrcaBinding.updateMany({ where: { id, orcaProjectRefId: null }, data: { orcaProjectRefId: setup.projectId } });
@@ -230,7 +230,7 @@ export async function reconcileAndPersistProjects(client: DbClient) {
       const binding = await tx.projectOrcaBinding.findUnique({ where: { id } });
       if (!binding || !binding.orcaProjectRefId) return;
       const currentDefault = binding.defaultHostSetupId
-        ? await tx.orcaHostSetup.findUnique({ where: { id: binding.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true } })
+        ? await tx.orcaHostSetup.findUnique({ where: { id: binding.defaultHostSetupId, removedAt: null }, select: { projectId: true } })
         : null;
       let nextProjectRefId: string | null = binding.orcaProjectRefId;
       let nextDefaultSetupId = binding.defaultHostSetupId;
@@ -244,7 +244,7 @@ export async function reconcileAndPersistProjects(client: DbClient) {
           nextDefaultSetupId = repick?.id ?? null;
           changed = true;
         }
-      } else if (!currentDefault || currentDefault.removedAt) {
+      } else if (!currentDefault) {
         const repick = binding.orcaProjectRefId ? await pickDefaultHostSetup(tx, binding.orcaProjectRefId) : null;
         if (repick) {
           nextDefaultSetupId = repick.id;

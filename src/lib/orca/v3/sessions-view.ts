@@ -115,7 +115,7 @@ export async function listV3Sessions(client: DbClient, user: OrcaActor, input: V
   const page = deduped.slice(offset, offset + limit);
 
   const setupIds = page.map((r)=>r.hostSetupId).filter((x): x is string =>!!x);
-  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds } }, include: { instance: { select: { name: true } } } });
+  const setups = await client.orcaHostSetup.findMany({ where: { id: { in: setupIds }, removedAt: null }, include: { instance: { select: { name: true } } } });
   const setupById = new Map(setups.map((s)=>[s.id,s]));
   // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
   const projectIdentities = await loadVisibleProjectIdentities(client, setups.map((s) => s.projectId), access.scope.ownedInstanceIds);

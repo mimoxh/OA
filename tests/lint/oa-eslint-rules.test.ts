@@ -82,6 +82,16 @@ test("oa/orca-live-rows", () => {
       {
         code: "client.orcaProject.findMany({ where: { id } });",
       },
+      {
+        code: "client.orcaHostSetup.findMany({ where: { removedAt: null, ...(projectId ? { projectId } : { legacyRepoId }) } });",
+      },
+      // 显式读取已移除的行：只认 removed-rows 导出的入口（相对路径、别名路径、改名导入都算）
+      {
+        code: 'import { includingRemovedOrcaRows } from "./v3/removed-rows";\nasync function load(id) { return client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id }), select: { id: true } }); }',
+      },
+      {
+        code: 'import { includingRemovedOrcaRows as all } from "@/lib/orca/v3/removed-rows";\ntx.orcaWorktree.findFirst({ where: all({ workspaceKey }) });',
+      },
     ],
     invalid: [
       {
@@ -102,6 +112,28 @@ test("oa/orca-live-rows", () => {
       },
       {
         code: "tx.orcaAutomation.count();",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        // Prisma 忽略 undefined 条件：等于没写
+        code: "client.orcaHostSetup.findUnique({ where: { id, removedAt: undefined } });",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: "function includingRemovedOrcaRows(where) { return where; }\nclient.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id }) });",
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: 'import { includingRemovedOrcaRows } from "./helpers";\nclient.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id }) });',
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        code: 'import { somethingElse } from "./v3/removed-rows";\nclient.orcaHostSetup.findUnique({ where: somethingElse({ id }) });',
+        errors: [{ messageId: "missingRemovedAt" }],
+      },
+      {
+        // 入口只包 where：包住整个参数不算
+        code: 'import { includingRemovedOrcaRows } from "./v3/removed-rows";\nclient.orcaHostSetup.findUnique(includingRemovedOrcaRows({ where: { id } }));',
         errors: [{ messageId: "missingRemovedAt" }],
       },
     ],

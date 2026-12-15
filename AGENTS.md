@@ -97,12 +97,12 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Rule table (rule → what enforces it)
 
-`pnpm lint` and `pnpm typecheck` fail on each of these; the lint message names the function to use. Old violations are counted in `eslint-suppressions.json`: a new one fails, and so does a count that is too high after you fix one (run `pnpm lint --prune-suppressions`). An exemption goes on the offending line.
+`pnpm lint` and `pnpm typecheck` fail on each of these; the lint message names the function to use. An exemption goes on the offending line.
 
 | Rule | Enforced by |
 |---|---|
 | An exemption reads `-- <reason>; expires YYYY-MM-DD; approved-by: <human>` | `oa/exemption-format` |
-| Reads of `OrcaWorktree` / `OrcaHostSetup` / `OrcaAutomation` put `removedAt` in the where | `oa/orca-live-rows` |
+| Reads of `OrcaWorktree` / `OrcaHostSetup` / `OrcaAutomation` put `removedAt` in the where, or wrap it in `includingRemovedOrcaRows` (`src/lib/orca/v3/removed-rows.ts`) when removed rows must be seen | `oa/orca-live-rows` |
 | Orca commands are enqueued inside `runSqliteImmediateTx` | `OrcaWriteTx` parameter of `enqueueOrcaCommand` |
 | `TaskOrcaRun` is written inside `runSqliteImmediateTx`, through `orcaRunWrites(tx)` (`src/lib/orca/v3/tx.ts`) | `oa/orca-run-writes` |
 | `OrcaSession` is looked up by raw `orcaSessionId` only together with its machine (`botHomeSources(bot)` for a Bot's own chat) | `oa/orca-session-source` |

@@ -134,8 +134,8 @@ export async function filterVisibleWorkers<T extends { dispatchId: string; hostS
     && [w.executorInstanceId, w.originInstanceId, w.instanceId].some((instanceId) => !!instanceId && isSameSourceSessionRow(row, instanceId, workerNodeByInstance)));
   const sessionRowIds = workerSessionRows.map((s) => s.id);
   const [setups, linkedRuns] = await Promise.all([
-    // stale 实例上的检出不构成成员可见依据
-    client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) } }, select: { id: true, projectId: true, instanceId: true } }).then((found) => dropStaleInstanceRows(client, found)),
+    // 已移除的检出与 stale 实例上的检出都不构成成员可见依据
+    client.orcaHostSetup.findMany({ where: { id: { in: rows.map((w) => w.hostSetupId).filter((x): x is string => !!x) }, removedAt: null }, select: { id: true, projectId: true, instanceId: true } }).then((found) => dropStaleInstanceRows(client, found)),
     client.taskOrcaRun.findMany({ where: { projectId: { in: [...projectIds] }, OR: [
       { remoteDispatchId: { in: rows.map((w) => w.dispatchId) } },
       { devSessionId: { in: sessionRowIds } },

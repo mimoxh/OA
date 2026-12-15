@@ -157,17 +157,38 @@ function objectProperty(objectExpression, name) {
   return null;
 }
 
+/** Prisma drops an undefined filter, so `removedAt: undefined` reads removed rows without saying so. */
 function hasRemovedAtKey(objectExpression) {
-  return objectExpression.properties.some(
-    (property) => property.type === "Property" && keyName(property.key) === "removedAt",
-  );
+  const value = objectProperty(objectExpression, "removedAt")?.value;
+  return !!value && !(value.type === "Identifier" && value.name === "undefined");
 }
 
-function hasRemovedAtInWhere(args) {
+/** The one way to read removed rows on purpose. It must be the real import: a local function of the same name does not count. */
+const REMOVED_ROWS_ENTRY = "includingRemovedOrcaRows";
+const REMOVED_ROWS_MODULE = /(?:^|\/)removed-rows$/;
+
+function isRemovedRowsEntry(node, sourceCode) {
+  if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
+  for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+    const variable = scope.set.get(node.callee.name);
+    if (!variable) continue;
+    return variable.defs.some(
+      (def) =>
+        def.type === "ImportBinding" &&
+        def.node.type === "ImportSpecifier" &&
+        keyName(def.node.imported) === REMOVED_ROWS_ENTRY &&
+        REMOVED_ROWS_MODULE.test(def.parent.source.value),
+    );
+  }
+  return false;
+}
+
+function statesRemovedRows(args, sourceCode) {
   const arg = unwrapChain(args[0]);
   if (!arg || arg.type !== "ObjectExpression") return false;
   const whereProperty = objectProperty(arg, "where");
   const where = unwrapChain(whereProperty?.value);
+  if (isRemovedRowsEntry(where, sourceCode)) return true;
   if (!where || where.type !== "ObjectExpression") return false;
   if (hasRemovedAtKey(where)) return true;
   const andProperty = objectProperty(where, "AND");
@@ -466,11 +487,11 @@ const orcaLiveRowsRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "require removedAt filters when reading soft-deleted Orca rows",
+      description: "require reads of soft-deleted Orca rows to say whether removed rows count",
     },
     messages: {
       missingRemovedAt:
-        "{{model}} rows are soft-deleted: put removedAt in this where (removedAt: null for live rows, removedAt: { not: null } when you really need removed ones). Rule table: AGENTS.md.",
+        "{{model}} rows are soft-deleted. To read live rows, put removedAt: null directly in this where. If this read must also see removed rows (sync reconciliation, restore, cleanup, telling removed from missing), write where: includingRemovedOrcaRows({ ... }) from src/lib/orca/v3/removed-rows.ts. Rule table: AGENTS.md.",
     },
     schema: [],
   },
@@ -484,7 +505,7 @@ const orcaLiveRowsRule = {
         if (!ORCA_READ_METHODS.has(method)) return;
         const modelKey = orcaModelFromMemberObject(callee.object);
         if (!modelKey) return;
-        if (hasRemovedAtInWhere(node.arguments)) return;
+        if (statesRemovedRows(node.arguments, context.sourceCode)) return;
         context.report({
           node,
           messageId: "missingRemovedAt",

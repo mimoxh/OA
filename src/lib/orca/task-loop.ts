@@ -125,6 +125,7 @@ import { resolveDispatchHostSetup } from "./v3/dispatch-host";
 import { applyUnboundDeliveryComplete, applyUnboundDeliveryFail, cancelUnboundDeliveries, UNBOUND_DELIVERY_COMMAND } from "./unbound-delivery";
 import { canProjectSessionSnapshot, canViewerAccessSessionRow, isInstanceTombstone, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
+import { includingRemovedOrcaRows } from "./v3/removed-rows";
 import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
@@ -1413,7 +1414,8 @@ async function resolveRunCommandTarget(
   opts: { allowRemovedSetup?: boolean } = {},
 ) {
   if (run.targetHostSetupId) {
-    const setup = await client.orcaHostSetup.findUnique({ where: { id: run.targetHostSetupId }, include: { instance: true } });
+    // 已移除与不存在要分开：取消 / 清理（allowRemovedSetup）仍送到原机器，其余指令报 host_setup_removed
+    const setup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: run.targetHostSetupId }), include: { instance: true } });
     if ((!setup || setup.removedAt) && opts.allowRemovedSetup && run.targetInstanceId) {
       const instance = await client.orcaInstance.findUnique({ where: { id: run.targetInstanceId } });
       if (instance?.nodeId) {

@@ -7,6 +7,7 @@ import { recentCommitShas } from "@/lib/orca/v3/json-utils";
 import { evaluateHostSetupCandidate, selectHostSetup, HostSelectionError, type HostSelectionResult } from "@/lib/orca/v3/host-select";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { SETTLED_WORKER_STATES } from "@/lib/orca/v3/view-helpers";
+import { includingRemovedOrcaRows } from "@/lib/orca/v3/removed-rows";
 import { dropStaleInstanceRows } from "@/lib/orca/v3/session-link";
 
 type JsonArray = unknown[];
@@ -102,7 +103,7 @@ function setupHasSafePushRemote(setup: { remotesJson: string; forkOfKey: string 
 
 /** 绑定仓库所属的逻辑项目（两个绑定写入口共用）：按 legacy 仓库对应的检出行判定，软移除的检出同样计入归属 */
 export async function legacyRepoLogicalProjectId(client: DbClient, legacyRepoId: string): Promise<string | null> {
-  return (await client.orcaHostSetup.findUnique({ where: { legacyRepoId }, select: { projectId: true } }))?.projectId ?? null;
+  return (await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ legacyRepoId }), select: { projectId: true } }))?.projectId ?? null;
 }
 
 /** push 远端按派单同一范围校验：PINNED 取默认检出；有逻辑项目取其活跃检出；否则取 legacy 仓库自身的活跃检出（没有则走无校验的 legacy 路由） */
@@ -115,7 +116,8 @@ export async function assertValidBindingTargets(client: DbClient, input: {
 }) {
   let defaultSetup = null;
   if (input.defaultHostSetupId) {
-    defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.defaultHostSetupId }, select: { id: true, projectId: true, removedAt: true, remotesJson: true, forkOfKey: true } });
+    // 沿用的旧默认检出可能已被移除：这里只核对归属，能否新设为默认由 assertBindableHostSetup 判断
+    defaultSetup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: input.defaultHostSetupId }), select: { id: true, projectId: true, removedAt: true, remotesJson: true, forkOfKey: true } });
     if (!defaultSetup || (input.orcaProjectRefId && defaultSetup.projectId !== input.orcaProjectRefId)) {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
@@ -124,11 +126,10 @@ export async function assertValidBindingTargets(client: DbClient, input: {
   const candidates = input.hostPolicy === "PINNED" && defaultSetup
     ? [defaultSetup]
     : await client.orcaHostSetup.findMany({
-        where: input.orcaProjectRefId
-          ? { projectId: input.orcaProjectRefId, removedAt: null }
-          : input.legacyRepoId
-            ? { legacyRepoId: input.legacyRepoId, removedAt: null }
-            : { removedAt: null },
+        where: {
+          removedAt: null,
+          ...(input.orcaProjectRefId ? { projectId: input.orcaProjectRefId } : input.legacyRepoId ? { legacyRepoId: input.legacyRepoId } : {}),
+        },
         select: { remotesJson: true, forkOfKey: true },
       });
   if (!candidates.length && !input.orcaProjectRefId && input.legacyRepoId) return;
@@ -153,15 +154,17 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   // 默认检出一致性校验延后到“无 v3 检出”的固定/指定拒绝之后：物理缺失的旧默认值不得掩盖 409
   const assertDefaultSetupConsistent = async () => {
     if (!input.binding.defaultHostSetupId) return;
-    const defaultSetup = await client.orcaHostSetup.findUnique({ where: { id: input.binding.defaultHostSetupId }, select: { projectId: true } });
+    // 默认检出被移除后，AUTO 派单改选其他有效检出，不因旧默认值报错
+    const defaultSetup = await client.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: input.binding.defaultHostSetupId }), select: { projectId: true } });
     if (!defaultSetup || (input.binding.orcaProjectRefId && defaultSetup.projectId !== input.binding.orcaProjectRefId)) {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
   };
   const rawSetups = await client.orcaHostSetup.findMany({
-    where: input.binding.orcaProjectRefId
-      ? { projectId: input.binding.orcaProjectRefId, removedAt: null }
-      : { legacyRepoId: input.legacyRepoId, removedAt: null },
+    where: {
+      removedAt: null,
+      ...(input.binding.orcaProjectRefId ? { projectId: input.binding.orcaProjectRefId } : { legacyRepoId: input.legacyRepoId }),
+    },
     include: { instance: { include: { peerLinks: false } } },
     orderBy: { id: "asc" },
   });
@@ -318,10 +321,10 @@ function syntheticOwnerNodeId(installationId: string): string | null {
 /** 检出作为项目默认检出的可绑定性：missing = 检出/实例不存在或已移除；node_revoked = 归属节点已撤销或删除；unmanaged = 实例已脱管（无有效同步节点），pinned 时还要求满足派单受管判据 */
 export async function hostSetupBindability(client: DbClient, setupId: string, opts: { pinned?: boolean } = {}): Promise<"ok" | "missing" | "node_revoked" | "unmanaged"> {
   const setup = await client.orcaHostSetup.findUnique({
-    where: { id: setupId },
-    select: { id: true, removedAt: true, instance: { select: { id: true, nodeId: true, installationId: true, authority: true } } },
+    where: { id: setupId, removedAt: null },
+    select: { id: true, instance: { select: { id: true, nodeId: true, installationId: true, authority: true } } },
   });
-  if (!setup || setup.removedAt || !setup.instance) return "missing";
+  if (!setup?.instance) return "missing";
   const ownerNodeId = setup.instance.nodeId ?? syntheticOwnerNodeId(setup.instance.installationId);
   if (!ownerNodeId) return "unmanaged";
   const node = await client.orcaBridgeNode.findUnique({ where: { id: ownerNodeId }, select: { enabled: true } });

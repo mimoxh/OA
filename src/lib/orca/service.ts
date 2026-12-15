@@ -83,6 +83,7 @@ import { loadBotNameHistory, loadHiddenBotIdentities, redactBotIdentityDeep, red
 import { encryptWakeWebhookUrl, maskEncryptedWakeWebhook } from "./commands";
 import { orcaBotChatHref, WORKER_ITEM_LINK_KINDS } from "@/lib/orca/v3/ui-shared";
 import { isHardClosedChatState, normalizeChatState } from "@/lib/orca/v3/chat-state";
+import { includingRemovedOrcaRows } from "./v3/removed-rows";
 import { withOrcaTransaction, withOrcaWriteTransaction } from "./v3/tx";
 
 
@@ -834,7 +835,7 @@ export async function getSessionDetail(
   if (isAdmin) {
     let orcaProjectId = s.orcaProjectRefId;
     if (!orcaProjectId && s.hostSetupId) {
-      const setup = await client.orcaHostSetup.findUnique({ where: { id: s.hostSetupId }, select: { projectId: true } });
+      const setup = await client.orcaHostSetup.findUnique({ where: { id: s.hostSetupId, removedAt: null }, select: { projectId: true } });
       orcaProjectId = setup?.projectId ?? null;
     }
     // 会话行上存的逻辑项目引用是历史数据（发起话题时写入 / 检出归属）：读时独立复核当前查看者对该逻辑项目的访问权
@@ -1408,7 +1409,7 @@ export async function bindRepoToProject(client: DbClient, user: OrcaActor, rawIn
       effectiveRefId = await legacyRepoLogicalProjectId(tx, repo.id);
     }
     if (v.defaultHostSetupId) {
-      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, legacyRepoId: true } });
+      const owned = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId, removedAt: null }, select: { projectId: true, legacyRepoId: true } });
       if (!owned || (effectiveRefId && owned.projectId !== effectiveRefId)) {
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
@@ -1629,8 +1630,8 @@ export async function updateProjectBindingPolicy(
 
   // E10：defaultHostSetupId 必须属于该绑定逻辑项目；BOT_LED 必须配置 coordinator lead Bot
   if (v.defaultHostSetupId) {
-    const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { projectId: true, removedAt: true } });
-    if (!setup || setup.removedAt) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
+    const setup = await client.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId, removedAt: null }, select: { projectId: true } });
+    if (!setup) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
     if (existing.orcaProjectRefId && setup.projectId !== existing.orcaProjectRefId) {
       throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
     }
@@ -1690,7 +1691,8 @@ export async function updateProjectBindingPolicy(
     }
     // 锁内复核默认检出归属：检出在预检后被并发归并/拆分到其他逻辑项目时拒绝写入（只用锁内值）
     if (effectiveDefaultSetupId && current.orcaProjectRefId) {
-      const owned = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true } });
+      // 沿用的旧默认检出可能已被移除：归属没变就不妨碍保存其他策略
+      const owned = await tx.orcaHostSetup.findUnique({ where: includingRemovedOrcaRows({ id: effectiveDefaultSetupId }), select: { projectId: true } });
       if (!owned || owned.projectId !== current.orcaProjectRefId) {
         throw new OrcaPluginError(400, "invalid_default_setup", "默认主机检出必须属于该绑定对应的逻辑项目");
       }
@@ -1698,8 +1700,8 @@ export async function updateProjectBindingPolicy(
     if (effectiveDefaultSetupId && (defaultChanges || switchesToPinned)) {
       await assertBindableHostSetup(tx, effectiveDefaultSetupId, { pinned: effectivePolicy === "PINNED" });
     } else if (v.defaultHostSetupId) {
-      // 既有值未变更且未新切 PINNED：只要求检出行仍存在（节点已撤销时沿用旧值的其他策略修改仍可用）
-      const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId }, select: { id: true } });
+      // 既有值未变更且未新切 PINNED：只要求检出仍未移除（节点已撤销时沿用旧值的其他策略修改仍可用）
+      const stillThere = await tx.orcaHostSetup.findUnique({ where: { id: v.defaultHostSetupId, removedAt: null }, select: { id: true } });
       if (!stillThere) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
     }
     // 未上提的旧绑定（orcaProjectRefId 为空）新设/变更默认检出或新切 PINNED：
@@ -1707,7 +1709,7 @@ export async function updateProjectBindingPolicy(
     // 保证保存成功后派单解析必然命中该检出（绝不保存成功却 409 pinned_setup_not_ready）
     let liftedRefId: string | null = null;
     if (effectiveDefaultSetupId && !current.orcaProjectRefId && (defaultChanges || switchesToPinned)) {
-      const chosen = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId }, select: { projectId: true, legacyRepoId: true } });
+      const chosen = await tx.orcaHostSetup.findUnique({ where: { id: effectiveDefaultSetupId, removedAt: null }, select: { projectId: true, legacyRepoId: true } });
       if (!chosen) throw new OrcaPluginError(400, "invalid_payload", "默认主机检出不存在或已移除");
       const repoProjectId = await legacyRepoLogicalProjectId(tx, existing.repoId);
       if (repoProjectId && chosen.projectId !== repoProjectId) {

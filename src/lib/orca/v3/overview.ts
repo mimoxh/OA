@@ -537,7 +537,7 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
 
   const allWorkerRows = [...visibleActiveWorkers, ...visibleRecentDone];
   const wSetupIds = allWorkerRows.map((w) => w.hostSetupId).filter((x): x is string => !!x);
-  const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds } }, select: { id: true, projectId: true } }) : [];
+  const wSetups = wSetupIds.length ? await client.orcaHostSetup.findMany({ where: { id: { in: wSetupIds }, removedAt: null }, select: { id: true, projectId: true } }) : [];
   const wSetupById = new Map(wSetups.map((x) => [x.id, x]));
   // 逻辑项目名从查看者可见的有效检出重算（手工名保留）：不带出失效检出 / 他人检出派生的名称
   const wProjectIdentities = await loadVisibleProjectIdentities(client, wSetups.map((x) => x.projectId), access.scope.ownedInstanceIds);
@@ -646,13 +646,13 @@ export async function loadOrcaOverview(client: DbClient, user: OrcaActor) {
 
   const memberSetupInstanceWhere = { instance: { hostSetups: { some: { projectId: { in: [...access.orcaProjectIds] }, removedAt: null } } } };
   const agentWhere = access.orcaProjectIds.size === 0
-    ? { isArchived: false, removedAt: null, instanceId: { in: [...access.scope.ownedInstanceIds] } }
-    : { isArchived: false, removedAt: null, OR: [{ instanceId: { in: [...access.scope.ownedInstanceIds] } }, memberSetupInstanceWhere] };
+    ? { isArchived: false, instanceId: { in: [...access.scope.ownedInstanceIds] } }
+    : { isArchived: false, OR: [{ instanceId: { in: [...access.scope.ownedInstanceIds] } }, memberSetupInstanceWhere] };
   // 分批扫描工作区（每批 200 条、最多 10 批）：候选不设 30 条上限，先做关闭 / 归档过滤再计数，
   // 避免 30 个更新的已关闭会话（残留 working 快照）把更旧的开放会话挤出 activeAgents
   const visibleActiveAgents: unknown[] = [];
   for (let batch = 0; batch < 10 && visibleActiveAgents.length < 30; batch++) {
-    const agentWts = await client.orcaWorktree.findMany({ where: agentWhere, include: { instance: { select: { id: true, name: true } }, hostSetup: { select: { projectId: true } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
+    const agentWts = await client.orcaWorktree.findMany({ where: { ...agentWhere, removedAt: null }, include: { instance: { select: { id: true, name: true } }, hostSetup: { select: { projectId: true } } }, orderBy: [{ lastActivityAt: "desc" }, { id: "desc" }], take: 200, skip: batch * 200 });
     if (agentWts.length === 0) break;
     const agentProjectIdentities = await loadVisibleProjectIdentities(client, agentWts.map((wt) => wt.hostSetup?.projectId), access.scope.ownedInstanceIds);
     const activeAgents: unknown[] = [];
