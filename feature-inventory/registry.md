@@ -1,6 +1,6 @@
 # OA 功能登记表
 
-> 由 `feature-inventory/scripts/run-all.sh` 生成，基线 `7552f19838dc2bcf2338199b672dfe9b5584c317`。数字均为静态测量；**使用证据一栏全部为「无数据」**：本机拿不到生产库与日志，采集脚本见 `feature-inventory/scripts/prod-collect.sh`。
+> 由 `feature-inventory/scripts/run-all.sh` 生成，基线 `7552f19838dc2bcf2338199b672dfe9b5584c317`。数字均为静态测量；**使用证据一栏全部为「无数据」**：本机拿不到生产库与日志，采集脚本见 `feature-inventory/scripts/prod/prod-collect.sh`。
 >
 > 列说明：LOC=非空行（代码文件，含 css/sql/rs 等）；页/API/SA=页面路由数/API 端点数/Server Action 导出数；表=拥有的 Prisma 模型数；入度=其他功能 import 本功能文件的边数；测试=直接 import 本功能的测试文件数（括号内为按主归属计的测试行数）；提交/修复=触及该功能的提交数/其中 fix 类提交数（全部历史 256 个提交，统计到基线）；最近=最后修改日期。
 
@@ -12,7 +12,7 @@
 | **公共基础库与 UI 组件** `common` | 平台 | UI 组件库、格式化、Markdown 渲染、编号序列、通用工具 | — | 4917 | 0/0/0 | 2 | 1819 | mobile(7), oa-approvals(2), ai-core(1) …(+5) | orca(232), crm(145), erp(115) …(+44) | 163 (0) | 51/15/20 | 2026-12-15 | 无数据 |  | 保留（清理死导出） | 高 |
 | **登录、会话与首次安装** `auth` | 平台 | 登录、会话 Cookie、首次初始化向导、路由守卫(proxy) | /login, /setup | 1153 | 2/0/3 | 0 | 261 | org-admin(4), mobile(3), shell(3) …(+7) | orca(24), erp(22), docs(17) …(+42) | 78 (1519) | 22/1/5 | 2026-12-15 | 无数据 |  | 保留 | 高 |
 | **组织与权限后台** `org-admin` | 平台 | 成员、部门、角色权限点与数据范围、操作审计 | /settings, /settings/audit, /settings/departments …(+2) | 2914 | 5/0/15 | 5 | 59 | auth(15), oa-approvals(4), app-switches(2) …(+5) | shell(8), pms-tasks(5), docs(4) …(+23) | 15 (114) | 28/7/12 | 2026-12-14 | 无数据 |  | 保留 | 高 |
-| **应用启停管理** `app-switches` | 平台 | 全局启用/停用各业务应用（运行时开关 AppSetting）与停用提示页 | /app-disabled, /settings/apps | 201 | 2/0/0 | 1 | 17 | auth(4), org-admin(4), shell(1) | base(3), orca(2), org-admin(2) …(+9) | 51 (0) | 7/1/4 | 2026-12-15 | 无数据 |  | 保留（作为第一阶段「隐藏」的工具） | 高 |
+| **应用启停管理** `app-switches` | 平台 | 全局启用/停用各业务应用（运行时开关 AppSetting）与停用提示页 | /app-disabled, /settings/apps | 201 | 2/0/0 | 1 | 17 | auth(4), org-admin(4), shell(1) | base(3), orca(2), org-admin(2) …(+9) | 51 (0) | 7/1/4 | 2026-12-15 | 无数据 |  | 保留（作为第一阶段「隐藏」的工具；先补 CRM 页面的开关缺口） | 高 |
 | **个人资料与「我的」** `profile` | 平台 | 个人资料设置、手机端「我的」页与通知偏好 | /me, /me/notifications, /me/notifications/guide …(+1) | 747 | 4/0/0 | 0 | 0 | auth(4), mobile(4), org-admin(3) …(+3) |  | 2 (24) | 10/2/0 | 2026-12-02 | 无数据 |  | 保留 | 高 |
 | **工作台** `workbench` | 平台 | /work 首页：应用磁贴、待办卡片、固定到导航栏 | /work | 907 | 1/0/3 | 0 | 3 | auth(4), ai-daily-report(4), oa-approvals(3) …(+9) | pms(2), shell(1) | 0 (0) | 23/4/5 | 2026-12-12 | 无数据 | 与 /oa 工作台页（oa-home）都做待办汇总 | 保留 | 高 |
 | **收件箱与站内通知** `inbox` | 平台 | 站内通知列表、未读计数、通知派发 | /inbox | 547 | 1/1/4 | 1 | 57 | im(3), mobile(2), auth(2) …(+3) | orca(18), ai-actions(6), ai-core(4) …(+17) | 2 (0) | 5/0/0 | 2026-12-05 | 无数据 |  | 保留 | 高 |
@@ -139,7 +139,7 @@
 - 疑似死代码：0 个零引用文件；0 个无人引用的导出
 - 使用证据：无数据
 - 重叠：未发现
-- **候选动作：保留（作为第一阶段「隐藏」的工具）**（置信度 高）：已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。
+- **候选动作：保留（作为第一阶段「隐藏」的工具；先补 CRM 页面的开关缺口）**（置信度 高）：已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。缺口：CRM 客户/商机详情页不检查 ERP/财务/TMS 是否启用，停用后仍显示订单/应收/运输页签与入口（verify-oa 冒烟在 P3 上发现，提交 2bc8546 修复）。
 
 ### 个人资料与「我的」（`profile`）
 

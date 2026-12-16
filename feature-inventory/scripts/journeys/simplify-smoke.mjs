@@ -6,8 +6,7 @@ const SUITE = ["/erp", "/erp/sales", "/finance", "/finance/invoices", "/wms", "/
 
 const probe = (paths) => `Promise.all(${JSON.stringify(paths)}.map(async (p) => {
   const r = await fetch(p, { redirect: "follow", cache: "no-store" });
-  const t = await r.text();
-  return { path: p, status: r.status, url: new URL(r.url).pathname + new URL(r.url).search, notFound: t.includes("NEXT_HTTP_ERROR_FALLBACK;404") || t.includes("页面不存在"), disabled: new URL(r.url).pathname === "/app-disabled" };
+  return { path: p, status: r.status, url: new URL(r.url).pathname + new URL(r.url).search, notFound: r.status === 404, disabled: new URL(r.url).pathname === "/app-disabled" };
 }))`;
 
 const TABS = `[...document.querySelectorAll('a[href*="tab="], a[href*="view="]')].map((a) => a.textContent.trim()).filter(Boolean)`;

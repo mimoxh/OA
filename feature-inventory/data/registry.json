@@ -433,9 +433,9 @@
       "unusedExports": 0,
       "usage": "无数据",
       "overlap": "",
-      "action": "保留（作为第一阶段「隐藏」的工具）",
+      "action": "保留（作为第一阶段「隐藏」的工具；先补 CRM 页面的开关缺口）",
       "confidence": "高",
-      "rationale": "已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。"
+      "rationale": "已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。缺口：CRM 客户/商机详情页不检查 ERP/财务/TMS 是否启用，停用后仍显示订单/应收/运输页签与入口（verify-oa 冒烟在 P3 上发现，提交 2bc8546 修复）。"
     },
     {
       "id": "profile",

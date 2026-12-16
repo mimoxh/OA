@@ -1,53 +1,303 @@
 {
   "_comment": "人工评估：候选动作只基于静态与历史数据（生产使用数据全部缺失）；置信度 高=有可复现测量支撑且不涉及产品取舍，中=测量支持但需负责人确认，低=缺使用数据或属于产品决策。理由里的数字来自 data/*.json。",
-  "shell": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "所有页面的外壳；被 22 处引用。" },
-  "common": { "action": "保留（清理死导出）", "confidence": "高", "overlap": "", "rationale": "入度 1,819，全站依赖；原型 P1 删除了其中无人引用的导出。" },
-  "auth": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "登录与守卫，入度 261。" },
-  "org-admin": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "成员/部门/角色/审计是多租户办公的底座。" },
-  "app-switches": { "action": "保留（作为第一阶段「隐藏」的工具）", "confidence": "高", "overlap": "", "rationale": "已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。" },
-  "profile": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "个人设置与手机「我的」。" },
-  "workbench": { "action": "保留", "confidence": "高", "overlap": "与 /oa 工作台页（oa-home）都做待办汇总", "rationale": "默认首页。" },
-  "inbox": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "站内通知，被 orca / AI / 审批等 57 处引用。" },
-  "push": { "action": "保留（删除未实现的推送驱动桩）", "confidence": "高", "overlap": "", "rationale": "jpush / getui 驱动只打印警告、从未实现，与 2026-11-27「暂不接入第三方推送」的决定一致；原型 P1 已删除。" },
-  "search": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "Cmd+K 全局搜索，覆盖文档/任务/交付物/人/会话。" },
-  "realtime": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "IM、AI、Orca 的实时事件底座，入度 74。" },
-  "storage": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "附件存储抽象。" },
-  "contacts": { "action": "保留", "confidence": "中", "overlap": "与 org-admin 的成员列表都展示组织成员", "rationale": "IM 的通讯录入口。" },
-  "im": { "action": "保留（核心）", "confidence": "高", "overlap": "IM 里同时有三套机器人：Webhook 机器人、内置 AI Agent、Orca Bot", "rationale": "9,894 行、48 个测试文件直接引用；AI Studio、任务卡片、Orca Bot 会话都承载在 IM 上。" },
-  "im-calls": { "action": "待使用数据（候选：隐藏）", "confidence": "低", "overlap": "", "rationale": "1,690 行、只有 1 个测试文件直接引用；默认走 WebRTC 点对点（Google 公共 STUN），配置 LIVEKIT_* 后改走 LiveKit；生产上是否有人通话无数据（CallSession 表行数可回答）。" },
-  "im-biz": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "387 行，CRM/PMS/日程共用的业务群入口，无测试文件直接引用。" },
-  "im-task-cards": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "消息转任务是统一任务中心（W6）的关键入口。" },
-  "webhook-bots": { "action": "保留（产品待定：是否与 AI Agent 合并）", "confidence": "低", "overlap": "与 ai-core（Agent 机器人）和 orca（Orca Bot）同为 IM 机器人", "rationale": "3,335 行、17 个测试文件；三套机器人各自有配置页与投递链路，是否合并属于产品决定。" },
-  "orca-catalog": { "action": "保留（随 Webhook 机器人走）", "confidence": "中", "overlap": "", "rationale": "只服务 Webhook 机器人的模型目录按钮（被 webhook-bots 引用 16 次）。" },
-  "oa-approvals": { "action": "保留（核心）", "confidence": "高", "overlap": "", "rationale": "审批是 OA 的核心卖点；被 IM、AI、公告、日程引用。" },
-  "oa-announcements": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "719 行，无测试文件直接引用（AI 动作测试间接覆盖）。" },
-  "oa-calendar": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "2,286 行，1 个测试文件。" },
-  "oa-home": { "action": "合并候选（并入工作台）", "confidence": "低", "overlap": "与 /work 工作台都汇总待办审批、公告、日程", "rationale": "182 行；两处首页并存，产品上是否保留 OA 模块首页待定。" },
-  "docs": { "action": "保留（核心）", "confidence": "高", "overlap": "", "rationale": "10,196 行，被 AI、任务、交付物等引用 98 次。" },
-  "docs-files": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "多格式上传与预览，任务附件与交付物复用。" },
-  "docs-database": { "action": "合并（服务端 API 并入 Base）", "confidence": "中", "overlap": "/api/docs/databases/*（11 个端点、server.ts 1,819 行）与 /api/base/[app]/[table]/*（Base 的 doc 行源 sources/doc.ts）是同一份数据的两套 HTTP 接口；UI 已经是 BaseWorkspace", "rationale": "UI 已迁到 BaseWorkspace（只剩 2 行的再导出壳）；服务端仍保留旧 API，属于未完成的迁移。" },
-  "docs-whiteboard": { "action": "待使用数据", "confidence": "低", "overlap": "", "rationale": "3,190 行；唯一的测试文件放在 src/ 下，pnpm test 的 tests/** 通配从未运行它（原型 P1 已移入 tests/，12 个用例通过）。" },
-  "docs-graph": { "action": "待使用数据（候选：隐藏知识图谱页）", "confidence": "低", "overlap": "", "rationale": "2,691 行、0 个测试文件直接引用；双链/反链被文档编辑器使用，知识图谱可视化页是否有人用无数据。" },
-  "base": { "action": "保留（底座）", "confidence": "高", "overlap": "", "rationale": "多维表格引擎，承载任务中心与文档数据库；24 个测试文件。" },
-  "deliverables": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "任务交付物版本，W6/W7 的核心。" },
-  "pms": { "action": "保留（核心）；项目页任务视图待合并", "confidence": "中", "overlap": "项目页同时有自研的 看板/列表/时间线 三个页签（task-board / task-list / timeline，约 1,090 行）和 Base 的「多维表格」页签（预置 表格/状态看板/甘特 视图）", "rationale": "两套任务视图并存；合并属于产品取舍（自研看板的拖拽排序与里程碑时间线是否被 Base 视图替代）。" },
-  "pms-tasks": { "action": "保留（核心）", "confidence": "高", "overlap": "", "rationale": "统一任务中心。" },
-  "crm": { "action": "保留（产品待定）", "confidence": "低", "overlap": "客户详情页的 订单/应收/运输 页签、商机转销售单、登记回款都依赖 ERP / 财务 / TMS", "rationale": "4,105 行，只有 1 个测试文件直接引用；与业务套件深度耦合，去留需负责人决定。" },
-  "erp": { "action": "隐藏 → 下架候选（产品待定）", "confidence": "低", "overlap": "依赖 WMS 出库、TMS 运输、财务收付款与 OA 审批（APP_REQUIRES）", "rationale": "3,528 行、13 个页面、6 张表、0 个测试文件直接引用，最后一次改动 2026-11-30；没有生产使用数据。原型 P2 实测整组删除可行。" },
-  "finance": { "action": "隐藏 → 下架候选（产品待定）", "confidence": "低", "overlap": "费用报销审批通过后自动记账（approval-hooks）", "rationale": "2,110 行、8 个页面、5 张表、0 个测试文件直接引用，最后一次改动 2026-12-05。" },
-  "wms": { "action": "隐藏 → 下架候选（产品待定）", "confidence": "低", "overlap": "settings/audit 页借用了 wms 的分页组件与参数工具（错放的通用代码）", "rationale": "3,227 行、9 个页面、8 张表、0 个测试文件直接引用，最后一次改动 2026-11-30。" },
-  "tms": { "action": "隐藏 → 下架候选（产品待定）", "confidence": "低", "overlap": "", "rationale": "2,387 行、6 个页面、5 张表、0 个测试文件，入度 0（没有任何其他功能引用它），最后一次改动 2026-11-30。" },
-  "ai-core": { "action": "保留（核心方向）", "confidence": "中", "overlap": "IM 机器人三套并存（见 webhook-bots）", "rationale": "7,198 行、41 个测试文件；2026-12-05 决定以 AI 为基底。" },
-  "ai-actions": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "57 个动作（56 个业务动作 + 计划），AI Studio 与 MCP 共用。" },
-  "ai-studio": { "action": "保留", "confidence": "中", "overlap": "AI 对话有两个入口：IM 里的 Agent 私聊与 Cmd+J 侧栏（会话都是 studio 标记的私聊）", "rationale": "4,265 行，6 个测试文件。" },
-  "ai-proactive": { "action": "待使用数据（候选：与 Hermes 推送合并）", "confidence": "低", "overlap": "与 ai-hermes-ext 的 Hermes 定时推送、ai-daily-report 都是「定时把 AI 内容推给人」", "rationale": "2,960 行；三条定时推送链路并存，取舍需要使用数据与产品决定。" },
-  "ai-hermes-ext": { "action": "待使用数据", "confidence": "低", "overlap": "见 ai-proactive", "rationale": "3,920 行、6 张表；Hermes 配对 / 推送 / MCP 是否在生产启用无数据。" },
-  "ai-capabilities": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "语音、向量与语义检索被搜索与交付物复用。" },
-  "ai-daily-report": { "action": "保留", "confidence": "中", "overlap": "见 ai-proactive", "rationale": "770 行，工作台卡片。" },
-  "ai-inline": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "239 行，文档内联 AI。" },
-  "orca": { "action": "保留为默认关闭的插件；整理冗余 REST 端点", "confidence": "中", "overlap": "15 个 /api/orca/* 端点没有任何前端或桥接脚本调用，只被测试调用；同一服务链路已由 src/app/(app)/orca/actions.ts 的 Server Action 提供", "rationale": "45,081 行代码 + 46,281 行测试（全仓最大），33 张表；123 个提交全部集中在 2026-12-08 之后的 8 天里，其中 80 个是 fix，维护成本最高。默认关闭（defaultEnabled: false）。" },
-  "browser": { "action": "待使用数据", "confidence": "低", "overlap": "", "rationale": "3,243 行，内嵌网页与网页书签；是否被使用无数据。" },
-  "mobile": { "action": "保留", "confidence": "中", "overlap": "", "rationale": "Android 壳与手机布局；仓库里 docs/mobile 有 722 张截图（工作区 102 MB），是仓库体积的主要来源。" },
-  "desktop": { "action": "待负责人决定", "confidence": "低", "overlap": "与 Docker/NAS 部署是两种发行形态，各自维护迁移与服务端入口", "rationale": "5,634 行；桌面一体包需要手写 SQL 迁移（desktop/migrations 37 个）。" },
-  "deploy": { "action": "保留", "confidence": "高", "overlap": "", "rationale": "生产部署链路。" }
+  "shell": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "所有页面的外壳；被 22 处引用。"
+  },
+  "common": {
+    "action": "保留（清理死导出）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "入度 1,819，全站依赖；原型 P1 删除了其中无人引用的导出。"
+  },
+  "auth": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "登录与守卫，入度 261。"
+  },
+  "org-admin": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "成员/部门/角色/审计是多租户办公的底座。"
+  },
+  "app-switches": {
+    "action": "保留（作为第一阶段「隐藏」的工具；先补 CRM 页面的开关缺口）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "已有运行时开关（AppSetting），页面 requirePermission、Server Action runAction、搜索/AI 工具/引用卡片都会检查；隐藏任何业务应用不需要改代码。缺口：CRM 客户/商机详情页不检查 ERP/财务/TMS 是否启用，停用后仍显示订单/应收/运输页签与入口（verify-oa 冒烟在 P3 上发现，提交 2bc8546 修复）。"
+  },
+  "profile": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "个人设置与手机「我的」。"
+  },
+  "workbench": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "与 /oa 工作台页（oa-home）都做待办汇总",
+    "rationale": "默认首页。"
+  },
+  "inbox": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "站内通知，被 orca / AI / 审批等 57 处引用。"
+  },
+  "push": {
+    "action": "保留（删除未实现的推送驱动桩）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "jpush / getui 驱动只打印警告、从未实现，与 2026-11-27「暂不接入第三方推送」的决定一致；原型 P1 已删除。"
+  },
+  "search": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "Cmd+K 全局搜索，覆盖文档/任务/交付物/人/会话。"
+  },
+  "realtime": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "IM、AI、Orca 的实时事件底座，入度 74。"
+  },
+  "storage": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "附件存储抽象。"
+  },
+  "contacts": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "与 org-admin 的成员列表都展示组织成员",
+    "rationale": "IM 的通讯录入口。"
+  },
+  "im": {
+    "action": "保留（核心）",
+    "confidence": "高",
+    "overlap": "IM 里同时有三套机器人：Webhook 机器人、内置 AI Agent、Orca Bot",
+    "rationale": "9,894 行、48 个测试文件直接引用；AI Studio、任务卡片、Orca Bot 会话都承载在 IM 上。"
+  },
+  "im-calls": {
+    "action": "待使用数据（候选：隐藏）",
+    "confidence": "低",
+    "overlap": "",
+    "rationale": "1,690 行、只有 1 个测试文件直接引用；默认走 WebRTC 点对点（Google 公共 STUN），配置 LIVEKIT_* 后改走 LiveKit；生产上是否有人通话无数据（CallSession 表行数可回答）。"
+  },
+  "im-biz": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "387 行，CRM/PMS/日程共用的业务群入口，无测试文件直接引用。"
+  },
+  "im-task-cards": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "消息转任务是统一任务中心（W6）的关键入口。"
+  },
+  "webhook-bots": {
+    "action": "保留（产品待定：是否与 AI Agent 合并）",
+    "confidence": "低",
+    "overlap": "与 ai-core（Agent 机器人）和 orca（Orca Bot）同为 IM 机器人",
+    "rationale": "3,335 行、17 个测试文件；三套机器人各自有配置页与投递链路，是否合并属于产品决定。"
+  },
+  "orca-catalog": {
+    "action": "保留（随 Webhook 机器人走）",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "只服务 Webhook 机器人的模型目录按钮（被 webhook-bots 引用 16 次）。"
+  },
+  "oa-approvals": {
+    "action": "保留（核心）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "审批是 OA 的核心卖点；被 IM、AI、公告、日程引用。"
+  },
+  "oa-announcements": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "719 行，无测试文件直接引用（AI 动作测试间接覆盖）。"
+  },
+  "oa-calendar": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "2,286 行，1 个测试文件。"
+  },
+  "oa-home": {
+    "action": "合并候选（并入工作台）",
+    "confidence": "低",
+    "overlap": "与 /work 工作台都汇总待办审批、公告、日程",
+    "rationale": "182 行；两处首页并存，产品上是否保留 OA 模块首页待定。"
+  },
+  "docs": {
+    "action": "保留（核心）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "10,196 行，被 AI、任务、交付物等引用 98 次。"
+  },
+  "docs-files": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "多格式上传与预览，任务附件与交付物复用。"
+  },
+  "docs-database": {
+    "action": "合并（服务端 API 并入 Base）",
+    "confidence": "中",
+    "overlap": "/api/docs/databases/*（11 个端点、server.ts 1,819 行）与 /api/base/[app]/[table]/*（Base 的 doc 行源 sources/doc.ts）是同一份数据的两套 HTTP 接口；UI 已经是 BaseWorkspace",
+    "rationale": "UI 已迁到 BaseWorkspace（只剩 2 行的再导出壳）；服务端仍保留旧 API，属于未完成的迁移。"
+  },
+  "docs-whiteboard": {
+    "action": "待使用数据",
+    "confidence": "低",
+    "overlap": "",
+    "rationale": "3,190 行；唯一的测试文件放在 src/ 下，pnpm test 的 tests/** 通配从未运行它（原型 P1 已移入 tests/，12 个用例通过）。"
+  },
+  "docs-graph": {
+    "action": "待使用数据（候选：隐藏知识图谱页）",
+    "confidence": "低",
+    "overlap": "",
+    "rationale": "2,691 行、0 个测试文件直接引用；双链/反链被文档编辑器使用，知识图谱可视化页是否有人用无数据。"
+  },
+  "base": {
+    "action": "保留（底座）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "多维表格引擎，承载任务中心与文档数据库；24 个测试文件。"
+  },
+  "deliverables": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "任务交付物版本，W6/W7 的核心。"
+  },
+  "pms": {
+    "action": "保留（核心）；项目页任务视图待合并",
+    "confidence": "中",
+    "overlap": "项目页同时有自研的 看板/列表/时间线 三个页签（task-board / task-list / timeline，约 1,090 行）和 Base 的「多维表格」页签（预置 表格/状态看板/甘特 视图）",
+    "rationale": "两套任务视图并存；合并属于产品取舍（自研看板的拖拽排序与里程碑时间线是否被 Base 视图替代）。"
+  },
+  "pms-tasks": {
+    "action": "保留（核心）",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "统一任务中心。"
+  },
+  "crm": {
+    "action": "保留（产品待定）",
+    "confidence": "低",
+    "overlap": "客户详情页的 订单/应收/运输 页签、商机转销售单、登记回款都依赖 ERP / 财务 / TMS",
+    "rationale": "4,105 行，只有 1 个测试文件直接引用；与业务套件深度耦合，去留需负责人决定。"
+  },
+  "erp": {
+    "action": "隐藏 → 下架候选（产品待定）",
+    "confidence": "低",
+    "overlap": "依赖 WMS 出库、TMS 运输、财务收付款与 OA 审批（APP_REQUIRES）",
+    "rationale": "3,528 行、13 个页面、6 张表、0 个测试文件直接引用，最后一次改动 2026-11-30；没有生产使用数据。原型 P2 实测整组删除可行。"
+  },
+  "finance": {
+    "action": "隐藏 → 下架候选（产品待定）",
+    "confidence": "低",
+    "overlap": "费用报销审批通过后自动记账（approval-hooks）",
+    "rationale": "2,110 行、8 个页面、5 张表、0 个测试文件直接引用，最后一次改动 2026-12-05。"
+  },
+  "wms": {
+    "action": "隐藏 → 下架候选（产品待定）",
+    "confidence": "低",
+    "overlap": "settings/audit 页借用了 wms 的分页组件与参数工具（错放的通用代码）",
+    "rationale": "3,227 行、9 个页面、8 张表、0 个测试文件直接引用，最后一次改动 2026-11-30。"
+  },
+  "tms": {
+    "action": "隐藏 → 下架候选（产品待定）",
+    "confidence": "低",
+    "overlap": "",
+    "rationale": "2,387 行、6 个页面、5 张表、0 个测试文件，入度 0（没有任何其他功能引用它），最后一次改动 2026-11-30。"
+  },
+  "ai-core": {
+    "action": "保留（核心方向）",
+    "confidence": "中",
+    "overlap": "IM 机器人三套并存（见 webhook-bots）",
+    "rationale": "7,198 行、41 个测试文件；2026-12-05 决定以 AI 为基底。"
+  },
+  "ai-actions": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "57 个动作（56 个业务动作 + 计划），AI Studio 与 MCP 共用。"
+  },
+  "ai-studio": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "AI 对话有两个入口：IM 里的 Agent 私聊与 Cmd+J 侧栏（会话都是 studio 标记的私聊）",
+    "rationale": "4,265 行，6 个测试文件。"
+  },
+  "ai-proactive": {
+    "action": "待使用数据（候选：与 Hermes 推送合并）",
+    "confidence": "低",
+    "overlap": "与 ai-hermes-ext 的 Hermes 定时推送、ai-daily-report 都是「定时把 AI 内容推给人」",
+    "rationale": "2,960 行；三条定时推送链路并存，取舍需要使用数据与产品决定。"
+  },
+  "ai-hermes-ext": {
+    "action": "待使用数据",
+    "confidence": "低",
+    "overlap": "见 ai-proactive",
+    "rationale": "3,920 行、6 张表；Hermes 配对 / 推送 / MCP 是否在生产启用无数据。"
+  },
+  "ai-capabilities": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "语音、向量与语义检索被搜索与交付物复用。"
+  },
+  "ai-daily-report": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "见 ai-proactive",
+    "rationale": "770 行，工作台卡片。"
+  },
+  "ai-inline": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "239 行，文档内联 AI。"
+  },
+  "orca": {
+    "action": "保留为默认关闭的插件；整理冗余 REST 端点",
+    "confidence": "中",
+    "overlap": "15 个 /api/orca/* 端点没有任何前端或桥接脚本调用，只被测试调用；同一服务链路已由 src/app/(app)/orca/actions.ts 的 Server Action 提供",
+    "rationale": "45,081 行代码 + 46,281 行测试（全仓最大），33 张表；123 个提交全部集中在 2026-12-08 之后的 8 天里，其中 80 个是 fix，维护成本最高。默认关闭（defaultEnabled: false）。"
+  },
+  "browser": {
+    "action": "待使用数据",
+    "confidence": "低",
+    "overlap": "",
+    "rationale": "3,243 行，内嵌网页与网页书签；是否被使用无数据。"
+  },
+  "mobile": {
+    "action": "保留",
+    "confidence": "中",
+    "overlap": "",
+    "rationale": "Android 壳与手机布局；仓库里 docs/mobile 有 722 张截图（工作区 102 MB），是仓库体积的主要来源。"
+  },
+  "desktop": {
+    "action": "待负责人决定",
+    "confidence": "低",
+    "overlap": "与 Docker/NAS 部署是两种发行形态，各自维护迁移与服务端入口",
+    "rationale": "5,634 行；桌面一体包需要手写 SQL 迁移（desktop/migrations 37 个）。"
+  },
+  "deploy": {
+    "action": "保留",
+    "confidence": "高",
+    "overlap": "",
+    "rationale": "生产部署链路。"
+  }
 }

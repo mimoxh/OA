@@ -27,6 +27,8 @@ bash feature-inventory/scripts/run-all.sh   # 约 10 秒；不连数据库、不
 | `scripts/lists.mjs` | 附表：`data/dead-code.md`、`data/config-switches.md` |
 | `scripts/registry.mjs` | 合并以上数据与 `assessments.json` → `registry.md`、`data/registry.json`、`data/coupling.md` |
 | `scripts/compare.mjs` | 原型前后的静态对比（`FI_ROOT=<工作树> FI_DATA=<目录>` 先跑 static-graph 与 inventory） |
+| `scripts/build-summary.mjs` | 汇总构建测量（只取构建前负载 < 30 的轮次求中位数）→ `data/prototype-build.md` |
+| `scripts/acceptance.sh` | 在一棵工作树上用 verify-oa 起隔离实例，跑 5 个自带 journey + 本目录的 2 个 journey，记录到 `data/acceptance.jsonl` 后清理 |
 | `scripts/measure-build.sh` | 一次干净 `next build`：墙钟时间、前后负载、产物体积、路由数，追加一行 JSON |
 | `scripts/journeys/simplify-smoke.mjs` | verify-oa 的只读冒烟 journey：核心路由与业务套件路由、工作台磁贴、客户与项目页签 |
 | `scripts/prototypes/*.mjs` | 原型改码脚本（删除无人引用的导出、清理连带的未用 import） |
