@@ -46,19 +46,19 @@ describe("#02 发消息的字数（今天就成立的部分）", () => {
 });
 
 describe("#02 发消息的字数按输入框的算法计算", () => {
-  it("正文加 @提及合计超过 5000 字时被拒绝", { todo: TODO }, async () => {
+  it("正文加 @提及合计超过 5000 字时被拒绝", async () => {
     const res = await sendImMessage(sender, conversationId, overByMention());
     assert.equal(res.ok, false, "应拒绝发送");
     assert.equal(res.ok ? "" : res.error, TOO_LONG);
   });
 
-  it("两段正文加中间的换行超过 5000 字时被拒绝", { todo: TODO }, async () => {
+  it("两段正文加中间的换行超过 5000 字时被拒绝", async () => {
     const res = await sendImMessage(sender, conversationId, doc([text("字".repeat(2500))], [text("字".repeat(2500))]));
     assert.equal(res.ok, false, "应拒绝发送");
     assert.equal(res.ok ? "" : res.error, TOO_LONG);
   });
 
-  it("超长的 @提及名字紧跟在链接后面时被拒绝，URL 解析器拿不到超长主机名", { todo: TODO }, async () => {
+  it("超长的 @提及名字紧跟在链接后面时被拒绝，URL 解析器拿不到超长主机名", async () => {
     let result = undefined as Awaited<ReturnType<typeof sendImMessage>> | undefined;
     const inputs = await urlInputsDuring(async () => {
       result = await sendImMessage(sender, conversationId, doc([text("看 http://x"), mention(member.id, "例.".repeat(20000))]));
@@ -68,7 +68,7 @@ describe("#02 发消息的字数按输入框的算法计算", () => {
     assertParserNeverSawLongHost(inputs, "发消息");
   });
 
-  it("编辑消息用同样的计数", { todo: TODO }, async () => {
+  it("编辑消息用同样的计数", async () => {
     const sent = await sendImMessage(sender, conversationId, messageDoc("待编辑"));
     assert.ok(sent.ok, sent.ok ? "" : sent.error);
     const edited = await runActionAs(sender, () => editMessageAction({ messageId: sent.data.id, content: overByMention() }));
@@ -82,16 +82,16 @@ describe("#02 链接识别", () => {
     assert.deepEqual(extractLinks("https://oa.example.com/pms/tasks/t2"), [{ type: "task", id: "t2" }]);
   });
 
-  it("超过 2048 字符的地址被跳过", { todo: TODO }, () => {
+  it("超过 2048 字符的地址被跳过", () => {
     assert.deepEqual(extractLinks(`https://oa.example.com/pms/tasks/t1?x=${"a".repeat(2100)}`), []);
   });
 
-  it("地址的主机超长时，URL 解析器拿不到它", { todo: TODO }, async () => {
+  it("地址的主机超长时，URL 解析器拿不到它", async () => {
     const inputs = await urlInputsDuring(() => extractLinks(`看 http://x@${LONG_HOST}/pms/tasks/t1`));
     assertParserNeverSawLongHost(inputs, "extractLinks");
   });
 
-  it("主机超长的地址，CPU 时间随长度线性增长（AI、Hermes、Orca 群消息也直接调用）", { todo: TODO }, async () => {
+  it("主机超长的地址，CPU 时间随长度线性增长（AI、Hermes、Orca 群消息也直接调用）", async () => {
     await assertLinearTime("extractLinks：超长主机名", (s) => extractLinks(s), (n) => `看 http://x@${"例.".repeat(n)}com/pms/tasks/t1`, 8000, 1000);
   });
 });

@@ -1,8 +1,11 @@
+import { parseUrlBounded } from "@/lib/url/bounded";
 import type { RefType } from "./types";
 
 const MAX_TEXT = 5000;
 const MAX_PARAGRAPHS = 200;
 const MAX_LINKS = 3;
+/** 链接识别只解析不超过这么长的地址，更长的跳过 */
+const MAX_LINK_CHARS = 2048;
 
 export type ParsedMessageContent = {
   /** 校验后的 Tiptap JSON 文档 */
@@ -58,10 +61,8 @@ export function extractLinks(text: string): { type: RefType; id: string }[] {
     out.push(r);
   };
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'）】]+/g)) {
-    try {
-      const url = new URL(m[0]);
-      push(refForPath(url.pathname, url.searchParams));
-    } catch {}
+    const url = parseUrlBounded(m[0], undefined, { maxChars: MAX_LINK_CHARS });
+    if (url) push(refForPath(url.pathname, url.searchParams));
     if (out.length >= MAX_LINKS) return out;
   }
   for (const m of text.matchAll(/(?<![\w/])\/[\w\-/]+(?:\?[\w\-=&%]*)?/g)) {
@@ -83,9 +84,16 @@ export function parseMessageContent(input: unknown): ParsedMessageContent {
 
   const parts: string[] = [];
   const mentionIds = new Set<string>();
+  // 与输入框的计数一致：@提及 记为 @名字，硬换行与段落之间各记一个换行；一超限就停，超长的名字不会进入链接识别
   let textLen = 0;
+  const count = (piece: string) => {
+    textLen += piece.length;
+    if (textLen > MAX_TEXT) throw new Error("消息不能超过 5000 字");
+    return piece;
+  };
 
   for (const para of content.content) {
+    if (parts.length) count("\n");
     const p = para as { type?: string; content?: unknown; marks?: unknown };
     if (p.type !== "paragraph" || p.marks !== undefined) throw new Error("消息格式不正确");
     const line: string[] = [];
@@ -95,14 +103,13 @@ export function parseMessageContent(input: unknown): ParsedMessageContent {
         if (n.marks !== undefined) throw new Error("消息格式不正确");
         if (n.type === "text") {
           if (typeof n.text !== "string") throw new Error("消息格式不正确");
-          line.push(n.text);
-          textLen += n.text.length;
+          line.push(count(n.text));
         } else if (n.type === "hardBreak") {
-          line.push("\n");
+          line.push(count("\n"));
         } else if (n.type === "mention") {
           if (typeof n.attrs?.id !== "string" || !n.attrs.id) throw new Error("消息格式不正确");
           const label = typeof n.attrs.label === "string" && n.attrs.label ? n.attrs.label : "成员";
-          line.push(`@${label}`);
+          line.push(count(`@${label}`));
           mentionIds.add(n.attrs.id);
         } else {
           throw new Error("消息格式不正确");
@@ -111,7 +118,6 @@ export function parseMessageContent(input: unknown): ParsedMessageContent {
     }
     parts.push(line.join(""));
   }
-  if (textLen > MAX_TEXT) throw new Error("消息不能超过 5000 字");
 
   const text = parts.join("\n");
   if (!text.trim() && mentionIds.size === 0) throw new Error("消息不能为空");
