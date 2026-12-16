@@ -7,7 +7,6 @@ import { BrowserProbeError, clearProbeCache, extractHtmlMetadata, probeWebPage }
 import { assertLinearTime } from "../linear-time";
 import { assertParserNeverSawLongHost, LONG_HOST, OVERLONG_LATIN1_MARKER, urlInputsDuring } from "./support";
 
-const TODO = "#03 内置浏览器探针：favicon、重定向地址、访问来源都用有上限的解析";
 const BASE = new URL("https://site.example/path/page");
 const DEFAULT_ICON = "https://site.example/favicon.ico";
 const publicResolve = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -40,24 +39,24 @@ describe("#03 favicon 链接", () => {
     assert.notEqual(extractHtmlMetadata(iconHtml(`/${"a".repeat(2100)}.png`), BASE).faviconUrl, DEFAULT_ICON);
   });
 
-  it("主机超长时退回站点的 /favicon.ico", { todo: TODO }, () => {
+  it("主机超长时退回站点的 /favicon.ico", () => {
     assert.equal(extractHtmlMetadata(iconHtml(`//${LONG_HOST}/i.png`), BASE).faviconUrl, DEFAULT_ICON);
   });
 
-  it("链接超过 2048 字符时退回站点的 /favicon.ico", { todo: TODO }, () => {
+  it("链接超过 2048 字符时退回站点的 /favicon.ico", () => {
     assert.equal(extractHtmlMetadata(iconHtml(`/${"a".repeat(2100)}.png`), BASE).faviconUrl, DEFAULT_ICON);
   });
 
-  it("第一个图标无效时继续用后面有效的图标", { todo: TODO }, () => {
+  it("第一个图标无效时继续用后面有效的图标", () => {
     assert.equal(extractHtmlMetadata(iconHtml(`//${LONG_HOST}/i.png`, "/ok.png"), BASE).faviconUrl, "https://site.example/ok.png");
   });
 
-  it("提取网页信息时，URL 解析器拿不到超长主机名", { todo: TODO }, async () => {
+  it("提取网页信息时，URL 解析器拿不到超长主机名", async () => {
     const inputs = await urlInputsDuring(() => extractHtmlMetadata(iconHtml(`//${LONG_HOST}/i.png`), BASE));
     assertParserNeverSawLongHost(inputs, "extractHtmlMetadata");
   });
 
-  it("favicon 主机超长时，CPU 时间随长度线性增长", { todo: TODO }, async () => {
+  it("favicon 主机超长时，CPU 时间随长度线性增长", async () => {
     await assertLinearTime("extractHtmlMetadata：超长 favicon 主机", (html) => extractHtmlMetadata(html, BASE), (n) => iconHtml(`//${"例.".repeat(n)}com/i.png`), 8000, 1000);
   });
 });
@@ -69,14 +68,14 @@ describe("#03 重定向地址", () => {
       (err: unknown) => err instanceof BrowserProbeError && err.code === "invalid_redirect",
     );
 
-  it("主机超长时以 invalid_redirect 拒绝，只发出第一次请求，URL 解析器拿不到超长主机名", { todo: TODO }, async () => {
+  it("主机超长时以 invalid_redirect 拒绝，只发出第一次请求，URL 解析器拿不到超长主机名", async () => {
     const { calls, fetchImpl } = redirectingFetch(`https://${LONG_LATIN1_HOST}/next`);
     const inputs = await urlInputsDuring(() => rejectsAsInvalidRedirect(fetchImpl));
     assert.equal(calls.length, 1);
     assertParserNeverSawLongHost(inputs, "probeWebPage 重定向", OVERLONG_LATIN1_MARKER);
   });
 
-  it("超过 8192 字符时以 invalid_redirect 拒绝，只发出第一次请求，URL 解析器拿不到它", { todo: TODO }, async () => {
+  it("超过 8192 字符时以 invalid_redirect 拒绝，只发出第一次请求，URL 解析器拿不到它", async () => {
     const { calls, fetchImpl } = redirectingFetch(`https://example.com/${"a".repeat(9000)}`);
     const inputs = await urlInputsDuring(() => rejectsAsInvalidRedirect(fetchImpl));
     assert.equal(calls.length, 1);
@@ -85,7 +84,7 @@ describe("#03 重定向地址", () => {
 });
 
 describe("#03 访问来源", () => {
-  it("访问来源的主机超长时，探测照常完成，URL 解析器拿不到超长主机名", { todo: TODO }, async () => {
+  it("访问来源的主机超长时，探测照常完成，URL 解析器拿不到超长主机名", async () => {
     const fetchImpl: typeof fetch = async () =>
       new Response("<html><head><title>正常页面</title></head><body>内容</body></html>", {
         status: 200,

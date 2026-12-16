@@ -1,6 +1,7 @@
 /**
  * 内置网页浏览器共享 URL、书签编码与外链分流纯函数（客户端 / 服务端 / 单元测试共用，不依赖 React 或 next/*）。
  */
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const RAIL_WEB_PREFIX = "web:";
 export const RAIL_WEB_V1_PREFIX = "web:v1:";
@@ -38,16 +39,12 @@ function isValidIpv4Host(raw: string): boolean {
 export function parseHttpUrl(raw: string | null | undefined): URL | null {
   if (!raw || typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > BROWSER_URL_MAX_LEN) return null;
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    if (!u.hostname) return null;
-    if (u.username || u.password) return null;
-    return u;
-  } catch {
-    return null;
-  }
+  const u = trimmed ? parseUrlBounded(trimmed, undefined, { maxChars: BROWSER_URL_MAX_LEN }) : null;
+  if (!u) return null;
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  if (!u.hostname) return null;
+  if (u.username || u.password) return null;
+  return u;
 }
 
 /**

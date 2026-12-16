@@ -5,6 +5,7 @@ import "server-only";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { allowedHostPatterns, isAllowedHost, type ResolveHost } from "@/lib/im/webhook-crypto";
+import { parseUrlBounded } from "@/lib/url/bounded";
 import type { WebProbeResult, WebResourceKind } from "./types";
 import { canonicalizeTabUrl, fallbackTitleFromUrl, parseHttpUrl } from "./url";
 
@@ -15,6 +16,8 @@ export const PROBE_MAX_BYTES = 192 * 1024; // 192KB 流式读取上限
 export const PROBE_MAX_REDIRECTS = 5;
 export const PROBE_SNIPPET_MAX_CHARS = 1_500;
 export const PROBE_CACHE_MAX = 128;
+/** 网页里的 favicon 链接超过这么长就当作无效（站点自己的 /favicon.ico 兜底） */
+const FAVICON_URL_MAX_CHARS = 2048;
 export const PROBE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export class BrowserProbeError extends Error {
@@ -416,13 +419,9 @@ function resolveFavicon(href: string | undefined, baseUrl: URL): string | null {
   if (/^data:image\/(?:png|jpeg|jpg|gif|webp|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,/i.test(trimmed)) {
     return trimmed.length <= 8192 ? trimmed : null;
   }
-  try {
-    const resolved = new URL(trimmed, baseUrl);
-    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
-    return resolved.toString();
-  } catch {
-    return null;
-  }
+  const resolved = parseUrlBounded(trimmed, baseUrl, { maxChars: FAVICON_URL_MAX_CHARS });
+  if (!resolved || (resolved.protocol !== "http:" && resolved.protocol !== "https:")) return null;
+  return resolved.toString();
 }
 
 export function extractHtmlMetadata(
@@ -654,12 +653,8 @@ export async function probeWebPage(rawUrl: string, opts: ProbeOptions = {}): Pro
         // 主动释放重定向响应体
         await response.body?.cancel().catch(() => {});
         if (!loc) break;
-        let nextUrl: URL;
-        try {
-          nextUrl = new URL(loc, currentUrl);
-        } catch {
-          throw new BrowserProbeError("目标网页返回了无效的重定向地址", 400, "invalid_redirect");
-        }
+        const nextUrl = parseUrlBounded(loc, currentUrl);
+        if (!nextUrl) throw new BrowserProbeError("目标网页返回了无效的重定向地址", 400, "invalid_redirect");
         if (hop === PROBE_MAX_REDIRECTS) {
           throw new BrowserProbeError("重定向次数过多", 502, "too_many_redirects");
         }
