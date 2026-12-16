@@ -94,9 +94,10 @@ describe("#04 PR 链接", () => {
     assert.equal(await shownPrUrl(normalTaskId), DEVELOP_RECEIPT.prUrl);
   });
 
-  it("前提：safeExternalWebUrl 今天接受这两种超长链接（今天就成立）", () => {
-    assert.notEqual(safeExternalWebUrl(LONG_PR_URL), null);
-    assert.notEqual(safeExternalWebUrl(STORED_LONG_HOST_PR_URL), null);
+  it("前提：这两种链接都是 new URL 能解析出来的有效 https 地址，所以不显示只能是上限造成的", () => {
+    assert.ok(LONG_PR_URL.length > 500);
+    assert.equal(new URL(LONG_PR_URL).protocol, "https:");
+    assert.ok(new URL(STORED_LONG_HOST_PR_URL).hostname.length > 1024);
   });
 
   it("回报的 PR 链接超过 500 字符时视为没有，面板不显示", async () => {

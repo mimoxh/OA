@@ -34,9 +34,9 @@ describe("#03 favicon 链接", () => {
     assert.equal(extractHtmlMetadata(iconHtml("/assets/logo.svg"), BASE).faviconUrl, "https://site.example/assets/logo.svg");
   });
 
-  it("前提：主机超长或很长的链接今天会被原样解析出来（今天就成立）", () => {
-    assert.notEqual(extractHtmlMetadata(iconHtml(`//${LONG_HOST}/i.png`), BASE).faviconUrl, DEFAULT_ICON);
-    assert.notEqual(extractHtmlMetadata(iconHtml(`/${"a".repeat(2100)}.png`), BASE).faviconUrl, DEFAULT_ICON);
+  it("前提：这两种链接都是 new URL 能解析出来的有效地址，所以退回默认图标只能是上限造成的", () => {
+    assert.ok(new URL(`//${LONG_HOST}/i.png`, BASE).hostname.length > 1024);
+    assert.ok(new URL(`/${"a".repeat(2100)}.png`, BASE).href.length > 2048);
   });
 
   it("主机超长时退回站点的 /favicon.ico", () => {
