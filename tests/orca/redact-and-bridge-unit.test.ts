@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { symlinkFileOrJunction } from "./platform";
+import { nextTurn } from "../wait";
 import { describe, it } from "node:test";
 import { resolveOriginFromHeaders } from "@/lib/orca/bridge";
 import { redactSecrets as serverRedact } from "@/lib/orca/redact";
@@ -411,11 +412,13 @@ describe("QA 回归专项：worktreeId 路径剥离 / 4 处脱敏纵深防御 / 
     assert.equal(resolveOriginFromHeaders(makeGet({ host: "192.168.124.220:3001" }), "https://public.oa.test/"), "https://public.oa.test");
   });
 
-  it("Minor 11：runWatch 收到 SIGINT/SIGTERM 零延迟退出，且 Windows 下自动探测原生 orca.exe", async () => {
+  it("Minor 11：runWatch 收到 SIGINT/SIGTERM 零延迟退出，且 Windows 下自动探测原生 orca.exe", async (t) => {
+    // 冻结守护循环的睡眠定时器：只有 SIGINT 叫醒睡眠，runWatch 才会返回
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const signals = new EventEmitter();
     const logs: string[] = [];
     let syncCalls = 0;
-    const started = Date.now();
+    let settled = false;
     const watchPromise = runWatch(
       { intervalSec: 3600 },
       {
@@ -423,15 +426,21 @@ describe("QA 回归专项：worktreeId 路径剥离 / 4 处脱敏纵深防御 / 
         signals,
         sync: async () => {
           syncCalls++;
-          setTimeout(() => signals.emit("SIGINT"), 15);
           return 0;
         },
       },
-    );
-    const code = await watchPromise;
-    assert.equal(code, 0);
+    ).finally(() => {
+      settled = true;
+    });
+    // 首轮同步之后只剩 promise 回调就进入睡眠，下一轮事件循环时它已经在睡
+    await nextTurn();
     assert.equal(syncCalls, 1);
-    assert.ok(Date.now() - started < 1000, "SIGINT 后应立即解除睡眠退出");
+    assert.equal(settled, false, "首轮同步后应在睡眠中等待下一轮");
+    signals.emit("SIGINT");
+    await nextTurn();
+    assert.equal(settled, true, "SIGINT 后应立即解除睡眠退出，不等睡眠定时器到点");
+    assert.equal(await watchPromise, 0);
+    assert.equal(syncCalls, 1);
     assert.ok(logs.some((l) => l.includes("已停止守护进程")));
 
     // Windows 探测：PATH 仅存在 .cmd 时跳过并命中 %LOCALAPPDATA%\Programs\orca\resources\bin\orca.exe

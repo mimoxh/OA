@@ -7,6 +7,7 @@
 import "./setup-db";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -227,7 +228,8 @@ const PRIORITY = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 const BASE_TIME = Date.UTC(2026, 0, 1);
 const BULK = 20_000;
 const PROJECT_TASKS = 12_000;
-const TARGET_MS = 150;
+/** 每展示 1 行最多从库里取回几行：主键页、整行、关联与计数加起来约 2.5 行。 */
+const READ_PER_SHOWN_ROW = 4;
 
 type Slim = { id: string; status: string; priority: string; dueDate: Date | null; sortOrder: number; createdAt: Date };
 type Cmp = (a: Slim, b: Slim) => number;
@@ -259,20 +261,53 @@ async function expected(key: string, where: Prisma.TaskWhereInput, sorts: Cmp[])
     .map((r) => r.id);
 }
 
-const timings: { label: string; median: number; runs: number[] }[] = [];
+const timings: { label: string; median: number; runs: number[]; rows: number }[] = [];
 
-async function bench<T>(label: string, run: () => Promise<T>): Promise<{ result: T; median: number }> {
-  await run(); // 预热：Prisma 查询计划与 SQLite 页缓存
+// 一次查询里 SQLite 交给 JS 的总行数（含计数与关联查询；Prisma 的 better-sqlite3 适配器统一用 Statement#all 取结果）。
+// 下推分页只取当前页附近的行，与表里的 2 万行无关；退化成内存评估要先取 5000 行。行数与机器快慢无关，毫秒耗时只记录。
+const SqliteStatement = (() => {
+  const Sqlite = createRequire(require.resolve("@prisma/adapter-better-sqlite3"))("better-sqlite3") as new (file: string) => { prepare(sql: string): object; close(): void };
+  const probe = new Sqlite(":memory:");
+  try {
+    return Object.getPrototypeOf(probe.prepare("select 1")) as { all: (this: unknown, ...params: unknown[]) => unknown[] };
+  } finally {
+    probe.close();
+  }
+})();
+
+async function rowsRead<T>(run: () => Promise<T>): Promise<{ result: T; rows: number }> {
+  const all = SqliteStatement.all;
+  let rows = 0;
+  SqliteStatement.all = function (...params) {
+    const out = all.apply(this, params);
+    rows += out.length;
+    return out;
+  };
+  try {
+    return { result: await run(), rows };
+  } finally {
+    SqliteStatement.all = all;
+  }
+}
+
+/** 下限说明计数确实看到了这次查询；上限说明没有为一页结果读整表或先取 5000 行再在内存里筛。 */
+function assertRowsRead(rows: number, shown: number) {
+  assert.ok(shown > 0, "这一页应有数据");
+  assert.ok(rows >= shown, `计数没有看到查询：取回 ${rows} 行，展示 ${shown} 行`);
+  assert.ok(rows <= shown * READ_PER_SHOWN_ROW, `展示 ${shown} 行却从库里取回 ${rows} 行（上限 ${READ_PER_SHOWN_ROW} 倍）`);
+}
+
+async function bench<T>(label: string, run: () => Promise<T>): Promise<{ result: T; median: number; rows: number }> {
+  const { result, rows } = await rowsRead(run); // 兼作预热：Prisma 查询计划与 SQLite 页缓存
   const runs: number[] = [];
-  let result!: T;
   for (let i = 0; i < 5; i++) {
     const t0 = performance.now();
-    result = await run();
+    await run();
     runs.push(Math.round((performance.now() - t0) * 100) / 100);
   }
   const median = [...runs].sort((a, b) => a - b)[2];
-  timings.push({ label, median, runs });
-  return { result, median };
+  timings.push({ label, median, runs, rows });
+  return { result, median, rows };
 }
 
 async function planOf(key: string, q: ViewQuery) {
@@ -281,8 +316,9 @@ async function planOf(key: string, q: ViewQuery) {
 }
 
 const pageIds = (page: RowPage) => page.rows.map((r: RowDTO) => r.id);
+const pageRowCount = (page: RowPage) => page.rows.length + (page.groups ?? []).reduce((sum, g) => sum + g.rows.length, 0);
 
-describe(`pms.task ${BULK} 行服务端分页基准（目标 < ${TARGET_MS}ms）`, () => {
+describe(`pms.task ${BULK} 行服务端分页基准（取回行数只随页大小增长，与表大小无关）`, () => {
   before(async () => {
     const projects: string[] = [];
     for (let p = 0; p < 4; p++) {
@@ -326,7 +362,7 @@ describe(`pms.task ${BULK} 行服务端分页基准（目标 < ${TARGET_MS}ms）
 
   after(() => {
     console.log(`\n[pms.task ${BULK} 行基准] 预热 1 次后连续 5 次，取中位数（毫秒）`);
-    for (const t of timings) console.log(`  ${t.label.padEnd(36)} 中位 ${t.median.toFixed(2).padStart(8)} ms   [${t.runs.join(", ")}]`);
+    for (const t of timings) console.log(`  ${t.label.padEnd(36)} 取回 ${String(t.rows).padStart(5)} 行   中位 ${t.median.toFixed(2).padStart(8)} ms   [${t.runs.join(", ")}]`);
   });
 
   it("筛选（状态≠已完成）+ 优先级降序 + 截止日期升序 + 第 3 页：分桶下推、总数精确、逐行同序", async (t) => {
@@ -342,41 +378,42 @@ describe(`pms.task ${BULK} 行服务端分页基准（目标 < ${TARGET_MS}ms）
     const plan = await planOf("alice", q);
     assert.equal(plan.pushedDown, true, "不能退化为 5000 行内存评估");
     assert.deepEqual(plan.rankSorts.map((r) => [r.column, r.direction]), [["priority", -1]]);
-    const { result: page, median } = await bench("筛选+优先级/截止日期排序+第3页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    const { result: page, median, rows } = await bench("筛选+优先级/截止日期排序+第3页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    assertRowsRead(rows, pageRowCount(page));
     const all = await expected("alice", { status: { not: "DONE" } }, [byPriority(-1), byDue(1)]);
     assert.ok(all.length > 14_000, `alice 可见的未完成任务应超过 1.4 万行，实际 ${all.length}`);
     assert.equal(page.total, all.length, "总数精确（旧路径会被截断在 5000）");
     assert.deepEqual(pageIds(page), all.slice(100, 150));
     assert.equal(page.nextCursor, "150");
-    t.diagnostic(`median ${median}ms, total ${page.total}`);
-    assert.ok(median < TARGET_MS, `${median}ms ≥ ${TARGET_MS}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read, total ${page.total}`);
   });
 
   it("「我的任务」预置视图（负责人 = @me、未完成、截止日期升序）首页", async (t) => {
     const q: ViewQuery = { viewId: "preset_mine", limit: 50 };
     assert.equal((await planOf("alice", q)).pushedDown, true);
-    const { result: page, median } = await bench("我的任务预置视图首页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    const { result: page, median, rows } = await bench("我的任务预置视图首页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    assertRowsRead(rows, pageRowCount(page));
     const all = await expected("alice", { assigneeId: ids.alice, status: { not: "DONE" } }, [byDue(1)]);
     assert.equal(page.total, all.length);
     assert.deepEqual(pageIds(page), all.slice(0, 50));
-    t.diagnostic(`median ${median}ms, total ${page.total}`);
-    assert.ok(median < TARGET_MS, `${median}ms ≥ ${TARGET_MS}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read, total ${page.total}`);
   });
 
   it("全部任务 + 关键词搜索 + 状态升序 + 深分页（第 21 页）", async (t) => {
     const q: ViewQuery = { search: "压测关键字", sorts: [{ propertyId: "sys_status", direction: "asc" }], cursor: "1000", limit: 50 };
     assert.equal((await planOf("alice", q)).pushedDown, true);
-    const { result: page, median } = await bench("搜索+状态排序+深分页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    const { result: page, median, rows } = await bench("搜索+状态排序+深分页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    assertRowsRead(rows, pageRowCount(page));
     const all = await expected("alice", { title: { contains: "压测关键字" } }, [byStatus(1)]);
     assert.equal(page.total, all.length);
     assert.deepEqual(pageIds(page), all.slice(1000, 1050));
-    t.diagnostic(`median ${median}ms, total ${page.total}`);
-    assert.ok(median < TARGET_MS, `${median}ms ≥ ${TARGET_MS}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read, total ${page.total}`);
   });
 
   it("状态看板（按状态分组，组内优先级降序）：各组总数精确、组内首屏同序", async (t) => {
     const q: ViewQuery = { groupPropertyId: "sys_status", sorts: [{ propertyId: "sys_priority", direction: "desc" }], limit: 50 };
-    const { result: page, median } = await bench("状态看板分组+组内优先级排序", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    const { result: page, median, rows } = await bench("状态看板分组+组内优先级排序", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    assertRowsRead(rows, pageRowCount(page));
     assert.deepEqual(page.groups?.map((g) => g.key), [...STATUS]);
     let overall = 0;
     for (const g of page.groups ?? []) {
@@ -386,27 +423,26 @@ describe(`pms.task ${BULK} 行服务端分页基准（目标 < ${TARGET_MS}ms）
       overall += all.length;
     }
     assert.equal(page.total, overall);
-    t.diagnostic(`median ${median}ms, total ${page.total}`);
-    assert.ok(median < TARGET_MS, `${median}ms ≥ ${TARGET_MS}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read, total ${page.total}`);
   });
 
   it("独立任务预置视图 + 创建时间倒序 + 第 101 页：只含 alice 参与的独立任务", async (t) => {
     const q: ViewQuery = { viewId: "preset_standalone", sorts: [{ propertyId: "sys_createdAt", direction: "desc" }], cursor: "5000", limit: 50 };
     assert.equal((await planOf("alice", q)).pushedDown, true);
-    const { result: page, median } = await bench("独立任务视图+创建时间倒序+深分页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    const { result: page, median, rows } = await bench("独立任务视图+创建时间倒序+深分页", () => queryRows(ctxOf("alice"), "pms", "task", q));
+    assertRowsRead(rows, pageRowCount(page));
     const all = await expected("alice", { projectId: null }, [byCreated(-1)]);
     assert.equal(page.total, 7_500 + 1, "7500 条参与的基准独立任务 + 搜索用例里的 TSK-1；与 alice 无关的 500 条不可见");
     assert.equal(page.total, all.length);
     assert.deepEqual(pageIds(page), all.slice(5000, 5050));
-    t.diagnostic(`median ${median}ms, total ${page.total}`);
-    assert.ok(median < TARGET_MS, `${median}ms ≥ ${TARGET_MS}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read, total ${page.total}`);
   });
 
   it("全站搜索在 2 万行下仍按可见范围命中（无关成员 dave 零命中）", async (t) => {
-    const { result: hits, median } = await bench("全站搜索 /api/search（任务+交付物）", () => searchAs("alice", "压测关键字"));
+    const { result: hits, median, rows } = await bench("全站搜索 /api/search（任务+交付物）", () => searchAs("alice", "压测关键字"));
+    assertRowsRead(rows, hits.length);
     assert.equal(group(hits, "任务").length, 6, "任务分组取前 6 条");
     assert.deepEqual(group(await searchAs("dave", "压测关键字"), "任务"), []);
-    t.diagnostic(`median ${median}ms`);
-    assert.ok(median < TARGET_MS * 2, `${median}ms`);
+    t.diagnostic(`median ${median}ms, ${rows} rows read`);
   });
 });

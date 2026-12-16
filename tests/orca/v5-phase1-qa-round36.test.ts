@@ -24,6 +24,7 @@ import {
 import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { collectInternalRemoteHosts, memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 const currentUser: CurrentUser | null = null;
 const dalPath = require.resolve("@/lib/auth/dal");
@@ -668,35 +669,34 @@ describe("R36-M2 带 DNS 根点的远端主机（https://ｎａｓ．/…）：�
 });
 
 describe("R36 新增的 。 / 格式字符规则保持线性", () => {
-  it("病态输入：长串 。 分隔的标签、长串格式字符与反复回退", () => {
-    for (const input of [
-      "ａ。".repeat(20000),
-      `${"ａ。".repeat(20000)}local`,
-      `https://${"ａ。".repeat(20000)}com/x`,
-      "例。".repeat(20000),
-      `${"。例".repeat(20000)}.com`,
-      "１。".repeat(20000),
-      `${"a。".repeat(20000)}5`,
-      `https://${"a。".repeat(20000)}5`,
-      `x。${"例".repeat(40000)}`,
-      `https://x。${"例".repeat(40000)}`,
-      "x。例".repeat(15000),
-      "例。例.".repeat(10000),
-      "a\u00AD".repeat(40000),
-      `10.0.0.1${"\u00AD".repeat(40000)}`,
-      `${"\u00AD".repeat(40000)}10.0.0.1`,
-      `${"x。".repeat(20000)}fe80::1`,
-      `git@${"ａ。".repeat(100)}local:${"a/".repeat(20000)}`,
-      "u@x。".repeat(10000),
-      `u@${"例".repeat(300)}。`.repeat(2000),
-      "https://a。b ".repeat(8000),
-      "lab.home.arpa。CI ".repeat(8000),
-    ]) {
-      for (const run of [() => redactInternalHosts(input), () => redactKnownHosts(input, ["nas"])]) {
-        const started = performance.now();
-        run();
-        assert.ok(performance.now() - started < 2000, `${JSON.stringify(input.slice(0, 24))}… 耗时 ${Math.round(performance.now() - started)}ms`);
-      }
+  const RUNS: [string, (input: string) => unknown][] = [["redactInternalHosts", redactInternalHosts], ["redactKnownHosts", (input) => redactKnownHosts(input, ["nas"])]];
+
+  it("病态输入：长串 。 分隔的标签、长串格式字符与反复回退", async () => {
+    const inputs: ((k: number) => string)[] = [
+      (k) => "ａ。".repeat(2500 * k),
+      (k) => `${"ａ。".repeat(2500 * k)}local`,
+      (k) => `https://${"ａ。".repeat(2500 * k)}com/x`,
+      (k) => "例。".repeat(2500 * k),
+      (k) => `${"。例".repeat(2500 * k)}.com`,
+      (k) => "１。".repeat(2500 * k),
+      (k) => `${"a。".repeat(2500 * k)}5`,
+      (k) => `https://${"a。".repeat(2500 * k)}5`,
+      (k) => `x。${"例".repeat(5000 * k)}`,
+      (k) => `https://x。${"例".repeat(5000 * k)}`,
+      (k) => "x。例".repeat(1875 * k),
+      (k) => "例。例.".repeat(1250 * k),
+      (k) => "a\u00AD".repeat(5000 * k),
+      (k) => `10.0.0.1${"\u00AD".repeat(5000 * k)}`,
+      (k) => `${"\u00AD".repeat(5000 * k)}10.0.0.1`,
+      (k) => `${"x。".repeat(2500 * k)}fe80::1`,
+      (k) => `git@${"ａ。".repeat(100)}local:${"a/".repeat(2500 * k)}`,
+      (k) => "u@x。".repeat(1250 * k),
+      (k) => `u@${"例".repeat(300)}。`.repeat(250 * k),
+      (k) => "https://a。b ".repeat(1000 * k),
+      (k) => "lab.home.arpa。CI ".repeat(1000 * k),
+    ];
+    for (const input of inputs) {
+      for (const [name, run] of RUNS) await assertLinearTime(`${name} ${JSON.stringify(input(1).slice(0, 24))}…`, run, input, 8);
     }
   });
 });

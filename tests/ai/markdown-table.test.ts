@@ -9,6 +9,7 @@ import { SimpleMarkdown } from "@/components/oa/markdown";
 import { MessageContent } from "@/components/im/content-render";
 import { buildAiReplyDoc, markdownPreview } from "@/lib/ai/shared";
 import { inlineText, parseInline, parseMarkdown, safeHref, wrapColumns, type MdBlock, type MdInline, type MdTable } from "@/lib/simple-markdown";
+import { assertLinearTime } from "../linear-time";
 
 /** 用户截图里 AI 助手的原样回复：表格上下都紧贴普通文字（没有空行），列表项里也有竖线 */
 const SCREENSHOT = [
@@ -318,23 +319,22 @@ describe("共享 Markdown：其他块与行内语法", () => {
     assert.match(html, /<li class="list-none"><span aria-hidden="true"[^>]*>☑<\/span>完成<\/li>/);
   });
 
-  it("异常输入不卡顿、不栈溢出：大量未闭合标记、超宽表格、深层嵌套的引用与列表", () => {
-    const inputs = [
-      "_a ".repeat(4000),
-      "**a ".repeat(4000),
-      "[a](".repeat(3000),
-      "[".repeat(10000),
-      "`a ``b ".repeat(2000),
-      `${"| 列 ".repeat(300)}|\n${"|---".repeat(300)}|\n${`${"| 值 ".repeat(300)}|\n`.repeat(100)}`,
-      `${"> ".repeat(5000)}深层引用`,
-      Array.from({ length: 2000 }, (_, i) => `${" ".repeat(i * 2)}- 第 ${i} 层`).join("\n"),
+  it("异常输入不卡顿、不栈溢出：大量未闭合标记、超宽表格、深层嵌套的引用与列表", async () => {
+    const inputs: [(n: number) => string, number][] = [
+      [(n) => "_a ".repeat(n), 4000],
+      [(n) => "**a ".repeat(n), 4000],
+      [(n) => "[a](".repeat(n), 3000],
+      [(n) => "[".repeat(n), 10000],
+      [(n) => "`a ``b ".repeat(n), 2000],
+      [(rows) => `${"| 列 ".repeat(300)}|\n${"|---".repeat(300)}|\n${`${"| 值 ".repeat(300)}|\n`.repeat(rows)}`, 100],
+      [(n) => `${"> ".repeat(n)}深层引用`, 5000],
+      [(n) => Array.from({ length: n }, (_, i) => `${" ".repeat(i * 2)}- 第 ${i} 层`).join("\n"), 2000],
     ];
-    const started = performance.now();
-    for (const src of inputs) {
+    const parseAndRender = (src: string) => {
       parseMarkdown(src, { streaming: true });
       assert.ok(render(src).length > 0);
-    }
-    assert.ok(performance.now() - started < 3000, `耗时 ${Math.round(performance.now() - started)}ms`);
+    };
+    for (const [input, n] of inputs) await assertLinearTime(`Markdown ${JSON.stringify(input(2).slice(0, 16))}…`, parseAndRender, input, n);
   });
 
   it("会话列表单行预览去掉表格分隔行与外侧竖线", () => {

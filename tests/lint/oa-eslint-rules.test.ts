@@ -380,3 +380,26 @@ test("oa/no-fixed-sleep", () => {
     ],
   });
 });
+
+test("oa/no-wall-clock-bound", () => {
+  const errors = [{ messageId: "wallClockBound" }];
+  tsTester.run("no-wall-clock-bound", oaPlugin.rules["no-wall-clock-bound"] as Rule.RuleModule, {
+    valid: [
+      { code: 'await assertLinearTime("splitDocLinks", splitDocLinks, (n) => "/docs/a ".repeat(n), 20000);' },
+      // 时间戳与当前时刻比较、只记录耗时，都不是耗时上限
+      { code: "assert.ok(Date.parse(undo.until) > Date.now());" },
+      { code: "const deadline = Date.now() + timeoutMs; while (Date.now() <= deadline) await nextTurn();" },
+      { code: "const elapsed = Date.now() - startedAt; console.log(`${elapsed}ms`);" },
+      { code: "runs.push(performance.now() - t0);" },
+      { code: "const age = now.getTime() - createdAt.getTime(); assert.ok(age < 1000);" },
+    ],
+    invalid: [
+      { code: "assert.ok(Date.now() - t < 200);", errors },
+      { code: "assert.ok(performance.now() - started < 2000, `耗时 ${Math.round(performance.now() - started)}ms`);", errors },
+      { code: "assert.ok(globalThis.performance.now() - started <= 50);", errors },
+      { code: "const elapsed = Date.now() - startedAt; assert.ok(elapsed < 1000);", errors },
+      { code: "let best = Infinity; best = Math.min(best, performance.now() - started); assert.ok(best < 100);", errors },
+      { code: "expect(1500 > Date.now() - t).toBe(true);", errors },
+    ],
+  });
+});

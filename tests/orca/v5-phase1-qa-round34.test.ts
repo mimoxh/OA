@@ -23,6 +23,7 @@ import {
 import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 const currentUser: CurrentUser | null = null;
 const dalPath = require.resolve("@/lib/auth/dal");
@@ -689,24 +690,23 @@ describe("R34-M4 公开 URL 里未配对的闭括号", () => {
     }
   });
 
-  it("病态重复输入保持线性时间", () => {
-    for (const input of [
-      "a:".repeat(20000),
-      "a.".repeat(20000),
-      `${"a-".repeat(20000)}:1::`,
-      "10.0.0.1-".repeat(5000),
-      "中a".repeat(20000),
-      `${"中".repeat(40000)}fe80::1%eth0`,
-      `${"a.b-".repeat(10000)}fe80::1`,
-      "x@".repeat(20000),
-      "中https".repeat(10000),
-      `${"(".repeat(30000)}https://a.com/${"(".repeat(30000)}`,
-      `fe80::1%${"a.".repeat(20000)}`,
-      `${"a-1.".repeat(10000)}10.0.0.1`,
-    ]) {
-      const started = performance.now();
-      redactInternalHosts(input);
-      assert.ok(performance.now() - started < 2000, `耗时 ${Math.round(performance.now() - started)}ms`);
+  it("病态重复输入保持线性时间", async () => {
+    const inputs: ((k: number) => string)[] = [
+      (k) => "a:".repeat(2500 * k),
+      (k) => "a.".repeat(2500 * k),
+      (k) => `${"a-".repeat(2500 * k)}:1::`,
+      (k) => "10.0.0.1-".repeat(625 * k),
+      (k) => "中a".repeat(2500 * k),
+      (k) => `${"中".repeat(5000 * k)}fe80::1%eth0`,
+      (k) => `${"a.b-".repeat(1250 * k)}fe80::1`,
+      (k) => "x@".repeat(2500 * k),
+      (k) => "中https".repeat(1250 * k),
+      (k) => `${"(".repeat(3750 * k)}https://a.com/${"(".repeat(3750 * k)}`,
+      (k) => `fe80::1%${"a.".repeat(2500 * k)}`,
+      (k) => `${"a-1.".repeat(1250 * k)}10.0.0.1`,
+    ];
+    for (const input of inputs) {
+      await assertLinearTime(`redactInternalHosts ${JSON.stringify(input(1).slice(0, 24))}…`, redactInternalHosts, input, 8);
     }
   });
 });

@@ -95,19 +95,11 @@ before(async () => {
           .end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "JSON 回复" }, finish_reason: "stop" }] }));
       }
       if (prefix === "slow") {
+        // 写出两个片段后一直挂着，直到客户端断开：流不会自己结束，「停止生成」与定时器节奏无关
         res.writeHead(200, { "Content-Type": "text/event-stream" });
-        let i = 0;
-        const timer = setInterval(() => {
-          if (res.destroyed) return;
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `片段${i++} ` } }] })}\n\n`);
-          if (i >= 100) {
-            clearInterval(timer);
-            res.end("data: [DONE]\n\n");
-          }
-        }, 60);
+        for (const i of [0, 1]) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `片段${i} ` } }] })}\n\n`);
         res.on("close", () => {
-          clearInterval(timer);
-          if (i < 100) slowAborted = true;
+          slowAborted = true;
         });
         return;
       }
@@ -422,7 +414,8 @@ describe("Hermes Agent 运行时（IM 单聊 → 流式回复）", () => {
     assert.equal(aiReplyAttrs(JSON.parse(sent.message.content)), null);
   });
 
-  it("停止生成：中断流式请求，保留已生成内容并标记（已停止生成）", async () => {
+  // 上游流不会自己结束：停止生成失效时这里挂住，由超时报错
+  it("停止生成：中断流式请求，保留已生成内容并标记（已停止生成）", { timeout: 60_000 }, async () => {
     await db.aiProvider.updateMany({ data: { baseUrl: `${base}/slow` } });
     events.length = 0;
     slowAborted = false;

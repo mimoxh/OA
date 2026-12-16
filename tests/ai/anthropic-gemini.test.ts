@@ -61,20 +61,13 @@ function anthropicToolUse(res: ServerResponse) {
   res.end();
 }
 
+/** 写出两个片段后一直挂着，直到客户端断开：流不会自己结束，「停止生成」与定时器节奏无关 */
 function slow(res: ServerResponse, write: (i: number) => void) {
   sseOpen(res);
-  let i = 0;
-  const timer = setInterval(() => {
-    if (res.destroyed) return;
-    write(i++);
-    if (i >= 100) {
-      clearInterval(timer);
-      res.end();
-    }
-  }, 50);
+  write(0);
+  write(1);
   res.on("close", () => {
-    clearInterval(timer);
-    if (i < 100) slowAborted = true;
+    slowAborted = true;
   });
 }
 
@@ -442,7 +435,8 @@ describe("运行时：Anthropic / Gemini Agent 在 IM 中调用内置工具", ()
     ["ANTHROPIC", "a-slow"],
     ["GEMINI", "g-slow"],
   ] as const) {
-    it(`${kind}：停止生成中断上游流，保留已生成内容`, async () => {
+    // 上游流不会自己结束：停止生成失效时这里挂住，由超时报错
+    it(`${kind}：停止生成中断上游流，保留已生成内容`, { timeout: 60_000 }, async () => {
       await db.aiProvider.update({ where: { id: ids[`p_${kind}`] }, data: { baseUrl: `${base}/${prefix}` } });
       try {
         slowAborted = false;

@@ -11,6 +11,7 @@ import { getLogicalProject, listLogicalProjects } from "@/lib/orca/v3/projects-v
 import { isInternalWebUrl, isNonPublicRemoteUrl, memberSafeWebUrl, redactInternalHosts, redactKnownHosts } from "@/lib/orca/remotes";
 import { memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 /**
  * R38 的 。（U+3002）根点收尾规则，下面的断言就是规格：
@@ -416,22 +417,21 @@ describe("R38 纯函数：四种根点写法同一结论", () => {
 });
 
 describe("R38 新增的 。 根点收尾规则保持线性", () => {
-  it("病态输入：长标签、长串 。 与反复出现的带根点 URL", () => {
-    for (const input of [
-      `https://x${"a".repeat(40000)}。/x`,
-      `https://例${"a".repeat(40000)}。/x`,
-      `https://${"例a".repeat(20000)}。/x`,
-      `https://${"a。".repeat(20000)}/x`,
-      `https://${"例。".repeat(20000)}com。:8443/x`,
-      `https://${"例。".repeat(20000)}com。/x`,
-      "https://例。com。/x ".repeat(8000),
-      "https://例。com。:8443/x ".repeat(8000),
-    ]) {
-      for (const run of [() => redactInternalHosts(input), () => redactKnownHosts(input, ["nas"])]) {
-        const started = performance.now();
-        run();
-        assert.ok(performance.now() - started < 2000, `${JSON.stringify(input.slice(0, 24))}… 耗时 ${Math.round(performance.now() - started)}ms`);
-      }
+  const RUNS: [string, (input: string) => unknown][] = [["redactInternalHosts", redactInternalHosts], ["redactKnownHosts", (input) => redactKnownHosts(input, ["nas"])]];
+
+  it("病态输入：长标签、长串 。 与反复出现的带根点 URL", async () => {
+    const inputs: ((k: number) => string)[] = [
+      (k) => `https://x${"a".repeat(5000 * k)}。/x`,
+      (k) => `https://例${"a".repeat(5000 * k)}。/x`,
+      (k) => `https://${"例a".repeat(2500 * k)}。/x`,
+      (k) => `https://${"a。".repeat(2500 * k)}/x`,
+      (k) => `https://${"例。".repeat(2500 * k)}com。:8443/x`,
+      (k) => `https://${"例。".repeat(2500 * k)}com。/x`,
+      (k) => "https://例。com。/x ".repeat(1000 * k),
+      (k) => "https://例。com。:8443/x ".repeat(1000 * k),
+    ];
+    for (const input of inputs) {
+      for (const [name, run] of RUNS) await assertLinearTime(`${name} ${JSON.stringify(input(1).slice(0, 24))}…`, run, input, 8);
     }
   });
 });

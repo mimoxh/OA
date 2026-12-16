@@ -113,4 +113,5 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 | A `src/lib` module that uses Node, the Prisma client, `next/*` server APIs or server env starts with `import "server-only"` | `oa/server-only-marker` (`eslint --fix` adds it); `next build` then rejects it in the browser |
 | Tests, `server/`, seeds and scripts import `server-only` modules directly, without a stub or a lazy `import()` | `paths` in `tsconfig.json` resolves `server-only` to its empty module for tsx and esbuild; Next checks the import by name, so its build error stays |
 | Tests wait for a condition (`waitUntil` / `nextClockTick` in `tests/wait.ts`) or advance `mock.timers`, never a fixed number of milliseconds | `oa/no-fixed-sleep` |
+| Tests prove linear time by comparing a small and a large input (`assertLinearTime` in `tests/linear-time.ts`, CPU time ratio), not by bounding elapsed milliseconds | `oa/no-wall-clock-bound` |
 | Tests create symlinks through `tests/orca/platform.ts` and leave `TZ` to `tests/setup-tz.mjs` | `no-restricted-*` in `eslint.config.mjs` |

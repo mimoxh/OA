@@ -11,6 +11,7 @@ import { getLogicalProject, listLogicalProjects } from "@/lib/orca/v3/projects-v
 import { isInternalHost, memberSafeRemoteKey, memberSafeWebUrl, redactInternalHosts, redactKnownHosts } from "@/lib/orca/remotes";
 import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 const currentUser: CurrentUser | null = null;
 const dalPath = require.resolve("@/lib/auth/dal");
@@ -440,11 +441,8 @@ describe("R33 纯函数文本脱敏", () => {
     assert.equal(memberSafeWebUrl("https://[2001:db8::1]/org/repo?tag[]=lab.home.arpa"), "https://[2001:db8::1]/org/repo?tag[]=lab.home.arpa");
   });
 
-  it("病态重复输入保持线性时间", () => {
-    for (const input of ["a:".repeat(20000), "a.".repeat(20000), `${"a-".repeat(20000)}:1::`, "10.0.0.1-".repeat(5000)]) {
-      const started = performance.now();
-      redactInternalHosts(input);
-      assert.ok(performance.now() - started < 2000, `耗时 ${Math.round(performance.now() - started)}ms`);
-    }
+  it("病态重复输入保持线性时间", async () => {
+    const inputs: ((k: number) => string)[] = [(k) => "a:".repeat(2500 * k), (k) => "a.".repeat(2500 * k), (k) => `${"a-".repeat(2500 * k)}:1::`, (k) => "10.0.0.1-".repeat(625 * k)];
+    for (const input of inputs) await assertLinearTime(`redactInternalHosts ${input(1).slice(0, 12)}…`, redactInternalHosts, input, 8);
   });
 });

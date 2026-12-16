@@ -26,6 +26,7 @@ import {
 import { listBotChats, normalizePageLimit, partitionBotSessions } from "@/lib/orca/v3/chats-view";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
 import { aggregateUsageFromInstances } from "@/lib/orca/v3/usage-view";
+import { assertLinearTime } from "../linear-time";
 import {
   botOpenTabIndex,
   botOpenTabsFor,
@@ -1321,7 +1322,7 @@ describe("[R5 Blocker] % 编码邮箱（含编码点号与混合形态）一律�
     assert.equal(redactEmails(input), expected, input);
   };
 
-  it("编码 @ 与编码点号的各种组合一律脱敏，双重 decode 后无 @example 残留", () => {
+  it("编码 @ 与编码点号的各种组合一律脱敏，双重 decode 后无 @example 残留", async () => {
     resetSensitiveEmails();
     const cases: [string, string][] = [
       ["alice%40example%2Einvalid", REDACTED_EMAIL],
@@ -1346,11 +1347,8 @@ describe("[R5 Blocker] % 编码邮箱（含编码点号与混合形态）一律�
     const out = redactSecrets("a%2Eb%40example.com");
     assert.equal(out, REDACTED_EMAIL, "整个编码邮箱（含编码 local 点号）整体脱敏，无 local 残留");
     // 性能：不得出现灾难性回溯
-    for (const s of ["a.".repeat(25_000), "%2E".repeat(16_000)]) {
-      const t = Date.now();
-      redactSecrets(s);
-      assert.ok(Date.now() - t < 200, "编码邮箱正则不得灾难性回溯");
-    }
+    await assertLinearTime("编码邮箱正则不得灾难性回溯：a.", redactSecrets, (n) => "a.".repeat(n), 25_000);
+    await assertLinearTime("编码邮箱正则不得灾难性回溯：%2E", redactSecrets, (n) => "%2E".repeat(n), 16_000);
   });
 });
 
@@ -1487,12 +1485,15 @@ describe("[R6 Blocker] 任意字符百分号编码的邮箱（1 层 / 2 层）�
     }
   });
 
-  it("性能：超长百分号串与超长普通串线性完成", () => {
-    for (const s of ["%61".repeat(20_000), "%2540".repeat(12_000), "a%40".repeat(15_000), `${"x".repeat(60_000)}%40`, "%25".repeat(30_000)]) {
-      const t = Date.now();
-      redactSecrets(s);
-      assert.ok(Date.now() - t < 300, `不得出现超线性耗时：${s.slice(0, 12)}…`);
-    }
+  it("性能：超长百分号串与超长普通串线性完成", async () => {
+    const inputs: [(n: number) => string, number][] = [
+      [(n) => "%61".repeat(n), 20_000],
+      [(n) => "%2540".repeat(n), 12_000],
+      [(n) => "a%40".repeat(n), 15_000],
+      [(n) => `${"x".repeat(n)}%40`, 60_000],
+      [(n) => "%25".repeat(n), 30_000],
+    ];
+    for (const [input, n] of inputs) await assertLinearTime(`不得出现超线性耗时：${input(4)}…`, redactSecrets, input, n);
   });
 });
 
@@ -1719,12 +1720,14 @@ describe("[R7 Blocker] 多层百分号编码（含把十六进制数字本身再
     }
   });
 
-  it("性能：多轮解码在超长输入上仍线性完成", () => {
-    for (const s of ["%25%34%30".repeat(8_000), "a%25%34%30b.co ".repeat(4_000), "%2525".repeat(12_000), `${"x".repeat(60_000)}%25%34%30`]) {
-      const t = Date.now();
-      redactSecrets(s);
-      assert.ok(Date.now() - t < 500, `不得出现超线性耗时：${s.slice(0, 12)}…`);
-    }
+  it("性能：多轮解码在超长输入上仍线性完成", async () => {
+    const inputs: [(n: number) => string, number][] = [
+      [(n) => "%25%34%30".repeat(n), 8_000],
+      [(n) => "a%25%34%30b.co ".repeat(n), 4_000],
+      [(n) => "%2525".repeat(n), 12_000],
+      [(n) => `${"x".repeat(n)}%25%34%30`, 60_000],
+    ];
+    for (const [input, n] of inputs) await assertLinearTime(`不得出现超线性耗时：${input(2)}…`, redactSecrets, input, n);
   });
 });
 
@@ -1937,16 +1940,20 @@ describe("[R8 Blocker] 百分号解码迭代到不动点：4 层、5 层乃至�
     }
   });
 
-  it("不含邮箱的多层编码零误伤；超长超深嵌套耗时受控", () => {
+  it("不含邮箱的多层编码零误伤；超长超深嵌套耗时受控", async () => {
     resetSensitiveEmails();
     for (const input of ["hello%20world", "%E4%B8%AD%E6%96%87", "https://example.com/path?q=100%25", layers("hello world", 4), `q=${layers("%", 5)}&p=${layers("/", 4)}`, `仅 ${layers("@", 5)} 单独出现`]) {
       for (const out of outputs(input)) assert.equal(out, input, input.slice(0, 60));
     }
-    for (const s of [`a%${"25".repeat(40_000)}40b.co`, layers("alice@example.invalid", 7), `${"%25".repeat(20_000)}`, `x${layers("@", 9)}y.co `.repeat(3)]) {
-      const t = Date.now();
-      const out = redactSecrets(s);
-      assert.ok(Date.now() - t < 1500, `耗时受控：${s.slice(0, 16)}…（${Date.now() - t}ms）`);
-      assert.equal(typeof out, "string");
+    const inputs: [(n: number) => string, number, number][] = [
+      [(n) => `a%${"25".repeat(n)}40b.co`, 40_000, 5_000],
+      [(depth) => layers("alice@example.invalid", depth), 7, 5],
+      [(n) => "%25".repeat(n), 20_000, 2_500],
+      [(n) => `x${layers("@", 9)}y.co `.repeat(n), 3, 1],
+    ];
+    for (const [input, n, small] of inputs) {
+      await assertLinearTime(`耗时受控：${input(small).slice(0, 16)}…`, redactSecrets, input, n, small);
+      assert.equal(typeof redactSecrets(input(n)), "string");
     }
     // %25 任意层嵌套同样整段替换
     assert.equal(redactEmails(`alice%${"25".repeat(60)}40example.invalid`), REDACTED_EMAIL);
@@ -2015,15 +2022,17 @@ describe("[R9 Blocker] 百分号解码没有轮数上限：33 层、50 层逐字
     }
   });
 
-  it("超长超深的恶意输入触顶工作量预算时 fail-closed：残余编码串整段替换，不留可继续解码的邮箱，耗时受控", () => {
+  it("超长超深的恶意输入触顶工作量预算时 fail-closed：残余编码串整段替换，不留可继续解码的邮箱，耗时受控", async () => {
     resetSensitiveEmails();
-    // 需要约 1000 轮才能解完的嵌套，每轮都要重新扫描后面 11 万字符的普通编码文本（总工作量约 1 亿字符，远超预算）
-    let deep = "%40";
-    for (let i = 0; i < 2000; i++) deep = i % 2 ? deep.replace("%", "%25") : `%${deep.charCodeAt(1).toString(16)}${deep.slice(0, 1)}${deep.slice(2)}`.replace(/^(%..)(%)/, "$2$1");
-    const input = `alice${deep}example.invalid ${"hello%20world ".repeat(8000)}tail`;
-    const t = Date.now();
-    const out = redactSecrets(input);
-    assert.ok(Date.now() - t < 3000, `耗时受控（${Date.now() - t}ms）`);
+    // 2000 层需要约 1000 轮才能解完，每轮都要重新扫描后面 11 万字符的普通编码文本（总工作量约 1 亿字符，远超预算）
+    const nested = (depth: number) => {
+      let deep = "%40";
+      for (let i = 0; i < depth; i++) deep = i % 2 ? deep.replace("%", "%25") : `%${deep.charCodeAt(1).toString(16)}${deep.slice(0, 1)}${deep.slice(2)}`.replace(/^(%..)(%)/, "$2$1");
+      return `alice${deep}example.invalid ${"hello%20world ".repeat(8000)}tail`;
+    };
+    // 250 层（约 125 轮）同样远超预算：触顶后工作量封顶，加深 8 倍、长度几乎不变时耗时也几乎不变；不封顶则随轮数涨 8 倍
+    await assertLinearTime("触顶工作量预算后耗时不随嵌套深度增长", redactSecrets, nested, 2000, 250);
+    const out = redactSecrets(nested(2000));
     assert.equal(out.includes("alice"), false, "未收敛的残余编码串整段替换");
     assert.ok(out.startsWith(REDACTED_EMAIL));
     assert.ok(out.endsWith("hello%20world tail"), "已收敛的普通编码文本原样保留");

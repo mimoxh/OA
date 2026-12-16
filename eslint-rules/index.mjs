@@ -660,6 +660,63 @@ const noFixedSleepRule = {
   },
 };
 
+/** Date.now() / performance.now()（含 globalThis.performance.now()） */
+const isClockCall = (node) => {
+  if (node?.type !== "CallExpression" || node.callee.type !== "MemberExpression" || keyName(node.callee.property) !== "now") return false;
+  let object = node.callee.object;
+  if (object.type === "MemberExpression" && object.object.type === "Identifier" && object.object.name === "globalThis") object = object.property;
+  return object.type === "Identifier" && (object.name === "Date" || object.name === "performance");
+};
+
+/** 表达式里含有「时钟读数相减」，例如 Date.now() - t、Math.min(best, performance.now() - started)；不进函数体 */
+function containsClockDelta(node) {
+  if (!node || typeof node.type !== "string" || isFunction(node)) return false;
+  if (node.type === "BinaryExpression" && node.operator === "-" && (isClockCall(node.left) || isClockCall(node.right))) return true;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    const children = Array.isArray(value) ? value : [value];
+    if (children.some((child) => child && typeof child === "object" && containsClockDelta(child))) return true;
+  }
+  return false;
+}
+
+const noWallClockBoundRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "forbid tests that bound elapsed real time",
+    },
+    messages: {
+      wallClockBound:
+        "An elapsed-time bound fails at random on a slow or busy machine. Prove linear time with assertLinearTime(what, run, input, n) (tests/linear-time.ts), drive timers inside the code under test with mock.timers from node:test, or wait for the event with waitUntil (tests/wait.ts). Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const variableOf = (identifier) => {
+      for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+        const variable = scope.set.get(identifier.name);
+        if (variable) return variable;
+      }
+      return null;
+    };
+    // 本身是时钟差，或是被赋过时钟差的变量（const elapsed = Date.now() - t; best = Math.min(best, performance.now() - t)）
+    const isElapsed = (node) => {
+      if (containsClockDelta(node)) return true;
+      if (node.type !== "Identifier") return false;
+      const variable = variableOf(node);
+      return Boolean(variable?.references.some((reference) => reference.writeExpr && containsClockDelta(reference.writeExpr)));
+    };
+    return {
+      BinaryExpression(node) {
+        if (!["<", "<=", ">", ">="].includes(node.operator)) return;
+        if (isElapsed(node.left) || isElapsed(node.right)) context.report({ node, messageId: "wallClockBound" });
+      },
+    };
+  },
+};
+
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
@@ -667,6 +724,7 @@ const oaPlugin = {
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,
     "no-fixed-sleep": noFixedSleepRule,
+    "no-wall-clock-bound": noWallClockBoundRule,
     "orca-live-rows": orcaLiveRowsRule,
     "orca-run-writes": orcaRunWritesRule,
     "orca-session-source": orcaSessionSourceRule,

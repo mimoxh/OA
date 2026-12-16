@@ -18,6 +18,7 @@ import type { DocUser } from "@/lib/docs/access";
 import { docPeekResponse, peekDocument, peekStatusCode, type DocPeekDetail } from "@/lib/docs/peek";
 import { DocLinkCell, DocLinkChip, TextWithDocLinks } from "@/components/base/cells/doc-link-cell";
 import DefaultDocLinkCell from "@/components/base/cells/doc-link-cell";
+import { assertLinearTime } from "../linear-time";
 import { BASE_CELLS } from "@/components/base/cells/registry";
 import { DocKindIcon, docKindLabel } from "@/components/docs/doc-peek-panel";
 
@@ -148,12 +149,10 @@ describe("文本内嵌文档链接切分 splitDocLinks", () => {
     assert.deepEqual(splitDocLinks(null), []);
   });
 
-  it("超长文本线性完成", () => {
-    const text = "/docs/a ".repeat(20000) + "/docs/".repeat(20000);
-    const t = Date.now();
-    const segments = splitDocLinks(text);
-    assert.equal(segments.filter((s) => s.type === "doc").length, 20000);
-    assert.ok(Date.now() - t < 2000);
+  it("超长文本线性完成", async () => {
+    const text = (n: number) => "/docs/a ".repeat(n) + "/docs/".repeat(n);
+    await assertLinearTime("splitDocLinks", splitDocLinks, text, 20000);
+    assert.equal(splitDocLinks(text(20000)).filter((s) => s.type === "doc").length, 20000);
   });
 });
 

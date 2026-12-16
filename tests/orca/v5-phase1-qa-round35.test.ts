@@ -24,6 +24,7 @@ import { canonicalRemoteKey } from "@/lib/orca/v3/canonical-remote";
 import { parseIpv6Literal } from "@/lib/orca/v3/ip-literal";
 import { memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 const currentUser: CurrentUser | null = null;
 const dalPath = require.resolve("@/lib/auth/dal");
@@ -578,32 +579,16 @@ describe("R35-m2 公网前缀 NAT64 / Teredo：真实 ingest 后按内嵌 IPv4 �
 });
 
 describe("R35-m1 URL / SCP token 的结尾按位置向前扫描，线性时间", () => {
-  /** 多次取最快一次，排除 GC 与调度抖动。 */
-  const fastest = (input: string, expected: string) => {
-    let best = Infinity;
-    for (let i = 0; i < 5; i += 1) {
-      const started = performance.now();
-      const output = redactInternalHosts(input);
-      best = Math.min(best, performance.now() - started);
-      assert.equal(output === expected, true, "输出与预期不符");
-    }
-    return best;
-  };
   const repeat = (count: number, unit: (index: number) => string) => Array.from({ length: count }, (_, index) => unit(index)).join("");
 
-  it("8,000 个连续相邻的尖括号 URL：远低于 100ms，且规模翻两番耗时不呈平方增长", () => {
+  it("32,000 个连续相邻的尖括号 URL：输出不变，耗时随个数线性增长、不呈平方增长", async () => {
     const unit = (index: number) => `<https://example.com/${index}>`;
-    redactInternalHosts(repeat(200, unit));
-    const small = repeat(8000, unit);
     const large = repeat(32000, unit);
-    const smallMs = fastest(small, small);
-    const largeMs = fastest(large, large);
-    assert.ok(smallMs < 100, `8,000 个 URL 耗时 ${smallMs.toFixed(1)}ms`);
-    // 线性应约为 4 倍；平方增长是 16 倍
-    assert.ok(largeMs < smallMs * 8 + 20, `32,000 个 URL 耗时 ${largeMs.toFixed(1)}ms，8,000 个 ${smallMs.toFixed(1)}ms`);
+    await assertLinearTime("相邻尖括号 URL", redactInternalHosts, (count) => repeat(count, unit), 32000);
+    assert.equal(redactInternalHosts(large) === large, true, "输出与预期不符");
   });
 
-  it("其它相邻定界符形态与内网 URL 同样线性", () => {
+  it("其它相邻定界符形态与内网 URL 同样线性", async () => {
     const shapes: [(index: number) => string, (index: number) => string][] = [
       [(i) => `(https://example.com/${i})`, (i) => `(https://example.com/${i})`],
       [(i) => `"https://example.com/${i}"`, (i) => `"https://example.com/${i}"`],
@@ -614,28 +599,27 @@ describe("R35-m1 URL / SCP token 的结尾按位置向前扫描，线性时间",
       [(i) => `<git@github.com:team/r${i}.git>`, (i) => `<git@github.com:team/r${i}.git>`],
     ];
     for (const [unit, expected] of shapes) {
-      const ms = fastest(repeat(8000, unit), repeat(8000, expected));
-      assert.ok(ms < 200, `${unit(0)} × 8,000 耗时 ${ms.toFixed(1)}ms`);
+      await assertLinearTime(`${unit(0)} × 8,000`, redactInternalHosts, (count) => repeat(count, unit), 8000);
+      assert.equal(redactInternalHosts(repeat(8000, unit)) === repeat(8000, expected), true, `${unit(0)} × 8,000 输出与预期不符`);
     }
   });
 
-  it("病态输入：长 authority、未闭合的定界符与 zone 保持线性", () => {
-    for (const input of [
-      `https://${"ａ．".repeat(20000)}com/x`,
-      `https://${"a.".repeat(20000)}`,
-      `<https://example.com/${"<".repeat(40000)}`,
-      `(https://example.com/${"()".repeat(20000)}`,
-      `${"<".repeat(20000)}https://example.com/${">".repeat(20000)}`,
-      "ａ．".repeat(20000),
-      `${"ａ．".repeat(20000)}local`,
-      `::%${"a.".repeat(20000)}`,
-      "::%demo ".repeat(10000),
-      "１０.０.０.１－".repeat(5000),
-      `git@${"ａ．".repeat(100)}local:${"a/".repeat(20000)}`,
-    ]) {
-      const started = performance.now();
-      redactInternalHosts(input);
-      assert.ok(performance.now() - started < 2000, `${input.slice(0, 24)}… 耗时 ${Math.round(performance.now() - started)}ms`);
+  it("病态输入：长 authority、未闭合的定界符与 zone 保持线性", async () => {
+    const inputs: ((k: number) => string)[] = [
+      (k) => `https://${"ａ．".repeat(2500 * k)}com/x`,
+      (k) => `https://${"a.".repeat(2500 * k)}`,
+      (k) => `<https://example.com/${"<".repeat(5000 * k)}`,
+      (k) => `(https://example.com/${"()".repeat(2500 * k)}`,
+      (k) => `${"<".repeat(2500 * k)}https://example.com/${">".repeat(2500 * k)}`,
+      (k) => "ａ．".repeat(2500 * k),
+      (k) => `${"ａ．".repeat(2500 * k)}local`,
+      (k) => `::%${"a.".repeat(2500 * k)}`,
+      (k) => "::%demo ".repeat(1250 * k),
+      (k) => "１０.０.０.１－".repeat(625 * k),
+      (k) => `git@${"ａ．".repeat(100)}local:${"a/".repeat(2500 * k)}`,
+    ];
+    for (const input of inputs) {
+      await assertLinearTime(`redactInternalHosts ${JSON.stringify(input(1).slice(0, 24))}…`, redactInternalHosts, input, 8);
     }
   });
 });

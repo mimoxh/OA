@@ -1,5 +1,5 @@
 import "./setup-db";
-import { nextClockTick } from "../wait";
+import { nextClockTick, nextTurn } from "../wait";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -251,18 +251,27 @@ describe("工具执行：只读、按真人权限、不越权", () => {
     }
   });
 
-  it("工具执行超时返回错误而不是挂起", async () => {
+  it("工具执行超时返回错误而不是挂起", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const never = () => new Promise<never>(() => undefined);
     const ctx: AiToolContext = {
       client: { customer: { count: never, findMany: never } } as unknown as AiToolContext["client"],
       user: { id: ids.sam, name: "sam", permissions: ["crm:view"], dataScopes: ALL_DATA_SCOPES, departmentId: null, superAdmin: false },
       disabledApps: new Set(),
     };
-    const started = Date.now();
-    const r = await executeToolCall(call("query_accessible_crm", '{"entity":"customers"}'), AI_TOOL_NAMES, ctx, 50);
+    let settled = false;
+    const pending = executeToolCall(call("query_accessible_crm", '{"entity":"customers"}'), AI_TOOL_NAMES, ctx, 50).finally(() => {
+      settled = true;
+    });
+    t.mock.timers.tick(49);
+    await nextTurn();
+    assert.equal(settled, false, "超时之前工具仍在执行");
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(settled, true, "超时一到立即返回");
+    const r = await pending;
     assert.equal(r.ok, false);
     assert.match(String((r.result as { error: string }).error), /超时/);
-    assert.ok(Date.now() - started < 2000);
   });
 
   it("机器人账号与停用账号不能作为工具身份", async () => {

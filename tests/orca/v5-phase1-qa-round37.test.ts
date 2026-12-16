@@ -21,6 +21,7 @@ import {
 } from "@/lib/orca/remotes";
 import { collectInternalRemoteHosts, memberSafeProjectIdentity } from "@/lib/orca/v3/project-identity";
 import { syncActorRole } from "./actor-role";
+import { assertLinearTime } from "../linear-time";
 
 /**
  * R37 的 。（U+3002）规则，下面的断言就是规格：
@@ -630,28 +631,27 @@ describe("R37-M3 。 之后的前瞻、标签字符与可见拼写的剥离共�
 });
 
 describe("R37 新增的 。 规则保持线性", () => {
-  it("病态输入：长串 。 分隔的 authority、长串忽略字符之后的根点与反复出现的 URL", () => {
-    for (const input of [
-      `https://${"例。".repeat(20000)}com/x`,
-      `https://${"例。".repeat(20000)}com`,
-      `https://${"例。".repeat(20000)}`,
-      `https://${"例.例。".repeat(15000)}/x`,
-      `https://x${"。".repeat(40000)}/x`,
-      `https://x${"\u00AD".repeat(40000)}。/x`,
-      `https://x${"\u034F。".repeat(20000)}/x`,
-      "\u034F。".repeat(20000),
-      `x。${"\u034F".repeat(40000)}`,
-      "https://a。例。b/x ".repeat(8000),
-      "https://lab.home.arpa。/x ".repeat(8000),
-      `git@x${"\u00AD".repeat(200)}。:p `.repeat(2000),
-      "lab.home.arpa@x: ".repeat(8000),
-      `${"例。".repeat(20000)}https://例。com/x`,
-    ]) {
-      for (const run of [() => redactInternalHosts(input), () => redactKnownHosts(input, ["nas"])]) {
-        const started = performance.now();
-        run();
-        assert.ok(performance.now() - started < 2000, `${JSON.stringify(input.slice(0, 24))}… 耗时 ${Math.round(performance.now() - started)}ms`);
-      }
+  const RUNS: [string, (input: string) => unknown][] = [["redactInternalHosts", redactInternalHosts], ["redactKnownHosts", (input) => redactKnownHosts(input, ["nas"])]];
+
+  it("病态输入：长串 。 分隔的 authority、长串忽略字符之后的根点与反复出现的 URL", async () => {
+    const inputs: ((k: number) => string)[] = [
+      (k) => `https://${"例。".repeat(2500 * k)}com/x`,
+      (k) => `https://${"例。".repeat(2500 * k)}com`,
+      (k) => `https://${"例。".repeat(2500 * k)}`,
+      (k) => `https://${"例.例。".repeat(1875 * k)}/x`,
+      (k) => `https://x${"。".repeat(5000 * k)}/x`,
+      (k) => `https://x${"\u00AD".repeat(5000 * k)}。/x`,
+      (k) => `https://x${"\u034F。".repeat(2500 * k)}/x`,
+      (k) => "\u034F。".repeat(2500 * k),
+      (k) => `x。${"\u034F".repeat(5000 * k)}`,
+      (k) => "https://a。例。b/x ".repeat(1000 * k),
+      (k) => "https://lab.home.arpa。/x ".repeat(1000 * k),
+      (k) => `git@x${"\u00AD".repeat(200)}。:p `.repeat(250 * k),
+      (k) => "lab.home.arpa@x: ".repeat(1000 * k),
+      (k) => `${"例。".repeat(2500 * k)}https://例。com/x`,
+    ];
+    for (const input of inputs) {
+      for (const [name, run] of RUNS) await assertLinearTime(`${name} ${JSON.stringify(input(1).slice(0, 24))}…`, run, input, 8);
     }
   });
 });
