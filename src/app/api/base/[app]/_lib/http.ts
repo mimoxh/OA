@@ -38,9 +38,3 @@ export async function jsonBody(req: Request): Promise<Record<string, unknown>> {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new BaseError(400, "请求体不是合法的 JSON 对象");
   return body as Record<string, unknown>;
 }
-
-/** 请求的查询参数：只切出 ? 之后的部分交给 URLSearchParams，不把整个地址交给 URL 解析器（请求地址不含 #） */
-export function searchParamsOf(req: Request): URLSearchParams {
-  const q = req.url.indexOf("?");
-  return new URLSearchParams(q === -1 ? "" : req.url.slice(q + 1));
-}

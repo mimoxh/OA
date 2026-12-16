@@ -2,12 +2,13 @@ import type { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { orcaErrorResponse, OrcaPluginError } from "@/lib/orca/guard";
 import { readOrcaJsonBody, requireOrcaRouteUser } from "@/lib/orca/route-guard";
+import { requestSearchParams } from "@/lib/url/query";
 import { addProjectBotMember, listProjectBotCandidates, listProjectBotMembers, removeProjectBotMember } from "@/lib/orca/project-bot-members";
 
 export const dynamic = "force-dynamic";
 
 function botIdOf(body: unknown, req: NextRequest): string {
-  const fromQuery = req.nextUrl.searchParams.get("botId");
+  const fromQuery = requestSearchParams(req).get("botId");
   const fromBody = body && typeof body === "object" ? (body as Record<string, unknown>).botId : null;
   const id = typeof fromBody === "string" && fromBody ? fromBody : fromQuery;
   if (!id) throw new OrcaPluginError(400, "invalid_payload", "缺少 botId");

@@ -1,7 +1,8 @@
 import { removeViewFor, saveViewFor } from "@/lib/base/server/service";
 import type { SaveViewInput } from "@/lib/base/server/views";
 import { BaseError } from "@/lib/base/server/source";
-import { guardBaseApi, handleBaseError, jsonBody, jsonNoStore, searchParamsOf } from "../../_lib/http";
+import { guardBaseApi, handleBaseError, jsonBody, jsonNoStore } from "../../_lib/http";
+import { requestSearchParams } from "@/lib/url/query";
 
 export async function POST(req: Request, ctx: RouteContext<"/api/base/[app]/[table]/views">) {
   const g = await guardBaseApi();
@@ -35,7 +36,7 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/base/[app]/[t
   if (!g.ok) return g.response;
   try {
     const { app, table } = await ctx.params;
-    let id = searchParamsOf(req).get("id");
+    let id = requestSearchParams(req).get("id");
     if (!id) {
       const body = await req.json().catch(() => null);
       if (body && typeof body === "object" && typeof (body as { id?: unknown }).id === "string") id = (body as { id: string }).id;

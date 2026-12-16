@@ -742,7 +742,7 @@ const boundedUrlParseRule = {
     },
     messages: {
       boundedUrlParse:
-        "Direct URL parsing hands unbounded hosts to the WHATWG parser, whose IDNA step is quadratic on Linux x64 and blocks the whole process. Use parseUrlBounded(input, base) or urlHostnameBounded(input, base) from @/lib/url/bounded (null means unparseable or over the limit); in route handlers use req.nextUrl. Rule table: AGENTS.md.",
+        "Direct URL parsing hands unbounded hosts to the WHATWG parser, whose IDNA step is quadratic on Linux x64 and blocks the whole process. Use parseUrlBounded(input, base) or urlHostnameBounded(input, base) from @/lib/url/bounded (null means unparseable or over the limit); route handlers read the query from req.nextUrl or requestSearchParams(req) (@/lib/url/query). Rule table: AGENTS.md.",
     },
     schema: [],
   },
