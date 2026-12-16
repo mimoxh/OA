@@ -1,6 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
+import { MAX_URL_HOST_CHARS } from "@/lib/url/bounded";
 
 type GatewayOptions = {
   port: number;
@@ -35,6 +36,28 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown) {
   const data = Buffer.from(JSON.stringify(body));
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": data.length, "Cache-Control": "no-store" });
   res.end(data);
+}
+
+/**
+ * 转发前检查会被框架当作 URL 解析的请求头（每次出现都查，Node 按 latin1 解码，一个字符即一个字节）：
+ * 超长或含非可打印 ASCII（0x20–0x7e 之外）的 Origin / Host / X-Forwarded-Host / Referer 直接拒绝，
+ * 免得超长的非 ASCII 主机名在 Linux x64 的 URL 解析里卡住整个进程。
+ */
+const URL_HEADER_MAX_BYTES: Readonly<Record<string, number>> = {
+  origin: MAX_URL_HOST_CHARS + 76,
+  host: MAX_URL_HOST_CHARS + 76,
+  "x-forwarded-host": MAX_URL_HOST_CHARS + 76,
+  referer: 4096,
+};
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/;
+
+function urlHeadersAcceptable(rawHeaders: readonly string[]): boolean {
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const max = URL_HEADER_MAX_BYTES[rawHeaders[i].toLowerCase()];
+    const value = rawHeaders[i + 1] ?? "";
+    if (max !== undefined && (value.length > max || !PRINTABLE_ASCII_RE.test(value))) return false;
+  }
+  return true;
 }
 
 function isLoopback(addr: string | undefined) {
@@ -82,6 +105,11 @@ export function startGateway(opts: GatewayOptions) {
       return;
     }
 
+    if (!urlHeadersAcceptable(req.rawHeaders)) {
+      sendJson(res, 400, { ok: false, error: "请求头不合法" });
+      return;
+    }
+
     const headers = { ...req.headers };
     const remote = req.socket.remoteAddress ?? "";
     const prevFor = req.headers["x-forwarded-for"];
@@ -106,6 +134,10 @@ export function startGateway(opts: GatewayOptions) {
   });
 
   server.on("upgrade", (req, socket, head) => {
+    if (!urlHeadersAcceptable(req.rawHeaders)) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     const url = req.url ?? "/";
     const m = /^\/(collab|rt)(?=[/?]|$)/.exec(url);
     if (!m) {

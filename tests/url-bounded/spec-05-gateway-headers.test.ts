@@ -9,7 +9,6 @@ import net, { type AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { startGateway } from "../../server/desktop/gateway";
 
-const TODO = "#05 生产网关：检查 Origin、Host、X-Forwarded-Host、Referer";
 
 const ORIGIN_1100 = `http://${"a".repeat(1093)}`;
 const ORIGIN_1101 = `http://${"a".repeat(1094)}`;
@@ -130,19 +129,19 @@ describe("#05 正常请求照常转发（今天就成立）", () => {
 });
 
 describe("#05 超长的请求头回 400，不转发", () => {
-  it("Origin 超过 1100 字节", { todo: TODO }, async () => {
+  it("Origin 超过 1100 字节", async () => {
     await assertRejected(get("/ping", { Origin: ORIGIN_1101 }), "Origin 1101 字节");
   });
 
-  it("Host 超过 1100 字节", { todo: TODO }, async () => {
+  it("Host 超过 1100 字节", async () => {
     await assertRejected(get("/ping", { Host: HOST_1101 }), "Host 1101 字节");
   });
 
-  it("X-Forwarded-Host 超过 1100 字节", { todo: TODO }, async () => {
+  it("X-Forwarded-Host 超过 1100 字节", async () => {
     await assertRejected(get("/ping", { "X-Forwarded-Host": HOST_1101 }), "X-Forwarded-Host 1101 字节");
   });
 
-  it("Referer 超过 4096 字节", { todo: TODO }, async () => {
+  it("Referer 超过 4096 字节", async () => {
     await assertRejected(get("/ping", { Referer: REFERER_4097 }), "Referer 4097 字节");
   });
 });
@@ -154,14 +153,14 @@ describe("#05 含非 ASCII 字节的请求头回 400，不转发", () => {
     ["X-Forwarded-Host", LATIN1_HOST],
     ["Referer", `http://${LATIN1_HOST}/a`],
   ] as const) {
-    it(name, { todo: TODO }, async () => {
+    it(name, async () => {
       await assertRejected(get("/ping", { [name]: value }), `${name} 含 é`);
     });
   }
 });
 
 describe("#05 WebSocket 升级同样检查", () => {
-  it("Origin 超过 1100 字节时回 400，上游收不到连接", { todo: TODO }, async () => {
+  it("Origin 超过 1100 字节时回 400，上游收不到连接", async () => {
     const before = rtConnections;
     assert.equal(await rawStatus(upgrade({ Origin: ORIGIN_1101 })), 400);
     assert.equal(rtConnections, before, "实时服务不应收到连接");
