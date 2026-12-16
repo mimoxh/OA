@@ -607,12 +607,66 @@ const serverOnlyMarkerRule = {
   },
 };
 
+const isSetTimeout = (callee) =>
+  (callee.type === "Identifier" && callee.name === "setTimeout") ||
+  (callee.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === "globalThis" && keyName(callee.property) === "setTimeout");
+
+const isFunction = (node) => node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
+
+const noFixedSleepRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "forbid tests that wait a fixed number of milliseconds",
+    },
+    messages: {
+      fixedSleep:
+        "A fixed sleep fails at random on a slow machine, or lets a \"nothing more happened\" assertion pass for no reason. Wait for the event with waitUntil(condition, what), or nextClockTick() for a later timestamp (tests/wait.ts); drive timers inside the code under test with mock.timers from node:test. Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      // new Promise((resolve) => setTimeout(resolve, ms))，含 sleep / delay 之类的本地包装；超时兜底（setTimeout 里 reject）不算
+      NewExpression(node) {
+        const executor = node.arguments[0];
+        if (node.callee.type !== "Identifier" || node.callee.name !== "Promise" || !isFunction(executor)) return;
+        const resolve = executor.params[0]?.type === "Identifier" ? executor.params[0].name : null;
+        const callsResolve = (expression) =>
+          expression?.type === "CallExpression" && expression.callee.type === "Identifier" && expression.callee.name === resolve;
+        const body = executor.body.type === "BlockStatement" ? executor.body.body : [{ type: "ExpressionStatement", expression: executor.body }];
+        for (const statement of body) {
+          const call = statement.type === "ExpressionStatement" ? statement.expression : null;
+          if (call?.type !== "CallExpression" || !isSetTimeout(call.callee)) continue;
+          const [callback] = call.arguments;
+          const resolves =
+            (callback?.type === "Identifier" && callback.name === resolve) ||
+            (isFunction(callback) &&
+              (callback.body.type === "BlockStatement"
+                ? callback.body.body.some((inner) => inner.type === "ExpressionStatement" && callsResolve(inner.expression))
+                : callsResolve(callback.body)));
+          if (resolves) context.report({ node: call, messageId: "fixedSleep" });
+        }
+      },
+      ImportDeclaration(node) {
+        if (!/^(?:node:)?timers\/promises$/.test(node.source.value)) return;
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier" || keyName(specifier.imported) === "setTimeout") {
+            context.report({ node: specifier, messageId: "fixedSleep" });
+          }
+        }
+      },
+    };
+  },
+};
+
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
     "client-boundary": clientBoundaryRule,
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,
+    "no-fixed-sleep": noFixedSleepRule,
     "orca-live-rows": orcaLiveRowsRule,
     "orca-run-writes": orcaRunWritesRule,
     "orca-session-source": orcaSessionSourceRule,

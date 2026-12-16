@@ -188,9 +188,9 @@ export class RealtimeCapture {
     return this.items.splice(0, this.items.length);
   }
 
-  /** 投递是 await 的 HTTP 请求，路由 / 动作返回时已到达；留一个事件循环兜底异步投递 */
+  /** 投递是 await 的 HTTP 请求，路由 / 动作返回时已到达；只再让出一轮事件循环 */
   async settle(): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setImmediate(resolve));
   }
 
   async close(): Promise<void> {

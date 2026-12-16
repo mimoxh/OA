@@ -159,7 +159,6 @@ describe("服务端推送派发（realtime 驱动）", () => {
 describe("断线补拉 listMissedPush", () => {
   it("只返回 since 之后、仍未读、按规则需要提醒的消息，每个会话一条", async () => {
     const since = new Date(Date.now() - 1000);
-    await new Promise((r) => setTimeout(r, 20));
     const dm = (await getOrCreateDirect(db, carol.id, bob.id)).id;
     await send(dm, carol.id, doc(txt("一")));
     await send(dm, carol.id, doc(txt("二")));

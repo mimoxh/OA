@@ -46,6 +46,14 @@ const eslintConfig = defineConfig([
   },
   {
     files: ["tests/**/*.{ts,tsx,mjs,js}"],
+    ignores: ["tests/wait.ts"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/no-fixed-sleep": "error",
+    },
+  },
+  {
+    files: ["tests/**/*.{ts,tsx,mjs,js}"],
     ignores: ["tests/orca/platform.ts", "tests/setup-tz.mjs"],
     rules: {
       "no-restricted-imports": [

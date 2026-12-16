@@ -776,7 +776,6 @@ describe("隐私：无权查看者零泄露", () => {
     const botRow = await db.orcaBot.findUniqueOrThrow({ where: { id: B1 } });
     const task = await createTaskIn(ids.project, ids.U1);
     await updateTask(u1(), task.id, { assigneeId: VU1, collaboratorIds: [VU2] });
-    await new Promise((r) => setTimeout(r, 300));
     const events = drainEvents();
     const restricted = new Set([ids.U3, ids.U4, ids.U6]);
     for (const item of events) {

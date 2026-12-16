@@ -356,3 +356,27 @@ test("oa/server-only-marker", () => {
     ],
   });
 });
+
+test("oa/no-fixed-sleep", () => {
+  const errors = [{ messageId: "fixedSleep" }];
+  tsTester.run("no-fixed-sleep", oaPlugin.rules["no-fixed-sleep"] as Rule.RuleModule, {
+    valid: [
+      { code: 'await waitUntil(() => posts.length === 2, "两次续租");' },
+      { code: "await new Promise((r) => setImmediate(r));" },
+      // 超时兜底只让失败快速报出，不是在等固定时间
+      { code: "await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))]);" },
+      { code: "await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('timeout')), 5000); socket.once('open', () => { clearTimeout(timer); resolve(); }); });" },
+      { code: "const timer = setTimeout(() => child.kill(), 120_000);" },
+      { code: 'import { setImmediate } from "node:timers/promises";' },
+    ],
+    invalid: [
+      { code: "await new Promise((r) => setTimeout(r, 40));", errors },
+      { code: "await new Promise<void>((resolve) => { setTimeout(resolve, 40); });", errors },
+      { code: "await new Promise<void>((resolve) => setTimeout(() => resolve(), 40));", errors },
+      { code: "await new Promise(function (done) { globalThis.setTimeout(() => { done(null); }, 40); });", errors },
+      { code: "const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));", errors },
+      { code: 'import { setTimeout as sleep } from "node:timers/promises";', errors },
+      { code: 'import timers from "timers/promises";', errors },
+    ],
+  });
+});

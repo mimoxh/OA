@@ -1,4 +1,5 @@
 import "./setup-db";
+import { nextClockTick } from "../wait";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -127,8 +128,8 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
       ["assistant", "收到"],
       ["user", "第二句"],
     ]);
-    await new Promise((r) => setTimeout(r, 5));
     await clearAiContext(db, conv.id, botUserId, ids.pat);
+    await nextClockTick();
     await ask("pat", "第三句");
     assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["第三句"]);
   });
@@ -136,7 +137,7 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
   it("斜杠命令：/new 之后不带入旧历史；命令与回执不进入上下文；未知命令提示 /help", async () => {
     scenario = "plain";
     await ask("pat", "/new");
-    await new Promise((r) => setTimeout(r, 5));
+    await nextClockTick();
     await ask("pat", "命令前");
     const { reply: help } = await ask("pat", "/help");
     assert.match(help.text, /可用命令/);
@@ -149,7 +150,7 @@ describe("OpenAI 兼容：对话历史与工具循环", () => {
     assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["命令前", "收到", "命令后"]);
     const { reply: fresh } = await ask("pat", "/new");
     assert.equal(fresh.text, "✨ 新会话已启动！");
-    await new Promise((r) => setTimeout(r, 5));
+    await nextClockTick();
     await ask("pat", "新会话第一句");
     assert.deepEqual(requests[0].body.messages.slice(1).map((m) => m.content), ["新会话第一句"]);
   });

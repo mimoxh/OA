@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- 断言上游 / MCP 的任意 JSON 响应体 */
 import "./setup-db";
+import { waitUntil } from "../wait";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -447,18 +448,16 @@ describe("运行时：Anthropic / Gemini Agent 在 IM 中调用内置工具", ()
         slowAborted = false;
         const { conv, bot, sent } = await ask(kind, "alice", "讲个长故事");
         const running = dispatchAiReplies(sent.id);
-        for (let i = 0; i < 100; i++) {
+        await waitUntil(async () => {
           const m = await db.message.findFirst({ where: { conversationId: conv.id, senderId: bot, seq: { gt: sent.seq } } });
-          if (m?.text.includes("片段1")) break;
-          await new Promise((r) => setTimeout(r, 50));
-        }
+          return m?.text.includes("片段1");
+        }, "机器人回复里出现片段1");
         assert.equal(await stopAiGeneration(db, conv.id, ids.alice), 1);
         await running;
         const final = await lastReply(conv.id, bot);
         assert.ok(final.text.startsWith("片段0"), final.text);
         assert.ok(final.text.endsWith(STOPPED_SUFFIX), final.text);
-        await new Promise((r) => setTimeout(r, 100));
-        assert.equal(slowAborted, true);
+        await waitUntil(() => slowAborted, "上游 SSE 连接应被中断");
       } finally {
         const p = kind === "ANTHROPIC" ? "a-ok" : "g-ok";
         await db.aiProvider.update({ where: { id: ids[`p_${kind}`] }, data: { baseUrl: `${base}/${p}` } });

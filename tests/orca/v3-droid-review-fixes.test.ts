@@ -1042,7 +1042,7 @@ describe("B5 bridge computed completeness", () => {
       onCall: async () => {
         inFlight++;
         peak = Math.max(peak, inFlight);
-        await new Promise((r) => setTimeout(r, 2));
+        await new Promise((r) => setImmediate(r));
         inFlight--;
       },
     });
@@ -1558,23 +1558,26 @@ describe("M1 / M15 bridge command loop", () => {
     }
   });
 
-  it("M15：长耗时简单指令后台执行并自动续租，循环不被阻塞、不被重复启动，完成只回写一次", async () => {
+  it("M15：长耗时简单指令后台执行并自动续租，循环不被阻塞、不被重复启动，完成只回写一次", { timeout: 60_000 }, async (t) => {
     const dir = bridgeTmpDir("oa-loop3-");
+    // 续租间隔由测试推进：次数只取决于 tick，与机器快慢无关
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const keepAliveMs = 30_000;
     try {
       const id = uniq("cmd-long");
       let release: () => void = () => {};
       const gate = new Promise<void>((resolve) => { release = resolve; });
       let runs = 0;
       const { posts, fetchImpl } = loopFetch([{ id, commandType: "worker.stop", hostKind: "local", payload: { dispatchId: "disp-long" } }]);
-      const io = loopIo({ fetchImpl, background: true, keepAliveMs: 5, runOrca: async () => { runs++; await gate; return { ok: true, result: {} }; } });
+      const io = loopIo({ fetchImpl, background: true, keepAliveMs, runOrca: async () => { runs++; await gate; return { ok: true, result: {} }; } });
       const configPath = path.join(dir, "bridge.json");
-      const started = Date.now();
+      // 长指令卡在 gate 上：runCommandsOnce 若等它落定就永远不返回，由用例的 timeout 报出
       assert.equal(await runCommandsOnce({ configPath }, io), 0);
-      assert.ok(Date.now() - started < 2_000, "runCommandsOnce 不等待长指令");
-      assert.equal(posts.some((p) => p.action === "complete"), false);
-      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(runs, 1, "长指令已在后台启动");
+      assert.deepEqual(posts, [], "还没到续租间隔，也没有完成");
+      t.mock.timers.tick(keepAliveMs * 3);
       const keepAlives = posts.filter((p) => p.action === "progress" && typeof p.body.leaseMs === "number");
-      assert.ok(keepAlives.length >= 2, `续租心跳次数 ${keepAlives.length}`);
+      assert.equal(keepAlives.length, 3, "每个间隔续租一次");
       assert.ok(keepAlives.every((p) => p.body.statusText === undefined), "续租不覆盖状态文案");
       await runCommandsOnce({ configPath }, io);
       assert.equal(runs, 1, "执行中的指令不会被第二轮循环重复启动");
@@ -1582,7 +1585,7 @@ describe("M1 / M15 bridge command loop", () => {
       await drainBackgroundCommands();
       assert.equal(posts.filter((p) => p.action === "complete").length, 1);
       const count = posts.length;
-      await new Promise((r) => setTimeout(r, 20));
+      t.mock.timers.tick(keepAliveMs * 3);
       assert.equal(posts.length, count, "落定后续租定时器已清除");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

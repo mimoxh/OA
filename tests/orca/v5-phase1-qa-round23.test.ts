@@ -652,6 +652,11 @@ describe("R23-M6 denied 审计经串行写事务落库，绝不落入他人未�
     return { promise, resolve, reject };
   }
 
+  /** 事务保持打开的时间按数据库往返计，不按毫秒：审计若绕过串行事务直写同一连接，这些往返之内必已落进本事务，随后被一并回滚。 */
+  async function roundTrips(tx: Pick<typeof db, "auditLog">) {
+    for (let i = 0; i < 20; i += 1) await tx.auditLog.count();
+  }
+
   it("deferral flush 排队等待并发事务回滚后独立提交；probe 随回滚消失", async () => {
     const sfx = Math.random().toString(36).slice(2, 8);
     const markerA = `r23-m6-a-${sfx}`;
@@ -673,7 +678,7 @@ describe("R23-M6 denied 审计经串行写事务落库，绝不落入他人未�
     const bPromise = runSqliteImmediateTx(db, async (tx) => {
       await tx.auditLog.create({ data: { entityType: "r23_probe", entityId: markerB, action: "probe" } });
       bInTx.resolve();
-      await new Promise((r) => setTimeout(r, 200));
+      await roundTrips(tx);
       throw new Error("B rollback");
     });
     const [aResult, bResult] = await Promise.allSettled([aPromise, bPromise]);
@@ -691,7 +696,7 @@ describe("R23-M6 denied 审计经串行写事务落库，绝不落入他人未�
     const bPromise = runSqliteImmediateTx(db, async (tx) => {
       await tx.auditLog.create({ data: { entityType: "r23_probe", entityId: markerB, action: "probe" } });
       bInTx.resolve();
-      await new Promise((r) => setTimeout(r, 200));
+      await roundTrips(tx);
       throw new Error("B rollback");
     });
     await bInTx.promise;

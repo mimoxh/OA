@@ -1,5 +1,6 @@
 // OA × Orca v5 Phase 1 QA round-19：进度 / 完成 / 失败回执在写锁事务内校验轮次与终态；task.cancel_requested 携带被取消轮次 roundToken、Bridge 只停同轮引擎；合并 / 打回等写入口原子化并携带 roundToken；bots-view 对未同步 Worker 链接 fail-closed。
 import "./setup-db";
+import { waitUntil } from "../wait";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -420,9 +421,10 @@ describe("R19-2 task.cancel_requested 携带被取消轮次 roundToken，Bridge 
       let release: () => void = () => {};
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const started: string[] = [];
+      const logs: string[] = [];
       const io = {
         config: { url: "http://oa.test", token: "tok", installationId: "persisted-install" },
-        stdout: () => {},
+        stdout: (line: string) => { logs.push(line); },
         stderr: () => {},
         timers: { sleep: async () => {} },
         fetchImpl,
@@ -436,9 +438,9 @@ describe("R19-2 task.cancel_requested 携带被取消轮次 roundToken，Bridge 
       };
       const configPath = path.join(dir, "bridge.json");
       const settled = async (id: string) => {
-        for (let i = 0; i < 200 && !posts.some((p) => p.id === id && p.action !== "progress"); i++) await new Promise((r) => setTimeout(r, 5));
-        // 回写落定后让后台任务收尾（释放后台并发名额）再进入下一轮
-        await new Promise((r) => setTimeout(r, 20));
+        // 这行日志在回写确认之后打印，其后到释放后台并发名额只剩微任务：再让出一轮事件循环即可进入下一轮
+        await waitUntil(() => logs.some((line) => line.includes(id) && line.includes("执行完成")), `指令 ${id} 完成回写`);
+        await new Promise((r) => setImmediate(r));
         return posts.find((p) => p.id === id && p.action !== "progress")?.action ?? null;
       };
 

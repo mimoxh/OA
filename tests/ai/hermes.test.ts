@@ -1,4 +1,5 @@
 import "./setup-db";
+import { waitUntil } from "../wait";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -428,11 +429,10 @@ describe("Hermes Agent 运行时（IM 单聊 → 流式回复）", () => {
     const msg = await say("讲个长故事");
     const running = dispatchAiReplies(msg.id);
     // 等到已经收到部分内容
-    for (let i = 0; i < 100; i++) {
+    await waitUntil(async () => {
       const m = await db.message.findFirst({ where: { conversationId: convId, senderId: botUserId, seq: { gt: msg.seq } } });
-      if (m && m.text.includes("片段1")) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+      return m?.text.includes("片段1");
+    }, "机器人回复里出现片段1");
     const ctx = await getAiChatContext(db, convId, aliceId);
     assert.equal(ctx[0].generating, true);
     assert.equal(await stopAiGeneration(db, convId, aliceId), 1);
@@ -442,8 +442,7 @@ describe("Hermes Agent 运行时（IM 单聊 → 流式回复）", () => {
     assert.ok(final.text.endsWith(STOPPED_SUFFIX), final.text);
     assert.ok(!final.text.includes("片段99"));
     assert.ok(events.some((e) => e.type === "ai.status" && e.status === "stopped"));
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(slowAborted, true, "上游 SSE 连接应被中断");
+    await waitUntil(() => slowAborted, "上游 SSE 连接应被中断");
     assert.equal((await getAiChatContext(db, convId, aliceId))[0].generating, false);
   });
 
