@@ -10,7 +10,6 @@ import { extractLinks } from "@/lib/im/content";
 import { assertLinearTime } from "../linear-time";
 import { assertParserNeverSawLongHost, LONG_HOST, urlInputsDuring } from "./support";
 
-const TODO = "#02 IM 消息：@提及计入 5000 字上限，链接识别跳过超长地址";
 const TOO_LONG = "消息不能超过 5000 字";
 
 let sender: V5User;
