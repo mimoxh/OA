@@ -15,7 +15,6 @@ Read this before you change `src/lib/orca`, `src/components/orca`, `src/app/api/
 ## Rows that look alive
 
 - Deleting a machine leaves its `OrcaInstance` and `OrcaHostSetup` rows behind. Whatever lists, counts or names instances or checkouts drops them with `loadStaleInstanceIds` / `dropStaleInstanceRows` (`v3/session-link.ts`).
-- An ingest section is authoritative, and may remove rows, only when `complete.<section> === true`.
 
 ## Writes
 
@@ -27,9 +26,3 @@ Read this before you change `src/lib/orca`, `src/components/orca`, `src/app/api/
 ## Bridge script
 
 - `scripts/orca/oa-orca-bridge.mjs` uploads whitelisted fields only. Its sensitive-text and installation-id rules are copies of `bot-model-shared.ts` and `v3/installation-id.ts`: change both sides.
-- Look at its payload without contacting OA: `node scripts/orca/oa-orca-bridge.mjs --dry-run --print-payload inventory`.
-
-## Redaction and tests
-
-- In `remotes.ts`, `。` is read as a sentence period whenever it could be one, so an odd public domain may be over-redacted. That is intended; `tests/orca/v5-phase1-qa-round37.test.ts` is the spec.
-- A test that dispatches with a made-up actor first writes the actor's permissions to the database with `syncActorRole` (`tests/orca/actor-role.ts`), because dispatch reloads the user.

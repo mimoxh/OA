@@ -8,8 +8,3 @@ Read this before you add an AI action, an AI entry point, or a query over conver
 - Messages and cards store a reference, not a title; the card resolves it with the reader's rights.
 - A query over conversations or messages leaves out `studio: true` sessions and handles private Orca branches (`src/lib/orca/group-branch.ts`).
 - Every path that binds a model provider to an agent checks `canBindAgentProvider`: system providers are for `settings:ai` only.
-- Text that is still being generated is rendered with `streaming`, so half a table or link does not flash as raw markup.
-
-## Trying AI without a real model
-
-Create a SYSTEM `OPENAI_COMPATIBLE` provider (`createProvider`, `allowPrivateNetwork: true`) that points at a local SSE mock, then an agent (`createAgent`), and open `/messages?to=<botUserId>`. For a webhook bot, `createWebhookBot` returns the inbound token; post replies to `/api/im/webhooks/<connectorId>/reply`.
