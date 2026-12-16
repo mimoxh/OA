@@ -7,7 +7,7 @@ import { addProjectBotMember, listProjectBotCandidates, listProjectBotMembers, r
 export const dynamic = "force-dynamic";
 
 function botIdOf(body: unknown, req: NextRequest): string {
-  const fromQuery = new URL(req.url).searchParams.get("botId");
+  const fromQuery = req.nextUrl.searchParams.get("botId");
   const fromBody = body && typeof body === "object" ? (body as Record<string, unknown>).botId : null;
   const id = typeof fromBody === "string" && fromBody ? fromBody : fromQuery;
   if (!id) throw new OrcaPluginError(400, "invalid_payload", "缺少 botId");

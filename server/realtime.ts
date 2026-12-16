@@ -11,6 +11,7 @@ import { startStaleOfflineCommandNotifier } from "@/lib/orca/commands";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
 import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
 import { botStatusKey } from "@/lib/im/webhook-bot-status-shared";
+import { parseUrlBounded } from "@/lib/url/bounded";
 import {
   countsForPresence,
   isActiveOnDesktop,
@@ -437,7 +438,11 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", "http://localhost");
+  const url = parseUrlBounded(req.url ?? "/", "http://localhost");
+  if (!url) {
+    sendJson(res, 400, { ok: false, error: "请求地址无效" });
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/health") {
     sendJson(res, 200, {
       ok: true,
@@ -496,7 +501,12 @@ const server = createServer(async (req, res) => {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
 
 server.on("upgrade", (req, socket, head) => {
-  const url = new URL(req.url ?? "/", "http://localhost");
+  const url = parseUrlBounded(req.url ?? "/", "http://localhost");
+  if (!url) {
+    socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   const token = url.searchParams.get("token");
   const kind = parseClientKind(url.searchParams.get("client"));
   verifyScopedToken(token, "rt")

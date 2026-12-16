@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, createHmac } from "node:crypto";
 import type { StorageDriver, StorageObject } from "./types";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export interface S3Config {
   endpoint: string;
@@ -39,7 +40,8 @@ export class S3StorageDriver implements StorageDriver {
       .split("/")
       .map(encodeRfc3986)
       .join("/");
-    const base = new URL(this.cfg.endpoint);
+    const base = parseUrlBounded(this.cfg.endpoint);
+    if (!base) throw new Error("S3 endpoint 不是有效的网址");
     if (this.cfg.forcePathStyle) {
       const prefix = base.pathname.replace(/\/+$/, "");
       base.pathname = `${prefix}/${encodeRfc3986(this.cfg.bucket)}/${cleanKey}`;

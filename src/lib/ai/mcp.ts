@@ -37,6 +37,7 @@ import {
   parseStringArray,
   type AiProviderScope,
 } from "./shared";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const MCP_KEY_PREFIX = "oamcp_";
 export const MCP_GRANT_PREFIX = "oas_";
@@ -394,12 +395,10 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers } });
 
 function originAllowed(origin: string, reqUrl: string): boolean {
-  try {
-    const o = new URL(origin).origin;
-    return o === new URL(publicBaseUrl()).origin || o === new URL(reqUrl).origin;
-  } catch {
-    return false;
-  }
+  const o = parseUrlBounded(origin)?.origin;
+  const own = parseUrlBounded(publicBaseUrl())?.origin;
+  if (!o || !own) return false;
+  return o === own || o === parseUrlBounded(reqUrl)?.origin;
 }
 
 function clientIp(req: Request): string {

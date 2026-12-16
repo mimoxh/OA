@@ -18,6 +18,7 @@ import {
 import { buildOrcaCatalog, type CatalogReadResult, type CliResult } from "./orca-catalog";
 import { AGENT_RE, EFFORT_RE, MODEL_RE } from "./webhook-run-config";
 import { decryptSecret, encryptSecret, hashInboundToken, parseBearer, verifyInboundToken } from "./webhook-crypto";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 /*
  * Orca 目录同步（方案 A）：运行 Orca 的电脑执行 scripts/orca/sync-catalog.mjs，把基座 / 模型 / Effort 目录
@@ -684,12 +685,8 @@ async function readLimited(req: Request, max: number): Promise<string> {
 function sameOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return true;
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? new URL(req.url).host;
-  try {
-    return new URL(origin).host === host.split(",")[0].trim();
-  } catch {
-    return false;
-  }
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? parseUrlBounded(req.url)?.host ?? "";
+  return parseUrlBounded(origin)?.host === host.split(",")[0].trim();
 }
 
 export type SessionAuth = { id: string; isAdmin: boolean } | null;

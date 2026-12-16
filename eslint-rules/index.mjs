@@ -717,9 +717,72 @@ const noWallClockBoundRule = {
   },
 };
 
+const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self", "global"]);
+const URL_MODULES = new Set(["url", "node:url"]);
+const URL_MODULE_PARSERS = new Set(["parse", "resolve", "format", "domainToASCII", "domainToUnicode"]);
+
+/** `URL` 或 `globalThis.URL` / `window.URL` / `self.URL` / `global.URL` */
+function isUrlConstructor(node) {
+  if (node.type === "Identifier") return node.name === "URL";
+  return (
+    node.type === "MemberExpression" &&
+    !node.computed &&
+    node.object.type === "Identifier" &&
+    GLOBAL_OBJECTS.has(node.object.name) &&
+    node.property.type === "Identifier" &&
+    node.property.name === "URL"
+  );
+}
+
+const boundedUrlParseRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require the bounded URL parser for URLs that are not constant strings",
+    },
+    messages: {
+      boundedUrlParse:
+        "Direct URL parsing hands unbounded hosts to the WHATWG parser, whose IDNA step is quadratic on Linux x64 and blocks the whole process. Use parseUrlBounded(input, base) or urlHostnameBounded(input, base) from @/lib/url/bounded (null means unparseable or over the limit); in route handlers use req.nextUrl. Rule table: AGENTS.md.",
+    },
+    schema: [],
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "boundedUrlParse" });
+    return {
+      NewExpression(node) {
+        if (!isUrlConstructor(node.callee)) return;
+        const [only] = node.arguments;
+        const constant = node.arguments.length === 1 && only.type === "Literal" && typeof only.value === "string";
+        if (!constant) report(node);
+      },
+      CallExpression(node) {
+        const callee = node.callee;
+        if (
+          callee.type === "MemberExpression" &&
+          !callee.computed &&
+          isUrlConstructor(callee.object) &&
+          callee.property.type === "Identifier" &&
+          (callee.property.name === "canParse" || callee.property.name === "parse")
+        ) {
+          report(node);
+        }
+      },
+      ImportDeclaration(node) {
+        if (!URL_MODULES.has(node.source.value)) return;
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier") continue;
+          const imported = specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
+          if (URL_MODULE_PARSERS.has(imported)) report(specifier);
+        }
+      },
+    };
+  },
+};
+
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
+    "bounded-url-parse": boundedUrlParseRule,
     "client-boundary": clientBoundaryRule,
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,

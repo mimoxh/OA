@@ -2,6 +2,7 @@ import "server-only";
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { parseUrlBounded, urlHostnameBounded } from "@/lib/url/bounded";
 
 // ── 入站 Token ──
 
@@ -222,12 +223,8 @@ export type OutboundUrlOptions = {
 /** 同步校验：协议、格式与字面量地址。返回规范化后的 URL 字符串。 */
 export function validateOutboundUrl(raw: string, opts: OutboundUrlOptions = {}): string {
   const allowPrivate = opts.allowPrivate ?? allowPrivateNetwork();
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    throw new Error("Outbound URL 格式不正确");
-  }
+  const url = parseUrlBounded(raw.trim());
+  if (!url) throw new Error("Outbound URL 格式不正确");
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Outbound URL 仅支持 http 或 https");
   if (url.username || url.password) throw new Error("Outbound URL 不能包含账号密码，请改用自定义 Header");
   if (!url.hostname) throw new Error("Outbound URL 缺少主机名");
@@ -257,7 +254,7 @@ export async function assertResolvedPublic(raw: string, opts: OutboundUrlOptions
   const allowPrivate = opts.allowPrivate ?? allowPrivateNetwork();
   const allowedHosts = opts.allowedHosts ?? allowedHostPatterns();
   validateOutboundUrl(raw, { allowPrivate, allowedHosts });
-  const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
+  const host = (urlHostnameBounded(raw) ?? "").replace(/^\[|\]$/g, "");
   if (isIP(host)) return;
   const trusted = allowPrivate || isAllowedHost(host, allowedHosts);
   let addrs: { address: string }[];
@@ -283,13 +280,10 @@ export async function assertResolvedPublic(raw: string, opts: OutboundUrlOptions
 }
 
 export function maskUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    const path = u.pathname.length > 1 ? "/…" : "";
-    return `${u.protocol}//${u.host}${path}`;
-  } catch {
-    return "（无效地址）";
-  }
+  const u = parseUrlBounded(raw);
+  if (!u) return "（无效地址）";
+  const path = u.pathname.length > 1 ? "/…" : "";
+  return `${u.protocol}//${u.host}${path}`;
 }
 
 // ── 自定义 Header ──

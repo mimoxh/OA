@@ -10,6 +10,7 @@ import { extractText, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { checkDoc, finalizeImportedDoc, markdownToDoc, type AttachmentInfo, type ResolvedRef, type WikiLinkResolution } from "@/lib/docs/markdown";
 import { audit } from "@/lib/services/notify";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 const err = (error: string, status: number, extra?: object) => NextResponse.json({ error, ...extra }, { status });
 
@@ -39,11 +40,7 @@ type Package = { id: string; name: string; files: Map<string, Entry> };
 function isSameOrigin(req: NextRequest) {
   const origin = req.headers.get("origin");
   if (!origin) return false;
-  try {
-    return new URL(origin).origin === req.nextUrl.origin;
-  } catch {
-    return false;
-  }
+  return parseUrlBounded(origin)?.origin === req.nextUrl.origin;
 }
 
 const pageKey = (pkgId: string, kind: "file" | "folder", p: string) => `${pkgId}\0${kind}:${p}`;

@@ -38,6 +38,14 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["src/lib/**/*.{ts,tsx,mjs,js}", "src/app/**/*.{ts,tsx,mjs,js}", "server/**/*.{ts,tsx,mjs,js}"],
+    ignores: ["src/lib/url/bounded.ts"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/bounded-url-parse": "error",
+    },
+  },
+  {
     files: ["src/lib/orca/**/*.ts", "src/lib/im/**/*.ts", "src/lib/pms/**/*.ts"],
     plugins: { oa: oaPlugin },
     rules: {

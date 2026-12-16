@@ -25,6 +25,7 @@ import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtecte
 import { isClosedItemStatus } from "./v3/view-helpers";
 import { chatStateTier, isHardClosedChatState } from "./v3/chat-state";
 import { withOrcaWriteTransaction } from "./v3/tx";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 function hashWorktreeIdServer(raw: string): string {
   const s = raw.trim();
@@ -101,14 +102,11 @@ export function resolveOriginFromHeaders(
   if (!proto) {
     for (const hdr of [getHeader("origin"), getHeader("referer")]) {
       if (!hdr) continue;
-      try {
-        const u = new URL(hdr.trim());
-        if (u.protocol === "http:" || u.protocol === "https:") {
-          proto = u.protocol === "http:" ? "http" : "https";
-          break;
-        }
-      } catch {
-        // ignore invalid origin/referer
+      // 无效或超长的 origin / referer 忽略
+      const u = parseUrlBounded(hdr.trim());
+      if (u && (u.protocol === "http:" || u.protocol === "https:")) {
+        proto = u.protocol === "http:" ? "http" : "https";
+        break;
       }
     }
   }

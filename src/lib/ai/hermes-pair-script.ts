@@ -11,6 +11,7 @@
  * - 修改 .env / config.yaml 前备份为 <file>.oa-bak-<时间>，保留原权限与属主；先校验可写再提交，避免白白消耗一次性令牌；
  * - --dry-run 只扫描并向 OA 查询计划（不上传任何 Key），不改文件、不消耗令牌。
  */
+import { urlHostnameBounded } from "@/lib/url/bounded";
 
 export type HermesPairScriptOptions = {
   syncUrl: string;
@@ -27,12 +28,9 @@ export const HERMES_PAIR_TOKEN_PLACEHOLDER = "<配对令牌：执行时由 OA �
 
 /** 检测 URL 是否为本机回环地址（在 NAS / 远程主机上执行时无法连通） */
 export function isLoopbackBaseUrl(raw: string): boolean {
-  try {
-    const host = new URL(raw).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return host === "localhost" || host === "::1" || host === "0.0.0.0" || host.endsWith(".localhost") || /^127\./.test(host);
-  } catch {
-    return false;
-  }
+  const host = urlHostnameBounded(raw)?.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === undefined) return false;
+  return host === "localhost" || host === "::1" || host === "0.0.0.0" || host.endsWith(".localhost") || /^127\./.test(host);
 }
 
 export function shQuote(v: string): string {

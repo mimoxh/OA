@@ -194,12 +194,8 @@ export function classifyLinkClick(input: LinkClickInput): LinkClickDecision {
   if (!raw || raw.startsWith("#")) return { action: "passthrough" };
   if (FORBIDDEN_SCHEME_RE.test(raw)) return { action: "passthrough" };
 
-  let parsed: URL;
-  try {
-    parsed = new URL(raw, input.currentOrigin);
-  } catch {
-    return { action: "passthrough" };
-  }
+  const parsed = parseUrlBounded(raw, input.currentOrigin);
+  if (!parsed) return { action: "passthrough" };
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { action: "passthrough" };
   }
@@ -208,10 +204,7 @@ export function classifyLinkClick(input: LinkClickInput): LinkClickDecision {
   }
 
   // 指向当前 OA 同源的站内链接绝不套娃进内置浏览器（包括 /api/ 下载导出路由）
-  let oaOrigin = input.currentOrigin;
-  try {
-    oaOrigin = new URL(input.currentOrigin).origin;
-  } catch {}
+  const oaOrigin = parseUrlBounded(input.currentOrigin)?.origin ?? input.currentOrigin;
   if (parsed.origin === oaOrigin) {
     return { action: "passthrough" };
   }

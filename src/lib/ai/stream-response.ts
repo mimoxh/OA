@@ -5,6 +5,7 @@
  */
 import { AiServiceError } from "./client";
 import { AssistError } from "./assist";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export type AiStreamEvent = { t: "delta"; d: string } | { t: "done"; finishReason?: string | null } | { t: "error"; error: string };
 
@@ -59,12 +60,10 @@ export function ndjsonResponse(
 export function isSameOriginRequest(req: { headers: Headers; nextUrl: { origin: string } }): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return false;
-  try {
-    const source = new URL(origin);
-    if (source.origin === req.nextUrl.origin) return true;
-    // Next.js 可能把回环地址规范化为 localhost（例如通过 127.0.0.1 访问时），此时按 Host 头比对
-    return source.protocol === new URL(req.nextUrl.origin).protocol && source.host === req.headers.get("host")?.toLowerCase();
-  } catch {
-    return false;
-  }
+  const source = parseUrlBounded(origin);
+  if (!source) return false;
+  if (source.origin === req.nextUrl.origin) return true;
+  // Next.js 可能把回环地址规范化为 localhost（例如通过 127.0.0.1 访问时），此时按 Host 头比对
+  const own = parseUrlBounded(req.nextUrl.origin);
+  return !!own && source.protocol === own.protocol && source.host === req.headers.get("host")?.toLowerCase();
 }

@@ -4,6 +4,7 @@
  */
 import { safeHref } from "@/lib/simple-markdown";
 import { isInternalDocPath, isInternalSitePath } from "./fields";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 /** /docs/ 下不是文档 id 的保留路径 */
 export const DOC_RESERVED_SLUGS: readonly string[] = ["trash", "graph", "new", "spaces", "templates"];
@@ -80,11 +81,7 @@ export function normalizeLinkInput(input: string | null | undefined, origin: Lin
   if (docId) return docHref(docId);
   if (/^https?:\/\//i.test(raw)) {
     if (!safeHref(raw)) return null;
-    try {
-      return new URL(raw).hostname ? raw : null;
-    } catch {
-      return null;
-    }
+    return parseUrlBounded(raw)?.hostname ? raw : null;
   }
   if (/^(?:mailto|tel):./i.test(raw)) return safeHref(raw);
   // 站内路径只收云文档与已知站内页面（/pms/tasks/<id> 等），与网址字段的服务端校验 normalizeUrlValue 同一口径

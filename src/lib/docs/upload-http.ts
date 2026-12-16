@@ -2,6 +2,7 @@ import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import { UploadError } from "./upload";
 import { UPLOAD_MAX_BYTES } from "./upload-formats";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const errJson = (error: string, status: number) => NextResponse.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -9,14 +10,11 @@ export const errJson = (error: string, status: number) => NextResponse.json({ er
 export function isSameOrigin(req: NextRequest) {
   const origin = req.headers.get("origin");
   if (!origin) return false;
-  try {
-    const source = new URL(origin);
-    if (source.origin === req.nextUrl.origin) return true;
-    // Next.js 开发服务器可能把回环地址规范化为 localhost
-    return source.protocol === req.nextUrl.protocol && source.host === req.headers.get("host")?.toLowerCase();
-  } catch {
-    return false;
-  }
+  const source = parseUrlBounded(origin);
+  if (!source) return false;
+  if (source.origin === req.nextUrl.origin) return true;
+  // Next.js 开发服务器可能把回环地址规范化为 localhost
+  return source.protocol === req.nextUrl.protocol && source.host === req.headers.get("host")?.toLowerCase();
 }
 
 /** 读取 multipart 里的单个文件；先按 Content-Length 拒绝超大请求，避免整份读进内存 */

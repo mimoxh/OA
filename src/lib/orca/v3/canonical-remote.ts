@@ -1,5 +1,6 @@
 /** Orca v3 Git 远端 canonical key 归一化（纯函数，不依赖数据库或 next/*）。 */
 import { IPV6_ZONE_ID_SOURCE } from "./ip-literal";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export type SetupRemoteInput = {
   orcaProjectId?: string | null;
@@ -51,13 +52,9 @@ export function parseRemoteLocation(raw: string | null | undefined): { host: str
   if (/^file:\/\//i.test(input)) return null;
 
   if (/^(?:https?|ssh|git):\/\//i.test(input)) {
-    try {
-      const url = new URL(input);
-      if (!url.hostname) return null;
-      return { host: url.hostname.replace(/^\[|\]$/g, "").toLowerCase(), path: url.pathname };
-    } catch {
-      return null;
-    }
+    const url = parseUrlBounded(input);
+    if (!url?.hostname) return null;
+    return { host: url.hostname.replace(/^\[|\]$/g, "").toLowerCase(), path: url.pathname };
   }
 
   // scp 风格：[user@]host:owner/repo.git；方括号 IPv6 先走专用分支，单个字母 host 按 Windows 盘符处理

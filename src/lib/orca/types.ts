@@ -12,6 +12,7 @@ import { memberRemoteHostLabel, parseGitRemote, safeExternalWebUrl, sanitizeRepo
 import { normalizeDecision, type DecisionSet } from "./v3/decision";
 import { isSafeBotCatalogLabel, isSafeBotModelAgent, isSafeBotModelEffort, isSafeBotModelId } from "./bot-model-shared";
 import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "./visible-bot-shared";
+import { urlHostnameBounded } from "@/lib/url/bounded";
 
 export const BOT_ROLE_TAGS = ["coordinator", "frontend", "docs", "release", "general"] as const;
 export type BotRoleTag = (typeof BOT_ROLE_TAGS)[number];
@@ -955,7 +956,7 @@ export function remoteHostLabel(remote: OrcaRemote): string | null {
   const raw = remote.url?.trim() ?? "";
   if (!raw) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    try { return new URL(raw).hostname || null; } catch { return null; }
+    return urlHostnameBounded(raw) || null;
   }
   const scp = /^(?:[^@\s]+@)?([^:\/\s]+):/.exec(raw);
   return scp?.[1] ?? null;

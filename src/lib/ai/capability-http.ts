@@ -5,6 +5,7 @@
 import { AiServiceError, diagnoseAiError, type AiEndpointConfig } from "./client";
 import { assertAiUrlAllowed, normalizeAiBaseUrl } from "./url";
 import type { ResolveHost } from "@/lib/im/webhook-crypto";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export type CapabilityPath = "audio/transcriptions" | "chat/completions" | "embeddings" | "rerank";
 
@@ -17,7 +18,7 @@ export const CAPABILITY_USER_AGENT = "OA-Suite/1.0";
  */
 export function capabilityEndpoint(baseUrl: string, path: CapabilityPath): string {
   const base = normalizeAiBaseUrl(baseUrl);
-  return /\/v\d+$/i.test(new URL(base).pathname) ? `${base}/${path}` : `${base}/v1/${path}`;
+  return /\/v\d+$/i.test(parseUrlBounded(base)?.pathname ?? "") ? `${base}/${path}` : `${base}/v1/${path}`;
 }
 
 export type CapabilityFetchOpts = {

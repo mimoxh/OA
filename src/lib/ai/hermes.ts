@@ -7,6 +7,7 @@
  * `{"error":"Unknown or unconfigured profile","code":"profile_unknown"}`，缺少该 profile 的 Key 返回 401。
  */
 import { HERMES_DEFAULT_MODEL } from "./shared";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const HERMES_DEFAULT_PROFILE = "default";
 /** `/p/hermes/` 在 Hermes 中别名到默认 profile（除非真的有同名 profile），所以这个名字不能给其他 profile 用 */
@@ -57,13 +58,10 @@ export function hermesProfileConfigDir(name: string): string {
 
 /** Dashboard 地址推导：默认与 API Server 同主机、9119 端口（Hermes Dashboard 默认端口） */
 export function defaultHermesDashboardUrl(baseUrl: string): string | null {
-  try {
-    const u = new URL(baseUrl);
-    if (u.port === String(HERMES_DEFAULT_DASHBOARD_PORT)) return `${u.protocol}//${u.host}`;
-    return `${u.protocol}//${u.hostname}:${HERMES_DEFAULT_DASHBOARD_PORT}`;
-  } catch {
-    return null;
-  }
+  const u = parseUrlBounded(baseUrl);
+  if (!u) return null;
+  if (u.port === String(HERMES_DEFAULT_DASHBOARD_PORT)) return `${u.protocol}//${u.host}`;
+  return `${u.protocol}//${u.hostname}:${HERMES_DEFAULT_DASHBOARD_PORT}`;
 }
 
 /**

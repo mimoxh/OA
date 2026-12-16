@@ -9,6 +9,7 @@
 import type { ResolveHost } from "@/lib/im/webhook-crypto";
 import { AiServiceError, type AiEndpointConfig } from "./client";
 import { capabilityEndpoint, capabilityFetch, capabilityHttpError } from "./capability-http";
+import { urlHostnameBounded } from "@/lib/url/bounded";
 
 export const STT_MAX_BYTES = 25 * 1024 * 1024;
 export const STT_TIMEOUT_MS = 90_000;
@@ -106,12 +107,8 @@ function resolveAudioMimeAndFormat(bytes: Uint8Array, mimeType: string | null | 
 
 /** 是否为小米 MiMo 官方域名（api.xiaomimimo.com / token-plan-*.xiaomimimo.com 等） */
 export function isXiaomiMimoBaseUrl(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl.trim()).hostname.replace(/\.+$/, "").toLowerCase();
-    return host === "xiaomimimo.com" || host.endsWith(".xiaomimimo.com");
-  } catch {
-    return false;
-  }
+  const host = urlHostnameBounded(baseUrl.trim())?.replace(/\.+$/, "").toLowerCase();
+  return host === "xiaomimimo.com" || (host?.endsWith(".xiaomimimo.com") ?? false);
 }
 
 /** 明确仅通过 /chat/completions + input_audio 提供语音识别的模型（mimo-*-asr* / qwen*-asr*） */

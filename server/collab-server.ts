@@ -13,6 +13,7 @@ import { extractText, parseContent } from "@/lib/docs/content";
 import { rowDocumentText } from "@/lib/docs/database/rows";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { applyDocPatch, docTextHash, DOC_PATCH_MODES, DocPatchError, type DocPatchMode } from "@/lib/docs/patch";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 /** 编辑过程中距上一个历史版本超过该时长时自动生成新版本 */
 const VERSION_INTERVAL_MS = 10 * 60 * 1000;
@@ -195,7 +196,8 @@ async function broadcast(instance: Hocuspocus, body: Record<string, unknown>) {
 }
 
 function createRedisExtension(redisUrl: string): Redis {
-  const url = new URL(redisUrl);
+  const url = parseUrlBounded(redisUrl);
+  if (!url) throw new Error("REDIS_URL 不是有效的网址");
   const host = url.hostname || "127.0.0.1";
   const port = url.port ? Number(url.port) : 6379;
   const dbIndex = url.pathname && url.pathname.length > 1 ? Number(url.pathname.slice(1)) : undefined;

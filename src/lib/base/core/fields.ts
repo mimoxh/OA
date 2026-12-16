@@ -25,6 +25,7 @@ import {
 import { displayDateCell, isDateValue, localDay } from "./date-cells";
 import { extractFormulaDependencies, validateFormulaSyntax } from "./formula";
 import type { FieldDefinition, FieldType } from "./types";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 export function makeId(prefix: string): string {
   return `${prefix}_${randomId().replace(/-/g, "").slice(0, 12)}`;
@@ -127,13 +128,7 @@ export function isInternalSitePath(value: string): boolean {
 
 function sameOrigin(url: URL, origins: readonly string[] | undefined): boolean {
   if (!origins?.length) return false;
-  return origins.some((raw) => {
-    try {
-      return new URL(raw).origin === url.origin;
-    } catch {
-      return false;
-    }
-  });
+  return origins.some((raw) => parseUrlBounded(raw)?.origin === url.origin);
 }
 
 /**
@@ -148,25 +143,17 @@ export function normalizeUrlValue(value: unknown, opts: { origins?: readonly str
   if (s.startsWith("/") || s.startsWith("\\")) return isInternalDocPath(s) || isInternalSitePath(s) ? s : null;
   if (/^tel:\S/i.test(s)) return s;
   if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[^/:]+:\d/.test(s)) {
-    let u: URL;
-    try {
-      u = new URL(s);
-    } catch {
-      return null;
-    }
+    const u = parseUrlBounded(s);
+    if (!u) return null;
     if (u.protocol === "mailto:") return s;
     if (u.protocol !== "http:" && u.protocol !== "https:") return null;
     if (!u.hostname) return null;
     const path = `${u.pathname}${u.search}${u.hash}`;
     return sameOrigin(u, opts.origins) && isInternalDocPath(path) ? path : s;
   }
-  try {
-    const u = new URL(`https://${s}`);
-    // 省略协议时必须像一个域名，否则 "docs/abc" 会被当成主机名为 docs 的网址
-    return u.hostname.includes(".") || u.hostname === "localhost" ? s : null;
-  } catch {
-    return null;
-  }
+  const u = parseUrlBounded(`https://${s}`);
+  // 省略协议时必须像一个域名，否则 "docs/abc" 会被当成主机名为 docs 的网址
+  return u && (u.hostname.includes(".") || u.hostname === "localhost") ? s : null;
 }
 
 export function isUrlValue(value: unknown): value is string {

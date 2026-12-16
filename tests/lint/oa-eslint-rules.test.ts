@@ -403,3 +403,24 @@ test("oa/no-wall-clock-bound", () => {
     ],
   });
 });
+
+test("oa/bounded-url-parse", () => {
+  const errors = [{ messageId: "boundedUrlParse" }];
+  tsTester.run("bounded-url-parse", oaPlugin.rules["bounded-url-parse"] as Rule.RuleModule, {
+    valid: [
+      { code: "const u = new URL('wss://rt.example.com/');" },
+      { code: "const p = new URLSearchParams(location.search); const s = url.toString();" },
+      { code: "import { fileURLToPath } from 'url'; import * as nodeUrl from 'node:url';" },
+      { code: "const parsed = parseUrlBounded(input, base);" },
+    ],
+    invalid: [
+      { code: "const u = new window.URL(input);", errors },
+      { code: "const u = new self.URL(input);", errors },
+      { code: "const u = new URL(`https://${host}/`);", errors },
+      { code: "const u = new URL(input as string);", errors },
+      { code: "const ok = URL.canParse('https://example.com/');", errors },
+      { code: "const ok = globalThis.URL.canParse(input);", errors },
+      { code: "import { fileURLToPath, parse as parseUrl, format } from 'url';", errors: [...errors, ...errors] },
+    ],
+  });
+});

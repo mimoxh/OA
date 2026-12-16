@@ -2,18 +2,15 @@ import "server-only";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { allowedHostPatterns, isMetadataAddress, isPrivateAddress, validateOutboundUrl, type ResolveHost } from "@/lib/im/webhook-crypto";
+import { parseUrlBounded, urlHostnameBounded } from "@/lib/url/bounded";
 
 /**
  * 规范化 AI 服务根地址：去掉首尾空白、查询串、末尾的 `/` 与 `/v1`、`/v1beta`（用户常把 `http://host:8642/v1` 整段粘进来）。
  * 返回不带末尾斜杠的根地址，例如 `http://10.0.0.5:8642`。
  */
 export function normalizeAiBaseUrl(raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    throw new Error("服务地址格式不正确，例如 http://192.168.1.10:8642");
-  }
+  const url = parseUrlBounded(raw.trim());
+  if (!url) throw new Error("服务地址格式不正确，例如 http://192.168.1.10:8642");
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("服务地址仅支持 http 或 https");
   if (url.username || url.password) throw new Error("服务地址不能包含账号密码，请改用 API Key");
   let path = url.pathname.replace(/\/+$/, "");
@@ -38,12 +35,9 @@ export function isLinkLocalAddress(ip: string): boolean {
   const kind = isIP(ip);
   if (kind === 4) return ip.startsWith("169.254.");
   if (kind !== 6) return false;
-  let canonical: string;
-  try {
-    canonical = new URL(`http://[${ip.replace(/%.*$/, "")}]`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  } catch {
-    return true;
-  }
+  const hostname = urlHostnameBounded(`http://[${ip.replace(/%.*$/, "")}]`);
+  if (hostname === null) return true;
+  const canonical = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (/^fe[89ab][0-9a-f]?:/.test(canonical)) return true;
   // ::ffff:169.254.x.x 规范化后为 ::ffff:a9fe:xxxx
   return /^::(ffff:)?a9fe:/.test(canonical);
@@ -72,7 +66,7 @@ export function validateAiUrl(raw: string, opts: { allowPrivate: boolean }): str
   } catch (e) {
     throw rewrap(e);
   }
-  const host = new URL(base).hostname.replace(/^\[|\]$/g, "");
+  const host = (urlHostnameBounded(base) ?? "").replace(/^\[|\]$/g, "");
   const reason = isIP(host) ? blockedAlways(host) : null;
   if (reason) throw new Error(`服务地址不能指向${reason}（${host}），该限制不可放行`);
   return base;
@@ -87,7 +81,7 @@ const defaultResolve: ResolveHost = (host) => lookup(host, { all: true, verbatim
  */
 export async function assertAiUrlAllowed(raw: string, opts: { allowPrivate: boolean; resolve?: ResolveHost }): Promise<void> {
   validateAiUrl(raw, opts);
-  const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
+  const host = (urlHostnameBounded(raw) ?? "").replace(/^\[|\]$/g, "");
   if (isIP(host)) return;
   let addrs: { address: string }[];
   try {

@@ -9,6 +9,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { accessibleBotWhere, hasBotCapability, orcaBotAclSelect } from "./ownership";
 import { HIDDEN_VISIBLE_BOT_NAME } from "./visible-bot-shared";
+import { parseUrlBounded } from "@/lib/url/bounded";
 
 /** 无权查看的 Orca 虚拟负责人对外统一显示名 */
 export const HIDDEN_ORCA_BOT_NAME = HIDDEN_VISIBLE_BOT_NAME;
@@ -622,7 +623,7 @@ function urlSource(names: readonly string[]): string {
 const EXT_USERINFO_RE = /^https?:\/\/[^/?#@]*[!'()*,;][^/?#@]*@/i;
 function isProtectedUrl(candidate: string): boolean {
   if (!EXT_USERINFO_RE.test(candidate)) return true;
-  try { new URL(candidate); return true; } catch { return false; }
+  return parseUrlBounded(candidate) !== null;
 }
 
 function stripHiddenBotIds(text: string, hidden: readonly HiddenBotIdentity[]): string {

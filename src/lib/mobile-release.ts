@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { mobileUpdateStatus, versionNameOf, type MobileVersionInfo } from "./mobile-version";
+import { parseUrlBounded, urlHostnameBounded } from "@/lib/url/bounded";
 
 /**
  * Android 安装包的发布目录：release.json + APK 文件，由 `pnpm mobile:publish` 写入（scripts/mobile/publish-apk.mjs）。
@@ -58,19 +59,15 @@ export function readMobileRelease(dir = mobileReleaseDir()): ReadReleaseResult {
 
 /** 浏览器 / App 访问本服务用的源地址（经单端口网关或反代时取 X-Forwarded-*） */
 export function requestOrigin(headers: Headers, fallbackUrl: string): string {
-  const fallback = new URL(fallbackUrl);
-  const host = headers.get("x-forwarded-host")?.split(",")[0].trim() || headers.get("host") || fallback.host;
-  const proto = (headers.get("x-forwarded-proto") ?? fallback.protocol.replace(/:$/, "")).split(",")[0].trim();
+  const fallback = parseUrlBounded(fallbackUrl);
+  const host = headers.get("x-forwarded-host")?.split(",")[0].trim() || headers.get("host") || fallback?.host || "";
+  const proto = (headers.get("x-forwarded-proto") ?? fallback?.protocol.replace(/:$/, "") ?? "http").split(",")[0].trim();
   return `${proto === "https" ? "https" : "http"}://${host}`;
 }
 
 export function isLoopbackOrigin(origin: string): boolean {
-  try {
-    const h = new URL(origin).hostname;
-    return h === "localhost" || h === "::1" || h === "[::1]" || /^127\./.test(h);
-  } catch {
-    return false;
-  }
+  const h = urlHostnameBounded(origin);
+  return h !== null && (h === "localhost" || h === "::1" || h === "[::1]" || /^127\./.test(h));
 }
 
 export const DOWNLOAD_PAGE_PATH = "/download/android";
