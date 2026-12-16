@@ -65,13 +65,13 @@ describe("#01 前提（今天就成立）", () => {
 });
 
 describe("#01 共用模块的接口", () => {
-  it("导出 MAX_URL_HOST_CHARS = 1024、MAX_URL_CHARS = 8192", { todo: TODO }, async () => {
+  it("导出 MAX_URL_HOST_CHARS = 1024、MAX_URL_CHARS = 8192", async () => {
     const api = await loadBoundedUrl();
     assert.equal(api.MAX_URL_HOST_CHARS, 1024);
     assert.equal(api.MAX_URL_CHARS, 8192);
   });
 
-  it("普通地址的结果与 new URL 一致，无效地址返回 null", { todo: TODO }, async () => {
+  it("普通地址的结果与 new URL 一致，无效地址返回 null", async () => {
     const api = await loadBoundedUrl();
     for (const [input, base] of ORDINARY) {
       const expected = new URL(input, base);
@@ -90,7 +90,7 @@ describe("#01 主机部分的上限", () => {
   const atLimit = `${"例.".repeat(506)}examples.com`;
   const overLimit = `${"例.".repeat(506)}examplesx.com`;
 
-  it("主机部分恰好 1024 个 UTF-16 单元照常解析，1025 个返回 null", { todo: TODO }, async () => {
+  it("主机部分恰好 1024 个 UTF-16 单元照常解析，1025 个返回 null", async () => {
     const api = await loadBoundedUrl();
     assert.equal(atLimit.length, 1024);
     assert.equal(overLimit.length, 1025);
@@ -101,7 +101,7 @@ describe("#01 主机部分的上限", () => {
     assert.equal(api.urlHostnameBounded(`https://${overLimit}/x`), null);
   });
 
-  it("各种 WHATWG 写法遇到超长主机名都返回 null", { todo: TODO }, async () => {
+  it("各种 WHATWG 写法遇到超长主机名都返回 null", async () => {
     const api = await loadBoundedUrl();
     for (const [input, base] of LONG_FORMS) {
       assert.equal(api.parseUrlBounded(input, base), null, JSON.stringify([input.slice(0, 24), base?.slice(0, 24)]));
@@ -109,7 +109,7 @@ describe("#01 主机部分的上限", () => {
     }
   });
 
-  it("上面这些写法里，URL 解析器都拿不到超长主机名", { todo: TODO }, async () => {
+  it("上面这些写法里，URL 解析器都拿不到超长主机名", async () => {
     const api = await loadBoundedUrl();
     const inputs = await urlInputsDuring(() => {
       for (const [input, base] of LONG_FORMS) {
@@ -120,7 +120,7 @@ describe("#01 主机部分的上限", () => {
     assertParserNeverSawLongHost(inputs, "parseUrlBounded / urlHostnameBounded");
   });
 
-  it("超长主机名的输入，CPU 时间随长度线性增长", { todo: TODO }, async () => {
+  it("超长主机名的输入，CPU 时间随长度线性增长", async () => {
     const api = await loadBoundedUrl();
     await assertLinearTime("parseUrlBounded：https:// 超长主机名", (s) => api.parseUrlBounded(s), (n) => `https://${"例.".repeat(n)}com/`, 8000, 1000);
     await assertLinearTime("urlHostnameBounded：https:\\\\ 超长主机名", (s) => api.urlHostnameBounded(s), (n) => `https:\\\\${"例.".repeat(n)}com/`, 8000, 1000);
@@ -128,7 +128,7 @@ describe("#01 主机部分的上限", () => {
 });
 
 describe("#01 整个字符串的上限", () => {
-  it("超过 maxChars（默认 8192）返回 null；userinfo 很长但主机正常时照常解析", { todo: TODO }, async () => {
+  it("超过 maxChars（默认 8192）返回 null；userinfo 很长但主机正常时照常解析", async () => {
     const api = await loadBoundedUrl();
     assert.equal(api.parseUrlBounded(`https://example.com/${"a".repeat(8200)}`), null);
     assert.equal(api.parseUrlBounded("https://example.com/abc", undefined, { maxChars: 10 }), null);
@@ -137,7 +137,7 @@ describe("#01 整个字符串的上限", () => {
     assert.equal(api.urlHostnameBounded(`https://${"u".repeat(5000)}@example.com/`), "example.com");
   });
 
-  it("非特殊 scheme 的主机不做 IDNA，只看总长", { todo: TODO }, async () => {
+  it("非特殊 scheme 的主机不做 IDNA，只看总长", async () => {
     const api = await loadBoundedUrl();
     const opaque = api.parseUrlBounded(`ssh://${LONG_LABELS}x/y`);
     assert.ok(opaque, "非特殊 scheme 的长主机应照常解析");
