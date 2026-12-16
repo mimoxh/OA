@@ -94,9 +94,11 @@ pnpm dev           # web: http://localhost:3000，协同: ws://localhost:1234，
 
 ```powershell
 $env:NEXT_DIST_DIR=".next-crm"; $env:DATABASE_URL="file:./prisma/crm.db"; $env:SESSION_COOKIE_NAME="oa_session_crm"
-pnpm prisma db push --force-reset; pnpm db:seed
+pnpm db:push; pnpm db:seed
 pnpm next dev --port 3103
 ```
+
+Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开隔离实例，并把 `COLLAB_PUBLIC_URL` / `REALTIME_PUBLIC_URL` 设成同一主机。以 http 跑生产构建（`next start`）时另设 `SESSION_COOKIE_SECURE=false`，生产环境的会话 Cookie 默认带 `Secure`。用 Orca 浏览器模拟手机时用 `orca viewport --width 390 --height 844 --scale 1 --mobile`（`--scale 3` 点击会落错位置），每次 `goto` 之后重新设置。
 
 ## IM / 实时架构
 
@@ -107,7 +109,7 @@ pnpm next dev --port 3103
 - `server/realtime.ts`：`ws` 实时服务。`?token=` 连接（`rt` 作用域，`GET /api/realtime-token` 签发）；30s 心跳；typing 转发（校验会话成员，成员表缓存 60s）；presence 广播 + `presence.snapshot`；HTTP `POST /publish`、`GET /health`。配置 `REDIS_URL` 时通过 `rt:events`、`rt:presence`、`rt:instances` 与 `rt:online:<instanceId>` 实现跨实例事件、输入状态与在线状态同步。
 - `server/collab.ts`：Hocuspocus 协同服务。配置 `REDIS_URL` 时自动挂载 `@hocuspocus/extension-redis`（前缀 `oa-docs`），支持多实例 Yjs 文档同步与分布式写锁；`GET /health` 返回 `redis` 状态。
 - 令牌：`src/lib/auth/token.ts` 的 `signScopedToken/verifyScopedToken`，作用域 `collab`（文档协同）/ `rt`（实时通道）/ `rt-publish`（服务端投递）。带 scope 的令牌**不能**当会话 Cookie 用（`verifySessionToken` 会拒绝）。
-- IM 代码在 `src/lib/im/`：`service.ts`（会话/消息/附件/分享/编辑/表态/话题/已读回执写路径，seq 由 `lastSeq increment` 原子分配）、`queries.ts`（DTO、上下文定位 `?around=`、话题拉取、会话内搜索与已读明细查询）、`content.ts`（Tiptap 消息校验 + 链接/提及提取）、`cards.ts`（审批卡片与刷新）、`refs.ts`（按查看者权限解析业务引用，含日程 `event`）、`biz.ts`（项目/客户/商机/会议业务群绑定与日程同步，`directKey = "biz:<bizType>:<bizId>"`）、`desktop-notify.ts`（PWA Service Worker 注册与浏览器桌面通知）、`bots.ts`/`biz-meta.ts`/`types.ts`（客户端可引用的常量与类型）。该目录不得 import `server-only`（会被 tsx 脚本与 server/ 引用）。
+- IM 代码在 `src/lib/im/`：`service.ts`（会话/消息/附件/分享/编辑/表态/话题/已读回执写路径，seq 由 `lastSeq increment` 原子分配）、`queries.ts`（DTO、上下文定位 `?around=`、话题拉取、会话内搜索与已读明细查询）、`content.ts`（Tiptap 消息校验 + 链接/提及提取）、`cards.ts`（审批卡片与刷新）、`refs.ts`（按查看者权限解析业务引用，含日程 `event`）、`biz.ts`（项目/客户/商机/会议业务群绑定与日程同步，`directKey = "biz:<bizType>:<bizId>"`）、`desktop-notify.ts`（PWA Service Worker 注册与浏览器桌面通知）、`bots.ts`/`biz-meta.ts`/`types.ts`（客户端可引用的常量与类型）。
 - 深度沟通交互（P3）：
   - 表情回应（`MessageReaction`）与消息编辑（本人文本消息 24h 内可编辑，重解析 `@提及` 与业务链接并推送 `message.updated`）。
   - 话题回复（`Message.threadRootId` / `threadCount` / `threadLastAt`）：主消息流只展示顶级消息，右侧 `ThreadDrawer` 展示根消息与回复列表（`GET /api/im/conversations/[id]/threads/[rootId]`）。
@@ -186,25 +188,23 @@ pnpm next dev --port 3103
 ### 审计列表的 Bot 可见性（R1）
 
 - Bot 成员拉入 / 移出审计使用 `entityType="orca_project_bot_member"`、`entityId=botId`；`task_assignee` 与 Bot 更名留痕是内部实体，不进入设置 › 操作审计。
-- `loadAuditVisibilityWhere` 在计数、分页、关键字搜索与类型 / 动作聚合之前生效：查看者只能看到自己有权的 Bot 的 `orca_bot` / `orca_project_bot_member` 行、`bot_start_topic` 指令行以及对应挂载的 `toggle_project_im` 行；已删除 Bot 默认拒绝。
-- `loadAuditListForViewer` 是 next-free 查询服务。`redactAuditDetailsForViewer` 除了 Bot 名称，还会从所有详情中抹掉查看者无权访问 Bot 的裸 `botId` 与虚拟用户 id；操作人是隐藏 Bot 虚拟用户时显示通用占位（名称与 id 都换成占位）。
-- R2：私有 Bot 专属动作必须带可验证的授权 Bot 引用。升级前的旧格式 `member_bot_added / member_bot_removed` 行（`entityType="orca_project_bot"`、`entityId=projectId`）与 `orca_project_bot` 下除 `update_bots`、`denied`、本人有权挂载的 `toggle_project_im` 以外的动作，对任何人（含超管与 Bot 所有者）都不展示、不计总数、不进分面。操作人分面同样只列出在查看者可见审计行里出现过的人。Bot 删除后，`loadDeletedBotIdentities`（`src/lib/orca/bot-identity.ts`）从受管虚拟用户邮箱（`orca-bot-<botId>@orca.bot.invalid`）、更名留痕与 Bot 专属审计行恢复它的 id / 虚拟用户 id / 历史名称，按「任何人都无法再证明有权」处理：`loadHiddenBotIdentities`、裸 id 抹除、指派动态槽位与操作人占位照常生效，关键字搜索 0 命中。
-- R3：审计详情另有一条通用文本通道（`loadAuditRedactionContext` + `redactAuditDetailsForViewer`）：查看者无权的存活 Bot 与全部已删除 Bot（`loadDeletedBotIdentities` 恢复的当前名、虚拟用户显示名、更名前后的历史名与专属审计行里的名称）按 `redactBotIdentityText` 同一非 strict 规则，在除结构化指派动态外的每一行自由文本里换成占位；与查看者有权 Bot 当前名称相同的不替换，已写入的占位文字内部绝不二次替换。关键字搜索复用同一上下文与同一投影，候选覆盖「脱敏后才可能命中」的行（含隐藏 Bot id 的行；关键字与占位文字重叠时含隐藏 Bot 名称的行），因此拿历史名称搜 0 命中，拿展示出来的占位文字或抹除 id 后的相邻文字照样搜得到。
+- 整条过滤，不做逐字遮挡（`src/lib/audit-view.ts` 的 `loadAuditListForViewer`）：涉及查看者无权 Bot 或已删除 Bot 的行由 `loadHiddenAuditRowIds`（`src/lib/orca/bot-identity.ts`）整条剔除，在搜索、总数、分页与类型 / 动作 / 操作人分面里都不出现；其余行原样展示。
 
 ### 项目成员里的 Orca Bot
 
 - 存储：Bot 项目成员就是 `ProjectOrcaBot` 行，Bot 永远不会成为 `ProjectMember`（`createProject` / `addProjectMember` / 更换负责人都拒绝机器人账号）。因此成员列表、人数、项目群同步、文档空间成员等既有读取天然不含 Bot。
-- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，`/api/orca/projects/[projectId]/bot-members`）。要求操作人能管理该项目，并且拥有该 Bot 或被授权；拉入不要求项目已绑定仓库。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
+- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，`/api/orca/projects/[projectId]/bot-members`）。项目成员可以拉入自己能用（`use`）的 Bot，不要求项目已绑定仓库；移出限引入人、Bot 所有者或项目管理者。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
 - 可见性：项目成员页的「Orca Bot 成员」、项目列表与项目头部的头像和人数、任务详情的成员字典，只对能访问该 Bot 的查看者包含它；其他人看到的人数不变。存储的 `ProjectOrcaBot.isPrimary` 只是排序输入，任何查看者投影都按「可见挂载中排序第一」重算 viewer-scoped isPrimary，因此隐藏主责 Bot 是否存在不会改变可见 Bot 的主责标记。项目成员页徽标人数为人类成员数 + 当前查看者可见 Bot 成员数。`orca.project.bots` 事件只发给在项目内的所有者 / 被授权人与操作人。
 
 ### 指派 Orca Bot 后自动接手
 
-- 权限：改负责人仅项目管理者，改协作人仅任务负责人或项目管理者（Phase 1 规则）；把 Bot 设为负责人或新增为协作人还要求操作人拥有该 Bot 或被授权，并具备 `orca:dispatch`，Bot 已是该项目成员，项目已绑定 Orca 仓库。涉及 Bot 的任务写入会先取写锁并重新加载操作人。
+- 权限：改负责人仅项目管理者，改协作人仅任务负责人或项目管理者（Phase 1 规则）；把 Bot 设为负责人或新增为协作人还要求操作人拥有该 Bot 或被授权，并具备 `orca:dispatch`，Bot 已是该项目成员；项目可以没有绑定 Orca 仓库。涉及 Bot 的任务写入会先取写锁并重新加载操作人。
 - 触发：Bot「新成为」负责人或「新被加入」协作人（创建或更新时）算一次转移。负责人转移会记录当时最新 `task_assignee` 审计 id 为 `assignmentVersion`；派单在事务前与写锁内都复核负责人 / 协作人和该版本，提交前又被改派则抛 409 `takeover_stale`（更新路径映射为 `skipped/stale`，不写 run、指令或 skipped 审计）。任务更新提交后，`runTaskWriteWithOrcaTakeover`（`src/lib/orca/task-takeover.ts`）按负责人优先的顺序调用 `dispatchTaskToOrca`：`PLAN_FIRST` + `WORKER_DIRECT` + 立即开始，即先规划、出 `DecisionCard` 拍板、再实施。创建路径使用 `runTaskCreateWithOrcaTakeover`：任务、TaskOrcaRun 与首轮 `task.plan_requested` 在同一事务内提交；除无就绪主机 / stale / 已有活跃流程外，任何权限、绑定或未知错误都回滚整个创建（denied 审计经延期存储保留）。协作 Bot 接手不改任务负责人（`TaskOrcaRun.takeoverRole = "collaborator"`，重试时保持）。
 - 幂等：重复提交相同的负责人 / 协作人、修改其他字段都不是转移。任务已有未结束或已合并的流程（`QUEUED` … `MERGED`）时不重复派单，结果为 `already_active / run_active`。中止、失败或草稿状态下再次转移会开启新一轮；`retryOrcaRun` 照常可用。把 Bot 取消指派不会自动中止正在进行的流程。
 - 环境不满足时的行为：
-  - 项目未绑定仓库：指派本身被拒绝（403 `project_not_bound`，提示先在「代码与 Orca」绑定仓库）；创建即指派时整个创建随事务回滚。
-  - 没有就绪主机（主机离线、检出被移除、节点停用等）：指派照常成功，接手结果为 `skipped / no_ready_host`，提示主机恢复后在任务的 Orca 面板手动派发，并记一条 `takeover_skipped` 审计；创建路径同样保留已创建任务。`BOT_LED` 的首条交接指令投递到主责 Bot 所在实例：接手写锁内该实例离线（或墓碑 / 失管）时同样 `skipped / no_ready_host`（409 `lead_bot_host_offline` 映射），0 run、0 交接指令；手动派单仍按既有语义排队。
+  - 项目未绑定仓库：指派照常成功，Bot 不派 Worker、不提 PR，以任务评论交付方案与成果（`task.deliver_requested`，`src/lib/orca/unbound-delivery.ts`）。
+  - 主机离线：接手指令照常排队，节点上线后领取；长时间未领取时由 `notifyStaleOfflineCommands` 提醒。
+  - 没有可用主机（检出被移除、节点停用或失管；`BOT_LED` 看主责 Bot 所在实例）：指派照常成功，接手结果为 `skipped / no_ready_host`，记一条 `takeover_skipped` 审计；创建路径同样保留已创建任务。
   - 提交后、接手前被撤销授权：指派保留，接手结果为 `denied`，不产生运行与指令。
 - 三个创建对话框（项目任务、任务中心、消息转任务）不再创建后二次调用派单接口；同一次 server action 传客户端安全的 `orcaDispatch` 子集，由原子创建接管完成派单。前端统一用 `describeTakeoverOutcome` 根据 `dispatched / already_active / skipped / denied` 出提示，绝不静态声称「已创建并派单」。outcome 带实际首轮模式 `mode`（`PLAN_FIRST` 已排入规划队列、等待 Bridge 认领 / `DIRECT_DEVELOP` 已排队进入直接开发实施 / `BOT_LED` 交由主责 Bot 接手）与 `queued`，文案按模式、排队状态（主机离线时排队等上线）与上下文（`create`「任务已创建」/ `update`「任务已更新」，任务详情编辑指派走 update）生成。R3：outcome 另带 `targetBotName`——`dispatchTaskToOrca` 在写锁内复查操作人对实际交接目标（`BOT_LED` 为仓库策略的主责 Bot，可能不是表单所选的 Bot）的挂载与访问权后带回的最新名称（不可见为 `null`，显示中性占位）；`describeTakeoverOutcome` 以它为准，三个新建弹窗不再把表单所选 Bot 名传进文案。
 - 附件与内联图片不再在创建之后补传（否则首条指令可能先于附件被 Bridge 认领）：对话框提交前先把本地附件（`scope=ATTACHMENT`）与描述里仍引用的 blob: 内联图片（`scope=INLINE`）上传到 `POST /api/pms/tasks/staged-uploads`，得到只对上传人本人有效、1 小时内可用的暂存令牌（文件写入 `$ATTACHMENT_DIR/task-files/<uuid>`，元数据写入 `task-staging/<uuid>.json`，无新增表），任一上传失败即中止提交（0 任务、0 派单）。R3：前端逐件上传（`src/lib/pms/task-staged-upload-client.ts`，每个请求一个文件，单件 ≤ 50 MiB，请求体连同 multipart 封装始终低于 Next proxy 的 60 MiB 请求体缓冲上限，多份大附件不会合批被截断），任一件失败即用 `DELETE /api/pms/tasks/staged-uploads` 撤回本次已暂存的本人令牌；上传端与创建端按 scope 共用同一组限额（`STAGED_TASK_UPLOAD_LIMITS`：普通附件 20、内联图片 50）。随后 `createTask` / `createTaskFromMessage` 携带令牌（项目任务与任务中心另带云文档 / 聊天文件 id），`attachStagedTaskMedia`（`src/lib/pms/task-staged-media.ts`，两条创建入口唯一的令牌校验入口）在创建任务的同一事务里校验令牌归属、时效、用途、文件完好且未被消费，挂接为 `TaskAttachment`，把描述里的 blob: 占位改写为正式附件地址，之后同一事务才入队首轮接手指令；任一令牌无效（含他人令牌，同形 404）整个创建回滚。R3：调用方提交的全部令牌（全部附件令牌与全部内联图片令牌，不论 blob: 占位是否还在描述里）先逐个完整判定，结构层不校验令牌格式；格式不合法、伪造 / 不存在、属于他人、已被消费（无论元数据是否残留、是否已过期）一律完全同形的 404，且 404 优先；只有本人、未被消费、文件完好但已过期的令牌才是 410；描述里已删掉的有效内联图片只校验不落库。提交后删除已消费令牌的元数据，未消费的暂存文件过期后由后续暂存顺手清理。

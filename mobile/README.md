@@ -42,7 +42,7 @@ pnpm mobile:build:debug          # 等同于 cd mobile; pnpm exec cap sync andro
 
 ## 联调
 
-隔离 dev 实例（不要占用默认端口和数据库，参考根目录 `AGENTS.md`），然后让模拟器访问本机端口：
+隔离 dev 实例（不要占用默认端口和数据库，参考 `docs/DEVELOPMENT.md` 的「并行开发 / 测试隔离」），然后让模拟器访问本机端口：
 
 ```powershell
 adb reverse tcp:3310 tcp:3310; adb reverse tcp:1244 tcp:1244; adb reverse tcp:1245 tcp:1245
