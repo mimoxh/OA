@@ -6,6 +6,8 @@ import { hostToAscii, isInternalWebUrl, memberSafeWebUrl, redactInternalHosts, r
 
 /** 600 个非 ASCII 标签：1200 个 UTF-16 单元，超过 1024 的上限 */
 const LONG_LABELS = "例.".repeat(600);
+/** 与 remotes.ts 的上限相同；这里的输入路径都很短，送进解析器的整条 URL 也不该超过它 */
+const MAX_PARSED_HOST_UNITS = 1024;
 const redactBoth = (input: string) => [redactInternalHosts(input), redactKnownHosts(input, ["nas"])];
 
 describe("超长主机名不交给 URL 解析器（fail-closed）", () => {
@@ -40,5 +42,59 @@ describe("超长主机名不交给 URL 解析器（fail-closed）", () => {
     assert.deepEqual(redactBoth(`https://user@${LONG_LABELS}example.com:8443/x`), ["[内网地址]", "[内网地址]"]);
     assert.equal(isInternalWebUrl(url), true);
     assert.equal(memberSafeWebUrl(url), null);
+  });
+
+  it("URL 的主机部分按 WHATWG 规则找：特殊 scheme 后任意个 / 与 \\（或一个都没有）、首尾控制字符与空格、中间的 tab / 换行都不影响判定", () => {
+    const host = `${LONG_LABELS}example.com`;
+    for (const url of [
+      `https:\\\\${host}/x`,
+      `https:${host}/x`,
+      `https:\t//${host}/x`,
+      `https:///${host}/x`,
+      `http:/\\/${host}/x`,
+      `wss:${host}/x`,
+      `FTP:/${host}/x`,
+      ` \u0001https://${host}/x\n`,
+      `ht\ttps://${host}/x`,
+      `https://us\ner@${host}:8443/x`,
+    ]) {
+      assert.equal(isInternalWebUrl(url), true, JSON.stringify(url.slice(0, 12)));
+    }
+    assert.deepEqual(redactBoth(`https:///${host}/org/r`), ["[内网地址]", "[内网地址]"]);
+  });
+
+  it("文本脱敏与 URL 判定从不把超长主机名交给 URL 解析器", () => {
+    const host = `${LONG_LABELS}example.com`;
+    const hosts = [host, `${LONG_LABELS}lab.home.arpa`];
+    const urls = [
+      `https://${host}/x`,
+      `https:\\\\${host}/x`,
+      `https:${host}/x`,
+      `https:\t//${host}/x`,
+      `https:///${host}/x`,
+      ` \u0001https://${host}/x`,
+      `https://user@${host}:8443/x`,
+    ];
+    const RealURL = globalThis.URL;
+    const parsed: string[] = [];
+    globalThis.URL = class extends RealURL {
+      constructor(url: string | URL, base?: string | URL) {
+        parsed.push(String(url));
+        super(url, base);
+      }
+    };
+    try {
+      for (const input of [...hosts, ...urls]) {
+        redactBoth(input);
+        redactBoth(`见 ${input} 失败`);
+      }
+      for (const input of hosts) hostToAscii(input);
+      for (const input of urls) isInternalWebUrl(input);
+    } finally {
+      globalThis.URL = RealURL;
+    }
+    assert.ok(parsed.length > 0, "确实拦截到了 URL 解析");
+    const longest = Math.max(...parsed.map((url) => url.length));
+    assert.ok(longest < MAX_PARSED_HOST_UNITS, `URL 解析器收到了 ${longest} 个字符的输入`);
   });
 });
