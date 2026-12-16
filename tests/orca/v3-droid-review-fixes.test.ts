@@ -1574,7 +1574,7 @@ describe("M1 / M15 bridge command loop", () => {
       // 长指令卡在 gate 上：runCommandsOnce 若等它落定就永远不返回，由用例的 timeout 报出
       assert.equal(await runCommandsOnce({ configPath }, io), 0);
       assert.equal(runs, 1, "长指令已在后台启动");
-      assert.deepEqual(posts, [], "还没到续租间隔，也没有完成");
+      assert.equal(posts.length, 0, "还没到续租间隔，也没有完成");
       t.mock.timers.tick(keepAliveMs * 3);
       const keepAlives = posts.filter((p) => p.action === "progress" && typeof p.body.leaseMs === "number");
       assert.equal(keepAlives.length, 3, "每个间隔续租一次");
