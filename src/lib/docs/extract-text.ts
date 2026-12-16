@@ -3,6 +3,7 @@
  * 全部为纯 JS 方案：PDF 用 pdf.js（主线程 fake worker），Word 用 fflate + XML / OLE 复合文档解析，
  * 表格用 SheetJS，演示文稿解析 slide XML。提取失败、加密或没有文字层时只标记状态，绝不抛错阻塞上传。
  */
+import "server-only";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { strFromU8, unzipSync } from "fflate";

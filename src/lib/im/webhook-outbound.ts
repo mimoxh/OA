@@ -1,3 +1,4 @@
+import "server-only";
 import { randomUUID } from "node:crypto";
 import { db, type DbClient } from "@/lib/db";
 import { conversationUserIds } from "./queries";

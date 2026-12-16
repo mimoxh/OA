@@ -10,6 +10,7 @@
  *   只能以该 profile 已授权的发言助手身份发到白名单目标，不代表任何用户、读不到任何业务数据。
  * Hermes 的 MCP 请求头是静态配置（无法按会话传递用户身份），所以用户身份只能放在工具参数里。
  */
+import "server-only";
 import { randomBytes } from "node:crypto";
 import type { AiHermesProfile, AiMcpGrant, AiProvider } from "@/generated/prisma/client";
 import type { db, DbClient } from "@/lib/db";

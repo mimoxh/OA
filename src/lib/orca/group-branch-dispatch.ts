@@ -8,6 +8,7 @@
  *   OA 发出的用户消息不回写，回复路径已写过的回复按正文一一对应跳过；
  * - 「正在思考」气泡、回复事件与推送都只到群成员中能 view 该 Bot 的人。
  */
+import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DbClient } from "@/lib/db";
 import { conversationUserIds } from "@/lib/im/queries";

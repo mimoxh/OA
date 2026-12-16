@@ -1,3 +1,4 @@
+import "server-only";
 import { SignJWT, jwtVerify } from "jose";
 
 export const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || "oa_session";

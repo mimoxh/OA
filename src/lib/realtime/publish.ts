@@ -1,3 +1,4 @@
+import "server-only";
 import { signScopedToken } from "@/lib/auth/token";
 
 export type PublishItem = { userIds: string[]; event: Record<string, unknown> };

@@ -2,6 +2,7 @@
  * 云文档内容修订（纯函数，协同服务 /apply-content 与无协同状态的直接写库共用，不依赖数据库与 next/*）：
  * append 文末追加 / prepend 文首插入 / replace_section 按标题替换章节 / replace_all 整篇替换。
  */
+import "server-only";
 import { createHash } from "node:crypto";
 import { extractText, type JSONNode } from "./content";
 import { checkDoc, markdownToDoc } from "./markdown";

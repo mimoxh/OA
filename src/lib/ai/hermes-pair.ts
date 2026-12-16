@@ -9,6 +9,7 @@
  * - OA 侧已有 MCP 连接密钥（无论启用还是停用）的 profile 绝不覆写或轮换；缺失的才签发每 profile 一把的新密钥；
  * - 审计日志与弹窗摘要只含 profile 名称与脱敏末 4 位，绝不记录 API_SERVER_KEY、OA_MCP_KEY 或令牌明文。
  */
+import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AiProvider } from "@/generated/prisma/client";

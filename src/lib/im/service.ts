@@ -1,3 +1,4 @@
+import "server-only";
 import type { Conversation, ConversationMember, Message, User } from "@/generated/prisma/client";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";

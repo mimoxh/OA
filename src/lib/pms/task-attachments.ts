@@ -7,6 +7,7 @@
  * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
  * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
  */
+import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";

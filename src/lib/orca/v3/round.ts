@@ -1,4 +1,5 @@
 /** Orca 研发运行轮次的共享判定与匿名化键（不依赖 next/*，不引用 task-loop / bot-led，避免循环依赖）。 */
+import "server-only";
 import { createHash } from "node:crypto";
 import type { DbClient } from "@/lib/db";
 import { OrcaPluginError } from "@/lib/orca/guard";

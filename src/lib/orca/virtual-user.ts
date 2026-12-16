@@ -8,6 +8,7 @@
  * 4. 严禁将无项目独立任务（projectId == null）或未绑定 Orca 的项目任务指派给 Orca Bot，
  *    且所选 Bot 必须属于当前项目的 ProjectOrcaBot 挂载白名单。
  */
+import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";

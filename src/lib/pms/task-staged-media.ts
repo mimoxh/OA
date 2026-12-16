@@ -8,6 +8,7 @@
  * - 提交成功后删除已消费令牌的元数据；从未被消费的暂存文件过期后由后续暂存上传顺手清理。
  * 不依赖 next/*：API 路由、Server Action 与测试共用。
  */
+import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";

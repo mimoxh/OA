@@ -1,3 +1,4 @@
+import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser, type CurrentUser } from "@/lib/auth/dal";
 import { CapabilityApiError, SETTINGS_AI_URL } from "./capability-service";

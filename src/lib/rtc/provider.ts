@@ -1,3 +1,4 @@
+import "server-only";
 import { SignJWT } from "jose";
 import type { IceServerConfig, RtcJoinConfig, RtcProviderKind } from "@/lib/im/types";
 

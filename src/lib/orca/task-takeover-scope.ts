@@ -3,6 +3,7 @@
  * 仅承载转移记录机制本身，不引入 task-loop / pms service，
  * 使 pms/service.ts 可以记录转移而不把派单实现拉入自己的依赖图。
  */
+import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export type TaskBotTransition = { taskId: string; botId: string; virtualUserId: string; role: "assignee" | "collaborator"; assignmentVersion: string | null };

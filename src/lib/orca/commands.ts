@@ -7,6 +7,7 @@
  * 3. 可选加密唤醒 Webhook（AES-256-GCM 存储、发送前 assertResolvedPublic 防 SSRF、异步轻量 POST、失败绝不阻塞入队）；
  * 4. 增量会话轮次上行入库前二次纵深防御 redactSecrets 脱敏。
  */
+import "server-only";
 import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";

@@ -1,3 +1,4 @@
+import "server-only";
 import type { PublishItem } from "@/lib/realtime/publish";
 import type { PushDriver, PushItem } from "../types";
 import { getuiDriver } from "./getui";

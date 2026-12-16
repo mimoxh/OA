@@ -15,6 +15,7 @@
  * - 任务富上下文拉取（/api/orca/bridge/tasks/[taskId]/context）：
  *   关联云文档正文必须以触发人/报告人真实权限调用 getDocAccess 校验 canRead，无权绝不导出标题或正文。
  */
+import "server-only";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";

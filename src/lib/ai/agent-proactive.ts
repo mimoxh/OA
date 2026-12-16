@@ -10,6 +10,7 @@
  *   拒绝时写审计（只记录助手名、任务名与目标类型，不记录密钥与提示词）；
  * - 消息直接追加到 IM（appendMessage），不经过用户发消息的入口，因此不会触发 AI 自动回复或 Webhook 出站。
  */
+import "server-only";
 import { z } from "zod";
 import { Prisma, type AiAgent, type AiAgentProactiveTarget, type AiAgentProactiveTask, type AiHermesProfile, type AiProvider } from "@/generated/prisma/client";
 import type { db as Db, DbClient } from "@/lib/db";

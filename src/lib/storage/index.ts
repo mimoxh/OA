@@ -1,3 +1,4 @@
+import "server-only";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { LocalStorageDriver } from "./local";

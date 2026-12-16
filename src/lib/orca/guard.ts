@@ -1,6 +1,7 @@
 /**
  * Orca 插件开关守卫与细粒度 RBAC 权限校验（不依赖 next/*，API / RSC / Server Actions / 测试共用）。
  */
+import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DbClient } from "@/lib/db";
 import { getDisabledApps } from "@/lib/apps-store";

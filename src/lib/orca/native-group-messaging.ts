@@ -9,6 +9,7 @@
  * - 群聊只有所有者一个真人成员：实时事件与推送经 appendMessage 的 Orca 成员过滤只到所有者；
  *   所有判定都以 ownership.canAccessOrcaNativeGroup 为准，非所有者在 IM 入口（requireMember）即被拒绝，这里再兜底一次。
  */
+import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DbClient } from "@/lib/db";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";

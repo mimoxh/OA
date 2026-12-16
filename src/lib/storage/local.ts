@@ -1,3 +1,4 @@
+import "server-only";
 import { mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { StorageDriver, StorageObject } from "./types";

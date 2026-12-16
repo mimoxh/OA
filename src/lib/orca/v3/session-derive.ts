@@ -1,3 +1,4 @@
+import "server-only";
 import { createHash } from "node:crypto";
 /** Orca v3 会话展示标题、群会话 key 与分支推导（纯函数）。 */
 

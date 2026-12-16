@@ -1,4 +1,5 @@
 /** Orca v3 会话尾部窗口内容指纹对齐（纯函数）。 */
+import "server-only";
 import { createHash } from "node:crypto";
 
 export type TailAlignResult = {

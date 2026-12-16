@@ -1,3 +1,4 @@
+import "server-only";
 import { randomBytes } from "node:crypto";
 import { db, type DbClient } from "@/lib/db";
 import { queueEvent } from "@/lib/realtime/buffer";

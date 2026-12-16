@@ -1,3 +1,4 @@
+import "server-only";
 import os from "node:os";
 import { db } from "@/lib/db";
 import type { OrcaCatalog } from "./orca-catalog-shared";

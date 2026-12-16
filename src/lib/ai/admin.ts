@@ -10,6 +10,7 @@
  * 模型由 profile 决定（不能像 OpenAI 兼容服务那样在 OA 里切换模型或设置系统提示词 / 温度）；
  * 但每个 Hermes 助手可以有自己的人设提示词（personaPrompt），每轮请求作为 system 消息注入。
  */
+import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AiAgent, AiHermesProfile, AiProvider } from "@/generated/prisma/client";

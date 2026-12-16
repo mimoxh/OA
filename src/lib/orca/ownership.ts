@@ -3,6 +3,7 @@
  * 桥节点及其下一切资产仅对接入人（OrcaBridgeNode.createdById）可见；
  * orca:admin / 超管不再有他人资产可见性，唯一例外是 Bot 授权（OrcaBotGrant，开放该 Bot 的会话/事项写）与既有项目共享成员投影。
  */
+import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";

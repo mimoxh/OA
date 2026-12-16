@@ -1,6 +1,7 @@
 /**
  * Orca Bridge 节点配对、凭据生命周期与增量幂等同步核心逻辑（不依赖 next/*，供 API / Actions / 测试共用）。
  */
+import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";

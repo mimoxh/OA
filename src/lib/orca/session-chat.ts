@@ -8,6 +8,7 @@
  * 3. 项目关联群 @OrcaBot 对话：仅当 plugin:orca 开启且管理员对该项目 Bot 显式开启 allowProjectIm = true 时生效，
  *    按 conversationId + threadRootId + orcaBotId 1:1 映射独立 Orca 会话（绝不污染 Bot Home 主会话）。
  */
+import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";

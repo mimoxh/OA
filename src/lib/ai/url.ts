@@ -1,3 +1,4 @@
+import "server-only";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { allowedHostPatterns, isMetadataAddress, isPrivateAddress, validateOutboundUrl, type ResolveHost } from "@/lib/im/webhook-crypto";

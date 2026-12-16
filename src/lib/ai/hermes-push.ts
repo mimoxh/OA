@@ -9,6 +9,7 @@
  * - 消息直接追加到 IM（不经过用户发消息的入口），不会触发 AI 自动回复或 Webhook 出站，避免回环。
  * 这里不接触任何密钥明文，审计也只记录 profile 名与目标类型。
  */
+import "server-only";
 import { z } from "zod";
 import { Prisma, type AiAgent, type AiHermesPushTarget } from "@/generated/prisma/client";
 import type { db as Db, DbClient } from "@/lib/db";

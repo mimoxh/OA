@@ -1,3 +1,4 @@
+import "server-only";
 import { format } from "date-fns";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";

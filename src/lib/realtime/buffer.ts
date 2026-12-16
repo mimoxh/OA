@@ -1,3 +1,4 @@
+import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { deliverPush, planPush } from "@/lib/push/drivers";
 import type { PushItem } from "@/lib/push/types";
