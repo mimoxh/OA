@@ -7,9 +7,9 @@ import { Worker } from "node:worker_threads";
 
 /** 比值上限 = 长度比 × SLACK。长度比 8 时线性约 8、上限 24、平方级约 64。 */
 const SLACK = 3;
-const ROUNDS = 7;
-/** 单次采样至少累积这么多 CPU 微秒，太短的调用重复多次再平均，避开计时粒度。 */
-const MIN_SAMPLE_MICROS = 2_000;
+const ROUNDS = 5;
+/** 单次采样至少累积这么多 CPU 微秒：Linux 上线程 CPU 时间按约 1ms 的调度节拍跳变，30 个节拍以上读数误差才在几个百分点内。 */
+const MIN_SAMPLE_MICROS = 30_000;
 /** 只兜住跑不完的回溯：正常一次断言最多几秒 CPU 时间，慢机器上放大 10 倍也低于它；跑得完的平方级由比值上限抓住。 */
 const WATCHDOG_MS = 60_000;
 
@@ -24,6 +24,13 @@ function sample(run: () => unknown, reps: number): number {
   const start = cpuMicros();
   for (let i = 0; i < reps; i++) run();
   return (cpuMicros() - start) / reps;
+}
+
+/** 每次采样的调用次数：从 1 起翻倍，直到一次采样的 CPU 时间够 MIN_SAMPLE_MICROS（读数为 0 的短调用会一直翻倍，不会被当成 0 耗时）。 */
+function repsFor(run: () => unknown): number {
+  let reps = 1;
+  while (sample(run, reps) * reps < MIN_SAMPLE_MICROS) reps *= 2;
+  return reps;
 }
 
 /** 让同步代码卡死时也能失败：另一个线程到点后写 stderr 并结束整个测试进程（主线程的定时器此时不会触发）。 */
@@ -54,22 +61,25 @@ export async function assertLinearTime(
   const largeInput = input(n);
   const watchdog = await armWatchdog(what);
   try {
-    const timeOnce = (s: string) => sample(() => run(s), 1);
-    const reps = (s: string) => Math.max(1, Math.ceil(MIN_SAMPLE_MICROS / Math.max(1, timeOnce(s))));
-    const smallReps = reps(smallInput);
-    const largeReps = reps(largeInput);
-    let smallBest = Infinity;
-    let largeBest = Infinity;
+    const runSmall = () => run(smallInput);
+    const runLarge = () => run(largeInput);
+    const smallReps = repsFor(runSmall);
+    const largeReps = repsFor(runLarge);
+    const smallRuns: number[] = [];
+    const largeRuns: number[] = [];
     for (let round = 0; round < ROUNDS; round++) {
-      smallBest = Math.min(smallBest, sample(() => run(smallInput), smallReps));
-      largeBest = Math.min(largeBest, sample(() => run(largeInput), largeReps));
+      smallRuns.push(sample(runSmall, smallReps));
+      largeRuns.push(sample(runLarge, largeReps));
     }
+    const smallBest = Math.min(...smallRuns);
+    const largeBest = Math.min(...largeRuns);
     const lengthRatio = largeInput.length / smallInput.length;
-    const timeRatio = largeBest / Math.max(1, smallBest);
+    const timeRatio = largeBest / smallBest;
     const limit = lengthRatio * SLACK;
+    const readings = (runs: number[], reps: number) => `${runs.map((us) => Math.round(us)).join("/")}µs ×${reps} 次`;
     assert.ok(
       timeRatio <= limit,
-      `${what}：输入长度 ×${lengthRatio.toFixed(1)}，CPU 时间 ×${timeRatio.toFixed(1)}（${Math.round(smallBest)}µs → ${Math.round(largeBest)}µs），超过线性上限 ×${limit.toFixed(1)}`,
+      `${what}：输入长度 ×${lengthRatio.toFixed(1)}，CPU 时间 ×${timeRatio.toFixed(1)}，超过线性上限 ×${limit.toFixed(1)}（每轮每次调用：小 ${readings(smallRuns, smallReps)}，大 ${readings(largeRuns, largeReps)}）`,
     );
   } finally {
     await watchdog.terminate();
