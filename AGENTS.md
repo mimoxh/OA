@@ -10,10 +10,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Working in this repository
 
-- On Windows run node, pnpm and prisma from PowerShell 7 (`pwsh`), not WSL: `better-sqlite3` is a native module. On macOS any shell works.
-- `pnpm check` is what CI runs: lint, typecheck and the full test suite, about 35 minutes on Windows.
-- Resetting a database (`pnpm db:reset`, `--force-reset`) is the user's to run. Change the schema additively with `pnpm db:push`, then generate the SQL with `pnpm desktop:migration` and rename the file it creates.
-- Architecture rules are lint rules (`oa/*`), and their messages name what to use instead. An exemption needs a person's approval: ask for it, and write that person's name.
+- On Windows run node, pnpm and prisma from PowerShell 7 (`pwsh`), not WSL: `better-sqlite3` is a native module.
+- The full `pnpm check` takes about 35 minutes on Windows.
+- Change the schema additively (`pnpm db:push`): desktop installs upgrade users' existing databases with the SQL in `desktop/migrations`.
+- A lint exemption needs a person's approval: ask before you add one.
 - To run the app, reproduce a UI bug or take screenshots, use the `verify-oa` skill (`.agents/skills/verify-oa/SKILL.md`). It starts its own instance; leave running ones alone.
 
 Read before you start on:
