@@ -1,3 +1,4 @@
+import "server-only";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,7 +20,7 @@ import { agentField, effortField, modelField } from "./webhook-run-config";
  * 发现同机 Orca 的基座与模型目录（只读）：
  *   - 基座：`orca agent installed --json`（Orca 检测到且未在设置中关闭的基座、默认基座）；
  *   - 模型 / Effort：Orca 本地模型目录 agent-model-catalog.db（SQLite，WAL 模式，Orca 运行时持续写入）。
- * 任何一步失败都降级为静态预设，不抛错。不引入 server-only：单元测试直接导入本模块。
+ * 任何一步失败都降级为静态预设，不抛错。
  */
 
 // ---------- 路径 ----------

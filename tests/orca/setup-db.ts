@@ -1,6 +1,6 @@
 // 必须作为测试文件的第一个 import：在 @/lib/db 初始化前指向隔离的测试库
 import path from "node:path";
-import { provisionTestDb, stubServerOnly } from "../testdb";
+import { provisionTestDb } from "../testdb";
 
 const root = path.resolve(__dirname, "../..");
 
@@ -9,5 +9,3 @@ delete process.env.REDIS_URL;
 
 
 provisionTestDb(root, "orca-test");
-
-stubServerOnly();

@@ -17,6 +17,7 @@ import {
   type CellInput,
   type RowInput,
 } from "@/lib/docs/database/typed-input";
+import { getDatabasePayload } from "@/lib/docs/database/server";
 import { flatFilters, PROPERTY_TYPE_LABEL, VIEW_TYPE_LABEL, type DatabaseView, type PersonOption, type PropertyDefinition, type ViewFilterEntry } from "@/lib/docs/database/types";
 import { PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { defineReadAction, defineWriteAction, type ActionContext, type DiffRow } from "../types";
@@ -174,7 +175,6 @@ const queryRows = defineReadAction({
   async run(ctx, input) {
     requireAccess(ctx, "docs:view", "docs", "云文档");
     const hit = await findDatabase(ctx, input.databaseId);
-    const { getDatabasePayload } = await import("@/lib/docs/database/server");
     const payload = await asDenied(() => getDatabasePayload(ctx.user, hit.id));
     const cellCtx = { members: payload.members, meId: ctx.user.id };
     const conds = (input.filters ?? []).map((f, i) => cells(() => coerceFilter(payload.properties, f, cellCtx), `第 ${i + 1} 个条件：`));

@@ -26,6 +26,7 @@ import { checkDoc, markdownToDoc } from "@/lib/docs/markdown";
 import { createPage, DocServiceError } from "@/lib/docs/service";
 import { hasPermission } from "@/lib/permissions";
 import { canManageProject, canViewProject } from "@/lib/pms/access";
+import { createProjectSpace } from "@/lib/pms/space";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
 import { audit, notify } from "@/lib/services/notify";
@@ -1253,7 +1254,6 @@ export async function syncRepoToNewProject(
     });
 
     if (v.createDoc) {
-      const { createProjectSpace } = await import("@/lib/pms/space");
       await createProjectSpace(tx as Tx, project, { actorId: user.id, createOverview: true });
     }
 

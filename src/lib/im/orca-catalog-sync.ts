@@ -1,3 +1,4 @@
+import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { DbClient } from "@/lib/db";
@@ -22,7 +23,7 @@ import { decryptSecret, encryptSecret, hashInboundToken, parseBearer, verifyInbo
  * Orca 目录同步（方案 A）：运行 Orca 的电脑执行 scripts/orca/sync-catalog.mjs，把基座 / 模型 / Effort 目录
  * POST 到 /api/im/webhooks/orca-catalog/sync，OA 持久化为快照（每台主机一行）；管理员手动维护的自定义模型
  * 单独存表，读取时再合并，因此 Push 同步永远不会覆盖它们。
- * 不引入 server-only / @/lib/db：数据库函数只接受调用方传入的 client，单元测试直接导入本模块。
+ * 不引入 @/lib/db：数据库函数只接受调用方传入的 client。
  */
 
 // ---------- 快照 JSON Schema ----------

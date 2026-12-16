@@ -2,7 +2,7 @@
  * 交付物的混合检索（关键词 + 语义向量 + 可选 Rerank 精排）与 AI 分段读取。
  * 零越权铁律：先用 filterVisibleRows 按当前用户过滤候选，之后才加载正文、构造摘录、
  * 把片段发给嵌入 / 重排序模型；解析不到行源的表一律视为不可见。
- * 通用打分流程在 @/lib/ai/semantic-core（与云文档检索共用）；本模块不进 server-only 依赖链。
+ * 通用打分流程在 @/lib/ai/semantic-core（与云文档检索共用）。
  */
 import type { DbClient } from "@/lib/db";
 import type { TableKind } from "@/lib/base/core/types";

@@ -205,9 +205,7 @@ describe("RailWebSection：无添加按钮、无固定书签、零打开时完�
   });
 
   it("内置浏览器顶部工具栏不含固定书签图钉按钮，保留关闭与外部打开能力", async () => {
-    // ShareWebDialog 间接依赖 Server Action → server-only 与 Next AppRouterContext
-    const serverOnly = require.resolve("server-only");
-    require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as NodeJS.Module;
+    // ShareWebDialog 间接依赖 Next AppRouterContext
     const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
     const { BrowserWorkspaceLayer } = await import("@/components/browser/browser-workspace");
 

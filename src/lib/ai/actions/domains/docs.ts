@@ -6,6 +6,7 @@
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { listSpaceMembers, spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
+import { broadcastToDoc } from "@/lib/docs/collab-client";
 import { extractText, parseContent, type JSONNode } from "@/lib/docs/content";
 import { checkDoc, markdownToDoc } from "@/lib/docs/markdown";
 import { DOC_PATCH_MODE_LABELS, DOC_PATCH_MODES, listHeadings, markdownToNodes, type DocPatchMode } from "@/lib/docs/patch";
@@ -380,7 +381,7 @@ const patchContent = defineWriteAction({
 
 /** 协同编辑中的客户端：文档被移入回收站 / 恢复后刷新（尽力而为） */
 async function broadcastTrashed(userId: string, documentId: string) {
-  await (await import("@/lib/docs/collab-client")).broadcastToDoc(userId, documentId, { type: "trashed" });
+  await broadcastToDoc(userId, documentId, { type: "trashed" });
 }
 
 const docSelect = { id: true, title: true, kind: true, parentId: true, spaceId: true, space: { select: { id: true, name: true, ownerId: true } } } as const;

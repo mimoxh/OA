@@ -36,9 +36,3 @@ export function provisionTestDb(root: string, base: string): string {
   });
   return file;
 }
-
-/** server-only 只能在 React Server 环境中导入，测试进程里用空模块替代。 */
-export function stubServerOnly(): void {
-  const serverOnly = require.resolve("server-only");
-  require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as NodeJS.Module;
-}

@@ -185,15 +185,6 @@ await esbuild.build({
   legalComments: "none",
   logLevel: "warning",
   banner: { js: 'import { createRequire as __oaCreateRequire } from "node:module"; const require = __oaCreateRequire(import.meta.url);' },
-  plugins: [
-    {
-      name: "server-only-stub",
-      setup(build) {
-        build.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "oa-stub" }));
-        build.onLoad({ filter: /.*/, namespace: "oa-stub" }, () => ({ contents: "", loader: "js" }));
-      },
-    },
-  ],
 });
 
 step("复制 SQLite 迁移文件");

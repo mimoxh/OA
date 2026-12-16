@@ -1,6 +1,6 @@
 /**
  * 通讯录「Orca Bot」分组数据加载（v5 Module 4）。
- * 纯数据层（无 server-only），页面与测试共用。
+ * 纯数据层，页面与测试共用。
  * 插件关闭或用户无可访问 bot 时零查询早退 —— 对通讯录完全零侵入。
  */
 import type { DbClient } from "@/lib/db";

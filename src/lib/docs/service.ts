@@ -5,6 +5,7 @@
 import type { Comment, Document } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { getDocAccess, getSpaceAccess, isDocsAdmin, type DocUser } from "@/lib/docs/access";
+import { callCollab } from "@/lib/docs/collab-client";
 import { CollabUnavailableError } from "@/lib/docs/collab-errors";
 import { extractText, parseContent, type JSONNode } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
@@ -12,9 +13,6 @@ import { applyDocPatch, docTextHash, type DocPatch } from "@/lib/docs/patch";
 import { collectDescendantIds, isDescendant } from "@/lib/docs/tree";
 import { EMPTY_WHITEBOARD, WHITEBOARD_ICON } from "@/lib/docs/whiteboard/content";
 import { notify } from "@/lib/services/notify";
-
-/** 协同服务客户端（server-only，签发协同令牌）按需加载 */
-const callCollab: typeof import("@/lib/docs/collab-client").callCollab = async (...args) => (await import("@/lib/docs/collab-client")).callCollab(...args);
 
 export const NEW_DOC_CONTENT = JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] });
 

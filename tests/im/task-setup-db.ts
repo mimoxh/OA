@@ -10,10 +10,6 @@ process.env.DATABASE_URL = `file:./${file}`;
 process.env.AUTH_SECRET = "test-secret-for-im-task-tests-0123456789abcdef";
 delete process.env.REDIS_URL;
 
-// server-only 只能在 React Server 环境中导入，测试进程里用空模块替代
-const serverOnly = require.resolve("server-only");
-require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as NodeJS.Module;
-
 for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(path.join(root, file + suffix), { force: true });
 execSync("pnpm exec prisma db push", { cwd: root, env: process.env, stdio: "pipe" });
 

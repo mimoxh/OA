@@ -3,9 +3,9 @@
  * 原文件存放在 ATTACHMENT_DIR/base-files/<版本 id>，版本行不可变；撤回用负版本号墓碑释放版本序号，
  * 重新提交时可再次得到同一个中文版本号，且唯一索引 (tableKind, tableRef, rowId, fieldId, version) 不会冲突。
  * 权限规则：表 / 行不可见一律按「不存在」处理（404），可见但不可编辑为 403；不存在与无权返回同一结果，避免探测。
- * 本模块会被 AI 动作链引用（部分测试没有 server-only 桩），因此不能 import "server-only" 或依赖它的模块；
  * 全文提取（依赖 pdfjs / xlsx）只在提交时动态 import。
  */
+import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";

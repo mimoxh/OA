@@ -1,4 +1,4 @@
-// MessageContent 依赖 IM store → Server Action → server-only，先用测试库环境替代
+// MessageContent 依赖 IM store → Server Action → 数据库，先指向测试库
 import "./setup-db";
 import assert from "node:assert/strict";
 import fs from "node:fs";

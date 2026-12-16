@@ -1,6 +1,7 @@
 /**
- * 极轻量服务端网页元数据与防嵌策略探针（不引入 server-only，便于单元测试直接导入）。
+ * 极轻量服务端网页元数据与防嵌策略探针。
  */
+import "server-only";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { allowedHostPatterns, isAllowedHost, type ResolveHost } from "@/lib/im/webhook-crypto";

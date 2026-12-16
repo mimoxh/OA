@@ -2,8 +2,9 @@
  * 混合语义检索的通用核心：分块、内容指纹、惰性补建向量索引、余弦相似度打分与可选的 Rerank 精排。
  * 云文档（AiDocEmbedding）与多维表格交付物（BaseDeliverableEmbedding）各自提供候选条目与向量存取，打分流程共用这里的实现。
  * 零越权由调用方保证：传进来的候选条目必须已经按当前用户的可见范围过滤，这里只读取这些条目的向量、
- * 只把这些条目的片段发给嵌入 / 重排序模型。不依赖 next/* 与 server-only。
+ * 只把这些条目的片段发给嵌入 / 重排序模型。不依赖 next/*。
  */
+import "server-only";
 import { createHash } from "node:crypto";
 import type { DbClient } from "@/lib/db";
 import { bytesToVector, cosineSimilarity, createEmbeddings, vectorToBytes } from "./embeddings";

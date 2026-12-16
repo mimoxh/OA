@@ -1,6 +1,4 @@
 import "./setup-db";
-const serverOnly = require.resolve("server-only");
-require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as NodeJS.Module;
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { db } from "@/lib/db";

@@ -132,16 +132,6 @@ await esbuild.build({
   legalComments: "none",
   logLevel: "warning",
   banner: { js: 'import { createRequire as __oaCreateRequire } from "node:module"; const require = __oaCreateRequire(import.meta.url);' },
-  plugins: [
-    {
-      // server-only 在非 React Server 环境下导入会直接抛错，这里替换为空模块
-      name: "server-only-stub",
-      setup(build) {
-        build.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "oa-stub" }));
-        build.onLoad({ filter: /.*/, namespace: "oa-stub" }, () => ({ contents: "", loader: "js" }));
-      },
-    },
-  ],
 });
 
 step("复制迁移文件与 Node 运行时");

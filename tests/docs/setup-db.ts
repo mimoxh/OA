@@ -2,7 +2,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { provisionTestDb, stubServerOnly } from "../testdb";
+import { provisionTestDb } from "../testdb";
 
 const root = path.resolve(__dirname, "../..");
 
@@ -11,5 +11,3 @@ process.env.ATTACHMENT_DIR = mkdtempSync(path.join(tmpdir(), "oa-docs-upload-tes
 delete process.env.REDIS_URL;
 
 provisionTestDb(root, "docs-upload-test");
-
-stubServerOnly();

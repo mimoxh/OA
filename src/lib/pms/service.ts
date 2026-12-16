@@ -11,6 +11,7 @@ import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { assertEditTasks, assertManageProject, canAssignTaskAssignee, canEditProjectTasks, PmsForbiddenError } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
+import { createProjectSpace } from "@/lib/pms/space";
 import { nextTaskNo } from "@/lib/pms/task-no";
 import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-access";
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
@@ -643,7 +644,7 @@ export async function createProject(client: DbClient, user: ServiceActor, input:
       members: { create: [{ userId: data.ownerId, role: "owner" }, ...memberIds.map((userId) => ({ userId, role: "member" }))] },
     },
   });
-  if (input.createDoc) await (await import("@/lib/pms/space")).createProjectSpace(client as Tx, p, { actorId: user.id, createOverview: true });
+  if (input.createDoc) await createProjectSpace(client as Tx, p, { actorId: user.id, createOverview: true });
   await audit(client, { entityType: "project", entityId: p.id, action: "created", detail: p.name, userId: user.id });
   await notify(client, { userIds: [data.ownerId, ...memberIds], actorId: user.id, type: "task", title: `${user.name} 邀请你加入项目「${p.name}」`, link: `/pms/projects/${p.id}` });
   return p;

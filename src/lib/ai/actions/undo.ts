@@ -5,6 +5,7 @@
  */
 import type { CustomerStatus } from "@/generated/prisma/client";
 import * as crm from "@/lib/crm/service";
+import { broadcastToDoc } from "@/lib/docs/collab-client";
 import * as dbRows from "@/lib/docs/database/rows";
 import * as docs from "@/lib/docs/service";
 import { setConversationPrefs } from "@/lib/im/service";
@@ -21,7 +22,7 @@ export function isExternalUndo(spec: UndoSpec): boolean {
   return spec.type === "doc_version" || spec.type === "doc_trash" || spec.type === "doc_untrash";
 }
 
-const broadcastTrashed = async (userId: string, documentId: string) => (await import("@/lib/docs/collab-client")).broadcastToDoc(userId, documentId, { type: "trashed" });
+const broadcastTrashed = (userId: string, documentId: string) => broadcastToDoc(userId, documentId, { type: "trashed" });
 
 /** 执行撤销，返回给用户看的结果说明 */
 export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<string> {

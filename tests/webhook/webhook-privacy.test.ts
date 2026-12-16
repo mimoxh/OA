@@ -1,7 +1,4 @@
 import "./setup-db";
-// server-only 只能在 React Server 环境中导入，测试进程里用空模块替代（供 getMemberOptions 使用）
-const serverOnly = require.resolve("server-only");
-require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as NodeJS.Module;
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createServer, type Server } from "node:http";
