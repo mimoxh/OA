@@ -94,8 +94,8 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
       const rel = path.relative(ROOT, file);
-      assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:/, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter`);
-      assert.doesNotMatch(text, /\bfont-serif\b/, `${rel} 不得使用衬线 font-serif`);
+      assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
+      assert.doesNotMatch(text, /\bfont-serif\b|\b(?:Georgia|Times New Roman|Songti|SimSun|Noto Serif|Playfair)\b/i, `${rel} 不得使用衬线字体，用 --font-sans`);
       assert.doesNotMatch(text, /next\/font\/google/, `${rel} 不得引入外部 next/font/google`);
       assert.doesNotMatch(text, /@astryxdesign/, `${rel} 严禁引入 @astryxdesign/*`);
     }
