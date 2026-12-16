@@ -1,3 +1,6 @@
+import path from "node:path";
+import { isSharedFile, parseModule, resolveLocal, serverImportReason, serverPath } from "./module-graph.mjs";
+
 const EXEMPTION_MESSAGE =
   'Exemptions for oa/* and no-restricted-* rules need "-- <reason>; expires YYYY-MM-DD; approved-by: <human>" (see AGENTS.md "Rule table").';
 
@@ -516,14 +519,104 @@ const orcaLiveRowsRule = {
   },
 };
 
+const parsedSources = new WeakMap();
+
+function parsedSource(context) {
+  const { sourceCode } = context;
+  if (!parsedSources.has(sourceCode)) parsedSources.set(sourceCode, parseModule(sourceCode.text, context.filename));
+  return parsedSources.get(sourceCode);
+}
+
+function isUnitTest(filename) {
+  return /\.test\.[cm]?[jt]sx?$/.test(filename);
+}
+
+const clientBoundaryRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "forbid server modules in the runtime import chain of client components and *-shared files",
+    },
+    messages: {
+      serverImport:
+        'This file runs in the browser, but the import reaches server code: {{chain}}. Move the constants, pure functions or types it needs into {{shared}}, import them from there, and let the server module re-export them. For types alone write "import type"; to run server code, call a "use server" action or an API route. Rule table: AGENTS.md.',
+      directServerImport:
+        '"{{name}}" does not exist in the browser, and this file runs there. Keep the code that uses it in a server module and leave only constants, pure functions and types here. Rule table: AGENTS.md.',
+    },
+    schema: [],
+  },
+  create(context) {
+    const { filename, sourceCode } = context;
+    const srcDir = path.join(context.cwd, "src");
+    const relative = (file) => (path.isAbsolute(file) ? path.relative(context.cwd, file).replaceAll("\\", "/") : file);
+    return {
+      Program() {
+        const { directive, imports, serverEnv } = parsedSource(context);
+        if (directive !== "use client" && !isSharedFile(filename)) return;
+        const report = (start, messageId, data) => context.report({ loc: sourceCode.getLocFromIndex(start), messageId, data });
+        if (serverEnv) report(serverEnv.start, "directServerImport", { name: serverEnv.name });
+        for (const { specifier, start } of imports) {
+          if (serverImportReason(specifier)) {
+            report(start, "directServerImport", { name: specifier });
+            continue;
+          }
+          const target = resolveLocal(specifier, filename, srcDir);
+          const chain = target && serverPath(target, srcDir);
+          if (!chain) continue;
+          report(start, "serverImport", {
+            chain: chain.map(relative).join(" → "),
+            shared: relative(target).replace(/(?:\/index)?\.[^.]+$/, "-shared.ts"),
+          });
+        }
+      },
+    };
+  },
+};
+
+const serverOnlyMarkerRule = {
+  meta: {
+    type: "problem",
+    fixable: "code",
+    docs: {
+      description: 'require import "server-only" in src/lib modules that use server APIs directly',
+    },
+    messages: {
+      missingMarker:
+        'This module uses {{name}}, so it is server-only: start it with import "server-only" (eslint --fix adds it), which makes next build reject it in the browser. Tests and tsx processes can import it as is. If the browser needs part of it, put that part in {{shared}}. Rule table: AGENTS.md.',
+    },
+    schema: [],
+  },
+  create(context) {
+    const { filename, sourceCode } = context;
+    return {
+      Program() {
+        const { directive, imports, serverEnv } = parsedSource(context);
+        if (directive || isSharedFile(filename) || isUnitTest(filename)) return;
+        if (imports.some(({ specifier }) => specifier === "server-only")) return;
+        const server = imports.find(({ specifier }) => serverImportReason(specifier));
+        const use = server ? { name: `"${server.specifier}"`, start: server.start } : serverEnv;
+        if (!use) return;
+        context.report({
+          loc: sourceCode.getLocFromIndex(use.start),
+          messageId: "missingMarker",
+          data: { name: use.name, shared: path.basename(filename).replace(/\.[^.]+$/, "-shared.ts") },
+          fix: (fixer) => fixer.insertTextBefore(sourceCode.ast.body[0], 'import "server-only";\n'),
+        });
+      },
+    };
+  },
+};
+
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
+    "client-boundary": clientBoundaryRule,
     "exemption-format": exemptionFormatRule,
     "no-brand-cast": noBrandCastRule,
     "orca-live-rows": orcaLiveRowsRule,
     "orca-run-writes": orcaRunWritesRule,
     "orca-session-source": orcaSessionSourceRule,
+    "server-only-marker": serverOnlyMarkerRule,
     "visible-bot-fields": visibleBotFieldsRule,
   },
 };

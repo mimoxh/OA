@@ -24,6 +24,20 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["src/**/*.{ts,tsx}"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/client-boundary": "error",
+    },
+  },
+  {
+    files: ["src/lib/**/*.{ts,tsx}"],
+    plugins: { oa: oaPlugin },
+    rules: {
+      "oa/server-only-marker": "error",
+    },
+  },
+  {
     files: ["src/lib/orca/**/*.ts", "src/lib/im/**/*.ts", "src/lib/pms/**/*.ts"],
     plugins: { oa: oaPlugin },
     rules: {

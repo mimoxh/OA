@@ -1,3 +1,4 @@
+import path from "node:path";
 import test from "node:test";
 import { RuleTester } from "eslint";
 import type { Rule } from "eslint";
@@ -257,6 +258,100 @@ test("oa/visible-bot-fields", () => {
       {
         code: "export type RunDTO = { assignedBot: { id: string; name: string } | null; bots: { id: string }[] };",
         errors: [{ messageId: "plainBotField" }, { messageId: "plainBotField" }, { messageId: "plainBotField" }],
+      },
+    ],
+  });
+});
+
+// 导入解析到仓库里的真实模块：历史错误（49dac83 引入、7d31ca6 修复）原样作为反例
+const repoFile = (file: string) => path.resolve(__dirname, "../..", file);
+
+test("oa/client-boundary", () => {
+  tsTester.run("client-boundary", oaPlugin.rules["client-boundary"] as Rule.RuleModule, {
+    valid: [
+      {
+        code: '"use client";\nimport { ORCA_PROJECT_BOTS_EVENT } from "@/lib/orca/project-bot-members-shared";',
+        filename: repoFile("src/components/pms/project-bot-members-live.tsx"),
+      },
+      // 类型会被擦除；"use server" 模块在浏览器里只是引用
+      {
+        code: '"use client";\nimport type { ProjectBotMemberDTO } from "@/lib/orca/project-bot-members";\nimport { type DbClient } from "@/lib/db";\nexport type { Tx } from "@/lib/db";',
+        filename: repoFile("src/components/example.tsx"),
+      },
+      {
+        code: '"use client";\nimport { addProjectBotMemberAction } from "@/app/(app)/orca/actions";',
+        filename: repoFile("src/components/example.tsx"),
+      },
+      { code: '"use client";\nconst url = process.env.NEXT_PUBLIC_URL ?? process.env.NODE_ENV;', filename: repoFile("src/components/example.tsx") },
+      // 没有 "use client" 的组件可能是服务端组件：由引用它的客户端文件报错
+      { code: 'import { db } from "@/lib/db";', filename: repoFile("src/components/example.tsx") },
+      { code: 'import type { BotRoleTag } from "./types";\nimport { z } from "zod";', filename: repoFile("src/lib/orca/example-shared.ts") },
+    ],
+    invalid: [
+      {
+        code: '"use client";\nimport { useEffect } from "react";\nimport { ORCA_PROJECT_BOTS_EVENT } from "@/lib/orca/project-bot-members";',
+        filename: repoFile("src/components/pms/project-bot-members-live.tsx"),
+        errors: [{ message: /src\/lib\/orca\/project-bot-members\.ts → .*src\/lib\/orca\/project-bot-members-shared\.ts/, line: 3 }],
+      },
+      {
+        // next build 放行、但会把 crypto polyfill 打进浏览器包的写法
+        code: '"use client";\nimport { docTextHash } from "@/lib/docs/patch";',
+        filename: repoFile("src/components/example.tsx"),
+        errors: [{ messageId: "serverImport" }],
+      },
+      {
+        code: '"use client";\nexport { db } from "../lib/db";\nconst load = () => import("@/lib/db");',
+        filename: repoFile("src/components/example.tsx"),
+        errors: [{ messageId: "serverImport", line: 2 }, { messageId: "serverImport", line: 3 }],
+      },
+      {
+        // 混着类型一起导入的值仍然会执行
+        code: '"use client";\nimport { db, type DbClient } from "@/lib/db";',
+        filename: repoFile("src/components/example.tsx"),
+        errors: [{ messageId: "serverImport" }],
+      },
+      {
+        code: 'import "server-only";\nimport { createHash } from "node:crypto";\nimport { db } from "@/lib/db";\nexport const secret = process.env.AUTH_SECRET;',
+        filename: repoFile("src/lib/orca/example-shared.ts"),
+        errors: [
+          { messageId: "directServerImport", line: 1 },
+          { messageId: "directServerImport", line: 2 },
+          { messageId: "serverImport", line: 3 },
+          { messageId: "directServerImport", line: 4 },
+        ],
+      },
+    ],
+  });
+});
+
+test("oa/server-only-marker", () => {
+  tsTester.run("server-only-marker", oaPlugin.rules["server-only-marker"] as Rule.RuleModule, {
+    valid: [
+      { code: 'import "server-only";\nimport { createHash } from "node:crypto";', filename: repoFile("src/lib/example.ts") },
+      { code: 'import type { PrismaClient } from "@/generated/prisma/client";\nimport { z } from "zod";', filename: repoFile("src/lib/example.ts") },
+      // 经由 db 等已标注模块间接成为服务端模块：构建期沿导入链拦截，不必重复标注
+      { code: 'import { db } from "@/lib/db";', filename: repoFile("src/lib/example.ts") },
+      { code: '"use server";\nimport { cookies } from "next/headers";', filename: repoFile("src/lib/example.ts") },
+      { code: 'import assert from "node:assert/strict";', filename: repoFile("src/lib/example.test.ts") },
+    ],
+    invalid: [
+      {
+        code: '/** 说明 */\nimport { createHash } from "node:crypto";',
+        output: '/** 说明 */\nimport "server-only";\nimport { createHash } from "node:crypto";',
+        filename: repoFile("src/lib/example.ts"),
+        errors: [{ messageId: "missingMarker" }],
+      },
+      {
+        code: "export const url = process.env.LIVEKIT_URL;",
+        output: 'import "server-only";\nexport const url = process.env.LIVEKIT_URL;',
+        filename: repoFile("src/lib/example.ts"),
+        errors: [{ messageId: "missingMarker" }],
+      },
+      {
+        code: "export function read(env = process.env) { return env.SECRET; }",
+        output: 'import "server-only";\nexport function read(env = process.env) { return env.SECRET; }',
+        filename: repoFile("src/lib/example.ts"),
+        errors: [{ messageId: "missingMarker" }],
       },
     ],
   });
