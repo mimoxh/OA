@@ -1,0 +1,70 @@
+{
+  "dead": [
+    {
+      "file": "src/lib/docs/whiteboard/text-align.test.ts",
+      "feature": "docs-whiteboard",
+      "loc": 509
+    },
+    {
+      "file": "src/components/orca/pair-node-dialog.tsx",
+      "feature": "orca",
+      "loc": 172
+    },
+    {
+      "file": "src/components/pms/my-task-list.tsx",
+      "feature": "pms-tasks",
+      "loc": 97
+    },
+    {
+      "file": "src/components/docs/database/property-dialogs.tsx",
+      "feature": "docs-database",
+      "loc": 57
+    },
+    {
+      "file": "public/sw.js",
+      "feature": "common",
+      "loc": 24
+    },
+    {
+      "file": "src/components/docs/database/toolbar-panels.tsx",
+      "feature": "docs-database",
+      "loc": 2
+    },
+    {
+      "file": "src/components/docs/database/views/board-view.tsx",
+      "feature": "docs-database",
+      "loc": 2
+    },
+    {
+      "file": "src/components/docs/database/views/calendar-view.tsx",
+      "feature": "docs-database",
+      "loc": 2
+    },
+    {
+      "file": "src/components/docs/database/views/gallery-view.tsx",
+      "feature": "docs-database",
+      "loc": 2
+    },
+    {
+      "file": "src/components/docs/database/views/table-view.tsx",
+      "feature": "docs-database",
+      "loc": 2
+    }
+  ],
+  "testOnly": [
+    {
+      "file": "src/lib/base/core/index.ts",
+      "feature": "base",
+      "testImporters": [
+        "tests/base/core-engine.test.ts"
+      ]
+    },
+    {
+      "file": "src/lib/orca/v3/checkout-input.ts",
+      "feature": "orca",
+      "testImporters": [
+        "tests/orca/v3-droid-review-fixes.test.ts"
+      ]
+    }
+  ]
+}

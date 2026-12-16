@@ -1,0 +1,6676 @@
+{
+  "pages": [
+    {
+      "route": "/",
+      "file": "src/app/(app)/page.tsx",
+      "feature": "shell",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 63
+    },
+    {
+      "route": "/app-disabled",
+      "file": "src/app/(app)/app-disabled/page.tsx",
+      "feature": "app-switches",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/contacts",
+      "file": "src/app/(app)/contacts/page.tsx",
+      "feature": "contacts",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 10
+    },
+    {
+      "route": "/crm",
+      "file": "src/app/(app)/crm/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 11
+    },
+    {
+      "route": "/crm/customers",
+      "file": "src/app/(app)/crm/customers/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/crm/customers/[id]",
+      "file": "src/app/(app)/crm/customers/[id]/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 27
+    },
+    {
+      "route": "/crm/followups",
+      "file": "src/app/(app)/crm/followups/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/crm/opportunities",
+      "file": "src/app/(app)/crm/opportunities/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 6
+    },
+    {
+      "route": "/crm/opportunities/[id]",
+      "file": "src/app/(app)/crm/opportunities/[id]/page.tsx",
+      "feature": "crm",
+      "requirePermission": [],
+      "appCheck": [
+        "erp"
+      ],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 17
+    },
+    {
+      "route": "/docs",
+      "file": "src/app/(app)/docs/page.tsx",
+      "feature": "docs",
+      "requirePermission": [
+        "docs:view"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx"
+      ],
+      "linkingFiles": 22
+    },
+    {
+      "route": "/docs/[id]",
+      "file": "src/app/(app)/docs/[id]/page.tsx",
+      "feature": "docs",
+      "requirePermission": [
+        "docs:view"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 52
+    },
+    {
+      "route": "/docs/graph",
+      "file": "src/app/(app)/docs/graph/page.tsx",
+      "feature": "docs-graph",
+      "requirePermission": [
+        "docs:view"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/docs/trash",
+      "file": "src/app/(app)/docs/trash/page.tsx",
+      "feature": "docs",
+      "requirePermission": [
+        "docs:view"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/download/android",
+      "file": "src/app/download/android/page.tsx",
+      "feature": "mobile",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/erp",
+      "file": "src/app/(app)/erp/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 19
+    },
+    {
+      "route": "/erp/products",
+      "file": "src/app/(app)/erp/products/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/erp/products/[id]",
+      "file": "src/app/(app)/erp/products/[id]/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/erp/purchase",
+      "file": "src/app/(app)/erp/purchase/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/erp/purchase/[id]",
+      "file": "src/app/(app)/erp/purchase/[id]/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 17
+    },
+    {
+      "route": "/erp/purchase/[id]/edit",
+      "file": "src/app/(app)/erp/purchase/[id]/edit/page.tsx",
+      "feature": "erp",
+      "requirePermission": [
+        "erp:purchase"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 1
+    },
+    {
+      "route": "/erp/purchase/new",
+      "file": "src/app/(app)/erp/purchase/new/page.tsx",
+      "feature": "erp",
+      "requirePermission": [
+        "erp:purchase"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/erp/sales",
+      "file": "src/app/(app)/erp/sales/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/erp/sales/[id]",
+      "file": "src/app/(app)/erp/sales/[id]/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 20
+    },
+    {
+      "route": "/erp/sales/[id]/edit",
+      "file": "src/app/(app)/erp/sales/[id]/edit/page.tsx",
+      "feature": "erp",
+      "requirePermission": [
+        "erp:sales"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 1
+    },
+    {
+      "route": "/erp/sales/new",
+      "file": "src/app/(app)/erp/sales/new/page.tsx",
+      "feature": "erp",
+      "requirePermission": [
+        "erp:sales"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/erp/suppliers",
+      "file": "src/app/(app)/erp/suppliers/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/erp/suppliers/[id]",
+      "file": "src/app/(app)/erp/suppliers/[id]/page.tsx",
+      "feature": "erp",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/finance",
+      "file": "src/app/(app)/finance/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 12
+    },
+    {
+      "route": "/finance/accounts",
+      "file": "src/app/(app)/finance/accounts/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/finance/invoices",
+      "file": "src/app/(app)/finance/invoices/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/finance/invoices/[id]",
+      "file": "src/app/(app)/finance/invoices/[id]/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 8
+    },
+    {
+      "route": "/finance/payments",
+      "file": "src/app/(app)/finance/payments/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/finance/vouchers",
+      "file": "src/app/(app)/finance/vouchers/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 8
+    },
+    {
+      "route": "/finance/vouchers/[id]",
+      "file": "src/app/(app)/finance/vouchers/[id]/page.tsx",
+      "feature": "finance",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/finance/vouchers/new",
+      "file": "src/app/(app)/finance/vouchers/new/page.tsx",
+      "feature": "finance",
+      "requirePermission": [
+        "finance:voucher"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/forbidden",
+      "file": "src/app/(app)/forbidden/page.tsx",
+      "feature": "shell",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/inbox",
+      "file": "src/app/(app)/inbox/page.tsx",
+      "feature": "inbox",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 6
+    },
+    {
+      "route": "/login",
+      "file": "src/app/login/page.tsx",
+      "feature": "auth",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 8
+    },
+    {
+      "route": "/me",
+      "file": "src/app/(app)/me/page.tsx",
+      "feature": "profile",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/me/notifications",
+      "file": "src/app/(app)/me/notifications/page.tsx",
+      "feature": "profile",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/me/notifications/guide",
+      "file": "src/app/(app)/me/notifications/guide/page.tsx",
+      "feature": "profile",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 1
+    },
+    {
+      "route": "/messages",
+      "file": "src/app/(app)/messages/page.tsx",
+      "feature": "im",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 25
+    },
+    {
+      "route": "/messages/[id]",
+      "file": "src/app/(app)/messages/[id]/page.tsx",
+      "feature": "im",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 24
+    },
+    {
+      "route": "/oa",
+      "file": "src/app/(app)/oa/page.tsx",
+      "feature": "oa-home",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 14
+    },
+    {
+      "route": "/oa/announcements",
+      "file": "src/app/(app)/oa/announcements/page.tsx",
+      "feature": "oa-announcements",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 8
+    },
+    {
+      "route": "/oa/announcements/[id]",
+      "file": "src/app/(app)/oa/announcements/[id]/page.tsx",
+      "feature": "oa-announcements",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 11
+    },
+    {
+      "route": "/oa/approvals",
+      "file": "src/app/(app)/oa/approvals/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 11
+    },
+    {
+      "route": "/oa/approvals/[id]",
+      "file": "src/app/(app)/oa/approvals/[id]/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 20
+    },
+    {
+      "route": "/oa/approvals/new",
+      "file": "src/app/(app)/oa/approvals/new/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 6
+    },
+    {
+      "route": "/oa/calendar",
+      "file": "src/app/(app)/oa/calendar/page.tsx",
+      "feature": "oa-calendar",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/components/shell/app-rail.tsx"
+      ],
+      "linkingFiles": 20
+    },
+    {
+      "route": "/oa/flows",
+      "file": "src/app/(app)/oa/flows/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/oa/flows/[id]",
+      "file": "src/app/(app)/oa/flows/[id]/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 1
+    },
+    {
+      "route": "/oa/flows/new",
+      "file": "src/app/(app)/oa/flows/new/page.tsx",
+      "feature": "oa-approvals",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 1
+    },
+    {
+      "route": "/orca",
+      "file": "src/app/(app)/orca/page.tsx",
+      "feature": "orca",
+      "requirePermission": [],
+      "appCheck": [
+        "orca",
+        "pms"
+      ],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 20
+    },
+    {
+      "route": "/pms",
+      "file": "src/app/(app)/pms/page.tsx",
+      "feature": "pms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 18
+    },
+    {
+      "route": "/pms/my-tasks",
+      "file": "src/app/(app)/pms/my-tasks/page.tsx",
+      "feature": "pms-tasks",
+      "requirePermission": [],
+      "appCheck": [
+        "orca"
+      ],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/pms/projects/[id]",
+      "file": "src/app/(app)/pms/projects/[id]/page.tsx",
+      "feature": "pms",
+      "requirePermission": [
+        "pms:view"
+      ],
+      "appCheck": [
+        "orca"
+      ],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 35
+    },
+    {
+      "route": "/pms/tasks",
+      "file": "src/app/(app)/pms/tasks/page.tsx",
+      "feature": "pms-tasks",
+      "requirePermission": [],
+      "appCheck": [
+        "orca"
+      ],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 10
+    },
+    {
+      "route": "/pms/tasks/[id]",
+      "file": "src/app/(app)/pms/tasks/[id]/page.tsx",
+      "feature": "pms-tasks",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 13
+    },
+    {
+      "route": "/settings",
+      "file": "src/app/(app)/settings/page.tsx",
+      "feature": "org-admin",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 12
+    },
+    {
+      "route": "/settings/ai",
+      "file": "src/app/(app)/settings/ai/page.tsx",
+      "feature": "ai-core",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/app/(app)/me/me-links.ts",
+        "src/components/settings/settings-nav.tsx"
+      ],
+      "linkingFiles": 11
+    },
+    {
+      "route": "/settings/apps",
+      "file": "src/app/(app)/settings/apps/page.tsx",
+      "feature": "app-switches",
+      "requirePermission": [
+        "settings:apps"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/permissions.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/settings/audit",
+      "file": "src/app/(app)/settings/audit/page.tsx",
+      "feature": "org-admin",
+      "requirePermission": [
+        "settings:audit"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/permissions.ts"
+      ],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/settings/departments",
+      "file": "src/app/(app)/settings/departments/page.tsx",
+      "feature": "org-admin",
+      "requirePermission": [
+        "settings:departments"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/permissions.ts"
+      ],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/settings/members",
+      "file": "src/app/(app)/settings/members/page.tsx",
+      "feature": "org-admin",
+      "requirePermission": [
+        "settings:members"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/permissions.ts"
+      ],
+      "linkingFiles": 6
+    },
+    {
+      "route": "/settings/profile",
+      "file": "src/app/(app)/settings/profile/page.tsx",
+      "feature": "profile",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/app/(app)/me/me-links.ts",
+        "src/components/settings/settings-nav.tsx"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/settings/roles",
+      "file": "src/app/(app)/settings/roles/page.tsx",
+      "feature": "org-admin",
+      "requirePermission": [
+        "settings:roles"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/permissions.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/settings/webhooks",
+      "file": "src/app/(app)/settings/webhooks/page.tsx",
+      "feature": "webhook-bots",
+      "requirePermission": [
+        "webhook:use"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/app/(app)/me/me-links.ts",
+        "src/components/settings/settings-nav.tsx"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/setup",
+      "file": "src/app/setup/page.tsx",
+      "feature": "auth",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": false,
+      "navEntry": [],
+      "linkingFiles": 2
+    },
+    {
+      "route": "/studio",
+      "file": "src/app/(app)/studio/page.tsx",
+      "feature": "ai-studio",
+      "requirePermission": [
+        "ai:use"
+      ],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/tms",
+      "file": "src/app/(app)/tms/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 8
+    },
+    {
+      "route": "/tms/drivers",
+      "file": "src/app/(app)/tms/drivers/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/tms/orders",
+      "file": "src/app/(app)/tms/orders/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/tms/orders/[id]",
+      "file": "src/app/(app)/tms/orders/[id]/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 14
+    },
+    {
+      "route": "/tms/routes",
+      "file": "src/app/(app)/tms/routes/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 3
+    },
+    {
+      "route": "/tms/vehicles",
+      "file": "src/app/(app)/tms/vehicles/page.tsx",
+      "feature": "tms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/wms",
+      "file": "src/app/(app)/wms/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 12
+    },
+    {
+      "route": "/wms/inbound",
+      "file": "src/app/(app)/wms/inbound/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/wms/inbound/[id]",
+      "file": "src/app/(app)/wms/inbound/[id]/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 9
+    },
+    {
+      "route": "/wms/inventory",
+      "file": "src/app/(app)/wms/inventory/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts",
+        "src/app/(app)/work/page.tsx"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/wms/movements",
+      "file": "src/app/(app)/wms/movements/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 7
+    },
+    {
+      "route": "/wms/outbound",
+      "file": "src/app/(app)/wms/outbound/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 4
+    },
+    {
+      "route": "/wms/outbound/[id]",
+      "file": "src/app/(app)/wms/outbound/[id]/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 10
+    },
+    {
+      "route": "/wms/warehouses",
+      "file": "src/app/(app)/wms/warehouses/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/lib/nav.ts"
+      ],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/wms/warehouses/[id]",
+      "file": "src/app/(app)/wms/warehouses/[id]/page.tsx",
+      "feature": "wms",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [],
+      "linkingFiles": 5
+    },
+    {
+      "route": "/work",
+      "file": "src/app/(app)/work/page.tsx",
+      "feature": "workbench",
+      "requirePermission": [],
+      "appCheck": [],
+      "auth": true,
+      "navEntry": [
+        "src/components/shell/app-rail.tsx",
+        "src/components/shell/command-palette.tsx"
+      ],
+      "linkingFiles": 7
+    }
+  ],
+  "layouts": [
+    {
+      "route": "/crm",
+      "file": "src/app/(app)/crm/layout.tsx",
+      "guards": [
+        "requirePermission(crm:view)"
+      ]
+    },
+    {
+      "route": "/docs",
+      "file": "src/app/(app)/docs/layout.tsx",
+      "guards": [
+        "requirePermission(docs:view)"
+      ]
+    },
+    {
+      "route": "/erp",
+      "file": "src/app/(app)/erp/layout.tsx",
+      "guards": [
+        "requirePermission(erp:view)"
+      ]
+    },
+    {
+      "route": "/finance",
+      "file": "src/app/(app)/finance/layout.tsx",
+      "guards": [
+        "requirePermission(finance:view)"
+      ]
+    },
+    {
+      "route": "/",
+      "file": "src/app/(app)/layout.tsx",
+      "guards": []
+    },
+    {
+      "route": "/messages",
+      "file": "src/app/(app)/messages/layout.tsx",
+      "guards": []
+    },
+    {
+      "route": "/oa/flows",
+      "file": "src/app/(app)/oa/flows/layout.tsx",
+      "guards": [
+        "requirePermission(oa:flow)"
+      ]
+    },
+    {
+      "route": "/oa",
+      "file": "src/app/(app)/oa/layout.tsx",
+      "guards": [
+        "requirePermission(oa:view)"
+      ]
+    },
+    {
+      "route": "/pms",
+      "file": "src/app/(app)/pms/layout.tsx",
+      "guards": [
+        "requirePermission(pms:view)"
+      ]
+    },
+    {
+      "route": "/settings",
+      "file": "src/app/(app)/settings/layout.tsx",
+      "guards": []
+    },
+    {
+      "route": "/tms",
+      "file": "src/app/(app)/tms/layout.tsx",
+      "guards": [
+        "requirePermission(tms:view)"
+      ]
+    },
+    {
+      "route": "/wms",
+      "file": "src/app/(app)/wms/layout.tsx",
+      "guards": [
+        "requirePermission(wms:view)"
+      ]
+    },
+    {
+      "route": "/",
+      "file": "src/app/layout.tsx",
+      "guards": []
+    }
+  ],
+  "apis": [
+    {
+      "route": "/api/ai/agents",
+      "file": "src/app/api/ai/agents/route.ts",
+      "feature": "ai-core",
+      "methods": [
+        "POST"
+      ],
+      "loc": 11,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/agents/[id]",
+      "file": "src/app/api/ai/agents/[id]/route.ts",
+      "feature": "ai-core",
+      "methods": [
+        "PUT"
+      ],
+      "loc": 9,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/ai/audio/transcriptions",
+      "file": "src/app/api/ai/audio/transcriptions/route.ts",
+      "feature": "ai-capabilities",
+      "methods": [
+        "POST"
+      ],
+      "loc": 39,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/capabilities",
+      "file": "src/app/api/ai/capabilities/route.ts",
+      "feature": "ai-capabilities",
+      "methods": [
+        "GET"
+      ],
+      "loc": 12,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/daily-report",
+      "file": "src/app/api/ai/daily-report/route.ts",
+      "feature": "ai-daily-report",
+      "methods": [
+        "POST"
+      ],
+      "loc": 36,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/embeddings",
+      "file": "src/app/api/ai/embeddings/route.ts",
+      "feature": "ai-capabilities",
+      "methods": [
+        "POST"
+      ],
+      "loc": 17,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/ai/hermes/pair/[token]",
+      "file": "src/app/api/ai/hermes/pair/[token]/route.ts",
+      "feature": "ai-hermes-ext",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE"
+      ],
+      "loc": 11,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/hermes/pair/plan",
+      "file": "src/app/api/ai/hermes/pair/plan/route.ts",
+      "feature": "ai-hermes-ext",
+      "methods": [
+        "POST",
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "loc": 10,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/hermes/pair/sync",
+      "file": "src/app/api/ai/hermes/pair/sync/route.ts",
+      "feature": "ai-hermes-ext",
+      "methods": [
+        "POST",
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "loc": 10,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/inline",
+      "file": "src/app/api/ai/inline/route.ts",
+      "feature": "ai-inline",
+      "methods": [
+        "POST"
+      ],
+      "loc": 38,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/ai/mcp",
+      "file": "src/app/api/ai/mcp/route.ts",
+      "feature": "ai-hermes-ext",
+      "methods": [
+        "POST",
+        "GET",
+        "DELETE"
+      ],
+      "loc": 10,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/ai/rerank",
+      "file": "src/app/api/ai/rerank/route.ts",
+      "feature": "ai-capabilities",
+      "methods": [
+        "POST"
+      ],
+      "loc": 17,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/ai/studio/pending",
+      "file": "src/app/api/ai/studio/pending/route.ts",
+      "feature": "ai-studio",
+      "methods": [
+        "GET"
+      ],
+      "loc": 12,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/base/[app]/[table]",
+      "file": "src/app/api/base/[app]/[table]/route.ts",
+      "feature": "base",
+      "methods": [
+        "GET"
+      ],
+      "loc": 13,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/base/[app]/[table]/fields",
+      "file": "src/app/api/base/[app]/[table]/fields/route.ts",
+      "feature": "base",
+      "methods": [
+        "PATCH"
+      ],
+      "loc": 14,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/base/[app]/[table]/query",
+      "file": "src/app/api/base/[app]/[table]/query/route.ts",
+      "feature": "base",
+      "methods": [
+        "POST"
+      ],
+      "loc": 14,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/base/[app]/[table]/relation-targets",
+      "file": "src/app/api/base/[app]/[table]/relation-targets/route.ts",
+      "feature": "base",
+      "methods": [
+        "GET"
+      ],
+      "loc": 22,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/base/[app]/[table]/rows",
+      "file": "src/app/api/base/[app]/[table]/rows/route.ts",
+      "feature": "base",
+      "methods": [
+        "POST",
+        "DELETE"
+      ],
+      "loc": 29,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/base/[app]/[table]/rows/[rowId]",
+      "file": "src/app/api/base/[app]/[table]/rows/[rowId]/route.ts",
+      "feature": "base",
+      "methods": [
+        "PATCH"
+      ],
+      "loc": 15,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/base/[app]/[table]/rows/bulk",
+      "file": "src/app/api/base/[app]/[table]/rows/bulk/route.ts",
+      "feature": "base",
+      "methods": [
+        "POST"
+      ],
+      "loc": 23,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/base/[app]/[table]/views",
+      "file": "src/app/api/base/[app]/[table]/views/route.ts",
+      "feature": "base",
+      "methods": [
+        "POST",
+        "PUT",
+        "DELETE"
+      ],
+      "loc": 47,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/base/deliverables",
+      "file": "src/app/api/base/deliverables/route.ts",
+      "feature": "deliverables",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 64,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/base/deliverables/[versionId]",
+      "file": "src/app/api/base/deliverables/[versionId]/route.ts",
+      "feature": "deliverables",
+      "methods": [
+        "DELETE"
+      ],
+      "loc": 25,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/base/deliverables/[versionId]/file",
+      "file": "src/app/api/base/deliverables/[versionId]/file/route.ts",
+      "feature": "deliverables",
+      "methods": [
+        "GET"
+      ],
+      "loc": 17,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/browser/probe",
+      "file": "src/app/api/browser/probe/route.ts",
+      "feature": "browser",
+      "methods": [
+        "GET"
+      ],
+      "loc": 42,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/collab-token",
+      "file": "src/app/api/collab-token/route.ts",
+      "feature": "docs",
+      "methods": [
+        "GET"
+      ],
+      "loc": 25,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/[id]/backlinks",
+      "file": "src/app/api/docs/[id]/backlinks/route.ts",
+      "feature": "docs-graph",
+      "methods": [
+        "GET"
+      ],
+      "loc": 17,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/[id]/export",
+      "file": "src/app/api/docs/[id]/export/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET"
+      ],
+      "loc": 116,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/docs/[id]/file",
+      "file": "src/app/api/docs/[id]/file/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 34,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/docs/[id]/file/convert",
+      "file": "src/app/api/docs/[id]/file/convert/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 31,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/[id]/file/versions",
+      "file": "src/app/api/docs/[id]/file/versions/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 32,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/[id]/peek",
+      "file": "src/app/api/docs/[id]/peek/route.ts",
+      "feature": "docs",
+      "methods": [
+        "GET"
+      ],
+      "loc": 12,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/docs/attachments",
+      "file": "src/app/api/docs/attachments/route.ts",
+      "feature": "docs",
+      "methods": [
+        "POST"
+      ],
+      "loc": 44,
+      "staticCallers": 6
+    },
+    {
+      "route": "/api/docs/attachments/[id]",
+      "file": "src/app/api/docs/attachments/[id]/route.ts",
+      "feature": "docs",
+      "methods": [
+        "GET"
+      ],
+      "loc": 58,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/docs/databases",
+      "file": "src/app/api/docs/databases/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 35,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/docs/databases/[id]",
+      "file": "src/app/api/docs/databases/[id]/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "GET",
+        "PATCH"
+      ],
+      "loc": 39,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/docs/databases/[id]/history",
+      "file": "src/app/api/docs/databases/[id]/history/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "GET"
+      ],
+      "loc": 21,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/databases/[id]/history/[revision]",
+      "file": "src/app/api/docs/databases/[id]/history/[revision]/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "GET"
+      ],
+      "loc": 19,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/databases/[id]/history/[revision]/restore",
+      "file": "src/app/api/docs/databases/[id]/history/[revision]/restore/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/databases/[id]/relation-targets",
+      "file": "src/app/api/docs/databases/[id]/relation-targets/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "GET"
+      ],
+      "loc": 21,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/docs/databases/[id]/relations",
+      "file": "src/app/api/docs/databases/[id]/relations/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "POST"
+      ],
+      "loc": 34,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/docs/databases/[id]/rows",
+      "file": "src/app/api/docs/databases/[id]/rows/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/docs/databases/[id]/rows/[rowId]",
+      "file": "src/app/api/docs/databases/[id]/rows/[rowId]/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "PATCH",
+        "DELETE"
+      ],
+      "loc": 38,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/docs/databases/[id]/rows/[rowId]/relations/[propertyId]",
+      "file": "src/app/api/docs/databases/[id]/rows/[rowId]/relations/[propertyId]/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "POST"
+      ],
+      "loc": 21,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/databases/[id]/rows/bulk",
+      "file": "src/app/api/docs/databases/[id]/rows/bulk/route.ts",
+      "feature": "docs-database",
+      "methods": [
+        "POST"
+      ],
+      "loc": 51,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/graph",
+      "file": "src/app/api/docs/graph/route.ts",
+      "feature": "docs-graph",
+      "methods": [
+        "GET"
+      ],
+      "loc": 20,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/import",
+      "file": "src/app/api/docs/import/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "POST"
+      ],
+      "loc": 498,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/search",
+      "file": "src/app/api/docs/search/route.ts",
+      "feature": "docs",
+      "methods": [
+        "GET"
+      ],
+      "loc": 46,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/docs/spaces/[id]/export",
+      "file": "src/app/api/docs/spaces/[id]/export/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET"
+      ],
+      "loc": 34,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/docs/upload",
+      "file": "src/app/api/docs/upload/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "POST"
+      ],
+      "loc": 37,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/docs/whiteboards/[id]",
+      "file": "src/app/api/docs/whiteboards/[id]/route.ts",
+      "feature": "docs-whiteboard",
+      "methods": [
+        "GET",
+        "PATCH"
+      ],
+      "loc": 63,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/calls",
+      "file": "src/app/api/im/calls/route.ts",
+      "feature": "im-calls",
+      "methods": [
+        "POST"
+      ],
+      "loc": 33,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/calls/[id]/action",
+      "file": "src/app/api/im/calls/[id]/action/route.ts",
+      "feature": "im-calls",
+      "methods": [
+        "POST"
+      ],
+      "loc": 33,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/calls/[id]/token",
+      "file": "src/app/api/im/calls/[id]/token/route.ts",
+      "feature": "im-calls",
+      "methods": [
+        "GET"
+      ],
+      "loc": 20,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/calls/active",
+      "file": "src/app/api/im/calls/active/route.ts",
+      "feature": "im-calls",
+      "methods": [
+        "GET"
+      ],
+      "loc": 10,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/conversations",
+      "file": "src/app/api/im/conversations/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 13,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/im/conversations/[id]",
+      "file": "src/app/api/im/conversations/[id]/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 12,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/im/conversations/[id]/messages",
+      "file": "src/app/api/im/conversations/[id]/messages/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 25,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/conversations/[id]/receipts",
+      "file": "src/app/api/im/conversations/[id]/receipts/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 17,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/conversations/[id]/search",
+      "file": "src/app/api/im/conversations/[id]/search/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 27,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/conversations/[id]/threads/[rootId]",
+      "file": "src/app/api/im/conversations/[id]/threads/[rootId]/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 19,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/files",
+      "file": "src/app/api/im/files/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 20,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/im/files/[id]",
+      "file": "src/app/api/im/files/[id]/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 78,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/im/refs",
+      "file": "src/app/api/im/refs/route.ts",
+      "feature": "im",
+      "methods": [
+        "POST"
+      ],
+      "loc": 20,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/share-targets",
+      "file": "src/app/api/im/share-targets/route.ts",
+      "feature": "im",
+      "methods": [
+        "GET"
+      ],
+      "loc": 27,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/im/upload",
+      "file": "src/app/api/im/upload/route.ts",
+      "feature": "im",
+      "methods": [
+        "POST"
+      ],
+      "loc": 71,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/webhooks/[connectorId]/reply",
+      "file": "src/app/api/im/webhooks/[connectorId]/reply/route.ts",
+      "feature": "webhook-bots",
+      "methods": [
+        "POST"
+      ],
+      "loc": 7,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/webhooks/[connectorId]/typing",
+      "file": "src/app/api/im/webhooks/[connectorId]/typing/route.ts",
+      "feature": "webhook-bots",
+      "methods": [
+        "POST"
+      ],
+      "loc": 7,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/im/webhooks/orca-catalog",
+      "file": "src/app/api/im/webhooks/orca-catalog/route.ts",
+      "feature": "orca-catalog",
+      "methods": [
+        "GET"
+      ],
+      "loc": 17,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/im/webhooks/orca-catalog/sync",
+      "file": "src/app/api/im/webhooks/orca-catalog/sync/route.ts",
+      "feature": "orca-catalog",
+      "methods": [
+        "POST"
+      ],
+      "loc": 17,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/im/webhooks/orca-catalog/sync-script",
+      "file": "src/app/api/im/webhooks/orca-catalog/sync-script/route.ts",
+      "feature": "orca-catalog",
+      "methods": [
+        "GET"
+      ],
+      "loc": 21,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/mobile/version",
+      "file": "src/app/api/mobile/version/route.ts",
+      "feature": "mobile",
+      "methods": [
+        "GET"
+      ],
+      "loc": 12,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/notifications/unread",
+      "file": "src/app/api/notifications/unread/route.ts",
+      "feature": "inbox",
+      "methods": [
+        "GET"
+      ],
+      "loc": 9,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bots",
+      "file": "src/app/api/orca/bots/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 21,
+      "staticCallers": 6
+    },
+    {
+      "route": "/api/orca/bots/[id]",
+      "file": "src/app/api/orca/bots/[id]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 25,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/orca/bots/[id]/chats",
+      "file": "src/app/api/orca/bots/[id]/chats/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 32,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/orca/bots/[id]/grants",
+      "file": "src/app/api/orca/bots/[id]/grants/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET",
+        "POST",
+        "DELETE"
+      ],
+      "loc": 42,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/bots/[id]/model",
+      "file": "src/app/api/orca/bots/[id]/model/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 23,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bots/[id]/topics",
+      "file": "src/app/api/orca/bots/[id]/topics/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 15,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/bots/items/reply",
+      "file": "src/app/api/orca/bots/items/reply/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 44,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/bridge/commands/[id]/complete",
+      "file": "src/app/api/orca/bridge/commands/[id]/complete/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 22,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/commands/[id]/fail",
+      "file": "src/app/api/orca/bridge/commands/[id]/fail/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 22,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/commands/[id]/progress",
+      "file": "src/app/api/orca/bridge/commands/[id]/progress/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 22,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/commands/claim",
+      "file": "src/app/api/orca/bridge/commands/claim/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 38,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/pair",
+      "file": "src/app/api/orca/bridge/pair/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/script",
+      "file": "src/app/api/orca/bridge/script/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 28,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/orca/bridge/sync",
+      "file": "src/app/api/orca/bridge/sync/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 53,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/tasks/[taskId]/attachments/[attachmentId]",
+      "file": "src/app/api/orca/bridge/tasks/[taskId]/attachments/[attachmentId]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 16,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/bridge/tasks/[taskId]/context",
+      "file": "src/app/api/orca/bridge/tasks/[taskId]/context/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 17,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/nodes",
+      "file": "src/app/api/orca/nodes/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 16,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/overview",
+      "file": "src/app/api/orca/overview/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 30,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/orca/projects",
+      "file": "src/app/api/orca/projects/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 13,
+      "staticCallers": 4
+    },
+    {
+      "route": "/api/orca/projects/[projectId]",
+      "file": "src/app/api/orca/projects/[projectId]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 32,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/orca/projects/[projectId]/bot-members",
+      "file": "src/app/api/orca/projects/[projectId]/bot-members/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET",
+        "POST",
+        "DELETE"
+      ],
+      "loc": 48,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/projects/[projectId]/dispatch-options",
+      "file": "src/app/api/orca/projects/[projectId]/dispatch-options/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 18,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/projects/logical/[id]",
+      "file": "src/app/api/orca/projects/logical/[id]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ],
+      "loc": 20,
+      "staticCallers": 2
+    },
+    {
+      "route": "/api/orca/projects/logical/[id]/bind",
+      "file": "src/app/api/orca/projects/logical/[id]/bind/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 20,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/projects/logical/[id]/tasks",
+      "file": "src/app/api/orca/projects/logical/[id]/tasks/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 18,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/sessions",
+      "file": "src/app/api/orca/sessions/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 34,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/orca/sessions/[id]",
+      "file": "src/app/api/orca/sessions/[id]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 24,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/orca/sessions/[id]/create-task",
+      "file": "src/app/api/orca/sessions/[id]/create-task/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 19,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/sessions/[id]/export-doc",
+      "file": "src/app/api/orca/sessions/[id]/export-doc/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/sessions/[id]/reply",
+      "file": "src/app/api/orca/sessions/[id]/reply/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 26,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/task-picker",
+      "file": "src/app/api/orca/task-picker/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 118,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]",
+      "file": "src/app/api/orca/tasks/[taskId]/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 29,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/bind-item",
+      "file": "src/app/api/orca/tasks/[taskId]/bind-item/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/consult",
+      "file": "src/app/api/orca/tasks/[taskId]/consult/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 20,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/dispatch",
+      "file": "src/app/api/orca/tasks/[taskId]/dispatch/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 18,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/item-reply",
+      "file": "src/app/api/orca/tasks/[taskId]/item-reply/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 83,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/plan",
+      "file": "src/app/api/orca/tasks/[taskId]/plan/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 25,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/pr",
+      "file": "src/app/api/orca/tasks/[taskId]/pr/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 37,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/qa-review",
+      "file": "src/app/api/orca/tasks/[taskId]/qa-review/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 17,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/orca/tasks/[taskId]/recover",
+      "file": "src/app/api/orca/tasks/[taskId]/recover/route.ts",
+      "feature": "orca",
+      "methods": [
+        "POST"
+      ],
+      "loc": 27,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/orca/usage",
+      "file": "src/app/api/orca/usage/route.ts",
+      "feature": "orca",
+      "methods": [
+        "GET"
+      ],
+      "loc": 15,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/pdfjs/[...path]",
+      "file": "src/app/api/pdfjs/[...path]/route.ts",
+      "feature": "docs-files",
+      "methods": [
+        "GET"
+      ],
+      "loc": 45,
+      "staticCallers": 0
+    },
+    {
+      "route": "/api/pms/tasks/[taskId]/attachments",
+      "file": "src/app/api/pms/tasks/[taskId]/attachments/route.ts",
+      "feature": "pms-tasks",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "loc": 117,
+      "staticCallers": 5
+    },
+    {
+      "route": "/api/pms/tasks/[taskId]/attachments/[attachmentId]",
+      "file": "src/app/api/pms/tasks/[taskId]/attachments/[attachmentId]/route.ts",
+      "feature": "pms-tasks",
+      "methods": [
+        "DELETE"
+      ],
+      "loc": 29,
+      "staticCallers": 3
+    },
+    {
+      "route": "/api/pms/tasks/[taskId]/attachments/[attachmentId]/file",
+      "file": "src/app/api/pms/tasks/[taskId]/attachments/[attachmentId]/file/route.ts",
+      "feature": "pms-tasks",
+      "methods": [
+        "GET"
+      ],
+      "loc": 16,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/pms/tasks/staged-uploads",
+      "file": "src/app/api/pms/tasks/staged-uploads/route.ts",
+      "feature": "pms-tasks",
+      "methods": [
+        "POST",
+        "DELETE"
+      ],
+      "loc": 78,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/push/missed",
+      "file": "src/app/api/push/missed/route.ts",
+      "feature": "push",
+      "methods": [
+        "GET"
+      ],
+      "loc": 18,
+      "staticCallers": 1
+    },
+    {
+      "route": "/api/realtime-token",
+      "file": "src/app/api/realtime-token/route.ts",
+      "feature": "realtime",
+      "methods": [
+        "GET"
+      ],
+      "loc": 16,
+      "staticCallers": 6
+    },
+    {
+      "route": "/api/search",
+      "file": "src/app/api/search/route.ts",
+      "feature": "search",
+      "methods": [
+        "GET"
+      ],
+      "loc": 371,
+      "staticCallers": 1
+    }
+  ],
+  "actions": [
+    {
+      "file": "src/app/(app)/crm/actions.ts",
+      "feature": "crm",
+      "count": 14,
+      "names": [
+        "createCustomer",
+        "updateCustomer",
+        "deleteCustomer",
+        "createContact",
+        "updateContact",
+        "setPrimaryContact",
+        "deleteContact",
+        "createFollowUp",
+        "deleteFollowUp",
+        "createOpportunity",
+        "updateOpportunity",
+        "changeOpportunityStage",
+        "deleteOpportunity",
+        "convertOpportunityToOrder"
+      ]
+    },
+    {
+      "file": "src/app/(app)/docs/actions.ts",
+      "feature": "docs",
+      "count": 26,
+      "names": [
+        "createDocument",
+        "createDatabase",
+        "createWhiteboard",
+        "updateDocument",
+        "toggleFavorite",
+        "moveDocument",
+        "trashDocument",
+        "restoreDocument",
+        "deleteDocumentForever",
+        "emptyTrash",
+        "duplicateDocument",
+        "saveAsTemplate",
+        "deleteTemplate",
+        "createSpace",
+        "updateSpace",
+        "deleteSpace",
+        "upsertSpaceMember",
+        "removeSpaceMember",
+        "addComment",
+        "setCommentResolved",
+        "deleteComment",
+        "notifyDocMention",
+        "listVersions",
+        "getVersion",
+        "saveVersion",
+        "restoreVersion"
+      ]
+    },
+    {
+      "file": "src/app/(app)/docs/recent-actions.ts",
+      "feature": "docs",
+      "count": 2,
+      "names": [
+        "openRecentDoc",
+        "closeRecentDoc"
+      ]
+    },
+    {
+      "file": "src/app/(app)/erp/actions.ts",
+      "feature": "erp",
+      "count": 13,
+      "names": [
+        "saveProduct",
+        "setProductActive",
+        "saveSupplier",
+        "deleteSupplier",
+        "savePurchaseOrder",
+        "submitPurchaseOrder",
+        "withdrawPurchaseOrder",
+        "cancelPurchaseOrder",
+        "deletePurchaseOrder",
+        "saveSalesOrder",
+        "confirmSales",
+        "cancelSales",
+        "deleteSalesOrder"
+      ]
+    },
+    {
+      "file": "src/app/(app)/finance/actions.ts",
+      "feature": "finance",
+      "count": 5,
+      "names": [
+        "recordInvoicePayment",
+        "voidInvoice",
+        "createManualVoucher",
+        "createAccount",
+        "renameAccount"
+      ]
+    },
+    {
+      "file": "src/app/(app)/inbox/actions.ts",
+      "feature": "inbox",
+      "count": 4,
+      "names": [
+        "setNotificationRead",
+        "markAllNotificationsRead",
+        "deleteNotification",
+        "clearReadNotifications"
+      ]
+    },
+    {
+      "file": "src/app/(app)/messages/actions.ts",
+      "feature": "im",
+      "count": 24,
+      "names": [
+        "openDirect",
+        "createGroupChat",
+        "sendMessage",
+        "editMessageAction",
+        "toggleMessageReaction",
+        "recallMessageAction",
+        "markConversationRead",
+        "markConversationUnread",
+        "updateConversationPrefs",
+        "setContactRemarkAction",
+        "updateConversationRunConfig",
+        "resetConversationRunConfigAction",
+        "renameGroupChat",
+        "addChatMembers",
+        "removeChatMember",
+        "leaveChat",
+        "transferChatOwner",
+        "fetchMessages",
+        "cardAction",
+        "sendFileMessage",
+        "openBizGroup",
+        "shareRefToChat",
+        "shareWebLinkToChat",
+        "dismissWebhookBotStatusAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/messages/ai-actions.ts",
+      "feature": "ai-core",
+      "count": 12,
+      "names": [
+        "setAiModelAction",
+        "clearAiContextAction",
+        "setHermesPersonaAction",
+        "stopAiGenerationAction",
+        "fetchAiChatContextAction",
+        "confirmAiDraftAction",
+        "cancelAiDraftAction",
+        "undoAiActionAction",
+        "approveAiPlanAction",
+        "retryAiPlanAction",
+        "cancelAiPlanAction",
+        "listAssistAgentsAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/messages/studio-actions.ts",
+      "feature": "ai-studio",
+      "count": 6,
+      "names": [
+        "studioAgentsAction",
+        "openStudioSessionAction",
+        "listStudioSessionsAction",
+        "renameStudioSessionAction",
+        "hideStudioSessionAction",
+        "resolveStudioContextAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/messages/task-actions.ts",
+      "feature": "im-task-cards",
+      "count": 7,
+      "names": [
+        "createTaskFromMessage",
+        "sendTaskCardAction",
+        "shareTaskToChatAction",
+        "setTaskStatusFromCardAction",
+        "listTaskProjectsAction",
+        "resolveTaskSourcesAction",
+        "touchTaskAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/oa/announcements/actions.ts",
+      "feature": "oa-announcements",
+      "count": 3,
+      "names": [
+        "saveAnnouncement",
+        "setAnnouncementPinned",
+        "deleteAnnouncement"
+      ]
+    },
+    {
+      "file": "src/app/(app)/oa/approvals/actions.ts",
+      "feature": "oa-approvals",
+      "count": 5,
+      "names": [
+        "submitApproval",
+        "decideApproval",
+        "withdrawMyApproval",
+        "addApprovalComment",
+        "deleteApprovalComment"
+      ]
+    },
+    {
+      "file": "src/app/(app)/oa/calendar/actions.ts",
+      "feature": "oa-calendar",
+      "count": 3,
+      "names": [
+        "saveEvent",
+        "deleteEvent",
+        "respondEvent"
+      ]
+    },
+    {
+      "file": "src/app/(app)/oa/flows/actions.ts",
+      "feature": "oa-approvals",
+      "count": 3,
+      "names": [
+        "saveFlow",
+        "setFlowEnabled",
+        "deleteFlow"
+      ]
+    },
+    {
+      "file": "src/app/(app)/orca/actions.ts",
+      "feature": "orca",
+      "count": 33,
+      "names": [
+        "issuePairCodeAction",
+        "revokeNodeAction",
+        "removeRevokedNodeAction",
+        "unbindRepoFromProjectAction",
+        "updateBotRoleTagAction",
+        "setProjectBotsAction",
+        "setSessionSharedProjectAction",
+        "exportSessionToDocAction",
+        "updateProjectBindingPolicyAction",
+        "setProjectBotAllowImAction",
+        "addProjectBotMemberAction",
+        "removeProjectBotMemberAction",
+        "switchOrcaBotModelAction",
+        "sendOrcaSessionMessageAction",
+        "replyOrcaBotItemAction",
+        "convertSessionToTaskAction",
+        "dispatchTaskToOrcaAction",
+        "replyTaskBotItemAction",
+        "recoverOrcaRunAction",
+        "submitPlanFeedbackAction",
+        "approvePlanAndDevelopAction",
+        "requestBotConsultAction",
+        "requestChangesOnPrAction",
+        "requestMergePrAction",
+        "cancelOrcaRunAction",
+        "retryOrcaRunAction",
+        "startBotTopicAction",
+        "handoffTaskToBotAction",
+        "unlinkOrcaTaskLinkAction",
+        "bindLogicalProjectAction",
+        "grantOrcaBotAction",
+        "revokeOrcaBotGrantAction",
+        "listOrcaBotGrantsAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/pms/actions.ts",
+      "feature": "pms",
+      "count": 22,
+      "names": [
+        "createProject",
+        "updateProject",
+        "deleteProject",
+        "createProjectDocSpace",
+        "addProjectMember",
+        "updateProjectMember",
+        "removeProjectMember",
+        "createMilestone",
+        "updateMilestone",
+        "deleteMilestone",
+        "createTask",
+        "updateTask",
+        "moveTask",
+        "deleteTask",
+        "moveTaskToProject",
+        "createTaskType",
+        "updateTaskType",
+        "deleteTaskType",
+        "addTimeLog",
+        "deleteTimeLog",
+        "addTaskComment",
+        "deleteTaskComment"
+      ]
+    },
+    {
+      "file": "src/app/(app)/settings/actions.ts",
+      "feature": "org-admin",
+      "count": 15,
+      "names": [
+        "createMember",
+        "updateMember",
+        "resetMemberPassword",
+        "setMemberActive",
+        "saveDepartment",
+        "setDepartmentManager",
+        "deleteDepartment",
+        "createRole",
+        "updateRole",
+        "deleteRole",
+        "addRoleMembers",
+        "removeRoleMember",
+        "updateProfile",
+        "changePassword",
+        "setAppEnabled"
+      ]
+    },
+    {
+      "file": "src/app/(app)/settings/ai/actions.ts",
+      "feature": "ai-core",
+      "count": 25,
+      "names": [
+        "createAiProviderAction",
+        "updateAiProviderAction",
+        "deleteAiProviderAction",
+        "testAiProviderAction",
+        "setAiModelDefaultAction",
+        "testAiCapabilityModelAction",
+        "createHermesProfileAction",
+        "updateHermesProfileAction",
+        "deleteHermesProfileAction",
+        "testHermesProfileAction",
+        "discoverHermesProfilesAction",
+        "createHermesPairTokenAction",
+        "getHermesPairTokenStatusAction",
+        "revokeHermesPairTokenAction",
+        "openHermesProfileChatAction",
+        "createAiAgentAction",
+        "updateAiAgentAction",
+        "setAiAgentEnabledAction",
+        "deleteAiAgentAction",
+        "issueMcpKeyAction",
+        "setMcpEnabledAction",
+        "revokeMcpKeyAction",
+        "revokeMcpGrantsAction",
+        "getHermesPushConfigAction",
+        "saveHermesPushConfigAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/settings/ai/proactive-actions.ts",
+      "feature": "ai-core",
+      "count": 9,
+      "names": [
+        "getProactiveViewAction",
+        "getProactiveViewByBotAction",
+        "saveProactiveConfigAction",
+        "sendProactiveMessageAction",
+        "createProactiveTaskAction",
+        "updateProactiveTaskAction",
+        "setProactiveTaskEnabledAction",
+        "deleteProactiveTaskAction",
+        "runProactiveTaskNowAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/settings/webhooks/actions.ts",
+      "feature": "webhook-bots",
+      "count": 11,
+      "names": [
+        "createWebhookBotAction",
+        "updateWebhookBotAction",
+        "setWebhookBotEnabledAction",
+        "rotateWebhookTokenAction",
+        "deleteWebhookBotAction",
+        "pingWebhookBotAction",
+        "rotateOrcaSyncKeyAction",
+        "revealOrcaSyncKeyAction",
+        "addOrcaCustomModelAction",
+        "removeOrcaCustomModelAction",
+        "deleteOrcaSnapshotAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/studio/actions.ts",
+      "feature": "ai-studio",
+      "count": 7,
+      "names": [
+        "setTrustPolicyAction",
+        "resetTrustPoliciesAction",
+        "applyInspectionTemplateAction",
+        "createInspectionAction",
+        "setInspectionEnabledAction",
+        "deleteInspectionAction",
+        "runInspectionNowAction"
+      ]
+    },
+    {
+      "file": "src/app/(app)/tms/actions.ts",
+      "feature": "tms",
+      "count": 12,
+      "names": [
+        "createTransport",
+        "dispatchTransport",
+        "departOrder",
+        "reportPosition",
+        "signOrder",
+        "cancelOrder",
+        "saveVehicle",
+        "deleteVehicle",
+        "saveDriver",
+        "deleteDriver",
+        "saveRoute",
+        "deleteRoute"
+      ]
+    },
+    {
+      "file": "src/app/(app)/wms/actions.ts",
+      "feature": "wms",
+      "count": 13,
+      "names": [
+        "transferInventory",
+        "adjustInventory",
+        "createInbound",
+        "confirmReceive",
+        "cancelInbound",
+        "createOutbound",
+        "startPick",
+        "confirmShip",
+        "cancelOutbound",
+        "saveWarehouse",
+        "deleteWarehouse",
+        "saveLocation",
+        "deleteLocation"
+      ]
+    },
+    {
+      "file": "src/app/(app)/work/actions.ts",
+      "feature": "workbench",
+      "count": 3,
+      "names": [
+        "setRailPin",
+        "setRailOrder",
+        "setRailWebPin"
+      ]
+    },
+    {
+      "file": "src/app/login/actions.ts",
+      "feature": "auth",
+      "count": 2,
+      "names": [
+        "login",
+        "logout"
+      ]
+    },
+    {
+      "file": "src/app/setup/actions.ts",
+      "feature": "auth",
+      "count": 1,
+      "names": [
+        "setupWorkspace"
+      ]
+    }
+  ],
+  "navHrefs": {
+    "/oa": [
+      "src/lib/nav.ts"
+    ],
+    "/oa/approvals": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/oa/announcements": [
+      "src/lib/nav.ts"
+    ],
+    "/oa/calendar": [
+      "src/lib/nav.ts",
+      "src/components/shell/app-rail.tsx"
+    ],
+    "/oa/flows": [
+      "src/lib/nav.ts"
+    ],
+    "/crm": [
+      "src/lib/nav.ts"
+    ],
+    "/crm/customers": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/crm/opportunities": [
+      "src/lib/nav.ts"
+    ],
+    "/crm/followups": [
+      "src/lib/nav.ts"
+    ],
+    "/erp": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/erp/products": [
+      "src/lib/nav.ts"
+    ],
+    "/erp/suppliers": [
+      "src/lib/nav.ts"
+    ],
+    "/erp/purchase": [
+      "src/lib/nav.ts"
+    ],
+    "/erp/sales": [
+      "src/lib/nav.ts"
+    ],
+    "/finance": [
+      "src/lib/nav.ts"
+    ],
+    "/finance/invoices": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/finance/payments": [
+      "src/lib/nav.ts"
+    ],
+    "/finance/vouchers": [
+      "src/lib/nav.ts"
+    ],
+    "/finance/accounts": [
+      "src/lib/nav.ts"
+    ],
+    "/wms": [
+      "src/lib/nav.ts"
+    ],
+    "/wms/inventory": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/wms/inbound": [
+      "src/lib/nav.ts"
+    ],
+    "/wms/outbound": [
+      "src/lib/nav.ts"
+    ],
+    "/wms/movements": [
+      "src/lib/nav.ts"
+    ],
+    "/wms/warehouses": [
+      "src/lib/nav.ts"
+    ],
+    "/tms": [
+      "src/lib/nav.ts"
+    ],
+    "/tms/orders": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/tms/vehicles": [
+      "src/lib/nav.ts"
+    ],
+    "/tms/drivers": [
+      "src/lib/nav.ts"
+    ],
+    "/tms/routes": [
+      "src/lib/nav.ts"
+    ],
+    "/pms": [
+      "src/lib/nav.ts",
+      "src/app/(app)/work/page.tsx"
+    ],
+    "/pms/tasks": [
+      "src/lib/nav.ts"
+    ],
+    "/pms/my-tasks": [
+      "src/lib/nav.ts"
+    ],
+    "/messages": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/inbox": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/studio": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/docs": [
+      "src/components/shell/app-rail.tsx"
+    ],
+    "/work": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/orca": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/contacts": [
+      "src/components/shell/app-rail.tsx",
+      "src/components/shell/command-palette.tsx"
+    ],
+    "/settings/members": [
+      "src/lib/permissions.ts"
+    ],
+    "/settings/departments": [
+      "src/lib/permissions.ts"
+    ],
+    "/settings/roles": [
+      "src/lib/permissions.ts"
+    ],
+    "/settings/apps": [
+      "src/lib/permissions.ts"
+    ],
+    "/settings/audit": [
+      "src/lib/permissions.ts"
+    ],
+    "/settings/profile": [
+      "src/app/(app)/me/me-links.ts",
+      "src/components/settings/settings-nav.tsx"
+    ],
+    "/settings/webhooks": [
+      "src/app/(app)/me/me-links.ts",
+      "src/components/settings/settings-nav.tsx"
+    ],
+    "/settings/ai": [
+      "src/app/(app)/me/me-links.ts",
+      "src/components/settings/settings-nav.tsx"
+    ]
+  },
+  "permissions": [
+    {
+      "key": "docs:view",
+      "module": "docs",
+      "prodFiles": 27,
+      "testFiles": 37
+    },
+    {
+      "key": "docs:edit",
+      "module": "docs",
+      "prodFiles": 18,
+      "testFiles": 24
+    },
+    {
+      "key": "docs:space_create",
+      "module": "docs",
+      "prodFiles": 4,
+      "testFiles": 2
+    },
+    {
+      "key": "docs:trash_empty",
+      "module": "docs",
+      "prodFiles": 2,
+      "testFiles": 3
+    },
+    {
+      "key": "oa:view",
+      "module": "oa",
+      "prodFiles": 18,
+      "testFiles": 28
+    },
+    {
+      "key": "oa:announcement",
+      "module": "oa",
+      "prodFiles": 5,
+      "testFiles": 1
+    },
+    {
+      "key": "oa:flow",
+      "module": "oa",
+      "prodFiles": 4,
+      "testFiles": 1
+    },
+    {
+      "key": "oa:approval_all",
+      "module": "oa",
+      "prodFiles": 2,
+      "testFiles": 1
+    },
+    {
+      "key": "crm:view",
+      "module": "crm",
+      "prodFiles": 13,
+      "testFiles": 18
+    },
+    {
+      "key": "crm:write",
+      "module": "crm",
+      "prodFiles": 12,
+      "testFiles": 14
+    },
+    {
+      "key": "crm:manage",
+      "module": "crm",
+      "prodFiles": 3,
+      "testFiles": 1
+    },
+    {
+      "key": "erp:view",
+      "module": "erp",
+      "prodFiles": 7,
+      "testFiles": 3
+    },
+    {
+      "key": "erp:product",
+      "module": "erp",
+      "prodFiles": 4,
+      "testFiles": 0
+    },
+    {
+      "key": "erp:cost_view",
+      "module": "erp",
+      "prodFiles": 3,
+      "testFiles": 1
+    },
+    {
+      "key": "erp:supplier",
+      "module": "erp",
+      "prodFiles": 4,
+      "testFiles": 0
+    },
+    {
+      "key": "erp:purchase",
+      "module": "erp",
+      "prodFiles": 6,
+      "testFiles": 0
+    },
+    {
+      "key": "erp:sales",
+      "module": "erp",
+      "prodFiles": 11,
+      "testFiles": 1
+    },
+    {
+      "key": "finance:view",
+      "module": "finance",
+      "prodFiles": 6,
+      "testFiles": 2
+    },
+    {
+      "key": "finance:payment",
+      "module": "finance",
+      "prodFiles": 7,
+      "testFiles": 1
+    },
+    {
+      "key": "finance:voucher",
+      "module": "finance",
+      "prodFiles": 6,
+      "testFiles": 0
+    },
+    {
+      "key": "finance:void",
+      "module": "finance",
+      "prodFiles": 3,
+      "testFiles": 0
+    },
+    {
+      "key": "wms:view",
+      "module": "wms",
+      "prodFiles": 5,
+      "testFiles": 0
+    },
+    {
+      "key": "wms:write",
+      "module": "wms",
+      "prodFiles": 7,
+      "testFiles": 1
+    },
+    {
+      "key": "wms:manage",
+      "module": "wms",
+      "prodFiles": 4,
+      "testFiles": 0
+    },
+    {
+      "key": "tms:view",
+      "module": "tms",
+      "prodFiles": 7,
+      "testFiles": 1
+    },
+    {
+      "key": "tms:write",
+      "module": "tms",
+      "prodFiles": 5,
+      "testFiles": 0
+    },
+    {
+      "key": "tms:manage",
+      "module": "tms",
+      "prodFiles": 5,
+      "testFiles": 0
+    },
+    {
+      "key": "pms:view",
+      "module": "pms",
+      "prodFiles": 30,
+      "testFiles": 88
+    },
+    {
+      "key": "pms:write",
+      "module": "pms",
+      "prodFiles": 7,
+      "testFiles": 8
+    },
+    {
+      "key": "pms:manage",
+      "module": "pms",
+      "prodFiles": 14,
+      "testFiles": 19
+    },
+    {
+      "key": "orca:view",
+      "module": "orca",
+      "prodFiles": 6,
+      "testFiles": 60
+    },
+    {
+      "key": "orca:dispatch",
+      "module": "orca",
+      "prodFiles": 2,
+      "testFiles": 37
+    },
+    {
+      "key": "orca:admin",
+      "module": "orca",
+      "prodFiles": 4,
+      "testFiles": 53
+    },
+    {
+      "key": "webhook:use",
+      "module": "webhook",
+      "prodFiles": 6,
+      "testFiles": 4
+    },
+    {
+      "key": "ai:use",
+      "module": "ai",
+      "prodFiles": 13,
+      "testFiles": 58
+    },
+    {
+      "key": "settings:members",
+      "module": "settings",
+      "prodFiles": 3,
+      "testFiles": 2
+    },
+    {
+      "key": "settings:departments",
+      "module": "settings",
+      "prodFiles": 2,
+      "testFiles": 0
+    },
+    {
+      "key": "settings:roles",
+      "module": "settings",
+      "prodFiles": 3,
+      "testFiles": 3
+    },
+    {
+      "key": "settings:apps",
+      "module": "settings",
+      "prodFiles": 3,
+      "testFiles": 1
+    },
+    {
+      "key": "settings:audit",
+      "module": "settings",
+      "prodFiles": 1,
+      "testFiles": 7
+    },
+    {
+      "key": "settings:orca_catalog",
+      "module": "settings",
+      "prodFiles": 3,
+      "testFiles": 1
+    },
+    {
+      "key": "settings:ai",
+      "module": "settings",
+      "prodFiles": 1,
+      "testFiles": 8
+    }
+  ],
+  "models": [
+    {
+      "name": "Role",
+      "owner": "org-admin",
+      "fields": 11,
+      "readSites": 16,
+      "writeSites": 7,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-core",
+        "app-switches",
+        "auth",
+        "oa-approvals",
+        "orca",
+        "org-admin",
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "UserRole",
+      "owner": "org-admin",
+      "fields": 6,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "auth"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Department",
+      "owner": "org-admin",
+      "fields": 10,
+      "readSites": 14,
+      "writeSites": 4,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "ai-actions",
+        "auth",
+        "contacts",
+        "oa-approvals",
+        "org-admin"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "User",
+      "owner": "org-admin",
+      "fields": 83,
+      "readSites": 148,
+      "writeSites": 25,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-hermes-ext",
+        "ai-proactive",
+        "ai-studio",
+        "auth",
+        "base",
+        "contacts",
+        "crm",
+        "deliverables",
+        "docs",
+        "docs-files",
+        "im",
+        "im-biz",
+        "im-calls",
+        "inbox",
+        "oa-announcements",
+        "oa-approvals",
+        "oa-calendar",
+        "orca",
+        "org-admin",
+        "pms",
+        "pms-tasks",
+        "profile",
+        "push",
+        "realtime",
+        "tms",
+        "webhook-bots",
+        "wms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Notification",
+      "owner": "inbox",
+      "fields": 11,
+      "readSites": 12,
+      "writeSites": 8,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "inbox",
+        "oa-announcements",
+        "oa-approvals",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Comment",
+      "owner": "common",
+      "fields": 13,
+      "readSites": 15,
+      "writeSites": 16,
+      "seedWrites": 5,
+      "accessedFrom": [
+        "ai-actions",
+        "docs",
+        "oa-approvals",
+        "orca",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AuditLog",
+      "owner": "org-admin",
+      "fields": 8,
+      "readSites": 24,
+      "writeSites": 1,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-studio",
+        "crm",
+        "erp",
+        "inbox",
+        "orca",
+        "org-admin",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Sequence",
+      "owner": "common",
+      "fields": 2,
+      "readSites": 1,
+      "writeSites": 5,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "base",
+        "common",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AppSetting",
+      "owner": "app-switches",
+      "fields": 4,
+      "readSites": 1,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "app-switches",
+        "org-admin"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Space",
+      "owner": "docs",
+      "fields": 16,
+      "readSites": 13,
+      "writeSites": 6,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "ai-actions",
+        "docs",
+        "docs-database",
+        "docs-graph",
+        "orca",
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "SpaceMember",
+      "owner": "docs",
+      "fields": 6,
+      "readSites": 1,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs",
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Document",
+      "owner": "docs",
+      "fields": 35,
+      "readSites": 100,
+      "writeSites": 48,
+      "seedWrites": 4,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-capabilities",
+        "ai-core",
+        "ai-studio",
+        "base",
+        "deliverables",
+        "docs",
+        "docs-database",
+        "docs-files",
+        "docs-graph",
+        "docs-whiteboard",
+        "pms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DatabaseSchema",
+      "owner": "docs-database",
+      "fields": 6,
+      "readSites": 5,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-studio",
+        "docs-database",
+        "docs-files"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DatabaseSchemaVersion",
+      "owner": "docs-database",
+      "fields": 11,
+      "readSites": 7,
+      "writeSites": 7,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs-database",
+        "docs-files"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DatabaseRowLink",
+      "owner": "docs-database",
+      "fields": 10,
+      "readSites": 6,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs-database"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DocumentFavorite",
+      "owner": "docs",
+      "fields": 6,
+      "readSites": 7,
+      "writeSites": 2,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "docs"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DocumentRecent",
+      "owner": "docs",
+      "fields": 6,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs",
+        "shell"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DocumentVersion",
+      "owner": "docs",
+      "fields": 8,
+      "readSites": 13,
+      "writeSites": 12,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "docs",
+        "docs-files",
+        "docs-whiteboard"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DocumentLink",
+      "owner": "docs-graph",
+      "fields": 8,
+      "readSites": 2,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs-graph"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "DocumentAttachment",
+      "owner": "docs",
+      "fields": 12,
+      "readSites": 6,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "docs",
+        "docs-files",
+        "docs-whiteboard",
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ApprovalFlow",
+      "owner": "oa-approvals",
+      "fields": 13,
+      "readSites": 16,
+      "writeSites": 6,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "auth",
+        "oa-approvals",
+        "oa-home"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ApprovalInstance",
+      "owner": "oa-approvals",
+      "fields": 15,
+      "readSites": 30,
+      "writeSites": 3,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-daily-report",
+        "ai-studio",
+        "auth",
+        "erp",
+        "finance",
+        "im",
+        "oa-approvals",
+        "oa-home",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ApprovalTask",
+      "owner": "oa-approvals",
+      "fields": 11,
+      "readSites": 4,
+      "writeSites": 4,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "ai-actions",
+        "im",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Announcement",
+      "owner": "oa-announcements",
+      "fields": 10,
+      "readSites": 18,
+      "writeSites": 4,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-daily-report",
+        "oa-announcements",
+        "oa-home",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AnnouncementRead",
+      "owner": "oa-announcements",
+      "fields": 6,
+      "readSites": 1,
+      "writeSites": 1,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "oa-announcements"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "CalendarEvent",
+      "owner": "oa-calendar",
+      "fields": 12,
+      "readSites": 19,
+      "writeSites": 5,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-daily-report",
+        "ai-studio",
+        "im",
+        "im-biz",
+        "oa-calendar",
+        "oa-home",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "EventAttendee",
+      "owner": "oa-calendar",
+      "fields": 6,
+      "readSites": 4,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "oa-calendar"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Customer",
+      "owner": "crm",
+      "fields": 22,
+      "readSites": 36,
+      "writeSites": 11,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-studio",
+        "auth",
+        "crm",
+        "erp",
+        "im",
+        "im-biz",
+        "oa-approvals",
+        "pms",
+        "tms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Contact",
+      "owner": "crm",
+      "fields": 9,
+      "readSites": 13,
+      "writeSites": 11,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-studio",
+        "auth",
+        "crm"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Opportunity",
+      "owner": "crm",
+      "fields": 16,
+      "readSites": 30,
+      "writeSites": 6,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-studio",
+        "auth",
+        "crm",
+        "erp",
+        "im",
+        "im-biz",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "FollowUp",
+      "owner": "crm",
+      "fields": 11,
+      "readSites": 9,
+      "writeSites": 3,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-studio",
+        "auth",
+        "crm"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Product",
+      "owner": "erp",
+      "fields": 19,
+      "readSites": 22,
+      "writeSites": 4,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "crm",
+        "erp",
+        "oa-approvals",
+        "wms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Supplier",
+      "owner": "erp",
+      "fields": 12,
+      "readSites": 6,
+      "writeSites": 3,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "erp"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "PurchaseOrder",
+      "owner": "erp",
+      "fields": 18,
+      "readSites": 19,
+      "writeSites": 11,
+      "seedWrites": 5,
+      "accessedFrom": [
+        "auth",
+        "erp",
+        "im",
+        "oa-approvals",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "PurchaseOrderItem",
+      "owner": "erp",
+      "fields": 8,
+      "readSites": 0,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "erp",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "SalesOrder",
+      "owner": "erp",
+      "fields": 23,
+      "readSites": 19,
+      "writeSites": 10,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "ai-actions",
+        "auth",
+        "erp",
+        "finance",
+        "im",
+        "oa-approvals",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "SalesOrderItem",
+      "owner": "erp",
+      "fields": 8,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "erp",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Account",
+      "owner": "finance",
+      "fields": 5,
+      "readSites": 4,
+      "writeSites": 3,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "auth",
+        "finance"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "JournalEntry",
+      "owner": "finance",
+      "fields": 10,
+      "readSites": 6,
+      "writeSites": 2,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "finance",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "JournalLine",
+      "owner": "finance",
+      "fields": 8,
+      "readSites": 4,
+      "writeSites": 0,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "finance"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Invoice",
+      "owner": "finance",
+      "fields": 18,
+      "readSites": 15,
+      "writeSites": 4,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "erp",
+        "finance",
+        "oa-approvals",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Payment",
+      "owner": "finance",
+      "fields": 11,
+      "readSites": 2,
+      "writeSites": 1,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "finance",
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Warehouse",
+      "owner": "wms",
+      "fields": 15,
+      "readSites": 16,
+      "writeSites": 3,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "ai-actions",
+        "auth",
+        "crm",
+        "erp",
+        "tms",
+        "wms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Location",
+      "owner": "wms",
+      "fields": 8,
+      "readSites": 4,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "wms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Inventory",
+      "owner": "wms",
+      "fields": 10,
+      "readSites": 18,
+      "writeSites": 4,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "crm",
+        "erp",
+        "oa-approvals",
+        "wms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "InboundOrder",
+      "owner": "wms",
+      "fields": 15,
+      "readSites": 10,
+      "writeSites": 6,
+      "seedWrites": 4,
+      "accessedFrom": [
+        "erp",
+        "finance",
+        "oa-approvals",
+        "wms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "InboundItem",
+      "owner": "wms",
+      "fields": 10,
+      "readSites": 0,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OutboundOrder",
+      "owner": "wms",
+      "fields": 15,
+      "readSites": 11,
+      "writeSites": 7,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "erp",
+        "finance",
+        "oa-approvals",
+        "wms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OutboundItem",
+      "owner": "wms",
+      "fields": 8,
+      "readSites": 0,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "StockMovement",
+      "owner": "wms",
+      "fields": 15,
+      "readSites": 8,
+      "writeSites": 1,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "wms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Vehicle",
+      "owner": "tms",
+      "fields": 8,
+      "readSites": 8,
+      "writeSites": 5,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "oa-approvals",
+        "tms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Driver",
+      "owner": "tms",
+      "fields": 9,
+      "readSites": 8,
+      "writeSites": 5,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "oa-approvals",
+        "tms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Route",
+      "owner": "tms",
+      "fields": 9,
+      "readSites": 3,
+      "writeSites": 3,
+      "seedWrites": 4,
+      "accessedFrom": [
+        "tms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TransportOrder",
+      "owner": "tms",
+      "fields": 28,
+      "readSites": 24,
+      "writeSites": 7,
+      "seedWrites": 7,
+      "accessedFrom": [
+        "auth",
+        "finance",
+        "im",
+        "oa-approvals",
+        "tms",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TransportEvent",
+      "owner": "tms",
+      "fields": 9,
+      "readSites": 0,
+      "writeSites": 1,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "oa-approvals"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Project",
+      "owner": "pms",
+      "fields": 31,
+      "readSites": 65,
+      "writeSites": 9,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-daily-report",
+        "ai-studio",
+        "auth",
+        "docs",
+        "im",
+        "im-biz",
+        "im-task-cards",
+        "orca",
+        "pms",
+        "pms-tasks",
+        "shell",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ProjectMember",
+      "owner": "pms",
+      "fields": 6,
+      "readSites": 10,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "orca",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Milestone",
+      "owner": "pms",
+      "fields": 9,
+      "readSites": 16,
+      "writeSites": 3,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-studio",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TaskType",
+      "owner": "pms-tasks",
+      "fields": 8,
+      "readSites": 8,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Task",
+      "owner": "pms-tasks",
+      "fields": 36,
+      "readSites": 111,
+      "writeSites": 17,
+      "seedWrites": 2,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-daily-report",
+        "ai-studio",
+        "auth",
+        "im",
+        "im-task-cards",
+        "orca",
+        "pms",
+        "pms-tasks",
+        "workbench"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TaskCollaborator",
+      "owner": "pms-tasks",
+      "fields": 6,
+      "readSites": 6,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TaskAttachment",
+      "owner": "pms-tasks",
+      "fields": 20,
+      "readSites": 13,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TimeLog",
+      "owner": "pms",
+      "fields": 9,
+      "readSites": 8,
+      "writeSites": 2,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Conversation",
+      "owner": "im",
+      "fields": 26,
+      "readSites": 57,
+      "writeSites": 18,
+      "seedWrites": 3,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-hermes-ext",
+        "ai-proactive",
+        "ai-studio",
+        "crm",
+        "im",
+        "im-biz",
+        "im-calls",
+        "im-task-cards",
+        "oa-calendar",
+        "orca",
+        "pms",
+        "pms-tasks",
+        "push",
+        "search",
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ConversationMember",
+      "owner": "im",
+      "fields": 10,
+      "readSites": 54,
+      "writeSites": 22,
+      "seedWrites": 1,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-hermes-ext",
+        "ai-proactive",
+        "ai-studio",
+        "im",
+        "im-biz",
+        "im-calls",
+        "im-task-cards",
+        "orca",
+        "pms",
+        "pms-tasks",
+        "push",
+        "realtime",
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Message",
+      "owner": "im",
+      "fields": 25,
+      "readSites": 64,
+      "writeSites": 11,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-core",
+        "ai-studio",
+        "im",
+        "im-task-cards",
+        "orca",
+        "pms-tasks",
+        "push",
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "MessageReaction",
+      "owner": "im",
+      "fields": 6,
+      "readSites": 2,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "Attachment",
+      "owner": "im",
+      "fields": 13,
+      "readSites": 8,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "CallSession",
+      "owner": "im-calls",
+      "fields": 11,
+      "readSites": 9,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im-calls",
+        "realtime"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ContactRemark",
+      "owner": "contacts",
+      "fields": 7,
+      "readSites": 6,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "contacts"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "WebhookConnector",
+      "owner": "webhook-bots",
+      "fields": 19,
+      "readSites": 8,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca-catalog",
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "WebhookConversationConfig",
+      "owner": "webhook-bots",
+      "fields": 7,
+      "readSites": 1,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "WebhookDeliveryLog",
+      "owner": "webhook-bots",
+      "fields": 12,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "webhook-bots"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiProvider",
+      "owner": "ai-core",
+      "fields": 21,
+      "readSites": 6,
+      "writeSites": 7,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-capabilities",
+        "ai-core",
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiAgent",
+      "owner": "ai-core",
+      "fields": 19,
+      "readSites": 27,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core",
+        "ai-hermes-ext",
+        "ai-proactive",
+        "ai-studio"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiHermesProfile",
+      "owner": "ai-core",
+      "fields": 16,
+      "readSites": 12,
+      "writeSites": 10,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core",
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiConversationState",
+      "owner": "ai-core",
+      "fields": 9,
+      "readSites": 1,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiActionDraft",
+      "owner": "ai-actions",
+      "fields": 29,
+      "readSites": 20,
+      "writeSites": 24,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-studio"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiActionPlan",
+      "owner": "ai-actions",
+      "fields": 21,
+      "readSites": 11,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-studio"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiTrustPolicy",
+      "owner": "ai-actions",
+      "fields": 8,
+      "readSites": 3,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-actions",
+        "ai-studio"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiMcpCredential",
+      "owner": "ai-hermes-ext",
+      "fields": 12,
+      "readSites": 7,
+      "writeSites": 7,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core",
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiMcpGrant",
+      "owner": "ai-hermes-ext",
+      "fields": 17,
+      "readSites": 3,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core",
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiHermesPairToken",
+      "owner": "ai-hermes-ext",
+      "fields": 17,
+      "readSites": 3,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaCatalogSnapshot",
+      "owner": "orca-catalog",
+      "fields": 10,
+      "readSites": 5,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca-catalog"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaCustomModel",
+      "owner": "orca-catalog",
+      "fields": 9,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca-catalog"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaCatalogSyncKey",
+      "owner": "orca-catalog",
+      "fields": 8,
+      "readSites": 3,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca-catalog"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiHermesPushConfig",
+      "owner": "ai-hermes-ext",
+      "fields": 11,
+      "readSites": 3,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiHermesPushTarget",
+      "owner": "ai-hermes-ext",
+      "fields": 8,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiHermesPushLog",
+      "owner": "ai-hermes-ext",
+      "fields": 8,
+      "readSites": 3,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-hermes-ext"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiAgentProactiveConfig",
+      "owner": "ai-proactive",
+      "fields": 11,
+      "readSites": 2,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-core",
+        "ai-proactive"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiAgentProactiveTarget",
+      "owner": "ai-proactive",
+      "fields": 8,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-proactive"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiAgentProactiveTask",
+      "owner": "ai-proactive",
+      "fields": 32,
+      "readSites": 18,
+      "writeSites": 12,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-proactive",
+        "ai-studio"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiAgentProactiveLog",
+      "owner": "ai-proactive",
+      "fields": 9,
+      "readSites": 3,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-proactive"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiModelCapability",
+      "owner": "ai-capabilities",
+      "fields": 13,
+      "readSites": 13,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-capabilities",
+        "ai-core"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiModelDefault",
+      "owner": "ai-capabilities",
+      "fields": 9,
+      "readSites": 2,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-capabilities"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "AiDocEmbedding",
+      "owner": "ai-capabilities",
+      "fields": 10,
+      "readSites": 1,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "ai-capabilities",
+        "docs"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "BaseApp",
+      "owner": "base",
+      "fields": 16,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "base"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "BaseTable",
+      "owner": "base",
+      "fields": 14,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "base"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "BaseView",
+      "owner": "base",
+      "fields": 11,
+      "readSites": 5,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "base"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "BaseDeliverableVersion",
+      "owner": "deliverables",
+      "fields": 20,
+      "readSites": 19,
+      "writeSites": 7,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "deliverables"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "BaseDeliverableEmbedding",
+      "owner": "ai-capabilities",
+      "fields": 10,
+      "readSites": 1,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "deliverables"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBridgeNode",
+      "owner": "orca",
+      "fields": 18,
+      "readSites": 46,
+      "writeSites": 12,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBridgePairToken",
+      "owner": "orca",
+      "fields": 11,
+      "readSites": 1,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaHost",
+      "owner": "orca",
+      "fields": 17,
+      "readSites": 17,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaRepo",
+      "owner": "orca",
+      "fields": 20,
+      "readSites": 13,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBot",
+      "owner": "orca",
+      "fields": 37,
+      "readSites": 67,
+      "writeSites": 17,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaSession",
+      "owner": "orca",
+      "fields": 39,
+      "readSites": 66,
+      "writeSites": 20,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaSessionEntry",
+      "owner": "orca",
+      "fields": 12,
+      "readSites": 12,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ProjectOrcaBinding",
+      "owner": "orca",
+      "fields": 24,
+      "readSites": 36,
+      "writeSites": 18,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "ProjectOrcaBot",
+      "owner": "orca",
+      "fields": 10,
+      "readSites": 43,
+      "writeSites": 12,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca",
+        "pms"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBotVirtualUser",
+      "owner": "orca",
+      "fields": 6,
+      "readSites": 21,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca",
+        "pms",
+        "pms-tasks"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBotGrant",
+      "owner": "orca",
+      "fields": 9,
+      "readSites": 3,
+      "writeSites": 3,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TaskOrcaRun",
+      "owner": "orca",
+      "fields": 59,
+      "readSites": 46,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "TaskOrcaEvent",
+      "owner": "orca",
+      "fields": 13,
+      "readSites": 2,
+      "writeSites": 28,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaCommand",
+      "owner": "orca",
+      "fields": 28,
+      "readSites": 21,
+      "writeSites": 21,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaInstance",
+      "owner": "orca",
+      "fields": 27,
+      "readSites": 51,
+      "writeSites": 17,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaPeerLink",
+      "owner": "orca",
+      "fields": 16,
+      "readSites": 7,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaProject",
+      "owner": "orca",
+      "fields": 14,
+      "readSites": 12,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaProjectMergeOverride",
+      "owner": "orca",
+      "fields": 7,
+      "readSites": 2,
+      "writeSites": 0,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaProjectMergeSuggestion",
+      "owner": "orca",
+      "fields": 11,
+      "readSites": 2,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaHostSetup",
+      "owner": "orca",
+      "fields": 33,
+      "readSites": 48,
+      "writeSites": 9,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaWorktree",
+      "owner": "orca",
+      "fields": 28,
+      "readSites": 10,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBotItem",
+      "owner": "orca",
+      "fields": 22,
+      "readSites": 28,
+      "writeSites": 7,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaBotItemLink",
+      "owner": "orca",
+      "fields": 16,
+      "readSites": 6,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaAutomation",
+      "owner": "orca",
+      "fields": 17,
+      "readSites": 1,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaRun",
+      "owner": "orca",
+      "fields": 10,
+      "readSites": 0,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaWorker",
+      "owner": "orca",
+      "fields": 28,
+      "readSites": 11,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaImThreadBinding",
+      "owner": "orca",
+      "fields": 14,
+      "readSites": 1,
+      "writeSites": 4,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaTaskLink",
+      "owner": "orca",
+      "fields": 13,
+      "readSites": 11,
+      "writeSites": 6,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaNativeGroup",
+      "owner": "orca",
+      "fields": 10,
+      "readSites": 6,
+      "writeSites": 2,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaNativeGroupMember",
+      "owner": "orca",
+      "fields": 9,
+      "readSites": 0,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaGroupBotMember",
+      "owner": "orca",
+      "fields": 10,
+      "readSites": 9,
+      "writeSites": 5,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaGroupBranch",
+      "owner": "orca",
+      "fields": 10,
+      "readSites": 8,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca",
+        "push"
+      ],
+      "relationOnly": false
+    },
+    {
+      "name": "OrcaGroupBranchRead",
+      "owner": "orca",
+      "fields": 5,
+      "readSites": 3,
+      "writeSites": 1,
+      "seedWrites": 0,
+      "accessedFrom": [
+        "im",
+        "orca"
+      ],
+      "relationOnly": false
+    }
+  ],
+  "migrations": [
+    {
+      "file": "desktop/migrations/0001_init.sql",
+      "created": [
+        "Role",
+        "Department",
+        "User",
+        "Notification",
+        "Comment",
+        "AuditLog",
+        "Sequence",
+        "AppSetting",
+        "Space",
+        "SpaceMember",
+        "Document",
+        "DatabaseSchema",
+        "DatabaseSchemaVersion",
+        "DatabaseRowLink",
+        "DocumentFavorite",
+        "DocumentVersion",
+        "DocumentLink",
+        "DocumentAttachment",
+        "ApprovalFlow",
+        "ApprovalInstance",
+        "ApprovalTask",
+        "Announcement",
+        "AnnouncementRead",
+        "CalendarEvent",
+        "EventAttendee",
+        "Customer",
+        "Contact",
+        "Opportunity",
+        "FollowUp",
+        "Product",
+        "Supplier",
+        "PurchaseOrder",
+        "PurchaseOrderItem",
+        "SalesOrder",
+        "SalesOrderItem",
+        "Account",
+        "JournalEntry",
+        "JournalLine",
+        "Invoice",
+        "Payment",
+        "Warehouse",
+        "Location",
+        "Inventory",
+        "InboundOrder",
+        "InboundItem",
+        "OutboundOrder",
+        "OutboundItem",
+        "StockMovement",
+        "Vehicle",
+        "Driver",
+        "Route",
+        "TransportOrder",
+        "TransportEvent",
+        "Project",
+        "ProjectMember",
+        "Milestone",
+        "Task",
+        "TimeLog",
+        "Conversation",
+        "ConversationMember",
+        "Message",
+        "MessageReaction",
+        "Attachment",
+        "CallSession"
+      ],
+      "altered": [],
+      "lines": 1129
+    },
+    {
+      "file": "desktop/migrations/0002_schema_202611221437.sql",
+      "created": [
+        "new_Space"
+      ],
+      "altered": [
+        "new_Space"
+      ],
+      "lines": 23
+    },
+    {
+      "file": "desktop/migrations/0003_schema_202611221553.sql",
+      "created": [
+        "DocumentRecent",
+        "TaskType",
+        "new_User",
+        "new_Project",
+        "new_Task"
+      ],
+      "altered": [
+        "new_User",
+        "new_Project",
+        "new_Task"
+      ],
+      "lines": 116
+    },
+    {
+      "file": "desktop/migrations/0004_schema_202611241702.sql",
+      "created": [
+        "WebhookConnector",
+        "WebhookConversationConfig",
+        "WebhookDeliveryLog",
+        "new_User"
+      ],
+      "altered": [
+        "new_User"
+      ],
+      "lines": 84
+    },
+    {
+      "file": "desktop/migrations/0005_schema_202611280717.sql",
+      "created": [
+        "OrcaCatalogSnapshot",
+        "OrcaCustomModel",
+        "OrcaCatalogSyncKey"
+      ],
+      "altered": [],
+      "lines": 45
+    },
+    {
+      "file": "desktop/migrations/0006_schema_202611300409.sql",
+      "created": [
+        "UserRole",
+        "new_Role",
+        "new_Space",
+        "new_Project"
+      ],
+      "altered": [
+        "new_Role",
+        "new_Space",
+        "new_Project"
+      ],
+      "lines": 93
+    },
+    {
+      "file": "desktop/migrations/0007_schema_202612020900.sql",
+      "created": [
+        "AiProvider",
+        "AiAgent",
+        "AiConversationState"
+      ],
+      "altered": [],
+      "lines": 77
+    },
+    {
+      "file": "desktop/migrations/0008_schema_202612021139.sql",
+      "created": [
+        "AiActionDraft"
+      ],
+      "altered": [],
+      "lines": 25
+    },
+    {
+      "file": "desktop/migrations/0009_schema_202612030405.sql",
+      "created": [
+        "AiMcpCredential",
+        "AiMcpGrant"
+      ],
+      "altered": [],
+      "lines": 51
+    },
+    {
+      "file": "desktop/migrations/0010_schema_202612030803.sql",
+      "created": [
+        "AiHermesProfile",
+        "new_AiAgent",
+        "new_AiMcpCredential",
+        "new_AiMcpGrant"
+      ],
+      "altered": [
+        "AiProvider",
+        "new_AiAgent",
+        "new_AiMcpCredential",
+        "new_AiMcpGrant"
+      ],
+      "lines": 152
+    },
+    {
+      "file": "desktop/migrations/0011_schema_202612031703.sql",
+      "created": [
+        "AiHermesPairToken"
+      ],
+      "altered": [],
+      "lines": 31
+    },
+    {
+      "file": "desktop/migrations/0012_schema_202612040656.sql",
+      "created": [],
+      "altered": [
+        "AiHermesPairToken"
+      ],
+      "lines": 8
+    },
+    {
+      "file": "desktop/migrations/0013_schema_202612040857.sql",
+      "created": [
+        "ContactRemark"
+      ],
+      "altered": [
+        "AiAgent"
+      ],
+      "lines": 19
+    },
+    {
+      "file": "desktop/migrations/0014_hermes_mcp_push.sql",
+      "created": [
+        "AiHermesPushConfig",
+        "AiHermesPushTarget",
+        "AiHermesPushLog"
+      ],
+      "altered": [],
+      "lines": 46
+    },
+    {
+      "file": "desktop/migrations/0015_ai_proactive_push.sql",
+      "created": [
+        "AiAgentProactiveConfig",
+        "AiAgentProactiveTarget",
+        "AiAgentProactiveTask",
+        "AiAgentProactiveLog"
+      ],
+      "altered": [],
+      "lines": 91
+    },
+    {
+      "file": "desktop/migrations/0016_ai_multimodal_models.sql",
+      "created": [
+        "AiModelCapability",
+        "AiModelDefault",
+        "AiDocEmbedding"
+      ],
+      "altered": [],
+      "lines": 64
+    },
+    {
+      "file": "desktop/migrations/0017_ai_action_gateway.sql",
+      "created": [],
+      "altered": [
+        "AiActionDraft"
+      ],
+      "lines": 15
+    },
+    {
+      "file": "desktop/migrations/0018_ai_studio_copilot_plan.sql",
+      "created": [
+        "AiActionPlan"
+      ],
+      "altered": [
+        "Conversation",
+        "Message",
+        "AiActionDraft"
+      ],
+      "lines": 34
+    },
+    {
+      "file": "desktop/migrations/0019_ai_trust_policy.sql",
+      "created": [
+        "AiTrustPolicy"
+      ],
+      "altered": [
+        "AiActionDraft",
+        "AiActionPlan"
+      ],
+      "lines": 22
+    },
+    {
+      "file": "desktop/migrations/0020_base_engine_v2.sql",
+      "created": [
+        "TaskCollaborator",
+        "BaseApp",
+        "BaseTable",
+        "BaseView",
+        "BaseDeliverableVersion",
+        "BaseDeliverableEmbedding"
+      ],
+      "altered": [
+        "Task"
+      ],
+      "lines": 110
+    },
+    {
+      "file": "desktop/migrations/0021_pms_task_optional_project.sql",
+      "created": [
+        "new_Task"
+      ],
+      "altered": [
+        "new_Task"
+      ],
+      "lines": 49
+    },
+    {
+      "file": "desktop/migrations/0022_task_attachments.sql",
+      "created": [
+        "TaskAttachment"
+      ],
+      "altered": [],
+      "lines": 34
+    },
+    {
+      "file": "desktop/migrations/0023_orca_plugin.sql",
+      "created": [
+        "OrcaBridgeNode",
+        "OrcaBridgePairToken",
+        "OrcaHost",
+        "OrcaRepo",
+        "OrcaBot",
+        "OrcaSession",
+        "OrcaSessionEntry",
+        "ProjectOrcaBinding",
+        "ProjectOrcaBot"
+      ],
+      "altered": [],
+      "lines": 256
+    },
+    {
+      "file": "desktop/migrations/0024_orca_task_loop.sql",
+      "created": [
+        "OrcaBotVirtualUser",
+        "TaskOrcaRun",
+        "TaskOrcaEvent",
+        "OrcaCommand",
+        "OrcaImThreadBinding"
+      ],
+      "altered": [
+        "OrcaBridgeNode",
+        "ProjectOrcaBinding"
+      ],
+      "lines": 184
+    },
+    {
+      "file": "desktop/migrations/0025_orca_v3_domain.sql",
+      "created": [
+        "OrcaInstance",
+        "OrcaPeerLink",
+        "OrcaProject",
+        "OrcaProjectMergeOverride",
+        "OrcaProjectMergeSuggestion",
+        "OrcaHostSetup",
+        "OrcaWorktree",
+        "OrcaBotItem",
+        "OrcaBotItemLink",
+        "OrcaAutomation",
+        "OrcaRun",
+        "OrcaWorker"
+      ],
+      "altered": [
+        "OrcaBridgeNode",
+        "OrcaBot",
+        "OrcaSession",
+        "OrcaSessionEntry",
+        "ProjectOrcaBinding",
+        "TaskOrcaRun",
+        "OrcaCommand"
+      ],
+      "lines": 416
+    },
+    {
+      "file": "desktop/migrations/0026_orca_v3_wave2.sql",
+      "created": [],
+      "altered": [
+        "OrcaInstance",
+        "OrcaSession"
+      ],
+      "lines": 9
+    },
+    {
+      "file": "desktop/migrations/0027_orca_v3_soft_delete.sql",
+      "created": [],
+      "altered": [
+        "OrcaWorktree",
+        "OrcaAutomation"
+      ],
+      "lines": 9
+    },
+    {
+      "file": "desktop/migrations/0028_orca_v3_bot_deps_ports.sql",
+      "created": [],
+      "altered": [
+        "OrcaBot",
+        "OrcaWorktree"
+      ],
+      "lines": 10
+    },
+    {
+      "file": "desktop/migrations/0029_orca_task_links.sql",
+      "created": [
+        "OrcaTaskLink"
+      ],
+      "altered": [],
+      "lines": 35
+    },
+    {
+      "file": "desktop/migrations/0030_orca_native_private_bots.sql",
+      "created": [
+        "OrcaBotGrant"
+      ],
+      "altered": [
+        "OrcaBot"
+      ],
+      "lines": 39
+    },
+    {
+      "file": "desktop/migrations/0031_orca_bot_model_switch.sql",
+      "created": [],
+      "altered": [
+        "OrcaBot",
+        "OrcaInstance",
+        "TaskOrcaRun"
+      ],
+      "lines": 15
+    },
+    {
+      "file": "desktop/migrations/0032_orca_command_stale_notice.sql",
+      "created": [],
+      "altered": [
+        "OrcaCommand"
+      ],
+      "lines": 6
+    },
+    {
+      "file": "desktop/migrations/0033_orca_bot_grant_level.sql",
+      "created": [],
+      "altered": [
+        "OrcaBotGrant"
+      ],
+      "lines": 6
+    },
+    {
+      "file": "desktop/migrations/0034_orca_native_groups.sql",
+      "created": [
+        "OrcaNativeGroup",
+        "OrcaNativeGroupMember"
+      ],
+      "altered": [],
+      "lines": 47
+    },
+    {
+      "file": "desktop/migrations/0035_orca_group_bot_members.sql",
+      "created": [
+        "OrcaGroupBotMember"
+      ],
+      "altered": [],
+      "lines": 23
+    },
+    {
+      "file": "desktop/migrations/0036_orca_group_branch_messages.sql",
+      "created": [],
+      "altered": [
+        "Message"
+      ],
+      "lines": 8
+    },
+    {
+      "file": "desktop/migrations/0037_orca_group_branch_companions.sql",
+      "created": [
+        "OrcaGroupBranch",
+        "OrcaGroupBranchRead"
+      ],
+      "altered": [
+        "Message"
+      ],
+      "lines": 44
+    }
+  ],
+  "env": [
+    {
+      "name": "AI_PROACTIVE_SCHEDULER",
+      "files": 1,
+      "features": [
+        "realtime"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ANDROID_HOME",
+      "files": 1,
+      "features": [
+        "mobile"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ANDROID_SDK_ROOT",
+      "files": 1,
+      "features": [
+        "mobile"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ATT_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ATTACHMENT_DIR",
+      "files": 6,
+      "features": [
+        "deliverables",
+        "deploy",
+        "docs",
+        "pms-tasks"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "AUTH_SECRET",
+      "files": 3,
+      "features": [
+        "auth",
+        "deploy",
+        "webhook-bots"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "BACKUP_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "COLLAB_HOST",
+      "files": 1,
+      "features": [
+        "docs"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "COLLAB_HTTP_URL",
+      "files": 1,
+      "features": [
+        "docs"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "COLLAB_PORT",
+      "files": 3,
+      "features": [
+        "docs"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "COLLAB_PUBLIC_URL",
+      "files": 3,
+      "features": [
+        "deploy",
+        "docs"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "DATA_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "DATABASE_URL",
+      "files": 5,
+      "features": [
+        "common",
+        "deploy"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "DB_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "DB_PATH",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "DB_RAW",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ICE_SERVERS",
+      "files": 1,
+      "features": [
+        "im-calls"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "LIVEKIT_API_KEY",
+      "files": 1,
+      "features": [
+        "im-calls"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "LIVEKIT_API_SECRET",
+      "files": 1,
+      "features": [
+        "im-calls"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "LIVEKIT_URL",
+      "files": 1,
+      "features": [
+        "im-calls"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "LOCALAPPDATA",
+      "files": 2,
+      "features": [
+        "mobile",
+        "orca-catalog"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "MOBILE_RELEASE_DIR",
+      "files": 3,
+      "features": [
+        "deploy",
+        "mobile"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "NEXT_DIST_DIR",
+      "files": 1,
+      "features": [
+        "other"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "NEXT_OUTPUT",
+      "files": 1,
+      "features": [
+        "other"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "NEXT_PUBLIC_COLLAB_URL",
+      "files": 1,
+      "features": [
+        "docs"
+      ],
+      "documented": true,
+      "public": true
+    },
+    {
+      "name": "NEXT_PUBLIC_ICE_SERVERS",
+      "files": 1,
+      "features": [
+        "im-calls"
+      ],
+      "documented": false,
+      "public": true
+    },
+    {
+      "name": "NEXT_PUBLIC_REALTIME_URL",
+      "files": 1,
+      "features": [
+        "realtime"
+      ],
+      "documented": true,
+      "public": true
+    },
+    {
+      "name": "NEXT_TELEMETRY_DISABLED",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "NODE_ENV",
+      "files": 2,
+      "features": [
+        "auth",
+        "webhook-bots"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_ATTACHMENTS_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_BACKUP_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_BIND",
+      "files": 3,
+      "features": [
+        "deploy",
+        "desktop"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_CONTROL_TOKEN",
+      "files": 1,
+      "features": [
+        "desktop"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_DATA_DIR",
+      "files": 4,
+      "features": [
+        "deploy",
+        "desktop"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_DB_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_ENV_FILE",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_HOST_PORT",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_IMAGE",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_MIGRATIONS_DIR",
+      "files": 1,
+      "features": [
+        "desktop"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_MOBILE_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_PORT",
+      "files": 3,
+      "features": [
+        "deploy",
+        "desktop"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "OA_PUBLIC_BASE_URL",
+      "files": 5,
+      "features": [
+        "desktop",
+        "mobile",
+        "orca",
+        "webhook-bots"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "OA_UPLOADS_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ORCA_RESOURCES_DIR",
+      "files": 1,
+      "features": [
+        "orca-catalog"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "ORCA_STALE_NOTIFIER",
+      "files": 1,
+      "features": [
+        "realtime"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "PGID",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "PNPM_VERSION",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "PORT",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "POSTGRES_DB",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "POSTGRES_PASSWORD",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "POSTGRES_USER",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "PUID",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "PUSH_DRIVERS",
+      "files": 1,
+      "features": [
+        "push"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "REALTIME_HOST",
+      "files": 1,
+      "features": [
+        "realtime"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "REALTIME_INTERNAL_URL",
+      "files": 1,
+      "features": [
+        "realtime"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "REALTIME_PORT",
+      "files": 2,
+      "features": [
+        "realtime"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "REALTIME_PUBLIC_URL",
+      "files": 3,
+      "features": [
+        "deploy",
+        "realtime"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "REDIS_URL",
+      "files": 3,
+      "features": [
+        "docs",
+        "realtime"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_ACCESS_KEY_ID",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_BUCKET",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_ENDPOINT",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_FORCE_PATH_STYLE",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_REGION",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "S3_SECRET_ACCESS_KEY",
+      "files": 1,
+      "features": [
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "SESSION_COOKIE_NAME",
+      "files": 1,
+      "features": [
+        "auth"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "SESSION_COOKIE_SECURE",
+      "files": 2,
+      "features": [
+        "auth",
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "STORAGE_DRIVER",
+      "files": 3,
+      "features": [
+        "deploy",
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "STORAGE_LOCAL_DIR",
+      "files": 4,
+      "features": [
+        "deploy",
+        "storage"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "TARGET_GID",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "TARGET_UID",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "UPL_DIR",
+      "files": 1,
+      "features": [
+        "deploy"
+      ],
+      "documented": false,
+      "public": false
+    },
+    {
+      "name": "WEBHOOK_ALLOW_PRIVATE_NETWORK",
+      "files": 3,
+      "features": [
+        "browser",
+        "desktop",
+        "webhook-bots"
+      ],
+      "documented": true,
+      "public": false
+    },
+    {
+      "name": "WEBHOOK_ALLOWED_HOSTS",
+      "files": 1,
+      "features": [
+        "webhook-bots"
+      ],
+      "documented": true,
+      "public": false
+    }
+  ],
+  "modules": [
+    {
+      "key": "docs",
+      "name": "文档"
+    },
+    {
+      "key": "oa",
+      "name": "OA 办公"
+    },
+    {
+      "key": "crm",
+      "name": "CRM 客户"
+    },
+    {
+      "key": "erp",
+      "name": "ERP 企业资源"
+    },
+    {
+      "key": "finance",
+      "name": "财务"
+    },
+    {
+      "key": "wms",
+      "name": "WMS 仓储"
+    },
+    {
+      "key": "tms",
+      "name": "TMS 运输"
+    },
+    {
+      "key": "pms",
+      "name": "PMS 项目"
+    },
+    {
+      "key": "orca",
+      "name": "Orca 研发协同"
+    }
+  ],
+  "pluginDefaultOff": [
+    "finance"
+  ],
+  "timers": [
+    {
+      "file": "scripts/orca/oa-orca-bridge.mjs",
+      "feature": "orca",
+      "setInterval": 3,
+      "client": false
+    },
+    {
+      "file": "server/realtime.ts",
+      "feature": "realtime",
+      "setInterval": 2,
+      "client": false
+    },
+    {
+      "file": "src/app/(app)/me/notifications/notifications-client.tsx",
+      "feature": "profile",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/app/(app)/oa/calendar/calendar-view.tsx",
+      "feature": "oa-calendar",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/ai-studio/center/activity-panel.tsx",
+      "feature": "ai-studio",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/ai-studio/pending-count.ts",
+      "feature": "ai-studio",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/ai/action-card.tsx",
+      "feature": "ai-actions",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/ai/plan-card.tsx",
+      "feature": "ai-actions",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/call/call-overlay.tsx",
+      "feature": "im-calls",
+      "setInterval": 2,
+      "client": true
+    },
+    {
+      "file": "src/components/desktop/desktop-topbar.tsx",
+      "feature": "shell",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/im/voice-input-button.tsx",
+      "feature": "ai-capabilities",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/im/webhook-typing-indicator.tsx",
+      "feature": "webhook-bots",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/chat/bot-model-switcher.tsx",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/chat/orca-bot-chat-view.tsx",
+      "feature": "orca",
+      "setInterval": 2,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/cockpit/cockpit-header.tsx",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/orca-pending-count.ts",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/session-reader.tsx",
+      "feature": "orca",
+      "setInterval": 2,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/task-orca-cockpit.tsx",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/orca/workbench/use-orca-resource.ts",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/components/realtime/provider.tsx",
+      "feature": "realtime",
+      "setInterval": 2,
+      "client": true
+    },
+    {
+      "file": "src/components/settings/ai-hermes-pair.tsx",
+      "feature": "ai-hermes-ext",
+      "setInterval": 2,
+      "client": true
+    },
+    {
+      "file": "src/components/shell/use-unread.ts",
+      "feature": "shell",
+      "setInterval": 1,
+      "client": true
+    },
+    {
+      "file": "src/lib/ai/agent-proactive-scheduler.ts",
+      "feature": "ai-proactive",
+      "setInterval": 1,
+      "client": false
+    },
+    {
+      "file": "src/lib/orca/commands.ts",
+      "feature": "orca",
+      "setInterval": 1,
+      "client": false
+    }
+  ],
+  "legacy": [
+    {
+      "file": "src/lib/ai/actions/catalog.ts",
+      "feature": "ai-actions",
+      "hits": 59
+    },
+    {
+      "file": "src/lib/orca/commands.ts",
+      "feature": "orca",
+      "hits": 45
+    },
+    {
+      "file": "src/lib/orca/v3/dispatch-host.ts",
+      "feature": "orca",
+      "hits": 38
+    },
+    {
+      "file": "src/lib/orca/bridge.ts",
+      "feature": "orca",
+      "hits": 29
+    },
+    {
+      "file": "src/lib/orca/v3/session-link.ts",
+      "feature": "orca",
+      "hits": 28
+    },
+    {
+      "file": "src/lib/orca/v3/ingest.ts",
+      "feature": "orca",
+      "hits": 27
+    },
+    {
+      "file": "src/lib/orca/service.ts",
+      "feature": "orca",
+      "hits": 19
+    },
+    {
+      "file": "src/lib/orca/v3/legacy-fold.ts",
+      "feature": "orca",
+      "hits": 19
+    },
+    {
+      "file": "src/lib/permissions.ts",
+      "feature": "org-admin",
+      "hits": 19
+    },
+    {
+      "file": "src/lib/orca/v3/usage-view.ts",
+      "feature": "orca",
+      "hits": 15
+    },
+    {
+      "file": "src/lib/orca/v3/write-actions.ts",
+      "feature": "orca",
+      "hits": 14
+    },
+    {
+      "file": "src/lib/orca/task-loop.ts",
+      "feature": "orca",
+      "hits": 10
+    },
+    {
+      "file": "scripts/orca/oa-orca-bridge.mjs",
+      "feature": "orca",
+      "hits": 8
+    },
+    {
+      "file": "src/lib/orca/v3/ui-shared.ts",
+      "feature": "orca",
+      "hits": 8
+    },
+    {
+      "file": "src/lib/ai/tools/index.ts",
+      "feature": "ai-core",
+      "hits": 7
+    },
+    {
+      "file": "src/lib/pms/space.ts",
+      "feature": "pms",
+      "hits": 7
+    },
+    {
+      "file": "src/lib/ai/admin.ts",
+      "feature": "ai-core",
+      "hits": 6
+    },
+    {
+      "file": "src/app/(app)/orca/page.tsx",
+      "feature": "orca",
+      "hits": 5
+    },
+    {
+      "file": "src/components/file-preview/bodies/pdf-body.tsx",
+      "feature": "docs-files",
+      "hits": 5
+    },
+    {
+      "file": "src/components/pms/project-orca-tab.tsx",
+      "feature": "orca",
+      "hits": 5
+    },
+    {
+      "file": "src/components/settings/ai-settings.tsx",
+      "feature": "ai-core",
+      "hits": 5
+    },
+    {
+      "file": "src/lib/docs/extract-text.ts",
+      "feature": "docs-files",
+      "hits": 5
+    },
+    {
+      "file": "src/lib/im/service.ts",
+      "feature": "im",
+      "hits": 5
+    },
+    {
+      "file": "src/lib/orca/ownership.ts",
+      "feature": "orca",
+      "hits": 5
+    },
+    {
+      "file": "src/lib/orca/v3/legacy-redirect.ts",
+      "feature": "orca",
+      "hits": 5
+    },
+    {
+      "file": "prisma/seed/im.ts",
+      "feature": "other",
+      "hits": 4
+    },
+    {
+      "file": "prisma/seed/modules/pms.ts",
+      "feature": "other",
+      "hits": 4
+    },
+    {
+      "file": "src/app/(app)/work/page.tsx",
+      "feature": "workbench",
+      "hits": 4
+    },
+    {
+      "file": "src/components/settings/role-editor.tsx",
+      "feature": "org-admin",
+      "hits": 4
+    },
+    {
+      "file": "src/lib/orca/v3/decision.ts",
+      "feature": "orca",
+      "hits": 4
+    },
+    {
+      "file": "src/lib/orca/v3/projects.ts",
+      "feature": "orca",
+      "hits": 4
+    },
+    {
+      "file": "src/components/settings/ai-capabilities.tsx",
+      "feature": "ai-capabilities",
+      "hits": 3
+    },
+    {
+      "file": "src/components/ui/avatar.tsx",
+      "feature": "common",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/ai/client.ts",
+      "feature": "ai-core",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/ai/model-registry.ts",
+      "feature": "ai-capabilities",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/ai/rerank.ts",
+      "feature": "ai-capabilities",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/ai/studio/center-shared.ts",
+      "feature": "ai-studio",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/file-preview/kinds.ts",
+      "feature": "docs-files",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/orca/v3/project-identity.ts",
+      "feature": "orca",
+      "hits": 3
+    },
+    {
+      "file": "src/lib/pms/park-independent-tasks.ts",
+      "feature": "pms",
+      "hits": 3
+    }
+  ]
+}

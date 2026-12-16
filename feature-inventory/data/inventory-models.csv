@@ -1,0 +1,135 @@
+name,owner,fields,readSites,writeSites,seedWrites,accessedFrom,relationOnly
+"Role","org-admin",11,16,7,1,"ai-core app-switches auth oa-approvals orca org-admin webhook-bots",false
+"UserRole","org-admin",6,1,2,0,"auth",false
+"Department","org-admin",10,14,4,2,"ai-actions auth contacts oa-approvals org-admin",false
+"User","org-admin",83,148,25,3,"ai-actions ai-core ai-hermes-ext ai-proactive ai-studio auth base contacts crm deliverables docs docs-files im im-biz im-calls inbox oa-announcements oa-approvals oa-calendar orca org-admin pms pms-tasks profile push realtime tms webhook-bots wms workbench",false
+"Notification","inbox",11,12,8,1,"ai-actions inbox oa-announcements oa-approvals workbench",false
+"Comment","common",13,15,16,5,"ai-actions docs oa-approvals orca pms pms-tasks",false
+"AuditLog","org-admin",8,24,1,1,"ai-studio crm erp inbox orca org-admin pms pms-tasks",false
+"Sequence","common",2,1,5,2,"base common pms-tasks",false
+"AppSetting","app-switches",4,1,1,0,"app-switches org-admin",false
+"Space","docs",16,13,6,3,"ai-actions docs docs-database docs-graph orca pms",false
+"SpaceMember","docs",6,1,4,0,"docs pms",false
+"Document","docs",35,100,48,4,"ai-actions ai-capabilities ai-core ai-studio base deliverables docs docs-database docs-files docs-graph docs-whiteboard pms workbench",false
+"DatabaseSchema","docs-database",6,5,6,0,"ai-studio docs-database docs-files",false
+"DatabaseSchemaVersion","docs-database",11,7,7,0,"docs-database docs-files",false
+"DatabaseRowLink","docs-database",10,6,4,0,"docs-database",false
+"DocumentFavorite","docs",6,7,2,1,"docs",false
+"DocumentRecent","docs",6,1,2,0,"docs shell",false
+"DocumentVersion","docs",8,13,12,1,"docs docs-files docs-whiteboard",false
+"DocumentLink","docs-graph",8,2,2,0,"docs-graph",false
+"DocumentAttachment","docs",12,6,3,0,"docs docs-files docs-whiteboard pms",false
+"ApprovalFlow","oa-approvals",13,16,6,1,"ai-actions auth oa-approvals oa-home",false
+"ApprovalInstance","oa-approvals",15,30,3,2,"ai-actions ai-core ai-daily-report ai-studio auth erp finance im oa-approvals oa-home workbench",false
+"ApprovalTask","oa-approvals",11,4,4,2,"ai-actions im oa-approvals",false
+"Announcement","oa-announcements",10,18,4,1,"ai-actions ai-core ai-daily-report oa-announcements oa-home workbench",false
+"AnnouncementRead","oa-announcements",6,1,1,1,"oa-announcements",false
+"CalendarEvent","oa-calendar",12,19,5,1,"ai-actions ai-core ai-daily-report ai-studio im im-biz oa-calendar oa-home workbench",false
+"EventAttendee","oa-calendar",6,4,6,0,"ai-actions oa-calendar",false
+"Customer","crm",22,36,11,1,"ai-actions ai-core ai-studio auth crm erp im im-biz oa-approvals pms tms workbench",false
+"Contact","crm",9,13,11,1,"ai-actions ai-studio auth crm",false
+"Opportunity","crm",16,30,6,1,"ai-actions ai-core ai-studio auth crm erp im im-biz oa-approvals",false
+"FollowUp","crm",11,9,3,1,"ai-actions ai-core ai-studio auth crm",false
+"Product","erp",19,22,4,1,"ai-actions crm erp oa-approvals wms workbench",false
+"Supplier","erp",12,6,3,1,"erp",false
+"PurchaseOrder","erp",18,19,11,5,"auth erp im oa-approvals workbench",false
+"PurchaseOrderItem","erp",8,0,2,0,"erp oa-approvals",false
+"SalesOrder","erp",23,19,10,3,"ai-actions auth erp finance im oa-approvals workbench",false
+"SalesOrderItem","erp",8,1,2,0,"erp oa-approvals",false
+"Account","finance",5,4,3,1,"auth finance",false
+"JournalEntry","finance",10,6,2,1,"finance oa-approvals",false
+"JournalLine","finance",8,4,0,0,"finance",false
+"Invoice","finance",18,15,4,1,"ai-actions erp finance oa-approvals workbench",false
+"Payment","finance",11,2,1,1,"finance oa-approvals",false
+"Warehouse","wms",15,16,3,2,"ai-actions auth crm erp tms wms",false
+"Location","wms",8,4,3,0,"wms",false
+"Inventory","wms",10,18,4,1,"crm erp oa-approvals wms workbench",false
+"InboundOrder","wms",15,10,6,4,"erp finance oa-approvals wms",false
+"InboundItem","wms",10,0,1,0,"oa-approvals",false
+"OutboundOrder","wms",15,11,7,3,"erp finance oa-approvals wms",false
+"OutboundItem","wms",8,0,1,0,"oa-approvals",false
+"StockMovement","wms",15,8,1,1,"wms",false
+"Vehicle","tms",8,8,5,1,"oa-approvals tms",false
+"Driver","tms",9,8,5,3,"oa-approvals tms",false
+"Route","tms",9,3,3,4,"tms",false
+"TransportOrder","tms",28,24,7,7,"auth finance im oa-approvals tms workbench",false
+"TransportEvent","tms",9,0,1,2,"oa-approvals",false
+"Project","pms",31,65,9,1,"ai-actions ai-core ai-daily-report ai-studio auth docs im im-biz im-task-cards orca pms pms-tasks shell workbench",false
+"ProjectMember","pms",6,10,5,0,"ai-actions orca pms pms-tasks",false
+"Milestone","pms",9,16,3,1,"ai-actions ai-studio pms pms-tasks",false
+"TaskType","pms-tasks",8,8,4,0,"pms",false
+"Task","pms-tasks",36,111,17,2,"ai-actions ai-core ai-daily-report ai-studio auth im im-task-cards orca pms pms-tasks workbench",false
+"TaskCollaborator","pms-tasks",6,6,3,0,"orca pms pms-tasks",false
+"TaskAttachment","pms-tasks",20,13,5,0,"orca pms-tasks",false
+"TimeLog","pms",9,8,2,1,"ai-actions pms",false
+"Conversation","im",26,57,18,3,"ai-actions ai-core ai-hermes-ext ai-proactive ai-studio crm im im-biz im-calls im-task-cards oa-calendar orca pms pms-tasks push search webhook-bots",false
+"ConversationMember","im",10,54,22,1,"ai-actions ai-core ai-hermes-ext ai-proactive ai-studio im im-biz im-calls im-task-cards orca pms pms-tasks push realtime webhook-bots",false
+"Message","im",25,64,11,0,"ai-actions ai-core ai-studio im im-task-cards orca pms-tasks push webhook-bots",false
+"MessageReaction","im",6,2,2,0,"im",false
+"Attachment","im",13,8,1,0,"im orca pms-tasks",false
+"CallSession","im-calls",11,9,5,0,"im-calls realtime",false
+"ContactRemark","contacts",7,6,2,0,"ai-actions contacts",false
+"WebhookConnector","webhook-bots",19,8,5,0,"orca-catalog webhook-bots",false
+"WebhookConversationConfig","webhook-bots",7,1,3,0,"webhook-bots",false
+"WebhookDeliveryLog","webhook-bots",12,1,2,0,"webhook-bots",false
+"AiProvider","ai-core",21,6,7,0,"ai-capabilities ai-core ai-hermes-ext",false
+"AiAgent","ai-core",19,27,6,0,"ai-core ai-hermes-ext ai-proactive ai-studio",false
+"AiHermesProfile","ai-core",16,12,10,0,"ai-core ai-hermes-ext",false
+"AiConversationState","ai-core",9,1,4,0,"ai-core",false
+"AiActionDraft","ai-actions",29,20,24,0,"ai-actions ai-studio",false
+"AiActionPlan","ai-actions",21,11,6,0,"ai-actions ai-studio",false
+"AiTrustPolicy","ai-actions",8,3,2,0,"ai-actions ai-studio",false
+"AiMcpCredential","ai-hermes-ext",12,7,7,0,"ai-core ai-hermes-ext",false
+"AiMcpGrant","ai-hermes-ext",17,3,6,0,"ai-core ai-hermes-ext",false
+"AiHermesPairToken","ai-hermes-ext",17,3,6,0,"ai-hermes-ext",false
+"OrcaCatalogSnapshot","orca-catalog",10,5,4,0,"orca-catalog",false
+"OrcaCustomModel","orca-catalog",9,1,2,0,"orca-catalog",false
+"OrcaCatalogSyncKey","orca-catalog",8,3,2,0,"orca-catalog",false
+"AiHermesPushConfig","ai-hermes-ext",11,3,1,0,"ai-hermes-ext",false
+"AiHermesPushTarget","ai-hermes-ext",8,1,2,0,"ai-hermes-ext",false
+"AiHermesPushLog","ai-hermes-ext",8,3,3,0,"ai-hermes-ext",false
+"AiAgentProactiveConfig","ai-proactive",11,2,4,0,"ai-core ai-proactive",false
+"AiAgentProactiveTarget","ai-proactive",8,1,2,0,"ai-proactive",false
+"AiAgentProactiveTask","ai-proactive",32,18,12,0,"ai-proactive ai-studio",false
+"AiAgentProactiveLog","ai-proactive",9,3,3,0,"ai-proactive",false
+"AiModelCapability","ai-capabilities",13,13,5,0,"ai-capabilities ai-core",false
+"AiModelDefault","ai-capabilities",9,2,3,0,"ai-capabilities",false
+"AiDocEmbedding","ai-capabilities",10,1,5,0,"ai-capabilities docs",false
+"BaseApp","base",16,1,2,0,"base",false
+"BaseTable","base",14,1,2,0,"base",false
+"BaseView","base",11,5,3,0,"base",false
+"BaseDeliverableVersion","deliverables",20,19,7,0,"deliverables",false
+"BaseDeliverableEmbedding","ai-capabilities",10,1,5,0,"deliverables",false
+"OrcaBridgeNode","orca",18,46,12,0,"orca",false
+"OrcaBridgePairToken","orca",11,1,4,0,"orca",false
+"OrcaHost","orca",17,17,3,0,"orca",false
+"OrcaRepo","orca",20,13,3,0,"orca",false
+"OrcaBot","orca",37,67,17,0,"im orca",false
+"OrcaSession","orca",39,66,20,0,"orca",false
+"OrcaSessionEntry","orca",12,12,6,0,"orca",false
+"ProjectOrcaBinding","orca",24,36,18,0,"orca",false
+"ProjectOrcaBot","orca",10,43,12,0,"orca pms",false
+"OrcaBotVirtualUser","orca",6,21,3,0,"im orca pms pms-tasks",false
+"OrcaBotGrant","orca",9,3,3,0,"orca",false
+"TaskOrcaRun","orca",59,46,1,0,"orca",false
+"TaskOrcaEvent","orca",13,2,28,0,"orca",false
+"OrcaCommand","orca",28,21,21,0,"orca",false
+"OrcaInstance","orca",27,51,17,0,"orca",false
+"OrcaPeerLink","orca",16,7,5,0,"orca",false
+"OrcaProject","orca",14,12,4,0,"orca",false
+"OrcaProjectMergeOverride","orca",7,2,0,0,"orca",false
+"OrcaProjectMergeSuggestion","orca",11,2,2,0,"orca",false
+"OrcaHostSetup","orca",33,48,9,0,"orca",false
+"OrcaWorktree","orca",28,10,2,0,"orca",false
+"OrcaBotItem","orca",22,28,7,0,"orca",false
+"OrcaBotItemLink","orca",16,6,5,0,"orca",false
+"OrcaAutomation","orca",17,1,2,0,"orca",false
+"OrcaRun","orca",10,0,1,0,"orca",false
+"OrcaWorker","orca",28,11,2,0,"orca",false
+"OrcaImThreadBinding","orca",14,1,4,0,"orca",false
+"OrcaTaskLink","orca",13,11,6,0,"orca",false
+"OrcaNativeGroup","orca",10,6,2,0,"orca",false
+"OrcaNativeGroupMember","orca",9,0,1,0,"orca",false
+"OrcaGroupBotMember","orca",10,9,5,0,"im orca",false
+"OrcaGroupBranch","orca",10,8,1,0,"im orca push",false
+"OrcaGroupBranchRead","orca",5,3,1,0,"im orca",false

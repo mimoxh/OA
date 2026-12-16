@@ -1,0 +1,87 @@
+route,feature,file,requirePermission,appCheck,navEntry,linkingFiles
+"/","shell","src/app/(app)/page.tsx","","","",63
+"/app-disabled","app-switches","src/app/(app)/app-disabled/page.tsx","","","",2
+"/contacts","contacts","src/app/(app)/contacts/page.tsx","","","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",10
+"/crm","crm","src/app/(app)/crm/page.tsx","","","src/lib/nav.ts",11
+"/crm/customers","crm","src/app/(app)/crm/customers/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",7
+"/crm/customers/[id]","crm","src/app/(app)/crm/customers/[id]/page.tsx","","","",27
+"/crm/followups","crm","src/app/(app)/crm/followups/page.tsx","","","src/lib/nav.ts",3
+"/crm/opportunities","crm","src/app/(app)/crm/opportunities/page.tsx","","","src/lib/nav.ts",6
+"/crm/opportunities/[id]","crm","src/app/(app)/crm/opportunities/[id]/page.tsx","","erp","",17
+"/docs","docs","src/app/(app)/docs/page.tsx","docs:view","","src/components/shell/app-rail.tsx",22
+"/docs/[id]","docs","src/app/(app)/docs/[id]/page.tsx","docs:view","","",52
+"/docs/graph","docs-graph","src/app/(app)/docs/graph/page.tsx","docs:view","","",5
+"/docs/trash","docs","src/app/(app)/docs/trash/page.tsx","docs:view","","",2
+"/download/android","mobile","src/app/download/android/page.tsx","","","",3
+"/erp","erp","src/app/(app)/erp/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",19
+"/erp/products","erp","src/app/(app)/erp/products/page.tsx","","","src/lib/nav.ts",4
+"/erp/products/[id]","erp","src/app/(app)/erp/products/[id]/page.tsx","","","",5
+"/erp/purchase","erp","src/app/(app)/erp/purchase/page.tsx","","","src/lib/nav.ts",7
+"/erp/purchase/[id]","erp","src/app/(app)/erp/purchase/[id]/page.tsx","","","",17
+"/erp/purchase/[id]/edit","erp","src/app/(app)/erp/purchase/[id]/edit/page.tsx","erp:purchase","","",1
+"/erp/purchase/new","erp","src/app/(app)/erp/purchase/new/page.tsx","erp:purchase","","",3
+"/erp/sales","erp","src/app/(app)/erp/sales/page.tsx","","","src/lib/nav.ts",7
+"/erp/sales/[id]","erp","src/app/(app)/erp/sales/[id]/page.tsx","","","",20
+"/erp/sales/[id]/edit","erp","src/app/(app)/erp/sales/[id]/edit/page.tsx","erp:sales","","",1
+"/erp/sales/new","erp","src/app/(app)/erp/sales/new/page.tsx","erp:sales","","",3
+"/erp/suppliers","erp","src/app/(app)/erp/suppliers/page.tsx","","","src/lib/nav.ts",3
+"/erp/suppliers/[id]","erp","src/app/(app)/erp/suppliers/[id]/page.tsx","","","",7
+"/finance","finance","src/app/(app)/finance/page.tsx","","","src/lib/nav.ts",12
+"/finance/accounts","finance","src/app/(app)/finance/accounts/page.tsx","","","src/lib/nav.ts",3
+"/finance/invoices","finance","src/app/(app)/finance/invoices/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",5
+"/finance/invoices/[id]","finance","src/app/(app)/finance/invoices/[id]/page.tsx","","","",8
+"/finance/payments","finance","src/app/(app)/finance/payments/page.tsx","","","src/lib/nav.ts",2
+"/finance/vouchers","finance","src/app/(app)/finance/vouchers/page.tsx","","","src/lib/nav.ts",8
+"/finance/vouchers/[id]","finance","src/app/(app)/finance/vouchers/[id]/page.tsx","","","",4
+"/finance/vouchers/new","finance","src/app/(app)/finance/vouchers/new/page.tsx","finance:voucher","","",2
+"/forbidden","shell","src/app/(app)/forbidden/page.tsx","","","",3
+"/inbox","inbox","src/app/(app)/inbox/page.tsx","","","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",6
+"/login","auth","src/app/login/page.tsx","","","",8
+"/me","profile","src/app/(app)/me/page.tsx","","","",3
+"/me/notifications","profile","src/app/(app)/me/notifications/page.tsx","","","",3
+"/me/notifications/guide","profile","src/app/(app)/me/notifications/guide/page.tsx","","","",1
+"/messages","im","src/app/(app)/messages/page.tsx","","","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",25
+"/messages/[id]","im","src/app/(app)/messages/[id]/page.tsx","","","",24
+"/oa","oa-home","src/app/(app)/oa/page.tsx","","","src/lib/nav.ts",14
+"/oa/announcements","oa-announcements","src/app/(app)/oa/announcements/page.tsx","","","src/lib/nav.ts",8
+"/oa/announcements/[id]","oa-announcements","src/app/(app)/oa/announcements/[id]/page.tsx","","","",11
+"/oa/approvals","oa-approvals","src/app/(app)/oa/approvals/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",11
+"/oa/approvals/[id]","oa-approvals","src/app/(app)/oa/approvals/[id]/page.tsx","","","",20
+"/oa/approvals/new","oa-approvals","src/app/(app)/oa/approvals/new/page.tsx","","","",6
+"/oa/calendar","oa-calendar","src/app/(app)/oa/calendar/page.tsx","","","src/lib/nav.ts src/components/shell/app-rail.tsx",20
+"/oa/flows","oa-approvals","src/app/(app)/oa/flows/page.tsx","","","src/lib/nav.ts",7
+"/oa/flows/[id]","oa-approvals","src/app/(app)/oa/flows/[id]/page.tsx","","","",1
+"/oa/flows/new","oa-approvals","src/app/(app)/oa/flows/new/page.tsx","","","",1
+"/orca","orca","src/app/(app)/orca/page.tsx","","orca pms","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",20
+"/pms","pms","src/app/(app)/pms/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",18
+"/pms/my-tasks","pms-tasks","src/app/(app)/pms/my-tasks/page.tsx","","orca","src/lib/nav.ts",4
+"/pms/projects/[id]","pms","src/app/(app)/pms/projects/[id]/page.tsx","pms:view","orca","",35
+"/pms/tasks","pms-tasks","src/app/(app)/pms/tasks/page.tsx","","orca","src/lib/nav.ts",10
+"/pms/tasks/[id]","pms-tasks","src/app/(app)/pms/tasks/[id]/page.tsx","","","",13
+"/settings","org-admin","src/app/(app)/settings/page.tsx","","","",12
+"/settings/ai","ai-core","src/app/(app)/settings/ai/page.tsx","","","src/app/(app)/me/me-links.ts src/components/settings/settings-nav.tsx",11
+"/settings/apps","app-switches","src/app/(app)/settings/apps/page.tsx","settings:apps","","src/lib/permissions.ts",4
+"/settings/audit","org-admin","src/app/(app)/settings/audit/page.tsx","settings:audit","","src/lib/permissions.ts",2
+"/settings/departments","org-admin","src/app/(app)/settings/departments/page.tsx","settings:departments","","src/lib/permissions.ts",2
+"/settings/members","org-admin","src/app/(app)/settings/members/page.tsx","settings:members","","src/lib/permissions.ts",6
+"/settings/profile","profile","src/app/(app)/settings/profile/page.tsx","","","src/app/(app)/me/me-links.ts src/components/settings/settings-nav.tsx",4
+"/settings/roles","org-admin","src/app/(app)/settings/roles/page.tsx","settings:roles","","src/lib/permissions.ts",4
+"/settings/webhooks","webhook-bots","src/app/(app)/settings/webhooks/page.tsx","webhook:use","","src/app/(app)/me/me-links.ts src/components/settings/settings-nav.tsx",4
+"/setup","auth","src/app/setup/page.tsx","","","",2
+"/studio","ai-studio","src/app/(app)/studio/page.tsx","ai:use","","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",7
+"/tms","tms","src/app/(app)/tms/page.tsx","","","src/lib/nav.ts",8
+"/tms/drivers","tms","src/app/(app)/tms/drivers/page.tsx","","","src/lib/nav.ts",3
+"/tms/orders","tms","src/app/(app)/tms/orders/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",5
+"/tms/orders/[id]","tms","src/app/(app)/tms/orders/[id]/page.tsx","","","",14
+"/tms/routes","tms","src/app/(app)/tms/routes/page.tsx","","","src/lib/nav.ts",3
+"/tms/vehicles","tms","src/app/(app)/tms/vehicles/page.tsx","","","src/lib/nav.ts",4
+"/wms","wms","src/app/(app)/wms/page.tsx","","","src/lib/nav.ts",12
+"/wms/inbound","wms","src/app/(app)/wms/inbound/page.tsx","","","src/lib/nav.ts",4
+"/wms/inbound/[id]","wms","src/app/(app)/wms/inbound/[id]/page.tsx","","","",9
+"/wms/inventory","wms","src/app/(app)/wms/inventory/page.tsx","","","src/lib/nav.ts src/app/(app)/work/page.tsx",7
+"/wms/movements","wms","src/app/(app)/wms/movements/page.tsx","","","src/lib/nav.ts",7
+"/wms/outbound","wms","src/app/(app)/wms/outbound/page.tsx","","","src/lib/nav.ts",4
+"/wms/outbound/[id]","wms","src/app/(app)/wms/outbound/[id]/page.tsx","","","",10
+"/wms/warehouses","wms","src/app/(app)/wms/warehouses/page.tsx","","","src/lib/nav.ts",5
+"/wms/warehouses/[id]","wms","src/app/(app)/wms/warehouses/[id]/page.tsx","","","",5
+"/work","workbench","src/app/(app)/work/page.tsx","","","src/components/shell/app-rail.tsx src/components/shell/command-palette.tsx",7

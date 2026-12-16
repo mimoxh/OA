@@ -1,0 +1,74 @@
+name,files,features,documented,public
+"AI_PROACTIVE_SCHEDULER",1,"realtime",false,false
+"ANDROID_HOME",1,"mobile",false,false
+"ANDROID_SDK_ROOT",1,"mobile",false,false
+"ATT_DIR",1,"deploy",false,false
+"ATTACHMENT_DIR",6,"deliverables deploy docs pms-tasks",true,false
+"AUTH_SECRET",3,"auth deploy webhook-bots",true,false
+"BACKUP_DIR",1,"deploy",false,false
+"COLLAB_HOST",1,"docs",false,false
+"COLLAB_HTTP_URL",1,"docs",false,false
+"COLLAB_PORT",3,"docs",true,false
+"COLLAB_PUBLIC_URL",3,"deploy docs",false,false
+"DATA_DIR",1,"deploy",false,false
+"DATABASE_URL",5,"common deploy",true,false
+"DB_DIR",1,"deploy",false,false
+"DB_PATH",1,"deploy",false,false
+"DB_RAW",1,"deploy",false,false
+"ICE_SERVERS",1,"im-calls",true,false
+"LIVEKIT_API_KEY",1,"im-calls",true,false
+"LIVEKIT_API_SECRET",1,"im-calls",true,false
+"LIVEKIT_URL",1,"im-calls",true,false
+"LOCALAPPDATA",2,"mobile orca-catalog",false,false
+"MOBILE_RELEASE_DIR",3,"deploy mobile",false,false
+"NEXT_DIST_DIR",1,"other",false,false
+"NEXT_OUTPUT",1,"other",false,false
+"NEXT_PUBLIC_COLLAB_URL",1,"docs",true,true
+"NEXT_PUBLIC_ICE_SERVERS",1,"im-calls",false,true
+"NEXT_PUBLIC_REALTIME_URL",1,"realtime",true,true
+"NEXT_TELEMETRY_DISABLED",1,"deploy",false,false
+"NODE_ENV",2,"auth webhook-bots",false,false
+"OA_ATTACHMENTS_DIR",1,"deploy",false,false
+"OA_BACKUP_DIR",1,"deploy",false,false
+"OA_BIND",3,"deploy desktop",false,false
+"OA_CONTROL_TOKEN",1,"desktop",false,false
+"OA_DATA_DIR",4,"deploy desktop",false,false
+"OA_DB_DIR",1,"deploy",false,false
+"OA_ENV_FILE",1,"deploy",false,false
+"OA_HOST_PORT",1,"deploy",false,false
+"OA_IMAGE",1,"deploy",false,false
+"OA_MIGRATIONS_DIR",1,"desktop",false,false
+"OA_MOBILE_DIR",1,"deploy",false,false
+"OA_PORT",3,"deploy desktop",false,false
+"OA_PUBLIC_BASE_URL",5,"desktop mobile orca webhook-bots",true,false
+"OA_UPLOADS_DIR",1,"deploy",false,false
+"ORCA_RESOURCES_DIR",1,"orca-catalog",false,false
+"ORCA_STALE_NOTIFIER",1,"realtime",false,false
+"PGID",1,"deploy",false,false
+"PNPM_VERSION",1,"deploy",false,false
+"PORT",1,"deploy",false,false
+"POSTGRES_DB",1,"deploy",false,false
+"POSTGRES_PASSWORD",1,"deploy",false,false
+"POSTGRES_USER",1,"deploy",false,false
+"PUID",1,"deploy",false,false
+"PUSH_DRIVERS",1,"push",false,false
+"REALTIME_HOST",1,"realtime",false,false
+"REALTIME_INTERNAL_URL",1,"realtime",true,false
+"REALTIME_PORT",2,"realtime",true,false
+"REALTIME_PUBLIC_URL",3,"deploy realtime",false,false
+"REDIS_URL",3,"docs realtime",true,false
+"S3_ACCESS_KEY_ID",1,"storage",true,false
+"S3_BUCKET",1,"storage",true,false
+"S3_ENDPOINT",1,"storage",true,false
+"S3_FORCE_PATH_STYLE",1,"storage",true,false
+"S3_REGION",1,"storage",true,false
+"S3_SECRET_ACCESS_KEY",1,"storage",true,false
+"SESSION_COOKIE_NAME",1,"auth",false,false
+"SESSION_COOKIE_SECURE",2,"auth deploy",false,false
+"STORAGE_DRIVER",3,"deploy storage",true,false
+"STORAGE_LOCAL_DIR",4,"deploy storage",true,false
+"TARGET_GID",1,"deploy",false,false
+"TARGET_UID",1,"deploy",false,false
+"UPL_DIR",1,"deploy",false,false
+"WEBHOOK_ALLOW_PRIVATE_NETWORK",3,"browser desktop webhook-bots",true,false
+"WEBHOOK_ALLOWED_HOSTS",1,"webhook-bots",true,false

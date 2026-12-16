@@ -1,0 +1,624 @@
+{
+  "baseline": "7552f19838dc2bcf2338199b672dfe9b5584c317",
+  "baselineDate": "2026-12-15",
+  "totalCommits": 256,
+  "features": {
+    "tests": {
+      "commits": 202,
+      "fixCommits": 95,
+      "commits7d": 133,
+      "churn": 93004,
+      "first": "2026-11-24",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 77,
+        "MimoX": 125
+      }
+    },
+    "other": {
+      "commits": 131,
+      "fixCommits": 39,
+      "commits7d": 76,
+      "churn": 26427,
+      "first": "2026-11-19",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 75,
+        "MimoX": 56
+      }
+    },
+    "common": {
+      "commits": 51,
+      "fixCommits": 15,
+      "commits7d": 20,
+      "churn": 7650,
+      "first": "2026-11-19",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 34,
+        "MimoX": 17
+      }
+    },
+    "ai-core": {
+      "commits": 29,
+      "fixCommits": 4,
+      "commits7d": 5,
+      "churn": 9194,
+      "first": "2026-12-02",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 20,
+        "MimoX": 9
+      }
+    },
+    "ai-proactive": {
+      "commits": 4,
+      "fixCommits": 0,
+      "commits7d": 1,
+      "churn": 3411,
+      "first": "2026-12-05",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 3,
+        "MimoX": 1
+      }
+    },
+    "ai-capabilities": {
+      "commits": 6,
+      "fixCommits": 1,
+      "commits7d": 3,
+      "churn": 3501,
+      "first": "2026-12-05",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 4,
+        "MimoX": 2
+      }
+    },
+    "ai-hermes-ext": {
+      "commits": 11,
+      "fixCommits": 1,
+      "commits7d": 1,
+      "churn": 4558,
+      "first": "2026-12-03",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 7,
+        "MimoX": 4
+      }
+    },
+    "auth": {
+      "commits": 22,
+      "fixCommits": 1,
+      "commits7d": 5,
+      "churn": 1475,
+      "first": "2026-11-21",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 17,
+        "MimoX": 5
+      }
+    },
+    "docs-files": {
+      "commits": 10,
+      "fixCommits": 1,
+      "commits7d": 1,
+      "churn": 8623,
+      "first": "2026-11-21",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 8,
+        "MimoX": 2
+      }
+    },
+    "docs": {
+      "commits": 31,
+      "fixCommits": 1,
+      "commits7d": 3,
+      "churn": 14288,
+      "first": "2026-11-21",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 23,
+        "MimoX": 8
+      }
+    },
+    "im-biz": {
+      "commits": 5,
+      "fixCommits": 0,
+      "commits7d": 1,
+      "churn": 416,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 5
+      }
+    },
+    "im-calls": {
+      "commits": 8,
+      "fixCommits": 2,
+      "commits7d": 3,
+      "churn": 1847,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 6,
+        "MimoX": 2
+      }
+    },
+    "orca-catalog": {
+      "commits": 9,
+      "fixCommits": 2,
+      "commits7d": 4,
+      "churn": 4326,
+      "first": "2026-11-24",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 7,
+        "MimoX": 2
+      }
+    },
+    "im": {
+      "commits": 57,
+      "fixCommits": 9,
+      "commits7d": 16,
+      "churn": 13500,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 40,
+        "MimoX": 17
+      }
+    },
+    "webhook-bots": {
+      "commits": 21,
+      "fixCommits": 5,
+      "commits7d": 5,
+      "churn": 4783,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 17,
+        "MimoX": 4
+      }
+    },
+    "mobile": {
+      "commits": 27,
+      "fixCommits": 11,
+      "commits7d": 3,
+      "churn": 42342,
+      "first": "2026-11-25",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 23,
+        "MimoX": 4
+      }
+    },
+    "orca": {
+      "commits": 123,
+      "fixCommits": 80,
+      "commits7d": 123,
+      "churn": 85170,
+      "first": "2026-12-08",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 19,
+        "MimoX": 104
+      }
+    },
+    "pms-tasks": {
+      "commits": 36,
+      "fixCommits": 15,
+      "commits7d": 24,
+      "churn": 11744,
+      "first": "2026-11-21",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 12,
+        "MimoX": 24
+      }
+    },
+    "push": {
+      "commits": 6,
+      "fixCommits": 0,
+      "commits7d": 4,
+      "churn": 567,
+      "first": "2026-11-25",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 4,
+        "MimoX": 2
+      }
+    },
+    "realtime": {
+      "commits": 14,
+      "fixCommits": 0,
+      "commits7d": 3,
+      "churn": 1380,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 11,
+        "MimoX": 3
+      }
+    },
+    "storage": {
+      "commits": 4,
+      "fixCommits": 0,
+      "commits7d": 1,
+      "churn": 291,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 4
+      }
+    },
+    "desktop": {
+      "commits": 42,
+      "fixCommits": 4,
+      "commits7d": 16,
+      "churn": 16463,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 26,
+        "MimoX": 16
+      }
+    },
+    "deploy": {
+      "commits": 12,
+      "fixCommits": 0,
+      "commits7d": 2,
+      "churn": 2570,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 11,
+        "MimoX": 1
+      }
+    },
+    "ai-actions": {
+      "commits": 21,
+      "fixCommits": 2,
+      "commits7d": 9,
+      "churn": 8869,
+      "first": "2026-12-02",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 10,
+        "MimoX": 11
+      }
+    },
+    "app-switches": {
+      "commits": 7,
+      "fixCommits": 1,
+      "commits7d": 4,
+      "churn": 351,
+      "first": "2026-11-22",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 4,
+        "MimoX": 3
+      }
+    },
+    "deliverables": {
+      "commits": 8,
+      "fixCommits": 2,
+      "commits7d": 3,
+      "churn": 1548,
+      "first": "2026-12-06",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 6,
+        "MimoX": 2
+      }
+    },
+    "browser": {
+      "commits": 5,
+      "fixCommits": 0,
+      "commits7d": 2,
+      "churn": 4540,
+      "first": "2026-11-26",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 2,
+        "MimoX": 3
+      }
+    },
+    "pms": {
+      "commits": 40,
+      "fixCommits": 15,
+      "commits7d": 21,
+      "churn": 7047,
+      "first": "2026-11-21",
+      "last": "2026-12-15",
+      "authors": {
+        "mimox": 16,
+        "MimoX": 24
+      }
+    },
+    "search": {
+      "commits": 16,
+      "fixCommits": 1,
+      "commits7d": 4,
+      "churn": 566,
+      "first": "2026-11-21",
+      "last": "2026-12-14",
+      "authors": {
+        "mimox": 14,
+        "MimoX": 2
+      }
+    },
+    "im-task-cards": {
+      "commits": 14,
+      "fixCommits": 6,
+      "commits7d": 12,
+      "churn": 1468,
+      "first": "2026-12-06",
+      "last": "2026-12-14",
+      "authors": {
+        "mimox": 2,
+        "MimoX": 12
+      }
+    },
+    "org-admin": {
+      "commits": 28,
+      "fixCommits": 7,
+      "commits7d": 12,
+      "churn": 4093,
+      "first": "2026-11-21",
+      "last": "2026-12-14",
+      "authors": {
+        "MimoX": 16,
+        "mimox": 12
+      }
+    },
+    "ai-daily-report": {
+      "commits": 9,
+      "fixCommits": 2,
+      "commits7d": 3,
+      "churn": 1467,
+      "first": "2026-12-02",
+      "last": "2026-12-14",
+      "authors": {
+        "MimoX": 4,
+        "mimox": 5
+      }
+    },
+    "ai-studio": {
+      "commits": 11,
+      "fixCommits": 2,
+      "commits7d": 4,
+      "churn": 5462,
+      "first": "2026-12-05",
+      "last": "2026-12-14",
+      "authors": {
+        "MimoX": 9,
+        "mimox": 2
+      }
+    },
+    "base": {
+      "commits": 16,
+      "fixCommits": 3,
+      "commits7d": 6,
+      "churn": 14021,
+      "first": "2026-12-06",
+      "last": "2026-12-13",
+      "authors": {
+        "MimoX": 7,
+        "mimox": 9
+      }
+    },
+    "crm": {
+      "commits": 15,
+      "fixCommits": 3,
+      "commits7d": 2,
+      "churn": 5469,
+      "first": "2026-11-21",
+      "last": "2026-12-13",
+      "authors": {
+        "MimoX": 6,
+        "mimox": 9
+      }
+    },
+    "contacts": {
+      "commits": 12,
+      "fixCommits": 2,
+      "commits7d": 1,
+      "churn": 1420,
+      "first": "2026-11-22",
+      "last": "2026-12-12",
+      "authors": {
+        "MimoX": 2,
+        "mimox": 10
+      }
+    },
+    "workbench": {
+      "commits": 23,
+      "fixCommits": 4,
+      "commits7d": 5,
+      "churn": 1815,
+      "first": "2026-11-22",
+      "last": "2026-12-12",
+      "authors": {
+        "MimoX": 9,
+        "mimox": 14
+      }
+    },
+    "shell": {
+      "commits": 35,
+      "fixCommits": 6,
+      "commits7d": 4,
+      "churn": 4548,
+      "first": "2026-11-19",
+      "last": "2026-12-11",
+      "authors": {
+        "MimoX": 12,
+        "mimox": 23
+      }
+    },
+    "oa-approvals": {
+      "commits": 15,
+      "fixCommits": 1,
+      "commits7d": 1,
+      "churn": 3975,
+      "first": "2026-11-21",
+      "last": "2026-12-08",
+      "authors": {
+        "MimoX": 4,
+        "mimox": 11
+      }
+    },
+    "docs-graph": {
+      "commits": 4,
+      "fixCommits": 1,
+      "commits7d": 1,
+      "churn": 2909,
+      "first": "2026-11-22",
+      "last": "2026-12-08",
+      "authors": {
+        "MimoX": 1,
+        "mimox": 3
+      }
+    },
+    "docs-database": {
+      "commits": 10,
+      "fixCommits": 1,
+      "commits7d": 0,
+      "churn": 17777,
+      "first": "2026-11-22",
+      "last": "2026-12-07",
+      "authors": {
+        "MimoX": 3,
+        "mimox": 7
+      }
+    },
+    "inbox": {
+      "commits": 5,
+      "fixCommits": 0,
+      "commits7d": 0,
+      "churn": 652,
+      "first": "2026-11-21",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 2,
+        "mimox": 3
+      }
+    },
+    "oa-announcements": {
+      "commits": 6,
+      "fixCommits": 0,
+      "commits7d": 0,
+      "churn": 939,
+      "first": "2026-11-21",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 2,
+        "mimox": 4
+      }
+    },
+    "oa-calendar": {
+      "commits": 8,
+      "fixCommits": 2,
+      "commits7d": 0,
+      "churn": 2872,
+      "first": "2026-11-21",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 3,
+        "mimox": 5
+      }
+    },
+    "docs-whiteboard": {
+      "commits": 8,
+      "fixCommits": 1,
+      "commits7d": 0,
+      "churn": 4002,
+      "first": "2026-11-22",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 1,
+        "mimox": 7
+      }
+    },
+    "ai-inline": {
+      "commits": 2,
+      "fixCommits": 1,
+      "commits7d": 0,
+      "churn": 263,
+      "first": "2026-12-02",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 1,
+        "mimox": 1
+      }
+    },
+    "finance": {
+      "commits": 7,
+      "fixCommits": 2,
+      "commits7d": 0,
+      "churn": 2351,
+      "first": "2026-11-21",
+      "last": "2026-12-05",
+      "authors": {
+        "MimoX": 1,
+        "mimox": 6
+      }
+    },
+    "profile": {
+      "commits": 10,
+      "fixCommits": 2,
+      "commits7d": 0,
+      "churn": 903,
+      "first": "2026-11-21",
+      "last": "2026-12-02",
+      "authors": {
+        "mimox": 10
+      }
+    },
+    "erp": {
+      "commits": 5,
+      "fixCommits": 2,
+      "commits7d": 0,
+      "churn": 3823,
+      "first": "2026-11-21",
+      "last": "2026-11-30",
+      "authors": {
+        "mimox": 5
+      }
+    },
+    "tms": {
+      "commits": 5,
+      "fixCommits": 1,
+      "commits7d": 0,
+      "churn": 2534,
+      "first": "2026-11-21",
+      "last": "2026-11-30",
+      "authors": {
+        "mimox": 5
+      }
+    },
+    "wms": {
+      "commits": 7,
+      "fixCommits": 2,
+      "commits7d": 0,
+      "churn": 3421,
+      "first": "2026-11-21",
+      "last": "2026-11-30",
+      "authors": {
+        "mimox": 7
+      }
+    },
+    "oa-home": {
+      "commits": 3,
+      "fixCommits": 1,
+      "commits7d": 0,
+      "churn": 191,
+      "first": "2026-11-21",
+      "last": "2026-11-27",
+      "authors": {
+        "mimox": 3
+      }
+    }
+  }
+}

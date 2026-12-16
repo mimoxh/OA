@@ -1,0 +1,938 @@
+[
+  {
+    "name": "@floating-ui/dom",
+    "version": "^1.8.0",
+    "dev": false,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@hocuspocus/extension-redis",
+    "version": "^4.9.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@hocuspocus/provider",
+    "version": "^4.9.0",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@hocuspocus/server",
+    "version": "^4.9.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "@hocuspocus/transformer",
+    "version": "^4.9.0",
+    "dev": false,
+    "importingFiles": 3,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@prisma/adapter-better-sqlite3",
+    "version": "^7.10.1",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@prisma/client",
+    "version": "^7.10.1",
+    "dev": false,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@tailwindcss/turbopack",
+    "version": "4.3.3",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/core",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 9,
+    "prodFiles": 9,
+    "features": [
+      "docs",
+      "docs-files",
+      "docs-graph",
+      "im"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-collaboration",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-collaboration-caret",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-highlight",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-image",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-list",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-mention",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 3,
+    "prodFiles": 3,
+    "features": [
+      "docs",
+      "im"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extension-table",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/extensions",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "docs",
+      "im"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/markdown",
+    "version": "3.34.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/pm",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 6,
+    "prodFiles": 6,
+    "features": [
+      "docs",
+      "docs-files",
+      "docs-graph",
+      "im"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "@tiptap/react",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 14,
+    "prodFiles": 14,
+    "features": [
+      "ai-inline",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-graph",
+      "docs-whiteboard",
+      "im"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/starter-kit",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 3,
+    "prodFiles": 3,
+    "features": [
+      "docs",
+      "im"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@tiptap/suggestion",
+    "version": "^3.34.0",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "docs",
+      "docs-graph"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "@types/better-sqlite3",
+    "version": "^9.6.0",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@types/node",
+    "version": "^20",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": true
+  },
+  {
+    "name": "@types/react",
+    "version": "^19",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@types/react-dom",
+    "version": "^19",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "@types/ws",
+    "version": "^8.18.2",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "bcryptjs",
+    "version": "^3.0.3",
+    "dev": false,
+    "importingFiles": 5,
+    "prodFiles": 4,
+    "features": [
+      "auth",
+      "org-admin",
+      "other"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "better-sqlite3",
+    "version": "^13.2.0",
+    "dev": false,
+    "importingFiles": 39,
+    "prodFiles": 4,
+    "features": [
+      "common",
+      "desktop",
+      "orca-catalog"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "clsx",
+    "version": "^2.1.1",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "cmdk",
+    "version": "^1.1.1",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "shell"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "concurrently",
+    "version": "^10.0.7",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": true
+  },
+  {
+    "name": "date-fns",
+    "version": "^4.4.0",
+    "dev": false,
+    "importingFiles": 38,
+    "prodFiles": 38,
+    "features": [
+      "ai-actions",
+      "ai-core",
+      "ai-daily-report",
+      "ai-studio",
+      "common",
+      "crm",
+      "deliverables",
+      "im",
+      "im-biz",
+      "inbox",
+      "oa-calendar",
+      "oa-home",
+      "pms",
+      "pms-tasks",
+      "tms",
+      "wms",
+      "workbench"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "docx-preview",
+    "version": "0.4.1",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "dotenv",
+    "version": "^18.0.10",
+    "dev": false,
+    "importingFiles": 8,
+    "prodFiles": 8,
+    "features": [
+      "desktop",
+      "docs",
+      "docs-graph",
+      "other",
+      "pms",
+      "realtime"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "esbuild",
+    "version": "0.28.2",
+    "dev": true,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "deploy",
+      "desktop"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "eslint",
+    "version": "^9",
+    "dev": true,
+    "importingFiles": 2,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "eslint-config-next",
+    "version": "16.4.6",
+    "dev": true,
+    "importingFiles": 2,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "fflate",
+    "version": "0.8.3",
+    "dev": false,
+    "importingFiles": 8,
+    "prodFiles": 5,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "ioredis",
+    "version": "^6.0.0",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "realtime"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "jose",
+    "version": "^6.2.17",
+    "dev": false,
+    "importingFiles": 3,
+    "prodFiles": 2,
+    "features": [
+      "auth",
+      "im-calls"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "jszip",
+    "version": "3.10.2",
+    "dev": false,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "lucide-react",
+    "version": "^1.75.0",
+    "dev": false,
+    "importingFiles": 292,
+    "prodFiles": 292,
+    "features": [
+      "ai-actions",
+      "ai-capabilities",
+      "ai-core",
+      "ai-daily-report",
+      "ai-hermes-ext",
+      "ai-inline",
+      "ai-proactive",
+      "ai-studio",
+      "app-switches",
+      "base",
+      "browser",
+      "common",
+      "contacts",
+      "crm",
+      "deliverables",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-graph",
+      "docs-whiteboard",
+      "erp",
+      "finance",
+      "im",
+      "im-biz",
+      "im-calls",
+      "im-task-cards",
+      "inbox",
+      "mobile",
+      "oa-announcements",
+      "oa-approvals",
+      "oa-calendar",
+      "oa-home",
+      "orca",
+      "orca-catalog",
+      "org-admin",
+      "other",
+      "pms",
+      "pms-tasks",
+      "profile",
+      "shell",
+      "tms",
+      "webhook-bots",
+      "wms",
+      "workbench"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "marked",
+    "version": "17.0.6",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "next",
+    "version": "16.4.6",
+    "dev": false,
+    "importingFiles": 386,
+    "prodFiles": 356,
+    "features": [
+      "ai-actions",
+      "ai-capabilities",
+      "ai-core",
+      "ai-daily-report",
+      "ai-hermes-ext",
+      "ai-inline",
+      "ai-proactive",
+      "ai-studio",
+      "app-switches",
+      "auth",
+      "base",
+      "browser",
+      "common",
+      "contacts",
+      "crm",
+      "deliverables",
+      "desktop",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-graph",
+      "docs-whiteboard",
+      "erp",
+      "finance",
+      "im",
+      "im-biz",
+      "im-calls",
+      "im-task-cards",
+      "inbox",
+      "mobile",
+      "oa-announcements",
+      "oa-approvals",
+      "oa-calendar",
+      "oa-home",
+      "orca",
+      "orca-catalog",
+      "org-admin",
+      "other",
+      "pms",
+      "pms-tasks",
+      "profile",
+      "push",
+      "realtime",
+      "search",
+      "shell",
+      "tms",
+      "webhook-bots",
+      "wms",
+      "workbench"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "pdfjs-dist",
+    "version": "6.5.438",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 2,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "prisma",
+    "version": "7.10.1",
+    "dev": true,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "other"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "radix-ui",
+    "version": "^1.8.1",
+    "dev": false,
+    "importingFiles": 17,
+    "prodFiles": 17,
+    "features": [
+      "ai-studio",
+      "common",
+      "docs",
+      "docs-files",
+      "docs-graph",
+      "mobile",
+      "orca",
+      "pms-tasks",
+      "shell"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "react",
+    "version": "19.3.0",
+    "dev": false,
+    "importingFiles": 314,
+    "prodFiles": 300,
+    "features": [
+      "ai-actions",
+      "ai-capabilities",
+      "ai-core",
+      "ai-daily-report",
+      "ai-hermes-ext",
+      "ai-inline",
+      "ai-proactive",
+      "ai-studio",
+      "auth",
+      "base",
+      "browser",
+      "common",
+      "contacts",
+      "crm",
+      "deliverables",
+      "desktop",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-graph",
+      "docs-whiteboard",
+      "erp",
+      "finance",
+      "im",
+      "im-calls",
+      "im-task-cards",
+      "inbox",
+      "mobile",
+      "oa-announcements",
+      "oa-approvals",
+      "oa-calendar",
+      "orca",
+      "orca-catalog",
+      "org-admin",
+      "other",
+      "pms",
+      "pms-tasks",
+      "profile",
+      "realtime",
+      "shell",
+      "tms",
+      "webhook-bots",
+      "wms",
+      "workbench"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "react-dom",
+    "version": "19.3.0",
+    "dev": false,
+    "importingFiles": 12,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "recharts",
+    "version": "^3.11.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "erp"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "server-only",
+    "version": "^0.0.1",
+    "dev": false,
+    "importingFiles": 73,
+    "prodFiles": 73,
+    "features": [
+      "ai-capabilities",
+      "ai-core",
+      "ai-hermes-ext",
+      "ai-proactive",
+      "auth",
+      "base",
+      "browser",
+      "common",
+      "crm",
+      "deliverables",
+      "desktop",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-whiteboard",
+      "im",
+      "im-biz",
+      "im-calls",
+      "mobile",
+      "oa-approvals",
+      "orca",
+      "orca-catalog",
+      "pms",
+      "pms-tasks",
+      "push",
+      "realtime",
+      "shell",
+      "storage",
+      "tms",
+      "webhook-bots"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "sonner",
+    "version": "^2.0.8",
+    "dev": false,
+    "importingFiles": 59,
+    "prodFiles": 59,
+    "features": [
+      "ai-capabilities",
+      "ai-core",
+      "ai-hermes-ext",
+      "ai-inline",
+      "ai-proactive",
+      "ai-studio",
+      "base",
+      "browser",
+      "common",
+      "deliverables",
+      "docs",
+      "docs-database",
+      "docs-files",
+      "docs-whiteboard",
+      "im",
+      "im-calls",
+      "im-task-cards",
+      "inbox",
+      "mobile",
+      "oa-approvals",
+      "oa-calendar",
+      "orca-catalog",
+      "pms-tasks",
+      "profile",
+      "shell",
+      "webhook-bots"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "tailwind-merge",
+    "version": "^3.7.0",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "tailwindcss",
+    "version": "4.3.3",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": false
+  },
+  {
+    "name": "tsx",
+    "version": "^4.23.15",
+    "dev": true,
+    "importingFiles": 0,
+    "prodFiles": 0,
+    "features": [],
+    "inScripts": true
+  },
+  {
+    "name": "typescript",
+    "version": "^5",
+    "dev": true,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "common"
+    ],
+    "inScripts": true
+  },
+  {
+    "name": "uqr",
+    "version": "0.1.3",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "mobile"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "ws",
+    "version": "^8.23.0",
+    "dev": false,
+    "importingFiles": 2,
+    "prodFiles": 1,
+    "features": [
+      "realtime"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "xlsx",
+    "version": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "dev": false,
+    "importingFiles": 6,
+    "prodFiles": 5,
+    "features": [
+      "docs-files"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "y-prosemirror",
+    "version": "^1.3.7",
+    "dev": false,
+    "importingFiles": 1,
+    "prodFiles": 1,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "yjs",
+    "version": "^13.6.33",
+    "dev": false,
+    "importingFiles": 3,
+    "prodFiles": 3,
+    "features": [
+      "docs"
+    ],
+    "inScripts": false
+  },
+  {
+    "name": "zod",
+    "version": "^4.6.7",
+    "dev": false,
+    "importingFiles": 76,
+    "prodFiles": 72,
+    "features": [
+      "ai-actions",
+      "ai-capabilities",
+      "ai-core",
+      "ai-daily-report",
+      "ai-hermes-ext",
+      "ai-inline",
+      "ai-proactive",
+      "ai-studio",
+      "crm",
+      "docs",
+      "docs-database",
+      "docs-whiteboard",
+      "erp",
+      "finance",
+      "im",
+      "im-calls",
+      "im-task-cards",
+      "inbox",
+      "mobile",
+      "oa-announcements",
+      "oa-approvals",
+      "oa-calendar",
+      "orca",
+      "orca-catalog",
+      "org-admin",
+      "pms",
+      "pms-tasks",
+      "tms",
+      "webhook-bots",
+      "wms",
+      "workbench"
+    ],
+    "inScripts": false
+  }
+]

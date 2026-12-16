@@ -1,0 +1,112 @@
+[
+  {
+    "label": "baseline",
+    "m": {
+      "trackedFiles": 2286,
+      "srcFiles": 1008,
+      "srcLoc": 185094,
+      "serverAndScriptsLoc": 12295,
+      "testFiles": 258,
+      "testLoc": 81754,
+      "pages": 86,
+      "apis": 122,
+      "serverActionExports": 280,
+      "navModules": 7,
+      "permissions": 42,
+      "prismaModels": 134,
+      "envVars": 73,
+      "dependencies": 63,
+      "depsWithoutProdImport": 4,
+      "deadFiles": 10,
+      "strictUnusedExports": 102
+    }
+  },
+  {
+    "label": "P1 dead-code",
+    "m": {
+      "trackedFiles": 2276,
+      "srcFiles": 997,
+      "srcLoc": 183752,
+      "serverAndScriptsLoc": 12295,
+      "testFiles": 259,
+      "testLoc": 82263,
+      "pages": 86,
+      "apis": 122,
+      "serverActionExports": 275,
+      "navModules": 7,
+      "permissions": 42,
+      "prismaModels": 134,
+      "envVars": 73,
+      "dependencies": 63,
+      "depsWithoutProdImport": 4,
+      "deadFiles": 1,
+      "strictUnusedExports": 4
+    }
+  },
+  {
+    "label": "P2 biz-suite",
+    "m": {
+      "trackedFiles": 2195,
+      "srcFiles": 919,
+      "srcLoc": 172186,
+      "serverAndScriptsLoc": 11392,
+      "testFiles": 258,
+      "testLoc": 81668,
+      "pages": 50,
+      "apis": 122,
+      "serverActionExports": 236,
+      "navModules": 3,
+      "permissions": 26,
+      "prismaModels": 134,
+      "envVars": 73,
+      "dependencies": 62,
+      "depsWithoutProdImport": 4,
+      "deadFiles": 10,
+      "strictUnusedExports": 99
+    }
+  },
+  {
+    "label": "P3 default-off",
+    "m": {
+      "trackedFiles": 2287,
+      "srcFiles": 1008,
+      "srcLoc": 185094,
+      "serverAndScriptsLoc": 12295,
+      "testFiles": 259,
+      "testLoc": 81782,
+      "pages": 86,
+      "apis": 122,
+      "serverActionExports": 280,
+      "navModules": 7,
+      "permissions": 42,
+      "prismaModels": 134,
+      "envVars": 73,
+      "dependencies": 63,
+      "depsWithoutProdImport": 4,
+      "deadFiles": 10,
+      "strictUnusedExports": 102
+    }
+  },
+  {
+    "label": "P4 project-views",
+    "m": {
+      "trackedFiles": 2285,
+      "srcFiles": 1007,
+      "srcLoc": 184295,
+      "serverAndScriptsLoc": 12295,
+      "testFiles": 258,
+      "testLoc": 81754,
+      "pages": 86,
+      "apis": 122,
+      "serverActionExports": 280,
+      "navModules": 7,
+      "permissions": 42,
+      "prismaModels": 134,
+      "envVars": 73,
+      "dependencies": 63,
+      "depsWithoutProdImport": 4,
+      "deadFiles": 10,
+      "strictUnusedExports": 102
+    }
+  }
+]
