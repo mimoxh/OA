@@ -7,7 +7,6 @@ import { hostToAscii, isInternalWebUrl, memberSafeWebUrl } from "@/lib/orca/remo
 import { assertLinearTime } from "../linear-time";
 import { assertParserNeverSawLongHost, LONG_HOST, LONG_LABELS, loadBoundedUrl, urlInputsDuring } from "./support";
 
-const TODO = "#01 共用的有上限 URL 解析函数";
 
 /** 结果应与 new URL 一致的普通输入：[输入, base] */
 const ORDINARY: readonly (readonly [string, string?])[] = [
@@ -146,7 +145,7 @@ describe("#01 整个字符串的上限", () => {
 });
 
 describe("#01 Orca 文本脱敏用同一个上限", () => {
-  it("hostToAscii 的边界等于 MAX_URL_HOST_CHARS", { todo: TODO }, async () => {
+  it("hostToAscii 的边界等于 MAX_URL_HOST_CHARS", async () => {
     const { MAX_URL_HOST_CHARS } = await loadBoundedUrl();
     const labels = "例.".repeat(Math.floor((MAX_URL_HOST_CHARS - 5) / 2));
     const atMax = `${labels}${"c".repeat(MAX_URL_HOST_CHARS - labels.length - 4)}.com`;
@@ -157,7 +156,7 @@ describe("#01 Orca 文本脱敏用同一个上限", () => {
     assert.equal(hostToAscii(overMax), null);
   });
 
-  it("存进库的网页地址用反斜杠等写法带超长主机名时按内网处理，解析器拿不到超长主机名", { todo: TODO }, async () => {
+  it("存进库的网页地址用反斜杠等写法带超长主机名时按内网处理，解析器拿不到超长主机名", async () => {
     const inputs = await urlInputsDuring(() => {
       for (const url of LONG_WEB_URLS) {
         assert.equal(isInternalWebUrl(url), true, `isInternalWebUrl ${JSON.stringify(url.slice(0, 16))}`);

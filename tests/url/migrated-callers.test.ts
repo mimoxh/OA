@@ -5,6 +5,7 @@ import { normalizeAiBaseUrl } from "@/lib/ai/url";
 import { normalizeUrlValue } from "@/lib/base/core/fields";
 import { classifyLinkClick } from "@/lib/browser/url";
 import { maskUrl, validateOutboundUrl } from "@/lib/im/webhook-crypto";
+import { hostToAscii, isInternalWebUrl, redactInternalHosts } from "@/lib/orca/remotes";
 import { parseRemoteLocation } from "@/lib/orca/v3/canonical-remote";
 import { assertParserNeverSawLongHost, LONG_HOST, urlInputsDuring } from "../url-bounded/support";
 
@@ -21,5 +22,12 @@ describe("迁到有上限解析的调用方", () => {
       assert.deepEqual(classifyLinkClick({ href: url, currentOrigin: "https://oa.example.com" }), { action: "passthrough" });
     });
     assertParserNeverSawLongHost(inputs, "迁移后的调用方");
+  });
+
+  it("Orca 文本脱敏只限主机部分：路径超过 8192 字符的公网链接照常判公网、原样保留", () => {
+    const url = `https://example.com/${"a".repeat(9000)}`;
+    assert.equal(isInternalWebUrl(url), false);
+    assert.equal(redactInternalHosts(`见 ${url} 失败`), `见 ${url} 失败`);
+    assert.equal(hostToAscii("例子.测试"), "xn--fsqu00a.xn--0zwm56d");
   });
 });

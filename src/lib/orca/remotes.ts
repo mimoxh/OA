@@ -2,7 +2,7 @@
  * Git 远端地址解析纯函数：识别 forgejo / github / gitlab / other 并生成安全的 Web 浏览地址。
  * 自动剥离 URL 中可能内嵌的账号密码与敏感查询参数，绝不生成 javascript:/data: 等不安全链接。
  */
-import { parseUrlBounded } from "@/lib/url/bounded";
+import { parseUrlBounded, urlHostnameBounded } from "@/lib/url/bounded";
 import { redactSecrets } from "./redact";
 import { parseRemoteLocation } from "./v3/canonical-remote";
 import { classifyIpHost, IPV6_ZONE_ID_SOURCE, isNonPublicIpLiteralStrict, parseIpv6Literal } from "./v3/ip-literal";
@@ -46,13 +46,8 @@ export function inferGitProvider(host: string, remoteName = ""): GitProvider {
 }
 
 function sanitizeHttpUrl(raw: string): { host: string; cleanUrl: string; webUrl: string } | null {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const u = parseUrlBounded(raw);
+  if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return null;
   if (!u.hostname) return null;
   const hostPort = u.port ? `${u.hostname}:${u.port}` : u.hostname;
   const cleanPath = stripGitSuffix(u.pathname);
@@ -88,22 +83,18 @@ export function parseGitRemote(name: string, rawUrl: string): ParsedGitRemote {
 
   // 2. ssh://[user@]host[:port]/org/repo(.git)
   if (/^ssh:\/\//i.test(trimmed)) {
-    try {
-      const u = new URL(trimmed);
-      if (u.hostname) {
-        const provider = inferGitProvider(u.hostname, remoteName);
-        const cleanPath = stripGitSuffix(u.pathname);
-        const scheme = isPrivateOrLanHost(u.hostname) ? "http" : "https";
-        const webUrl = cleanPath && cleanPath !== "/" ? redactSecrets(`${scheme}://${u.hostname}${cleanPath}`) : null;
-        return {
-          name: remoteName,
-          url: redactSecrets(`ssh://${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`),
-          provider,
-          webUrl,
-        };
-      }
-    } catch {
-      // fall through
+    const u = parseUrlBounded(trimmed);
+    if (u?.hostname) {
+      const provider = inferGitProvider(u.hostname, remoteName);
+      const cleanPath = stripGitSuffix(u.pathname);
+      const scheme = isPrivateOrLanHost(u.hostname) ? "http" : "https";
+      const webUrl = cleanPath && cleanPath !== "/" ? redactSecrets(`${scheme}://${u.hostname}${cleanPath}`) : null;
+      return {
+        name: remoteName,
+        url: redactSecrets(`ssh://${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`),
+        provider,
+        webUrl,
+      };
     }
   }
 
@@ -160,13 +151,11 @@ const PLAIN_ASCII_HOST_RE = /^[\x00-\x24\x26-\x7f]*$/;
 // U+FEFF 在 JS 里算 \s，在主机名里却是 IDNA 忽略的格式字符
 const NOT_A_BARE_HOST_RE = /(?!\uFEFF)\s|[/\\?#@:[\]]/;
 
-/**
- * 主机名超过这么多 UTF-16 单元就不交给 URL 解析器（合法 DNS 名称的 ASCII 形式最多 253 字节，余量留给全角与 IDNA 忽略字符）：
+/*
+ * 主机名超过 MAX_URL_HOST_CHARS 个 UTF-16 单元就不交给 URL 解析器（共用的 parseUrlBounded / urlHostnameBounded 负责判断）：
  * Linux x64 的 Node 上 WHATWG URL 的 IDNA 转换随非 ASCII 标签数平方增长，超长主机名会同步卡住事件循环。
  * 超长的裸主机名按可见拼写分类，主机部分超长的 URL 视为无法解析，按内网处理（fail-closed）。
  */
-const MAX_PARSED_HOST_UNITS = 1024;
-const tooLongToParse = (host: string) => host.length > MAX_PARSED_HOST_UNITS;
 
 /**
  * 域名的 WHATWG ASCII 形式（百分号解码 + IDNA / UTS #46：全角字母数字、全角点 ． ｡ 。、大小写与兼容字符归一，非 ASCII 标签转 punycode），
@@ -175,12 +164,8 @@ const tooLongToParse = (host: string) => host.length > MAX_PARSED_HOST_UNITS;
  */
 export function hostToAscii(host: string): string | null {
   if (PLAIN_ASCII_HOST_RE.test(host)) return host;
-  if (NOT_A_BARE_HOST_RE.test(host) || tooLongToParse(host)) return null;
-  try {
-    return new URL(`http://${host}/`).hostname || null;
-  } catch {
-    return null;
-  }
+  if (NOT_A_BARE_HOST_RE.test(host)) return null;
+  return urlHostnameBounded(`http://${host}/`) || null;
 }
 
 const ASCII_ONLY_RE = /^[\x00-\x7f]*$/;
@@ -419,43 +404,11 @@ const DELIMITED_TOKEN_RUNS: Readonly<Record<string, TokenRuns>> = Object.fromEnt
   Object.entries(TOKEN_CLOSER).map(([opener, closer]) => [opener, tokenRuns(opener === closer ? opener : opener + closer)]),
 );
 
-const SPECIAL_URL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
-
-/**
- * URL 文本里主机部分的原文（去掉 userinfo 与端口），起止位置按 WHATWG URL 解析器的规则找：
- * 1. 去掉首尾的 C0 控制字符与空格，删掉任意位置的 tab、CR、LF；
- * 2. scheme 是字母开头、由字母数字与 + - . 组成、以 : 结尾的前缀；
- * 3. 特殊 scheme（http、https、ws、wss、ftp、file）之后跳过任意个 / 与 \（一个都没有也一样），authority 到 / \ ? # 为止；
- *    其他 scheme 只有紧跟 // 时才有 authority，到 / ? # 为止；
- * 4. 主机在 authority 最后一个 @ 之后，末尾的 :端口（数字）不算。
- * 没有 scheme 或没有 authority 时为空串。
- */
-function urlHostPart(raw: string): string {
-  let start = 0;
-  let end = raw.length;
-  while (start < end && raw.charCodeAt(start) <= 0x20) start++;
-  while (end > start && raw.charCodeAt(end - 1) <= 0x20) end--;
-  const url = raw.slice(start, end).replace(/[\t\n\r]/g, "");
-  const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(url);
-  if (!scheme) return "";
-  const special = SPECIAL_URL_SCHEMES.has(scheme[0].slice(0, -1).toLowerCase());
-  let rest = url.slice(scheme[0].length);
-  if (special) rest = rest.replace(/^[/\\]+/, "");
-  else if (rest.startsWith("//")) rest = rest.slice(2);
-  else return "";
-  const authority = rest.split(special ? /[/\\?#]/ : /[/?#]/, 1)[0];
-  const host = authority.slice(authority.lastIndexOf("@") + 1);
-  const colon = host.lastIndexOf(":");
-  return colon !== -1 && !host.startsWith("[") && /^\d*$/.test(host.slice(colon + 1)) ? host.slice(0, colon) : host;
-}
+/** 文本脱敏只限主机部分：路径再长也是线性解析，长路径的公网链接照常判公网 */
+const HOST_LIMIT_ONLY = { maxChars: Number.POSITIVE_INFINITY };
 
 function urlHostname(raw: string): string | null {
-  if (tooLongToParse(urlHostPart(raw))) return null;
-  try {
-    return new URL(raw).hostname;
-  } catch {
-    return null;
-  }
+  return parseUrlBounded(raw, undefined, HOST_LIMIT_ONLY)?.hostname ?? null;
 }
 
 /**
