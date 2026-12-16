@@ -131,6 +131,8 @@ import { WORKER_ITEM_LINK_KINDS } from "./v3/ui-shared";
 import { classifyRunItemEvents, DISPATCH_CONFIG_EVENT_TITLE_PREFIX, DISPATCH_NOW_EVENT_TITLE_PREFIX } from "./run-event-privacy";
 
 const MAX_DOC_CONTENT_CHARS = 20_000;
+/** 开发完成回报里的 PR 链接超过这么长视为没有（与「不合法即忽略」同一规则） */
+const MAX_RECEIPT_PR_URL_CHARS = 500;
 export const ACTIVE_RUN_STATUSES = new Set<OrcaRunStatus>([
   "QUEUED",
   "PLANNING",
@@ -3440,7 +3442,7 @@ async function applyTaskCommandComplete(
     const workBranch = sanitizeBranch(rawResult.workBranch) ?? run.workBranch;
     const commits = sanitizeCommits(rawResult.commits);
     const prNumber = isSafePrNumber(rawResult.prNumber) ? rawResult.prNumber : prior.prNumber;
-    const prUrl = safeExternalWebUrl(typeof rawResult.prUrl === "string" ? rawResult.prUrl : null) ?? prior.prUrl;
+    const prUrl = safeExternalWebUrl(typeof rawResult.prUrl === "string" && rawResult.prUrl.length <= MAX_RECEIPT_PR_URL_CHARS ? rawResult.prUrl : null) ?? prior.prUrl;
     const rawPrState = typeof rawResult.prState === "string" ? rawResult.prState.toUpperCase() : null;
     const knownPrState = rawPrState && ["OPEN", "MERGED", "CLOSED", "DRAFT"].includes(rawPrState) ? rawPrState : null;
     const hasRealPr = Boolean(prNumber || prUrl);

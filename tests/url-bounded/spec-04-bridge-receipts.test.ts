@@ -27,7 +27,6 @@ import { safeExternalWebUrl } from "@/lib/orca/remotes";
 import { POST as bridgeClaimRoute } from "@/app/api/orca/bridge/commands/claim/route";
 import { assertParserNeverSawLongHost, LONG_HOST, urlInputsDuring } from "./support";
 
-const TODO = "#04 桥节点回报：请求体上限 1 MiB，PR 链接最长 500 字符";
 /** 超过 1 MiB（1 048 576 字节）的填充 */
 const OVERSIZE = "x".repeat(1_100_000);
 const LONG_PR_URL = `https://github.com/mimoxh/OA/pull/12?x=${"a".repeat(600)}`;
@@ -100,15 +99,15 @@ describe("#04 PR 链接", () => {
     assert.notEqual(safeExternalWebUrl(STORED_LONG_HOST_PR_URL), null);
   });
 
-  it("回报的 PR 链接超过 500 字符时视为没有，面板不显示", { todo: TODO }, async () => {
+  it("回报的 PR 链接超过 500 字符时视为没有，面板不显示", async () => {
     assert.equal(await shownPrUrl(longPrTaskId), null);
   });
 
-  it("库里已有的超长主机名 PR 链接，面板不显示", { todo: TODO }, async () => {
+  it("库里已有的超长主机名 PR 链接，面板不显示", async () => {
     assert.equal(await shownPrUrl(storedLongHostTaskId), null);
   });
 
-  it("外链净化遇到超长主机名返回 null，URL 解析器拿不到它", { todo: TODO }, async () => {
+  it("外链净化遇到超长主机名返回 null，URL 解析器拿不到它", async () => {
     let cleaned = "未调用" as string | null;
     const inputs = await urlInputsDuring(() => {
       cleaned = safeExternalWebUrl(STORED_LONG_HOST_PR_URL);
@@ -120,14 +119,14 @@ describe("#04 PR 链接", () => {
 
 describe("#04 请求体上限", () => {
   for (const route of ["complete", "progress", "fail"] as const) {
-    it(`${route}：请求体超过 1 MiB 返回 413 payload_too_large`, { todo: TODO }, async () => {
+    it(`${route}：请求体超过 1 MiB 返回 413 payload_too_large`, async () => {
       const res = await spareNode.bridge[route]("cmd-url-bounded-oversize", { pad: OVERSIZE });
       assert.equal(res.status, 413, res.text.slice(0, 200));
       assert.equal((res.body as { code?: string } | null)?.code, "payload_too_large");
     });
   }
 
-  it("claim：请求体超过 1 MiB 返回 413 payload_too_large", { todo: TODO }, async () => {
+  it("claim：请求体超过 1 MiB 返回 413 payload_too_large", async () => {
     const res = await callRoute<{ code?: string }>(null, bridgeClaimRoute, {
       url: "/api/orca/bridge/commands/claim",
       body: {

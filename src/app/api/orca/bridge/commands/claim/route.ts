@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { authenticateBridgeNode } from "@/lib/orca/bridge";
 import { claimOrcaCommands } from "@/lib/orca/commands";
 import { recordV3InstanceHeartbeat } from "@/lib/orca/v3/ingest";
+import { MAX_BRIDGE_COMMAND_BYTES, readLimitedBody } from "@/lib/orca/bridge-body";
 import { orcaErrorResponse } from "@/lib/orca/guard";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +11,10 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   try {
     const node = await authenticateBridgeNode(db, req.headers.get("authorization"));
+    const raw = await readLimitedBody(req, MAX_BRIDGE_COMMAND_BYTES, "领取请求体");
     let body: Record<string, unknown> = {};
     try {
-      const parsed = await req.json();
+      const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
     } catch {
       // empty body allowed

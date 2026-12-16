@@ -2,6 +2,7 @@
  * Git 远端地址解析纯函数：识别 forgejo / github / gitlab / other 并生成安全的 Web 浏览地址。
  * 自动剥离 URL 中可能内嵌的账号密码与敏感查询参数，绝不生成 javascript:/data: 等不安全链接。
  */
+import { parseUrlBounded } from "@/lib/url/bounded";
 import { redactSecrets } from "./redact";
 import { parseRemoteLocation } from "./v3/canonical-remote";
 import { classifyIpHost, IPV6_ZONE_ID_SOURCE, isNonPublicIpLiteralStrict, parseIpv6Literal } from "./v3/ip-literal";
@@ -126,24 +127,19 @@ export function parseGitRemote(name: string, rawUrl: string): ParsedGitRemote {
 
 /** 校验并净化可点击外链（仅 http/https；剥离 userinfo 与敏感查询参数并执行脱敏） */
 export function safeExternalWebUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try {
-    const u = new URL(url.trim());
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    u.username = "";
-    u.password = "";
-    for (const key of [...u.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_KEY_RE.test(key)) {
-        u.searchParams.delete(key);
-      }
+  const u = url ? parseUrlBounded(url.trim()) : null;
+  if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return null;
+  u.username = "";
+  u.password = "";
+  for (const key of [...u.searchParams.keys()]) {
+    if (SENSITIVE_QUERY_KEY_RE.test(key)) {
+      u.searchParams.delete(key);
     }
-    if (u.hash && redactSecrets(u.hash) !== u.hash) {
-      u.hash = "";
-    }
-    return redactSecrets(u.toString());
-  } catch {
-    return null;
   }
+  if (u.hash && redactSecrets(u.hash) !== u.hash) {
+    u.hash = "";
+  }
+  return redactSecrets(u.toString());
 }
 
 /** 内网主机名后缀：host 等于后缀或以「.后缀」结尾即内网（isInternalHost 与文本脱敏共用这一个清单）。 */
