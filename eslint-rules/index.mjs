@@ -1,8 +1,8 @@
 import path from "node:path";
-import { isSharedFile, parseModule, resolveLocal, serverImportReason, serverPath } from "./module-graph.mjs";
+import { isNextImport, isSharedFile, nextPath, parseModule, resolveLocal, serverImportReason, serverPath } from "./module-graph.mjs";
 
 const EXEMPTION_MESSAGE =
-  'Exemptions for oa/* and no-restricted-* rules need "-- <reason>; expires YYYY-MM-DD; approved-by: <human>" (see AGENTS.md "Rule table").';
+  'Exemptions for oa/* and no-restricted-* rules need "-- <reason>; expires YYYY-MM-DD; approved-by: <human>".';
 
 const AGENT_NAMES = new Set([
   "devin",
@@ -254,7 +254,7 @@ const noBrandCastRule = {
     },
     messages: {
       noBrandCast:
-        "Don't cast to {{type}}; get it from {{producer}}. Only {{files}} may assert it. Rule table: AGENTS.md.",
+        "Don't cast to {{type}}; get it from {{producer}}. Only {{files}} may assert it.",
     },
     schema: [],
   },
@@ -314,7 +314,7 @@ const visibleBotFieldsRule = {
     },
     messages: {
       plainBotField:
-        "{{dto}}.{{field}} goes to a viewer who may not be allowed to know this bot: type it {{brand}} (src/lib/orca/visible-bot-shared.ts) and fill it with {{producer}}. Rule table: AGENTS.md.",
+        "{{dto}}.{{field}} goes to a viewer who may not be allowed to know this bot: type it {{brand}} (src/lib/orca/visible-bot-shared.ts) and fill it with {{producer}}.",
     },
     schema: [],
   },
@@ -378,7 +378,7 @@ const orcaRunWritesRule = {
     },
     messages: {
       rawRunWrite:
-        "Write TaskOrcaRun through orcaRunWrites(tx).{{method}}(...) from src/lib/orca/v3/tx.ts, with the tx handed out by runSqliteImmediateTx; a write outside the lock races with dispatch, cancel and receipts. Rule table: AGENTS.md.",
+        "Write TaskOrcaRun through orcaRunWrites(tx).{{method}}(...) from src/lib/orca/v3/tx.ts, with the tx handed out by runSqliteImmediateTx; a write outside the lock races with dispatch, cancel and receipts.",
     },
     schema: [],
   },
@@ -462,7 +462,7 @@ const orcaSessionSourceRule = {
     },
     messages: {
       unscopedSessionId:
-        "orcaSessionId is only unique on one machine, so this can return another node's session. Pin the where with botId / instanceId / hostId (OR: botHomeSources(bot) for a bot's own chat), or select instanceId and host and match with isSameSourceSessionRow / pickSameSourceSessionRow (src/lib/orca/v3/session-link.ts). Rule table: AGENTS.md.",
+        "orcaSessionId is only unique on one machine, so this can return another node's session. Pin the where with botId / instanceId / hostId (OR: botHomeSources(bot) for a bot's own chat), or select instanceId and host and match with isSameSourceSessionRow / pickSameSourceSessionRow (src/lib/orca/v3/session-link.ts).",
     },
     schema: [],
   },
@@ -494,7 +494,7 @@ const orcaLiveRowsRule = {
     },
     messages: {
       missingRemovedAt:
-        "{{model}} rows are soft-deleted. To read live rows, put removedAt: null directly in this where. If this read must also see removed rows (sync reconciliation, restore, cleanup, telling removed from missing), write where: includingRemovedOrcaRows({ ... }) from src/lib/orca/v3/removed-rows.ts. Rule table: AGENTS.md.",
+        "{{model}} rows are soft-deleted. To read live rows, put removedAt: null directly in this where. If this read must also see removed rows (sync reconciliation, restore, cleanup, telling removed from missing), write where: includingRemovedOrcaRows({ ... }) from src/lib/orca/v3/removed-rows.ts.",
     },
     schema: [],
   },
@@ -539,9 +539,9 @@ const clientBoundaryRule = {
     },
     messages: {
       serverImport:
-        'This file runs in the browser, but the import reaches server code: {{chain}}. Move the constants, pure functions or types it needs into {{shared}}, import them from there, and let the server module re-export them. For types alone write "import type"; to run server code, call a "use server" action or an API route. Rule table: AGENTS.md.',
+        'This file runs in the browser, but the import reaches server code: {{chain}}. Move the constants, pure functions or types it needs into {{shared}}, import them from there, and let the server module re-export them. For types alone write "import type"; to run server code, call a "use server" action or an API route.',
       directServerImport:
-        '"{{name}}" does not exist in the browser, and this file runs there. Keep the code that uses it in a server module and leave only constants, pure functions and types here. Rule table: AGENTS.md.',
+        '"{{name}}" does not exist in the browser, and this file runs there. Keep the code that uses it in a server module and leave only constants, pure functions and types here.',
     },
     schema: [],
   },
@@ -582,7 +582,7 @@ const serverOnlyMarkerRule = {
     },
     messages: {
       missingMarker:
-        'This module uses {{name}}, so it is server-only: start it with import "server-only" (eslint --fix adds it), which makes next build reject it in the browser. Tests and tsx processes can import it as is. If the browser needs part of it, put that part in {{shared}}. Rule table: AGENTS.md.',
+        'This module uses {{name}}, so it is server-only: start it with import "server-only" (eslint --fix adds it), which makes next build reject it in the browser. Tests and tsx processes can import it as is. If the browser needs part of it, put that part in {{shared}}.',
     },
     schema: [],
   },
@@ -621,7 +621,7 @@ const noFixedSleepRule = {
     },
     messages: {
       fixedSleep:
-        "A fixed sleep fails at random on a slow machine, or lets a \"nothing more happened\" assertion pass for no reason. Wait for the event with waitUntil(condition, what), or nextClockTick() for a later timestamp (tests/wait.ts); drive timers inside the code under test with mock.timers from node:test. Rule table: AGENTS.md.",
+        "A fixed sleep fails at random on a slow machine, or lets a \"nothing more happened\" assertion pass for no reason. Wait for the event with waitUntil(condition, what), or nextClockTick() for a later timestamp (tests/wait.ts); drive timers inside the code under test with mock.timers from node:test.",
     },
     schema: [],
   },
@@ -688,7 +688,7 @@ const noWallClockBoundRule = {
     },
     messages: {
       wallClockBound:
-        "An elapsed-time bound fails at random on a slow or busy machine. Prove linear time with assertLinearTime(what, run, input, n) (tests/linear-time.ts), drive timers inside the code under test with mock.timers from node:test, or wait for the event with waitUntil (tests/wait.ts). Rule table: AGENTS.md.",
+        "An elapsed-time bound fails at random on a slow or busy machine. Prove linear time with assertLinearTime(what, run, input, n) (tests/linear-time.ts), drive timers inside the code under test with mock.timers from node:test, or wait for the event with waitUntil (tests/wait.ts).",
     },
     schema: [],
   },
@@ -712,6 +712,122 @@ const noWallClockBoundRule = {
       BinaryExpression(node) {
         if (!["<", "<=", ">", ">="].includes(node.operator)) return;
         if (isElapsed(node.left) || isElapsed(node.right)) context.report({ node, messageId: "wallClockBound" });
+      },
+    };
+  },
+};
+
+const nextFreeLibRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "forbid next/* in the runtime import chain of src/lib and server modules",
+    },
+    messages: {
+      nextImport:
+        "This module also has to load outside a Next request (server/ processes, seeds, AI runs, tests), but it reaches {{chain}}. Take the user or the header value as a parameter, and call cookies(), headers(), redirect() and revalidatePath() from the actions.ts or route.ts that calls it.",
+    },
+    schema: [],
+  },
+  create(context) {
+    const { filename, sourceCode } = context;
+    const srcDir = path.join(context.cwd, "src");
+    const relative = (file) => (path.isAbsolute(file) ? path.relative(context.cwd, file).replaceAll("\\", "/") : file);
+    return {
+      Program() {
+        if (isUnitTest(filename)) return;
+        for (const { specifier, start } of parsedSource(context).imports) {
+          const target = isNextImport(specifier) ? null : resolveLocal(specifier, filename, srcDir);
+          const chain = isNextImport(specifier) ? [specifier] : target && nextPath(target, srcDir);
+          if (!chain) continue;
+          context.report({ loc: sourceCode.getLocFromIndex(start), messageId: "nextImport", data: { chain: chain.map(relative).join(" → ") } });
+        }
+      },
+    };
+  },
+};
+
+const ROUTE_WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const BODY_READ_METHODS = new Set(["json", "formData", "text", "arrayBuffer", "blob"]);
+
+/** Every call expression under a node, in source order. */
+function callsIn(node, visitorKeys, out = []) {
+  if (!node) return out;
+  if (node.type === "CallExpression") out.push(node);
+  for (const key of visitorKeys[node.type] ?? []) {
+    for (const child of [node[key]].flat()) {
+      if (child) callsIn(child, visitorKeys, out);
+    }
+  }
+  return out;
+}
+
+const orcaRouteGuardRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require requireOrcaRouteUser before the request body is read in /api/orca write routes",
+    },
+    messages: {
+      missingGuard:
+        "{{method}} must start with await requireOrcaRouteUser(access, action, { taskId }) from @/lib/orca/route-guard: it checks the plugin switch, the login and the permission, and records denied attempts.",
+      bodyBeforeGuard:
+        "Call requireOrcaRouteUser before reading the request body, so that someone without access gets 401 / 403 / 404 and never a verdict on their payload.",
+      rawBody: "Read the body with readOrcaJsonBody(req) from @/lib/orca/route-guard: malformed JSON then gives 400 invalid_json instead of a 500.",
+    },
+    schema: [],
+  },
+  create(context) {
+    const { visitorKeys } = context.sourceCode;
+    function check(method, fn, node) {
+      const request = fn.params[0]?.type === "Identifier" ? fn.params[0].name : null;
+      const calls = callsIn(fn.body, visitorKeys);
+      // A retired method answers 404 and touches nothing.
+      if (calls.length === 1 && calls[0].callee.name === "retiredMethodNotFound") return;
+      const guard = calls.find((call) => call.callee.type === "Identifier" && call.callee.name === "requireOrcaRouteUser");
+      if (!guard) context.report({ node, messageId: "missingGuard", data: { method } });
+      for (const call of calls) {
+        const { callee } = call;
+        const raw =
+          callee.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === request && BODY_READ_METHODS.has(keyName(callee.property));
+        if (raw && keyName(callee.property) === "json") context.report({ node: call, messageId: "rawBody" });
+        const reads = raw || (callee.type === "Identifier" && callee.name === "readOrcaJsonBody");
+        if (reads && guard && call.range[0] < guard.range[0]) context.report({ node: call, messageId: "bodyBeforeGuard" });
+      }
+    }
+    return {
+      ExportNamedDeclaration({ declaration }) {
+        if (declaration?.type === "FunctionDeclaration" && ROUTE_WRITE_METHODS.has(declaration.id.name)) check(declaration.id.name, declaration, declaration.id);
+        if (declaration?.type !== "VariableDeclaration") return;
+        for (const { id, init } of declaration.declarations) {
+          if (id.type === "Identifier" && ROUTE_WRITE_METHODS.has(id.name) && /Function/.test(init?.type ?? "")) check(id.name, init, id);
+        }
+      },
+    };
+  },
+};
+
+const setupDbFirstRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "require the test database import before any import that can open a database",
+    },
+    messages: {
+      setupDbFirst:
+        'Import "{{setup}}" before "{{other}}": it points DATABASE_URL at this file\'s own database, and a module that opens @/lib/db earlier writes to the developer\'s database instead.',
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      Program(program) {
+        const imports = program.body.filter((node) => node.type === "ImportDeclaration" && node.importKind !== "type");
+        const index = imports.findIndex((node) => /\/(?:[\w-]+-)?setup-db$/.test(node.source.value));
+        for (const node of imports.slice(0, Math.max(index, 0))) {
+          if (!/^(?:\.|@\/)/.test(node.source.value)) continue;
+          context.report({ node, messageId: "setupDbFirst", data: { setup: imports[index].source.value, other: node.source.value } });
+        }
       },
     };
   },
@@ -785,13 +901,16 @@ const oaPlugin = {
     "bounded-url-parse": boundedUrlParseRule,
     "client-boundary": clientBoundaryRule,
     "exemption-format": exemptionFormatRule,
+    "next-free-lib": nextFreeLibRule,
     "no-brand-cast": noBrandCastRule,
     "no-fixed-sleep": noFixedSleepRule,
     "no-wall-clock-bound": noWallClockBoundRule,
     "orca-live-rows": orcaLiveRowsRule,
+    "orca-route-guard": orcaRouteGuardRule,
     "orca-run-writes": orcaRunWritesRule,
     "orca-session-source": orcaSessionSourceRule,
     "server-only-marker": serverOnlyMarkerRule,
+    "setup-db-first": setupDbFirstRule,
     "visible-bot-fields": visibleBotFieldsRule,
   },
 };

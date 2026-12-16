@@ -126,34 +126,62 @@ function loadModule(filename) {
   return result;
 }
 
+/** next/* only works inside a Next request; server/ processes, seeds and AI runs load src/lib without one. */
+export function isNextImport(specifier) {
+  return specifier === "next" || specifier.startsWith("next/");
+}
+
 const verdicts = new Map();
+const nextVerdicts = new Map();
 let verdictsSince = 0;
+
+function cachedVerdict(cache, entry, find) {
+  const now = Date.now();
+  if (now - verdictsSince > VERDICT_TTL_MS) {
+    verdicts.clear();
+    nextVerdicts.clear();
+    verdictsSince = now;
+  }
+  if (!cache.has(entry)) cache.set(entry, find());
+  return cache.get(entry);
+}
 
 /**
  * Shortest import path from a module to what makes it server-only: `[file, …, reason]`, or null when a browser can load it.
  * "use server" modules are references on the client, and client entry files are checked on their own, so neither is followed.
  */
 export function serverPath(entry, srcDir) {
-  const now = Date.now();
-  if (now - verdictsSince > VERDICT_TTL_MS) {
-    verdicts.clear();
-    verdictsSince = now;
-  }
-  if (!verdicts.has(entry)) verdicts.set(entry, findServerPath(entry, srcDir));
-  return verdicts.get(entry);
+  return cachedVerdict(verdicts, entry, () =>
+    findPath(entry, srcDir, {
+      stopsAt: (file, { directive }) => isSharedFile(file) || !!directive,
+      ownReason: ({ serverEnv }) => serverEnv?.name ?? null,
+      importReason: serverImportReason,
+    }),
+  );
 }
 
-function findServerPath(entry, srcDir) {
+/** Shortest runtime import path from a module to a next/* API: `[file, …, "next/…"]`, or null when it loads outside Next. */
+export function nextPath(entry, srcDir) {
+  return cachedVerdict(nextVerdicts, entry, () =>
+    findPath(entry, srcDir, {
+      stopsAt: () => false,
+      ownReason: () => null,
+      importReason: (specifier) => (isNextImport(specifier) ? specifier : null),
+    }),
+  );
+}
+
+function findPath(entry, srcDir, { stopsAt, ownReason, importReason }) {
   const queue = [[entry]];
   const seen = new Set(queue[0]);
   for (const trail of queue) {
     const file = trail.at(-1);
-    if (isSharedFile(file)) continue;
-    const { directive, imports, serverEnv } = loadModule(file);
-    if (directive) continue;
-    if (serverEnv) return [...trail, serverEnv.name];
-    for (const { specifier } of imports) {
-      const reason = serverImportReason(specifier);
+    const loaded = loadModule(file);
+    if (stopsAt(file, loaded)) continue;
+    const own = ownReason(loaded);
+    if (own) return [...trail, own];
+    for (const { specifier } of loaded.imports) {
+      const reason = importReason(specifier);
       if (reason) return [...trail, reason];
       const target = resolveLocal(specifier, file, srcDir);
       if (!target || !/\.(?:tsx?|mjs|js)$/.test(target) || seen.has(target)) continue;

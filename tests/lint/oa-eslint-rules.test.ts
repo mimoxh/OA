@@ -404,6 +404,81 @@ test("oa/no-wall-clock-bound", () => {
   });
 });
 
+test("oa/next-free-lib", () => {
+  tsTester.run("next-free-lib", oaPlugin.rules["next-free-lib"] as Rule.RuleModule, {
+    valid: [
+      { code: 'import type { NextRequest } from "next/server";\nimport { db } from "@/lib/db";', filename: repoFile("src/lib/pms/service.ts") },
+      { code: 'import { getCurrentUser } from "@/lib/auth/dal";', filename: repoFile("src/lib/example.test.ts") },
+    ],
+    invalid: [
+      {
+        code: 'import { z } from "zod";\nimport { revalidatePath } from "next/cache";',
+        filename: repoFile("src/lib/crm/service.ts"),
+        errors: [{ messageId: "nextImport", line: 2 }],
+      },
+      {
+        // 间接引用：读当前用户的模块会用到 next/headers
+        code: 'import { requireUser } from "@/lib/auth/dal";',
+        filename: repoFile("src/lib/pms/service.ts"),
+        errors: [{ message: /src\/lib\/auth\/dal\.ts → next\/headers/ }],
+      },
+      {
+        code: 'const load = () => import("@/lib/orca/route-guard");',
+        filename: repoFile("server/example.ts"),
+        errors: [{ message: /src\/lib\/orca\/route-guard\.ts → src\/lib\/auth\/dal\.ts → next\/headers/ }],
+      },
+    ],
+  });
+});
+
+test("oa/orca-route-guard", () => {
+  tsTester.run("orca-route-guard", oaPlugin.rules["orca-route-guard"] as Rule.RuleModule, {
+    valid: [
+      {
+        code: 'export async function POST(req: Request) { try { const user = await requireOrcaRouteUser("user", "reply"); const body = await readOrcaJsonBody(req); return ok(user, body); } catch (e) { return fail(e); } }',
+      },
+      { code: "export async function GET(req: Request) { return Response.json(await load(req)); }" },
+      { code: "export async function DELETE() { return retiredMethodNotFound(); }" },
+      // 读的是上游响应，不是请求体
+      { code: 'export const POST = async (req: Request) => { await requireOrcaRouteUser("admin", "x"); const res = await fetch("/x"); return res.json(); };' },
+    ],
+    invalid: [
+      {
+        code: "export async function POST(req: Request) { const body = await readOrcaJsonBody(req); return save(body); }",
+        errors: [{ messageId: "missingGuard" }],
+      },
+      {
+        code: 'export async function PUT(req: Request) { const body = await readOrcaJsonBody(req); await requireOrcaRouteUser("user", "x"); return save(body); }',
+        errors: [{ messageId: "bodyBeforeGuard" }],
+      },
+      {
+        code: 'export const PATCH = async (req: Request) => { await requireOrcaRouteUser("user", "x"); return save(await req.json()); };',
+        errors: [{ messageId: "rawBody" }],
+      },
+    ],
+  });
+});
+
+test("oa/setup-db-first", () => {
+  tsTester.run("setup-db-first", oaPlugin.rules["setup-db-first"] as Rule.RuleModule, {
+    valid: [
+      { code: 'import assert from "node:assert/strict";\nimport "./setup-db";\nimport { db } from "@/lib/db";' },
+      { code: 'import type { Tx } from "@/lib/db";\nimport "./task-setup-db";\nimport { db } from "@/lib/db";' },
+      { code: 'import { z } from "zod";\nimport { parse } from "@/lib/simple-markdown";' },
+    ],
+    invalid: [
+      {
+        code: 'import { db } from "@/lib/db";\nimport "./setup-db";',
+        errors: [{ messageId: "setupDbFirst", line: 1 }],
+      },
+      {
+        code: 'import { seed } from "./v5-harness";\nimport "../orca/setup-db";',
+        errors: [{ messageId: "setupDbFirst", line: 1 }],
+      },
+    ],
+  });
+});
+
 test("oa/bounded-url-parse", () => {
   const errors = [{ messageId: "boundedUrlParse" }];
   tsTester.run("bounded-url-parse", oaPlugin.rules["bounded-url-parse"] as Rule.RuleModule, {
