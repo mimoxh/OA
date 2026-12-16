@@ -165,13 +165,21 @@ const PLAIN_ASCII_HOST_RE = /^[\x00-\x24\x26-\x7f]*$/;
 const NOT_A_BARE_HOST_RE = /(?!\uFEFF)\s|[/\\?#@:[\]]/;
 
 /**
+ * 主机名超过这么多 UTF-16 单元就不交给 URL 解析器（合法 DNS 名称的 ASCII 形式最多 253 字节，余量留给全角与 IDNA 忽略字符）：
+ * Linux x64 的 Node 上 WHATWG URL 的 IDNA 转换随非 ASCII 标签数平方增长，超长主机名会同步卡住事件循环。
+ * 超长的裸主机名按可见拼写分类，主机部分超长的 URL 视为无法解析，按内网处理（fail-closed）。
+ */
+const MAX_PARSED_HOST_UNITS = 1024;
+const tooLongToParse = (host: string) => host.length > MAX_PARSED_HOST_UNITS;
+
+/**
  * 域名的 WHATWG ASCII 形式（百分号解码 + IDNA / UTS #46：全角字母数字、全角点 ． ｡ 。、大小写与兼容字符归一，非 ASCII 标签转 punycode），
  * 与 `new URL()` 解析 http(s) 地址得到的 hostname 是同一个结果，所以裸域名、SCP 主机、远端 key 与 URL 的分类口径一致。
  * 纯 ASCII 且不含 % 的输入原样返回；IPv6 字面量、带端口 / userinfo 的输入以及没有合法 ASCII 形式的域名返回 null，调用方按原始拼写分类。
  */
 export function hostToAscii(host: string): string | null {
   if (PLAIN_ASCII_HOST_RE.test(host)) return host;
-  if (NOT_A_BARE_HOST_RE.test(host)) return null;
+  if (NOT_A_BARE_HOST_RE.test(host) || tooLongToParse(host)) return null;
   try {
     return new URL(`http://${host}/`).hostname || null;
   } catch {
@@ -415,7 +423,17 @@ const DELIMITED_TOKEN_RUNS: Readonly<Record<string, TokenRuns>> = Object.fromEnt
   Object.entries(TOKEN_CLOSER).map(([opener, closer]) => [opener, tokenRuns(opener === closer ? opener : opener + closer)]),
 );
 
+/** URL 文本里 scheme:// 之后的主机部分（去掉 userinfo 与端口）；没有 scheme:// 时为空串。 */
+function urlHostPart(raw: string): string {
+  const start = raw.indexOf("://");
+  if (start === -1) return "";
+  const authority = raw.slice(start + 3).split(/[/?#\\]/, 1)[0];
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  return host.startsWith("[") ? host : host.replace(/:\d*$/, "");
+}
+
 function urlHostname(raw: string): string | null {
+  if (tooLongToParse(urlHostPart(raw))) return null;
   try {
     return new URL(raw).hostname;
   } catch {
