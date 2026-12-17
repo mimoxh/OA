@@ -15,7 +15,7 @@ import { inspectionTemplate } from "@/lib/ai/studio/center-shared";
 
 /**
  * AI 协作中心（/studio）：个人信任策略与本人定时巡检。所有操作都只作用于登录本人（userId 来自会话），
- * 巡检任务另外要求是本人名下的任务（不在这里代管他人的共享任务，共享任务请到「设置 → AI 助手」）。
+ * 巡检任务另外要求是本人名下的任务（不在这里代管他人的共享任务，共享任务请到「设置 → 我的机器人」）。
  */
 const id = z.string().min(1).max(100);
 

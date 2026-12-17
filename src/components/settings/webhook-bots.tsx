@@ -1,18 +1,16 @@
 "use client";
 
-import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { copyWithToast } from "@/lib/clipboard";
-import { Activity, Bot, ChevronDown, Copy, KeyRound, MessageSquare, Pencil, Plus, Power, SquareTerminal, Trash2 } from "lucide-react";
+import { Activity, ChevronDown, Copy, KeyRound, Pencil, Power, SquareTerminal, Trash2 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button, LinkButton } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
-import { Card, EmptyState } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { useAction } from "@/components/ui/use-action";
 import { ColorPicker } from "@/components/oa/color-picker";
@@ -25,6 +23,8 @@ import { useOrcaCatalog } from "@/components/im/use-orca-catalog";
 import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
 import { AgentIcon } from "@/components/im/agent-icon";
 import { ORCA_AGENT_LABELS } from "@/components/im/orca-agent-icons.generated";
+import type { BotDetailTab } from "@/lib/bots/settings-shared";
+import type { WebhookBotRow, WebhookLogRow } from "@/lib/im/webhook-settings";
 import { cn } from "@/lib/utils";
 import {
   createWebhookBotAction,
@@ -36,41 +36,7 @@ import {
   type WebhookSecretReveal,
 } from "@/app/(app)/settings/webhooks/actions";
 
-type TriggerMode = "mention_only" | "all";
-
-export type WebhookLogRow = {
-  id: string;
-  direction: "OUTBOUND" | "INBOUND";
-  event: string | null;
-  status: "SUCCESS" | "FAILED";
-  httpStatus: number | null;
-  latencyMs: number | null;
-  error: string | null;
-  conversationId: string | null;
-  createdAt: string;
-};
-
-export type WebhookBotRow = {
-  id: string;
-  botUserId: string;
-  name: string;
-  avatarColor: string;
-  title: string | null;
-  description: string | null;
-  enabled: boolean;
-  triggerMode: TriggerMode;
-  outboundUrlMasked: string;
-  hasSecret: boolean;
-  headerNames: string[];
-  tokenPrefix: string;
-  replyUrl: string;
-  defaultAgent: string | null;
-  defaultModel: string | null;
-  defaultEffort: string | null;
-  createdAt: string;
-  logs: WebhookLogRow[];
-};
-
+type TriggerMode = WebhookBotRow["triggerMode"];
 
 const TRIGGER_LABEL: Record<TriggerMode, string> = {
   mention_only: "群聊仅 @ 或回复时触发",
@@ -404,11 +370,22 @@ export function SecretRevealDialog({ reveal, onClose }: { reveal: WebhookSecretR
   );
 }
 
-export function NewWebhookBotButton() {
-  const { run, pending } = useAction();
-  const [open, setOpen] = useState(false);
+/** 由「新建机器人」打开；关闭后本组件仍挂载，创建成功的一次性凭据弹窗才能继续显示 */
+export function NewWebhookBotDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [reveal, setReveal] = useState<WebhookSecretReveal | null>(null);
-  const blank: FormState = {
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        {open && <NewWebhookBotForm onClose={() => onOpenChange(false)} onCreated={setReveal} />}
+      </Dialog>
+      {reveal && <SecretRevealDialog reveal={reveal} onClose={() => setReveal(null)} />}
+    </>
+  );
+}
+
+function NewWebhookBotForm({ onClose, onCreated }: { onClose: () => void; onCreated: (reveal: WebhookSecretReveal) => void }) {
+  const { run, pending } = useAction();
+  const [form, setForm] = useState<FormState>({
     name: "",
     avatarColor: PALETTE[7],
     title: "",
@@ -420,69 +397,49 @@ export function NewWebhookBotButton() {
     clearSecret: false,
     clearHeaders: false,
     ...BLANK_RUN,
-  };
-  const [form, setForm] = useState(blank);
+  });
   return (
-    <>
-      <Dialog
-        open={open}
-        onOpenChange={(o) => {
-          setOpen(o);
-          if (o) setForm(blank);
-        }}
-      >
-        <DialogTrigger asChild>
-          <Button variant="primary" aria-label="新建 Webhook 机器人">
-            <Plus className="size-3.5" />
-            <span>
-              新建<span className="max-sm:hidden">机器人</span>
-            </span>
+    <DialogContent
+      size="lg"
+      title="新建 Webhook 机器人"
+      description="该机器人仅对你自己可见与管理，可发起单聊或由你主动拉入群聊。"
+      footer={
+        <>
+          <Button onClick={onClose}>取消</Button>
+          <Button
+            variant="primary"
+            loading={pending}
+            onClick={() =>
+              run(
+                () =>
+                  createWebhookBotAction({
+                    name: form.name,
+                    avatarColor: form.avatarColor,
+                    title: form.title,
+                    description: form.description,
+                    outboundUrl: form.outboundUrl,
+                    outboundSecret: form.outboundSecret,
+                    outboundHeaders: form.outboundHeaders,
+                    triggerMode: form.triggerMode,
+                    ...runConfigPayload(form),
+                  }),
+                {
+                  success: `已创建机器人「${form.name}」`,
+                  onSuccess: (r) => {
+                    onClose();
+                    onCreated(r);
+                  },
+                },
+              )
+            }
+          >
+            创建
           </Button>
-        </DialogTrigger>
-        <DialogContent
-          size="lg"
-          title="新建 Webhook 机器人"
-          description="该机器人仅对你自己可见与管理，可发起单聊或由你主动拉入群聊。"
-          footer={
-            <>
-              <Button onClick={() => setOpen(false)}>取消</Button>
-              <Button
-                variant="primary"
-                loading={pending}
-                onClick={() =>
-                  run(
-                    () =>
-                      createWebhookBotAction({
-                        name: form.name,
-                        avatarColor: form.avatarColor,
-                        title: form.title,
-                        description: form.description,
-                        outboundUrl: form.outboundUrl,
-                        outboundSecret: form.outboundSecret,
-                        outboundHeaders: form.outboundHeaders,
-                        triggerMode: form.triggerMode,
-                        ...runConfigPayload(form),
-                      }),
-                    {
-                      success: `已创建机器人「${form.name}」`,
-                      onSuccess: (r) => {
-                        setOpen(false);
-                        setReveal(r);
-                      },
-                    },
-                  )
-                }
-              >
-                创建
-              </Button>
-            </>
-          }
-        >
-          <BotFields form={form} setForm={setForm} />
-        </DialogContent>
-      </Dialog>
-      {reveal && <SecretRevealDialog reveal={reveal} onClose={() => setReveal(null)} />}
-    </>
+        </>
+      }
+    >
+      <BotFields form={form} setForm={setForm} />
+    </DialogContent>
   );
 }
 
@@ -596,54 +553,42 @@ function LogsTable({ logs }: { logs: WebhookLogRow[] }) {
   );
 }
 
-function BotCard({ bot }: { bot: WebhookBotRow }) {
+function DL({ children }: { children: ReactNode }) {
+  return <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-[13px]">{children}</dl>;
+}
+
+function Row({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <>
+      <dt className="text-ink-3">{label}</dt>
+      <dd className={cn("min-w-0 break-words text-ink-2", className)}>{children}</dd>
+    </>
+  );
+}
+
+function ConnectionTab({ bot }: { bot: WebhookBotRow }) {
   const { run, pending } = useAction();
   const [reveal, setReveal] = useState<WebhookSecretReveal | null>(null);
-  const [showLogs, setShowLogs] = useState(false);
   return (
-    <Card className="p-4">
-      <div className="flex items-start gap-3">
-        <Avatar name={bot.name} color={bot.avatarColor} size={40} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-ink">{bot.name}</span>
-            <Badge color="purple">
-              <Bot className="mr-0.5 size-3" />
-              Webhook
-            </Badge>
-            {bot.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
-            <Badge>{TRIGGER_LABEL[bot.triggerMode]}</Badge>
-          </div>
-          <div className="mt-0.5 text-xs text-ink-3">{bot.description || bot.title || "—"}</div>
-          <dl className="mt-3 grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-xs">
-            <dt className="flex h-5 items-center text-ink-3">默认运行配置</dt>
-            <dd className="min-w-0">
-              <RunConfigSummary bot={bot} />
-            </dd>
-            <dt className="text-ink-3">Outbound URL</dt>
-            <dd className="truncate font-mono text-ink-2">{bot.outboundUrlMasked}</dd>
-            <dt className="text-ink-3">签名 Secret</dt>
-            <dd className="text-ink-2">{bot.hasSecret ? "已配置" : "未配置"}</dd>
-            <dt className="text-ink-3">自定义 Header</dt>
-            <dd className="text-ink-2">{bot.headerNames.length ? bot.headerNames.join("、") : "无"}</dd>
-            <dt className="text-ink-3">Reply URL</dt>
-            <dd className="flex min-w-0 items-center gap-1">
-              <span className="truncate font-mono text-ink-2">{bot.replyUrl}</span>
-              <button type="button" className="shrink-0 text-ink-3 hover:text-ink" aria-label="复制 Reply URL" onClick={() => copy(bot.replyUrl, "已复制 Reply URL")}>
-                <Copy className="size-3" />
-              </button>
-            </dd>
-            <dt className="text-ink-3">Bearer Token</dt>
-            <dd className="font-mono text-ink-2">{bot.tokenPrefix}</dd>
-            <dt className="text-ink-3">创建时间</dt>
-            <dd className="text-ink-2">{formatDateTime(bot.createdAt)}</dd>
-          </dl>
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
-        <EditBotButton bot={bot} />
+    <>
+      <DL>
+        <Row label="Outbound URL" className="break-all font-mono">
+          {bot.outboundUrlMasked}
+        </Row>
+        <Row label="签名 Secret">{bot.hasSecret ? "已配置" : "未配置"}</Row>
+        <Row label="自定义 Header">{bot.headerNames.length ? bot.headerNames.join("、") : "无"}</Row>
+        <Row label="Reply URL" className="break-all font-mono">
+          {bot.replyUrl}
+          <button type="button" className="ml-1.5 align-middle text-ink-3 hover:text-ink" aria-label="复制 Reply URL" onClick={() => copy(bot.replyUrl, "已复制 Reply URL")}>
+            <Copy className="size-3.5" />
+          </button>
+        </Row>
+        <Row label="Bearer Token" className="font-mono">
+          {bot.tokenPrefix}
+        </Row>
+      </DL>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <Button
-          variant="ghost"
           loading={pending}
           onClick={() =>
             run(() => pingWebhookBotAction(bot.id), {
@@ -658,7 +603,6 @@ function BotCard({ bot }: { bot: WebhookBotRow }) {
           测试连通性
         </Button>
         <ConfirmButton
-          variant="ghost"
           title={`轮换「${bot.name}」的 Token`}
           description="旧 Token 将立即失效，外部服务需要换用新 Token。"
           confirmText="轮换"
@@ -667,65 +611,67 @@ function BotCard({ bot }: { bot: WebhookBotRow }) {
           <KeyRound className="size-3.5" />
           轮换 Token
         </ConfirmButton>
-        <ConfirmButton
-          variant="ghost"
-          danger={bot.enabled}
-          title={bot.enabled ? `停用「${bot.name}」` : `启用「${bot.name}」`}
-          description={bot.enabled ? "停用后不再触发出站 Webhook，入站回复将被拒绝，且从通讯录与选人中隐藏。" : "启用后恢复收发。"}
-          confirmText={bot.enabled ? "停用" : "启用"}
-          onConfirm={() => run(() => setWebhookBotEnabledAction(bot.id, !bot.enabled), { success: bot.enabled ? "已停用" : "已启用" })}
-        >
-          <Power className="size-3.5" />
-          {bot.enabled ? "停用" : "启用"}
-        </ConfirmButton>
-        <ConfirmButton
-          variant="ghost"
-          danger
-          title={`删除「${bot.name}」`}
-          description="删除配置与投递日志，机器人账号保留为停用状态以显示历史消息。此操作不可撤销。"
-          confirmText="删除"
-          onConfirm={() => run(() => deleteWebhookBotAction(bot.id), { success: "已删除" })}
-        >
-          <Trash2 className="size-3.5" />
-          删除
-        </ConfirmButton>
-        <span className="flex-1" />
-        <Button variant="ghost" onClick={() => setShowLogs((v) => !v)}>
-          {showLogs ? "收起日志" : `最近投递日志（${bot.logs.length}）`}
-        </Button>
-        {bot.enabled && (
-          <LinkButton variant="default" href={`/messages?to=${bot.botUserId}`}>
-            <MessageSquare className="size-3.5" />
-            发消息
-          </LinkButton>
-        )}
       </div>
-      {showLogs && (
-        <div className="mt-3">
-          <LogsTable logs={bot.logs} />
-        </div>
-      )}
       {reveal && <SecretRevealDialog reveal={reveal} onClose={() => setReveal(null)} />}
-    </Card>
+    </>
   );
 }
 
-export function WebhookBotList({ bots }: { bots: WebhookBotRow[] }) {
-  if (!bots.length) {
+/** 详情抽屉里一个页签的内容 */
+export function WebhookBotPanel({ bot, tab }: { bot: WebhookBotRow; tab: BotDetailTab }) {
+  if (tab === "connection") return <ConnectionTab bot={bot} />;
+  if (tab === "logs") return <LogsTable logs={bot.logs} />;
+  if (tab === "run") {
     return (
-      <Card className="p-4">
-        <EmptyState icon={<Bot />} title="还没有我的 Webhook 机器人" description="点击右上角「新建机器人」，把 Orca Bot 等外部服务接入为仅你可见的私有联系人。" />
-      </Card>
+      <>
+        <RunConfigSummary bot={bot} />
+        <p className="mt-3 text-[13px] leading-relaxed text-ink-3">
+          这是默认值，随每条出站消息发给外部服务；聊天中可按会话切换。未指定的项由外部 Bot 自行决定，点「编辑」修改。
+        </p>
+      </>
     );
   }
   return (
-    <div className="space-y-3">
-      {bots.map((b) => (
-        <BotCard key={b.id} bot={b} />
-      ))}
-      <p className="text-xs text-ink-3">
-        需要通讯录名片？前往 <Link href="/contacts?dept=bots" className="text-accent hover:underline">通讯录 · Webhook 机器人</Link>。
-      </p>
-    </div>
+    <DL>
+      <Row label="副标题">{bot.title || "—"}</Row>
+      <Row label="简介">{bot.description || "—"}</Row>
+      <Row label="群聊触发">{TRIGGER_LABEL[bot.triggerMode]}</Row>
+      <Row label="可见范围">仅你自己可见与管理，不能授权给他人；拉进群后群成员可以 @ 它</Row>
+      <Row label="创建时间" className="font-mono tabular-nums">
+        {formatDateTime(bot.createdAt)}
+      </Row>
+    </DL>
+  );
+}
+
+/** 详情抽屉底部的操作 */
+export function WebhookBotActions({ bot }: { bot: WebhookBotRow }) {
+  const { run } = useAction();
+  return (
+    <>
+      <EditBotButton bot={bot} />
+      <ConfirmButton
+        variant="ghost"
+        danger={bot.enabled}
+        title={bot.enabled ? `停用「${bot.name}」` : `启用「${bot.name}」`}
+        description={bot.enabled ? "停用后不再触发出站 Webhook，入站回复将被拒绝，且从通讯录与选人中隐藏。" : "启用后恢复收发。"}
+        confirmText={bot.enabled ? "停用" : "启用"}
+        onConfirm={() => run(() => setWebhookBotEnabledAction(bot.id, !bot.enabled), { success: bot.enabled ? "已停用" : "已启用" })}
+      >
+        <Power className="size-3.5" />
+        {bot.enabled ? "停用" : "启用"}
+      </ConfirmButton>
+      <ConfirmButton
+        variant="ghost"
+        danger
+        title={`删除「${bot.name}」`}
+        description="删除配置与投递日志，机器人账号保留为停用状态以显示历史消息。此操作不可撤销。"
+        confirmText="删除"
+        onConfirm={() => run(() => deleteWebhookBotAction(bot.id), { success: "已删除" })}
+      >
+        <Trash2 className="size-3.5" />
+        删除
+      </ConfirmButton>
+    </>
   );
 }

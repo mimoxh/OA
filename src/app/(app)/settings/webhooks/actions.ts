@@ -22,7 +22,7 @@ import { invalidateOrcaCatalogCache } from "@/lib/im/orca-catalog-service";
 const id = z.string().min(1);
 
 function revalidate() {
-  revalidatePath("/settings/webhooks");
+  revalidatePath("/settings/bots");
   revalidatePath("/contacts");
   revalidatePath("/messages", "layout");
 }
@@ -80,7 +80,7 @@ export async function pingWebhookBotAction(connectorId: string) {
   return runAction("webhook:use", async (user) => {
     const cid = parseInput(id, connectorId);
     const res = await pingConnector(cid, user.id);
-    revalidatePath("/settings/webhooks");
+    revalidatePath("/settings/bots");
     return res;
   });
 }
@@ -89,7 +89,7 @@ export async function pingWebhookBotAction(connectorId: string) {
 
 function catalogChanged() {
   invalidateOrcaCatalogCache();
-  revalidatePath("/settings/webhooks");
+  revalidatePath("/settings/bots");
 }
 
 /** 生成 / 重置 Orca 目录同步密钥（旧密钥立即失效） */
@@ -97,7 +97,7 @@ export async function rotateOrcaSyncKeyAction() {
   return runAction("settings:orca_catalog", async (user) => {
     const token = await rotateSyncKey(db, user.id);
     await audit(db, { entityType: "orca_catalog", entityId: "sync_key", action: "rotate_token", userId: user.id });
-    revalidatePath("/settings/webhooks");
+    revalidatePath("/settings/bots");
     return { token };
   });
 }

@@ -387,11 +387,15 @@ describe("Orca 模型目录读写权限分层与页面折叠接线", () => {
   });
 
   it("设置页接线：普通成员不传 syncKey，且主视图使用折叠按钮 OrcaCatalogButton 而非平铺面板", () => {
-    const pageSrc = fs.readFileSync(path.join(root, "src/app/(app)/settings/webhooks/page.tsx"), "utf8");
-    // 旧版角色按兼容映射都带 webhook:use，普通成员仍可进入；机器人数据仍只按 createdById 返回本人的
-    assert.match(pageSrc, /await requirePermission\("webhook:use"\)/);
-    assert.match(pageSrc, /listOwnedWebhookConnectors\(db, user\.id\)/);
-    assert.match(pageSrc, /isAdmin = can\(user, "settings:orca_catalog"\)/);
+    const pageSrc = fs.readFileSync(path.join(root, "src/app/(app)/settings/bots/page.tsx"), "utf8");
+    const loaderSrc = fs.readFileSync(path.join(root, "src/lib/bots/settings.ts"), "utf8");
+    const rowsSrc = fs.readFileSync(path.join(root, "src/lib/im/webhook-settings.ts"), "utf8");
+    // 旧版角色按兼容映射都带 webhook:use，普通成员仍可进入；机器人数据仍只按 createdById 返回本人的（逐身份的行为断言见 tests/bots/settings.test.ts）
+    assert.match(pageSrc, /loadBotSettings\(db, user\)/);
+    assert.match(loaderSrc, /showWebhook \? webhookEntries\(client, viewer\) : \[\]/);
+    assert.match(loaderSrc, /loadWebhookBotRows\(client, viewer\.id\)/);
+    assert.match(rowsSrc, /listOwnedWebhookConnectors\(client, ownerId\)/);
+    assert.match(pageSrc, /loadCatalog\(can\(user, "settings:orca_catalog"\)\)/);
     assert.ok(!pageSrc.includes('requirePermission("admin")'), "页面不应再仅限 admin 进入");
     assert.match(pageSrc, /isAdmin \? getSyncKeyInfo\(db\) : Promise\.resolve\(null\)/);
     assert.match(pageSrc, /<OrcaCatalogButton\b/);

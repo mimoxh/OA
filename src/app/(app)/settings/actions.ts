@@ -42,7 +42,7 @@ const email = z
   .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "邮箱格式不正确");
 const password = z.string().min(6, "密码至少 6 位").max(64, "密码不能超过 64 位");
 
-const BOT_MANAGED = "机器人账号请在「设置 · Webhook 机器人」中管理";
+const BOT_MANAGED = "机器人账号请在「设置 · 我的机器人」中管理";
 
 async function assertNotBot(userId: string) {
   const u = await db.user.findUnique({ where: { id: userId }, select: { isBot: true } });

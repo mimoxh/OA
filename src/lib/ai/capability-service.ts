@@ -25,7 +25,6 @@ export class CapabilityApiError extends Error {
   }
 }
 
-export const SETTINGS_AI_URL = "/settings/ai?tab=providers";
 
 /** 允许上传的录音格式（按文件头识别后的扩展名） */
 export const STT_ALLOWED_EXTS = ["wav", "webm", "mp4", "m4a", "ogg", "mp3"] as const;
@@ -48,7 +47,7 @@ async function pickModel(client: DbClient, viewer: CapabilityViewer, capability:
   }
   if (!r) {
     throw new CapabilityApiError(
-      `还没有可用的${AI_CAPABILITY_LABELS[capability]}模型：请在「设置 → AI 助手 → 模型服务」中添加${AI_CAPABILITY_LABELS[capability]}模型（或联系管理员设置系统默认）`,
+      `还没有可用的${AI_CAPABILITY_LABELS[capability]}模型：请在「设置 → AI 模型服务 → 模型服务」中添加${AI_CAPABILITY_LABELS[capability]}模型（或联系管理员设置系统默认）`,
       409,
       "no_model",
     );

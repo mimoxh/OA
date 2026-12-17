@@ -92,7 +92,7 @@ describe("权限点兼容层：旧版 17 点展开", () => {
   });
 
   it("手机「我的」：后台入口按有效权限显示", () => {
-    const hrefs = (perms: string[]) => meLinks({ permissions: perms }).map((l) => l.href);
+    const hrefs = (perms: string[]) => meLinks({ permissions: perms, bots: false }).map((l) => l.href);
     assert.ok(hrefs(["settings:roles"]).some((h) => h.startsWith("/settings/roles")));
     assert.ok(!hrefs(["crm:view"]).some((h) => h.startsWith("/settings/roles") || h.startsWith("/settings/members")));
   });

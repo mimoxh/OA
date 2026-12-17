@@ -120,7 +120,7 @@ function AgentResults({ summary }: { summary: HermesPairSyncSummary }) {
           </li>
         ))}
       </ul>
-      <p className="text-ink-3">打开「消息」即可在左侧会话列表看到这些聊天框；名称、头像、可见范围与开放工具可在「Agent」页修改。</p>
+      <p className="text-ink-3">打开「消息」即可在左侧会话列表看到这些聊天框；名称、头像、可见范围与开放工具可在「我的机器人」页修改。</p>
     </div>
   );
 }
@@ -404,7 +404,7 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
                   data-pair-opt="agents"
                 />
                 <p className="-mt-1 pl-5.5 text-ink-3">
-                  同步后为每个已启用、还没有你可见助手的 profile 新建一个默认助手（默认开启只读查询类内置工具），并为你建立私聊；已有绑定助手的 profile 不会重复创建。名称、头像、可见范围与开放工具之后都可以在「Agent」页修改。
+                  同步后为每个已启用、还没有你可见助手的 profile 新建一个默认助手（默认开启只读查询类内置工具），并为你建立私聊；已有绑定助手的 profile 不会重复创建。名称、头像、可见范围与开放工具之后都可以在「我的机器人」页修改。
                 </p>
                 {opts.autoCreateAgents && (
                   <div className="pl-5.5" data-pair-visibility={personal ? "fixed" : "select"}>
@@ -413,7 +413,7 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
                         可见范围：<strong className="text-ink">仅自己</strong>。这是个人 Hermes 连接，其 Key 只属于你，助手不能共享给其他成员。
                       </p>
                     ) : (
-                      <Field label="默认可见范围" hint="建议先「仅自己」调好再公开；也可以之后在「Agent」页改为全员可用">
+                      <Field label="默认可见范围" hint="建议先「仅自己」调好再公开；也可以之后在「我的机器人」改为全员可用">
                         <Select value={opts.agentVisibility} onChange={(e) => setOpts({ ...opts, agentVisibility: e.target.value as HermesAutoAgentVisibility })} data-pair-opt="visibility">
                           <option value="PRIVATE">仅自己（PRIVATE）</option>
                           <option value="ALL">全员可用（ALL）</option>

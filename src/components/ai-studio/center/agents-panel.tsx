@@ -397,7 +397,7 @@ export function AgentsPanel({ agents, inspections, templates }: { agents: Studio
       <section>
         <h2 className="mb-2 text-[15px] font-semibold text-ink">AI 助手（{agents.length}）</h2>
         {agents.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-line-strong p-6 text-center text-sm text-ink-2">还没有可用的 AI 助手，请先在「设置 → AI 助手」中添加</div>
+          <div className="rounded-lg border border-dashed border-line-strong p-6 text-center text-sm text-ink-2">还没有可用的 AI 助手，请先在「设置 → 我的机器人」中添加</div>
         ) : (
           <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @5xl:grid-cols-3">
             {agents.map((a) => (

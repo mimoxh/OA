@@ -59,6 +59,7 @@ const id = z.string().min(1);
 
 function revalidate() {
   revalidatePath("/settings/ai");
+  revalidatePath("/settings/bots");
   revalidatePath("/contacts");
   revalidatePath("/messages", "layout");
 }

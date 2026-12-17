@@ -5,13 +5,14 @@ import { Bot, Plus, Server } from "lucide-react";
 import { LinkButton } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AI_PERSONAL_AGENT_PROVIDER_HINT } from "@/lib/ai/shared";
+import { botSettingsHref } from "@/lib/bots/settings-shared";
 
 /** 引导链接：切到对应页签并直接打开新建表单；then=agent 表示保存后回到「新建 Agent」 */
 export const GUIDE_ADD_PROVIDER_URL = "/settings/ai?tab=providers&new=provider&then=agent";
 export const GUIDE_ADD_HERMES_URL = "/settings/ai?tab=hermes&new=hermes&then=agent";
 
-/** 服务添加好后回到 Agent 页并打开「新建 Agent」，预选刚添加的服务 */
-export const agentDraftUrl = (providerId: string) => `/settings/ai?new=agent&provider=${encodeURIComponent(providerId)}`;
+/** 服务添加好后到「我的机器人」并打开「新建 Agent」，预选刚添加的服务 */
+export const agentDraftUrl = (provider: string) => botSettingsHref({ create: "ai", provider });
 
 const GUIDE_PARAMS = ["new", "then", "provider"];
 

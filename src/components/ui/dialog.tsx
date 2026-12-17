@@ -80,3 +80,25 @@ export function DialogContent({
     </D.Portal>
   );
 }
+
+/** 右侧详情抽屉（配合 Dialog 使用）：桌面最宽 672px，手机占满屏幕并避开安全区；header 下方可放页签，footer 固定在底部 */
+export function DrawerContent({ title, description, header, toolbar, footer, children }: { title: string; description: string; header: ReactNode; toolbar?: ReactNode; footer?: ReactNode; children: ReactNode }) {
+  return (
+    <D.Portal>
+      <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28" />
+      <D.Content className="oa-drawer-right fixed bottom-0 right-0 top-app z-50 flex w-full max-w-2xl flex-col border-l border-line bg-canvas shadow-pop focus:outline-none max-md:top-0 max-md:border-l-0 max-md:pb-[var(--sab)] max-md:pt-[var(--sat)]">
+        <D.Title className="sr-only">{title}</D.Title>
+        <D.Description className="sr-only">{description}</D.Description>
+        <div className="flex shrink-0 items-start gap-3 px-5 pb-3 pt-4 max-md:px-4">
+          <div className="min-w-0 flex-1">{header}</div>
+          <D.Close className="oa-btn-ghost flex size-8 shrink-0 items-center justify-center rounded-[7px] text-ink-3" aria-label="关闭">
+            <X className="size-4" />
+          </D.Close>
+        </div>
+        {toolbar && <div className="shrink-0 overflow-x-auto border-b border-line px-5 pb-3 [scrollbar-width:none] max-md:px-4">{toolbar}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4 max-md:px-4">{children}</div>
+        {footer && <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-line bg-panel-soft px-5 py-3 max-md:px-3">{footer}</div>}
+      </D.Content>
+    </D.Portal>
+  );
+}

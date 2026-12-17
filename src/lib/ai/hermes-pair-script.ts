@@ -292,9 +292,9 @@ OA_JS_EOF
     else
       echo "       重启 Hermes 网关 / 容器（例如 docker restart <Hermes 容器名>，或在 1Panel「应用」中重启）"
     fi
-    echo "  2. 重启后回到 OA「设置 → AI 助手 → Hermes 连接」点击「测试」确认各 profile 连通。"
+    echo "  2. 重启后回到 OA「设置 → AI 模型服务 → Hermes 连接」点击「测试」确认各 profile 连通。"
   else
-    echo "  本次没有修改任何本地文件，无需重启 Hermes；可在 OA「设置 → AI 助手 → Hermes 连接」点击「测试」确认各 profile 连通。"
+    echo "  本次没有修改任何本地文件，无需重启 Hermes；可在 OA「设置 → AI 模型服务 → Hermes 连接」点击「测试」确认各 profile 连通。"
   fi
 }
 

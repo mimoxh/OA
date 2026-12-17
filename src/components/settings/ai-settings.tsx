@@ -3,10 +3,10 @@
 import { useId, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bot, Download, MessageSquare, Pencil, Plus, Power, PlugZap, Server, Sparkles, Trash2, TriangleAlert } from "lucide-react";
+import { Bot, Download, Pencil, Plus, Power, PlugZap, Server, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button, LinkButton } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
@@ -14,6 +14,9 @@ import { Card, EmptyState, Section } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
+import { formatDateTime } from "@/lib/format";
+import type { AgentFormData } from "@/lib/bots/settings";
+import type { BotDetailTab } from "@/lib/bots/settings-shared";
 import { cn } from "@/lib/utils";
 import {
   AI_STANDARD_AGENT_TOOLS,
@@ -54,8 +57,6 @@ import {
 import { PersonaEditor } from "@/components/ai/persona-editor";
 import { useTextareaVoice, VoiceInputButton } from "@/components/im/voice-input-button";
 import { HERMES_PERSONA_MAX, personaLength } from "@/lib/ai/persona";
-import type { ProactiveSummary } from "@/lib/ai/agent-proactive-shared";
-import { AgentProactiveButton, ProactiveBadge } from "@/components/settings/ai-agent-proactive";
 import { AgentProviderGuide, agentDraftUrl, useGuidedOpen } from "@/components/settings/ai-agent-guide";
 import {
   createAiAgentAction,
@@ -834,15 +835,30 @@ function agentPayload(form: AgentForm) {
   };
 }
 
-type AgentFormData = Pick<AiSettingsData, "providerOptions" | "canManageShared" | "roles">;
+/** 由「新建机器人」打开；presetProviderId：引导流程里刚添加好的服务 */
+export function NewAgentDialog({
+  data,
+  open,
+  onOpenChange,
+  presetProviderId,
+}: {
+  data: AgentFormData;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  presetProviderId?: string | null;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {open && <NewAgentForm data={data} presetProviderId={presetProviderId} onClose={() => onOpenChange(false)} />}
+    </Dialog>
+  );
+}
 
-/** autoOpen：添加完服务后由引导流程回到这里（?new=agent&provider=…）直接打开并预选该服务 */
-export function NewAgentButton({ data, autoOpen, presetProviderId }: { data: AgentFormData; autoOpen?: boolean; presetProviderId?: string | null }) {
+function NewAgentForm({ data, presetProviderId, onClose }: { data: AgentFormData; presetProviderId?: string | null; onClose: () => void }) {
   const { run, pending } = useAction();
-  const { open, setOpen } = useGuidedOpen(autoOpen);
   // 没有任何可选服务时不给空白下拉框，改为引导卡片（普通成员：去添加个人模型服务）
   const empty = !data.providerOptions.length;
-  const blank = (): AgentForm => {
+  const [form, setForm] = useState((): AgentForm => {
     const first = data.providerOptions.find((p) => p.id === presetProviderId) ?? data.providerOptions[0];
     const firstProfile = first?.hermesProfiles.find((p) => p.name === "default") ?? first?.hermesProfiles[0];
     return {
@@ -860,49 +876,32 @@ export function NewAgentButton({ data, autoOpen, presetProviderId }: { data: Age
       visibleRoleIds: [],
       enabled: true,
     };
-  };
-  const [form, setForm] = useState(blank);
+  });
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (o) setForm(blank());
-      }}
+    <DialogContent
+      size="lg"
+      title="新建 AI Agent"
+      description="Agent 会作为联系人出现在通讯录与 IM 中：单聊直接对话，群聊中 @ 它或回复它的消息时回复。"
+      footer={
+        empty ? (
+          <Button onClick={onClose}>关闭</Button>
+        ) : (
+          <>
+            <Button onClick={onClose}>取消</Button>
+            <Button
+              variant="primary"
+              loading={pending}
+              disabled={personaLength(form.personaPrompt) > HERMES_PERSONA_MAX || lockedProvider(data, form.providerId)}
+              onClick={() => run(() => createAiAgentAction(agentPayload(form)), { success: `已创建「${form.name}」`, onSuccess: onClose })}
+            >
+              创建
+            </Button>
+          </>
+        )
+      }
     >
-      <DialogTrigger asChild>
-        <Button variant="primary" aria-label="新建 Agent">
-          <Plus className="size-3.5" />
-          <span>
-            新建<span className="max-sm:hidden"> Agent</span>
-          </span>
-        </Button>
-      </DialogTrigger>
-      <DialogContent
-        size="lg"
-        title="新建 AI Agent"
-        description="Agent 会作为联系人出现在通讯录与 IM 中：单聊直接对话，群聊中 @ 它或回复它的消息时回复。"
-        footer={
-          empty ? (
-            <Button onClick={() => setOpen(false)}>关闭</Button>
-          ) : (
-            <>
-              <Button onClick={() => setOpen(false)}>取消</Button>
-              <Button
-                variant="primary"
-                loading={pending}
-                disabled={personaLength(form.personaPrompt) > HERMES_PERSONA_MAX || lockedProvider(data, form.providerId)}
-                onClick={() => run(() => createAiAgentAction(agentPayload(form)), { success: `已创建「${form.name}」`, onSuccess: () => setOpen(false) })}
-              >
-                创建
-              </Button>
-            </>
-          )
-        }
-      >
-        {empty ? <AgentProviderGuide canManageShared={data.canManageShared} /> : <AgentFields form={form} setForm={setForm} data={data} />}
-      </DialogContent>
-    </Dialog>
+      {empty ? <AgentProviderGuide canManageShared={data.canManageShared} /> : <AgentFields form={form} setForm={setForm} data={data} />}
+    </DialogContent>
   );
 }
 
@@ -983,165 +982,130 @@ function EditAgentButton({ agent, data }: { agent: AiAgentView; data: AgentFormD
   );
 }
 
-function AgentCard({ agent, data, proactive }: { agent: AiAgentView; data: AgentFormData; proactive?: ProactiveSummary }) {
-  const { run } = useAction();
+/** 详情抽屉里一个页签的内容（主动消息除外，见 bots/bot-drawer.tsx） */
+export function AgentPanel({ agent, data, tab }: { agent: AiAgentView; data: AgentFormData; tab: BotDetailTab }) {
+  const hermes = agent.providerKind === "HERMES";
+  if (tab === "connection") {
+    return (
+      <DL>
+        <Row label="模型服务">
+          {agent.providerName}（{agent.providerScope === "SYSTEM" ? "系统" : "个人"}）
+        </Row>
+        {hermes && (
+          <Row label="Hermes profile">
+            <span className="font-mono">{agent.hermesProfileName ?? "—"}</span>
+            {agent.profileAgentCount > 1 && <span className="ml-1 text-ink-3">（{agent.profileAgentCount} 个助手共享记忆）</span>}
+          </Row>
+        )}
+        {hermes && agent.manageable && (
+          <Row label="人设">
+            {agent.personaPrompt ? (
+              <span className="line-clamp-4 whitespace-pre-wrap" title={agent.personaPrompt} data-agent-persona>
+                {agent.personaPrompt}
+              </span>
+            ) : (
+              <span className="text-ink-3">未设置（沿用 profile 人设）</span>
+            )}
+          </Row>
+        )}
+        <Row label="内置工具">
+          {(() => {
+            const biz = agent.enabledTools.filter((t) => !isBuiltinOnlyTool(t));
+            const list = biz.map(aiToolLabel).join("、") || "未启用";
+            return hermes ? list : `${list}（自带主动发消息与定时任务）`;
+          })()}
+        </Row>
+      </DL>
+    );
+  }
+  if (tab === "run") {
+    return (
+      <DL>
+        <Row label="模型">
+          <span className="font-mono">{agent.effectiveModel ?? "—"}</span>
+          {hermes ? <span className="ml-1 text-ink-3">（由 profile 决定）</span> : !agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
+        </Row>
+        {!hermes && agent.manageable && (
+          <Row label="温度">
+            <span className="font-mono tabular-nums">{agent.temperature ?? "—"}</span>
+            {agent.temperature == null && <span className="ml-1 text-ink-3">（服务默认）</span>}
+          </Row>
+        )}
+      </DL>
+    );
+  }
   const roleNames = agent.visibleRoleIds.map((id) => data.roles.find((r) => r.id === id)?.name ?? "（已删除角色）");
   return (
-    <Card className="p-4" data-agent-card={agent.name}>
-      <div className="flex items-start gap-3">
-        <Avatar name={agent.name} color={agent.avatarColor} size={40} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-ink">{agent.name}</span>
-            <KindBadge kind={agent.providerKind} />
-            <Badge color={agent.visibility === "PRIVATE" ? "gray" : "orange"}>{AI_VISIBILITY_LABELS[agent.visibility]}</Badge>
-            {agent.enabled ? <Badge color="green">已启用</Badge> : <Badge color="red">已停用</Badge>}
-            {agent.needsProviderSwitch && <Badge color="orange">需切换模型服务</Badge>}
-            <ProactiveBadge summary={proactive} />
-          </div>
-          <div className="mt-0.5 text-xs text-ink-3">{agent.title || "—"}</div>
-          <DL>
-            <Row label="模型服务">
-              {agent.providerName}（{agent.providerScope === "SYSTEM" ? "系统" : "个人"}）
-            </Row>
-            {agent.providerKind === "HERMES" && (
-              <Row label="Hermes profile">
-                <span className="font-mono">{agent.hermesProfileName ?? "—"}</span>
-                {agent.profileAgentCount > 1 && <span className="ml-1 text-ink-3">（{agent.profileAgentCount} 个助手共享记忆）</span>}
-              </Row>
-            )}
-            <Row label="模型">
-              <span className="font-mono">{agent.effectiveModel ?? "—"}</span>
-              {agent.providerKind !== "HERMES" && !agent.modelOverride && <span className="ml-1 text-ink-3">（服务默认）</span>}
-              {agent.providerKind === "HERMES" && <span className="ml-1 text-ink-3">（由 profile 决定）</span>}
-            </Row>
-            {agent.providerKind === "HERMES" && agent.manageable && (
-              <Row label="人设">
-                {agent.personaPrompt ? (
-                  <span className="line-clamp-2" title={agent.personaPrompt} data-agent-persona>
-                    {agent.personaPrompt}
-                  </span>
-                ) : (
-                  <span className="text-ink-3">未设置（沿用 profile 人设）</span>
-                )}
-              </Row>
-            )}
-            <Row label="内置工具">
-              {(() => {
-                const biz = agent.enabledTools.filter((t) => !isBuiltinOnlyTool(t));
-                const list = !biz.length ? "未启用" : biz.length > 8 ? `共 ${biz.length} 个：${biz.slice(0, 6).map(aiToolLabel).join("、")} 等` : biz.map(aiToolLabel).join("、");
-                return agent.providerKind !== "HERMES" ? `${list}（自带主动发消息与定时任务）` : list;
-              })()}
-            </Row>
-            {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
-          </DL>
-          {agent.needsProviderSwitch && (
-            <p className="mt-2 flex gap-1.5 rounded-md border border-tag-orange bg-tag-orange/40 px-2.5 py-1.5 text-xs leading-relaxed text-ink-2" data-agent-needs-switch>
-              <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-tag-orange-ink" />
-              <span>原绑定的系统级模型仅限管理员使用：可继续对话、停用或删除；修改或重新启用前，请点「编辑」切换为你自己的个人模型服务。</span>
-            </p>
-          )}
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-line pt-3">
-        {agent.manageable && (
-          <>
-            <EditAgentButton agent={agent} data={data} />
-            <ConfirmButton
-              variant="ghost"
-              danger={agent.enabled}
-              disabled={!agent.enabled && agent.needsProviderSwitch}
-              title={agent.enabled ? `停用「${agent.name}」` : `启用「${agent.name}」`}
-              description={agent.enabled ? "停用后不再回复，并从通讯录与选人中隐藏。" : "启用后恢复回复。"}
-              confirmText={agent.enabled ? "停用" : "启用"}
-              onConfirm={() => run(() => setAiAgentEnabledAction(agent.id, !agent.enabled), { success: agent.enabled ? "已停用" : "已启用" })}
-            >
-              <Power className="size-3.5" />
-              {agent.enabled ? "停用" : "启用"}
-            </ConfirmButton>
-            <ConfirmButton
-              variant="ghost"
-              danger
-              title={`删除「${agent.name}」`}
-              description="删除 Agent 配置与会话上下文，机器人账号保留为停用状态以显示历史消息。此操作不可撤销。"
-              confirmText="删除"
-              onConfirm={() => run(() => deleteAiAgentAction(agent.id), { success: "已删除" })}
-            >
-              <Trash2 className="size-3.5" />
-              删除
-            </ConfirmButton>
-          </>
-        )}
-        {agent.providerKind !== "HERMES" && <AgentProactiveButton agentId={agent.id} agentName={agent.name} />}
-        <span className="flex-1" />
-        {agent.enabled && (
-          <LinkButton variant="default" href={`/messages?to=${agent.botUserId}`}>
-            <MessageSquare className="size-3.5" />
-            发消息
-          </LinkButton>
-        )}
+    <>
+      <DL>
+        <Row label="副标题">{agent.title || "—"}</Row>
+        <Row label="可见范围">{AI_VISIBILITY_LABELS[agent.visibility]}</Row>
+        {agent.visibility === "ROLES" && agent.manageable && <Row label="可见角色">{roleNames.join("、") || "—"}</Row>}
+        <Row label="创建时间">
+          <span className="font-mono tabular-nums">{formatDateTime(agent.createdAt)}</span>
+        </Row>
+      </DL>
+      {agent.needsProviderSwitch && (
+        <p className="mt-4 flex gap-1.5 rounded-md border border-tag-orange bg-tag-orange/40 px-2.5 py-1.5 text-xs leading-relaxed text-ink-2" data-agent-needs-switch>
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-tag-orange-ink" />
+          <span>原绑定的系统级模型仅限管理员使用：可继续对话、停用或删除；修改或重新启用前，请点「编辑」切换为你自己的个人模型服务。</span>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** 详情抽屉底部的操作（只对 manageable 的助手渲染） */
+export function AgentActions({ agent, data }: { agent: AiAgentView; data: AgentFormData }) {
+  const { run } = useAction();
+  return (
+    <>
+      <EditAgentButton agent={agent} data={data} />
+      <ConfirmButton
+        variant="ghost"
+        danger={agent.enabled}
+        disabled={!agent.enabled && agent.needsProviderSwitch}
+        title={agent.enabled ? `停用「${agent.name}」` : `启用「${agent.name}」`}
+        description={agent.enabled ? "停用后不再回复，并从通讯录与选人中隐藏。" : "启用后恢复回复。"}
+        confirmText={agent.enabled ? "停用" : "启用"}
+        onConfirm={() => run(() => setAiAgentEnabledAction(agent.id, !agent.enabled), { success: agent.enabled ? "已停用" : "已启用" })}
+      >
+        <Power className="size-3.5" />
+        {agent.enabled ? "停用" : "启用"}
+      </ConfirmButton>
+      <ConfirmButton
+        variant="ghost"
+        danger
+        title={`删除「${agent.name}」`}
+        description="删除 Agent 配置与会话上下文，机器人账号保留为停用状态以显示历史消息。此操作不可撤销。"
+        confirmText="删除"
+        onConfirm={() => run(() => deleteAiAgentAction(agent.id), { success: "已删除" })}
+      >
+        <Trash2 className="size-3.5" />
+        删除
+      </ConfirmButton>
+    </>
+  );
+}
+
+/** 存量助手仍绑定系统级服务时的提醒（普通成员） */
+export function AgentSwitchNotice({ count, hasProvider }: { count: number; hasProvider: boolean }) {
+  return (
+    <Card className="mt-6 flex gap-2 border-tag-orange bg-tag-orange/30 p-3 text-xs leading-relaxed text-ink-2" data-agent-switch-notice>
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-tag-orange-ink" />
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium text-ink">有 {count} 个助手仍绑定系统级模型服务</div>
+        <p className="mt-0.5">系统级模型服务仅限管理员创建公共助手使用。这些助手可以继续对话、停用或删除；如需修改或重新启用，请编辑并切换为你自己的个人模型服务。</p>
+        {!hasProvider && <AgentProviderGuide canManageShared={false} compact className="mt-2" />}
       </div>
     </Card>
   );
 }
 
+// ── 模型服务列表 ──
+
 function CardList({ children, empty }: { children: ReactNode[]; empty: ReactNode }) {
   return children.length ? <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{children}</div> : <Card className="p-4">{empty}</Card>;
-}
-
-export function AiAgentsTab({ data, proactive = {} }: { data: AiSettingsData; proactive?: Record<string, ProactiveSummary> }) {
-  const managedIds = new Set([...data.myAgents, ...data.sharedAgents].map((a) => a.id));
-  const available = data.availableAgents.filter((a) => !managedIds.has(a.id));
-  const needsSwitch = data.myAgents.filter((a) => a.needsProviderSwitch).length;
-  return (
-    <>
-      {needsSwitch > 0 && (
-        <Card className="mt-6 flex gap-2 border-tag-orange bg-tag-orange/30 p-3 text-xs leading-relaxed text-ink-2" data-agent-switch-notice>
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-tag-orange-ink" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-ink">有 {needsSwitch} 个助手仍绑定系统级模型服务</div>
-            <p className="mt-0.5">
-              系统级模型服务仅限管理员创建公共助手使用。这些助手可以继续对话、停用或删除；如需修改或重新启用，请编辑并切换为你自己的个人模型服务。
-            </p>
-            {!data.providerOptions.length && <AgentProviderGuide canManageShared={false} compact className="mt-2" />}
-          </div>
-        </Card>
-      )}
-      <Section title="我的 Agent">
-        <CardList
-          empty={
-            data.providerOptions.length ? (
-              <EmptyState icon={<Sparkles />} title="还没有我的 Agent" description="点击右上角「新建 Agent」，创建仅你可见的 AI 助手。" />
-            ) : (
-              <AgentProviderGuide canManageShared={data.canManageShared} />
-            )
-          }
-        >
-          {data.myAgents.map((a) => (
-            <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
-          ))}
-        </CardList>
-      </Section>
-      {data.canManageShared && (
-        <Section title="共享 Agent（全员 / 指定角色）">
-          <CardList empty={<EmptyState icon={<Bot />} title="暂无共享 Agent" description="新建 Agent 时将可见范围设为「全员可用」或「指定角色」。" />}>
-            {data.sharedAgents.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
-            ))}
-          </CardList>
-        </Section>
-      )}
-      {available.length > 0 && (
-        <Section title="对我开放的 Agent">
-          <CardList empty={null}>
-            {available.map((a) => (
-              <AgentCard key={a.id} agent={a} data={data} proactive={proactive[a.id]} />
-            ))}
-          </CardList>
-        </Section>
-      )}
-    </>
-  );
 }
 
 export function AiProvidersTab({ data, caps }: { data: AiSettingsData; caps: CapabilitySettingsData }) {

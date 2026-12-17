@@ -114,7 +114,7 @@ export async function ensureProfileChat(
   const existing = input.existing ?? (await visibleProfileAgents(client, viewer, [profile.id])).get(profile.id) ?? [];
   const pick = existing[0];
   if (pick) {
-    if (!pick.enabled) return { ...base, status: "reused", agentName: pick.name, visibility: pick.visibility, reason: "助手已停用，未建立聊天框（可在「Agent」页启用）" };
+    if (!pick.enabled) return { ...base, status: "reused", agentName: pick.name, visibility: pick.visibility, reason: "助手已停用，未建立聊天框（可在「我的机器人」启用）" };
     const dm = await ensureDirectChat(client, viewer.id, pick.botUserId);
     return { ...base, status: "reused", agentName: pick.name, visibility: pick.visibility, conversationId: dm.conversationId, dmCreated: dm.created };
   }

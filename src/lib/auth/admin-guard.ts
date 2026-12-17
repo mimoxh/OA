@@ -102,7 +102,7 @@ export async function userRoleIds(client: DbClient, userId: string): Promise<str
 }
 
 export const SELF_DEACTIVATE_ERROR = "不能停用自己的账号";
-export const BOT_ACCOUNT_MANAGED_ERROR = "机器人账号请在「设置 · Webhook 机器人」中管理";
+export const BOT_ACCOUNT_MANAGED_ERROR = "机器人账号请在「设置 · 我的机器人」中管理";
 
 /**
  * 批量停用 / 恢复成员账号（设置 › 成员与 v5 #10 共用的唯一入口，不依赖 next/*）：校验（不能停用自己、机器人账号另行管理、

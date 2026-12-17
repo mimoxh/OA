@@ -706,7 +706,7 @@ describe("R3-1 设置页 Orca 模型目录 DTO：存量敏感自定义模型 / �
   });
 
   it("接线：设置页只下发净化后的 DTO；删除快照 Server Action 以不透明 id 为参数；面板计数来自同一份 DTO", () => {
-    const page = fs.readFileSync("src/app/(app)/settings/webhooks/page.tsx", "utf8");
+    const page = fs.readFileSync("src/app/(app)/settings/bots/page.tsx", "utf8");
     assert.match(page, /loadOrcaCatalogSettings\(db, \{ isAdmin \}\)/);
     assert.equal(/listCustomModels\(db\)|listSnapshotSummaries\(db\)/.test(page), false, "页面不再直接读未净化的列表");
     const actions = fs.readFileSync("src/app/(app)/settings/webhooks/actions.ts", "utf8");

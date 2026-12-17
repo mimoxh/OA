@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { Editor } from "@tiptap/react";
+import { botSettingsHref } from "@/lib/bots/settings-shared";
 import type { JSONNode } from "@/lib/docs/content";
 import { toast } from "sonner";
 import { ArrowDownToLine, Copy, Loader2, RefreshCw, Replace, Settings, Sparkles, Square, X } from "lucide-react";
@@ -125,9 +126,9 @@ export function InlineAiPanel({ editor, docId, request, editable, onClose }: { e
     ) : ai.code === "no_agent" ? (
       <div className="space-y-2 text-[13px] text-ink-2">
         <p>{ai.error}</p>
-        <Link href="/settings/ai" className="inline-flex h-7 items-center gap-1 rounded-md border border-line-strong px-2.5 text-xs text-ink hover:bg-hover">
+        <Link href={botSettingsHref({ kind: "ai" })} className="inline-flex h-7 items-center gap-1 rounded-md border border-line-strong px-2.5 text-xs text-ink hover:bg-hover">
           <Settings className="size-3.5" />
-          前往 AI 设置
+          前往我的机器人
         </Link>
       </div>
     ) : null;

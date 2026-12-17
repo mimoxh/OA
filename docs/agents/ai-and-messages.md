@@ -8,3 +8,4 @@ Read this before you add an AI action, an AI entry point, or a query over conver
 - Messages and cards store a reference, not a title; the card resolves it with the reader's rights.
 - A query over conversations or messages leaves out `studio: true` sessions and handles private Orca branches (`src/lib/orca/group-branch.ts`).
 - Every path that binds a model provider to an agent checks `canBindAgentProvider`: system providers are for `settings:ai` only.
+- Members manage every kind of bot at `/settings/bots`. Link there with `botSettingsHref` and to the model services with `AI_SERVICES_URL` (`src/lib/bots/settings-shared.ts`): `/settings/webhooks`, and `/settings/ai` without a tab, are permanent redirects.

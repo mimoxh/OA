@@ -12,6 +12,7 @@
  */
 import "server-only";
 import { z } from "zod";
+import { botSettingsHref } from "@/lib/bots/settings-shared";
 import { Prisma, type AiAgent, type AiAgentProactiveTarget, type AiAgentProactiveTask, type AiHermesProfile, type AiProvider } from "@/generated/prisma/client";
 import type { db as Db, DbClient } from "@/lib/db";
 import { USER_ACCESS_SELECT, userAccessOf } from "@/lib/auth/access";
@@ -72,7 +73,7 @@ type Client = typeof Db;
 
 export const PROACTIVE_AUDIT_ENTITY = "ai_agent_proactive";
 const NOT_FOUND = "助手不存在或无权访问";
-const SETTINGS_PATH = "「设置 → AI 助手 → Agent」中该助手的「主动推送」";
+const SETTINGS_PATH = "「设置 → 我的机器人」中该助手的「主动消息」";
 
 // ── 助手 ──
 
@@ -1039,7 +1040,7 @@ export async function executeReminderDraft(ctx: AiToolContext, payload: Reminder
       const agent = await loadProactiveAgent(ctx.client, payload.agentId);
       if (agent && agentUsable(agent)) await ensureBotInGroup(ctx.client, task.targetRefId, agent, [viewer.id]);
     }
-    const href = task.targetKind === "GROUP" && task.targetRefId ? `/messages/${task.targetRefId}` : conversationId ? `/messages/${conversationId}` : "/settings/ai";
+    const href = task.targetKind === "GROUP" && task.targetRefId ? `/messages/${task.targetRefId}` : conversationId ? `/messages/${conversationId}` : botSettingsHref({ kind: "ai" });
     return { title: `已创建定时任务「${task.name}」`, href };
   } catch (e) {
     if (e instanceof ToolDenied) throw e;

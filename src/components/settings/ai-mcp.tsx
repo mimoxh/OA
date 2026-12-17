@@ -204,7 +204,7 @@ export function AiMcpTab({ data }: { data: McpSettingsData }) {
             <li>
               把配置片段追加到同一目录的 <code>config.yaml</code>，然后在 Hermes 中执行 <code>/reload mcp</code> 或重启。工具会以 <code>mcp_{data.serverName}_*</code> 的名称出现。
             </li>
-            <li>在「Agent」中为使用该 profile 的 Agent 勾选要开放的内置工具。</li>
+            <li>在「我的机器人」中为使用该 profile 的 Agent 勾选要开放的内置工具。</li>
           </ol>
           <CodeBlock label="MCP 地址（所有 profile 共用）" value={data.endpoint} />
           <CodeBlock label="~/.hermes/.env（默认 profile 示例）" value={envLine} />

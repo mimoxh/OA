@@ -85,7 +85,7 @@ export function agentEndpoint(agent: { provider: AiProvider; hermesProfile?: Pic
   const p = agent.provider;
   if (p.kind !== "HERMES") return { kind: p.kind, baseUrl: p.baseUrl, apiKey: decryptApiKey(p.apiKeyEncrypted), allowPrivateNetwork: p.allowPrivateNetwork };
   const profile = agent.hermesProfile;
-  if (!profile) throw new AiServiceError("该 Hermes Agent 还没有绑定 profile，请在「设置 → AI 助手」中重新选择");
+  if (!profile) throw new AiServiceError("该 Hermes Agent 还没有绑定 profile，请在「设置 → 我的机器人」中重新选择");
   return {
     kind: "HERMES",
     baseUrl: hermesProfileBaseUrl(p.baseUrl, profile),
@@ -334,7 +334,7 @@ async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: B
         return [
           `模型由 Hermes profile \`${profileName}\` 决定，OA 中不能切换。`,
           "",
-          `当前模型：\`${effectiveModel(agent, agent.provider)}\`。需要使用别的模型（或别的人设 / 记忆）时，请让管理员在「设置 → AI 助手 → Hermes 连接」中添加对应的 profile，并新建一个绑定该 profile 的助手。`,
+          `当前模型：\`${effectiveModel(agent, agent.provider)}\`。需要使用别的模型（或别的人设 / 记忆）时，请让管理员在「设置 → AI 模型服务 → Hermes 连接」中添加对应的 profile，并新建一个绑定该 profile 的助手。`,
         ].join("\n");
       }
       if (!args) {

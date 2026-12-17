@@ -364,7 +364,7 @@ export type BotWorkingState = {
   botName: string;
   /** 机器人头像底色（User.avatarColor） */
   botAvatar: string;
-  /** 机器人创建者 ID：前端据此决定是否向当前用户显示 /settings/webhooks 投递日志链接 */
+  /** 机器人创建者 ID：前端据此决定是否向当前用户显示投递日志链接 */
   botOwnerId: string | null;
   state: WebhookBotRunState;
   statusText: string;

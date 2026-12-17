@@ -46,7 +46,7 @@ export function agentAuditDetail(name: string, visibility: string): string {
 }
 
 /**
- * 助手的模型归属（服务端拦截与 /settings/ai 引导共用文案）：系统级模型服务 / Hermes 连接只有 AI 管理员（settings:ai）
+ * 助手的模型归属（服务端拦截与设置页引导共用文案）：系统级模型服务 / Hermes 连接只有 AI 管理员（settings:ai）
  * 能用来创建或换绑助手；普通成员只能用本人的个人模型服务。与管理员开放的公共助手对话不受影响。
  */
 export const AI_PERSONAL_AGENT_PROVIDER_HINT = "个人创建助手需使用你自己的 AI 模型服务；系统级公共助手由管理员统一创建";

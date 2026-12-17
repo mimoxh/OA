@@ -19,6 +19,7 @@ describe("AI Studio 页面情境指针（纯函数）", () => {
     assert.equal(inferPagePointer("/work")?.entityType, "workbench");
     assert.equal(inferPagePointer("/messages/x"), null);
     assert.equal(inferPagePointer("/settings/ai"), null);
+    assert.equal(inferPagePointer("/settings/bots"), null);
   });
 
   it("规整客户端上报的指针：未知类型 / 非法 id 拒绝，列表类页面忽略 id，多余字段（标题 / 正文）一律丢弃", () => {

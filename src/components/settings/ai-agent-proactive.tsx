@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { BellRing, CalendarClock, MessageSquare, Pencil, Play, Plus, Send, Star, Trash2, Users } from "lucide-react";
+import { CalendarClock, MessageSquare, Pencil, Play, Plus, Send, Star, Trash2, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
@@ -49,7 +49,7 @@ import {
   updateProactiveTaskAction,
 } from "@/app/(app)/settings/ai/proactive-actions";
 
-// ── Agent 卡片徽标 ──
+// ── 状态徽标 ──
 
 /** 「主动推送已开启 · N 个定时任务」；未开启且没有任务时不显示 */
 export function ProactiveBadge({ summary }: { summary?: ProactiveSummary | null }) {
@@ -754,9 +754,25 @@ export function ProactiveDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: Tab;
-  /** 操作成功后 router.refresh()（设置页需要刷新卡片徽标，聊天页不需要） */
+  /** 操作成功后 router.refresh()（设置页需要刷新机器人列表，聊天页不需要） */
   refresh?: boolean;
 }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        size="lg"
+        title={`主动推送 · ${agentName}`}
+        description="让助手按白名单主动发消息，或按计划定时提醒。消息以助手身份发送，不会触发 AI 自动回复。"
+        footer={<Button onClick={() => onOpenChange(false)}>关闭</Button>}
+      >
+        <ProactivePanel agentId={agentId} agentName={agentName} initialTab={initialTab} refresh={refresh} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** 推送设置与定时任务：聊天页放在弹窗里，机器人详情抽屉里直接显示（仅 OpenAI 兼容 / Anthropic / Gemini 助手） */
+export function ProactivePanel({ agentId, agentName, initialTab, refresh = true }: { agentId: string; agentName: string; initialTab?: Tab; refresh?: boolean }) {
   const [view, setView] = useState<ProactiveConfigView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab | null>(initialTab ?? null);
@@ -771,75 +787,46 @@ export function ProactiveDialog({
       .catch(() => setLoadError("读取失败，请刷新页面后重试"));
   }, [agentId]);
 
-  useEffect(() => {
-    if (open) load();
-  }, [open, load]);
+  useEffect(load, [load]);
 
   const active: Tab = view && !view.manageable ? "tasks" : (tab ?? "settings");
 
+  if (loadError) return <div className="py-6 text-center text-sm text-danger">{loadError}</div>;
+  if (!view) return <div className="py-6 text-center text-sm text-ink-3">加载中…</div>;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        size="lg"
-        title={`主动推送 · ${agentName}`}
-        description="让助手按白名单主动发消息，或按计划定时提醒。消息以助手身份发送，不会触发 AI 自动回复。"
-        footer={<Button onClick={() => onOpenChange(false)}>关闭</Button>}
-      >
-        {loadError ? (
-          <div className="py-6 text-center text-sm text-danger">{loadError}</div>
-        ) : !view ? (
-          <div className="py-6 text-center text-sm text-ink-3">加载中…</div>
-        ) : (
-          <div className="min-w-0 space-y-3 pb-2" data-proactive-dialog={agentName}>
-            {!view.agentEnabled && (
-              <div className="rounded-md border border-tag-orange bg-tag-orange/40 px-3 py-2 text-xs leading-relaxed text-ink-2">
-                该助手或其模型服务已停用：启用前所有主动发送与定时任务都会被拒绝。
-              </div>
-            )}
-            {view.manageable && (
-              <div className="flex gap-1 border-b border-line" role="tablist">
-                {(
-                  [
-                    ["settings", "推送设置"],
-                    ["tasks", `定时任务（${view.tasks.length}）`],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={active === k}
-                    onClick={() => setTab(k)}
-                    className={cn("-mb-px border-b-2 px-3 py-1.5 text-[13px]", active === k ? "border-accent font-medium text-ink" : "border-transparent text-ink-2 hover:text-ink")}
-                    data-proactive-tab={k}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {active === "settings" ? (
-              <SettingsPanel key={view.updatedAt ?? "new"} view={view} refresh={refresh} onSaved={setView} />
-            ) : (
-              <TasksPanel view={view} refresh={refresh} reload={load} />
-            )}
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** Agent 卡片上的「主动推送」入口（仅 OpenAI 兼容 / Anthropic / Gemini 助手） */
-export function AgentProactiveButton({ agentId, agentName }: { agentId: string; agentName: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button variant="ghost" onClick={() => setOpen(true)} data-proactive-open={agentName}>
-        <BellRing className="size-3.5" />
-        主动推送
-      </Button>
-      {open && <ProactiveDialog agentId={agentId} agentName={agentName} open onOpenChange={setOpen} />}
-    </>
+    <div className="min-w-0 space-y-3 pb-2" data-proactive-dialog={agentName}>
+      {!view.agentEnabled && (
+        <div className="rounded-md border border-tag-orange bg-tag-orange/40 px-3 py-2 text-xs leading-relaxed text-ink-2">
+          该助手或其模型服务已停用：启用前所有主动发送与定时任务都会被拒绝。
+        </div>
+      )}
+      {view.manageable && (
+        <div className="flex gap-1 border-b border-line" role="tablist">
+          {(
+            [
+              ["settings", "推送设置"],
+              ["tasks", `定时任务（${view.tasks.length}）`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={active === k}
+              onClick={() => setTab(k)}
+              className={cn("-mb-px border-b-2 px-3 py-1.5 text-[13px]", active === k ? "border-accent font-medium text-ink" : "border-transparent text-ink-2 hover:text-ink")}
+              data-proactive-tab={k}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {active === "settings" ? (
+        <SettingsPanel key={view.updatedAt ?? "new"} view={view} refresh={refresh} onSaved={setView} />
+      ) : (
+        <TasksPanel view={view} refresh={refresh} reload={load} />
+      )}
+    </div>
   );
 }

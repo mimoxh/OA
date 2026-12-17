@@ -705,7 +705,7 @@ export async function handleCatalogSync(
   let via: SyncVia;
   if (token) {
     const auth = await authenticateSyncToken(deps.client, token);
-    if (!auth) return json({ error: "同步密钥无效：请在「设置 · Webhook 机器人 · Orca 模型目录」中复制最新的同步命令" }, 401);
+    if (!auth) return json({ error: "同步密钥无效：请在「设置 · 我的机器人 · Orca 模型目录」中复制最新的同步命令" }, 401);
     via = "token";
   } else {
     const user = await deps.session();

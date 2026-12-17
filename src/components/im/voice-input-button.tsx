@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileAudio, Loader2, Mic, Settings2, X } from "lucide-react";
 import { toast } from "sonner";
+import { AI_SERVICES_URL } from "@/lib/bots/settings-shared";
 import { cn } from "@/lib/utils";
 import { downmixAndResample, encodeWavPcm16, STT_SAMPLE_RATE } from "@/lib/ai/wav";
 import { formatVoiceSeconds, insertTranscript, VOICE_MAX_SECONDS } from "@/lib/ai/voice-insert";
@@ -185,7 +186,7 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
         if (!res.ok) {
           if (json?.code === "no_model") {
             statusCache = null;
-            setPhase({ kind: "nomodel", settingsUrl: json.settingsUrl ?? "/settings/ai?tab=providers" });
+            setPhase({ kind: "nomodel", settingsUrl: json.settingsUrl ?? AI_SERVICES_URL });
             return;
           }
           setPhase({ kind: "error", message: json?.error ?? `语音识别失败（${res.status}）`, allowFile: true });
@@ -395,7 +396,7 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
             <>
               <Settings2 className="size-4 shrink-0 text-tag-orange-ink" />
               <span className="min-w-0 flex-1 text-xs leading-relaxed text-ink-2">
-                还没有可用的语音识别模型。在「AI 助手 → 模型服务」中添加语音识别模型（如 SenseVoice、Whisper）后即可语音输入，也可以请管理员设置系统默认。
+                还没有可用的语音识别模型。在「设置 → AI 模型服务」中添加语音识别模型（如 SenseVoice、Whisper）后即可语音输入，也可以请管理员设置系统默认。
               </span>
               <Link href={phase.settingsUrl} className="h-7 shrink-0 rounded-md bg-accent px-2.5 text-[13px] font-medium leading-7 text-white hover:bg-accent-hover">
                 去设置

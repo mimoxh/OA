@@ -136,7 +136,7 @@ describe("MCP 推送工具：只凭连接密钥，默认关闭", () => {
     assert.equal(list.data.enabled, false);
     assert.deepEqual(list.data.targets, []);
     assert.match(list.data.hint, /尚未为 Hermes profile「default」开启主动推送/);
-    assert.match(list.data.hint, /设置 → AI 助手 → Hermes 接入/);
+    assert.match(list.data.hint, /设置 → AI 模型服务 → Hermes 接入/);
     const send = await tool(keys.system, "send_message", { content: "hello" });
     assert.equal(send.isError, true);
     assert.match(send.data.error, /尚未为 Hermes profile「default」开启主动推送/);

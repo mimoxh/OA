@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bot, Building, KeyRound, LayoutGrid, ScrollText, Sparkles, UserRound, Users } from "lucide-react";
 import type { ReactNode } from "react";
-import { hasPermission, SETTINGS_ADMIN_PAGES, type Permission } from "@/lib/permissions";
+import { AI_SERVICES_LABEL, AI_SERVICES_URL, BOT_SETTINGS_LABEL, BOT_SETTINGS_PATH, canOpenAiSettings } from "@/lib/bots/settings-shared";
+import { hasPermission, SETTINGS_ADMIN_PAGES } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<string, ReactNode> = {
@@ -15,16 +16,17 @@ const ICONS: Record<string, ReactNode> = {
   "/settings/audit": <ScrollText />,
 };
 
-const ITEMS: { href: string; label: string; icon: ReactNode; perm?: Permission; group: string }[] = [
-  { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
-  { href: "/settings/webhooks", label: "我的 Webhook 机器人", icon: <Bot />, perm: "webhook:use", group: "账号" },
-  { href: "/settings/ai", label: "AI 助手", icon: <Sparkles />, perm: "ai:use", group: "账号" },
-  ...SETTINGS_ADMIN_PAGES.map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], perm: p.perm, group: p.group })),
-];
+type NavItem = { href: string; label: string; icon: ReactNode; group: string };
 
-export function SettingsNav({ permissions }: { permissions: string[] }) {
+/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员），由服务端判断 */
+export function SettingsNav({ permissions, bots }: { permissions: string[]; bots: boolean }) {
   const pathname = usePathname();
-  const items = ITEMS.filter((i) => !i.perm || hasPermission(permissions, i.perm));
+  const items: NavItem[] = [
+    { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
+    ...(bots ? [{ href: BOT_SETTINGS_PATH, label: BOT_SETTINGS_LABEL, icon: <Bot />, group: "账号" }] : []),
+    ...(canOpenAiSettings(permissions) ? [{ href: AI_SERVICES_URL, label: AI_SERVICES_LABEL, icon: <Sparkles />, group: "账号" }] : []),
+    ...SETTINGS_ADMIN_PAGES.filter((p) => hasPermission(permissions, p.perm)).map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], group: p.group })),
+  ];
   const groups = [...new Set(items.map((i) => i.group))];
   return (
     <nav className="sticky top-0 hidden h-app w-[200px] shrink-0 border-r border-line px-2 pt-4 md:block">
@@ -35,7 +37,8 @@ export function SettingsNav({ permissions }: { permissions: string[] }) {
           {items
             .filter((i) => i.group === g)
             .map((i) => {
-              const active = pathname === i.href || pathname.startsWith(i.href + "/");
+              const path = i.href.split("?")[0];
+              const active = pathname === path || pathname.startsWith(path + "/");
               return (
                 <Link
                   key={i.href}

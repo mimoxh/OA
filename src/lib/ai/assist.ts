@@ -29,7 +29,7 @@ export class AssistError extends Error {
 }
 
 export const NO_AI_PERMISSION = "你没有使用 AI 助手的权限，请联系管理员开通「内置 AI 助手」权限";
-export const NO_AI_AGENT = "还没有可用的 AI 助手，请先在「设置 → AI 助手」中添加模型服务和 Agent";
+export const NO_AI_AGENT = "还没有可用的 AI 助手，请先在「设置 → 我的机器人」中添加";
 
 async function usableAgents(client: DbClient, userId: string): Promise<{ allowed: boolean; agents: AgentRow[] }> {
   const viewer = await loadAiViewer(client, userId);

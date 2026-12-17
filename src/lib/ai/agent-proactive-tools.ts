@@ -272,7 +272,7 @@ export async function scheduleImReminderTool(ctx: AiToolContext, args: Args) {
         nextRunAt: task.nextRunAt,
         nextRunText: task.nextRunAt ? `${formatZoned(task.nextRunAt, task.timezone)}（北京时间）` : null,
         target: task.targetLabel === "与我的私聊" ? "与提问人的私聊" : task.targetLabel,
-        note: "定时任务已创建并启用。到点后由助手自动发送；用户可在私聊顶部的「主动推送」入口或「设置 → AI 助手」中查看、修改、停用或删除。",
+        note: "定时任务已创建并启用。到点后由助手自动发送；用户可在私聊顶部的「主动推送」入口或「设置 → 我的机器人」中查看、修改、停用或删除。",
       };
     } catch (e) {
       if (e instanceof ToolDenied) throw e;

@@ -445,7 +445,7 @@ function ProfileChatButton({ connection, profile, canUseAi }: { connection: AiPr
       : !profile.enabled
         ? "profile 已停用，启用后才能开聊"
         : agent && !agent.enabled
-          ? `助手「${agent.name}」已停用，可在「Agent」页启用`
+          ? `助手「${agent.name}」已停用，可在「我的机器人」中启用`
           : null;
   const label = agent ? "去聊天" : "建助手并开聊";
   return (
@@ -472,7 +472,7 @@ function ProfileChatButton({ connection, profile, canUseAi }: { connection: AiPr
       {agent && !blocked && (
         <span className="min-w-0 truncate text-xs text-ink-3" data-hermes-profile-chat-agent>
           {agent.name}
-          {profile.chatAgents.length > 1 ? `（另有 ${profile.chatAgents.length - 1} 个助手，见「Agent」页）` : ""}
+          {profile.chatAgents.length > 1 ? `（另有 ${profile.chatAgents.length - 1} 个助手，见「我的机器人」）` : ""}
         </span>
       )}
       {blocked && (

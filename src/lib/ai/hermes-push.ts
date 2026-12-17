@@ -47,7 +47,7 @@ import {
 type Client = typeof Db;
 
 const NOT_FOUND = "Hermes profile 不存在或无权访问";
-const SETTINGS_PATH = "OA「设置 → AI 助手 → Hermes 接入」";
+const SETTINGS_PATH = "OA「设置 → AI 模型服务 → Hermes 接入」";
 
 const kindOf = (dbKind: string): PushTargetKind => (dbKind === "GROUP" ? "group" : "dm");
 const keyOf = (kind: PushTargetKind | string, refId: string) => `${kind.toLowerCase() === "group" ? "group" : "dm"}:${refId}`;

@@ -44,6 +44,7 @@ export function agentErrorResponse(e: unknown): NextResponse {
 async function afterAgentChange(actor: AiActor, agent: { id: string; visibility: string }, name: string, action: "create" | "update") {
   await audit(db, { entityType: "ai_agent", entityId: agent.id, action, detail: agentAuditDetail(name, agent.visibility), userId: actor.id });
   revalidatePath("/settings/ai");
+  revalidatePath("/settings/bots");
   revalidatePath("/contacts");
   revalidatePath("/messages", "layout");
 }

@@ -188,7 +188,7 @@ export const PERMISSION_GROUPS = [
       {
         key: "webhook:use",
         label: "我的 Webhook 机器人",
-        description: "使用「我的 Webhook 机器人」与 Orca 模型目录按钮；机器人与密钥严格仅创建者本人可见",
+        description: "在「设置 → 我的机器人」管理自己的 Webhook 机器人，并使用 Orca 模型目录按钮；机器人与密钥严格仅创建者本人可见",
       },
       {
         key: "ai:use",

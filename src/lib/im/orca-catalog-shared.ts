@@ -13,7 +13,7 @@ export type OrcaModel = {
   effortsKnown: boolean;
   /** 模型声明的默认思考强度（只用于提示） */
   defaultEffort: string | null;
-  /** 管理员在「Webhook 机器人」设置页手动维护的模型（不会被同步覆盖） */
+  /** 管理员在「我的机器人 → Orca 模型目录」手动维护的模型（不会被同步覆盖） */
   custom?: boolean;
 };
 
@@ -67,7 +67,7 @@ export type OrcaCatalog = {
 };
 
 /**
- * 设置 › Webhook 机器人 › Orca 模型目录的 DTO（orca-catalog-sync.loadOrcaCatalogSettings 产出，已按 isSensitiveBotCatalogText 净化）：
+ * 设置 › 我的机器人 › Orca 模型目录的 DTO（orca-catalog-sync.loadOrcaCatalogSettings 产出，已按 isSensitiveBotCatalogText 净化）：
  * - 快照行：id 是不透明的快照行 id（唯一删除标识）；host 是脱敏展示值，主机名命中敏感形态时为 null（只显示「主机名已隐藏」），
  *   计数按净化后的快照目录重算；
  * - 自定义模型：基座 / 模型 ID / 显示名称敏感的存量条目整条不下发，敏感档位逐个丢弃、敏感默认档位清空；
@@ -81,7 +81,7 @@ export type OrcaCatalogSettingsView = { snapshots: OrcaSnapshotRow[]; customMode
 export const SYNC_STALE_MS = 7 * 24 * 3600_000;
 
 /** 尚未同步、也没有本机 Orca 时的引导文案 */
-export const SYNC_GUIDE = "尚未同步 Orca 模型目录，当前为常用预设：请在「设置 · Webhook 机器人」复制同步命令到运行 Orca 的电脑执行，或手动添加常用模型";
+export const SYNC_GUIDE = "尚未同步 Orca 模型目录，当前为常用预设：请在「设置 · 我的机器人」复制同步命令到运行 Orca 的电脑执行，或手动添加常用模型";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 

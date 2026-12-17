@@ -22,7 +22,7 @@ function requireAi(user: CurrentUser) {
 }
 
 function revalidate() {
-  revalidatePath("/settings/ai");
+  revalidatePath("/settings/bots");
 }
 
 export async function getProactiveViewAction(agentId: string) {

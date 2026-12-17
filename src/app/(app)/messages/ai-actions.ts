@@ -47,7 +47,7 @@ export async function setHermesPersonaAction(input: z.input<typeof personaSchema
     const v = parseInput(personaSchema, input);
     const { agent, personaPrompt } = await db.$transaction((tx) => setAgentPersona(tx, user, v.botUserId, v.personaPrompt));
     await audit(db, { entityType: "ai_agent", entityId: agent.id, action: "update", detail: agentAuditDetail(agent.botUser.name, agent.visibility), userId: user.id });
-    revalidatePath("/settings/ai");
+    revalidatePath("/settings/bots");
     return { personaPrompt };
   });
 }

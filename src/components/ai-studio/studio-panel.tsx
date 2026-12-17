@@ -412,7 +412,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
       {!allowed || (agents && !agents.length) || loadError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-ink-2">
           <Bot className="size-8 text-ink-3" />
-          {loadError ?? (!allowed ? "你还没有使用 AI 助手的权限，请联系管理员开通" : "还没有可用的 AI 助手，请先在「设置 → AI 助手」中添加")}
+          {loadError ?? (!allowed ? "你还没有使用 AI 助手的权限，请联系管理员开通" : "还没有可用的 AI 助手，请先在「设置 → 我的机器人」中添加")}
         </div>
       ) : view === "history" && session ? (
         <SessionList

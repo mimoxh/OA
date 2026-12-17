@@ -29,7 +29,7 @@ const LIMITS = { agents: 64, modelsPerAgent: 500, efforts: 32, label: 200, descr
 const HELP = `用法：node sync-catalog.mjs [选项]
 
   --url <地址>        OA 访问地址，例如 http://192.168.124.220:3001（环境变量 OA_URL）
-  --token <密钥>      Orca 目录同步密钥，在 OA「设置 · Webhook 机器人 · Orca 模型目录」中复制（环境变量 OA_CATALOG_TOKEN）
+  --token <密钥>      Orca 目录同步密钥，在 OA「设置 · 我的机器人 · Orca 模型目录」中复制（环境变量 OA_CATALOG_TOKEN）
   --label <名称>      本机显示名称，例如「办公室电脑」（环境变量 OA_CATALOG_LABEL）
   --host <主机名>     来源主机标识（默认本机主机名；同一主机再次同步会覆盖上一次）
   --dry-run           只读取并打印目录，不推送
@@ -95,7 +95,7 @@ export function parseArgs(argv, env = process.env) {
     opts.url = `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
   }
   if (!opts.dryRun && !opts.out && !opts.url) throw new UsageError("请用 --url 指定 OA 地址（或使用 --dry-run / --out）");
-  if (!opts.dryRun && opts.url && !opts.token) throw new UsageError("请用 --token 提供同步密钥（在 OA「设置 · Webhook 机器人 · Orca 模型目录」中复制）");
+  if (!opts.dryRun && opts.url && !opts.token) throw new UsageError("请用 --token 提供同步密钥（在 OA「设置 · 我的机器人 · Orca 模型目录」中复制）");
   return opts;
 }
 

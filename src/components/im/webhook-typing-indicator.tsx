@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Clock, X } from "lucide-react";
+import { botSettingsHref } from "@/lib/bots/settings-shared";
 import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import { formatElapsedDuration, TIMEOUT_NOTICE_TEXT } from "@/lib/bots/status-shared";
@@ -66,7 +67,7 @@ function StatusRow({
                 </span>
                 {status.botOwnerId === meId && (
                   <Link
-                    href="/settings/webhooks"
+                    href={botSettingsHref({ kind: "webhook", bot: status.botUserId, tab: "logs" })}
                     className="ml-1.5 inline-flex items-center font-medium text-danger underline underline-offset-2 hover:opacity-80"
                   >
                     查看投递日志
@@ -132,7 +133,7 @@ function StatusRow({
  * Webhook 机器人消息流内联状态气泡（用于主消息流底部与话题抽屉底部）：
  * - dispatching / working：展示机器人头像、名称、三点呼吸动画、阶段文案与连续计时秒数徽章；
  * - timeout：TTL 超期收敛为温和超时提示 + 关闭按钮；
- * - failed：出站投递失败时展示非阻塞错误提示条 + 关闭按钮，仅对机器人所有者展示 /settings/webhooks 日志入口。
+ * - failed：出站投递失败时展示非阻塞错误提示条 + 关闭按钮，仅对机器人所有者展示投递日志入口。
  */
 export function WebhookBotTypingIndicator({
   conversationId,
