@@ -1,14 +1,8 @@
 /**
- * 内置 AI 助手（OpenAI 兼容 / Anthropic / Gemini）主动发消息：客户端 / 服务端共用的常量、视图类型与定时计算（不依赖数据库）。
- * Hermes 助手走 MCP 主动推送（见 ./hermes-push），不使用这里的配置。
+ * 内置 AI 助手（OpenAI 兼容 / Anthropic / Gemini）主动发消息专有的常量、视图类型与定时计算（客户端 / 服务端共用，不依赖数据库）。
+ * 与 Hermes 推送共用的部分在 bots/push-shared.ts；Hermes 助手走 MCP 主动推送（见 ./hermes-push），不使用这里的配置。
  */
-import { PUSH_CONTENT_MAX, PUSH_DEDUP_WINDOW_MS, PUSH_DEFAULT_RATE_PER_HOUR, PUSH_DEFAULT_RATE_PER_MINUTE, PUSH_MAX_RATE_PER_HOUR, PUSH_MAX_RATE_PER_MINUTE, PUSH_MAX_TARGETS, PUSH_TITLE_MAX, type PushTargetKind, type PushTargetView } from "./hermes-push-shared";
-
-export { PUSH_CONTENT_MAX as PROACTIVE_CONTENT_MAX, PUSH_DEDUP_WINDOW_MS as PROACTIVE_DEDUP_WINDOW_MS, PUSH_DEFAULT_RATE_PER_HOUR as PROACTIVE_DEFAULT_RATE_PER_HOUR, PUSH_DEFAULT_RATE_PER_MINUTE as PROACTIVE_DEFAULT_RATE_PER_MINUTE, PUSH_MAX_RATE_PER_HOUR as PROACTIVE_MAX_RATE_PER_HOUR, PUSH_MAX_RATE_PER_MINUTE as PROACTIVE_MAX_RATE_PER_MINUTE, PUSH_MAX_TARGETS as PROACTIVE_MAX_TARGETS, PUSH_TITLE_MAX as PROACTIVE_TITLE_MAX };
-export { composePushText as composeProactiveText, pushTargetDisplay as proactiveTargetDisplay } from "./hermes-push-shared";
-
-export type ProactiveTargetKind = PushTargetKind;
-export type ProactiveTargetView = PushTargetView;
+import type { PushSettingsView } from "@/lib/bots/push-shared";
 
 export const PROACTIVE_SCHEDULE_KINDS = ["ONCE", "DAILY", "WEEKLY", "INTERVAL"] as const;
 export type ProactiveScheduleKind = (typeof PROACTIVE_SCHEDULE_KINDS)[number];
@@ -99,10 +93,8 @@ export type ProactiveTaskView = {
   ownerConfirmed: boolean;
 };
 
-export type ProactiveUserOption = { id: string; name: string; isSelf: boolean };
-export type ProactiveGroupOption = { id: string; name: string; memberCount: number };
-
-export type ProactiveConfigView = {
+/** selfOnlyDm：私有助手只能发给创建者本人 / 创建者所在的群 */
+export type ProactiveConfigView = PushSettingsView & {
   agentId: string;
   agentName: string;
   botUserId: string;
@@ -113,20 +105,11 @@ export type ProactiveConfigView = {
   manageable: boolean;
   /** 可给自己建个人提醒 */
   canUseReminders: boolean;
-  enabled: boolean;
   allowPersonalReminders: boolean;
-  ratePerMinute: number;
-  ratePerHour: number;
-  targets: ProactiveTargetView[];
-  userOptions: ProactiveUserOption[];
-  groupOptions: ProactiveGroupOption[];
-  /** 私有助手只能发给创建者本人 / 创建者所在的群 */
-  selfOnlyDm: boolean;
   tasks: ProactiveTaskView[];
   personalTaskLimit: number;
   myActivePersonalTasks: number;
   timezone: string;
-  updatedAt: string | null;
 };
 
 export type ProactiveSummary = { enabled: boolean; taskCount: number };

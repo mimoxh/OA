@@ -27,10 +27,9 @@ import {
 import { executeProactiveTask, runDueProactiveTasks, runProactiveTaskNow } from "@/lib/ai/agent-proactive-scheduler";
 import {
   PROACTIVE_FOLLOWUP_MAX_DEPTH,
-  PROACTIVE_MAX_RATE_PER_HOUR,
-  PROACTIVE_MAX_RATE_PER_MINUTE,
   PROACTIVE_PERSONAL_TASK_LIMIT,
 } from "@/lib/ai/agent-proactive-shared";
+import { PUSH_MAX_RATE_PER_HOUR, PUSH_MAX_RATE_PER_MINUTE } from "@/lib/bots/push-shared";
 import type { Card } from "@/lib/im/types";
 
 type ChatBody = { messages: { role: string; content: string | null }[]; tools?: { function: { name: string } }[] };
@@ -241,8 +240,8 @@ describe("配置与权限：默认关闭、共享助手需 settings:ai、私有�
 
     const r = await saveProactiveConfig(db, ops, ids.agent, {
       enabled: true,
-      ratePerMinute: PROACTIVE_MAX_RATE_PER_MINUTE,
-      ratePerHour: PROACTIVE_MAX_RATE_PER_HOUR,
+      ratePerMinute: PUSH_MAX_RATE_PER_MINUTE,
+      ratePerHour: PUSH_MAX_RATE_PER_HOUR,
       targets: [
         { kind: "dm", refId: ids.ops },
         { kind: "group", refId: ids.opsGroup },
@@ -296,7 +295,7 @@ describe("配置与权限：默认关闭、共享助手需 settings:ai、私有�
     await sendProactiveMessage(db, ops, ids.agent, { content: "限流 2" }, future);
     await assert.rejects(sendProactiveMessage(db, ops, ids.agent, { content: "限流 3" }, future), /每分钟最多 2 条/);
     assert.ok(await lastAudit("proactive_rate_limited"));
-    await opsConfig({ ratePerMinute: PROACTIVE_MAX_RATE_PER_MINUTE });
+    await opsConfig({ ratePerMinute: PUSH_MAX_RATE_PER_MINUTE });
   });
 });
 

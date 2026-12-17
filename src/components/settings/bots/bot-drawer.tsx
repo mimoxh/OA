@@ -1,10 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { MessageSquare } from "lucide-react";
 import { BOT_GRANT_HINT, BotGrantPanel } from "@/components/orca/bot-grant-dialog";
 import { BotModelSwitcher } from "@/components/orca/chat/bot-model-switcher";
-import { ProactivePanel } from "@/components/settings/ai-agent-proactive";
 import { AgentActions, AgentPanel } from "@/components/settings/ai-settings";
 import { WebhookBotActions, WebhookBotPanel } from "@/components/settings/webhook-bots";
 import { Avatar } from "@/components/ui/avatar";
@@ -16,6 +14,7 @@ import type { AgentFormData } from "@/lib/bots/settings";
 import { BOT_DETAIL_TAB_LABEL, botDetailTabs, type BotDetailTab, type BotEntry, type OrcaBotSettings } from "@/lib/bots/settings-shared";
 import type { MemberOption } from "@/lib/oa/types";
 import { BotStatus } from "./bot-status";
+import { BotPushPanel } from "./push-panel";
 
 function OrcaPanel({ orca, tab, meId, grantMembers }: { orca: OrcaBotSettings; tab: BotDetailTab; meId: string; grantMembers: MemberOption[] }) {
   if (tab === "grant") {
@@ -51,17 +50,9 @@ function OrcaPanel({ orca, tab, meId, grantMembers }: { orca: OrcaBotSettings; t
 function Panel({ entry, tab, agentForm, meId, grantMembers }: { entry: BotEntry; tab: BotDetailTab; agentForm: AgentFormData | null; meId: string; grantMembers: MemberOption[] }) {
   if (entry.kind === "webhook") return <WebhookBotPanel bot={entry.webhook} tab={tab} />;
   if (entry.kind === "orca") return <OrcaPanel orca={entry.orca} tab={tab} meId={meId} grantMembers={grantMembers} />;
-  if (tab !== "proactive") return agentForm && <AgentPanel agent={entry.agent} data={agentForm} tab={tab} />;
-  if (entry.agent.providerKind !== "HERMES") return <ProactivePanel agentId={entry.agent.id} agentName={entry.name} />;
-  return (
-    <p className="text-[13px] leading-relaxed text-ink-2" data-hermes-proactive-hint>
-      Hermes 助手的主动推送按 profile 配置：请到{" "}
-      <Link href="/settings/ai?tab=mcp" className="text-link hover:underline">
-        AI 模型服务 → Hermes 接入
-      </Link>{" "}
-      开启，并选择用哪个助手发言。
-    </p>
-  );
+  const { agent } = entry;
+  if (tab !== "proactive") return agentForm && <AgentPanel agent={agent} data={agentForm} tab={tab} />;
+  return <BotPushPanel source={agent.hermesProfileId ? { runtime: "hermes", profileId: agent.hermesProfileId, agentId: agent.id } : { runtime: "builtin", agentId: agent.id }} />;
 }
 
 /** 机器人详情：页签由 botDetailTabs 按类型与能力决定；只读的机器人没有编辑 / 停用 / 删除 */

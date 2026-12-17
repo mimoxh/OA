@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  composeProactiveText,
   describeSchedule,
   formatZoned,
   isNoPushReply,
@@ -10,6 +9,7 @@ import {
   toZonedInputValue,
   type ScheduleSpec,
 } from "@/lib/ai/agent-proactive-shared";
+import { composePushText } from "@/lib/bots/push-shared";
 
 const TZ = "Asia/Shanghai";
 const spec = (s: Partial<ScheduleSpec>): ScheduleSpec => ({ scheduleKind: "DAILY", runAt: null, timeOfDay: null, weekdays: [], intervalMinutes: null, timezone: TZ, ...s });
@@ -81,7 +81,7 @@ describe("主动推送：定时计算（Asia/Shanghai）", () => {
     assert.equal(describeSchedule(spec({ scheduleKind: "ONCE", runAt: new Date("2026-05-01T01:00:00Z") as never })), "一次 · 2026-05-01 09:00");
     for (const s of ["NO_PUSH", " no_push ", "`NO_PUSH`", "**NO_PUSH**。"]) assert.ok(isNoPushReply(s), s);
     for (const s of ["", "今天没有 NO_PUSH 的事", "NO_PUSH 以外还有内容"]) assert.ok(!isNoPushReply(s), s);
-    assert.equal(composeProactiveText("正文\r\n第二行", "  日报 "), "### 日报\n\n正文\n第二行");
-    assert.equal(composeProactiveText("正文", null), "正文");
+    assert.equal(composePushText("正文\r\n第二行", "  日报 "), "### 日报\n\n正文\n第二行");
+    assert.equal(composePushText("正文", null), "正文");
   });
 });

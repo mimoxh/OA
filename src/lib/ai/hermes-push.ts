@@ -6,52 +6,36 @@
  * - 推送授权跟着 profile 走：系统级连接仅 settings:ai，个人连接仅创建者本人（超级管理员同样不可越权）；
  * - 默认关闭；只能投递到白名单内的私聊 / 群聊，私有助手只能推送给创建者本人或创建者所在的群；
  * - 每个 profile 按分钟 / 小时限流，dedupKey 在 24 小时内幂等；
- * - 消息直接追加到 IM（不经过用户发消息的入口），不会触发 AI 自动回复或 Webhook 出站，避免回环。
+ * - 投递（限流、去重、拉助手进群、写消息）与白名单的保存 / 展示与内置助手共用：bots/push.ts、bots/push-targets.ts。
  * 这里不接触任何密钥明文，审计也只记录 profile 名与目标类型。
  */
 import "server-only";
 import { z } from "zod";
-import { Prisma, type AiAgent, type AiHermesPushTarget } from "@/generated/prisma/client";
-import type { db as Db, DbClient } from "@/lib/db";
-import { addGroupMembers, appendMessage } from "@/lib/im/service";
-import { extractLinks } from "@/lib/im/content";
-import { withRealtimeBuffer } from "@/lib/realtime/buffer";
-import { audit } from "@/lib/services/notify";
-import { requireManageableProfile, type AiActor } from "./admin";
-import { ensureDirectChat } from "./hermes-chat";
-import { buildAiReplyDoc } from "./shared";
-import { canUseAi, isAgentVisibleTo, loadAiViewer } from "./visibility";
+import type { AiAgent, AiHermesPushTarget } from "@/generated/prisma/client";
+import { hermesPushStore, isConversationMember, PushDenied, sendBotPush } from "@/lib/bots/push";
 import {
   composePushText,
   PUSH_CONTENT_MAX,
   PUSH_DEDUP_KEY_MAX,
-  PUSH_DEDUP_WINDOW_MS,
   PUSH_DEFAULT_RATE_PER_HOUR,
   PUSH_DEFAULT_RATE_PER_MINUTE,
-  PUSH_KIND_DB,
-  PUSH_MAX_RATE_PER_HOUR,
-  PUSH_MAX_RATE_PER_MINUTE,
-  PUSH_MAX_TARGETS,
   PUSH_TITLE_MAX,
   pushKindLabel,
-  type PushAgentOption,
-  type PushConfigView,
-  type PushGroupOption,
-  type PushSummary,
-  type PushTargetKind,
+  pushTargetKey,
   type PushTargetView,
-  type PushToolName,
   type PushUserOption,
-} from "./hermes-push-shared";
+} from "@/lib/bots/push-shared";
+import { describePushTargets, groupOptionsFor, joinTargetGroups, pushSettingsSchema, refOfRow, replaceTargets, uniqueTargets } from "@/lib/bots/push-targets";
+import type { db as Db, DbClient } from "@/lib/db";
+import { audit } from "@/lib/services/notify";
+import { requireManageableProfile, type AiActor } from "./admin";
+import type { PushAgentOption, PushConfigView, PushSummary, PushToolName } from "./hermes-push-shared";
+import { canUseAi, isAgentVisibleTo, loadAiViewer } from "./visibility";
 
 type Client = typeof Db;
 
 const NOT_FOUND = "Hermes profile 不存在或无权访问";
 const SETTINGS_PATH = "OA「设置 → AI 模型服务 → Hermes 接入」";
-
-const kindOf = (dbKind: string): PushTargetKind => (dbKind === "GROUP" ? "group" : "dm");
-const keyOf = (kind: PushTargetKind | string, refId: string) => `${kind.toLowerCase() === "group" ? "group" : "dm"}:${refId}`;
-const directKeyOf = (a: string, b: string) => [a, b].sort().join(":");
 
 type PushAgent = AiAgent & { botUser: { id: string; name: string; active: boolean; avatarColor: string }; provider: { enabled: boolean } };
 
@@ -65,60 +49,8 @@ async function loadAgent(client: DbClient, profileId: string, agentId: string | 
 
 const agentUsable = (a: PushAgent) => a.enabled && a.botUser.active && a.provider.enabled;
 
-// ── 目标描述 ──
-
-async function describeTargets(client: DbClient, targets: AiHermesPushTarget[], agent: PushAgent | null, viewerId: string | null): Promise<PushTargetView[]> {
-  const dmIds = targets.filter((t) => t.kind === "DM").map((t) => t.refId);
-  const groupIds = targets.filter((t) => t.kind === "GROUP").map((t) => t.refId);
-  const [users, groups, directs, botGroups] = await Promise.all([
-    dmIds.length ? client.user.findMany({ where: { id: { in: dmIds } }, select: { id: true, name: true, active: true, isBot: true } }) : [],
-    groupIds.length ? client.conversation.findMany({ where: { id: { in: groupIds } }, select: { id: true, type: true, name: true } }) : [],
-    agent && dmIds.length
-      ? client.conversation.findMany({
-          where: { directKey: { in: dmIds.map((u) => directKeyOf(u, agent.botUserId)) } },
-          select: { id: true, directKey: true, members: { select: { userId: true, hidden: true } } },
-        })
-      : [],
-    agent && groupIds.length ? client.conversationMember.findMany({ where: { conversationId: { in: groupIds }, userId: agent.botUserId }, select: { conversationId: true } }) : [],
-  ]);
-  const inGroup = new Set(botGroups.map((m) => m.conversationId));
-  return targets.map((t): PushTargetView => {
-    const kind = kindOf(t.kind);
-    if (kind === "dm") {
-      const u = users.find((x) => x.id === t.refId);
-      const conv = agent ? directs.find((c) => c.directKey === directKeyOf(t.refId, agent.botUserId)) : undefined;
-      const hidden = !!conv?.members.find((m) => m.userId === t.refId)?.hidden;
-      const name = u?.name ?? "已删除的用户";
-      return {
-        targetId: t.id,
-        kind,
-        refId: t.refId,
-        label: `私聊：${name}`,
-        name,
-        isSelf: !!viewerId && viewerId === t.refId,
-        conversationId: conv?.id ?? null,
-        isDefault: t.isDefault,
-        problem: !u || u.isBot ? "用户不存在" : !u.active ? "该用户已停用或离职" : null,
-        note: !agent ? null : !conv ? "首次推送时自动创建私聊" : hidden ? "私聊已被隐藏，推送时自动恢复" : null,
-      };
-    }
-    const g = groups.find((x) => x.id === t.refId);
-    const ok = g?.type === "GROUP";
-    const name = ok ? g.name || "未命名群聊" : "已解散的群聊";
-    return {
-      targetId: t.id,
-      kind,
-      refId: t.refId,
-      label: `群聊：${name}`,
-      name,
-      isSelf: false,
-      conversationId: ok ? g.id : null,
-      isDefault: t.isDefault,
-      problem: ok ? null : "群聊不存在或已解散",
-      note: ok && agent && !inGroup.has(t.refId) ? "助手尚未入群，推送时自动加入" : null,
-    };
-  });
-}
+const describeTargets = (client: DbClient, profileId: string, targets: AiHermesPushTarget[], agent: PushAgent | null, viewerId: string | null) =>
+  describePushTargets(client, targets, { store: hermesPushStore(profileId), botUserId: agent?.botUserId ?? null, viewerId });
 
 // ── 设置页：读取与保存（与 MCP 连接密钥同一套可管理性：系统级 settings:ai，个人连接仅创建者） ──
 
@@ -135,16 +67,11 @@ const NONE_AGENT_NAME = "其他成员的私有助手";
 export async function loadPushConfigView(client: DbClient, actor: AiActor, profileId: string): Promise<PushConfigView> {
   const profile = await requirePushProfile(client, actor, profileId);
   const personal = profile.provider.scope !== "SYSTEM";
-  const [config, cred, agents, groups] = await Promise.all([
+  const [config, cred, agents, groupOptions] = await Promise.all([
     client.aiHermesPushConfig.findUnique({ where: { profileId: profile.id }, include: { targets: { orderBy: { createdAt: "asc" } } } }),
     client.aiMcpCredential.findFirst({ where: { profileId: profile.id }, select: { enabled: true } }),
     client.aiAgent.findMany({ where: { hermesProfileId: profile.id }, orderBy: { createdAt: "asc" }, include: AGENT_INCLUDE }) as Promise<PushAgent[]>,
-    client.conversation.findMany({
-      where: { type: "GROUP", members: { some: { userId: actor.id } } },
-      orderBy: [{ lastMessageAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
-      take: 200,
-      select: { id: true, name: true, _count: { select: { members: true } } },
-    }),
+    groupOptionsFor(client, actor.id),
   ]);
   const agentOptions: PushAgentOption[] = agents
     .filter((a) => isAgentVisibleTo(a, actor))
@@ -173,10 +100,10 @@ export async function loadPushConfigView(client: DbClient, actor: AiActor, profi
     pushAgentId: config?.pushAgentId ?? (agentOptions.length === 1 ? agentOptions[0].id : null),
     ratePerMinute: config?.ratePerMinute ?? PUSH_DEFAULT_RATE_PER_MINUTE,
     ratePerHour: config?.ratePerHour ?? PUSH_DEFAULT_RATE_PER_HOUR,
-    targets: await describeTargets(client, config?.targets ?? [], current, actor.id),
+    targets: await describeTargets(client, profile.id, config?.targets ?? [], current, actor.id),
     agentOptions,
     userOptions,
-    groupOptions: groups.map((g): PushGroupOption => ({ id: g.id, name: g.name || "未命名群聊", memberCount: g._count.members })),
+    groupOptions,
     selfOnlyDm: personal,
     updatedAt: config?.updatedAt.toISOString() ?? null,
   };
@@ -210,42 +137,12 @@ export async function loadPushSummaries(client: DbClient, profileIds: string[], 
   return out;
 }
 
-const targetInput = z.object({ kind: z.enum(["dm", "group"]), refId: z.string().trim().min(1).max(64) });
-
-export const pushConfigSchema = z.object({
-  enabled: z.boolean(),
-  pushAgentId: z.string().trim().min(1).max(64).nullable().default(null),
-  ratePerMinute: z.number().int().min(1).max(PUSH_MAX_RATE_PER_MINUTE).default(PUSH_DEFAULT_RATE_PER_MINUTE),
-  ratePerHour: z.number().int().min(1).max(PUSH_MAX_RATE_PER_HOUR).default(PUSH_DEFAULT_RATE_PER_HOUR),
-  targets: z.array(targetInput).max(PUSH_MAX_TARGETS, `最多 ${PUSH_MAX_TARGETS} 个推送目标`).default([]),
-  defaultTarget: targetInput.nullable().default(null),
-});
+export const pushConfigSchema = pushSettingsSchema("推送目标").extend({ pushAgentId: z.string().trim().min(1).max(64).nullable().default(null) });
 export type PushConfigInput = z.input<typeof pushConfigSchema>;
-
-async function isMember(client: DbClient, conversationId: string, userId: string | null | undefined): Promise<boolean> {
-  if (!userId) return false;
-  const m = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId } }, select: { userId: true } });
-  return !!m;
-}
 
 async function agentVisibleToUser(client: DbClient, agent: PushAgent, userId: string): Promise<boolean> {
   const viewer = await loadAiViewer(client, userId);
   return !!viewer && isAgentVisibleTo(agent, viewer);
-}
-
-/**
- * 助手不在群里时，以「把该群加入白名单的成员」（或最近保存配置的人）的身份把助手拉进群，与手动邀请走同一套校验。
- * 返回 true 表示本次新加入。
- */
-async function ensureBotInGroup(client: Client, conversationId: string, agent: PushAgent, adders: (string | null | undefined)[]): Promise<boolean> {
-  if (await isMember(client, conversationId, agent.botUserId)) return false;
-  for (const uid of [...new Set(adders.filter((x): x is string => !!x))]) {
-    const u = await client.user.findUnique({ where: { id: uid }, select: { active: true } });
-    if (!u?.active || !(await isMember(client, conversationId, uid))) continue;
-    await client.$transaction((tx) => addGroupMembers(tx, conversationId, uid, [agent.botUserId]));
-    return true;
-  }
-  throw new PushDenied("发言助手不在目标群中，且把该群加入白名单的成员已不在群内，无法自动拉助手入群", "push_denied");
 }
 
 export type SavePushResult = { view: PushConfigView; joinedGroups: string[]; warnings: string[] };
@@ -257,6 +154,7 @@ export async function savePushConfig(client: Client, actor: AiActor, profileId: 
   const v = parsed.data;
   const personal = profile.provider.scope !== "SYSTEM";
   const ownerId = profile.provider.createdById;
+  const store = hermesPushStore(profile.id);
   const existing = await client.aiHermesPushConfig.findUnique({ where: { profileId: profile.id }, include: { targets: true } });
 
   let agent: PushAgent | null = null;
@@ -265,12 +163,11 @@ export async function savePushConfig(client: Client, actor: AiActor, profileId: 
     // 只能选自己看得到的助手；其他管理员已选的私有助手可以原样保留
     if (!agent || (!isAgentVisibleTo(agent, actor) && existing?.pushAgentId !== agent.id)) throw new Error("发言助手不存在、未绑定该 profile 或无权使用");
   }
-  const seen = new Set<string>();
-  const targets = v.targets.filter((t) => !seen.has(keyOf(t.kind, t.refId)) && !!seen.add(keyOf(t.kind, t.refId)));
+  const targets = uniqueTargets(v.targets);
   if (v.enabled && !agent) throw new Error("开启主动推送前请先选择发言助手");
   if (v.enabled && !targets.length) throw new Error("开启主动推送前请至少添加一个推送目标");
 
-  const existingKeys = new Set((existing?.targets ?? []).map((t) => keyOf(t.kind, t.refId)));
+  const existingKeys = new Set((existing?.targets ?? []).map((row) => pushTargetKey(refOfRow(row))));
   const privateOwner = agent?.visibility === "PRIVATE" ? agent.createdById : null;
   for (const t of targets) {
     if (t.kind === "dm") {
@@ -282,47 +179,20 @@ export async function savePushConfig(client: Client, actor: AiActor, profileId: 
     } else {
       const g = await client.conversation.findUnique({ where: { id: t.refId }, select: { type: true, name: true } });
       if (!g || g.type !== "GROUP") throw new Error("群聊不存在或已解散");
-      if (!existingKeys.has(keyOf(t.kind, t.refId)) && !(await isMember(client, t.refId, actor.id))) throw new Error(`只能添加你所在的群聊（「${g.name ?? "群聊"}」）`);
-      if (personal && !(await isMember(client, t.refId, ownerId))) throw new Error(`个人 Hermes 连接只能推送到你所在的群聊（「${g.name ?? "群聊"}」）`);
-      if (privateOwner && !(await isMember(client, t.refId, privateOwner))) throw new Error(`私有助手只能推送到其创建者所在的群聊（「${g.name ?? "群聊"}」）`);
+      if (!existingKeys.has(pushTargetKey(t)) && !(await isConversationMember(client, t.refId, actor.id))) throw new Error(`只能添加你所在的群聊（「${g.name ?? "群聊"}」）`);
+      if (personal && !(await isConversationMember(client, t.refId, ownerId))) throw new Error(`个人 Hermes 连接只能推送到你所在的群聊（「${g.name ?? "群聊"}」）`);
+      if (privateOwner && !(await isConversationMember(client, t.refId, privateOwner))) throw new Error(`私有助手只能推送到其创建者所在的群聊（「${g.name ?? "群聊"}」）`);
     }
   }
-  const defKey = v.defaultTarget ? keyOf(v.defaultTarget.kind, v.defaultTarget.refId) : null;
-  const defaultKey = targets.some((t) => keyOf(t.kind, t.refId) === defKey) ? defKey : targets[0] ? keyOf(targets[0].kind, targets[0].refId) : null;
 
   await client.$transaction(async (tx) => {
     const data = { enabled: v.enabled, pushAgentId: agent?.id ?? null, ratePerMinute: v.ratePerMinute, ratePerHour: v.ratePerHour, updatedById: actor.id };
     await tx.aiHermesPushConfig.upsert({ where: { profileId: profile.id }, create: { profileId: profile.id, ...data }, update: data });
-    const keep = new Set(targets.map((t) => keyOf(t.kind, t.refId)));
-    const stale = (existing?.targets ?? []).filter((t) => !keep.has(keyOf(t.kind, t.refId))).map((t) => t.id);
-    if (stale.length) await tx.aiHermesPushTarget.deleteMany({ where: { id: { in: stale } } });
-    for (const t of targets) {
-      const key = keyOf(t.kind, t.refId);
-      const kind = PUSH_KIND_DB[t.kind];
-      await tx.aiHermesPushTarget.upsert({
-        where: { profileId_kind_refId: { profileId: profile.id, kind, refId: t.refId } },
-        create: { profileId: profile.id, kind, refId: t.refId, isDefault: key === defaultKey, createdById: actor.id },
-        update: { isDefault: key === defaultKey },
-      });
-    }
+    await replaceTargets(tx, store, targets, v.defaultTarget, actor.id);
   });
 
-  const joinedGroups: string[] = [];
-  const warnings: string[] = [];
-  if (agent && agentUsable(agent)) {
-    const saved = await client.aiHermesPushTarget.findMany({ where: { profileId: profile.id, kind: "GROUP" } });
-    for (const t of saved) {
-      try {
-        if (await ensureBotInGroup(client, t.refId, agent, [actor.id, t.createdById])) {
-          joinedGroups.push((await client.conversation.findUnique({ where: { id: t.refId }, select: { name: true } }))?.name ?? "群聊");
-        }
-      } catch (e) {
-        warnings.push(e instanceof Error ? e.message : String(e));
-      }
-    }
-  } else if (agent) {
-    warnings.push("发言助手当前已停用：启用前推送会被拒绝");
-  }
+  const { joinedGroups, warnings } = agent && agentUsable(agent) ? await joinTargetGroups(client, store, agent.botUserId, actor.id) : { joinedGroups: [], warnings: [] };
+  if (agent && !agentUsable(agent)) warnings.push("发言助手当前已停用：启用前推送会被拒绝");
   await audit(client, {
     entityType: "ai_mcp_push",
     entityId: profile.id,
@@ -369,15 +239,6 @@ type PushAuth = { providerId: string; profileId: string | null; credentialId: st
 
 const result = (value: unknown, isError: boolean): PushToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }], isError });
 
-class PushDenied extends Error {
-  constructor(
-    message: string,
-    readonly action: "push_denied" | "push_rate_limited" | "push_disabled" = "push_denied",
-  ) {
-    super(message);
-  }
-}
-
 type PushContext = {
   profile: { id: string; name: string; enabled: boolean };
   provider: { id: string; scope: string; enabled: boolean; createdById: string | null };
@@ -408,20 +269,20 @@ const disabledHint = (profileName: string) =>
 
 /** 推送前的通用校验：连接 / profile / 总开关 / 发言助手 / 个人连接创建者 */
 async function requireReady(client: DbClient, ctx: PushContext): Promise<PushAgent> {
-  if (!ctx.provider.enabled) throw new PushDenied("该 Hermes 连接已停用", "push_disabled");
-  if (!ctx.profile.enabled) throw new PushDenied("该 Hermes profile 已停用", "push_disabled");
-  if (!ctx.config?.enabled) throw new PushDenied(disabledHint(ctx.profile.name), "push_disabled");
+  if (!ctx.provider.enabled) throw new PushDenied("该 Hermes 连接已停用", "disabled");
+  if (!ctx.profile.enabled) throw new PushDenied("该 Hermes profile 已停用", "disabled");
+  if (!ctx.config?.enabled) throw new PushDenied(disabledHint(ctx.profile.name), "disabled");
   const agent = ctx.agent;
-  if (!agent) throw new PushDenied(`未配置发言助手（或助手已删除 / 不再绑定该 profile），请在 ${SETTINGS_PATH} 重新选择`, "push_disabled");
-  if (!agentUsable(agent)) throw new PushDenied(`发言助手「${agent.botUser.name}」已停用`, "push_disabled");
+  if (!agent) throw new PushDenied(`未配置发言助手（或助手已删除 / 不再绑定该 profile），请在 ${SETTINGS_PATH} 重新选择`, "disabled");
+  if (!agentUsable(agent)) throw new PushDenied(`发言助手「${agent.botUser.name}」已停用`, "disabled");
   if (ctx.provider.scope !== "SYSTEM") {
     const owner = ctx.provider.createdById ? await client.user.findUnique({ where: { id: ctx.provider.createdById }, select: { active: true } }) : null;
     const viewer = owner?.active ? await loadAiViewer(client, ctx.provider.createdById!) : null;
-    if (!viewer || !canUseAi(viewer)) throw new PushDenied("个人 Hermes 连接的创建者已停用或不再拥有 AI 使用权限", "push_disabled");
+    if (!viewer || !canUseAi(viewer)) throw new PushDenied("个人 Hermes 连接的创建者已停用或不再拥有 AI 使用权限", "disabled");
   }
   if (agent.visibility === "PRIVATE") {
     const creator = agent.createdById ? await client.user.findUnique({ where: { id: agent.createdById }, select: { active: true } }) : null;
-    if (!creator?.active) throw new PushDenied("私有发言助手的创建者已停用", "push_disabled");
+    if (!creator?.active) throw new PushDenied("私有发言助手的创建者已停用", "disabled");
   }
   return agent;
 }
@@ -461,7 +322,7 @@ function optionalString(args: Record<string, unknown>, key: string, max: number)
 }
 
 async function listTargets(client: DbClient, ctx: PushContext) {
-  const views = await describeTargets(client, ctx.targets, ctx.agent, null);
+  const views = await describeTargets(client, ctx.profile.id, ctx.targets, ctx.agent, null);
   const enabled = !!ctx.config?.enabled && ctx.provider.enabled && ctx.profile.enabled;
   const def = views.find((t) => t.isDefault) ?? null;
   return {
@@ -491,79 +352,39 @@ async function deliver(client: Client, ctx: PushContext, agent: PushAgent, args:
   const targetArg = optionalString(args, "target", 200) ?? "";
   const dedupKey = optionalString(args, "dedupKey", PUSH_DEDUP_KEY_MAX);
 
-  const views = await describeTargets(client, ctx.targets, agent, null);
+  const views = await describeTargets(client, ctx.profile.id, ctx.targets, agent, null);
   const target = resolveTarget(views, targetArg);
   if (target.problem) throw new PushDenied(`${target.label}：${target.problem}`);
   const row = ctx.targets.find((t) => t.id === target.targetId)!;
-  const profileId = ctx.profile.id;
-  const base = { targetId: target.targetId, targetLabel: target.label, targetKind: target.kind };
-
-  const slot = dedupKey ? `${target.targetId}|${dedupKey}` : null;
-  const findDup = async () => {
-    if (!slot) return null;
-    const dup = await client.aiHermesPushLog.findUnique({ where: { profileId_dedupSlot: { profileId, dedupSlot: slot } } });
-    if (dup && dup.createdAt.getTime() > now.getTime() - PUSH_DEDUP_WINDOW_MS) return dup;
-    if (dup) await client.aiHermesPushLog.update({ where: { id: dup.id }, data: { dedupSlot: null } });
-    return null;
-  };
-  const dup = await findDup();
-  if (dup) return { ok: true, deduplicated: true, messageId: dup.messageId, conversationId: dup.conversationId, ...base };
-
-  const limits = ctx.config!;
-  const [perMinute, perHour] = await Promise.all([
-    client.aiHermesPushLog.count({ where: { profileId, createdAt: { gt: new Date(now.getTime() - 60_000) } } }),
-    client.aiHermesPushLog.count({ where: { profileId, createdAt: { gt: new Date(now.getTime() - 3_600_000) } } }),
-  ]);
-  if (perMinute >= limits.ratePerMinute) throw new PushDenied(`推送过于频繁：每分钟最多 ${limits.ratePerMinute} 条，请稍后再试`, "push_rate_limited");
-  if (perHour >= limits.ratePerHour) throw new PushDenied(`推送过于频繁：每小时最多 ${limits.ratePerHour} 条，请稍后再试`, "push_rate_limited");
-
+  const { updatedById, ...limits } = ctx.config!;
   // 私聊对象 / 群成员的范围在投递时重新校验：配置保存之后的离职、可见范围收窄、退群都会生效
-  const personalOwner = ctx.provider.scope !== "SYSTEM" ? ctx.provider.createdById : null;
-  const privateOwner = agent.visibility === "PRIVATE" ? agent.createdById : null;
-  const text = composePushText(content, title);
-  let createdConversation = false;
-  let joinedGroup = false;
-  try {
-    const { result: sent, flush } = await withRealtimeBuffer(async () => {
-      let conversationId: string;
-      if (target.kind === "dm") {
-        if (personalOwner && row.refId !== personalOwner) throw new PushDenied("个人 Hermes 连接只能推送到与创建者本人的私聊");
-        if (privateOwner && row.refId !== privateOwner) throw new PushDenied("私有助手只能推送到与其创建者本人的私聊");
-        if (!(await agentVisibleToUser(client, agent, row.refId))) throw new PushDenied(`${target.label}：接收人已无权使用发言助手`);
-        const dm = await ensureDirectChat(client, row.refId, agent.botUserId);
-        conversationId = dm.conversationId;
-        createdConversation = dm.created;
-      } else {
-        conversationId = row.refId;
-        for (const owner of [personalOwner, privateOwner]) {
-          if (owner && !(await isMember(client, conversationId, owner))) throw new PushDenied(`${target.label}：连接 / 私有助手的创建者已不在该群`);
-        }
-        joinedGroup = await ensureBotInGroup(client, conversationId, agent, [row.createdById, limits.updatedById]);
-      }
-      return client.$transaction(async (tx) => {
-        const log = await tx.aiHermesPushLog.create({ data: { profileId, targetId: target.targetId, dedupSlot: slot, conversationId, createdAt: now } });
-        const { message } = await appendMessage(tx, {
-          conversationId,
-          senderId: agent.botUserId,
-          type: "TEXT",
-          content: buildAiReplyDoc(text),
-          text,
-          links: extractLinks(text),
-        });
-        await tx.aiHermesPushLog.update({ where: { id: log.id }, data: { messageId: message.id } });
-        return { conversationId, messageId: message.id };
-      });
-    });
-    await flush();
-    return { ok: true, deduplicated: false, ...sent, ...base, ...(createdConversation ? { createdConversation } : {}), ...(joinedGroup ? { joinedGroup } : {}) };
-  } catch (e) {
-    // 并发的同一 dedupKey：唯一索引兜底，后到的一方返回已发送的那条
-    if (slot && e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      const again = await findDup();
-      if (again) return { ok: true, deduplicated: true, messageId: again.messageId, conversationId: again.conversationId, ...base };
+  const recheck = async (tx: DbClient) => {
+    const personalOwner = ctx.provider.scope !== "SYSTEM" ? ctx.provider.createdById : null;
+    const privateOwner = agent.visibility === "PRIVATE" ? agent.createdById : null;
+    if (target.kind === "dm") {
+      if (personalOwner && row.refId !== personalOwner) throw new PushDenied("个人 Hermes 连接只能推送到与创建者本人的私聊");
+      if (privateOwner && row.refId !== privateOwner) throw new PushDenied("私有助手只能推送到与其创建者本人的私聊");
+      if (!(await agentVisibleToUser(tx, agent, row.refId))) throw new PushDenied(`${target.label}：接收人已无权使用发言助手`);
+      return;
     }
-    throw e;
-  }
+    for (const owner of [personalOwner, privateOwner]) {
+      if (owner && !(await isConversationMember(tx, row.refId, owner))) throw new PushDenied(`${target.label}：连接 / 私有助手的创建者已不在该群`);
+    }
+  };
+  const sent = await sendBotPush(
+    client,
+    hermesPushStore(ctx.profile.id),
+    {
+      botUserId: agent.botUserId,
+      target: { kind: target.kind, refId: row.refId, label: target.label, whitelistId: row.id, personal: false, adders: [row.createdById, updatedById], recheck },
+      text: composePushText(content, title),
+      source: "mcp",
+      dedupKey,
+      limits,
+    },
+    now,
+  );
+  return { ok: true, ...sent, targetId: target.targetId, targetLabel: target.label, targetKind: target.kind };
 }
 
 /** MCP tools/call 中的推送工具：只依赖连接密钥（auth 已由 handleMcpHttp 校验），不需要会话令牌 */
@@ -590,7 +411,7 @@ export async function callPushTool(client: Client, auth: PushAuth, name: PushToo
     await audit(client, {
       entityType: "ai_mcp_push",
       entityId: ctx?.profile.id ?? auth.profileId ?? auth.providerId,
-      action: denied ? e.action : "push_failed",
+      action: denied ? `push_${e.reason}` : "push_failed",
       detail: `${name}：${message}`.slice(0, 500),
       userId: null,
     }).catch(() => undefined);

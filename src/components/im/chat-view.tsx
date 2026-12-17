@@ -65,7 +65,7 @@ import {
 } from "./store";
 import { RemarkDialog } from "./remark-dialog";
 import { HermesPersonaDialog } from "@/components/ai/persona-editor";
-import { ProactiveDialog } from "@/components/settings/ai-agent-proactive";
+import { BotPushDialog } from "@/components/settings/bots/push-panel";
 import {
   setCallMinimized,
   startOrJoinConversationCall,
@@ -374,7 +374,7 @@ export function ChatView({
           />
         )}
         {proactiveBot && proactiveOpen && (
-          <ProactiveDialog agentId={proactiveBot.agentId} agentName={proactiveBot.name} open onOpenChange={setProactiveOpen} initialTab="tasks" refresh={false} />
+          <BotPushDialog name={proactiveBot.name} source={{ runtime: "builtin", agentId: proactiveBot.agentId }} initialTab="tasks" refresh={false} onClose={() => setProactiveOpen(false)} />
         )}
         {personaBot && (
           <HermesPersonaDialog

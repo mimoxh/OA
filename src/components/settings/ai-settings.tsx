@@ -776,7 +776,7 @@ function AgentFields({
           </p>
         ) : (
           <p className="mb-2 text-xs text-ink-3" data-builtin-proactive-hint>
-            内置助手默认自带「主动发消息」与「定时任务（创建 / 查看 / 修改 / 删除）」能力，无需在此勾选；白名单与个人提醒可在助手卡片的「主动推送」中配置。
+            内置助手默认自带「主动发消息」与「定时任务（创建 / 查看 / 修改 / 删除）」能力，无需在此勾选；白名单与个人提醒可在机器人详情的「主动消息」中配置。
           </p>
         )}
         <AiToolPicker value={form.enabledTools} onChange={(enabledTools) => setForm({ ...form, enabledTools })} />

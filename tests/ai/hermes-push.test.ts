@@ -12,8 +12,9 @@ import { dispatchAiReplies } from "@/lib/ai/runtime";
 import { resetRateLimits } from "@/lib/ai/rate-limit";
 import { handleMcpHttp, issueMcpCredential, loadMcpSettings, setMcpCredentialEnabled, type McpToolResult } from "@/lib/ai/mcp";
 import { loadPushConfigView, savePushConfig, type PushConfigInput } from "@/lib/ai/hermes-push";
-import { composePushText, PUSH_CONTENT_MAX, PUSH_TOOL_NAMES } from "@/lib/ai/hermes-push-shared";
+import { PUSH_TOOL_NAMES } from "@/lib/ai/hermes-push-shared";
 import { AI_TOOL_NAMES } from "@/lib/ai/shared";
+import { composePushText, PUSH_CONTENT_MAX } from "@/lib/bots/push-shared";
 
 const HERMES_KEY = ["placeholder", "x".repeat(16), "PUSH"].join("-");
 

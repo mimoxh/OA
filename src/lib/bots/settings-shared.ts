@@ -116,14 +116,20 @@ export type BotEntry = {
   | { kind: "orca"; orca: OrcaBotSettings }
 );
 
+/**
+ * 对我开放的内置助手也能设置发给自己的提醒；Hermes 的推送设置属于 profile，只有能管理它的连接的人打得开：
+ * 助手的管理者就是连接的管理者，除了还绑着系统级服务的存量私有助手（needsProviderSwitch）。
+ */
+const canOpenPush = ({ agent, manageable }: BotEntry & { kind: "ai" }) =>
+  agent.providerKind !== "HERMES" || (manageable && !!agent.hermesProfileId && !agent.needsProviderSwitch);
+
 /** 详情里显示哪些页签：投递日志只有 Webhook 有；授权只有 Orca 所有者有（Webhook 不能授权，AI 的共享由可见范围决定） */
 export function botDetailTabs(entry: BotEntry): BotDetailTab[] {
   switch (entry.kind) {
     case "webhook":
       return ["info", "connection", "run", "logs"];
     case "ai":
-      // 对我开放的内置助手也能设置发给自己的提醒；Hermes 的推送按 profile 配置，只有管理者用得上
-      return ["info", "connection", "run", ...(entry.manageable || entry.agent.providerKind !== "HERMES" ? (["proactive"] as const) : [])];
+      return ["info", "connection", "run", ...(canOpenPush(entry) ? (["proactive"] as const) : [])];
     case "orca":
       return ["info", ...(entry.manageable ? (["run"] as const) : []), ...(entry.orca.isOwner ? (["grant"] as const) : [])];
   }

@@ -8,6 +8,8 @@
  * Hermes 助手不提供这些工具的实现（Hermes 走 MCP 主动推送）。
  */
 import type { AiAgentProactiveTarget } from "@/generated/prisma/client";
+import { PushDenied } from "@/lib/bots/push";
+import { composePushText, PUSH_CONTENT_MAX, PUSH_TITLE_MAX, type PushTargetKind } from "@/lib/bots/push-shared";
 import { canManageAgent } from "./admin";
 import { createDraftCard } from "./drafts";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
@@ -22,6 +24,7 @@ import {
   createProactiveTask,
   deleteProactiveTask,
   deliverProactive,
+  deniedAction,
   describeTargets,
   isBuiltinAgent,
   loadConfig,
@@ -29,7 +32,6 @@ import {
   normalizeSchedule,
   proactiveTaskSchema,
   proactiveTaskViews,
-  ProactiveDenied,
   requireAgentReady,
   setProactiveTaskEnabled,
   updateProactiveTask,
@@ -41,20 +43,16 @@ import {
   type SendMessageDraftPayload,
 } from "./agent-proactive";
 import {
-  composeProactiveText,
   describeSchedule,
   formatZoned,
-  PROACTIVE_CONTENT_MAX,
   PROACTIVE_DEFAULT_TIMEZONE,
   PROACTIVE_NAME_MAX,
   PROACTIVE_PROMPT_MAX,
   PROACTIVE_SCHEDULE_KINDS,
   PROACTIVE_STATUS_META,
-  PROACTIVE_TITLE_MAX,
   parseWeekdays,
   type ProactiveRunStatus,
   type ProactiveScheduleKind,
-  type ProactiveTargetKind,
   type ProactiveTaskView,
 } from "./agent-proactive-shared";
 
@@ -84,7 +82,7 @@ async function chatAgentContext(ctx: AiToolContext): Promise<ChatAgentCtx> {
   return { agent, asker, config: await loadConfig(ctx.client, agent.id) };
 }
 
-type Resolved = { kind: ProactiveTargetKind; refId: string; label: string; row: AiAgentProactiveTarget | null };
+type Resolved = { kind: PushTargetKind; refId: string; label: string; row: AiAgentProactiveTarget | null };
 
 const stripPrefix = (s: string) =>
   s
@@ -96,7 +94,7 @@ const stripPrefix = (s: string) =>
 async function resolveTarget(ctx: AiToolContext, c: ChatAgentCtx, raw: string, emptyMeansSelf = false): Promise<Resolved> {
   const { client } = ctx;
   const rows = c.config?.targets ?? [];
-  const attach = (kind: ProactiveTargetKind, refId: string) => rows.find((r) => r.kind === (kind === "dm" ? "DM" : "GROUP") && r.refId === refId) ?? null;
+  const attach = (kind: PushTargetKind, refId: string) => rows.find((r) => r.kind === (kind === "dm" ? "DM" : "GROUP") && r.refId === refId) ?? null;
   const self = (): Resolved => ({ kind: "dm", refId: c.asker.id, label: "与你的私聊", row: attach("dm", c.asker.id) });
   const wanted = raw.trim();
 
@@ -146,16 +144,16 @@ async function resolveTarget(ctx: AiToolContext, c: ChatAgentCtx, raw: string, e
 }
 
 const denied = (e: unknown): never => {
-  if (e instanceof ProactiveDenied) throw new ToolDenied(e.message);
+  if (e instanceof PushDenied) throw new ToolDenied(e.message);
   throw e;
 };
 
 export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
   const c = await chatAgentContext(ctx);
-  const content = str(args.content, PROACTIVE_CONTENT_MAX + 1);
+  const content = str(args.content, PUSH_CONTENT_MAX + 1);
   if (!content) throw new ToolDenied("请提供消息内容 content");
-  if (content.length > PROACTIVE_CONTENT_MAX) throw new ToolDenied(`消息内容不能超过 ${PROACTIVE_CONTENT_MAX} 字`);
-  const title = str(args.title, PROACTIVE_TITLE_MAX) || null;
+  if (content.length > PUSH_CONTENT_MAX) throw new ToolDenied(`消息内容不能超过 ${PUSH_CONTENT_MAX} 字`);
+  const title = str(args.title, PUSH_TITLE_MAX) || null;
   const resolved = await resolveTarget(ctx, c, str(args.target, 200));
   const { agent, asker, config } = c;
 
@@ -165,7 +163,7 @@ export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
     try {
       await requireAgentReady(ctx.client, agent);
       const target = await whitelistTarget(ctx.client, agent, config, resolved.row);
-      const out = await deliverProactive(ctx.client, { agent, target, text: composeProactiveText(content, title), source: "tool", limits: config }, ctx.now);
+      const out = await deliverProactive(ctx.client, { agent, target, text: composePushText(content, title), source: "tool", limits: config }, ctx.now);
       await auditProactive(ctx.client, agent.id, "message_sent", `助手 ${agent.botUser.name} 经工具发送 → ${target.kind === "dm" ? "私聊" : "群聊"}`, asker.id);
       return {
         ok: true,
@@ -176,7 +174,7 @@ export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
         note: "消息已经发送，可以直接告诉用户已发送。",
       };
     } catch (e) {
-      if (e instanceof ProactiveDenied) await auditProactive(ctx.client, agent.id, e.action, `助手 ${agent.botUser.name} 经工具发送：${e.message}`, asker.id);
+      if (e instanceof PushDenied) await auditProactive(ctx.client, agent.id, deniedAction(e), `助手 ${agent.botUser.name} 经工具发送：${e.message}`, asker.id);
       denied(e);
     }
   }
@@ -186,7 +184,7 @@ export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
   try {
     target = await askerTarget(ctx.client, agent, asker, resolved.kind, resolved.refId);
   } catch (e) {
-    if (e instanceof ProactiveDenied) await auditProactive(ctx.client, agent.id, e.action, `助手 ${agent.botUser.name} 经工具发送：${e.message}`, asker.id);
+    if (e instanceof PushDenied) await auditProactive(ctx.client, agent.id, deniedAction(e), `助手 ${agent.botUser.name} 经工具发送：${e.message}`, asker.id);
     return denied(e);
   }
   const payload: SendMessageDraftPayload = {
@@ -253,7 +251,7 @@ export async function scheduleImReminderTool(ctx: AiToolContext, args: Args) {
     targetRefId,
     mode,
     prompt: body,
-    title: str(args.title, PROACTIVE_TITLE_MAX) || null,
+    title: str(args.title, PUSH_TITLE_MAX) || null,
     skipIfEmpty: mode === "PROMPT" && args.skipIfEmpty === true,
   };
 
@@ -285,7 +283,7 @@ export async function scheduleImReminderTool(ctx: AiToolContext, args: Args) {
   try {
     target = await confirmedTaskTarget(ctx.client, agent, asker, targetKind as "DM" | "GROUP", resolved.refId);
   } catch (e) {
-    if (e instanceof ProactiveDenied) await auditProactive(ctx.client, agent.id, e.action, `助手 ${agent.botUser.name} 经工具创建定时任务：${e.message}`, asker.id);
+    if (e instanceof PushDenied) await auditProactive(ctx.client, agent.id, deniedAction(e), `助手 ${agent.botUser.name} 经工具创建定时任务：${e.message}`, asker.id);
     return denied(e);
   }
 
@@ -460,7 +458,7 @@ export async function updateImReminderTool(ctx: AiToolContext, args: Args) {
           targetRefId: existing.targetRefId,
           mode,
           prompt,
-          title: args.title !== undefined ? str(args.title, PROACTIVE_TITLE_MAX) || null : existing.title,
+          title: args.title !== undefined ? str(args.title, PUSH_TITLE_MAX) || null : existing.title,
           skipIfEmpty: typeof args.skipIfEmpty === "boolean" ? args.skipIfEmpty : existing.skipIfEmpty,
         },
         now,
@@ -523,7 +521,7 @@ export async function scheduleFollowUpReminderTool(ctx: AiToolContext, args: Arg
       runAt: str(args.runAt, 40) || null,
       mode,
       prompt: body,
-      title: str(args.title, PROACTIVE_TITLE_MAX) || null,
+      title: str(args.title, PUSH_TITLE_MAX) || null,
     },
     ctx.now ?? new Date(),
   );

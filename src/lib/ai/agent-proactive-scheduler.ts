@@ -9,6 +9,8 @@
  *   「AI 协作中心」，由所有人本人确认后才执行，绝不在后台静默修改业务数据；另有受限的跟进提醒工具。
  */
 import type { AiAgentProactiveTask } from "@/generated/prisma/client";
+import { PushDenied, type PushTarget } from "@/lib/bots/push";
+import { composePushText } from "@/lib/bots/push-shared";
 import { db, type DbClient } from "@/lib/db";
 import { AiServiceError, streamChatCompletion, type AiChatMessage, type AiToolSpec } from "./client";
 import { agentEndpoint, effectiveModel } from "./runtime";
@@ -21,20 +23,18 @@ import {
   auditProactive,
   confirmedTaskTarget,
   deliverProactive,
+  deniedAction,
   loadConfig,
   loadProactiveAgent,
   proactiveTaskSpec,
-  ProactiveDenied,
   requireAgentReady,
   requireEditableTask,
   requireTaskOwner,
   selfTarget,
   whitelistTarget,
-  type DeliverTarget,
   type ProactiveAgent,
 } from "./agent-proactive";
 import {
-  composeProactiveText,
   formatZoned,
   isNoPushReply,
   nextRunAfter,
@@ -79,7 +79,7 @@ export function scheduledToolNames(enabledTools: readonly string[], followUp: bo
 
 const isGatewayWrite = (n: string) => isAiActionName(n) && aiActionMeta(n)?.access === "write";
 
-function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: string, target: DeliverTarget, now: Date, toolNames: readonly string[]): string {
+function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: string, target: PushTarget, now: Date, toolNames: readonly string[]): string {
   const hasTools = toolNames.some((n) => n !== FOLLOWUP_TOOL);
   const writes = toolNames.some(isGatewayWrite);
   const base = agent.systemPrompt?.trim() || `你是「${agent.botUser.name}」，内置在企业 OA 办公系统中的 AI 助手。请使用简体中文，回答准确、简洁；不确定时直接说明。`;
@@ -111,7 +111,7 @@ function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: str
 }
 
 /** 以任务所有人的权限运行助手（非流式、总时长 60 秒）；写动作只生成待拍板卡片（见 ./actions/gateway 的无人值守铁律） */
-async function generateContent(client: DbClient, agent: ProactiveAgent, task: Task, owner: { id: string; name: string }, target: DeliverTarget, now: Date): Promise<string> {
+async function generateContent(client: DbClient, agent: ProactiveAgent, task: Task, owner: { id: string; name: string }, target: PushTarget, now: Date): Promise<string> {
   const model = effectiveModel(agent, agent.provider, null);
   if (!model) throw new AiServiceError("该模型服务没有可用模型，请在 AI 设置中拉取或填写模型列表");
   const cfg = agentEndpoint(agent);
@@ -163,7 +163,7 @@ async function resolveTarget(client: DbClient, agent: ProactiveAgent, task: Task
   if (task.targetKind === "SELF") return { config, target: await selfTarget(client, agent, config, owner) };
   if (task.ownerConfirmed && task.targetRefId) return { config, target: await confirmedTaskTarget(client, agent, owner, task.targetKind as "DM" | "GROUP", task.targetRefId) };
   const row = config?.targets.find((t) => t.kind === task.targetKind && t.refId === task.targetRefId);
-  if (!row) throw new ProactiveDenied("目标已不在该助手的主动推送白名单中");
+  if (!row) throw new PushDenied("目标已不在该助手的主动推送白名单中");
   return { config, target: await whitelistTarget(client, agent, config, row) };
 }
 
@@ -172,7 +172,7 @@ export async function executeProactiveTask(client: Client, task: Task, now: Date
   const base = { taskId: task.id, messageId: null, conversationId: null };
   const agent = await loadProactiveAgent(client, task.agentId);
   try {
-    if (!agent) throw new ProactiveDenied("助手不存在或已删除", "proactive_disabled");
+    if (!agent) throw new PushDenied("助手不存在或已删除", "disabled");
     await requireAgentReady(client, agent);
     const owner = await requireTaskOwner(client, agent, task.ownerId, task.targetKind !== "SELF" && !task.ownerConfirmed);
     const { config, target } = await resolveTarget(client, agent, task, owner);
@@ -186,13 +186,13 @@ export async function executeProactiveTask(client: Client, task: Task, now: Date
     }
     const out = await deliverProactive(
       client,
-      { agent, target, text: composeProactiveText(body, task.title), source: "task", taskId: task.id, dedupKey, limits: config },
+      { agent, target, text: composePushText(body, task.title), source: "task", taskId: task.id, dedupKey, limits: config },
       new Date(),
     );
     return { taskId: task.id, status: "SENT", error: null, messageId: out.messageId, conversationId: out.conversationId, deduplicated: out.deduplicated };
   } catch (e) {
-    if (e instanceof ProactiveDenied) {
-      await auditProactive(client, task.agentId, e.action, `助手 ${agent?.botUser.name ?? task.agentId}：${kindText(task)}「${task.name}」未发送：${e.message}`, task.ownerId);
+    if (e instanceof PushDenied) {
+      await auditProactive(client, task.agentId, deniedAction(e), `助手 ${agent?.botUser.name ?? task.agentId}：${kindText(task)}「${task.name}」未发送：${e.message}`, task.ownerId);
       return { ...base, status: "DENIED", error: clipError(e.message) };
     }
     if (!(e instanceof AiServiceError)) console.error("[ai-proactive] 任务执行失败", task.id, errorMessage(e));
