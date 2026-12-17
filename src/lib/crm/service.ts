@@ -7,7 +7,7 @@ import { hasPermission } from "@/lib/permissions";
 import { createSalesOrderFromOpportunity } from "@/lib/services/flows";
 import { OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY } from "@/lib/labels";
 import { parseDateInput } from "@/lib/format";
-import { parseInput, pickProvided } from "@/lib/crm/validate";
+import { parseInput, pickProvided } from "@/lib/validate";
 import { nextCode } from "@/lib/sequence";
 import { audit, notify } from "@/lib/services/notify";
 

@@ -8,12 +8,12 @@ import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/common";
 import { OPPORTUNITY_STAGE } from "@/lib/labels";
 import { formatMoney } from "@/lib/format";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { UrlSelect } from "@/components/crm/url-select";
 import { OpportunityBoard } from "@/components/crm/opportunity-board";
 import { OpportunityDialog } from "@/components/crm/opportunity-dialog";
 import { OpportunityList } from "@/components/crm/opportunity-list";
-import { ViewSwitch, hrefWith } from "@/components/crm/view-switch";
+import { ViewSwitch, hrefWith } from "@/components/ui/view-switch";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
 

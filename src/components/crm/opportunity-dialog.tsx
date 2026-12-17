@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY } from "@/lib/labels";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { createOpportunity } from "@/app/(app)/crm/actions";
 
 type Form = { name: string; customerId: string; amount: string; stage: string; expectedCloseDate: string; ownerId: string };

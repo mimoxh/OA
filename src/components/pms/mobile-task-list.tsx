@@ -6,7 +6,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { isOverdue } from "@/lib/pms/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { cn } from "@/lib/utils";
 import { PriorityTag, TaskTypeTag, useOpenTask, type BoardTask, type TaskTypeOption } from "./task-board";
 import { useTaskMenuController, type TaskMenuTarget } from "./task-actions";

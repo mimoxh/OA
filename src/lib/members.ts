@@ -1,8 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
-import type { UserOption } from "@/lib/crm/types";
 
-export type { UserOption };
+export type UserOption = { id: string; name: string; avatarColor: string; orcaBot?: true };
 
 export function getActiveUsers(): Promise<UserOption[]> {
   return db.user.findMany({

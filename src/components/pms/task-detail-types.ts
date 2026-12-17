@@ -2,7 +2,7 @@
  * 统一任务详情（项目任务与独立任务共用）的数据形状：服务端加载器（src/app/(app)/pms/tasks/load-task-detail.ts）产出，
  * 任务抽屉 / 任务永久链接页渲染。只含类型，客户端与服务端共用。
  */
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import type { TaskSourceInfo } from "@/lib/im/types";
 import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import type { ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";

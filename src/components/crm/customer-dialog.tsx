@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS } from "@/lib/labels";
-import { CUSTOMER_INDUSTRIES, CUSTOMER_SOURCES, type UserOption } from "@/lib/crm/types";
+import { CUSTOMER_INDUSTRIES, CUSTOMER_SOURCES } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { createCustomer, updateCustomer } from "@/app/(app)/crm/actions";
 
 export type CustomerFormValue = {

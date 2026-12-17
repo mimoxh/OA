@@ -8,7 +8,7 @@ import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/common";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS } from "@/lib/labels";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { UrlSelect } from "@/components/crm/url-select";
 import { CustomerDialog } from "@/components/crm/customer-dialog";
 import { CustomerList } from "@/components/crm/customer-list";

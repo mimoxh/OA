@@ -27,7 +27,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { DocLinkChip } from "@/components/base/cells/doc-link-cell";
 import { parseDocLinkId } from "@/lib/base/core/doc-link";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { isInlineDisplayImageMime, type TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import {
   applyToolbarCommand,

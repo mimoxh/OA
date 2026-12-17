@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { createTask, type TaskInput } from "@/app/(app)/pms/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import {

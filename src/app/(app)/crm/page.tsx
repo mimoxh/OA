@@ -11,7 +11,7 @@ import { UserChip } from "@/components/ui/avatar";
 import { Dot } from "@/components/ui/badge";
 import { OPPORTUNITY_STAGE } from "@/lib/labels";
 import { formatDateTime, formatMoney, formatRelative } from "@/lib/format";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { FollowUpDialog, FollowUpTimeline } from "@/components/crm/followups";
 import { cn } from "@/lib/utils";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";

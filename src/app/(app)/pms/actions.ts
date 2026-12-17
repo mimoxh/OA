@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { audit, notify } from "@/lib/services/notify";
 import { PROJECT_STATUS } from "@/lib/labels";
-import { parseInput, pickProvided } from "@/lib/crm/validate";
+import { parseInput, pickProvided } from "@/lib/validate";
 import { assertManageProject, assertViewProject } from "@/lib/pms/access";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { PROJECT_MEMBER_ROLE, TASK_TYPE_COLORS } from "@/lib/pms/utils";

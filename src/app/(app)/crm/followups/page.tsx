@@ -10,7 +10,7 @@ import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/common";
 import { FOLLOWUP_TYPE } from "@/lib/labels";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { UrlSelect } from "@/components/crm/url-select";
 import { FollowUpDialog, FollowUpTimeline } from "@/components/crm/followups";
 

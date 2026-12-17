@@ -5,10 +5,10 @@ import { Building2, CalendarDays, CircleDot, Coins, Percent, UserRound } from "l
 import { Properties, Property } from "@/components/ui/page";
 import { StatusBadge } from "@/components/ui/badge";
 import { UserChip } from "@/components/ui/avatar";
-import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
+import { InlineDate, InlineSelect, InlineText } from "@/components/ui/inline-edit";
 import { OPPORTUNITY_STAGE } from "@/lib/labels";
 import { formatDate, formatMoney, toDateInput } from "@/lib/format";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { updateOpportunity } from "@/app/(app)/crm/actions";
 
 export type OpportunityPropsValue = {

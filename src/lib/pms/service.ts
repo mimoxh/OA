@@ -4,7 +4,7 @@ import type { DbClient, Tx } from "@/lib/db";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { MILESTONE_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate, parseDateInput } from "@/lib/format";
-import { parseInput, pickProvided } from "@/lib/crm/validate";
+import { parseInput, pickProvided } from "@/lib/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";

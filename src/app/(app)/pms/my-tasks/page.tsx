@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight, Plus } from "lucide-react";
 import { isAppEnabled, requireUser } from "@/lib/auth/dal";
 import { hasOrcaDispatch } from "@/lib/orca/guard";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { TopBar, Page } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { NewTaskDialog, TaskCenter } from "@/components/pms/task-center";

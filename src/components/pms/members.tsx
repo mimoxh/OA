@@ -9,7 +9,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { useAction } from "@/components/ui/use-action";
 import { PROJECT_MEMBER_ROLE } from "@/lib/pms/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { addProjectMember, removeProjectMember, updateProjectMember } from "@/app/(app)/pms/actions";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
 import { Bot } from "lucide-react";

@@ -15,7 +15,7 @@ import { copyWithToast } from "@/lib/clipboard";
 import { OPPORTUNITY_STAGE } from "@/lib/labels";
 import { formatDate, formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { changeOpportunityStage } from "@/app/(app)/crm/actions";
 import { openBizGroup } from "@/app/(app)/messages/actions";
 import { LostReasonDialog } from "@/components/crm/lost-reason-dialog";

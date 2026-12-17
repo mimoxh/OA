@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { TaskBoard, type BoardTask, type TaskTypeOption } from "./task-board";
 import { TaskList } from "./task-list";
 import { MobileTaskList } from "./mobile-task-list";

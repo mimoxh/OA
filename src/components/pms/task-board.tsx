@@ -9,7 +9,7 @@ import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { asTagColor, between, isOverdue, TASK_STATUS_ORDER } from "@/lib/pms/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { cn } from "@/lib/utils";
 import { createTask, moveTask } from "@/app/(app)/pms/actions";
 import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";

@@ -7,7 +7,7 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { asTagColor, dueBucket, TASK_PRIORITY_ORDER, TASK_STATUS_ORDER } from "@/lib/pms/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { cn } from "@/lib/utils";
 import type { BoardTask, TaskTypeOption } from "./task-board";
 

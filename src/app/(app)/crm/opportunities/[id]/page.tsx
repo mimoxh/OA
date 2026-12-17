@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Avatar } from "@/components/ui/avatar";
 import { SALES_STATUS } from "@/lib/labels";
 import { formatDate, formatDateTime, formatMoney, formatRelative } from "@/lib/format";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { StageProgress } from "@/components/crm/stage-progress";
 import { OpportunityProperties } from "@/components/crm/opportunity-properties";
 import { FollowUpDialog, FollowUpTimeline } from "@/components/crm/followups";

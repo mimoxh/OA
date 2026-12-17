@@ -4,9 +4,10 @@ import { Building2, CalendarClock, CircleDot, Flag, Mail, MapPin, Phone, Radio, 
 import { Properties, Property } from "@/components/ui/page";
 import { StatusBadge } from "@/components/ui/badge";
 import { UserChip } from "@/components/ui/avatar";
-import { InlineSelect, InlineText } from "@/components/crm/inline";
+import { InlineSelect, InlineText } from "@/components/ui/inline-edit";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS } from "@/lib/labels";
-import { CUSTOMER_SOURCES, type UserOption } from "@/lib/crm/types";
+import { CUSTOMER_SOURCES } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { formatDateTime } from "@/lib/format";
 import { updateCustomer, type CustomerInput } from "@/app/(app)/crm/actions";
 

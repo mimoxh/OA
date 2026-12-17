@@ -10,7 +10,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { useAction } from "@/components/ui/use-action";
 import { PROJECT_STATUS } from "@/lib/labels";
 import { PROJECT_COLORS, PROJECT_ICONS } from "@/lib/pms/utils";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { cn } from "@/lib/utils";
 import { createProject, updateProject } from "@/app/(app)/pms/actions";
 

@@ -42,7 +42,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { toast } from "sonner";
 import { describeTakeoverOutcome, type TakeoverOutcomeLike } from "@/lib/orca/task-takeover-shared";
 import { useAction } from "@/components/ui/use-action";
-import { InlineDate, InlineSelect, InlineText } from "@/components/crm/inline";
+import { InlineDate, InlineSelect, InlineText } from "@/components/ui/inline-edit";
 import { MemberMultiSelect } from "@/components/oa/member-picker";
 import { DeliverablePanel } from "@/components/base/deliverable-panel";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
@@ -51,7 +51,7 @@ import { formatDate, formatDateTime, formatNumber, formatRelative, toDateInput }
 import { asTagColor, commentPlaceholder, isOverdue } from "@/lib/pms/utils";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { Badge } from "@/components/ui/badge";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import type { MemberOption } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
 import {

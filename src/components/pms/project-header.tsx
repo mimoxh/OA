@@ -9,10 +9,10 @@ import { AvatarStack, UserChip } from "@/components/ui/avatar";
 import { ConfirmButton } from "@/components/ui/common";
 import { Properties, Property } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
-import { InlineSelect } from "@/components/crm/inline";
+import { InlineSelect } from "@/components/ui/inline-edit";
 import { PROJECT_STATUS } from "@/lib/labels";
 import { formatDate, formatMoney } from "@/lib/format";
-import type { UserOption } from "@/lib/crm/types";
+import type { UserOption } from "@/lib/members";
 import { createProjectDocSpace, deleteProject, updateProject } from "@/app/(app)/pms/actions";
 import { ProjectDialog, type ProjectFormValue } from "@/components/pms/project-dialog";
 

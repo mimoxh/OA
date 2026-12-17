@@ -19,17 +19,16 @@ type ViewSwitchApi = {
 };
 type InlineEditApi = { InlineText: unknown; InlineSelect: unknown; InlineDate: unknown };
 
-const TODO = { todo: "#03 PMS 借用的 CRM 通用代码挪到公共位置" };
 const PMS_DIRS = ["src/app/(app)/pms", "src/components/pms", "src/lib/pms"];
 const CRM_DIRS = ["src/app/(app)/crm", "src/components/crm", "src/lib/crm"];
 const MOVED = ["UserOption", "getActiveUsers", "InlineText", "InlineSelect", "InlineDate", "InlineOption", "ViewSwitch", "hrefWith", "parseInput", "pickProvided"];
 
 describe("#03 PMS 借用的 CRM 通用代码挪到公共位置", () => {
-  it("PMS 的页面、组件和服务不从 CRM 目录导入任何东西", TODO, () => {
+  it("PMS 的页面、组件和服务不从 CRM 目录导入任何东西", () => {
     assert.deepEqual(importsMatching(PMS_DIRS, /^@\/(lib|components)\/crm(\/|$)/), []);
   });
 
-  it("通用代码只在公共位置有一份：CRM 目录里没有这些定义，也不转出口", TODO, () => {
+  it("通用代码只在公共位置有一份：CRM 目录里没有这些定义，也不转出口", () => {
     for (const f of ["src/components/crm/inline.tsx", "src/components/crm/view-switch.tsx", "src/lib/crm/validate.ts"]) assert.equal(exists(f), false, f);
     const names = MOVED.join("|");
     const definition = new RegExp(`^\\s*(?:export\\s+)?(?:async\\s+)?(?:type|interface|function|const|let|var|class)\\s+(?:${names})\\b`, "m");
@@ -38,7 +37,7 @@ describe("#03 PMS 借用的 CRM 通用代码挪到公共位置", () => {
     assert.deepEqual(bad, []);
   });
 
-  it("活跃成员查询在 @/lib/members：只列在职的真人成员，按加入先后排序，只带 id、名字和头像色", TODO, async () => {
+  it("活跃成员查询在 @/lib/members：只列在职的真人成员，按加入先后排序，只带 id、名字和头像色", async () => {
     const { getActiveUsers } = await loadModule<MembersApi>("@/lib/members", ["getActiveUsers"]);
     const role = await db.role.create({ data: { key: "staff", name: "员工" } });
     const add = (name: string, createdAt: string, extra: { active?: boolean; isBot?: boolean } = {}) =>
@@ -55,7 +54,7 @@ describe("#03 PMS 借用的 CRM 通用代码挪到公共位置", () => {
     assert.deepEqual(Object.keys(rows[0]).sort(), ["avatarColor", "id", "name"]);
   });
 
-  it("输入校验工具在 @/lib/validate，行为不变", TODO, async () => {
+  it("输入校验工具在 @/lib/validate，行为不变", async () => {
     const { parseInput, pickProvided } = await loadModule<ValidateApi>("@/lib/validate", ["parseInput", "pickProvided"]);
     const schema = z.object({ name: z.string().min(1, "名称不能为空"), size: z.number().optional() });
     assert.deepEqual(parseInput(schema, { name: "甲" }), { name: "甲" });
@@ -64,14 +63,14 @@ describe("#03 PMS 借用的 CRM 通用代码挪到公共位置", () => {
     assert.deepEqual(pickProvided({ name: "甲", size: 2, note: "x" }, { name: "乙", size: undefined }), { name: "甲", size: 2 });
   });
 
-  it("视图切换在 @/components/ui/view-switch：hrefWith 照旧保留其他查询参数、按补丁改写", TODO, async () => {
+  it("视图切换在 @/components/ui/view-switch：hrefWith 照旧保留其他查询参数、按补丁改写", async () => {
     const { hrefWith } = await loadModule<ViewSwitchApi>("@/components/ui/view-switch", ["ViewSwitch", "hrefWith"]);
     assert.equal(hrefWith("/pms", { view: "board", q: "x", empty: "", multi: ["a", "b"] }, { view: "list", q: null }), "/pms?view=list");
     assert.equal(hrefWith("/pms/projects/1", { tab: "tasks" }, { view: "board" }), "/pms/projects/1?tab=tasks&view=board");
     assert.equal(hrefWith("/pms", {}, {}), "/pms");
   });
 
-  it("行内编辑组件在 @/components/ui/inline-edit", TODO, async () => {
+  it("行内编辑组件在 @/components/ui/inline-edit", async () => {
     await loadModule<InlineEditApi>("@/components/ui/inline-edit", ["InlineText", "InlineSelect", "InlineDate"]);
   });
 });

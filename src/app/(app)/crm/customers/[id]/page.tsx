@@ -12,7 +12,7 @@ import { UserChip } from "@/components/ui/avatar";
 import { TabsNav } from "@/components/ui/tabs";
 import { INVOICE_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS, SALES_STATUS, TRANSPORT_STATUS } from "@/lib/labels";
 import { formatDate, formatMoney } from "@/lib/format";
-import { getActiveUsers } from "@/lib/crm/queries";
+import { getActiveUsers } from "@/lib/members";
 import { CustomerProperties } from "@/components/crm/customer-properties";
 import { CustomerDialog } from "@/components/crm/customer-dialog";
 import { DeleteCustomerButton } from "@/components/crm/customer-buttons";
