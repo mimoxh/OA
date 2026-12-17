@@ -16,11 +16,12 @@ import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-a
 import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
 import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
+import { assertBotUsable } from "@/lib/bots/access";
 import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
 import { BOTS, type BotKey } from "./bots";
-import { appendMessage, assertBotUsable, requireMember } from "./service";
+import { appendMessage, requireMember } from "./service";
 import type { Card, MessageDTO, TaskRefPriority, TaskRefStatus, TaskSourceInfo } from "./types";
 
 export type TaskCardActor = pms.ServiceActor;
@@ -69,14 +70,12 @@ async function requireThreadRoot(client: DbClient, conversationId: string, threa
 async function cardAllowed(client: DbClient, conv: ConvRow, userId: string): Promise<boolean> {
   if (conv.type !== "DIRECT") return true;
   const peers = await client.conversationMember.findMany({ where: { conversationId: conv.id, userId: { not: userId }, user: { isBot: true } }, select: { userId: true } });
-  for (const p of peers) {
-    try {
-      await assertBotUsable(client, userId, p.userId);
-    } catch {
-      return false;
-    }
+  try {
+    await assertBotUsable(client, userId, peers.map((p) => p.userId));
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 async function appendTaskCard(client: DbClient, actor: TaskCardActor, input: { conversationId: string; taskId: string; threadRootId: string | null; clientMsgId?: string | null }) {

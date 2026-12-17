@@ -1,7 +1,6 @@
 import type { DbClient } from "@/lib/db";
 import { queueEvent } from "@/lib/realtime/buffer";
-import { visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
-import { orcaVirtualUserWhere } from "@/lib/orca/ownership";
+import { viewableBotUserWhere, type BotViewer } from "@/lib/bots/access";
 import { cleanContactRemark } from "./remark-text";
 import { CONTACT_REMARK_MAX } from "./types";
 
@@ -43,12 +42,12 @@ export async function remarkTargetIdsMatching(client: DbClient, ownerId: string,
 
 /**
  * 设置 / 清除对某个联系人的备注，只影响 owner 本人的显示。
- * 可备注对象与通讯录一致：在职同事，或 owner 可见的机器人（自己的 Webhook 机器人、对自己开放的 AI 助手）。
+ * 可备注对象与通讯录一致：在职同事，或 owner 可见的机器人（自己的 Webhook 机器人、对自己开放的 AI 助手、插件开启时有权访问的 Orca Bot）。
  * 清除不校验可见性：对方停用或不再可见后也能删掉旧备注。
  */
 export async function setContactRemark(
   client: DbClient,
-  viewer: AiViewer,
+  viewer: BotViewer,
   targetId: string,
   raw: unknown,
 ): Promise<{ targetId: string; remark: string | null }> {
@@ -61,7 +60,7 @@ export async function setContactRemark(
     return { targetId, remark: null };
   }
   const target = await client.user.findFirst({
-    where: { id: targetId, OR: [{ active: true, isBot: false }, visibleBotUserWhere(viewer), orcaVirtualUserWhere(viewer.id)] },
+    where: { id: targetId, OR: [{ active: true, isBot: false }, await viewableBotUserWhere(client, viewer)] },
     select: { id: true },
   });
   if (!target) throw new Error("联系人不存在或你无权查看");

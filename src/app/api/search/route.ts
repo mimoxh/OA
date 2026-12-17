@@ -3,7 +3,7 @@ import { getCurrentUser, getEnabledApps } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
-import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { viewableBotUserWhere } from "@/lib/bots/access";
 import { branchesByCompanion, branchVisibleWhere, viewerVisibleOrcaBotIds, visibleCompanionConversationWhere } from "@/lib/orca/group-branch";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
@@ -47,6 +47,7 @@ export async function GET(req: NextRequest) {
     const app = moduleOfPermission(p);
     return hasPermission(user.permissions, p) && (!app || enabled.has(app));
   };
+  const botWhere = await viewableBotUserWhere(db, user, { kinds: ["webhook", "ai"] });
   const tasks: Promise<SearchHit[]>[] = [];
   // 备注只属于当前用户：联系人 / 消息发送人既按原名也按备注匹配，展示时备注优先
   const remarks = await getRemarkMap(db, user.id);
@@ -331,7 +332,7 @@ export async function GET(req: NextRequest) {
       .findMany({
         where: {
           AND: [
-            visibleBotUserWhere(user),
+            botWhere,
             { OR: [{ name: { contains: q } }, { title: { contains: q } }, ...(remarkIds.length ? [{ id: { in: remarkIds } }] : [])] },
           ],
         },

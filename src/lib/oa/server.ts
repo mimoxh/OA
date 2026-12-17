@@ -6,17 +6,17 @@ import { usersWithRoleKeyWhere, SUPER_ADMIN_ROLE_KEY } from "@/lib/auth/access";
 import { APPROVER_TYPE_LABELS, type ApprovalStep } from "@/lib/services/approval";
 import { canSeeAllApprovals as canSeeAll, canViewApprovalInstance, type ApprovalVisibilityTarget } from "@/lib/oa/visibility";
 import type { MemberOption } from "@/lib/oa/types";
-import { visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
-import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
+import { viewableBotUserWhere, type BotViewer } from "@/lib/bots/access";
+import { BOT_KIND_TITLE, botKindOf } from "@/lib/bots/bots-shared";
 
 /**
  * 业务选人默认不含机器人；IM 选人/建群传 botViewer 时额外包含该用户可见的机器人：
- * 本人创建的已启用 Webhook 机器人 + 对其可见的 AI Agent。
+ * 本人创建的已启用 Webhook 机器人 + 对其可见的 AI Agent（Orca Bot 不能在建群时选，不在其中）。
  */
-export async function getMemberOptions(opts: { includeInactive?: boolean; botViewer?: AiViewer } = {}): Promise<MemberOption[]> {
+export async function getMemberOptions(opts: { includeInactive?: boolean; botViewer?: BotViewer } = {}): Promise<MemberOption[]> {
   const where: Prisma.UserWhereInput = {
     ...(opts.includeInactive ? {} : { active: true }),
-    ...(opts.botViewer ? { OR: [{ isBot: false }, visibleBotUserWhere(opts.botViewer)] } : { isBot: false }),
+    ...(opts.botViewer ? { OR: [{ isBot: false }, await viewableBotUserWhere(db, opts.botViewer, { kinds: ["webhook", "ai"] })] } : { isBot: false }),
   };
   const users = await db.user.findMany({
     where,
@@ -27,6 +27,7 @@ export async function getMemberOptions(opts: { includeInactive?: boolean; botVie
       title: true,
       isBot: true,
       department: { select: { name: true } },
+      webhookConnector: { select: { id: true } },
       aiAgent: { select: { provider: { select: { kind: true } } } },
     },
     orderBy: { createdAt: "asc" },

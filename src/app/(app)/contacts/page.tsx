@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { contactsDeptScope } from "@/lib/contacts";
-import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { viewableBotUserWhere } from "@/lib/bots/access";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { getMemberOptions } from "@/lib/oa/server";
 import { getRemarkMap } from "@/lib/im/remarks";
@@ -46,7 +46,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
   const BOTS_KEY = "bots";
   const ORCA_KEY = "orca";
   const showBotsOnly = deptId === BOTS_KEY || deptId === ORCA_KEY;
-  const botWhere = visibleBotUserWhere(user);
+  const botWhere = await viewableBotUserWhere(db, user, { kinds: ["webhook", "ai"] });
   const [depts, counts, botCount, remarks, orcaBotsAll] = await Promise.all([
     db.department.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
     db.user.groupBy({ by: ["departmentId"], where: { active: true, isBot: false }, _count: { _all: true } }),

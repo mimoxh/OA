@@ -10,7 +10,7 @@ import { extractLinks, parseMessageContent } from "./content";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "./queries";
 import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
-import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
+import { assertBotUsable } from "@/lib/bots/access";
 import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
 import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, orcaBotsAudienceIds } from "@/lib/orca/ownership";
 import {
@@ -302,52 +302,6 @@ function directKeyOf(a: string, b: string) {
 }
 
 /**
- * 校验目标用户列表中的机器人（isBot: true）当前操作者都可以使用：
- * Webhook 机器人必须由本人创建；AI Agent 必须对本人可见（私有 Agent 仅创建者，共享 Agent 按 ai:use 与可见角色）。
- * 防止直接传他人 botUserId 发起单聊或拉入群聊（超级管理员同样受限）。
- */
-async function assertBotOwnership(
-  client: DbClient,
-  actorId: string,
-  targetUserIds: string[],
-  opts: { requireEnabled?: boolean; context?: "direct" | "group"; notFoundMessage?: string } = {},
-) {
-  if (!targetUserIds.length) return;
-  const bots = await client.user.findMany({
-    where: { id: { in: targetUserIds }, isBot: true },
-    select: {
-      id: true,
-      webhookConnector: { select: { enabled: true, createdById: true } },
-      aiAgent: { select: { enabled: true, createdById: true, visibility: true, visibleRoleIds: true, provider: { select: { enabled: true } } } },
-      orcaVirtualBot: { select: { botId: true } },
-    },
-  });
-  let viewer: AiViewer | null | undefined;
-  for (const bot of bots) {
-    if (bot.orcaVirtualBot) {
-      // Orca Bot：先按“目标用户是否存在”同款失败关闭，避免泄露虚拟用户存在性；确认可用后才适用群聊限制
-      if (!(await canUseOrcaVirtualUser(client, { id: actorId }, bot.id))) {
-        throw new Error(opts.notFoundMessage ?? "用户不存在或已停用");
-      }
-      if (opts.context === "group") throw new Error("Orca Bot 暂不支持加入群聊");
-      continue;
-    }
-    if (bot.aiAgent) {
-      if (viewer === undefined) viewer = await loadAiViewer(client, actorId);
-      if (!viewer || !isAgentVisibleTo(bot.aiAgent, viewer)) throw new Error("只能使用自己创建或对你开放的 AI Agent");
-      if (opts.requireEnabled !== false && (!bot.aiAgent.enabled || !bot.aiAgent.provider.enabled)) throw new Error("AI Agent 已停用");
-      continue;
-    }
-    if (!bot.webhookConnector || bot.webhookConnector.createdById !== actorId) {
-      throw new Error("只能使用自己创建的 Webhook 机器人");
-    }
-    if (opts.requireEnabled !== false && !bot.webhookConnector.enabled) {
-      throw new Error("Webhook 机器人已停用");
-    }
-  }
-}
-
-/**
  * 单聊中的 Webhook 机器人仅创建者本人可使用、AI Agent 仅可见者可使用：存量单聊（隔离前由他人发起 / 可见范围收窄后）不能再继续发送消息。
  * 机器人自身的回复不经过此处（入站回调走 sendBotMessage）。
  */
@@ -356,19 +310,14 @@ async function assertDirectBotUsable(client: DbClient, conversationId: string, s
     where: { conversationId, userId: { not: senderId }, user: { isBot: true } },
     select: { userId: true },
   });
-  await assertBotOwnership(client, senderId, botPeers.map((m) => m.userId), { requireEnabled: false });
-}
-
-/** 机器人对当前操作者可用（AI Studio 新建侧栏会话时校验）：规则同发起单聊 */
-export async function assertBotUsable(client: DbClient, actorId: string, botUserId: string) {
-  await assertBotOwnership(client, actorId, [botUserId]);
+  await assertBotUsable(client, senderId, botPeers.map((m) => m.userId), { requireEnabled: false });
 }
 
 export async function getOrCreateDirect(client: DbClient, a: string, b: string): Promise<Conversation> {
   if (a === b) throw new Error("不能和自己发起单聊");
   const directKey = directKeyOf(a, b);
   const existing = await client.conversation.findUnique({ where: { directKey } });
-  await assertBotOwnership(client, a, [b], { requireEnabled: !existing });
+  await assertBotUsable(client, a, [b], { requireEnabled: !existing });
   if (existing) return existing;
   const count = await client.user.count({ where: { id: { in: [a, b] }, active: true } });
   if (count !== 2) throw new Error("用户不存在或已停用");
@@ -425,7 +374,7 @@ export async function getOrCreateBotConversation(client: DbClient, userId: strin
 export async function createGroup(client: DbClient, ownerId: string, name: string | undefined, memberIds: string[]): Promise<Conversation> {
   const others = [...new Set(memberIds.filter((id) => id !== ownerId))];
   if (!others.length) throw new Error("群聊至少需要选择 1 位其他成员");
-  await assertBotOwnership(client, ownerId, others, { context: "group", notFoundMessage: "有成员不存在或已停用" });
+  await assertBotUsable(client, ownerId, others, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: [ownerId, ...others] }, active: true }, select: userLiteSelect });
   if (users.length !== others.length + 1) throw new Error("有成员不存在或已停用");
   const owner = users.find((u) => u.id === ownerId)!;
@@ -482,7 +431,7 @@ export async function addGroupMembers(client: DbClient, conversationId: string, 
   const ids = requested.filter((id) => !existing.has(id));
   if (!ids.length) throw new Error("所选成员已在群聊中");
   const humanIds = ids.filter((id) => !orcaUserIds.has(id));
-  await assertBotOwnership(client, actorId, humanIds, { context: "group", notFoundMessage: "有成员不存在或已停用" });
+  await assertBotUsable(client, actorId, humanIds, { context: "group", notFoundMessage: "有成员不存在或已停用" });
   const users = await client.user.findMany({ where: { id: { in: ids }, active: true }, select: userLiteSelect });
   if (users.length !== ids.length) throw new Error("有成员不存在或已停用");
   await client.conversationMember.createMany({ data: ids.map((userId) => ({ conversationId, userId })) });

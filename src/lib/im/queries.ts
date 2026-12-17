@@ -2,7 +2,7 @@ import type { Conversation, ConversationMember, Message, Prisma, User } from "@/
 import { db, type DbClient } from "@/lib/db";
 import { BIZ_META, isBizType } from "./biz-meta";
 import { BOTS, type BotKey } from "./bots";
-import { botKindOf, type BotKind } from "@/lib/ai/shared";
+import { botKindOf, type BotBadgeKind, type BotUserShape } from "@/lib/bots/bots-shared";
 import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessageKind, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
@@ -27,7 +27,13 @@ const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#c
 
 const liteUser = { id: true, name: true, avatarColor: true } as const;
 export const userLiteSelect = liteUser;
-const peerSelect = { ...liteUser, isBot: true, aiAgent: { select: { provider: { select: { kind: true } } } }, orcaVirtualBot: { select: { botId: true } } } as const;
+const peerSelect = {
+  ...liteUser,
+  isBot: true,
+  webhookConnector: { select: { id: true } },
+  aiAgent: { select: { provider: { select: { kind: true } } } },
+  orcaVirtualBot: { select: { botId: true } },
+} as const;
 export type MessageRow = Message & { sender?: Pick<User, "id" | "name" | "avatarColor"> | null };
 
 function groupColor(id: string) {
@@ -41,7 +47,7 @@ export function toConversationDTO(
   conv: Conversation,
   info: {
     memberCount: number;
-    peer?: (Pick<User, "id" | "name" | "avatarColor"> & { isBot?: boolean; aiAgent?: { provider: { kind: string } } | null; orcaVirtualBot?: { botId: string } | null }) | null;
+    peer?: (Pick<User, "id" | "name" | "avatarColor"> & BotUserShape) | null;
     peerLastReadSeq?: number | null;
     peerRemark?: string | null;
   },
@@ -54,10 +60,10 @@ export function toConversationDTO(
   let peerRemark: string | null = null;
   let peerLastReadSeq: number | null = null;
   let peerIsBot = false;
-  let peerBotKind: BotKind | null = null;
+  let peerBotKind: BotBadgeKind | null = null;
   if (conv.type === "DIRECT") {
     peerId = info.peer?.id ?? null;
-    peerIsBot = !!info.peer?.isBot;
+    peerIsBot = info.peer?.isBot ?? false;
     peerBotKind = info.peer ? botKindOf(info.peer) : null;
     peerLastReadSeq = info.peerLastReadSeq ?? 0;
     peerRemark = info.peer ? (info.peerRemark ?? null) : null;

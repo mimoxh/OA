@@ -3,9 +3,9 @@
  * 纯数据层，不依赖 next —— 页面与测试共用。返回 null 表示回落空态（不暴露 bot 存在性）。
  */
 import type { DbClient } from "@/lib/db";
-import { visibleBotUserWhere } from "@/lib/ai/visibility";
+import { viewableBotUserWhere } from "@/lib/bots/access";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { hasOrcaBotCapability, orcaVirtualUserWhere } from "@/lib/orca/ownership";
+import { hasOrcaBotCapability } from "@/lib/orca/ownership";
 import { ensureOrcaBotVirtualUser } from "@/lib/orca/virtual-user";
 import { getOrCreateDirect } from "@/lib/im/service";
 
@@ -18,10 +18,9 @@ export type MessagesRedirectInput = {
 
 /** 解析 /messages 的跳转目标会话 id；null = 空态。调用方负责 redirect/渲染。 */
 export async function resolveMessagesRedirect(client: DbClient & { $transaction: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T> }, user: { id: string; permissions: readonly string[]; roles: readonly { id: string }[] }, input: MessagesRedirectInput): Promise<{ conversationId: string; topic?: string; item?: string } | null> {
-  const pluginEnabled = await isOrcaPluginEnabled(client);
   // ?orcaBot=<botId>：插件开启 + 所有者/被授权 → 确保虚拟用户并直达单聊
   if (input.orcaBot) {
-    if (!pluginEnabled) return null;
+    if (!(await isOrcaPluginEnabled(client))) return null;
     if (!(await hasOrcaBotCapability(client, user, input.orcaBot, "view"))) return null;
     const bot = await client.orcaBot.findUnique({ where: { id: input.orcaBot }, select: { id: true, name: true, roleTag: true } });
     if (!bot) return null;
@@ -43,7 +42,7 @@ export async function resolveMessagesRedirect(client: DbClient & { $transaction:
       where: {
         id: input.to,
         active: true,
-        OR: [{ isBot: false }, visibleBotUserWhere(user), ...(pluginEnabled ? [orcaVirtualUserWhere(user.id)] : [])],
+        OR: [{ isBot: false }, await viewableBotUserWhere(client, user)],
       },
       select: { id: true },
     });

@@ -57,36 +57,8 @@ export const AI_LEGACY_SYSTEM_AGENT_ENABLE_HINT = "该助手原绑定的系统�
 export const HERMES_DEFAULT_MODEL = "hermes-agent";
 export const HERMES_DEFAULT_PORT = 8642;
 
-/** IM 中机器人类型：通讯录 / 会话头 / 选人列表的标识 */
-export type BotKind = "webhook" | "hermes" | "ai" | "orca";
-
-export const BOT_KIND_BADGE: Record<BotKind, string> = {
-  hermes: "Hermes",
-  ai: "内置 AI",
-  webhook: "Webhook",
-  orca: "Orca",
-};
-
-export const BOT_KIND_BADGE_COLOR = { hermes: "purple", ai: "blue", webhook: "gray", orca: "green" } as const satisfies Record<BotKind, string>;
-
-export const BOT_KIND_TITLE: Record<BotKind, string> = {
-  hermes: "Hermes Agent",
-  ai: "内置 AI 助手",
-  webhook: "Webhook 机器人",
-  orca: "Orca Bot",
-};
-
-export function botKindOf(user: {
-  isBot?: boolean | null;
-  aiAgent?: { provider: { kind: string } } | null;
-  webhookConnector?: unknown;
-  orcaVirtualBot?: unknown;
-}): BotKind | null {
-  if (!user.isBot) return null;
-  if (user.orcaVirtualBot) return "orca";
-  if (user.aiAgent) return user.aiAgent.provider.kind === "HERMES" ? "hermes" : "ai";
-  return "webhook";
-}
+/** 机器人类型与徽标的定义在 @/lib/bots/bots-shared；这里的 BotKind 是界面徽标口径（把 Hermes 与已删除单列） */
+export { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR, BOT_KIND_TITLE, botKindOf, type BotBadgeKind as BotKind } from "@/lib/bots/bots-shared";
 
 /**
  * 内置工具：按当前提问人的权限与数据范围执行。

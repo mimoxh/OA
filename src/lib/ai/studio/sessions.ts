@@ -4,7 +4,8 @@
  * 不依赖 next/*：Server Action 与单元测试共用。
  */
 import type { DbClient } from "@/lib/db";
-import { assertBotUsable, requireMember } from "@/lib/im/service";
+import { assertBotUsable } from "@/lib/bots/access";
+import { requireMember } from "@/lib/im/service";
 import { loadToolContext, type AiToolContext } from "../tools/context";
 import { canUseAi, loadAiViewer, visibleAiAgentWhere } from "../visibility";
 import { NO_AI_AGENT, NO_AI_PERMISSION } from "../assist";
@@ -80,7 +81,7 @@ export async function openStudioSession(
     select: { id: true, lastSeq: true },
   });
   if (latest && (!input.fresh || latest.lastSeq === 0)) return { conversationId: latest.id, agent, created: false };
-  await assertBotUsable(client, userId, agent.botUserId);
+  await assertBotUsable(client, userId, [agent.botUserId]);
   const conv = await client.conversation.create({
     data: { type: "DIRECT", studio: true, ownerId: userId, members: { create: [{ userId }, { userId: agent.botUserId }] } },
     select: { id: true },

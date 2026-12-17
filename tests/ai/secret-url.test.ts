@@ -133,11 +133,13 @@ describe("Hermes 会话键与其他纯函数", () => {
     assert.throws(() => validateHermesProfileName("hermes"), /别名/);
   });
 
-  it("机器人类型标识：Hermes / 内置 AI / Webhook", () => {
-    assert.equal(botKindOf({ isBot: false }), null);
-    assert.equal(botKindOf({ isBot: true, aiAgent: { provider: { kind: "HERMES" } } }), "hermes");
-    assert.equal(botKindOf({ isBot: true, aiAgent: { provider: { kind: "OPENAI_COMPATIBLE" } } }), "ai");
-    assert.equal(botKindOf({ isBot: true, aiAgent: null }), "webhook");
+  it("机器人类型标识：Hermes / 内置 AI / Webhook / 已删除", () => {
+    const none = { webhookConnector: null, aiAgent: null };
+    assert.equal(botKindOf({ isBot: false, ...none }), null);
+    assert.equal(botKindOf({ isBot: true, ...none, aiAgent: { provider: { kind: "HERMES" } } }), "hermes");
+    assert.equal(botKindOf({ isBot: true, ...none, aiAgent: { provider: { kind: "OPENAI_COMPATIBLE" } } }), "ai");
+    assert.equal(botKindOf({ isBot: true, ...none, webhookConnector: {} }), "webhook");
+    assert.equal(botKindOf({ isBot: true, ...none }), "deleted");
   });
 
   it("审计日志不记录个人服务 / 私有 Agent 的名称（管理员可查看审计日志）", () => {

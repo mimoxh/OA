@@ -65,7 +65,7 @@ describe("P0-3 影子账号与扩展", () => {
   it("类型徽标：由扩展与服务类型得出", async () => {
     const kinds = Object.fromEntries(await Promise.all(Object.values(world.bots).map(async (b) => [b.key, botKindOf(await load(b.userId))])));
     assert.deepEqual(kinds, { webhook: "webhook", aiPrivate: "ai", hermesPrivate: "hermes", aiShared: "ai", aiRoles: "ai", orca: "orca" });
-    assert.equal(botKindOf({ isBot: false, aiAgent: null }), null);
+    assert.equal(botKindOf({ isBot: false, webhookConnector: null, aiAgent: null }), null);
   });
 });
 
@@ -79,9 +79,8 @@ describe("P0-3 删除机器人", () => {
     await deleteAgent(db, await actorOf(world.cast.owner), bot.extensionId);
     const user = await load(bot.userId);
     assert.deepEqual([user.active, user.isBot, user.name, extensionsOf(user)], [false, true, bot.name, []]);
-    // 现状缺陷（P1-2 修复）：已删除的 AI 助手被判成 Webhook 机器人
-    assert.equal(botKindOf(user), "webhook");
-    assert.deepEqual(await peerOf(conversationId), { name: bot.name, peerIsBot: true, peerBotKind: "webhook" });
+    assert.equal(botKindOf(user), "deleted");
+    assert.deepEqual(await peerOf(conversationId), { name: bot.name, peerIsBot: true, peerBotKind: "deleted" });
   });
 
   it("Webhook 机器人：同样保留影子账号", async () => {
@@ -90,14 +89,14 @@ describe("P0-3 删除机器人", () => {
     await deleteWebhookBot(db, world.cast.owner.id, bot.extensionId);
     const user = await load(bot.userId);
     assert.deepEqual([user.active, user.isBot, user.name, extensionsOf(user)], [false, true, bot.name, []]);
-    assert.deepEqual(await peerOf(conversationId), { name: bot.name, peerIsBot: true, peerBotKind: "webhook" });
+    assert.deepEqual(await peerOf(conversationId), { name: bot.name, peerIsBot: true, peerBotKind: "deleted" });
   });
 
   it("Orca Bot：映射随 Bot 级联删除，影子账号保留，Bot id 仍能从邮箱识别", async () => {
     const bot = world.bots.orca;
     await db.orcaBot.delete({ where: { id: bot.extensionId } });
     const user = await load(bot.userId);
-    assert.deepEqual([user.isBot, extensionsOf(user)], [true, []]);
+    assert.deepEqual([user.isBot, extensionsOf(user), botKindOf(user)], [true, [], "deleted"]);
     assert.equal(user.email, `orca-bot-${bot.extensionId}@orca.bot.invalid`);
   });
 });

@@ -238,25 +238,30 @@ describe("P0-1 Orca 插件关闭", () => {
     });
   }
 
-  it("现状（D9 缺陷，P1-2 修复）：联系人备注仍接受 Orca 目标", async () => {
+  it("联系人备注不接受 Orca 目标（D9）；插件关闭前写的旧备注仍能清除", async () => {
     const { cast, bots } = world;
+    assert.equal(errorOf(await remark(cast.owner, bots.orca.userId, "关闭前的备注")), null);
     await withOrcaDisabled(async () => {
-      assert.equal(errorOf(await remark(cast.owner, bots.orca.userId, "插件关闭时的备注")), null);
-      assert.equal(await getRemark(db, cast.owner.id, bots.orca.userId), "插件关闭时的备注");
-      await remark(cast.owner, bots.orca.userId, "");
+      assert.equal(errorOf(await remark(cast.owner, bots.orca.userId, "关闭后的备注")), "联系人不存在或你无权查看");
+      assert.equal(await getRemark(db, cast.owner.id, bots.orca.userId), "关闭前的备注");
+      assert.equal(errorOf(await remark(cast.owner, bots.orca.userId, "")), null);
+      assert.equal(await getRemark(db, cast.owner.id, bots.orca.userId), null);
     });
   });
 
-  it("现状（P1 收拢到零查询）：备注、?to= 非 Orca 目标、发单聊仍会访问 Orca 表", async () => {
+  it("五个读取面与发单聊不访问任何 Orca 表", async () => {
     const { cast, bots } = world;
     const owner = await actorOf(cast.owner);
     await withOrcaDisabled(async () => {
       assert.deepEqual(await orcaTablesTouchedBy(() => contactsBots(cast.owner)), []);
       assert.deepEqual(await orcaTablesTouchedBy(() => getMemberOptions({ botViewer: owner })), []);
-      assert.deepEqual(await orcaTablesTouchedBy(() => redirectTo(cast.owner, bots.orca.userId)), []);
-      assert.notDeepEqual(await orcaTablesTouchedBy(() => redirectTo(cast.owner, bots.webhook.userId)), []);
-      assert.notDeepEqual(await orcaTablesTouchedBy(() => remark(cast.owner, bots.webhook.userId, "x")), []);
-      assert.notDeepEqual(await orcaTablesTouchedBy(() => runActionAs(cast.owner, () => openDirect(bots.aiShared.userId))), []);
+      for (const { userId } of Object.values(bots)) {
+        assert.deepEqual(await orcaTablesTouchedBy(() => redirectTo(cast.owner, userId)), []);
+        assert.deepEqual(await orcaTablesTouchedBy(() => remark(cast.owner, userId, "x")), []);
+        assert.deepEqual(await orcaTablesTouchedBy(() => runActionAs(cast.owner, () => openDirect(userId))), []);
+      }
+      // 全局搜索里唯一访问的 Orca 表来自聊天记录搜索（排除原生群组的消息），与找机器人无关
+      assert.deepEqual(await orcaTablesTouchedBy(() => searchHits(cast.owner, "矩阵")), ["OrcaNativeGroup"]);
     });
   });
 });
