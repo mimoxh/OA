@@ -57,11 +57,3 @@ export function dueBucket(due: Date | null, now = new Date()): DueBucket {
   if (!isBefore(endOfWeek(now, { weekStartsOn: 1 }), d)) return "week";
   return "later";
 }
-
-/** 看板插入位置：取前后两张卡片 sortOrder 的中值 */
-export function between(prev: number | undefined, next: number | undefined) {
-  if (prev === undefined && next === undefined) return 1000;
-  if (prev === undefined) return (next as number) - 1000;
-  if (next === undefined) return prev + 1000;
-  return (prev + next) / 2;
-}

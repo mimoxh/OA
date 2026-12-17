@@ -109,7 +109,6 @@ export function TaskFilterBar({
   members,
   types,
   milestones,
-  showStatus,
   summary,
   actions,
 }: {
@@ -118,8 +117,6 @@ export function TaskFilterBar({
   members: UserOption[];
   types: TaskTypeOption[];
   milestones: { id: string; name: string }[];
-  /** 看板按状态分列，仍允许筛选状态以隐藏某些列中的卡片 */
-  showStatus: boolean;
   summary?: ReactNode;
   actions?: ReactNode;
 }) {
@@ -174,14 +171,12 @@ export function TaskFilterBar({
         onChange={set("milestones")}
         options={[...milestones.map((m) => ({ value: m.id, label: <>◆ {m.name}</> })), { value: "none", label: <span className="text-ink-2">未关联</span> }]}
       />
-      {showStatus && (
-        <FilterChip
-          label="状态"
-          value={value.statuses}
-          onChange={set("statuses")}
-          options={TASK_STATUS_ORDER.map((s) => ({ value: s, label: <StatusBadge map={TASK_STATUS} value={s} /> }))}
-        />
-      )}
+      <FilterChip
+        label="状态"
+        value={value.statuses}
+        onChange={set("statuses")}
+        options={TASK_STATUS_ORDER.map((s) => ({ value: s, label: <StatusBadge map={TASK_STATUS} value={s} /> }))}
+      />
       <FilterChip label="截止时间" value={value.due} onChange={set("due")} options={DUE_OPTIONS} />
       {isTaskFilterActive(value) && (
         <button

@@ -24,7 +24,7 @@ import type { BoardTask } from "@/components/pms/task-board";
 import { ProjectTasks } from "@/components/pms/project-tasks";
 import { ProjectPinButton } from "@/components/pms/project-pin-button";
 import { upgradeProject } from "@/lib/pms/space";
-import { Timeline } from "@/components/pms/timeline";
+import { TaskTypesDialog } from "@/components/pms/task-types-dialog";
 import { Milestones } from "@/components/pms/milestones";
 import { Members } from "@/components/pms/members";
 import { ProjectOverview } from "@/components/pms/project-overview";
@@ -37,18 +37,14 @@ import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { bizDirectKey } from "@/lib/im/biz";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
+// 任务页签：桌面用锁定本项目的任务多维表格（自带表格 / 状态看板 / 甘特视图），手机用按状态分组的列表；不认识的 view 也落到这里
 const BASE_VIEWS = [
-  { key: "board", label: "看板" },
-  { key: "list", label: "列表" },
-  { key: "timeline", label: "时间线" },
+  { key: "base", label: "任务" },
   { key: "milestones", label: "里程碑" },
   { key: "members", label: "成员" },
   { key: "overview", label: "统计" },
-  // 决策 #6：锁定本项目作用域的任务多维表格（自定义扩展列、云文档智能链接、多版本交付物）
-  { key: "base", label: "多维表格" },
 ] as const;
 type View = (typeof BASE_VIEWS)[number]["key"] | "orca";
-const TASK_VIEWS: View[] = ["board", "list", "timeline"];
 
 export default async function ProjectPage({ params, searchParams }: PageProps<"/pms/projects/[id]">) {
   // 页面与布局并行渲染，下方 upgradeProject 会写库，所以权限必须在页面里先校验
@@ -68,7 +64,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const views: { key: View; label: string }[] = showOrcaTab
     ? [...BASE_VIEWS, { key: "orca", label: "代码与 Orca" }]
     : [...BASE_VIEWS];
-  const view: View = views.some((v) => v.key === sp.view) ? (sp.view as View) : "board";
+  const view: View = views.some((v) => v.key === sp.view) ? (sp.view as View) : "base";
   const orcaWritableSpaces = view === "orca" && showOrcaTab ? await listWritableSpacesForUser(db, user) : [];
 
   const project = await db.project.findUnique({
@@ -120,6 +116,8 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     t.assigneeId = intro?.id ?? null;
     t.assignee = intro ? { name: intro.name, avatarColor: intro.avatarColor } : null;
   }
+  const typeUsage: Record<string, number> = {};
+  for (const t of tasks) if (t.typeId) typeUsage[t.typeId] = (typeUsage[t.typeId] ?? 0) + 1;
   const commentMap = new Map(commentCounts.map((c) => [c.targetId, c._count._all]));
   const top = tasks.filter((t) => !t.parentId);
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
@@ -293,27 +291,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         )}
 
         <div className="mt-6 mb-5 flex items-center gap-1 overflow-x-auto border-b border-line [scrollbar-width:none] max-md:mt-4 max-md:mb-3">
-          {/* 手机上看板 / 列表 / 时间线合并为一个「任务」标签（按状态分组的列表） */}
-          <Link
-            href={hrefWith(path, {}, { view: null })}
-            scroll={false}
-            replace
-            className={cn(
-              "relative -mb-px flex h-9 shrink-0 items-center whitespace-nowrap px-2 text-sm transition-colors md:hidden",
-              TASK_VIEWS.includes(view) ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink" : "text-ink-2",
-            )}
-          >
-            任务
-          </Link>
           {views.map((v) => (
             <Link
               key={v.key}
-              href={hrefWith(path, {}, { view: v.key === "board" ? null : v.key })}
+              href={hrefWith(path, {}, { view: v.key === "base" ? null : v.key })}
               scroll={false}
               className={cn(
                 "relative -mb-px flex h-9 shrink-0 items-center whitespace-nowrap px-2 text-sm transition-colors",
                 view === v.key ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink" : "text-ink-2 hover:text-ink",
-                TASK_VIEWS.includes(v.key) && "max-md:hidden",
               )}
             >
               {v.label}
@@ -324,65 +309,31 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           {!canEdit && <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-ink-3 max-md:hidden">只读：你不是该项目成员</span>}
         </div>
 
-        {(view === "board" || view === "list") && (
-          <ProjectTasks
-            view={view}
-            projectId={id}
-            projectCode={project.code}
-            tasks={boardTasks}
-            members={memberUsers}
-            types={project.taskTypes}
-            milestones={milestoneOptions}
-            canEdit={canEdit}
-            canManage={canManage}
-            meId={user.id}
-          />
-        )}
-        {view === "timeline" && (
-          <div className="md:hidden">
-            <ProjectTasks
-              view="mobile"
-              projectId={id}
-              projectCode={project.code}
-              tasks={boardTasks}
-              members={memberUsers}
-              types={project.taskTypes}
-              milestones={milestoneOptions}
-              canEdit={canEdit}
-              canManage={canManage}
-              meId={user.id}
-            />
-          </div>
-        )}
-        {view === "timeline" && (
-          <div className="max-md:hidden">
-          <Timeline
-            projectId={id}
-            projectCode={project.code}
-            tasks={top.map((t) => ({
-              id: t.id,
-              no: t.no,
-              title: t.title,
-              status: t.status,
-              priority: t.priority,
-              assigneeId: t.assigneeId,
-              typeId: t.typeId,
-              milestoneId: t.milestoneId,
-              subtaskTotal: childrenOf(t.id).length,
-              startDate: t.startDate,
-              dueDate: t.dueDate,
-              assignee: t.assignee,
-            }))}
-            milestones={project.milestones.map((m) => ({ id: m.id, name: m.name, dueDate: m.dueDate, status: m.status }))}
-            members={memberUsers}
-            types={project.taskTypes}
-            canEdit={canEdit}
-            canAssign={canManage}
-            meId={user.id}
-            projectStart={project.startDate}
-            projectEnd={project.endDate}
-          />
-          </div>
+        {view === "base" && (
+          <>
+            <div className="md:hidden">
+              <ProjectTasks
+                projectId={id}
+                projectCode={project.code}
+                tasks={boardTasks}
+                members={memberUsers}
+                types={project.taskTypes}
+                typeUsage={typeUsage}
+                milestones={milestoneOptions}
+                canEdit={canEdit}
+                canManage={canManage}
+                meId={user.id}
+              />
+            </div>
+            <div className="max-md:hidden">
+              {canManage && (
+                <div className="mb-2 flex justify-end">
+                  <TaskTypesDialog projectId={id} types={project.taskTypes} usage={typeUsage} />
+                </div>
+              )}
+              <ProjectTaskTable projectId={id} />
+            </div>
+          </>
         )}
         {view === "milestones" && (
           <Milestones
@@ -421,7 +372,6 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           />
         )}
         {view === "overview" && <ProjectOverview tasks={tasks} logs={logs} people={users} taskHref={taskHref} />}
-        {view === "base" && <ProjectTaskTable projectId={id} />}
         {view === "orca" && showOrcaTab && orcaSummary && (
           <ProjectOrcaTab
             projectId={id}

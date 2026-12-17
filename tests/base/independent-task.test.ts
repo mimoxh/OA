@@ -100,14 +100,14 @@ describe("独立任务的存储与链接", () => {
 });
 
 describe("独立任务的参与人可以正常编辑与协作", () => {
-  it("创建人 / 协作人可以修改、移动、评论、登记与删除工时；改动可还原", async () => {
+  it("创建人 / 协作人可以修改、评论、登记与删除工时；改动可还原", async () => {
     const alice = await actor("alice");
     const bob = await actor("bob");
     const before = await task(ids.solo);
 
     const { after: updated } = await pms.updateTask(db, bob, ids.solo, { status: "IN_PROGRESS" });
     assert.equal(updated.status, "IN_PROGRESS", "协作人可以改状态");
-    await pms.moveTask(db, alice, ids.solo, "REVIEW", 10);
+    await pms.updateTask(db, alice, ids.solo, { status: "REVIEW" });
     assert.equal((await task(ids.solo)).status, "REVIEW");
 
     await pms.addTaskComment(db, bob, ids.solo, "协作人评论");

@@ -135,7 +135,6 @@ async function checkCollaborators(
   return { ids: unique, orcaBots };
 }
 
-
 /** 显式提交的任务负责人 / 协作人必须是操作者可见主体：真人，或本人有权使用的 Orca 虚拟执行者。其余一律同形 403。 */
 export async function assertNoInvisibleTaskPeople(client: DbClient, actor: ServiceActor, ids: readonly (string | null | undefined)[], entityId: string): Promise<void> {
   const submitted = [...new Set(ids.filter((x): x is string => typeof x === "string" && !!x))];
@@ -211,7 +210,6 @@ export async function checkTaskRefs(
     if (taskId && (await client.task.count({ where: { parentId: taskId } })) > 0) throw new Error("该任务已有子任务，不能再设为子任务");
   }
 }
-
 
 async function latestTaskAssigneeAuditId(client: DbClient, taskId: string): Promise<string | null> {
   const row = await client.auditLog.findFirst({
@@ -508,40 +506,6 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     }
   }
   return { before, after };
-}
-
-export async function moveTask(client: DbClient, user: ServiceActor, taskId: string, status: (typeof TASK_STATUSES)[number], sortOrder: number): Promise<void> {
-  const s = parseInput(z.enum(TASK_STATUSES), status);
-  const order = parseInput(z.number().finite(), sortOrder);
-  const t = await client.task.findUnique({ where: { id: taskId }, include: { project: true } });
-  if (!t) throw new Error("任务不存在");
-  await assertEditTask(client, user, t);
-  await client.task.update({
-    where: { id: taskId },
-    data: {
-      status: s,
-      sortOrder: order,
-      ...(s !== t.status ? { completedAt: s === "DONE" ? new Date() : null } : {}),
-    },
-  });
-  if (s !== t.status) {
-    await audit(client, {
-      entityType: "task",
-      entityId: taskId,
-      action: "updated",
-      detail: `将状态从「${TASK_STATUS[t.status].label}」改为「${TASK_STATUS[s].label}」`,
-      userId: user.id,
-    });
-    if (s === "DONE" && t.reporterId !== user.id) {
-      await notify(client, {
-        userIds: [t.reporterId],
-        actorId: user.id,
-        type: "task",
-        title: `${user.name} 完成了任务「${t.title}」`,
-        link: getTaskHref(t),
-      });
-    }
-  }
 }
 
 export async function deleteTask(client: DbClient, user: ServiceActor, taskId: string): Promise<{ projectId: string | null; parentId: string | null }> {

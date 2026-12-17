@@ -17,8 +17,6 @@ import { importsMatching, read, sourceFiles } from "./support";
 
 type ProjectPage = (typeof import("@/app/(app)/pms/projects/[id]/page"))["default"];
 
-const TODO = { todo: "#01 项目页任务视图只用多维表格" };
-
 let viewer: CurrentUser;
 let projectPage: ProjectPage;
 let projectId = "";
@@ -80,15 +78,15 @@ before(async () => {
 });
 
 describe("#01 项目页任务视图只用多维表格", () => {
-  it("默认打开项目页：桌面是锁定本项目的任务多维表格，手机是按状态分组的任务列表", TODO, async () => {
+  it("默认打开项目页：桌面是锁定本项目的任务多维表格，手机是按状态分组的任务列表", async () => {
     assert.ok(showsTaskViews(await renderProject()));
   });
 
-  it("旧的 ?view=board / list / timeline 和 ?view=base 地址都显示同一个任务视图", TODO, async () => {
+  it("旧的 ?view=board / list / timeline 和 ?view=base 地址都显示同一个任务视图", async () => {
     for (const view of ["board", "list", "timeline", "base"]) assert.ok(showsTaskViews(await renderProject({ view })), view);
   });
 
-  it("页签只剩任务、里程碑、成员、统计，没有看板、列表、时间线、多维表格的单独页签", TODO, async () => {
+  it("页签只剩任务、里程碑、成员、统计，没有看板、列表、时间线、多维表格的单独页签", async () => {
     const html = await renderProject();
     for (const view of ["board", "list", "timeline", "base"]) assert.ok(!html.includes(`view=${view}`), view);
     for (const view of ["milestones", "members", "overview"]) assert.ok(html.includes(`view=${view}`), view);
@@ -98,7 +96,7 @@ describe("#01 项目页任务视图只用多维表格", () => {
     assert.ok((await renderProject()).includes("任务类型"));
   });
 
-  it("自研的看板、列表、时间线组件已删除，也没有文件再导入时间线", TODO, () => {
+  it("自研的看板、列表、时间线组件已删除，也没有文件再导入时间线", () => {
     assert.deepEqual(
       sourceFiles("src").filter((f) => /export\s+function\s+(TaskBoard|TaskList|Timeline)\b/.test(read(f))),
       [],

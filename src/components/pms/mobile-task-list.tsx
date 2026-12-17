@@ -19,7 +19,7 @@ const DOT: Record<keyof typeof TASK_STATUS, string> = {
   DONE: "bg-[#448361]",
 };
 
-/** 手机端项目任务：看板 / 列表 / 时间线统一换成按状态分组的列表，点任务进入全屏详情 */
+/** 手机端项目任务：按状态分组的列表，点任务进入全屏详情 */
 export function MobileTaskList({
   projectId,
   projectCode,
@@ -30,7 +30,6 @@ export function MobileTaskList({
   canEdit = false,
   canAssign = true,
   meId,
-  className,
 }: {
   projectId: string;
   projectCode: string;
@@ -42,7 +41,6 @@ export function MobileTaskList({
   /** 负责人指派权（项目任务仅项目管理者） */
   canAssign?: boolean;
   meId?: string;
-  className?: string;
 }) {
   const open = useOpenTask();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["DONE"]));
@@ -82,7 +80,7 @@ export function MobileTaskList({
   });
 
   return (
-    <div className={cn("space-y-3", className)} data-mobile-task-list>
+    <div className="space-y-3" data-mobile-task-list>
       {top.length === 0 && <div className="rounded-lg border border-dashed border-line-strong py-10 text-center text-sm text-ink-3">没有任务</div>}
       {STATUS_ORDER.map((s) => {
         const list = top.filter((t) => t.status === s);

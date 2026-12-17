@@ -17,6 +17,7 @@ import { BaseError, resolveRowSource, type BaseContext, type RowSource } from ".
 import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/entity";
 import { removeView, saveView, type SaveViewInput } from "./views";
 import { withPmsDenialAudit } from "@/lib/pms/service";
+import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 
 export interface ResolvedTable {
@@ -279,6 +280,10 @@ export async function updateRow(ctx: BaseContext, appKey: string, tableKey: stri
   const row = tableRef === "pms.task"
     ? (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
     : await withPmsDenialAudit(ctx.user, write);
+  // 与任务抽屉改状态（pms/actions.ts 的 updateTask）一致：改为待办时按仓库策略 ON_TODO 自动触发，触发失败不影响本次修改
+  if (tableRef === "pms.task" && patch.properties?.sys_status === "TODO") {
+    await maybeAutoTriggerOrcaForTask(ctx.client as never, ctx.user as never, rowId).catch(() => {});
+  }
   const after = await audienceOf(ctx, tableRef, source, [rowId]);
   await publishRows(tableRef, [...new Set([...before, ...after])], [rowId]);
   return row;

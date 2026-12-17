@@ -48,9 +48,10 @@ import { DeliverablePanel } from "@/components/base/deliverable-panel";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { TaskSourceView } from "@/components/im/task-source-chip";
 import { formatDate, formatDateTime, formatNumber, formatRelative, toDateInput } from "@/lib/format";
-import { asTagColor, commentPlaceholder, isOverdue } from "@/lib/pms/utils";
+import { asTagColor, commentPlaceholder, isOverdue, TASK_STATUS_ORDER } from "@/lib/pms/utils";
+import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
-import { Badge } from "@/components/ui/badge";
+import { Badge, StatusBadge } from "@/components/ui/badge";
 import type { UserOption } from "@/lib/members";
 import type { MemberOption } from "@/lib/oa/types";
 import { cn } from "@/lib/utils";
@@ -66,7 +67,6 @@ import {
   type TaskInput,
 } from "@/app/(app)/pms/actions";
 import { touchTaskAction } from "@/app/(app)/messages/task-actions";
-import { priorityOptions, statusOptions } from "@/components/pms/task-list";
 import { useTaskMenuController, type TaskMenuTarget } from "@/components/pms/task-actions";
 import { TaskProjectSelect } from "@/components/pms/task-project-picker";
 import { navigateBack } from "@/components/mobile/nav-stack";
@@ -78,6 +78,12 @@ import { useLiveOrcaDispatchOptions } from "@/components/orca/task-orca-assign-b
 import type { DrawerTask, TaskDetailData } from "./task-detail-types";
 
 export type { DrawerTask, TaskDetailData } from "./task-detail-types";
+
+const statusOptions = TASK_STATUS_ORDER.map((s) => ({ value: s, label: <StatusBadge map={TASK_STATUS} value={s} /> }));
+const priorityOptions = (Object.keys(TASK_PRIORITY) as (keyof typeof TASK_PRIORITY)[]).map((p) => ({
+  value: p,
+  label: <StatusBadge map={TASK_PRIORITY} value={p} />,
+}));
 
 /** 交付物系统列（任务表模板的 sys_deliverable） */
 const DELIVERABLE_FIELD = "sys_deliverable";

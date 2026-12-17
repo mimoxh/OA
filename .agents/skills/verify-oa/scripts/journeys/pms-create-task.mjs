@@ -1,5 +1,5 @@
 // Journey: PMS — pm@demo.com creates a task in project 协作平台 2.0 开发 and assigns it to dev@demo.com.
-// Proves: project list → project board → 新建任务 dialog (title, priority, assignee) → Task row with the chosen
+// Proves: project list → project page (任务 table) → 新建任务 dialog (title, priority, assignee) → Task row with the chosen
 // fields, assignee notified, and the assignee seeing it under 我的任务.
 import { setTimeout as sleep } from "node:timers/promises";
 

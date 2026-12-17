@@ -4,13 +4,13 @@ Projects (`Project`, `PRJ…`) with members, milestones, task types and a docume
 
 ## Sub-features
 
-- Create a project task from the project board's **新建任务** dialog: title, priority, assignee. **Driven** (`pms-create-task`).
+- Create a project task from the project page's **新建任务** dialog: title, priority, assignee. **Driven** (`pms-create-task`).
 - Assignee notification and the assignee's 我的任务 view: **driven**.
 - These sub-features are **not yet driven**:
-  - inline **添加任务** at the bottom of a board column;
+  - the project task table (the 任务 tab on desktop: a Base table locked to the project, views 全部任务 / 状态看板 / 甘特 …) and the phone layout's status-grouped list (`[data-mobile-task-list]`);
   - task detail drawer and page (`/pms/tasks/<id>`): status change, comments, attachments, rich description (`[data-testid=project-task-description-editor]`);
-  - drag between board columns;
-  - views 列表 / 时间线 / 里程碑 / 成员 / 统计 / 多维表格 (`?view=list|timeline|milestones|members|overview|base`);
+  - drag between columns of the 状态看板 view;
+  - tabs 里程碑 / 成员 / 统计 (`?view=milestones|members|overview`; any other value, including the old `board|list|timeline|base`, opens 任务);
   - create, edit and close projects (新建项目, 编辑);
   - project group chat (创建项目群);
   - share to chat (分享到会话);
@@ -21,12 +21,11 @@ Projects (`Project`, `PRJ…`) with members, milestones, task types and a docume
 
 ## How to get to it (user POV)
 
-1. The rail's 工作台 tile, or the PMS module → **全部项目** (`/pms`, project cards) → click a project name → the board (`/pms/projects/<id>`).
+1. The rail's 工作台 tile, or the PMS module → **全部项目** (`/pms`, project cards) → click a project name → the 任务 tab (`/pms/projects/<id>`).
 2. Top bar **新建任务** → the dialog → **创建任务**.
 3. The assignee opens **我的任务** (`/pms/my-tasks`). The 我的任务 widget on `/work` is a different entry: its link goes to the task center `/pms/tasks`.
 - **Other entry points (not yet driven):**
   - the `aria=新建任务` button (shown only in the mobile top bar);
-  - **添加任务** in a column;
   - **新建任务** in `/pms/tasks` and `/pms/my-tasks` (it creates an independent task unless you pick a project);
   - the IM composer's 新建任务 (`[data-composer-new-task]`).
 
@@ -49,9 +48,10 @@ Steps in `scripts/journeys/pms-create-task.mjs`:
 Other handles:
 
 - Project cards: link text is the project name; each card's menu is `aria=项目「<name>」更多操作`.
-- Task cards: `aria=任务「<title>」更多操作`.
+- Task table on the project page: `[data-project-task-table=<projectId>]`.
+- Phone task rows: `aria=任务「<title>」更多操作`.
 - Assignee select: `[data-task-assignee-select]`.
-- Board search: placeholder `搜索任务标题`.
+- Phone task search: placeholder `搜索任务标题`.
 
 ## Gotchas
 

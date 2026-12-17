@@ -2,31 +2,31 @@
 
 import { useState } from "react";
 import type { UserOption } from "@/lib/members";
-import { TaskBoard, type BoardTask, type TaskTypeOption } from "./task-board";
-import { TaskList } from "./task-list";
+import type { BoardTask, TaskTypeOption } from "./task-board";
 import { MobileTaskList } from "./mobile-task-list";
 import { EMPTY_TASK_FILTER, isTaskFilterActive, matchTask, TaskFilterBar } from "./task-filter";
 import { TaskTypesDialog } from "./task-types-dialog";
 
-/** 项目的看板 / 列表视图与共用的筛选栏（切换视图时筛选条件保留）；手机上统一为按状态分组的任务列表 */
+/** 手机端的项目任务：筛选栏 + 按状态分组的任务列表（桌面端用任务多维表格 ProjectTaskTable） */
 export function ProjectTasks({
-  view,
   projectId,
   projectCode,
   tasks,
   members,
   types,
+  typeUsage,
   milestones,
   canEdit,
   canManage,
   meId,
 }: {
-  view: "board" | "list" | "mobile";
   projectId: string;
   projectCode: string;
   tasks: BoardTask[];
   members: UserOption[];
   types: TaskTypeOption[];
+  /** 各任务类型的任务数（类型 id → 数量） */
+  typeUsage: Record<string, number>;
   milestones: { id: string; name: string }[];
   canEdit: boolean;
   canManage: boolean;
@@ -35,8 +35,6 @@ export function ProjectTasks({
   const [filter, setFilter] = useState(EMPTY_TASK_FILTER);
   const active = isTaskFilterActive(filter);
   const matched = active ? tasks.filter((t) => matchTask(t, filter, meId)) : tasks;
-  const usage: Record<string, number> = {};
-  for (const t of tasks) if (t.typeId) usage[t.typeId] = (usage[t.typeId] ?? 0) + 1;
   return (
     <>
       <TaskFilterBar
@@ -45,40 +43,9 @@ export function ProjectTasks({
         members={members}
         types={types}
         milestones={milestones}
-        showStatus
         summary={active ? `筛选出 ${matched.length} / ${tasks.length} 个任务` : `共 ${tasks.length} 个任务`}
-        actions={canManage ? <TaskTypesDialog projectId={projectId} types={types} usage={usage} /> : undefined}
+        actions={canManage ? <TaskTypesDialog projectId={projectId} types={types} usage={typeUsage} /> : undefined}
       />
-      {view !== "mobile" && (
-        <div className="max-md:hidden">
-          {view === "board" ? (
-            <TaskBoard
-              projectId={projectId}
-              projectCode={projectCode}
-              tasks={matched}
-              members={members}
-              types={types}
-              milestones={milestones}
-              canEdit={canEdit}
-              canAssign={canManage}
-              meId={meId}
-            />
-          ) : (
-            <TaskList
-              projectId={projectId}
-              projectCode={projectCode}
-              tasks={tasks}
-              visible={active ? new Set(matched.map((t) => t.id)) : null}
-              members={members}
-              types={types}
-              milestones={milestones}
-              canEdit={canEdit}
-              canAssign={canManage}
-              meId={meId}
-            />
-          )}
-        </div>
-      )}
       <MobileTaskList
         projectId={projectId}
         projectCode={projectCode}
@@ -89,7 +56,6 @@ export function ProjectTasks({
         canEdit={canEdit}
         canAssign={canManage}
         meId={meId}
-        className="md:hidden"
       />
     </>
   );

@@ -249,17 +249,6 @@ export async function updateTask(id: string, input: TaskInput) {
   });
 }
 
-export async function moveTask(id: string, status: pmsService.TaskStatus, sortOrder: number) {
-  return runAction("pms:view", async (user) => {
-    await db.$transaction((tx) => pmsService.moveTask(tx, user, id, status, sortOrder));
-    if (status === "TODO") {
-      await maybeAutoTriggerOrcaForTask(db, user, id).catch(() => {});
-    }
-    await queueTaskChanged(db, [id]);
-    revalidatePms();
-  });
-}
-
 export async function deleteTask(id: string) {
   return runAction("pms:view", async (user) => {
     const flush = await captureTaskChanged(db, [id]);

@@ -3,7 +3,7 @@
 /**
  * 统一任务中心：基于 Base 引擎的任务多维表格（mode=server，对接 /api/base/pms/task）。
  * - TaskCenter：/pms/tasks 与 /pms/my-tasks，7 个预置视图（我的任务 / 我创建的 / 我协作的 / 独立任务 / 全部任务 / 状态看板 / 甘特）；
- * - ProjectTaskTable：项目详情页「多维表格」页签，锁定 projectId 作用域；
+ * - ProjectTaskTable：项目详情页「任务」页签的桌面视图，锁定 projectId 作用域；
  * 行内可直接改状态、优先级、负责人、协作人、所属项目（下拉搜索 / 清空即独立任务）、截止日期与交付物；
  * 点行的「打开」或双击标题打开统一任务抽屉（?task=<id>）；实时事件到达时单行回读。
  */
@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { Plus } from "lucide-react";
 import { BaseWorkspace, type WorkspaceApi } from "@/components/base/base-workspace";
 import { createBaseTableClient } from "@/components/base/lib/table-client";
+import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
@@ -118,22 +119,28 @@ export function TaskCenter({ initialViewId }: { initialViewId?: string | null })
   );
 }
 
-/** 项目详情页「多维表格」页签：任务表锁定当前项目作用域（新建的行默认属于该项目） */
+/**
+ * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域（新建的行默认属于该项目）。
+ * 手机上这里被隐藏、显示的是 ProjectTasks，所以识别出手机布局后不挂载表格，免得白白查询任务表。
+ */
 export function ProjectTaskTable({ projectId }: { projectId: string }) {
   const client = useMemo(() => createBaseTableClient("pms", "task", { projectId }), [projectId]);
   const host = useTaskTableHost();
+  const mobile = useIsMobileLayout();
   return (
     <div data-project-task-table={projectId}>
-      <BaseWorkspace
-        client={client}
-        initialViewId="preset_all"
-        rowHref={(row) => taskPermalink(row.id)}
-        openRowOnTitleDoubleClick
-        toolbarExtra={extensionColumnButton}
-        loadingText="正在加载项目任务表…"
-        missingText="任务表不可用或你没有访问权限"
-        {...host}
-      />
+      {!mobile && (
+        <BaseWorkspace
+          client={client}
+          initialViewId="preset_all"
+          rowHref={(row) => taskPermalink(row.id)}
+          openRowOnTitleDoubleClick
+          toolbarExtra={extensionColumnButton}
+          loadingText="正在加载项目任务表…"
+          missingText="任务表不可用或你没有访问权限"
+          {...host}
+        />
+      )}
     </div>
   );
 }
