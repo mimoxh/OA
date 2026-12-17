@@ -23,6 +23,7 @@ import {
   type OwnerNode,
   type V3Payload,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -67,8 +68,7 @@ before(async () => {
   await grantAs(owner, node.bots.mimo.id, grantee, "USE");
   const project = await seedProject(owner, [{ user: member, role: "member" }]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(owner, project.id, node.bots.mimo.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(owner, project.id, node.bots.mimo.id), "把 Bot 拉进项目");
   const task = await mustCreateTask(owner, project.id, { title: "群聊引用的任务" });
   taskId = task.id;
   taskCode = (await taskDetailOf(owner, taskId))!.task.code;

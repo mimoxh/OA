@@ -7,7 +7,6 @@ import "./setup-db";
 import {
   actorOf,
   addBotMember,
-  callRoute,
   conversationOf,
   createUser,
   enableOrcaAndPms,
@@ -22,6 +21,8 @@ import {
   seedProjectBinding,
   type OwnerNode,
   type V5User,
+  mustSucceed,
+  sendSessionMessage,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -29,7 +30,6 @@ import { db, type DbClient } from "@/lib/db";
 import * as orcaCommands from "@/lib/orca/commands";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { resolveMessagesRedirect } from "@/lib/im/messages-nav";
-import { POST as sessionReplyRoute } from "@/app/api/orca/sessions/[id]/reply/route";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -56,7 +56,7 @@ after(async () => {
 
 async function sendToHome(user: V5User, node: OwnerNode, text: string) {
   const home = await homeSessionId(user, node.bots.mimo.id);
-  return callRoute(user, sessionReplyRoute, { url: `/api/orca/sessions/${home}/reply`, params: { id: home }, body: { message: text } });
+  return sendSessionMessage(user, home, text);
 }
 
 // 放在最前：本组只依赖自己 before 里入队的那一条指令（其余用例都会把自己的指令领走）
@@ -73,7 +73,7 @@ describe("#9 排队超过 24 小时仍未领取：通知设置人（notifyStaleO
     t0 = new Date();
     const queued = await sendToHome(owner, node, "离线期间的消息");
     t1 = new Date();
-    assert.equal(queued.status, 200, queued.text);
+    mustSucceed(queued, "给离线的 Bot 发消息");
   });
 
   it("now = 入队 + 23h59m：返回 0，设置人没有新通知", async () => {
@@ -127,8 +127,7 @@ describe("#9 离线期间的消息排队，上线后按序领取", () => {
     const node = await registerOwnerNode(owner);
     await markNodeOffline(node);
     for (const text of ["离线第一条", "离线第二条"]) {
-      const res = await sendToHome(owner, node, text);
-      assert.equal(res.status, 200, res.text);
+      mustSucceed(await sendToHome(owner, node, text), "给离线的 Bot 发消息");
     }
     const claimed = await node.bridge.claim();
     assert.deepEqual(
@@ -145,11 +144,9 @@ describe("#9 离线期间的接手请求排队", () => {
     const node = await registerOwnerNode(owner);
     const project = await seedProject(manager, [{ user: owner, role: "owner" }]);
     await seedProjectBinding(project, node);
-    const added = await addBotMember(owner, project.id, node.bots.mimo.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(owner, project.id, node.bots.mimo.id), "把 Bot 拉进项目");
     await markNodeOffline(node);
-    const message = await sendToHome(owner, node, "离线时先发的消息");
-    assert.equal(message.status, 200, message.text);
+    mustSucceed(await sendToHome(owner, node, "离线时先发的消息"), "给离线的 Bot 发消息");
     const task = await mustCreateTask(owner, project.id, { title: "离线接手", assigneeId: node.bots.mimo.virtualUserId });
     assert.equal(task.takeover[0]?.status, "dispatched", `接手请求应排队，实际 ${task.takeover[0]?.status}/${task.takeover[0]?.reason ?? ""}`);
     const claimed = await node.bridge.claim();

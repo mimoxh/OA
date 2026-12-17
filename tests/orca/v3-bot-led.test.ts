@@ -1,12 +1,13 @@
 import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { syncBotLedRuns, enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import { buildV3Payloads, retargetV3Payloads } from "./v3-fixture";
-import { NextRequest } from "next/server";
+import { mustFail, mustSucceed } from "./action-result";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import type { CurrentUser } from "@/lib/auth/dal";
@@ -152,6 +153,8 @@ describe("orca v3 bot-led sync", () => {
     await assert.rejects(bindBotItemToTask(db, makeRouteUser(ctx.user.id, ["admin"], true) as never, x.task.id, otherItem.uid), /不属于/);
     await bindBotItemToTask(db, makeRouteUser(ctx.user.id, ["admin"], true) as never, x.task.id, "item-needs-you");
     assert.equal((await db.taskOrcaRun.findUniqueOrThrow({ where: { id: x.run.id } })).botItemUid, "item-needs-you");
+    const audits = await db.auditLog.findMany({ where: { entityType: "orca_task_run", entityId: x.task.id, action: "bind_bot_item" } });
+    assert.deepEqual(audits.map((a) => [a.userId, a.detail]), [[ctx.user.id, "手动绑定 Bot 工作项 item-needs-you"]], "只有绑定成功写一条审计");
   });
 
   it("E11: getTaskOrcaRun cockpit DTO exposes workMode/execution/botLed/recovery without host paths", async () => {
@@ -186,11 +189,10 @@ describe("orca v3 bot-led sync", () => {
     assert.equal(json.includes("localPath"), false);
   });
 
-  it("E11: item-reply route — 创建人与项目管理员可拍板，普通成员 403，版本过期 409 不入队", async () => {
+  it("E11: 任务侧事项拍板 — 创建人与项目管理员可拍板，普通成员 forbidden，版本过期 version_conflict 不入队", async () => {
     const ctx = await boot();
-    const { POST: postItemReply } = await import("@/app/api/orca/tasks/[taskId]/item-reply/route");
-    const mkpost = (taskId: string, body: unknown) => new NextRequest(`http://oa.test/api/orca/tasks/${taskId}/item-reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const call = (taskId: string, body: unknown) => postItemReply(mkpost(taskId, body), { params: Promise.resolve({ taskId }) });
+    const { replyTaskBotItemAction } = await import("@/app/(app)/orca/actions");
+    const reply = (answer: string, version: number) => replyTaskBotItemAction(x.task.id, { answer, version });
 
     const x = await makeRun(ctx, 60);
     await db.taskOrcaRun.update({ where: { id: x.run.id }, data: { botItemUid: "item-needs-you", status: "AWAITING_APPROVAL" } });
@@ -200,8 +202,7 @@ describe("orca v3 bot-led sync", () => {
     // 任务创建人（项目 owner=reporter）可以拍板
     currentUser = makeRouteUser(ctx.user.id, ["admin"], true);
     const before1 = await db.orcaCommand.count();
-    const ok1 = await call(x.task.id, { answer: "按方案 A 执行", version: item.version });
-    assert.equal(ok1.status, 200);
+    mustSucceed(await reply("按方案 A 执行", item.version), "创建人拍板");
     assert.ok((await db.orcaCommand.count()) > before1, "回复已入队");
 
     // 项目管理员（member role=owner、非创建人）可以拍板
@@ -210,30 +211,23 @@ describe("orca v3 bot-led sync", () => {
     await db.projectMember.create({ data: { projectId: x.project.id, userId: mgrDb.id, role: "owner" } });
     const item2 = await db.orcaBotItem.findUniqueOrThrow({ where: { id: item.id } });
     currentUser = makeRouteUser(mgrDb.id, ["orca:view", "pms:view"]);
-    // 项目管理员但无该 Bot 授权：统一 403 且不入队；授权后方可拍板
+    // 项目管理员但无该 Bot 授权：统一 forbidden 且不入队；授权后方可拍板
     const beforeMgr = await db.orcaCommand.count();
-    const noGrant = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
-    assert.equal(noGrant.status, 403);
-    assert.equal((await noGrant.json()).code, "forbidden");
+    mustFail(await reply("管理员复核通过", item2.version), "forbidden", "无 Bot 授权的项目管理员拍板");
     assert.equal(await db.orcaCommand.count(), beforeMgr, "无 Bot 授权不得入队");
     await db.orcaBotGrant.create({ data: { botId: ctx.bot.id, granteeUserId: mgrDb.id, grantedById: ctx.user.id } });
-    const ok2 = await call(x.task.id, { answer: "管理员复核通过", version: item2.version });
-    assert.equal(ok2.status, 200);
+    mustSucceed(await reply("管理员复核通过", item2.version), "项目管理员拍板");
 
-    // 普通项目成员（非创建人非管理员）403
+    // 普通项目成员（非创建人非管理员）不能拍板
     const plainDb = await db.user.create({ data: { email: `v3-plain-${suffix}@oa.test`, name: "plain", passwordHash: "h", roleId: (await db.user.findUniqueOrThrow({ where: { id: ctx.user.id } })).roleId } });
     await db.projectMember.create({ data: { projectId: x.project.id, userId: plainDb.id, role: "member" } });
     currentUser = makeRouteUser(plainDb.id, ["orca:view", "pms:view"]);
-    const denied = await call(x.task.id, { answer: "越权尝试", version: item2.version });
-    assert.equal(denied.status, 403);
-    assert.equal((await denied.json()).code, "forbidden");
+    mustFail(await reply("越权尝试", item2.version), "forbidden", "普通成员拍板");
 
-    // 版本过期 → 409 version_conflict 且不入队
+    // 版本过期 → version_conflict 且不入队
     currentUser = makeRouteUser(ctx.user.id, ["admin"], true);
     const before2 = await db.orcaCommand.count();
-    const stale = await call(x.task.id, { answer: "过期版本", version: 0 });
-    assert.equal(stale.status, 409);
-    assert.equal((await stale.json()).code, "version_conflict");
+    mustFail(await reply("过期版本", 0), "version_conflict", "版本过期");
     assert.equal(await db.orcaCommand.count(), before2, "版本冲突不得入队指令");
   });
 

@@ -2,11 +2,21 @@
 import type { DbClient } from "@/lib/db";
 import { isHardClosedChatState } from "@/lib/orca/v3/chat-state";
 import { enqueueOrcaCommand } from "@/lib/orca/commands";
-import { assertCanApproveOrMergeOrcaTask, canApproveOrMergeOrcaTask, OrcaPluginError, reloadFreshUserForTx, type OrcaActor } from "@/lib/orca/guard";
+import {
+  assertCanApproveOrMergeOrcaTask,
+  assertOrcaPluginEnabled,
+  assertOrcaTaskAccess,
+  assertOrcaTaskMember,
+  canApproveOrMergeOrcaTask,
+  OrcaPluginError,
+  reloadFreshUserForTx,
+  type OrcaActor,
+} from "@/lib/orca/guard";
 import { assertOrcaItemBotAccess, hasOrcaBotCapability } from "@/lib/orca/ownership";
 import { publishTaskRunEvent } from "@/lib/orca/task-run-events";
 import { normalizeRunStatus, type OrcaPlanQuestion } from "@/lib/orca/types";
 import { orcaRunWrites, runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
+import { audit } from "@/lib/services/notify";
 import {
   formatDecisionAnswer,
   isBridgeVersionAtLeast,
@@ -257,12 +267,19 @@ export async function syncBotLedRuns(
   return { scanned: runs.length, linked, updated };
 }
 
+/**
+ * 把 Bot 工作项手动绑定到 BOT_LED 任务。目前没有页面入口（也没有 REST 端点或 Server Action），
+ * 因此插件开关、任务可见性、拍板权、事项所属 Bot 访问权与审计全部由本函数负责，接入口时直接调用即可。
+ */
 export async function bindBotItemToTask(
   client: DbClient,
   user: OrcaActor,
   taskId: string,
   itemUid: string,
 ): Promise<{ bound: true; botItemUid: string }> {
+  await assertOrcaPluginEnabled(client);
+  await assertOrcaTaskMember(client, user, taskId, "bind_bot_item");
+  await assertOrcaTaskAccess(client, user, taskId, "bind_bot_item");
   const bindTask = await client.task.findUnique({
     where: { id: taskId },
     select: { id: true, projectId: true, reporterId: true, assigneeId: true, parentId: true },
@@ -300,6 +317,7 @@ export async function bindBotItemToTask(
       data: { botItemUid: item.uid },
     });
     if (claimed.count !== 1) throw staleBotAssignmentError();
+    await audit(tx, { entityType: "orca_task_run", entityId: taskId, action: "bind_bot_item", detail: `手动绑定 Bot 工作项 ${item.uid}`, userId: user.id });
     return { bound: true as const, botItemUid: item.uid };
   });
 }

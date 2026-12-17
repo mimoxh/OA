@@ -22,19 +22,26 @@ import {
   eventsFor,
   grantAs,
   homeSessionId,
+  listBotMembers,
   listGrants,
   messageDoc,
   messagesOf,
   mustCreateTask,
+  mustFail,
+  mustSucceed,
   postGrant,
   RealtimeCapture,
   recipientsOf,
   registerOwnerNode,
+  removeBotMember,
   runActionAs,
   seedProject,
   seedProjectBinding,
   sendImMessage,
+  sendSessionMessage,
   sessionOf,
+  SIGNED_OUT,
+  startTopic,
   V5_ROLE_LABEL,
   V5_ROLES,
   type OwnerBot,
@@ -59,11 +66,8 @@ import { markConversationRead } from "@/app/(app)/messages/actions";
 import { GET as botsListRoute } from "@/app/api/orca/bots/route";
 import { GET as botDetailRoute } from "@/app/api/orca/bots/[id]/route";
 import { GET as modelGetRoute, POST as modelPostRoute } from "@/app/api/orca/bots/[id]/model/route";
-import { POST as topicsRoute } from "@/app/api/orca/bots/[id]/topics/route";
-import { POST as itemsReplyRoute } from "@/app/api/orca/bots/items/reply/route";
-import { POST as sessionReplyRoute } from "@/app/api/orca/sessions/[id]/reply/route";
+import { replyOrcaBotItemAction } from "@/app/(app)/orca/actions";
 import { GET as dispatchOptionsRoute } from "@/app/api/orca/projects/[projectId]/dispatch-options/route";
-import { DELETE as botMembersDeleteRoute, GET as botMembersRoute, POST as botMembersPostRoute } from "@/app/api/orca/projects/[projectId]/bot-members/route";
 import { getMemberOptions } from "@/lib/oa/server";
 
 const VISIBLE: ReadonlySet<V5Role> = new Set(["owner", "useGrantee", "manageGrantee"]);
@@ -87,9 +91,9 @@ async function ownerDeniedCount(actor: V5User): Promise<number> {
 }
 
 async function ownerGrantIds(): Promise<string[]> {
-  const res = await listGrants(cast.owner, bot.id);
-  assert.equal(res.status, 200, res.text);
-  return res.body.grants.map((g) => g.userId).sort();
+  return mustSucceed(await listGrants(cast.owner, bot.id), "读取授权列表")
+    .map((g) => g.userId)
+    .sort();
 }
 
 async function ownerModelState() {
@@ -119,16 +123,14 @@ before(async () => {
     assert.ok(resolved, `${label(role)} 应能打开 Bot 单聊`);
     dmConversationId[role] = resolved.conversationId;
   }
-  const revoked = await deleteGrant(cast.owner, bot.id, cast.revokedGrantee.id);
-  assert.equal(revoked.status, 200, revoked.text);
+  mustSucceed(await deleteGrant(cast.owner, bot.id, cast.revokedGrantee.id), "收回授权");
 
   project = await seedProject(cast.projectManager, [
     { user: cast.owner, role: "owner" },
     ...(["useGrantee", "manageGrantee", "member", "revokedGrantee", "deactivated"] as const).map((role) => ({ user: cast[role], role: "member" as const })),
   ]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(cast.owner, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(cast.owner, project.id, bot.id), "把 Bot 拉进项目");
   const task = await mustCreateTask(cast.owner, project.id, { title: "隐私矩阵任务", assigneeId: bot.virtualUserId });
   taskId = task.id;
   assert.equal(task.takeover[0]?.status, "dispatched", "所有者把自己的 Bot 设为负责人应自动接手");
@@ -282,37 +284,30 @@ describe("#2 隐私矩阵 · 项目派发选项 dispatch-options", () => {
 describe("#2 隐私矩阵 · 项目 Bot 成员", () => {
   for (const role of V5_ROLES) {
     it(`${label(role)}：项目 Bot 成员${VISIBLE.has(role) ? "含" : "不含"}该 Bot`, async () => {
-      const res = await callRoute<{ members: { botId: string }[] }>(cast[role], botMembersRoute, {
-        url: `/api/orca/projects/${project.id}/bot-members`,
-        params: { projectId: project.id },
-      });
       if (role === "deactivated") {
-        assert.equal(res.status, 401);
+        assert.equal(await sessionOf(cast[role]), null, "已停用账号没有登录态，打不开项目成员页");
         return;
       }
-      assert.equal(res.status, 200, res.text);
-      if (VISIBLE.has(role)) assert.ok(res.body.members.some((m) => m.botId === bot.id));
-      else assertNoLeak(res.body, botMarkers(bot), `${label(role)} 的项目 Bot 成员`);
+      const res = await listBotMembers(cast[role], project.id);
+      if (VISIBLE.has(role)) assert.ok(res.members.some((m) => m.botId === bot.id));
+      else assertNoLeak(res, botMarkers(bot), `${label(role)} 的项目 Bot 成员`);
     });
   }
 
   for (const role of HIDDEN) {
-    it(`${label(role)}：经接口把该 Bot 拉进 / 移出项目被拒（403 / 404），所有者视角项目 Bot 成员不变`, async () => {
-      const ownerMembers = async () =>
-        (await callRoute<{ members: { botId: string }[] }>(cast.owner, botMembersRoute, { url: `/api/orca/projects/${project.id}/bot-members`, params: { projectId: project.id } })).body.members
-          .map((m) => m.botId)
-          .sort();
+    it(`${label(role)}：把该 Bot 拉进 / 移出项目被拒，所有者视角项目 Bot 成员不变`, async () => {
+      const ownerMembers = async () => (await listBotMembers(cast.owner, project.id)).members.map((m) => m.botId).sort();
       const before = await ownerMembers();
       const other = await seedProject(cast[role], []);
-      const add = await callRoute(cast[role], botMembersPostRoute, { url: `/api/orca/projects/${other.id}/bot-members`, params: { projectId: other.id }, body: { botId: bot.id } });
-      const remove = await callRoute(cast[role], botMembersDeleteRoute, { url: `/api/orca/projects/${project.id}/bot-members`, method: "DELETE", params: { projectId: project.id }, body: { botId: bot.id } });
+      const add = await addBotMember(cast[role], other.id, bot.id);
+      const remove = await removeBotMember(cast[role], project.id, bot.id);
       for (const res of [add, remove]) {
-        assert.ok([403, 404].includes(res.status), `${label(role)}：${res.status} ${res.text}`);
-        assertNoLeak(res.body, botMarkers(bot), `${label(role)} 的拒绝响应`);
+        mustFail(res, ["forbidden", "not_found"], label(role));
+        assertNoLeak(res, botMarkers(bot), `${label(role)} 的拒绝结果`);
       }
       assert.deepEqual(await ownerMembers(), before);
-      const theirs = await callRoute<{ members: { botId: string }[] }>(cast[role], botMembersRoute, { url: `/api/orca/projects/${other.id}/bot-members`, params: { projectId: other.id } });
-      assert.equal(theirs.body.members.some((m) => m.botId === bot.id), false, "未被拉进对方自己的项目");
+      const theirs = await listBotMembers(cast[role], other.id);
+      assert.equal(theirs.members.some((m) => m.botId === bot.id), false, "未被拉进对方自己的项目");
     });
   }
 });
@@ -364,29 +359,29 @@ describe("#2 隐私矩阵 · 审计列表", () => {
   }
 });
 
-describe("#2 隐私矩阵 · Bot 单聊消息接口（发消息 / 开话题）", () => {
+describe("#2 隐私矩阵 · Bot 单聊写入口（发消息 / 开话题）", () => {
   for (const role of V5_ROLES) {
-    it(`${label(role)}：${VISIBLE.has(role) ? "可以发消息与开话题，Bridge 领取到指令" : role === "deactivated" ? "未登录 401" : "404，零写入，所有者审计可见拒绝记录"}`, async () => {
+    it(`${label(role)}：${VISIBLE.has(role) ? "可以发消息与开话题，Bridge 领取到指令" : role === "deactivated" ? "按未登录拒绝" : "按不存在拒绝（not_found），零写入，所有者审计可见拒绝记录"}`, async () => {
       const text = `矩阵消息-${role}`;
       const deniedBefore = role === "deactivated" ? 0 : await ownerDeniedCount(cast[role]);
-      const reply = await callRoute(cast[role], sessionReplyRoute, { url: `/api/orca/sessions/${homeId}/reply`, params: { id: homeId }, body: { message: text } });
-      const topic = await callRoute(cast[role], topicsRoute, { url: `/api/orca/bots/${bot.id}/topics`, params: { id: bot.id }, body: { subject: `矩阵话题-${role}`, body: text } });
+      const reply = await sendSessionMessage(cast[role], homeId, text);
+      const topic = await startTopic(cast[role], bot.id, { subject: `矩阵话题-${role}`, body: text });
       const claimed = await node.bridge.claim();
       if (role === "deactivated") {
-        assert.equal(reply.status, 401);
-        assert.equal(topic.status, 401);
+        assert.deepEqual(reply, SIGNED_OUT);
+        assert.deepEqual(topic, SIGNED_OUT);
         assert.equal(claimed.length, 0);
         return;
       }
       if (VISIBLE.has(role)) {
-        assert.equal(reply.status, 200, reply.text);
-        assert.equal(topic.status, 200, topic.text);
+        mustSucceed(reply, "发消息");
+        mustSucceed(topic, "开话题");
         assert.ok(claimed.some((c) => c.commandType === "session.send_message" && c.payload.instruction === text), "Bridge 应领取到续聊指令");
         assert.ok(claimed.some((c) => c.commandType === "bot.start_topic"), "Bridge 应领取到新话题指令");
       } else {
-        assert.equal(reply.status, 404, reply.text);
-        assert.equal(topic.status, 404, topic.text);
-        assertNoLeak([reply.body, topic.body], botMarkers(bot), `${label(role)} 的拒绝响应`);
+        mustFail(reply, "not_found", "发消息");
+        mustFail(topic, "not_found", "开话题");
+        assertNoLeak([reply, topic], botMarkers(bot), `${label(role)} 的拒绝结果`);
         assert.equal(claimed.length, 0, "越权请求不得产生任何指令");
         assert.equal(await ownerDeniedCount(cast[role]), deniedBefore + 2, "所有者的审计列表应各有一条拒绝记录");
       }
@@ -453,16 +448,16 @@ describe("#3 隐私矩阵 · 授权级别：使用级不能切换模型（manage
   });
 });
 
-describe("#2 隐私矩阵 · 授权接口 /api/orca/bots/[id]/grants", () => {
-  it("所有者：GET 200，列出现有被授权人（不含已收回者）", async () => {
+describe("#2 隐私矩阵 · Bot 授权（查看 / 授予 / 收回）", () => {
+  it("所有者：列出现有被授权人（不含已收回者）", async () => {
     const ids = await ownerGrantIds();
     assert.ok(ids.includes(cast.useGrantee.id) && ids.includes(cast.manageGrantee.id));
     assert.equal(ids.includes(cast.revokedGrantee.id), false);
   });
 
   for (const role of V5_ROLES.filter((r) => r !== "owner")) {
-    const expected = role === "deactivated" ? "401" : VISIBLE.has(role) ? "403" : "404 / 403";
-    it(`${label(role)}：GET / POST / DELETE ${expected}，所有者视角授权列表不变`, async () => {
+    const expected = role === "deactivated" ? "按未登录拒绝" : VISIBLE.has(role) ? "被拒（forbidden）" : "被拒（not_found / forbidden）";
+    it(`${label(role)}：查看 / 授予 / 收回${expected}，所有者视角授权列表不变`, async () => {
       const before = await ownerGrantIds();
       const deniedBefore = role === "deactivated" ? 0 : await ownerDeniedCount(cast[role]);
       const outsider = cast.member.id === cast[role].id ? cast.projectManager : cast.member;
@@ -471,11 +466,10 @@ describe("#2 隐私矩阵 · 授权接口 /api/orca/bots/[id]/grants", () => {
       const del = await deleteGrant(cast[role], bot.id, cast.useGrantee.id);
       if (role !== "deactivated") assert.equal(await ownerDeniedCount(cast[role]), deniedBefore + 3, "所有者的审计列表应各有一条拒绝记录");
       for (const res of [get, post, del]) {
-        if (role === "deactivated") assert.equal(res.status, 401, res.text);
-        else if (VISIBLE.has(role)) assert.equal(res.status, 403, res.text);
-        else assert.ok([403, 404].includes(res.status), `${label(role)}：${res.status} ${res.text}`);
+        if (role === "deactivated") assert.deepEqual(res, SIGNED_OUT);
+        else mustFail(res, VISIBLE.has(role) ? "forbidden" : ["forbidden", "not_found"], label(role));
       }
-      if (!VISIBLE.has(role)) assertNoLeak([get.body, post.body, del.body], botMarkers(bot), `${label(role)} 的授权接口响应`);
+      if (!VISIBLE.has(role)) assertNoLeak([get, post, del], botMarkers(bot), `${label(role)} 的授权动作结果`);
       assert.deepEqual(await ownerGrantIds(), before, "授权列表不变（不能转授、不能收回他人）");
     });
   }
@@ -487,8 +481,7 @@ describe("#2 实时推送出口：Bot 相关推送只投给所有者与有权的
 
   it("所有者给自己的 Bot 发消息：推送接收人只有所有者与被授权人", async () => {
     rt.drain();
-    const res = await callRoute(cast.owner, sessionReplyRoute, { url: `/api/orca/sessions/${homeId}/reply`, params: { id: homeId }, body: { message: "推送检查：你好" } });
-    assert.equal(res.status, 200, res.text);
+    mustSucceed(await sendSessionMessage(cast.owner, homeId, "推送检查：你好"), "发消息");
     await rt.settle();
     const items = rt.drain();
     assert.ok(items.some((i) => i.event.type === "orca.session.updated" && i.event.sessionId === homeId), "应推送会话更新");
@@ -520,12 +513,14 @@ describe("#2 实时推送出口：Bot 相关推送只投给所有者与有权的
     assert.ok(item?.decision?.questions[0], "所有者应看到同步来的待拍板事项");
     const question = item.decision.questions[0];
     rt.drain();
-    const submit = await callRoute<{ commandId: string }>(cast.owner, itemsReplyRoute, {
-      url: "/api/orca/bots/items/reply",
-      body: { botId: bot.id, itemUid: item.uid, version: item.version, eventId: item.decision.eventId, picks: { [question.id]: [question.options[0].label] } },
-    });
-    assert.equal(submit.status, 200, submit.text);
-    const [cmd] = (await node.bridge.claim()).filter((c) => c.id === submit.body.commandId);
+    const { eventId } = item.decision;
+    const submit = mustSucceed(
+      await runActionAs(cast.owner, () =>
+        replyOrcaBotItemAction({ botId: bot.id, itemUid: item.uid, version: item.version, eventId, picks: { [question.id]: [question.options[0].label] } }),
+      ),
+      "提交拍板",
+    );
+    const [cmd] = (await node.bridge.claim()).filter((c) => c.id === submit.commandId);
     assert.ok(cmd, "Bridge 应领取到拍板回复指令");
     const done = await node.bridge.complete(cmd.id, { ok: true });
     assert.equal(done.status, 200, done.text);

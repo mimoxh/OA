@@ -19,6 +19,7 @@ import {
   sendImMessage,
   type OwnerNode,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -150,8 +151,7 @@ describe("#14 失权与插件关闭后立即隐藏", () => {
     // 由所有者拉入：被授权人自己拉入的 Bot 会随其授权收回一起退群（见 v5-phase3-group-bot-cascade.test.ts）
     await addBot(owner, groupId, node.bots.docs.virtualUserId);
     assert.ok((await memberIds(tmp, groupId)).includes(node.bots.docs.virtualUserId));
-    const revoked = await deleteGrant(owner, node.bots.docs.id, tmp.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, node.bots.docs.id, tmp.id), "收回授权");
     assert.equal((await memberIds(tmp, groupId)).includes(node.bots.docs.virtualUserId), false);
     const list = await conversationsOf(tmp);
     assert.equal(list.body.conversations.find((c) => c.id === groupId)?.memberCount, 3);

@@ -25,11 +25,18 @@ import { POST as bridgeCompleteRoute } from "@/app/api/orca/bridge/commands/[id]
 import { POST as bridgeFailRoute } from "@/app/api/orca/bridge/commands/[id]/fail/route";
 import { GET as botsListRoute } from "@/app/api/orca/bots/route";
 import { GET as botChatsRoute } from "@/app/api/orca/bots/[id]/chats/route";
-import { DELETE as grantsDeleteRoute, GET as grantsGetRoute, POST as grantsPostRoute } from "@/app/api/orca/bots/[id]/grants/route";
-import { GET as botMembersGetRoute, POST as botMembersPostRoute } from "@/app/api/orca/projects/[projectId]/bot-members/route";
 import { GET as taskOrcaRoute } from "@/app/api/orca/tasks/[taskId]/route";
-import { POST as planRoute } from "@/app/api/orca/tasks/[taskId]/plan/route";
-import { POST as prRoute } from "@/app/api/orca/tasks/[taskId]/pr/route";
+import {
+  addProjectBotMemberAction,
+  approvePlanAndDevelopAction,
+  grantOrcaBotAction,
+  listOrcaBotGrantsAction,
+  removeProjectBotMemberAction,
+  requestMergePrAction,
+  revokeOrcaBotGrantAction,
+  sendOrcaSessionMessageAction,
+  startBotTopicAction,
+} from "@/app/(app)/orca/actions";
 import { createTask as createTaskAction, updateTask as updateTaskAction } from "@/app/(app)/pms/actions";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import { addChatMembers, createGroupChat, sendMessage } from "@/app/(app)/messages/actions";
@@ -39,12 +46,15 @@ import { GET as conversationMessagesRoute } from "@/app/api/im/conversations/[id
 import { listNotifications } from "@/lib/inbox/service";
 import type { ConversationDTO, MessageDTO } from "@/lib/im/types";
 import type { BotChatsGroupDTO } from "@/lib/orca/v3/chats-view";
-import type { ProjectBotMemberDTO } from "@/lib/orca/project-bot-members-shared";
+import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
 import type { ClaimedCommandDTO } from "@/lib/orca/commands";
 import type { TaskInput } from "@/lib/pms/service";
 import type { OrcaTakeoverOutcome } from "@/lib/orca/task-takeover";
 import { buildV3Payloads, REAL_BOT_IDS, REAL_BOT_KEYS, retargetV3Payloads, type RealBotKey } from "./v3-fixture";
+import { mustSucceed } from "./action-result";
 import { drainAfterTasks, loadCurrentUser, setSessionUser } from "./v5-session";
+
+export { mustFail, mustSucceed, SIGNED_OUT } from "./action-result";
 
 // ───────────── 身份工厂 ─────────────
 
@@ -405,27 +415,26 @@ export async function markNodeOffline(node: OwnerNode): Promise<void> {
   if (instance.nodeId) await db.orcaBridgeNode.update({ where: { id: instance.nodeId }, data: { lastHeartbeatAt: past, lastSyncedAt: past } });
 }
 
-// ───────────── 授权（真实 /api/orca/bots/[id]/grants） ─────────────
+// ───────────── 授权（Bot 详情「授权」面板的真实 Server Action） ─────────────
 
 type GrantLevel = "USE" | "MANAGE";
-type GrantRow = { userId: string; name: string; level?: string };
 
 export async function postGrant(actor: V5User, botId: string, granteeUserId: string, level?: GrantLevel) {
-  return callRoute(actor, grantsPostRoute, { url: `/api/orca/bots/${botId}/grants`, params: { id: botId }, body: { granteeUserId, ...(level ? { level } : {}) } });
+  return runActionAs(actor, () => grantOrcaBotAction(botId, granteeUserId, level));
 }
 
 export async function deleteGrant(actor: V5User, botId: string, granteeUserId: string) {
-  return callRoute(actor, grantsDeleteRoute, { url: `/api/orca/bots/${botId}/grants`, method: "DELETE", params: { id: botId }, body: { granteeUserId } });
+  return runActionAs(actor, () => revokeOrcaBotGrantAction(botId, granteeUserId));
 }
 
 export async function listGrants(actor: V5User, botId: string) {
-  return callRoute<{ grants: GrantRow[] }>(actor, grantsGetRoute, { url: `/api/orca/bots/${botId}/grants`, params: { id: botId } });
+  return runActionAs(actor, () => listOrcaBotGrantsAction(botId));
 }
 
 /** 所有者授权（setup 用，必须成功） */
 export async function grantAs(owner: V5User, botId: string, grantee: V5User, level?: GrantLevel): Promise<void> {
   const res = await postGrant(owner, botId, grantee.id, level);
-  assert.equal(res.status, 200, `所有者授权应成功：${res.text}`);
+  mustSucceed(res, "所有者授权");
 }
 
 // ───────────── 项目与任务 ─────────────
@@ -472,20 +481,21 @@ export async function seedProjectBinding(project: SeededProject, node: OwnerNode
   });
 }
 
-/** 经真实 bot-members 路由把 Bot 拉进项目（拉的人 = 引入人） */
+/** 经项目成员面板的真实 Server Action 把 Bot 拉进项目（拉的人 = 引入人） */
 export async function addBotMember(actor: V5User, projectId: string, botId: string) {
-  return callRoute<{ ok?: boolean; status?: string; member?: ProjectBotMemberDTO; code?: string }>(actor, botMembersPostRoute, {
-    url: `/api/orca/projects/${projectId}/bot-members`,
-    params: { projectId },
-    body: { botId },
-  });
+  return runActionAs(actor, () => addProjectBotMemberAction(projectId, botId));
 }
 
+/** 经项目成员面板的真实 Server Action 把 Bot 移出项目 */
+export async function removeBotMember(actor: V5User, projectId: string, botId: string) {
+  return runActionAs(actor, () => removeProjectBotMemberAction(projectId, botId));
+}
+
+/** 项目成员页加载的 Bot 成员与可添加候选（服务层）；viewer 必须能登录 */
 export async function listBotMembers(viewer: V5User, projectId: string) {
-  return callRoute<{ members: ProjectBotMemberDTO[]; candidates: { botId: string }[]; code?: string }>(viewer, botMembersGetRoute, {
-    url: `/api/orca/projects/${projectId}/bot-members`,
-    params: { projectId },
-  });
+  const actor = await actorOf(viewer);
+  const [members, candidates] = await Promise.all([listProjectBotMembers(db, actor, projectId), listProjectBotCandidates(db, actor, projectId)]);
+  return { members, candidates };
 }
 
 /** PMS 新建任务的真实 Server Action（含 Bot 接手）；返回 ActionResult */
@@ -533,11 +543,9 @@ export async function deliverPlan(node: OwnerNode, taskId: string): Promise<void
   assert.equal(res.status, 200, res.text);
 }
 
-/** 拍板确认方案（任务 Orca 面板的真实路由），返回开发指令 id */
+/** 拍板确认方案（任务 Orca 面板的真实 Server Action），返回开发指令 id */
 export async function approvePlan(approver: V5User, taskId: string): Promise<string> {
-  const res = await callRoute<{ commandId: string }>(approver, planRoute, { url: `/api/orca/tasks/${taskId}/plan`, params: { taskId }, body: { action: "approve", answers: [] } });
-  assert.equal(res.status, 200, res.text);
-  return res.body.commandId;
+  return mustSucceed(await runActionAs(approver, () => approvePlanAndDevelopAction(taskId, { answers: [] })), "确认方案").commandId;
 }
 
 /** Bridge 领取开发指令、回报开发中、交回 PR（task.develop_approved 进度 + 完成回执） */
@@ -549,10 +557,9 @@ export async function deliverDevelop(node: OwnerNode, taskId: string): Promise<v
   assert.equal(done.status, 200, done.text);
 }
 
-/** 委托合并 PR（任务 Orca 面板的真实路由） */
+/** 委托合并 PR（任务 Orca 面板的真实 Server Action） */
 export async function requestMerge(approver: V5User, taskId: string): Promise<void> {
-  const res = await callRoute(approver, prRoute, { url: `/api/orca/tasks/${taskId}/pr`, params: { taskId }, body: { action: "merge" } });
-  assert.equal(res.status, 200, res.text);
+  mustSucceed(await runActionAs(approver, () => requestMergePrAction(taskId)), "委托合并");
 }
 
 /** Bridge 交回合并结果（task.merge_requested 完成回执） */
@@ -577,6 +584,16 @@ export async function taskDetailOf(viewer: V5User, taskId: string) {
 
 export async function botChats(viewer: V5User, botId: string) {
   return callRoute<BotChatsGroupDTO & { code?: string }>(viewer, botChatsRoute, { url: `/api/orca/bots/${botId}/chats`, params: { id: botId } });
+}
+
+/** 在 Bot 会话里发消息（会话输入框的真实 Server Action） */
+export async function sendSessionMessage(actor: V5User, sessionId: string, message: string) {
+  return runActionAs(actor, () => sendOrcaSessionMessageAction(sessionId, message));
+}
+
+/** 给 Bot 开新话题（新话题弹窗的真实 Server Action） */
+export async function startTopic(actor: V5User, botId: string, input: { subject: string; body: string }) {
+  return runActionAs(actor, () => startBotTopicAction(botId, input));
 }
 
 /** 所有者视角的 Bot 主会话（Home）OA 会话 id */

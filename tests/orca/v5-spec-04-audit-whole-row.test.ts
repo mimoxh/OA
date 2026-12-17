@@ -16,6 +16,7 @@ import {
   type OwnerBot,
   type OwnerNode,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
@@ -61,8 +62,7 @@ before(async () => {
     { user: member, role: "member" },
   ]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(owner, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
   const task = await mustCreateTask(owner, project.id, { title: "审计整条过滤任务", assigneeId: bot.virtualUserId });
   assert.equal(task.takeover[0]?.status, "dispatched");
   const switched = await callRoute(owner, modelPostRoute, { url: `/api/orca/bots/${bot.id}/model`, params: { id: bot.id }, body: { agent: "codex", model: "gpt-test", effort: "low" } });

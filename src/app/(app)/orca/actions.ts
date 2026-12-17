@@ -212,7 +212,7 @@ export async function dispatchTaskToOrcaAction(input: DispatchTaskToOrcaInput) {
   });
 }
 
-/** 任务侧 Bot 工作项拍板回复（与 /api/orca/tasks/[taskId]/item-reply 统一走 submitBotItemDecision）。 */
+/** 任务侧 Bot 工作项拍板回复（支持 BOT_LED 与轻量关联事项，经 submitBotItemDecision 送入 Bot 会话）。 */
 export async function replyTaskBotItemAction(
   taskId: string,
   input: {
@@ -283,7 +283,7 @@ export async function replyTaskBotItemAction(
   });
 }
 
-/** 单步续跑 / 残留工作区清理（与 /api/orca/tasks/[taskId]/recover 同一服务链路）。 */
+/** 单步续跑（FINALIZE checkpoint）/ 残留工作区清理。 */
 export async function recoverOrcaRunAction(taskId: string, action: "retry_step" | "cleanup_worktree") {
   return runAction("pms:view", async (user) => {
     await assertOrcaPluginEnabled(db);

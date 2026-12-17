@@ -1,6 +1,7 @@
 import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 // Wave 4 终审收口回归：MacBook 红队 QA 6 Major + 6 Minor，Windows Droid 二轮复审 9 Major + 关键 Minor
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,6 +13,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
+import type { ActionResult } from "@/lib/action";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { generateNodeToken } from "@/lib/orca/bridge";
 import { claimOrcaCommands, enqueueOrcaCommand, upsertIncrementalSession } from "@/lib/orca/commands";
@@ -22,7 +24,7 @@ import { handleSessionOrItemCommandComplete, replyOrcaBotItem } from "@/lib/orca
 import { approvePlanAndDevelop, dispatchTaskToOrca, getTaskOrcaRun, handleTaskCommandComplete, handleTaskCommandProgress } from "@/lib/orca/task-loop";
 import { ORCA_QA_VERDICT_META, type TaskOrcaRunDTO } from "@/lib/orca/types";
 import { filterVisibleWorkers, resolveV3Access, RESTRICTED_OA_PROJECT } from "@/lib/orca/v3/access";
-import { enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
+import { bindBotItemToTask, enqueueBotItemReply } from "@/lib/orca/v3/bot-led";
 import { getV3Bot, listV3Bots, parseBotDependencies } from "@/lib/orca/v3/bots-view";
 import { ingestBridgeSyncV3, mergeAgentCatalog } from "@/lib/orca/v3/ingest";
 import { loadOrcaOverview } from "@/lib/orca/v3/overview";
@@ -47,6 +49,7 @@ import {
   normalizeWorktreeBots,
   resolveBotHomeDir,
 } from "../../scripts/orca/oa-orca-bridge.mjs";
+import { mustFail, SIGNED_OUT } from "./action-result";
 import {
   buildRealShapeLegacyBridgePayload,
   buildV3Payloads,
@@ -531,126 +534,118 @@ describe("QA-Minor 1 ~ 6", () => {
     assert.equal(header.includes("runData.canApproveOrMerge || runData.canDispatch"), false);
   });
 
-  it("m5：写路由先插件开关与 RBAC，再安全解析 JSON（越权 403、畸形 400 invalid_json、绝不 500）", async () => {
+  it("m5：写入口先看登录、插件开关与权限，再看参数：未登录 / 越权 / 插件停用都不写入，参数不合法返回明确错误码", async () => {
     const ctx = await bootTwoHosts();
     const memberUser = await createUser("member");
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id, memberIds: [memberUser.id] });
     const { task } = await createRun(ctx, project, { reporterId: ctx.owner.id });
     const session = await db.orcaSession.findFirstOrThrow();
-    const worker = await db.orcaWorker.findFirstOrThrow();
-    const p = <T extends Record<string, string>>(params: T) => ({ params: Promise.resolve(params) });
-    const BAD = '{"oops": ';
-    type Handler = (req: NextRequest, ctx: never) => Promise<Response>;
-    const adminRoutes: [string, Handler, unknown][] = [
-      ["bots/items/reply", (await import("@/app/api/orca/bots/items/reply/route")).POST as unknown as Handler, undefined],
-      ["bots/[id]/topics", (await import("@/app/api/orca/bots/[id]/topics/route")).POST as unknown as Handler, p({ id: ctx.bot.id })],
-      ["projects/logical/[id]/bind", (await import("@/app/api/orca/projects/logical/[id]/bind/route")).POST as unknown as Handler, p({ id: ctx.winSetup.projectId! })],
-      ["sessions/[id]/reply", (await import("@/app/api/orca/sessions/[id]/reply/route")).POST as unknown as Handler, p({ id: session.id })],
+    const a = await import("@/app/(app)/orca/actions");
+    const { POST: qaReviewRoute } = await import("@/app/api/orca/tasks/[taskId]/qa-review/route");
+    const qaReview = () => qaReviewRoute(postJson("http://x/api/orca/tasks/qa-review", '{"oops": '), { params: Promise.resolve({ taskId: task.id }) });
+    const bindInput = { mode: "bind", oaProjectId: project.id, defaultHostSetupId: ctx.winSetup.id, workMode: "WORKER_DIRECT" };
+    type Call = [string, () => Promise<ActionResult<unknown>>];
+    const foreign: Call[] = [
+      ["回复 Bot 事项", () => a.replyOrcaBotItemAction({ botId: ctx.bot.id, itemNumber: 1, comment: "x" })],
+      ["开话题", () => a.startBotTopicAction(ctx.bot.id, { subject: "越权", body: "越权话题" })],
+      ["发会话消息", () => a.sendOrcaSessionMessageAction(session.id, "越权回复")],
+      ["拉 Bot 进项目", () => a.addProjectBotMemberAction(project.id, ctx.bot.id)],
+      ["移出项目 Bot", () => a.removeProjectBotMemberAction(project.id, ctx.bot.id)],
+      ["授权", () => a.grantOrcaBotAction(ctx.bot.id, memberUser.id)],
+      ["收回授权", () => a.revokeOrcaBotGrantAction(ctx.bot.id, memberUser.id)],
+      ["查看授权", () => a.listOrcaBotGrantsAction(ctx.bot.id)],
     ];
-    void worker;
-    const taskRoutes: [string, Handler][] = [
-      ["tasks/plan", (await import("@/app/api/orca/tasks/[taskId]/plan/route")).POST as unknown as Handler],
-      ["tasks/pr", (await import("@/app/api/orca/tasks/[taskId]/pr/route")).POST as unknown as Handler],
-      ["tasks/dispatch", (await import("@/app/api/orca/tasks/[taskId]/dispatch/route")).POST as unknown as Handler],
-      ["tasks/consult", (await import("@/app/api/orca/tasks/[taskId]/consult/route")).POST as unknown as Handler],
-      ["tasks/qa-review", (await import("@/app/api/orca/tasks/[taskId]/qa-review/route")).POST as unknown as Handler],
-      ["tasks/item-reply", (await import("@/app/api/orca/tasks/[taskId]/item-reply/route")).POST as unknown as Handler],
-      ["tasks/recover", (await import("@/app/api/orca/tasks/[taskId]/recover/route")).POST as unknown as Handler],
-      ["tasks/bind-item", (await import("@/app/api/orca/tasks/[taskId]/bind-item/route")).POST as unknown as Handler],
+    const all: Call[] = [
+      ...foreign,
+      ["绑定逻辑项目", () => a.bindLogicalProjectAction(ctx.winSetup.projectId!, bindInput)],
+      ["会话转任务", () => a.convertSessionToTaskAction(session.id, { projectId: project.id, title: "x" })],
+      ["会话导出文档", () => a.exportSessionToDocAction({ sessionId: session.id, spaceId: "space-x" })],
+      ["会诊", () => a.requestBotConsultAction(task.id, { botId: ctx.bot.id, prompt: "x" })],
+      ["派单", () => a.dispatchTaskToOrcaAction({ taskId: task.id })],
+      ["任务里回复事项", () => a.replyTaskBotItemAction(task.id, { answer: "x", version: 0 })],
+      ["方案反馈", () => a.submitPlanFeedbackAction(task.id, { extraFeedback: "x" })],
+      ["确认方案", () => a.approvePlanAndDevelopAction(task.id)],
+      ["打回 PR", () => a.requestChangesOnPrAction(task.id, "x")],
+      ["合并 PR", () => a.requestMergePrAction(task.id)],
+      ["中止", () => a.cancelOrcaRunAction(task.id)],
+      ["重试", () => a.retryOrcaRunAction(task.id)],
+      ["续跑", () => a.recoverOrcaRunAction(task.id, "retry_step")],
     ];
-    const sessionRoutes: [string, Handler][] = [
-      ["sessions/export-doc", (await import("@/app/api/orca/sessions/[id]/export-doc/route")).POST as unknown as Handler],
-      ["sessions/create-task", (await import("@/app/api/orca/sessions/[id]/create-task/route")).POST as unknown as Handler],
-    ];
-    const taskParams = p({ taskId: task.id }) as never;
+    const runBefore = await db.taskOrcaRun.findUniqueOrThrow({ where: { taskId: task.id } });
+    const assertNothingWritten = async (when: string) => {
+      assert.equal(await db.orcaCommand.count(), 0, `${when}：不产生指令`);
+      assert.equal(await db.orcaBotGrant.count(), 0, `${when}：不产生授权`);
+      assert.equal(await db.projectOrcaBot.count({ where: { projectId: project.id } }), 1, `${when}：项目 Bot 不变`);
+      assert.deepEqual(await db.taskOrcaRun.findUniqueOrThrow({ where: { taskId: task.id } }), runBefore, `${when}：研发运行不变`);
+    };
 
-    // 1) v5 严格所有权：这四条写路由的前置守卫改为「插件 + 登录态」，资产所有权在服务层逐一强制。
-    //    畸形 JSON 对任何登录用户一律 400 invalid_json（无信息泄露、绝不 500）；
-    //    越权语义由「有效请求体 + 他人资产 → 404 not_found + denied 审计」保证（紧随其后的断言）。
+    // 1) 未登录
+    currentUser = null;
+    for (const [name, call] of all) assert.deepEqual(await call(), SIGNED_OUT, name);
+    assert.equal((await qaReview()).status, 401);
+    await assertNothingWritten("未登录");
+
+    // 2) v5 严格所有权：成员操作他人资产按不存在拒绝，并留下 denied 审计；没有 orca:admin 的成员不能绑定逻辑项目
     currentUser = plainMember(memberUser.id);
-    for (const [name, handler, params] of adminRoutes) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), params as never);
-      assert.equal(res.status, 400, `${name} 畸形 JSON 应 400 invalid_json（所有权在服务层判定），实际 ${res.status}`);
-    }
     const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } });
-    const foreignAttempts: [string, Handler, unknown, Record<string, unknown>][] = [
-      ["bots/items/reply", adminRoutes[0][1], undefined, { botId: ctx.bot.id, itemNumber: 1, comment: "x" }],
-      ["bots/[id]/topics", adminRoutes[1][1], adminRoutes[1][2], { text: "越权话题" }],
-      ["projects/logical/[id]/bind", adminRoutes[2][1], adminRoutes[2][2], { mode: "bind", oaProjectId: project.id, defaultHostSetupId: ctx.winSetup.id, workMode: "WORKER_DIRECT" }],
-      ["sessions/[id]/reply", adminRoutes[3][1], adminRoutes[3][2], { message: "越权回复" }],
-    ];
-    for (const [name, handler, params, validBody] of foreignAttempts) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, validBody), params as never);
-      assert.equal(res.status, 404, `${name} 成员对他人资产应 404，实际 ${res.status}`);
-    }
-    assert.ok(await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } }) > deniedBefore, "越权写必须留下 denied 审计");
+    for (const [name, call] of foreign) mustFail(await call(), "not_found", name);
+    assert.ok((await db.auditLog.count({ where: { action: "denied", userId: memberUser.id } })) >= deniedBefore + foreign.length, "每次越权都留下 denied 审计");
+    assert.deepEqual(await a.bindLogicalProjectAction(ctx.winSetup.projectId!, bindInput), { ok: false, error: "没有权限执行该操作" });
+    await assertNothingWritten("越权");
 
-    // 2) 有权管理员：畸形 JSON 一律 400 invalid_json，绝不 500
+    // 3) 有权管理员传入不合法的参数：返回明确错误码，不在业务层炸开
     currentUser = ctx.admin;
-    for (const [name, handler, params] of adminRoutes) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), params as never);
-      assert.equal(res.status, 400, `${name} 畸形 JSON 应 400，实际 ${res.status}`);
-      assert.equal((await res.json()).code, "invalid_json", name);
-    }
-    for (const [name, handler] of taskRoutes) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), taskParams);
-      assert.equal(res.status, 400, `${name} 畸形 JSON 应 400，实际 ${res.status}`);
-      assert.equal((await res.json()).code, "invalid_json", name);
-    }
-    for (const [name, handler] of sessionRoutes) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), p({ id: session.id }) as never);
-      assert.equal(res.status, 400, `${name} 畸形 JSON 应 400，实际 ${res.status}`);
-      assert.equal((await res.json()).code, "invalid_json", name);
-    }
-    // 数组 / 标量请求体同样 400，而不是在业务层炸成 500
-    const arr = await taskRoutes[0][1](postJson("http://x/api/orca/tasks/plan", "[1,2]"), taskParams);
-    assert.equal(arr.status, 400);
+    const malformed: Call[] = [
+      ["回复 Bot 事项", () => a.replyOrcaBotItemAction({ botId: ctx.bot.id, itemUid: 1 } as never)],
+      ["开话题", () => a.startBotTopicAction(ctx.bot.id, [1, 2] as never)],
+      ["绑定逻辑项目", () => a.bindLogicalProjectAction(ctx.winSetup.projectId!, [1, 2])],
+      ["发会话消息", () => a.sendOrcaSessionMessageAction(session.id, { oops: 1 } as never)],
+      ["会话转任务", () => a.convertSessionToTaskAction(session.id, [1, 2] as never)],
+      ["会诊", () => a.requestBotConsultAction(task.id, { botId: ctx.bot.id, prompt: 1 } as never)],
+      ["方案反馈", () => a.submitPlanFeedbackAction(task.id, [1, 2] as never)],
+      ["确认方案", () => a.approvePlanAndDevelopAction(task.id, { answers: "x" } as never)],
+    ];
+    for (const [name, call] of malformed) mustFail(await call(), "invalid_payload", name);
+    const badJson = await qaReview();
+    assert.equal(badJson.status, 400);
+    assert.equal((await badJson.json()).code, "invalid_json");
+    await assertNothingWritten("参数不合法");
 
-    // 3) 插件停用：即使请求体畸形也先返回 403 plugin_disabled
+    // 4) 插件停用：连有权管理员也一律拒绝
     await db.appSetting.update({ where: { key: "orca" }, data: { enabled: false } });
-    for (const [name, handler, params] of [...adminRoutes, ...taskRoutes.map(([n, h]) => [n, h, taskParams] as [string, Handler, unknown])]) {
-      const res = await handler(postJson(`http://x/api/orca/${name}`, BAD), params as never);
-      assert.equal(res.status, 403, `${name} 插件停用应 403`);
-      assert.equal((await res.json()).code, "plugin_disabled", name);
+    for (const [name, call] of all) {
+      const res = await call();
+      assert.ok(!res.ok && (res.code === "plugin_disabled" || /^「Orca.*」应用已停用$/.test(res.error)), `${name}：${JSON.stringify(res)}`);
     }
+    const off = await qaReview();
+    assert.equal(off.status, 403);
+    assert.equal((await off.json()).code, "plugin_disabled");
+    await expectPluginError(bindBotItemToTask(db, ctx.admin, task.id, "item-needs-you"), 403, "plugin_disabled");
+    await assertNothingWritten("插件停用");
     await db.appSetting.update({ where: { key: "orca" }, data: { enabled: true } });
-
-    // 4) Server Action 入口补齐插件开关与任务可见性校验
-    const actions = src("src/app/(app)/orca/actions.ts");
-    for (const fn of ["replyTaskBotItemAction", "recoverOrcaRunAction"]) {
-      const body = actions.slice(actions.indexOf(`export async function ${fn}`), actions.indexOf(`export async function ${fn}`) + 500);
-      assert.ok(body.includes("await assertOrcaPluginEnabled(db);"), `${fn} 需先校验插件开关`);
-      assert.ok(body.includes("await assertOrcaTaskAccess(db, user, taskId"), `${fn} 需校验任务可见性`);
-    }
   });
 
-  it("m6：item-reply / recover / bind-item 与拍板守卫统一校验 isPmsAppEnabled 与 canViewTask", async () => {
+  it("m6：任务侧拍板 / 续跑 / 绑定事项与拍板守卫统一校验 isPmsAppEnabled 与 canViewTask", async () => {
     const ctx = await bootTwoHosts();
     const project = await createBoundProject(ctx, { ownerId: ctx.owner.id });
     const { task } = await createRun(ctx, project, { reporterId: ctx.owner.id, data: { status: "FAILED", workMode: "BOT_LED", botItemUid: "item-needs-you" } });
     const stranger = await createUser("stranger");
-    const routes = {
-      "item-reply": (await import("@/app/api/orca/tasks/[taskId]/item-reply/route")).POST,
-      recover: (await import("@/app/api/orca/tasks/[taskId]/recover/route")).POST,
-      "bind-item": (await import("@/app/api/orca/tasks/[taskId]/bind-item/route")).POST,
-    };
-    const bodies: Record<string, unknown> = { "item-reply": { answer: "ok", version: 0 }, recover: { action: "retry_step" }, "bind-item": { itemUid: "item-needs-you" } };
-    const call = (name: keyof typeof routes) => routes[name](postJson(`http://x/api/orca/tasks/${task.id}/${name}`, bodies[name]), { params: Promise.resolve({ taskId: task.id }) });
+    const a = await import("@/app/(app)/orca/actions");
+    const reply = () => a.replyTaskBotItemAction(task.id, { answer: "ok", version: 0 });
+    const recover = () => a.recoverOrcaRunAction(task.id, "retry_step");
 
-    // 对任务不可见的用户（非项目成员）：一律 404，不泄露任务是否存在
-    currentUser = actorOf(stranger.id, ["orca:view", "orca:dispatch", "pms:view"]);
-    for (const name of Object.keys(routes) as (keyof typeof routes)[]) {
-      const res = await call(name);
-      assert.equal(res.status, 404, `${name} 不可见任务应 404，实际 ${res.status}`);
-    }
+    // 对任务不可见的用户（非项目成员）：一律按不存在拒绝，不泄露任务是否存在
+    const strangerActor = actorOf(stranger.id, ["orca:view", "orca:dispatch", "pms:view"]);
+    currentUser = strangerActor;
+    mustFail(await reply(), "not_found", "拍板");
+    mustFail(await recover(), "not_found", "续跑");
+    await expectPluginError(bindBotItemToTask(db, strangerActor, task.id, "item-needs-you"), 404, "not_found");
 
     // PMS 应用停用：超管 / 创建人也不得操作
     await db.appSetting.update({ where: { key: "pms" }, data: { enabled: false } });
     currentUser = ctx.admin;
-    for (const name of Object.keys(routes) as (keyof typeof routes)[]) {
-      const res = await call(name);
-      assert.equal(res.status, 403, `${name} PMS 停用应 403，实际 ${res.status}`);
-    }
+    for (const res of [await reply(), await recover()]) assert.match(res.ok ? "" : res.error, /应用已停用$/);
+    await expectPluginError(bindBotItemToTask(db, ctx.admin, task.id, "item-needs-you"), 403, "forbidden");
     assert.equal(await canApproveOrMergeOrcaTask(db, ctx.admin, { id: task.id, projectId: project.id, reporterId: ctx.owner.id }), false, "PMS 停用时拍板守卫为 false");
     await db.appSetting.update({ where: { key: "pms" }, data: { enabled: true } });
     assert.equal(await canApproveOrMergeOrcaTask(db, ctx.admin, { id: task.id, projectId: project.id, reporterId: ctx.owner.id }), true);

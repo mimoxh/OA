@@ -28,6 +28,7 @@ import {
   type OwnerNode,
   type SeededProject,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -94,8 +95,7 @@ before(async () => {
       { user: member, role: "member" },
     ]);
     await seedProjectBinding(project, node);
-    const added = await addBotMember(owner, project.id, bot.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
     const run = await startRun(owner, project, bot, "引入人离开-任务");
     const notificationsBefore = (await notificationsOf(projectManager)).length;
     const activityBefore = await activityCount(projectManager, run.taskId);
@@ -120,14 +120,12 @@ before(async () => {
       { user: member, role: "member" },
     ]);
     await seedProjectBinding(project, node);
-    const added = await addBotMember(grantee, project.id, bot.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(grantee, project.id, bot.id), "把 Bot 拉进项目");
     const run = await startRun(grantee, project, bot, "授权收回-任务");
     const notificationsBefore = (await notificationsOf(projectManager)).length;
     const activityBefore = await activityCount(projectManager, run.taskId);
     rt.drain();
-    const revoked = await deleteGrant(owner, bot.id, grantee.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, bot.id, grantee.id), "收回授权");
     await rt.settle();
     const pushed = rt.drain();
     const claimedAfter = (await node.bridge.claim()).map((c) => ({ commandType: c.commandType, taskId: c.taskId }));
@@ -140,11 +138,9 @@ before(async () => {
     await grantAs(owner, bot.id, otherGrantee, "USE");
     const project = await seedProject(projectManager, [{ user: owner, role: "owner" }, { user: member, role: "member" }]);
     await seedProjectBinding(project, node);
-    const added = await addBotMember(owner, project.id, bot.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
     const run = await startRun(owner, project, bot, "所有者引入-任务");
-    const revoked = await deleteGrant(owner, bot.id, otherGrantee.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, bot.id, otherGrantee.id), "收回授权");
     ownIntroduced = { project, bot, taskId: run.taskId };
   }
 });
@@ -158,8 +154,7 @@ function scenarioSuite(label: string, pick: () => Scenario) {
     it("该 Bot 退出项目：留在项目里、能看到该 Bot 的人在项目 Bot 成员列表里看不到它", async () => {
       const s = pick();
       const res = await listBotMembers(s.observer, s.project.id);
-      assert.equal(res.status, 200, res.text);
-      assert.equal(res.body.members.some((m) => m.botId === s.bot.id), false, "Bot 应已退出项目");
+      assert.equal(res.members.some((m) => m.botId === s.bot.id), false, "Bot 应已退出项目");
     });
 
     it("它在跑的任务被取消（假 Bridge 领取到取消，或任务 Orca 状态为已取消）", async () => {
@@ -203,8 +198,7 @@ scenarioSuite("所有者收回引入人（被授权人）的授权", () => revoc
 describe("#7 所有者本人作为引入人", () => {
   it("收回别人的授权不影响所有者引入的成员关系与在跑任务", async () => {
     const members = await listBotMembers(owner, ownIntroduced.project.id);
-    assert.equal(members.status, 200, members.text);
-    assert.ok(members.body.members.some((m) => m.botId === ownIntroduced.bot.id), "Bot 仍在项目中");
+    assert.ok(members.members.some((m) => m.botId === ownIntroduced.bot.id), "Bot 仍在项目中");
     const detail = await taskDetailOf(owner, ownIntroduced.taskId);
     assert.equal(detail?.task.assigneeId, ownIntroduced.bot.virtualUserId, "负责人仍是该 Bot");
     const run = await taskRunOf(owner, ownIntroduced.taskId);

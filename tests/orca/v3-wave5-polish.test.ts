@@ -2,8 +2,6 @@ import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 // Wave 5 收口回归：成员内网 URL 投影、任务权限硬门、研发轮次 checkpoint、dispatch link kind 与 v3 细节修复。
 import "./setup-db";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
@@ -29,6 +27,8 @@ import {
   reviewQaNeedsReview,
 } from "@/lib/orca/task-loop";
 import { completeBridgeCommand, failBridgeCommand, reportBridgeCommandProgress } from "@/lib/orca/bridge-commands";
+import { exportSessionToDoc } from "@/lib/orca/service";
+import { convertSessionToTask } from "@/lib/orca/session-chat";
 import { resolveDispatchHostSetup } from "@/lib/orca/v3/dispatch-host";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { computeOrcaCounts, loadOrcaOverview } from "@/lib/orca/v3/overview";
@@ -452,12 +452,12 @@ describe("wave5 minors · settled 口径 / session 身份 / removed setup / rout
     await expectPluginError(requestChangesOnPr(db, ctx.admin, changesRows.task.id, { feedback: "继续修改" }, { wakeFetch: async () => new Response(null, { status: 200 }) }), 409, "host_setup_removed");
   });
 
-  it("session create-task/export-doc 先做会话可见性检查再解析 JSON", () => {
-    for (const rel of ["src/app/api/orca/sessions/[id]/create-task/route.ts", "src/app/api/orca/sessions/[id]/export-doc/route.ts"]) {
-      const text = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-      assert.ok(text.indexOf("getSessionDetail(db, user, id") > -1, rel);
-      assert.ok(text.indexOf("getSessionDetail(db, user, id") < text.indexOf("readOrcaJsonBody(req)"), rel);
-    }
+  it("会话转任务 / 导出文档：看不到会话的人先被按不存在拒绝，不会先看到参数错误", async () => {
+    await bootTwoHosts();
+    const session = await db.orcaSession.findFirstOrThrow();
+    const stranger = actorOf((await createUser("stranger")).id, ["orca:view", "pms:view", "docs:view", "docs:edit"]);
+    await expectPluginError(convertSessionToTask(db, stranger, session.id, {} as never), 404, "not_found");
+    await expectPluginError(exportSessionToDoc(db, stranger, { sessionId: session.id, spaceId: "" }), 404, "not_found");
   });
 });
 

@@ -22,6 +22,7 @@ import {
   type OwnerBot,
   type OwnerNode,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -182,8 +183,7 @@ describe("Bot 跟拉入人绑定：拉入人失去 use 能力", () => {
     assert.ok(await botRow(groupId, bot.id), "降到 USE 仍有 use 能力，Bot 留在群里");
     const since = new Date(Date.now() - 1000);
     rt.drain();
-    const revoked = await deleteGrant(owner, bot.id, grantee.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, bot.id, grantee.id), "收回授权");
     await rt.settle();
     const pushes = rt.drain();
     await assertBotGone(groupId, bot, [owner]);
@@ -198,8 +198,7 @@ describe("Bot 跟拉入人绑定：拉入人失去 use 能力", () => {
     await grantAs(owner, bot.id, tmp, "USE");
     const groupId = await newGroup("所有者拉入不受影响", [owner, tmp]);
     await addBot(owner, groupId, bot);
-    const revoked = await deleteGrant(owner, bot.id, tmp.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, bot.id, tmp.id), "收回授权");
     assert.ok(await botRow(groupId, bot.id));
     assert.ok((await memberIds(owner, groupId)).includes(bot.virtualUserId));
   });

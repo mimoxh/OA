@@ -677,7 +677,7 @@ export type DispatchTaskToOrcaInput = z.input<typeof dispatchTaskSchema>;
 
 /**
  * 派单 / 会诊写锁事务内的入口基础权限复查，必须传入 reloadFreshUserForTx 重新加载的用户。
- * 与写锁前的入口守卫（requireOrcaRouteUser("dispatch") + assertOrcaTaskAccess）逐项同义：
+ * 与写锁前的入口守卫（插件开关 + orca:dispatch + assertOrcaTaskAccess）逐项同义：
  * 插件启用 → orca:dispatch → PMS 应用启用 → pms:view + Orca 任务权限 → 任务在其项目数据范围内可见。
  * 事务内写的拒绝审计会随回滚丢失，拒绝时把审计文案交给 onDenied，由调用方在事务回滚后补写。
  */

@@ -21,6 +21,7 @@ import {
   type OwnerNode,
   type SeededProject,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -71,10 +72,8 @@ before(async () => {
     { user: botOwner, role: "member" },
   ]);
   assert.equal(await db.projectOrcaBinding.count({ where: { projectId: project.id } }), 0, "项目没有绑定任何 Orca 仓库");
-  const addedByLead = await addBotMember(lead, project.id, node.bots.mimo.id);
-  assert.equal(addedByLead.status, 200, addedByLead.text);
-  const addedByOwner = await addBotMember(botOwner, project.id, node.bots.docs.id);
-  assert.equal(addedByOwner.status, 200, addedByOwner.text);
+  mustSucceed(await addBotMember(lead, project.id, node.bots.mimo.id), "把 Bot 拉进项目");
+  mustSucceed(await addBotMember(botOwner, project.id, node.bots.docs.id), "把 Bot 拉进项目");
   const group = await createGroupAs(lead, "v5 #8 未绑定建任务群", [botOwner, projectManager]);
   assert.ok(group.ok, group.ok ? "" : group.error);
   groupId = group.data.conversationId;

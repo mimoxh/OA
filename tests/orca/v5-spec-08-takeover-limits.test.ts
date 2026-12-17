@@ -26,6 +26,7 @@ import {
   type OwnerNode,
   type SeededProject,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -53,12 +54,10 @@ before(async () => {
   ]);
   await seedProjectBinding(project, node);
   for (const bot of [node.bots.mimo, node.bots.docs]) {
-    const added = await addBotMember(owner, project.id, bot.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
   }
   unboundProject = await seedProject(projectManager, [{ user: owner, role: "owner" }]);
-  const addedUnbound = await addBotMember(owner, unboundProject.id, node.bots.mimo.id);
-  assert.equal(addedUnbound.status, 200, addedUnbound.text);
+  mustSucceed(await addBotMember(owner, unboundProject.id, node.bots.mimo.id), "把 Bot 拉进项目");
 });
 
 after(async () => {

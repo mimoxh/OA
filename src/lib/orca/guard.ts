@@ -310,17 +310,13 @@ export async function findOrcaTaskAccessDenial(
 
 /**
  * 安全解析写路由 JSON 请求体：必须在插件开关与 RBAC 鉴权之后调用。
- * 畸形 JSON 统一 400 invalid_json；allowEmpty 时空请求体视为 {}；非对象（数组 / 标量 / null）同样 400。
+ * 畸形 JSON、空请求体与非对象（数组 / 标量 / null）统一 400 invalid_json。
  */
-export async function readOrcaJsonBody(req: { text(): Promise<string> }, opts: { allowEmpty?: boolean } = {}): Promise<Record<string, unknown>> {
+export async function readOrcaJsonBody(req: { text(): Promise<string> }): Promise<Record<string, unknown>> {
   let text = "";
   try {
     text = await req.text();
   } catch {
-    throw new OrcaPluginError(400, "invalid_json", "请求体不是合法的 JSON");
-  }
-  if (!text.trim()) {
-    if (opts.allowEmpty) return {};
     throw new OrcaPluginError(400, "invalid_json", "请求体不是合法的 JSON");
   }
   let parsed: unknown;

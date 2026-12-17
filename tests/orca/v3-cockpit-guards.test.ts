@@ -1,7 +1,7 @@
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
-import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
@@ -20,6 +20,7 @@ import {
   requestBotConsult,
 } from "@/lib/orca/task-loop";
 import { bindBotItemToTask } from "@/lib/orca/v3/bot-led";
+import { mustFail } from "./action-result";
 import { buildV3Payloads } from "./v3-fixture";
 
 let currentUser: CurrentUser | null = null;
@@ -31,7 +32,7 @@ require.cache[dalPath] = { id: dalPath, filename: dalPath, loaded: true, exports
   can: (u: CurrentUser, p: string) => u.permissions.includes("admin") || u.permissions.includes(p),
 } } as unknown as NodeJS.Module;
 
-let postItemReply: typeof import("@/app/api/orca/tasks/[taskId]/item-reply/route").POST;
+let replyTaskBotItemAction: typeof import("@/app/(app)/orca/actions").replyTaskBotItemAction;
 
 function makeUser(id: string, permissions: string[], superAdmin = false): CurrentUser {
   return { id, name: id, email: `${id}@x.test`, avatarColor: "#334155", title: null, roleKey: superAdmin ? "admin" : "member", roleName: "r", roles: [], departmentId: null, departmentName: null, permissions, dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" }, superAdmin, railPins: [], railOrder: [] } as CurrentUser;
@@ -45,7 +46,7 @@ function boot() {
 }
 
 async function bootFresh() {
-  ({ POST: postItemReply } = await import("@/app/api/orca/tasks/[taskId]/item-reply/route"));
+  ({ replyTaskBotItemAction } = await import("@/app/(app)/orca/actions"));
   await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
   const suffix = Math.random().toString(36).slice(2, 8);
   const role = await db.role.create({ data: { key: `v3cg-${suffix}`, name: "v3cg", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
@@ -105,15 +106,11 @@ describe("orca v3 cockpit guards（非创建人非项目管理员成员 → 全�
     for (const [label, fn] of cases) {
       await assert.rejects(fn, (e: unknown) => { expectForbidden(e, label); return true; }, `${label} 必须 reject`);
     }
-    // item-reply 走路由（守卫在路由层）
+    // 任务侧事项拍板走 Server Action（守卫在动作里）
     const botRun = await makeRun(ctx, { workMode: "BOT_LED", botItemUid: "guard-item-1" });
     await db.orcaBotItem.create({ data: { botId: ctx.bot.id, uid: "guard-item-1", title: "guard item", status: "needs_you" } }).catch(() => null);
     currentUser = member;
-    const res = await postItemReply(
-      new NextRequest(`http://oa.test/api/orca/tasks/${botRun.task.id}/item-reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answer: "hi", version: 0 }) }),
-      { params: Promise.resolve({ taskId: botRun.task.id }) },
-    );
-    assert.equal(res.status, 403, "item-reply 对 plain member 必须 403");
+    mustFail(await replyTaskBotItemAction(botRun.task.id, { answer: "hi", version: 0 }), "forbidden", "plain member 在任务里拍板");
   });
 
   it("任务创建人本人不被误伤（守卫通过后才轮到业务校验）", async () => {

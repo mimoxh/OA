@@ -1,7 +1,7 @@
 // 仓库策略「任务进入待办且指派给 Orca 时自动触发」（ProjectOrcaBinding.triggerStatus = ON_TODO）在任务多维表格上同样生效：
 // 项目页桌面端的任务视图只有多维表格，在表格里改状态、在状态看板里拖回「待办」都走 Base 的行更新，与任务抽屉里改状态的结果一致。
 import "./setup-db";
-import { actorOf, addBotMember, createUser, enableOrcaAndPms, RealtimeCapture, registerOwnerNode, seedProject, seedProjectBinding, updateTaskAs, type OwnerNode, type SeededProject, type V5User } from "./v5-harness";
+import { actorOf, addBotMember, createUser, enableOrcaAndPms, mustSucceed, RealtimeCapture, registerOwnerNode, seedProject, seedProjectBinding, updateTaskAs, type OwnerNode, type SeededProject, type V5User } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
@@ -35,7 +35,7 @@ before(async () => {
   node = await registerOwnerNode(owner);
   project = await seedProject(owner, [{ user: owner, role: "owner" }]);
   await seedProjectBinding(project, node);
-  assert.equal((await addBotMember(owner, project.id, node.bots.mimo.id)).status, 200);
+  mustSucceed(await addBotMember(owner, project.id, node.bots.mimo.id), "把 Bot 拉进项目");
   await db.projectOrcaBinding.updateMany({ where: { projectId: project.id }, data: { triggerStatus: "ON_TODO" } });
 });
 

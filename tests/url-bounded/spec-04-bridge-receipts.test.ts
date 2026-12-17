@@ -19,6 +19,7 @@ import {
   type OwnerBot,
   type OwnerNode,
   type V5User,
+  mustSucceed,
 } from "../orca/v5-harness";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
@@ -65,8 +66,7 @@ before(async () => {
   bot = node.bots.mimo;
   const project = await seedProject(owner, []);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(owner, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
   projectId = project.id;
   spareNode = await registerOwnerNode(await createUser("备用节点所有者"));
 

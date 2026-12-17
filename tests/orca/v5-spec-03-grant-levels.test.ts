@@ -21,14 +21,16 @@ import {
   registerOwnerNode,
   type OwnerNode,
   type V5User,
+  mustFail,
+  mustSucceed,
+  sendSessionMessage,
+  startTopic,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { loadContactsOrcaBots } from "@/lib/orca/contacts";
 import { GET as modelGetRoute, POST as modelPostRoute } from "@/app/api/orca/bots/[id]/model/route";
-import { POST as topicsRoute } from "@/app/api/orca/bots/[id]/topics/route";
-import { POST as sessionReplyRoute } from "@/app/api/orca/sessions/[id]/reply/route";
 
 const TARGET_MODEL = { agent: "codex", model: "gpt-test", effort: "high" };
 
@@ -43,9 +45,8 @@ let outsider: V5User;
 let superAdmin: V5User;
 
 async function grantLevels(botId: string): Promise<Record<string, string | undefined>> {
-  const res = await listGrants(owner, botId);
-  assert.equal(res.status, 200, res.text);
-  return Object.fromEntries(res.body.grants.map((g) => [g.userId, g.level]));
+  const grants = mustSucceed(await listGrants(owner, botId), "读取授权列表");
+  return Object.fromEntries(grants.map((g) => [g.userId, g.level]));
 }
 
 async function grantUserIds(botId: string): Promise<string[]> {
@@ -81,7 +82,7 @@ after(async () => {
 });
 
 describe("#3 授权级别：授权接口的 level 契约", () => {
-  it("所有者以使用级、管理级授权后，GET 授权列表逐项返回对应 level", async () => {
+  it("所有者以使用级、管理级授权后，授权列表逐项返回对应 level", async () => {
     const bot = node.bots.mimo;
     await grantAs(owner, bot.id, useGrantee, "USE");
     await grantAs(owner, bot.id, manageGrantee, "MANAGE");
@@ -90,7 +91,7 @@ describe("#3 授权级别：授权接口的 level 契约", () => {
     assert.equal(levels[manageGrantee.id], "MANAGE");
   });
 
-  it("POST 不带 level 时缺省视为 MANAGE", async () => {
+  it("授权时不带 level 缺省视为 MANAGE", async () => {
     const bot = node.bots.mimo;
     await grantAs(owner, bot.id, defaultGrantee);
     assert.equal((await grantLevels(bot.id))[defaultGrantee.id], "MANAGE");
@@ -115,7 +116,7 @@ describe("#3 授权级别：授权接口的 level 契约", () => {
 });
 
 describe("#3 只有所有者能增删改授权（被授权人不能转授）", () => {
-  it("使用级与管理级被授权人调用授权接口 GET / POST / DELETE 均 403，所有者视角授权列表不变，局外人仍看不到 Bot", async () => {
+  it("使用级与管理级被授权人查看 / 授予 / 收回授权均被拒（forbidden），所有者视角授权列表不变，局外人仍看不到 Bot", async () => {
     const bot = node.bots.release;
     await grantAs(owner, bot.id, useGrantee, "USE");
     await grantAs(owner, bot.id, manageGrantee, "MANAGE");
@@ -127,20 +128,20 @@ describe("#3 只有所有者能增删改授权（被授权人不能转授）", (
         await postGrant(grantee, bot.id, grantee.id, "MANAGE"),
         await deleteGrant(grantee, bot.id, grantee === useGrantee ? manageGrantee.id : useGrantee.id),
       ];
-      for (const res of attempts) assert.equal(res.status, 403, `${grantee.name}：${res.text}`);
+      for (const res of attempts) mustFail(res, "forbidden", grantee.name);
     }
     assert.deepEqual(await grantUserIds(bot.id), before);
     const contacts = await loadContactsOrcaBots(db, await actorOf(outsider));
     assert.equal(contacts.some((c) => c.botId === bot.id), false, "转授未生效：局外人通讯录里没有该 Bot");
   });
 
-  it("超管调用授权接口被拒（403 / 404）且零写入", async () => {
+  it("超管查看 / 授予 / 收回授权被拒且零写入", async () => {
     const bot = node.bots.release;
     const before = await grantUserIds(bot.id);
     const attempts = [await listGrants(superAdmin, bot.id), await postGrant(superAdmin, bot.id, outsider.id, "MANAGE"), await deleteGrant(superAdmin, bot.id, useGrantee.id)];
     for (const res of attempts) {
-      assert.ok([403, 404].includes(res.status), res.text);
-      assertNoLeak(res.body, botMarkers(bot), "超管的授权接口响应");
+      mustFail(res, ["forbidden", "not_found"], "超管操作授权");
+      assertNoLeak(res, botMarkers(bot), "超管的授权动作结果");
     }
     assert.deepEqual(await grantUserIds(bot.id), before);
   });
@@ -154,10 +155,8 @@ describe("#3 使用级：能看到、能单聊、能派发，不能切换模型"
     const contacts = await loadContactsOrcaBots(db, await actorOf(useGrantee));
     assert.ok(contacts.some((c) => c.botId === bot.id));
     const home = await homeSessionId(useGrantee, bot.id);
-    const reply = await callRoute(useGrantee, sessionReplyRoute, { url: `/api/orca/sessions/${home}/reply`, params: { id: home }, body: { message: "使用级续聊" } });
-    assert.equal(reply.status, 200, reply.text);
-    const topic = await callRoute(useGrantee, topicsRoute, { url: `/api/orca/bots/${bot.id}/topics`, params: { id: bot.id }, body: { subject: "使用级派发", body: "请整理一下发布说明" } });
-    assert.equal(topic.status, 200, topic.text);
+    mustSucceed(await sendSessionMessage(useGrantee, home, "使用级续聊"), "续聊");
+    mustSucceed(await startTopic(useGrantee, bot.id, { subject: "使用级派发", body: "请整理一下发布说明" }), "开新话题");
     const claimed = await node.bridge.claim();
     assert.ok(claimed.some((c) => c.commandType === "session.send_message" && c.payload.instruction === "使用级续聊"));
     assert.ok(claimed.some((c) => c.commandType === "bot.start_topic" && c.payload.orcaBotId === bot.orcaBotId));
@@ -203,8 +202,7 @@ describe("#3 收回授权", () => {
     await grantAs(owner, bot.id, target, "USE");
     assert.equal((await botChats(target, bot.id)).status, 200);
     rt.drain();
-    const res = await deleteGrant(owner, bot.id, target.id);
-    assert.equal(res.status, 200, res.text);
+    mustSucceed(await deleteGrant(owner, bot.id, target.id), "收回授权");
     await rt.settle();
     const pushed = rt.drain().filter((i) => i.event.type === "orca.bot.revoked");
     assert.ok(pushed.length > 0, "应推送收回事件");

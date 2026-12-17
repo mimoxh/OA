@@ -1,5 +1,6 @@
 import type { OrcaWriteTx } from "@/lib/orca/v3/tx";
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -26,6 +27,7 @@ require.cache[dalPath] = {
   },
 } as unknown as NodeJS.Module;
 
+import { mustFail, mustSucceed } from "./action-result";
 import { exchangeBridgePairCode, ingestBridgeSync, issueBridgePairToken, setBridgeNodeWakeWebhook } from "@/lib/orca/bridge";
 import { setProjectBotAllowIm, setProjectBots, setSessionSharedProject, syncRepoToNewProject, updateProjectBindingPolicy } from "@/lib/orca/service";
 import { ensureOrcaBotVirtualUser, getProjectOrcaDispatchOptions, listAccessibleOrcaVirtualUsersForBase, listProjectImOrcaMentions } from "@/lib/orca/virtual-user";
@@ -56,13 +58,7 @@ import { visibleBotUserWhere } from "@/lib/ai/visibility";
 import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
 
 let getTaskOrcaRoute: typeof import("@/app/api/orca/tasks/[taskId]/route").GET;
-let postTaskDispatchRoute: typeof import("@/app/api/orca/tasks/[taskId]/dispatch/route").POST;
-let postTaskPlanRoute: typeof import("@/app/api/orca/tasks/[taskId]/plan/route").POST;
-let postTaskConsultRoute: typeof import("@/app/api/orca/tasks/[taskId]/consult/route").POST;
-let postTaskPrRoute: typeof import("@/app/api/orca/tasks/[taskId]/pr/route").POST;
-let postSessionReplyRoute: typeof import("@/app/api/orca/sessions/[id]/reply/route").POST;
-let postSessionCreateTaskRoute: typeof import("@/app/api/orca/sessions/[id]/create-task/route").POST;
-let postBotItemReplyRoute: typeof import("@/app/api/orca/bots/items/reply/route").POST;
+let actions: typeof import("@/app/(app)/orca/actions");
 let getDispatchOptionsRoute: typeof import("@/app/api/orca/projects/[projectId]/dispatch-options/route").GET;
 let postBridgeClaimRoute: typeof import("@/app/api/orca/bridge/commands/claim/route").POST;
 let postBridgeProgressRoute: typeof import("@/app/api/orca/bridge/commands/[id]/progress/route").POST;
@@ -134,13 +130,7 @@ async function withTemporaryBotGrant<T>(botId: string, granteeUserId: string, fn
 
 before(async () => {
   ({ GET: getTaskOrcaRoute } = await import("@/app/api/orca/tasks/[taskId]/route"));
-  ({ POST: postTaskDispatchRoute } = await import("@/app/api/orca/tasks/[taskId]/dispatch/route"));
-  ({ POST: postTaskPlanRoute } = await import("@/app/api/orca/tasks/[taskId]/plan/route"));
-  ({ POST: postTaskConsultRoute } = await import("@/app/api/orca/tasks/[taskId]/consult/route"));
-  ({ POST: postTaskPrRoute } = await import("@/app/api/orca/tasks/[taskId]/pr/route"));
-  ({ POST: postSessionReplyRoute } = await import("@/app/api/orca/sessions/[id]/reply/route"));
-  ({ POST: postSessionCreateTaskRoute } = await import("@/app/api/orca/sessions/[id]/create-task/route"));
-  ({ POST: postBotItemReplyRoute } = await import("@/app/api/orca/bots/items/reply/route"));
+  actions = await import("@/app/(app)/orca/actions");
   ({ GET: getDispatchOptionsRoute } = await import("@/app/api/orca/projects/[projectId]/dispatch-options/route"));
   ({ POST: postBridgeClaimRoute } = await import("@/app/api/orca/bridge/commands/claim/route"));
   ({ POST: postBridgeProgressRoute } = await import("@/app/api/orca/bridge/commands/[id]/progress/route"));
@@ -408,7 +398,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
         (e: unknown) => e instanceof OrcaPluginError && e.status === 403 && e.code === "plugin_disabled",
       );
 
-      // Phase 2 HTTP API 在插件关闭时一律 403 plugin_disabled
+      // Phase 2 的 HTTP API 与 Server Action 在插件关闭时一律 plugin_disabled
       currentUser = adminUser;
       const r1 = await getDispatchOptionsRoute(new NextRequest(`http://localhost/api/orca/projects/${boundProjectId}/dispatch-options`), {
         params: Promise.resolve({ projectId: boundProjectId }),
@@ -416,14 +406,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
       assert.equal(r1.status, 403);
       assert.equal((await r1.json()).code, "plugin_disabled");
 
-      const r2 = await postSessionReplyRoute(
-        new NextRequest(`http://localhost/api/orca/sessions/${sharedSessionId}/reply`, {
-          method: "POST",
-          body: JSON.stringify({ message: "hi" }),
-        }),
-        { params: Promise.resolve({ id: sharedSessionId }) },
-      );
-      assert.equal(r2.status, 403);
+      mustFail(await actions.sendOrcaSessionMessageAction(sharedSessionId, "hi"), "plugin_disabled", "插件关闭时发会话消息");
 
       const r3 = await postBridgeClaimRoute(
         new NextRequest("http://localhost/api/orca/bridge/commands/claim", {
@@ -967,29 +950,24 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     assert.equal(binding?.orcaSessionId, "sess-im-thread-1");
   });
 
-  it("Phase 2 全部 HTTP Route Handlers 接缝验证（dispatch / plan / consult / pr / sessions / bots / bridge）", async () => {
+  it("Phase 2 入口接缝验证：Server Action（派单 / 拍板 / 会诊 / 中止 / 会话转任务 / Bot 事项回复）+ bridge 路由", async () => {
     const t = await pmsService.createTask(db, reporterUser, boundProjectId, {
-      title: "HTTP 路由接缝验证任务",
+      title: "入口接缝验证任务",
       priority: "MEDIUM",
     });
 
     currentUser = reporterUser;
-    const dRes = await postTaskDispatchRoute(
-      new NextRequest(`http://localhost/api/orca/tasks/${t.id}/dispatch`, {
-        method: "POST",
-        body: JSON.stringify({ targetRepoId: repoId, assignedBotId: primaryBotId, executionMode: "PLAN_FIRST", startNow: true }),
-      }),
-      { params: Promise.resolve({ taskId: t.id }) },
+    const dispatched = mustSucceed(
+      await actions.dispatchTaskToOrcaAction({ taskId: t.id, targetRepoId: repoId, assignedBotId: primaryBotId, executionMode: "PLAN_FIRST", startNow: true }),
+      "派单",
     );
-    assert.equal(dRes.status, 200);
-    const dJson = await dRes.json();
-    assert.ok(dJson.runId && dJson.commandId);
+    assert.ok(dispatched.runId && dispatched.commandId);
 
     const gRes = await getTaskOrcaRoute(new NextRequest(`http://localhost/api/orca/tasks/${t.id}`), {
       params: Promise.resolve({ taskId: t.id }),
     });
     assert.equal(gRes.status, 200);
-    assert.equal((await gRes.json()).run.id, dJson.runId);
+    assert.equal((await gRes.json()).run.id, dispatched.runId);
 
     // Bridge claim/progress/complete 通过真实 Route Handler 驱动
     const cRes = await postBridgeClaimRoute(
@@ -1001,7 +979,7 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     );
     assert.equal(cRes.status, 200);
     const cJson = await cRes.json();
-    const myCmd = cJson.commands.find((c: { id: string }) => c.id === dJson.commandId);
+    const myCmd = cJson.commands.find((c: { id: string }) => c.id === dispatched.commandId);
     assert.ok(myCmd);
 
     const pRes = await postBridgeProgressRoute(
@@ -1027,57 +1005,23 @@ describe("Phase 2：跨端会话续聊、会话转任务、Needs you 跨端回�
     );
     assert.equal(doneRes.status, 200);
 
-    // 普通非创建人成员通过 HTTP POST /plan 拍板 -> 403
+    // 普通非创建人成员拍板 -> forbidden
     currentUser = peerMemberUser;
-    const deniedPlan = await postTaskPlanRoute(
-      new NextRequest(`http://localhost/api/orca/tasks/${t.id}/plan`, {
-        method: "POST",
-        body: JSON.stringify({ action: "approve" }),
-      }),
-      { params: Promise.resolve({ taskId: t.id }) },
-    );
-    assert.equal(deniedPlan.status, 403);
+    mustFail(await actions.approvePlanAndDevelopAction(t.id), "forbidden", "非创建人拍板");
 
-    // 会诊路由与 PR 取消路由验证
-    const consultHttp = await withTemporaryBotGrant(frontendBotId, peerMemberUser.id, () =>
-      postTaskConsultRoute(
-        new NextRequest(`http://localhost/api/orca/tasks/${t.id}/consult`, {
-          method: "POST",
-          body: JSON.stringify({ botId: frontendBotId, prompt: "检查路由接缝" }),
-        }),
-        { params: Promise.resolve({ taskId: t.id }) },
-      ),
+    // 会诊与中止
+    mustSucceed(
+      await withTemporaryBotGrant(frontendBotId, peerMemberUser.id, () => actions.requestBotConsultAction(t.id, { botId: frontendBotId, prompt: "检查入口接缝" })),
+      "会诊",
     );
-    assert.equal(consultHttp.status, 200);
 
     currentUser = reporterUser;
-    const cancelHttp = await postTaskPrRoute(
-      new NextRequest(`http://localhost/api/orca/tasks/${t.id}/pr`, {
-        method: "POST",
-        body: JSON.stringify({ action: "cancel" }),
-      }),
-      { params: Promise.resolve({ taskId: t.id }) },
-    );
-    assert.equal(cancelHttp.status, 200);
+    mustSucceed(await actions.cancelOrcaRunAction(t.id), "中止");
 
-    // 会话转任务路由与 Bot Item 回复路由鉴权验证
-    currentUser = reporterUser;
-    const sConvRes = await postSessionCreateTaskRoute(
-      new NextRequest(`http://localhost/api/orca/sessions/${sharedSessionId}/create-task`, {
-        method: "POST",
-        body: JSON.stringify({ projectId: boundProjectId, title: "路由转出的任务", autoDispatch: false }),
-      }),
-      { params: Promise.resolve({ id: sharedSessionId }) },
-    );
-    assert.equal(sConvRes.status, 201);
+    // 会话转任务与 Bot 事项回复的鉴权
+    mustSucceed(await actions.convertSessionToTaskAction(sharedSessionId, { projectId: boundProjectId, title: "会话转出的任务", autoDispatch: false }), "会话转任务");
 
     currentUser = peerMemberUser;
-    const botRepDenied = await postBotItemReplyRoute(
-      new NextRequest("http://localhost/api/orca/bots/items/reply", {
-        method: "POST",
-        body: JSON.stringify({ botId: primaryBotId, itemNumber: 86, comment: "越权" }),
-      }),
-    );
-    assert.equal(botRepDenied.status, 404, "v5：非所有者/非被授权人回复他人 Bot 事项 → 404");
+    mustFail(await actions.replyOrcaBotItemAction({ botId: primaryBotId, itemNumber: 86, comment: "越权" }), "not_found", "v5：非所有者 / 非被授权人回复他人 Bot 事项");
   });
 });

@@ -1,5 +1,6 @@
 // Orca v4 QA 第一轮打回全量 10 项缺陷红队回归测试（1 Blocker + 4 Major + 5 Minor）
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,8 +34,10 @@ require.cache[dalPath] = {
   },
 } as unknown as NodeJS.Module;
 
+import { mustFail, mustSucceed } from "./action-result";
+
 let logicalIdRoute: typeof import("@/app/api/orca/projects/logical/[id]/route");
-let taskItemReplyRoute: typeof import("@/app/api/orca/tasks/[taskId]/item-reply/route");
+let replyTaskBotItemAction: typeof import("@/app/(app)/orca/actions").replyTaskBotItemAction;
 
 function makeUser(
   id: string,
@@ -115,7 +118,7 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
 
   before(async () => {
     logicalIdRoute = await import("@/app/api/orca/projects/logical/[id]/route");
-    taskItemReplyRoute = await import("@/app/api/orca/tasks/[taskId]/item-reply/route");
+    ({ replyTaskBotItemAction } = await import("@/app/(app)/orca/actions"));
     await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
     await db.appSetting.upsert({ where: { key: "pms" }, create: { key: "pms", enabled: true }, update: { enabled: true } });
 
@@ -575,46 +578,17 @@ describe("Orca v4 QA 第一轮打回 10 项修复红队回归", () => {
       (e: unknown) => e instanceof OrcaPluginError && e.status === 403,
     );
 
-    // 5. 路由层闭环验证 POST /api/orca/tasks/[taskId]/item-reply
-    const postReply = (taskId: string, body: Record<string, unknown>) =>
-      taskItemReplyRoute.POST(
-        new NextRequest(`http://localhost/api/orca/tasks/${taskId}/item-reply`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-        { params: Promise.resolve({ taskId }) },
-      );
+    // 5. 入口层闭环验证：任务侧事项拍板 Server Action
+    const decision = { botId, version: 1, eventId: "ev-qa-r1", picks: { q_1: ["灰度发布"] } };
 
     currentUser = superAdmin;
-    const standaloneHttpOk = await postReply(ceoStandaloneTaskId, {
-      botId,
-      itemUid: ceoBotItemUid,
-      version: 1,
-      eventId: "ev-qa-r1",
-      picks: { q_1: ["灰度发布"] },
-    });
-    assert.equal(standaloneHttpOk.status, 200, "超管在本人独立任务上 POST item-reply 必须返回 200");
+    mustSucceed(await replyTaskBotItemAction(ceoStandaloneTaskId, { ...decision, itemUid: ceoBotItemUid }), "超管在本人独立任务上拍板");
 
     currentUser = standaloneCollab;
-    const collabHttp403 = await postReply(sharedStandaloneTaskId, {
-      botId,
-      itemUid: sharedStandaloneItemUid,
-      version: 1,
-      eventId: "ev-qa-r1",
-      picks: { q_1: ["灰度发布"] },
-    });
-    assert.equal(collabHttp403.status, 403, "独立任务协作人 POST item-reply 必须返回 403");
+    mustFail(await replyTaskBotItemAction(sharedStandaloneTaskId, { ...decision, itemUid: sharedStandaloneItemUid }), "forbidden", "独立任务协作人拍板");
 
     currentUser = scopedOrcaAdmin;
-    const scopedAdminHttp403 = await postReply(visibleProjectTaskId, {
-      botId,
-      itemUid: p1LightItemUid,
-      version: 1,
-      eventId: "ev-qa-r1",
-      picks: { q_1: ["灰度发布"] },
-    });
-    assert.equal(scopedAdminHttp403.status, 403, "非 PM/非创建人的 orca:admin 在项目任务 POST item-reply 必须返回 403");
+    mustFail(await replyTaskBotItemAction(visibleProjectTaskId, { ...decision, itemUid: p1LightItemUid }), "forbidden", "非 PM / 非创建人的 orca:admin 在项目任务拍板");
     await db.orcaBotGrant.deleteMany({ where: { botId, granteeUserId: { in: [taskCreator.id, standaloneAssignee.id, standaloneCollab.id, scopedOrcaAdmin.id] } } });
   });
 

@@ -2,6 +2,7 @@
 // 铁律：仅所有者 / 被授权人可见可拉；超管 / orca:admin / 项目管理者 / 其他成员零旁路
 // （404/403 + 恰好一条 denied 审计 + 0 写入 + 0 虚拟用户 + 0 实时事件）。
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -21,6 +22,7 @@ import { getProjectOrcaDispatchOptions, listProjectImOrcaMentions } from "@/lib/
 import { encryptWakeWebhookUrl } from "@/lib/orca/commands";
 import { orcaBotDisplayName } from "@/lib/orca/virtual-user";
 import { NextRequest } from "next/server";
+import { mustFail } from "./action-result";
 import { syncActorRole } from "./actor-role";
 
 // ---- 实时事件捕获 ----
@@ -352,7 +354,7 @@ describe("v5-phase2 项目 Bot 成员", () => {
       },
     } as unknown as NodeJS.Module;
     try {
-      const route = await import("@/app/api/orca/projects/[projectId]/bot-members/route");
+      const { addProjectBotMemberAction, removeProjectBotMemberAction } = await import("@/app/(app)/orca/actions");
       const routeUserOf = (key: string, permissions: string[]): CU =>
         ({
           id: ids[key], name: key, email: `pbm-${key}@oa.test`, avatarColor: "#334155", title: null,
@@ -360,34 +362,22 @@ describe("v5-phase2 项目 Bot 成员", () => {
           permissions, dataScopes: key === "U7" ? { ...ALL_DATA_SCOPES, pms: "SELF" } : { ...ALL_DATA_SCOPES },
           superAdmin: false, railPins: [], railOrder: [],
         }) as CU;
-      const paramsOf = () => Promise.resolve({ projectId: p.id });
-      const reqOf = (url: string, method: string, body?: unknown) =>
-        new Request(url, { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) }) as never;
 
-      // U3 / U4 GET → 200 空且零泄漏
-      for (const key of ["U3", "U4"]) {
-        currentUser = routeUserOf(key, key === "U4" ? ["admin", "orca:admin", "orca:view", "pms:view", "pms:manage"] : PERMS);
-        const res = await route.GET(reqOf(`http://x/api/orca/projects/${p.id}/bot-members`, "GET"), { params: paramsOf() });
-        assert.equal(res.status, 200);
-        const text = JSON.stringify(await res.json());
-        assert.ok(!text.includes(botRow.name) && !text.includes(B1) && !text.includes(botRow.virtualUserId ?? "~~~"), `${key} GET 泄漏`);
-        const parsed = JSON.parse(text) as { members: unknown[]; candidates: unknown[] };
-        assert.equal(parsed.members.length, 0);
-        assert.equal(parsed.candidates.length, 0);
+      // U3 / U4 读取 → 空列表且零泄漏
+      for (const viewer of [u3(), u4()]) {
+        const listed = { members: await listProjectBotMembers(db, viewer, p.id), candidates: await listProjectBotCandidates(db, viewer, p.id) };
+        const text = JSON.stringify(listed);
+        assert.ok(!text.includes(botRow.name) && !text.includes(B1) && !text.includes(botRow.virtualUserId ?? "~~~"), `${viewer.name} 读取泄漏`);
+        assert.deepEqual(listed, { members: [], candidates: [] });
       }
-      // U1 GET → members 含 B1
-      currentUser = routeUserOf("U1", PERMS);
-      const res1 = await route.GET(reqOf(`http://x/api/orca/projects/${p.id}/bot-members`, "GET"), { params: paramsOf() });
-      const body1 = (await res1.json()) as { members: { botId: string }[] };
-      assert.ok(body1.members.some((m) => m.botId === B1));
-      // U3 POST → 404
+      // U1 读取 → members 含 B1
+      assert.ok((await listProjectBotMembers(db, u1(), p.id)).some((m) => m.botId === B1));
+      // U3 添加 → 按不存在拒绝
       currentUser = routeUserOf("U3", PERMS);
-      const resPost = await route.POST(reqOf(`http://x/api/orca/projects/${p.id}/bot-members`, "POST", { botId: B1 }), { params: paramsOf() });
-      assert.equal(resPost.status, 404);
-      // U4 DELETE → 404，挂载仍在
+      mustFail(await addProjectBotMemberAction(p.id, B1), "not_found", "U3 添加他人的 Bot");
+      // U4 移除 → 按不存在拒绝，挂载仍在
       currentUser = routeUserOf("U4", ["admin", "orca:admin", "orca:view", "pms:view", "pms:manage"]);
-      const resDel = await route.DELETE(reqOf(`http://x/api/orca/projects/${p.id}/bot-members?botId=${B1}`, "DELETE"), { params: paramsOf() });
-      assert.equal(resDel.status, 404);
+      mustFail(await removeProjectBotMemberAction(p.id, B1), "not_found", "U4 移除他人的 Bot");
       assert.equal(await db.projectOrcaBot.count({ where: { projectId: p.id, botId: B1 } }), 1);
     } finally {
       if (prevDal) require.cache[dalPath] = prevDal;

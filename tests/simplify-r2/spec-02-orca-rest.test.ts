@@ -7,7 +7,6 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { ROOT, exists, read, sourceFiles } from "./support";
 
-const TODO = { todo: "#02 删掉只被测试调用的 Orca REST 端点" };
 const ORCA_API = "src/app/api/orca";
 
 /** 盘点核对过：前端、桥接脚本、手机和桌面壳都不调用，只有测试调用 */
@@ -78,7 +77,7 @@ function resolves(urlPath: string): boolean {
 }
 
 describe("#02 删掉只被测试调用的 Orca REST 端点", () => {
-  it("15 个只被测试调用的端点已删除", TODO, () => {
+  it("15 个只被测试调用的端点已删除", () => {
     assert.deepEqual(
       REMOVED.filter((p) => exists(`${ORCA_API}/${p}/route.ts`)),
       [],

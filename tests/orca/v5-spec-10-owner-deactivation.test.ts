@@ -29,6 +29,7 @@ import {
   type OwnerNode,
   type SeededProject,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -112,8 +113,7 @@ before(async () => {
     { user: grantee, role: "member" },
   ]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(owner, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(owner, project.id, bot.id), "把 Bot 拉进项目");
   const task = await mustCreateTask(owner, project.id, { title: "所有者停用-任务", assigneeId: bot.virtualUserId });
   assert.equal(task.takeover[0]?.status, "dispatched");
   taskId = task.id;
@@ -176,13 +176,12 @@ describe("#10 恢复所有者", () => {
     await ensureOwnerRestored();
     const contacts = await loadContactsOrcaBots(db, await actorOf(owner));
     assert.ok(contacts.some((c) => c.botId === bot.id), "所有者能再看到自己的 Bot");
-    const grants = await listGrants(owner, bot.id);
-    assert.equal(grants.status, 200, grants.text);
-    assert.deepEqual(grants.body.grants, [], "原授权不自动恢复");
+    const grants = mustSucceed(await listGrants(owner, bot.id), "读取授权列表");
+    assert.deepEqual(grants, [], "原授权不自动恢复");
     const granteeContacts = await loadContactsOrcaBots(db, await actorOf(grantee));
     assert.equal(granteeContacts.some((c) => c.botId === bot.id), false);
     const members = await listBotMembers(owner, project.id);
-    assert.equal(members.body.members.some((m) => m.botId === bot.id), false, "项目成员关系不自动恢复");
+    assert.equal(members.members.some((m) => m.botId === bot.id), false, "项目成员关系不自动恢复");
     await assertSuperAdminSeesNothing();
   });
 });

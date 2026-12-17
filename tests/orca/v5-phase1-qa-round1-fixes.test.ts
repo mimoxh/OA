@@ -1,6 +1,7 @@
 // OA × Orca v5 Phase 1 QA round-1 修复回归：所有权脱敏、授权可写、绑定原子性、
 // PMS 指派拦截、ingest 虚拟用户、节点配对与无主节点竞态认领。
 import "./setup-db";
+import "./next-cache-stub";
 import type { VisibleBotId, VisibleBotName } from "@/lib/orca/visible-bot-shared";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -36,8 +37,8 @@ import type { BaseContext } from "@/lib/base/server/source";
 import { loadTaskDetail } from "@/app/(app)/pms/tasks/load-task-detail";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { getEnabledAppKeys } from "@/lib/apps-store";
+import { mustFail, mustSucceed } from "./action-result";
 import { syncActorRole } from "./actor-role";
-import { NextRequest } from "next/server";
 
 // 路由 / Server Action 入口测试：dal 打桩为可切换的 currentUser（路由 / action 模块在桩就位后动态 import）
 let currentUser: CurrentUser | null = null;
@@ -2314,13 +2315,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
     await db.projectMember.create({ data: { projectId: ids.project, userId: ids.pairUser, role: "owner" } });
     await db.projectMember.create({ data: { projectId: ids.project, userId: ids.otherUser, role: "member" } });
     const item = await db.orcaBotItem.findUniqueOrThrow({ where: { botId_uid: { botId: ids.botA, uid: ids.itemA } } });
-    const { POST: postItemReply } = await import("@/app/api/orca/tasks/[taskId]/item-reply/route");
     const { replyTaskBotItemAction } = await import("@/app/(app)/orca/actions");
-    const callRoute = (body: unknown) =>
-      postItemReply(
-        new NextRequest(`http://oa.test/api/orca/tasks/${task.id}/item-reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-        { params: Promise.resolve({ taskId: task.id }) },
-      );
     const cases = [
       ["项目管理员", "pairUser", actorOf("pairUser", ["pms:view", "orca:view"], "SELF"), ["pms:view", "orca:view"]],
       ["任务创建人", "member", actorOf("member", ["pms:view", "orca:view"], "SELF"), ["pms:view", "orca:view"]],
@@ -2340,20 +2335,16 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
 
         currentUser = routeUserOf(key, [...perms], "ALL", key === "claimA");
         const before = await db.orcaCommand.count();
-        const res = await callRoute({ answer: "越权拍板", version: item.version });
-        assert.equal(res.status, 403, `${label} 路由拍板 403`);
-        const body = await res.json();
-        assert.equal(body.code, "forbidden");
-        // 项目任务的负责人在拍板守卫层即 403（不在项目任务拍板角色里）；其余角色穿过守卫后由 Bot 访问权统一拦截
+        const denied = await replyTaskBotItemAction(task.id, { answer: "越权拍板", version: item.version });
+        mustFail(denied, "forbidden", `${label} 拍板`);
+        // 项目任务的负责人在拍板守卫层即被拒（不在项目任务拍板角色里）；其余角色穿过守卫后由 Bot 访问权统一拦截
         if (label !== "任务负责人") {
-          assert.equal(body.error, "无权访问该事项所属的 Bot，不能在任务里拍板", `${label} 403 来自 Bot 访问权`);
+          assert.equal(denied.ok ? null : denied.error, "无权访问该事项所属的 Bot，不能在任务里拍板", `${label} 的拒绝来自 Bot 访问权`);
         }
 
-        // 错误版本 / 不存在的事项：与正常请求完全相同的 403，零状态探测
+        // 错误版本 / 不存在的事项：与正常请求完全相同的拒绝，零状态探测
         for (const probe of [{ answer: "x", version: 0 }, { answer: "x", version: item.version, itemUid: "item-nonexistent", botId: ids.botA }]) {
-          const probeRes = await callRoute(probe);
-          assert.equal(probeRes.status, 403, `${label} 探测请求同样 403`);
-          assert.deepEqual(await probeRes.json(), body, `${label} 探测响应与正常 403 字节级一致`);
+          assert.deepEqual(await replyTaskBotItemAction(task.id, probe), denied, `${label} 探测结果与正常拒绝完全一致`);
         }
 
         await expectPluginError(
@@ -2366,10 +2357,6 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
           403,
           "forbidden",
         );
-
-        const actionRes = await replyTaskBotItemAction(task.id, { version: item.version, answer: "越权" });
-        assert.equal(actionRes.ok, false, `${label} Server Action 拒绝`);
-        assert.equal(actionRes.ok ? undefined : actionRes.code, "forbidden");
 
         assert.equal(await db.orcaCommand.count(), before, `${label} 全部拒绝均不入队`);
       }
@@ -2411,8 +2398,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
         const itemNow = await db.orcaBotItem.findUniqueOrThrow({ where: { id: item.id } });
         currentUser = routeUserOf("member", ["pms:view", "orca:view"]);
         const beforeOk = await db.orcaCommand.count();
-        const okRes = await callRoute({ answer: "授权后拍板", version: itemNow.version });
-        assert.equal(okRes.status, 200, "授权后路由拍板成功");
+        mustSucceed(await replyTaskBotItemAction(task.id, { answer: "授权后拍板", version: itemNow.version }), "授权后拍板");
         assert.ok((await db.orcaCommand.count()) > beforeOk, "授权后回复入队");
 
         const grantedRow = await projectRowOf(actorOf("member", ["pms:view", "orca:view"], "SELF"));

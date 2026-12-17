@@ -17,6 +17,7 @@ import {
   type OwnerBot,
   type SeededProject,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
@@ -68,8 +69,7 @@ before(async () => {
     { user: memberB, role: "member" },
   ]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(projectManager, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(projectManager, project.id, bot.id), "把 Bot 拉进项目");
 });
 
 describe("#5 普通成员新建任务", () => {

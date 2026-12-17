@@ -6,7 +6,6 @@ import "./setup-db";
 import {
   actorOf,
   addBotMember,
-  callRoute,
   listBotMembers,
   approvePlan,
   assertNoLeak,
@@ -27,13 +26,15 @@ import {
   type OwnerNode,
   type SeededProject,
   type V5User,
+  mustFail,
+  mustSucceed,
+  removeBotMember,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { queryRows } from "@/lib/base/server/service";
 import { loadAuditListForViewer } from "@/lib/audit-view";
-import { DELETE as botMembersDeleteRoute } from "@/app/api/orca/projects/[projectId]/bot-members/route";
 
 let rt: RealtimeCapture;
 let node: OwnerNode;
@@ -86,8 +87,7 @@ before(async () => {
     { user: member, role: "member" },
   ]);
   await seedProjectBinding(project, node);
-  const added = await addBotMember(introducer, project.id, bot.id);
-  assert.equal(added.status, 200, added.text);
+  mustSucceed(await addBotMember(introducer, project.id, bot.id), "把 Bot 拉进项目");
 
   // 先建任务再指派给 Bot（产生指派动态），走完规划 → 拍板 → 开发，Bot 交回 PR 并在任务里留下评论
   taskId = (await mustCreateTask(introducer, project.id, { title: "引入人投影任务" })).id;
@@ -197,7 +197,7 @@ describe("负责人新决定 B：普通项目成员把自己能用的 Bot 带进
 
   const ownerDenied = async (actor: V5User) =>
     (await loadAuditListForViewer(db, await actorOf(bOwner), { action: "denied", operator: actor.id, page: 1, pageSize: 200 })).total;
-  const projectBotIds = async (viewer: V5User): Promise<string[]> => ((await listBotMembers(viewer, bProject.id)).body.members ?? []).map((m) => m.botId as string);
+  const projectBotIds = async (viewer: V5User): Promise<string[]> => (await listBotMembers(viewer, bProject.id)).members.map((m) => m.botId);
 
   before(async () => {
     bOwner = await createUser("B所有者");
@@ -218,8 +218,7 @@ describe("负责人新决定 B：普通项目成员把自己能用的 Bot 带进
 
   it("使用级被授权的普通成员加 Bot 成功，他人视角里 Bot 显示为该成员（引入人）+「由 AI 协助」", async () => {
     const bot = bNode.bots.mimo;
-    const added = await addBotMember(bMember, bProject.id, bot.id);
-    assert.equal(added.status, 200, added.text);
+    mustSucceed(await addBotMember(bMember, bProject.id, bot.id), "把 Bot 拉进项目");
     assert.ok((await projectBotIds(bMember)).includes(bot.id), "引入人的项目 Bot 成员列表含该 Bot");
     const task = await mustCreateTask(bOwner, bProject.id, { title: "决定B-引入人投影", assigneeId: bot.virtualUserId });
     const detail = await taskDetailOf(bOther, task.id);
@@ -232,26 +231,26 @@ describe("负责人新决定 B：普通项目成员把自己能用的 Bot 带进
     assertNoLeak(detail, botMarkers(bot), "他人的任务详情");
   });
 
-  it("对该 Bot 有 use 能力但不是项目成员：403，零写入、零推送，所有者审计可见拒绝记录", async () => {
+  it("对该 Bot 有 use 能力但不是项目成员：被拒，零写入、零推送，所有者审计可见拒绝记录", async () => {
     const bot = bNode.bots.docs;
     await grantAs(bOwner, bot.id, bOutsider, "USE");
     const deniedBefore = await ownerDenied(bOutsider);
     rt.drain();
     const res = await addBotMember(bOutsider, bProject.id, bot.id);
-    assert.ok([403, 404].includes(res.status), res.text);
+    mustFail(res, ["forbidden", "not_found"], "非项目成员加 Bot");
     await rt.settle();
     assert.equal(rt.drain().filter((i) => i.event.type === "orca.project.bots").length, 0, "零推送");
     assert.equal((await projectBotIds(bOwner)).includes(bot.id), false, "零写入");
     assert.equal(await ownerDenied(bOutsider), deniedBefore + 1, "所有者审计可见拒绝记录");
   });
 
-  it("项目成员但对该 Bot 没有 use 能力：404，零写入、零推送、零泄露，所有者审计可见拒绝记录", async () => {
+  it("项目成员但对该 Bot 没有 use 能力：按不存在拒绝（not_found），零写入、零推送、零泄露，所有者审计可见拒绝记录", async () => {
     const bot = bNode.bots.release;
     const deniedBefore = await ownerDenied(bNoCap);
     rt.drain();
     const res = await addBotMember(bNoCap, bProject.id, bot.id);
-    assert.equal(res.status, 404, res.text);
-    assertNoLeak(res.body, botMarkers(bot), "拒绝响应");
+    mustFail(res, "not_found", "没有 use 能力的成员加 Bot");
+    assertNoLeak(res, botMarkers(bot), "拒绝结果");
     await rt.settle();
     assert.equal(rt.drain().filter((i) => i.event.type === "orca.project.bots").length, 0, "零推送");
     assert.equal((await projectBotIds(bOwner)).includes(bot.id), false, "零写入");
@@ -261,10 +260,8 @@ describe("负责人新决定 B：普通项目成员把自己能用的 Bot 带进
   it("移除：引入人（普通成员）可以移除自己带进来的 Bot", async () => {
     const bot = bNode.bots.frontend;
     await grantAs(bOwner, bot.id, bMember, "USE");
-    const added = await addBotMember(bMember, bProject.id, bot.id);
-    assert.equal(added.status, 200, added.text);
-    const removed = await callRoute(bMember, botMembersDeleteRoute, { url: `/api/orca/projects/${bProject.id}/bot-members`, method: "DELETE", params: { projectId: bProject.id }, body: { botId: bot.id } });
-    assert.equal(removed.status, 200, removed.text);
+    mustSucceed(await addBotMember(bMember, bProject.id, bot.id), "把 Bot 拉进项目");
+    mustSucceed(await removeBotMember(bMember, bProject.id, bot.id), "把 Bot 移出项目");
     assert.equal((await projectBotIds(bOwner)).includes(bot.id), false);
   });
 });

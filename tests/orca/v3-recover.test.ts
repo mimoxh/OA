@@ -1,13 +1,14 @@
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
-import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
 import { handleTaskCommandComplete } from "@/lib/orca/task-loop";
+import { mustFail, mustSucceed } from "./action-result";
 import { buildV3Payloads } from "./v3-fixture";
 
 let currentUser: CurrentUser | null = null;
@@ -19,14 +20,10 @@ require.cache[dalPath] = { id: dalPath, filename: dalPath, loaded: true, exports
   can: (u: CurrentUser, p: string) => u.permissions.includes("admin") || u.permissions.includes(p),
 } } as unknown as NodeJS.Module;
 
-let postRecover: typeof import("@/app/api/orca/tasks/[taskId]/recover/route").POST;
+let recover: typeof import("@/app/(app)/orca/actions").recoverOrcaRunAction;
 
 function makeUser(id: string, permissions: string[], superAdmin = false): CurrentUser {
   return { id, name: id, email: `${id}@x.test`, avatarColor: "#334155", title: null, roleKey: superAdmin ? "admin" : "member", roleName: "r", roles: [], departmentId: null, departmentName: null, permissions, dataScopes: { ...ALL_DATA_SCOPES, pms: "SELF" }, superAdmin, railPins: [], railOrder: [] } as CurrentUser;
-}
-
-function mkpost(url: string, body: unknown) {
-  return new NextRequest(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
 type Boot = Awaited<ReturnType<typeof bootFresh>>;
@@ -37,7 +34,7 @@ function boot() {
 }
 
 async function bootFresh() {
-  ({ POST: postRecover } = await import("@/app/api/orca/tasks/[taskId]/recover/route"));
+  ({ recoverOrcaRunAction: recover } = await import("@/app/(app)/orca/actions"));
   await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
   const suffix = Math.random().toString(36).slice(2, 8);
   const role = await db.role.create({ data: { key: `v3rec-${suffix}`, name: "v3rec", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
@@ -81,16 +78,13 @@ async function makeFailedRun(ctx: Boot, checkpoint: Record<string, unknown> | nu
 
 before(async () => { await boot(); });
 
-describe("orca v3 recover route（单步续跑 / 残留清理）", () => {
-  it("非创建人非项目管理员 403 且不产生任何指令", async () => {
+describe("orca v3 recover（单步续跑 / 残留清理）", () => {
+  it("非创建人非项目管理员 forbidden 且不产生任何指令", async () => {
     const ctx = await boot();
     const { task } = await makeFailedRun(ctx, { failedStep: "push" });
     currentUser = ctx.member;
     const before1 = await db.orcaCommand.count();
-    const res = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${task.id}/recover`, { action: "retry_step" }), { params: Promise.resolve({ taskId: task.id }) });
-    assert.equal(res.status, 403);
-    const body = await res.json();
-    assert.equal(body.code, "forbidden");
+    mustFail(await recover(task.id, "retry_step"), "forbidden", "普通成员续跑");
     assert.equal(await db.orcaCommand.count(), before1);
   });
 
@@ -98,10 +92,7 @@ describe("orca v3 recover route（单步续跑 / 残留清理）", () => {
     const ctx = await boot();
     const { task, run } = await makeFailedRun(ctx, { failedStep: "push", step: "push", workBranch: "oa-rc-x", pushRemoteName: "origin", worktreeHandle: "h-1" });
     currentUser = ctx.admin;
-    const res = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${task.id}/recover`, { action: "retry_step" }), { params: Promise.resolve({ taskId: task.id }) });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.resumedFrom, "push");
+    assert.equal((mustSucceed(await recover(task.id, "retry_step"), "单步续跑") as { resumedFrom?: string | null }).resumedFrom, "push");
     const cmd = await db.orcaCommand.findFirstOrThrow({ where: { taskId: task.id, commandType: "task.develop_approved" }, orderBy: { createdAt: "desc" } });
     assert.equal(cmd.phase, "FINALIZE");
     const cp = JSON.parse(cmd.checkpointJson!);
@@ -119,20 +110,14 @@ describe("orca v3 recover route（单步续跑 / 残留清理）", () => {
     const ctx = await boot();
     const { task } = await makeFailedRun(ctx, null);
     currentUser = ctx.admin;
-    const res = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${task.id}/recover`, { action: "retry_step" }), { params: Promise.resolve({ taskId: task.id }) });
-    if (res.status !== 200) console.log("retry fallback body", await res.clone().json().catch(() => null));
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.resumedFrom, null);
+    assert.equal((mustSucceed(await recover(task.id, "retry_step"), "整单重试") as { resumedFrom?: string | null }).resumedFrom, null);
   });
 
   it("cleanup_worktree 入队 task.cleanup_worktree 到目标实例，完成后 worktreeCleaned 翻转并写事件", async () => {
     const ctx = await boot();
     const { task, run } = await makeFailedRun(ctx, null, { status: "MERGED" });
     currentUser = ctx.admin;
-    const res = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${task.id}/recover`, { action: "cleanup_worktree" }), { params: Promise.resolve({ taskId: task.id }) });
-    assert.equal(res.status, 200);
-    const body = await res.json();
+    const body = mustSucceed(await recover(task.id, "cleanup_worktree"), "清理残留工作区") as { queued?: boolean; commandId: string };
     assert.equal(body.queued, true);
     const cmd = await db.orcaCommand.findFirstOrThrow({ where: { id: body.commandId } });
     assert.equal(cmd.commandType, "task.cleanup_worktree");
@@ -152,21 +137,17 @@ describe("orca v3 recover route（单步续跑 / 残留清理）", () => {
     assert.match(evt.title, /已清理/);
   });
 
-  it("cleanup 无句柄 409 nothing_to_clean；已清理 409；DEVELOPING 状态 409", async () => {
+  it("cleanup 无句柄、已清理、开发中均被拒绝", async () => {
     const ctx = await boot();
     currentUser = ctx.admin;
     const noRef = await makeFailedRun(ctx, null, { worktreeRef: null });
-    const r1 = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${noRef.task.id}/recover`, { action: "cleanup_worktree" }), { params: Promise.resolve({ taskId: noRef.task.id }) });
-    assert.equal(r1.status, 409);
-    assert.equal((await r1.json()).code, "nothing_to_clean");
+    mustFail(await recover(noRef.task.id, "cleanup_worktree"), "nothing_to_clean", "没有工作区句柄");
 
     const cleaned = await makeFailedRun(ctx, null, { cleaned: true });
-    const r2 = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${cleaned.task.id}/recover`, { action: "cleanup_worktree" }), { params: Promise.resolve({ taskId: cleaned.task.id }) });
-    assert.equal(r2.status, 409);
+    mustFail(await recover(cleaned.task.id, "cleanup_worktree"), "already_cleaned", "已清理");
 
     const dev = await makeFailedRun(ctx, null);
     await db.taskOrcaRun.update({ where: { id: dev.run.id }, data: { status: "DEVELOPING" } });
-    const r3 = await postRecover(mkpost(`http://oa.test/api/orca/tasks/${dev.task.id}/recover`, { action: "cleanup_worktree" }), { params: Promise.resolve({ taskId: dev.task.id }) });
-    assert.equal(r3.status, 409);
+    mustFail(await recover(dev.task.id, "cleanup_worktree"), "invalid_state", "开发中");
   });
 });

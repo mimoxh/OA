@@ -19,6 +19,7 @@ import {
   type OwnerBot,
   type OwnerNode,
   type V5User,
+  mustSucceed,
 } from "./v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -208,8 +209,7 @@ describe("#15 授权收回与插件关闭", () => {
   it("收回授权后原被授权人看不到支线；插件关闭时所有者也看不到、不能 @ Bot", async () => {
     await mustSend(owner, toBot("收回前的支线"));
     assert.ok((await texts(grantee)).some((x) => x.includes("收回前的支线")));
-    const revoked = await deleteGrant(owner, bot.id, grantee.id);
-    assert.equal(revoked.status, 200, revoked.text);
+    mustSucceed(await deleteGrant(owner, bot.id, grantee.id), "收回授权");
     assert.equal((await texts(grantee)).some((x) => x.includes("收回前的支线")), false);
     assert.equal((await send(grantee, toBot("失权后再问"))).ok, false);
 

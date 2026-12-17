@@ -1,4 +1,5 @@
 import "./setup-db";
+import "./next-cache-stub";
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { NextRequest } from "next/server";
@@ -6,7 +7,10 @@ import { db } from "@/lib/db";
 import { ALL_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { getEnabledAppKeys } from "@/lib/apps-store";
 import type { CurrentUser } from "@/lib/auth/dal";
+import { OrcaPluginError } from "@/lib/orca/guard";
 import { ingestBridgeSyncV3 } from "@/lib/orca/v3/ingest";
+import { bindLogicalProject } from "@/lib/orca/v3/write-actions";
+import { mustFail, mustSucceed } from "./action-result";
 import { buildV3Payloads } from "./v3-fixture";
 
 let currentUser: CurrentUser | null = null;
@@ -18,15 +22,6 @@ require.cache[dalPath] = { id: dalPath, filename: dalPath, loaded: true, exports
   can: (u: CurrentUser, p: string) => u.permissions.includes("admin") || u.permissions.includes(p),
 } } as unknown as NodeJS.Module;
 
-// 路由在真实服务端运行时有 work store，测试直接调用没有；与 tests/docs 同法桩掉 revalidatePath
-const nextCacheFile = require.resolve("next/cache");
-require.cache[nextCacheFile] = {
-  id: nextCacheFile,
-  filename: nextCacheFile,
-  loaded: true,
-  exports: { revalidatePath: () => {}, revalidateTag: () => {} },
-} as NodeJS.Module;
-
 let getOverview: typeof import("@/app/api/orca/overview/route").GET;
 let getProjects: typeof import("@/app/api/orca/projects/route").GET;
 let getProjectDetail: typeof import("@/app/api/orca/projects/logical/[id]/route").GET;
@@ -36,8 +31,8 @@ let getBotDetail: typeof import("@/app/api/orca/bots/[id]/route").GET;
 let getBotChats: typeof import("@/app/api/orca/bots/[id]/chats/route").GET;
 let getUsage: typeof import("@/app/api/orca/usage/route").GET;
 let getDispatchOptions: typeof import("@/app/api/orca/projects/[projectId]/dispatch-options/route").GET;
-let postBotTopic: typeof import("@/app/api/orca/bots/[id]/topics/route").POST;
-let postBindLogical: typeof import("@/app/api/orca/projects/logical/[id]/bind/route").POST;
+let startBotTopicAction: typeof import("@/app/(app)/orca/actions").startBotTopicAction;
+let bindLogicalProjectAction: typeof import("@/app/(app)/orca/actions").bindLogicalProjectAction;
 
 function makeUser(id: string, permissions: string[], superAdmin: boolean, scope: "ALL" | "SELF" = "SELF"): CurrentUser {
   return { id, name: id, email: `${id}@x.test`, avatarColor: "#334155", title: null, roleKey: superAdmin ? "admin" : "member", roleName: "r", roles: [], departmentId: null, departmentName: null, permissions, dataScopes: { ...ALL_DATA_SCOPES, pms: scope }, superAdmin, railPins: [], railOrder: [] } as CurrentUser;
@@ -59,8 +54,7 @@ async function bootFresh() {
   ({ GET: getBotChats } = await import("@/app/api/orca/bots/[id]/chats/route"));
   ({ GET: getUsage } = await import("@/app/api/orca/usage/route"));
   ({ GET: getDispatchOptions } = await import("@/app/api/orca/projects/[projectId]/dispatch-options/route"));
-  ({ POST: postBotTopic } = await import("@/app/api/orca/bots/[id]/topics/route"));
-  ({ POST: postBindLogical } = await import("@/app/api/orca/projects/logical/[id]/bind/route"));
+  ({ startBotTopicAction, bindLogicalProjectAction } = await import("@/app/(app)/orca/actions"));
   await db.appSetting.upsert({ where: { key: "orca" }, create: { key: "orca", enabled: true }, update: { enabled: true } });
   const suffix = Math.random().toString(36).slice(2, 8);
   const role = await db.role.create({ data: { key: `v3api-${suffix}`, name: "v3api", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });
@@ -158,10 +152,9 @@ describe("orca v3 API routes", () => {
     assert.equal(usageRes.status, 200, "持有 orca:view 的成员 usage 200");
     assert.deepEqual((await usageRes.json()).providers ?? [], [], "无 owned instance → usage 空 DTO");
 
-    // 越权写：他人 Bot → 404 + denied 审计
+    // 越权写：他人 Bot → not_found + denied 审计
     const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
-    const denied = await postBotTopic(new NextRequest(`http://x/api/orca/bots/${bot.id}/topics`, { method: "POST", body: JSON.stringify({ subject: "x", body: "y" }) }), { params: Promise.resolve({ id: bot.id }) });
-    assert.equal(denied.status, 404, "对他人 Bot 发起话题必须 404");
+    mustFail(await startBotTopicAction(bot.id, { subject: "x", body: "y" }), "not_found", "对他人 Bot 发起话题");
     assert.ok(await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } }) > deniedBefore, "越权写必须落 denied 审计");
     void worker;
 
@@ -172,10 +165,7 @@ describe("orca v3 API routes", () => {
     assert.equal("activeItems" in adminBot, false, "v4 listV3Bots 列表不再带 activeItems 冗余载荷");
     assert.ok(typeof adminBot.pendingDecisionCount === "number");
     const beforeAudit = await db.auditLog.count({ where: { action: "bot_start_topic" } });
-    const ok = await postBotTopic(new NextRequest(`http://x/api/orca/bots/${bot.id}/topics`, { method: "POST", body: JSON.stringify({ subject: "测试", body: "发起新话题" }) }), { params: Promise.resolve({ id: bot.id }) });
-    assert.equal(ok.status, 200);
-    const body = await ok.json();
-    assert.equal(body.queued, true);
+    assert.equal(mustSucceed(await startBotTopicAction(bot.id, { subject: "测试", body: "发起新话题" }), "发起话题").queued, true);
     assert.ok((await db.auditLog.count({ where: { action: "bot_start_topic" } })) > beforeAudit);
   });
 
@@ -339,20 +329,18 @@ describe("orca v3 API routes", () => {
   });
 
 
-  it("write routes validate input, report offline targets and audit admin actions", async () => {
+  it("topic action validates input, reports offline targets and audits", async () => {
     const { admin } = await boot(); currentUser = admin;
     const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: { not: null } } });
-    const mkpost = (url:string, body:unknown)=>new NextRequest(url,{method:"POST",body:JSON.stringify(body)});
-    const badTopic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{}),{params:Promise.resolve({id:bot.id})});
-    assert.equal(badTopic.status,400);
+    mustFail(await startBotTopicAction(bot.id, {} as never), "invalid_payload", "缺少主题与正文");
     const before = await db.auditLog.count({ where: { action: "bot_start_topic" } });
-    const topic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{subject:"s",body:"hello"}),{params:Promise.resolve({id:bot.id})});
-    assert.equal(topic.status,200); assert.equal((await topic.json()).queued,true);
+    assert.equal(mustSucceed(await startBotTopicAction(bot.id, { subject: "s", body: "hello" }), "发起话题").queued, true);
     assert.ok((await db.auditLog.count({ where: { action: "bot_start_topic" } }))>before);
     await db.orcaInstance.update({ where: { id: bot.instanceId! }, data: { lastHeartbeatAt: new Date(Date.now()-10*60_000) } });
-    const offlineTopic = await postBotTopic(mkpost(`http://x/api/orca/bots/${bot.id}/topics`,{subject:"offline",body:"queued offline"}),{params:Promise.resolve({id:bot.id})});
-    assert.equal(offlineTopic.status,200);
-    const wjson=await offlineTopic.json(); assert.equal(wjson.queued,true); assert.equal(wjson.hostOffline,true); assert.ok((wjson.message??"").includes("离线"));
+    const offlineTopic = mustSucceed(await startBotTopicAction(bot.id, { subject: "offline", body: "queued offline" }), "离线时发起话题");
+    assert.equal(offlineTopic.queued, true);
+    assert.equal(offlineTopic.hostOffline, true);
+    assert.ok((offlineTopic.message ?? "").includes("离线"));
   });
 
 
@@ -377,7 +365,7 @@ describe("orca v3 API routes", () => {
   });
 
 
-  it("E9 logical-project bind route: guard/fields/idempotency/BOT_LED rules/create mode", async () => {
+  it("E9 logical-project bind: guard/fields/idempotency/BOT_LED rules/create mode", async () => {
     const { admin, member, memberDb } = await boot();
     // 跨机逻辑项目：两台主机各一个 setup 且都有 legacyRepoId
     const projects = await db.orcaProject.findMany({ where: { hostSetups: { some: { removedAt: null } } }, include: { hostSetups: { where: { removedAt: null } } } });
@@ -389,22 +377,22 @@ describe("orca v3 API routes", () => {
     const instIds = [...new Set(logical.hostSetups.map((x) => x.instanceId))];
     const setupA = logical.hostSetups.find((x) => x.instanceId === instIds[0] && x.legacyRepoId)!;
     const setupB = logical.hostSetups.find((x) => x.instanceId === instIds[1] && x.legacyRepoId)!;
-    const mkpost = (url: string, body: unknown) => new NextRequest(url, { method: "POST", body: JSON.stringify(body) });
-    const bindUrl = `http://x/api/orca/projects/logical/${logical.id}/bind`;
-    const params = { params: Promise.resolve({ id: logical.id }) };
+    const bind = (input: unknown) => bindLogicalProjectAction(logical.id, input);
 
     const oaProject = await db.project.create({ data: { code: `BIND${Date.now().toString(36)}`.slice(0, 16), name: "bind target", ownerId: memberDb.id, members: { create: [{ userId: memberDb.id, role: "ADMIN" }] } } });
 
-    // member 403 且无绑定行
+    // 没有 orca:admin 的成员：动作入口即拒绝；服务层对他人实例上的检出按不存在拒绝并写 denied 审计；都不产生绑定行
     currentUser = member;
-    const memberRes = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT" }), params);
-    assert.equal(memberRes.status, 404, "v5：非所有者绑定他人实例上的检出 → 404（denied 审计在 ownership 断言处落库）");
+    const bindA = { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT" };
+    assert.deepEqual(await bind(bindA), { ok: false, error: "没有权限执行该操作" });
+    const deniedBefore = await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } });
+    await assert.rejects(bindLogicalProject(db, member, logical.id, bindA), (e: unknown) => e instanceof OrcaPluginError && e.status === 404);
+    assert.ok((await db.auditLog.count({ where: { action: "denied", userId: memberDb.id } })) > deniedBefore, "越权绑定必须落 denied 审计");
     assert.equal(await db.projectOrcaBinding.count({ where: { projectId: oaProject.id } }), 0);
 
-    // admin WORKER_DIRECT bind → 200 + 绑定字段
+    // admin WORKER_DIRECT bind → 成功 + 绑定字段
     currentUser = admin;
-    const okRes = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT", pushRemoteName: "origin" }), params);
-    assert.equal(okRes.status, 200);
+    mustSucceed(await bind({ ...bindA, pushRemoteName: "origin" }), "绑定");
     let binding = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: oaProject.id } });
     assert.equal(binding.orcaProjectRefId, logical.id);
     assert.equal(binding.defaultHostSetupId, setupA.id);
@@ -413,40 +401,36 @@ describe("orca v3 API routes", () => {
     assert.equal(binding.hostPolicy, "AUTO");
 
     // 二次绑定同一逻辑项目的另一台主机 setup → 不新增绑定行，defaultHostSetupId 更新
-    const second = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupB.id, workMode: "WORKER_DIRECT" }), params);
-    assert.equal(second.status, 200);
+    mustSucceed(await bind({ ...bindA, defaultHostSetupId: setupB.id }), "再次绑定");
     assert.equal(await db.projectOrcaBinding.count({ where: { projectId: oaProject.id, orcaProjectRefId: logical.id } }), 1);
     binding = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: oaProject.id } });
     assert.equal(binding.defaultHostSetupId, setupB.id);
 
-    // 属于其他逻辑项目的 setup → 400
+    // 属于其他逻辑项目的 setup → 参数错误
     const otherLp = await db.orcaProject.findFirstOrThrow({ where: { id: { not: logical.id } } });
     const otherSetup = await db.orcaHostSetup.findFirstOrThrow({ where: { projectId: otherLp.id, removedAt: null, legacyRepoId: { not: null } } });
-    const wrongSetup = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: otherSetup.id, workMode: "WORKER_DIRECT" }), params);
-    assert.equal(wrongSetup.status, 400);
+    mustFail(await bind({ ...bindA, defaultHostSetupId: otherSetup.id }), "invalid_payload", "检出属于其他逻辑项目");
 
-    // BOT_LED 无 lead → 400；非 coordinator lead → 400
-    const botLedNoLead = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "BOT_LED" }), params);
-    assert.equal(botLedNoLead.status, 400);
+    // BOT_LED 无 lead、lead 不是 coordinator → 参数错误
+    mustFail(await bind({ ...bindA, workMode: "BOT_LED" }), "invalid_payload", "BOT_LED 没有 lead");
     const bot = await db.orcaBot.findFirstOrThrow({ where: { instanceId: { not: null } } });
     await db.orcaBot.update({ where: { id: bot.id }, data: { roleTag: "general" } });
-    const botLedWrongRole = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: oaProject.id, defaultHostSetupId: setupA.id, workMode: "BOT_LED", leadBotId: bot.id }), params);
-    assert.equal(botLedWrongRole.status, 400);
+    mustFail(await bind({ ...bindA, workMode: "BOT_LED", leadBotId: bot.id }), "invalid_payload", "lead 不是 coordinator");
 
-    // BOT_LED + coordinator lead + botIds 一次调用 → 200 且 Bot 已装配
+    // BOT_LED + coordinator lead + botIds 一次调用 → 成功且 Bot 已装配
     const project2 = await db.project.create({ data: { code: `BOTL${Date.now().toString(36)}`.slice(0, 16), name: "botled target", ownerId: memberDb.id, members: { create: [{ userId: memberDb.id, role: "ADMIN" }] } } });
     await db.orcaBot.update({ where: { id: bot.id }, data: { roleTag: "coordinator" } });
-    const botLedOk = await postBindLogical(mkpost(bindUrl, { mode: "bind", oaProjectId: project2.id, defaultHostSetupId: setupA.id, workMode: "BOT_LED", leadBotId: bot.id, botIds: [bot.id] }), params);
-    assert.equal(botLedOk.status, 200);
+    mustSucceed(await bind({ ...bindA, oaProjectId: project2.id, workMode: "BOT_LED", leadBotId: bot.id, botIds: [bot.id] }), "BOT_LED 绑定");
     const binding2 = await db.projectOrcaBinding.findFirstOrThrow({ where: { projectId: project2.id } });
     assert.equal(binding2.defaultWorkMode, "BOT_LED");
     assert.equal(binding2.leadBotId, bot.id);
     assert.ok(await db.projectOrcaBot.count({ where: { projectId: project2.id, botId: bot.id } }) === 1);
 
     // create 模式 → 新建 OA 项目 + 绑定
-    const createRes = await postBindLogical(mkpost(bindUrl, { mode: "create", newProject: { name: `新建项目${Date.now().toString(36)}` }, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT" }), params);
-    assert.equal(createRes.status, 200);
-    const created = await createRes.json();
+    const created = mustSucceed(
+      await bind({ mode: "create", newProject: { name: `新建项目${Date.now().toString(36)}` }, defaultHostSetupId: setupA.id, workMode: "WORKER_DIRECT" }),
+      "新建项目并绑定",
+    );
     const createdProject = await db.project.findUniqueOrThrow({ where: { id: created.projectId } });
     assert.ok(createdProject.name.startsWith("新建项目"));
     assert.ok(await db.projectOrcaBinding.count({ where: { projectId: created.projectId, orcaProjectRefId: logical.id } }) === 1);

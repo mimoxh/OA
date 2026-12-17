@@ -193,7 +193,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 ### 项目成员里的 Orca Bot
 
 - 存储：Bot 项目成员就是 `ProjectOrcaBot` 行，Bot 永远不会成为 `ProjectMember`（`createProject` / `addProjectMember` / 更换负责人都拒绝机器人账号）。因此成员列表、人数、项目群同步、文档空间成员等既有读取天然不含 Bot。
-- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，`/api/orca/projects/[projectId]/bot-members`）。项目成员可以拉入自己能用（`use`）的 Bot，不要求项目已绑定仓库；移出限引入人、Bot 所有者或项目管理者。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
+- 拉入 / 移出：`addProjectBotMember` / `removeProjectBotMember`（`src/lib/orca/project-bot-members.ts`，页面走 `addProjectBotMemberAction` / `removeProjectBotMemberAction`）。项目成员可以拉入自己能用（`use`）的 Bot，不要求项目已绑定仓库；移出限引入人、Bot 所有者或项目管理者。Bot 是绑定的 lead / 合并后接力 Bot，或仍有未结束的研发流程时不能移出（409）。
 - 可见性：项目成员页的「Orca Bot 成员」、项目列表与项目头部的头像和人数、任务详情的成员字典，只对能访问该 Bot 的查看者包含它；其他人看到的人数不变。存储的 `ProjectOrcaBot.isPrimary` 只是排序输入，任何查看者投影都按「可见挂载中排序第一」重算 viewer-scoped isPrimary，因此隐藏主责 Bot 是否存在不会改变可见 Bot 的主责标记。项目成员页徽标人数为人类成员数 + 当前查看者可见 Bot 成员数。`orca.project.bots` 事件只发给在项目内的所有者 / 被授权人与操作人。
 
 ### 指派 Orca Bot 后自动接手

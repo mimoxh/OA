@@ -2,15 +2,16 @@
 import "./setup-db";
 import {
   addGroupMembersAs,
-  callRoute,
   conversationOf,
   conversationsOf,
   createUser,
   enableOrcaAndPms,
   grantAs,
   messagesOf,
+  mustSucceed,
   registerOwnerNode,
   runActionAs,
+  sendSessionMessage,
   type OwnerNode,
   type V3Payload,
   type V5User,
@@ -20,7 +21,6 @@ import { before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { deriveNativeGroups, nativeGroupKeyOf } from "@/lib/orca/native-groups";
 import { leaveChat, renameGroupChat } from "@/app/(app)/messages/actions";
-import { POST as sessionReplyRoute } from "@/app/api/orca/sessions/[id]/reply/route";
 
 const GROUP_NAME = "开发组";
 
@@ -159,8 +159,7 @@ describe("#12 所有者独占", () => {
     const [group] = await ownerGroups();
     assert.equal((await conversationOf(grantee, group.id)).status, 404);
     const session = await db.orcaSession.findFirstOrThrow({ where: { botId: node.bots.mimo.id, chatKind: "group" }, select: { id: true } });
-    const ok = await callRoute(owner, sessionReplyRoute, { url: `/api/orca/sessions/${session.id}/reply`, params: { id: session.id }, body: { message: "所有者群会话消息" } });
-    assert.equal(ok.status, 200, ok.text);
+    mustSucceed(await sendSessionMessage(owner, session.id, "所有者群会话消息"), "在群会话里发消息");
     const claimed = await node.bridge.claim();
     assert.ok(claimed.some((c) => c.commandType === "session.send_message" && c.payload.instruction === "所有者群会话消息"));
   });
