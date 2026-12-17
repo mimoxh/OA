@@ -4,14 +4,14 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { INBOUND_STATUS, INBOUND_TYPE } from "@/lib/labels";
-import { pageNum, str } from "@/lib/wms/params";
+import { pageNum, str } from "@/lib/search-params";
 import { StatusBadge } from "@/components/ui/badge";
 import { UserChip } from "@/components/ui/avatar";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { NewInboundButton } from "@/components/wms/inbound-forms";
-import { Pagination } from "@/components/wms/pagination";
+import { Pagination } from "@/components/ui/pagination";
 import { UrlSelect } from "@/components/wms/url-filters";
 import { MobileCard, MobileList } from "@/components/mobile/mobile-list";
 

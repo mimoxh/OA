@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatNumber } from "@/lib/format";
 import { TRANSPORT_STATUS, VEHICLE_STATUS } from "@/lib/labels";
-import { str } from "@/lib/wms/params";
+import { str } from "@/lib/search-params";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FilterPills, SearchInput } from "@/components/ui/common";

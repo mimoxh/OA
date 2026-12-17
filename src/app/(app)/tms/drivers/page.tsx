@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { DRIVER_STATUS, TRANSPORT_STATUS } from "@/lib/labels";
-import { str } from "@/lib/wms/params";
+import { str } from "@/lib/search-params";
 import { UserChip } from "@/components/ui/avatar";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

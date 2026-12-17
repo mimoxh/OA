@@ -1,14 +1,14 @@
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { formatDateTime } from "@/lib/format";
-import { pageNum, str } from "@/lib/wms/params";
+import { pageNum, str } from "@/lib/search-params";
 import { auditActionLabel, auditEntityLabel, SENSITIVE_AUDIT_ACTIONS } from "@/lib/audit-labels";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
-import { Pagination } from "@/components/wms/pagination";
+import { Pagination } from "@/components/ui/pagination";
 import { loadAuditListForViewer } from "@/lib/audit-view";
 
 export const metadata = { title: "操作审计" };

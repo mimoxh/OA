@@ -4,10 +4,10 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { formatNumber, parseDateInput } from "@/lib/format";
 import { MOVEMENT_TYPE } from "@/lib/labels";
-import { pageNum, str } from "@/lib/wms/params";
+import { pageNum, str } from "@/lib/search-params";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { MovementTable, movementInclude } from "@/components/wms/movement-table";
-import { Pagination } from "@/components/wms/pagination";
+import { Pagination } from "@/components/ui/pagination";
 import { ClearFilters, UrlDate, UrlSelect } from "@/components/wms/url-filters";
 
 const PAGE_SIZE = 30;

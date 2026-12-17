@@ -16,21 +16,20 @@ type PaginationApi = {
   Pagination: ComponentType<{ basePath: string; searchParams: SearchParamsRecord; page: number; pageSize: number; total: number }>;
 };
 
-const TODO = { todo: "#02 分页组件与查询参数工具挪到公共位置" };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {}, bfcacheId: "" };
 
 describe("#02 审计页借用的分页组件与查询参数工具挪到公共位置", () => {
-  it("审计页不从 WMS 目录导入任何东西", TODO, () => {
+  it("审计页不从 WMS 目录导入任何东西", () => {
     assert.deepEqual(importsMatching(["src/app/(app)/settings/audit"], /^@\/(lib|components)\/wms(\/|$)/), []);
   });
 
-  it("WMS 目录里的旧文件已删除，没有任何文件还从旧位置导入", TODO, () => {
+  it("WMS 目录里的旧文件已删除，没有任何文件还从旧位置导入", () => {
     assert.equal(exists("src/lib/wms/params.ts"), false);
     assert.equal(exists("src/components/wms/pagination.tsx"), false);
     assert.deepEqual(importsMatching(["src", "server", "tests"], /^@\/(lib\/wms\/params|components\/wms\/pagination)$/), []);
   });
 
-  it("查询参数工具在 @/lib/search-params，行为不变", TODO, async () => {
+  it("查询参数工具在 @/lib/search-params，行为不变", async () => {
     const { str, pageNum } = await loadModule<SearchParamsApi>("@/lib/search-params", ["str", "pageNum"]);
     assert.equal(str("a"), "a");
     assert.equal(str(["b", "c"]), "b");
@@ -41,7 +40,7 @@ describe("#02 审计页借用的分页组件与查询参数工具挪到公共位
     for (const bad of ["0", "-4", "abc", "", undefined]) assert.equal(pageNum(bad), 1, String(bad));
   });
 
-  it("分页组件在 @/components/ui/pagination，照旧保留其他查询参数，第一页的链接不带 page", TODO, async () => {
+  it("分页组件在 @/components/ui/pagination，照旧保留其他查询参数，第一页的链接不带 page", async () => {
     const { Pagination } = await loadModule<PaginationApi>("@/components/ui/pagination", ["Pagination"]);
     const html = renderToStaticMarkup(
       createElement(

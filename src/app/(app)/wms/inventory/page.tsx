@@ -4,7 +4,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
-import { str } from "@/lib/wms/params";
+import { str } from "@/lib/search-params";
 import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";

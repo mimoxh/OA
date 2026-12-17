@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { SearchParamsRecord } from "@/lib/wms/params";
+import type { SearchParamsRecord } from "@/lib/search-params";
 
 function href(basePath: string, sp: SearchParamsRecord, page: number) {
   const next = new URLSearchParams();

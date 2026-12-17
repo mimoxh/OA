@@ -6,13 +6,13 @@ import { transportScopeWhere } from "@/lib/auth/data-scope";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { TRANSPORT_STATUS } from "@/lib/labels";
 import { getDriverByUser } from "@/lib/tms/queries";
-import { pageNum, str } from "@/lib/wms/params";
+import { pageNum, str } from "@/lib/search-params";
 import { StatusBadge } from "@/components/ui/badge";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { NewTransportButton } from "@/components/tms/new-transport";
-import { Pagination } from "@/components/wms/pagination";
+import { Pagination } from "@/components/ui/pagination";
 import { UrlToggle } from "@/components/wms/url-filters";
 import { MobileCard, MobileList } from "@/components/mobile/mobile-list";
 
