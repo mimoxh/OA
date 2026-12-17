@@ -11,8 +11,8 @@ import {
   clearBotWorkingStatusAndPublish,
   clearBotWorkingStatusInBuffer,
   upsertBotWorkingStatus,
-} from "./webhook-bot-status";
-import { clampBotStatusTtlSeconds } from "./webhook-bot-status-shared";
+} from "@/lib/bots/status";
+import { clampBotStatusTtlSeconds } from "@/lib/bots/status-shared";
 import { parseBearer, verifyInboundToken } from "./webhook-crypto";
 import { writeDeliveryLog } from "./webhook-outbound";
 

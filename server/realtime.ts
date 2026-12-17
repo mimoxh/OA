@@ -10,7 +10,7 @@ import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
 import { startStaleOfflineCommandNotifier } from "@/lib/orca/commands";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
 import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
-import { botStatusKey } from "@/lib/im/webhook-bot-status-shared";
+import { botStatusKey } from "@/lib/bots/status-shared";
 import { parseUrlBounded } from "@/lib/url/bounded";
 import {
   countsForPresence,

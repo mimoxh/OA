@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { getConversation } from "@/lib/im/queries";
-import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
+import { listActiveBotStatusesForConversation } from "@/lib/bots/status";
 import { getChatRunConfigContext } from "@/lib/im/webhook-run-config";
 import { getMemberOptions } from "@/lib/oa/server";
 import { ChatView } from "@/components/im/chat-view";

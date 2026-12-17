@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { BotWorkingState, ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
-import { botStatusKey, botStatusScopeKey } from "@/lib/im/webhook-bot-status-shared";
+import { botStatusKey, botStatusScopeKey } from "@/lib/bots/status-shared";
 import { showDesktopNotification } from "@/lib/im/desktop-notify";
 import { clearMobileNotifications, isMobileApp, showMobileNotification, type MobilePushChannelKey } from "@/lib/mobile-bridge";
 import { randomId } from "@/lib/client-id";

@@ -30,7 +30,7 @@ import {
 import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
 import { conversationUserIds } from "@/lib/im/queries";
-import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
+import { clearBotWorkingStatusAndPublish } from "@/lib/bots/status";
 import { dispatchBotMessage, type BotMessageOrigin } from "@/lib/bots/dispatch";
 import { withDeferredDeniedAudits } from "@/lib/orca/guard";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";

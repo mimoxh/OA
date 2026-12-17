@@ -15,7 +15,7 @@ import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigge
 import type { DbClient } from "@/lib/db";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
 import type { Card } from "@/lib/im/types";
-import { activateOutboundBotStatus, clearBotWorkingStatusInBuffer } from "@/lib/im/webhook-bot-status";
+import { activateOutboundBotStatus, clearBotWorkingStatusInBuffer } from "@/lib/bots/status";
 import { extractLinks } from "@/lib/im/content";
 import { hasRealtimeBuffer, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";

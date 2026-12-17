@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { getConversation } from "@/lib/im/queries";
-import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
+import { listActiveBotStatusesForConversation } from "@/lib/bots/status";
 
 export async function GET(_req: NextRequest, ctx: RouteContext<"/api/im/conversations/[id]">) {
   const { id } = await ctx.params;

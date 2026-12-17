@@ -15,7 +15,7 @@ import type { DbClient } from "@/lib/db";
 import { conversationUserIds } from "@/lib/im/queries";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
 import { extractLinks } from "@/lib/im/content";
-import { activateOutboundBotStatus, clearBotWorkingStatusInBuffer } from "@/lib/im/webhook-bot-status";
+import { activateOutboundBotStatus, clearBotWorkingStatusInBuffer } from "@/lib/bots/status";
 import { hasRealtimeBuffer, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
 import { branchAudience, canOperateGroupBot, publicConversationIdOf } from "./group-branch";

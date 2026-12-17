@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, Clock, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
-import { formatElapsedDuration, TIMEOUT_NOTICE_TEXT } from "@/lib/im/webhook-bot-status-shared";
+import { formatElapsedDuration, TIMEOUT_NOTICE_TEXT } from "@/lib/bots/status-shared";
 import { dismissBotStatus, displayName, useBotStatuses, useRemarks, type ClientBotStatus } from "./store";
 
 function elapsedSecondsOf(startedAt: string, nowMs: number): number {

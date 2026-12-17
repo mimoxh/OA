@@ -3,7 +3,7 @@ import { getCurrentUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { listConversations } from "@/lib/im/queries";
 import { getRemarkMap } from "@/lib/im/remarks";
-import { listActiveBotStatusesForConversations } from "@/lib/im/webhook-bot-status";
+import { listActiveBotStatusesForConversations } from "@/lib/bots/status";
 
 export async function GET() {
   const user = await getCurrentUser();

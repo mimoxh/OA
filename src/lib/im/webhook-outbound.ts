@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import { db, type DbClient } from "@/lib/db";
 import { conversationUserIds } from "./queries";
-import { activateOutboundBotStatus, settleOutboundBotStatus } from "./webhook-bot-status";
+import { activateOutboundBotStatus, settleOutboundBotStatus } from "@/lib/bots/status";
 import { assertResolvedPublic, decryptOptional, decryptSecret, parseHeadersJson, signPayload } from "./webhook-crypto";
 import { getConversationRunConfig, resolveRunMetadata } from "./webhook-run-config";
 

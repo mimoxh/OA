@@ -22,7 +22,7 @@ import {
   buildBotStatusUpsertEvent,
   clearBotWorkingStatusInBuffer,
   upsertBotWorkingStatus,
-} from "@/lib/im/webhook-bot-status";
+} from "@/lib/bots/status";
 import { canAssignTaskAssignee, canEditProjectTasks } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import * as pmsService from "@/lib/pms/service";
