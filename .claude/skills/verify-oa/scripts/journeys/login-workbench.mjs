@@ -9,7 +9,7 @@ export const WORKBENCH_APPS_EXPR = `(() => {
 })()`;
 
 /** The app tiles admin@demo.com must see: 云文档 plus each module's metric link (metrics in work/page.tsx). */
-export const EXPECTED_APPS = ["/docs", "/oa/approvals", "/pms", "/crm/customers", "/erp", "/finance/invoices", "/wms/inventory", "/tms/orders"];
+export const EXPECTED_APPS = ["/docs", "/oa/approvals", "/pms", "/crm/customers"];
 
 export function workbenchAppsCheck(found) {
   if (!found?.section) return { ok: false, msg: "工作台 has no 「工作空间应用」 section" };

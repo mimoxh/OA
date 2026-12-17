@@ -20,7 +20,6 @@ const MIGRATIONS_DIR = path.join(ROOT, "desktop/migrations");
 const LAST_BEFORE_UPGRADE = "0037_orca_group_branch_companions.sql";
 const SUITE = ["erp", "finance", "tms", "wms"] as const;
 const DEFAULT_OFF = ["erp", "finance", "orca", "tms", "wms"];
-const TODO = { todo: "#04 业务套件默认隐藏" };
 
 const workDirs: string[] = [];
 after(() => {
@@ -85,13 +84,13 @@ async function appsOf(dbFile: string): Promise<{ disabled: string[]; enabled: st
 }
 
 describe("#04 业务套件默认隐藏，已有实例升级后保持启用", () => {
-  it("没有任何开关记录时，ERP、财务、WMS、TMS 和 Orca 默认停用，文档、OA、CRM、PMS 默认启用", TODO, async () => {
+  it("没有任何开关记录时，ERP、财务、WMS、TMS 和 Orca 默认停用，文档、OA、CRM、PMS 默认启用", async () => {
     await db.appSetting.deleteMany();
     assert.deepEqual([...(await getDisabledApps(db))].sort(), DEFAULT_OFF);
     assert.deepEqual([...(await getEnabledAppKeys(db))].sort(), ["crm", "docs", "oa", "pms"]);
   });
 
-  it("全新实例：空库跑完全部迁移后四个应用停用；之后有了成员，再次启动也不会把它们打开", TODO, async () => {
+  it("全新实例：空库跑完全部迁移后四个应用停用；之后有了成员，再次启动也不会把它们打开", async () => {
     const { dbFile, backups } = instance();
     migrate(dbFile, MIGRATIONS_DIR, backups);
     assert.deepEqual((await appsOf(dbFile)).disabled, DEFAULT_OFF);

@@ -11,10 +11,10 @@ export const CORE_MODULES = [
   { key: "docs", name: "文档", description: "知识库与协同文档" },
   { key: "oa", name: "OA 办公", description: "审批、公告、日程" },
   { key: "crm", name: "CRM 客户", description: "客户、商机、跟进" },
-  { key: "erp", name: "ERP 企业资源", description: "产品、采购、销售" },
-  { key: "finance", name: "财务", description: "应收应付、凭证" },
-  { key: "wms", name: "WMS 仓储", description: "仓库、库存、出入库" },
-  { key: "tms", name: "TMS 运输", description: "运输单、车辆、司机" },
+  { key: "erp", name: "ERP 企业资源", description: "产品、采购、销售", defaultEnabled: false },
+  { key: "finance", name: "财务", description: "应收应付、凭证", defaultEnabled: false },
+  { key: "wms", name: "WMS 仓储", description: "仓库、库存、出入库", defaultEnabled: false },
+  { key: "tms", name: "TMS 运输", description: "运输单、车辆、司机", defaultEnabled: false },
   { key: "pms", name: "PMS 项目", description: "项目、任务、里程碑" },
 ] as const;
 

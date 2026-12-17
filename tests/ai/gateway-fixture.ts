@@ -29,6 +29,8 @@ export async function setupGateway(users: UserSpec[], depts: { key: string; name
   // 协同服务默认不可用（指向一个立即拒绝连接的端口）；需要真实协同服务的测试自行覆盖
   process.env.COLLAB_HTTP_URL ??= "http://127.0.0.1:9";
 
+  // ERP / 财务 / WMS / TMS 默认停用：网关测试覆盖转销售单与回款，显式启用它们
+  for (const key of ["erp", "finance", "wms", "tms"]) await db.appSetting.upsert({ where: { key }, update: { enabled: true }, create: { key, enabled: true } });
   const ids: Record<string, string> = {};
   for (const d of depts) ids[`dept:${d.key}`] = (await db.department.create({ data: { name: d.name, parentId: d.parent ? ids[`dept:${d.parent}`] : null } })).id;
   const adminRole = await db.role.create({ data: { key: "admin", name: "超级管理员", permissions: JSON.stringify(["admin"]), permVersion: 2, system: true } });

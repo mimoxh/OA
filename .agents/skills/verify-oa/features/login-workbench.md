@@ -31,7 +31,7 @@ Steps in `scripts/journeys/login-workbench.mjs`:
 | anonymous deep link | `goto("/oa/approvals")` | URL `/login?next=%2Foa%2Fapprovals`, text `登录协作空间` |
 | wrong password | `css=input[name=email]`, `css=input[name=password]`, `css=form button[type=submit]` | text `邮箱或密码错误`; `/api/realtime-token` → 401 |
 | right password | same fields, `123456` | URL back to `/oa/approvals`; exactly one HttpOnly `oa_session*` cookie; `/api/realtime-token` → 200 |
-| rail → workbench | `css=a[href='/work']` | URL `/work`; inside the 「工作空间应用」 section only, the tiles `/docs`, `/oa/approvals`, `/pms`, `/crm/customers`, `/erp`, `/finance/invoices`, `/wms/inventory`, `/tms/orders` (8 distinct modules) → `workbench-links.json` |
+| rail → workbench | `css=a[href='/work']` | URL `/work`; inside the 「工作空间应用」 section only, the tiles `/docs`, `/oa/approvals`, `/pms`, `/crm/customers` (4 distinct modules; ERP / 财务 / WMS / TMS are off by default and the seed saves no app switches) → `workbench-links.json` |
 
 Accounts (seed, password `123456` for all): `admin@demo.com` (张伟, admin), `ceo@demo.com` (王芳), `sales@demo.com` (李娜), `sales2@demo.com` (赵磊), `buyer@demo.com`, `wh@demo.com`, `dispatch@demo.com`, `driver@demo.com`, `pm@demo.com` (周敏), `dev@demo.com` (孙浩), `finance@demo.com`.
 
