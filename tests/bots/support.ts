@@ -58,6 +58,23 @@ export class Outside {
   }
 }
 
+export type Delivered = { webhook: number; ai: number; orca: string[] };
+export const NOTHING: Delivered = { webhook: 0, ai: 0, orca: [] };
+
+/** 执行 fn，返回其间三类机器人各自收到的投递；orca 给出每条指令的载荷 mode */
+export async function deliveredDuring(outside: Outside, fn: () => Promise<unknown>): Promise<Delivered> {
+  const hooks = outside.hooks.length;
+  const chats = outside.chats.length;
+  const known = (await db.orcaCommand.findMany({ select: { id: true } })).map((c) => c.id);
+  await fn();
+  const commands = await db.orcaCommand.findMany({ where: { id: { notIn: known } }, orderBy: { createdAt: "asc" } });
+  return {
+    webhook: outside.hooks.length - hooks,
+    ai: outside.chats.length - chats,
+    orca: commands.map((c) => String((JSON.parse(c.payloadJson) as { mode?: string }).mode)),
+  };
+}
+
 // ───────────── 身份 ─────────────
 
 export const ROLES = ["owner", "other", "superAdmin", "aiAdmin", "useGrantee", "manageGrantee", "revokedGrantee"] as const;

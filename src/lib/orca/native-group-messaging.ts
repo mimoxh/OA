@@ -11,6 +11,7 @@
  */
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import type { DbClient } from "@/lib/db";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
 import type { Card } from "@/lib/im/types";
@@ -33,15 +34,6 @@ const MIRROR_ENTRIES_PER_SESSION = 30;
 const MESSAGE_TEXT_MAX = 4900;
 
 export const NATIVE_GROUP_COMMAND_MODE = "orca_group";
-
-function parseMentions(raw: string): string[] {
-  try {
-    const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
 
 /** 在实时缓冲中运行（调用方已有缓冲时直接复用，否则提交后自行下发） */
 async function withOwnRealtimeBuffer<T>(fn: () => Promise<T>): Promise<T> {
@@ -84,92 +76,84 @@ async function loadNativeGroupMembers(client: DbClient, conversationId: string) 
 /**
  * 原生群聊新消息落库后（sendMessage 的 after 回调）调用：为每个被 @ 的成员 Bot 入队一条投递到其群会话的指令。
  * 发送者必须仍是群组所有者、插件开启；其余情况静默返回（入口已拒绝，这里只兜底）。
+ * opts.message：调用方已查过插件开关并加载好的同一条消息。
  */
 export async function dispatchNativeGroupMessage(
   client: DbClient,
   messageId: string,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; message?: BotTriggerMessage } = {},
 ): Promise<{ commandId: string; botId: string }[]> {
-  try {
-    if (!(await isOrcaPluginEnabled(client))) return [];
-    const msg = await client.message.findUnique({
-      where: { id: messageId },
-      select: { id: true, conversationId: true, senderId: true, type: true, text: true, mentions: true, recalledAt: true, sender: { select: { name: true, isBot: true } } },
-    });
-    if (!msg || !msg.senderId || msg.sender?.isBot || msg.type !== "TEXT" || msg.recalledAt) return [];
-    const group = await loadNativeGroupMembers(client, msg.conversationId);
-    if (!group || !canAccessOrcaNativeGroup(group, { id: msg.senderId })) return [];
+  const msg = opts.message ?? ((await isOrcaPluginEnabled(client)) ? await loadBotTriggerMessage(client, messageId) : null);
+  if (!msg || msg.type !== "TEXT") return [];
+  const group = await loadNativeGroupMembers(client, msg.conversationId);
+  if (!group || !canAccessOrcaNativeGroup(group, { id: msg.senderId })) return [];
 
-    const mentions = new Set(parseMentions(msg.mentions));
-    const targets = new Map<string, (typeof group.members)[number]>();
-    for (const m of group.members) {
-      const vu = m.bot.virtualUser?.userId;
-      if (!vu || !mentions.has(vu) || m.bot.paused || m.bot.host.node?.enabled === false) continue;
-      // 同一 Bot 在群里有多条群会话（多节点）时取第一条可用的
-      if (!targets.has(m.botId)) targets.set(m.botId, m);
-    }
-    if (!targets.size) return [];
-
-    const actor = await reloadFreshUserForTx(client, { id: msg.senderId, permissions: [] } as unknown as OrcaActor).catch(() => null);
-    if (!actor) return [];
-    const instruction = sanitizeOrcaText(msg.text);
-    const tasks = await resolveTaskMentions(client, actor, instruction).catch(() => []);
-    const brief = tasks.length
-      ? await buildTaskBriefContext(client, actor, { taskIds: tasks.map((t) => t.taskId) }).catch(() => ({ contextBlock: "", tasks: [] as { id: string }[] }))
-      : { contextBlock: "", tasks: [] as { id: string }[] };
-    const taskIds = [...new Set([...tasks.map((t) => t.taskId), ...brief.tasks.map((t) => t.id)])];
-    const contextBlock = brief.contextBlock || null;
-
-    const out: { commandId: string; botId: string }[] = [];
-    for (const m of targets.values()) {
-      const vu = m.bot.virtualUser!;
-      await withOwnRealtimeBuffer(async () => {
-        const cmd = await runSqliteImmediateTx(client, async (tx) =>
-          enqueueOrcaCommand(tx, {
-            nodeId: m.bot.host.nodeId,
-            targetInstanceId: (await resolveCommandTarget(tx, { botId: m.botId })).instanceId,
-            hostId: m.bot.host.id,
-            sessionId: m.session.id,
-            commandType: "session.send_message",
-            payload: {
-              mode: NATIVE_GROUP_COMMAND_MODE,
-              nativeGroupId: group.id,
-              conversationId: group.conversationId,
-              triggerMessageId: msg.id,
-              ownerUserId: group.ownerUserId,
-              botId: m.botId,
-              orcaBotId: m.bot.orcaBotId,
-              botName: m.bot.name,
-              botUserId: vu.userId,
-              orcaSessionId: m.session.orcaSessionId,
-              instruction,
-              ...(contextBlock ? { contextBlock } : {}),
-              messageText: contextBlock ? `${instruction}\n\n${contextBlock}` : instruction,
-              ...(taskIds.length ? { taskIds } : {}),
-              senderName: msg.sender?.name ?? "所有者",
-            },
-            requestedById: msg.senderId,
-            wakeFetch: opts.wakeFetch,
-          }),
-        );
-        out.push({ commandId: cmd.id, botId: m.botId });
-      });
-      // 「正在思考」气泡只给所有者
-      await activateOutboundBotStatus({
-        conversationId: group.conversationId,
-        botUserId: vu.userId,
-        botName: `Orca · ${m.bot.name}`,
-        botAvatar: vu.user?.avatarColor ?? "#1E293B",
-        triggerMessageId: msg.id,
-        runToken: randomUUID(),
-        recipientUserIds: [group.ownerUserId],
-      }).catch(() => undefined);
-    }
-    return out;
-  } catch (e) {
-    console.error("[orca] 原生群聊消息投递失败", e);
-    return [];
+  const mentions = new Set(msg.mentionedIds);
+  const targets = new Map<string, (typeof group.members)[number]>();
+  for (const m of group.members) {
+    const vu = m.bot.virtualUser?.userId;
+    if (!vu || !mentions.has(vu) || m.bot.paused || m.bot.host.node?.enabled === false) continue;
+    // 同一 Bot 在群里有多条群会话（多节点）时取第一条可用的
+    if (!targets.has(m.botId)) targets.set(m.botId, m);
   }
+  if (!targets.size) return [];
+
+  const actor = await reloadFreshUserForTx(client, { id: msg.senderId, permissions: [] } as unknown as OrcaActor).catch(() => null);
+  if (!actor) return [];
+  const instruction = sanitizeOrcaText(msg.text);
+  const tasks = await resolveTaskMentions(client, actor, instruction).catch(() => []);
+  const brief = tasks.length
+    ? await buildTaskBriefContext(client, actor, { taskIds: tasks.map((t) => t.taskId) }).catch(() => ({ contextBlock: "", tasks: [] as { id: string }[] }))
+    : { contextBlock: "", tasks: [] as { id: string }[] };
+  const taskIds = [...new Set([...tasks.map((t) => t.taskId), ...brief.tasks.map((t) => t.id)])];
+  const contextBlock = brief.contextBlock || null;
+
+  const out: { commandId: string; botId: string }[] = [];
+  for (const m of targets.values()) {
+    const vu = m.bot.virtualUser!;
+    await withOwnRealtimeBuffer(async () => {
+      const cmd = await runSqliteImmediateTx(client, async (tx) =>
+        enqueueOrcaCommand(tx, {
+          nodeId: m.bot.host.nodeId,
+          targetInstanceId: (await resolveCommandTarget(tx, { botId: m.botId })).instanceId,
+          hostId: m.bot.host.id,
+          sessionId: m.session.id,
+          commandType: "session.send_message",
+          payload: {
+            mode: NATIVE_GROUP_COMMAND_MODE,
+            nativeGroupId: group.id,
+            conversationId: group.conversationId,
+            triggerMessageId: msg.id,
+            ownerUserId: group.ownerUserId,
+            botId: m.botId,
+            orcaBotId: m.bot.orcaBotId,
+            botName: m.bot.name,
+            botUserId: vu.userId,
+            orcaSessionId: m.session.orcaSessionId,
+            instruction,
+            ...(contextBlock ? { contextBlock } : {}),
+            messageText: contextBlock ? `${instruction}\n\n${contextBlock}` : instruction,
+            ...(taskIds.length ? { taskIds } : {}),
+            senderName: msg.sender.name,
+          },
+          requestedById: msg.senderId,
+          wakeFetch: opts.wakeFetch,
+        }),
+      );
+      out.push({ commandId: cmd.id, botId: m.botId });
+    });
+    // 「正在思考」气泡只给所有者
+    await activateOutboundBotStatus({
+      conversationId: group.conversationId,
+      botUserId: vu.userId,
+      botName: `Orca · ${m.bot.name}`,
+      botAvatar: vu.user?.avatarColor ?? "#1E293B",
+      triggerMessageId: msg.id,
+      runToken: randomUUID(),
+      recipientUserIds: [group.ownerUserId],
+    }).catch(() => undefined);
+  }
+  return out;
 }
 
 /** 指令结束（完成或失败）后清除所有者端的思考气泡（须在实时缓冲内调用） */

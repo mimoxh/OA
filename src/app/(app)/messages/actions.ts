@@ -30,12 +30,8 @@ import {
 import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
 import { conversationUserIds } from "@/lib/im/queries";
-import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
-import { dispatchAiReplies } from "@/lib/ai/runtime";
-import { dispatchProjectGroupOrcaMentions } from "@/lib/orca/session-chat";
-import { dispatchNativeGroupMessage } from "@/lib/orca/native-group-messaging";
-import { dispatchGroupBranchMessage } from "@/lib/orca/group-branch-dispatch";
+import { dispatchBotMessage, type BotMessageOrigin } from "@/lib/bots/dispatch";
 import { withDeferredDeniedAudits } from "@/lib/orca/guard";
 import { studioMessageContext } from "@/lib/ai/studio/sessions";
 import {
@@ -46,26 +42,10 @@ import {
 
 const id = z.string().min(1);
 
-/** 事务提交后在响应结束后投递 Webhook，不阻塞也不影响发送结果 */
-function scheduleWebhooks(messageId: string, created: boolean) {
+/** 事务提交后，在响应结束后投递给会话里的机器人：不阻塞也不影响发送结果。重复提交（created = false）不再投递 */
+function scheduleBotDispatch(messageId: string, created: boolean, origin: BotMessageOrigin) {
   if (!created) return;
-  after(() => dispatchMessageWebhooks(messageId).then(() => undefined));
-}
-
-/** 同上：内置 AI Agent 的流式回复在响应结束后异步生成 */
-function scheduleAiReplies(messageId: string, created: boolean) {
-  if (!created) return;
-  after(() => dispatchAiReplies(messageId));
-}
-
-/** 同上：若 Orca 插件开启且项目业务群内 @ 了允许群对话的专职 Bot，异步入队独立话题指令 */
-function scheduleOrcaMentions(messageId: string, created: boolean) {
-  if (!created) return;
-  after(() => dispatchProjectGroupOrcaMentions(db, messageId).then(() => undefined));
-  // v5 #13：Orca 原生群聊里 @ 成员 Bot 的消息投递进它的 Orca 群会话
-  after(() => dispatchNativeGroupMessage(db, messageId).then(() => undefined));
-  // v5 #15：普通群里 @ 私有 Bot 的支线消息投递给该 Bot（只有有 use 能力的发送者会走到这里）
-  after(() => dispatchGroupBranchMessage(db, messageId).then(() => undefined));
+  after(() => dispatchBotMessage(messageId, origin));
 }
 
 export async function openDirect(userId: string) {
@@ -118,9 +98,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
         pageContext,
       }),
     ));
-    scheduleWebhooks(dto.id, created);
-    scheduleAiReplies(dto.id, created);
-    scheduleOrcaMentions(dto.id, created);
+    scheduleBotDispatch(dto.id, created, "text");
     return dto;
   });
 }
@@ -318,7 +296,7 @@ export async function sendFileMessage(input: z.input<typeof sendFileSchema>) {
         threadRootId: v.threadRootId ?? null,
       }),
     );
-    scheduleWebhooks(dto.id, created);
+    scheduleBotDispatch(dto.id, created, "file");
     return dto;
   });
 }
@@ -369,7 +347,7 @@ export async function shareRefToChat(input: z.input<typeof shareRefSchema>) {
         },
       ),
     );
-    scheduleWebhooks(res.dto.id, true);
+    scheduleBotDispatch(res.dto.id, true, "share_ref");
     return res;
   });
 }
@@ -408,8 +386,7 @@ export async function shareWebLinkToChat(input: z.input<typeof shareWebLinkSchem
       });
       return { conversationId, dto, created };
     });
-    scheduleWebhooks(res.dto.id, res.created);
-    scheduleAiReplies(res.dto.id, res.created);
+    scheduleBotDispatch(res.dto.id, res.created, "share_link");
     return { conversationId: res.conversationId, dto: res.dto };
   });
 }

@@ -1,7 +1,7 @@
 // 三类机器人投递矩阵（规格 P0-2）：消息入口 × 机器人类型，锁定「哪个入口会触发哪类机器人」的现状差异，以及防循环规则与出站载荷的键集合。
 // 全部经真实 Server Action 发送（含 after 回调），断言外部系统收到了什么：Webhook 接收端、模型服务、OrcaCommand 队列。
 import "./setup-db";
-import { createBotWorld, newWebhookBot, Outside, withOrcaDisabled, type BotWorld, type FixtureBot } from "./support";
+import { createBotWorld, deliveredDuring, newWebhookBot, NOTHING, Outside, withOrcaDisabled, type BotWorld, type Delivered, type FixtureBot } from "./support";
 import {
   addBotMember,
   addGroupMembersAs,
@@ -43,23 +43,7 @@ let mixedGroup: string;
 let nativeGroup: string;
 let listenAll: FixtureBot;
 
-type Delivered = { webhook: number; ai: number; orca: string[] };
-
-/** 执行 fn，返回其间三类机器人各自收到的投递；orca 给出每条指令的载荷 mode */
-async function delivered(fn: () => Promise<unknown>): Promise<Delivered> {
-  const hooks = outside.hooks.length;
-  const chats = outside.chats.length;
-  const known = (await db.orcaCommand.findMany({ select: { id: true } })).map((c) => c.id);
-  await fn();
-  const commands = await db.orcaCommand.findMany({ where: { id: { notIn: known } }, orderBy: { createdAt: "asc" } });
-  return {
-    webhook: outside.hooks.length - hooks,
-    ai: outside.chats.length - chats,
-    orca: commands.map((c) => String((JSON.parse(c.payloadJson) as { mode?: string }).mode)),
-  };
-}
-
-const NOTHING: Delivered = { webhook: 0, ai: 0, orca: [] };
+const delivered = (fn: () => Promise<unknown>) => deliveredDuring(outside, fn);
 const mention = (bot: FixtureBot) => ({ id: bot.userId, label: bot.name });
 const send = async (conversationId: string, text: string, mentions: { id: string; label: string }[] = [], sender = world.cast.owner) =>
   mustSucceed(await sendImMessage(sender, conversationId, messageDoc(text, mentions)), "发消息");

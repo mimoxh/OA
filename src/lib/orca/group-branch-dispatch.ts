@@ -10,6 +10,7 @@
  */
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import type { DbClient } from "@/lib/db";
 import { conversationUserIds } from "@/lib/im/queries";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
@@ -28,15 +29,6 @@ import { visibleBotId, visibleBotName } from "./visible-bot-shared";
 export const GROUP_BRANCH_COMMAND_MODE = "im_branch";
 const MESSAGE_TEXT_MAX = 4900;
 
-function parseMentions(raw: string): string[] {
-  try {
-    const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 async function withOwnRealtimeBuffer<T>(fn: () => Promise<T>): Promise<T> {
   if (hasRealtimeBuffer()) return fn();
   const { result, flush } = await withRealtimeBuffer(fn);
@@ -46,109 +38,89 @@ async function withOwnRealtimeBuffer<T>(fn: () => Promise<T>): Promise<T> {
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-/** 支线消息落库后（sendMessage 的 after 回调）：消息 @ 了支线 Bot 且发送者仍有 use 能力时入队投递指令 */
+/** 支线消息落库后（sendMessage 的 after 回调）：消息 @ 了支线 Bot 且发送者仍有 use 能力时入队投递指令。opts.message：调用方已查过插件开关并加载好的同一条消息。 */
 export async function dispatchGroupBranchMessage(
   client: DbClient,
   messageId: string,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; message?: BotTriggerMessage } = {},
 ): Promise<{ commandId: string; botId: string } | null> {
-  try {
-    if (!(await isOrcaPluginEnabled(client))) return null;
-    const msg = await client.message.findUnique({
-      where: { id: messageId },
-      select: {
-        id: true,
-        conversationId: true,
-        senderId: true,
-        type: true,
-        text: true,
-        mentions: true,
-        recalledAt: true,
-        threadRootId: true,
-        orcaBranchBotId: true,
-        sender: { select: { name: true, isBot: true } },
-      },
-    });
-    if (!msg?.orcaBranchBotId || !msg.senderId || msg.sender?.isBot || msg.type !== "TEXT" || msg.recalledAt) return null;
-    // v5 Phase 3：支线消息在伴生会话里，投递、气泡与回写都按它所属的公开群
-    const conversationId = await publicConversationIdOf(client, msg.conversationId);
-    const conversation = await client.conversation.findUnique({ where: { id: conversationId }, select: { type: true, name: true } });
-    if (conversation?.type !== "GROUP") return null;
-    const botId = msg.orcaBranchBotId;
-    const row = await client.orcaGroupBotMember.findUnique({
-      where: { conversationId_botId: { conversationId, botId } },
-      select: {
-        id: true,
-        orcaSessionId: true,
-        sessionId: true,
-        bot: {
-          select: {
-            name: true,
-            orcaBotId: true,
-            paused: true,
-            host: { select: { id: true, nodeId: true, node: { select: { enabled: true } } } },
-            virtualUser: { select: { userId: true, user: { select: { avatarColor: true } } } },
-          },
+  const msg = opts.message ?? ((await isOrcaPluginEnabled(client)) ? await loadBotTriggerMessage(client, messageId) : null);
+  if (!msg?.orcaBranchBotId || msg.type !== "TEXT") return null;
+  // v5 Phase 3：支线消息在伴生会话里，投递、气泡与回写都按它所属的公开群
+  const conversationId = await publicConversationIdOf(client, msg.conversationId);
+  const conversation = await client.conversation.findUnique({ where: { id: conversationId }, select: { type: true, name: true } });
+  if (conversation?.type !== "GROUP") return null;
+  const botId = msg.orcaBranchBotId;
+  const row = await client.orcaGroupBotMember.findUnique({
+    where: { conversationId_botId: { conversationId, botId } },
+    select: {
+      id: true,
+      orcaSessionId: true,
+      sessionId: true,
+      bot: {
+        select: {
+          name: true,
+          orcaBotId: true,
+          paused: true,
+          host: { select: { id: true, nodeId: true, node: { select: { enabled: true } } } },
+          virtualUser: { select: { userId: true, user: { select: { avatarColor: true } } } },
         },
       },
-    });
-    const vu = row?.bot.virtualUser;
-    // 只有真正 @ 了 Bot 的支线消息才投递（回复 / 跟随支线但不 @ 的消息只在支线里可见）
-    if (!row || !vu || !parseMentions(msg.mentions).includes(vu.userId)) return null;
-    if (row.bot.paused || row.bot.host.node?.enabled === false) return null;
-    if (!(await canOperateGroupBot(client, msg.senderId, botId))) return null;
+    },
+  });
+  const vu = row?.bot.virtualUser;
+  // 只有真正 @ 了 Bot 的支线消息才投递（回复 / 跟随支线但不 @ 的消息只在支线里可见）
+  if (!row || !vu || !msg.mentionedIds.includes(vu.userId)) return null;
+  if (row.bot.paused || row.bot.host.node?.enabled === false) return null;
+  if (!(await canOperateGroupBot(client, msg.senderId, botId))) return null;
 
-    const instruction = sanitizeOrcaText(msg.text);
-    const senderName = msg.sender?.name ?? "成员";
-    const groupName = (conversation.name ?? "群聊").slice(0, 40);
-    const cmd = await withOwnRealtimeBuffer(() =>
-      runSqliteImmediateTx(client, async (tx) =>
-        enqueueOrcaCommand(tx, {
-          nodeId: row.bot.host.nodeId,
-          targetInstanceId: (await resolveCommandTarget(tx, { botId })).instanceId,
-          hostId: row.bot.host.id,
-          sessionId: row.sessionId,
-          commandType: "session.send_message",
-          payload: {
-            mode: GROUP_BRANCH_COMMAND_MODE,
-            groupBotMemberId: row.id,
-            conversationId,
-            threadRootId: msg.threadRootId,
-            triggerMessageId: msg.id,
-            botId,
-            orcaBotId: row.bot.orcaBotId,
-            botName: row.bot.name,
-            botUserId: vu.userId,
-            orcaSessionId: row.orcaSessionId,
-            subject: sanitizeOrcaText(`[群聊私密] ${groupName}`).slice(0, 120),
-            instruction,
-            messageText: `来自 OA 群聊「${groupName}」的 ${senderName}（私密对话，只有你的所有者与被授权人可见）：\n${instruction}`,
-            senderName,
-          },
-          requestedById: msg.senderId,
-          wakeFetch: opts.wakeFetch,
-        }),
-      ),
-    );
+  const instruction = sanitizeOrcaText(msg.text);
+  const senderName = msg.sender.name;
+  const groupName = (conversation.name ?? "群聊").slice(0, 40);
+  const cmd = await withOwnRealtimeBuffer(() =>
+    runSqliteImmediateTx(client, async (tx) =>
+      enqueueOrcaCommand(tx, {
+        nodeId: row.bot.host.nodeId,
+        targetInstanceId: (await resolveCommandTarget(tx, { botId })).instanceId,
+        hostId: row.bot.host.id,
+        sessionId: row.sessionId,
+        commandType: "session.send_message",
+        payload: {
+          mode: GROUP_BRANCH_COMMAND_MODE,
+          groupBotMemberId: row.id,
+          conversationId,
+          threadRootId: msg.threadRootId,
+          triggerMessageId: msg.id,
+          botId,
+          orcaBotId: row.bot.orcaBotId,
+          botName: row.bot.name,
+          botUserId: vu.userId,
+          orcaSessionId: row.orcaSessionId,
+          subject: sanitizeOrcaText(`[群聊私密] ${groupName}`).slice(0, 120),
+          instruction,
+          messageText: `来自 OA 群聊「${groupName}」的 ${senderName}（私密对话，只有你的所有者与被授权人可见）：\n${instruction}`,
+          senderName,
+        },
+        requestedById: msg.senderId,
+        wakeFetch: opts.wakeFetch,
+      }),
+    ),
+  );
 
-    const recipients = await branchAudience(client, await conversationUserIds(client, conversationId), botId);
-    if (recipients.length) {
-      await activateOutboundBotStatus({
-        conversationId,
-        threadRootId: msg.threadRootId,
-        botUserId: vu.userId,
-        botName: `Orca · ${row.bot.name}`,
-        botAvatar: vu.user?.avatarColor ?? "#1E293B",
-        triggerMessageId: msg.id,
-        runToken: randomUUID(),
-        recipientUserIds: recipients,
-      }).catch(() => undefined);
-    }
-    return { commandId: cmd.id, botId };
-  } catch (e) {
-    console.error("[orca] 群聊私密支线投递失败", e);
-    return null;
+  const recipients = await branchAudience(client, await conversationUserIds(client, conversationId), botId);
+  if (recipients.length) {
+    await activateOutboundBotStatus({
+      conversationId,
+      threadRootId: msg.threadRootId,
+      botUserId: vu.userId,
+      botName: `Orca · ${row.bot.name}`,
+      botAvatar: vu.user?.avatarColor ?? "#1E293B",
+      triggerMessageId: msg.id,
+      runToken: randomUUID(),
+      recipientUserIds: recipients,
+    }).catch(() => undefined);
   }
+  return { commandId: cmd.id, botId };
 }
 
 async function branchRecipientsOf(client: DbClient, payload: Record<string, unknown>): Promise<string[]> {

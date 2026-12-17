@@ -19,9 +19,18 @@ holder.prisma = client;
 /** 表名里带 Orca 的表（OrcaBot、ProjectOrcaBot、TaskOrcaRun …）；列名 orcaBranchBotId 之类是小写开头，不会命中 */
 const ORCA_TABLE = /`main`\.`(\w*Orca\w*)`/g;
 
-/** 执行 fn，返回其间访问过的 Orca 表（去重、按字母序） */
-export async function orcaTablesTouchedBy(fn: () => Promise<unknown>): Promise<string[]> {
+/** 执行 fn，返回其间发出的 SQL */
+export async function queriesDuring(fn: () => Promise<unknown>): Promise<string[]> {
   queries.length = 0;
   await fn();
-  return [...new Set(queries.flatMap((q) => [...q.matchAll(ORCA_TABLE)].map((m) => m[1])))].sort();
+  return [...queries];
+}
+
+export function orcaTablesIn(sql: readonly string[]): string[] {
+  return [...new Set(sql.flatMap((q) => [...q.matchAll(ORCA_TABLE)].map((m) => m[1])))].sort();
+}
+
+/** 执行 fn，返回其间访问过的 Orca 表（去重、按字母序） */
+export async function orcaTablesTouchedBy(fn: () => Promise<unknown>): Promise<string[]> {
+  return orcaTablesIn(await queriesDuring(fn));
 }

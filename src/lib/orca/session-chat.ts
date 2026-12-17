@@ -11,6 +11,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { conversationUserIds } from "@/lib/im/queries";
@@ -1032,166 +1033,144 @@ function mentionsBotName(text: string, botName: string): boolean {
   return variants.some((v) => new RegExp(`@${escapeRegExp(v)}(?=$|[\\s,，。.:：!?！？])`, "i").test(text));
 }
 
-function parseMentionsArray(raw: string): string[] {
-  try {
-    const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 /**
  * 新 IM 消息落库后异步调用：若插件已启用、会话为已绑定 Orca 的项目业务群（bizType = "project"），
  * 且消息 @了已开启 allowProjectIm 的项目专职 Bot（或在已绑定的该 Bot 话题中续聊），
  * 自动激活 #74 实时思考气泡并入队 session.send_message（独立 Orca 会话，绝不污染 Home 主会话）。
+ * opts.message：调用方已查过插件开关并加载好的同一条消息。
  */
 export async function dispatchProjectGroupOrcaMentions(
   client: DbClient,
   messageId: string,
-  opts: { wakeFetch?: typeof fetch } = {},
+  opts: { wakeFetch?: typeof fetch; message?: BotTriggerMessage } = {},
 ): Promise<{ commandId: string; botId: string; threadRootId: string }[]> {
-  try {
-    if (!(await isOrcaPluginEnabled(client))) return [];
+  const msg = opts.message ?? ((await isOrcaPluginEnabled(client)) ? await loadBotTriggerMessage(client, messageId) : null);
+  if (!msg || msg.type !== "TEXT") return [];
+  // v5 #15：@ 经 #14 拉入的私有 Bot 的消息是私密支线，由 group-branch-dispatch 投递，不进项目群公开话题
+  if (msg.orcaBranchBotId) return [];
+  const conv = msg.conversation;
+  if (conv.type !== "GROUP" || conv.bizType !== "project" || !conv.bizId) return [];
 
-    const msg = await client.message.findUnique({
-      where: { id: messageId },
-      include: {
-        sender: { select: { id: true, name: true, isBot: true } },
-        conversation: { select: { id: true, type: true, name: true, bizType: true, bizId: true } },
-      },
-    });
-    if (!msg || !msg.senderId || !msg.sender || msg.sender.isBot) return [];
-    if (msg.type !== "TEXT" || msg.recalledAt) return [];
-    // v5 #15：@ 经 #14 拉入的私有 Bot 的消息是私密支线，由 group-branch-dispatch 投递，不进项目群公开话题
-    if (msg.orcaBranchBotId) return [];
-    const conv = msg.conversation;
-    if (conv.type !== "GROUP" || conv.bizType !== "project" || !conv.bizId) return [];
-
-    const projectId = conv.bizId;
-    const projectBots = await client.projectOrcaBot.findMany({
-      where: {
-        projectId,
-        allowProjectIm: true,
-        bot: { paused: false, host: { node: { enabled: true } } },
-      },
-      include: {
-        bot: {
-          include: {
-            host: { select: { id: true, nodeId: true, orcaHostId: true } },
-            virtualUser: { select: { userId: true } },
-          },
+  const projectId = conv.bizId;
+  const projectBots = await client.projectOrcaBot.findMany({
+    where: {
+      projectId,
+      allowProjectIm: true,
+      bot: { paused: false, host: { node: { enabled: true } } },
+    },
+    include: {
+      bot: {
+        include: {
+          host: { select: { id: true, nodeId: true, orcaHostId: true } },
+          virtualUser: { select: { userId: true } },
         },
       },
-    });
-    if (!projectBots.length) return [];
+    },
+  });
+  if (!projectBots.length) return [];
 
-    const threadRootId = msg.threadRootId ?? msg.id;
-    const existingBindings = msg.threadRootId
-      ? await client.orcaImThreadBinding.findMany({
-          where: { conversationId: conv.id, threadRootId: msg.threadRootId },
-        })
-      : [];
-    const existingByBotId = new Map(existingBindings.map((b) => [b.orcaBotId, b]));
-    const mentions = new Set(parseMentionsArray(msg.mentions));
+  const threadRootId = msg.threadRootId ?? msg.id;
+  const existingBindings = msg.threadRootId
+    ? await client.orcaImThreadBinding.findMany({
+        where: { conversationId: conv.id, threadRootId: msg.threadRootId },
+      })
+    : [];
+  const existingByBotId = new Map(existingBindings.map((b) => [b.orcaBotId, b]));
+  const mentions = new Set(msg.mentionedIds);
 
-    const matched = projectBots.filter((pb) => {
-      if (pb.bot.virtualUser?.userId && mentions.has(pb.bot.virtualUser.userId)) return true;
-      if (mentionsBotName(msg.text, pb.bot.name)) return true;
-      if (msg.threadRootId && existingByBotId.has(pb.bot.id)) return true;
-      return false;
-    });
-    if (!matched.length) return [];
+  const matched = projectBots.filter((pb) => {
+    if (pb.bot.virtualUser?.userId && mentions.has(pb.bot.virtualUser.userId)) return true;
+    if (mentionsBotName(msg.text, pb.bot.name)) return true;
+    if (msg.threadRootId && existingByBotId.has(pb.bot.id)) return true;
+    return false;
+  });
+  if (!matched.length) return [];
 
-    const memberIds = await conversationUserIds(client, conv.id);
-    const senderName = msg.sender.name;
-    const out: { commandId: string; botId: string; threadRootId: string }[] = [];
+  const memberIds = await conversationUserIds(client, conv.id);
+  const senderName = msg.sender.name;
+  const out: { commandId: string; botId: string; threadRootId: string }[] = [];
 
-    for (const pb of matched) {
-      const bot = pb.bot;
-      const wakes: (() => Promise<boolean>)[] = [];
-      // 虚拟执行者、群成员、话题绑定与指令入队在同一写事务内提交；气泡激活与唤醒留在提交后
-      const { vu, cmd } = await runSqliteImmediateTx(client, async (tx) => {
-        const vu = await ensureOrcaBotVirtualUser(tx, bot);
+  for (const pb of matched) {
+    const bot = pb.bot;
+    const wakes: (() => Promise<boolean>)[] = [];
+    // 虚拟执行者、群成员、话题绑定与指令入队在同一写事务内提交；气泡激活与唤醒留在提交后
+    const { vu, cmd } = await runSqliteImmediateTx(client, async (tx) => {
+      const vu = await ensureOrcaBotVirtualUser(tx, bot);
 
-        // 确保虚拟执行者静默存在于本项目群成员表中，便于回复落库
-        await tx.conversationMember.upsert({
-          where: { conversationId_userId: { conversationId: conv.id, userId: vu.userId } },
-          create: { conversationId: conv.id, userId: vu.userId, role: "MEMBER", hidden: true },
-          update: {},
-        });
+      // 确保虚拟执行者静默存在于本项目群成员表中，便于回复落库
+      await tx.conversationMember.upsert({
+        where: { conversationId_userId: { conversationId: conv.id, userId: vu.userId } },
+        create: { conversationId: conv.id, userId: vu.userId, role: "MEMBER", hidden: true },
+        update: {},
+      });
 
-        const binding = await tx.orcaImThreadBinding.upsert({
-          where: {
-            conversationId_threadRootId_orcaBotId: {
-              conversationId: conv.id,
-              threadRootId,
-              orcaBotId: bot.id,
-            },
-          },
-          create: {
+      const binding = await tx.orcaImThreadBinding.upsert({
+        where: {
+          conversationId_threadRootId_orcaBotId: {
             conversationId: conv.id,
             threadRootId,
-            projectId,
             orcaBotId: bot.id,
-            createdById: msg.senderId,
           },
-          update: {},
-        });
-
-        const created = await enqueueOrcaCommand(tx, {
-          nodeId: bot.host.nodeId,
-          targetInstanceId: (await resolveCommandTarget(tx, { botId: bot.id })).instanceId,
-          hostId: bot.host.id,
+        },
+        create: {
+          conversationId: conv.id,
+          threadRootId,
           projectId,
-          sessionId: binding.sessionId,
-          commandType: "session.send_message",
-          payload: {
-            mode: "im_thread",
-            threadBindingId: binding.id,
-            conversationId: conv.id,
-            threadRootId,
-            triggerMessageId: msg.id,
-            projectId,
-            botId: bot.id,
-            orcaBotId: bot.orcaBotId,
-            botName: bot.name,
-            botUserId: vu.userId,
-            botAvatar: vu.avatarColor,
-            orcaSessionId: binding.orcaSessionId,
-            subject: `[项目群话题] ${conv.name ?? "项目群"} · ${msg.text.slice(0, 48)}`,
-            messageText: sanitizeOrcaText(msg.text),
-            senderName,
-          },
-          requestedById: msg.senderId,
-          wakeFetch: opts.wakeFetch,
-          deferWake: (wake) => wakes.push(wake),
-        });
-        return { vu, cmd: created };
+          orcaBotId: bot.id,
+          createdById: msg.senderId,
+        },
+        update: {},
       });
 
-      const recipients = memberIds.filter((id) => id !== vu.userId);
-      const runToken = randomUUID();
-      await activateOutboundBotStatus({
-        conversationId: conv.id,
-        threadRootId,
-        botUserId: vu.userId,
-        botName: vu.name,
-        botAvatar: vu.avatarColor,
-        triggerMessageId: msg.id,
-        runToken,
-        recipientUserIds: recipients,
+      const created = await enqueueOrcaCommand(tx, {
+        nodeId: bot.host.nodeId,
+        targetInstanceId: (await resolveCommandTarget(tx, { botId: bot.id })).instanceId,
+        hostId: bot.host.id,
+        projectId,
+        sessionId: binding.sessionId,
+        commandType: "session.send_message",
+        payload: {
+          mode: "im_thread",
+          threadBindingId: binding.id,
+          conversationId: conv.id,
+          threadRootId,
+          triggerMessageId: msg.id,
+          projectId,
+          botId: bot.id,
+          orcaBotId: bot.orcaBotId,
+          botName: bot.name,
+          botUserId: vu.userId,
+          botAvatar: vu.avatarColor,
+          orcaSessionId: binding.orcaSessionId,
+          subject: `[项目群话题] ${conv.name ?? "项目群"} · ${msg.text.slice(0, 48)}`,
+          messageText: sanitizeOrcaText(msg.text),
+          senderName,
+        },
+        requestedById: msg.senderId,
+        wakeFetch: opts.wakeFetch,
+        deferWake: (wake) => wakes.push(wake),
       });
-      for (const wake of wakes) void wake();
+      return { vu, cmd: created };
+    });
 
-      out.push({ commandId: cmd.id, botId: bot.id, threadRootId });
-    }
+    const recipients = memberIds.filter((id) => id !== vu.userId);
+    const runToken = randomUUID();
+    await activateOutboundBotStatus({
+      conversationId: conv.id,
+      threadRootId,
+      botUserId: vu.userId,
+      botName: vu.name,
+      botAvatar: vu.avatarColor,
+      triggerMessageId: msg.id,
+      runToken,
+      recipientUserIds: recipients,
+    });
+    for (const wake of wakes) void wake();
 
-    return out;
-  } catch (e) {
-    console.error("[orca] 项目群 @OrcaBot 派发失败", e);
-    return [];
+    out.push({ commandId: cmd.id, botId: bot.id, threadRootId });
   }
+
+  return out;
 }
 
 // ── 5. Bridge 会话/Item 指令进度、完成与失败回写 ──

@@ -6,7 +6,8 @@
  * - 「停止生成」通过进程内 AbortController 实现，已生成的内容保留并标记已停止。
  *   多实例部署时停止请求需落在执行生成的实例上（同一会话的请求通常由同一实例处理）。
  */
-import type { AiAgent, AiHermesProfile, AiProvider, Message } from "@/generated/prisma/client";
+import type { AiAgent, AiHermesProfile, AiProvider } from "@/generated/prisma/client";
+import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import { db, type DbClient } from "@/lib/db";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
@@ -101,46 +102,34 @@ export async function getConversationState(client: DbClient, conversationId: str
   });
 }
 
-type TriggerMessage = Message & { sender: { id: string; name: string; isBot: boolean; active: boolean } | null };
-
-async function shouldTrigger(client: DbClient, msg: TriggerMessage, convType: string, botUserId: string): Promise<boolean> {
-  if (convType === "DIRECT") return true;
-  if (convType !== "GROUP") return false;
-  if (parseStringArray(msg.mentions).includes(botUserId)) return true;
-  const refIds = [msg.replyToId, msg.threadRootId].filter((x): x is string => !!x);
-  if (!refIds.length) return false;
-  const n = await client.message.count({ where: { id: { in: refIds }, senderId: botUserId } });
-  return n > 0;
+function shouldTrigger(msg: BotTriggerMessage, botUserId: string): boolean {
+  const { type } = msg.conversation;
+  if (type === "DIRECT") return true;
+  if (type !== "GROUP") return false;
+  return msg.mentionedIds.includes(botUserId) || msg.replyToSenderId === botUserId || msg.threadRootSenderId === botUserId;
 }
 
-/** 由 sendMessage 在事务提交后调用；永不抛出 */
-export async function dispatchAiReplies(messageId: string, client: DbClient = db): Promise<void> {
-  try {
-    const msg = (await client.message.findUnique({
-      where: { id: messageId },
-      include: { sender: { select: { id: true, name: true, isBot: true, active: true } }, conversation: { select: { type: true, studio: true } } },
-    })) as (TriggerMessage & { conversation: { type: string; studio: boolean } }) | null;
-    if (!msg || !msg.sender || msg.sender.isBot || !msg.sender.active || msg.recalledAt || msg.type !== "TEXT") return;
-    // v5 #15：私有 Orca Bot 的私密支线消息不触发内置 AI（其回复会对全群公开）
-    if (msg.orcaBranchBotId) return;
-    const agents = (await client.aiAgent.findMany({
-      where: { botUser: { isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } } },
-      include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
-    })) as AgentWithProvider[];
-    if (!agents.length) return;
-    const viewer = await loadAiViewer(client, msg.sender.id);
-    if (!viewer) return;
-    const jobs: Promise<void>[] = [];
-    for (const agent of agents) {
-      if (!(await shouldTrigger(client, msg, msg.conversation.type, agent.botUserId))) continue;
-      // 看不到该 Agent 的成员（群聊中的其他人 / 可见范围外）发消息不触发
-      if (!isAgentVisibleTo(agent, viewer)) continue;
-      jobs.push(runAgentReply(client, agent, msg, viewer, msg.conversation.type, msg.conversation.studio));
-    }
-    await Promise.all(jobs);
-  } catch (e) {
-    console.error("[ai] 触发 AI 回复失败", e instanceof Error ? e.message : e);
+/** 新消息落库（事务已提交）后调用；模型出错写进回复，其他异常由 bots/dispatch.ts 兜住。preloaded：已加载好的同一条消息 */
+export async function dispatchAiReplies(messageId: string, client: DbClient = db, preloaded?: BotTriggerMessage): Promise<void> {
+  const msg = preloaded ?? (await loadBotTriggerMessage(client, messageId));
+  if (!msg || msg.type !== "TEXT") return;
+  // v5 #15：私有 Orca Bot 的私密支线消息不触发内置 AI（其回复会对全群公开）
+  if (msg.orcaBranchBotId) return;
+  const agents = (await client.aiAgent.findMany({
+    where: { botUser: { isBot: true, imMemberships: { some: { conversationId: msg.conversationId } } } },
+    include: { provider: true, hermesProfile: true, botUser: { select: { id: true, name: true, active: true } } },
+  })) as AgentWithProvider[];
+  if (!agents.length) return;
+  const viewer = await loadAiViewer(client, msg.sender.id);
+  if (!viewer) return;
+  const jobs: Promise<void>[] = [];
+  for (const agent of agents) {
+    if (!shouldTrigger(msg, agent.botUserId)) continue;
+    // 看不到该 Agent 的成员（群聊中的其他人 / 可见范围外）发消息不触发
+    if (!isAgentVisibleTo(agent, viewer)) continue;
+    jobs.push(runAgentReply(client, agent, msg, viewer, msg.conversation.type, msg.conversation.studio));
   }
+  await Promise.all(jobs);
 }
 
 function clip(text: string): string {
@@ -211,7 +200,7 @@ function toolArgPreview(args: string): string | null {
 
 async function buildHistory(
   client: DbClient,
-  msg: TriggerMessage,
+  msg: BotTriggerMessage,
   agent: AgentWithProvider,
   convType: string,
   resetAt: Date | null,
@@ -286,7 +275,7 @@ function systemPrompt(agent: AgentWithProvider, senderName: string, toolNames: r
   return agent.provider.kind === "HERMES" ? withPersona(agent.personaPrompt, base + ctx + tools) : base + ctx + tools;
 }
 
-async function sendNotice(client: DbClient, msg: TriggerMessage, botUserId: string, convType: string, text: string) {
+async function sendNotice(client: DbClient, msg: BotTriggerMessage, botUserId: string, convType: string, text: string) {
   const { flush } = await withRealtimeBuffer(() =>
     client.$transaction((tx) =>
       sendBotReplyMessage(tx, {
@@ -325,7 +314,7 @@ const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e)
  * 聊天中的斜杠命令，命名与回执对齐 Hermes 消息网关（飞书等平台）。
  * 返回 null 表示不是 OA 处理的命令：Hermes 原样转发（可能是 Hermes 侧的技能命令），内置 AI 不会走到这里。
  */
-async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, name: string, args: string): Promise<string | null> {
+async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: BotTriggerMessage, name: string, args: string): Promise<string | null> {
   const { conversationId } = msg;
   const { botUserId } = agent;
   const hermes = agent.provider.kind === "HERMES";
@@ -358,7 +347,7 @@ async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: T
       }
       try {
         const reset = args.toLowerCase() === "reset";
-        const r = await setAiConversationModel(client, conversationId, botUserId, msg.sender!.id, reset ? null : args);
+        const r = await setAiConversationModel(client, conversationId, botUserId, msg.sender.id, reset ? null : args);
         return reset ? `已清除本会话的模型覆盖 — 现在使用 \`${r.effective ?? "默认模型"}\`` : `已切换模型为 \`${r.model}\``;
       } catch (e) {
         return `${ERROR_PREFIX}${errorMessage(e)}`;
@@ -369,7 +358,7 @@ async function runChatCommand(client: DbClient, agent: AgentWithProvider, msg: T
   return `未知命令 \`/${name}\`。输入 /help 查看可用命令。`;
 }
 
-async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: TriggerMessage, viewer: AiViewer, convType: string, studio = false) {
+async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: BotTriggerMessage, viewer: AiViewer, convType: string, studio = false) {
   const conversationId = msg.conversationId;
   const botUserId = agent.botUserId;
   const disabled = !agent.enabled || !agent.provider.enabled || !agent.botUser.active;
@@ -441,7 +430,7 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     const hermes = agent.provider.kind === "HERMES";
     // 内置助手始终带上主动发消息 / 定时任务工具（不受「内置工具」勾选影响），Hermes 只用勾选的业务工具
     const enabledTools = chatToolNames(parseStringArray(agent.enabledTools), hermes);
-    const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender!.id) : null;
+    const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender.id) : null;
     if (toolCtx) {
       toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
       // 来源追溯：AI Studio 侧栏话题里的卡片记为 studio，便于在「AI 协作中心」按来源筛选
@@ -450,7 +439,7 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Tr
     }
     // Hermes 在服务端执行工具：OA 工具通过 MCP 回调（见 ./mcp），请求里不带 OpenAI tools
     const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
-    const sender = msg.sender!;
+    const { sender } = msg;
     if (hermes && toolCtx?.chat) grant = await issueMcpGrant(client, { providerId: agent.providerId, profileId: agent.hermesProfileId, userId: sender.id, chat: toolCtx.chat });
     const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
