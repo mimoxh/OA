@@ -401,3 +401,32 @@ curl -s http://127.0.0.1:3000/health
   '
   ```
 - **备份范围**：定期同步 `${OA_DB_DIR}/backups/`、`${OA_ATTACHMENTS_DIR}/`、`${OA_UPLOADS_DIR}/` 与 `.env`（含 `AUTH_SECRET`）到异地/网盘。
+
+### 7.4 可选：按路由统计访问次数（访问日志）
+
+想知道哪些页面和接口有人在用时，可以打开访问日志。它默认关闭，关闭时服务不做任何额外的事。在 `.env` 里加上下面两行，再执行 `docker compose up -d`：
+
+```bash
+OA_ACCESS_LOG=1
+OA_ACCESS_LOG_DIR=/data/db/access-log
+```
+
+- `OA_ACCESS_LOG`：`1`、`true`、`on`、`yes` 打开，其余值都是关闭。
+- `OA_ACCESS_LOG_DIR`：计数文件的目录，不设时为 `<OA_DATA_DIR>/access-log`（容器里是 `/data/access-log`）。标准编排没有挂载这个默认目录，重建容器后会丢，所以上面写到已挂载的 `/data/db` 下，宿主机上对应 `${OA_DB_DIR}/access-log`。
+
+每天一个文件 `route-counts-YYYY-MM-DD.json`，日期按容器时区（默认 UTC）。每分钟和服务停止时写一次，重启后同一天接着累计：
+
+```json
+{
+  "date": "2026-12-16",
+  "routes": {
+    "/crm/customers/[id]": 12,
+    "/work": 85
+  }
+}
+```
+
+- **不记录**：用户、IP、Cookie、请求头、请求方法、响应状态、查询参数、请求体和具体 id。同一页面的不同 id 合成一条。
+- **不计数**：静态资源、链接预取、WebSocket 连接、`/health` 和对不上任何路由的地址。
+- **怎么看数字**：这是请求次数，不是人数，也不等于打开页面的次数。页面自动刷新、在页面上保存或提交都会给该页面加一；定时轮询的接口、未登录被跳转的请求也算在内。
+- 文件不会自动清理，用完可以直接删除。

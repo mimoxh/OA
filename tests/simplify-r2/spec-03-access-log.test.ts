@@ -21,7 +21,6 @@ type AccessLogApi = {
 };
 type AccessLogConfig = { dir: string; routesManifest: string } | null;
 
-const TODO = { todo: "#03 默认关闭的按路由计数访问日志" };
 const MODULE = "../../server/standalone/access-log";
 
 const workDirs: string[] = [];
@@ -118,17 +117,18 @@ after(async () => {
 });
 
 describe("#03 默认关闭的按路由计数访问日志", () => {
-  it("默认关闭：没设 OA_ACCESS_LOG，或设成空、0、false，配置里的访问日志为 null", TODO, () => {
+  it("默认关闭：没设 OA_ACCESS_LOG，或设成空、0、false，配置里的访问日志为 null", () => {
     for (const value of [undefined, "", "0", "false"]) assert.strictEqual(accessLogOf({ OA_ACCESS_LOG: value }), null, String(value));
   });
 
-  it("OA_ACCESS_LOG=1 / true 打开：默认写到数据目录下的 access-log，OA_ACCESS_LOG_DIR 可以改；路由表用生产包里的 routes-manifest.json", TODO, () => {
+  it("OA_ACCESS_LOG=1 / true 打开：默认写到数据目录下的 access-log，OA_ACCESS_LOG_DIR 可以改；路由表用生产包里的 routes-manifest.json", () => {
     const routesManifest = path.join("/app", ".next-docker", "routes-manifest.json");
-    assert.deepEqual(accessLogOf({ OA_ACCESS_LOG: "1" }), { dir: "/srv/oa/access-log", routesManifest });
-    assert.deepEqual(accessLogOf({ OA_ACCESS_LOG: "true", OA_ACCESS_LOG_DIR: "/var/log/oa" }), { dir: "/var/log/oa", routesManifest });
+    // 目录按运行平台解析成绝对路径（Windows 上带盘符）
+    assert.deepEqual(accessLogOf({ OA_ACCESS_LOG: "1" }), { dir: path.resolve("/srv/oa/access-log"), routesManifest });
+    assert.deepEqual(accessLogOf({ OA_ACCESS_LOG: "true", OA_ACCESS_LOG_DIR: "/var/log/oa" }), { dir: path.resolve("/var/log/oa"), routesManifest });
   });
 
-  it("同一路由的不同 id 合成一条，只记路由和次数；查询参数、id、Cookie 都不落盘；静态资源、预取和对不上路由的请求不计；请求照常转发", TODO, async () => {
+  it("同一路由的不同 id 合成一条，只记路由和次数；查询参数、id、Cookie 都不落盘；静态资源、预取和对不上路由的请求不计；请求照常转发", async () => {
     const api = await loadModule<AccessLogApi>(MODULE, ["startAccessLog", "attachAccessLog"]);
     const dir = path.join(workDir(), "access-log");
     const log = api.startAccessLog({ dir, routesManifest: manifestFile, flushIntervalMs: 60_000 });
@@ -148,7 +148,7 @@ describe("#03 默认关闭的按路由计数访问日志", () => {
     for (const leak of ["cm123abc", "cm999xyz", "s3cret", "token", "c00kie", "oa_session", "_next", "no/such"]) assert.ok(!raw.includes(leak), leak);
   });
 
-  it("重启后接着累计到同一天的文件里", TODO, async () => {
+  it("重启后接着累计到同一天的文件里", async () => {
     const api = await loadModule<AccessLogApi>(MODULE, ["startAccessLog", "attachAccessLog"]);
     const dir = path.join(workDir(), "access-log");
     for (let round = 0; round < 2; round++) {
@@ -160,7 +160,7 @@ describe("#03 默认关闭的按路由计数访问日志", () => {
     assert.deepEqual(countsIn(dir), { "/work": 2 });
   });
 
-  it("部署文档写明怎么打开、文件写在哪里", TODO, () => {
+  it("部署文档写明怎么打开、文件写在哪里", () => {
     for (const doc of ["deploy/.env.example", "docs/NAS_DEPLOY.md"]) {
       const text = read(doc);
       assert.ok(text.includes("OA_ACCESS_LOG") && text.includes("OA_ACCESS_LOG_DIR"), doc);

@@ -16,6 +16,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startGateway } from "../desktop/gateway";
 import { migrate } from "../desktop/migrate";
+import { attachAccessLog, startAccessLog, type AccessLog } from "./access-log";
 import { buildStandaloneRuntimeEnv, resolveAuthSecret, resolveStandaloneConfig } from "./env";
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -128,10 +129,22 @@ async function main() {
     },
   });
 
+  let accessLog: AccessLog | null = null;
+  if (cfg.accessLog) {
+    try {
+      accessLog = startAccessLog(cfg.accessLog);
+      attachAccessLog(gateway, accessLog);
+      log(`访问日志已打开：按路由计数，写入 ${cfg.accessLog.dir}`);
+    } catch (e) {
+      console.error("[oa] 访问日志启动失败，服务照常运行：", e);
+    }
+  }
+
   // 协同与实时服务已注册 SIGINT / SIGTERM 清理逻辑；这里先停止对外接收新连接
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
       gateway.close();
+      void accessLog?.close();
       setTimeout(() => process.exit(0), 8000).unref();
     });
   }

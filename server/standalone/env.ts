@@ -24,6 +24,8 @@ export type StandaloneConfig = {
   storageLocalDir: string;
   migrationsDir: string;
   secretFile: string;
+  /** 按路由计数的访问日志（access-log.ts）；默认关闭为 null */
+  accessLog: { dir: string; routesManifest: string } | null;
 };
 
 export type InternalPorts = {
@@ -69,6 +71,7 @@ export function resolveStandaloneConfig(env: EnvMap, appDir: string, cwd: string
   const storageDriver = (nonEmpty(env.STORAGE_DRIVER) ?? (nonEmpty(env.S3_BUCKET) ? "s3" : "local")).toLowerCase();
   const storageLocalDir = path.resolve(cwd, nonEmpty(env.STORAGE_LOCAL_DIR) ?? path.join(dataDir, "uploads"));
   const migrationsDir = path.resolve(cwd, nonEmpty(env.OA_MIGRATIONS_DIR) ?? path.join(appDir, "migrations"));
+  const accessLogOn = /^(1|true|on|yes)$/i.test(nonEmpty(env.OA_ACCESS_LOG) ?? "");
   const secretFile = path.resolve(cwd, nonEmpty(env.OA_SECRET_FILE) ?? path.join(dbDir, "secret.key"));
 
   return {
@@ -82,6 +85,13 @@ export function resolveStandaloneConfig(env: EnvMap, appDir: string, cwd: string
     storageLocalDir,
     migrationsDir,
     secretFile,
+    accessLog: accessLogOn
+      ? {
+          dir: path.resolve(cwd, nonEmpty(env.OA_ACCESS_LOG_DIR) ?? path.join(dataDir, "access-log")),
+          // 生产包用 NEXT_DIST_DIR=.next-docker 构建（scripts/docker/bundle-server.mjs）
+          routesManifest: path.join(appDir, ".next-docker", "routes-manifest.json"),
+        }
+      : null,
   };
 }
 
