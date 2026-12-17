@@ -117,7 +117,7 @@ const eslintConfig = defineConfig([
     },
   },
   {
-    files: ["src/lib/orca/**/*.ts", "src/lib/im/**/*.ts", "src/lib/pms/**/*.ts"],
+    files: ["src/lib/orca/**/*.ts", "src/lib/im/**/*.ts", "src/lib/pms/**/*.ts", "src/lib/bots/**/*.ts"],
     plugins: { oa: oaPlugin },
     rules: {
       "oa/visible-bot-fields": "error",

@@ -7,6 +7,7 @@
  */
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { ORCA_VIRTUAL_EMAIL_PREFIX, ORCA_VIRTUAL_EMAIL_SUFFIX, orcaBotIdFromVirtualEmail, orcaBotVirtualEmail } from "@/lib/bots/bots-shared";
 import { accessibleBotWhere, hasBotCapability, orcaBotAclSelect } from "./ownership";
 import { HIDDEN_VISIBLE_BOT_NAME } from "./visible-bot-shared";
 import { parseUrlBounded } from "@/lib/url/bounded";
@@ -80,16 +81,7 @@ export async function loadBotNameHistory(client: DbClient, botIds: readonly (str
 }
 
 /** Orca 受控虚拟用户的邮箱（内嵌 Bot id）：Bot 行删除后仍可据此溯源到原 Bot */
-const VIRTUAL_EMAIL_PREFIX = "orca-bot-";
-const VIRTUAL_EMAIL_SUFFIX = "@orca.bot.invalid";
-export function orcaBotVirtualEmail(botId: string): string {
-  return `${VIRTUAL_EMAIL_PREFIX}${botId}${VIRTUAL_EMAIL_SUFFIX}`;
-}
-export function orcaBotIdFromVirtualEmail(email: string | null | undefined): string | null {
-  if (!email || !email.startsWith(VIRTUAL_EMAIL_PREFIX) || !email.endsWith(VIRTUAL_EMAIL_SUFFIX)) return null;
-  const id = email.slice(VIRTUAL_EMAIL_PREFIX.length, email.length - VIRTUAL_EMAIL_SUFFIX.length);
-  return id || null;
-}
+export { orcaBotIdFromVirtualEmail, orcaBotVirtualEmail };
 
 /**
  * Bot 专属审计行：entityId 即真实写路径写下的 Bot id（Bot 删除后这些行仍在，是已删除 Bot 的结构化身份来源）。
@@ -118,7 +110,7 @@ export async function loadDeletedBotIdentities(
   const botIdRefs = [...new Set((refs?.botIds ?? []).filter((x): x is string => !!x))];
   const userIdRefs = [...new Set((refs?.userIds ?? []).filter((x): x is string => !!x))];
   if (refs && !botIdRefs.length && !userIdRefs.length) return [];
-  const virtualEmail = { startsWith: VIRTUAL_EMAIL_PREFIX, endsWith: VIRTUAL_EMAIL_SUFFIX };
+  const virtualEmail = { startsWith: ORCA_VIRTUAL_EMAIL_PREFIX, endsWith: ORCA_VIRTUAL_EMAIL_SUFFIX };
   const users = await client.user.findMany({
     where: refs
       ? {
