@@ -301,7 +301,3 @@ export function EmptyState({
     </div>
   );
 }
-
-export function Divider({ className }: { className?: string }) {
-  return <hr className={cn("my-6 border-line", className)} />;
-}

@@ -29,7 +29,7 @@ import {
 } from "@/lib/im/service";
 import { getOrCreateBizGroup } from "@/lib/im/biz";
 import { CONTACT_REMARK_MAX, setContactRemark } from "@/lib/im/remarks";
-import { conversationUserIds, listMessages } from "@/lib/im/queries";
+import { conversationUserIds } from "@/lib/im/queries";
 import { dispatchMessageWebhooks } from "@/lib/im/webhook-outbound";
 import { clearBotWorkingStatusAndPublish } from "@/lib/im/webhook-bot-status";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
@@ -260,16 +260,6 @@ export async function transferChatOwner(input: { conversationId: string; userId:
     const conversationId = parseInput(id, input?.conversationId);
     const userId = parseInput(id, input?.userId);
     await db.$transaction((tx) => transferGroupOwner(tx, conversationId, user.id, userId));
-  });
-}
-
-/** 消息列表（客户端拉取更多历史时用） */
-export async function fetchMessages(input: { conversationId: string; before?: number; limit?: number }) {
-  return runAction(null, async (user) => {
-    const conversationId = parseInput(id, input?.conversationId);
-    const res = await listMessages(user.id, conversationId, { before: input?.before, limit: input?.limit });
-    if (!res) throw new Error("你不在该会话中");
-    return res;
   });
 }
 

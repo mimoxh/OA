@@ -2,10 +2,6 @@ import { z } from "zod";
 import type { DbClient } from "@/lib/db";
 import { parseInput } from "@/lib/oa/validate";
 
-// 纯函数与常量可在客户端组件中 import；数据库函数只接受调用方传入的 client
-
-export { AGENT_PRESETS, MODEL_SUGGESTIONS } from "./orca-catalog-shared";
-
 /**
  * 思考强度（Effort）标识。各基座取值不同（Orca 目录中可见 none / minimal / low / medium / high / xhigh / max / ultra 等），
  * 以模型目录声明为准，这里只校验格式：小写字母开头，字母、数字、- 与 _，最长 24 个字符。

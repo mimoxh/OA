@@ -11,7 +11,3 @@ export function getActiveUsers(): Promise<UserOption[]> {
     orderBy: { createdAt: "asc" },
   });
 }
-
-export function getCustomerOptions() {
-  return db.customer.findMany({ select: { id: true, name: true, code: true }, orderBy: { code: "asc" } });
-}

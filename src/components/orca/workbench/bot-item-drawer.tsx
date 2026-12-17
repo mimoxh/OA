@@ -7,7 +7,7 @@ import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decis
 import type { BotDetail } from "@/lib/orca/v3/dto";
 import type { DecisionSet } from "@/lib/orca/v3/decision";
 import type { BotItemReplyStateDTO } from "@/lib/orca/types";
-import { orcaBotChatHref, ITEM_BUCKET_META, fmtDuration, fmtRelative, isWorkerItemLinkKind } from "@/lib/orca/v3/ui-shared";
+import { orcaBotChatHref, ITEM_BUCKET_META, fmtDuration, fmtRelative } from "@/lib/orca/v3/ui-shared";
 import { ErrorRow, LoadingRow, Mono, OrcaLink, StateDot } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { OrcaDrawer } from "./orca-drawer";
@@ -44,13 +44,6 @@ export type ItemDto = {
   links?: ItemLinkDto[];
   updatedAt?: string | null;
 };
-
-export function itemWorkerSummary(item: ItemDto): string | null {
-  const workers = (item.links ?? []).filter((l) => isWorkerItemLinkKind(l.kind));
-  if (workers.length === 0) return null;
-  const running = workers.filter((l) => l.state && !["succeeded", "failed", "canceled", "cancelled", "done", "stopped"].includes(l.state.toLowerCase())).length;
-  return `${workers.length} 个 Worker · ${running} 运行中`;
-}
 
 export function BotItemDrawer({
   botId,

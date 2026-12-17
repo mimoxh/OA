@@ -6,7 +6,7 @@ import {
   layoutWhiteboardText,
   paintWhiteboard,
   wrapWhiteboardText,
-} from "./canvas";
+} from "@/lib/docs/whiteboard/canvas";
 import {
   DEFAULT_WHITEBOARD_TEXT_ALIGN,
   DEFAULT_WHITEBOARD_VERTICAL_ALIGN,
@@ -16,8 +16,8 @@ import {
   whiteboardUpdateSchema,
   type WhiteboardBoxTextElement,
   type WhiteboardElement,
-} from "./content";
-import { makeArrow, makeFigure, type FigureType } from "./geometry";
+} from "@/lib/docs/whiteboard/content";
+import { makeArrow, makeFigure, type FigureType } from "@/lib/docs/whiteboard/geometry";
 
 const IDS = {
   rect: "00000000-0000-4000-8000-000000000001",

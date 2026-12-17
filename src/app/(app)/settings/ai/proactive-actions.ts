@@ -6,19 +6,7 @@ import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import type { CurrentUser } from "@/lib/auth/dal";
 import { parseInput } from "@/lib/oa/validate";
-import {
-  createProactiveTask,
-  deleteProactiveTask,
-  loadProactiveAgentByBot,
-  loadProactiveView,
-  saveProactiveConfig,
-  sendProactiveMessage,
-  setProactiveTaskEnabled,
-  updateProactiveTask,
-  type ProactiveConfigInput,
-  type ProactiveSendInput,
-  type ProactiveTaskInput,
-} from "@/lib/ai/agent-proactive";
+import { createProactiveTask, deleteProactiveTask, loadProactiveView, saveProactiveConfig, sendProactiveMessage, setProactiveTaskEnabled, updateProactiveTask, type ProactiveConfigInput, type ProactiveSendInput, type ProactiveTaskInput } from "@/lib/ai/agent-proactive";
 import { runProactiveTaskNow } from "@/lib/ai/agent-proactive-scheduler";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 
@@ -41,16 +29,6 @@ export async function getProactiveViewAction(agentId: string) {
   return runAction(null, async (user) => {
     requireAi(user);
     return loadProactiveView(db, user, parseInput(id, agentId));
-  });
-}
-
-/** 聊天页入口：按机器人账号找到助手（Hermes 助手返回 null） */
-export async function getProactiveViewByBotAction(botUserId: string) {
-  return runAction(null, async (user) => {
-    requireAi(user);
-    const agent = await loadProactiveAgentByBot(db, parseInput(id, botUserId));
-    if (!agent || agent.provider.kind === "HERMES") return null;
-    return loadProactiveView(db, user, agent.id);
   });
 }
 

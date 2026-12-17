@@ -41,12 +41,6 @@ export function toDateInput(d: DateLike) {
   return v ? format(v, "yyyy-MM-dd") : "";
 }
 
-/** 供 <input type="datetime-local"> 使用 */
-export function toDateTimeInput(d: DateLike) {
-  const v = toDate(d);
-  return v ? format(v, "yyyy-MM-dd'T'HH:mm") : "";
-}
-
 /** 解析表单中的日期字符串，空值返回 null */
 export function parseDateInput(s: FormDataEntryValue | string | null | undefined): Date | null {
   if (typeof s !== "string" || !s.trim()) return null;

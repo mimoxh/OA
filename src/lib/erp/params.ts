@@ -1,4 +1,4 @@
-export type SearchParams = Record<string, string | string[] | undefined>;
+
 
 export function str(v: string | string[] | undefined) {
   return ((Array.isArray(v) ? v[0] : v) ?? "").trim();

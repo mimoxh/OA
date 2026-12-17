@@ -22,8 +22,6 @@ export type WorkbenchOptions = {
   writableSpaces: WritableSpaceOption[];
 };
 
-export type WorkbenchNav = OrcaNav;
-
 export function OrcaWorkbench({
   initialOverview,
   options,

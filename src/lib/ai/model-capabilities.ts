@@ -32,10 +32,6 @@ export type AiModelDefaultScope = (typeof AI_MODEL_DEFAULT_SCOPES)[number];
 /** 系统默认在 AiModelDefault.ownerKey 中的取值（个人偏好为用户 id） */
 export const SYSTEM_DEFAULT_OWNER = "SYSTEM";
 
-export function isExtraCapability(v: unknown): v is AiExtraCapability {
-  return typeof v === "string" && (AI_EXTRA_CAPABILITIES as readonly string[]).includes(v);
-}
-
 const RERANK_RE = /rerank/;
 const TTS_RE = /(?:^|[^a-z])tts(?:[^a-z]|$)|[-_]tts|tts[-_]|text[-_]?to[-_]?speech/;
 const STT_RE = /whisper|sensevoice|telespeech|paraformer|transcri|speech|(?:^|[^a-z])asr(?:[^a-z]|$)/;

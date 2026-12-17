@@ -1,5 +1,4 @@
-/** Orca v3 视图层共享纯 helper（不依赖 next/* 与数据库）。 */
-import { decisionToLegacyQuestions, normalizeDecision } from "./decision";
+
 
 export function arr(raw: string | null | undefined): unknown[] {
   if (!raw) return [];
@@ -45,20 +44,7 @@ export function isClosedItemStatus(status: string | null | undefined, closedAt?:
   return key === "done" || key === "canceled";
 }
 
-/** 归一 Bot 工作项 questionJson：经由 v4 统一 DecisionSet 还原真实子问题与选项。 */
-export function normalizeItemQuestions(questionJson: string | null | undefined): { id: string | null; text: string; options: { label: string; description: string | null; recommended: boolean }[] }[] {
-  return decisionToLegacyQuestions(normalizeDecision(questionJson));
-}
-
 export const SETTLED_WORKER_STATES = ["succeeded", "failed", "canceled", "cancelled", "done", "completed", "settled", "stopped", "error", "aborted", "lost"] as const;
-
-export function isSettledWorkerState(state: string | null | undefined): boolean {
-  return (SETTLED_WORKER_STATES as readonly string[]).includes(String(state ?? "").toLowerCase());
-}
-
-export function isFailedWorkerState(state: string | null | undefined): boolean {
-  return ["failed", "error", "aborted", "lost"].includes(String(state ?? "").toLowerCase());
-}
 
 /** remote canonical key / URL -> 提供方中文标签。 */
 export function providerLabelOf(keyOrUrl: string | null | undefined): "GitHub" | "Forgejo" | "GitLab" | "其他" {

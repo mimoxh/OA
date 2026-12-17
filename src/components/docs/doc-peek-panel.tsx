@@ -74,11 +74,6 @@ function ensureSummary(docId: string, force = false) {
     .catch(() => setSummary(docId, cur && cur.value.status !== "loading" ? cur.value : FAILED));
 }
 
-/** 重新取某篇文档的摘要（不传 docId 时全部重取） */
-export function refreshDocSummary(docId?: string) {
-  for (const id of docId ? [docId] : [...summaries.keys()]) ensureSummary(id, true);
-}
-
 /** 按当前查看者权限取文档的实时摘要（标题、类型、文件格式）；无权限 / 已删除时不含任何文档信息 */
 export function useDocSummary(docId: string | null | undefined): DocSummaryState {
   const state = useSyncExternalStore(

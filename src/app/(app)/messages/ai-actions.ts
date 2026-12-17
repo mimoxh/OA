@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { parseInput } from "@/lib/oa/validate";
-import { clearAiContext, getAiChatContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
+import { clearAiContext, setAiConversationModel, stopAiGeneration } from "@/lib/ai/runtime";
 import { cancelDraft, confirmDraft } from "@/lib/ai/drafts";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { approveActionPlan, cancelActionPlan, planOutcome, retryActionPlan } from "@/lib/ai/actions/plan";
@@ -59,10 +59,6 @@ export async function stopAiGenerationAction(input: z.input<typeof stopSchema>) 
     const v = parseInput(stopSchema, input);
     return { stopped: await stopAiGeneration(db, v.conversationId, user.id, v.botUserId ?? null) };
   });
-}
-
-export async function fetchAiChatContextAction(conversationId: string) {
-  return runAction(null, async (user) => getAiChatContext(db, parseInput(id, conversationId), user.id));
 }
 
 const draftSchema = z.object({ draftId: id });

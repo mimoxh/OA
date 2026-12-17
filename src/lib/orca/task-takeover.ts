@@ -16,7 +16,7 @@ import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig, type TakeoverM
 import { dispatchUnboundDelivery, isProjectUnbound, type UnboundDeliveryResult } from "./unbound-delivery";
 import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
 
-export { noteTaskBotTransition, type TaskBotTransition } from "./task-takeover-scope";
+export { type TaskBotTransition } from "./task-takeover-scope";
 
 export type OrcaTakeoverOutcome = {
   taskId: string;

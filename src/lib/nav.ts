@@ -1,14 +1,4 @@
-import {
-  Building2,
-  ClipboardCheck,
-  FolderKanban,
-  Landmark,
-  Package,
-  Truck,
-  Users,
-  Warehouse,
-  type LucideIcon,
-} from "lucide-react";
+import { Building2, ClipboardCheck, FolderKanban, Landmark, Truck, Users, Warehouse, type LucideIcon } from "lucide-react";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { isRailWebPinKey } from "@/lib/browser/url";
 
@@ -144,8 +134,6 @@ export function moduleSubPages(moduleKey: string, permissions: readonly string[]
   if (!mod) return [];
   return mod.items.filter((i) => i.href !== mod.href && (!i.perm || hasPermission(permissions, i.perm)));
 }
-
-export const PRODUCT_ICON = Package;
 
 export const RAIL_PROJECT_PREFIX = "project:";
 const PROJECT_PIN = /^project:[A-Za-z0-9_-]{1,64}$/;

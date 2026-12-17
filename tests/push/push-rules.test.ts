@@ -14,7 +14,6 @@ import {
 import { toRealtimeEvents } from "@/lib/push/drivers/realtime";
 import { activePushDrivers, deliverPush, planPush } from "@/lib/push/drivers";
 import { realtimeDriver } from "@/lib/push/drivers/realtime";
-import { jpushDriver } from "@/lib/push/drivers/jpush";
 
 const direct: PushConversation = { id: "c-dm", type: "DIRECT", name: null, botKey: null };
 const group: PushConversation = { id: "c-group", type: "GROUP", name: "项目群", botKey: null };
@@ -184,7 +183,7 @@ describe("推送驱动", () => {
       delete process.env.PUSH_DRIVERS;
       assert.deepEqual(activePushDrivers().map((d) => d.name), ["realtime"]);
       process.env.PUSH_DRIVERS = "realtime, jpush ,nope";
-      assert.deepEqual(activePushDrivers().map((d) => d.name), ["realtime", "jpush"]);
+      assert.deepEqual(activePushDrivers().map((d) => d.name), ["realtime"]);
     } finally {
       if (prev === undefined) delete process.env.PUSH_DRIVERS;
       else process.env.PUSH_DRIVERS = prev;
@@ -205,6 +204,7 @@ describe("推送驱动", () => {
 
   it("realtime 驱动的事件并入同一批实时事件，其余驱动单独发送", () => {
     const items = [{ kind: "clear" as const, userId: "bob", conversationId: "c", seq: 1 }];
+    const jpushDriver = { name: "other", send: async () => {} };
     const both = planPush(items, [realtimeDriver, jpushDriver]);
     assert.deepEqual(both.events, [{ userIds: ["bob"], event: { type: "push.clear", conversationId: "c", seq: 1 } }]);
     assert.deepEqual(both.others, [jpushDriver]);

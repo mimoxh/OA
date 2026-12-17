@@ -180,7 +180,3 @@ export function filterModels<T extends { id: string; label: string; description?
 export function agentLabel(catalog: OrcaCatalog | null | undefined, agent: string, fallback?: Record<string, string>): string {
   return findAgent(catalog, agent)?.label ?? fallback?.[agent] ?? agent;
 }
-
-export function effortLabel(efforts: OrcaEffort[], value: string): string {
-  return efforts.find((e) => e.value === value)?.label ?? value;
-}

@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 
 export const Dialog = D.Root;
 export const DialogTrigger = D.Trigger;
-export const DialogClose = D.Close;
 
 const NESTED_OVERLAY_SELECTOR =
   "[data-task-attachment-picker], [data-task-image-lightbox], [data-doc-peek], [data-file-preview]";

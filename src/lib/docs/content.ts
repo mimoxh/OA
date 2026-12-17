@@ -57,19 +57,6 @@ export function isEmptyDoc(doc: JSONNode): boolean {
   return c.every((n) => n.type === "paragraph" && !(n.content && n.content.length));
 }
 
-/** 收集文档中出现的评论线程 id */
-export function collectCommentIds(doc: JSONNode): string[] {
-  const ids = new Set<string>();
-  const walk = (n: JSONNode) => {
-    n.marks?.forEach((m) => {
-      if (m.type === "comment" && typeof m.attrs?.commentId === "string") ids.add(m.attrs.commentId);
-    });
-    n.content?.forEach(walk);
-  };
-  walk(doc);
-  return [...ids];
-}
-
 // ── JSON 构造工具（模板与种子数据共用） ──
 export type Inline = string | JSONNode;
 const inl = (items: Inline[]): JSONNode[] => {

@@ -1,14 +1,10 @@
 import "server-only";
 import type { PublishItem } from "@/lib/realtime/publish";
 import type { PushDriver, PushItem } from "../types";
-import { getuiDriver } from "./getui";
-import { jpushDriver } from "./jpush";
 import { realtimeDriver, toRealtimeEvents } from "./realtime";
 
 const KNOWN: Record<string, PushDriver> = {
   realtime: realtimeDriver,
-  jpush: jpushDriver,
-  getui: getuiDriver,
 };
 
 let cached: { key: string; drivers: PushDriver[] } | null = null;

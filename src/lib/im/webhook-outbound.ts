@@ -7,7 +7,6 @@ import { assertResolvedPublic, decryptOptional, decryptSecret, parseHeadersJson,
 import { getConversationRunConfig, resolveRunMetadata } from "./webhook-run-config";
 
 export type TriggerMode = "mention_only" | "all";
-export const TRIGGER_MODES: TriggerMode[] = ["mention_only", "all"];
 
 const DELIVERY_TIMEOUT_MS = 5000;
 const LOG_KEEP_PER_CONNECTOR = 200;

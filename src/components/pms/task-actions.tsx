@@ -48,21 +48,7 @@ import {
   type TaskStatusKey,
 } from "./task-menu-model";
 
-export {
-  buildTaskAiPrompt,
-  buildTaskMenuItems,
-  computeQuickDueDates,
-  formatTaskCode,
-  normalizeDueDateStr,
-  taskDetailPath,
-  type TaskMenuHandlers,
-  type TaskMenuMember,
-  type TaskMenuMilestone,
-  type TaskMenuOptions,
-  type TaskMenuPatch,
-  type TaskMenuTarget,
-  type TaskMenuType,
-} from "./task-menu-model";
+export { buildTaskMenuItems, formatTaskCode, type TaskMenuMember, type TaskMenuMilestone, type TaskMenuPatch, type TaskMenuTarget, type TaskMenuType } from "./task-menu-model";
 
 const TASK_ICONS: TaskMenuIcons = {
   open: <FolderOpen />,

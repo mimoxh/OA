@@ -139,6 +139,3 @@ export async function isOrcaDirectAllowed(client: DbClient, conversationId: stri
   if (!(await isOrcaPluginEnabled(client))) return false;
   return hasOrcaBotCapability(client, { id: userId }, peer.botId, "view");
 }
-
-/** isOrcaDirectAllowed 的语义名：Orca 相关会话（单聊 / 原生群聊）的中央可见性门控 */
-export const isOrcaConversationAllowed = isOrcaDirectAllowed;

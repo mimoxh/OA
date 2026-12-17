@@ -35,9 +35,6 @@ export function isFoldedTopicState(state: string | null | undefined): boolean {
   return n === "closed" || n === "inactive";
 }
 
-/** isFoldedTopicState 的别名（inactive 或 closed）。 */
-export const isInactiveOrClosedChatState = isFoldedTopicState;
-
 /** 会话状态分层：硬关闭 > inactive > 活跃。 */
 export function chatStateTier(raw: string | null | undefined): "closed" | "inactive" | "active" {
   const n = normalizeChatState(raw);

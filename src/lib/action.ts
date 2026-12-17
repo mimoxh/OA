@@ -7,8 +7,6 @@ import { appName, moduleOfPermission } from "@/lib/apps";
 
 export type ActionResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string; code?: string };
 
-export class ActionError extends Error {}
-
 /**
  * Server Action 统一包装：校验登录与权限、捕获业务错误并返回给前端提示。
  * 抛出的 Error.message 会原样作为错误提示，请使用中文。

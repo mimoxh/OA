@@ -162,7 +162,6 @@ export function MenuLabel({ children }: { children: ReactNode }) {
 
 export const Popover = P.Root;
 export const PopoverTrigger = P.Trigger;
-export const PopoverClose = P.Close;
 export const PopoverAnchor = P.Anchor;
 
 export function PopoverContent({ className, align = "start", sideOffset = 5, ...props }: ComponentProps<typeof P.Content>) {

@@ -11,18 +11,3 @@ export function convTime(iso: string | null | undefined): string {
   if (isThisYear(d)) return format(d, "M月d日", { locale: zhCN });
   return format(d, "yyyy/M/d");
 }
-
-/** 消息流日期分隔条：今天 / 昨天 / M月d日 / yyyy年M月d日 */
-export function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  if (isToday(d)) return "今天";
-  if (isYesterday(d)) return "昨天";
-  if (isThisYear(d)) return format(d, "M月d日", { locale: zhCN });
-  return format(d, "yyyy年M月d日", { locale: zhCN });
-}
-
-export function sameDay(a: string, b: string): boolean {
-  const da = new Date(a);
-  const db2 = new Date(b);
-  return da.getFullYear() === db2.getFullYear() && da.getMonth() === db2.getMonth() && da.getDate() === db2.getDate();
-}

@@ -7,8 +7,6 @@ import { describe, it } from "node:test";
 import { activePushDrivers } from "@/lib/push/drivers";
 import { exists, read, sourceFiles } from "./support";
 
-const TODO = { todo: "#01 死代码清理" };
-
 /** 在本轮的基线上仍然没有任何地方引用的文件 */
 const DEAD_FILES = [
   "src/components/docs/database/property-dialogs.tsx",
@@ -24,11 +22,11 @@ const DEAD_FILES = [
 ];
 
 describe("#01 死代码清理", () => {
-  it("零引用的文件和 jpush / getui 两个推送驱动桩已删除", TODO, () => {
+  it("零引用的文件和 jpush / getui 两个推送驱动桩已删除", () => {
     assert.deepEqual(DEAD_FILES.filter(exists), []);
   });
 
-  it("src/ 下没有测试文件；白板文字对齐的测试在 tests/ 里，由 pnpm test 收集", TODO, () => {
+  it("src/ 下没有测试文件；白板文字对齐的测试在 tests/ 里，由 pnpm test 收集", () => {
     assert.deepEqual(
       sourceFiles("src").filter((f) => /\.test\.tsx?$/.test(f)),
       [],
@@ -36,7 +34,7 @@ describe("#01 死代码清理", () => {
     assert.ok(exists("tests/docs/whiteboard-text-align.test.ts"));
   });
 
-  it("推送驱动只剩 realtime：PUSH_DRIVERS 里写了 jpush / getui 也按未知名称忽略", TODO, () => {
+  it("推送驱动只剩 realtime：PUSH_DRIVERS 里写了 jpush / getui 也按未知名称忽略", () => {
     const prev = process.env.PUSH_DRIVERS;
     try {
       process.env.PUSH_DRIVERS = "realtime,jpush,getui";
@@ -50,11 +48,11 @@ describe("#01 死代码清理", () => {
     }
   });
 
-  it("手机端真机清单不再建议启用 jpush / getui", TODO, () => {
+  it("手机端真机清单不再建议启用 jpush / getui", () => {
     assert.doesNotMatch(read("docs/mobile/M2-device-checklist.md"), /PUSH_DRIVERS=[^`\s]*(jpush|getui)/);
   });
 
-  it("无人调用的 assertSafeOrcaIdentifier / isSafeRemoteName 已删除", TODO, () => {
+  it("无人调用的 assertSafeOrcaIdentifier / isSafeRemoteName 已删除", () => {
     assert.doesNotMatch(read("src/lib/orca/redact.ts"), /\b(assertSafeOrcaIdentifier|isSafeRemoteName)\b/);
   });
 

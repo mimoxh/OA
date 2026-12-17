@@ -114,13 +114,3 @@ export async function createAccount(input: z.input<typeof accountSchema>) {
     return { id: a.id };
   });
 }
-
-export async function renameAccount(id: string, name: string) {
-  return runAction("finance:voucher", async () => {
-    const n = name.trim();
-    if (!n) throw new Error("请填写科目名称");
-    if (n.length > 40) throw new Error("名称不能超过 40 个字");
-    await db.account.update({ where: { id }, data: { name: n } });
-    refresh();
-  });
-}

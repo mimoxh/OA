@@ -30,4 +30,4 @@ export function useIsMobileLayout(): boolean {
 }
 
 /** 底部标签栏所在的一级页面；其余页面在手机布局下显示返回按钮、隐藏标签栏 */
-export { TAB_ROOTS, isTabRoot } from "./route-parent";
+export { isTabRoot } from "./route-parent";

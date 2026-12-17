@@ -359,8 +359,6 @@ export const AI_CHAT_COMMANDS = [
   { name: "help", args: "", description: "显示可用命令" },
 ] as const;
 
-export type AiChatCommandName = (typeof AI_CHAT_COMMANDS)[number]["name"];
-
 /** Hermes 在飞书等平台支持、但 OA 无法经由 API Server 实现的命令：给出明确提示而不是当作普通消息 */
 export const HERMES_UNSUPPORTED_COMMANDS = new Set([
   "retry", "undo", "status", "compress", "title", "resume", "usage", "insights", "personality", "reasoning", "voice",

@@ -45,7 +45,7 @@ import { actionDef, actionDescription, actionParameters } from "../actions/regis
 import { runActionCall } from "../actions/gateway";
 import { TOOL_TIMEOUT_MS } from "./limits";
 
-export { loadToolContext, type AiToolChat, type AiToolContext, type AiToolUser } from "./context";
+export { loadToolContext, type AiToolChat, type AiToolContext } from "./context";
 
 export { MAX_TOOL_ROUNDS, TOOL_TIMEOUT_MS } from "./limits";
 const MAX_LIMIT = 20;

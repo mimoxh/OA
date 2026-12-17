@@ -67,8 +67,6 @@ export type PageContextChip = {
   /** 云文档：page | database | file | whiteboard | row */
   docKind?: string | null;
 };
-
-export const PAGE_ID_MAX = 100;
 const ID_RE = /^[\w-]{1,100}$/;
 
 const seg = (pathname: string) => pathname.split("?")[0].replace(/\/+$/, "").split("/").filter(Boolean);
@@ -219,5 +217,3 @@ export function studioSessionTitle(text: string): string {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > 24 ? `${t.slice(0, 23)}…` : t || "新对话";
 }
-
-export const AI_STUDIO_WIDTH = 400;

@@ -72,10 +72,6 @@ export function openMobileLauncher() {
   void call("OAShell", "openLauncher");
 }
 
-export function openMobileNotificationSettings() {
-  void call("OAShell", "openNotificationSettings");
-}
-
 export function setMobileKeepAlive(enabled: boolean) {
   return call("OAShell", "setKeepAlive", { enabled });
 }
@@ -275,8 +271,4 @@ export async function canMobileInstallPackages(): Promise<boolean | null> {
 
 export function openMobileInstallPermissionSettings() {
   return call("OAShell", "openInstallPermissionSettings");
-}
-
-export function cancelMobileUpdate() {
-  return call("OAShell", "cancelUpdate");
 }

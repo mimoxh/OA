@@ -1,14 +1,6 @@
 import type { ReactNode } from "react";
 import type { ActionMenuItem } from "@/components/ui/action-menu";
-import { cellText } from "@/lib/docs/database/engine";
-import {
-  isComputedProperty,
-  isStoredPropertyType,
-  type DatabaseRow,
-  type DatabaseView,
-  type PersonOption,
-  type PropertyDefinition,
-} from "@/lib/docs/database/types";
+import { isComputedProperty, isStoredPropertyType, type DatabaseRow, type DatabaseView, type PropertyDefinition } from "@/lib/docs/database/types";
 
 export function cloneDatabaseView(view: DatabaseView, newId: string): DatabaseView {
   return {
@@ -128,14 +120,6 @@ export function resolveDatabaseRowTargets(
     return { targetIds: ids, isBulk: true, count: ids.length };
   }
   return { targetIds: [rowId], isBulk: false, count: 1 };
-}
-
-export function formatDatabaseCellText(
-  row: DatabaseRow,
-  col: PropertyDefinition,
-  membersById?: ReadonlyMap<string, PersonOption>,
-): string {
-  return cellText(row, col, membersById);
 }
 
 export function buildDatabaseRowMenuItems(

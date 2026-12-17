@@ -67,10 +67,6 @@ export function LoadingRow({ label = "正在加载…" }: { label?: string }) {
   );
 }
 
-export function Hairline() {
-  return <div className="h-px w-full bg-line" />;
-}
-
 export function Chip({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <span className={cn("inline-flex max-w-full items-center gap-1 rounded-[6px] border border-line bg-panel-soft px-2 py-0.5 text-[11.5px] text-ink-2", className)}>

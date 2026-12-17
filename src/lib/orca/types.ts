@@ -39,14 +39,6 @@ export const SESSION_KIND_LABELS: Record<string, string> = {
   worker_dispatch: "派单 Worker",
 };
 
-export const ITEM_STATUS_META: Record<string, StatusMeta> = {
-  needs_you: { label: "待拍板", color: "orange" },
-  in_progress: { label: "进行中", color: "blue" },
-  waiting: { label: "等待中", color: "gray" },
-  done: { label: "已完成", color: "green" },
-  closed: { label: "已关闭", color: "gray" },
-};
-
 export const ORCA_EXECUTION_MODES = ["PLAN_FIRST", "DIRECT_DEVELOP"] as const;
 export type OrcaExecutionMode = (typeof ORCA_EXECUTION_MODES)[number];
 

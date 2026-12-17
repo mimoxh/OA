@@ -1,5 +1,4 @@
 export const DOCUMENT_KINDS = ["page", "database", "row"] as const;
-export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
 
 export const PROPERTY_TYPES = [
   "title",
@@ -145,12 +144,6 @@ export interface PropertyDefinition {
 
 export function isComputedProperty(def: PropertyDefinition): boolean {
   return def.type === "formula" || def.type === "rollup";
-}
-
-export function effectiveType(def: PropertyDefinition): PropertyType {
-  if (def.type === "formula") return def.formula?.resultType ?? "text";
-  if (def.type === "rollup") return def.rollup?.resultType ?? "number";
-  return def.type;
 }
 
 export function isStoredPropertyType(type: PropertyType): type is StoredPropertyType {

@@ -24,7 +24,7 @@
 
 | # | 决定 | 做法 |
 | --- | --- | --- |
-| 1 | 只做自建长连接驱动，推送层可插拔 | `src/lib/push/`：规则 `rules.ts`、派发 `dispatch.ts`、驱动 `drivers/`（`realtime` 已实现；`jpush`、`getui` 是只打一次警告的桩，注释写明接入要做的事）。`PUSH_DRIVERS` 环境变量选择驱动，默认 `realtime`，可逗号分隔同时启用多个 |
+| 1 | 只做自建长连接驱动，推送层可插拔 | `src/lib/push/`：规则 `rules.ts`、派发 `dispatch.ts`、驱动 `drivers/`（只实现了 `realtime`；原先只打一次警告的 `jpush`、`getui` 桩已在简化第一轮删除，接入要做的事见 §3）。`PUSH_DRIVERS` 环境变量选择驱动，默认 `realtime`，可逗号分隔同时启用多个 |
 | 2 | 只用模拟器，真机放到 M4 之后 | 本报告所有结果都来自模拟器 `oa_m0_api36`；真机项目见 `M2-device-checklist.md`，`M0-device-checklist.md` 加了指向它的说明 |
 | 3 | 移动端 30 天滑动会话、支持局域网 HTTP、公网 CA HTTPS | 沿用 M1。后台服务用 WebView 的会话 Cookie 换 rt 令牌，30 天续期对后台连接同样有效；本次验证全程用局域网 HTTP（`http://10.0.2.2:3320`） |
 
@@ -61,7 +61,7 @@ realtime 驱动不需要新表：
 - 免打扰用现有 `ConversationMember.muted`，已读用 `lastReadSeq`，补拉直接查 `Message`（`createdAt > since`、`seq > lastReadSeq`），游标由手机自己保存。
 - 类别开关用 Android 通知渠道，本来就是每台设备各自的设置，不需要同步到服务端。
 
-接入极光 / 个推时再新增 `PushDevice`（`userId`、`provider`、`registrationId`、`platform`、`lastSeenAt`）和 `POST/DELETE /api/push/devices`，见 `drivers/jpush.ts` 注释。届时是加表，不影响现有数据。
+接入极光 / 个推时再新增 `PushDevice`（`userId`、`provider`、`registrationId`、`platform`、`lastSeenAt`）和 `POST/DELETE /api/push/devices`，新驱动按 `userId` 查设备后调用推送服务商的 REST API（如 JPush v3 `/push`、个推 v2 `/push/single/cid`）发送通知（title / body / extras.path / channel），厂商通道参数按 `PushChannel` 映射；规则与摘要已由 `rules.ts` 算好，驱动只负责投递。届时是加表，不影响现有数据。
 
 ## 4. 去重策略
 
@@ -145,7 +145,7 @@ realtime 驱动不需要新表：
 ## 7. 遗留与需要负责人决定的事
 
 - **真机未测**（按决定放到 M4 之后）：国产 ROM 的后台限制、真实 Doze（模拟器 CPU 不会真正休眠，网络在 Doze 中也不会像真机那样被收紧）、厂商自启动页能否跳转、真实耗电。清单见 `M2-device-checklist.md`。
-- **被强杀且不允许自启动时收不到**：这是自建长连接的固有限制。真机结果不达标时，按 `PUSH_DRIVERS=realtime,jpush`（或 getui）接入厂商通道：需要申请极光 / 个推账号（付费或需实名，**需负责人决定**），并新增 `PushDevice` 表（§3）。
+- **被强杀且不允许自启动时收不到**：这是自建长连接的固有限制。真机结果不达标时，新增极光 / 个推推送驱动并接入厂商通道：需要申请极光 / 个推账号（付费或需实名，**需负责人决定**），并新增 `PushDevice` 表（§3）。
 - **静默判断只看本实例的连接**：多实例部署（`REDIS_URL`）时，如果电脑和手机连到不同实例，电脑在用时手机仍会响。单实例（NAS 默认）不受影响；需要时可把 `activity` 同步到 Redis。
 - **后台服务心跳**：OkHttp 每 25 秒 ping 一次，真机锁屏时会周期性唤醒射频。真机耗电偏高时可以把客户端 ping 放宽到 60–120 秒，只依赖服务端 30 秒心跳（需要真机数据再定）。
 - Docker 容器内未实测（本机 Docker Desktop 无法启动），用的是同一打包步骤产出的 standalone 包。

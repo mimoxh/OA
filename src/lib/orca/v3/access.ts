@@ -70,11 +70,7 @@ export async function resolveV3Access(client: DbClient, user: OrcaActor): Promis
   }
   return { hasAdminPerm: hasOrcaAdmin(user), scope, projectIds, orcaProjectIds, ownedOrcaProjectIds, oaVisibleProjectIds };
 }
-
-// ── 行级助手 ──
-export const ownsHost = (access: V3Access, hostId: string | null | undefined): boolean => !!hostId && access.scope.ownedHostIds.has(hostId);
 export const ownsInstance = (access: V3Access, instanceId: string | null | undefined): boolean => !!instanceId && access.scope.ownedInstanceIds.has(instanceId);
-export const ownsBot = (access: V3Access, botId: string | null | undefined): boolean => !!botId && access.scope.ownedBotIds.has(botId);
 export const canUseBot = (access: V3Access, botId: string | null | undefined): boolean => !!botId && access.scope.botIds.has(botId);
 export const ownsOrcaProject = (access: V3Access, orcaProjectId: string | null | undefined): boolean => !!orcaProjectId && access.ownedOrcaProjectIds.has(orcaProjectId);
 

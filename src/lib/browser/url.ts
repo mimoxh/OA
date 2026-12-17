@@ -303,18 +303,6 @@ export function isRailWebPinKey(key: unknown): key is string {
   return decodeRailWebPin(key) !== null;
 }
 
-export function extractPinnedWebBookmarks(railPins: readonly string[]): RailWebPin[] {
-  const seen = new Set<string>();
-  const out: RailWebPin[] = [];
-  for (const key of railPins) {
-    const pin = decodeRailWebPin(key);
-    if (!pin || seen.has(pin.canonicalUrl)) continue;
-    seen.add(pin.canonicalUrl);
-    out.push(pin);
-  }
-  return out;
-}
-
 /** 构造发送给 AI Studio 的网页总结提示词（控制在安全长度内） */
 export function buildWebSummaryPrompt(input: {
   title?: string | null;

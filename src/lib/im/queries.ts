@@ -28,8 +28,6 @@ const GROUP_COLORS = ["#e16b16", "#d44c8a", "#2383e2", "#448361", "#9065b0", "#c
 const liteUser = { id: true, name: true, avatarColor: true } as const;
 export const userLiteSelect = liteUser;
 const peerSelect = { ...liteUser, isBot: true, aiAgent: { select: { provider: { select: { kind: true } } } }, orcaVirtualBot: { select: { botId: true } } } as const;
-
-export type MemberRow = ConversationMember & { user?: Pick<User, "id" | "name" | "avatarColor"> };
 export type MessageRow = Message & { sender?: Pick<User, "id" | "name" | "avatarColor"> | null };
 
 function groupColor(id: string) {

@@ -12,7 +12,6 @@ import { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveCh
 import { itemStatusKey } from "./view-helpers";
 
 export { compareIdBytes, isFoldedTopicState, isHardClosedChatState, isInactiveChatState, normalizeChatState };
-export { isClosedChatState } from "./chat-state";
 
 export type BotChatRowDTO = {
   sessionId: string;

@@ -47,13 +47,6 @@ export function isOverdue(due: Date | string | null | undefined, status: string)
 }
 
 export type DueBucket = "overdue" | "today" | "week" | "later" | "none";
-export const DUE_BUCKETS: { key: DueBucket; label: string; icon: string }[] = [
-  { key: "overdue", label: "已逾期", icon: "🔥" },
-  { key: "today", label: "今天", icon: "📌" },
-  { key: "week", label: "本周", icon: "🗓️" },
-  { key: "later", label: "以后", icon: "🔭" },
-  { key: "none", label: "无截止日期", icon: "🫧" },
-];
 
 export function dueBucket(due: Date | null, now = new Date()): DueBucket {
   if (!due) return "none";

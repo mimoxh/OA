@@ -111,7 +111,6 @@ export function stripForbiddenBridgePayloadKeys<T>(val: T): T {
 
 const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
 const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/;
-const SAFE_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SAFE_PR_NUMBER_RE = /^[1-9]\d{0,9}$/;
 const CONTROL_OR_SPACE_RE = /[\s\x00-\x1f\x7f\\]/;
 
@@ -143,19 +142,6 @@ export function isSafeOrcaIdentifier(raw: string | null | undefined): raw is str
   if (CONTROL_OR_SPACE_RE.test(raw)) return false;
   if (raw.includes("..") || raw.includes("//")) return false;
   return true;
-}
-
-export function assertSafeOrcaIdentifier(raw: string | null | undefined, label = "标识符"): string {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (!isSafeOrcaIdentifier(trimmed)) {
-    throw new Error(`${label}格式不合法，禁止前导 -、路径穿越、空白或控制字符`);
-  }
-  return trimmed;
-}
-
-export function isSafeRemoteName(raw: string | null | undefined): raw is string {
-  if (typeof raw !== "string") return false;
-  return SAFE_REMOTE_NAME_RE.test(raw) && !raw.startsWith("-") && !raw.includes("..");
 }
 
 export function isSafePrNumber(raw: unknown): raw is number {

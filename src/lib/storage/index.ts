@@ -5,7 +5,7 @@ import { LocalStorageDriver } from "./local";
 import { S3StorageDriver } from "./s3";
 import type { StorageDriver } from "./types";
 
-export type { StorageDriver, StorageObject } from "./types";
+export type { StorageDriver } from "./types";
 
 const g = globalThis as unknown as { __oaStorage?: StorageDriver };
 

@@ -96,8 +96,6 @@ export const snapshotSchema = z
   })
   .superRefine((v, ctx) => checkUnique(v.agents, ctx));
 
-export type SnapshotInput = z.input<typeof snapshotSchema>;
-
 /** 数据库中保存的规范化目录（payload 列） */
 const storedPayloadSchema = z.object({
   defaultAgent: agentId.nullable(),

@@ -45,13 +45,6 @@ function flush() {
     });
 }
 
-/** 让某个任务的来源信息下次重新解析（来源消息撤回、可见性变化等） */
-export function invalidateTaskSource(taskId: string) {
-  if (!cache.has(taskId)) return;
-  cache.delete(taskId);
-  notify([taskId]);
-}
-
 export function useTaskSource(taskId: string): TaskSourceInfo | null | undefined {
   const [, bump] = useState(0);
   useEffect(() => {

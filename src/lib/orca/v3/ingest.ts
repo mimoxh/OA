@@ -25,8 +25,6 @@ import { syncOrcaNativeGroups } from "../native-groups";
 import { mirrorOrcaNativeGroups } from "../native-group-messaging";
 import { mirrorGroupBranches } from "../group-branch-dispatch";
 import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
-
-export { isInstanceOnline, ORCA_INSTANCE_ONLINE_WINDOW_MS, ORCA_V2_INSTANCE_ONLINE_WINDOW_MS } from "./instance-online";
 export { sanitizeAccountKey } from "./usage-view";
 
 const dateish = z.union([z.string().max(80), z.number()]).nullish();
@@ -261,8 +259,6 @@ export const bridgeSyncV3PayloadSchema = z.object({
   ports: z.array(z.object({ port: z.number().int(), protocol: z.string().max(20).nullish() })).max(200).optional(),
   complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional(), usage: z.boolean().optional(), ports: z.boolean().optional() }).optional(),
 });
-
-export type BridgeSyncV3Payload = z.input<typeof bridgeSyncV3PayloadSchema>;
 
 async function upsertPeers(client: DbClient, instanceId: string, peers: z.output<typeof bridgeSyncV3PayloadSchema>["peers"], now: Date) {
   for (const p of peers ?? []) {
