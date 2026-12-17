@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { MessageSquarePlus, Pencil, Plus, ShoppingCart } from "lucide-react";
 import { db } from "@/lib/db";
-import { can, requireUser } from "@/lib/auth/dal";
+import { can, getEnabledApps, requireUser } from "@/lib/auth/dal";
 import { canAccessCustomer } from "@/lib/auth/scope-guard";
 import { TopBar, Page, PageHeader, Section, Card, StatCard } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
@@ -29,10 +29,16 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
   const user = await requireUser();
   const canEdit = can(user, "crm:write");
   const canDelete = can(user, "crm:manage");
-  const canOrder = can(user, "erp:sales");
+  // 订单、应收、运输分别属于 ERP、财务、TMS：应用停用时不显示它们的页签、统计和入口，也不查它们的数据
+  const enabled = await getEnabledApps();
+  const showOrders = enabled.has("erp");
+  const showReceivables = enabled.has("finance");
+  const showTransport = enabled.has("tms");
+  const canOrder = showOrders && can(user, "erp:sales");
   const { id } = await params;
   const sp = await searchParams;
-  const tab = (TABS as readonly string[]).includes(String(sp.tab)) ? (sp.tab as (typeof TABS)[number]) : "overview";
+  const visibleTabs = TABS.filter((t) => (t !== "orders" || showOrders) && (t !== "receivables" || showReceivables) && (t !== "transport" || showTransport));
+  const tab = visibleTabs.find((t) => t === sp.tab) ?? "overview";
 
   const customer = await db.customer.findUnique({
     where: { id },
@@ -44,23 +50,23 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
         orderBy: { createdAt: "desc" },
         include: { user: { select: { name: true, avatarColor: true } }, opportunity: { select: { id: true, name: true } } },
       },
-      salesOrders: { orderBy: { createdAt: "desc" }, include: { warehouse: { select: { name: true } } } },
-      invoices: { where: { type: "RECEIVABLE" }, orderBy: { createdAt: "desc" } },
       projects: { orderBy: { createdAt: "desc" }, include: { owner: { select: { name: true, avatarColor: true } } } },
-      transportOrders: { orderBy: { createdAt: "desc" } },
     },
   });
   if (!customer || !(await canAccessCustomer(db, user, id))) notFound();
-  const [users, bizGroup] = await Promise.all([
+  const [users, bizGroup, salesOrders, invoices, transportOrders] = await Promise.all([
     getActiveUsers(),
     db.conversation.findUnique({ where: { directKey: bizDirectKey("customer", id) }, select: { id: true } }),
+    showOrders ? db.salesOrder.findMany({ where: { customerId: id }, orderBy: { createdAt: "desc" }, include: { warehouse: { select: { name: true } } } }) : [],
+    showReceivables ? db.invoice.findMany({ where: { customerId: id, type: "RECEIVABLE" }, orderBy: { createdAt: "desc" } }) : [],
+    showTransport ? db.transportOrder.findMany({ where: { customerId: id }, orderBy: { createdAt: "desc" } }) : [],
   ]);
 
   const base = `/crm/customers/${id}`;
   const c = customer;
   const openOpps = c.opportunities.filter((o) => o.stage !== "WON" && o.stage !== "LOST");
-  const orderTotal = c.salesOrders.filter((o) => o.status !== "CANCELLED").reduce((s, o) => s + o.totalAmount, 0);
-  const unpaid = c.invoices.filter((i) => i.status === "UNPAID" || i.status === "PARTIAL").reduce((s, i) => s + i.amount - i.paidAmount, 0);
+  const orderTotal = salesOrders.filter((o) => o.status !== "CANCELLED").reduce((s, o) => s + o.totalAmount, 0);
+  const unpaid = invoices.filter((i) => i.status === "UNPAID" || i.status === "PARTIAL").reduce((s, i) => s + i.amount - i.paidAmount, 0);
   const oppOptions = c.opportunities.filter((o) => o.stage !== "LOST").map((o) => ({ id: o.id, name: o.name, customerId: c.id }));
   const primary = c.contacts.find((x) => x.isPrimary) ?? c.contacts[0];
 
@@ -186,10 +192,10 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
             { href: `${base}?tab=contacts`, label: "联系人", count: c.contacts.length },
             { href: `${base}?tab=opportunities`, label: "商机", count: c.opportunities.length },
             { href: `${base}?tab=followups`, label: "跟进记录", count: c.followUps.length },
-            { href: `${base}?tab=orders`, label: "销售订单", count: c.salesOrders.length },
-            { href: `${base}?tab=receivables`, label: "应收账款", count: c.invoices.length },
+            ...(showOrders ? [{ href: `${base}?tab=orders`, label: "销售订单", count: salesOrders.length }] : []),
+            ...(showReceivables ? [{ href: `${base}?tab=receivables`, label: "应收账款", count: invoices.length }] : []),
             { href: `${base}?tab=projects`, label: "项目", count: c.projects.length },
-            { href: `${base}?tab=transport`, label: "运输", count: c.transportOrders.length },
+            ...(showTransport ? [{ href: `${base}?tab=transport`, label: "运输", count: transportOrders.length }] : []),
           ]}
         />
 
@@ -198,8 +204,8 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
             <>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 <StatCard label="进行中商机" value={formatMoney(openOpps.reduce((s, o) => s + o.amount, 0))} hint={`${openOpps.length} 个`} href={`${base}?tab=opportunities`} />
-                <StatCard label="累计订单金额" value={formatMoney(orderTotal)} hint={`${c.salesOrders.length} 张订单`} href={`${base}?tab=orders`} />
-                <StatCard label="未结应收" value={formatMoney(unpaid)} href={`${base}?tab=receivables`} />
+                {showOrders && <StatCard label="累计订单金额" value={formatMoney(orderTotal)} hint={`${salesOrders.length} 张订单`} href={`${base}?tab=orders`} />}
+                {showReceivables && <StatCard label="未结应收" value={formatMoney(unpaid)} href={`${base}?tab=receivables`} />}
                 <StatCard label="跟进次数" value={c.followUps.length} hint={c.followUps[0] ? `最近 ${formatDate(c.followUps[0].createdAt)}` : "暂无"} href={`${base}?tab=followups`} />
               </div>
               <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-[1fr_280px]">
@@ -276,8 +282,8 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
                   </TR>
                 </THead>
                 <TBody>
-                  {c.salesOrders.length === 0 && <TEmpty colSpan={5}>暂无销售订单</TEmpty>}
-                  {c.salesOrders.map((o) => (
+                  {salesOrders.length === 0 && <TEmpty colSpan={5}>暂无销售订单</TEmpty>}
+                  {salesOrders.map((o) => (
                     <TR key={o.id}>
                       <TD>
                         <Link href={`/erp/sales/${o.id}`} className="font-mono text-[13px] hover:text-accent hover:underline">
@@ -311,8 +317,8 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
                 </TR>
               </THead>
               <TBody>
-                {c.invoices.length === 0 && <TEmpty colSpan={7}>暂无应收账款</TEmpty>}
-                {c.invoices.map((i) => (
+                {invoices.length === 0 && <TEmpty colSpan={7}>暂无应收账款</TEmpty>}
+                {invoices.map((i) => (
                   <TR key={i.id}>
                     <TD className="font-mono text-[13px]">{i.no}</TD>
                     <TD className="text-ink-2">{i.memo ?? "—"}</TD>
@@ -375,8 +381,8 @@ export default async function CustomerDetailPage({ params, searchParams }: PageP
                 </TR>
               </THead>
               <TBody>
-                {c.transportOrders.length === 0 && <TEmpty colSpan={5}>暂无运输记录</TEmpty>}
-                {c.transportOrders.map((t) => (
+                {transportOrders.length === 0 && <TEmpty colSpan={5}>暂无运输记录</TEmpty>}
+                {transportOrders.map((t) => (
                   <TR key={t.id}>
                     <TD>
                       <Link href={`/tms/orders/${t.id}`} className="font-mono text-[13px] hover:text-accent hover:underline">

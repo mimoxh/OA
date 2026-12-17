@@ -31,7 +31,9 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
   const user = await requireUser();
   const canEdit = can(user, "crm:write");
   const canDelete = can(user, "crm:manage");
-  const canConvert = can(user, "erp:sales") && (await isAppEnabled("erp"));
+  // 关联销售订单属于 ERP：ERP 停用时不显示这一块，也不查订单
+  const showOrders = await isAppEnabled("erp");
+  const canConvert = showOrders && can(user, "erp:sales");
   const { id } = await params;
   const opp = await db.opportunity.findUnique({
     where: { id },
@@ -41,12 +43,11 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
         orderBy: { createdAt: "desc" },
         include: { user: { select: { name: true, avatarColor: true } } },
       },
-      salesOrders: { orderBy: { createdAt: "desc" }, include: { warehouse: { select: { name: true } } } },
     },
   });
   if (!opp || !(await canAccessOpportunity(db, user, id))) notFound();
 
-  const [users, logs, warehouses, products, inventories, bizGroup] = await Promise.all([
+  const [users, logs, warehouses, products, inventories, bizGroup, salesOrders] = await Promise.all([
     getActiveUsers(),
     db.auditLog.findMany({
       where: { entityType: "opportunity", entityId: id },
@@ -60,6 +61,7 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
       : [],
     canConvert ? db.inventory.findMany({ select: { productId: true, warehouseId: true, quantity: true, reservedQty: true } }) : [],
     db.conversation.findUnique({ where: { directKey: bizDirectKey("opportunity", id) }, select: { id: true } }),
+    showOrders ? db.salesOrder.findMany({ where: { opportunityId: id }, orderBy: { createdAt: "desc" }, include: { warehouse: { select: { name: true } } } }) : [],
   ]);
   const stock: Record<string, Record<string, number>> = {};
   for (const inv of inventories) (stock[inv.warehouseId] ??= {})[inv.productId] = inv.quantity - inv.reservedQty;
@@ -142,39 +144,41 @@ export default async function OpportunityDetailPage({ params }: PageProps<"/crm/
           />
         </div>
 
-        <Section title={`关联销售订单（${opp.salesOrders.length}）`}>
-          <Table>
-            <THead>
-              <TR>
-                <TH>订单号</TH>
-                <TH>下单日期</TH>
-                <TH>发货仓库</TH>
-                <TH>状态</TH>
-                <TH className="text-right">金额</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {opp.salesOrders.length === 0 && (
-                <TEmpty colSpan={5}>{canConvert && opp.stage !== "LOST" ? "尚未转化，点击右上角「转为销售订单」" : "暂无关联订单"}</TEmpty>
-              )}
-              {opp.salesOrders.map((o) => (
-                <TR key={o.id}>
-                  <TD>
-                    <Link href={`/erp/sales/${o.id}`} className="font-mono text-[13px] hover:text-accent hover:underline">
-                      {o.no}
-                    </Link>
-                  </TD>
-                  <TD className="text-ink-2">{formatDate(o.orderDate)}</TD>
-                  <TD className="text-ink-2">{o.warehouse.name}</TD>
-                  <TD>
-                    <StatusBadge map={SALES_STATUS} value={o.status} />
-                  </TD>
-                  <TD className="text-right tabular-nums">{formatMoney(o.totalAmount)}</TD>
+        {showOrders && (
+          <Section title={`关联销售订单（${salesOrders.length}）`}>
+            <Table>
+              <THead>
+                <TR>
+                  <TH>订单号</TH>
+                  <TH>下单日期</TH>
+                  <TH>发货仓库</TH>
+                  <TH>状态</TH>
+                  <TH className="text-right">金额</TH>
                 </TR>
-              ))}
-            </TBody>
-          </Table>
-        </Section>
+              </THead>
+              <TBody>
+                {salesOrders.length === 0 && (
+                  <TEmpty colSpan={5}>{canConvert && opp.stage !== "LOST" ? "尚未转化，点击右上角「转为销售订单」" : "暂无关联订单"}</TEmpty>
+                )}
+                {salesOrders.map((o) => (
+                  <TR key={o.id}>
+                    <TD>
+                      <Link href={`/erp/sales/${o.id}`} className="font-mono text-[13px] hover:text-accent hover:underline">
+                        {o.no}
+                      </Link>
+                    </TD>
+                    <TD className="text-ink-2">{formatDate(o.orderDate)}</TD>
+                    <TD className="text-ink-2">{o.warehouse.name}</TD>
+                    <TD>
+                      <StatusBadge map={SALES_STATUS} value={o.status} />
+                    </TD>
+                    <TD className="text-right tabular-nums">{formatMoney(o.totalAmount)}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          </Section>
+        )}
 
         <div className="grid grid-cols-1 gap-8 md:grid-cols-[1fr_260px]">
           <Section title={`跟进记录（${opp.followUps.length}）`}>

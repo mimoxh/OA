@@ -17,7 +17,6 @@ type CustomerPage = (typeof import("@/app/(app)/crm/customers/[id]/page"))["defa
 type OpportunityPage = (typeof import("@/app/(app)/crm/opportunities/[id]/page"))["default"];
 
 const SUITE = ["erp", "finance", "wms", "tms"] as const;
-const TODO = { todo: "#05 CRM 详情页按应用开关隐藏依赖业务套件的部分" };
 
 let viewer: CurrentUser;
 let customerPage: CustomerPage;
@@ -98,7 +97,7 @@ describe("#05 CRM 客户 / 商机详情页按应用开关隐藏依赖业务套�
     assert.ok(has(html, "/erp/sales/new"));
   });
 
-  it("四个应用都停用：客户页没有销售订单、应收账款、运输页签，没有订单金额、未结应收统计和新建销售订单入口，其余页签照旧", TODO, async () => {
+  it("四个应用都停用：客户页没有销售订单、应收账款、运输页签，没有订单金额、未结应收统计和新建销售订单入口，其余页签照旧", async () => {
     await setSuite([]);
     const html = await renderCustomer();
     for (const tab of ["orders", "receivables", "transport"]) assert.ok(!has(html, `tab=${tab}`), tab);
@@ -108,14 +107,14 @@ describe("#05 CRM 客户 / 商机详情页按应用开关隐藏依赖业务套�
     assert.ok(has(html, "进行中商机"));
   });
 
-  it("只停用 ERP：销售订单页签、订单金额统计和新建销售订单入口隐藏，应收账款和运输照常", TODO, async () => {
+  it("只停用 ERP：销售订单页签、订单金额统计和新建销售订单入口隐藏，应收账款和运输照常", async () => {
     await setSuite(["finance", "wms", "tms"]);
     const html = await renderCustomer();
     assert.ok(!has(html, "tab=orders") && !has(html, "累计订单金额") && !has(html, "/erp/sales/new"));
     assert.ok(has(html, "tab=receivables") && has(html, "tab=transport") && has(html, "未结应收"));
   });
 
-  it("停用时直接打开销售订单、应收账款、运输页签的地址，回到概览", TODO, async () => {
+  it("停用时直接打开销售订单、应收账款、运输页签的地址，回到概览", async () => {
     await setSuite([]);
     for (const tab of ["orders", "receivables", "transport"]) {
       const html = await renderCustomer({ tab });
@@ -129,7 +128,7 @@ describe("#05 CRM 客户 / 商机详情页按应用开关隐藏依赖业务套�
     assert.ok(has(await renderOpportunity(), "关联销售订单"));
   });
 
-  it("商机页：ERP 停用时不显示关联销售订单", TODO, async () => {
+  it("商机页：ERP 停用时不显示关联销售订单", async () => {
     await setSuite(["finance", "wms", "tms"]);
     assert.ok(!has(await renderOpportunity(), "关联销售订单"));
   });
