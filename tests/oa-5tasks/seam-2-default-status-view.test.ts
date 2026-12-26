@@ -81,13 +81,13 @@ describe("#24 默认只看「进行中」，用 ?status= 切换", () => {
     assert.equal(await db.task.count({ where: { projectId, status: "IN_PROGRESS", parentId: { not: null } } }), 1);
   });
 
-  it("不带参数打开：桌面和手机都停在「进行中」，不含待办和待验收", pending("#24 默认进行中"), async () => {
+  it("不带参数打开：桌面和手机都停在「进行中」，不含待办和待验收", async () => {
     const page = await open();
     assertCurrent(page, "IN_PROGRESS");
     assert.deepEqual(statusesOnMobile(page), ["IN_PROGRESS"]);
   });
 
-  it("每个状态旁边有任务数，两端相同；手机列表的行数和当前项的数对得上（子任务也算、也列出来）", pending("#24 角标计数"), async () => {
+  it("每个状态旁边有任务数，两端相同；手机列表的行数和当前项的数对得上（子任务也算、也列出来）", async () => {
     const page = await open();
     for (const device of DEVICES) assert.deepEqual(filterOn(page, device).counts, COUNTS, device);
     const labels = filterOn(page, "desktop").labels.join(" ");
@@ -96,7 +96,7 @@ describe("#24 默认只看「进行中」，用 ?status= 切换", () => {
     assert.ok(textOf(mobileList(page)).includes("补单元测试"));
   });
 
-  it("?status= 指定哪个状态就看哪个，已完成也直接展开；all 是全部；不认识的值回到默认", pending("#24 深链接"), async () => {
+  it("?status= 指定哪个状态就看哪个，已完成也直接展开；all 是全部；不认识的值回到默认", async () => {
     for (const status of ["TODO", "REVIEW", "DONE"] as const) {
       const page = await open({ status });
       assertCurrent(page, status);
@@ -108,7 +108,7 @@ describe("#24 默认只看「进行中」，用 ?status= 切换", () => {
     assertCurrent(await open({ status: "BLOCKED" }), "IN_PROGRESS");
   });
 
-  it("和页签参数 ?view= 互不影响：旧的 view=board 链接照样能带状态", pending("#24 深链接"), async () => {
+  it("和页签参数 ?view= 互不影响：旧的 view=board 链接照样能带状态", async () => {
     assertCurrent(await open({ view: "board", status: "REVIEW" }), "REVIEW");
   });
 
@@ -116,7 +116,7 @@ describe("#24 默认只看「进行中」，用 ?status= 切换", () => {
     for (const view of ["milestones", "members", "overview"]) assert.equal(mobileList(await open({ view, status: "DONE" })), undefined, view);
   });
 
-  it("没有进行中的任务：两端都用共用的 EmptyState 说明，并能一键查看全部", pending("#24 空状态"), async () => {
+  it("没有进行中的任务：两端都用共用的 EmptyState 说明，并能一键查看全部", async () => {
     const page = await open({}, idleProjectId);
     const shell = all(renderNode(createElement(EmptyState, { title: "x" })))[0].attrs.class;
     for (const device of DEVICES) {

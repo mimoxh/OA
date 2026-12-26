@@ -5,6 +5,7 @@ import type { UserOption } from "@/lib/members";
 import type { BoardTask, TaskTypeOption } from "./task-board";
 import { MobileTaskList } from "./mobile-task-list";
 import { EMPTY_TASK_FILTER, isTaskFilterActive, matchTask, TaskFilterBar } from "./task-filter";
+import { useTaskStatusView } from "./task-status-view";
 import { TaskTypesDialog } from "./task-types-dialog";
 
 /** 手机端的项目任务：筛选栏 + 按状态分组的任务列表（桌面端用任务多维表格 ProjectTaskTable） */
@@ -32,9 +33,11 @@ export function ProjectTasks({
   canManage: boolean;
   meId: string;
 }) {
+  const { status, emptyState } = useTaskStatusView();
   const [filter, setFilter] = useState(EMPTY_TASK_FILTER);
   const active = isTaskFilterActive(filter);
-  const matched = active ? tasks.filter((t) => matchTask(t, filter, meId)) : tasks;
+  const inStatus = status === "all" ? tasks : tasks.filter((t) => t.status === status);
+  const matched = active ? inStatus.filter((t) => matchTask(t, filter, meId)) : inStatus;
   return (
     <>
       <TaskFilterBar
@@ -43,10 +46,13 @@ export function ProjectTasks({
         members={members}
         types={types}
         milestones={milestones}
-        summary={active ? `筛选出 ${matched.length} / ${tasks.length} 个任务` : `共 ${tasks.length} 个任务`}
+        summary={active ? `筛选出 ${matched.length} / ${inStatus.length} 个任务` : `共 ${inStatus.length} 个任务`}
         actions={canManage ? <TaskTypesDialog projectId={projectId} types={types} usage={typeUsage} /> : undefined}
       />
       <MobileTaskList
+        key={status}
+        status={status}
+        emptyState={emptyState}
         projectId={projectId}
         projectCode={projectCode}
         tasks={matched}

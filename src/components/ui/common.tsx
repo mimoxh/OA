@@ -96,6 +96,22 @@ export function ConfirmButton({
   );
 }
 
+/** 筛选标签的外观：文字加等宽的数量 */
+export const filterPillClass = (active: boolean) =>
+  cn(
+    "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-[background-color,color,transform] duration-instant active:scale-[0.97]",
+    active ? "oa-obsidian-badge !font-sans" : "text-ink-2 hover:bg-hover hover:text-ink",
+  );
+
+export function FilterPillLabel({ label, count, active }: { label: ReactNode; count?: number; active: boolean }) {
+  return (
+    <>
+      <span>{label}</span>
+      {count !== undefined && <span className={cn("font-mono text-[11px] tabular-nums", active ? "text-white/75" : "text-ink-4")}>{count}</span>}
+    </>
+  );
+}
+
 /** 链接式筛选标签：?status=xxx */
 export function FilterPills({
   param = "status",
@@ -123,17 +139,9 @@ export function FilterPills({
               next.delete("page");
               router.replace(`${pathname}${next.toString() ? `?${next}` : ""}`);
             }}
-            className={cn(
-              "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-[background-color,color,transform] duration-instant active:scale-[0.97]",
-              active ? "oa-obsidian-badge !font-sans" : "text-ink-2 hover:bg-hover hover:text-ink",
-            )}
+            className={filterPillClass(active)}
           >
-            <span>{o.label}</span>
-            {o.count !== undefined && (
-              <span className={cn("font-mono text-[11px] tabular-nums", active ? "text-white/75" : "text-ink-4")}>
-                {o.count}
-              </span>
-            )}
+            <FilterPillLabel label={o.label} count={o.count} active={active} />
           </button>
         );
       })}

@@ -19,9 +19,10 @@ import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { TaskSourceChip } from "@/components/im/task-source-chip";
-import type { FieldDefinition, RowDTO } from "@/lib/base/core/types";
+import type { FieldDefinition, RowDTO, ViewDefinition } from "@/lib/base/core/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
+import { taskStatusFilters } from "@/lib/pms/task-status-view";
 import { isBaseChangedEvent } from "@/lib/realtime/events";
 import { createTask } from "@/app/(app)/pms/actions";
 import {
@@ -36,6 +37,7 @@ import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { blankTaskQuickValue, TaskQuickFields, type TaskQuickValue } from "./task-quick-form";
 import { useTaskProjectCanManage } from "./task-project-picker";
 import { revokeInlineImages, stageTaskDraftMedia, type PendingInlineImage } from "./task-draft-attachments";
+import { useTaskStatusView } from "./task-status-view";
 import { resolveDispatchWorkMode } from "@/lib/orca/dispatch-options-live";
 import { describeTakeoverOutcome, type OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
 
@@ -120,13 +122,15 @@ export function TaskCenter({ initialViewId }: { initialViewId?: string | null })
 }
 
 /**
- * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域（新建的行默认属于该项目）。
+ * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域（新建的行默认属于该项目），只取筛选条选中的状态。
  * 手机上这里被隐藏、显示的是 ProjectTasks，所以识别出手机布局后不挂载表格，免得白白查询任务表。
  */
 export function ProjectTaskTable({ projectId }: { projectId: string }) {
   const client = useMemo(() => createBaseTableClient("pms", "task", { projectId }), [projectId]);
   const host = useTaskTableHost();
   const mobile = useIsMobileLayout();
+  const { status, emptyState } = useTaskStatusView();
+  const rowFilters = useCallback((view: ViewDefinition) => taskStatusFilters(status, view), [status]);
   return (
     <div data-project-task-table={projectId}>
       {!mobile && (
@@ -136,6 +140,8 @@ export function ProjectTaskTable({ projectId }: { projectId: string }) {
           rowHref={(row) => taskPermalink(row.id)}
           openRowOnTitleDoubleClick
           toolbarExtra={extensionColumnButton}
+          rowFilters={rowFilters}
+          emptyState={emptyState}
           loadingText="正在加载项目任务表…"
           missingText="任务表不可用或你没有访问权限"
           {...host}

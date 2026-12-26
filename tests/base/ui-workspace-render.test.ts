@@ -145,4 +145,30 @@ describe("BaseWorkspace 渲染", () => {
     assert.ok(html.includes("查看来源对话"), "消息来源链接");
     assert.ok(html.includes('data-view-scope="personal"'), "个人视图页签标记");
   });
+
+  it("宿主限定行范围且范围内没有行：用宿主的说明代替加载提示和空表格，页签和工具栏还在；不受限的视图照常显示", () => {
+    const fields: FieldDefinition[] = [
+      { id: "title", name: "标题", type: "title" },
+      { id: "status", name: "状态", type: "select", options: [{ id: "DOING", name: "进行中", color: "blue" }] },
+    ];
+    const views: WorkspacePayload["views"] = [{ ...tableView }, { ...tableView, id: "v2", name: "看板", type: "board", groupPropertyId: "status" }];
+    const render = (rows: RowDTO[] | null, initialViewId = "v1") =>
+      renderToStaticMarkup(
+        createElement(BaseWorkspace, {
+          client: rows ? fakeClient("server") : { ...fakeClient("server"), load: () => new Promise<never>(() => {}) },
+          initialPayload: rows ? payload(rows, fields, views, "base") : undefined,
+          initialViewId,
+          rowFilters: (v) => (v.type === "board" ? [] : [{ propertyId: "status", operator: "equals", value: "DOING" }]),
+          emptyState: "当前没有进行中的任务",
+        }),
+      );
+    const empty = render([]);
+    assert.equal(count(empty, "当前没有进行中的任务"), 1);
+    assert.ok(!empty.includes("暂无匹配的记录"));
+    assert.ok(empty.includes('data-view-tab="v2"') && empty.includes("搜索记录"), "还能切视图、搜索");
+    const loading = render(null);
+    assert.ok(loading.includes("当前没有进行中的任务") && !loading.includes("正在加载"));
+    for (const html of [render([row("r1", { properties: { status: "DOING" } })]), render([], "v2")]) assert.ok(!html.includes("当前没有进行中的任务"));
+    assert.ok(render([], "v2").includes('data-board-col="DOING"'));
+  });
 });

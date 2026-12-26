@@ -1,29 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { Dot } from "@/components/ui/badge";
 import { TASK_STATUS } from "@/lib/labels";
 import { formatDate } from "@/lib/format";
 import { isOverdue } from "@/lib/pms/utils";
 import type { UserOption } from "@/lib/members";
+import type { TaskStatusView } from "@/lib/pms/task-status-view";
 import { cn } from "@/lib/utils";
 import { PriorityTag, TaskTypeTag, useOpenTask, type BoardTask, type TaskTypeOption } from "./task-board";
 import { useTaskMenuController, type TaskMenuTarget } from "./task-actions";
 
 const STATUS_ORDER = Object.keys(TASK_STATUS) as (keyof typeof TASK_STATUS)[];
-const DOT: Record<keyof typeof TASK_STATUS, string> = {
-  TODO: "bg-ink-3",
-  IN_PROGRESS: "bg-accent",
-  REVIEW: "bg-dot-violet",
-  DONE: "bg-dot-teal",
-};
 
-/** 手机端项目任务：按状态分组的列表，点任务进入全屏详情 */
+/** 手机端项目任务：按状态分组的列表，子任务单独成行并注明父任务，点任务进入全屏详情 */
 export function MobileTaskList({
   projectId,
   projectCode,
+  status,
   tasks,
+  emptyState,
   members = [],
   types = [],
   milestones = [],
@@ -33,7 +31,11 @@ export function MobileTaskList({
 }: {
   projectId: string;
   projectCode: string;
+  /** 正在看的状态：看「全部」时已完成的一组先收起，单独看它时直接展开 */
+  status: TaskStatusView;
   tasks: BoardTask[];
+  /** 没有任务时的说明，缺省为「没有任务」 */
+  emptyState?: ReactNode;
   members?: UserOption[];
   types?: TaskTypeOption[];
   milestones?: { id: string; name: string }[];
@@ -43,8 +45,7 @@ export function MobileTaskList({
   meId?: string;
 }) {
   const open = useOpenTask();
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["DONE"]));
-  const top = tasks.filter((t) => !t.parent);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(status === "all" ? ["DONE"] : []));
   const toggle = (s: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -81,16 +82,16 @@ export function MobileTaskList({
 
   return (
     <div className="space-y-3" data-mobile-task-list>
-      {top.length === 0 && <div className="rounded-lg border border-dashed border-line-strong py-10 text-center text-sm text-ink-3">没有任务</div>}
+      {tasks.length === 0 && (emptyState || <div className="rounded-lg border border-dashed border-line-strong py-10 text-center text-sm text-ink-3">没有任务</div>)}
       {STATUS_ORDER.map((s) => {
-        const list = top.filter((t) => t.status === s);
+        const list = tasks.filter((t) => t.status === s);
         if (!list.length) return null;
         const isCollapsed = collapsed.has(s);
         return (
           <section key={s} className="overflow-hidden rounded-lg border border-line bg-canvas">
             <button type="button" onClick={() => toggle(s)} className="flex h-10 w-full items-center gap-2 bg-sidebar px-3 text-left text-[13px] font-medium text-ink-2">
               {isCollapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
-              <span className={cn("size-[7px] rounded-full", DOT[s])} />
+              <Dot color={TASK_STATUS[s].color} />
               {TASK_STATUS[s].label}
               <span className="text-xs font-normal text-ink-3">{list.length}</span>
             </button>
@@ -105,6 +106,7 @@ export function MobileTaskList({
                         <span className="min-w-0 flex-1">
                           <span className={cn("block text-[15px] leading-snug text-ink", t.status === "DONE" && "text-ink-3 line-through")}>{t.title}</span>
                           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
+                            {t.parent && <span className="max-w-full truncate">父任务：{t.parent.title}</span>}
                             <TaskTypeTag type={t.type} />
                             <PriorityTag priority={t.priority} />
                             {t.dueDate && <span className={cn(overdue && "text-danger")}>{overdue ? "已逾期 · " : ""}{formatDate(t.dueDate, "MM-dd")} 截止</span>}

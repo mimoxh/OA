@@ -52,11 +52,13 @@ Other handles:
 - Phone task rows: `aria=任务「<title>」更多操作`.
 - Assignee select: `[data-task-assignee-select]`.
 - Phone task search: placeholder `搜索任务标题`.
+- Status filter above the task table and the phone list: `[data-task-status=<TODO|IN_PROGRESS|REVIEW|DONE|all>]`, with the task count in its `.font-mono`; the current one has `aria-current`.
 
 ## Gotchas
 
 - The seed projects are 协作平台 2.0 开发 (`PRJ0001`, owner `pm`; members pm, dev, admin, ceo) and 上海星辰网络 OA 实施 (`PRJ0002`). Only project members appear in 负责人.
 - Opening a project for the first time migrates its legacy document into a new project document space (a `Space` row is created on a GET). Expect that write when you diff the DB around a visit.
 - The creator is stored as `Task.reporterId`; there is no `creatorId` column.
+- The 任务 tab opens on 进行中 only. Add `?status=all` (or another status) to see the rest. The 状态看板 view ignores the filter.
 - Priority and status labels come from `src/lib/labels.ts` (`HIGH` 高, `URGENT` 紧急, `TODO` 待办, …).
 - `selectOption` steps through options with the arrow keys (a native `<select>` with optgroups). It verifies the final option and fails loudly if the label is absent.

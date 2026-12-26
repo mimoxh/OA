@@ -33,6 +33,8 @@ export interface TableData {
   total: number;
   nextCursor: string | null;
   loadingMore: boolean;
+  /** server 模式：当前条件的结果还没回来，显示的行属于上一次查询 */
+  querying: boolean;
   /** server 模式看板的分组分页 */
   serverGroups: GroupPage[] | undefined;
   membersById: ReadonlyMap<string, PersonOption>;
@@ -50,17 +52,22 @@ export interface TableData {
   setPayload: (fn: (prev: WorkspacePayload) => WorkspacePayload) => void;
 }
 
+const NO_FILTERS: readonly ViewFilterEntry[] = [];
+
 export function useTableData({
   client,
   initialPayload,
   view,
   userId,
+  rowFilters = NO_FILTERS,
 }: {
   client: WorkspaceClient;
   initialPayload?: WorkspacePayload;
   /** 当前生效视图（草稿合并后）；null 表示还没加载 */
   view: ViewDefinition | null;
   userId: string | null;
+  /** 宿主限定的行范围，与视图自带的筛选同时生效 */
+  rowFilters?: readonly ViewFilterEntry[];
 }): TableData {
   const server = client.mode === "server";
   const [payload, setPayloadState] = useState<WorkspacePayload | null>(initialPayload ?? null);
@@ -74,6 +81,7 @@ export function useTableData({
   const [nextCursor, setNextCursor] = useState<string | null>(() => initialPayload?.page?.nextCursor ?? null);
   const [serverGroups, setServerGroups] = useState<GroupPage[] | undefined>(() => initialPayload?.page?.groups);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [shownQuery, setShownQuery] = useState("");
   const [calendarRange, setCalendarRangeState] = useState<{ start: string; end: string } | null>(null);
 
   const fields = useMemo(() => payload?.table.fields ?? [], [payload?.table.fields]);
@@ -150,7 +158,7 @@ export function useTableData({
 
   const queryJson = useMemo(() => {
     if (!server || !view) return "";
-    const extraFilters: ViewFilterEntry[] = [];
+    const extraFilters: ViewFilterEntry[] = [...rowFilters];
     if (view.type === "calendar" && calendarRange && calendarDateField) {
       extraFilters.push(
         { propertyId: calendarDateField.id, operator: "gte", value: calendarRange.start },
@@ -167,7 +175,7 @@ export function useTableData({
       limit: view.type === "calendar" ? BASE_PAGE_SIZE.max : BASE_PAGE_SIZE.default,
     });
     return JSON.stringify(q);
-  }, [server, view, fields, userId, search, calendarRange, calendarDateField]);
+  }, [server, view, fields, userId, search, rowFilters, calendarRange, calendarDateField]);
 
   const fetchPage = useCallback(
     async (qJson: string, cursor: string | null, append: boolean) => {
@@ -203,12 +211,17 @@ export function useTableData({
           toast.error(e instanceof Error ? e.message : "加载数据失败");
         }
       } finally {
-        if (seq === requestSeq.current && append) setLoadingMore(false);
+        if (seq === requestSeq.current) {
+          if (append) setLoadingMore(false);
+          else setShownQuery(qJson);
+        }
       }
     },
     [client],
   );
 
+  const rowFiltersKey = JSON.stringify(rowFilters);
+  const queriedRowFilters = useRef(rowFiltersKey);
   useEffect(() => {
     if (!server || !queryJson) return;
     if (queryJson === lastQueryJson.current) return;
@@ -219,9 +232,12 @@ export function useTableData({
     const q = JSON.parse(queryJson) as Record<string, unknown>;
     const plain = q.filters == null && q.sorts == null && q.search == null && q.groupPropertyId == null;
     if (first && payload?.page && plain) return;
+    // 防抖是给搜索框和筛选面板边输入边查用的；宿主换行范围是一次点击，马上查
+    const delay = queriedRowFilters.current === rowFiltersKey ? 250 : 0;
+    queriedRowFilters.current = rowFiltersKey;
     const timer = setTimeout(() => {
       void fetchPage(queryJson, null, false);
-    }, 250);
+    }, delay);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, queryJson, reloadTick]);
@@ -390,11 +406,11 @@ export function useTableData({
   const visibleRows = useMemo(() => {
     if (!view) return server ? pageRows : [];
     if (!server) {
-      return evaluateRows(payload?.page?.rows ?? [], fields, view, { search, membersById, userId });
+      return evaluateRows(payload?.page?.rows ?? [], fields, { ...view, filters: [...view.filters, ...rowFilters] }, { search, membersById, userId });
     }
     // server 模式：行已经按查询条件返回，直接展示
     return pageRows;
-  }, [server, view, payload?.page?.rows, pageRows, fields, search, membersById, userId]);
+  }, [server, view, rowFilters, payload?.page?.rows, pageRows, fields, search, membersById, userId]);
 
   const total = server ? pageTotal : visibleRows.length;
 
@@ -409,6 +425,7 @@ export function useTableData({
     total,
     nextCursor: server ? nextCursor : null,
     loadingMore,
+    querying: server && !payload?.page && shownQuery !== queryJson,
     serverGroups: server ? serverGroups : undefined,
     membersById,
     reload,

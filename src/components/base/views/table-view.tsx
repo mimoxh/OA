@@ -92,6 +92,7 @@ export function TableView({
   total,
   hasMore = false,
   loadingMore = false,
+  loading = false,
   onLoadMore,
   onToggleSelect,
   onToggleSelectAll,
@@ -131,6 +132,8 @@ export function TableView({
   total?: number;
   hasMore?: boolean;
   loadingMore?: boolean;
+  /** 当前条件的结果还没回来：没有行时不能说「暂无匹配」 */
+  loading?: boolean;
   onLoadMore?: () => void;
   onToggleSelect: (rowId: string) => void;
   onToggleSelectAll: () => void;
@@ -396,7 +399,7 @@ export function TableView({
           {rows.length === 0 ? (
             <tr>
               <td colSpan={colSpanAll} className="px-4 py-8 text-center text-xs text-ink-3">
-                暂无匹配的记录
+                {loading ? "正在加载…" : "暂无匹配的记录"}
               </td>
             </tr>
           ) : (

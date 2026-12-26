@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/members";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
 import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
+import { countTaskStatuses } from "@/lib/pms/task-status-view";
 import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
 import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live";
 import { toDateInput } from "@/lib/format";
@@ -22,6 +23,7 @@ import { hrefWith } from "@/components/ui/view-switch";
 import { ProjectActions, ProjectProperties, type HeaderProject } from "@/components/pms/project-header";
 import type { BoardTask } from "@/components/pms/task-board";
 import { ProjectTasks } from "@/components/pms/project-tasks";
+import { TaskStatusFilter, TaskStatusViewProvider } from "@/components/pms/task-status-view";
 import { ProjectPinButton } from "@/components/pms/project-pin-button";
 import { upgradeProject } from "@/lib/pms/space";
 import { TaskTypesDialog } from "@/components/pms/task-types-dialog";
@@ -188,7 +190,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   };
 
   return (
-    <>
+    <TaskStatusViewProvider counts={countTaskStatuses(tasks)}>
       <RegisterPageContext entityType="project" entityId={id} />
       {orcaEnabled && <ProjectBotMembersLive projectId={id} />}
       <TopBar
@@ -310,7 +312,15 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         </div>
 
         {view === "base" && (
-          <>
+          <div className="group/tasks">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <TaskStatusFilter />
+              {canManage && (
+                <div className="shrink-0 max-md:hidden">
+                  <TaskTypesDialog projectId={id} types={project.taskTypes} usage={typeUsage} />
+                </div>
+              )}
+            </div>
             <div className="md:hidden">
               <ProjectTasks
                 projectId={id}
@@ -326,14 +336,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               />
             </div>
             <div className="max-md:hidden">
-              {canManage && (
-                <div className="mb-2 flex justify-end">
-                  <TaskTypesDialog projectId={id} types={project.taskTypes} usage={typeUsage} />
-                </div>
-              )}
               <ProjectTaskTable projectId={id} />
             </div>
-          </>
+          </div>
         )}
         {view === "milestones" && (
           <Milestones
@@ -414,6 +419,6 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           focusDeliverableId={typeof sp.deliverable === "string" ? sp.deliverable : null}
         />
       )}
-    </>
+    </TaskStatusViewProvider>
   );
 }

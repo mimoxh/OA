@@ -5,8 +5,8 @@ import { ChevronDown, Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
-import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
-import { asTagColor, dueBucket, TASK_PRIORITY_ORDER, TASK_STATUS_ORDER } from "@/lib/pms/utils";
+import { TASK_PRIORITY } from "@/lib/labels";
+import { asTagColor, dueBucket, TASK_PRIORITY_ORDER } from "@/lib/pms/utils";
 import type { UserOption } from "@/lib/members";
 import { cn } from "@/lib/utils";
 import type { BoardTask, TaskTypeOption } from "./task-board";
@@ -20,15 +20,14 @@ export type TaskFilterState = {
   types: string[];
   /** "none" = 未关联里程碑 */
   milestones: string[];
-  statuses: string[];
   /** overdue | today | week | none */
   due: string[];
 };
 
-export const EMPTY_TASK_FILTER: TaskFilterState = { q: "", assignees: [], priorities: [], types: [], milestones: [], statuses: [], due: [] };
+export const EMPTY_TASK_FILTER: TaskFilterState = { q: "", assignees: [], priorities: [], types: [], milestones: [], due: [] };
 
 export function isTaskFilterActive(f: TaskFilterState) {
-  return !!f.q.trim() || f.assignees.length + f.priorities.length + f.types.length + f.milestones.length + f.statuses.length + f.due.length > 0;
+  return !!f.q.trim() || f.assignees.length + f.priorities.length + f.types.length + f.milestones.length + f.due.length > 0;
 }
 
 const DUE_OPTIONS = [
@@ -48,7 +47,6 @@ export function matchTask(t: BoardTask, f: TaskFilterState, meId: string, now = 
   if (f.priorities.length && !f.priorities.includes(t.priority)) return false;
   if (f.types.length && !f.types.includes(t.typeId ?? "none")) return false;
   if (f.milestones.length && !f.milestones.includes(t.milestoneId ?? "none")) return false;
-  if (f.statuses.length && !f.statuses.includes(t.status)) return false;
   if (f.due.length) {
     const b = dueBucket(t.dueDate, now);
     const ok = f.due.some((d) =>
@@ -170,12 +168,6 @@ export function TaskFilterBar({
         value={value.milestones}
         onChange={set("milestones")}
         options={[...milestones.map((m) => ({ value: m.id, label: <>◆ {m.name}</> })), { value: "none", label: <span className="text-ink-2">未关联</span> }]}
-      />
-      <FilterChip
-        label="状态"
-        value={value.statuses}
-        onChange={set("statuses")}
-        options={TASK_STATUS_ORDER.map((s) => ({ value: s, label: <StatusBadge map={TASK_STATUS} value={s} /> }))}
       />
       <FilterChip label="截止时间" value={value.due} onChange={set("due")} options={DUE_OPTIONS} />
       {isTaskFilterActive(value) && (

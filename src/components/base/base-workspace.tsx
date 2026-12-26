@@ -34,6 +34,7 @@ import {
   flatFilters,
   type AggregateFunction,
   type PropertyValue,
+  type ViewFilterEntry,
 } from "@/lib/docs/database/types";
 import type {
   FieldDefinition,
@@ -141,6 +142,10 @@ export interface BaseWorkspaceProps {
   renderImSource?: BaseCellHost["renderImSource"];
   /** 双击行标题打开行详情（配合 onOpenRow） */
   openRowOnTitleDoubleClick?: boolean;
+  /** 宿主限定的行范围（如项目页的状态筛选）：与视图自带的筛选同时生效，不进视图草稿和筛选面板；返回空数组即不限定 */
+  rowFilters?: (view: ViewDefinition) => readonly ViewFilterEntry[];
+  /** 宿主已知限定的范围内没有行时的说明，代替加载提示和空表格 */
+  emptyState?: ReactNode;
   loadingText?: string;
   missingText?: string;
 }
@@ -163,6 +168,8 @@ export function BaseWorkspace({
   relationEmptyLabel,
   renderImSource,
   openRowOnTitleDoubleClick,
+  rowFilters,
+  emptyState,
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
 }: BaseWorkspaceProps) {
@@ -235,11 +242,13 @@ export function BaseWorkspace({
     return () => ro.disconnect();
   }, [measureTabPill, visibleViews.length]);
 
+  const activeRowFilters = useMemo(() => (activeView ? rowFilters?.(activeView) : undefined), [activeView, rowFilters]);
   const data = useTableData({
     client,
     initialPayload,
     view: activeView,
     userId,
+    rowFilters: activeRowFilters,
   });
   const payload = data.payload;
 
@@ -671,6 +680,7 @@ export function BaseWorkspace({
   };
 
   if (data.loading) {
+    if (emptyState) return emptyState;
     return (
       <div className="rounded-lg border border-line bg-sidebar/30 p-8 text-center text-xs text-ink-3">
         {loadingText}
@@ -694,6 +704,8 @@ export function BaseWorkspace({
   const sharedCount = partitionViews(payloadViews, userId).shared.length;
   const drawerRow = drawerRowId ? (data.allRows.find((r) => r.id === drawerRowId) ?? null) : null;
   const hasMore = client.mode === "server" && data.nextCursor != null;
+  const showEmptyState = !!emptyState && !!activeRowFilters?.length && (data.querying || data.visibleRows.length === 0);
+  const bodyType = showEmptyState ? null : activeView.type;
 
   const workspaceApi: WorkspaceApi = {
     payload: { ...payload, views: payloadViews },
@@ -1117,7 +1129,8 @@ export function BaseWorkspace({
       )}
 
       {/* Active View Body */}
-      {activeView.type === "table" && (
+      {showEmptyState && emptyState}
+      {bodyType === "table" && (
         <TableView
           {...viewBodyProps}
           table={table}
@@ -1128,6 +1141,7 @@ export function BaseWorkspace({
           total={client.mode === "server" ? data.total : undefined}
           hasMore={hasMore}
           loadingMore={data.loadingMore}
+          loading={data.querying}
           onLoadMore={data.loadMore}
           onToggleSelect={(id) =>
             setSelectedIds((prev) => {
@@ -1186,7 +1200,7 @@ export function BaseWorkspace({
         />
       )}
 
-      {activeView.type === "board" && (
+      {bodyType === "board" && (
         <BoardView
           {...viewBodyProps}
           table={table}
@@ -1202,7 +1216,7 @@ export function BaseWorkspace({
         />
       )}
 
-      {activeView.type === "calendar" && (
+      {bodyType === "calendar" && (
         <CalendarView
           properties={table.fields}
           view={activeView}
@@ -1217,7 +1231,7 @@ export function BaseWorkspace({
         />
       )}
 
-      {activeView.type === "gallery" && (
+      {bodyType === "gallery" && (
         <GalleryView
           {...viewBodyProps}
           table={table}
@@ -1235,7 +1249,7 @@ export function BaseWorkspace({
         />
       )}
 
-      {activeView.type === "gantt" && (
+      {bodyType === "gantt" && (
         <GanttView
           properties={table.fields}
           view={activeView}
