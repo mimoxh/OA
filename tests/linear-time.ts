@@ -8,8 +8,11 @@ import { Worker } from "node:worker_threads";
 /** 比值上限 = 长度比 × SLACK。长度比 8 时线性约 8、上限 24、平方级约 64。 */
 const SLACK = 3;
 const ROUNDS = 5;
-/** 单次采样至少累积这么多 CPU 微秒：Linux 上线程 CPU 时间按约 1ms 的调度节拍跳变，30 个节拍以上读数误差才在几个百分点内。 */
-const MIN_SAMPLE_MICROS = 30_000;
+/**
+ * 单次采样至少累积这么多 CPU 微秒：Linux 上线程 CPU 时间按约 1ms 的调度节拍跳变，30 个节拍以上读数误差才在几个百分点内。
+ * Windows 的节拍是 15.6ms，30ms 的采样可能读出 0（比值变成 Infinity 或 NaN）；6 个节拍以上误差约两成，远小于 SLACK。
+ */
+const MIN_SAMPLE_MICROS = process.platform === "win32" ? 100_000 : 30_000;
 /** 只兜住跑不完的回溯：正常一次断言最多几秒 CPU 时间，慢机器上放大 10 倍也低于它；跑得完的平方级由比值上限抓住。 */
 const WATCHDOG_MS = 60_000;
 
