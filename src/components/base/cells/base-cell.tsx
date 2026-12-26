@@ -28,7 +28,9 @@ import {
   UserRoundPlus,
   X,
 } from "lucide-react";
+import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
 import { Avatar } from "@/components/ui/avatar";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 import { displayDateCell, formatDateCell, localDay, parseDateCell } from "@/lib/docs/database/date-cells";
 import {
@@ -838,6 +840,7 @@ function InlineTextInput({
   );
 }
 
+/** 单元格的下拉面板挂在页面最外层：不会被表格的滚动区裁掉，下方放不下时向上展开 */
 function PopoverCell({
   open,
   onOpenChange,
@@ -849,9 +852,11 @@ function PopoverCell({
   trigger: ReactNode;
   children: ReactNode;
 }) {
+  const triggerRef = useRef<HTMLDivElement>(null);
   return (
     <div className="relative w-full">
       <div
+        ref={triggerRef}
         role="button"
         tabIndex={0}
         onClick={() => onOpenChange(!open)}
@@ -866,12 +871,23 @@ function PopoverCell({
         {trigger}
       </div>
       {open && (
-        <>
+        <Popover open onOpenChange={onOpenChange}>
+          {/* 点别处只关掉面板，不触发底下的东西 */}
           <div className="fixed inset-0 z-30" onClick={() => onOpenChange(false)} />
-          <div className="absolute left-0 top-full z-40 mt-1 rounded-lg border border-line bg-canvas shadow-lg">
+          <PopoverAnchor className="pointer-events-none absolute inset-0" />
+          <PopoverContent
+            className="p-0"
+            collisionPadding={8}
+            onInteractOutside={(e) => e.preventDefault()}
+            onOpenAutoFocus={keepSoftKeyboardClosed}
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              triggerRef.current?.focus({ preventScroll: true });
+            }}
+          >
             {children}
-          </div>
-        </>
+          </PopoverContent>
+        </Popover>
       )}
     </div>
   );
