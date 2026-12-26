@@ -5,6 +5,7 @@
  * - IM_FILE：添加时校验 assertEditTask + requireMember + 未撤回 IMAGE/FILE 消息 + Attachment 归属会话；
  *   读取文件仅校验 canViewTask（1A 跨成员共享文件本身），且对非原会话成员 0 泄露原会话名称、发言人或聊天正文；
  * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
+ * - 增删附件一律在写事务里留审计（addTaskAttachment / deleteTaskAttachment），任务动态里也看得到；
  * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
  */
 import "server-only";
@@ -13,7 +14,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import type { TaskAttachment } from "@/generated/prisma/client";
+import type { Prisma, TaskAttachment } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { getDocAccess, type DocUser } from "@/lib/docs/access";
@@ -21,7 +22,10 @@ import { peekDocument } from "@/lib/docs/peek";
 import { canInlineFile, checkUpload, responseMediaType, uploadFormatOf } from "@/lib/docs/upload-formats";
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
+import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
+import { audit } from "@/lib/services/notify";
 import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
+import { scanAttachment } from "./attachment-scan";
 import { assertEditTask, canViewTask, type TaskActor } from "./task-access";
 import {
   isImageAttachmentMime,
@@ -133,6 +137,24 @@ export async function requireEditableTask(client: DbClient, user: TaskActor, tas
 export async function nextTaskAttachmentSortOrder(client: DbClient, taskId: string): Promise<number> {
   const agg = await client.taskAttachment.aggregate({ where: { taskId }, _max: { sortOrder: true } });
   return (agg._max.sortOrder ?? -1) + 1;
+}
+
+/**
+ * 附件增删留痕，记在任务上，因此也出现在任务动态里。动态对所有能看任务的人可见，所以不写云文档标题和来源会话名。
+ * 内联图片跟随描述 / 评论的修改，不单独留痕。
+ */
+async function auditTaskAttachment(client: DbClient, action: "attachment_added" | "attachment_removed", row: TaskAttachment, userId: string): Promise<void> {
+  if (row.scope === "INLINE") return;
+  const verb = action === "attachment_removed" ? "移除了" : row.kind === "UPLOAD" ? "添加了" : "关联了";
+  const what = row.kind === "DOC" ? "一篇云文档" : `${row.kind === "IM_FILE" ? "聊天文件" : "附件"}「${row.fileName}」`;
+  await audit(client, { entityType: "task", entityId: row.taskId, action, detail: verb + what, userId });
+}
+
+/** 落一行附件并留痕：所有入口（上传、云文档、聊天文件、暂存挂接）都经过这里。调用方须在写事务里，附件与审计同时成立或同时回滚 */
+export async function addTaskAttachment(tx: DbClient, actorId: string, data: Omit<Prisma.TaskAttachmentUncheckedCreateInput, "createdById">): Promise<TaskAttachment> {
+  const row = await tx.taskAttachment.create({ data: { ...data, createdById: actorId } });
+  await auditTaskAttachment(tx, "attachment_added", row, actorId);
+  return row;
 }
 
 function sourceMessageHref(input: { conversationId: string; seq?: number | null; threadRootId?: string | null }): string {
@@ -290,6 +312,18 @@ export async function listTaskAttachments(
 
 // ───────────── 本地上传（UPLOAD，支持 ATTACHMENT 与 INLINE） ─────────────
 
+/** 上传文件落盘前的全部检查（正式上传与暂存上传共用）：魔数 + 扩展名、内联仅限安全图片、扫描钩子。返回规范化的文件名与类型 */
+export async function vetTaskUpload(actorId: string, file: { name: string; bytes: Uint8Array }, scope: TaskAttachmentScope): Promise<{ fileName: string; mediaType: string }> {
+  const check = checkUpload(file.name, file.bytes);
+  if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
+  if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
+    throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
+  }
+  const scan = await scanAttachment({ fileName: check.fileName, mimeType: check.mediaType, bytes: file.bytes, actorId });
+  if (!scan.ok) throw new TaskAttachmentError(422, `「${check.fileName}」未通过安全检查：${scan.reason}`);
+  return check;
+}
+
 export async function uploadTaskAttachment(
   client: DbClient,
   actor: TaskAttachmentActor,
@@ -300,17 +334,13 @@ export async function uploadTaskAttachment(
   await requireEditableTask(client, actor, taskId);
   const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
 
-  const check = checkUpload(file.name, file.bytes);
-  if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
-  if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
-    throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
-  }
+  const check = await vetTaskUpload(actor.id, file, scope);
 
   const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
+  let created: TaskAttachment;
   try {
-    const sortOrder = await nextTaskAttachmentSortOrder(client, taskId);
-    const created = await client.taskAttachment.create({
-      data: {
+    created = await runSqliteImmediateTx(client, async (tx) =>
+      addTaskAttachment(tx, actor.id, {
         taskId,
         kind: "UPLOAD",
         scope,
@@ -321,16 +351,15 @@ export async function uploadTaskAttachment(
         width: isImageAttachmentMime(check.mediaType) ? parseDim(file.width) : null,
         height: isImageAttachmentMime(check.mediaType) ? parseDim(file.height) : null,
         sha256,
-        createdById: actor.id,
-        sortOrder,
-      },
-    });
-    const [dto] = await hydrateAttachments(client, actor, [created]);
-    return dto;
+        sortOrder: await nextTaskAttachmentSortOrder(tx, taskId),
+      }),
+    );
   } catch (e) {
     await removeTaskUploadFile(storagePath);
     throw e;
   }
+  const [dto] = await hydrateAttachments(client, actor, [created]);
+  return dto;
 }
 
 // ───────────── 关联 OA 云文档（DOC） ─────────────
@@ -368,24 +397,14 @@ export async function attachDocsToTask(
   }
   if (!validated.length) return [];
 
-  let order = await nextTaskAttachmentSortOrder(client, taskId);
-  const created: TaskAttachment[] = [];
-  for (const item of validated) {
-    const row = await client.taskAttachment.create({
-      data: {
-        taskId,
-        kind: "DOC",
-        scope: "ATTACHMENT",
-        docId: item.docId,
-        fileName: item.title,
-        mimeType: "application/x-oa-doc",
-        size: 0,
-        createdById: actor.id,
-        sortOrder: order++,
-      },
-    });
-    created.push(row);
-  }
+  const created = await runSqliteImmediateTx(client, async (tx) => {
+    let sortOrder = await nextTaskAttachmentSortOrder(tx, taskId);
+    const rows: TaskAttachment[] = [];
+    for (const item of validated) {
+      rows.push(await addTaskAttachment(tx, actor.id, { taskId, kind: "DOC", scope: "ATTACHMENT", docId: item.docId, fileName: item.title, mimeType: "application/x-oa-doc", size: 0, sortOrder: sortOrder++ }));
+    }
+    return rows;
+  });
   return hydrateAttachments(client, actor, created);
 }
 
@@ -523,28 +542,29 @@ export async function attachImFilesToTask(
   }
   if (!validated.length) return [];
 
-  let order = await nextTaskAttachmentSortOrder(client, taskId);
-  const created: TaskAttachment[] = [];
-  for (const v of validated) {
-    const row = await client.taskAttachment.create({
-      data: {
-        taskId,
-        kind: "IM_FILE",
-        scope: "ATTACHMENT",
-        imAttachmentId: v.attachmentId,
-        imConversationId: v.conversationId,
-        imMessageId: v.messageId,
-        fileName: v.filename,
-        mimeType: v.mimeType,
-        size: v.size,
-        width: v.width,
-        height: v.height,
-        createdById: actor.id,
-        sortOrder: order++,
-      },
-    });
-    created.push(row);
-  }
+  const created = await runSqliteImmediateTx(client, async (tx) => {
+    let sortOrder = await nextTaskAttachmentSortOrder(tx, taskId);
+    const rows: TaskAttachment[] = [];
+    for (const v of validated) {
+      rows.push(
+        await addTaskAttachment(tx, actor.id, {
+          taskId,
+          kind: "IM_FILE",
+          scope: "ATTACHMENT",
+          imAttachmentId: v.attachmentId,
+          imConversationId: v.conversationId,
+          imMessageId: v.messageId,
+          fileName: v.filename,
+          mimeType: v.mimeType,
+          size: v.size,
+          width: v.width,
+          height: v.height,
+          sortOrder: sortOrder++,
+        }),
+      );
+    }
+    return rows;
+  });
   return hydrateAttachments(client, actor, created);
 }
 
@@ -559,7 +579,10 @@ export async function deleteTaskAttachment(
   await requireEditableTask(client, actor, taskId);
   const row = await client.taskAttachment.findFirst({ where: { id: attachmentId, taskId } });
   if (!row) throw new TaskAttachmentError(404, "附件不存在");
-  await client.taskAttachment.delete({ where: { id: row.id } });
+  await runSqliteImmediateTx(client, async (tx) => {
+    await tx.taskAttachment.delete({ where: { id: row.id } });
+    await auditTaskAttachment(tx, "attachment_removed", row, actor.id);
+  });
   if (row.kind === "UPLOAD" && row.storagePath) {
     await removeTaskUploadFile(row.storagePath);
   }

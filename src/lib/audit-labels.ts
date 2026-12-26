@@ -104,6 +104,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   subtask: "子任务",
   task_deleted: "删除任务",
   timelog: "登记工时",
+  attachment_added: "添加附件",
+  attachment_removed: "移除附件",
   payment: "收付款",
   void: "作废",
   issue_pair_code: "签发配对码",

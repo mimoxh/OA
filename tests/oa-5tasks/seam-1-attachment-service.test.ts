@@ -109,7 +109,7 @@ describe("#18 附件增删留痕，上传经过可插拔的扫描钩子", () => 
   const auditOf = async (taskId: string, action: string) =>
     (await loadAuditListForViewer(db, { id: ids.alice }, { entityType: "task", action, page: 1, pageSize: 100 })).rows.filter((r) => r.entityId === taskId);
 
-  it("上传、关联聊天文件、关联云文档、删除各留一条审计：谁、对哪个文件；任务动态里也看得到", pending("#18 附件增删审计"), async () => {
+  it("上传、关联聊天文件、关联云文档、删除各留一条审计：谁、对哪个文件；任务动态里也看得到", async () => {
     const task = await newTask("审计");
     const png = await upload("alice", task, "原型图.png", PNG);
     const chat = await sendChatFile(ids.group, ids.dave, "架构图.png", PNG);
@@ -129,7 +129,7 @@ describe("#18 附件增删留痕，上传经过可插拔的扫描钩子", () => 
     assert.ok(activity.includes("原型图.png"));
   });
 
-  it("审计文字不带私有云文档的标题和来源会话名（任务动态对所有能看任务的人可见）", pending("#18 附件增删审计"), async () => {
+  it("审计文字不带私有云文档的标题和来源会话名（任务动态对所有能看任务的人可见）", async () => {
     const task = await newTask("审计不泄露");
     const chat = await sendChatFile(ids.group, ids.dave, "纪要.pdf", PDF);
     await post("alice", task, { imItems: [chat], docIds: [ids.privateDoc] });
@@ -139,11 +139,11 @@ describe("#18 附件增删留痕，上传经过可插拔的扫描钩子", () => 
     for (const secret of [PRIVATE_TITLE, GROUP_NAME]) assert.ok(!text.includes(secret), secret);
   });
 
-  it("审计页显示两个动作的中文名", pending("#18 附件增删审计"), () => {
+  it("审计页显示两个动作的中文名", () => {
     for (const action of ["attachment_added", "attachment_removed"]) assert.match(auditActionLabel(action), /[一-龥]/, action);
   });
 
-  it("注册的扫描器拒绝时，正式上传和暂存上传都被拒绝并给出原因，不留附件也不留文件；取消注册后恢复放行", pending("#18 扫描钩子"), async () => {
+  it("注册的扫描器拒绝时，正式上传和暂存上传都被拒绝并给出原因，不留附件也不留文件；取消注册后恢复放行", async () => {
     const { registerAttachmentScanner } = await loadModule<ScanModule>("@/lib/pms/attachment-scan", ["registerAttachmentScanner"]);
     const task = await newTask("扫描");
     const seen: string[] = [];
@@ -168,7 +168,7 @@ describe("#18 附件增删留痕，上传经过可插拔的扫描钩子", () => 
     await upload("alice", task, "报告.pdf", PDF);
   });
 
-  it("扫描器自己出错时按不通过处理，不放行没扫过的文件", pending("#18 扫描钩子"), async () => {
+  it("扫描器自己出错时按不通过处理，不放行没扫过的文件", async () => {
     const { registerAttachmentScanner } = await loadModule<ScanModule>("@/lib/pms/attachment-scan", ["registerAttachmentScanner"]);
     const task = await newTask("扫描器故障");
     const unregister = registerAttachmentScanner(async () => {

@@ -14,10 +14,10 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { DbClient } from "@/lib/db";
-import { checkUpload } from "@/lib/docs/upload-formats";
 import { acquireOrcaWriteLock, runSqliteImmediateTx } from "@/lib/orca/v3/tx";
 import { replaceInlineBlobUrls } from "./task-rich";
 import {
+  addTaskAttachment,
   attachDocsToTask,
   attachImFilesToTask,
   nextTaskAttachmentSortOrder,
@@ -26,6 +26,7 @@ import {
   resolveTaskUploadPath,
   TaskAttachmentError,
   taskStagingDir,
+  vetTaskUpload,
   writeTaskUploadFile,
   type TaskAttachmentActor,
 } from "./task-attachments";
@@ -132,11 +133,7 @@ export async function stageTaskUpload(
   opts: { scope?: TaskAttachmentScope; now?: Date } = {},
 ): Promise<StagedTaskUploadDTO> {
   const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
-  const check = checkUpload(file.name, file.bytes);
-  if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
-  if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
-    throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
-  }
+  const check = await vetTaskUpload(actor.id, file, scope);
   const now = opts.now ?? new Date();
   await sweepStagedTaskUploads(client, now).catch(() => 0);
 
@@ -284,21 +281,18 @@ export async function attachStagedTaskMedia(
   const replacements = new Map<string, string>();
   let order = staged.length ? await nextTaskAttachmentSortOrder(client, taskId) : 0;
   for (const s of staged) {
-    const row = await client.taskAttachment.create({
-      data: {
-        taskId,
-        kind: "UPLOAD",
-        scope: s.scope,
-        storagePath: storagePathOf(s.id),
-        fileName: s.meta.fileName,
-        mimeType: s.meta.mimeType,
-        size: s.meta.size,
-        width: s.meta.width,
-        height: s.meta.height,
-        sha256: s.meta.sha256,
-        createdById: actor.id,
-        sortOrder: order++,
-      },
+    const row = await addTaskAttachment(client, actor.id, {
+      taskId,
+      kind: "UPLOAD",
+      scope: s.scope,
+      storagePath: storagePathOf(s.id),
+      fileName: s.meta.fileName,
+      mimeType: s.meta.mimeType,
+      size: s.meta.size,
+      width: s.meta.width,
+      height: s.meta.height,
+      sha256: s.meta.sha256,
+      sortOrder: order++,
     });
     if (s.placeholder) replacements.set(s.placeholder, taskAttachmentFileUrl(taskId, row.id));
   }
