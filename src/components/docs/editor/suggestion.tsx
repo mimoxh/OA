@@ -216,7 +216,7 @@ export const SlashList = forwardRef<ListHandle, ListProps<SlashItem>>(function S
   const { index, setIndex, handle } = useListKeys(items, command);
   useImperativeHandle(ref, () => handle);
   return (
-    <div className="max-h-[340px] w-[300px] overflow-y-auto rounded-lg bg-white p-1 shadow-pop animate-pop-in">
+    <div className="max-h-[340px] w-[300px] overflow-y-auto rounded-lg bg-canvas p-1 shadow-pop animate-pop-in">
       {items.length === 0 && <div className="px-3 py-2 text-sm text-ink-3">没有匹配的命令</div>}
       {items.map((item, i) => {
         const header = i === 0 || items[i - 1].group !== item.group ? item.group : null;
@@ -234,7 +234,7 @@ export const SlashList = forwardRef<ListHandle, ListProps<SlashItem>>(function S
               onClick={() => command(item)}
               className={cn("flex w-full items-center gap-2.5 rounded-md px-2 py-1 text-left", i === index && "bg-hover")}
             >
-              <span className="flex size-[38px] shrink-0 items-center justify-center rounded-md border border-line bg-white text-ink-2">
+              <span className="flex size-[38px] shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink-2">
                 <Icon className="size-[18px]" />
               </span>
               <span className="min-w-0">
@@ -279,7 +279,7 @@ export const MentionList = forwardRef<ListHandle, ListProps<MentionItem>>(functi
   const { index, setIndex, handle } = useListKeys(items, command);
   useImperativeHandle(ref, () => handle);
   return (
-    <div className="max-h-[300px] w-[240px] overflow-y-auto rounded-lg bg-white p-1 shadow-pop animate-pop-in">
+    <div className="max-h-[300px] w-[240px] overflow-y-auto rounded-lg bg-canvas p-1 shadow-pop animate-pop-in">
       <div className="px-2 pb-1 pt-1.5 text-[11px] font-medium text-ink-3">提及成员</div>
       {items.length === 0 && <div className="px-2 py-1.5 text-sm text-ink-3">没有匹配的成员</div>}
       {items.map((m, i) => (

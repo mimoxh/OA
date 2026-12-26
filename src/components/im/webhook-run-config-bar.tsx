@@ -80,7 +80,7 @@ function Pill({
         title={title}
         aria-label={`${RUN_FIELD_META[field].title}：${title}`}
         className={cn(
-          "inline-flex h-7 min-w-11 max-w-48 items-center gap-1 rounded-md px-1.5 text-xs transition-colors outline-none",
+          "inline-flex h-7 min-w-11 max-w-48 items-center gap-1 rounded-md px-1.5 text-xs transition-colors duration-instant outline-none",
           // 窄屏时只压缩模型 ID；基座名较短，单独限宽，避免「Claude」这类短名也被截断
           field === "model" ? "shrink" : field === "agent" ? "max-w-32 shrink-0" : "shrink-0",
           "focus-visible:ring-[3px] focus-visible:ring-accent/15 disabled:cursor-default",
@@ -94,7 +94,7 @@ function Pill({
         ) : (
           <Icon className={cn("size-3.5 shrink-0", overridden ? "text-accent" : "text-ink-3")} />
         )}
-        <span className={cn("truncate", mono && value && "font-mono text-[11px]", !value && "text-ink-3", warn && "underline decoration-amber-500 decoration-dotted underline-offset-2")}>
+        <span className={cn("truncate", mono && value && "font-mono text-[11px]", !value && "text-ink-3", warn && "underline decoration-dot-amber decoration-dotted underline-offset-2")}>
           {value ? (display ?? value) : placeholder}
         </span>
         <ChevronDown className="size-3 shrink-0 opacity-50" />
@@ -308,7 +308,7 @@ export function WebhookRunConfigBar({
             <button
               type="button"
               onClick={reset}
-              className="inline-flex size-6 items-center justify-center rounded text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+              className="inline-flex size-6 items-center justify-center rounded text-ink-3 transition-colors duration-instant hover:bg-hover hover:text-ink"
               title="恢复机器人默认（清除本会话的切换）"
               aria-label="恢复机器人默认"
             >

@@ -244,9 +244,9 @@ function WhiteboardSession({
   return (
     <div className="space-y-2">
       {mobile && status === "conflict" ? (
-        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <div role="alert" className="rounded-lg border border-tag-orange-ink/20 bg-tag-orange p-3 text-sm text-tag-orange-ink">
           <p className="font-medium">版本冲突：白板已被其他人更新</p>
-          <p className="mt-1 text-[13px] leading-5 text-amber-800">
+          <p className="mt-1 text-[13px] leading-5 text-tag-orange-ink">
             你在本机的修改没有覆盖对方，已作为草稿保留在本机。可先{saveDraftLabel}留底，再载入最新版本继续编辑。
           </p>
           <div className="mt-2.5 flex gap-2">
@@ -258,13 +258,13 @@ function WhiteboardSession({
       <div className="flex min-h-6 flex-wrap items-center justify-end gap-2 text-xs text-ink-3" role="status">
         {status === "conflict" ? (
           <>
-            <span className="text-amber-700">白板已在其他位置更新，当前草稿可下载。</span>
+            <span className="text-tag-orange-ink">白板已在其他位置更新，当前草稿可下载。</span>
             <Button size="sm" onClick={saveDraft}><SaveDraftIcon className="size-3.5" />{saveDraftLabel}</Button>
             <Button size="sm" onClick={loadLatest}>载入最新版本</Button>
           </>
         ) : status === "error" ? (
           <>
-            <span className="text-rose-700">{error}</span>
+            <span className="text-tag-red-ink">{error}</span>
             <Button size="sm" onClick={saveDraft}>{saveDraftLabel}</Button>
             <Button size="sm" onClick={() => { void flush(); }}>重试保存</Button>
           </>

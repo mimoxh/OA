@@ -176,7 +176,7 @@ export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?:
         if (e.key === "Enter") open();
       }}
       className={cn(
-        "oa-spotlight mt-1 block cursor-pointer overflow-hidden rounded-[10px] border border-line bg-white text-left shadow-card",
+        "oa-spotlight mt-1 block cursor-pointer overflow-hidden rounded-[10px] border border-line bg-canvas text-left shadow-card",
         width,
       )}
     >
@@ -257,7 +257,7 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
   const p = useRefPreview(r);
   if (r.type === "task") return <TaskRefCard taskId={r.id} />;
   if (p === undefined) {
-    return <div className={cn("mt-1 h-10 w-72 max-w-full animate-pulse rounded-md", mine ? "bg-white/40" : "bg-hover")} />;
+    return <div className={cn("mt-1 h-10 w-72 max-w-full animate-pulse rounded-md", mine ? "bg-canvas/40" : "bg-hover")} />;
   }
   if (!p || !p.ok) {
     if (p?.reason === "forbidden") return <Forbidden />;
@@ -278,7 +278,7 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
     <Link
       href={p.href}
       onPointerMove={updateSpotlightCoords}
-      className="oa-spotlight mt-1 block w-80 max-w-full rounded-[9px] border border-line bg-white p-2.5 shadow-card"
+      className="oa-spotlight mt-1 block w-80 max-w-full rounded-[9px] border border-line bg-canvas p-2.5 shadow-card"
     >
       <div className="flex items-start gap-2">
         {docIcon ?? (p.icon && <span className="mt-0.5 text-base leading-none">{p.icon}</span>)}
@@ -289,7 +289,7 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
               <FormatBadge family={p.file.family as UploadFamily} label={p.file.badge} />
             ) : p.status ? (
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-ink-2">
-                <span className={cn("size-[6px] rounded-full", STATUS_DOT[p.status.color] ?? STATUS_DOT.gray)} aria-hidden />
+                <span className={cn("size-[7px] rounded-full", STATUS_DOT[p.status.color] ?? STATUS_DOT.gray)} aria-hidden />
                 {p.status.label}
               </span>
             ) : (

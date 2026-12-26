@@ -114,7 +114,7 @@ function MediaTile({
   return (
     <div
       className={cn(
-        "relative flex items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-[#22262f]",
+        "relative flex items-center justify-center overflow-hidden rounded-2xl border border-dock-fg/10 bg-dock-raised",
         featured ? "min-h-[360px]" : "min-h-[200px]",
       )}
     >
@@ -141,8 +141,8 @@ function MediaTile({
         </div>
       )}
 
-      <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-[#1a1c24]/92 px-2.5 py-1 text-xs text-white">
-        {audioEnabled ? <Mic className="size-3 text-emerald-400" /> : <MicOff className="size-3 text-rose-400" />}
+      <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-dock/92 px-2.5 py-1 text-xs text-white">
+        {audioEnabled ? <Mic className="size-3 text-dot-teal" /> : <MicOff className="size-3 text-dot-red" />}
         <span className="max-w-[140px] truncate">{name}</span>
         {isLocal && <span className="text-white/60">（我）</span>}
         {isScreen && <span className="rounded bg-accent/80 px-1.5 py-px text-[10px]">共享中</span>}
@@ -201,11 +201,11 @@ export function CallOverlay({ me }: { me: UserLite }) {
     const isGroup = incoming.conversationType === "GROUP";
     const kindLabel = incoming.kind === "audio" ? "语音" : "视频";
     return (
-      <div className="fixed right-5 top-[calc(var(--titlebar-h,0px)+1.25rem)] z-50 w-[330px] overflow-hidden max-md:inset-x-3 max-md:top-[calc(var(--sat)+0.75rem)] max-md:w-auto rounded-2xl border border-white/10 bg-[#1c2028] p-4 text-white shadow-2xl animate-pop-in">
+      <div className="fixed right-5 top-[calc(var(--titlebar-h,0px)+1.25rem)] z-50 w-[330px] overflow-hidden max-md:inset-x-3 max-md:top-[calc(var(--sat)+0.75rem)] max-md:w-auto rounded-2xl border border-dock-fg/10 bg-dock p-4 text-white shadow-2xl animate-pop-in">
         <div className="flex items-center gap-3">
           <div className="relative">
             <Avatar name={incoming.initiator.name} color={incoming.initiator.avatarColor} size={44} />
-            <span className="absolute -bottom-0.5 -right-0.5 size-3 animate-ping rounded-full bg-emerald-400" />
+            <span className="absolute -bottom-0.5 -right-0.5 size-[7px] animate-ping rounded-full bg-dot-teal" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-semibold">{incoming.initiator.name}</div>
@@ -219,7 +219,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           <button
             type="button"
             onClick={() => void rejectIncomingCall()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-rose-500/90 px-3.5 text-xs font-medium text-white hover:bg-rose-500"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-dot-red/90 px-3.5 text-xs font-medium text-white hover:bg-dot-red"
           >
             <PhoneOff className="size-3.5" />
             {isGroup ? "忽略" : "拒绝"}
@@ -228,7 +228,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
             <button
               type="button"
               onClick={() => void acceptIncomingCall("audio")}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3 text-xs font-medium text-white hover:bg-white/25"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-dock-fg/15 px-3 text-xs font-medium text-white hover:bg-dock-fg/25"
               title="仅语音接听"
             >
               <Phone className="size-3.5" />
@@ -238,7 +238,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           <button
             type="button"
             onClick={() => void acceptIncomingCall(incoming.kind)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-medium text-white hover:bg-emerald-400"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-dot-teal px-4 text-xs font-medium text-white hover:bg-dot-teal/85"
           >
             {incoming.kind === "audio" ? <Phone className="size-3.5" /> : <Video className="size-3.5" />}
             接听
@@ -260,8 +260,8 @@ export function CallOverlay({ me }: { me: UserLite }) {
       <>
         <HiddenRemoteAudio active={active} />
         {/* 手机上放在顶栏和会话页「通话进行中」横条下方：底部有标签栏、输入框和系统导航栏 */}
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-2xl max-md:bottom-auto max-md:right-3 max-md:top-[calc(var(--sat)+6.75rem)] border border-white/10 bg-[#1c2028] px-3.5 py-2.5 text-white shadow-2xl">
-          <span className="size-2.5 animate-pulse rounded-full bg-emerald-400" />
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-2xl max-md:bottom-auto max-md:right-3 max-md:top-[calc(var(--sat)+6.75rem)] border border-dock-fg/10 bg-dock px-3.5 py-2.5 text-white shadow-2xl">
+          <span className="size-[7px] animate-pulse rounded-full bg-dot-teal" />
           <div className="min-w-0 max-w-[180px]">
             <div className="truncate text-xs font-medium">{active.call.conversationName}</div>
             <div className="text-[11px] text-white/65">
@@ -273,7 +273,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
             onClick={() => void toggleMic()}
             className={cn(
               "rounded-full p-2 transition-colors",
-              active.audio ? "bg-white/10 hover:bg-white/20" : "bg-rose-500/85 hover:bg-rose-500",
+              active.audio ? "bg-dock-fg/10 hover:bg-dock-fg/20" : "bg-dot-red/85 hover:bg-dot-red",
             )}
             title={active.audio ? "静音" : "取消静音"}
           >
@@ -282,7 +282,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           <button
             type="button"
             onClick={() => setCallMinimized(false)}
-            className="rounded-full bg-white/10 p-2 hover:bg-white/20"
+            className="rounded-full bg-dock-fg/10 p-2 hover:bg-dock-fg/20"
             title="展开通话界面"
           >
             <Maximize2 className="size-3.5" />
@@ -290,7 +290,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           <button
             type="button"
             onClick={() => void leaveCurrentCall(false)}
-            className="rounded-full bg-rose-500 p-2 hover:bg-rose-400"
+            className="rounded-full bg-dot-red p-2 hover:bg-dot-red/85"
             title="挂断"
           >
             <PhoneOff className="size-3.5" />
@@ -352,13 +352,13 @@ export function CallOverlay({ me }: { me: UserLite }) {
           : "grid-cols-2 lg:grid-cols-3";
 
   return (
-    <div className="fixed inset-x-0 bottom-0 top-app z-50 flex flex-col bg-[#14171f] text-white max-md:top-0 max-md:pt-[var(--sat)]">
+    <div className="fixed inset-x-0 bottom-0 top-app z-50 flex flex-col bg-dock-deep text-white max-md:top-0 max-md:pt-[var(--sat)]">
       {/* 顶栏 */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-5">
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-dock-fg/10 px-5">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="size-2.5 rounded-full bg-emerald-400" />
+          <span className="size-[7px] rounded-full bg-dot-teal" />
           <div className="truncate text-[15px] font-semibold">{active.call.conversationName}</div>
-          <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-white/80">{elapsed}</span>
+          <span className="rounded-full bg-dock-fg/10 px-2 py-0.5 text-xs text-white/80">{elapsed}</span>
           <span className="inline-flex items-center gap-1 text-xs text-white/65">
             <Users className="size-3.5" />
             {participantCount} 人
@@ -367,7 +367,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
         <button
           type="button"
           onClick={() => setCallMinimized(true)}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white/10 px-3 text-xs text-white/90 hover:bg-white/20"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-dock-fg/10 px-3 text-xs text-white/90 hover:bg-dock-fg/20"
         >
           <Minimize2 className="size-3.5" />
           最小化
@@ -375,7 +375,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
       </header>
 
       {active.mediaWarning && (
-        <div className="bg-amber-500/15 px-4 py-1.5 text-center text-xs text-amber-200">{active.mediaWarning}</div>
+        <div className="bg-dot-amber/15 px-4 py-1.5 text-center text-xs text-dock-fg">{active.mediaWarning}</div>
       )}
 
       {/* 视频画面区 */}
@@ -397,13 +397,13 @@ export function CallOverlay({ me }: { me: UserLite }) {
       </main>
 
       {/* 底部控制栏 */}
-      <footer className="flex h-20 shrink-0 items-center justify-center gap-3 border-t border-white/10 bg-[#1a1e28]/90 px-4 max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:pt-3 max-md:pb-[calc(var(--sab)+0.75rem)]">
+      <footer className="flex h-20 shrink-0 items-center justify-center gap-3 border-t border-dock-fg/10 bg-dock/90 px-4 max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:pt-3 max-md:pb-[calc(var(--sab)+0.75rem)]">
         <button
           type="button"
           onClick={() => void toggleMic()}
           className={cn(
             "flex h-11 items-center gap-2 rounded-full px-4 text-xs font-medium transition-colors",
-            active.audio ? "bg-white/12 text-white hover:bg-white/20" : "bg-rose-500/90 text-white hover:bg-rose-500",
+            active.audio ? "bg-dock-fg/12 text-white hover:bg-dock-fg/20" : "bg-dot-red/90 text-white hover:bg-dot-red",
           )}
         >
           {active.audio ? <Mic className="size-4" /> : <MicOff className="size-4" />}
@@ -415,7 +415,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           onClick={() => void toggleCamera()}
           className={cn(
             "flex h-11 items-center gap-2 rounded-full px-4 text-xs font-medium transition-colors",
-            active.video ? "bg-white/12 text-white hover:bg-white/20" : "bg-rose-500/90 text-white hover:bg-rose-500",
+            active.video ? "bg-dock-fg/12 text-white hover:bg-dock-fg/20" : "bg-dot-red/90 text-white hover:bg-dot-red",
           )}
         >
           {active.video ? <Video className="size-4" /> : <VideoOff className="size-4" />}
@@ -427,7 +427,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           onClick={() => void toggleScreenShare()}
           className={cn(
             "flex h-11 items-center gap-2 rounded-full px-4 text-xs font-medium transition-colors",
-            active.screen ? "bg-accent text-white hover:bg-accent-hover" : "bg-white/12 text-white hover:bg-white/20",
+            active.screen ? "bg-accent text-white hover:bg-accent-hover" : "bg-dock-fg/12 text-white hover:bg-dock-fg/20",
           )}
         >
           {active.screen ? <MonitorOff className="size-4" /> : <MonitorUp className="size-4" />}
@@ -437,7 +437,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
         <button
           type="button"
           onClick={() => void leaveCurrentCall(false)}
-          className="flex h-11 items-center gap-2 rounded-full bg-rose-500 px-5 text-xs font-medium text-white hover:bg-rose-400"
+          className="flex h-11 items-center gap-2 rounded-full bg-dot-red px-5 text-xs font-medium text-white hover:bg-dot-red/85"
         >
           <PhoneOff className="size-4" />
           <span>{active.call.conversationType === "GROUP" && active.peers.length > 0 ? "离开会议" : "挂断"}</span>
@@ -447,7 +447,7 @@ export function CallOverlay({ me }: { me: UserLite }) {
           <button
             type="button"
             onClick={() => void leaveCurrentCall(true)}
-            className="flex h-11 items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-500/20 px-4 text-xs font-medium text-rose-200 hover:bg-rose-500/35"
+            className="flex h-11 items-center gap-1.5 rounded-full border border-dot-red/50 bg-dot-red/20 px-4 text-xs font-medium text-dock-danger hover:bg-dot-red/35"
           >
             全员结束
           </button>

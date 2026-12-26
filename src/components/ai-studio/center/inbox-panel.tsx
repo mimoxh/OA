@@ -20,7 +20,7 @@ const SOURCE_DOT: Record<string, string> = {
   studio: "bg-[var(--dot-violet)]",
   im: "bg-[var(--dot-blue)]",
   schedule: "bg-[var(--dot-amber)]",
-  mcp: "bg-[#c0608a]",
+  mcp: "bg-dot-pink",
 };
 
 const time = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });

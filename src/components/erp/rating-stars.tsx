@@ -10,7 +10,7 @@ export function RatingStars({ value, onChange, size = 14 }: { value: number; onC
         const icon = (
           <Star
             style={{ width: size, height: size }}
-            className={cn(n <= value ? "fill-[#cb912f] text-[#cb912f]" : "fill-transparent text-line-strong")}
+            className={cn(n <= value ? "fill-dot-amber text-dot-amber" : "fill-transparent text-line-strong")}
           />
         );
         return onChange ? (

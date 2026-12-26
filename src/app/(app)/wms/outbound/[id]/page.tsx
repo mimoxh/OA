@@ -84,7 +84,7 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
           <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-tag-blue/40 px-4 py-2.5 text-sm">
             🚚 已生成运输单
             {order.transportOrders.map((t) => (
-              <Link key={t.id} href={`/tms/orders/${t.id}`} className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline">
+              <Link key={t.id} href={`/tms/orders/${t.id}`} className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline font-mono">
                 {t.no}
                 <StatusBadge map={TRANSPORT_STATUS} value={t.status} />
               </Link>
@@ -104,7 +104,7 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
             <Property label="关联销售单">
               {order.salesOrder ? (
                 <span className="flex flex-wrap items-center gap-2">
-                  <Link href={`/erp/sales/${order.salesOrder.id}`} className="text-accent hover:underline">
+                  <Link href={`/erp/sales/${order.salesOrder.id}`} className="text-accent hover:underline font-mono">
                     {order.salesOrder.no}
                   </Link>
                   <StatusBadge map={SALES_STATUS} value={order.salesOrder.status} />
@@ -157,7 +157,7 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
                   <TR key={i.id}>
                     <TD>
                       <div>{i.product.name}</div>
-                      <div className="text-xs text-ink-3">{i.product.sku}</div>
+                      <div className="text-xs text-ink-3 font-mono">{i.product.sku}</div>
                     </TD>
                     <TD className="text-right font-medium tabular-nums">
                       {i.quantity} {i.product.unit}
@@ -186,23 +186,23 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
         )}
       </Page>
 
-      <div id="pick-list" className="hidden bg-white p-2 text-[12px] text-black">
+      <div id="pick-list" className="hidden bg-canvas p-2 text-[12px] text-black">
         <div className="flex items-end justify-between border-b-2 border-black pb-2">
           <div>
             <div className="text-xl font-bold">拣货单</div>
             <div className="mt-1">
-              {order.warehouse.name}（{order.warehouse.code}）
+              {order.warehouse.name}（<span className="font-mono">{order.warehouse.code}</span>）
             </div>
           </div>
           <div className="text-right">
-            <div className="text-base font-semibold">{order.no}</div>
+            <div className="text-base font-semibold font-mono">{order.no}</div>
             <div>打印时间：{formatDateTime(new Date())}</div>
           </div>
         </div>
         <div className="mt-2 grid grid-cols-2 gap-1">
           <div>类型：{OUTBOUND_TYPE[order.type].label}</div>
           <div>状态：{OUTBOUND_STATUS[order.status].label}</div>
-          <div>关联销售单：{order.salesOrder?.no ?? "—"}</div>
+          <div>关联销售单：<span className="font-mono">{order.salesOrder?.no ?? "—"}</span></div>
           <div>客户：{order.salesOrder?.customer.name ?? "—"}</div>
           <div className="col-span-2">收货地址：{order.salesOrder?.shippingAddress ?? "—"}</div>
           <div className="col-span-2">备注：{order.remark ?? "—"}</div>

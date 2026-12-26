@@ -116,7 +116,7 @@ export default function SheetBody({ src, fileName, size, info, downloadHref, dar
 
   const names = book.wb.SheetNames;
   return (
-    <div className="absolute inset-0 flex flex-col bg-white">
+    <div className="absolute inset-0 flex flex-col bg-canvas">
       {(grid?.truncated || book.encoding) && (
         <PreviewNotice>
           {grid?.truncated && `表格较大，仅显示前 ${grid.rows.length} 行 × ${grid.colCount} 列（共 ${grid.fullRows} 行 × ${grid.fullCols} 列），完整内容请下载查看。`}
@@ -131,11 +131,11 @@ export default function SheetBody({ src, fileName, size, info, downloadHref, dar
           <table className="border-separate border-spacing-0 text-[12.5px] text-ink" data-sheet-table>
             <thead>
               <tr>
-                <th className="sticky left-0 top-0 z-30 h-6 min-w-10 border-b border-r border-line-strong bg-[#f3f3f1]" />
+                <th className="sticky left-0 top-0 z-30 h-6 min-w-10 border-b border-r border-line-strong bg-sunken" />
                 {grid.colWidths.map((w, i) => (
                   <th
                     key={i}
-                    className="sticky top-0 z-20 h-6 border-b border-r border-line-strong bg-[#f3f3f1] px-1 text-center text-[11px] font-medium text-ink-2"
+                    className="sticky top-0 z-20 h-6 border-b border-r border-line-strong bg-sunken px-1 text-center text-[11px] font-medium text-ink-2"
                     style={{ minWidth: w, maxWidth: Math.max(w, 320) }}
                   >
                     {columnName(grid.c0 + i)}
@@ -146,7 +146,7 @@ export default function SheetBody({ src, fileName, size, info, downloadHref, dar
             <tbody>
               {grid.rows.map((row) => (
                 <tr key={row.r}>
-                  <th className="sticky left-0 z-10 border-b border-r border-line-strong bg-[#f3f3f1] px-1.5 text-right text-[11px] font-normal text-ink-2 tabular-nums">
+                  <th className="sticky left-0 z-10 border-b border-r border-line-strong bg-sunken px-1.5 text-right text-[11px] font-normal text-ink-2 tabular-nums">
                     {row.r + 1}
                   </th>
                   {row.cells.map((cell) =>
@@ -174,7 +174,7 @@ export default function SheetBody({ src, fileName, size, info, downloadHref, dar
         )}
       </div>
       {names.length > 1 && (
-        <div className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain border-t border-line bg-[#f3f3f1] px-2 py-1.5" data-sheet-tabs>
+        <div className="flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain border-t border-line bg-sunken px-2 py-1.5" data-sheet-tabs>
           {names.map((n, i) => (
             <button
               key={n + i}
@@ -182,7 +182,7 @@ export default function SheetBody({ src, fileName, size, info, downloadHref, dar
               onClick={() => setActive(i)}
               className={cn(
                 "shrink-0 rounded-md px-3 py-1.5 text-[13px]",
-                i === active ? "bg-white font-medium text-accent shadow-card" : "text-ink-2 hover:bg-hover",
+                i === active ? "bg-canvas font-medium text-accent shadow-card" : "text-ink-2 hover:bg-hover",
                 book.hidden[i] && "italic text-ink-3",
               )}
             >

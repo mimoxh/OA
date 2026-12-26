@@ -143,8 +143,8 @@ export default async function ErpOverviewPage() {
             <TrendChart
               data={trend}
               series={[
-                { key: "sales", name: "销售额", color: "#2383e2" },
-                { key: "purchase", name: "采购额", color: "#e8a250" },
+                { key: "sales", name: "销售额", color: "var(--dot-blue)" },
+                { key: "purchase", name: "采购额", color: "var(--dot-amber)" },
               ]}
             />
           </Card>
@@ -195,7 +195,7 @@ export default async function ErpOverviewPage() {
                 <MobileCard
                   key={p.id}
                   href={`/erp/products/${p.id}`}
-                  icon={<AlertTriangle className="size-4 text-[#d9730d]" />}
+                  icon={<AlertTriangle className="size-4 text-dot-amber" />}
                   title={p.name}
                   meta={
                     <>
@@ -230,7 +230,7 @@ export default async function ErpOverviewPage() {
                   <TR key={p.id}>
                     <TD>
                       <Link href={`/erp/products/${p.id}`} className="flex items-center gap-1.5 hover:underline">
-                        <AlertTriangle className="size-3.5 shrink-0 text-[#d9730d]" />
+                        <AlertTriangle className="size-3.5 shrink-0 text-dot-amber" />
                         <span className="truncate">{p.name}</span>
                       </Link>
                     </TD>
@@ -269,7 +269,7 @@ export default async function ErpOverviewPage() {
                 {recentSales.map((o) => (
                   <TR key={o.id}>
                     <TD>
-                      <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline">
+                      <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline font-mono">
                         {o.no}
                       </Link>
                       <div className="truncate text-xs text-ink-3">{o.customer.name}</div>
@@ -303,7 +303,7 @@ export default async function ErpOverviewPage() {
                 {recentPurchases.map((o) => (
                   <TR key={o.id}>
                     <TD>
-                      <Link href={`/erp/purchase/${o.id}`} className="font-medium hover:underline">
+                      <Link href={`/erp/purchase/${o.id}`} className="font-medium hover:underline font-mono">
                         {o.no}
                       </Link>
                       <div className="truncate text-xs text-ink-3">{o.supplier.name}</div>

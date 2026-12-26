@@ -85,7 +85,7 @@ export function PlanPanel({ ctx }: { ctx: CockpitCtx }) {
                       type="button"
                       onClick={() => setSelectedPlanVer(rev.version)}
                       className={cn(
-                        "rounded-[6px] border px-2 py-0.5 font-mono text-[11.5px] tabular-nums transition-colors duration-[70ms]",
+                        "rounded-[6px] border px-2 py-0.5 font-mono text-[11.5px] tabular-nums transition-colors duration-instant",
                         active ? "border-brand bg-brand text-white" : "border-line bg-canvas text-ink-3 hover:text-ink",
                       )}
                     >

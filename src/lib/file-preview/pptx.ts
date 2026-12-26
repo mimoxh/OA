@@ -4,6 +4,7 @@
  * 不支持动画、SmartArt / 图表的图形渲染（显示占位框）、EMF/WMF 矢量图、艺术字效果。
  */
 import { unzipSync, strFromU8 } from "fflate";
+import { PAPER_WHITE } from "@/lib/paper";
 
 export type Box = { x: number; y: number; w: number; h: number; rot: number; flipH: boolean; flipV: boolean };
 export type Run = {
@@ -259,7 +260,7 @@ export async function parsePptx(bytes: Uint8Array, opts: { maxSlides: number }):
   for (let i = 0; i < Math.min(total, opts.maxSlides); i++) {
     const slide = load(slideParts[i]);
     if (!slide) {
-      slides.push({ index: i, hidden: false, background: "#fff", backgroundImage: null, elements: [{ type: "placeholder", box: { x: 0, y: 0, w: width, h: height, rot: 0, flipH: false, flipV: false }, label: "这一页无法解析" }], notes: "" });
+      slides.push({ index: i, hidden: false, background: PAPER_WHITE, backgroundImage: null, elements: [{ type: "placeholder", box: { x: 0, y: 0, w: width, h: height, rot: 0, flipH: false, flipV: false }, label: "这一页无法解析" }], notes: "" });
       continue;
     }
     const layout = load(relOfType(slide, "/slideLayout") ?? "");
@@ -349,7 +350,7 @@ class SlideContext {
         const target = embed ? p!.rels.get(embed)?.target : null;
         const image = target ? this.imageUrl(target) : null;
         const f = fillOf(pr, this.theme);
-        if (image || (f && f !== "none")) return { color: f && f !== "none" ? f : "#fff", image };
+        if (image || (f && f !== "none")) return { color: f && f !== "none" ? f : PAPER_WHITE, image };
       }
       const ref = kid(bg, "bgRef");
       if (ref) {
@@ -357,7 +358,7 @@ class SlideContext {
         if (c) return { color: c, image: null };
       }
     }
-    return { color: "#fff", image: null };
+    return { color: PAPER_WHITE, image: null };
   }
 
   tree(p: Part, includePlaceholders: boolean): SlideElement[] {

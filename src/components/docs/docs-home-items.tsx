@@ -285,7 +285,7 @@ export function DocHomeSpaceCard({
       <Link
         href={`/docs?space=${space.id}`}
         data-home-space-card={space.id}
-        className="oa-row-hover flex gap-3 rounded-[10px] border border-line bg-white p-4 hover:border-line-strong"
+        className="oa-row-hover flex gap-3 rounded-[10px] border border-line bg-canvas p-4 hover:border-line-strong"
       >
         <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-[19px]">
           {space.icon}

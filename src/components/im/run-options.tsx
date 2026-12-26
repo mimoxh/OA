@@ -105,7 +105,7 @@ export function CatalogFooter({
         {showSource && <span className="block">{note ?? source}</span>}
         {warn && (
           <span className="flex items-start gap-1" title={catalog?.warnings.join("\n")}>
-            <AlertTriangle className="mt-0.5 size-3 shrink-0 text-amber-500" />
+            <AlertTriangle className="mt-0.5 size-3 shrink-0 text-dot-amber" />
             {warn}
           </span>
         )}
@@ -114,7 +114,7 @@ export function CatalogFooter({
         type="button"
         onClick={onRefresh}
         disabled={loading}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:opacity-60"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors duration-instant hover:bg-hover hover:text-ink disabled:opacity-60"
         title="重新获取 Orca 基座与模型目录（本机 Orca 或最新同步的快照）"
         aria-label="刷新 Orca 目录"
       >
@@ -234,7 +234,7 @@ export function ModelOptions({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={models.length > 8 ? `搜索 ${models.length} 个模型，或输入模型 ID` : "搜索或输入模型 ID，回车应用"}
             aria-label="搜索或输入模型 ID"
-            className="h-7 w-full rounded-md border border-line-strong bg-white pl-7 pr-2 font-mono text-xs text-ink placeholder:font-sans placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
+            className="h-7 w-full rounded-md border border-line-strong bg-canvas pl-7 pr-2 font-mono text-xs text-ink placeholder:font-sans placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
           />
         </div>
       </form>

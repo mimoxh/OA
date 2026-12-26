@@ -48,7 +48,7 @@ export function ProjectDialog({
     name: "",
     description: "",
     icon: "🚀",
-    color: "#2383e2",
+    color: PROJECT_COLORS[0],
     status: "PLANNING",
     ownerId: currentUserId,
     customerId: "",
@@ -203,7 +203,7 @@ export function ProjectDialog({
                           type="button"
                           onClick={() => setMembers((m) => (on ? m.filter((x) => x !== u.id) : [...m, u.id]))}
                           className={cn(
-                            "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[13px] transition-colors",
+                            "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[13px] transition-colors duration-instant",
                             on ? "border-accent bg-accent-soft text-accent" : "border-line text-ink-2 hover:bg-hover",
                           )}
                         >

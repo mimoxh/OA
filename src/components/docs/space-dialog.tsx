@@ -158,7 +158,7 @@ function SpaceFields({ v, setV, autoFocus }: { v: SpaceFormValue; setV: (v: Spac
                 type="button"
                 onClick={() => setV({ ...v, visibility: o.value })}
                 className={cn(
-                  "flex items-start gap-2 rounded-md border px-3 py-2 text-left transition-colors",
+                  "flex items-start gap-2 rounded-md border px-3 py-2 text-left transition-colors duration-instant",
                   v.visibility === o.value ? "border-accent bg-accent-soft" : "border-line-strong hover:bg-hover",
                 )}
               >

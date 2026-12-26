@@ -65,7 +65,7 @@ function MemberList({
 }
 
 const triggerCls =
-  "flex h-8 w-full items-center gap-1.5 rounded-md border border-line-strong bg-white px-2.5 text-left text-sm text-ink transition-shadow " +
+  "flex h-8 w-full items-center gap-1.5 rounded-md border border-line-strong bg-canvas px-2.5 text-left text-sm text-ink transition-shadow " +
   "focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2";
 
 export function MemberSelect({

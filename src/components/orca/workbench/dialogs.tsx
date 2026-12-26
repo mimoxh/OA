@@ -186,7 +186,7 @@ export function BindLogicalProjectDialog({
                 </div>
               ))}
             </div>
-            {needsLead && !leadValid && <span className="text-[11.5px] text-amber-600">BOT_LED 模式必须选择一名 coordinator 主责 Bot</span>}
+            {needsLead && !leadValid && <span className="text-[11.5px] text-dot-amber">BOT_LED 模式必须选择一名 coordinator 主责 Bot</span>}
           </Field>
         </div>
       </DialogContent>

@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { Pin } from "lucide-react";
+import { Megaphone, Pin } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatDateTime, formatRelative } from "@/lib/format";
@@ -61,11 +61,11 @@ export default async function AnnouncementPage({ params }: PageProps<"/oa/announ
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1fr_260px] max-md:gap-6">
           <article className="min-w-0 max-w-[720px]">
             <header className="pt-10 pb-5 max-md:pt-4 max-md:pb-4">
-              <div className="mb-3 text-[44px] leading-none max-md:mb-2 max-md:text-[32px]">📢</div>
+              <Megaphone className="mb-3 size-8 text-ink-3 max-md:mb-2 max-md:size-7" strokeWidth={1.5} aria-hidden />
               <h1 className="text-[30px] font-bold leading-tight tracking-tight text-ink max-md:break-words max-md:text-[22px]">{a.title}</h1>
               <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2 max-md:mt-3 max-md:gap-x-3 max-md:text-[13px]">
                 {a.pinned && (
-                  <span className="flex items-center gap-1 text-[#d9730d]">
+                  <span className="flex items-center gap-1 text-dot-amber">
                     <Pin className="size-3.5 fill-current" />
                     置顶
                   </span>
@@ -90,7 +90,7 @@ export default async function AnnouncementPage({ params }: PageProps<"/oa/announ
                   </span>
                 </div>
                 <div className="mb-4 h-1.5 overflow-hidden rounded-full bg-hover">
-                  <div className="h-full rounded-full bg-[#448361]" style={{ width: `${users.length ? (readUsers.length / users.length) * 100 : 0}%` }} />
+                  <div className="h-full rounded-full bg-dot-teal" style={{ width: `${users.length ? (readUsers.length / users.length) * 100 : 0}%` }} />
                 </div>
                 <div className="mb-1.5 text-xs font-medium text-ink-3">未读 {unreadUsers.length}</div>
                 <div className="mb-4 space-y-1">

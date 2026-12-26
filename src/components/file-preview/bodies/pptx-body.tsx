@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { PPTX_MAX_SLIDES } from "@/lib/file-preview/kinds";
 import type { Box, Deck, Slide, SlideElement, TextBody } from "@/lib/file-preview/pptx";
 import { checkContainer, corrupted, type PreviewFailure } from "@/lib/file-preview/sniff";
+import { PAPER_INK } from "@/lib/paper";
 import { cn } from "@/lib/utils";
 import { PreviewError, PreviewLoading, PreviewNotice } from "../preview-states";
 import type { PreviewBodyProps } from "../types";
@@ -60,7 +61,7 @@ function Text({ body, s, flip }: { body: TextBody; s: number; flip?: boolean }) 
                       fontWeight: run.bold ? 700 : undefined,
                       fontStyle: run.italic ? "italic" : undefined,
                       textDecoration: [run.underline && "underline", run.strike && "line-through"].filter(Boolean).join(" ") || undefined,
-                      color: run.color ?? "#000",
+                      color: run.color ?? PAPER_INK,
                       fontFamily: run.font ? `"${run.font.replace(/["\\;]/g, "")}", ${FONT}` : undefined,
                     }}
                   >
@@ -185,13 +186,13 @@ function SlideView({ slide, deck, width, total }: { slide: Slide; deck: Deck; wi
           background: slide.background,
           backgroundImage: slide.backgroundImage ? `url("${slide.backgroundImage}")` : undefined,
           backgroundSize: "100% 100%",
-          color: "#000",
+          color: PAPER_INK,
         }}
       >
         {visible && slide.elements.map((el, i) => <Element key={i} el={el} s={s} />)}
       </div>
       {slide.notes && notesOpen && (
-        <div className="mt-1.5 whitespace-pre-wrap rounded-md border border-line bg-white px-3 py-2 text-[13px] leading-relaxed text-ink-2" data-pptx-notes>
+        <div className="mt-1.5 whitespace-pre-wrap rounded-md border border-line bg-canvas px-3 py-2 text-[13px] leading-relaxed text-ink-2" data-pptx-notes>
           {slide.notes}
         </div>
       )}

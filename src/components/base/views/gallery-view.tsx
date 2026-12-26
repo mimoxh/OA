@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Copy, ExternalLink, Link2, MoreHorizontal, PanelRightOpen, Plus, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, FileText, Link2, MoreHorizontal, PanelRightOpen, Plus, Trash2 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
 import { toSheetActions } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
@@ -100,13 +100,13 @@ export function GalleryView({
           <div
             data-gallery-card={row.id}
             onClick={() => onOpenRow(row.id)}
-            className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-white transition-all hover:border-line-strong hover:shadow-sm"
+            className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-canvas transition-all hover:border-line-strong hover:shadow-sm"
           >
             <div
               className="flex h-20 items-center justify-center bg-gradient-to-br from-sidebar to-hover/70 text-3xl"
               style={row.cover ? { background: row.cover } : undefined}
             >
-              {row.icon || "📄"}
+              {row.icon || <FileText className="size-7 text-ink-3" strokeWidth={1.5} aria-hidden />}
             </div>
             <div className="flex flex-1 flex-col p-3">
               <div className="flex items-center gap-1">

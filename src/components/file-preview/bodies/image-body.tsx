@@ -127,8 +127,8 @@ export default function ImageBody({ src, fileName, size, info, downloadHref, ful
           alt={fileName}
           draggable={false}
           onError={() => setBroken(true)}
-          className={cn("absolute inset-0 m-auto max-h-[calc(100%-16px)] max-w-[calc(100%-16px)] select-none object-contain", info.kind === "svg" && "min-h-[40%] min-w-[40%] bg-white")}
-          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transition: dragging ? "none" : "transform 160ms ease-out" }}
+          className={cn("absolute inset-0 m-auto max-h-[calc(100%-16px)] max-w-[calc(100%-16px)] select-none object-contain", info.kind === "svg" && "min-h-[40%] min-w-[40%] bg-canvas")}
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transition: dragging ? "none" : "transform var(--duration-fast) var(--ease-standard)" }}
         />
       </div>
       <ZoomControls

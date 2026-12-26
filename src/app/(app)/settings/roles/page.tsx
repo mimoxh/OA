@@ -68,10 +68,10 @@ export default async function RolesPage({ searchParams }: PageProps<"/settings/r
                     key={r.id}
                     href={`/settings/roles?role=${r.id}&tab=${tab}`}
                     scroll={false}
-                    className={cn("block rounded-md px-2.5 py-2 transition-colors hover:bg-hover", selected?.id === r.id && "bg-active/70")}
+                    className={cn("block rounded-md px-2.5 py-2 transition-colors duration-instant hover:bg-hover", selected?.id === r.id && "bg-active/70")}
                   >
                     <span className="flex items-center gap-1.5 text-sm font-medium text-ink">
-                      {r.superAdmin && <ShieldCheck className="size-3.5 text-[#9065b0]" />}
+                      {r.superAdmin && <ShieldCheck className="size-3.5 text-dot-violet" />}
                       <span className="truncate">{r.name}</span>
                       {r.system && <Lock className="size-3 shrink-0 text-ink-3" />}
                       <span className="ml-auto shrink-0 text-xs font-normal tabular-nums text-ink-3">{r.count} 人</span>

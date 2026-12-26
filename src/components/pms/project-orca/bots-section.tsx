@@ -99,7 +99,7 @@ export function ManageProjectBotsDialog({
                       type="button"
                       onClick={() => setPrimaryBotId(b.id)}
                       className={cn(
-                        "inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-[70ms]",
+                        "inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-instant",
                         isPrimary ? "border-brand bg-brand text-white" : "border-line text-ink-3 hover:text-ink",
                       )}
                     >

@@ -231,7 +231,7 @@ export function ChatView({
     <div className="flex h-app">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* 会话头：纯净不透残影白底 + 物理 1px 细底线 */}
-        <div className="sticky top-0 z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line-chrome bg-white px-5 max-md:h-14 max-md:gap-1.5 max-md:px-1.5">
+        <div className="sticky top-0 z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line-chrome bg-canvas px-5 max-md:h-14 max-md:gap-1.5 max-md:px-1.5">
           <button type="button" onClick={back} className="rounded-md p-1.5 text-ink-2 active:bg-hover md:hidden" aria-label="返回">
             <ChevronLeft className="size-6" />
           </button>
@@ -250,7 +250,7 @@ export function ChatView({
                 >
                   <span
                     className={cn(
-                      "size-[6px] rounded-full",
+                      "size-[7px] rounded-full",
                       peerKind === "hermes" ? "bg-[var(--dot-violet)]" : peerKind === "ai" ? "bg-[var(--dot-blue)]" : "bg-[var(--dot-gray)]",
                     )}
                     aria-hidden
@@ -389,15 +389,15 @@ export function ChatView({
 
         {/* 进行中的通话横幅 */}
         {activeCallEntry && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-tag-green-ink/20 bg-tag-green px-4 py-2 text-xs text-tag-green-ink">
             <div className="flex items-center gap-2">
-              <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
+              <span className="size-[7px] animate-pulse rounded-full bg-dot-teal" />
               <span className="font-medium">
                 {activeCallEntry.call.kind === "audio" ? "语音" : "视频"}
                 {conv.type === "GROUP" ? "会议" : "通话"}进行中
               </span>
               {activeCallEntry.peerCount != null && activeCallEntry.peerCount > 0 && (
-                <span className="text-emerald-700">· {activeCallEntry.peerCount} 人在房间</span>
+                <span className="text-tag-green-ink">· {activeCallEntry.peerCount} 人在房间</span>
               )}
             </div>
             <button
@@ -407,7 +407,7 @@ export function ChatView({
                   ? setCallMinimized(false)
                   : void startOrJoinConversationCall(convId, activeCallEntry.call.kind)
               }
-              className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+              className="rounded-md bg-brand px-3 py-1 text-xs font-medium text-brand-on hover:bg-brand-hover"
             >
               {inThisCall ? "回到通话" : "点击加入"}
             </button>
@@ -489,7 +489,7 @@ function ChatHeaderSubtitle({ conv, fallback }: { conv: ConversationDTO; fallbac
       : workingBot.statusText;
   return (
     <div className="flex items-center gap-1.5 truncate text-xs font-medium" data-chat-subtitle-live>
-      <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
+      <span className="size-[7px] shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
       <span className="oa-shimmer-text truncate">{text}</span>
     </div>
   );
@@ -591,7 +591,7 @@ function GroupSettings({
           <span className="text-xs font-medium text-ink-3">成员（{members?.length ?? 0}）</span>
         </div>
         {adding && (
-          <div className="mb-2 rounded-md border border-line bg-white p-2">
+          <div className="mb-2 rounded-md border border-line bg-canvas p-2">
             <MemberMultiSelect members={memberOptions} value={addIds} onChange={setAddIds} exclude={memberIds} addLabel="选择成员" />
             <div className="mt-2 flex justify-end gap-1.5">
               <button onClick={() => { setAdding(false); setAddIds([]); }} className="rounded px-2 py-1 text-xs text-ink-2 hover:bg-hover">

@@ -8,7 +8,7 @@ import { setupWorkspace } from "./actions";
 export function SetupForm() {
   const [state, action, pending] = useActionState(setupWorkspace, undefined);
   return (
-    <form action={action} className="space-y-3 rounded-lg border border-line bg-white p-5 shadow-card">
+    <form action={action} className="space-y-3 rounded-lg border border-line bg-canvas p-5 shadow-card">
       <Field label="管理员姓名" required>
         <Input name="name" autoComplete="name" defaultValue={state?.name} maxLength={40} required autoFocus />
       </Field>

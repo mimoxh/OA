@@ -385,7 +385,7 @@ export function TaskRichEditor({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
       className={cn(
-        "relative min-w-0 rounded-md border border-line-strong bg-white transition-colors focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/15",
+        "relative min-w-0 rounded-md border border-line-strong bg-canvas transition-colors focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/15",
         dragOver && "border-accent bg-accent/5 ring-[3px] ring-accent/20",
         disabled && "opacity-70",
         className,
@@ -443,7 +443,7 @@ export function TaskRichEditor({
             onClick={() => setMode("edit")}
             className={cn(
               "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
-              mode === "edit" ? "bg-white text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
+              mode === "edit" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
             )}
           >
             <Pencil className="size-3" />
@@ -455,7 +455,7 @@ export function TaskRichEditor({
             onClick={() => setMode("preview")}
             className={cn(
               "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
-              mode === "preview" ? "bg-white text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
+              mode === "preview" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
             )}
           >
             <Eye className="size-3" />
@@ -541,7 +541,7 @@ export function TaskRichEditor({
 
       {/* @成员 提及下拉 */}
       {mode === "edit" && mention && matches.length > 0 && (
-        <div className="absolute left-2 top-full z-30 mt-1 w-56 rounded-md border border-line bg-white p-1 shadow-pop" data-testid="mention-list">
+        <div className="absolute left-2 top-full z-30 mt-1 w-56 rounded-md border border-line bg-canvas p-1 shadow-pop" data-testid="mention-list">
           {matches.map((u, i) => (
             <button
               key={u.id}

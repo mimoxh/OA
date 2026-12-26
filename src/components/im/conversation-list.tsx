@@ -140,7 +140,7 @@ export function ConversationList() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="搜索会话"
-          className="h-[34px] w-full rounded-[8px] border border-line-strong bg-white pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-[120ms] focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-9 max-md:border-transparent max-md:bg-sidebar max-md:text-[15px]"
+          className="h-[34px] w-full rounded-[8px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-9 max-md:border-transparent max-md:bg-sidebar max-md:text-[15px]"
         />
       </div>
       {loaded && !list.length && <div className="px-2 py-10 text-center text-[13px] text-ink-3">暂无会话</div>}
@@ -203,7 +203,7 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
           className={cn(
             "oa-row-hover flex items-start gap-2.5 rounded-[9px] border px-2.5 py-2.5 max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
             active
-              ? "border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+              ? "border-line bg-canvas shadow-[var(--keycap-rim),var(--keycap-shadow)]"
               : "border-transparent",
             conv.pinned && !active && "bg-hover/70",
           )}
@@ -241,7 +241,7 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                   data-conv-bot-status="working"
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px] font-medium max-md:text-[13px]"
                 >
-                  <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
+                  <span className="size-[7px] shrink-0 animate-pulse rounded-full bg-[var(--glow-1)]" aria-hidden="true" />
                   <span className="oa-shimmer-text truncate">
                     [{conv.type === "GROUP" ? `${displayName(remarks, workingBot.botUserId, workingBot.botName)} ` : ""}{workingBot.statusText}]
                   </span>
@@ -369,7 +369,7 @@ function DesktopNotifyButton() {
     <button
       type="button"
       onClick={() => void onClick()}
-      className={cn("rounded-md p-1 transition-colors", status === "on" ? "text-accent hover:bg-hover" : "text-ink-3 hover:bg-hover hover:text-ink-2")}
+      className={cn("rounded-md p-1 transition-colors duration-instant", status === "on" ? "text-accent hover:bg-hover" : "text-ink-3 hover:bg-hover hover:text-ink-2")}
       aria-label={title}
       title={title}
     >

@@ -29,7 +29,7 @@ export default async function MePage() {
   return (
     <div className="min-h-app bg-sidebar pb-8">
       <div className="mx-auto max-w-xl px-3 pt-4">
-        <div className="flex items-center gap-3 rounded-xl bg-white p-4">
+        <div className="flex items-center gap-3 rounded-xl bg-canvas p-4">
           <Avatar name={user.name} color={user.avatarColor} size={56} />
           <div className="min-w-0">
             <div className="truncate text-lg font-semibold text-ink">{user.name}</div>
@@ -38,7 +38,7 @@ export default async function MePage() {
           </div>
         </div>
 
-        <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+        <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
           {meLinks({ permissions: user.permissions, bots }).map((l) => (
             <Row key={l.href} href={l.href} icon={ICONS[l.icon]} label={l.label} />
           ))}

@@ -186,7 +186,7 @@ export function OpportunityBoard({
                         data-testid="opp-card"
                         data-id={o.id}
                         className={cn(
-                          "group relative cursor-pointer rounded-md border border-line bg-white p-2.5 shadow-card transition hover:border-line-strong hover:shadow-sm",
+                          "group relative cursor-pointer rounded-md border border-line bg-canvas p-2.5 shadow-card transition hover:border-line-strong hover:shadow-sm",
                           dragId === o.id && "opacity-50",
                           pending && overrides[o.id] && "animate-pulse",
                         )}
@@ -215,7 +215,7 @@ export function OpportunityBoard({
                                   aria-label={`商机「${o.name}」更多操作`}
                                   data-opp-more={o.id}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="bg-white/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                                  className="bg-canvas/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
                                 >
                                   <MoreHorizontal className="size-3.5" />
                                 </IconButton>

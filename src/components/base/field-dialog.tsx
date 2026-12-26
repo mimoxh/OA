@@ -279,7 +279,7 @@ export function FieldEditorDialog({
               disabled={!canRename}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：优先级、预算、截止日期"
-              className="h-9 w-full rounded-md border border-line bg-white px-3 text-sm text-ink outline-none focus:border-accent disabled:opacity-60"
+              className="h-9 w-full rounded-md border border-line bg-canvas px-3 text-sm text-ink outline-none focus:border-accent disabled:opacity-60"
             />
           </div>
 
@@ -293,10 +293,10 @@ export function FieldEditorDialog({
                     type="button"
                     onClick={() => setType(t)}
                     className={cn(
-                      "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors",
+                      "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors duration-instant",
                       type === t
                         ? "border-accent bg-accent-soft/70 font-medium text-accent"
-                        : "border-line bg-white text-ink-2 hover:bg-hover",
+                        : "border-line bg-canvas text-ink-2 hover:bg-hover",
                     )}
                   >
                     <FieldTypeIcon type={t} className="size-3.5 shrink-0" />
@@ -334,7 +334,7 @@ export function FieldEditorDialog({
                           prev.map((o, i) => (i === idx ? { ...o, color: e.target.value as OptionColor } : o)),
                         )
                       }
-                      className="h-7 rounded border border-line bg-white px-1.5 text-xs"
+                      className="h-7 rounded border border-line bg-canvas px-1.5 text-xs"
                     >
                       {OPTION_COLORS.map((c) => (
                         <option key={c} value={c}>
@@ -347,12 +347,12 @@ export function FieldEditorDialog({
                       onChange={(e) =>
                         setOptions((prev) => prev.map((o, i) => (i === idx ? { ...o, name: e.target.value } : o)))
                       }
-                      className="h-7 flex-1 rounded border border-line bg-white px-2 text-xs text-ink outline-none focus:border-accent"
+                      className="h-7 flex-1 rounded border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={() => setOptions((prev) => prev.filter((_, i) => i !== idx))}
-                      className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-rose-600"
+                      className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-danger"
                     >
                       <Trash2 className="size-3.5" />
                     </button>
@@ -363,7 +363,7 @@ export function FieldEditorDialog({
                 <select
                   value={newOptColor}
                   onChange={(e) => setNewOptColor(e.target.value as OptionColor)}
-                  className="h-7 rounded border border-line bg-white px-1.5 text-xs"
+                  className="h-7 rounded border border-line bg-canvas px-1.5 text-xs"
                 >
                   {OPTION_COLORS.map((c) => (
                     <option key={c} value={c}>
@@ -381,7 +381,7 @@ export function FieldEditorDialog({
                     }
                   }}
                   placeholder="输入新选项名，按回车添加"
-                  className="h-7 flex-1 rounded border border-line bg-white px-2 text-xs outline-none focus:border-accent"
+                  className="h-7 flex-1 rounded border border-line bg-canvas px-2 text-xs outline-none focus:border-accent"
                 />
                 <Button size="sm" variant="default" onClick={addOption}>
                   <Plus className="size-3.5" />
@@ -399,7 +399,7 @@ export function FieldEditorDialog({
                 <select
                   value={relTargetDbId}
                   onChange={(e) => setRelTargetDbId(e.target.value)}
-                  className="h-8 w-full rounded border border-line bg-white px-2 text-xs text-ink"
+                  className="h-8 w-full rounded border border-line bg-canvas px-2 text-xs text-ink"
                 >
                   {availableDbs.length === 0 && <option value="">加载中...</option>}
                   {availableDbs.map((d) => (
@@ -415,7 +415,7 @@ export function FieldEditorDialog({
                   value={relPairedName}
                   onChange={(e) => setRelPairedName(e.target.value)}
                   placeholder="留空则默认使用当前表格名称"
-                  className="h-8 w-full rounded border border-line bg-white px-2.5 text-xs text-ink outline-none focus:border-accent"
+                  className="h-8 w-full rounded border border-line bg-canvas px-2.5 text-xs text-ink outline-none focus:border-accent"
                 />
               </div>
             </div>
@@ -425,7 +425,7 @@ export function FieldEditorDialog({
           {type === "lookup" && (
             <div className="space-y-2.5 rounded-lg border border-line bg-sidebar/50 p-3 text-xs">
               {relationProps.length === 0 ? (
-                <div className="text-amber-700">当前表格尚无「关联」字段。请先新建一个关联字段，再配置查找引用。</div>
+                <div className="text-tag-orange-ink">当前表格尚无「关联」字段。请先新建一个关联字段，再配置查找引用。</div>
               ) : (
                 <>
                   <div>
@@ -438,7 +438,7 @@ export function FieldEditorDialog({
                         const tdb = rel?.relation ? relatedDatabases[rel.relation.databaseId] : undefined;
                         setLookupTargetPropId(tdb?.properties.find((p) => !p.deletedAt)?.id ?? "");
                       }}
-                      className="h-8 w-full rounded border border-line bg-white px-2"
+                      className="h-8 w-full rounded border border-line bg-canvas px-2"
                     >
                       {relationProps.map((rp) => (
                         <option key={rp.id} value={rp.id}>
@@ -450,12 +450,12 @@ export function FieldEditorDialog({
                   <div>
                     <label className="mb-1 block font-medium text-ink-2">目标字段</label>
                     {targetPropsForLookup.length === 0 ? (
-                      <div className="text-amber-700">目标表的字段信息暂不可用，保存后由服务端解析。</div>
+                      <div className="text-tag-orange-ink">目标表的字段信息暂不可用，保存后由服务端解析。</div>
                     ) : (
                       <select
                         value={lookupTargetPropId}
                         onChange={(e) => setLookupTargetPropId(e.target.value)}
-                        className="h-8 w-full rounded border border-line bg-white px-2"
+                        className="h-8 w-full rounded border border-line bg-canvas px-2"
                       >
                         {targetPropsForLookup.map((tp) => (
                           <option key={tp.id} value={tp.id}>
@@ -480,7 +480,7 @@ export function FieldEditorDialog({
                   <select
                     value={formulaResultType}
                     onChange={(e) => setFormulaResultType(e.target.value as ComputedResultType)}
-                    className="h-6 rounded border border-line bg-white px-1.5 text-xs"
+                    className="h-6 rounded border border-line bg-canvas px-1.5 text-xs"
                   >
                     {COMPUTED_RESULT_TYPES.map((rt) => (
                       <option key={rt} value={rt}>
@@ -495,9 +495,9 @@ export function FieldEditorDialog({
                 value={formulaText}
                 onChange={(e) => setFormulaText(e.target.value)}
                 placeholder={'例如：prop("单价") * prop("数量") 或 if(prop("完成"), "已完成", "进行中")'}
-                className="w-full rounded border border-line bg-white p-2 font-mono text-xs text-ink outline-none focus:border-accent"
+                className="w-full rounded border border-line bg-canvas p-2 font-mono text-xs text-ink outline-none focus:border-accent"
               />
-              {formulaSyntaxError && <div className="text-xs text-rose-600">{formulaSyntaxError}</div>}
+              {formulaSyntaxError && <div className="text-xs text-danger">{formulaSyntaxError}</div>}
               <div>
                 <div className="mb-1 text-[11px] text-ink-3">点击插入字段引用（存储按 ID 绑定，改名不失效）：</div>
                 <div className="flex flex-wrap gap-1">
@@ -506,7 +506,7 @@ export function FieldEditorDialog({
                       key={f.id}
                       type="button"
                       onClick={() => setFormulaText((prev) => `${prev}${prev ? " " : ""}prop("${f.name}")`)}
-                      className="rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent"
+                      className="rounded border border-line bg-canvas px-1.5 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent"
                     >
                       {f.name}
                     </button>
@@ -515,7 +515,7 @@ export function FieldEditorDialog({
               </div>
               <details className="text-[11px] text-ink-3">
                 <summary className="cursor-pointer hover:text-ink-2">查看内置函数参考</summary>
-                <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto rounded border border-line bg-white p-2">
+                <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto rounded border border-line bg-canvas p-2">
                   {FORMULA_FUNCTIONS_HELP.map((h) => (
                     <div key={h.name} className="flex justify-between gap-2">
                       <code className="text-accent">{h.sig}</code>
@@ -531,7 +531,7 @@ export function FieldEditorDialog({
           {type === "rollup" && (
             <div className="space-y-2.5 rounded-lg border border-line bg-sidebar/50 p-3 text-xs">
               {relationProps.length === 0 ? (
-                <div className="text-amber-700">当前表格尚无「关联」字段。请先新建一个关联字段，再配置汇总。</div>
+                <div className="text-tag-orange-ink">当前表格尚无「关联」字段。请先新建一个关联字段，再配置汇总。</div>
               ) : (
                 <>
                   <div>
@@ -544,7 +544,7 @@ export function FieldEditorDialog({
                         const tdb = rel?.relation ? relatedDatabases[rel.relation.databaseId] : undefined;
                         setRollupTargetPropId(tdb?.properties.find((p) => !p.deletedAt)?.id ?? "");
                       }}
-                      className="h-8 w-full rounded border border-line bg-white px-2"
+                      className="h-8 w-full rounded border border-line bg-canvas px-2"
                     >
                       {relationProps.map((rp) => (
                         <option key={rp.id} value={rp.id}>
@@ -558,7 +558,7 @@ export function FieldEditorDialog({
                     <select
                       value={rollupTargetPropId}
                       onChange={(e) => setRollupTargetPropId(e.target.value)}
-                      className="h-8 w-full rounded border border-line bg-white px-2"
+                      className="h-8 w-full rounded border border-line bg-canvas px-2"
                     >
                       {targetPropsForRollup.map((tp) => (
                         <option key={tp.id} value={tp.id}>
@@ -573,7 +573,7 @@ export function FieldEditorDialog({
                       <select
                         value={rollupFn}
                         onChange={(e) => setRollupFn(e.target.value as RollupFunction)}
-                        className="h-8 w-full rounded border border-line bg-white px-2"
+                        className="h-8 w-full rounded border border-line bg-canvas px-2"
                       >
                         {ROLLUP_FUNCTIONS.map((fn) => (
                           <option key={fn} value={fn}>
@@ -587,7 +587,7 @@ export function FieldEditorDialog({
                       <select
                         value={rollupResultType}
                         onChange={(e) => setRollupResultType(e.target.value as ComputedResultType)}
-                        className="h-8 w-full rounded border border-line bg-white px-2"
+                        className="h-8 w-full rounded border border-line bg-canvas px-2"
                       >
                         {COMPUTED_RESULT_TYPES.map((rt) => (
                           <option key={rt} value={rt}>
@@ -602,7 +602,7 @@ export function FieldEditorDialog({
             </div>
           )}
 
-          {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>}
+          {error && <div className="rounded-md bg-tag-red px-3 py-2 text-xs text-tag-red-ink">{error}</div>}
         </div>
       </DialogContent>
     </Dialog>

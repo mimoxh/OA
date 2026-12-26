@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { MapPin, Plus } from "lucide-react";
+import { Factory, MapPin, Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
@@ -57,12 +57,12 @@ export default async function WarehousesPage() {
                 <Link
                   key={w.id}
                   href={`/wms/warehouses/${w.id}`}
-                  className="group flex flex-col rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar"
+                  className="group flex flex-col rounded-lg border border-line bg-canvas p-4 transition-colors duration-instant hover:bg-sidebar"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-xl">🏭</span>
+                        <Factory className="size-[18px] shrink-0 text-ink-3" aria-hidden />
                         <span className="truncate text-[15px] font-semibold text-ink">{w.name}</span>
                         <span className="rounded bg-hover px-1.5 font-mono text-[11px] text-ink-2">{w.code}</span>
                       </div>

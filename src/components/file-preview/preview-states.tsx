@@ -10,9 +10,9 @@ export function PreviewLoading({ loaded = 0, total = 0, label, dark }: { loaded?
   const pct = total ? Math.min(100, Math.floor((loaded / total) * 100)) : 0;
   return (
     <div className={cn("absolute inset-0 flex flex-col items-center justify-center gap-3 px-10", dark ? "text-white/85" : "text-ink-2")} data-preview-loading>
-      <div className={cn("h-1.5 w-full max-w-[260px] overflow-hidden rounded-full", dark ? "bg-white/15" : "bg-black/10")}>
+      <div className={cn("h-1.5 w-full max-w-[260px] overflow-hidden rounded-full", dark ? "bg-dock-fg/15" : "bg-black/10")}>
         <div
-          className={cn("h-full rounded-full bg-accent transition-[width] duration-150", !total && "animate-pulse")}
+          className={cn("h-full rounded-full bg-accent transition-[width] duration-fast", !total && "animate-pulse")}
           style={{ width: total ? `${pct}%` : "30%" }}
         />
       </div>
@@ -73,7 +73,7 @@ export function PreviewNotice({ children, tone = "info" }: { children: ReactNode
     <div
       className={cn(
         "flex shrink-0 items-start gap-1.5 border-b px-3 py-1.5 text-xs leading-relaxed",
-        tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-line bg-sidebar text-ink-2",
+        tone === "warn" ? "border-tag-orange-ink/20 bg-tag-orange text-tag-orange-ink" : "border-line bg-sidebar text-ink-2",
       )}
       data-preview-notice
     >
@@ -98,12 +98,12 @@ export function ZoomControls({
   dark: boolean;
   className?: string;
 }) {
-  const btn = cn("flex size-8 items-center justify-center rounded-full text-base leading-none disabled:opacity-40", dark ? "hover:bg-white/15 active:bg-white/25" : "hover:bg-hover active:bg-active");
+  const btn = cn("flex size-8 items-center justify-center rounded-full text-base leading-none disabled:opacity-40", dark ? "hover:bg-dock-fg/15 active:bg-dock-fg/25" : "hover:bg-hover active:bg-active");
   return (
     <div
       className={cn(
         "flex items-center gap-0.5 rounded-full px-1 py-0.5 text-xs tabular-nums shadow-pop",
-        dark ? "bg-black/70 text-white" : "bg-white/95 text-ink",
+        dark ? "bg-black/70 text-white" : "bg-canvas/95 text-ink",
         className,
       )}
       data-zoom-controls

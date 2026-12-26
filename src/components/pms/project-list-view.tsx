@@ -279,7 +279,7 @@ export function ProjectListView({
                 data-project-card={p.id}
                 onContextMenu={onContextMenuFor(p)}
                 onClick={() => router.push(`/pms/projects/${p.id}`)}
-                className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-white transition-shadow hover:shadow-card"
+                className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-canvas transition-shadow hover:shadow-card"
               >
                 <div className="h-1" style={{ backgroundColor: p.color }} />
                 <div className="flex flex-1 flex-col gap-3 p-4">

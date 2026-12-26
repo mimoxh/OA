@@ -324,7 +324,7 @@
 }
 .doc-prose .doc-comment {
   border-radius: 2px;
-  transition: background-color 150ms var(--ease-standard);
+  transition: background-color var(--duration-instant) var(--ease-standard);
   background: rgba(251, 191, 36, 0.24);
   cursor: pointer;
 }
@@ -353,7 +353,7 @@
   line-height: normal;
   padding: 1px 6px;
   border-radius: 4px 4px 4px 0;
-  color: #fff;
+  color: var(--brand-on);
   white-space: nowrap;
   user-select: none;
 }

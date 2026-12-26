@@ -728,7 +728,7 @@ export function BaseWorkspace({
           {tabPill && (
             <span
               aria-hidden
-              className="oa-spring-indicator pointer-events-none absolute left-0 top-0 rounded-[7px] border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width,height] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
+              className="oa-spring-indicator pointer-events-none absolute left-0 top-0 rounded-[7px] border border-line bg-canvas shadow-[var(--keycap-rim),var(--keycap-shadow)] transition-[transform,width,height] duration-medium ease-expressive motion-reduce:transition-none"
               style={{
                 width: tabPill.width,
                 height: tabPill.height,
@@ -778,7 +778,7 @@ export function BaseWorkspace({
                     onClick={() => handleSelectView(v.id)}
                     onDoubleClick={() => actions.rename && handleRenameView(v)}
                     className={cn(
-                      "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium transition-colors duration-[70ms]",
+                      "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium transition-colors duration-instant",
                       active ? "text-ink" : "text-ink-3 hover:text-ink",
                     )}
                   >
@@ -808,7 +808,7 @@ export function BaseWorkspace({
               <MenuTrigger asChild>
                 <button
                   type="button"
-                  className="relative z-10 inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12.5px] font-medium text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                  className="relative z-10 inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12.5px] font-medium text-ink-3 transition-colors duration-instant hover:text-ink"
                   title="新建视图"
                 >
                   <Plus className="size-3.5" />
@@ -836,7 +836,7 @@ export function BaseWorkspace({
                 disabled={!canTweakView}
                 value={activeView.groupPropertyId ?? groupableProps[0].id}
                 onChange={(e) => updateActiveView((v) => ({ ...v, groupPropertyId: e.target.value }))}
-                className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                className="h-7 rounded border border-line bg-canvas px-1.5 text-xs text-ink"
               >
                 {groupableProps.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -855,7 +855,7 @@ export function BaseWorkspace({
                 disabled={!canTweakView}
                 value={activeView.datePropertyId ?? calendarProps[0].id}
                 onChange={(e) => updateActiveView((v) => ({ ...v, datePropertyId: e.target.value }))}
-                className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                className="h-7 rounded border border-line bg-canvas px-1.5 text-xs text-ink"
               >
                 {calendarProps.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -875,7 +875,7 @@ export function BaseWorkspace({
                   disabled={!canTweakView}
                   value={activeView.datePropertyId ?? calendarProps[0].id}
                   onChange={(e) => updateActiveView((v) => ({ ...v, datePropertyId: e.target.value }))}
-                  className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                  className="h-7 rounded border border-line bg-canvas px-1.5 text-xs text-ink"
                 >
                   {calendarProps.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -892,7 +892,7 @@ export function BaseWorkspace({
                   onChange={(e) =>
                     updateActiveView((v) => ({ ...v, endDatePropertyId: e.target.value || undefined }))
                   }
-                  className="h-7 rounded border border-line bg-white px-1.5 text-xs text-ink"
+                  className="h-7 rounded border border-line bg-canvas px-1.5 text-xs text-ink"
                 >
                   <option value="">无</option>
                   {calendarProps.map((p) => (
@@ -912,7 +912,7 @@ export function BaseWorkspace({
               value={data.search}
               onChange={(e) => data.setSearch(e.target.value)}
               placeholder="搜索记录..."
-              className="h-[30px] w-36 rounded-[7px] border border-line-strong bg-white pl-8 pr-2.5 text-[12.5px] text-ink placeholder:text-ink-4 outline-none transition-[width,border-color,box-shadow] duration-[175ms] focus:w-48 focus:border-ink focus:ring-[3px] focus:ring-ink/8"
+              className="h-[30px] w-36 rounded-[7px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[12.5px] text-ink placeholder:text-ink-4 outline-none transition-[width,border-color,box-shadow] duration-fast focus:w-48 focus:border-ink focus:ring-[3px] focus:ring-ink/8"
             />
           </div>
 
@@ -1079,18 +1079,18 @@ export function BaseWorkspace({
             className="oa-dock pointer-events-auto flex max-w-full items-center gap-2 overflow-x-auto rounded-[12px] px-3 py-2 text-[13px] [scrollbar-width:none] sm:gap-2.5 sm:px-3.5"
           >
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-white">
-              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-white/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
+              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-dock-fg/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
                 {selectedIds.size}
               </span>
               <span className="whitespace-nowrap">项已选</span>
             </span>
-            <span className="h-4 w-px shrink-0 bg-white/15" aria-hidden />
+            <span className="h-4 w-px shrink-0 bg-dock-fg/15" aria-hidden />
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               {client.duplicateRows && (
                 <button
                   type="button"
                   onClick={() => void handleDuplicateRows([...selectedIds])}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-white/10 px-2 text-[12px] font-medium text-white transition-colors duration-[70ms] hover:bg-white/18 active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-dock-fg/10 px-2 text-[12px] font-medium text-white transition-colors duration-instant hover:bg-dock-fg/18 active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
                 >
                   <Copy className="size-3.5 shrink-0" />
                   复制所选
@@ -1099,7 +1099,7 @@ export function BaseWorkspace({
               <button
                 type="button"
                 onClick={() => void handleDeleteRows([...selectedIds])}
-                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[#dc5a5a]/22 px-2 text-[12px] font-medium text-[#fca5a5] transition-colors duration-[70ms] hover:bg-[#dc5a5a]/35 hover:text-white active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-dot-red/22 px-2 text-[12px] font-medium text-dock-danger transition-colors duration-instant hover:bg-dot-red/35 hover:text-white active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
               >
                 <Trash2 className="size-3.5 shrink-0" />
                 删除所选
@@ -1107,7 +1107,7 @@ export function BaseWorkspace({
               <button
                 type="button"
                 onClick={() => setSelectedIds(new Set())}
-                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-white/70 transition-colors duration-[70ms] hover:bg-white/10 hover:text-white sm:text-[12.5px]"
+                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-white/70 transition-colors duration-instant hover:bg-dock-fg/10 hover:text-white sm:text-[12.5px]"
               >
                 取消选择
               </button>
@@ -1354,7 +1354,7 @@ function ToolbarPopover({
         type="button"
         onClick={onToggle}
         className={cn(
-          "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium transition-[background-color,color,border-color] duration-[70ms]",
+          "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium transition-[background-color,color,border-color] duration-instant",
           active
             ? "oa-btn-obsidian"
             : "oa-btn-keycap text-ink-2 hover:text-ink",
@@ -1371,7 +1371,7 @@ function ToolbarPopover({
             data-state={presence.state}
             onAnimationEnd={presence.onAnimationEnd}
             className={cn(
-              "oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-white shadow-pop",
+              "oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-canvas shadow-pop",
               !open && "pointer-events-none",
             )}
           >

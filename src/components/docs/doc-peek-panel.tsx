@@ -90,16 +90,16 @@ export function useDocSummary(docId: string | null | undefined): DocSummaryState
 // ───────────── 类型 / 格式图标 ─────────────
 
 const FILE_TONE: Partial<Record<PreviewKind, string>> = {
-  pdf: "text-[#e5484d]",
-  docx: "text-[#3b82f6]",
-  sheet: "text-[#16a34a]",
-  pptx: "text-[#f97316]",
-  markdown: "text-[#6366f1]",
-  image: "text-[#0ea5e9]",
-  svg: "text-[#0ea5e9]",
-  video: "text-[#8b5cf6]",
-  audio: "text-[#8b5cf6]",
-  zip: "text-[#a16207]",
+  pdf: "text-dot-red",
+  docx: "text-dot-blue",
+  sheet: "text-dot-teal",
+  pptx: "text-dot-amber",
+  markdown: "text-dot-violet",
+  image: "text-dot-blue",
+  svg: "text-dot-blue",
+  video: "text-dot-violet",
+  audio: "text-dot-violet",
+  zip: "text-dot-brown",
 };
 
 /** 文件格式名（PDF / Word / Excel / PPT / Markdown / 图片…），用于提示文字 */
@@ -124,15 +124,15 @@ export function DocKindIcon({ doc, className }: { doc: Pick<DocPeekSummary, "kin
       />
     );
   }
-  if (doc.kind === "database") return <Table2 className={cn(size, "text-[#7c3aed]")} data-doc-icon="database" />;
-  if (doc.kind === "whiteboard") return <PenTool className={cn(size, "text-[#db2777]")} data-doc-icon="whiteboard" />;
+  if (doc.kind === "database") return <Table2 className={cn(size, "text-dot-violet")} data-doc-icon="database" />;
+  if (doc.kind === "whiteboard") return <PenTool className={cn(size, "text-dot-pink")} data-doc-icon="whiteboard" />;
   if (doc.icon)
     return (
       <span className={cn("inline-flex shrink-0 items-center justify-center text-[0.95em] leading-none", className)} data-doc-icon="emoji">
         {doc.icon}
       </span>
     );
-  if (doc.kind === "row") return <Rows3 className={cn(size, "text-[#7c3aed]")} data-doc-icon="row" />;
+  if (doc.kind === "row") return <Rows3 className={cn(size, "text-dot-violet")} data-doc-icon="row" />;
   return <FileText className={cn(size, "text-accent")} data-doc-icon="page" />;
 }
 
@@ -187,13 +187,13 @@ function PeekContent({ docId }: { docId: string }) {
 
   return (
     <D.Portal>
-      <D.Overlay className="fixed inset-0 z-[55] bg-black/20 animate-fade-in" />
+      <D.Overlay className="oa-overlay fixed inset-0 z-[55] bg-black/20" />
       <D.Content
         aria-describedby={undefined}
         data-doc-peek={docId}
         data-doc-peek-status={state.status}
         onOpenAutoFocus={(e) => e.preventDefault()}
-        className="fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line bg-white shadow-pop transition-transform duration-200 ease-out starting:translate-x-full focus:outline-none max-md:w-screen max-md:border-l-0"
+        className="oa-drawer-right fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line bg-canvas shadow-pop focus:outline-none max-md:w-screen max-md:border-l-0"
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line pl-4 pr-2 max-md:mt-[var(--sat)]">
           {doc ? (
@@ -263,7 +263,7 @@ function PeekContent({ docId }: { docId: string }) {
           {doc && (doc.kind === "database" || doc.kind === "whiteboard") && (
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
               <div className="w-full max-w-sm rounded-xl border border-line bg-sidebar p-6 text-center" data-doc-peek-card={doc.kind}>
-                <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-white shadow-card">
+                <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-canvas shadow-card">
                   <DocKindIcon doc={doc} className="size-6" />
                 </div>
                 <div className="mt-3 break-words text-[15px] font-medium text-ink">{doc.title}</div>
@@ -306,7 +306,7 @@ function FilePeek({ file, mobile }: { file: DocPeekFileMeta; mobile: boolean }) 
   const dark = isDarkPreview(kind);
   const Body = decision.mode === "preview" ? BODIES[kind] : undefined;
   return (
-    <div className={cn("relative min-h-0 flex-1 overflow-hidden", dark ? "bg-[#2b2b2e]" : "bg-[#f3f3f1]")} data-file-preview={kind}>
+    <div className={cn("relative min-h-0 flex-1 overflow-hidden", dark ? "bg-dock-raised" : "bg-sunken")} data-file-preview={kind}>
       {Body ? (
         <Suspense fallback={<PreviewLoading dark={dark} label="正在加载预览组件…" />}>
           <Body key={file.previewUrl} src={file.previewUrl} fileName={file.fileName} size={file.size || undefined} info={decision.info} downloadHref={file.downloadUrl} fullscreen={mobile} dark={dark} />

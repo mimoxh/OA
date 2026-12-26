@@ -33,7 +33,7 @@ export function WebFavicon({
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => setFailedSrc(faviconUrl ?? null)}
-        className={cn("shrink-0 rounded object-contain bg-white", className)}
+        className={cn("shrink-0 rounded object-contain bg-canvas", className)}
         style={{ width: size, height: size }}
       />
     );

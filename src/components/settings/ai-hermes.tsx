@@ -546,7 +546,7 @@ function ProfileRow({ connection, profile, canUseAi }: { connection: AiProviderV
           </ConfirmButton>
         )}
         {result && (
-          <span className={cn("text-xs", result.ok ? "text-emerald-700" : "text-danger")} data-hermes-profile-test={result.ok ? "ok" : result.needsKey ? "key" : "fail"}>
+          <span className={cn("text-xs", result.ok ? "text-tag-green-ink" : "text-danger")} data-hermes-profile-test={result.ok ? "ok" : result.needsKey ? "key" : "fail"}>
             {result.ok ? "✓ " : "✗ "}
             {result.message}
             {result.latencyMs ? ` · ${result.latencyMs}ms` : ""}

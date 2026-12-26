@@ -58,7 +58,7 @@ export function MovementTable({ rows, hideProduct, hideWarehouse }: { rows: Move
               </>
             }
             aside={
-              <span className={m.quantity > 0 ? "text-[#448361]" : "text-danger"}>
+              <span className={m.quantity > 0 ? "text-tag-green-ink" : "text-danger"}>
                 {m.quantity > 0 ? "+" : ""}
                 {formatNumber(m.quantity)}
               </span>
@@ -93,14 +93,14 @@ export function MovementTable({ rows, hideProduct, hideWarehouse }: { rows: Move
                   <Link href={`/wms/movements?product=${m.product.id}`} className="hover:underline">
                     {m.product.name}
                   </Link>
-                  <div className="text-xs text-ink-3">{m.product.sku}</div>
+                  <div className="text-xs text-ink-3 font-mono">{m.product.sku}</div>
                 </TD>
               )}
               {!hideWarehouse && <TD className="whitespace-nowrap">{m.warehouse.name}</TD>}
               <TD>
                 <StatusBadge map={MOVEMENT_TYPE} value={m.type} />
               </TD>
-              <TD className={cn("text-right font-medium tabular-nums", m.quantity > 0 ? "text-[#448361]" : "text-danger")}>
+              <TD className={cn("text-right font-medium tabular-nums", m.quantity > 0 ? "text-tag-green-ink" : "text-danger")}>
                 {m.quantity > 0 ? "+" : ""}
                 {formatNumber(m.quantity)}
               </TD>

@@ -13,7 +13,7 @@ export function LoginForm({ next, demo }: { next: string; demo: boolean }) {
     if (isMobileApp()) void setMobileSessionUser(null);
   }, []);
   return (
-    <form action={action} className="space-y-3 rounded-lg border border-line bg-white p-5 shadow-card">
+    <form action={action} className="space-y-3 rounded-lg border border-line bg-canvas p-5 shadow-card">
       <input type="hidden" name="next" value={next} />
       <Field label="邮箱">
         <Input name="email" type="email" autoComplete="email" defaultValue={state?.email ?? (demo ? "admin@demo.com" : "")} required />

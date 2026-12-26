@@ -209,7 +209,7 @@ function EventDetail({ event, meId, onClose }: { event: CalEvent; meId: string; 
         {event.description && <div className="whitespace-pre-wrap rounded-md bg-sidebar px-3 py-2 text-[13px] text-ink-2">{event.description}</div>}
         {mine && (
           <div className="text-xs text-ink-3">
-            你的回复：<span className={cn(mine.status === "accepted" && "text-[#448361]", mine.status === "declined" && "text-danger")}>{EVENT_STATUS[mine.status]?.label}</span>
+            你的回复：<span className={cn(mine.status === "accepted" && "text-tag-green-ink", mine.status === "declined" && "text-danger")}>{EVENT_STATUS[mine.status]?.label}</span>
           </div>
         )}
       </div>

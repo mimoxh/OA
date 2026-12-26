@@ -170,7 +170,7 @@ export function ShareToChatButton({
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder="搜索会话、群聊或同事…"
-                className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+                className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
               />
             </div>
 
@@ -193,7 +193,7 @@ export function ShareToChatButton({
                             type="button"
                             onClick={() => setSelected({ kind: "conv", id: c.id, label: convTitle(c) })}
                             className={cn(
-                              "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
+                              "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-instant",
                               active ? "bg-accent-soft" : "hover:bg-hover",
                             )}
                           >
@@ -228,7 +228,7 @@ export function ShareToChatButton({
                             type="button"
                             onClick={() => setSelected({ kind: "user", id: u.id, label: displayName(remarks, u.id, u.name) })}
                             className={cn(
-                              "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
+                              "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-instant",
                               active ? "bg-accent-soft" : "hover:bg-hover",
                             )}
                           >

@@ -9,7 +9,7 @@ import { formatDate, formatNumber } from "@/lib/format";
 import { isOverdue, TASK_STATUS_ORDER } from "@/lib/pms/utils";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
 
-const STATUS_COLOR: Record<string, string> = { TODO: "#a5a29c", IN_PROGRESS: "#337ea9", REVIEW: "#9065b0", DONE: "#448361" };
+const STATUS_COLOR: Record<string, string> = { TODO: "var(--dot-gray)", IN_PROGRESS: "var(--dot-blue)", REVIEW: "var(--dot-violet)", DONE: "var(--dot-teal)" };
 
 type OTask = {
   id: string;
@@ -101,7 +101,7 @@ export function ProjectOverview({
               }
             >
               <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-hover">
-                <div className="h-full rounded-full bg-[#448361]" style={{ width: `${r.total ? (r.done / r.total) * 100 : 0}%` }} />
+                <div className="h-full rounded-full bg-dot-teal" style={{ width: `${r.total ? (r.done / r.total) * 100 : 0}%` }} />
               </div>
             </MobileCard>
           ))}
@@ -130,7 +130,7 @@ export function ProjectOverview({
                 <TD className="text-right tabular-nums">{formatNumber(r.hours, 1)} h</TD>
                 <TD>
                   <div className="h-1.5 overflow-hidden rounded-full bg-hover">
-                    <div className="h-full rounded-full bg-[#448361]" style={{ width: `${r.total ? (r.done / r.total) * 100 : 0}%` }} />
+                    <div className="h-full rounded-full bg-dot-teal" style={{ width: `${r.total ? (r.done / r.total) * 100 : 0}%` }} />
                   </div>
                 </TD>
               </TR>

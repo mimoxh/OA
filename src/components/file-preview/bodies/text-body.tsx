@@ -90,8 +90,8 @@ export default function TextBody({ src, fileName, size, info, downloadHref, full
   const gutter = !wrap && lines > 1 && lines <= MAX_GUTTER_LINES;
 
   return (
-    <div className="absolute inset-0 flex flex-col bg-white">
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-white px-2 py-1.5" data-text-toolbar>
+    <div className="absolute inset-0 flex flex-col bg-canvas">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-canvas px-2 py-1.5" data-text-toolbar>
         {isMd && (
           <>
             <Toggle on={mode === "rendered"} onClick={() => setMode("rendered")}>预览</Toggle>

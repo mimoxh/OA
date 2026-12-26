@@ -165,13 +165,13 @@ export function BoardView({
   const BOARD_DOT: Record<string, string> = {
     default: "bg-[var(--dot-gray)]",
     gray: "bg-[var(--dot-gray)]",
-    brown: "bg-[#8c7361]",
+    brown: "bg-dot-brown",
     orange: "bg-[var(--dot-amber)]",
     yellow: "bg-[var(--dot-amber)]",
     green: "bg-[var(--dot-teal)]",
     blue: "bg-[var(--dot-blue)]",
     purple: "bg-[var(--dot-violet)]",
-    pink: "bg-[#c0608a]",
+    pink: "bg-dot-pink",
     red: "bg-[var(--dot-red)]",
   };
 
@@ -193,7 +193,7 @@ export function BoardView({
             onDragLeave={() => isOver && setOverKey("__none")}
             onDrop={(e) => handleDrop(e, g.key)}
             className={cn(
-              "flex w-[288px] shrink-0 flex-col rounded-[10px] p-1.5 transition-colors duration-[120ms]",
+              "flex w-[288px] shrink-0 flex-col rounded-[10px] p-1.5 transition-colors duration-fast",
               isOver ? "bg-accent-soft/70 ring-1 ring-ink/20" : "bg-panel-soft/75",
             )}
           >
@@ -235,7 +235,7 @@ export function BoardView({
                       setOverKey("__none");
                     }}
                     onClick={() => onOpenRow(row.id)}
-                    className="oa-spotlight cursor-pointer rounded-[9px] border border-line bg-white p-3"
+                    className="oa-spotlight cursor-pointer rounded-[9px] border border-line bg-canvas p-3"
                   >
                     <div className="flex items-center gap-1.5 text-[14px] font-medium leading-snug text-ink">
                       {row.icon && <span>{row.icon}</span>}

@@ -85,7 +85,7 @@ function Step({ n, title, status, children, action }: { n: number; title: string
 
 function Btn({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="rounded-md border border-line-strong bg-white px-3 py-1.5 text-[13px] text-ink active:bg-hover">
+    <button type="button" onClick={onClick} className="rounded-md border border-line-strong bg-canvas px-3 py-1.5 text-[13px] text-ink active:bg-hover">
       {children}
     </button>
   );
@@ -106,14 +106,14 @@ export function KeepAliveGuide() {
 
   return (
     <>
-      <div className="mt-3 rounded-xl bg-white px-4 py-3 text-xs leading-5 text-ink-2">
+      <div className="mt-3 rounded-xl bg-canvas px-4 py-3 text-xs leading-5 text-ink-2">
         为了在锁屏、App 退到后台和手机重启后仍能收到消息，OA 会保持一条到公司服务器的连接。国产手机默认会清理后台应用，请完成下面几步。
         <div className="mt-1 text-ink-3">
           当前机型：{state ? `${state.manufacturer} ${state.model} · Android ${state.release}` : "读取中…"}（按 {VENDOR_NAMES[vendor]} 显示）
         </div>
       </div>
 
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Step
           n={1}
           title="允许通知"

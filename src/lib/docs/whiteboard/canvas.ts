@@ -9,6 +9,7 @@ import {
   type WhiteboardTextElement,
   type WhiteboardVerticalAlign,
 } from "./content";
+import { PAPER_WHITE } from "@/lib/paper";
 import { arrowPoints, elementBounds, palette, sceneBounds, type WhiteboardView } from "./geometry";
 
 const BOX_TEXT_INSET_X = 12;
@@ -302,7 +303,7 @@ function drawElement(
     const doc = references.get(item.documentId);
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, 9);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = PAPER_WHITE;
     ctx.strokeStyle = "#cbd5e1";
     ctx.fill();
     ctx.stroke();
@@ -385,7 +386,7 @@ type PaintOptions = {
 
 export function paintWhiteboard(ctx: CanvasRenderingContext2D, elements: WhiteboardElement[], options: PaintOptions) {
   const { width, height, view, references, images, grid, selectedId, editingId, showResizeHandle, handleSize = 4 } = options;
-  ctx.fillStyle = grid ? "#f8fafc" : "#ffffff";
+  ctx.fillStyle = grid ? "#f8fafc" : PAPER_WHITE;
   ctx.fillRect(0, 0, width, height);
   if (grid) {
     const spacing = Math.max(16, Math.min(58, 24 * view.scale));
@@ -419,7 +420,7 @@ export function paintWhiteboard(ctx: CanvasRenderingContext2D, elements: Whitebo
     ctx.strokeRect(x - inset, y - inset, w + 2 * inset, h + 2 * inset);
     if (showResizeHandle && selected.type !== "arrow") {
       ctx.setLineDash([]);
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = PAPER_WHITE;
       const half = handleSize / view.scale;
       ctx.fillRect(x + w - half, y + h - half, half * 2, half * 2);
       ctx.strokeRect(x + w - half, y + h - half, half * 2, half * 2);

@@ -47,7 +47,7 @@ function TrustRow({ a }: { a: TrustActionView }) {
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
         {a.locked ? (
-          <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-2.5 py-1 text-xs font-medium text-[#b83b3b]" data-trust-locked>
+          <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-2.5 py-1 text-xs font-medium text-tag-red-ink" data-trust-locked>
             <Lock className="size-3.5" />
             永久强确认门禁
           </span>

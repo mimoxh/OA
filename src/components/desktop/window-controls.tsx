@@ -13,7 +13,7 @@ function ControlButton({ label, danger, onClick, children }: { label: string; da
       onClick={onClick}
       className={cn(
         "inline-flex h-10 w-[46px] items-center justify-center text-ink-2 transition-colors",
-        danger ? "hover:bg-[#c42b1c] hover:text-white active:bg-[#b3271a]" : "hover:bg-black/[0.06] hover:text-ink active:bg-black/10",
+        danger ? "hover:bg-window-close hover:text-white active:bg-window-close-pressed" : "hover:bg-black/[0.06] hover:text-ink active:bg-black/10",
       )}
     >
       {children}

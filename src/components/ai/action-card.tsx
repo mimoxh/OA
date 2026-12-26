@@ -113,7 +113,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
     <div
       onPointerMove={updateSpotlightCoords}
       className={cn(
-        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-white shadow-card",
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card",
         fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full",
       )}
       data-ai-action={action.name}
@@ -265,7 +265,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
                   BTN,
                   "flex-1",
                   strong
-                    ? "bg-[#b83b3b] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-[175ms] hover:brightness-110 active:scale-[0.96]"
+                    ? "bg-tag-red-ink text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
                     : "oa-btn-obsidian",
                 )}
                 data-ai-confirm

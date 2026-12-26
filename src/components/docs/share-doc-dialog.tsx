@@ -149,7 +149,7 @@ function ShareDocDialogBody({ target, onClose }: { target: ShareDocTarget; onClo
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="搜索会话、群聊或同事…"
-            className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
           />
         </div>
 
@@ -171,7 +171,7 @@ function ShareDocDialogBody({ target, onClose }: { target: ShareDocTarget; onClo
                         type="button"
                         onClick={() => setSelected({ kind: "conv", id: c.id, label: c.name })}
                         className={cn(
-                          "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
+                          "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-instant",
                           active ? "bg-accent-soft" : "hover:bg-hover",
                         )}
                       >
@@ -206,7 +206,7 @@ function ShareDocDialogBody({ target, onClose }: { target: ShareDocTarget; onClo
                         type="button"
                         onClick={() => setSelected({ kind: "user", id: u.id, label: u.name })}
                         className={cn(
-                          "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
+                          "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors duration-instant",
                           active ? "bg-accent-soft" : "hover:bg-hover",
                         )}
                       >

@@ -10,7 +10,7 @@ const variants: Record<Variant, string> = {
   primary: "oa-btn-obsidian",
   default: "oa-btn-keycap",
   ghost: "oa-btn-ghost",
-  subtle: "bg-sunken text-ink hover:bg-active active:scale-[0.97] transition-[background-color,transform] duration-[70ms]",
+  subtle: "bg-sunken text-ink hover:bg-active active:scale-[0.97] transition-[background-color,transform] duration-instant",
   danger: "oa-btn-keycap !text-danger hover:!border-danger/40 hover:!bg-tag-red/70",
 };
 

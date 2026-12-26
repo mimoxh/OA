@@ -82,7 +82,7 @@ function ToolButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 [&>svg]:size-4",
+        "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-2 transition-colors duration-instant hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 [&>svg]:size-4",
         active && "bg-accent-soft text-accent hover:bg-accent-soft",
       )}
       {...dataAttr}
@@ -315,8 +315,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
   // 隐藏态使用零溢出定位保持 6 个保活 iframe 的视口尺寸与滚动/表单状态不被浏览器重置
   const rootClassName = isVisible
     ? mobile
-      ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden bg-white pt-[var(--sat)] pb-[var(--sab)]"
-      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white", desktopApp ? "h-app" : "h-full")
+      ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden bg-canvas pt-[var(--sat)] pb-[var(--sab)]"
+      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-canvas", desktopApp ? "h-app" : "h-full")
     : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w,72px))] max-md:w-full flex-col overflow-hidden opacity-0";
 
   return (
@@ -392,7 +392,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                     }
                   }}
                   placeholder="输入网址或内网地址，例如 192.168.124.220:3000"
-                  className="h-7 w-full min-w-0 rounded-md border border-accent bg-white px-2.5 font-mono text-xs text-ink outline-none"
+                  className="h-7 w-full min-w-0 rounded-md border border-accent bg-canvas px-2.5 font-mono text-xs text-ink outline-none"
                   data-browser-address-input
                 />
               </form>
@@ -401,15 +401,15 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                 type="button"
                 onClick={startEditAddress}
                 title={`点击编辑地址：${activeTab.url}`}
-                className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-left text-xs transition-colors hover:border-line-strong"
+                className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 text-left text-xs transition-colors hover:border-line-strong"
                 data-browser-address-bar
               >
                 {activeTab.loading ? (
                   <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" />
                 ) : isBlocked ? (
-                  <ShieldAlert className="size-3.5 shrink-0 text-amber-600" />
+                  <ShieldAlert className="size-3.5 shrink-0 text-dot-amber" />
                 ) : isHttps ? (
-                  <Lock className="size-3 shrink-0 text-emerald-600" />
+                  <Lock className="size-3 shrink-0 text-tag-green-ink" />
                 ) : (
                   <Globe className="size-3.5 shrink-0 text-ink-3" />
                 )}
@@ -496,7 +496,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
       )}
 
       {/* 主画布区：桌面原生多 WebView 容器 或 Web 保活 iframe / 防嵌阅读卡 */}
-      <div ref={viewportRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white" data-browser-viewport>
+      <div ref={viewportRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas" data-browser-viewport>
         {nativeWebview ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-sidebar/40 px-4 text-center text-xs text-ink-3">
             {overlayPaused ? (
@@ -536,7 +536,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
                     referrerPolicy="no-referrer-when-downgrade"
                     onLoad={() => browser.setTabLoading(tab.id, false)}
-                    className="h-full w-full flex-1 border-0 bg-white"
+                    className="h-full w-full flex-1 border-0 bg-canvas"
                     data-browser-iframe={tab.id}
                   />
                 ) : (

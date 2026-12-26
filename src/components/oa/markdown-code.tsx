@@ -38,7 +38,7 @@ export function MarkdownCodeBlock({ code, lang, className }: { code: string; lan
         <button
           type="button"
           onClick={() => void copy()}
-          className={cn("flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 transition-colors duration-[70ms] hover:bg-hover hover:text-ink", copied && "text-[var(--dot-teal)]")}
+          className={cn("flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 transition-colors duration-instant hover:bg-hover hover:text-ink", copied && "text-[var(--dot-teal)]")}
           aria-label={copied ? "已复制代码" : "复制代码"}
           data-md-code-copy
         >

@@ -46,11 +46,11 @@ export function WebFallbackCard({
       className="flex min-h-0 flex-1 flex-col items-center justify-start overflow-y-auto bg-sidebar/60 px-4 py-8 sm:px-6 sm:py-12"
       data-browser-fallback-card
     >
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-white shadow-card">
+      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-canvas shadow-card">
         {/* 站点头 */}
         <div className="border-b border-line bg-sidebar/50 px-5 py-5 sm:px-6">
           <div className="flex items-start gap-3.5">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-line bg-white shadow-card">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-panel-soft">
               <WebFavicon url={tab.url} faviconUrl={tab.faviconUrl} size={28} />
             </div>
             <div className="min-w-0 flex-1">
@@ -122,7 +122,7 @@ export function WebFallbackCard({
               <button
                 type="button"
                 onClick={onForceIframe}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 text-[13px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line-strong bg-canvas px-3 text-[13px] text-ink-2 transition-colors duration-instant hover:bg-hover hover:text-ink"
               >
                 尝试页内加载
               </button>

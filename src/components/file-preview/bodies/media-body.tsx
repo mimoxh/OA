@@ -38,7 +38,7 @@ export default function MediaBody({ src, fileName, info, downloadHref, dark }: P
   }
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 px-6 text-white">
-      <span className="flex size-24 items-center justify-center rounded-3xl bg-white/10">
+      <span className="flex size-24 items-center justify-center rounded-3xl bg-dock-fg/10">
         <Music className="size-12 text-white/80" />
       </span>
       <div className="max-w-full truncate text-sm text-white/85">{fileName}</div>

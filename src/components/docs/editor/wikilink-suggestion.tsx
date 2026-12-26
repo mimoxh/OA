@@ -96,7 +96,7 @@ const WikiLinkList = forwardRef<ListHandle, WikiLinkPopupProps>(function WikiLin
   }));
 
   return (
-    <div className="max-h-[320px] w-[320px] overflow-y-auto rounded-lg bg-white p-1 shadow-pop animate-pop-in">
+    <div className="max-h-[320px] w-[320px] overflow-y-auto rounded-lg bg-canvas p-1 shadow-pop animate-pop-in">
       <div className="flex items-center justify-between px-2 pb-1 pt-1.5 text-[11px] font-medium text-ink-3">
         <span>链接到页面</span>
         {loading && <Loader2 className="size-3 animate-spin" />}

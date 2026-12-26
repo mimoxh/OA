@@ -109,7 +109,7 @@ export function ImageViewer({
       }}
     >
       <D.Portal>
-        <D.Content className="fixed inset-0 z-[60] flex flex-col bg-black focus:outline-none" aria-describedby={undefined}>
+        <D.Content className="oa-overlay fixed inset-0 z-[60] flex flex-col bg-black focus:outline-none" aria-describedby={undefined}>
           <D.Title className="sr-only">{alt}</D.Title>
           <div className="flex shrink-0 items-center justify-between pt-[var(--sat)] text-white">
             <D.Close className="p-3" aria-label="关闭">
@@ -133,7 +133,7 @@ export function ImageViewer({
               className="absolute inset-0 m-auto max-h-full max-w-full select-none object-contain"
               style={{
                 transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
-                transition: dragging ? "none" : "transform 160ms ease-out",
+                transition: dragging ? "none" : "transform var(--duration-fast) var(--ease-standard)",
               }}
             />
           </div>
@@ -141,7 +141,7 @@ export function ImageViewer({
             <a
               href={downloadHref}
               download={downloadName}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white/15 px-4 text-sm text-white active:bg-white/25"
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-dock-fg/15 px-4 text-sm text-white active:bg-dock-fg/25"
             >
               <Download className="size-4" />
               {downloadLabel}

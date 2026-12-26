@@ -69,10 +69,10 @@ export function Tone({ tone, children }: { tone: "ok" | "warn" | "off"; children
     <span
       className={cn(
         "inline-flex items-center gap-1.5 text-[13px]",
-        tone === "ok" ? "text-[#448361]" : tone === "warn" ? "text-[#d9730d]" : "text-ink-3",
+        tone === "ok" ? "text-tag-green-ink" : tone === "warn" ? "text-dot-amber" : "text-ink-3",
       )}
     >
-      <span className={cn("size-2 rounded-full", tone === "ok" ? "bg-[#448361]" : tone === "warn" ? "bg-[#d9730d]" : "bg-ink-3")} />
+      <span className={cn("size-[7px] rounded-full", tone === "ok" ? "bg-dot-teal" : tone === "warn" ? "bg-dot-amber" : "bg-ink-3")} />
       {children}
     </span>
   );
@@ -82,7 +82,7 @@ function BrowserNotifySettings() {
   const status = useSyncExternalStore(subscribeDesktopNotify, getDesktopNotifyState, () => "unsupported" as const);
   return (
     <>
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Item icon={<Bell />} label="浏览器通知" value={status === "unsupported" ? "当前浏览器不支持" : status === "denied" ? "已被浏览器禁止" : undefined}>
           {status !== "unsupported" && status !== "denied" && (
             <Switch checked={status === "on"} onChange={() => void toggleDesktopNotify()} />
@@ -119,7 +119,7 @@ export function NotificationSettings() {
 
   return (
     <>
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Item icon={<BellRing />} label="接收消息通知">
           <Switch checked={!!state?.notifyEnabled} disabled={!state} onChange={(v) => void toggleNotify(v)} />
         </Item>
@@ -135,7 +135,7 @@ export function NotificationSettings() {
       </div>
 
       <div className="mt-4 px-1 text-xs text-ink-3">通知类别（点开可在系统里单独设置声音、横幅或关闭）</div>
-      <div className="mt-1.5 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-1.5 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         {CHANNELS.map((c) => {
           const ch = state?.channels.find((x) => x.key === c.key);
           return (
@@ -160,7 +160,7 @@ export function NotificationSettings() {
       </div>
 
       <div className="mt-4 px-1 text-xs text-ink-3">后台保活</div>
-      <div className="mt-1.5 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-1.5 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Item icon={<Smartphone />} label="后台接收消息">
           <Switch checked={!!state?.keepAlive} disabled={!state || !state.notifyEnabled} onChange={(v) => void toggleKeepAlive(v)} />
         </Item>
@@ -204,7 +204,7 @@ export function NotificationSettings() {
       </p>
 
       <div className="mt-4 px-1 text-xs text-ink-3">提醒规则</div>
-      <ul className="mt-1.5 list-disc space-y-1 rounded-xl bg-white py-3 pl-8 pr-4 text-xs leading-5 text-ink-2">
+      <ul className="mt-1.5 list-disc space-y-1 rounded-xl bg-canvas py-3 pl-8 pr-4 text-xs leading-5 text-ink-2">
         <li>自己发的消息不提醒；免打扰的会话只在 @我 时提醒。</li>
         <li>App 打开并停在某个会话时，该会话的新消息不提醒。</li>
         <li>电脑上正在使用 OA（页面在前台且最近 2 分钟内有操作）时，手机不再响铃。</li>

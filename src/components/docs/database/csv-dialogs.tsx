@@ -231,7 +231,7 @@ export function CsvImportDialog({
                       onChange={(e) =>
                         setMapping((prev) => prev.map((m, i) => (i === idx ? (e.target.value as ColumnTarget) : m)))
                       }
-                      className="h-7 flex-1 rounded border border-line bg-white px-2"
+                      className="h-7 flex-1 rounded border border-line bg-canvas px-2"
                     >
                       <option value="skip">跳过此列</option>
                       <option value="title">映射到：标题列</option>

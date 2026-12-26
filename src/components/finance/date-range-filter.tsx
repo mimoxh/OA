@@ -35,7 +35,7 @@ export function DateRangeFilter({ className }: { className?: string }) {
     ["本年", fmt(new Date(now.getFullYear(), 0, 1)), fmt(now)],
   ];
   const input =
-    "h-7 rounded-md border border-line-strong bg-white px-2 text-[13px] text-ink focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15";
+    "h-7 rounded-md border border-line-strong bg-canvas px-2 text-[13px] text-ink focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15";
   const mobileInput = "max-md:h-9 max-md:w-0 max-md:min-w-0 max-md:flex-1 max-md:text-[14px]";
 
   // 桌面：一行排开（分组用 md:contents 拆平）；手机：快捷按钮一行，开始「至」结束 + 查询一行
@@ -47,7 +47,7 @@ export function DateRangeFilter({ className }: { className?: string }) {
             key={label}
             onClick={() => apply(f, t)}
             className={cn(
-              "h-7 rounded-full px-2.5 text-[13px] transition-colors max-md:h-8 max-md:px-3",
+              "h-7 rounded-full px-2.5 text-[13px] transition-colors duration-instant max-md:h-8 max-md:px-3",
               from === f && to === t ? "bg-ink text-white" : "text-ink-2 hover:bg-hover",
             )}
           >
@@ -57,7 +57,7 @@ export function DateRangeFilter({ className }: { className?: string }) {
         <button
           onClick={() => apply("", "")}
           className={cn(
-            "h-7 rounded-full px-2.5 text-[13px] transition-colors max-md:h-8 max-md:px-3",
+            "h-7 rounded-full px-2.5 text-[13px] transition-colors duration-instant max-md:h-8 max-md:px-3",
             !from && !to ? "bg-ink text-white" : "text-ink-2 hover:bg-hover",
           )}
         >

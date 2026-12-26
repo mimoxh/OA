@@ -59,7 +59,7 @@ export function MobileCard({
       {children}
     </>
   );
-  const cls = cn("block rounded-lg border border-line bg-white px-3.5 py-3", href && "active:bg-hover", className);
+  const cls = cn("block rounded-lg border border-line bg-canvas px-3.5 py-3", href && "active:bg-hover", className);
   return <li>{href ? <Link href={href} className={cls}>{body}</Link> : <div className={cls}>{body}</div>}</li>;
 }
 

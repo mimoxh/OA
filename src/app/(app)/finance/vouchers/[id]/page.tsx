@@ -109,7 +109,7 @@ export default async function VoucherDetailPage({ params }: PageProps<"/finance/
               <TR>
                 <TD colSpan={3} className="text-right font-medium">
                   <span className="inline-flex items-center gap-1.5">
-                    {debit === credit && <CheckCircle2 className="size-4 text-[#448361]" />}
+                    {debit === credit && <CheckCircle2 className="size-4 text-tag-green-ink" />}
                     合计
                   </span>
                 </TD>

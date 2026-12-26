@@ -179,7 +179,7 @@ export function SalesForm({
             <TriangleAlert className="size-3.5" />有 {shortage} 个产品可用库存不足，可先保存草稿，待补货后再确认订单。
           </p>
         ) : (
-          <p className="mt-2 flex items-center gap-1 text-xs text-[#448361]">
+          <p className="mt-2 flex items-center gap-1 text-xs text-tag-green-ink">
             <CheckCircle2 className="size-3.5" />
             所选仓库库存充足。确认订单时将预占库存并自动生成出库单。
           </p>

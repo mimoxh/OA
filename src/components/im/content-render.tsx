@@ -60,7 +60,7 @@ function TypingDots() {
           <span
             key={d}
             className={cn(
-              "size-1.5 rounded-full animate-[bot-dot-pulse_1.4s_ease-in-out_infinite]",
+              "size-1.5 rounded-full animate-bot-dot",
               idx === 0 ? "bg-[var(--glow-1)]" : idx === 1 ? "bg-[var(--glow-2)]" : "bg-[var(--glow-3)]",
             )}
             style={{ animationDelay: `${d}ms` }}

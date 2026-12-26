@@ -64,7 +64,7 @@ function ContextItemRow({
   return (
     <div
       ref={rowRef}
-      className={cn("px-2.5 py-2 transition-colors duration-[70ms]", highlighted && "bg-active")}
+      className={cn("px-2.5 py-2 transition-colors duration-instant", highlighted && "bg-active")}
       data-orca-context-item={item.uid}
       data-orca-context-item-number={item.number ?? undefined}
     >

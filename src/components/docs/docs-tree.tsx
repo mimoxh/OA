@@ -366,7 +366,7 @@ export function DocsTree({
             data-doc-id={d.id}
             className={cn(
               "oa-row-hover group/row relative flex h-[32px] items-center gap-1 rounded-[7px] border border-transparent pr-1 text-[13.5px] text-ink-2 has-[[data-state=open]]:bg-hover",
-              active && "border-line bg-white font-medium text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]",
+              active && "border-line bg-canvas font-medium text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]",
               (dropHere === "inside" || (dnd && fileDrop === d.id)) && "bg-accent-soft ring-1 ring-ink/35",
               dragId === d.id && "opacity-40",
             )}
@@ -672,7 +672,7 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (v: string 
         if (e.key === "Escape") finish(null);
       }}
       placeholder="无标题"
-      className="h-6 min-w-0 flex-1 rounded border border-accent bg-white px-1.5 text-sm text-ink outline-none ring-2 ring-accent/15"
+      className="h-6 min-w-0 flex-1 rounded border border-accent bg-canvas px-1.5 text-sm text-ink outline-none ring-2 ring-accent/15"
     />
   );
 }

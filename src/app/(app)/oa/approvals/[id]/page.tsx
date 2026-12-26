@@ -22,11 +22,11 @@ import { RegisterPageContext } from "@/components/ai-studio/page-context";
 type NodeState = "approved" | "rejected" | "pending" | "waiting" | "skipped";
 
 const NODE_META: Record<NodeState, { label: string; color: "green" | "red" | "blue" | "gray"; dot: string }> = {
-  approved: { label: "已同意", color: "green", dot: "bg-[#448361] text-white" },
-  rejected: { label: "已驳回", color: "red", dot: "bg-[#d44c47] text-white" },
+  approved: { label: "已同意", color: "green", dot: "bg-dot-teal text-white" },
+  rejected: { label: "已驳回", color: "red", dot: "bg-dot-red text-white" },
   pending: { label: "审批中", color: "blue", dot: "bg-accent text-white ring-4 ring-accent/15" },
-  waiting: { label: "待审批", color: "gray", dot: "border border-line-strong bg-white text-ink-3" },
-  skipped: { label: "未执行", color: "gray", dot: "border border-line-strong bg-white text-ink-3" },
+  waiting: { label: "待审批", color: "gray", dot: "border border-line-strong bg-canvas text-ink-3" },
+  skipped: { label: "未执行", color: "gray", dot: "border border-line-strong bg-canvas text-ink-3" },
 };
 
 function NodeIcon({ state }: { state: NodeState }) {
@@ -203,7 +203,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                   {inst.bizType === "purchase_order" && inst.bizId && (
                     <Property label="关联单据">
                       <Link href={`/erp/purchase/${inst.bizId}`} className="inline-flex items-center gap-1.5 text-accent hover:underline">
-                        🛒 采购订单 {po?.no ?? ""}
+                        🛒 采购订单 <span className="font-mono">{po?.no ?? ""}</span>
                         <ExternalLink className="size-3" />
                       </Link>
                       {po && (
@@ -217,11 +217,11 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                     <Property label="记账凭证">
                       {can(user, "finance:view") ? (
                         <Link href="/finance/vouchers" className="inline-flex items-center gap-1.5 text-accent hover:underline">
-                          🧾 {voucher.no}
+                          🧾 <span className="font-mono">{voucher.no}</span>
                           <ExternalLink className="size-3" />
                         </Link>
                       ) : (
-                        <span>🧾 {voucher.no}</span>
+                        <span>🧾 <span className="font-mono">{voucher.no}</span></span>
                       )}
                       <span className="ml-2 text-[13px] text-ink-3">审批通过后自动生成</span>
                     </Property>
@@ -245,7 +245,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
               <h3 className="mb-4 text-[13px] font-semibold text-ink">审批进度</h3>
               <ol className="relative space-y-5 before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-line">
                 <li className="relative flex gap-3">
-                  <span className="z-10 flex size-6 shrink-0 items-center justify-center rounded-full bg-[#448361] text-white">
+                  <span className="z-10 flex size-6 shrink-0 items-center justify-center rounded-full bg-dot-teal text-white">
                     <Send className="size-3" />
                   </span>
                   <div className="min-w-0 flex-1 text-sm">
@@ -281,7 +281,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                                     <span
                                       className={cn(
                                         "text-xs",
-                                        t.status === "APPROVED" ? "text-[#448361]" : t.status === "REJECTED" ? "text-danger" : "text-ink-3",
+                                        t.status === "APPROVED" ? "text-tag-green-ink" : t.status === "REJECTED" ? "text-danger" : "text-ink-3",
                                       )}
                                     >
                                       {APPROVAL_TASK_STATUS[t.status].label}
@@ -316,9 +316,9 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                     className={cn(
                       "z-10 flex size-6 shrink-0 items-center justify-center rounded-full",
                       inst.status === "APPROVED"
-                        ? "bg-[#448361] text-white"
+                        ? "bg-dot-teal text-white"
                         : inst.status === "REJECTED"
-                          ? "bg-[#d44c47] text-white"
+                          ? "bg-dot-red text-white"
                           : "bg-hover text-ink-3",
                     )}
                   >

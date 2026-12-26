@@ -103,18 +103,18 @@ function LightboxInner({
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-[65] bg-black/75 animate-fade-in" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-[65] bg-black/75" />
         <D.Content
           aria-describedby={undefined}
           data-task-image-lightbox
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed inset-0 z-[65] flex flex-col focus:outline-none"
+          className="oa-overlay fixed inset-0 z-[65] flex flex-col focus:outline-none"
         >
-          <div className="flex h-12 shrink-0 items-center justify-between gap-3 bg-[#1f1f22]/90 px-4 text-white">
+          <div className="flex h-12 shrink-0 items-center justify-between gap-3 bg-dock/90 px-4 text-white">
             <div className="flex min-w-0 items-center gap-2">
               <D.Title className="truncate text-sm font-medium text-white/90">{current.alt || "图片预览"}</D.Title>
               {hasMultiple && (
-                <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-xs tabular-nums text-white/70">
+                <span className="shrink-0 rounded bg-dock-fg/10 px-1.5 py-0.5 text-xs tabular-nums text-white/70">
                   {index + 1} / {images.length}
                 </span>
               )}
@@ -125,7 +125,7 @@ function LightboxInner({
                 aria-label="缩小"
                 title="缩小"
                 onClick={() => setScale((s) => Math.max(MIN_SCALE, +(s - 0.25).toFixed(2)))}
-                className="rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+                className="rounded-md p-1.5 text-white/80 hover:bg-dock-fg/10 hover:text-white"
               >
                 <ZoomOut className="size-4" />
               </button>
@@ -135,7 +135,7 @@ function LightboxInner({
                 aria-label="放大"
                 title="放大"
                 onClick={() => setScale((s) => Math.min(MAX_SCALE, +(s + 0.25).toFixed(2)))}
-                className="rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+                className="rounded-md p-1.5 text-white/80 hover:bg-dock-fg/10 hover:text-white"
               >
                 <ZoomIn className="size-4" />
               </button>
@@ -145,7 +145,7 @@ function LightboxInner({
                   aria-label="重置缩放"
                   title="重置缩放"
                   onClick={() => setScale(1)}
-                  className="rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+                  className="rounded-md p-1.5 text-white/80 hover:bg-dock-fg/10 hover:text-white"
                 >
                   <RotateCcw className="size-3.5" />
                 </button>
@@ -153,12 +153,12 @@ function LightboxInner({
               <a
                 href={downloadHref}
                 download={current.alt || "image"}
-                className="ml-2 inline-flex h-7 items-center gap-1 rounded-full bg-white/15 px-3 text-xs text-white hover:bg-white/25"
+                className="ml-2 inline-flex h-7 items-center gap-1 rounded-full bg-dock-fg/15 px-3 text-xs text-white hover:bg-dock-fg/25"
               >
                 <Download className="size-3.5" />
                 下载
               </a>
-              <D.Close className="ml-1 rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white" aria-label="关闭">
+              <D.Close className="ml-1 rounded-md p-1.5 text-white/80 hover:bg-dock-fg/10 hover:text-white" aria-label="关闭">
                 <X className="size-5" />
               </D.Close>
             </div>
@@ -189,7 +189,7 @@ function LightboxInner({
             <img
               src={current.src}
               alt={current.alt}
-              className={cn("max-h-[82vh] max-w-[88vw] select-none rounded object-contain transition-transform duration-100")}
+              className={cn("max-h-[82vh] max-w-[88vw] select-none rounded object-contain transition-transform duration-instant")}
               style={{ transform: `scale(${scale})` }}
               draggable={false}
             />

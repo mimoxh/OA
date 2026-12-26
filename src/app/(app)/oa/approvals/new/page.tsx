@@ -41,7 +41,7 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
                   <Link
                     key={f.id}
                     href={`/oa/approvals/new?flow=${f.key}`}
-                    className="group flex items-start gap-3 rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar"
+                    className="group flex items-start gap-3 rounded-lg border border-line bg-canvas p-4 transition-colors duration-instant hover:bg-sidebar"
                   >
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-hover text-2xl">{f.icon}</span>
                     <span className="min-w-0">
@@ -140,7 +140,7 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
                   </li>
                   {preview.map((s, i) => (
                     <li key={i} className="relative flex gap-3">
-                      <span className="z-10 flex size-6 items-center justify-center rounded-full border border-line-strong bg-white text-[11px] font-medium text-ink-2">
+                      <span className="z-10 flex size-6 items-center justify-center rounded-full border border-line-strong bg-canvas text-[11px] font-medium text-ink-2">
                         {i + 1}
                       </span>
                       <div className="min-w-0 text-sm">
@@ -155,7 +155,7 @@ export default async function NewApprovalPage({ searchParams }: PageProps<"/oa/a
                           ))}
                         </div>
                         {s.fallback && (
-                          <div className="mt-1 flex items-center gap-1 text-xs text-[#cb912f]">
+                          <div className="mt-1 flex items-center gap-1 text-xs text-dot-amber">
                             <AlertTriangle className="size-3" />
                             未找到审批人，将由系统管理员审批
                           </div>

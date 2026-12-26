@@ -141,7 +141,7 @@ export default async function TransportOrdersPage({ searchParams }: PageProps<"/
             {rows.map((o) => (
               <TR key={o.id}>
                 <TD>
-                  <Link href={`/tms/orders/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline">
+                  <Link href={`/tms/orders/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline font-mono">
                     {o.no}
                   </Link>
                 </TD>

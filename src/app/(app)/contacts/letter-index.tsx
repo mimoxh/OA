@@ -82,7 +82,7 @@ export function LetterIndex({ letters, available }: { letters: readonly string[]
             key={l}
             data-letter={l}
             className={cn(
-              "flex size-4 items-center justify-center rounded-full text-[10px] font-medium leading-none transition-colors duration-100",
+              "flex size-4 items-center justify-center rounded-full text-[10px] font-medium leading-none transition-colors duration-instant",
               active === l ? "bg-accent text-white" : has.has(l) ? "text-ink-3" : "text-ink-3/40",
             )}
             style={{ marginBlock: 1 }}
@@ -95,7 +95,7 @@ export function LetterIndex({ letters, available }: { letters: readonly string[]
         aria-hidden
         data-letter-bubble
         className={cn(
-          "pointer-events-none fixed left-1/2 top-1/2 z-40 flex size-[72px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-2xl bg-black/65 text-[40px] font-semibold text-white transition-[opacity,transform] duration-150 md:hidden",
+          "pointer-events-none fixed left-1/2 top-1/2 z-40 flex size-[72px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-2xl bg-black/65 text-[40px] font-semibold text-white transition-[opacity,transform] duration-fast md:hidden",
           active ? "scale-100 opacity-100" : "scale-90 opacity-0",
         )}
       >

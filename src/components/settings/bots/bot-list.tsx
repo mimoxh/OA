@@ -22,7 +22,7 @@ function BotRow({ entry, onOpen }: { entry: BotEntry; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-[70ms] hover:bg-hover max-md:px-3"
+      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-instant hover:bg-hover max-md:px-3"
       data-bot-row={entry.botUserId}
       data-bot-kind={entry.kind}
     >

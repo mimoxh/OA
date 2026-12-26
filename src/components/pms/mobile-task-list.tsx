@@ -15,8 +15,8 @@ const STATUS_ORDER = Object.keys(TASK_STATUS) as (keyof typeof TASK_STATUS)[];
 const DOT: Record<keyof typeof TASK_STATUS, string> = {
   TODO: "bg-ink-3",
   IN_PROGRESS: "bg-accent",
-  REVIEW: "bg-[#9065b0]",
-  DONE: "bg-[#448361]",
+  REVIEW: "bg-dot-violet",
+  DONE: "bg-dot-teal",
 };
 
 /** 手机端项目任务：按状态分组的列表，点任务进入全屏详情 */
@@ -87,10 +87,10 @@ export function MobileTaskList({
         if (!list.length) return null;
         const isCollapsed = collapsed.has(s);
         return (
-          <section key={s} className="overflow-hidden rounded-lg border border-line bg-white">
+          <section key={s} className="overflow-hidden rounded-lg border border-line bg-canvas">
             <button type="button" onClick={() => toggle(s)} className="flex h-10 w-full items-center gap-2 bg-sidebar px-3 text-left text-[13px] font-medium text-ink-2">
               {isCollapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
-              <span className={cn("size-2 rounded-full", DOT[s])} />
+              <span className={cn("size-[7px] rounded-full", DOT[s])} />
               {TASK_STATUS[s].label}
               <span className="text-xs font-normal text-ink-3">{list.length}</span>
             </button>

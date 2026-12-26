@@ -53,7 +53,7 @@ export function AiStudioToggle({ className }: { className?: string }) {
       <kbd
         className={cn(
           "rounded-[5px] px-1.5 py-px font-mono text-[11px] leading-4 tabular-nums max-md:hidden",
-          studio.open ? "bg-white/15 text-white/85" : "border border-line bg-sunken text-ink-3",
+          studio.open ? "bg-dock-fg/15 text-white/85" : "border border-line bg-sunken text-ink-3",
         )}
       >
         ⌘J

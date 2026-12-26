@@ -764,7 +764,7 @@ export function WhiteboardCanvas({
   );
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-white">
+    <div className="overflow-hidden rounded-xl border border-line bg-canvas">
       {!mobile && toolRow}
       {!readOnly && (
         <>
@@ -782,7 +782,7 @@ export function WhiteboardCanvas({
       <div
         ref={container}
         className={cn(
-          "relative overflow-hidden bg-slate-50",
+          "relative overflow-hidden bg-panel-soft",
           compact ? "h-[360px]" : "h-[max(320px,calc(100dvh-15rem))] max-md:h-[max(280px,calc(100dvh-var(--sat)-16rem))]",
         )}
       >
@@ -941,9 +941,9 @@ export function WhiteboardCanvas({
               placeholder={editingItem.type === "text" || editingItem.type === "arrow" ? "输入文字" : undefined}
               value={editor.text}
               className={cn(
-                "pointer-events-auto m-0 block w-full resize-none overflow-y-auto border-0 p-0 outline-none placeholder:text-slate-400/70",
+                "pointer-events-auto m-0 block w-full resize-none overflow-y-auto border-0 p-0 outline-none placeholder:text-ink-4/70",
                 editorLayout.isArrow
-                  ? "rounded bg-white/90 px-1.5 shadow-xs ring-1 ring-accent/40"
+                  ? "rounded bg-canvas/90 px-1.5 shadow-xs ring-1 ring-accent/40"
                   : "bg-transparent",
               )}
               style={{
@@ -973,7 +973,7 @@ export function WhiteboardCanvas({
           </div>
         )}
         {!elements.length && !preview && (
-          <span className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-white px-3 py-1.5 text-sm text-ink-3 shadow-xs">
+          <span className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-canvas px-3 py-1.5 text-sm text-ink-3 shadow-xs">
             {readOnly ? "白板暂无内容" : browsing ? "点右上角“编辑”开始绘制" : "选择画笔、便签或图形开始绘制"}
           </span>
         )}
@@ -1015,7 +1015,7 @@ export function WhiteboardCanvas({
                 className={cn(
                   "shrink-0 rounded-full border",
                   mobile ? "mx-0.5 size-7" : "size-5",
-                  current === value ? "ring-2 ring-slate-500 ring-offset-1" : "opacity-80 hover:opacity-100",
+                  current === value ? "ring-2 ring-ink-3 ring-offset-1" : "opacity-80 hover:opacity-100",
                 )}
                 style={{ backgroundColor: palette[value].fill, borderColor: palette[value].stroke }}
                 onMouseDown={keepEditorFocus}

@@ -116,7 +116,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
           <span className="min-w-0 flex-1 truncate text-ink">
             让 AI Studio 执行：<span className="font-medium">{q.trim()}</span>
           </span>
-          <kbd className="shrink-0 rounded border border-line px-1 text-[10px] text-ink-3">⌘↵</kbd>
+          <kbd className="shrink-0 rounded border border-line px-1 font-mono text-[10px] text-ink-3">⌘↵</kbd>
         </Command.Item>
       </Command.Group>
     ) : null;
@@ -128,12 +128,12 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
   }, {});
 
   const pages = [
-    { href: "/messages", label: "消息", module: "导航", color: "#2383e2", Icon: MessageCircle },
-    { href: "/inbox", label: "收件箱", module: "导航", color: "#787774", Icon: Inbox },
-    ...(hasPermission(permissions, "ai:use") ? [{ href: "/studio", label: "AI 协作中心", module: "导航", color: "#9065b0", Icon: BotMessageSquare }] : []),
-    { href: "/work", label: "工作台", module: "导航", color: "#787774", Icon: LayoutGrid },
-    ...(showOrca ? [{ href: "/orca", label: "Orca 研发", module: "扩展插件", color: "#18181b", Icon: GitBranch }] : []),
-    { href: "/contacts", label: "通讯录", module: "导航", color: "#787774", Icon: BookUser },
+    { href: "/messages", label: "消息", module: "导航", color: "var(--dot-blue)", Icon: MessageCircle },
+    { href: "/inbox", label: "收件箱", module: "导航", color: "var(--ink-3)", Icon: Inbox },
+    ...(hasPermission(permissions, "ai:use") ? [{ href: "/studio", label: "AI 协作中心", module: "导航", color: "var(--dot-violet)", Icon: BotMessageSquare }] : []),
+    { href: "/work", label: "工作台", module: "导航", color: "var(--ink-3)", Icon: LayoutGrid },
+    ...(showOrca ? [{ href: "/orca", label: "Orca 研发", module: "扩展插件", color: "var(--brand)", Icon: GitBranch }] : []),
+    { href: "/contacts", label: "通讯录", module: "导航", color: "var(--ink-3)", Icon: BookUser },
     ...NAV_MODULES.filter((m) => enabledApps.includes(m.key) && hasPermission(permissions, m.perm)).flatMap((m) =>
       m.items
         .filter((i) => !i.perm || hasPermission(permissions, i.perm))
@@ -144,8 +144,8 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
   return (
     <D.Root open={open} onOpenChange={setOpen}>
       <D.Portal>
-        <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28" />
-        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line bg-white shadow-pop focus:outline-none">
+        <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
+        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line bg-canvas shadow-pop focus:outline-none">
           <D.Title className="sr-only">全局搜索</D.Title>
           <D.Description className="sr-only">搜索文档、客户、订单、项目等</D.Description>
           <Command

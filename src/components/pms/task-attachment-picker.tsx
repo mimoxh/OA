@@ -87,14 +87,14 @@ function DocSearchRow({
       data-picker-doc-hit={hit.id}
       onClick={onToggle}
       className={cn(
-        "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",
+        "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors duration-instant",
         disabled ? "cursor-not-allowed opacity-55" : checked ? "bg-accent-soft/70" : "hover:bg-hover",
       )}
     >
       <span
         className={cn(
           "flex size-4 shrink-0 items-center justify-center rounded border",
-          checked || disabled ? "border-accent bg-accent text-white" : "border-line-strong bg-white",
+          checked || disabled ? "border-accent bg-accent text-white" : "border-line-strong bg-canvas",
         )}
       >
         {(checked || disabled) && <Check className="size-3 stroke-[2.5]" />}
@@ -404,13 +404,13 @@ function PickerDialogBody({
 
   return (
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-[58] bg-black/30 animate-fade-in" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-[58] bg-black/30" />
         <D.Content
           aria-describedby={undefined}
           data-task-attachment-picker
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPaste={handlePaste}
-          className="fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-white shadow-pop animate-pop-in focus:outline-none max-md:top-[4vh] max-md:max-h-[90vh]"
+          className="oa-pop-panel fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-canvas shadow-pop focus:outline-none max-md:top-[4vh] max-md:max-h-[90vh]"
         >
           {/* 标题栏 */}
           <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
@@ -440,7 +440,7 @@ function PickerDialogBody({
                   onClick={() => setTab(t.key)}
                   className={cn(
                     "relative inline-flex items-center gap-1.5 rounded-t-md px-3 py-2 text-xs font-medium transition-colors",
-                    active ? "bg-white text-accent shadow-2xs" : "text-ink-2 hover:text-ink",
+                    active ? "bg-canvas text-accent shadow-2xs" : "text-ink-2 hover:text-ink",
                   )}
                 >
                   {t.icon}
@@ -478,7 +478,7 @@ function PickerDialogBody({
                     }
                   }}
                   className={cn(
-                    "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center transition-colors",
+                    "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center transition-colors duration-instant",
                     dragOver ? "border-accent bg-accent/5" : "border-line-strong bg-sidebar/40 hover:border-accent/60 hover:bg-hover/40",
                   )}
                 >
@@ -536,7 +536,7 @@ function PickerDialogBody({
                     onChange={(e) => setDocQ(e.target.value)}
                     placeholder="搜索云文档标题/正文，或粘贴 /docs/<id> 链接…"
                     data-picker-doc-search
-                    className="h-9 w-full rounded-md border border-line-strong bg-white pl-8 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
+                    className="h-9 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15"
                   />
                 </div>
 
@@ -547,7 +547,7 @@ function PickerDialogBody({
                     disabled={existingDocSet.has(pastedDocId)}
                     onClick={() => toggleDoc(pastedDocId, `云文档 ${pastedDocId}`)}
                     className={cn(
-                      "flex w-full items-center gap-2.5 rounded-md border border-line px-3 py-2.5 text-left transition-colors",
+                      "flex w-full items-center gap-2.5 rounded-md border border-line px-3 py-2.5 text-left transition-colors duration-instant",
                       pickedDocs.has(pastedDocId) ? "border-accent bg-accent-soft/60" : "hover:bg-hover",
                     )}
                   >
@@ -598,7 +598,7 @@ function PickerDialogBody({
                       onChange={(e) => setImQ(e.target.value)}
                       placeholder="按文件名搜索聊天文件…"
                       data-picker-im-search
-                      className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+                      className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
                     />
                   </div>
                   <select
@@ -606,7 +606,7 @@ function PickerDialogBody({
                     onChange={(e) => setImConvId(e.target.value)}
                     aria-label="按会话筛选"
                     data-picker-im-conv
-                    className="h-8 max-w-[180px] rounded-md border border-line-strong bg-white px-2 text-xs text-ink focus:border-accent focus:outline-none"
+                    className="h-8 max-w-[180px] rounded-md border border-line-strong bg-canvas px-2 text-xs text-ink focus:border-accent focus:outline-none"
                   >
                     <option value="">全部会话</option>
                     {imConvs.map((c) => (
@@ -630,7 +630,7 @@ function PickerDialogBody({
                         onClick={() => setImKind(opt.k)}
                         className={cn(
                           "rounded px-2 py-0.5 font-medium transition-colors",
-                          imKind === opt.k ? "bg-white text-accent shadow-2xs" : "text-ink-2 hover:text-ink",
+                          imKind === opt.k ? "bg-canvas text-accent shadow-2xs" : "text-ink-2 hover:text-ink",
                         )}
                       >
                         {opt.label}
@@ -658,14 +658,14 @@ function PickerDialogBody({
                         data-picker-im-hit={item.attachmentId}
                         onClick={() => toggleImFile(item)}
                         className={cn(
-                          "flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors",
+                          "flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors duration-instant",
                           already ? "cursor-not-allowed opacity-55" : checked ? "bg-accent-soft/70" : "hover:bg-hover",
                         )}
                       >
                         <span
                           className={cn(
                             "flex size-4 shrink-0 items-center justify-center rounded border",
-                            checked || already ? "border-accent bg-accent text-white" : "border-line-strong bg-white",
+                            checked || already ? "border-accent bg-accent text-white" : "border-line-strong bg-canvas",
                           )}
                         >
                           {(checked || already) && <Check className="size-3 stroke-[2.5]" />}

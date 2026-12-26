@@ -87,7 +87,7 @@ export function DocLinkChip({ docId, readOnly = true, onPeekDoc, onEdit, onClear
         data-doc-chip={summary.status}
         data-doc-id={docId}
         title={ok ? `${ok.title}（${docKindLabel(ok)} · ${ok.spaceName}）` : undefined}
-        className={cn(CHIP, "border-line bg-white text-ink hover:border-accent/40 hover:bg-accent/5", className)}
+        className={cn(CHIP, "border-line bg-canvas text-ink hover:border-accent/40 hover:bg-accent/5", className)}
         onClick={(e) => {
           e.stopPropagation();
           if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;

@@ -21,17 +21,17 @@ export type UploadMode = "import" | "file";
 type FamilyInfo = { label: string; icon: string; badge: string; tone: string };
 
 export const FAMILY_INFO: Record<UploadFamily, FamilyInfo> = {
-  pdf: { label: "PDF 文档", icon: "📕", badge: "PDF", tone: "bg-rose-100 text-rose-700" },
-  word: { label: "Word 文档", icon: "📘", badge: "DOCX", tone: "bg-sky-100 text-sky-700" },
-  doc: { label: "Word 97-2003 文档", icon: "📘", badge: "DOC", tone: "bg-sky-100 text-sky-700" },
-  sheet: { label: "Excel 表格", icon: "📗", badge: "XLSX", tone: "bg-emerald-100 text-emerald-700" },
-  csv: { label: "CSV 表格", icon: "📗", badge: "CSV", tone: "bg-emerald-100 text-emerald-700" },
-  slides: { label: "演示文稿", icon: "📙", badge: "PPTX", tone: "bg-orange-100 text-orange-700" },
-  markdown: { label: "Markdown", icon: "📝", badge: "MD", tone: "bg-violet-100 text-violet-700" },
-  text: { label: "文本 / 代码", icon: "📃", badge: "TXT", tone: "bg-slate-100 text-slate-700" },
-  image: { label: "图片", icon: "🖼️", badge: "IMG", tone: "bg-amber-100 text-amber-700" },
-  media: { label: "音视频", icon: "🎬", badge: "MEDIA", tone: "bg-fuchsia-100 text-fuchsia-700" },
-  zip: { label: "压缩包", icon: "🗜️", badge: "ZIP", tone: "bg-stone-200 text-stone-700" },
+  pdf: { label: "PDF 文档", icon: "📕", badge: "PDF", tone: "bg-tag-red text-tag-red-ink" },
+  word: { label: "Word 文档", icon: "📘", badge: "DOCX", tone: "bg-tag-blue text-tag-blue-ink" },
+  doc: { label: "Word 97-2003 文档", icon: "📘", badge: "DOC", tone: "bg-tag-blue text-tag-blue-ink" },
+  sheet: { label: "Excel 表格", icon: "📗", badge: "XLSX", tone: "bg-tag-green text-tag-green-ink" },
+  csv: { label: "CSV 表格", icon: "📗", badge: "CSV", tone: "bg-tag-green text-tag-green-ink" },
+  slides: { label: "演示文稿", icon: "📙", badge: "PPTX", tone: "bg-tag-orange text-tag-orange-ink" },
+  markdown: { label: "Markdown", icon: "📝", badge: "MD", tone: "bg-tag-purple text-tag-purple-ink" },
+  text: { label: "文本 / 代码", icon: "📃", badge: "TXT", tone: "bg-tag-gray text-ink-2" },
+  image: { label: "图片", icon: "🖼️", badge: "IMG", tone: "bg-tag-yellow text-tag-yellow-ink" },
+  media: { label: "音视频", icon: "🎬", badge: "MEDIA", tone: "bg-tag-pink text-tag-pink-ink" },
+  zip: { label: "压缩包", icon: "🗜️", badge: "ZIP", tone: "bg-tag-brown text-tag-brown-ink" },
 };
 
 const FAMILY_BY_EXT: Record<string, UploadFamily> = {

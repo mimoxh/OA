@@ -10,6 +10,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { ClipboardCheck, CornerUpLeft, Image as ImageIcon, Paperclip, SendHorizontal, Smile, X } from "lucide-react";
 import { toast } from "sonner";
 import type { ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
+import { DEFAULT_AVATAR_COLOR } from "@/components/ui/avatar-palette";
 import { cn } from "@/lib/utils";
 import { mentionSuggestion, type MentionItem } from "@/components/docs/editor/suggestion";
 import { EmojiPicker } from "@/components/docs/emoji-picker";
@@ -126,7 +127,7 @@ export function Composer({
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (conv.type === "GROUP") {
       const base: MentionItem[] = [
-        { id: "all", label: "所有人", color: "#2383e2", title: "通知群内所有人" },
+        { id: "all", label: "所有人", color: DEFAULT_AVATAR_COLOR, title: "通知群内所有人" },
         ...(members ?? [])
           .filter((m) => m.id !== me.id)
           // 插入的提及用原名（会被其他成员看到）；候选列表显示并可搜索自己设置的备注
@@ -337,7 +338,7 @@ export function Composer({
   return (
     <div
       className={cn(
-        "shrink-0 border-t border-line bg-white max-md:pb-[calc(var(--sab)+8px)]",
+        "shrink-0 border-t border-line bg-canvas max-md:pb-[calc(var(--sab)+8px)]",
         compact ? "px-2.5 py-2" : "px-3 pb-2.5 pt-2",
       )}
       onPaste={onPaste}
@@ -386,7 +387,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-lg border transition-colors oa-conic-glow bg-white",
+          "relative rounded-lg border transition-colors oa-conic-glow bg-canvas",
           dragging ? "border-ink bg-sunken/50" : "border-line-strong",
         )}
       >
@@ -394,7 +395,7 @@ export function Composer({
           <div
             role="listbox"
             aria-label="命令"
-            className="absolute bottom-full left-0 z-20 mb-1.5 w-80 max-w-full overflow-hidden rounded-lg border border-line bg-white p-1 shadow-card"
+            className="absolute bottom-full left-0 z-20 mb-1.5 w-80 max-w-full overflow-hidden rounded-lg border border-line bg-canvas p-1 shadow-card"
             data-command-menu
           >
             {slashMatches.map((c, i) => (
@@ -464,7 +465,7 @@ export function Composer({
             onClick={() => send()}
             disabled={empty}
             className={cn(
-              "oa-send-btn flex h-[30px] shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[opacity,transform] duration-[175ms]",
+              "oa-send-btn flex h-[30px] shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[opacity,transform] duration-fast",
               empty ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
             )}
           >

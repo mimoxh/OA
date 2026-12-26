@@ -51,7 +51,7 @@ export function AgentSelect({ agents, value, onChange, disabled, className }: { 
       value={value ?? ""}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className={cn("h-7 min-w-0 max-w-[160px] truncate rounded-md border border-line bg-white px-1.5 text-xs text-ink-2 outline-none focus:border-accent disabled:opacity-50", className)}
+      className={cn("h-7 min-w-0 max-w-[160px] truncate rounded-md border border-line bg-canvas px-1.5 text-xs text-ink-2 outline-none focus:border-accent disabled:opacity-50", className)}
     >
       {agents.map((a) => (
         <option key={a.id} value={a.id}>

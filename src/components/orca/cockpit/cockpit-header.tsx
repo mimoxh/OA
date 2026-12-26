@@ -182,7 +182,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
           <div
             key={st.key}
             className={cn(
-              "flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-[70ms]",
+              "flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-instant",
               st.state === "done" && "border-line bg-canvas text-ink",
               st.state === "current" && "border-brand bg-canvas font-medium text-ink",
               st.state === "todo" && "border-transparent bg-transparent text-ink-4",

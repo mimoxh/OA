@@ -156,7 +156,7 @@ export function GraphView({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="筛选标题…"
-            className="h-7 w-40 rounded-md border border-line bg-white pl-7 pr-6 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+            className="h-7 w-40 rounded-md border border-line bg-canvas pl-7 pr-6 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
           />
           {query && (
             <button
@@ -174,7 +174,7 @@ export function GraphView({
           <select
             value={spaceId ?? ""}
             onChange={(e) => setSpaceId(e.target.value || null)}
-            className="h-7 max-w-[160px] rounded-md border border-line bg-white px-2 text-xs text-ink outline-none focus:border-accent"
+            className="h-7 max-w-[160px] rounded-md border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
             aria-label="空间筛选"
           >
             <option value="">全部空间</option>
@@ -189,7 +189,7 @@ export function GraphView({
         <select
           value={colorMode}
           onChange={(e) => setColorMode(e.target.value as GraphColorMode)}
-          className="h-7 rounded-md border border-line bg-white px-2 text-xs text-ink outline-none focus:border-accent"
+          className="h-7 rounded-md border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
           aria-label="着色方式"
         >
           <option value="space">按空间着色</option>
@@ -201,10 +201,10 @@ export function GraphView({
           type="button"
           onClick={() => setShowOrphans((v) => !v)}
           className={cn(
-            "h-7 rounded-md border px-2 transition-colors",
+            "h-7 rounded-md border px-2 transition-colors duration-instant",
             showOrphans
               ? "border-accent/40 bg-accent-soft text-accent"
-              : "border-line bg-white text-ink-2 hover:bg-hover",
+              : "border-line bg-canvas text-ink-2 hover:bg-hover",
           )}
         >
           孤立页
@@ -214,10 +214,10 @@ export function GraphView({
           type="button"
           onClick={() => setShowTreeEdges((v) => !v)}
           className={cn(
-            "h-7 rounded-md border px-2 transition-colors",
+            "h-7 rounded-md border px-2 transition-colors duration-instant",
             showTreeEdges
               ? "border-accent/40 bg-accent-soft text-accent"
-              : "border-line bg-white text-ink-2 hover:bg-hover",
+              : "border-line bg-canvas text-ink-2 hover:bg-hover",
           )}
         >
           父子层级
@@ -229,24 +229,24 @@ export function GraphView({
               type="button"
               onClick={handleToggleLocal}
               className={cn(
-                "flex h-7 items-center gap-1 rounded-md border px-2 transition-colors",
+                "flex h-7 items-center gap-1 rounded-md border px-2 transition-colors duration-instant",
                 local
                   ? "border-accent/40 bg-accent-soft font-medium text-accent"
-                  : "border-line bg-white text-ink-2 hover:bg-hover",
+                  : "border-line bg-canvas text-ink-2 hover:bg-hover",
               )}
             >
               <Compass className="size-3.5" />
               局部视图
             </button>
             {local && (
-              <div className="flex overflow-hidden rounded-md border border-line bg-white">
+              <div className="flex overflow-hidden rounded-md border border-line bg-canvas">
                 {([1, 2, 3] as const).map((d) => (
                   <button
                     key={d}
                     type="button"
                     onClick={() => setDepth(d)}
                     className={cn(
-                      "h-7 px-2 text-[11px] transition-colors",
+                      "h-7 px-2 text-[11px] transition-colors duration-instant",
                       depth === d ? "bg-accent text-white" : "text-ink-2 hover:bg-hover",
                     )}
                   >
@@ -262,7 +262,7 @@ export function GraphView({
           <button
             type="button"
             onClick={() => canvasRef.current?.zoomBy(1 / 1.25)}
-            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-2 hover:bg-hover hover:text-ink"
+            className="flex size-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-2 hover:bg-hover hover:text-ink"
             title="缩小 (-)"
             aria-label="缩小"
           >
@@ -271,7 +271,7 @@ export function GraphView({
           <button
             type="button"
             onClick={() => canvasRef.current?.zoomBy(1.25)}
-            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-2 hover:bg-hover hover:text-ink"
+            className="flex size-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-2 hover:bg-hover hover:text-ink"
             title="放大 (+)"
             aria-label="放大"
           >
@@ -280,7 +280,7 @@ export function GraphView({
           <button
             type="button"
             onClick={() => canvasRef.current?.fit()}
-            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-2 hover:bg-hover hover:text-ink"
+            className="flex size-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-2 hover:bg-hover hover:text-ink"
             title="适配视图 (0)"
             aria-label="适配视图"
           >
@@ -290,7 +290,7 @@ export function GraphView({
             type="button"
             onClick={() => void fetchGraph()}
             disabled={loading}
-            className="flex size-7 items-center justify-center rounded-md border border-line bg-white text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50"
+            className="flex size-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50"
             title="刷新数据"
             aria-label="刷新数据"
           >
@@ -313,7 +313,7 @@ export function GraphView({
               <button
                 type="button"
                 onClick={() => void fetchGraph()}
-                className="rounded-md border border-line bg-white px-3 py-1.5 text-xs text-ink hover:bg-hover"
+                className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs text-ink hover:bg-hover"
               >
                 重试
               </button>
@@ -344,7 +344,7 @@ export function GraphView({
               {/* 左下角统计与图例 */}
               <div className="pointer-events-none absolute bottom-3 left-3 flex max-w-[calc(100%-24px)] flex-col items-start gap-1.5">
                 {legend.length > 0 && (
-                  <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[8px] border border-line bg-white px-2.5 py-1.5 text-[11.5px] text-ink-2 shadow-card">
+                  <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[8px] border border-line bg-canvas px-2.5 py-1.5 text-[11.5px] text-ink-2 shadow-card">
                     {legend.map((item) => (
                       <span key={item.key} className="flex items-center gap-1.5">
                         <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
@@ -354,7 +354,7 @@ export function GraphView({
                     ))}
                   </div>
                 )}
-                <div className="flex items-center gap-2 rounded-[8px] border border-line bg-white px-2.5 py-1 text-[11.5px] text-ink-3 shadow-card">
+                <div className="flex items-center gap-2 rounded-[8px] border border-line bg-canvas px-2.5 py-1 text-[11.5px] text-ink-3 shadow-card">
                   <span>{view.nodes.length} 个页面</span>
                   <span>·</span>
                   <span>{view.linkEdgeCount} 条引用</span>
@@ -373,7 +373,7 @@ export function GraphView({
 
         {/* 右侧节点详情侧栏 */}
         {selectedNode && (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-line bg-sidebar/50 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-10 max-md:bg-white max-md:shadow-pop">
+          <aside className="flex w-72 shrink-0 flex-col border-l border-line bg-sidebar/50 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-10 max-md:bg-canvas max-md:shadow-pop">
             <div className="flex items-start justify-between gap-2 border-b border-line px-3.5 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
@@ -409,7 +409,7 @@ export function GraphView({
                   setFocusId(selectedNode.id);
                   setLocal(true);
                 }}
-                className="flex h-7 items-center justify-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs text-ink-2 hover:bg-hover hover:text-ink"
+                className="flex h-7 items-center justify-center gap-1 rounded-md border border-line bg-canvas px-2.5 text-xs text-ink-2 hover:bg-hover hover:text-ink"
                 title="以该页面为中心查看局部关系"
               >
                 <Compass className="size-3.5" />

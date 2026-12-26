@@ -23,7 +23,7 @@ function Summary({ row }: { row: InventoryRowInfo }) {
   return (
     <div className="mb-3 grid grid-cols-3 gap-2 rounded-md bg-sidebar px-3 py-2 text-[13px]">
       <div className="col-span-3 font-medium text-ink">
-        {row.productName} <span className="font-normal text-ink-3">{row.sku}</span>
+        {row.productName} <span className="font-normal text-ink-3 font-mono">{row.sku}</span>
       </div>
       <div>
         <div className="text-xs text-ink-3">仓库</div>
@@ -173,7 +173,7 @@ export function AdjustButton({ row }: { row: InventoryRowInfo }) {
           </Field>
           <Field label="差异">
             <div
-              className={`flex h-8 items-center text-sm font-medium tabular-nums ${diff > 0 ? "text-[#448361]" : diff < 0 ? "text-danger" : "text-ink-2"}`}
+              className={`flex h-8 items-center text-sm font-medium tabular-nums ${diff > 0 ? "text-tag-green-ink" : diff < 0 ? "text-danger" : "text-ink-2"}`}
             >
               {diff > 0 ? `盘盈 +${diff}` : diff < 0 ? `盘亏 ${diff}` : "无差异"}
             </div>

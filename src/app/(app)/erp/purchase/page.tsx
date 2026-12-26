@@ -114,7 +114,7 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
                 return (
                   <TR key={o.id}>
                     <TD>
-                      <Link href={`/erp/purchase/${o.id}`} className="font-medium hover:underline">
+                      <Link href={`/erp/purchase/${o.id}`} className="font-medium hover:underline font-mono">
                         {o.no}
                       </Link>
                       <div className="text-xs text-ink-3">{o._count.items} 种产品</div>

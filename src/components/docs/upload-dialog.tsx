@@ -32,7 +32,7 @@ let seq = 0;
 
 /** 文件格式徽标（PDF / DOCX / XLSX / PPTX / MD …） */
 export function FormatBadge({ family, label, className }: { family: UploadFamily | null | undefined; label: string; className?: string }) {
-  const tone = family ? FAMILY_INFO[family].tone : "bg-slate-100 text-slate-700";
+  const tone = family ? FAMILY_INFO[family].tone : "bg-tag-gray text-ink-2";
   return <span className={cn("inline-flex h-[18px] shrink-0 items-center rounded px-1 text-[10px] font-semibold leading-none tracking-wide", tone, className)}>{label}</span>;
 }
 
@@ -203,7 +203,7 @@ export function UploadDialog({
               onClick={() => inputRef.current?.click()}
               disabled={busy}
               className={cn(
-                "flex w-full flex-col items-center gap-1.5 rounded-lg border border-dashed border-line-strong px-4 py-5 text-sm text-ink-2 transition-colors hover:bg-sidebar",
+                "flex w-full flex-col items-center gap-1.5 rounded-lg border border-dashed border-line-strong px-4 py-5 text-sm text-ink-2 transition-colors duration-instant hover:bg-sidebar",
                 over && "border-accent bg-accent-soft",
               )}
               data-upload-pick
@@ -306,7 +306,7 @@ function UploadRow({
           )}
           {item.mode === "import" && format.family === "sheet" && item.sheets && item.sheets.length > 1 && (
             <select
-              className="h-7 max-w-full rounded-md border border-line bg-white px-1.5 text-xs text-ink-2"
+              className="h-7 max-w-full rounded-md border border-line bg-canvas px-1.5 text-xs text-ink-2"
               value={item.sheet}
               disabled={!editable}
               onChange={(e) => onSheet(e.target.value)}
@@ -362,7 +362,7 @@ function ModeButton({ active, disabled, onClick, children }: { active: boolean; 
       aria-checked={active}
       disabled={disabled}
       onClick={onClick}
-      className={cn("rounded px-2 py-1 transition-colors disabled:cursor-default", active ? "bg-accent text-white" : "text-ink-2 hover:bg-hover disabled:hover:bg-transparent")}
+      className={cn("rounded px-2 py-1 transition-colors duration-instant disabled:cursor-default", active ? "bg-accent text-white" : "text-ink-2 hover:bg-hover disabled:hover:bg-transparent")}
     >
       {children}
     </button>
@@ -420,7 +420,7 @@ export function UploadDropZone({ target, disabled, className, children }: { targ
       {children}
       {over && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent-soft/80">
-          <div className="flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-medium text-ink shadow-card">
+          <div className="flex items-center gap-2 rounded-lg bg-canvas px-4 py-2 text-sm font-medium text-ink shadow-card">
             <FileUp className="size-4 text-accent" />
             松开即可上传{target.label ? `到「${target.label}」` : ""}
           </div>

@@ -95,7 +95,7 @@ export default async function DriversPage({ searchParams }: PageProps<"/tms/driv
                   {d.orders.map((o) => (
                     <Link key={o.id} href={`/tms/orders/${o.id}`} className="flex min-w-0 items-center gap-1.5 text-[13px]">
                       <StatusBadge map={TRANSPORT_STATUS} value={o.status} />
-                      <span className="shrink-0 tabular-nums text-accent">{o.no}</span>
+                      <span className="shrink-0 tabular-nums text-accent font-mono">{o.no}</span>
                       {o.vehicle && <span className="truncate text-xs text-ink-3">{o.vehicle.plateNo}</span>}
                     </Link>
                   ))}
@@ -144,7 +144,7 @@ export default async function DriversPage({ searchParams }: PageProps<"/tms/driv
                       {d.orders.map((o) => (
                         <Link key={o.id} href={`/tms/orders/${o.id}`} className="flex items-center gap-1.5 text-[13px] hover:underline">
                           <StatusBadge map={TRANSPORT_STATUS} value={o.status} />
-                          <span className="tabular-nums text-accent">{o.no}</span>
+                          <span className="tabular-nums text-accent font-mono">{o.no}</span>
                           {o.vehicle && <span className="text-xs text-ink-3">{o.vehicle.plateNo}</span>}
                         </Link>
                       ))}

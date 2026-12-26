@@ -129,7 +129,7 @@ export function TaskOrcaConfigBar({
 
   return (
     <div
-      className="rounded-[9px] border border-line bg-panel-soft px-3.5 py-2.5 transition-all duration-[175ms]"
+      className="rounded-[9px] border border-line bg-panel-soft px-3.5 py-2.5 transition-all duration-fast"
       data-orca-dispatch-config-bar
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -252,7 +252,7 @@ export function TaskOrcaConfigBar({
                             type="button"
                             disabled={disabled || disabledMode}
                             onClick={() => onChange({ ...value, workMode: m })}
-                            className={`px-2.5 py-1.5 text-[12px] transition-colors duration-[70ms] ${active ? "bg-ink text-white" : "bg-canvas text-ink-2 hover:text-ink"} ${disabledMode ? "cursor-not-allowed opacity-50" : ""}`}
+                            className={`px-2.5 py-1.5 text-[12px] transition-colors duration-instant ${active ? "bg-ink text-white" : "bg-canvas text-ink-2 hover:text-ink"} ${disabledMode ? "cursor-not-allowed opacity-50" : ""}`}
                           >
                             {m === "BOT_LED" ? "Bot 主导" : "直驱 Worker"}
                           </button>
@@ -358,7 +358,7 @@ export function TaskOrcaQuickBotPicker({
               disabled={disabled}
               onClick={() => onSelectBotUser(b.virtualUserId, b.id)}
               data-orca-pick-bot={b.name}
-              className={`oa-row-hover inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-[12px] transition-colors duration-[70ms] ${
+              className={`oa-row-hover inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-[12px] transition-colors duration-instant ${
                 active
                   ? "border-brand bg-brand text-white"
                   : "border-line bg-canvas text-ink-2 hover:border-line-strong hover:text-ink"

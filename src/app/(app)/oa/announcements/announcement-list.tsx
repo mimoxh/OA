@@ -129,13 +129,13 @@ export function AnnouncementList({
             key={a.id}
             data-announcement-row={a.id}
             onContextMenu={onContextMenuFor(a)}
-            className="group relative flex items-start gap-2 transition-colors hover:bg-sidebar max-md:active:bg-hover"
+            className="group relative flex items-start gap-2 transition-colors duration-instant hover:bg-sidebar max-md:active:bg-hover"
           >
             <Link href={`/oa/announcements/${a.id}`} className="flex min-w-0 flex-1 gap-3 px-1 py-3.5 max-md:gap-2">
-              <span className="mt-2 flex w-2 justify-center">{!a.read && <span className="size-2 rounded-full bg-accent" title="未读" />}</span>
+              <span className="mt-2 flex w-2 justify-center">{!a.read && <span className="size-[7px] rounded-full bg-accent" title="未读" />}</span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  {a.pinned && <Pin className="size-3.5 shrink-0 fill-[#d9730d] text-[#d9730d]" />}
+                  {a.pinned && <Pin className="size-3.5 shrink-0 fill-dot-amber text-dot-amber" />}
                   <span
                     className={cn(
                       "truncate text-[15px] group-hover:underline max-md:min-w-0 max-md:flex-1 max-md:group-hover:no-underline",

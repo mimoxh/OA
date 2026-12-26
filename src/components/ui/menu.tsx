@@ -23,7 +23,7 @@ export function MenuContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "oa-pop-panel z-50 min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-white p-1.5 text-[13.5px] shadow-pop focus:outline-none",
+          "oa-pop-panel z-50 min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none",
           className,
         )}
         {...props}
@@ -59,7 +59,7 @@ export function MenuItem({
   return (
     <M.Item
       className={cn(
-        "flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] px-2 outline-none transition-colors duration-[70ms] data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] px-2 outline-none transition-colors duration-instant data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         danger ? "text-danger data-[highlighted]:bg-tag-red/60" : "text-ink",
         className,
       )}
@@ -80,7 +80,7 @@ export function MenuSubTrigger({
   return (
     <M.SubTrigger
       className={cn(
-        "flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] px-2 text-ink outline-none transition-colors duration-[70ms] data-[highlighted]:bg-hover data-[state=open]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] px-2 text-ink outline-none transition-colors duration-instant data-[highlighted]:bg-hover data-[state=open]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         inset && "pl-8",
         className,
       )}
@@ -106,7 +106,7 @@ export function MenuSubContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "oa-pop-panel pointer-events-auto z-[60] min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-white p-1.5 text-[13.5px] shadow-pop focus:outline-none",
+          "oa-pop-panel pointer-events-auto z-[60] min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none",
           className,
         )}
         {...props}
@@ -131,7 +131,7 @@ export function MenuCheckboxItem({
     <M.CheckboxItem
       checked={checked}
       className={cn(
-        "relative flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] py-1 pl-7 pr-2 outline-none transition-colors duration-[70ms] data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "relative flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] py-1 pl-7 pr-2 outline-none transition-colors duration-instant data-[highlighted]:bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         danger ? "text-danger" : "text-ink",
         className,
       )}
@@ -170,7 +170,7 @@ export function PopoverContent({ className, align = "start", sideOffset = 5, ...
       <P.Content
         align={align}
         sideOffset={sideOffset}
-        className={cn("oa-pop-panel z-50 rounded-[10px] border border-line bg-white p-2.5 text-[13.5px] shadow-pop focus:outline-none", className)}
+        className={cn("oa-pop-panel z-50 rounded-[10px] border border-line bg-canvas p-2.5 text-[13.5px] shadow-pop focus:outline-none", className)}
         {...props}
       />
     </P.Portal>

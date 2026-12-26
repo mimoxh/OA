@@ -87,7 +87,7 @@ export default async function OaHomePage() {
               <Link
                 key={f.id}
                 href={`/oa/approvals/new?flow=${f.key}`}
-                className="flex items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 transition-colors hover:bg-sidebar"
+                className="flex items-center gap-2.5 rounded-lg border border-line px-3 py-2.5 transition-colors duration-instant hover:bg-sidebar"
               >
                 <span className="text-xl">{f.icon}</span>
                 <span className="min-w-0">
@@ -165,8 +165,8 @@ export default async function OaHomePage() {
                 {announcements.length === 0 && <div className="px-4 py-8 text-center text-[13px] text-ink-3">暂无公告</div>}
                 {announcements.map((a) => (
                   <Link key={a.id} href={`/oa/announcements/${a.id}`} className="flex items-center gap-2 px-3 py-2.5 hover:bg-sidebar">
-                    <span className="flex w-2 justify-center">{!a.reads.length && <span className="size-1.5 rounded-full bg-accent" />}</span>
-                    {a.pinned && <Pin className="size-3 shrink-0 fill-[#d9730d] text-[#d9730d]" />}
+                    <span className="flex w-2 justify-center">{!a.reads.length && <span className="size-[7px] rounded-full bg-accent" />}</span>
+                    {a.pinned && <Pin className="size-3 shrink-0 fill-dot-amber text-dot-amber" />}
                     <span className={a.reads.length ? "min-w-0 flex-1 truncate text-sm text-ink" : "min-w-0 flex-1 truncate text-sm font-medium text-ink"}>{a.title}</span>
                     <Badge color={CATEGORY_COLOR[a.category] ?? "gray"}>{a.category}</Badge>
                     <span className="shrink-0 text-xs text-ink-3">{formatRelative(a.publishedAt)}</span>

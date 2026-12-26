@@ -40,7 +40,7 @@ const APPROVAL_ICONS: ApprovalMenuIcons = {
   openNewTab: <ExternalLink />,
   copyNo: <Copy />,
   copyLink: <Link2 />,
-  approve: <Check className="text-[#448361]" />,
+  approve: <Check className="text-tag-green-ink" />,
   reject: <X className="text-danger" />,
   withdraw: <Undo2 />,
 };
@@ -120,7 +120,7 @@ export function ApprovalList({
     <>
       <ul className="space-y-2 md:hidden" data-mobile-approval-list>
         {rows.map((r) => (
-          <li key={r.id} className="flex items-start gap-1 rounded-lg border border-line bg-white pr-1.5">
+          <li key={r.id} className="flex items-start gap-1 rounded-lg border border-line bg-canvas pr-1.5">
             <Link href={`/oa/approvals/${r.id}`} className="min-w-0 flex-1 py-3 pl-3.5 pr-1 active:bg-hover">
               <div className="flex items-start gap-2">
                 <span className="mt-0.5 shrink-0 text-base leading-none">{r.flow.icon}</span>

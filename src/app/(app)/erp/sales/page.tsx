@@ -117,7 +117,7 @@ export default async function SalesListPage({ searchParams }: PageProps<"/erp/sa
               {orders.map((o) => (
                 <TR key={o.id}>
                   <TD>
-                    <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline">
+                    <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline font-mono">
                       {o.no}
                     </Link>
                     <div className="max-w-56 truncate text-xs text-ink-3">

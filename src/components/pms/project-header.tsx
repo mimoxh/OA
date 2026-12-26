@@ -72,7 +72,7 @@ export function ProjectProperties({
       <Property label="进度" icon={<BarChart3 />}>
         <span className="flex w-72 max-w-full items-center gap-2">
           <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-hover">
-            <span className="block h-full rounded-full bg-[#448361]" style={{ width: `${pct}%` }} />
+            <span className="block h-full rounded-full bg-dot-teal" style={{ width: `${pct}%` }} />
           </span>
           <span className="shrink-0 text-xs tabular-nums text-ink-2">
             {p.done}/{p.total} · {pct}%

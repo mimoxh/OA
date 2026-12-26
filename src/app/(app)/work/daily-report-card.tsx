@@ -253,7 +253,7 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
             复制日报
           </Button>
           <Button size="xs" variant="ghost" onClick={() => setDailyReportCollapsed(!collapsed)}>
-            <ChevronUp className={cn("size-3.5 transition-transform duration-[220ms]", collapsed && "rotate-180")} />
+            <ChevronUp className={cn("size-3.5 transition-transform duration-medium", collapsed && "rotate-180")} />
             {collapsed ? "展开明细" : "收起"}
           </Button>
         </div>
@@ -310,7 +310,7 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
                   id={anchorId(s.key)}
                   aria-label={m.title}
                   className={cn(
-                    "flex min-w-0 scroll-mt-20 flex-col rounded-[8px] transition-shadow duration-500",
+                    "flex min-w-0 scroll-mt-20 flex-col rounded-[8px] transition-shadow duration-medium",
                     wide && "min-[820px]:col-span-2",
                     flash === s.key && "ring-2 ring-ink/20",
                   )}
@@ -325,10 +325,10 @@ export function DailyReportCard({ data, canUseAi, initialCollapsed }: { data: Da
                     )}
                     <Link
                       href={m.href}
-                      className="group ml-auto flex shrink-0 items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                      className="group ml-auto flex shrink-0 items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-instant hover:text-ink"
                     >
                       全部
-                      <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+                      <ArrowRight className="size-3.5 transition-transform duration-fast group-hover:translate-x-0.5" />
                     </Link>
                   </div>
                   <div className="flex-1 divide-y divide-line">
@@ -444,7 +444,7 @@ function Row({
         <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">{children}</span>
       </span>
       {trailing}
-      <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+      <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
     </Link>
   );
 }

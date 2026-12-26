@@ -56,7 +56,7 @@ export function ContextPanel({
   return (
     <aside
       className={cn(
-        "group/panel sticky top-0 flex h-app w-[256px] shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-white",
+        "group/panel sticky top-0 flex h-app w-[256px] shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas",
         className,
       )}
     >

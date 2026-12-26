@@ -58,9 +58,9 @@ function DraftDocChip({ doc, disabled, onRemove }: { doc: DraftDocPick; disabled
       <span className="truncate" title={label}>
         {label}
       </span>
-      <span className="shrink-0 rounded bg-white/80 px-1 text-[10px] text-accent">云文档</span>
+      <span className="shrink-0 rounded bg-canvas/80 px-1 text-[10px] text-accent">云文档</span>
       {!disabled && (
-        <button type="button" aria-label={`移除 ${label}`} onClick={onRemove} className="rounded p-0.5 text-ink-3 hover:bg-white hover:text-danger">
+        <button type="button" aria-label={`移除 ${label}`} onClick={onRemove} className="rounded p-0.5 text-ink-3 hover:bg-canvas hover:text-danger">
           <X className="size-3" />
         </button>
       )}
@@ -99,7 +99,7 @@ export function TaskDraftAttachmentsBar({
             <span
               key={`file-${f.name}-${f.size}-${idx}`}
               data-draft-file={f.name}
-              className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-line bg-white px-2 py-1 text-xs text-ink"
+              className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
             >
               <FileKindIcon fileName={f.name} mimeType={f.type} className="size-3.5 shrink-0 text-accent" />
               <span className="truncate" title={f.name}>
@@ -132,7 +132,7 @@ export function TaskDraftAttachmentsBar({
             <span
               key={`im-${it.attachmentId}`}
               data-draft-im-file={it.attachmentId}
-              className="inline-flex max-w-[240px] items-center gap-1.5 rounded-md border border-line bg-white px-2 py-1 text-xs text-ink"
+              className="inline-flex max-w-[240px] items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
             >
               {it.isImage ? (
                 <span className="size-4 shrink-0 overflow-hidden rounded border border-line">

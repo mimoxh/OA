@@ -216,7 +216,7 @@ export function ContactsPanel({ customerId, contacts, canEdit }: { customerId: s
               <TR key={c.id} data-contact-row={c.id} onContextMenu={onContextMenuFor(c)} className="group">
                 <TD>
                   <span className="inline-flex items-center gap-2">
-                    <Avatar name={c.name} size={22} color="#9b9a97" />
+                    <Avatar name={c.name} size={22} />
                     <span className="font-medium">{c.name}</span>
                     {c.isPrimary && <Badge color="yellow">首要联系人</Badge>}
                   </span>

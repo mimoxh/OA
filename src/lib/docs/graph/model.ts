@@ -1,4 +1,5 @@
 import type { GraphNodeDTO, GraphPayload, GraphSpaceDTO } from "@/lib/docs/links";
+import { PAPER_WHITE } from "@/lib/paper";
 
 export type GraphColorMode = "space" | "group" | "none";
 
@@ -358,3 +359,13 @@ export function buildGraphView(data: GraphPayload, filter: GraphFilter): GraphVi
     linkEdgeCount,
   };
 }
+
+/** 画布读不到样式变量时的颜色，与 globals.css 的墨色一致 */
+export const GRAPH_FALLBACK_COLORS = {
+  text: "#0f172a",
+  muted: "#334155",
+  faint: "#64748b",
+  line: "#d3d8e0",
+  accent: "#18181b",
+  bg: PAPER_WHITE,
+};

@@ -108,7 +108,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
         </div>
         {/* 手机上 /pms 直接是项目列表（模块菜单不显示），「任务中心」「我的任务」入口放在列表上方 */}
         <div className="mb-3 mt-2 grid grid-cols-2 gap-2 md:hidden" data-pms-mobile-entries>
-          <Link href="/pms/tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-white p-3 active:bg-sidebar">
+          <Link href="/pms/tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-canvas p-3 active:bg-sidebar">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
               <SquareKanban className="size-5" />
             </span>
@@ -118,7 +118,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
             </span>
             <ChevronRight className="size-4 shrink-0 text-ink-3" />
           </Link>
-          <Link href="/pms/my-tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-white p-3 active:bg-sidebar">
+          <Link href="/pms/my-tasks" className="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-canvas p-3 active:bg-sidebar">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
               <ListTodo className="size-5" />
             </span>

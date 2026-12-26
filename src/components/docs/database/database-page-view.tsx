@@ -73,7 +73,7 @@ export function DatabasePageView({
               className="flex size-7 items-center justify-center rounded-md text-ink-3 hover:bg-hover hover:text-ink"
               title={favorite ? "取消收藏" : "添加到收藏"}
             >
-              <Star className={`size-4 ${favorite ? "fill-amber-400 text-amber-400" : ""}`} />
+              <Star className={`size-4 ${favorite ? "fill-dot-amber text-dot-amber" : ""}`} />
             </button>
             <Menu>
               <MenuTrigger asChild>

@@ -44,7 +44,7 @@ export function AgentProviderGuide({ canManageShared, compact, className }: { ca
       data-agent-provider-guide
     >
       {!compact && (
-        <span className="mx-auto mb-2 flex size-10 items-center justify-center rounded-full bg-white text-ink-2 shadow-card">
+        <span className="mx-auto mb-2 flex size-10 items-center justify-center rounded-full bg-canvas text-ink-2 shadow-card">
           <Server className="size-5" />
         </span>
       )}

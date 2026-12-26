@@ -44,8 +44,8 @@ export function PersonaEditor({ value, onChange, disabled }: { value: string; on
             title={p.prompt}
             onClick={() => onChange(p.prompt)}
             className={cn(
-              "rounded-full border px-2.5 py-0.5 text-xs transition-colors disabled:opacity-50",
-              value.trim() === p.prompt ? "border-accent bg-accent-soft text-accent" : "border-line bg-white text-ink-2 hover:bg-hover",
+              "rounded-full border px-2.5 py-0.5 text-xs transition-colors duration-instant disabled:opacity-50",
+              value.trim() === p.prompt ? "border-accent bg-accent-soft text-accent" : "border-line bg-canvas text-ink-2 hover:bg-hover",
             )}
           >
             {p.label}

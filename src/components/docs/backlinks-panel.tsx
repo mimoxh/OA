@@ -109,7 +109,7 @@ export function BacklinksPanel({ docId, initialLinks, initialTruncated, onOpenGr
       </div>
 
       {open && (
-        <div className="overflow-hidden rounded-lg border border-line bg-white">
+        <div className="overflow-hidden rounded-lg border border-line bg-canvas">
           {grouped.length === 0 ? (
             <div className="px-3.5 py-4 text-[13px] text-ink-3">
               暂无其他页面引用本页。在其他文档中输入 <code className="rounded bg-hover px-1 py-0.5 text-xs text-ink-2">[[</code>{" "}
@@ -121,7 +121,7 @@ export function BacklinksPanel({ docId, initialLinks, initialTruncated, onOpenGr
                 <Link
                   key={g.sourceDocId}
                   href={`/docs/${g.sourceDocId}`}
-                  className="block px-3.5 py-2.5 transition-colors hover:bg-hover/60"
+                  className="block px-3.5 py-2.5 transition-colors duration-instant hover:bg-hover/60"
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 text-base leading-none">{g.sourceIcon || "📄"}</span>

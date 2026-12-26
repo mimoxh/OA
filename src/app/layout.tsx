@@ -4,6 +4,7 @@ import { CopyFallbackHost } from "@/components/ui/copy-fallback";
 import { WindowControls } from "@/components/desktop/window-controls";
 import { AppRuntime } from "@/components/mobile/app-runtime";
 import { AppUpdate } from "@/components/mobile/app-update";
+import { THEME_COLOR } from "@/lib/paper";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#18181b",
+  themeColor: THEME_COLOR,
   width: "device-width",
   initialScale: 1,
   // 手机：内容铺到刘海 / 手势条下（由安全区变量让位），软键盘弹出时缩小布局视口，输入框不被遮挡

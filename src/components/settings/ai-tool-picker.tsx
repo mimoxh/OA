@@ -38,7 +38,7 @@ export function AiToolPicker({ value, onChange }: { value: readonly string[]; on
         <button
           type="button"
           onClick={() => onChange([...AI_STANDARD_AGENT_TOOLS])}
-          className="shrink-0 rounded-md border border-line-strong bg-white px-2 py-1 text-xs text-ink hover:bg-hover pointer-coarse:py-1.5"
+          className="shrink-0 rounded-md border border-line-strong bg-canvas px-2 py-1 text-xs text-ink hover:bg-hover pointer-coarse:py-1.5"
           title="启用全模块标准工具集：全部业务动作 + 工作台摘要（写操作仍按 L1 / L2 / L3 治理）"
           data-tool-select-recommended
         >

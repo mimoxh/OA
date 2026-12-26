@@ -38,7 +38,7 @@ export function SearchInput({ placeholder = "搜索…", param = "q", className 
         value={value}
         onChange={(e) => setValue(e.target.value)}
         placeholder={placeholder}
-        className="h-[33px] w-full rounded-[7px] border border-line-strong bg-white pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-[120ms] focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-8"
+        className="h-[33px] w-full rounded-[7px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-8"
       />
     </label>
   );
@@ -124,7 +124,7 @@ export function FilterPills({
               router.replace(`${pathname}${next.toString() ? `?${next}` : ""}`);
             }}
             className={cn(
-              "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-[background-color,color,transform] duration-[70ms] active:scale-[0.97]",
+              "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-[background-color,color,transform] duration-instant active:scale-[0.97]",
               active ? "oa-obsidian-badge !font-sans" : "text-ink-2 hover:bg-hover hover:text-ink",
             )}
           >

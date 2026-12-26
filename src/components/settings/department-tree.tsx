@@ -142,7 +142,7 @@ export function DepartmentTree({
                 onClick={() => select(d.id)}
                 onContextMenu={onDeptContextMenu(d)}
                 className={cn(
-                  "group flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-sm transition-colors hover:bg-hover",
+                  "group flex h-8 cursor-pointer items-center gap-1 rounded-md pr-1 text-sm transition-colors duration-instant hover:bg-hover",
                   selected?.id === d.id && "bg-active/70",
                 )}
                 style={{ paddingLeft: 4 + d.depth * 18 }}

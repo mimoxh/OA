@@ -289,8 +289,8 @@ export function TableView({
       style={virtual ? { maxHeight: compact ? 480 : "calc(100vh - 220px)", minHeight: 240 } : undefined}
       className={
         virtual
-          ? "overflow-auto rounded-[10px] border border-line bg-white [overflow-anchor:none]"
-          : "overflow-x-auto rounded-[10px] border border-line bg-white"
+          ? "overflow-auto rounded-[10px] border border-line bg-canvas [overflow-anchor:none]"
+          : "overflow-x-auto rounded-[10px] border border-line bg-canvas"
       }
     >
       <table className="w-max min-w-full border-collapse text-left text-[13px]">
@@ -310,7 +310,7 @@ export function TableView({
                   checked={allSelected}
                   onChange={onToggleSelectAll}
                   aria-label="全选"
-                  className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-[120ms] active:scale-90"
+                  className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-fast active:scale-90"
                 />
               </th>
             )}
@@ -449,7 +449,7 @@ export function TableView({
                             type="checkbox"
                             checked={selectedIds.has(row.id)}
                             onChange={() => onToggleSelect(row.id)}
-                            className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-[120ms] active:scale-90"
+                            className="size-3.5 cursor-pointer rounded accent-brand transition-transform duration-fast active:scale-90"
                             aria-label="选择行"
                           />
                         </div>
@@ -536,7 +536,7 @@ export function TableView({
             <tr className="border-t border-line/80">
               <td
                 colSpan={columns.length + 2}
-                className={virtual ? "sticky bottom-7 z-10 h-7 bg-white p-0 shadow-[inset_0_1px_0_0_var(--color-line)]" : "p-0"}
+                className={virtual ? "sticky bottom-7 z-10 h-7 bg-canvas p-0 shadow-[inset_0_1px_0_0_var(--color-line)]" : "p-0"}
               >
                 <button
                   type="button"

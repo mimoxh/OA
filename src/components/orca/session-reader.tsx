@@ -386,7 +386,7 @@ export function SessionStreamEntries({
               <button
                 type="button"
                 onClick={() => setShowNoReply((v) => !v)}
-                className="text-[11.5px] text-ink-4 transition-colors duration-[70ms] hover:text-ink-2"
+                className="text-[11.5px] text-ink-4 transition-colors duration-instant hover:text-ink-2"
                 data-orca-toggle-noreply
               >
                 {showNoReply
@@ -674,7 +674,7 @@ export function ConvertSessionToTaskDialog({
             <>
               <Button onClick={() => setOpen(false)}>关闭</Button>
               <LinkButton variant="primary" href={created.href} data-orca-open-created-task>
-                打开任务 {created.code}
+                打开任务 <span className="font-mono">{created.code}</span>
                 <ArrowRight className="size-3.5" />
               </LinkButton>
             </>

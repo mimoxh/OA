@@ -14,9 +14,9 @@ export function WebFullLink() {
       onClick={async () => {
         if (!(await openMobileExternal(`${location.origin}/work`))) toast.error("无法打开系统浏览器");
       }}
-      className="flex w-full items-center gap-3 rounded-xl border border-line bg-white p-3 text-left active:bg-sidebar"
+      className="flex w-full items-center gap-3 rounded-xl border border-line bg-canvas p-3 text-left active:bg-sidebar"
     >
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[#787774]/10 text-[#787774]">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-ink-3/10 text-ink-3">
         <Globe className="size-5" />
       </span>
       <span className="min-w-0 flex-1">

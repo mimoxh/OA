@@ -222,7 +222,7 @@ function ProviderFields({
                 setResult(null);
               }}
               className={cn(
-                "rounded-lg border p-3 text-left transition-colors",
+                "rounded-lg border p-3 text-left transition-colors duration-instant",
                 form.kind === p.kind ? "border-accent bg-accent-soft/60 ring-[3px] ring-accent/10" : "border-line hover:bg-hover",
               )}
             >
@@ -307,7 +307,7 @@ function ProviderFields({
           拉取模型
         </Button>
         {result && (
-          <span className={cn("text-xs", result.ok ? "text-emerald-700" : "text-danger")} data-test-result={result.ok ? "ok" : "fail"}>
+          <span className={cn("text-xs", result.ok ? "text-tag-green-ink" : "text-danger")} data-test-result={result.ok ? "ok" : "fail"}>
             {result.ok ? "✓ " : "✗ "}
             {result.message}
             {result.latencyMs ? ` · ${result.latencyMs}ms` : ""}

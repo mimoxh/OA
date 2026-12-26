@@ -33,9 +33,9 @@ export function CardView({ messageId, card, meId, fluid = false }: { messageId: 
   return <BizCardView messageId={messageId} card={card} fluid={fluid} />;
 }
 
-const CARD_CLS = "w-[320px] max-w-[80vw] overflow-hidden oa-spotlight rounded-[10px] border border-line bg-white shadow-card max-md:max-w-full";
+const CARD_CLS = "w-[320px] max-w-[80vw] overflow-hidden oa-spotlight rounded-[10px] border border-line bg-canvas shadow-card max-md:max-w-full";
 const cardCls = (fluid: boolean) =>
-  fluid ? "oa-spotlight w-full overflow-hidden rounded-[10px] border border-line bg-white shadow-card" : CARD_CLS;
+  fluid ? "oa-spotlight w-full overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card" : CARD_CLS;
 
 function BizCardView({ messageId, card, fluid }: { messageId: string; card: Card; fluid: boolean }) {
   const { run, pending } = useAction();

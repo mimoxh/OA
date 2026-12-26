@@ -45,7 +45,7 @@ export function InlineRemarkEditor({
       aria-label={remark ? `修改备注：${remark}` : `给 ${name} 添加备注`}
       data-testid="remark-inline-trigger"
       className={cn(
-        "group -mx-1.5 flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none",
+        "group -mx-1.5 flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors duration-instant hover:bg-hover focus-visible:bg-hover focus-visible:outline-none",
         className,
       )}
     >

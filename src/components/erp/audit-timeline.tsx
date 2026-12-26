@@ -13,7 +13,7 @@ export function AuditTimeline({
     <ol className="relative ml-2.5 border-l border-line">
       {logs.map((l) => (
         <li key={l.id} className="relative pb-3 pl-5 last:pb-0">
-          <span className="absolute -left-[5px] top-1.5 size-2.5 rounded-full border-2 border-white bg-line-strong" />
+          <span className="absolute -left-[5px] top-1.5 size-2.5 rounded-full border-2 border-canvas bg-line-strong" />
           <div className="flex flex-wrap items-center gap-x-2 text-sm">
             {l.user ? (
               <span className="inline-flex items-center gap-1.5 font-medium">

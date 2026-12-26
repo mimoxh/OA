@@ -199,11 +199,11 @@ export function Milestones({ projectId, milestones, canManage }: { projectId: st
           const late = m.status === "OPEN" && m.dueDate && new Date(m.dueDate).getTime() < today;
           return (
             <li key={m.id} id={`milestone-${m.id}`} className="relative">
-              <span className={cn("absolute -left-[31px] top-4 size-3 rotate-45 rounded-[2px] ring-4 ring-white", m.status === "DONE" ? "bg-[#448361]" : "bg-[#d9730d]")} />
+              <span className={cn("absolute -left-[31px] top-4 size-3 rotate-45 rounded-[2px] ring-4 ring-canvas", m.status === "DONE" ? "bg-dot-teal" : "bg-dot-amber")} />
               <div
                 data-milestone-card={m.id}
                 onContextMenu={onContextMenuFor(m)}
-                className="rounded-lg border border-line bg-white p-4"
+                className="rounded-lg border border-line bg-canvas p-4"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -264,7 +264,7 @@ export function Milestones({ projectId, milestones, canManage }: { projectId: st
                 </div>
                 <div className="mt-3 flex items-center gap-3">
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-hover">
-                    <div className="h-full rounded-full bg-[#448361]" style={{ width: `${pct}%` }} />
+                    <div className="h-full rounded-full bg-dot-teal" style={{ width: `${pct}%` }} />
                   </div>
                   <span className="shrink-0 text-xs tabular-nums text-ink-2">
                     {m.done}/{m.total} 任务 · {pct}%

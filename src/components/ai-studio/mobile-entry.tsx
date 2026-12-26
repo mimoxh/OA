@@ -8,7 +8,7 @@ import { useAiPendingCount } from "./pending-count";
 export function AiStudioMobileEntry() {
   const pending = useAiPendingCount(true);
   return (
-    <Link href="/studio" className="flex items-center gap-3 rounded-xl border border-line bg-white p-3 active:bg-sidebar" data-mobile-ai-studio>
+    <Link href="/studio" className="flex items-center gap-3 rounded-xl border border-line bg-canvas p-3 active:bg-sidebar" data-mobile-ai-studio>
       <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-tag-purple text-tag-purple-ink">
         <BotMessageSquare className="size-5" />
       </span>

@@ -24,19 +24,19 @@ export function RouteHeader({
   const moving = status === "IN_TRANSIT";
   const cancelled = status === "CANCELLED";
   return (
-    <div className={cn("rounded-lg border border-line bg-gradient-to-b from-sidebar to-white px-5 pb-4 pt-5", cancelled && "opacity-60")}>
+    <div className={cn("overflow-x-auto rounded-lg border border-line bg-gradient-to-b from-sidebar to-canvas px-5 pb-4 pt-5 max-md:px-3", cancelled && "opacity-60")}>
       <div className="flex items-start">
         {points.map((p, i) => {
           const done = !cancelled && i <= reached;
           const isEnd = i === 0 || i === last;
           return (
             <Fragment key={`${p}-${i}`}>
-              <div className={cn("flex shrink-0 flex-col items-center", isEnd ? "w-28" : "w-20")}>
+              <div className={cn("flex shrink-0 flex-col items-center", isEnd ? "w-28 max-md:w-24" : "w-20 max-md:w-16")}>
                 <span
                   className={cn(
                     "flex items-center justify-center rounded-full border-2",
                     isEnd ? "size-4" : "size-3 mt-0.5",
-                    done ? "border-[#448361] bg-[#448361]" : "border-line-strong bg-white",
+                    done ? "border-dot-teal bg-dot-teal" : "border-line-strong bg-canvas",
                   )}
                 />
                 <span className={cn("mt-2 text-center text-xs leading-snug", isEnd ? "font-medium text-ink" : "text-ink-2")}>{p}</span>
@@ -44,11 +44,11 @@ export function RouteHeader({
               </div>
               {i < last && (
                 <div className="relative mt-[7px] h-0.5 min-w-8 flex-1 rounded-full bg-line-strong">
-                  {!cancelled && i < reached && <div className="absolute inset-0 rounded-full bg-[#448361]" />}
+                  {!cancelled && i < reached && <div className="absolute inset-0 rounded-full bg-dot-teal" />}
                   {!cancelled && moving && i === reached && (
                     <>
-                      <div className="absolute inset-y-0 left-0 w-1/2 rounded-full bg-[#448361]" />
-                      <span className="absolute left-1/2 top-1/2 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#9065b0] text-white shadow-card">
+                      <div className="absolute inset-y-0 left-0 w-1/2 rounded-full bg-dot-teal" />
+                      <span className="absolute left-1/2 top-1/2 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-dot-violet text-white shadow-card">
                         <Truck className="size-4" />
                       </span>
                     </>

@@ -74,13 +74,13 @@ export function DocCard({
         <div
           data-doc-card={doc.id}
           onPointerMove={updateSpotlightCoords}
-          className="oa-spotlight group relative flex flex-col overflow-hidden rounded-[10px] border border-line bg-white p-4"
+          className="oa-spotlight group relative flex flex-col overflow-hidden rounded-[10px] border border-line bg-canvas p-4"
         >
           <div className="absolute right-2.5 top-2.5 z-10">
             <DocItemMoreButton
               title={doc.title || "无标题"}
               getItems={getItems}
-              className="oa-btn-ghost flex size-7 items-center justify-center rounded-[7px] border border-transparent bg-white text-ink-3 opacity-0 transition-opacity hover:border-line hover:text-ink group-hover:opacity-100 data-[state=open]:opacity-100 max-md:opacity-100"
+              className="oa-btn-ghost flex size-7 items-center justify-center rounded-[7px] border border-transparent bg-canvas text-ink-3 opacity-0 transition-opacity hover:border-line hover:text-ink group-hover:opacity-100 data-[state=open]:opacity-100 max-md:opacity-100"
             />
           </div>
           <Link href={`/docs/${doc.id}`} className="flex flex-1 flex-col">

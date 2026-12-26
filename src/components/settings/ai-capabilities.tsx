@@ -176,7 +176,7 @@ export function EndpointPresetPicker({ active, onPick }: { active: string | null
             data-endpoint-preset={p.key}
             onClick={() => onPick(p)}
             className={cn(
-              "h-7 rounded-full border px-2.5 text-xs transition-colors",
+              "h-7 rounded-full border px-2.5 text-xs transition-colors duration-instant",
               active === p.key ? "border-accent bg-accent-soft/60 text-ink" : "border-line text-ink-2 hover:bg-hover",
             )}
           >
@@ -204,7 +204,7 @@ export function probeSummary(r: CapabilityProbeResult, capability: AiExtraCapabi
 
 function ProbeResult({ r, capability }: { r: CapabilityProbeResult; capability: AiExtraCapability }) {
   return (
-    <span className={cn("text-xs", r.ok ? "text-emerald-700" : "text-danger")} data-probe-result={r.ok ? "ok" : "fail"} title={r.message}>
+    <span className={cn("text-xs", r.ok ? "text-tag-green-ink" : "text-danger")} data-probe-result={r.ok ? "ok" : "fail"} title={r.message}>
       {r.ok ? "✓ " : "✗ "}
       {probeSummary(r, capability)}
       {r.latencyMs ? ` · ${r.latencyMs}ms` : ""}
@@ -401,7 +401,7 @@ export function CapabilityModelList({ providerId, baseUrl, models }: { providerI
             {r ? (
               <ProbeResult r={r} capability={m.capability} />
             ) : m.lastTestOk !== null ? (
-              <span className={m.lastTestOk ? "text-emerald-700" : "text-danger"} title={m.lastTestMessage ?? undefined}>
+              <span className={m.lastTestOk ? "text-tag-green-ink" : "text-danger"} title={m.lastTestMessage ?? undefined}>
                 {m.lastTestOk ? <Check className="inline size-3" /> : "✗"} 上次测试{m.lastTestOk ? "通过" : "失败"}
               </span>
             ) : (

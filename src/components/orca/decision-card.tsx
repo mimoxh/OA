@@ -411,7 +411,7 @@ export function DecisionCard({
             <button
               type="button"
               onClick={() => setExpandedContext((v) => !v)}
-              className="mt-1 inline-flex items-center gap-1 text-[12px] font-medium text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+              className="mt-1 inline-flex items-center gap-1 text-[12px] font-medium text-ink-3 transition-colors duration-instant hover:text-ink"
               data-orca-decision-expand-context
             >
               {expandedContext ? (
@@ -471,7 +471,7 @@ export function DecisionCard({
                           data-orca-decision-option={opt.label}
                           data-orca-option={`${q.id}:${opt.label}`}
                           className={cn(
-                            "oa-row-hover flex w-full items-start gap-2.5 px-2.5 py-2 text-left transition-colors duration-[70ms]",
+                            "oa-row-hover flex w-full items-start gap-2.5 px-2.5 py-2 text-left transition-colors duration-instant",
                             selected && "bg-active",
                             isLockedForSubmit && "cursor-not-allowed opacity-75",
                           )}
@@ -481,7 +481,7 @@ export function DecisionCard({
                             <span
                               aria-hidden
                               className={cn(
-                                "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-[70ms]",
+                                "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-instant",
                                 selected
                                   ? "border-brand bg-brand text-white"
                                   : "border-line-strong bg-canvas",
@@ -493,13 +493,13 @@ export function DecisionCard({
                             <span
                               aria-hidden
                               className={cn(
-                                "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-[70ms]",
+                                "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-instant",
                                 selected
                                   ? "border-brand bg-brand"
                                   : "border-line-strong bg-canvas",
                               )}
                             >
-                              {selected && <span className="size-1.5 rounded-full bg-white" />}
+                              {selected && <span className="size-1.5 rounded-full bg-canvas" />}
                             </span>
                           )}
 

@@ -77,7 +77,7 @@ function Toggle({ checked, disabled, onChange, label }: { checked: boolean; disa
         checked ? "bg-accent" : "bg-line-strong",
       )}
     >
-      <span className={cn("inline-block size-4 rounded-full bg-white shadow transition-transform", checked ? "translate-x-[18px]" : "translate-x-0.5")} />
+      <span className={cn("inline-block size-4 rounded-full bg-canvas shadow transition-transform", checked ? "translate-x-[18px]" : "translate-x-0.5")} />
     </button>
   );
 }
@@ -260,7 +260,7 @@ function AppsTab({ has, setPerm, grantable, readOnly, disabledApps }: PermTabPro
           return (
             <div key={m.key} className="flex items-start gap-3 border-b border-line px-4 py-3 last:border-0">
               <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar">
-                <Icon className="size-4" style={{ color: m.key === "orca" ? "#18181b" : (nav?.color ?? "#787774") }} />
+                <Icon className="size-4" style={{ color: m.key === "orca" ? "var(--brand)" : (nav?.color ?? "var(--ink-3)") }} />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-ink">
@@ -410,7 +410,7 @@ function ScopeTab({
                     title={!ok ? "不能放宽到超出你自己的数据范围" : DATA_SCOPE_LABELS[s].description}
                     onClick={() => setScope(m.key, s)}
                     className={cn(
-                      "rounded-md border px-2 py-1.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed",
+                      "rounded-md border px-2 py-1.5 text-left text-[13px] transition-colors duration-instant disabled:cursor-not-allowed",
                       current === s ? "border-accent bg-accent-soft font-medium text-accent" : "border-line text-ink-2 hover:bg-hover",
                       !ok && current !== s && "opacity-40",
                     )}

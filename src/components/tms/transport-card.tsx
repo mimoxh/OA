@@ -29,9 +29,9 @@ export function TransportCard({ order, action, showStatus }: { order: BoardOrder
         ? { label: "发车", at: order.departedAt }
         : { label: "计划", at: order.plannedAt };
   return (
-    <div className="group rounded-lg border border-line bg-white p-3 shadow-card transition-colors hover:border-line-strong">
+    <div className="group rounded-lg border border-line bg-canvas p-3 shadow-card transition-colors hover:border-line-strong">
       <div className="flex items-center justify-between gap-2">
-        <Link href={`/tms/orders/${order.id}`} className="text-[13px] font-semibold tabular-nums text-ink hover:text-accent hover:underline">
+        <Link href={`/tms/orders/${order.id}`} className="text-[13px] font-semibold tabular-nums text-ink hover:text-accent hover:underline font-mono">
           {order.no}
         </Link>
         {showStatus && <StatusBadge map={TRANSPORT_STATUS} value={order.status} />}

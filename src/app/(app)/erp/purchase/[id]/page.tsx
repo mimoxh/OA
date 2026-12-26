@@ -175,7 +175,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
           <Property label="创建时间">{formatDateTime(po.createdAt)}</Property>
           <Property label="审批单">
             {current ? (
-              <Link href={`/oa/approvals/${current.id}`} className="inline-flex items-center gap-1 text-accent hover:underline">
+              <Link href={`/oa/approvals/${current.id}`} className="inline-flex items-center gap-1 text-accent hover:underline font-mono">
                 {current.no}
                 <ExternalLink className="size-3" />
               </Link>
@@ -210,7 +210,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
                   <TD className="text-right tabular-nums">
                     {formatNumber(i.quantity)} <span className="text-ink-3">{i.product.unit}</span>
                   </TD>
-                  <TD className={`text-right tabular-nums ${i.receivedQty >= i.quantity ? "text-[#448361]" : i.receivedQty > 0 ? "text-[#cb912f]" : "text-ink-3"}`}>
+                  <TD className={`text-right tabular-nums ${i.receivedQty >= i.quantity ? "text-tag-green-ink" : i.receivedQty > 0 ? "text-dot-amber" : "text-ink-3"}`}>
                     {formatNumber(i.receivedQty)}
                   </TD>
                   <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>
@@ -231,7 +231,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
           {current ? (
             <Card className="p-4">
               <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-                <Link href={`/oa/approvals/${current.id}`} className="font-medium text-accent hover:underline">
+                <Link href={`/oa/approvals/${current.id}`} className="font-medium text-accent hover:underline font-mono">
                   {current.no}
                 </Link>
                 <StatusBadge map={APPROVAL_STATUS} value={current.status} />
@@ -260,7 +260,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
                     <span key={h.id}>
                       {i > 0 && "、"}
                       <Link href={`/oa/approvals/${h.id}`} className="hover:underline">
-                        {h.no}（{APPROVAL_STATUS[h.status].label}）
+                        <span className="font-mono">{h.no}</span>（{APPROVAL_STATUS[h.status].label}）
                       </Link>
                     </span>
                   ))}
@@ -289,7 +289,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
               {po.inboundOrders.map((ib) => (
                 <TR key={ib.id}>
                   <TD>
-                    <Link href={`/wms/inbound/${ib.id}`} className="font-medium text-accent hover:underline">
+                    <Link href={`/wms/inbound/${ib.id}`} className="font-medium text-accent hover:underline font-mono">
                       {ib.no}
                     </Link>
                   </TD>

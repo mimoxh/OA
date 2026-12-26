@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { flattenDepartments } from "@/components/settings/dept-utils";
 import { ContextPanel } from "@/components/shell/context-panel";
 import { Avatar } from "@/components/ui/avatar";
+import { DEFAULT_AVATAR_COLOR } from "@/components/ui/avatar-palette";
 import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
@@ -26,7 +27,7 @@ function DeptLink({ href, label, count, depth = 0, active }: { href: string; lab
     <Link
       href={href}
       className={cn(
-        "flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors hover:bg-active/70",
+        "flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors duration-instant hover:bg-active/70",
         active && "bg-active/80 font-medium text-ink",
       )}
       style={{ paddingLeft: 8 + depth * 14 }}
@@ -145,7 +146,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                   replace
                   className={cn(
                     "shrink-0 rounded-full border px-3 py-1 text-[13px]",
-                    active ? "border-accent bg-accent-soft text-accent" : "border-line bg-white text-ink-2",
+                    active ? "border-accent bg-accent-soft text-accent" : "border-line bg-canvas text-ink-2",
                   )}
                 >
                   {d.label}
@@ -166,7 +167,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
             </div>
           )}
           {/* overflow-clip 而不是 overflow-hidden：保留圆角裁切，同时不打断手机端字母分组标题的吸顶 */}
-          <div className="mt-4 divide-y divide-line overflow-clip rounded-lg border border-line bg-white max-md:mr-3">
+          <div className="mt-4 divide-y divide-line overflow-clip rounded-lg border border-line bg-canvas max-md:mr-3">
             {users.length === 0 && bots.length === 0 && orcaBotsShown.length === 0 ? (
               <div className="p-4">
                 <EmptyState icon={<Users />} title="没有找到成员" description="换个搜索词或部门试试。" />
@@ -196,7 +197,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                     remark: remarks[u.id] ?? null,
                   }}
                 >
-                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-id={u.id}>
+                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-instant hover:bg-hover" data-contact-id={u.id}>
                     <Avatar name={shownName(u)} color={u.avatarColor} size={36} />
                     <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
                       <span className="block truncate text-sm font-medium text-ink" data-contact-name>{shownName(u)}</span>
@@ -232,7 +233,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                     remark: remarks[b.id] ?? null,
                   }}
                 >
-                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-id={b.id}>
+                  <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-instant hover:bg-hover" data-contact-id={b.id}>
                     <Avatar name={shownName(b)} color={b.avatarColor} size={36} />
                     <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
                       <span className="flex items-center gap-1.5">
@@ -264,7 +265,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                       email: "",
                       phone: null,
                       title: "Orca Bot",
-                      avatarColor: ob.avatarColor ?? "#787774",
+                      avatarColor: ob.avatarColor ?? DEFAULT_AVATAR_COLOR,
                       departmentName: null,
                       roleName: "Orca Bot",
                       isBot: true,
@@ -279,7 +280,7 @@ export default async function ContactsPage({ searchParams }: PageProps<"/contact
                       orcaHostName: ob.hostName,
                     }}
                   >
-                    <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover" data-contact-orca-bot={ob.botId}>
+                    <button type="button" className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-instant hover:bg-hover" data-contact-orca-bot={ob.botId}>
                       <Avatar name={remarks[ob.virtualUserId] || ob.botName} color={ob.avatarColor} size={36} />
                       <span className="w-44 min-w-0 shrink-0 max-sm:flex-1">
                         <span className="flex items-center gap-1.5">

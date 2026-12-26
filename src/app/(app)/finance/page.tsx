@@ -114,9 +114,9 @@ export default async function FinanceOverviewPage() {
             <TrendChart
               data={trend}
               series={[
-                { key: "revenue", name: "收入", color: "#448361" },
-                { key: "cost", name: "营业成本", color: "#9065b0" },
-                { key: "expense", name: "期间费用", color: "#e8a250" },
+                { key: "revenue", name: "收入", color: "var(--dot-teal)" },
+                { key: "cost", name: "营业成本", color: "var(--dot-violet)" },
+                { key: "expense", name: "期间费用", color: "var(--dot-amber)" },
               ]}
             />
           </Card>
@@ -160,7 +160,7 @@ export default async function FinanceOverviewPage() {
                   return (
                     <TR key={i.id}>
                       <TD>
-                        <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline">
+                        <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline font-mono">
                           {i.no}
                         </Link>
                         <div>
@@ -197,7 +197,7 @@ export default async function FinanceOverviewPage() {
                 {recent.map((e) => (
                   <TR key={e.id}>
                     <TD>
-                      <Link href={`/finance/vouchers/${e.id}`} className="font-medium hover:underline">
+                      <Link href={`/finance/vouchers/${e.id}`} className="font-medium hover:underline font-mono">
                         {e.no}
                       </Link>
                       <div className="max-w-72 truncate text-xs text-ink-3">{e.memo}</div>

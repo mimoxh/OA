@@ -229,7 +229,7 @@ export function FlowDesigner({ flow, instanceCount, members, roles, departments 
                 </div>
               )}
               {fields.map((f, i) => (
-                <div key={f.uid} className="rounded-lg border border-line bg-white">
+                <div key={f.uid} className="rounded-lg border border-line bg-canvas">
                   <div className="flex items-center gap-2 px-2 py-1.5">
                     <IconButton aria-label={f.open ? "收起" : "展开"} onClick={() => updateField(f.uid, { open: !f.open })}>
                       {f.open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
@@ -337,7 +337,7 @@ export function FlowDesigner({ flow, instanceCount, members, roles, departments 
         <SectionTitle title="审批节点" description="按顺序流转；同一节点有多名审批人时为或签，任一人处理即可" />
         <div className="max-w-2xl">
           <div className="flex items-center gap-2.5 rounded-lg border border-line bg-sidebar px-3 py-2 text-sm">
-            <span className="flex size-6 items-center justify-center rounded-full bg-[#448361] text-white">
+            <span className="flex size-6 items-center justify-center rounded-full bg-dot-teal text-white">
               <Send className="size-3" />
             </span>
             <span className="font-medium text-ink">发起人</span>
@@ -346,7 +346,7 @@ export function FlowDesigner({ flow, instanceCount, members, roles, departments 
           {steps.map((s, i) => (
             <div key={s.uid}>
               <Connector onAdd={() => addStep(i)} />
-              <div className="rounded-lg border border-line bg-white p-3 shadow-card">
+              <div className="rounded-lg border border-line bg-canvas p-3 shadow-card">
                 <div className="flex items-center gap-2">
                   <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-medium text-white">{i + 1}</span>
                   <Input
@@ -429,7 +429,7 @@ export function FlowDesigner({ flow, instanceCount, members, roles, departments 
         </div>
       </section>
 
-      <div className="sticky bottom-0 z-10 -mx-2 flex items-center gap-2 border-t border-line bg-white px-2 py-3">
+      <div className="sticky bottom-0 z-10 -mx-2 flex items-center gap-2 border-t border-line bg-canvas px-2 py-3">
         <Button variant="primary" size="md" loading={pending} onClick={save}>
           {isNew ? "创建流程" : "保存修改"}
         </Button>
@@ -469,7 +469,7 @@ function Connector({ onAdd }: { onAdd: () => void }) {
         onClick={onAdd}
         aria-label="在此添加审批节点"
         title="添加审批节点"
-        className="absolute left-[14px] top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full border border-line-strong bg-white text-ink-3 transition-colors hover:border-accent hover:text-accent"
+        className="absolute left-[14px] top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full border border-line-strong bg-canvas text-ink-3 transition-colors hover:border-accent hover:text-accent"
       >
         <Plus className="size-3" />
       </button>

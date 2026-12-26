@@ -54,14 +54,14 @@ export const TYPE_ICON: Record<string, ReactNode> = {
 };
 
 const TYPE_COLOR: Record<string, string> = {
-  mention: "#d9730d",
-  comment: "#337ea9",
-  approval: "#e16b16",
-  task: "#9065b0",
-  order: "#2383e2",
-  announcement: "#d44c47",
-  event: "#448361",
-  system: "#787774",
+  mention: "var(--dot-amber)",
+  comment: "var(--dot-blue)",
+  approval: "var(--dot-brown)",
+  task: "var(--dot-violet)",
+  order: "var(--dot-pink)",
+  announcement: "var(--dot-red)",
+  event: "var(--dot-teal)",
+  system: "var(--ink-3)",
 };
 
 function groupLabel(d: Date) {
@@ -180,7 +180,7 @@ export function InboxList({ items }: { items: InboxItem[] }) {
                 onContextMenu={onContextMenuFor(n)}
                 onKeyDown={(e) => e.key === "Enter" && open(n)}
                 className={cn(
-                  "group relative flex cursor-pointer gap-3 rounded-md px-2 py-2.5 transition-colors hover:bg-hover",
+                  "group relative flex cursor-pointer gap-3 rounded-md px-2 py-2.5 transition-colors duration-instant hover:bg-hover",
                   !n.read && "bg-accent-soft/40",
                 )}
               >
@@ -192,8 +192,8 @@ export function InboxList({ items }: { items: InboxItem[] }) {
                   )}
                   {n.actor && (
                     <span
-                      className="absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full text-white ring-2 ring-white [&>svg]:size-2.5"
-                      style={{ backgroundColor: TYPE_COLOR[n.type] ?? "#787774" }}
+                      className="absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full text-white ring-2 ring-canvas [&>svg]:size-2.5"
+                      style={{ backgroundColor: TYPE_COLOR[n.type] ?? "var(--ink-3)" }}
                     >
                       {TYPE_ICON[n.type] ?? <Bell />}
                     </span>
@@ -209,7 +209,7 @@ export function InboxList({ items }: { items: InboxItem[] }) {
                   {n.body && <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-2">{n.body}</p>}
                   <span className="mt-1 inline-block text-[11px] text-ink-3">{NOTIFICATION_TYPE[n.type] ?? n.type}</span>
                 </div>
-                {!n.read && <span className="absolute right-2 top-1/2 size-2 -translate-y-1/2 rounded-full bg-accent max-md:right-10 md:group-hover:hidden" aria-label="未读" />}
+                {!n.read && <span className="absolute right-2 top-1/2 size-[7px] -translate-y-1/2 rounded-full bg-accent max-md:right-10 md:group-hover:hidden" aria-label="未读" />}
                 {mobile ? (
                   <button
                     type="button"
@@ -223,7 +223,7 @@ export function InboxList({ items }: { items: InboxItem[] }) {
                     <MoreHorizontal className="size-4" />
                   </button>
                 ) : (
-                  <div className="invisible absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-white shadow-pop group-hover:visible focus-within:visible">
+                  <div className="invisible absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-canvas shadow-pop group-hover:visible focus-within:visible">
                     <IconButton
                       size="md"
                       title={n.read ? "标为未读" : "标为已读"}

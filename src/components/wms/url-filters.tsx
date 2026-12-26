@@ -21,7 +21,7 @@ function useParamSetter() {
 }
 
 const control =
-  "h-7 rounded-md border border-line-strong bg-white px-2 text-[13px] text-ink focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15";
+  "h-7 rounded-md border border-line-strong bg-canvas px-2 text-[13px] text-ink focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15";
 
 /** 同步到 URL 查询参数的下拉筛选 */
 export function UrlSelect({

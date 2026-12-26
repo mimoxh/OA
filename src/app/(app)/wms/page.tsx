@@ -11,7 +11,7 @@ import { Card, EmptyState, Page, PageHeader, Section, StatCard, TopBar } from "@
 import { MovementTable, movementInclude } from "@/components/wms/movement-table";
 import { ModuleEntries } from "@/components/mobile/module-entries";
 
-const BAR_COLORS = ["#9065b0", "#2383e2", "#448361", "#cb912f", "#d44c47", "#337ea9"];
+const BAR_COLORS = ["var(--dot-violet)", "var(--dot-blue)", "var(--dot-teal)", "var(--dot-amber)", "var(--dot-red)", "var(--dot-brown)"];
 
 export default async function WmsOverviewPage() {
   const user = await requireUser();
@@ -102,9 +102,9 @@ export default async function WmsOverviewPage() {
         <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
           <Link
             href="/wms/inventory?low=1"
-            className="flex items-center gap-3 rounded-lg border border-line bg-white p-4 transition-colors hover:bg-sidebar"
+            className="flex items-center gap-3 rounded-lg border border-line bg-canvas p-4 transition-colors duration-instant hover:bg-sidebar"
           >
-            <span className={`flex size-9 items-center justify-center rounded-md ${lowCount ? "bg-tag-red text-danger" : "bg-tag-green text-[#448361]"}`}>
+            <span className={`flex size-9 items-center justify-center rounded-md ${lowCount ? "bg-tag-red text-danger" : "bg-tag-green text-tag-green-ink"}`}>
               <AlertTriangle className="size-4" />
             </span>
             <div>
@@ -158,7 +158,7 @@ export default async function WmsOverviewPage() {
               <div className="divide-y divide-line border-y border-line">
                 {pendingIn.slice(0, 6).map((o) => (
                   <Link key={o.id} href={`/wms/inbound/${o.id}`} className="flex items-center gap-2 px-1 py-2 text-sm hover:bg-sidebar">
-                    <span className="font-medium tabular-nums">{o.no}</span>
+                    <span className="font-medium tabular-nums font-mono">{o.no}</span>
                     <StatusBadge map={INBOUND_TYPE} value={o.type} />
                     <span className="flex-1 truncate text-ink-2">{o.warehouse.name}</span>
                     <span className="text-xs text-ink-3">{o._count.items} 项 · 预计 {formatDate(o.expectedDate)}</span>
@@ -182,7 +182,7 @@ export default async function WmsOverviewPage() {
               <div className="divide-y divide-line border-y border-line">
                 {pendingOut.slice(0, 6).map((o) => (
                   <Link key={o.id} href={`/wms/outbound/${o.id}`} className="flex items-center gap-2 px-1 py-2 text-sm hover:bg-sidebar">
-                    <span className="font-medium tabular-nums">{o.no}</span>
+                    <span className="font-medium tabular-nums font-mono">{o.no}</span>
                     <StatusBadge map={OUTBOUND_TYPE} value={o.type} />
                     <span className="flex-1 truncate text-ink-2">{o.salesOrder?.customer.name ?? o.warehouse.name}</span>
                     <StatusBadge map={OUTBOUND_STATUS} value={o.status} />

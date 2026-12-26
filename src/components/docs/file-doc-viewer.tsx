@@ -250,7 +250,7 @@ export function FileDocView({ doc, file, reading, ancestors, favorite: initialFa
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5" data-file-actions>
-            <a href={downloadHref} download={file.fileName} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-white px-2.5 text-[13px] font-medium text-ink shadow-card hover:bg-hover" data-file-download>
+            <a href={downloadHref} download={file.fileName} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-canvas px-2.5 text-[13px] font-medium text-ink shadow-card hover:bg-hover" data-file-download>
               <Download className="size-3.5" />
               下载原文件
             </a>
@@ -274,12 +274,12 @@ export function FileDocView({ doc, file, reading, ancestors, favorite: initialFa
             // 固定高度（不用 flex-1：父容器高度由内容决定时 flex-basis 会让高度退化为最小值）
             "relative min-h-[420px] shrink-0 overflow-hidden rounded-lg border border-line",
             mobile ? "h-[calc(100dvh-13.5rem)]" : "h-[calc(100dvh-10.5rem)]",
-            dark ? "bg-[#2b2b2e]" : "bg-[#f3f3f1]",
+            dark ? "bg-dock-raised" : "bg-sunken",
           )}
           data-file-preview={reading ? "doc-reading" : kind}
         >
           {reading ? (
-            <div className="absolute inset-0 overflow-y-auto bg-white">
+            <div className="absolute inset-0 overflow-y-auto bg-canvas">
               <div className="border-b border-line bg-sidebar px-4 py-2 text-xs text-ink-2">
                 旧版 Word（.doc）以阅读视图显示服务端提取的正文，排版可能与原文件不同；完整版式请下载原文件查看
                 {canWrite && file.convert ? "，或另存为在线文档后编辑。" : "。"}
@@ -502,7 +502,7 @@ function ConvertDialog({
             ) : (
               <label className="block space-y-1.5 text-[13px] text-ink-2">
                 <span>选择要导入的工作表（首行作为字段名，最多导入 2000 行）</span>
-                <select className="h-8 w-full rounded-md border border-line bg-white px-2 text-sm text-ink" value={sheet} onChange={(e) => setSheet(e.target.value)} data-file-convert-sheet>
+                <select className="h-8 w-full rounded-md border border-line bg-canvas px-2 text-sm text-ink" value={sheet} onChange={(e) => setSheet(e.target.value)} data-file-convert-sheet>
                   {sheets.map((s) => (
                     <option key={s.name} value={s.name}>
                       {s.name}（{s.rows} 行）

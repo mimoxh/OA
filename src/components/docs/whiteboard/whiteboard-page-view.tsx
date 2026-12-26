@@ -72,7 +72,7 @@ export function WhiteboardPageView({
               aria-label={starred ? "取消收藏" : "添加到收藏"}
               onClick={() => void run(() => toggleFavorite(board.id), { onSuccess: (data) => setStarred(data.favorite) })}
             >
-              <Star className={starred ? "size-4 fill-amber-400 text-amber-400" : "size-4"} />
+              <Star className={starred ? "size-4 fill-dot-amber text-dot-amber" : "size-4"} />
             </IconButton>
             <IconButton title="历史版本" aria-label="历史版本" onClick={() => setHistoryOpen(true)}>
               <History className="size-4" />

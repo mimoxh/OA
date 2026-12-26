@@ -576,7 +576,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
           <Property label="创建时间" icon={<Clock />}>
             <span className="font-mono text-[13px] tabular-nums text-ink-2">
               {formatDateTime(t.createdAt)}
-              {t.completedAt && <span className="ml-2 text-[#448361]">· 完成于 {formatDateTime(t.completedAt)}</span>}
+              {t.completedAt && <span className="ml-2 text-tag-green-ink">· 完成于 {formatDateTime(t.completedAt)}</span>}
             </span>
           </Property>
         </Properties>
@@ -632,7 +632,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         </div>
         {t.subtasks.length > 0 && (
           <div className="mb-1 h-1 overflow-hidden rounded-full bg-hover">
-            <div className="h-full bg-[#448361] transition-all" style={{ width: `${(subDone / t.subtasks.length) * 100}%` }} />
+            <div className="h-full bg-dot-teal transition-all" style={{ width: `${(subDone / t.subtasks.length) * 100}%` }} />
           </div>
         )}
         <ul>
@@ -680,7 +680,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               value={subDraft}
               onChange={(e) => setSubDraft(e.target.value)}
               placeholder="添加子任务，回车保存"
-              className="h-7 flex-1 rounded border border-transparent px-1.5 text-sm outline-none placeholder:text-ink-3 hover:bg-hover focus:border-accent focus:bg-white"
+              className="h-7 flex-1 rounded border border-transparent px-1.5 text-sm outline-none placeholder:text-ink-3 hover:bg-hover focus:border-accent focus:bg-canvas"
             />
           </form>
         )}
@@ -780,7 +780,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         <ol className="space-y-2 border-l border-line pl-3">
           {t.activity.map((a) => (
             <li key={a.id} className="relative text-[13px] text-ink-2">
-              <span className="absolute -left-[16.5px] top-1.5 size-2 rounded-full border border-line-strong bg-white" />
+              <span className="absolute -left-[16.5px] top-1.5 size-2 rounded-full border border-line-strong bg-canvas" />
               <span className="font-medium text-ink">{a.user?.name ?? "系统"}</span> {a.detail}
               <span className="ml-1.5 font-mono text-xs tabular-nums text-ink-3" title={formatDateTime(a.createdAt)} suppressHydrationWarning>
                 {formatRelative(a.createdAt)}
@@ -847,11 +847,11 @@ export function TaskDrawer({
   return (
     <D.Root open onOpenChange={(v) => !v && close()}>
       <D.Portal>
-        <D.Overlay className="oa-overlay fixed inset-0 z-40 bg-[#0f172a]/20 max-md:hidden" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-40 bg-ink/20 max-md:hidden" />
         <D.Content
           aria-describedby={undefined}
           data-task-drawer={detail.task.id}
-          className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line bg-white shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
+          className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line bg-canvas shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPointerDownOutside={guardContextMenuOutside}
           onInteractOutside={guardContextMenuOutside}

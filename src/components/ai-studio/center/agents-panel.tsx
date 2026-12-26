@@ -52,7 +52,7 @@ function AgentCard({ a }: { a: StudioAgentCard }) {
   return (
     <div
       onPointerMove={updateSpotlightCoords}
-      className="oa-spotlight flex min-w-0 flex-col rounded-[10px] border border-line bg-white p-3.5"
+      className="oa-spotlight flex min-w-0 flex-col rounded-[10px] border border-line bg-canvas p-3.5"
       data-studio-agent={a.id}
       data-agent-kind={a.kind}
     >
@@ -153,7 +153,7 @@ function InspectionRow({ t }: { t: InspectionView }) {
           },
         ]}
       >
-        <div className="oa-row-hover flex min-w-0 flex-col gap-2 rounded-[10px] border border-line bg-white p-3.5 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
+        <div className="oa-row-hover flex min-w-0 flex-col gap-2 rounded-[10px] border border-line bg-canvas p-3.5 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="min-w-0 break-words text-[14.5px] font-medium text-ink">{t.name}</span>
@@ -221,7 +221,7 @@ function InspectionRow({ t }: { t: InspectionView }) {
 function TemplateCard({ t, agent, onApply, pending }: { t: InspectionTemplate; agent: StudioAgentCard | null; onApply: () => void; pending: boolean }) {
   const missing = agent ? t.tools.filter((n) => !agent.tools.includes(n)) : t.tools;
   return (
-    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-white p-3" data-inspection-template={t.key}>
+    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-canvas p-3" data-inspection-template={t.key}>
       <div className="flex min-w-0 items-start gap-2">
         <span className="text-[22px] leading-none" aria-hidden>
           {t.emoji}

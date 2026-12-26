@@ -20,7 +20,7 @@ function Btn({ active, onClick, title, children, className }: { active?: boolean
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={cn(
-        "flex h-7 min-w-7 items-center justify-center gap-1 rounded px-1.5 text-[13px] text-ink-2 transition-colors hover:bg-hover hover:text-ink [&>svg]:size-[15px]",
+        "flex h-7 min-w-7 items-center justify-center gap-1 rounded px-1.5 text-[13px] text-ink-2 transition-colors duration-instant hover:bg-hover hover:text-ink [&>svg]:size-[15px]",
         active && "text-accent hover:text-accent",
         className,
       )}
@@ -124,7 +124,7 @@ export function BubbleToolbar({
       }}
       className="z-40"
     >
-      <div className="flex items-center rounded-lg border border-line bg-white p-0.5 shadow-pop">
+      <div className="flex items-center rounded-lg border border-line bg-canvas p-0.5 shadow-pop">
         {mode === "link" ? (
           <div className="flex items-center gap-1 px-1">
             <input
@@ -167,7 +167,7 @@ export function BubbleToolbar({
                     <ChevronDown className="!size-3" />
                   </Btn>
                   {mode === "ai" && (
-                    <div className="absolute left-0 top-full z-50 mt-1 w-32 rounded-md bg-white p-1 shadow-pop" data-inline-ai-menu>
+                    <div className="absolute left-0 top-full z-50 mt-1 w-32 rounded-md bg-canvas p-1 shadow-pop" data-inline-ai-menu>
                       {INLINE_AI_ACTIONS.map((a) => (
                         <button
                           key={a.key}
@@ -193,7 +193,7 @@ export function BubbleToolbar({
                     <ChevronDown className="!size-3" />
                   </Btn>
                   {mode === "turn" && (
-                    <div className="absolute left-0 top-full z-50 mt-1 w-36 rounded-md bg-white p-1 shadow-pop">
+                    <div className="absolute left-0 top-full z-50 mt-1 w-36 rounded-md bg-canvas p-1 shadow-pop">
                       {BLOCK_TYPES.map((b) => (
                         <button
                           key={b.key}
@@ -276,7 +276,7 @@ export function TableToolbar({ editor }: { editor: Editor }) {
       }}
       className="z-30"
     >
-      <div className="flex items-center rounded-lg border border-line bg-white p-0.5 text-[12px] shadow-pop">
+      <div className="flex items-center rounded-lg border border-line bg-canvas p-0.5 text-[12px] shadow-pop">
         {insertCmds.map((c) => (
           <Btn key={c.key} title={c.title} onClick={() => runEditorTableCommand(editor, c.key)}>
             {c.toolbarLabel}

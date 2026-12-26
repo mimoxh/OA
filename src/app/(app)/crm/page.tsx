@@ -19,7 +19,7 @@ import { ModuleEntries } from "@/components/mobile/module-entries";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const FUNNEL = ["QUALIFY", "NEEDS", "PROPOSAL", "NEGOTIATION", "WON"] as const;
-const FUNNEL_COLORS = ["#9b9a97", "#337ea9", "#9065b0", "#d9730d", "#448361"];
+const FUNNEL_COLORS = ["var(--dot-gray)", "var(--dot-blue)", "var(--dot-violet)", "var(--dot-amber)", "var(--dot-teal)"];
 
 export default async function CrmOverviewPage() {
   const user = await requireUser();
@@ -152,7 +152,7 @@ export default async function CrmOverviewPage() {
                 const overdue = f.nextAt! < now;
                 return (
                   <div key={f.id} className="flex items-center gap-3 px-3 py-2">
-                    <BellRing className={cn("size-4 shrink-0", overdue ? "text-danger" : "text-[#d9730d]")} />
+                    <BellRing className={cn("size-4 shrink-0", overdue ? "text-danger" : "text-dot-amber")} />
                     <div className="min-w-0 flex-1">
                       <Link href={`/crm/customers/${f.customer.id}?tab=followups`} className="truncate text-sm font-medium hover:text-accent">
                         {f.customer.name}
@@ -185,10 +185,10 @@ export default async function CrmOverviewPage() {
                     </MobileField>
                   </>
                 }
-                aside={<span className="text-[#448361]">{formatMoney(p.wonAmount)}</span>}
+                aside={<span className="text-tag-green-ink">{formatMoney(p.wonAmount)}</span>}
               >
                 <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-hover">
-                  <span className="bg-[#448361]" style={{ width: `${(p.wonAmount / maxPerf) * 100}%` }} />
+                  <span className="bg-dot-teal" style={{ width: `${(p.wonAmount / maxPerf) * 100}%` }} />
                   <span className="bg-accent/60" style={{ width: `${(p.activeAmount / maxPerf) * 100}%` }} />
                 </div>
               </MobileCard>
@@ -220,7 +220,7 @@ export default async function CrmOverviewPage() {
                   <TD className="text-right tabular-nums">{p.winRate === null ? "—" : `${p.winRate}%`}</TD>
                   <TD>
                     <div className="flex h-2 overflow-hidden rounded-full bg-hover" title={`赢单 ${formatMoney(p.wonAmount)} / 进行中 ${formatMoney(p.activeAmount)}`}>
-                      <span className="bg-[#448361]" style={{ width: `${(p.wonAmount / maxPerf) * 100}%` }} />
+                      <span className="bg-dot-teal" style={{ width: `${(p.wonAmount / maxPerf) * 100}%` }} />
                       <span className="bg-accent/60" style={{ width: `${(p.activeAmount / maxPerf) * 100}%` }} />
                     </div>
                   </TD>
@@ -230,11 +230,11 @@ export default async function CrmOverviewPage() {
           </Table>
           <div className="mt-2 flex items-center gap-4 text-xs text-ink-3 max-md:px-1">
             <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-[#448361]" />
+              <span className="size-[7px] rounded-full bg-dot-teal" />
               赢单
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-accent/60" />
+              <span className="size-[7px] rounded-full bg-accent/60" />
               进行中
             </span>
           </div>

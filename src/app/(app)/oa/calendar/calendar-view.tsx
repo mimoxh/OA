@@ -96,7 +96,7 @@ const RSVP_LABEL: Record<CalendarRsvpStatus, string> = {
 const EVENT_MENU_ICONS: CalendarEventMenuIcons = {
   open: <Eye />,
   rsvp: <UserCheck />,
-  rsvpAccepted: <Check className="text-[#448361]" />,
+  rsvpAccepted: <Check className="text-tag-green-ink" />,
   rsvpTentative: <HelpCircle className="text-accent" />,
   rsvpDeclined: <X className="text-danger" />,
   meetingGroup: <MessagesSquare />,
@@ -365,7 +365,7 @@ export function CalendarView({
                 key={v}
                 type="button"
                 onClick={() => go(v, anchorDate)}
-                className={cn("rounded px-3 py-1 transition-colors", desktopView === v ? "bg-white font-medium text-ink shadow-card" : "text-ink-2 hover:text-ink")}
+                className={cn("rounded px-3 py-1 transition-colors", desktopView === v ? "bg-canvas font-medium text-ink shadow-card" : "text-ink-2 hover:text-ink")}
               >
                 {v === "month" ? "月" : "周"}
               </button>
@@ -525,7 +525,7 @@ function MonthGrid({
               onClick={() => onNew(day)}
               onContextMenu={onCellContextMenu(day)}
               className={cn(
-                "group min-h-[116px] cursor-pointer border-line p-1 transition-colors hover:bg-sidebar/70",
+                "group min-h-[116px] cursor-pointer border-line p-1 transition-colors duration-instant hover:bg-sidebar/70",
                 i % 7 !== 6 && "border-r",
                 i < days.length - 7 && "border-b",
                 !inMonth && "bg-sidebar/50",
@@ -536,7 +536,7 @@ function MonthGrid({
                 <span
                   className={cn(
                     "flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[13px] tabular-nums",
-                    today ? "bg-[#eb5757] font-semibold text-white" : inMonth ? "text-ink" : "text-ink-3",
+                    today ? "bg-dot-red font-semibold text-white" : inMonth ? "text-ink" : "text-ink-3",
                   )}
                 >
                   {day.getDate() === 1 ? format(day, "M月d日") : day.getDate()}
@@ -557,11 +557,11 @@ function MonthGrid({
                       onContextMenu={onEventContextMenu(e)}
                       title={e.title}
                       className={cn(
-                        "flex w-full items-center gap-1 truncate rounded px-1.5 py-[2px] text-left text-xs transition-colors",
+                        "flex w-full items-center gap-1 truncate rounded px-1.5 py-[2px] text-left text-xs transition-colors duration-instant",
                         bar ? "font-medium" : "hover:bg-hover",
                         isDeclined(e, meId) && "line-through opacity-50",
                       )}
-                      style={bar ? { backgroundColor: tint(e.color, "2e"), color: "#37352f" } : undefined}
+                      style={bar ? { backgroundColor: tint(e.color, "2e"), color: "var(--ink-1)" } : undefined}
                     >
                       {!bar && <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: e.color }} />}
                       {!bar && <span className="shrink-0 tabular-nums text-ink-3">{format(e.start, "HH:mm")}</span>}
@@ -642,7 +642,7 @@ function WeekGrid({
               <span
                 className={cn(
                   "flex size-6 items-center justify-center rounded-full tabular-nums",
-                  today ? "bg-[#eb5757] font-semibold text-white" : "text-ink",
+                  today ? "bg-dot-red font-semibold text-white" : "text-ink",
                 )}
               >
                 {d.getDate()}
@@ -694,7 +694,7 @@ function WeekGrid({
                     data-cal-slot={`${format(day, "yyyy-MM-dd")}-${h}`}
                     onClick={() => onNew(day, h)}
                     onContextMenu={onCellContextMenu(day, h)}
-                    className="cursor-pointer border-b border-line/70 transition-colors hover:bg-hover/60"
+                    className="cursor-pointer border-b border-line/70 transition-colors duration-instant hover:bg-hover/60"
                     style={{ height: HOUR }}
                   />
                 ))}
@@ -732,8 +732,8 @@ function WeekGrid({
                   );
                 })}
                 {today && now && (
-                  <div className="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-[#eb5757]" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }}>
-                    <span className="absolute -left-1 -top-1 size-2.5 rounded-full bg-[#eb5757]" />
+                  <div className="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-dot-red" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }}>
+                    <span className="absolute -left-[3.5px] -top-[2.5px] size-[7px] rounded-full bg-dot-red" />
                   </div>
                 )}
               </div>

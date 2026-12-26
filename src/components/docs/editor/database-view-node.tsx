@@ -59,7 +59,7 @@ function DatabaseViewBlock({ node, editor, updateAttributes, deleteNode }: NodeV
 
   return (
     <NodeViewWrapper
-      className="my-4 rounded-xl border border-line bg-white p-3 shadow-2xs"
+      className="my-4 rounded-xl border border-line bg-canvas p-3 shadow-2xs"
       data-type="database-view"
       contentEditable={false}
       onContextMenu={handleEmbedContextMenu}
@@ -87,7 +87,7 @@ function DatabaseViewBlock({ node, editor, updateAttributes, deleteNode }: NodeV
             <button
               type="button"
               onClick={() => deleteNode()}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-ink-3 hover:bg-rose-50 hover:text-rose-600"
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-ink-3 hover:bg-tag-red hover:text-danger"
               title="从正文移除此视图（不删除原多维表格）"
             >
               <Trash2 className="size-3" />

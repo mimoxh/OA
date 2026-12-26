@@ -91,7 +91,7 @@ function DocToolbarExtras({
       <button
         type="button"
         onClick={onOpenHistory}
-        className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-xs text-ink-2 hover:bg-hover hover:text-ink"
+        className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-canvas px-2 text-xs text-ink-2 hover:bg-hover hover:text-ink"
         title="结构变更历史"
       >
         <History className="size-3.5" />
@@ -102,7 +102,7 @@ function DocToolbarExtras({
         <MenuTrigger asChild>
           <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-xs text-ink-2 hover:bg-hover hover:text-ink"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-canvas px-2 text-xs text-ink-2 hover:bg-hover hover:text-ink"
           >
             <Download className="size-3.5" />
             数据

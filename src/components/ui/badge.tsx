@@ -5,13 +5,13 @@ import { cn } from "@/lib/utils";
 /** 7px 语义微圆点色彩映射（曜石冷银体系：告别高饱和糖果底块胶囊） */
 const DOT_COLOR: Record<TagColor, string> = {
   gray: "bg-[var(--dot-gray)]",
-  brown: "bg-[#8c7361]",
+  brown: "bg-dot-brown",
   orange: "bg-[var(--dot-amber)]",
   yellow: "bg-[var(--dot-amber)]",
   green: "bg-[var(--dot-teal)]",
   blue: "bg-[var(--dot-blue)]",
   purple: "bg-[var(--dot-violet)]",
-  pink: "bg-[#c0608a]",
+  pink: "bg-dot-pink",
   red: "bg-[var(--dot-red)]",
 };
 
@@ -24,7 +24,7 @@ const TEXT_TONE: Record<TagColor, string> = {
   blue: "text-ink-2",
   purple: "text-ink-2",
   pink: "text-ink-2",
-  red: "text-[#b83b3b]",
+  red: "text-tag-red-ink",
 };
 
 export function Badge({

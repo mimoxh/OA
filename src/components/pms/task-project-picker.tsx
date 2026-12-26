@@ -102,7 +102,7 @@ export function TaskProjectSelect({
           disabled={disabled}
           data-task-project-select={value ?? "standalone"}
           className={cn(
-            "flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-line-strong bg-white px-2.5 text-left text-sm text-ink transition-shadow focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2 pointer-coarse:h-10",
+            "flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-line-strong bg-canvas px-2.5 text-left text-sm text-ink transition-shadow focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2 pointer-coarse:h-10",
             className,
           )}
         >

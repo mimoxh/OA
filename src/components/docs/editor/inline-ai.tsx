@@ -140,7 +140,7 @@ export function InlineAiPanel({ editor, docId, request, editable, onClose }: { e
       aria-label={`AI ${label}`}
       data-inline-ai
       onMouseDown={(e) => e.stopPropagation()}
-      className={cn("fixed z-50 flex max-h-[min(60vh,480px)] flex-col overflow-hidden rounded-lg border border-line bg-white shadow-pop", pos.mobile && "inset-x-2 bottom-2")}
+      className={cn("fixed z-50 flex max-h-[min(60vh,480px)] flex-col overflow-hidden rounded-lg border border-line bg-canvas shadow-pop", pos.mobile && "inset-x-2 bottom-2")}
       style={pos.mobile ? undefined : { left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom }}
     >
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">

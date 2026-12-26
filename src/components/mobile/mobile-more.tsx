@@ -28,12 +28,12 @@ export function MobileMore({ children, label = "更多操作" }: { children: Rea
         </button>
       </D.Trigger>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/30 animate-fade-in md:hidden" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30 md:hidden" />
         <D.Content
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onClickCapture={onClickCapture}
-          className="fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white px-3 pb-[calc(var(--sab)+12px)] pt-2 shadow-pop animate-pop-in focus:outline-none md:hidden"
+          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-canvas px-3 pb-[calc(var(--sab)+12px)] pt-2 shadow-pop focus:outline-none md:hidden"
         >
           <D.Title className="sr-only">{label}</D.Title>
           <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-line-strong" />

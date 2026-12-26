@@ -144,7 +144,7 @@ export function CalendarView({
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-white">
+    <div className="overflow-hidden rounded-lg border border-line bg-canvas">
       <div className="flex items-center justify-between border-b border-line bg-sidebar/60 px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold text-ink">
@@ -156,7 +156,7 @@ export function CalendarView({
           <button
             type="button"
             onClick={() => shiftMonth(-1)}
-            className="flex size-7 items-center justify-center rounded border border-line bg-white text-ink-2 hover:bg-hover"
+            className="flex size-7 items-center justify-center rounded border border-line bg-canvas text-ink-2 hover:bg-hover"
             aria-label="上个月"
           >
             <ChevronLeft className="size-4" />
@@ -164,14 +164,14 @@ export function CalendarView({
           <button
             type="button"
             onClick={() => setCursor({ year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) - 1 })}
-            className="h-7 rounded border border-line bg-white px-2.5 text-xs text-ink-2 hover:bg-hover"
+            className="h-7 rounded border border-line bg-canvas px-2.5 text-xs text-ink-2 hover:bg-hover"
           >
             今天
           </button>
           <button
             type="button"
             onClick={() => shiftMonth(1)}
-            className="flex size-7 items-center justify-center rounded border border-line bg-white text-ink-2 hover:bg-hover"
+            className="flex size-7 items-center justify-center rounded border border-line bg-canvas text-ink-2 hover:bg-hover"
             aria-label="下个月"
           >
             <ChevronRight className="size-4" />
@@ -297,7 +297,7 @@ export function CalendarView({
                                 "pointer-events-auto flex h-5 items-center gap-1 truncate rounded px-1.5 text-left text-[11px] font-medium transition-colors",
                                 isSpan
                                   ? "bg-accent text-white hover:opacity-90"
-                                  : "border border-line bg-white text-ink shadow-2xs hover:border-accent",
+                                  : "border border-line bg-canvas text-ink shadow-2xs hover:border-accent",
                               )}
                               title={`${seg.item.row.title || "无标题"} (${seg.item.start}${isSpan ? ` → ${seg.item.end}` : ""})`}
                             >

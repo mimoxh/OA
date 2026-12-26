@@ -410,7 +410,7 @@ export function TaskOrcaCockpit({
                   type="button"
                   onClick={() => setViewerSessionId(s.id)}
                   className={cn(
-                    "rounded-[6px] border px-2.5 py-1 text-[12px] transition-colors duration-[70ms]",
+                    "rounded-[6px] border px-2.5 py-1 text-[12px] transition-colors duration-instant",
                     viewerSessionId === s.id
                       ? "border-brand bg-brand text-white"
                       : "border-line bg-canvas text-ink-2 hover:text-ink",

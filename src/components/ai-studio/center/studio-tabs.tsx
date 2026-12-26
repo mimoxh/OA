@@ -48,7 +48,7 @@ export function StudioTabs({ current, pending }: { current: StudioTab; pending: 
       {indicator && (
         <span
           aria-hidden
-          className="oa-spring-indicator pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-[360ms] ease-[var(--ease-expressive)] motion-reduce:transition-none"
+          className="oa-spring-indicator pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ink transition-[transform,width] duration-medium ease-expressive motion-reduce:transition-none"
           style={{ width: indicator.width, transform: `translateX(${indicator.left}px)` }}
         />
       )}
@@ -61,7 +61,7 @@ export function StudioTabs({ current, pending }: { current: StudioTab; pending: 
             href={t.key === "inbox" ? "/studio" : `/studio?tab=${t.key}`}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "relative -mb-px flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-[14px] transition-colors duration-[70ms]",
+              "relative -mb-px flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-[14px] transition-colors duration-instant",
               active ? "font-semibold text-ink" : "text-ink-3 hover:text-ink",
             )}
             data-studio-tab={t.key}

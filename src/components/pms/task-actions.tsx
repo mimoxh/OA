@@ -59,7 +59,7 @@ const TASK_ICONS: TaskMenuIcons = {
   priorityItem: (p) => <Dot color={TASK_PRIORITY[p].color} />,
   assignee: <UserRound />,
   assigneeMe: <UserCheck />,
-  assigneeItem: (m) => <Avatar name={m.name} color={m.avatarColor ?? "#787774"} size={16} />,
+  assigneeItem: (m) => <Avatar name={m.name} color={m.avatarColor ?? undefined} size={16} />,
   assigneeClear: <UserX />,
   due: <CalendarClock />,
   dueClear: <CalendarX2 />,

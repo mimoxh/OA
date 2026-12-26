@@ -579,7 +579,7 @@ export function DocView({
                 <div className="absolute bottom-3 right-6 flex gap-1 opacity-0 transition-opacity group-hover/cover:opacity-100">
                   <Popover>
                     <PopoverTrigger asChild>
-                      <button type="button" className="rounded bg-white/90 px-2 py-1 text-xs text-ink-2 shadow-card hover:bg-white">
+                      <button type="button" className="rounded bg-canvas/90 px-2 py-1 text-xs text-ink-2 shadow-card hover:bg-canvas">
                         更换封面
                       </button>
                     </PopoverTrigger>
@@ -599,7 +599,7 @@ export function DocView({
                   <button
                     type="button"
                     disabled={!canWrite}
-                    className={cn("mb-2 rounded-[9px] p-1 text-[40px] leading-none transition-colors max-md:text-[34px]", canWrite && "hover:bg-hover")}
+                    className={cn("mb-2 rounded-[9px] p-1 text-[40px] leading-none transition-colors duration-instant max-md:text-[34px]", canWrite && "hover:bg-hover")}
                     title={canWrite ? "更换图标" : undefined}
                   >
                     {icon}
@@ -704,7 +704,7 @@ export function DocView({
                       key={t.key}
                       type="button"
                       onClick={() => applyTemplate(t.key)}
-                      className="flex items-start gap-2 rounded-lg border border-line p-2.5 text-left transition-colors hover:bg-sidebar"
+                      className="flex items-start gap-2 rounded-lg border border-line p-2.5 text-left transition-colors duration-instant hover:bg-sidebar"
                     >
                       <span className="text-xl leading-none">{t.icon}</span>
                       <span className="min-w-0">

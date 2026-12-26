@@ -132,7 +132,7 @@ function PdfPage({
     <div
       ref={box}
       data-pdf-page={index + 1}
-      className="relative mx-auto bg-white shadow-sm"
+      className="relative mx-auto bg-canvas shadow-sm"
       style={{ width, height, marginBottom: PAGE_GAP }}
     >
       {/* 画布绘制完成前显示页码占位（画布叠在它上面） */}

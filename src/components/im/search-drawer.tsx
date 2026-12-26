@@ -26,7 +26,7 @@ function highlightText(text: string, q: string): ReactNode {
   return (
     <>
       {text.slice(0, idx)}
-      <mark className="rounded bg-yellow-200/80 px-0.5 text-ink">{text.slice(idx, idx + kw.length)}</mark>
+      <mark className="rounded bg-dot-amber/25 px-0.5 text-ink">{text.slice(idx, idx + kw.length)}</mark>
       {text.slice(idx + kw.length)}
     </>
   );
@@ -115,7 +115,7 @@ export function SearchDrawer({
 
   return (
     <aside className={cn("flex h-full w-[340px] shrink-0 flex-col border-l border-line bg-sidebar", MOBILE_DRAWER)}>
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-white px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-4">
         <div className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
           <Search className="size-4 text-accent" />
           <span>查找聊天记录</span>
@@ -125,7 +125,7 @@ export function SearchDrawer({
         </button>
       </div>
 
-      <div className="shrink-0 space-y-2 border-b border-line bg-white px-3 py-2.5">
+      <div className="shrink-0 space-y-2 border-b border-line bg-canvas px-3 py-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
           <input
@@ -133,7 +133,7 @@ export function SearchDrawer({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="搜索消息关键词或发送人…"
-            className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-7 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-7 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
           />
           {q && (
             <button
@@ -154,7 +154,7 @@ export function SearchDrawer({
               type="button"
               onClick={() => setKind(k.key)}
               className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-instant",
                 kind === k.key ? "bg-accent text-white" : "bg-sidebar text-ink-2 hover:bg-hover",
               )}
             >
@@ -167,7 +167,7 @@ export function SearchDrawer({
           <select
             value={senderId}
             onChange={(e) => setSenderId(e.target.value)}
-            className="h-7 w-full rounded-md border border-line-strong bg-white px-2 text-xs text-ink focus:border-accent focus:outline-none"
+            className="h-7 w-full rounded-md border border-line-strong bg-canvas px-2 text-xs text-ink focus:border-accent focus:outline-none"
           >
             <option value="">全部发送人</option>
             {members.map((m) => (
@@ -198,7 +198,7 @@ export function SearchDrawer({
               key={hit.id}
               type="button"
               onClick={() => onSelectHit(hit)}
-              className="flex w-full items-start gap-2 rounded-lg border border-transparent bg-white p-2.5 text-left transition-colors hover:border-line hover:bg-hover/60"
+              className="flex w-full items-start gap-2 rounded-lg border border-transparent bg-canvas p-2.5 text-left transition-colors duration-instant hover:border-line hover:bg-hover/60"
             >
               <Avatar
                 name={hit.sender ? displayName(remarks, hit.sender.id, hit.sender.name) : convTitle(conv)}

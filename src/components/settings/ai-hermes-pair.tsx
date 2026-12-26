@@ -157,7 +157,7 @@ function SyncResult({ summary, connection }: { summary: HermesPairSyncSummary; c
   return (
     <div className="space-y-3 text-xs" data-pair-summary>
       <div className="flex items-start gap-2 rounded-md border border-tag-green bg-tag-green/40 px-3 py-2 text-ink-2">
-        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-tag-green-ink" />
         <div>
           <div className="text-sm font-medium text-ink">同步完成</div>
           <div>
@@ -209,7 +209,7 @@ function SyncResult({ summary, connection }: { summary: HermesPairSyncSummary; c
         <ul className="space-y-1" data-pair-tests>
           {synced.map((name) =>
             tests[name] ? (
-              <li key={name} className={cn("break-all", tests[name].ok ? "text-emerald-700" : "text-danger")} data-pair-test={name} data-pair-test-ok={tests[name].ok ? "1" : "0"}>
+              <li key={name} className={cn("break-all", tests[name].ok ? "text-tag-green-ink" : "text-danger")} data-pair-test={name} data-pair-test-ok={tests[name].ok ? "1" : "0"}>
                 {tests[name].ok ? "✓ " : "✗ "}
                 <span className="font-mono">{name}</span>：{tests[name].message}
               </li>

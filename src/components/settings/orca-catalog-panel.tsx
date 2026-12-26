@@ -92,7 +92,7 @@ function computeStatusMeta(
       return {
         label: "本机 Orca",
         badgeColor: "green",
-        dotClass: "bg-emerald-500",
+        dotClass: "bg-dot-teal",
         tooltip: `Orca 模型目录 · 本机 Orca · ${realAgents.length} 个基座 / ${modelTotal} 个模型`,
       };
     }
@@ -101,7 +101,7 @@ function computeStatusMeta(
       return {
         label: stale ? "待刷新" : "已同步",
         badgeColor: stale ? "orange" : "blue",
-        dotClass: stale ? "bg-amber-500" : "bg-emerald-500",
+        dotClass: stale ? "bg-dot-amber" : "bg-dot-teal",
         tooltip: `Orca 模型目录 · 上次同步 ${formatSyncTime(catalog.origin.syncedAt)} · ${realAgents.length} 个基座 / ${modelTotal} 个模型`,
       };
     }
@@ -110,14 +110,14 @@ function computeStatusMeta(
       return {
         label: "手动兜底",
         badgeColor: "orange",
-        dotClass: "bg-amber-500",
+        dotClass: "bg-dot-amber",
         tooltip: `Orca 模型目录 · 常用预设 + ${count} 个自定义模型`,
       };
     }
     return {
       label: "未同步",
       badgeColor: "orange",
-      dotClass: "bg-zinc-400",
+      dotClass: "bg-dot-gray",
       tooltip: "Orca 模型目录 · 未同步（当前使用常用预设）",
     };
   }
@@ -127,7 +127,7 @@ function computeStatusMeta(
     return {
       label: "已同步",
       badgeColor: "blue",
-      dotClass: "bg-emerald-500",
+      dotClass: "bg-dot-teal",
       tooltip: `Orca 模型目录 · 上次同步 ${formatSyncTime(latest.syncedAt)} · ${latest.agentCount} 个基座 / ${latest.modelCount} 个模型`,
     };
   }
@@ -135,14 +135,14 @@ function computeStatusMeta(
     return {
       label: "手动兜底",
       badgeColor: "orange",
-      dotClass: "bg-amber-500",
+      dotClass: "bg-dot-amber",
       tooltip: `Orca 模型目录 · 常用预设 + ${customModels.length} 个自定义模型`,
     };
   }
   return {
     label: "未同步",
     badgeColor: "orange",
-    dotClass: "bg-zinc-400",
+    dotClass: "bg-dot-gray",
     tooltip: "Orca 模型目录 · 未同步（当前使用常用预设）",
   };
 }
@@ -206,12 +206,12 @@ function AgentCatalogBrowser({ agents, loading }: { agents: OrcaAgent[]; loading
           {filtered.map(({ agent, models }) => {
             const open = isExpanded(agent.id);
             return (
-              <li key={agent.id} className="bg-white">
+              <li key={agent.id} className="bg-canvas">
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => ({ ...prev, [agent.id]: !open }))}
                   aria-expanded={open}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-hover"
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors duration-instant hover:bg-hover"
                 >
                   {open ? <ChevronDown className="size-3.5 shrink-0 text-ink-3" /> : <ChevronRight className="size-3.5 shrink-0 text-ink-3" />}
                   <AgentIcon agent={agent.id} size={15} className="shrink-0" />
@@ -393,7 +393,7 @@ export function OrcaCatalogPanel({
   const content = (
     <div className="min-w-0 space-y-3 pb-2" data-testid="orca-catalog-panel">
       <div className="flex items-start gap-3 rounded-md border border-line bg-sidebar/60 p-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-white text-ink-2 ring-1 ring-inset ring-line">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-canvas text-ink-2 ring-1 ring-inset ring-line">
           <Server className="size-4" />
         </div>
         <div className="min-w-0 flex-1">
@@ -410,10 +410,10 @@ export function OrcaCatalogPanel({
             </p>
           )}
           {isAdmin && catalog?.warnings[0] && catalog.origin.kind !== "local" && (
-            <p className="mt-1 text-xs text-amber-600">{catalog.warnings[0]}</p>
+            <p className="mt-1 text-xs text-dot-amber">{catalog.warnings[0]}</p>
           )}
           {!isAdmin && catalog?.origin.kind === "preset" && (
-            <p className="mt-1 text-xs text-amber-600">当前尚未同步 Orca 目录，配置机器人时将使用常用预设；如需同步最新目录请联系管理员。</p>
+            <p className="mt-1 text-xs text-dot-amber">当前尚未同步 Orca 目录，配置机器人时将使用常用预设；如需同步最新目录请联系管理员。</p>
           )}
         </div>
         <Button variant="ghost" onClick={refreshAll} disabled={orca.loading} aria-label="刷新 Orca 目录">
@@ -663,7 +663,7 @@ export function OrcaCatalogPanel({
                         aria-selected={shell === s.key}
                         onClick={() => setShell(s.key)}
                         className={cn(
-                          "h-6 rounded px-2 text-xs transition-colors",
+                          "h-6 rounded px-2 text-xs transition-colors duration-instant",
                           shell === s.key ? "bg-accent-soft text-accent-hover" : "text-ink-2 hover:bg-hover hover:text-ink",
                         )}
                       >
@@ -754,7 +754,7 @@ export function OrcaCatalogButton(props: OrcaCatalogProps) {
           aria-label={`Orca 模型目录（${status.label}）`}
           data-testid="orca-catalog-trigger"
         >
-          <span className={cn("size-2 shrink-0 rounded-full", status.dotClass)} aria-hidden />
+          <span className={cn("size-[7px] shrink-0 rounded-full", status.dotClass)} aria-hidden />
           <Server className="size-3.5 text-ink-3 max-sm:hidden" />
           <span className="max-sm:hidden">Orca 模型目录</span>
           <span className="sm:hidden">模型目录</span>

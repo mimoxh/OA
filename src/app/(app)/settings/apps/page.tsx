@@ -34,7 +34,7 @@ export default async function AppsPage() {
     const navModule = nav.get(m.key);
     const isOrca = m.key === "orca";
     const Icon = isOrca ? GitBranch : (navModule?.icon ?? FileText);
-    const color = isOrca ? "#18181b" : (navModule?.color ?? "#64748b");
+    const color = isOrca ? "var(--brand)" : (navModule?.color ?? "var(--ink-3)");
     const on = enabled.has(m.key);
     const requires = APP_REQUIRES[m.key].map(appName);
     const dependents = dependentsOf(m.key);
@@ -74,7 +74,7 @@ export default async function AppsPage() {
                   key={r.id}
                   href={`/settings/roles?role=${r.id}&tab=apps`}
                   className={cn(
-                    "rounded border border-line px-1.5 py-0.5 transition-colors duration-[70ms] hover:bg-hover hover:text-ink",
+                    "rounded border border-line px-1.5 py-0.5 transition-colors duration-instant hover:bg-hover hover:text-ink",
                     r.superAdmin && "border-[var(--dot-violet)]/40 text-ink",
                   )}
                 >

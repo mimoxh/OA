@@ -43,7 +43,7 @@ function BarButton({ label, disabled, onClick, children }: { label: string; disa
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex size-7 items-center justify-center rounded-md text-ink-2 transition-colors hover:bg-active hover:text-ink disabled:pointer-events-none disabled:opacity-35 [&>svg]:size-4"
+      className="inline-flex size-7 items-center justify-center rounded-md text-ink-2 transition-colors duration-instant hover:bg-active hover:text-ink disabled:pointer-events-none disabled:opacity-35 [&>svg]:size-4"
     >
       {children}
     </button>
@@ -79,7 +79,7 @@ function WorkspaceStatus() {
   const server = ctx.server;
   const connected = rt === "open";
   const label = isServer ? (server?.lan ? "本机服务器 · 局域网" : "本机服务器") : hostOf(ctx.serverUrl);
-  const dot = isServer && server?.status === "error" ? "bg-danger" : connected ? "bg-emerald-500" : "bg-amber-400";
+  const dot = isServer && server?.status === "error" ? "bg-danger" : connected ? "bg-dot-teal" : "bg-dot-amber";
 
   const copy = async (url: string) => {
     await copyWithToast(url, "已复制访问地址");
@@ -90,9 +90,9 @@ function WorkspaceStatus() {
       <MenuTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-2 text-xs text-ink-2 transition-colors hover:bg-active hover:text-ink data-[state=open]:bg-active"
+          className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-2 text-xs text-ink-2 transition-colors duration-instant hover:bg-active hover:text-ink data-[state=open]:bg-active"
         >
-          <span className={cn("size-2 shrink-0 rounded-full", dot)} />
+          <span className={cn("size-[7px] shrink-0 rounded-full", dot)} />
           {isServer ? <Server className="size-3.5 shrink-0" /> : <Monitor className="size-3.5 shrink-0" />}
           <span className="truncate">{label}</span>
         </button>
@@ -100,7 +100,7 @@ function WorkspaceStatus() {
       <MenuContent align="end" className="w-72">
         <MenuLabel>{isServer ? "本机托管的工作空间" : `已连接 ${hostOf(ctx.serverUrl)}`}</MenuLabel>
         <div className="flex items-center gap-2 px-2 pb-1.5 text-xs text-ink-2">
-          {connected ? <Wifi className="size-3.5 text-emerald-600" /> : <WifiOff className="size-3.5 text-amber-500" />}
+          {connected ? <Wifi className="size-3.5 text-tag-green-ink" /> : <WifiOff className="size-3.5 text-dot-amber" />}
           {connected ? "实时连接正常" : "实时连接中断，正在重连…"}
         </div>
         {isServer && server && (

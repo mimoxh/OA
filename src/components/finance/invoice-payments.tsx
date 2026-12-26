@@ -48,7 +48,7 @@ export function InvoicePayments({ invoices, canPay, empty }: { invoices: Invoice
             return (
               <TR key={inv.id}>
                 <TD>
-                  <Link href={`/finance/invoices/${inv.id}`} className="font-medium text-accent hover:underline">
+                  <Link href={`/finance/invoices/${inv.id}`} className="font-medium text-accent hover:underline font-mono">
                     {inv.no}
                   </Link>
                   <div className="text-xs text-ink-3">开票 {formatDate(inv.createdAt)}</div>

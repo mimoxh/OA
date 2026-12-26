@@ -49,12 +49,12 @@ export function RowDrawer({
   return (
     <div className="fixed inset-x-0 bottom-0 top-app z-50 flex justify-end max-md:top-0">
       <div className="fixed inset-0 bg-black/20" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line bg-white shadow-2xl max-md:pt-[var(--sat)] max-md:pb-[var(--sab)]">
+      <aside className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line bg-canvas shadow-2xl max-md:pt-[var(--sat)] max-md:pb-[var(--sab)]">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
           {href ? (
             <Link
               href={href}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-hover hover:text-ink"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-hover hover:text-ink"
             >
               <ExternalLink className="size-3.5" />
               打开完整行文档
@@ -70,7 +70,7 @@ export function RowDrawer({
                   onDeleteRow(row.id);
                   onClose();
                 }}
-                className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-rose-50 hover:text-rose-600"
+                className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-tag-red hover:text-danger"
                 title="移到回收站"
               >
                 <Trash2 className="size-4" />

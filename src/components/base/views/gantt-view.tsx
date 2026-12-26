@@ -123,13 +123,13 @@ export function GanttView({
   const todayLeft = diffDays(today, timeline.start) * timeline.dayWidth;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-white">
+    <div className="overflow-hidden rounded-lg border border-line bg-canvas">
       {/* 头部：说明 + 日 / 周切换 */}
       <div className="flex items-center justify-between border-b border-line bg-sidebar/60 px-3 py-2">
         <span className="text-xs text-ink-3">
           按「{startField.name}」{endField ? ` →「${endField.name}」` : ""} 排期
         </span>
-        <div className="flex items-center gap-1 rounded border border-line bg-white p-0.5">
+        <div className="flex items-center gap-1 rounded-md bg-sunken p-0.5">
           {(["day", "week"] as const).map((s) => (
             <button
               key={s}
@@ -151,7 +151,7 @@ export function GanttView({
       <div className="max-w-full overflow-x-auto">
         <div className="flex" style={{ minWidth: "100%", width: "max-content" }}>
           {/* 左侧任务列 */}
-          <div className="sticky left-0 z-10 w-[140px] shrink-0 border-r border-line bg-white md:w-[260px]">
+          <div className="sticky left-0 z-10 w-[140px] shrink-0 border-r border-line bg-canvas md:w-[260px]">
             <div className="flex h-14 items-end border-b border-line bg-sidebar/50 px-2.5 pb-1.5 text-[11px] font-medium text-ink-3">
               任务（{ranged.length}）
             </div>

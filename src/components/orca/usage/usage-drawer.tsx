@@ -71,7 +71,7 @@ function UsageBarRow({
       <span className="truncate text-ink-3">{label}</span>
       <div className="h-[2px] w-full overflow-hidden rounded-full bg-line">
         <div
-          className="h-full rounded-full bg-ink-2 transition-[width] duration-[220ms]"
+          className="h-full rounded-full bg-ink-2 transition-[width] duration-medium"
           style={{ width: `${clamped}%` }}
         />
       </div>

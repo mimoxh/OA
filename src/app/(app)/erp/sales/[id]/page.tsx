@@ -189,7 +189,7 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
                   <TD className="text-right tabular-nums">
                     {formatNumber(i.quantity)} <span className="text-ink-3">{i.product.unit}</span>
                   </TD>
-                  <TD className={`text-right tabular-nums ${i.shippedQty >= i.quantity ? "text-[#448361]" : "text-ink-3"}`}>
+                  <TD className={`text-right tabular-nums ${i.shippedQty >= i.quantity ? "text-tag-green-ink" : "text-ink-3"}`}>
                     {formatNumber(i.shippedQty)}
                   </TD>
                   <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>
@@ -222,7 +222,7 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
               {so.outboundOrders.map((ob) => (
                 <TR key={ob.id}>
                   <TD>
-                    <Link href={`/wms/outbound/${ob.id}`} className="font-medium text-accent hover:underline">
+                    <Link href={`/wms/outbound/${ob.id}`} className="font-medium text-accent hover:underline font-mono">
                       {ob.no}
                     </Link>
                   </TD>
@@ -256,7 +256,7 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
               {so.transportOrders.map((t) => (
                 <TR key={t.id}>
                   <TD>
-                    <Link href={`/tms/orders/${t.id}`} className="font-medium text-accent hover:underline">
+                    <Link href={`/tms/orders/${t.id}`} className="font-medium text-accent hover:underline font-mono">
                       {t.no}
                     </Link>
                   </TD>

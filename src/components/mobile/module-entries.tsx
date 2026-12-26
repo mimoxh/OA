@@ -67,7 +67,7 @@ export function ModuleEntries({ moduleKey, permissions }: { moduleKey: string; p
   const items = moduleSubPages(moduleKey, permissions);
   if (!items.length) return null;
   return (
-    <nav aria-label={`${mod.label}入口`} className="mb-5 grid grid-cols-4 gap-y-1 rounded-xl border border-line bg-white px-1 py-2 md:hidden" data-module-entries>
+    <nav aria-label={`${mod.label}入口`} className="mb-5 grid grid-cols-4 gap-y-1 rounded-xl border border-line bg-canvas px-1 py-2 md:hidden" data-module-entries>
       {items.map((i) => {
         const Icon = ICONS[i.href] ?? LayoutGrid;
         return (

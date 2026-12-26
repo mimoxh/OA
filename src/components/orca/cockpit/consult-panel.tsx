@@ -32,7 +32,7 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
                         onClick={() => setConsultBotId(active ? null : b.id)}
                         data-orca-consult-trigger={b.name}
                         className={cn(
-                          "oa-row-hover inline-flex items-center gap-1 rounded-[6px] border px-2 py-0.5 text-[11.5px] transition-colors duration-[70ms]",
+                          "oa-row-hover inline-flex items-center gap-1 rounded-[6px] border px-2 py-0.5 text-[11.5px] transition-colors duration-instant",
                           active
                             ? "border-brand bg-brand text-white"
                             : "border-line bg-panel-soft text-ink-2 hover:border-line-strong hover:text-ink",

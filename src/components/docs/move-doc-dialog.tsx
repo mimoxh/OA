@@ -124,7 +124,7 @@ function MoveDocDialogBody({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索目标空间或父页面…"
-            className="h-8 w-full rounded-md border border-line-strong bg-white pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
           />
         </div>
 
@@ -143,7 +143,7 @@ function MoveDocDialogBody({
                       data-move-space-root={space.id}
                       onClick={() => setTarget({ spaceId: space.id, parentId: null })}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors duration-instant",
                         spaceSelected ? "bg-accent-soft font-medium text-accent" : "font-medium text-ink hover:bg-hover",
                       )}
                     >
@@ -169,7 +169,7 @@ function MoveDocDialogBody({
                               onClick={() => setTarget({ spaceId: space.id, parentId: p.id })}
                               style={{ paddingLeft: `${16 + Math.min(p.depth, 6) * 16}px` }}
                               className={cn(
-                                "flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[13px] transition-colors",
+                                "flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[13px] transition-colors duration-instant",
                                 selected ? "bg-accent-soft font-medium text-accent" : "text-ink-2 hover:bg-hover hover:text-ink",
                               )}
                             >

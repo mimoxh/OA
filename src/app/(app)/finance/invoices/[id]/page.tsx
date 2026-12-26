@@ -104,8 +104,8 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
         <div className="mb-4 grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2">
           {[
             ["发票金额", inv.amount, ""],
-            [receivable ? "已收金额" : "已付金额", inv.paidAmount, "text-[#448361]"],
-            ["未结金额", inv.status === "VOID" ? 0 : remaining, remaining > 0 && inv.status !== "VOID" ? "text-[#d9730d]" : ""],
+            [receivable ? "已收金额" : "已付金额", inv.paidAmount, "text-tag-green-ink"],
+            ["未结金额", inv.status === "VOID" ? 0 : remaining, remaining > 0 && inv.status !== "VOID" ? "text-dot-amber" : ""],
           ].map(([label, v, cls]) => (
             <div key={label as string} className="rounded-lg border border-line p-4">
               <div className="text-[13px] text-ink-2">{label}</div>
@@ -114,7 +114,7 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
           ))}
         </div>
         <div className="h-1.5 rounded-full bg-hover">
-          <div className="h-1.5 rounded-full bg-[#448361]" style={{ width: `${pct}%` }} />
+          <div className="h-1.5 rounded-full bg-dot-teal" style={{ width: `${pct}%` }} />
         </div>
 
         <Properties>
@@ -130,11 +130,11 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
           <Property label="关联单据">
             {inv.salesOrder ? (
               <Link href={`/erp/sales/${inv.salesOrder.id}`} className="text-accent hover:underline">
-                销售订单 {inv.salesOrder.no}
+                销售订单 <span className="font-mono">{inv.salesOrder.no}</span>
               </Link>
             ) : inv.purchaseOrder ? (
               <Link href={`/erp/purchase/${inv.purchaseOrder.id}`} className="text-accent hover:underline">
-                采购订单 {inv.purchaseOrder.no}
+                采购订单 <span className="font-mono">{inv.purchaseOrder.no}</span>
               </Link>
             ) : (
               "—"
@@ -196,7 +196,7 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/finance/
                 return (
                   <TR key={v.id}>
                     <TD>
-                      <Link href={`/finance/vouchers/${v.id}`} className="font-medium text-accent hover:underline">
+                      <Link href={`/finance/vouchers/${v.id}`} className="font-medium text-accent hover:underline font-mono">
                         {v.no}
                       </Link>
                     </TD>

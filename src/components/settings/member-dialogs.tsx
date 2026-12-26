@@ -119,14 +119,14 @@ export function RolePicker({ value, onChange, roles }: { value: string[]; onChan
               aria-pressed={on}
               onClick={() => onChange(on ? value.filter((x) => x !== r.id) : [...value, r.id])}
               className={cn(
-                "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[13px] transition-colors",
-                on ? (r.superAdmin ? "border-[#9065b0] bg-tag-purple text-tag-purple-ink" : "border-accent bg-accent-soft text-accent") : "border-line text-ink-2 hover:bg-hover",
+                "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[13px] transition-colors duration-instant",
+                on ? (r.superAdmin ? "border-dot-violet bg-tag-purple text-tag-purple-ink" : "border-accent bg-accent-soft text-accent") : "border-line text-ink-2 hover:bg-hover",
                 locked && "cursor-not-allowed opacity-40 hover:bg-transparent",
               )}
             >
               {r.superAdmin && <ShieldCheck className="size-3.5" />}
               {r.name}
-              {idx === 0 && <span className="rounded bg-white/70 px-1 text-[10px] font-medium">主</span>}
+              {idx === 0 && <span className="rounded bg-canvas/70 px-1 text-[10px] font-medium">主</span>}
               {on && <Check className="size-3" />}
             </button>
             {on && idx > 0 && (

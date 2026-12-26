@@ -117,7 +117,7 @@ export default async function VouchersPage({ searchParams }: PageProps<"/finance
               return (
                 <TR key={e.id}>
                   <TD>
-                    <Link href={`/finance/vouchers/${e.id}`} className="font-medium hover:underline">
+                    <Link href={`/finance/vouchers/${e.id}`} className="font-medium hover:underline font-mono">
                       {e.no}
                     </Link>
                   </TD>

@@ -55,7 +55,7 @@ export function FollowUpTimeline({
       {items.map((f, i) => (
         <li key={f.id} className="group relative flex gap-3 pb-5">
           {i < items.length - 1 && <span className="absolute left-[13px] top-7 bottom-0 w-px bg-line" />}
-          <span className="relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-white text-ink-2 [&>svg]:size-3.5">
+          <span className="relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink-2 [&>svg]:size-3.5">
             {FOLLOWUP_ICON[f.type] ?? <Phone />}
           </span>
           <div className="min-w-0 flex-1 pt-0.5">

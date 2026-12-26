@@ -37,7 +37,7 @@ export function DialogContent({
   };
   return (
     <D.Portal>
-      <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28" />
+      <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
       <D.Content
         onEscapeKeyDown={(e) => {
           if (document.querySelector(NESTED_OVERLAY_SELECTOR)) {
@@ -49,7 +49,7 @@ export function DialogContent({
         onPointerDownOutside={guardNested}
         onInteractOutside={guardNested}
         className={cn(
-          "oa-pop-panel fixed left-1/2 top-[11vh] z-50 flex max-h-[min(78vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-[12px] border border-line bg-white shadow-pop focus:outline-none",
+          "oa-pop-panel fixed left-1/2 top-[11vh] z-50 flex max-h-[min(78vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-[12px] border border-line bg-canvas shadow-pop focus:outline-none",
           w,
           className,
         )}
@@ -85,7 +85,7 @@ export function DialogContent({
 export function DrawerContent({ title, description, header, toolbar, footer, children }: { title: string; description: string; header: ReactNode; toolbar?: ReactNode; footer?: ReactNode; children: ReactNode }) {
   return (
     <D.Portal>
-      <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28" />
+      <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
       <D.Content className="oa-drawer-right fixed bottom-0 right-0 top-app z-50 flex w-full max-w-2xl flex-col border-l border-line bg-canvas shadow-pop focus:outline-none max-md:top-0 max-md:border-l-0 max-md:pb-[var(--sab)] max-md:pt-[var(--sat)]">
         <D.Title className="sr-only">{title}</D.Title>
         <D.Description className="sr-only">{description}</D.Description>

@@ -128,7 +128,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
     <div
       onPointerMove={updateSpotlightCoords}
       className={cn(
-        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-white shadow-card",
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card",
         fluid ? "w-full" : "w-[400px] max-w-[85vw] max-md:max-w-full",
       )}
       data-ai-plan={plan.id}
@@ -182,12 +182,12 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
               <li
                 key={s.index}
                 className={cn(
-                  "rounded-[8px] border px-2.5 py-2 transition-[background-color,border-color,opacity] duration-[220ms] ease-[var(--ease-standard)]",
+                  "rounded-[8px] border px-2.5 py-2 transition-[background-color,border-color,opacity] duration-medium ease-standard",
                   s.status === "running"
                     ? "border-[var(--glow-1)]/40 bg-panel-soft"
                     : s.status === "failed"
                       ? "border-danger/40 bg-tag-red/30"
-                      : "border-line bg-white",
+                      : "border-transparent bg-panel-soft/60",
                   !sel && plan.status === "PENDING" && "opacity-50",
                 )}
                 data-plan-step={s.index}
@@ -394,7 +394,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                   BTN,
                   "flex flex-1 items-center justify-center gap-1.5",
                   l3.length
-                    ? "bg-[#b83b3b] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-[175ms] hover:brightness-110 active:scale-[0.96]"
+                    ? "bg-tag-red-ink text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
                     : "oa-btn-obsidian",
                 )}
                 data-plan-approve={editable ? "" : undefined}

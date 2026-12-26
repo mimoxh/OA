@@ -130,7 +130,7 @@ export default async function InboundListPage({ searchParams }: PageProps<"/wms/
               return (
                 <TR key={o.id}>
                   <TD>
-                    <Link href={`/wms/inbound/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline">
+                    <Link href={`/wms/inbound/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline font-mono">
                       {o.no}
                     </Link>
                   </TD>
@@ -140,7 +140,7 @@ export default async function InboundListPage({ searchParams }: PageProps<"/wms/
                   <TD className="whitespace-nowrap">{o.warehouse.name}</TD>
                   <TD className="whitespace-nowrap">
                     {o.purchaseOrder ? (
-                      <Link href={`/erp/purchase/${o.purchaseOrder.id}`} className="text-accent hover:underline">
+                      <Link href={`/erp/purchase/${o.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
                         {o.purchaseOrder.no}
                       </Link>
                     ) : (

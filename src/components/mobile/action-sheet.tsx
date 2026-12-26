@@ -29,9 +29,9 @@ export function ActionSheet({
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/30 animate-fade-in" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30" />
         <D.Content
-          className="fixed inset-x-0 bottom-0 z-50 select-none rounded-t-2xl bg-white pb-[calc(var(--sab)+8px)] shadow-pop animate-pop-in [-webkit-touch-callout:none] focus:outline-none"
+          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none rounded-t-2xl bg-canvas pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           // 面板在长按过程中弹出，手指仍按着时系统会把后续的长按选字落到面板上
           onContextMenu={(e) => e.preventDefault()}

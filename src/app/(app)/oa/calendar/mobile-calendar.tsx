@@ -117,7 +117,7 @@ export function MobileCalendar({
             key={v.value}
             type="button"
             onClick={() => onNavigate(v.value, view === "month" || view === "week" ? selected : anchor)}
-            className={cn("h-8 rounded-md", view === v.value ? "bg-white font-medium text-ink shadow-card" : "text-ink-2")}
+            className={cn("h-8 rounded-md", view === v.value ? "bg-canvas font-medium text-ink shadow-card" : "text-ink-2")}
           >
             {v.label}
           </button>
@@ -191,7 +191,7 @@ function MonthCompact({
 }) {
   const days = eachDayOfInterval({ start: startOfWeek(startOfMonth(anchor), WEEK), end: endOfWeek(endOfMonth(anchor), WEEK) });
   return (
-    <div className="rounded-lg border border-line bg-white px-1 pb-1">
+    <div className="rounded-lg border border-line bg-canvas px-1 pb-1">
       <div className="grid grid-cols-7 py-1.5 text-center text-xs text-ink-3">
         {SHORT_WEEKDAYS.map((d) => (
           <span key={d}>{d}</span>
@@ -213,7 +213,7 @@ function MonthCompact({
               <span
                 className={cn(
                   "flex size-8 items-center justify-center rounded-full text-[15px] tabular-nums",
-                  sel ? "bg-accent font-semibold text-white" : today ? "font-semibold text-[#eb5757]" : inMonth ? "text-ink" : "text-ink-3",
+                  sel ? "bg-accent font-semibold text-white" : today ? "font-semibold text-danger" : inMonth ? "text-ink" : "text-ink-3",
                 )}
               >
                 {day.getDate()}
@@ -243,7 +243,7 @@ function EventRow({
   const declined = e.attendees.some((a) => a.userId === meId && a.status === "declined");
   const pending = e.attendees.some((a) => a.userId === meId && a.status === "pending");
   return (
-    <div className={cn("flex w-full items-center gap-1 rounded-lg border border-line bg-white pr-1.5", declined && "opacity-50")}>
+    <div className={cn("flex w-full items-center gap-1 rounded-lg border border-line bg-canvas pr-1.5", declined && "opacity-50")}>
       <button
         type="button"
         onClick={() => onOpen(e.id)}
@@ -262,7 +262,7 @@ function EventRow({
             )}
           </span>
         </span>
-        {pending && <span className="self-center text-xs text-[#d9730d]">待回复</span>}
+        {pending && <span className="self-center text-xs text-dot-amber">待回复</span>}
       </button>
       {onMore && (
         <button
@@ -331,7 +331,7 @@ function WeekStrip({
 }) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   return (
-    <div className="grid grid-cols-7 rounded-lg border border-line bg-white p-1">
+    <div className="grid grid-cols-7 rounded-lg border border-line bg-canvas p-1">
       {days.map((d, i) => {
         const sel = isSameDay(d, selected);
         const today = now && isSameDay(d, now);
@@ -347,7 +347,7 @@ function WeekStrip({
             <span
               className={cn(
                 "flex size-8 items-center justify-center rounded-full text-[15px] tabular-nums",
-                sel ? "bg-accent font-semibold text-white" : today ? "font-semibold text-[#eb5757]" : "text-ink",
+                sel ? "bg-accent font-semibold text-white" : today ? "font-semibold text-danger" : "text-ink",
               )}
             >
               {d.getDate()}
@@ -389,7 +389,7 @@ function WeekAgenda({
   };
   return (
     <>
-      <div className="sticky top-[calc(var(--sat)+2.75rem)] z-10 -mx-1 bg-white px-1 pb-2">
+      <div className="sticky top-[calc(var(--sat)+2.75rem)] z-10 -mx-1 bg-canvas px-1 pb-2">
         <WeekStrip weekStart={weekStart} selected={selected} now={now} eventsOn={eventsOn} onSelect={pick} />
       </div>
       <div className="space-y-4">
@@ -399,7 +399,7 @@ function WeekAgenda({
           return (
             <section key={i} ref={(el) => void (refs.current[i] = el)} className="scroll-mt-[calc(var(--sat)+9.5rem)]">
               <div className="mb-1.5 flex items-center justify-between">
-                <h3 className={cn("text-[14px] font-semibold", today ? "text-[#eb5757]" : "text-ink")}>
+                <h3 className={cn("text-[14px] font-semibold", today ? "text-danger" : "text-ink")}>
                   {dayTitle(d)}
                   {today && <span className="ml-1.5 text-xs font-normal">今天</span>}
                 </h3>
@@ -481,7 +481,7 @@ function DayTimeline({
           ))}
         </div>
       )}
-      <div ref={scrollRef} className="mt-2 h-[62dvh] overflow-y-auto rounded-lg border border-line bg-white">
+      <div ref={scrollRef} className="mt-2 h-[62dvh] overflow-y-auto rounded-lg border border-line bg-canvas">
         <div className="relative grid grid-cols-[48px_1fr]" style={{ height: HOUR * 24 }}>
           <div className="relative">
             {Array.from({ length: 24 }, (_, h) => (
@@ -524,8 +524,8 @@ function DayTimeline({
               );
             })}
             {today && now && (
-              <div className="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-[#eb5757]" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }}>
-                <span className="absolute -left-1 -top-1 size-2.5 rounded-full bg-[#eb5757]" />
+              <div className="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-dot-red" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }}>
+                <span className="absolute -left-[3.5px] -top-[2.5px] size-[7px] rounded-full bg-dot-red" />
               </div>
             )}
           </div>

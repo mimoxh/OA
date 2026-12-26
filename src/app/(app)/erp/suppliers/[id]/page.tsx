@@ -116,7 +116,7 @@ export default async function SupplierDetailPage({ params }: PageProps<"/erp/sup
               {supplier.purchaseOrders.map((po) => (
                 <TR key={po.id}>
                   <TD>
-                    <Link href={`/erp/purchase/${po.id}`} className="font-medium hover:underline">
+                    <Link href={`/erp/purchase/${po.id}`} className="font-medium hover:underline font-mono">
                       {po.no}
                     </Link>
                   </TD>
@@ -156,13 +156,13 @@ export default async function SupplierDetailPage({ params }: PageProps<"/erp/sup
                 return (
                   <TR key={inv.id}>
                     <TD>
-                      <Link href={`/finance/invoices/${inv.id}`} className="font-medium hover:underline">
+                      <Link href={`/finance/invoices/${inv.id}`} className="font-medium hover:underline font-mono">
                         {inv.no}
                       </Link>
                     </TD>
                     <TD>
                       {inv.purchaseOrder ? (
-                        <Link href={`/erp/purchase/${inv.purchaseOrder.id}`} className="text-accent hover:underline">
+                        <Link href={`/erp/purchase/${inv.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
                           {inv.purchaseOrder.no}
                         </Link>
                       ) : (

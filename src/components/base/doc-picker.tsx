@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 type Hit = { id: string; title: string; icon: string; space: string };
 
-const INPUT = "h-8 w-full rounded-md border border-line-strong bg-white px-2 text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent/15";
+const INPUT = "h-8 w-full rounded-md border border-line-strong bg-canvas px-2 text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent/15";
 
 /** 搜索结果的一行：格式图标按查看者权限水合（与单元格里的胶囊共用缓存），加载完成前先用搜索接口给的图标 */
 function HitRow({ hit, active, onHover, onPick }: { hit: Hit; active: boolean; onHover: () => void; onPick: () => void }) {

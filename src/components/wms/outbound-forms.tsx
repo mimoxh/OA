@@ -166,7 +166,7 @@ export function OutboundActions({
       )}
       {transport && (
         <Link href={`/tms/orders/${transport.id}`} className="text-[13px] text-accent hover:underline">
-          已生成运输单 {transport.no} →
+          已生成运输单 <span className="font-mono">{transport.no}</span> →
         </Link>
       )}
     </div>

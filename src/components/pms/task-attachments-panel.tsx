@@ -246,7 +246,7 @@ export function TaskAttachmentsPanel({
                       src={att.url!}
                       alt={att.fileName}
                       loading="lazy"
-                      className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      className="size-full object-cover transition-transform duration-fast group-hover:scale-105"
                     />
                   </button>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 via-black/25 to-transparent px-1.5 pb-1 pt-4">
@@ -307,7 +307,7 @@ export function TaskAttachmentsPanel({
                       key={att.id}
                       data-task-attachment-id={att.id}
                       data-task-attachment-kind="DOC"
-                      className="group flex min-w-0 items-center gap-2.5 rounded-lg border border-line bg-white px-2.5 py-2 transition-colors hover:border-accent/40 hover:bg-sidebar/40"
+                      className="group flex min-w-0 items-center gap-2.5 rounded-lg border border-line bg-canvas px-2.5 py-2 transition-colors duration-instant hover:border-accent/40 hover:bg-sidebar/40"
                     >
                       <button
                         type="button"
@@ -390,7 +390,7 @@ export function TaskAttachmentsPanel({
                     key={att.id}
                     data-task-attachment-id={att.id}
                     data-task-attachment-kind={att.kind}
-                    className="group flex min-w-0 items-center gap-2.5 rounded-lg border border-line bg-white px-2.5 py-2 transition-colors hover:border-accent/40 hover:bg-sidebar/40"
+                    className="group flex min-w-0 items-center gap-2.5 rounded-lg border border-line bg-canvas px-2.5 py-2 transition-colors duration-instant hover:border-accent/40 hover:bg-sidebar/40"
                   >
                     <button
                       type="button"

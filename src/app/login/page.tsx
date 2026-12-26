@@ -37,7 +37,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         </div>
         <LoginForm next={next} demo={demo} />
         {demo && (
-          <div className="mt-5 rounded-[10px] border border-line bg-white p-3.5 text-[12px] leading-relaxed text-ink-2">
+          <div className="mt-5 rounded-[10px] border border-line bg-canvas p-3.5 text-[12px] leading-relaxed text-ink-2">
             <div className="mb-1.5 font-medium text-ink">演示账号（密码均为 <span className="font-mono tabular-nums">123456</span>）</div>
             <div className="space-y-0.5 font-mono text-[11.5px] text-ink-2">
               <div>admin@demo.com · 管理员</div>
@@ -49,7 +49,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         )}
         {!inApp && (
           <div className="mt-5 text-center text-[13px]">
-            <Link href="/download/android" prefetch={false} className="text-ink-3 transition-colors duration-[70ms] hover:text-ink hover:underline" data-android-download-link>
+            <Link href="/download/android" prefetch={false} className="text-ink-3 transition-colors duration-instant hover:text-ink hover:underline" data-android-download-link>
               下载 Android App
             </Link>
           </div>

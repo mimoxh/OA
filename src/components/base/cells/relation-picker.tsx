@@ -73,7 +73,7 @@ export function ServerRelationPicker({
                 type="button"
                 aria-label={`移除 ${item.title}`}
                 onClick={() => onChange({ add: [], remove: [item.id] }, single)}
-                className="shrink-0 rounded text-accent/70 hover:text-rose-600"
+                className="shrink-0 rounded text-accent/70 hover:text-danger"
               >
                 <X className="size-3" />
               </button>

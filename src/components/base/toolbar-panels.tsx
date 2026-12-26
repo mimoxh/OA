@@ -77,7 +77,7 @@ export function FilterPanel({
                     const nextOps = nd ? fieldFilterOperators(nd) : ops;
                     updateAt(idx, { propertyId: e.target.value, operator: nextOps[0], value: "" });
                   }}
-                  className="h-7 w-28 rounded border border-line bg-white px-1.5"
+                  className="h-7 w-28 rounded border border-line bg-canvas px-1.5"
                 >
                   {active.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -88,7 +88,7 @@ export function FilterPanel({
                 <select
                   value={f.operator}
                   onChange={(e) => updateAt(idx, { operator: e.target.value as FilterOperator })}
-                  className="h-7 w-24 rounded border border-line bg-white px-1.5"
+                  className="h-7 w-24 rounded border border-line bg-canvas px-1.5"
                 >
                   {ops.map((op) => (
                     <option key={op} value={op}>
@@ -108,7 +108,7 @@ export function FilterPanel({
                 <button
                   type="button"
                   onClick={() => removeAt(idx)}
-                  className="ml-auto flex size-7 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-rose-600"
+                  className="ml-auto flex size-7 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-danger"
                 >
                   <Trash2 className="size-3.5" />
                 </button>
@@ -148,7 +148,7 @@ function FilterValueInput({
       <select
         value={String(value)}
         onChange={(e) => onChange(e.target.value)}
-        className="h-7 min-w-0 flex-1 rounded border border-line bg-white px-1.5"
+        className="h-7 min-w-0 flex-1 rounded border border-line bg-canvas px-1.5"
       >
         <option value="">选择选项...</option>
         {(def.options ?? []).map((o) => (
@@ -164,7 +164,7 @@ function FilterValueInput({
       <select
         value={String(value)}
         onChange={(e) => onChange(e.target.value)}
-        className="h-7 min-w-0 flex-1 rounded border border-line bg-white px-1.5"
+        className="h-7 min-w-0 flex-1 rounded border border-line bg-canvas px-1.5"
       >
         <option value="">选择成员...</option>
         {offerMeToken && <option value={ME_TOKEN}>当前登录人（我）</option>}
@@ -187,7 +187,7 @@ function FilterValueInput({
             if (e.target.value === "__custom") onChange("");
             else onChange(e.target.value);
           }}
-          className="h-7 w-24 rounded border border-line bg-white px-1"
+          className="h-7 w-24 rounded border border-line bg-canvas px-1"
         >
           <option value="__custom">指定日期</option>
           {RELATIVE_DATE_TOKENS.map((t) => (
@@ -257,7 +257,7 @@ export function SortPanel({
                 onChange={(e) =>
                   onChange(view.sorts.map((item, i) => (i === idx ? { ...item, propertyId: e.target.value } : item)))
                 }
-                className="h-7 flex-1 rounded border border-line bg-white px-1.5"
+                className="h-7 flex-1 rounded border border-line bg-canvas px-1.5"
               >
                 {active.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -274,7 +274,7 @@ export function SortPanel({
                     ),
                   )
                 }
-                className="h-7 w-20 rounded border border-line bg-white px-1.5"
+                className="h-7 w-20 rounded border border-line bg-canvas px-1.5"
               >
                 <option value="asc">升序 ↑</option>
                 <option value="desc">降序 ↓</option>
@@ -282,7 +282,7 @@ export function SortPanel({
               <button
                 type="button"
                 onClick={() => onChange(view.sorts.filter((_, i) => i !== idx))}
-                className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-rose-600"
+                className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-danger"
               >
                 <Trash2 className="size-3.5" />
               </button>

@@ -37,8 +37,8 @@ export function StageProgress({ id, stage, lostReason, canEdit }: { id: string; 
               onClick={() => go(s)}
               title={canEdit && !current ? `推进到「${OPPORTUNITY_STAGE[s].label}」` : undefined}
               className={cn(
-                "relative flex h-8 flex-1 items-center justify-center gap-1 text-[13px] font-medium transition-colors first:rounded-l-md last:rounded-r-md disabled:cursor-default",
-                current && s === "WON" && "bg-[#448361] text-white",
+                "relative flex h-8 flex-1 items-center justify-center gap-1 text-[13px] font-medium transition-colors duration-instant first:rounded-l-md last:rounded-r-md disabled:cursor-default",
+                current && s === "WON" && "bg-dot-teal text-white",
                 current && s !== "WON" && "bg-accent text-white",
                 done && "bg-accent-soft text-accent",
                 !current && !done && "bg-hover text-ink-2",

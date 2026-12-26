@@ -35,7 +35,7 @@ export function PlaybookGrid({
           onClick={() => pick(p)}
           title={p.prompt}
           className={cn(
-            "oa-spotlight group flex min-w-0 items-start gap-2.5 rounded-[10px] border border-line bg-white text-left disabled:opacity-50",
+            "oa-spotlight group flex min-w-0 items-start gap-2.5 rounded-[10px] border border-line bg-canvas text-left disabled:opacity-50",
             compact ? "px-3 py-2.5" : "px-3.5 py-3",
           )}
           data-studio-playbook={p.key}
@@ -49,7 +49,7 @@ export function PlaybookGrid({
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center justify-between gap-1.5 text-[13.5px] font-medium text-ink">
               <span className="min-w-0 truncate">{p.title}</span>
-              <ArrowUpRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
+              <ArrowUpRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
             </span>
             <span className={cn("mt-0.5 block break-words text-[12px] leading-relaxed text-ink-3", compact && "line-clamp-2")}>
               {p.description}

@@ -258,7 +258,7 @@ export function DeliverablePanel({
                   <span
                     aria-hidden
                     className={cn(
-                      "absolute -left-[20.5px] top-1.5 size-2 rounded-full border bg-white",
+                      "absolute -left-[20.5px] top-1.5 size-2 rounded-full border bg-canvas",
                       v.id === focusVersionId ? "border-ink bg-ink" : "border-line-strong",
                     )}
                   />
@@ -425,7 +425,7 @@ function SubmitArea({
         rows={2}
         maxLength={500}
         placeholder="本版修改说明（可选，最多 500 字）"
-        className="mt-2 w-full min-w-0 resize-none rounded-md border border-line bg-white px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+        className="mt-2 w-full min-w-0 resize-none rounded-md border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
       />
       {progress !== null && (
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-hover">

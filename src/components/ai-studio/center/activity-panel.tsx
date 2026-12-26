@@ -254,7 +254,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                       )}
                     </div>
                     {(e.href || e.undo) && (
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5 transition-opacity duration-[120ms] md:opacity-65 md:group-hover/act:opacity-100 md:group-focus-within/act:opacity-100">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5 transition-opacity duration-fast md:opacity-65 md:group-hover/act:opacity-100 md:group-focus-within/act:opacity-100">
                         {e.href && e.status !== "undone" && (
                           <Link href={e.href} className="oa-btn-keycap inline-flex h-7 items-center gap-1 rounded-[7px] px-2.5 text-xs font-medium text-ink-2 hover:text-ink pointer-coarse:h-9">
                             查看

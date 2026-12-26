@@ -99,10 +99,10 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
     return (
       <D.Root open={open} onOpenChange={studio.setOpen}>
         <D.Portal>
-          <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-[#0f172a]/28 md:hidden" />
+          <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28 md:hidden" />
           <D.Content
             onOpenAutoFocus={keepSoftKeyboardClosed}
-            className="oa-pop-panel fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden rounded-t-2xl bg-white pb-[var(--sab)] shadow-pop outline-none md:hidden"
+            className="oa-pop-panel fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden rounded-t-2xl bg-canvas pb-[var(--sab)] shadow-pop outline-none md:hidden"
             data-ai-studio="sheet"
           >
             <D.Title className="sr-only">AI Studio</D.Title>
@@ -127,7 +127,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
         data-state={desktopPresence.state}
         onAnimationEnd={desktopPresence.onAnimationEnd}
         className={cn(
-          "oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-white",
+          "oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-canvas",
           !open && "pointer-events-none",
         )}
         data-ai-studio="panel"
@@ -559,7 +559,7 @@ function SessionRow({
               onCancelRename();
             }
           }}
-          className="h-7 min-w-0 flex-1 rounded border border-accent bg-white px-2 text-[13px] text-ink outline-none"
+          className="h-7 min-w-0 flex-1 rounded border border-accent bg-canvas px-2 text-[13px] text-ink outline-none"
           data-studio-rename-input
         />
         <button
@@ -747,23 +747,23 @@ function StudioChat({
         ))}
       </div>
 
-      <div className="shrink-0 border-t border-line bg-white px-3 pb-3 pt-2.5" data-studio-composer>
+      <div className="shrink-0 border-t border-line bg-canvas px-3 pb-3 pt-2.5" data-studio-composer>
         {chip && (
           <div className="mb-2 flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               onClick={onToggleCarry}
               className={cn(
-                "flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors duration-[70ms]",
+                "flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors duration-instant",
                 carry
                   ? "border-line-strong bg-panel-soft text-ink"
-                  : "border-line bg-white text-ink-4 line-through decoration-ink-4/70",
+                  : "border-line bg-canvas text-ink-4 line-through decoration-ink-4/70",
               )}
               title={carry ? "点击后发送时不携带当前页面情境" : "点击后发送时携带当前页面情境"}
               data-studio-context-chip
               data-carry={carry ? "1" : "0"}
             >
-              <span className={cn("size-[6px] shrink-0 rounded-full", carry ? "bg-[var(--dot-teal)]" : "bg-[var(--dot-gray)]")} aria-hidden />
+              <span className={cn("size-[7px] shrink-0 rounded-full", carry ? "bg-[var(--dot-teal)]" : "bg-[var(--dot-gray)]")} aria-hidden />
               <span className="min-w-0 truncate">{chip.label}</span>
               <span className={cn("shrink-0 rounded-full px-1.5 text-[10px] font-medium no-underline", carry ? "bg-sunken text-ink-2" : "bg-hover text-ink-4")}>
                 {carry ? "已关联" : "已忽略"}
@@ -788,7 +788,7 @@ function StudioChat({
             ))}
           </div>
         )}
-        <div className="oa-conic-glow flex min-w-0 items-end gap-1.5 rounded-[11px] border border-line-strong bg-white px-2.5 py-1.5">
+        <div className="oa-conic-glow flex min-w-0 items-end gap-1.5 rounded-[11px] border border-line-strong bg-canvas px-2.5 py-1.5">
           <textarea
             ref={inputRef}
             id={`studio-input-${convId}`}

@@ -105,8 +105,8 @@ export function SchemaHistoryDialog({
                 type="button"
                 onClick={() => setSelectedRev(v.revision)}
                 className={cn(
-                  "mb-1 w-full rounded-md p-2 text-left transition-colors",
-                  selectedRev === v.revision ? "bg-white shadow-xs ring-1 ring-accent/40" : "hover:bg-white/70",
+                  "mb-1 w-full rounded-md p-2 text-left transition-colors duration-instant",
+                  selectedRev === v.revision ? "bg-canvas shadow-xs ring-1 ring-accent/40" : "hover:bg-canvas/70",
                 )}
               >
                 <div className="flex items-center justify-between">
@@ -135,7 +135,7 @@ export function SchemaHistoryDialog({
           </div>
 
           {/* Selected detail */}
-          <div className="flex flex-col overflow-hidden rounded-lg border border-line bg-white p-3">
+          <div className="flex flex-col overflow-hidden rounded-lg border border-line bg-canvas p-3">
             {!detail ? (
               <div className="flex flex-1 items-center justify-center text-ink-3">选择一个版本查看详情</div>
             ) : (
@@ -156,7 +156,7 @@ export function SchemaHistoryDialog({
                 </div>
                 <div className="mt-2.5 flex-1 space-y-3 overflow-y-auto pr-1">
                   {restoreNotes.length > 0 && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
+                    <div className="rounded-md border border-tag-orange-ink/20 bg-tag-orange p-2.5 text-tag-orange-ink">
                       <div className="font-medium">恢复说明（行数据已完整保留）：</div>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4">
                         {restoreNotes.map((n, i) => (

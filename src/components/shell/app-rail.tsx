@@ -83,7 +83,7 @@ function RailItem({
     <>
       <span
         className={cn(
-          "relative flex size-8 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-[70ms] [&>svg]:size-[20px]",
+          "relative flex size-8 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-instant [&>svg]:size-[20px]",
           active ? "text-ink" : "text-ink-3",
         )}
       >
@@ -98,9 +98,9 @@ function RailItem({
     <>
       <span
         className={cn(
-          "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-[background-color,color,box-shadow] duration-[70ms] [&>svg]:size-[21px]",
+          "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-[background-color,color,box-shadow] duration-instant [&>svg]:size-[21px]",
           active
-            ? "border border-line bg-white text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+            ? "border border-line bg-canvas text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
             : "text-ink-3 hover:bg-hover hover:text-ink",
         )}
       >
@@ -119,8 +119,8 @@ function RailItem({
   );
   const cls = expanded
     ? cn(
-        "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-[background-color,box-shadow] duration-[70ms]",
-        active ? "border border-line bg-white shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent hover:bg-hover",
+        "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-[background-color,box-shadow] duration-instant",
+        active ? "border border-line bg-canvas shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent hover:bg-hover",
       )
     : "flex w-full flex-col items-center gap-1 py-1";
   return href ? (
@@ -368,7 +368,7 @@ export function AppRail({
         data-tauri-drag-region
         data-rail-expanded={expanded ? "1" : "0"}
         className={cn(
-          "sticky top-0 flex h-screen shrink-0 flex-col bg-sidebar transition-[width] duration-[220ms] ease-[var(--ease-move)] max-md:hidden",
+          "sticky top-0 flex h-screen shrink-0 flex-col bg-sidebar transition-[width] duration-medium ease-move max-md:hidden",
           expanded ? "w-[252px] items-stretch" : "w-[72px] items-center",
         )}
       >
@@ -377,7 +377,7 @@ export function AppRail({
             <MenuTrigger asChild>
               <button
                 className={cn(
-                  "flex items-center gap-2.5 rounded-full transition-[background-color,box-shadow] duration-[70ms] hover:ring-2 hover:ring-line-strong",
+                  "flex items-center gap-2.5 rounded-full transition-[background-color,box-shadow] duration-instant hover:ring-2 hover:ring-line-strong",
                   expanded && "min-w-0 flex-1 rounded-[9px] px-1.5 py-1 hover:bg-hover hover:ring-0",
                 )}
                 aria-label="账户"
@@ -512,7 +512,7 @@ export function AppRail({
                     title="关闭"
                     onClick={() => closeDoc(d.id)}
                     className={cn(
-                      "absolute hidden items-center justify-center rounded-full bg-white text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3",
+                      "absolute hidden items-center justify-center rounded-full bg-canvas text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3",
                       expanded ? "right-1.5 top-1/2 size-5 -translate-y-1/2" : "right-1 top-0.5 size-4",
                     )}
                   >
@@ -542,7 +542,7 @@ export function AppRail({
               onClick={toggleExpanded}
               title="展开侧边栏"
               aria-label="展开侧边栏"
-              className="mt-1 flex size-8 items-center justify-center rounded-[8px] text-ink-3 transition-colors duration-[70ms] hover:bg-hover hover:text-ink"
+              className="mt-1 flex size-8 items-center justify-center rounded-[8px] text-ink-3 transition-colors duration-instant hover:bg-hover hover:text-ink"
               data-rail-toggle
             >
               <PanelLeftOpen className="size-4.5" />

@@ -150,7 +150,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/finance
               return (
                 <TR key={i.id}>
                   <TD>
-                    <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline">
+                    <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline font-mono">
                       {i.no}
                     </Link>
                     <div className="text-xs text-ink-3">开票 {formatDate(i.createdAt)}</div>
@@ -170,11 +170,11 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/finance
                   </TD>
                   <TD>
                     {i.salesOrder ? (
-                      <Link href={`/erp/sales/${i.salesOrder.id}`} className="text-accent hover:underline">
+                      <Link href={`/erp/sales/${i.salesOrder.id}`} className="text-accent hover:underline font-mono">
                         {i.salesOrder.no}
                       </Link>
                     ) : i.purchaseOrder ? (
-                      <Link href={`/erp/purchase/${i.purchaseOrder.id}`} className="text-accent hover:underline">
+                      <Link href={`/erp/purchase/${i.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
                         {i.purchaseOrder.no}
                       </Link>
                     ) : (

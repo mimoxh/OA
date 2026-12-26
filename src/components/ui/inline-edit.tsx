@@ -56,7 +56,7 @@ export function InlineText({
       value: draft,
       onBlur: commit,
       className:
-        "w-full rounded border border-accent bg-white px-1.5 text-sm text-ink outline-none ring-[3px] ring-accent/15 " +
+        "w-full rounded border border-accent bg-canvas px-1.5 text-sm text-ink outline-none ring-[3px] ring-accent/15 " +
         (multiline ? "min-h-20 py-1 leading-relaxed" : "h-7"),
     };
     return multiline ? (
@@ -177,7 +177,7 @@ export function InlineDate({
         if (v !== value) run(() => onSave(v));
       }}
       className={cn(
-        "-mx-1.5 h-7 rounded border border-transparent bg-transparent px-1.5 font-mono text-sm tabular-nums text-ink outline-none hover:bg-hover focus:border-accent focus:bg-white",
+        "-mx-1.5 h-7 rounded border border-transparent bg-transparent px-1.5 font-mono text-sm tabular-nums text-ink outline-none hover:bg-hover focus:border-accent focus:bg-canvas",
         !value && "text-ink-3",
         className,
       )}

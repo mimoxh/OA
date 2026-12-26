@@ -122,7 +122,7 @@ export function TopBar({
   // 手机上不显示面包屑：上一级由返回键承担，标题默认取最后一级
   const title = mobileTitle ?? crumbs.at(-1)?.label;
   return (
-    <div className="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-white px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
+    <div className="sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-canvas px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
       <nav className="flex min-w-0 items-center gap-1 text-[15px] text-ink-3">
         <MobileBack />
         {title != null && <span className="min-w-0 truncate px-1 text-[17px] font-semibold text-ink md:hidden">{title}</span>}
@@ -130,7 +130,7 @@ export function TopBar({
           <span key={i} className="flex min-w-0 items-center gap-1 max-md:hidden">
             {i > 0 && <ChevronRight className="size-3.5 shrink-0 text-ink-4" />}
             {c.href ? (
-              <Link href={c.href} className="truncate rounded-[6px] px-1.5 py-0.5 text-ink-3 transition-colors duration-[70ms] hover:bg-hover hover:text-ink">
+              <Link href={c.href} className="truncate rounded-[6px] px-1.5 py-0.5 text-ink-3 transition-colors duration-instant hover:bg-hover hover:text-ink">
                 {c.label}
               </Link>
             ) : (
@@ -226,7 +226,7 @@ export function Section({
 
 export function Card({ children, className, ...rest }: { children: ReactNode; className?: string } & HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn("rounded-[10px] border border-line bg-white", className)} {...rest}>
+    <div className={cn("rounded-[10px] border border-line bg-canvas", className)} {...rest}>
       {children}
     </div>
   );
@@ -246,7 +246,7 @@ export function StatCard({
   href?: string;
 }) {
   const body = (
-    <div className="oa-row-hover flex h-full min-w-0 flex-col rounded-[10px] border border-line bg-white p-4 max-md:p-3">
+    <div className="oa-row-hover flex h-full min-w-0 flex-col rounded-[10px] border border-line bg-canvas p-4 max-md:p-3">
       <div className="flex items-center justify-between text-[13px] font-medium text-ink-3">
         <span>{label}</span>
         {icon && <span className="text-ink-4 [&>svg]:size-4">{icon}</span>}
@@ -291,7 +291,7 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-line-strong bg-panel-soft/40 px-6 py-14 text-center">
       {icon && (
-        <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-line bg-white text-ink-3 [&>svg]:size-5">
+        <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-line bg-canvas text-ink-3 [&>svg]:size-5">
           {resolveSemanticIcon(icon)}
         </div>
       )}

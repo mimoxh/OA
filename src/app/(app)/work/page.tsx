@@ -75,7 +75,7 @@ function ApprovalEmptyIllustration() {
 
 function Block({ title, href, count, children }: { title: string; href?: string; count?: number; children: ReactNode }) {
   return (
-    <div className="flex min-h-[210px] flex-col max-md:h-full max-md:rounded-[10px] max-md:border max-md:border-line max-md:bg-white max-md:p-3">
+    <div className="flex min-h-[210px] flex-col max-md:h-full max-md:rounded-[10px] max-md:border max-md:border-line max-md:bg-canvas max-md:p-3">
       <div className="flex items-center justify-between border-b border-line pb-2.5">
         <span className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em] text-ink">
           {title}
@@ -88,10 +88,10 @@ function Block({ title, href, count, children }: { title: string; href?: string;
         {href && (
           <Link
             href={href}
-            className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+            className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-instant hover:text-ink"
           >
             全部
-            <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+            <ArrowRight className="size-3.5 transition-transform duration-fast group-hover:translate-x-0.5" />
           </Link>
         )}
       </div>
@@ -126,7 +126,7 @@ function MobileEntry({
   badge?: number;
 }) {
   return (
-    <Link href={href} className="flex items-center gap-3 rounded-[10px] border border-line bg-white p-3 active:bg-panel-soft">
+    <Link href={href} className="flex items-center gap-3 rounded-[10px] border border-line bg-canvas p-3 active:bg-panel-soft">
       <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft" style={{ color }}>
         {icon}
       </span>
@@ -189,7 +189,7 @@ function AppTile({
     <AppTileMenu href={href} label={label} pin={pin}>
       <Link
         href={href}
-        className="oa-row-hover group flex items-center gap-3 rounded-[9px] border border-line bg-white px-3.5 py-3 transition-[background-color,border-color] duration-[70ms] hover:border-line-strong"
+        className="oa-row-hover group flex items-center gap-3 rounded-[9px] border border-line bg-canvas px-3.5 py-3 transition-[background-color,border-color] duration-instant hover:border-line-strong"
       >
         <span
           className="relative flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft"
@@ -199,7 +199,7 @@ function AppTile({
           {pin?.pinned && (
             <span
               title="已添加到侧边栏"
-              className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full border border-line bg-white text-ink shadow-xs"
+              className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full border border-line bg-canvas text-ink shadow-xs"
             >
               <Pin className="size-2.5 fill-current" />
             </span>
@@ -403,7 +403,7 @@ export default async function WorkPage() {
                     {format(t.dueDate, "MM-dd")}
                   </span>
                 )}
-                <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+                <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
               </Link>
             );
           })
@@ -434,7 +434,7 @@ export default async function WorkPage() {
                   <span className="font-mono tabular-nums">{formatRelative(a.createdAt)}</span>
                 </span>
               </span>
-              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
             </Link>
           ))
         )}
@@ -463,7 +463,7 @@ export default async function WorkPage() {
                   {e.location ? ` · ${e.location}` : ""}
                 </span>
               </span>
-              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+              <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
             </Link>
           ))
         )}
@@ -524,7 +524,7 @@ export default async function WorkPage() {
         <div className="mt-4 space-y-2 md:hidden" data-mobile-work-entries>
           <Link
             href="/inbox"
-            className="flex items-center gap-3 rounded-[10px] border border-line bg-white p-3 active:bg-panel-soft"
+            className="flex items-center gap-3 rounded-[10px] border border-line bg-canvas p-3 active:bg-panel-soft"
           >
             <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-ink">
               <Inbox className="size-5" />
@@ -545,7 +545,7 @@ export default async function WorkPage() {
             <MobileEntry
               href="/orca"
               icon={<GitBranch className="size-5" />}
-              color="#18181b"
+              color="var(--brand)"
               label="Orca 研发"
               hint={orcaMetric.hint}
             />
@@ -554,7 +554,7 @@ export default async function WorkPage() {
             <MobileEntry
               href="/pms/tasks"
               icon={<ListTodo className="size-5" />}
-              color="#337ea9"
+              color="var(--dot-blue)"
               label="任务中心"
               hint={taskCount > 0 ? `${taskCount} 项任务待我处理（含独立任务）` : "独立任务与项目任务统一管理"}
               badge={taskCount}
@@ -565,7 +565,7 @@ export default async function WorkPage() {
               <MobileEntry
                 href="/oa/approvals"
                 icon={<Stamp className="size-5" />}
-                color="#0f9d8a"
+                color="var(--dot-teal)"
                 label="审批"
                 hint={approvalCount > 0 ? `${approvalCount} 项待我审批` : "查看并处理审批"}
                 badge={approvalCount}
@@ -573,7 +573,7 @@ export default async function WorkPage() {
               <MobileEntry
                 href="/oa/announcements"
                 icon={<Megaphone className="size-5" />}
-                color="#d97706"
+                color="var(--dot-amber)"
                 label="公告"
                 hint={unreadAnnouncements > 0 ? `${unreadAnnouncements} 条未读公告` : "公司动态、制度与通知"}
                 badge={unreadAnnouncements}
@@ -597,10 +597,10 @@ export default async function WorkPage() {
               action={
                 <Link
                   href="/docs"
-                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-instant hover:text-ink"
                 >
                   全部文档
-                  <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+                  <ArrowRight className="size-3.5 transition-transform duration-fast group-hover:translate-x-0.5" />
                 </Link>
               }
             />
@@ -636,7 +636,7 @@ export default async function WorkPage() {
                       {d.updatedBy && <Avatar name={d.updatedBy.name} color={d.updatedBy.avatarColor} size={18} />}
                       <span>{formatRelative(d.updatedAt)}</span>
                     </span>
-                    <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
+                    <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100 max-md:hidden" />
                   </Link>
                 ))}
               </div>
@@ -651,7 +651,7 @@ export default async function WorkPage() {
             {perm.docs && (
               <AppTile
                 href="/docs"
-                color="#3b82f6"
+                color="var(--dot-blue)"
                 icon={<BookOpen className="size-4.5" />}
                 label="云文档"
                 description={MODULES.find((m) => m.key === "docs")!.description}
@@ -679,7 +679,7 @@ export default async function WorkPage() {
             {showOrca && orcaMetric && (
               <AppTile
                 href="/orca"
-                color="#18181b"
+                color="var(--brand)"
                 icon={<GitBranch className="size-4.5" />}
                 label="Orca 研发"
                 description={MODULES.find((x) => x.key === "orca")?.description ?? ""}
@@ -701,10 +701,10 @@ export default async function WorkPage() {
               action={
                 <Link
                   href="/oa/announcements"
-                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-[70ms] hover:text-ink"
+                  className="group inline-flex items-center gap-0.5 text-[12.5px] text-ink-3 transition-colors duration-instant hover:text-ink"
                 >
                   全部公告
-                  <ArrowRight className="size-3.5 transition-transform duration-[175ms] group-hover:translate-x-0.5" />
+                  <ArrowRight className="size-3.5 transition-transform duration-fast group-hover:translate-x-0.5" />
                 </Link>
               }
             />
@@ -731,7 +731,7 @@ export default async function WorkPage() {
                     <span>·</span>
                     <span>{formatRelative(a.publishedAt)}</span>
                   </span>
-                  <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-[120ms] group-hover:translate-x-0.5 group-hover:opacity-100" />
+                  <ArrowRight className="size-3.5 shrink-0 text-ink-4 opacity-0 transition-[opacity,transform] duration-fast group-hover:translate-x-0.5 group-hover:opacity-100" />
                 </Link>
               ))}
             </div>

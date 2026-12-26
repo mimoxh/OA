@@ -34,7 +34,7 @@ export function DecisionBar({ instanceId, stepName }: { instanceId: string; step
         "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3",
         // 手机上固定在屏幕底部，长表单滚动时也能随时同意/驳回；输入评论弹出软键盘时让开，不挡住输入框和发送按钮
         "max-md:[body:has(textarea:focus)_&]:hidden",
-        "max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-30 max-md:flex-nowrap max-md:rounded-none max-md:border-x-0 max-md:border-b-0 max-md:bg-white max-md:px-4 max-md:pt-2.5 max-md:pb-[calc(0.625rem+var(--sab))] max-md:shadow-pop",
+        "max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-30 max-md:flex-nowrap max-md:rounded-none max-md:border-x-0 max-md:border-b-0 max-md:bg-canvas max-md:px-4 max-md:pt-2.5 max-md:pb-[calc(0.625rem+var(--sab))] max-md:shadow-pop",
       )}
     >
       <div className="text-sm max-md:min-w-0 max-md:flex-1">

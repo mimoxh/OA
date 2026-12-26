@@ -72,7 +72,7 @@ export default function ZipBody({ src, fileName, size, info, downloadHref, dark 
     });
 
   return (
-    <div className="absolute inset-0 flex flex-col bg-white">
+    <div className="absolute inset-0 flex flex-col bg-canvas">
       <div className="shrink-0 border-b border-line px-4 py-2.5 text-[13px] text-ink-2" data-zip-summary>
         共 {dir.total.toLocaleString()} 项{files !== dir.total && `（文件 ${files.toLocaleString()} 个）`}，解压后约 {formatBytes(dir.totalSize)}
         <div className="mt-0.5 text-xs text-ink-3">页内只能查看目录，压缩包里的文件需要下载后解压查看。</div>
@@ -93,7 +93,7 @@ export default function ZipBody({ src, fileName, size, info, downloadHref, dark 
             {r.dir ? (
               <>
                 {shut.has(r.path) ? <ChevronRight className="size-3.5 shrink-0 text-ink-3" /> : <ChevronDown className="size-3.5 shrink-0 text-ink-3" />}
-                <Folder className="size-4 shrink-0 text-amber-500" />
+                <Folder className="size-4 shrink-0 text-dot-amber" />
               </>
             ) : (
               <>
@@ -104,7 +104,7 @@ export default function ZipBody({ src, fileName, size, info, downloadHref, dark 
             <span className="min-w-0 flex-1 truncate" title={r.path}>
               {r.name}
             </span>
-            {r.encrypted && <Lock className="size-3.5 shrink-0 text-amber-600" aria-label="已加密" />}
+            {r.encrypted && <Lock className="size-3.5 shrink-0 text-dot-amber" aria-label="已加密" />}
             {!r.dir && <span className="shrink-0 text-xs text-ink-3 tabular-nums">{formatBytes(r.size)}</span>}
           </div>
         ))}

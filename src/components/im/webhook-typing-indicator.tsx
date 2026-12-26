@@ -37,7 +37,7 @@ function StatusRow({
       data-webhook-bot-status={isTimedOut ? "timeout" : status.state}
       data-bot-id={status.botUserId}
       className={cn(
-        "flex justify-start px-4 pt-2.5 animate-[fade-in_150ms_ease-out]",
+        "flex justify-start px-4 pt-2.5 animate-fade-in",
         inThread && "px-3 pt-2",
       )}
     >
@@ -58,7 +58,7 @@ function StatusRow({
           {isFailed ? (
             <div
               role="status"
-              className="flex min-w-0 max-w-full items-start gap-2 rounded-xl rounded-tl-sm border border-red-200/80 bg-tag-red/55 px-3 py-2 text-[13px] leading-snug text-tag-red-ink shadow-card"
+              className="flex min-w-0 max-w-full items-start gap-2 rounded-xl rounded-tl-sm border border-tag-red-ink/20 bg-tag-red/55 px-3 py-2 text-[13px] leading-snug text-tag-red-ink shadow-card"
             >
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" />
               <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
@@ -79,7 +79,7 @@ function StatusRow({
                 onClick={() => dismissBotStatus(status.conversationId, status.botUserId, status.threadRootId)}
                 aria-label="关闭投递失败提示"
                 title="关闭"
-                className="-mr-1 -mt-0.5 shrink-0 rounded p-1 text-tag-red-ink/70 transition-colors hover:bg-red-200/50 hover:text-tag-red-ink"
+                className="-mr-1 -mt-0.5 shrink-0 rounded p-1 text-tag-red-ink/70 transition-colors hover:bg-tag-red-ink/10 hover:text-tag-red-ink"
               >
                 <X className="size-3.5" />
               </button>
@@ -87,16 +87,16 @@ function StatusRow({
           ) : isTimedOut ? (
             <div
               role="status"
-              className="flex min-w-0 max-w-full items-start gap-2 rounded-xl rounded-tl-sm border border-amber-200/80 bg-amber-50/75 px-3 py-2 text-[13px] leading-snug text-amber-900 shadow-card"
+              className="flex min-w-0 max-w-full items-start gap-2 rounded-xl rounded-tl-sm border border-tag-orange-ink/20 bg-tag-orange/75 px-3 py-2 text-[13px] leading-snug text-tag-orange-ink shadow-card"
             >
-              <Clock className="mt-0.5 size-4 shrink-0 text-amber-600" />
+              <Clock className="mt-0.5 size-4 shrink-0 text-dot-amber" />
               <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{TIMEOUT_NOTICE_TEXT}</div>
               <button
                 type="button"
                 onClick={() => dismissBotStatus(status.conversationId, status.botUserId, status.threadRootId)}
                 aria-label="关闭超时提示"
                 title="关闭"
-                className="-mr-1 -mt-0.5 shrink-0 rounded p-1 text-amber-800/70 transition-colors hover:bg-amber-200/50 hover:text-amber-950"
+                className="-mr-1 -mt-0.5 shrink-0 rounded p-1 text-tag-orange-ink/70 transition-colors hover:bg-tag-orange-ink/10 hover:text-tag-orange-ink"
               >
                 <X className="size-3.5" />
               </button>
@@ -105,12 +105,12 @@ function StatusRow({
             <div
               role="status"
               aria-live="polite"
-              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-[11px] rounded-tl-[4px] border border-line bg-white px-3.5 py-2 text-[13.5px] leading-snug text-ink shadow-card"
+              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-[11px] rounded-tl-[4px] border border-line bg-canvas px-3.5 py-2 text-[13.5px] leading-snug text-ink shadow-card"
             >
               <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
-                <span className="size-1.5 rounded-full bg-[var(--glow-1)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:0ms]" />
-                <span className="size-1.5 rounded-full bg-[var(--glow-2)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:180ms]" />
-                <span className="size-1.5 rounded-full bg-[var(--glow-3)] animate-[bot-dot-pulse_1.4s_ease-in-out_infinite] [animation-delay:360ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-1)] animate-bot-dot [animation-delay:0ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-2)] animate-bot-dot [animation-delay:180ms]" />
+                <span className="size-1.5 rounded-full bg-[var(--glow-3)] animate-bot-dot [animation-delay:360ms]" />
               </span>
               <span className="oa-shimmer-text min-w-0 flex-1 break-words font-medium [overflow-wrap:anywhere]" data-bot-status-text>
                 {status.statusText}

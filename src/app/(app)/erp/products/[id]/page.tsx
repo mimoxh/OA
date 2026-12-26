@@ -126,7 +126,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
               {product.inventories.map((i) => (
                 <TR key={i.id}>
                   <TD>{i.warehouse.name}</TD>
-                  <TD className="text-ink-2">{i.location?.code ?? "—"}</TD>
+                  <TD className="text-ink-2 font-mono">{i.location?.code ?? "—"}</TD>
                   <TD className="text-right tabular-nums">{formatNumber(i.quantity)}</TD>
                   <TD className="text-right tabular-nums text-ink-2">{formatNumber(i.reservedQty)}</TD>
                   <TD className="text-right font-medium tabular-nums">{formatNumber(i.quantity - i.reservedQty)}</TD>
@@ -162,7 +162,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
                       <StatusBadge map={MOVEMENT_TYPE} value={m.type} />
                     </TD>
                     <TD>{m.warehouse.name}</TD>
-                    <TD className={`text-right tabular-nums ${m.quantity > 0 ? "text-[#448361]" : "text-danger"}`}>
+                    <TD className={`text-right tabular-nums ${m.quantity > 0 ? "text-tag-green-ink" : "text-danger"}`}>
                       {m.quantity > 0 ? "+" : ""}
                       {formatNumber(m.quantity)}
                     </TD>
@@ -203,7 +203,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
                 {product.purchaseItems.map((i) => (
                   <TR key={i.id}>
                     <TD>
-                      <Link href={`/erp/purchase/${i.order.id}`} className="font-medium hover:underline">
+                      <Link href={`/erp/purchase/${i.order.id}`} className="font-medium hover:underline font-mono">
                         {i.order.no}
                       </Link>
                       <div className="truncate text-xs text-ink-3">
@@ -235,7 +235,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
                 {product.salesItems.map((i) => (
                   <TR key={i.id}>
                     <TD>
-                      <Link href={`/erp/sales/${i.order.id}`} className="font-medium hover:underline">
+                      <Link href={`/erp/sales/${i.order.id}`} className="font-medium hover:underline font-mono">
                         {i.order.no}
                       </Link>
                       <div className="truncate text-xs text-ink-3">

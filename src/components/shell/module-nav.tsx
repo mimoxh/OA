@@ -42,9 +42,9 @@ export function ModuleNav({
                 key={i.href}
                 href={i.href}
                 className={cn(
-                  "flex h-[34px] items-center rounded-[7px] px-2.5 text-[14px] transition-colors duration-[70ms] max-md:h-11 max-md:px-3 max-md:text-[15px] max-md:text-ink",
+                  "flex h-[34px] items-center rounded-[7px] px-2.5 text-[14px] transition-colors duration-instant max-md:h-11 max-md:px-3 max-md:text-[15px] max-md:text-ink",
                   active
-                    ? "border border-line bg-white font-medium text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+                    ? "border border-line bg-canvas font-medium text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
                     : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
                   // 手机上模块首页就是这份列表，指向首页自身的“概览”入口没有意义
                   i.href === mod.href && "max-md:hidden",

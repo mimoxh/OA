@@ -47,7 +47,7 @@ export function Switch({ checked, onChange, disabled }: { checked: boolean; onCh
       onClick={() => onChange(!checked)}
       className={cn("relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50", checked ? "bg-accent" : "bg-line-strong")}
     >
-      <span className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left]", checked ? "left-[18px]" : "left-0.5")} />
+      <span className={cn("absolute top-0.5 size-5 rounded-full bg-canvas shadow transition-[left]", checked ? "left-[18px]" : "left-0.5")} />
     </button>
   );
 }
@@ -93,7 +93,7 @@ export function MeAppSection() {
   const server = state?.activeServerUrl ?? origin;
   return (
     <>
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Item icon={<Server />} label="服务器" value={server.replace(/^https?:\/\//, "")} />
         {insecure && (
           <div className="bg-tag-yellow/50 px-4 py-2 text-xs text-tag-yellow-ink">
@@ -113,12 +113,12 @@ export function MeAppSection() {
         )}
       </div>
 
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+      <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
         <Item icon={<Bell />} label="通知" value={notifyValue} onClick={() => router.push("/me/notifications")} />
       </div>
 
       {inApp && (
-        <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-white">
+        <div className="mt-3 divide-y divide-line overflow-hidden rounded-xl bg-canvas">
           {state && (
             <Item
               icon={<span className="block size-5" />}
@@ -149,7 +149,7 @@ export function MeLogout() {
           await logout();
         })
       }
-      className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-[15px] text-danger active:bg-hover disabled:opacity-50"
+      className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-canvas py-3 text-[15px] text-danger active:bg-hover disabled:opacity-50"
     >
       <LogOut className="size-5" />
       退出登录

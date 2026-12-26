@@ -12,7 +12,7 @@ export function DocsTrashLink() {
     <Link
       href="/docs/trash"
       className={cn(
-        "group flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors hover:bg-active/70",
+        "group flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors duration-instant hover:bg-active/70",
         active && "bg-active/80 font-medium text-ink",
       )}
     >

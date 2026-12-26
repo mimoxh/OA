@@ -102,7 +102,7 @@ export default async function VehiclesPage({ searchParams }: PageProps<"/tms/veh
                   {v.orders.map((o) => (
                     <Link key={o.id} href={`/tms/orders/${o.id}`} className="flex min-w-0 items-center gap-1.5 text-[13px]">
                       <StatusBadge map={TRANSPORT_STATUS} value={o.status} />
-                      <span className="shrink-0 tabular-nums text-accent">{o.no}</span>
+                      <span className="shrink-0 tabular-nums text-accent font-mono">{o.no}</span>
                       <span className="min-w-0 truncate text-ink-2">→ {o.destination}</span>
                     </Link>
                   ))}
@@ -142,7 +142,7 @@ export default async function VehiclesPage({ searchParams }: PageProps<"/tms/veh
                       {v.orders.map((o) => (
                         <Link key={o.id} href={`/tms/orders/${o.id}`} className="flex items-center gap-1.5 text-[13px] hover:underline">
                           <StatusBadge map={TRANSPORT_STATUS} value={o.status} />
-                          <span className="tabular-nums text-accent">{o.no}</span>
+                          <span className="tabular-nums text-accent font-mono">{o.no}</span>
                           <span className="max-w-40 truncate text-ink-2">→ {o.destination}</span>
                           {o.driver && <span className="text-xs text-ink-3">{o.driver.name}</span>}
                         </Link>

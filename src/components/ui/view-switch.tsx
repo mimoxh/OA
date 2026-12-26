@@ -13,7 +13,7 @@ export function ViewSwitch({ items }: { items: { href: string; label: ReactNode;
           scroll={false}
           className={cn(
             "inline-flex h-6 items-center gap-1 rounded px-2 text-[13px] transition-colors [&>svg]:size-3.5",
-            i.active ? "bg-white text-ink shadow-card" : "text-ink-2 hover:text-ink",
+            i.active ? "bg-canvas text-ink shadow-card" : "text-ink-2 hover:text-ink",
           )}
         >
           {i.icon}

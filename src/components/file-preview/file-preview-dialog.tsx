@@ -69,7 +69,7 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
       download={file.fileName}
       className={cn(
         "inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[13px]",
-        dark ? "bg-white/15 text-white hover:bg-white/25 active:bg-white/25" : "bg-accent text-white hover:bg-accent-hover",
+        dark ? "bg-dock-fg/15 text-white hover:bg-dock-fg/25 active:bg-dock-fg/25" : "bg-accent text-white hover:bg-accent-hover",
       )}
       data-preview-download
     >
@@ -81,21 +81,21 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        {!fullscreen && <D.Overlay className="fixed inset-0 z-[60] bg-black/40 animate-fade-in" />}
+        {!fullscreen && <D.Overlay className="oa-overlay fixed inset-0 z-[60] bg-black/40" />}
         <D.Content
           aria-describedby={undefined}
           data-file-preview={kind}
           onOpenAutoFocus={(e) => e.preventDefault()}
           className={cn(
-            "fixed z-[60] flex flex-col overflow-hidden focus:outline-none",
+            "oa-pop-panel fixed z-[60] flex flex-col overflow-hidden focus:outline-none",
             fullscreen
               ? "inset-0"
-              : "left-1/2 top-1/2 h-[min(880px,calc(100vh-3rem))] w-[min(1200px,calc(100vw-4rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl shadow-pop animate-pop-in",
-            dark ? "bg-[#2b2b2e]" : "bg-[#f3f3f1]",
+              : "left-1/2 top-1/2 h-[min(880px,calc(100vh-3rem))] w-[min(1200px,calc(100vw-4rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl shadow-pop",
+            dark ? "bg-dock-raised" : "bg-sunken",
           )}
         >
           {fullscreen ? (
-            <div className={cn("flex shrink-0 items-center gap-1 pt-[var(--sat)]", dark ? "bg-[#1f1f22] text-white" : "border-b border-line bg-white text-ink")} data-preview-header>
+            <div className={cn("flex shrink-0 items-center gap-1 pt-[var(--sat)]", dark ? "bg-dock text-white" : "border-b border-line bg-canvas text-ink")} data-preview-header>
               <D.Close className="p-3" aria-label="关闭">
                 <X className="size-6" />
               </D.Close>
@@ -106,13 +106,13 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
               <div className="mr-2">{download}</div>
             </div>
           ) : (
-            <div className={cn("flex h-12 shrink-0 items-center gap-3 pl-4 pr-2", dark ? "bg-[#1f1f22] text-white" : "border-b border-line bg-white text-ink")} data-preview-header>
+            <div className={cn("flex h-12 shrink-0 items-center gap-3 pl-4 pr-2", dark ? "bg-dock text-white" : "border-b border-line bg-canvas text-ink")} data-preview-header>
               <div className="min-w-0 flex-1">
                 <D.Title className={cn("truncate text-[14px] font-medium", dark ? "text-white/90" : "text-ink")}>{file.fileName}</D.Title>
                 {meta && <div className={cn("truncate text-[11px]", dark ? "text-white/50" : "text-ink-3")}>{meta}</div>}
               </div>
               {download}
-              <D.Close className={cn("rounded-md p-2", dark ? "text-white/80 hover:bg-white/10" : "text-ink-3 hover:bg-hover hover:text-ink")} aria-label="关闭">
+              <D.Close className={cn("rounded-md p-2", dark ? "text-white/80 hover:bg-dock-fg/10" : "text-ink-3 hover:bg-hover hover:text-ink")} aria-label="关闭">
                 <X className="size-5" />
               </D.Close>
             </div>

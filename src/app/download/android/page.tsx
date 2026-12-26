@@ -21,7 +21,7 @@ function formatDate(iso: string) {
 
 function Card({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl border border-line bg-white p-5 max-md:p-4">
+    <section className="rounded-xl border border-line bg-canvas p-5 max-md:p-4">
       {title && <h2 className="mb-3 text-[15px] font-semibold text-ink">{title}</h2>}
       {children}
     </section>

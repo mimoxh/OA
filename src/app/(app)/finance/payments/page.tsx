@@ -49,8 +49,8 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/finance
       <Page wide>
         <PageHeader icon="💳" title="收付款记录" description="在发票详情中登记收付款，系统自动生成记账凭证" />
         <div className="mb-5 grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2">
-          <StatCard label="收款合计" value={<span className="text-[#448361]">{formatMoney(inflow)}</span>} hint="当前筛选条件" />
-          <StatCard label="付款合计" value={<span className="text-[#d9730d]">{formatMoney(outflow)}</span>} hint="当前筛选条件" />
+          <StatCard label="收款合计" value={<span className="text-tag-green-ink">{formatMoney(inflow)}</span>} hint="当前筛选条件" />
+          <StatCard label="付款合计" value={<span className="text-dot-amber">{formatMoney(outflow)}</span>} hint="当前筛选条件" />
           <StatCard label="净流入" value={formatMoney(inflow - outflow)} />
         </div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -86,7 +86,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/finance
                   </>
                 }
                 aside={
-                  <span className={recv ? "text-[#448361]" : "text-[#d9730d]"}>
+                  <span className={recv ? "text-tag-green-ink" : "text-dot-amber"}>
                     {recv ? "+" : "−"}
                     {formatMoney(p.amount)}
                   </span>
@@ -122,11 +122,11 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/finance
                   <TD className="text-ink-2">{formatDate(p.paidAt)}</TD>
                   <TD className="max-w-56 truncate">{p.invoice.customer?.name ?? p.invoice.supplier?.name ?? "—"}</TD>
                   <TD>
-                    <Link href={`/finance/invoices/${p.invoiceId}`} className="text-accent hover:underline">
+                    <Link href={`/finance/invoices/${p.invoiceId}`} className="text-accent hover:underline font-mono">
                       {p.invoice.no}
                     </Link>
                   </TD>
-                  <TD className={`text-right font-medium tabular-nums ${recv ? "text-[#448361]" : "text-[#d9730d]"}`}>
+                  <TD className={`text-right font-medium tabular-nums ${recv ? "text-tag-green-ink" : "text-dot-amber"}`}>
                     {recv ? "+" : "−"}
                     {formatMoney(p.amount)}
                   </TD>

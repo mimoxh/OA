@@ -56,6 +56,8 @@
   --dot-violet: #7c6ce0;
   --dot-red: #dc5a5a;
   --dot-gray: #94a3b8;
+  --dot-brown: #8c7361;
+  --dot-pink: #c0608a;
 
   /* 悬浮黑曜石批量舱与 3D 通知栈 */
   --dock-bg: #1a1c24;
@@ -164,6 +166,19 @@ html[data-theme="midnight"] {
   --color-dot-violet: #7c6ce0;
   --color-dot-red: #dc5a5a;
   --color-dot-gray: #94a3b8;
+  --color-dot-brown: #8c7361;
+  --color-dot-pink: #c0608a;
+
+  /* 深色表面：批量舱、通话浮层、图片与视频预览；上面的文字、描边与半透明按钮用 dock-fg */
+  --color-dock: #1a1c24;
+  --color-dock-raised: #22262f;
+  --color-dock-deep: #14171f;
+  --color-dock-fg: #f8fafc;
+  --color-dock-danger: #fca5a5;
+
+  /* 桌面客户端的窗口关闭按钮，与 Windows 11 标题栏一致 */
+  --color-window-close: #c42b1c;
+  --color-window-close-pressed: #b3271a;
 
   /* 语义别名（border-border / bg-background / bg-muted，保持小写 6 位十六进制供 Markdown 表格测试校验） */
   --color-background: #ffffff;
@@ -195,6 +210,11 @@ html[data-theme="midnight"] {
 
   --animate-fade-in: fade-in var(--duration-fast) var(--ease-standard);
   --animate-pop-in: pop-in var(--duration-fast) var(--ease-standard);
+  --animate-bot-dot: bot-dot-pulse calc(var(--duration-slow) * 1.5) ease-in-out infinite;
+
+  /* 没写时长的 transition-* 也落在五档之内 */
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-standard);
   @keyframes fade-in {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -235,11 +255,32 @@ html[data-theme="midnight"] {
     from { opacity: 1; transform: translateX(0); }
     to { opacity: 0; transform: translateX(12px); }
   }
+  @keyframes oa-sheet-rise {
+    from { opacity: 0; transform: translateY(24px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes oa-sheet-drop {
+    from { opacity: 1; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(24px); }
+  }
   @keyframes oa-plane-nudge {
     0% { transform: translate(0, 0) scale(1); }
     45% { transform: translate(2.5px, -1.5px) scale(1.06); }
     100% { transform: translate(0, 0) scale(1); }
   }
+}
+
+/* duration-instant … duration-exit 与 ease-standard … ease-exit 工具类；reference：变量本身只在 :root 定义一次 */
+@theme reference inline {
+  --transition-duration-instant: var(--duration-instant);
+  --transition-duration-fast: var(--duration-fast);
+  --transition-duration-medium: var(--duration-medium);
+  --transition-duration-slow: var(--duration-slow);
+  --transition-duration-exit: var(--duration-exit);
+  --ease-standard: var(--ease-standard);
+  --ease-expressive: var(--ease-expressive);
+  --ease-move: var(--ease-move);
+  --ease-exit: var(--ease-exit);
 }
 
 /* 桌面客户端标题栏高度：(app) 布局在桌面端设为 40px，浏览器中为 0。
@@ -338,7 +379,7 @@ html[data-theme="midnight"] {
     pointer-events: none;
     background: linear-gradient(115deg, transparent 22%, rgba(255, 255, 255, 0.16) 48%, transparent 72%);
     transform: translateX(-130%);
-    transition: transform 520ms var(--ease-standard);
+    transition: transform calc(var(--duration-fast) * 3) var(--ease-standard);
   }
   .oa-btn-obsidian:hover:not(:disabled) {
     filter: brightness(1.08);
@@ -365,7 +406,7 @@ html[data-theme="midnight"] {
       transform var(--duration-fast) var(--ease-standard);
   }
   .oa-btn-keycap:hover:not(:disabled) {
-    background: linear-gradient(180deg, #ffffff 0%, #f4f6f9 100%);
+    background: linear-gradient(180deg, var(--surface-panel) 0%, var(--surface-app) 100%);
     border-color: rgba(15, 23, 42, 0.22);
     box-shadow: var(--keycap-rim), 0 2px 5px rgba(15, 23, 42, 0.07);
   }
@@ -513,7 +554,7 @@ html[data-theme="midnight"] {
     height: 16px;
     width: 16px;
     border-radius: 9999px;
-    background: #ffffff;
+    background: var(--surface-panel);
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
     transform: translateX(0);
     transition:
@@ -562,15 +603,22 @@ html[data-theme="midnight"] {
     animation: oa-panel-slide-out var(--duration-exit) var(--ease-exit) both;
   }
 
+  .oa-sheet-bottom[data-state="open"] {
+    animation: oa-sheet-rise var(--duration-medium) var(--ease-move) both;
+  }
+  .oa-sheet-bottom[data-state="closed"] {
+    animation: oa-sheet-drop var(--duration-exit) var(--ease-exit) both;
+  }
+
   /* 11. 发送按钮纸飞机微动效 */
   .oa-send-btn:hover:not(:disabled) .oa-send-icon {
-    animation: oa-plane-nudge 420ms var(--ease-expressive);
+    animation: oa-plane-nudge var(--duration-medium) var(--ease-expressive);
   }
 
   /* 12. 曜石镜面角标 */
   .oa-obsidian-badge {
     background: var(--obsidian-surface);
-    color: #ffffff;
+    color: var(--brand-on);
     box-shadow: var(--obsidian-rim), 0 1px 3px rgba(15, 23, 42, 0.24);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -613,6 +661,11 @@ html[data-theme="midnight"] {
    无障碍减弱动效降级（prefers-reduced-motion: reduce）
    ============================================================================ */
 @media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
+  }
   .oa-btn-obsidian::after,
   .oa-conic-glow:focus-within::before,
   .oa-shimmer-text,
@@ -624,6 +677,11 @@ html[data-theme="midnight"] {
   .oa-pop-panel[data-state="closed"],
   .oa-drawer-right[data-state="open"],
   .oa-drawer-right[data-state="closed"],
+  .oa-sheet-bottom[data-state="open"],
+  .oa-sheet-bottom[data-state="closed"],
+  .animate-pop-in,
+  .animate-fade-in,
+  .animate-bot-dot,
   .oa-spring-indicator,
   [data-sonner-toaster] [data-sonner-toast] {
     animation: none !important;

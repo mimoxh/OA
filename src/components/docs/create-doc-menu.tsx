@@ -393,7 +393,7 @@ export function CreateDocMenu({
         onClick={onTriggerClick}
         onKeyDown={onTriggerKeyDown}
         className={cn(
-          "flex size-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors hover:bg-active hover:text-ink data-[state=open]:bg-active data-[state=open]:text-ink max-md:size-7 max-md:rounded-md max-md:active:bg-active",
+          "flex size-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors duration-instant hover:bg-active hover:text-ink data-[state=open]:bg-active data-[state=open]:text-ink max-md:size-7 max-md:rounded-md max-md:active:bg-active",
           className,
         )}
         {...triggerDataAttrs}
@@ -413,7 +413,7 @@ export function CreateDocMenu({
         onClick={onTriggerClick}
         onKeyDown={onTriggerKeyDown}
         className={cn(
-          "flex h-9 w-full items-center gap-1.5 rounded-md px-3 text-left text-[13px] text-ink-3 transition-colors hover:bg-hover/60 hover:text-ink-2 data-[state=open]:bg-hover/80 data-[state=open]:text-ink-2",
+          "flex h-9 w-full items-center gap-1.5 rounded-md px-3 text-left text-[13px] text-ink-3 transition-colors duration-instant hover:bg-hover/60 hover:text-ink-2 data-[state=open]:bg-hover/80 data-[state=open]:text-ink-2",
           className,
         )}
         {...triggerDataAttrs}
@@ -512,7 +512,7 @@ export function CreateDocMenu({
                 returnFocusOnCloseRef.current = true;
               }}
               onClick={(e) => e.stopPropagation()}
-              className="oa-pop-panel z-50 min-w-60 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-[11px] border border-line bg-white p-1.5 text-[13.5px] shadow-pop focus:outline-none"
+              className="oa-pop-panel z-50 min-w-60 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-[11px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none"
             >
               <div ref={menuRef} role="menu" aria-label={resolvedAriaLabel} onKeyDown={onMenuKeyDown}>
                 {parentId && (

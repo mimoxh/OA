@@ -341,15 +341,15 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
           aria-live="polite"
           data-voice-bar={phase.kind}
           className={cn(
-            "absolute inset-x-0 bottom-full z-20 mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-line bg-white px-3 py-2 text-sm shadow-card",
+            "absolute inset-x-0 bottom-full z-20 mb-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-line bg-canvas px-3 py-2 text-sm shadow-card",
             barClassName,
           )}
         >
           {recording && (
             <>
-              <span className="relative flex size-2.5 shrink-0">
+              <span className="relative flex size-[7px] shrink-0">
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--dot-red)] opacity-75" />
-                <span className="relative inline-flex size-2.5 rounded-full bg-[var(--dot-red)]" />
+                <span className="relative inline-flex size-[7px] rounded-full bg-[var(--dot-red)]" />
               </span>
               <span className="shrink-0 text-[13px] font-medium text-ink">正在录音</span>
               <span className="shrink-0 font-mono text-xs tabular-nums text-ink-3" data-voice-seconds>
@@ -367,7 +367,7 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
                   return (
                     <span
                       key={i}
-                      className="w-[3px] rounded-full bg-gradient-to-t from-[var(--glow-1)] to-[var(--glow-2)] transition-[height] duration-150"
+                      className="w-[3px] rounded-full bg-[var(--glow-1)] transition-[height] duration-fast"
                       style={{ height: `${wave}%` }}
                     />
                   );

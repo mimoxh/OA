@@ -92,13 +92,13 @@ export function FieldTypeIcon({ type, fieldId, className = "size-3.5" }: { type:
 const OPTION_DOT_CLASS: Record<OptionColor, string> = {
   default: "bg-[var(--dot-gray)]",
   gray: "bg-[var(--dot-gray)]",
-  brown: "bg-[#8c7361]",
+  brown: "bg-dot-brown",
   orange: "bg-[var(--dot-amber)]",
   yellow: "bg-[var(--dot-amber)]",
   green: "bg-[var(--dot-teal)]",
   blue: "bg-[var(--dot-blue)]",
   purple: "bg-[var(--dot-violet)]",
-  pink: "bg-[#c0608a]",
+  pink: "bg-dot-pink",
   red: "bg-[var(--dot-red)]",
 };
 
@@ -109,7 +109,7 @@ export function OptionPill({ name, color, onRemove }: { name: string; color: Opt
     <span
       className={cn(
         "inline-flex max-w-full items-center gap-1.5 text-[12.5px] font-medium leading-tight",
-        color === "red" ? "text-[#b83b3b]" : "text-ink-2",
+        color === "red" ? "text-tag-red-ink" : "text-ink-2",
         onRemove && "rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5",
       )}
     >
@@ -273,7 +273,7 @@ export function BaseCell({
               cancelPendingEdit();
               onOpenRow(row.id);
             }}
-            className="shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-[11px] text-ink-2 opacity-0 shadow-xs transition-opacity hover:bg-hover hover:text-ink group-hover/title:opacity-100 focus-visible:opacity-100"
+            className="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 text-[11px] text-ink-2 opacity-0 shadow-xs transition-opacity hover:bg-hover hover:text-ink group-hover/title:opacity-100 focus-visible:opacity-100"
           >
             打开
           </button>
@@ -292,7 +292,7 @@ export function BaseCell({
         onClick={() => canWrite && onUpdateProperty(def.id, !checked)}
         className={cn(
           "flex size-4 items-center justify-center rounded border transition-colors",
-          checked ? "border-accent bg-accent text-white" : "border-line-strong bg-white hover:border-accent",
+          checked ? "border-accent bg-accent text-white" : "border-line-strong bg-canvas hover:border-accent",
           !canWrite && "cursor-default opacity-70",
         )}
         aria-label={checked ? "取消勾选" : "勾选"}
@@ -354,7 +354,7 @@ export function BaseCell({
       <Link
         href={`/messages/${row.imSource.conversationId}`}
         onClick={(e) => e.stopPropagation()}
-        className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-[70ms] hover:border-line-strong hover:text-ink"
+        className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-instant hover:border-line-strong hover:text-ink"
       >
         <MessageSquareText className="size-3 text-ink-3" />
         查看来源对话
@@ -368,7 +368,7 @@ export function BaseCell({
     if (val === undefined) return <span className="text-xs text-ink-3">—</span>;
     if (eff === "checkbox") {
       return (
-        <span className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-xs", val ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")}>
+        <span className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-xs", val ? "bg-tag-green text-tag-green-ink" : "bg-tag-gray text-ink-3")}>
           {val ? "是" : "否"}
         </span>
       );
@@ -400,7 +400,7 @@ export function BaseCell({
           onOpenRow?.(row.id);
         }}
         title="点击查看任务附件与关联资料"
-        className="inline-flex min-h-[24px] max-w-full items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-[70ms] hover:border-line-strong hover:bg-hover hover:text-ink"
+        className="inline-flex min-h-[24px] max-w-full items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-1.5 py-0.5 text-xs text-ink-2 transition-colors duration-instant hover:border-line-strong hover:bg-hover hover:text-ink"
       >
         {parts.map((p, idx) => (
           <span key={p.key} className="inline-flex shrink-0 items-center gap-1">
@@ -764,7 +764,7 @@ function MultiPersonCell({
                   type="button"
                   aria-label={`移除${m.name}`}
                   onClick={() => onChange(ids.filter((id) => id !== m.id))}
-                  className="rounded text-ink-3 hover:text-rose-600"
+                  className="rounded text-ink-3 hover:text-danger"
                 >
                   <X className="size-3" />
                 </button>
@@ -833,7 +833,7 @@ function InlineTextInput({
           onCancel();
         }
       }}
-      className="h-6 w-full rounded border border-accent bg-white px-1.5 text-xs text-ink outline-none ring-2 ring-accent/15"
+      className="h-6 w-full rounded border border-accent bg-canvas px-1.5 text-xs text-ink outline-none ring-2 ring-accent/15"
     />
   );
 }
@@ -868,7 +868,7 @@ function PopoverCell({
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => onOpenChange(false)} />
-          <div className="absolute left-0 top-full z-40 mt-1 rounded-lg border border-line bg-white shadow-lg">
+          <div className="absolute left-0 top-full z-40 mt-1 rounded-lg border border-line bg-canvas shadow-lg">
             {children}
           </div>
         </>

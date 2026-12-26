@@ -161,7 +161,7 @@ export default async function TransportDetailPage({ params }: PageProps<"/tms/or
                 <Property label="出库单">
                   {order.outboundOrder ? (
                     <span className="flex items-center gap-2">
-                      <Link href={`/wms/outbound/${order.outboundOrder.id}`} className="text-accent hover:underline">
+                      <Link href={`/wms/outbound/${order.outboundOrder.id}`} className="text-accent hover:underline font-mono">
                         {order.outboundOrder.no}
                       </Link>
                       <StatusBadge map={OUTBOUND_STATUS} value={order.outboundOrder.status} />
@@ -173,7 +173,7 @@ export default async function TransportDetailPage({ params }: PageProps<"/tms/or
                 <Property label="销售订单">
                   {order.salesOrder ? (
                     <span className="flex items-center gap-2">
-                      <Link href={`/erp/sales/${order.salesOrder.id}`} className="text-accent hover:underline">
+                      <Link href={`/erp/sales/${order.salesOrder.id}`} className="text-accent hover:underline font-mono">
                         {order.salesOrder.no}
                       </Link>
                       <StatusBadge map={SALES_STATUS} value={order.salesOrder.status} />
@@ -188,7 +188,7 @@ export default async function TransportDetailPage({ params }: PageProps<"/tms/or
             </Section>
           </div>
           <Section title={`跟踪时间线（${order.events.length}）`}>
-            <div className="rounded-lg border border-line bg-white p-4">
+            <div className="rounded-lg border border-line bg-canvas p-4">
               <TransportTimeline events={order.events} />
             </div>
           </Section>

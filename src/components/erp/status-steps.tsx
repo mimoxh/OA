@@ -23,10 +23,10 @@ export function StatusSteps({
             <span
               className={cn(
                 "flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium",
-                done && "border-[#448361] bg-[#448361] text-white",
+                done && "border-dot-teal bg-dot-teal text-white",
                 active && !aborted && "border-accent bg-accent text-white",
-                active && aborted && "border-line-strong bg-white text-ink-2",
-                !done && !active && "border-line-strong bg-white text-ink-3",
+                active && aborted && "border-line-strong bg-canvas text-ink-2",
+                !done && !active && "border-line-strong bg-canvas text-ink-3",
               )}
             >
               {done ? <Check className="size-3.5" /> : i + 1}
@@ -34,7 +34,7 @@ export function StatusSteps({
             <span className={cn("whitespace-nowrap text-[13px]", done || active ? "text-ink" : "text-ink-3", active && !aborted && "font-medium")}>
               {s.label}
             </span>
-            {i < steps.length - 1 && <span className={cn("h-px min-w-4 flex-1", idx > i ? "bg-[#448361]" : "bg-line-strong")} />}
+            {i < steps.length - 1 && <span className={cn("h-px min-w-4 flex-1", idx > i ? "bg-dot-teal" : "bg-line-strong")} />}
           </div>
         );
       })}

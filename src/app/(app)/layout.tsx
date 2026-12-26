@@ -38,12 +38,12 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             className={
               desktop
                 ? "flex h-screen overflow-hidden bg-sidebar"
-                : "flex min-h-screen bg-sidebar md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))] max-md:bg-white"
+                : "flex min-h-screen bg-sidebar md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))] max-md:bg-canvas"
             }
           >
             {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
             {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
-            <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-white md:hidden" />
+            <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-canvas md:hidden" />
             <AppRail
               user={shellUser}
               enabledApps={enabledApps}

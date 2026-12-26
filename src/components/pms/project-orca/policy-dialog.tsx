@@ -167,7 +167,7 @@ export function BindingPolicyDialog({
                     key={m}
                     type="button"
                     onClick={() => setDefaultWorkMode(m)}
-                    className={`px-2.5 py-1.5 text-[12px] transition-colors duration-[70ms] ${defaultWorkMode === m ? "bg-ink text-white" : "bg-canvas text-ink-2 hover:text-ink"}`}
+                    className={`px-2.5 py-1.5 text-[12px] transition-colors duration-instant ${defaultWorkMode === m ? "bg-ink text-white" : "bg-canvas text-ink-2 hover:text-ink"}`}
                   >
                     {m === "BOT_LED" ? "Bot 主导编排 (BOT_LED)" : "直驱 Worker (WORKER_DIRECT)"}
                   </button>

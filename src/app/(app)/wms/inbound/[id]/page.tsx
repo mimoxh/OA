@@ -82,7 +82,7 @@ export default async function InboundDetailPage({ params }: PageProps<"/wms/inbo
             <Property label="关联采购单">
               {order.purchaseOrder ? (
                 <span className="flex items-center gap-2">
-                  <Link href={`/erp/purchase/${order.purchaseOrder.id}`} className="text-accent hover:underline">
+                  <Link href={`/erp/purchase/${order.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
                     {order.purchaseOrder.no}
                   </Link>
                   <StatusBadge map={PURCHASE_STATUS} value={order.purchaseOrder.status} />
@@ -102,7 +102,7 @@ export default async function InboundDetailPage({ params }: PageProps<"/wms/inbo
               <Property label="同采购单入库">
                 <span className="flex flex-wrap items-center gap-2">
                   {siblings.map((s) => (
-                    <Link key={s.id} href={`/wms/inbound/${s.id}`} className="inline-flex items-center gap-1 text-accent hover:underline">
+                    <Link key={s.id} href={`/wms/inbound/${s.id}`} className="inline-flex items-center gap-1 text-accent hover:underline font-mono">
                       {s.no}
                       <StatusBadge map={INBOUND_STATUS} value={s.status} />
                     </Link>
@@ -144,13 +144,13 @@ export default async function InboundDetailPage({ params }: PageProps<"/wms/inbo
                     <TR key={i.id}>
                       <TD>
                         <div>{i.product.name}</div>
-                        <div className="text-xs text-ink-3">{i.product.sku}</div>
+                        <div className="text-xs text-ink-3 font-mono">{i.product.sku}</div>
                       </TD>
                       <TD className="text-right tabular-nums">
                         {i.expectedQty} {i.product.unit}
                       </TD>
                       <TD className="text-right font-medium tabular-nums">{order.status === "COMPLETED" ? i.receivedQty : "—"}</TD>
-                      <TD className={cn("text-right tabular-nums", diff < 0 && order.status === "COMPLETED" ? "text-[#cb912f]" : "text-ink-3")}>
+                      <TD className={cn("text-right tabular-nums", diff < 0 && order.status === "COMPLETED" ? "text-dot-amber" : "text-ink-3")}>
                         {order.status === "COMPLETED" ? (diff === 0 ? "—" : diff) : "—"}
                       </TD>
                       <TD className="font-mono text-xs">{i.location?.code ?? "—"}</TD>

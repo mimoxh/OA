@@ -112,7 +112,7 @@ export default async function OutboundListPage({ searchParams }: PageProps<"/wms
                     <StatusBadge map={OUTBOUND_TYPE} value={o.type} />
                     {o.shippedAt && <span>发货 {formatDateTime(o.shippedAt)}</span>}
                     {t && (
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex items-center gap-1 font-mono">
                         {t.no}
                         <StatusBadge map={TRANSPORT_STATUS} value={t.status} />
                       </span>
@@ -152,7 +152,7 @@ export default async function OutboundListPage({ searchParams }: PageProps<"/wms
               return (
                 <TR key={o.id}>
                   <TD>
-                    <Link href={`/wms/outbound/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline">
+                    <Link href={`/wms/outbound/${o.id}`} className="font-medium tabular-nums text-ink hover:text-accent hover:underline font-mono">
                       {o.no}
                     </Link>
                   </TD>
@@ -163,7 +163,7 @@ export default async function OutboundListPage({ searchParams }: PageProps<"/wms
                   <TD className="whitespace-nowrap">
                     {o.salesOrder ? (
                       <>
-                        <Link href={`/erp/sales/${o.salesOrder.id}`} className="text-accent hover:underline">
+                        <Link href={`/erp/sales/${o.salesOrder.id}`} className="text-accent hover:underline font-mono">
                           {o.salesOrder.no}
                         </Link>
                         <div className="max-w-44 truncate text-xs text-ink-3">{o.salesOrder.customer.name}</div>
@@ -180,7 +180,7 @@ export default async function OutboundListPage({ searchParams }: PageProps<"/wms
                   <TD className="whitespace-nowrap tabular-nums text-ink-2">{formatDateTime(o.shippedAt)}</TD>
                   <TD className="whitespace-nowrap">
                     {t ? (
-                      <Link href={`/tms/orders/${t.id}`} className="inline-flex items-center gap-1.5 text-accent hover:underline">
+                      <Link href={`/tms/orders/${t.id}`} className="inline-flex items-center gap-1.5 text-accent hover:underline font-mono">
                         {t.no}
                         <StatusBadge map={TRANSPORT_STATUS} value={t.status} />
                       </Link>

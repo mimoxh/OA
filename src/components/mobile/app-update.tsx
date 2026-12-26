@@ -215,14 +215,14 @@ export function AppUpdate() {
   return (
     <D.Root open={open} onOpenChange={(v) => (v || canClose) && setOpen(v)}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-[90] bg-black/40 animate-fade-in" />
+        <D.Overlay className="oa-overlay fixed inset-0 z-[90] bg-black/40" />
         <D.Content
           data-app-update={required ? "required" : "optional"}
           data-phase={phase}
           onEscapeKeyDown={(e) => !canClose && e.preventDefault()}
           onPointerDownOutside={(e) => !canClose && e.preventDefault()}
           onInteractOutside={(e) => !canClose && e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-[91] flex max-h-[80vh] w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl bg-white shadow-pop animate-pop-in focus:outline-none"
+          className="oa-pop-panel fixed left-1/2 top-1/2 z-[91] flex max-h-[80vh] w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl bg-canvas shadow-pop focus:outline-none"
         >
           <div className="px-5 pt-5">
             <D.Title className="text-[17px] font-semibold text-ink">

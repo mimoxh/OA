@@ -20,6 +20,7 @@ import {
   type Simulation,
 } from "@/lib/docs/graph/layout";
 import {
+  GRAPH_FALLBACK_COLORS,
   labelZoom,
   nodeColor,
   nodeRadius,
@@ -50,26 +51,18 @@ const MAX_ZOOM = 4;
 const LABEL_CAP = 320;
 const ARROW_EDGE_CAP = 1500;
 
-const FALLBACK_COLORS = {
-  text: "#37352f",
-  muted: "#787774",
-  faint: "#a5a29c",
-  line: "#d3d1cb",
-  accent: "#2383e2",
-  bg: "#ffffff",
-};
-type Colors = typeof FALLBACK_COLORS;
+type Colors = typeof GRAPH_FALLBACK_COLORS;
 
 function readColors(element: Element): Colors {
   const style = getComputedStyle(element);
   const pick = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
   return {
-    text: pick("--color-ink", FALLBACK_COLORS.text),
-    muted: pick("--color-ink-2", FALLBACK_COLORS.muted),
-    faint: pick("--color-ink-3", FALLBACK_COLORS.faint),
-    line: pick("--color-line-strong", FALLBACK_COLORS.line),
-    accent: pick("--color-accent", FALLBACK_COLORS.accent),
-    bg: pick("--color-canvas", FALLBACK_COLORS.bg),
+    text: pick("--color-ink", GRAPH_FALLBACK_COLORS.text),
+    muted: pick("--color-ink-2", GRAPH_FALLBACK_COLORS.muted),
+    faint: pick("--color-ink-3", GRAPH_FALLBACK_COLORS.faint),
+    line: pick("--color-line-strong", GRAPH_FALLBACK_COLORS.line),
+    accent: pick("--color-accent", GRAPH_FALLBACK_COLORS.accent),
+    bg: pick("--color-canvas", GRAPH_FALLBACK_COLORS.bg),
   };
 }
 
@@ -100,7 +93,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCa
     hover: -1,
     frame: 0,
     onScreen: true,
-    colors: FALLBACK_COLORS,
+    colors: GRAPH_FALLBACK_COLORS,
     font: "12px sans-serif",
     drag: null as null | {
       kind: "node" | "pan";

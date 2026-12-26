@@ -63,7 +63,7 @@ function inline(nodes: MdInline[], key: string, ctx: Ctx, inLink = false): React
         return <br key={k} />;
       case "code":
         return (
-          <code key={k} className={cn("rounded bg-ink/[0.07] px-1 py-0.5 font-mono text-[0.9em]", ctx.compact ? "text-ink" : "text-[#eb5757]")}>
+          <code key={k} className={cn("rounded bg-ink/[0.07] px-1 py-0.5 font-mono text-[0.9em]", ctx.compact ? "text-ink" : "text-danger")}>
             {atomText(n.text, ctx)}
           </code>
         );
@@ -111,7 +111,7 @@ function table(t: MdTable, key: string, ctx: Ctx): ReactNode {
         </thead>
         <tbody className="divide-y divide-border/60">
           {t.rows.map((r, i) => (
-            <tr key={i} className="transition-colors duration-[70ms] hover:bg-muted/30">
+            <tr key={i} className="transition-colors duration-instant hover:bg-muted/30">
               {r.map((c, j) => (
                 <td key={j} className={cell(j)}>
                   {inline(c, `${key}-${i}-${j}`, ctx)}

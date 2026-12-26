@@ -66,7 +66,7 @@ export function ThreadDrawer({
 
   return (
     <aside className={cn("flex h-full w-[360px] shrink-0 flex-col border-l border-line bg-canvas", MOBILE_DRAWER)}>
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-white px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-4">
         <div className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
           <MessageSquareText className="size-4 text-accent" />
           <span>话题</span>
@@ -91,7 +91,7 @@ export function ThreadDrawer({
         )}
 
         {root && (
-          <div className="border-b border-line bg-white/80 pb-3">
+          <div className="border-b border-line bg-canvas/80 pb-3">
             <MessageItem msg={root} conv={conv} me={me} grouped={false} inThread />
           </div>
         )}

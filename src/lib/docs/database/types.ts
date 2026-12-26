@@ -45,16 +45,16 @@ export const OPTION_COLORS = [
 export type OptionColor = (typeof OPTION_COLORS)[number];
 
 export const OPTION_COLOR_STYLE: Record<OptionColor, { label: string; badge: string; dot: string }> = {
-  default: { label: "默认", badge: "bg-slate-100 text-slate-700 border-slate-200", dot: "bg-slate-400" },
-  gray: { label: "灰色", badge: "bg-zinc-100 text-zinc-700 border-zinc-200", dot: "bg-zinc-400" },
-  brown: { label: "棕色", badge: "bg-stone-200/80 text-stone-800 border-stone-300", dot: "bg-stone-500" },
-  orange: { label: "橙色", badge: "bg-orange-100 text-orange-800 border-orange-200", dot: "bg-orange-500" },
-  yellow: { label: "黄色", badge: "bg-amber-100 text-amber-800 border-amber-200", dot: "bg-amber-500" },
-  green: { label: "绿色", badge: "bg-emerald-100 text-emerald-800 border-emerald-200", dot: "bg-emerald-500" },
-  blue: { label: "蓝色", badge: "bg-sky-100 text-sky-800 border-sky-200", dot: "bg-sky-500" },
-  purple: { label: "紫色", badge: "bg-violet-100 text-violet-800 border-violet-200", dot: "bg-violet-500" },
-  pink: { label: "粉色", badge: "bg-pink-100 text-pink-800 border-pink-200", dot: "bg-pink-500" },
-  red: { label: "红色", badge: "bg-rose-100 text-rose-800 border-rose-200", dot: "bg-rose-500" },
+  default: { label: "默认", badge: "bg-tag-gray text-ink-2 border-line", dot: "bg-dot-gray" },
+  gray: { label: "灰色", badge: "bg-tag-gray text-tag-gray-ink border-line-strong", dot: "bg-dot-gray" },
+  brown: { label: "棕色", badge: "bg-tag-brown/80 text-tag-brown-ink border-tag-brown-ink/20", dot: "bg-dot-brown" },
+  orange: { label: "橙色", badge: "bg-tag-orange text-tag-orange-ink border-tag-orange-ink/20", dot: "bg-dot-amber" },
+  yellow: { label: "黄色", badge: "bg-tag-yellow text-tag-yellow-ink border-tag-yellow-ink/20", dot: "bg-dot-amber" },
+  green: { label: "绿色", badge: "bg-tag-green text-tag-green-ink border-tag-green-ink/20", dot: "bg-dot-teal" },
+  blue: { label: "蓝色", badge: "bg-tag-blue text-tag-blue-ink border-tag-blue-ink/20", dot: "bg-dot-blue" },
+  purple: { label: "紫色", badge: "bg-tag-purple text-tag-purple-ink border-tag-purple-ink/20", dot: "bg-dot-violet" },
+  pink: { label: "粉色", badge: "bg-tag-pink text-tag-pink-ink border-tag-pink-ink/20", dot: "bg-dot-pink" },
+  red: { label: "红色", badge: "bg-tag-red text-tag-red-ink border-tag-red-ink/20", dot: "bg-dot-red" },
 };
 
 export const PROPERTY_TYPE_LABEL: Record<PropertyType, string> = {

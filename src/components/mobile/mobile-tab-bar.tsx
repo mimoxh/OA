@@ -52,7 +52,7 @@ export function MobileTabBar({ imUnread, inboxUnread, aiPending = 0 }: { imUnrea
   if (!visible) return null;
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-white pb-[var(--sab)] md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-canvas pb-[var(--sab)] md:hidden"
       aria-label="主导航"
     >
       <Tab href="/messages" icon={<MessageCircle />} label="消息" active={pathname === "/messages"} badge={imUnread} onClick={leaveBrowser} />

@@ -153,7 +153,7 @@ export function VoucherForm({ accounts }: { accounts: { code: string; name: stri
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
         {balanced ? (
-          <span className="flex items-center gap-1.5 text-[#448361]">
+          <span className="flex items-center gap-1.5 text-tag-green-ink">
             <CheckCircle2 className="size-4" />
             借贷平衡
           </span>

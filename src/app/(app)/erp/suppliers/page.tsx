@@ -92,7 +92,7 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
                     <>
                       <MobileField label="采购单">{formatNumber(s._count.purchaseOrders)}</MobileField>
                       <MobileField label="应付">
-                        <span className={ap > 0 ? "text-[#d9730d]" : "text-ink-3"}>{formatMoney(ap)}</span>
+                        <span className={ap > 0 ? "text-dot-amber" : "text-ink-3"}>{formatMoney(ap)}</span>
                       </MobileField>
                     </>
                   }
@@ -134,7 +134,7 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
                     </TD>
                     <TD className="text-right tabular-nums">{formatNumber(s._count.purchaseOrders)}</TD>
                     <TD className="text-right tabular-nums">{formatMoney(poMap.get(s.id) ?? 0)}</TD>
-                    <TD className={`text-right tabular-nums ${ap > 0 ? "text-[#d9730d]" : "text-ink-3"}`}>{formatMoney(ap)}</TD>
+                    <TD className={`text-right tabular-nums ${ap > 0 ? "text-dot-amber" : "text-ink-3"}`}>{formatMoney(ap)}</TD>
                   </TR>
                 );
               })}

@@ -157,7 +157,7 @@ export function ReceiveForm({
               <TR key={i.id}>
                 <TD>
                   <div>{i.product.name}</div>
-                  <div className="text-xs text-ink-3">{i.product.sku}</div>
+                  <div className="text-xs text-ink-3 font-mono">{i.product.sku}</div>
                 </TD>
                 <TD className="text-right tabular-nums">
                   {i.expectedQty} {i.product.unit}
@@ -193,7 +193,7 @@ export function ReceiveForm({
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-[13px] text-ink-2">
             应收合计 <span className="tabular-nums text-ink">{totalExpected}</span>，本次实收{" "}
-            <span className={cn("tabular-nums", partial ? "text-[#cb912f]" : "text-ink")}>{totalReceived}</span>
+            <span className={cn("tabular-nums", partial ? "text-dot-amber" : "text-ink")}>{totalReceived}</span>
             {partial && totalReceived > 0 && <span className="ml-2 text-xs text-ink-3">部分到货，采购入库会自动生成剩余入库单</span>}
           </div>
           <div className="flex items-center gap-2">

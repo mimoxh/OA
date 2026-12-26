@@ -67,7 +67,7 @@ function runConfigPayload(form: FormState) {
 }
 
 const pickerTrigger = cn(
-  "flex h-8 w-full items-center gap-1.5 rounded-md border border-line-strong bg-white px-2.5 text-left text-sm text-ink transition-shadow",
+  "flex h-8 w-full items-center gap-1.5 rounded-md border border-line-strong bg-canvas px-2.5 text-left text-sm text-ink transition-shadow",
   "focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 data-[state=open]:border-accent data-[state=open]:ring-[3px] data-[state=open]:ring-accent/15",
 );
 

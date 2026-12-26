@@ -69,7 +69,7 @@ function FilterChip({ label, options, value, onChange }: { label: string; option
         <button
           type="button"
           className={cn(
-            "inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-[13px] transition-colors",
+            "inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-[13px] transition-colors duration-instant",
             on ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-ink-2 hover:bg-hover hover:text-ink",
           )}
         >
@@ -129,7 +129,7 @@ export function TaskFilterBar({
           value={value.q}
           onChange={(e) => set("q")(e.target.value)}
           placeholder="搜索任务标题"
-          className="h-8 w-52 rounded-md border max-md:w-full border-line bg-white pl-7 pr-2 text-[13px] outline-none placeholder:text-ink-3 focus:border-accent"
+          className="h-8 w-52 rounded-md border max-md:w-full border-line bg-canvas pl-7 pr-2 text-[13px] outline-none placeholder:text-ink-3 focus:border-accent"
         />
       </label>
       <FilterChip

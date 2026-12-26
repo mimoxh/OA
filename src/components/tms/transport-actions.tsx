@@ -46,7 +46,7 @@ function Choice({
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px] transition-colors",
+        "flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px] transition-colors duration-instant",
         selected ? "border-accent bg-accent-soft" : "border-line hover:bg-hover",
         disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
       )}

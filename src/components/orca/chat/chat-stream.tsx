@@ -253,7 +253,7 @@ export function ChatStream({
                         setDecisionCollapsed(false);
                       }}
                       className={cn(
-                        "rounded-[5px] border px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors duration-[70ms]",
+                        "rounded-[5px] border px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors duration-instant",
                         active ? "border-brand bg-brand text-white" : "border-line bg-canvas text-ink-2 hover:text-ink",
                       )}
                     >

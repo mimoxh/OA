@@ -51,7 +51,7 @@ function WhiteboardViewBlock({ node, editor, deleteNode }: NodeViewProps) {
 
   return (
     <NodeViewWrapper
-      className="not-prose my-4 rounded-xl border border-line bg-white p-3"
+      className="not-prose my-4 rounded-xl border border-line bg-canvas p-3"
       contentEditable={false}
       data-type="whiteboard-view"
       onContextMenu={handleEmbedContextMenu}
