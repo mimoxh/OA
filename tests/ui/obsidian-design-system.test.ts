@@ -9,6 +9,7 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
 import { Switch } from "@/components/oa/switch";
 import { SpotlightSurface } from "@/components/ui/spotlight";
+import { cn } from "@/lib/utils";
 import { VIRTUAL_ROW_HEIGHT } from "@/components/base/lib/virtual-window";
 
 const ROOT = process.cwd();
@@ -26,7 +27,68 @@ function walkFiles(dir: string, exts: Set<string>, out: string[] = []): string[]
   return out;
 }
 
+/** 去掉注释后的声明：[选择器, 属性, 值]；@media 等外层只影响 reduced */
+function declarations(css: string) {
+  const out: { selector: string; property: string; value: string; reduced: boolean }[] = [];
+  const stack: string[] = [];
+  let buffer = "";
+  const flush = () => {
+    const match = /^\s*([\w-]+)\s*:\s*([\s\S]+)$/.exec(buffer);
+    if (match) out.push({ selector: stack.at(-1) ?? "", property: match[1], value: match[2].trim(), reduced: stack.some((s) => s.includes("prefers-reduced-motion")) });
+    buffer = "";
+  };
+  for (const char of css.replace(/\/\*[\s\S]*?\*\//g, "")) {
+    if (char === "{") {
+      stack.push(buffer.trim().replace(/\s+/g, " "));
+      buffer = "";
+    } else if (char === "}") {
+      flush();
+      stack.pop();
+    } else if (char === ";") flush();
+    else buffer += char;
+  }
+  return out;
+}
+
+/** 样式表里 lint 看不到的红线：写死的时长、写死的白色、减弱动效时没有关闭的动画 */
+function cssViolations(css: string): string[] {
+  const all = declarations(css);
+  const still = new Set(all.filter((d) => d.reduced && d.property === "animation" && /^none\b/.test(d.value)).flatMap((d) => d.selector.split(",").map((s) => s.trim())));
+  const out: string[] = [];
+  for (const { selector, property, value, reduced } of all) {
+    if (property.startsWith("--")) {
+      const utility = /^--animate-(.+)$/.exec(property)?.[1];
+      if (utility && !still.has(`.animate-${utility}`)) out.push(`.animate-${utility}: 减弱动效时没有关闭`);
+      if (utility && /\d\s*m?s\b/.test(value)) out.push(`${property}: 写死的时长`);
+      continue;
+    }
+    if (/#fff(?:fff)?\b/i.test(value)) out.push(`${selector} { ${property} }: 写死的白色`);
+    if (reduced) continue;
+    if (/^(?:transition|animation)/.test(property) && /\d\s*m?s\b/.test(value)) out.push(`${selector} { ${property} }: 写死的时长`);
+    if (property === "animation" && !/^none\b/.test(value)) {
+      for (const one of selector.split(",").map((s) => s.trim())) if (!still.has(one)) out.push(`${one}: 减弱动效时没有关闭`);
+    }
+  }
+  return out;
+}
+
 describe("曜石冷银设计系统治理与静态红线", () => {
+  it("样式表只用时长 Token 与表面 Token，且每个动画都在 prefers-reduced-motion 下关闭", () => {
+    for (const file of walkFiles(path.resolve(ROOT, "src"), new Set([".css"]))) {
+      assert.deepEqual(cssViolations(fs.readFileSync(file, "utf8")), [], path.relative(ROOT, file));
+    }
+    // 反例：检查本身确实会报错
+    assert.deepEqual(cssViolations(".a { transition: transform 520ms var(--ease-standard); }"), [".a { transition }: 写死的时长"]);
+    assert.deepEqual(cssViolations(".a { color: #fff; } :root { --surface-panel: #ffffff; }"), [".a { color }: 写死的白色"]);
+    assert.deepEqual(cssViolations(".a { animation: spin var(--duration-slow) infinite; }"), [".a: 减弱动效时没有关闭"]);
+    assert.deepEqual(cssViolations("@theme { --animate-x: x 1.4s infinite; }"), [".animate-x: 减弱动效时没有关闭", "--animate-x: 写死的时长"]);
+    assert.deepEqual(cssViolations(".a { animation: x var(--duration-slow); } @media (prefers-reduced-motion: reduce) { .a { animation: none !important; } }"), []);
+  });
+
+  it("cn 认识时长与曲线 Token，后写的覆盖先写的", () => {
+    assert.equal(cn("duration-fast ease-move", "duration-instant ease-exit"), "duration-instant ease-exit");
+  });
+
   it("仓库内已固化 AI 可读设计规范，并显式禁止 @astryxdesign/*", () => {
     const doc = read("docs/OA_DESIGN_SYSTEM.md");
     const agents = read("AGENTS.md");

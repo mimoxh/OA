@@ -1,4 +1,5 @@
 import path from "node:path";
+import { designRules } from "./design.mjs";
 import { isNextImport, isSharedFile, nextPath, parseModule, resolveLocal, serverImportReason, serverPath } from "./module-graph.mjs";
 
 const EXEMPTION_MESSAGE =
@@ -898,6 +899,7 @@ const boundedUrlParseRule = {
 /** @type {import("eslint").Plugin} */
 const oaPlugin = {
   rules: {
+    ...designRules,
     "bounded-url-parse": boundedUrlParseRule,
     "client-boundary": clientBoundaryRule,
     "exemption-format": exemptionFormatRule,
