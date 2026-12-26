@@ -9,6 +9,7 @@ import { Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { UserOption } from "@/lib/members";
+import { newTaskStatus } from "@/lib/pms/task-status-view";
 import { createTask, type TaskInput } from "@/app/(app)/pms/actions";
 import { BOT_ROLE_META, type ProjectOrcaDispatchOptionsDTO } from "@/lib/orca/types";
 import {
@@ -20,6 +21,7 @@ import {
 } from "@/components/orca/task-orca-assign-bar";
 import { orcaDraftPushRemoteOverride } from "@/lib/orca/dispatch-draft";
 import { TaskRichEditor } from "./task-rich-editor";
+import { useTaskStatusView } from "./task-status-view";
 import {
   emptyDraftAttachments,
   revokeInlineImages,
@@ -49,7 +51,6 @@ export function TaskDialog({
   members,
   milestones,
   types,
-  defaultStatus = "TODO",
   orcaDispatchOptions: initialOrcaDispatchOptions = null,
   canAssign = true,
   currentUserId,
@@ -59,7 +60,6 @@ export function TaskDialog({
   members: UserOption[];
   milestones: { id: string; name: string }[];
   types: { id: string; name: string }[];
-  defaultStatus?: string;
   orcaDispatchOptions?: ProjectOrcaDispatchOptionsDTO | null;
   /** 负责人指派权（项目任务仅项目管理者；普通成员新建时只能选自己或未指派） */
   canAssign?: boolean;
@@ -71,7 +71,8 @@ export function TaskDialog({
   const pathname = usePathname();
   const params = useSearchParams();
   const orcaDispatchOptions = useLiveOrcaDispatchOptions(initialOrcaDispatchOptions);
-  const blank: Form = { title: "", description: "", status: defaultStatus, priority: "MEDIUM", assigneeId: "", startDate: "", dueDate: "", estimateHours: "", milestoneId: "", typeId: types[0]?.id ?? "" };
+  const { status } = useTaskStatusView();
+  const blank: Form = { title: "", description: "", status: newTaskStatus(status), priority: "MEDIUM", assigneeId: "", startDate: "", dueDate: "", estimateHours: "", milestoneId: "", typeId: types[0]?.id ?? "" };
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Form>(blank);
   const [orcaConfig, setOrcaConfig] = useState<OrcaDraftDispatchConfig>(() => defaultOrcaDraftConfig(orcaDispatchOptions));

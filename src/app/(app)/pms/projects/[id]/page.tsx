@@ -23,7 +23,7 @@ import { hrefWith } from "@/components/ui/view-switch";
 import { ProjectActions, ProjectProperties, type HeaderProject } from "@/components/pms/project-header";
 import type { BoardTask } from "@/components/pms/task-board";
 import { ProjectTasks } from "@/components/pms/project-tasks";
-import { TaskStatusFilter, TaskStatusViewProvider } from "@/components/pms/task-status-view";
+import { TaskStatusArea, TaskStatusFilter, TaskStatusViewProvider } from "@/components/pms/task-status-view";
 import { ProjectPinButton } from "@/components/pms/project-pin-button";
 import { upgradeProject } from "@/lib/pms/space";
 import { TaskTypesDialog } from "@/components/pms/task-types-dialog";
@@ -190,7 +190,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   };
 
   return (
-    <TaskStatusViewProvider counts={countTaskStatuses(tasks)}>
+    <TaskStatusViewProvider projectId={id} userId={user.id} active={view === "base"} counts={countTaskStatuses(tasks)}>
       <RegisterPageContext entityType="project" entityId={id} />
       {orcaEnabled && <ProjectBotMembersLive projectId={id} />}
       <TopBar
@@ -312,7 +312,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         </div>
 
         {view === "base" && (
-          <div className="group/tasks">
+          <TaskStatusArea>
             <div className="mb-3 flex items-center justify-between gap-3">
               <TaskStatusFilter />
               {canManage && (
@@ -338,7 +338,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             <div className="max-md:hidden">
               <ProjectTaskTable projectId={id} />
             </div>
-          </div>
+          </TaskStatusArea>
         )}
         {view === "milestones" && (
           <Milestones

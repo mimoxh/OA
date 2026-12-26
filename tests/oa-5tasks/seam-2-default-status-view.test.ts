@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/ui/page";
 import { db } from "@/lib/db";
 import { TASK_STATUS } from "@/lib/labels";
 import * as pms from "@/lib/pms/service";
-import { all, byAttr, loadModule, pending, shownOn, textOf, type El } from "./support";
+import { all, byAttr, loadModule, shownOn, textOf, type El } from "./support";
 
 type Status = keyof typeof TASK_STATUS;
 type StatusViewModule = {
@@ -139,7 +139,7 @@ describe("#24 默认只看「进行中」，用 ?status= 切换", () => {
 describe("#25 按「项目 × 用户」记住选择", () => {
   const load = () => loadModule<StatusViewModule>("@/lib/pms/task-status-view", ["resolveTaskStatusView", "taskStatusViewStorageKey"]);
 
-  it("地址栏优先于本人的选择，本人的选择优先于默认；不认识的值当作没有", pending("#25 偏好记忆"), async () => {
+  it("地址栏优先于本人的选择，本人的选择优先于默认；不认识的值当作没有", async () => {
     const { resolveTaskStatusView: resolve } = await load();
     assert.deepEqual(
       [resolve(undefined), resolve(undefined, "REVIEW"), resolve("DONE", "REVIEW"), resolve("all", "REVIEW"), resolve(undefined, "all")],
@@ -148,7 +148,7 @@ describe("#25 按「项目 × 用户」记住选择", () => {
     assert.deepEqual([resolve("BLOCKED", "REVIEW"), resolve(undefined, "BLOCKED"), resolve(["DONE", "TODO"], null)], ["REVIEW", "IN_PROGRESS", "IN_PROGRESS"]);
   });
 
-  it("换项目或换人就是另一份记录", pending("#25 偏好记忆"), async () => {
+  it("换项目或换人就是另一份记录", async () => {
     const { taskStatusViewStorageKey: key } = await load();
     const keys = [key("p1", "u1"), key("p2", "u1"), key("p1", "u2"), key("u1", "p1")];
     assert.equal(new Set(keys).size, keys.length);

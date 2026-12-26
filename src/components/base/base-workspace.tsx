@@ -146,6 +146,13 @@ export interface BaseWorkspaceProps {
   rowFilters?: (view: ViewDefinition) => readonly ViewFilterEntry[];
   /** 宿主已知限定的范围内没有行时的说明，代替加载提示和空表格 */
   emptyState?: ReactNode;
+  /** 新建的行默认带上的值；入口自己给出的值（如看板列）优先 */
+  newRowProperties?: Record<string, PropertyValue | null>;
+  /**
+   * 一行有变化后回调，本人操作和实时事件都算：before / after 缺省分别是新建 / 删除，都缺省是还没加载到的行。
+   * 返回 false 表示改动后的行已不在宿主限定的范围内，从列表移除。
+   */
+  onRowChange?: (before: RowDTO | undefined, after: RowDTO | undefined, view: ViewDefinition) => boolean | void;
   loadingText?: string;
   missingText?: string;
 }
@@ -170,6 +177,8 @@ export function BaseWorkspace({
   openRowOnTitleDoubleClick,
   rowFilters,
   emptyState,
+  newRowProperties,
+  onRowChange,
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
 }: BaseWorkspaceProps) {
@@ -243,12 +252,19 @@ export function BaseWorkspace({
   }, [measureTabPill, visibleViews.length]);
 
   const activeRowFilters = useMemo(() => (activeView ? rowFilters?.(activeView) : undefined), [activeView, rowFilters]);
+  // 经 ref 取最新的回调和视图：换视图、换筛选时不能重建实时订阅，否则会丢掉正等着的重新查询
+  const latestRowChange = useRef<(before?: RowDTO, after?: RowDTO) => boolean | void>(undefined);
+  useEffect(() => {
+    latestRowChange.current = (before, after) => (activeView ? onRowChange?.(before, after, activeView) : undefined);
+  }, [activeView, onRowChange]);
+  const notifyRowChange = useCallback((before?: RowDTO, after?: RowDTO) => latestRowChange.current?.(before, after), []);
   const data = useTableData({
     client,
     initialPayload,
     view: activeView,
     userId,
     rowFilters: activeRowFilters,
+    onRowChange: notifyRowChange,
   });
   const payload = data.payload;
 
@@ -291,11 +307,7 @@ export function BaseWorkspace({
   }, [subscribeReload, reload]);
 
   // ── 行级刷新：已加载的行单行回读，回读不到（已删除 / 已不可见）的从列表移除 ──
-  const { applyUpdatedRow, applyRemovedRows } = data;
-  const loadedRowIds = useRef<ReadonlySet<string>>(new Set());
-  useEffect(() => {
-    loadedRowIds.current = new Set(data.allRows.map((r) => r.id));
-  }, [data.allRows]);
+  const { applyUpdatedRow, applyRemovedRows, isLoaded } = data;
 
   const refreshRows = useCallback(
     async (rowIds: string[]) => {
@@ -317,24 +329,36 @@ export function BaseWorkspace({
   useEffect(() => {
     if (!subscribeRowChanges) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let wholeTable = false;
+    let missing: string[] = [];
     const reloadSoon = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        void reload();
+        // 本人新建的行，事件比接口返回先到；到点时已经在列表里就不用重查，免得翻过页的列表退回第一页
+        if (wholeTable || !missing.every(isLoaded)) void reload();
+        wholeTable = false;
+        missing = [];
       }, 400);
     };
     const off = subscribeRowChanges((rowIds) => {
-      if (!rowIds) return reloadSoon();
-      const known = rowIds.filter((id) => loadedRowIds.current.has(id));
-      if (known.length < rowIds.length) reloadSoon();
+      if (!rowIds) {
+        wholeTable = true;
+        return reloadSoon();
+      }
+      const known = rowIds.filter(isLoaded);
+      if (known.length < rowIds.length) {
+        missing.push(...rowIds.filter((id) => !isLoaded(id)));
+        reloadSoon();
+        notifyRowChange();
+      }
       if (known.length) void refreshRows(known);
     });
     return () => {
       if (timer) clearTimeout(timer);
       off();
     };
-  }, [subscribeRowChanges, reload, refreshRows]);
+  }, [subscribeRowChanges, reload, refreshRows, isLoaded, notifyRowChange]);
 
   // 单元格宿主能力：Base 关联目标按需搜索（server 模式 relatedTables 为空）、关联跳转、消息来源渲染
   const cellHost = useMemo<BaseCellHost>(
@@ -532,7 +556,7 @@ export function BaseWorkspace({
   ) => {
     if (!table || !canWrite) return;
     try {
-      const created = await client.createRow({ title: "", properties: initialProps ?? {} });
+      const created = await client.createRow({ title: "", properties: { ...newRowProperties, ...initialProps } });
       if (
         afterRowId &&
         activeView &&

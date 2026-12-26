@@ -7,7 +7,7 @@
  * 行内可直接改状态、优先级、负责人、协作人、所属项目（下拉搜索 / 清空即独立任务）、截止日期与交付物；
  * 点行的「打开」或双击标题打开统一任务抽屉（?task=<id>）；实时事件到达时单行回读。
  */
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
@@ -22,7 +22,7 @@ import { TaskSourceChip } from "@/components/im/task-source-chip";
 import type { FieldDefinition, RowDTO, ViewDefinition } from "@/lib/base/core/types";
 import type { MemberOption } from "@/lib/oa/types";
 import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
-import { taskStatusFilters } from "@/lib/pms/task-status-view";
+import { newTaskStatus, taskStatusFilters } from "@/lib/pms/task-status-view";
 import { isBaseChangedEvent } from "@/lib/realtime/events";
 import { createTask } from "@/app/(app)/pms/actions";
 import {
@@ -121,8 +121,19 @@ export function TaskCenter({ initialViewId }: { initialViewId?: string | null })
   );
 }
 
+/** 表格的读写不经过页面；增删任务或改了状态后重新取一次页面，筛选条上的数量才跟得上。短时间内的多次改动合并成一次 */
+function useRefreshSoon() {
+  const router = useRouter();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => router.refresh(), 300);
+  }, [router]);
+}
+
 /**
- * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域（新建的行默认属于该项目），只取筛选条选中的状态。
+ * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域，只取筛选条选中的状态；新建的行默认属于该项目、带上这个状态。
  * 手机上这里被隐藏、显示的是 ProjectTasks，所以识别出手机布局后不挂载表格，免得白白查询任务表。
  */
 export function ProjectTaskTable({ projectId }: { projectId: string }) {
@@ -131,6 +142,16 @@ export function ProjectTaskTable({ projectId }: { projectId: string }) {
   const mobile = useIsMobileLayout();
   const { status, emptyState } = useTaskStatusView();
   const rowFilters = useCallback((view: ViewDefinition) => taskStatusFilters(status, view), [status]);
+  const refreshSoon = useRefreshSoon();
+  const onRowChange = useCallback(
+    (before: RowDTO | undefined, after: RowDTO | undefined, view: ViewDefinition) => {
+      const inProject = after?.relations?.sys_project?.items[0]?.id === projectId;
+      const moved = before?.properties.sys_status !== after?.properties.sys_status;
+      if (!inProject || moved) refreshSoon();
+      return inProject && (!taskStatusFilters(status, view).length || after?.properties.sys_status === status);
+    },
+    [projectId, status, refreshSoon],
+  );
   return (
     <div data-project-task-table={projectId}>
       {!mobile && (
@@ -142,6 +163,8 @@ export function ProjectTaskTable({ projectId }: { projectId: string }) {
           toolbarExtra={extensionColumnButton}
           rowFilters={rowFilters}
           emptyState={emptyState}
+          newRowProperties={{ sys_status: newTaskStatus(status) }}
+          onRowChange={onRowChange}
           loadingText="正在加载项目任务表…"
           missingText="任务表不可用或你没有访问权限"
           {...host}

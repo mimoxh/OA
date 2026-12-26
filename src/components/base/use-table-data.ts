@@ -47,6 +47,7 @@ export interface TableData {
   applyRemovedRows: (rowIds: readonly string[]) => void;
   applyReorderedRows: (orderedRowIds: readonly string[]) => void;
   insertRowAfter: (row: RowDTO, afterRowId: string) => string[] | null;
+  isLoaded: (rowId: string) => boolean;
   rowChanged: (rowId: string) => Promise<void>;
   saveFields: (fields: FieldDefinition[], views?: ViewDefinition[]) => Promise<FieldDefinition[] | null>;
   setPayload: (fn: (prev: WorkspacePayload) => WorkspacePayload) => void;
@@ -60,6 +61,7 @@ export function useTableData({
   view,
   userId,
   rowFilters = NO_FILTERS,
+  onRowChange,
 }: {
   client: WorkspaceClient;
   initialPayload?: WorkspacePayload;
@@ -68,6 +70,8 @@ export function useTableData({
   userId: string | null;
   /** 宿主限定的行范围，与视图自带的筛选同时生效 */
   rowFilters?: readonly ViewFilterEntry[];
+  /** 一行有变化后回调；返回 false 表示这一行不该留在列表里 */
+  onRowChange?: (before: RowDTO | undefined, after: RowDTO | undefined) => boolean | void;
 }): TableData {
   const server = client.mode === "server";
   const [payload, setPayloadState] = useState<WorkspacePayload | null>(initialPayload ?? null);
@@ -305,6 +309,10 @@ export function useTableData({
   }, []);
 
   // ── 本地行补丁 ──
+  // 当前显示的行：异步操作完成时据此判断行是否还在、取改动前的内容
+  const loadedRows = useRef<ReadonlyMap<string, RowDTO>>(new Map());
+  const isLoaded = useCallback((rowId: string) => loadedRows.current.has(rowId), []);
+
   const patchRows = useCallback(
     (fn: (rows: RowDTO[]) => RowDTO[], totalDelta = 0) => {
       if (server) {
@@ -321,24 +329,34 @@ export function useTableData({
 
   const applyCreatedRow = useCallback(
     (row: RowDTO) => {
-      patchRows((rows) => [...rows, row], 1);
+      if (onRowChange?.(undefined, row) !== false) patchRows((rows) => [...rows, row], 1);
     },
-    [patchRows],
+    [patchRows, onRowChange],
+  );
+
+  const dropRows = useCallback(
+    (rowIds: readonly string[]) => {
+      // 本人的操作会先后收到接口返回和实时事件，已经移除的不重复扣总数
+      const removed = new Set(rowIds.filter(isLoaded));
+      patchRows((rows) => rows.filter((r) => !removed.has(r.id)), -removed.size);
+    },
+    [patchRows, isLoaded],
   );
 
   const applyUpdatedRow = useCallback(
     (row: RowDTO) => {
-      patchRows((rows) => rows.map((r) => (r.id === row.id ? row : r)));
+      if (onRowChange?.(loadedRows.current.get(row.id), row) === false) dropRows([row.id]);
+      else patchRows((rows) => rows.map((r) => (r.id === row.id ? row : r)));
     },
-    [patchRows],
+    [patchRows, dropRows, onRowChange],
   );
 
   const applyRemovedRows = useCallback(
     (rowIds: readonly string[]) => {
-      const removed = new Set(rowIds);
-      patchRows((rows) => rows.filter((r) => !removed.has(r.id)), -rowIds.length);
+      dropRows(rowIds);
+      for (const id of rowIds) onRowChange?.(loadedRows.current.get(id), undefined);
     },
-    [patchRows],
+    [dropRows, onRowChange],
   );
 
   const applyReorderedRows = useCallback(
@@ -391,6 +409,9 @@ export function useTableData({
     () => (server ? pageRows : (payload?.page?.rows ?? [])),
     [server, pageRows, payload?.page?.rows],
   );
+  useEffect(() => {
+    loadedRows.current = new Map(allRows.map((r) => [r.id, r]));
+  }, [allRows]);
 
   // 同步计算插入后的完整顺序：返回有序 id 列表供 reorderRows 落库；afterRowId 不存在返回 null
   const insertRowAfter = useCallback(
@@ -437,6 +458,7 @@ export function useTableData({
     applyRemovedRows,
     applyReorderedRows,
     insertRowAfter,
+    isLoaded,
     rowChanged,
     saveFields,
     setPayload,
