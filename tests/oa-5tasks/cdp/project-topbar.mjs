@@ -1,0 +1,107 @@
+// Seam 4（PRJ001-26）真实浏览器走查：首行数据上方的控件数、「新建」只出现一次、「更多」里的操作都能用、「独立任务」只在任务中心。
+import assert from "node:assert/strict";
+import { recorder, resize, settle, signIn, visible } from "./steps.mjs";
+
+const TIMEOUT = { timeout: 6000 };
+/** bbb4c95 上同一口径实测 31 个；收纳后至少少 4 个（含新加的状态筛选条，整条算 1 个） */
+const MAX_CONTROLS = 27;
+
+/**
+ * 首行数据上方、项目页自己的控件（1440px，表格视图）。
+ * 不算：左侧导航、面包屑、顶栏里全站都有的搜索和 AI Studio、表头。状态筛选条是一组，整条算 1 个。
+ */
+const CONTROLS = `(() => {
+  const table = document.querySelector("[data-project-task-table]"), row = table?.querySelector("[data-db-row]");
+  if (!row) return null;
+  const column = table.closest(".mx-auto").parentElement, top = row.getBoundingClientRect().top;
+  const list = ${visible("a[href], button, input, select, textarea, [role=combobox]")}
+    .filter((e) => column.contains(e) && !e.closest("nav, table, [data-topbar-search], [data-ai-studio-toggle]") && e.getBoundingClientRect().bottom <= top);
+  const filters = list.filter((e) => e.closest("[data-task-status]"));
+  const name = (e) => (e.getAttribute("aria-label") || e.innerText || e.title || e.placeholder || "").trim().replace(/\\s+/g, " ") || "（只有图标）";
+  return [...list.filter((e) => !filters.includes(e)).map(name), ...(filters.length ? ["状态筛选条"] : [])];
+})()`;
+const MENU = `${visible("[role=menu] [role=menuitem]")}.map((e) => e.innerText.trim())`;
+
+export default async function journey(ctx) {
+  const { page, sql, fact } = ctx;
+  const { step, finish } = recorder(ctx);
+  const [project] = sql(`SELECT id, name FROM "Project" WHERE code = 'PRJ0001'`);
+  const open = async () => {
+    await page.goto(`/pms/projects/${project.id}?status=all`);
+    return settle(page, CONTROLS);
+  };
+  const more = async () => {
+    await page.click(`css=button[aria-haspopup="menu"][aria-label*="更多"]`, TIMEOUT);
+    await settle(page, `${MENU}.length > 0`);
+  };
+  const choose = async (item) => {
+    await open();
+    await more();
+    const index = await page.eval(`${MENU}.findIndex((name) => name.includes(${JSON.stringify(item)}))`);
+    assert.ok(index >= 0, `「更多」里没有「${item}」`);
+    await page.click(`css=[role=menu] [role=menuitem] >> nth=${index}`, TIMEOUT);
+  };
+  const dialog = (title) => settle(page, `${visible("[role=dialog]")}.some((e) => e.innerText.includes(${JSON.stringify(title)}))`);
+
+  await signIn(ctx, "admin@demo.com");
+
+  let controls = [];
+  await step(`首行数据上方的控件不超过 ${MAX_CONTROLS} 个`, async () => {
+    controls = await open();
+    assert.ok(controls, "表格里有任务");
+    fact("controls", { count: controls.length, list: controls });
+    assert.ok(controls.length <= MAX_CONTROLS, `现在 ${controls.length} 个：${controls.join("、")}`);
+  });
+
+  await step("「新建」入口只有一个", () => {
+    const create = controls.filter((name) => /^新建(任务|记录)?$/.test(name));
+    assert.deepEqual(create.length, 1, create.join("、"));
+  });
+
+  await step("「更多」里收着项目群、分享、固定、编辑、删除，一个不少", async () => {
+    await open();
+    await more();
+    const items = await page.eval(MENU);
+    for (const want of [/项目群/, /分享到会话/, /固定/, /编辑/, /删除项目/]) assert.equal(items.filter((i) => want.test(i)).length, 1, `${want}：${items.join("、")}`);
+  });
+
+  for (const [item, title] of [["编辑", "编辑项目"], ["分享到会话", "分享到会话"], ["删除项目", "确定删除项目"]]) {
+    await step(`从「更多」点「${item}」：对话框打开后留在屏幕上，不会随菜单一起消失`, async () => {
+      await choose(item);
+      assert.ok(await dialog(title), `没有出现「${title}」`);
+      await page.waitForIdle();
+      assert.ok(await dialog(title), `「${title}」又消失了`);
+      assert.equal(sql(`SELECT COUNT(*) AS n FROM "Project" WHERE id = ?`, [project.id])[0].n, 1, "只是打开确认框，项目还在");
+    });
+  }
+
+  await step("从「更多」固定到侧边栏（或取消固定）：马上生效", async () => {
+    const pinned = () => sql(`SELECT railPins FROM "User" WHERE email = 'admin@demo.com'`)[0].railPins.includes(project.id);
+    const before = pinned();
+    await choose(before ? "取消固定" : "固定到侧边栏");
+    await page.waitForIdle();
+    assert.equal(pinned(), !before);
+  });
+
+  await step("项目页没有「独立任务」视图，任务中心还有", async () => {
+    await open();
+    const tabs = `${visible("[data-view-tab]")}.map((e) => e.innerText.trim())`;
+    const inProject = await page.eval(tabs);
+    await page.goto("/pms/tasks");
+    await settle(page, `${tabs}.length > 0`);
+    assert.ok((await page.eval(tabs)).includes("独立任务"), "任务中心应保留");
+    assert.ok(!inProject.includes("独立任务"), inProject.join("、"));
+  });
+
+  await step("手机上「更多操作」面板里还是这些操作", async () => {
+    await resize(page, 390);
+    await page.goto(`/pms/projects/${project.id}`);
+    await page.click("aria=更多操作", TIMEOUT);
+    await settle(page, `${visible("[role=dialog] button")}.length > 0`);
+    const actions = await page.eval(`${visible("[role=dialog] button")}.map((e) => e.innerText.trim())`);
+    for (const want of [/项目群/, /分享到会话/, /固定/, /编辑/, /删除项目/]) assert.ok(actions.some((a) => want.test(a)), `${want}：${actions.join("、")}`);
+    assert.equal(await page.eval("document.documentElement.scrollWidth"), 390);
+  });
+
+  finish();
+}
