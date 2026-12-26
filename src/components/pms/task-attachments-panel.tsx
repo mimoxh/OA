@@ -413,7 +413,7 @@ export function TaskAttachmentsPanel({
                         </span>
                         <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-ink-3">
                           {att.size > 0 && <span className="tabular-nums">{formatBytes(att.size)}</span>}
-                          {att.unavailable ? <span className="text-danger">原文件已不可用</span> : <span>点击在线预览</span>}
+                          {att.recalled ? <span>原消息已撤回，文件不可再查看</span> : att.unavailable ? <span className="text-danger">原文件已不可用</span> : <span>点击在线预览</span>}
                         </span>
                       </span>
                     </button>

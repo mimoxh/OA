@@ -23,7 +23,6 @@ import { GET as bridgeContextRoute } from "@/app/api/orca/bridge/tasks/[taskId]/
 import { POST as addRoute } from "@/app/api/pms/tasks/[taskId]/attachments/route";
 import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import { PDF, sendChatFile, tempStorage } from "./files";
-import { pending } from "./support";
 
 const storage = tempStorage();
 let realtime: RealtimeCapture;
@@ -39,7 +38,7 @@ after(async () => {
 });
 
 describe("#19 聊天消息撤回后，研发机器人也拿不到任务里引用的文件", () => {
-  it("撤回前节点能下载；撤回后下载被拒绝，任务上下文里也不再列出", pending("#19 撤回校验"), async () => {
+  it("撤回前节点能下载；撤回后下载被拒绝，任务上下文里也不再列出", async () => {
     const owner = await createUser("节点所有者");
     const sender = await createUser("发文件的人");
     const node = await registerOwnerNode(owner);

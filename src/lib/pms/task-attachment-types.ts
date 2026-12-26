@@ -34,8 +34,10 @@ export interface TaskAttachmentDTO {
    * 非原会话成员恒为 null，且绝不返回原会话名称、发言人或聊天正文。
    */
   sourceMessageHref: string | null;
-  /** IM_FILE 引用的原聊天附件已丢失时为 true */
+  /** 文件已读不到（IM_FILE 的原聊天附件丢失或原消息已撤回、上传文件缺失）时为 true */
   unavailable: boolean;
+  /** IM_FILE 的原消息已撤回：不给链接，文件名、类型、大小都是占位，不是原文件的信息 */
+  recalled: boolean;
   createdById: string;
   createdByName: string;
   createdAt: string;

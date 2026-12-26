@@ -19,6 +19,7 @@ export function httpFailure(e: unknown): PreviewFailure {
   if (e instanceof HttpError) {
     if (e.status === 401) return { title: "登录已失效", detail: "请重新登录后再预览。" };
     if (e.status === 403 || e.status === 404) return { title: "文件不可用", detail: "文件不存在或你没有权限查看。" };
+    if (e.status === 410) return { title: "文件已撤回", detail: "原消息已撤回，文件不可再查看。" };
     return { title: "文件加载失败", detail: `服务器返回 HTTP ${e.status}，请稍后重试或下载查看。` };
   }
   if ((e as Error)?.name === "AbortError") return { title: "已取消", detail: "" };

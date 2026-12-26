@@ -30,7 +30,7 @@ import { queueTaskChanged } from "@/lib/im/task-cards";
 import { getTaskHref } from "@/lib/pms/links";
 import { canAssignTaskAssignee, canManageTaskCollaborators } from "@/lib/pms/access";
 import { canEditTask, canViewTask } from "@/lib/pms/task-access";
-import { resolveTaskUploadPath } from "@/lib/pms/task-attachments";
+import { recalledAttachmentIds, resolveTaskUploadPath } from "@/lib/pms/task-attachments";
 import { taskCode } from "@/lib/pms/task-project";
 import { audit, notify } from "@/lib/services/notify";
 import { getStorage } from "@/lib/storage";
@@ -2946,8 +2946,9 @@ export async function buildBridgeTaskContext(
     });
   }
 
+  const recalledIds = await recalledAttachmentIds(client, rawAttachments);
   const attachments = rawAttachments
-    .filter((a) => a.kind === "UPLOAD" || a.kind === "IM_FILE")
+    .filter((a) => (a.kind === "UPLOAD" || a.kind === "IM_FILE") && !recalledIds.has(a.id))
     .map((a) => ({
       id: a.id,
       kind: a.kind,
@@ -3013,6 +3014,7 @@ export async function streamBridgeTaskAttachment(
   if (!att || (att.kind !== "UPLOAD" && att.kind !== "IM_FILE")) {
     throw new OrcaPluginError(404, "not_found", "任务附件不存在");
   }
+  if ((await recalledAttachmentIds(client, [att])).size) throw new OrcaPluginError(410, "message_recalled", "原消息已撤回，文件不可再读取");
 
   const headers: Record<string, string> = {
     "Content-Type": att.mimeType || "application/octet-stream",

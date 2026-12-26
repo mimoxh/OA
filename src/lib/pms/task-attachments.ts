@@ -4,6 +4,7 @@
  * - DOC：添加时校验 getDocAccess（排除回收站与 kind="row"），读取时按查看者实时水合（无权返回 forbidden，绝不泄露标题）；
  * - IM_FILE：添加时校验 assertEditTask + requireMember + 未撤回 IMAGE/FILE 消息 + Attachment 归属会话；
  *   读取文件仅校验 canViewTask（1A 跨成员共享文件本身），且对非原会话成员 0 泄露原会话名称、发言人或聊天正文；
+ *   原消息撤回后任何人都读不到文件，列表里也不再有原文件名（recalledAttachmentIds，桥接节点同样适用）；
  * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
  * - 增删附件一律在写事务里留审计（addTaskAttachment / deleteTaskAttachment），任务动态里也看得到；
  * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
@@ -170,6 +171,17 @@ function parseDim(v: number | null | undefined): number | null {
   return Number.isInteger(v) && v > 0 && v <= 20000 ? v : null;
 }
 
+/** 原聊天消息已撤回的附件 id。每条读取附件的路径都要先问它：撤回即收回，内容和文件信息都不再给任何人看 */
+export async function recalledAttachmentIds(client: DbClient, rows: readonly Pick<TaskAttachment, "id" | "imMessageId">[]): Promise<Set<string>> {
+  const messageIds = [...new Set(rows.flatMap((r) => r.imMessageId ?? []))];
+  if (!messageIds.length) return new Set();
+  const recalled = new Set((await client.message.findMany({ where: { id: { in: messageIds }, recalledAt: { not: null } }, select: { id: true } })).map((m) => m.id));
+  return new Set(rows.filter((r) => r.imMessageId && recalled.has(r.imMessageId)).map((r) => r.id));
+}
+
+/** 已撤回的附件在列表里的占位 */
+const RECALLED_FILE = { fileName: "已撤回的文件", mimeType: "application/octet-stream", size: 0, width: null, height: null };
+
 // ───────────── 水合列表 DTO（含实时云文档权限与聊天隐私隔离） ─────────────
 
 async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer, rows: TaskAttachment[]): Promise<TaskAttachmentDTO[]> {
@@ -179,7 +191,7 @@ async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer
   const imConvIds = [...new Set(rows.filter((r) => r.kind === "IM_FILE" && r.imConversationId).map((r) => r.imConversationId!))];
   const imAttIds = [...new Set(rows.filter((r) => r.kind === "IM_FILE" && r.imAttachmentId).map((r) => r.imAttachmentId!))];
 
-  const [creators, memberships, existingImAtts] = await Promise.all([
+  const [creators, memberships, existingImAtts, recalledIds] = await Promise.all([
     creatorIds.length ? client.user.findMany({ where: { id: { in: creatorIds } }, select: { id: true, name: true } }) : Promise.resolve([]),
     imConvIds.length
       ? client.conversationMember.findMany({
@@ -190,6 +202,7 @@ async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer
     imAttIds.length
       ? client.attachment.findMany({ where: { id: { in: imAttIds } }, select: { id: true } })
       : Promise.resolve([]),
+    recalledAttachmentIds(client, rows),
   ]);
 
   const creatorNames = new Map(creators.map((u) => [u.id, u.name]));
@@ -248,6 +261,7 @@ async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer
         doc: peek,
         sourceMessageHref: null,
         unavailable: peek.status === "not_found",
+        recalled: false,
         createdById: r.createdById,
         createdByName,
         createdAt: r.createdAt.toISOString(),
@@ -255,7 +269,9 @@ async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer
     }
 
     const url = taskAttachmentFileUrl(r.taskId, r.id);
-    const unavailable = kind === "IM_FILE" ? !r.imAttachmentId || !validImAttIds.has(r.imAttachmentId) : !r.storagePath;
+    const recalled = recalledIds.has(r.id);
+    const file = recalled ? RECALLED_FILE : r;
+    const unavailable = recalled || (kind === "IM_FILE" ? !r.imAttachmentId || !validImAttIds.has(r.imAttachmentId) : !r.storagePath);
 
     let href: string | null = null;
     if (kind === "IM_FILE" && r.imConversationId && myConvIds.has(r.imConversationId)) {
@@ -272,18 +288,19 @@ async function hydrateAttachments(client: DbClient, viewer: TaskAttachmentViewer
       taskId: r.taskId,
       kind,
       scope,
-      fileName: r.fileName,
-      mimeType: r.mimeType,
-      size: r.size,
-      width: r.width,
-      height: r.height,
-      isImage: isInlineDisplayImageMime(r.mimeType),
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      size: file.size,
+      width: file.width,
+      height: file.height,
+      isImage: isInlineDisplayImageMime(file.mimeType),
       url: unavailable ? null : url,
       downloadUrl: unavailable ? null : `${url}?download=1`,
       docId: null,
       doc: null,
       sourceMessageHref: href,
       unavailable,
+      recalled,
       createdById: r.createdById,
       createdByName,
       createdAt: r.createdAt.toISOString(),
@@ -661,6 +678,7 @@ export async function taskAttachmentFileResponse(
   }
 
   // kind === "IM_FILE"：通过 getStorage() 零拷贝读取（兼容本地磁盘与 S3），绝不暴露原会话元数据
+  if ((await recalledAttachmentIds(client, [att])).size) return jsonRes({ error: "原消息已撤回，文件不可再查看" }, 410);
   if (!att.imAttachmentId) return jsonRes({ error: "原聊天文件已失效" }, 404);
   const imAtt = await client.attachment.findUnique({
     where: { id: att.imAttachmentId },

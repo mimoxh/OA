@@ -5,6 +5,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs
 import type { PreviewFailure } from "@/lib/file-preview/sniff";
 import { PreviewError, PreviewLoading, ZoomControls } from "../preview-states";
 import type { PreviewBodyProps } from "../types";
+import { HttpError, httpFailure } from "../use-file-bytes";
 
 /** pdf.js 的 worker、CMap（中文等非嵌入字体必需）、标准字体与解码器，由 /api/pdfjs 从依赖包里直接提供 */
 const ASSETS = "/api/pdfjs/";
@@ -51,12 +52,8 @@ function describeError(e: unknown): PreviewFailure {
       return { title: "该 PDF 已加密", detail: "需要密码才能打开，暂不支持在线预览。可以下载后用其他应用输入密码查看。" };
     case "InvalidPDFException":
       return { title: "无法解析该文件", detail: "文件已损坏或不是有效的 PDF。可以下载后用其他应用尝试打开。" };
-    case "ResponseException": {
-      const s = err.status ?? 0;
-      if (s === 401) return { title: "登录已失效", detail: "请重新登录后再预览。" };
-      if (s === 403 || s === 404) return { title: "文件不可用", detail: "文件不存在或你没有权限查看。" };
-      return { title: "文件加载失败", detail: s ? `服务器返回 HTTP ${s}，请稍后重试或下载查看。` : "网络连接中断，请稍后重试或下载查看。" };
-    }
+    case "ResponseException":
+      return httpFailure(err.status ? new HttpError(err.status) : e);
     default:
       return { title: "预览失败", detail: err?.message ? `无法预览该文件（${err.message}）。可以下载后查看。` : "无法预览该文件，可以下载后查看。" };
   }

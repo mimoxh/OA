@@ -184,7 +184,7 @@ describe("#18 附件增删留痕，上传经过可插拔的扫描钩子", () => 
 });
 
 describe("#19 聊天消息撤回后，任务里引用它的附件不可再读", () => {
-  it("撤回后打开、下载、断点续传、带缓存标记重验都拿不到内容；列表标为不可用且不再显示原文件名", pending("#19 撤回校验"), async () => {
+  it("撤回后打开、下载、断点续传、带缓存标记重验都拿不到内容；列表标为不可用且不再显示原文件名", async () => {
     const task = await newTask("撤回");
     const chat = await sendChatFile(ids.group, ids.dave, "裁员名单.pdf", PDF);
     const att = (await post("alice", task, { imItems: [chat] })).body.attachments![0];
