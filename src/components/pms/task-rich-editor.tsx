@@ -8,7 +8,7 @@
  * - 评论框（allowFiles）还能带文档：上传 scope="COMMENT"，正文里插成链接，渲染成文件胶囊，点开页内预览；
  * - 评论模式完整保留输入 @ 弹出候选成员列表；渲染态自动把 /docs/<id> 转为 DocLinkChip（点击滑出 DocPeekPanel），点击内联图片打开灯箱放大预览。
  */
-import { Fragment, isValidElement, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import {
   Bold,
   CheckSquare,
@@ -27,9 +27,7 @@ import {
 import { toast } from "sonner";
 import { Avatar } from "@/components/ui/avatar";
 import { SimpleMarkdown } from "@/components/oa/markdown";
-import { DocLinkChip, LINK_CHIP } from "@/components/base/cells/doc-link-cell";
-import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
-import { FilePreviewDialog, filePreviewMode } from "@/components/file-preview/file-preview-dialog";
+import { DocLinkChip } from "@/components/base/cells/doc-link-cell";
 import { parseDocLinkId } from "@/lib/base/core/doc-link";
 import { UPLOAD_ACCEPT, UPLOAD_MAX_BYTES } from "@/lib/docs/upload-formats";
 import type { UserOption } from "@/lib/members";
@@ -43,6 +41,7 @@ import {
   type ToolbarAction,
 } from "@/lib/pms/task-rich";
 import { cn } from "@/lib/utils";
+import { TaskFileLink } from "./task-file-link";
 import { TaskImageLightbox, type LightboxImage } from "./task-image-lightbox";
 
 const INLINE_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp";
@@ -71,38 +70,6 @@ function readImageDimensions(file: File): Promise<{ width: number; height: numbe
 }
 
 // ───────────── 富文本渲染器（描述 / 评论 / 编辑器预览共用） ─────────────
-
-/** 链接文字的纯文本：解析时可能被拆成几段，或因为文件名里的星号带上强调 */
-const plainText = (node: ReactNode): string =>
-  typeof node === "string" ? node : Array.isArray(node) ? node.map(plainText).join("") : isValidElement<{ children?: ReactNode }>(node) ? plainText(node.props.children) : "";
-
-/** 正文里的任务附件：左键在页内预览，不能预览的格式直接下载；Ctrl / ⌘ / Shift 点击仍按普通链接在新标签页打开 */
-function TaskFileLink({ href, fileName }: { href: string; fileName: string }) {
-  const [open, setOpen] = useState(false);
-  const downloadHref = `${href}?download=1`;
-  const downloadOnly = filePreviewMode({ fileName }) === "download";
-  return (
-    <>
-      <a
-        href={downloadOnly ? downloadHref : href}
-        download={downloadOnly ? fileName : undefined}
-        title={fileName}
-        data-task-file-link={fileName}
-        className={cn(LINK_CHIP, "mx-0.5 border-line bg-canvas text-ink hover:border-accent/40 hover:bg-accent/5")}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (downloadOnly || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-          e.preventDefault();
-          setOpen(true);
-        }}
-      >
-        <FileKindIcon fileName={fileName} className="size-3.5 shrink-0 text-ink-3" />
-        <span className="truncate">{fileName}</span>
-      </a>
-      {open && <FilePreviewDialog open onOpenChange={setOpen} file={{ url: href, downloadHref, fileName }} />}
-    </>
-  );
-}
 
 export function TaskRichContent({
   content,
@@ -138,7 +105,13 @@ export function TaskRichContent({
     if (docId) {
       return <DocLinkChip key={key} docId={docId} onPeekDoc={onPeekDoc} className="mx-0.5" />;
     }
-    if (isTaskAttachmentFileUrl(href)) return <TaskFileLink key={key} href={href} fileName={plainText(children) || "文件"} />;
+    if (isTaskAttachmentFileUrl(href)) {
+      return (
+        <TaskFileLink key={key} href={href} className={cls}>
+          {children}
+        </TaskFileLink>
+      );
+    }
     const external = /^https?:/i.test(href);
     return (
       <a

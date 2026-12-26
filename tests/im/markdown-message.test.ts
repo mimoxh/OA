@@ -159,6 +159,14 @@ describe("IM 消息 Markdown：同事发送的普通聊天消息", () => {
     assert.deepEqual(mentions, [{ id: "u1", label: "甲" }]);
   });
 
+  it("助手给出的任务附件链接显示成文件卡；只写了网址的附件链接和其他接口地址在新窗口打开，不走页面路由", () => {
+    const file = "/api/pms/tasks/t1/attachments/a1/file";
+    const linksIn = (text: string) => [...renderMsg(buildPlainTiptapDoc(text)).matchAll(/<a ([^>]*)>/g)].map(([, attrs]) => ({ chip: /data-task-file-link="([^"]*)"/.exec(attrs)?.[1], href: /href="([^"]*)"/.exec(attrs)?.[1], blank: attrs.includes('target="_blank"') }));
+    assert.deepEqual(linksIn(`已挂上 [合同.pdf](${file})`), [{ chip: "合同.pdf", href: file, blank: false }]);
+    assert.deepEqual(linksIn(`[${file}](${file}) 和 [原图](/api/im/files/f1)`), [{ chip: undefined, href: file, blank: true }, { chip: undefined, href: "/api/im/files/f1", blank: true }]);
+    assert.deepEqual(linksIn("[需求说明](/docs/d1)"), [{ chip: undefined, href: "/docs/d1", blank: false }]);
+  });
+
   it("模型 / 用户写的 HTML 与危险链接一律按文字显示", () => {
     const html = renderMsg(userDoc([t("<img src=x onerror=alert(1)> <script>alert(1)</script>")], [t("[点我](javascript:alert(1)) [站内](/docs/1)")]));
     assert.doesNotMatch(html, /<(img|script)\b/);

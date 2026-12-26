@@ -11,12 +11,13 @@ import { docsActions } from "./domains/docs";
 import { calendarActions } from "./domains/calendar";
 import { oaActions } from "./domains/oa";
 import { pmsActions } from "./domains/pms";
+import { taskAttachmentActions } from "./domains/pms-attachments";
 import { crmActions } from "./domains/crm";
 import { orgActions } from "./domains/org";
 import { databaseActions } from "./domains/database";
 import { planActions } from "./domains/plan";
 
-const ALL: ActionDef[] = [...imActions, ...docsActions, ...databaseActions, ...calendarActions, ...oaActions, ...pmsActions, ...crmActions, ...orgActions, ...planActions];
+const ALL: ActionDef[] = [...imActions, ...docsActions, ...databaseActions, ...calendarActions, ...oaActions, ...pmsActions, ...taskAttachmentActions, ...crmActions, ...orgActions, ...planActions];
 
 const REGISTRY = new Map<string, ActionDef>(ALL.map((d) => [d.name, d]));
 

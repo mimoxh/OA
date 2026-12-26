@@ -9,9 +9,11 @@ import { broadcastToDoc } from "@/lib/docs/collab-client";
 import * as dbRows from "@/lib/docs/database/rows";
 import * as docs from "@/lib/docs/service";
 import { setConversationPrefs } from "@/lib/im/service";
+import { queueTaskChanged } from "@/lib/im/task-cards";
 import * as inbox from "@/lib/inbox/service";
 import * as cal from "@/lib/oa/calendar-service";
 import * as pms from "@/lib/pms/service";
+import { deleteTaskAttachment } from "@/lib/pms/task-attachments";
 import type { db as Db } from "@/lib/db";
 import { actorOf, ToolDenied } from "./domains/common";
 import { rowMatches } from "./domains/database";
@@ -84,6 +86,13 @@ export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<str
       if (changed) throw new ToolDenied("会话设置在执行后又被修改过，无法撤销");
       await setConversationPrefs(client, user.id, spec.conversationId, spec.before);
       return "会话置顶 / 免打扰已恢复";
+    }
+    case "task_attachments_remove": {
+      const left = await client.taskAttachment.findMany({ where: { id: { in: spec.attachmentIds }, taskId: spec.taskId }, select: { id: true } });
+      if (!left.length) throw new ToolDenied("这些附件已经被移除");
+      for (const { id } of left) await deleteTaskAttachment(client, actorOf(ctx), spec.taskId, id);
+      await queueTaskChanged(client, [spec.taskId]);
+      return `已移除本次添加的 ${left.length} 个附件`;
     }
     case "timelog_delete": {
       if (!(await client.timeLog.findUnique({ where: { id: spec.timeLogId }, select: { id: true } }))) throw new ToolDenied("工时记录已被删除");

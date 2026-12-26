@@ -116,7 +116,7 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
     const def = actionDef(s.action);
     if (!def || def.access !== "write" || s.action === AI_PLAN_ACTION) throw new ToolDenied(`${at}：计划只能编排写操作`);
     if (ctx.enabledTools && !enabledFor(s.action, ctx.enabledTools)) throw new ToolDenied(`${at}：该助手没有启用这个动作`);
-    const args = s.args ?? {};
+    let args = s.args ?? {};
     let deps: number[] = [];
     try {
       deps = checkStepRefs(i, args, actions);
@@ -125,6 +125,13 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
       prefixDenied(at, e);
     }
     if (!def.available(ctx)) throw new ToolDenied(`${at}：当前用户不能使用该动作（缺少权限或应用已停用）`);
+    if (def.stash) {
+      try {
+        args = await def.stash(ctx, parseActionInput(def, args));
+      } catch (e) {
+        prefixDenied(at, e);
+      }
+    }
     const staticRisk = aiActionMeta(s.action)?.risk;
     const base = { index: i, action: s.action, args, title: s.title?.trim() || null, dependsOn: deps, selected: true, status: "pending" as const };
     if (deps.length) {
@@ -447,7 +454,7 @@ async function runPlan(client: typeof Db, planId: string, actorId: string, opts:
         s.risk = r.risk;
         s.preview = r.preview;
         s.prepared = true;
-        s.result = { title: r.result.title, href: r.result.href, summary: r.result.summary ?? null };
+        s.result = { title: r.result.title, href: r.result.href, summary: r.result.summary ?? null, ...(r.result.fields ? { fields: r.result.fields } : {}) };
         s.output = { title: r.result.title, href: r.result.href, ...(r.result.data ?? {}) };
         outputs.set(s.index, s.output);
         await publishAiChanged(actorId, { action: s.action, status: "executed", href: r.result.href, entityType: r.draft.contextEntityType, entityId: r.draft.contextEntityId, planId });
@@ -491,6 +498,8 @@ type DraftLite = Pick<AiActionDraft, "id" | "status" | "executionMode" | "undoJs
 
 const clipText = (s: string, n = 120) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
+const OPAQUE_ARGS = new Set(["messageIds", "docIds", "uploadTokens"]);
+
 /** 依赖前序产出的步骤：参数按 Schema 描述生成可读摘要，占位引用显示为「‹第 N 步·字段›」 */
 function argsSummary(action: AiActionName, args: Record<string, unknown>): { label: string; value: string }[] {
   const props = (actionParameters(action).properties ?? {}) as Record<string, { description?: string }>;
@@ -499,6 +508,8 @@ function argsSummary(action: AiActionName, args: Record<string, unknown>): { lab
     .slice(0, 8)
     .map(([k, v]) => {
       const desc = props[k]?.description?.split(/[（(；;，,：:]/)[0]?.trim();
+      // 一串 id / 令牌对批准的人没有意义，只写个数
+      if (OPAQUE_ARGS.has(k) && Array.isArray(v)) return { label: planArgLabel(k, action) ?? k, value: `${v.length} 个` };
       const raw = typeof v === "string" ? v : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("、") : JSON.stringify(v);
       // 常见参数名一律显示中文标签（description / startAt / customerId…），其次取 Schema 描述，最后才回退到原参数名
       return { label: planArgLabel(k, action) ?? (desc && desc.length <= 12 ? desc : k), value: clipText(describeStepRefs(planArgValue(k, raw, action))) };
@@ -516,6 +527,7 @@ export function buildPlanCard(
     const domain = AI_ACTION_DOMAINS.find((d) => d.key === meta?.domain);
     const d = s.draftId ? byId.get(s.draftId) : undefined;
     const deadline = d ? undoDeadline(d) : null;
+    const status = d?.status === "UNDONE" ? "undone" : s.status;
     const suggested: "approve" | "reject" | null = s.args.decision === "reject" ? "reject" : s.args.decision === "approve" ? "approve" : null;
     const decisionArg: CardPlanStep["decision"] = s.action === "oa_decide_approval" && suggested ? { suggested } : null;
     return {
@@ -529,14 +541,14 @@ export function buildPlanCard(
       risk: s.risk,
       title: s.title ?? s.preview?.title ?? meta?.label ?? s.action,
       summary: s.preview?.summary ?? null,
-      fields: s.preview?.fields ?? [],
+      fields: (status === "succeeded" ? s.result?.fields : null) ?? s.preview?.fields ?? [],
       diff: s.preview?.diff ?? [],
       textDiff: s.preview?.textDiff ?? null,
       args: s.prepared ? undefined : argsSummary(s.action, s.args),
       dependsOn: s.dependsOn,
       decision: s.preview?.decision ?? decisionArg,
       selected: s.selected,
-      status: d?.status === "UNDONE" ? "undone" : s.status,
+      status,
       error: s.error ?? null,
       result: s.result ? { title: s.result.title, href: s.result.href, summary: s.result.summary ?? null } : null,
       draftId: s.draftId ?? null,

@@ -6,6 +6,7 @@ import { DocPickerPopover } from "@/components/base/doc-picker";
 import { DocKindIcon, DocPeekPanel, docKindLabel, useDocSummary } from "@/components/docs/doc-peek-panel";
 import type { ActionMenuItem } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
+import { LINK_CHIP } from "@/components/ui/link-chip";
 import { docHref, parseLinkValue, splitDocLinks } from "@/lib/base/core/doc-link";
 import { copyWithToast } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
@@ -13,9 +14,6 @@ import type { BaseCellProps } from "./types";
 
 export type DocLinkCellValue = string | null;
 export type DocLinkCellProps = BaseCellProps<DocLinkCellValue>;
-
-/** 正文里的链接胶囊（云文档、任务附件）共用的外形 */
-export const LINK_CHIP = "inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-1.5 py-px align-middle text-[13px] leading-5";
 
 const absoluteUrl = (href: string) => (typeof window !== "undefined" ? `${window.location.origin}${href}` : href);
 

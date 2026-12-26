@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { createGroup } from "@/lib/im/service";
 import { attachDocsToTask, deleteTaskAttachment, listTaskAttachments, taskAttachmentFileResponse, uploadTaskAttachment } from "@/lib/pms/task-attachments";
 import { stageTaskUpload } from "@/lib/pms/task-staged-media";
+import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { PDF, PNG, sendChatFile, startRealtimeSink, tempStorage } from "../oa-5tasks/files";
 
 const storage = tempStorage();
@@ -95,5 +96,22 @@ describe("附件与审计同生共死", () => {
     const res = await taskAttachmentFileResponse(db, await alice(), task.id, file.id, {});
     assert.equal(res.status, 200);
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), PDF);
+  });
+
+  it("移除是更大事务里的一步（如撤销 AI 添加的附件）时，提交之后才删磁盘文件", async () => {
+    const task = await asAlice(() => createTask(null, { title: "外层事务" }));
+    const file = await uploadTaskAttachment(db, await alice(), task.id, { name: "合同.pdf", bytes: PDF });
+    const files = storage.taskFiles();
+    const remove = (fail: boolean) =>
+      withRealtimeBuffer(() =>
+        db.$transaction(async (tx) => {
+          await deleteTaskAttachment(tx, await alice(), task.id, file.id);
+          if (fail) throw new Error("后面的步骤失败");
+        }),
+      );
+    await assert.rejects(remove(true), /后面的步骤失败/);
+    assert.deepEqual([(await listTaskAttachments(db, await alice(), task.id)).length, storage.taskFiles()], [1, files]);
+    await (await remove(false)).flush();
+    assert.equal(storage.taskFiles().length, files.length - 1);
   });
 });

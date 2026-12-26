@@ -212,6 +212,9 @@ export type CardAction = {
   source?: string | null;
 };
 
+/** 卡片上的一行「标签：值」；href 为站内地址时值可以点开 */
+export type CardField = { label: string; value: string; href?: string | null };
+
 /** AI 写操作的待确认卡片：只有 ownerId 本人可以确认 / 取消（服务端同样校验） */
 export type CardDraft = {
   id: string;
@@ -237,7 +240,7 @@ export type CardPlanStep = {
   risk: "L1" | "L2" | "L3" | null;
   title: string;
   summary?: string | null;
-  fields?: { label: string; value: string }[];
+  fields?: CardField[];
   diff?: { label: string; before: string | null; after: string | null }[];
   textDiff?: { label?: string | null; before: string; after: string } | null;
   /** 依赖前序步骤、尚未预检的步骤：结构化参数摘要（引用显示为「‹第 N 步·字段›」） */
@@ -279,7 +282,7 @@ export type Card = {
   link?: string | null;
   actor?: UserLite | null;
   ref?: { type: RefType; id: string } | null;
-  fields?: { label: string; value: string }[];
+  fields?: CardField[];
   status?: { label: string; color: "blue" | "green" | "red" | "gray" | "orange" } | null;
   actions?: { key: "approve" | "reject"; label: string }[];
   draft?: CardDraft | null;

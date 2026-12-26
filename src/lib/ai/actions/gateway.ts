@@ -23,7 +23,7 @@ import { isBusinessError } from "./domains/common";
 import { actionDef, parseActionInput } from "./registry";
 import { activeTrustRule, countTrustedRuns, TrustRateLimited, type TrustRule } from "./trust";
 import { applyUndo, isExternalUndo } from "./undo";
-import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
+import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ActionResult, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 
 /** 确认 / 撤销时的业务错误：原因直接展示给用户 */
@@ -212,7 +212,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     await flush();
     draft = result;
   }
-  const res = parse<{ title: string; href: string | null; summary?: string | null; data?: Record<string, string | null> }>(draft.result);
+  const res = parse<ActionResult>(draft.result);
   const undoable = !!draft.undoJson;
   // 左侧画布（文档 / 任务 / 日程…）实时刷新
   await publishAiChanged(ctx.user.id, { action: def.name, status: "executed", href: res?.href ?? null, entityType: draft.contextEntityType, entityId: draft.contextEntityId });
@@ -225,6 +225,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     title: res?.title ?? plan.preview.title,
     href: res?.href ?? null,
     ...(res?.summary ? { summary: res.summary } : {}),
+    ...(res?.fields ? { fields: res.fields } : {}),
     ...(res?.data ? { data: res.data } : {}),
     undoableUntil: undoable ? new Date(now.getTime() + AI_ACTION_UNDO_WINDOW_MS).toISOString() : null,
     note: undoable ? `${told}；用户可在 10 分钟内点击卡片上的「撤销」恢复。请简短告知结果，不要重复卡片内容。` : `${told}。请简短告知结果。`,

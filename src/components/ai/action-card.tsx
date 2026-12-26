@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { cancelAiDraftAction, confirmAiDraftAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
+import { CardFieldValue } from "./card-field-value";
 
 const DOT: Record<string, string> = {
   blue: "bg-[var(--dot-blue)]",
@@ -152,11 +153,13 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
         )}
         {card.body && <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2">{card.body}</div>}
         {!!card.fields?.length && (
-          <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-sidebar p-2">
+          <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 rounded-md bg-sidebar p-2">
             {card.fields.map((f, i) => (
               <div key={i} className="contents">
                 <span className="text-xs text-ink-3">{f.label}</span>
-                <span className="break-words text-xs text-ink">{f.value}</span>
+                <span className="min-w-0 break-words text-xs text-ink">
+                  <CardFieldValue field={f} />
+                </span>
               </div>
             ))}
           </div>

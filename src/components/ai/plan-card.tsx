@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { approveAiPlanAction, cancelAiPlanAction, retryAiPlanAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
+import { CardFieldValue } from "./card-field-value";
 
 const DOT: Record<string, string> = {
   blue: "bg-[var(--dot-blue)]",
@@ -231,11 +232,13 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                     <span className="mt-0.5 block break-words text-[13px] leading-snug text-ink">{s.title}</span>
                     {s.summary && <span className="mt-0.5 block break-words text-xs leading-snug text-ink-2">{s.summary}</span>}
                     {!!s.fields?.length && (
-                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded bg-sidebar px-1.5 py-1 text-[11px]">
+                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 rounded bg-sidebar px-1.5 py-1 text-[11px]">
                         {s.fields.slice(0, 5).map((f, i) => (
                           <span key={i} className="contents">
                             <span className="text-ink-3">{f.label}</span>
-                            <span className="break-words text-ink">{f.value}</span>
+                            <span className="min-w-0 break-words text-ink">
+                              <CardFieldValue field={f} />
+                            </span>
                           </span>
                         ))}
                       </span>

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { SimpleMarkdown, type MarkdownAtoms, type MarkdownLinkRenderer } from "@/components/oa/markdown";
+import { TaskFileLink } from "@/components/pms/task-file-link";
+import { isTaskAttachmentFileUrl } from "@/lib/pms/task-attachment-types";
 import { atomToken, stripAtomChars } from "@/lib/simple-markdown";
 import { aiReplyAttrs, type AiReplyAttrs } from "@/lib/ai/shared";
 import { useRemarks } from "./store";
@@ -31,7 +33,7 @@ export function docMarkdown(nodes: Node[]): { source: string; mentions: Mention[
   return { source, mentions };
 }
 
-/** 站内路径（含同源的完整地址）走客户端路由；外部链接新窗口打开 */
+/** 站内页面（含同源的完整地址）走客户端路由；任务附件显示成文件卡；接口地址与外部链接新窗口打开 */
 const renderLink: MarkdownLinkRenderer = ({ href, children, key, className }) => {
   let internal = href.startsWith("/") ? href : null;
   if (!internal && /^https?:/i.test(href) && typeof window !== "undefined") {
@@ -40,12 +42,20 @@ const renderLink: MarkdownLinkRenderer = ({ href, children, key, className }) =>
       if (url.origin === window.location.origin) internal = url.pathname + url.search + url.hash;
     } catch {}
   }
-  return internal ? (
+  if (internal && isTaskAttachmentFileUrl(internal)) {
+    return (
+      <TaskFileLink key={key} href={internal} className={className}>
+        {children}
+      </TaskFileLink>
+    );
+  }
+  const api = !!internal?.startsWith("/api/");
+  return internal && !api ? (
     <Link key={key} href={internal} className={className}>
       {children}
     </Link>
   ) : (
-    <a key={key} href={href} target={/^https?:/i.test(href) ? "_blank" : undefined} rel="noopener noreferrer" className={className}>
+    <a key={key} href={href} target={api || /^https?:/i.test(href) ? "_blank" : undefined} rel="noopener noreferrer" className={className}>
       {children}
     </a>
   );

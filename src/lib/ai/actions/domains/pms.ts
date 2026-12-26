@@ -25,9 +25,9 @@ const STATUSES = pms.TASK_STATUSES;
 const PRIORITIES = pms.PRIORITIES;
 const PROJECT_STATUSES = ["PLANNING", "ACTIVE", "ON_HOLD", "COMPLETED", "CANCELLED"] as const;
 
-const canView = (ctx: ActionContext) => allowed(ctx, "pms:view", "pms");
-const need = (ctx: ActionContext) => requireAccess(ctx, "pms:view", "pms", "项目管理");
-const projectLabel = (p: { code: string; name: string; ownerId: string } | null | undefined) =>
+export const canView = (ctx: ActionContext) => allowed(ctx, "pms:view", "pms");
+export const need = (ctx: ActionContext) => requireAccess(ctx, "pms:view", "pms", "项目管理");
+export const projectLabel = (p: { code: string; name: string; ownerId: string } | null | undefined) =>
   p ? (isPersonalTodoProject(p) ? PERSONAL_TODO_PROJECT_NAME : p.name) : STANDALONE_TASK_LABEL;
 
 async function findProject(ctx: ActionContext, q: string) {
@@ -46,7 +46,7 @@ async function findProject(ctx: ActionContext, q: string) {
 }
 
 /** 任务引用：任务 id、「项目编号-序号」（如 P-A-12）或独立任务的「TSK-序号」 */
-async function findTask(ctx: ActionContext, ref: string) {
+export async function findTask(ctx: ActionContext, ref: string) {
   const q = ref.trim();
   const include = { project: { select: { id: true, code: true, name: true, ownerId: true } }, assignee: { select: { id: true, name: true } }, milestone: { select: { id: true, name: true } } } as const;
   let task = q ? await ctx.client.task.findUnique({ where: { id: q }, include }) : null;
@@ -71,7 +71,7 @@ async function findTask(ctx: ActionContext, ref: string) {
   return task;
 }
 
-async function requireEdit(ctx: ActionContext, t: { id: string; projectId: string | null; reporterId: string; assigneeId: string | null; parentId: string | null; project?: { name: string } | null }) {
+export async function requireEdit(ctx: ActionContext, t: { id: string; projectId: string | null; reporterId: string; assigneeId: string | null; parentId: string | null; project?: { name: string } | null }) {
   if (await canEditTask(ctx.client, ctx.user, t)) return;
   if (t.projectId) throw new ToolDenied(`只有项目「${t.project?.name ?? ""}」的成员可以编辑任务`);
   throw new ToolDenied("只有任务的创建人、负责人或协作人可以编辑该任务");

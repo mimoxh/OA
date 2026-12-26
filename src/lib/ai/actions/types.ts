@@ -3,6 +3,7 @@
  * 动作始终以「当前提问的真人用户」身份执行（见 ../tools/context），不依赖 next/*。
  */
 import type { z } from "zod";
+import type { CardField } from "@/lib/im/types";
 import type { AiToolContext } from "../tools/context";
 import type { AiActionName, AiRiskLevel } from "./catalog";
 
@@ -21,7 +22,7 @@ export type DiffRow = { label: string; before: string | null; after: string | nu
 export type ActionPreview = {
   title: string;
   summary?: string | null;
-  fields?: { label: string; value: string }[];
+  fields?: CardField[];
   /** 字段级对比：字段：旧值 → 新值 */
   diff?: DiffRow[];
   /** 文档修订片段对比 */
@@ -53,6 +54,8 @@ export type ActionResult = {
   title: string;
   href: string | null;
   summary?: string | null;
+  /** 执行后的明细（如挂上的附件与链接）：返回给模型，并在卡片上取代预览里的 fields；撤销后恢复为预览 */
+  fields?: CardField[];
   /** 新建 / 修改对象的标识（见 catalog 的 AI_ACTION_OUTPUTS）：复合计划的后续步骤以 {{$step.N.字段}} 引用 */
   data?: Record<string, string | null>;
 };
@@ -77,6 +80,7 @@ export type UndoSpec =
   | { type: "event_rsvp"; eventId: string; before: string; after: string }
   | { type: "notification_read"; ids: string[] }
   | { type: "comment_delete"; commentId: string }
+  | { type: "task_attachments_remove"; taskId: string; attachmentIds: string[] }
   /** 文档移入回收站的撤销：仍是同一批删除时从回收站恢复 */
   | { type: "doc_untrash"; documentId: string; deletedAt: string }
   /** 移动文档的撤销：仍在移动后的位置时放回原父页面（原来紧随其后的同级页面之前） */
@@ -131,6 +135,8 @@ export type WriteActionDef<S extends z.ZodType = z.ZodType, P = unknown> = {
   mode?: "tx" | "external";
   /** 内置助手等特殊路径完全接管（返回非 null 时直接作为工具结果），例如 im_send_message 沿用白名单直发 */
   override?: (ctx: ActionContext, input: z.output<S>) => Promise<unknown | null>;
+  /** 复合计划先把参数存库，用户批准后才执行：在存库前把不该进数据库的内容（如文件）换成引用，返回要保存的参数 */
+  stash?: (ctx: ActionContext, input: z.output<S>) => Promise<Record<string, unknown>>;
   /** 以提问人身份校验实时权限 / 数据范围 / 模块启用、解析参数并动态判级；不落库 */
   prepare: (ctx: ActionContext, input: z.output<S>) => Promise<ActionPlan<P> | ActionReadShortcut>;
   /** 确认（或 L1 直接执行）时再次实时校验权限与数据范围后执行；mode = tx 时 ctx.client 是事务 */

@@ -30,12 +30,13 @@ import {
   writeTaskUploadFile,
   type TaskAttachmentActor,
 } from "./task-attachments";
-import { isImageAttachmentMime, isInlineDisplayImageMime, taskAttachmentFileUrl, type TaskAttachmentScope } from "./task-attachment-types";
+import { isImageAttachmentMime, isInlineDisplayImageMime, taskAttachmentFileUrl } from "./task-attachment-types";
 import {
   STAGED_INLINE_PLACEHOLDER_RE,
   STAGED_TASK_UPLOAD_TOKEN_RE,
   stagedTaskMediaSchema,
   type StagedTaskUploadDTO,
+  type StagedTaskUploadScope,
 } from "./task-staged-media-shared";
 
 /** 暂存令牌自上传起的可消费时长（前端在提交时才上传，紧接着就调用 createTask） */
@@ -54,7 +55,7 @@ const STAGED_EXPIRED = "暂存附件已过期，请重新上传";
 type StagedMeta = {
   v: 1;
   uploaderId: string;
-  scope: TaskAttachmentScope;
+  scope: StagedTaskUploadScope;
   fileName: string;
   mimeType: string;
   size: number;
@@ -130,9 +131,9 @@ export async function stageTaskUpload(
   client: DbClient,
   actor: { id: string },
   file: { name: string; bytes: Uint8Array; width?: number | null; height?: number | null },
-  opts: { scope?: TaskAttachmentScope; now?: Date } = {},
+  opts: { scope?: StagedTaskUploadScope; now?: Date } = {},
 ): Promise<StagedTaskUploadDTO> {
-  const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
+  const scope: StagedTaskUploadScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
   const check = await vetTaskUpload(actor.id, file, scope);
   const now = opts.now ?? new Date();
   await sweepStagedTaskUploads(client, now).catch(() => 0);
@@ -161,7 +162,7 @@ export async function stageTaskUpload(
     await removeTaskUploadFile(storagePath);
     throw e;
   }
-  return { token: `${TOKEN_PREFIX}${id}`, scope, fileName: meta.fileName, mimeType: meta.mimeType, size: meta.size, isImage: isInlineDisplayImageMime(meta.mimeType) };
+  return toStagedDTO(`${TOKEN_PREFIX}${id}`, meta);
 }
 
 type StagedTokenVerdict =
@@ -205,7 +206,7 @@ async function stagedFileIntact(id: string, meta: StagedMeta): Promise<boolean> 
  * 任一不满足一律同形 404（他人令牌、已消费令牌无论元数据是否残留、是否已过期都绝不落到 410；文件缺失 / 被替换 / 被改写的令牌即便已过期也是 404）；
  * 只有本人、未被消费、文件完好但已过可消费时长的令牌是 410；用途不符只可能出现在本人有效令牌上（400）。
  */
-async function judgeStagedToken(client: DbClient, actorId: string, token: unknown, scope: TaskAttachmentScope, now: number): Promise<StagedTokenVerdict> {
+async function judgeStagedToken(client: DbClient, actorId: string, token: unknown, scope: StagedTaskUploadScope, now: number): Promise<StagedTokenVerdict> {
   if (typeof token !== "string" || !STAGED_TASK_UPLOAD_TOKEN_RE.test(token)) return { kind: "gone" };
   const id = token.slice(TOKEN_PREFIX.length);
   const meta = await readStagedMeta(id);
@@ -218,6 +219,41 @@ async function judgeStagedToken(client: DbClient, actorId: string, token: unknow
   return { kind: "ok", id, meta };
 }
 
+type StagedRef = { token: unknown; scope: StagedTaskUploadScope };
+
+/**
+ * 逐个完整判定全部令牌，有一个不能用就整批拒绝。404 优先于 410：同一次提交里只要有一个无效 / 他人 / 已消费 / 文件不完好的令牌，
+ * 就与单独提交它时的回应完全同形（结论已定，其余文件不必再读盘算摘要）
+ */
+async function judgeStagedTokens(client: DbClient, actorId: string, submitted: readonly StagedRef[], now: number): Promise<{ id: string; meta: StagedMeta }[]> {
+  const verdicts: StagedTokenVerdict[] = [];
+  for (const s of submitted) {
+    const verdict = await judgeStagedToken(client, actorId, s.token, s.scope, now);
+    if (verdict.kind === "gone") throw new TaskAttachmentError(404, STAGED_GONE);
+    verdicts.push(verdict);
+  }
+  if (verdicts.some((v) => v.kind === "expired")) throw new TaskAttachmentError(410, STAGED_EXPIRED);
+  const files = verdicts.flatMap((v) => (v.kind === "ok" ? [v] : []));
+  if (files.length < submitted.length) throw new TaskAttachmentError(400, "暂存附件用途不匹配，请重新上传");
+  if (new Set(submitted.map((s) => s.token)).size < submitted.length) throw new TaskAttachmentError(400, "同一暂存附件不能重复使用");
+  return files;
+}
+
+const toStagedDTO = (token: string, meta: StagedMeta): StagedTaskUploadDTO => ({
+  token,
+  scope: meta.scope,
+  fileName: meta.fileName,
+  mimeType: meta.mimeType,
+  size: meta.size,
+  isImage: isInlineDisplayImageMime(meta.mimeType),
+});
+
+/** 核对附件令牌属于本人、没用过、没过期，返回文件信息，不消费。真正挂接时会在写事务里再判定一次 */
+export async function checkStagedTaskUploads(client: DbClient, actorId: string, tokens: readonly string[], now = new Date()): Promise<StagedTaskUploadDTO[]> {
+  const files = await judgeStagedTokens(client, actorId, tokens.map((token) => ({ token, scope: "ATTACHMENT" })), now.getTime());
+  return files.map((f, i) => toStagedDTO(tokens[i], f.meta));
+}
+
 function structureError(issues: readonly { message?: string }[]): TaskAttachmentError {
   const message = issues[0]?.message;
   return new TaskAttachmentError(400, message && !/^Invalid|^Expected|^Too/.test(message) ? message : "暂存附件参数不正确");
@@ -228,7 +264,8 @@ function structureError(issues: readonly { message?: string }[]): TaskAttachment
  * 调用方提交的全部令牌（全部附件令牌与全部内联图片令牌，不论其 blob: 占位是否还在描述里）先逐个完整判定，绝不在判定前丢弃任何一个——
  * 任一令牌格式不合法 / 伪造 / 不存在 / 属于他人 / 已被消费 / 文件不完好即同形 404，否则任一为本人未消费的过期令牌即 410，整体回滚（0 任务、0 挂接、0 派单）。
  * 全部有效后逐个落 TaskAttachment（附件在前、内联图片在后；描述里已删掉的内联图片只校验不落库），一并挂接云文档 / 聊天文件，
- * 并把描述里的 blob: 占位改写为正式附件地址。返回已消费的暂存 id，事务提交后交给 finalizeStagedTaskMedia。
+ * 并把描述里的 blob: 占位改写为正式附件地址。返回已消费的暂存 id（事务提交后交给 finalizeStagedTaskMedia）与本次新增的附件 id。
+ * AI 往已有任务上挂附件（pms_add_task_attachments）也走这里。
  */
 export async function attachStagedTaskMedia(
   client: DbClient,
@@ -236,8 +273,8 @@ export async function attachStagedTaskMedia(
   taskId: string,
   raw: unknown,
   opts: { now?: Date } = {},
-): Promise<{ consumed: string[] }> {
-  if (raw === null || raw === undefined) return { consumed: [] };
+): Promise<{ consumed: string[]; attachmentIds: string[] }> {
+  if (raw === null || raw === undefined) return { consumed: [], attachmentIds: [] };
   const parsed = stagedTaskMediaSchema.safeParse(raw);
   if (!parsed.success) throw structureError(parsed.error.issues);
   const media = parsed.data;
@@ -245,25 +282,14 @@ export async function attachStagedTaskMedia(
     ...(media.attachmentTokens ?? []).map((token) => ({ token, scope: "ATTACHMENT" as const, placeholder: null as unknown })),
     ...(media.inlineImages ?? []).map((it) => ({ token: it.token, scope: "INLINE" as const, placeholder: it.placeholder })),
   ];
-  if (!submitted.length && !media.docIds?.length && !media.imItems?.length) return { consumed: [] };
+  if (!submitted.length && !media.docIds?.length && !media.imItems?.length) return { consumed: [], attachmentIds: [] };
 
   await requireEditableTask(client, actor, taskId);
   const now = (opts.now ?? new Date()).getTime();
   // 写锁先占：「判定未被引用 → 落附件行」对并发消费同一令牌的事务原子（同进程由适配器串行，跨进程由 SQLite 写锁串行）
   if (submitted.length) await acquireOrcaWriteLock(client);
-  const verdicts: StagedTokenVerdict[] = [];
+  const files = await judgeStagedTokens(client, actor.id, submitted, now);
   for (const s of submitted) {
-    const verdict = await judgeStagedToken(client, actor.id, s.token, s.scope, now);
-    // 404 优先于 410：同一次提交里只要有一个无效 / 他人 / 已消费 / 文件不完好的令牌，就与单独提交它时的回应完全同形（结论已定，其余文件不必再读盘算摘要）
-    if (verdict.kind === "gone") throw new TaskAttachmentError(404, STAGED_GONE);
-    verdicts.push(verdict);
-  }
-  if (verdicts.some((v) => v.kind === "expired")) throw new TaskAttachmentError(410, STAGED_EXPIRED);
-  if (verdicts.some((v) => v.kind === "scope_mismatch")) throw new TaskAttachmentError(400, "暂存附件用途不匹配，请重新上传");
-  const seen = new Set<unknown>();
-  for (const s of submitted) {
-    if (seen.has(s.token)) throw new TaskAttachmentError(400, "同一暂存附件不能重复使用");
-    seen.add(s.token);
     if (s.scope === "INLINE" && !(typeof s.placeholder === "string" && STAGED_INLINE_PLACEHOLDER_RE.test(s.placeholder))) {
       throw new TaskAttachmentError(400, "内联图片占位地址不合法");
     }
@@ -272,12 +298,11 @@ export async function attachStagedTaskMedia(
   const description = (await client.task.findUnique({ where: { id: taskId }, select: { description: true } }))?.description ?? "";
   // 全部令牌已判定有效：只挂接描述里仍引用着的内联图片（编辑中删掉的图片不落库，令牌留待过期清理）
   const staged = submitted.flatMap((s, i) => {
-    const v = verdicts[i];
-    if (v.kind !== "ok") return [];
     const placeholder = s.scope === "INLINE" ? (s.placeholder as string) : null;
-    return placeholder !== null && !description.includes(placeholder) ? [] : [{ id: v.id, scope: s.scope, placeholder, meta: v.meta }];
+    return placeholder !== null && !description.includes(placeholder) ? [] : [{ ...files[i], scope: s.scope, placeholder }];
   });
 
+  const attachmentIds: string[] = [];
   const replacements = new Map<string, string>();
   let order = staged.length ? await nextTaskAttachmentSortOrder(client, taskId) : 0;
   for (const s of staged) {
@@ -294,15 +319,16 @@ export async function attachStagedTaskMedia(
       sha256: s.meta.sha256,
       sortOrder: order++,
     });
+    attachmentIds.push(row.id);
     if (s.placeholder) replacements.set(s.placeholder, taskAttachmentFileUrl(taskId, row.id));
   }
-  if (media.docIds?.length) await attachDocsToTask(client, actor, taskId, media.docIds);
-  if (media.imItems?.length) await attachImFilesToTask(client, actor, taskId, media.imItems);
+  if (media.docIds?.length) attachmentIds.push(...(await attachDocsToTask(client, actor, taskId, media.docIds)).map((a) => a.id));
+  if (media.imItems?.length) attachmentIds.push(...(await attachImFilesToTask(client, actor, taskId, media.imItems)).map((a) => a.id));
   if (replacements.size) {
     const next = replaceInlineBlobUrls(description, replacements);
     if (next !== description) await client.task.update({ where: { id: taskId }, data: { description: next } });
   }
-  return { consumed: staged.map((s) => s.id) };
+  return { consumed: staged.map((s) => s.id), attachmentIds };
 }
 
 /**

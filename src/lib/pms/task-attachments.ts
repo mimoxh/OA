@@ -389,13 +389,8 @@ export async function uploadTaskAttachment(
 
 // ───────────── 关联 OA 云文档（DOC） ─────────────
 
-export async function attachDocsToTask(
-  client: DbClient,
-  actor: TaskAttachmentActor,
-  taskId: string,
-  docIds: readonly string[],
-): Promise<TaskAttachmentDTO[]> {
-  await requireEditableTask(client, actor, taskId);
+/** 校验要关联的云文档，返回还没挂在该任务上的那些。任务的编辑权由调用方校验 */
+export async function checkDocsForTask(client: DbClient, actor: DocUser, taskId: string, docIds: readonly string[]): Promise<{ docId: string; title: string }[]> {
   const uniqueIds = [...new Set(docIds.map((id) => id.trim()).filter(Boolean))].slice(0, MAX_BATCH_DOCS);
   if (!uniqueIds.length) return [];
 
@@ -420,6 +415,17 @@ export async function attachDocsToTask(
       validated.push({ docId, title: access.doc.title || "无标题" });
     }
   }
+  return validated;
+}
+
+export async function attachDocsToTask(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  docIds: readonly string[],
+): Promise<TaskAttachmentDTO[]> {
+  await requireEditableTask(client, actor, taskId);
+  const validated = await checkDocsForTask(client, actor, taskId, docIds);
   if (!validated.length) return [];
 
   const created = await runSqliteImmediateTx(client, async (tx) => {
@@ -444,13 +450,36 @@ function messageAttachmentId(contentJson: string): string | null {
   }
 }
 
-export async function attachImFilesToTask(
-  client: DbClient,
-  actor: TaskAttachmentActor,
-  taskId: string,
-  items: readonly ImFileAttachInput[],
-): Promise<TaskAttachmentDTO[]> {
-  await requireEditableTask(client, actor, taskId);
+/** 图片 / 文件消息的 id → 聊天文件引用。不存在、不在会话里、私密支线的消息回应相同；能否关联到任务由 checkImFilesForTask 判断 */
+export async function imFilesFromMessages(client: DbClient, actorId: string, messageIds: readonly string[]): Promise<ImFileAttachInput[]> {
+  const ids = [...new Set(messageIds)];
+  const rows = await client.message.findMany({
+    where: { id: { in: ids }, orcaBranchBotId: null, conversation: { members: { some: { userId: actorId } } } },
+    select: { id: true, conversationId: true, type: true, content: true },
+  });
+  const byId = new Map(rows.map((m) => [m.id, m]));
+  return ids.map((id) => {
+    const msg = byId.get(id);
+    if (!msg) throw new TaskAttachmentError(404, "消息不存在，或你不在它所在的会话里");
+    const attachmentId = msg.type === "IMAGE" || msg.type === "FILE" ? messageAttachmentId(msg.content) : null;
+    if (!attachmentId) throw new TaskAttachmentError(422, "该消息不是图片或文件消息");
+    return { attachmentId, conversationId: msg.conversationId, messageId: msg.id };
+  });
+}
+
+type CheckedImFile = {
+  attachmentId: string;
+  conversationId: string;
+  messageId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+};
+
+/** 校验要关联的聊天文件，返回还没挂在该任务上的那些。任务的编辑权由调用方校验 */
+export async function checkImFilesForTask(client: DbClient, actorId: string, taskId: string, items: readonly ImFileAttachInput[]): Promise<CheckedImFile[]> {
   const normalized = items
     .map((it) => ({
       attachmentId: (it.attachmentId ?? "").trim(),
@@ -479,16 +508,7 @@ export async function attachImFilesToTask(
 
   // 逐条严格校验：会话为正常单聊/群聊、当前操作者在会话中、Attachment 属于该会话、对应消息未撤回且类型为 IMAGE/FILE
   // （先校验权限再过滤重复，避免非会话成员探测已关联附件）
-  const validated: Array<{
-    attachmentId: string;
-    conversationId: string;
-    messageId: string;
-    filename: string;
-    mimeType: string;
-    size: number;
-    width: number | null;
-    height: number | null;
-  }> = [];
+  const validated: CheckedImFile[] = [];
 
   for (const item of deduped) {
     const conv = await client.conversation.findUnique({
@@ -499,7 +519,7 @@ export async function attachImFilesToTask(
       throw new TaskAttachmentError(403, "该会话不支持关联聊天文件");
     }
     const member = await client.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId: item.conversationId, userId: actor.id } },
+      where: { conversationId_userId: { conversationId: item.conversationId, userId: actorId } },
       select: { userId: true },
     });
     if (!member) {
@@ -565,6 +585,17 @@ export async function attachImFilesToTask(
       });
     }
   }
+  return validated;
+}
+
+export async function attachImFilesToTask(
+  client: DbClient,
+  actor: TaskAttachmentActor,
+  taskId: string,
+  items: readonly ImFileAttachInput[],
+): Promise<TaskAttachmentDTO[]> {
+  await requireEditableTask(client, actor, taskId);
+  const validated = await checkImFilesForTask(client, actor.id, taskId, items);
   if (!validated.length) return [];
 
   const created = await runSqliteImmediateTx(client, async (tx) => {
@@ -608,9 +639,8 @@ export async function deleteTaskAttachment(
     await tx.taskAttachment.delete({ where: { id: row.id } });
     await auditTaskAttachment(tx, "attachment_removed", row, actor.id);
   });
-  if (row.kind === "UPLOAD" && row.storagePath) {
-    await removeTaskUploadFile(row.storagePath);
-  }
+  const { storagePath } = row;
+  if (row.kind === "UPLOAD" && storagePath) await queueAfterCommit(() => removeTaskUploadFile(storagePath));
   return { kind: row.kind as TaskAttachmentKind, scope: row.scope as TaskAttachmentScope };
 }
 

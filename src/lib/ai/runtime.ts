@@ -6,7 +6,7 @@
  * - 「停止生成」通过进程内 AbortController 实现，已生成的内容保留并标记已停止。
  *   多实例部署时停止请求需落在执行生成的实例上（同一会话的请求通常由同一实例处理）。
  */
-import type { AiAgent, AiHermesProfile, AiProvider } from "@/generated/prisma/client";
+import type { AiAgent, AiHermesProfile, AiProvider, Prisma } from "@/generated/prisma/client";
 import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import { db, type DbClient } from "@/lib/db";
 import { publish } from "@/lib/realtime/publish";
@@ -14,6 +14,7 @@ import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { queueMessagePush } from "@/lib/push/dispatch";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import { requireMember, sendBotReplyMessage } from "@/lib/im/service";
+import type { FileContent } from "@/lib/im/types";
 import { streamChatCompletion, AiServiceError, type AiChatMessage, type AiEndpointConfig, type AiToolSpec } from "./client";
 import { hermesProfileBaseUrl, hermesProfileModel, hermesSessionHeaders } from "./hermes";
 import { decryptApiKey } from "./secret";
@@ -43,6 +44,8 @@ import { messagePageContext } from "./studio/sessions";
 import { pageContextPrompt } from "./studio/page-context";
 
 const HISTORY_LIMIT = 20;
+/** 图片和文件单独计数：发得再多也不挤掉文字上下文；与「添加任务附件」一次能挂的聊天文件数一致 */
+const FILE_HISTORY_LIMIT = 10;
 const MAX_REPLY_CHARS = 5000;
 const UPDATE_THROTTLE_MS = 250;
 const PLACEHOLDER = "正在思考…";
@@ -198,6 +201,47 @@ function toolArgPreview(args: string): string | null {
   return null;
 }
 
+/** 本轮消息之前、同一会话（话题）里的消息，新的在前。撤回的与私密支线的（v5 #15）不进 AI 上下文 */
+const earlierMessages = (client: DbClient, msg: BotTriggerMessage, where: Prisma.MessageWhereInput, take: number) =>
+  client.message.findMany({
+    where: {
+      AND: [
+        msg.threadRootId ? { OR: [{ threadRootId: msg.threadRootId }, { id: msg.threadRootId }] } : { threadRootId: null },
+        { conversationId: msg.conversationId, recalledAt: null, orcaBranchBotId: null, seq: { lt: msg.seq } },
+        where,
+      ],
+    },
+    orderBy: { seq: "desc" },
+    take,
+    select: { id: true, seq: true, type: true, senderId: true, text: true, content: true, sender: { select: { name: true } } },
+  });
+
+const FILE_MESSAGES = { type: { in: ["IMAGE", "FILE"] } } satisfies Prisma.MessageWhereInput;
+
+function fileNameOf(content: string): string {
+  try {
+    return (JSON.parse(content) as Partial<FileContent>).filename ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** 成员的一条消息给模型看的样子：群聊带发送人；图片和文件给出文件名与消息 id，挂附件时填这个 id */
+function userLine(m: Awaited<ReturnType<typeof earlierMessages>>[number], convType: string): string {
+  const text = m.type === "IMAGE" || m.type === "FILE" ? `[${m.type === "IMAGE" ? "图片" : "文件"}] ${fileNameOf(m.content)}（消息 id：${m.id}）` : m.text;
+  return convType === "GROUP" ? `${m.sender?.name ?? "成员"}：${text}` : text;
+}
+
+/**
+ * Hermes 自己保存会话记录，每轮只发新消息：上一轮之后收到的图片和文件随这一轮带上。
+ * 助手每轮开始先发一条 TEXT，执行中的回执卡是 CARD，所以上一轮从最近的 TEXT 算起，助手回复期间收到的文件也不会漏。
+ */
+async function filesSinceLastRun(client: DbClient, msg: BotTriggerMessage, botUserId: string, resetAt: Date | null) {
+  const [last] = await earlierMessages(client, msg, { senderId: botUserId, type: "TEXT" }, 1);
+  const since = { seq: { gt: last?.seq ?? 0 }, ...(resetAt ? { createdAt: { gt: resetAt } } : {}) };
+  return (await earlierMessages(client, msg, { ...FILE_MESSAGES, ...since }, FILE_HISTORY_LIMIT)).reverse();
+}
+
 async function buildHistory(
   client: DbClient,
   msg: BotTriggerMessage,
@@ -206,27 +250,11 @@ async function buildHistory(
   resetAt: Date | null,
   excludeIds: string[],
 ): Promise<AiChatMessage[]> {
-  const scope = msg.threadRootId ? { OR: [{ threadRootId: msg.threadRootId }, { id: msg.threadRootId }] } : { threadRootId: null };
-  const rows = await client.message.findMany({
-    where: {
-      AND: [
-        scope,
-        {
-          conversationId: msg.conversationId,
-          recalledAt: null,
-          // v5 #15：私密支线消息不进 AI 上下文
-          orcaBranchBotId: null,
-          type: { in: ["TEXT", "CARD"] },
-          seq: { lt: msg.seq },
-          id: { notIn: excludeIds },
-          ...(resetAt ? { createdAt: { gt: resetAt } } : {}),
-        },
-      ],
-    },
-    orderBy: { seq: "desc" },
-    take: HISTORY_LIMIT,
-    select: { senderId: true, text: true, content: true, sender: { select: { name: true } } },
-  });
+  const since = { id: { notIn: excludeIds }, ...(resetAt ? { createdAt: { gt: resetAt } } : {}) };
+  const rows = [
+    ...(await earlierMessages(client, msg, { type: { in: ["TEXT", "CARD"] }, ...since }, HISTORY_LIMIT)),
+    ...(await earlierMessages(client, msg, { ...FILE_MESSAGES, ...since }, FILE_HISTORY_LIMIT)),
+  ].sort((a, b) => a.seq - b.seq);
   const isNotice = (content: string) => {
     try {
       return !!aiReplyAttrs(JSON.parse(content))?.notice;
@@ -235,7 +263,6 @@ async function buildHistory(
     }
   };
   return rows
-    .reverse()
     .filter((r) => {
       if (!r.text.trim()) return false;
       // 命令与命令回执、失败提示、占位不作为对话上下文
@@ -245,7 +272,7 @@ async function buildHistory(
     .map((r): AiChatMessage =>
       r.senderId === agent.botUserId
         ? { role: "assistant", content: r.text }
-        : { role: "user", content: convType === "GROUP" ? `${r.sender?.name ?? "成员"}：${r.text}` : r.text },
+        : { role: "user", content: userLine(r, convType) },
     );
 }
 
@@ -441,7 +468,8 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Bo
     const tools: AiToolSpec[] = toolCtx && !hermes ? toolSpecsFor(enabledTools, toolCtx) : [];
     const { sender } = msg;
     if (hermes && toolCtx?.chat) grant = await issueMcpGrant(client, { providerId: agent.providerId, profileId: agent.hermesProfileId, userId: sender.id, chat: toolCtx.chat });
-    const current: AiChatMessage = { role: "user", content: convType === "GROUP" ? `${sender.name}：${msg.text}` : msg.text };
+    const newFiles = hermes ? await filesSinceLastRun(client, msg, botUserId, state.contextResetAt) : [];
+    const current: AiChatMessage = { role: "user", content: [...newFiles, msg].map((m) => userLine(m, convType)).join("\n") };
     // Hermes 通过 X-Hermes-Session-Id 在服务端保存会话记录，只需发送本轮消息；OpenAI 兼容接口每次带上最近的历史
     const history = hermes ? [] : await buildHistory(client, msg, agent, convType, state.contextResetAt, [messageId, msg.id]);
     // AI Studio：消息携带的页面情境指针按提问人当前权限重新读取后注入（无权 / 不存在时静默忽略）

@@ -124,7 +124,7 @@ beforeEach(() => {
 });
 
 describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
-  it("动作进了目录：只收任务和四种来源，风险按归属判级，参数有中文名，能当复合计划的步骤", pending("#21 AI 动作"), () => {
+  it("动作进了目录：只收任务和四种来源，风险按归属判级，参数有中文名，能当复合计划的步骤", () => {
     assert.ok((AI_ACTION_NAMES as string[]).includes(ACTION), `动作目录应包含 ${ACTION}`);
     const schema = actionParameters(ACTION as never);
     assert.deepEqual(Object.keys(schema.properties ?? {}).sort(), ["docIds", "files", "messageIds", "taskId", "uploadTokens"]);
@@ -135,7 +135,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     for (const field of ["taskId", "title", "href"]) assert.ok((AI_ACTION_OUTPUTS as Record<string, readonly string[]>)[ACTION].includes(field), field);
   });
 
-  it("把会话里的文件和云文档挂到自己的任务：直接执行，返回附件名和能打开的链接，撤销后只移除任务上的引用", pending("#21 AI 动作"), async () => {
+  it("把会话里的文件和云文档挂到自己的任务：直接执行，返回附件名和能打开的链接，撤销后只移除任务上的引用", async () => {
     const task = await newTask("评审");
     const chat = await sendChatFile(await botChat("alice"), ids.alice, "合同.pdf", PDF);
     const r = await f.call(await f.ctx("alice"), ACTION, { taskId: task, messageIds: [chat.messageId], docIds: [ids.doc] });
@@ -154,7 +154,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     assert.equal(await db.attachment.count({ where: { id: chat.attachmentId } }), 1, "聊天里的原文件还在");
   });
 
-  it("不是自己参与的任务：先出确认卡，本人确认后才挂上，回执里同样有附件名和链接", pending("#21 AI 动作"), async () => {
+  it("不是自己参与的任务：先出确认卡，本人确认后才挂上，回执里同样有附件名和链接", async () => {
     const actor = (await loadCurrentUser(ids.alice))!;
     const task = (await pms.createTask(db, actor, ids.project, { title: "接口联调" })).id;
     const r = await f.call(await f.ctx("mgr"), ACTION, { taskId: task, docIds: [ids.doc] });
@@ -168,7 +168,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     assert.ok(linksOf(receipt).some((l) => l.path === `/docs/${ids.doc}`));
   });
 
-  it("只读成员不能借 AI 挂附件；看不到的任务和不存在的任务回应相同", pending("#21 AI 动作"), async () => {
+  it("只读成员不能借 AI 挂附件；看不到的任务和不存在的任务回应相同", async () => {
     const actor = (await loadCurrentUser(ids.alice))!;
     const inProject = (await pms.createTask(db, actor, ids.project, { title: "只读成员看得到" })).id;
     const own = await newTask("只有参与人看得到");
@@ -178,7 +178,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     assert.equal(errorOf(await f.call(await f.ctx("carol"), ACTION, { taskId: "no_such_task", docIds: [ids.doc] })), hidden);
   });
 
-  it("不能引用 AI Studio 和机器人通知会话的文件，也不能引用自己不在的会话、已撤回或不是文件的消息", pending("#21 AI 动作"), async () => {
+  it("不能引用 AI Studio 和机器人通知会话的文件，也不能引用自己不在的会话、已撤回或不是文件的消息", async () => {
     const task = await newTask("来源限制");
     const ctx = await f.ctx("alice");
     const refuse = async (messageId: string) => errorOf(await f.call(ctx, ACTION, { taskId: task, messageIds: [messageId] }));
@@ -204,7 +204,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     assert.deepEqual(await attached(task), []);
   });
 
-  it("没给来源、内容与扩展名不符时拒绝并说明原因；一批里有一个不合格就整批不挂，不留附件也不留文件", pending("#21 AI 动作"), async () => {
+  it("没给来源、内容与扩展名不符时拒绝并说明原因；一批里有一个不合格就整批不挂，不留附件也不留文件", async () => {
     const task = await newTask("输入校验");
     const ctx = await f.ctx("alice");
     const before = storage.taskFiles();
@@ -214,7 +214,7 @@ describe("#21 AI 动作「添加任务附件」与 IM 对话", () => {
     assert.deepEqual(storage.taskFiles(), before);
   });
 
-  it("IM 里先发文件和图片再说一句话：助手收到文件名和消息指针，挂上任务，工具结果带链接", pending("#21 IM 对话"), async () => {
+  it("IM 里先发文件和图片再说一句话：助手收到文件名和消息指针，挂上任务，工具结果带链接", async () => {
     const task = await newTask("从聊天挂文件");
     const conversationId = await botChat("alice");
     const sent = [await sendChatFile(conversationId, ids.alice, "验收单.pdf", PDF), await sendChatFile(conversationId, ids.alice, "现场照片.png", PNG)];

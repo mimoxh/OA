@@ -76,7 +76,7 @@ export function buildActionCard(d: ActionDraftLike, ownerName: string): Card {
     template: "ai_draft",
     title: preview.title,
     body: preview.summary ?? null,
-    fields: preview.fields ?? [],
+    fields: (status === "CONFIRMED" ? result?.fields : null) ?? preview.fields ?? [],
     link: status === "CONFIRMED" ? (result?.href ?? preview.href ?? null) : (preview.href ?? null),
     status: statusOf(status, mode),
     draft: {
