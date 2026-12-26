@@ -50,7 +50,7 @@
 - `--obsidian-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(15, 23, 42, 0.22)`
 - `--keycap-bg: #FFFFFF`、`--keycap-surface: linear-gradient(180deg, #FFFFFF 0%, #F9FAFB 100%)`
 - `--keycap-rim: inset 0 1px 0 #FFFFFF`、`--keycap-shadow: 0 1px 2px rgba(15, 23, 42, 0.05)`
-- `--dock-bg: #1A1C24`、`--dock-fg: #F8FAFC`（悬浮黑曜石批量舱 & 3D 层叠通知）
+- `--dock-bg: #1A1C24`、`--dock-fg: #F8FAFC`（悬浮黑曜石批量舱 & 3D 层叠通知）；通话浮层、图片与视频预览等深色表面用 `bg-dock` / `bg-dock-raised` / `bg-dock-deep`，其上的半透明按钮与描边用 `dock-fg`（如 `bg-dock-fg/10`）
 - `--glow-1: #6366F1`、`--glow-2: #06B6D4`、`--glow-3: #A855F7`（追光边框 & 锥形流光环）
 
 ### 5. 单圆点语义色（7px Dot Only · 拒绝高饱和糖果胶囊）
@@ -62,6 +62,7 @@
 | `--dot-violet` | `#7C6CE0` | 待验收 / AI 协作 / 方案阶段 |
 | `--dot-red` | `#DC5A5A` | 紧急 / 逾期 / 驳回 / 危险 / L3 强确认 |
 | `--dot-gray` | `#94A3B8` | 待办 / 草稿 / 已取消 / 低优先级 |
+| `--dot-brown` / `--dot-pink` | `#8C7361` / `#C0608A` | 仅供用户自选的选项色与文件类型图标 |
 
 ---
 
@@ -91,6 +92,8 @@
 
 ## 五、Astryx × Lucian 物理动效分层与无障碍降级
 
+时长与曲线都有对应的工具类：`duration-instant` … `duration-exit`、`ease-standard` … `ease-exit`。
+
 | 档位 / 曲线 | 变量 | 值 | 适用场景 |
 |---|---|---|---|
 | Instant | `--duration-instant` | `70ms` | 表格行 / 列表项 / 菜单项 Hover（零粘滞铁律） |
@@ -103,7 +106,7 @@
 | Move | `--ease-move` | `cubic-bezier(0.22, 1, 0.36, 1)` | 面板位移动画 |
 | Exit | `--ease-exit` | `cubic-bezier(0.3, 0, 0.6, 0.6)` | 浮层关闭加速离场（绝不回弹挡手） |
 
-- 全局包含 `@media (prefers-reduced-motion: reduce)` 降级规则，关闭循环流光与位移动画，保留瞬时清晰状态反馈。
+- `globals.css` 的 `prefers-reduced-motion: reduce` 块关闭全部过渡与登记过的动画，只保留加载转圈一类的状态反馈。
 
 ---
 
@@ -122,27 +125,14 @@
 
 ---
 
-## 七、九条禁止反模式红线
+## 七、检查不了的红线
 
-1. **严禁**运行 `astryx init` 或安装/引入 `@astryxdesign/*` 外部 UI 包。
+能从代码里判断的红线由 `pnpm lint` 和测试检查（规则在 `eslint-rules/design.mjs`，样式表在 `tests/ui/obsidian-design-system.test.ts`），报错信息写明该用什么。下面这些要靠人判断：
+
+1. **严禁**运行 `astryx init`。
 2. **严禁**实装任何「长按充能按钮（Hold-to-Confirm）」——包括 L3 高风险操作在内的所有执行按钮均为勾选核验后**单击触发**。
-3. **严禁**在全站任何页面（含云文档正文、标题、引用块）使用衬线字体（`serif` / `Georgia` / `Songti` / `SimSun`）。
-4. **严禁**使用 `backdrop-filter` / `backdrop-blur*` 毛玻璃堆砌；顶栏与浮层一律采用纯净实底 + 物理 `1px` 细边。
-5. **严禁**在主画布内堆砌「白卡片套灰线框再套灰底行」的多层嵌套盒子或硬编码散装 `#FFFFFF` 背景。
-6. **严禁**使用高饱和糖果色状态胶囊底块或刺眼彩色渐变顶条装饰卡片。
-7. **严禁**使用大号系统原生 Emoji（如 `44px` 太阳/机器人/派对图标）充当页面级 UI 图标；系统 UI 图标统一使用 `lucide-react` 精细线性图标（用户自选的文档/空间/项目个性化图标除外）。
-8. **严禁**给高频表格行/列表项 Hover 设置超过 `70ms` 的粘滞过渡，或给弹窗/抽屉关闭退场使用回弹曲线（退场必须 `155ms --ease-exit`）。
-9. **严禁**引入强依赖外网下载的 `next/font/google`（保证内网/离线 Docker `next build` 100% 成功）。
+3. **严禁**跨组件堆砌「白卡片套灰线框再套灰底行」的多层盒子；lint 只看得到同一段 JSX 里的嵌套。
+4. **严禁**用 `tag-*` 底色给状态做胶囊；`tag-*` 只用于提示条、文件格式角标与用户自选的标签。
+5. 版本号、日期与计数角标使用 `font-mono`；lint 只认编号、单号、SKU 与快捷键。
 
----
-
-## 八、交付前自检清单
-
-- [ ] 全站 `0` 衬线字体（桌面 + 云文档正文计算样式核验）
-- [ ] 全站 `0` `backdrop-filter` 毛玻璃残留
-- [ ] 全站 `0` 长按充能按钮（L3 强确认保持复选框勾选 + 单击执行）
-- [ ] 全站 `0` `@astryxdesign/*` 依赖
-- [ ] 编号/版本号/日期/角标均使用 `font-mono tabular-nums`
-- [ ] 高频行 Hover `70ms`，浮层关闭退场 `155ms --ease-exit`
-- [ ] 桌面 `1440×900`、`1920×1080` 与移动端 `390×844` 均 `0` 横向溢出、`0` console/page error
-- [ ] `pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build` 100% 全绿
+交付前在桌面 `1440×900`、`1920×1080` 与移动端 `390×844` 目视核对：`0` 横向溢出、`0` console/page error。
