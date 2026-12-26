@@ -6,7 +6,7 @@ import { publish, type PublishItem } from "./publish";
 
 export type { PublishItem };
 
-type BufferStore = { items: PublishItem[]; push: PushItem[] };
+type BufferStore = { items: PublishItem[]; push: PushItem[]; afterCommit: (() => Promise<unknown>)[] };
 
 const storage = new AsyncLocalStorage<BufferStore>();
 
@@ -28,18 +28,29 @@ export function queuePush(item: PushItem) {
   storage.getStore()?.push.push(item);
 }
 
+/**
+ * 提交之后才能做的收尾，如删磁盘文件（事务回滚时文件必须还在）。与事件同一时机执行：事务失败就不会执行；
+ * 不在缓冲区上下文中时立即执行，调用方须已在自己的事务之外。
+ */
+export async function queueAfterCommit(task: () => Promise<unknown>): Promise<void> {
+  const store = storage.getStore();
+  if (store) store.afterCommit.push(task);
+  else await task();
+}
+
 export function hasRealtimeBuffer(): boolean {
   return !!storage.getStore();
 }
 
 /** 在独立的实时事件缓冲区中运行 fn；返回结果与 flush（提交后才可调用） */
 export async function withRealtimeBuffer<T>(fn: () => Promise<T>): Promise<{ result: T; flush: () => Promise<void> }> {
-  const store: BufferStore = { items: [], push: [] };
+  const store: BufferStore = { items: [], push: [], afterCommit: [] };
   const result = await storage.run(store, fn);
-  const { items, push } = store;
+  const { items, push, afterCommit } = store;
   return {
     result,
     flush: async () => {
+      for (const task of afterCommit) await task().catch((e) => console.error("[realtime] 提交后的收尾失败", e));
       const { events, others } = planPush(push);
       await Promise.all([publish(events.length ? [...items, ...events] : items), deliverPush(push, others)]);
     },

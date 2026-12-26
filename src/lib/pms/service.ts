@@ -8,7 +8,7 @@ import { parseInput, pickProvided } from "@/lib/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
-import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
+import { collectTaskUploadPaths, deleteCommentWithFiles, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { assertEditTasks, assertManageProject, canAssignTaskAssignee, canEditProjectTasks, PmsForbiddenError } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import { createProjectSpace } from "@/lib/pms/space";
@@ -565,7 +565,7 @@ export async function deleteTaskComment(client: DbClient, user: ServiceActor, co
     if (t.projectId) await assertManageProject(user, t.projectId, client);
     else if (t.reporterId !== user.id) throw new Error("只有评论作者或任务创建人可以删除评论");
   }
-  await client.comment.delete({ where: { id: commentId } });
+  await deleteCommentWithFiles(client, user.id, c);
 }
 
 // ── 项目（新建）：项目页与 AI 动作共用 ──

@@ -161,23 +161,25 @@ export function applyToolbarCommand(
   }
 }
 
-/** 在指定位置插入 Markdown 内联图片语法，并清理 alt 中的方括号与换行 */
-export function insertMarkdownImage(
-  text: string,
-  pos: number,
-  alt: string,
-  url: string,
-): { value: string; cursor: number } {
+type InsertResult = { value: string; cursor: number };
+
+function insertOnOwnLine(text: string, pos: number, md: string): InsertResult {
   const safePos = Math.max(0, Math.min(pos, text.length));
-  const cleanAlt = alt.replace(/[\[\]\r\n]/g, "").trim() || "图片";
   const before = text.slice(0, safePos);
   const after = text.slice(safePos);
   const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
   const tail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
-  const md = `![${cleanAlt}](${url})`;
-  const value = `${before}${lead}${md}${tail}${after}`;
-  return { value, cursor: safePos + lead.length + md.length };
+  return { value: `${before}${lead}${md}${tail}${after}`, cursor: safePos + lead.length + md.length };
 }
+
+/** 方括号与换行会破坏图片 / 链接语法，去掉 */
+const cleanLabel = (label: string, fallback: string) => label.replace(/[\[\]\r\n]/g, "").trim() || fallback;
+
+/** 在指定位置插入 Markdown 内联图片，另起一行 */
+export const insertMarkdownImage = (text: string, pos: number, alt: string, url: string): InsertResult => insertOnOwnLine(text, pos, `![${cleanLabel(alt, "图片")}](${url})`);
+
+/** 在指定位置插入文件链接，另起一行 */
+export const insertMarkdownFile = (text: string, pos: number, fileName: string, url: string): InsertResult => insertOnOwnLine(text, pos, `[${cleanLabel(fileName, "文件")}](${url})`);
 
 /** 批量把草稿描述中的临时 blob: URL 替换为服务端正式附件 URL */
 export function replaceInlineBlobUrls(markdown: string, replacements: ReadonlyMap<string, string>): string {

@@ -20,7 +20,7 @@ import { createGroup } from "@/lib/im/service";
 import * as pms from "@/lib/pms/service";
 import type { TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import { MD, PDF, PNG, sendChatFile, startRealtimeSink, tempStorage } from "./files";
-import { all, byAttr, loadModule, pending } from "./support";
+import { all, byAttr, loadModule } from "./support";
 
 type AttachmentScanner = (file: { fileName: string; mimeType: string; bytes: Uint8Array; actorId: string }) => Promise<{ ok: true } | { ok: false; reason: string }>;
 type ScanModule = { registerAttachmentScanner: (scanner: AttachmentScanner) => () => void };
@@ -219,7 +219,7 @@ describe("#19 聊天消息撤回后，任务里引用它的附件不可再读", 
 });
 
 describe("#20 评论可以带文档；删评论时清理不再被引用的文件", () => {
-  it("评论里上传的文档只跟着评论：不进任务的附件列表，能看任务的人可以打开，其他人 404", pending("#20 评论附件"), async () => {
+  it("评论里上传的文档只跟着评论：不进任务的附件列表，能看任务的人可以打开，其他人 404", async () => {
     const task = await newTask("评论附件");
     const doc = await upload("alice", task, "评审意见.pdf", PDF, "COMMENT");
     assert.equal(doc.scope, "COMMENT");
@@ -234,7 +234,7 @@ describe("#20 评论可以带文档；删评论时清理不再被引用的文件
     assert.equal((await post("alice", task, filesForm("假图.png", MD, "COMMENT"))).status, 415);
   });
 
-  it("任务页的评论框能选择文档上传（不只是图片）", pending("#20 评论附件"), async () => {
+  it("任务页的评论框能选择文档上传（不只是图片）", async () => {
     const task = await newTask("评论框入口");
     const page = await renderPage(ids.alice, TaskPage, { pathname: `/pms/tasks/${task}`, params: { id: task } });
     const [box] = byAttr(page, "data-task-comment-box");
@@ -243,7 +243,7 @@ describe("#20 评论可以带文档；删评论时清理不再被引用的文件
     assert.ok(accepts.some((a) => a.includes(".pdf")), `评论框里的文件选择：${JSON.stringify(accepts)}`);
   });
 
-  it("删评论后，只被它引用的内联图片和文档连同磁盘文件一起清掉", pending("#20 删评论清理"), async () => {
+  it("删评论后，只被它引用的内联图片和文档连同磁盘文件一起清掉", async () => {
     const task = await newTask("清理");
     const before = storage.taskFiles();
     const image = await upload("alice", task, "截图.png", PNG, "INLINE");
@@ -255,7 +255,7 @@ describe("#20 评论可以带文档；删评论时清理不再被引用的文件
     assert.deepEqual(storage.taskFiles(), before);
   });
 
-  it("同一张图还被另一条评论引用时先留着，最后一条引用删掉才清", pending("#20 删评论清理"), async () => {
+  it("同一张图还被另一条评论引用时先留着，最后一条引用删掉才清", async () => {
     const task = await newTask("共用图片");
     const image = await upload("alice", task, "截图.png", PNG, "INLINE");
     const first = await comment(task, `![截图](${image.url})`);

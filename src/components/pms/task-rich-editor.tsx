@@ -5,9 +5,10 @@
  * - 存储格式为标准 GFM Markdown，100% 向下兼容历史纯文本与带 @成员 的评论；
  * - 工具栏支持粗体、斜体、无序列表、有序列表、待办勾选框、引用、代码块、链接、插入图片，以及「编辑 / 预览」切换；
  * - 支持剪贴板 Ctrl/Cmd+V 粘贴截图与拖拽图片：已有 taskId 直接上传 scope="INLINE"，新建任务弹窗内先用 blob: 预览并在创建后自动上传替换；
+ * - 评论框（allowFiles）还能带文档：上传 scope="COMMENT"，正文里插成链接，渲染成文件胶囊，点开页内预览；
  * - 评论模式完整保留输入 @ 弹出候选成员列表；渲染态自动把 /docs/<id> 转为 DocLinkChip（点击滑出 DocPeekPanel），点击内联图片打开灯箱放大预览。
  */
-import { Fragment, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Fragment, isValidElement, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import {
   Bold,
   CheckSquare,
@@ -19,19 +20,24 @@ import {
   List,
   ListOrdered,
   Loader2,
+  Paperclip,
   Pencil,
   Quote,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar } from "@/components/ui/avatar";
 import { SimpleMarkdown } from "@/components/oa/markdown";
-import { DocLinkChip } from "@/components/base/cells/doc-link-cell";
+import { DocLinkChip, LINK_CHIP } from "@/components/base/cells/doc-link-cell";
+import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
+import { FilePreviewDialog, filePreviewMode } from "@/components/file-preview/file-preview-dialog";
 import { parseDocLinkId } from "@/lib/base/core/doc-link";
+import { UPLOAD_ACCEPT, UPLOAD_MAX_BYTES } from "@/lib/docs/upload-formats";
 import type { UserOption } from "@/lib/members";
-import { isInlineDisplayImageMime, type TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
+import { isInlineDisplayImageMime, isTaskAttachmentFileUrl, type TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 import {
   applyToolbarCommand,
   extractMarkdownImages,
+  insertMarkdownFile,
   insertMarkdownImage,
   splitMentionSegments,
   type ToolbarAction,
@@ -40,6 +46,8 @@ import { cn } from "@/lib/utils";
 import { TaskImageLightbox, type LightboxImage } from "./task-image-lightbox";
 
 const INLINE_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp";
+
+const isInlineImageFile = (f: File) => isInlineDisplayImageMime(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
 
 function fallbackInlineFileName(): string {
   return `screenshot-${Date.now()}.png`;
@@ -63,6 +71,38 @@ function readImageDimensions(file: File): Promise<{ width: number; height: numbe
 }
 
 // ───────────── 富文本渲染器（描述 / 评论 / 编辑器预览共用） ─────────────
+
+/** 链接文字的纯文本：解析时可能被拆成几段，或因为文件名里的星号带上强调 */
+const plainText = (node: ReactNode): string =>
+  typeof node === "string" ? node : Array.isArray(node) ? node.map(plainText).join("") : isValidElement<{ children?: ReactNode }>(node) ? plainText(node.props.children) : "";
+
+/** 正文里的任务附件：左键在页内预览，不能预览的格式直接下载；Ctrl / ⌘ / Shift 点击仍按普通链接在新标签页打开 */
+function TaskFileLink({ href, fileName }: { href: string; fileName: string }) {
+  const [open, setOpen] = useState(false);
+  const downloadHref = `${href}?download=1`;
+  const downloadOnly = filePreviewMode({ fileName }) === "download";
+  return (
+    <>
+      <a
+        href={downloadOnly ? downloadHref : href}
+        download={downloadOnly ? fileName : undefined}
+        title={fileName}
+        data-task-file-link={fileName}
+        className={cn(LINK_CHIP, "mx-0.5 border-line bg-canvas text-ink hover:border-accent/40 hover:bg-accent/5")}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (downloadOnly || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          setOpen(true);
+        }}
+      >
+        <FileKindIcon fileName={fileName} className="size-3.5 shrink-0 text-ink-3" />
+        <span className="truncate">{fileName}</span>
+      </a>
+      {open && <FilePreviewDialog open onOpenChange={setOpen} file={{ url: href, downloadHref, fileName }} />}
+    </>
+  );
+}
 
 export function TaskRichContent({
   content,
@@ -98,6 +138,7 @@ export function TaskRichContent({
     if (docId) {
       return <DocLinkChip key={key} docId={docId} onPeekDoc={onPeekDoc} className="mx-0.5" />;
     }
+    if (isTaskAttachmentFileUrl(href)) return <TaskFileLink key={key} href={href} fileName={plainText(children) || "文件"} />;
     const external = /^https?:/i.test(href);
     return (
       <a
@@ -197,6 +238,8 @@ export function TaskRichEditor({
   onChange,
   taskId,
   onStageInlineImage,
+  allowFiles = false,
+  onUploadingChange,
   members = [],
   placeholder = "支持 Markdown 排版，可直接粘贴截图或拖入图片…",
   rows = 4,
@@ -214,6 +257,9 @@ export function TaskRichEditor({
   /** 已有任务 ID 时粘贴/插入图片直接上传 scope="INLINE"；新建任务弹窗内传 null/undefined 并提供 onStageInlineImage */
   taskId?: string | null;
   onStageInlineImage?: (file: File) => string;
+  /** 允许带文档（任务评论，须有 taskId）：图片以外的文件上传为评论附件，插成链接 */
+  allowFiles?: boolean;
+  onUploadingChange?: (uploading: boolean) => void;
   /** 传入后支持输入 @ 弹出候选成员列表（任务评论） */
   members?: UserOption[];
   placeholder?: string;
@@ -228,7 +274,12 @@ export function TaskRichEditor({
   className?: string;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const latestValue = useRef(value);
+  useEffect(() => {
+    latestValue.current = value;
+  }, [value]);
   const [mode, setMode] = useState<"edit" | "preview">("edit");
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -280,97 +331,98 @@ export function TaskRichEditor({
     });
   };
 
-  const handleImageFiles = async (files: File[]) => {
+  /** 上传一个文件到任务；失败时提示原因并返回 null */
+  const uploadFile = async (file: File, id: string) => {
+    if (file.size > UPLOAD_MAX_BYTES) {
+      toast.error(`「${file.name}」超过 50MB 大小限制`);
+      return null;
+    }
+    const image = isInlineImageFile(file);
+    const dims = image ? await readImageDimensions(file) : null;
+    const fd = new FormData();
+    fd.set("scope", image ? "INLINE" : "COMMENT");
+    fd.append("files", file, file.name || fallbackInlineFileName());
+    if (dims) {
+      fd.set("width", String(dims.width));
+      fd.set("height", String(dims.height));
+    }
+    const res = await fetch(`/api/pms/tasks/${encodeURIComponent(id)}/attachments`, { method: "POST", body: fd });
+    const body = (await res.json().catch(() => null)) as { attachment?: TaskAttachmentDTO; error?: string } | null;
+    if (!res.ok || !body?.attachment?.url) {
+      toast.error(body?.error ?? `上传失败（${res.status}）`);
+      return null;
+    }
+    return { name: body.attachment.fileName, url: body.attachment.url, image };
+  };
+
+  const setBusy = (busy: boolean) => {
+    setUploading(busy);
+    onUploadingChange?.(busy);
+  };
+
+  const insertFiles = async (files: File[]) => {
     if (disabled || uploading) return;
-    const valid = files.filter((f) => f.size > 0 && (isInlineDisplayImageMime(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)));
-    if (!valid.length) {
+    const picked = files.filter((f) => allowFiles || isInlineImageFile(f));
+    if (!picked.length) {
       toast.error("内联插图仅支持 PNG / JPG / WebP / GIF / BMP 格式图片");
       return;
     }
-
-    let currentText = value;
-    let cursor = textareaRef.current?.selectionStart ?? currentText.length;
-
-    if (!taskId) {
-      if (!onStageInlineImage) {
-        toast.error("暂不支持在此处插入图片");
-        return;
-      }
-      for (const file of valid) {
-        const blobUrl = onStageInlineImage(file);
-        const inserted = insertMarkdownImage(currentText, cursor, file.name || "截图.png", blobUrl);
-        currentText = inserted.value.slice(0, maxLength);
-        cursor = Math.min(inserted.cursor, currentText.length);
-      }
-      onChange(currentText);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(cursor, cursor);
-      });
-      return;
-    }
-
-    setUploading(true);
-    try {
-      for (const file of valid) {
-        const dims = await readImageDimensions(file);
-        const fd = new FormData();
-        fd.set("scope", "INLINE");
-        fd.append("files", file, file.name || fallbackInlineFileName());
-        if (dims) {
-          fd.set("width", String(dims.width));
-          fd.set("height", String(dims.height));
+    const added: { name: string; url: string; image: boolean }[] = [];
+    if (taskId) {
+      setBusy(true);
+      try {
+        for (const file of picked) {
+          const item = await uploadFile(file, taskId);
+          if (item) added.push(item);
         }
-        const res = await fetch(`/api/pms/tasks/${encodeURIComponent(taskId)}/attachments`, {
-          method: "POST",
-          body: fd,
-        });
-        const body = (await res.json().catch(() => null)) as { attachment?: TaskAttachmentDTO; attachments?: TaskAttachmentDTO[]; error?: string } | null;
-        const att = body?.attachment ?? body?.attachments?.[0];
-        if (!res.ok || !att?.url) {
-          toast.error(body?.error ?? `图片上传失败（${res.status}）`);
-          continue;
-        }
-        const inserted = insertMarkdownImage(currentText, cursor, att.fileName, att.url);
-        currentText = inserted.value.slice(0, maxLength);
-        cursor = Math.min(inserted.cursor, currentText.length);
+      } catch {
+        toast.error("网络错误，上传失败");
+      } finally {
+        setBusy(false);
       }
-      onChange(currentText);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(cursor, cursor);
-      });
-    } catch {
-      toast.error("网络错误，图片上传失败");
-    } finally {
-      setUploading(false);
+    } else if (onStageInlineImage) {
+      for (const file of picked) added.push({ name: file.name || "截图.png", url: onStageInlineImage(file), image: true });
+    } else {
+      toast.error("暂不支持在此处插入图片");
     }
+    if (!added.length) return;
+
+    // 上传期间可能又打了字：插到此刻的内容和光标处，不用上传前的旧内容覆盖
+    let text = latestValue.current;
+    let cursor = textareaRef.current?.selectionStart ?? text.length;
+    for (const f of added) {
+      const next = (f.image ? insertMarkdownImage : insertMarkdownFile)(text, cursor, f.name, f.url);
+      text = next.value.slice(0, maxLength);
+      cursor = Math.min(next.cursor, text.length);
+    }
+    onChange(text);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(cursor, cursor);
+    });
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imgFiles: File[] = [];
-    for (const item of items) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (f) imgFiles.push(f);
-      }
-    }
-    if (imgFiles.length > 0) {
-      e.preventDefault();
-      void handleImageFiles(imgFiles);
-    }
+    const files = Array.from(e.clipboardData?.items ?? []).flatMap((item) => (item.kind === "file" && (allowFiles || item.type.startsWith("image/")) ? (item.getAsFile() ?? []) : []));
+    if (!files.length) return;
+    e.preventDefault();
+    void insertFiles(files);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.type.startsWith("image/"));
+    const files = Array.from(e.dataTransfer?.files ?? []);
     if (!files.length) return;
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
     if (mode !== "edit") setMode("edit");
-    void handleImageFiles(files);
+    void insertFiles(files);
   };
+
+  const pickers = [
+    { tool: "image", label: "图片", action: "插入图片", hint: "也可 Ctrl/Cmd+V 粘贴截图或直接拖入", icon: <ImagePlus className="size-3.5" />, accept: INLINE_IMAGE_ACCEPT, ref: imageInputRef },
+    ...(allowFiles ? [{ tool: "file", label: "文件", action: "附上文件", hint: "也可直接拖入", icon: <Paperclip className="size-3.5" />, accept: UPLOAD_ACCEPT, ref: fileInputRef }] : []),
+  ];
 
   return (
     <div
@@ -410,30 +462,40 @@ export function TaskRichEditor({
             </button>
           ))}
           <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden />
-          <button
-            type="button"
-            disabled={disabled || uploading}
-            title="插入图片（也可 Ctrl/Cmd+V 粘贴截图或直接拖入）"
-            aria-label="插入图片"
-            data-rich-tool="image"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
-          >
-            {uploading ? <Loader2 className="size-3.5 animate-spin text-accent" /> : <ImagePlus className="size-3.5" />}
-            <span className="max-sm:hidden">{uploading ? "上传中…" : "图片"}</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={INLINE_IMAGE_ACCEPT}
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              const list = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              if (list.length) void handleImageFiles(list);
-            }}
-          />
+          {pickers.map((p) => (
+            <Fragment key={p.tool}>
+              <button
+                type="button"
+                disabled={disabled || uploading}
+                title={`${p.action}（${p.hint}）`}
+                aria-label={p.action}
+                data-rich-tool={p.tool}
+                onClick={() => p.ref.current?.click()}
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
+              >
+                {p.icon}
+                <span className="max-sm:hidden">{p.label}</span>
+              </button>
+              <input
+                ref={p.ref}
+                type="file"
+                accept={p.accept}
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const list = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  if (list.length) void insertFiles(list);
+                }}
+              />
+            </Fragment>
+          ))}
+          {uploading && (
+            <span className="inline-flex items-center gap-1 px-1 text-xs text-ink-3" role="status">
+              <Loader2 className="size-3.5 animate-spin text-accent" />
+              上传中…
+            </span>
+          )}
         </div>
 
         <div className="inline-flex shrink-0 items-center rounded bg-hover/80 p-0.5 text-[11px]">

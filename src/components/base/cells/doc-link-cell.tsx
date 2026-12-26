@@ -14,7 +14,8 @@ import type { BaseCellProps } from "./types";
 export type DocLinkCellValue = string | null;
 export type DocLinkCellProps = BaseCellProps<DocLinkCellValue>;
 
-const CHIP = "inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-1.5 py-px align-middle text-[13px] leading-5";
+/** 正文里的链接胶囊（云文档、任务附件）共用的外形 */
+export const LINK_CHIP = "inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-1.5 py-px align-middle text-[13px] leading-5";
 
 const absoluteUrl = (href: string) => (typeof window !== "undefined" ? `${window.location.origin}${href}` : href);
 
@@ -68,14 +69,14 @@ export function DocLinkChip({ docId, readOnly = true, onPeekDoc, onEdit, onClear
   let chip: ReactNode;
   if (summary.status === "forbidden") {
     chip = (
-      <span className={cn(CHIP, "cursor-default border-line bg-hover text-ink-3", className)} data-doc-chip="forbidden" title="这篇文档在你无权访问的空间里" onClick={stop}>
+      <span className={cn(LINK_CHIP, "cursor-default border-line bg-hover text-ink-3", className)} data-doc-chip="forbidden" title="这篇文档在你无权访问的空间里" onClick={stop}>
         <Lock className="size-3.5 shrink-0" />
         <span className="truncate">无权限访问的文档</span>
       </span>
     );
   } else if (summary.status === "not_found") {
     chip = (
-      <span className={cn(CHIP, "cursor-default border-line bg-hover/60 text-ink-3", className)} data-doc-chip="not_found" title="文档已被移入回收站或不存在" onClick={stop}>
+      <span className={cn(LINK_CHIP, "cursor-default border-line bg-hover/60 text-ink-3", className)} data-doc-chip="not_found" title="文档已被移入回收站或不存在" onClick={stop}>
         <FileText className="size-3.5 shrink-0 opacity-70" />
         <span className="truncate line-through decoration-ink-3/60">文档已删除</span>
       </span>
@@ -87,7 +88,7 @@ export function DocLinkChip({ docId, readOnly = true, onPeekDoc, onEdit, onClear
         data-doc-chip={summary.status}
         data-doc-id={docId}
         title={ok ? `${ok.title}（${docKindLabel(ok)} · ${ok.spaceName}）` : undefined}
-        className={cn(CHIP, "border-line bg-canvas text-ink hover:border-accent/40 hover:bg-accent/5", className)}
+        className={cn(LINK_CHIP, "border-line bg-canvas text-ink hover:border-accent/40 hover:bg-accent/5", className)}
         onClick={(e) => {
           e.stopPropagation();
           if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;

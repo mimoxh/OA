@@ -188,10 +188,11 @@ function TaskDescriptionSection({
 function CommentBox({ taskId, members, disabled }: { taskId: string; members: UserOption[]; disabled?: boolean }) {
   const mobile = useIsMobileLayout();
   const [value, setValue] = useState("");
+  const [uploading, setUploading] = useState(false);
   const { run, pending } = useAction();
 
   const submit = () => {
-    if (!value.trim()) return;
+    if (!value.trim() || uploading) return;
     run(() => addTaskComment(taskId, value), { success: "评论已发布", onSuccess: () => setValue("") });
   };
 
@@ -206,12 +207,14 @@ function CommentBox({ taskId, members, disabled }: { taskId: string; members: Us
         maxLength={20000}
         compact
         disabled={disabled || pending}
-        placeholder={`${commentPlaceholder(mobile)}（支持 Markdown 与粘贴图片）`}
+        allowFiles
+        onUploadingChange={setUploading}
+        placeholder={`${commentPlaceholder(mobile)}（支持 Markdown、图片和文件）`}
         onSubmitShortcut={submit}
         testId="task-comment-editor"
       />
       <div className="flex justify-end">
-        <Button size="sm" variant="primary" loading={pending} disabled={!value.trim() || disabled} onClick={submit} data-task-comment-submit>
+        <Button size="sm" variant="primary" loading={pending} disabled={!value.trim() || uploading || disabled} onClick={submit} data-task-comment-submit>
           发送
         </Button>
       </div>

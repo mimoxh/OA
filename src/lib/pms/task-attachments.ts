@@ -6,6 +6,7 @@
  *   读取文件仅校验 canViewTask（1A 跨成员共享文件本身），且对非原会话成员 0 泄露原会话名称、发言人或聊天正文；
  *   原消息撤回后任何人都读不到文件，列表里也不再有原文件名（recalledAttachmentIds，桥接节点同样适用）；
  * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
+ * - COMMENT：随评论上传的文档，同样只由正文里的链接引用；删评论后不再被引用的 INLINE / COMMENT 一起清掉；
  * - 增删附件一律在写事务里留审计（addTaskAttachment / deleteTaskAttachment），任务动态里也看得到；
  * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
  */
@@ -24,6 +25,7 @@ import { canInlineFile, checkUpload, responseMediaType, uploadFormatOf } from "@
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
 import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
+import { queueAfterCommit } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
 import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { scanAttachment } from "./attachment-scan";
@@ -32,6 +34,7 @@ import {
   isImageAttachmentMime,
   isInlineDisplayImageMime,
   taskAttachmentFileUrl,
+  taskAttachmentsIn,
   type ImFileAttachInput,
   type TaskAttachmentDTO,
   type TaskAttachmentKind,
@@ -56,6 +59,8 @@ const STORAGE_PATH_RE = /^task-files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const SAFE_INLINE_MEDIA = new Set(Object.values(MEDIA_MIME_BY_EXT));
 const MAX_BATCH_DOCS = 50;
 const MAX_BATCH_IM_FILES = 50;
+/** 评论里选了文件却一直没把评论发出去：超过这个时长仍没人引用就清掉 */
+const UNSENT_COMMENT_FILE_MS = 24 * 3600_000;
 
 // ───────────── 本地磁盘存储（$ATTACHMENT_DIR/task-files/<uuid>） ─────────────
 
@@ -144,10 +149,10 @@ export async function nextTaskAttachmentSortOrder(client: DbClient, taskId: stri
  * 附件增删留痕，记在任务上，因此也出现在任务动态里。动态对所有能看任务的人可见，所以不写云文档标题和来源会话名。
  * 内联图片跟随描述 / 评论的修改，不单独留痕。
  */
-async function auditTaskAttachment(client: DbClient, action: "attachment_added" | "attachment_removed", row: TaskAttachment, userId: string): Promise<void> {
+async function auditTaskAttachment(client: DbClient, action: "attachment_added" | "attachment_removed", row: TaskAttachment, userId: string | null): Promise<void> {
   if (row.scope === "INLINE") return;
   const verb = action === "attachment_removed" ? "移除了" : row.kind === "UPLOAD" ? "添加了" : "关联了";
-  const what = row.kind === "DOC" ? "一篇云文档" : `${row.kind === "IM_FILE" ? "聊天文件" : "附件"}「${row.fileName}」`;
+  const what = row.kind === "DOC" ? "一篇云文档" : `${row.kind === "IM_FILE" ? "聊天文件" : row.scope === "COMMENT" ? "评论附件" : "附件"}「${row.fileName}」`;
   await audit(client, { entityType: "task", entityId: row.taskId, action, detail: verb + what, userId });
 }
 
@@ -349,15 +354,17 @@ export async function uploadTaskAttachment(
   opts: { scope?: TaskAttachmentScope } = {},
 ): Promise<TaskAttachmentDTO> {
   await requireEditableTask(client, actor, taskId);
-  const scope: TaskAttachmentScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
+  const scope = opts.scope ?? "ATTACHMENT";
 
   const check = await vetTaskUpload(actor.id, file, scope);
 
   const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
   let created: TaskAttachment;
+  let unsent: string[] = [];
   try {
-    created = await runSqliteImmediateTx(client, async (tx) =>
-      addTaskAttachment(tx, actor.id, {
+    created = await runSqliteImmediateTx(client, async (tx) => {
+      if (scope === "COMMENT") unsent = await removeUnreferencedUploads(tx, { taskId, scope, createdAt: { lt: new Date(Date.now() - UNSENT_COMMENT_FILE_MS) } }, null);
+      return addTaskAttachment(tx, actor.id, {
         taskId,
         kind: "UPLOAD",
         scope,
@@ -369,12 +376,13 @@ export async function uploadTaskAttachment(
         height: isImageAttachmentMime(check.mediaType) ? parseDim(file.height) : null,
         sha256,
         sortOrder: await nextTaskAttachmentSortOrder(tx, taskId),
-      }),
-    );
+      });
+    });
   } catch (e) {
     await removeTaskUploadFile(storagePath);
     throw e;
   }
+  await queueAfterCommit(() => purgeTaskUploadFiles(unsent));
   const [dto] = await hydrateAttachments(client, actor, [created]);
   return dto;
 }
@@ -604,6 +612,36 @@ export async function deleteTaskAttachment(
     await removeTaskUploadFile(row.storagePath);
   }
   return { kind: row.kind as TaskAttachmentKind, scope: row.scope as TaskAttachmentScope };
+}
+
+// ───────────── 正文引用的文件（INLINE / COMMENT）：不再被引用时清理 ─────────────
+
+/** 文件地址是否还写在任何任务的描述或评论里。不限本任务：图片的 Markdown 可能被复制到别处 */
+async function isReferencedInText(client: DbClient, attachmentId: string): Promise<boolean> {
+  const mention = { contains: attachmentId };
+  return !!((await client.task.findFirst({ where: { description: mention }, select: { id: true } })) ?? (await client.comment.findFirst({ where: { targetType: "task", content: mention }, select: { id: true } })));
+}
+
+/** 删除 where 命中的上传文件里已经没人引用的那些，返回要删的磁盘文件（由调用方在提交后删） */
+async function removeUnreferencedUploads(tx: DbClient, where: Prisma.TaskAttachmentWhereInput, actorId: string | null): Promise<string[]> {
+  const paths: string[] = [];
+  for (const row of await tx.taskAttachment.findMany({ where: { ...where, kind: "UPLOAD" } })) {
+    if (await isReferencedInText(tx, row.id)) continue;
+    await tx.taskAttachment.delete({ where: { id: row.id } });
+    await auditTaskAttachment(tx, "attachment_removed", row, actorId);
+    if (row.storagePath) paths.push(row.storagePath);
+  }
+  return paths;
+}
+
+/** 删除一条任务评论，连同只有它用到的内联图片和评论附件。任务的正式附件和别的任务的文件，即使被写进评论也不动 */
+export async function deleteCommentWithFiles(client: DbClient, actorId: string, comment: { id: string; targetId: string; content: string }): Promise<void> {
+  const ids = taskAttachmentsIn(comment.content).filter((a) => a.taskId === comment.targetId).map((a) => a.attachmentId);
+  const paths = await runSqliteImmediateTx(client, async (tx) => {
+    await tx.comment.delete({ where: { id: comment.id } });
+    return ids.length ? removeUnreferencedUploads(tx, { id: { in: ids }, taskId: comment.targetId, scope: { in: ["INLINE", "COMMENT"] } }, actorId) : [];
+  });
+  await queueAfterCommit(() => purgeTaskUploadFiles(paths));
 }
 
 // ───────────── 安全流式文件读取（GET /api/pms/tasks/[taskId]/attachments/[attachmentId]/file） ─────────────

@@ -11,7 +11,7 @@ import {
   TaskAttachmentError,
   uploadTaskAttachment,
 } from "@/lib/pms/task-attachments";
-import type { ImFileAttachInput, TaskAttachmentDTO, TaskAttachmentScope } from "@/lib/pms/task-attachment-types";
+import { isTaskAttachmentScope, type ImFileAttachInput, type TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
 
 const MAX_FILES_PER_BATCH = 20;
 
@@ -45,7 +45,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ taskId: str
 
   const { taskId } = await ctx.params;
   const rawScope = req.nextUrl.searchParams.get("scope");
-  const scope: TaskAttachmentScope | "ALL" = rawScope === "INLINE" ? "INLINE" : rawScope === "ALL" ? "ALL" : "ATTACHMENT";
+  const scope = rawScope === "ALL" || isTaskAttachmentScope(rawScope) ? rawScope : "ATTACHMENT";
 
   try {
     const attachments = await listTaskAttachments(db, user, taskId, { scope });
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: st
         return NextResponse.json({ error: "上传请求格式不正确" }, { status: 400 });
       }
       const rawScope = form.get("scope");
-      const scope: TaskAttachmentScope = rawScope === "INLINE" ? "INLINE" : "ATTACHMENT";
+      const scope = isTaskAttachmentScope(rawScope) ? rawScope : "ATTACHMENT";
       const fileEntries = [...form.getAll("files"), ...form.getAll("file")].filter((v): v is File => v instanceof File);
       if (!fileEntries.length) return NextResponse.json({ error: "请选择要上传的文件" }, { status: 400 });
       if (fileEntries.length > MAX_FILES_PER_BATCH) {

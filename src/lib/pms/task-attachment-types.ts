@@ -6,8 +6,10 @@ import type { DocPeekSummaryResult } from "@/lib/docs/peek";
 export const TASK_ATTACHMENT_KINDS = ["UPLOAD", "DOC", "IM_FILE"] as const;
 export type TaskAttachmentKind = (typeof TASK_ATTACHMENT_KINDS)[number];
 
-export const TASK_ATTACHMENT_SCOPES = ["ATTACHMENT", "INLINE"] as const;
+/** ATTACHMENT 任务的正式附件；INLINE 描述 / 评论里的内联图片；COMMENT 随评论上传的文档，只跟着评论，不进附件列表 */
+export const TASK_ATTACHMENT_SCOPES = ["ATTACHMENT", "INLINE", "COMMENT"] as const;
 export type TaskAttachmentScope = (typeof TASK_ATTACHMENT_SCOPES)[number];
+export const isTaskAttachmentScope = (v: unknown): v is TaskAttachmentScope => (TASK_ATTACHMENT_SCOPES as readonly unknown[]).includes(v);
 
 export type TaskAttachmentDocMeta = DocPeekSummaryResult;
 
@@ -92,6 +94,16 @@ export function isImageAttachmentMime(mimeType: string | null | undefined): bool
 export function taskAttachmentFileUrl(taskId: string, attachmentId: string): string {
   return `/api/pms/tasks/${encodeURIComponent(taskId)}/attachments/${encodeURIComponent(attachmentId)}/file`;
 }
+
+const FILE_URL = "/api/pms/tasks/([\\w-]+)/attachments/([\\w-]+)/file";
+const FILE_URL_RE = new RegExp(`^${FILE_URL}$`);
+
+/** 是不是 taskAttachmentFileUrl 给出的地址 */
+export const isTaskAttachmentFileUrl = (href: string): boolean => FILE_URL_RE.test(href);
+
+/** 一段正文里引用的全部任务附件 */
+export const taskAttachmentsIn = (text: string): { taskId: string; attachmentId: string }[] =>
+  [...text.matchAll(new RegExp(FILE_URL, "g"))].map(([, taskId, attachmentId]) => ({ taskId, attachmentId }));
 
 export function formatTaskAttachmentSummaryText(summary: TaskAttachmentSummary | null | undefined): string {
   if (!summary || summary.total <= 0) return "";

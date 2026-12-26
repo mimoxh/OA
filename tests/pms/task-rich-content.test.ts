@@ -17,6 +17,7 @@ import { TaskRichContent } from "@/components/pms/task-rich-editor";
 import {
   applyToolbarCommand,
   extractMarkdownImages,
+  insertMarkdownFile,
   insertMarkdownImage,
   replaceInlineBlobUrls,
   splitMentionSegments,
@@ -136,6 +137,8 @@ describe("TaskRichContent：历史纯文本兼容、GFM、内联图片、@成员
     assert.equal(todo.value, "- [ ] 第一项\n- [ ] 第二项");
     const img = insertMarkdownImage("前文", 2, "截图[1].png", "blob:http://127.0.0.1:3000/abc");
     assert.equal(img.value, "前文\n![截图1.png](blob:http://127.0.0.1:3000/abc)");
+    // 文件链接与图片同样另起一行；文件名里的方括号会破坏链接语法，去掉
+    assert.deepEqual(insertMarkdownFile("请看附件", 4, "报告[终稿].pdf", "/f"), { value: "请看附件\n[报告终稿.pdf](/f)", cursor: 19 });
     const replaced = replaceInlineBlobUrls(img.value, new Map([["blob:http://127.0.0.1:3000/abc", "/api/pms/tasks/t1/attachments/a9/file"]]));
     assert.equal(replaced, "前文\n![截图1.png](/api/pms/tasks/t1/attachments/a9/file)");
   });
