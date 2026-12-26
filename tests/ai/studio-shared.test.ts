@@ -10,6 +10,8 @@ describe("AI Studio 页面情境指针（纯函数）", () => {
     assert.deepEqual(inferPagePointer("/docs"), { route: "/docs", entityType: "docs_home", entityId: null });
     assert.deepEqual(inferPagePointer("/pms/projects/p1"), { route: "/pms/projects/p1", entityType: "project", entityId: "p1" });
     assert.equal(inferPagePointer("/pms/my-tasks")?.entityType, "pms_home");
+    assert.equal(inferPagePointer("/pms/tasks")?.entityType, "pms_home");
+    assert.deepEqual(inferPagePointer("/pms/tasks/t1"), { route: "/pms/tasks/t1", entityType: "task", entityId: "t1" });
     assert.deepEqual(inferPagePointer("/crm/customers/c1"), { route: "/crm/customers/c1", entityType: "customer", entityId: "c1" });
     assert.equal(inferPagePointer("/crm/opportunities/o1")?.entityType, "opportunity");
     assert.equal(inferPagePointer("/crm/customers")?.entityType, "crm_home");

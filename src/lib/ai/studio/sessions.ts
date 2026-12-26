@@ -6,13 +6,17 @@
 import type { DbClient } from "@/lib/db";
 import { assertBotUsable } from "@/lib/bots/access";
 import { requireMember } from "@/lib/im/service";
+import type { MessageUpload } from "@/lib/im/types";
+import { checkStagedTaskUploads } from "@/lib/pms/task-staged-media";
+import { parseStringArray } from "../shared";
 import { loadToolContext, type AiToolContext } from "../tools/context";
 import { canUseAi, loadAiViewer, visibleAiAgentWhere } from "../visibility";
 import { NO_AI_AGENT, NO_AI_PERMISSION } from "../assist";
 import { normalizePagePointer, type PagePointer } from "./shared";
 import { resolvePageContext, type ResolvedPageContext } from "./page-context";
 
-export type StudioAgent = { id: string; name: string; kind: "hermes" | "ai"; botUserId: string; avatarColor: string };
+/** canAttach：启用了「添加任务附件」，侧栏才提供上传 */
+export type StudioAgent = { id: string; name: string; kind: "hermes" | "ai"; botUserId: string; avatarColor: string; canAttach: boolean };
 export type StudioSession = { id: string; title: string; lastMessageAt: string | null; createdAt: string; empty: boolean };
 
 export class StudioError extends Error {}
@@ -30,7 +34,14 @@ export async function listStudioAgents(client: DbClient, userId: string): Promis
   rows.sort((a, b) => Number(a.provider.kind === "HERMES") - Number(b.provider.kind === "HERMES"));
   return {
     allowed: true,
-    agents: rows.map((a) => ({ id: a.id, name: a.botUser.name, kind: a.provider.kind === "HERMES" ? "hermes" : "ai", botUserId: a.botUser.id, avatarColor: a.botUser.avatarColor })),
+    agents: rows.map((a) => ({
+      id: a.id,
+      name: a.botUser.name,
+      kind: a.provider.kind === "HERMES" ? "hermes" : "ai",
+      botUserId: a.botUser.id,
+      avatarColor: a.botUser.avatarColor,
+      canAttach: parseStringArray(a.enabledTools).includes("pms_add_task_attachments"),
+    })),
   };
 }
 
@@ -138,6 +149,13 @@ export async function studioMessageContext(client: DbClient, userId: string, con
   const r = await resolvePageContext(ctx, pointer);
   if (!r) return null;
   return JSON.stringify({ route: r.route, entityType: r.entityType, entityId: r.entityId, label: r.label, emoji: r.emoji });
+}
+
+/** 随消息上传的文件：只接受侧栏会话，令牌须属于发送人且没用过，不满足时抛错、消息不发送。返回写进消息的文件名与令牌 */
+export async function studioMessageUploads(client: DbClient, userId: string, conversationId: string, tokens: readonly string[]): Promise<MessageUpload[]> {
+  if (!tokens.length) return [];
+  await requireStudioConversation(client, conversationId, userId);
+  return (await checkStagedTaskUploads(client, userId, tokens)).map(({ token, fileName }) => ({ token, fileName }));
 }
 
 /** AI 运行时：读取触发消息上的情境指针并按提问人当前权限重新解析（回复时可能已失去权限） */

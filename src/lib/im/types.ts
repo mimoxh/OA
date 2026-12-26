@@ -93,6 +93,9 @@ export type ConversationDTO = {
 /** AI Studio 消息携带的页面情境（服务端按发送人权限重验后写入的指针与标签，不含正文） */
 export type MessagePageContext = { route: string; entityType: string; entityId: string | null; label: string; emoji: string };
 
+/** 随 AI Studio 消息上传的一个文件：令牌只对发送人有效。服务端核对后写进消息正文 doc 的 attrs.uploads，见 messageUploads */
+export type MessageUpload = { token: string; fileName: string };
+
 export type MessageDTO = {
   id: string;
   conversationId: string;

@@ -3,12 +3,14 @@
  * 页面情境指针（PageEntityContext）的类型、按路由兜底推断、情境胶囊文案与快捷指令建议。
  * 客户端只上报 { route, entityType, entityId } 指针；标题、正文摘要一律由服务端按当前用户权限重新读取。
  */
+import type { MessageUpload } from "@/lib/im/types";
 
 export const PAGE_ENTITY_TYPES = [
   "doc",
   "space",
   "docs_home",
   "project",
+  "task",
   "pms_home",
   "customer",
   "opportunity",
@@ -34,6 +36,7 @@ export const PAGE_ENTITY_META: Record<PageEntityType, { emoji: string; kindLabel
   space: { emoji: "🗂️", kindLabel: "当前空间" },
   docs_home: { emoji: "📚", kindLabel: "云文档" },
   project: { emoji: "📁", kindLabel: "当前项目" },
+  task: { emoji: "✅", kindLabel: "当前任务" },
   pms_home: { emoji: "📁", kindLabel: "项目管理" },
   customer: { emoji: "🏢", kindLabel: "当前客户" },
   opportunity: { emoji: "💰", kindLabel: "当前商机" },
@@ -72,7 +75,7 @@ const ID_RE = /^[\w-]{1,100}$/;
 const seg = (pathname: string) => pathname.split("?")[0].replace(/\/+$/, "").split("/").filter(Boolean);
 
 /**
- * 页面没有显式注册情境时按路由兜底：/docs/<id>、/docs?space=<id>、/pms/projects/<id>、/crm/customers/<id>、
+ * 页面没有显式注册情境时按路由兜底：/docs/<id>、/docs?space=<id>、/pms/projects/<id>、/pms/tasks/<id>、/crm/customers/<id>、
  * /crm/opportunities/<id>、/oa/approvals/<id>、/oa/approvals、/oa/calendar、/work、/docs、/pms、/crm。
  */
 export function inferPagePointer(pathname: string, search = ""): PagePointer | null {
@@ -90,6 +93,7 @@ export function inferPagePointer(pathname: string, search = ""): PagePointer | n
   }
   if (a === "pms") {
     if (b === "projects" && id(c)) return { route, entityType: "project", entityId: c };
+    if (b === "tasks" && id(c)) return { route, entityType: "task", entityId: c };
     return { route, entityType: "pms_home", entityId: null };
   }
   if (a === "crm") {
@@ -143,6 +147,10 @@ const SUGGESTIONS: Record<PageEntityType, StudioSuggestion[]> = {
     { label: "拆解子任务", prompt: "请根据当前项目的目标与现有任务，拆解出下一步需要的子任务，并生成任务。" },
     { label: "汇总逾期风险", prompt: "请汇总当前项目已逾期和即将到期的任务，分析风险并给出建议。" },
     { label: "本周进展", prompt: "请总结当前项目本周的进展、完成情况与阻塞点。" },
+  ],
+  task: [
+    { label: "拆解子任务", prompt: "请根据当前任务的描述，拆解出下一步需要的子任务，并生成任务。" },
+    { label: "完善任务描述", prompt: "请检查当前任务的描述，补上缺少的背景与验收标准，并更新到任务里。" },
   ],
   pms_home: [
     { label: "我的逾期任务", prompt: "请列出我负责的逾期任务，并按紧急程度排序。" },
@@ -210,6 +218,12 @@ export function looksLikeInstruction(q: string): boolean {
   if (/[？?]$/.test(t)) return true;
   if (/^(帮我|请|把|给|将|为|替我|麻烦|新建|创建|生成|总结|提炼|整理|安排|约|推进|记录|拆解|汇总|分析|起草|写|修改|更新|润色|扩写|翻译|提醒|通知|发送|标记|列出|查一下|查询|看看)/.test(t)) return true;
   return t.length >= 16 && /(帮|请|并|然后|并且|再)/.test(t);
+}
+
+/** 随侧栏消息上传的文件。写在消息正文 doc 的 attrs 里；用户提交的 attrs 在入库前都会去掉，不能伪造 */
+export function messageUploads(content: unknown): MessageUpload[] {
+  const uploads = (content as { attrs?: { uploads?: MessageUpload[] } } | null)?.attrs?.uploads;
+  return Array.isArray(uploads) ? uploads : [];
 }
 
 /** 侧栏会话标题：取首条消息前 24 个字 */

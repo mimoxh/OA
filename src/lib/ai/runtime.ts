@@ -41,6 +41,7 @@ import { issueMcpGrant, mcpSessionPrompt, redactMcpTokens, revokeMcpGrant } from
 import { executeToolCall, loadToolContext, MAX_TOOL_ROUNDS, toolSpecsFor } from "./tools";
 import { AI_PLAN_ACTION, isAiActionName } from "./actions/catalog";
 import { messagePageContext } from "./studio/sessions";
+import { messageUploads } from "./studio/shared";
 import { pageContextPrompt } from "./studio/page-context";
 
 const HISTORY_LIMIT = 20;
@@ -218,17 +219,21 @@ const earlierMessages = (client: DbClient, msg: BotTriggerMessage, where: Prisma
 
 const FILE_MESSAGES = { type: { in: ["IMAGE", "FILE"] } } satisfies Prisma.MessageWhereInput;
 
-function fileNameOf(content: string): string {
+function parseContent(json: string): unknown {
   try {
-    return (JSON.parse(content) as Partial<FileContent>).filename ?? "";
+    return JSON.parse(json);
   } catch {
-    return "";
+    return null;
   }
 }
 
-/** 成员的一条消息给模型看的样子：群聊带发送人；图片和文件给出文件名与消息 id，挂附件时填这个 id */
+/** 成员的一条消息给模型看的样子：群聊带发送人；聊天文件给出消息 id，侧栏上传的给出令牌，挂附件时原样填写 */
 function userLine(m: Awaited<ReturnType<typeof earlierMessages>>[number], convType: string): string {
-  const text = m.type === "IMAGE" || m.type === "FILE" ? `[${m.type === "IMAGE" ? "图片" : "文件"}] ${fileNameOf(m.content)}（消息 id：${m.id}）` : m.text;
+  const content = parseContent(m.content);
+  const text =
+    m.type === "IMAGE" || m.type === "FILE"
+      ? `[${m.type === "IMAGE" ? "图片" : "文件"}] ${(content as FileContent | null)?.filename ?? ""}（消息 id：${m.id}）`
+      : [...messageUploads(content).map((u) => `[上传的文件] ${u.fileName}（上传令牌：${u.token}）`), m.text].join("\n");
   return convType === "GROUP" ? `${m.sender?.name ?? "成员"}：${text}` : text;
 }
 

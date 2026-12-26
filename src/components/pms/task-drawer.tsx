@@ -36,6 +36,7 @@ import {
 import { copyWithToast } from "@/lib/clipboard";
 import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { Avatar, UserChip } from "@/components/ui/avatar";
 import { Properties, Property } from "@/components/ui/page";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
@@ -797,6 +798,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
 
   return (
     <>
+      <RegisterPageContext entityType="task" entityId={t.id} />
       {header}
       {variant === "drawer" ? <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-16 max-md:px-4">{body}</div> : <div className="pb-16">{body}</div>}
       {projectTask && subtaskMenu.overlays}

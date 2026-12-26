@@ -26,7 +26,7 @@ import {
 } from "@/lib/orca/group-branch";
 import { recordOrcaDeniedAudit } from "@/lib/orca/guard";
 import { cascadeIntroducerLeftGroup } from "@/lib/orca/group-bot-cascade";
-import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, RefType } from "./types";
+import type { Card, FileContent, ImageContent, MessageDTO, MessageKind, MessageUpload, RefType } from "./types";
 import { studioSessionTitle } from "@/lib/ai/studio/shared";
 
 const RECALL_WINDOW_MS = 2 * 60 * 1000;
@@ -538,6 +538,8 @@ export async function sendTextMessage(
     threadRootId?: string | null;
     /** AI Studio 页面情境 JSON：只在侧栏会话中保存 */
     pageContext?: string | null;
+    /** AI Studio 随消息上传的文件（studioMessageUploads 核对过的）：只在侧栏会话中保存 */
+    uploads?: MessageUpload[];
   },
 ): Promise<{ message: Message; dto: MessageDTO; created: boolean }> {
   const conv = await client.conversation.findUnique({ where: { id: input.conversationId }, select: { type: true, studio: true, name: true, bizType: true } });
@@ -579,7 +581,7 @@ export async function sendTextMessage(
     conversationId: input.conversationId,
     senderId: input.senderId,
     type: "TEXT",
-    content: parsed.content,
+    content: conv.studio && input.uploads?.length ? { ...parsed.content, attrs: { uploads: input.uploads } } : parsed.content,
     text: parsed.text,
     mentions: parsed.mentions,
     links: parsed.links,

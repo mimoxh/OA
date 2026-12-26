@@ -20,6 +20,7 @@ import {
   MessageSquareReply,
   MessageSquareText,
   PanelRightClose,
+  Paperclip,
   Pencil,
   Sparkles,
   Square,
@@ -30,13 +31,17 @@ import { toast } from "sonner";
 import type { Card, ConversationDTO, MessageDTO, UserLite } from "@/lib/im/types";
 import type { AiChatBot } from "@/lib/ai/runtime";
 import type { StudioAgent, StudioSession } from "@/lib/ai/studio/sessions";
-import { samePointer, studioSuggestions, type PageContextChip, type PagePointer } from "@/lib/ai/studio/shared";
+import { messageUploads, samePointer, studioSuggestions, type PageContextChip, type PagePointer } from "@/lib/ai/studio/shared";
 import { aiReplyAttrs, markdownPreview } from "@/lib/ai/shared";
 import { copyWithToast } from "@/lib/clipboard";
+import { UPLOAD_ACCEPT } from "@/lib/docs/upload-formats";
+import { stageTaskUploads } from "@/lib/pms/task-staged-upload-client";
 import { cn } from "@/lib/utils";
 import { ActionDropdownMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
+import { LINK_CHIP } from "@/components/ui/link-chip";
 import { useAnimatedPresence } from "@/components/ui/use-animated-presence";
+import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { useBackHandler } from "@/components/mobile/back-stack";
 import { keepSoftKeyboardClosed, useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
@@ -285,11 +290,11 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
 
   const convId = session?.conversation.id ?? null;
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, uploadTokens?: string[]) => {
       const t = text.trim();
       if (!t || !convId) return false;
       const withCtx = carry && liveChip && pointer ? { route: pointer.route, entityType: pointer.entityType, entityId: pointer.entityId } : null;
-      return sendText(convId, plainDoc(t), null, { pageContext: withCtx });
+      return sendText(convId, plainDoc(t), null, { pageContext: withCtx, uploadTokens });
     },
     [convId, carry, liveChip, pointer],
   );
@@ -621,6 +626,21 @@ function SessionRow({
   );
 }
 
+/** 上传的文件：输入区里待发送的（可移除）与已发出的消息共用 */
+function UploadChip({ name, disabled, onRemove }: { name: string; disabled?: boolean; onRemove?: () => void }) {
+  return (
+    <span className={cn(LINK_CHIP, "border-line bg-canvas text-ink-2")} title={name}>
+      <FileKindIcon fileName={name} className="size-3.5 shrink-0 text-ink-3" />
+      <span className="truncate">{name}</span>
+      {onRemove && (
+        <button type="button" disabled={disabled} onClick={onRemove} className="-mr-0.5 rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-40 pointer-coarse:p-1.5" title="移除" aria-label={`移除 ${name}`}>
+          <X className="size-3" />
+        </button>
+      )}
+    </span>
+  );
+}
+
 type AiEvent = { conversationId?: unknown; botUserId?: unknown; status?: unknown };
 
 function StudioChat({
@@ -639,7 +659,7 @@ function StudioChat({
   chip: PageContextChip | null;
   carry: boolean;
   onToggleCarry: () => void;
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string, uploadTokens?: string[]) => Promise<boolean>;
   playbooks: readonly string[];
 }) {
   const convId = session.conversation.id;
@@ -647,7 +667,10 @@ function StudioChat({
   const ms = useConvMessages(convId);
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(!!session.bot?.generating);
   const voice = useTextareaVoice(`studio-input-${convId}`, text, setText);
 
@@ -699,10 +722,25 @@ function StudioChat({
   }, [conv.lastSeq, conv.lastReadSeq, convId]);
 
   const submit = async (value = text) => {
-    if (!value.trim()) return;
+    if (!value.trim() || uploading) return;
+    let uploadTokens: string[] | undefined;
+    // 选好的文件到发送时才上传：令牌从上传起只保留 1 小时
+    if (files.length) {
+      setUploading(true);
+      const staged = await stageTaskUploads("ATTACHMENT", files.map((file) => ({ file, name: file.name })));
+      setUploading(false);
+      if (!staged.ok) {
+        toast.error(staged.error);
+        return;
+      }
+      uploadTokens = staged.uploads.map((u) => u.token);
+    }
     if (value === text) setText("");
-    const ok = await onSend(value);
-    if (!ok && value === text) setText(value);
+    setFiles([]);
+    const ok = await onSend(value, uploadTokens);
+    if (ok) return;
+    if (value === text) setText(value);
+    setFiles(files);
   };
   const stop = () =>
     void stopAiGenerationAction({ conversationId: convId }).then((r) => {
@@ -788,6 +826,13 @@ function StudioChat({
             ))}
           </div>
         )}
+        {files.length > 0 && (
+          <div className="mb-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto" data-studio-files>
+            {files.map((file, i) => (
+              <UploadChip key={`${i}-${file.name}`} name={file.name} disabled={uploading} onRemove={() => setFiles((cur) => cur.filter((f) => f !== file))} />
+            ))}
+          </div>
+        )}
         <div className="oa-conic-glow flex min-w-0 items-end gap-1.5 rounded-[11px] border border-line-strong bg-canvas px-2.5 py-1.5">
           <textarea
             ref={inputRef}
@@ -804,9 +849,34 @@ function StudioChat({
             rows={1}
             maxLength={4000}
             disabled={disabled}
-            placeholder={disabled ? "该 AI 助手已停用" : chip && carry ? `就「${chip.title}」提问或下达指令…` : "输入指令，Enter 发送，Shift + Enter 换行"}
+            readOnly={uploading}
+            placeholder={disabled ? "该 AI 助手已停用" : files.length ? (chip?.entityType === "task" && carry ? "例如：挂到这个任务" : "要把文件挂到哪个任务？") : chip && carry ? `就「${chip.title}」提问或下达指令…` : "输入指令，Enter 发送，Shift + Enter 换行"}
             className="max-h-36 min-h-[28px] min-w-0 flex-1 resize-none bg-transparent py-1 text-[14px] leading-snug text-ink outline-none [field-sizing:content] placeholder:text-ink-4"
             data-studio-input
+          />
+          <button
+            type="button"
+            disabled={disabled || uploading || !agent?.canAttach}
+            onClick={() => fileInputRef.current?.click()}
+            className="oa-btn-ghost flex size-7 shrink-0 items-center justify-center rounded-[7px] text-ink-3 disabled:opacity-40"
+            title={agent?.canAttach === false ? "该助手没有启用「添加任务附件」，可在机器人设置里同步新增业务工具" : "上传文件，让助手挂到任务上"}
+            aria-label="上传文件"
+            data-studio-attach
+          >
+            <Paperclip className="size-4" />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={UPLOAD_ACCEPT}
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              setFiles((cur) => [...cur, ...picked]);
+              inputRef.current?.focus();
+            }}
           />
           <VoiceInputButton onText={voice.onText} disabled={disabled} className="p-1" />
           {generating ? (
@@ -816,17 +886,17 @@ function StudioChat({
           ) : (
             <button
               type="button"
-              disabled={!text.trim() || disabled}
+              disabled={!text.trim() || disabled || uploading}
               onClick={() => void submit()}
               className={cn(
                 "flex size-7 shrink-0 items-center justify-center rounded-[7px]",
-                !text.trim() || disabled ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
+                !text.trim() || disabled || uploading ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
               )}
-              title="发送"
-              aria-label="发送"
+              title={uploading ? "正在上传文件" : "发送"}
+              aria-label={uploading ? "正在上传文件" : "发送"}
               data-studio-send
             >
-              <ArrowUp className="size-4" />
+              {uploading ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
             </button>
           )}
         </div>
@@ -857,6 +927,7 @@ function StudioMessage({
     return <div className="px-3 pt-2.5">{card ? <CardView messageId={msg.id} card={card} meId={me.id} fluid /> : null}</div>;
   }
   if (mine) {
+    const uploads = messageUploads(msg.content);
     return (
       <ContextMenuArea
         asChild
@@ -898,6 +969,13 @@ function StudioMessage({
           <div className="max-w-[88%] rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3 py-2 text-[14px] leading-relaxed text-ink">
             <MessageContent content={msg.content} meId={me.id} />
           </div>
+          {uploads.length > 0 && (
+            <div className="mt-1 flex max-w-[88%] flex-wrap justify-end gap-1" data-studio-msg-files>
+              {uploads.map((u) => (
+                <UploadChip key={u.token} name={u.fileName} />
+              ))}
+            </div>
+          )}
           {msg.pageContext && (
             <span className="mt-0.5 max-w-[88%] truncate text-[11px] text-ink-3" data-studio-msg-context>
               已携带 {msg.pageContext.label}

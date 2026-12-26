@@ -14,8 +14,9 @@ import { canAccessCustomer, canAccessOpportunity } from "@/lib/auth/scope-guard"
 import { customerScopeWhere, followUpScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canViewProject } from "@/lib/pms/access";
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
-import { STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
-import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { getTaskHref } from "@/lib/pms/links";
+import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
+import { canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
 import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import { parseFormSchema } from "@/lib/services/approval";
@@ -23,7 +24,7 @@ import { APPROVAL_STATUS, CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORT
 import { formatMoney } from "@/lib/format";
 import { allowed, clip, dateText, timeText } from "../actions/domains/common";
 import type { AiToolContext } from "../tools/context";
-import { DOC_KIND_META, PAGE_ENTITY_META, type PageContextChip, type PageEntityType, type PagePointer } from "./shared";
+import { DOC_KIND_META, PAGE_ENTITY_META, PAGE_LIST_TYPES, type PageContextChip, type PageEntityType, type PagePointer } from "./shared";
 
 /** 注入提示词的摘要上限（字符） */
 export const PAGE_SUMMARY_MAX = 2400;
@@ -174,6 +175,26 @@ async function resolveProject(ctx: AiToolContext, id: string): Promise<Resolved 
         : "暂无逾期任务",
       mine.length ? `我负责的未完成任务：${mine.map((t) => `${p.code}-${t.no}「${t.title}」（${label(TASK_STATUS, t.status)}${t.dueDate ? `，截止 ${dateText(t.dueDate)}` : ""}，id: ${t.id}）`).join("；")}` : null,
       milestones.length ? `进行中的里程碑：${milestones.map((m) => `${m.name}${m.dueDate ? `（${dateText(m.dueDate)}）` : ""}`).join("、")}` : null,
+    ]),
+  };
+}
+
+async function resolveTask(ctx: AiToolContext, id: string): Promise<Resolved | null> {
+  if (!allowed(ctx, "pms:view", "pms") || !(await canViewTask(ctx.client, ctx.user, id))) return null;
+  const row = await ctx.client.task.findUnique({
+    where: { id },
+    select: { id: true, no: true, title: true, description: true, status: true, priority: true, dueDate: true, projectId: true, assigneeId: true, assignee: { select: { name: true } }, project: { select: { id: true, code: true, name: true, ownerId: true } } },
+  });
+  if (!row) return null;
+  const [t] = await maskHiddenTaskAssignees(ctx.client, ctx.user, [row]);
+  const project = t.project ? `${isPersonalTodoProject(t.project) ? PERSONAL_TODO_PROJECT_NAME : t.project.name}（id: ${t.project.id}）` : STANDALONE_TASK_LABEL;
+  return {
+    title: t.title,
+    href: getTaskHref(t),
+    summary: lines([
+      `任务 ${taskCode(t)}「${t.title}」（id: ${t.id}，状态：${label(TASK_STATUS, t.status)}，优先级：${label(TASK_PRIORITY, t.priority)}，负责人：${t.assignee?.name ?? "未指派"}${t.dueDate ? `，截止 ${dateText(t.dueDate)}` : ""}）`,
+      `所属项目：${project}`,
+      t.description?.trim() ? `描述（节选）：\n${t.description.slice(0, DOC_EXCERPT)}` : "还没有描述",
     ]),
   };
 }
@@ -376,6 +397,7 @@ const RESOLVERS: Record<PageEntityType, (ctx: AiToolContext, id: string) => Prom
   space: resolveSpace,
   docs_home: (ctx) => resolveDocsHome(ctx),
   project: resolveProject,
+  task: resolveTask,
   pms_home: (ctx) => resolvePmsHome(ctx),
   customer: resolveCustomer,
   opportunity: resolveOpportunity,
@@ -393,7 +415,7 @@ const RESOLVERS: Record<PageEntityType, (ctx: AiToolContext, id: string) => Prom
 export async function resolvePageContext(ctx: AiToolContext, pointer: PagePointer): Promise<ResolvedPageContext | null> {
   const fn = RESOLVERS[pointer.entityType];
   if (!fn) return null;
-  const needsId = pointer.entityType === "doc" || pointer.entityType === "space" || pointer.entityType === "project" || pointer.entityType === "customer" || pointer.entityType === "opportunity" || pointer.entityType === "approval";
+  const needsId = !PAGE_LIST_TYPES.includes(pointer.entityType);
   if (needsId && !pointer.entityId) return null;
   let r: Resolved | null;
   try {

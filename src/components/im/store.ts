@@ -43,8 +43,8 @@ const markConversationRead = safe(markConversationReadRaw);
 const markConversationUnread = safe(markConversationUnreadRaw);
 const dismissWebhookBotStatusAction = safe(dismissWebhookBotStatusActionRaw);
 
-/** AI Studio 发送时附带的页面情境指针 */
-export type SendExtra = { pageContext?: { route: string; entityType: string; entityId: string | null } | null };
+/** AI Studio 发送时附带的页面情境指针与上传文件的暂存令牌 */
+export type SendExtra = { pageContext?: { route: string; entityType: string; entityId: string | null } | null; uploadTokens?: string[] };
 
 export type PendingMsg = {
   clientMsgId: string;
@@ -623,7 +623,7 @@ export async function sendText(convId: string, content: unknown, replyToId: stri
 }
 
 async function doSend(convId: string, clientMsgId: string, content: unknown, replyToId: string | null, extra?: SendExtra): Promise<boolean> {
-  const r = await sendMessage({ conversationId: convId, clientMsgId, content, replyToId: replyToId ?? undefined, pageContext: extra?.pageContext ?? undefined });
+  const r = await sendMessage({ conversationId: convId, clientMsgId, content, replyToId: replyToId ?? undefined, pageContext: extra?.pageContext ?? undefined, uploadTokens: extra?.uploadTokens });
   const ms = state.messages.get(convId);
   if (!ms) return r.ok;
   if (r.ok) {

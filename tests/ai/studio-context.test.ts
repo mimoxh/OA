@@ -78,7 +78,7 @@ before(async () => {
   for (const t of ["导出报表", "单点登录"]) await db.document.create({ data: { spaceId: ids.team, kind: "row", parentId: ids.dbDoc, title: t, createdById: ids.admin } });
 
   ids.alp = (await db.project.create({ data: { code: "ALP", name: "Alpha 项目", ownerId: ids.admin, status: "ACTIVE", members: { create: [{ userId: ids.alice, role: "member" }] } } })).id;
-  await db.task.create({ data: { projectId: ids.alp, no: 1, title: "联调支付接口", status: "TODO", priority: "HIGH", assigneeId: ids.alice, reporterId: ids.admin, dueDate: new Date("2020-01-01") } });
+  ids.alpTask = (await db.task.create({ data: { projectId: ids.alp, no: 1, title: "联调支付接口", status: "TODO", priority: "HIGH", assigneeId: ids.alice, reporterId: ids.admin, dueDate: new Date("2020-01-01") } })).id;
   ids.soloTask = (await db.task.create({ data: { no: 1, title: "我的独立任务", status: "TODO", assigneeId: ids.alice, reporterId: ids.alice } })).id;
   ids.bobSoloTask = (await db.task.create({ data: { no: 2, title: "鲍勃的独立任务", status: "TODO", assigneeId: ids.bob, reporterId: ids.bob } })).id;
   ids.aliceTodo = (await ensurePersonalTodoProject(db, ids.alice)).id;
@@ -172,6 +172,15 @@ describe("页面情境：服务端按当前用户权限二次鉴权", () => {
     assert.equal(await resolveAs("bob", p("project", ids.alp)), null);
     assert.ok(await resolveAs("admin", p("project", ids.alp)));
     assert.equal(await resolveAs("admin", p("project", ids.aliceTodo)), null);
+  });
+
+  it("任务：给出编号、id 与所属项目，助手才知道「这个任务」是哪个；看不到的任务拿不到，超管也看不到别人的独立任务", async () => {
+    const inProject = await resolveAs("alice", p("task", ids.alpTask));
+    assert.equal(inProject?.label, "✅ 当前任务：联调支付接口");
+    assert.ok(inProject!.summary.includes(`任务 ALP-1「联调支付接口」（id: ${ids.alpTask}`), inProject!.summary);
+    assert.ok(inProject!.summary.includes(`Alpha 项目（id: ${ids.alp}）`), inProject!.summary);
+    assert.match((await resolveAs("alice", p("task", ids.soloTask)))!.summary, /任务 TSK-1「我的独立任务」/);
+    for (const [who, task] of [["bob", ids.alpTask], ["bob", ids.soloTask], ["admin", ids.soloTask]]) assert.equal(await resolveAs(who, p("task", task)), null);
   });
 
   it("客户与审批：按 CRM / OA 数据范围与审批可见性；无关同事拿不到", async () => {

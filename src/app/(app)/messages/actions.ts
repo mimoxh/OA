@@ -33,7 +33,8 @@ import { conversationUserIds } from "@/lib/im/queries";
 import { clearBotWorkingStatusAndPublish } from "@/lib/bots/status";
 import { dispatchBotMessage, type BotMessageOrigin } from "@/lib/bots/dispatch";
 import { withDeferredDeniedAudits } from "@/lib/orca/guard";
-import { studioMessageContext } from "@/lib/ai/studio/sessions";
+import { studioMessageContext, studioMessageUploads } from "@/lib/ai/studio/sessions";
+import { MAX_STAGED_TASK_ATTACHMENTS, stagedTaskUploadLimitText } from "@/lib/pms/task-staged-media-shared";
 import {
   resetConversationRunConfig,
   runConfigPatchSchema,
@@ -80,12 +81,15 @@ const sendSchema = z.object({
     .object({ route: z.string().max(300), entityType: z.string().max(40), entityId: z.string().max(100).nullable() })
     .nullable()
     .optional(),
+  /** AI Studio：随消息上传的文件的暂存令牌 */
+  uploadTokens: z.array(z.string().max(64)).max(MAX_STAGED_TASK_ATTACHMENTS, stagedTaskUploadLimitText("ATTACHMENT")).optional(),
 });
 
 export async function sendMessage(input: z.input<typeof sendSchema>) {
   return runAction(null, async (user) => {
     const v = parseInput(sendSchema, input);
     const pageContext = v.pageContext ? await studioMessageContext(db, user.id, v.conversationId, v.pageContext) : null;
+    const uploads = await studioMessageUploads(db, user.id, v.conversationId, v.uploadTokens ?? []);
     // v5 #15：越权 @ 私有 Bot 的拒绝审计须在发送事务回滚后仍保留
     const { dto, created } = await withDeferredDeniedAudits(db, () => db.$transaction((tx) =>
       sendTextMessage(tx, {
@@ -96,6 +100,7 @@ export async function sendMessage(input: z.input<typeof sendSchema>) {
         replyToId: v.replyToId ?? null,
         threadRootId: v.threadRootId ?? null,
         pageContext,
+        uploads,
       }),
     ));
     scheduleBotDispatch(dto.id, created, "text");

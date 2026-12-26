@@ -234,7 +234,7 @@ describe("#22 AI Studio 侧栏直接上传", () => {
     return { ...ctx, source: "studio", chat: { ...ctx.chat!, conversationId } };
   };
 
-  it("上传令牌只有本人能用、用一次就失效；挂上后返回附件名和链接", pending("#22 AI Studio"), async () => {
+  it("上传令牌只有本人能用、用一次就失效；挂上后返回附件名和链接", async () => {
     const task = await newTask("侧栏上传");
     const token = await stage("alice", "竞品截图.png", PNG);
     const stolen = errorOf(await f.call(await studioCtx("bob"), ACTION, { taskId: task, uploadTokens: [token] }));
@@ -247,7 +247,7 @@ describe("#22 AI Studio 侧栏直接上传", () => {
     assert.deepEqual(await attached(task), ["竞品截图.png"]);
   });
 
-  it("侧栏发消息时带上上传的文件：助手收到文件名和令牌，挂上任务", pending("#22 AI Studio"), async () => {
+  it("侧栏发消息时带上上传的文件：助手收到文件名和令牌，挂上任务", async () => {
     const task = await newTask("侧栏全链路");
     const token = await stage("alice", "周报.pdf", PDF);
     const { conversationId } = await openStudioSession(db, ids.alice, { agentId: f.agentId, fresh: true });
@@ -258,7 +258,7 @@ describe("#22 AI Studio 侧栏直接上传", () => {
     assert.deepEqual(await attached(task), ["周报.pdf"]);
   });
 
-  it("随消息提交别人的或伪造的令牌：发送失败并提示重新上传，助手不会被触发", pending("#22 AI Studio"), async () => {
+  it("随消息提交别人的或伪造的令牌：发送失败并提示重新上传，助手不会被触发", async () => {
     const { conversationId } = await openStudioSession(db, ids.alice, { agentId: f.agentId, fresh: true });
     for (const token of [await stage("bob", "别人的.pdf", PDF), `tsu_${randomUUID()}`]) {
       const r = await say("alice", conversationId, "挂上", { uploadTokens: [token] });
@@ -267,13 +267,13 @@ describe("#22 AI Studio 侧栏直接上传", () => {
     assert.equal(requests.length, 0);
   });
 
-  it("普通会话不收侧栏的上传令牌：直接报错，不会当作已经带上了文件", pending("#22 AI Studio"), async () => {
+  it("普通会话不收侧栏的上传令牌：直接报错，不会当作已经带上了文件", async () => {
     const r = await say("alice", await botChat("alice"), "挂上", { uploadTokens: [await stage("alice", "周报.pdf", PDF)] });
     assert.equal(r.ok, false, JSON.stringify(r));
     assert.equal(requests.length, 0);
   });
 
-  it("侧栏输入区有选择文件的入口", pending("#22 AI Studio"), () => {
+  it("侧栏输入区有选择文件的入口", () => {
     // 侧栏要登录后加载助手才渲染输入区，静态标记里看不到，这里只查结构；真实操作在工单的走查里验
     const composer = read("src/components/ai-studio/studio-panel.tsx").split("data-studio-composer")[1] ?? "";
     assert.match(composer, /data-studio-attach/);

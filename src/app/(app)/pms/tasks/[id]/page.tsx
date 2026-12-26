@@ -2,7 +2,6 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth/dal";
 import { TopBar, Page, EmptyState } from "@/components/ui/page";
 import { TaskDetailView } from "@/components/pms/task-drawer";
-import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { loadTaskDetail } from "../load-task-detail";
 
 /**
@@ -44,7 +43,6 @@ export default async function TaskPage({ params, searchParams }: PageProps<"/pms
   const deliverable = typeof sp.deliverable === "string" ? sp.deliverable : null;
   return (
     <>
-      <RegisterPageContext entityType={project ? "project" : "pms_home"} entityId={project?.id} />
       <TopBar
         crumbs={[
           { label: "PMS 项目", href: "/pms" },

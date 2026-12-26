@@ -1,4 +1,4 @@
-// 助手怎么知道会话里发过哪些文件（#21）：内置助手在历史里看到文件名与消息 id，Hermes 自己保存会话记录，只在下一轮补上新发的文件。
+// 助手怎么知道会话里发过、侧栏里上传过哪些文件（#21、#22）：内置助手在历史里看到文件名与指针，Hermes 自己保存会话记录，只在下一轮补上新发的文件。
 import "./setup-db";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -6,9 +6,12 @@ import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createAgent, createAgentSchema, createProvider, createProviderSchema } from "@/lib/ai/admin";
 import { dispatchAiReplies } from "@/lib/ai/runtime";
+import { listStudioAgents, openStudioSession, studioMessageUploads } from "@/lib/ai/studio/sessions";
 import { loadAiViewer } from "@/lib/ai/visibility";
 import { db } from "@/lib/db";
 import { buildPlainTiptapDoc, createGroup, getOrCreateDirect, recallMessage, sendTextMessage } from "@/lib/im/service";
+import type { MessageUpload } from "@/lib/im/types";
+import { stageTaskUpload } from "@/lib/pms/task-staged-media";
 import { PDF, PNG, sendChatFile, tempStorage } from "../oa-5tasks/files";
 import { setupGateway, type Fixture } from "./gateway-fixture";
 
@@ -52,9 +55,9 @@ beforeEach(() => {
 });
 
 /** who 说一句话并等助手回复，返回助手收到的非系统消息 */
-async function say(who: string, conversationId: string, text: string, mention?: string): Promise<string[]> {
-  const content = mention ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "mention", attrs: { id: mention, label: "OA 助手" } }, { type: "text", text: ` ${text}` }] }] } : buildPlainTiptapDoc(text);
-  const { message } = await db.$transaction((tx) => sendTextMessage(tx, { conversationId, senderId: ids[who], content }));
+async function say(who: string, conversationId: string, text: string, opts: { mention?: string; uploads?: MessageUpload[] } = {}): Promise<string[]> {
+  const content = opts.mention ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "mention", attrs: { id: opts.mention, label: "OA 助手" } }, { type: "text", text: ` ${text}` }] }] } : buildPlainTiptapDoc(text);
+  const { message } = await db.$transaction((tx) => sendTextMessage(tx, { conversationId, senderId: ids[who], content, uploads: opts.uploads }));
   await dispatchAiReplies(message.id);
   return request.filter((m) => m.role !== "system").map((m) => m.content);
 }
@@ -70,12 +73,30 @@ describe("内置助手", () => {
     await db.message.update({ where: { id: photos[23].messageId }, data: { orcaBranchBotId: "private-bot" } });
     const report = await sendChatFile(group, ids.alice, "验收单.pdf", PDF);
 
-    const seen = await say("alice", group, "把照片和验收单挂上", f.bot);
+    const seen = await say("alice", group, "把照片和验收单挂上", { mention: f.bot });
     assert.equal(seen[0], "alice：今天验收 3 号楼");
     assert.deepEqual(
       seen.slice(1, -1),
       [...photos.slice(14, 23).map((p, i) => `bob：[图片] 照片${15 + i}.png（消息 id：${p.messageId}）`), `alice：[文件] 验收单.pdf（消息 id：${report.messageId}）`],
     );
+  });
+});
+
+describe("AI Studio 侧栏", () => {
+  it("先传文件、过几轮才说挂到哪：助手在后面的轮次里仍看得到文件名和令牌", async () => {
+    const { token } = await stageTaskUpload(db, { id: ids.alice }, { name: "周报.pdf", bytes: PDF });
+    const { conversationId } = await openStudioSession(db, ids.alice, { agentId: f.agentId });
+    const uploads = await studioMessageUploads(db, ids.alice, conversationId, [token]);
+    const line = `[上传的文件] 周报.pdf（上传令牌：${token}）\n这是这周的周报`;
+    assert.deepEqual(await say("alice", conversationId, "这是这周的周报", { uploads }), [line]);
+    assert.deepEqual(await say("alice", conversationId, "挂到我负责的任务"), [line, "好的", "挂到我负责的任务"]);
+  });
+
+  it("助手没启用「添加任务附件」时标明不能上传，选了文件它也用不上", async () => {
+    const canAttach = async () => (await listStudioAgents(db, ids.alice)).agents.find((a) => a.id === f.agentId)!.canAttach;
+    assert.equal(await canAttach(), true);
+    await db.aiAgent.update({ where: { id: f.agentId }, data: { enabledTools: JSON.stringify(["pms_list_tasks"]) } });
+    assert.equal(await canAttach(), false);
   });
 });
 
