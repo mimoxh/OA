@@ -284,6 +284,14 @@ describe("MCP HTTP 端点鉴权", () => {
     assert.equal(GET().status, 405);
   });
 
+  it("请求体超过 60MB（网关会截断）时说明大小限制，不报成解析失败", async () => {
+    const res = await POST(mcpRequest(systemKey, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"files":[{"contentBase64":"iVBOR', { "Content-Length": String(67 * 1024 * 1024) }));
+    assert.equal(res.status, 413);
+    const { error } = await res.json();
+    assert.match(error.message, /单个不超过 10MB、合计不超过 40MB/);
+    assert.equal((await POST(mcpRequest(systemKey, "{"))).status, 400, "普通的格式错误仍是解析失败");
+  });
+
   it("浏览器来源（Origin 不符）被拒绝，防 DNS 重绑定", async () => {
     assert.equal((await mcp(systemKey, init, { Origin: "http://evil.example" })).status, 403);
     assert.equal((await mcp(systemKey, init, { Origin: "http://127.0.0.1:3000" })).status, 200);

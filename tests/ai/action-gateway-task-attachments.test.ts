@@ -2,10 +2,13 @@
 import "./setup-db";
 import { loadCurrentUser, renderNode } from "../oa-5tasks/render";
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createElement } from "react";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { approveActionPlan } from "@/lib/ai/actions/plan";
+import { confirmDraft } from "@/lib/ai/drafts";
 import { CardView } from "@/components/im/card-view";
 import { db } from "@/lib/db";
 import { createGroup } from "@/lib/im/service";
@@ -65,6 +68,33 @@ describe("谁算参与任务", () => {
     const risks: Record<string, string> = {};
     for (const who of ["bob", "alice", "carol", "pm"]) risks[who] = (await add(who, { taskId: task.id, files: [md(`${who}.md`)] })).risk;
     assert.deepEqual(risks, { bob: "L1", alice: "L1", carol: "L1", pm: "L2" });
+  });
+});
+
+describe("要确认的卡片", () => {
+  const propose = async (name: string) => {
+    const task = await db.task.create({ data: { projectId: ids.project, no: ++no, title: name, reporterId: ids.bob } });
+    const { draftId } = await add("pm", { taskId: task.id, files: [md(`${name}.md`, "机密正文")] });
+    return { task: task.id, draft: await db.aiActionDraft.findUniqueOrThrow({ where: { id: draftId } }) };
+  };
+  let no = 100;
+
+  it("只存令牌，不存文件内容，并提示上传的文件只保留 1 小时", async () => {
+    const { draft } = await propose("纪要");
+    assert.ok(!JSON.stringify(draft).includes("机密正文"));
+    assert.match(draft.payload, /tsu_/);
+    assert.match((await f.card(draft.id)).draft!.action!.warning!, /只保留 1 小时/);
+  });
+
+  it("过了 1 小时才确认：执行失败并说明文件已过期，任务上什么都没多", async () => {
+    const { task, draft } = await propose("过期");
+    const [token] = JSON.parse(draft.payload).uploadTokens;
+    const meta = path.join(process.env.ATTACHMENT_DIR!, "task-staging", `${token.slice("tsu_".length)}.json`);
+    writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), createdAt: new Date(Date.now() - 61 * 60_000).toISOString() }));
+    const { status, error } = await confirmDraft(db, draft.id, ids.pm);
+    assert.equal(status, "FAILED");
+    assert.match(error!, /已过期/);
+    assert.equal(await db.taskAttachment.count({ where: { taskId: task } }), 0);
   });
 });
 

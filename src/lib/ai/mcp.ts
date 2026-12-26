@@ -25,6 +25,7 @@ import { executeToolCall, isKnownToolName, loadToolContext, mcpToolDefs, type Ai
 import { hitRateLimit } from "./rate-limit";
 import { callPushTool, loadPushSummaries, pushToolDefs } from "./hermes-push";
 import { isPushToolName, type PushSummary } from "./hermes-push-shared";
+import type { ActionResult } from "./actions/types";
 import {
   AI_CAPABILITY_NAMES,
   aiToolLabel,
@@ -47,6 +48,8 @@ export const MCP_GRANT_MAX_CALLS = 30;
 const AUTH_FAIL_RATE_PER_MINUTE = 30;
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const TOOL_RESULT_MAX = 12_000;
+/** 与 next.config.ts 的 proxyClientMaxBodySize 一致：更大的请求体会被网关截断，读到的是半截 JSON */
+const MAX_BODY_BYTES = 60 * 1024 * 1024;
 
 const newToken = (prefix: string, bytes: number) => prefix + randomBytes(bytes).toString("base64url");
 
@@ -279,6 +282,13 @@ const textResult = (value: unknown, isError: boolean): McpToolResult => ({
 });
 const errorResult = (message: string) => textResult({ error: message }, true);
 
+/** 结果明细里的链接换成完整网址：Hermes 可能把它转发到 OA 之外。卡片里存的仍是站内路径 */
+function withPublicLinks(result: unknown): unknown {
+  const fields = (result as Pick<ActionResult, "fields"> | null)?.fields;
+  if (!fields) return result;
+  return { ...(result as object), fields: fields.map((f) => (f.href ? { ...f, href: publicBaseUrl() + f.href } : f)) };
+}
+
 /**
  * 该 profile 下所有 Agent 启用工具的并集；具体某个 Agent 未启用的工具在调用时拒绝。
  * 主动推送工具始终列出（即使 OA 侧尚未开启）：开启 / 修改白名单后无需 Hermes 重新加载即可使用。
@@ -343,7 +353,7 @@ export async function callMcpTool(client: typeof db, auth: McpAuth, params: unkn
   );
   await client.aiMcpGrant.update({ where: { id: grant.id }, data: { lastUsedAt: now } });
   await audit(client, { entityType: "ai_mcp", entityId: grant.id, action: outcome.ok ? "tool_call" : "tool_denied", detail: label, userId: grant.userId });
-  return textResult(outcome.result, !outcome.ok);
+  return textResult(withPublicLinks(outcome.result), !outcome.ok);
 }
 
 type RpcId = string | number | null;
@@ -420,6 +430,9 @@ export async function handleMcpHttp(req: Request, client: typeof db, now = new D
   }
   if (hitRateLimit(`mcp-key:${auth.credentialId}`, MCP_KEY_RATE_PER_MINUTE, 60_000, now.getTime())) {
     return json(429, rpcError(null, -32000, `请求过于频繁（每分钟最多 ${MCP_KEY_RATE_PER_MINUTE} 次）`), { "Retry-After": "60" });
+  }
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+    return json(413, rpcError(null, -32600, "请求超过 60MB，没有处理。直接给出的文件单个不超过 10MB、合计不超过 40MB，请分几次上传"));
   }
   let body: unknown;
   try {

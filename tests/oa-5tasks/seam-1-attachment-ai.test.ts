@@ -28,7 +28,7 @@ import * as pms from "@/lib/pms/service";
 import { listTaskAttachments } from "@/lib/pms/task-attachments";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
 import { chatAttachment, PDF, PNG, sendChatFile, tempStorage } from "./files";
-import { pending, read } from "./support";
+import { read } from "./support";
 
 const ACTION = "pms_add_task_attachments";
 const BASE_URL = "https://oa.example.test";
@@ -308,13 +308,13 @@ describe("#23 Hermes 经 MCP 直接上传", () => {
     };
   });
 
-  it("tools/list 给出这个工具，会话凭据必填", pending("#23 Hermes MCP"), async () => {
+  it("tools/list 给出这个工具，会话凭据必填", async () => {
     const tool = (await rpc("tools/list", {})).tools.find((t) => t.name === ACTION);
     assert.ok(tool, `tools/list 应包含 ${ACTION}`);
     assert.deepEqual(tool.inputSchema.required.sort(), [MCP_SESSION_ARG, "taskId"].sort());
   });
 
-  it("直接上传文字和二进制内容：返回附件名和完整网址，提问人打开就是上传的内容", pending("#23 Hermes MCP"), async () => {
+  it("直接上传文字和二进制内容：返回附件名和完整网址，提问人打开就是上传的内容", async () => {
     const task = await newTask("Hermes 交付");
     const markdown = "# 调研结论\n\n先做附件，再做视图。\n";
     const { isError, payload } = await callTool("alice", { taskId: task, files: [{ name: "调研结论.md", text: markdown }, { name: "截图.png", contentBase64: PNG.toString("base64") }] });
@@ -327,7 +327,7 @@ describe("#23 Hermes 经 MCP 直接上传", () => {
     for (const expected of [Buffer.from(markdown), PNG]) assert.ok(contents.some((c) => c.equals(expected)));
   });
 
-  it("不是自己参与的任务：先出确认卡，本人确认后挂上的就是当时上传的内容", pending("#23 Hermes MCP"), async () => {
+  it("不是自己参与的任务：先出确认卡，本人确认后挂上的就是当时上传的内容", async () => {
     const task = (await pms.createTask(db, (await loadCurrentUser(ids.alice))!, ids.project, { title: "经理代传" })).id;
     const { isError, payload } = await callTool("mgr", { taskId: task, files: [{ name: "会议纪要.md", text: "# 纪要\n\n按期上线。\n" }] });
     assert.equal(isError, false, JSON.stringify(payload));
@@ -338,7 +338,7 @@ describe("#23 Hermes 经 MCP 直接上传", () => {
     assert.equal(await (await openLink("alice", file)).text(), "# 纪要\n\n按期上线。\n");
   });
 
-  it("权限跟着提问人：不能往看不到的任务里挂，什么都不留下", pending("#23 Hermes MCP"), async () => {
+  it("权限跟着提问人：不能往看不到的任务里挂，什么都不留下", async () => {
     const task = await newTask("别人的任务");
     const before = storage.taskFiles();
     const { isError, payload } = await callTool("carol", { taskId: task, files: [{ name: "越权.md", text: "x" }] });
