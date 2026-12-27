@@ -151,6 +151,32 @@ describe("IM 会话列表菜单（buildConversationMenuItems）", () => {
     assert.equal(leave && (leave.kind === undefined || leave.kind === "item") ? leave.danger : false, true);
   });
 
+  it("已失效的 Orca 群聊：有「删除此群聊」（标红）没有「退出群聊」；同步中的群聊两者都没有", () => {
+    const stale = mkConv({ type: "GROUP", name: "开发组", peerId: null, orcaGroup: { groupId: "g1", stale: true } });
+    const items = normalizeActionItems(
+      buildConversationMenuItems({
+        conv: stale,
+        onTogglePin: noop,
+        onToggleMute: noop,
+        onMarkRead: noop,
+        onMarkUnread: noop,
+        onHide: noop,
+        onDeleteGroup: noop,
+      }),
+    );
+    const del = items.find((i) => i.key === "delete-group");
+    assert.ok(del && (del.kind === undefined || del.kind === "item"), "有删除此群聊");
+    assert.equal(del && (del.kind === undefined || del.kind === "item") ? del.danger : false, true);
+    assert.equal(keysOf(items).includes("leave-group"), false, "Orca 群聊没有退出群聊");
+
+    const inSync = mkConv({ type: "GROUP", name: "开发组", peerId: null, orcaGroup: { groupId: "g1", stale: false } });
+    const syncKeys = keysOf(
+      buildConversationMenuItems({ conv: inSync, onTogglePin: noop, onToggleMute: noop, onMarkRead: noop, onMarkUnread: noop, onHide: noop }),
+    );
+    assert.equal(syncKeys.includes("delete-group"), false, "没有回调就没有删除项");
+    assert.equal(syncKeys.includes("leave-group"), false);
+  });
+
   it("系统通知 BOT 会话：仅保留置顶/免打扰/已读未读/移除，空消息会话不显示标记为未读", () => {
     const bot = mkConv({
       type: "BOT",

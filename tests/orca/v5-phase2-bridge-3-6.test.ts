@@ -94,8 +94,9 @@ function mkTmpDir() {
 
 describe("Bridge 3.6.0 · 版本", () => {
   it("BRIDGE_VERSION / MIN_BOT_SET_MODEL_BRIDGE_VERSION / isBridgeVersionAtLeast", () => {
-    assert.equal(BRIDGE_VERSION, "3.6.0");
-    assert.equal(MIN_BOT_SET_MODEL_BRIDGE_VERSION, BRIDGE_VERSION);
+    assert.equal(BRIDGE_VERSION, "3.7.0");
+    assert.equal(MIN_BOT_SET_MODEL_BRIDGE_VERSION, "3.6.0");
+    assert.equal(isBridgeVersionAtLeast(BRIDGE_VERSION, MIN_BOT_SET_MODEL_BRIDGE_VERSION), true);
     assert.equal(isBridgeVersionAtLeast("3.6.0", "3.6.0"), true);
     assert.equal(isBridgeVersionAtLeast("3.5.4", "3.6.0"), false);
   });

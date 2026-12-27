@@ -972,7 +972,7 @@ function scheduleOrcaConvRefresh() {
 }
 
 
-function removeConversationLocal(convId: string) {
+export function removeConversationLocal(convId: string) {
   if (state.convs.delete(convId)) sortConvs();
   state.messages.delete(convId);
   state.members.delete(convId);

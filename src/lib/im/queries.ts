@@ -302,7 +302,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
           // 单聊只需对端 1 行（群聊该行结果不使用）
           members: { where: { userId: { not: userId } }, take: 1, include: { user: { select: peerSelect } } },
           messages: { where: branchVisibleWhere(viewerBots), orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
-          orcaNativeGroup: { select: { id: true, ownerUserId: true } },
+          orcaNativeGroup: { select: { id: true, ownerUserId: true, members: { select: { botId: true } } } },
         },
       },
     },
@@ -352,7 +352,12 @@ export async function listConversations(userId: string, client: DbClient = db): 
       },
       m.conversation.messages[0] ?? null,
     );
-    if (m.conversation.orcaNativeGroup) dto.orcaGroup = { groupId: m.conversation.orcaNativeGroup.id };
+    if (m.conversation.orcaNativeGroup) {
+      const seats = m.conversation.orcaNativeGroup.members;
+      // 席位决定成员：成员数 = 所有者 1 人 + viewer 看得见的在席 Bot 数；零席位 = 已失效
+      dto.memberCount = 1 + new Set(seats.map((seat) => seat.botId).filter((botId) => viewerBots.has(botId))).size;
+      dto.orcaGroup = { groupId: m.conversation.orcaNativeGroup.id, stale: seats.length === 0 };
+    }
     applyBranchSummary(dto, branchSummaries.get(m.conversationId));
     const orcaBotId = m.conversation.type === "DIRECT" && peerMember ? orcaPeerMap.get(peerMember.userId) : undefined;
     if (orcaBotId) {
@@ -402,7 +407,7 @@ export async function getConversation(
         include: {
           members: { include: { user: { select: peerSelect } } },
           messages: { where: branchVisibleWhere(viewerBots), orderBy: { seq: "desc" }, take: 1, include: { sender: { select: { name: true } } } },
-          orcaNativeGroup: { select: { id: true } },
+          orcaNativeGroup: { select: { id: true, members: { select: { botId: true } } } },
         },
       },
     },
@@ -423,7 +428,7 @@ export async function getConversation(
     },
     conv.messages[0] ?? null,
   );
-  if (conv.orcaNativeGroup) dto.orcaGroup = { groupId: conv.orcaNativeGroup.id };
+  if (conv.orcaNativeGroup) dto.orcaGroup = { groupId: conv.orcaNativeGroup.id, stale: conv.orcaNativeGroup.members.length === 0 };
   if (conv.type === "DIRECT" && peerMember) {
     const orcaRows = await resolveOrcaVirtualPeers(client, [peerMember.userId]);
     const orcaBotId = orcaRows.get(peerMember.userId);
@@ -450,8 +455,11 @@ export async function getConversation(
           (await client.orcaBot.findMany({ where: { AND: [{ id: { in: [...visibleBots] } }, orcaBotCapabilityWhere(userId, "use")] }, select: { id: true } })).map((b) => b.id),
         )
       : new Set<string>();
+    // Orca 原生群聊的成员 = 所有者 + 有席位的 Bot；升级前残留的虚拟成员行（席位早没了）不再出现
+    const seatedBots = conv.orcaNativeGroup ? new Set(conv.orcaNativeGroup.members.map((seat) => seat.botId)) : null;
     members = conv.members
       .filter((m) => !isHiddenOrcaMember(m.userId, orcaMembers, visibleBots))
+      .filter((m) => !seatedBots || m.userId === userId || seatedBots.has(orcaMembers?.get(m.userId) ?? ""))
       .map((m) => {
         const botId = visibleBotId(visibleBots, orcaMembers?.get(m.userId));
         return {

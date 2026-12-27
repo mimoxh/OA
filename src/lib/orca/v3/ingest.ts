@@ -21,7 +21,7 @@ import { sanitizeAccountKey } from "./usage-view";
 import { isClosedItemStatus } from "./view-helpers";
 import { chatStateTier } from "./chat-state";
 import { ensureOrcaBotVirtualUser } from "../virtual-user";
-import { syncOrcaNativeGroups } from "../native-groups";
+import { retireMissingSeats, syncOrcaNativeGroups, type NativeGroupSeat } from "../native-groups";
 import { mirrorOrcaNativeGroups } from "../native-group-messaging";
 import { mirrorGroupBranches } from "../group-branch-dispatch";
 import { sanitizeIngestAgentCatalog } from "../bot-model-shared";
@@ -257,7 +257,7 @@ export const bridgeSyncV3PayloadSchema = z.object({
     updatedAt: dateish,
   })).max(50).optional(),
   ports: z.array(z.object({ port: z.number().int(), protocol: z.string().max(20).nullish() })).max(200).optional(),
-  complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional(), usage: z.boolean().optional(), ports: z.boolean().optional() }).optional(),
+  complete: z.object({ setups: z.boolean().optional(), worktrees: z.boolean().optional(), bots: z.boolean().optional(), items: z.boolean().optional(), automations: z.boolean().optional(), workers: z.boolean().optional(), agents: z.boolean().optional(), usage: z.boolean().optional(), ports: z.boolean().optional(), sessions: z.boolean().optional(), groups: z.boolean().optional() }).optional(),
 });
 
 async function upsertPeers(client: DbClient, instanceId: string, peers: z.output<typeof bridgeSyncV3PayloadSchema>["peers"], now: Date) {
@@ -838,9 +838,12 @@ export async function ingestBridgeSyncV3(
     for (const bot of nodeBots) await ensureOrcaBotVirtualUser(client, bot);
   }
 
+  // 只有「inventory 层 + complete.groups === true + 载荷确实带 groups 段」才是权威完整盘点，可以据此对账缺失席位
+  const groupsComplete = payload.layer === "inventory" && payload.complete?.groups === true && payload.groups !== undefined;
   // v5 #12：群会话归并为所有者的 Orca 原生群聊（仅所有者可见）
+  let nativeGroupSeats: NativeGroupSeat[] = [];
   if (payload.sessions !== undefined || payload.groups !== undefined) {
-    await syncOrcaNativeGroups(client, { hostId: legacy.hostId, hostKey, sessions, groups: payload.groups ?? [] }, now);
+    nativeGroupSeats = await syncOrcaNativeGroups(client, { hostId: legacy.hostId, hostKey, sessions, groups: payload.groups ?? [], complete: groupsComplete }, now);
   }
   // v5 #13：成员 Bot 群会话上的新助手消息与待拍板事项回写进原生群聊（幂等）
   if (payload.sessions !== undefined || payload.groups !== undefined || payload.bots !== undefined) {
@@ -848,6 +851,8 @@ export async function ingestBridgeSyncV3(
     // v5 #15 / Phase 3：普通群私密支线话题上 Bot 主动发出的新消息与新待拍板事项写回支线（幂等）
     await mirrorGroupBranches(client, { hostId: legacy.hostId });
   }
+  // 席位对账放在消息回写之后：mirrorOrcaNativeGroups 经席位找群聊，群被删前最后的消息必须先落进它的历史
+  if (groupsComplete) await retireMissingSeats(client, { hostId: legacy.hostId, reported: nativeGroupSeats });
 
   return {
     nodeId: node.id,

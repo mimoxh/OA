@@ -16,6 +16,7 @@ import {
   Mail,
   MailOpen,
   MessageCircle,
+  MessageSquareX,
   MessageSquarePlus,
   MessageSquareReply,
   MessageSquareText,
@@ -50,6 +51,7 @@ export interface ConversationMenuParams {
   onClearAiContext?: () => void;
   onHide: () => void;
   onLeaveGroup?: () => void;
+  onDeleteGroup?: () => void;
 }
 
 /** 构造 IM 会话列表项的统一菜单（桌面右键 + 行尾 ⋯ + 手机长按 ActionSheet 三端同源） */
@@ -64,6 +66,7 @@ export function buildConversationMenuItems({
   onClearAiContext,
   onHide,
   onLeaveGroup,
+  onDeleteGroup,
 }: ConversationMenuParams): ActionMenuItem[] {
   const isBotSystem = conv.type === "BOT";
   const isDirect = conv.type === "DIRECT";
@@ -133,6 +136,14 @@ export function buildConversationMenuItems({
       danger: true,
       hidden: !isGroup || !onLeaveGroup,
       onSelect: onLeaveGroup,
+    },
+    {
+      key: "delete-group",
+      label: "删除此群聊",
+      icon: <MessageSquareX />,
+      danger: true,
+      hidden: !onDeleteGroup,
+      onSelect: onDeleteGroup,
     },
   ];
 }

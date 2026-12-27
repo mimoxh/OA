@@ -51,6 +51,9 @@ import { useLongPress } from "@/components/mobile/use-long-press";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { RemarkDialog } from "./remark-dialog";
 import { buildConversationMenuItems } from "./im-menu-items";
+import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/common";
+import { useDeleteStaleGroup } from "./use-delete-stale-group";
 
 const BOT_ICONS: Record<BotKey, ReactNode> = {
   approval: <ClipboardCheck className="size-4 text-white" />,
@@ -165,6 +168,8 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [remarkOpen, setRemarkOpen] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
+  const deleteStaleGroup = useDeleteStaleGroup(conv);
   const longPress = useLongPress(() => setSheetOpen(true));
 
   const buildMenu = () =>
@@ -190,6 +195,8 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
       },
       // Orca 原生群聊的成员由 Orca 同步，不能在 OA 里退出（可以隐藏）
       onLeaveGroup: conv.type === "GROUP" && !conv.orcaGroup ? () => setConfirmLeave(true) : undefined,
+      // 只有已失效的 Orca 原生群聊能手动删除；删除走二次确认对话框
+      onDeleteGroup: conv.orcaGroup?.stale ? () => setConfirmDeleteGroup(true) : undefined,
     });
 
   const sheetData = sheetOpen ? toSheetActions(buildMenu(), () => setSheetOpen(false)) : null;
@@ -236,6 +243,11 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{convTime(conv.lastMessageAt)}</span>
             </span>
             <span className="mt-0.5 flex items-center gap-1.5">
+              {conv.orcaGroup?.stale && (
+                <span className="shrink-0" data-conv-orca-stale>
+                  <Badge>已失效</Badge>
+                </span>
+              )}
               {workingBot ? (
                 <span
                   data-conv-bot-status="working"
@@ -308,6 +320,10 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
             name={conv.name}
             remark={conv.peerRemark}
           />
+        )}
+
+        {conv.orcaGroup?.stale && (
+          <ConfirmDialog {...deleteStaleGroup} open={confirmDeleteGroup} onOpenChange={setConfirmDeleteGroup} />
         )}
 
         {conv.type === "GROUP" && (

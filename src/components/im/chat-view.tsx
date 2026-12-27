@@ -87,6 +87,9 @@ import { useBackHandler } from "@/components/mobile/back-stack";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MOBILE_DRAWER } from "./drawer";
 import { buildGroupMemberMenuItems, buildOrcaBotMemberMenuItems } from "./im-menu-items";
+import { Badge } from "@/components/ui/badge";
+import { ConfirmButton } from "@/components/ui/common";
+import { useDeleteStaleGroup } from "./use-delete-stale-group";
 import type { GroupAddableOrcaBot } from "@/lib/orca/group-branch";
 import { orcaBotChatHref } from "@/lib/orca/v3/ui-shared";
 
@@ -153,6 +156,8 @@ export function ChatView({
   }, [convId, router]);
 
   const conv = useConversation(convId) ?? initialConversation;
+  // 已失效的 Orca 原生群聊：只保留历史，输入区换成删除入口
+  const stale = !!conv.orcaGroup?.stale;
   const liveMembers = useGroupMembers(convId);
   const runBots = useMemo(() => {
     if (!runConfig) return [];
@@ -262,6 +267,11 @@ export function ChatView({
                 <span className="shrink-0 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2">
                   {BIZ_META[conv.bizType].tag}
                 </span>
+              )}
+              {stale && (
+                <Badge className="shrink-0">
+                  已失效
+                </Badge>
               )}
             </div>
             <ChatHeaderSubtitle conv={conv} fallback={subtitle} />
@@ -417,7 +427,7 @@ export function ChatView({
         <MessageList
           conv={conv}
           me={me}
-          onReply={setReplyTo}
+          onReply={stale ? undefined : setReplyTo}
           onOpenThread={handleOpenThread}
           focusSeq={focusSeq}
           onClearFocusSeq={clearFocusSeq}
@@ -425,6 +435,14 @@ export function ChatView({
         {conv.type === "BOT" ? (
           <div className="shrink-0 border-t border-line bg-sidebar px-4 py-3 text-center text-[13px] text-ink-3">
             机器人会话不支持回复
+          </div>
+        ) : stale ? (
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t border-line bg-sidebar px-4 py-3 text-[13px] text-ink-3 max-md:pb-[calc(var(--sab)+8px)]"
+            data-orca-group-stale
+          >
+            <span>这个群已从 Orca 移除，只保留历史消息</span>
+            <DeleteStaleGroupButton conv={conv} />
           </div>
         ) : (
           <>
@@ -478,6 +496,12 @@ export function ChatView({
   );
 }
 
+/** 已失效群聊底栏 / 群设置共用的删除按钮：确认文案经 useDeleteStaleGroup 与列表菜单同源 */
+function DeleteStaleGroupButton({ conv, className }: { conv: ConversationDTO; className?: string }) {
+  const props = useDeleteStaleGroup(conv);
+  return <ConfirmButton {...props} size="sm" variant="danger" className={cn("pointer-coarse:min-h-10", className)}>删除此群聊</ConfirmButton>;
+}
+
 function ChatHeaderSubtitle({ conv, fallback }: { conv: ConversationDTO; fallback: string }) {
   const remarks = useRemarks();
   const activeBotStatuses = useConversationActiveBotStatuses(conv.id);
@@ -524,6 +548,7 @@ function GroupSettings({
 
   // Orca 原生群聊：名称与成员由 Orca 同步，OA 里只读（不改名、不加减成员、不转让、不退出）
   const readOnly = !!conv.orcaGroup;
+  const staleGroup = !!conv.orcaGroup?.stale;
   const myRole = readOnly ? "MEMBER" : (members?.find((m) => m.id === me.id)?.role ?? conv.role);
   const memberIds = useMemo(() => (members ?? []).map((m) => m.id), [members]);
   const [pickingBot, setPickingBot] = useState(false);
@@ -583,7 +608,10 @@ function GroupSettings({
             </button>
           </div>
         ) : (
-          <div className="mb-4 truncate text-sm text-ink">{conv.name}</div>
+          <div className="mb-4 flex items-center gap-2 truncate text-sm text-ink">
+            <span className="truncate">{conv.name}</span>
+            {staleGroup && <Badge className="shrink-0">已失效</Badge>}
+          </div>
         )}
 
         {/* 成员 */}
@@ -605,7 +633,9 @@ function GroupSettings({
         )}
         {readOnly && (
           <p className="mb-2 px-1.5 text-xs leading-5 text-ink-3" data-orca-group-note>
-            这是从 Orca 同步的原生群组，只有你能看到。名称与成员 Bot 以 Orca 为准。
+            {staleGroup
+              ? "这个群已从 Orca 移除，只保留历史消息。Orca 重新上报这个群时会自动恢复。"
+              : "这是从 Orca 同步的原生群组，只有你能看到。名称与成员 Bot 以 Orca 为准。"}
           </p>
         )}
         {!adding && !readOnly && (
@@ -726,7 +756,11 @@ function GroupSettings({
           })}
         </div>
       </div>
-      {!readOnly && (
+      {staleGroup ? (
+      <div className="shrink-0 border-t border-line p-3 max-md:pb-[calc(var(--sab)+12px)]">
+        <DeleteStaleGroupButton conv={conv} className="w-full" />
+      </div>
+      ) : !readOnly && (
       <div className="shrink-0 border-t border-line p-3">
         <button
           onClick={() => setConfirmLeave(true)}

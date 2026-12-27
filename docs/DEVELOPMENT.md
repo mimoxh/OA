@@ -177,6 +177,17 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 能力探测：`instance.capabilities.botSetModel = { supported, options }` 来自 `orca agent-context --json` 里 `["bot","set"]` 命令及其参数。本机 Orca 1.4.294 没有 `orca bot set`，探测结果为 `supported: false`。
 - `bot.set_model` 指令：负载只有 `botId / orcaBotId / agent / model / effort`。桥端严格校验字符集（禁止以 `-` 开头、控制字符、空白、shell 元字符，非字符串直接拒绝），按 `orcaBotId` 在本机 `orca bot list` 里解析 Bot（argv 只用本机名称），再对照本机目录复核基座 / 模型 / 档位，最后以参数数组执行 `orca bot set --bot <name> --agent <agent> [--model <model>] [--effort <effort>]`。CLI 不支持时以「当前主机的 Orca CLI 不支持 bot set」失败，OA 侧配置不变。执行成功后桥端复读 `bot list`（`bot list` 没有该键时才只从 `bot.json` 补 `model/effort`），并严格返回契约回执 `{status: "applied"|"mismatch"|"unverified", verified, orcaBotId, requested, observed, applied}`：只有复读明确给出的字段才算已验证（非空白字符串，或显式 `null` / 长度为 0 的空串 `""` = 确认为空 / 默认），键缺失、值不可读或纯空白字符串（`" "`、`"\t"` 等，R3）一律 `unverified`，绝不把「读不到」当成 `null` 去比对；`applied` 必须 verified，且完整显式的 observed 与 requested、applied 逐字段一致；复读不一致是 `mismatch`，无法确认是 `unverified`，三者都不抛指令执行异常。
 
+### Bridge 3.7.0 与 Orca 原生群组的生命周期
+
+席位指一只 Bot 在 Orca 群组里的会话（id 以 `bot-group-member-` 开头），对应一行 `OrcaNativeGroupMember`。群组删除或 Bot 移出后，席位会话仍一直列在 `orca bot chats --all` 里，只是变成 `closed: true, reason: "ended"`。
+
+- 载荷：`inventory` 的 `complete` 多了 `sessions` 和 `groups`。`sessions` 为 true 需要：`bot list` 和每个本机 Bot 的 `bot chats` 都成功并带 `chats`；没有「`bot list` 说有开着的会话、这里却一条都没有」的 Bot（Orca 的会话宿主没起来时，CLI 照样返回成功和空列表）；没有 Orca 核实不了的席位（`reason` 不是 `ended`）；`worktree ps` 成功且没有截断。`groups` 为 true 还要求每个开着的席位都进了 `groups[]`。
+- 关闭的席位照常作为会话上传，但不算群成员：Bridge 不再把它归进 `groups[]`，服务端也忽略旧版 Bridge 归进来的。
+- 群里有哪些 Bot 以席位为准，不看 `ConversationMember`。一个席位都没有就是「已失效」。失效由席位推出，没有单独的字段，所以级联删除不会漏标，升级前的孤儿群不用迁移，重新上报后自动恢复。
+- 撤席位只有两处：完整盘点（`inventory`、`complete.groups === true`、带 `groups`）撤掉上报的那台机器上没再出现的席位；移除节点记录撤掉该节点的席位。吊销节点、`activity` 层、没采集全的盘点和旧版 Bridge 都不撤。
+- 上报的群组先按「所有者 + `groupKey`」找群聊。找不到时，如果它的席位已经在某个群聊里，而那个群聊的席位又全在这台机器上，就是同一个群改了名，沿用原来的群聊。只有完整盘点会改写 `groupKey`。
+- 删除：`/messages` 的「删除此群聊」走 `deleteStaleOrcaNativeGroup`。只有所有者能删，会话、成员和消息一起删除；还有席位时返回 409 `native_group_active`。其他人（含超管）得到和群聊不存在时一样的 404，另记一条不含群名的 `denied` 审计。
+
 ### 单聊里切换基座 / 模型 / 思考强度
 
 - 接口：`GET / POST /api/orca/bots/[id]/model`（`src/lib/orca/bot-model.ts`）。读取返回当前配置、挂起中的切换、最近一次失败、该 Bot 所在主机上报的目录与是否可切换（`host_unmanaged` / `node_unavailable` / `bridge_upgrade_required` / `cli_unsupported` / `catalog_empty`）。

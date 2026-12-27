@@ -116,6 +116,8 @@ export async function assertNativeGroupMessageTargets(client: DbClient, conversa
     select: { members: { select: { bot: { select: { virtualUser: { select: { userId: true } } } } } } },
   });
   if (!group) return;
+  // 一个席位都没有 = 群已离开 Orca：@ 谁也到不了，发送前就拒掉
+  if (!group.members.length) throw new Error("这个群已经不在 Orca 里了，不能再发送消息");
   const memberUserIds = new Set(group.members.map((m) => m.bot.virtualUser?.userId).filter((x): x is string => !!x));
   if (!mentionIds.some((id) => memberUserIds.has(id))) throw new Error("请 @ 群里的 Bot，消息会发到它在 Orca 群组里的会话");
 }

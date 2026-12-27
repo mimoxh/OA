@@ -33,6 +33,7 @@ import { conversationUserIds } from "@/lib/im/queries";
 import { clearBotWorkingStatusAndPublish } from "@/lib/bots/status";
 import { dispatchBotMessage, type BotMessageOrigin } from "@/lib/bots/dispatch";
 import { withDeferredDeniedAudits } from "@/lib/orca/guard";
+import { deleteStaleOrcaNativeGroup } from "@/lib/orca/native-groups";
 import { studioMessageContext, studioMessageUploads } from "@/lib/ai/studio/sessions";
 import { MAX_STAGED_TASK_ATTACHMENTS, stagedTaskUploadLimitText } from "@/lib/pms/task-staged-media-shared";
 import {
@@ -415,5 +416,13 @@ export async function dismissWebhookBotStatusAction(input: z.input<typeof dismis
       recipientUserIds: ids,
       onlyIfFailed: true,
     });
+  });
+}
+
+/** 所有者手动删除已失效的 Orca 原生群聊（仍在同步的群 409，他人的群 404） */
+export async function deleteStaleOrcaGroup(conversationId: string) {
+  return runAction(null, async (user) => {
+    const parsedId = parseInput(id, conversationId);
+    await deleteStaleOrcaNativeGroup(db, user, parsedId);
   });
 }

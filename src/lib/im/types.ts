@@ -87,7 +87,11 @@ export type ConversationDTO = {
   /** AI Studio 侧栏的情境会话（不在普通 IM 列表中显示） */
   studio?: boolean;
   /** v5 #12：由 Orca 原生群组同步而来的群聊（仅所有者可见；名称与成员由 Orca 同步） */
-  orcaGroup?: { groupId: string } | null;
+  orcaGroup?: {
+    groupId: string;
+    /** 已失效 = 群聊一个席位（OrcaNativeGroupMember）都没有，即群已离开 Orca：只保留历史，不能再发消息，所有者可手动删除；重新上报自动恢复 */
+    stale: boolean;
+  } | null;
 };
 
 /** AI Studio 消息携带的页面情境（服务端按发送人权限重验后写入的指针与标签，不含正文） */

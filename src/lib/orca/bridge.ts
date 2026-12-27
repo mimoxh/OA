@@ -25,6 +25,8 @@ import { dedupeSessionsByOrcaId, isEmptyWorkspaceAgentReport, isIdentityProtecte
 import { isClosedItemStatus } from "./v3/view-helpers";
 import { chatStateTier, isHardClosedChatState } from "./v3/chat-state";
 import { withOrcaWriteTransaction } from "./v3/tx";
+import { queueEvent } from "@/lib/realtime/buffer";
+import { reconcileOrcaNativeGroups } from "./native-groups";
 import { parseUrlBounded } from "@/lib/url/bounded";
 
 function hashWorktreeIdServer(raw: string): string {
@@ -516,6 +518,10 @@ export async function removeRevokedBridgeNode(
     if (!node) throw new OrcaPluginError(404, "not_found", "节点不存在");
 
     const refs = await collectRevokedNodeRemovalRefs(tx, nodeId);
+    // 节点删除会级联带走 Bot、会话与席位：先记下哪些 Orca 原生群聊在本节点上有席位，删完后收敛它们的成员行
+    const nativeGroupIds = (
+      await tx.orcaNativeGroup.findMany({ where: { members: { some: { bot: { host: { nodeId } } } } }, select: { id: true } })
+    ).map((g) => g.id);
     const blockers = await collectRevokedNodeBlockers(tx, nodeId);
     if (blockers.length) {
       throw new OrcaPluginError(409, "node_in_use", nodeInUseMessage(blockers));
@@ -583,6 +589,11 @@ export async function removeRevokedBridgeNode(
     }
     for (const ids of chunkList(refs.virtualUserIds, REMOVAL_CHUNK_SIZE)) {
       await tx.user.updateMany({ where: { id: { in: ids } }, data: { active: false } });
+    }
+
+    // 席位已随节点级联删除：群里残留的 Bot 虚拟成员行（虚拟用户只停用、不删除）清掉，群聊随后由查询层按零席位推导为已失效
+    for (const group of await reconcileOrcaNativeGroups(tx, nativeGroupIds)) {
+      queueEvent([group.ownerUserId], { type: "conversation.updated", conversationId: group.conversationId });
     }
 
     await audit(tx, {

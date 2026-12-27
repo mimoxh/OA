@@ -11,10 +11,12 @@ Read this before you change `src/lib/orca`, `src/components/orca`, `src/app/api/
 - Raw remotes, intranet hosts and setup names are for the checkout's owner only. Other viewers get project identity from `loadVisibleProjectIdentities` / `bindingRepoDisplayName` (the `OrcaProject` row aggregates checkouts the viewer may not see) and text through the redactors in `remotes.ts`. Local filesystem paths never leave the server.
 - Realtime events go to `orcaBotAudienceIds` / `taskRunEventAudienceIds`, not to all project members.
 - Private branch messages live in a hidden companion conversation. Return the public conversation id; a companion id answers 404.
+- A native group chat belongs to its owner alone. A grant on a member Bot does not open it, and there is no super-admin path.
 
 ## Rows that look alive
 
 - Deleting a machine leaves its `OrcaInstance` and `OrcaHostSetup` rows behind. Whatever lists, counts or names instances or checkouts drops them with `loadStaleInstanceIds` / `dropStaleInstanceRows` (`v3/session-link.ts`).
+- A native group chat with no `OrcaNativeGroupMember` rows (seats) has left Orca. Read its Bots from the seats: `ConversationMember` can still hold Bots of removed machines.
 
 ## Writes
 

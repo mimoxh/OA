@@ -130,7 +130,7 @@ export function ThreadDrawer({
         <WebhookBotTypingIndicator conversationId={conv.id} threadRootId={rootId} meId={me.id} inThread />
       </div>
 
-      {conv.type !== "BOT" && <Composer conv={conv} me={me} threadRootId={rootId} compact />}
+      {conv.type !== "BOT" && !conv.orcaGroup?.stale && <Composer conv={conv} me={me} threadRootId={rootId} compact />}
     </aside>
   );
 }

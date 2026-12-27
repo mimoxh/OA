@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.6.0";
+export const BRIDGE_VERSION = "3.7.0";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -2161,6 +2161,8 @@ export function mergeV3Sessions(botSessions, agentSessions) {
     }
     if (owner.sessionKind !== "bot_chat") continue;
     for (const key of ["workspaceKey", "orcaRepoId", "worktreeName", "branch"]) {
+      // 群成员席位（chatKind group）不从 agent 行补 workspaceKey：那是 Bot 的主页工作区，不是群的工作区，补了会把一个群拆成每 Bot 一个
+      if (key === "workspaceKey" && owner.chatKind === "group") continue;
       if ((owner[key] === undefined || owner[key] === null || owner[key] === "") && ag[key]) owner[key] = ag[key];
     }
   }
@@ -2357,6 +2359,11 @@ function folderWorkspaceKeysByName(worktrees) {
   return map;
 }
 
+/** 群成员席位里仍开着的部分：已关闭（closed）的席位不再是群组成员，但仍作为会话上传 */
+function openGroupSeats(sessions) {
+  return (Array.isArray(sessions) ? sessions : []).filter((s) => s && s.chatKind === "group" && s.state !== "closed");
+}
+
 /**
  * v5 #12 Orca 原生群组元数据：从已采集（已脱敏）的群成员 Bot 会话归并。
  * 去重键：群工作区 key（ws:<workspaceKey>），没有工作区 key 时按群名（name:<群名>）；
@@ -2364,8 +2371,8 @@ function folderWorkspaceKeysByName(worktrees) {
  */
 export function deriveV3Groups(sessions) {
   const groups = new Map();
-  for (const s of Array.isArray(sessions) ? sessions : []) {
-    if (!s || s.chatKind !== "group" || !s.orcaBotId || !s.orcaSessionId) continue;
+  for (const s of openGroupSeats(sessions)) {
+    if (!s.orcaBotId || !s.orcaSessionId) continue;
     const name = cleanV3Text(s.groupName, 160);
     const workspaceKey = typeof s.workspaceKey === "string" && s.workspaceKey ? s.workspaceKey : null;
     if (!name && !workspaceKey) continue;
@@ -2533,6 +2540,8 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
   const botListRes = await runOrca(["bot", "list", ...envLocal, "--json"], timeoutMs);
   let botsOk = botListRes.ok === true;
   let itemsOk = botsOk;
+  // sessionsOk：本轮会话采集是否权威完整（完整性标记 complete.sessions / complete.groups 的唯一依据）
+  let sessionsOk = botListRes.ok === true && Array.isArray(botListRes.result?.bots);
   for (const b of Array.isArray(botListRes.result?.bots) ? botListRes.result.bots : []) {
     if (b?.server) continue;
     const botName = String(b.name || b.id || "Bot");
@@ -2543,6 +2552,8 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
     const [chatsRes, itemsPage, toolsRes] = await Promise.all([chatsPromise, itemsPromise, toolsPromise]);
     if (!chatsRes.ok || (toolsRes && !toolsRes.ok)) botsOk = false;
     if (!itemsPage.ok) itemsOk = false;
+    // 会话完整性：查询失败、应答没有 chats 数组，或 bot list 说有开着的会话（chats.count > 0）却一条都没回来，都不算采全
+    if (!chatsRes.ok || !Array.isArray(chatsRes.result?.chats) || (!chatsRes.result.chats.length && Number(b.chats?.count) > 0)) sessionsOk = false;
     const items = itemsPage.rows.map(normalizeV3Item).filter((it) => it.uid);
     const counts = {};
     for (const it of items) counts[it.status] = (counts[it.status] || 0) + 1;
@@ -2578,6 +2589,8 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
       if (!ch?.id) continue;
       // 真实 `orca bot chats` 没有 chatKind / paneKey：群成员会话的唯一特征是 id 以 bot-group-member- 开头，标题即群名（如「开发组」）
       const isGroupMember = String(ch.id).startsWith("bot-group-member-");
+      // 已关闭席位的 reason 不是 "ended" 说明 Orca 自己也没能核实它，这一轮不能当作权威完整
+      if (isGroupMember && ch.closed === true && ch.reason && ch.reason !== "ended") sessionsOk = false;
       const groupName = isGroupMember ? cleanV3Text(ch.title, 160) : null;
       const groupWorkspaceKey = groupName ? opts.folderWorkspaceKeyByName?.get(groupName) ?? null : null;
       sessions.push({
@@ -2597,7 +2610,9 @@ async function collectV3BotSection(runOrca, envLocal, timeoutMs, opts = {}) {
       });
     }
   }
-  return { bots, sessions, botsOk, itemsOk };
+  // 有本机 Bot 却一条会话都没采到：会话宿主不可用（真实 CLI 此时 ok = true、chats 为空），不等于「什么会话都没有」
+  if (bots.length && !sessions.length) sessionsOk = false;
+  return { bots, sessions, botsOk, itemsOk, sessionsOk };
 }
 
 /** 活跃/变更会话正文尾部增量：只拉取指纹变化者；inventory 可强制全量建立本地缓存。 */
@@ -2832,6 +2847,8 @@ export async function collectLocalInventory(deps = {}) {
       usage: accountRes.ok === true,
       ports: portsRes.ok === true,
     },
+    // 会话与群组完整性：worktree ps 失败 / 被截断时认不出群工作区，群组的键会变，同样不算采全
+    sessionsComplete: botSection.sessionsOk === true && psRes.ok === true && psRes.result?.truncated !== true,
     nextCache,
     nextWorkerCursors,
   };
@@ -3295,6 +3312,14 @@ async function waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId, env
 /** 组装服务端 zod 契约对应的 v3 同步载荷。 */
 export function buildV3Payload(layer, sections = {}, deps = {}) {
   const instance = sections.instance || {};
+  const groups = sections.sessions !== undefined ? sections.groups ?? deriveV3Groups(sections.sessions) : undefined;
+  let complete = sections.complete;
+  if (complete !== undefined && sections.sessionsComplete !== undefined) {
+    const openSeats = new Set(openGroupSeats(sections.sessions).map((s) => s.orcaSessionId));
+    const listed = (groups ?? []).reduce((n, g) => n + g.members.length, 0);
+    // 每个开着的席位都在上报的群组里才算完整：被上限截断的、还没有群名的都不算
+    complete = { ...complete, sessions: sections.sessionsComplete, groups: sections.sessionsComplete && listed === openSeats.size };
+  }
   return redactEmailsDeep({
     protocolVersion: 3,
     bridgeVersion: BRIDGE_VERSION,
@@ -3331,10 +3356,10 @@ export function buildV3Payload(layer, sections = {}, deps = {}) {
     ...(sections.runs !== undefined ? { runs: sections.runs } : {}),
     ...(sections.workers !== undefined ? { workers: sections.workers } : {}),
     ...(sections.sessions !== undefined ? { sessions: sections.sessions } : {}),
-    ...(sections.sessions !== undefined ? { groups: sections.groups ?? deriveV3Groups(sections.sessions) } : {}),
+    ...(groups !== undefined ? { groups } : {}),
     ...(sections.usage !== undefined ? { usage: sections.usage } : {}),
     ...(sections.ports !== undefined ? { ports: sections.ports } : {}),
-    ...(sections.complete !== undefined ? { complete: sections.complete } : {}),
+    ...(complete !== undefined ? { complete } : {}),
   });
 }
 

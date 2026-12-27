@@ -46,7 +46,7 @@ export function MessageList({
 }: {
   conv: ConversationDTO;
   me: UserLite;
-  onReply: (msg: MessageDTO) => void;
+  onReply?: (msg: MessageDTO) => void;
   onOpenThread: (msg: MessageDTO) => void;
   focusSeq?: number | null;
   onClearFocusSeq?: () => void;
