@@ -19,7 +19,7 @@ import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
 import { assertBotUsable } from "@/lib/bots/access";
 import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
-import { maskRemovedOrcaBots } from "@/lib/orca/group-branch";
+import { canViewBranchMessage, maskRemovedOrcaBots } from "@/lib/orca/group-branch";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
 import { BOTS, type BotKey } from "./bots";
@@ -134,9 +134,9 @@ export async function createTaskFromMessage(client: DbClient, actor: TaskCardAct
   if (input.messageId) {
     const msg = await client.message.findUnique({
       where: { id: input.messageId },
-      select: { id: true, conversationId: true, type: true, content: true, text: true, links: true, recalledAt: true, threadRootId: true },
+      select: { id: true, conversationId: true, type: true, content: true, text: true, links: true, recalledAt: true, threadRootId: true, orcaBranchBotId: true },
     });
-    if (!msg || msg.conversationId !== conv.id) throw new Error("消息不存在");
+    if (!msg || msg.conversationId !== conv.id || !(await canViewBranchMessage(client, actor.id, msg))) throw new Error("消息不存在");
     if (msg.recalledAt) throw new Error("原消息已撤回，不能转为任务");
     if (!CONVERTIBLE_TYPES.has(msg.type)) throw new Error("该消息不支持转为任务");
     threadRootId = msg.threadRootId;

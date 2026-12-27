@@ -3,12 +3,13 @@
  * 纯数据层：批量化解析 Orca 虚拟用户对端、可见性门控、DTO 装配。
  * 不依赖 next、不依赖 im/service（避免环）。
  */
+import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { cleanText } from "@/lib/orca/v3/access";
-import { canAccessOrcaNativeGroup, hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS, ORCA_VIRTUAL_USER_SELECT, ORCA_VIRTUAL_USER_WHERE, orcaBotIdOfUser } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS, ORCA_EMAIL_USER_WHERE, ORCA_VIRTUAL_USER_SELECT, ORCA_VIRTUAL_USER_WHERE, orcaBotIdOfUser } from "@/lib/orca/ownership";
 import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type OrcaDmBotMeta = {
@@ -39,6 +40,20 @@ export async function resolveOrcaVirtualPeers(client: DbClient, userIds: string[
 export async function accessibleOrcaBotIds(client: DbClient, viewerId: string, botIds: string[]): Promise<VisibleBotIds> {
   if (!botIds.length || !(await isOrcaPluginEnabled(client))) return NO_VISIBLE_BOTS;
   return loadVisibleBotIds(client, viewerId, botIds);
+}
+
+/**
+ * 机器人运行态（「正在思考」）里 viewer 此刻看得到的那些：Orca Bot 的只给所有者与被授权人，Bot 已移除或插件关闭时谁都不给；Webhook / AI 机器人的原样保留。
+ * 运行态存在内存里，带着 Bot 的名字和虚拟用户 id，谁触发的、推给过谁都不算数：接口、页面和实时服务的快照给出去之前都要过这里。
+ */
+export async function visibleBotStatuses<T extends { botUserId: string }>(client: DbClient, viewerId: string, statuses: T[]): Promise<T[]> {
+  const orcaBots = await resolveOrcaVirtualPeers(client, [...new Set(statuses.map((s) => s.botUserId))]);
+  if (!orcaBots.size) return statuses;
+  const visible = await accessibleOrcaBotIds(client, viewerId, [...new Set(orcaBots.values())]);
+  return statuses.filter((s) => {
+    const botId = orcaBots.get(s.botUserId);
+    return !botId || visible.has(botId);
+  });
 }
 
 /** 批量装配 DM 所需的 bot 元数据（不含 preview，preview 装配见 loadOrcaDmPreviews）；requested 里 viewer 看不到的 Bot 不返回 */
@@ -144,4 +159,19 @@ export async function isOrcaDirectAllowed(client: DbClient, conversationId: stri
   if (!peer) return true;
   if (!(await isOrcaPluginEnabled(client))) return false;
   return hasOrcaBotCapability(client, { id: userId }, peer.botId, "view");
+}
+
+/**
+ * 同一道门控的查询条件，给一次要看很多会话的地方用（列会话、搜消息）；成员资格同样由调用方加。
+ * 查完再逐条剔除不行：看不到的会话会占掉条数，也会算进总数。
+ */
+export async function orcaAllowedConversationWhere(client: DbClient, viewerId: string): Promise<Prisma.ConversationWhereInput> {
+  const enabled = await isOrcaPluginEnabled(client);
+  // 先取看得到的 Bot 再排除，不把归属条件直接取反：SQL 里 NULL 取反还是 NULL，没有归属人的 Bot 会漏过去
+  const visible = enabled ? await loadVisibleBotIds(client, viewerId) : NO_VISIBLE_BOTS;
+  const hiddenBot: Prisma.UserWhereInput = { ...ORCA_EMAIL_USER_WHERE, ...(visible.size ? { NOT: { orcaVirtualBot: { botId: { in: [...visible] } } } } : {}) };
+  return {
+    OR: [{ orcaNativeGroup: null }, ...(enabled ? [{ orcaNativeGroup: { ownerUserId: viewerId } }] : [])],
+    NOT: { type: "DIRECT", members: { some: { userId: { not: viewerId }, user: hiddenBot } } },
+  };
 }

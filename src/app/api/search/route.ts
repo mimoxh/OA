@@ -5,6 +5,7 @@ import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { viewableBotUserWhere } from "@/lib/bots/access";
 import { branchesByCompanion, branchVisibleWhere, maskRemovedOrcaBots, viewerVisibleOrcaBotIds, visibleCompanionConversationWhere } from "@/lib/orca/group-branch";
+import { orcaAllowedConversationWhere } from "@/lib/orca/im-dm";
 import { HIDDEN_VISIBLE_BOT_ID } from "@/lib/orca/visible-bot-shared";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
@@ -220,6 +221,7 @@ export async function GET(req: NextRequest) {
   const viewerBots = await viewerVisibleOrcaBotIds(db, user.id);
   // v5 Phase 3：能看到的私密支线消息在群的伴生会话里（伴生会话没有成员），单独按「是公开群成员且能看到该 Bot」并入
   const companionWhere = visibleCompanionConversationWhere(user.id, viewerBots);
+  const allowedByOrca = await orcaAllowedConversationWhere(db, user.id);
   tasks.push(
     db.message
       .findMany({
@@ -240,8 +242,8 @@ export async function GET(req: NextRequest) {
                   conversation: {
                     studio: false,
                     members: { some: { userId: user.id } },
-                    // Orca 原生群聊：仅所有者本人且插件开启（与 IM 中央门控同一规则）
-                    ...(enabled.has("orca") ? { OR: [{ orcaNativeGroup: null }, { orcaNativeGroup: { ownerUserId: user.id } }] } : { orcaNativeGroup: null }),
+                    // Orca 原生群聊、Orca Bot 单聊：与 IM 中央门控同一规则
+                    AND: [allowedByOrca],
                   },
                   // v5 #15：普通群里看不到的存量私密支线消息不进全局搜索
                   AND: [branchVisibleWhere(viewerBots)],

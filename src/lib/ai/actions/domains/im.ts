@@ -1,9 +1,10 @@
 /**
  * IM 消息域动作：列出 / 读取 / 搜索本人所在会话（L0），发送消息。
- * 会话范围一律以 ConversationMember 含当前用户为准：超级管理员也不能读取他人的私聊或未加入的群聊。
+ * 会话范围与 /messages 一致：本人是成员，且过得了 Orca 的中央门控（Bot 单聊、原生群）。超级管理员也不能读取他人的私聊或未加入的群聊。
  * 发送消息：内置助手沿用主动发消息工具（白名单直发，否则 L2 待确认卡）；Hermes 经 MCP 调用时生成 L2 确认卡，确认后以提问人本人身份发到其所在会话。
  */
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
 import { BOTS, type BotKey } from "@/lib/im/bots";
 import { addGroupMembers, buildPlainTiptapDoc, createGroup, renameGroup, sendTextMessage, setConversationPrefs } from "@/lib/im/service";
 import {
@@ -17,6 +18,7 @@ import {
   visibleBranchesOf,
   visibleCompanionConversationWhere,
 } from "@/lib/orca/group-branch";
+import { isOrcaDirectAllowed, orcaAllowedConversationWhere } from "@/lib/orca/im-dm";
 import { REMOVED_ORCA_USER_WHERE } from "@/lib/orca/ownership";
 import { sendImMessageTool } from "../../agent-proactive-tools";
 import { isUnattendedContext } from "../../tools/context";
@@ -50,13 +52,18 @@ async function conversationNames(ctx: ActionContext, convs: { id: string; type: 
   return out;
 }
 
-/** 本人是成员的会话；不是成员（含超级管理员）返回同一个「不存在」结果 */
+/** 本人的普通会话要满足的条件（成员资格另加）；AI Studio 侧栏会话不算 */
+async function ownConversationWhere(ctx: ActionContext): Promise<Prisma.ConversationWhereInput> {
+  return { studio: false, AND: [await orcaAllowedConversationWhere(ctx.client, ctx.user.id)] };
+}
+
+/** 本人是成员的会话；不是成员（含超级管理员）、是成员但看不到（对方 Orca Bot 的授权已收回等）返回同一个「不存在」结果 */
 async function requireOwnConversation(ctx: ActionContext, conversationId: string) {
   const m = await ctx.client.conversationMember.findUnique({
     where: { conversationId_userId: { conversationId, userId: ctx.user.id } },
     include: { conversation: { select: { id: true, type: true, name: true, botKey: true, lastSeq: true, studio: true } } },
   });
-  if (!m) throw new ToolDenied("会话不存在或你不是该会话的成员");
+  if (!m || !(await isOrcaDirectAllowed(ctx.client, conversationId, ctx.user.id))) throw new ToolDenied("会话不存在或你不是该会话的成员");
   return m;
 }
 
@@ -73,8 +80,7 @@ const listConversations = defineReadAction({
   available: always,
   async run(ctx, input) {
     const members = await ctx.client.conversationMember.findMany({
-      // AI Studio 侧栏会话不算普通会话
-      where: { userId: ctx.user.id, hidden: false, conversation: { studio: false } },
+      where: { userId: ctx.user.id, hidden: false, conversation: await ownConversationWhere(ctx) },
       include: { conversation: { select: { id: true, type: true, name: true, botKey: true, lastSeq: true, lastMessageAt: true } } },
       orderBy: { conversation: { lastMessageAt: { sort: "desc", nulls: "last" } } },
       take: 300,
@@ -216,7 +222,7 @@ const searchMessages = defineReadAction({
       where: {
         OR: [
           {
-            conversation: { studio: false, members: { some: { userId: ctx.user.id } } },
+            conversation: { ...(await ownConversationWhere(ctx)), members: { some: { userId: ctx.user.id } } },
             ...(input.conversationId ? { conversationId: input.conversationId } : {}),
             AND: [branchVisibleWhere(visibleBots)],
           },
@@ -279,7 +285,7 @@ const sendMessage = defineWriteAction({
     if (!conversationId) {
       if (!target) throw new ToolDenied("请指定发送目标 target（群名或同事姓名）或 conversationId");
       const members = await ctx.client.conversationMember.findMany({
-        where: { userId: ctx.user.id, conversation: { type: { in: ["GROUP", "DIRECT"] }, studio: false } },
+        where: { userId: ctx.user.id, conversation: { ...(await ownConversationWhere(ctx)), type: { in: ["GROUP", "DIRECT"] } } },
         select: { conversation: { select: { id: true, type: true, name: true, botKey: true } } },
         take: 500,
       });
@@ -345,7 +351,7 @@ async function resolveMembers(ctx: ActionContext, list: string[]) {
 async function findGroup(ctx: ActionContext, ref: string, manage: boolean) {
   const q = ref.trim();
   const rows = await ctx.client.conversationMember.findMany({
-    where: { userId: ctx.user.id, conversation: { type: "GROUP", studio: false, OR: [{ id: q }, { name: { contains: q } }] } },
+    where: { userId: ctx.user.id, conversation: { ...(await ownConversationWhere(ctx)), type: "GROUP", OR: [{ id: q }, { name: { contains: q } }] } },
     select: { role: true, conversation: { select: { id: true, name: true, bizType: true } } },
     take: 8,
   });
@@ -481,7 +487,7 @@ const prefAction = defineWriteAction({
     if (input.pinned === undefined && input.muted === undefined) throw new ToolDenied("请指定 pinned（置顶）或 muted（免打扰）");
     const q = input.conversation.trim();
     const members = await ctx.client.conversationMember.findMany({
-      where: { userId: ctx.user.id, conversation: { studio: false } },
+      where: { userId: ctx.user.id, conversation: await ownConversationWhere(ctx) },
       select: { pinned: true, muted: true, conversation: { select: { id: true, type: true, name: true, botKey: true } } },
       take: 500,
     });

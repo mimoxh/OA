@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth/dal";
+import { db } from "@/lib/db";
 import { listThreadMessages } from "@/lib/im/queries";
 import { listActiveBotStatusesForConversation } from "@/lib/bots/status";
+import { visibleBotStatuses } from "@/lib/orca/im-dm";
 
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/conversations/[id]/threads/[rootId]">) {
   const { id, rootId } = await ctx.params;
@@ -16,5 +18,5 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/conversat
     beforeBranch: Number.isInteger(beforeBranch) && beforeBranch > 0 ? beforeBranch : undefined,
   });
   if (!res) return NextResponse.json({ error: "话题不存在" }, { status: 404 });
-  return NextResponse.json({ ...res, botStatuses: listActiveBotStatusesForConversation(id, rootId) });
+  return NextResponse.json({ ...res, botStatuses: await visibleBotStatuses(db, user.id, listActiveBotStatusesForConversation(id, rootId)) });
 }

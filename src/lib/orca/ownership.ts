@@ -195,12 +195,14 @@ export function orcaVirtualUserWhere(viewerId: string): Prisma.UserWhereInput {
   return { isBot: true, active: true, orcaVirtualBot: { bot: accessibleBotWhere(viewerId) } };
 }
 
-/** 已移除的 Orca Bot 留下的虚拟用户：映射（OrcaBotVirtualUser）随 Bot 级联删除、User 行保留，只能从内嵌 Bot id 的邮箱认。真人不是 isBot，Webhook / AI 机器人的邮箱后缀不同，都不会误认 */
-export const REMOVED_ORCA_USER_WHERE = {
+/** 只凭邮箱认 Orca 虚拟用户，不碰 Orca 表（插件关闭时用）：邮箱内嵌 Bot id，建好后不再变。真人不是 isBot，Webhook / AI 机器人的邮箱后缀不同，都不会误认 */
+export const ORCA_EMAIL_USER_WHERE = {
   isBot: true,
   email: { startsWith: ORCA_VIRTUAL_EMAIL_PREFIX, endsWith: ORCA_VIRTUAL_EMAIL_SUFFIX },
-  orcaVirtualBot: { is: null },
 } satisfies Prisma.UserWhereInput;
+
+/** 已移除的 Orca Bot 留下的虚拟用户：映射（OrcaBotVirtualUser）随 Bot 级联删除、User 行保留，只能从邮箱认 */
+export const REMOVED_ORCA_USER_WHERE = { ...ORCA_EMAIL_USER_WHERE, orcaVirtualBot: { is: null } } satisfies Prisma.UserWhereInput;
 
 /** 「这个 User 是 Orca 虚拟用户」的查询条件。只看 orcaVirtualBot 会把已移除的 Bot 当成真人，名字就亮给所有人了 */
 export const ORCA_VIRTUAL_USER_WHERE = { OR: [{ orcaVirtualBot: { isNot: null } }, REMOVED_ORCA_USER_WHERE] } satisfies Prisma.UserWhereInput;

@@ -123,7 +123,8 @@ export async function dispatchGroupBranchMessage(
   return { commandId: cmd.id, botId };
 }
 
-async function branchRecipientsOf(client: DbClient, payload: Record<string, unknown>): Promise<string[]> {
+/** 运行态（「正在思考」）推送的接收人：群成员中能 view 这只 Bot 的人。项目群话题也用它：话题是公开的，Bot 不是 */
+export async function botStatusRecipients(client: DbClient, payload: Record<string, unknown>): Promise<string[]> {
   const conversationId = str(payload.conversationId);
   const botId = str(payload.botId);
   if (!conversationId || !botId) return [];
@@ -143,7 +144,7 @@ export async function completeGroupBranchCommand(
   const botUserId = str(payload.botUserId);
   if (!conversationId || !botId || !botUserId) return;
   const threadRootId = str(payload.threadRootId);
-  clearBotWorkingStatusInBuffer({ conversationId, threadRootId, botUserId, recipientUserIds: await branchRecipientsOf(client, payload), alwaysBroadcast: true });
+  clearBotWorkingStatusInBuffer({ conversationId, threadRootId, botUserId, recipientUserIds: await botStatusRecipients(client, payload), alwaysBroadcast: true });
 
   const row = await client.orcaGroupBotMember.findUnique({ where: { conversationId_botId: { conversationId, botId } }, select: { id: true } });
   // Bot 已被移出群（或插件关闭）：不再写回
@@ -210,7 +211,7 @@ export async function failGroupBranchCommand(client: DbClient, payload: Record<s
     conversationId,
     threadRootId: str(payload.threadRootId),
     botUserId,
-    recipientUserIds: await branchRecipientsOf(client, payload),
+    recipientUserIds: await botStatusRecipients(client, payload),
     alwaysBroadcast: true,
   });
 }

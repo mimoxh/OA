@@ -380,7 +380,7 @@ export async function clearBotWorkingStatusAndPublish(input: {
   return removed;
 }
 
-/** 读取某个会话（可选指定话题）下所有未过期的机器人运行态快照 */
+/** 读取某个会话（可选指定话题）下所有未过期的机器人运行态快照。不看查看者：给人看之前先过 visibleBotStatuses（@/lib/orca/im-dm） */
 export function listActiveBotStatusesForConversation(
   conversationId: string,
   threadRootId?: string | null,
@@ -397,7 +397,7 @@ export function listActiveBotStatusesForConversation(
   return out.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 }
 
-/** 读取多个会话下所有未过期的机器人运行态快照（用于会话列表 bootstrap） */
+/** 读取多个会话下所有未过期的机器人运行态快照（用于会话列表 bootstrap）。同样先过 visibleBotStatuses 再给人看 */
 export function listActiveBotStatusesForConversations(
   conversationIds: Iterable<string>,
   nowMs = Date.now(),

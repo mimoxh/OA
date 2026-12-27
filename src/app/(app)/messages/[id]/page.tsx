@@ -8,6 +8,7 @@ import { getMemberOptions } from "@/lib/oa/server";
 import { ChatView } from "@/components/im/chat-view";
 import { getAiChatContext } from "@/lib/ai/runtime";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
+import { visibleBotStatuses } from "@/lib/orca/im-dm";
 import { listProjectImOrcaMentions } from "@/lib/orca/virtual-user";
 import { listAccessibleBoundProjects, listWritableSpacesForUser } from "@/lib/orca/service";
 import { listConvertibleBoundProjectsForUser } from "@/lib/orca/session-chat";
@@ -58,7 +59,7 @@ export default async function ChatPage({ params, searchParams }: PageProps<"/mes
     );
   }
   const peer = res.conversation.peerId ? memberOptions.find((m) => m.id === res.conversation.peerId) : null;
-  const initialBotStatuses = listActiveBotStatusesForConversation(res.conversation.id);
+  const initialBotStatuses = await visibleBotStatuses(db, user.id, listActiveBotStatusesForConversation(res.conversation.id));
   return (
     <ChatView
       key={res.conversation.id}

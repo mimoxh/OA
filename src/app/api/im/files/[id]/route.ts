@@ -5,7 +5,7 @@ import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
 import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
-import { canViewBranchMessage } from "@/lib/orca/group-branch";
+import { canViewChatAttachment } from "@/lib/orca/group-branch";
 
 /** 页内播放的音视频按真实类型返回（不是 HTML / SVG，nosniff 下不会被当成页面执行） */
 const SAFE_INLINE_MEDIA = new Set(Object.values(MEDIA_MIME_BY_EXT));
@@ -28,17 +28,8 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/im/files/[id
     if (!member || !(await isOrcaDirectAllowed(db, att.conversationId, user.id))) {
       return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
     }
-    // v5 #15：私密支线里的附件只对能看到该支线的人开放（存量支线消息在原群里，新的在群的伴生会话里）
-    const companions = await db.orcaGroupBranch.findMany({ where: { conversationId: att.conversationId }, select: { branchConversationId: true } });
-    const branchMsg = await db.message.findFirst({
-      where: {
-        conversationId: { in: [att.conversationId, ...companions.map((c) => c.branchConversationId)] },
-        orcaBranchBotId: { not: null },
-        content: { contains: att.id },
-      },
-      select: { orcaBranchBotId: true },
-    });
-    if (branchMsg && !(await canViewBranchMessage(db, user.id, branchMsg))) {
+    // v5 #15：私密支线里的附件只对能看到该支线的人开放
+    if (!(await canViewChatAttachment(db, user.id, { id: att.id, uploaderId: att.uploaderId, conversationId: att.conversationId }))) {
       return NextResponse.json({ error: "无权访问该文件" }, { status: 403 });
     }
   }

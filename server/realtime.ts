@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Redis as RedisClient } from "ioredis";
 import { WebSocketServer, WebSocket } from "ws";
 import { db } from "@/lib/db";
+import { visibleBotStatuses } from "@/lib/orca/im-dm";
 import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import { verifyScopedToken } from "@/lib/auth/token";
 import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
@@ -89,7 +90,8 @@ function recordBotStatusEvent(userIds: string[], event: object) {
   }
 }
 
-function activeBotStatusesForUser(userId: string, conversationId?: string | null): BotWorkingState[] {
+/** 投递时的接收人之后可能被收回了授权：给快照前按此刻的可见性再过一遍，查不了就不给。查库期间结束或更新过的也不给，那次变化已经单独推过了 */
+async function activeBotStatusesForUser(userId: string, conversationId?: string | null): Promise<BotWorkingState[]> {
   pruneMirroredBotStatuses();
   const items: BotWorkingState[] = [];
   for (const entry of botStatuses.values()) {
@@ -97,7 +99,14 @@ function activeBotStatusesForUser(userId: string, conversationId?: string | null
     if (conversationId && entry.status.conversationId !== conversationId) continue;
     items.push(entry.status);
   }
-  return items.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  items.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  try {
+    const visible = await visibleBotStatuses(db, userId, items);
+    return visible.filter((s) => botStatuses.get(botStatusKey(s.conversationId, s.threadRootId ?? null, s.botUserId))?.status === s);
+  } catch (e) {
+    console.error("[rt] 运行态快照的可见性查询失败", e);
+    return [];
+  }
 }
 
 let redisPub: RedisClient | null = null;
@@ -491,7 +500,7 @@ const server = createServer(async (req, res) => {
       sendJson(res, 400, { ok: false, error: "缺少 userId" });
       return;
     }
-    sendJson(res, 200, { ok: true, items: activeBotStatusesForUser(userId, conversationId) });
+    sendJson(res, 200, { ok: true, items: await activeBotStatusesForUser(userId, conversationId) });
     return;
   }
   sendJson(res, 404, { ok: false, error: "not found" });
@@ -560,8 +569,9 @@ function onConnect(ws: WebSocket, userId: string, kind: RtClientKind) {
     send(client, { type: "presence.snapshot", userIds: presentUserIds() });
   }
   if (present) {
-    const activeItems = activeBotStatusesForUser(userId);
-    if (activeItems.length > 0) send(client, { type: "bot.status.snapshot", items: activeItems });
+    void activeBotStatusesForUser(userId).then((items) => {
+      if (items.length > 0) send(client, { type: "bot.status.snapshot", items });
+    });
   }
   if (isFirst) broadcastAll({ type: "presence", userId, online: true });
 

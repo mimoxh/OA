@@ -116,7 +116,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
   - 已读回执：`markRead` 对单聊/群聊全成员广播 `read` 事件，单聊显示「已读/未读」，群聊显示「X人已读/全部已读」并可通过 `GET /api/im/conversations/[id]/receipts?seq=<n>` 查看已读/未读名单。
   - 消息搜索：会话内右侧 `SearchDrawer`（`GET /api/im/conversations/[id]/search`，支持关键词、图片/文件/链接类型、发送人筛选与 `?around=<seq>` 上下文跳转高亮），以及全局命令面板（`Cmd/Ctrl + K`，`/api/search`）中的「聊天消息」分组。
   - PWA 与桌面通知：`src/app/manifest.ts` + `public/sw.js` + `public/icon.svg`，会话列表顶部可开关浏览器桌面通知（仅在页面切后台或非当前激活会话且未免打扰/被 @ 时触发）。
-- 附件与可插拔存储：`src/lib/storage/` 提供 `StorageDriver` 接口，默认 `LocalStorageDriver`（`data/uploads`），也支持免额外依赖的 AWS SigV4 `S3StorageDriver`。上传走 `POST /api/im/upload`（会话成员校验、大小限制、图片魔数校验并禁止 SVG 内联），下载/预览走 `GET /api/im/files/[id]`（成员权限校验 + `X-Content-Type-Options: nosniff`）。
+- 附件与可插拔存储：`src/lib/storage/` 提供 `StorageDriver` 接口，默认 `LocalStorageDriver`（`data/uploads`），也支持免额外依赖的 AWS SigV4 `S3StorageDriver`。上传走 `POST /api/im/upload`（会话成员校验、大小限制、图片魔数校验并禁止 SVG 内联），下载/预览走 `GET /api/im/files/[id]`（`X-Content-Type-Options: nosniff`）：上传者始终打得开自己的文件，其他会话成员要看得到一条带着它的消息（`canViewChatAttachment`），所以私密支线里的附件只有看得到支线的人能打开。
 - 分享到会话：`GET /api/im/share-targets` 与 `ShareToChatButton` 支持将文档、审批、项目等直接分享到会话，消息内仅保存业务引用与用户附言，由 `RefPreviewCard` 按查看者权限动态解析，避免标题越权泄露。
 - P4 音视频通话与会议
   - `CallSession` 保存语音/视频通话的 `RINGING`、`ACTIVE`、`ENDED` 状态。`call-service.ts` 处理状态流转、过期通话和开始/结束系统消息。
@@ -170,7 +170,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 `removeRevokedBridgeNode` 只允许节点接入人本人（`createdById`）移除自己已撤销的节点。他人节点、无主节点与不存在的 id 返回同一个 404；写锁内用重新加载的操作人复查账号状态、插件开关、`orca:view`、所有权与撤销状态。移除时真实实例不清行，而是同时清空 `nodeId/legacyHostId` 并打下 `authority: "removed"` 墓碑；共享节点解析与查看者投影把它视作 stale（不脱管复活、不进总览 / 项目 / 派单检出 /用量）。只有同一 `installationId` 在新节点上重新配对并上报心跳时才重新绑定为 `authority: "bridge"`，其他任何路径不得把墓碑翻回。升级前的旧版移除只清空了 `nodeId/legacyHostId`、没有改 authority：`isInstanceTombstone`（`src/lib/orca/v3/session-link.ts`）把「`authority: "bridge"` 且 `nodeId` 与 `legacyHostId` 皆空」的历史行同样判为墓碑（受管 bridge 实例必带 `nodeId`），`peer_view` 等非 bridge 权威不受影响，同样只有同一 `installationId` 重新配对才恢复。
 
-它的 Bot 在同一事务里退出所有非原生群（`cascadeNodeRemovedGroups`），刷新事件只发给群里看得到它的人；原生群按席位收敛。虚拟用户的 `User` 行停用但不删，历史消息和任务评论还引用它，所以认虚拟用户一律用 `ORCA_VIRTUAL_USER_WHERE`：映射没了也能从邮箱认出来，修复前留下的成员行不用迁移，成员列表、成员数、回执和退群人数都不算它。和它的单聊对所有人（含所有者）隐藏；单聊的成员行特意留着，门控靠它认出对端。它公开说过的话保留正文，发送人显示为「Orca Bot」，修复前群主把残留的它移出群聊时留下的系统消息也换掉名字（`maskRemovedOrcaBots`），用它的名字搜不出这些消息；原生群的历史只有所有者看得到，名字不动。
+它的 Bot 在同一事务里退出所有非原生群（`cascadeNodeRemovedGroups`），刷新事件只发给群里看得到它的人；原生群按席位收敛。虚拟用户的 `User` 行停用但不删，历史消息和任务评论还引用它，所以认虚拟用户一律用 `ORCA_VIRTUAL_USER_WHERE`：映射没了也能从邮箱认出来，修复前留下的成员行不用迁移，成员列表、成员数、回执和退群人数都不算它。和它的单聊对所有人（含所有者）隐藏；单聊的成员行特意留着，门控靠它认出对端。它的私密支线从此没人看得到，里面的附件只有上传者自己还打得开。它公开说过的话保留正文，发送人显示为「Orca Bot」，修复前群主把残留的它移出群聊时留下的系统消息也换掉名字（`maskRemovedOrcaBots`），用它的名字搜不出这些消息；原生群的历史只有所有者看得到，名字不动。
 
 ### Bridge 3.6.0
 

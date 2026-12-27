@@ -14,7 +14,6 @@ import { z } from "zod";
 import { loadBotTriggerMessage, type BotTriggerMessage } from "@/lib/bots/trigger-message";
 import type { DbClient } from "@/lib/db";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
-import { conversationUserIds } from "@/lib/im/queries";
 import { sendBotReplyMessage } from "@/lib/im/service";
 import { queueTaskChanged } from "@/lib/im/task-cards";
 import {
@@ -71,7 +70,7 @@ import {
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { clearNativeGroupBotStatus, mirrorOrcaNativeGroups, NATIVE_GROUP_COMMAND_MODE } from "./native-group-messaging";
-import { completeGroupBranchCommand, failGroupBranchCommand, GROUP_BRANCH_COMMAND_MODE } from "./group-branch-dispatch";
+import { botStatusRecipients, completeGroupBranchCommand, failGroupBranchCommand, GROUP_BRANCH_COMMAND_MODE } from "./group-branch-dispatch";
 import { applyBotItemSnapshot, botItemSnapshotSchema, loadBotItemReplyStates, mergeBotActiveItem } from "./v3/bot-item-store";
 export { loadBotItemReplyStates };
 import { isClosedItemStatus, itemStatusKey } from "./v3/view-helpers";
@@ -1086,7 +1085,6 @@ export async function dispatchProjectGroupOrcaMentions(
   });
   if (!matched.length) return [];
 
-  const memberIds = await conversationUserIds(client, conv.id);
   const senderName = msg.sender.name;
   const out: { commandId: string; botId: string; threadRootId: string }[] = [];
 
@@ -1153,7 +1151,7 @@ export async function dispatchProjectGroupOrcaMentions(
       return { vu, cmd: created };
     });
 
-    const recipients = memberIds.filter((id) => id !== vu.userId);
+    const recipients = await botStatusRecipients(client, { conversationId: conv.id, botId: bot.id });
     const runToken = randomUUID();
     await activateOutboundBotStatus({
       conversationId: conv.id,
@@ -1228,8 +1226,7 @@ export async function handleSessionOrItemCommandProgress(
       state: "working",
       statusText: sanitizeOrcaOptional(input.statusText ?? null) ?? "Orca 正在思考并检索仓库上下文…",
     });
-    const memberIds = await conversationUserIds(client, payload.conversationId);
-    const recipients = memberIds.filter((id) => id !== payload.botUserId);
+    const recipients = await botStatusRecipients(client, payload);
     if (recipients.length) {
       await publish([{ userIds: recipients, event: buildBotStatusUpsertEvent(status) }]);
     }
@@ -1467,8 +1464,7 @@ export async function handleSessionOrItemCommandComplete(
       const conversationId = payload.conversationId;
       const threadRootId = typeof payload.threadRootId === "string" ? payload.threadRootId : null;
       const botUserId = payload.botUserId;
-      const memberIds = await conversationUserIds(client, conversationId);
-      const recipients = memberIds.filter((id) => id !== botUserId);
+      const recipients = await botStatusRecipients(client, payload);
 
       clearBotWorkingStatusInBuffer({
         conversationId,
@@ -1566,8 +1562,7 @@ export async function handleSessionOrItemCommandFail(
     typeof payload.conversationId === "string" &&
     typeof payload.botUserId === "string"
   ) {
-    const memberIds = await conversationUserIds(client, payload.conversationId);
-    const recipients = memberIds.filter((id) => id !== payload.botUserId);
+    const recipients = await botStatusRecipients(client, payload);
     clearBotWorkingStatusInBuffer({
       conversationId: payload.conversationId,
       threadRootId: typeof payload.threadRootId === "string" ? payload.threadRootId : null,

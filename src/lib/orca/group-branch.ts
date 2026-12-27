@@ -52,6 +52,27 @@ export async function canViewBranchMessage(client: DbClient, viewerId: string, m
   return hasOrcaBotCapability(client, { id: viewerId }, msg.orcaBranchBotId, "view");
 }
 
+/**
+ * 会话成员能不能打开一个聊天附件（成员资格由调用方检查）：看得到某条带着它的消息才行，一条都找不到就不放行。
+ * 不能反过来「没查到支线消息就当公开的」：Bot 一删，OrcaGroupBranch 跟着级联删除，伴生会话和里面的消息却还在，私密附件就谁都能打开了。
+ */
+export async function canViewChatAttachment(client: DbClient, viewerId: string, att: { id: string; uploaderId: string; conversationId: string }): Promise<boolean> {
+  const visibleBotIds = await viewerVisibleOrcaBotIds(client, viewerId);
+  const branches = await visibleBranchesOf(client, viewerId, [att.conversationId], visibleBotIds);
+  // 附件只能由上传者发成图片 / 文件消息，正文或文件名里写着它的 id 不算（JSON 会转义引号，文件名里写不出 "attachmentId":"…" 这一段）。
+  // 可见性取出来再判：写进 SQL 会让 SQLite 选错索引，每张图都扫一遍整个群
+  const messages = await client.message.findMany({
+    where: {
+      conversationId: { in: [att.conversationId, ...branches.map((b) => b.branchConversationId)] },
+      senderId: att.uploaderId,
+      type: { in: ["IMAGE", "FILE"] },
+      content: { contains: `"attachmentId":"${att.id}"` },
+    },
+    select: { orcaBranchBotId: true },
+  });
+  return messages.some((m) => isBranchVisible(m, visibleBotIds));
+}
+
 /** 支线消息的事件 / 推送受众：给定接收人中能 view 该 Bot 的人（插件关闭时为空） */
 export async function branchAudience(client: DbClient, memberIds: readonly string[], botId: string): Promise<string[]> {
   if (!(await isOrcaPluginEnabled(client))) return [];

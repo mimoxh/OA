@@ -24,6 +24,7 @@ import { peekDocument } from "@/lib/docs/peek";
 import { canInlineFile, checkUpload, responseMediaType, uploadFormatOf } from "@/lib/docs/upload-formats";
 import { fileExtension, MEDIA_MIME_BY_EXT } from "@/lib/file-preview/kinds";
 import { rangeResponseInit } from "@/lib/file-preview/range";
+import { branchVisibleWhere, canViewBranchMessage, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
 import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
 import { queueAfterCommit } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
@@ -526,9 +527,10 @@ export async function checkImFilesForTask(client: DbClient, actorId: string, tas
     if (item.messageId) {
       const msg = await client.message.findUnique({
         where: { id: item.messageId },
-        select: { id: true, conversationId: true, type: true, content: true, recalledAt: true },
+        select: { id: true, conversationId: true, type: true, content: true, recalledAt: true, orcaBranchBotId: true },
       });
-      if (!msg || msg.conversationId !== item.conversationId) {
+      // 看不到的私密支线消息（存量的写在原群里）与不存在同样处理，下面按附件找消息也一样
+      if (!msg || msg.conversationId !== item.conversationId || !(await canViewBranchMessage(client, actorId, msg))) {
         throw new TaskAttachmentError(404, "原聊天消息不存在");
       }
       if (msg.recalledAt) {
@@ -547,6 +549,7 @@ export async function checkImFilesForTask(client: DbClient, actorId: string, tas
           conversationId: item.conversationId,
           type: { in: ["IMAGE", "FILE"] },
           content: { contains: att.id },
+          AND: [branchVisibleWhere(await viewerVisibleOrcaBotIds(client, actorId))],
         },
         orderBy: { createdAt: "desc" },
         take: 10,

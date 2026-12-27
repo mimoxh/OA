@@ -10,7 +10,9 @@ Read this before you change `src/lib/orca`, `src/components/orca`, `src/app/api/
 - `orca:admin` does not open OA data: project and task metadata also needs `canSeeOaProject`.
 - Raw remotes, intranet hosts and setup names are for the checkout's owner only. Other viewers get project identity from `loadVisibleProjectIdentities` / `bindingRepoDisplayName` (the `OrcaProject` row aggregates checkouts the viewer may not see) and text through the redactors in `remotes.ts`. Local filesystem paths never leave the server.
 - Realtime events go to `orcaBotAudienceIds` / `taskRunEventAudienceIds`, not to all project members.
+- A Bot's working status (`bot.status`, `botStatuses`) carries its name and user id. Push it to `botStatusRecipients` only, and pass whatever you read back through `visibleBotStatuses` (`im-dm.ts`): a grant can end while the Bot is still working.
 - Private branch messages live in a hidden companion conversation. Return the public conversation id; a companion id answers 404.
+- A chat attachment opens for people who can see a message that carries it (`canViewChatAttachment`). Finding no private branch does not make it public: deleting a machine deletes its `OrcaGroupBranch` rows and leaves the companion conversation and its messages behind.
 - A native group chat belongs to its owner alone. A grant on a member Bot does not open it, and there is no super-admin path.
 
 ## Rows that look alive
