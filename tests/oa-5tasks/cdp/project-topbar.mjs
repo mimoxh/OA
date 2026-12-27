@@ -134,7 +134,8 @@ export default async function journey(ctx) {
   await step("只读的人（看得到项目、不能编辑任务）：没有任何新建入口，「更多」里没有编辑和删除", async () => {
     await signIn(ctx, "sales2@demo.com");
     await resize(page, 1440);
-    const create = `${visible("[data-project-task-table] button")}.map((e) => e.innerText.trim() || e.title).filter((name) => /新建(?!视图)/.test(name))`;
+    // 行和卡片里的按钮是任务自己的标题，标题里可能也有「新建」
+    const create = `${visible("[data-project-task-table] button")}.filter((e) => !e.closest("[data-db-row], [data-board-card]")).map((e) => e.innerText.trim() || e.title).filter((name) => /新建(?!视图)/.test(name))`;
     const list = await open();
     assert.ok(list, "表格里有任务");
     assert.deepEqual([...list.filter((name) => name.startsWith("新建")), ...(await page.eval(create))], [], "顶栏、工具栏、表格末尾");
