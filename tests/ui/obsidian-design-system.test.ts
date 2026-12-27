@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button } from "@/components/ui/button";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
+import { StatCard } from "@/components/ui/page";
 import { Switch } from "@/components/oa/switch";
 import { SpotlightSurface } from "@/components/ui/spotlight";
 import { cn } from "@/lib/utils";
@@ -190,6 +191,14 @@ describe("曜石冷银精工基础组件渲染契约", () => {
     assert.doesNotMatch(badgeHtml, /bg-tag-blue/);
     assert.match(statusHtml, /进行中/);
     assert.match(statusHtml, /bg-\[var\(--dot-blue\)\]/);
+  });
+
+  it("StatCard 按数值的字符数和卡片宽度定字号：纯文字、数字和套了标签的值都数得对", () => {
+    const chars = (value: ReactNode) => /--chars:(\d+)/.exec(renderToStaticMarkup(createElement(StatCard, { label: "金额", value })))?.[1];
+    assert.equal(chars("¥13,538,678.90"), "14");
+    assert.equal(chars(8), "1");
+    assert.equal(chars(createElement("span", { className: "text-danger" }, "¥796,000.00")), "11");
+    assert.equal(chars(createElement("span", null, 12, " ", createElement("span", null, "/"), " ", 7)), "6");
   });
 
   it("Avatar 将历史高饱和色稳定归敛为莫兰迪冷调色板", () => {

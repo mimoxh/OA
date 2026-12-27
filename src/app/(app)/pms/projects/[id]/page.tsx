@@ -267,7 +267,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       <Page wide>
         <PageHeader
           icon={
-            <span className="inline-flex size-14 items-center justify-center rounded-xl text-[34px]" style={{ backgroundColor: `${project.color}1f` }}>
+            <span className="inline-flex size-full items-center justify-center rounded-[7px] text-[18px] max-md:text-[16px]" style={{ backgroundColor: `${project.color}1f` }}>
               {project.icon}
             </span>
           }

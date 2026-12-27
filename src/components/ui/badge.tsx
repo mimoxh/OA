@@ -47,7 +47,7 @@ export function Badge({
       )}
     >
       {dot && <span className={cn("inline-block size-[7px] shrink-0 rounded-full", DOT_COLOR[color])} aria-hidden />}
-      <span>{children}</span>
+      <span className="inline-flex items-center">{children}</span>
     </span>
   );
 }

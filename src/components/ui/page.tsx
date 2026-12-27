@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { HTMLAttributes, ReactNode } from "react";
+import { Children, isValidElement, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -232,6 +232,11 @@ export function Card({ children, className, ...rest }: { children: ReactNode; cl
   );
 }
 
+/** 渲染出来的字符数 */
+const textLength = (node: ReactNode): number =>
+  Children.toArray(node).reduce<number>((n, child) => n + (isValidElement<{ children?: ReactNode }>(child) ? textLength(child.props.children) : String(child).length), 0);
+
+/** 统计卡片。数值按等宽字体每字符 0.6em 估宽，一行放不下时缩小字号，金额再大也看得全 */
 export function StatCard({
   label,
   value,
@@ -246,12 +251,15 @@ export function StatCard({
   href?: string;
 }) {
   const body = (
-    <div className="oa-row-hover flex h-full min-w-0 flex-col rounded-[10px] border border-line bg-canvas p-4 max-md:p-3">
+    <div className="oa-row-hover @container flex h-full min-w-0 flex-col rounded-[10px] border border-line bg-canvas p-4 max-md:p-3">
       <div className="flex items-center justify-between text-[13px] font-medium text-ink-3">
         <span>{label}</span>
         {icon && <span className="text-ink-4 [&>svg]:size-4">{icon}</span>}
       </div>
-      <div className="mt-2 font-mono text-[24px] font-semibold leading-none tracking-[-0.02em] tabular-nums text-ink max-md:mt-1.5 max-md:text-xl max-md:[overflow-wrap:anywhere]">
+      <div
+        className="mt-2 font-mono text-[length:min(var(--max),calc(100cqi/(var(--chars)*0.6)))] font-semibold leading-(--max) tracking-[-0.02em] tabular-nums text-ink [--max:24px] max-md:mt-1.5 max-md:[--max:20px]"
+        style={{ "--chars": textLength(value) || 1 } as CSSProperties}
+      >
         {value}
       </div>
       {hint && <div className="mt-1.5 text-[12.5px] text-ink-3">{hint}</div>}

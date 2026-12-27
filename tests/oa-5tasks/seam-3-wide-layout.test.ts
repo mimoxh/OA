@@ -15,7 +15,7 @@ import { getTableTemplate } from "@/lib/base/templates";
 import { db } from "@/lib/db";
 import { TASK_STATUS } from "@/lib/labels";
 import { createProject } from "@/lib/pms/service";
-import { all, byAttr, classesOf, pending, read, sourceFiles, textOf, type El } from "./support";
+import { all, byAttr, classesOf, read, sourceFiles, textOf, type El } from "./support";
 
 /** 元素最大宽度的取值。只认 globals.css 里的变量：max-w-page（--container-page）、max-w-(--x)、max-w-[var(--x)]；写死像素算没有用 Token */
 function maxWidthToken(el: El): string {
@@ -105,7 +105,7 @@ describe("#29 三处存量溢出（第三处 CRM 概览的金额只能量像素�
     projectId = (await createProject(db, (await loadCurrentUser(userId))!, { name: "Alpha", ownerId: userId })).id;
   });
 
-  it("项目图标不比标题旁的图标框大", pending("#29 项目图标"), async () => {
+  it("项目图标不比标题旁的图标框大", async () => {
     const page = await renderPage(userId, ProjectPage, { pathname: `/pms/projects/${projectId}`, params: { id: projectId } });
     const title = all(page, (e) => e.tag === "h1")[0];
     const siblings = title.parent!.children;
@@ -115,7 +115,7 @@ describe("#29 三处存量溢出（第三处 CRM 概览的金额只能量像素�
     assert.deepEqual(all(frame, (e) => size(e) > size(frame)).map((e) => e.attrs.class), []);
   });
 
-  it("Badge 里的图标和文字在同一个弹性行里，图标不会把文字挤到下一行", pending("#29 Badge 图标"), () => {
+  it("Badge 里的图标和文字在同一个弹性行里，图标不会把文字挤到下一行", () => {
     // 全站五处用法的两种写法：图标 + 文字；图标 + 文字 + 等宽的取值（Webhook 机器人的运行设置）
     const cases = [["系统内置"], ["模型", createElement("span", { key: "v", className: "ml-1 font-mono" }, "gpt")]];
     for (const rest of cases) {
