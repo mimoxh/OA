@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { moduleOfPermission } from "@/lib/apps";
 import { viewableBotUserWhere } from "@/lib/bots/access";
-import { branchesByCompanion, branchVisibleWhere, viewerVisibleOrcaBotIds, visibleCompanionConversationWhere } from "@/lib/orca/group-branch";
+import { branchesByCompanion, branchVisibleWhere, maskRemovedOrcaBots, viewerVisibleOrcaBotIds, visibleCompanionConversationWhere } from "@/lib/orca/group-branch";
+import { HIDDEN_VISIBLE_BOT_ID } from "@/lib/orca/visible-bot-shared";
 import { BOT_KIND_TITLE, botKindOf } from "@/lib/ai/shared";
 import { getRemarkMap } from "@/lib/im/remarks";
 import type { SearchHit } from "@/components/shell/command-palette";
@@ -257,6 +258,7 @@ export async function GET(req: NextRequest) {
           orcaBranchAnchorSeq: true,
           threadRootId: true,
           text: true,
+          senderId: true,
           sender: { select: { id: true, name: true } },
           conversation: {
             select: {
@@ -269,7 +271,10 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: "desc" },
         take: LIMIT,
       })
-      .then(async (rows) => {
+      .then(async (rawRows) => {
+        await maskRemovedOrcaBots(db, rawRows);
+        // 只命中已移除 Bot 名字的不算：搜得到就等于说出「Orca Bot」是谁
+        const rows = rawRows.filter((m) => m.senderId !== HIDDEN_VISIBLE_BOT_ID || m.text.toLowerCase().includes(q.toLowerCase()));
         // 支线命中指向公开群、定位到锚点；群名取公开群
         const companions = await branchesByCompanion(db, rows.filter((m) => m.orcaBranchAnchorSeq != null).map((m) => m.conversationId));
         const publicIds = [...new Set([...companions.values()].map((b) => b.conversationId))];

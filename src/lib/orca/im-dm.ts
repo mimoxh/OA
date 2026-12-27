@@ -8,7 +8,7 @@ import { isOrcaPluginEnabled } from "@/lib/orca/guard";
 import { isInstanceOnline } from "@/lib/orca/v3/instance-online";
 import { itemStatusKey } from "@/lib/orca/v3/view-helpers";
 import { cleanText } from "@/lib/orca/v3/access";
-import { canAccessOrcaNativeGroup, hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS, ORCA_VIRTUAL_USER_SELECT, ORCA_VIRTUAL_USER_WHERE, orcaBotIdOfUser } from "@/lib/orca/ownership";
 import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type OrcaDmBotMeta = {
@@ -24,8 +24,11 @@ export type OrcaDmBotMeta = {
 export async function resolveOrcaVirtualPeers(client: DbClient, userIds: string[]): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   if (!userIds.length) return map;
-  const rows = await client.orcaBotVirtualUser.findMany({ where: { userId: { in: userIds } }, select: { userId: true, botId: true } });
-  for (const r of rows) map.set(r.userId, r.botId);
+  const rows = await client.user.findMany({ where: { id: { in: userIds }, ...ORCA_VIRTUAL_USER_WHERE }, select: { id: true, ...ORCA_VIRTUAL_USER_SELECT } });
+  for (const r of rows) {
+    const botId = orcaBotIdOfUser(r);
+    if (botId) map.set(r.id, botId);
+  }
   return map;
 }
 
@@ -94,11 +97,12 @@ export async function loadOrcaDmPreviews(client: DbClient, botIds: string[]): Pr
 /** 单会话判定：该 DIRECT 会话的对端是否为 Orca 虚拟用户；是则返回 { botId, peerUserId }（群聊里的 Bot 成员不算单聊对端） */
 export async function orcaDirectPeer(client: DbClient, conversationId: string, userId: string): Promise<{ botId: string; peerUserId: string } | null> {
   const peer = await client.conversationMember.findFirst({
-    where: { conversationId, userId: { not: userId }, conversation: { type: "DIRECT" }, user: { orcaVirtualBot: { isNot: null } } },
-    select: { userId: true, user: { select: { orcaVirtualBot: { select: { botId: true } } } } },
+    where: { conversationId, userId: { not: userId }, conversation: { type: "DIRECT" }, user: ORCA_VIRTUAL_USER_WHERE },
+    select: { userId: true, user: { select: ORCA_VIRTUAL_USER_SELECT } },
   });
-  if (!peer?.user?.orcaVirtualBot) return null;
-  return { botId: peer.user.orcaVirtualBot.botId, peerUserId: peer.userId };
+  const botId = peer?.user ? orcaBotIdOfUser(peer.user) : null;
+  if (!peer || !botId) return null;
+  return { botId, peerUserId: peer.userId };
 }
 
 /** v5 #12：该会话是否为 Orca 原生群聊；是则返回群组 id 与所有者 */
@@ -130,7 +134,7 @@ export async function assertNotOrcaNativeGroup(client: DbClient, conversationId:
 /**
  * 中央成员门控（所有 IM 读写路径经此门；成员行被强行插入也不足以获得可见性）：
  * - Orca 原生群聊：插件开启且 viewer 是群组所有者本人（canAccessOrcaNativeGroup）；
- * - Orca DM：插件开启且 viewer 可访问该 bot；
+ * - Orca DM：插件开启且 viewer 可访问该 bot（Bot 已移除则没有人可访问，靠留下的成员行认出对端）；
  * - 其余会话恒 true（成员资格由调用方检查）。
  */
 export async function isOrcaDirectAllowed(client: DbClient, conversationId: string, userId: string): Promise<boolean> {

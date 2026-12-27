@@ -17,6 +17,8 @@ Read this before you change `src/lib/orca`, `src/components/orca`, `src/app/api/
 
 - Deleting a machine leaves its `OrcaInstance` and `OrcaHostSetup` rows behind. Whatever lists, counts or names instances or checkouts drops them with `loadStaleInstanceIds` / `dropStaleInstanceRows` (`v3/session-link.ts`).
 - A native group chat with no `OrcaNativeGroupMember` rows (seats) has left Orca. Read its Bots from the seats: `ConversationMember` can still hold Bots of removed machines.
+- Deleting a machine deletes its Bots, their grants and their `OrcaBotVirtualUser` rows, but the Bot's `User` row stays. Match Orca users with `ORCA_VIRTUAL_USER_WHERE` (`ownership.ts`), which falls back to the Bot id in the email. A query that only looks at `orcaVirtualBot` takes a removed Bot for a person and shows it to everyone.
+- Whatever shows group messages passes its rows through `maskRemovedOrcaBots` (`group-branch.ts`): a removed Bot keeps its messages and loses its name.
 
 ## Writes
 

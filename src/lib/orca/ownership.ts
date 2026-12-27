@@ -6,6 +6,7 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { ORCA_VIRTUAL_EMAIL_PREFIX, ORCA_VIRTUAL_EMAIL_SUFFIX, orcaBotIdFromVirtualEmail } from "@/lib/bots/bots-shared";
 import { audit } from "@/lib/services/notify";
 import { assertOrcaPluginEnabled, OrcaPluginError, recordOrcaDeniedAudit, type OrcaActor } from "./guard";
 import type { VisibleBotIds } from "./visible-bot-shared";
@@ -194,10 +195,28 @@ export function orcaVirtualUserWhere(viewerId: string): Prisma.UserWhereInput {
   return { isBot: true, active: true, orcaVirtualBot: { bot: accessibleBotWhere(viewerId) } };
 }
 
-/** 反查虚拟 User 对应的 Orca Bot */
+/** 已移除的 Orca Bot 留下的虚拟用户：映射（OrcaBotVirtualUser）随 Bot 级联删除、User 行保留，只能从内嵌 Bot id 的邮箱认。真人不是 isBot，Webhook / AI 机器人的邮箱后缀不同，都不会误认 */
+export const REMOVED_ORCA_USER_WHERE = {
+  isBot: true,
+  email: { startsWith: ORCA_VIRTUAL_EMAIL_PREFIX, endsWith: ORCA_VIRTUAL_EMAIL_SUFFIX },
+  orcaVirtualBot: { is: null },
+} satisfies Prisma.UserWhereInput;
+
+/** 「这个 User 是 Orca 虚拟用户」的查询条件。只看 orcaVirtualBot 会把已移除的 Bot 当成真人，名字就亮给所有人了 */
+export const ORCA_VIRTUAL_USER_WHERE = { OR: [{ orcaVirtualBot: { isNot: null } }, REMOVED_ORCA_USER_WHERE] } satisfies Prisma.UserWhereInput;
+
+export const ORCA_VIRTUAL_USER_SELECT = { email: true, orcaVirtualBot: { select: { botId: true } } } as const;
+
+/** 虚拟用户对应的 Bot id；Bot 已移除时取邮箱里内嵌的那个，任何人对它都没有能力，后续判定自然是「看不到」 */
+export function orcaBotIdOfUser(user: { email: string; orcaVirtualBot: { botId: string } | null }): string | null {
+  return user.orcaVirtualBot?.botId ?? orcaBotIdFromVirtualEmail(user.email);
+}
+
+/** 反查虚拟 User 对应的 Orca Bot（Bot 已移除时仍给出它的 id） */
 export async function resolveOrcaBotForVirtualUser(client: DbClient, userId: string): Promise<{ botId: string } | null> {
-  const row = await client.orcaBotVirtualUser.findUnique({ where: { userId }, select: { botId: true } });
-  return row ? { botId: row.botId } : null;
+  const row = await client.user.findFirst({ where: { id: userId, ...ORCA_VIRTUAL_USER_WHERE }, select: ORCA_VIRTUAL_USER_SELECT });
+  const botId = row ? orcaBotIdOfUser(row) : null;
+  return botId ? { botId } : null;
 }
 
 /** 虚拟执行者可用性守卫：插件开启 + 查看者对该 Bot 有 use 能力（无超管旁路） */

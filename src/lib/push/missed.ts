@@ -1,6 +1,6 @@
 import { db, type DbClient } from "@/lib/db";
 import type { Message } from "@/generated/prisma/client";
-import { branchVisibleWhere, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
+import { branchVisibleWhere, maskRemovedOrcaBots, viewerVisibleOrcaBotIds } from "@/lib/orca/group-branch";
 import { buildNotification, collapseByConversation, shouldPush, type PushConversation } from "./rules";
 import type { PushNotification } from "./types";
 
@@ -81,6 +81,7 @@ export async function listMissedPush(
       take: PER_CONVERSATION,
       include: { sender: { select: { name: true } } },
     });
+    await maskRemovedOrcaBots(client, rows);
     const list = toNotifications(conv, m.muted, rows.reverse());
     if (list.length) byConv.set(conv.id, list);
   }

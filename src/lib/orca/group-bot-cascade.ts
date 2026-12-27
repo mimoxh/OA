@@ -3,12 +3,14 @@
  * 拉入人离开 / 被移出群（introducer_left）、拉入人的授权降到 use 以下（grant_revoked）、所有者账号停用（owner_deactivated）时，
  * Bot 自动退出该群：删除 Bot 的虚拟成员行与 OrcaGroupBotMember 行，记一条 Bot 专属审计（只有 Bot 的可见者能看到），
  * 成员变更的实时事件只推给群里能看到该 Bot 的人。支线历史（伴生会话）保留；群解散时这些行随群 FK 级联删除。
+ * 节点记录被删除时，它的 Bot 也退出所有非原生群（cascadeNodeRemovedGroups）。
  */
+import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { hasRealtimeBuffer, queueEvent, withRealtimeBuffer } from "@/lib/realtime/buffer";
 import type { BotLeaveReason } from "./bot-member-cascade";
-import { orcaBotAudienceIds, ownedBotWhere } from "./ownership";
+import { orcaBotAudienceIds, orcaBotsAudienceIds, ownedBotWhere } from "./ownership";
 import { runSqliteImmediateTx } from "./v3/tx";
 
 const GROUP_REASON_TEXT: Record<BotLeaveReason, string> = {
@@ -73,4 +75,38 @@ export async function cascadeOwnerDeactivatedGroups(client: DbClient, input: { b
   if (!input.botIds.length) return;
   const rows = await client.orcaGroupBotMember.findMany({ where: { botId: { in: [...input.botIds] } }, select: { conversationId: true, botId: true } });
   for (const r of rows) await cascadeBotLeavesGroup(client, { conversationId: r.conversationId, botId: r.botId, actorId: input.actorId, reason: "owner_deactivated" });
+}
+
+/**
+ * 节点记录被删除：它的 Bot 退出所有非原生群（普通群，以及项目群里静默加入、没有 OrcaGroupBotMember 行的）。
+ * 必须在删节点之前、同一事务里调用：映射和授权随节点级联删除，之后既认不出哪些成员行是它的 Bot，也不知道该通知谁。
+ * 原生群按席位收敛（reconcileOrcaNativeGroups）；单聊的成员行留着，门控靠它认出对端是已移除的 Bot（isOrcaDirectAllowed）。
+ */
+export async function cascadeNodeRemovedGroups(tx: DbClient, nodeId: string): Promise<void> {
+  const where = {
+    conversation: { type: "GROUP", orcaNativeGroup: null },
+    user: { orcaVirtualBot: { bot: { host: { nodeId } } } },
+  } satisfies Prisma.ConversationMemberWhereInput;
+  const rows = await tx.conversationMember.findMany({
+    where,
+    select: { conversationId: true, user: { select: { orcaVirtualBot: { select: { botId: true } } } } },
+  });
+  if (!rows.length) return;
+  await tx.conversationMember.deleteMany({ where });
+  const botsByConv = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const botId = r.user.orcaVirtualBot?.botId;
+    if (!botId) continue;
+    let ids = botsByConv.get(r.conversationId);
+    if (!ids) botsByConv.set(r.conversationId, (ids = new Set()));
+    ids.add(botId);
+  }
+  for (const [conversationId, botIds] of botsByConv) {
+    // 不写审计：已删除 Bot 的审计行对所有人都隐藏
+    const audience = new Set(await orcaBotsAudienceIds(tx, [...botIds]));
+    if (!audience.size) continue;
+    const members = await tx.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+    const recipients = members.map((m) => m.userId).filter((id) => audience.has(id));
+    if (recipients.length) queueEvent(recipients, { type: "conversation.updated", conversationId });
+  }
 }

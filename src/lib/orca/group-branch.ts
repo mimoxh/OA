@@ -13,8 +13,20 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { isOrcaPluginEnabled, recordOrcaDeniedAudit } from "./guard";
-import { hasOrcaBotCapability, loadVisibleBotIds, NO_VISIBLE_BOTS, orcaBotAclSelect, orcaBotCapabilityWhere, orcaBotsAudienceIds, visibleBotIdsOf } from "./ownership";
-import { visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "./visible-bot-shared";
+import {
+  hasOrcaBotCapability,
+  loadVisibleBotIds,
+  NO_VISIBLE_BOTS,
+  ORCA_VIRTUAL_USER_SELECT,
+  ORCA_VIRTUAL_USER_WHERE,
+  orcaBotAclSelect,
+  orcaBotCapabilityWhere,
+  orcaBotIdOfUser,
+  orcaBotsAudienceIds,
+  REMOVED_ORCA_USER_WHERE,
+  visibleBotIdsOf,
+} from "./ownership";
+import { HIDDEN_VISIBLE_BOT_ID, HIDDEN_VISIBLE_BOT_NAME, visibleBotId, visibleBotName, type VisibleBotId, type VisibleBotIds, type VisibleBotName } from "./visible-bot-shared";
 
 /** 支线发送规则被拒（调用方原样把 message 作为用户可读的错误） */
 export class OrcaGroupBranchError extends Error {}
@@ -298,16 +310,16 @@ export async function resolveGroupBranch(
   return botId;
 }
 
-/** 一批会话里的 Orca 虚拟用户成员：conversationId → (userId → botId) */
+/** 一批会话里的 Orca 虚拟用户成员，含 Bot 已移除、只剩成员行的（对任何人都隐藏）：conversationId → (userId → botId) */
 export async function orcaMembersOf(client: DbClient, conversationIds: readonly string[]): Promise<Map<string, Map<string, string>>> {
   const out = new Map<string, Map<string, string>>();
   if (!conversationIds.length) return out;
   const rows = await client.conversationMember.findMany({
-    where: { conversationId: { in: [...conversationIds] }, user: { orcaVirtualBot: { isNot: null } } },
-    select: { conversationId: true, userId: true, user: { select: { orcaVirtualBot: { select: { botId: true } } } } },
+    where: { conversationId: { in: [...conversationIds] }, user: ORCA_VIRTUAL_USER_WHERE },
+    select: { conversationId: true, userId: true, user: { select: ORCA_VIRTUAL_USER_SELECT } },
   });
   for (const r of rows) {
-    const botId = r.user.orcaVirtualBot?.botId;
+    const botId = orcaBotIdOfUser(r.user);
     if (!botId) continue;
     let m = out.get(r.conversationId);
     if (!m) out.set(r.conversationId, (m = new Map()));
@@ -326,6 +338,53 @@ export function isHiddenOrcaMember(userId: string, orcaMembers: ReadonlyMap<stri
 export async function withoutOrcaMembers(client: DbClient, conversationId: string, ids: readonly string[]): Promise<string[]> {
   const orca = (await orcaMembersOf(client, [conversationId])).get(conversationId);
   return orca?.size ? ids.filter((id) => !orca.has(id)) : [...ids];
+}
+
+type MessageView = { conversationId: string; type?: string; senderId: string | null; sender?: { id?: string; name: string } | null; text?: string; content?: string };
+
+/** 旧版 removeGroupMember / transferGroupOwner 把残留的 Bot 当成同事，写进公开系统消息里的名字 */
+const SYSTEM_TEXT_ABOUT_BOT = /^.*? 将(?:群主转让给)? (orca.*?)(?: 移出群聊)?$/i;
+
+/**
+ * 已移除的 Bot 在公开消息里的名字换成「Orca Bot」，正文保留（就地改写刚查出来的行）：它说过的话，和群主当时把残留的它移出群聊、把群转让给它的系统消息。
+ * 授权随 Bot 一起删了，没有人还能被证明有权看到它是谁。Orca 原生群聊只有所有者看得到，历史里照旧显示是哪只 Bot。
+ * 所有把群消息给人看的查询都要过这里（聊天文件除外：Bot 不发文件）。
+ */
+export async function maskRemovedOrcaBots(client: DbClient, rows: readonly (MessageView | null | undefined)[]): Promise<void> {
+  // 虚拟用户的显示名都以 Orca 开头（orcaBotDisplayName）：没有这样的名字时一个查询都不发
+  const suspects: { row: MessageView; name: string }[] = [];
+  for (const row of rows) {
+    if (!row) continue;
+    if (row.sender && row.senderId && /^orca/i.test(row.sender.name)) suspects.push({ row, name: row.sender.name });
+    else if (!row.sender && row.type === "SYSTEM" && row.text) {
+      const m = SYSTEM_TEXT_ABOUT_BOT.exec(row.text);
+      if (m) suspects.push({ row, name: m[1] });
+    }
+  }
+  if (!suspects.length) return;
+  const names = [...new Set(suspects.map((s) => s.name))];
+  const conversationIds = [...new Set(suspects.map((s) => s.row.conversationId))];
+  const [removed, nativeGroups] = await Promise.all([
+    client.user.findMany({ where: { name: { in: names }, ...REMOVED_ORCA_USER_WHERE }, select: { id: true, name: true } }),
+    client.orcaNativeGroup.findMany({ where: { conversationId: { in: conversationIds } }, select: { conversationId: true } }),
+  ]);
+  if (!removed.length) return;
+  const removedIds = new Set(removed.map((u) => u.id));
+  const removedNames = new Set(removed.map((u) => u.name));
+  const nativeIds = new Set(nativeGroups.map((g) => g.conversationId));
+  for (const { row, name } of suspects) {
+    if (nativeIds.has(row.conversationId)) continue;
+    if (row.sender) {
+      if (!row.senderId || !removedIds.has(row.senderId)) continue;
+      row.senderId = HIDDEN_VISIBLE_BOT_ID;
+      if (row.sender.id !== undefined) row.sender.id = HIDDEN_VISIBLE_BOT_ID;
+      row.sender.name = HIDDEN_VISIBLE_BOT_NAME;
+    } else {
+      if (!removedNames.has(name) || !row.text) continue;
+      row.text = row.text.replace(name, HIDDEN_VISIBLE_BOT_NAME);
+      if (row.content !== undefined) row.content = JSON.stringify({ text: row.text });
+    }
+  }
 }
 
 /** 当前 actor 能否把该 Bot 拉进 / 移出普通群：插件开启 + use 能力 */

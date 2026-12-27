@@ -12,10 +12,12 @@ import {
   branchVisibleWhere,
   compareBranchSortKey,
   loadBranchSummaries,
+  maskRemovedOrcaBots,
   viewerVisibleOrcaBotIds,
   visibleBranchesOf,
   visibleCompanionConversationWhere,
 } from "@/lib/orca/group-branch";
+import { REMOVED_ORCA_USER_WHERE } from "@/lib/orca/ownership";
 import { sendImMessageTool } from "../../agent-proactive-tools";
 import { isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
@@ -29,7 +31,8 @@ async function conversationNames(ctx: ActionContext, convs: { id: string; type: 
   const direct = convs.filter((c) => c.type === "DIRECT").map((c) => c.id);
   const peers = direct.length
     ? await ctx.client.conversationMember.findMany({
-        where: { conversationId: { in: direct }, userId: { not: ctx.user.id } },
+        // 已移除的 Orca Bot 不报名字，按没有对端处理（「已注销用户」）
+        where: { conversationId: { in: direct }, userId: { not: ctx.user.id }, user: { NOT: REMOVED_ORCA_USER_WHERE } },
         select: { conversationId: true, user: { select: { id: true, name: true, isBot: true } } },
       })
     : [];
@@ -95,8 +98,9 @@ const listConversations = defineReadAction({
       const pubLast = await ctx.client.message.findFirst({
         where: { conversationId: m.conversationId, recalledAt: null, threadRootId: null, AND: [branchVisibleWhere(visibleBots)] },
         orderBy: { seq: "desc" },
-        select: { text: true, createdAt: true, sender: { select: { name: true } } },
+        select: { conversationId: true, senderId: true, type: true, text: true, createdAt: true, sender: { select: { name: true } } },
       });
+      await maskRemovedOrcaBots(ctx.client, [pubLast]);
       const branchLast = branches.get(m.conversationId)?.last;
       const last =
         branchLast && !branchLast.recalledAt && (!pubLast || branchLast.createdAt > pubLast.createdAt)
@@ -141,6 +145,8 @@ const readMessages = defineReadAction({
       seq: true,
       orcaBranchAnchorSeq: true,
       orcaBranchBotId: true,
+      conversationId: true,
+      senderId: true,
       type: true,
       text: true,
       createdAt: true,
@@ -167,6 +173,7 @@ const readMessages = defineReadAction({
           })
         : Promise.resolve([]),
     ]);
+    await maskRemovedOrcaBots(ctx.client, pub);
     const rows = [...pub, ...branch].sort(compareBranchSortKey).reverse().slice(0, take);
     const label = (await conversationNames(ctx, [m.conversation])).get(m.conversationId)!;
     const list = rows.reverse().map((r) => ({ ...r, seq: r.orcaBranchAnchorSeq ?? r.seq }));
@@ -222,10 +229,13 @@ const searchMessages = defineReadAction({
       },
       orderBy: { createdAt: "desc" },
       take: limitOf(input.limit, 20),
-      select: { id: true, seq: true, orcaBranchAnchorSeq: true, conversationId: true, text: true, createdAt: true, threadRootId: true, sender: { select: { name: true } } },
+      select: { id: true, seq: true, orcaBranchAnchorSeq: true, conversationId: true, senderId: true, type: true, text: true, createdAt: true, threadRootId: true, sender: { select: { name: true } } },
     });
-    const companionOf = await branchesByCompanion(ctx.client, raw.filter((r) => r.orcaBranchAnchorSeq != null).map((r) => r.conversationId));
-    const mapped = raw.map((r) => ({ ...r, conversationId: companionOf.get(r.conversationId)?.conversationId ?? r.conversationId, seq: r.orcaBranchAnchorSeq ?? r.seq }));
+    await maskRemovedOrcaBots(ctx.client, raw);
+    // 名字换掉后不再含关键词的系统消息不算命中：搜得到就等于说出「Orca Bot」是谁
+    const hits = raw.filter((r) => r.type !== "SYSTEM" || r.text.toLowerCase().includes(q.toLowerCase()));
+    const companionOf = await branchesByCompanion(ctx.client, hits.filter((r) => r.orcaBranchAnchorSeq != null).map((r) => r.conversationId));
+    const mapped = hits.map((r) => ({ ...r, conversationId: companionOf.get(r.conversationId)?.conversationId ?? r.conversationId, seq: r.orcaBranchAnchorSeq ?? r.seq }));
     const rows = mapped;
     const convs = await ctx.client.conversation.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.conversationId))] } }, select: { id: true, type: true, name: true, botKey: true } });
     const labels = await conversationNames(ctx, convs);

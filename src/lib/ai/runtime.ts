@@ -14,6 +14,7 @@ import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { queueMessagePush } from "@/lib/push/dispatch";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import { requireMember, sendBotReplyMessage } from "@/lib/im/service";
+import { maskRemovedOrcaBots } from "@/lib/orca/group-branch";
 import type { FileContent } from "@/lib/im/types";
 import { streamChatCompletion, AiServiceError, type AiChatMessage, type AiEndpointConfig, type AiToolSpec } from "./client";
 import { hermesProfileBaseUrl, hermesProfileModel, hermesSessionHeaders } from "./hermes";
@@ -203,8 +204,8 @@ function toolArgPreview(args: string): string | null {
 }
 
 /** 本轮消息之前、同一会话（话题）里的消息，新的在前。撤回的与私密支线的（v5 #15）不进 AI 上下文 */
-const earlierMessages = (client: DbClient, msg: BotTriggerMessage, where: Prisma.MessageWhereInput, take: number) =>
-  client.message.findMany({
+const earlierMessages = async (client: DbClient, msg: BotTriggerMessage, where: Prisma.MessageWhereInput, take: number) => {
+  const rows = await client.message.findMany({
     where: {
       AND: [
         msg.threadRootId ? { OR: [{ threadRootId: msg.threadRootId }, { id: msg.threadRootId }] } : { threadRootId: null },
@@ -214,8 +215,11 @@ const earlierMessages = (client: DbClient, msg: BotTriggerMessage, where: Prisma
     },
     orderBy: { seq: "desc" },
     take,
-    select: { id: true, seq: true, type: true, senderId: true, text: true, content: true, sender: { select: { name: true } } },
+    select: { id: true, seq: true, conversationId: true, type: true, senderId: true, text: true, content: true, sender: { select: { name: true } } },
   });
+  await maskRemovedOrcaBots(client, rows);
+  return rows;
+};
 
 const FILE_MESSAGES = { type: { in: ["IMAGE", "FILE"] } } satisfies Prisma.MessageWhereInput;
 

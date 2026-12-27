@@ -7,7 +7,7 @@ import { getRemark, getRemarkMap, remarkTargetIdsMatching } from "./remarks";
 import type { ConversationDTO, MessageDTO, MessageKind, MessagePageContext, MessageSearchHit, ReactionGroup, UserLite } from "./types";
 import { accessibleOrcaBotIds, isOrcaDirectAllowed, loadOrcaDmBotMeta, loadOrcaDmPreviews, resolveOrcaVirtualPeers } from "@/lib/orca/im-dm";
 import { isOrcaPluginEnabled } from "@/lib/orca/guard";
-import { canAccessOrcaNativeGroup, NO_VISIBLE_BOTS, orcaBotCapabilityWhere, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, NO_VISIBLE_BOTS, ORCA_VIRTUAL_USER_WHERE, orcaBotCapabilityWhere, orcaBotsAudienceIds, REMOVED_ORCA_USER_WHERE } from "@/lib/orca/ownership";
 import { visibleBotId, type VisibleBotId, type VisibleBotIds } from "@/lib/orca/visible-bot-shared";
 import {
   branchAnchorWhere,
@@ -17,6 +17,7 @@ import {
   isBranchVisible,
   isHiddenOrcaMember,
   loadBranchSummaries,
+  maskRemovedOrcaBots,
   orcaMembersOf,
   visibleBranchesOf,
   viewerVisibleOrcaBotIds,
@@ -191,7 +192,7 @@ export async function hydrateMessages(client: DbClient, rows: MessageRow[]): Pro
     replyIds.length
       ? client.message.findMany({
           where: { id: { in: replyIds } },
-          select: { id: true, seq: true, orcaBranchAnchorSeq: true, senderId: true, text: true, recalledAt: true, sender: { select: { name: true } } },
+          select: { id: true, seq: true, orcaBranchAnchorSeq: true, conversationId: true, senderId: true, text: true, recalledAt: true, sender: { select: { name: true } } },
         })
       : Promise.resolve([]),
     client.messageReaction.findMany({
@@ -203,12 +204,14 @@ export async function hydrateMessages(client: DbClient, rows: MessageRow[]): Pro
       ? client.message.findMany({
           where: { threadRootId: { in: threadRoots }, recalledAt: null, senderId: { not: null } },
           orderBy: { seq: "desc" },
-          select: { threadRootId: true, sender: { select: liteUser } },
+          select: { threadRootId: true, conversationId: true, senderId: true, sender: { select: liteUser } },
           take: threadRoots.length * 10,
         })
       : Promise.resolve([]),
     branchesByCompanion(client, companionIds),
   ]);
+
+  await maskRemovedOrcaBots(client, [...rows, ...replyTargets, ...threadReplyRows]);
 
   const replyMap = new Map<string, ReplyRow>();
   // 回复的目标是伴生会话里的支线消息时，定位用的 seq 取其锚点
@@ -329,6 +332,7 @@ export async function listConversations(userId: string, client: DbClient = db): 
     const botId = peerId ? orcaPeerMap.get(peerId) : undefined;
     return !botId || orcaAllowed.has(botId);
   });
+  await maskRemovedOrcaBots(client, visibleRows.flatMap((m) => m.conversation.messages));
   // v5 #14：群里的私有 Orca Bot 不计入看不到它的人的成员数
   const groupRows = visibleRows.filter((m) => m.conversation.type === "GROUP");
   const [orcaByConv, branchSummaries] = await Promise.all([
@@ -417,6 +421,7 @@ export async function getConversation(
   const conv = member.conversation;
   const peerMember = conv.members.find((m) => m.userId !== userId) ?? null;
   const peerRemark = conv.type === "DIRECT" ? await getRemark(client, userId, peerMember?.userId) : null;
+  await maskRemovedOrcaBots(client, conv.messages);
   const dto = toConversationDTO(
     member,
     conv,
@@ -679,7 +684,7 @@ export async function searchConversationMessages(
   if (q) {
     // 关键词同时匹配发送人：原名或当前用户给对方的备注
     const [named, remarked] = await Promise.all([
-      client.conversationMember.findMany({ where: { conversationId, user: { name: { contains: q } } }, select: { userId: true } }),
+      client.conversationMember.findMany({ where: { conversationId, user: { name: { contains: q }, NOT: REMOVED_ORCA_USER_WHERE } }, select: { userId: true } }),
       remarkTargetIdsMatching(client, userId, q),
     ]);
     const senderIds = [...new Set([...named.map((m) => m.userId), ...remarked])];
@@ -716,6 +721,7 @@ export async function searchConversationMessages(
   ]);
   const raw = mergeRows(pub, branch, "desc");
   const hasMore = raw.length > limit;
+  await maskRemovedOrcaBots(client, raw);
   const items: MessageSearchHit[] = raw.slice(0, limit).map((m) => ({
     id: m.id,
     // 支线命中指向公开群、定位到锚点
@@ -752,7 +758,7 @@ export async function getMessageReceipts(
         }),
     // 已读回执只列真人：Orca 虚拟用户（私有 Bot 成员）不读消息，也不能借回执暴露
     client.conversationMember.findMany({
-      where: { conversationId, user: { orcaVirtualBot: { is: null } } },
+      where: { conversationId, user: { NOT: ORCA_VIRTUAL_USER_WHERE } },
       include: { user: { select: liteUser } },
       orderBy: { joinedAt: "asc" },
     }),

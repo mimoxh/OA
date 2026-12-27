@@ -12,7 +12,7 @@ import { resolveRefs, type RefViewer } from "./refs";
 import type { BotKey } from "./bots";
 import { assertBotUsable } from "@/lib/bots/access";
 import { assertNativeGroupMessageTargets, assertNotOrcaNativeGroup, isOrcaDirectAllowed, orcaDirectPeer, orcaNativeGroupOf } from "@/lib/orca/im-dm";
-import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, orcaBotsAudienceIds } from "@/lib/orca/ownership";
+import { canAccessOrcaNativeGroup, canUseOrcaVirtualUser, ORCA_VIRTUAL_USER_WHERE, orcaBotsAudienceIds, resolveOrcaBotForVirtualUser } from "@/lib/orca/ownership";
 import {
   advanceBranchReads,
   branchAudience,
@@ -459,7 +459,7 @@ export async function removeGroupMember(client: DbClient, conversationId: string
   const actor = await requireMember(client, conversationId, actorId);
   await requireGroup(client, conversationId);
   // v5 #14 私有 Orca Bot 成员：由对它有 use 能力的人移出（群主 / 管理员看不到它，也不能动它）；无权与不在群里同样措辞
-  const orcaTarget = await client.orcaBotVirtualUser.findUnique({ where: { userId: targetId }, select: { botId: true } });
+  const orcaTarget = await resolveOrcaBotForVirtualUser(client, targetId);
   if (orcaTarget) {
     const member = await client.conversationMember.findUnique({ where: { conversationId_userId: { conversationId, userId: targetId } } });
     if (!member || !(await canOperateGroupBot(client, actorId, orcaTarget.botId))) throw new Error("成员不在群聊中");
@@ -489,7 +489,7 @@ export async function leaveGroup(client: DbClient, conversationId: string, userI
   const member = await requireMember(client, conversationId, userId);
   await requireGroup(client, conversationId);
   // 只数真人：群里只剩私有 Orca Bot 时最后一个人退出即解散
-  const count = await client.conversationMember.count({ where: { conversationId, user: { orcaVirtualBot: { is: null } } } });
+  const count = await client.conversationMember.count({ where: { conversationId, user: { NOT: ORCA_VIRTUAL_USER_WHERE } } });
   if (member.role === "OWNER" && count > 1) throw new Error("群主退出前请先转让群主");
   const user = await client.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } });
   await client.conversationMember.delete({ where: { conversationId_userId: { conversationId, userId } } });
@@ -511,7 +511,7 @@ export async function transferGroupOwner(client: DbClient, conversationId: strin
   await requireGroup(client, conversationId);
   if (actor.role !== "OWNER") throw new Error("只有群主可以转让");
   await requireMember(client, conversationId, targetId);
-  if (await client.orcaBotVirtualUser.findUnique({ where: { userId: targetId }, select: { botId: true } })) throw new Error("成员不在群聊中");
+  if (await resolveOrcaBotForVirtualUser(client, targetId)) throw new Error("成员不在群聊中");
   if (targetId === actorId) throw new Error("不能转让给自己");
   await client.conversationMember.update({ where: { conversationId_userId: { conversationId, userId: targetId } }, data: { role: "OWNER" } });
   await client.conversationMember.update({ where: { conversationId_userId: { conversationId, userId: actorId } }, data: { role: "MEMBER" } });

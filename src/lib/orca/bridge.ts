@@ -26,6 +26,7 @@ import { isClosedItemStatus } from "./v3/view-helpers";
 import { chatStateTier, isHardClosedChatState } from "./v3/chat-state";
 import { withOrcaWriteTransaction } from "./v3/tx";
 import { queueEvent } from "@/lib/realtime/buffer";
+import { cascadeNodeRemovedGroups } from "./group-bot-cascade";
 import { reconcileOrcaNativeGroups } from "./native-groups";
 import { parseUrlBounded } from "@/lib/url/bounded";
 
@@ -527,6 +528,9 @@ export async function removeRevokedBridgeNode(
       throw new OrcaPluginError(409, "node_in_use", nodeInUseMessage(blockers));
     }
 
+    // 映射与授权随节点级联删除：先让它的 Bot 退出所有非原生群，删完就认不出来了
+    await cascadeNodeRemovedGroups(tx, nodeId);
+
     const deleted = await tx.$executeRaw`
       DELETE FROM "OrcaBridgeNode"
       WHERE "id" = ${nodeId} AND "enabled" = 0 AND "createdById" = ${fresh.id}
@@ -614,7 +618,10 @@ export async function deleteBridgeNode(client: DbClient, actor: OrcaActor, nodeI
   await assertOwnsNode(client, actor, nodeId, "delete_node");
   const node = await client.orcaBridgeNode.findUnique({ where: { id: nodeId } });
   if (!node) throw new OrcaPluginError(404, "not_found", "同步节点不存在");
-  await client.orcaBridgeNode.delete({ where: { id: nodeId } });
+  await withOrcaWriteTransaction(client, async (tx) => {
+    await cascadeNodeRemovedGroups(tx, nodeId);
+    await tx.orcaBridgeNode.delete({ where: { id: nodeId } });
+  });
   await audit(client, {
     entityType: "orca_bridge",
     entityId: nodeId,

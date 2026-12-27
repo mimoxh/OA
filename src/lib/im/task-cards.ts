@@ -19,6 +19,7 @@ import type { ImFileAttachInput } from "@/lib/pms/task-attachment-types";
 import { PMS_TASK_TABLE, taskCode } from "@/lib/pms/task-project";
 import { assertBotUsable } from "@/lib/bots/access";
 import { isOrcaDirectAllowed } from "@/lib/orca/im-dm";
+import { maskRemovedOrcaBots } from "@/lib/orca/group-branch";
 import { queueEvent, type PublishItem } from "@/lib/realtime/buffer";
 import { BASE_CHANGED_EVENT, REF_CHANGED_EVENT, type BaseChangedEvent, type RefChangedEvent } from "@/lib/realtime/events";
 import { BOTS, type BotKey } from "./bots";
@@ -313,8 +314,12 @@ export async function resolveTaskSources(client: DbClient, viewer: TaskCardActor
   for (const c of convs) names.set(c.id, await conversationNameFor(client, c, viewer.id));
   const msgIds = tasks.filter((t) => t.sourceConversationId && mine.has(t.sourceConversationId) && t.sourceMessageId).map((t) => t.sourceMessageId!);
   const msgs = msgIds.length
-    ? await client.message.findMany({ where: { id: { in: msgIds } }, select: { id: true, conversationId: true, seq: true, threadRootId: true, recalledAt: true, sender: { select: { name: true } } } })
+    ? await client.message.findMany({
+        where: { id: { in: msgIds } },
+        select: { id: true, conversationId: true, seq: true, threadRootId: true, recalledAt: true, senderId: true, sender: { select: { name: true } } },
+      })
     : [];
+  await maskRemovedOrcaBots(client, msgs);
   const msgById = new Map(msgs.map((m) => [m.id, m]));
   for (const t of tasks) {
     const cid = t.sourceConversationId;
