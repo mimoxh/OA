@@ -283,6 +283,12 @@ export function renderActionMenuNodes(items: ActionMenuItem[], onClose: () => vo
   });
 }
 
+/** 菜单关上后把焦点送回触发按钮。菜单项打开的对话框这时已经拿到焦点，抢回来会让它的焦点圈失效，所以焦点已在别处时不动 */
+function returnFocusToTrigger(e: Event) {
+  if (document.activeElement && document.activeElement !== document.body) e.preventDefault();
+  else keepSoftKeyboardClosed(e);
+}
+
 /** 声明式下拉菜单：与右键菜单和手机 ActionSheet 共用同一份 ActionMenuItem[] */
 export function ActionDropdownMenu({
   items,
@@ -341,7 +347,7 @@ export function ActionDropdownMenu({
           sideOffset={sideOffset}
           className={contentClassName}
           onClick={(e) => e.stopPropagation()}
-          onCloseAutoFocus={preventCloseAutoFocus ? (e) => e.preventDefault() : keepSoftKeyboardClosed}
+          onCloseAutoFocus={preventCloseAutoFocus ? (e) => e.preventDefault() : returnFocusToTrigger}
         >
           {renderActionMenuNodes(activeItems, () => setOpen(false))}
         </MenuContent>

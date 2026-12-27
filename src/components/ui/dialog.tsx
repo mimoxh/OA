@@ -8,6 +8,9 @@ import { cn } from "@/lib/utils";
 export const Dialog = D.Root;
 export const DialogTrigger = D.Trigger;
 
+/** 不用 DialogTrigger 打开的对话框（例如从菜单项打开）：自己控制开关；这时 Radix 关闭后不送回焦点，要送回就给 onCloseAutoFocus */
+export type DialogControl = { open: boolean; onOpenChange: (open: boolean) => void } & Pick<ComponentProps<typeof D.Content>, "onCloseAutoFocus">;
+
 const NESTED_OVERLAY_SELECTOR =
   "[data-task-attachment-picker], [data-task-image-lightbox], [data-doc-peek], [data-file-preview]";
 
@@ -19,6 +22,7 @@ export function DialogContent({
   className,
   size = "md",
   onEscapeKeyDown,
+  onCloseAutoFocus,
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -27,6 +31,7 @@ export function DialogContent({
   className?: string;
   size?: "sm" | "md" | "lg" | "xl";
   onEscapeKeyDown?: ComponentProps<typeof D.Content>["onEscapeKeyDown"];
+  onCloseAutoFocus?: DialogControl["onCloseAutoFocus"];
 }) {
   const w = { sm: "max-w-sm", md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" }[size];
   const guardNested = (e: { target: EventTarget | null; preventDefault: () => void }) => {
@@ -48,6 +53,7 @@ export function DialogContent({
         }}
         onPointerDownOutside={guardNested}
         onInteractOutside={guardNested}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           "oa-pop-panel fixed left-1/2 top-[11vh] z-50 flex max-h-[min(78vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-[12px] border border-line bg-canvas shadow-pop focus:outline-none",
           w,

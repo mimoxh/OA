@@ -171,4 +171,33 @@ describe("BaseWorkspace 渲染", () => {
     for (const html of [render([row("r1", { properties: { status: "DOING" } })]), render([], "v2")]) assert.ok(!html.includes("当前没有进行中的任务"));
     assert.ok(render([], "v2").includes('data-board-col="DOING"'));
   });
+
+  it("新建入口由宿主决定：缺省工具栏和视图里都有；inline 只留视图里的；none 一个都没有，表格和看板照常显示", () => {
+    const fields: FieldDefinition[] = [
+      { id: "title", name: "标题", type: "title" },
+      { id: "status", name: "状态", type: "select", options: [{ id: "DOING", name: "进行中", color: "blue" }] },
+    ];
+    const views: WorkspacePayload["views"] = [{ ...tableView }, { ...tableView, id: "v2", name: "看板", type: "board", groupPropertyId: "status" }];
+    const entries = (createEntry: "all" | "inline" | "none" | undefined) => {
+      const [table, board] = ["v1", "v2"].map((initialViewId) =>
+        renderToStaticMarkup(
+          createElement(BaseWorkspace, {
+            client: fakeClient("server"),
+            initialPayload: payload([row("r1", { properties: { status: "DOING" } })], fields, views, "base"),
+            initialViewId,
+            createEntry,
+          }),
+        ),
+      );
+      assert.ok(table.includes('data-db-row="r1"') && board.includes('data-board-card="r1"'));
+      return {
+        toolbar: count(table, "新建</button>"),
+        table: count(table, "新建记录</button>"),
+        board: count(board, 'title="在此列新建记录"'),
+      };
+    };
+    assert.deepEqual(entries(undefined), { toolbar: 1, table: 1, board: 2 });
+    assert.deepEqual(entries("inline"), { toolbar: 0, table: 1, board: 2 });
+    assert.deepEqual(entries("none"), { toolbar: 0, table: 0, board: 0 });
+  });
 });

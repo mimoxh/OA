@@ -48,7 +48,8 @@ export function CalendarView({
   /** 服务端分页模式下，日历把当前 6 周网格的可见范围报给上层查询 */
   onRangeChange?: (startDay: string, endDay: string) => void;
   onOpenRow: (rowId: string) => void;
-  onCreateRowWithProps: (initialProps: Record<string, PropertyValue | null>) => void;
+  /** 不给就没有新建入口 */
+  onCreateRowWithProps?: (initialProps: Record<string, PropertyValue | null>) => void;
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
 }) {
@@ -114,7 +115,7 @@ export function CalendarView({
     );
   }
 
-  const canCreateOnDay = canWrite && dateDef.type === "date";
+  const canCreateOnDay = canWrite && !!onCreateRowWithProps && dateDef.type === "date";
   const shiftMonth = (delta: number) => {
     const dt = new Date(Date.UTC(cursor.year, cursor.month + delta, 1));
     setCursor({ year: dt.getUTCFullYear(), month: dt.getUTCMonth() });
@@ -232,7 +233,7 @@ export function CalendarView({
                         buildCalendarDayMenuItems(
                           day,
                           { canCreateOnDay },
-                          { onCreateOnDay: (d) => onCreateRowWithProps({ [dateDef.id]: d }) },
+                          { onCreateOnDay: (d) => onCreateRowWithProps?.({ [dateDef.id]: d }) },
                           { create: <Plus /> },
                         )
                       }

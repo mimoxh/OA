@@ -63,7 +63,7 @@ describe("#31 项目页不再出现必然为空的「独立任务」视图", () 
 });
 
 describe("#32 桌面顶栏只留主操作，其余收进「更多」", () => {
-  it("权限最全的人看到的顶栏：新建任务加一个「更多」下拉，最多三个控件（原来六个）", pending("#32 顶栏收纳"), async () => {
+  it("权限最全的人看到的顶栏：新建任务加一个「更多」下拉，最多三个控件（原来六个）", async () => {
     const controls = await topbar(managerId, "desktop");
     const names = controls.map(nameOf);
     assert.ok(controls.length <= 3, names.join("、"));

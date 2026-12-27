@@ -2,11 +2,33 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, CalendarDays, Eye, FolderOpen, FolderPlus, Pencil, Trash2, Users, UserRound, Wallet, CircleDot, BarChart3 } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  BarChart3,
+  Building2,
+  CalendarDays,
+  CircleDot,
+  Eye,
+  FolderOpen,
+  FolderPlus,
+  Loader2,
+  MessagesSquare,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
+  Share2,
+  Trash2,
+  UserRound,
+  Users,
+  Wallet,
+} from "lucide-react";
+import { ActionDropdownMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { AvatarStack, UserChip } from "@/components/ui/avatar";
-import { ConfirmButton } from "@/components/ui/common";
+import { ConfirmButton, ConfirmDialog } from "@/components/ui/common";
+import type { DialogControl } from "@/components/ui/dialog";
 import { Properties, Property } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { InlineSelect } from "@/components/ui/inline-edit";
@@ -14,7 +36,10 @@ import { PROJECT_STATUS } from "@/lib/labels";
 import { formatDate, formatMoney } from "@/lib/format";
 import type { UserOption } from "@/lib/members";
 import { createProjectDocSpace, deleteProject, updateProject } from "@/app/(app)/pms/actions";
+import { useBizGroup } from "@/components/im/biz-group-button";
+import { ShareToChatDialog } from "@/components/im/share-to-chat";
 import { ProjectDialog, type ProjectFormValue } from "@/components/pms/project-dialog";
+import { useProjectPin } from "@/components/pms/project-pin-button";
 
 export type HeaderProject = {
   id: string;
@@ -125,26 +150,30 @@ export function ProjectProperties({
   );
 }
 
-export function ProjectActions({
-  project: p,
-  users,
-  customers,
-  canManage,
-  canDelete,
-  currentUserId,
-  labeled,
-}: {
+type ProjectActionProps = {
   project: HeaderProject;
   users: UserOption[];
   customers: { id: string; name: string }[];
   canManage: boolean;
   canDelete: boolean;
   currentUserId: string;
-  /** 删除按钮带文字（手机「更多」面板里整行显示） */
-  labeled?: boolean;
-}) {
+};
+
+function useDeleteProject(p: HeaderProject) {
   const router = useRouter();
   const { run } = useAction();
+  return {
+    danger: true,
+    title: "删除项目",
+    description: `确定删除项目「${p.name}」吗？所有任务、里程碑、工时记录将一并删除，此操作不可恢复。`,
+    confirmText: "删除项目",
+    onConfirm: () => run(() => deleteProject(p.id), { success: "项目已删除", refresh: false, onSuccess: () => router.push("/pms") }),
+  };
+}
+
+/** 手机「更多操作」面板里的编辑和删除 */
+export function ProjectActions({ project: p, users, customers, canManage, canDelete, currentUserId }: ProjectActionProps) {
+  const deletion = useDeleteProject(p);
   return (
     <>
       {canManage && (
@@ -163,17 +192,63 @@ export function ProjectActions({
         />
       )}
       {canDelete && (
-        <ConfirmButton
-          danger
-          title="删除项目"
-          description={`确定删除项目「${p.name}」吗？所有任务、里程碑、工时记录将一并删除，此操作不可恢复。`}
-          confirmText="删除项目"
-          onConfirm={() => run(() => deleteProject(p.id), { success: "项目已删除", refresh: false, onSuccess: () => router.push("/pms") })}
-        >
+        <ConfirmButton {...deletion}>
           <Trash2 className="size-3.5" />
-          {labeled && "删除项目"}
+          删除项目
         </ConfirmButton>
       )}
+    </>
+  );
+}
+
+/** 电脑顶栏的「更多」：新建任务以外的操作。菜单关上就卸载，所以对话框放在菜单外面，关闭后焦点回到「更多」 */
+export function ProjectMoreMenu({
+  project: p,
+  users,
+  customers,
+  canManage,
+  canDelete,
+  currentUserId,
+  groupConversationId,
+  pinned,
+}: ProjectActionProps & { groupConversationId?: string; pinned: boolean }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [dialog, setDialog] = useState<"share" | "edit" | "delete" | null>(null);
+  const group = useBizGroup({ bizType: "project", bizId: p.id, existingConversationId: groupConversationId });
+  const pin = useProjectPin({ projectId: p.id, name: p.name, pinned });
+  const deletion = useDeleteProject(p);
+  const control = (name: NonNullable<typeof dialog>): DialogControl => ({
+    open: dialog === name,
+    onOpenChange: (open) => setDialog(open ? name : null),
+    onCloseAutoFocus: (e) => {
+      e.preventDefault();
+      trigger.current?.focus();
+    },
+  });
+  const items: ActionMenuItem[] = [
+    { key: "group", label: group.label, icon: <MessagesSquare />, disabled: group.pending, onSelect: group.open },
+    { key: "share", label: "分享到会话", icon: <Share2 />, onSelect: () => setDialog("share") },
+    { key: "pin", label: pin.label, icon: pinned ? <PinOff /> : <Pin />, disabled: pin.pending, onSelect: pin.toggle },
+    { kind: "separator", key: "sep-edit" },
+    { key: "edit", label: "编辑项目", icon: <Pencil />, hidden: !canManage, onSelect: () => setDialog("edit") },
+    { kind: "separator", key: "sep-delete" },
+    { key: "delete", label: "删除项目", icon: <Trash2 />, danger: true, hidden: !canDelete, onSelect: () => setDialog("delete") },
+  ];
+  return (
+    <>
+      <ActionDropdownMenu
+        items={items}
+        preventCloseAutoFocus={false}
+        trigger={
+          <Button ref={trigger} aria-label="更多操作">
+            {group.pending || pin.pending ? <Loader2 className="size-3.5 animate-spin" /> : <MoreHorizontal className="size-3.5" />}
+            更多
+          </Button>
+        }
+      />
+      <ShareToChatDialog {...control("share")} refType="project" refId={p.id} title={p.name} subtitle={p.customer?.name ?? "内部项目"} />
+      {canManage && <ProjectDialog control={control("edit")} users={users} customers={customers} projectId={p.id} initial={p.form} currentUserId={currentUserId} />}
+      {canDelete && <ConfirmDialog {...control("delete")} {...deletion} />}
     </>
   );
 }

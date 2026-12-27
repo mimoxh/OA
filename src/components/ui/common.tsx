@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
 import { Button, type ButtonProps } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTrigger, type DialogControl } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 /** 列表页搜索框：同步到 URL 查询参数（默认 q），防抖 300ms */
@@ -44,36 +44,38 @@ export function SearchInput({ placeholder = "搜索…", param = "q", className 
   );
 }
 
-/** 二次确认按钮 */
-export function ConfirmButton({
-  title = "确认操作",
-  description,
-  confirmText = "确认",
-  onConfirm,
-  children,
-  danger,
-  ...buttonProps
-}: Omit<ButtonProps, "onClick"> & {
+type ConfirmOptions = {
   title?: ReactNode;
   description?: ReactNode;
   confirmText?: string;
   danger?: boolean;
   onConfirm: () => Promise<unknown> | unknown;
-}) {
-  const [open, setOpen] = useState(false);
+};
+
+/** 二次确认对话框，从菜单项打开时用；按钮用 ConfirmButton */
+export function ConfirmDialog({
+  trigger,
+  open,
+  onOpenChange,
+  onCloseAutoFocus,
+  title = "确认操作",
+  description,
+  confirmText = "确认",
+  danger,
+  onConfirm,
+}: ConfirmOptions & DialogControl & { trigger?: ReactNode }) {
   const [loading, setLoading] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button {...buttonProps}>{children}</Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         size="sm"
         title={title}
         description={description}
+        onCloseAutoFocus={onCloseAutoFocus}
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button onClick={() => onOpenChange(false)}>取消</Button>
             <Button
               variant={danger ? "danger" : "primary"}
               loading={loading}
@@ -81,7 +83,7 @@ export function ConfirmButton({
                 setLoading(true);
                 try {
                   await onConfirm();
-                  setOpen(false);
+                  onOpenChange(false);
                 } finally {
                   setLoading(false);
                 }
@@ -94,6 +96,12 @@ export function ConfirmButton({
       />
     </Dialog>
   );
+}
+
+/** 二次确认按钮 */
+export function ConfirmButton({ title, description, confirmText, danger, onConfirm, ...buttonProps }: Omit<ButtonProps, "onClick" | "title"> & ConfirmOptions) {
+  const [open, setOpen] = useState(false);
+  return <ConfirmDialog {...{ title, description, confirmText, danger, onConfirm, open }} onOpenChange={setOpen} trigger={<Button {...buttonProps} />} />;
 }
 
 /** 筛选标签的外观：文字加等宽的数量 */

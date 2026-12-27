@@ -11,10 +11,10 @@ Projects (`Project`, `PRJ…`) with members, milestones, task types and a docume
   - task detail drawer and page (`/pms/tasks/<id>`): status change, comments, attachments, rich description (`[data-testid=project-task-description-editor]`);
   - drag between columns of the 状态看板 view;
   - tabs 里程碑 / 成员 / 统计 (`?view=milestones|members|overview`; any other value, including the old `board|list|timeline|base`, opens 任务);
-  - create, edit and close projects (新建项目, 编辑);
-  - project group chat (创建项目群);
-  - share to chat (分享到会话);
-  - pin to the rail (固定到侧边栏);
+  - create and edit projects (新建项目 on `/pms`; 更多 → 编辑项目 / 删除项目 on the project page);
+  - project group chat (更多 → 创建项目群, or 进入项目群 once it exists);
+  - share to chat (更多 → 分享到会话);
+  - pin to the rail (更多 → 固定到侧边栏);
   - independent tasks from the task center;
   - task from an IM message;
   - assigning to Orca bots (`Orca 专职研发团队` optgroup).
@@ -48,7 +48,8 @@ Steps in `scripts/journeys/pms-create-task.mjs`:
 Other handles:
 
 - Project cards: link text is the project name; each card's menu is `aria=项目「<name>」更多操作`.
-- Task table on the project page: `[data-project-task-table=<projectId>]`.
+- Desktop top bar of a project: 新建任务 and the 更多 menu, `css=button[aria-haspopup=menu][aria-label=更多操作]`, with `[role=menuitem]` items. 编辑项目 and 删除项目 only show for people who may manage the project. On a phone the same actions are in the sheet behind `aria=更多操作`.
+- Task table on the project page: `[data-project-task-table=<projectId>]`. It has no 独立任务 view and no 新建 in its toolbar; new rows come from 新建记录 below the last row, new columns from 字段 → 新增. People who cannot edit the project's tasks see neither 新建记录 nor the 新建 of a board column.
 - Phone task rows: `aria=任务「<title>」更多操作`.
 - Assignee select: `[data-task-assignee-select]`.
 - Phone task search: placeholder `搜索任务标题`.

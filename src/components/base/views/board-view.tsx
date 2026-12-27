@@ -74,7 +74,8 @@ export function BoardView({
   serverGroups?: GroupPage[];
   onLoadMoreGroup?: (key: string | null) => void;
   onOpenRow: (rowId: string) => void;
-  onCreateRowWithProps: (initialProps: Record<string, PropertyValue | null>) => void;
+  /** 不给就没有新建入口 */
+  onCreateRowWithProps?: (initialProps: Record<string, PropertyValue | null>) => void;
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
@@ -154,7 +155,7 @@ export function BoardView({
         },
         onMoveToGroup: (toKey) => moveRowToGroup(row, groupKey, toKey),
         onDuplicateRows: onDuplicateRows && rowCanWrite(row) ? onDuplicateRows : undefined,
-        onCreateBelow: rowCanWrite(row) ? () => onCreateRowWithProps(initialPropsForGroup(groupKey)) : undefined,
+        onCreateBelow: rowCanWrite(row) && onCreateRowWithProps ? () => onCreateRowWithProps(initialPropsForGroup(groupKey)) : undefined,
         onDeleteRows: row.perms?.canDelete ?? true ? onDeleteRows : undefined,
       },
       CARD_MENU_ICONS,
@@ -205,7 +206,7 @@ export function BoardView({
                   {serverGroups ? g.total : g.rows.length}
                 </span>
               </div>
-              {canWrite && (
+              {canWrite && onCreateRowWithProps && (
                 <button
                   type="button"
                   onClick={() => onCreateRowWithProps(initialPropsForGroup(g.key))}
@@ -291,7 +292,7 @@ export function BoardView({
               </button>
             )}
 
-            {canWrite && (
+            {canWrite && onCreateRowWithProps && (
               <button
                 type="button"
                 onClick={() => onCreateRowWithProps(initialPropsForGroup(g.key))}

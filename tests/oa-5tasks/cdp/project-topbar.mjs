@@ -21,6 +21,7 @@ const CONTROLS = `(() => {
   return [...list.filter((e) => !filters.includes(e)).map(name), ...(filters.length ? ["状态筛选条"] : [])];
 })()`;
 const MENU = `${visible("[role=menu] [role=menuitem]")}.map((e) => e.innerText.trim())`;
+const MORE = `button[aria-haspopup="menu"][aria-label*="更多"]`;
 
 export default async function journey(ctx) {
   const { page, sql, fact } = ctx;
@@ -31,7 +32,7 @@ export default async function journey(ctx) {
     return settle(page, CONTROLS);
   };
   const more = async () => {
-    await page.click(`css=button[aria-haspopup="menu"][aria-label*="更多"]`, TIMEOUT);
+    await page.click(`css=${MORE}`, TIMEOUT);
     await settle(page, `${MENU}.length > 0`);
   };
   const choose = async (item) => {
@@ -42,6 +43,7 @@ export default async function journey(ctx) {
     await page.click(`css=[role=menu] [role=menuitem] >> nth=${index}`, TIMEOUT);
   };
   const dialog = (title) => settle(page, `${visible("[role=dialog]")}.some((e) => e.innerText.includes(${JSON.stringify(title)}))`);
+  const focusInDialog = () => page.eval(`!!document.activeElement?.closest("[role=dialog]")`);
 
   await signIn(ctx, "admin@demo.com");
 
@@ -71,9 +73,35 @@ export default async function journey(ctx) {
       assert.ok(await dialog(title), `没有出现「${title}」`);
       await page.waitForIdle();
       assert.ok(await dialog(title), `「${title}」又消失了`);
+      assert.ok(await focusInDialog(), "焦点应该在对话框里");
       assert.equal(sql(`SELECT COUNT(*) AS n FROM "Project" WHERE id = ?`, [project.id])[0].n, 1, "只是打开确认框，项目还在");
     });
   }
+
+  await step("「更多」用键盘也能操作：回车打开、方向键选、回车执行；按 Esc 关掉菜单或对话框，焦点都回到「更多」", async () => {
+    const backOnMore = () => settle(page, `document.activeElement?.matches(${JSON.stringify(MORE)})`);
+    await open();
+    await page.eval(`${visible(MORE)}[0].focus()`);
+    await page.press("Enter");
+    await settle(page, `${MENU}.length > 0`);
+    await page.press("Escape");
+    assert.ok(await backOnMore(), "关掉菜单以后");
+    await page.press("Enter");
+    await settle(page, `${MENU}.length > 0`);
+    for (let at = ""; !at.includes("编辑"); ) {
+      if (at) await page.press("ArrowDown");
+      const next = await settle(page, `(() => { const text = document.querySelector("[role=menuitem][data-highlighted]")?.innerText.trim(); return text !== ${JSON.stringify(at)} && text; })()`);
+      assert.ok(next, `「${at}」下面没有选中别的`);
+      at = next;
+    }
+    await page.press("Enter");
+    assert.ok(await dialog("编辑项目"), "没有出现「编辑项目」");
+    await page.waitForIdle();
+    await page.press("Tab");
+    assert.ok(await focusInDialog(), "按 Tab 焦点跑出了对话框");
+    await page.press("Escape");
+    assert.ok(await backOnMore(), "关掉对话框以后");
+  });
 
   await step("从「更多」固定到侧边栏（或取消固定）：马上生效", async () => {
     const pinned = () => sql(`SELECT railPins FROM "User" WHERE email = 'admin@demo.com'`)[0].railPins.includes(project.id);
@@ -101,6 +129,23 @@ export default async function journey(ctx) {
     const actions = await page.eval(`${visible("[role=dialog] button")}.map((e) => e.innerText.trim())`);
     for (const want of [/项目群/, /分享到会话/, /固定/, /编辑/, /删除项目/]) assert.ok(actions.some((a) => want.test(a)), `${want}：${actions.join("、")}`);
     assert.equal(await page.eval("document.documentElement.scrollWidth"), 390);
+  });
+
+  await step("只读的人（看得到项目、不能编辑任务）：没有任何新建入口，「更多」里没有编辑和删除", async () => {
+    await signIn(ctx, "sales2@demo.com");
+    await resize(page, 1440);
+    const create = `${visible("[data-project-task-table] button")}.map((e) => e.innerText.trim() || e.title).filter((name) => /新建(?!视图)/.test(name))`;
+    const list = await open();
+    assert.ok(list, "表格里有任务");
+    assert.deepEqual([...list.filter((name) => name.startsWith("新建")), ...(await page.eval(create))], [], "顶栏、工具栏、表格末尾");
+    await more();
+    const items = await page.eval(MENU);
+    for (const want of [/项目群/, /分享到会话/, /固定/]) assert.equal(items.filter((i) => want.test(i)).length, 1, `${want}：${items.join("、")}`);
+    assert.deepEqual(items.filter((i) => /编辑|删除/.test(i)), []);
+    await page.press("Escape");
+    await page.click(`css=[data-view-tab="preset_board"]`, TIMEOUT);
+    assert.ok(await settle(page, `document.querySelectorAll("[data-board-card]").length`), "看板里有任务");
+    assert.deepEqual(await page.eval(create), [], "看板");
   });
 
   finish();

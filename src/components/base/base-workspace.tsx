@@ -148,6 +148,8 @@ export interface BaseWorkspaceProps {
   emptyState?: ReactNode;
   /** 新建的行默认带上的值；入口自己给出的值（如看板列）优先 */
   newRowProperties?: Record<string, PropertyValue | null>;
+  /** 新建记录的入口：缺省工具栏和视图里都有；inline 只留视图里的（宿主另有「新建」）；none 都不出现（本人在宿主限定的范围里不能新建） */
+  createEntry?: "all" | "inline" | "none";
   /**
    * 一行有变化后回调，本人操作和实时事件都算：before / after 缺省分别是新建 / 删除，都缺省是还没加载到的行。
    * 返回 false 表示改动后的行已不在宿主限定的范围内，从列表移除。
@@ -178,6 +180,7 @@ export function BaseWorkspace({
   rowFilters,
   emptyState,
   newRowProperties,
+  createEntry = "all",
   onRowChange,
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
@@ -575,6 +578,8 @@ export function BaseWorkspace({
       toast.error(e instanceof Error ? e.message : "新建记录失败");
     }
   };
+
+  const createRow = canWrite && createEntry !== "none" ? (...args: Parameters<typeof handleCreateRow>) => void handleCreateRow(...args) : undefined;
 
   const handleUpdateRow = async (
     rowId: string,
@@ -1038,8 +1043,8 @@ export function BaseWorkspace({
             <RefreshCw className="size-3.5" />
           </button>
 
-          {canWrite && (
-            <Button size="sm" variant="primary" className="h-[30px] md:h-[30px] text-[12.5px] md:text-[12.5px]" onClick={() => void handleCreateRow()}>
+          {createRow && createEntry === "all" && (
+            <Button size="sm" variant="primary" className="h-[30px] md:h-[30px] text-[12.5px] md:text-[12.5px]" onClick={() => createRow()}>
               <Plus className="size-3.5" />
               新建
             </Button>
@@ -1183,8 +1188,8 @@ export function BaseWorkspace({
             )
           }
           onOpenRow={handleOpenRow}
-          onCreateRow={() => void handleCreateRow()}
-          onCreateRowAfter={(afterId) => void handleCreateRow(undefined, afterId)}
+          onCreateRow={createRow && (() => createRow())}
+          onCreateRowAfter={createRow && ((afterId) => createRow(undefined, afterId))}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateTitle={(id, title) => void handleUpdateRow(id, { title })}
@@ -1231,7 +1236,7 @@ export function BaseWorkspace({
           serverGroups={data.serverGroups}
           onLoadMoreGroup={data.loadMoreGroup}
           onOpenRow={handleOpenRow}
-          onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onCreateRowWithProps={createRow}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
@@ -1249,7 +1254,7 @@ export function BaseWorkspace({
           rowHref={rowHref}
           onRangeChange={client.mode === "server" ? data.setCalendarRange : undefined}
           onOpenRow={handleOpenRow}
-          onCreateRowWithProps={(props) => void handleCreateRow(props)}
+          onCreateRowWithProps={createRow}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
         />
@@ -1264,7 +1269,7 @@ export function BaseWorkspace({
           loadingMore={data.loadingMore}
           onLoadMore={data.loadMore}
           onOpenRow={handleOpenRow}
-          onCreateRow={() => void handleCreateRow()}
+          onCreateRow={createRow && (() => createRow())}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
@@ -1287,7 +1292,7 @@ export function BaseWorkspace({
           onOpenRow={handleOpenRow}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
-          onCreateRowAfter={(afterId) => void handleCreateRow(undefined, afterId)}
+          onCreateRowAfter={createRow && ((afterId) => createRow(undefined, afterId))}
         />
       )}
 

@@ -59,7 +59,8 @@ export function GalleryView({
   loadingMore?: boolean;
   onLoadMore?: () => void;
   onOpenRow: (rowId: string) => void;
-  onCreateRow: () => void;
+  /** 不给就没有新建入口 */
+  onCreateRow?: () => void;
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
@@ -151,7 +152,7 @@ export function GalleryView({
           </div>
         </ContextMenuArea>
       ))}
-      {canWrite && (
+      {canWrite && onCreateRow && (
         <button
           type="button"
           onClick={onCreateRow}

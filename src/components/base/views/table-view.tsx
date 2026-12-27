@@ -138,8 +138,9 @@ export function TableView({
   onToggleSelect: (rowId: string) => void;
   onToggleSelectAll: () => void;
   onOpenRow: (rowId: string) => void;
-  onCreateRow: () => void;
-  onCreateRowAfter: (afterRowId: string) => void;
+  /** 不给就没有新建入口，下同 */
+  onCreateRow?: () => void;
+  onCreateRowAfter?: (afterRowId: string) => void;
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
   onUpdateTitle: (rowId: string, title: string) => void;
@@ -171,7 +172,7 @@ export function TableView({
     count: rows.length,
     enabled: virtual,
     rowHeight: VIRTUAL_ROW_HEIGHT,
-    chromeHeight: TABLE_HEADER_HEIGHT + TABLE_SUMMARY_HEIGHT + (canWrite ? TABLE_NEW_ROW_HEIGHT : 0),
+    chromeHeight: TABLE_HEADER_HEIGHT + TABLE_SUMMARY_HEIGHT + (canWrite && onCreateRow ? TABLE_NEW_ROW_HEIGHT : 0),
   });
   const renderedRows = virtual ? rows.slice(win.start, win.end) : rows;
 
@@ -273,7 +274,7 @@ export function TableView({
         },
         onClearCell: col ? () => onUpdateProperty(row.id, col.id, null) : undefined,
         onDuplicateRows: onDuplicateRows && rowCanWrite(row) ? onDuplicateRows : undefined,
-        onCreateBelow: rowCanWrite(row) ? () => onCreateRowAfter(row.id) : undefined,
+        onCreateBelow: rowCanWrite(row) && onCreateRowAfter ? () => onCreateRowAfter(row.id) : undefined,
         onDeleteRows: rowCanDelete(row) ? onDeleteRows : undefined,
       },
       ROW_MENU_ICONS,
@@ -535,7 +536,7 @@ export function TableView({
           )}
         </tbody>
         <tfoot>
-          {canWrite && (
+          {canWrite && onCreateRow && (
             <tr className="border-t border-line/80">
               <td
                 colSpan={columns.length + 2}

@@ -1,5 +1,6 @@
 import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
 import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -20,7 +21,7 @@ import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live
 import { toDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { hrefWith } from "@/components/ui/view-switch";
-import { ProjectActions, ProjectProperties, type HeaderProject } from "@/components/pms/project-header";
+import { ProjectActions, ProjectMoreMenu, ProjectProperties, type HeaderProject } from "@/components/pms/project-header";
 import type { BoardTask } from "@/components/pms/task-board";
 import { ProjectTasks } from "@/components/pms/project-tasks";
 import { TaskStatusArea, TaskStatusFilter, TaskStatusViewProvider } from "@/components/pms/task-status-view";
@@ -189,6 +190,22 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     },
   };
 
+  const pinned = user.railPins.includes(`project:${id}`);
+  const headerActions = { project: header, users, customers, canManage, canDelete: can(user, "pms:manage"), currentUserId: user.id };
+  const newTask = (trigger: ReactNode) =>
+    canEdit && (
+      <TaskDialog
+        projectId={id}
+        members={memberUsers}
+        milestones={milestoneOptions}
+        types={project.taskTypes}
+        orcaDispatchOptions={orcaDispatchOptions}
+        canAssign={canManage}
+        currentUserId={user.id}
+        trigger={trigger}
+      />
+    );
+
   return (
     <TaskStatusViewProvider projectId={id} userId={user.id} active={view === "base"} counts={countTaskStatuses(tasks)}>
       <RegisterPageContext entityType="project" entityId={id} />
@@ -196,71 +213,29 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       <TopBar
         crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: `${project.icon} ${project.name}` }]}
         mobileTitle={`${project.icon} ${project.name}`}
-        mobileActions={
-          canEdit && (
-            <TaskDialog
-              projectId={id}
-              members={memberUsers}
-              milestones={milestoneOptions}
-              types={project.taskTypes}
-              orcaDispatchOptions={orcaDispatchOptions}
-              canAssign={canManage}
-              currentUserId={user.id}
-              trigger={
-                <Button variant="primary" size="sm" aria-label="新建任务">
-                  <Plus className="size-3.5" />
-                  任务
-                </Button>
-              }
-            />
-          )
-        }
+        mobileActions={newTask(
+          <Button variant="primary" size="sm" aria-label="新建任务">
+            <Plus className="size-3.5" />
+            任务
+          </Button>,
+        )}
         mobileMore={
           <>
             <BizGroupButton bizType="project" bizId={project.id} existingConversationId={bizGroup?.id} />
             <ShareToChatButton refType="project" refId={project.id} title={project.name} subtitle={project.customer?.name ?? "内部项目"} />
-            <ProjectPinButton projectId={project.id} name={project.name} pinned={user.railPins.includes(`project:${project.id}`)} />
-            <ProjectActions
-              project={header}
-              users={users}
-              customers={customers}
-              canManage={canManage}
-              canDelete={can(user, "pms:manage")}
-              currentUserId={user.id}
-              labeled
-            />
+            <ProjectPinButton projectId={project.id} name={project.name} pinned={pinned} />
+            <ProjectActions {...headerActions} />
           </>
         }
         actions={
           <>
-            <BizGroupButton bizType="project" bizId={project.id} existingConversationId={bizGroup?.id} />
-            <ShareToChatButton refType="project" refId={project.id} title={project.name} subtitle={project.customer?.name ?? "内部项目"} />
-            <ProjectPinButton projectId={project.id} name={project.name} pinned={user.railPins.includes(`project:${project.id}`)} />
-            <ProjectActions
-              project={header}
-              users={users}
-              customers={customers}
-              canManage={canManage}
-              canDelete={can(user, "pms:manage")}
-              currentUserId={user.id}
-            />
-            {canEdit && (
-              <TaskDialog
-                projectId={id}
-                members={memberUsers}
-                milestones={milestoneOptions}
-                types={project.taskTypes}
-                orcaDispatchOptions={orcaDispatchOptions}
-                canAssign={canManage}
-                currentUserId={user.id}
-                trigger={
-                  <Button variant="primary">
-                    <Plus className="size-3.5" />
-                    新建任务
-                  </Button>
-                }
-              />
+            {newTask(
+              <Button variant="primary">
+                <Plus className="size-3.5" />
+                新建任务
+              </Button>,
             )}
+            <ProjectMoreMenu {...headerActions} groupConversationId={bizGroup?.id} pinned={pinned} />
           </>
         }
       />
@@ -336,7 +311,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               />
             </div>
             <div className="max-md:hidden">
-              <ProjectTaskTable projectId={id} />
+              <ProjectTaskTable projectId={id} canEdit={canEdit} />
             </div>
           </TaskStatusArea>
         )}

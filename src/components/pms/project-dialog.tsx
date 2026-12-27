@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTrigger, type DialogControl } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { Avatar } from "@/components/ui/avatar";
 import { useAction } from "@/components/ui/use-action";
@@ -35,13 +35,16 @@ export function ProjectDialog({
   initial,
   currentUserId,
   trigger,
+  control,
 }: {
   users: UserOption[];
   customers: { id: string; name: string }[];
   projectId?: string;
   initial?: ProjectFormValue;
   currentUserId: string;
-  trigger: ReactNode;
+  /** 打开对话框的按钮；从菜单项打开时改用 control */
+  trigger?: ReactNode;
+  control?: DialogControl;
 }) {
   const router = useRouter();
   const blank: ProjectFormValue = {
@@ -57,11 +60,22 @@ export function ProjectDialog({
     budget: "",
     visibility: "PRIVATE",
   };
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const { open, onOpenChange: setOpen, onCloseAutoFocus }: DialogControl = control ?? { open: innerOpen, onOpenChange: setInnerOpen };
   const [form, setForm] = useState<ProjectFormValue>(blank);
   const [members, setMembers] = useState<string[]>([]);
   const [createDoc, setCreateDoc] = useState(true);
   const { run, pending } = useAction();
+  // 每次打开都从最新的项目信息（新建时从空白）填起；渲染期调整，收敛于相等
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setForm(initial ?? blank);
+      setMembers([]);
+      setCreateDoc(true);
+    }
+  }
   const set = (k: keyof ProjectFormValue) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
   const submit = () => {
@@ -88,21 +102,12 @@ export function ProjectDialog({
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(v) => {
-        if (v) {
-          setForm(initial ?? blank);
-          setMembers([]);
-          setCreateDoc(true);
-        }
-        setOpen(v);
-      }}
-    >
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
+    <Dialog open={open} onOpenChange={setOpen}>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         size="lg"
         title={projectId ? "编辑项目" : "新建项目"}
+        onCloseAutoFocus={onCloseAutoFocus}
         footer={
           <>
             <Button onClick={() => setOpen(false)}>取消</Button>

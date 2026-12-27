@@ -134,9 +134,10 @@ function useRefreshSoon() {
 
 /**
  * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域，只取筛选条选中的状态；新建的行默认属于该项目、带上这个状态。
+ * 顶栏已有「新建任务」，工具栏不再放「新建」；添加扩展列在「字段」面板里。只读成员（canEdit 为 false）没有任何新建入口。
  * 手机上这里被隐藏、显示的是 ProjectTasks，所以识别出手机布局后不挂载表格，免得白白查询任务表。
  */
-export function ProjectTaskTable({ projectId }: { projectId: string }) {
+export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const client = useMemo(() => createBaseTableClient("pms", "task", { projectId }), [projectId]);
   const host = useTaskTableHost();
   const mobile = useIsMobileLayout();
@@ -160,10 +161,10 @@ export function ProjectTaskTable({ projectId }: { projectId: string }) {
           initialViewId="preset_all"
           rowHref={(row) => taskPermalink(row.id)}
           openRowOnTitleDoubleClick
-          toolbarExtra={extensionColumnButton}
           rowFilters={rowFilters}
           emptyState={emptyState}
           newRowProperties={{ sys_status: newTaskStatus(status) }}
+          createEntry={canEdit ? "inline" : "none"}
           onRowChange={onRowChange}
           loadingText="正在加载项目任务表…"
           missingText="任务表不可用或你没有访问权限"
