@@ -123,7 +123,7 @@ export function OpportunityBoard({
 
   return (
     <>
-      <div className="-mx-6 overflow-x-auto px-6 pb-4 max-md:-mx-4 max-md:snap-x max-md:snap-mandatory max-md:scroll-px-4 max-md:px-4 sm:-mx-12 sm:px-12">
+      <div className="-mx-6 overflow-x-auto px-6 pb-4 max-md:-mx-4 max-md:snap-x max-md:snap-mandatory max-md:scroll-px-4 max-md:px-4 sm:-mx-10 sm:px-10">
         <div className="flex min-w-max gap-3">
           {STAGES.map((stage) => {
             const cards = list.filter((o) => o.stage === stage);
