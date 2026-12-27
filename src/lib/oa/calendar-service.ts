@@ -6,6 +6,7 @@ import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { notify } from "@/lib/services/notify";
 import { syncEventToMeetingGroup } from "@/lib/im/biz";
 import { parseInput } from "@/lib/oa/validate";
+import { formatEventTime as timeText } from "@/lib/format";
 
 export type ServiceActor = ScopeSubject & { name: string; permissions: readonly string[] };
 
@@ -48,15 +49,7 @@ export function eventLink(id: string, start: Date) {
   return `/oa/calendar?date=${format(start, "yyyy-MM-dd")}&event=${id}`;
 }
 
-export function timeText(start: Date, end: Date, allDay: boolean) {
-  if (allDay) {
-    const s = format(start, "M月d日");
-    const e = format(end, "M月d日");
-    return s === e ? `${s} 全天` : `${s} - ${e} 全天`;
-  }
-  const sameDay = format(start, "yyyy-MM-dd") === format(end, "yyyy-MM-dd");
-  return `${format(start, "M月d日 HH:mm")} - ${format(end, sameDay ? "HH:mm" : "M月d日 HH:mm")}`;
-}
+export { timeText };
 
 function normalizeTimes(startInput: string | Date, endInput: string | Date, allDay: boolean) {
   let start = new Date(startInput);

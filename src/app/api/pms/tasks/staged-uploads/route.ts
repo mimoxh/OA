@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/lib/db";
+import { parseImageDim } from "@/lib/storage";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { hasPermission } from "@/lib/permissions";
 import { TaskAttachmentError } from "@/lib/pms/task-attachments";
@@ -27,12 +28,6 @@ function errorResponse(e: unknown) {
   return NextResponse.json({ error: "上传失败，请稍后重试" }, { status: 500, headers: { "Cache-Control": "no-store" } });
 }
 
-function parseDim(raw: FormDataEntryValue | null): number | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const n = Number(raw);
-  return Number.isInteger(n) && n > 0 && n <= 20000 ? n : null;
-}
-
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
@@ -57,7 +52,7 @@ export async function POST(req: NextRequest) {
   try {
     for (let i = 0; i < files.length; i++) {
       const bytes = new Uint8Array(await files[i].arrayBuffer());
-      uploads.push(await stageTaskUpload(db, user, { name: files[i].name, bytes, width: parseDim(widths[i] ?? null), height: parseDim(heights[i] ?? null) }, { scope }));
+      uploads.push(await stageTaskUpload(db, user, { name: files[i].name, bytes, width: parseImageDim(widths[i] ?? null), height: parseImageDim(heights[i] ?? null) }, { scope }));
     }
     return NextResponse.json({ uploads }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (e) {

@@ -17,7 +17,6 @@ import {
   setProjectBots,
   setSessionSharedProject,
   unbindRepoFromProject,
-  updateBotRoleTag,
   updateProjectBindingPolicy,
   type UpdateProjectBindingPolicyInput,
 } from "@/lib/orca/service";
@@ -90,13 +89,6 @@ export async function unbindRepoFromProjectAction(projectId: string, repoId: str
   return runAction("orca:admin", async (user) => {
     await unbindRepoFromProject(db, user, projectId, repoId);
     revalidateOrca(projectId);
-  });
-}
-
-export async function updateBotRoleTagAction(botId: string, roleTag: string) {
-  return runAction("orca:admin", async (user) => {
-    await updateBotRoleTag(db, user, botId, roleTag);
-    revalidateOrca();
   });
 }
 

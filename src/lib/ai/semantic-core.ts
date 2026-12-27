@@ -58,6 +58,14 @@ export function chunkText(title: string, text: string): string[] {
   return chunks;
 }
 
+/** 检索结果的摘要：以查询词为中心截一段，没有命中就从头截 */
+export function snippet(text: string, q: string, len = 160) {
+  const t = text.replace(/\s+/g, " ").trim();
+  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  const start = i > 40 ? i - 40 : 0;
+  return (start > 0 ? "…" : "") + t.slice(start, start + len) + (t.length > start + len ? "…" : "");
+}
+
 /**
  * 解析当前用户可用的嵌入模型并在时间预算内执行语义检索。
  * 没有可用模型、模型超时或报错时返回 fallback(原因)；调用方自己的 signal 中止时原样抛出。

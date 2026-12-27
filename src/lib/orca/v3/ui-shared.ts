@@ -435,60 +435,6 @@ export const PROJECT_CATEGORY_META: Record<string, { label: string; color: TagCo
   folder: { label: "文件夹", color: "gray" },
 };
 
-export const SESSION_TYPE_META: Record<string, { label: string }> = {
-  bot_chat: { label: "Bot 对话" },
-  group_chat: { label: "群组对话" },
-  workspace_agent: { label: "工作区 Agent" },
-  worker_dispatch: { label: "派单 Worker" },
-  terminal: { label: "终端活动" },
-};
-
-
-export function timeAgo(iso: string | null | undefined): string {
-  return fmtRelative(iso);
-}
-
-export function fmtDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export const BOT_STATUS_META: Record<string, { label: string; color: TagColorName }> = {
-  online: { label: "在线", color: "green" },
-  paused: { label: "已暂停", color: "gray" },
-  host_offline: { label: "主机离线", color: "orange" },
-};
-
-export function botSearchText(row: { name?: string | null; specialty?: string | null; roleTag?: string | null; agent?: string | null; hostName?: string | null }): string {
-  return [row.name, row.specialty, row.roleTag, row.agent, row.hostName].filter(Boolean).join(" ").toLowerCase();
-}
-
-export function runSearchText(row: { objective?: string | null; instance?: { name?: string | null } | null }): string {
-  return [row.objective, row.instance?.name].filter(Boolean).join(" ").toLowerCase();
-}
-
-export function workerSearchText(row: { title?: string | null; agent?: string | null; workspaceName?: string | null; projectName?: string | null; activity?: string | null; lastSaid?: string | null }): string {
-  return [row.title, row.agent, row.workspaceName, row.projectName, row.activity, row.lastSaid].filter(Boolean).join(" ").toLowerCase();
-}
-
-export const PEER_STATE_META: Record<string, { label: string; color: TagColorName }> = {
-  linked: { label: "已连接受管实例", color: "green" },
-  reachable_unmanaged: { label: "可达未受管", color: "blue" },
-  offline: { label: "离线配对", color: "gray" },
-};
-
-// 会话类型徽标配色（label 已在 SESSION_TYPE_META）
-export const SESSION_TYPE_COLOR: Record<string, TagColorName> = {
-  bot_chat: "purple",
-  group_chat: "blue",
-  workspace_agent: "green",
-  worker_dispatch: "orange",
-  terminal: "gray",
-};
-
 /** 研发协同舱四步进度步进条状态（纯函数，便于测试）。 */
 export const ORCA_RUN_STEPS = [
   { key: "dispatch", label: "1. 派单与摸底" },

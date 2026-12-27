@@ -10,7 +10,7 @@ import { DEFAULT_DATA_SCOPES } from "@/lib/auth/data-scope";
 import { createGroup, getOrCreateDirect, recallMessage, sendAttachmentMessage, sendTextMessage, buildPlainTiptapDoc, shareRefMessage } from "@/lib/im/service";
 import { searchImFiles } from "@/lib/im/files-query";
 import { createTaskFromMessage, type TaskCardActor } from "@/lib/im/task-cards";
-import { getStorage, makeStorageKey } from "@/lib/storage";
+import { getStorage, makeStorageKey, parseImageDim } from "@/lib/storage";
 import { prefillAttachmentsFromMessage, taskDraftFromMessage } from "@/components/im/quick-task-model";
 import type { MessageDTO } from "@/lib/im/types";
 
@@ -222,6 +222,11 @@ describe("IM 图片 / 文件 / 分享云文档消息「转为任务」自动预�
 
     const draftWithTitle = taskDraftFromMessage(sharedMsg, { docTitle: "2026 年度发布计划" });
     assert.equal(draftWithTitle.title, "处理文档：2026 年度发布计划");
+  });
+
+  it("图片宽高只收 1–20000 的整数：表单里的文字和内部传的数字同一套规则，其余当作没有", () => {
+    for (const ok of ["1", " 640 ", "20000", 1, 640, 20000]) assert.equal(parseImageDim(ok), Number(ok));
+    for (const bad of [null, undefined, "", "  ", "abc", "1.5", "0", "-1", "20001", 0, -1, 1.5, 20001, Number.NaN, new File([], "a.png")]) assert.equal(parseImageDim(bad), null);
   });
 
   it("服务端 createTaskFromMessage：图片 / 文件 / 分享云文档消息自动写入对应 TaskAttachment；显式传空数组时尊重用户移除", async () => {

@@ -102,12 +102,6 @@ export function isGroupableProperty(def: FieldDefinition): boolean {
   return def.type === "select" || def.type === "multi_select" || def.type === "checkbox" || def.type === "person";
 }
 
-export function isCalendarProperty(def: FieldDefinition): boolean {
-  if (def.deletedAt) return false;
-  const eff = effectiveFieldType(def);
-  return eff === "date" || eff === "created_time" || eff === "updated_time";
-}
-
 function rowDayRange(row: DatabaseRow, def: FieldDefinition, timeZone?: string): DayRange | null {
   const v = cellValue(row, def);
   if (v === undefined) return null;

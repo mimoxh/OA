@@ -2,7 +2,7 @@ import "server-only";
 import { format } from "date-fns";
 import { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
-import { formatMoney } from "@/lib/format";
+import { formatEventTime, formatMoney } from "@/lib/format";
 import { CUSTOMER_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS } from "@/lib/labels";
 import { hasPermission, type ModuleKey } from "@/lib/permissions";
 import { getDisabledApps } from "@/lib/apps-store";
@@ -17,16 +17,6 @@ import type { BizType, Card } from "./types";
 type Actor = ScopeSubject & { name: string; permissions: string[] };
 
 const BIZ_APP: Record<BizType, ModuleKey> = { project: "pms", customer: "crm", opportunity: "crm", event: "oa" };
-
-function formatEventTime(start: Date, end: Date, allDay: boolean) {
-  if (allDay) {
-    const s = format(start, "M月d日");
-    const e = format(end, "M月d日");
-    return s === e ? `${s} 全天` : `${s} - ${e} 全天`;
-  }
-  const sameDay = format(start, "yyyy-MM-dd") === format(end, "yyyy-MM-dd");
-  return `${format(start, "M月d日 HH:mm")} - ${format(end, sameDay ? "HH:mm" : "M月d日 HH:mm")}`;
-}
 
 export function bizDirectKey(bizType: BizType, bizId: string) {
   return `biz:${bizType}:${bizId}`;

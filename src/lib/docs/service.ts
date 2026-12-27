@@ -60,11 +60,6 @@ export async function requirePageContainer(client: DbClient, spaceId: string, pa
   if (parent.kind !== "page") throw new DocServiceError("只能在普通页面下创建子页面");
 }
 
-/** 个人空间：只有主人本人可见，AI 在这里的写操作按低风险（L1）处理 */
-export function isPersonalSpaceOf(space: { ownerId: string | null }, userId: string) {
-  return space.ownerId === userId;
-}
-
 export type CreatePageInput = { spaceId: string; parentId?: string | null; title: string; icon?: string | null; content: string };
 
 /** 新建页面：校验空间编辑权限与父页面，写入正文纯文本与双链 */

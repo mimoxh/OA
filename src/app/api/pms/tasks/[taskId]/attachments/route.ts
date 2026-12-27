@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/lib/db";
+import { parseImageDim } from "@/lib/storage";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { hasPermission } from "@/lib/permissions";
 import { publish } from "@/lib/realtime/publish";
@@ -21,12 +22,6 @@ function errorResponse(e: unknown) {
   }
   console.error("[pms] 任务附件操作失败", e);
   return NextResponse.json({ error: "操作失败，请稍后重试" }, { status: 500, headers: { "Cache-Control": "no-store" } });
-}
-
-function parseDim(raw: FormDataEntryValue | null): number | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const n = Number(raw);
-  return Number.isInteger(n) && n > 0 && n <= 20000 ? n : null;
 }
 
 async function notifyTaskChanged(taskId: string) {
@@ -80,15 +75,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: st
       }
       const widths = form.getAll("widths");
       const heights = form.getAll("heights");
-      const singleW = parseDim(form.get("width"));
-      const singleH = parseDim(form.get("height"));
+      const singleW = parseImageDim(form.get("width"));
+      const singleH = parseImageDim(form.get("height"));
 
       const created: TaskAttachmentDTO[] = [];
       for (let i = 0; i < fileEntries.length; i++) {
         const file = fileEntries[i];
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const width = parseDim(widths[i] ?? null) ?? (fileEntries.length === 1 ? singleW : null);
-        const height = parseDim(heights[i] ?? null) ?? (fileEntries.length === 1 ? singleH : null);
+        const width = parseImageDim(widths[i] ?? null) ?? (fileEntries.length === 1 ? singleW : null);
+        const height = parseImageDim(heights[i] ?? null) ?? (fileEntries.length === 1 ? singleH : null);
         const dto = await uploadTaskAttachment(db, user, taskId, { name: file.name, bytes, width, height }, { scope });
         created.push(dto);
       }

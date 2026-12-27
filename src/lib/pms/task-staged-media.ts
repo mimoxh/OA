@@ -15,6 +15,7 @@ import { lstat, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile,
 import path from "node:path";
 import type { DbClient } from "@/lib/db";
 import { acquireOrcaWriteLock, runSqliteImmediateTx } from "@/lib/orca/v3/tx";
+import { parseImageDim } from "@/lib/storage";
 import { replaceInlineBlobUrls } from "./task-rich";
 import {
   addTaskAttachment,
@@ -67,11 +68,6 @@ type StagedMeta = {
 
 const metaPath = (id: string) => path.join(taskStagingDir(), `${id}.json`);
 const storagePathOf = (id: string) => `task-files/${id}`;
-
-function parseDim(v: number | null | undefined): number | null {
-  if (v == null) return null;
-  return Number.isInteger(v) && v > 0 && v <= 20000 ? v : null;
-}
 
 async function readStagedMeta(id: string): Promise<StagedMeta | null> {
   if (!STAGED_ID_RE.test(id)) return null;
@@ -148,8 +144,8 @@ export async function stageTaskUpload(
     fileName: check.fileName,
     mimeType: check.mediaType,
     size: file.bytes.byteLength,
-    width: image ? parseDim(file.width) : null,
-    height: image ? parseDim(file.height) : null,
+    width: image ? parseImageDim(file.width) : null,
+    height: image ? parseImageDim(file.height) : null,
     sha256,
     createdAt: now.toISOString(),
   };

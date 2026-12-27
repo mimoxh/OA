@@ -143,33 +143,6 @@ export async function computeOrcaCounts(client: DbClient, now = new Date()): Pro
   };
 }
 
-export async function computeOrcaCountsForMember(client: DbClient, access: Awaited<ReturnType<typeof resolveV3Access>>, now = new Date()): Promise<OrcaOverviewCountsDTO> {
-  const orcaIds = [...(access.orcaProjectIds)];
-  const projectIds = [...(access.projectIds)];
-  const setups = await dropStaleInstanceRows(client, await client.orcaHostSetup.findMany({ where: { projectId: { in: orcaIds }, removedAt: null }, select: { projectId: true, instanceId: true } }));
-  const instanceIds = [...new Set(setups.map((s) => s.instanceId))];
-  const instances = await client.orcaInstance.findMany({ where: { id: { in: instanceIds }, authority: "bridge" } });
-  const nodes = await client.orcaBridgeNode.findMany({ where: { id: { in: instances.map((i) => i.nodeId).filter((x): x is string => !!x) } } });
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const online = instances.filter((i) => isInstanceOnline(i, i.nodeId ? nodeById.get(i.nodeId) : null, now)).length;
-  const botMounts = await client.projectOrcaBot.findMany({ where: { projectId: { in: projectIds } }, select: { botId: true } });
-  const workers = await client.orcaWorker.findMany({ where: { settledAt: null, state: { notIn: [...SETTLED_WORKER_STATES] } }, take: 500 });
-  const visibleWorkers = await filterVisibleWorkers(client, access, workers);
-  const sessions = await client.orcaSession.findMany({ where: { sharedProjectId: { in: projectIds } }, select: { orcaSessionId: true } });
-  const projects = await liveSetupProjects(client, { id: { in: orcaIds }, hostSetups: { some: { removedAt: null } } });
-  return {
-    instancesOnline: online,
-    instancesTotal: instances.length,
-    deadPeerLinks: 0,
-    projects: projects.length,
-    crossMachineProjects: projects.filter((p) => new Set(p.hostSetups.map((s) => s.instanceId)).size > 1).length,
-    bots: new Set(botMounts.map((b) => b.botId).filter((id) => access.scope.botIds.has(id))).size,
-    runningWorkers: visibleWorkers.length,
-    sessions: new Set(sessions.map((s) => s.orcaSessionId)).size,
-  };
-}
-
-
 /** v5 并集计数：所有权范围（自有实例 / 可用 Bot）∪ 成员规则范围，按实体去重，绝不计入两者之外的行。 */
 async function computeOrcaCountsUnion(client: DbClient, access: V3Access, now = new Date()): Promise<OrcaOverviewCountsDTO> {
   const orcaIds = [...access.orcaProjectIds];

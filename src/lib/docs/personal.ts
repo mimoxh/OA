@@ -1,11 +1,8 @@
 import type { DbClient } from "@/lib/db";
+import { isUniqueViolation } from "@/lib/db-errors";
 
 export const PERSONAL_SPACE_NAME = "我的文档空间";
 export const PERSONAL_SPACE_ICON = "🏠";
-
-function isUniqueViolation(e: unknown) {
-  return typeof e === "object" && e !== null && (e as { code?: string }).code === "P2002";
-}
 
 /** 为用户创建个人空间（已有则跳过）。新建用户时在同一事务内调用 */
 export async function createPersonalSpace(client: DbClient, userId: string) {

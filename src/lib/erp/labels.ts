@@ -26,10 +26,4 @@ export const PURCHASE_STEPS = [
   { key: "CLOSED", label: "已结清" },
 ] as const;
 
-/** 库存流水关联单据链接 */
-export function movementRefHref(refType: string | null, refId: string | null) {
-  if (!refId) return null;
-  if (refType === "inbound") return `/wms/inbound/${refId}`;
-  if (refType === "outbound") return `/wms/outbound/${refId}`;
-  return null;
-}
+export { movementRefHref } from "@/lib/wms/constants";

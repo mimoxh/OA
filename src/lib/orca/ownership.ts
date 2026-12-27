@@ -115,14 +115,6 @@ export function ownsSessionRow(scope: OrcaScope, s: { hostId: string | null; bot
   return !!s.hostId && scope.ownedHostIds.has(s.hostId);
 }
 
-export function ownedNodeWhere(userId: string): Prisma.OrcaBridgeNodeWhereInput {
-  return { createdById: userId };
-}
-
-export function ownedHostWhere(userId: string): Prisma.OrcaHostWhereInput {
-  return { node: { createdById: userId } };
-}
-
 export function ownedBotWhere(userId: string): Prisma.OrcaBotWhereInput {
   return { OR: [{ ownerUserId: userId }, { ownerUserId: null, host: { node: { createdById: userId } } }] };
 }
@@ -139,7 +131,6 @@ export type OrcaBotCapability = "view" | "use" | "manage" | "grant";
 
 /** 授权级别：USE = view + use；MANAGE = view + use + manage。grant 永远只属于所有者（不能转授） */
 export type OrcaBotGrantLevel = "USE" | "MANAGE";
-export const ORCA_BOT_GRANT_LEVELS: readonly OrcaBotGrantLevel[] = ["USE", "MANAGE"];
 
 const OWNER_CAPABILITIES: readonly OrcaBotCapability[] = ["view", "use", "manage", "grant"];
 const GRANT_LEVEL_CAPABILITIES: Record<OrcaBotGrantLevel, readonly OrcaBotCapability[]> = {
@@ -342,16 +333,6 @@ export async function assertOwnsNode(client: DbClient, user: OrcaActor, nodeId: 
   return node;
 }
 
-export async function assertOwnsHost(client: DbClient, user: OrcaActor, hostId: string, action: string) {
-  await assertOrcaPluginEnabled(client);
-  const host = await client.orcaHost.findUnique({ where: { id: hostId }, select: { id: true, node: { select: { createdById: true } } } });
-  if (!host || host.node?.createdById !== user.id) {
-    await recordOrcaDeniedAudit(client, user, "orca_host", hostId, `越权操作被拦截：非主机所属节点接入人（${action}）`);
-    throw new OrcaPluginError(404, "not_found", "主机不存在");
-  }
-  return host;
-}
-
 export async function assertOwnsInstance(client: DbClient, user: OrcaActor, instanceId: string, action: string) {
   await assertOrcaPluginEnabled(client);
   const instance = await client.orcaInstance.findUnique({ where: { id: instanceId }, select: { id: true, nodeId: true, legacyHostId: true } });
@@ -443,18 +424,6 @@ export async function revokeOrcaBotGrant(client: DbClient, user: OrcaActor, botI
     // 实时推送失败不影响收回
   }
   return { revoked: true as const };
-}
-
-/** 无主（createdById 为空）历史节点：仅超管可见的极简清单 */
-export async function listOrphanBridgeNodes(client: DbClient, user: OrcaActor) {
-  await assertOrcaPluginEnabled(client);
-  const { isOrcaSuperAdmin } = await import("./guard");
-  if (!isOrcaSuperAdmin(user)) return [];
-  return client.orcaBridgeNode.findMany({
-    where: { createdById: null },
-    orderBy: { createdAt: "asc" },
-    select: { id: true, name: true, platform: true, createdAt: true },
-  });
 }
 
 /** 认领无主节点（仅超管）：节点与其全部 Bot 归属认领人 */

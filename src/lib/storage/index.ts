@@ -76,3 +76,9 @@ export function detectSafeImageMime(data: Uint8Array): string | null {
   }
   return null;
 }
+
+/** 图片宽高：1–20000 的整数，其余当作没有。上传表单里是文字，服务之间传的是数字，同一套规则 */
+export function parseImageDim(raw: unknown): number | null {
+  const n = typeof raw === "string" && raw.trim() ? Number(raw) : raw;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 20000 ? n : null;
+}

@@ -1173,17 +1173,6 @@ export async function assertCanSyncCreateProject(client: DbClient, user: OrcaAct
   }
 }
 
-/** assertCanManageTargetProject 的事务外预检封装（拒绝时的 denied 审计须落库，不能随业务事务回滚） */
-export async function assertCanManageOrcaTargetProject(
-  client: DbClient,
-  user: OrcaActor,
-  projectId: string,
-  entityType: string,
-  actionDesc: string,
-): Promise<{ id: string; code: string; name: string }> {
-  return assertCanManageTargetProject(client, user, projectId, entityType, actionDesc);
-}
-
 /** 一键将 Orca 仓库同步创建为 OA 开发项目，并原子建立仓库绑定 + 专职 Bot 装配 + 审计日志 */
 export async function syncRepoToNewProject(
   client: DbClient,

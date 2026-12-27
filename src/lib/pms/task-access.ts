@@ -41,10 +41,6 @@ export async function canViewTask(client: DbClient, user: ScopeSubject, taskId: 
   return (await client.task.count({ where: { AND: [{ id: taskId }, await taskVisibleWhere(client, user)] } })) > 0;
 }
 
-export async function assertViewTask(client: DbClient, user: ScopeSubject, taskId: string): Promise<void> {
-  if (!(await canViewTask(client, user, taskId))) throw new Error("任务不存在");
-}
-
 /** 编辑权：项目内任务按项目成员角色；独立任务为创建人 / 负责人 / 协作人（或父任务的这三类人），来源会话成员只读 */
 export async function canEditTask(client: DbClient, user: TaskActor, task: TaskRef): Promise<boolean> {
   if (task.projectId) return canEditProjectTasks(user, task.projectId, client);

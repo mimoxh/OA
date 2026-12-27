@@ -11,6 +11,7 @@ import { splitDocLinks } from "@/lib/base/core/doc-link";
 import { getDocAccess } from "@/lib/docs/access";
 import { hasPermission } from "@/lib/permissions";
 import { PERSONAL_TODO_CODE_PREFIX } from "@/lib/pms/personal";
+import { sourceMessageHref } from "@/lib/pms/links";
 import * as pms from "@/lib/pms/service";
 import { canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
 import { attachDocsToTask, attachImFilesToTask } from "@/lib/pms/task-attachments";
@@ -35,14 +36,7 @@ const CONVERTIBLE_TYPES = new Set(["TEXT", "IMAGE", "FILE"]);
 /** 任务永久链接 */
 export const taskHref = (taskId: string) => `/pms/tasks/${taskId}`;
 
-/** 来源消息的定位链接：/messages/<会话>?seq=<序号>，话题消息再带 &thread=<根消息> */
-export function sourceMessageHref(input: { conversationId: string; seq?: number | null; threadRootId?: string | null }): string {
-  const params = new URLSearchParams();
-  if (input.seq != null && input.seq > 0) params.set("seq", String(input.seq));
-  if (input.threadRootId) params.set("thread", input.threadRootId);
-  const qs = params.toString();
-  return `/messages/${input.conversationId}${qs ? `?${qs}` : ""}`;
-}
+export { sourceMessageHref };
 
 /** 卡片消息内容：只带引用，不带任何任务内容 */
 export function taskCardContent(taskId: string): Card {

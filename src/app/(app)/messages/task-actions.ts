@@ -89,17 +89,6 @@ export async function createTaskFromMessage(input: z.input<typeof createSchema>,
   });
 }
 
-const cardSchema = z.object({ conversationId: id, taskId: id, threadRootId: id.nullish(), clientMsgId: z.string().min(1).max(64).optional() });
-
-/** 会话直发任务卡片（把已有任务发到会话 / 话题里） */
-export async function sendTaskCardAction(input: z.input<typeof cardSchema>) {
-  return runAction("pms:view", async (user) => {
-    const v = parseInput(cardSchema, input);
-    const dto = await db.$transaction((tx) => sendTaskCard(tx, user, v));
-    return { messageId: dto.id };
-  });
-}
-
 const shareSchema = z.object({
   conversationId: id.optional(),
   targetUserId: id.optional(),

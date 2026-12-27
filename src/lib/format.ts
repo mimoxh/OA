@@ -35,6 +35,17 @@ export function formatRelative(d: DateLike) {
   return formatDistanceToNowStrict(v, { addSuffix: true, locale: zhCN });
 }
 
+/** 日程的时间段：全天只写日期，同一天只写一次日期 */
+export function formatEventTime(start: Date, end: Date, allDay: boolean) {
+  if (allDay) {
+    const s = format(start, "M月d日");
+    const e = format(end, "M月d日");
+    return s === e ? `${s} 全天` : `${s} - ${e} 全天`;
+  }
+  const sameDay = format(start, "yyyy-MM-dd") === format(end, "yyyy-MM-dd");
+  return `${format(start, "M月d日 HH:mm")} - ${format(end, sameDay ? "HH:mm" : "M月d日 HH:mm")}`;
+}
+
 /** 供 <input type="date"> 使用 */
 export function toDateInput(d: DateLike) {
   const v = toDate(d);

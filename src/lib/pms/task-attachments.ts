@@ -27,8 +27,9 @@ import { rangeResponseInit } from "@/lib/file-preview/range";
 import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
 import { queueAfterCommit } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
-import { getStorage, SAFE_INLINE_IMAGES } from "@/lib/storage";
+import { getStorage, parseImageDim, SAFE_INLINE_IMAGES } from "@/lib/storage";
 import { scanAttachment } from "./attachment-scan";
+import { sourceMessageHref } from "./links";
 import { assertEditTask, canViewTask, type TaskActor } from "./task-access";
 import {
   isImageAttachmentMime,
@@ -161,19 +162,6 @@ export async function addTaskAttachment(tx: DbClient, actorId: string, data: Omi
   const row = await tx.taskAttachment.create({ data: { ...data, createdById: actorId } });
   await auditTaskAttachment(tx, "attachment_added", row, actorId);
   return row;
-}
-
-function sourceMessageHref(input: { conversationId: string; seq?: number | null; threadRootId?: string | null }): string {
-  const params = new URLSearchParams();
-  if (input.seq != null && input.seq > 0) params.set("seq", String(input.seq));
-  if (input.threadRootId) params.set("thread", input.threadRootId);
-  const qs = params.toString();
-  return `/messages/${input.conversationId}${qs ? `?${qs}` : ""}`;
-}
-
-function parseDim(v: number | null | undefined): number | null {
-  if (v == null) return null;
-  return Number.isInteger(v) && v > 0 && v <= 20000 ? v : null;
 }
 
 /** 原聊天消息已撤回的附件 id。每条读取附件的路径都要先问它：撤回即收回，内容和文件信息都不再给任何人看 */
@@ -372,8 +360,8 @@ export async function uploadTaskAttachment(
         fileName: check.fileName,
         mimeType: check.mediaType,
         size: file.bytes.byteLength,
-        width: isImageAttachmentMime(check.mediaType) ? parseDim(file.width) : null,
-        height: isImageAttachmentMime(check.mediaType) ? parseDim(file.height) : null,
+        width: isImageAttachmentMime(check.mediaType) ? parseImageDim(file.width) : null,
+        height: isImageAttachmentMime(check.mediaType) ? parseImageDim(file.height) : null,
         sha256,
         sortOrder: await nextTaskAttachmentSortOrder(tx, taskId),
       });

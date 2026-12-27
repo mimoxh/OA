@@ -2,19 +2,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser, isAppEnabled } from "@/lib/auth/dal";
 import { getDocAccess } from "@/lib/docs/access";
 import { attachmentUrl, ATTACHMENT_MAX_BYTES, sniffMediaType, storeAttachment } from "@/lib/docs/attachments";
-import { parseUrlBounded } from "@/lib/url/bounded";
+import { isSameOrigin } from "@/lib/docs/upload-http";
 
 const err = (error: string, status: number) => NextResponse.json({ error }, { status });
-
-function isSameOrigin(req: NextRequest) {
-  const origin = req.headers.get("origin");
-  if (!origin) return false;
-  const source = parseUrlBounded(origin);
-  if (!source) return false;
-  if (source.origin === req.nextUrl.origin) return true;
-  // Next.js 开发服务器可能把回环地址规范化为 localhost。
-  return source.protocol === req.nextUrl.protocol && source.host === req.headers.get("host")?.toLowerCase();
-}
 
 /** 上传附件（multipart：file + documentId），写入 storage 并登记 DocumentAttachment 记录 */
 export async function POST(req: NextRequest) {

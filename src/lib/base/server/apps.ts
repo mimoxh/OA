@@ -6,13 +6,10 @@ import type { BaseApp, BaseTable } from "@/generated/prisma/client";
 import { BUILTIN_APP_TEMPLATES, isBuiltinAppKey, type BuiltinAppKey } from "@/lib/base/core/builtin-apps";
 import { parseBaseTableRef, type BaseTableTemplate } from "@/lib/base/core/types";
 import type { DbClient } from "@/lib/db";
+import { isUniqueViolation } from "@/lib/db-errors";
 
 export type BaseAppWithTables = BaseApp & { tables: BaseTable[] };
 export type BaseTableWithApp = BaseTable & { app: BaseApp };
-
-function isUniqueViolation(e: unknown) {
-  return typeof e === "object" && e !== null && (e as { code?: string }).code === "P2002";
-}
 
 const TABLE_ORDER = [{ sortOrder: "asc" }, { createdAt: "asc" }] as const;
 

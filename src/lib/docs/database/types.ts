@@ -1,5 +1,3 @@
-export const DOCUMENT_KINDS = ["page", "database", "row"] as const;
-
 export const PROPERTY_TYPES = [
   "title",
   "text",

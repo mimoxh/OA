@@ -1302,10 +1302,6 @@ export function useTotalUnread(): number {
   return useSyncExternalStore(subscribe, () => unreadTotal, () => 0);
 }
 
-export function getMeId(): string | null {
-  return state.meId;
-}
-
 // ── 联系人备注（仅当前用户本人可见） ──
 
 /** 有备注时显示备注，否则显示原名 */
@@ -1335,8 +1331,4 @@ const NO_REMARKS: Readonly<Record<string, string>> = {};
 
 export function useRemarks(): Readonly<Record<string, string>> {
   return useSyncExternalStore(subscribe, () => state.remarks, () => NO_REMARKS);
-}
-
-export function useRemark(userId: string | null | undefined): string | null {
-  return useSyncExternalStore(subscribe, () => (userId ? (state.remarks[userId] ?? null) : null), () => null);
 }

@@ -42,7 +42,6 @@ const optDate = z
   .transform((v) => parseDateInput(v ?? null));
 
 export const TASK_STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
-export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
 
 export const TASK_TITLE_MAX = 200;

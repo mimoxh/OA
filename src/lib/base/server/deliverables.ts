@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DbClient } from "@/lib/db";
+import { isUniqueViolation } from "@/lib/db-errors";
 import type { DeliverableSummary, FieldDefinition, RowDTO, TableKind, TablePayload, TableRef } from "@/lib/base/core/types";
 import { checkUpload, FILE_KEY_RE } from "@/lib/docs/upload-formats";
 import { fileExtension } from "@/lib/file-preview/kinds";
@@ -203,10 +204,6 @@ async function requireCellAccess(ctx: BaseContext, cell: DeliverableCellRef, mod
   return { source, table, row, field: field!, canEdit };
 }
 
-function isP2002(e: unknown): boolean {
-  return typeof e === "object" && e !== null && (e as { code?: string }).code === "P2002";
-}
-
 async function inTransaction<R>(client: DbClient, fn: (tx: DbClient) => Promise<R>): Promise<R> {
   return "$transaction" in client ? client.$transaction((tx) => fn(tx as DbClient)) : fn(client);
 }
@@ -282,7 +279,7 @@ export async function submitDeliverableVersion(args: {
       result = await inTransaction(client, write);
     } catch (e) {
       lastError = e;
-      if (!isP2002(e)) break;
+      if (!isUniqueViolation(e)) break;
     }
   }
   if (!result) {

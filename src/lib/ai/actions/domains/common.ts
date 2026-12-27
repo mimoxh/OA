@@ -14,6 +14,7 @@ import { ToolDenied } from "../../tools/context";
 import type { ActionContext } from "../types";
 
 export { ToolDenied };
+export { snippet } from "../../semantic-core";
 
 export const MAX_LIMIT = 50;
 
@@ -46,13 +47,6 @@ export const clip = (s: string | null | undefined, n = 160) => {
 export const dateText = (d: Date | null | undefined) => (d ? format(d, "yyyy-MM-dd") : null);
 export const timeText = (d: Date | null | undefined) => (d ? format(d, "yyyy-MM-dd HH:mm") : null);
 export const names = (list: string[]) => (list.length ? list.join("、") : "无");
-
-export function snippet(text: string, q: string, len = 160) {
-  const t = text.replace(/\s+/g, " ").trim();
-  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  const start = i > 40 ? i - 40 : 0;
-  return (start > 0 ? "…" : "") + t.slice(start, start + len) + (t.length > start + len ? "…" : "");
-}
 
 /** 从候选里按「id / 编号 / 名称精确 / 唯一的名称包含」挑出一个；多个或没有时给出可读的提示 */
 export function pickOne<T extends { id: string; name: string; code?: string | null }>(rows: T[], q: string, what: string, hint = ""): T {

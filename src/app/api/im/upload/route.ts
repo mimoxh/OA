@@ -2,16 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { requireMember } from "@/lib/im/service";
-import { detectSafeImageMime, getStorage, makeStorageKey, sanitizeFilename } from "@/lib/storage";
+import { detectSafeImageMime, getStorage, makeStorageKey, parseImageDim, sanitizeFilename } from "@/lib/storage";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
-
-function parseDim(v: FormDataEntryValue | null): number | null {
-  if (typeof v !== "string") return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 && n <= 20000 ? n : null;
-}
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
@@ -62,8 +56,8 @@ export async function POST(req: NextRequest) {
       filename,
       mimeType,
       size: buf.byteLength,
-      width: isImage ? parseDim(form.get("width")) : null,
-      height: isImage ? parseDim(form.get("height")) : null,
+      width: isImage ? parseImageDim(form.get("width")) : null,
+      height: isImage ? parseImageDim(form.get("height")) : null,
       uploaderId: user.id,
       conversationId,
     },

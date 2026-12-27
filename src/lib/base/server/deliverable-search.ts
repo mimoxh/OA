@@ -6,7 +6,7 @@
  */
 import type { DbClient } from "@/lib/db";
 import type { TableKind } from "@/lib/base/core/types";
-import { chunkText, contentHash, rankHybrid, runWithEmbeddingModel, SEMANTIC_CANDIDATE_LIMIT, SEMANTIC_CHUNK_CHARS, type EmbeddingModel, type EmbeddingStore } from "@/lib/ai/semantic-core";
+import { chunkText, contentHash, rankHybrid, runWithEmbeddingModel, SEMANTIC_CANDIDATE_LIMIT, SEMANTIC_CHUNK_CHARS, snippet as snippetOf, type EmbeddingModel, type EmbeddingStore } from "@/lib/ai/semantic-core";
 import { filterVisibleRows, resolveRowSource, type BaseContext, type BaseUser, type RowSource } from "./source";
 import { findBaseTable } from "./apps";
 import { formatVersionLabel, getVisibleDeliverable } from "./deliverables";
@@ -161,14 +161,6 @@ const deliverableEmbeddingStore: EmbeddingStore = {
     await client.$transaction([client.baseDeliverableEmbedding.deleteMany({ where: { modelKey, versionId: { in: itemIds } } }), client.baseDeliverableEmbedding.createMany({ data })]);
   },
 };
-
-/** 与 actions/domains/common.ts 的 snippet 同一逻辑：查询词窗口摘录 */
-function snippetOf(text: string, q: string, len = 160) {
-  const t = text.replace(/\s+/g, " ").trim();
-  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  const start = i > 40 ? i - 40 : 0;
-  return (start > 0 ? "…" : "") + t.slice(start, start + len) + (t.length > start + len ? "…" : "");
-}
 
 type Ordered = { row: MetaRow; historical: boolean; matchedBy: DeliverableSearchHit["matchedBy"]; similarity: number | null; rerankScore: number | null; passage: string | null };
 

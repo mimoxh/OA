@@ -10,7 +10,7 @@ import ProjectPage from "@/app/(app)/pms/projects/[id]/page";
 import { createBaseTableClient } from "@/components/base/lib/table-client";
 import { db } from "@/lib/db";
 import { duplicateFunctions, unreferencedExports } from "./static-scan.mjs";
-import { all, byAttr, pending, ROOT, shownOn, textOf, type El } from "./support";
+import { all, byAttr, ROOT, shownOn, textOf, type El } from "./support";
 
 let managerId = "";
 let viewerId = "";
@@ -93,12 +93,12 @@ const UNREFERENCED =
 const DUPLICATED = "movementRefHref sourceMessageHref isSameOrigin snippet snippetOf eventTimeText formatEventTime isUniqueViolation isP2002 markdownJson parseDim";
 
 describe("#33 静态二次清扫", () => {
-  it("没有任何地方引用的导出已删除（或已经有人用了）", pending("#33 静态清扫"), () => {
+  it("没有任何地方引用的导出已删除（或已经有人用了）", () => {
     const names = new Set(UNREFERENCED.split(" "));
     assert.deepEqual(unreferencedExports(ROOT).filter((e) => names.has(e.name)).map((e) => `${e.file} ${e.name}`), []);
   });
 
-  it("逐字重复的纯函数只剩一份（换了名字或搬了位置也算同一份）", pending("#33 静态清扫"), () => {
+  it("逐字重复的纯函数只剩一份（换了名字或搬了位置也算同一份）", () => {
     const names = new Set(DUPLICATED.split(" "));
     const left = duplicateFunctions(ROOT).filter((group) => group.some((f) => names.has(f.name)));
     assert.deepEqual(left.map((group) => group.map((f) => `${f.file} ${f.name}`).join(" = ")), []);

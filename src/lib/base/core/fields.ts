@@ -88,11 +88,6 @@ export function defaultDatabaseSchema(): { properties: PropertyDefinition[]; vie
 /** 云文档多维表格可以建的字段类型：基础类型加上查找引用与自动编号 */
 export const DOC_FIELD_TYPES: readonly FieldType[] = [...PROPERTY_TYPES, "lookup", "autonumber"];
 
-/** 值由其他字段算出来的字段 */
-export function isComputedField(def: Pick<FieldDefinition, "type">): boolean {
-  return def.type === "formula" || def.type === "rollup" || def.type === "lookup";
-}
-
 /** 值直接存放在行属性里、可以由用户填写的字段类型 */
 export function isStoredFieldType(type: FieldType): boolean {
   return (STORED_PROPERTY_TYPES as readonly string[]).includes(type);

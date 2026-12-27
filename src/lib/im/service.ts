@@ -32,7 +32,6 @@ import { studioSessionTitle } from "@/lib/ai/studio/shared";
 const RECALL_WINDOW_MS = 2 * 60 * 1000;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export type MemberWithUser = ConversationMember & { user: Pick<User, "id" | "name" | "avatarColor"> };
 type MessageWithSender = Message & { sender?: Pick<User, "id" | "name" | "avatarColor"> | null };
 
 export async function requireMember(client: DbClient, conversationId: string, userId: string): Promise<ConversationMember> {

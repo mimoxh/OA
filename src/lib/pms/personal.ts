@@ -1,4 +1,5 @@
 import type { DbClient } from "@/lib/db";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { nextTaskNo } from "@/lib/pms/task-no";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 
@@ -12,10 +13,6 @@ export function isPersonalTodoProject(p: { code: string; ownerId: string }): boo
 
 export async function findPersonalTodoProject(client: DbClient, userId: string): Promise<{ id: string; name: string } | null> {
   return client.project.findUnique({ where: { code: personalTodoCode(userId) }, select: { id: true, name: true } });
-}
-
-function isUniqueViolation(e: unknown) {
-  return typeof e === "object" && e !== null && (e as { code?: string }).code === "P2002";
 }
 
 /** 懒创建 / 复用当前用户的「个人待办」私有项目 */

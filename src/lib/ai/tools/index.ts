@@ -40,6 +40,7 @@ import {
   updateImReminderTool,
 } from "../agent-proactive-tools";
 import { searchDocsHybrid } from "../doc-semantic-search";
+import { snippet } from "../semantic-core";
 import { AI_ACTION_DEFS, actionForLegacyTool, aiActionMeta, isAiActionName, type AiActionName } from "../actions/catalog";
 import { actionDef, actionDescription, actionParameters } from "../actions/registry";
 import { runActionCall } from "../actions/gateway";
@@ -67,12 +68,6 @@ const limitOf = (v: unknown, def = 10) => {
   return Number.isFinite(n) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(n))) : def;
 };
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
-const snippet = (text: string, q: string, len = 160) => {
-  const t = text.replace(/\s+/g, " ").trim();
-  const i = q ? t.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  const start = i > 40 ? i - 40 : 0;
-  return (start > 0 ? "…" : "") + t.slice(start, start + len) + (t.length > start + len ? "…" : "");
-};
 
 type ToolImpl = {
   parameters: Record<string, unknown>;

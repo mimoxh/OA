@@ -895,8 +895,6 @@ export const bridgeSyncPayloadSchema = z.object({
   hosts: z.array(hostSyncInputSchema).min(1, "至少需要上报 1 台主机").max(32),
 });
 
-export type BridgeSyncPayload = z.input<typeof bridgeSyncPayloadSchema>;
-
 function parseDateSafe(v: string | number | null | undefined, fallback: Date): Date {
   if (v === null || v === undefined || v === "") return fallback;
   const d = typeof v === "number" ? new Date(v) : new Date(v);

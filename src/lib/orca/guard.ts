@@ -131,16 +131,6 @@ export async function reloadFreshUserForTx(tx: DbClient, user: OrcaActor): Promi
   };
 }
 
-export async function assertOrcaAdmin(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
-  if (!hasOrcaAdmin(user)) {
-    const detail = `越权访问被拦截：缺少 orca:admin（${resourceDesc ?? "管理操作"}）`;
-    await recordOrcaDeniedAudit(client, user, "orca_bridge", resourceDesc ?? "orca:admin", detail);
-    const err = new OrcaPluginError(403, "forbidden", "仅具备「Orca 研发协同 · 插件管理」权限的管理员可执行此操作");
-    err.deniedAudit = { entityType: "orca_bridge", entityId: resourceDesc ?? "orca:admin", detail, userId: user.id ?? null };
-    throw err;
-  }
-}
-
 export async function assertOrcaView(client: DbClient, user: OrcaActor, resourceDesc?: string): Promise<void> {
   if (!hasOrcaView(user)) {
     await recordOrcaDeniedAudit(client, user, "orca_session", resourceDesc ?? "orca:view", `越权访问被拦截：缺少 orca:view（${resourceDesc ?? "查看操作"}）`);
@@ -253,16 +243,6 @@ export async function canShowOrcaNavEntry(
     },
   });
   return count > 0;
-}
-
-export async function assertOrcaMemberView(client: DbClient, user: OrcaActor, resourceDesc: string): Promise<void> {
-  await assertOrcaView(client, user, resourceDesc);
-  if (!hasOrcaAdmin(user)) {
-    if (!hasPmsView(user) || !(await isPmsAppEnabled(client))) {
-      await recordOrcaDeniedAudit(client, user, "orca_project", resourceDesc, "越权访问被拦截：缺少 pms:view 或 PMS 应用已停用");
-      throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限且 PMS 应用处于启用状态");
-    }
-  }
 }
 
 /**

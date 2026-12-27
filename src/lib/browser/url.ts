@@ -5,7 +5,6 @@ import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const RAIL_WEB_PREFIX = "web:";
 export const RAIL_WEB_V1_PREFIX = "web:v1:";
-export const RAIL_WEB_PIN_MAX = 24;
 export const RAIL_WEB_PIN_KEY_MAX_LEN = 1600;
 export const BROWSER_URL_MAX_LEN = 2048;
 

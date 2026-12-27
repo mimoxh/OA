@@ -69,21 +69,6 @@ export function mergeFields(templateFields: FieldDefinition[], stored: unknown):
   return [...system, ...custom];
 }
 
-/** 逆向拆分：把完整字段列表分成「系统字段改名覆盖 + 自定义列」的存储形态 */
-export function splitFields(templateFields: FieldDefinition[], fields: FieldDefinition[]): StoredFieldEntry[] {
-  const templateById = new Map(templateFields.map((f) => [f.id, f]));
-  const out: StoredFieldEntry[] = [];
-  for (const f of fields) {
-    if (isSystemFieldId(f.id)) {
-      const t = templateById.get(f.id);
-      if (t && t.system?.lock === "schema" && f.name !== t.name) out.push({ id: f.id, name: f.name });
-    } else {
-      out.push(f);
-    }
-  }
-  return out;
-}
-
 /** 库存储 JSON 解析 */
 export function parseStoredFields(json: string): StoredFieldEntry[] {
   try {

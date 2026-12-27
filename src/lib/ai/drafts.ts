@@ -8,6 +8,7 @@ import { addMinutes, endOfDay, format, isValid, startOfDay } from "date-fns";
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";
+import { formatEventTime } from "@/lib/format";
 import { customerScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/lib/auth/data-scope";
 import { canAccessCustomer, canAccessOpportunity, canAccessProject } from "@/lib/auth/scope-guard";
 import { FOLLOWUP_TYPE } from "@/lib/labels";
@@ -15,14 +16,13 @@ import { getTaskHref } from "@/lib/pms/links";
 import { nextTaskNo } from "@/lib/pms/task-no";
 import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
-import { extractText, type JSONNode } from "@/lib/docs/content";
-import { checkDoc, markdownToDoc } from "@/lib/docs/markdown";
+import { extractText } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { parseFormSchema, type FormField } from "@/lib/services/approval";
 import { audit, notify } from "@/lib/services/notify";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
-import { appendMessage, buildPlainTiptapDoc, requireMember } from "@/lib/im/service";
+import { appendMessage, requireMember } from "@/lib/im/service";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import type { Card } from "@/lib/im/types";
 import { loadToolContext, ToolDenied, type AiToolContext } from "./tools/context";
@@ -36,6 +36,7 @@ import {
 import { aiActionMeta } from "./actions/catalog";
 import { publishAiPending } from "./actions/changed";
 import { confirmActionDraft, refreshActionCard } from "./actions/gateway";
+import { markdownJson } from "./actions/domains/docs";
 import type { ConfirmOptions } from "./actions/types";
 
 export const TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
@@ -217,16 +218,6 @@ export function parseDraftTime(raw: unknown, label: string, E: new (m: string) =
   return d;
 }
 
-export function eventTimeText(start: Date, end: Date, allDay: boolean) {
-  if (allDay) {
-    const s = format(start, "M月d日");
-    const e = format(end, "M月d日");
-    return s === e ? `${s} 全天` : `${s} - ${e} 全天`;
-  }
-  const sameDay = format(start, "yyyy-MM-dd") === format(end, "yyyy-MM-dd");
-  return `${format(start, "M月d日 HH:mm")} - ${format(end, sameDay ? "HH:mm" : "M月d日 HH:mm")}`;
-}
-
 const eventLink = (id: string, start: Date) => `/oa/calendar?date=${format(start, "yyyy-MM-dd")}&event=${id}`;
 
 const MAX_ATTENDEES = 50;
@@ -387,7 +378,7 @@ export function buildDraftCard(d: Pick<AiActionDraft, "id" | "kind" | "status" |
     title = p.title;
     body = p.description ? clip(p.description) : null;
     fields = [
-      { label: "时间", value: eventTimeText(new Date(p.startAt), new Date(p.endAt), p.allDay) },
+      { label: "时间", value: formatEventTime(new Date(p.startAt), new Date(p.endAt), p.allDay) },
       ...(p.location ? [{ label: "地点", value: p.location }] : []),
       { label: "组织者", value: ownerName },
       { label: "参与人", value: p.attendees.length ? clip(p.attendees.map((a) => a.name).join("、"), 60) : "仅自己" },
@@ -524,16 +515,6 @@ async function nextDocSortOrder(client: DbClient, spaceId: string) {
   return (last?.sortOrder ?? -1) + 1;
 }
 
-function markdownJson(md: string): JSONNode {
-  try {
-    const { json } = markdownToDoc(md);
-    checkDoc(json);
-    return json;
-  } catch {
-    return buildPlainTiptapDoc(md) as JSONNode;
-  }
-}
-
 const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) => Promise<DraftResult>> = {
   async create_doc(ctx, draft) {
     requireModule(ctx, "docs:edit", "docs", "云文档", "编辑", DraftError);
@@ -620,7 +601,7 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
       actorId: user.id,
       type: "event",
       title: `${user.name} 邀请你参加「${ev.title}」`,
-      body: [eventTimeText(start, end, p.allDay), ev.location].filter(Boolean).join(" · "),
+      body: [formatEventTime(start, end, p.allDay), ev.location].filter(Boolean).join(" · "),
       link,
     });
     return { title: ev.title, href: link };
