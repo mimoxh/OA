@@ -154,10 +154,10 @@ export function TopBar({
   );
 }
 
-/** 页面主体容器（桌面 110% 舒展留白） */
+/** 页面主体容器（桌面 110% 舒展留白）；最大宽度只有普通与宽版两档，页面不另外指定 */
 export function Page({ children, wide, className }: { children: ReactNode; wide?: boolean; className?: string }) {
   return (
-    <div className={cn("mx-auto w-full px-6 pb-20 sm:px-10 max-md:px-4", wide ? "max-w-[1440px]" : "max-w-[1120px]", className)}>
+    <div className={cn("mx-auto w-full px-6 pb-20 sm:px-10 max-md:px-4", wide ? "max-w-page-wide" : "max-w-page", className)}>
       {children}
     </div>
   );

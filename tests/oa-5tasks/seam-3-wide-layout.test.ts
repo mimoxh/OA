@@ -37,13 +37,13 @@ after(() => db.$disconnect());
 describe("#27 页面宽度统一成 Token", () => {
   const root = (wide: boolean) => all(renderNode(createElement(Page, { wide } as Parameters<typeof Page>[0], "内容")))[0];
 
-  it("普通页最宽 1120px、宽版最宽 1600px，都取自 globals.css 里的 Token，水平居中", pending("#27 宽度 Token"), () => {
+  it("普通页最宽 1120px、宽版最宽 1600px，都取自 globals.css 里的 Token，水平居中", () => {
     assert.equal(maxWidthToken(root(false)), "1120px");
     assert.equal(maxWidthToken(root(true)), "1600px");
     for (const wide of [true, false]) assert.ok(classesOf(root(wide)).includes("mx-auto"));
   });
 
-  it("工作台、/studio 和其他页面都不再自己指定最大宽度", pending("#27 宽度 Token"), () => {
+  it("工作台、/studio 和其他页面都不再自己指定最大宽度", () => {
     assert.deepEqual(
       sourceFiles("src").filter((f) => /<Page\b[^>]*\bmax-w-/.test(read(f))),
       [],
@@ -51,7 +51,7 @@ describe("#27 页面宽度统一成 Token", () => {
     for (const f of ["src/app/(app)/work/page.tsx", "src/app/(app)/studio/page.tsx"]) assert.match(read(f), /<Page\b[^>]*\bwide\b/, f);
   });
 
-  it("设计规范写明两档宽度", pending("#27 宽度 Token"), () => {
+  it("设计规范写明两档宽度", () => {
     const doc = read("docs/OA_DESIGN_SYSTEM.md");
     for (const width of ["1120", "1600"]) assert.ok(doc.includes(width), width);
   });

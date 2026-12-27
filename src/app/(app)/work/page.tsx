@@ -479,7 +479,7 @@ export default async function WorkPage() {
     <>
       <RegisterPageContext entityType="workbench" />
       <TopBar crumbs={[{ label: "工作台" }]} />
-      <Page wide className="max-w-[1380px] sm:px-10 max-md:px-4">
+      <Page wide>
         <header className="border-b border-line pt-8 pb-5 max-md:pt-4 max-md:pb-4">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div>

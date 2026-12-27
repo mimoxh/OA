@@ -85,8 +85,10 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     assert.deepEqual(cssViolations(".a { animation: x var(--duration-slow); } @media (prefers-reduced-motion: reduce) { .a { animation: none !important; } }"), []);
   });
 
-  it("cn 认识时长与曲线 Token，后写的覆盖先写的", () => {
+  it("cn 认识时长、曲线与页面宽度 Token，后写的覆盖先写的", () => {
     assert.equal(cn("duration-fast ease-move", "duration-instant ease-exit"), "duration-instant ease-exit");
+    assert.equal(cn("max-w-page", "max-w-page-wide"), "max-w-page-wide");
+    assert.equal(cn("max-w-page-wide", "max-w-sm"), "max-w-sm");
   });
 
   it("仓库内已固化 AI 可读设计规范，并显式禁止 @astryxdesign/*", () => {

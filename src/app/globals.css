@@ -132,6 +132,10 @@ html[data-theme="midnight"] {
     "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
+  /* 页面最大宽度只有两档：普通 max-w-page、宽版 max-w-page-wide，由 Page 组件引用 */
+  --container-page: 1120px;
+  --container-page-wide: 1600px;
+
   /* 曜石冷银核心语义色映射（向后兼容全部现有 Tailwind 工具类） */
   --color-ink: #0f172a;
   --color-ink-2: #334155;

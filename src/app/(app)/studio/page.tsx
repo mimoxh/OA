@@ -53,7 +53,7 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
   return (
     <>
       <TopBar crumbs={[{ label: "AI 协作中心" }]} />
-      <Page wide className="max-w-[1440px] xl:px-10">
+      <Page wide>
         <PageHeader
           icon={<BotMessageSquare />}
           title="AI 协作中心"
