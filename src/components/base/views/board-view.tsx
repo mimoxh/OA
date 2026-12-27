@@ -176,7 +176,7 @@ export function BoardView({
   };
 
   return (
-    <div className="flex items-start gap-4 overflow-x-auto pb-4">
+    <div className="grid auto-cols-[minmax(288px,1fr)] grid-flow-col items-start gap-4 overflow-x-auto pb-4">
       {groups.map((g) => {
         const colKey = g.key ?? "__null";
         const isOver = overKey === (g.key ?? null);
@@ -193,7 +193,7 @@ export function BoardView({
             onDragLeave={() => isOver && setOverKey("__none")}
             onDrop={(e) => handleDrop(e, g.key)}
             className={cn(
-              "flex w-[288px] shrink-0 flex-col rounded-[10px] p-1.5 transition-colors duration-fast",
+              "flex flex-col rounded-[10px] p-1.5 transition-colors duration-fast",
               isOver ? "bg-accent-soft/70 ring-1 ring-ink/20" : "bg-panel-soft/75",
             )}
           >

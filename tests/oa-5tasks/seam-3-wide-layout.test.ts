@@ -80,7 +80,7 @@ describe("#28 看板列随容器铺满", () => {
     );
   };
 
-  it("每列最窄 288px、平分剩余宽度，不再是固定宽", pending("#28 看板自适应"), () => {
+  it("每列最窄 288px、平分剩余宽度，不再是固定宽", () => {
     const columns = byAttr(board(), "data-board-col");
     assert.equal(columns.length, 4);
     const { class: cls = "", style = "" } = columns[0].parent!.attrs;
