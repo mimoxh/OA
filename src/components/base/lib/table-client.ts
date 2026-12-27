@@ -6,6 +6,7 @@
  */
 import {
   DATABASE_VIEW_TYPES,
+  isFilterGroup,
   type DatabasePayload,
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
@@ -427,6 +428,15 @@ export function createBaseTableClient(
   }
   if (opts.initialPayload) remember(opts.initialPayload);
 
+  /** 表结构响应 → 负载。固定范围已经给了值的字段，要求它为空的预置视图必然没有行（限定到一个项目时的「独立任务」），不返回 */
+  function receive(raw: Raw): WorkspacePayload {
+    const payload = normalizePayload(raw);
+    remember(payload);
+    const scoped = new Set(payload.table.fields.filter((f) => f.system && fixedScope[f.system.key]).map((f) => f.id));
+    const alwaysEmpty = (v: WorkspaceView) => v.preset && v.filters.some((f) => !isFilterGroup(f) && f.operator === "is_empty" && scoped.has(f.propertyId));
+    return { ...payload, views: payload.views.filter((v) => !alwaysEmpty(v)) };
+  }
+
   async function request(url: string, init: RequestInit, fallback: string): Promise<Raw> {
     const res = await doFetch(url, init);
     const json = await readJson(res);
@@ -449,9 +459,7 @@ export function createBaseTableClient(
     table: { tableKind: "base", tableRef: baseTableRef(appKey, tableKey) },
 
     async load(): Promise<WorkspacePayload> {
-      const payload = normalizePayload(await request(urls.base, { cache: "no-store" }, "加载表格失败"));
-      remember(payload);
-      return payload;
+      return receive(await request(urls.base, { cache: "no-store" }, "加载表格失败"));
     },
 
     async query(q: ViewQuery): Promise<WorkspaceRowPage> {
@@ -499,8 +507,7 @@ export function createBaseTableClient(
     },
 
     async saveFields(fields): Promise<SchemaSaveResult> {
-      const payload = normalizePayload(await send("PATCH", urls.fields, { fields, revision }, "保存结构失败"));
-      remember(payload);
+      const payload = receive(await send("PATCH", urls.fields, { fields, revision }, "保存结构失败"));
       return { fields: payload.table.fields, views: payload.views, revision: payload.table.revision };
     },
 

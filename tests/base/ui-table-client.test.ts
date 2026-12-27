@@ -212,6 +212,30 @@ describe("createBaseTableClient", () => {
     assert.ok(!client.features.fieldTypes.includes("lookup"), "服务端不支持的扩展列类型不提供");
   });
 
+  it("固定 scope 下必然为空的预置视图不返回，保存结构之后也不会回来；用户自己建的视图、没有 scope 的表照旧", async () => {
+    const project = { id: "sys_project", name: "所属项目", type: "relation" as const, system: { key: "projectId", lock: "schema" as const } };
+    const noProject = { propertyId: "sys_project", operator: "is_empty" as const };
+    const body = {
+      ...basePayload,
+      table: { ...baseTable, fields: [project] },
+      views: [
+        { ...docView, id: "preset_standalone", scope: "shared", preset: true, filters: [noProject] },
+        { ...docView, id: "preset_either", scope: "shared", preset: true, filters: [{ any: [noProject, { propertyId: "sys_status", operator: "equals", value: "TODO" }] }] },
+        { ...docView, id: "preset_all", scope: "shared", preset: true },
+        { ...docView, id: "shared1", scope: "shared", filters: [noProject] },
+        { ...docView, id: "own1", scope: "personal", ownerId: "u1", filters: [noProject] },
+      ],
+    };
+    const { fetch } = makeFetch(() => ({ status: 200, body }));
+    const ids = (r: { views: { id: string }[] }) => r.views.map((v) => v.id);
+    const inProject = createBaseTableClient("pms", "task", { projectId: "pj1" }, { fetch });
+    assert.deepEqual(ids(await inProject.load()), ["preset_either", "preset_all", "shared1", "own1"]);
+    assert.deepEqual(ids(await inProject.saveFields([project])), ["preset_either", "preset_all", "shared1", "own1"]);
+    for (const scope of [{}, { standalone: "1" }] as Record<string, string>[]) {
+      assert.deepEqual(ids(await createBaseTableClient("pms", "task", scope, { fetch }).load()), ["preset_standalone", "preset_either", "preset_all", "shared1", "own1"]);
+    }
+  });
+
   it("query：POST /query 合并固定 scope；nextCursor 是服务端给的字符串偏移；分组与整表聚合原样带回", async () => {
     const { calls, fetch } = makeFetch((call) =>
       (call.body as { groupPropertyId?: string }).groupPropertyId

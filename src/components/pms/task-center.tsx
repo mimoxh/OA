@@ -3,7 +3,7 @@
 /**
  * 统一任务中心：基于 Base 引擎的任务多维表格（mode=server，对接 /api/base/pms/task）。
  * - TaskCenter：/pms/tasks 与 /pms/my-tasks，7 个预置视图（我的任务 / 我创建的 / 我协作的 / 独立任务 / 全部任务 / 状态看板 / 甘特）；
- * - ProjectTaskTable：项目详情页「任务」页签的桌面视图，锁定 projectId 作用域；
+ * - ProjectTaskTable：项目详情页「任务」页签的桌面视图，锁定 projectId 作用域，所以没有「独立任务」视图；
  * 行内可直接改状态、优先级、负责人、协作人、所属项目（下拉搜索 / 清空即独立任务）、截止日期与交付物；
  * 点行的「打开」或双击标题打开统一任务抽屉（?task=<id>）；实时事件到达时单行回读。
  */

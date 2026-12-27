@@ -53,7 +53,7 @@ describe("#31 项目页不再出现必然为空的「独立任务」视图", () 
     }
   };
 
-  it("限定到一个项目时没有「独立任务」，其余六个视图和顺序不变", pending("#31 隐藏独立任务"), async () => {
+  it("限定到一个项目时没有「独立任务」，其余六个视图和顺序不变", async () => {
     assert.deepEqual(await views({ projectId }), ["preset_mine", "preset_created", "preset_collab", "preset_all", "preset_board", "preset_gantt"]);
   });
 
