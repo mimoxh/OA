@@ -25,6 +25,7 @@ import { loadLatestDeliverableSummaries } from "../deliverables";
 import type { EntityAdapter } from "../sources/entity";
 import { dateFilterWhere, idFilterWhere, numberFilterWhere, textFilterWhere } from "../sources/entity";
 import { BaseError, type BaseContext } from "../source";
+import { ORCA_TASK_EXT_KEY } from "@/lib/orca/task-origin";
 
 type Where = Prisma.TaskWhereInput;
 
@@ -194,6 +195,7 @@ function parseExt(json: string): Record<string, string | number | boolean | stri
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const out: Record<string, string | number | boolean | string[]> = {};
     for (const [k, v] of Object.entries(parsed)) {
+      if (k === ORCA_TASK_EXT_KEY) continue; // Orca 同步溯源保留键，不作为自定义列泄露
       if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
       else if (Array.isArray(v) && v.every((x) => typeof x === "string")) out[k] = v as string[];
     }

@@ -8,12 +8,15 @@ import { loadToolContext } from "@/lib/ai/tools/context";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate } from "@/lib/format";
 import { getTaskHref } from "@/lib/pms/links";
+import { publicBaseUrl } from "@/lib/im/webhook-outbound";
 import { TASK_STATUSES } from "@/lib/pms/service";
-import { taskVisibleWhere } from "@/lib/pms/task-access";
+import { canEditTask, taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
 import { hasOrcaView, hasPmsView, OrcaPluginError, type OrcaActor } from "./guard";
-import { maskHiddenTaskAssignees } from "./introducer";
+import { loadBotIntroducers, maskHiddenTaskAssignees } from "./introducer";
 import { resolveOrcaScope } from "./ownership";
+import { clampRedactedBotIdentityText, HIDDEN_ORCA_BOT_NAME, loadHiddenOrcaVirtualUsers, redactBotIdentityText } from "./bot-identity";
+import { readOrcaTaskOrigin, ORCA_SOURCE } from "./task-origin";
 import { memberSafeRemoteKey } from "./remotes";
 import { canonicalRemoteKey, normalizeProjectKey } from "./v3/canonical-remote";
 import { includingRemovedOrcaRows } from "./v3/removed-rows";
@@ -39,7 +42,8 @@ export type BridgeTaskListDTO = {
   }[];
 };
 
-const STATUS_MESSAGE = `status 只支持 ${TASK_STATUSES.join(" / ")}，多个用逗号分隔`;
+const OPEN_STATUSES = ["TODO", "IN_PROGRESS", "REVIEW"] as const;
+const STATUS_MESSAGE = `status 只支持 ${TASK_STATUSES.join(" / ")} / OPEN，多个用逗号分隔`;
 const LIMIT_MESSAGE = "limit 必须是 1 到 100 的整数";
 const text = (name: string, max: number) => z.string().trim().max(max, `${name} 不能超过 ${max} 个字符`);
 
@@ -48,7 +52,11 @@ const querySchema = z.object({
   orcaRepoId: text("orcaRepoId", 200).optional(),
   // 识别不出的远端得到 null：不匹配任何项目，不能当成没传
   remoteKey: text("remoteKey", 500).transform((v) => normalizeProjectKey(v) ?? canonicalRemoteKey(v)).optional(),
-  status: z.string().transform((v) => v.split(",").map((s) => s.trim())).pipe(z.array(z.enum(TASK_STATUSES, STATUS_MESSAGE))).optional(),
+  status: z
+    .string()
+    .transform((v) => v.split(",").map((s) => s.trim()))
+    .pipe(z.array(z.enum([...TASK_STATUSES, "OPEN"], STATUS_MESSAGE)).transform((xs) => [...new Set(xs.flatMap((x) => (x === "OPEN" ? [...OPEN_STATUSES] : [x])))]))
+    .optional(),
   scope: z.literal("bound", "scope 只支持 bound").default("bound"),
   keyword: text("keyword", 120).optional(),
   limit: z.string().regex(/^\d+$/, LIMIT_MESSAGE).transform(Number).pipe(z.number().min(1, LIMIT_MESSAGE).max(100, LIMIT_MESSAGE)).default(50),
@@ -220,5 +228,133 @@ export async function listBridgeTasks(client: DbClient, node: { createdById: str
         href: getTaskHref({ id: t.id, projectId: t.projectId }),
       };
     }),
+  };
+}
+
+export type BridgeActorContext = NonNullable<Awaited<ReturnType<typeof loadToolContext>>>;
+
+/** 新读写端点的接入人：账号必须有效，且 PMS 应用与 pms:view 同时可用 */
+export async function loadBridgeActor(client: DbClient, node: { createdById: string | null }): Promise<BridgeActorContext> {
+  const ctx = node.createdById ? await loadToolContext(client, node.createdById) : null;
+  if (!ctx) throw new OrcaPluginError(403, "forbidden", "节点接入人的账号已停用或不存在，无法访问任务");
+  if (!hasPmsView(ctx.user) || ctx.disabledApps.has("pms")) {
+    throw new OrcaPluginError(403, "forbidden", "需要 PMS 项目查看权限，且 PMS 应用处于启用状态");
+  }
+  return ctx;
+}
+
+export type BridgeTaskDetailDTO = {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  assigneeName: string | null;
+  aiAssisted: boolean;
+  reporterName: string;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  startDate: string | null;
+  dueDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  attachmentCount: number;
+  commentCount: number;
+  comments: { id: string; authorName: string; aiAssisted: boolean; content: string; createdAt: string }[];
+  source: "Orca" | null;
+  externalRef: string | null;
+  canEdit: boolean;
+  href: string;
+  url: string;
+};
+
+const dateOrNull = (d: Date | null) => (d ? formatDate(d) : null);
+const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
+
+/** 单个任务的 Bridge 详情：读操作不写 denied 审计，不可见与不存在同形 404 */
+export async function loadBridgeTaskDetail(client: DbClient, user: BridgeActorContext["user"], taskId: string): Promise<BridgeTaskDetailDTO> {
+  const task = await client.task.findFirst({
+    where: { AND: [{ id: taskId }, await taskVisibleWhere(client, user)] },
+    select: {
+      id: true,
+      no: true,
+      title: true,
+      description: true,
+      status: true,
+      priority: true,
+      assigneeId: true,
+      reporterId: true,
+      projectId: true,
+      parentId: true,
+      startDate: true,
+      dueDate: true,
+      completedAt: true,
+      createdAt: true,
+      updatedAt: true,
+      ext: true,
+      assignee: { select: { name: true } },
+      reporter: { select: { name: true } },
+      project: { select: { id: true, code: true, name: true } },
+    },
+  });
+  if (!task) throw new OrcaPluginError(404, "not_found", "任务不存在或无权访问");
+  const [attachmentCount, commentCount, newest] = await Promise.all([
+    client.taskAttachment.count({ where: { taskId, scope: "ATTACHMENT" } }),
+    client.comment.count({ where: { targetType: "task", targetId: taskId } }),
+    client.comment.findMany({
+      where: { targetType: "task", targetId: taskId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 5,
+      select: { id: true, authorId: true, content: true, createdAt: true, author: { select: { name: true } } },
+    }),
+  ]);
+  const hidden = await loadHiddenOrcaVirtualUsers(client, user, [task.assigneeId, ...newest.map((c) => c.authorId)]);
+  const introducers = hidden.size ? await loadBotIntroducers(client, [...hidden.values()].map((h) => h.botId), task.projectId) : new Map();
+  const projection = (userId: string | null) => {
+    const h = userId ? hidden.get(userId) : undefined;
+    return h ? { hidden: h, introducer: introducers.get(h.botId) } : null;
+  };
+  const assigneeProjection = projection(task.assigneeId);
+  const origin = readOrcaTaskOrigin(task.ext);
+  const href = getTaskHref(task);
+  return {
+    id: task.id,
+    code: taskCode(task),
+    title: task.title,
+    description: task.description,
+    status: task.status,
+    priority: task.priority,
+    assigneeName: assigneeProjection ? (assigneeProjection.introducer?.name ?? null) : (task.assignee?.name ?? null),
+    aiAssisted: !!assigneeProjection?.introducer,
+    reporterName: task.reporter.name,
+    projectId: task.projectId,
+    projectCode: task.project?.code ?? null,
+    projectName: task.project?.name ?? null,
+    startDate: dateOrNull(task.startDate),
+    dueDate: dateOrNull(task.dueDate),
+    createdAt: task.createdAt.toISOString(),
+    updatedAt: task.updatedAt.toISOString(),
+    completedAt: isoOrNull(task.completedAt),
+    attachmentCount,
+    commentCount,
+    comments: newest.reverse().map((c) => {
+      const p = projection(c.authorId);
+      const content = p ? redactBotIdentityText(c.content, [p.hidden]) : c.content;
+      return {
+        id: c.id,
+        authorName: p ? (p.introducer?.name ?? HIDDEN_ORCA_BOT_NAME) : c.author.name,
+        aiAssisted: !!p,
+        content: clampRedactedBotIdentityText(content, 500, p ? [p.hidden] : []),
+        createdAt: c.createdAt.toISOString(),
+      };
+    }),
+    source: origin ? ORCA_SOURCE : null,
+    externalRef: origin?.linkedById === user.id ? (origin.externalRef ?? null) : null,
+    canEdit: await canEditTask(client, user, task),
+    href,
+    url: `${publicBaseUrl()}${href}`,
   };
 }

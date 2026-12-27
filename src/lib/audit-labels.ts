@@ -103,6 +103,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   milestone: "里程碑",
   subtask: "子任务",
   task_deleted: "删除任务",
+  commented: "评论",
+  sync_conflict: "同步冲突",
   timelog: "登记工时",
   attachment_added: "添加附件",
   attachment_removed: "移除附件",

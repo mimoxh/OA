@@ -28,3 +28,15 @@ export async function readLimitedBody(req: Request, max: number, label: string):
   }
   return Buffer.concat(chunks).toString("utf8");
 }
+
+/** 读取并解析桥任务读写路由的 JSON 对象请求体；坏 JSON / 非对象一律 400 invalid_json。 */
+export async function readBridgeJson(req: Request, label: string): Promise<Record<string, unknown>> {
+  const raw = await readLimitedBody(req, MAX_BRIDGE_COMMAND_BYTES, label);
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not object");
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new OrcaPluginError(400, "invalid_json", `${label}不是合法的 JSON 对象`);
+  }
+}

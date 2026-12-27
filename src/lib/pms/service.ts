@@ -29,6 +29,8 @@ export { nextTaskNo } from "@/lib/pms/task-no";
 
 export type ServiceActor = ScopeSubject & { name: string; permissions: readonly string[] };
 
+const viaSuffix = (opts: { via?: "Orca" }) => (opts.via === "Orca" ? "（来源：Orca）" : "");
+
 const optStr = (max = 500) =>
   z
     .string()
@@ -233,7 +235,7 @@ export async function notifyAssignee(client: DbClient, user: ServiceActor, task:
 }
 
 /** 新建任务：projectId 为空时创建独立任务（不需要项目权限，也不能设置里程碑 / 任务类型）；有父任务时项目跟随父任务 */
-export async function createTask(client: DbClient, user: ServiceActor, projectId: string | null | undefined, input: TaskInput): Promise<Task> {
+export async function createTask(client: DbClient, user: ServiceActor, projectId: string | null | undefined, input: TaskInput, opts: { via?: "Orca" } = {}): Promise<Task> {
   checkTaskExtras(input);
   // Orca Bot 写入：写锁先占 + 事务内最新操作者（防撤权竞态）；不涉及 Bot 的写入行为逐字节不变
   user = await freshActorForBotWrite(client, user, input, projectId ?? "standalone");
@@ -298,7 +300,7 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
       collaborators: collaboratorIds.length ? { create: collaboratorIds.map((userId) => ({ userId })) } : undefined,
     },
   });
-  await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: "创建了任务", userId: user.id });
+  await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: `创建了任务${viaSuffix(opts)}`, userId: user.id });
   let assignmentVersion: string | null = null;
   if (t.assigneeId) {
     const to = await client.user.findUnique({ where: { id: t.assigneeId }, select: { id: true, name: true } });
@@ -326,7 +328,7 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
   return t;
 }
 
-export async function updateTask(client: DbClient, user: ServiceActor, taskId: string, input: TaskInput): Promise<{ before: Task; after: Task }> {
+export async function updateTask(client: DbClient, user: ServiceActor, taskId: string, input: TaskInput, opts: { via?: "Orca" } = {}): Promise<{ before: Task; after: Task }> {
   checkTaskExtras(input);
   // Orca Bot 写入：写锁先占 + 事务内最新操作者（防撤权竞态）；不涉及 Bot 的写入行为逐字节不变
   user = await freshActorForBotWrite(client, user, input, taskId);
@@ -471,7 +473,11 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     const tt = patch.typeId ? await client.taskType.findUnique({ where: { id: patch.typeId } }) : null;
     changes.push(tt ? `将类型设为「${tt.name}」` : "清除了任务类型");
   }
-  for (const detail of changes) await audit(client, { entityType: "task", entityId: taskId, action: "updated", detail, userId: user.id });
+  for (const detail of changes) {
+    // 「将任务指派给 <名>」的名字槽位必须保持原格式，Bot 身份脱敏依赖它精确匹配
+    const suffix = detail.startsWith("将任务指派给 ") ? "" : viaSuffix(opts);
+    await audit(client, { entityType: "task", entityId: taskId, action: "updated", detail: `${detail}${suffix}`, userId: user.id });
+  }
 
   if (patch.status === "DONE" && before.status !== "DONE" && before.reporterId !== user.id) {
     await notify(client, {
@@ -527,7 +533,7 @@ export async function deleteTask(client: DbClient, user: ServiceActor, taskId: s
   return { projectId: t.projectId, parentId: t.parentId };
 }
 
-export async function addTaskComment(client: DbClient, user: ServiceActor, taskId: string, content: string): Promise<Comment> {
+export async function addTaskComment(client: DbClient, user: ServiceActor, taskId: string, content: string, opts: { via?: "Orca" } = {}): Promise<Comment> {
   const text = parseInput(z.string().trim().min(1, "请输入评论内容").max(20000, "评论过长"), content);
   const t = await client.task.findUnique({ where: { id: taskId }, include: { project: { include: { members: { include: { user: true } } } } } });
   if (!t) throw new Error("任务不存在");
@@ -535,6 +541,7 @@ export async function addTaskComment(client: DbClient, user: ServiceActor, taskI
   const candidates = await client.user.findMany({ where: { active: true, isBot: false }, select: { id: true, name: true } });
   const mentioned = candidates.filter((u) => text.includes(`@${u.name}`)).map((u) => u.id);
   const comment = await client.comment.create({ data: { targetType: "task", targetId: taskId, authorId: user.id, content: text } });
+  if (opts.via === "Orca") await audit(client, { entityType: "task", entityId: taskId, action: "commented", detail: `添加了评论${viaSuffix(opts)}`, userId: user.id });
   const link = getTaskHref(t);
   await notify(client, {
     userIds: mentioned,

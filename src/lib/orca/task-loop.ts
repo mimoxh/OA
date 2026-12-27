@@ -2843,7 +2843,7 @@ export async function buildBridgeTaskContext(
       : Promise.resolve([]),
     run.includeDocsAndAttachments
       ? client.auditLog.findMany({
-          where: { entityType: "task", entityId: task.id, action: "updated", detail: "更新了描述", userId: { not: null } },
+          where: { entityType: "task", entityId: task.id, action: "updated", detail: { startsWith: "更新了描述" }, userId: { not: null } },
           select: { userId: true },
           distinct: ["userId"],
           take: 20,
