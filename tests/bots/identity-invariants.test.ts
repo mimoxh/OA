@@ -2,13 +2,14 @@
 // 删除机器人后影子账号保留（历史消息仍有名字），类型徽标的判定从扩展得出。
 import "./setup-db";
 import { createBotWorld, Outside, type BotWorld, type FixtureBot } from "./support";
-import { actorOf, conversationOf, mustSucceed, runActionAs, sendImMessage, messageDoc } from "../orca/v5-harness";
+import { actorOf, addGroupMembersAs, conversationOf, createGroupAs, mustSucceed, runActionAs, sendImMessage, messageDoc } from "../orca/v5-harness";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { openDirect } from "@/app/(app)/messages/actions";
 import { deleteAgent } from "@/lib/ai/admin";
 import { botKindOf } from "@/lib/ai/shared";
+import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
 import { deleteWebhookBot } from "@/lib/im/webhook-admin";
 
 let outside: Outside;
@@ -98,5 +99,18 @@ describe("P0-3 删除机器人", () => {
     const user = await load(bot.userId);
     assert.deepEqual([user.isBot, extensionsOf(user), botKindOf(user)], [true, [], "deleted"]);
     assert.equal(user.email, `orca-bot-${bot.extensionId}@orca.bot.invalid`);
+  });
+
+  it("Orca Bot 在群里公开说过的话：AI 助手的上下文保留正文，名字换成「Orca Bot」", async () => {
+    const { cast, bots } = world;
+    const group = mustSucceed(await createGroupAs(cast.owner, "上下文群", [cast.other]), "建群").conversationId;
+    mustSucceed(await addGroupMembersAs(cast.owner, group, [bots.aiShared.userId]), "拉助手进群");
+    const text = "构建全部通过";
+    await appendMessage(db, { conversationId: group, senderId: bots.orca.userId, type: "TEXT", content: buildPlainTiptapDoc(text), text });
+    await db.orcaBot.deleteMany({ where: { id: bots.orca.extensionId } });
+    mustSucceed(await sendImMessage(cast.owner, group, messageDoc("总结一下", [{ id: bots.aiShared.userId, label: bots.aiShared.name }])), "@ 助手");
+    const prompt = JSON.stringify(outside.chats.at(-1));
+    assert.ok(prompt.includes(`Orca Bot：${text}`), prompt);
+    assert.equal(prompt.includes(bots.orca.name), false, prompt);
   });
 });

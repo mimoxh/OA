@@ -29,6 +29,12 @@ describe("移除已撤销节点确认对话框文案与布局", () => {
     }
   });
 
+  it("确认文案写明对聊天的影响", () => {
+    for (const fragment of ["退出所在的群聊", "和它们的单聊也不再显示", "标为已失效"]) {
+      assert.ok(REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION.includes(fragment), `文案缺少「${fragment}」`);
+    }
+  });
+
   it("节点接入对话框使用统一文案常量", () => {
     const src = readFileSync(path.join(root, "src/components/settings/orca-node-access-dialog.tsx"), "utf8");
     assert.ok(src.includes("description={REVOKED_NODE_REMOVAL_CONFIRM_DESCRIPTION}"));
