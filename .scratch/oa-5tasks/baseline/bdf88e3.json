@@ -1,0 +1,99 @@
+{
+  "sha": "bdf88e3fd4fa36f28aa8b2253e0b98a1ac64c6bf",
+  "static": {
+    "at": "2026-12-27T05:47:02.883Z",
+    "trackedFiles": 2406,
+    "srcFiles": 1008,
+    "srcLines": 182798,
+    "pages": 87,
+    "apiRoutes": 107,
+    "apiMethods": 136,
+    "serverActionFiles": 26,
+    "serverActions": 272,
+    "unreferencedExports": [],
+    "duplicateFunctionGroups": 40
+  },
+  "build": {
+    "at": "2026-12-27T05:51:39.173Z",
+    "secondsMedian": 45.7,
+    "seconds": [
+      45.7,
+      45.9,
+      45.4
+    ],
+    "loadBefore": [
+      6.8,
+      7.4,
+      7.5
+    ],
+    "cpus": 10,
+    "routes": 199,
+    "clientJs": {
+      "files": 141,
+      "bytes": 7243633,
+      "gzipBytes": 2358445
+    },
+    "css": {
+      "files": 2,
+      "bytes": 175041,
+      "gzipBytes": 28779
+    }
+  },
+  "runtime": {
+    "at": "2026-12-27T05:51:53.323Z",
+    "samples": 20,
+    "loadBefore": 6.9,
+    "results": {
+      "项目页": {
+        "medianMs": 15,
+        "p95Ms": 24.7,
+        "bytes": 102037,
+        "pageJsGzipBytes": 743834
+      },
+      "任务中心": {
+        "medianMs": 7,
+        "p95Ms": 9.2,
+        "bytes": 46796,
+        "pageJsGzipBytes": 721105
+      },
+      "工作台": {
+        "medianMs": 18.1,
+        "p95Ms": 19.5,
+        "bytes": 174333,
+        "pageJsGzipBytes": 617001
+      },
+      "AI 协作中心": {
+        "medianMs": 8.5,
+        "p95Ms": 9.5,
+        "bytes": 71848,
+        "pageJsGzipBytes": 627963
+      },
+      "CRM 概览": {
+        "medianMs": 12.2,
+        "p95Ms": 13.8,
+        "bytes": 140698,
+        "pageJsGzipBytes": 612563
+      },
+      "任务表结构": {
+        "medianMs": 3.6,
+        "p95Ms": 6.5,
+        "bytes": 5897
+      },
+      "任务表查询（本项目全部）": {
+        "medianMs": 6.1,
+        "p95Ms": 7.7,
+        "bytes": 19945
+      },
+      "任务表查询（本项目进行中）": {
+        "medianMs": 5.5,
+        "p95Ms": 6.8,
+        "bytes": 4856
+      },
+      "任务附件列表": {
+        "medianMs": 2.7,
+        "p95Ms": 4.2,
+        "bytes": 18
+      }
+    }
+  }
+}

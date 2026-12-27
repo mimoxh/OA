@@ -1,0 +1,132 @@
+{
+  "sha": "bbb4c95129d554aa034df465d09f024b4c58ddf5",
+  "static": {
+    "at": "2026-12-27T05:47:00.554Z",
+    "trackedFiles": 2353,
+    "srcFiles": 1000,
+    "srcLines": 182021,
+    "pages": 87,
+    "apiRoutes": 107,
+    "apiMethods": 136,
+    "serverActionFiles": 26,
+    "serverActions": 274,
+    "unreferencedExports": [
+      "src/app/(app)/messages/task-actions.ts sendTaskCardAction",
+      "src/app/(app)/orca/actions.ts updateBotRoleTagAction",
+      "src/components/im/store.ts getMeId",
+      "src/components/im/store.ts useRemark",
+      "src/lib/auth/scope-guard.ts canAccessTask",
+      "src/lib/base/core/fields.ts isComputedField",
+      "src/lib/base/core/query.ts isCalendarProperty",
+      "src/lib/base/server/sources/entity.ts splitFields",
+      "src/lib/browser/url.ts RAIL_WEB_PIN_MAX",
+      "src/lib/docs/database/types.ts DOCUMENT_KINDS",
+      "src/lib/docs/service.ts isPersonalSpaceOf",
+      "src/lib/im/service.ts MemberWithUser",
+      "src/lib/orca/bridge.ts BridgeSyncPayload",
+      "src/lib/orca/guard.ts assertOrcaAdmin",
+      "src/lib/orca/guard.ts assertOrcaMemberView",
+      "src/lib/orca/ownership.ts ownedNodeWhere",
+      "src/lib/orca/ownership.ts ownedHostWhere",
+      "src/lib/orca/ownership.ts ORCA_BOT_GRANT_LEVELS",
+      "src/lib/orca/ownership.ts assertOwnsHost",
+      "src/lib/orca/ownership.ts listOrphanBridgeNodes",
+      "src/lib/orca/service.ts assertCanManageOrcaTargetProject",
+      "src/lib/orca/v3/overview.ts computeOrcaCountsForMember",
+      "src/lib/orca/v3/ui-shared.ts timeAgo",
+      "src/lib/orca/v3/ui-shared.ts fmtDateTime",
+      "src/lib/orca/v3/ui-shared.ts BOT_STATUS_META",
+      "src/lib/orca/v3/ui-shared.ts botSearchText",
+      "src/lib/orca/v3/ui-shared.ts runSearchText",
+      "src/lib/orca/v3/ui-shared.ts workerSearchText",
+      "src/lib/orca/v3/ui-shared.ts PEER_STATE_META",
+      "src/lib/orca/v3/ui-shared.ts SESSION_TYPE_COLOR",
+      "src/lib/pms/service.ts TaskStatus",
+      "src/lib/pms/task-access.ts assertViewTask"
+    ],
+    "duplicateFunctionGroups": 49
+  },
+  "build": {
+    "at": "2026-12-27T05:49:20.978Z",
+    "secondsMedian": 45.8,
+    "seconds": [
+      45.8,
+      45.8,
+      45.3
+    ],
+    "loadBefore": [
+      4.9,
+      5.2,
+      6.1
+    ],
+    "cpus": 10,
+    "routes": 199,
+    "clientJs": {
+      "files": 139,
+      "bytes": 7204681,
+      "gzipBytes": 2343412
+    },
+    "css": {
+      "files": 2,
+      "bytes": 174800,
+      "gzipBytes": 28596
+    }
+  },
+  "runtime": {
+    "at": "2026-12-27T05:51:46.460Z",
+    "samples": 20,
+    "loadBefore": 7.4,
+    "results": {
+      "项目页": {
+        "medianMs": 15.9,
+        "p95Ms": 25.4,
+        "bytes": 118511,
+        "pageJsGzipBytes": 738246
+      },
+      "任务中心": {
+        "medianMs": 7.2,
+        "p95Ms": 8.8,
+        "bytes": 46477,
+        "pageJsGzipBytes": 716456
+      },
+      "工作台": {
+        "medianMs": 17.9,
+        "p95Ms": 19.4,
+        "bytes": 173278,
+        "pageJsGzipBytes": 616165
+      },
+      "AI 协作中心": {
+        "medianMs": 8.5,
+        "p95Ms": 9.7,
+        "bytes": 71864,
+        "pageJsGzipBytes": 626982
+      },
+      "CRM 概览": {
+        "medianMs": 12.4,
+        "p95Ms": 13.8,
+        "bytes": 139734,
+        "pageJsGzipBytes": 611732
+      },
+      "任务表结构": {
+        "medianMs": 3.7,
+        "p95Ms": 6.3,
+        "bytes": 5897
+      },
+      "任务表查询（本项目全部）": {
+        "medianMs": 6.1,
+        "p95Ms": 7.5,
+        "bytes": 19945
+      },
+      "任务表查询（本项目进行中）": {
+        "medianMs": 5.6,
+        "p95Ms": 6.7,
+        "bytes": 4856
+      },
+      "任务附件列表": {
+        "medianMs": 2.7,
+        "p95Ms": 4.2,
+        "bytes": 18
+      }
+    }
+  }
+}

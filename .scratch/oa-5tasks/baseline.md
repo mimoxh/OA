@@ -1,6 +1,6 @@
 # 简化前量化基线
 
-基线 `bbb4c95`，2026-12-26 采集。机器：10 核 Apple Silicon、16 GB 内存，macOS，Node 22.23.4。原始数据：`baseline/bbb4c95.json`。
+基线 `bbb4c95`，2026-12-26 采集。改完以后的对比见 `after-metrics.md`。机器：10 核 Apple Silicon、16 GB 内存，macOS，Node 22.23.4。原始数据：`baseline/bbb4c95.json`。
 
 ## 怎么重测
 
