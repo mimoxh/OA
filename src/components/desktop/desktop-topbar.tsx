@@ -90,7 +90,7 @@ function WorkspaceStatus() {
       <MenuTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-2 text-xs text-ink-2 transition-colors duration-instant hover:bg-active hover:text-ink data-[state=open]:bg-active"
+          className="oa-toolbar inline-flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md px-2 text-xs text-ink-2 transition-colors duration-instant hover:bg-active hover:text-ink data-[state=open]:bg-active"
         >
           <span className={cn("size-[7px] shrink-0 rounded-full", dot)} />
           {isServer ? <Server className="size-3.5 shrink-0" /> : <Monitor className="size-3.5 shrink-0" />}
@@ -140,7 +140,7 @@ function WorkspaceStatus() {
 }
 
 /**
- * 桌面端一体式顶栏：位于左侧导航栏右边，空白处可拖动窗口；
+ * 两侧等宽，使搜索框始终相对窗口居中。空白处可拖动窗口。
  * 右侧留出窗口按钮（WindowControls，138px）的位置。
  */
 export function DesktopTopBar() {
@@ -149,29 +149,33 @@ export function DesktopTopBar() {
   return (
     <header
       data-tauri-drag-region
-      className="fixed left-[calc(var(--rail-w)+2*var(--frame-gap))] right-0 top-0 z-30 flex h-10 select-none items-center gap-0.5 oa-rail border-b pl-2 pr-[146px]"
+      className="fixed inset-x-0 top-0 z-30 grid h-(--titlebar-h) select-none grid-cols-[1fr_min(44vw,460px)_1fr] items-center bg-transparent"
     >
-      <BarButton label="后退" disabled={!history.back} onClick={() => window.history.back()}>
-        <ArrowLeft />
-      </BarButton>
-      <BarButton label="前进" disabled={!history.forward} onClick={() => window.history.forward()}>
-        <ArrowRight />
-      </BarButton>
-      <BarButton label="刷新" onClick={() => router.refresh()}>
-        <RotateCw />
-      </BarButton>
-      <div data-tauri-drag-region className="flex min-w-0 flex-1 justify-center px-4">
+      <div className="oa-toolbar ml-(--frame-gap) flex items-center gap-0.5 justify-self-start rounded-full border border-line px-1">
+        <BarButton label="后退" disabled={!history.back} onClick={() => window.history.back()}>
+          <ArrowLeft />
+        </BarButton>
+        <BarButton label="前进" disabled={!history.forward} onClick={() => window.history.forward()}>
+          <ArrowRight />
+        </BarButton>
+        <BarButton label="刷新" onClick={() => router.refresh()}>
+          <RotateCw />
+        </BarButton>
+      </div>
+      <div data-tauri-drag-region className="flex min-w-0 justify-center">
         <button
           type="button"
           onClick={() => openCommandPalette()}
-          className="oa-btn-keycap flex h-7 w-full max-w-[460px] items-center gap-2 rounded-[7px] px-2.5 text-[13px] text-ink-3"
+          className="oa-input flex h-8 w-full items-center gap-2 rounded-full border border-line px-3 text-[13px] text-ink-3"
         >
           <Search className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-left">搜索消息、文档、联系人、应用</span>
           <kbd className="shrink-0 rounded border border-line bg-sunken px-1 font-mono text-[10.5px] leading-4 tabular-nums">Ctrl K</kbd>
         </button>
       </div>
-      <WorkspaceStatus />
+      <div data-tauri-drag-region className="flex h-full min-w-0 items-center justify-end pl-2 pr-[146px]">
+        <WorkspaceStatus />
+      </div>
     </header>
   );
 }

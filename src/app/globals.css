@@ -96,13 +96,14 @@
   --tabbar-h: 0px;
   --rail-w: 72px;
   --frame-gap: 10px;
+  --frame-top: var(--frame-gap);
   --radius: 20px;
   --frame-inset: 0px;
 }
 
 @media (width >= 48rem) {
   :root {
-    --frame-inset: calc(2 * var(--frame-gap) + 2px); /* 上下外边距与两条 1px 边框 */
+    --frame-inset: calc(var(--frame-top) + var(--frame-gap) + 2px); /* 上下外边距与两条 1px 边框 */
   }
 }
 
@@ -716,7 +717,7 @@ body:has(.oa-wallpaper[data-custom="true"]) {
     border-radius: var(--radius);
   }
   .oa-floating-rail {
-    margin: var(--frame-gap);
+    margin: var(--frame-top) var(--frame-gap) var(--frame-gap);
     box-shadow: var(--glass-shadow);
   }
 }

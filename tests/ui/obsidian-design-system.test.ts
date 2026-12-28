@@ -374,8 +374,8 @@ describe("v3-B 桌面悬浮玻璃布局", () => {
   it("导航岛保留四周间距，画布高度扣除上下间距和两条边框", () => {
     assert.match(rail, /oa-rail oa-floating-rail[^"]*overflow-hidden[^"]*\bborder\b/);
     assert.match(css, /--frame-gap: 10px/);
-    assert.match(css, /--frame-inset: calc\(2 \* var\(--frame-gap\) \+ 2px\)/);
-    assert.match(css, /\.oa-floating-rail\s*\{[^}]*margin: var\(--frame-gap\)[^}]*box-shadow: var\(--glass-shadow\)/);
+    assert.match(css, /--frame-inset: calc\(var\(--frame-top\) \+ var\(--frame-gap\) \+ 2px\)/);
+    assert.match(css, /\.oa-floating-rail\s*\{[^}]*margin: var\(--frame-top\)[^}]*box-shadow: var\(--glass-shadow\)/);
   });
 
   it("三岛与主弹窗使用统一 20px 圆角", () => {
@@ -392,6 +392,34 @@ describe("v3-B 桌面悬浮玻璃布局", () => {
     assert.match(css, /\.oa-nav-selected\s*\{[^}]*background: var\(--glass-selected\)[^}]*inset 0 0 0 1px rgba\(38, 42, 48, \.08\)/);
     for (const name of ["shell/app-rail", "shell/module-nav", "settings/settings-nav", "browser/rail-web-section"]) {
       assert.ok(read(`src/components/${name}.tsx`).includes("oa-nav-selected"), name);
+    }
+  });
+});
+
+describe("桌面透明顶栏和三岛对齐", () => {
+  const layout = read("src/app/(app)/layout.tsx");
+  const css = read("src/app/globals.css");
+
+  it("顶栏横跨窗口，空白可拖动，只有控件使用玻璃", () => {
+    const bar = read("src/components/desktop/desktop-topbar.tsx");
+    const header = bar.match(/<header[^>]*>/)?.[0] ?? "";
+    assert.match(header, /data-tauri-drag-region/);
+    assert.match(header, /inset-x-0/);
+    assert.match(header, /bg-transparent/);
+    assert.doesNotMatch(header, /oa-rail|border-|--rail-w/);
+    assert.match(bar, /pr-\[146px\]/);
+    assert.match(bar, /openCommandPalette\(\)/);
+  });
+
+  it("仅外壳留出顶栏高度，三岛共用顶部间距，内容高度扣除两条边框", () => {
+    assert.match(layout, /pt-\(--titlebar-h\)/);
+    assert.match(layout, /--titlebar-h:40px;--frame-top:4px/);
+    assert.match(css, /--frame-top: var\(--frame-gap\)/);
+    assert.match(css, /\.oa-floating-rail\s*\{[^}]*margin: var\(--frame-top\) var\(--frame-gap\) var\(--frame-gap\)/);
+    for (const file of ["browser/browser-workspace", "ai-studio/studio-panel"]) {
+      const source = read(`src/components/${file}.tsx`);
+      assert.ok(source.includes("pt-(--frame-top)"), file);
+      assert.ok(!source.includes("mt-[var(--titlebar-h)]"), file);
     }
   });
 });

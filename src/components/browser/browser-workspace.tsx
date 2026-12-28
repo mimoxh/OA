@@ -102,8 +102,8 @@ export function AppContentFrame({ desktop, children }: { desktop: boolean; child
   return (
     <div
       className={cn(
-        "relative flex min-w-0 flex-1 flex-col md:py-(--frame-gap) md:pr-(--frame-gap)",
-        desktop ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))] overflow-hidden" : "md:h-screen md:overflow-hidden",
+        "relative flex min-w-0 flex-1 flex-col md:pt-(--frame-top) md:pb-(--frame-gap) md:pr-(--frame-gap)",
+        desktop ? "overflow-hidden" : "md:h-screen md:overflow-hidden",
       )}
     >
       <div

@@ -93,7 +93,7 @@ type Session = { conversation: ConversationDTO; bot: AiChatBot | null; sessions:
  * 手机布局是底部全高安全区抽屉。复用 IM 会话管道（流式回复、工具进度、L1/L2/L3 动作卡与复合计划卡、Hermes MCP），
  * 会话为 studio 话题，不进普通 IM 列表；发送时携带当前页面情境指针（可一键不携带），由服务端按权限重验后注入。
  */
-export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; desktopApp?: boolean }) {
+export function AiStudioPanel({ me }: { me: UserLite }) {
   const studio = useAiStudio();
   const mobile = useIsMobileLayout();
   const open = !!studio?.open;
@@ -123,8 +123,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
   return (
     <div
       className={cn(
-        "flex w-[410px] shrink-0 flex-col py-(--frame-gap) pr-(--frame-gap)",
-        desktopApp ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))]" : "h-screen",
+        "flex w-[410px] shrink-0 flex-col pt-(--frame-top) pb-(--frame-gap) pr-(--frame-gap)",
         !open && "pointer-events-none",
       )}
     >

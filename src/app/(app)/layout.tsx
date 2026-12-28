@@ -40,12 +40,12 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             data-oa-shell=""
             className={
               desktop
-                ? "flex h-screen overflow-hidden"
+                ? "flex h-screen overflow-hidden pt-(--titlebar-h)"
                 : "flex min-h-screen md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))]"
             }
           >
             <Wallpaper settings={await appearance(user.id)} />
-            {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
+            {desktop && <style>{":root{--titlebar-h:40px;--frame-top:4px}"}</style>}
             {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
             <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-canvas md:hidden" />
             <AppRail
@@ -62,7 +62,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             <AppContentFrame desktop={desktop}>{children}</AppContentFrame>
             {/* 全局 AI Studio：桌面端右侧常驻侧栏（挤压主画布），手机布局为底部全高抽屉 */}
             <Suspense fallback={null}>
-              <AiStudioPanel me={me} desktopApp={desktop} />
+              <AiStudioPanel me={me} />
             </Suspense>
             <CommandPalette permissions={user.permissions} enabledApps={enabledApps} showOrca={rail.showOrca} />
             <CallOverlay me={me} />
