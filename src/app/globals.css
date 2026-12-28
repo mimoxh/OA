@@ -99,7 +99,7 @@
 
 @media (width >= 48rem) {
   :root {
-    --frame-inset: 16px;
+    --frame-inset: 18px; /* 主画布上下各 8px 外边距 + 1px 边框 */
   }
 }
 

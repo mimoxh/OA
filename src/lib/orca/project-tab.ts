@@ -1,5 +1,5 @@
 /** 项目「代码与 Orca」按查看者裁剪：普通成员只拿到被共享的内容。在服务端裁好再交给页面，浏览器收不到 Bot 与主机信息。 */
-import type { ProjectOrcaSummaryDTO } from "./types";
+import type { ProjectOrcaDispatchOptionsDTO, ProjectOrcaSummaryDTO } from "./types";
 
 export type ProjectOrcaTabView = {
   /** team：管理者或被授权使用本项目 Bot 的人；shared：普通成员，只看共享内容 */
@@ -8,6 +8,11 @@ export type ProjectOrcaTabView = {
   canDispatch: boolean;
   summary: ProjectOrcaSummaryDTO;
 };
+
+/** 随项目页发给浏览器的派单候选：手里没有本项目可用 Bot 的人派不了单，候选主机一并去掉 */
+export function pageDispatchOptions(options: ProjectOrcaDispatchOptionsDTO | null): ProjectOrcaDispatchOptionsDTO | null {
+  return options && options.bots.length === 0 ? { ...options, hostOptions: [] } : options;
+}
 
 export function projectOrcaTabView(summary: ProjectOrcaSummaryDTO, opts: { hasUsableBot?: boolean } = {}): ProjectOrcaTabView {
   if (summary.canManage || summary.isAdmin || summary.bots.length > 0) return { audience: "team", canDispatch: true, summary };

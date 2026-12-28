@@ -263,8 +263,9 @@ export type TaskOrcaRunDTO = {
 export type ProjectOrcaDispatchRepoOption = {
   id: string;
   displayName: string;
-  hostName: string;
-  hostOnline: boolean;
+  /** 只给主机的所有者，其他人为 null */
+  hostName: string | null;
+  hostOnline: boolean | null;
   targetBranch: string;
   isPrimary: boolean;
   enableQaReview: boolean;

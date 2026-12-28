@@ -206,7 +206,7 @@ export function TaskOrcaConfigBar({
               >
                 {options.repos.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.displayName}（{r.hostName}）
+                    {r.hostName ? `${r.displayName}（${r.hostName}）` : r.displayName}
                   </option>
                 ))}
               </Select>

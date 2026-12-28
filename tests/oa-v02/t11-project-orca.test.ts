@@ -23,6 +23,8 @@ import { after, before, describe, it } from "node:test";
 import { createElement } from "react";
 import ProjectPage from "@/app/(app)/pms/projects/[id]/page";
 import { getProjectOrcaSummary } from "@/lib/orca/service";
+import { pageDispatchOptions } from "@/lib/orca/project-tab";
+import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
 import type { DbClient } from "@/lib/db";
 import type { OrcaActor } from "@/lib/orca/guard";
 import type { ProjectOrcaSummaryDTO } from "@/lib/orca/types";
@@ -125,6 +127,20 @@ describe("T11 代码与 Orca：管理者与普通成员看到的内容", () => {
     assert.deepEqual([mine.summary.bots, mine.summary.bindings, mine.summary.logicalProjects ?? []], [[], [], []]);
     assert.ok(mine.summary.sharedSessions.every((s) => s.botName === null && s.hostName === null && s.hostId === null && s.worktreeName === null));
     assert.equal(projectOrcaTabView(await getProjectOrcaSummary(db, await actorOf(owner), project.id)).audience, "team");
+  });
+});
+
+describe("T11 派单候选（随项目页发给每个成员）", () => {
+  it("主机名与在线状态只给主机的所有者；没有可用 Bot 的成员拿到的整份数据不含任何私有信息", async () => {
+    const options = async (user: V5User) => getProjectOrcaDispatchOptions(db, await actorOf(user), project.id);
+    const mine = await options(owner);
+    assert.ok(mine.repos.length >= 1 && mine.repos.every((r) => r.hostName), "所有者看得到自己的主机");
+    for (const user of [manager, member, grantee]) {
+      const seen = await options(user);
+      assert.deepEqual(seen.repos.map((r) => [r.hostName, r.hostOnline]), mine.repos.map(() => [null, null]), user.name);
+    }
+    assertNoLeak(pageDispatchOptions(await options(member)), markers, "普通成员的项目页派单候选");
+    assert.ok(pageDispatchOptions(await options(grantee))!.hostOptions!.length >= 1, "被授权人仍能选派单主机");
   });
 });
 

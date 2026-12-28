@@ -312,7 +312,7 @@ export async function getProjectOrcaDispatchOptions(
             displayName: true,
             defaultBranch: true,
             currentBranch: true,
-            host: { select: { name: true, online: true } },
+            host: { select: { id: true, name: true, online: true } },
           },
         },
       },
@@ -371,12 +371,14 @@ export async function getProjectOrcaDispatchOptions(
         botInstanceId: primaryBot?.instanceId ?? null,
         baseBranch: primaryBinding.targetBranch || primaryBinding.repo.defaultBranch || primaryBinding.repo.currentBranch || "main",
       });
-      hostOptions = resolved.options;
+      // 没有派单权限的人只带出自己的主机
+      hostOptions = canDispatch ? resolved.options : resolved.options.filter((o) => ownership.ownedInstanceIds.has(o.instanceId));
     } catch {
       hostOptions = [];
     }
   }
 
+  const ownsHost = (hostId: string) => ownership.ownedHostIds.has(hostId);
   return {
     enabled: true,
     bound: true,
@@ -388,8 +390,9 @@ export async function getProjectOrcaDispatchOptions(
     repos: bindings.map((b) => ({
       id: b.repo.id,
       displayName: bindingRepoDisplayName(b, bindingIdentities),
-      hostName: b.repo.host.name,
-      hostOnline: b.repo.host.online,
+      // 主机信息只给主机的所有者；这份数据会发给项目里的每个成员
+      hostName: ownsHost(b.repo.host.id) ? b.repo.host.name : null,
+      hostOnline: ownsHost(b.repo.host.id) ? b.repo.host.online : null,
       targetBranch: b.targetBranch || b.repo.defaultBranch || b.repo.currentBranch || "main",
       isPrimary: b.isPrimary,
       enableQaReview: b.enableQaReview,

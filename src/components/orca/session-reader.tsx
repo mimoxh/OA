@@ -779,10 +779,13 @@ export function SessionReader({
   projects = [],
   convertibleProjects = [],
   writableSpaces = [],
+  showKind = true,
   onBack,
   onSharedChanged,
 }: {
   sessionId: string | null;
+  /** 会话类型（专职 Bot 对话等）；普通成员看共享会话时不显示 */
+  showKind?: boolean;
   canShare?: boolean;
   projects?: ProjectOption[];
   convertibleProjects?: OrcaBoundProjectQuickOption[];
@@ -949,7 +952,7 @@ export function SessionReader({
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-ink-3">
               <StatusBadge map={SESSION_STATE_META} value={detail.state} />
-              <span>{SESSION_KIND_LABELS[detail.sessionKind] ?? detail.sessionKind}</span>
+              {showKind && <span>{SESSION_KIND_LABELS[detail.sessionKind] ?? detail.sessionKind}</span>}
               {detail.hostName && (
                 <span className="inline-flex items-center gap-1">
                   <Server className="size-3 text-ink-4" />

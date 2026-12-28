@@ -1,4 +1,4 @@
-// T11 / 1.1：所有用 ContextPanel 的页面都能拖宽，宽度按模块各记各的；拖拽与双击的像素效果在 cdp/t11-rollout.mjs 里验。
+// T11 / 1.1：所有用 ContextPanel 的页面都能拖宽，宽度按模块各记各的；拖拽与双击的像素效果在 cdp/t11-panels-messages.mjs 里验。
 import "../oa-5tasks/setup-db";
 import { drainAfterTasks, renderNode, renderPage, setSessionUser } from "../oa-5tasks/render";
 import assert from "node:assert/strict";

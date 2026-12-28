@@ -9,7 +9,7 @@ import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
 import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
-import { projectOrcaTabView } from "@/lib/orca/project-tab";
+import { pageDispatchOptions, projectOrcaTabView } from "@/lib/orca/project-tab";
 import { loadOwnershipScope } from "@/lib/orca/ownership";
 import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
@@ -207,7 +207,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         members={memberUsers}
         milestones={milestoneOptions}
         types={project.taskTypes}
-        orcaDispatchOptions={orcaDispatchOptions}
+        orcaDispatchOptions={pageDispatchOptions(orcaDispatchOptions)}
         canAssign={canManage}
         currentUserId={user.id}
         trigger={trigger}

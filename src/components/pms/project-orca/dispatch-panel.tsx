@@ -64,7 +64,34 @@ export function DispatchPanel({ projectId, orcaProjectRefId }: { projectId: stri
       {!data && (res.error ? <div className="mt-3"><ErrorRow error={res.error} onRetry={res.refresh} /></div> : <LoadingRow label="正在加载任务…" />)}
       {data && data.tasks.length === 0 && <p className="mt-3 text-[13px] text-ink-3">没有未完成的任务。在「任务」里新建后，可以在这里交给 Bot。</p>}
       {data && data.tasks.length > 0 && (
-        <ul className="mt-3 divide-y divide-line overflow-y-auto rounded-[9px] border border-line xl:max-h-[calc(100vh-220px)]">
+        <div className="mt-2.5 flex min-h-8 items-center justify-between gap-2" data-orca-batch-bar>
+          {pickedTasks.length > 0 ? (
+            <Button size="xs" variant="ghost" onClick={() => setPicked([])}>
+              清空选择
+            </Button>
+          ) : (
+            <span className="min-w-0 text-[12px] text-ink-3">
+              勾选任务可批量派发，一次最多 <Mono>{BATCH_LIMIT}</Mono> 个
+            </span>
+          )}
+          <HandoffDialog
+            {...dialog}
+            tasks={pickedTasks}
+            onDone={() => {
+              setPicked([]);
+              res.refresh();
+            }}
+            trigger={
+              <Button size="xs" variant="primary" disabled={!pickedTasks.length} className="shrink-0" data-orca-batch-handoff>
+                <Send className="size-3" />
+                批量交给 Bot{pickedTasks.length > 0 && <Mono>{pickedTasks.length}</Mono>}
+              </Button>
+            }
+          />
+        </div>
+      )}
+      {data && data.tasks.length > 0 && (
+        <ul className="mt-2 divide-y divide-line overflow-y-auto rounded-[9px] border border-line xl:max-h-[calc(100vh-260px)]">
           {data.tasks.map((t) => (
             <li key={t.id} className="oa-row-hover flex gap-2.5 px-3 py-2.5" data-orca-project-task-row={t.code}>
               <input
@@ -108,27 +135,6 @@ export function DispatchPanel({ projectId, orcaProjectRefId }: { projectId: stri
         </ul>
       )}
 
-      {pickedTasks.length > 0 && (
-        <div className="mt-3 flex items-center justify-end gap-2">
-          <Button size="xs" variant="ghost" onClick={() => setPicked([])}>
-            清空选择
-          </Button>
-          <HandoffDialog
-            {...dialog}
-            tasks={pickedTasks}
-            onDone={() => {
-              setPicked([]);
-              res.refresh();
-            }}
-            trigger={
-              <Button variant="primary" data-orca-batch-handoff>
-                <Send className="size-3.5" />
-                批量交给 Bot（<Mono>{pickedTasks.length}</Mono>）
-              </Button>
-            }
-          />
-        </div>
-      )}
     </section>
   );
 }

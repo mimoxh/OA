@@ -1,5 +1,5 @@
 // T11 走查的 Orca 数据：种子库没有主机和 Bot，这里用验收测试的假 Bridge 给走查实例同步一台主机，绑定到 PRJ0001，并共享一条会话。
-// 只给 verify-oa 起的实例用，在 launch 之后、drive 之前跑一次（用法见 t11-rollout.mjs 顶部）。DATABASE_URL 必须指向 .verify-instances 里的库。
+// 只给 verify-oa 起的实例用，在 launch 之后、drive 之前跑一次（用法见 t11-project-orca.mjs 顶部）。DATABASE_URL 必须指向 .verify-instances 里的库。
 import assert from "node:assert/strict";
 import { addBotMember, enableOrcaAndPms, registerOwnerNode, seedProjectBinding, type V5User } from "../../orca/v5-harness";
 import { db } from "@/lib/db";

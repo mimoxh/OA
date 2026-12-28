@@ -133,6 +133,7 @@ export function ProjectOrcaTab({
               <SessionReader
                 sessionId={selectedSessionId}
                 canShare={false}
+                showKind={team}
                 convertibleProjects={convertibleProjects}
                 writableSpaces={writableSpaces}
                 onBack={() => setMobileShowReader(false)}
