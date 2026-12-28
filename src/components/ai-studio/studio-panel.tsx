@@ -701,13 +701,15 @@ function StudioChat({
   // 新消息、流式回复增长时贴底；侧栏打开期间消息即已读
   const items = ms?.items;
   const pending = ms?.pending;
+  // 欢迎模板也会改变滚动高度，只有消息列表需要自动贴底。
+  const hasMessages = !!(items?.length || pending?.length);
   useLayoutEffect(() => {
     const box = boxRef.current;
-    if (box) box.scrollTop = items?.length || pending?.length ? box.scrollHeight : 0;
-  }, [items?.length, pending?.length]);
+    if (box) box.scrollTop = hasMessages ? box.scrollHeight : 0;
+  }, [hasMessages, items?.length, pending?.length]);
   useEffect(() => {
     const box = boxRef.current;
-    if (!box || typeof MutationObserver === "undefined") return;
+    if (!hasMessages || !box || typeof MutationObserver === "undefined") return;
     let last = box.scrollHeight;
     const mo = new MutationObserver(() => {
       const sh = box.scrollHeight;
@@ -716,7 +718,7 @@ function StudioChat({
     });
     mo.observe(box, { childList: true, subtree: true, characterData: true });
     return () => mo.disconnect();
-  }, []);
+  }, [hasMessages]);
   useEffect(() => {
     if (conv.lastSeq > conv.lastReadSeq && !document.hidden) void markRead(convId, conv.lastSeq);
   }, [conv.lastSeq, conv.lastReadSeq, convId]);
