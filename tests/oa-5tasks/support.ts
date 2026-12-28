@@ -46,7 +46,7 @@ export function parseHtml(html: string): El {
     const [, close, open, attrText = "", selfClosed, text] = m;
     if (close) cur = cur.parent ?? root;
     else if (open) {
-      const attrs = Object.fromEntries([...attrText.matchAll(/([^\s=]+)(?:="([^"]*)")?/g)].map((a) => [a[1], decode(a[2] ?? "")]));
+      const attrs = Object.fromEntries([...attrText.matchAll(/([^\s=]+)(?:="([^"]*)")?/g)].map((a) => [a[1].toLowerCase(), decode(a[2] ?? "")]));
       const el: El = { tag: open, attrs, children: [], parent: cur };
       cur.children.push(el);
       if (!selfClosed && !VOID.has(open)) cur = el;
