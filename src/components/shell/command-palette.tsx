@@ -83,10 +83,10 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
         <Command.Item
           value="__open_web_url__"
           onSelect={openWeb}
-          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-accent-soft"
+          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-active"
           data-cmdk-open-web
         >
-          <Globe className="size-4 shrink-0 text-accent" />
+          <Globe className="size-4 shrink-0 text-ink-2" />
           <span className="min-w-0 flex-1 truncate text-ink">
             在内置浏览器中打开：<span className="font-mono font-medium">{webUrl}</span>
           </span>
@@ -109,10 +109,10 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
         <Command.Item
           value="__ai_studio__"
           onSelect={askAi}
-          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-accent-soft"
+          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-active"
           data-cmdk-ai-studio
         >
-          <Sparkles className="size-4 shrink-0 text-accent" />
+          <Sparkles className="size-4 shrink-0 text-ink-2" />
           <span className="min-w-0 flex-1 truncate text-ink">
             让 AI Studio 执行：<span className="font-medium">{q.trim()}</span>
           </span>
@@ -145,7 +145,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
     <D.Root open={open} onOpenChange={setOpen}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
-        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line bg-canvas shadow-pop focus:outline-none">
+        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line shadow-pop focus:outline-none">
           <D.Title className="sr-only">全局搜索</D.Title>
           <D.Description className="sr-only">搜索文档、客户、订单、项目等</D.Description>
           <Command
@@ -159,7 +159,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
               }
             }}
           >
-            <div className="flex items-center gap-2 border-b border-line px-4">
+            <div className="oa-input flex items-center gap-2 border-b border-line px-4">
               {loading ? <Loader2 className="size-4 animate-spin text-ink-3" /> : <Search className="size-4 text-ink-3" />}
               <Command.Input
                 value={q}
@@ -197,7 +197,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
                               data-search-badge={h.type}
                               className={cn(
                                 "shrink-0 rounded-[5px] px-1.5 font-mono text-[11px] font-medium leading-[18px] tabular-nums",
-                                h.type === "deliverable" ? "bg-accent-soft text-ink" : "bg-sunken text-ink-3",
+                                h.type === "deliverable" ? "bg-active text-ink" : "bg-hover text-ink-3",
                               )}
                             >
                               {h.badge}
@@ -222,7 +222,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
                       onSelect={() => go(p.href)}
                       className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm data-[selected=true]:bg-hover"
                     >
-                      <p.Icon className="size-4" style={{ color: p.color }} />
+                      <p.Icon className="size-4 text-ink-2" />
                       <span className="text-ink">{p.label}</span>
                       <span className="text-xs text-ink-3">{p.module}</span>
                     </Command.Item>

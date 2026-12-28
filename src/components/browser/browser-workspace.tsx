@@ -83,7 +83,7 @@ function ToolButton({
       onClick={onClick}
       className={cn(
         "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-2 transition-colors duration-instant hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-35 [&>svg]:size-4",
-        active && "bg-accent-soft text-accent hover:bg-accent-soft",
+        active && "bg-active text-ink hover:bg-active",
       )}
       {...dataAttr}
     >
@@ -108,7 +108,7 @@ export function AppContentFrame({ desktop, children }: { desktop: boolean; child
     >
       <div
         className={cn(
-          "oa-paper flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line md:bg-canvas",
+          "oa-paper flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line",
           active && "md:hidden",
         )}
       >
@@ -315,8 +315,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
   // 隐藏态使用零溢出定位保持 6 个保活 iframe 的视口尺寸与滚动/表单状态不被浏览器重置
   const rootClassName = isVisible
     ? mobile
-      ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden bg-canvas pt-[var(--sat)] pb-[var(--sab)]"
-      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line bg-canvas", desktopApp ? "h-app" : "h-full")
+      ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden oa-sheet-bottom pt-[var(--sat)] pb-[var(--sab)]"
+      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line oa-paper", desktopApp ? "h-app" : "h-full")
     : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w,72px))] max-md:w-full flex-col overflow-hidden opacity-0";
 
   return (
@@ -331,7 +331,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
       {activeTab && (
         <header
           className={cn(
-            "flex shrink-0 items-center gap-1.5 border-b border-line bg-panel-soft px-2.5",
+            "flex shrink-0 items-center gap-1.5 border-b border-line oa-toolbar px-2.5",
             mobile ? "h-11" : "h-11",
           )}
           data-browser-toolbar
@@ -392,7 +392,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                     }
                   }}
                   placeholder="输入网址或内网地址，例如 192.168.124.220:3000"
-                  className="h-7 w-full min-w-0 rounded-md border border-accent bg-canvas px-2.5 font-mono text-xs text-ink outline-none"
+                  className="h-7 w-full min-w-0 rounded-md border border-line-strong oa-input focus:border-ink px-2.5 font-mono text-xs text-ink outline-none"
                   data-browser-address-input
                 />
               </form>
@@ -401,11 +401,11 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                 type="button"
                 onClick={startEditAddress}
                 title={`点击编辑地址：${activeTab.url}`}
-                className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 text-left text-xs transition-colors hover:border-line-strong"
+                className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line oa-input px-2.5 text-left text-xs transition-colors hover:border-line-strong"
                 data-browser-address-bar
               >
                 {activeTab.loading ? (
-                  <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" />
+                  <Loader2 className="size-3.5 shrink-0 animate-spin text-ink-2" />
                 ) : isBlocked ? (
                   <ShieldAlert className="size-3.5 shrink-0 text-dot-amber" />
                 ) : isHttps ? (
@@ -420,7 +420,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                   <span className="font-mono text-[11px] text-ink-3 max-sm:hidden">{extractHostWithPort(activeTab.url)}</span>
                 </span>
                 {nativeWebview && !mobile && (
-                  <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                  <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[10px] font-medium text-ink-2">
                     原生内核
                   </span>
                 )}
@@ -444,7 +444,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                   onClick={() => askAiAboutTab(activeTab)}
                   dataAttr={{ "data-browser-ai-summarize": "1" }}
                 >
-                  <Sparkles className="text-accent" />
+                  <Sparkles className="text-ink-2" />
                 </ToolButton>
               )}
               <ToolButton
@@ -462,7 +462,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                   type="button"
                   onClick={() => askAiAboutTab(activeTab)}
                   title="打开 AI Studio 总结或询问此页"
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-accent/30 bg-accent-soft px-2 text-xs font-medium text-accent-hover transition-colors hover:bg-accent-soft/80"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line oa-btn-frosted px-2 text-xs font-medium text-ink transition-colors"
                   data-browser-ai-summarize
                 >
                   <Sparkles className="size-3.5 shrink-0" />
@@ -496,14 +496,14 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
       )}
 
       {/* 主画布区：桌面原生多 WebView 容器 或 Web 保活 iframe / 防嵌阅读卡 */}
-      <div ref={viewportRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas" data-browser-viewport>
+      <div ref={viewportRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-browser-viewport>
         {nativeWebview ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-sidebar/40 px-4 text-center text-xs text-ink-3">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 oa-context px-4 text-center text-xs text-ink-3">
             {overlayPaused ? (
               <span>弹层或菜单打开中，关闭后自动恢复原生网页视图…</span>
             ) : (
               <>
-                <Loader2 className="size-5 animate-spin text-accent" />
+                <Loader2 className="size-5 animate-spin text-ink-2" />
                 <span>正在原生浏览器内核中呈现「{activeTab?.title ?? "网页"}」…</span>
               </>
             )}
@@ -524,8 +524,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                 data-active={isTabActive ? "1" : "0"}
               >
                 {tab.embeddableInIframe === null && !tab.forceIframe ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 bg-sidebar/40 text-xs text-ink-3" data-browser-probing>
-                    <Loader2 className="size-5 animate-spin text-accent" />
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 oa-context text-xs text-ink-3" data-browser-probing>
+                    <Loader2 className="size-5 animate-spin text-ink-2" />
                     <span>正在加载网页「{tab.title}」…</span>
                   </div>
                 ) : tab.embeddableInIframe === true || tab.forceIframe ? (
@@ -536,7 +536,7 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
                     referrerPolicy="no-referrer-when-downgrade"
                     onLoad={() => browser.setTabLoading(tab.id, false)}
-                    className="h-full w-full flex-1 border-0 bg-canvas"
+                    className="h-full w-full flex-1 border-0"
                     data-browser-iframe={tab.id}
                   />
                 ) : (

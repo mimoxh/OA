@@ -114,10 +114,10 @@ export function SearchDrawer({
   };
 
   return (
-    <aside className={cn("flex h-full w-[340px] shrink-0 flex-col border-l border-line bg-sidebar", MOBILE_DRAWER)}>
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-4">
+    <aside className={cn("oa-drawer-right flex h-full w-[340px] shrink-0 flex-col border-l border-line", MOBILE_DRAWER)}>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line oa-context px-4">
         <div className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
-          <Search className="size-4 text-accent" />
+          <Search className="size-4 text-ink-2" />
           <span>查找聊天记录</span>
         </div>
         <button onClick={onClose} className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink" aria-label="关闭搜索">
@@ -125,7 +125,7 @@ export function SearchDrawer({
         </button>
       </div>
 
-      <div className="shrink-0 space-y-2 border-b border-line bg-canvas px-3 py-2.5">
+      <div className="shrink-0 space-y-2 border-b border-line oa-context px-3 py-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
           <input
@@ -133,7 +133,7 @@ export function SearchDrawer({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="搜索消息关键词或发送人…"
-            className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-7 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            className="h-8 w-full rounded-md border border-line-strong oa-input pl-8 pr-7 text-[13px] text-ink placeholder:text-ink-3 focus:border-ink focus:outline-none"
           />
           {q && (
             <button
@@ -155,7 +155,7 @@ export function SearchDrawer({
               onClick={() => setKind(k.key)}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-instant",
-                kind === k.key ? "bg-accent text-white" : "bg-sidebar text-ink-2 hover:bg-hover",
+                kind === k.key ? "bg-active font-medium text-ink" : "text-ink-2 hover:bg-hover",
               )}
             >
               {k.label}
@@ -167,7 +167,7 @@ export function SearchDrawer({
           <select
             value={senderId}
             onChange={(e) => setSenderId(e.target.value)}
-            className="h-7 w-full rounded-md border border-line-strong bg-canvas px-2 text-xs text-ink focus:border-accent focus:outline-none"
+            className="h-7 w-full rounded-md border border-line-strong oa-input px-2 text-xs text-ink focus:border-ink focus:outline-none"
           >
             <option value="">全部发送人</option>
             {members.map((m) => (
@@ -185,7 +185,7 @@ export function SearchDrawer({
         )}
         {loading && !items.length && (
           <div className="flex h-20 items-center justify-center">
-            <span className="size-4 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+            <span className="size-4 animate-spin rounded-full border-2 border-line-strong border-t-ink" />
           </div>
         )}
         {hasFilter && searched && !loading && items.length === 0 && (
@@ -198,7 +198,7 @@ export function SearchDrawer({
               key={hit.id}
               type="button"
               onClick={() => onSelectHit(hit)}
-              className="flex w-full items-start gap-2 rounded-lg border border-transparent bg-canvas p-2.5 text-left transition-colors duration-instant hover:border-line hover:bg-hover/60"
+              className="flex w-full items-start gap-2 rounded-lg border border-transparent oa-context p-2.5 text-left transition-colors duration-instant hover:border-line hover:bg-hover/60"
             >
               <Avatar
                 name={hit.sender ? displayName(remarks, hit.sender.id, hit.sender.name) : convTitle(conv)}
@@ -213,11 +213,11 @@ export function SearchDrawer({
                 <div className="mt-0.5 line-clamp-2 break-words text-[13px] text-ink-2">
                   {hit.type === "IMAGE" && <ImageIcon className="mr-1 inline size-3.5 text-ink-3" />}
                   {hit.type === "FILE" && <FileIcon className="mr-1 inline size-3.5 text-ink-3" />}
-                  {kind === "link" && <Link2 className="mr-1 inline size-3.5 text-accent" />}
+                  {kind === "link" && <Link2 className="mr-1 inline size-3.5 text-ink-2" />}
                   {highlightText(hit.text || "[消息]", q)}
                 </div>
                 {hit.threadRootId && (
-                  <div className="mt-1 inline-flex items-center gap-1 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent">
+                  <div className="mt-1 inline-flex items-center gap-1 rounded bg-active px-1.5 py-0.5 text-[10px] text-ink-2">
                     <MessageSquareText className="size-2.5" />
                     话题回复
                   </div>
@@ -233,7 +233,7 @@ export function SearchDrawer({
               type="button"
               onClick={() => void loadMore()}
               disabled={loading}
-              className="text-xs text-accent hover:underline disabled:opacity-50"
+              className="text-xs text-ink-2 hover:underline disabled:opacity-50"
             >
               {loading ? "加载中…" : "加载更多"}
             </button>

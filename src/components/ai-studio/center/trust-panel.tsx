@@ -47,7 +47,7 @@ function TrustRow({ a }: { a: TrustActionView }) {
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
         {a.locked ? (
-          <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-panel-soft px-2.5 py-1 text-xs font-medium text-tag-red-ink" data-trust-locked>
+          <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-hover px-2.5 py-1 text-xs font-medium text-risk-ink" data-trust-locked>
             <Lock className="size-3.5" />
             永久强确认门禁
           </span>
@@ -92,7 +92,7 @@ export function TrustPanel({ view }: { view: TrustSettingsView }) {
   const { run } = useAction();
   return (
     <div className="@container min-w-0 space-y-5" data-studio-trust>
-      <div className="rounded-[10px] border border-line bg-panel-soft/65 p-4">
+      <div className="rounded-[10px] border border-line bg-hover p-4">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
             <ShieldCheck className="mt-0.5 size-5 shrink-0 text-ink" />

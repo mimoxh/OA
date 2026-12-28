@@ -33,7 +33,7 @@ export function MobileMore({ children, label = "更多操作" }: { children: Rea
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onClickCapture={onClickCapture}
-          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-canvas px-3 pb-[calc(var(--sab)+12px)] pt-2 shadow-pop focus:outline-none md:hidden"
+          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] overflow-y-auto rounded-t-2xl px-3 pb-[calc(var(--sab)+12px)] pt-2 shadow-pop focus:outline-none md:hidden"
         >
           <D.Title className="sr-only">{label}</D.Title>
           <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-line-strong" />
@@ -41,7 +41,7 @@ export function MobileMore({ children, label = "更多操作" }: { children: Rea
           <div className="flex flex-col gap-1 [&>*]:w-full [&_button]:h-11 [&_button]:w-full [&_button]:justify-start [&_button]:gap-2.5 [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-3 [&_button]:text-[15px] [&_button]:shadow-none [&_button:active]:bg-hover [&_button_svg]:size-[18px] [&_a]:flex [&_a]:h-11 [&_a]:w-full [&_a]:items-center [&_a]:justify-start [&_a]:gap-2.5 [&_a]:border-0 [&_a]:bg-transparent [&_a]:px-3 [&_a]:text-[15px] [&_a]:shadow-none [&_a:active]:bg-hover [&_a_svg]:size-[18px]">
             {children}
           </div>
-          <D.Close className="mt-2 block h-11 w-full rounded-lg bg-sidebar text-[15px] text-ink active:bg-hover">取消</D.Close>
+          <D.Close className="mt-2 block h-11 w-full rounded-lg bg-active text-[15px] text-ink active:bg-hover">取消</D.Close>
         </D.Content>
       </D.Portal>
     </D.Root>

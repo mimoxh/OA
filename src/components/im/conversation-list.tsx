@@ -142,7 +142,7 @@ export function ConversationList() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="搜索会话"
-          className="h-[34px] w-full rounded-[8px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-9 max-md:border-transparent max-md:bg-sidebar max-md:text-[15px]"
+          className="h-[34px] w-full rounded-[8px] border border-line-strong oa-input pl-8 pr-2.5 text-[13.5px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 max-md:h-9 max-md:border-transparent max-md:text-[15px]"
         />
       </div>
       {loaded && !list.length && <div className="px-2 py-10 text-center text-[13px] text-ink-3">暂无会话</div>}
@@ -208,7 +208,7 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
           className={cn(
             "oa-row-hover flex items-start gap-2.5 rounded-[9px] border px-2.5 py-2.5 max-md:py-2.5 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
             active
-              ? "border-line bg-canvas shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+              ? "border-line bg-active shadow-[var(--keycap-rim),var(--keycap-shadow)]"
               : "border-transparent",
             conv.pinned && !active && "bg-hover/70",
           )}
@@ -221,12 +221,12 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                   {convTitle(conv)}
                 </span>
                 {conv.bizType && (
-                  <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3">
+                  <span className="shrink-0 rounded-[4px] border border-line bg-hover px-1 py-px text-[10px] font-medium text-ink-3">
                     {BIZ_META[conv.bizType].tag}
                   </span>
                 )}
                 {(conv.orca || conv.orcaGroup) && (
-                  <span className="shrink-0 rounded-[4px] border border-line bg-panel-soft px-1 py-px text-[10px] font-medium text-ink-3" data-conv-orca-tag>
+                  <span className="shrink-0 rounded-[4px] border border-line bg-hover px-1 py-px text-[10px] font-medium text-ink-3" data-conv-orca-tag>
                     {conv.orcaGroup ? "Orca 群组" : "Orca"}
                   </span>
                 )}
@@ -271,8 +271,8 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                 <span
                   data-conv-unread={conv.unread}
                   className={cn(
-                    "flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10.5px] font-semibold leading-none tabular-nums text-white",
-                    conv.muted ? "bg-ink-4" : "oa-obsidian-badge",
+                    "flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10.5px] font-semibold leading-none tabular-nums",
+                    conv.muted ? "bg-active text-ink-2" : "oa-obsidian-badge",
                   )}
                 >
                   {conv.unread > 99 ? "99+" : conv.unread}

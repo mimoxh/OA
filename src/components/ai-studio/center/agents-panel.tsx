@@ -52,7 +52,7 @@ function AgentCard({ a }: { a: StudioAgentCard }) {
   return (
     <div
       onPointerMove={updateSpotlightCoords}
-      className="oa-spotlight flex min-w-0 flex-col rounded-[10px] border border-line bg-canvas p-3.5"
+      className="oa-spotlight flex min-w-0 flex-col rounded-[10px] border border-line bg-canvas/40 p-3.5"
       data-studio-agent={a.id}
       data-agent-kind={a.kind}
     >
@@ -69,18 +69,18 @@ function AgentCard({ a }: { a: StudioAgentCard }) {
       <div className="mt-2.5 flex min-w-0 flex-wrap gap-1.5" data-agent-capabilities>
         {a.capabilities.length === 0 && <span className="text-xs text-ink-4">尚未启用业务工具</span>}
         {a.capabilities.map((c) => (
-          <span key={c.key} className="rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+          <span key={c.key} className="rounded-[5px] border border-line bg-hover px-1.5 py-0.5 text-[11px] text-ink-2">
             {c.label}
           </span>
         ))}
         {a.planEnabled && (
-          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-hover px-1.5 py-0.5 text-[11px] text-ink-2">
             <Layers className="size-3 text-[var(--dot-blue)]" />
             复合计划
           </span>
         )}
         {a.canInspect && (
-          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+          <span className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-hover px-1.5 py-0.5 text-[11px] text-ink-2">
             <Clock className="size-3 text-[var(--dot-amber)]" />
             定时巡检
           </span>
@@ -153,7 +153,7 @@ function InspectionRow({ t }: { t: InspectionView }) {
           },
         ]}
       >
-        <div className="oa-row-hover flex min-w-0 flex-col gap-2 rounded-[10px] border border-line bg-canvas p-3.5 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
+        <div className="oa-row-hover flex min-w-0 flex-col gap-2 rounded-[10px] border border-line bg-canvas/40 p-3.5 @3xl:flex-row @3xl:items-center" data-inspection={t.id} data-inspection-enabled={t.enabled ? "1" : "0"}>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="min-w-0 break-words text-[14.5px] font-medium text-ink">{t.name}</span>
@@ -221,7 +221,7 @@ function InspectionRow({ t }: { t: InspectionView }) {
 function TemplateCard({ t, agent, onApply, pending }: { t: InspectionTemplate; agent: StudioAgentCard | null; onApply: () => void; pending: boolean }) {
   const missing = agent ? t.tools.filter((n) => !agent.tools.includes(n)) : t.tools;
   return (
-    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-canvas p-3" data-inspection-template={t.key}>
+    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-canvas/40 p-3" data-inspection-template={t.key}>
       <div className="flex min-w-0 items-start gap-2">
         <span className="text-[22px] leading-none" aria-hidden>
           {t.emoji}
@@ -235,7 +235,7 @@ function TemplateCard({ t, agent, onApply, pending }: { t: InspectionTemplate; a
         {t.tools.map((n) => {
           const ok = !missing.includes(n);
           return (
-            <span key={n} className={cn("inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px]", ok ? "bg-tag-green text-tag-green-ink" : "bg-tag-gray text-tag-gray-ink")}>
+            <span key={n} className={cn("inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px]", ok ? "bg-hover text-ink-2" : "bg-hover text-ink-3")}>
               {ok ? <Check className="size-3" /> : <X className="size-3" />}
               {aiActionMeta(n)?.label ?? n}
             </span>
@@ -333,7 +333,7 @@ function NewInspectionDialog({ agents, open, onOpenChange }: { agents: StudioAge
                   role="radio"
                   aria-checked={d.scheduleKind === k}
                   onClick={() => set({ scheduleKind: k })}
-                  className={cn("h-7 rounded-md border px-3 text-[13px]", d.scheduleKind === k ? "border-accent bg-accent/10 text-accent" : "border-line-strong text-ink-2 hover:bg-hover")}
+                  className={cn("h-7 rounded-md border px-3 text-[13px]", d.scheduleKind === k ? "border-ink bg-active text-ink" : "border-line-strong text-ink-2 hover:bg-hover")}
                 >
                   {PROACTIVE_SCHEDULE_LABELS[k]}
                 </button>
@@ -353,7 +353,7 @@ function NewInspectionDialog({ agents, open, onOpenChange }: { agents: StudioAge
                         type="button"
                         aria-pressed={on}
                         onClick={() => set({ weekdays: on ? d.weekdays.filter((x) => x !== day) : [...d.weekdays, day].sort((a, b) => a - b) })}
-                        className={cn("size-7 rounded-md border text-xs", on ? "border-accent bg-accent text-white" : "border-line-strong text-ink-2 hover:bg-hover")}
+                        className={cn("size-7 rounded-md border text-xs", on ? "border-ink bg-active text-ink" : "border-line-strong text-ink-2 hover:bg-hover")}
                       >
                         {w}
                       </button>

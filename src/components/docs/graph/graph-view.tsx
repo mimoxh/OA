@@ -373,7 +373,7 @@ export function GraphView({
 
         {/* 右侧节点详情侧栏 */}
         {selectedNode && (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-line bg-sidebar/50 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-10 max-md:bg-canvas max-md:shadow-pop">
+          <aside className="oa-drawer-right flex w-72 shrink-0 flex-col border-l border-line max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-10 max-md:shadow-pop">
             <div className="flex items-start justify-between gap-2 border-b border-line px-3.5 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">

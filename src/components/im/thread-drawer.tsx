@@ -65,10 +65,10 @@ export function ThreadDrawer({
   }, [botStatusSig]);
 
   return (
-    <aside className={cn("flex h-full w-[360px] shrink-0 flex-col border-l border-line bg-canvas", MOBILE_DRAWER)}>
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-canvas px-4">
+    <aside className={cn("oa-drawer-right flex h-full w-[360px] shrink-0 flex-col border-l border-line", MOBILE_DRAWER)}>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line oa-context px-4">
         <div className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
-          <MessageSquareText className="size-4 text-accent" />
+          <MessageSquareText className="size-4 text-ink-2" />
           <span>话题</span>
         </div>
         <button onClick={onClose} className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink" aria-label="关闭话题">
@@ -86,12 +86,12 @@ export function ThreadDrawer({
       >
         {ts?.loading && !root && (
           <div className="flex h-24 items-center justify-center">
-            <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+            <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-t-ink" />
           </div>
         )}
 
         {root && (
-          <div className="border-b border-line bg-canvas/80 pb-3">
+          <div className="border-b border-line oa-context pb-3">
             <MessageItem msg={root} conv={conv} me={me} grouped={false} inThread />
           </div>
         )}
@@ -109,7 +109,7 @@ export function ThreadDrawer({
               type="button"
               onClick={() => void loadOlderThread(conv.id, rootId)}
               disabled={ts.loading}
-              className="text-xs text-accent hover:underline disabled:opacity-50"
+              className="text-xs text-ink-2 hover:underline disabled:opacity-50"
             >
               {ts.loading ? "加载中…" : "加载更早回复"}
             </button>

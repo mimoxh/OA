@@ -115,7 +115,7 @@ export function FilterPillLabel({ label, count, active }: { label: ReactNode; co
   return (
     <>
       <span>{label}</span>
-      {count !== undefined && <span className={cn("font-mono text-[11px] tabular-nums", active ? "text-white/75" : "text-ink-4")}>{count}</span>}
+      {count !== undefined && <span className={cn("font-mono text-[11px] tabular-nums", active ? "text-ink-2" : "text-ink-4")}>{count}</span>}
     </>
   );
 }

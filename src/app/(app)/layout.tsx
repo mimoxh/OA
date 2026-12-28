@@ -40,8 +40,8 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             data-oa-shell=""
             className={
               desktop
-                ? "flex h-screen overflow-hidden bg-sidebar"
-                : "flex min-h-screen bg-sidebar md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))] max-md:bg-canvas"
+                ? "flex h-screen overflow-hidden"
+                : "flex min-h-screen md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))]"
             }
           >
             <Wallpaper settings={await appearance(user.id)} />

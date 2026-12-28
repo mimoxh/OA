@@ -14,7 +14,7 @@ const ITEMS: { key: keyof StudioOverview; label: string; hint: string; icon: Luc
 export function StudioOverviewCards({ overview }: { overview: StudioOverview }) {
   return (
     <div
-      className="grid grid-cols-2 divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-panel-soft/55 sm:grid-cols-3 sm:divide-x sm:divide-y-0 lg:grid-cols-5"
+      className="grid grid-cols-2 divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-hover sm:grid-cols-3 sm:divide-x sm:divide-y-0 lg:grid-cols-5"
       data-studio-overview
     >
       {ITEMS.map((i) => {

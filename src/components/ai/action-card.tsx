@@ -114,7 +114,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
     <div
       onPointerMove={updateSpotlightCoords}
       className={cn(
-        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card",
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas/40 shadow-card",
         fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full",
       )}
       data-ai-action={action.name}
@@ -140,20 +140,20 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
         </div>
         <div className="mt-1.5 break-words text-[14.5px] font-semibold leading-snug text-ink">{card.title}</div>
         {action.trusted && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] border border-line bg-panel-soft px-2.5 py-1.5 text-xs text-ink-2" data-ai-trusted-badge>
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] border border-line bg-hover px-2.5 py-1.5 text-xs text-ink-2" data-ai-trusted-badge>
             <Zap className="mt-0.5 size-3.5 shrink-0 text-[var(--dot-violet)]" />
             <span className="min-w-0 break-words">已按个人信任策略自动执行（L2 免确认，执行前已按你的当前权限二次校验）</span>
           </div>
         )}
         {action.notice && (
-          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-sidebar px-2 py-1 text-xs text-ink-2" data-ai-notice>
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-md bg-hover px-2 py-1 text-xs text-ink-2" data-ai-notice>
             <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
             <span className="min-w-0 break-words">{action.notice}</span>
           </div>
         )}
         {card.body && <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2">{card.body}</div>}
         {!!card.fields?.length && (
-          <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 rounded-md bg-sidebar p-2">
+          <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 rounded-md bg-hover p-2">
             {card.fields.map((f, i) => (
               <div key={i} className="contents">
                 <span className="text-xs text-ink-3">{f.label}</span>
@@ -187,7 +187,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
             {action.textDiff.label && <div className="text-[11px] text-ink-3">{action.textDiff.label}</div>}
             {action.textDiff.before && (
               <div className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-tag-red/40 px-2 py-1.5 text-xs leading-relaxed text-ink-2">
-                <span className="mr-1 font-medium text-tag-red-ink">修订前</span>
+                <span className="mr-1 font-medium text-risk-ink">修订前</span>
                 {action.textDiff.before}
               </div>
             )}
@@ -198,7 +198,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
           </div>
         )}
         {action.warning && actionable && (
-          <div className={cn("mt-2 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs", strong ? "bg-tag-red text-tag-red-ink" : "bg-tag-orange text-tag-orange-ink")}>
+          <div className={cn("mt-2 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs", strong ? "bg-dot-red/10 text-risk-ink" : "bg-dot-amber/10 text-tag-orange-ink")}>
             {strong ? <ShieldAlert className="mt-px size-3.5 shrink-0" /> : <AlertTriangle className="mt-px size-3.5 shrink-0" />}
             <span className="min-w-0 break-words">{action.warning}</span>
           </div>
@@ -210,7 +210,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
           </div>
         )}
         {status === "FAILED" && error && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-md bg-tag-red px-2 py-1.5 text-xs text-tag-red-ink">
+          <div className="mt-2 flex items-start gap-1.5 rounded-md bg-dot-red/10 px-2 py-1.5 text-xs text-risk-ink">
             <AlertTriangle className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 break-words">执行失败：{error}</span>
           </div>
@@ -231,7 +231,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
                     className={cn(
                       BTN,
                       "flex-1 border",
-                      decision === d ? (d === "approve" ? "border-accent bg-accent/10 font-medium text-accent" : "border-danger bg-tag-red font-medium text-tag-red-ink") : "border-line-strong text-ink-2 hover:bg-hover",
+                      decision === d ? (d === "approve" ? "border-ink bg-active font-medium text-ink" : "border-danger bg-dot-red/10 font-medium text-risk-ink") : "border-line-strong text-ink-2 hover:bg-hover",
                     )}
                   >
                     {d === "approve" ? "同意" : "驳回"}
@@ -247,14 +247,14 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
                 maxLength={1000}
                 placeholder={needReason ? "驳回理由（必填）" : "审批意见（可选）"}
                 className={cn(
-                  "w-full resize-none rounded-md border p-2 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none",
+                  "oa-input w-full resize-none rounded-md border p-2 text-[13px] text-ink placeholder:text-ink-3 focus:border-ink focus:outline-none",
                   needReason && !reason.trim() ? "border-danger/60" : "border-line-strong",
                 )}
                 data-ai-reason
               />
             )}
             {strong && (
-              <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-panel-soft/70 px-2.5 py-2 text-xs text-ink-2">
+              <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-hover px-2.5 py-2 text-xs text-ink-2">
                 <input type="checkbox" className="mt-0.5 size-3.5 shrink-0 accent-[var(--dot-red)]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-ai-strong-ack />
                 <span className="min-w-0 break-words">我已核对以上内容，确认执行这项高风险操作</span>
               </label>
@@ -268,7 +268,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
                   BTN,
                   "flex-1",
                   strong
-                    ? "bg-tag-red-ink text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
+                    ? "border border-danger/40 bg-dot-red/10 text-risk-ink transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
                     : "oa-btn-frosted",
                 )}
                 data-ai-confirm

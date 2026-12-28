@@ -140,6 +140,7 @@
   --color-accent-soft: #eef1f6;
   --color-link: #45657c;
   --color-danger: #ac6265;
+  --color-risk-ink: #833f44;
 
   /* 单圆点语义色 */
   --color-dot-blue: #607d96;
@@ -691,17 +692,18 @@
 body { font-variant-numeric: tabular-nums; letter-spacing: -.015em; }
 [data-oa-shell] { isolation: isolate; background: var(--surface-app); }
 .oa-wallpaper { z-index: -1; }
-[data-oa-shell]:has(.oa-wallpaper[data-custom="true"]) {
+/* Radix portals are siblings of the shell under body. */
+body:has(.oa-wallpaper[data-custom="true"]) {
   --glass-paper: rgba(255,255,255,.91);
   --glass-veil: rgba(255,255,255,.74);
 }
-.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-dock, .oa-rail {
+.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-sheet-bottom, .oa-dock, .oa-rail {
   background-color: var(--glass-paper);
   border-color: var(--glass-edge);
   box-shadow: var(--glass-shadow);
   backdrop-filter: blur(22px) saturate(1.6);
 }
-.oa-pop-panel, .oa-drawer-right { --glass-paper: rgba(255,255,255,.96); }
+.oa-sheet-bottom { border-top-width: 1px; }
 .oa-rail { background-color: var(--glass-veil); box-shadow: none; }
 .oa-btn-frosted, :is(button,a,[role="button"]):is(.bg-brand,.bg-accent,.bg-ink), .bg-brand.text-white, .bg-accent.text-white, .bg-brand.text-brand-on {
   color: var(--ink-1);
@@ -709,7 +711,7 @@ body { font-variant-numeric: tabular-nums; letter-spacing: -.015em; }
   border-color: var(--glass-edge);
   box-shadow: var(--glass-shadow);
 }
-.bg-active, :is(button,a):is(.bg-brand,.bg-accent):hover { background: var(--surface-sunken); color: var(--ink-1); }
+:is(button,a):is(.bg-brand,.bg-accent):hover { background: var(--surface-sunken); color: var(--ink-1); }
 @media not (prefers-reduced-transparency: reduce) {
   html[data-oa-material="native"]:has(.oa-wallpaper[data-custom="false"]),
   html[data-oa-material="native"]:has(.oa-wallpaper[data-custom="false"]) :is(body, [data-oa-shell], .oa-wallpaper) {
@@ -717,14 +719,17 @@ body { font-variant-numeric: tabular-nums; letter-spacing: -.015em; }
   }
 }
 @supports not (backdrop-filter: blur(1px)) {
-  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-rail, .oa-dock, .oa-btn-frosted) { background: var(--surface-app); }
+  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-sheet-bottom, .oa-rail, .oa-dock, .oa-btn-frosted) { background: var(--surface-app); }
 }
 @media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
-  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-rail, .oa-dock, .oa-btn-frosted) {
+  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-sheet-bottom, .oa-rail, .oa-dock, .oa-btn-frosted) {
     background: var(--surface-app);
     backdrop-filter: none;
   }
 }
-.oa-context { background-color: var(--glass-veil); }
+/* Nested surfaces share the paper's blur. Utilities can still set the mobile canvas. */
+@layer components {
+  .oa-context { background-color: rgba(38, 42, 48, .025); }
+}
 .oa-toolbar, .oa-input { background-color: var(--glass-paper); }
 .oa-input { box-shadow: var(--frosted-rim); }

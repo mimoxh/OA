@@ -184,7 +184,7 @@ export function PendingInboxPanel({
                         {src.label}
                       </span>
                       {item.kind === "plan" && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[11px] text-ink-2">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line bg-hover px-1.5 py-px text-[11px] text-ink-2">
                           <Layers className="size-3 text-ink-4" />
                           复合计划
                         </span>
@@ -192,7 +192,7 @@ export function PendingInboxPanel({
                       {item.modules.map((m) => {
                         const meta = STUDIO_MODULES.find((x) => x.key === m)!;
                         return (
-                          <span key={m} className="shrink-0 rounded-[5px] border border-line bg-panel-soft px-1.5 py-px text-[11px] text-ink-3">
+                          <span key={m} className="shrink-0 rounded-[5px] border border-line bg-hover px-1.5 py-px text-[11px] text-ink-3">
                             {meta.label}
                           </span>
                         );

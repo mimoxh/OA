@@ -193,7 +193,7 @@ function PeekContent({ docId }: { docId: string }) {
         data-doc-peek={docId}
         data-doc-peek-status={state.status}
         onOpenAutoFocus={(e) => e.preventDefault()}
-        className="oa-drawer-right fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line bg-canvas shadow-pop focus:outline-none max-md:w-screen max-md:border-l-0"
+        className="oa-drawer-right fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line shadow-pop focus:outline-none max-md:w-screen max-md:border-l-0"
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line pl-4 pr-2 max-md:mt-[var(--sat)]">
           {doc ? (
@@ -262,8 +262,8 @@ function PeekContent({ docId }: { docId: string }) {
           {doc && doc.kind === "file" && (fileMeta ? <FilePeek file={fileMeta} mobile={mobile} /> : <PeekMessage icon={<FileText className="size-6" />} title="原文件信息缺失" detail="可以打开完整页查看。" />)}
           {doc && (doc.kind === "database" || doc.kind === "whiteboard") && (
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
-              <div className="w-full max-w-sm rounded-xl border border-line bg-sidebar p-6 text-center" data-doc-peek-card={doc.kind}>
-                <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-canvas shadow-card">
+              <div className="w-full max-w-sm rounded-xl border border-line oa-context p-6 text-center" data-doc-peek-card={doc.kind}>
+                <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-active shadow-card">
                   <DocKindIcon doc={doc} className="size-6" />
                 </div>
                 <div className="mt-3 break-words text-[15px] font-medium text-ink">{doc.title}</div>

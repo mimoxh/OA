@@ -1524,7 +1524,7 @@ function ToolbarPopover({
             data-state={presence.state}
             onAnimationEnd={presence.onAnimationEnd}
             className={cn(
-              "oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line bg-canvas shadow-pop",
+              "oa-pop-panel absolute right-0 top-full z-40 mt-1.5 rounded-[10px] border border-line shadow-pop",
               !open && "pointer-events-none",
             )}
           >

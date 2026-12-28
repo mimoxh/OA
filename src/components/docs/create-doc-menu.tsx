@@ -512,7 +512,7 @@ export function CreateDocMenu({
                 returnFocusOnCloseRef.current = true;
               }}
               onClick={(e) => e.stopPropagation()}
-              className="oa-pop-panel z-50 min-w-60 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-[11px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none"
+              className="oa-pop-panel z-50 min-w-60 max-h-(--radix-popover-content-available-height) overflow-y-auto rounded-[11px] border border-line p-1.5 text-[13.5px] shadow-pop focus:outline-none"
             >
               <div ref={menuRef} role="menu" aria-label={resolvedAriaLabel} onKeyDown={onMenuKeyDown}>
                 {parentId && (

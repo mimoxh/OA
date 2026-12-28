@@ -49,7 +49,7 @@ export function RowDrawer({
   return (
     <div className="fixed inset-x-0 bottom-0 top-app z-50 flex justify-end max-md:top-0">
       <div className="fixed inset-0 bg-black/20" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line bg-canvas shadow-2xl max-md:pt-[var(--sat)] max-md:pb-[var(--sab)]">
+      <aside className="oa-drawer-right relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line shadow-2xl max-md:pt-[var(--sat)] max-md:pb-[var(--sab)]">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
           {href ? (
             <Link

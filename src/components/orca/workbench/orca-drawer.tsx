@@ -5,7 +5,7 @@ import { Dialog as D } from "radix-ui";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** Orca 工作台右侧抽屉（Radix Dialog；.oa-drawer-right 155ms 进出；无 backdrop blur）。 */
+/** Orca 工作台右侧抽屉（Radix Dialog；.oa-drawer-right 155ms 进出）。 */
 export function OrcaDrawer({
   open,
   onClose,
@@ -24,7 +24,7 @@ export function OrcaDrawer({
       <D.Portal>
         <D.Content
           className={cn(
-            "oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex flex-col border-l border-line bg-canvas shadow-pop focus:outline-none",
+            "oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex flex-col border-l border-line shadow-pop focus:outline-none",
             "max-md:top-0 max-md:w-full max-md:border-l-0 max-md:shadow-none",
           )}
           style={{ width }}

@@ -368,7 +368,7 @@ export function AppRail({
         data-tauri-drag-region
         data-rail-expanded={expanded ? "1" : "0"}
         className={cn(
-          "oa-rail sticky top-0 flex h-screen shrink-0 flex-col bg-sidebar transition-[width] duration-medium ease-move max-md:hidden",
+          "oa-rail sticky top-0 flex h-screen shrink-0 flex-col border-r transition-[width] duration-medium ease-move max-md:hidden",
           expanded ? "w-[252px] items-stretch" : "w-[72px] items-center",
         )}
       >
@@ -469,7 +469,7 @@ export function AppRail({
                 onDragEnd={finishDrag}
                 className={cn("relative w-full", dragId === e.id && "opacity-40")}
               >
-                {indicator && <span className={cn("absolute inset-x-2 h-0.5 rounded-full bg-accent", drop.before ? "-top-px" : "-bottom-px")} />}
+                {indicator && <span className={cn("absolute inset-x-2 h-0.5 rounded-full bg-ink-2", drop.before ? "-top-px" : "-bottom-px")} />}
                 {e.pinKey ? <PinnedMenu pinKey={e.pinKey} href={e.href}>{item}</PinnedMenu> : item}
               </div>
             );
@@ -512,7 +512,7 @@ export function AppRail({
                     title="关闭"
                     onClick={() => closeDoc(d.id)}
                     className={cn(
-                      "absolute hidden items-center justify-center rounded-full bg-canvas text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3",
+                      "absolute hidden items-center justify-center rounded-full oa-btn-keycap text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/doc:flex [&>svg]:size-3",
                       expanded ? "right-1.5 top-1/2 size-5 -translate-y-1/2" : "right-1 top-0.5 size-4",
                     )}
                   >

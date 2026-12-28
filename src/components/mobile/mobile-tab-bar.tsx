@@ -18,7 +18,7 @@ function Tab({ href, icon, label, active, badge, onClick }: { href: string; icon
       href={href}
       replace
       onClick={onClick}
-      className={cn("relative flex flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 pb-1 text-[11px]", active ? "text-accent" : "text-ink-2")}
+      className={cn("relative flex flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 pb-1 text-[11px]", active ? "bg-active font-semibold text-ink" : "text-ink-3")}
       aria-current={active ? "page" : undefined}
     >
       <span className="relative [&>svg]:size-6">
@@ -52,7 +52,7 @@ export function MobileTabBar({ imUnread, inboxUnread, aiPending = 0 }: { imUnrea
   if (!visible) return null;
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-canvas pb-[var(--sab)] md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line oa-rail pb-[var(--sab)] md:hidden"
       aria-label="主导航"
     >
       <Tab href="/messages" icon={<MessageCircle />} label="消息" active={pathname === "/messages"} badge={imUnread} onClick={leaveBrowser} />

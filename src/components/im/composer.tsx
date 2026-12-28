@@ -338,7 +338,7 @@ export function Composer({
   return (
     <div
       className={cn(
-        "shrink-0 border-t border-line bg-canvas max-md:pb-[calc(var(--sab)+8px)]",
+        "shrink-0 border-t border-line oa-context max-md:pb-[calc(var(--sab)+8px)]",
         compact ? "px-2.5 py-2" : "px-3 pb-2.5 pt-2 md:px-5 md:pb-4 md:pt-3",
       )}
       onPaste={onPaste}
@@ -374,7 +374,7 @@ export function Composer({
         </div>
       )}
       {!threadRootId && replyTo && (
-        <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-sidebar px-2.5 py-1.5 text-xs text-ink-2">
+        <div className="mb-1.5 flex items-center gap-1.5 rounded-md bg-hover px-2.5 py-1.5 text-xs text-ink-2">
           <CornerUpLeft className="size-3.5 shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate">
             回复 <span className="font-medium">{replyTo.sender ? displayName(remarks, replyTo.sender.id, replyTo.sender.name) : "消息"}</span>：
@@ -387,15 +387,15 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-lg border transition-colors oa-conic-glow bg-canvas",
-          dragging ? "border-ink bg-sunken/50" : "border-line-strong",
+          "relative rounded-lg border transition-colors oa-conic-glow",
+          dragging ? "border-ink bg-sunken/50" : "border-line-strong oa-input",
         )}
       >
         {slashMatches.length > 0 && (
           <div
             role="listbox"
             aria-label="命令"
-            className="absolute bottom-full left-0 z-20 mb-1.5 w-80 max-w-full overflow-hidden rounded-lg border border-line bg-canvas p-1 shadow-card"
+            className="absolute bottom-full left-0 z-20 mb-1.5 w-80 max-w-full overflow-hidden rounded-lg border border-line oa-pop-panel p-1 shadow-card"
             data-command-menu
           >
             {slashMatches.map((c, i) => (

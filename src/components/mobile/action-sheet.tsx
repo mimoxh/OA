@@ -31,7 +31,7 @@ export function ActionSheet({
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30" />
         <D.Content
-          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none rounded-t-2xl bg-canvas pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
+          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none rounded-t-2xl pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           // 面板在长按过程中弹出，手指仍按着时系统会把后续的长按选字落到面板上
           onContextMenu={(e) => e.preventDefault()}
@@ -54,12 +54,12 @@ export function ActionSheet({
                   a.danger ? "text-danger" : "text-ink-2",
                 )}
               >
-                <span className="flex size-11 items-center justify-center rounded-xl bg-sidebar">{a.icon}</span>
+                <span className="flex size-11 items-center justify-center rounded-xl bg-active">{a.icon}</span>
                 {a.label}
               </button>
             ))}
           </div>
-          <D.Close className="mx-4 block h-11 w-[calc(100%-2rem)] rounded-lg bg-sidebar text-[15px] text-ink active:bg-hover">取消</D.Close>
+          <D.Close className="mx-4 block h-11 w-[calc(100%-2rem)] rounded-lg bg-active text-[15px] text-ink active:bg-hover">取消</D.Close>
         </D.Content>
       </D.Portal>
     </D.Root>

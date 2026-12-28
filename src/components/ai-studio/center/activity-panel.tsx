@@ -178,7 +178,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                           </span>
                         )}
                         {e.trusted && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-panel-soft px-1.5 py-px text-[11px] font-medium text-ink-2" data-activity-trusted>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-hover px-1.5 py-px text-[11px] font-medium text-ink-2" data-activity-trusted>
                             <Zap className="size-3 text-[var(--dot-violet)]" />
                             信任策略自动执行
                           </span>
@@ -201,7 +201,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                       </div>
                       {e.summary && <div className="mt-1.5 break-words text-[13px] text-ink-2">{e.summary}</div>}
                       {e.diff.length > 0 && (
-                        <div className="mt-1.5 space-y-0.5 rounded-[7px] border border-line bg-panel-soft/60 px-2.5 py-1.5 text-[12px]">
+                        <div className="mt-1.5 space-y-0.5 rounded-[7px] border border-line bg-hover px-2.5 py-1.5 text-[12px]">
                           {e.diff.map((r, i) => (
                             <div key={i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2">
                               <span className="text-ink-3">{r.label}</span>
@@ -246,7 +246,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                         <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-ink-4" data-activity-audit>
                           <span>审计：</span>
                           {e.audit.map((a, i) => (
-                            <span key={i} className="rounded bg-panel-soft px-1.5 py-px font-mono tabular-nums text-ink-3" suppressHydrationWarning>
+                            <span key={i} className="rounded bg-hover px-1.5 py-px font-mono tabular-nums text-ink-3" suppressHydrationWarning>
                               {auditActionLabel(a.action)} {clock(a.at)}
                             </span>
                           ))}

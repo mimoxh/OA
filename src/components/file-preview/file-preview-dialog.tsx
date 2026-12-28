@@ -95,7 +95,7 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
           )}
         >
           {fullscreen ? (
-            <div className={cn("flex shrink-0 items-center gap-1 pt-[var(--sat)]", dark ? "bg-dock text-white" : "border-b border-line bg-canvas text-ink")} data-preview-header>
+            <div className={cn("flex shrink-0 items-center gap-1 pt-[var(--sat)]", dark ? "bg-dock text-white" : "border-b border-line oa-context text-ink")} data-preview-header>
               <D.Close className="p-3" aria-label="关闭">
                 <X className="size-6" />
               </D.Close>
@@ -106,7 +106,7 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
               <div className="mr-2">{download}</div>
             </div>
           ) : (
-            <div className={cn("flex h-12 shrink-0 items-center gap-3 pl-4 pr-2", dark ? "bg-dock text-white" : "border-b border-line bg-canvas text-ink")} data-preview-header>
+            <div className={cn("flex h-12 shrink-0 items-center gap-3 pl-4 pr-2", dark ? "bg-dock text-white" : "border-b border-line oa-context text-ink")} data-preview-header>
               <div className="min-w-0 flex-1">
                 <D.Title className={cn("truncate text-[14px] font-medium", dark ? "text-white/90" : "text-ink")}>{file.fileName}</D.Title>
                 {meta && <div className={cn("truncate text-[11px]", dark ? "text-white/50" : "text-ink-3")}>{meta}</div>}

@@ -46,7 +46,7 @@ const mmss = (ms: number) => {
 function StatusIcon({ status }: { status: CardPlanStep["status"] }) {
   if (status === "running") return <Loader2 className="size-3.5 animate-spin text-tag-orange-ink" />;
   if (status === "succeeded") return <Check className="size-3.5 text-tag-green-ink" />;
-  if (status === "failed") return <AlertTriangle className="size-3.5 text-danger" />;
+  if (status === "failed") return <AlertTriangle className="size-3.5 text-risk-ink" />;
   if (status === "skipped" || status === "canceled" || status === "undone") return <X className="size-3.5 text-ink-3" />;
   return <CircleDashed className="size-3.5 text-ink-3" />;
 }
@@ -129,7 +129,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
     <div
       onPointerMove={updateSpotlightCoords}
       className={cn(
-        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card",
+        "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas/40 shadow-card",
         fluid ? "w-full" : "w-[400px] max-w-[85vw] max-md:max-w-full",
       )}
       data-ai-plan={plan.id}
@@ -150,7 +150,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
         </div>
         <div className="mt-1.5 break-words text-[14.5px] font-semibold leading-snug text-ink">{plan.title}</div>
         {plan.notice && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-panel-soft px-2.5 py-1.5 text-xs text-ink-2" data-plan-notice>
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-hover px-2.5 py-1.5 text-xs text-ink-2" data-plan-notice>
             <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
             <span className="min-w-0 break-words">{plan.notice}</span>
           </div>
@@ -185,10 +185,10 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                 className={cn(
                   "rounded-[8px] border px-2.5 py-2 transition-[background-color,border-color,opacity] duration-medium ease-standard",
                   s.status === "running"
-                    ? "border-[var(--glow-1)]/40 bg-panel-soft"
+                    ? "border-[var(--glow-1)]/40 bg-hover"
                     : s.status === "failed"
                       ? "border-danger/40 bg-tag-red/30"
-                      : "border-transparent bg-panel-soft/60",
+                      : "border-transparent bg-hover",
                   !sel && plan.status === "PENDING" && "opacity-50",
                 )}
                 data-plan-step={s.index}
@@ -232,7 +232,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                     <span className="mt-0.5 block break-words text-[13px] leading-snug text-ink">{s.title}</span>
                     {s.summary && <span className="mt-0.5 block break-words text-xs leading-snug text-ink-2">{s.summary}</span>}
                     {!!s.fields?.length && (
-                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 rounded bg-sidebar px-1.5 py-1 text-[11px]">
+                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 rounded bg-hover px-1.5 py-1 text-[11px]">
                         {s.fields.slice(0, 5).map((f, i) => (
                           <span key={i} className="contents">
                             <span className="text-ink-3">{f.label}</span>
@@ -268,7 +268,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                       </span>
                     )}
                     {!!s.args?.length && (
-                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded bg-sidebar px-1.5 py-1 text-[11px]" data-step-args>
+                      <span className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 rounded bg-hover px-1.5 py-1 text-[11px]" data-step-args>
                         {s.args.map((a, i) => (
                           <span key={i} className="contents">
                             {/* 旧卡片里的英文参数名（如 description / startAt）同样显示为中文标签 */}
@@ -287,7 +287,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                       </span>
                     )}
                     {s.error && (s.status === "failed" || s.status === "skipped") && (
-                      <span className={cn("mt-1 block break-words text-[11px]", s.status === "failed" ? "text-danger" : "text-ink-3")} data-step-error>
+                      <span className={cn("mt-1 block break-words text-[11px]", s.status === "failed" ? "text-risk-ink" : "text-ink-3")} data-step-error>
                         {s.status === "failed" ? "失败：" : ""}
                         {s.error}
                       </span>
@@ -303,7 +303,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                               role="radio"
                               aria-checked={decision === d}
                               onClick={() => setDecisions({ ...decisions, [s.index]: d })}
-                              className={cn("h-6 flex-1 rounded border text-xs", decision === d ? (d === "approve" ? "border-accent bg-accent/10 font-medium text-accent" : "border-danger bg-tag-red font-medium text-tag-red-ink") : "border-line-strong text-ink-2")}
+                              className={cn("h-6 flex-1 rounded border text-xs", decision === d ? (d === "approve" ? "border-ink bg-active font-medium text-ink" : "border-danger bg-dot-red/10 font-medium text-risk-ink") : "border-line-strong text-ink-2")}
                             >
                               {d === "approve" ? "同意" : "驳回"}
                             </button>
@@ -315,7 +315,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                           rows={2}
                           maxLength={1000}
                           placeholder={decision === "reject" ? "驳回理由（必填）" : "审批意见（可选）"}
-                          className={cn("w-full resize-none rounded-md border p-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none", decision === "reject" && !reasons[s.index]?.trim() ? "border-danger/60" : "border-line-strong")}
+                          className={cn("oa-input w-full resize-none rounded-md border p-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-ink focus:outline-none", decision === "reject" && !reasons[s.index]?.trim() ? "border-danger/60" : "border-line-strong")}
                           data-step-reason
                         />
                       </span>
@@ -359,7 +359,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
           </div>
         )}
         {plan.status === "PARTIAL_FAILED" && plan.error && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-tag-red px-2.5 py-2 text-xs text-tag-red-ink">
+          <div className="mt-2 flex items-start gap-1.5 rounded-[7px] bg-dot-red/10 px-2.5 py-2 text-xs text-risk-ink">
             <AlertTriangle className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 break-words">
               第 {(plan.currentStep ?? 0) + 1} 步执行失败：{plan.error}。已完成的步骤已保留{retryable ? "，修正后可重试剩余步骤" : ""}。
@@ -378,11 +378,11 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
           <div className="mt-2.5 space-y-2 border-t border-line pt-2.5">
             {l3.length > 0 && (
               <div className="space-y-1.5">
-                <div className="flex items-start gap-1.5 rounded-[7px] bg-tag-red px-2.5 py-2 text-xs text-tag-red-ink">
+                <div className="flex items-start gap-1.5 rounded-[7px] bg-dot-red/10 px-2.5 py-2 text-xs text-risk-ink">
                   <ShieldAlert className="mt-px size-3.5 shrink-0" />
                   <span className="min-w-0 break-words">第 {l3.map((s) => s.index + 1).join("、")} 步是高风险操作（L3），执行后不可撤销；驳回审批必须填写理由。</span>
                 </div>
-                <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-panel-soft/70 px-2.5 py-2 text-xs text-ink-2">
+                <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-line bg-hover px-2.5 py-2 text-xs text-ink-2">
                   <input type="checkbox" className="mt-0.5 size-3.5 shrink-0 accent-[var(--dot-red)]" checked={ack} onChange={(e) => setAck(e.target.checked)} data-plan-strong-ack />
                   <span className="min-w-0 break-words">我已核对计划中的高风险步骤，确认执行</span>
                 </label>
@@ -397,7 +397,7 @@ export function ActionPlanCardView({ card, meId, fluid = false }: { card: Card; 
                   BTN,
                   "flex flex-1 items-center justify-center gap-1.5",
                   l3.length
-                    ? "bg-tag-red-ink text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
+                    ? "border border-danger/40 bg-dot-red/10 text-risk-ink transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
                     : "oa-btn-frosted",
                 )}
                 data-plan-approve={editable ? "" : undefined}

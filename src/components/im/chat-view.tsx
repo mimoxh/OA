@@ -235,8 +235,8 @@ export function ChatView({
     <QuickTaskProvider conv={conv} me={me} memberOptions={memberOptions} orcaEnabled={orcaEnabled}>
     <div className="flex h-app">
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 会话头：纯净不透残影白底 + 物理 1px 细底线 */}
-        <div className="sticky top-0 z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line-chrome bg-canvas px-5 max-md:h-14 max-md:gap-1.5 max-md:px-1.5">
+        {/* 会话头：沿用画布工具栏 + 物理 1px 细底线 */}
+        <div className="sticky top-0 z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line-chrome oa-toolbar px-5 max-md:h-14 max-md:gap-1.5 max-md:px-1.5">
           <button type="button" onClick={back} className="rounded-md p-1.5 text-ink-2 active:bg-hover md:hidden" aria-label="返回">
             <ChevronLeft className="size-6" />
           </button>
@@ -433,12 +433,12 @@ export function ChatView({
           onClearFocusSeq={clearFocusSeq}
         />
         {conv.type === "BOT" ? (
-          <div className="shrink-0 border-t border-line bg-sidebar px-4 py-3 text-center text-[13px] text-ink-3">
+          <div className="shrink-0 border-t border-line oa-context px-4 py-3 text-center text-[13px] text-ink-3">
             机器人会话不支持回复
           </div>
         ) : stale ? (
           <div
-            className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t border-line bg-sidebar px-4 py-3 text-[13px] text-ink-3 max-md:pb-[calc(var(--sab)+8px)]"
+            className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t border-line oa-context px-4 py-3 text-[13px] text-ink-3 max-md:pb-[calc(var(--sab)+8px)]"
             data-orca-group-stale
           >
             <span>这个群已从 Orca 移除，只保留历史消息</span>
@@ -576,8 +576,8 @@ function GroupSettings({
   };
 
   return (
-    <aside className={cn("flex h-full w-[280px] shrink-0 flex-col border-l border-line bg-sidebar", MOBILE_DRAWER)}>
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
+    <aside className={cn("oa-drawer-right flex h-full w-[280px] shrink-0 flex-col border-l border-line", MOBILE_DRAWER)}>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-line oa-context px-4">
         <div className="text-[15px] font-semibold text-ink">群设置</div>
         <button onClick={onClose} className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink" aria-label="关闭">
           <X className="size-4 max-md:size-5" />
@@ -601,9 +601,9 @@ function GroupSettings({
               maxLength={40}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submitRename()}
-              className="h-8 min-w-0 flex-1 rounded-md border border-line-strong px-2 text-sm focus:border-accent focus:outline-none"
+              className="h-8 min-w-0 flex-1 rounded-md border border-line-strong oa-input px-2 text-sm focus:border-ink focus:outline-none"
             />
-            <button onClick={submitRename} className="rounded p-1.5 text-accent hover:bg-hover" aria-label="确定">
+            <button onClick={submitRename} className="rounded p-1.5 text-ink-2 hover:bg-hover" aria-label="确定">
               <Check className="size-4" />
             </button>
           </div>
@@ -619,13 +619,13 @@ function GroupSettings({
           <span className="text-xs font-medium text-ink-3">成员（{members?.length ?? 0}）</span>
         </div>
         {adding && (
-          <div className="mb-2 rounded-md border border-line bg-canvas p-2">
+          <div className="mb-2 rounded-md border border-line oa-context p-2">
             <MemberMultiSelect members={memberOptions} value={addIds} onChange={setAddIds} exclude={memberIds} addLabel="选择成员" />
             <div className="mt-2 flex justify-end gap-1.5">
               <button onClick={() => { setAdding(false); setAddIds([]); }} className="rounded px-2 py-1 text-xs text-ink-2 hover:bg-hover">
                 取消
               </button>
-              <button onClick={submitAdd} disabled={!addIds.length || pending} className="rounded bg-accent px-2 py-1 text-xs font-medium text-white disabled:opacity-50">
+              <button onClick={submitAdd} disabled={!addIds.length || pending} className="rounded oa-btn-frosted px-2 py-1 text-xs font-medium disabled:opacity-50">
                 添加
               </button>
             </div>
@@ -658,7 +658,7 @@ function GroupSettings({
               拉入我的 Orca Bot
             </button>
             {pickingBot && (
-              <div className="mt-1 rounded-md border border-line bg-panel p-1.5">
+              <div className="mt-1 rounded-md border border-line oa-context p-1.5">
                 <p className="flex items-start gap-1.5 px-1 pb-1.5 text-xs leading-5 text-ink-3">
                   <Lock className="mt-1 size-3 shrink-0" />
                   Bot 进群后只有你和被授权的人能看到它，群里其他人（含群主）看不到。
@@ -733,7 +733,7 @@ function GroupSettings({
                     </span>
                   )}
                   {ROLE_LABEL[m.role] && (
-                    <span className="shrink-0 rounded bg-tag-blue px-1.5 py-0.5 text-[10px] text-tag-blue-ink">{ROLE_LABEL[m.role]}</span>
+                    <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] text-ink-2">{ROLE_LABEL[m.role]}</span>
                   )}
                   {!isMe && (
                     <ActionDropdownMenu

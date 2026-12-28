@@ -410,7 +410,7 @@ function PickerDialogBody({
           data-task-attachment-picker
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPaste={handlePaste}
-          className="oa-pop-panel fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-canvas shadow-pop focus:outline-none max-md:top-[4vh] max-md:max-h-[90vh]"
+          className="oa-pop-panel fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl shadow-pop focus:outline-none max-md:top-[4vh] max-md:max-h-[90vh]"
         >
           {/* 标题栏 */}
           <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">

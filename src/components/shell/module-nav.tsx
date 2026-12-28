@@ -29,7 +29,7 @@ export function ModuleNav({
       resize={modulePanel(mod.key, mod.label)}
       title={
         <Link href={mod.href} className="flex min-w-0 items-center gap-1.5">
-          <Icon className="size-4 shrink-0" style={{ color: mod.color }} />
+          <Icon className="size-4 shrink-0 text-ink-2" />
           <span className="truncate">{mod.label}</span>
         </Link>
       }

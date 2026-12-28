@@ -149,7 +149,7 @@ export function DesktopTopBar() {
   return (
     <header
       data-tauri-drag-region
-      className="fixed left-[var(--rail-w,72px)] right-0 top-0 z-30 flex h-10 select-none items-center gap-0.5 oa-rail bg-sidebar pl-2 pr-[146px]"
+      className="fixed left-[var(--rail-w,72px)] right-0 top-0 z-30 flex h-10 select-none items-center gap-0.5 oa-rail border-b pl-2 pr-[146px]"
     >
       <BarButton label="后退" disabled={!history.back} onClick={() => window.history.back()}>
         <ArrowLeft />

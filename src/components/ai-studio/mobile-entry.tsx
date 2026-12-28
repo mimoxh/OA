@@ -8,8 +8,8 @@ import { useAiPendingCount } from "./pending-count";
 export function AiStudioMobileEntry() {
   const pending = useAiPendingCount(true);
   return (
-    <Link href="/studio" className="flex items-center gap-3 rounded-xl border border-line bg-canvas p-3 active:bg-sidebar" data-mobile-ai-studio>
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-tag-purple text-tag-purple-ink">
+    <Link href="/studio" className="flex items-center gap-3 rounded-xl border border-line bg-canvas/40 p-3 active:bg-active" data-mobile-ai-studio>
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-active text-ink-2">
         <BotMessageSquare className="size-5" />
       </span>
       <span className="min-w-0 flex-1">
@@ -17,7 +17,7 @@ export function AiStudioMobileEntry() {
         <span className="block truncate text-xs text-ink-3">{pending > 0 ? `${pending} 项待我拍板` : "待拍板、定时巡检、执行轨迹与信任策略"}</span>
       </span>
       {pending > 0 && (
-        <span className="rounded-full bg-danger px-2 py-0.5 text-xs font-medium text-white" data-mobile-ai-pending>
+        <span className="rounded-full oa-obsidian-badge px-2 py-0.5 text-xs font-medium" data-mobile-ai-pending>
           {pending > 99 ? "99+" : pending}
         </span>
       )}

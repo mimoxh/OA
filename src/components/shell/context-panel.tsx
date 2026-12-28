@@ -75,7 +75,7 @@ export function ContextPanel({
   // 收起后保留一条窄栏占位，避免展开按钮浮在页面内容（面包屑、标题）上
   if (collapsed) {
     return (
-      <aside className={cn("sticky top-0 flex h-app w-11 shrink-0 flex-col items-center border-r border-line-chrome bg-panel-soft pt-3", className)}>
+      <aside className={cn("oa-context sticky top-0 flex h-app w-11 shrink-0 flex-col items-center border-r border-line-chrome pt-3", className)}>
         <button
           onClick={() => toggle(false)}
           className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3"
@@ -94,7 +94,7 @@ export function ContextPanel({
       id={asideId}
       style={{ "--panel-w": `min(${width}px, max(${resize.minWidth}px, calc(100% - ${resize.minContentWidth}px)))` } as CSSProperties}
       className={cn(
-        "oa-context group/panel sticky top-0 flex h-app shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas md:z-21 md:w-(--panel-w)",
+        "oa-context group/panel sticky top-0 flex h-app shrink-0 flex-col border-r border-line-chrome max-md:w-full max-md:border-r-0 max-md:bg-canvas md:z-21 md:w-(--panel-w)",
         className,
       )}
     >

@@ -73,7 +73,7 @@ export function StudioTabs({ current, pending }: { current: StudioTab; pending: 
               <span
                 className={cn(
                   "rounded-full px-1.5 py-px font-mono text-[11px] tabular-nums",
-                  active ? "oa-obsidian-badge" : "bg-sunken text-ink-3",
+                  active ? "oa-obsidian-badge" : "bg-hover text-ink-3",
                 )}
                 data-studio-tab-count
               >

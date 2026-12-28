@@ -172,7 +172,7 @@ describe("通透液态玻璃设计系统治理与静态红线", () => {
       const text = fs.readFileSync(file, "utf8");
       const rel = path.relative(ROOT, file);
       assert.doesNotMatch(text, /\btransition-all\b|transition:\s*all\b/, rel);
-      if (rel.replaceAll("\\", "/") !== GLASS_FILE && rel.replaceAll("\\", "/") !== "src/app/globals.css") assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
+      if (rel.replaceAll("\\", "/") !== GLASS_FILE && rel.replaceAll("\\", "/") !== "src/app/globals.css") assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，复用 globals.css 玻璃原语`);
       assert.doesNotMatch(text, /\bfont-serif\b|\b(?:Georgia|Times New Roman|Songti|SimSun|Noto Serif|Playfair)\b/i, `${rel} 不得使用衬线字体，用 --font-sans`);
       assert.doesNotMatch(text, /next\/font\/google/, `${rel} 不得引入外部 next/font/google`);
       assert.doesNotMatch(text, /@astryxdesign/, `${rel} 严禁引入 @astryxdesign/*`);
@@ -308,5 +308,61 @@ describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退�
     assert.match(drawer, /创建时间[\s\S]{0,160}tabular-nums/);
     const verBtn = deliv.match(/data-deliverable-version=[\s\S]*?<\/button>/);
     assert.ok(verBtn && /tabular-nums/.test(verBtn[0]), "deliverable-cell.tsx 版本徽标按钮必须包含 tabular-nums");
+  });
+});
+
+describe("玻璃表面与选中态", () => {
+  const css = declarations(read("src/app/globals.css"));
+  const component = (name: string) => read(`src/components/${name}.tsx`);
+
+  it("抽屉、弹层和底部操作表跟随画布，含挂在 body 上的 Portal", () => {
+    const paper = css.filter((d) => d.property === "--glass-paper");
+    assert.deepEqual(paper.map((d) => d.value.replace(/\s/g, "")), ["rgba(255,255,255,.78)", "rgba(255,255,255,.91)"]);
+    assert.match(paper[1].selector, /^(?:body|:root):has\(.*data-custom/);
+    for (const surface of [".oa-paper", ".oa-drawer-right", ".oa-pop-panel", ".oa-sheet-bottom"]) {
+      const rules = css.filter((d) => d.selector.split(", ").includes(surface));
+      assert.ok(rules.some((d) => d.property === "background-color" && d.value === "var(--glass-paper)"), surface);
+      assert.ok(rules.some((d) => d.property === "backdrop-filter" && d.value.includes("blur(22px)")), surface);
+    }
+  });
+
+  it("bg-active 使用半透明 Token，不能被无层实底覆盖", () => {
+    assert.ok(css.some((d) => d.property === "--color-active" && /rgba\(.*?,\s*0?\.\d+\)/.test(d.value)));
+    for (const d of css.filter((d) => /\.bg-active\b/.test(d.selector) && /^background/.test(d.property))) {
+      assert.equal(d.value, "var(--color-active)");
+    }
+  });
+
+  it("外壳和 AI 侧栏不垫实色，手机 AI 从底部进场", () => {
+    assert.ok(!read("src/app/(app)/layout.tsx").includes("bg-sidebar"));
+    for (const name of ["shell/app-rail", "desktop/desktop-topbar", "ai-studio/studio-panel"]) {
+      assert.ok(!component(name).includes("bg-sidebar"), name);
+    }
+    assert.match(component("ai-studio/studio-panel"), /oa-sheet-bottom[^"]*"\s+data-ai-studio="sheet"/);
+    assert.match(component("mobile/mobile-tab-bar"), /oa-rail/);
+  });
+
+  it("左右栏展开、收起及 IM 弹层使用统一玻璃类", () => {
+    const panel = component("shell/context-panel");
+    assert.equal(panel.match(/\boa-context\b/g)?.length, 2);
+    assert.doesNotMatch(panel, /bg-panel-soft|bg-sidebar/);
+    assert.match(panel, /max-md:bg-canvas/);
+    for (const name of ["im/thread-drawer", "im/search-drawer", "im/chat-view"]) {
+      const aside = component(name).match(/<aside[^>]+>/)?.[0] ?? "";
+      assert.match(aside, /oa-drawer-right/, name);
+      assert.doesNotMatch(aside, /bg-sidebar|bg-canvas/, name);
+      assert.ok(component(name).includes("oa-context"), name);
+    }
+  });
+
+  it("浅色计数徽标及子元素不用白字", () => {
+    for (const file of walkFiles(path.resolve(ROOT, "src"), new Set([".tsx"]))) {
+      const source = fs.readFileSync(file, "utf8");
+      if (!source.includes("oa-obsidian-badge")) continue;
+      for (const match of source.matchAll(/<[^<>]*oa-obsidian-badge[^<>]*>[^<]*(?:<span[^>]*>)?/g)) {
+        assert.doesNotMatch(match[0], /text-white\b/, file);
+      }
+    }
+    assert.doesNotMatch(component("ui/common").split("export function FilterPillLabel")[1].split("\n}")[0], /text-white/);
   });
 });

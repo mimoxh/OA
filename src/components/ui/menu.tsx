@@ -23,7 +23,7 @@ export function MenuContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "oa-pop-panel z-50 min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none",
+          "oa-pop-panel z-50 min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line p-1.5 text-[13.5px] shadow-pop focus:outline-none",
           className,
         )}
         {...props}
@@ -106,7 +106,7 @@ export function MenuSubContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "oa-pop-panel pointer-events-auto z-[60] min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line bg-canvas p-1.5 text-[13.5px] shadow-pop focus:outline-none",
+          "oa-pop-panel pointer-events-auto z-[60] min-w-48 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-[10px] border border-line p-1.5 text-[13.5px] shadow-pop focus:outline-none",
           className,
         )}
         {...props}
@@ -170,7 +170,7 @@ export function PopoverContent({ className, align = "start", sideOffset = 5, ...
       <P.Content
         align={align}
         sideOffset={sideOffset}
-        className={cn("oa-pop-panel z-50 rounded-[10px] border border-line bg-canvas p-2.5 text-[13.5px] shadow-pop focus:outline-none", className)}
+        className={cn("oa-pop-panel z-50 rounded-[10px] border border-line p-2.5 text-[13.5px] shadow-pop focus:outline-none", className)}
         {...props}
       />
     </P.Portal>

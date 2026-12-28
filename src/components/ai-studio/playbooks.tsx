@@ -35,13 +35,13 @@ export function PlaybookGrid({
           onClick={() => pick(p)}
           title={p.prompt}
           className={cn(
-            "oa-spotlight group flex min-w-0 items-start gap-2.5 rounded-[10px] border border-line bg-canvas text-left disabled:opacity-50",
+            "oa-spotlight group flex min-w-0 items-start gap-2.5 rounded-[10px] border border-line bg-canvas/40 text-left disabled:opacity-50",
             compact ? "px-3 py-2.5" : "px-3.5 py-3",
           )}
           data-studio-playbook={p.key}
         >
           <span
-            className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-line bg-panel-soft text-ink-3 group-hover:text-ink"
+            className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-line bg-hover text-ink-3 group-hover:text-ink"
             aria-hidden
           >
             <Sparkles className="size-3.5" />

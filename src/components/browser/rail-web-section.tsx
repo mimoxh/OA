@@ -92,7 +92,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
           {active && (
             <span
               aria-hidden
-              className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-accent"
+              className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-ink-2"
             />
           )}
 
@@ -102,7 +102,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               onClick={() => browser.activateTab(tab.id)}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors duration-instant",
-                active ? "border border-line bg-canvas font-semibold text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
+                active ? "border border-line bg-active font-semibold text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
                 tab.sleeping && !active && "opacity-75",
               )}
             >
@@ -123,7 +123,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               <span
                 className={cn(
                   "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-colors duration-instant",
-                  active ? "border border-line bg-canvas shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "hover:bg-hover",
+                  active ? "border border-line bg-active shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "hover:bg-hover",
                   tab.sleeping && !active && "opacity-75",
                 )}
               >
@@ -155,7 +155,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               browser.closeTab(tab.id);
             }}
             className={cn(
-              "absolute hidden items-center justify-center rounded-full bg-canvas text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/web:flex focus-visible:flex [&>svg]:size-3",
+              "absolute hidden items-center justify-center rounded-full oa-btn-keycap text-ink-3 shadow-sm ring-1 ring-line hover:text-ink group-hover/web:flex focus-visible:flex [&>svg]:size-3",
               expanded ? "right-1.5 top-1/2 size-5 -translate-y-1/2" : "right-1 top-0.5 size-4",
             )}
             data-rail-web-close={tab.id}

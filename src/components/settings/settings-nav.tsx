@@ -29,7 +29,7 @@ export function SettingsNav({ permissions, bots }: { permissions: string[]; bots
   ];
   const groups = [...new Set(items.map((i) => i.group))];
   return (
-    <nav className="sticky top-0 hidden h-app w-[200px] shrink-0 border-r border-line px-2 pt-4 md:block">
+    <nav className="oa-context sticky top-0 hidden h-app w-[200px] shrink-0 border-r border-line px-2 pt-4 md:block">
       <div className="mb-3 px-2 text-sm font-semibold text-ink">设置</div>
       {groups.map((g) => (
         <div key={g} className="mb-4">
@@ -45,7 +45,7 @@ export function SettingsNav({ permissions, bots }: { permissions: string[]; bots
                   href={i.href}
                   className={cn(
                     "flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors duration-instant hover:bg-hover [&>svg]:size-4",
-                    active && "bg-active/70 font-medium text-ink",
+                    active && "bg-active font-medium text-ink",
                   )}
                 >
                   {i.icon}

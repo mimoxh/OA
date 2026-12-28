@@ -856,7 +856,7 @@ export function TaskDrawer({
         <D.Content
           aria-describedby={undefined}
           data-task-drawer={detail.task.id}
-          className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line bg-canvas shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
+          className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPointerDownOutside={guardContextMenuOutside}
           onInteractOutside={guardContextMenuOutside}
