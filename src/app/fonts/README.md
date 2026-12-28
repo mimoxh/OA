@@ -1,0 +1,1 @@
+Inter 6.0.1 and Noto Sans SC 6.0.0 are unmodified variable WOFF2 files from @fontsource-variable/inter and @fontsource-variable/noto-sans-sc. Both use SIL OFL 1.1. See the LICENSE files in public/fonts. local.css maps the upstream weight and Unicode ranges to local files.

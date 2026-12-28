@@ -1229,19 +1229,19 @@ export function BaseWorkspace({
             data-bulk-dock
             className="oa-dock pointer-events-auto flex max-w-full items-center gap-2 overflow-x-auto rounded-[12px] px-3 py-2 text-[13px] [scrollbar-width:none] sm:gap-2.5 sm:px-3.5"
           >
-            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-white">
-              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-dock-fg/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-white">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-ink">
+              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-ink/15 px-1.5 font-mono text-[11.5px] font-semibold tabular-nums text-ink">
                 {selectedIds.size}
               </span>
               <span className="whitespace-nowrap">项已选</span>
             </span>
-            <span className="h-4 w-px shrink-0 bg-dock-fg/15" aria-hidden />
+            <span className="h-4 w-px shrink-0 bg-ink/15" aria-hidden />
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               {client.duplicateRows && (
                 <button
                   type="button"
                   onClick={() => void handleDuplicateRows([...selectedIds])}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-dock-fg/10 px-2 text-[12px] font-medium text-white transition-colors duration-instant hover:bg-dock-fg/18 active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-ink/10 px-2 text-[12px] font-medium text-ink transition-colors duration-instant hover:bg-ink/18 active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
                 >
                   <Copy className="size-3.5 shrink-0" />
                   复制所选
@@ -1250,7 +1250,7 @@ export function BaseWorkspace({
               <button
                 type="button"
                 onClick={() => void handleDeleteRows([...selectedIds])}
-                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-dot-red/22 px-2 text-[12px] font-medium text-dock-danger transition-colors duration-instant hover:bg-dot-red/35 hover:text-white active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-dot-red/22 px-2 text-[12px] font-medium text-danger transition-colors duration-instant hover:bg-dot-red/35 hover:text-ink active:scale-[0.96] sm:px-2.5 sm:text-[12.5px]"
               >
                 <Trash2 className="size-3.5 shrink-0" />
                 删除所选
@@ -1258,7 +1258,7 @@ export function BaseWorkspace({
               <button
                 type="button"
                 onClick={() => setSelectedIds(new Set())}
-                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-white/70 transition-colors duration-instant hover:bg-dock-fg/10 hover:text-white sm:text-[12.5px]"
+                className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-ink-2 transition-colors duration-instant hover:bg-ink/10 hover:text-ink sm:text-[12.5px]"
               >
                 取消选择
               </button>
@@ -1509,7 +1509,7 @@ function ToolbarPopover({
         className={cn(
           "inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium transition-[background-color,color,border-color] duration-instant",
           active
-            ? "oa-btn-obsidian"
+            ? "oa-btn-frosted"
             : "oa-btn-keycap text-ink-2 hover:text-ink",
         )}
       >

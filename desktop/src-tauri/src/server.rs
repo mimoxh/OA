@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::win::{simplify_path, Job, CREATE_NO_WINDOW};
+use crate::win::simplify_path;
+#[cfg(windows)]
+use crate::win::{Job, CREATE_NO_WINDOW};
 
 /// 与 server/desktop/main.ts 约定：端口被占用时以该退出码退出
 const EXIT_PORT_IN_USE: i32 = 98;
@@ -59,6 +62,7 @@ struct Inner {
 pub struct Server {
     runtime_dir: PathBuf,
     data_dir: Mutex<PathBuf>,
+    #[cfg(windows)]
     job: Option<Job>,
     inner: Mutex<Inner>,
 }
@@ -68,6 +72,7 @@ impl Server {
         Self {
             runtime_dir: simplify_path(runtime_dir),
             data_dir: Mutex::new(simplify_path(data_dir)),
+            #[cfg(windows)]
             job: Job::new(),
             inner: Mutex::new(Inner {
                 info: ServerInfo {
@@ -117,6 +122,7 @@ impl Server {
         inner.info = ServerInfo { status: Status::Starting, port, lan, addresses: Vec::new(), error: None };
         match self.spawn(port, lan) {
             Ok(process) => {
+                #[cfg(windows)]
                 if let Some(job) = &self.job {
                     job.assign(&process.child);
                 }
@@ -133,7 +139,7 @@ impl Server {
     }
 
     fn spawn(&self, port: u16, lan: bool) -> Result<Process, String> {
-        let node = self.runtime_dir.join("node.exe");
+        let node = self.runtime_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
         let app_dir = self.runtime_dir.join("app");
         let entry = app_dir.join("oa-server.mjs");
         if !node.exists() || !entry.exists() {
@@ -152,7 +158,10 @@ impl Server {
         let log_err = log.try_clone().map_err(|e| e.to_string())?;
 
         let token = random_token();
-        let child = Command::new(&node)
+        let mut command = Command::new(&node);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let child = command
             .arg(&entry)
             .current_dir(&app_dir)
             .env("OA_DATA_DIR", &data_dir)
@@ -165,7 +174,6 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("无法启动服务进程：{e}"))?;
         Ok(Process { child, token })

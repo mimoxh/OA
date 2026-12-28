@@ -278,6 +278,49 @@ describe("T11 个性化背景：大文件不经过会整份缓冲的 proxy", () 
     const { config } = await loadModule<{ config: { matcher: string[] } }>("@/proxy", ["config"]);
     const matched = (p: string) => config.matcher.some((m) => new RegExp(`^${m}$`).test(p));
     assert.equal(matched("/api/users/abc123/background"), false);
+    assert.equal(matched("/api/appearance/default"), false);
+    assert.equal(matched("/api/appearance/abc123"), false);
+    assert.equal(matched("/api/appearance/abc123/other"), true);
     for (const p of ["/api/users/abc123/background/x", "/api/users/background", "/api/users/a/b/background", "/api/docs/attachments", "/contacts", "/"]) assert.equal(matched(p), true, p);
   });
+});
+
+it("全局背景独立授权、逐级回落和图片校验", async () => {
+  const original = route;
+  await preset(me, me, "sand");
+  const card = await stored(me);
+  try {
+    route = await loadModule<RouteModule>("@/app/api/appearance/[id]/route", ["GET", "PUT", "POST", "DELETE"]);
+    const { appearance } = await import("@/lib/profile-background/appearance");
+    const active = async () => (await appearance(me)).active;
+    assert.equal(await active(), "white");
+    assert.equal((await call("GET", null, "default")).status, 401);
+    assert.equal((await call("DELETE", me, "default")).status, 403);
+    assert.equal((await upload(me, "default", PNG, "x.png", "image/png")).status, 403);
+    assert.equal((await preset(me, "default", "mist")).status, 403);
+    assert.equal((await upload(admin, "default", PNG, "x.png", "image/png")).status, 200);
+    const shared = await call("GET", me, "default");
+    assert.deepEqual(Buffer.from(await shared.arrayBuffer()), PNG);
+    assert.match(shared.headers.get("cache-control")!, /private/);
+    assert.equal((await upload(me, me, PNG, "x.svg", "image/png")).status, 400);
+    assert.equal((await upload(me, me, PNG, "x.jpg", "image/jpeg")).status, 400);
+    assert.equal((await preset(admin, me, "mist")).status, 403);
+    assert.equal((await preset(admin, "default", "mist")).status, 200);
+    assert.equal(await active(), "mist");
+    await preset(me, me, "white");
+    await preset(admin, "default", "pine");
+    assert.equal(await active(), "white");
+    await call("DELETE", me, me);
+    assert.equal(await active(), "pine");
+    for (const bytes of [SVG, WEBP, APNG, PNG_SIG]) assert.equal((await upload(me, me, bytes, "x.png", "image/png")).status, 400);
+    assert.equal((await call("POST", me, me, { headers: { "content-length": String(MAX + 1) } })).status, 413);
+    for (const [bytes, ext, mime] of [[PNG,"png","image/png"],[JPG,"jpg","image/jpeg"]] as const) {
+      assert.equal((await upload(me, me, bytes, "x."+ext, mime)).status, 200);
+      assert.equal((await call("GET", other, me)).status, 403);
+      const image = await call("GET", me, me);
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+      assert.equal((await call("GET", me, me, {headers: {"if-none-match": image.headers.get("etag")!}})).status, 304);
+    }
+    assert.deepEqual(await stored(me), card);
+  } finally { route = original; }
 });

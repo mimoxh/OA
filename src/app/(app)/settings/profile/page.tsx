@@ -1,6 +1,8 @@
+import { appearance } from "@/lib/profile-background/appearance";
+import { AppearanceDialog } from "@/components/settings/appearance";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
-import { PERMISSION_LABELS } from "@/lib/permissions";
+import { hasPermission, PERMISSION_LABELS } from "@/lib/permissions";
 import { DATA_SCOPE_LABELS, SCOPE_MODULES } from "@/lib/auth/data-scope";
 import { formatDate } from "@/lib/format";
 import { Page, PageHeader, Properties, Property, Section, TopBar } from "@/components/ui/page";
@@ -19,6 +21,7 @@ export default async function ProfilePage() {
       <TopBar crumbs={[{ label: "设置", href: "/settings" }, { label: "个人资料" }]} />
       <Page>
         <PageHeader icon="🙂" title="个人资料" description="管理你的基本信息与登录密码" />
+        <AppearanceDialog id={me.id} settings={await appearance(me.id)} admin={hasPermission(perms, "settings:apps")} />
         <ProfileForm initial={{ name: user.name, title: user.title ?? "", phone: user.phone ?? "", avatarColor: user.avatarColor }} />
 
         <Section title="账号信息" className="mt-10">

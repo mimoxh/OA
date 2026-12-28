@@ -24,10 +24,10 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <div className="w-full max-w-[380px]">
         <div className="mb-7 text-center">
           <div
-            className="mx-auto mb-4 flex size-11 items-center justify-center rounded-[12px] text-[18px] font-semibold text-white"
+            className="mx-auto mb-4 flex size-11 items-center justify-center rounded-[12px] text-[18px] font-semibold text-ink"
             style={{
-              background: "var(--obsidian-surface)",
-              boxShadow: "var(--obsidian-rim), var(--obsidian-shadow)",
+              background: "var(--frosted-surface)",
+              boxShadow: "var(--frosted-rim), var(--frosted-shadow)",
             }}
           >
             协

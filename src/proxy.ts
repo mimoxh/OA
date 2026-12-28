@@ -40,5 +40,5 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   // 个性化背景接口不走 proxy：这里会把请求体整份缓冲并在 60MB 处截断，而它要流式接收 100MB 图片；登录由路由自己校验
-  matcher: ["/((?!api/users/[^/]+/background$|_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico)$).*)"],
+  matcher: ["/((?!api/appearance/[^/]+$|api/users/[^/]+/background$|_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico)$).*)"],
 };

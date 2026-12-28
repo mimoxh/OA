@@ -101,7 +101,7 @@ export function GalleryView({
           <div
             data-gallery-card={row.id}
             onClick={() => onOpenRow(row.id)}
-            className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-canvas transition-all hover:border-line-strong hover:shadow-sm"
+            className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line bg-canvas transition-[border-color,box-shadow] hover:border-line-strong hover:shadow-sm"
           >
             <div
               className="flex h-20 items-center justify-center bg-gradient-to-br from-sidebar to-hover/70 text-3xl"

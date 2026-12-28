@@ -108,7 +108,7 @@ export function AppContentFrame({ desktop, children }: { desktop: boolean; child
     >
       <div
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line md:bg-canvas",
+          "oa-paper flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line md:bg-canvas",
           active && "md:hidden",
         )}
       >

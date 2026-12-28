@@ -94,7 +94,7 @@ export function ContextPanel({
       id={asideId}
       style={{ "--panel-w": `min(${width}px, max(${resize.minWidth}px, calc(100% - ${resize.minContentWidth}px)))` } as CSSProperties}
       className={cn(
-        "group/panel sticky top-0 flex h-app shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas md:z-21 md:w-(--panel-w)",
+        "oa-context group/panel sticky top-0 flex h-app shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas md:z-21 md:w-(--panel-w)",
         className,
       )}
     >

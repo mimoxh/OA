@@ -890,7 +890,7 @@ function StudioChat({
               onClick={() => void submit()}
               className={cn(
                 "flex size-7 shrink-0 items-center justify-center rounded-[7px]",
-                !text.trim() || disabled || uploading ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
+                !text.trim() || disabled || uploading ? "bg-sunken text-ink-4" : "oa-btn-frosted",
               )}
               title={uploading ? "正在上传文件" : "发送"}
               aria-label={uploading ? "正在上传文件" : "发送"}

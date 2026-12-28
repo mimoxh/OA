@@ -3173,3 +3173,11 @@ model OrcaGroupBranchRead {
   @@id([branchId, userId])
   @@index([userId])
 }
+
+/// Workspace wallpaper. "default" or a user ID, separate from contact cards.
+model Appearance {
+  id String @id
+  preset String?
+  image String?
+  mime String?
+}

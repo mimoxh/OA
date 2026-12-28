@@ -377,7 +377,7 @@ export function VoiceInputButton({ onText, disabled, language, className, barCla
                 <button type="button" onClick={cancel} className="oa-btn-keycap h-7 rounded-[7px] px-2.5 text-[12.5px] font-medium text-ink-2">
                   取消
                 </button>
-                <button type="button" onClick={() => void finish()} className="oa-btn-obsidian h-7 rounded-[7px] px-2.5 text-[12.5px] font-medium">
+                <button type="button" onClick={() => void finish()} className="oa-btn-frosted h-7 rounded-[7px] px-2.5 text-[12.5px] font-medium">
                   完成识别
                 </button>
               </span>

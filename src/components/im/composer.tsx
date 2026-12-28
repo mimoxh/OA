@@ -466,7 +466,7 @@ export function Composer({
             disabled={empty}
             className={cn(
               "oa-send-btn flex h-[30px] shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium transition-[opacity,transform] duration-fast",
-              empty ? "bg-sunken text-ink-4" : "oa-btn-obsidian",
+              empty ? "bg-sunken text-ink-4" : "oa-btn-frosted",
             )}
           >
             <SendHorizontal className="oa-send-icon size-3.5" />

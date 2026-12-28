@@ -7,7 +7,7 @@ type Variant = "primary" | "default" | "ghost" | "danger" | "subtle";
 type Size = "xs" | "sm" | "md";
 
 const variants: Record<Variant, string> = {
-  primary: "oa-btn-obsidian",
+  primary: "oa-btn-frosted",
   default: "oa-btn-keycap",
   ghost: "oa-btn-ghost",
   subtle: "bg-sunken text-ink hover:bg-active active:scale-[0.97] transition-[background-color,transform] duration-instant",

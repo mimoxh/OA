@@ -194,7 +194,7 @@ export function HandoffDialog({
                 <OrcaLink
                   href={openChatHref}
                   onClick={() => setOpen(false)}
-                  className="oa-btn-obsidian inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-white"
+                  className="oa-btn-frosted inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-ink"
                   data-orca-handoff-open-chat
                 >
                   打开会话
@@ -203,7 +203,7 @@ export function HandoffDialog({
               ) : (
                 <Link
                   href={openChatHref}
-                  className="oa-btn-obsidian inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-white"
+                  className="oa-btn-frosted inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium text-ink"
                   data-orca-handoff-open-chat
                 >
                   打开会话

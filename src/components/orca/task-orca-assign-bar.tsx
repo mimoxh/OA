@@ -129,7 +129,7 @@ export function TaskOrcaConfigBar({
 
   return (
     <div
-      className="rounded-[9px] border border-line bg-panel-soft px-3.5 py-2.5 transition-all duration-fast"
+      className="rounded-[9px] border border-line bg-panel-soft px-3.5 py-2.5 transition-[border-color,box-shadow] duration-fast"
       data-orca-dispatch-config-bar
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

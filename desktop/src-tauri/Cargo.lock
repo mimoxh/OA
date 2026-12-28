@@ -2308,6 +2308,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "webview2-com",
+ "window-vibrancy",
  "windows",
 ]
 

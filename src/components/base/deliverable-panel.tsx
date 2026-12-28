@@ -429,7 +429,7 @@ function SubmitArea({
       />
       {progress !== null && (
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-hover">
-          <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${progress}%` }} />
+          <div className="h-full rounded-full bg-accent transition-[width,background-color]" style={{ width: `${progress}%` }} />
         </div>
       )}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">

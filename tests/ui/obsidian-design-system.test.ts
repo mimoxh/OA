@@ -75,7 +75,7 @@ function cssViolations(css: string): string[] {
   return out;
 }
 
-describe("曜石冷银设计系统治理与静态红线", () => {
+describe("通透液态玻璃设计系统治理与静态红线", () => {
   it("样式表只用时长 Token 与表面 Token，且每个动画都在 prefers-reduced-motion 下关闭", () => {
     for (const file of walkFiles(path.resolve(ROOT, "src"), new Set([".css"]))) {
       assert.deepEqual(cssViolations(fs.readFileSync(file, "utf8")), [], path.relative(ROOT, file));
@@ -99,7 +99,7 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     const agents = read("AGENTS.md");
     const pkg = read("package.json");
 
-    assert.match(doc, /曜石冷银/);
+    assert.match(doc, /通透液态玻璃/);
     assert.match(doc, /@astryxdesign/);
     assert.match(doc, /--surface-app/);
     assert.match(doc, /--ease-expressive/);
@@ -117,9 +117,14 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     assert.doesNotMatch(pkg, /@astryxdesign/);
   });
 
-  it("globals.css 完整定义曜石冷银 Token、五档时长、四条物理曲线与减动效降级", () => {
+  it("globals.css 完整定义通透液态玻璃 Token、五档时长、四条物理曲线与减动效降级", () => {
     const css = read("src/app/globals.css");
+    assert.doesNotMatch(css, /oa-btn-obsidian|#(?:6366f1|a855f7|06b6d4)|transition:\s*all\b/);
+    assert.match(css, /--frosted-surface: linear-gradient\(180deg, rgba\(255,255,255,\.94\), rgba\(230,235,241,\.79\)\)/);
+    assert.match(css, /--dot-blue: #607d96/);
+    assert.match(css, /@supports not \(backdrop-filter/);
     const requiredTokens = [
+      "blur(22px) saturate(1.6)", "#262930", "#353941", "#5d6470", "#8c93a0", "Noto Sans SC", "Inter",
       "--surface-app:",
       "--surface-panel:",
       "--surface-panel-soft:",
@@ -129,7 +134,7 @@ describe("曜石冷银设计系统治理与静态红线", () => {
       "--ink-3:",
       "--ink-4:",
       "--brand:",
-      "--obsidian-surface:",
+      "--frosted-surface:",
       "--keycap-surface:",
       "--dot-blue:",
       "--dot-amber:",
@@ -156,17 +161,18 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     assert.doesNotMatch(css, /font-serif|Georgia|Times New Roman|Songti|Noto Serif|Playfair/i);
   });
 
-  it("毛玻璃唯一例外：个性化背景上的信息卡片，而且规范文档写明了是哪个文件", () => {
+  it("组件直接使用 backdrop-blur 的唯一例外：个性化背景上的信息卡片，而且规范文档写明了是哪个文件", () => {
     assert.match(read(GLASS_FILE), /\bbackdrop-blur\b/, "例外文件自己要用到毛玻璃，否则应取消例外");
     assert.ok(read("docs/OA_DESIGN_SYSTEM.md").includes(GLASS_FILE), "规范文档应写明唯一例外的文件");
   });
 
-  it("src/ 全量源码满足零毛玻璃（唯一例外见上）、零衬线字体、零外部 Google Fonts 与零 @astryxdesign 引入", () => {
+  it("src/ 全量源码满足集中管理玻璃、零衬线字体、零外部 Google Fonts 与零 @astryxdesign 引入", () => {
     const files = walkFiles(path.resolve(ROOT, "src"), new Set([".ts", ".tsx", ".css"]));
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
       const rel = path.relative(ROOT, file);
-      if (rel.replaceAll("\\", "/") !== GLASS_FILE) assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
+      assert.doesNotMatch(text, /\btransition-all\b|transition:\s*all\b/, rel);
+      if (rel.replaceAll("\\", "/") !== GLASS_FILE && rel.replaceAll("\\", "/") !== "src/app/globals.css") assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
       assert.doesNotMatch(text, /\bfont-serif\b|\b(?:Georgia|Times New Roman|Songti|SimSun|Noto Serif|Playfair)\b/i, `${rel} 不得使用衬线字体，用 --font-sans`);
       assert.doesNotMatch(text, /next\/font\/google/, `${rel} 不得引入外部 next/font/google`);
       assert.doesNotMatch(text, /@astryxdesign/, `${rel} 严禁引入 @astryxdesign/*`);
@@ -181,11 +187,11 @@ describe("曜石冷银设计系统治理与静态红线", () => {
   });
 });
 
-describe("曜石冷银精工基础组件渲染契约", () => {
-  it("Button 主操作使用曜石镜面样式，默认按钮使用纯白键帽样式", () => {
+describe("通透液态玻璃精工基础组件渲染契约", () => {
+  it("Button 主操作使用浅色玻璃样式，默认按钮使用纯白键帽样式", () => {
     const primaryHtml = renderToStaticMarkup(createElement(Button, { variant: "primary" }, "新建任务"));
     const defaultHtml = renderToStaticMarkup(createElement(Button, { variant: "default" }, "筛选"));
-    assert.match(primaryHtml, /oa-btn-obsidian/);
+    assert.match(primaryHtml, /oa-btn-frosted/);
     assert.match(defaultHtml, /oa-btn-keycap/);
   });
 
@@ -227,7 +233,7 @@ describe("曜石冷银精工基础组件渲染契约", () => {
 });
 
 describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退场 / 单层框 / tabular-nums）", () => {
-  it("悬浮黑曜石 Dock 消除双重水平位移并防断行", () => {
+  it("悬浮浅玻璃 Dock 消除双重水平位移并防断行", () => {
     const css = read("src/app/globals.css");
     const dockKeyframes = css.match(/@keyframes\s+oa-dock-rise\s*\{[\s\S]*?\n\s*\}/);
     assert.ok(dockKeyframes, "globals.css 缺少 oa-dock-rise 关键帧");

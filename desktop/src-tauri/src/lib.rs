@@ -2,6 +2,7 @@ mod browser;
 mod config;
 mod datadir;
 mod server;
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
 mod win;
 
 use std::collections::HashSet;
@@ -291,6 +292,9 @@ fn forget_server(state: State<'_, AppState>, url: String) -> Result<(), String> 
 /// 弹出文件夹选择框，返回实际将使用的位置（取消时为 null）
 #[tauri::command]
 async fn pick_data_dir(app: AppHandle, window: WebviewWindow) -> Result<Option<datadir::Target>, String> {
+    #[cfg(target_os = "macos")]
+    let owner = { let _ = window; 0 };
+    #[cfg(windows)]
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
     let current = app.state::<AppState>().server.data_dir();
     let start = current.parent().map(|p| p.to_path_buf());
@@ -591,7 +595,17 @@ pub fn run() {
                 quitting: AtomicBool::new(false),
             });
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let material = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ready = material.clone();
+            #[cfg(target_os = "macos")]
+            let ua = format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15 OADesktop/{}", app.package_info().version);
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .transparent(cfg!(any(windows, target_os = "macos")))
+                .on_page_load(move |view, payload| {
+                    if payload.event() == tauri::webview::PageLoadEvent::Finished && ready.load(Ordering::Acquire) {
+                        let _ = view.eval("document.documentElement.dataset.oaMaterial='native'");
+                    }
+                })
                 .title(APP_TITLE)
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(960.0, 640.0)
@@ -600,8 +614,17 @@ pub fn run() {
                 .shadow(true)
                 // 关闭 Tauri 的原生拖放拦截，否则 WebView2 里 HTML5 拖拽（看板、侧栏排序、文件拖入）全部失效
                 .disable_drag_drop_handler()
-                .additional_browser_args(&browser_args)
-                .build()?;
+                .additional_browser_args(&browser_args);
+            #[cfg(target_os = "macos")]
+            let builder = builder.user_agent(&ua);
+            let window = builder.build()?;
+            #[cfg(windows)]
+            material.store(window_vibrancy::apply_mica(&window, Some(false)).is_ok(), Ordering::Release);
+            #[cfg(target_os = "macos")]
+            material.store(window_vibrancy::apply_vibrancy(
+                &window, window_vibrancy::NSVisualEffectMaterial::Sidebar, None, None,
+            ).is_ok(), Ordering::Release);
+            #[cfg(windows)]
             win::append_user_agent(&window, format!("OADesktop/{}", app.package_info().version));
 
             build_tray(app)?;

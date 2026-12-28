@@ -636,7 +636,7 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
         </div>
         {t.subtasks.length > 0 && (
           <div className="mb-1 h-1 overflow-hidden rounded-full bg-hover">
-            <div className="h-full bg-dot-teal transition-all" style={{ width: `${(subDone / t.subtasks.length) * 100}%` }} />
+            <div className="h-full bg-dot-teal transition-[width,background-color]" style={{ width: `${(subDone / t.subtasks.length) * 100}%` }} />
           </div>
         )}
         <ul>

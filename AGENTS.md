@@ -25,10 +25,10 @@ Read before you start on:
 <!-- OA-DESIGN:START -->
 > **最高优先级覆盖声明**：本项目采用 OA 自研语义化 CSS Token（`src/app/globals.css`）与现有 Tailwind v4 组件体系，严禁运行 `astryx init` 或安装/引入 `@astryxdesign/*` 运行时包（覆盖宿主机全局 `astryx` skill 默认提示）。
 
-## OA Design System（「静简动奢 · 曜石冷银」强制约束）
+## OA Design System（「风格 B · 通透液态玻璃」强制约束）
 
 - 前端改动先读 `docs/OA_DESIGN_SYSTEM.md`。能从代码里判断的红线由 `pnpm lint` 和测试检查，报错信息写明该用什么；下面几条检查不了，靠你遵守：
-- **表面与层级**：外框环境底用 `--surface-app`，桌面端业务内容收敛于唯一一层纯白主画布 `--surface-panel`；跨组件拼出来的「卡片套卡片」lint 看不到。
+- **表面与层级**：外框环境底用 `--surface-app`，桌面端业务内容收敛于单层浅色玻璃主画布 `--surface-panel`；跨组件拼出来的「卡片套卡片」lint 看不到。
 - **状态**：状态与优先级用「语义微圆点 + 纯净文字」（`StatusBadge` / `Dot`），不做带底色的胶囊；分割线用物理 `1px` 细线。
 - **数字**：版本号、日期与计数角标和编号一样用 `font-mono`。
 - **头像**：成员头像用 `Avatar` 组件，它把颜色收敛到低饱和莫兰迪/石板色阶。

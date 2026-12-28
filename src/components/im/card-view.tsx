@@ -89,7 +89,7 @@ function BizCardView({ messageId, card, fluid }: { messageId: string; card: Card
                   key={a.key}
                   disabled={pending}
                   onClick={() => act("approve")}
-                  className="oa-btn-obsidian h-7 flex-1 rounded-[7px] px-3 text-[13px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+                  className="oa-btn-frosted h-7 flex-1 rounded-[7px] px-3 text-[13px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
                 >
                   {a.label}
                 </button>
@@ -270,7 +270,7 @@ function DraftCardView({ card, meId, fluid }: { card: Card; meId: string; fluid:
             <button
               disabled={pending}
               onClick={confirm}
-              className="oa-btn-obsidian h-7 flex-1 rounded-[7px] px-3 text-[13px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+              className="oa-btn-frosted h-7 flex-1 rounded-[7px] px-3 text-[13px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
             >
               {status === "FAILED" ? "重新确认" : (DRAFT_CONFIRM_LABEL[draft.kind] ?? "确认")}
             </button>

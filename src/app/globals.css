@@ -1,3 +1,4 @@
+@import "./fonts/local.css";
 @import "tailwindcss" source("..");
 
 /* 深色主题以根元素的 .dark 类或 data-theme="dark" 显式开启（应用背景固定为浅色，不跟随系统 prefers-color-scheme，
@@ -11,12 +12,12 @@
 }
 
 /* ============================================================================
-   OA 「静简动奢 · 曜石冷银（Obsidian Slate）」语义 Token 与物理动效底座
-   默认锁定 :root（obsidian），同时预留 data-theme 扩展能力
+   OA 「静简动奢 · 通透液态玻璃」语义 Token 与物理动效底座
+   默认锁定 :root（frosted），同时预留 data-theme 扩展能力
    ============================================================================ */
 :root {
   /* 表面层级 */
-  --surface-app: #f6f7f9;
+  --surface-app: #ffffff;
   --surface-panel: #ffffff;
   --surface-panel-soft: #f9fafb;
   --surface-sunken: #f1f3f7;
@@ -25,23 +26,23 @@
   --surface-pressed: rgba(15, 23, 42, 0.06);
 
   /* 物理 1px 细分割线 */
-  --line: rgba(15, 23, 42, 0.075);
+  --line: rgba(38, 42, 48, 0.09);
   --line-strong: rgba(15, 23, 42, 0.14);
   --line-chrome: rgba(15, 23, 42, 0.07);
 
   /* 四级语义墨色 */
-  --ink-1: #0f172a;
-  --ink-2: #334155;
-  --ink-3: #64748b;
-  --ink-4: #94a3b8;
+  --ink-1: #262930;
+  --ink-2: #353941;
+  --ink-3: #5d6470;
+  --ink-4: #8c93a0;
 
-  /* 精工曜石主操作色与微立体高光 */
-  --brand: #18181b;
-  --brand-hover: #27272a;
-  --brand-on: #ffffff;
-  --obsidian-surface: linear-gradient(180deg, #27272a 0%, #121215 100%);
-  --obsidian-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  --obsidian-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(15, 23, 42, 0.22);
+  /* 精工玻璃主操作色与微立体高光 */
+  --brand: #353941;
+  --brand-hover: #262930;
+  --brand-on: #262930;
+  --frosted-surface: linear-gradient(180deg, rgba(255,255,255,.94), rgba(230,235,241,.79));
+  --frosted-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --frosted-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(15, 23, 42, 0.22);
 
   /* 次级键帽微浮雕 */
   --keycap-bg: #ffffff;
@@ -50,18 +51,18 @@
   --keycap-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 
   /* 单圆点语义色（7px 圆点着色，无彩色糖果底块） */
-  --dot-blue: #3b82f6;
-  --dot-amber: #d97706;
-  --dot-teal: #0f9d8a;
-  --dot-violet: #7c6ce0;
-  --dot-red: #dc5a5a;
-  --dot-gray: #94a3b8;
+  --dot-blue: #607d96;
+  --dot-amber: #997244;
+  --dot-teal: #477f78;
+  --dot-violet: #827895;
+  --dot-red: #ac6265;
+  --dot-gray: #8c93a0;
   --dot-brown: #8c7361;
   --dot-pink: #c0608a;
 
-  /* 悬浮黑曜石批量舱与 3D 通知栈 */
-  --dock-bg: #1a1c24;
-  --dock-fg: #f8fafc;
+  /* 悬浮浅玻璃批量舱与 3D 通知栈 */
+  --dock-bg: #f6f8fb;
+  --dock-fg: #262930;
 
   /* 个性化背景预设（资料面板整面铺底，低饱和；清单在 src/lib/profile-background/model.ts） */
   --profile-bg-mist: linear-gradient(160deg, #eef1f6 0%, #cfd8e6 55%, #b4c0d4 100%);
@@ -73,10 +74,10 @@
   --profile-bg-graphite: linear-gradient(160deg, #6b7280 0%, #3f4652 50%, #22262e 100%);
   --profile-bg-midnight: linear-gradient(160deg, #33415c 0%, #1b2540 55%, #0c1222 100%);
 
-  /* 冷靛青追光与锥形流光环 */
-  --glow-1: #6366f1;
-  --glow-2: #06b6d4;
-  --glow-3: #a855f7;
+  /* 冷银追光与锥形流光环 */
+  --glow-1: #667685;
+  --glow-2: #82959c;
+  --glow-3: #75808a;
 
   /* Astryx × Lucian 五档时长与四条物理曲线 */
   --duration-instant: 70ms;
@@ -103,39 +104,6 @@
   }
 }
 
-/* 可选扩展主题变量映射（默认产品界面始终锁定 :root 曜石冷银） */
-html[data-theme="stone"] {
-  --surface-app: #f7f6f3;
-  --surface-sunken: #f0eee9;
-  --surface-inset: #f0eee9;
-  --brand: #292524;
-  --brand-hover: #44403c;
-  --obsidian-surface: linear-gradient(180deg, #3c3836 0%, #1c1917 100%);
-}
-html[data-theme="indigo"] {
-  --brand: #1e293b;
-  --brand-hover: #334155;
-  --obsidian-surface: linear-gradient(180deg, #334155 0%, #0f172a 100%);
-}
-html[data-theme="pine"] {
-  --surface-app: #f5f7f6;
-  --brand: #14332a;
-  --brand-hover: #1d463a;
-  --obsidian-surface: linear-gradient(180deg, #1d463a 0%, #0e241d 100%);
-}
-html[data-theme="violet"] {
-  --surface-app: #f7f6fa;
-  --brand: #272042;
-  --brand-hover: #372d5c;
-  --obsidian-surface: linear-gradient(180deg, #372d5c 0%, #1c1730 100%);
-}
-html[data-theme="midnight"] {
-  --surface-app: #eef1f6;
-  --brand: #0f172a;
-  --brand-hover: #1e293b;
-  --obsidian-surface: linear-gradient(180deg, #1e293b 0%, #090e1a 100%);
-}
-
 @theme {
   /* 全站双栈无衬线 + 等宽数字（离线安全，全站 0 衬线） */
   --font-sans: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
@@ -146,40 +114,40 @@ html[data-theme="midnight"] {
   --container-page: 1120px;
   --container-page-wide: 1600px;
 
-  /* 曜石冷银核心语义色映射（向后兼容全部现有 Tailwind 工具类） */
-  --color-ink: #0f172a;
-  --color-ink-2: #334155;
-  --color-ink-3: #64748b;
-  --color-ink-4: #94a3b8;
+  /* 通透液态玻璃核心语义色映射（向后兼容全部现有 Tailwind 工具类） */
+  --color-ink: #262930;
+  --color-ink-2: #353941;
+  --color-ink-3: #5d6470;
+  --color-ink-4: #8c93a0;
 
-  --color-line: rgba(15, 23, 42, 0.075);
+  --color-line: rgba(38, 42, 48, 0.09);
   --color-line-strong: rgba(15, 23, 42, 0.14);
   --color-line-chrome: rgba(15, 23, 42, 0.07);
 
   --color-hover: rgba(15, 23, 42, 0.035);
   --color-active: rgba(15, 23, 42, 0.06);
-  --color-sidebar: #f6f7f9;
+  --color-sidebar: #ffffff;
   --color-canvas: #ffffff;
   --color-panel-soft: #f9fafb;
   --color-sunken: #f1f3f7;
 
-  /* 主操作色升级为精工曜石黑，柔底升级为冷银灰，语义链接色保留克制冷蓝 */
-  --color-brand: #18181b;
-  --color-brand-hover: #27272a;
-  --color-brand-on: #ffffff;
-  --color-accent: #18181b;
-  --color-accent-hover: #27272a;
+  /* 主操作色升级为精工雾灰，柔底升级为冷银灰，语义链接色保留克制冷蓝 */
+  --color-brand: #353941;
+  --color-brand-hover: #262930;
+  --color-brand-on: #262930;
+  --color-accent: #353941;
+  --color-accent-hover: #262930;
   --color-accent-soft: #eef1f6;
-  --color-link: #2563eb;
-  --color-danger: #dc5a5a;
+  --color-link: #45657c;
+  --color-danger: #ac6265;
 
   /* 单圆点语义色 */
-  --color-dot-blue: #3b82f6;
-  --color-dot-amber: #d97706;
-  --color-dot-teal: #0f9d8a;
-  --color-dot-violet: #7c6ce0;
-  --color-dot-red: #dc5a5a;
-  --color-dot-gray: #94a3b8;
+  --color-dot-blue: #607d96;
+  --color-dot-amber: #997244;
+  --color-dot-teal: #477f78;
+  --color-dot-violet: #827895;
+  --color-dot-red: #ac6265;
+  --color-dot-gray: #8c93a0;
   --color-dot-brown: #8c7361;
   --color-dot-pink: #c0608a;
 
@@ -211,9 +179,9 @@ html[data-theme="midnight"] {
   --color-tag-green: #edf7f5;
   --color-tag-green-ink: #0f6b5f;
   --color-tag-blue: #eff5fe;
-  --color-tag-blue-ink: #1d4ed8;
+  --color-tag-blue-ink: #405e7a;
   --color-tag-purple: #f4f2fc;
-  --color-tag-purple-ink: #5b48b5;
+  --color-tag-purple-ink: #655c79;
   --color-tag-pink: #fbf1f6;
   --color-tag-pink-ink: #9d3268;
   --color-tag-red: #fdf2f2;
@@ -353,7 +321,7 @@ html[data-theme="midnight"] {
     }
   }
   ::selection {
-    background: rgba(99, 102, 241, 0.16);
+    background: rgba(102, 118, 133, 0.16);
     color: var(--ink-1);
   }
   * {
@@ -373,20 +341,20 @@ html[data-theme="midnight"] {
    精工微交互组件样式（Obsidian / Keycap / Spotlight / Conic Glow / Shimmer / Dock）
    ============================================================================ */
 @layer components {
-  /* 1. 曜石镜面内高光主按钮（悬停柔和斜向微光束扫过 + 按压 0.96 阻尼，仅单击触发） */
-  .oa-btn-obsidian {
+  /* 1. 玻璃镜面内高光主按钮（悬停柔和斜向微光束扫过 + 按压 0.96 阻尼，仅单击触发） */
+  .oa-btn-frosted {
     position: relative;
     overflow: hidden;
-    background: var(--obsidian-surface);
+    background: var(--frosted-surface);
     color: var(--brand-on);
-    border: 1px solid rgba(15, 23, 42, 0.9);
-    box-shadow: var(--obsidian-rim), var(--obsidian-shadow);
+    border: 1px solid rgba(38, 42, 48, 0.12);
+    box-shadow: var(--frosted-rim), var(--frosted-shadow);
     transition:
       transform var(--duration-fast) var(--ease-standard),
       box-shadow var(--duration-fast) var(--ease-standard),
       filter var(--duration-fast) var(--ease-standard);
   }
-  .oa-btn-obsidian::after {
+  .oa-btn-frosted::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -395,14 +363,14 @@ html[data-theme="midnight"] {
     transform: translateX(-130%);
     transition: transform calc(var(--duration-fast) * 3) var(--ease-standard);
   }
-  .oa-btn-obsidian:hover:not(:disabled) {
+  .oa-btn-frosted:hover:not(:disabled) {
     filter: brightness(1.08);
-    box-shadow: var(--obsidian-rim), 0 2px 4px rgba(15, 23, 42, 0.18), 0 10px 20px -8px rgba(15, 23, 42, 0.28);
+    box-shadow: var(--frosted-rim), 0 2px 4px rgba(15, 23, 42, 0.18), 0 10px 20px -8px rgba(15, 23, 42, 0.28);
   }
-  .oa-btn-obsidian:hover:not(:disabled)::after {
+  .oa-btn-frosted:hover:not(:disabled)::after {
     transform: translateX(130%);
   }
-  .oa-btn-obsidian:active:not(:disabled) {
+  .oa-btn-frosted:active:not(:disabled) {
     transform: scale(0.96);
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
   }
@@ -454,7 +422,7 @@ html[data-theme="midnight"] {
     background-color: var(--surface-hover);
   }
 
-  /* 5. 光标追光微光边框（静态 1px 细边，悬停时光标附近浮现冷靛青微光，零重排） */
+  /* 5. 光标追光微光边框（静态 1px 细边，悬停时光标附近浮现冷银微光，零重排） */
   .oa-spotlight {
     position: relative;
     --mx: 50%;
@@ -473,8 +441,8 @@ html[data-theme="midnight"] {
     opacity: 0;
     background: radial-gradient(
       220px circle at var(--mx) var(--my),
-      rgba(99, 102, 241, 0.55),
-      rgba(6, 182, 212, 0.32) 45%,
+      rgba(102, 118, 133, 0.55),
+      rgba(130, 149, 156, 0.32) 45%,
       transparent 75%
     );
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -521,7 +489,7 @@ html[data-theme="midnight"] {
   }
   .oa-conic-glow:focus-within {
     border-color: transparent;
-    box-shadow: 0 4px 18px -8px rgba(99, 102, 241, 0.24);
+    box-shadow: 0 4px 18px -8px rgba(102, 118, 133, 0.24);
   }
   .oa-conic-glow:focus-within::before {
     opacity: 1;
@@ -561,7 +529,7 @@ html[data-theme="midnight"] {
   }
   .oa-switch[aria-checked="true"] {
     background: var(--brand);
-    box-shadow: var(--obsidian-rim);
+    box-shadow: var(--frosted-rim);
   }
   .oa-switch-knob {
     display: block;
@@ -585,7 +553,7 @@ html[data-theme="midnight"] {
     transform: translateX(12px);
   }
 
-  /* 9. 悬浮黑曜石批量舱 */
+  /* 9. 悬浮浅玻璃批量舱 */
   .oa-dock {
     background: var(--dock-bg);
     color: var(--dock-fg);
@@ -629,18 +597,18 @@ html[data-theme="midnight"] {
     animation: oa-plane-nudge var(--duration-medium) var(--ease-expressive);
   }
 
-  /* 12. 曜石镜面角标 */
+  /* 12. 玻璃镜面角标 */
   .oa-obsidian-badge {
-    background: var(--obsidian-surface);
+    background: var(--frosted-surface);
     color: var(--brand-on);
-    box-shadow: var(--obsidian-rim), 0 1px 3px rgba(15, 23, 42, 0.24);
+    box-shadow: var(--frosted-rim), 0 1px 3px rgba(15, 23, 42, 0.24);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 }
 
 /* ============================================================================
-   Sonner 3D 景深黑曜石通知栈调校
+   Sonner 3D 景深浅玻璃通知栈调校
    ============================================================================ */
 [data-sonner-toaster] [data-sonner-toast] {
   background: var(--dock-bg) !important;
@@ -656,19 +624,19 @@ html[data-theme="midnight"] {
   transition: transform var(--duration-medium) var(--ease-expressive), opacity var(--duration-exit) var(--ease-exit) !important;
 }
 [data-sonner-toaster] [data-sonner-toast] [data-description] {
-  color: rgba(248, 250, 252, 0.72) !important;
+  color: var(--ink-2) !important;
 }
 [data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
-  color: #34d399 !important;
+  color: var(--dot-teal) !important;
 }
 [data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
-  color: #f87171 !important;
+  color: var(--dot-red) !important;
 }
 [data-sonner-toaster] [data-sonner-toast][data-type="warning"] [data-icon] {
-  color: #fbbf24 !important;
+  color: var(--dot-amber) !important;
 }
 [data-sonner-toaster] [data-sonner-toast][data-type="info"] [data-icon] {
-  color: #60a5fa !important;
+  color: var(--dot-blue) !important;
 }
 
 /* ============================================================================
@@ -680,7 +648,7 @@ html[data-theme="midnight"] {
   ::after {
     transition-duration: 0ms !important;
   }
-  .oa-btn-obsidian::after,
+  .oa-btn-frosted::after,
   .oa-conic-glow:focus-within::before,
   .oa-shimmer-text,
   .oa-dock,
@@ -706,9 +674,57 @@ html[data-theme="midnight"] {
     color: var(--ink-2) !important;
   }
   .oa-switch-knob,
-  .oa-btn-obsidian,
+  .oa-btn-frosted,
   .oa-btn-keycap,
   .oa-btn-ghost {
     transition-duration: 0ms !important;
   }
 }
+
+/* Style B — only large surfaces sample the backdrop. */
+:root {
+  --glass-edge: rgba(38, 42, 48, .1);
+  --glass-paper: rgba(255, 255, 255, .78);
+  --glass-veil: rgba(255, 255, 255, .65);
+  --glass-shadow: inset 0 1px 0 rgba(255,255,255,.94), 0 2px 5px rgba(38,42,48,.04), 0 10px 28px rgba(38,42,48,.06);
+}
+body { font-variant-numeric: tabular-nums; letter-spacing: -.015em; }
+[data-oa-shell] { isolation: isolate; background: var(--surface-app); }
+.oa-wallpaper { z-index: -1; }
+[data-oa-shell]:has(.oa-wallpaper[data-custom="true"]) {
+  --glass-paper: rgba(255,255,255,.91);
+  --glass-veil: rgba(255,255,255,.74);
+}
+.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-dock, .oa-rail {
+  background-color: var(--glass-paper);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(22px) saturate(1.6);
+}
+.oa-pop-panel, .oa-drawer-right { --glass-paper: rgba(255,255,255,.96); }
+.oa-rail { background-color: var(--glass-veil); box-shadow: none; }
+.oa-btn-frosted, :is(button,a,[role="button"]):is(.bg-brand,.bg-accent,.bg-ink), .bg-brand.text-white, .bg-accent.text-white, .bg-brand.text-brand-on {
+  color: var(--ink-1);
+  background: var(--frosted-surface);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+}
+.bg-active, :is(button,a):is(.bg-brand,.bg-accent):hover { background: var(--surface-sunken); color: var(--ink-1); }
+@media not (prefers-reduced-transparency: reduce) {
+  html[data-oa-material="native"]:has(.oa-wallpaper[data-custom="false"]),
+  html[data-oa-material="native"]:has(.oa-wallpaper[data-custom="false"]) :is(body, [data-oa-shell], .oa-wallpaper) {
+    background: transparent !important;
+  }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-rail, .oa-dock, .oa-btn-frosted) { background: var(--surface-app); }
+}
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
+  :is(.oa-paper, .oa-pop-panel, .oa-drawer-right, .oa-rail, .oa-dock, .oa-btn-frosted) {
+    background: var(--surface-app);
+    backdrop-filter: none;
+  }
+}
+.oa-context { background-color: var(--glass-veil); }
+.oa-toolbar, .oa-input { background-color: var(--glass-paper); }
+.oa-input { box-shadow: var(--frosted-rim); }

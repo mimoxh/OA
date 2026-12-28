@@ -46,7 +46,7 @@ async function sweepStaleParts(dir: string) {
 }
 
 /** 边收边写盘，不把图片放进内存；超过上限立刻停手，校验不过不留文件。返回文件键 */
-async function saveStream(body: ReadableStream<Uint8Array>, mime: ProfileBgMime): Promise<string> {
+export async function saveStream(body: ReadableStream<Uint8Array>, mime: ProfileBgMime): Promise<string> {
   const dir = backgroundDir();
   await mkdir(dir, { recursive: true });
   await sweepStaleParts(dir);
@@ -121,4 +121,9 @@ export async function openBackground(key: string) {
   const file = await open(target, "r").catch(() => null);
   if (!file) return null;
   return { file, size: (await file.stat()).size };
+}
+
+export async function discardImage(key: string | null) {
+  const file = key && backgroundPath(key);
+  if (file) await removeFile(file);
 }

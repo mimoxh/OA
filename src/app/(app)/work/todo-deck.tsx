@@ -44,7 +44,7 @@ export function TodoDeck({ children }: { children: ReactNode }) {
               aria-selected={i === active}
               aria-label={`第 ${i + 1} 组，共 ${items.length} 组`}
               onClick={() => (ref.current?.children[i] as HTMLElement | undefined)?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" })}
-              className={cn("h-1.5 rounded-full transition-all", i === active ? "w-4 bg-accent" : "w-1.5 bg-line-strong")}
+              className={cn("h-1.5 rounded-full transition-[width,background-color]", i === active ? "w-4 bg-accent" : "w-1.5 bg-line-strong")}
             />
           ))}
         </div>

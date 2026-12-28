@@ -1,3 +1,5 @@
+import { appearance } from "@/lib/profile-background/appearance";
+import { Wallpaper } from "@/components/settings/appearance";
 import { getEnabledApps, requireUser } from "@/lib/auth/dal";
 import { AppRail } from "@/components/shell/app-rail";
 import { CommandPalette } from "@/components/shell/command-palette";
@@ -33,14 +35,16 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
       <BrowserProvider userId={user.id} railPins={user.railPins}>
         <AiStudioProvider enabled={hasPermission(user.permissions, "ai:use")}>
           {/* 手机布局 body 已有 padding-top: var(--sat)，外层再占满 100vh 会让整页多出状态栏高度的滚动距离（聊天页底部空白）；
-              桌面端采用 Linear 式单层极简外框（冷银环境底 + 右侧唯一一层内嵌纯白主画布） */}
+              桌面端采用 Linear 式单层极简外框（可定制背景 + 右侧单层玻璃主画布） */}
           <div
+            data-oa-shell=""
             className={
               desktop
                 ? "flex h-screen overflow-hidden bg-sidebar"
                 : "flex min-h-screen bg-sidebar md:h-screen md:overflow-hidden max-md:min-h-[calc(100dvh-var(--sat))] max-md:bg-canvas"
             }
           >
+            <Wallpaper settings={await appearance(user.id)} />
             {desktop && <style>{":root{--titlebar-h:40px}"}</style>}
             {/* 沉浸式状态栏的底色：页面滚动时内容不从状态栏图标下面透出来；全屏浮层（z-40 起）盖在它上面 */}
             <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[25] h-[var(--sat)] bg-canvas md:hidden" />

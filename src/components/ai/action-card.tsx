@@ -269,7 +269,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
                   "flex-1",
                   strong
                     ? "bg-tag-red-ink text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[filter,transform] duration-fast hover:brightness-110 active:scale-[0.96]"
-                    : "oa-btn-obsidian",
+                    : "oa-btn-frosted",
                 )}
                 data-ai-confirm
               >

@@ -240,7 +240,7 @@ export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?:
               type="button"
               disabled={pending}
               onClick={() => act("DONE")}
-              className="oa-btn-obsidian inline-flex h-[30px] flex-1 items-center justify-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
+              className="oa-btn-frosted inline-flex h-[30px] flex-1 items-center justify-center gap-1 rounded-[7px] px-2.5 text-[12.5px] font-medium disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:text-sm"
             >
               <CheckCircle2 className="size-3.5" />
               标记完成

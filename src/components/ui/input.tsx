@@ -2,7 +2,7 @@ import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAt
 import { cn } from "@/lib/utils";
 
 const base =
-  "w-full rounded-[7px] border border-line-strong bg-canvas px-2.5 text-[14px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast " +
+  "oa-input w-full rounded-[7px] border border-line-strong bg-canvas px-2.5 text-[14px] text-ink placeholder:text-ink-4 transition-[border-color,box-shadow] duration-fast " +
   "focus:border-ink focus:outline-none focus:ring-[3px] focus:ring-ink/8 disabled:bg-sunken disabled:text-ink-3";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
