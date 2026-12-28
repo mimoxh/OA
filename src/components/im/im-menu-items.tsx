@@ -54,7 +54,7 @@ export interface ConversationMenuParams {
   onDeleteGroup?: () => void;
 }
 
-/** 构造 IM 会话列表项的统一菜单（桌面右键 + 行尾 ⋯ + 手机长按 ActionSheet 三端同源） */
+/** 构造 IM 会话列表项的统一菜单（桌面右键 + 手机长按 ActionSheet 同源） */
 export function buildConversationMenuItems({
   conv,
   canUseAi = false,

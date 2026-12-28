@@ -45,6 +45,7 @@ import type {
 import { RowDrawer } from "@/components/docs/database/row-drawer";
 import { BaseCellHostProvider, type BaseCellHost } from "./cells/cell-host";
 import { FieldEditorDialog } from "./field-dialog";
+import { SearchBox } from "@/components/ui/search-box";
 import { FieldsPanel, FilterPanel, SortPanel } from "./toolbar-panels";
 import { BoardView } from "./views/board-view";
 import { CalendarView } from "./views/calendar-view";
@@ -155,6 +156,8 @@ export interface BaseWorkspaceProps {
   onRowChange?: (before: RowDTO | undefined, after: RowDTO | undefined, view: ViewDefinition) => boolean | void;
   loadingText?: string;
   missingText?: string;
+  /** 工具栏搜索框的占位文案；给了就用统一的 SearchBox（云文档数据库不传，保持旧输入框） */
+  searchPlaceholder?: string;
 }
 
 export function BaseWorkspace({
@@ -182,6 +185,7 @@ export function BaseWorkspace({
   onRowChange,
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
+  searchPlaceholder,
 }: BaseWorkspaceProps) {
   const [activeViewId, setActiveViewId] = useState<string>(() => initialWorkspaceViewId(initialPayload, initialViewId));
   const [drafts, setDrafts] = useState<ViewDrafts>({});
@@ -965,7 +969,7 @@ export function BaseWorkspace({
         </div>
 
         {/* Right Toolbar */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={cn("flex flex-wrap items-center gap-1.5", searchPlaceholder && "max-md:w-full")}>
           {/* Board group selector */}
           {activeView.type === "board" && groupableProps.length > 0 && (
             <label className="flex items-center gap-1 text-xs text-ink-3">
@@ -1044,15 +1048,24 @@ export function BaseWorkspace({
           )}
 
           {/* Search box */}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-4" />
-            <input
+          {searchPlaceholder ? (
+            <SearchBox
               value={data.search}
-              onChange={(e) => data.setSearch(e.target.value)}
-              placeholder="搜索记录..."
-              className="h-[30px] w-36 rounded-[7px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[12.5px] text-ink placeholder:text-ink-4 outline-none transition-[width,border-color,box-shadow] duration-fast focus:w-48 focus:border-ink focus:ring-[3px] focus:ring-ink/8"
+              onChange={data.setSearch}
+              placeholder={searchPlaceholder}
+              className="h-[30px] w-60 max-md:h-9 max-md:w-full max-md:order-first"
             />
-          </div>
+          ) : (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-4" />
+              <input
+                value={data.search}
+                onChange={(e) => data.setSearch(e.target.value)}
+                placeholder="搜索记录..."
+                className="h-[30px] w-36 rounded-[7px] border border-line-strong bg-canvas pl-8 pr-2.5 text-[12.5px] text-ink placeholder:text-ink-4 outline-none transition-[width,border-color,box-shadow] duration-fast focus:w-48 focus:border-ink focus:ring-[3px] focus:ring-ink/8"
+              />
+            </div>
+          )}
 
           {/* Filter popover */}
           <ToolbarPopover

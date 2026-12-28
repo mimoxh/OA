@@ -104,6 +104,7 @@ export function TaskCenter({ initialViewId }: { initialViewId?: string | null })
       <BaseWorkspace
         client={client}
         initialViewId={initialViewId}
+        searchPlaceholder="搜索任务"
         rowHref={(row) => taskPermalink(row.id)}
         openRowOnTitleDoubleClick
         onActiveViewChange={(viewId) => {
@@ -158,6 +159,7 @@ export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; ca
       {!mobile && (
         <BaseWorkspace
           client={client}
+          searchPlaceholder="搜索任务"
           rowHref={(row) => taskPermalink(row.id)}
           openRowOnTitleDoubleClick
           rowFilters={rowFilters}

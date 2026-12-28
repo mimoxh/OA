@@ -6,11 +6,12 @@ import { can, requireUser } from "@/lib/auth/dal";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import { TopBar, Page, PageHeader, EmptyState } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
-import { FilterPills, SearchInput } from "@/components/ui/common";
+import { FilterPills } from "@/components/ui/common";
 import { PROJECT_STATUS } from "@/lib/labels";
 import { getActiveUsers } from "@/lib/members";
 import { ViewSwitch, hrefWith } from "@/components/ui/view-switch";
 import { ProjectDialog } from "@/components/pms/project-dialog";
+import { ProjectListSearch } from "@/components/pms/project-list-search";
 import { ProjectListView, type ProjectListItem } from "@/components/pms/project-list-view";
 import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
 import { loadProjectCustomerOptions } from "@/lib/pms/project-customer";
@@ -138,7 +139,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
               count: statusCounts.find((s) => s.status === k)?._count._all ?? 0,
             }))}
           />
-          <SearchInput placeholder="搜索名称或编码" className="w-52 max-md:w-full" />
+          <ProjectListSearch className="h-[33px] w-60 max-md:w-full" />
           <div className="ml-auto max-md:hidden">
             <ViewSwitch
               items={[

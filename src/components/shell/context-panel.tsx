@@ -1,31 +1,57 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { MobileBack } from "@/components/mobile/mobile-back";
+import { fitPanelWidth, panelWidthRange, type PanelResize } from "./panel-resize";
+import { usePanelWidth } from "./use-panel-width";
+import { PanelResizeHandle } from "./panel-resize-handle";
 
 const COLLAPSED_KEY = "panel:collapsed";
 
-/** 左侧二级面板（飞书风格）：标题 + 可滚动内容 + 可选底栏，可收起 */
+/** 左侧二级面板（飞书风格）：标题 + 可滚动内容 + 可选底栏，可收起；传 resize 时右缘带宽度分隔条 */
 export function ContextPanel({
   title,
   actions,
   footer,
   children,
   className,
+  resize,
 }: {
   title: ReactNode;
   actions?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
   className?: string;
+  resize?: PanelResize;
 }) {
   const [storedCollapsed, setCollapsed] = useState(false);
   // 手机布局下面板就是整页列表，不能收起
   const mobile = useIsMobileLayout();
   const collapsed = storedCollapsed && !mobile;
+
+  const asideId = useId();
+  const asideRef = useRef<HTMLElement | null>(null);
+  const { storedWidth, set, reset } = usePanelWidth(resize);
+  const [draft, setDraft] = useState<number | null>(null);
+  // 布局容器的实时宽度决定 range；null = 还没量到（SSR / 首帧），按规格天地线
+  const [available, setAvailable] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!resize || !asideRef.current) return;
+    // 找最近的 display 不是 contents 的祖先当「可用宽度」来源（contents 包装没有自己的盒子）
+    let node: HTMLElement | null = asideRef.current.parentElement;
+    while (node && getComputedStyle(node).display === "contents") node = node.parentElement;
+    if (!node) return;
+    const container: HTMLElement = node;
+    const measure = () => setAvailable(container.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [resize]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -36,6 +62,10 @@ export function ContextPanel({
     setCollapsed(v);
     localStorage.setItem(COLLAPSED_KEY, v ? "1" : "0");
   };
+
+  const range = resize ? panelWidthRange(resize, available) : { min: 0, max: 0 };
+  // CSS 的 min() 在窄窗口里自动压低视觉宽度，已存偏好本身不动；draft 只在拖动中存在
+  const width = resize ? (draft ?? storedWidth ?? resize.defaultWidth) : 0;
 
   // 收起后保留一条窄栏占位，避免展开按钮浮在页面内容（面包屑、标题）上
   if (collapsed) {
@@ -55,8 +85,16 @@ export function ContextPanel({
 
   return (
     <aside
+      ref={asideRef}
+      id={resize ? asideId : undefined}
+      style={
+        resize
+          ? ({ "--panel-w": `min(${width}px, max(${resize.minWidth}px, calc(100% - ${resize.minContentWidth}px)))` } as CSSProperties)
+          : undefined
+      }
       className={cn(
-        "group/panel sticky top-0 flex h-app w-[256px] shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas",
+        "group/panel sticky top-0 flex h-app shrink-0 flex-col border-r border-line-chrome bg-panel-soft max-md:w-full max-md:border-r-0 max-md:bg-canvas",
+        resize ? "md:z-21 md:w-(--panel-w)" : "w-[256px]",
         className,
       )}
     >
@@ -74,6 +112,21 @@ export function ContextPanel({
       </div>
       <div data-panel-scroll className="min-h-0 flex-1 overflow-y-auto px-2 py-2">{children}</div>
       {footer && <div className="border-t border-line-chrome px-2.5 py-2">{footer}</div>}
+      {resize && (
+        <PanelResizeHandle
+          spec={resize}
+          width={fitPanelWidth(width, range)}
+          range={range}
+          asideId={asideId}
+          asideRef={asideRef}
+          onDraft={setDraft}
+          onCommit={set}
+          onReset={() => {
+            setDraft(null);
+            reset();
+          }}
+        />
+      )}
     </aside>
   );
 }

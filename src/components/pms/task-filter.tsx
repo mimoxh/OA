@@ -1,13 +1,14 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ChevronDown, Search, X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { TASK_PRIORITY } from "@/lib/labels";
 import { asTagColor, dueBucket, TASK_PRIORITY_ORDER } from "@/lib/pms/utils";
 import type { UserOption } from "@/lib/members";
+import { SearchBox } from "@/components/ui/search-box";
 import { cn } from "@/lib/utils";
 import type { BoardTask, TaskTypeOption } from "./task-board";
 
@@ -121,15 +122,7 @@ export function TaskFilterBar({
   const set = <K extends keyof TaskFilterState>(k: K) => (v: TaskFilterState[K]) => onChange({ ...value, [k]: v });
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2">
-      <label className="relative max-md:w-full">
-        <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
-        <input
-          value={value.q}
-          onChange={(e) => set("q")(e.target.value)}
-          placeholder="搜索任务标题"
-          className="h-8 w-52 rounded-md border max-md:w-full border-line bg-canvas pl-7 pr-2 text-[13px] outline-none placeholder:text-ink-3 focus:border-accent"
-        />
-      </label>
+      <SearchBox value={value.q} onChange={set("q")} placeholder="搜索任务标题" className="h-8 w-52 max-md:w-full" />
       <FilterChip
         label="负责人"
         value={value.assignees}

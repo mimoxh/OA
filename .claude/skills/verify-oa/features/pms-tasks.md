@@ -53,6 +53,7 @@ Other handles:
 - Phone task rows: `aria=任务「<title>」更多操作`.
 - Assignee select: `[data-task-assignee-select]`.
 - Phone task search: placeholder `搜索任务标题`.
+- Every search field in the project app is the same always-visible box `[data-search-box]` (input `role=searchbox`, clear button `aria=清空搜索` when non-empty, Esc clears, Enter submits): the desktop task tables use placeholder `搜索任务`, `/pms` uses `搜索项目名称或编码` synced to `?q=`. Under `/pms` the top bar has no global-search trigger (`[data-topbar-search]`); ⌘K/Ctrl+K still opens the palette.
 - Status filter above the task table and the phone list: `[data-task-status=<TODO|IN_PROGRESS|REVIEW|DONE|all>]`, with the task count in its `.font-mono`; the current one has `aria-current`.
 
 ## Gotchas

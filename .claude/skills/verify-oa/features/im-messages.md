@@ -64,6 +64,7 @@ Other stable handles in the conversation view:
 | composer toolbar | `[data-composer-top-bar]` |
 | slash-command menu | `[data-command-menu]` |
 | file bubbles | `[data-file-message]` |
+| list width separator | `[data-panel-resize]` (`role=separator`, desktop only; drag ±, ArrowLeft/Right ±16 (Shift ±48), Home/End, double click restores 256; persisted in localStorage `oa.im.listWidth`) |
 
 ## Gotchas
 

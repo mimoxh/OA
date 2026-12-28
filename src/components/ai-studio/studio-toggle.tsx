@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { Search, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { openCommandPalette } from "@/components/shell/command-palette";
@@ -7,6 +8,9 @@ import { useAiStudio } from "./studio-provider";
 
 /** 桌面顶栏全局搜索触发器（⌘K，键帽微浮雕质感，34px 高） */
 export function TopBarSearchTrigger({ className }: { className?: string }) {
+  const pathname = usePathname();
+  // 项目应用的工具栏自带搜索框，顶栏不再放触发器（⌘K 仍可用）
+  if (pathname === "/pms" || pathname.startsWith("/pms/")) return null;
   return (
     <button
       type="button"

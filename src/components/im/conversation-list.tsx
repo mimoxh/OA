@@ -8,7 +8,6 @@ import {
   BellOff,
   BellRing,
   ClipboardCheck,
-  Ellipsis,
   FileText,
   FolderKanban,
   MessageCirclePlus,
@@ -20,7 +19,7 @@ import { toast } from "sonner";
 import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
-import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
+import { toSheetActions } from "@/components/ui/action-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { MemberMultiSelect, MemberSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
@@ -164,7 +163,6 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
   const activeBotStatuses = useConversationActiveBotStatuses(conv.id);
   const workingBot = activeBotStatuses.find((s) => s.state === "dispatching" || s.state === "working");
   const failedBot = !workingBot ? activeBotStatuses.find((s) => s.state === "failed") : undefined;
-  const [menuOpen, setMenuOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [remarkOpen, setRemarkOpen] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -203,7 +201,7 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
 
   return (
     <ContextMenuArea asChild getItems={buildMenu}>
-      <div className="group/row relative" data-conv-row={conv.id}>
+      <div data-conv-row={conv.id}>
         <Link
           href={`/messages/${conv.id}`}
           {...longPress}
@@ -283,26 +281,6 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
             </span>
           </span>
         </Link>
-
-        <ActionDropdownMenu
-          items={buildMenu}
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          align="end"
-          trigger={
-            <button
-              type="button"
-              className={cn(
-                "absolute right-1.5 top-1.5 hidden rounded p-0.5 text-ink-3 hover:bg-active hover:text-ink group-hover/row:block",
-                menuOpen && "block bg-active text-ink",
-              )}
-              aria-label="会话操作"
-              onClick={(e) => e.preventDefault()}
-            >
-              <Ellipsis className="size-4" />
-            </button>
-          }
-        />
 
         <ActionSheet
           open={sheetOpen}

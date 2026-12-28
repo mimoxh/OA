@@ -26,6 +26,8 @@ const listWidthExpr = `(() => {
   const aside = sep ? document.getElementById(sep.getAttribute("aria-controls")) : document.querySelector("aside");
   return aside ? Math.round(aside.getBoundingClientRect().width) : null;
 })()`;
+/** ContextPanel 的 aside（页面上还有图标导航轨也是 aside，靠 data-panel-scroll 认准二级面板） */
+const panelAside = `document.querySelector("[data-panel-scroll]")?.closest("aside") ?? null`;
 /** aside 右侧兄弟（聊天列）的位置与宽度 */
 const rightColExpr = `(() => {
   const sep = ${separator};
@@ -69,12 +71,24 @@ async function dragSeparator(page, dx, { onDrag } = {}) {
   return { before, after: await page.eval(listWidthExpr) };
 }
 
+/** 行数稳定后再读：虚拟列表分批渲染，settle(行数>0) 抓到的是中间批次；连续两次采样相同才算数 */
+async function stableRowCount(page) {
+  let prev = -1;
+  for (let i = 0; i < 20; i += 1) {
+    const n = await page.eval(`${visible("[data-db-row]")}.length`);
+    if (n > 0 && n === prev) return n;
+    prev = n;
+    await sleep(page, 250);
+  }
+  return prev;
+}
+
 export default async function journey(ctx) {
   const { page, sql, fact } = ctx;
   const { step, finish } = recorder(ctx);
   const [project] = sql(`SELECT id, name FROM "Project" WHERE code = 'PRJ0001'`);
   assert.ok(project, "种子应有 PRJ0001");
-  const [task] = sql(`SELECT title FROM "Task" WHERE projectId = ? AND parentId IS NULL ORDER BY no LIMIT 1`, [project.id]);
+  const [task] = sql(`SELECT title FROM "Task" WHERE projectId = ? AND parentId IS NULL AND status != 'DONE' ORDER BY no LIMIT 1`, [project.id]);
   assert.ok(task, "PRJ0001 应有任务");
   const [me] = sql(`SELECT id FROM "User" WHERE email = 'pm@demo.com'`);
   fact("project", project);
@@ -111,13 +125,49 @@ export default async function journey(ctx) {
     await page.shot("pms-search-cleared");
   });
 
+  await step("1440 /pms：防抖中点状态丸参数不丢；侧栏全部项目清空 q、history.back 后框与列表一致", async () => {
+    await page.goto("/pms");
+    assert.ok(await settle(page, `!!(${searchBox})`), "搜索框在");
+    const total = await page.eval(`${visible("[data-project-card]")}.length`);
+    assert.ok(total >= 2, `种子项目数：${total}`);
+    const fragment = project.name.slice(0, 4);
+    // 输入后 300ms 防抖还没发火就点状态丸：最终 URL 应同时带 status 与 q（apply 读触发当下的地址栏）
+    await clickExpression(page, searchBox, "搜索框");
+    await page.type(fragment);
+    await clickExpression(
+      page,
+      `${visible("button")}.find((e) => e.innerText.includes("进行中")) ?? null`,
+      "进行中状态丸",
+    );
+    assert.ok(await settle(page, `location.search.includes("q=")`, 4000), "防抖落地后 URL 应带 q");
+    assert.ok(await page.eval(`location.search.includes("status=ACTIVE")`), `状态丸的参数应保住：${await page.eval("location.search")}`);
+    assert.equal(await page.eval(`(${searchBox})?.value`), fragment, "输入文字不应被状态丸的导航冲掉");
+    await page.shot("pms-pill-during-debounce");
+
+    // 侧栏「全部项目」→ q 掉了框要空；history.back → q 回来框也要回来，且和列表一致
+    await clickExpression(page, `${visible('[data-panel-scroll] a[href="/pms"]')}[0] ?? null`, "侧栏全部项目");
+    assert.ok(await settle(page, `!location.search.includes("q=")`, 4000), "全部项目应去掉 q");
+    assert.equal(await page.eval(`(${searchBox})?.value`), "", "框应跟着空");
+    assert.equal(await page.eval(`${visible("[data-project-card]")}.length`), total, "列表应恢复全量");
+    await page.eval("history.back()");
+    assert.ok(await settle(page, `location.search.includes("q=")`, 4000), "后退应带回 q");
+    assert.ok(
+      await settle(page, `(${searchBox})?.value === ${JSON.stringify(fragment)}`, 3000),
+      `后退后框应回「${fragment}」（stale written 不应吞掉外部 q）`,
+    );
+    const backCount = await page.eval(`${visible("[data-project-card]")}.length`);
+    assert.ok(backCount >= 1 && backCount < total, `后退后列表应过滤：${backCount} / ${total}`);
+    await page.shot("pms-history-back-adopted");
+    await page.goto("/pms");
+  });
+
   // ── T08：项目任务表搜索 ──
   await step("1440 项目页 preset_all + status=all：输入任务标题过滤表格；Esc 恢复行数；Enter 无副作用；不溢出不相叠", async () => {
     await openProject();
     await page.click(`css=[data-view-tab="preset_all"]`, TIMEOUT);
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length > 0`), "任务表应有行");
     assert.ok(await settle(page, `!!(${searchBox})`), "任务工具栏应有搜索框");
-    const rows = await page.eval(`${visible("[data-db-row]")}.length`);
+    const rows = await stableRowCount(page);
     const boxRect = await page.eval(rectExpression(searchBox));
     assert.ok(boxRect, "搜索框有尺寸");
     const overlap = await page.eval(`(() => {
@@ -149,7 +199,7 @@ export default async function journey(ctx) {
     await page.goto("/pms/tasks?view=preset_all");
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length > 0`), "任务中心应有行");
     assert.ok(await settle(page, `!!(${searchBox})`), "任务中心应有搜索框");
-    const rows = await page.eval(`${visible("[data-db-row]")}.length`);
+    const rows = await stableRowCount(page);
     await clickExpression(page, searchBox, "任务中心搜索框");
     await page.type(task.title.slice(0, 4));
     await settle(page, `${visible("[data-db-row]")}.length !== ${rows}`, 3000);
@@ -188,33 +238,36 @@ export default async function journey(ctx) {
   });
 
   await step("390 手机：/pms、项目页、/pms/tasks 搜索框可见且宽于 300，过滤生效，零横向溢出", async () => {
-    await resize(page, 390);
-    for (const [name, open] of [
-      ["pms", async () => page.goto("/pms")],
-      ["project", openProject],
-      ["tasks", async () => page.goto("/pms/tasks")],
-    ]) {
-      await open();
-      assert.ok(await settle(page, `!!(${searchBox})`, 6000), `${name} 手机布局应有搜索框`);
-      const rect = await page.eval(rectExpression(searchBox));
-      assert.ok(rect, `${name} 搜索框尺寸`);
-      assert.ok(rect.width > 300, `${name} 搜索框宽 ${rect.width} 应 > 300`);
-      assert.ok(rect.left >= 0 && rect.right <= 390 + 1, `${name} 搜索框应落在视口内`);
-      assert.ok(await page.eval(overflowOk), `${name} 横向溢出：${await page.eval("document.documentElement.scrollWidth")}`);
-      await page.shot(`mobile-search-${name}`);
+    try {
+      await resize(page, 390);
+      for (const [name, open] of [
+        ["pms", async () => page.goto("/pms")],
+        ["project", openProject],
+        ["tasks", async () => page.goto("/pms/tasks")],
+      ]) {
+        await open();
+        assert.ok(await settle(page, `!!(${searchBox})`, 6000), `${name} 手机布局应有搜索框`);
+        const rect = await page.eval(rectExpression(searchBox));
+        assert.ok(rect, `${name} 搜索框尺寸`);
+        assert.ok(rect.width > 300, `${name} 搜索框宽 ${rect.width} 应 > 300`);
+        assert.ok(rect.left >= 0 && rect.right <= 390 + 1, `${name} 搜索框应落在视口内`);
+        assert.ok(await page.eval(overflowOk), `${name} 横向溢出：${await page.eval("document.documentElement.scrollWidth")}`);
+        await page.shot(`mobile-search-${name}`);
+      }
+      await openProject();
+      assert.ok(await settle(page, `!!(${searchBox}) && ${visible("[data-mobile-task-list]")}.some((e) => e.innerText.includes(${JSON.stringify(task.title)}))`), "手机任务列表应有这条任务");
+      const listed = `(${visible("[data-mobile-task-list]")}[0]?.innerText ?? "").split("\\n").filter(Boolean).length`;
+      const full = await page.eval(listed);
+      await clickExpression(page, searchBox, "手机搜索框");
+      await page.type(task.title);
+      assert.ok(await settle(page, `${listed} < ${full}`, 3000), "手机上输入后列表应变短");
+      assert.ok(await page.eval(`${visible("[data-mobile-task-list]")}[0].innerText.includes(${JSON.stringify(task.title)})`), "匹配的任务还在");
+      await page.shot("mobile-search-typing");
+      await clickExpression(page, `${visible('[data-search-box] button[aria-label="清空搜索"]')}[0] ?? null`, "手机清空按钮");
+      assert.ok(await settle(page, `${listed} === ${full}`, 3000), "清空后列表应恢复");
+    } finally {
+      await resize(page, 1440);
     }
-    await openProject();
-    assert.ok(await settle(page, `!!(${searchBox}) && ${visible("[data-mobile-task-list]")}.some((e) => e.innerText.includes(${JSON.stringify(task.title)}))`), "手机任务列表应有这条任务");
-    const listed = `(${visible("[data-mobile-task-list]")}[0]?.innerText ?? "").split("\\n").filter(Boolean).length`;
-    const full = await page.eval(listed);
-    await clickExpression(page, searchBox, "手机搜索框");
-    await page.type(task.title);
-    assert.ok(await settle(page, `${listed} < ${full}`, 3000), "手机上输入后列表应变短");
-    assert.ok(await page.eval(`${visible("[data-mobile-task-list]")}[0].innerText.includes(${JSON.stringify(task.title)})`), "匹配的任务还在");
-    await page.shot("mobile-search-typing");
-    await clickExpression(page, `${visible('[data-search-box] button[aria-label="清空搜索"]')}[0] ?? null`, "手机清空按钮");
-    assert.ok(await settle(page, `${listed} === ${full}`, 3000), "清空后列表应恢复");
-    await resize(page, 1440);
   });
 
   // ── T09：会话行与右键菜单 ──
@@ -252,6 +305,7 @@ export default async function journey(ctx) {
     await rightClickRow();
     const menuText = await page.eval(`${visible("[role=menuitem]")}.map((e) => e.innerText.trim()).join("|")`);
     for (const label of ["置顶会话", "免打扰", "标记为", "从列表移除"]) assert.ok(menuText.includes(label), `菜单应有「${label}」：${menuText}`);
+    await sleep(page, 250);
     await page.shot("messages-context-menu");
     await clickExpression(page, `${visible("[role=menuitem]")}.find((e) => e.innerText.trim() === "置顶会话") ?? null`, "置顶会话");
     await sleep(page, 300);
@@ -293,10 +347,17 @@ export default async function journey(ctx) {
 
   await step("拖到极右 480、极左 220（夹紧）；双击恢复 256 并移除存储键", async () => {
     assert.ok(await settle(page, `!!(${separator})`), "分隔条在");
-    assert.equal((await dragSeparator(page, 1000)).after, 480, "极右应夹到 480");
-    assert.equal((await dragSeparator(page, -1000)).after, 220, "极左应夹到 220");
+    let midRight = null;
+    const right = await dragSeparator(page, 1000, { onDrag: async () => { midRight = await page.eval(listWidthExpr); } });
+    assert.equal(midRight, 480, "拖到极右的中途就应夹在 480（不能先冲出去再弹回）");
+    assert.equal(right.after, 480, "极右应夹到 480");
+    let midLeft = null;
+    const left = await dragSeparator(page, -1000, { onDrag: async () => { midLeft = await page.eval(listWidthExpr); } });
+    assert.equal(midLeft, 220, "拖到极左的中途就应夹在 220");
+    assert.equal(left.after, 220, "极左应夹到 220");
     await page.shot("list-width-clamped-220");
     const at = await page.eval(rectExpression(separator));
+    assert.ok(at, "分隔条位置");
     for (const clickCount of [1, 2]) {
       await mouse(page, "mousePressed", at.x, at.y, { clickCount, buttons: 1 });
       await mouse(page, "mouseReleased", at.x, at.y, { clickCount, buttons: 0 });
@@ -355,7 +416,7 @@ export default async function journey(ctx) {
 
   await step("收起面板隐藏分隔条；展开带回已存宽度", async () => {
     assert.ok(await settle(page, `!!(${separator})`), "分隔条在");
-    const asideRect = await page.eval(rectExpression(`document.querySelector("aside")`));
+    const asideRect = await page.eval(rectExpression(panelAside));
     assert.ok(asideRect, "面板位置");
     await mouse(page, "mouseMoved", asideRect.x, asideRect.top + 30);
     await sleep(page, 300);
@@ -374,48 +435,54 @@ export default async function journey(ctx) {
     await page.goto("/contacts");
     await settle(page, `!!document.querySelector("aside")`);
     assert.equal(await page.eval(`document.querySelectorAll("[data-panel-resize]").length`), 0, "通讯录不应有分隔条");
-    assert.equal(await page.eval(`Math.round(document.querySelector("aside").getBoundingClientRect().width)`), 256, "通讯录面板宽度不变");
+    assert.equal(await page.eval(`Math.round((${panelAside})?.getBoundingClientRect().width ?? 0)`), 256, "通讯录面板宽度不变");
     await page.shot("contacts-no-separator");
   });
 
   await step("390 /messages：分隔条隐藏、列表满宽 390、无「…」；长按出 ActionSheet；点进会话满宽", async () => {
-    await resize(page, 390);
-    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    await page.goto("/messages");
-    assert.ok(await settle(page, `${visible("[data-conv-row]")}.length > 0`), "手机上应有会话列表");
-    assert.ok(!(await page.eval(`(${separator})?.checkVisibility?.({ visibilityProperty: true }) ?? false`)), "手机上分隔条不可见");
-    assert.equal(await page.eval(`Math.round(document.querySelector("aside").getBoundingClientRect().width)`), 390, "列表应满宽");
-    assert.ok(await page.eval(overflowOk), "手机 /messages 不应横向溢出");
-    assert.equal(await page.eval(`${visible("[data-conv-row]")}[0].querySelectorAll("button").length`), 0, "手机上也没有「…」按钮");
-    await page.shot("mobile-messages-list");
+    try {
+      await resize(page, 390);
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      await page.goto("/messages");
+      assert.ok(await settle(page, `${visible("[data-conv-row]")}.length > 0`), "手机上应有会话列表");
+      assert.ok(!(await page.eval(`(${separator})?.checkVisibility?.({ visibilityProperty: true }) ?? false`)), "手机上分隔条不可见");
+      assert.equal(await page.eval(`Math.round((${panelAside})?.getBoundingClientRect().width ?? 0)`), 390, "列表应满宽");
+      assert.ok(await page.eval(overflowOk), "手机 /messages 不应横向溢出");
+      assert.equal(await page.eval(`${visible("[data-conv-row]")}[0].querySelectorAll("button").length`), 0, "手机上也没有「…」按钮");
+      await page.shot("mobile-messages-list");
 
-    const rowExpr = `${visible("[data-conv-row]")}[0]`;
-    const at = await page.eval(rectExpression(rowExpr));
-    assert.ok(at, "会话行位置");
-    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
-    await sleep(page, 600);
-    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    assert.ok(await settle(page, `${visible("[role=dialog]")}.some((e) => e.innerText.includes("置顶会话"))`, 3000), "长按应打开 ActionSheet");
-    const sheetText = await page.eval(`${visible("[role=dialog]")}.at(-1)?.innerText ?? ""`);
-    for (const label of ["置顶会话", "免打扰", "标记为", "从列表移除"]) assert.ok(sheetText.includes(label), `ActionSheet 应有「${label}」`);
-    await page.shot("mobile-longpress-sheet");
-    await page.press("Escape");
-    await sleep(page, 250);
+      const rowExpr = `${visible("[data-conv-row]")}[0]`;
+      const at = await page.eval(rectExpression(rowExpr));
+      assert.ok(at, "会话行位置");
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y, id: 1 }] });
+      await sleep(page, 600);
+      await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.ok(await settle(page, `${visible("[role=dialog]")}.some((e) => e.innerText.includes("置顶会话"))`, 3000), "长按应打开 ActionSheet");
+      const sheetText = await page.eval(`${visible("[role=dialog]")}.at(-1)?.innerText ?? ""`);
+      for (const label of ["置顶会话", "免打扰", "标记为", "从列表移除"]) assert.ok(sheetText.includes(label), `ActionSheet 应有「${label}」`);
+      await page.shot("mobile-longpress-sheet");
+      await page.press("Escape");
+      assert.ok(await settle(page, `!${visible("[role=dialog]")}.length`, 3000), "Escape 应关掉 ActionSheet");
+      await sleep(page, 250);
 
-    await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await clickExpression(page, `${visible("[data-conv-row] a")}[0]`, "点进会话");
-    await settle(page, `location.pathname.startsWith("/messages/") && location.pathname !== "/messages"`);
-    await sleep(page, 300);
-    assert.ok(await page.eval(overflowOk), "手机会话页不应横向溢出");
-    assert.equal(await page.eval(`document.querySelector("aside")?.checkVisibility?.({ visibilityProperty: true }) ?? false`), false, "会话里列表应隐藏");
-    await page.shot("mobile-conversation-fullwidth");
-    await resize(page, 1440);
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      // 长按过的那一行还挂着 useLongPress 的吞点击标记（合成 click 落在 ActionSheet 遮罩上没被消耗），换一行点
+      await clickExpression(page, `${visible("[data-conv-row] a")}[1]`, "点进会话");
+      assert.ok(await settle(page, `location.pathname.startsWith("/messages/") && location.pathname !== "/messages"`), "点击应进入会话");
+      await sleep(page, 300);
+      assert.ok(await page.eval(overflowOk), "手机会话页不应横向溢出");
+      assert.equal(await page.eval(`(${panelAside})?.checkVisibility?.({ visibilityProperty: true }) ?? false`), false, "会话里列表应隐藏");
+      await page.shot("mobile-conversation-fullwidth");
+    } finally {
+      await resize(page, 1440);
+    }
   });
 
   await step("收尾：宽度偏好还原成默认（移除存储键）", async () => {
     await page.goto("/messages");
     assert.ok(await settle(page, `!!(${separator})`), "分隔条在");
     const at = await page.eval(rectExpression(separator));
+    assert.ok(at, "分隔条位置");
     for (const clickCount of [1, 2]) {
       await mouse(page, "mousePressed", at.x, at.y, { clickCount, buttons: 1 });
       await mouse(page, "mouseReleased", at.x, at.y, { clickCount, buttons: 0 });
