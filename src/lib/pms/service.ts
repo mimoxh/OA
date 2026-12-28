@@ -17,6 +17,8 @@ import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-acces
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
+import { parseBudget } from "@/lib/pms/budget";
+import { assertProjectCustomer } from "@/lib/pms/project-customer";
 import { validateTaskAssigneeWithOrca } from "@/lib/orca/virtual-user";
 import { acquireOrcaWriteLock, orcaRunWrites, runSqliteImmediateTx, type OrcaWriteTx } from "@/lib/orca/v3/tx";
 import { reloadFreshUserForTx } from "@/lib/orca/guard";
@@ -588,7 +590,17 @@ export const projectFields = z.object({
   customerId: optStr(50),
   startDate: optDate,
   endDate: optDate,
-  budget: z.coerce.number({ error: "预算必须是数字" }).min(0, "预算不能为负数").default(0),
+  budget: z
+    .union([z.number(), z.string(), z.null()])
+    .default(0)
+    .transform((value, ctx) => {
+      const parsed = parseBudget(value);
+      if (!parsed.ok) {
+        ctx.addIssue({ code: "custom", message: parsed.error });
+        return z.NEVER;
+      }
+      return parsed.value;
+    }),
   visibility: z.enum(["PRIVATE", "PUBLIC"]).default("PRIVATE"),
 });
 // 带 refine 的 schema 不能再 .partial()，因此更新时用 projectFields.partial() 并手动校验日期
@@ -600,6 +612,7 @@ export type ProjectInput = z.input<typeof projectSchema> & { memberIds?: string[
 export async function createProject(client: DbClient, user: ServiceActor, input: ProjectInput): Promise<Project> {
   const data = parseInput(projectSchema, input);
   await assertOwnerInScope(client, user, "pms", data.ownerId);
+  if (data.customerId) await assertProjectCustomer(client, user, data.customerId);
   const ownerUser = await client.user.findUnique({ where: { id: data.ownerId }, select: { isBot: true, active: true } });
   if (!ownerUser || !ownerUser.active || ownerUser.isBot) throw new Error("负责人不存在或已停用");
   const memberIds = [...new Set((input.memberIds ?? []).filter((id) => id && id !== data.ownerId))];

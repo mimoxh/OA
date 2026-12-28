@@ -33,14 +33,17 @@ export function ProjectDialog({
   customers,
   projectId,
   initial,
+  currentCustomer,
   currentUserId,
   trigger,
   control,
 }: {
   users: UserOption[];
-  customers: { id: string; name: string }[];
+  customers: { id: string; name: string }[] | null;
   projectId?: string;
   initial?: ProjectFormValue;
+  /** 编辑时的当前客户；customers 为 null（无 CRM 权）时禁用下拉仍要显示它 */
+  currentCustomer?: { id: string; name: string } | null;
   currentUserId: string;
   /** 打开对话框的按钮；从菜单项打开时改用 control */
   trigger?: ReactNode;
@@ -85,7 +88,7 @@ export function ProjectDialog({
       customerId: form.customerId || null,
       startDate: form.startDate || null,
       endDate: form.endDate || null,
-      budget: form.budget || 0,
+      budget: form.budget,
       visibility: form.visibility === "PUBLIC" ? ("PUBLIC" as const) : ("PRIVATE" as const),
     };
     if (projectId) {
@@ -100,6 +103,15 @@ export function ProjectDialog({
       });
     }
   };
+
+  const customerOptions = (() => {
+    if (!customers) return null;
+    const list = [...customers];
+    if (projectId && initial?.customerId && currentCustomer && !list.some((item) => item.id === initial.customerId)) {
+      list.unshift(currentCustomer);
+    }
+    return list;
+  })();
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -175,18 +187,26 @@ export function ProjectDialog({
           <Field label="结束日期">
             <Input type="date" value={form.endDate} onChange={set("endDate")} />
           </Field>
-          <Field label="关联客户">
-            <Select value={form.customerId} onChange={set("customerId")}>
-              <option value="">无（内部项目）</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          {(customerOptions !== null || projectId) && (
+            <Field label="关联客户">
+              {customerOptions === null ? (
+                <Select value={form.customerId} disabled onChange={set("customerId")}>
+                  <option value={form.customerId}>{currentCustomer?.name ?? "无（内部项目）"}</option>
+                </Select>
+              ) : (
+                <Select value={form.customerId} onChange={set("customerId")}>
+                  <option value="">无（内部项目）</option>
+                  {customerOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          )}
           <Field label="预算（元）">
-            <Input type="number" min={0} value={form.budget} onChange={set("budget")} />
+            <Input type="text" inputMode="decimal" value={form.budget} onChange={set("budget")} />
           </Field>
           <Field label="可见性" className="col-span-2" hint="公开项目对全员可见（只读），不受 PMS 数据范围限制；编辑仍需项目成员身份">
             <Select value={form.visibility} onChange={set("visibility")}>

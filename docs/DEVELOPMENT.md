@@ -78,6 +78,14 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
   - `notify.ts`：`notify(tx, {...})` 发站内通知，`audit(tx, {...})` 写操作日志
   - `sequence.ts`：`nextNo(tx, "PO")` 生成单据号，`nextCode(tx, "CUS")` 生成编码
 
+## PMS 项目客户 / 预算与 Base 视图偏好
+
+- 项目预算在服务端和客户端共用纯解析器 `parseBudget`（`src/lib/pms/budget.ts`）：接受数字、字符串或 `null`；空字符串 / 空白 / `null` 表示清空为 `0`；可带 `¥` / `￥`、半角或全角千分位逗号与空格；非十进制数字（含十六进制、科学计数法）、负数、超过两位小数或超出 `999999999999.99` 都拒绝且整个写操作回滚。
+- 项目关联客户由 `src/lib/pms/project-customer.ts` 统一判定：创建非内部项目、或更新时客户发生变化（含改为内部项目）要求 CRM 应用启用且操作人有 `crm:view`；目标客户还必须落在操作人的 `customerScopeWhere` 数据范围内，不存在的 id 与范围外 id 使用同一个错误文案。客户下拉数据只能通过 `loadProjectCustomerOptions` 加载；无权限时返回 `null`，页面不得把客户清单发给客户端。
+- Base 表每「用户 × 表」有一行视图偏好，复用 `BaseView` 存储为 `scope="prefs"`、确定 id `prefs:<tableKind>:<tableRef>:<userId>`；这是内部控制行，不是用户视图，因此不需要 schema 迁移、不占 50 个视图上限，也不会出现在 `views` 列表，且不能通过普通视图读写删端点访问。
+- API：`GET /api/base/:app/:table` 额外返回 `viewPrefs`（未设置时是空偏好，完整 `views` 保持自然顺序）；`PUT /api/base/:app/:table/view-prefs` 保存规范化后的顺序、隐藏预置视图与默认视图；`DELETE` 恢复空偏好。每份顺序 / 隐藏列表最多 200 个 id，形状错误为 422。
+- 纯规则在 `src/lib/base/core/view-prefs.ts`：未知或已删除视图 id 被丢弃，只有预置视图能隐藏；不能把所有视图都隐藏，最后兜底重新显示 `preset_all`；隐藏默认视图会取消默认。`BaseWorkspace` 乐观应用拖拽 / 管理视图操作，保存失败回到最后一个服务端确认状态并提示；带 `initialViewId` 访问一个被隐藏的预置视图只在本次访问临时显示，不写回偏好。
+
 ## 本地运行
 
 ```bash

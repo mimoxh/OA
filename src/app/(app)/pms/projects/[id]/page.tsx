@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { getActiveUsers } from "@/lib/members";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
 import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
+import { loadProjectCustomerOptions } from "@/lib/pms/project-customer";
 import { countTaskStatuses } from "@/lib/pms/task-status-view";
 import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
 import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live";
@@ -84,6 +85,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   });
   if (!project) notFound();
 
+  const customerId = project.customer?.id ?? null;
   const [tasks, logs, users, customers, canEdit, canManage, bizGroup, orcaDispatchOptions] = await Promise.all([
     db.task.findMany({
       where: { projectId: id },
@@ -92,7 +94,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     }),
     db.timeLog.findMany({ where: { task: { projectId: id } }, select: { hours: true, userId: true, taskId: true } }),
     getActiveUsers(),
-    db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
+    loadProjectCustomerOptions(db, user),
     canEditProjectTasks(user, id),
     canManageProject(user, id),
     db.conversation.findUnique({ where: { directKey: bizDirectKey("project", id) }, select: { id: true } }),
@@ -249,7 +251,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           title={project.name}
           description={project.description}
         />
-        <ProjectProperties project={header} users={users} canManage={canManage} />
+        <ProjectProperties project={header} users={users} customers={customers} canManage={canManage} canOpenCustomer={customerId !== null && (customers?.some((item) => item.id === customerId) ?? false)} />
         {orcaTab.showTab && orcaTab.chipLabel && orcaConnectedFirst && (
           <div className="mt-2 flex min-w-0 items-center">
             <Link

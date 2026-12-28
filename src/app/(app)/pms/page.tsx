@@ -13,6 +13,7 @@ import { ViewSwitch, hrefWith } from "@/components/ui/view-switch";
 import { ProjectDialog } from "@/components/pms/project-dialog";
 import { ProjectListView, type ProjectListItem } from "@/components/pms/project-list-view";
 import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
+import { loadProjectCustomerOptions } from "@/lib/pms/project-customer";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
@@ -45,7 +46,7 @@ export default async function ProjectsPage({ searchParams }: PageProps<"/pms">) 
     db.project.groupBy({ by: ["status"], where: scope, _count: { _all: true } }),
     db.task.groupBy({ by: ["projectId", "status"], where: { parentId: null, project: scope }, _count: { _all: true } }),
     getActiveUsers(),
-    db.customer.findMany({ select: { id: true, name: true }, orderBy: { code: "asc" } }),
+    loadProjectCustomerOptions(db, user),
   ]);
 
   // Orca Bot 成员投影：仅对 Bot 所有者 / 被授权人追加可见成员与计数，其他人结果与今天完全一致

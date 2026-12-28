@@ -2,20 +2,19 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUpDown,
-  Calendar,
-  ChartGantt,
   Columns3,
   Copy,
   Filter,
-  Kanban,
-  LayoutGrid,
+  EyeOff,
   Lock,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Table2,
+  Star,
   Trash2,
   UserRound,
   X,
@@ -29,6 +28,7 @@ import { useAnimatedPresence } from "@/components/ui/use-animated-presence";
 import type { ActionMenuItem } from "@/components/ui/action-menu";
 import { cn } from "@/lib/utils";
 import { checkSystemFieldLocks, makeId } from "@/lib/base/core/fields";
+import { resolveViews } from "@/lib/base/core/view-prefs";
 import {
   VIEW_TYPE_LABEL,
   flatFilters,
@@ -52,6 +52,9 @@ import { GalleryView } from "./views/gallery-view";
 import { GanttView } from "./views/gantt-view";
 import { TableView } from "./views/table-view";
 import { useTableData } from "./use-table-data";
+import { useViewPrefs } from "./use-view-prefs";
+import { ViewManager } from "./view-manager";
+import { ViewTypeIcon } from "./view-type-icon";
 import { activeFields, isCalendarField, isGroupableField } from "./lib/engine-bridge";
 import { fieldFilterOperators } from "./lib/field-rules";
 import {
@@ -79,23 +82,18 @@ import {
   type ViewDrafts,
 } from "./lib/view-state";
 
-function ViewTypeIcon({ type, className = "size-3.5" }: { type: ViewType; className?: string }) {
-  switch (type) {
-    case "table":
-      return <Table2 className={className} />;
-    case "board":
-      return <Kanban className={className} />;
-    case "calendar":
-      return <Calendar className={className} />;
-    case "gallery":
-      return <LayoutGrid className={className} />;
-    case "gantt":
-      return <ChartGantt className={className} />;
-  }
-}
-
 function viewTypeLabel(type: ViewType): string {
   return type === "gantt" ? "甘特" : VIEW_TYPE_LABEL[type];
+}
+
+function initialWorkspaceViewId(initialPayload: WorkspacePayload | undefined, initialViewId?: string | null): string {
+  if (initialViewId) return initialViewId;
+  const views = initialPayload?.views ?? [];
+  if (initialPayload?.viewPrefs) {
+    const resolved = resolveViews(views, initialPayload.viewPrefs);
+    if (resolved.defaultViewId) return resolved.defaultViewId;
+  }
+  return views[0]?.id ?? "";
 }
 
 export interface WorkspaceApi {
@@ -185,9 +183,7 @@ export function BaseWorkspace({
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
 }: BaseWorkspaceProps) {
-  const [activeViewId, setActiveViewId] = useState<string>(
-    initialViewId ?? initialPayload?.views[0]?.id ?? "",
-  );
+  const [activeViewId, setActiveViewId] = useState<string>(() => initialWorkspaceViewId(initialPayload, initialViewId));
   const [drafts, setDrafts] = useState<ViewDrafts>({});
   const [openPopover, setOpenPopover] = useState<"filter" | "sort" | "fields" | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -197,6 +193,8 @@ export function BaseWorkspace({
     editing: null,
   });
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
+  const [dragViewId, setDragViewId] = useState<string | null>(null);
+  const [viewDrop, setViewDrop] = useState<{ id: string; before: boolean } | null>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   const [tabPill, setTabPill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
@@ -208,14 +206,27 @@ export function BaseWorkspace({
   // 行补丁（client 模式）保留 views 引用，不会冲掉乐观更新
   const [payloadViews, setPayloadViews] = useState<WorkspaceView[]>(initialPayload?.views ?? []);
 
-  const visibleViews = useMemo(() => {
+  const naturalViews = useMemo(() => {
     const { shared, personal } = partitionViews(payloadViews, userId);
     return [...shared, ...personal];
   }, [payloadViews, userId]);
 
+  const viewPrefsCtl = useViewPrefs({
+    client,
+    views: naturalViews,
+    initialPrefs: initialPayload?.viewPrefs,
+    initialViewId,
+  });
+  const visibleViews = viewPrefsCtl.visibleViews;
+
   const baseActiveView = useMemo(() => {
-    return visibleViews.find((v) => v.id === activeViewId) ?? visibleViews[0] ?? null;
-  }, [visibleViews, activeViewId]);
+    return (
+      visibleViews.find((v) => v.id === activeViewId) ??
+      visibleViews.find((v) => v.id === viewPrefsCtl.defaultViewId) ??
+      visibleViews[0] ??
+      null
+    );
+  }, [visibleViews, activeViewId, viewPrefsCtl.defaultViewId]);
 
   const activeView = useMemo(
     () => (baseActiveView ? effectiveView(baseActiveView, drafts) : null),
@@ -252,7 +263,7 @@ export function BaseWorkspace({
     const ro = new ResizeObserver(measureTabPill);
     ro.observe(bar);
     return () => ro.disconnect();
-  }, [measureTabPill, visibleViews.length]);
+  }, [measureTabPill, visibleViews]);
 
   const activeRowFilters = useMemo(() => (activeView ? rowFilters?.(activeView) : undefined), [activeView, rowFilters]);
   // 经 ref 取最新的回调和视图：换视图、换筛选时不能重建实时订阅，否则会丢掉正等着的重新查询
@@ -277,12 +288,17 @@ export function BaseWorkspace({
     setSyncedViews(payload.views);
     setPayloadViews(payload.views);
   }
+  if (payload) viewPrefsCtl.adoptPayloadPrefs(payload.viewPrefs, payload.views);
   if (payload?.currentUserId && payload.currentUserId !== loadedUserId) {
     setLoadedUserId(payload.currentUserId);
   }
 
-  // activeViewId 失效（视图被删 / 重载后缺失）时回落到第一个视图（渲染期调整，收敛于相等）
-  if (baseActiveView && activeViewId !== baseActiveView.id) {
+  // 异步 payload 的 views 与 prefs 在同一帧被采纳后，把当前解析出的视图锁成显式活动视图。
+  // 之后排序 / 设默认 / 恢复隐藏都不会带着已打开的视图跳走；只有它被隐藏或删除时才按下面的失效逻辑回落。
+  if (payload && baseActiveView && !activeViewId) {
+    setActiveViewId(baseActiveView.id);
+  }
+  if (baseActiveView && activeViewId && activeViewId !== baseActiveView.id) {
     setActiveViewId(baseActiveView.id);
   }
 
@@ -781,7 +797,7 @@ export function BaseWorkspace({
             const active = v.id === baseActiveView.id;
             const personal = viewScopeOf(v) === "personal";
             const prevPersonal = idx > 0 && viewScopeOf(visibleViews[idx - 1]) === "personal";
-            const firstPersonal = personal && (idx === 0 || !prevPersonal);
+            const firstPersonal = personal && (idx === 0 || !prevPersonal) && viewPrefsCtl.prefs.order.length === 0;
             const actions = viewTabActions(v, access, sharedCount);
             const preset = isPresetView(v);
             const tabMenuItems: ActionMenuItem[] = [
@@ -793,6 +809,37 @@ export function BaseWorkspace({
                 hidden: !actions.duplicate,
                 onSelect: () => void handleDuplicateView(v),
               },
+              {
+                key: "default-view",
+                label: "设为默认视图",
+                icon: <Star />,
+                hidden: !viewPrefsCtl.supported,
+                disabled: viewPrefsCtl.defaultViewId === v.id,
+                onSelect: () => viewPrefsCtl.setDefault(v.id),
+              },
+              {
+                key: "move-view-back",
+                label: "前移",
+                icon: <ArrowLeft />,
+                hidden: !viewPrefsCtl.supported,
+                disabled: idx === 0,
+                onSelect: () => viewPrefsCtl.moveBy(v.id, -1),
+              },
+              {
+                key: "move-view-forward",
+                label: "后移",
+                icon: <ArrowRight />,
+                hidden: !viewPrefsCtl.supported,
+                disabled: idx === visibleViews.length - 1,
+                onSelect: () => viewPrefsCtl.moveBy(v.id, 1),
+              },
+              {
+                key: "hide-preset-view",
+                label: "隐藏此预置视图",
+                icon: <EyeOff />,
+                hidden: !viewPrefsCtl.supported || !preset,
+                onSelect: () => viewPrefsCtl.hide(v.id, v.name),
+              },
               { kind: "separator", key: "sep-del" },
               {
                 key: "delete-view",
@@ -803,12 +850,61 @@ export function BaseWorkspace({
                 onSelect: () => void handleDeleteView(v.id),
               },
             ];
+            const dropBefore = viewDrop?.id === v.id ? viewDrop.before : true;
             return (
-              <div key={v.id} className="group/tab relative z-10 flex items-center">
+              <div
+                key={v.id}
+                draggable={viewPrefsCtl.supported}
+                onDragStart={(ev) => {
+                  if (!viewPrefsCtl.supported) return;
+                  ev.dataTransfer.setData("text/plain", v.id);
+                  ev.dataTransfer.effectAllowed = "move";
+                  setDragViewId(v.id);
+                }}
+                onDragEnter={(ev) => {
+                  if (!viewPrefsCtl.supported || !dragViewId) return;
+                  // dragover 在浏览器里按几百毫秒的间隔节流；enter 就声明可放置，快速拖放才不会丢
+                  ev.preventDefault();
+                  ev.dataTransfer.dropEffect = "move";
+                }}
+                onDragOver={(ev) => {
+                  if (!viewPrefsCtl.supported || !dragViewId) return;
+                  ev.preventDefault();
+                  ev.dataTransfer.dropEffect = "move";
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  const before = ev.clientX < rect.left + rect.width / 2;
+                  if (viewDrop?.id !== v.id || viewDrop.before !== before) setViewDrop({ id: v.id, before });
+                }}
+                onDrop={(ev) => {
+                  if (!viewPrefsCtl.supported || !dragViewId) return;
+                  ev.preventDefault();
+                  if (dragViewId !== v.id) viewPrefsCtl.move(dragViewId, v.id, dropBefore ? "before" : "after");
+                  setDragViewId(null);
+                  setViewDrop(null);
+                }}
+                onDragEnd={() => {
+                  setDragViewId(null);
+                  setViewDrop(null);
+                }}
+                className={cn("group/tab relative z-10 flex items-center", dragViewId === v.id && "opacity-45")}
+              >
+                {viewDrop?.id === v.id && dragViewId && dragViewId !== v.id && (
+                  <span
+                    aria-hidden
+                    data-view-drop-indicator=""
+                    className={cn(
+                      "absolute bottom-1 top-1 z-20 w-0.5 rounded-full bg-accent",
+                      viewDrop.before ? "-left-px" : "-right-px",
+                    )}
+                  />
+                )}
                 {firstPersonal && <div className="mx-1 h-4 w-px bg-line-strong" aria-hidden />}
                 <ContextMenuArea
                   asChild
-                  options={{ disabled: !actions.rename && !actions.duplicate && !actions.remove, contentClassName: "w-44" }}
+                  options={{
+                    disabled: !actions.rename && !actions.duplicate && !actions.remove && !viewPrefsCtl.supported,
+                    contentClassName: "w-44",
+                  }}
                   getItems={() => tabMenuItems}
                 >
                   <button
@@ -865,6 +961,7 @@ export function BaseWorkspace({
               </MenuContent>
             </Menu>
           )}
+          <ViewManager controller={viewPrefsCtl} />
         </div>
 
         {/* Right Toolbar */}

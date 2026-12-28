@@ -18,6 +18,7 @@ import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
 import { collectTaskUploadPaths, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { captureTaskChanged, queueTaskChanged } from "@/lib/im/task-cards";
+import { assertProjectCustomer } from "@/lib/pms/project-customer";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
 import type { OrcaCreateDispatchConfig } from "@/lib/orca/task-takeover-shared";
@@ -60,6 +61,7 @@ export async function updateProject(id: string, input: Partial<z.input<typeof pr
     const end = patch.endDate !== undefined ? patch.endDate : before.endDate;
     if (start && end && start > end) throw new Error("结束日期不能早于开始日期");
     await db.$transaction(async (tx) => {
+      if (patch.customerId !== undefined && patch.customerId !== before.customerId) await assertProjectCustomer(tx, user, patch.customerId);
       await tx.project.update({ where: { id }, data: patch });
       // 项目文档空间的名称和图标跟随项目
       if (before.spaceId && ((patch.name && patch.name !== before.name) || (patch.icon && patch.icon !== before.icon))) {

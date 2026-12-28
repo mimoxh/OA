@@ -15,7 +15,8 @@ import { ensureBuiltinApp, findBaseTable } from "./apps";
 import { publishBaseChanged } from "./events";
 import { BaseError, resolveRowSource, type BaseContext, type RowSource } from "./source";
 import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/entity";
-import { removeView, saveView, type SaveViewInput } from "./views";
+import { loadViewPrefs, removeView, resetViewPrefs, saveView, saveViewPrefs, type SaveViewInput } from "./views";
+import type { ViewPrefs } from "@/lib/base/core/view-prefs";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
@@ -56,13 +57,14 @@ export async function resolveTable(ctx: BaseContext, appKey: string, tableKey: s
 }
 
 /** 表结构接口的响应：表结构 + 视图 + 成员，另带当前用户 id（前端据此识别自己的个人视图、本地解析 @me） */
-export type BaseTablePayload = TablePayload & { currentUserId: string };
+export type BaseTablePayload = TablePayload & { currentUserId: string; viewPrefs: ViewPrefs };
 
 export async function loadTablePayload(ctx: BaseContext, appKey: string, tableKey: string): Promise<BaseTablePayload> {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const payload = await source.loadTable(ctx, tableRef);
   if (!payload) throw new BaseError(404, "表不存在");
-  return { ...payload, currentUserId: ctx.user.id };
+  const viewPrefs = await loadViewPrefs(ctx, { tableKind: "base", tableRef }, payload.views);
+  return { ...payload, currentUserId: ctx.user.id, viewPrefs };
 }
 
 // ── 表结构保存 ──
@@ -315,6 +317,25 @@ export async function removeViewFor(ctx: BaseContext, appKey: string, tableKey: 
   const { tableRef, canManage } = await tableWithManage(ctx, appKey, tableKey);
   await removeView(ctx, { tableKind: "base", tableRef, canManage }, viewId);
   return { ok: true as const };
+}
+
+async function tableForPrefs(ctx: BaseContext, appKey: string, tableKey: string) {
+  const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
+  const payload = await source.loadTable(ctx, tableRef);
+  if (!payload) throw new BaseError(404, "表不存在");
+  return { tableRef: { tableKind: "base" as const, tableRef }, views: payload.views };
+}
+
+export async function saveViewPrefsFor(ctx: BaseContext, appKey: string, tableKey: string, body: unknown) {
+  const target = await tableForPrefs(ctx, appKey, tableKey);
+  const viewPrefs = await saveViewPrefs(ctx, target.tableRef, target.views, body);
+  return { viewPrefs };
+}
+
+export async function resetViewPrefsFor(ctx: BaseContext, appKey: string, tableKey: string) {
+  const target = await tableForPrefs(ctx, appKey, tableKey);
+  const viewPrefs = await resetViewPrefs(ctx, target.tableRef);
+  return { viewPrefs };
 }
 
 // ── 关联目标 ──

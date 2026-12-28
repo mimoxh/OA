@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 type SaveFn = (value: string) => Promise<ActionResult<unknown>>;
 
-const shell = "-mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center rounded px-1.5 text-left text-sm transition-colors";
+export const shell = "-mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center rounded px-1.5 text-left text-sm transition-colors";
 
 function Empty({ text = "空" }: { text?: string }) {
   return <span className="text-ink-3">{text}</span>;
@@ -25,6 +25,9 @@ export function InlineText({
   multiline,
   display,
   className,
+  inputMode,
+  ariaLabel,
+  title,
 }: {
   value: string | null | undefined;
   onSave: SaveFn;
@@ -34,6 +37,9 @@ export function InlineText({
   multiline?: boolean;
   display?: ReactNode;
   className?: string;
+  inputMode?: "decimal" | "numeric" | "text";
+  ariaLabel?: string;
+  title?: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -72,6 +78,9 @@ export function InlineText({
       <input
         {...common}
         type={type}
+        inputMode={inputMode}
+        aria-label={ariaLabel}
+        title={title}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -88,6 +97,7 @@ export function InlineText({
     <button
       type="button"
       disabled={pending}
+      title={title}
       onClick={() => {
         setDraft(current);
         setEditing(true);

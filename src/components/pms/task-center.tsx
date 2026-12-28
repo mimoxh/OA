@@ -158,7 +158,6 @@ export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; ca
       {!mobile && (
         <BaseWorkspace
           client={client}
-          initialViewId="preset_all"
           rowHref={(row) => taskPermalink(row.id)}
           openRowOnTitleDoubleClick
           rowFilters={rowFilters}

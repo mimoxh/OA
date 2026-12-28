@@ -31,7 +31,7 @@ import { ConfirmButton, ConfirmDialog } from "@/components/ui/common";
 import type { DialogControl } from "@/components/ui/dialog";
 import { Properties, Property } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
-import { InlineSelect } from "@/components/ui/inline-edit";
+import { InlineSelect, InlineText } from "@/components/ui/inline-edit";
 import { PROJECT_STATUS } from "@/lib/labels";
 import { formatDate, formatMoney } from "@/lib/format";
 import type { UserOption } from "@/lib/members";
@@ -40,6 +40,8 @@ import { useBizGroup } from "@/components/im/biz-group-button";
 import { ShareToChatDialog } from "@/components/im/share-to-chat";
 import { ProjectDialog, type ProjectFormValue } from "@/components/pms/project-dialog";
 import { useProjectPin } from "@/components/pms/project-pin-button";
+import { ProjectCustomerField, type ProjectCustomerOption } from "@/components/pms/project-customer-field";
+import { parseBudget } from "@/lib/pms/budget";
 
 export type HeaderProject = {
   id: string;
@@ -62,14 +64,26 @@ export type HeaderProject = {
 export function ProjectProperties({
   project: p,
   users,
+  customers,
   canManage,
+  canOpenCustomer,
 }: {
   project: HeaderProject;
   users: UserOption[];
+  customers: ProjectCustomerOption[] | null;
   canManage: boolean;
+  canOpenCustomer: boolean;
 }) {
   const { run, pending } = useAction();
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  const budgetText = p.budget ? String(p.budget) : "";
+  const budgetDisplay = <span className="font-mono tabular-nums">{p.budget ? formatMoney(p.budget) : <span className="font-sans text-ink-3">未设置</span>}</span>;
+  const saveBudget = async (text: string) => {
+    const parsed = parseBudget(text);
+    if (!parsed.ok) return parsed;
+    if (parsed.value === p.budget) return { ok: true as const, data: undefined };
+    return updateProject(p.id, { budget: parsed.value });
+  };
   return (
     <Properties>
       <Property label="状态" icon={<CircleDot />}>
@@ -110,16 +124,26 @@ export function ProjectProperties({
         </span>
       </Property>
       <Property label="客户" icon={<Building2 />}>
-        {p.customer ? (
-          <Link href={`/crm/customers/${p.customer.id}`} className="hover:text-accent hover:underline">
-            🏢 {p.customer.name}
-          </Link>
-        ) : (
-          <span className="text-ink-3">内部项目</span>
-        )}
+        <ProjectCustomerField projectId={p.id} customer={p.customer} customers={customers} canManage={canManage} canOpenCustomer={canOpenCustomer} />
       </Property>
       <Property label="预算" icon={<Wallet />}>
-        <span className="tabular-nums">{p.budget ? formatMoney(p.budget) : <span className="text-ink-3">未设置</span>}</span>
+        {canManage ? (
+          <div data-project-budget="edit" className="min-w-0">
+            <InlineText
+              value={budgetText}
+              onSave={saveBudget}
+              placeholder="未设置"
+              display={budgetDisplay}
+              inputMode="decimal"
+              ariaLabel="预算（元）"
+              title="编辑预算"
+            />
+          </div>
+        ) : (
+          <div data-project-budget="readonly" className="flex min-h-7 items-center text-sm">
+            {budgetDisplay}
+          </div>
+        )}
       </Property>
       <Property label="可见性" icon={<Eye />}>
         <InlineSelect
@@ -153,7 +177,7 @@ export function ProjectProperties({
 type ProjectActionProps = {
   project: HeaderProject;
   users: UserOption[];
-  customers: { id: string; name: string }[];
+  customers: { id: string; name: string }[] | null;
   canManage: boolean;
   canDelete: boolean;
   currentUserId: string;
@@ -182,6 +206,7 @@ export function ProjectActions({ project: p, users, customers, canManage, canDel
           customers={customers}
           projectId={p.id}
           initial={p.form}
+          currentCustomer={p.customer}
           currentUserId={currentUserId}
           trigger={
             <Button size="sm">
@@ -247,7 +272,7 @@ export function ProjectMoreMenu({
         }
       />
       <ShareToChatDialog {...control("share")} refType="project" refId={p.id} title={p.name} subtitle={p.customer?.name ?? "内部项目"} />
-      {canManage && <ProjectDialog control={control("edit")} users={users} customers={customers} projectId={p.id} initial={p.form} currentUserId={currentUserId} />}
+      {canManage && <ProjectDialog control={control("edit")} users={users} customers={customers} projectId={p.id} initial={p.form} currentCustomer={p.customer} currentUserId={currentUserId} />}
       {canDelete && <ConfirmDialog {...control("delete")} {...deletion} />}
     </>
   );

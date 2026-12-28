@@ -4,7 +4,8 @@ import { recorder, resize, settle, signIn, visible } from "./steps.mjs";
 
 const TIMEOUT = { timeout: 6000 };
 /** bbb4c95 上同一口径实测 31 个；收纳后至少少 4 个（含新加的状态筛选条，整条算 1 个） */
-const MAX_CONTROLS = 27;
+// T07 在页签条末尾新增「管理视图」；其余控件数口径不变
+const MAX_CONTROLS = 28;
 
 /**
  * 首行数据上方、项目页自己的控件（1440px，表格视图）。
@@ -136,7 +137,10 @@ export default async function journey(ctx) {
     await resize(page, 1440);
     // 行和卡片里的按钮是任务自己的标题，标题里可能也有「新建」
     const create = `${visible("[data-project-task-table] button")}.filter((e) => !e.closest("[data-db-row], [data-board-card]")).map((e) => e.innerText.trim() || e.title).filter((name) => /新建(?!视图)/.test(name))`;
-    const list = await open();
+    // T07 后默认页签是「我的任务」；这个只读账号没有分到任务，先切到「全部任务」再检查创建入口
+    await page.goto(`/pms/projects/${project.id}?status=all`);
+    await page.click(`css=[data-view-tab="preset_all"]`, TIMEOUT);
+    const list = await settle(page, CONTROLS);
     assert.ok(list, "表格里有任务");
     assert.deepEqual([...list.filter((name) => name.startsWith("新建")), ...(await page.eval(create))], [], "顶栏、工具栏、表格末尾");
     await more();

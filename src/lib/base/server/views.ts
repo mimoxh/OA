@@ -7,6 +7,7 @@ import { VIEW_TYPES, type TableRef, type ViewDefinition, type ViewType } from "@
 import { getTableTemplate } from "@/lib/base/templates";
 import { DATABASE_LIMITS, isFilterGroup, type ViewFilterEntry, type ViewSort } from "@/lib/docs/database/types";
 import { BaseError, type BaseContext } from "./source";
+import { emptyViewPrefs, normalizeViewPrefs, readViewPrefs, type ViewPrefs } from "@/lib/base/core/view-prefs";
 
 export const PRESET_VIEW_PREFIX = "preset_";
 
@@ -158,7 +159,7 @@ export async function saveView(
   if (id.startsWith(PRESET_VIEW_PREFIX)) throw new BaseError(403, "预置视图不能修改，可另存为个人视图");
   const row = await ctx.client.baseView.findFirst({ where: { id, tableKind: table.tableKind, tableRef: table.tableRef } });
   const writable = row && (row.scope === "shared" ? table.canManage : row.ownerId === ctx.user.id);
-  if (!row || !writable) throw new BaseError(404, "视图不存在");
+  if (!row || row.scope === "prefs" || !writable) throw new BaseError(404, "视图不存在");
   const updated = await ctx.client.baseView.update({ where: { id: row.id }, data: { name: view.name, type: view.type, config: viewConfigOf(view) } });
   return rowToView(updated);
 }
@@ -167,6 +168,62 @@ export async function removeView(ctx: BaseContext, table: TableRef & { canManage
   if (viewId.startsWith(PRESET_VIEW_PREFIX)) throw new BaseError(403, "预置视图不能修改，可另存为个人视图");
   const row = await ctx.client.baseView.findFirst({ where: { id: viewId, tableKind: table.tableKind, tableRef: table.tableRef } });
   const writable = row && (row.scope === "shared" ? table.canManage : row.ownerId === ctx.user.id);
-  if (!row || !writable) throw new BaseError(404, "视图不存在");
+  if (!row || row.scope === "prefs" || !writable) throw new BaseError(404, "视图不存在");
   await ctx.client.baseView.delete({ where: { id: row.id } });
+}
+
+
+// ── 用户 × 表的视图偏好 ──
+// 复用 BaseView 的一行 scope="prefs" 存偏好（id  deterministic、config 存 ViewPrefs JSON），
+// 这样桌面老库无需迁移 / schema 变更；它不是视图，views 端点与 50 个个人视图上限都必须排除它。
+
+export function viewPrefsRowId(table: TableRef, userId: string): string {
+  return `prefs:${table.tableKind}:${table.tableRef}:${userId}`;
+}
+
+function storedPrefs(row: { config: string } | null, views: readonly ViewDefinition[]): ViewPrefs {
+  if (!row) return emptyViewPrefs();
+  try {
+    return readViewPrefs(JSON.parse(row.config) as unknown, views);
+  } catch {
+    return emptyViewPrefs();
+  }
+}
+
+/** 读取并宽松规范化偏好；从未设置过的用户得到的就是 EMPTY。 */
+export async function loadViewPrefs(ctx: BaseContext, table: TableRef, views: readonly ViewDefinition[]): Promise<ViewPrefs> {
+  const row = await ctx.client.baseView.findUnique({ where: { id: viewPrefsRowId(table, ctx.user.id) }, select: { config: true } });
+  return storedPrefs(row, views);
+}
+
+export async function saveViewPrefs(ctx: BaseContext, table: TableRef, views: readonly ViewDefinition[], raw: unknown): Promise<ViewPrefs> {
+  let prefs: ViewPrefs;
+  try {
+    prefs = normalizeViewPrefs(raw, views);
+  } catch (e) {
+    throw new BaseError(422, e instanceof Error ? e.message : "视图偏好格式不正确");
+  }
+  const id = viewPrefsRowId(table, ctx.user.id);
+  const data = {
+    tableKind: table.tableKind,
+    tableRef: table.tableRef,
+    name: "视图偏好",
+    type: "table",
+    scope: "prefs",
+    ownerId: ctx.user.id,
+    config: JSON.stringify(prefs),
+    sortOrder: 0,
+  };
+  try {
+    await ctx.client.baseView.upsert({ where: { id }, create: { id, ...data }, update: { config: data.config, ownerId: ctx.user.id } });
+  } catch {
+    // 并发首次保存可能撞同一个 deterministic id；第二次按更新重试，仍只留一行
+    await ctx.client.baseView.update({ where: { id }, data: { config: data.config, ownerId: ctx.user.id } });
+  }
+  return prefs;
+}
+
+export async function resetViewPrefs(ctx: BaseContext, table: TableRef): Promise<ViewPrefs> {
+  await ctx.client.baseView.deleteMany({ where: { id: viewPrefsRowId(table, ctx.user.id), scope: "prefs" } });
+  return emptyViewPrefs();
 }

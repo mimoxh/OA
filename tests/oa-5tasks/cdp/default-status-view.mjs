@@ -11,6 +11,12 @@ export default async function journey(ctx) {
   const tasks = (project, status) => sql(`SELECT id, title FROM "Task" WHERE projectId = ? AND status = ? ORDER BY id`, [project.id, status]);
 
   const open = (project, query = "") => page.goto(`/pms/projects/${project.id}${query}`);
+  // T07 后项目表默认页签是「我的任务」；本走查断言的是状态筛选的全项目口径，
+  // 桌面表格步骤先显式切到「全部任务」，状态断言本身不变。
+  const openAll = async (project, query = "") => {
+    await open(project, query);
+    await page.click(`css=[data-view-tab="preset_all"]`, TIMEOUT);
+  };
   const pick = (status) => page.click(`css=[data-task-status="${status}"]`, TIMEOUT);
   const assertCurrent = async (status) => {
     const items = `${visible("[data-task-status][aria-current]")}.map((e) => e.dataset.taskStatus)`;
@@ -27,7 +33,7 @@ export default async function journey(ctx) {
   await signIn(ctx, "pm@demo.com");
 
   await step("不带参数打开项目：停在「进行中」，表格里只有进行中的任务（含子任务）", async () => {
-    await open(main);
+    await openAll(main);
     await assertCurrent("IN_PROGRESS");
     await assertTable(main, "IN_PROGRESS");
   });
@@ -40,19 +46,19 @@ export default async function journey(ctx) {
   });
 
   await step("再不带参数打开同一个项目：还是上次选的「待验收」", async () => {
-    await open(main);
+    await openAll(main);
     await assertCurrent("REVIEW");
     await assertTable(main, "REVIEW");
   });
 
   await step("打开另一个项目：不受影响，仍是默认的「进行中」", async () => {
-    await open(other);
+    await openAll(other);
     await assertCurrent("IN_PROGRESS");
     await assertTable(other, "IN_PROGRESS");
   });
 
   await step("用别人发来的 ?status=DONE 链接打开：看已完成；之后不带参数打开，记住的仍是自己选的「待验收」", async () => {
-    await open(main, "?status=DONE");
+    await openAll(main, "?status=DONE");
     await assertCurrent("DONE");
     await assertTable(main, "DONE");
     await open(main);
@@ -68,7 +74,7 @@ export default async function journey(ctx) {
 
   await step("在「进行中」里从顶栏新建任务：状态默认就是进行中，建完在列表里看得到", async () => {
     const title = `顶栏新建 ${Date.now()}`;
-    await open(main);
+    await openAll(main);
     await assertCurrent("IN_PROGRESS");
     await page.click("text=新建任务", TIMEOUT);
     await page.waitFor("text=创建任务", TIMEOUT);
@@ -76,13 +82,13 @@ export default async function journey(ctx) {
     await page.fill("label=标题", title);
     await page.click("text=创建任务", TIMEOUT);
     await page.waitFor("text=创建任务", { ...TIMEOUT, state: "hidden" });
-    await open(main);
+    await openAll(main);
     await assertTable(main, "IN_PROGRESS");
     assert.ok(tasks(main, "IN_PROGRESS").some((t) => t.title === title));
   });
 
   await step("在「进行中」里从表格新建一行：新行同样是进行中，不会一建完就消失，旁边的数量跟着加一", async () => {
-    await open(main);
+    await openAll(main);
     await assertCurrent("IN_PROGRESS");
     const before = tasks(main, "IN_PROGRESS").length;
     await page.eval(`${visible("[data-project-task-table] button")}.filter((e) => /^新建(记录|行)?$/.test(e.innerText.trim())).at(-1)?.click()`);

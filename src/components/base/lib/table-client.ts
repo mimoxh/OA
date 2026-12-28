@@ -30,6 +30,7 @@ import {
   type ViewScope,
   type ViewType,
 } from "@/lib/base/core/types";
+import { emptyViewPrefs, readViewPrefs, type ViewPrefs } from "@/lib/base/core/view-prefs";
 
 export type TableMode = "client" | "server";
 
@@ -48,6 +49,8 @@ export interface WorkspaceView extends ViewDefinition {
 
 export interface WorkspacePayload extends Omit<TablePayload, "views"> {
   views: WorkspaceView[];
+  /** Base 表的用户视图偏好；云文档客户端不下发也不支持 */
+  viewPrefs?: ViewPrefs;
   relatedTables: Record<string, TargetDatabaseSummary>;
   currentUserId: string | null;
 }
@@ -93,6 +96,8 @@ export interface WorkspaceClient extends TableClient {
   listRelationTargets?(): Promise<{ id: string; title: string; icon: string | null; spaceName: string }[]>;
   /** 按关键字搜索某个关联字段可选的目标行（Base 表的关联目标不随表结构下发，按需查询） */
   searchRelationTargets?(fieldId: string, q?: string, scope?: Record<string, string>): Promise<RelationTarget[]>;
+  saveViewPrefs?(prefs: ViewPrefs): Promise<ViewPrefs>;
+  resetViewPrefs?(): Promise<ViewPrefs>;
 }
 
 type FetchLike = typeof fetch;
@@ -356,6 +361,7 @@ export function baseTableUrls(appKey: string, tableKey: string) {
     view: (viewId: string) => `${base}/views?id=${encodeURIComponent(viewId)}`,
     fields: `${base}/fields`,
     relationTargets: `${base}/relation-targets`,
+    viewPrefs: `${base}/view-prefs`,
   };
 }
 
@@ -387,9 +393,13 @@ function normalizePage(raw: Raw): WorkspaceRowPage {
 }
 
 function normalizePayload(raw: Raw): WorkspacePayload {
+  const views = Array.isArray(raw.views) ? (raw.views as Raw[]).map(normalizeView) : [];
+  let viewPrefs = emptyViewPrefs();
+  if (raw.viewPrefs !== undefined) viewPrefs = readViewPrefs(raw.viewPrefs, views);
   return {
     table: raw.table as TablePayload["table"],
-    views: Array.isArray(raw.views) ? (raw.views as Raw[]).map(normalizeView) : [],
+    views,
+    viewPrefs,
     members: (raw.members as WorkspacePayload["members"]) ?? [],
     // Base 表的关联目标不随表结构下发，按需走 searchRelationTargets
     relatedTables: {},
@@ -504,6 +514,20 @@ export function createBaseTableClient(
     async removeView(viewId) {
       await request(urls.view(viewId), { method: "DELETE" }, "删除视图失败");
       serverViewIds.delete(viewId);
+    },
+
+    async saveViewPrefs(prefs: ViewPrefs): Promise<ViewPrefs> {
+      const json = await request(
+        urls.viewPrefs,
+        { method: "PUT", headers: jsonHeaders, body: JSON.stringify(prefs), keepalive: true },
+        "保存视图偏好失败",
+      );
+      return readViewPrefs(json.viewPrefs);
+    },
+
+    async resetViewPrefs(): Promise<ViewPrefs> {
+      const json = await request(urls.viewPrefs, { method: "DELETE", keepalive: true }, "恢复视图偏好失败");
+      return readViewPrefs(json.viewPrefs);
     },
 
     async saveFields(fields): Promise<SchemaSaveResult> {

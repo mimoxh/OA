@@ -35,7 +35,7 @@ async function clickExpression(page, expression, why) {
   assert.ok(point, why);
   await clickPoint(page, point);
 }
-async function dragExpression(page, sourceExpression, targetExpression, why) {
+async function dragExpression(page, sourceExpression, targetExpression, why, onDragVisual) {
   const from = await page.eval(rectExpression(sourceExpression));
   const to = await page.eval(rectExpression(targetExpression));
   assert.ok(from && to, why);
@@ -43,16 +43,36 @@ async function dragExpression(page, sourceExpression, targetExpression, why) {
   const startY = from.y;
   const endX = to.left + Math.max(2, Math.min(8, to.width / 4));
   const endY = to.y;
-  await mouse(page, "mouseMoved", startX, startY);
-  await mouse(page, "mousePressed", startX, startY, { clickCount: 1, buttons: 1 });
-  await mouse(page, "mouseMoved", startX + 6, startY + 2, { buttons: 1 });
-  await sleep(page, 80);
-  for (const t of [0.25, 0.5, 0.75, 1]) {
-    await mouse(page, "mouseMoved", startX + (endX - startX) * t, startY + (endY - startY) * t, { buttons: 1 });
-    await sleep(page, 35);
+  let dragData = null;
+  const listener = (msg) => {
+    if (msg.method === "Input.dragIntercepted") dragData = msg.params.data;
+  };
+  page.listeners.add(listener);
+  await page.send("Input.setInterceptDrags", { enabled: true });
+  try {
+    await mouse(page, "mouseMoved", startX, startY);
+    await mouse(page, "mousePressed", startX, startY, { clickCount: 1, buttons: 1 });
+    for (const t of [0.15, 0.35, 0.6, 1]) {
+      await mouse(page, "mouseMoved", startX + (endX - startX) * t, startY + (endY - startY) * t, { buttons: 1 });
+      await sleep(page, 35);
+    }
+    for (let i = 0; i < 20 && !dragData; i += 1) await sleep(page, 50);
+    assert.ok(dragData, "浏览器没有拦截到 HTML5 dragstart 的 DragData");
+    const dragEvent = (type) => page.send("Input.dispatchDragEvent", { type, x: endX, y: endY, data: dragData });
+    await dragEvent("dragEnter");
+    await dragEvent("dragOver");
+    const indicatorVisible = await settle(page, `!!document.querySelector("[data-view-drop-indicator]")`, 1200);
+    assert.ok(indicatorVisible, "拖动到目标页签时应出现放置指示线");
+    if (onDragVisual) await onDragVisual();
+    await dragEvent("drop");
+    await mouse(page, "mouseReleased", endX, endY, { clickCount: 1, buttons: 0 });
+    return true;
+  } finally {
+    page.listeners.delete(listener);
+    await page.send("Input.setInterceptDrags", { enabled: false });
   }
-  await mouse(page, "mouseReleased", endX, endY, { clickCount: 1, buttons: 0 });
 }
+
 
 /** 管理视图浮层里某个视图的动作按钮，可访问名是「动作「视图名」」，如 隐藏「我的任务」 */
 function managerButtonExpression(viewName, label) {
@@ -60,6 +80,8 @@ function managerButtonExpression(viewName, label) {
 }
 
 async function clickManagerButton(page, viewName, label) {
+  // 弹层有 155ms 入场位移；等它停稳再取按钮中心，避免 trusted click 落在动画前的位置
+  await sleep(page, 180);
   await clickExpression(page, managerButtonExpression(viewName, label), `管理视图里「${viewName}」的「${label}」`);
 }
 
@@ -89,7 +111,7 @@ export default async function journey(ctx) {
     await openProject();
     fact("htmlDarkClassAt1440", await page.eval(`document.documentElement.classList.contains("dark")`));
     await page.shot("customer-before");
-    await page.click(`css=[data-project-customer="edit"]`, TIMEOUT);
+    await page.click(`css=[data-project-customer="edit"] button[title="编辑客户"]`, TIMEOUT);
     assert.ok(await settle(page, `!!${popover}`), "客户编辑弹层没有打开");
     assert.ok(await page.eval(`(() => {
       const panel = ${popover};
@@ -100,6 +122,7 @@ export default async function journey(ctx) {
     })()`), "当前客户应在弹层里带勾选状态");
     await clickExpression(page, `(() => { const panel = ${popover}; return panel?.querySelector("input") ?? null; })()`, "客户弹层里的搜索框");
     await page.type("远航");
+    await page.shot("customer-popover-search");
     await page.click(`text=${nextCustomer.name}`, TIMEOUT);
     await page.waitForIdle();
     assertDb(projectCustomer, nextCustomer.id, "选择客户后 Project.customerId");
@@ -107,13 +130,26 @@ export default async function journey(ctx) {
   });
 
   await step("客户改回「内部项目（无客户）」，再改回原客户；两次都以数据库为准", async () => {
-    await page.click(`css=[data-project-customer="edit"]`, TIMEOUT);
+    await page.click(`css=[data-project-customer="edit"] button[title="编辑客户"]`, TIMEOUT);
     await page.click("text=内部项目（无客户）", TIMEOUT);
     await page.waitForIdle();
     assertDb(projectCustomer, null, "改成内部项目");
-    await page.click(`css=[data-project-customer="edit"]`, TIMEOUT);
-    await page.click("text=上海星辰网络科技有限公司", TIMEOUT);
-    await page.waitForIdle();
+    const search = async (text) => {
+      await page.click(`css=[data-project-customer="edit"] button[title="编辑客户"]`, TIMEOUT);
+      assert.ok(await settle(page, `document.activeElement?.getAttribute("role") === "combobox"`), "搜索框应自动聚焦");
+      if (text) await page.type(text);
+      await page.press("Enter");
+      await page.waitForIdle();
+    };
+    await search("星辰");
+    assertDb(projectCustomer, initialCustomerId, "搜索后回车选中第一个匹配的客户");
+    await openProject();
+    await search("");
+    assertDb(projectCustomer, initialCustomerId, "打开后直接回车不改客户");
+    await openProject();
+    await search("不存在的客户名");
+    assertDb(projectCustomer, initialCustomerId, "没有匹配时回车不改客户");
+    await page.press("Escape");
     assertDb(projectCustomer, initialCustomerId, "改回原客户");
   });
 
@@ -122,6 +158,7 @@ export default async function journey(ctx) {
     await page.click(`css=[data-project-budget="edit"]`, TIMEOUT);
     assert.equal(await page.eval(`document.querySelector('input[aria-label="预算（元）"]')?.inputMode`), "decimal");
     await page.fill(`css=input[aria-label="预算（元）"]`, "¥1,234.50");
+    await page.shot("budget-input-open");
     await page.press("Enter");
     await page.waitForIdle();
     assertDb(projectBudget, 1234.5, "Enter 保存预算");
@@ -181,24 +218,47 @@ export default async function journey(ctx) {
     await page.shot("view-initial-default");
   });
 
-  await step("HTML5 拖拽页签改变顺序；刷新后顺序仍在", async () => {
+  await step("HTML5 拖拽页签改变顺序；活动页签不跳，刷新后顺序仍在", async () => {
     const before = await page.eval(tabIds);
+    const activeBefore = await page.eval(activeTab);
     assert.ok(before.includes("preset_board") && before.includes("preset_mine"), before.join(","));
-    await dragExpression(page, `document.querySelector('[data-view-tab="preset_board"]')`, `document.querySelector('[data-view-tab="preset_mine"]')`, "拖动的源 / 目标页签");
-    await settle(page, `${tabIds}.indexOf("preset_board") < ${tabIds}.indexOf("preset_mine")`);
+    // CDP 的 drag interception 给出真实 DragData 并 deterministic 地重放 enter/over/drop；一次手势即足够
+    await dragExpression(
+      page,
+      `document.querySelector('[data-view-tab="preset_board"]')`,
+      `document.querySelector('[data-view-tab="preset_mine"]')`,
+      "拖动的源 / 目标页签",
+      async () => page.shot("view-drag-in-progress"),
+    );
+    await settle(page, `${tabIds}.indexOf("preset_board") < ${tabIds}.indexOf("preset_mine")`, 1800);
     const after = await page.eval(tabIds);
     assert.ok(after.indexOf("preset_board") < after.indexOf("preset_mine"), `拖拽后顺序：${after.join(",")}`);
+    assert.equal(await page.eval(activeTab), activeBefore, "拖拽重排不应切换已经打开的视图");
+    // 顺序保存是乐观 UI 之后的异步 PUT；dev 服务器第一次编译该路由可能超过几百毫秒，
+    // 必须等请求真正空闲，否则刷新会取消这次持久化。
+    await page.waitForIdle();
     await openProject(internalProject.id);
     const reloaded = await page.eval(tabIds);
     assert.deepEqual(reloaded, after, "刷新后顺序应持久化");
+    assert.equal(await page.eval(activeTab), reloaded[0], "重新进入时默认打开排序后的第一个视图");
     await page.shot("view-drag-persisted");
   });
 
-  await step("管理视图里把「状态看板」设为默认；重新进入项目就是它", async () => {
+  await step("管理视图里把「状态看板」设为默认；当前页签不跳，重新进入项目就是它", async () => {
     await openProject(internalProject.id);
+    // 先把「我的任务」设为默认：这样「状态看板」不是因为排在第一而已经视同默认，后面的点击才是真写入
+    await page.click(`css=[data-view-manager]`, TIMEOUT);
+    await clickManagerButton(page, "我的任务", "设为默认");
+    await page.press("Escape");
+    await page.waitForIdle();
+    await openProject(internalProject.id);
+    assert.equal(await page.eval(activeTab), "preset_mine");
+    const activeBefore = await page.eval(activeTab);
     await page.click(`css=[data-view-manager]`, TIMEOUT);
     assert.ok(await settle(page, `!!${popover}`), "管理视图弹层没有打开");
     await clickManagerButton(page, "状态看板", "设为默认");
+    await sleep(page, 120);
+    assert.equal(await page.eval(activeTab), activeBefore, "设为默认不应切换当前打开的视图");
     await page.press("Escape");
     await openProject(internalProject.id);
     assert.equal(await page.eval(activeTab), "preset_board");
@@ -220,6 +280,11 @@ export default async function journey(ctx) {
     assert.deepEqual(await page.eval(tabIds), ["preset_all"]);
     assert.equal(await page.eval(activeTab), "preset_all");
     await page.shot("view-hide-fallback");
+    await page.click(`css=[data-view-manager]`, TIMEOUT);
+    assert.ok(await settle(page, `!!${popover}`), "隐藏后的管理视图弹层没有打开");
+    assert.ok(await page.eval(`(() => { const panel = ${popover}; return !!panel?.innerText.includes("已隐藏的预置视图"); })()`), "管理器应列出已隐藏的预置视图");
+    await page.shot("view-manager-hidden-presets");
+    await page.press("Escape");
   });
 
   await step("「恢复默认预置视图」一次还原顺序、显示与默认；管理器键盘路径可用", async () => {
@@ -233,17 +298,21 @@ export default async function journey(ctx) {
     await page.shot("view-restored");
   });
 
-  await step("只用键盘：打开管理视图、Tab 到「下移」、回车，顺序就变；Esc 后焦点回到按钮", async () => {
+  await step("只用键盘：打开管理视图、Tab 到「下移」、回车，顺序就变且活动页签不跳；Esc 后焦点回到按钮", async () => {
+    await page.click(`css=[data-view-tab="preset_mine"]`, TIMEOUT);
+    assert.equal(await page.eval(activeTab), "preset_mine");
     await page.eval(`document.querySelector("[data-view-manager]").focus()`);
     await page.press("Enter");
     assert.ok(await settle(page, `!!${popover}`), "Enter 应打开管理视图");
     const before = await page.eval(tabIds);
+    const activeBefore = await page.eval(activeTab);
     const label = `document.activeElement?.getAttribute("aria-label")`;
     for (let i = 0; i < 12 && (await page.eval(label)) !== "下移「我的任务」"; i += 1) await page.press("Tab");
     assert.equal(await page.eval(label), "下移「我的任务」", "Tab 应能走到「下移」");
     await page.press("Enter");
     assert.ok(await settle(page, `${tabIds}[1] === "preset_mine"`), `下移后：${(await page.eval(tabIds)).join(",")}`);
     assert.deepEqual(await page.eval(tabIds), [before[1], before[0], ...before.slice(2)]);
+    assert.equal(await page.eval(activeTab), activeBefore, "键盘移动视图不应切换已经打开的视图");
     await page.shot("view-manager-open");
     await page.press("Escape");
     assert.ok(await settle(page, `document.activeElement?.matches("[data-view-manager]")`), "Esc 后焦点回到管理按钮");
