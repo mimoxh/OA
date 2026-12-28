@@ -17,7 +17,7 @@ describe("聊天消息宽度（手机布局）", () => {
   });
 
   it("气泡在手机上不超过气泡列", () => {
-    assert.match(item, /"group\/bubble relative w-fit max-w-\[min\(560px,100%\)\][^"]*"/);
+    assert.match(item, /"group\/bubble relative w-fit max-w-\[min\(760px,100%\)\][^"]*"/);
     assert.match(item, /"max-md:max-w-full",\r?\n\s+mine \?/);
   });
 

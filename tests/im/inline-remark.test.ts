@@ -7,8 +7,7 @@ import { CONTACT_REMARK_MAX } from "@/lib/im/types";
 
 const read = (f: string) => fs.readFileSync(path.resolve(f), "utf8");
 const editor = read("src/components/im/inline-remark-editor.tsx");
-const card = read("src/app/(app)/contacts/member-card.tsx");
-const page = read("src/app/(app)/contacts/page.tsx");
+const card = read("src/components/contacts/contact-detail.tsx");
 
 describe("行内备注：草稿规则（与服务端规范化一致）", () => {
   it("计数按规范化后的字符，emoji 记 1 个；超过上限标记 tooLong", () => {
@@ -61,17 +60,15 @@ describe("行内备注：组件接线", () => {
     assert.doesNotMatch(editor, /dangerouslySetInnerHTML/, "备注按纯文本渲染");
   });
 
-  it("资料卡：编辑时 Esc 只退出编辑不关闭弹窗；保存后本地立即显示并刷新通讯录", () => {
+  it("资料面板：保存后本地立即显示并刷新通讯录", () => {
     assert.match(card, /<InlineRemarkEditor/);
-    assert.match(card, /onEscapeKeyDown=\{\(e\) => \{[\s\S]*?if \(!editing\) return;\s*e\.preventDefault\(\);\s*setEditing\(false\);/);
     assert.match(card, /setSaved\(\{ base: serverRemark, value \}\);\s*router\.refresh\(\);/);
-    assert.doesNotMatch(card, /RemarkDialog/, "资料卡不再弹二级对话框");
+    assert.doesNotMatch(card, /RemarkDialog/, "资料面板不弹对话框");
   });
 
-  it("不能给自己备注：自己的资料卡不显示编辑入口和备注栏", () => {
-    assert.match(page, /canRemark=\{u\.id !== user\.id\}/);
+  it("不能给自己备注：自己的资料面板不显示编辑入口和备注栏", () => {
+    assert.match(card, /const canRemark = !isSelf;/);
     assert.match(card, /\{canRemark \? \(\s*<InlineRemarkEditor/);
-    assert.match(card, /\{canRemark && !editing && \(/);
-    assert.match(card, /\{canRemark && \(\s*<Properties>/);
+    assert.match(card, /\{canRemark && \(\s*<ProfileField label="备注"/);
   });
 });

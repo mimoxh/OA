@@ -431,12 +431,11 @@ export default async function journey(ctx) {
     await page.shot("list-width-expanded");
   });
 
-  await step("/contacts：没有分隔条，面板仍是 256", async () => {
+  await step("/contacts：有自己的分隔条，宽度不受消息列表影响", async () => {
     await page.goto("/contacts");
-    await settle(page, `!!document.querySelector("aside")`);
-    assert.equal(await page.eval(`document.querySelectorAll("[data-panel-resize]").length`), 0, "通讯录不应有分隔条");
-    assert.equal(await page.eval(`Math.round((${panelAside})?.getBoundingClientRect().width ?? 0)`), 256, "通讯录面板宽度不变");
-    await page.shot("contacts-no-separator");
+    assert.ok(await settle(page, `!!document.querySelector("[data-panel-resize='oa.panel.contacts.width']")`), "通讯录有自己的分隔条");
+    assert.notEqual(await page.eval(`Math.round((${panelAside})?.getBoundingClientRect().width ?? 0)`), 480, "没有沿用消息列表存下的 480");
+    await page.shot("contacts-own-separator");
   });
 
   await step("390 /messages：分隔条隐藏、列表满宽 390、无「…」；长按出 ActionSheet；点进会话满宽", async () => {

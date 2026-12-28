@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
 import { VIRTUAL_ROW_HEIGHT } from "@/components/base/lib/virtual-window";
 
 const ROOT = process.cwd();
+/** 全仓库唯一可以用毛玻璃的文件：盖在个性化背景上的资料卡片 */
+const GLASS_FILE = "src/components/contacts/profile-glass-card.tsx";
 const read = (rel: string) => fs.readFileSync(path.resolve(ROOT, rel), "utf8");
 
 function walkFiles(dir: string, exts: Set<string>, out: string[] = []): string[] {
@@ -154,12 +156,17 @@ describe("曜石冷银设计系统治理与静态红线", () => {
     assert.doesNotMatch(css, /font-serif|Georgia|Times New Roman|Songti|Noto Serif|Playfair/i);
   });
 
-  it("src/ 全量源码满足零毛玻璃、零衬线字体、零外部 Google Fonts 与零 @astryxdesign 引入", () => {
+  it("毛玻璃唯一例外：个性化背景上的信息卡片，而且规范文档写明了是哪个文件", () => {
+    assert.match(read(GLASS_FILE), /\bbackdrop-blur\b/, "例外文件自己要用到毛玻璃，否则应取消例外");
+    assert.ok(read("docs/OA_DESIGN_SYSTEM.md").includes(GLASS_FILE), "规范文档应写明唯一例外的文件");
+  });
+
+  it("src/ 全量源码满足零毛玻璃（唯一例外见上）、零衬线字体、零外部 Google Fonts 与零 @astryxdesign 引入", () => {
     const files = walkFiles(path.resolve(ROOT, "src"), new Set([".ts", ".tsx", ".css"]));
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
       const rel = path.relative(ROOT, file);
-      assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
+      if (rel.replaceAll("\\", "/") !== GLASS_FILE) assert.doesNotMatch(text, /\bbackdrop-blur\b|backdrop-filter\s*:|\bbackdropFilter\b/i, `${rel} 不得使用毛玻璃 backdrop-blur/backdrop-filter，用实底加 1px 细线`);
       assert.doesNotMatch(text, /\bfont-serif\b|\b(?:Georgia|Times New Roman|Songti|SimSun|Noto Serif|Playfair)\b/i, `${rel} 不得使用衬线字体，用 --font-sans`);
       assert.doesNotMatch(text, /next\/font\/google/, `${rel} 不得引入外部 next/font/google`);
       assert.doesNotMatch(text, /@astryxdesign/, `${rel} 严禁引入 @astryxdesign/*`);

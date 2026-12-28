@@ -20,7 +20,7 @@ import { actorOf, addGroupMembersAs, assertNoLeak, callRoute, conversationOf, cr
 import { setSessionUser } from "../orca/v5-session";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { isValidElement, type ReactElement } from "react";
 import { db } from "@/lib/db";
 import ContactsPage from "@/app/(app)/contacts/page";
 import { openDirect, setContactRemarkAction } from "@/app/(app)/messages/actions";
@@ -49,19 +49,18 @@ after(async () => {
 
 const markersOf = (bot: BotKey) => [world.bots[bot].userId, world.bots[bot].extensionId, world.bots[bot].name];
 
-type MemberCardProps = { member: { id: string; botKind?: string } };
-
-/** 通讯录页交给 MemberCard 的机器人：影子账号 id → 类型徽标（直接执行真实页面组件，读它产出的元素树） */
+/** 通讯录页交给任何组件的机器人：影子账号 id → 类型徽标（直接执行真实页面组件，读它产出的元素树与全部 props，也就是会发到浏览器的数据） */
 async function contactsBots(user: V5User, query: { dept?: string; q?: string } = {}): Promise<Map<string, string>> {
   setSessionUser(user.id);
   try {
     const out = new Map<string, string>();
-    const walk = (node: ReactNode): void => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (!isValidElement(node)) return;
-      const props = (node as ReactElement<Partial<MemberCardProps> & { children?: ReactNode }>).props;
-      if (props.member?.botKind) out.set(props.member.id, props.member.botKind);
-      walk(props.children);
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(walk);
+      if (!value || typeof value !== "object") return;
+      if (isValidElement(value)) return walk((value as ReactElement).props);
+      const row = value as { id?: unknown; botKind?: unknown };
+      if (typeof row.id === "string" && typeof row.botKind === "string") out.set(row.id, row.botKind);
+      Object.values(value).forEach(walk);
     };
     walk(await ContactsPage({ params: Promise.resolve({}), searchParams: Promise.resolve(query) }));
     return out;

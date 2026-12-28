@@ -13,7 +13,6 @@ import TasksPage from "@/app/(app)/pms/tasks/page";
 import MyTasksPage from "@/app/(app)/pms/my-tasks/page";
 import TaskPage from "@/app/(app)/pms/tasks/[id]/page";
 import MessagesLayout from "@/app/(app)/messages/layout";
-import ContactsPage from "@/app/(app)/contacts/page";
 import { BaseWorkspace } from "@/components/base/base-workspace";
 import { ContextPanel } from "@/components/shell/context-panel";
 import { TopBar } from "@/components/ui/page";
@@ -351,15 +350,14 @@ describe("T09h ContextPanel resize", () => {
     assert.equal(sep.attrs["aria-controls"], aside.attrs.id, "aria-controls 应指向 aside");
   });
 
-  it("不传 resize：没有分隔条，面板类名仍含 w-[256px]（既有页面不变）", () => {
-    const root = renderPanel();
-    assert.equal(byAttr(root, "data-panel-resize").length, 0);
-    const aside = all(root, (e) => e.tag === "aside")[0];
-    assert.ok(classesOf(aside).includes("w-[256px]"), "不传 resize 时宽度类名保持原样");
+  it("桌面宽度跟着规格走，手机上仍是整页宽", () => {
+    const aside = all(renderPanel({ resize: LIST_PANEL }), (e) => e.tag === "aside")[0];
+    assert.ok(classesOf(aside).includes("md:w-(--panel-w)") && classesOf(aside).includes("max-md:w-full"));
+    assert.match(aside.attrs.style, /--panel-w:\s*min\(256px/);
   });
 });
 
-// ── T09i：只有 /messages 布局接线 resize ──
+// ── T09i：/messages 布局接线 resize（其他页面见 t11-panel-resize.test.ts） ──
 
 describe("T09i 页面接线", () => {
   it("MessagesLayout 服务端渲染：会话列表面板带出分隔条（resize 已接线）", async () => {
@@ -374,11 +372,6 @@ describe("T09i 页面接线", () => {
     const separators = byAttr(root, "data-panel-resize");
     assert.equal(separators.length, 1, "/messages 布局应渲染出宽度分隔条");
     assert.equal(separators[0].attrs["aria-label"], "调整会话列表宽度");
-  });
-
-  it("通讯录页：没有分隔条", async () => {
-    const page = await renderPage(pm.id, ContactsPage, { pathname: "/contacts" });
-    assert.equal(byAttr(page, "data-panel-resize").length, 0, "通讯录不应有分隔条");
   });
 });
 
