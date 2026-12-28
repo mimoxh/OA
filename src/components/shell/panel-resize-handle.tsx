@@ -66,7 +66,7 @@ export function PanelResizeHandle({
   return (
     <div
       role="separator"
-      data-panel-resize
+      data-panel-resize={spec.storageKey}
       aria-orientation="vertical"
       aria-label={spec.label}
       aria-valuenow={width}

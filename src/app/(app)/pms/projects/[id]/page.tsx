@@ -9,6 +9,8 @@ import { can, isAppEnabled, requirePermission } from "@/lib/auth/dal";
 import { getProjectOrcaSummary, listWritableSpacesForUser } from "@/lib/orca/service";
 import { resolveProjectOrcaTab } from "@/lib/orca/types";
 import { getProjectOrcaDispatchOptions } from "@/lib/orca/virtual-user";
+import { projectOrcaTabView } from "@/lib/orca/project-tab";
+import { loadOwnershipScope } from "@/lib/orca/ownership";
 import { ProjectOrcaTab } from "@/components/pms/project-orca-tab";
 import { TopBar, Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -69,6 +71,10 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
     ? [...BASE_VIEWS, { key: "orca", label: "代码与 Orca" }]
     : [...BASE_VIEWS];
   const view: View = views.some((v) => v.key === sp.view) ? (sp.view as View) : "base";
+  const orcaTabView =
+    view === "orca" && showOrcaTab && orcaSummary
+      ? projectOrcaTabView(orcaSummary, { hasUsableBot: (await loadOwnershipScope(db, user)).botIds.size > 0 })
+      : null;
   const orcaWritableSpaces = view === "orca" && showOrcaTab ? await listWritableSpacesForUser(db, user) : [];
 
   const project = await db.project.findUnique({
@@ -354,10 +360,10 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           />
         )}
         {view === "overview" && <ProjectOverview tasks={tasks} logs={logs} people={users} taskHref={taskHref} />}
-        {view === "orca" && showOrcaTab && orcaSummary && (
+        {view === "orca" && orcaTabView && orcaSummary && (
           <ProjectOrcaTab
             projectId={id}
-            summary={orcaSummary}
+            view={orcaTabView}
             writableSpaces={orcaWritableSpaces}
             convertibleProjects={
               canEdit && orcaSummary.bindings.length > 0

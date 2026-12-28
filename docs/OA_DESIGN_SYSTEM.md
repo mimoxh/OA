@@ -28,6 +28,8 @@
 | `--surface-hover` | `rgba(15, 23, 42, 0.035)` | `bg-hover` | 高频行/按钮/列表悬停底 |
 | `--surface-pressed` | `rgba(15, 23, 42, 0.06)` | `bg-active` | 选中态与按压态底 |
 
+**毛玻璃唯一例外**：全站表面都是实底加 `1px` 细线，不用 `backdrop-blur`。只有盖在成员「个性化背景」上的资料卡片例外，而且只写在 `src/components/contacts/profile-glass-card.tsx` 这一个文件里：背景是用户自己传的图，明暗不可控，半透明白底加模糊才能保证文字读得清。其他组件要放在图上，就用这个组件或改用实底；`tests/ui/obsidian-design-system.test.ts` 只放行这一个文件。
+
 ### 2. 物理 `1px` 细分割线（Borders）
 | CSS 变量 | 默认值 | Tailwind 映射 | 用途 |
 |---|---|---|---|

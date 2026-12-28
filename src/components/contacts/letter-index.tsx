@@ -6,7 +6,7 @@ import { letterAt, letterTarget } from "@/lib/letter-index";
 import { cn } from "@/lib/utils";
 
 /**
- * 手机通讯录右侧字母索引（微信式）：平时只是一列浅色小字母；按住或上下滑动时高亮当前字母并在屏幕中央弹出大号字母气泡，
+ * 手机通讯录右侧字母索引（微信式）：浮在列表上、贴着屏幕右缘，不占列表宽度。平时只是一列浅色小字母；按住或上下滑动时高亮当前字母并在屏幕中央弹出大号字母气泡，
  * 松手即消失。没有成员的字母跳到其后最近的分组。
  */
 export function LetterIndex({ letters, available }: { letters: readonly string[]; available: string[] }) {
@@ -68,7 +68,7 @@ export function LetterIndex({ letters, available }: { letters: readonly string[]
         ref={stripRef}
         data-letter-index
         data-active={active ?? undefined}
-        className="fixed right-0 top-1/2 z-30 flex w-6 -translate-y-1/2 touch-none select-none flex-col items-center py-1.5 [-webkit-tap-highlight-color:transparent] md:hidden"
+        className="fixed right-0 top-1/2 z-20 flex w-6 -translate-y-1/2 touch-none select-none flex-col items-center py-1.5 [-webkit-tap-highlight-color:transparent] md:hidden"
         onClick={(e) => {
           // 鼠标 / 无障碍点击兜底（触屏走上面的 touch 监听）
           const letter = (e.target as HTMLElement).dataset.letter;

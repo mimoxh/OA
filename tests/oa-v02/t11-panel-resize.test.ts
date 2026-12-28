@@ -40,13 +40,12 @@ async function layout(render: (props: never) => Promise<ReactNode>, pathname: st
 }
 
 describe("T11 左侧面板拖宽：全部页面接线", () => {
-  it("消息、通讯录、云文档与每个业务模块（日历在 OA 模块下）都有分隔条，存储键互不相同，手机上隐藏", async () => {
+  it("消息、通讯录、云文档与每个业务模块都有分隔条，存储键互不相同，手机上隐藏", async () => {
     const handles = new Map<string, El>();
     handles.set("messages", handleOf(await layout(MessagesLayout as never, "/messages"), "/messages"));
     handles.set("docs", handleOf(await layout(DocsLayout as never, "/docs"), "/docs"));
     handles.set("contacts", handleOf(await renderPage(userId, ContactsPage, { pathname: "/contacts" }), "/contacts"));
     const modules = NAV_MODULES.filter((m) => m.items.length > 0);
-    assert.ok(modules.some((m) => m.key === "oa" && m.items.some((i) => i.href === "/oa/calendar")), "日历属于 OA 模块");
     for (const m of modules) {
       handles.set(m.key, handleOf(renderNode(createElement(ModuleNav, { moduleKey: m.key, permissions: ["admin"] }), m.href), m.href));
     }

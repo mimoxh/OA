@@ -339,7 +339,7 @@ export function Composer({
     <div
       className={cn(
         "shrink-0 border-t border-line bg-canvas max-md:pb-[calc(var(--sab)+8px)]",
-        compact ? "px-2.5 py-2" : "px-3 pb-2.5 pt-2",
+        compact ? "px-2.5 py-2" : "px-3 pb-2.5 pt-2 md:px-5 md:pb-4 md:pt-3",
       )}
       onPaste={onPaste}
       onDragOver={onDragOver}

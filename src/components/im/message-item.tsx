@@ -688,7 +688,7 @@ export function MessageItem({
       data-msg-bubble={msg.id}
       className={cn(
         // 外层列宽由内容决定，气泡上的百分比上限会循环缩小导致短文本也折行，所以百分比限宽放在行容器上
-        "group/bubble relative w-fit max-w-[min(560px,100%)] rounded-[12px] px-3.5 py-2.5 text-[14.5px] leading-relaxed pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+        "group/bubble relative w-fit max-w-[min(760px,100%)] rounded-[12px] px-3.5 py-2.5 text-[14.5px] leading-relaxed pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
         inThread && "max-w-[270px]",
         "max-md:max-w-full",
         mine ? "rounded-tr-[4px] bg-[var(--surface-sunken)] text-ink" : "rounded-tl-[4px] border border-line bg-canvas text-ink",
@@ -830,8 +830,8 @@ export function MessageItem({
       id={`msg-${msg.id}`}
       data-seq={msg.seq}
       className={cn(
-        "flex px-4 transition-colors duration-medium pointer-coarse:select-none",
-        inThread && "px-3",
+        "flex px-4 md:px-5 transition-colors duration-medium pointer-coarse:select-none",
+        inThread && "px-3 md:px-3",
         mine ? "justify-end" : "justify-start",
         grouped ? "pt-0.5" : "pt-3",
         highlighted && "bg-accent-soft/60 py-1.5",
@@ -964,7 +964,7 @@ export function PendingItem({
   onDiscard: () => void;
 }) {
   return (
-    <div className="flex justify-end px-4 pt-0.5">
+    <div className="flex justify-end px-4 pt-0.5 md:px-5">
       <div className="flex max-w-[75%] items-center gap-1.5 max-md:max-w-[88%]">
         {failed ? (
           <>
@@ -978,7 +978,7 @@ export function PendingItem({
         ) : (
           <span className="size-3.5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
         )}
-        <div className="w-fit min-w-0 max-w-[min(560px,100%)] rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-ink opacity-70 max-md:max-w-full">
+        <div className="w-fit min-w-0 max-w-[min(760px,100%)] rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-ink opacity-70 max-md:max-w-full">
           <SimpleMarkdown source={text} compact />
         </div>
       </div>

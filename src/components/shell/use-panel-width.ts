@@ -43,16 +43,15 @@ if (typeof window !== "undefined") {
   });
 }
 
-/** 面板宽度偏好（像素）。spec 为 undefined（面板没开 resize）时 storedWidth 为 null、set/reset 是空操作 */
-export function usePanelWidth(spec: PanelResize | undefined): {
+/** 面板宽度偏好（像素）；没存过时 storedWidth 为 null */
+export function usePanelWidth(spec: PanelResize): {
   storedWidth: number | null;
   set: (width: number) => void;
   reset: () => void;
 } {
-  const key = spec?.storageKey ?? null;
+  const key = spec.storageKey;
   const subscribe = useCallback(
     (cb: () => void) => {
-      if (!key) return () => {};
       let set = listeners.get(key);
       if (!set) {
         set = new Set();
@@ -63,9 +62,9 @@ export function usePanelWidth(spec: PanelResize | undefined): {
     },
     [key],
   );
-  const getSnapshot = useCallback(() => (key ? readRaw(key) : null), [key]);
+  const getSnapshot = useCallback(() => readRaw(key), [key]);
   const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
-  const set = useCallback((width: number) => key && writeRaw(key, String(Math.round(width))), [key]);
-  const reset = useCallback(() => key && writeRaw(key, null), [key]);
-  return { storedWidth: spec ? parsePanelWidth(raw, spec) : null, set, reset };
+  const set = useCallback((width: number) => writeRaw(key, String(Math.round(width))), [key]);
+  const reset = useCallback(() => writeRaw(key, null), [key]);
+  return { storedWidth: parsePanelWidth(raw, spec), set, reset };
 }

@@ -74,6 +74,11 @@ model User {
   railPins     String      @default("[]")
   // 左侧导航栏图标的自定义顺序（JSON 字符串数组，元素为入口 id，如 "@messages"、"crm"、"project:<id>"）
   railOrder    String      @default("[]")
+  // 个性化背景（所有人看到的是同一张）：类型 preset | image，空为默认白底；
+  // 值是预设键或图片文件键（ATTACHMENT_DIR/profile-backgrounds/<uuid>），图片另存类型 image/png | image/jpeg
+  profileBgType  String?
+  profileBgValue String?
+  profileBgMime  String?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 

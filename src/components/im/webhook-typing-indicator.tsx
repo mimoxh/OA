@@ -37,8 +37,8 @@ function StatusRow({
       data-webhook-bot-status={isTimedOut ? "timeout" : status.state}
       data-bot-id={status.botUserId}
       className={cn(
-        "flex justify-start px-4 pt-2.5 animate-fade-in",
-        inThread && "px-3 pt-2",
+        "flex justify-start px-4 pt-2.5 animate-fade-in md:px-5",
+        inThread && "px-3 pt-2 md:px-3",
       )}
     >
       <div

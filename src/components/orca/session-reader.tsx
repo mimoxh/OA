@@ -940,7 +940,7 @@ export function SessionReader({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               {onBack && (
-                <Button size="xs" variant="ghost" onClick={onBack} className="lg:hidden">
+                <Button size="xs" variant="ghost" onClick={onBack} className="@3xl/sessions:hidden">
                   <ArrowLeft className="size-3.5" />
                   列表
                 </Button>

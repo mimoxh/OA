@@ -12,6 +12,13 @@ describe("parentRoute（手机端返回 = 退到上一级）", () => {
     assert.equal(parentRoute("/messages/cmabc?jump=12"), "/messages");
   });
 
+  it("通讯录里的某个人 → 通讯录列表，保留搜索；不同的人算不同的页", () => {
+    assert.equal(parentRoute("/contacts?member=u1"), "/contacts");
+    assert.equal(parentRoute("/contacts?q=li&member=u1"), "/contacts?q=li");
+    assert.notEqual(routeKey("/contacts?member=u1"), routeKey("/contacts"));
+    assert.notEqual(routeKey("/contacts?member=u1"), routeKey("/contacts?member=u2"));
+  });
+
   it("审批详情 → 审批列表；审批列表 → 工作台", () => {
     assert.equal(parentRoute("/oa/approvals/a1"), "/oa/approvals");
     assert.equal(parentRoute("/oa/approvals/new"), "/oa/approvals");

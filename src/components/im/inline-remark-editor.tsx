@@ -23,6 +23,7 @@ export function InlineRemarkEditor({
   onEditingChange,
   onSaved,
   className,
+  nameClassName,
 }: {
   targetId: string;
   /** 对方原名 */
@@ -33,6 +34,8 @@ export function InlineRemarkEditor({
   /** 保存成功后（已更新 IM 本地状态） */
   onSaved?: (remark: string | null) => void;
   className?: string;
+  /** 名字的字号等样式 */
+  nameClassName?: string;
 }) {
   if (editing) {
     return <RemarkInlineForm targetId={targetId} remark={remark} onDone={() => onEditingChange(false)} onSaved={onSaved} className={className} />;
@@ -49,7 +52,7 @@ export function InlineRemarkEditor({
         className,
       )}
     >
-      <span className="min-w-0 truncate text-[15px] font-medium text-ink" data-remark-display>
+      <span className={cn("min-w-0 truncate text-[15px] font-medium text-ink", nameClassName)} data-remark-display>
         {remark || name}
       </span>
       {!remark && <span className="shrink-0 text-xs text-ink-3 transition-colors group-hover:text-accent">添加备注</span>}

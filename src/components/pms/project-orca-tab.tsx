@@ -6,13 +6,15 @@ import {
   SESSION_KIND_LABELS,
   SESSION_STATE_META,
   type OrcaBoundProjectQuickOption,
-  type ProjectOrcaSummaryDTO,
   type WritableSpaceOption,
 } from "@/lib/orca/types";
 import { SessionReader } from "@/components/orca/session-reader";
 import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState, Section } from "@/components/ui/page";
+import { ReadOnlyWorktrees, RelatedSessions } from "@/components/orca/workbench/project-sections";
+import type { ProjectOrcaTabView } from "@/lib/orca/project-tab";
 import { cn } from "@/lib/utils";
+import { DispatchPanel } from "./project-orca/dispatch-panel";
 import { LogicalCheckoutBlock } from "./project-orca/checkouts-section";
 import { BindingPolicyDialog, PolicySummaryLine } from "./project-orca/policy-dialog";
 import { ManageProjectReposDialog } from "./project-orca/repos-dialog";
@@ -23,19 +25,25 @@ function fmtTime(iso: string | null | undefined) {
   return iso.replace("T", " ").slice(0, 16);
 }
 
+/**
+ * 项目「代码与 Orca」：左边是绑定的仓库、会话、Bot、策略与只读工作区，右边常驻派单列。
+ * 普通成员（audience = shared）只看到已连接的仓库名和共享给项目的会话；view 在服务端就已裁好，见 lib/orca/project-tab.ts。
+ */
 export function ProjectOrcaTab({
   projectId,
-  summary,
+  view,
   writableSpaces,
   convertibleProjects = [],
   initialSessionId = null,
 }: {
   projectId: string;
-  summary: ProjectOrcaSummaryDTO;
+  view: ProjectOrcaTabView;
   writableSpaces: WritableSpaceOption[];
   convertibleProjects?: OrcaBoundProjectQuickOption[];
   initialSessionId?: string | null;
 }) {
+  const { summary } = view;
+  const team = view.audience === "team";
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     initialSessionId ?? summary.sharedSessions[0]?.id ?? null,
   );
@@ -44,11 +52,11 @@ export function ProjectOrcaTab({
   const lps = summary.logicalProjects ?? [];
   const legacyBindings = summary.bindings.filter((b) => !b.orcaProjectRefId);
 
-  return (
-    <div className="space-y-8" data-project-orca-tab>
+  const content = (
+    <div className="@container/sessions min-w-0 space-y-8">
       {/* 1. 绑定关系（简洁只读，去掉底层主机检出运维细节） */}
       <Section
-        title={`已绑定 Orca 项目（${summary.connected.length || lps.length + legacyBindings.length}）`}
+        title={`${team ? "已绑定 Orca 项目" : "已连接的代码仓库"}（${summary.connected.length || lps.length + legacyBindings.length}）`}
         className="mt-0"
         actions={summary.canManage ? <ManageProjectReposDialog projectId={projectId} summary={summary} /> : undefined}
       >
@@ -56,12 +64,12 @@ export function ProjectOrcaTab({
           <EmptyState
             icon={<FolderGit2 strokeWidth={1.6} />}
             title="本项目尚未绑定 Orca 项目"
-            description="管理员可点击右上角「管理绑定仓库」关联 Orca 项目，关联后即可与专职 Bot 联动处理任务与共享会话。"
+            description={team ? "点击右上角「管理绑定仓库」关联 Orca 项目，关联后即可把任务交给专职 Bot、共享研发会话。" : "项目负责人关联代码仓库后，会显示在这里。"}
           />
         ) : (
           <div className="space-y-2.5">
             {lps.map((lp) => (
-              <LogicalCheckoutBlock key={lp.orcaProjectId} lp={lp} summary={summary} />
+              <LogicalCheckoutBlock key={lp.orcaProjectId} lp={lp} />
             ))}
             {lps.length === 0 && legacyBindings.length === 0 && summary.connected.map((c) => (
               <div key={c.orcaProjectId ?? c.name} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[9px] border border-line px-3.5 py-2.5" data-project-orca-connected={c.orcaProjectId ?? c.name}>
@@ -83,23 +91,15 @@ export function ProjectOrcaTab({
         )}
       </Section>
 
-      {/* 2. 本项目专职 Orca Bot 团队 */}
-      <Section
-        title={`本项目专职 Orca Bot 团队（${summary.bots.length}）`}
-        actions={summary.canManage ? <ManageProjectBotsDialog projectId={projectId} summary={summary} /> : undefined}
-      >
-        <BotTeamGrid projectId={projectId} summary={summary} />
-      </Section>
-
-      {/* 3. 本项目关联研发会话 */}
+      {/* 2. 共享给本项目的研发会话 */}
       <Section title={`已共享研发会话（${summary.sharedSessions.length}）`}>
         {summary.sharedSessions.length === 0 ? (
           <div className="rounded-[10px] border border-dashed border-line-strong py-8 text-center text-[13px] text-ink-3">
-            管理员尚未将 Orca 研发会话共享到此项目。
+            还没有共享到本项目的研发会话。
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]" data-project-orca-sessions>
-            <div className={cn("min-w-0 overflow-hidden rounded-[10px] border border-line", mobileShowReader && "max-lg:hidden")}>
+          <div className="grid grid-cols-1 gap-4 @3xl/sessions:grid-cols-[280px_minmax(0,1fr)]" data-project-orca-sessions>
+            <div className={cn("min-w-0 overflow-hidden rounded-[10px] border border-line", mobileShowReader && "@max-3xl/sessions:hidden")}>
               <div className="max-h-[60vh] divide-y divide-line overflow-y-auto">
                 {summary.sharedSessions.map((s) => {
                   const active = selectedSessionId === s.id;
@@ -120,7 +120,7 @@ export function ProjectOrcaTab({
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-3">
                         <StatusBadge map={SESSION_STATE_META} value={s.state} className="text-[11px]" />
-                        <span>{s.botName ?? SESSION_KIND_LABELS[s.sessionKind] ?? s.sessionKind}</span>
+                        {team && <span>{s.botName ?? SESSION_KIND_LABELS[s.sessionKind] ?? s.sessionKind}</span>}
                         <span className="ml-auto font-mono tabular-nums text-ink-4">{fmtTime(s.lastActivityAt)}</span>
                       </div>
                     </button>
@@ -129,7 +129,7 @@ export function ProjectOrcaTab({
               </div>
             </div>
 
-            <div className={cn("min-w-0", !mobileShowReader && "max-lg:hidden")}>
+            <div className={cn("min-w-0", !mobileShowReader && "@max-3xl/sessions:hidden")}>
               <SessionReader
                 sessionId={selectedSessionId}
                 canShare={false}
@@ -142,7 +142,20 @@ export function ProjectOrcaTab({
         )}
       </Section>
 
-      {/* 4. 项目研发策略（全员只读摘要；canManage 可编辑） */}
+      {/* 3. 与绑定仓库直接关联的最近会话（含只有自己能看的） */}
+      {team && lps.map((lp) => <RelatedSessions key={lp.orcaProjectId} orcaProjectId={lp.orcaProjectId} />)}
+
+      {/* 4. 本项目专职 Orca Bot 团队 */}
+      {team && (
+        <Section
+          title={`本项目专职 Orca Bot 团队（${summary.bots.length}）`}
+          actions={summary.canManage ? <ManageProjectBotsDialog projectId={projectId} summary={summary} /> : undefined}
+        >
+          <BotTeamGrid projectId={projectId} summary={summary} />
+        </Section>
+      )}
+
+      {/* 5. 项目研发策略（只读摘要；canManage 可编辑） */}
       {lps.some((lp) => lp.policy) && (
         <Section title="项目研发策略">
           <div className="space-y-3" data-project-orca-policy-section>
@@ -161,6 +174,24 @@ export function ProjectOrcaTab({
           </div>
         </Section>
       )}
+
+      {/* 6. 只读的工作区与分支 */}
+      {lps.map((lp) => (
+        <ReadOnlyWorktrees key={lp.orcaProjectId} orcaProjectId={lp.orcaProjectId} checkoutCount={lp.checkouts.length} worktreeCount={lp.worktrees.length} />
+      ))}
+    </div>
+  );
+
+  if (!view.canDispatch) return <div data-project-orca-tab={view.audience}>{content}</div>;
+  return (
+    <div data-project-orca-tab={view.audience} className="grid grid-cols-1 gap-x-8 gap-y-8 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+      {content}
+      {/* 窄屏排在最前面：派单是这一页最常用的操作 */}
+      <aside data-project-orca-dispatch className="min-w-0 max-xl:order-first">
+        <div className="xl:sticky xl:top-[70px]">
+          <DispatchPanel projectId={projectId} orcaProjectRefId={summary.connected.find((c) => c.orcaProjectId)?.orcaProjectId ?? null} />
+        </div>
+      </aside>
     </div>
   );
 }

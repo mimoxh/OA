@@ -1,7 +1,7 @@
 "use client";
 
 import { ExternalLink } from "lucide-react";
-import type { ProjectOrcaLogicalProjectDTO, ProjectOrcaSummaryDTO } from "@/lib/orca/types";
+import type { ProjectOrcaLogicalProjectDTO } from "@/lib/orca/types";
 
 function Dot({ color }: { color: "green" | "gray" | "orange" | "red" | "teal" | "blue" }) {
   const cls = {
@@ -19,7 +19,7 @@ const CATEGORY_LABEL: Record<string, string> = {
 };
 
 /** 单个绑定逻辑项目的简洁只读摘要（去掉底层主机检出运维细节，仅保留绑定关系与只读状态）。 */
-export function LogicalCheckoutBlock({ lp, summary }: { lp: ProjectOrcaLogicalProjectDTO; summary: ProjectOrcaSummaryDTO }) {
+export function LogicalCheckoutBlock({ lp }: { lp: ProjectOrcaLogicalProjectDTO }) {
   const onlineCount = lp.checkouts.filter((co) => co.instanceOnline && co.ready).length;
   const primaryBranch = lp.policy?.targetBranch ?? lp.checkouts[0]?.currentBranch ?? null;
 
@@ -49,14 +49,6 @@ export function LogicalCheckoutBlock({ lp, summary }: { lp: ProjectOrcaLogicalPr
             className="inline-flex items-center gap-0.5 text-link hover:underline"
           >
             远端 <ExternalLink className="size-3" />
-          </a>
-        )}
-        {summary.isAdmin && (
-          <a
-            href={`/orca?tab=projects&project=${encodeURIComponent(lp.orcaProjectId)}`}
-            className="text-ink-2 underline-offset-2 hover:text-ink hover:underline"
-          >
-            在 Orca 中查看
           </a>
         )}
       </div>

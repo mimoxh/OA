@@ -363,7 +363,7 @@ describe("QA-Major 3 · worktrees[].agents 协议字段与会话深链", () => {
     assert.equal(raw.status, 404);
 
     // 前端只在有真实 sessionId 时渲染链接
-    const detailSrc = src("src/components/orca/workbench/project-detail.tsx");
+    const detailSrc = src("src/components/orca/workbench/project-sections.tsx");
     assert.equal(detailSrc.includes("a.sessionId ?? a.orcaSessionId"), false);
     assert.ok(detailSrc.includes("{a.sessionId && ("));
   });

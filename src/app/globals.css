@@ -63,6 +63,16 @@
   --dock-bg: #1a1c24;
   --dock-fg: #f8fafc;
 
+  /* 个性化背景预设（资料面板整面铺底，低饱和；清单在 src/lib/profile-background/model.ts） */
+  --profile-bg-mist: linear-gradient(160deg, #eef1f6 0%, #cfd8e6 55%, #b4c0d4 100%);
+  --profile-bg-dawn: linear-gradient(160deg, #f8efe8 0%, #ecd2c6 50%, #c9b2c4 100%);
+  --profile-bg-sand: linear-gradient(160deg, #f5f0e6 0%, #dfd1b8 55%, #bfa98a 100%);
+  --profile-bg-pine: linear-gradient(160deg, #e4eee9 0%, #a9c4b8 50%, #64877c 100%);
+  --profile-bg-dusk: linear-gradient(160deg, #d6e0ee 0%, #8ba3c4 50%, #4f6689 100%);
+  --profile-bg-lilac: linear-gradient(160deg, #f1ecf6 0%, #cdc0dd 55%, #9a8bb5 100%);
+  --profile-bg-graphite: linear-gradient(160deg, #6b7280 0%, #3f4652 50%, #22262e 100%);
+  --profile-bg-midnight: linear-gradient(160deg, #33415c 0%, #1b2540 55%, #0c1222 100%);
+
   /* 冷靛青追光与锥形流光环 */
   --glow-1: #6366f1;
   --glow-2: #06b6d4;

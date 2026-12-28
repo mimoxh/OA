@@ -6,6 +6,7 @@ import { NAV_MODULES } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { ContextPanel } from "./context-panel";
+import { modulePanel } from "./panel-specs";
 
 /** 业务模块二级导航（OA / CRM / ERP / 财务 / WMS / TMS / PMS） */
 export function ModuleNav({
@@ -25,6 +26,7 @@ export function ModuleNav({
 
   return (
     <ContextPanel
+      resize={modulePanel(mod.key, mod.label)}
       title={
         <Link href={mod.href} className="flex min-w-0 items-center gap-1.5">
           <Icon className="size-4 shrink-0" style={{ color: mod.color }} />

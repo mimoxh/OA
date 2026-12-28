@@ -43,6 +43,12 @@ function split(href: string): { path: string; params: URLSearchParams } {
  */
 export function parentRoutes(href: string): string[] | null {
   const { path, params } = split(href);
+  // 通讯录里打开了某个人的资料：先回到列表（保留搜索），再退就是一级页面
+  if (path === "/contacts" && params.get("member")) {
+    params.delete("member");
+    const qs = params.toString();
+    return [qs ? `${path}?${qs}` : path];
+  }
   if (path === "/login" || path === "/" || isTabRoot(path)) return null;
   const task = params.get("task");
   if (task && hasTaskDrawer(path)) {
@@ -73,10 +79,12 @@ function hasTaskDrawer(path: string): boolean {
   return /^\/pms\/projects\/[^/]+$/.test(path) || path === "/pms/tasks" || path === "/pms/my-tasks";
 }
 
-/** 导航记录里用来比较“是不是同一页”的键：路径 + 决定页面层级的参数（任务抽屉的 task） */
+/** 导航记录里用来比较“是不是同一页”的键：路径 + 决定页面层级的参数（任务抽屉的 task、通讯录的 member） */
 export function routeKey(href: string): string {
   const { path, params } = split(href);
   const task = params.get("task");
+  const member = path === "/contacts" ? params.get("member") : null;
+  if (member) return `${path}?member=${member}`;
   return task && hasTaskDrawer(path) ? `${path}?task=${task}` : path;
 }
 

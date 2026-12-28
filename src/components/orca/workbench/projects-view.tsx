@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Bot, MessageSquareText, ListTodo } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/tabs";
 import type { LogicalProjectRow, BotRow } from "@/lib/orca/v3/dto";
-import { PROJECT_CATEGORY_META, fmtRelative, projectMatchesFilter, type OrcaNav } from "@/lib/orca/v3/ui-shared";
+import { PROJECT_CATEGORY_META, boundProjectHref, fmtRelative, projectMatchesFilter, type OrcaNav } from "@/lib/orca/v3/ui-shared";
 import { ErrorRow, LoadingRow, Mono, OrcaLink } from "./parts";
 import { useOrcaResource } from "./use-orca-resource";
 import { useOrcaNav } from "./use-orca-nav";
@@ -14,6 +15,7 @@ import type { WorkbenchOptions } from "./orca-workbench";
 
 export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; options: WorkbenchOptions; onMutated: () => void }) {
   const { go } = useOrcaNav();
+  const router = useRouter();
   const res = useOrcaResource<LogicalProjectRow[]>("/api/orca/projects", { refreshMs: 30_000, unwrapKey: "projects" });
   const botsRes = useOrcaResource<BotRow[]>("/api/orca/bots", { refreshMs: 30_000, unwrapKey: "bots" });
   const [bound, setBound] = useState<"all" | "bound" | "unbound">("all");
@@ -109,7 +111,11 @@ export function ProjectsView({ nav, options, onMutated }: { nav: OrcaNav; option
             <div
               key={r.id}
               className="oa-row-hover cursor-pointer px-3.5 py-3"
-              onClick={() => go({ tab: "projects", project: r.id })}
+              onClick={() => {
+                const boundHref = boundProjectHref(r.boundProjects);
+                if (boundHref) router.push(boundHref);
+                else go({ tab: "projects", project: r.id });
+              }}
               data-orca-project-row
             >
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">

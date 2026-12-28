@@ -86,6 +86,13 @@ export function buildOrcaHref(nav: OrcaNav): string {
   return `/orca?${params.toString()}`;
 }
 
+/** 逻辑项目绑定的 OA 项目在项目应用里的地址：取第一个查看者看得到的；都看不到或没绑定为 null */
+export function boundProjectHref(bound: readonly { projectId: string; restricted?: boolean }[], session?: string | null): string | null {
+  const target = bound.find((b) => !b.restricted);
+  if (!target) return null;
+  return `/pms/projects/${target.projectId}?view=orca${session ? `&session=${encodeURIComponent(session)}` : ""}`;
+}
+
 // ── 会话条目工具调用折叠 ──
 
 export type ReaderEntry = {

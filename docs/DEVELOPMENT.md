@@ -15,6 +15,8 @@
 - Tailwind CSS v4，设计令牌在 `src/app/globals.css`（`text-ink`、`text-ink-2`、`text-ink-3`、`border-line`、`bg-hover`、`bg-sidebar`、`bg-accent`、`bg-tag-*` 等）。
 - Tiptap 3 + Yjs + Hocuspocus（实时协同），radix-ui，cmdk，sonner，recharts，lucide-react，date-fns。
 - 文档附件存储在 `ATTACHMENT_DIR`（默认 `storage/attachments`，相对路径基于项目根目录），文件名以附件 id 命名、不入库；上限 10MB。
+- 成员的个性化背景（`src/lib/profile-background/`）：图片存在 `$ATTACHMENT_DIR/profile-backgrounds/<uuid>`，`User.profileBg*` 只记类型、预设名或文件键与 MIME。`/api/users/[id]/background` 边收边写盘（PNG / JPG，上限 100MB），所以在 `src/proxy.ts` 的 matcher 里排除：proxy 会把请求体整份缓冲并在 60MB 处截断。登录、同源与本人校验都在路由里做。
+- 二级面板用 `ContextPanel`，宽度规格写在 `src/components/shell/panel-specs.ts`，每个模块一个 localStorage 键。
 
 ## 目录
 

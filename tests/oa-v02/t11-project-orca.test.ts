@@ -71,7 +71,7 @@ before(async () => {
   if (!unboundOrcaProjectId) {
     const lone = await db.orcaProject.create({ data: { projectKey: "t11-unbound", displayName: "未绑定仓库", kind: "git" } as never });
     const src = await db.orcaHostSetup.findUniqueOrThrow({ where: { id: boundSetup.id } });
-    await db.orcaHostSetup.create({ data: { ...src, id: undefined, setupKey: "t11-unbound", projectId: lone.id, legacyRepoId: null } as never });
+    await db.orcaHostSetup.create({ data: { ...src, id: undefined, orcaRepoId: "t11-unbound", projectId: lone.id, legacyRepoId: null } as never });
     unboundOrcaProjectId = lone.id;
   }
   const host = await db.orcaHost.findFirstOrThrow({ where: { node: { createdById: owner.id } }, select: { id: true, name: true } });

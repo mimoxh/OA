@@ -9,12 +9,15 @@ import { taskVisibleWhere } from "@/lib/pms/task-access";
 import { taskCode } from "@/lib/pms/task-project";
 import {
   assertOrcaPluginEnabled,
+  hasOrcaAdmin,
   hasPmsView,
+  isOrcaSuperAdmin,
   isPmsAppEnabled,
   OrcaPluginError,
   type OrcaActor,
 } from "../guard";
-import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access } from "./access";
+import { canManageProject } from "@/lib/pms/access";
+import { accessibleOrcaProject, canSeeOaProject, canUseBot, cleanRequired, resolveV3Access, type V3Access } from "./access";
 import { itemStatusKey } from "./view-helpers";
 import { loadVisibleSessionRowIds } from "./session-link";
 import { viewerPrimaryBotIds } from "../project-bot-members-shared";
@@ -77,33 +80,61 @@ export async function loadLogicalProjectTasks(
   });
 
   if (bindings.length === 0) {
-    return {
-      logicalProjectId,
-      bound: false,
-      restricted: false,
-      oaProjects: [],
-      projectBots: [],
-      counts: { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 },
-      tasks: [],
-    };
+    return emptyTasks(logicalProjectId, { bound: false, restricted: false });
   }
 
   const pmsOk = hasPmsView(user) && (await isPmsAppEnabled(client));
   const visibleBindings = pmsOk ? bindings.filter((b) => canSeeOaProject(access, b.project.id)) : [];
   if (visibleBindings.length === 0) {
-    return {
-      logicalProjectId,
-      bound: true,
-      restricted: true,
-      oaProjects: [],
-      projectBots: [],
-      counts: { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 },
-      tasks: [],
-    };
+    return emptyTasks(logicalProjectId, { bound: true, restricted: true });
   }
 
-  const oaProjectIds = [...new Set(visibleBindings.map((b) => b.project.id))];
-  const oaProjects = [...new Map(visibleBindings.map((b) => [b.project.id, { id: b.project.id, code: b.project.code, name: cleanRequired(b.project.name) }])).values()];
+  return loadTasksOfProjects(client, user, access, logicalProjectId, visibleBindings.map((b) => b.project));
+}
+
+/**
+ * 项目「代码与 Orca」派单列的数据，以 OA 项目为准（一个项目可绑多个仓库）。
+ * 看不到项目的人得到 404；看得到项目、但手里没有可用 Bot 也不管理本项目 Orca 的普通成员得到 403。
+ */
+export async function loadDispatchTasks(client: DbClient, user: OrcaActor, oaProjectId: string): Promise<LogicalProjectTasksDTO> {
+  await assertOrcaPluginEnabled(client);
+  const access = await resolveV3Access(client, user);
+  const project =
+    hasPmsView(user) && (await isPmsAppEnabled(client)) && canSeeOaProject(access, oaProjectId)
+      ? await client.project.findUnique({ where: { id: oaProjectId }, select: { id: true, code: true, name: true } })
+      : null;
+  if (!project) throw new OrcaPluginError(404, "not_found", "项目不存在");
+  if (!access.scope.botIds.size) {
+    const manages = hasOrcaAdmin(user) && (isOrcaSuperAdmin(user) || (await canManageProject(user, oaProjectId, client)));
+    if (!manages) throw new OrcaPluginError(403, "forbidden", "没有可用的 Bot，无法派单");
+  }
+  const binding = await client.projectOrcaBinding.findFirst({
+    where: { projectId: oaProjectId, orcaProjectRefId: { not: null } },
+    orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+    select: { orcaProjectRefId: true },
+  });
+  return loadTasksOfProjects(client, user, access, binding?.orcaProjectRefId ?? "", [project]);
+}
+
+const emptyTasks = (logicalProjectId: string, state: { bound: boolean; restricted: boolean }): LogicalProjectTasksDTO => ({
+  logicalProjectId,
+  ...state,
+  oaProjects: [],
+  projectBots: [],
+  counts: { TODO: 0, IN_PROGRESS: 0, REVIEW: 0 },
+  tasks: [],
+});
+
+/** 若干 OA 项目（调用方已确认查看者可见）的未完成任务，任务本身仍按查看者的任务权限过滤 */
+async function loadTasksOfProjects(
+  client: DbClient,
+  user: OrcaActor,
+  access: V3Access,
+  logicalProjectId: string,
+  projects: { id: string; code: string; name: string }[],
+): Promise<LogicalProjectTasksDTO> {
+  const oaProjects = [...new Map(projects.map((p) => [p.id, { id: p.id, code: p.code, name: cleanRequired(p.name) }])).values()];
+  const oaProjectIds = oaProjects.map((p) => p.id);
 
   const [visibleWhere, projectBotRows] = await Promise.all([
     taskVisibleWhere(client, user),

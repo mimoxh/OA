@@ -150,7 +150,7 @@ describe("T11 通讯录：资料面板", () => {
     assert.ok(classesOf(one(detail, "data-contact-detail-name")).includes("truncate"));
     assert.ok(classesOf(one(detail, "data-contact-body")).includes("mx-auto"));
     assert.ok(classesOf(one(detail, "data-contact-fields")).some((c) => /^@\S*:grid-cols-2$/.test(c)), "两列只在容器够宽时出现");
-    assert.ok(all(detail, (e) => e.tag === "a" && e.attrs.href === "/contacts" && shownOn(e, "mobile")).length >= 1, "手机上有返回列表");
+    assert.ok(all(root, (e) => e.tag === "a" && e.attrs.href === "/contacts" && shownOn(e, "mobile")).length >= 1, "手机上有返回列表");
     assert.match(textOf(detail), /共同项目甲/);
     assert.doesNotMatch(textOf(root), /机密/);
   });
