@@ -12,7 +12,7 @@ export function ProfileBackdrop({ background }: { background: ProfileBackground 
       style={background.type === "preset" ? { backgroundImage: `var(--profile-bg-${background.key})` } : undefined}
     >
       {/* unoptimized：图片由带登录校验的接口直接流式给出，不经过图片优化服务 */}
-      {background.type === "image" && <Image key={background.url} src={background.url} alt="" fill unoptimized className="size-full object-cover object-center" />}
+      {background.type === "image" && <Image key={background.url} src={background.url} alt="" fill unoptimized loading="eager" className="size-full object-cover object-center" />}
     </div>
   );
 }

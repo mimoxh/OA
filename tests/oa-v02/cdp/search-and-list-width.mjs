@@ -155,6 +155,8 @@ export default async function journey(ctx) {
       await settle(page, `(${searchBox})?.value === ${JSON.stringify(fragment)}`, 3000),
       `后退后框应回「${fragment}」（stale written 不应吞掉外部 q）`,
     );
+    // 框随地址立即更新，列表随后一帧才换
+    await settle(page, `${visible("[data-project-card]")}.length < ${total}`, 3000);
     const backCount = await page.eval(`${visible("[data-project-card]")}.length`);
     assert.ok(backCount >= 1 && backCount < total, `后退后列表应过滤：${backCount} / ${total}`);
     await page.shot("pms-history-back-adopted");
