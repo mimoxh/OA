@@ -55,7 +55,7 @@ export function DialogContent({
         onInteractOutside={guardNested}
         onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
-          "oa-pop-panel fixed left-1/2 top-[11vh] z-50 flex max-h-[min(78vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-[12px] border border-line shadow-pop focus:outline-none",
+          "oa-pop-panel fixed left-1/2 top-[11vh] z-50 flex max-h-[min(78vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-[12px] border border-line shadow-pop focus:outline-none",
           w,
           className,
         )}
@@ -78,7 +78,7 @@ export function DialogContent({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-2">{children}</div>
         {footer && (
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line oa-context px-5 py-3 rounded-b-[12px] max-md:[&>button]:h-10 max-md:[&>button]:px-4">
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line oa-context px-5 py-3 max-md:[&>button]:h-10 max-md:[&>button]:px-4">
             {footer}
           </div>
         )}

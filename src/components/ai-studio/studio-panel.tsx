@@ -107,7 +107,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
           <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28 md:hidden" />
           <D.Content
             onOpenAutoFocus={keepSoftKeyboardClosed}
-            className="oa-sheet-bottom fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden rounded-t-2xl pb-[var(--sab)] shadow-pop outline-none md:hidden"
+            className="oa-sheet-bottom fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden pb-[var(--sab)] shadow-pop outline-none md:hidden"
             data-ai-studio="sheet"
           >
             <D.Title className="sr-only">AI Studio</D.Title>
@@ -123,7 +123,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
   return (
     <div
       className={cn(
-        "flex w-[408px] shrink-0 flex-col py-2 pr-2",
+        "flex w-[410px] shrink-0 flex-col py-(--frame-gap) pr-(--frame-gap)",
         desktopApp ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))]" : "h-screen",
         !open && "pointer-events-none",
       )}
@@ -132,7 +132,7 @@ export function AiStudioPanel({ me, desktopApp = false }: { me: UserLite; deskto
         data-state={desktopPresence.state}
         onAnimationEnd={desktopPresence.onAnimationEnd}
         className={cn(
-          "oa-drawer-right flex min-h-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line",
+          "oa-drawer-right oa-studio-panel flex min-h-0 flex-1 flex-col overflow-hidden border border-line",
           !open && "pointer-events-none",
         )}
         data-ai-studio="panel"
@@ -703,7 +703,7 @@ function StudioChat({
   const pending = ms?.pending;
   useLayoutEffect(() => {
     const box = boxRef.current;
-    if (box) box.scrollTop = box.scrollHeight;
+    if (box) box.scrollTop = items?.length || pending?.length ? box.scrollHeight : 0;
   }, [items?.length, pending?.length]);
   useEffect(() => {
     const box = boxRef.current;

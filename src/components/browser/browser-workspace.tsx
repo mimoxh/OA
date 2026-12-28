@@ -102,13 +102,13 @@ export function AppContentFrame({ desktop, children }: { desktop: boolean; child
   return (
     <div
       className={cn(
-        "relative flex min-w-0 flex-1 flex-col md:py-2 md:pr-2",
+        "relative flex min-w-0 flex-1 flex-col md:py-(--frame-gap) md:pr-(--frame-gap)",
         desktop ? "mt-[var(--titlebar-h)] h-[calc(100vh-var(--titlebar-h,0px))] overflow-hidden" : "md:h-screen md:overflow-hidden",
       )}
     >
       <div
         className={cn(
-          "oa-paper flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:rounded-[11px] md:border md:border-line",
+          "oa-paper flex min-h-0 min-w-0 flex-1 flex-col md:overflow-hidden md:border md:border-line",
           active && "md:hidden",
         )}
       >
@@ -316,8 +316,8 @@ export function BrowserWorkspaceLayer({ desktopApp = false }: { desktopApp?: boo
   const rootClassName = isVisible
     ? mobile
       ? "fixed inset-0 z-40 flex w-full max-w-full flex-col overflow-x-hidden oa-sheet-bottom pt-[var(--sat)] pb-[var(--sab)]"
-      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden rounded-[11px] border border-line oa-paper", desktopApp ? "h-app" : "h-full")
-    : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w,72px))] max-md:w-full flex-col overflow-hidden opacity-0";
+      : cn("flex w-full min-w-0 flex-1 flex-col overflow-hidden border border-line oa-paper", desktopApp ? "h-app" : "h-full")
+    : "pointer-events-none invisible fixed left-0 top-0 -z-50 flex h-screen w-[calc(100vw-var(--rail-w)-2*var(--frame-gap))] max-md:w-full flex-col overflow-hidden opacity-0";
 
   return (
     <section

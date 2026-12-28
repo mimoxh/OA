@@ -45,7 +45,7 @@ export function SettingsNav({ permissions, bots }: { permissions: string[]; bots
                   href={i.href}
                   className={cn(
                     "flex h-[30px] items-center gap-2 rounded-md px-2 text-sm text-ink-2 transition-colors duration-instant hover:bg-hover [&>svg]:size-4",
-                    active && "bg-active font-medium text-ink",
+                    active && "oa-nav-selected font-medium text-ink",
                   )}
                 >
                   {i.icon}

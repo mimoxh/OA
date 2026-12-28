@@ -102,7 +102,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               onClick={() => browser.activateTab(tab.id)}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors duration-instant",
-                active ? "border border-line bg-active font-semibold text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
+                active ? "border border-transparent oa-nav-selected font-semibold text-ink" : "border border-transparent text-ink-2 hover:bg-hover hover:text-ink",
                 tab.sleeping && !active && "opacity-75",
               )}
             >
@@ -123,7 +123,7 @@ export function RailWebSection({ expanded = false }: { expanded?: boolean }) {
               <span
                 className={cn(
                   "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-colors duration-instant",
-                  active ? "border border-line bg-active shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "hover:bg-hover",
+                  active ? "border border-transparent oa-nav-selected" : "hover:bg-hover",
                   tab.sleeping && !active && "opacity-75",
                 )}
               >

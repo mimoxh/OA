@@ -366,3 +366,32 @@ describe("玻璃表面与选中态", () => {
     assert.doesNotMatch(component("ui/common").split("export function FilterPillLabel")[1].split("\n}")[0], /text-white/);
   });
 });
+
+describe("v3-B 桌面悬浮玻璃布局", () => {
+  const css = read("src/app/globals.css");
+  const rail = read("src/components/shell/app-rail.tsx");
+
+  it("导航岛保留四周间距，画布高度扣除上下间距和两条边框", () => {
+    assert.match(rail, /oa-rail oa-floating-rail[^"]*overflow-hidden[^"]*\bborder\b/);
+    assert.match(css, /--frame-gap: 10px/);
+    assert.match(css, /--frame-inset: calc\(2 \* var\(--frame-gap\) \+ 2px\)/);
+    assert.match(css, /\.oa-floating-rail\s*\{[^}]*margin: var\(--frame-gap\)[^}]*box-shadow: var\(--glass-shadow\)/);
+  });
+
+  it("三岛与主弹窗使用统一 20px 圆角", () => {
+    assert.match(css, /--radius: 20px/);
+    const rules = declarations(css);
+    for (const selector of [".oa-floating-rail", ".oa-paper", ".oa-studio-panel", ".oa-pop-panel"]) {
+      assert.ok(rules.some((d) => d.selector.split(", ").includes(selector) && d.property === "border-radius" && d.value === "var(--radius)"), selector);
+    }
+    assert.match(read("src/components/ai-studio/studio-panel.tsx"), /oa-drawer-right oa-studio-panel/);
+  });
+
+  it("主导航、模块、设置及网页选中项使用白色玻璃高光和内描边", () => {
+    assert.match(css, /--glass-selected: rgba\(255, 255, 255, \.72\)/);
+    assert.match(css, /\.oa-nav-selected\s*\{[^}]*background: var\(--glass-selected\)[^}]*inset 0 0 0 1px rgba\(38, 42, 48, \.08\)/);
+    for (const name of ["shell/app-rail", "shell/module-nav", "settings/settings-nav", "browser/rail-web-section"]) {
+      assert.ok(read(`src/components/${name}.tsx`).includes("oa-nav-selected"), name);
+    }
+  });
+});

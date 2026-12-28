@@ -100,7 +100,7 @@ function RailItem({
         className={cn(
           "relative flex h-[34px] w-[42px] items-center justify-center rounded-[9px] transition-[background-color,color,box-shadow] duration-instant [&>svg]:size-[21px]",
           active
-            ? "border border-line bg-active text-ink shadow-[var(--keycap-rim),var(--keycap-shadow)]"
+            ? "border border-transparent oa-nav-selected text-ink"
             : "text-ink-3 hover:bg-hover hover:text-ink",
         )}
       >
@@ -120,7 +120,7 @@ function RailItem({
   const cls = expanded
     ? cn(
         "flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-[background-color,box-shadow] duration-instant",
-        active ? "border border-line bg-active shadow-[var(--keycap-rim),var(--keycap-shadow)]" : "border border-transparent hover:bg-hover",
+        active ? "border border-transparent oa-nav-selected" : "border border-transparent hover:bg-hover",
       )
     : "flex w-full flex-col items-center gap-1 py-1";
   return href ? (
@@ -368,7 +368,7 @@ export function AppRail({
         data-tauri-drag-region
         data-rail-expanded={expanded ? "1" : "0"}
         className={cn(
-          "oa-rail sticky top-0 flex h-screen shrink-0 flex-col border-r transition-[width] duration-medium ease-move max-md:hidden",
+          "oa-rail oa-floating-rail flex min-h-0 shrink-0 flex-col overflow-hidden border transition-[width] duration-medium ease-move max-md:hidden",
           expanded ? "w-[252px] items-stretch" : "w-[72px] items-center",
         )}
       >

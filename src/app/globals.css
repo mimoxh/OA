@@ -95,12 +95,14 @@
   --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
   --tabbar-h: 0px;
   --rail-w: 72px;
+  --frame-gap: 10px;
+  --radius: 20px;
   --frame-inset: 0px;
 }
 
 @media (width >= 48rem) {
   :root {
-    --frame-inset: 18px; /* 主画布上下各 8px 外边距 + 1px 边框 */
+    --frame-inset: calc(2 * var(--frame-gap) + 2px); /* 上下外边距与两条 1px 边框 */
   }
 }
 
@@ -684,6 +686,7 @@
 
 /* Style B — only large surfaces sample the backdrop. */
 :root {
+  --glass-selected: rgba(255, 255, 255, .72);
   --glass-edge: rgba(38, 42, 48, .1);
   --glass-paper: rgba(255, 255, 255, .78);
   --glass-veil: rgba(255, 255, 255, .65);
@@ -703,8 +706,26 @@ body:has(.oa-wallpaper[data-custom="true"]) {
   box-shadow: var(--glass-shadow);
   backdrop-filter: blur(22px) saturate(1.6);
 }
-.oa-sheet-bottom { border-top-width: 1px; }
+.oa-sheet-bottom {
+  border-top-width: 1px;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
 .oa-rail { background-color: var(--glass-veil); box-shadow: none; }
+@media (width >= 48rem) {
+  .oa-floating-rail, .oa-paper, .oa-studio-panel, .oa-pop-panel {
+    border-radius: var(--radius);
+  }
+  .oa-floating-rail {
+    margin: var(--frame-gap);
+    box-shadow: var(--glass-shadow);
+  }
+}
+.oa-nav-selected {
+  background: var(--glass-selected);
+  border-radius: var(--radius);
+  color: var(--ink-1);
+  box-shadow: 0 2px 5px rgba(38, 42, 48, .06), inset 0 0 0 1px rgba(38, 42, 48, .08);
+}
 .oa-btn-frosted, :is(button,a,[role="button"]):is(.bg-brand,.bg-accent,.bg-ink), .bg-brand.text-white, .bg-accent.text-white, .bg-brand.text-brand-on {
   color: var(--ink-1);
   background: var(--frosted-surface);

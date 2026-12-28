@@ -31,7 +31,7 @@ export function ActionSheet({
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30" />
         <D.Content
-          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none rounded-t-2xl pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
+          className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           // 面板在长按过程中弹出，手指仍按着时系统会把后续的长按选字落到面板上
           onContextMenu={(e) => e.preventDefault()}
