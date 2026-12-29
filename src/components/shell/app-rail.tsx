@@ -28,6 +28,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { Dot } from "@/components/ui/badge";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuLabel, MenuTrigger } from "@/components/ui/menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { copyWithToast } from "@/lib/clipboard";
@@ -200,6 +201,7 @@ export function AppRail({
   projects,
   recentDocs,
   showOrca = false,
+  updateAvailable = false,
 }: {
   user: ShellUser;
   enabledApps: string[];
@@ -208,6 +210,8 @@ export function AppRail({
   projects: RailProject[];
   recentDocs: RailRecentDoc[];
   showOrca?: boolean;
+  /** 有新版本且本人能管理更新 */
+  updateAvailable?: boolean;
 }) {
   const pathname = usePathname();
   const studio = useAiStudio();
@@ -532,6 +536,13 @@ export function AppRail({
             href={settingsHref}
             icon={<Settings />}
             label="设置"
+            badge={
+              updateAvailable && (
+                <span className="absolute right-0.5 top-0.5 flex" role="img" aria-label="OA 有新版本" title="OA 有新版本" data-update-dot>
+                  <Dot color="blue" />
+                </span>
+              )
+            }
             active={!browserActive && pathname.startsWith("/settings")}
             expanded={expanded}
             onClick={leaveBrowser}

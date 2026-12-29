@@ -2,12 +2,12 @@
 # OA 飞牛 NAS / Linux 宿主机择优拉取与平滑更新脚本
 #
 # 功能：
-#   1. 读取同目录 .env 中的 OA_IMAGE_PRIMARY（主源 Forgejo）与 OA_IMAGE_FALLBACK（备源 GHCR）
+#   1. 读取同目录 .env 中的 OA_IMAGE_PRIMARY（主源）与 OA_IMAGE_FALLBACK（备源）
 #   2. 自动择优拉取：优先主源，未配置/不可达/拉取失败时自动回退备源
 #   3. 增量检测：对比拉取到的镜像 ID 与运行中容器的镜像 ID，无变化则直接退出不重启
 #   4. 安全重建与自动回滚：更新前打 oa-suite:rollback 回滚标签；原地安全更新 .env 中 OA_IMAGE；
 #      执行 docker compose up -d 并轮询本机 /health；若启动或健康检查超时，自动回滚并打印容器日志摘要
-#   5. 适合手动运行或直接配置为飞牛 cron 定时任务（无交互、时间戳日志、防并发锁文件）
+#   5. 手动运行；OA 里的一键更新或飞牛面板不可用时用它兜底（无交互、时间戳日志、防并发锁文件）
 
 set -euo pipefail
 
@@ -46,8 +46,8 @@ print_help() {
 
 说明：
   放在与 docker-compose.yml、.env 相同的部署目录（如 /vol1/1000/docker/oa/）下运行。
-  优先从 .env 中的 OA_IMAGE_PRIMARY（内网 Forgejo）拉取镜像，不可达时自动回退
-  OA_IMAGE_FALLBACK（GHCR）；检测到新镜像后安全重建容器并校验 /health，异常自动回滚。
+  优先从 .env 中的 OA_IMAGE_PRIMARY（主源）拉取镜像，不可达时自动回退
+  OA_IMAGE_FALLBACK（备源）；检测到新镜像后安全重建容器并校验 /health，异常自动回滚。
 
 选项：
   -t, --tag <tag>              临时覆盖目标标签（默认读取 .env 中的 OA_IMAGE_TAG 或 latest）
@@ -68,7 +68,7 @@ print_help() {
   ./update-oa.sh --dry-run              # 演练检查配置与候选镜像地址
   ./update-oa.sh --check-only           # 仅检查有无新镜像，不重启容器
   ./update-oa.sh --tag 0.1.7            # 切换到指定版本标签
-  ./update-oa.sh --source fallback      # 强制从 GHCR 备源拉取
+  ./update-oa.sh --source fallback      # 强制从备源拉取
 EOF
 }
 
@@ -363,6 +363,14 @@ is_placeholder_repo() {
   esac
 }
 
+# 主源与备源可以互换，仓库类型按主机判断
+registry_name() {
+  case "$1" in
+    ghcr.io/*) printf 'GHCR' ;;
+    *) printf 'Forgejo' ;;
+  esac
+}
+
 resolve_abs_path() {
   local target="$1"
   local dir base
@@ -498,25 +506,25 @@ main() {
   if [ "${SOURCE_MODE}" = "auto" ] || [ "${SOURCE_MODE}" = "primary" ]; then
     if [ -n "${primary_repo}" ]; then
       if is_placeholder_repo "${primary_repo}" && [ "${DRY_RUN}" != "true" ]; then
-        log_warn "跳过主源（Forgejo）：OA_IMAGE_PRIMARY 仍为占位值 (${primary_repo})"
+        log_warn "跳过主源：OA_IMAGE_PRIMARY 仍为占位值 (${primary_repo})"
       else
-        candidate_labels+=("primary (Forgejo)")
+        candidate_labels+=("primary ($(registry_name "${primary_repo}"))")
         candidate_refs+=("$(build_image_ref "${primary_repo}" "${target_tag}")")
       fi
     elif [ "${SOURCE_MODE}" = "primary" ]; then
       log_error "已指定 --source primary，但 ${ENV_FILE} 未配置 OA_IMAGE_PRIMARY"
       exit 1
     else
-      log_info "OA_IMAGE_PRIMARY 未配置，将直接尝试备源（GHCR）"
+      log_info "OA_IMAGE_PRIMARY 未配置，将直接尝试备源"
     fi
   fi
 
   if [ "${SOURCE_MODE}" = "auto" ] || [ "${SOURCE_MODE}" = "fallback" ]; then
     if [ -n "${fallback_repo}" ]; then
       if is_placeholder_repo "${fallback_repo}" && [ "${DRY_RUN}" != "true" ]; then
-        log_warn "跳过备源（GHCR）：OA_IMAGE_FALLBACK 仍为占位值 (${fallback_repo})"
+        log_warn "跳过备源：OA_IMAGE_FALLBACK 仍为占位值 (${fallback_repo})"
       else
-        candidate_labels+=("fallback (GHCR)")
+        candidate_labels+=("fallback ($(registry_name "${fallback_repo}"))")
         candidate_refs+=("$(build_image_ref "${fallback_repo}" "${target_tag}")")
       fi
     elif [ "${SOURCE_MODE}" = "fallback" ]; then
@@ -526,7 +534,7 @@ main() {
   fi
 
   if [ "${#candidate_refs[@]}" -eq 0 ]; then
-    log_error "未找到可用镜像源配置！请在 ${ENV_FILE} 中配置 OA_IMAGE_PRIMARY（Forgejo）和/或 OA_IMAGE_FALLBACK（GHCR）。"
+    log_error "未找到可用镜像源配置！请在 ${ENV_FILE} 中配置 OA_IMAGE_PRIMARY 和/或 OA_IMAGE_FALLBACK。"
     exit 1
   fi
 

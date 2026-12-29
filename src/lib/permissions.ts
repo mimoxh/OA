@@ -206,7 +206,7 @@ export const PERMISSION_GROUPS = [
       { key: "settings:members", label: "成员管理", description: "新建、编辑、停用成员，重置密码，分配角色（不能管理超级管理员）" },
       { key: "settings:departments", label: "部门管理", description: "维护部门树与部门负责人" },
       { key: "settings:roles", label: "角色权限", description: "管理角色、权限、数据范围与角色成员（不能授予超出自身的权限）", danger: true },
-      { key: "settings:apps", label: "应用管理", description: "全局启用 / 停用应用（建议仅超级管理员或受控授权）", danger: true },
+      { key: "settings:apps", label: "应用管理", description: "全局启用 / 停用应用，接收新版本通知并更新 OA（建议仅超级管理员或受控授权）", danger: true },
       { key: "settings:audit", label: "操作审计", description: "查看全站操作审计日志" },
       { key: "settings:orca_catalog", label: "Orca 模型目录管理", description: "管理 Orca 目录同步密钥、自定义模型与快照" },
       {
@@ -333,6 +333,7 @@ export const SETTINGS_ADMIN_PAGES = [
   { href: "/settings/departments", label: "部门", perm: "settings:departments", group: "组织管理" },
   { href: "/settings/roles", label: "角色权限", perm: "settings:roles", group: "组织管理" },
   { href: "/settings/apps", label: "应用管理", perm: "settings:apps", group: "系统" },
+  { href: "/settings/update", label: "版本与更新", perm: "settings:apps", group: "系统" },
   { href: "/settings/audit", label: "操作审计", perm: "settings:audit", group: "系统" },
 ] as const satisfies readonly { href: string; label: string; perm: Permission; group: string }[];
 

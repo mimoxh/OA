@@ -9,6 +9,7 @@ import { DesktopTopBar } from "@/components/desktop/desktop-topbar";
 import { DesktopShell } from "@/components/shell/topbar-search";
 import { isDesktopRequest } from "@/lib/desktop";
 import { getRailData } from "@/lib/shell/rail";
+import { hasUpdateFor } from "@/lib/update/service";
 import { hasPermission } from "@/lib/permissions";
 import { AiStudioProvider } from "@/components/ai-studio/studio-provider";
 import { AiStudioPanel } from "@/components/ai-studio/studio-panel";
@@ -21,7 +22,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUser();
   const enabled = await getEnabledApps();
   const enabledApps = [...enabled];
-  const [desktop, rail] = await Promise.all([isDesktopRequest(), getRailData(user, enabled)]);
+  const [desktop, rail, updateAvailable] = await Promise.all([isDesktopRequest(), getRailData(user, enabled), hasUpdateFor(user.permissions)]);
   const shellUser = {
     id: user.id,
     name: user.name,
@@ -58,6 +59,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
                 projects={rail.projects}
                 recentDocs={rail.recentDocs}
                 showOrca={rail.showOrca}
+                updateAvailable={updateAvailable}
               />
               {desktop && <DesktopTopBar />}
               {/* 主内容区 + Keep-Alive 内置浏览器画布层（桌面端自行滚动，不挤占顶栏和窗口按钮） */}

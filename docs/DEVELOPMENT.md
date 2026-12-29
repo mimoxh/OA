@@ -160,6 +160,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `ICE_SERVERS` | Google 公共 STUN | 自定义 WebRTC STUN/TURN 列表（JSON 数组） |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | 未设置 | 配置后可通过通话令牌接口显式申请 LiveKit SFU JWT |
 | `PUSH_DRIVERS` | `realtime` | 手机推送驱动，逗号分隔；目前只实现了 `realtime`，未知名称告警并忽略 |
+| `OA_UPDATE_*` / `OA_UPDATER_*` / `OA_IMAGE_*` | 未设置 | 新版本检查、一键更新与镜像构建信息（`src/lib/update/`，配置见 `docs/NAS_DEPLOY.md` 7.5）。后台检查只在带 `OA_IMAGE_COMMIT` 的生产镜像里默认开启，由 `src/instrumentation.ts` 启动 |
 
 `docker-compose.yml` 提供可选的 `redis:7` 与 `postgres:16`（默认开发不需要启动）。
 

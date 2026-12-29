@@ -59,6 +59,18 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
   && chmod +x /usr/local/bin/docker-entrypoint.sh \
   && mkdir -p /data/db /data/attachments /data/uploads /data/mobile
 
+# 版本信息，供「设置 → 版本与更新」对比远端镜像（scripts/docker/build-and-push.mjs 自动传入；不传时显示未知）。
+# 放在最后：每次构建都变，不影响前面各层的缓存
+ARG OA_IMAGE_VERSION=unknown
+ARG OA_IMAGE_COMMIT=unknown
+ARG OA_IMAGE_BUILT_AT=1970-01-01T00:00:00Z
+ENV OA_IMAGE_VERSION=${OA_IMAGE_VERSION} \
+    OA_IMAGE_COMMIT=${OA_IMAGE_COMMIT} \
+    OA_IMAGE_BUILT_AT=${OA_IMAGE_BUILT_AT}
+LABEL org.opencontainers.image.version="${OA_IMAGE_VERSION}" \
+      org.opencontainers.image.revision="${OA_IMAGE_COMMIT}" \
+      org.opencontainers.image.created="${OA_IMAGE_BUILT_AT}"
+
 EXPOSE 3000
 # /data/mobile（Android 安装包与 release.json）不打进镜像，也不声明为匿名卷：需要手机下载页时由 compose 挂载宿主机目录
 VOLUME ["/data/db", "/data/attachments", "/data/uploads"]

@@ -33,14 +33,16 @@
 ## 2. 双镜像仓库准备与镜像构建发版
 
 推荐使用**本机单次构建 → 推双镜像仓库（内网 Forgejo + GitHub GHCR）→ NAS 择优拉取**流程：
-- 开发机只需 `docker build --platform linux/amd64` 构建一次，同一份镜像打双标签分别推往内网 Forgejo（主源，内网极速）与 GitHub GHCR（备源，外网兜底）；
-- 飞牛 NAS 运行 `update-oa.sh` 时自动“哪个通就用哪个”，优先拉取内网 Forgejo，不可达时自动回退 GHCR。
+- 开发机只需 `docker build --platform linux/amd64` 构建一次，同一份镜像打双标签分别推往 GitHub GHCR（主源）与内网 Forgejo（备源，外网不通时使用）；
+- 主源用 `ghcr.io`，飞牛 Docker 面板才能对比远端镜像并显示「有新版本」；
+- 飞牛 NAS 运行 `update-oa.sh` 时优先拉取主源，不可达时自动回退备源。
+- 哪个仓库是主源只由 `OA_IMAGE_PRIMARY` / `OA_IMAGE_FALLBACK` 决定，两者可以互换。
 
 ### 2.1 双仓库一次性登录准备（开发机 & 飞牛 NAS）
 
 > **注意**：Forgejo Container Registry 与 GHCR 均要求镜像仓库路径**全部小写**（例如 `192.168.1.20:3000/myorg/oa-suite`、`ghcr.io/myorg/oa-suite`）。
 
-#### 1) 内网 Forgejo Container Registry（主源）
+#### 1) 内网 Forgejo Container Registry（备源）
 
 1. **确认开启 Packages**：Forgejo 的 `app.ini` 中 `[packages] ENABLED = true`（新版 Forgejo 默认已开启）。
 2. **创建 Access Token**：登录 Forgejo → 右上角头像 → **设置 → 应用 → 生成新令牌**：
@@ -69,7 +71,7 @@
    # Password 处粘贴上面生成的 Access Token
    ```
 
-#### 2) GitHub Container Registry / GHCR（备源）
+#### 2) GitHub Container Registry / GHCR（主源）
 
 1. **生成 Personal Access Token (classic)**：打开 GitHub → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token**：
    - 开发机（推镜像）：勾选 `write:packages`（会自动带 `read:packages`）；
@@ -87,13 +89,13 @@
 
 ```powershell
 # 推荐先通过环境变量配置一次（也可写入本机 gitignored 的 deploy/.env）
-$env:OA_IMAGE_PRIMARY  = "192.168.1.20:3000/myorg/oa-suite"
-$env:OA_IMAGE_FALLBACK = "ghcr.io/myorg/oa-suite"
+$env:OA_IMAGE_PRIMARY  = "ghcr.io/myorg/oa-suite"
+$env:OA_IMAGE_FALLBACK = "192.168.1.20:3000/myorg/oa-suite"
 
 # 1. 演练检查（不实际构建或推送，核对命令与标签）
 .\scripts\docker\build-and-push.ps1 -Tag 0.1.7 -DryRun
 
-# 2. 正式发版：单次构建 linux/amd64，打 0.1.7 + latest 双标签推送至 Forgejo 与 GHCR
+# 2. 正式发版：单次构建 linux/amd64，打 0.1.7 + latest 双标签推送至主源与备源
 .\scripts\docker\build-and-push.ps1 -Tag 0.1.7
 
 # 3. 也可省略 -Tag，自动使用 <package.json version>-<git short SHA>
@@ -114,12 +116,14 @@ pnpm docker:release -- --tag 0.1.7
 | `-Tag 0.1.7` | `--tag 0.1.7` | 指定版本标签；省略时自动取 `<package.json version>-<git short SHA>` |
 | `-NoLatest` | `--no-latest` | 仅推送指定版本标签，不同步更新 `:latest` |
 | `-SkipBuild` | `--skip-build` | 跳过 `docker build`，直接复用本机已有的 `oa-suite:<tag>` 镜像 |
-| `-Only primary\|fallback` | `--only primary\|fallback` | 仅推主源（Forgejo）或备源（GHCR）；单边网络故障修复后配合 `-SkipBuild` 补推极快 |
+| `-Only primary\|fallback` | `--only primary\|fallback` | 仅推主源或备源；单边网络故障修复后配合 `-SkipBuild` 补推极快 |
 | `-Primary <repo>` / `-Fallback <repo>` | `--primary` / `--fallback` | 临时覆盖环境变量与 `deploy/.env` 中的仓库地址 |
 | `-Platform linux/arm64` | `--platform linux/arm64` | 切换目标构建架构（默认 `linux/amd64`） |
 | `-DryRun` | `--dry-run` | 演练模式，打印拟执行命令和汇总表，不执行真实构建或推送 |
 
 > 当其中一个远端未登录或网络不通时，脚本会打印明确错误与修复提示，但**继续推送另一个远端**，并在结尾输出包含完整镜像地址、Image ID 与 Digest 的汇总表。
+
+发版脚本会把版本标签、git 提交号和构建时间写进镜像（build arg `OA_IMAGE_VERSION` / `OA_IMAGE_COMMIT` / `OA_IMAGE_BUILT_AT`，对应 OCI 标签 `version` / `revision` / `created`）。OA 靠提交号判断有没有新版本；直接执行 `docker build` 不传这些参数也能构建，但这样的镜像无法比较版本。
 
 ### 2.3 方式 B（离线兜底）：本机构建并 `docker save` 导出导入
 
@@ -137,7 +141,7 @@ docker save -o oa-suite-amd64.tar oa-suite:latest
 - **飞牛网页端**：「Docker → 镜像 → 本地镜像 → 添加镜像 → 从文件导入」；
 - **SSH 命令行**：`docker load -i /vol1/1000/docker/oa/oa-suite-amd64.tar`。
 
-并在 `.env` 中保持 `OA_IMAGE=oa-suite:latest`。
+并把 `.env` 中的 `OA_IMAGE` 改为 `oa-suite:latest`。
 
 ### 2.4 方式 C（可选）：在飞牛 NAS 本地直接构建
 
@@ -323,7 +327,7 @@ chmod +x update-oa.sh
 **日常手动更新命令：**
 
 ```bash
-# 标准择优更新（优先 Forgejo，不通自动回退 GHCR；无新版本直接跳过不重启）
+# 标准择优更新（优先主源，不通自动回退备源；无新版本直接跳过不重启）
 ./update-oa.sh
 
 # 仅演练查看候选镜像源与动作（不拉取、不改 .env、不重启）
@@ -335,7 +339,7 @@ chmod +x update-oa.sh
 # 升级或回退到指定版本标签
 ./update-oa.sh --tag 0.1.7
 
-# 强制仅从 GHCR 备源拉取（或 --source primary 仅从 Forgejo 拉取）
+# 强制仅从备源拉取（或 --source primary 仅从主源拉取）
 ./update-oa.sh --source fallback
 ```
 
@@ -346,13 +350,7 @@ chmod +x update-oa.sh
 - 容器重启前会自动优雅刷盘协同文档，重启后若存在新迁移 SQL 会先自动备份到 `backups/` 再执行升级；
 - 若新版本启动异常或健康检查超时，自动打印最近 40 行容器日志，并将 `.env` 切回 `OA_IMAGE=oa-suite:rollback` 自动回滚恢复服务。
 
-**配置飞牛 `cron` 定时自动更新（示例：每天凌晨 4:00 检查更新）：**
-
-```cron
-0 4 * * * /vol1/1000/docker/oa/update-oa.sh >> /vol1/1000/docker/oa/update-oa.log 2>&1
-```
-
-> 脚本内置锁文件（`.update-oa.lock`，优先 `flock`、兼容 `mkdir`），无交互阻塞、日志带时间戳，即使某次拉取耗时较长也不会与下一轮定时任务重叠冲突。
+> **不要用 cron 定时执行这个脚本。** 更新会重启 OA，应由管理员决定何时进行；新版本由 OA 和飞牛面板提示（见 7.5）。按本文旧版配置过凌晨 4 点的定时任务时，请用 `crontab -l` 检查并删除那一行。
 
 ### 7.2 旧版 NAS 目录平滑迁移（`.nas` → 标准 `docker-compose.yml` / `.env`）
 
@@ -371,8 +369,8 @@ mv .env.nas .env
 cat <<'EOF' >> .env
 
 # 双镜像源配置（供 update-oa.sh 择优拉取）
-OA_IMAGE_PRIMARY=192.168.1.20:3000/myorg/oa-suite
-OA_IMAGE_FALLBACK=ghcr.io/myorg/oa-suite
+OA_IMAGE_PRIMARY=ghcr.io/myorg/oa-suite
+OA_IMAGE_FALLBACK=192.168.1.20:3000/myorg/oa-suite
 OA_IMAGE_TAG=latest
 EOF
 
@@ -430,3 +428,80 @@ OA_ACCESS_LOG_DIR=/data/db/access-log
 - **不计数**：静态资源、链接预取、WebSocket 连接、`/health` 和对不上任何路由的地址。
 - **怎么看数字**：这是请求次数，不是人数，也不等于打开页面的次数。页面自动刷新、在页面上保存或提交都会给该页面加一；定时轮询的接口、未登录被跳转的请求也算在内。
 - 文件不会自动清理，用完可以直接删除。
+
+### 7.5 新版本提示与一键更新
+
+有新版本时有两处提示，更新都要人手动点：
+
+| 位置 | 看到什么 | 怎么更新 |
+| --- | --- | --- |
+| 飞牛 Docker 面板 | oa-suite 旁的「有新版本」 | 点 ↑ |
+| OA「设置 → 版本与更新」（仅超级管理员和有「应用管理」权限的人） | 站内通知、侧栏圆点、版本对比 | 点「一键更新并重启」 |
+
+两处都不可用时，在部署目录执行 `bash update-oa.sh`。只有它会在新版本启动失败时自动回滚。
+
+#### 1) 创建 GHCR 只读令牌
+
+`ghcr.io/mimoxh/oa-suite` 是私有包，没有令牌时返回 401，飞牛因此看不到新版本。
+
+1. 打开 GitHub → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**。GHCR 只支持 classic 令牌，不支持 fine-grained。
+2. 只勾选 `read:packages`，设置有效期。到期后要在下面两处一起更换。
+
+#### 2) 让飞牛面板显示「有新版本」
+
+1. 在飞牛的 **Docker → 镜像仓库** 里添加仓库（不同版本的 fnOS 菜单名称可能不同）：地址 `ghcr.io`，用户名填 GitHub 用户名，密码填上一步的令牌。
+2. 如果当前版本的界面不能给仓库填账号，用 SSH 登录一次，凭据保存在 `/root/.docker/config.json`：
+   ```bash
+   sudo docker login ghcr.io -u <github用户名>
+   ```
+3. 确认 `.env` 里是 `OA_IMAGE=ghcr.io/mimoxh/oa-suite:latest`，然后验证能否拉取：
+   ```bash
+   sudo docker pull ghcr.io/mimoxh/oa-suite:latest
+   ```
+
+#### 3) 让 OA 检查更新并通知管理员
+
+在 `.env` 填写，再执行 `docker compose up -d`：
+
+```bash
+OA_UPDATE_GHCR_IMAGE=ghcr.io/mimoxh/oa-suite:latest
+OA_UPDATE_GHCR_USER=<github用户名>
+OA_UPDATE_GHCR_TOKEN=<只读令牌>
+OA_UPDATE_FORGEJO_IMAGE=http://192.168.124.220:3000/mimox/oa-suite:latest
+```
+
+- 先查 GHCR；没填令牌、令牌失效或连不上时改查 Forgejo。Forgejo 不允许匿名读取时，再填 `OA_UPDATE_FORGEJO_USER` 与 `OA_UPDATE_FORGEJO_TOKEN`（只读）。
+- 每 6 小时检查一次，用 `OA_UPDATE_CHECK_INTERVAL_HOURS` 调整，`0` 为关闭。同一个版本只通知一次。
+- 比较的是镜像里的 git 提交号，重新打标签不会误报。升级到带这个功能的第一个版本之前，旧镜像里没有提交号，这一次要手动更新。
+
+#### 4) 接入一键更新（可选）
+
+OA 容器不接触 Docker。更新由编排里的 `oa-updater`（[Watchtower 的维护分支](https://github.com/nicholas-fedor/watchtower)）执行，它默认不启动：
+
+1. 在 `.env` 加上：
+   ```bash
+   COMPOSE_PROFILES=updater
+   OA_UPDATER_TOKEN=<openssl rand -hex 32 的输出>
+   ```
+2. 启动并确认：
+   ```bash
+   docker compose up -d
+   docker compose ps          # oa-updater 应为 running
+   docker logs oa-updater     # 不应有 API version 或 token 错误
+   ```
+
+- **安全边界**：能访问 `/var/run/docker.sock` 就等于有宿主机 root 权限。它只挂给 `oa-updater`，不要挂给 `oa-suite`；也不要给 `oa-updater` 加 `ports`。
+- **只更新 oa-suite**：容器名、enable 标签和独立作用域三个条件都满足才会处理。它不定时检查，只响应 OA 发来的请求。
+- **镜像源要一致**：它按容器当前的镜像地址拉取，所以 `OA_IMAGE` 必须是 `ghcr.io/…`。`update-oa.sh` 回退到备源或回滚后会改写 `OA_IMAGE`，恢复后请改回来再执行 `docker compose up -d`。
+- **不会自动回滚**：新版本启动失败时，用 `bash update-oa.sh --tag <上一个版本>` 退回。
+- **停用**：删掉这两行，执行 `docker rm -f oa-updater` 和 `docker compose up -d`。
+
+#### 排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 「未配置远程源」 | GHCR 令牌和 Forgejo 地址都没有填，或填了没有重建容器 |
+| 「检查失败」 | 看卡片上的原因。「没有读取权限」是令牌错误、过期或没有 `read:packages` |
+| 「无法比较版本」 | 当前镜像没有提交号，用发版脚本重新构建并更新一次 |
+| 「更新器拒绝了请求」 | 改过 `OA_UPDATER_TOKEN` 但只重建了一个容器，执行 `docker compose up -d` |
+| 「更新没有完成」 | 看 `docker logs oa-updater`，常见原因是拉取镜像 401 或 `OA_IMAGE` 不是在线仓库地址 |

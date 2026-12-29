@@ -131,7 +131,10 @@ export function buildTagList(primaryTag, includeLatest) {
   return tags;
 }
 
-export function classifyPushError(output, registryHost, targetKey) {
+/** 主源与备源可以互换，仓库类型按主机判断 */
+const registryName = (host) => (host === "ghcr.io" ? "GHCR" : "Forgejo");
+
+export function classifyPushError(output, registryHost) {
   const text = String(output || "");
   const lower = text.toLowerCase();
 
@@ -146,7 +149,7 @@ export function classifyPushError(output, registryHost, targetKey) {
     lower.includes("403")
   ) {
     const scopeHint =
-      targetKey === "fallback"
+      registryName(registryHost) === "GHCR"
         ? "需带 write:packages 权限的 GitHub PAT"
         : "需带 write:package 权限的 Forgejo Access Token";
     return `未登录或权限不足，请先执行：docker login ${registryHost}（${scopeHint}）`;
@@ -266,15 +269,15 @@ export function printHelp() {
 
 说明：
   本机单次构建 linux/amd64 镜像（oa-suite:<tag>），打双标签后依次推送至
-  内网 Forgejo Container Registry（primary）与 GitHub GHCR（fallback）。
+  主源（primary）与备源（fallback），即 GitHub GHCR 与内网 Forgejo Container Registry。
   任一远端失败时不会中断另一远端的推送，并在结尾输出完整状态汇总表。
 
 选项：
   --tag, -t <tag>         指定版本标签（如 0.1.7）；默认取 <package.json version>-<git short SHA>
   --latest / --no-latest  是否同步打并推送 latest 标签（默认开启）
   --platform <platform>   目标构建架构（默认 linux/amd64）
-  --primary <repo>        主源仓库地址（Forgejo），优先级高于环境变量 OA_IMAGE_PRIMARY
-  --fallback <repo>       备源仓库地址（GHCR），优先级高于环境变量 OA_IMAGE_FALLBACK
+  --primary <repo>        主源仓库地址，优先级高于环境变量 OA_IMAGE_PRIMARY
+  --fallback <repo>       备源仓库地址，优先级高于环境变量 OA_IMAGE_FALLBACK
   --only <scope>          推送范围：all（默认）| primary | fallback
   --skip-build            跳过 docker build，直接复用本机已有 oa-suite:<tag> 镜像进行打标与推送
   --env-file <path>       从指定 .env 文件读取默认仓库配置（未指定时若存在 deploy/.env 会自动读取）
@@ -383,9 +386,11 @@ export function runBuildAndPush(
   const canonicalLocalRef = `${LOCAL_REPO}:${primaryTag}`;
 
   const allTargets = [
-    { key: "primary", label: "primary (Forgejo)", rawRepo: rawPrimary },
-    { key: "fallback", label: "fallback (GHCR)", rawRepo: rawFallback },
-  ].filter((t) => opts.only === "all" || opts.only === t.key);
+    { key: "primary", rawRepo: rawPrimary },
+    { key: "fallback", rawRepo: rawFallback },
+  ]
+    .map((t) => ({ ...t, label: t.rawRepo.trim() ? `${t.key} (${registryName(extractRegistryHost(t.rawRepo))})` : t.key }))
+    .filter((t) => opts.only === "all" || opts.only === t.key);
 
   const preparedTargets = allTargets.map((t) => {
     if (!t.rawRepo.trim()) {
@@ -432,6 +437,13 @@ export function runBuildAndPush(
     for (const t of tags) {
       buildArgs.push("-t", `${LOCAL_REPO}:${t}`);
     }
+    // 写进镜像的 env 与 OCI 标签，OA 据此判断有没有新版本
+    const head = execFn("git", ["rev-parse", "HEAD"], { cwd: repoRoot, quiet: true });
+    const commit = head.status === 0 ? head.stdout.trim() : "";
+    buildArgs.push("--build-arg", `OA_IMAGE_VERSION=${primaryTag}`);
+    if (/^[0-9a-f]{40}$/.test(commit)) buildArgs.push("--build-arg", `OA_IMAGE_COMMIT=${commit}`);
+    else warn("[WARN] 读不到 git 提交号，这个镜像无法用于检查更新");
+    buildArgs.push("--build-arg", `OA_IMAGE_BUILT_AT=${new Date().toISOString()}`);
     buildArgs.push("-f", "Dockerfile", ".");
 
     log(`[1/2] 构建单一基准镜像：docker ${buildArgs.join(" ")}`);
@@ -532,7 +544,7 @@ export function runBuildAndPush(
       if (pushRes.status !== 0) {
         targetHasFailure = true;
         const combined = `${pushRes.stdout}\n${pushRes.stderr}`;
-        const hint = classifyPushError(combined, target.registryHost, target.key);
+        const hint = classifyPushError(combined, target.registryHost);
         error(`  [ERROR] 推送 ${remoteRef} 失败！`);
         error(`  [HINT]  ${hint}`);
         summaryRows.push({

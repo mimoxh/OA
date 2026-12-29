@@ -2,24 +2,27 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Building, KeyRound, LayoutGrid, ScrollText, Sparkles, UserRound, Users } from "lucide-react";
+import { Bot, Building, KeyRound, LayoutGrid, PackageCheck, ScrollText, Sparkles, UserRound, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { AI_SERVICES_LABEL, AI_SERVICES_URL, BOT_SETTINGS_LABEL, BOT_SETTINGS_PATH, canOpenAiSettings } from "@/lib/bots/settings-shared";
 import { hasPermission, SETTINGS_ADMIN_PAGES } from "@/lib/permissions";
+import { UPDATE_PAGE } from "@/lib/update/shared";
 import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
 
 const ICONS: Record<string, ReactNode> = {
   "/settings/members": <Users />,
   "/settings/departments": <Building />,
   "/settings/roles": <KeyRound />,
   "/settings/apps": <LayoutGrid />,
+  [UPDATE_PAGE]: <PackageCheck />,
   "/settings/audit": <ScrollText />,
 };
 
 type NavItem = { href: string; label: string; icon: ReactNode; group: string };
 
-/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员），由服务端判断 */
-export function SettingsNav({ permissions, bots }: { permissions: string[]; bots: boolean }) {
+/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员）；updateAvailable：有新版本且本人能管理更新。都由服务端判断 */
+export function SettingsNav({ permissions, bots, updateAvailable }: { permissions: string[]; bots: boolean; updateAvailable: boolean }) {
   const pathname = usePathname();
   const items: NavItem[] = [
     { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
@@ -50,6 +53,11 @@ export function SettingsNav({ permissions, bots }: { permissions: string[]; bots
                 >
                   {i.icon}
                   {i.label}
+                  {updateAvailable && i.href === UPDATE_PAGE && (
+                    <Badge color="blue" className="ml-auto text-xs font-normal">
+                      有新版本
+                    </Badge>
+                  )}
                 </Link>
               );
             })}

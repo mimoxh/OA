@@ -3181,3 +3181,26 @@ model Appearance {
   image String?
   mime String?
 }
+
+// 镜像更新检查的结果与进度（单行，id 固定为 oa-suite）。更新会重建容器，这些不能只放内存
+model ImageUpdateState {
+  id              String    @id
+  // 最近一次成功检查读到的远端镜像
+  source          String?
+  latestRevision  String?
+  latestVersion   String?
+  latestCreated   String?
+  latestDigest    String?
+  // 远端没有 revision 标签时的对比基准：baselineRunning 这个容器第一次看到的 digest
+  baselineDigest  String?
+  baselineRunning String?
+  checkedAt       DateTime?
+  // 两个源都失败时的原因；checkNote 是检查成功但跳过了优先源的原因
+  checkError      String?
+  checkNote       String?
+  // 已经通知过管理员的 revision（没有时为 digest），同一版本只通知一次
+  notifiedTarget  String?
+  // 一键更新：开始时间与当时运行的容器
+  updatingSince   DateTime?
+  updatingFrom    String?
+}

@@ -5,11 +5,14 @@
 #   1. 将本目录的 docker-compose.yml、.env.example 与 update-oa.sh 复制到宿主机部署目录（如 /vol1/1000/docker/oa/）
 #   2. 复制 .env.example 为 .env，至少修改 AUTH_SECRET、OA_PUBLIC_BASE_URL、双镜像源地址与宿主机目录路径
 #   3. 执行：docker compose up -d（无需额外传 -f 或 --env-file）
-#   4. 日常更新：执行 ./update-oa.sh（自动在主源 Forgejo 与备源 GHCR 间择优拉取并平滑重建）
+#   4. 日常更新（都由人手动触发，任选其一）：
+#      - OA「设置 → 版本与更新」点「一键更新并重启」（需启用下方 oa-updater，见 docs/NAS_DEPLOY.md 7.5）
+#      - 飞牛 Docker 面板看到「有新版本」后点 ↑
+#      - 执行 bash update-oa.sh（主源拉取失败自动回退备源，启动异常自动回滚）
 
 services:
   oa:
-    image: ${OA_IMAGE:-oa-suite:latest}
+    image: ${OA_IMAGE:-ghcr.io/mimoxh/oa-suite:latest}
     # 如需在宿主机本地直接构建（构建期峰值内存约 2GB，N150 预计 3~6 分钟），取消下方 3 行注释：
     # build:
     #   context: ..
@@ -17,6 +20,10 @@ services:
     container_name: oa-suite
     restart: unless-stopped
     init: true
+    labels:
+      # 更新器的白名单：只有带这两个标签的容器会被它更新
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: "oa-suite"
     # N150 + 16G 飞牛 NAS：日常运行约 250MB~600MB，预留 2G 上限以覆盖 100~200MB 文档 ZIP 导入/导出瞬时峰值
     mem_limit: 2g
     ports:
@@ -34,6 +41,8 @@ services:
       MOBILE_RELEASE_DIR: "/data/mobile"
       COLLAB_PUBLIC_URL: "${COLLAB_PUBLIC_URL:-/collab}"
       REALTIME_PUBLIC_URL: "${REALTIME_PUBLIC_URL:-/rt}"
+      # 更新器只在本编排的内部网络可达；没有配置 OA_UPDATER_TOKEN 时「一键更新」不可用
+      OA_UPDATER_URL: "${OA_UPDATER_URL:-http://oa-updater:8080}"
     volumes:
       # 1) SQLite 数据库 + WAL + 自动迁移备份 + 可选 secret.key
       #    强烈建议放在 SSD 存储空间（如飞牛 /vol1/1000/docker/oa/db）；严禁放在 SMB/NFS 网络盘！
@@ -57,3 +66,37 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
+
+  # 受限更新器：OA 管理员点「一键更新并重启」时，由它拉取新镜像并重建 oa-suite。默认不启动，
+  # 在 .env 设置 COMPOSE_PROFILES=updater 与 OA_UPDATER_TOKEN 后执行 docker compose up -d 启用（docs/NAS_DEPLOY.md 7.5）。
+  # Docker socket 等同宿主机 root 权限，只挂给它，绝不要挂给上面的 oa。
+  oa-updater:
+    profiles: ["updater"]
+    # containrrr/watchtower 已归档，固定用 API 1.25，Docker Engine 29 会拒绝；这里用维护中的分支，它会自动协商 API 版本。
+    # 版本与 digest 一起固定，升级时两处同时改
+    image: nickfedor/watchtower:1.26.0@sha256:d73802645e00afd97d38318b2405879a1f6b44824f415bc72ffa03c06c8b1d05
+    container_name: oa-updater
+    restart: unless-stopped
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    # 白名单第二道：只处理名为 oa-suite 的容器，且必须同时带 enable 标签
+    command: ["oa-suite"]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      # 独立作用域：NAS 上另有 Watchtower 时，它不会自动更新 OA，也不会与本更新器互相清理
+      com.centurylinklabs.watchtower.scope: "oa-suite"
+    environment:
+      WATCHTOWER_HTTP_API_UPDATE: "true"
+      # 不定时检查，只响应 OA 发来的请求
+      WATCHTOWER_HTTP_API_PERIODIC_POLLS: "false"
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_SCOPE: "oa-suite"
+      WATCHTOWER_HTTP_API_TOKEN: "${OA_UPDATER_TOKEN:-}"
+      # 拉取私有 GHCR 镜像的只读凭据，与 OA 检查更新共用一份。也可以改为只读挂载宿主机的 Docker 登录信息：
+      # 删掉这两行，在 volumes 加 - /root/.docker/config.json:/config.json:ro
+      REPO_USER: "${OA_UPDATE_GHCR_USER:-}"
+      REPO_PASS: "${OA_UPDATE_GHCR_TOKEN:-}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # 不要加 ports：接口只给 oa 在内部网络调用

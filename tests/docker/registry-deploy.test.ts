@@ -36,7 +36,7 @@ describe("deploy/ 标准化布局与文件完整性", () => {
 
     // 生产部署统一收口在 deploy/
     const prodCompose = fs.readFileSync(path.join(REPO_ROOT, "deploy/docker-compose.yml"), "utf8");
-    assert.match(prodCompose, /image:\s*\$\{OA_IMAGE:-oa-suite:latest\}/);
+    assert.match(prodCompose, /image:\s*\$\{OA_IMAGE:-ghcr\.io\/mimoxh\/oa-suite:latest\}/);
     assert.match(prodCompose, /OA_MOBILE_DIR:-.*:\/data\/mobile:ro/);
     assert.match(prodCompose, /\$\{OA_ENV_FILE:-\.env\}/);
     assert.equal(prodCompose.includes(".env.nas"), false);
@@ -82,15 +82,14 @@ describe("build-and-push.mjs 镜像地址解析、校验与错误诊断", () => 
     const httpHint = classifyPushError(
       "Get https://192.168.1.20:3000/v2/: http: server gave HTTP response to HTTPS client",
       "192.168.1.20:3000",
-      "primary",
     );
     assert.match(httpHint, /insecure-registries/);
 
-    const authHint = classifyPushError("denied: permission_denied", "ghcr.io", "fallback");
+    const authHint = classifyPushError("denied: permission_denied", "ghcr.io");
     assert.match(authHint, /docker login ghcr\.io/);
     assert.match(authHint, /write:packages/);
 
-    const netHint = classifyPushError("dial tcp 192.168.1.20:3000: connect: connection refused", "192.168.1.20:3000", "primary");
+    const netHint = classifyPushError("dial tcp 192.168.1.20:3000: connect: connection refused", "192.168.1.20:3000");
     assert.match(netHint, /无法连接/);
 
     assert.equal(
@@ -141,7 +140,8 @@ describe("build-and-push.mjs 单次构建、双源容错与演练模拟", () => 
 
     const buildCalls = calls.filter((c) => c.cmd === "docker" && c.args[0] === "build");
     assert.equal(buildCalls.length, 1, "必须只执行一次 docker build");
-    assert.deepEqual(buildCalls[0].args, [
+    // 版本信息由 tests/docker/update-deploy.test.ts 检查
+    assert.deepEqual(buildCalls[0].args.filter((a, i, all) => a !== "--build-arg" && all[i - 1] !== "--build-arg"), [
       "build",
       "--platform",
       "linux/amd64",
