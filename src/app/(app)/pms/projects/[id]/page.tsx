@@ -18,6 +18,7 @@ import { getActiveUsers } from "@/lib/members";
 import { canEditProjectTasks, canManageProject, canViewProject } from "@/lib/pms/access";
 import { loadProjectMemberSummaries } from "@/lib/pms/project-members-view";
 import { loadProjectCustomerOptions } from "@/lib/pms/project-customer";
+import { projectSearchId } from "@/lib/pms/task-project";
 import { countTaskStatuses } from "@/lib/pms/task-status-view";
 import { listProjectBotCandidates, listProjectBotMembers } from "@/lib/orca/project-bot-members";
 import { ProjectBotMembersLive } from "@/components/pms/project-bot-members-live";
@@ -221,6 +222,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       <TopBar
         crumbs={[{ label: "PMS 项目", href: "/pms" }, { label: `${project.icon} ${project.name}` }]}
         mobileTitle={`${project.icon} ${project.name}`}
+        searchScope={{ id: projectSearchId(id), label: "当前项目", placeholder: "搜索当前项目任务", filterable: view === "base" }}
         mobileActions={newTask(
           <Button variant="primary" size="sm" aria-label="新建任务">
             <Plus className="size-3.5" />

@@ -12,6 +12,9 @@ export const PMS_TASK_TABLE = { tableKind: "base", tableRef: "pms.task" } as con
 export const STANDALONE_TASK_LABEL = "独立任务";
 export const STANDALONE_TASK_CODE_PREFIX = "TSK";
 
+/** 项目页在顶部搜索栏里登记的范围 id：页面登记、任务表按它取关键词 */
+export const projectSearchId = (projectId: string) => `project:${projectId}`;
+
 /** 任务编号展示：项目内任务用「项目编号-序号」，独立任务用「TSK-序号」 */
 export function taskCode(t: { no: number; project?: { code: string } | null }): string {
   return t.project ? `${t.project.code}-${t.no}` : `${STANDALONE_TASK_CODE_PREFIX}-${t.no}`;

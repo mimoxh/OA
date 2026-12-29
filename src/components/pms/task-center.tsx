@@ -14,6 +14,7 @@ import { Plus } from "lucide-react";
 import { BaseWorkspace, type WorkspaceApi } from "@/components/base/base-workspace";
 import { createBaseTableClient } from "@/components/base/lib/table-client";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
+import { useScopedQuery } from "@/components/shell/topbar-search-store";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
@@ -21,7 +22,7 @@ import { subscribeRealtime } from "@/components/realtime/provider";
 import { TaskSourceChip } from "@/components/im/task-source-chip";
 import type { FieldDefinition, RowDTO, ViewDefinition } from "@/lib/base/core/types";
 import type { MemberOption } from "@/lib/oa/types";
-import { PMS_TASK_TABLE, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
+import { PMS_TASK_TABLE, projectSearchId, STANDALONE_TASK_LABEL } from "@/lib/pms/task-project";
 import { newTaskStatus, taskStatusFilters } from "@/lib/pms/task-status-view";
 import { isBaseChangedEvent } from "@/lib/realtime/events";
 import { createTask } from "@/app/(app)/pms/actions";
@@ -135,7 +136,7 @@ function useRefreshSoon() {
 
 /**
  * 项目详情页「任务」页签的桌面视图：任务表锁定当前项目作用域，只取筛选条选中的状态；新建的行默认属于该项目、带上这个状态。
- * 顶栏已有「新建任务」，工具栏不再放「新建」；添加扩展列在「字段」面板里。只读成员（canEdit 为 false）没有任何新建入口。
+ * 关键词来自顶部搜索栏的「当前项目」范围。顶栏已有「新建任务」，工具栏不再放「新建」；添加扩展列在「字段」面板里。只读成员（canEdit 为 false）没有任何新建入口。
  * 手机上这里被隐藏、显示的是 ProjectTasks，所以识别出手机布局后不挂载表格，免得白白查询任务表。
  */
 export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
@@ -144,6 +145,7 @@ export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; ca
   const mobile = useIsMobileLayout();
   const { status, emptyState } = useTaskStatusView();
   const rowFilters = useCallback((view: ViewDefinition) => taskStatusFilters(status, view), [status]);
+  const search = useScopedQuery(projectSearchId(projectId));
   const refreshSoon = useRefreshSoon();
   const onRowChange = useCallback(
     (before: RowDTO | undefined, after: RowDTO | undefined, view: ViewDefinition) => {
@@ -159,7 +161,7 @@ export function ProjectTaskTable({ projectId, canEdit }: { projectId: string; ca
       {!mobile && (
         <BaseWorkspace
           client={client}
-          searchPlaceholder="搜索任务"
+          search={search}
           rowHref={(row) => taskPermalink(row.id)}
           openRowOnTitleDoubleClick
           rowFilters={rowFilters}

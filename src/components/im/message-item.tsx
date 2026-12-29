@@ -39,6 +39,7 @@ import { displayName, editMsg, toggleReactionAction, useRemarks, type GroupMembe
 import { ConvAvatar } from "./conversation-list";
 import { MessageContent } from "./content-render";
 import { CardView } from "./card-view";
+import { BUBBLE_MAX_WIDTH } from "./card-width";
 import { RefPreviewCard } from "./ref-preview";
 import { convTime } from "./time";
 import { ActionSheet } from "@/components/mobile/action-sheet";
@@ -688,9 +689,9 @@ export function MessageItem({
       data-msg-bubble={msg.id}
       className={cn(
         // 外层列宽由内容决定，气泡上的百分比上限会循环缩小导致短文本也折行，所以百分比限宽放在行容器上
-        "group/bubble relative w-fit max-w-[min(760px,100%)] rounded-[12px] px-3.5 py-2.5 text-[14.5px] leading-relaxed pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+        "group/bubble relative w-fit rounded-[12px] px-3.5 py-2.5 text-[14.5px] leading-relaxed pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+        BUBBLE_MAX_WIDTH,
         inThread && "max-w-[270px]",
-        "max-md:max-w-full",
         mine ? "rounded-tr-[4px] bg-[var(--surface-sunken)] text-ink" : "rounded-tl-[4px] border border-line bg-canvas text-ink",
         frameless && "border-none bg-transparent p-0",
       )}
@@ -978,7 +979,7 @@ export function PendingItem({
         ) : (
           <span className="size-3.5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
         )}
-        <div className="w-fit min-w-0 max-w-[min(760px,100%)] rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-ink opacity-70 max-md:max-w-full">
+        <div className={cn("w-fit min-w-0 rounded-[12px] rounded-tr-[4px] bg-[var(--surface-sunken)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-ink opacity-70", BUBBLE_MAX_WIDTH)}>
           <SimpleMarkdown source={text} compact />
         </div>
       </div>

@@ -45,7 +45,9 @@ import {
 import { cn } from "@/lib/utils";
 import { MobileBack } from "@/components/mobile/mobile-back";
 import { MobileMore } from "@/components/mobile/mobile-more";
-import { AiStudioToggle, TopBarSearchTrigger } from "@/components/ai-studio/studio-toggle";
+import { AiStudioToggle } from "@/components/ai-studio/studio-toggle";
+import { TopBarSearch } from "@/components/shell/topbar-search";
+import type { SearchScope } from "@/components/shell/topbar-search-store";
 
 /** 将历史页面传入的 Emoji UI 图标统一映射为克制的单色线性图标 */
 function resolveSemanticIcon(icon: ReactNode): ReactNode {
@@ -100,7 +102,7 @@ export type Crumb = { label: ReactNode; href?: string };
 
 /**
  * 页面顶部细条：面包屑 + 右侧操作（曜石冷银单层极简：纯净实底、零毛玻璃、1px 细底线）。
- * 桌面端 120% Chrome 校准：54px 高度，15px 面包屑，34px 键帽搜索（⌘K）与 AI Studio（⌘J）。
+ * 桌面端 120% Chrome 校准：54px 高度，15px 面包屑，34px 常驻搜索栏（⌘K）与 AI Studio（⌘J）。
  * 手机布局：
  * - 只显示一个标题（mobileTitle，默认取最后一级面包屑），上一级由返回键承担；
  * - mobileActions / mobileMore：传了任一个，手机上就不显示 actions，改为 mobileActions（1–2 个主操作）+「更多」面板（mobileMore）。
@@ -111,19 +113,22 @@ export function TopBar({
   mobileTitle,
   mobileActions,
   mobileMore,
+  searchScope,
 }: {
   crumbs: Crumb[];
   actions?: ReactNode;
   mobileTitle?: ReactNode;
   mobileActions?: ReactNode;
   mobileMore?: ReactNode;
+  /** 页面自己的搜索范围（如当前项目）；不传时搜索栏是全局搜索 */
+  searchScope?: SearchScope;
 }) {
   const mobileOwn = mobileActions != null || mobileMore != null;
   // 手机上不显示面包屑：上一级由返回键承担，标题默认取最后一级
   const title = mobileTitle ?? crumbs.at(-1)?.label;
   return (
-    <div className="oa-toolbar sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-canvas px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
-      <nav className="flex min-w-0 items-center gap-1 text-[15px] text-ink-3">
+    <div className="oa-toolbar group/topbar @container/topbar sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-canvas px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
+      <nav className="flex min-w-0 items-center gap-1 text-[15px] text-ink-3 group-has-data-search-expanded/topbar:hidden">
         <MobileBack />
         {title != null && <span className="min-w-0 truncate px-1 text-[17px] font-semibold text-ink md:hidden">{title}</span>}
         {crumbs.map((c, i) => (
@@ -139,7 +144,8 @@ export function TopBar({
           </span>
         ))}
       </nav>
-      <div className="flex shrink-0 items-center gap-2">
+      <TopBarSearch scope={searchScope} />
+      <div className="flex shrink-0 items-center gap-2 group-has-data-search-expanded/topbar:hidden">
         {actions && <div className={cn("flex shrink-0 items-center gap-2", mobileOwn && "max-md:hidden")}>{actions}</div>}
         {mobileOwn && (
           <div className="flex shrink-0 items-center gap-1 md:hidden">
@@ -147,7 +153,6 @@ export function TopBar({
             {mobileMore != null && <MobileMore>{mobileMore}</MobileMore>}
           </div>
         )}
-        <TopBarSearchTrigger />
         <AiStudioToggle />
       </div>
     </div>

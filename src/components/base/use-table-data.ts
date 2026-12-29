@@ -62,6 +62,7 @@ export function useTableData({
   userId,
   rowFilters = NO_FILTERS,
   onRowChange,
+  search: hostSearch,
 }: {
   client: WorkspaceClient;
   initialPayload?: WorkspacePayload;
@@ -72,12 +73,15 @@ export function useTableData({
   rowFilters?: readonly ViewFilterEntry[];
   /** 一行有变化后回调；返回 false 表示这一行不该留在列表里 */
   onRowChange?: (before: RowDTO | undefined, after: RowDTO | undefined) => boolean | void;
+  /** 宿主给出的关键词；不给时由 setSearch 控制 */
+  search?: string;
 }): TableData {
   const server = client.mode === "server";
   const [payload, setPayloadState] = useState<WorkspacePayload | null>(initialPayload ?? null);
   const [loading, setLoading] = useState(!initialPayload);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [ownSearch, setSearch] = useState("");
+  const search = hostSearch ?? ownSearch;
 
   // server 模式的分页状态；首屏直接用 payload.page
   const [pageRows, setPageRows] = useState<RowDTO[]>(() => initialPayload?.page?.rows ?? []);

@@ -1,4 +1,4 @@
-// Seam 4 真实浏览器走查：T08 项目应用统一搜索框（+ /pms* 不收全局搜索触发器）、T09 会话行去「…」与会话列表宽度拖拽。
+// Seam 4 真实浏览器走查：T08 项目应用统一搜索框（+ 顶部常驻搜索栏，项目页由它过滤任务）、T09 会话行去「…」与会话列表宽度拖拽。
 // 只通过 UI 改状态；SQL 只做回读。运行方式见 .agents/skills/verify-oa/SKILL.md。
 import assert from "node:assert/strict";
 import { recorder, resize, settle, signIn, visible } from "../../oa-5tasks/cdp/steps.mjs";
@@ -7,7 +7,7 @@ const TIMEOUT = { timeout: 6000 };
 const sleep = (page, ms) => page.eval(`new Promise((resolve) => setTimeout(resolve, ${ms}))`);
 const overflowOk = `document.documentElement.scrollWidth <= window.innerWidth`;
 const searchBox = `${visible("[data-search-box] input[role=searchbox]")}[0] ?? null`;
-const topbarTrigger = `${visible("[data-topbar-search]")}[0] ?? null`;
+const topbarSearch = `${visible("[data-topbar-search] input[role=searchbox]")}[0] ?? null`;
 const separator = `document.querySelector("[data-panel-resize]")`;
 const paletteOpen = `!!${visible("[cmdk-input]")}[0]`;
 
@@ -103,10 +103,10 @@ export default async function journey(ctx) {
   await signIn(ctx, "pm@demo.com");
 
   // ── T08：/pms 列表搜索 ──
-  await step("1440 /pms：搜索框可见、无顶栏触发器；输入项目名过滤且 URL 带 q；清空恢复、焦点不丢", async () => {
+  await step("1440 /pms：搜索框和顶部搜索栏都在；输入项目名过滤且 URL 带 q；清空恢复、焦点不丢", async () => {
     await page.goto("/pms");
     assert.ok(await settle(page, `!!(${searchBox})`), "项目列表应有搜索框");
-    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 0, "/pms 不应有顶栏搜索触发器");
+    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 1, "/pms 应有一条顶部搜索栏");
     const total = await page.eval(`${visible("[data-project-card]")}.length`);
     assert.ok(total >= 2, `种子项目数：${total}`);
     await page.shot("pms-search-before");
@@ -164,40 +164,45 @@ export default async function journey(ctx) {
   });
 
   // ── T08：项目任务表搜索 ──
-  await step("1440 项目页 preset_all + status=all：输入任务标题过滤表格；Esc 恢复行数；Enter 无副作用；不溢出不相叠", async () => {
+  await step("1440 项目页 preset_all + status=all：顶部搜索栏默认「当前项目」，输入任务标题过滤表格；Enter 带关键词打开全局面板；Esc 恢复行数；不溢出不相叠", async () => {
     await openProject();
     await page.click(`css=[data-view-tab="preset_all"]`, TIMEOUT);
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length > 0`), "任务表应有行");
-    assert.ok(await settle(page, `!!(${searchBox})`), "任务工具栏应有搜索框");
+    assert.ok(await settle(page, `!!(${topbarSearch})`), "顶部应有搜索栏");
+    assert.ok(!(await page.eval(`!!(${searchBox})`)), "任务工具栏不再有第二个搜索框");
+    assert.match(await page.eval(`document.querySelector("[data-topbar-search] [data-search-scope]")?.innerText ?? ""`), /当前项目/);
     const rows = await stableRowCount(page);
-    const boxRect = await page.eval(rectExpression(searchBox));
+    const boxRect = await page.eval(rectExpression(topbarSearch));
     assert.ok(boxRect, "搜索框有尺寸");
     const overlap = await page.eval(`(() => {
-      const box = (${searchBox});
+      const box = (${topbarSearch}).closest("[data-topbar-search]");
       const br = box.getBoundingClientRect();
-      const toolbar = box.closest("[data-project-task-table]") ?? document;
-      return [...toolbar.querySelectorAll("button, a, select")].filter((e) => !box.contains(e) && e.checkVisibility?.({ visibilityProperty: true })).some((e) => {
+      return [...box.parentElement.querySelectorAll("button, a, select")].filter((e) => !box.contains(e) && e.checkVisibility?.({ visibilityProperty: true })).some((e) => {
         const r = e.getBoundingClientRect();
         return r.width && r.height && r.left < br.right - 1 && r.right > br.left + 1 && r.top < br.bottom - 1 && r.bottom > br.top + 1;
       });
     })()`);
-    assert.ok(!overlap, "搜索框不应与相邻工具栏控件相叠");
-    await clickExpression(page, searchBox, "项目页搜索框");
+    assert.ok(!overlap, "搜索栏不应与顶栏其他控件相叠");
+    await clickExpression(page, topbarSearch, "顶部搜索栏");
     await page.type(task.title.slice(0, 4));
     await settle(page, `${visible("[data-db-row]")}.length !== ${rows}`, 3000);
     const filteredRows = await page.eval(`${visible("[data-db-row]")}.length`);
     assert.ok(filteredRows < rows, `过滤后 ${filteredRows} / ${rows}`);
     await page.shot("project-task-search-filtered");
     await page.press("Enter");
-    await sleep(page, 200);
+    assert.ok(await settle(page, paletteOpen, 3000), "Enter 应打开全局搜索面板");
+    assert.equal(await page.eval(`document.querySelector("[cmdk-input]").value`), task.title.slice(0, 4), "面板带入关键词");
+    await page.press("Escape");
+    assert.ok(await settle(page, `!(${paletteOpen})`, 3000), "Escape 关闭面板");
+    await clickExpression(page, topbarSearch, "顶部搜索栏");
     await page.press("Escape");
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length === ${rows}`, 3000), "Esc 后行数应恢复");
-    assert.equal(await page.eval(`(${searchBox})?.value ?? null`), "", "Esc 应清空输入");
+    assert.equal(await page.eval(`(${topbarSearch})?.value ?? null`), "", "Esc 应清空输入");
     assert.ok(await page.eval(overflowOk), `项目页横向溢出：${await page.eval("document.documentElement.scrollWidth")}`);
     await page.shot("project-task-search-esc");
   });
 
-  await step("1440 /pms/tasks：搜索框过滤与清空；/pms/my-tasks 有搜索框、无顶栏触发器", async () => {
+  await step("1440 /pms/tasks：搜索框过滤与清空；/pms/my-tasks 有搜索框和顶部搜索栏", async () => {
     await page.goto("/pms/tasks?view=preset_all");
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length > 0`), "任务中心应有行");
     assert.ok(await settle(page, `!!(${searchBox})`), "任务中心应有搜索框");
@@ -209,11 +214,11 @@ export default async function journey(ctx) {
     await page.shot("tasks-center-filtered");
     await clickExpression(page, `${visible('[data-search-box] button[aria-label="清空搜索"]')}[0] ?? null`, "清空按钮");
     assert.ok(await settle(page, `${visible("[data-db-row]")}.length === ${rows}`, 3000), "清空后行数恢复");
-    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 0, "/pms/tasks 无顶栏触发器");
+    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 1, "/pms/tasks 应有一条顶部搜索栏");
 
     await page.goto("/pms/my-tasks");
     assert.ok(await settle(page, `!!(${searchBox})`), "我的任务应有搜索框");
-    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 0, "/pms/my-tasks 无顶栏触发器");
+    assert.equal(await page.eval(`document.querySelectorAll("[data-topbar-search]").length`), 1, "/pms/my-tasks 应有一条顶部搜索栏");
     await page.shot("my-tasks-search-box");
   });
 
@@ -227,14 +232,17 @@ export default async function journey(ctx) {
     assert.ok(await settle(page, `!(${paletteOpen})`, 3000), "Escape 应关闭面板");
   });
 
-  await step("/work 与 /crm/customers：顶栏触发器在，点击打开全局搜索面板", async () => {
+  await step("/work 与 /crm/customers：顶部搜索栏在，输入后回车打开全局搜索面板", async () => {
     for (const path of ["/work", "/crm/customers"]) {
       await page.goto(path);
-      assert.ok(await settle(page, `!!(${topbarTrigger})`), `${path} 应有顶栏搜索触发器`);
+      assert.ok(await settle(page, `!!(${topbarSearch})`), `${path} 应有顶部搜索栏`);
       await page.shot(`topbar-trigger-${path.split("/")[1]}`);
     }
-    await clickExpression(page, topbarTrigger, "点击顶栏触发器");
-    assert.ok(await settle(page, paletteOpen, 3000), "点击触发器应打开面板");
+    await clickExpression(page, topbarSearch, "顶部搜索栏");
+    await page.type("协作");
+    await page.press("Enter");
+    assert.ok(await settle(page, paletteOpen, 3000), "回车应打开面板");
+    assert.equal(await page.eval(`document.querySelector("[cmdk-input]").value`), "协作", "面板带入关键词");
     await page.shot("palette-from-trigger");
     await page.press("Escape");
   });

@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { updateSpotlightCoords } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { cancelAiDraftAction, confirmAiDraftAction, undoAiActionAction } from "@/app/(app)/messages/ai-actions";
+import { cardWidth } from "@/components/im/card-width";
 import { CardFieldValue } from "./card-field-value";
 
 const DOT: Record<string, string> = {
@@ -115,7 +116,7 @@ export function ActionCardView({ card, meId, fluid = false }: { card: Card; meId
       onPointerMove={updateSpotlightCoords}
       className={cn(
         "oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas/40 shadow-card",
-        fluid ? "w-full" : "w-[360px] max-w-[85vw] max-md:max-w-full",
+        cardWidth(fluid),
       )}
       data-ai-action={action.name}
       data-ai-risk={action.risk}

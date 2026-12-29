@@ -17,6 +17,7 @@ import { isOverdue } from "@/lib/pms/utils";
 import { isBaseChangedEvent, isRefChangedEvent } from "@/lib/realtime/events";
 import { cn } from "@/lib/utils";
 import { setTaskStatusFromCardAction } from "@/app/(app)/messages/task-actions";
+import { cardWidth } from "./card-width";
 
 // 引用预览缓存 + 批量请求（~50ms 聚合，单次最多 20 条）
 const cache = new Map<string, RefPreview | "loading">();
@@ -132,7 +133,7 @@ const STATUS_DOT: Record<string, string> = {
 
 function Forbidden({ text = "无权限查看该内容", fluid }: { text?: string; fluid?: boolean }) {
   return (
-    <div className={cn("mt-1 flex items-center gap-1.5 rounded-md border border-line bg-sidebar px-2.5 py-2 text-xs text-ink-3", fluid ? "w-full" : "w-72 max-w-full")}>
+    <div className={cn("mt-1 flex items-center gap-1.5 rounded-md border border-line bg-sidebar px-2.5 py-2 text-xs text-ink-3", cardWidth(fluid))}>
       <LockKeyhole className="size-3.5" />
       {text}
     </div>
@@ -147,7 +148,7 @@ export function TaskRefCard({ taskId, fluid = false }: { taskId: string; fluid?:
   const p = useRefPreview({ type: "task", id: taskId });
   const router = useRouter();
   const { run, pending } = useAction();
-  const width = fluid ? "w-full" : "w-80 max-w-full";
+  const width = cardWidth(fluid);
   if (p === undefined) return <div className={cn("mt-1 h-24 animate-pulse rounded-lg bg-hover", width)} />;
   if (!p || !p.ok) {
     if (p?.reason === "forbidden") return <Forbidden text="无权限查看该任务" fluid={fluid} />;
@@ -257,7 +258,7 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
   const p = useRefPreview(r);
   if (r.type === "task") return <TaskRefCard taskId={r.id} />;
   if (p === undefined) {
-    return <div className={cn("mt-1 h-10 w-72 max-w-full animate-pulse rounded-md", mine ? "bg-canvas/40" : "bg-hover")} />;
+    return <div className={cn("mt-1 h-10 animate-pulse rounded-md", cardWidth(), mine ? "bg-canvas/40" : "bg-hover")} />;
   }
   if (!p || !p.ok) {
     if (p?.reason === "forbidden") return <Forbidden />;
@@ -278,7 +279,7 @@ export function RefPreviewCard({ r, mine }: { r: { type: RefType; id: string }; 
     <Link
       href={p.href}
       onPointerMove={updateSpotlightCoords}
-      className="oa-spotlight mt-1 block w-80 max-w-full rounded-[9px] border border-line bg-canvas p-2.5 shadow-card"
+      className={cn("oa-spotlight mt-1 block rounded-[9px] border border-line bg-canvas p-2.5 shadow-card", cardWidth())}
     >
       <div className="flex items-start gap-2">
         {docIcon ?? (p.icon && <span className="mt-0.5 text-base leading-none">{p.icon}</span>)}

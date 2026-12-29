@@ -35,7 +35,7 @@ after(() => db.$disconnect());
 async function topbar(userId: string, device: "desktop" | "mobile"): Promise<El[]> {
   const page = await renderPage(userId, ProjectPage, { pathname: `/pms/projects/${projectId}`, params: { id: projectId } });
   const nav = all(page, (e) => e.tag === "nav")[0];
-  const shared = (e: El) => "data-topbar-search" in e.attrs || "data-ai-studio-toggle" in e.attrs;
+  const shared = (e: El | null): boolean => !!e && ("data-topbar-search" in e.attrs || "data-ai-studio-toggle" in e.attrs || shared(e.parent));
   const controls = all(nav.parent!, (e) => (e.tag === "button" || e.tag === "a") && !shared(e) && shownOn(e, device));
   const crumbs = new Set(all(nav));
   return controls.filter((e) => !crumbs.has(e));

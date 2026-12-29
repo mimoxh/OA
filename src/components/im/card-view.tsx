@@ -14,6 +14,7 @@ import { cancelAiDraftAction, confirmAiDraftAction } from "@/app/(app)/messages/
 import { ActionCardView } from "@/components/ai/action-card";
 import { ActionPlanCardView } from "@/components/ai/plan-card";
 import { updateSpotlightCoords } from "@/components/ui/spotlight";
+import { cardWidth } from "./card-width";
 import { TaskRefCard } from "./ref-preview";
 
 const DOT_CLS: Record<string, string> = {
@@ -33,9 +34,7 @@ export function CardView({ messageId, card, meId, fluid = false }: { messageId: 
   return <BizCardView messageId={messageId} card={card} fluid={fluid} />;
 }
 
-const CARD_CLS = "w-[320px] max-w-[80vw] overflow-hidden oa-spotlight rounded-[10px] border border-line bg-canvas shadow-card max-md:max-w-full";
-const cardCls = (fluid: boolean) =>
-  fluid ? "oa-spotlight w-full overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card" : CARD_CLS;
+const cardCls = (fluid: boolean) => cn("oa-spotlight overflow-hidden rounded-[10px] border border-line bg-canvas shadow-card", cardWidth(fluid));
 
 function BizCardView({ messageId, card, fluid }: { messageId: string; card: Card; fluid: boolean }) {
   const { run, pending } = useAction();

@@ -408,7 +408,7 @@ describe("桌面透明顶栏和三岛对齐", () => {
     assert.match(header, /bg-transparent/);
     assert.doesNotMatch(header, /oa-rail|border-|--rail-w/);
     assert.match(bar, /pr-\[146px\]/);
-    assert.match(bar, /openCommandPalette\(\)/);
+    assert.match(bar, /<SearchField /);
   });
 
   it("仅外壳留出顶栏高度，三岛共用顶部间距，内容高度扣除两条边框", () => {

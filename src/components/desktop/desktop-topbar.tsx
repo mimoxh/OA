@@ -3,9 +3,9 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { copyWithToast } from "@/lib/clipboard";
-import { ArrowLeft, ArrowRight, Copy, FolderOpen, Monitor, RotateCw, Search, Server, Settings2, Wifi, WifiOff } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, FolderOpen, Monitor, RotateCw, Server, Settings2, Wifi, WifiOff } from "lucide-react";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
-import { openCommandPalette } from "@/components/shell/command-palette";
+import { SearchField } from "@/components/shell/topbar-search";
 import { useRealtimeStatus } from "@/components/realtime/provider";
 import { getDesktopContext, openDataDir, openLauncher, type DesktopContext } from "@/lib/desktop-bridge";
 import { cn } from "@/lib/utils";
@@ -162,16 +162,8 @@ export function DesktopTopBar() {
           <RotateCw />
         </BarButton>
       </div>
-      <div data-tauri-drag-region className="flex min-w-0 justify-center">
-        <button
-          type="button"
-          onClick={() => openCommandPalette()}
-          className="oa-input flex h-8 w-full items-center gap-2 rounded-full border border-line px-3 text-[13px] text-ink-3"
-        >
-          <Search className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">搜索消息、文档、联系人、应用</span>
-          <kbd className="shrink-0 rounded border border-line bg-sunken px-1 font-mono text-[10.5px] leading-4 tabular-nums">Ctrl K</kbd>
-        </button>
+      <div data-tauri-drag-region data-topbar-search className="flex min-w-0 justify-center">
+        <SearchField shortcut="Ctrl K" placeholder="搜索消息、文档、联系人、应用" className="h-8 w-full rounded-full" />
       </div>
       <div data-tauri-drag-region className="flex h-full min-w-0 items-center justify-end pl-2 pr-[146px]">
         <WorkspaceStatus />

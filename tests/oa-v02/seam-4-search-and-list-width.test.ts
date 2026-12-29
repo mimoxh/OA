@@ -1,5 +1,5 @@
 // Seam 4 / T08 + T09：项目应用统一的搜索框（SearchBox）与 /messages 会话列表宽度拖拽。
-// T08：每个搜索位都是同一个常驻搜索框（清空按钮 + 键盘），/pms* 顶栏不再出现全局搜索触发器；
+// T08：每个搜索位都是同一个常驻搜索框（清空按钮 + 键盘），顶栏的常驻搜索栏在 /pms* 也有；
 // T09：会话行去掉悬停「…」按钮，ContextPanel 按 opt-in 的 resize 规格渲染分隔条（role=separator）。
 // 组件 / 纯模块还不存在，按 loadModule 动态引入让每个用例独立红；像素与拖拽效果在 cdp/search-and-list-width.mjs 里验。
 import "../oa-5tasks/setup-db";
@@ -224,8 +224,8 @@ describe("T08d 项目页手机任务列表搜索", () => {
   });
 });
 
-describe("T08e 项目应用里没有顶栏全局搜索触发器", () => {
-  it("/pms、项目页、/pms/tasks、/pms/my-tasks、/pms/tasks/<id> 都没有 [data-topbar-search]", async () => {
+describe("T08e 顶栏常驻搜索栏", () => {
+  it("/pms、项目页、/pms/tasks、/pms/my-tasks、/pms/tasks/<id> 都恰好一条", async () => {
     const pages: [string, El][] = [
       ["/pms", await renderPage(pm.id, ProjectsPage, { pathname: "/pms" })],
       ["项目页", await renderPage(pm.id, ProjectPage, { pathname: `/pms/projects/${projectId}`, params: { id: projectId } })],
@@ -233,14 +233,14 @@ describe("T08e 项目应用里没有顶栏全局搜索触发器", () => {
       ["/pms/my-tasks", await renderPage(pm.id, MyTasksPage, { pathname: "/pms/my-tasks" })],
       ["/pms/tasks/<id>", await renderPage(pm.id, TaskPage, { pathname: `/pms/tasks/${taskId}`, params: { id: taskId } })],
     ];
-    for (const [name, page] of pages) assert.equal(byAttr(page, "data-topbar-search").length, 0, `${name} 不应有顶栏搜索触发器`);
+    for (const [name, page] of pages) assert.equal(byAttr(page, "data-topbar-search").length, 1, `${name} 应有且只有一条顶栏搜索栏`);
   });
 
-  it("项目应用之外（含撞脸的 /pmsx）触发器照常在、桌面可见", () => {
-    for (const pathname of ["/work", "/crm/customers", "/messages", "/pmsx"]) {
+  it("项目应用之外也恰好一条、桌面可见", () => {
+    for (const pathname of ["/work", "/crm/customers", "/messages"]) {
       const root = renderNode(createElement(TopBar, { crumbs: [{ label: "测试" }] }), pathname);
       const triggers = byAttr(root, "data-topbar-search");
-      assert.equal(triggers.length, 1, `${pathname} 应恰好一个触发器`);
+      assert.equal(triggers.length, 1, `${pathname} 应恰好一条`);
       assert.ok(shownOn(triggers[0], "desktop"), `${pathname} 桌面应可见`);
     }
   });

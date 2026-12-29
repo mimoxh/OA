@@ -158,6 +158,8 @@ export interface BaseWorkspaceProps {
   missingText?: string;
   /** 工具栏搜索框的占位文案；给了就用统一的 SearchBox（云文档数据库不传，保持旧输入框） */
   searchPlaceholder?: string;
+  /** 关键词由宿主的搜索栏给出（如项目页的顶部搜索栏）：工具栏不再放搜索框 */
+  search?: string;
 }
 
 export function BaseWorkspace({
@@ -186,6 +188,7 @@ export function BaseWorkspace({
   loadingText = "正在加载多维表格…",
   missingText = "多维表格不存在或无访问权限",
   searchPlaceholder,
+  search,
 }: BaseWorkspaceProps) {
   const [activeViewId, setActiveViewId] = useState<string>(() => initialWorkspaceViewId(initialPayload, initialViewId));
   const [drafts, setDrafts] = useState<ViewDrafts>({});
@@ -283,6 +286,7 @@ export function BaseWorkspace({
     userId,
     rowFilters: activeRowFilters,
     onRowChange: notifyRowChange,
+    search,
   });
   const payload = data.payload;
 
@@ -1048,7 +1052,7 @@ export function BaseWorkspace({
           )}
 
           {/* Search box */}
-          {searchPlaceholder ? (
+          {search !== undefined ? null : searchPlaceholder ? (
             <SearchBox
               value={data.search}
               onChange={data.setSearch}

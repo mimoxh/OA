@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { Dialog as D } from "radix-ui";
@@ -12,6 +12,7 @@ import { looksLikeWebUrlInput } from "@/lib/browser/url";
 import { cn } from "@/lib/utils";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
 import { useBrowser } from "@/components/browser/browser-store";
+import { getSearchState } from "./topbar-search-store";
 
 /** badge：标题前的短徽标，如任务编号「TSK-12」、交付物版本「第三版」 */
 export type SearchHit = { type: string; group: string; id: string; title: string; subtitle?: string; badge?: string; href: string; icon?: string };
@@ -29,15 +30,28 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
+  const openRef = useRef(open);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
+    // 顶部搜索栏里有关键词就带进来；上次带进来的词在搜索栏清空后不再留着
+    let carried = "";
+    const onOpen = () => {
+      const keyword = getSearchState().query.trim();
+      const last = carried;
+      setQ((v) => keyword || (v === last ? "" : v));
+      carried = keyword;
+      setOpen(true);
+    };
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((v) => !v);
+        if (openRef.current) setOpen(false);
+        else onOpen();
       }
     };
-    const onOpen = () => setOpen(true);
     window.addEventListener("keydown", onKey);
     window.addEventListener(OPEN_EVENT, onOpen);
     return () => {
