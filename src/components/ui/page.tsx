@@ -127,7 +127,7 @@ export function TopBar({
   // 手机上不显示面包屑：上一级由返回键承担，标题默认取最后一级
   const title = mobileTitle ?? crumbs.at(-1)?.label;
   return (
-    <div className="oa-toolbar group/topbar @container/topbar sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line-chrome bg-canvas px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
+    <div className="oa-toolbar group/topbar @container/topbar sticky top-0 z-20 flex h-[54px] shrink-0 items-center justify-between gap-3 md:has-data-topbar-search:grid md:has-data-topbar-search:grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] md:has-data-topbar-search:gap-2 border-b border-line-chrome bg-canvas px-5 max-md:top-[var(--sat)] max-md:h-12 max-md:px-3">
       <nav className="flex min-w-0 items-center gap-1 text-[15px] text-ink-3 group-has-data-search-expanded/topbar:hidden">
         <MobileBack />
         {title != null && <span className="min-w-0 truncate px-1 text-[17px] font-semibold text-ink md:hidden">{title}</span>}
@@ -145,7 +145,7 @@ export function TopBar({
         ))}
       </nav>
       <TopBarSearch scope={searchScope} />
-      <div className="flex shrink-0 items-center gap-2 group-has-data-search-expanded/topbar:hidden">
+      <div className="flex shrink-0 items-center gap-2 justify-self-end group-has-data-search-expanded/topbar:hidden">
         {actions && <div className={cn("flex shrink-0 items-center gap-2", mobileOwn && "max-md:hidden")}>{actions}</div>}
         {mobileOwn && (
           <div className="flex shrink-0 items-center gap-1 md:hidden">

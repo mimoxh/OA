@@ -25,10 +25,10 @@ export function AiStudioToggle({ className }: { className?: string }) {
       data-ai-studio-toggle
     >
       <Sparkles className={cn("size-3.5 max-md:size-5", "text-ink")} />
-      <span className="max-md:hidden @max-2xl/topbar:hidden">AI Studio</span>
+      <span className="max-md:hidden @max-2xl/topbar:hidden group-data-compact/topbar:hidden">AI Studio</span>
       <kbd
         className={cn(
-          "rounded-[5px] px-1.5 py-px font-mono text-[11px] leading-4 tabular-nums max-md:hidden @max-2xl/topbar:hidden",
+          "rounded-[5px] px-1.5 py-px font-mono text-[11px] leading-4 tabular-nums max-md:hidden @max-2xl/topbar:hidden group-data-compact/topbar:hidden",
           studio.open ? "bg-hover text-ink-2" : "border border-line bg-sunken text-ink-3",
         )}
       >

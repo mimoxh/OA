@@ -7,6 +7,7 @@ import { openCommandPalette } from "@/components/shell/command-palette";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 import { registerSearchScope, resetSearch, searchesPage, setSearchGlobal, setSearchQuery, useSearchState, type SearchScope } from "./topbar-search-store";
+import { trackSearchWidth } from "./topbar-search-width";
 
 const DesktopShellContext = createContext(false);
 
@@ -128,8 +129,7 @@ export function SearchField({ scope: given, shortcut, placeholder, className }: 
 }
 
 /**
- * 页面顶栏里的搜索栏，占面包屑和操作按钮之间的空当。空当太窄（窄窗口又开着 AI Studio）时收成一个图标，点开后占满顶栏、
- * 离开时收回；手机上不显示。
+ * 页面顶栏里的搜索栏，始终在顶栏正中；两侧变挤时对称收窄，再放不下就收成一个图标，点开后占满顶栏、离开时收回。手机上不显示。
  * 桌面客户端里只登记页面范围，由窗口顶栏的搜索框显示。
  */
 export function TopBarSearch({ scope }: { scope?: SearchScope }) {
@@ -145,6 +145,8 @@ export function TopBarSearch({ scope }: { scope?: SearchScope }) {
   useEffect(() => {
     if (expanded) slotRef.current?.querySelector("input")?.focus();
   }, [expanded]);
+  // 每次渲染都重新量：标题和按钮随页面内容变化
+  useLayoutEffect(() => (slotRef.current ? trackSearchWidth(slotRef.current) : undefined));
   if (desktop) return null;
   const onBlur = (e: FocusEvent) => {
     const to = e.relatedTarget;
@@ -155,11 +157,11 @@ export function TopBarSearch({ scope }: { scope?: SearchScope }) {
     <div
       ref={slotRef}
       onBlur={onBlur}
-      className="@container flex min-w-[34px] flex-1 justify-end max-md:hidden @xl/topbar:min-w-[230px]"
+      className="@container flex w-[var(--search-w,34cqi)] max-w-[400px] justify-center max-md:hidden @max-2xl/topbar:w-[var(--search-w,34px)] data-search-expanded:col-span-full data-search-expanded:w-full data-search-expanded:justify-self-center"
       data-topbar-search
       data-search-expanded={expanded ? "" : undefined}
     >
-      <SearchField scope={scope} shortcut="⌘K" placeholder="搜索消息、文档、联系人、应用" className="h-[34px] w-full max-w-[400px] rounded-full @max-[180px]:hidden" />
+      <SearchField scope={scope} shortcut="⌘K" placeholder="搜索消息、文档、联系人、应用" className="h-[34px] w-full rounded-full @max-[180px]:hidden" />
       <button
         type="button"
         onClick={() => setExpanded(true)}

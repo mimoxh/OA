@@ -75,6 +75,39 @@ describe("Web 顶栏的常驻搜索栏", () => {
   });
 });
 
+describe("搜索栏在顶栏正中", () => {
+  const load = () => loadModule<{ fitSearchWidth: (bar: number, title: number, actions: number) => number }>("@/components/shell/topbar-search-width", ["fitSearchWidth"]);
+
+  it("左右两列等宽，搜索栏在中间一列；桌面客户端没有搜索栏时不分三列", async () => {
+    const root = renderNode(createElement(TopBar, { crumbs: [{ label: "测试" }] }));
+    const [bar] = bars(root);
+    const kids = bar.parent!.children.filter((c): c is El => typeof c !== "string");
+    assert.equal(kids.indexOf(bar), 1);
+    assert.equal(kids.length, 3);
+    const cls = classesOf(bar.parent!);
+    assert.ok(cls.includes("md:has-data-topbar-search:grid"), cls.join(" "));
+    assert.ok(cls.includes("md:has-data-topbar-search:grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]"), cls.join(" "));
+  });
+
+  it("空间够时 400，被一侧挤到时两侧对称地收窄，标题过长时先收到 220 再截标题", async () => {
+    const { fitSearchWidth } = await load();
+    assert.equal(fitSearchWidth(1300, 90, 130), 400);
+    assert.equal(fitSearchWidth(1030, 250, 325), 364);
+    assert.equal(fitSearchWidth(1030, 330, 130), 354);
+    assert.equal(fitSearchWidth(1030, 900, 130), 220);
+  });
+
+  it("收窄后仍不会压到右侧按钮；放不下 220 就收成图标", async () => {
+    const { fitSearchWidth } = await load();
+    for (let bar = 300; bar <= 1600; bar += 10)
+      for (const actions of [40, 130, 221, 325, 500]) {
+        const width = fitSearchWidth(bar, 200, actions);
+        assert.ok(width === 34 || (width >= 220 && width <= 400 && (bar - width) / 2 >= actions + 8), `${bar}/${actions}: ${width}`);
+      }
+    assert.equal(fitSearchWidth(620, 250, 221), 34);
+  });
+});
+
 describe("项目页", () => {
   const render = (search: Record<string, string> = {}) => renderPage(userId, ProjectPage, { pathname: `/pms/projects/${projectId}`, params: { id: projectId }, search });
 
