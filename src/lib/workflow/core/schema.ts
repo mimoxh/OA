@@ -60,7 +60,9 @@ const nodeSchema = z.discriminatedUnion("type", [
   node(
     "ai",
     z.strictObject({
-      /** 空为系统默认模型 */
+      /** 使用的助手（AiAgent.id）。草稿可以先不选，运行前必须选 */
+      agentId: z.string().max(200).optional(),
+      /** 空为助手自己的模型 */
       modelId: z.string().optional(),
       system: template.optional(),
       prompt: template,

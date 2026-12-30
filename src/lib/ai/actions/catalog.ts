@@ -339,13 +339,15 @@ export const AI_ACTION_UNDO_WINDOW_MS = 10 * 60_000;
 
 /**
  * 动作草稿 / 复合计划的来源（AiActionDraft.source、AiActionPlan.source）：im 为 IM 对话（Phase 3 之前的内置助手记录都是 im，
- * 其中 AI Studio 侧栏会话里的按会话的 studio 标记识别）；schedule 为定时巡检（无人值守，写动作只生成待拍板卡）。
+ * 其中 AI Studio 侧栏会话里的按会话的 studio 标记识别）；schedule 为定时巡检（无人值守，写动作只生成待拍板卡）；
+ * workflow 为 AI 工作流的节点。
  */
 export const AI_ACTION_SOURCES = [
   { key: "studio", label: "AI Studio 侧栏", emoji: "✨" },
   { key: "im", label: "IM 对话", emoji: "💬" },
   { key: "schedule", label: "定时巡检", emoji: "⏰" },
   { key: "mcp", label: "Hermes MCP", emoji: "🟣" },
+  { key: "workflow", label: "AI 工作流", emoji: "🔀" },
 ] as const;
 
 export type AiActionSource = (typeof AI_ACTION_SOURCES)[number]["key"];

@@ -27,6 +27,9 @@ export type AiToolSpec = {
   function: { name: string; description: string; parameters: Record<string, unknown> };
 };
 
+/** 服务返回的 token 用量；没返回的一项为 null，不估算 */
+export type AiUsage = { inputTokens: number | null; outputTokens: number | null };
+
 export type AiChatResult = {
   content: string;
   toolCalls: AiToolCall[];
@@ -34,6 +37,8 @@ export type AiChatResult = {
   finishReason: string | null;
   /** 服务端是否以 SSE 流式返回（否则为 JSON 回退） */
   streamed: boolean;
+  /** 服务没有返回用量时不存在（多数 OpenAI 兼容服务流式返回时不带用量） */
+  usage?: AiUsage;
 };
 
 export class AiServiceError extends Error {
@@ -304,6 +309,14 @@ function finalizeToolCalls(list: AiToolCall[]): AiToolCall[] {
   return list.filter(Boolean).filter((c) => c.function.name).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
 }
 
+const tokenCount = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+
+/** 展开进结果；两项都没有时不产生 usage 字段 */
+function usageField(input: unknown, output: unknown): Pick<AiChatResult, "usage"> {
+  const usage = { inputTokens: tokenCount(input), outputTokens: tokenCount(output) };
+  return usage.inputTokens === null && usage.outputTokens === null ? {} : { usage };
+}
+
 /** 模型服务按协议分发；中途被 signal 取消时抛出 AbortError，调用方保留已收到的内容 */
 export async function streamChatCompletion(cfg: AiEndpointConfig, req: ChatRequest): Promise<AiChatResult> {
   if (cfg.kind === "ANTHROPIC") return streamAnthropic(cfg, req);
@@ -312,6 +325,8 @@ export async function streamChatCompletion(cfg: AiEndpointConfig, req: ChatReque
 }
 
 // ── OpenAI 兼容（含 Hermes） ──
+
+type OpenAiUsage = { prompt_tokens?: unknown; completion_tokens?: unknown };
 
 type DeltaToolCall = { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } };
 
@@ -340,17 +355,19 @@ async function streamOpenAi(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
   if (!isSse(res)) {
     const json = (await res.json().catch(() => null)) as {
       choices?: { message?: { content?: string | null; tool_calls?: AiToolCall[] }; finish_reason?: string | null }[];
+      usage?: OpenAiUsage | null;
       error?: { message?: string };
     } | null;
     if (!json?.choices?.length) throw new AiServiceError(json?.error?.message ? `模型服务返回错误：${json.error.message}` : "模型服务返回了无法识别的内容");
     const choice = json.choices[0];
     const content = choice.message?.content ?? "";
     if (content) req.onDelta?.(content);
-    return { content, toolCalls: finalizeToolCalls(choice.message?.tool_calls ?? []), finishReason: choice.finish_reason ?? null, streamed: false };
+    return { content, toolCalls: finalizeToolCalls(choice.message?.tool_calls ?? []), finishReason: choice.finish_reason ?? null, streamed: false, ...usageField(json.usage?.prompt_tokens, json.usage?.completion_tokens) };
   }
 
   let content = "";
   let finishReason: string | null = null;
+  let usage: OpenAiUsage | null = null;
   const toolCalls: AiToolCall[] = [];
   await readSse(res.body!, (event, data) => {
     // Hermes 的自定义事件不是 chat.completion.chunk，不能按增量解析
@@ -364,6 +381,7 @@ async function streamOpenAi(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
     if (data === "[DONE]") return true;
     let chunk: {
       choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] }; finish_reason?: string | null }[];
+      usage?: OpenAiUsage | null;
       error?: { message?: string };
     };
     try {
@@ -372,6 +390,8 @@ async function streamOpenAi(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
       return;
     }
     if (chunk.error?.message) throw new AiServiceError(`模型服务返回错误：${chunk.error.message}`);
+    // 用量通常在最后一个 choices 为空的片段里
+    if (chunk.usage) usage = chunk.usage;
     const choice = chunk.choices?.[0];
     if (!choice) return;
     const delta = choice.delta?.content;
@@ -382,7 +402,8 @@ async function streamOpenAi(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
     mergeToolDeltas(toolCalls, choice.delta?.tool_calls);
     if (choice.finish_reason) finishReason = choice.finish_reason;
   });
-  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed: true };
+  const { prompt_tokens, completion_tokens } = (usage ?? {}) as OpenAiUsage;
+  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed: true, ...usageField(prompt_tokens, completion_tokens) };
 }
 
 /** thoughtSignature 只对 Gemini 有意义，不发给其他协议 */
@@ -442,6 +463,14 @@ export function toAnthropicMessages(messages: AiChatMessage[]): { system: string
 const ANTHROPIC_STOP: Record<string, string> = { end_turn: "stop", stop_sequence: "stop", max_tokens: "length", tool_use: "tool_calls", refusal: "content_filter" };
 const mapAnthropicStop = (r: unknown) => (typeof r === "string" ? (ANTHROPIC_STOP[r] ?? r) : null);
 
+type AnthropicUsage = { input_tokens?: unknown; cache_creation_input_tokens?: unknown; cache_read_input_tokens?: unknown; output_tokens?: unknown };
+
+/** input_tokens 不含缓存命中与写入的部分，要加回来 */
+function anthropicInput(u: AnthropicUsage | null | undefined): number | null {
+  const input = tokenCount(u?.input_tokens);
+  return input === null ? null : input + (tokenCount(u?.cache_creation_input_tokens) ?? 0) + (tokenCount(u?.cache_read_input_tokens) ?? 0);
+}
+
 async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise<AiChatResult> {
   const { system, messages } = toAnthropicMessages(req.messages);
   const body: Record<string, unknown> = { model: req.model, max_tokens: ANTHROPIC_MAX_TOKENS, messages, stream: true };
@@ -452,18 +481,20 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
   const res = await aiFetch(cfg, "/v1/messages", { method: "POST", body, headers: req.headers, signal: req.signal, timeoutMs: req.timeoutMs ?? CHAT_TIMEOUT_MS });
 
   if (!isSse(res)) {
-    const json = (await res.json().catch(() => null)) as { content?: AnthropicBlock[]; stop_reason?: string; error?: { message?: string } } | null;
+    const json = (await res.json().catch(() => null)) as { content?: AnthropicBlock[]; stop_reason?: string; usage?: AnthropicUsage; error?: { message?: string } } | null;
     if (!json?.content) throw new AiServiceError(json?.error?.message ? `Anthropic 返回错误：${json.error.message}` : "Anthropic 返回了无法识别的内容");
     const content = json.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     if (content) req.onDelta?.(content);
     const toolCalls = json.content.flatMap((b) =>
       b.type === "tool_use" ? [{ id: b.id, type: "function" as const, function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }] : [],
     );
-    return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason: mapAnthropicStop(json.stop_reason), streamed: false };
+    return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason: mapAnthropicStop(json.stop_reason), streamed: false, ...usageField(anthropicInput(json.usage), json.usage?.output_tokens) };
   }
 
   let content = "";
   let finishReason: string | null = null;
+  let inputTokens: number | null = null;
+  let outputTokens: unknown;
   // 按 content block 的 index 累积 tool_use 的 input_json_delta
   const blocks = new Map<number, AiToolCall>();
   await readSse(res.body!, (_event, data) => {
@@ -472,6 +503,8 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
       index?: number;
       content_block?: { type?: string; id?: string; name?: string; text?: string };
       delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+      message?: { usage?: AnthropicUsage };
+      usage?: AnthropicUsage;
       error?: { type?: string; message?: string };
     };
     try {
@@ -480,6 +513,10 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
       return;
     }
     switch (ev.type) {
+      case "message_start":
+        // 这里的 output_tokens 只是开头的占位值，总量以 message_delta 为准
+        inputTokens = anthropicInput(ev.message?.usage);
+        return;
       case "content_block_start":
         if (ev.content_block?.type === "tool_use" && typeof ev.index === "number") {
           blocks.set(ev.index, { id: ev.content_block.id ?? "", type: "function", function: { name: ev.content_block.name ?? "", arguments: "" } });
@@ -499,6 +536,8 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
         return;
       case "message_delta":
         if (ev.delta?.stop_reason) finishReason = mapAnthropicStop(ev.delta.stop_reason);
+        inputTokens = anthropicInput(ev.usage) ?? inputTokens;
+        outputTokens = ev.usage?.output_tokens ?? outputTokens;
         return;
       case "message_stop":
         return true;
@@ -507,7 +546,7 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
     }
   });
   const toolCalls = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
-  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed: true };
+  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed: true, ...usageField(inputTokens, outputTokens) };
 }
 
 // ── Google Gemini（generateContent / streamGenerateContent） ──
@@ -592,6 +631,7 @@ export function toGeminiContents(messages: AiChatMessage[]): { system: string; c
 type GeminiResponse = {
   candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string }[];
   promptFeedback?: { blockReason?: string };
+  usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown; thoughtsTokenCount?: unknown };
   error?: { message?: string; status?: string };
 };
 
@@ -626,7 +666,10 @@ async function streamGemini(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
   let content = "";
   let finishReason: string | null = null;
   const toolCalls: AiToolCall[] = [];
+  let usage: GeminiResponse["usageMetadata"];
   const handle = (chunk: GeminiResponse) => {
+    // 每个片段带的是到目前为止的累计值
+    usage = chunk.usageMetadata ?? usage;
     if (chunk.error?.message) throw new AiServiceError(`Gemini 返回错误：${chunk.error.message}`, null, chunk.error.status ?? null);
     if (chunk.promptFeedback?.blockReason) throw new AiServiceError(`Gemini 拒绝了该请求（${chunk.promptFeedback.blockReason}）`);
     const cand = chunk.candidates?.[0];
@@ -665,5 +708,8 @@ async function streamGemini(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
     for (const chunk of Array.isArray(json) ? json : [json]) handle(chunk);
   }
   if (toolCalls.length && (finishReason === "stop" || !finishReason)) finishReason = "tool_calls";
-  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed };
+  // candidatesTokenCount 不含思考部分
+  const candidates = tokenCount(usage?.candidatesTokenCount);
+  const output = candidates === null ? null : candidates + (tokenCount(usage?.thoughtsTokenCount) ?? 0);
+  return { content, toolCalls: finalizeToolCalls(toolCalls), finishReason, streamed, ...usageField(usage?.promptTokenCount, output) };
 }

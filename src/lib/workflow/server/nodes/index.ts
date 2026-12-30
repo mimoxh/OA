@@ -1,0 +1,14 @@
+/** 当前版本可用的节点。没列出的类型不能运行 */
+import "server-only";
+import type { NodeAdapters } from "../engine";
+import { aiNode } from "./ai";
+import { conditionNode } from "./condition";
+import { endNode } from "./end";
+import { oaReadNode } from "./oa-read";
+import { startNode } from "./start";
+import { transformNode } from "./transform";
+
+export { AI_META_KEY, type AiNodeMeta } from "./ai";
+export { workflowActionCatalog } from "./oa-read";
+
+export const NODE_ADAPTERS: NodeAdapters = { start: startNode, end: endNode, ai: aiNode, condition: conditionNode, transform: transformNode, action: oaReadNode };

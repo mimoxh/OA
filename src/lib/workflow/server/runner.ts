@@ -15,6 +15,7 @@ import { MAX_CONCURRENT_RUNS, MAX_RUNS_PER_WORKFLOW } from "../core/limits";
 import { WorkflowAccessError, assertWorkflowRunRead } from "./access";
 import { closeCancelledRun, executeRun, type EngineOptions, type RootClient, type RunOutcome } from "./engine";
 import { DEFAULT_HOOKS } from "./identity";
+import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
@@ -85,7 +86,7 @@ function clockFrom(now: Date): () => Date {
 }
 
 function engineOptions(now: Date, opts: RunnerOptions): EngineOptions {
-  return { adapters: opts.adapters ?? {}, actions: opts.actions, hooks: opts.hooks ?? DEFAULT_HOOKS, heartbeatMs: opts.heartbeatMs ?? HEARTBEAT_MS, leaseMs: LEASE_MS, now: clockFrom(now) };
+  return { adapters: opts.adapters ?? NODE_ADAPTERS, actions: opts.actions ?? workflowActionCatalog(), hooks: opts.hooks ?? DEFAULT_HOOKS, heartbeatMs: opts.heartbeatMs ?? HEARTBEAT_MS, leaseMs: LEASE_MS, now: clockFrom(now) };
 }
 
 /** 收尾已取消但执行器中断的运行，然后抢占；返回的每个运行都已开始执行 */
