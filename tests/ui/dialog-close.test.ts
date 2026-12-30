@@ -85,6 +85,16 @@ describe("弹窗关闭方式", () => {
     assert.deepEqual(missing.map((el) => el.at), []);
   });
 
+  it("只显示一次的密钥 / 凭据：点遮罩和 Esc 都关不掉，只能点「我已保存」", () => {
+    const oneTime = dialogs.filter((el) => /我已保存/.test(el.attrs.get("footer") ?? "") || /仅显示这一次|只显示一次|无法再次查看/.test(el.attrs.get("description") ?? ""));
+    assert.deepEqual(oneTime.map((el) => el.file), ["src/components/settings/ai-mcp.tsx", "src/components/settings/webhook-bots.tsx"]);
+    for (const el of oneTime) {
+      assert.equal(el.attrs.get("unsaved"), '"acknowledge"', el.at);
+      assert.match(el.attrs.get("footer") ?? "", /^\{\s*<Button variant="primary" onClick=\{onClose\}>\s*我已保存\s*<\/Button>\s*\}$/, el.at);
+    }
+    assert.deepEqual(dialogs.filter((el) => el.attrs.get("unsaved") === '"acknowledge"' && !oneTime.includes(el)).map((el) => el.at), []);
+  });
+
   it("每个 Radix 弹窗都是 aria-modal，且有标题", () => {
     const contents = elements(["D.Content"]);
     assert.ok(contents.length >= 14);

@@ -1,7 +1,7 @@
 // 弹窗「没保存的改动」的判断：真改过才算，改回去、搜索框、异步填入的初始值、已移除的控件都不算
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { trackUnsavedInput, type UnsavedInput } from "@/components/ui/unsaved-input";
+import { closeBlockHint, trackUnsavedInput, type UnsavedInput } from "@/components/ui/unsaved-input";
 
 type Attrs = Record<string, string>;
 
@@ -60,6 +60,28 @@ class FakeRoot extends FakeElement {
     return [...this.listeners.values()].reduce((n, set) => n + set.size, 0);
   }
 }
+
+describe("点遮罩或按 Esc 要不要拦下", () => {
+  const NEVER = Number.POSITIVE_INFINITY;
+
+  it("一次性凭据：没有改动也拦，连续多少次都拦，并提示点「我已保存」", () => {
+    for (const dirty of [false, true]) for (const since of [NEVER, 1000, 0]) assert.equal(closeBlockHint("acknowledge", dirty, since), "请先保存凭据并点击「我已保存」");
+  });
+
+  it("表单：有改动才拦，一直拦到点「取消」", () => {
+    assert.equal(closeBlockHint("cancel", false, NEVER), null);
+    for (const since of [NEVER, 1000, 0]) assert.match(closeBlockHint("cancel", true, since) ?? "", /点「取消」可放弃/);
+  });
+
+  it("就地保存的面板：第一次提示，4 秒内再来一次就关，超时重新提示", () => {
+    assert.equal(closeBlockHint("again", false, NEVER), null);
+    assert.match(closeBlockHint("again", true, NEVER) ?? "", /再点一次空白处/);
+    assert.equal(closeBlockHint("again", true, 3999), null);
+    assert.ok(closeBlockHint("again", true, 4000));
+  });
+
+  it("查看类：直接关", () => assert.equal(closeBlockHint("discard", true, NEVER), null));
+});
 
 describe("弹窗未保存改动的判断", () => {
   let root: FakeRoot;

@@ -3,7 +3,7 @@
 import { Dialog as D } from "radix-ui";
 import { useCallback, useRef, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
-import { trackUnsavedInput, type UnsavedInput } from "@/components/ui/unsaved-input";
+import { closeBlockHint, trackUnsavedInput, type UnsavedClose, type UnsavedInput } from "@/components/ui/unsaved-input";
 import { cn } from "@/lib/utils";
 
 export const Dialog = D.Root;
@@ -14,9 +14,6 @@ export type DialogControl = { open: boolean; onOpenChange: (open: boolean) => vo
 
 const NESTED_OVERLAY_SELECTOR =
   "[data-task-attachment-picker], [data-task-image-lightbox], [data-doc-peek], [data-file-preview]";
-
-/** 连续两次点遮罩 / 按 Esc 算「确认放弃」的间隔 */
-const DISCARD_WINDOW_MS = 4000;
 
 type CloseAttempt = { target: EventTarget | null; defaultPrevented: boolean; preventDefault: () => void };
 
@@ -37,6 +34,7 @@ export function focusDialog(event: Event) {
  * - 管理、查看、配置类：不给 footer，也不放单独的「关闭」按钮；
  * - 表单、确认类：footer 里放「取消」和主按钮。有没保存的改动时，点遮罩和 Esc 只提示、不关闭，由「取消」放弃。
  * unsaved="again"：没有「取消」、但里面有就地保存的设置时用，第一次提示，紧接着再点一次才关闭。
+ * unsaved="acknowledge"：只显示一次的密钥 / 凭据用，点遮罩和 Esc 都不关，footer 只放「我已保存」。
  */
 export function DialogContent({
   title,
@@ -55,7 +53,7 @@ export function DialogContent({
   footer?: ReactNode;
   className?: string;
   size?: "sm" | "md" | "lg" | "xl";
-  unsaved?: "cancel" | "again" | "discard";
+  unsaved?: UnsavedClose;
   onEscapeKeyDown?: ComponentProps<typeof D.Content>["onEscapeKeyDown"];
   onCloseAutoFocus?: DialogControl["onCloseAutoFocus"];
 }) {
@@ -75,11 +73,11 @@ export function DialogContent({
     }
   };
   const guardUnsaved = (e: CloseAttempt) => {
-    if (e.defaultPrevented || unsaved === "discard" || !input.current?.isDirty()) return;
-    if (unsaved === "cancel") return blockUnsavedClose(e);
-    if (Date.now() - warnedAt.current < DISCARD_WINDOW_MS) return;
+    if (e.defaultPrevented) return;
+    const hint = closeBlockHint(unsaved, !!input.current?.isDirty(), Date.now() - warnedAt.current);
+    if (!hint) return;
     warnedAt.current = Date.now();
-    blockUnsavedClose(e, "有未保存的内容，再点一次空白处或再按一次 Esc 放弃");
+    blockUnsavedClose(e, hint);
   };
 
   return (

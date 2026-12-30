@@ -25,6 +25,24 @@ function read(el: Element): string {
 
 export type UnsavedInput = { isDirty: () => boolean; dispose: () => void };
 
+/** 连续两次点遮罩 / 按 Esc 算「确认放弃」的间隔 */
+const DISCARD_WINDOW_MS = 4000;
+
+/**
+ * 弹窗里有没保存的内容时怎么关：
+ * - cancel：只能点「取消」放弃；again：第一次提示，紧接着再来一次就关；discard：直接关；
+ * - acknowledge：只显示一次的密钥 / 凭据，不管有没有改动都不关，必须点「我已保存」。
+ */
+export type UnsavedClose = "cancel" | "again" | "discard" | "acknowledge";
+
+/** 点遮罩或按 Esc 时要不要拦下：返回提示语就拦，返回 null 就关闭 */
+export function closeBlockHint(mode: UnsavedClose, dirty: boolean, sinceLastHintMs: number): string | null {
+  if (mode === "acknowledge") return "请先保存凭据并点击「我已保存」";
+  if (mode === "discard" || !dirty) return null;
+  if (mode === "cancel") return "有未保存的内容，点「取消」可放弃";
+  return sinceLastHintMs < DISCARD_WINDOW_MS ? null : "有未保存的内容，再点一次空白处或再按一次 Esc 放弃";
+}
+
 export function trackUnsavedInput(root: HTMLElement): UnsavedInput {
   const before = new Map<Element, string>();
   const edited = new Set<Element>();
