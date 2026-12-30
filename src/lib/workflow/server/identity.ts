@@ -1,0 +1,114 @@
+/**
+ * 运行身份：每个节点执行前按数据库现值重新校验，不沿用运行开始时的权限。
+ *
+ * - 身份失效（账号停用、失去运行权限或成员资格）：停止运行，停用触发，通知所有者，写审计；
+ * - 只缺某个节点的权限，或节点所属应用停用：该节点失败并通知所有者，同一版本连续 3 次无人值守运行都因此失败才停用触发。
+ *
+ * 手动运行的身份是发起人本人，与触发使用的身份无关，因此手动运行出问题时不停用触发。
+ */
+import "server-only";
+import { USER_ACCESS_INCLUDE, userAccessOf } from "@/lib/auth/access";
+import type { DataScopeMap } from "@/lib/auth/data-scope";
+import { appName, moduleOfPermission } from "@/lib/apps";
+import { getDisabledApps } from "@/lib/apps-store";
+import type { Tx } from "@/lib/db";
+import { hasPermission, type Permission } from "@/lib/permissions";
+import { audit, notify } from "@/lib/services/notify";
+import { RUN_ERROR_LABELS, type RunErrorCode } from "../run-errors";
+import { canOnWorkflow } from "./access";
+
+export type RunMode = "LIVE" | "TRIAL";
+
+/** 交给节点使用的身份：刚从数据库读出的权限与数据范围 */
+export type RunIdentity = { userId: string; name: string; permissions: readonly Permission[]; dataScopes: DataScopeMap; superAdmin: boolean };
+
+/** 身份失效，停止整个运行 */
+const IDENTITY_CODES: ReadonlySet<RunErrorCode> = new Set(["account_inactive", "run_permission_revoked", "membership_revoked"]);
+/** 单个节点缺权限 */
+const NODE_ACCESS_CODES: ReadonlySet<RunErrorCode> = new Set(["permission_denied", "app_disabled"]);
+const FAILURES_BEFORE_DISABLE = 3;
+
+export type IdentityCheck = { ok: true; identity: RunIdentity } | { ok: false; scope: "run" | "node"; code: RunErrorCode; message: string };
+
+/** requires 为节点所需权限；数据范围由节点按 identity.dataScopes 过滤 */
+export async function checkRunIdentity(tx: Tx, run: { workflowId: string; runAsUserId: string; mode: RunMode }, requires: readonly Permission[] = []): Promise<IdentityCheck> {
+  const stop = (code: RunErrorCode): IdentityCheck => ({ ok: false, scope: "run", code, message: RUN_ERROR_LABELS[code] });
+  const disabled = await getDisabledApps(tx);
+  if (disabled.has("workflow")) return stop("plugin_disabled");
+
+  const user = await tx.user.findUnique({ where: { id: run.runAsUserId }, include: USER_ACCESS_INCLUDE });
+  if (!user || !user.active || user.isBot) return stop("account_inactive");
+  const { permissions, dataScopes, superAdmin } = userAccessOf(user);
+  // 试运行跑的是草稿，与编辑同权
+  if (!hasPermission(permissions, run.mode === "TRIAL" ? "workflow:edit" : "workflow:run")) return stop("run_permission_revoked");
+  const workflow = await tx.workflow.findUnique({
+    where: { id: run.workflowId },
+    select: { ownerId: true, members: { where: { userId: user.id }, select: { userId: true, role: true } } },
+  });
+  if (!workflow || !canOnWorkflow({ id: user.id, permissions }, workflow, run.mode === "TRIAL" ? "trial" : "run")) return stop("membership_revoked");
+
+  for (const p of requires) {
+    const app = moduleOfPermission(p);
+    if (app && disabled.has(app)) return { ok: false, scope: "node", code: "app_disabled", message: `「${appName(app)}」应用已停用` };
+    if (!hasPermission(permissions, p)) return { ok: false, scope: "node", code: "permission_denied", message: `运行身份缺少权限 ${p}` };
+  }
+  return { ok: true, identity: { userId: user.id, name: user.name, permissions, dataScopes, superAdmin } };
+}
+
+export type WorkflowHooks = {
+  /** 停用流程的全部触发，在结束运行的事务内调用 */
+  disableTriggers: (tx: Tx, input: { workflowId: string; reason: RunErrorCode }) => Promise<void>;
+};
+
+/** 目前触发只有流程上的总开关；定时与事件触发的停用在加入触发表时补到这里 */
+export const DEFAULT_HOOKS: WorkflowHooks = {
+  disableTriggers: async (tx, { workflowId }) => void (await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } })),
+};
+
+type EndedRun = { id: string; workflowId: string; versionId: string | null; mode: string; triggerKind: string; runAsUserId: string };
+
+const isUnattended = (run: { mode: string; triggerKind: string }) => run.mode === "LIVE" && run.triggerKind !== "MANUAL";
+
+/** 运行因 code 失败后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理 */
+export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorCode, hooks: WorkflowHooks): Promise<void> {
+  const identityLost = IDENTITY_CODES.has(code);
+  if (!identityLost && !NODE_ACCESS_CODES.has(code)) return;
+  const workflow = await tx.workflow.findUniqueOrThrow({ where: { id: run.workflowId }, select: { name: true, ownerId: true, owner: { select: { active: true } } } });
+
+  const disable = isUnattended(run) && (identityLost || (await failedInARow(tx, run)));
+  if (disable) await hooks.disableTriggers(tx, { workflowId: run.workflowId, reason: code });
+  if (disable || identityLost) {
+    await audit(tx, {
+      entityType: "workflow",
+      entityId: run.workflowId,
+      action: disable ? "trigger_auto_disabled" : "run_identity_stopped",
+      detail: `「${workflow.name}」：${RUN_ERROR_LABELS[code]}（运行 ${run.id}）`,
+      userId: run.runAsUserId,
+    });
+  }
+
+  const ownerUnreachable = !workflow.owner.active || (identityLost && run.runAsUserId === workflow.ownerId);
+  await notify(tx, {
+    userIds: ownerUnreachable ? await managerIds(tx, workflow.ownerId) : [workflow.ownerId],
+    type: "system",
+    title: `AI 工作流「${workflow.name}」${disable ? "已停用触发" : "运行失败"}`,
+    body: `${RUN_ERROR_LABELS[code]}。${disable ? "请由在职且有权限的成员处理后重新发布。" : "请检查运行身份的权限与应用状态。"}`,
+    link: "/studio/workflows",
+  });
+}
+
+/** 该版本最近 3 次无人值守运行（含本次）是否都因节点缺权限失败；取消的不计 */
+async function failedInARow(tx: Tx, run: EndedRun): Promise<boolean> {
+  const recent = await tx.workflowRun.findMany({
+    where: { workflowId: run.workflowId, versionId: run.versionId, mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["SUCCEEDED", "FAILED"] } },
+    orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }],
+    take: FAILURES_BEFORE_DISABLE,
+    select: { error: true },
+  });
+  return recent.length === FAILURES_BEFORE_DISABLE && recent.every((r) => NODE_ACCESS_CODES.has(r.error as RunErrorCode));
+}
+
+async function managerIds(tx: Tx, exceptUserId: string): Promise<string[]> {
+  const users = await tx.user.findMany({ where: { active: true, isBot: false, id: { not: exceptUserId } }, include: USER_ACCESS_INCLUDE });
+  return users.filter((u) => hasPermission(userAccessOf(u).permissions, "workflow:manage")).map((u) => u.id);
+}

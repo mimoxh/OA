@@ -26,3 +26,11 @@ export const MAX_EXPRESSION_STEPS = 10_000;
 export const MAX_DEFINITION_DEPTH = 64;
 /** 一次校验最多返回的错误条数 */
 export const MAX_ISSUES = 200;
+
+/** 所有执行器合计同时执行的运行数，等待中的运行不计 */
+export const MAX_CONCURRENT_RUNS = 3;
+export const MAX_RUNS_PER_WORKFLOW = 1;
+/** 单次运行内同时执行的节点数 */
+export const MAX_PARALLEL_NODES = 4;
+/** 只读节点因执行器中断而重做的上限，含第一次 */
+export const MAX_NODE_ATTEMPTS = 3;
