@@ -14,7 +14,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Select } from "@/components/ui/input";
+import { controlRowClass, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { MemberSelect } from "@/components/oa/member-picker";
 import type { MemberOption } from "@/lib/oa/types";
@@ -157,7 +157,7 @@ export function BotGrantPanel({ botId, ownerUserId, members }: { botId: string; 
       </div>
       <div>
         <div className="mb-1.5 text-[12.5px] font-medium text-ink-2">授权给新成员</div>
-        <div className="flex items-center gap-2">
+        <div className={controlRowClass}>
           <MemberSelect members={candidates} value={pick} onChange={setPick} placeholder="搜索并选择成员" className="min-w-0 flex-1" />
           <Select value={pickLevel} onChange={(e) => setPickLevel(e.target.value as GrantLevel)} aria-label="授权级别" className="w-[76px] shrink-0" data-orca-grant-new-level>
             {LEVEL_OPTIONS.map((o) => (
@@ -166,7 +166,7 @@ export function BotGrantPanel({ botId, ownerUserId, members }: { botId: string; 
               </option>
             ))}
           </Select>
-          <Button variant="primary" size="md" disabled={!pick} onClick={() => void grant()} data-orca-grant-submit>
+          <Button variant="primary" disabled={!pick} onClick={() => void grant()} data-orca-grant-submit>
             <KeyRound className="size-3.5" />
             授权
           </Button>

@@ -6,7 +6,7 @@ import { FileDown, Settings2, Trash2, UserPlus, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, IconButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
-import { Select } from "@/components/ui/input";
+import { controlRowClass, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import { SPACE_ROLES } from "@/lib/docs/constants";
 import { BUILTIN_TEMPLATES } from "@/lib/docs/templates";
@@ -127,10 +127,10 @@ export function SpaceMembers({
         ))}
       </div>
       {canManage && (
-        <div className="mt-3 flex items-center gap-1.5 border-t border-line pt-3">
+        <div className={cn(controlRowClass, "mt-3 border-t border-line pt-3")}>
           <Select
             aria-label="选择成员"
-            className="h-7 min-w-0 flex-1 text-xs"
+            className="min-w-0 flex-1 text-xs"
             value={adding.userId}
             onChange={(e) => setAdding({ ...adding, userId: e.target.value })}
           >
@@ -144,7 +144,7 @@ export function SpaceMembers({
           </Select>
           <Select
             aria-label="角色"
-            className="h-7 w-[84px] text-xs"
+            className="w-[84px] text-xs"
             value={adding.role}
             onChange={(e) => setAdding({ ...adding, role: e.target.value })}
           >

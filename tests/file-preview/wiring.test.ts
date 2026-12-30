@@ -6,11 +6,12 @@ import path from "node:path";
 const root = path.resolve(__dirname, "../..");
 const src = (p: string) => readFileSync(path.join(root, p), "utf8");
 
-test("预览窗口在手机全屏时让出状态栏和导航栏，标题栏有关闭和下载", () => {
+test("预览窗口在手机全屏时让出状态栏和导航栏，标题栏有返回和下载；窗口模式点遮罩关闭", () => {
   const s = src("src/components/file-preview/file-preview-dialog.tsx");
   assert.match(s, /pt-\[var\(--sat\)\]/);
   assert.match(s, /mb-\[var\(--sab\)\]/);
-  assert.match(s, /D\.Close[^>]*aria-label="关闭"/);
+  assert.match(s, /D\.Close[^>]*aria-label="返回"/);
+  assert.match(s, /!fullscreen && <D\.Overlay/);
   assert.match(s, /data-preview-download/);
   // Radix Dialog：Android 返回键由 AppRuntime 转成 Esc 关闭
   assert.match(s, /from "radix-ui"/);

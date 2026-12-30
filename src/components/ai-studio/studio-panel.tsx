@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   Bot,
   Check,
+  ChevronDown,
   ChevronLeft,
   Code2,
   Copy,
@@ -105,7 +106,7 @@ export function AiStudioPanel({ me }: { me: UserLite }) {
       <D.Root open={open} onOpenChange={studio.setOpen}>
         <D.Portal>
           <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28 md:hidden" />
-          <D.Content
+          <D.Content aria-modal="true"
             onOpenAutoFocus={keepSoftKeyboardClosed}
             className="oa-sheet-bottom fixed inset-x-0 bottom-0 top-[calc(var(--sat)+10px)] z-50 flex min-w-0 flex-col overflow-hidden pb-[var(--sab)] shadow-pop outline-none md:hidden"
             data-ai-studio="sheet"
@@ -379,7 +380,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
         )}
         <button type="button" onClick={onClose} className="oa-btn-ghost rounded-[7px] p-1.5 text-ink-3" title="收起 AI Studio（⌘/Ctrl + J）" aria-label="关闭 AI Studio" data-studio-close>
           <PanelRightClose className="size-4 max-md:hidden" />
-          <X className="size-5 md:hidden" />
+          <ChevronDown className="size-5 md:hidden" />
         </button>
       </div>
 

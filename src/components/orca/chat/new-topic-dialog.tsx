@@ -166,7 +166,7 @@ export function NewTopicDialog({
             </Select>
           </Field>
 
-          <div className="space-y-2">
+          <div className="space-y-2" data-form-value={pickedTasks.map((t) => t.id).join()}>
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12.5px] font-medium text-ink-2">携带 OA 任务（可选，最多 5 个）</span>
               <Button

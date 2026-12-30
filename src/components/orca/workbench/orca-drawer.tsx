@@ -2,10 +2,10 @@
 
 import type { ReactNode } from "react";
 import { Dialog as D } from "radix-ui";
-import { X } from "lucide-react";
+import { focusDialog, MOBILE_DRAWER_GAP } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
-/** Orca 工作台右侧抽屉（Radix Dialog；.oa-drawer-right 155ms 进出）。 */
+/** Orca 工作台右侧抽屉（Radix Dialog；.oa-drawer-right 155ms 进出）：点遮罩或按 Esc 关闭。 */
 export function OrcaDrawer({
   open,
   onClose,
@@ -22,20 +22,18 @@ export function OrcaDrawer({
   return (
     <D.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <D.Portal>
-        <D.Content
+        <D.Overlay className="oa-overlay fixed inset-0 z-40 bg-ink/20" />
+        <D.Content aria-modal="true"
+          onOpenAutoFocus={focusDialog}
           className={cn(
             "oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex flex-col border-l border-line shadow-pop focus:outline-none",
-            "max-md:top-0 max-md:w-full max-md:border-l-0 max-md:shadow-none",
+            "max-md:w-full max-md:pb-[var(--sab)]",
+            MOBILE_DRAWER_GAP,
           )}
           style={{ width }}
         >
-          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-            <D.Title className="min-w-0 flex-1 truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{title ?? "详情"}</D.Title>
-            <D.Close asChild>
-              <button type="button" className="oa-row-hover rounded-[6px] p-1 text-ink-3 hover:text-ink" aria-label="关闭">
-                <X className="size-4" strokeWidth={1.75} />
-              </button>
-            </D.Close>
+          <div className="border-b border-line px-4 py-3">
+            <D.Title className="truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{title ?? "详情"}</D.Title>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
         </D.Content>

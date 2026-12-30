@@ -367,7 +367,6 @@ export function HermesPairSyncButton({ connection }: { connection: AiProviderVie
                   作废
                 </Button>
               )}
-              <Button onClick={() => setOpen(false)}>关闭</Button>
             </>
           ) : (
             <>

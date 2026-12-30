@@ -66,6 +66,7 @@ function KeyRevealDialog({ reveal, onClose }: { reveal: McpKeyReveal; onClose: (
         size="lg"
         title={`profile「${reveal.profileName}」的 MCP 连接密钥`}
         description={`连接密钥仅显示这一次，关闭后无法再次查看；遗失请轮换密钥。它只能由 ${reveal.connectionName} 的这个 profile 使用。`}
+        unsaved="acknowledge"
         footer={
           <Button variant="primary" onClick={onClose}>
             我已保存

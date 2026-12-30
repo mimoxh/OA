@@ -29,7 +29,7 @@ export function ItemLines({
   const update = (key: string, patch: Partial<Line>) => onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const options = available ? products.filter((p) => (available[p.id] ?? 0) > 0) : products;
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5" data-form-value={lines.map((l) => l.key).join()}>
       <div className="grid grid-cols-[1fr_96px_88px_24px] gap-2 text-xs text-ink-2">
         <span>产品</span>
         <span>数量</span>

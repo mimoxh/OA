@@ -1,4 +1,5 @@
-import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { forwardRef, useId, type InputHTMLAttributes, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { Slot } from "radix-ui";
 import { cn } from "@/lib/utils";
 
 const base =
@@ -64,6 +65,48 @@ export function Field({
       {children}
       {hint && <span className="mt-1 block text-xs text-ink-3">{hint}</span>}
     </label>
+  );
+}
+
+/** 控件和操作按钮同一行：垂直居中，按钮与 Input / Select 同高、同圆角 */
+export const controlRowClass =
+  "flex items-center gap-2 [&>button]:h-[34px] [&>button]:rounded-[7px] max-md:[&>button]:h-9";
+
+/** 带右侧操作的表单字段：标签在上，控件与按钮同一行，提示在整行下方。children 是一个能接收 id 的控件（Input / Select） */
+export function ActionField({
+  label,
+  required,
+  hint,
+  action,
+  className,
+  children,
+}: {
+  label: ReactNode;
+  required?: boolean;
+  hint?: ReactNode;
+  action: ReactNode;
+  className?: string;
+  children: ReactElement;
+}) {
+  const id = useId();
+  const hintId = hint ? `${id}-hint` : undefined;
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="block w-fit">
+        <Label required={required}>{label}</Label>
+      </label>
+      <div className={controlRowClass}>
+        <Slot.Root id={id} aria-describedby={hintId} className="min-w-0 flex-1">
+          {children}
+        </Slot.Root>
+        {action}
+      </div>
+      {hint && (
+        <span id={hintId} className="mt-1 block text-xs text-ink-3">
+          {hint}
+        </span>
+      )}
+    </div>
   );
 }
 

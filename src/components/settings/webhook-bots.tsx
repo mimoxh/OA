@@ -349,6 +349,7 @@ export function SecretRevealDialog({ reveal, onClose }: { reveal: WebhookSecretR
         size="lg"
         title={`「${reveal.botName}」的回调凭据`}
         description="Token 仅显示这一次，关闭后无法再次查看；遗失请轮换 Token。"
+        unsaved="acknowledge"
         footer={
           <Button variant="primary" onClick={onClose}>
             我已保存

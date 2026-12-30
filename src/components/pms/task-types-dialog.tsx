@@ -4,16 +4,17 @@ import { useState } from "react";
 import { Plus, Tags, Trash2 } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Input, Select } from "@/components/ui/input";
+import { controlRowClass, Input, Select } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useAction } from "@/components/ui/use-action";
+import { cn } from "@/lib/utils";
 import { asTagColor, TASK_TYPE_COLORS } from "@/lib/pms/utils";
 import { createTaskType, deleteTaskType, updateTaskType } from "@/app/(app)/pms/actions";
 import type { TaskTypeOption } from "./task-board";
 
 function ColorSelect({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   return (
-    <Select aria-label="颜色" className="h-8 w-20 text-xs" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+    <Select aria-label="颜色" className="w-20 text-xs" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
       {TASK_TYPE_COLORS.map((c) => (
         <option key={c.value} value={c.value}>
           {c.label}
@@ -43,7 +44,7 @@ function TypeRow({ type, usage }: { type: TaskTypeOption; usage: number }) {
       </Badge>
       <Input
         aria-label="类型名称"
-        className="h-8 flex-1 text-[13px]"
+        className="flex-1 text-[13px]"
         value={name}
         maxLength={20}
         disabled={pending}
@@ -93,7 +94,7 @@ export function TaskTypesDialog({ projectId, types, usage }: { projectId: string
             <TypeRow key={`${t.id}:${t.name}`} type={t} usage={usage[t.id] ?? 0} />
           ))}
           <form
-            className="flex items-center gap-2 border-t border-line pt-3"
+            className={cn(controlRowClass, "border-t border-line pt-3")}
             onSubmit={(e) => {
               e.preventDefault();
               add();
@@ -101,7 +102,7 @@ export function TaskTypesDialog({ projectId, types, usage }: { projectId: string
           >
             <Input
               aria-label="新类型名称"
-              className="h-8 flex-1 text-[13px]"
+              className="flex-1 text-[13px]"
               placeholder="新类型名称，例如：设计"
               maxLength={20}
               value={draft.name}

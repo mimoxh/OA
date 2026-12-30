@@ -31,7 +31,6 @@ import {
   UserRound,
   Users,
   Sparkles,
-  X,
 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
 import { Button, IconButton } from "@/components/ui/button";
@@ -403,13 +402,6 @@ function TaskDetailBody({ detail, currentUserId, variant, focusDeliverableId, on
               )}
             </MenuContent>
           </Menu>
-        )}
-        {variant === "drawer" && (
-          <D.Close asChild>
-            <IconButton aria-label="关闭" className="max-md:hidden">
-              <X className="size-4" />
-            </IconButton>
-          </D.Close>
         )}
       </div>
     </div>
@@ -853,7 +845,7 @@ export function TaskDrawer({
     <D.Root open onOpenChange={(v) => !v && close()}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-40 bg-ink/20 max-md:hidden" />
-        <D.Content
+        <D.Content aria-modal="true"
           aria-describedby={undefined}
           data-task-drawer={detail.task.id}
           className="oa-drawer-right fixed bottom-0 right-0 top-app z-40 flex w-[min(640px,100vw)] flex-col border-l border-line shadow-pop focus:outline-none max-md:top-0 max-md:w-full max-md:border-l-0 max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:shadow-none"

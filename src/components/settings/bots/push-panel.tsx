@@ -10,7 +10,7 @@ import { SendPanel, TasksPanel } from "@/components/settings/ai-agent-proactive"
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Field, Input, Select } from "@/components/ui/input";
+import { controlRowClass, Field, Input, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import type { ActionResult } from "@/lib/action";
 import type { ProactiveConfigView } from "@/lib/ai/agent-proactive-shared";
@@ -263,7 +263,7 @@ export function PushSettingsForm({ view, openedFrom, onSaved, refresh }: { view:
           {view.selfOnlyDm ? (
             <p className="text-xs text-ink-3">{text.selfOnly}</p>
           ) : (
-            <div className="flex min-w-0 gap-2">
+            <div className={controlRowClass} data-form-ignore>
               <Select className="min-w-0 flex-1" value={pickUser} onChange={(e) => setPickUser(e.target.value)} aria-label="选择同事" data-push-pick-user>
                 <option value="">选择同事的私聊…</option>
                 {otherUsers.map((u) => (
@@ -459,7 +459,7 @@ const DIALOG_DESCRIPTION: Record<PushPanelSource["runtime"], string> = {
 export function BotPushDialog({ name, onClose, ...panel }: { name: string; onClose: () => void } & Parameters<typeof BotPushPanel>[0]) {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent size="lg" title={`主动推送 · ${name}`} description={DIALOG_DESCRIPTION[panel.source.runtime]} footer={<Button onClick={onClose}>关闭</Button>}>
+      <DialogContent size="lg" title={`主动推送 · ${name}`} description={DIALOG_DESCRIPTION[panel.source.runtime]} unsaved="again">
         <BotPushPanel {...panel} />
       </DialogContent>
     </Dialog>

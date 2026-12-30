@@ -79,7 +79,7 @@ export function ManageProjectBotsDialog({
         {allBots.length === 0 ? (
           <div className="py-6 text-center text-[13px] text-ink-3">尚未同步到可用的 Orca 专职 Bot。</div>
         ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-[8px] border border-line">
+          <div className="divide-y divide-line overflow-hidden rounded-[8px] border border-line" data-form-value={primaryBotId ?? ""}>
             {allBots.map((b) => {
               const checked = picked.includes(b.id);
               const isPrimary = checked && primaryBotId === b.id;

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar, resolveMorandiColor } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { toSheetActions } from "@/components/ui/action-menu";
@@ -311,11 +312,9 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
               description={`确定退出「${conv.name}」吗？`}
               footer={
                 <>
-                  <button type="button" onClick={() => setConfirmLeave(false)} className="h-8 rounded-md px-3 text-[13px] text-ink-2 hover:bg-hover">
-                    取消
-                  </button>
-                  <button
-                    type="button"
+                  <Button onClick={() => setConfirmLeave(false)}>取消</Button>
+                  <Button
+                    variant="danger"
                     onClick={() =>
                       void run(() => leaveChat(conv.id), {
                         refresh: false,
@@ -327,10 +326,9 @@ function ConvRow({ conv, active }: { conv: ConversationDTO; active: boolean }) {
                       })
                     }
                     disabled={pending}
-                    className="h-8 rounded-md bg-danger px-3 text-[13px] font-medium text-white disabled:opacity-50"
                   >
                     退出群聊
-                  </button>
+                  </Button>
                 </>
               }
             />
@@ -413,9 +411,6 @@ export function NewChatMenu({ members, meId }: { members: MemberOption[]; meId: 
       },
     });
 
-  const btnCls =
-    "h-8 rounded-md bg-accent px-3 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50";
-
   return (
     <>
       <div className="flex items-center gap-0.5">
@@ -441,9 +436,12 @@ export function NewChatMenu({ members, meId }: { members: MemberOption[]; meId: 
         <DialogContent
           title="发起单聊"
           footer={
-            <button onClick={submitDirect} disabled={!directId || pending} className={btnCls}>
-              开始聊天
-            </button>
+            <>
+              <Button onClick={close}>取消</Button>
+              <Button variant="primary" onClick={submitDirect} disabled={!directId || pending}>
+                开始聊天
+              </Button>
+            </>
           }
         >
           <MemberSelect members={others} value={directId} onChange={setDirectId} placeholder="选择成员" />
@@ -454,9 +452,12 @@ export function NewChatMenu({ members, meId }: { members: MemberOption[]; meId: 
         <DialogContent
           title="发起群聊"
           footer={
-            <button onClick={submitGroup} disabled={!groupIds.length || pending} className={btnCls}>
-              创建群聊
-            </button>
+            <>
+              <Button onClick={close}>取消</Button>
+              <Button variant="primary" onClick={submitGroup} disabled={!groupIds.length || pending}>
+                创建群聊
+              </Button>
+            </>
           }
         >
           <div className="flex flex-col gap-3">

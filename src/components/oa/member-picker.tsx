@@ -65,8 +65,8 @@ function MemberList({
 }
 
 const triggerCls =
-  "flex h-8 w-full items-center gap-1.5 rounded-md border border-line-strong bg-canvas px-2.5 text-left text-sm text-ink transition-shadow " +
-  "focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2";
+  "flex h-[34px] w-full items-center gap-1.5 rounded-[7px] border border-line-strong bg-canvas px-2.5 text-left text-sm text-ink transition-shadow " +
+  "focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:bg-sidebar disabled:text-ink-2 max-md:h-9";
 
 export function MemberSelect({
   members,
@@ -88,7 +88,7 @@ export function MemberSelect({
   const [open, setOpen] = useState(false);
   const cur = members.find((m) => m.id === value);
   return (
-    <div className={cn("relative", className)}>
+    <div className={cn("relative", className)} data-form-value={value ?? ""}>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <button type="button" disabled={disabled} className={cn(triggerCls, "pr-12", invalid && "border-danger")}>
@@ -148,7 +148,7 @@ export function MemberMultiSelect({
   const byId = new Map(members.map((m) => [m.id, m]));
   const pickable = members.filter((m) => !exclude.includes(m.id));
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5" data-form-value={value.join()}>
       {value.map((id) => {
         const m = byId.get(id);
         if (!m) return null;

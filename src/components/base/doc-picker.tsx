@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Globe, Link2, Search, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { controlRowClass } from "@/components/ui/input";
 import { DocKindIcon, useDocSummary } from "@/components/docs/doc-peek-panel";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/menu";
 import { docHref, normalizeLinkInput, parseLinkValue } from "@/lib/base/core/doc-link";
@@ -9,7 +11,7 @@ import { cn } from "@/lib/utils";
 
 type Hit = { id: string; title: string; icon: string; space: string };
 
-const INPUT = "h-8 w-full rounded-md border border-line-strong bg-canvas px-2 text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent/15";
+const INPUT = "h-[34px] w-full rounded-[7px] border border-line-strong bg-canvas px-2 text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent/15";
 
 /** 搜索结果的一行：格式图标按查看者权限水合（与单元格里的胶囊共用缓存），加载完成前先用搜索接口给的图标 */
 function HitRow({ hit, active, onHover, onPick }: { hit: Hit; active: boolean; onHover: () => void; onPick: () => void }) {
@@ -149,7 +151,7 @@ export function DocPicker({ value, onChange, onClose }: { value?: string | null;
           <Globe className="size-3.5" />
           或填写 / 粘贴网址
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className={controlRowClass}>
           <input
             value={url}
             onChange={(e) => {
@@ -163,9 +165,9 @@ export function DocPicker({ value, onChange, onClose }: { value?: string | null;
             className={cn(INPUT, urlError && "border-danger focus:border-danger focus:ring-danger/15")}
             data-doc-picker-url
           />
-          <button type="submit" className="h-8 shrink-0 rounded-md bg-accent px-3 text-[13px] font-medium text-white hover:bg-accent-hover" data-doc-picker-submit>
+          <Button type="submit" variant="primary" data-doc-picker-submit>
             确定
-          </button>
+          </Button>
         </div>
         {urlError && <div className="mt-1 text-xs text-danger">{urlError}</div>}
         {current.kind !== "empty" && (

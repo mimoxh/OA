@@ -162,13 +162,13 @@ export function ShareToChatDialog({ refType, refId, title, subtitle, open, onOpe
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索会话、群聊或同事…"
+              placeholder="搜索会话、群聊或同事…" data-form-ignore
               className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
             />
           </div>
 
           {/* 目标列表 */}
-          <div className="max-h-60 overflow-y-auto rounded-md border border-line">
+          <div className="max-h-60 overflow-y-auto rounded-md border border-line" data-form-value={selected?.id ?? ""}>
             {loading ? (
               <div className="py-8 text-center text-xs text-ink-3">加载中…</div>
             ) : !filteredConvs.length && !filteredUsers.length ? (

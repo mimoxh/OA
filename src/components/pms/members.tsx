@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Trash2, UserPlus } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
-import { Select } from "@/components/ui/input";
+import { controlRowClass, Select } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Avatar } from "@/components/ui/avatar";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
@@ -56,9 +57,9 @@ export function Members({
   return (
     <div>
       {canManage && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-sidebar p-3">
+        <div className={cn(controlRowClass, "mb-4 flex-wrap rounded-lg border border-line bg-sidebar p-3")}>
           <UserPlus className="size-4 text-ink-3" />
-          <Select value={userId} onChange={(e) => setUserId(e.target.value)} className="h-7 w-48 text-[13px] max-md:h-9 max-md:min-w-0 max-md:flex-1">
+          <Select value={userId} onChange={(e) => setUserId(e.target.value)} className="w-48 text-[13px] max-md:min-w-0 max-md:flex-1">
             <option value="">选择要添加的成员</option>
             {candidates.map((u) => (
               <option key={u.id} value={u.id}>
@@ -66,7 +67,7 @@ export function Members({
               </option>
             ))}
           </Select>
-          <Select value={role} onChange={(e) => setRole(e.target.value)} className="h-7 w-28 text-[13px] max-md:h-9 max-md:w-24">
+          <Select value={role} onChange={(e) => setRole(e.target.value)} className="w-28 text-[13px] max-md:w-24">
             <option value="member">成员</option>
             <option value="viewer">观察者</option>
             <option value="owner">负责人</option>
@@ -184,8 +185,8 @@ export function Members({
             <span className="text-sm font-medium text-ink">Orca Bot 成员</span>
           </div>
           {botCandidates.length > 0 && (
-            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-sidebar p-3" data-orca-project-bot-add>
-              <Select value={botId} onChange={(e) => setBotId(e.target.value)} className="h-7 w-64 text-[13px] max-md:h-9 max-md:min-w-0 max-md:flex-1" aria-label="选择要拉入的 Orca Bot">
+            <div className={cn(controlRowClass, "mb-3 flex-wrap rounded-lg border border-line bg-sidebar p-3")} data-orca-project-bot-add>
+              <Select value={botId} onChange={(e) => setBotId(e.target.value)} className="w-64 text-[13px] max-md:min-w-0 max-md:flex-1" aria-label="选择要拉入的 Orca Bot">
                 <option value="">选择要拉入的 Orca Bot</option>
                 {botCandidates.map((b) => (
                   <option key={b.botId} value={b.botId}>

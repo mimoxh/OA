@@ -25,6 +25,7 @@ describe("全屏浮层的安全区（手机布局）", () => {
     assert.match(read("src/components/docs/comments-panel.tsx"), /max-lg:fixed[^"]*max-md:top-0[^"]*max-md:pt-\[var\(--sat\)\] max-md:pb-\[var\(--sab\)\]/);
     const drawer = read("src/components/docs/database/row-drawer.tsx");
     assert.match(drawer, /top-app z-50 flex justify-end max-md:top-0/);
-    assert.match(drawer, /<aside className="[^"]*max-md:pt-\[var\(--sat\)\] max-md:pb-\[var\(--sab\)\]/);
+    // 从状态栏下方再留一条遮罩开始，点遮罩能关闭
+    assert.match(drawer, /<aside[\s\S]*?className="[^"]*max-md:mt-\[calc\(var\(--sat\)\+3\.5rem\)\][^"]*max-md:pb-\[var\(--sab\)\]/);
   });
 });

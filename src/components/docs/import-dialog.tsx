@@ -108,7 +108,7 @@ export function ImportDialog({
             </>
           }
         >
-          <div className="space-y-3">
+          <div className="space-y-3" data-form-value={files.length}>
             <button
               type="button"
               onClick={() => inputRef.current?.click()}

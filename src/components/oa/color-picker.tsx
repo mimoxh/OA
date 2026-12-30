@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 export function ColorPicker({ value, onChange, colors = PALETTE }: { value: string; onChange: (c: string) => void; colors?: readonly string[] }) {
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap gap-1.5" data-form-value={value}>
       {colors.map((c) => (
         <button
           key={c}

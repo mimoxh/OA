@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowUpRight, Sparkles } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import type { Card } from "@/lib/im/types";
 import { cn } from "@/lib/utils";
@@ -123,16 +124,10 @@ function BizCardView({ messageId, card, fluid }: { messageId: string; card: Card
           title="驳回审批"
           footer={
             <>
-              <button onClick={() => setRejectOpen(false)} className="h-8 rounded-md px-3 text-[13px] text-ink-2 hover:bg-hover">
-                取消
-              </button>
-              <button
-                onClick={() => act("reject", comment)}
-                disabled={!comment.trim() || pending}
-                className="h-8 rounded-md bg-danger px-3 text-[13px] font-medium text-white disabled:opacity-50"
-              >
+              <Button onClick={() => setRejectOpen(false)}>取消</Button>
+              <Button variant="danger" onClick={() => act("reject", comment)} disabled={!comment.trim() || pending}>
                 确认驳回
-              </button>
+              </Button>
             </>
           }
         >

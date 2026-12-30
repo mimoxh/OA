@@ -1,8 +1,9 @@
 "use client";
 
 import { Dialog as D } from "radix-ui";
-import { X } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { useCallback, useRef, type ComponentProps, type ReactNode } from "react";
+import { toast } from "sonner";
+import { closeBlockHint, trackUnsavedInput, type UnsavedClose, type UnsavedInput } from "@/components/ui/unsaved-input";
 import { cn } from "@/lib/utils";
 
 export const Dialog = D.Root;
@@ -14,6 +15,27 @@ export type DialogControl = { open: boolean; onOpenChange: (open: boolean) => vo
 const NESTED_OVERLAY_SELECTOR =
   "[data-task-attachment-picker], [data-task-image-lightbox], [data-doc-peek], [data-file-preview]";
 
+type CloseAttempt = { target: EventTarget | null; defaultPrevented: boolean; preventDefault: () => void };
+
+/** 拦下一次误关，并告诉用户怎么放弃 */
+export function blockUnsavedClose(event: Pick<CloseAttempt, "preventDefault">, hint = "有未保存的内容，点「取消」可放弃") {
+  event.preventDefault();
+  toast.info(hint, { id: "dialog-unsaved" });
+}
+
+/** 弹窗打开时把焦点放在弹窗本身，不落到第一个输入框或按钮上（手机上会弹出键盘）；写了 autoFocus 的控件不受影响 */
+export function focusDialog(event: Event) {
+  event.preventDefault();
+  (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+}
+
+/**
+ * 居中弹窗。没有右上角 ×：点遮罩或按 Esc 关闭。
+ * - 管理、查看、配置类：不给 footer，也不放单独的「关闭」按钮；
+ * - 表单、确认类：footer 里放「取消」和主按钮。有没保存的改动时，点遮罩和 Esc 只提示、不关闭，由「取消」放弃。
+ * unsaved="again"：没有「取消」、但里面有就地保存的设置时用，第一次提示，紧接着再点一次才关闭。
+ * unsaved="acknowledge"：只显示一次的密钥 / 凭据用，点遮罩和 Esc 都不关，footer 只放「我已保存」。
+ */
 export function DialogContent({
   title,
   description,
@@ -21,6 +43,7 @@ export function DialogContent({
   footer,
   className,
   size = "md",
+  unsaved = footer ? "cancel" : "discard",
   onEscapeKeyDown,
   onCloseAutoFocus,
 }: {
@@ -30,28 +53,52 @@ export function DialogContent({
   footer?: ReactNode;
   className?: string;
   size?: "sm" | "md" | "lg" | "xl";
+  unsaved?: UnsavedClose;
   onEscapeKeyDown?: ComponentProps<typeof D.Content>["onEscapeKeyDown"];
   onCloseAutoFocus?: DialogControl["onCloseAutoFocus"];
 }) {
   const w = { sm: "max-w-sm", md: "max-w-lg", lg: "max-w-2xl", xl: "max-w-4xl" }[size];
-  const guardNested = (e: { target: EventTarget | null; preventDefault: () => void }) => {
+  const input = useRef<UnsavedInput | null>(null);
+  const warnedAt = useRef(0);
+  const trackInput = useCallback((node: HTMLDivElement | null) => {
+    input.current?.dispose();
+    input.current = node && trackUnsavedInput(node);
+    warnedAt.current = 0;
+  }, []);
+
+  const guardNested = (e: CloseAttempt) => {
     const el = e.target instanceof HTMLElement ? e.target : null;
-    if (el?.closest(NESTED_OVERLAY_SELECTOR) || document.querySelector(NESTED_OVERLAY_SELECTOR)) {
+    if (el?.closest(`${NESTED_OVERLAY_SELECTOR}, [data-sonner-toaster]`) || document.querySelector(NESTED_OVERLAY_SELECTOR)) {
       e.preventDefault();
     }
   };
+  const guardUnsaved = (e: CloseAttempt) => {
+    if (e.defaultPrevented) return;
+    const hint = closeBlockHint(unsaved, !!input.current?.isDirty(), Date.now() - warnedAt.current);
+    if (!hint) return;
+    warnedAt.current = Date.now();
+    blockUnsavedClose(e, hint);
+  };
+
   return (
     <D.Portal>
       <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
       <D.Content
+        ref={trackInput}
+        aria-modal="true"
+        onOpenAutoFocus={focusDialog}
         onEscapeKeyDown={(e) => {
           if (document.querySelector(NESTED_OVERLAY_SELECTOR)) {
             e.preventDefault();
             return;
           }
           onEscapeKeyDown?.(e);
+          guardUnsaved(e);
         }}
-        onPointerDownOutside={guardNested}
+        onPointerDownOutside={(e) => {
+          guardNested(e);
+          guardUnsaved(e);
+        }}
         onInteractOutside={guardNested}
         onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
@@ -60,7 +107,7 @@ export function DialogContent({
           className,
         )}
       >
-        <div className={cn("flex min-h-0 items-start justify-between gap-4 px-5 pt-4 pb-2.5", children != null && "shrink-0 max-h-[39vh]")}>
+        <div className={cn("flex min-h-0 px-5 pt-4 pb-2.5", children != null && "shrink-0 max-h-[39vh]")}>
           <div className="min-h-0 min-w-0 flex-1 self-stretch overflow-y-auto">
             <D.Title className="text-[16px] font-semibold tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">{title}</D.Title>
             {description ? (
@@ -69,14 +116,8 @@ export function DialogContent({
               <D.Description className="sr-only">{typeof title === "string" ? title : "对话框"}</D.Description>
             )}
           </div>
-          <D.Close
-            className="oa-btn-ghost flex size-7 shrink-0 items-center justify-center rounded-[7px] text-ink-3"
-            aria-label="关闭"
-          >
-            <X className="size-4" />
-          </D.Close>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-2">{children}</div>
+        <div className={cn("min-h-0 flex-1 overflow-y-auto px-5 pt-2", footer ? "pb-2" : "pb-4")}>{children}</div>
         {footer && (
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line oa-context px-5 py-3 max-md:[&>button]:h-10 max-md:[&>button]:px-4">
             {footer}
@@ -87,20 +128,22 @@ export function DialogContent({
   );
 }
 
-/** 右侧详情抽屉（配合 Dialog 使用）：桌面最宽 672px，手机占满屏幕并避开安全区；header 下方可放页签，footer 固定在底部 */
+/** 手机上的抽屉不占满屏幕：顶部露出一条遮罩，点它就关闭 */
+export const MOBILE_DRAWER_GAP = "max-md:top-[calc(var(--sat)+3.5rem)] max-md:rounded-t-[var(--radius)] max-md:border-l-0 max-md:border-t";
+
+/** 右侧详情抽屉（配合 Dialog 使用）：点遮罩或按 Esc 关闭。桌面最宽 672px，手机从顶部遮罩下方铺到底；header 下方可放页签，footer 固定在底部 */
 export function DrawerContent({ title, description, header, toolbar, footer, children }: { title: string; description: string; header: ReactNode; toolbar?: ReactNode; footer?: ReactNode; children: ReactNode }) {
   return (
     <D.Portal>
       <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
-      <D.Content className="oa-drawer-right fixed bottom-0 right-0 top-app z-50 flex w-full max-w-2xl flex-col border-l border-line shadow-pop focus:outline-none max-md:top-0 max-md:border-l-0 max-md:pb-[var(--sab)] max-md:pt-[var(--sat)]">
+      <D.Content
+        aria-modal="true"
+        onOpenAutoFocus={focusDialog}
+        className={cn("oa-drawer-right fixed bottom-0 right-0 top-app z-50 flex w-full max-w-2xl flex-col border-l border-line shadow-pop focus:outline-none max-md:pb-[var(--sab)]", MOBILE_DRAWER_GAP)}
+      >
         <D.Title className="sr-only">{title}</D.Title>
         <D.Description className="sr-only">{description}</D.Description>
-        <div className="flex shrink-0 items-start gap-3 px-5 pb-3 pt-4 max-md:px-4">
-          <div className="min-w-0 flex-1">{header}</div>
-          <D.Close className="oa-btn-ghost flex size-8 shrink-0 items-center justify-center rounded-[7px] text-ink-3" aria-label="关闭">
-            <X className="size-4" />
-          </D.Close>
-        </div>
+        <div className="shrink-0 px-5 pb-3 pt-4 max-md:px-4">{header}</div>
         {toolbar && <div className="shrink-0 overflow-x-auto border-b border-line px-5 pb-3 [scrollbar-width:none] max-md:px-4">{toolbar}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-5 py-4 max-md:px-4">{children}</div>
         {footer && <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-line oa-context px-5 py-3 max-md:px-3">{footer}</div>}

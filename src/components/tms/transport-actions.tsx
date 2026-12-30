@@ -132,7 +132,7 @@ export function AssignDialog({ order, options, trigger }: { order: DispatchOrder
           </>
         }
       >
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4" data-form-value={`${vehicleId}:${driverId}:${routeId}`}>
           <div>
             <div className="mb-1 text-xs font-medium text-ink-2">
               车辆 <span className="text-danger">*</span>

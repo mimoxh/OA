@@ -43,6 +43,7 @@
   --frosted-surface: linear-gradient(180deg, rgba(255,255,255,.94), rgba(230,235,241,.79));
   --frosted-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --frosted-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), 0 6px 14px -6px rgba(15, 23, 42, 0.22);
+  --frosted-edge: rgba(38, 42, 48, 0.34); /* 主按钮描边：比次级按钮的 --line-strong 深一档，在白底和浅灰玻璃上都认得出 */
 
   /* 次级键帽微浮雕 */
   --keycap-bg: #ffffff;
@@ -351,7 +352,7 @@
     overflow: hidden;
     background: var(--frosted-surface);
     color: var(--brand-on);
-    border: 1px solid rgba(38, 42, 48, 0.12);
+    border: 1px solid var(--frosted-edge);
     box-shadow: var(--frosted-rim), var(--frosted-shadow);
     transition:
       transform var(--duration-fast) var(--ease-standard),
@@ -416,6 +417,17 @@
   .oa-btn-ghost:active:not(:disabled) {
     transform: scale(0.97);
     background: var(--surface-pressed);
+  }
+
+  /* 危险操作：与次级或 ghost 按钮叠加，低饱和红字，悬停微红底与淡红描边 */
+  .oa-btn-danger {
+    color: var(--color-risk-ink);
+  }
+  .oa-btn-danger:hover:not(:disabled) {
+    color: var(--color-risk-ink);
+    background: var(--color-tag-red);
+    border-color: color-mix(in srgb, var(--color-danger) 40%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-danger) 16%, transparent);
   }
 
   /* 4. 高频列表 / 表格行 70ms 零粘滞悬停 */
@@ -727,7 +739,7 @@ body:has(.oa-wallpaper[data-custom="true"]) {
   color: var(--ink-1);
   box-shadow: 0 2px 5px rgba(38, 42, 48, .06), inset 0 0 0 1px rgba(38, 42, 48, .08);
 }
-.oa-btn-frosted, :is(button,a,[role="button"]):is(.bg-brand,.bg-accent,.bg-ink), .bg-brand.text-white, .bg-accent.text-white, .bg-brand.text-brand-on {
+:is(button,a,[role="button"]):is(.bg-brand,.bg-accent,.bg-ink), .bg-brand.text-white, .bg-accent.text-white, .bg-brand.text-brand-on {
   color: var(--ink-1);
   background: var(--frosted-surface);
   border-color: var(--glass-edge);

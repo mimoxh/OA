@@ -123,12 +123,12 @@ function MoveDocDialogBody({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索目标空间或父页面…"
+            placeholder="搜索目标空间或父页面…" data-form-ignore
             className="h-8 w-full rounded-md border border-line-strong bg-canvas pl-8 pr-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
           />
         </div>
 
-        <div className="max-h-72 overflow-y-auto rounded-md border border-line" data-move-doc-tree="">
+        <div className="max-h-72 overflow-y-auto rounded-md border border-line" data-move-doc-tree="" data-form-value={`${target.spaceId}:${target.parentId ?? ""}`}>
           {groups.length === 0 ? (
             <div className="py-8 text-center text-xs text-ink-3">没有可移动到的目标位置</div>
           ) : (

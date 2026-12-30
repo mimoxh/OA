@@ -20,7 +20,7 @@ import { Dot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Field, Input } from "@/components/ui/input";
+import { ActionField, Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 
@@ -154,11 +154,6 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
         size="lg"
         title="Orca 节点接入配置"
         description="在此接入新的开发机 Bridge 节点、查看已接入节点状态、升级旧版 Bridge、撤销接入或移除已撤销节点记录。"
-        footer={
-          <Button variant="default" onClick={() => setOpen(false)}>
-            关闭
-          </Button>
-        }
       >
         <div className="space-y-6 py-1" data-orca-node-access-dialog>
           {/* 1. 接入新节点 */}
@@ -174,29 +169,24 @@ export function OrcaNodeAccessDialog({ triggerLabel = "节点接入配置" }: { 
 
             {!issued ? (
               <div className="space-y-3">
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="min-w-[200px] flex-1">
-                    <Field label="节点名称（可选）" hint="用于区分多台开发机，例如 MacBook Pro、Desktop；留空自动取主机名">
-                      <Input
-                        value={nodeName}
-                        maxLength={60}
-                        onChange={(e) => setNodeName(e.target.value)}
-                        placeholder="例如：MacBook Pro"
-                        data-orca-pair-node-name
-                      />
-                    </Field>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={pending}
-                    onClick={handleIssue}
-                    data-orca-generate-pair
-                  >
-                    <KeyRound className="size-3.5" />
-                    生成配对码
-                  </Button>
-                </div>
+                <ActionField
+                  label="节点名称（可选）"
+                  hint="用于区分多台开发机，例如 MacBook Pro、Desktop；留空自动取主机名"
+                  action={
+                    <Button variant="primary" loading={pending} onClick={handleIssue} data-orca-generate-pair>
+                      <KeyRound className="size-3.5" />
+                      生成配对码
+                    </Button>
+                  }
+                >
+                  <Input
+                    value={nodeName}
+                    maxLength={60}
+                    onChange={(e) => setNodeName(e.target.value)}
+                    placeholder="例如：MacBook Pro"
+                    data-orca-pair-node-name
+                  />
+                </ActionField>
                 <div className="flex items-start gap-2 border-t border-line pt-2.5 text-[12px] leading-relaxed text-ink-3">
                   <Terminal className="mt-0.5 size-3.5 shrink-0 text-ink-4" />
                   <span>
